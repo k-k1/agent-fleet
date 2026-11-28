@@ -65,7 +65,7 @@ source_of_truth: "Console のテナント設定（画面と食い違ったら画
 | ページ | できること |
 |---|---|
 | [MCP サーバーを全員に配る](mcp-distribute.ja.md) | チーム共通の MCP サーバーをテナント全員に配り、外のアプリの OAuth 接続を止める |
-| [Google Workspace をエージェントに使わせる](google-workspace-mcp.ja.md) | AI ツールに関する Google の規約がテナントに求めることを読み、Cloud プロジェクト、アプリの公開、メモリ、保持を整える |
+| [Google Workspace を配るときに Google の利用条件を満たす](google-workspace-mcp.ja.md) | AI ツールに関する Google の規約がテナントに求めることを読み、アプリの公開、メモリ、削除を決める |
 | [外部からのメモリの利用を許可する](memory-outside.ja.md) | メンバーが Agent Fleet の外のエージェントからメモリを使ってよいかを決める |
 | [MCP サーバーをウォッチのソースに許可する](watch-sources.ja.md) | メンバーが自分の MCP サーバーを `watch` ツールの情報源にしてよいかを決める |
 
