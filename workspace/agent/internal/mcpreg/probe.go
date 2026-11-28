@@ -321,7 +321,10 @@ func Probe(ctx context.Context, d ServerDef) ProbeResult {
 		res = probeStdio(ctx, d)
 	case TransportHTTP:
 		res = probeHTTP(ctx, d)
-		if res.OK {
+		// A server that lists its tools to anyone passes the unauthenticated test whatever the project
+		// or the sign-in lacks, and one that wants a token fails it with "OAuth required" even when
+		// the member's sign-in is refused for a reason of its own: both are asked once with the grant.
+		if res.OK || res.Code == codeOAuthRequired {
 			res.Refusal = probeGrantRefusal(ctx, d)
 		}
 	default:

@@ -433,8 +433,8 @@ func TestRelayRecordsInsufficientScopeAndTellsTheCLIWithoutTheChallenge(t *testi
 	body := readAll(t, resp)
 	// The refusal is told in the relay's words (relay_refusal.go): a 403 would read to the CLI as a
 	// sign-in problem, and the server's own text is not passed on.
-	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "mcp:read mcp:write") || strings.Contains(body, "needs more") {
-		t.Fatalf("status %d body %q; a 502 naming the missing scope", resp.StatusCode, body)
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "lacks a permission this call needs") || strings.Contains(body, "mcp:write") || strings.Contains(body, "needs more") {
+		t.Fatalf("status %d body %q; a 502 in the relay's words (mcp:write is not a name the Agent can vouch for)", resp.StatusCode, body)
 	}
 	if resp.Header.Get("WWW-Authenticate") != "" {
 		t.Error("the challenge reached the CLI, which would start its own step-up")

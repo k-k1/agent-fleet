@@ -325,7 +325,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 	if r.Method == http.MethodPost {
 		callID, _ = watchedCallID(body)
 	}
-	relayFinish(w, r, id, resp, callID)
+	relayFinish(w, r, id, resp, callID, callKey(body))
 }
 
 // relayProblem is a request the relay could not complete: the status and text the CLI is told.
@@ -400,7 +400,7 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 //
 // callID, when set, is the id of the JSON-RPC request this answers: a 2xx that is not a 200 carries
 // no response for it, and a stream must end with one (relay_watch.go).
-func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage) {
+func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage, key string) {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		relayFail(w, http.StatusBadGateway, relayRedirectMsg)
@@ -410,12 +410,10 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"))
 		// A refusal with a reason the relay can name is told to the CLI as text, never as a 403 it
 		// would read as a sign-in problem (relay_refusal.go).
-		if p := refusalOf(id, resp); p != nil {
+		if p := refusalOf(id, resp, key); p != nil {
 			p.write(w)
 			return
 		}
-	} else if resp.StatusCode/100 == 2 {
-		clearRefusal(id)
 	}
 	var watch *respWatch
 	if len(callID) > 0 {
@@ -428,7 +426,18 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 			watch = newRespWatch(callID)
 		}
 	}
+	// A refusal is resolved by a success of the request it answered, read from the answer: an
+	// initialize, a notification, an error or another tool says nothing about it.
+	if watch == nil && resp.StatusCode == http.StatusOK && key != "" && len(callID) > 0 && !contentEncoded(resp.Header) {
+		if lr := LastRefusal(id); lr != nil && lr.key == key {
+			mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+			watch = newObserveWatch(callID, mt == "text/event-stream")
+		}
+	}
 	relayCopyResponse(w, r, resp, watch)
+	if watch != nil && watch.succeeded && resp.StatusCode == http.StatusOK {
+		resolveRefusal(id, key)
+	}
 }
 
 const relayRedirectMsg = "the MCP server answered with a redirect, which the relay does not follow; check the registered URL"
@@ -563,7 +572,7 @@ func relayUpstreamDown(id string, err error) *relayProblem {
 
 func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, watch *respWatch) {
 	copyResponseHeaders(w.Header(), resp.Header)
-	if watch != nil {
+	if watch != nil && !watch.observe {
 		// The relay may have to append an event, which a declared length or a digest would forbid.
 		w.Header().Del("Content-Length")
 		for _, h := range digestHeaders {

@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
 // Refusal kinds.
@@ -31,10 +33,17 @@ const (
 
 // Refusal is the last 403 an upstream gave a server, reduced to fields that are safe to show.
 type Refusal struct {
+	// key is the request the refusal came from (callKey) and need the scopes the challenge asked
+	// for, as the upstream wrote them: both stay inside the Agent. Only a later success of the same
+	// request, or a sign-in that grants what was asked, resolves the refusal.
+	key  string
+	need []string
+
 	Kind string `json:"kind"`
 	// Service is the API host to enable for a service_disabled refusal (docsmcp.googleapis.com).
 	Service string `json:"service,omitempty"`
-	// Scope is the permission an insufficient_scope refusal asked for, when the answer named it.
+	// Scope is the permission an insufficient_scope refusal asked for, when the answer named it and
+	// every name is one the Agent can vouch for (scopeShowable); otherwise empty and the text is fixed.
 	Scope string `json:"scope,omitempty"`
 	At    int64  `json:"at"`
 }
@@ -44,15 +53,54 @@ const maxRefusalBody = 64 << 10
 
 var serviceHostRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,100}\.googleapis\.com$`)
 
+// googleScopeRe is the shape of Google's own scope names, which a Workspace server may ask for.
+var googleScopeRe = regexp.MustCompile(`^https://www\.googleapis\.com/auth/[A-Za-z0-9._-]{1,80}$`)
+
+// scopeShowable reports whether a scope name from an upstream's challenge may be shown: it is a
+// Google scope name, or one the definition or the grant of this server already lists. The challenge
+// is the upstream's text, so anything else (a URL, a value that looks like a credential) is not
+// repeated to the CLI or the Console.
+func scopeShowable(tok string, known map[string]bool) bool {
+	return googleScopeRe.MatchString(tok) || known[tok]
+}
+
+// knownScopes are the scope names the definition and the grant of serverID carry.
+func knownScopes(serverID string) map[string]bool {
+	known := map[string]bool{}
+	if d, err := Get(serverID); err == nil {
+		for _, sc := range d.Scopes {
+			known[sc] = true
+		}
+	}
+	if g := currentGrant(serverID); g != nil {
+		for _, sc := range splitScopes(g.Scope) {
+			known[sc] = true
+		}
+	}
+	return known
+}
+
 // parseRefusal reads a 403's body and challenges. ok is false when no kind can be named, in which
-// case the answer is passed on as before.
-func parseRefusal(body []byte, challenges []string) (Refusal, bool) {
+// case the answer is passed on as before. body may be nil (too large or unread): the challenge
+// alone can still name a missing scope.
+func parseRefusal(body []byte, challenges []string, known map[string]bool) (Refusal, bool) {
 	var r Refusal
 	for _, c := range parseBearerChallenges(challenges) {
 		if strings.EqualFold(c.errCode, "insufficient_scope") {
 			r.Kind = RefusalInsufficientScope
-			if sc := strings.TrimSpace(c.scope); sc != "" && validScope(sc) {
-				r.Scope = sc
+			var shown []string
+			for _, tok := range strings.Fields(c.scope) {
+				if !validScope(tok) {
+					continue
+				}
+				r.need = append(r.need, tok)
+				if scopeShowable(tok, known) {
+					shown = append(shown, tok)
+				}
+			}
+			// One unverifiable name makes the whole list unnamed: a partial list would read as complete.
+			if len(shown) == len(r.need) && len(shown) <= 6 {
+				r.Scope = strings.Join(shown, " ")
 			}
 			break
 		}
@@ -61,23 +109,26 @@ func parseRefusal(body []byte, challenges []string) (Refusal, bool) {
 		Error struct {
 			Status  string `json:"status"`
 			Details []struct {
+				Type     string            `json:"@type"`
 				Reason   string            `json:"reason"`
+				Domain   string            `json:"domain"`
 				Metadata map[string]string `json:"metadata"`
 			} `json:"details"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(body, &env) == nil {
+	if body != nil && json.Unmarshal(body, &env) == nil {
 		for _, d := range env.Error.Details {
-			switch d.Reason {
-			case "SERVICE_DISABLED", "API_DISABLED":
+			// Google's ErrorInfo only: another server's 403 that says SERVICE_DISABLED is not about a
+			// Cloud project, and must not send the member to enable an API.
+			googleInfo := strings.HasSuffix(d.Type, "google.rpc.ErrorInfo") && d.Domain == "googleapis.com"
+			switch {
+			case googleInfo && (d.Reason == "SERVICE_DISABLED" || d.Reason == "API_DISABLED"):
 				r = Refusal{Kind: RefusalServiceDisabled}
 				if svc := d.Metadata["service"]; serviceHostRe.MatchString(svc) {
 					r.Service = svc
 				}
-			case "ACCESS_TOKEN_SCOPE_INSUFFICIENT":
-				if r.Kind == "" {
-					r.Kind = RefusalInsufficientScope
-				}
+			case googleInfo && d.Reason == "ACCESS_TOKEN_SCOPE_INSUFFICIENT" && r.Kind == "":
+				r.Kind = RefusalInsufficientScope
 			}
 			if r.Kind == RefusalServiceDisabled {
 				break
@@ -118,28 +169,82 @@ var (
 	refusals  = map[string]Refusal{}
 )
 
-func noteRefusal(serverID string, r Refusal) {
+func noteRefusal(serverID string, r Refusal, key string) {
+	r.key = key
 	refusalMu.Lock()
 	refusals[serverID] = r
 	refusalMu.Unlock()
 }
 
-// clearRefusal forgets the last refusal of a server once a call went through.
+// resolveRefusal forgets the last refusal of a server when the same request (key) went through.
+// Another request, a notification or an error resolves nothing: the refusal was about one request,
+// and a later initialize or a different tool says nothing of it.
+func resolveRefusal(serverID, key string) {
+	if key == "" {
+		return
+	}
+	refusalMu.Lock()
+	if r, ok := refusals[serverID]; ok && r.key == key {
+		delete(refusals, serverID)
+	}
+	refusalMu.Unlock()
+}
+
+// clearRefusal forgets a server's refusal whatever it was about.
 func clearRefusal(serverID string) {
 	refusalMu.Lock()
 	delete(refusals, serverID)
 	refusalMu.Unlock()
 }
 
-// clearScopeRefusals forgets the missing-scope refusals: a finished sign-in is what fixes them.
-func clearScopeRefusals() {
+// clearCoveredScopeRefusals forgets the missing-scope refusals a finished sign-in fixes: those of
+// the servers the saved grant covers, and only when it holds what the challenge asked for (when the
+// asked-for names are unknown, any grant that covers the server counts). A sign-in on another grant
+// leaves the others' refusals alone.
+func clearCoveredScopeRefusals(g *secrets.MCPOAuthGrant) {
+	reg, err := Load()
+	if err != nil {
+		return
+	}
+	granted := map[string]bool{}
+	for _, sc := range splitScopes(g.Scope) {
+		granted[sc] = true
+	}
 	refusalMu.Lock()
+	defer refusalMu.Unlock()
 	for id, r := range refusals {
-		if r.Kind == RefusalInsufficientScope {
+		if r.Kind != RefusalInsufficientScope || !grantApplies(g, defIn(reg, id)) {
+			continue
+		}
+		fixed := true
+		for _, tok := range r.need {
+			fixed = fixed && granted[tok]
+		}
+		if fixed {
 			delete(refusals, id)
 		}
 	}
-	refusalMu.Unlock()
+}
+
+// callKey names the request a body carries: its method, with the tool for tools/call. "" for what
+// is not one JSON-RPC request (a notification, a batch, anything unreadable).
+func callKey(body []byte) string {
+	if _, ok := watchedCallID(body); !ok {
+		return ""
+	}
+	var m struct {
+		Method string `json:"method"`
+		Params struct {
+			Name string `json:"name"`
+		} `json:"params"`
+	}
+	if json.Unmarshal(body, &m) != nil || m.Method == "" {
+		return ""
+	}
+	if m.Method == "tools/call" {
+		return m.Method + ":" + m.Params.Name
+	}
+	return m.Method
 }
 
 // LastRefusal is the last 403 reason the relay or a connection test saw for serverID.
@@ -161,18 +266,19 @@ type refusedBody struct {
 func (b refusedBody) Close() error { return b.c.Close() }
 
 // refusalOf reads a 403 answer (bounded) and names its reason. A recognized refusal is recorded
-// and returned as the problem to tell the CLI; otherwise the body is put back so the answer passes
-// on unchanged.
-func refusalOf(serverID string, resp *http.Response) *relayProblem {
+// against the request it answers (key) and returned as the problem to tell the CLI; otherwise the
+// body is put back so the answer passes on unchanged. A body past the bound is not parsed, but a
+// challenge naming a missing scope still is.
+func refusalOf(serverID string, resp *http.Response, key string) *relayProblem {
 	head, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody+1))
 	resp.Body = refusedBody{Reader: io.MultiReader(strings.NewReader(string(head)), resp.Body), c: resp.Body}
 	if len(head) > maxRefusalBody {
-		return nil
+		head = nil
 	}
-	r, ok := parseRefusal(head, resp.Header.Values("Www-Authenticate"))
+	r, ok := parseRefusal(head, resp.Header.Values("Www-Authenticate"), knownScopes(serverID))
 	if !ok {
 		return nil
 	}
-	noteRefusal(serverID, r)
+	noteRefusal(serverID, r, key)
 	return &relayProblem{http.StatusBadGateway, r.text()}
 }

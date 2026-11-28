@@ -42,14 +42,15 @@ var workspaceMCPServices = []workspaceMCPService{
 }
 
 // workspaceProductAPI are the product APIs Google's setup guide has a project enable next to the MCP
-// services (checked 2026-11-29): the guide names none for Tasks, and sends People, Classroom and
-// Universal Search to their own setup pages. In a live run Slides failed inside the tool result
+// services (checked 2026-11-29): the guide names none for Tasks; People is its own API (the host);
+// Classroom's own guide enables the Classroom API and the Classroom MCP service separately, and
+// Universal Search has only its MCP service. In a live run Slides failed inside the tool result
 // until slides.googleapis.com was on, while Docs, Sheets, Chat and Tasks worked with the MCP service
 // alone; the others are listed because the guide lists them.
 var workspaceProductAPI = map[string]string{
 	"gmail": "gmail.googleapis.com", "drive": "drive.googleapis.com", "docs": "docs.googleapis.com",
 	"sheets": "sheets.googleapis.com", "slides": "slides.googleapis.com", "calendar": "calendar-json.googleapis.com",
-	"chat": "chat.googleapis.com",
+	"chat": "chat.googleapis.com", "classroom": "classroom.googleapis.com",
 }
 
 func workspaceService(id, label, host, version string, preview bool, read, write string) workspaceMCPService {

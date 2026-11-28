@@ -168,10 +168,18 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
     return () => void listeners.current.delete(cb);
   }, []);
 
+  // A call made from a CLI session can be refused (or stop being refused) while this tab is open; the
+  // status carries the last refusal, so coming back to the tab re-reads it, at most every 10 s.
+  const lastFocusRead = useRef(0);
   useEffect(() => {
     if (!enabled) return;
     const wake = () => {
-      if (isPending() && document.visibilityState !== "hidden") void loadAll();
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (isPending() || now - lastFocusRead.current > 10_000) {
+        lastFocusRead.current = now;
+        void loadAll();
+      }
     };
     // A notice is a hint, never proof: acted on only for a sign-in this tab started (anyone can open
     // a made-up return URL), and the answer is the status read after it.

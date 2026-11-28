@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 )
@@ -52,20 +53,29 @@ func probeGrantRefusal(ctx context.Context, d ServerDef) *Refusal {
 		return nil
 	}
 	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusForbidden:
+	switch resp.StatusCode {
+	case http.StatusForbidden:
+		// The same state as the relay's: a named missing scope is offered as the step-up.
+		noteInsufficientScope(d.ID, resp.Header.Values("Www-Authenticate"))
 		head, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody+1))
 		if len(head) > maxRefusalBody {
-			return nil
+			head = nil
 		}
-		r, ok := parseRefusal(head, resp.Header.Values("Www-Authenticate"))
+		r, ok := parseRefusal(head, resp.Header.Values("Www-Authenticate"), knownScopes(d.ID))
 		if !ok {
 			return nil
 		}
-		noteRefusal(d.ID, r)
+		noteRefusal(d.ID, r, msg.Method)
 		return &r
-	case resp.StatusCode == http.StatusOK:
-		clearRefusal(d.ID)
+	case http.StatusOK:
+		// Only a listing counts as the success of an earlier refused listing, and only an event
+		// stream or JSON answer that carries a result for the call.
+		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt == "application/json" {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody+1))
+			if keys, vals, ok := objectMembers(b); ok && vals != nil && !foldDuplicate(keys) && len(vals["result"]) > 0 && len(vals["error"]) == 0 {
+				resolveRefusal(d.ID, msg.Method)
+			}
+		}
 	}
 	return nil
 }

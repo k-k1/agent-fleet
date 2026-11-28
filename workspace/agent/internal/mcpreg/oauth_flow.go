@@ -855,7 +855,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	if err != nil {
 		return fail(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be written")
 	}
-	clearScopeRefusals() // the new grant is what fixes a missing scope
+	clearCoveredScopeRefusals(&g) // what the saved grant covers and holds
 	return CompleteResult{
 		ServerID: g.ServerID, ServerName: p.serverName, Issuer: g.Issuer,
 		Registration: g.Registration, Scope: g.Scope, ExpiresAt: g.ExpiresAt,
