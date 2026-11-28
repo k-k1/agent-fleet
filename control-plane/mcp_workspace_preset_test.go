@@ -25,6 +25,7 @@ func TestWorkspaceMCPPresetRouteTenantAuthorization(t *testing.T) {
 	}
 	const admin = "boss@acme.co.jp"
 	mux := http.NewServeMux()
+	mgr.publicBaseURL = "https://af.example.com" // the preset refuses to save without it
 	registerMCPServerRoutes(mux, config{mgr: mgr})
 	post := func(email, selected, target string) *httptest.ResponseRecorder {
 		body := `{"tenant_slug":"` + target + `","client_id":"test-client","client_secret":"test-secret","services":["gmail","drive"],"bundle":"read_only"}`
@@ -74,6 +75,7 @@ func TestWorkspaceMCPPresetRouteConflictsWithManualCreate(t *testing.T) {
 	t.Parallel()
 	st, mgr, tenant, _, _ := networkFixture(t)
 	mux := http.NewServeMux()
+	mgr.publicBaseURL = "https://af.example.com" // the preset refuses to save without it
 	registerMCPServerRoutes(mux, config{mgr: mgr})
 	const admin = "boss@acme.co.jp"
 	const manualBody = `{"name":"Google-DRIVE","url":"https://mcp.example.com/mcp","enabled":true}`
@@ -155,6 +157,7 @@ func checkWorkspaceMCPPresetRefusesDeletedTenant(t *testing.T, st *store.SQL) {
 	entered, resume := make(chan struct{}), make(chan struct{})
 	mgr.custodian = presetPauseCustodian{newLocalCustodian(mgr.master32), entered, resume}
 	mux := http.NewServeMux()
+	mgr.publicBaseURL = "https://af.example.com" // the preset refuses to save without it
 	registerMCPServerRoutes(mux, config{mgr: mgr})
 
 	body := `{"tenant_slug":"gone","client_id":"test-client","client_secret":"test-secret","services":["gmail","drive"],"bundle":"read_only"}`
