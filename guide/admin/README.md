@@ -65,6 +65,7 @@ For your own work, see [Find what you want to do](../user/README.md).
 | Page | What you can do |
 |---|---|
 | [Distribute an MCP server to everyone](mcp-distribute.md) | Hand a shared MCP server to every member of the tenant, and stop outside apps' OAuth connections |
+| [Use Google Workspace with agents](google-workspace-mcp.md) | Read what Google's terms for AI tools ask of your tenant, and set up the Cloud project, app publishing, memory and retention |
 | [Allow memory use from outside](memory-outside.md) | Decide whether members may use memory from agents outside Agent Fleet |
 | [Allow MCP servers as watch sources](watch-sources.md) | Decide whether members may make their own MCP servers a source for the `watch` tool |
 

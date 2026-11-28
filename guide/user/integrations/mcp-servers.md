@@ -110,6 +110,8 @@ A list of more than 12 scopes, here or in a connection test, is folded into "**S
 
 When your administrator distributes Google Workspace, its services appear with the **Tenant** label. Leave the services you want switched on and press **Sign in** on the shared panel above their rows (the panel names the services it covers; a service that signs in separately has its own **Sign in** on its row). Sign in to your Google account and approve the requested scopes. The same consent connects all switched-on services sharing the client when Google accepts the shared request. If the Console asks you to sign in separately, sign in on each service you want to use.
 
+What the mail, files and events an agent reads become afterwards is your task history. Do not save their content into agent memory, and delete the session when you no longer need it ([Clear away finished sessions](../sessions/cleanup.md)). Your administrator's page has the reasons: [Use Google Workspace with agents](../../admin/google-workspace-mcp.md).
+
 ## Answer an MCP confirmation card
 
 A tenant administrator can turn on Console confirmation cards for a distributed OAuth server.
