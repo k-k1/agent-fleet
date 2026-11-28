@@ -14,9 +14,14 @@ interface Fake {
   tenantFetchedAt: number;
   // A read of this id waits for the promise (the first one only).
   hold: Record<string, Promise<void>>;
+  // The next start answers client_id_needed; a PUT of the client waits for this promise.
+  startNeedsClient: boolean;
+  holdClient?: Promise<void>;
 }
 let fake: Fake;
 const toasts: string[] = [];
+// The wire of a definition: the group stays inside the fake, but the tenant's client is on the wire.
+const wire = ({ group, ...s }: Record<string, any>) => (group ? { ...s, oauthClient: { issuer: "https://as.example.com", clientId: "client-" + group } } : s);
 const statusOf = (id: string) => {
   const s = fake.servers.find((x) => x.id === id)!;
   const peers = fake.servers.filter((x) => x.id !== id && x.enabled && x.group === s.group && s.group);
@@ -39,7 +44,7 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
   ...(await importActual<typeof import("../../../core/api/client.ts")>()),
   api: async (path: string) => {
     if (path === "api/mcp-servers") {
-      return { servers: fake.servers.map(({ group: _g, ...s }) => s), tenantFetchedAt: fake.tenantFetchedAt };
+      return { servers: fake.servers.map(wire), tenantFetchedAt: fake.tenantFetchedAt };
     }
     const m = /^api\/mcp-servers\/([^/]+)\/oauth$/.exec(path);
     if (m) {
@@ -57,12 +62,20 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
   },
   apiJSON: async (path: string, method: string, body?: any) => {
     fake.calls.push({ method, path, body });
+    if (method === "PUT" && path.endsWith("/oauth/client")) {
+      await fake.holdClient;
+      return {};
+    }
+    if (path.endsWith("/oauth/start") && fake.startNeedsClient) {
+      fake.startNeedsClient = false;
+      return { error: { code: "client_id_needed", issuer: "https://as.example.com" } };
+    }
     if (path.endsWith("/oauth/start")) return { authorize_url: "https://as.example.com/authorize", issuer: "https://as.example.com", registration: "tenant" };
     if (method === "DELETE" && path.endsWith("/oauth")) {
       fake.granted = false;
       return { hadGrant: true };
     }
-    if (path === "api/mcp-servers/tenant-refresh") return { servers: fake.servers.map(({ group: _g, ...s }) => s), tenantFetchedAt: fake.tenantFetchedAt };
+    if (path === "api/mcp-servers/tenant-refresh") return { servers: fake.servers.map(wire), tenantFetchedAt: fake.tenantFetchedAt };
     return {};
   },
   rawJSON: async (path: string, _m: string, body: { enabled: boolean }) => {
@@ -74,6 +87,7 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string) => void toasts.push(m) }));
 vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => true }));
 
+const { announceSignInDone } = await import("./mcpOAuthSignal.ts");
 const { McpTab, McpTabForMember } = await import("./McpTab.tsx");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
 const { useTenantStore } = await import("../../../core/store/tenant.ts");
@@ -88,7 +102,7 @@ let root: Root, host: HTMLDivElement;
 const tab = { closed: false, close: vi.fn(), location: { href: "" }, opener: null };
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  fake = { servers: [def("a"), def("b"), def("solo", { group: "" })], granted: false, covers: [], reads: [], calls: [], tenantFetchedAt: 100, hold: {} };
+  fake = { servers: [def("a"), def("b"), def("solo", { group: "" })], granted: false, covers: [], reads: [], calls: [], tenantFetchedAt: 100, hold: {}, startNeedsClient: false };
   toasts.length = 0;
   vi.stubGlobal("open", vi.fn(() => tab));
   setLocale("en");
@@ -295,5 +309,99 @@ describe("a tenant or member switch", () => {
     await settle();
     expect(groupPanel().getAttribute("data-state")).toBe("not_signed_in");
     expect(deletes()).toHaveLength(0);
+  });
+});
+
+describe("round 2", () => {
+  const releaseOnce = () => {
+    let release!: () => void;
+    const p = new Promise<void>((r) => (release = r));
+    return { p, release };
+  };
+
+  it("a client id saved for the previous member does not start a sign-in as the next one", async () => {
+    // solo is a member's own OAuth server (no group): its panel asks for a client id.
+    fake.servers = [def("solo", { group: "", origin: "user", editable: true })];
+    fake.startNeedsClient = true;
+    useTenantStore.setState({ tenant: "t1", identityRev: 1 } as never);
+    await mount(<McpTabForMember />);
+    await click(button(host, "Sign in"));
+    const inputs = q('[data-testid="mcp-oauth-client"] input');
+    expect(inputs.length).toBeGreaterThan(0);
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(inputs[0], "my-client");
+      inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const hold = releaseOnce();
+    fake.holdClient = hold.p;
+    await click(button(host, "Save and sign in"));
+    expect(fake.calls.some((c) => c.method === "PUT")).toBe(true);
+    const startsBefore = starts().length;
+
+    await act(async () => useTenantStore.setState({ tenant: "t2", identityRev: 2 } as never));
+    await settle();
+    await act(async () => hold.release());
+    await settle();
+    expect(starts()).toHaveLength(startsBefore); // no POST /start for the new member
+    expect(tab.close).toHaveBeenCalled();
+  });
+
+  it("a shared sign-in that needs a client of its own says so and opens no client form; a single server still does", async () => {
+    fake.servers = [def("a"), def("b"), def("solo", { group: "", origin: "user", editable: true })];
+    fake.startNeedsClient = true;
+    await mount();
+    await click(button(groupPanel(), "Sign in"));
+    expect(q('[data-testid="mcp-oauth-client"]')).toHaveLength(0);
+    expect(toasts.join("\n")).toContain("could not be signed in together");
+    fake.startNeedsClient = true;
+    await click(button(rowOf("SOLO"), "Sign in"));
+    expect(rowOf("SOLO").querySelector('[data-testid="mcp-oauth-client"]')).toBeTruthy();
+  });
+
+  it("a tenant fetch in the same second that changes only the client re-reads and regroups at once", async () => {
+    fake.servers = [def("a"), def("b"), def("c", { group: "g2" }), def("d", { group: "g2" })];
+    fake.granted = true;
+    fake.covers = ["a", "b", "c", "d"];
+    await mount();
+    expect(q('[data-testid="mcp-oauth-group-panel"]')).toHaveLength(2);
+    fake.servers.find((x) => x.id === "a")!.group = "g2"; // tenantFetchedAt stays 100
+    await click(q(".mcp-tenant-bar button")[0]!);
+    const panels = q('[data-testid="mcp-oauth-group-panel"]');
+    expect(panels).toHaveLength(1);
+    expect(panels[0]!.textContent).toContain("A, C, D");
+  });
+
+  it("a real notice for the started server re-reads once and says Signed in once, after the representative changed; others are ignored", async () => {
+    fake.servers = [def("a"), def("b"), def("c")];
+    await mount();
+    await click(button(groupPanel(), "Sign in")); // started through a
+    await click(button(rowOf("A"), "Disable")); // b is the representative now
+    fake.granted = true;
+    fake.covers = ["a", "b", "c"];
+
+    fake.reads.length = 0;
+    toasts.length = 0;
+    await act(async () => announceSignInDone({ server: "zzz", outcome: "ok" }));
+    await settle();
+    expect(fake.reads).toEqual([]);
+
+    await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+    await settle();
+    expect(fake.reads.sort()).toEqual(["a", "b", "c"]); // one round
+    expect(groupPanel().getAttribute("data-state")).toBe("connected");
+    expect(toasts.filter((m) => m.includes("Signed in"))).toHaveLength(1);
+  });
+
+  it("when every enabled member is uncovered the panel shows the state only and the rows carry the fix", async () => {
+    fake.granted = true;
+    fake.covers = [];
+    await mount();
+    const panel = groupPanel();
+    expect(panel.querySelector('[data-testid="mcp-oauth-group-fix-rows"]')).toBeTruthy();
+    expect(button(panel, "Approve the extra permission")).toBeUndefined();
+    expect(button(panel, "Sign in")).toBeUndefined();
+    expect(button(rowOf("A"), "Approve the extra permission")).toBeTruthy();
+    expect(button(rowOf("B"), "Approve the extra permission")).toBeTruthy();
   });
 });

@@ -25,6 +25,7 @@ import { OAuthBoardContext, groupsOf, panelServer, useOAuthBoardState } from "./
 import { SecretsForm, ServerForm } from "./mcpServerForm.tsx";
 import { DirectionNote } from "../parts/DirectionNote.tsx";
 import { takeReturn } from "./mcpOAuth.ts";
+import { outcomeText } from "./mcpOAuthSignal.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
 import { useTenantStore } from "../../../core/store/tenant.ts";
 
@@ -89,6 +90,26 @@ export function McpTab() {
   // The sign-in statuses of the OAuth rows, read together so that servers sharing one grant are
   // shown as one panel and a sign-in on any of them refreshes all.
   const board = useOAuthBoardState(reg?.servers ?? [], running, reg?.tenantFetchedAt ?? 0);
+
+  // What a sign-in started from this tab came to, said once whichever row or panel started it (it may
+  // have been rebuilt meanwhile). The board has re-read the statuses before telling us, and "Signed
+  // in" is said only when the status agrees; a failure only when the Agent no longer holds the
+  // started sign-in (a made-up return URL leaves it there).
+  const { onNotice, clearPending } = board;
+  useEffect(
+    () =>
+      onNotice((d, all) => {
+        const st = all[d.server] ?? null;
+        if (d.outcome === "ok") {
+          if (st?.state === "connected") toast(outcomeText(tr, "ok"));
+          return;
+        }
+        if (!st || st.state === "connected" || st.pendingRegistration) return;
+        clearPending(d.server);
+        toast(outcomeText(tr, d.outcome));
+      }),
+    [onNotice, clearPending, toast, tr],
+  );
 
   // A CP 502 while the agent is still booting must not render as "no servers
   // registered" — retry, and never downgrade a snapshot we already have
@@ -331,7 +352,7 @@ export function McpTab() {
             it.kind === "group" ? (
               <Fragment key={"group:" + it.key}>
                 <li className="ssm-item mcp-group" data-testid="mcp-group">
-                  <GroupOAuthPanel rep={panelServer(it.members, board.statuses)} members={it.members} />
+                  <GroupOAuthPanel {...panelServer(it.members, board.statuses)} members={it.members} />
                 </li>
                 {it.members.map((m) => row(m, true))}
               </Fragment>

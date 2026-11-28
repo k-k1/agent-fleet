@@ -1597,6 +1597,7 @@ func TestStatusGrantGroupBeforeSignInFollowsWhatStartCovers(t *testing.T) {
 	}{
 		{"fits", []ServerDef{grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c, "s:b")}, false, true},
 		{"urls too long together", []ServerDef{grantSetDef("t-a", f.url("/"+long), c, "s:a"), grantSetDef("t-b", f.url("/b/"+long), c, "s:b")}, false, false},
+		{"one long URL shared by two definitions counts once", []ServerDef{grantSetDef("t-a", f.url("/"+long), c, "s:a"), grantSetDef("t-b", f.url("/"+long), c, "s:b")}, false, true},
 		{"scopes too long together", []ServerDef{
 			grantSetDef("t-a", f.url("/mcp"), c, "s:"+strings.Repeat("a", 600)),
 			grantSetDef("t-b", f.url("/b/mcp"), c, "s:"+strings.Repeat("b", 600))}, false, false},

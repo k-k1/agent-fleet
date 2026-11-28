@@ -8,6 +8,7 @@ import type { McpServer } from "./mcpWire.ts";
 import { fetchOAuthStatus } from "./mcpOAuthApi.ts";
 import type { OAuthStatus } from "./mcpOAuth.ts";
 import { onSignInDone } from "./mcpOAuthSignal.ts";
+import type { SignInDone } from "./mcpOAuthSignal.ts";
 
 export const isOAuthServer = (s: McpServer) => s.auth === "oauth" && s.transport === "http";
 
@@ -27,43 +28,71 @@ export function groupsOf(servers: McpServer[], statuses: Record<string, OAuthSta
   return [...byKey].filter(([, ids]) => ids.length > 1).map(([key, ids]) => ({ key, ids }));
 }
 
-// panelServer is the member the group panel acts through (Sign in, Disconnect, step-up): an
-// enabled one the grant already covers, because a sign-in asks for the enabled members only and
-// the Agent reads the group's state off the member it is asked about.
-export function panelServer(members: McpServer[], statuses: Record<string, OAuthStatus>): McpServer {
+// panelServer picks the member the group panel shows the grant through, and says when no member
+// can start a sign-in from the panel. A sign-in asks for the enabled members only, and the Agent
+// reads the grant's state off the member it is asked about, so Sign in and step-up run through an
+// enabled member the grant covers. Without one the panel still shows the state (and offers
+// Disconnect): "off" when every member is switched off, "rows" when members are on but none is
+// covered, so each uncovered row carries its own fix.
+export function panelServer(
+  members: McpServer[],
+  statuses: Record<string, OAuthStatus>,
+): { rep: McpServer; block?: "off" | "rows" } {
   const covered = (s: McpServer) => !statuses[s.id]?.setChange;
-  return members.find((s) => s.enabled && covered(s)) ?? members.find((s) => s.enabled) ?? members[0]!;
+  const ok = members.find((s) => s.enabled && covered(s));
+  if (ok) return { rep: ok };
+  return { rep: members.find(covered) ?? members[0]!, block: members.some((s) => s.enabled) ? "rows" : "off" };
 }
 
-// A group with every member switched off has no member a sign-in can start from (it asks for the
-// enabled ones): its panel shows the state and offers Disconnect only.
-export const canSignInGroup = (rep: McpServer) => rep.enabled;
+export interface SignInNotice {
+  server: string;
+  outcome: SignInDone["outcome"];
+}
 
 export interface OAuthBoard {
   statuses: Record<string, OAuthStatus>;
   errors: Record<string, string>;
-  // load reads one server's status. The answer is dropped when a newer read of it began meanwhile.
+  // load reads one server's status. When a newer read of the same server began meanwhile, the
+  // answer is the newer one's, so a caller never judges by a read older than its own.
   load: (id: string) => Promise<OAuthStatus | null>;
   // loadAll re-reads every OAuth server: a sign-in or a disconnect can change which servers share a
   // grant, so the readers cannot be picked from the groups drawn before it.
   loadAll: () => Promise<Record<string, OAuthStatus | null>>;
-  // A sign-in was started from this tab and has not been seen to finish: until then a window focus
-  // or a completion notice re-reads everything, whichever row or panel started it (it may be gone).
-  markPending: () => void;
+  // A sign-in was started from this tab for `id` and has not been seen to finish: until then a
+  // window focus, or a completion notice naming `id`, re-reads everything, whichever row or panel
+  // started it (it may be gone by then).
+  markPending: (id: string) => void;
+  clearPending: (id: string) => void;
+  // onNotice is told, once per notice for a pending sign-in and after the re-read, what the
+  // statuses are now. Notices for any other server are not acted on.
+  onNotice: (cb: (n: SignInNotice, all: Record<string, OAuthStatus | null>) => void) => () => void;
 }
 
 export const OAuthBoardContext = createContext<OAuthBoard | null>(null);
 export const useOAuthBoard = () => useContext(OAuthBoardContext);
 
+const PENDING_MS = 11 * 60_000; // the Agent keeps a started sign-in for 10 minutes
+
 // useOAuthBoardState owns the statuses of the OAuth servers in `servers`. It re-reads all of them
-// when the set of such servers, anything of theirs a status depends on, or `epoch` (the tenant
-// fetch the list came from) changes: a switched on/off definition or a tenant fetch moves a member
-// in or out of its group, or into another one. The statuses are dropped at that moment, so no
-// panel built from the old answers can be acted on while the new ones are on their way.
+// when the set of such servers, anything of theirs a status depends on (including the client and
+// scopes a tenant fetch can change), or `epoch` (the tenant fetch the list came from) changes: a
+// switched on/off definition or a tenant fetch moves a member in or out of its group, or into
+// another one. Statuses are kept with the signature they were read for and are not shown for any
+// other, so no render pairs a new list with answers about the old one.
 export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch = 0): OAuthBoard {
-  const [statuses, setStatuses] = useState<Record<string, OAuthStatus>>({});
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const seq = useRef<Record<string, number>>({});
+  const active = servers.filter(isOAuthServer);
+  const sig = enabled
+    ? active
+        .map((s) => [s.id, s.enabled, s.url, s.origin, s.scopes?.join(" "), s.oauthClient?.issuer, s.oauthClient?.clientId, s.oauthClient?.confidential].join("\u0001"))
+        .join("\u0002") +
+      "\u0003" +
+      epoch
+    : "";
+  const sigRef = useRef(sig);
+  sigRef.current = sig;
+  const [store, setStore] = useState<{ sig: string; st: Record<string, OAuthStatus>; err: Record<string, string> }>({ sig, st: {}, err: {} });
+  const shown = store.sig === sig ? store : null;
+
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -71,61 +100,66 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
       live.current = false;
     };
   }, []);
+  const seq = useRef<Record<string, number>>({});
+  const newest = useRef<Record<string, Promise<OAuthStatus | null>>>({});
 
-  const load = useCallback(async (id: string): Promise<OAuthStatus | null> => {
+  const load = useCallback((id: string): Promise<OAuthStatus | null> => {
+    const forSig = sigRef.current;
     const mine = (seq.current[id] = (seq.current[id] ?? 0) + 1);
-    const r = await fetchOAuthStatus(id);
-    if (!live.current || mine !== seq.current[id]) return null;
-    if ("error" in r) {
-      setErrors((p) => ({ ...p, [id]: errText(r.error) }));
-      return null;
-    }
-    setErrors((p) => {
-      if (!(id in p)) return p;
-      const { [id]: _drop, ...rest } = p;
-      return rest;
-    });
-    setStatuses((p) => ({ ...p, [id]: r }));
-    return r;
+    const p = (async (): Promise<OAuthStatus | null> => {
+      const r = await fetchOAuthStatus(id);
+      if (!live.current || forSig !== sigRef.current) return null; // another definition set now
+      if (mine !== seq.current[id]) return (await newest.current[id]) ?? null;
+      setStore((prev) => {
+        const base = prev.sig === forSig ? prev : { sig: forSig, st: {}, err: {} };
+        if ("error" in r) return { ...base, err: { ...base.err, [id]: errText(r.error) } };
+        const { [id]: _drop, ...err } = base.err;
+        return { ...base, st: { ...base.st, [id]: r }, err };
+      });
+      return "error" in r ? null : r;
+    })();
+    newest.current[id] = p;
+    return p;
   }, []);
 
   const serversRef = useRef(servers);
   serversRef.current = servers;
+  const pending = useRef(new Map<string, number>());
   const loadAll = useCallback(async () => {
     const ids = serversRef.current.filter(isOAuthServer).map((s) => s.id);
     const got = await Promise.all(ids.map((id) => load(id)));
-    return Object.fromEntries(ids.map((id, i) => [id, got[i]!]));
+    const all = Object.fromEntries(ids.map((id, i) => [id, got[i] ?? null]));
+    for (const id of [...pending.current.keys()]) if (all[id]?.state === "connected") pending.current.delete(id);
+    return all;
   }, [load]);
 
-  const active = servers.filter(isOAuthServer);
-  // What a status depends on besides the grant: whether the definition is on, where it points, and
-  // the tenant fetch it came from. Re-reading on every registry reload would repeat N reads per toggle.
-  const sig = enabled ? active.map((s) => [s.id, s.enabled, s.url, s.origin].join("\u0001")).join("\u0002") + "\u0003" + epoch : "";
-  const sigSeen = useRef("");
   useEffect(() => {
-    if (sigSeen.current !== sig) {
-      sigSeen.current = sig;
-      // Reads in flight were asked about the old definitions.
-      seq.current = Object.fromEntries(Object.keys(seq.current).map((k) => [k, (seq.current[k] ?? 0) + 1]));
-      setStatuses({});
-      setErrors({});
-    }
     if (sig) void loadAll();
   }, [sig, loadAll]);
 
-  // A sign-in started here finishes in another tab; this is the only thing that tells the board.
-  const pendingUntil = useRef(0);
-  const markPending = useCallback(() => {
-    pendingUntil.current = Date.now() + 11 * 60_000; // the Agent keeps a started sign-in for 10 minutes
+  const markPending = useCallback((id: string) => void pending.current.set(id, Date.now() + PENDING_MS), []);
+  const clearPending = useCallback((id: string) => void pending.current.delete(id), []);
+  const isPending = (id?: string) => {
+    const now = Date.now();
+    for (const [k, until] of pending.current) if (until <= now) pending.current.delete(k);
+    return id === undefined ? pending.current.size > 0 : pending.current.has(id);
+  };
+  const listeners = useRef(new Set<(n: SignInNotice, all: Record<string, OAuthStatus | null>) => void>());
+  const onNotice = useCallback((cb: (n: SignInNotice, all: Record<string, OAuthStatus | null>) => void) => {
+    listeners.current.add(cb);
+    return () => void listeners.current.delete(cb);
   }, []);
+
   useEffect(() => {
     if (!enabled) return;
     const wake = () => {
-      if (Date.now() < pendingUntil.current && document.visibilityState !== "hidden") void loadAll();
+      if (isPending() && document.visibilityState !== "hidden") void loadAll();
     };
-    // Only a notice we are waiting for is a hint to read (anyone can open a made-up return URL).
-    const off = onSignInDone(() => {
-      if (Date.now() < pendingUntil.current) void loadAll();
+    // A notice is a hint, never proof: acted on only for a sign-in this tab started (anyone can open
+    // a made-up return URL), and the answer is the status read after it.
+    const off = onSignInDone((d) => {
+      if (!isPending(d.server)) return;
+      void loadAll().then((all) => listeners.current.forEach((cb) => cb(d, all)));
     });
     window.addEventListener("focus", wake);
     document.addEventListener("visibilitychange", wake);
@@ -136,5 +170,13 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
     };
   }, [enabled, loadAll]);
 
-  return useMemo(() => ({ statuses, errors, load, loadAll, markPending }), [statuses, errors, load, loadAll, markPending]);
+  const statuses = shown?.st ?? EMPTY_ST;
+  const errors = shown?.err ?? EMPTY_ERR;
+  return useMemo(
+    () => ({ statuses, errors, load, loadAll, markPending, clearPending, onNotice }),
+    [statuses, errors, load, loadAll, markPending, clearPending, onNotice],
+  );
 }
+
+const EMPTY_ST: Record<string, OAuthStatus> = {};
+const EMPTY_ERR: Record<string, string> = {};

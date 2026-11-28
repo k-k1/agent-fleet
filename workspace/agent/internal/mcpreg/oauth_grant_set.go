@@ -381,16 +381,18 @@ func shareStartable(reg Registry, d ServerDef) bool {
 	if !ok || len(peers) == 0 {
 		return false
 	}
-	var resources, scopes []string
+	var members []secrets.MCPOAuthGrantMember
+	var scopes []string
 	for _, o := range append([]ServerDef{d}, peers...) {
 		res, canon := canonicalResource(o.URL)
 		if !canon {
 			return false
 		}
-		resources = append(resources, res)
+		members = append(members, secrets.MCPOAuthGrantMember{ServerID: o.ID, Resource: res})
 		scopes = append(scopes, o.Scopes...)
 	}
-	return sharedSetFits(resources, strings.Join(splitScopes(strings.Join(scopes, " ")), " "))
+	// Whole URLs once each, as StartOAuth asks for them: definitions may share a URL.
+	return sharedSetFits(memberResources(members), strings.Join(splitScopes(strings.Join(scopes, " ")), " "))
 }
 
 // statusGroup is the grant group the Console shows d under (OAuthStatus.GrantGroup), "" when d

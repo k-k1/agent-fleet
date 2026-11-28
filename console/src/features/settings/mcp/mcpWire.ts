@@ -70,6 +70,10 @@ export interface McpServer {
   // credential (docs/log/48 §5.2). Such a row is the one tenant row whose content a member
   // may write — through PUT /mcp-servers/{id}/secrets, not the normal edit path.
   userSecret?: boolean;
+  // OAuth: the tenant's pre-registered client (no secret is sent) and the scopes the definition asks
+  // for. A tenant fetch can change either without changing the id, URL or enabled state.
+  oauthClient?: { issuer: string; clientId: string; confidential?: boolean };
+  scopes?: string[];
   // Derived server-side (the Console must not recompute them): may this member edit
   // the row, and does it have everything it needs to actually start.
   editable: boolean;

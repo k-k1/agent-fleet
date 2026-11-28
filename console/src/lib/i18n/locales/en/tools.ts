@@ -71,6 +71,8 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.oauth_group_changed": "The shared sign-in of this server changed while you were looking at it. Nothing was done; the panel has been refreshed.",
   "mcp.oauth_group_all_off": "Every server of this sign-in is switched off. Switch one on to sign in; Disconnect still ends the sign-in for all of them.",
   "mcp.oauth_row_off": "Switch this server on to fix it.",
+  "mcp.oauth_group_client_needed": "This server could not be signed in together with the others (it needs a client of its own). Nothing was started; sign in on the server that needs it, from its own panel.",
+  "mcp.oauth_group_fix_rows": "None of the servers that are switched on is covered by this sign-in. Each one's row shows what it still needs.",
   "mcp.oauth_shared_with": "This server shares one sign-in with {names}. Disconnecting here disconnects all of them; signing in here connects the ones that are switched on.",
   "mcp.oauth_relay_note_set_change": "Until you sign in again, a server added to this sign-in or moved to another address is held back from sessions and assistants; one that only needs another permission keeps working with what it has.",
   "mcp.oauth_btn_reload": "Reload",
