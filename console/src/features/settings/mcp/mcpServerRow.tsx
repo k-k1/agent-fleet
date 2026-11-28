@@ -7,7 +7,7 @@ import type { McpServer, OAuthReport, ProbeResult } from "./mcpWire.ts";
 import { Meta } from "../parts/mcpForm.tsx";
 import { EgressNote } from "./EgressNote.tsx";
 import { ScopeList } from "./mcpScopeList.tsx";
-import { OAuthPanel, OAuthRowDiff, RefusalNote, refusalText, useOAuthFlow } from "./mcpOAuthPanel.tsx";
+import { OAuthPanel, OAuthRowDiff, RefusalNote, refusalText, stepUpHidden, useOAuthFlow } from "./mcpOAuthPanel.tsx";
 import type { OAuthReturn, Refusal } from "./mcpOAuth.ts";
 import type { EgressCheck } from "./egressCheck.ts";
 
@@ -146,7 +146,13 @@ export function ServerRow({
       {/* A member of a shared sign-in does not sign in from its test result: that would start one from a
           switched-off server or past the group's panel. The result stays; the panel (or this row's
           fix) is where signing in happens. */}
-      <ProbeView probe={probe} onSignIn={oauth.active && !grouped ? () => void oauth.signIn() : undefined} hideSignInHint={grouped} />
+      {/* An earlier test result that said "sign-in required" is not a reason to offer a sign-in once the
+          latest refusal says what is missing is a permission the tenant does not distribute. */}
+      <ProbeView
+        probe={probe}
+        onSignIn={oauth.active && !grouped && !stepUpHidden(oauth.status) ? () => void oauth.signIn() : undefined}
+        hideSignInHint={grouped || stepUpHidden(oauth.status)}
+      />
     </li>
   );
 }

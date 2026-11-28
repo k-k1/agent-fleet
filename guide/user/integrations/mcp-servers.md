@@ -98,7 +98,7 @@ A list of more than 12 scopes, here or in a connection test, is folded into "**S
 | Not signed in | You have not signed in yet. No session gets this server yet |
 | Connected | Ready to use |
 | Sign in again | The saved sign-in can no longer be renewed. Press "**Sign in again**" |
-| More permission needed | The server asked for a permission you have not granted, or the administrator added a server, an address or a permission to a sign-in you share with other servers. "**Approve the extra permission**" signs in again asking for it on top of what you have |
+| More permission needed | The server's own tool asked for a permission you have not granted, or the administrator added a server, an address or a permission to a sign-in you share with other servers. "**Approve the extra permission**" signs in again asking for it on top of what you have. A permission one server's tool asked for is shown on that server's row only, never on the other servers of a shared sign-in, and is forgotten when you disconnect or after 30 days. When the administrator distributed the server with explicit scopes, a permission outside them is not offered at all: the row says the tool needs a permission your administrator does not distribute |
 
 - The server is handed to sessions and assistants **only while you are signed in**. Like any server, it takes effect from the next session you start
 - Sessions use the sign-in through a relay inside your workspace. The token is never written into an agent's configuration

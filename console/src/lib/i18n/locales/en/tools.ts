@@ -78,6 +78,8 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.refusal_insufficient_scope": "The last call was refused: the sign-in lacks {scope}. Approve the extra permission.",
   "mcp.refusal_insufficient_scope_any": "The last call was refused: the sign-in lacks a permission the call needs. Sign in again to approve it.",
   "mcp.refusal_permission_denied": "The last call was refused: this account has no permission for it. Signing in again does not change that.",
+  "mcp.oauth_row_stepup": "This server's tool asked for more permission: {scope}. Approving signs in again with it.",
+  "mcp.refusal_scope_not_distributed": "The last call was refused: it needs a permission your administrator does not distribute for this server. Signing in again does not change that.",
   "mcp.oauth_shared_with": "This server shares one sign-in with {names}. Disconnecting here disconnects all of them; signing in here connects the ones that are switched on.",
   "mcp.oauth_relay_note_set_change": "Until you sign in again, a server added to this sign-in or moved to another address is held back from sessions and assistants; one that only needs another permission keeps working with what it has.",
   "mcp.oauth_btn_reload": "Reload",

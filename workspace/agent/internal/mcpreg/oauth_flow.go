@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -521,6 +522,9 @@ func regFailed(srv OAuthServer, msg string) *OAuthError {
 	return e
 }
 
+// startDiscovered is a test seam: called after discovery, before the definition is read again.
+var startDiscovered func()
+
 // StartOAuth prepares the authorization for the registered server serverID and returns the URL
 // the member's browser is sent to.
 func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartResult, error) {
@@ -578,15 +582,41 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	// decision 4) when the authorization server it found is the one the group names: it asks for
 	// all their URLs and scopes, and the grant serves all of them. Otherwise, and when the set
 	// does not fit one request, it is this server's alone, as before.
-	stepUp := req.Scope
-	if g := currentGrant(serverID); g != nil && g.StepUpScope != "" {
-		// What the server asked for is added whatever the caller sent: the status publishes only the
-		// names that can be shown, so a caller cannot send the rest back.
-		if stepUp == "" {
-			stepUp = g.Scope
-		}
-		stepUp = unionScope(stepUp, g.StepUpScope)
+	// The tenant may have changed what it distributes while discovery was out (the network is the
+	// slow part): the definition, and with it the group and the scopes, is read again here, once, and
+	// the whole plan below is made from that one registry.
+	if startDiscovered != nil {
+		startDiscovered()
 	}
+	reg, lerr := Load()
+	if lerr != nil {
+		return StartResult{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
+	}
+	now, found := lookupDef(reg, serverID)
+	if !found {
+		return StartResult{}, oerr(http.StatusNotFound, OAuthErrNotFound, "no such MCP server")
+	}
+	// What discovery was given (where the server is, how it authenticates, which client) decides which
+	// authorization server was found: if any of it changed meanwhile, that answer is about another
+	// server and no authorization URL is made from it. Scopes alone may change; the latest is used.
+	if now.Transport != TransportHTTP || now.Auth != AuthOAuth || now.URL != d.URL || !reflect.DeepEqual(now.OAuthClient, d.OAuthClient) {
+		return StartResult{}, oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
+	}
+	d = now
+	stepUp := req.Scope
+	if g := currentGrant(serverID); g != nil {
+		if su := stepUpFor(g, d); su != "" {
+			// What this server asked for is added whatever the caller sent: the status publishes only
+			// the names that can be shown, so a caller cannot send the rest back. Another member's
+			// step-up is not: its tool asked, not this one.
+			if stepUp == "" {
+				stepUp = g.Scope
+			}
+			stepUp = unionScope(stepUp, su)
+		}
+	}
+	// What an older consent granted, or a caller sent, may be wider than a tenant's explicit scopes.
+	stepUp = clampToDistributed(d, stepUp)
 	plan := func(members []secrets.MCPOAuthGrantMember, shared bool) (scope string, resources []string) {
 		var defScopes []string
 		for _, m := range members {
@@ -614,10 +644,6 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	scope, resources := plan(members, false)
 	if _, ok := tenantClient(d, srv); ok && grantGroup(d) != "" && groupIssuer(d.OAuthClient.Issuer) == groupIssuer(srv.Issuer) &&
 		!sharingRefused(grantGroup(d)) && (req.Registration == "" || req.Registration == OAuthRegPreregistered) {
-		reg, err := Load()
-		if err != nil {
-			return StartResult{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
-		}
 		if peers, ok := groupPeers(reg, d); ok {
 			all := members
 			for _, o := range peers {
@@ -737,13 +763,25 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	// The peers are asked for only while they are still what the sign-in was for: one the tenant
 	// moved or took out of the group while the browser was away is left out, so it neither gets
 	// the token nor makes the CP refuse the whole exchange.
-	members := p.members[:1]
-	if reg, err := Load(); err == nil {
-		for _, m := range p.members[1:] {
-			if memberStillValid(reg, m, p.group) {
-				members = append(members, m)
-			}
+	//
+	// One registry decides both which members are kept and whether the tenant's scopes still allow what
+	// was asked; if it cannot be read, the code is not spent. The kept list is a copy: p.members is what
+	// the sign-in was started with, and the policy check needs all of it.
+	regNow, rerr := Load()
+	if rerr != nil {
+		return fail(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
+	}
+	members := []secrets.MCPOAuthGrantMember{p.members[0]}
+	for _, m := range p.members[1:] {
+		if memberStillValid(regNow, m, p.group) {
+			members = append(members, m)
 		}
+	}
+	// The sign-in asked for what the tenant distributed when it started. If the tenant has narrowed a
+	// member's scopes since, the consent the member is about to give is wider than the policy now says:
+	// it is not completed (before any credential is fetched), and the member starts again.
+	if !scopesStillDistributed(regNow, p) {
+		return fail(http.StatusConflict, OAuthErrStateMismatch, "the tenant changed which scopes it distributes while this sign-in was open; sign in again")
 	}
 	resources := memberResources(members)
 	exchange := func(resources []string) (tokenResponse, *tokenError) {
@@ -814,6 +852,12 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		return fail(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
 	}
 	reg := compose(data, loadTenantCache(), loadOptOut())
+	if !scopesStillDistributed(reg, p) {
+		// Changed after the check above, while the token was being fetched.
+		mu.Unlock()
+		revokeUnstored(ctx, g)
+		return fail(http.StatusConflict, OAuthErrStateMismatch, "the tenant changed which scopes it distributes while this sign-in was open; sign in again")
+	}
 	var ids []string
 	for _, m := range members {
 		if m.ServerID != p.serverID && !memberStillValid(reg, m, p.group) {

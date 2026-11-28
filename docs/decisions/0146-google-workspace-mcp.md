@@ -307,3 +307,13 @@ environment claimed still places the card but is left out of the `mcp.elicitatio
 format is unchanged. The relay also takes the held-list slot before looking the caller up, and at
 most four lookups run at once; a call past that goes unattributed. The audit lost to a browser
 disconnect stays open in #5315 (item 1).
+
+## Note 2026-11-29 (#5447): a step-up is one server's
+
+Decision 4's shared grant no longer carries a step-up for the group. A tool's `insufficient_scope` is
+recorded for the server that asked, on the grant it was made with, and ends with a disconnect or
+after 30 days. For a tenant definition with explicit `scopes`, a scope outside them is recorded
+nowhere: the server's row says the tool needs a permission the tenant does not distribute, and no
+sign-in is offered. For a member-registered server, or a tenant definition without `scopes`, the
+step-up is offered on that server's row only. The status publishes only scope names the Agent can
+vouch for; the rest stays in the grant and is added at the next start from that server.

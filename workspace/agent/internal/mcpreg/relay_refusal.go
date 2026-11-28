@@ -30,6 +30,9 @@ const (
 	RefusalServiceDisabled   = "service_disabled"
 	RefusalInsufficientScope = "insufficient_scope"
 	RefusalPermissionDenied  = "permission_denied"
+	// RefusalScopeNotDistributed: a tenant definition with explicit scopes was refused for a scope
+	// outside them. It is not recorded as a step-up and nothing is offered; the row only says so.
+	RefusalScopeNotDistributed = "scope_not_distributed"
 )
 
 // Refusal is the last 403 an upstream gave a server, reduced to fields that are safe to show.
@@ -91,6 +94,11 @@ var googleHostFn = func(rawURL string) bool {
 type refusalContext struct {
 	google bool
 	known  map[string]bool
+	// tenantScopes are the scopes of a tenant definition that names some (ADR 0146 decision 2),
+	// nil for any other server.
+	tenantScopes []string
+	// granted are the scope names of the server's sign-in.
+	granted map[string]bool
 }
 
 func (c refusalContext) scopeShowable(tok string) bool {
@@ -109,16 +117,20 @@ func (c refusalContext) publicScopes(scope string) string {
 }
 
 func contextOf(serverID string) refusalContext {
-	c := refusalContext{known: map[string]bool{}}
+	c := refusalContext{known: map[string]bool{}, granted: map[string]bool{}}
 	if d, err := Get(serverID); err == nil {
 		c.google = googleHost(d.URL)
 		for _, sc := range d.Scopes {
 			c.known[sc] = true
 		}
+		if d.Origin == OriginTenant && len(d.Scopes) > 0 {
+			c.tenantScopes = d.Scopes
+		}
 	}
 	if g := currentGrant(serverID); g != nil {
 		for _, sc := range splitScopes(g.Scope) {
 			c.known[sc] = true
+			c.granted[sc] = true
 		}
 	}
 	return c
@@ -185,6 +197,18 @@ func parseRefusal(body []byte, challenges []string, ctx refusalContext) (Refusal
 	if r.Kind == "" {
 		return Refusal{}, false
 	}
+	// What a tenant definition with explicit scopes was refused for beyond them is not the member's
+	// to grant: the row says the tenant does not distribute it. When the answer names no scope it is
+	// said only if the sign-in holds everything the tenant distributes (then what is missing lies
+	// outside it); otherwise the missing scope may be one of theirs, and the text stays general.
+	if r.Kind == RefusalInsufficientScope && ctx.tenantScopes != nil {
+		outside := len(r.need) > 0 && !scopesWithin(r.need, ctx.tenantScopes)
+		holdsAll := len(r.need) == 0 && scopesWithin(ctx.tenantScopes, keys(ctx.granted))
+		if outside || holdsAll {
+			// Nothing of what was asked is kept: the kind resolves by success only, never by a sign-in.
+			r.Kind, r.Scope, r.need = RefusalScopeNotDistributed, "", nil
+		}
+	}
 	r.At = time.Now().Unix()
 	return r, true
 }
@@ -203,6 +227,8 @@ func (r Refusal) text() string {
 			return fmt.Sprintf("the MCP server refused the call: the sign-in lacks the permission %s; %s", r.Scope, consoleHint)
 		}
 		return "the MCP server refused the call: the sign-in lacks a permission this call needs; " + consoleHint
+	case RefusalScopeNotDistributed:
+		return "the MCP server refused the call: it needs a permission your administrator does not distribute for this server. Signing in again does not change that"
 	default:
 		return "the MCP server refused the call (permission denied for this account). Signing in again does not change that"
 	}
@@ -407,4 +433,12 @@ func resultSucceeded(result json.RawMessage) bool {
 		}
 	}
 	return true
+}
+
+func keys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }

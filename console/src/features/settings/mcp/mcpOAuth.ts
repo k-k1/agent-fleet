@@ -14,14 +14,14 @@ export const OAUTH_REGISTRATIONS: readonly OAuthRegistration[] = ["preregistered
 
 // Why an upstream refused a call with 403 (agent: mcpreg.Refusal): a closed set of kinds and the few
 // fields that are safe to show. Never the upstream's own text.
-export type RefusalKind = "service_disabled" | "insufficient_scope" | "permission_denied";
+export type RefusalKind = "service_disabled" | "insufficient_scope" | "permission_denied" | "scope_not_distributed";
 export interface Refusal {
   kind: RefusalKind;
   service?: string; // service_disabled: the API host to enable
   scope?: string; // insufficient_scope: the permission asked for
   at: number; // unix seconds
 }
-const REFUSAL_KINDS: readonly RefusalKind[] = ["service_disabled", "insufficient_scope", "permission_denied"];
+const REFUSAL_KINDS: readonly RefusalKind[] = ["service_disabled", "insufficient_scope", "permission_denied", "scope_not_distributed"];
 
 // asRefusal reads a refusal defensively: an unknown kind is dropped, and the fields are text only.
 export function asRefusal(v: unknown): Refusal | undefined {

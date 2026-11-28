@@ -22,6 +22,8 @@ interface Fake {
   throwFor: string[];
   // The last refusal per server id, and the answer of a connection test.
   refusals: Record<string, unknown>;
+  // Step-up scopes asked for by one server's own tool (kept per server by the Agent).
+  stepUps: Record<string, string>;
   probe: Record<string, unknown>;
   holdClient?: Promise<void>;
 }
@@ -38,11 +40,12 @@ const statusOf = (id: string) => {
   const group = s.group && (fake.granted || peers.length > 0) ? "grp-" + s.group : undefined;
   if (!fake.granted || !s.group) return { serverId: id, state: "not_signed_in", grantGroup: fake.granted ? undefined : group, lastRefusal };
   const covered = fake.covers.includes(id);
+  const asked = covered ? fake.stepUps[id] : undefined;
   return {
     serverId: id,
-    state: covered ? "connected" : "needs_more_permission",
+    state: covered && !asked ? "connected" : "needs_more_permission",
     setChange: !covered || undefined,
-    stepUpScope: covered ? undefined : "s:new",
+    stepUpScope: covered ? asked : "s:new",
     scopes: ["s:a"],
     connectedAt: fake.connectedAt,
     pendingRegistration: fake.pendingReg ? "tenant" : undefined,
@@ -118,7 +121,7 @@ let root: Root, host: HTMLDivElement;
 const tab = { closed: false, close: vi.fn(), location: { href: "" }, opener: null };
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  fake = { servers: [def("a"), def("b"), def("solo", { group: "" })], granted: false, covers: [], reads: [], calls: [], tenantFetchedAt: 100, hold: {}, startNeedsClient: false, connectedAt: 1, pendingReg: false, throwFor: [], refusals: {}, probe: { ok: false, toolCount: 0, elapsedMs: 5, error: "OAuth required", oauth: { required: true, servers: [] } } };
+  fake = { servers: [def("a"), def("b"), def("solo", { group: "" })], granted: false, covers: [], reads: [], calls: [], tenantFetchedAt: 100, hold: {}, startNeedsClient: false, connectedAt: 1, pendingReg: false, throwFor: [], refusals: {}, stepUps: {}, probe: { ok: false, toolCount: 0, elapsedMs: 5, error: "OAuth required", oauth: { required: true, servers: [] } } };
   toasts.length = 0;
   vi.stubGlobal("open", vi.fn(() => tab));
   setLocale("en");
@@ -515,5 +518,51 @@ describe("refusals shown on the tab", () => {
     await click(button(solo(), "Test connection"));
     expect(solo().querySelector('[data-testid="mcp-probe-refusal"]')!.textContent).toContain("docsmcp.googleapis.com");
     expect(solo().querySelector('[data-testid="mcp-oauth-probe"] button')).toBeNull();
+  });
+});
+
+describe("a step-up is one server's", () => {
+  it("shows on the row of the server whose tool asked, not on the group panel or the other rows", async () => {
+    fake.servers = [def("a"), def("b"), def("c")];
+    fake.granted = true;
+    fake.covers = ["a", "b", "c"];
+    fake.stepUps = { b: "wide:mail" };
+    await mount();
+    const panel = groupPanel();
+    expect(panel.getAttribute("data-state")).toBe("connected");
+    expect(button(panel, "Approve the extra permission")).toBeUndefined();
+    expect(panel.textContent).not.toContain("wide:mail");
+    expect(diff(rowOf("A"))).toBeNull();
+    expect(diff(rowOf("C"))).toBeNull();
+    const own = diff(rowOf("B"))!;
+    expect(own.textContent).toContain("asked for more permission");
+    expect(own.textContent).toContain("wide:mail");
+    // Approving it asks through that server only.
+    await click(button(rowOf("B"), "Approve the extra permission"));
+    expect(starts()).toEqual([{ method: "POST", path: "api/mcp-servers/b/oauth/start", body: { scope: "s:a wide:mail" } }]);
+  });
+
+  it("a row whose latest refusal is for a scope the tenant does not distribute shows no approval beside it", async () => {
+    fake.servers = [def("a"), def("b")];
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    fake.stepUps = { b: "s:a" }; // an earlier tool's step-up
+    fake.refusals = { b: { kind: "scope_not_distributed", at: 1 } };
+    await mount();
+    expect(rowOf("B").querySelector('[data-testid="mcp-refusal"]')!.textContent).toContain("does not distribute");
+    expect(diff(rowOf("B"))).toBeNull();
+    expect(button(rowOf("B"), "Approve the extra permission")).toBeUndefined();
+  });
+
+  it("a step-up on every enabled member still leaves the group panel on the shared sign-in", async () => {
+    fake.servers = [def("a"), def("b")];
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    fake.stepUps = { a: "x", b: "y" };
+    await mount();
+    expect(groupPanel().getAttribute("data-state")).toBe("connected");
+    expect(groupPanel().querySelector('[data-testid="mcp-oauth-group-fix-rows"]')).toBeNull();
+    expect(diff(rowOf("A"))).toBeTruthy();
+    expect(diff(rowOf("B"))).toBeTruthy();
   });
 });

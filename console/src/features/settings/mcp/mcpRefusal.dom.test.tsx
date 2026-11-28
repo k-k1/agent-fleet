@@ -15,7 +15,7 @@ vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 
 const { ServerRow, ProbeView } = await import("./mcpServerRow.tsx");
 const { setLocale } = await import("../../../lib/i18n/index.ts");
-import type { McpServer } from "./mcpWire.ts";
+import type { McpServer, ProbeResult } from "./mcpWire.ts";
 
 let root: Root, host: HTMLDivElement;
 beforeEach(() => {
@@ -34,10 +34,10 @@ const server: McpServer = {
   id: "mcp-1", name: "docs", origin: "tenant", transport: "http", url: "https://docsmcp.googleapis.com/mcp/v1self",
   auth: "oauth", enabled: true, targets: { assistant: true, session: true }, editable: false, ready: true,
 };
-const mount = async (locale: "en" | "ja" = "en") => {
+const mount = async (locale: "en" | "ja" = "en", probe?: ProbeResult) => {
   setLocale(locale);
   await act(async () =>
-    root.render(<ServerRow s={server} egress={null} onProposed={() => {}} onEdit={() => {}} onTest={() => {}} onToggle={() => {}} onDelete={() => {}} onEnterSecrets={() => {}} />),
+    root.render(<ServerRow s={server} probe={probe} egress={null} onProposed={() => {}} onEdit={() => {}} onTest={() => {}} onToggle={() => {}} onDelete={() => {}} onEnterSecrets={() => {}} />),
   );
   await act(async () => {});
 };
@@ -50,6 +50,21 @@ describe("the row of a refused server", () => {
     expect(host.querySelector('[data-testid="mcp-oauth-panel"]')!.getAttribute("data-state")).toBe("connected");
     expect(note()!.textContent).toContain("docsmcp.googleapis.com");
     expect(note()!.textContent).toContain("not enabled in the Cloud project");
+  });
+
+  it("says a permission the tenant does not distribute is needed, and offers nothing", async () => {
+    status = { state: "connected", lastRefusal: { kind: "scope_not_distributed", at: 1 } };
+    await mount();
+    expect(note()!.textContent).toContain("does not distribute");
+    expect(Array.from(host.querySelectorAll("button")).some((b) => b.textContent?.trim() === "Approve the extra permission")).toBe(false);
+  });
+
+  it("offers no approval next to a permission the tenant does not distribute, even with an earlier step-up", async () => {
+    status = { state: "needs_more_permission", stepUpScope: "s:a", lastRefusal: { kind: "scope_not_distributed", at: 1 } };
+    await mount();
+    expect(note()!.textContent).toContain("does not distribute");
+    expect(host.querySelector('[data-testid="mcp-oauth-panel"]')!.getAttribute("data-state")).toBe("connected");
+    expect(Array.from(host.querySelectorAll("button")).some((b) => b.textContent?.trim() === "Approve the extra permission")).toBe(false);
   });
 
   it("says which permission the sign-in lacks", async () => {
@@ -87,6 +102,24 @@ describe("a step-up whose scope names are not published", () => {
     const again = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Approve the extra permission") as HTMLButtonElement;
     expect(again.disabled).toBe(false);
     expect(host.querySelector('[data-testid="mcp-oauth-panel"]')!.textContent).toContain("?");
+  });
+});
+
+describe("an earlier test result and the latest refusal", () => {
+  const oauthRequired: ProbeResult = { ok: false, toolCount: 0, elapsedMs: 5, error: "OAuth required", code: "oauth_required", oauth: { required: true, servers: [] } };
+  const probeSignIn = () => host.querySelector('[data-testid="mcp-oauth-probe"] button');
+
+  it("offers no sign-in from the test result once the latest refusal is for a permission the tenant does not distribute", async () => {
+    status = { state: "connected", lastRefusal: { kind: "scope_not_distributed", at: 1 } };
+    await mount("en", oauthRequired);
+    expect(host.querySelector('[data-testid="mcp-oauth-probe"]')).toBeTruthy(); // the result itself stays
+    expect(probeSignIn()).toBeNull();
+  });
+
+  it("still offers it when there is no such refusal", async () => {
+    status = { state: "not_signed_in" };
+    await mount("en", oauthRequired);
+    expect(probeSignIn()).toBeTruthy();
   });
 });
 

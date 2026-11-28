@@ -444,6 +444,7 @@ func updateGrantSecrets(fn func(*secrets.Data) error) error {
 		if err := fn(s); err != nil {
 			return err
 		}
+		pruneStepUps(s)
 		refusedMu.Lock()
 		defer refusedMu.Unlock()
 		for i := range s.MCPOAuth {
@@ -571,21 +572,128 @@ func noteInsufficientScopeGen(serverID, scope, gen, resource string) error {
 				return nil
 			}
 		}
+		// A tenant definition with explicit scopes (ADR 0146 decision 2): what its tool asked for beyond
+		// them is a permission the tenant does not distribute. Nothing is recorded, so no member is
+		// offered it; the row says so (RefusalScopeNotDistributed).
+		if d.Origin == OriginTenant && len(d.Scopes) > 0 && !scopesWithin(strings.Fields(scope), d.Scopes) {
+			return nil
+		}
+		now := oauthNow().Unix()
 		for i := range s.MCPOAuth {
 			if o := &s.MCPOAuth[i]; sameSignIn(o, g) {
-				// A shared grant's members may each ask for a different scope, and the next sign-in
-				// has to grant all of them: added to what is recorded, unless that would no longer
-				// fit one request. A grant of one server keeps the latest, as before.
-				// What has to fit is what the next sign-in sends: the granted scopes with all of it.
-				next := scope
-				if u := unionScope(o.StepUpScope, scope); len(o.Members) > 1 && validScope(unionScope(o.Scope, u)) {
-					next = u
+				// One record per server, the latest: what this server's tool asked for is the next
+				// sign-in's step-up for this server only. Records past their time are dropped here.
+				kept := o.StepUps[:0]
+				for _, su := range o.StepUps {
+					if su.ServerID != serverID && now-su.At < int64(stepUpTTL/time.Second) {
+						kept = append(kept, su)
+					}
 				}
-				o.StepUpScope = next
+				o.StepUps = append(kept, secrets.MCPOAuthStepUp{ServerID: serverID, Scope: scope, At: now})
 			}
 		}
 		return nil
 	})
+}
+
+// stepUpTTL is how long a recorded step-up is kept: a failure pattern of a Google API is held no
+// longer than the owner's decision on #5177 allows.
+const stepUpTTL = 30 * 24 * time.Hour
+
+// stepUpFor is the scope d's own tool asked for and g lacks, "" when none, past its time, or not valid
+// for the definition as it is now. Valid means: g serves d at its address (a member moved while the
+// record was kept is repaired by the set change, not by an old request), and for a tenant definition
+// with explicit scopes the record lies within them (the administrator may have limited them since).
+// A record from before step-ups were per server (StepUpScope) is not read: it has no server and no
+// time, and PruneStepUps drops it.
+func stepUpFor(g *secrets.MCPOAuthGrant, d ServerDef) string {
+	if _, serves := grantResource(g, d); !serves {
+		return ""
+	}
+	now := oauthNow().Unix()
+	for _, su := range g.StepUps {
+		if su.ServerID != d.ID || now-su.At >= int64(stepUpTTL/time.Second) {
+			continue
+		}
+		if d.Origin == OriginTenant && len(d.Scopes) > 0 && !scopesWithin(strings.Fields(su.Scope), d.Scopes) {
+			return ""
+		}
+		return su.Scope
+	}
+	return ""
+}
+
+// clampToDistributed keeps, of a scope list a start is about to ask for, only what a tenant
+// definition with explicit scopes distributes (and offline_access, which the sign-in adds itself):
+// the granted scopes of an older consent, or ones a caller sent, may be wider than the tenant now
+// allows, and a step-up must not ask for them again. Any other definition is left as it is.
+func clampToDistributed(d ServerDef, scope string) string {
+	if d.Origin != OriginTenant || len(d.Scopes) == 0 {
+		return scope
+	}
+	var keep []string
+	for _, tok := range strings.Fields(scope) {
+		if tok == "offline_access" || containsString(d.Scopes, tok) {
+			keep = append(keep, tok)
+		}
+	}
+	return strings.Join(keep, " ")
+}
+
+// PruneStepUps drops the step-up records past their 30 days and the old group-wide ones from the
+// store (the owner's decision on #5177): hiding them on read is not clearing them. It writes only
+// when something is to go.
+func PruneStepUps() error {
+	data, err := secrets.Load()
+	if err != nil {
+		return err
+	}
+	now := oauthNow().Unix()
+	stale := false
+	for i := range data.MCPOAuth {
+		g := &data.MCPOAuth[i]
+		stale = stale || g.StepUpScope != ""
+		for _, su := range g.StepUps {
+			stale = stale || now-su.At >= int64(stepUpTTL/time.Second)
+		}
+	}
+	if !stale {
+		return nil
+	}
+	return updateGrantSecrets(func(*secrets.Data) error { return nil }) // the pruning runs on every write
+}
+
+// pruneStepUps is that pruning, over a snapshot about to be written.
+func pruneStepUps(s *secrets.Data) {
+	now := oauthNow().Unix()
+	for i := range s.MCPOAuth {
+		g := &s.MCPOAuth[i]
+		g.StepUpScope = ""
+		kept := g.StepUps[:0]
+		for _, su := range g.StepUps {
+			if now-su.At < int64(stepUpTTL/time.Second) {
+				kept = append(kept, su)
+			}
+		}
+		g.StepUps = kept
+		if len(g.StepUps) == 0 {
+			g.StepUps = nil
+		}
+	}
+}
+
+// scopesWithin reports whether every asked scope is one of allowed.
+func scopesWithin(asked, allowed []string) bool {
+	for _, a := range asked {
+		found := false
+		for _, s := range allowed {
+			found = found || s == a
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // OAuthStatus is the Console's read of one server's grant. No token appears in it.
@@ -637,7 +745,8 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 		st.SharedWith = sharedNames(reg, d, g)
 		st.Issuer, st.Registration = g.Issuer, g.Registration
 		st.Scopes = splitScopes(g.Scope)
-		st.ExpiresAt, st.ConnectedAt, st.StepUpScope = g.ExpiresAt, g.ConnectedAt, g.StepUpScope
+		own := stepUpFor(g, d)
+		st.ExpiresAt, st.ConnectedAt, st.StepUpScope = g.ExpiresAt, g.ConnectedAt, own
 		res, serves := grantResource(g, d)
 		// A member whose token was issued for the others, or has run out, and that cannot renew it
 		// needs a sign-in.
@@ -648,8 +757,8 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 			st.State = OAuthStateSignInAgain
 		case !serves || len(missing) > 0:
 			st.State, st.SetChange = OAuthStateNeedsMoreOAu, true
-			st.StepUpScope = unionScope(g.StepUpScope, strings.Join(missing, " "))
-		case g.StepUpScope != "":
+			st.StepUpScope = unionScope(own, strings.Join(missing, " "))
+		case own != "":
 			st.State = OAuthStateNeedsMoreOAu
 		default:
 			st.State = OAuthStateConnected

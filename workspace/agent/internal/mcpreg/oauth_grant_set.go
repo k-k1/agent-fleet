@@ -283,6 +283,43 @@ func memberStillValid(reg Registry, m secrets.MCPOAuthGrantMember, group string)
 	return err == nil && grantGroup(d) == group && relayBound(m.Resource, u)
 }
 
+// lookupDef is the definition with that id in reg, and whether there is one (defIn returns a bare
+// definition carrying only the id for one that is not).
+func lookupDef(reg Registry, id string) (ServerDef, bool) {
+	for _, d := range reg.Servers {
+		if d.ID == id {
+			return d, true
+		}
+	}
+	return ServerDef{}, false
+}
+
+// scopesStillDistributed reports whether what the sign-in p asked for still lies within what the
+// tenant now distributes. For every member the sign-in was started with, kept in the grant or not,
+// whose definition is still a tenant one with explicit scopes, the scopes it was asked with must be
+// among them. And when the signing server itself now has explicit scopes, everything in p.scope that
+// no member's own scopes account for (what discovery or a step-up added on the signing server's
+// behalf) must be among its scopes: a peer without explicit scopes asks for none of that.
+func scopesStillDistributed(reg Registry, p *pendingAuth) bool {
+	accounted := map[string]bool{"offline_access": true}
+	for _, m := range p.members {
+		for _, sc := range m.Scopes {
+			accounted[sc] = true
+		}
+		if cur, ok := lookupDef(reg, m.ServerID); ok && cur.Origin == OriginTenant && len(cur.Scopes) > 0 && !scopesWithin(m.Scopes, cur.Scopes) {
+			return false
+		}
+	}
+	if cur, ok := lookupDef(reg, p.serverID); ok && cur.Origin == OriginTenant && len(cur.Scopes) > 0 {
+		for _, tok := range strings.Fields(p.scope) {
+			if !accounted[tok] && !containsString(cur.Scopes, tok) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // memberResources are the members' resources, deduplicated as whole strings (a URL may hold a
 // comma, so it is never split).
 func memberResources(members []secrets.MCPOAuthGrantMember) []string {

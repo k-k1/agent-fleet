@@ -368,6 +368,11 @@ const RELAY_NOTE = {
   needs_more_permission: "mcp.oauth_relay_note_connected",
 } as const satisfies Record<OAuthState, string>;
 
+// stepUpHidden: the server's latest refusal was for a permission its tenant does not distribute. A
+// step-up recorded for an earlier tool is not offered next to that, where the approval would read as
+// the answer to it; the set-change repair (setChange) is a separate condition and stays.
+export const stepUpHidden = (st: OAuthStatus | null | undefined) => st?.lastRefusal?.kind === "scope_not_distributed";
+
 // The servers one shared sign-in covers, when the panel stands for all of them rather than one.
 export interface OAuthGroupInfo {
   names: string[];
@@ -387,7 +392,10 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
   // On the MCP tab the first read has not answered yet: nothing is said rather than "Not signed
   // in", which the answer may contradict a moment later.
   if (!flow.active || flow.loading) return null;
-  const state = status?.state ?? "not_signed_in";
+  // A step-up is one server's (its row offers it), so it does not change the state of the shared
+  // sign-in the group panel stands for; a change of the set (setChange) still does.
+  const rawState = status?.state ?? "not_signed_in";
+  const state: OAuthState = (group || stepUpHidden(status)) && rawState === "needs_more_permission" && !status?.setChange ? "connected" : rawState;
   const signedIn = state === "connected" || state === "sign_in_again" || state === "needs_more_permission";
   const again = state === "sign_in_again";
   const stepUp = stepUpRequest(status);
@@ -574,11 +582,14 @@ export function GroupOAuthPanel({ rep, members, block }: { rep: McpServer; membe
 export function OAuthRowDiff({ flow, enabled }: { flow: OAuthFlow; enabled: boolean }) {
   const tr = useT();
   const { status, busy } = flow;
-  if (!flow.active || !status?.setChange) return null;
+  // Either the grant does not cover this server as it is now, or this server's own tool asked for a
+  // permission (a step-up is kept per server: no other member is told about it).
+  const asked = status?.state === "needs_more_permission" && !status.setChange && !stepUpHidden(status);
+  if (!flow.active || !(status?.setChange || asked)) return null;
   const stepUp = stepUpRequest(status);
   return (
     <div className="mcp-oauth-diff ps-note ps-note-warn" data-testid="mcp-oauth-row-diff">
-      <span>{tr("mcp.oauth_row_not_covered")}</span>
+      <span>{asked ? tr("mcp.oauth_row_stepup", { scope: status?.stepUpScope || "?" }) : tr("mcp.oauth_row_not_covered")}</span>
       {!enabled && <span data-testid="mcp-oauth-row-off">{tr("mcp.oauth_row_off")}</span>}
       {enabled && <button className="primary mcp-btn" disabled={busy || !stepUp.ok} onClick={() => stepUp.ok && void flow.signIn({ scope: stepUp.scope })}>
         {tr("mcp.oauth_btn_stepup")}
@@ -597,6 +608,8 @@ export function refusalText(tr: ReturnType<typeof useT>, r: Refusal): string {
       return r.service ? tr("mcp.refusal_service_disabled", { service: r.service }) : tr("mcp.refusal_service_disabled_any");
     case "insufficient_scope":
       return r.scope ? tr("mcp.refusal_insufficient_scope", { scope: r.scope }) : tr("mcp.refusal_insufficient_scope_any");
+    case "scope_not_distributed":
+      return tr("mcp.refusal_scope_not_distributed");
     default:
       return tr("mcp.refusal_permission_denied");
   }

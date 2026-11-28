@@ -222,14 +222,15 @@ func TestSharedGrantSetChangesNeedMorePermission(t *testing.T) {
 }
 
 // The step-up button sends the granted scopes plus what is missing; the definitions' scopes are
-// added to it, so a member is never left short by a sign-in started from another.
+// added to it, so a member is never left short by a sign-in started from another. A scope the
+// tenant's explicit scopes do not include (s:extra) is not asked for, whoever sent it.
 func TestSharedGrantStepUpKeepsEveryDefinitionScope(t *testing.T) {
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	c := publicClient(f)
 	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"))
 	_, q := mustStart(t, "t-a", startReq(func(r *StartRequest) { r.Scope = "s:extra" }))
-	if got := sorted(splitScopes(q.Get("scope"))); !reflect.DeepEqual(got, []string{"s:a", "s:b", "s:extra"}) {
+	if got := sorted(splitScopes(q.Get("scope"))); !reflect.DeepEqual(got, []string{"offline_access", "s:a", "s:b"}) {
 		t.Fatalf("scope = %q", q.Get("scope"))
 	}
 }
@@ -621,12 +622,13 @@ func TestSharedSignInKeepsTheSignersChallengeScope(t *testing.T) {
 	}
 }
 
-// Two members of a shared grant that each step up keep both scopes for the next sign-in.
-func TestSharedGrantStepUpsAccumulate(t *testing.T) {
+// A step-up is one server's: two members that each ask keep their own, and a start from one asks
+// for its own alone (ADR 0146 decision 4, owner's decision on #5447).
+func TestSharedGrantStepUpsAreKeptPerServer(t *testing.T) {
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	c := publicClient(f)
-	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c), grantSetDef("t-c", f.url("/c/mcp"), c))
 	signInVia(t, f, "t-a")
 	if err := NoteInsufficientScope("t-a", "x"); err != nil {
 		t.Fatal(err)
@@ -634,8 +636,21 @@ func TestSharedGrantStepUpsAccumulate(t *testing.T) {
 	if err := NoteInsufficientScope("t-b", "y"); err != nil {
 		t.Fatal(err)
 	}
-	if got := recordedStepUp("t-a"); got != "x y" {
-		t.Fatalf("step-up = %q", got)
+	for id, want := range map[string]string{"t-a": "x", "t-b": "y", "t-c": ""} {
+		if got := recordedStepUp(id); got != want {
+			t.Errorf("%s: step-up = %q, want %q", id, got, want)
+		}
+	}
+	if st := statusOf(t, "t-c"); st.State != OAuthStateConnected || st.StepUpScope != "" {
+		t.Errorf("a member that asked for nothing reads %+v", st)
+	}
+	if st := statusOf(t, "t-b"); st.State != OAuthStateNeedsMoreOAu || st.SetChange {
+		t.Errorf("the member that asked reads %+v", st)
+	}
+	_, q := mustStart(t, "t-a", startReq(nil))
+	got := splitScopes(q.Get("scope"))
+	if !containsString(got, "x") || containsString(got, "y") {
+		t.Errorf("a start from t-a asked for %q: its own step-up, not t-b's", q.Get("scope"))
 	}
 }
 
@@ -1217,30 +1232,222 @@ func TestDisconnectOfAnOwnSignInLeavesTheGroup(t *testing.T) {
 	}
 }
 
-// Step-up scopes of a shared grant accumulate only while the next sign-in's request (the granted
-// scopes and all of them) fits.
-func TestSharedStepUpCountsTheGrantedScopes(t *testing.T) {
+// What a tenant definition with explicit scopes was refused for beyond them is recorded as no
+// step-up on anyone; a definition without scopes, or a member's own server, records it for that
+// server only (owner's decision on #5447).
+func TestStepUpOutsideATenantsExplicitScopesIsNotRecorded(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t,
+		grantSetDef("t-a", f.url("/mcp"), c, "s:a"),   // explicit scopes
+		grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"), // explicit scopes
+		grantSetDef("t-n", f.url("/n/mcp"), c),        // none
+	)
+	signInVia(t, f, "t-a")
+	for id, scope := range map[string]string{"t-a": "s:a other", "t-b": "wide:mail", "t-n": "wide:mail"} {
+		if err := NoteInsufficientScope(id, scope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string]string{"t-a": "", "t-b": "", "t-n": "wide:mail"} {
+		if got := recordedStepUp(id); got != want {
+			t.Errorf("%s: step-up = %q, want %q", id, got, want)
+		}
+	}
+	for _, id := range []string{"t-a", "t-b"} {
+		if st := statusOf(t, id); st.State != OAuthStateConnected {
+			t.Errorf("%s: %+v, a scope the tenant does not distribute must not read as needing more permission", id, st)
+		}
+	}
+	// A scope inside the distributed ones is recorded as before.
+	if err := NoteInsufficientScope("t-a", "s:a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedStepUp("t-a"); got != "s:a" {
+		t.Errorf("an in-scope step-up = %q", got)
+	}
+}
+
+// A step-up record is dropped after 30 days and ends with a disconnect; a grant recorded before
+// step-ups were per server keeps its record for its own server only.
+func TestStepUpRecordEndsAfter30DaysAndWithTheGrant(t *testing.T) {
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	c := publicClient(f)
 	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
 	signInVia(t, f, "t-a")
-	granted := strings.Repeat("g", 800)
+	now := time.Now()
+	oauthNow = func() time.Time { return now }
+	if err := NoteInsufficientScope("t-a", "x"); err != nil {
+		t.Fatal(err)
+	}
+	oauthNow = func() time.Time { return now.Add(29 * 24 * time.Hour) }
+	if got := recordedStepUp("t-a"); got != "x" {
+		t.Fatalf("after 29 days: %q", got)
+	}
+	oauthNow = func() time.Time { return now.Add(31 * 24 * time.Hour) }
+	if got := recordedStepUp("t-a"); got != "" {
+		t.Fatalf("after 31 days: %q", got)
+	}
+	if st := statusOf(t, "t-a"); st.State == OAuthStateNeedsMoreOAu && !st.SetChange {
+		t.Errorf("an expired step-up still shows: %+v", st)
+	}
+	// A new record prunes the expired ones of other servers, and a disconnect removes the rest.
+	oauthNow = func() time.Time { return now }
+	if err := NoteInsufficientScope("t-b", "y"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DisconnectOAuth(context.Background(), "t-a"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := secrets.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range data.MCPOAuth {
+		if len(g.StepUps) > 0 {
+			t.Errorf("a record outlived the disconnect: %+v", g.StepUps)
+		}
+	}
+}
+
+// A step-up recorded before they were per server: a shared grant's group-wide one belongs to no
+// server and is not shown. (A grant of one server keeps its own: TestStepUpStatusAndScope.)
+// A step-up recorded before they were per server has no server and no time: it is read for nobody,
+// of a shared grant or of one server, and the next prune drops it.
+func TestLegacyStepUpIsNeverRead(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	signInVia(t, f, "t-a")
+	if err := secrets.Update(func(s *secrets.Data) error { s.MCPOAuth[0].StepUpScope = "old"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"t-a", "t-b"} {
+		if st := statusOf(t, id); st.State != OAuthStateConnected {
+			t.Errorf("%s: a legacy step-up is shown: %+v", id, st)
+		}
+	}
+	// A grant of one server (a sign-in of its own, as before groups) likewise.
+	own := signedIn(t, newASFake(t, nil))
 	if err := secrets.Update(func(s *secrets.Data) error {
-		s.MCPOAuth[0].Scope = granted
+		for i := range s.MCPOAuth {
+			if s.MCPOAuth[i].ServerID == own {
+				s.MCPOAuth[i].StepUpScope = "old"
+			}
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	x, y := strings.Repeat("x", 150), strings.Repeat("y", 150)
-	if err := NoteInsufficientScope("t-a", x); err != nil {
+	if st := statusOf(t, own); st.State != OAuthStateConnected {
+		t.Errorf("a one-server grant's legacy step-up is shown: %+v", st)
+	}
+	if err := PruneStepUps(); err != nil {
 		t.Fatal(err)
 	}
-	if err := NoteInsufficientScope("t-b", y); err != nil {
+	data, _ := secrets.Load()
+	for _, g := range data.MCPOAuth {
+		if g.StepUpScope != "" {
+			t.Errorf("a legacy step-up stayed in the store: %+v", g)
+		}
+	}
+}
+
+// What is recorded stays valid only for the definition as it is now: an administrator who limits the
+// scopes later, or moves the member, ends the offer (and the next start does not ask for it).
+func TestStepUpIsReadOnlyForTheDefinitionAsItIsNow(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	signInVia(t, f, "t-a")
+	if err := NoteInsufficientScope("t-a", "wide:mail"); err != nil {
 		t.Fatal(err)
 	}
-	if got := recordedStepUp("t-a"); got != y {
-		t.Fatalf("step-up of %d bytes, want the latest alone", len(got))
+	if err := NoteInsufficientScope("t-b", "wide:drive"); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedStepUp("t-a"); got != "wide:mail" {
+		t.Fatalf("before: %q", got)
+	}
+	// The administrator now distributes explicit scopes for t-a, and moves t-b.
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b-moved/mcp"), c))
+	if got := recordedStepUp("t-a"); got != "" {
+		t.Errorf("a record outside the tenant's scopes is still read: %q", got)
+	}
+	if st := statusOf(t, "t-a"); st.State == OAuthStateNeedsMoreOAu && !st.SetChange {
+		t.Errorf("t-a still offers the approval: %+v", st)
+	}
+	_, q := mustStart(t, "t-a", startReq(nil))
+	if strings.Contains(q.Get("scope"), "wide:mail") {
+		t.Errorf("a start asked for what the tenant no longer distributes: %q", q.Get("scope"))
+	}
+	// t-b was moved: the grant does not serve it at the new address, so the old request is not read;
+	// the repair is the set change's.
+	if got := recordedStepUp("t-b"); got != "" {
+		t.Errorf("a moved member's old request is read: %q", got)
+	}
+	if st := statusOf(t, "t-b"); !st.SetChange || strings.Contains(st.StepUpScope, "wide:drive") {
+		t.Errorf("t-b: %+v", st)
+	}
+}
+
+// An older consent or a caller may carry scopes wider than a tenant's explicit ones; a start for such
+// a definition never asks for them again.
+func TestStartForAnExplicitTenantDefinitionAsksOnlyForWhatItDistributes(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"))
+	signInVia(t, f, "t-a")
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth[0].Scope = "s:a wide:mail offline_access"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, q := mustStart(t, "t-a", startReq(func(r *StartRequest) { r.Scope = "s:a wide:mail" }))
+	if strings.Contains(q.Get("scope"), "wide:mail") || !strings.Contains(q.Get("scope"), "s:a") {
+		t.Errorf("scope = %q", q.Get("scope"))
+	}
+}
+
+// The 30 days are enforced in the store: the next write or the poll's prune removes the record.
+func TestStepUpRecordIsPrunedFromTheStore(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	signInVia(t, f, "t-a")
+	now := time.Now()
+	oauthNow = func() time.Time { return now }
+	if err := NoteInsufficientScope("t-a", "x"); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() int {
+		data, err := secrets.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, g := range data.MCPOAuth {
+			n += len(g.StepUps)
+		}
+		return n
+	}
+	oauthNow = func() time.Time { return now.Add(29 * 24 * time.Hour) }
+	if err := PruneStepUps(); err != nil || stored() != 1 {
+		t.Fatalf("after 29 days: %d records (%v)", stored(), err)
+	}
+	oauthNow = func() time.Time { return now.Add(31 * 24 * time.Hour) }
+	if stored() != 1 {
+		t.Fatal("reading is not what removes it")
+	}
+	if err := PruneStepUps(); err != nil || stored() != 0 {
+		t.Fatalf("after 31 days and a prune: %d records (%v)", stored(), err)
 	}
 }
 
@@ -1656,5 +1863,116 @@ func TestStatusGrantGroupSeparatesClients(t *testing.T) {
 		if k1 == hex.EncodeToString(sum[:])[:len(k1)] {
 			t.Errorf("%s: digest is an unkeyed hash", tag)
 		}
+	}
+}
+
+// The tenant narrows a definition's scopes while the start's discovery is out: the authorization
+// URL is built from the definition read afterwards, never from the one read before.
+func TestStartUsesTheDefinitionAsItIsAfterDiscovery(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a", "wide:mail"))
+	startDiscovered = func() { distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a")) }
+	t.Cleanup(func() { startDiscovered = nil })
+	_, q := mustStart(t, "t-a", startReq(nil))
+	if strings.Contains(q.Get("scope"), "wide:mail") || !strings.Contains(q.Get("scope"), "s:a") {
+		t.Fatalf("scope = %q", q.Get("scope"))
+	}
+}
+
+// The tenant narrows a member's scopes while the member is in the browser: the sign-in that was
+// started with the wider ones is not completed, nothing is stored, and no code is spent on a token.
+func TestCompleteRefusesAConsentWiderThanTheTenantNowDistributes(t *testing.T) {
+	for name, narrow := range map[string]string{"the signing server": "t-a", "a member of the group": "t-b"} {
+		t.Run(name, func(t *testing.T) {
+			resetOAuthState(t)
+			f := newASFake(t, nil)
+			c := publicClient(f)
+			wide := func(id, path string) ServerDef { return grantSetDef(id, f.url(path), c, "s:"+id, "wide:"+id) }
+			distributeSet(t, wide("t-a", "/mcp"), wide("t-b", "/b/mcp"))
+			req := startReq(nil)
+			mustStart(t, "t-a", req)
+			tokensBefore := len(f.tokens)
+			// The tenant now distributes only s:<id> for the chosen one.
+			defs := map[string]ServerDef{"t-a": wide("t-a", "/mcp"), "t-b": wide("t-b", "/b/mcp")}
+			defs[narrow] = grantSetDef(narrow, f.url(map[string]string{"t-a": "/mcp", "t-b": "/b/mcp"}[narrow]), c, "s:"+narrow)
+			distributeSet(t, defs["t-a"], defs["t-b"])
+			_, err := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+			if err == nil {
+				t.Fatal("a consent wider than the policy was stored")
+			}
+			if grantCount(t) != 0 || len(f.tokens) != tokensBefore {
+				t.Errorf("%d grants stored, %d token requests (want 0 and %d)", grantCount(t), len(f.tokens), tokensBefore)
+			}
+		})
+	}
+}
+
+// What discovery was given must still be the definition when it returns: a server that was deleted,
+// re-pointed or given another client meanwhile gets no authorization URL made from the old answer.
+func TestStartRefusesAnAnswerForADefinitionThatChangedDuringDiscovery(t *testing.T) {
+	c := func(f *asFake) *secrets.MCPTenantClient { return publicClient(f) }
+	for name, change := range map[string]func(f *asFake) []ServerDef{
+		"deleted":    func(f *asFake) []ServerDef { return []ServerDef{grantSetDef("t-other", f.url("/o/mcp"), c(f))} },
+		"re-pointed": func(f *asFake) []ServerDef { return []ServerDef{grantSetDef("t-a", f.url("/elsewhere/mcp"), c(f))} },
+		"other client": func(f *asFake) []ServerDef {
+			return []ServerDef{grantSetDef("t-a", f.url("/mcp"), &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp-2"})}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetOAuthState(t)
+			f := newASFake(t, nil)
+			distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c(f), "s:a"))
+			startDiscovered = func() { distributeSet(t, change(f)...) }
+			t.Cleanup(func() { startDiscovered = nil })
+			if res, err := StartOAuth(context.Background(), "t-a", startReq(nil)); err == nil {
+				t.Fatalf("an authorization URL was made from the old answer: %s", res.AuthorizeURL)
+			}
+		})
+	}
+}
+
+// The signing server asked for discovery's scopes while it had none of its own; a peer without
+// explicit scopes is no licence for them. If the signing server is given explicit scopes while the
+// browser is away, the wider consent is not stored.
+func TestCompleteRefusesDiscoveryScopesOnceTheSigningServerIsExplicit(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	req := startReq(nil)
+	mustStart(t, "t-a", req)
+	tokens := len(f.tokens)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c))
+	if _, err := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err == nil {
+		t.Fatal("discovery's scopes were stored for a signing server that now distributes explicit ones")
+	}
+	if grantCount(t) != 0 || len(f.tokens) != tokens {
+		t.Errorf("%d grants, %d token requests (want 0, %d)", grantCount(t), len(f.tokens), tokens)
+	}
+}
+
+// A member the sign-in was started for stays part of the check after it left the grant: with A, B and
+// C started together, B moved and narrowed, and C kept, B's start-time scopes are still in the consent.
+func TestCompleteChecksAMemberThatLeftTheGrant(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	def := func(id, path string, extra ...string) ServerDef {
+		return grantSetDef(id, f.url(path), c, append([]string{"s:" + id}, extra...)...)
+	}
+	// A and C have no explicit scopes (nothing of the check rests on them); B does.
+	plain := func(id, path string) ServerDef { return grantSetDef(id, f.url(path), c) }
+	distributeSet(t, plain("t-a", "/mcp"), def("t-b", "/b/mcp", "wide:b"), plain("t-c", "/c/mcp"))
+	req := startReq(nil)
+	mustStart(t, "t-a", req)
+	tokens := len(f.tokens)
+	distributeSet(t, plain("t-a", "/mcp"), def("t-b", "/b-moved/mcp"), plain("t-c", "/c/mcp")) // moved, and narrowed
+	if _, err := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err == nil {
+		t.Fatal("a consent with a moved member's scopes, narrowed since, was stored")
+	}
+	if grantCount(t) != 0 || len(f.tokens) != tokens {
+		t.Errorf("%d grants, %d token requests (want 0, %d)", grantCount(t), len(f.tokens), tokens)
 	}
 }
