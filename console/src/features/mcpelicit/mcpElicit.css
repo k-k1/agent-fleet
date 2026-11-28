@@ -87,3 +87,10 @@
   font-size: 12px;
   font-weight: normal;
 }
+
+.mcp-elicit-translate {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}

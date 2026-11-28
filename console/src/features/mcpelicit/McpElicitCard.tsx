@@ -6,6 +6,8 @@ import { Icon } from "../../ui/Icon.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { SessionLink } from "../awsconfirm/AwsConfirmCard.tsx";
 import { indentJSON, optionTexts, visible } from "./format.ts";
+import { TranslateToggle } from "../mirror/transcript/blocks.tsx";
+import { useElicitView } from "./translate.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { live, ownerKey, useMcpElicitStore, type McpElicitChoices, type McpElicitation } from "./store.ts";
 import "./mcpElicit.css";
@@ -73,6 +75,9 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
   const busy = useMcpElicitStore((s) => Object.hasOwn(s.answering, e.id));
   const until = useMcpElicitStore((s) => s.until.get(e.id));
   const [chosen, setChosen] = useState<Chosen>(() => new Map());
+  // The server's words in the reader's language, for the eye only: choices are kept and sent by
+  // option value, whatever label is on screen (translate.ts).
+  const view = useElicitView(e);
   // Radio groups are document-wide outside a form: each field gets its own group, by position,
   // and two cards of one call (a split pane) get different prefixes.
   const group = useId();
@@ -126,17 +131,23 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
           <pre className="mcp-elicit-args">{indentJSON(e.arguments)}</pre>
         </div>
       ) : null}
+      {view.translate ? (
+        <div className="mcp-elicit-translate">
+          <TranslateToggle view={view.translate} />
+        </div>
+      ) : null}
       {e.inputs.map((input, ii) => (
         <div key={input.key} className="mcp-elicit-section">
-          {input.message ? <div className="mcp-elicit-message">{visible(input.message)}</div> : null}
+          {input.message ? <div className="mcp-elicit-message">{visible(view.message(ii) ?? input.message)}</div> : null}
           {input.fields.map((f, fi) => {
-            const texts = optionTexts(f);
+            const shownField = view.field(e, ii, fi);
+            const texts = optionTexts(shownField);
             const chosenValue = chosen.get(input.key)?.get(f.name);
             const name = `${group}-${ii}-${fi}`;
             return (
               <fieldset key={f.name} className="mcp-elicit-field" disabled={busy}>
                 <legend>
-                  {visible(f.title || f.name)}
+                  {visible(view.title(ii, fi) || f.title || f.name)}
                   {f.required ? null : <span className="mcp-elicit-sub"> {tr("mcpelicit.optional")}</span>}
                   {/* Taking back an optional choice is a button, not one more option: an option
                       could carry any label, this one's included. A legend's controls are outside
@@ -153,7 +164,7 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
                   ) : null}
                 </legend>
                 {f.options.map((o, i) => (
-                  <label key={o.value}>
+                  <label key={o.value} title={shownField.options[i].label !== o.label ? tr("mcpelicit.original_label", { label: visible(o.label) }) : undefined}>
                     <input type="radio" name={name} checked={chosenValue === o.value} onChange={() => pick(input.key, f.name, o.value)} />
                     {texts[i]}
                   </label>

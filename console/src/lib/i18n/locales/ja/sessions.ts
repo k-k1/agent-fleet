@@ -1096,6 +1096,10 @@ export const sessions = {
   "mcpelicit.send": "回答を送る",
   "mcpelicit.decline": "断る",
   "mcpelicit.answer_failed": "確認に答えられませんでした: {reason}",
+  "mcpelicit.choice.allow_once": "今回だけ許可",
+  "mcpelicit.choice.deny_once": "許可しない",
+  "mcpelicit.choice.allow_tool_always": "このツールを常に許可",
+  "mcpelicit.original_label": "サーバーの原文: {label}",
 
   // === Launch dialog under the credential policy (ADR 0138 D10a, D11b) ===
   "launch.no_route_line": "使えるモデルの経路がありません。管理者に問い合わせてください。",

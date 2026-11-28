@@ -1086,6 +1086,10 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "mcpelicit.send": "Send answer",
   "mcpelicit.decline": "Decline",
   "mcpelicit.answer_failed": "Could not answer the confirmation: {reason}",
+  "mcpelicit.choice.allow_once": "Allow once",
+  "mcpelicit.choice.deny_once": "Don't allow",
+  "mcpelicit.choice.allow_tool_always": "Always allow this tool",
+  "mcpelicit.original_label": "As the server wrote it: {label}",
 
   // === Launch dialog under the credential policy (ADR 0138 D10a, D11b) ===
   "launch.no_route_line": "No model route is available to you. Ask your administrator.",
