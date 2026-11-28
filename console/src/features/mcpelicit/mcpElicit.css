@@ -94,3 +94,8 @@
   align-items: center;
   gap: 6px;
 }
+
+.mcp-elicit-orig {
+  font-size: 0.85em;
+  opacity: 0.75;
+}

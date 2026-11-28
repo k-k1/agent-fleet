@@ -1089,7 +1089,9 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "mcpelicit.choice.allow_once": "Allow once",
   "mcpelicit.choice.deny_once": "Don't allow",
   "mcpelicit.choice.allow_tool_always": "Always allow this tool",
-  "mcpelicit.original_label": "As the server wrote it: {label}",
+  "mcpelicit.machine_translated": "Machine translation. The server's own text is shown under or next to each line.",
+  "mcpelicit.original_text": "Server's text: {text}",
+  "mcpelicit.original_choice": "Server's text: {label} (value {value})",
 
   // === Launch dialog under the credential policy (ADR 0138 D10a, D11b) ===
   "launch.no_route_line": "No model route is available to you. Ask your administrator.",

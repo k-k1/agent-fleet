@@ -16,11 +16,12 @@
 // from a label, and the tool, server, origin and arguments never pass through here.
 import { t, useLocale, type MsgKey } from "../../lib/i18n/index.ts";
 import { useSettings } from "../../lib/settings.ts";
-import { useQuestionTranslate, type QuestionTranslateView } from "../mirror/questionTranslate.ts";
+import { translationMarkers, useQuestionTranslate, type QuestionTranslateView } from "../mirror/questionTranslate.ts";
 import { targetLang } from "../mirror/translate.ts";
 import type { Question } from "../mirror/transcript/types.ts";
 import { useTranslate } from "../mirror/useTranslate.ts";
-import type { McpElicitation, McpElicitField } from "./store.ts";
+import { ownerKey, type McpElicitation } from "./store.ts";
+import type { TranscriptTranslateWiring } from "../mirror/useTranslate.ts";
 
 // Values Google's confirmation forms are known to offer (ADR 0146). The per-email value ("Always
 // allow for this email") is not listed: its exact spelling has not been read from a live form
@@ -50,6 +51,32 @@ export function catalogLabel(e: McpElicitation, value: string): string | undefin
   return t(KNOWN_CHOICES[value]);
 }
 
+// Heads every request of this card (an inline code line the parser drops, and prose detection
+// skips), so its text, and the cache entry for it, can never be the question card's.
+export const HEAD = "`MCP.confirm`";
+
+// The server's text goes into the question card's marked layout. A line of it that starts like a
+// marker would, after a faithful translation, read as a second copy of that marker and could
+// put its body under another option; such a line is escaped on the way out (the model keeps the
+// backslash or drops it, and a dropped one is caught by guardReply).
+const esc = (s: string | undefined) => s?.replace(/^([ \t]*)(`Q\d+\.)/gm, "$1\\$2");
+
+/** guardReply gives a reply back only when every marker in it was asked for exactly once. A
+ *  marker twice, or one the request never had, means the text of the server got a say in the
+ *  structure: the whole reply is dropped and the card shows its originals. (A marker missing is
+ *  fine; the repair pass and the original cover it.) */
+export function guardReply(source: string, reply: string | undefined): string | undefined {
+  if (reply === undefined) return undefined;
+  const asked = new Set(translationMarkers(source));
+  const got = translationMarkers(reply);
+  return got.length === new Set(got).size && got.every((m) => asked.has(m)) ? reply : undefined;
+}
+
+/** guardTx is tx with every reply read through guardReply. */
+function guardTx(tx: TranscriptTranslateWiring | undefined): TranscriptTranslateWiring | undefined {
+  return tx && { ...tx, get: (text) => guardReply(text, tx.get(text)) };
+}
+
 /** A card position: input index and field index (-1 for an input's message alone). */
 type Slot = { ii: number; fi: number };
 
@@ -62,15 +89,15 @@ export function elicitQuestions(e: McpElicitation): { questions: Question[]; slo
   const slots: Slot[] = [];
   e.inputs.forEach((input, ii) => {
     if (!input.fields.length) {
-      questions.push({ question: input.message });
+      questions.push({ question: esc(input.message) });
       slots.push({ ii, fi: -1 });
       return;
     }
     input.fields.forEach((f, fi) => {
       questions.push({
-        header: f.title,
-        question: fi === 0 ? input.message : undefined,
-        options: f.options.map((o) => ({ label: catalogLabel(e, o.value) !== undefined ? "" : o.label })),
+        header: esc(f.title),
+        question: fi === 0 ? esc(input.message) : undefined,
+        options: f.options.map((o) => ({ label: catalogLabel(e, o.value) !== undefined ? "" : (esc(o.label) ?? "") })),
       });
       slots.push({ ii, fi });
     });
@@ -78,16 +105,28 @@ export function elicitQuestions(e: McpElicitation): { questions: Question[]; slo
   return { questions, slots };
 }
 
+/** How a shown label came to be: our catalogue's, the member's translation of the server's, or
+ *  the server's own words. */
+export type LabelKind = "catalog" | "model" | "server";
+
 /** ElicitView is what the card reads its texts through. Every method falls back to the
- *  original, so a field whose translation is missing shows what the server wrote. */
+ *  original (undefined for a text, the server's label for an option), so a field whose
+ *  translation is missing or was refused shows what the server wrote. */
 export interface ElicitView {
   translate?: QuestionTranslateView;
+  /** Translations of the server's words, only while the translation is shown. */
   message: (ii: number) => string | undefined;
   title: (ii: number, fi: number) => string | undefined;
-  /** The field with each option's label as shown (a catalogue label, a translated one, or the
-   *  server's own). Values are untouched. */
-  field: (e: McpElicitation, ii: number, fi: number) => McpElicitField;
+  /** Each option of a field as shown, value untouched. Our catalogue's labels do not depend on
+   *  the translation (its switch, its toggle, a session): a known value reads the same always. */
+  options: (e: McpElicitation, ii: number, fi: number) => Array<{ value: string; label: string; kind: LabelKind }>;
 }
+
+// The translation's text for a field, or undefined when it is the (escaped) original: nothing
+// was translated there, and what shows is the server's own text.
+const unesc = (s: string) => s.replace(/^([ \t]*)\\(`Q\d+\.)/gm, "$1$2");
+const translated = (got: string | undefined, sent: string | undefined) =>
+  got === undefined || got === sent ? undefined : unesc(got);
 
 export function useElicitView(e: McpElicitation): ElicitView {
   const settings = useSettings();
@@ -95,37 +134,42 @@ export function useElicitView(e: McpElicitation): ElicitView {
   // One language rule for every placement: the answer language when one is fixed, else the
   // Console's locale. A card in a toast has no mirror of its own, but its session still names
   // where a translation can be asked for. A call no session could be named for has none, so its
-  // text stays as the server wrote it (the known labels still read in the Console's language).
-  const tx = useTranslate({
+  // text stays as the server wrote it. The cache is scoped to the tenant and member the card
+  // was read for: session names are only unique within one.
+  const raw = useTranslate({
     session: e.session || "",
+    scope: ownerKey(),
     lang: targetLang(settings.outputLanguage, locale),
     enabled: settings.mirrorTranslateEnabled !== false,
     auto: settings.mirrorAutoTranslate === true,
   });
+  const tx = guardTx(raw);
   const { questions, slots } = elicitQuestions(e);
-  const view = useQuestionTranslate(tx, questions);
-  const shown = !view || view.shown; // nothing to toggle: the catalogue's labels are all there is
-  const at = (ii: number, fi: number) => {
-    const i = slots.findIndex((s) => s.ii === ii && s.fi === fi);
-    return i < 0 || !view?.shown ? undefined : view.questions[i];
+  const view = useQuestionTranslate(tx, questions, "", true, HEAD);
+  const shown = !!view?.shown;
+  const slot = (ii: number, fi: number) => slots.findIndex((s) => s.ii === ii && s.fi === fi);
+  const q = (ii: number, fi: number) => {
+    const i = slot(ii, fi);
+    return shown && i >= 0 ? { got: view!.questions[i], sent: questions[i] } : undefined;
   };
   return {
     translate: view,
     message: (ii) => {
-      const i = slots.findIndex((s) => s.ii === ii && (s.fi <= 0));
-      return i < 0 || !view?.shown ? undefined : view.questions[i].question;
+      const x = q(ii, e.inputs[ii].fields.length ? 0 : -1);
+      return x && translated(x.got.question, x.sent.question);
     },
-    title: (ii, fi) => at(ii, fi)?.header,
-    field: (e, ii, fi) => {
-      const f = e.inputs[ii].fields[fi];
-      const q = at(ii, fi);
-      return {
-        ...f,
-        options: f.options.map((o, oi) => {
-          const own = shown ? catalogLabel(e, o.value) : undefined;
-          return { value: o.value, label: own ?? q?.options?.[oi]?.label ?? o.label };
-        }),
-      };
+    title: (ii, fi) => {
+      const x = q(ii, fi);
+      return x && translated(x.got.header, x.sent.header);
+    },
+    options: (e, ii, fi) => {
+      const x = q(ii, fi);
+      return e.inputs[ii].fields[fi].options.map((o, oi) => {
+        const own = catalogLabel(e, o.value);
+        if (own !== undefined) return { value: o.value, label: own, kind: "catalog" as const };
+        const m = x && translated(x.got.options?.[oi]?.label, x.sent.options?.[oi]?.label);
+        return m === undefined ? { value: o.value, label: o.label, kind: "server" as const } : { value: o.value, label: m, kind: "model" as const };
+      });
     },
   };
 }
