@@ -245,6 +245,20 @@ describe("the MCP confirmation card's translation", () => {
     expect(rows()[1]).toBe("Other");
   });
 
+  it("also withholds a text with a marker's token in the middle of a line", async () => {
+    const msg = "See `Q1.O2.label` for details";
+    listed = [{ ...held, inputs: [{ ...held.inputs[0], message: msg }] }];
+    await useMcpElicitStore.getState().refresh();
+    expect(sourceOf(listed[0])).not.toContain("See ");
+    // A reply that moved the code to a line start and dropped the real marker is not read.
+    reply = "`Q1.header` どう進めますか？\n\n`Q1.O2.label` for details";
+    shownNow = true;
+    await render();
+    expect(host.textContent).toContain(msg);
+    expect(rows()[1]).toContain(t("mcpelicit.choice.deny_once"));
+    expect(host.textContent).not.toContain("どう進めますか？");
+  });
+
   it("offers no translation for a card too big for one request part, and keeps the catalogue", async () => {
     listed = [{ ...held, inputs: [{ ...held.inputs[0], message: "x ".repeat(20_000) }] }];
     await useMcpElicitStore.getState().refresh();

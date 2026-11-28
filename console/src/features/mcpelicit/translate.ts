@@ -55,11 +55,11 @@ export function catalogLabel(e: McpElicitation, value: string): string | undefin
 // skips), so its text, and the cache entry for it, can never be the question card's.
 export const HEAD = "`MCP.confirm`";
 
-// The server's text goes into the question card's marked layout. A text with a line that starts
-// like a marker could, once the reply is split back, hand a body to a marker it did not get; a
+// The server's text goes into the question card's marked layout. A text with a marker's token
+// anywhere (a model may move it to a line start) could, once the reply is split back, hand a body to a marker it did not get; a
 // reply cannot tell that from a field the model dropped. Such a text is not sent at all (its
 // field shows the server's original), rather than repaired.
-const MARKER_LINE = /^[ \t]*`Q\d+\./m;
+const MARKER_LINE = /`Q\d+\./;
 const clean = (s: string | undefined) => (s && MARKER_LINE.test(s) ? undefined : s);
 
 /** guardReply gives a reply back only when every marker in it was asked for exactly once. A
