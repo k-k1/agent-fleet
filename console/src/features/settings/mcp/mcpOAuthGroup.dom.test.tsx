@@ -16,6 +16,10 @@ interface Fake {
   hold: Record<string, Promise<void>>;
   // The next start answers client_id_needed; a PUT of the client waits for this promise.
   startNeedsClient: boolean;
+  // The grant's connectedAt, a sign-in the Agent still holds, and ids whose status read throws.
+  connectedAt: number;
+  pendingReg: boolean;
+  throwFor: string[];
   holdClient?: Promise<void>;
 }
 let fake: Fake;
@@ -36,6 +40,8 @@ const statusOf = (id: string) => {
     setChange: !covered || undefined,
     stepUpScope: covered ? undefined : "s:new",
     scopes: ["s:a"],
+    connectedAt: fake.connectedAt,
+    pendingRegistration: fake.pendingReg ? "tenant" : undefined,
     issuer: "https://as.example.com",
     grantGroup: group,
   };
@@ -50,6 +56,7 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
     if (m) {
       const id = m[1]!;
       fake.reads.push(id);
+      if (fake.throwFor.includes(id)) throw new Error("network down");
       const answer = statusOf(id); // what the Agent says when the read arrives
       const wait = fake.hold[id];
       if (wait) {
@@ -75,6 +82,9 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
       fake.granted = false;
       return { hadGrant: true };
     }
+    if (path === "api/mcp-servers/test") {
+      return { ok: false, toolCount: 0, elapsedMs: 5, error: "OAuth required", oauth: { required: true, servers: [] } };
+    }
     if (path === "api/mcp-servers/tenant-refresh") return { servers: fake.servers.map(wire), tenantFetchedAt: fake.tenantFetchedAt };
     return {};
   },
@@ -89,6 +99,7 @@ vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () =
 
 const { announceSignInDone } = await import("./mcpOAuthSignal.ts");
 const { McpTab, McpTabForMember } = await import("./McpTab.tsx");
+const { useOAuthBoardState } = await import("./mcpOAuthBoard.tsx");
 const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
 const { useTenantStore } = await import("../../../core/store/tenant.ts");
 const { setLocale } = await import("../../../lib/i18n/index.ts");
@@ -102,7 +113,7 @@ let root: Root, host: HTMLDivElement;
 const tab = { closed: false, close: vi.fn(), location: { href: "" }, opener: null };
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  fake = { servers: [def("a"), def("b"), def("solo", { group: "" })], granted: false, covers: [], reads: [], calls: [], tenantFetchedAt: 100, hold: {}, startNeedsClient: false };
+  fake = { servers: [def("a"), def("b"), def("solo", { group: "" })], granted: false, covers: [], reads: [], calls: [], tenantFetchedAt: 100, hold: {}, startNeedsClient: false, connectedAt: 1, pendingReg: false, throwFor: [] };
   toasts.length = 0;
   vi.stubGlobal("open", vi.fn(() => tab));
   setLocale("en");
@@ -403,5 +414,54 @@ describe("round 2", () => {
     expect(button(panel, "Sign in")).toBeUndefined();
     expect(button(rowOf("A"), "Approve the extra permission")).toBeTruthy();
     expect(button(rowOf("B"), "Approve the extra permission")).toBeTruthy();
+  });
+});
+
+describe("round 3", () => {
+  it("a member's connection test result keeps its text but does not sign in from a shared row; a single server's does", async () => {
+    fake.servers = [def("a"), def("b", { enabled: false }), def("c"), def("solo", { group: "", origin: "user", editable: true })];
+    await mount();
+    for (const name of ["A", "B", "SOLO"]) await click(button(rowOf(name), "Test connection"));
+    for (const name of ["A", "B"]) {
+      expect(rowOf(name).querySelector('[data-testid="mcp-oauth-probe"]')).toBeTruthy();
+      expect(rowOf(name).textContent).toContain("OAuth sign-in required");
+      expect(button(rowOf(name), "Sign in")).toBeUndefined();
+    }
+    expect(starts()).toHaveLength(0);
+    expect(rowOf("SOLO").querySelector('[data-testid="mcp-oauth-probe"] button')).toBeTruthy();
+  });
+
+  it("keeps a started sign-in pending while the old grant is still there with the new one held", async () => {
+    fake.servers = [def("a")];
+    fake.granted = true;
+    fake.covers = ["a"];
+    // The harness stands in for the tab: it holds the board and records the notices.
+    let board!: ReturnType<typeof useOAuthBoardState>;
+    const noticed: number[] = [];
+    function Harness() {
+      board = useOAuthBoardState(fake.servers.map(wire) as never, true);
+      return null;
+    }
+    await mount(<Harness />);
+    board.onNotice((_n, all) => noticed.push(all.a?.connectedAt ?? -1));
+    await act(async () => board.markPending("a"));
+    // A re-sign-in is under way: the Agent reports the old grant and the held sign-in. Focusing the
+    // Console reads it and must not end the wait.
+    fake.pendingReg = true;
+    await returnToTab();
+    // It finishes: a new grant, nothing held. The notice is acted on and judged by the new grant.
+    fake.pendingReg = false;
+    fake.connectedAt = 2;
+    await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+    await settle();
+    expect(noticed).toEqual([2]);
+  });
+
+  it("a status read that throws is that server's own error; the others still arrive", async () => {
+    fake.throwFor = ["solo"];
+    await mount();
+    expect(rowOf("SOLO").querySelector('[data-testid="mcp-oauth-status-error"]')).toBeTruthy();
+    expect(button(rowOf("SOLO"), "Reload")).toBeTruthy();
+    expect(groupPanel().getAttribute("data-state")).toBe("not_signed_in");
   });
 });

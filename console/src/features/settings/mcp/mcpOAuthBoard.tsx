@@ -107,7 +107,14 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
     const forSig = sigRef.current;
     const mine = (seq.current[id] = (seq.current[id] ?? 0) + 1);
     const p = (async (): Promise<OAuthStatus | null> => {
-      const r = await fetchOAuthStatus(id);
+      // A transport failure is this server's read error, shown with its reload button; it must not
+      // reject loadAll and take the other servers' answers with it.
+      let r: Awaited<ReturnType<typeof fetchOAuthStatus>>;
+      try {
+        r = await fetchOAuthStatus(id);
+      } catch (e) {
+        r = { error: e instanceof Error ? e.message : String(e) };
+      }
       if (!live.current || forSig !== sigRef.current) return null; // another definition set now
       if (mine !== seq.current[id]) return (await newest.current[id]) ?? null;
       setStore((prev) => {
@@ -124,12 +131,20 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
 
   const serversRef = useRef(servers);
   serversRef.current = servers;
-  const pending = useRef(new Map<string, number>());
+  // Started sign-ins: until when they are awaited, and the grant (its connectedAt) the server had
+  // when it was started, to tell a finished sign-in from the old grant still being there.
+  const pending = useRef(new Map<string, { until: number; was?: number }>());
+  const statusesRef = useRef<Record<string, OAuthStatus>>({});
   const loadAll = useCallback(async () => {
     const ids = serversRef.current.filter(isOAuthServer).map((s) => s.id);
     const got = await Promise.all(ids.map((id) => load(id)));
     const all = Object.fromEntries(ids.map((id, i) => [id, got[i] ?? null]));
-    for (const id of [...pending.current.keys()]) if (all[id]?.state === "connected") pending.current.delete(id);
+    // Finished = a connected grant that is not the one it started with, and no sign-in still held by
+    // the Agent (a re-sign-in begun from a connected server reads connected + pending until it ends).
+    for (const [id, p] of [...pending.current]) {
+      const st = all[id];
+      if (st?.state === "connected" && !st.pendingRegistration && st.connectedAt !== p.was) pending.current.delete(id);
+    }
     return all;
   }, [load]);
 
@@ -137,11 +152,14 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
     if (sig) void loadAll();
   }, [sig, loadAll]);
 
-  const markPending = useCallback((id: string) => void pending.current.set(id, Date.now() + PENDING_MS), []);
+  const markPending = useCallback(
+    (id: string) => void pending.current.set(id, { until: Date.now() + PENDING_MS, was: statusesRef.current[id]?.connectedAt }),
+    [],
+  );
   const clearPending = useCallback((id: string) => void pending.current.delete(id), []);
   const isPending = (id?: string) => {
     const now = Date.now();
-    for (const [k, until] of pending.current) if (until <= now) pending.current.delete(k);
+    for (const [k, p] of pending.current) if (p.until <= now) pending.current.delete(k);
     return id === undefined ? pending.current.size > 0 : pending.current.has(id);
   };
   const listeners = useRef(new Set<(n: SignInNotice, all: Record<string, OAuthStatus | null>) => void>());
@@ -171,6 +189,7 @@ export function useOAuthBoardState(servers: McpServer[], enabled: boolean, epoch
   }, [enabled, loadAll]);
 
   const statuses = shown?.st ?? EMPTY_ST;
+  statusesRef.current = statuses;
   const errors = shown?.err ?? EMPTY_ERR;
   return useMemo(
     () => ({ statuses, errors, load, loadAll, markPending, clearPending, onNotice }),

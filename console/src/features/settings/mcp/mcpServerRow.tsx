@@ -142,7 +142,10 @@ export function ServerRow({
         <p className="ps-note">{s.userSecret ? tr("mcp.tenant_user_secret_note") : tr("mcp.tenant_note")}</p>
       )}
       {grouped ? <OAuthRowDiff flow={oauth} enabled={s.enabled} /> : <OAuthPanel flow={oauth} />}
-      <ProbeView probe={probe} onSignIn={oauth.active ? () => void oauth.signIn() : undefined} />
+      {/* A member of a shared sign-in does not sign in from its test result: that would start one from a
+          switched-off server or past the group's panel. The result stays; the panel (or this row's
+          fix) is where signing in happens. */}
+      <ProbeView probe={probe} onSignIn={oauth.active && !grouped ? () => void oauth.signIn() : undefined} hideSignInHint={grouped} />
     </li>
   );
 }
