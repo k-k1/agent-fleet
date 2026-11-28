@@ -220,10 +220,10 @@ func noteRefusal(serverID string, r Refusal, key, gen, resource string) {
 	if !refusalCurrent(serverID, gen, resource) {
 		return
 	}
-	r.key, r.gen, r.resource = key, gen, resource
+	r.key, r.gen, r.resource = key, gen, normResource(resource)
 	refusalMu.Lock()
 	defer refusalMu.Unlock()
-	if cur, ok := refusals[serverID]; ok && (cur.gen != gen || cur.resource != resource) && refusalCurrent(serverID, cur.gen, cur.resource) {
+	if cur, ok := refusals[serverID]; ok && (cur.gen != gen || cur.resource != r.resource) && refusalCurrent(serverID, cur.gen, cur.resource) {
 		return
 	}
 	refusals[serverID] = r
@@ -240,7 +240,7 @@ func resolveRefusal(serverID, key, gen, resource string) {
 		return
 	}
 	refusalMu.Lock()
-	if r, ok := refusals[serverID]; ok && r.key == key && r.gen == gen && r.resource == resource {
+	if r, ok := refusals[serverID]; ok && r.key == key && r.gen == gen && r.resource == normResource(resource) {
 		delete(refusals, serverID)
 	}
 	refusalMu.Unlock()
@@ -320,6 +320,16 @@ func callKey(body []byte) string {
 	return m.Method
 }
 
+// normResource is the one form addresses are compared in, whichever path (relay, test) supplied
+// them: the canonical resource, so an equivalent spelling (a root with its "/", the case of the host,
+// a default port) is the same address while another path or query is not.
+func normResource(raw string) string {
+	if c, ok := canonicalResource(raw); ok {
+		return c
+	}
+	return raw
+}
+
 // refusalCurrent reports whether a call made with the sign-in gen at resource is still the server's:
 // the grant is the same sign-in and the definition still points at that address. A slow answer to a
 // call made before a new sign-in or a re-pointing must not change what the server shows now.
@@ -372,7 +382,7 @@ func refusalOf(serverID string, resp *http.Response, key, gen, resource string) 
 	}
 	// Told to the CLI either way; recorded, and the step-up offered, only for the sign-in and address
 	// the call was made with (both check it when they write).
-	noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"), gen)
+	noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"), gen, resource)
 	noteRefusal(serverID, r, key, gen, resource)
 	return &relayProblem{http.StatusBadGateway, r.text()}
 }

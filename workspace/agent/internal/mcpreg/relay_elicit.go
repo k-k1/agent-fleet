@@ -730,7 +730,7 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 			o.fail(p)
 			return nil, false
 		}
-		noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"), *o.gen)
+		noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"), *o.gen, o.resource)
 	}
 	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	encoded := contentEncoded(resp.Header)

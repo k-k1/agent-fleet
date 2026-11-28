@@ -547,24 +547,29 @@ func markSignInAgain(ref *secrets.MCPOAuthGrant, spent string) {
 // on the grant the server uses, which a shared grant's other members read too: they hold the same
 // token, which lacks it. A new sign-in clears it (the grant is replaced).
 func NoteInsufficientScope(serverID, scope string) error {
-	return noteInsufficientScopeGen(serverID, scope, "")
+	return noteInsufficientScopeGen(serverID, scope, "", "")
 }
 
-// noteInsufficientScopeGen is NoteInsufficientScope for the sign-in gen (grantGeneration), "" for
-// whichever the server uses now. The grant is chosen inside the store update, so an answer to a
-// call made with an older sign-in, arriving after a new one, changes nothing.
-func noteInsufficientScopeGen(serverID, scope, gen string) error {
+// noteInsufficientScopeGen is NoteInsufficientScope for the call made with the sign-in gen
+// (grantGeneration) at resource, "" for whichever the server uses now. The grant is chosen inside
+// the store update, from the definitions of the same snapshot, so an answer to a call made with an
+// older sign-in, or to an address the server no longer has (a member of a shared grant moved
+// while the call was out), changes nothing.
+func noteInsufficientScopeGen(serverID, scope, gen, resource string) error {
 	if !validScope(scope) {
 		return errors.New("invalid scope")
 	}
-	d, err := Get(serverID)
-	if err != nil {
-		return nil
-	}
 	return updateGrantSecrets(func(s *secrets.Data) error {
+		d := defIn(compose(s, loadTenantCache(), loadOptOut()), serverID)
 		g := findGrantFor(s, d)
 		if g == nil || (gen != "" && grantGeneration(g) != gen) {
 			return nil
+		}
+		if resource != "" {
+			u, err := url.Parse(d.URL)
+			if _, serves := grantResource(g, d); !serves || err != nil || !relayBound(resource, u) {
+				return nil
+			}
 		}
 		for i := range s.MCPOAuth {
 			if o := &s.MCPOAuth[i]; sameSignIn(o, g) {

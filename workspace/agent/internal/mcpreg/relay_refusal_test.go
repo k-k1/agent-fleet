@@ -435,7 +435,7 @@ func TestUnknownStepUpScopeIsNotPublishedButStillRequested(t *testing.T) {
 	const hidden = "https://evil.example/x?token=abc123"
 	g := currentGrant("t-a")
 	for _, tc := range []struct{ name, scope string }{{"a URL", hidden}, {"a known name beside it", "s:a " + hidden}} {
-		if err := noteInsufficientScopeGen("t-a", tc.scope, grantGeneration(g)); err != nil {
+		if err := noteInsufficientScopeGen("t-a", tc.scope, grantGeneration(g), ""); err != nil {
 			t.Fatal(err)
 		}
 		st := statusOf(t, "t-a")
@@ -486,4 +486,61 @@ func recordedStepUp(id string) string {
 		return g.StepUpScope
 	}
 	return ""
+}
+
+// A member of a shared grant that is moved while a call to its old address is out: the old call's
+// 403 must not change the group's grant (the generation is unchanged, the address is not the
+// member's any more).
+func TestStepUpOfACallToAnAddressTheMemberNoLongerHasChangesNothing(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"))
+	signInVia(t, f, "t-a")
+	gen := grantGeneration(currentGrant("t-a"))
+	oldB := f.url("/b/mcp")
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b-moved/mcp"), c, "s:b"))
+
+	if err := noteInsufficientScopeGen("t-b", "s:new", gen, oldB); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedStepUp("t-a"); got != "" {
+		t.Fatalf("an old call to a moved member changed the group's step-up: %q", got)
+	}
+	if st := statusOf(t, "t-a"); st.State != OAuthStateConnected {
+		t.Errorf("t-a: %+v", st)
+	}
+	// A call to an address the grant serves still records it.
+	if err := noteInsufficientScopeGen("t-a", "s:new", gen, f.url("/mcp")); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedStepUp("t-a"); got != "s:new" {
+		t.Fatalf("step-up = %q", got)
+	}
+}
+
+// Both paths compare addresses in one form: an equivalent spelling resolves a refusal the other path
+// recorded, another path or query does not.
+func TestRefusalAddressesAreComparedInOneForm(t *testing.T) {
+	e := newRelayEnv(t, newUpstream(t, okFor("tok-initial")))
+	g := currentGrant(relayTestID)
+	same := e.up.srv.URL + "/mcp?tenant=a"
+	variants := map[string]bool{
+		strings.Replace(same, "http://", "HTTP://", 1): true,
+		same:                             true,
+		e.up.srv.URL + "/mcp/?tenant=a":  false,
+		e.up.srv.URL + "/mcp?tenant=b":   false,
+		e.up.srv.URL + "/other?tenant=a": false,
+	}
+	for spelled, resolves := range variants {
+		clearRefusal(relayTestID)
+		noteRefusal(relayTestID, Refusal{Kind: RefusalPermissionDenied, At: 1}, "tools/list", grantGeneration(g), g.Resource)
+		if LastRefusal(relayTestID) == nil {
+			t.Fatal("not recorded")
+		}
+		resolveRefusal(relayTestID, "tools/list", grantGeneration(g), spelled)
+		if got := LastRefusal(relayTestID) == nil; got != resolves {
+			t.Errorf("%s: resolved = %v, want %v", spelled, got, resolves)
+		}
+	}
 }

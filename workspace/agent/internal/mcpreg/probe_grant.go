@@ -77,7 +77,7 @@ func probeWithGrant(ctx context.Context, d ServerDef) grantProbe {
 		// Recorded only if the sign-in and address are still the ones used, judged now (after the body
 		// came in) and again where the state is written; a named missing scope is offered as the
 		// step-up, as the relay does.
-		noteInsufficientScope(d.ID, resp.Header.Values("Www-Authenticate"), gen)
+		noteInsufficientScope(d.ID, resp.Header.Values("Www-Authenticate"), gen, resource)
 		noteRefusal(d.ID, r, msg.Method, gen, resource)
 		return grantProbe{refusal: &r}
 	case http.StatusOK:
