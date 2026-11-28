@@ -103,8 +103,9 @@ type toolEntry struct {
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
-// toolsPage is a tools/list response if m is the response to rpcID.
-func toolsPage(m []byte, rpcID json.RawMessage) (tools []toolEntry, next string, ok bool) {
+// toolsPage reads m as a message. mine is whether it answers rpcID (a result or an error); ok
+// whether that answer is a tools/list result.
+func toolsPage(m []byte, rpcID json.RawMessage) (tools []toolEntry, next string, mine, ok bool) {
 	var msg struct {
 		ID     json.RawMessage `json:"id"`
 		Result *struct {
@@ -112,14 +113,17 @@ func toolsPage(m []byte, rpcID json.RawMessage) (tools []toolEntry, next string,
 			NextCursor string      `json:"nextCursor"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(m, &msg) != nil || msg.Result == nil || !bytes.Equal(bytes.TrimSpace(msg.ID), rpcID) {
-		return nil, "", false
+	if json.Unmarshal(m, &msg) != nil || !bytes.Equal(bytes.TrimSpace(msg.ID), rpcID) {
+		return nil, "", false, false
 	}
-	return msg.Result.Tools, msg.Result.NextCursor, true
+	if msg.Result == nil {
+		return nil, "", true, false // an error (or nothing readable) for this request
+	}
+	return msg.Result.Tools, msg.Result.NextCursor, true, true
 }
 
 // readToolsPage reads one tools/list answer (a JSON body or an event stream carrying the
-// response to rpcID, returned as soon as its event is complete: a server may keep the stream
+// response to rpcID, returned as soon as its event is complete, an error included: a server may keep the stream
 // open). ok is false for anything else, including a refusal.
 func readToolsPage(resp *http.Response, rpcID json.RawMessage) (tools []toolEntry, next string, ok bool) {
 	defer resp.Body.Close()
@@ -133,7 +137,8 @@ func readToolsPage(resp *http.Response, rpcID json.RawMessage) (tools []toolEntr
 		if err != nil || int64(len(b)) > paramsMaxBody {
 			return nil, "", false
 		}
-		return toolsPage(b, rpcID)
+		tools, next, _, ok := toolsPage(b, rpcID)
+		return tools, next, ok
 	case "text/event-stream":
 		rd := &sseLines{r: io.LimitReader(resp.Body, paramsMaxBody), buf: make([]byte, 32<<10)}
 		var data []string
@@ -144,8 +149,10 @@ func readToolsPage(resp *http.Response, rpcID json.RawMessage) (tools []toolEntr
 				case strings.HasPrefix(line, ":"):
 				case line == "":
 					if len(data) > 0 {
-						if tools, next, ok := toolsPage([]byte(strings.Join(data, "\n")), rpcID); ok {
-							return tools, next, true
+						// The answer to this request ends the read, success or error: waiting on
+						// for another would hold the confirmation back until the timeout.
+						if tools, next, mine, ok := toolsPage([]byte(strings.Join(data, "\n")), rpcID); mine {
+							return tools, next, ok
 						}
 					}
 					data = nil

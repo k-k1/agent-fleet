@@ -27,18 +27,23 @@ const NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/;
 
 /** valueEnd is the index just past the JSON value at src[i], or -1 when what is there is not
  *  strict JSON or has an object that names a member twice (by any spelling) at any depth. */
-function valueEnd(src: string, i: number): number {
+// Deeper than this is no table (the JSON shows): the reader recurses, and a legal but absurdly
+// nested value must not be able to exhaust the stack of the render that calls it.
+const MAX_DEPTH = 64;
+
+function valueEnd(src: string, i: number, depth = 0): number {
+  if (depth > MAX_DEPTH) return -1;
   const c = src[i];
   if (c === '"') {
     const e = stringEnd(src, i);
     return e < 0 || validString(src.slice(i, e)) === null ? -1 : e;
   }
-  if (c === "{") return objectEnd(src, i, null);
+  if (c === "{") return objectEnd(src, i, null, depth + 1);
   if (c === "[") {
     let j = skip(src, i + 1);
     if (src[j] === "]") return j + 1;
     for (;;) {
-      j = valueEnd(src, skip(src, j));
+      j = valueEnd(src, skip(src, j), depth + 1);
       if (j < 0) return -1;
       j = skip(src, j);
       if (src[j] === ",") {
@@ -80,7 +85,7 @@ function validString(lit: string): string | null {
 
 /** objectEnd is the index past the object at src[i] (see valueEnd). `into`, when given, receives
  *  the object's members as [raw name literal, raw value]. */
-function objectEnd(src: string, i: number, into: Array<[string, string]> | null): number {
+function objectEnd(src: string, i: number, into: Array<[string, string]> | null, depth = 0): number {
   const names = new Set<string>();
   let j = skip(src, i + 1);
   if (src[j] === "}") return j + 1;
@@ -94,7 +99,7 @@ function objectEnd(src: string, i: number, into: Array<[string, string]> | null)
     j = skip(src, ke);
     if (src[j++] !== ":") return -1;
     j = skip(src, j);
-    const ve = valueEnd(src, j);
+    const ve = valueEnd(src, j, depth);
     if (ve < 0) return -1;
     into?.push([src.slice(ks, ke), src.slice(j, ve)]);
     j = skip(src, ve);

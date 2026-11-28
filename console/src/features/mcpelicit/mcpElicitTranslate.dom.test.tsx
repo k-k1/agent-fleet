@@ -315,6 +315,14 @@ describe("the arguments table", () => {
     expect(host.querySelector("pre")!.textContent).toBe(`{\n  "messageId": "1a21",\n  "messageFormat": "METADATA_ONLY"\n}`);
   });
 
+  it("falls back to the JSON, and renders, for a very deeply nested value", async () => {
+    await setHeld(withArgs(`{"messageId":${"[".repeat(8000)}${"]".repeat(8000)}}`));
+    await render();
+    expect(host.querySelector("table")).toBeNull();
+    expect(open()).toBe(true);
+    expect(host.querySelector("pre")).not.toBeNull();
+  });
+
   it("shows no table for a duplicate member nested in a value", async () => {
     await setHeld(withArgs(`{"messageId":{"a":1,"a":2}}`));
     await render();

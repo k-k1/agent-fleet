@@ -1721,3 +1721,30 @@ func TestElicitRelayLaterHoldHasNoParameters(t *testing.T) {
 	_, _ = AnswerElicitation(second.ID, allowOnce)
 	waitCall(t, ch)
 }
+
+// An error for the list request, on a stream the server keeps open, ends the read at once.
+func TestElicitRelayListErrorOnAnOpenStream(t *testing.T) {
+	resetElicitations(t)
+	up := newUpstream(t, jsonAnswer(askThenComplete))
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	up.listHandler = func(w http.ResponseWriter, r *http.Request, id json.RawMessage) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\n"+
+			"data: {\"jsonrpc\":\"2.0\",\"id\":"+string(id)+",\"error\":{\"code\":-32601,\"message\":\"no\"}}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	e.startCall(elicitCallBody, sseHeaders)
+	start := time.Now()
+	p := waitPending(t, 1)[0]
+	if time.Since(start) > paramsTimeout/2 || len(p.ToolParams) != 0 {
+		t.Fatalf("after %v: params %+v", time.Since(start), p.ToolParams)
+	}
+	_, _ = AnswerElicitation(p.ID, allowOnce)
+}

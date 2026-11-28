@@ -35,6 +35,15 @@ describe("argTable", () => {
     const rows = argTable({ arguments: `{"a b":1,"c\\u202Ed":2}`, toolParams: [{ name: "a b" }, { name: "c\u202Ed" }] })!;
     expect(rows.map((r) => r.key)).toEqual([`"a b"`, `"c\\u202Ed"`]);
   });
+  it("gives no table, and does not throw, for a value nested deeper than the reader goes", () => {
+    for (const depth of [100, 8000]) {
+      const deep = "[".repeat(depth) + "]".repeat(depth);
+      expect(() => table(`{"obj":${deep}}`)).not.toThrow();
+      expect(table(`{"obj":${deep}}`)).toBeNull();
+    }
+    const ok = "[".repeat(50) + "]".repeat(50);
+    expect(table(`{"obj":${ok}}`)).not.toBeNull();
+  });
   it("gives no table when it could not stand for the call", () => {
     for (const bad of [
       `{"n":1,"n":2}`, // a member twice
