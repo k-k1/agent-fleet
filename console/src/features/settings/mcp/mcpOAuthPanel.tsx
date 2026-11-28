@@ -10,7 +10,7 @@ import type { McpServer } from "./mcpWire.ts";
 import { disconnectOAuth, fetchOAuthStatus, saveClientId, startSignIn } from "./mcpOAuthApi.ts";
 import { stepUpRequest } from "./mcpOAuth.ts";
 import type { SignInDone } from "./mcpOAuthSignal.ts";
-import type { OAuthRegistration, OAuthReturn, OAuthState, OAuthStatus } from "./mcpOAuth.ts";
+import type { OAuthRegistration, OAuthReturn, OAuthState, OAuthStatus, Refusal } from "./mcpOAuth.ts";
 import { clearSameTab, markSameTab, onSignInDone, outcomeText } from "./mcpOAuthSignal.ts";
 import { ScopeList } from "./mcpScopeList.tsx";
 
@@ -585,5 +585,32 @@ export function OAuthRowDiff({ flow, enabled }: { flow: OAuthFlow; enabled: bool
       </button>}
       {enabled && !stepUp.ok && <span data-testid="mcp-oauth-stepup-refused">{tr(stepUp.reason === "too_long" ? "mcp.oauth_stepup_too_long" : "mcp.oauth_stepup_invalid")}</span>}
     </div>
+  );
+}
+
+// refusalText says in the member's words why an upstream refused a call, with what to do about it.
+// Everything shown comes from the closed set of kinds and two values the Agent validated; the
+// upstream's own message is never shown.
+export function refusalText(tr: ReturnType<typeof useT>, r: Refusal): string {
+  switch (r.kind) {
+    case "service_disabled":
+      return r.service ? tr("mcp.refusal_service_disabled", { service: r.service }) : tr("mcp.refusal_service_disabled_any");
+    case "insufficient_scope":
+      return r.scope ? tr("mcp.refusal_insufficient_scope", { scope: r.scope }) : tr("mcp.refusal_insufficient_scope_any");
+    default:
+      return tr("mcp.refusal_permission_denied");
+  }
+}
+
+// RefusalNote is the line a server row shows under its sign-in when the upstream last refused a call
+// of it: "Connected" alone would read as working. It stays until a later call goes through.
+export function RefusalNote({ refusal }: { refusal?: Refusal }) {
+  const tr = useT();
+  if (!refusal) return null;
+  return (
+    <p className="ps-note ps-note-warn" data-testid="mcp-refusal" data-kind={refusal.kind}>
+      {refusalText(tr, refusal)}
+      {refusal.at > 0 && <span className="muted"> {fmtDateTime(refusal.at * 1000, DATETIME_FULL)}</span>}
+    </p>
   );
 }

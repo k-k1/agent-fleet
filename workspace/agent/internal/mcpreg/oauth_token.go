@@ -599,6 +599,9 @@ type OAuthStatus struct {
 	// SharedWith names the other servers one sign-in covers with this one (ADR 0146 decision 4):
 	// signing in or disconnecting here does it for them too.
 	SharedWith []string `json:"sharedWith,omitempty"`
+	// LastRefusal is why the upstream last refused a call of this server with 403 (relay_refusal.go),
+	// until a later call went through. A server can read connected and still be refused.
+	LastRefusal *Refusal `json:"lastRefusal,omitempty"`
 	// GrantGroup identifies the shared sign-in this server belongs to, so the Console can show one
 	// panel for its members: equal for every definition of one tenant client that one sign-in
 	// covers (or would cover, while none exists), absent for a server that signs in on its own.
@@ -637,6 +640,7 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 		}
 	}
 	st.GrantGroup = statusGroup(data, reg, d, g)
+	st.LastRefusal = LastRefusal(serverID)
 	for _, c := range data.MCPOAuthClients {
 		if c.Kind == OAuthRegPreregistered && c.ServerID == serverID {
 			st.PreregisteredIssuers = append(st.PreregisteredIssuers, c.Issuer)

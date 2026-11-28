@@ -105,3 +105,18 @@ describe("normalizeStatus", () => {
     });
   });
 });
+
+describe("lastRefusal", () => {
+  it("is read from the closed set of kinds and text fields only", () => {
+    const at = 1893456000;
+    expect(normalizeStatus({ state: "connected", lastRefusal: { kind: "service_disabled", service: "docsmcp.googleapis.com", at } }, "a").lastRefusal)
+      .toEqual({ kind: "service_disabled", service: "docsmcp.googleapis.com", scope: undefined, at });
+    expect(normalizeStatus({ state: "connected", lastRefusal: { kind: "insufficient_scope", scope: "gmail.modify", at } }, "a").lastRefusal?.scope).toBe("gmail.modify");
+    // An unknown kind, a missing kind and a non-object read as no refusal; non-text fields are dropped.
+    for (const bad of [{ kind: "weird", at }, { service: "x" }, "service_disabled", null, 7]) {
+      expect(normalizeStatus({ state: "connected", lastRefusal: bad }, "a").lastRefusal).toBeUndefined();
+    }
+    expect(normalizeStatus({ state: "connected", lastRefusal: { kind: "permission_denied", service: 5, scope: {}, at: "x" } }, "a").lastRefusal)
+      .toEqual({ kind: "permission_denied", service: undefined, scope: undefined, at: 0 });
+  });
+});

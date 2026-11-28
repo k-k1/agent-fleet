@@ -47,6 +47,9 @@ export const BEARER_MASKED_RE = /^bearer\s+\*\*\*$/i;
 // (codex writes the name as a TOML bare key).
 export const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 
+import { asRefusal } from "./mcpOAuth.ts";
+import type { Refusal } from "./mcpOAuth.ts";
+
 export interface McpServer {
   id: string;
   name: string;
@@ -141,6 +144,9 @@ export interface ProbeResult {
   params?: Record<string, string>;
   detail?: string;
   oauth?: OAuthReport;
+  // Why the upstream refused an authenticated tools/list sent with the member's sign-in, next to ok
+  // (the unauthenticated listing worked). Only when the definition has a grant.
+  refusal?: Refusal;
   elapsedMs: number;
 }
 
@@ -171,7 +177,9 @@ export const probeOfAnswer = (
 ): ProbeResult =>
   res && res.error && typeof res.error === "object"
     ? { ok: false, toolCount: 0, elapsedMs: 0, error: errMsg(res.error) }
-    : (res as ProbeResult);
+    : res && (res as ProbeResult).refusal
+      ? { ...(res as ProbeResult), refusal: asRefusal((res as ProbeResult).refusal) }
+      : (res as ProbeResult);
 
 export interface KV {
   k: string;

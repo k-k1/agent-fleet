@@ -154,3 +154,27 @@ func TestAdminWorkspaceMCPPresetCreatesOrdinaryDefinitions(t *testing.T) {
 		}
 	}
 }
+
+// The preset names the product API to enable next to each MCP service where Google's guide lists
+// one: Slides failed inside the tool result until slides.googleapis.com was on (#5445). Tasks and the
+// services with their own setup pages carry none.
+func TestWorkspaceMCPPresetNamesTheProductAPIs(t *testing.T) {
+	want := map[string]string{
+		"gmail": "gmail.googleapis.com", "drive": "drive.googleapis.com", "docs": "docs.googleapis.com",
+		"sheets": "sheets.googleapis.com", "slides": "slides.googleapis.com", "calendar": "calendar-json.googleapis.com",
+		"chat": "chat.googleapis.com", "tasks": "", "people": "", "classroom": "", "search": "",
+	}
+	got := map[string]string{}
+	for _, s := range workspacePreset("").Services {
+		got[s.ID] = s.API
+	}
+	for id, api := range want {
+		if g, ok := got[id]; !ok || g != api {
+			t.Errorf("%s: api = %q (present %v), want %q", id, g, ok, api)
+		}
+	}
+	b, _ := json.Marshal(workspacePreset("").Services[4])
+	if !strings.Contains(string(b), `"api":"slides.googleapis.com"`) {
+		t.Errorf("slides on the wire: %s", b)
+	}
+}

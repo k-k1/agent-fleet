@@ -7,7 +7,7 @@ import type { McpServer, OAuthReport, ProbeResult } from "./mcpWire.ts";
 import { Meta } from "../parts/mcpForm.tsx";
 import { EgressNote } from "./EgressNote.tsx";
 import { ScopeList } from "./mcpScopeList.tsx";
-import { OAuthPanel, OAuthRowDiff, useOAuthFlow } from "./mcpOAuthPanel.tsx";
+import { OAuthPanel, OAuthRowDiff, RefusalNote, refusalText, useOAuthFlow } from "./mcpOAuthPanel.tsx";
 import type { OAuthReturn } from "./mcpOAuth.ts";
 import type { EgressCheck } from "./egressCheck.ts";
 
@@ -142,6 +142,7 @@ export function ServerRow({
         <p className="ps-note">{s.userSecret ? tr("mcp.tenant_user_secret_note") : tr("mcp.tenant_note")}</p>
       )}
       {grouped ? <OAuthRowDiff flow={oauth} enabled={s.enabled} /> : <OAuthPanel flow={oauth} />}
+      {oauth.active && <RefusalNote refusal={oauth.status?.lastRefusal} />}
       {/* A member of a shared sign-in does not sign in from its test result: that would start one from a
           switched-off server or past the group's panel. The result stays; the panel (or this row's
           fix) is where signing in happens. */}
@@ -198,6 +199,12 @@ export function ProbeView({ probe, onSignIn, hideSignInHint }: { probe?: ProbeRe
         </div>
       </div>
       {probe.oauth && <OAuthProbeView report={probe.oauth} publicTools />}
+      {probe.refusal && (
+        <div className="mcp-probe mcp-probe--bad" data-testid="mcp-probe-refusal">
+          <Icon name="error" />
+          <div>{refusalText(tr, probe.refusal)}</div>
+        </div>
+      )}
     </>
   );
 }

@@ -155,3 +155,27 @@ it("warns instead of showing a placeholder redirect URI and blocks saving when P
   await type(secret, "dummy-secret");
   expect(button("Distribute").disabled).toBe(true);
 });
+
+it("names the product API to enable next to a service that needs one, and none for a service without", async () => {
+  setLocale("en");
+  vi.mocked(listTenantMcpServers).mockResolvedValue({
+    servers: [],
+    google_workspace: {
+      redirect_uri: "https://af.example.com/oauth2/mcp/callback",
+      services: [
+        { id: "slides", name: "google-slides", label: "Google Slides", host: "slidesmcp.googleapis.com", api: "slides.googleapis.com",
+          url: "https://slidesmcp.googleapis.com/mcp/v1self", read_only: ["x"], standard: ["x"] },
+        { id: "tasks", name: "google-tasks", label: "Google Tasks", host: "tasksmcp.googleapis.com",
+          url: "https://tasksmcp.googleapis.com/mcp/v1self", read_only: ["x"], standard: ["x"] },
+      ],
+    },
+  });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<McpAdminView tenants={[{ slug: "sales", name: "Sales" }]} />));
+  await click(button("Google Workspace preset"));
+  expect(host.querySelector('[data-testid="mcp-workspace-api-slides"]')!.textContent).toContain("slides.googleapis.com");
+  expect(host.querySelector('[data-testid="mcp-workspace-api-tasks"]')).toBeNull();
+  expect(host.querySelector('[data-testid="mcp-workspace-enable-note"]')!.textContent).toContain("MCP service");
+});

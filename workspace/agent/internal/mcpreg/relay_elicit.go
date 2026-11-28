@@ -715,6 +715,12 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusForbidden {
 		noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"))
+		if p := refusalOf(serverID, resp); p != nil {
+			o.fail(p)
+			return nil, false
+		}
+	} else if resp.StatusCode/100 == 2 {
+		clearRefusal(serverID)
 	}
 	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	encoded := contentEncoded(resp.Header)

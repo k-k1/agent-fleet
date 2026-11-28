@@ -192,8 +192,11 @@ type ProbeResult struct {
 	// also set next to OK when the server listed its tools without credentials but publishes
 	// protected-resource metadata: Google's Workspace servers answer tools/list to anyone and
 	// need a token for tool calls, so the form can still offer OAuth (ADR 0146 decision 2).
-	OAuth     *OAuthReport `json:"oauth,omitempty"`
-	ElapsedMS int64        `json:"elapsedMs"`
+	OAuth *OAuthReport `json:"oauth,omitempty"`
+	// Refusal is why the upstream refused an authenticated tools/list sent with the member's grant
+	// (probe_grant.go), next to OK because the unauthenticated listing worked.
+	Refusal   *Refusal `json:"refusal,omitempty"`
+	ElapsedMS int64    `json:"elapsedMs"`
 }
 
 type rpcMsg struct {
@@ -318,6 +321,9 @@ func Probe(ctx context.Context, d ServerDef) ProbeResult {
 		res = probeStdio(ctx, d)
 	case TransportHTTP:
 		res = probeHTTP(ctx, d)
+		if res.OK {
+			res.Refusal = probeGrantRefusal(ctx, d)
+		}
 	default:
 		res = coded(codeUnsupportedTransport, fmt.Sprintf("unsupported transport: %s", d.Transport), "transport", string(d.Transport))
 	}

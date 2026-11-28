@@ -408,6 +408,14 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 	}
 	if resp.StatusCode == http.StatusForbidden {
 		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"))
+		// A refusal with a reason the relay can name is told to the CLI as text, never as a 403 it
+		// would read as a sign-in problem (relay_refusal.go).
+		if p := refusalOf(id, resp); p != nil {
+			p.write(w)
+			return
+		}
+	} else if resp.StatusCode/100 == 2 {
+		clearRefusal(id)
 	}
 	var watch *respWatch
 	if len(callID) > 0 {

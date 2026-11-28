@@ -11,12 +11,15 @@ import (
 const googleWorkspaceIssuer = "https://accounts.google.com"
 
 type workspaceMCPService struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Label    string   `json:"label"`
-	Host     string   `json:"host"`
-	URL      string   `json:"url"`
-	Preview  bool     `json:"preview,omitempty"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Label   string `json:"label"`
+	Host    string `json:"host"`
+	URL     string `json:"url"`
+	Preview bool   `json:"preview,omitempty"`
+	// API is the product API to enable in the Cloud project besides the MCP service named by Host
+	// (Google's setup guide lists both). Empty where the guide names none.
+	API      string   `json:"api,omitempty"`
 	ReadOnly []string `json:"read_only"`
 	Standard []string `json:"standard"`
 }
@@ -38,6 +41,17 @@ var workspaceMCPServices = []workspaceMCPService{
 		"gmail.readonly drive.readonly calendar.readonly chat.messages.readonly chat.spaces.readonly chat.memberships.readonly", ""),
 }
 
+// workspaceProductAPI are the product APIs Google's setup guide has a project enable next to the MCP
+// services (checked 2026-11-29): the guide names none for Tasks, and sends People, Classroom and
+// Universal Search to their own setup pages. In a live run Slides failed inside the tool result
+// until slides.googleapis.com was on, while Docs, Sheets, Chat and Tasks worked with the MCP service
+// alone; the others are listed because the guide lists them.
+var workspaceProductAPI = map[string]string{
+	"gmail": "gmail.googleapis.com", "drive": "drive.googleapis.com", "docs": "docs.googleapis.com",
+	"sheets": "sheets.googleapis.com", "slides": "slides.googleapis.com", "calendar": "calendar-json.googleapis.com",
+	"chat": "chat.googleapis.com",
+}
+
 func workspaceService(id, label, host, version string, preview bool, read, write string) workspaceMCPService {
 	scopes := strings.Fields(strings.TrimSpace(read + " " + write))
 	for i := range scopes {
@@ -45,6 +59,7 @@ func workspaceService(id, label, host, version string, preview bool, read, write
 	}
 	return workspaceMCPService{
 		ID: id, Name: "google-" + id, Label: label, Host: host, URL: "https://" + host + "/mcp/" + version, Preview: preview,
+		API:      workspaceProductAPI[id],
 		ReadOnly: scopes[:len(strings.Fields(read))], Standard: scopes,
 	}
 }

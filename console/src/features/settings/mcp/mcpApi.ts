@@ -42,6 +42,8 @@ export type WorkspaceMcpService = Record<WorkspaceScopeBundle, string[]> & {
   host: string;
   url: string;
   preview?: boolean;
+  // The product API to enable in the Cloud project besides the MCP service named by `host`.
+  api?: string;
 };
 export type WorkspaceMcpPreset = { redirect_uri?: string; services: WorkspaceMcpService[] };
 export type WorkspaceMcpRequest = {

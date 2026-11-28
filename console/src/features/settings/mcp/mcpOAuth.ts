@@ -12,6 +12,30 @@ export const OAUTH_STATES: readonly OAuthState[] = ["not_signed_in", "connected"
 export type OAuthRegistration = "preregistered" | "tenant" | "cimd" | "dcr";
 export const OAUTH_REGISTRATIONS: readonly OAuthRegistration[] = ["preregistered", "tenant", "cimd", "dcr"];
 
+// Why an upstream refused a call with 403 (agent: mcpreg.Refusal): a closed set of kinds and the few
+// fields that are safe to show. Never the upstream's own text.
+export type RefusalKind = "service_disabled" | "insufficient_scope" | "permission_denied";
+export interface Refusal {
+  kind: RefusalKind;
+  service?: string; // service_disabled: the API host to enable
+  scope?: string; // insufficient_scope: the permission asked for
+  at: number; // unix seconds
+}
+const REFUSAL_KINDS: readonly RefusalKind[] = ["service_disabled", "insufficient_scope", "permission_denied"];
+
+// asRefusal reads a refusal defensively: an unknown kind is dropped, and the fields are text only.
+export function asRefusal(v: unknown): Refusal | undefined {
+  const r = (v ?? undefined) as Record<string, unknown> | undefined;
+  const kind = REFUSAL_KINDS.find((k) => k === r?.kind);
+  if (!r || !kind) return undefined;
+  return {
+    kind,
+    service: typeof r.service === "string" && r.service !== "" ? r.service : undefined,
+    scope: typeof r.scope === "string" && r.scope !== "" ? r.scope : undefined,
+    at: typeof r.at === "number" ? r.at : 0,
+  };
+}
+
 // GET api/mcp-servers/{id}/oauth (agent: mcpreg.OAuthStatus). No token appears in it.
 export interface OAuthStatus {
   serverId: string;
@@ -31,6 +55,9 @@ export interface OAuthStatus {
   // The shared sign-in this server belongs to, equal for its members (also before anyone has
   // signed in); absent for a server that signs in on its own. An opaque digest, never shown.
   grantGroup?: string;
+  // The last 403 the upstream gave a call of this server, until a later call went through: a server
+  // can read "connected" and still be refused.
+  lastRefusal?: Refusal;
   // A sign-in begun and not finished (its 10 minutes): the DCR retry is offered when it is "cimd".
   pendingRegistration?: OAuthRegistration;
 }
@@ -56,6 +83,7 @@ export function normalizeStatus(body: unknown, serverId: string): OAuthStatus {
       ? (raw.sharedWith as unknown[]).filter((x): x is string => typeof x === "string")
       : undefined,
     grantGroup: typeof raw?.grantGroup === "string" && raw.grantGroup !== "" ? raw.grantGroup : undefined,
+    lastRefusal: asRefusal(raw?.lastRefusal),
     pendingRegistration: asRegistration(raw?.pendingRegistration),
   };
 }

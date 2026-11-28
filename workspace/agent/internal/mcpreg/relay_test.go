@@ -422,7 +422,7 @@ func TestRelayAfterDisconnectAnswersWithTheConsoleHint(t *testing.T) {
 	}
 }
 
-func TestRelayRecordsInsufficientScopeAndPassesA403WithoutTheChallenge(t *testing.T) {
+func TestRelayRecordsInsufficientScopeAndTellsTheCLIWithoutTheChallenge(t *testing.T) {
 	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, _ int) {
 		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="mcp:read mcp:write", resource_metadata="http://127.0.0.1:1/prm"`)
 		w.WriteHeader(http.StatusForbidden)
@@ -431,8 +431,10 @@ func TestRelayRecordsInsufficientScopeAndPassesA403WithoutTheChallenge(t *testin
 	e := newRelayEnv(t, up)
 	resp := e.do(http.MethodPost, relayPath(), strings.NewReader("{}"), nil)
 	body := readAll(t, resp)
-	if resp.StatusCode != http.StatusForbidden || body != "needs more" {
-		t.Fatalf("status %d body %q; a 403 and the server's own body pass through", resp.StatusCode, body)
+	// The refusal is told in the relay's words (relay_refusal.go): a 403 would read to the CLI as a
+	// sign-in problem, and the server's own text is not passed on.
+	if resp.StatusCode != http.StatusBadGateway || !strings.Contains(body, "mcp:read mcp:write") || strings.Contains(body, "needs more") {
+		t.Fatalf("status %d body %q; a 502 naming the missing scope", resp.StatusCode, body)
 	}
 	if resp.Header.Get("WWW-Authenticate") != "" {
 		t.Error("the challenge reached the CLI, which would start its own step-up")
