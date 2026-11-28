@@ -50,12 +50,53 @@ func postAnswer(t *testing.T, s *memberorigintest.Signer, body string) *httptest
 	return w
 }
 
+// listRoute is the list as routes.go registers it: behind the member-origin mark.
+func listRoute() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET /mcp-elicitations", memberorigin.Require(1<<10, http.HandlerFunc(HandleElicitationsGet)))
+	return mux
+}
+
+// getList reads the list as the Control Plane relays it: signed, with no body and no content type.
+func getList(s *memberorigintest.Signer) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodGet, "/mcp-elicitations", nil)
+	if s != nil {
+		s.Sign(r, nil)
+	}
+	w := httptest.NewRecorder()
+	listRoute().ServeHTTP(w, r)
+	return w
+}
+
+func TestElicitationsGetNeedsTheMembersMark(t *testing.T) {
+	old := pendingElicitations
+	t.Cleanup(func() { pendingElicitations = old })
+	called := false
+	pendingElicitations = func() []mcpreg.PendingElicitation {
+		called = true
+		return []mcpreg.PendingElicitation{{ID: "e1", Arguments: json.RawMessage(`{"to":"secret@example.com"}`)}}
+	}
+	s := memberorigintest.Install(t)
+	if w := getList(nil); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), memberorigin.CodeRequired) || strings.Contains(w.Body.String(), "secret") {
+		t.Fatalf("an unmarked read: %d %s", w.Code, w.Body.String())
+	}
+	// Without the wrapper the handler refuses on its own (a route registered without the mark).
+	w := httptest.NewRecorder()
+	HandleElicitationsGet(w, httptest.NewRequest(http.MethodGet, "/mcp-elicitations", nil))
+	if w.Code != http.StatusForbidden || called {
+		t.Fatalf("unwrapped: %d %s (list read: %v)", w.Code, w.Body.String(), called)
+	}
+	if w := getList(s); w.Code != 200 || !strings.Contains(w.Body.String(), "secret@example.com") {
+		t.Fatalf("a marked read: %d %s", w.Code, w.Body.String())
+	}
+}
+
 func TestElicitationsGetListsTheHeldCalls(t *testing.T) {
+	s := memberorigintest.Install(t)
 	old := pendingElicitations
 	t.Cleanup(func() { pendingElicitations = old })
 	pendingElicitations = func() []mcpreg.PendingElicitation { return []mcpreg.PendingElicitation{} }
-	w := httptest.NewRecorder()
-	HandleElicitationsGet(w, httptest.NewRequest(http.MethodGet, "/mcp-elicitations", nil))
+	w := getList(s)
 	// An empty list is [], never null: the Console maps over it.
 	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"elicitations":[]}` || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
@@ -65,8 +106,7 @@ func TestElicitationsGetListsTheHeldCalls(t *testing.T) {
 		return []mcpreg.PendingElicitation{{ID: "e1", ServerID: "mcp-x", ServerName: "gmail", Tool: "send_mail", Session: "fix-mail",
 			Deadline: time.Now().Add(90 * time.Second), Arguments: json.RawMessage(`{"to":"a@example.com","to":"b@example.com","n":1.0}`), Inputs: []mcpreg.ElicitInput{{Key: "k", Fields: []mcpreg.ElicitField{}}}}}
 	}
-	w = httptest.NewRecorder()
-	HandleElicitationsGet(w, httptest.NewRequest(http.MethodGet, "/mcp-elicitations", nil))
+	w = getList(s)
 	var out struct {
 		Elicitations []map[string]any `json:"elicitations"`
 	}
@@ -101,7 +141,7 @@ func TestElicitationAnswerNeedsTheMembersMark(t *testing.T) {
 }
 
 func TestElicitationAnswerHandsTheChoiceToTheRelay(t *testing.T) {
-	held := mcpreg.PendingElicitation{ID: "e1", ServerID: "mcp-x", ServerName: "gmail", Tool: "send_mail", Session: "fix-mail",
+	held := mcpreg.PendingElicitation{ID: "e1", ServerID: "mcp-x", ServerName: "gmail", Tool: "send_mail", Session: "fix-mail", SessionVerified: true,
 		Arguments: json.RawMessage(`{"to":"secret@example.com"}`)}
 	got := fakeAnswer(t, held, nil)
 	s := memberorigintest.Install(t)
@@ -129,6 +169,17 @@ func TestElicitationAnswerHandsTheChoiceToTheRelay(t *testing.T) {
 	}
 	if !reflect.DeepEqual(*got, want) {
 		t.Fatalf("relay got %+v", *got)
+	}
+}
+
+// A session name the Agent could not match to the caller stays on the card and out of the audit's
+// answer; the shape of the answer is otherwise the same.
+func TestElicitationAnswerLeavesAClaimedSessionOutOfTheAudit(t *testing.T) {
+	fakeAnswer(t, mcpreg.PendingElicitation{ID: "e1", ServerID: "mcp-x", Tool: "send_mail", Session: "someone-else"}, nil)
+	s := memberorigintest.Install(t)
+	w := postAnswer(t, s, `{"id":"e1","action":"decline"}`)
+	if w.Code != 200 || strings.TrimSpace(w.Body.String()) != `{"id":"e1","serverId":"mcp-x","tool":"send_mail","action":"decline"}` {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 }
 

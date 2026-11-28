@@ -763,7 +763,7 @@ func buildMux() *http.ServeMux {
 	// Calls the relay holds for a person's confirmation (ADR 0146 decision 6). The answer takes
 	// the member-origin mark (an agent must not confirm its own call), so its path is literal and
 	// the call's id is in the body.
-	mux.HandleFunc("GET /mcp-elicitations", mcpx.HandleElicitationsGet)
+	mux.Handle("GET /mcp-elicitations", memberorigin.Require(1<<10, http.HandlerFunc(mcpx.HandleElicitationsGet)))
 	mux.Handle("POST /mcp-elicitations/answer", memberorigin.Require(mcpx.ElicitAnswerMaxRequest, http.HandlerFunc(mcpx.HandleElicitationAnswer)))
 
 	// Connections — per-user provider credentials (git tokens; Claude in Stage 3).

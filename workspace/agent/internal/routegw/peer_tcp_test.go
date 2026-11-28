@@ -255,3 +255,14 @@ func TestLoopbackPeerPIDOnTheRealProc(t *testing.T) {
 		t.Fatal("an address with no connection was attributed")
 	}
 }
+
+// A process that is not in a live session's tree (here, this test's, for a session that does not
+// exist) is not placed in it.
+func TestPIDInSessionRefusesAProcessOutsideTheSession(t *testing.T) {
+	if PIDInSession("no-such-session", os.Getpid()) {
+		t.Fatal("a process was placed in a session that does not exist")
+	}
+	if PIDInSession("no-such-session", 0) {
+		t.Fatal("pid 0 was placed in a session")
+	}
+}

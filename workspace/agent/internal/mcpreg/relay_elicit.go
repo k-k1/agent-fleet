@@ -102,8 +102,10 @@ type elicitCall struct {
 	progressToken json.RawMessage
 	openCodeID    string
 	body          []byte
-	// session is the session the call is attributed to (callerSession), "" when none.
-	session string
+	// session is the session the call is attributed to (callerSession), "" when none or not yet
+	// looked up; sessionVerified says the Agent could match it to the caller's process.
+	session         string
+	sessionVerified bool
 	// toolParams are the tool's parameters read from the server (fetchToolParams), for the list.
 	toolParams []ToolParam
 }
@@ -500,8 +502,9 @@ type elicitOut struct {
 	sentProgress bool
 	// session is the call's attribution, read once at its first hold: the CLI's socket is the
 	// same for every round.
-	session    string
-	attributed bool
+	session         string
+	sessionVerified bool
+	attributed      bool
 	// serverID and key say which server's refusal a success of this call resolves.
 	serverID, key string
 	// gen and resource: the sign-in and address of the exchange, to bind a refusal to them.
@@ -1101,8 +1104,10 @@ func parseInputRequired(result json.RawMessage) (inputRequired, error) {
 // largestAnswer is the encoded size of the largest accept a person could send: every field
 // answered with the choice whose encoding is longest (not the longest raw value: escaping can
 // grow a shorter one past it), with the keys and punctuation. Go escapes more than a browser
-// does, so this bounds what a browser sends. Nothing is encoded (jsonStringLen counts), and the
-// count stops once past ElicitAnswerMaxBytes: a form it refuses must not cost the Agent memory.
+// does, so this bounds what a browser sends. Nothing is encoded (jsonStringLenWithin counts), and
+// the count stops once past ElicitAnswerMaxBytes, inside the string being read: a form it
+// refuses must cost the Agent neither memory nor a scan of a choice tens of MiB long. A result
+// over the limit is a lower bound on the true size.
 func largestAnswer(inputs []ElicitInput) int {
 	const limit = ElicitAnswerMaxBytes
 	total := 2 // {}
@@ -1110,19 +1115,19 @@ func largestAnswer(inputs []ElicitInput) int {
 		if i > 0 {
 			total++ // ,
 		}
-		if total += jsonStringLen(in.Key) + 3; total > limit { // :{}
+		if total += jsonStringLenWithin(in.Key, limit-total) + 3; total > limit { // :{}
 			return total
 		}
 		for j, f := range in.Fields {
 			if j > 0 {
 				total++ // ,
 			}
-			if total += jsonStringLen(f.Name) + 1; total > limit { // :
+			if total += jsonStringLenWithin(f.Name, limit-total) + 1; total > limit { // :
 				return total
 			}
 			best := 0
 			for _, o := range f.Options {
-				if n := jsonStringLen(o.Value); n > best {
+				if n := jsonStringLenWithin(o.Value, limit-total); n > best {
 					if best = n; total+best > limit {
 						return total + best
 					}
@@ -1136,9 +1141,18 @@ func largestAnswer(inputs []ElicitInput) int {
 
 // jsonStringLen is len(mustJSON(s)) without encoding s: encoding/json's escapes, HTML ones
 // included, and \ufffd for each invalid byte.
-func jsonStringLen(s string) int {
+func jsonStringLen(s string) int { return jsonStringLenWithin(s, math.MaxInt) }
+
+// jsonStringLenWithin is jsonStringLen when that is at most budget. Past it, it returns some
+// larger number without reading further: the encoding is never shorter than len(s)+2, so a
+// string that cannot fit is told by its length alone, and one that only the escapes push over
+// stops at the byte that does.
+func jsonStringLenWithin(s string, budget int) int {
 	n := 2 // quotes
-	for i := 0; i < len(s); {
+	if len(s) > budget-n {
+		return len(s) + n
+	}
+	for i := 0; i < len(s) && n <= budget; {
 		b := s[i]
 		if b < utf8.RuneSelf {
 			switch {
@@ -1335,16 +1349,20 @@ func cut(s string, n int) string {
 // holdForAnswer files the call for a person and waits for the answer, the time limit, or the
 // CLI going away. ok=false means the call is over (the CLI left, or was told why not).
 func holdForAnswer(ctx context.Context, out *elicitOut, def ServerDef, target *url.URL, call elicitCall, ir inputRequired) (json.RawMessage, bool) {
-	if !out.attributed {
-		out.session, out.attributed = callerSession(out.r, call.openCodeID), true
-	}
-	call.session = out.session
+	call.session, call.sessionVerified = out.session, out.sessionVerified
 	p, err := elicitations.add(ctx, def, originOf(target), call, ir)
 	if err != nil {
 		out.result(errorResult(err.Error()))
 		return nil, false
 	}
 	defer elicitations.remove(p.ID)
+	// Attribution comes after the slot: a full list refuses the call before anything is scanned.
+	// The slot is released by the defer above on every way out, the lookup's included.
+	if !out.attributed {
+		out.session, out.sessionVerified = callerSession(out.r, call.openCodeID)
+		out.attributed = true
+		elicitations.attribute(p.ID, out.session, out.sessionVerified)
+	}
 	noticeHeld(p.PendingElicitation)
 	if out.acceptsSSE {
 		out.startStream(nil)
@@ -1426,6 +1444,11 @@ type PendingElicitation struct {
 	// Session is the Agent Fleet session that made the call, "" when it cannot be told.
 	// It says where to show the call, never whether it may be answered.
 	Session string `json:"session,omitempty"`
+	// SessionVerified says the Agent matched Session to the caller's process (it is in that live
+	// session's tree, or the Agent's own slot mapping named it). False means Session is only what
+	// the caller's environment claimed, which any session can write; the audit records the name
+	// only when this is true.
+	SessionVerified bool `json:"sessionVerified,omitempty"`
 	// Arguments are the call's arguments exactly as the server will run them.
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	// ToolParams are the tool's parameters from the server's own tools/list, for the arguments
@@ -1532,7 +1555,7 @@ func (s *elicitStore) add(ctx context.Context, def ServerDef, origin string, cal
 	p := &pendingElicit{
 		PendingElicitation: PendingElicitation{
 			ID: hex.EncodeToString(b[:]), ServerID: def.ID, ServerName: def.Name, ServerLabel: def.Label, Origin: origin, Tool: call.tool,
-			Session: call.session, Arguments: call.params["arguments"], ToolParams: call.toolParams, Inputs: ir.inputs, CreatedAt: now, Deadline: now.Add(elicitWait),
+			Session: call.session, SessionVerified: call.sessionVerified, Arguments: call.params["arguments"], ToolParams: call.toolParams, Inputs: ir.inputs, CreatedAt: now, Deadline: now.Add(elicitWait),
 		},
 		gone:   ctx.Done(),
 		answer: make(chan ElicitAnswer, 1),
@@ -1555,6 +1578,16 @@ func (s *elicitStore) add(ctx context.Context, def ServerDef, origin string, cal
 	s.pending[p.ID] = p
 	s.bytes += p.size
 	return p, nil
+}
+
+// attribute sets a held call's session after it has been listed. A call already taken (answered,
+// timed out) is left alone.
+func (s *elicitStore) attribute(id, name string, verified bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.pending[id]; ok {
+		p.Session, p.SessionVerified = name, verified
+	}
 }
 
 func (s *elicitStore) remove(id string) { s.take(id) }
@@ -1619,7 +1652,7 @@ func AnswerElicitation(id string, a ElicitAnswer) (PendingElicitation, error) {
 	delete(s.pending, id)
 	p.answer <- a
 	return PendingElicitation{ID: p.ID, ServerID: p.ServerID, ServerName: p.ServerName, ServerLabel: p.ServerLabel,
-		Tool: p.Tool, Session: p.Session, CreatedAt: p.CreatedAt, Deadline: p.Deadline}, nil
+		Tool: p.Tool, Session: p.Session, SessionVerified: p.SessionVerified, CreatedAt: p.CreatedAt, Deadline: p.Deadline}, nil
 }
 
 func checkChoices(inputs []ElicitInput, choices map[string]map[string]string) (map[string]map[string]string, error) {

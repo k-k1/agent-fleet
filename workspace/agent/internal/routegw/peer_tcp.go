@@ -169,3 +169,13 @@ func LoopbackPeerPID(local, remote *net.TCPAddr) (int, bool) {
 	id, ok := tcpPeer("/proc", local, remote)
 	return id.pid, ok
 }
+
+// PIDInSession reports whether pid is, or descends from, the runtime of the live session name
+// (its launch pane's process, or the private server a Managed harness runs for it). A process
+// cannot choose its ancestors, so unlike the AF_SESSION_NAME in its environment this is not
+// something another session can claim; a process that double-forked away from its pane is not
+// found, which is the safe direction.
+func PIDInSession(name string, pid int) bool {
+	info, ok := readProc("/proc", pid)
+	return ok && inTree("/proc", procID{pid: pid, start: info.StartTicks}, paneRoots(name))
+}

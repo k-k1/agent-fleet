@@ -271,6 +271,28 @@ func TestNonJSONBodyIsRefused(t *testing.T) {
 	}
 }
 
+// A signed read has no body and no content type; its mark still covers the method, path and query,
+// and a POST keeps the JSON rule.
+func TestSignedGetNeedsNoContentType(t *testing.T) {
+	s := memberorigintest.Install(t)
+	get := func() *http.Request {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		s.Sign(r, nil)
+		return r
+	}
+	if w := serve(get()); w.Code != http.StatusOK {
+		t.Fatalf("signed GET: %d %s", w.Code, w.Body)
+	}
+	if w := serve(httptest.NewRequest(http.MethodGet, target, nil)); w.Code != http.StatusForbidden {
+		t.Fatalf("unsigned GET: %d %s", w.Code, w.Body)
+	}
+	r := httptest.NewRequest(http.MethodPost, target, nil)
+	s.Sign(r, nil)
+	if w := serve(r); w.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("POST without a content type: %d %s", w.Code, w.Body)
+	}
+}
+
 // An upload is hashed as it is spooled: the mark must cover exactly those bytes, the handler reads
 // them back, an oversize body is refused, and no spool file outlives the request.
 func TestRequireUploadVerifiesTheBodyHash(t *testing.T) {

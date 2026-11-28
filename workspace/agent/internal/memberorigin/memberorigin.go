@@ -351,8 +351,9 @@ func Require(maxBody int64, next http.Handler) http.Handler {
 			return
 		}
 		// The CP signs JSON only; a text/plain body is what a cross-origin page sends without a
-		// preflight, so it is refused here as well.
-		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+		// preflight, so it is refused here as well. A GET has no body to forge: a signed read
+		// carries no content type, and a cross-origin page cannot read its answer.
+		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); r.Method != http.MethodGet && (err != nil || mt != "application/json") {
 			httpx.WriteErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "member writes take application/json")
 			return
 		}

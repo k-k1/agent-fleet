@@ -229,9 +229,12 @@ func stripAgentRelayCredentials(out, in *http.Request, identityHeader string) {
 // answers none), Sec-Fetch-Site, when the browser sends it, must be same-origin, and Origin, when
 // sent, must be the Console's own host. A caller with neither header is not a browser; it needs the
 // member's login cookie, which the relays keep out of the workspace.
+//
+// A GET (a signed read, which has no body to forge) is exempt from the JSON rule only; the origin
+// checks still apply.
 func memberOriginRequestCheck(r *http.Request) *apiError {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || mt != "application/json" {
+	if r.Method != http.MethodGet && (err != nil || mt != "application/json") {
 		return &apiError{http.StatusUnsupportedMediaType, "unsupported_media_type", "member writes take application/json"}
 	}
 	return memberOriginOriginCheck(r)
