@@ -218,12 +218,22 @@ func agentContractFamilies() []contractFamily {
 			binding: pendingElicitationBinding,
 			tsPath:  "../../console/src/features/mcpelicit/store.ts",
 			tsName:  "McpElicitation",
-			tsKeys: keySet("id", "serverId", "server", "serverLabel", "origin", "tool", "session", "arguments", "inputs",
+			tsKeys: keySet("id", "serverId", "server", "serverLabel", "origin", "tool", "session", "arguments", "toolParams", "inputs",
 				"createdAt", "deadline", "expiresInMs"),
 			tsOnly: map[string]string{
 				"expiresInMs": "Intended: mcpx's pendingElicitationWire adds it at GET time, and the store turns it into a time on the browser's monotonic clock.",
 			},
 			goOnly: map[string]string{},
+		},
+		{
+			name:    "mcpreg.ToolParam",
+			goType:  reflect.TypeOf(mcpreg.ToolParam{}),
+			binding: toolParamBinding,
+			tsPath:  "../../console/src/features/mcpelicit/store.ts",
+			tsName:  "McpElicitToolParam",
+			tsKeys:  keySet("name", "title", "description"),
+			tsOnly:  map[string]string{},
+			goOnly:  map[string]string{},
 		},
 		{
 			name:    "mcpreg.ElicitInput",
@@ -475,8 +485,10 @@ var confirmRequestBinding = map[string]string{
 
 var pendingElicitationBinding = map[string]string{
 	"ID": "id", "ServerID": "serverId", "ServerName": "server", "ServerLabel": "serverLabel", "Origin": "origin", "Tool": "tool",
-	"Session": "session", "Arguments": "arguments", "Inputs": "inputs", "CreatedAt": "createdAt", "Deadline": "deadline",
+	"Session": "session", "Arguments": "arguments", "ToolParams": "toolParams", "Inputs": "inputs", "CreatedAt": "createdAt", "Deadline": "deadline",
 }
+
+var toolParamBinding = map[string]string{"Name": "name", "Title": "title", "Description": "description"}
 
 var elicitInputBinding = map[string]string{"Key": "key", "Message": "message", "Fields": "fields"}
 
@@ -532,7 +544,7 @@ func TestContractFamilies(t *testing.T) {
 	fams := agentContractFamilies()
 	// Guard the population being scanned (the #320 shape): a family that silently
 	// disappears is caught here.
-	if len(fams) != 25 {
+	if len(fams) != 26 {
 		t.Fatalf("only %d families - one has dropped out of the table (if you added one, fix the count too)", len(fams))
 	}
 	for _, f := range fams {

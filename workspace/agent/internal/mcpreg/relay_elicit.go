@@ -104,6 +104,8 @@ type elicitCall struct {
 	body          []byte
 	// session is the session the call is attributed to (callerSession), "" when none.
 	session string
+	// toolParams are the tool's parameters read from the server (fetchToolParams), for the list.
+	toolParams []ToolParam
 }
 
 type flaggedVerdict int
@@ -397,6 +399,7 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 	out := &elicitOut{w: w, r: r, cliID: call.id, upID: call.id, token: call.progressToken,
 		acceptsSSE: acceptsEventStream(r.Header.Values("Accept"))}
 	var gen string
+	paramsRead := false
 	body := call.body
 	for round := 0; ; round++ {
 		if round > 0 {
@@ -430,9 +433,16 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 		}
 		var responses json.RawMessage
 		if len(ir.inputs) > 0 {
+			// Read once per call, at its first hold, and used for that hold only.
+			if !paramsRead {
+				call.toolParams, paramsRead = fetchToolParams(ctx, up, def.ID, target, call, &gen), true
+			}
 			if responses, ok = holdForAnswer(ctx, out, def, target, call, ir); !ok {
 				return
 			}
+			// A later hold of this call is not shown the first one's reading: the server's tools
+			// may have changed since, and the arguments' text shows alone rather than stale.
+			call.toolParams = nil
 		}
 		// A result with only a requestState is retried at once (MRTR client requirement 1).
 		if ctx.Err() != nil {
@@ -1400,9 +1410,12 @@ type PendingElicitation struct {
 	Session string `json:"session,omitempty"`
 	// Arguments are the call's arguments exactly as the server will run them.
 	Arguments json.RawMessage `json:"arguments,omitempty"`
-	Inputs    []ElicitInput   `json:"inputs"`
-	CreatedAt time.Time       `json:"createdAt"`
-	Deadline  time.Time       `json:"deadline"`
+	// ToolParams are the tool's parameters from the server's own tools/list, for the arguments
+	// table; empty when they could not be read (the Console then shows the arguments' text).
+	ToolParams []ToolParam   `json:"toolParams,omitempty"`
+	Inputs     []ElicitInput `json:"inputs"`
+	CreatedAt  time.Time     `json:"createdAt"`
+	Deadline   time.Time     `json:"deadline"`
 }
 
 // clone is a deep copy: what a caller does with a listed entry never reaches the arguments that
@@ -1410,6 +1423,7 @@ type PendingElicitation struct {
 func (p PendingElicitation) clone() PendingElicitation {
 	c := p
 	c.Arguments = append(json.RawMessage(nil), p.Arguments...)
+	c.ToolParams = append([]ToolParam(nil), p.ToolParams...)
 	c.Inputs = make([]ElicitInput, len(p.Inputs))
 	for i, in := range p.Inputs {
 		c.Inputs[i] = in
@@ -1460,6 +1474,9 @@ const elicitItemCost = 96
 // heldSize is what a held call keeps for the Console, roughly as it is copied and listed.
 func (p PendingElicitation) heldSize() int {
 	n := len(p.Arguments) + len(p.Tool) + len(p.ServerName) + len(p.ServerLabel) + len(p.Origin)
+	for _, tp := range p.ToolParams {
+		n += elicitItemCost + len(tp.Name) + len(tp.Title) + len(tp.Description)
+	}
 	for _, in := range p.Inputs {
 		n += elicitItemCost + len(in.Key) + len(in.Message)
 		for _, f := range in.Fields {
@@ -1497,17 +1514,23 @@ func (s *elicitStore) add(ctx context.Context, def ServerDef, origin string, cal
 	p := &pendingElicit{
 		PendingElicitation: PendingElicitation{
 			ID: hex.EncodeToString(b[:]), ServerID: def.ID, ServerName: def.Name, ServerLabel: def.Label, Origin: origin, Tool: call.tool,
-			Session: call.session, Arguments: call.params["arguments"], Inputs: ir.inputs, CreatedAt: now, Deadline: now.Add(elicitWait),
+			Session: call.session, Arguments: call.params["arguments"], ToolParams: call.toolParams, Inputs: ir.inputs, CreatedAt: now, Deadline: now.Add(elicitWait),
 		},
 		gone:   ctx.Done(),
 		answer: make(chan ElicitAnswer, 1),
 	}
 	p.size = p.heldSize()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The parameters are a reading aid: when they alone make the call not fit (one call's limit
+	// or all calls'), it is held without them, as it would have been before they were read.
+	if len(p.ToolParams) > 0 && (p.size > elicitMaxHeldOne || s.bytes+p.size > elicitMaxHeld) {
+		p.ToolParams = nil
+		p.size = p.heldSize()
+	}
 	if p.size > elicitMaxHeldOne {
 		return nil, errors.New("the call is too large to put to a person for confirmation; the call was not completed")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if len(s.pending) >= elicitMaxPending || s.bytes+p.size > elicitMaxHeld {
 		return nil, errors.New("too many calls are already waiting for a person's confirmation; the call was not completed")
 	}

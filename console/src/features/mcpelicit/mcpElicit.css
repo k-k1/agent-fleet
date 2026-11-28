@@ -99,3 +99,28 @@
   font-size: 0.85em;
   opacity: 0.75;
 }
+
+/* The table scrolls inside the card: a long value or many arguments must never push the answer
+   buttons below out of the screen (the card sits outside the mirror's scrolling body). */
+.mcp-elicit-args-scroll {
+  max-height: 240px;
+  overflow: auto;
+}
+.mcp-elicit-args-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.mcp-elicit-args-table th {
+  overflow-wrap: anywhere;
+  max-width: 40%;
+}
+.mcp-elicit-args-table th,
+.mcp-elicit-args-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 2px 8px 2px 0;
+}
+.mcp-elicit-value {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
