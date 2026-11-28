@@ -316,7 +316,8 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 		}
 	}
 
-	resp, p := relayExchange(r.Context(), r, id, target, body, nil)
+	var gen string
+	resp, p := relayExchange(r.Context(), r, id, target, body, &gen)
 	if p != nil {
 		p.write(w)
 		return
@@ -325,7 +326,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 	if r.Method == http.MethodPost {
 		callID, _ = watchedCallID(body)
 	}
-	relayFinish(w, r, id, resp, callID, callKey(body))
+	relayFinish(w, r, id, resp, callID, callKey(body), gen, target.String())
 }
 
 // relayProblem is a request the relay could not complete: the status and text the CLI is told.
@@ -400,19 +401,22 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 //
 // callID, when set, is the id of the JSON-RPC request this answers: a 2xx that is not a 200 carries
 // no response for it, and a stream must end with one (relay_watch.go).
-func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage, key string) {
+func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage, key, gen, resource string) {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		relayFail(w, http.StatusBadGateway, relayRedirectMsg)
 		return
 	}
 	if resp.StatusCode == http.StatusForbidden {
-		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"))
 		// A refusal with a reason the relay can name is told to the CLI as text, never as a 403 it
 		// would read as a sign-in problem (relay_refusal.go).
-		if p := refusalOf(id, resp, key); p != nil {
+		if p := refusalOf(id, resp, key, gen, resource); p != nil {
 			p.write(w)
 			return
+		}
+		// An unnamed 403 still records a named step-up, as it always did, for the same sign-in only.
+		if refusalCurrent(id, gen, resource) {
+			noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"))
 		}
 	}
 	var watch *respWatch

@@ -4,13 +4,26 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
+// noteCurrent records a refusal for the server's current sign-in and address, as a call made now would.
+func noteCurrent(t *testing.T, id string, r Refusal, key string) {
+	t.Helper()
+	g := currentGrant(id)
+	if g == nil {
+		t.Fatal("no grant")
+	}
+	noteRefusal(id, r, key, grantGeneration(g), g.Resource)
+}
+
 func TestProbeReportsAnAuthenticatedRefusalOnlyForABoundGrant(t *testing.T) {
+	asGoogle(t)
 	clearRefusal(relayTestID)
 	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
 		if r.Header.Get("Authorization") != "Bearer tok-initial" {
@@ -30,24 +43,24 @@ func TestProbeReportsAnAuthenticatedRefusalOnlyForABoundGrant(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	r := probeGrantRefusal(ctx, d)
+	r := probeWithGrant(ctx, d).refusal
 	if r == nil || r.Kind != RefusalServiceDisabled || r.Service != "slides.googleapis.com" {
 		t.Fatalf("refusal = %+v", r)
 	}
 	if LastRefusal(relayTestID) == nil {
 		t.Error("the refusal was not recorded for the Console")
 	}
-	if r := probeGrantRefusal(ctx, d); r != nil {
-		t.Fatalf("an answered call reported %+v", r)
+	if gp := probeWithGrant(ctx, d); gp.refusal != nil || gp.listing == nil {
+		t.Fatalf("an answered listing reported %+v", gp)
 	}
 	if LastRefusal(relayTestID) != nil {
 		t.Error("an answered call left the refusal")
 	}
 
 	// A listing is not the success of a refused call of another tool.
-	noteRefusal(relayTestID, Refusal{Kind: RefusalPermissionDenied, At: 1}, "tools/call:x")
-	if r := probeGrantRefusal(ctx, d); r != nil || LastRefusal(relayTestID) == nil {
-		t.Fatalf("a listing resolved a tool call's refusal: %+v / %+v", r, LastRefusal(relayTestID))
+	noteCurrent(t, relayTestID, Refusal{Kind: RefusalPermissionDenied, At: 1}, "tools/call:x")
+	if gp := probeWithGrant(ctx, d); gp.refusal != nil || LastRefusal(relayTestID) == nil {
+		t.Fatalf("a listing resolved a tool call's refusal: %+v / %+v", gp, LastRefusal(relayTestID))
 	}
 	clearRefusal(relayTestID)
 
@@ -62,8 +75,8 @@ func TestProbeReportsAnAuthenticatedRefusalOnlyForABoundGrant(t *testing.T) {
 	static := d
 	static.Auth = ""
 	for name, def := range map[string]ServerDef{"moved": moved, "no id": noID, "static": static} {
-		if r := probeGrantRefusal(ctx, def); r != nil {
-			t.Errorf("%s: %+v", name, r)
+		if gp := probeWithGrant(ctx, def); gp.refusal != nil || gp.listing != nil {
+			t.Errorf("%s: %+v", name, gp)
 		}
 	}
 	if elsewhere.count() != 0 {
@@ -74,10 +87,10 @@ func TestProbeReportsAnAuthenticatedRefusalOnlyForABoundGrant(t *testing.T) {
 	}
 }
 
-// The test's ordinary entry runs the authenticated call too, also for a server that answers the
-// unauthenticated listing with 401 (the usual protected server), and a named missing scope is
-// recorded as the step-up the row offers.
-func TestProbeEntryReportsARefusalForAProtectedServerWithAGrant(t *testing.T) {
+// protectedProbe stands up a server that answers an unauthenticated call with an OAuth challenge and
+// the member's grant with whatever authed does, and saves a grant for it.
+func protectedProbe(t *testing.T, authed func(w http.ResponseWriter, r *http.Request)) ServerDef {
+	t.Helper()
 	withTempCLIHomes(t)
 	resetOAuthState(t)
 	clearRefusal("mcp-probe01")
@@ -89,10 +102,7 @@ func TestProbeEntryReportsARefusalForAProtectedServerWithAGrant(t *testing.T) {
 	plain := f.srv.Config.Handler
 	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/mcp" && r.Header.Get("Authorization") == "Bearer tok" {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="https://www.googleapis.com/auth/gmail.modify"`)
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = io.WriteString(w, `{"error":{"code":403,"status":"PERMISSION_DENIED"}}`)
+			authed(w, r)
 			return
 		}
 		plain.ServeHTTP(w, r)
@@ -103,14 +113,39 @@ func TestProbeEntryReportsARefusalForAProtectedServerWithAGrant(t *testing.T) {
 		s.MCP = []ServerDef{def}
 		s.MCPOAuth = []secrets.MCPOAuthGrant{{
 			ServerID: def.ID, Issuer: issuer, Registration: OAuthRegDCR, ClientID: "c", TokenAuth: "none",
-			Resource: f.url("/mcp"), Scope: "mcp:read", AccessToken: "tok", RefreshToken: "rt", ExpiresAt: now + 3600, ConnectedAt: now,
+			Resource: f.url("/mcp"), Scope: "mcp:read", AccessToken: "tok", RefreshToken: "rt", ExpiresAt: now + 3600, ConnectedAt: now, SignInID: "gen-1",
 		}}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
+	return def
+}
 
-	res := Probe(context.Background(), def)
+// The test's ordinary entry runs the authenticated call too, also for a server that answers the
+// unauthenticated listing with 401 (the usual protected server). A refusal is reported and a named
+// missing scope recorded as the step-up; once the grant's listing comes back the test succeeds,
+// keeping the OAuth findings, instead of going back to "sign-in required".
+func TestProbeEntryFollowsAProtectedServerFromRefusedToListed(t *testing.T) {
+	asGoogle(t)
+	var mode atomic.Value
+	mode.Store("refuse")
+	def := protectedProbe(t, func(w http.ResponseWriter, r *http.Request) {
+		switch mode.Load() {
+		case "refuse":
+			refuseWith(http.StatusForbidden, map[string]string{"WWW-Authenticate": `Bearer error="insufficient_scope", scope="https://www.googleapis.com/auth/gmail.modify"`},
+				`{"error":{"code":403,"status":"PERMISSION_DENIED"}}`)(w, r, 0)
+		case "json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a"},{"name":"b"}]}}`)
+		case "stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"a\"}]}}\n\n")
+		}
+	})
+	ctx := context.Background()
+
+	res := Probe(ctx, def)
 	if res.Code != codeOAuthRequired || res.OAuth == nil {
 		t.Fatalf("the unauthenticated test should still read OAuth required: %+v", res)
 	}
@@ -120,4 +155,75 @@ func TestProbeEntryReportsARefusalForAProtectedServerWithAGrant(t *testing.T) {
 	if st := statusOf(t, def.ID); st.State != OAuthStateNeedsMoreOAu || st.StepUpScope != "https://www.googleapis.com/auth/gmail.modify" {
 		t.Errorf("the row is not offered the step-up: %+v", st)
 	}
+
+	for want, count := range map[string]int{"json": 2, "stream": 1} {
+		mode.Store(want)
+		res = Probe(ctx, def)
+		if !res.OK || res.ToolCount != count || res.Code == codeOAuthRequired || res.Refusal != nil {
+			t.Fatalf("%s listing: %+v", want, res)
+		}
+		if res.OAuth == nil || !res.OAuth.Required {
+			t.Errorf("%s listing lost the OAuth findings: %+v", want, res.OAuth)
+		}
+	}
+	if LastRefusal(def.ID) != nil {
+		t.Error("the listing left the refusal")
+	}
+}
+
+// A slow answer to a call made before a new sign-in is not about the new sign-in: it must neither set
+// the step-up nor leave a refusal on it.
+func TestProbeAnswerForAnOldSignInDoesNotTouchTheNewOne(t *testing.T) {
+	asGoogle(t)
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	var def ServerDef
+	def = protectedProbe(t, func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+		refuseWith(http.StatusForbidden, map[string]string{"WWW-Authenticate": `Bearer error="insufficient_scope", scope="https://www.googleapis.com/auth/gmail.modify"`},
+			`{"error":{"code":403,"status":"PERMISSION_DENIED"}}`)(w, r, 0)
+	})
+	done := make(chan ProbeResult, 1)
+	go func() { done <- Probe(context.Background(), def) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the authenticated call never reached the server")
+	}
+	// Signed in again meanwhile (another tab): a new sign-in of the same server.
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth[0].SignInID = "gen-2"
+		s.MCPOAuth[0].ConnectedAt++
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	res := <-done
+	if res.Refusal == nil {
+		t.Fatal("the test still reports what the server answered")
+	}
+	if st := statusOf(t, def.ID); st.State != OAuthStateConnected || st.StepUpScope != "" || st.LastRefusal != nil {
+		t.Errorf("the old call's answer reached the new sign-in: %+v", st)
+	}
+}
+
+// A refusal is dropped when the definition is re-pointed, and when the sign-in is replaced.
+func TestRefusalIsNotShownForAnotherAddressOrSignIn(t *testing.T) {
+	newRelayEnv(t, newUpstream(t, okFor("tok-initial")))
+	noteCurrent(t, relayTestID, Refusal{Kind: RefusalPermissionDenied, At: 1}, "tools/call:x")
+	if LastRefusal(relayTestID) == nil {
+		t.Fatal("a current refusal is hidden")
+	}
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth[0].SignInID = "another-sign-in"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if LastRefusal(relayTestID) != nil {
+		t.Error("a refusal of the previous sign-in is shown")
+	}
+	_ = strings.TrimSpace
 }

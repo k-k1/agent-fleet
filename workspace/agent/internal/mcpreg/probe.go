@@ -322,10 +322,18 @@ func Probe(ctx context.Context, d ServerDef) ProbeResult {
 	case TransportHTTP:
 		res = probeHTTP(ctx, d)
 		// A server that lists its tools to anyone passes the unauthenticated test whatever the project
-		// or the sign-in lacks, and one that wants a token fails it with "OAuth required" even when
-		// the member's sign-in is refused for a reason of its own: both are asked once with the grant.
+		// or the sign-in lacks, and one that wants a token fails it with "OAuth required" whatever its
+		// grant could do: both are asked once with the grant. A refusal is reported next to the result;
+		// a listing that came back makes a failed test a success (keeping the OAuth findings), so a
+		// working grant is not met with "sign-in required".
 		if res.OK || res.Code == codeOAuthRequired {
-			res.Refusal = probeGrantRefusal(ctx, d)
+			gp := probeWithGrant(ctx, d)
+			res.Refusal = gp.refusal
+			if gp.listing != nil && !res.OK {
+				listed := *gp.listing
+				listed.OAuth = res.OAuth
+				res = listed
+			}
 		}
 	default:
 		res = coded(codeUnsupportedTransport, fmt.Sprintf("unsupported transport: %s", d.Transport), "transport", string(d.Transport))

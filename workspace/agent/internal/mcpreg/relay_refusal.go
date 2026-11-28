@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -38,6 +39,9 @@ type Refusal struct {
 	// request, or a sign-in that grants what was asked, resolves the refusal.
 	key  string
 	need []string
+	// gen and resource are the sign-in and the address the call was made with: a refusal belongs to
+	// them and is neither recorded nor shown for another (refusalCurrent).
+	gen, resource string
 
 	Kind string `json:"kind"`
 	// Service is the API host to enable for a service_disabled refusal (docsmcp.googleapis.com).
@@ -53,37 +57,66 @@ const maxRefusalBody = 64 << 10
 
 var serviceHostRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,100}\.googleapis\.com$`)
 
-// googleScopeRe is the shape of Google's own scope names, which a Workspace server may ask for.
-var googleScopeRe = regexp.MustCompile(`^https://www\.googleapis\.com/auth/[A-Za-z0-9._-]{1,80}$`)
+// googleScopes are the published Google Workspace scope names, the ones a Workspace MCP server asks
+// for. A shape check would let an upstream make up any identifier under the prefix: only a name in
+// this list is trusted, and only for a server that is at a Google API host (refusalContext).
+var googleScopes = func() map[string]bool {
+	m := map[string]bool{}
+	for _, n := range strings.Fields(`gmail.readonly gmail.compose gmail.modify gmail.send gmail.labels gmail.metadata
+		gmail.insert gmail.settings.basic gmail.settings.sharing drive drive.readonly drive.file drive.metadata
+		drive.metadata.readonly drive.appdata documents documents.readonly spreadsheets spreadsheets.readonly
+		presentations presentations.readonly calendar calendar.readonly calendar.events calendar.events.readonly
+		calendar.freebusy chat.messages chat.messages.readonly chat.messages.create chat.spaces chat.spaces.readonly
+		chat.memberships chat.memberships.readonly tasks tasks.readonly contacts contacts.readonly
+		classroom.courses.readonly classroom.courses classroom.rosters.readonly classroom.coursework.students`) {
+		m["https://www.googleapis.com/auth/"+n] = true
+	}
+	return m
+}()
 
-// scopeShowable reports whether a scope name from an upstream's challenge may be shown: it is a
-// Google scope name, or one the definition or the grant of this server already lists. The challenge
-// is the upstream's text, so anything else (a URL, a value that looks like a credential) is not
-// repeated to the CLI or the Console.
-func scopeShowable(tok string, known map[string]bool) bool {
-	return googleScopeRe.MatchString(tok) || known[tok]
+// googleHost reports whether a server is at a Google API host: only then is an upstream's
+// self-declared Google ErrorInfo or Google scope name taken as Google's.
+func googleHost(rawURL string) bool {
+	return googleHostFn(rawURL)
 }
 
-// knownScopes are the scope names the definition and the grant of serverID carry.
-func knownScopes(serverID string) map[string]bool {
-	known := map[string]bool{}
+// googleHostFn is the check itself; a test swaps it to treat a local upstream as a Google one.
+var googleHostFn = func(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && (u.Hostname() == "googleapis.com" || strings.HasSuffix(u.Hostname(), ".googleapis.com"))
+}
+
+// refusalContext is what a refusal from serverID may be judged against: whether it is a Google
+// server, and the scope names its own definition and grant carry (the only other names shown).
+type refusalContext struct {
+	google bool
+	known  map[string]bool
+}
+
+func (c refusalContext) scopeShowable(tok string) bool {
+	return c.known[tok] || (c.google && googleScopes[tok])
+}
+
+func contextOf(serverID string) refusalContext {
+	c := refusalContext{known: map[string]bool{}}
 	if d, err := Get(serverID); err == nil {
+		c.google = googleHost(d.URL)
 		for _, sc := range d.Scopes {
-			known[sc] = true
+			c.known[sc] = true
 		}
 	}
 	if g := currentGrant(serverID); g != nil {
 		for _, sc := range splitScopes(g.Scope) {
-			known[sc] = true
+			c.known[sc] = true
 		}
 	}
-	return known
+	return c
 }
 
 // parseRefusal reads a 403's body and challenges. ok is false when no kind can be named, in which
 // case the answer is passed on as before. body may be nil (too large or unread): the challenge
 // alone can still name a missing scope.
-func parseRefusal(body []byte, challenges []string, known map[string]bool) (Refusal, bool) {
+func parseRefusal(body []byte, challenges []string, ctx refusalContext) (Refusal, bool) {
 	var r Refusal
 	for _, c := range parseBearerChallenges(challenges) {
 		if strings.EqualFold(c.errCode, "insufficient_scope") {
@@ -94,7 +127,7 @@ func parseRefusal(body []byte, challenges []string, known map[string]bool) (Refu
 					continue
 				}
 				r.need = append(r.need, tok)
-				if scopeShowable(tok, known) {
+				if ctx.scopeShowable(tok) {
 					shown = append(shown, tok)
 				}
 			}
@@ -120,7 +153,7 @@ func parseRefusal(body []byte, challenges []string, known map[string]bool) (Refu
 		for _, d := range env.Error.Details {
 			// Google's ErrorInfo only: another server's 403 that says SERVICE_DISABLED is not about a
 			// Cloud project, and must not send the member to enable an API.
-			googleInfo := strings.HasSuffix(d.Type, "google.rpc.ErrorInfo") && d.Domain == "googleapis.com"
+			googleInfo := ctx.google && strings.HasSuffix(d.Type, "google.rpc.ErrorInfo") && d.Domain == "googleapis.com"
 			switch {
 			case googleInfo && (d.Reason == "SERVICE_DISABLED" || d.Reason == "API_DISABLED"):
 				r = Refusal{Kind: RefusalServiceDisabled}
@@ -169,8 +202,8 @@ var (
 	refusals  = map[string]Refusal{}
 )
 
-func noteRefusal(serverID string, r Refusal, key string) {
-	r.key = key
+func noteRefusal(serverID string, r Refusal, key, gen, resource string) {
+	r.key, r.gen, r.resource = key, gen, resource
 	refusalMu.Lock()
 	refusals[serverID] = r
 	refusalMu.Unlock()
@@ -213,7 +246,12 @@ func clearCoveredScopeRefusals(g *secrets.MCPOAuthGrant) {
 	refusalMu.Lock()
 	defer refusalMu.Unlock()
 	for id, r := range refusals {
-		if r.Kind != RefusalInsufficientScope || !grantApplies(g, defIn(reg, id)) {
+		if r.Kind != RefusalInsufficientScope {
+			continue
+		}
+		// Covered means served: a member of the grant at the address it was issued for. A server the
+		// group's sign-in did not include (switched off at the time, joined later) is not fixed by it.
+		if _, served := grantResource(g, defIn(reg, id)); !served {
 			continue
 		}
 		fixed := true
@@ -247,14 +285,32 @@ func callKey(body []byte) string {
 	return m.Method
 }
 
-// LastRefusal is the last 403 reason the relay or a connection test saw for serverID.
+// refusalCurrent reports whether a call made with the sign-in gen at resource is still the server's:
+// the grant is the same sign-in and the definition still points at that address. A slow answer to a
+// call made before a new sign-in or a re-pointing must not change what the server shows now.
+func refusalCurrent(serverID, gen, resource string) bool {
+	g := currentGrant(serverID)
+	if g == nil || gen == "" || grantGeneration(g) != gen {
+		return false
+	}
+	d, err := Get(serverID)
+	if err != nil {
+		return false
+	}
+	u, err := url.Parse(d.URL)
+	return err == nil && relayBound(resource, u)
+}
+
+// LastRefusal is the last 403 reason the relay or a connection test saw for serverID, while the
+// sign-in and address it was seen with are still the server's.
 func LastRefusal(serverID string) *Refusal {
 	refusalMu.Lock()
-	defer refusalMu.Unlock()
-	if r, ok := refusals[serverID]; ok {
-		return &r
+	r, ok := refusals[serverID]
+	refusalMu.Unlock()
+	if !ok || !refusalCurrent(serverID, r.gen, r.resource) {
+		return nil
 	}
-	return nil
+	return &r
 }
 
 // refusedBody closes the original body together with the read-ahead copy of it.
@@ -269,16 +325,43 @@ func (b refusedBody) Close() error { return b.c.Close() }
 // against the request it answers (key) and returned as the problem to tell the CLI; otherwise the
 // body is put back so the answer passes on unchanged. A body past the bound is not parsed, but a
 // challenge naming a missing scope still is.
-func refusalOf(serverID string, resp *http.Response, key string) *relayProblem {
+func refusalOf(serverID string, resp *http.Response, key, gen, resource string) *relayProblem {
 	head, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody+1))
 	resp.Body = refusedBody{Reader: io.MultiReader(strings.NewReader(string(head)), resp.Body), c: resp.Body}
 	if len(head) > maxRefusalBody {
 		head = nil
 	}
-	r, ok := parseRefusal(head, resp.Header.Values("Www-Authenticate"), knownScopes(serverID))
+	r, ok := parseRefusal(head, resp.Header.Values("Www-Authenticate"), contextOf(serverID))
 	if !ok {
 		return nil
 	}
-	noteRefusal(serverID, r, key)
+	// Told to the CLI either way; recorded, and the step-up offered, only for the sign-in and address
+	// the call was made with.
+	if refusalCurrent(serverID, gen, resource) {
+		noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"))
+		noteRefusal(serverID, r, key, gen, resource)
+	}
 	return &relayProblem{http.StatusBadGateway, r.text()}
+}
+
+// resultSucceeded reports whether a JSON-RPC result is a finished success: not a tool result that
+// says it failed (isError, the form Google's Slides server uses for a disabled API) and not an
+// answer that asks for more (resultType other than complete).
+func resultSucceeded(result json.RawMessage) bool {
+	keys, vals, ok := objectMembers(result)
+	if !ok || vals == nil || foldDuplicate(keys) {
+		return false
+	}
+	if raw, has := vals["isError"]; has {
+		var failed bool
+		if json.Unmarshal(raw, &failed) != nil || failed {
+			return false
+		}
+	}
+	if raw, has := vals["resultType"]; has {
+		if t, isStr := jsonString(raw); !isStr || (t != "complete" && t != "") {
+			return false
+		}
+	}
+	return true
 }

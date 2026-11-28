@@ -394,9 +394,9 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 	for _, h := range digestHeaders {
 		up.Header.Del(h)
 	}
-	out := &elicitOut{w: w, r: r, cliID: call.id, upID: call.id, token: call.progressToken, serverID: def.ID, key: "tools/call:" + call.tool,
-		acceptsSSE: acceptsEventStream(r.Header.Values("Accept"))}
 	var gen string
+	out := &elicitOut{w: w, r: r, cliID: call.id, upID: call.id, token: call.progressToken, serverID: def.ID, key: "tools/call:" + call.tool, gen: &gen, resource: target.String(),
+		acceptsSSE: acceptsEventStream(r.Header.Values("Accept"))}
 	body := call.body
 	for round := 0; ; round++ {
 		if round > 0 {
@@ -494,6 +494,9 @@ type elicitOut struct {
 	attributed bool
 	// serverID and key say which server's refusal a success of this call resolves.
 	serverID, key string
+	// gen and resource: the sign-in and address of the exchange, to bind a refusal to them.
+	gen      *string
+	resource string
 }
 
 // startStream sends the CLI an event stream's headers, taking the server's (minus what the relay
@@ -627,7 +630,7 @@ const (
 
 // resolved forgets the server's last refusal when this call, the one it was about, got a result.
 func (o *elicitOut) resolved(m message) {
-	if len(m.Error) == 0 && len(m.Result) > 0 {
+	if len(m.Error) == 0 && len(m.Result) > 0 && resultSucceeded(m.Result) {
 		resolveRefusal(o.serverID, o.key)
 	}
 }
@@ -723,10 +726,12 @@ func (o *elicitOut) rewrite(msg []byte, m message, kind msgKind) ([]byte, bool) 
 func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMessage, ok bool) {
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusForbidden {
-		noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"))
-		if p := refusalOf(serverID, resp, o.key); p != nil {
+		if p := refusalOf(serverID, resp, o.key, *o.gen, o.resource); p != nil {
 			o.fail(p)
 			return nil, false
+		}
+		if refusalCurrent(serverID, *o.gen, o.resource) {
+			noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"))
 		}
 	}
 	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))

@@ -152,7 +152,7 @@ func (w *respWatch) dispatch() {
 	_, hasError := vals["error"]
 	if (hasResult || hasError) && sameJSONID(vals["id"], w.id) {
 		w.answered = true
-		w.succeeded = hasResult && !hasError
+		w.succeeded = hasResult && !hasError && resultSucceeded(vals["result"])
 	}
 }
 
@@ -167,7 +167,7 @@ func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 		keys, vals, ok := objectMembers(w.plain.Bytes())
 		if _, hasResult := vals["result"]; ok && vals != nil && !foldDuplicate(keys) && hasResult {
 			_, hasError := vals["error"]
-			w.succeeded = !hasError && sameJSONID(vals["id"], w.id)
+			w.succeeded = !hasError && sameJSONID(vals["id"], w.id) && resultSucceeded(vals["result"])
 		}
 		return
 	}

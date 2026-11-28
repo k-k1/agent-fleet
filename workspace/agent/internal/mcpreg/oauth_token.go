@@ -703,11 +703,28 @@ type DisconnectResult struct {
 // of its group: they hold the same tokens.
 var disconnectSelected func() // test seam after selection, before taking the locks
 
-func DisconnectOAuth(ctx context.Context, serverID string) (DisconnectResult, error) {
-	data, _, d, err := grantLoad(serverID)
-	if err != nil {
-		return DisconnectResult{ServerID: serverID}, err
+func DisconnectOAuth(ctx context.Context, serverID string) (res DisconnectResult, err error) {
+	data, reg, d, lerr := grantLoad(serverID)
+	if lerr != nil {
+		return DisconnectResult{ServerID: serverID}, lerr
 	}
+	// What the upstream refused is kept only while the sign-in it concerned exists (memory only, never
+	// stored): ending the sign-in forgets it for every server of a shared grant.
+	ended := map[string]bool{serverID: true}
+	if g := findGrantFor(data, d); g != nil && g.Group != "" {
+		for _, o := range reg.Servers {
+			if grantApplies(g, o) {
+				ended[o.ID] = true
+			}
+		}
+	}
+	defer func() {
+		if err == nil {
+			for id := range ended {
+				clearRefusal(id)
+			}
+		}
+	}()
 	// What the row shows is what goes: a server that signed in on its own (its set did not fit,
 	// or a DCR retry) disconnects that sign-in only, and leaves its group's to the others.
 	if g := findGrantFor(data, d); g != nil && g.Group == "" {
