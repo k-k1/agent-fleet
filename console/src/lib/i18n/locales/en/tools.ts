@@ -66,6 +66,8 @@ export const tools: Record<keyof typeof jaTools, string> = {
   "mcp.oauth_again_note": "The saved sign-in can no longer be renewed. Sign in again.",
   "mcp.oauth_step_note": "The server asked for a permission this sign-in does not have ({scope}). Sign in again to grant it.",
   "mcp.oauth_set_change_note": "The administrator changed what this sign-in covers: a server was added to it or moved, or a server needs another permission. Sign in again to grant it.",
+  "mcp.oauth_group_members": "One sign-in for {count} servers: {names}. Disconnecting disconnects all of them; signing in connects the ones that are switched on.",
+  "mcp.oauth_row_not_covered": "Not covered by this sign-in.",
   "mcp.oauth_shared_with": "This server shares one sign-in with {names}. Disconnecting here disconnects all of them; signing in here connects the ones that are switched on.",
   "mcp.oauth_relay_note_set_change": "Until you sign in again, a server added to this sign-in or moved to another address is held back from sessions and assistants; one that only needs another permission keeps working with what it has.",
   "mcp.oauth_btn_reload": "Reload",

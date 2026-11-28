@@ -1,5 +1,6 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useOAuthBoard } from "./mcpOAuthBoard.tsx";
 import { errDetail, errText } from "../../../core/api/client.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
@@ -43,8 +44,13 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null) {
   const toast = useToast();
   const askConfirm = useConfirm();
   const active = s.auth === "oauth" && s.transport === "http";
-  const [status, setStatus] = useState<OAuthStatus | null>(null);
-  const [statusErr, setStatusErr] = useState("");
+  // On the MCP tab the statuses live in the board, shared by the group panel and the rows of the
+  // servers it covers; a row mounted alone (tests, other screens) keeps its own.
+  const board = useOAuthBoard();
+  const [ownStatus, setStatus] = useState<OAuthStatus | null>(null);
+  const [ownErr, setStatusErr] = useState("");
+  const status = board ? (board.statuses[s.id] ?? null) : ownStatus;
+  const statusErr = board ? (board.errors[s.id] ?? "") : ownErr;
   const [busy, setBusy] = useState(false);
   // Set by a 409 client_id_needed: the issuer a client id has to be entered for.
   const [clientFor, setClientFor] = useState<string | null>(null);
@@ -62,8 +68,15 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null) {
   // A completion notice is being checked against the status; repeats meanwhile are dropped.
   const checking = useRef(false);
 
+  const boardLoad = board?.load;
+  const boardGroup = board?.groupIds;
   const reload = useCallback(async (): Promise<OAuthStatus | null> => {
     if (!active) return null;
+    if (boardLoad) {
+      const r = await boardLoad(s.id);
+      if (r?.state === "connected") awaiting.current = false;
+      return r;
+    }
     const mine = ++seq.current;
     const r = await fetchOAuthStatus(s.id);
     if (mine !== seq.current) return null; // a newer read is in flight
@@ -75,10 +88,20 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null) {
     setStatus(r);
     if (r.state === "connected") awaiting.current = false;
     return r;
-  }, [active, s.id]);
+  }, [active, s.id, boardLoad]);
+  // After a change of the grant (sign-in finished, disconnect): this server and every server that
+  // shares the grant, so no row keeps the state from before. A plain reload() is this server only.
+  const refresh = useCallback(async (): Promise<OAuthStatus | null> => {
+    const st = await reload();
+    if (boardLoad && boardGroup) {
+      await Promise.all(boardGroup(s.id).filter((id) => id !== s.id).map((id) => boardLoad(id)));
+    }
+    return st;
+  }, [reload, boardLoad, boardGroup, s.id]);
+  // The board reads every server's status itself.
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    if (!boardLoad) void reload();
+  }, [reload, boardLoad]);
 
   // The sign-in finishes in another tab. Only that tab's outcome for THIS server is acted on.
   useEffect(() => {
@@ -91,7 +114,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null) {
       checking.current = true;
       void (async () => {
         try {
-          const st = await reload();
+          const st = await refresh();
           if (d.outcome === "ok") {
             if (st?.state === "connected") toast(outcomeText(tr, "ok"));
             return; // not connected yet: keep waiting, the focus re-read tries again
@@ -109,7 +132,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null) {
       })();
     });
     const wake = () => {
-      if (awaiting.current && document.visibilityState !== "hidden") void reload();
+      if (awaiting.current && document.visibilityState !== "hidden") void refresh();
     };
     window.addEventListener("focus", wake);
     document.addEventListener("visibilitychange", wake);
@@ -118,7 +141,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null) {
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);
     };
-  }, [active, s.id, reload, toast, tr]);
+  }, [active, s.id, refresh, toast, tr]);
 
   // Opens the authorization server in a new tab, so the Console stays where it is. `pre` is a
   // tab the caller already opened inside its own click; without one this opens it, which only
@@ -221,11 +244,11 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null) {
         return;
       }
       toast(tr("mcp.oauth_disconnected", { name: s.label || s.name }));
-      await reload();
+      await refresh();
     } finally {
       setBusy(false);
     }
-  }, [askConfirm, reload, s.id, s.label, s.name, toast, tr]);
+  }, [askConfirm, refresh, s.id, s.label, s.name, toast, tr]);
 
   // The DCR retry is offered after a CIMD sign-in that did not finish: either the redirect said
   // so, or the Agent still holds the unfinished attempt. Not when connected.
@@ -237,7 +260,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null) {
   // refused the client on its own error page, where it cannot redirect to us).
   const unfinished = status?.state !== "connected" && !!status?.pendingRegistration;
 
-  return { active, targets: s.targets, status, unfinished, statusErr, busy, clientFor, setClientFor, signIn, submitClient, disconnect, reload, cimdUnfinished };
+  return { active, targets: s.targets, status, unfinished, statusErr, busy, clientFor, setClientFor, signIn, submitClient, disconnect, reload, cimdUnfinished, loading: !!board && !status && !statusErr };
 }
 
 export type OAuthFlow = ReturnType<typeof useOAuthFlow>;
@@ -263,17 +286,27 @@ const RELAY_NOTE = {
   needs_more_permission: "mcp.oauth_relay_note_connected",
 } as const satisfies Record<OAuthState, string>;
 
-// OAuthPanel is the sign-in block of an OAuth row: state, what was granted, and the buttons.
-export function OAuthPanel({ flow }: { flow: OAuthFlow }) {
+// The servers one shared sign-in covers, when the panel stands for all of them rather than one.
+export interface OAuthGroupInfo {
+  names: string[];
+  // No member receives the grant in any session: promising session use would be wrong.
+  noTarget: boolean;
+}
+
+// OAuthPanel is the sign-in block of an OAuth row, or of a whole shared sign-in (`group`): state,
+// what was granted, and the buttons.
+export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGroupInfo }) {
   const tr = useT();
   const { status, statusErr, busy, clientFor } = flow;
-  if (!flow.active) return null;
+  // On the MCP tab the first read has not answered yet: nothing is said rather than "Not signed
+  // in", which the answer may contradict a moment later.
+  if (!flow.active || flow.loading) return null;
   const state = status?.state ?? "not_signed_in";
   const signedIn = state === "connected" || state === "sign_in_again" || state === "needs_more_permission";
   const again = state === "sign_in_again";
   const stepUp = stepUpRequest(status);
   // A grant on a server no target receives is kept but unused: promising session use would be wrong.
-  const noTarget = !flow.targets?.assistant && !flow.targets?.session;
+  const noTarget = group ? group.noTarget : !flow.targets?.assistant && !flow.targets?.session;
   // A set change may hold the server back from sessions (it joined the shared sign-in or moved),
   // which the connected wording would deny.
   const setChange = state === "needs_more_permission" && !!status?.setChange;
@@ -284,7 +317,16 @@ export function OAuthPanel({ flow }: { flow: OAuthFlow }) {
         ? "mcp.oauth_relay_note_set_change"
         : RELAY_NOTE[state];
   return (
-    <div className={"mcp-oauth mcp-oauth-" + state} data-testid="mcp-oauth-panel" data-state={state}>
+    <div
+      className={"mcp-oauth mcp-oauth-" + state + (group ? " mcp-oauth-group" : "")}
+      data-testid={group ? "mcp-oauth-group-panel" : "mcp-oauth-panel"}
+      data-state={state}
+    >
+      {group && (
+        <div className="muted" data-testid="mcp-oauth-group-members">
+          {tr("mcp.oauth_group_members", { count: group.names.length, names: group.names.join(", ") })}
+        </div>
+      )}
       <div className="mcp-oauth-head">
         <span className="mcp-oauth-state">{tr(STATE_LABEL[state])}</span>
         <span className="mcp-actions">
@@ -339,7 +381,7 @@ export function OAuthPanel({ flow }: { flow: OAuthFlow }) {
           {tr("mcp.oauth_set_change_note")}
         </p>
       )}
-      {status?.sharedWith && status.sharedWith.length > 0 && (
+      {!group && status?.sharedWith && status.sharedWith.length > 0 && (
         <p className="muted" data-testid="mcp-oauth-shared">
           {tr("mcp.oauth_shared_with", { names: status.sharedWith.join(", ") })}
         </p>
@@ -420,6 +462,43 @@ function ClientIdForm({
           {tr("common.cancel")}
         </button>
       </div>
+    </div>
+  );
+}
+
+// GroupOAuthPanel is the one panel of a shared sign-in. It acts through `rep`, a member the grant
+// covers; the Agent applies Sign in and Disconnect to every member, and the board re-reads them all.
+export function GroupOAuthPanel({
+  rep,
+  members,
+  failedReturn,
+}: {
+  rep: McpServer;
+  members: McpServer[];
+  failedReturn?: OAuthReturn | null;
+}) {
+  // The DCR retry belongs to the panel whichever member the failed sign-in was started from.
+  const ret = failedReturn && members.some((m) => m.id === failedReturn.server) ? { ...failedReturn, server: rep.id } : failedReturn;
+  const flow = useOAuthFlow(rep, ret);
+  const noTarget = members.every((m) => !m.targets?.assistant && !m.targets?.session);
+  return <OAuthPanel flow={flow} group={{ names: members.map((m) => m.label || m.name), noTarget }} />;
+}
+
+// OAuthRowDiff is all a member row of a shared sign-in says about it: that the grant does not
+// cover this server as it is now (it joined later, or its scopes grew), and the one action that
+// fixes it. Everything else is the group panel's.
+export function OAuthRowDiff({ flow }: { flow: OAuthFlow }) {
+  const tr = useT();
+  const { status, busy } = flow;
+  if (!flow.active || !status?.setChange) return null;
+  const stepUp = stepUpRequest(status);
+  return (
+    <div className="mcp-oauth-diff ps-note ps-note-warn" data-testid="mcp-oauth-row-diff">
+      <span>{tr("mcp.oauth_row_not_covered")}</span>
+      <button className="primary mcp-btn" disabled={busy || !stepUp.ok} onClick={() => stepUp.ok && void flow.signIn({ scope: stepUp.scope })}>
+        {tr("mcp.oauth_btn_stepup")}
+      </button>
+      {!stepUp.ok && <span data-testid="mcp-oauth-stepup-refused">{tr(stepUp.reason === "too_long" ? "mcp.oauth_stepup_too_long" : "mcp.oauth_stepup_invalid")}</span>}
     </div>
   );
 }

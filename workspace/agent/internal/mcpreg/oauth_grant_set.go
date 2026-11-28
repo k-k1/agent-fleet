@@ -354,3 +354,30 @@ func sharedNames(reg Registry, d ServerDef, g *secrets.MCPOAuthGrant) []string {
 	}
 	return out
 }
+
+// statusGroup is the grant group the Console shows d under (OAuthStatus.GrantGroup), "" when d
+// signs in on its own. g is the grant d uses. Without one, d is shown in its group only while a
+// sign-in from it would cover the group: it has an enabled peer, the group fits one sign-in, and
+// no shared grant of the group exists that d is cut off from (that d would read as covered).
+func statusGroup(data *secrets.Data, reg Registry, d ServerDef, g *secrets.MCPOAuthGrant) string {
+	key := grantGroup(d)
+	switch {
+	case g != nil:
+		key = g.Group
+	case key == "":
+	default:
+		for i := range data.MCPOAuth {
+			if data.MCPOAuth[i].Group == key {
+				return ""
+			}
+		}
+		if peers, ok := groupPeers(reg, d); !ok || len(peers) == 0 {
+			return ""
+		}
+	}
+	if key == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:8])
+}

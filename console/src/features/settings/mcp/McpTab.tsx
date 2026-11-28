@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { isTransientErr, errText, rawJSON } from "../../../core/api/client.ts";
 import { useWorkspaceStore, wsStartBusy } from "../../../core/store/workspace.ts";
 import { EmptyState } from "../../../ui/EmptyState.tsx";
@@ -20,6 +20,8 @@ import { useEgressCheck } from "./EgressNote.tsx";
 import { hostsOf } from "./egressCheck.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { ServerRow } from "./mcpServerRow.tsx";
+import { GroupOAuthPanel } from "./mcpOAuthPanel.tsx";
+import { OAuthBoardContext, groupsOf, panelServer, useOAuthBoardState } from "./mcpOAuthBoard.tsx";
 import { SecretsForm, ServerForm } from "./mcpServerForm.tsx";
 import { DirectionNote } from "../parts/DirectionNote.tsx";
 import { takeReturn } from "./mcpOAuth.ts";
@@ -72,6 +74,10 @@ export function McpTab() {
   const { check: egress, recheck: recheckEgress } = useEgressCheck(
     hostsOf([...(reg?.servers || []).map((s) => s.url), form?.url]),
   );
+
+  // The sign-in statuses of the OAuth rows, read together so that servers sharing one grant are
+  // shown as one panel and a sign-in on any of them refreshes all.
+  const board = useOAuthBoardState(reg?.servers ?? [], running);
 
   // A CP 502 while the agent is still booting must not render as "no servers
   // registered" — retry, and never downgrade a snapshot we already have
@@ -229,9 +235,58 @@ export function McpTab() {
       </div>
     );
 
+  // The list in display order: a shared sign-in's panel, then its members together; every other
+  // server where it stands.
+  const groups = groupsOf(reg.servers, board.statuses);
+  const order: ({ kind: "group"; key: string; members: McpServer[] } | { kind: "server"; s: McpServer })[] = [];
+  const emitted = new Set<string>();
+  for (const s of reg.servers) {
+    const g = groups.find((x) => x.ids.includes(s.id));
+    if (!g) order.push({ kind: "server", s });
+    else if (!emitted.has(g.key)) {
+      emitted.add(g.key);
+      order.push({ kind: "group", key: g.key, members: g.ids.map((id) => reg.servers.find((x) => x.id === id)!) });
+    }
+  }
+  const row = (s: McpServer, grouped: boolean) =>
+    form && form.id === s.id ? (
+      <li key={s.id} className="ssm-item">
+        <ServerForm
+          form={form}
+          setForm={setForm}
+          onSave={save}
+          onTest={test}
+          probe={probes[s.id]}
+          egress={egress}
+          onProposed={recheckEgress}
+          submitLabel={tr("common.save")}
+          watchBlocked={watchBlocked}
+        />
+      </li>
+    ) : secretFor && secretFor.id === s.id ? (
+      <li key={s.id} className="ssm-item">
+        <SecretsForm s={s} onSave={saveSecrets} onCancel={() => setSecretFor(null)} />
+      </li>
+    ) : (
+      <ServerRow
+        key={s.id}
+        s={s}
+        probe={probes[s.id]}
+        egress={egress}
+        onProposed={recheckEgress}
+        onEdit={() => setForm(formOf(s))}
+        onTest={() => void test(formOf(s))}
+        onToggle={(on) => void setEnabled(s, on)}
+        onDelete={() => void remove(s)}
+        onEnterSecrets={() => setSecretFor(s)}
+        failedReturn={failedReturn}
+        grouped={grouped}
+      />
+    );
   const shadowed = reg.shadowed || [];
   const hasTenant = reg.servers.some((s) => s.origin === "tenant") || !!reg.tenantFetchedAt;
   return (
+    <OAuthBoardContext.Provider value={board}>
     <div className="mcp-tab">
       {direction}
       <p className="muted ds-note">{tr("mcp.intro")}</p>
@@ -261,39 +316,16 @@ export function McpTab() {
         <p className="muted mcp-empty">{tr("mcp.empty")}</p>
       ) : (
         <ul className="ssm-list mcp-list">
-          {reg.servers.map((s) =>
-            form && form.id === s.id ? (
-              <li key={s.id} className="ssm-item">
-                <ServerForm
-                  form={form}
-                  setForm={setForm}
-                  onSave={save}
-                  onTest={test}
-                  probe={probes[s.id]}
-                  egress={egress}
-                  onProposed={recheckEgress}
-                  submitLabel={tr("common.save")}
-                  watchBlocked={watchBlocked}
-                />
-              </li>
-            ) : secretFor && secretFor.id === s.id ? (
-              <li key={s.id} className="ssm-item">
-                <SecretsForm s={s} onSave={saveSecrets} onCancel={() => setSecretFor(null)} />
-              </li>
+          {order.map((it) =>
+            it.kind === "group" ? (
+              <Fragment key={"group:" + it.key}>
+                <li className="ssm-item mcp-group" data-testid="mcp-group">
+                  <GroupOAuthPanel rep={panelServer(it.members, board.statuses)} members={it.members} failedReturn={failedReturn} />
+                </li>
+                {it.members.map((m) => row(m, true))}
+              </Fragment>
             ) : (
-              <ServerRow
-                key={s.id}
-                s={s}
-                probe={probes[s.id]}
-                egress={egress}
-                onProposed={recheckEgress}
-                onEdit={() => setForm(formOf(s))}
-                onTest={() => void test(formOf(s))}
-                onToggle={(on) => void setEnabled(s, on)}
-                onDelete={() => void remove(s)}
-                onEnterSecrets={() => setSecretFor(s)}
-                failedReturn={failedReturn}
-              />
+              row(it.s, false)
             ),
           )}
         </ul>
@@ -320,6 +352,7 @@ export function McpTab() {
         )
       )}
     </div>
+    </OAuthBoardContext.Provider>
   );
 }
 

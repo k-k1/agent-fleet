@@ -1526,3 +1526,55 @@ func TestRefusedSetLaterDepartureRetriedOnFastPath(t *testing.T) {
 		t.Fatalf("departure not retried: %+v", data.MCPOAuth)
 	}
 }
+
+// The Console shows one panel per shared sign-in under the group key the status carries: equal for
+// the members before and after the sign-in, absent for a server that signs in on its own, and never
+// the group key itself (it holds the client id).
+func TestStatusGrantGroupIsSharedByTheMembers(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t,
+		grantSetDef("t-a", f.url("/mcp"), c, "s:a"),
+		grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"),
+		grantSetDef("t-off", f.url("/off/mcp"), c, "s:off"),
+		grantSetDef("t-other", f.url("/other/mcp"), &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp-2"}, "s:x"),
+	)
+	if err := SetEnabled("t-off", false); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = SetEnabled("t-off", true) })
+
+	check := func(when string) string {
+		t.Helper()
+		key := statusOf(t, "t-a").GrantGroup
+		if key == "" || strings.Contains(key, c.ClientID) {
+			t.Fatalf("%s: t-a group = %q", when, key)
+		}
+		for _, id := range []string{"t-b", "t-off"} {
+			if got := statusOf(t, id).GrantGroup; got != key {
+				t.Errorf("%s: %s group = %q, want %q", when, id, got, key)
+			}
+		}
+		// A client with one server is no group.
+		if got := statusOf(t, "t-other").GrantGroup; got != "" {
+			t.Errorf("%s: another client's lone server has group %q", when, got)
+		}
+		return key
+	}
+	before := check("before sign-in")
+	signInVia(t, f, "t-a")
+	if after := check("after sign-in"); after != before {
+		t.Errorf("the key changed with the sign-in: %q -> %q", before, after)
+	}
+
+	// A sign-in of its own is outside the group, and a server cut off from the group's grant is too.
+	req := startReq(func(r *StartRequest) { r.Registration = OAuthRegDCR })
+	mustStart(t, "t-a", req)
+	if _, err := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := statusOf(t, "t-a").GrantGroup; got != "" {
+		t.Errorf("an own sign-in has group %q", got)
+	}
+}

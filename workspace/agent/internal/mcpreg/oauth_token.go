@@ -599,6 +599,11 @@ type OAuthStatus struct {
 	// SharedWith names the other servers one sign-in covers with this one (ADR 0146 decision 4):
 	// signing in or disconnecting here does it for them too.
 	SharedWith []string `json:"sharedWith,omitempty"`
+	// GrantGroup identifies the shared sign-in this server belongs to, so the Console can show one
+	// panel for its members: equal for every definition of one tenant client that one sign-in
+	// covers (or would cover, while none exists), absent for a server that signs in on its own.
+	// It is a digest of the group key, which holds the client id; no token and no secret is in it.
+	GrantGroup string `json:"grantGroup,omitempty"`
 }
 
 // OAuthStatusOf reads the status of serverID.
@@ -630,6 +635,7 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 			st.State = OAuthStateConnected
 		}
 	}
+	st.GrantGroup = statusGroup(data, reg, d, findGrantFor(data, d))
 	for _, c := range data.MCPOAuthClients {
 		if c.Kind == OAuthRegPreregistered && c.ServerID == serverID {
 			st.PreregisteredIssuers = append(st.PreregisteredIssuers, c.Issuer)

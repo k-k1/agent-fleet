@@ -7,7 +7,7 @@ import type { McpServer, OAuthReport, ProbeResult } from "./mcpWire.ts";
 import { Meta } from "../parts/mcpForm.tsx";
 import { EgressNote } from "./EgressNote.tsx";
 import { ScopeList } from "./mcpScopeList.tsx";
-import { OAuthPanel, useOAuthFlow } from "./mcpOAuthPanel.tsx";
+import { OAuthPanel, OAuthRowDiff, useOAuthFlow } from "./mcpOAuthPanel.tsx";
 import type { OAuthReturn } from "./mcpOAuth.ts";
 import type { EgressCheck } from "./egressCheck.ts";
 
@@ -29,6 +29,7 @@ export function ServerRow({
   onDelete,
   onEnterSecrets,
   failedReturn,
+  grouped,
 }: {
   s: McpServer;
   probe?: ProbeResult;
@@ -41,6 +42,9 @@ export function ServerRow({
   onEnterSecrets: () => void;
   // The failed sign-in the browser just came back from, for the DCR retry offer.
   failedReturn?: OAuthReturn | null;
+  // The server's sign-in is one shared with other rows and shown once, in the group panel above
+  // them: the row keeps only how it differs.
+  grouped?: boolean;
 }) {
   const tr = useT();
   const askConfirm = useConfirm();
@@ -57,7 +61,7 @@ export function ServerRow({
   const kinds = s.kinds && s.kinds.length > 0 ? s.kinds.map((k) => agentOf(k).label).join(" / ") : tr("mcp.kinds_all");
 
   return (
-    <li className={"ssm-item mcp-item" + (s.enabled ? "" : " mcp-item--off")}>
+    <li className={"ssm-item mcp-item" + (s.enabled ? "" : " mcp-item--off") + (grouped ? " mcp-item--grouped" : "")}>
       <div className="ssm-item-head">
         <span className={"ssm-alias mcp-title" + (s.label ? "" : " mcp-name")} title={s.label ? s.name : undefined}>
           {s.label || s.name}
@@ -137,7 +141,7 @@ export function ServerRow({
       {s.origin === "tenant" && (
         <p className="ps-note">{s.userSecret ? tr("mcp.tenant_user_secret_note") : tr("mcp.tenant_note")}</p>
       )}
-      <OAuthPanel flow={oauth} />
+      {grouped ? <OAuthRowDiff flow={oauth} /> : <OAuthPanel flow={oauth} />}
       <ProbeView probe={probe} onSignIn={oauth.active ? () => void oauth.signIn() : undefined} />
     </li>
   );
