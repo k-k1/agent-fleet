@@ -202,6 +202,23 @@
   border-left-color: var(--warn, #d29922);
 }
 
+/* A shared sign-in (ADR 0146 decision 4): one panel above its member rows, which are indented under it
+   and carry only a one-line difference. */
+.mcp-group > .mcp-oauth {
+  margin-top: 0;
+}
+
+.mcp-item--grouped {
+  margin-left: 14px;
+}
+
+.mcp-oauth-diff {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
 .mcp-oauth-head {
   display: flex;
   align-items: center;

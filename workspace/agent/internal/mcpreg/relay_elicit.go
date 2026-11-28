@@ -733,9 +733,14 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 	case encoded:
 		o.fail(&relayProblem{http.StatusBadGateway, "the MCP server answered compressed although the relay asked it not to"})
 		return nil, false
+	case resp.StatusCode/100 == 2 && resp.StatusCode != http.StatusOK:
+		// A request is answered by a message; an HTTP 202 is for a notification, and a client
+		// that gets one waits for ever.
+		o.fail(&relayProblem{http.StatusBadGateway, fmt.Sprintf("the MCP server answered HTTP %d to a request, which carries no response", resp.StatusCode)})
+		return nil, false
 	case resp.StatusCode != http.StatusOK && !o.streaming && firstAttempt && mt != "application/json" && mt != "text/event-stream":
 		// No MCP message can be in it: passed on as any other definition's answer is.
-		relayCopyResponse(o.w, o.r, resp)
+		relayCopyResponse(o.w, o.r, resp, nil)
 		return nil, false
 	case mt == "text/event-stream":
 		if resp.StatusCode != http.StatusOK {

@@ -19,6 +19,8 @@ package mcpreg
 // a URL that is not one of that client's rows.
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/url"
@@ -353,4 +355,71 @@ func sharedNames(reg Registry, d ServerDef, g *secrets.MCPOAuthGrant) []string {
 		}
 	}
 	return out
+}
+
+// statusGroupKey keys the digests of group keys; random per Agent process, so a digest from
+// one Workspace says nothing about another's and the key itself never leaves the process. Digests
+// differ across a restart, which only costs the Console a re-read.
+var statusGroupKey = func() []byte {
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		panic("mcpreg: no randomness")
+	}
+	return k
+}()
+
+// shareStartable reports whether a sign-in begun from d now would cover its group's other
+// servers, judged as StartOAuth judges it: sharing was not refused by the authorization server,
+// the group fits one sign-in, and its URLs and scopes fit one request. The scope is the one the
+// definitions carry; a scope StartOAuth adds from discovery is not known here.
+func shareStartable(reg Registry, d ServerDef) bool {
+	group := grantGroup(d)
+	if group == "" || sharingRefused(group) {
+		return false
+	}
+	peers, ok := groupPeers(reg, d)
+	if !ok || len(peers) == 0 {
+		return false
+	}
+	var members []secrets.MCPOAuthGrantMember
+	var scopes []string
+	for _, o := range append([]ServerDef{d}, peers...) {
+		res, canon := canonicalResource(o.URL)
+		if !canon {
+			return false
+		}
+		members = append(members, secrets.MCPOAuthGrantMember{ServerID: o.ID, Resource: res})
+		scopes = append(scopes, o.Scopes...)
+	}
+	// Whole URLs once each, as StartOAuth asks for them: definitions may share a URL.
+	return sharedSetFits(memberResources(members), strings.Join(splitScopes(strings.Join(scopes, " ")), " "))
+}
+
+// statusGroup is the grant group the Console shows d under (OAuthStatus.GrantGroup), "" when d
+// signs in on its own. g is the grant d uses. An existing shared grant is shown whatever its
+// size, so it can be read and disconnected. Without one, d is shown in its group only while a
+// sign-in from it would cover the group (shareStartable), and no shared grant of the group exists
+// that d is cut off from (that d would read as covered).
+func statusGroup(data *secrets.Data, reg Registry, d ServerDef, g *secrets.MCPOAuthGrant) string {
+	key := grantGroup(d)
+	switch {
+	case g != nil:
+		key = g.Group
+	case key == "":
+	default:
+		for i := range data.MCPOAuth {
+			if data.MCPOAuth[i].Group == key {
+				return ""
+			}
+		}
+		if !shareStartable(reg, d) {
+			return ""
+		}
+	}
+	if key == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, statusGroupKey)
+	mac.Write([]byte(key))
+	return hex.EncodeToString(mac.Sum(nil)[:16])
 }

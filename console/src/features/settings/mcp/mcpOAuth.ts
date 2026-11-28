@@ -28,6 +28,9 @@ export interface OAuthStatus {
   setChange?: boolean;
   // The other servers one sign-in covers with this one: signing in or disconnecting here does it for them too.
   sharedWith?: string[];
+  // The shared sign-in this server belongs to, equal for its members (also before anyone has
+  // signed in); absent for a server that signs in on its own. An opaque digest, never shown.
+  grantGroup?: string;
   // A sign-in begun and not finished (its 10 minutes): the DCR retry is offered when it is "cimd".
   pendingRegistration?: OAuthRegistration;
 }
@@ -52,6 +55,7 @@ export function normalizeStatus(body: unknown, serverId: string): OAuthStatus {
     sharedWith: Array.isArray(raw?.sharedWith)
       ? (raw.sharedWith as unknown[]).filter((x): x is string => typeof x === "string")
       : undefined,
+    grantGroup: typeof raw?.grantGroup === "string" && raw.grantGroup !== "" ? raw.grantGroup : undefined,
     pendingRegistration: asRegistration(raw?.pendingRegistration),
   };
 }

@@ -104,11 +104,11 @@ A list of more than 12 scopes, here or in a connection test, is folded into "**S
 - When the authorization server offers no automatic registration, you see "**A client ID is needed**". Enter the client ID you registered
   there by hand (and the secret, if it has one) and press "**Save and sign in**"
 - "**Disconnect**" deletes the saved sign-in, and revokes it at the authorization server when that supports it
-- Servers your administrator distributed with one client can share one sign-in; the row names the others. Signing in on any of them connects all of them that are switched on, and "**Disconnect**" on any of them disconnects all of them
+- Servers your administrator distributed with one client can share one sign-in. The tab then shows **one panel** for the whole group, above its servers: the state, when the access token expires, the granted scopes, the authorization server, and "**Sign in**", "**Disconnect**" and "**Approve the extra permission**". Signing in or disconnecting there connects or disconnects every server of the group that is switched on, and all of their rows update at once. Each server's own row keeps its address, "**Disable**", the connection test and its targets, and adds a line only when the sign-in does not cover that server ("**Not covered by this sign-in.**", with the button that fixes it). Servers that cannot share (plain http, a group too large for one sign-in, a client you registered yourself, an authorization server that refuses a shared request) keep their own panel
 
 ### Sign in to Google Workspace
 
-When your administrator distributes Google Workspace, its services appear with the **Tenant** label. Leave the services you want switched on and press **Sign in** on any of their rows. Sign in to your Google account and approve the requested scopes. The same consent connects all switched-on services sharing the client when Google accepts the shared request. If the Console asks you to sign in separately, sign in on each service you want to use.
+When your administrator distributes Google Workspace, its services appear with the **Tenant** label. Leave the services you want switched on and press **Sign in** on the shared panel above their rows (the panel names the services it covers; a service that signs in separately has its own **Sign in** on its row). Sign in to your Google account and approve the requested scopes. The same consent connects all switched-on services sharing the client when Google accepts the shared request. If the Console asks you to sign in separately, sign in on each service you want to use.
 
 ## Answer an MCP confirmation card
 

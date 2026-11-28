@@ -1,0 +1,467 @@
+// One panel per shared sign-in (ADR 0146 decision 4, #5448): the members of a grant are shown under
+// one panel, each row keeps only how it differs, and a sign-in refreshes every member at once.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+// A fake Agent: the registry, which servers the shared grant covers, and the status it derives.
+interface Fake {
+  servers: Record<string, any>[];
+  granted: boolean;
+  covers: string[];
+  reads: string[];
+  calls: { method: string; path: string; body?: any }[];
+  tenantFetchedAt: number;
+  // A read of this id waits for the promise (the first one only).
+  hold: Record<string, Promise<void>>;
+  // The next start answers client_id_needed; a PUT of the client waits for this promise.
+  startNeedsClient: boolean;
+  // The grant's connectedAt, a sign-in the Agent still holds, and ids whose status read throws.
+  connectedAt: number;
+  pendingReg: boolean;
+  throwFor: string[];
+  holdClient?: Promise<void>;
+}
+let fake: Fake;
+const toasts: string[] = [];
+// The wire of a definition: the group stays inside the fake, but the tenant's client is on the wire.
+const wire = ({ group, ...s }: Record<string, any>) => (group ? { ...s, oauthClient: { issuer: "https://as.example.com", clientId: "client-" + group } } : s);
+const statusOf = (id: string) => {
+  const s = fake.servers.find((x) => x.id === id)!;
+  const peers = fake.servers.filter((x) => x.id !== id && x.enabled && x.group === s.group && s.group);
+  // As the Agent: a shared grant is shown as its group's whatever the enabled count; without one,
+  // only while a sign-in from this server would cover an enabled peer.
+  const group = s.group && (fake.granted || peers.length > 0) ? "grp-" + s.group : undefined;
+  if (!fake.granted || !s.group) return { serverId: id, state: "not_signed_in", grantGroup: fake.granted ? undefined : group };
+  const covered = fake.covers.includes(id);
+  return {
+    serverId: id,
+    state: covered ? "connected" : "needs_more_permission",
+    setChange: !covered || undefined,
+    stepUpScope: covered ? undefined : "s:new",
+    scopes: ["s:a"],
+    connectedAt: fake.connectedAt,
+    pendingRegistration: fake.pendingReg ? "tenant" : undefined,
+    issuer: "https://as.example.com",
+    grantGroup: group,
+  };
+};
+vi.mock("../../../core/api/client.ts", async (importActual) => ({
+  ...(await importActual<typeof import("../../../core/api/client.ts")>()),
+  api: async (path: string) => {
+    if (path === "api/mcp-servers") {
+      return { servers: fake.servers.map(wire), tenantFetchedAt: fake.tenantFetchedAt };
+    }
+    const m = /^api\/mcp-servers\/([^/]+)\/oauth$/.exec(path);
+    if (m) {
+      const id = m[1]!;
+      fake.reads.push(id);
+      if (fake.throwFor.includes(id)) throw new Error("network down");
+      const answer = statusOf(id); // what the Agent says when the read arrives
+      const wait = fake.hold[id];
+      if (wait) {
+        delete fake.hold[id];
+        await wait;
+      }
+      return answer;
+    }
+    return {};
+  },
+  apiJSON: async (path: string, method: string, body?: any) => {
+    fake.calls.push({ method, path, body });
+    if (method === "PUT" && path.endsWith("/oauth/client")) {
+      await fake.holdClient;
+      return {};
+    }
+    if (path.endsWith("/oauth/start") && fake.startNeedsClient) {
+      fake.startNeedsClient = false;
+      return { error: { code: "client_id_needed", issuer: "https://as.example.com" } };
+    }
+    if (path.endsWith("/oauth/start")) return { authorize_url: "https://as.example.com/authorize", issuer: "https://as.example.com", registration: "tenant" };
+    if (method === "DELETE" && path.endsWith("/oauth")) {
+      fake.granted = false;
+      return { hadGrant: true };
+    }
+    if (path === "api/mcp-servers/test") {
+      return { ok: false, toolCount: 0, elapsedMs: 5, error: "OAuth required", oauth: { required: true, servers: [] } };
+    }
+    if (path === "api/mcp-servers/tenant-refresh") return { servers: fake.servers.map(wire), tenantFetchedAt: fake.tenantFetchedAt };
+    return {};
+  },
+  rawJSON: async (path: string, _m: string, body: { enabled: boolean }) => {
+    const id = decodeURIComponent(path.split("/")[2]!);
+    fake.servers.find((x) => x.id === id)!.enabled = body.enabled;
+    return { ok: true, status: 200, json: async () => ({}) };
+  },
+}));
+vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string) => void toasts.push(m) }));
+vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => true }));
+
+const { announceSignInDone } = await import("./mcpOAuthSignal.ts");
+const { McpTab, McpTabForMember } = await import("./McpTab.tsx");
+const { useOAuthBoardState } = await import("./mcpOAuthBoard.tsx");
+const { useWorkspaceStore } = await import("../../../core/store/workspace.ts");
+const { useTenantStore } = await import("../../../core/store/tenant.ts");
+const { setLocale } = await import("../../../lib/i18n/index.ts");
+
+const def = (id: string, over: Record<string, unknown> = {}) => ({
+  id, name: id, label: id.toUpperCase(), origin: "tenant", transport: "http", url: `https://${id}.example.com/mcp`,
+  auth: "oauth", enabled: true, targets: { assistant: true, session: true }, editable: false, ready: true, group: "g1", ...over,
+});
+
+let root: Root, host: HTMLDivElement;
+const tab = { closed: false, close: vi.fn(), location: { href: "" }, opener: null };
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  fake = { servers: [def("a"), def("b"), def("solo", { group: "" })], granted: false, covers: [], reads: [], calls: [], tenantFetchedAt: 100, hold: {}, startNeedsClient: false, connectedAt: 1, pendingReg: false, throwFor: [] };
+  toasts.length = 0;
+  vi.stubGlobal("open", vi.fn(() => tab));
+  setLocale("en");
+  useWorkspaceStore.setState({ state: "running" } as never);
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+const settle = async () => {
+  await act(async () => {});
+  await act(async () => {});
+};
+const mount = async (node: React.ReactNode = <McpTab />) => {
+  await act(async () => root.render(node));
+  await settle();
+};
+const q = (sel: string) => Array.from(host.querySelectorAll<HTMLElement>(sel));
+const button = (scope: ParentNode, label: string) =>
+  Array.from(scope.querySelectorAll("button")).find((b) => (b.textContent || "").trim() === label) as HTMLButtonElement;
+const click = async (b: HTMLElement) => {
+  expect(b).toBeTruthy();
+  await act(async () => b.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+  await settle();
+};
+const returnToTab = async () => {
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  await settle();
+};
+const rows = () => q("li.mcp-item");
+const rowOf = (name: string) => rows().find((r) => r.querySelector(".mcp-title")?.textContent === name)!;
+const groupPanel = () => q('[data-testid="mcp-oauth-group-panel"]')[0]!;
+const diff = (row: HTMLElement) => row.querySelector('[data-testid="mcp-oauth-row-diff"]');
+const starts = () => fake.calls.filter((c) => c.path.endsWith("/oauth/start"));
+const deletes = () => fake.calls.filter((c) => c.method === "DELETE");
+
+describe("a shared sign-in", () => {
+  it("is one panel above its members; a server outside any group keeps its own", async () => {
+    await mount();
+    expect(q('[data-testid="mcp-oauth-group-panel"]')).toHaveLength(1);
+    expect(groupPanel().textContent).toContain("A, B");
+    const own = q('[data-testid="mcp-oauth-panel"]');
+    expect(own).toHaveLength(1);
+    expect(rowOf("SOLO").contains(own[0]!)).toBe(true);
+    expect(rowOf("A").textContent).toContain("https://a.example.com/mcp");
+    expect(rowOf("A").textContent).not.toContain("Not signed in");
+    expect(diff(rowOf("A"))).toBeNull();
+  });
+
+  it("Sign in on the group panel starts through its member and updates the panel and both rows in place", async () => {
+    await mount();
+    const rowA = rowOf("A");
+    const rowB = rowOf("B");
+    expect(groupPanel().getAttribute("data-state")).toBe("not_signed_in");
+    await click(button(groupPanel(), "Sign in"));
+    expect(starts().map((c) => [c.method, c.path])).toEqual([["POST", "api/mcp-servers/a/oauth/start"]]);
+    expect(tab.location.href).toBe("https://as.example.com/authorize");
+
+    // The sign-in finishes in the other tab and the member comes back.
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    fake.reads.length = 0;
+    await returnToTab();
+    expect(groupPanel().getAttribute("data-state")).toBe("connected");
+    expect(rowOf("A")).toBe(rowA);
+    expect(rowOf("B")).toBe(rowB);
+    expect(diff(rowA)).toBeNull();
+    expect(diff(rowB)).toBeNull();
+    expect(new Set(fake.reads)).toEqual(new Set(["a", "b", "solo"]));
+  });
+
+  it("a member the grant does not cover says so and its button asks for the missing permission", async () => {
+    fake.granted = true;
+    fake.covers = ["a"]; // b joined the group after the sign-in
+    await mount();
+    expect(groupPanel().getAttribute("data-state")).toBe("connected");
+    const rowB = rowOf("B");
+    expect(diff(rowB)!.textContent).toContain("Not covered by this sign-in");
+    expect(diff(rowOf("A"))).toBeNull();
+
+    await click(button(rowB, "Approve the extra permission"));
+    expect(starts()).toEqual([{ method: "POST", path: "api/mcp-servers/b/oauth/start", body: { scope: "s:a s:new" } }]);
+    fake.covers = ["a", "b"];
+    await returnToTab();
+    expect(rowOf("B")).toBe(rowB); // not remounted
+    expect(diff(rowB)).toBeNull();
+    expect(groupPanel().getAttribute("data-state")).toBe("connected");
+  });
+
+  it("Disconnect on the panel sends one DELETE, then every row shows the new state", async () => {
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    await mount();
+    expect(groupPanel().getAttribute("data-state")).toBe("connected");
+    fake.reads.length = 0;
+    await click(button(groupPanel(), "Disconnect"));
+    expect(deletes().map((c) => c.path)).toEqual(["api/mcp-servers/a/oauth"]);
+    expect(groupPanel().getAttribute("data-state")).toBe("not_signed_in");
+    expect(new Set(fake.reads)).toEqual(new Set(["a", "b", "solo"]));
+  });
+
+  it("a member that is switched off leaves the group and the rest fall back to their own panels", async () => {
+    await mount();
+    expect(q('[data-testid="mcp-oauth-group-panel"]')).toHaveLength(1);
+    await click(button(rowOf("B"), "Disable"));
+    expect(q('[data-testid="mcp-oauth-group-panel"]')).toHaveLength(0);
+    expect(q('[data-testid="mcp-oauth-panel"]')).toHaveLength(3);
+    await click(button(rowOf("B"), "Enable"));
+    expect(q('[data-testid="mcp-oauth-group-panel"]')).toHaveLength(1);
+    expect(q('[data-testid="mcp-oauth-panel"]')).toHaveLength(1);
+  });
+
+  it("a disabled member stays in the group while two others are enabled", async () => {
+    fake.servers.push(def("c", { enabled: false }));
+    await mount();
+    expect(groupPanel().textContent).toContain("A, B, C");
+    expect(rowOf("C").className).toContain("mcp-item--off");
+    expect(rowOf("C").querySelector('[data-testid="mcp-oauth-panel"]')).toBeNull();
+  });
+
+  it("with every member switched off the panel keeps the state and Disconnect, and no Sign in", async () => {
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    await mount();
+    await click(button(rowOf("A"), "Disable"));
+    await click(button(rowOf("B"), "Disable"));
+    const panel = groupPanel();
+    expect(panel.getAttribute("data-state")).toBe("connected");
+    expect(panel.querySelector('[data-testid="mcp-oauth-group-all-off"]')).toBeTruthy();
+    expect(button(panel, "Disconnect")).toBeTruthy();
+    // A disabled member's fix waits for the member to be switched on.
+    fake.covers = [];
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(button(rowOf("A"), "Approve the extra permission")).toBeUndefined();
+  });
+});
+
+describe("the group on screen is the one acted on", () => {
+  it("a member moved to another group by a tenant fetch is re-read, and a stale panel's Disconnect is refused", async () => {
+    // a and b share g1; c and d share g2.
+    fake.servers = [def("a"), def("b"), def("c", { group: "g2" }), def("d", { group: "g2" })];
+    fake.granted = true;
+    fake.covers = ["a", "b", "c", "d"];
+    await mount();
+    expect(q('[data-testid="mcp-oauth-group-panel"]')).toHaveLength(2);
+
+    // The administrator moves a to g2's client; the member's list has the same id, enabled and URL.
+    fake.servers.find((x) => x.id === "a")!.group = "g2";
+    fake.tenantFetchedAt = 200;
+    await click(q(".mcp-tenant-bar button")[0]!);
+    const panels = q('[data-testid="mcp-oauth-group-panel"]');
+    expect(panels).toHaveLength(1); // b is alone in g1 now: its own panel; a, c, d share g2
+    expect(panels[0]!.textContent).toContain("A, C, D");
+    expect(deletes()).toHaveLength(0);
+
+    // The window before the re-read lands: a stale panel (drawn for g1) cannot disconnect g2.
+    fake.servers.find((x) => x.id === "a")!.group = "g1";
+    await click(button(panels[0]!, "Disconnect"));
+    expect(deletes()).toHaveLength(0);
+    expect(toasts.join("\n")).toContain("changed");
+  });
+
+  it("a sign-in started from the panel survives its representative changing and a single server joining a group", async () => {
+    // b is off: a signs in on its own panel.
+    fake.servers = [def("a"), def("b", { enabled: false })];
+    await mount();
+    expect(q('[data-testid="mcp-oauth-group-panel"]')).toHaveLength(0);
+    await click(button(rowOf("A"), "Sign in"));
+    expect(starts()[0]!.path).toBe("api/mcp-servers/a/oauth/start");
+    // Before it returns, b is switched on (a group forms) and a off (b is the representative).
+    await click(button(rowOf("B"), "Enable"));
+    expect(q('[data-testid="mcp-oauth-group-panel"]')).toHaveLength(1);
+    await click(button(rowOf("A"), "Disable"));
+    // The sign-in finished for the group.
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    await returnToTab();
+    expect(groupPanel().getAttribute("data-state")).toBe("connected");
+    expect(diff(rowOf("A"))).toBeNull();
+    expect(diff(rowOf("B"))).toBeNull();
+  });
+});
+
+describe("a tenant or member switch", () => {
+  it("drops the previous member's state: a late read of the old generation never lands", async () => {
+    let release!: () => void;
+    // The old generation's read of a is slow and says "connected"; the new member is not signed in.
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    fake.hold = { a: new Promise<void>((r) => (release = r)) };
+    useTenantStore.setState({ tenant: "t1", identityRev: 1 } as never);
+    await mount(<McpTabForMember />);
+
+    fake.granted = false;
+    await act(async () => useTenantStore.setState({ tenant: "t2", identityRev: 2 } as never));
+    await settle();
+    expect(groupPanel().getAttribute("data-state")).toBe("not_signed_in");
+    await act(async () => release());
+    await settle();
+    expect(groupPanel().getAttribute("data-state")).toBe("not_signed_in");
+    expect(deletes()).toHaveLength(0);
+  });
+});
+
+describe("round 2", () => {
+  const releaseOnce = () => {
+    let release!: () => void;
+    const p = new Promise<void>((r) => (release = r));
+    return { p, release };
+  };
+
+  it("a client id saved for the previous member does not start a sign-in as the next one", async () => {
+    // solo is a member's own OAuth server (no group): its panel asks for a client id.
+    fake.servers = [def("solo", { group: "", origin: "user", editable: true })];
+    fake.startNeedsClient = true;
+    useTenantStore.setState({ tenant: "t1", identityRev: 1 } as never);
+    await mount(<McpTabForMember />);
+    await click(button(host, "Sign in"));
+    const inputs = q('[data-testid="mcp-oauth-client"] input');
+    expect(inputs.length).toBeGreaterThan(0);
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(inputs[0], "my-client");
+      inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const hold = releaseOnce();
+    fake.holdClient = hold.p;
+    await click(button(host, "Save and sign in"));
+    expect(fake.calls.some((c) => c.method === "PUT")).toBe(true);
+    const startsBefore = starts().length;
+
+    await act(async () => useTenantStore.setState({ tenant: "t2", identityRev: 2 } as never));
+    await settle();
+    await act(async () => hold.release());
+    await settle();
+    expect(starts()).toHaveLength(startsBefore); // no POST /start for the new member
+    expect(tab.close).toHaveBeenCalled();
+  });
+
+  it("a shared sign-in that needs a client of its own says so and opens no client form; a single server still does", async () => {
+    fake.servers = [def("a"), def("b"), def("solo", { group: "", origin: "user", editable: true })];
+    fake.startNeedsClient = true;
+    await mount();
+    await click(button(groupPanel(), "Sign in"));
+    expect(q('[data-testid="mcp-oauth-client"]')).toHaveLength(0);
+    expect(toasts.join("\n")).toContain("could not be signed in together");
+    fake.startNeedsClient = true;
+    await click(button(rowOf("SOLO"), "Sign in"));
+    expect(rowOf("SOLO").querySelector('[data-testid="mcp-oauth-client"]')).toBeTruthy();
+  });
+
+  it("a tenant fetch in the same second that changes only the client re-reads and regroups at once", async () => {
+    fake.servers = [def("a"), def("b"), def("c", { group: "g2" }), def("d", { group: "g2" })];
+    fake.granted = true;
+    fake.covers = ["a", "b", "c", "d"];
+    await mount();
+    expect(q('[data-testid="mcp-oauth-group-panel"]')).toHaveLength(2);
+    fake.servers.find((x) => x.id === "a")!.group = "g2"; // tenantFetchedAt stays 100
+    await click(q(".mcp-tenant-bar button")[0]!);
+    const panels = q('[data-testid="mcp-oauth-group-panel"]');
+    expect(panels).toHaveLength(1);
+    expect(panels[0]!.textContent).toContain("A, C, D");
+  });
+
+  it("a real notice for the started server re-reads once and says Signed in once, after the representative changed; others are ignored", async () => {
+    fake.servers = [def("a"), def("b"), def("c")];
+    await mount();
+    await click(button(groupPanel(), "Sign in")); // started through a
+    await click(button(rowOf("A"), "Disable")); // b is the representative now
+    fake.granted = true;
+    fake.covers = ["a", "b", "c"];
+
+    fake.reads.length = 0;
+    toasts.length = 0;
+    await act(async () => announceSignInDone({ server: "zzz", outcome: "ok" }));
+    await settle();
+    expect(fake.reads).toEqual([]);
+
+    await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+    await settle();
+    expect(fake.reads.sort()).toEqual(["a", "b", "c"]); // one round
+    expect(groupPanel().getAttribute("data-state")).toBe("connected");
+    expect(toasts.filter((m) => m.includes("Signed in"))).toHaveLength(1);
+  });
+
+  it("when every enabled member is uncovered the panel shows the state only and the rows carry the fix", async () => {
+    fake.granted = true;
+    fake.covers = [];
+    await mount();
+    const panel = groupPanel();
+    expect(panel.querySelector('[data-testid="mcp-oauth-group-fix-rows"]')).toBeTruthy();
+    expect(button(panel, "Approve the extra permission")).toBeUndefined();
+    expect(button(panel, "Sign in")).toBeUndefined();
+    expect(button(rowOf("A"), "Approve the extra permission")).toBeTruthy();
+    expect(button(rowOf("B"), "Approve the extra permission")).toBeTruthy();
+  });
+});
+
+describe("round 3", () => {
+  it("a member's connection test result keeps its text but does not sign in from a shared row; a single server's does", async () => {
+    fake.servers = [def("a"), def("b", { enabled: false }), def("c"), def("solo", { group: "", origin: "user", editable: true })];
+    await mount();
+    for (const name of ["A", "B", "SOLO"]) await click(button(rowOf(name), "Test connection"));
+    for (const name of ["A", "B"]) {
+      expect(rowOf(name).querySelector('[data-testid="mcp-oauth-probe"]')).toBeTruthy();
+      expect(rowOf(name).textContent).toContain("OAuth sign-in required");
+      expect(button(rowOf(name), "Sign in")).toBeUndefined();
+    }
+    expect(starts()).toHaveLength(0);
+    expect(rowOf("SOLO").querySelector('[data-testid="mcp-oauth-probe"] button')).toBeTruthy();
+  });
+
+  it("keeps a started sign-in pending while the old grant is still there with the new one held", async () => {
+    fake.servers = [def("a")];
+    fake.granted = true;
+    fake.covers = ["a"];
+    // The harness stands in for the tab: it holds the board and records the notices.
+    let board!: ReturnType<typeof useOAuthBoardState>;
+    const noticed: number[] = [];
+    function Harness() {
+      board = useOAuthBoardState(fake.servers.map(wire) as never, true);
+      return null;
+    }
+    await mount(<Harness />);
+    board.onNotice((_n, all) => noticed.push(all.a?.connectedAt ?? -1));
+    await act(async () => board.markPending("a"));
+    // A re-sign-in is under way: the Agent reports the old grant and the held sign-in. Focusing the
+    // Console reads it and must not end the wait.
+    fake.pendingReg = true;
+    await returnToTab();
+    // It finishes: a new grant, nothing held. The notice is acted on and judged by the new grant.
+    fake.pendingReg = false;
+    fake.connectedAt = 2;
+    await act(async () => announceSignInDone({ server: "a", outcome: "ok" }));
+    await settle();
+    expect(noticed).toEqual([2]);
+  });
+
+  it("a status read that throws is that server's own error; the others still arrive", async () => {
+    fake.throwFor = ["solo"];
+    await mount();
+    expect(rowOf("SOLO").querySelector('[data-testid="mcp-oauth-status-error"]')).toBeTruthy();
+    expect(button(rowOf("SOLO"), "Reload")).toBeTruthy();
+    expect(groupPanel().getAttribute("data-state")).toBe("not_signed_in");
+  });
+});
