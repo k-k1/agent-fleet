@@ -1908,3 +1908,71 @@ func TestCompleteRefusesAConsentWiderThanTheTenantNowDistributes(t *testing.T) {
 		})
 	}
 }
+
+// What discovery was given must still be the definition when it returns: a server that was deleted,
+// re-pointed or given another client meanwhile gets no authorization URL made from the old answer.
+func TestStartRefusesAnAnswerForADefinitionThatChangedDuringDiscovery(t *testing.T) {
+	c := func(f *asFake) *secrets.MCPTenantClient { return publicClient(f) }
+	for name, change := range map[string]func(f *asFake) []ServerDef{
+		"deleted":    func(f *asFake) []ServerDef { return []ServerDef{grantSetDef("t-other", f.url("/o/mcp"), c(f))} },
+		"re-pointed": func(f *asFake) []ServerDef { return []ServerDef{grantSetDef("t-a", f.url("/elsewhere/mcp"), c(f))} },
+		"other client": func(f *asFake) []ServerDef {
+			return []ServerDef{grantSetDef("t-a", f.url("/mcp"), &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp-2"})}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetOAuthState(t)
+			f := newASFake(t, nil)
+			distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c(f), "s:a"))
+			startDiscovered = func() { distributeSet(t, change(f)...) }
+			t.Cleanup(func() { startDiscovered = nil })
+			if res, err := StartOAuth(context.Background(), "t-a", startReq(nil)); err == nil {
+				t.Fatalf("an authorization URL was made from the old answer: %s", res.AuthorizeURL)
+			}
+		})
+	}
+}
+
+// The signing server asked for discovery's scopes while it had none of its own; a peer without
+// explicit scopes is no licence for them. If the signing server is given explicit scopes while the
+// browser is away, the wider consent is not stored.
+func TestCompleteRefusesDiscoveryScopesOnceTheSigningServerIsExplicit(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	req := startReq(nil)
+	mustStart(t, "t-a", req)
+	tokens := len(f.tokens)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c))
+	if _, err := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err == nil {
+		t.Fatal("discovery's scopes were stored for a signing server that now distributes explicit ones")
+	}
+	if grantCount(t) != 0 || len(f.tokens) != tokens {
+		t.Errorf("%d grants, %d token requests (want 0, %d)", grantCount(t), len(f.tokens), tokens)
+	}
+}
+
+// A member the sign-in was started for stays part of the check after it left the grant: with A, B and
+// C started together, B moved and narrowed, and C kept, B's start-time scopes are still in the consent.
+func TestCompleteChecksAMemberThatLeftTheGrant(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	def := func(id, path string, extra ...string) ServerDef {
+		return grantSetDef(id, f.url(path), c, append([]string{"s:" + id}, extra...)...)
+	}
+	// A and C have no explicit scopes (nothing of the check rests on them); B does.
+	plain := func(id, path string) ServerDef { return grantSetDef(id, f.url(path), c) }
+	distributeSet(t, plain("t-a", "/mcp"), def("t-b", "/b/mcp", "wide:b"), plain("t-c", "/c/mcp"))
+	req := startReq(nil)
+	mustStart(t, "t-a", req)
+	tokens := len(f.tokens)
+	distributeSet(t, plain("t-a", "/mcp"), def("t-b", "/b-moved/mcp"), plain("t-c", "/c/mcp")) // moved, and narrowed
+	if _, err := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err == nil {
+		t.Fatal("a consent with a moved member's scopes, narrowed since, was stored")
+	}
+	if grantCount(t) != 0 || len(f.tokens) != tokens {
+		t.Errorf("%d grants, %d token requests (want 0, %d)", grantCount(t), len(f.tokens), tokens)
+	}
+}

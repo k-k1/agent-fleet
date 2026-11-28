@@ -283,29 +283,39 @@ func memberStillValid(reg Registry, m secrets.MCPOAuthGrantMember, group string)
 	return err == nil && grantGroup(d) == group && relayBound(m.Resource, u)
 }
 
-// scopesStillDistributed reports whether what the sign-in p asked for still lies within what each
-// member's tenant definition distributes: for a tenant definition with explicit scopes, the scopes it
-// was asked with (m.Scopes) and, for the signing one, everything in p.scope must be among them now.
-// A member whose definition has no explicit scopes (or is not a tenant one) is not bounded.
-func scopesStillDistributed(reg Registry, p *pendingAuth, members []secrets.MCPOAuthGrantMember) bool {
-	for _, m := range members {
-		cur := defIn(reg, m.ServerID)
-		if cur.Origin == OriginTenant && len(cur.Scopes) > 0 && !scopesWithin(m.Scopes, cur.Scopes) {
+// lookupDef is the definition with that id in reg, and whether there is one (defIn returns a bare
+// definition carrying only the id for one that is not).
+func lookupDef(reg Registry, id string) (ServerDef, bool) {
+	for _, d := range reg.Servers {
+		if d.ID == id {
+			return d, true
+		}
+	}
+	return ServerDef{}, false
+}
+
+// scopesStillDistributed reports whether what the sign-in p asked for still lies within what the
+// tenant now distributes. For every member the sign-in was started with, kept in the grant or not,
+// whose definition is still a tenant one with explicit scopes, the scopes it was asked with must be
+// among them. And when the signing server itself now has explicit scopes, everything in p.scope that
+// no member's own scopes account for (what discovery or a step-up added on the signing server's
+// behalf) must be among its scopes: a peer without explicit scopes asks for none of that.
+func scopesStillDistributed(reg Registry, p *pendingAuth) bool {
+	accounted := map[string]bool{"offline_access": true}
+	for _, m := range p.members {
+		for _, sc := range m.Scopes {
+			accounted[sc] = true
+		}
+		if cur, ok := lookupDef(reg, m.ServerID); ok && cur.Origin == OriginTenant && len(cur.Scopes) > 0 && !scopesWithin(m.Scopes, cur.Scopes) {
 			return false
 		}
 	}
-	cur := defIn(reg, p.serverID)
-	if cur.Origin == OriginTenant && len(cur.Scopes) > 0 {
-		allowed := append([]string{"offline_access"}, cur.Scopes...)
-		// The scope was asked for every member of the sign-in, also one left out of the grant since.
-		for _, m := range p.members {
-			if o := defIn(reg, m.ServerID); o.Origin == OriginTenant && len(o.Scopes) > 0 {
-				allowed = append(allowed, o.Scopes...)
-			} else {
-				return true // a member without explicit scopes asks for what discovery gives: not bounded here
+	if cur, ok := lookupDef(reg, p.serverID); ok && cur.Origin == OriginTenant && len(cur.Scopes) > 0 {
+		for _, tok := range strings.Fields(p.scope) {
+			if !accounted[tok] && !containsString(cur.Scopes, tok) {
+				return false
 			}
 		}
-		return scopesWithin(strings.Fields(p.scope), allowed)
 	}
 	return true
 }

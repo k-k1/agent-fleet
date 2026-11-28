@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -591,9 +592,17 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	if lerr != nil {
 		return StartResult{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
 	}
-	if d = defIn(reg, serverID); d.ID == "" {
+	now, found := lookupDef(reg, serverID)
+	if !found {
 		return StartResult{}, oerr(http.StatusNotFound, OAuthErrNotFound, "no such MCP server")
 	}
+	// What discovery was given (where the server is, how it authenticates, which client) decides which
+	// authorization server was found: if any of it changed meanwhile, that answer is about another
+	// server and no authorization URL is made from it. Scopes alone may change; the latest is used.
+	if now.Transport != TransportHTTP || now.Auth != AuthOAuth || now.URL != d.URL || !reflect.DeepEqual(now.OAuthClient, d.OAuthClient) {
+		return StartResult{}, oerr(http.StatusConflict, OAuthErrStateMismatch, "the server's definition changed while the sign-in was being prepared; try again")
+	}
+	d = now
 	stepUp := req.Scope
 	if g := currentGrant(serverID); g != nil {
 		if su := stepUpFor(g, d); su != "" {
@@ -754,18 +763,24 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	// The peers are asked for only while they are still what the sign-in was for: one the tenant
 	// moved or took out of the group while the browser was away is left out, so it neither gets
 	// the token nor makes the CP refuse the whole exchange.
-	members := p.members[:1]
-	if reg, err := Load(); err == nil {
-		for _, m := range p.members[1:] {
-			if memberStillValid(reg, m, p.group) {
-				members = append(members, m)
-			}
+	//
+	// One registry decides both which members are kept and whether the tenant's scopes still allow what
+	// was asked; if it cannot be read, the code is not spent. The kept list is a copy: p.members is what
+	// the sign-in was started with, and the policy check needs all of it.
+	regNow, rerr := Load()
+	if rerr != nil {
+		return fail(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
+	}
+	members := []secrets.MCPOAuthGrantMember{p.members[0]}
+	for _, m := range p.members[1:] {
+		if memberStillValid(regNow, m, p.group) {
+			members = append(members, m)
 		}
 	}
 	// The sign-in asked for what the tenant distributed when it started. If the tenant has narrowed a
 	// member's scopes since, the consent the member is about to give is wider than the policy now says:
 	// it is not completed (before any credential is fetched), and the member starts again.
-	if reg, err := Load(); err == nil && !scopesStillDistributed(reg, p, members) {
+	if !scopesStillDistributed(regNow, p) {
 		return fail(http.StatusConflict, OAuthErrStateMismatch, "the tenant changed which scopes it distributes while this sign-in was open; sign in again")
 	}
 	resources := memberResources(members)
@@ -837,7 +852,7 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		return fail(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
 	}
 	reg := compose(data, loadTenantCache(), loadOptOut())
-	if !scopesStillDistributed(reg, p, members) {
+	if !scopesStillDistributed(reg, p) {
 		// Changed after the check above, while the token was being fetched.
 		mu.Unlock()
 		revokeUnstored(ctx, g)
