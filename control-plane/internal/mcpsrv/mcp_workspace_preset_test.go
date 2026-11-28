@@ -180,3 +180,14 @@ func TestAdminWorkspaceMCPPresetRequiresPublicBaseURL(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspacePresetRedirectURIIgnoresBareSlashes(t *testing.T) {
+	for _, base := range []string{"", "/", "///"} {
+		if got := workspacePreset(base).RedirectURI; got != "" {
+			t.Errorf("base %q: expected no redirect URI, got %q", base, got)
+		}
+	}
+	if got := workspacePreset("https://af.example.com//").RedirectURI; got != "https://af.example.com/oauth2/mcp/callback" {
+		t.Errorf("unexpected redirect URI %q", got)
+	}
+}

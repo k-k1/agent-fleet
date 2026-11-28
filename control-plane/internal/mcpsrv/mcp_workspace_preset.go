@@ -60,8 +60,10 @@ type workspaceMCPPreset struct {
 
 func workspacePreset(publicBase string) workspaceMCPPreset {
 	p := workspaceMCPPreset{Services: workspaceMCPServices}
-	if publicBase != "" {
-		p.RedirectURI = strings.TrimRight(publicBase, "/") + "/oauth2/mcp/callback"
+	// Trim before the emptiness test: "/" is as unset as "" for sign-in, and the create handler
+	// refuses it, so the list must not advertise a relative redirect URI.
+	if base := strings.TrimRight(publicBase, "/"); base != "" {
+		p.RedirectURI = base + "/oauth2/mcp/callback"
 	}
 	return p
 }
