@@ -218,7 +218,7 @@ func agentContractFamilies() []contractFamily {
 			binding: pendingElicitationBinding,
 			tsPath:  "../../console/src/features/mcpelicit/store.ts",
 			tsName:  "McpElicitation",
-			tsKeys: keySet("id", "serverId", "server", "serverLabel", "origin", "tool", "session", "arguments", "toolParams", "inputs",
+			tsKeys: keySet("id", "serverId", "server", "serverLabel", "origin", "tool", "session", "sessionVerified", "arguments", "toolParams", "inputs",
 				"createdAt", "deadline", "expiresInMs"),
 			tsOnly: map[string]string{
 				"expiresInMs": "Intended: mcpx's pendingElicitationWire adds it at GET time, and the store turns it into a time on the browser's monotonic clock.",
@@ -485,7 +485,7 @@ var confirmRequestBinding = map[string]string{
 
 var pendingElicitationBinding = map[string]string{
 	"ID": "id", "ServerID": "serverId", "ServerName": "server", "ServerLabel": "serverLabel", "Origin": "origin", "Tool": "tool",
-	"Session": "session", "Arguments": "arguments", "ToolParams": "toolParams", "Inputs": "inputs", "CreatedAt": "createdAt", "Deadline": "deadline",
+	"Session": "session", "SessionVerified": "sessionVerified", "Arguments": "arguments", "ToolParams": "toolParams", "Inputs": "inputs", "CreatedAt": "createdAt", "Deadline": "deadline",
 }
 
 var toolParamBinding = map[string]string{"Name": "name", "Title": "title", "Description": "description"}

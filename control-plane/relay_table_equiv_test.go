@@ -233,6 +233,8 @@ var frozenMemberOriginRoutes = map[string]bool{
 	"POST /api/connections/unusable/remove": true,
 	// ADR 0146 decision 6: the member's answer to a held MCP call's confirmation.
 	"POST /api/mcp-elicitations/answer": true,
+	// The list of held calls carries their raw arguments, so the read is the member's too (#5315).
+	"GET /api/mcp-elicitations": true,
 }
 
 var frozenMemberOriginHashedRoutes = map[string]bool{

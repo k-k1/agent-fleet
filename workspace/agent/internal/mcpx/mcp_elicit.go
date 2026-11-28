@@ -5,8 +5,9 @@ package mcpx
 // allowlist, relays_connections.go), which audits the answer as mcp.elicitation from what the
 // answer route returns.
 //
-// The answer requires the member-origin mark: an agent can reach the Agent's routes with its own
-// AGENT_TOKEN, and without the mark one running in bypass mode could accept its own call.
+// Both require the member-origin mark: an agent can reach the Agent's routes with its own
+// AGENT_TOKEN, and without the mark one running in bypass mode could accept its own call, or read
+// every held call's arguments.
 
 import (
 	"errors"
@@ -54,6 +55,11 @@ type pendingElicitationWire struct {
 
 // HandleElicitationsGet (GET /mcp-elicitations) lists the held calls, oldest first.
 func HandleElicitationsGet(w http.ResponseWriter, r *http.Request) {
+	// The arguments can be a mail's text, and every session holds the Agent bearer: the read
+	// needs the member's own request, as the answer does.
+	if !memberorigin.RefuseUnverified(w, r) {
+		return
+	}
 	// The arguments can be a mail's text: no cache keeps them.
 	w.Header().Set("Cache-Control", "no-store")
 	held := pendingElicitations()
@@ -141,6 +147,12 @@ func HandleElicitationAnswer(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
+	// The audit names a session only when the Agent could match it to the caller; a name the
+	// caller merely claimed stays on the card and out of the record.
+	audited := ""
+	if p.SessionVerified {
+		audited = p.Session
+	}
 	httpx.WriteJSON(w, http.StatusOK, elicitAnsweredWire{ID: p.ID, ServerID: p.ServerID, Tool: p.Tool,
-		Session: p.Session, Action: in.Action})
+		Session: audited, Action: in.Action})
 }

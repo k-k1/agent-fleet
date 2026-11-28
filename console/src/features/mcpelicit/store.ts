@@ -44,6 +44,8 @@ export interface McpElicitation {
   origin?: string;
   tool: string;
   session?: string;
+  /** Whether the Agent matched `session` to the caller's process; the audit names it only then. */
+  sessionVerified?: boolean;
   /** The call's arguments as the exact JSON text the server will run. */
   arguments?: string;
   /** The tool's parameters, absent when the Agent could not read them. */
