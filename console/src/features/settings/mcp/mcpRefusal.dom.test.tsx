@@ -59,6 +59,14 @@ describe("the row of a refused server", () => {
     expect(Array.from(host.querySelectorAll("button")).some((b) => b.textContent?.trim() === "Approve the extra permission")).toBe(false);
   });
 
+  it("offers no approval next to a permission the tenant does not distribute, even with an earlier step-up", async () => {
+    status = { state: "needs_more_permission", stepUpScope: "s:a", lastRefusal: { kind: "scope_not_distributed", at: 1 } };
+    await mount();
+    expect(note()!.textContent).toContain("does not distribute");
+    expect(host.querySelector('[data-testid="mcp-oauth-panel"]')!.getAttribute("data-state")).toBe("connected");
+    expect(Array.from(host.querySelectorAll("button")).some((b) => b.textContent?.trim() === "Approve the extra permission")).toBe(false);
+  });
+
   it("says which permission the sign-in lacks", async () => {
     status = { state: "connected", lastRefusal: { kind: "insufficient_scope", scope: "gmail.modify", at: 1 } };
     await mount();

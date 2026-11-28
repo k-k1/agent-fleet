@@ -222,14 +222,15 @@ func TestSharedGrantSetChangesNeedMorePermission(t *testing.T) {
 }
 
 // The step-up button sends the granted scopes plus what is missing; the definitions' scopes are
-// added to it, so a member is never left short by a sign-in started from another.
+// added to it, so a member is never left short by a sign-in started from another. A scope the
+// tenant's explicit scopes do not include (s:extra) is not asked for, whoever sent it.
 func TestSharedGrantStepUpKeepsEveryDefinitionScope(t *testing.T) {
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	c := publicClient(f)
 	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"))
 	_, q := mustStart(t, "t-a", startReq(func(r *StartRequest) { r.Scope = "s:extra" }))
-	if got := sorted(splitScopes(q.Get("scope"))); !reflect.DeepEqual(got, []string{"s:a", "s:b", "s:extra"}) {
+	if got := sorted(splitScopes(q.Get("scope"))); !reflect.DeepEqual(got, []string{"offline_access", "s:a", "s:b"}) {
 		t.Fatalf("scope = %q", q.Get("scope"))
 	}
 }
@@ -1313,7 +1314,9 @@ func TestStepUpRecordEndsAfter30DaysAndWithTheGrant(t *testing.T) {
 
 // A step-up recorded before they were per server: a shared grant's group-wide one belongs to no
 // server and is not shown. (A grant of one server keeps its own: TestStepUpStatusAndScope.)
-func TestLegacyStepUpIsReadForOneServerOnly(t *testing.T) {
+// A step-up recorded before they were per server has no server and no time: it is read for nobody,
+// of a shared grant or of one server, and the next prune drops it.
+func TestLegacyStepUpIsNeverRead(t *testing.T) {
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	c := publicClient(f)
@@ -1324,8 +1327,127 @@ func TestLegacyStepUpIsReadForOneServerOnly(t *testing.T) {
 	}
 	for _, id := range []string{"t-a", "t-b"} {
 		if st := statusOf(t, id); st.State != OAuthStateConnected {
-			t.Errorf("%s: a shared grant's legacy step-up is shown: %+v", id, st)
+			t.Errorf("%s: a legacy step-up is shown: %+v", id, st)
 		}
+	}
+	// A grant of one server (a sign-in of its own, as before groups) likewise.
+	own := signedIn(t, newASFake(t, nil))
+	if err := secrets.Update(func(s *secrets.Data) error {
+		for i := range s.MCPOAuth {
+			if s.MCPOAuth[i].ServerID == own {
+				s.MCPOAuth[i].StepUpScope = "old"
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if st := statusOf(t, own); st.State != OAuthStateConnected {
+		t.Errorf("a one-server grant's legacy step-up is shown: %+v", st)
+	}
+	if err := PruneStepUps(); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := secrets.Load()
+	for _, g := range data.MCPOAuth {
+		if g.StepUpScope != "" {
+			t.Errorf("a legacy step-up stayed in the store: %+v", g)
+		}
+	}
+}
+
+// What is recorded stays valid only for the definition as it is now: an administrator who limits the
+// scopes later, or moves the member, ends the offer (and the next start does not ask for it).
+func TestStepUpIsReadOnlyForTheDefinitionAsItIsNow(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	signInVia(t, f, "t-a")
+	if err := NoteInsufficientScope("t-a", "wide:mail"); err != nil {
+		t.Fatal(err)
+	}
+	if err := NoteInsufficientScope("t-b", "wide:drive"); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedStepUp("t-a"); got != "wide:mail" {
+		t.Fatalf("before: %q", got)
+	}
+	// The administrator now distributes explicit scopes for t-a, and moves t-b.
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b-moved/mcp"), c))
+	if got := recordedStepUp("t-a"); got != "" {
+		t.Errorf("a record outside the tenant's scopes is still read: %q", got)
+	}
+	if st := statusOf(t, "t-a"); st.State == OAuthStateNeedsMoreOAu && !st.SetChange {
+		t.Errorf("t-a still offers the approval: %+v", st)
+	}
+	_, q := mustStart(t, "t-a", startReq(nil))
+	if strings.Contains(q.Get("scope"), "wide:mail") {
+		t.Errorf("a start asked for what the tenant no longer distributes: %q", q.Get("scope"))
+	}
+	// t-b was moved: the grant does not serve it at the new address, so the old request is not read;
+	// the repair is the set change's.
+	if got := recordedStepUp("t-b"); got != "" {
+		t.Errorf("a moved member's old request is read: %q", got)
+	}
+	if st := statusOf(t, "t-b"); !st.SetChange || strings.Contains(st.StepUpScope, "wide:drive") {
+		t.Errorf("t-b: %+v", st)
+	}
+}
+
+// An older consent or a caller may carry scopes wider than a tenant's explicit ones; a start for such
+// a definition never asks for them again.
+func TestStartForAnExplicitTenantDefinitionAsksOnlyForWhatItDistributes(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"))
+	signInVia(t, f, "t-a")
+	if err := secrets.Update(func(s *secrets.Data) error {
+		s.MCPOAuth[0].Scope = "s:a wide:mail offline_access"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, q := mustStart(t, "t-a", startReq(func(r *StartRequest) { r.Scope = "s:a wide:mail" }))
+	if strings.Contains(q.Get("scope"), "wide:mail") || !strings.Contains(q.Get("scope"), "s:a") {
+		t.Errorf("scope = %q", q.Get("scope"))
+	}
+}
+
+// The 30 days are enforced in the store: the next write or the poll's prune removes the record.
+func TestStepUpRecordIsPrunedFromTheStore(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	signInVia(t, f, "t-a")
+	now := time.Now()
+	oauthNow = func() time.Time { return now }
+	if err := NoteInsufficientScope("t-a", "x"); err != nil {
+		t.Fatal(err)
+	}
+	stored := func() int {
+		data, err := secrets.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, g := range data.MCPOAuth {
+			n += len(g.StepUps)
+		}
+		return n
+	}
+	oauthNow = func() time.Time { return now.Add(29 * 24 * time.Hour) }
+	if err := PruneStepUps(); err != nil || stored() != 1 {
+		t.Fatalf("after 29 days: %d records (%v)", stored(), err)
+	}
+	oauthNow = func() time.Time { return now.Add(31 * 24 * time.Hour) }
+	if stored() != 1 {
+		t.Fatal("reading is not what removes it")
+	}
+	if err := PruneStepUps(); err != nil || stored() != 0 {
+		t.Fatalf("after 31 days and a prune: %d records (%v)", stored(), err)
 	}
 }
 

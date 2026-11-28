@@ -580,7 +580,7 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	// does not fit one request, it is this server's alone, as before.
 	stepUp := req.Scope
 	if g := currentGrant(serverID); g != nil {
-		if su := stepUpFor(g, serverID); su != "" {
+		if su := stepUpFor(g, d); su != "" {
 			// What this server asked for is added whatever the caller sent: the status publishes only
 			// the names that can be shown, so a caller cannot send the rest back. Another member's
 			// step-up is not: its tool asked, not this one.
@@ -590,6 +590,8 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 			stepUp = unionScope(stepUp, su)
 		}
 	}
+	// What an older consent granted, or a caller sent, may be wider than a tenant's explicit scopes.
+	stepUp = clampToDistributed(d, stepUp)
 	plan := func(members []secrets.MCPOAuthGrantMember, shared bool) (scope string, resources []string) {
 		var defScopes []string
 		for _, m := range members {

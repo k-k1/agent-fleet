@@ -542,6 +542,18 @@ describe("a step-up is one server's", () => {
     expect(starts()).toEqual([{ method: "POST", path: "api/mcp-servers/b/oauth/start", body: { scope: "s:a wide:mail" } }]);
   });
 
+  it("a row whose latest refusal is for a scope the tenant does not distribute shows no approval beside it", async () => {
+    fake.servers = [def("a"), def("b")];
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    fake.stepUps = { b: "s:a" }; // an earlier tool's step-up
+    fake.refusals = { b: { kind: "scope_not_distributed", at: 1 } };
+    await mount();
+    expect(rowOf("B").querySelector('[data-testid="mcp-refusal"]')!.textContent).toContain("does not distribute");
+    expect(diff(rowOf("B"))).toBeNull();
+    expect(button(rowOf("B"), "Approve the extra permission")).toBeUndefined();
+  });
+
   it("a step-up on every enabled member still leaves the group panel on the shared sign-in", async () => {
     fake.servers = [def("a"), def("b")];
     fake.granted = true;

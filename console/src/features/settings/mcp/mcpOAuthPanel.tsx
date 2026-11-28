@@ -368,6 +368,11 @@ const RELAY_NOTE = {
   needs_more_permission: "mcp.oauth_relay_note_connected",
 } as const satisfies Record<OAuthState, string>;
 
+// stepUpHidden: the server's latest refusal was for a permission its tenant does not distribute. A
+// step-up recorded for an earlier tool is not offered next to that, where the approval would read as
+// the answer to it; the set-change repair (setChange) is a separate condition and stays.
+export const stepUpHidden = (st: OAuthStatus | null | undefined) => st?.lastRefusal?.kind === "scope_not_distributed";
+
 // The servers one shared sign-in covers, when the panel stands for all of them rather than one.
 export interface OAuthGroupInfo {
   names: string[];
@@ -390,7 +395,7 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
   // A step-up is one server's (its row offers it), so it does not change the state of the shared
   // sign-in the group panel stands for; a change of the set (setChange) still does.
   const rawState = status?.state ?? "not_signed_in";
-  const state: OAuthState = group && rawState === "needs_more_permission" && !status?.setChange ? "connected" : rawState;
+  const state: OAuthState = (group || stepUpHidden(status)) && rawState === "needs_more_permission" && !status?.setChange ? "connected" : rawState;
   const signedIn = state === "connected" || state === "sign_in_again" || state === "needs_more_permission";
   const again = state === "sign_in_again";
   const stepUp = stepUpRequest(status);
@@ -579,7 +584,7 @@ export function OAuthRowDiff({ flow, enabled }: { flow: OAuthFlow; enabled: bool
   const { status, busy } = flow;
   // Either the grant does not cover this server as it is now, or this server's own tool asked for a
   // permission (a step-up is kept per server: no other member is told about it).
-  const asked = status?.state === "needs_more_permission" && !status.setChange;
+  const asked = status?.state === "needs_more_permission" && !status.setChange && !stepUpHidden(status);
   if (!flow.active || !(status?.setChange || asked)) return null;
   const stepUp = stepUpRequest(status);
   return (

@@ -482,8 +482,8 @@ func TestDisconnectOfASharedGrantKeepsAMembersOwnSignInRefusal(t *testing.T) {
 
 // recordedStepUp is the step-up scope the grant holds, which the status publishes only in part.
 func recordedStepUp(id string) string {
-	if g := currentGrant(id); g != nil {
-		return stepUpFor(g, id)
+	if g, d := currentGrant(id), defOf(id); g != nil {
+		return stepUpFor(g, d)
 	}
 	return ""
 }
@@ -613,14 +613,21 @@ func TestRefusalOutsideATenantsScopesIsNotAStepUp(t *testing.T) {
 		if !ok || r.Kind != tc.want {
 			t.Errorf("%s: %+v (%v), want %s", tc.name, r, ok, tc.want)
 		}
+		if r.Kind == RefusalScopeNotDistributed && r.need != nil {
+			t.Errorf("%s: the asked-for names were kept: %v", tc.name, r.need)
+		}
 		if r.Kind == RefusalScopeNotDistributed && (r.Scope != "" || !strings.Contains(r.text(), "does not distribute")) {
 			t.Errorf("%s: shows %q / %q", tc.name, r.Scope, r.text())
 		}
 	}
 	// No scope named and the sign-in holds what the tenant distributes: the missing one is outside it.
 	body := []byte(`{"error":{"code":403,"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT","domain":"googleapis.com"}]}}`)
-	if r, ok := parseRefusal(body, nil, refusalContext{google: true, known: map[string]bool{}, tenantScopes: []string{"s:a"}}); !ok || r.Kind != RefusalScopeNotDistributed {
-		t.Errorf("reason-only: %+v", r)
+	if r, ok := parseRefusal(body, nil, refusalContext{google: true, known: map[string]bool{}, granted: map[string]bool{"s:a": true}, tenantScopes: []string{"s:a"}}); !ok || r.Kind != RefusalScopeNotDistributed || r.need != nil {
+		t.Errorf("reason-only with everything distributed held: %+v", r)
+	}
+	// The sign-in holds only part of what the tenant distributes: the missing scope may be theirs.
+	if r, ok := parseRefusal(body, nil, refusalContext{google: true, known: map[string]bool{}, granted: map[string]bool{"s:a": true}, tenantScopes: []string{"s:a", "s:b"}}); !ok || r.Kind != RefusalInsufficientScope {
+		t.Errorf("reason-only with a distributed scope not yet granted: %+v", r)
 	}
 	if r, ok := parseRefusal(body, nil, refusalContext{google: true, known: map[string]bool{}}); !ok || r.Kind != RefusalInsufficientScope {
 		t.Errorf("a server of the member's own keeps the missing-scope refusal: %+v", r)
@@ -662,4 +669,9 @@ func TestRefusalOfATenantServerRecordsNoStepUpOnTheSharedGrant(t *testing.T) {
 func statusJSON(st OAuthStatus) string {
 	b, _ := json.Marshal(st)
 	return string(b)
+}
+
+func defOf(id string) ServerDef {
+	d, _ := Get(id)
+	return d
 }

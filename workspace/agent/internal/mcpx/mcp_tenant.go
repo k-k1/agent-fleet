@@ -41,6 +41,11 @@ func StartTenantSync() {
 
 // syncMCPTenant pulls once and materializes when the set changed.
 func syncMCPTenant(why string) mcpreg.TenantFetchResult {
+	// Step-up records past their 30 days leave the store here, on every poll (the owner's decision on
+	// #5177): hiding them on read would leave them in it.
+	if err := mcpreg.PruneStepUps(); err != nil {
+		log.Printf("mcp tenant sync (%s): pruning step-up records: %v", why, err)
+	}
 	res, err := mcpreg.FetchTenant()
 	switch {
 	case errors.Is(err, mcpreg.ErrTenantBridgeOff):
