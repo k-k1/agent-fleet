@@ -6,9 +6,11 @@ package mcpreg
 // long session, and a CLI that meets a 401 starts its own OAuth flow whose loopback callback the
 // member's browser cannot reach. Instead the config names this listener and a relay key; the
 // relay holds the grant (AccessToken / RefreshAccessToken) and forwards each request to the
-// registered URL. It is transport-level only: no MCP message is parsed, no body is logged. The one
-// exception is a definition flagged for form elicitation (ADR 0146 decision 6), whose requests and
-// tool results the relay reads to answer confirmations (relay_elicit.go).
+// registered URL. It is transport-level: no body is logged and an answer passes unchanged. It reads
+// only what the check that an answer carries a response for the request's id needs (relay_watch.go:
+// the request's id, and an event stream's id, result and error members). A definition flagged for
+// form elicitation (ADR 0146 decision 6) also has its requests and tool results processed to
+// answer confirmations (relay_elicit.go).
 //
 // Rules that must not erode:
 //
@@ -20,6 +22,8 @@ package mcpreg
 //     the relay key header to another host): the CLI gets a 502 naming the problem.
 //   - The upstream's WWW-Authenticate never reaches the CLI. A 401, a 403, a missing grant all
 //     become statuses that cannot start the CLI's own OAuth flow (see relayGrantProblem).
+//   - An answer that finished without a response for the request's id (a 202, or a 200 event
+//     stream with no such message) is not passed on as complete: see relay_watch.go.
 //   - Streamed responses are flushed as they arrive; the connection is aborted, not closed
 //     cleanly, when the upstream stream breaks, so the CLI reconnects instead of reading a
 //     truncated stream as complete.
@@ -35,6 +39,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -316,7 +321,11 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 		p.write(w)
 		return
 	}
-	relayFinish(w, r, id, resp)
+	var callID json.RawMessage
+	if r.Method == http.MethodPost {
+		callID, _ = watchedCallID(body)
+	}
+	relayFinish(w, r, id, resp, callID)
 }
 
 // relayProblem is a request the relay could not complete: the status and text the CLI is told.
@@ -388,7 +397,10 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 }
 
 // relayFinish passes the server's answer on to the CLI, minus what the relay never forwards.
-func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response) {
+//
+// callID, when set, is the id of the JSON-RPC request this answers: a 2xx that is not a 200 carries
+// no response for it, and a stream must end with one (relay_watch.go).
+func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage) {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		relayFail(w, http.StatusBadGateway, relayRedirectMsg)
@@ -397,7 +409,18 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 	if resp.StatusCode == http.StatusForbidden {
 		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"))
 	}
-	relayCopyResponse(w, r, resp)
+	var watch *respWatch
+	if len(callID) > 0 {
+		if resp.StatusCode/100 == 2 && resp.StatusCode != http.StatusOK {
+			relayFail(w, http.StatusBadGateway, "the MCP server answered HTTP "+strconv.Itoa(resp.StatusCode)+" to a request, which carries no response")
+			return
+		}
+		// A compressed stream is passed through untouched (relayTransport) and cannot be read here.
+		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); resp.StatusCode == http.StatusOK && mt == "text/event-stream" && !contentEncoded(resp.Header) {
+			watch = newRespWatch(callID)
+		}
+	}
+	relayCopyResponse(w, r, resp, watch)
 }
 
 const relayRedirectMsg = "the MCP server answered with a redirect, which the relay does not follow; check the registered URL"
@@ -530,8 +553,15 @@ func relayUpstreamDown(id string, err error) *relayProblem {
 	return &relayProblem{http.StatusBadGateway, "the MCP server could not be reached"}
 }
 
-func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Response) {
+func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, watch *respWatch) {
 	copyResponseHeaders(w.Header(), resp.Header)
+	if watch != nil {
+		// The relay may have to append an event, which a declared length or a digest would forbid.
+		w.Header().Del("Content-Length")
+		for _, h := range digestHeaders {
+			w.Header().Del(h)
+		}
+	}
 	w.WriteHeader(resp.StatusCode)
 	rc := http.NewResponseController(w)
 	// An SSE stream may send its headers and then wait for the first event: the CLI has to see
@@ -545,8 +575,10 @@ func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Respon
 				return
 			}
 			_ = rc.Flush()
+			watch.feed(buf[:n])
 		}
 		if err == io.EOF {
+			watch.finish(w, func() { _ = rc.Flush() })
 			return
 		}
 		if err != nil {
