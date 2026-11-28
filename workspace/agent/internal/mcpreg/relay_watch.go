@@ -46,8 +46,9 @@ type respWatch struct {
 	hasData  bool
 	started  bool // some line of the current event has been read
 	afterCR  bool
-	began    bool // the first line has been read (a BOM is dropped from it)
-	resume   bool // an event carried an id: the client may resume with GET and Last-Event-ID
+	began    bool   // the first line has been read (a BOM is dropped from it)
+	idBuf    string // the last event ID buffer (SSE): set by an id field, kept across events
+	resume   bool   // the cursor committed at the last blank line is non-empty: the client may resume
 	answered bool
 }
 
@@ -103,13 +104,16 @@ func (w *respWatch) endLine() {
 		w.data.WriteByte('\n')
 		w.hasData = true
 	} else if s == "id" || strings.HasPrefix(s, "id:") {
-		if v := strings.TrimPrefix(strings.TrimPrefix(s, "id"), ":"); strings.TrimPrefix(v, " ") != "" {
-			w.resume = true
+		// As an SSE parser reads it: one space dropped, a value with NUL ignored, an empty one
+		// clears the cursor. It counts once the event is ended by a blank line.
+		if v := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(s, "id"), ":"), " "); !strings.ContainsRune(v, 0) {
+			w.idBuf = v
 		}
 	}
 }
 
 func (w *respWatch) dispatch() {
+	w.resume = w.idBuf != ""
 	data := bytes.TrimSuffix(w.data.Bytes(), []byte("\n"))
 	has := w.hasData
 	defer func() { w.data.Reset(); w.hasData, w.started = false, false }()

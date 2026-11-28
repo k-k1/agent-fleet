@@ -227,23 +227,27 @@ func TestRelayWatchPassesRegularStreamsUnchanged(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		hdr  map[string]string
-		h    func(w http.ResponseWriter, r *http.Request, n int)
-		want string
+		raw  string                                              // what the upstream sends, and what the CLI must get
+		h    func(w http.ResponseWriter, r *http.Request, n int) // overrides raw
 	}{
-		{"progress then the final response", nil, sseBody("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":3,\"progress\":1}}\n\ndata: " + resp7 + "\n\n"), ""},
-		{"a server request with the same id, then the response", nil, sseBody("data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"sampling/createMessage\"}\n\ndata: " + resp7 + "\n\n"), ""},
-		{"a response split over several data lines", nil, sseBody("data: {\"jsonrpc\":\"2.0\",\ndata: \"id\":7,\ndata: \"result\":{}}\n\n"), ""},
-		{"a byte-order mark before the first field", nil, sseBody("\uFEFFdata: " + resp7 + "\n\n"), ""},
-		{"id 7.0 is the call's 7", nil, sseBody("data: {\"jsonrpc\":\"2.0\",\"id\":7.0,\"result\":{}}\n\n"), ""},
-		{"a stream with a resumption cursor and no response yet", nil, sseBody("id: 41\ndata:\n\n"), ""},
-		{"a compressed stream", map[string]string{"Accept-Encoding": "gzip"}, func(w http.ResponseWriter, r *http.Request, n int) {
+		{"progress then the final response", nil, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":3,\"progress\":1}}\n\ndata: " + resp7 + "\n\n", nil},
+		{"a server request with the same id, then the response", nil, "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"sampling/createMessage\"}\n\ndata: " + resp7 + "\n\n", nil},
+		{"a response split over several data lines", nil, "data: {\"jsonrpc\":\"2.0\",\ndata: \"id\":7,\ndata: \"result\":{}}\n\n", nil},
+		{"a byte-order mark before the first field", nil, "\uFEFFdata: " + resp7 + "\n\n", nil},
+		{"id 7.0 is the call's 7", nil, "data: {\"jsonrpc\":\"2.0\",\"id\":7.0,\"result\":{}}\n\n", nil},
+		{"a priming event: id and empty data", nil, "id: 41\ndata:\n\n", nil},
+		{"a compressed stream", map[string]string{"Accept-Encoding": "gzip"}, string(gz), func(w http.ResponseWriter, r *http.Request, n int) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Content-Encoding", "gzip")
 			_, _ = w.Write(gz)
-		}, string(gz)},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := newRelayEnv(t, newUpstream(t, tc.h))
+			h := tc.h
+			if h == nil {
+				h = sseBody(tc.raw)
+			}
+			e := newRelayEnv(t, newUpstream(t, h))
 			hdr := map[string]string{}
 			for k, v := range sseHeaders {
 				hdr[k] = v
@@ -253,11 +257,8 @@ func TestRelayWatchPassesRegularStreamsUnchanged(t *testing.T) {
 			}
 			resp := e.do(http.MethodPost, relayPath(), strings.NewReader(elicitCallBody), hdr)
 			got := readAll(t, resp)
-			if strings.Contains(got, "Agent Fleet:") {
-				t.Fatalf("an error was added to a regular answer: %q", got)
-			}
-			if tc.want != "" && got != tc.want {
-				t.Fatalf("CLI got %q, want the upstream's bytes", got)
+			if resp.StatusCode != http.StatusOK || got != tc.raw {
+				t.Fatalf("CLI got HTTP %d %q, want the upstream's bytes %q", resp.StatusCode, got, tc.raw)
 			}
 		})
 	}
@@ -297,5 +298,32 @@ func TestRespWatchBoundsEmptyDataLines(t *testing.T) {
 	}
 	if !w.answered || w.data.Len() > maxWatchedEvent+1<<16 {
 		t.Fatalf("answered=%v, held %d bytes", w.answered, w.data.Len())
+	}
+}
+
+// TestRelayWatchReadsTheResumptionCursorAsAnSSEParserDoes: a cursor counts only once its event is
+// ended, a value with NUL is ignored, and an empty id clears it.
+func TestRelayWatchReadsTheResumptionCursorAsAnSSEParserDoes(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		wantErr   bool // an error event is appended
+		wantAbort bool
+	}{
+		{"a cursor ended by a blank line", "id: 41\ndata:\n\n", false, false},
+		{"a cursor kept across a later event", "id: 41\ndata:\n\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/x\"}\n\n", false, false},
+		{"a cursor with no ending blank line", "id: 41\n", false, true},
+		{"a cursor with NUL is ignored", "id: a\x00b\ndata:\n\n", true, false},
+		{"an empty id clears the cursor", "id: 41\ndata:\n\nid:\n\n", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRelayEnv(t, newUpstream(t, sseBody(tc.raw)))
+			o := e.callAndJudge(t, sseHeaders)
+			if aborted := o.err != nil; aborted != tc.wantAbort {
+				t.Fatalf("aborted=%v want %v (%q)", aborted, tc.wantAbort, o.body)
+			}
+			if !tc.wantAbort && strings.Contains(o.body, "Agent Fleet:") != tc.wantErr {
+				t.Fatalf("error appended=%v want %v: %q", !tc.wantErr, tc.wantErr, o.body)
+			}
+		})
 	}
 }
