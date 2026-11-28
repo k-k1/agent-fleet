@@ -283,6 +283,65 @@ describe("the MCP confirmation card's translation", () => {
   });
 });
 
+describe("the arguments table", () => {
+  const tp = [
+    { name: "messageId", title: "Message", description: "Which message to read" },
+    { name: "messageFormat", description: "How much of it" },
+  ];
+  const withArgs = (arguments_: string, toolParams: unknown = tp) => ({ ...held, arguments: arguments_, toolParams });
+  const setHeld = async (h: unknown) => {
+    listed = [h];
+    await useMcpElicitStore.getState().refresh();
+  };
+  const open = () => host.querySelector("details")!.open;
+
+  it("renders a schema-described call as rows, with the exact JSON one disclosure away", async () => {
+    await setHeld(withArgs(`{"messageId": "1a21", "messageFormat":"METADATA_ONLY"}`));
+    await render();
+    const rows = [...host.querySelectorAll("tr")].map((r) => r.textContent);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain("Message");
+    expect(rows[0]).toContain("messageId");
+    expect(rows[0]).toContain("1a21");
+    expect(rows[0]).toContain("Which message to read");
+    expect(rows[1]).toContain("METADATA_ONLY");
+    expect(open()).toBe(false);
+    expect(host.querySelector("summary")!.textContent).toBe(t("mcpelicit.show_json"));
+    expect(host.querySelector("pre")!.textContent).toBe(`{\n  "messageId": "1a21",\n  "messageFormat": "METADATA_ONLY"\n}`);
+  });
+
+  it("opens the JSON and shows no table for a duplicate member, an undescribed argument, or no schema", async () => {
+    for (const h of [
+      withArgs(`{"messageId":"a","messageId":"b"}`),
+      withArgs(`{"messageId":"a","surprise":1}`),
+      withArgs(`{"messageId":"a"}`, null),
+    ]) {
+      await setHeld(h);
+      await render();
+      expect(host.querySelector("table")).toBeNull();
+      expect(open()).toBe(true);
+      expect(host.querySelector("pre")!.textContent).toContain("messageId");
+    }
+  });
+
+  it("translates a description beside its original, never a value, and keeps the value as sent", async () => {
+    await setHeld(withArgs(`{"messageId": "1a21", "messageFormat":"METADATA_ONLY"}`));
+    const sent = sourceOf(listed[0]);
+    expect(sent).toContain("Which message to read");
+    expect(sent).toContain("How much of it");
+    for (const v of ["1a21", "METADATA_ONLY", "get_message"]) expect(sent).not.toContain(v);
+    // Questions 1 is the form, 2 and 3 are the two descriptions.
+    reply = ["`Q2.text` どのメッセージを読むか", "`Q3.text` どこまで読むか"].join("\n\n");
+    shownNow = true;
+    await render();
+    const rows = [...host.querySelectorAll("tr")].map((r) => r.textContent!);
+    expect(rows[0]).toContain("どのメッセージを読むか");
+    expect(rows[0]).toContain(t("mcpelicit.original_text", { text: "Which message to read" }));
+    expect(rows[0]).toContain("1a21");
+    expect(rows[1]).toContain("METADATA_ONLY");
+  });
+});
+
 describe("guardReply", () => {
   const src = "`MCP.confirm`\n\n`Q1.header` a\n\n`Q1.text` b";
   it("passes a reply with each asked marker at most once, in any order", () => {

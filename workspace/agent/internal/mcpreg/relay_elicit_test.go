@@ -1538,3 +1538,72 @@ func TestCompleteGivesEachSignInItsOwnID(t *testing.T) {
 		t.Fatalf("after renewal: %+v", g)
 	}
 }
+
+const sendMailTools = `{"tools":[{"name":"other","inputSchema":{"properties":{"x":{"title":"X"}}}},` +
+	`{"name":"send_mail","inputSchema":{"type":"object","properties":{` +
+	`"to":{"type":"string","title":"Recipient","description":"Who gets the mail"},` +
+	`"body":{"type":"string","description":"The text"},"n":{"type":"number"}}}}]}`
+
+// The held call carries the tool's parameters from the server's own tools/list (#5451), read
+// with the call's _meta and without the call's tool name header, and kept out of the retry.
+func TestElicitRelayListsTheToolsParameters(t *testing.T) {
+	resetElicitations(t)
+	up := newUpstream(t, jsonAnswer(askThenComplete))
+	up.tools = sendMailTools
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	ch := e.startCall(elicitCallBody, sseHeaders)
+	p := waitPending(t, 1)[0]
+	want := []ToolParam{{Name: "body", Description: "The text"}, {Name: "n"}, {Name: "to", Title: "Recipient", Description: "Who gets the mail"}}
+	if !reflect.DeepEqual(p.ToolParams, want) {
+		t.Fatalf("tool params %+v", p.ToolParams)
+	}
+	if len(up.lists) != 1 {
+		t.Fatalf("%d tools/list reads, want 1", len(up.lists))
+	}
+	l := up.lists[0]
+	if l.Header.Get("Mcp-Method") != "tools/list" || l.Header.Get("Mcp-Name") != "" ||
+		!strings.Contains(l.Body, `"io.modelcontextprotocol/protocolVersion":"2026-07-28"`) {
+		t.Fatalf("tools/list request %v %s", l.Header, l.Body)
+	}
+	if _, err := AnswerElicitation(p.ID, allowOnce); err != nil {
+		t.Fatal(err)
+	}
+	waitCall(t, ch)
+	if up.count() != 2 || len(up.lists) != 1 {
+		t.Fatalf("calls %d, reads %d: a later round must not read the list again", up.count(), len(up.lists))
+	}
+}
+
+// A server that cannot list its tools (an error, no such tool, a stream) leaves the call held
+// without parameters, never fails it.
+func TestElicitRelayHoldsWithoutParametersWhenTheListFails(t *testing.T) {
+	for name, tools := range map[string]string{"no such tool": `{"tools":[{"name":"x","inputSchema":{}}]}`, "no tools": ""} {
+		t.Run(name, func(t *testing.T) {
+			resetElicitations(t)
+			up := newUpstream(t, jsonAnswer(askThenComplete))
+			up.tools = tools
+			e := newRelayEnv(t, up)
+			flagElicitation(t, ElicitationRelay)
+			ch := e.startCall(elicitCallBody, sseHeaders)
+			p := waitPending(t, 1)[0]
+			if len(p.ToolParams) != 0 || string(p.Arguments) != elicitArgs {
+				t.Fatalf("params %+v arguments %s", p.ToolParams, p.Arguments)
+			}
+			if _, err := AnswerElicitation(p.ID, allowOnce); err != nil {
+				t.Fatal(err)
+			}
+			waitCall(t, ch)
+		})
+	}
+}
+
+func TestToolParamsOfKeepsOnlyText(t *testing.T) {
+	got := toolParamsOf(json.RawMessage(`{"properties":{"b":{"title":5,"description":"d"},"a":"not an object"}}`))
+	if !reflect.DeepEqual(got, []ToolParam{{Name: "a"}, {Name: "b", Description: "d"}}) && !reflect.DeepEqual(got, []ToolParam{{Name: "a"}, {Name: "b"}}) {
+		t.Fatalf("%+v", got)
+	}
+	if toolParamsOf(json.RawMessage(`[1]`)) != nil {
+		t.Fatal("a schema that is not an object has no parameters")
+	}
+}

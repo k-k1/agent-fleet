@@ -104,6 +104,8 @@ type elicitCall struct {
 	body          []byte
 	// session is the session the call is attributed to (callerSession), "" when none.
 	session string
+	// toolParams are the tool's parameters read from the server (fetchToolParams), for the list.
+	toolParams []ToolParam
 }
 
 type flaggedVerdict int
@@ -397,6 +399,7 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 	out := &elicitOut{w: w, r: r, cliID: call.id, upID: call.id, token: call.progressToken,
 		acceptsSSE: acceptsEventStream(r.Header.Values("Accept"))}
 	var gen string
+	paramsRead := false
 	body := call.body
 	for round := 0; ; round++ {
 		if round > 0 {
@@ -430,6 +433,10 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 		}
 		var responses json.RawMessage
 		if len(ir.inputs) > 0 {
+			// Read once per call, when it is first held: a later round asks for the same tool.
+			if !paramsRead {
+				call.toolParams, paramsRead = fetchToolParams(ctx, up, def.ID, target, call, &gen), true
+			}
 			if responses, ok = holdForAnswer(ctx, out, def, target, call, ir); !ok {
 				return
 			}
@@ -1395,9 +1402,12 @@ type PendingElicitation struct {
 	Session string `json:"session,omitempty"`
 	// Arguments are the call's arguments exactly as the server will run them.
 	Arguments json.RawMessage `json:"arguments,omitempty"`
-	Inputs    []ElicitInput   `json:"inputs"`
-	CreatedAt time.Time       `json:"createdAt"`
-	Deadline  time.Time       `json:"deadline"`
+	// ToolParams are the tool's parameters from the server's own tools/list, for the arguments
+	// table; empty when they could not be read (the Console then shows the arguments' text).
+	ToolParams []ToolParam   `json:"toolParams,omitempty"`
+	Inputs     []ElicitInput `json:"inputs"`
+	CreatedAt  time.Time     `json:"createdAt"`
+	Deadline   time.Time     `json:"deadline"`
 }
 
 // clone is a deep copy: what a caller does with a listed entry never reaches the arguments that
@@ -1405,6 +1415,7 @@ type PendingElicitation struct {
 func (p PendingElicitation) clone() PendingElicitation {
 	c := p
 	c.Arguments = append(json.RawMessage(nil), p.Arguments...)
+	c.ToolParams = append([]ToolParam(nil), p.ToolParams...)
 	c.Inputs = make([]ElicitInput, len(p.Inputs))
 	for i, in := range p.Inputs {
 		c.Inputs[i] = in
@@ -1455,6 +1466,9 @@ const elicitItemCost = 96
 // heldSize is what a held call keeps for the Console, roughly as it is copied and listed.
 func (p PendingElicitation) heldSize() int {
 	n := len(p.Arguments) + len(p.Tool) + len(p.ServerName) + len(p.ServerLabel) + len(p.Origin)
+	for _, tp := range p.ToolParams {
+		n += elicitItemCost + len(tp.Name) + len(tp.Title) + len(tp.Description)
+	}
 	for _, in := range p.Inputs {
 		n += elicitItemCost + len(in.Key) + len(in.Message)
 		for _, f := range in.Fields {
@@ -1492,7 +1506,7 @@ func (s *elicitStore) add(ctx context.Context, def ServerDef, origin string, cal
 	p := &pendingElicit{
 		PendingElicitation: PendingElicitation{
 			ID: hex.EncodeToString(b[:]), ServerID: def.ID, ServerName: def.Name, ServerLabel: def.Label, Origin: origin, Tool: call.tool,
-			Session: call.session, Arguments: call.params["arguments"], Inputs: ir.inputs, CreatedAt: now, Deadline: now.Add(elicitWait),
+			Session: call.session, Arguments: call.params["arguments"], ToolParams: call.toolParams, Inputs: ir.inputs, CreatedAt: now, Deadline: now.Add(elicitWait),
 		},
 		gone:   ctx.Done(),
 		answer: make(chan ElicitAnswer, 1),

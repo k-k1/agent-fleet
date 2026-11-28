@@ -99,3 +99,18 @@
   font-size: 0.85em;
   opacity: 0.75;
 }
+
+.mcp-elicit-args-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.mcp-elicit-args-table th,
+.mcp-elicit-args-table td {
+  text-align: left;
+  vertical-align: top;
+  padding: 2px 8px 2px 0;
+}
+.mcp-elicit-value {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

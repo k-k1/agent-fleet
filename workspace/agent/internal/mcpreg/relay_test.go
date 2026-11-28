@@ -41,6 +41,10 @@ type upstream struct {
 	mu      sync.Mutex
 	reqs    []seen
 	handler func(w http.ResponseWriter, r *http.Request, n int)
+	// tools is the body answered to the relay's own tools/list read (relay_elicit_params.go), which
+	// is kept out of reqs so a test counts only the calls it sent. Empty: no tools.
+	tools string
+	lists []seen
 }
 
 func newUpstream(t *testing.T, h func(w http.ResponseWriter, r *http.Request, n int)) *upstream {
@@ -48,6 +52,22 @@ func newUpstream(t *testing.T, h func(w http.ResponseWriter, r *http.Request, n 
 	u := &upstream{handler: h}
 	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
+		if bytes.Contains(b, []byte(`"method":"tools/list"`)) && bytes.Contains(b, []byte(`"id":"af-relay-`)) {
+			u.mu.Lock()
+			u.lists = append(u.lists, seen{r.Method, r.RequestURI, r.Header.Clone(), string(b)})
+			tools := u.tools
+			u.mu.Unlock()
+			var m struct {
+				ID json.RawMessage `json:"id"`
+			}
+			_ = json.Unmarshal(b, &m)
+			if tools == "" {
+				tools = `{"tools":[]}`
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(m.ID)+`,"result":`+tools+`}`)
+			return
+		}
 		u.mu.Lock()
 		u.reqs = append(u.reqs, seen{r.Method, r.RequestURI, r.Header.Clone(), string(b)})
 		n := len(u.reqs) - 1

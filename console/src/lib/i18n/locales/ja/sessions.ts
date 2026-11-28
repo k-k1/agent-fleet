@@ -1088,6 +1088,7 @@ export const sessions = {
   "mcpelicit.title": "このセッションが <1/> の <0/> を実行しようとしています。確認が必要です",
   "mcpelicit.title_session": "セッション <0>{session}</0> が <2/> の <1/> を実行しようとしています。確認が必要です",
   "mcpelicit.title_unattributed": "エージェントが <1/> の <0/> を実行しようとしています。確認が必要です",
+  "mcpelicit.show_json": "正確な JSON を表示",
   "mcpelicit.arguments": "サーバーが実行する内容:",
   "mcpelicit.arguments_unreadable": "このワークスペースの Agent が古く、サーバーが実行する内容を正確に表示できません。ここでは断ることしかできません。",
   "mcpelicit.optional": "（任意）",

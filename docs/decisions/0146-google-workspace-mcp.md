@@ -284,3 +284,13 @@ other labels) goes through the member's own translation, the question card's. No
 between members or kept by the Control Plane. The answer is still built from the option's value.
 Whether Google localises its own text when asked (`Accept-Language`) and the exact value of
 "Always allow for this email" are not measured yet; they are in #5449's live check.
+
+## Note 2026-11-28 (#5451): the arguments as a table
+
+The held call's list now carries the tool's parameters (name, title, description) that the relay
+reads from the server's own `tools/list` when it first holds the call, on the call's own sign-in.
+The Console shows the arguments as one row per argument, with each value as sent, and keeps the
+exact JSON text behind a "Show exact JSON" disclosure. The table is built only when it loses
+nothing (one plain object, no member written twice, every argument described by the schema);
+otherwise the card opens with the JSON. Descriptions are translated like the card's other server
+text; values never are. A failed read leaves the call held as before, without parameters.

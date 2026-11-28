@@ -8,6 +8,7 @@ import { SessionLink } from "../awsconfirm/AwsConfirmCard.tsx";
 import { indentJSON, optionTexts, visible } from "./format.ts";
 import { TranslateToggle } from "../mirror/transcript/blocks.tsx";
 import { useElicitView } from "./translate.ts";
+import { argTable } from "./argsTable.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { live, ownerKey, useMcpElicitStore, type McpElicitChoices, type McpElicitation } from "./store.ts";
 import "./mcpElicit.css";
@@ -78,6 +79,7 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
   // The server's words in the reader's language, for the eye only: choices are kept and sent by
   // option value, whatever label is on screen (translate.ts).
   const view = useElicitView(e);
+  const table = argTable(e);
   // Radio groups are document-wide outside a form: each field gets its own group, by position,
   // and two cards of one call (a split pane) get different prefixes.
   const group = useId();
@@ -123,18 +125,51 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
           )}
         </span>
       </div>
-      {argsUnreadable ? (
-        <div className="mcp-elicit-sub">{tr("mcpelicit.arguments_unreadable")}</div>
-      ) : e.arguments ? (
-        <div className="mcp-elicit-section">
-          <div className="mcp-elicit-sub">{tr("mcpelicit.arguments")}</div>
-          <pre className="mcp-elicit-args">{indentJSON(e.arguments)}</pre>
-        </div>
-      ) : null}
       {view.translate ? (
         <div className="mcp-elicit-translate">
           {view.translate.shown ? <span className="mcp-elicit-sub">{tr("mcpelicit.machine_translated")}</span> : null}
           <TranslateToggle view={view.translate} />
+        </div>
+      ) : null}
+{argsUnreadable ? (
+        <div className="mcp-elicit-sub">{tr("mcpelicit.arguments_unreadable")}</div>
+      ) : e.arguments ? (
+        <div className="mcp-elicit-section">
+          <div className="mcp-elicit-sub">{tr("mcpelicit.arguments")}</div>
+          {table ? (
+            <table className="mcp-elicit-args-table">
+              <tbody>
+                {table.map((row, ai) => {
+                  const said = view.description(ai);
+                  return (
+                    <tr key={row.name}>
+                      <th scope="row">
+                        {visible(row.title ?? row.name)}
+                        {row.title ? <div className="mcp-elicit-sub">{visible(row.name)}</div> : null}
+                      </th>
+                      <td>
+                        {row.text ? <span className="mcp-elicit-value">{row.value}</span> : <code className="mcp-elicit-value">{row.value}</code>}
+                        {row.description ? (
+                          <div className="mcp-elicit-sub">
+                            {visible(said ?? row.description)}
+                            {said !== undefined ? (
+                              <div className="mcp-elicit-orig">{tr("mcpelicit.original_text", { text: visible(row.description) })}</div>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ) : null}
+          {/* The exact text the server will run stays one disclosure away. With no table that
+              could stand for it, it is the card's only view of the call, so it opens. */}
+          <details open={!table}>
+            <summary>{tr("mcpelicit.show_json")}</summary>
+            <pre className="mcp-elicit-args">{indentJSON(e.arguments)}</pre>
+          </details>
         </div>
       ) : null}
       {e.inputs.map((input, ii) => (

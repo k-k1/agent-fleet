@@ -19,6 +19,14 @@ export interface McpElicitField {
   options: McpElicitOption[];
 }
 
+/** One parameter of the tool, from the server's own tools/list: the table's title and the text
+ *  that is translated. Display only; the arguments are the text next to it. */
+export interface McpElicitToolParam {
+  name: string;
+  title?: string;
+  description?: string;
+}
+
 /** One of the server's input requests: its message (the server's text) and its fields. */
 export interface McpElicitInput {
   key: string;
@@ -38,6 +46,8 @@ export interface McpElicitation {
   session?: string;
   /** The call's arguments as the exact JSON text the server will run. */
   arguments?: string;
+  /** The tool's parameters, absent when the Agent could not read them. */
+  toolParams?: McpElicitToolParam[];
   inputs: McpElicitInput[];
   createdAt: string;
   deadline: string;
