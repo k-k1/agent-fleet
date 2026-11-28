@@ -434,13 +434,14 @@ func reservations() int {
 	return len(elicitations.pending)
 }
 
-func noticesCounted(t *testing.T) *atomic.Int32 {
+// noticesSeen collects the notifications a held call sends.
+func noticesSeen(t *testing.T) chan PendingElicitation {
 	t.Helper()
-	var n atomic.Int32
+	ch := make(chan PendingElicitation, 8)
 	old := noticeHeld
-	noticeHeld = func(PendingElicitation) { n.Add(1) }
+	noticeHeld = func(p PendingElicitation) { ch <- p }
 	t.Cleanup(func() { noticeHeld = old })
-	return &n
+	return ch
 }
 
 // While the caller is being looked up the call holds its slot but is not shown: it is not listed,
@@ -448,7 +449,7 @@ func noticesCounted(t *testing.T) *atomic.Int32 {
 func TestElicitRelayShowsAHeldCallOnlyAfterTheLookup(t *testing.T) {
 	resetElicitations(t)
 	started, release := blockedLookup(t)
-	notices := noticesCounted(t)
+	notices := noticesSeen(t)
 	up := newUpstream(t, jsonAnswer(askThenComplete))
 	e := newRelayEnv(t, up)
 	flagElicitation(t, ElicitationRelay)
@@ -473,18 +474,30 @@ func TestElicitRelayShowsAHeldCallOnlyAfterTheLookup(t *testing.T) {
 	if _, err := AnswerElicitation(id, ElicitAnswer{Decline: true}); !errors.Is(err, ErrElicitationNotFound) {
 		t.Fatalf("a call still being attributed was answerable: %v", err)
 	}
-	if notices.Load() != 0 {
+	if len(notices) != 0 {
 		t.Fatal("a call was announced before it was shown")
 	}
 	release()
+	// The notification is the last step of publishing, so it is what is waited for.
+	select {
+	case n := <-notices:
+		if n.ID != id {
+			t.Fatalf("announced %+v, want call %s", n, id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call was never announced")
+	}
 	p := waitPending(t, 1)[0]
-	if p.ID != id || notices.Load() != 1 {
-		t.Fatalf("after the lookup: %+v, %d notices", p, notices.Load())
+	if p.ID != id {
+		t.Fatalf("after the lookup: %+v", p)
 	}
 	if _, err := AnswerElicitation(p.ID, ElicitAnswer{Decline: true}); err != nil {
 		t.Fatal(err)
 	}
 	waitCall(t, ch)
+	if len(notices) != 0 {
+		t.Fatalf("%d more notices", len(notices))
+	}
 }
 
 // A CLI that leaves while its caller is being looked up frees the slot it took, and announces
@@ -492,7 +505,7 @@ func TestElicitRelayShowsAHeldCallOnlyAfterTheLookup(t *testing.T) {
 func TestElicitRelayFreesTheSlotWhenTheCLILeavesDuringTheLookup(t *testing.T) {
 	resetElicitations(t)
 	started, release := blockedLookup(t)
-	notices := noticesCounted(t)
+	notices := noticesSeen(t)
 	up := newUpstream(t, jsonAnswer(askThenComplete))
 	e := newRelayEnv(t, up)
 	flagElicitation(t, ElicitationRelay)
@@ -509,13 +522,31 @@ func TestElicitRelayFreesTheSlotWhenTheCLILeavesDuringTheLookup(t *testing.T) {
 			resp.Body.Close()
 		}
 	}()
+	// Whatever the way out, the request is over and the lookup released before the hook goes back.
+	t.Cleanup(func() { cancel(); <-done; release() })
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the lookup never started")
 	}
+	// The reserved call's gone channel is the server-side request context: wait until the server
+	// has seen the CLI leave, so that releasing the lookup cannot come first.
+	elicitations.mu.Lock()
+	var gone <-chan struct{}
+	for _, p := range elicitations.pending {
+		gone = p.gone
+	}
+	elicitations.mu.Unlock()
+	if gone == nil {
+		t.Fatal("no reserved call")
+	}
 	cancel()
 	<-done
+	select {
+	case <-gone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server never saw the CLI leave")
+	}
 	release()
 	deadline := time.Now().Add(5 * time.Second)
 	for reservations() != 0 && time.Now().Before(deadline) {
@@ -527,7 +558,8 @@ func TestElicitRelayFreesTheSlotWhenTheCLILeavesDuringTheLookup(t *testing.T) {
 	if left != 0 || held != 0 {
 		t.Fatalf("%d bytes, %d calls still counted after the CLI left", left, held)
 	}
-	if notices.Load() != 0 {
+	// The slot is freed by the handler's last step, after the point where it would announce.
+	if len(notices) != 0 {
 		t.Fatal("a call whose CLI had left was announced")
 	}
 }
@@ -567,32 +599,54 @@ func TestCallerSessionDropsAnAnswerAboutAReusedPID(t *testing.T) {
 // Lookups in flight are bounded: the ones past the bound go unattributed instead of waiting, and
 // the slots come back.
 func TestCallerSessionBoundsConcurrentLookups(t *testing.T) {
+	const slots = 4 // the contract: not derived from the implementation's own constant
+	if cap(attribSlots) != slots {
+		t.Fatalf("lookup slots: %d, want %d", cap(attribSlots), slots)
+	}
 	release := make(chan struct{})
 	var inFlight atomic.Int32
 	var relOnce sync.Once
+	var wg sync.WaitGroup
 	old := CallerPID
 	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) {
 		inFlight.Add(1)
 		<-release
 		return CallerProc{}, false
 	}
-	t.Cleanup(func() { relOnce.Do(func() { close(release) }); CallerPID = old })
+	// Release and join every lookup before the hook is put back, on every way out.
+	t.Cleanup(func() { relOnce.Do(func() { close(release) }); wg.Wait(); CallerPID = old })
 	newReq := func() *http.Request {
 		r := httptest.NewRequest(http.MethodPost, "/", nil)
 		r.RemoteAddr = "127.0.0.1:40000"
 		return r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}))
 	}
-	var wg sync.WaitGroup
-	for i := 0; i < cap(attribSlots); i++ {
+	for i := 0; i < slots; i++ {
 		wg.Add(1)
 		go func() { defer wg.Done(); callerSession(newReq(), "") }()
 	}
-	for inFlight.Load() < int32(cap(attribSlots)) {
+	deadline := time.Now().Add(5 * time.Second)
+	for inFlight.Load() < slots {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d lookups started", inFlight.Load(), slots)
+		}
 		time.Sleep(time.Millisecond)
 	}
-	// One more, with every slot taken: it returns at once, without a lookup of its own.
-	if name, ok := callerSession(newReq(), ""); name != "" || ok || inFlight.Load() != int32(cap(attribSlots)) {
-		t.Fatalf("past the bound: %q %v, %d lookups", name, ok, inFlight.Load())
+	// One more, with every slot taken: it must return at once, without a lookup of its own. It
+	// runs apart so that a regression that makes it wait fails here rather than hanging.
+	type res struct {
+		name string
+		ok   bool
+	}
+	fifth := make(chan res, 1)
+	wg.Add(1)
+	go func() { defer wg.Done(); n, ok := callerSession(newReq(), ""); fifth <- res{n, ok} }()
+	select {
+	case r := <-fifth:
+		if r.name != "" || r.ok || inFlight.Load() != slots {
+			t.Fatalf("past the bound: %+v, %d lookups", r, inFlight.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a lookup past the bound waited for a slot")
 	}
 	relOnce.Do(func() { close(release) })
 	wg.Wait()
