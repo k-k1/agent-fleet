@@ -10,7 +10,6 @@ package mcpreg
 // list without parameters and the call is held as before.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -113,7 +112,8 @@ func toolsPage(m []byte, rpcID json.RawMessage) (tools []toolEntry, next string,
 			NextCursor string      `json:"nextCursor"`
 		} `json:"result"`
 	}
-	if json.Unmarshal(m, &msg) != nil || !bytes.Equal(bytes.TrimSpace(msg.ID), rpcID) {
+	// The id compares by value: a server may spell the same string with escapes.
+	if json.Unmarshal(m, &msg) != nil || !sameJSONID(msg.ID, rpcID) {
 		return nil, "", false, false
 	}
 	if msg.Result == nil {
