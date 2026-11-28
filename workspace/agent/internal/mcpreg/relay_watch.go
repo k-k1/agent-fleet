@@ -1,0 +1,133 @@
+package mcpreg
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"strings"
+)
+
+// A Streamable HTTP client that POSTed a JSON-RPC request waits for the response to that id, and
+// reads a stream that ends without one as "still waiting" (a 202 to a request likewise): the call
+// then never returns, and only the client's own timeout, which a code-execution sandbox may not
+// set, ends it. The relay does not read MCP messages of an unflagged definition, so it cannot
+// repair a response, but it can tell that an answer which finished without a response for the
+// call's id is not an answer, and say so.
+
+// maxWatchedEvent bounds what is held to read one event's id. An event past it is let through
+// unread and the call counts as answered: when in doubt, the relay does not invent an error.
+const maxWatchedEvent = 4 << 20
+
+// watchedCallID is the id of a body that is one JSON-RPC request. A notification, a batch, a
+// response and anything the relay cannot read unambiguously have none, and are not watched.
+func watchedCallID(body []byte) (json.RawMessage, bool) {
+	keys, vals, ok := objectMembers(body)
+	if !ok || vals == nil || foldDuplicate(keys) || !canonical(keys, "jsonrpc", "id", "method", "params") {
+		return nil, false
+	}
+	if m, isStr := jsonString(vals["method"]); !isStr || m == "" {
+		return nil, false
+	}
+	if _, ok := idKey(vals["id"]); !ok {
+		return nil, false
+	}
+	return vals["id"], true
+}
+
+// respWatch reads an event stream as it passes and records whether the response for id went by.
+type respWatch struct {
+	id       json.RawMessage
+	line     []byte
+	data     [][]byte
+	size     int
+	started  bool // some line of the current event has been read
+	afterCR  bool
+	answered bool
+}
+
+func newRespWatch(id json.RawMessage) *respWatch { return &respWatch{id: id} }
+
+// feed takes the next bytes of the stream.
+func (w *respWatch) feed(b []byte) {
+	if w == nil || w.answered {
+		return
+	}
+	for _, c := range b {
+		if w.afterCR {
+			w.afterCR = false
+			if c == '\n' {
+				continue
+			}
+		}
+		switch c {
+		case '\r', '\n':
+			w.afterCR = c == '\r'
+			w.endLine()
+		default:
+			w.line = append(w.line, c)
+			if len(w.line)+w.size > maxWatchedEvent {
+				w.answered = true
+				return
+			}
+		}
+		if w.answered {
+			return
+		}
+	}
+}
+
+func (w *respWatch) endLine() {
+	line := w.line
+	w.line = w.line[:0]
+	if len(line) == 0 {
+		w.dispatch()
+		return
+	}
+	w.started = true
+	s := string(line)
+	if s == "data" || strings.HasPrefix(s, "data:") {
+		v := strings.TrimPrefix(strings.TrimPrefix(s, "data"), ":")
+		v = strings.TrimPrefix(v, " ")
+		w.data = append(w.data, []byte(v))
+		w.size += len(v)
+	}
+}
+
+func (w *respWatch) dispatch() {
+	data := bytes.Join(w.data, []byte("\n"))
+	w.data, w.size, w.started = nil, 0, false
+	if len(data) == 0 {
+		return
+	}
+	keys, vals, ok := objectMembers(data)
+	if !ok || vals == nil || foldDuplicate(keys) {
+		return
+	}
+	if _, isReq := vals["method"]; isReq {
+		return
+	}
+	_, hasResult := vals["result"]
+	_, hasError := vals["error"]
+	if (hasResult || hasError) && sameJSONID(vals["id"], w.id) {
+		w.answered = true
+	}
+}
+
+// atBoundary reports whether the stream stopped between events, where one more can be appended.
+func (w *respWatch) atBoundary() bool { return len(w.line) == 0 && !w.started }
+
+// finish is called when the upstream stream ended cleanly. When it carried no response for the
+// call, the CLI is given one: a JSON-RPC error on the stream, or, when the stream stopped inside
+// an event so that nothing can be appended safely, an aborted connection.
+func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
+	if w == nil || w.answered {
+		return
+	}
+	if !w.atBoundary() {
+		panic(http.ErrAbortHandler)
+	}
+	msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": w.id, "error": map[string]any{
+		"code": -32603, "message": "Agent Fleet: the MCP server ended its answer without the call's response"}})
+	_, _ = rw.Write([]byte("event: message\ndata: " + string(msg) + "\n\n"))
+	flush()
+}
