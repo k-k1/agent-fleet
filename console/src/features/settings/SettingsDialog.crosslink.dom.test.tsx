@@ -14,7 +14,7 @@ vi.mock("../../core/api/client.ts", async (importActual) => ({
 }));
 vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => () => {} }));
 vi.mock("./mcp/McpTab.tsx", () => ({
-  McpTab: () => <DirectionNote text="mcp.direction" linkLabel="mcp.direction_link" target="tokens" />,
+  McpTabForMember: () => <DirectionNote text="mcp.direction" linkLabel="mcp.direction_link" target="tokens" />,
 }));
 vi.mock("./connect/TokensTab.tsx", () => ({
   TokensTab: () => <DirectionNote text="tokens.direction" linkLabel="tokens.direction_link" target="mcp" />,
