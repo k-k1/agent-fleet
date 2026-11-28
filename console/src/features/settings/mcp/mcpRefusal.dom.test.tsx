@@ -52,6 +52,13 @@ describe("the row of a refused server", () => {
     expect(note()!.textContent).toContain("not enabled in the Cloud project");
   });
 
+  it("says a permission the tenant does not distribute is needed, and offers nothing", async () => {
+    status = { state: "connected", lastRefusal: { kind: "scope_not_distributed", at: 1 } };
+    await mount();
+    expect(note()!.textContent).toContain("does not distribute");
+    expect(Array.from(host.querySelectorAll("button")).some((b) => b.textContent?.trim() === "Approve the extra permission")).toBe(false);
+  });
+
   it("says which permission the sign-in lacks", async () => {
     status = { state: "connected", lastRefusal: { kind: "insufficient_scope", scope: "gmail.modify", at: 1 } };
     await mount();

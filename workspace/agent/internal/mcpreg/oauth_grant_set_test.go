@@ -621,12 +621,13 @@ func TestSharedSignInKeepsTheSignersChallengeScope(t *testing.T) {
 	}
 }
 
-// Two members of a shared grant that each step up keep both scopes for the next sign-in.
-func TestSharedGrantStepUpsAccumulate(t *testing.T) {
+// A step-up is one server's: two members that each ask keep their own, and a start from one asks
+// for its own alone (ADR 0146 decision 4, owner's decision on #5447).
+func TestSharedGrantStepUpsAreKeptPerServer(t *testing.T) {
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	c := publicClient(f)
-	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c), grantSetDef("t-c", f.url("/c/mcp"), c))
 	signInVia(t, f, "t-a")
 	if err := NoteInsufficientScope("t-a", "x"); err != nil {
 		t.Fatal(err)
@@ -634,8 +635,21 @@ func TestSharedGrantStepUpsAccumulate(t *testing.T) {
 	if err := NoteInsufficientScope("t-b", "y"); err != nil {
 		t.Fatal(err)
 	}
-	if got := recordedStepUp("t-a"); got != "x y" {
-		t.Fatalf("step-up = %q", got)
+	for id, want := range map[string]string{"t-a": "x", "t-b": "y", "t-c": ""} {
+		if got := recordedStepUp(id); got != want {
+			t.Errorf("%s: step-up = %q, want %q", id, got, want)
+		}
+	}
+	if st := statusOf(t, "t-c"); st.State != OAuthStateConnected || st.StepUpScope != "" {
+		t.Errorf("a member that asked for nothing reads %+v", st)
+	}
+	if st := statusOf(t, "t-b"); st.State != OAuthStateNeedsMoreOAu || st.SetChange {
+		t.Errorf("the member that asked reads %+v", st)
+	}
+	_, q := mustStart(t, "t-a", startReq(nil))
+	got := splitScopes(q.Get("scope"))
+	if !containsString(got, "x") || containsString(got, "y") {
+		t.Errorf("a start from t-a asked for %q: its own step-up, not t-b's", q.Get("scope"))
 	}
 }
 
@@ -1217,30 +1231,101 @@ func TestDisconnectOfAnOwnSignInLeavesTheGroup(t *testing.T) {
 	}
 }
 
-// Step-up scopes of a shared grant accumulate only while the next sign-in's request (the granted
-// scopes and all of them) fits.
-func TestSharedStepUpCountsTheGrantedScopes(t *testing.T) {
+// What a tenant definition with explicit scopes was refused for beyond them is recorded as no
+// step-up on anyone; a definition without scopes, or a member's own server, records it for that
+// server only (owner's decision on #5447).
+func TestStepUpOutsideATenantsExplicitScopesIsNotRecorded(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t,
+		grantSetDef("t-a", f.url("/mcp"), c, "s:a"),   // explicit scopes
+		grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"), // explicit scopes
+		grantSetDef("t-n", f.url("/n/mcp"), c),        // none
+	)
+	signInVia(t, f, "t-a")
+	for id, scope := range map[string]string{"t-a": "s:a other", "t-b": "wide:mail", "t-n": "wide:mail"} {
+		if err := NoteInsufficientScope(id, scope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, want := range map[string]string{"t-a": "", "t-b": "", "t-n": "wide:mail"} {
+		if got := recordedStepUp(id); got != want {
+			t.Errorf("%s: step-up = %q, want %q", id, got, want)
+		}
+	}
+	for _, id := range []string{"t-a", "t-b"} {
+		if st := statusOf(t, id); st.State != OAuthStateConnected {
+			t.Errorf("%s: %+v, a scope the tenant does not distribute must not read as needing more permission", id, st)
+		}
+	}
+	// A scope inside the distributed ones is recorded as before.
+	if err := NoteInsufficientScope("t-a", "s:a"); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedStepUp("t-a"); got != "s:a" {
+		t.Errorf("an in-scope step-up = %q", got)
+	}
+}
+
+// A step-up record is dropped after 30 days and ends with a disconnect; a grant recorded before
+// step-ups were per server keeps its record for its own server only.
+func TestStepUpRecordEndsAfter30DaysAndWithTheGrant(t *testing.T) {
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	c := publicClient(f)
 	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
 	signInVia(t, f, "t-a")
-	granted := strings.Repeat("g", 800)
-	if err := secrets.Update(func(s *secrets.Data) error {
-		s.MCPOAuth[0].Scope = granted
-		return nil
-	}); err != nil {
+	now := time.Now()
+	oauthNow = func() time.Time { return now }
+	if err := NoteInsufficientScope("t-a", "x"); err != nil {
 		t.Fatal(err)
 	}
-	x, y := strings.Repeat("x", 150), strings.Repeat("y", 150)
-	if err := NoteInsufficientScope("t-a", x); err != nil {
+	oauthNow = func() time.Time { return now.Add(29 * 24 * time.Hour) }
+	if got := recordedStepUp("t-a"); got != "x" {
+		t.Fatalf("after 29 days: %q", got)
+	}
+	oauthNow = func() time.Time { return now.Add(31 * 24 * time.Hour) }
+	if got := recordedStepUp("t-a"); got != "" {
+		t.Fatalf("after 31 days: %q", got)
+	}
+	if st := statusOf(t, "t-a"); st.State == OAuthStateNeedsMoreOAu && !st.SetChange {
+		t.Errorf("an expired step-up still shows: %+v", st)
+	}
+	// A new record prunes the expired ones of other servers, and a disconnect removes the rest.
+	oauthNow = func() time.Time { return now }
+	if err := NoteInsufficientScope("t-b", "y"); err != nil {
 		t.Fatal(err)
 	}
-	if err := NoteInsufficientScope("t-b", y); err != nil {
+	if _, err := DisconnectOAuth(context.Background(), "t-a"); err != nil {
 		t.Fatal(err)
 	}
-	if got := recordedStepUp("t-a"); got != y {
-		t.Fatalf("step-up of %d bytes, want the latest alone", len(got))
+	data, err := secrets.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range data.MCPOAuth {
+		if len(g.StepUps) > 0 {
+			t.Errorf("a record outlived the disconnect: %+v", g.StepUps)
+		}
+	}
+}
+
+// A step-up recorded before they were per server: a shared grant's group-wide one belongs to no
+// server and is not shown. (A grant of one server keeps its own: TestStepUpStatusAndScope.)
+func TestLegacyStepUpIsReadForOneServerOnly(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	signInVia(t, f, "t-a")
+	if err := secrets.Update(func(s *secrets.Data) error { s.MCPOAuth[0].StepUpScope = "old"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"t-a", "t-b"} {
+		if st := statusOf(t, id); st.State != OAuthStateConnected {
+			t.Errorf("%s: a shared grant's legacy step-up is shown: %+v", id, st)
+		}
 	}
 }
 

@@ -416,6 +416,13 @@ type MCPTenantClient struct {
 	Confidential bool   `json:"confidential,omitempty"`
 }
 
+// MCPOAuthStepUp is the scope the server ServerID asked for at At (unix seconds).
+type MCPOAuthStepUp struct {
+	ServerID string `json:"serverId"`
+	Scope    string `json:"scope"`
+	At       int64  `json:"at"`
+}
+
 // MCPTargets selects where a server is handed to. Both false means the definition is
 // stored but attached nowhere — legal (a staging state), just inert.
 type MCPTargets struct {
@@ -458,8 +465,13 @@ type MCPOAuthGrant struct {
 	// SignInAgain is set when the refresh grant was refused (invalid_grant) or the access
 	// token expired with no refresh token. The tokens are dropped; nothing retries it.
 	SignInAgain bool `json:"signInAgain,omitempty"`
-	// StepUpScope is the scope a 403 insufficient_scope asked for and the grant lacks.
+	// StepUpScope is the scope a 403 insufficient_scope asked for and the grant lacks, as recorded
+	// before step-ups were kept per server. Read for a grant of one server only; never written.
 	StepUpScope string `json:"stepUpScope,omitempty"`
+	// StepUps are the scopes 403 insufficient_scope answers asked for, one record per server (a
+	// shared grant's other members do not need what one member's tool asked for). They end with
+	// the grant (a disconnect or a new sign-in) and after 30 days.
+	StepUps []MCPOAuthStepUp `json:"stepUps,omitempty"`
 	// Members are the definitions the sign-in was made for, each with the URL and the scopes it
 	// was asked for (ADR 0146 decision 4: one grant per tenant client and issuer). Empty on grants
 	// made before it existed, which cover ServerID at Resource only.

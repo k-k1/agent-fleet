@@ -39,7 +39,11 @@ export function panelServer(
   statuses: Record<string, OAuthStatus>,
 ): { rep: McpServer; block?: "off" | "rows" } {
   const covered = (s: McpServer) => !statuses[s.id]?.setChange;
-  const ok = members.find((s) => s.enabled && covered(s));
+  // A member whose own tool asked for more (a step-up) still carries the shared sign-in; one that
+  // asked for nothing is the better face of it.
+  const ok =
+    members.find((s) => s.enabled && covered(s) && statuses[s.id]?.state !== "needs_more_permission") ??
+    members.find((s) => s.enabled && covered(s));
   if (ok) return { rep: ok };
   return { rep: members.find(covered) ?? members[0]!, block: members.some((s) => s.enabled) ? "rows" : "off" };
 }

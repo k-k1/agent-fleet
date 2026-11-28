@@ -571,21 +571,62 @@ func noteInsufficientScopeGen(serverID, scope, gen, resource string) error {
 				return nil
 			}
 		}
+		// A tenant definition with explicit scopes (ADR 0146 decision 2): what its tool asked for beyond
+		// them is a permission the tenant does not distribute. Nothing is recorded, so no member is
+		// offered it; the row says so (RefusalScopeNotDistributed).
+		if d.Origin == OriginTenant && len(d.Scopes) > 0 && !scopesWithin(strings.Fields(scope), d.Scopes) {
+			return nil
+		}
+		now := oauthNow().Unix()
 		for i := range s.MCPOAuth {
 			if o := &s.MCPOAuth[i]; sameSignIn(o, g) {
-				// A shared grant's members may each ask for a different scope, and the next sign-in
-				// has to grant all of them: added to what is recorded, unless that would no longer
-				// fit one request. A grant of one server keeps the latest, as before.
-				// What has to fit is what the next sign-in sends: the granted scopes with all of it.
-				next := scope
-				if u := unionScope(o.StepUpScope, scope); len(o.Members) > 1 && validScope(unionScope(o.Scope, u)) {
-					next = u
+				// One record per server, the latest: what this server's tool asked for is the next
+				// sign-in's step-up for this server only. Records past their time are dropped here.
+				kept := o.StepUps[:0]
+				for _, su := range o.StepUps {
+					if su.ServerID != serverID && now-su.At < int64(stepUpTTL/time.Second) {
+						kept = append(kept, su)
+					}
 				}
-				o.StepUpScope = next
+				o.StepUps = append(kept, secrets.MCPOAuthStepUp{ServerID: serverID, Scope: scope, At: now})
 			}
 		}
 		return nil
 	})
+}
+
+// stepUpTTL is how long a recorded step-up is kept: a failure pattern of a Google API is held no
+// longer than the owner's decision on #5177 allows.
+const stepUpTTL = 30 * 24 * time.Hour
+
+// stepUpFor is the scope serverID's own tool asked for and g lacks, "" when none or past its time.
+// A grant recorded before step-ups were per server is read for its one server only: a shared
+// grant's old group-wide record belongs to no server and is not shown.
+func stepUpFor(g *secrets.MCPOAuthGrant, serverID string) string {
+	now := oauthNow().Unix()
+	for _, su := range g.StepUps {
+		if su.ServerID == serverID && now-su.At < int64(stepUpTTL/time.Second) {
+			return su.Scope
+		}
+	}
+	if g.StepUpScope != "" && g.Group == "" && g.ServerID == serverID {
+		return g.StepUpScope
+	}
+	return ""
+}
+
+// scopesWithin reports whether every asked scope is one of allowed.
+func scopesWithin(asked, allowed []string) bool {
+	for _, a := range asked {
+		found := false
+		for _, s := range allowed {
+			found = found || s == a
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // OAuthStatus is the Console's read of one server's grant. No token appears in it.
@@ -637,7 +678,8 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 		st.SharedWith = sharedNames(reg, d, g)
 		st.Issuer, st.Registration = g.Issuer, g.Registration
 		st.Scopes = splitScopes(g.Scope)
-		st.ExpiresAt, st.ConnectedAt, st.StepUpScope = g.ExpiresAt, g.ConnectedAt, g.StepUpScope
+		own := stepUpFor(g, serverID)
+		st.ExpiresAt, st.ConnectedAt, st.StepUpScope = g.ExpiresAt, g.ConnectedAt, own
 		res, serves := grantResource(g, d)
 		// A member whose token was issued for the others, or has run out, and that cannot renew it
 		// needs a sign-in.
@@ -648,8 +690,8 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 			st.State = OAuthStateSignInAgain
 		case !serves || len(missing) > 0:
 			st.State, st.SetChange = OAuthStateNeedsMoreOAu, true
-			st.StepUpScope = unionScope(g.StepUpScope, strings.Join(missing, " "))
-		case g.StepUpScope != "":
+			st.StepUpScope = unionScope(own, strings.Join(missing, " "))
+		case own != "":
 			st.State = OAuthStateNeedsMoreOAu
 		default:
 			st.State = OAuthStateConnected

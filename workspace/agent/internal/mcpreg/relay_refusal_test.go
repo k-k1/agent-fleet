@@ -430,7 +430,7 @@ func TestUnknownStepUpScopeIsNotPublishedButStillRequested(t *testing.T) {
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	c := publicClient(f)
-	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"))
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
 	signInVia(t, f, "t-a")
 	const hidden = "https://evil.example/x?token=abc123"
 	g := currentGrant("t-a")
@@ -483,7 +483,7 @@ func TestDisconnectOfASharedGrantKeepsAMembersOwnSignInRefusal(t *testing.T) {
 // recordedStepUp is the step-up scope the grant holds, which the status publishes only in part.
 func recordedStepUp(id string) string {
 	if g := currentGrant(id); g != nil {
-		return g.StepUpScope
+		return stepUpFor(g, id)
 	}
 	return ""
 }
@@ -495,11 +495,11 @@ func TestStepUpOfACallToAnAddressTheMemberNoLongerHasChangesNothing(t *testing.T
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	c := publicClient(f)
-	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"))
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
 	signInVia(t, f, "t-a")
 	gen := grantGeneration(currentGrant("t-a"))
 	oldB := f.url("/b/mcp")
-	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b-moved/mcp"), c, "s:b"))
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b-moved/mcp"), c))
 
 	if err := noteInsufficientScopeGen("t-b", "s:new", gen, oldB); err != nil {
 		t.Fatal(err)
@@ -590,4 +590,76 @@ func TestElicitParamsReadNeitherRecordsNorResolvesARefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitCall(t, ch)
+}
+
+// A tenant definition with explicit scopes refused for a scope outside them: the row says the tenant
+// does not distribute it, the CLI is told so in the relay's words, and no step-up is recorded for
+// anyone (owner's decision on #5447). A scope within them stays a missing-scope refusal.
+func TestRefusalOutsideATenantsScopesIsNotAStepUp(t *testing.T) {
+	ctx := refusalContext{known: map[string]bool{}, tenantScopes: []string{"s:a", "s:b"}}
+	ch := func(scope string) []string {
+		return []string{`Bearer error="insufficient_scope", scope="` + scope + `"`}
+	}
+	for _, tc := range []struct {
+		name, scope string
+		want        string
+	}{
+		{"one of the distributed", "s:a", RefusalInsufficientScope},
+		{"all distributed", "s:a s:b", RefusalInsufficientScope},
+		{"one outside", "s:a wide:mail", RefusalScopeNotDistributed},
+		{"all outside", "wide:mail", RefusalScopeNotDistributed},
+	} {
+		r, ok := parseRefusal(nil, ch(tc.scope), ctx)
+		if !ok || r.Kind != tc.want {
+			t.Errorf("%s: %+v (%v), want %s", tc.name, r, ok, tc.want)
+		}
+		if r.Kind == RefusalScopeNotDistributed && (r.Scope != "" || !strings.Contains(r.text(), "does not distribute")) {
+			t.Errorf("%s: shows %q / %q", tc.name, r.Scope, r.text())
+		}
+	}
+	// No scope named and the sign-in holds what the tenant distributes: the missing one is outside it.
+	body := []byte(`{"error":{"code":403,"details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ACCESS_TOKEN_SCOPE_INSUFFICIENT","domain":"googleapis.com"}]}}`)
+	if r, ok := parseRefusal(body, nil, refusalContext{google: true, known: map[string]bool{}, tenantScopes: []string{"s:a"}}); !ok || r.Kind != RefusalScopeNotDistributed {
+		t.Errorf("reason-only: %+v", r)
+	}
+	if r, ok := parseRefusal(body, nil, refusalContext{google: true, known: map[string]bool{}}); !ok || r.Kind != RefusalInsufficientScope {
+		t.Errorf("a server of the member's own keeps the missing-scope refusal: %+v", r)
+	}
+}
+
+func TestRefusalOfATenantServerRecordsNoStepUpOnTheSharedGrant(t *testing.T) {
+	asGoogle(t)
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "https://www.googleapis.com/auth/gmail.readonly"), grantSetDef("t-b", f.url("/b/mcp"), c, "https://www.googleapis.com/auth/drive.readonly"))
+	signInVia(t, f, "t-a")
+	t.Cleanup(func() { clearRefusal("t-a") })
+	g := currentGrant("t-a")
+	resp := &http.Response{
+		StatusCode: http.StatusForbidden,
+		Header:     http.Header{"Www-Authenticate": {`Bearer error="insufficient_scope", scope="https://mail.google.com/ https://www.googleapis.com/auth/gmail.modify"`}},
+		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":403}}`)),
+	}
+	p := refusalOf("t-a", resp, "tools/call:trash_message", grantGeneration(g), g.Resource)
+	if p == nil || !strings.Contains(p.msg, "does not distribute") || strings.Contains(p.msg, "mail.google.com") {
+		t.Fatalf("problem = %+v", p)
+	}
+	for _, id := range []string{"t-a", "t-b"} {
+		st := statusOf(t, id)
+		if st.State != OAuthStateConnected || st.StepUpScope != "" || strings.Contains(statusJSON(st), "mail.google.com") {
+			t.Errorf("%s: %+v", id, st)
+		}
+	}
+	if r := statusOf(t, "t-a").LastRefusal; r == nil || r.Kind != RefusalScopeNotDistributed {
+		t.Errorf("t-a row says %+v", r)
+	}
+	if statusOf(t, "t-b").LastRefusal != nil {
+		t.Error("another member shows a refusal it did not get")
+	}
+}
+
+func statusJSON(st OAuthStatus) string {
+	b, _ := json.Marshal(st)
+	return string(b)
 }

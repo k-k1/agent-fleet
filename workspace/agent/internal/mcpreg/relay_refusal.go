@@ -30,6 +30,9 @@ const (
 	RefusalServiceDisabled   = "service_disabled"
 	RefusalInsufficientScope = "insufficient_scope"
 	RefusalPermissionDenied  = "permission_denied"
+	// RefusalScopeNotDistributed: a tenant definition with explicit scopes was refused for a scope
+	// outside them. It is not recorded as a step-up and nothing is offered; the row only says so.
+	RefusalScopeNotDistributed = "scope_not_distributed"
 )
 
 // Refusal is the last 403 an upstream gave a server, reduced to fields that are safe to show.
@@ -91,6 +94,9 @@ var googleHostFn = func(rawURL string) bool {
 type refusalContext struct {
 	google bool
 	known  map[string]bool
+	// tenantScopes are the scopes of a tenant definition that names some (ADR 0146 decision 2),
+	// nil for any other server.
+	tenantScopes []string
 }
 
 func (c refusalContext) scopeShowable(tok string) bool {
@@ -114,6 +120,9 @@ func contextOf(serverID string) refusalContext {
 		c.google = googleHost(d.URL)
 		for _, sc := range d.Scopes {
 			c.known[sc] = true
+		}
+		if d.Origin == OriginTenant && len(d.Scopes) > 0 {
+			c.tenantScopes = d.Scopes
 		}
 	}
 	if g := currentGrant(serverID); g != nil {
@@ -185,6 +194,12 @@ func parseRefusal(body []byte, challenges []string, ctx refusalContext) (Refusal
 	if r.Kind == "" {
 		return Refusal{}, false
 	}
+	// What a tenant definition with explicit scopes was refused for beyond them is not the member's
+	// to grant: the row says the tenant does not distribute it. When the answer names no scope the
+	// sign-in already holds everything the tenant distributes, so the missing one is outside it too.
+	if r.Kind == RefusalInsufficientScope && ctx.tenantScopes != nil && (len(r.need) == 0 || !scopesWithin(r.need, ctx.tenantScopes)) {
+		r.Kind, r.Scope = RefusalScopeNotDistributed, ""
+	}
 	r.At = time.Now().Unix()
 	return r, true
 }
@@ -203,6 +218,8 @@ func (r Refusal) text() string {
 			return fmt.Sprintf("the MCP server refused the call: the sign-in lacks the permission %s; %s", r.Scope, consoleHint)
 		}
 		return "the MCP server refused the call: the sign-in lacks a permission this call needs; " + consoleHint
+	case RefusalScopeNotDistributed:
+		return "the MCP server refused the call: it needs a permission your administrator does not distribute for this server. Signing in again does not change that"
 	default:
 		return "the MCP server refused the call (permission denied for this account). Signing in again does not change that"
 	}
