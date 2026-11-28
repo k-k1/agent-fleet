@@ -521,6 +521,9 @@ func regFailed(srv OAuthServer, msg string) *OAuthError {
 	return e
 }
 
+// startDiscovered is a test seam: called after discovery, before the definition is read again.
+var startDiscovered func()
+
 // StartOAuth prepares the authorization for the registered server serverID and returns the URL
 // the member's browser is sent to.
 func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartResult, error) {
@@ -578,6 +581,19 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	// decision 4) when the authorization server it found is the one the group names: it asks for
 	// all their URLs and scopes, and the grant serves all of them. Otherwise, and when the set
 	// does not fit one request, it is this server's alone, as before.
+	// The tenant may have changed what it distributes while discovery was out (the network is the
+	// slow part): the definition, and with it the group and the scopes, is read again here, once, and
+	// the whole plan below is made from that one registry.
+	if startDiscovered != nil {
+		startDiscovered()
+	}
+	reg, lerr := Load()
+	if lerr != nil {
+		return StartResult{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
+	}
+	if d = defIn(reg, serverID); d.ID == "" {
+		return StartResult{}, oerr(http.StatusNotFound, OAuthErrNotFound, "no such MCP server")
+	}
 	stepUp := req.Scope
 	if g := currentGrant(serverID); g != nil {
 		if su := stepUpFor(g, d); su != "" {
@@ -619,10 +635,6 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	scope, resources := plan(members, false)
 	if _, ok := tenantClient(d, srv); ok && grantGroup(d) != "" && groupIssuer(d.OAuthClient.Issuer) == groupIssuer(srv.Issuer) &&
 		!sharingRefused(grantGroup(d)) && (req.Registration == "" || req.Registration == OAuthRegPreregistered) {
-		reg, err := Load()
-		if err != nil {
-			return StartResult{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
-		}
 		if peers, ok := groupPeers(reg, d); ok {
 			all := members
 			for _, o := range peers {
@@ -750,6 +762,12 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 			}
 		}
 	}
+	// The sign-in asked for what the tenant distributed when it started. If the tenant has narrowed a
+	// member's scopes since, the consent the member is about to give is wider than the policy now says:
+	// it is not completed (before any credential is fetched), and the member starts again.
+	if reg, err := Load(); err == nil && !scopesStillDistributed(reg, p, members) {
+		return fail(http.StatusConflict, OAuthErrStateMismatch, "the tenant changed which scopes it distributes while this sign-in was open; sign in again")
+	}
 	resources := memberResources(members)
 	exchange := func(resources []string) (tokenResponse, *tokenError) {
 		form := url.Values{
@@ -819,6 +837,12 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 		return fail(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
 	}
 	reg := compose(data, loadTenantCache(), loadOptOut())
+	if !scopesStillDistributed(reg, p, members) {
+		// Changed after the check above, while the token was being fetched.
+		mu.Unlock()
+		revokeUnstored(ctx, g)
+		return fail(http.StatusConflict, OAuthErrStateMismatch, "the tenant changed which scopes it distributes while this sign-in was open; sign in again")
+	}
 	var ids []string
 	for _, m := range members {
 		if m.ServerID != p.serverID && !memberStillValid(reg, m, p.group) {

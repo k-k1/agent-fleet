@@ -1865,3 +1865,46 @@ func TestStatusGrantGroupSeparatesClients(t *testing.T) {
 		}
 	}
 }
+
+// The tenant narrows a definition's scopes while the start's discovery is out: the authorization
+// URL is built from the definition read afterwards, never from the one read before.
+func TestStartUsesTheDefinitionAsItIsAfterDiscovery(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a", "wide:mail"))
+	startDiscovered = func() { distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a")) }
+	t.Cleanup(func() { startDiscovered = nil })
+	_, q := mustStart(t, "t-a", startReq(nil))
+	if strings.Contains(q.Get("scope"), "wide:mail") || !strings.Contains(q.Get("scope"), "s:a") {
+		t.Fatalf("scope = %q", q.Get("scope"))
+	}
+}
+
+// The tenant narrows a member's scopes while the member is in the browser: the sign-in that was
+// started with the wider ones is not completed, nothing is stored, and no code is spent on a token.
+func TestCompleteRefusesAConsentWiderThanTheTenantNowDistributes(t *testing.T) {
+	for name, narrow := range map[string]string{"the signing server": "t-a", "a member of the group": "t-b"} {
+		t.Run(name, func(t *testing.T) {
+			resetOAuthState(t)
+			f := newASFake(t, nil)
+			c := publicClient(f)
+			wide := func(id, path string) ServerDef { return grantSetDef(id, f.url(path), c, "s:"+id, "wide:"+id) }
+			distributeSet(t, wide("t-a", "/mcp"), wide("t-b", "/b/mcp"))
+			req := startReq(nil)
+			mustStart(t, "t-a", req)
+			tokensBefore := len(f.tokens)
+			// The tenant now distributes only s:<id> for the chosen one.
+			defs := map[string]ServerDef{"t-a": wide("t-a", "/mcp"), "t-b": wide("t-b", "/b/mcp")}
+			defs[narrow] = grantSetDef(narrow, f.url(map[string]string{"t-a": "/mcp", "t-b": "/b/mcp"}[narrow]), c, "s:"+narrow)
+			distributeSet(t, defs["t-a"], defs["t-b"])
+			_, err := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+			if err == nil {
+				t.Fatal("a consent wider than the policy was stored")
+			}
+			if grantCount(t) != 0 || len(f.tokens) != tokensBefore {
+				t.Errorf("%d grants stored, %d token requests (want 0 and %d)", grantCount(t), len(f.tokens), tokensBefore)
+			}
+		})
+	}
+}

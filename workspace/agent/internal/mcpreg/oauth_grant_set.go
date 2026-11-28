@@ -283,6 +283,33 @@ func memberStillValid(reg Registry, m secrets.MCPOAuthGrantMember, group string)
 	return err == nil && grantGroup(d) == group && relayBound(m.Resource, u)
 }
 
+// scopesStillDistributed reports whether what the sign-in p asked for still lies within what each
+// member's tenant definition distributes: for a tenant definition with explicit scopes, the scopes it
+// was asked with (m.Scopes) and, for the signing one, everything in p.scope must be among them now.
+// A member whose definition has no explicit scopes (or is not a tenant one) is not bounded.
+func scopesStillDistributed(reg Registry, p *pendingAuth, members []secrets.MCPOAuthGrantMember) bool {
+	for _, m := range members {
+		cur := defIn(reg, m.ServerID)
+		if cur.Origin == OriginTenant && len(cur.Scopes) > 0 && !scopesWithin(m.Scopes, cur.Scopes) {
+			return false
+		}
+	}
+	cur := defIn(reg, p.serverID)
+	if cur.Origin == OriginTenant && len(cur.Scopes) > 0 {
+		allowed := append([]string{"offline_access"}, cur.Scopes...)
+		// The scope was asked for every member of the sign-in, also one left out of the grant since.
+		for _, m := range p.members {
+			if o := defIn(reg, m.ServerID); o.Origin == OriginTenant && len(o.Scopes) > 0 {
+				allowed = append(allowed, o.Scopes...)
+			} else {
+				return true // a member without explicit scopes asks for what discovery gives: not bounded here
+			}
+		}
+		return scopesWithin(strings.Fields(p.scope), allowed)
+	}
+	return true
+}
+
 // memberResources are the members' resources, deduplicated as whole strings (a URL may hold a
 // comma, so it is never split).
 func memberResources(members []secrets.MCPOAuthGrantMember) []string {
