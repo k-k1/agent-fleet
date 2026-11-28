@@ -634,8 +634,8 @@ func TestSharedGrantStepUpsAccumulate(t *testing.T) {
 	if err := NoteInsufficientScope("t-b", "y"); err != nil {
 		t.Fatal(err)
 	}
-	if st := statusOf(t, "t-a"); st.StepUpScope != "x y" {
-		t.Fatalf("step-up = %q", st.StepUpScope)
+	if got := recordedStepUp("t-a"); got != "x y" {
+		t.Fatalf("step-up = %q", got)
 	}
 }
 
@@ -894,8 +894,8 @@ func TestOwnGrantStepUpKeepsTheLatest(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if st := statusOf(t, id); st.StepUpScope != "y" {
-		t.Fatalf("step-up = %q", st.StepUpScope)
+	if got := recordedStepUp(id); got != "y" {
+		t.Fatalf("step-up = %q", got)
 	}
 }
 
@@ -1239,8 +1239,8 @@ func TestSharedStepUpCountsTheGrantedScopes(t *testing.T) {
 	if err := NoteInsufficientScope("t-b", y); err != nil {
 		t.Fatal(err)
 	}
-	if st := statusOf(t, "t-a"); st.StepUpScope != y {
-		t.Fatalf("step-up of %d bytes, want the latest alone", len(st.StepUpScope))
+	if got := recordedStepUp("t-a"); got != y {
+		t.Fatalf("step-up of %d bytes, want the latest alone", len(got))
 	}
 }
 

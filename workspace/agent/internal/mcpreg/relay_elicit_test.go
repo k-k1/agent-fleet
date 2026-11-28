@@ -865,7 +865,7 @@ func TestElicitRelayRetryFailures(t *testing.T) {
 			if res.resp.Header.Get("WWW-Authenticate") != "" || lastMessage(t, res.body)["error"] == nil {
 				t.Fatalf("CLI got %q %v", res.body, res.resp.Header)
 			}
-			if st, _ := OAuthStatusOf(relayTestID); st.StepUpScope != "mail.send" {
+			if st, _ := OAuthStatusOf(relayTestID); recordedStepUp(relayTestID) != "mail.send" || st.State != OAuthStateNeedsMoreOAu {
 				t.Fatalf("status %+v", st)
 			}
 		}},

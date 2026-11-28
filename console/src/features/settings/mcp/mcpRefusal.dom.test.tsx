@@ -71,6 +71,25 @@ describe("the row of a refused server", () => {
   });
 });
 
+describe("a step-up whose scope names are not published", () => {
+  it("still offers the approval, and shows only the names the status carries", async () => {
+    // The Agent publishes the names it can vouch for; the rest of what the server asked for stays with it.
+    status = { state: "needs_more_permission", scopes: ["mcp:read"], stepUpScope: "mcp:read" };
+    await mount();
+    const approve = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Approve the extra permission") as HTMLButtonElement;
+    expect(approve.disabled).toBe(false);
+    expect(host.textContent).toContain("mcp:read");
+    expect(host.textContent).not.toContain("evil.example");
+    act(() => root.unmount());
+    root = createRoot(host);
+    status = { state: "needs_more_permission" }; // nothing publishable
+    await mount();
+    const again = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === "Approve the extra permission") as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
+    expect(host.querySelector('[data-testid="mcp-oauth-panel"]')!.textContent).toContain("?");
+  });
+});
+
 describe("the connection test", () => {
   it("reports a refusal of the authenticated call next to the listed tools", async () => {
     setLocale("en");

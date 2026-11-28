@@ -172,17 +172,21 @@ func TestProbeEntryFollowsAProtectedServerFromRefusedToListed(t *testing.T) {
 }
 
 // A slow answer to a call made before a new sign-in is not about the new sign-in: it must neither set
-// the step-up nor leave a refusal on it.
+// the step-up nor leave a refusal on it. The 403's headers arrive first and its body waits for the new
+// sign-in, so the check cannot be made on the headers alone.
 func TestProbeAnswerForAnOldSignInDoesNotTouchTheNewOne(t *testing.T) {
 	asGoogle(t)
 	release := make(chan struct{})
 	started := make(chan struct{}, 1)
 	var def ServerDef
 	def = protectedProbe(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="https://www.googleapis.com/auth/gmail.modify"`)
+		w.WriteHeader(http.StatusForbidden)
+		w.(http.Flusher).Flush()
 		started <- struct{}{}
 		<-release
-		refuseWith(http.StatusForbidden, map[string]string{"WWW-Authenticate": `Bearer error="insufficient_scope", scope="https://www.googleapis.com/auth/gmail.modify"`},
-			`{"error":{"code":403,"status":"PERMISSION_DENIED"}}`)(w, r, 0)
+		_, _ = io.WriteString(w, `{"error":{"code":403,"status":"PERMISSION_DENIED"}}`)
 	})
 	done := make(chan ProbeResult, 1)
 	go func() { done <- Probe(context.Background(), def) }()
@@ -206,6 +210,59 @@ func TestProbeAnswerForAnOldSignInDoesNotTouchTheNewOne(t *testing.T) {
 	}
 	if st := statusOf(t, def.ID); st.State != OAuthStateConnected || st.StepUpScope != "" || st.LastRefusal != nil {
 		t.Errorf("the old call's answer reached the new sign-in: %+v", st)
+	}
+}
+
+// What counts as the listing: a finished result with a tools array (an empty one too). A failed,
+// unfinished or malformed result is not a success and does not resolve a refusal; a stream the server
+// keeps open after its answer does not hold the test.
+func TestProbeListingMustBeAFinishedToolList(t *testing.T) {
+	asGoogle(t)
+	var body atomic.Value
+	hold := make(chan struct{})
+	def := protectedProbe(t, func(w http.ResponseWriter, r *http.Request) {
+		b := body.Load().(string)
+		if strings.HasPrefix(b, "stream:") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: "+strings.TrimPrefix(b, "stream:")+"\n\n")
+			w.(http.Flusher).Flush()
+			<-hold // the stream stays open after the answer
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, b)
+	})
+	t.Cleanup(func() { close(hold) }) // after the server's own cleanup is registered, so it runs first
+	ok := func(result string) string { return `{"jsonrpc":"2.0","id":1,"result":` + result + `}` }
+	for _, tc := range []struct {
+		name, body string
+		listed     bool
+		count      int
+	}{
+		{"a tool list", ok(`{"tools":[{"name":"a"}]}`), true, 1},
+		{"an empty list", ok(`{"tools":[]}`), true, 0},
+		{"a failed result", ok(`{"isError":true,"content":[],"tools":[]}`), false, 0},
+		{"an unfinished result", ok(`{"resultType":"input_required","tools":[]}`), false, 0},
+		{"tools of the wrong type", ok(`{"tools":"nope"}`), false, 0},
+		{"no tools member", ok(`{}`), false, 0},
+		{"an error", `{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"x"}}`, false, 0},
+		{"a stream that stays open", "stream:" + ok(`{"tools":[{"name":"a"},{"name":"b"}]}`), true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body.Store(tc.body)
+			noteCurrent(t, def.ID, Refusal{Kind: RefusalPermissionDenied, At: 1}, "tools/list")
+			start := time.Now()
+			res := Probe(context.Background(), def)
+			if time.Since(start) > 3*time.Second {
+				t.Fatal("the test waited for the stream to close")
+			}
+			if res.OK != tc.listed || res.ToolCount != tc.count {
+				t.Fatalf("result = %+v", res)
+			}
+			if (LastRefusal(def.ID) == nil) != tc.listed {
+				t.Errorf("refusal resolved = %v, want %v", LastRefusal(def.ID) == nil, tc.listed)
+			}
+		})
 	}
 }
 

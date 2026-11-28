@@ -579,10 +579,13 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	// all their URLs and scopes, and the grant serves all of them. Otherwise, and when the set
 	// does not fit one request, it is this server's alone, as before.
 	stepUp := req.Scope
-	if stepUp == "" {
-		if g := currentGrant(serverID); g != nil && g.StepUpScope != "" {
-			stepUp = unionScope(g.Scope, g.StepUpScope)
+	if g := currentGrant(serverID); g != nil && g.StepUpScope != "" {
+		// What the server asked for is added whatever the caller sent: the status publishes only the
+		// names that can be shown, so a caller cannot send the rest back.
+		if stepUp == "" {
+			stepUp = g.Scope
 		}
+		stepUp = unionScope(stepUp, g.StepUpScope)
 	}
 	plan := func(members []secrets.MCPOAuthGrantMember, shared bool) (scope string, resources []string) {
 		var defScopes []string

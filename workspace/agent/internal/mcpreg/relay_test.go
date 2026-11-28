@@ -440,7 +440,12 @@ func TestRelayRecordsInsufficientScopeAndTellsTheCLIWithoutTheChallenge(t *testi
 		t.Error("the challenge reached the CLI, which would start its own step-up")
 	}
 	st, _ := OAuthStatusOf(relayTestID)
-	if st.State != OAuthStateNeedsMoreOAu || st.StepUpScope != "mcp:read mcp:write" {
+	// mcp:write is not a name the Agent can vouch for: the status shows the known part, and the
+	// recorded grant keeps both for the step-up.
+	if g := currentGrant(relayTestID); g == nil || g.StepUpScope != "mcp:read mcp:write" {
+		t.Errorf("recorded step-up = %+v", g)
+	}
+	if st.State != OAuthStateNeedsMoreOAu || st.StepUpScope != "mcp:read" {
 		t.Errorf("status = %+v", st)
 	}
 	if e.as.tokenCount() != 0 {

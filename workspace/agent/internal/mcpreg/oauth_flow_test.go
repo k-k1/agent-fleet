@@ -1085,7 +1085,7 @@ func TestStepUpStatusAndScope(t *testing.T) {
 	if err := NoteInsufficientScope(id, "mcp:write"); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := OAuthStatusOf(id); st.State != OAuthStateNeedsMoreOAu || st.StepUpScope != "mcp:write" {
+	if st, _ := OAuthStatusOf(id); st.State != OAuthStateNeedsMoreOAu || recordedStepUp(id) != "mcp:write" {
 		t.Errorf("status = %+v", st)
 	}
 	_, q := mustStart(t, id, startReq(nil))

@@ -415,9 +415,7 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 			return
 		}
 		// An unnamed 403 still records a named step-up, as it always did, for the same sign-in only.
-		if refusalCurrent(id, gen, resource) {
-			noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"))
-		}
+		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"), gen)
 	}
 	var watch *respWatch
 	if len(callID) > 0 {
@@ -440,7 +438,7 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 	}
 	relayCopyResponse(w, r, resp, watch)
 	if watch != nil && watch.succeeded && resp.StatusCode == http.StatusOK {
-		resolveRefusal(id, key)
+		resolveRefusal(id, key, gen, resource)
 	}
 }
 
@@ -465,10 +463,10 @@ func relayChanged(id string) *relayProblem {
 // asked for, so the Console can offer to sign in again with it. The challenge itself is dropped
 // by the caller either way: passed on, it would be the very thing that sends a CLI into its own
 // step-up flow against the relay. The CLI still sees the 403 and the server's body.
-func noteInsufficientScope(id string, challenges []string) {
+func noteInsufficientScope(id string, challenges []string, gen string) {
 	for _, c := range parseBearerChallenges(challenges) {
 		if strings.EqualFold(c.errCode, "insufficient_scope") && strings.TrimSpace(c.scope) != "" {
-			if err := NoteInsufficientScope(id, c.scope); err != nil {
+			if err := noteInsufficientScopeGen(id, c.scope, gen); err != nil {
 				log.Printf("mcp relay: %s: the scope request could not be recorded", id)
 			}
 			return

@@ -9,6 +9,7 @@ package mcpreg
 // a session first, a 5xx, a timeout) says nothing about the grant, and the test result stands.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -63,7 +64,6 @@ func probeWithGrant(ctx context.Context, d ServerDef) grantProbe {
 		return grantProbe{}
 	}
 	defer resp.Body.Close()
-	current := refusalCurrent(d.ID, gen, resource)
 	switch resp.StatusCode {
 	case http.StatusForbidden:
 		head, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody+1))
@@ -74,26 +74,24 @@ func probeWithGrant(ctx context.Context, d ServerDef) grantProbe {
 		if !ok {
 			return grantProbe{}
 		}
-		if current {
-			// The same state as the relay's: a named missing scope is offered as the step-up.
-			noteInsufficientScope(d.ID, resp.Header.Values("Www-Authenticate"))
-			noteRefusal(d.ID, r, msg.Method, gen, resource)
-		}
+		// Recorded only if the sign-in and address are still the ones used, judged now (after the body
+		// came in) and again where the state is written; a named missing scope is offered as the
+		// step-up, as the relay does.
+		noteInsufficientScope(d.ID, resp.Header.Values("Www-Authenticate"), gen)
+		noteRefusal(d.ID, r, msg.Method, gen, resource)
 		return grantProbe{refusal: &r}
 	case http.StatusOK:
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, maxListingBody+1))
-		if len(b) > maxListingBody {
-			return grantProbe{}
-		}
 		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-		result, ok := listingResult(mt, b)
+		result, ok := readListing(mt, resp.Body)
 		if !ok {
 			return grantProbe{}
 		}
-		if current {
-			resolveRefusal(d.ID, msg.Method)
+		listing, ok := listingOf(result)
+		if !ok {
+			return grantProbe{}
 		}
-		return grantProbe{listing: listingOf(result)}
+		resolveRefusal(d.ID, msg.Method, gen, resource)
+		return grantProbe{listing: listing}
 	}
 	return grantProbe{}
 }
@@ -101,42 +99,69 @@ func probeWithGrant(ctx context.Context, d ServerDef) grantProbe {
 // maxListingBody bounds the tool list read for the test.
 const maxListingBody = 4 << 20
 
-// listingResult finds the success response for the call (id 1) in a JSON body or an event stream.
-func listingResult(mt string, body []byte) (json.RawMessage, bool) {
-	var candidates [][]byte
-	if mt == "text/event-stream" {
-		for _, ev := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n\n") {
-			var data []string
-			for _, line := range strings.Split(ev, "\n") {
-				if v, ok := strings.CutPrefix(line, "data:"); ok {
-					data = append(data, strings.TrimPrefix(v, " "))
+// readListing reads the response for the call (id 1) from a JSON body or an event stream, and stops
+// at the event that carries it: a server that keeps its stream open after answering does not hold
+// the test until its deadline.
+func readListing(mt string, body io.Reader) (json.RawMessage, bool) {
+	lr := io.LimitReader(body, maxListingBody+1)
+	switch mt {
+	case "application/json":
+		b, err := io.ReadAll(lr)
+		if err != nil || len(b) > maxListingBody {
+			return nil, false
+		}
+		return listingMessage(b)
+	case "text/event-stream":
+		rd := bufio.NewReader(lr)
+		var data []string
+		for {
+			line, err := rd.ReadString('\n')
+			line = strings.TrimRight(line, "\r\n")
+			switch {
+			case line == "" && len(data) > 0:
+				if res, ok := listingMessage([]byte(strings.Join(data, "\n"))); ok {
+					return res, true
 				}
+				data = nil
+			case strings.HasPrefix(line, "data:"):
+				data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
 			}
-			if len(data) > 0 {
-				candidates = append(candidates, []byte(strings.Join(data, "\n")))
+			if err != nil {
+				return nil, false
 			}
 		}
-	} else if mt == "application/json" {
-		candidates = [][]byte{body}
-	}
-	for _, c := range candidates {
-		keys, vals, ok := objectMembers(c)
-		if !ok || vals == nil || foldDuplicate(keys) || len(vals["error"]) > 0 || len(vals["result"]) == 0 || !sameJSONID(vals["id"], json.RawMessage("1")) {
-			continue
-		}
-		return vals["result"], true
 	}
 	return nil, false
 }
 
-// listingOf is the test's success for a tool list that came back: the tools' names and count.
-func listingOf(result json.RawMessage) *ProbeResult {
-	var tr toolsResult
-	_ = json.Unmarshal(result, &tr)
+// listingMessage is the result of a message that answers id 1 with a result and no error.
+func listingMessage(b []byte) (json.RawMessage, bool) {
+	keys, vals, ok := objectMembers(b)
+	if !ok || vals == nil || foldDuplicate(keys) || len(vals["error"]) > 0 || len(vals["result"]) == 0 || !sameJSONID(vals["id"], json.RawMessage("1")) {
+		return nil, false
+	}
+	return vals["result"], true
+}
+
+// listingOf is the test's success for a tool list that came back: a finished result whose tools
+// are an array of named tools (an empty one is a server without tools, and still a success). A
+// failed or unfinished result, or one that is not a list, is not.
+func listingOf(result json.RawMessage) (*ProbeResult, bool) {
+	if !resultSucceeded(result) {
+		return nil, false
+	}
+	var tr struct {
+		Tools *[]struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if json.Unmarshal(result, &tr) != nil || tr.Tools == nil {
+		return nil, false
+	}
 	res := &ProbeResult{OK: true, Revision: ProtocolVersion}
-	for _, t := range tr.Tools {
+	for _, t := range *tr.Tools {
 		res.Tools = append(res.Tools, t.Name)
 	}
 	res.ToolCount = len(res.Tools)
-	return res
+	return res, true
 }

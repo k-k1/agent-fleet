@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
@@ -23,6 +24,13 @@ func asGoogle(t *testing.T) {
 }
 
 // heldRefusal reads the stored refusal whatever sign-in it belongs to.
+func putRefusal(id string, r Refusal, key, gen string) {
+	r.key, r.gen, r.resource = key, gen, "res"
+	refusalMu.Lock()
+	refusals[id] = r
+	refusalMu.Unlock()
+}
+
 func heldRefusal(id string) bool {
 	refusalMu.Lock()
 	defer refusalMu.Unlock()
@@ -216,14 +224,15 @@ func TestRelayResolvesARefusalOnlyBySuccessOfTheSameRequest(t *testing.T) {
 				{"the same tool asking for more input", elicitCallBody, "incomplete"},
 			} {
 				send(c.body, c.mode)
+				// The relay settles the state after it has copied the answer, which the client's read to
+				// the end does not wait for: give a wrong resolution the time to show up.
+				time.Sleep(30 * time.Millisecond)
 				if LastRefusal(relayTestID) == nil {
 					t.Fatalf("%s resolved the refusal", c.what)
 				}
 			}
 			send(elicitCallBody, "result")
-			if LastRefusal(relayTestID) != nil {
-				t.Fatal("the same tool's result did not resolve it")
-			}
+			eventually(t, func() bool { return LastRefusal(relayTestID) == nil }, "the same tool's result did not resolve it")
 		})
 	}
 }
@@ -252,7 +261,7 @@ func TestFinishedSignInResolvesOnlyWhatItServesAndGrants(t *testing.T) {
 	for _, id := range ids {
 		t.Cleanup(func() { clearRefusal(id) })
 	}
-	note := func(id string, r Refusal) { noteRefusal(id, r, "tools/call:m", "gen", "res") }
+	note := func(id string, r Refusal) { putRefusal(id, r, "tools/call:m", "gen") }
 	note("t-a", scopeRefusal("s:a"))
 	note("t-b", scopeRefusal("s:zzz")) // not what this grant holds
 	note("t-c", scopeRefusal("s:b"))   // in the group's union, but the grant does not serve t-c
@@ -289,9 +298,10 @@ func TestDisconnectForgetsTheRefusalsOfTheWholeSharedGrant(t *testing.T) {
 		grantSetDef("t-x", f.url("/x/mcp"), other, "s:x"),
 	)
 	signInVia(t, f, "t-a")
-	for _, id := range []string{"t-a", "t-b", "t-x"} {
+	shared := grantGeneration(currentGrant("t-a"))
+	for id, gen := range map[string]string{"t-a": shared, "t-b": shared, "t-x": "another-sign-in"} {
 		t.Cleanup(func() { clearRefusal(id) })
-		noteCurrentOrRaw(id)
+		putRefusal(id, Refusal{Kind: RefusalServiceDisabled, Service: "docsmcp.googleapis.com", At: 1}, "tools/call:m", gen)
 	}
 	if _, err := DisconnectOAuth(context.Background(), "t-b"); err != nil { // from the other member
 		t.Fatal(err)
@@ -309,10 +319,6 @@ func TestDisconnectForgetsTheRefusalsOfTheWholeSharedGrant(t *testing.T) {
 	if b, _ := json.Marshal(data); strings.Contains(string(b), "docsmcp.googleapis.com") || strings.Contains(string(b), "service_disabled") {
 		t.Error("a refusal was written to the store")
 	}
-}
-
-func noteCurrentOrRaw(id string) {
-	noteRefusal(id, Refusal{Kind: RefusalServiceDisabled, Service: "docsmcp.googleapis.com", At: 1}, "tools/call:m", "gen", "res")
 }
 
 // An upstream that is not at a Google API host cannot make the Agent speak for Google: its own
@@ -361,4 +367,123 @@ func TestRefusalScopesAreShownOnlyFromAKnownSet(t *testing.T) {
 	if r, ok := parseRefusal([]byte(googleServiceDisabled), nil, refusalContext{known: map[string]bool{}}); !ok || r.Kind == RefusalServiceDisabled {
 		t.Errorf("a self-declared Google ErrorInfo from a non-Google server: %+v", r)
 	}
+}
+
+// eventually polls for a state the relay settles after the answer has been sent.
+func eventually(t *testing.T, cond func() bool, msg string) {
+	t.Helper()
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatal(msg)
+}
+
+// A success of a call made with an older sign-in, arriving after a newer sign-in's refusal of the same
+// tool, does not clear it.
+func TestRelaySuccessOfAnOldSignInDoesNotClearTheNewRefusal(t *testing.T) {
+	asGoogle(t)
+	clearRefusal(relayTestID)
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		if n == 0 { // the old sign-in's call, held
+			started <- struct{}{}
+			<-release
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":{"content":[]}}`)
+			return
+		}
+		refuseWith(http.StatusForbidden, nil, googleServiceDisabled)(w, r, n)
+	}))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		resp := e.do(http.MethodPost, relayPath(), strings.NewReader(elicitCallBody), sseHeaders)
+		readAll(t, resp)
+	}()
+	<-started
+	if err := secrets.Update(func(s *secrets.Data) error { // signed in again
+		s.MCPOAuth[0].SignInID = "gen-2"
+		s.MCPOAuth[0].ConnectedAt++
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(elicitCallBody), sseHeaders)
+	readAll(t, resp) // the new sign-in's call is refused
+	if LastRefusal(relayTestID) == nil {
+		t.Fatal("the new sign-in's refusal was not recorded")
+	}
+	close(release)
+	<-done
+	time.Sleep(50 * time.Millisecond)
+	if LastRefusal(relayTestID) == nil {
+		t.Fatal("the old sign-in's success cleared the new sign-in's refusal")
+	}
+}
+
+// A scope the upstream chose is not published by any field of the status, but approving still asks
+// for it: the Agent adds what it recorded.
+func TestUnknownStepUpScopeIsNotPublishedButStillRequested(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"))
+	signInVia(t, f, "t-a")
+	const hidden = "https://evil.example/x?token=abc123"
+	g := currentGrant("t-a")
+	for _, tc := range []struct{ name, scope string }{{"a URL", hidden}, {"a known name beside it", "s:a " + hidden}} {
+		if err := noteInsufficientScopeGen("t-a", tc.scope, grantGeneration(g)); err != nil {
+			t.Fatal(err)
+		}
+		st := statusOf(t, "t-a")
+		if st.State != OAuthStateNeedsMoreOAu {
+			t.Fatalf("%s: state %q, approving must stay possible", tc.name, st.State)
+		}
+		if j, _ := json.Marshal(st); strings.Contains(string(j), "evil.example") || strings.Contains(string(j), "abc123") {
+			t.Errorf("%s: the status publishes the upstream's scope: %s", tc.name, j)
+		}
+	}
+	// The Console sends what it was shown; the start still asks for the recorded names.
+	_, q := mustStart(t, "t-a", startReq(func(r *StartRequest) { r.Scope = "s:a" }))
+	if !strings.Contains(q.Get("scope"), hidden) {
+		t.Errorf("the step-up did not ask for what the server asked: %q", q.Get("scope"))
+	}
+}
+
+// A member that moved to a sign-in of its own keeps that sign-in's refusal when the shared one ends.
+func TestDisconnectOfASharedGrantKeepsAMembersOwnSignInRefusal(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"))
+	signInVia(t, f, "t-a") // the shared grant
+	req := startReq(func(r *StartRequest) { r.Registration = OAuthRegDCR })
+	mustStart(t, "t-a", req) // t-a signs in on its own, t-b keeps the shared one
+	if _, err := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"t-a", "t-b"} {
+		t.Cleanup(func() { clearRefusal(id) })
+		noteCurrent(t, id, Refusal{Kind: RefusalPermissionDenied, At: 1}, "tools/call:m")
+	}
+	if _, err := DisconnectOAuth(context.Background(), "t-b"); err != nil { // ends the shared grant
+		t.Fatal(err)
+	}
+	if heldRefusal("t-b") {
+		t.Error("the shared sign-in's refusal outlived it")
+	}
+	if !heldRefusal("t-a") {
+		t.Error("a member's own sign-in lost its refusal when the shared one ended")
+	}
+}
+
+// recordedStepUp is the step-up scope the grant holds, which the status publishes only in part.
+func recordedStepUp(id string) string {
+	if g := currentGrant(id); g != nil {
+		return g.StepUpScope
+	}
+	return ""
 }

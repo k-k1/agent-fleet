@@ -547,14 +547,25 @@ func markSignInAgain(ref *secrets.MCPOAuthGrant, spent string) {
 // on the grant the server uses, which a shared grant's other members read too: they hold the same
 // token, which lacks it. A new sign-in clears it (the grant is replaced).
 func NoteInsufficientScope(serverID, scope string) error {
+	return noteInsufficientScopeGen(serverID, scope, "")
+}
+
+// noteInsufficientScopeGen is NoteInsufficientScope for the sign-in gen (grantGeneration), "" for
+// whichever the server uses now. The grant is chosen inside the store update, so an answer to a
+// call made with an older sign-in, arriving after a new one, changes nothing.
+func noteInsufficientScopeGen(serverID, scope, gen string) error {
 	if !validScope(scope) {
 		return errors.New("invalid scope")
 	}
-	g := currentGrant(serverID)
-	if g == nil {
+	d, err := Get(serverID)
+	if err != nil {
 		return nil
 	}
 	return updateGrantSecrets(func(s *secrets.Data) error {
+		g := findGrantFor(s, d)
+		if g == nil || (gen != "" && grantGeneration(g) != gen) {
+			return nil
+		}
 		for i := range s.MCPOAuth {
 			if o := &s.MCPOAuth[i]; sameSignIn(o, g) {
 				// A shared grant's members may each ask for a different scope, and the next sign-in
@@ -641,6 +652,10 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 	}
 	st.GrantGroup = statusGroup(data, reg, d, g)
 	st.LastRefusal = LastRefusal(serverID)
+	// A scope a server's challenge named is the server's text: only names that can be vouched for are
+	// published (the Console shows them and sends them back). The rest stays in the grant, and a
+	// start adds the recorded step-up itself, so approving works without the names.
+	st.StepUpScope = contextOf(serverID).publicScopes(st.StepUpScope)
 	for _, c := range data.MCPOAuthClients {
 		if c.Kind == OAuthRegPreregistered && c.ServerID == serverID {
 			st.PreregisteredIssuers = append(st.PreregisteredIssuers, c.Issuer)
@@ -710,19 +725,27 @@ func DisconnectOAuth(ctx context.Context, serverID string) (res DisconnectResult
 	}
 	// What the upstream refused is kept only while the sign-in it concerned exists (memory only, never
 	// stored): ending the sign-in forgets it for every server of a shared grant.
-	ended := map[string]bool{serverID: true}
-	if g := findGrantFor(data, d); g != nil && g.Group != "" {
-		for _, o := range reg.Servers {
-			if grantApplies(g, o) {
-				ended[o.ID] = true
+	// Only the refusals made with a sign-in that this disconnect removes: a member that moved to a
+	// sign-in of its own keeps the refusal of that one.
+	ended, gens := map[string]bool{serverID: true}, map[string]bool{}
+	if g := findGrantFor(data, d); g != nil {
+		gens[grantGeneration(g)] = true
+		if g.Group != "" {
+			for i := range data.MCPOAuth {
+				if o := &data.MCPOAuth[i]; grantApplies(o, d) {
+					gens[grantGeneration(o)] = true
+				}
+			}
+			for _, o := range reg.Servers {
+				if grantApplies(g, o) {
+					ended[o.ID] = true
+				}
 			}
 		}
 	}
 	defer func() {
 		if err == nil {
-			for id := range ended {
-				clearRefusal(id)
-			}
+			clearRefusalsOf(ended, gens)
 		}
 	}()
 	// What the row shows is what goes: a server that signed in on its own (its set did not fit,

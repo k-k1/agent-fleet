@@ -631,7 +631,7 @@ const (
 // resolved forgets the server's last refusal when this call, the one it was about, got a result.
 func (o *elicitOut) resolved(m message) {
 	if len(m.Error) == 0 && len(m.Result) > 0 && resultSucceeded(m.Result) {
-		resolveRefusal(o.serverID, o.key)
+		resolveRefusal(o.serverID, o.key, *o.gen, o.resource)
 	}
 }
 
@@ -730,9 +730,7 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 			o.fail(p)
 			return nil, false
 		}
-		if refusalCurrent(serverID, *o.gen, o.resource) {
-			noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"))
-		}
+		noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"), *o.gen)
 	}
 	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	encoded := contentEncoded(resp.Header)

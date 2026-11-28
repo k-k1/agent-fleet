@@ -97,6 +97,17 @@ func (c refusalContext) scopeShowable(tok string) bool {
 	return c.known[tok] || (c.google && googleScopes[tok])
 }
 
+// publicScopes keeps the names of a scope list that may be shown (the rest is not published).
+func (c refusalContext) publicScopes(scope string) string {
+	var out []string
+	for _, tok := range strings.Fields(scope) {
+		if c.scopeShowable(tok) {
+			out = append(out, tok)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
 func contextOf(serverID string) refusalContext {
 	c := refusalContext{known: map[string]bool{}}
 	if d, err := Get(serverID); err == nil {
@@ -202,25 +213,49 @@ var (
 	refusals  = map[string]Refusal{}
 )
 
+// noteRefusal records r for the call made with the sign-in gen at resource. It does nothing when
+// that is no longer the server's sign-in or address, and never displaces the refusal of the current
+// sign-in with one of another: a slow answer to an older call must not rewrite what is true now.
 func noteRefusal(serverID string, r Refusal, key, gen, resource string) {
+	if !refusalCurrent(serverID, gen, resource) {
+		return
+	}
 	r.key, r.gen, r.resource = key, gen, resource
 	refusalMu.Lock()
+	defer refusalMu.Unlock()
+	if cur, ok := refusals[serverID]; ok && (cur.gen != gen || cur.resource != resource) && refusalCurrent(serverID, cur.gen, cur.resource) {
+		return
+	}
 	refusals[serverID] = r
-	refusalMu.Unlock()
 }
 
 // resolveRefusal forgets the last refusal of a server when the same request (key) went through.
 // Another request, a notification or an error resolves nothing: the refusal was about one request,
 // and a later initialize or a different tool says nothing of it.
-func resolveRefusal(serverID, key string) {
+//
+// It is bound like the refusal: a success of a call made with an older sign-in or address never
+// clears the refusal of a newer one.
+func resolveRefusal(serverID, key, gen, resource string) {
 	if key == "" {
 		return
 	}
 	refusalMu.Lock()
-	if r, ok := refusals[serverID]; ok && r.key == key {
+	if r, ok := refusals[serverID]; ok && r.key == key && r.gen == gen && r.resource == resource {
 		delete(refusals, serverID)
 	}
 	refusalMu.Unlock()
+}
+
+// clearRefusalsOf forgets the refusals of servers ids that were made with one of the sign-ins gens
+// (a disconnect ends exactly those). A server that uses another sign-in keeps its own.
+func clearRefusalsOf(ids map[string]bool, gens map[string]bool) {
+	refusalMu.Lock()
+	defer refusalMu.Unlock()
+	for id := range ids {
+		if r, ok := refusals[id]; ok && gens[r.gen] {
+			delete(refusals, id)
+		}
+	}
 }
 
 // clearRefusal forgets a server's refusal whatever it was about.
@@ -336,11 +371,9 @@ func refusalOf(serverID string, resp *http.Response, key, gen, resource string) 
 		return nil
 	}
 	// Told to the CLI either way; recorded, and the step-up offered, only for the sign-in and address
-	// the call was made with.
-	if refusalCurrent(serverID, gen, resource) {
-		noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"))
-		noteRefusal(serverID, r, key, gen, resource)
-	}
+	// the call was made with (both check it when they write).
+	noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"), gen)
+	noteRefusal(serverID, r, key, gen, resource)
 	return &relayProblem{http.StatusBadGateway, r.text()}
 }
 
