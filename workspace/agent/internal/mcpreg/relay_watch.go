@@ -10,9 +10,11 @@ import (
 // A Streamable HTTP client that POSTed a JSON-RPC request waits for the response to that id, and
 // reads a stream that ends without one as "still waiting" (a 202 to a request likewise): the call
 // then never returns, and only the client's own timeout, which a code-execution sandbox may not
-// set, ends it. The relay does not read MCP messages of an unflagged definition, so it cannot
-// repair a response, but it can tell that an answer which finished without a response for the
-// call's id is not an answer, and say so.
+// set, ends it. The relay still passes an unflagged definition's answer on unchanged and logs no
+// body, but it reads the one request's id and, in a stream, each event's id, result and error
+// members, which is enough to tell that an answer which finished without a response for the call
+// is not an answer, and to say so. A stream that gave a resumption cursor (SSE id) is left alone,
+// since the response may follow on a GET with Last-Event-ID.
 
 // maxWatchedEvent bounds what is held to read one event's id. An event past it is let through
 // unread and the call counts as answered: when in doubt, the relay does not invent an error.
@@ -25,7 +27,9 @@ func watchedCallID(body []byte) (json.RawMessage, bool) {
 	if !ok || vals == nil || foldDuplicate(keys) || !canonical(keys, "jsonrpc", "id", "method", "params") {
 		return nil, false
 	}
-	if m, isStr := jsonString(vals["method"]); !isStr || m == "" {
+	m, isStr := jsonString(vals["method"])
+	if !isStr || m == "" || m == "subscriptions/listen" {
+		// A listen stream carries notifications only and may end without a response.
 		return nil, false
 	}
 	if _, ok := idKey(vals["id"]); !ok {
@@ -38,10 +42,12 @@ func watchedCallID(body []byte) (json.RawMessage, bool) {
 type respWatch struct {
 	id       json.RawMessage
 	line     []byte
-	data     [][]byte
-	size     int
+	data     bytes.Buffer // the current event's data lines, each followed by LF
+	hasData  bool
 	started  bool // some line of the current event has been read
 	afterCR  bool
+	began    bool // the first line has been read (a BOM is dropped from it)
+	resume   bool // an event carried an id: the client may resume with GET and Last-Event-ID
 	answered bool
 }
 
@@ -65,7 +71,7 @@ func (w *respWatch) feed(b []byte) {
 			w.endLine()
 		default:
 			w.line = append(w.line, c)
-			if len(w.line)+w.size > maxWatchedEvent {
+			if len(w.line)+w.data.Len() > maxWatchedEvent {
 				w.answered = true
 				return
 			}
@@ -79,6 +85,11 @@ func (w *respWatch) feed(b []byte) {
 func (w *respWatch) endLine() {
 	line := w.line
 	w.line = w.line[:0]
+	if !w.began {
+		// A leading BOM is not part of the first field name; only what is observed loses it.
+		w.began = true
+		line = bytes.TrimPrefix(line, []byte("\uFEFF"))
+	}
 	if len(line) == 0 {
 		w.dispatch()
 		return
@@ -88,15 +99,21 @@ func (w *respWatch) endLine() {
 	if s == "data" || strings.HasPrefix(s, "data:") {
 		v := strings.TrimPrefix(strings.TrimPrefix(s, "data"), ":")
 		v = strings.TrimPrefix(v, " ")
-		w.data = append(w.data, []byte(v))
-		w.size += len(v)
+		w.data.WriteString(v)
+		w.data.WriteByte('\n')
+		w.hasData = true
+	} else if s == "id" || strings.HasPrefix(s, "id:") {
+		if v := strings.TrimPrefix(strings.TrimPrefix(s, "id"), ":"); strings.TrimPrefix(v, " ") != "" {
+			w.resume = true
+		}
 	}
 }
 
 func (w *respWatch) dispatch() {
-	data := bytes.Join(w.data, []byte("\n"))
-	w.data, w.size, w.started = nil, 0, false
-	if len(data) == 0 {
+	data := bytes.TrimSuffix(w.data.Bytes(), []byte("\n"))
+	has := w.hasData
+	defer func() { w.data.Reset(); w.hasData, w.started = false, false }()
+	if !has || len(data) == 0 {
 		return
 	}
 	keys, vals, ok := objectMembers(data)
@@ -120,7 +137,8 @@ func (w *respWatch) atBoundary() bool { return len(w.line) == 0 && !w.started }
 // call, the CLI is given one: a JSON-RPC error on the stream, or, when the stream stopped inside
 // an event so that nothing can be appended safely, an aborted connection.
 func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
-	if w == nil || w.answered {
+	if w == nil || w.answered || w.resume {
+		// A stream that gave a resumption cursor ends cleanly: the response may follow on a GET.
 		return
 	}
 	if !w.atBoundary() {

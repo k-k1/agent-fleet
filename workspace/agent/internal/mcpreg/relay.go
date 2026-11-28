@@ -6,9 +6,11 @@ package mcpreg
 // long session, and a CLI that meets a 401 starts its own OAuth flow whose loopback callback the
 // member's browser cannot reach. Instead the config names this listener and a relay key; the
 // relay holds the grant (AccessToken / RefreshAccessToken) and forwards each request to the
-// registered URL. It is transport-level only: no MCP message is parsed, no body is logged. The one
-// exception is a definition flagged for form elicitation (ADR 0146 decision 6), whose requests and
-// tool results the relay reads to answer confirmations (relay_elicit.go).
+// registered URL. It is transport-level: no body is logged and an answer passes unchanged. It reads
+// only what the check that an answer carries a response for the request's id needs (relay_watch.go:
+// the request's id, and an event stream's id, result and error members). A definition flagged for
+// form elicitation (ADR 0146 decision 6) also has its requests and tool results processed to
+// answer confirmations (relay_elicit.go).
 //
 // Rules that must not erode:
 //
@@ -413,7 +415,8 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 			relayFail(w, http.StatusBadGateway, "the MCP server answered HTTP "+strconv.Itoa(resp.StatusCode)+" to a request, which carries no response")
 			return
 		}
-		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); resp.StatusCode == http.StatusOK && mt == "text/event-stream" {
+		// A compressed stream is passed through untouched (relayTransport) and cannot be read here.
+		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); resp.StatusCode == http.StatusOK && mt == "text/event-stream" && !contentEncoded(resp.Header) {
 			watch = newRespWatch(callID)
 		}
 	}
@@ -553,8 +556,11 @@ func relayUpstreamDown(id string, err error) *relayProblem {
 func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, watch *respWatch) {
 	copyResponseHeaders(w.Header(), resp.Header)
 	if watch != nil {
-		// The relay may have to append an event, which a declared length would forbid.
+		// The relay may have to append an event, which a declared length or a digest would forbid.
 		w.Header().Del("Content-Length")
+		for _, h := range digestHeaders {
+			w.Header().Del(h)
+		}
 	}
 	w.WriteHeader(resp.StatusCode)
 	rc := http.NewResponseController(w)

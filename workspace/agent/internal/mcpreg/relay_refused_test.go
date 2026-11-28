@@ -1,6 +1,8 @@
 package mcpreg
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -205,5 +207,95 @@ func TestRelayWatchGivesAnEndedStreamAJSONRPCError(t *testing.T) {
 	errObj, _ := last["error"].(map[string]any)
 	if fmt.Sprint(last["id"]) != "7" || errObj == nil || fmt.Sprint(errObj["code"]) != "-32603" || last["jsonrpc"] != "2.0" {
 		t.Fatalf("CLI got %v", msgs)
+	}
+}
+
+func gzipBytes(t *testing.T, s string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	zw := gzip.NewWriter(&b)
+	_, _ = zw.Write([]byte(s))
+	_ = zw.Close()
+	return b.Bytes()
+}
+
+// TestRelayWatchPassesRegularStreamsUnchanged pins the exchanges that must come through byte for
+// byte, with no error appended (a regression here doubles a response).
+func TestRelayWatchPassesRegularStreamsUnchanged(t *testing.T) {
+	resp7 := `{"jsonrpc":"2.0","id":7,"result":{"ok":true}}`
+	gz := gzipBytes(t, "data: "+resp7+"\n\n")
+	for _, tc := range []struct {
+		name string
+		hdr  map[string]string
+		h    func(w http.ResponseWriter, r *http.Request, n int)
+		want string
+	}{
+		{"progress then the final response", nil, sseBody("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":3,\"progress\":1}}\n\ndata: " + resp7 + "\n\n"), ""},
+		{"a server request with the same id, then the response", nil, sseBody("data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"sampling/createMessage\"}\n\ndata: " + resp7 + "\n\n"), ""},
+		{"a response split over several data lines", nil, sseBody("data: {\"jsonrpc\":\"2.0\",\ndata: \"id\":7,\ndata: \"result\":{}}\n\n"), ""},
+		{"a byte-order mark before the first field", nil, sseBody("\uFEFFdata: " + resp7 + "\n\n"), ""},
+		{"id 7.0 is the call's 7", nil, sseBody("data: {\"jsonrpc\":\"2.0\",\"id\":7.0,\"result\":{}}\n\n"), ""},
+		{"a stream with a resumption cursor and no response yet", nil, sseBody("id: 41\ndata:\n\n"), ""},
+		{"a compressed stream", map[string]string{"Accept-Encoding": "gzip"}, func(w http.ResponseWriter, r *http.Request, n int) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write(gz)
+		}, string(gz)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newRelayEnv(t, newUpstream(t, tc.h))
+			hdr := map[string]string{}
+			for k, v := range sseHeaders {
+				hdr[k] = v
+			}
+			for k, v := range tc.hdr {
+				hdr[k] = v
+			}
+			resp := e.do(http.MethodPost, relayPath(), strings.NewReader(elicitCallBody), hdr)
+			got := readAll(t, resp)
+			if strings.Contains(got, "Agent Fleet:") {
+				t.Fatalf("an error was added to a regular answer: %q", got)
+			}
+			if tc.want != "" && got != tc.want {
+				t.Fatalf("CLI got %q, want the upstream's bytes", got)
+			}
+		})
+	}
+}
+
+func sseBody(s string) func(http.ResponseWriter, *http.Request, int) {
+	return func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, s)
+	}
+}
+
+func TestRelayWatchDoesNotWatchAListenStream(t *testing.T) {
+	up := newUpstream(t, sseBody("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n"))
+	e := newRelayEnv(t, up)
+	body := `{"jsonrpc":"2.0","id":7,"method":"subscriptions/listen","params":{}}`
+	got := readAll(t, e.do(http.MethodPost, relayPath(), strings.NewReader(body), sseHeaders))
+	if strings.Contains(got, "Agent Fleet:") {
+		t.Fatalf("a notifications-only listen stream was given an error: %q", got)
+	}
+}
+
+func TestRelayWatchDistinguishesAStringIDFromANumber(t *testing.T) {
+	up := newUpstream(t, sseBody("data: {\"jsonrpc\":\"2.0\",\"id\":\"7\",\"result\":{}}\n\n"))
+	e := newRelayEnv(t, up)
+	got := readAll(t, e.do(http.MethodPost, relayPath(), strings.NewReader(elicitCallBody), sseHeaders))
+	if !strings.Contains(got, "Agent Fleet:") {
+		t.Fatalf("a response for the string \"7\" answered the number 7: %q", got)
+	}
+}
+
+func TestRespWatchBoundsEmptyDataLines(t *testing.T) {
+	w := newRespWatch(json.RawMessage("7"))
+	chunk := []byte(strings.Repeat("data:\n", 1<<16))
+	for i := 0; i < 64 && !w.answered; i++ {
+		w.feed(chunk)
+	}
+	if !w.answered || w.data.Len() > maxWatchedEvent+1<<16 {
+		t.Fatalf("answered=%v, held %d bytes", w.answered, w.data.Len())
 	}
 }
