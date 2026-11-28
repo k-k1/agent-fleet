@@ -6,6 +6,8 @@ import { Icon } from "../../ui/Icon.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { SessionLink } from "../awsconfirm/AwsConfirmCard.tsx";
 import { indentJSON, optionTexts, visible } from "./format.ts";
+import { TranslateToggle } from "../mirror/transcript/blocks.tsx";
+import { useElicitView } from "./translate.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { live, ownerKey, useMcpElicitStore, type McpElicitChoices, type McpElicitation } from "./store.ts";
 import "./mcpElicit.css";
@@ -73,6 +75,9 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
   const busy = useMcpElicitStore((s) => Object.hasOwn(s.answering, e.id));
   const until = useMcpElicitStore((s) => s.until.get(e.id));
   const [chosen, setChosen] = useState<Chosen>(() => new Map());
+  // The server's words in the reader's language, for the eye only: choices are kept and sent by
+  // option value, whatever label is on screen (translate.ts).
+  const view = useElicitView(e);
   // Radio groups are document-wide outside a form: each field gets its own group, by position,
   // and two cards of one call (a split pane) get different prefixes.
   const group = useId();
@@ -126,17 +131,35 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
           <pre className="mcp-elicit-args">{indentJSON(e.arguments)}</pre>
         </div>
       ) : null}
+      {view.translate ? (
+        <div className="mcp-elicit-translate">
+          {view.translate.shown ? <span className="mcp-elicit-sub">{tr("mcpelicit.machine_translated")}</span> : null}
+          <TranslateToggle view={view.translate} />
+        </div>
+      ) : null}
       {e.inputs.map((input, ii) => (
         <div key={input.key} className="mcp-elicit-section">
-          {input.message ? <div className="mcp-elicit-message">{visible(input.message)}</div> : null}
+          {input.message ? (
+            <div className="mcp-elicit-message">
+              {visible(view.message(ii) ?? input.message)}
+              {view.message(ii) !== undefined ? (
+                <div className="mcp-elicit-orig">{tr("mcpelicit.original_text", { text: visible(input.message) })}</div>
+              ) : null}
+            </div>
+          ) : null}
           {input.fields.map((f, fi) => {
-            const texts = optionTexts(f);
+            const opts = view.options(e, ii, fi);
+            const texts = optionTexts({ ...f, options: opts });
+            const titled = view.title(ii, fi);
             const chosenValue = chosen.get(input.key)?.get(f.name);
             const name = `${group}-${ii}-${fi}`;
             return (
               <fieldset key={f.name} className="mcp-elicit-field" disabled={busy}>
                 <legend>
-                  {visible(f.title || f.name)}
+                  {visible(titled || f.title || f.name)}
+                  {titled !== undefined && f.title ? (
+                    <span className="mcp-elicit-orig"> {tr("mcpelicit.original_text", { text: visible(f.title) })}</span>
+                  ) : null}
                   {f.required ? null : <span className="mcp-elicit-sub"> {tr("mcpelicit.optional")}</span>}
                   {/* Taking back an optional choice is a button, not one more option: an option
                       could carry any label, this one's included. A legend's controls are outside
@@ -156,6 +179,14 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
                   <label key={o.value}>
                     <input type="radio" name={name} checked={chosenValue === o.value} onChange={() => pick(input.key, f.name, o.value)} />
                     {texts[i]}
+                    {/* What is shown is not what the server wrote: the server's label and the value
+                        that will be sent stay on the row, readable without hover or a pointer. */}
+                    {opts[i].kind !== "server" && opts[i].label !== o.label ? (
+                      <span className="mcp-elicit-orig">
+                        {" "}
+                        {tr("mcpelicit.original_choice", { label: visible(o.label), value: visible(o.value) })}
+                      </span>
+                    ) : null}
                   </label>
                 ))}
               </fieldset>

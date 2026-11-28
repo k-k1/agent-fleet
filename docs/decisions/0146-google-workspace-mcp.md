@@ -274,3 +274,13 @@ install and a wrapper in `af-gcloud-exec`'s shape when MCP is in use and someone
   eight of them, and the token worked on all eight); the setup guide's line that the Developer
   Preview Program is required (the products above worked for this project; People, Classroom and
   Universal Search were not tried).
+
+## Note 2026-11-28 (#5449): the confirmation card in the reader's language
+
+Decision 6's card now shows the server's text in the member's language, display only. Google's
+known choice values (`ALLOW_ONCE`, `DENY_ONCE`, `ALLOW_TOOL_ALWAYS`) get labels from the Console's
+catalogue, only for a `googleapis.com` origin. The remaining free text (message, field titles,
+other labels) goes through the member's own translation, the question card's. Nothing is shared
+between members or kept by the Control Plane. The answer is still built from the option's value.
+Whether Google localises its own text when asked (`Accept-Language`) and the exact value of
+"Always allow for this email" are not measured yet; they are in #5449's live check.
