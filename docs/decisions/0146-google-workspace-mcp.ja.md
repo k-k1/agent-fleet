@@ -2,10 +2,10 @@
 
 [English](0146-google-workspace-mcp.md) | 日本語
 
-- Status: **提案**（2026-11-25）。まだ何も作っていない。以下の事実は 2026-11-25 に Google の公開メタデータと
-  認証なしの `tools/list` に対して測ったもの。実際の Workspace テナントでサインインはしていない。
+- Status: **採用**（2026-11-25）。#5173、#5174、#5175 で実装し、2026-11-28 に本物の Google のサーバーで確かめた
+  （#5178、備考を参照）。背景の事実は 2026-11-25 に Google の公開メタデータと認証なしの `tools/list` に対して測ったもの。
 - Tracking: #5179
-- Follow-ups: #5173, #5175, #5174, #5177, #5176, #5178
+- Follow-ups: #5173, #5175, #5174, #5177, #5176, #5178, #5445, #5446, #5447, #5448, #5449
 - Related: [0119](0119-mcp-client-oauth.ja.md)（この記録の土台となる、登録 MCP サーバーの OAuth と中継。
   その決定 6「中継は MCP を解釈しない」を狭める）/
   [0031](0031-mcp-registry.ja.md)（レジストリとテナント配布）/
@@ -225,5 +225,29 @@ Addendum、利用枠の請求は、どれもそのプロジェクトに属する
   Codex 0.172.0 の単一の `app-server` で 2 つのスレッドから `mcpServer/tool/call` を呼ぶと、
   `params._meta.threadId` はそれぞれのスレッド ID と一致し、MCP 2025-06-18 が使われた。中継が呼び出しを保留するには
   新しいプロトコルのメタデータが要る（#5282）。
-- **確かめていないこと：** Google が RFC 8707 の `resource` を受け付けるか無視するか。設定ガイドにある
-  「Developer Preview Program が必要」という一文（GA より前の記述かもしれない）。
+- **実機での確認（2026-11-28、#5178）：** #5351 より後の `main` を載せた環境で確かめた。Google アカウントは 1 つ
+  （Workspace テナントではない個人アカウント）。クライアントは AI エージェント用の Web クライアント 1 つで、プリセットの
+  `/mcp/v1self` の定義 8 つ（Calendar、Chat、Docs、Drive、Gmail、Sheets、Slides、Tasks）を使った。
+  - 1 回のサインインで 8 つともつながった。Google は `resource` を 8 つ並べて、スコープをまとめた要求を受け付け、
+    配布した 18 個のスコープだけを許可した。サインインし直さずに 21 時間更新が続いた。1 行で切断すると 8 つとも切れた。
+  - Muse 以外のすべての実行方式で、8 サーバーのツールが見え、読み取り系の呼び出しが通った。Claude Code、Codex、
+    OpenCode、Copilot、Kiro、agy、Cursor。Muse は利用上限に当たって確かめていない。
+  - Cloud プロジェクトでは、製品ごとの MCP サービス（`chatmcp.googleapis.com` など）を有効にする必要がある。Slides は
+    `slides.googleapis.com` も要る。Docs、Sheets、Chat、Tasks は MCP サービスだけで動いた。サービスが無効でも、
+    そうとは見えなかった。許可は「接続済み」のままで、認証なしの接続テストも通る。一方 CLI では「Needs
+    authentication」やツール 0 個になった（#5445）。
+  - Google は `/mcp/v1self` でも読み取りの確認を求める。外部の人のコンテンツを読むとき（Calendar の
+    `list_calendars`、Gmail の `get_message`）に、組織のポリシーで確認が入る。Gmail サーバーに送信のツールはなく、
+    下書きだけ。Gmail の定義で `elicitation` を有効にすると、Console のカードに Google の 4 つの選択肢（`Allow once`、
+    `Always allow for this email`、`Always allow this tool`、`Don't allow`）が出た。辞退も 1 回だけ許可もエージェントに届き、
+    どちらもセッション名の入った `mcp.elicitation` の監査行が 1 行ずつ残った。1 つの OpenCode デーモン上の
+    マネージドとターミナルの 2 セッション（直接の呼び出しと Code Mode の呼び出し）でも同じだった。この設定が
+    オフだと CLI 自身のフォームが出る。Claude Code のフォームは、選択肢を選ばないと Accept が効かない。サーバーの
+    英語の文面は翻訳されずに表示される（#5449）。
+  - 配布したスコープの外にあるツール（`gmail.readonly` と `gmail.compose` での `trash_message`）は
+    `insufficient_scope` で、`https://mail.google.com/` を含む 11 個のスコープを求められた。それが共有の許可に
+    記録され、8 行すべてが「追加の権限が必要」になった（#5447）。サインインを共有する行どうしは、設定画面で
+    お互いの表示を更新しなかった（#5448）。OpenCode の Code Mode の `execute` が、保留もないまま 1 回止まった（#5446）。
+- **確かめていないこと：** Google が RFC 8707 の `resource` に従うのか無視するのか（8 つ並べても拒まれず、トークンは
+  8 つすべてで使えた）。設定ガイドにある「Developer Preview Program が必要」という一文（上の製品はこのプロジェクトで
+  動いた。People、Classroom、Universal Search は試していない）。

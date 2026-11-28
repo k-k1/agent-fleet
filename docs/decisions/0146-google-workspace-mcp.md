@@ -2,11 +2,11 @@
 
 English | [日本語](0146-google-workspace-mcp.ja.md)
 
-- Status: **proposed** (2026-11-25). Nothing is built yet. The facts below were measured on
-  2026-11-25 against Google's public metadata and an unauthenticated `tools/list`; nothing has
-  signed in to a real Workspace tenant.
+- Status: **accepted** (2026-11-25), built in #5173, #5174 and #5175, and run against real Google
+  servers on 2026-11-28 (#5178, see Notes). The Context facts were measured on 2026-11-25 against
+  Google's public metadata and an unauthenticated `tools/list`.
 - Tracking: #5179
-- Follow-ups: #5173, #5175, #5174, #5177, #5176, #5178
+- Follow-ups: #5173, #5175, #5174, #5177, #5176, #5178, #5445, #5446, #5447, #5448, #5449
 - Related: [0119](0119-mcp-client-oauth.md) (OAuth for registered MCP servers and the relay this
   builds on, and whose "the relay does not parse MCP" decision 6 narrows) /
   [0031](0031-mcp-registry.md) (the registry and tenant distribution) /
@@ -243,5 +243,34 @@ install and a wrapper in `af-gcloud-exec`'s shape when MCP is in use and someone
   On Codex 0.172.0, two `mcpServer/tool/call` requests from distinct threads on one `app-server`
   carried matching `params._meta.threadId` values using MCP 2025-06-18. The relay's hold path
   requires the newer protocol metadata (#5282).
-- **Not verified:** whether Google accepts or ignores RFC 8707 `resource`; the setup guide's line
-  that the Developer Preview Program is required, which may predate GA.
+- **Live run (2026-11-28, #5178).** A deployment running `main` after #5351, one Google account
+  (a consumer account, not a Workspace tenant), and the preset's eight `/mcp/v1self` definitions
+  (Calendar, Chat, Docs, Drive, Gmail, Sheets, Slides, Tasks) on one agent-flagged Web client.
+  - One sign-in connected all eight. Google accepted the request that named eight `resource`
+    values with the union of the scopes, and granted exactly the 18 distributed scopes. The grant
+    kept renewing for 21 hours with no new sign-in. Disconnecting one row signed all eight out.
+  - Every agent kind except Muse listed the eight servers' tools and ran read-only calls: Claude Code,
+    Codex, OpenCode, Copilot, Kiro, agy and Cursor. Muse hit its usage limit and was not run.
+  - The Cloud project needs each product's MCP service enabled (`chatmcp.googleapis.com`, …).
+    Slides also needs `slides.googleapis.com`. Docs, Sheets, Chat and Tasks worked with the MCP
+    service alone. A disabled service did not show as one: the grant read connected and the
+    unauthenticated connection test passed, while the CLIs showed "Needs authentication" or no
+    tools (#5445).
+  - Google asks for approval on reads too, on `/mcp/v1self`. Its organisation policy asks before
+    reading content from an external user (Calendar `list_calendars`, Gmail `get_message`). The Gmail
+    server has no send tool, only drafts. With the Gmail definition's `elicitation` on, the
+    Console card offered Google's four choices (`Allow once`, `Always allow for this email`,
+    `Always allow this tool`, `Don't allow`). Decline and allow once both reached the agent, and each
+    left one `mcp.elicitation` audit row naming its session. That includes a Managed and a
+    Terminal session on one OpenCode daemon, one direct call and one Code Mode call. With the
+    option off, the CLI's own form appears. Claude Code's form needs a choice before Accept does
+    anything. The server's English text is shown untranslated (#5449).
+  - A tool outside the distributed scopes (`trash_message` with `gmail.readonly` and `gmail.compose`)
+    got `insufficient_scope` asking for 11 scopes including `https://mail.google.com/`. Stored on the
+    shared grant, it marked all eight rows "More permission needed" (#5447). Rows sharing a sign-in
+    did not refresh each other in Settings (#5448). One OpenCode Code Mode `execute` hung with
+    nothing held (#5446).
+- **Not verified:** whether Google honours RFC 8707 `resource` or ignores it (it did not refuse
+  eight of them, and the token worked on all eight); the setup guide's line that the Developer
+  Preview Program is required (the products above worked for this project; People, Classroom and
+  Universal Search were not tried).
