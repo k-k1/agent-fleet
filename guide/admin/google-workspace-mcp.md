@@ -1,20 +1,20 @@
 ---
-audience: "Tenant administrators who distribute Google Workspace to members and must meet Google's terms for AI tools"
+audience: "Tenant administrators who distribute Google Workspace to members and need to know what Google's terms for AI tools ask"
 source_of_truth: "Google's Workspace AI Tools Addendum and Google's Workspace MCP setup pages (current text); the Console's Tenant settings → \"Operations\" → \"MCP distribution\" → \"Google Workspace preset\""
 ---
 
-# Meet Google's terms when you distribute Google Workspace
+# Check Google's terms before you distribute Google Workspace
 
 English | [日本語](google-workspace-mcp.ja.md)
 
-Google lets AI agents reach Workspace data only through its MCP servers or its command line tool, and attaches terms to that access.
-This page says what those terms mean when your tenant distributes Google Workspace, and what you set up and decide.
+Google's Workspace AI Tools Addendum takes effect on 2027-02-01, and Google's guidance directs AI agents to its MCP servers or its command line tool instead of the REST APIs.
+This page says what the Addendum asks when your tenant distributes Google Workspace, and what you set up and decide. It does not make your tenant compliant by itself: most of it depends on what members and agents do.
 The steps to distribute it, including the hosts to allow, are in [Distribute an MCP server to everyone](mcp-distribute.md#distribute-google-workspace).
 
 > [!IMPORTANT]
 > This page is Agent Fleet's understanding of Google's terms. It is not legal advice and it is not settled.
 > Read the current text before you rely on a clause: the
-> [Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools/). When this page was written it showed only "Last modified: November 24, 2026".
+> [Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools/).
 
 ## The whole picture
 
@@ -24,12 +24,11 @@ What you do, and what follows from it:
 |---|---|
 | Create the Cloud project and an OAuth client flagged for AI agents, and distribute the preset | Members' agents call Google's MCP servers with their own sign-in. Under Agent Fleet's understanding, your tenant is the party the Addendum calls "you", and Agent Fleet is its "AI Harness" (the software layer that deploys agents and invokes tools) |
 | Choose how the app is published | Google may need to verify it ([below](#decide-how-the-app-is-published)) |
-| Tell members what not to save, and which agents get the servers | Keeps stored content inside what the Addendum allows ([below](#what-to-do)) |
-| Delete transcripts after a disconnect | Clause 2(d) asks that nothing is kept after a disconnect |
+| Tell members what to avoid saving and how to delete, and choose which agents get the servers | Instructions are guidance and nothing enforces them or the deletion ([below](#what-to-do)) |
+| Delete transcripts after a disconnect | Clause 2(d) asks that nothing obtained through the tool is kept after a disconnect |
 
-- The Addendum does not define who owns the OAuth client. Google's API terms ([section 1](https://developers.google.com/terms#section_1_account_and_registration)) treat a person who accepts them on behalf of an organisation as that organisation. This page assumes the preset, which your tenant prepares and uses. A member who registers a server with their own client and accepts the terms for themselves is the party for that server
+- The Addendum does not define who owns the OAuth client. Under Google's API terms ([section 1(b)](https://developers.google.com/terms#section_1_account_and_registration)), when someone accepts them on behalf of an organisation, "you" is the organisation. This page assumes the preset, which your tenant prepares and uses. A member who registers a server with their own client and accepts the terms for themselves is the party for that server
 - Agent Fleet does not run a retention or purge system for Google content, and it does not filter what agents write. What it does today is described under [What to do](#what-to-do)
-- Clause 4 has you acknowledge the risks of a third-party tool, including one run through a third-party AI Harness, and says Google has no responsibility or liability for them
 
 ## Set up the Google Cloud project
 
@@ -63,20 +62,19 @@ The table is Agent Fleet's reading of the Addendum's clauses. It condenses them,
 |---|---|---|
 | 1 | A tool that is, or is driven by, an AI agent, AI harness or AI model must use a Google MCP. You may not disguise a tool to avoid this | The preset registers Google's MCP servers. Do not point agents at the REST APIs, or at a community MCP server built on them. Google's Workspace CLI is a separate matter in Google's own guidance; the Addendum's text names it only as a kind of access point |
 | 2(a) | Do not store user data in a way the GWS API Policies prohibit, and do not process it for anything beyond active, user-authorised tasks | Transcripts hold what agents read for the tasks members asked for. They can hold user data, so [delete them when they are no longer needed](#delete-transcripts-after-a-disconnect) |
-| 2(b), 2(c) | Keep "Google Technical Information" at most 30 days, and process it only for active, user-authorised tasks | The Addendum defines it by where it comes from: information about the Workspace services obtained or derived from access to, or interaction with, Google's access points (it lists vector embeddings, memory indexes, user profiles, organizational graphs and findings) or from failure patterns in calls to them. User data is excluded. [What to keep out of memory](#keep-workspace-content-out-of-agent-memory) |
-| 2(d) | Keep neither user data nor Google Technical Information after you disconnect the tool or revoke its access | Both kinds count. [What a disconnect leaves behind](#delete-transcripts-after-a-disconnect) |
-| 2(e) | No scraping or systematic probing of the access points, Google's MCPs or their outputs beyond what a user-authorised task needs | Agent Fleet makes no automated sweeps of the servers; a connection test runs when a person presses it. Do not tell agents to sweep a mailbox or a drive |
+| 2(b), 2(c) | Keep "Google Technical Information" at most 30 days, and process it only for active, user-authorised tasks | The Addendum defines it by where it comes from: information about the Workspace services obtained or derived from access to, or interaction with, Google's access points (it lists vector embeddings, memory indexes, user profiles, organizational graphs and findings) or from failure patterns established from calls to them. User data is excluded. [What to keep out of memory](#keep-workspace-content-out-of-agent-memory) |
+| 2(d) | Do not keep user data or Google Technical Information obtained through the tool after you disconnect it or revoke its access | Both kinds count; it does not ask you to delete the original Workspace data or unrelated history. [What a disconnect leaves behind](#delete-transcripts-after-a-disconnect) |
+| 2(e) | No scraping or systematic probing of the access points, Google's MCPs, or their skills, documentation or outputs, beyond what a user-authorised task needs | Agent Fleet makes no automated sweeps of the servers; a connection test runs when a person presses it. Do not tell agents to sweep a mailbox or a drive |
 | 2(f) | No model training, fine-tuning, building evaluation datasets or distillation on user data or Google Technical Information | [Give the servers only to agents you have checked](#give-the-servers-only-to-agents-you-have-checked) |
-| 2(g) | No developing a product similar to a Google Workspace service from that data | Not something Agent Fleet does or can check; it is a matter of what your people do with the data |
+| 2(g) | No using that data to develop a product or service similar to a Google Workspace service | Not something Agent Fleet does or can check; it is a matter of what your people do with the data |
 | 3 | If Google reasonably believes the tool did something in 2(a)–(g), it may restrict or remove the tool's access, or suspend or end yours | The consequence is Google's decision, so keep the other rows true |
-| 4 | You acknowledge the risks of a third-party tool (training on user data, unauthorised access, compromised credentials), and Google has no responsibility or liability for them | These are your risks to weigh before you distribute |
+| 4 | You acknowledge the risks of a third-party tool, including one run through a third-party AI Harness (training on user data, unauthorised access, compromised credentials), and that Google has no responsibility or liability for them | Risks to weigh before you distribute |
 
 ## What to do
 
 ### Keep Workspace content out of agent memory
 
-Agent memory (**⚙ Settings → Agent memory**) and the memory each agent keeps by itself hold notes that outlive a session. They fit the Addendum's examples of Google Technical Information (memory indexes, user profiles, findings), so a 30-day limit could apply to what is derived from Workspace.
-Tell members not to save content or things derived from it. Agent Fleet does not filter memory, and an instruction is guidance for the agent, not a control. Members set instructions themselves under **⚙ Settings → Agent instructions** ([Write down how you work, once](../user/agents/instructions.md)); each member can turn them off, a running session keeps what it read at its start, and Cursor cannot receive them ([Agents — what each kind can do](../ref/agents.md)). Ask members to check that the row reads "In effect". For example:
+Agent memory (**⚙ Settings → Agent memory**) and the memory each agent keeps by itself hold notes that outlive a session. Keep two kinds of thing out of them. User data from Workspace falls under clauses 2(a) and 2(d). Information whose origin matches the Addendum's definition of Google Technical Information (for example memory indexes, user profiles, findings) falls under 2(b), 2(c) and 2(d), with a 30-day limit. In practice, tell members not to save either. Agent Fleet does not filter memory, and an instruction is guidance for the agent, not a control. Members set instructions themselves under **⚙ Settings → Agent instructions** ([Write down how you work, once](../user/agents/instructions.md)); each member can turn them off, and Cursor cannot receive them ([Agents — what each kind can do](../ref/agents.md)). After saving, ask members to check that the row of each agent they use reads "In effect"; when a change reaches running sessions is on that page. For example:
 
 > Do not save Google Workspace content to memory: not the text of mail, documents, spreadsheets, chats or events, not attachments, and not summaries, indexes, profiles or findings drawn from them.
 
@@ -84,9 +82,9 @@ Which memory exists is in [Choose which memory your agents use](../user/memory/w
 
 ### Give the servers only to agents you have checked
 
-Whether a model's provider trains on its inputs depends on the plan the member uses, so read each provider's current terms for the plans you allow. An agent's name does not tell you its contract or its route.
+Whether a provider's plan uses inputs for training, fine-tuning, evaluation datasets or distillation (the uses clause 2(f) names) depends on the contract, so read each provider's current terms for the plans you allow and confirm it does none of them. An agent's name does not tell you its contract or its route.
 
-- A preset definition starts with every agent, and goes to both the assistant and sessions. Narrow it by editing each server's row: **Advanced** → **"Agents"** ([Distribute an MCP server to everyone](mcp-distribute.md), and [when changes arrive](mcp-distribute.md#when-changes-arrive): members get it in the workspace, then in new sessions). Until you do, it is not restricted
+- A preset definition starts with every agent, and goes to both the assistant and sessions. Narrow it by editing each server's row: **"Advanced"** → **"Agents"** ([Distribute an MCP server to everyone](mcp-distribute.md), and [when changes arrive](mcp-distribute.md#when-changes-arrive): members get it in the workspace, then in new sessions). Until you do, it is not restricted
 - Limit the routes members may use with [Choose which models members may use](access/model-access.md): the type of credential and where prompts go
 
 ### Delete transcripts after a disconnect
@@ -94,7 +92,7 @@ Whether a model's provider trains on its inputs depends on the plan the member u
 A disconnect (**"Disconnect"** on the member's row or shared panel, [Add an MCP server to your sessions](../user/integrations/mcp-servers.md)) deletes the saved sign-in in the workspace and tries to revoke it at Google. It does not delete what the agent read: that stays in transcripts, and any copies the agent made in memory or files. Archived sessions stay until someone deletes them.
 
 1. Delete the session from the archive list (it moves to the trash). The session has to be archived first; opening it is not enough
-2. Open **Clean up** → **"Trash (restore)"** and select **"Delete permanently"**
+2. Open **"Clean up"** → **"Trash (restore)"** and select **"Delete permanently"**
 3. Check the agent's own store, memory and any files it wrote. For kinds other than claude the conversation can stay in the agent's own store after a permanent delete ([the table](../user/sessions/cleanup.md#what-stays-and-what-goes)). Agent Fleet has not confirmed that every agent can delete it with its own tools, so check how the agent you use does
 
 Today this is manual, member by member. Agent Fleet has no setting that does it for the tenant.
@@ -106,7 +104,7 @@ Today this is manual, member by member. Agent Fleet has no setting that does it 
 | 2027-02-01 | Technical enforcement begins. Agents that call the REST APIs directly are limited to Standard-tier quotas whatever tier is selected, and Google's developer material states that the Addendum takes effect the same day | [Quota and usage tiers](https://developers.google.com/workspace/guides/quota-usage-tiers), [release notes](https://developers.google.com/workspace/release-notes), [Workspace Updates](https://workspaceupdates.googleblog.com/2026/11/mcp-servers-cli-standardized-usage-tiers-now-available.html) |
 | 2027-04-01 | Scaled-tier billing begins for projects enrolled in it (a linked billing account; the whole project, not one server). Gmail, Calendar and Drive MCP usage has no daily free allowance. Eligible REST APIs are billed above a daily free allowance | [Quota and usage tiers](https://developers.google.com/workspace/guides/quota-usage-tiers) |
 
-The billing falls on the Cloud project, so on your tenant. The Workspace Updates post also describes the admin controls for external AI tools and agent audit logs, under **Security → API Controls** in Google's Admin console.
+Billing goes to the Cloud Billing account linked to the project. The Workspace Updates post also describes the admin controls for external AI tools and agent audit logs, under **Security → API Controls** in Google's Admin console.
 
 ## How Claude Code keeps things
 
