@@ -16,8 +16,8 @@
 // from a label, and the tool, server, origin and arguments never pass through here.
 import { t, useLocale, type MsgKey } from "../../lib/i18n/index.ts";
 import { useSettings } from "../../lib/settings.ts";
-import { translationMarkers, useQuestionTranslate, type QuestionTranslateView } from "../mirror/questionTranslate.ts";
-import { targetLang } from "../mirror/translate.ts";
+import { questionTranslateSource, translationMarkers, useQuestionTranslate, type QuestionTranslateView } from "../mirror/questionTranslate.ts";
+import { TRANSLATE_MAX_PART_BYTES, targetLang } from "../mirror/translate.ts";
 import type { Question } from "../mirror/transcript/types.ts";
 import { useTranslate } from "../mirror/useTranslate.ts";
 import { ownerKey, type McpElicitation } from "./store.ts";
@@ -55,11 +55,12 @@ export function catalogLabel(e: McpElicitation, value: string): string | undefin
 // skips), so its text, and the cache entry for it, can never be the question card's.
 export const HEAD = "`MCP.confirm`";
 
-// The server's text goes into the question card's marked layout. A line of it that starts like a
-// marker would, after a faithful translation, read as a second copy of that marker and could
-// put its body under another option; such a line is escaped on the way out (the model keeps the
-// backslash or drops it, and a dropped one is caught by guardReply).
-const esc = (s: string | undefined) => s?.replace(/^([ \t]*)(`Q\d+\.)/gm, "$1\\$2");
+// The server's text goes into the question card's marked layout. A text with a line that starts
+// like a marker could, once the reply is split back, hand a body to a marker it did not get; a
+// reply cannot tell that from a field the model dropped. Such a text is not sent at all (its
+// field shows the server's original), rather than repaired.
+const MARKER_LINE = /^[ \t]*`Q\d+\./m;
+const clean = (s: string | undefined) => (s && MARKER_LINE.test(s) ? undefined : s);
 
 /** guardReply gives a reply back only when every marker in it was asked for exactly once. A
  *  marker twice, or one the request never had, means the text of the server got a say in the
@@ -89,15 +90,15 @@ export function elicitQuestions(e: McpElicitation): { questions: Question[]; slo
   const slots: Slot[] = [];
   e.inputs.forEach((input, ii) => {
     if (!input.fields.length) {
-      questions.push({ question: esc(input.message) });
+      questions.push({ question: clean(input.message) });
       slots.push({ ii, fi: -1 });
       return;
     }
     input.fields.forEach((f, fi) => {
       questions.push({
-        header: esc(f.title),
-        question: fi === 0 ? esc(input.message) : undefined,
-        options: f.options.map((o) => ({ label: catalogLabel(e, o.value) !== undefined ? "" : (esc(o.label) ?? "") })),
+        header: clean(f.title),
+        question: fi === 0 ? clean(input.message) : undefined,
+        options: f.options.map((o) => ({ label: catalogLabel(e, o.value) !== undefined ? "" : (clean(o.label) ?? "") })),
       });
       slots.push({ ii, fi });
     });
@@ -122,11 +123,18 @@ export interface ElicitView {
   options: (e: McpElicitation, ii: number, fi: number) => Array<{ value: string; label: string; kind: LabelKind }>;
 }
 
-// The translation's text for a field, or undefined when it is the (escaped) original: nothing
-// was translated there, and what shows is the server's own text.
-const unesc = (s: string) => s.replace(/^([ \t]*)\\(`Q\d+\.)/gm, "$1$2");
+// The translation's text for a field, or undefined when it is what was sent (or nothing was
+// sent for it): nothing was translated there, and the server's own text shows.
 const translated = (got: string | undefined, sent: string | undefined) =>
-  got === undefined || got === sent ? undefined : unesc(got);
+  got === undefined || got === sent ? undefined : got;
+
+// One request part holds this much (session_translate.go translateMaxPartBytes, mirrored in
+// TRANSLATE_MAX_PART_BYTES). A card is only ever offered for translation when its request fits
+// in ONE part, with room for the follow-up's extra line: a split request would cut between
+// markers (the Agent trims each part's ends) and span several posts, which would go out under
+// whichever tenant is current by then. A bigger card keeps the server's text and our catalogue.
+const FITS = TRANSLATE_MAX_PART_BYTES - 256;
+const fits = (source: string) => new TextEncoder().encode(source).length <= FITS;
 
 export function useElicitView(e: McpElicitation): ElicitView {
   const settings = useSettings();
@@ -143,8 +151,8 @@ export function useElicitView(e: McpElicitation): ElicitView {
     enabled: settings.mirrorTranslateEnabled !== false,
     auto: settings.mirrorAutoTranslate === true,
   });
-  const tx = guardTx(raw);
   const { questions, slots } = elicitQuestions(e);
+  const tx = fits(questionTranslateSource(questions, HEAD)) ? guardTx(raw) : undefined;
   const view = useQuestionTranslate(tx, questions, "", true, HEAD);
   const shown = !!view?.shown;
   const slot = (ii: number, fi: number) => slots.findIndex((s) => s.ii === ii && s.fi === fi);
