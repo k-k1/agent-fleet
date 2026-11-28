@@ -295,6 +295,19 @@ nothing (one plain object, no member written twice, every argument described by 
 otherwise the card opens with the JSON. Descriptions are translated like the card's other server
 text; values never are. A failed read leaves the call held as before, without parameters.
 
+## Note 2026-11-29 (#5315): reading the list, and what the audit names
+
+Decision 6's list of held calls (`GET /mcp-elicitations`) now needs the member-origin mark, as the
+answer does: it returns the calls' raw arguments, and every session holds the Agent bearer. The
+Control Plane signs the read (a bodyless GET, no content-type rule, the origin checks as for a
+write); a workspace's non-owner member, who cannot answer, no longer reads the list either. The
+audit's `session=<name>` is recorded only when the Agent can place the caller's process in that
+live session's own tree, or when its OpenCode slot mapping named it; a name that only the caller's
+environment claimed still places the card but is left out of the `mcp.elicitation` row. The row's
+format is unchanged. The relay also takes the held-list slot before looking the caller up, and at
+most four lookups run at once; a call past that goes unattributed. The audit lost to a browser
+disconnect stays open in #5315 (item 1).
+
 ## Note 2026-11-29 (#5447): a step-up is one server's
 
 Decision 4's shared grant no longer carries a step-up for the group. A tool's `insufficient_scope` is

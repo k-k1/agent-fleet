@@ -3,13 +3,19 @@ package mcpreg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeCaller makes the relay see its caller as pid, whose environment under a fake /proc is env.
@@ -26,9 +32,9 @@ func fakeCaller(t *testing.T, pid int, env string) *[2]*net.TCPAddr {
 	}
 	var seen [2]*net.TCPAddr
 	oldPID, oldRoot := CallerPID, procRoot
-	CallerPID = func(local, remote *net.TCPAddr) (int, bool) {
+	CallerPID = func(local, remote *net.TCPAddr) (CallerProc, bool) {
 		seen[0], seen[1] = local, remote
-		return pid, true
+		return CallerProc{PID: pid, Start: 7}, true
 	}
 	procRoot = root
 	t.Cleanup(func() { CallerPID, procRoot = oldPID, oldRoot })
@@ -96,7 +102,7 @@ func TestElicitRelayLeavesACallUnattributedWithoutALookup(t *testing.T) {
 	e := newRelayEnv(t, up)
 	flagElicitation(t, ElicitationRelay)
 	old := CallerPID
-	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (int, bool) { return 0, false }
+	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) { return CallerProc{}, false }
 	t.Cleanup(func() { CallerPID = old })
 	ch := e.startCall(elicitCallBody, sseHeaders)
 	p := waitPending(t, 1)[0]
@@ -333,17 +339,365 @@ func TestElicitAnswerBoundIsExact(t *testing.T) {
 	}
 }
 
-// A key already past the bound stops the count before any choice is looked at.
+// A key already past the bound stops the count before any choice is looked at: the count is the
+// outer braces, the key (told too long by its length alone) and its punctuation, nothing more.
 func TestLargestAnswerStopsAtAnOversizedKey(t *testing.T) {
 	var opts []ElicitOption
 	for i := 0; i < 4000; i++ {
 		opts = append(opts, ElicitOption{Value: strings.Repeat("<", 5000) + strconv.Itoa(i)})
 	}
-	inputs := []ElicitInput{{Key: strings.Repeat("k", 33<<10), Fields: []ElicitField{{Name: "c", Options: opts}}}}
-	if n := largestAnswer(inputs); n <= ElicitAnswerMaxBytes {
-		t.Fatalf("counted %d", n)
+	key := strings.Repeat("k", 33<<10)
+	inputs := []ElicitInput{{Key: key, Fields: []ElicitField{{Name: "c", Options: opts}}}}
+	if want := 2 + (len(key) + 2) + 3; largestAnswer(inputs) != want {
+		t.Fatalf("counted %d, want %d (braces, key, punctuation)", largestAnswer(inputs), want)
 	}
 	if a := testing.AllocsPerRun(5, func() { largestAnswer(inputs) }); a != 0 {
 		t.Fatalf("sizing allocated %v times", a)
 	}
+}
+
+// A choice that cannot fit is told by its length, and one the escapes push over stops at the byte
+// that does: neither is read to its end.
+func TestLargestAnswerStopsInsideAnOversizedChoice(t *testing.T) {
+	form := func(v string) []ElicitInput {
+		return []ElicitInput{{Key: "k", Fields: []ElicitField{{Name: "c", Options: []ElicitOption{{Value: v}}}}}}
+	}
+	// {"k":{"c": is 10 bytes; the value comes on top of it, and the closing braces after it.
+	const before = 2 + 3 + 3 + 4
+	long := strings.Repeat("x", 4<<20)
+	if got, want := largestAnswer(form(long)), before+len(long)+2; got != want {
+		t.Fatalf("a choice too long by its length counted %d, want %d", got, want)
+	}
+	// Fits by length, over by escapes (six bytes each): the scan stops once past the bound, so
+	// the count is far below the full encoding.
+	esc := strings.Repeat("<", ElicitAnswerMaxBytes-100)
+	got := largestAnswer(form(esc))
+	if got <= ElicitAnswerMaxBytes || got >= before+len(esc)*3 {
+		t.Fatalf("escaped choice counted %d, full encoding %d", got, before+len(esc)*6+2)
+	}
+	if n := jsonStringLenWithin(strings.Repeat("<", 100), 300); n <= 300 || n > 300+6 {
+		t.Fatalf("scan went on past the budget: %d", n)
+	}
+	for _, s := range []string{"", "plain", "<>&\"\n", "é漢😀\xff"} {
+		if got, want := jsonStringLenWithin(s, 1<<20), len(mustJSON(s)); got != want {
+			t.Errorf("%q within a large budget: %d, encoder %d", s, got, want)
+		}
+	}
+}
+
+// The slot is taken before the caller is looked up: a full list refuses the call without a scan.
+func TestElicitRelayRefusesAFullListBeforeLookingUpTheCaller(t *testing.T) {
+	resetElicitations(t)
+	ir := inputRequired{inputs: []ElicitInput{{Key: "a"}}}
+	for i := 0; i < elicitMaxPending; i++ {
+		if _, err := elicitations.add(context.Background(), ServerDef{ID: "s"}, "", elicitCall{params: map[string]json.RawMessage{}}, ir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var lookups atomic.Int32
+	old := CallerPID
+	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) { lookups.Add(1); return CallerProc{}, false }
+	t.Cleanup(func() { CallerPID = old })
+	up := newUpstream(t, jsonAnswer(askThenComplete))
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	res := waitCall(t, e.startCall(elicitCallBody, sseHeaders))
+	if !strings.Contains(res.body, "too many calls") {
+		t.Fatalf("CLI got %q", res.body)
+	}
+	if n := lookups.Load(); n != 0 {
+		t.Fatalf("the caller was looked up %d times for a call that was refused", n)
+	}
+}
+
+// blockedLookup makes the caller lookup wait until release is called (also on the test's way out,
+// so a failed assertion cannot leave a call blocked until the whole run times out).
+func blockedLookup(t *testing.T) (started <-chan struct{}, release func()) {
+	t.Helper()
+	st, rel := make(chan struct{}), make(chan struct{})
+	var once, relOnce sync.Once
+	old := CallerPID
+	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) {
+		once.Do(func() { close(st) })
+		<-rel
+		return CallerProc{}, false
+	}
+	release = func() { relOnce.Do(func() { close(rel) }) }
+	t.Cleanup(func() { release(); CallerPID = old })
+	return st, release
+}
+
+// reservations is what the store holds, listed or not.
+func reservations() int {
+	elicitations.mu.Lock()
+	defer elicitations.mu.Unlock()
+	return len(elicitations.pending)
+}
+
+// noticesSeen collects the notifications a held call sends.
+func noticesSeen(t *testing.T) chan PendingElicitation {
+	t.Helper()
+	ch := make(chan PendingElicitation, 8)
+	old := noticeHeld
+	noticeHeld = func(p PendingElicitation) { ch <- p }
+	t.Cleanup(func() { noticeHeld = old })
+	return ch
+}
+
+// While the caller is being looked up the call holds its slot but is not shown: it is not listed,
+// it cannot be answered, and nothing has been announced. It appears once its session is settled.
+func TestElicitRelayShowsAHeldCallOnlyAfterTheLookup(t *testing.T) {
+	resetElicitations(t)
+	started, release := blockedLookup(t)
+	notices := noticesSeen(t)
+	up := newUpstream(t, jsonAnswer(askThenComplete))
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	ch := e.startCall(elicitCallBody, sseHeaders)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lookup never started")
+	}
+	if n := reservations(); n != 1 {
+		t.Fatalf("the slot was not reserved before the lookup: %d held", n)
+	}
+	if n := len(PendingElicitations()); n != 0 {
+		t.Fatalf("a call still being attributed was listed (%d)", n)
+	}
+	elicitations.mu.Lock()
+	var id string
+	for k := range elicitations.pending {
+		id = k
+	}
+	elicitations.mu.Unlock()
+	if _, err := AnswerElicitation(id, ElicitAnswer{Decline: true}); !errors.Is(err, ErrElicitationNotFound) {
+		t.Fatalf("a call still being attributed was answerable: %v", err)
+	}
+	if len(notices) != 0 {
+		t.Fatal("a call was announced before it was shown")
+	}
+	release()
+	// The notification is the last step of publishing, so it is what is waited for.
+	select {
+	case n := <-notices:
+		if n.ID != id {
+			t.Fatalf("announced %+v, want call %s", n, id)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call was never announced")
+	}
+	p := waitPending(t, 1)[0]
+	if p.ID != id {
+		t.Fatalf("after the lookup: %+v", p)
+	}
+	if _, err := AnswerElicitation(p.ID, ElicitAnswer{Decline: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitCall(t, ch)
+	if len(notices) != 0 {
+		t.Fatalf("%d more notices", len(notices))
+	}
+}
+
+// A CLI that leaves while its caller is being looked up frees the slot it took, and announces
+// nothing.
+func TestElicitRelayFreesTheSlotWhenTheCLILeavesDuringTheLookup(t *testing.T) {
+	resetElicitations(t)
+	started, release := blockedLookup(t)
+	notices := noticesSeen(t)
+	up := newUpstream(t, jsonAnswer(askThenComplete))
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	ctx, cancel := context.WithCancel(context.Background())
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, e.base+relayPath(), strings.NewReader(elicitCallBody))
+	req.Header.Set(RelayKeyHeader, e.key)
+	for k, v := range sseHeaders {
+		req.Header.Set(k, v)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	// Whatever the way out, the request is over and the lookup released before the hook goes back.
+	t.Cleanup(func() { cancel(); <-done; release() })
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lookup never started")
+	}
+	// The reserved call's gone channel is the server-side request context: wait until the server
+	// has seen the CLI leave, so that releasing the lookup cannot come first.
+	elicitations.mu.Lock()
+	var gone <-chan struct{}
+	for _, p := range elicitations.pending {
+		gone = p.gone
+	}
+	elicitations.mu.Unlock()
+	if gone == nil {
+		t.Fatal("no reserved call")
+	}
+	cancel()
+	<-done
+	select {
+	case <-gone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server never saw the CLI leave")
+	}
+	release()
+	deadline := time.Now().Add(5 * time.Second)
+	for reservations() != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	elicitations.mu.Lock()
+	left, held := elicitations.bytes, len(elicitations.pending)
+	elicitations.mu.Unlock()
+	if left != 0 || held != 0 {
+		t.Fatalf("%d bytes, %d calls still counted after the CLI left", left, held)
+	}
+	// The slot is freed by the handler's last step, after the point where it would announce.
+	if len(notices) != 0 {
+		t.Fatal("a call whose CLI had left was announced")
+	}
+}
+
+// What was read about the caller counts only if it is still the process that was found: a pid
+// that was reused meanwhile leaves the call unattributed, in the environment branch and the
+// OpenCode one alike.
+func TestCallerSessionDropsAnAnswerAboutAReusedPID(t *testing.T) {
+	fakeCaller(t, 99, "AF_SESSION_NAME=fix-mail\x00")
+	oldHolds, oldRun, oldOC := SessionHoldsPID, CallerRunning, SharedOpenCodeCaller
+	t.Cleanup(func() { SessionHoldsPID, CallerRunning, SharedOpenCodeCaller = oldHolds, oldRun, oldOC })
+	SessionHoldsPID = func(string, CallerProc) bool { return true }
+	SharedOpenCodeCaller = func(context.Context, int, string) string { return "oc-slot" }
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.RemoteAddr = "127.0.0.1:40000"
+	req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}))
+	var asked []CallerProc
+	CallerRunning = func(p CallerProc) bool { asked = append(asked, p); return true }
+	if name, ok := callerSession(req, ""); name != "fix-mail" || !ok || len(asked) != 1 || asked[0] != (CallerProc{PID: 99, Start: 7}) {
+		t.Fatalf("a running caller: %q %v, asked %v", name, ok, asked)
+	}
+	CallerRunning = func(CallerProc) bool { return false }
+	if name, ok := callerSession(req, ""); name != "" || ok {
+		t.Fatalf("a reused pid was attributed: %q %v", name, ok)
+	}
+	// The OpenCode branch: a process with no name of its own.
+	fakeCaller(t, 100, "PATH=/bin\x00")
+	if name, ok := callerSession(req, "ses_1"); name != "" || ok {
+		t.Fatalf("a reused pid was attributed through OpenCode: %q %v", name, ok)
+	}
+	CallerRunning = func(CallerProc) bool { return true }
+	if name, ok := callerSession(req, "ses_1"); name != "oc-slot" || !ok {
+		t.Fatalf("a running OpenCode caller: %q %v", name, ok)
+	}
+}
+
+// Lookups in flight are bounded: the ones past the bound go unattributed instead of waiting, and
+// the slots come back.
+func TestCallerSessionBoundsConcurrentLookups(t *testing.T) {
+	const slots = 4 // the contract: not derived from the implementation's own constant
+	if cap(attribSlots) != slots {
+		t.Fatalf("lookup slots: %d, want %d", cap(attribSlots), slots)
+	}
+	release := make(chan struct{})
+	var inFlight atomic.Int32
+	var relOnce sync.Once
+	var wg sync.WaitGroup
+	old := CallerPID
+	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) {
+		inFlight.Add(1)
+		<-release
+		return CallerProc{}, false
+	}
+	// Release and join every lookup before the hook is put back, on every way out.
+	t.Cleanup(func() { relOnce.Do(func() { close(release) }); wg.Wait(); CallerPID = old })
+	newReq := func() *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/", nil)
+		r.RemoteAddr = "127.0.0.1:40000"
+		return r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}))
+	}
+	for i := 0; i < slots; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); callerSession(newReq(), "") }()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for inFlight.Load() < slots {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d lookups started", inFlight.Load(), slots)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// One more, with every slot taken: it must return at once, without a lookup of its own. It
+	// runs apart so that a regression that makes it wait fails here rather than hanging.
+	type res struct {
+		name string
+		ok   bool
+	}
+	fifth := make(chan res, 1)
+	wg.Add(1)
+	go func() { defer wg.Done(); n, ok := callerSession(newReq(), ""); fifth <- res{n, ok} }()
+	select {
+	case r := <-fifth:
+		if r.name != "" || r.ok || inFlight.Load() != slots {
+			t.Fatalf("past the bound: %+v, %d lookups", r, inFlight.Load())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a lookup past the bound waited for a slot")
+	}
+	relOnce.Do(func() { close(release) })
+	wg.Wait()
+	if len(attribSlots) != 0 {
+		t.Fatalf("%d lookup slots still held", len(attribSlots))
+	}
+}
+
+// A name from the caller's environment is verified only when the Agent can place the caller's
+// process in that live session; an OpenCode name comes from the Agent's own mapping.
+func TestCallerSessionVerifiesTheClaimedName(t *testing.T) {
+	fakeCaller(t, 99, "AF_SESSION_NAME=fix-mail\x00")
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.RemoteAddr = "127.0.0.1:40000"
+	req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}))
+	old := SessionHoldsPID
+	t.Cleanup(func() { SessionHoldsPID = old })
+	for _, tc := range []struct {
+		name  string
+		holds func(string, CallerProc) bool
+		want  bool
+	}{
+		{"in the session", func(n string, p CallerProc) bool { return n == "fix-mail" && p.PID == 99 && p.Start == 7 }, true},
+		{"not in the session", func(string, CallerProc) bool { return false }, false},
+		{"no check available", nil, false},
+	} {
+		SessionHoldsPID = tc.holds
+		name, ok := callerSession(req, "")
+		if name != "fix-mail" || ok != tc.want {
+			t.Errorf("%s: %q verified=%v, want fix-mail verified=%v", tc.name, name, ok, tc.want)
+		}
+	}
+}
+
+func TestElicitRelayListsWhetherTheSessionWasVerified(t *testing.T) {
+	resetElicitations(t)
+	up := newUpstream(t, jsonAnswer(askThenComplete))
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	fakeCaller(t, 4242, "AF_SESSION_NAME=fix-mail\x00")
+	old := SessionHoldsPID
+	SessionHoldsPID = func(string, CallerProc) bool { return false }
+	t.Cleanup(func() { SessionHoldsPID = old })
+	ch := e.startCall(elicitCallBody, sseHeaders)
+	p := waitPending(t, 1)[0]
+	if p.Session != "fix-mail" || p.SessionVerified {
+		t.Fatalf("listed %q verified=%v: the card keeps the claimed name, unverified", p.Session, p.SessionVerified)
+	}
+	got, err := AnswerElicitation(p.ID, allowOnce)
+	if err != nil || got.Session != "fix-mail" || got.SessionVerified {
+		t.Fatalf("answered %+v %v", got, err)
+	}
+	waitCall(t, ch)
 }

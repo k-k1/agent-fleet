@@ -271,6 +271,77 @@ func TestNonJSONBodyIsRefused(t *testing.T) {
 	}
 }
 
+// A signed read has no body and no content type; its mark still covers the method, path and query,
+// and a POST keeps the JSON rule.
+func TestSignedGetNeedsNoContentType(t *testing.T) {
+	s := memberorigintest.Install(t)
+	get := func() *http.Request {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		s.Sign(r, nil)
+		return r
+	}
+	if w := serve(get()); w.Code != http.StatusOK {
+		t.Fatalf("signed GET: %d %s", w.Code, w.Body)
+	}
+	if w := serve(httptest.NewRequest(http.MethodGet, target, nil)); w.Code != http.StatusForbidden {
+		t.Fatalf("unsigned GET: %d %s", w.Code, w.Body)
+	}
+	r := httptest.NewRequest(http.MethodPost, target, nil)
+	s.Sign(r, nil)
+	if w := serve(r); w.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("POST without a content type: %d %s", w.Code, w.Body)
+	}
+}
+
+// A flood of signed reads fills only the reads' own nonce room: a write still goes through, and a
+// replayed read is refused.
+func TestReadsCannotFillTheWritesNonceRoom(t *testing.T) {
+	s := memberorigintest.Install(t)
+	signedGet := func() *http.Request {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		s.Sign(r, nil)
+		return r
+	}
+	var last *http.Request
+	refused := 0
+	for i := 0; i < 5000; i++ {
+		r := signedGet()
+		if w := serve(r); w.Code == http.StatusServiceUnavailable {
+			refused++
+		} else if w.Code != http.StatusOK {
+			t.Fatalf("read %d: %d %s", i, w.Code, w.Body)
+		} else {
+			last = r
+		}
+	}
+	if refused == 0 {
+		t.Fatal("5000 reads never reached the reads' cap")
+	}
+	w := serve(signedGet())
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("a read past the cap: %d %s", w.Code, w.Body)
+	}
+	post := newReq(`{"name":"x"}`)
+	s.Sign(post, []byte(`{"name":"x"}`))
+	if w := serve(post); w.Code != http.StatusOK {
+		t.Fatalf("a write with the reads' room full: %d %s", w.Code, w.Body)
+	}
+	if w := serve(last); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "replayed") {
+		t.Fatalf("a replayed read: %d %s", w.Code, w.Body)
+	}
+}
+
+// A signed read carries no body, whatever it signed.
+func TestSignedGetWithABodyIsRefused(t *testing.T) {
+	s := memberorigintest.Install(t)
+	r := httptest.NewRequest(http.MethodGet, target, strings.NewReader(`{"a":1}`))
+	r.Header.Set("Content-Type", "application/json")
+	s.Sign(r, []byte(`{"a":1}`))
+	if w := serve(r); w.Code != http.StatusBadRequest {
+		t.Fatalf("GET with a body: %d %s", w.Code, w.Body)
+	}
+}
+
 // An upload is hashed as it is spooled: the mark must cover exactly those bytes, the handler reads
 // them back, an oversize body is refused, and no spool file outlives the request.
 func TestRequireUploadVerifiesTheBodyHash(t *testing.T) {
