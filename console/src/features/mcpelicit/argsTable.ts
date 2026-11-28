@@ -6,7 +6,7 @@
 // one the tool's own schema describes, and every value can be shown as it was sent. Anything
 // else gives no table and the card opens with the JSON. A value is never translated, never
 // summarised and never reformatted beyond what is spelled out here.
-import { escapeHidden, visible } from "./format.ts";
+import { escapeHidden } from "./format.ts";
 import type { McpElicitation } from "./store.ts";
 
 /** ArgRow is one argument: the schema's words for it and the value as sent. */
@@ -14,79 +14,106 @@ export interface ArgRow {
   name: string;
   title?: string;
   description?: string;
-  /** The value as shown: a string as its characters (hidden ones marked), a number, true,
-   *  false and null as written, a nested value as compact JSON with hidden characters escaped. */
+  /** The value as the JSON text spelled it (a string with its quotes and escapes), without
+   *  white space outside strings, hidden characters escaped. */
   value: string;
-  /** Whether the value is a string (shown as text) or another JSON value (shown as code). */
-  text: boolean;
+  /** The argument's name as the JSON text spelled it (a quoted literal, hidden characters
+   *  escaped): the exact key, shown when the name alone could be read as another. */
+  key: string;
 }
 
-/** members splits the text of one JSON object into [raw name literal, raw value] pairs without
- *  parsing the values, so numbers and strings stay as written. null for anything that is not
- *  exactly one object. */
-function members(src: string): Array<[string, string]> | null {
-  let i = 0;
-  const ws = () => {
-    while (i < src.length && " \t\n\r".includes(src[i])) i++;
-  };
-  const str = (): string | null => {
-    const start = i;
-    if (src[i] !== '"') return null;
-    for (i++; i < src.length; i++) {
-      if (src[i] === "\\") i++;
-      else if (src[i] === '"') return src.slice(start, ++i);
-    }
-    return null;
-  };
-  const value = (): string | null => {
-    const start = i;
-    if (src[i] === '"') return str();
-    if (src[i] === "{" || src[i] === "[") {
-      let depth = 0;
-      for (; i < src.length; i++) {
-        const c = src[i];
-        if (c === '"') {
-          if (str() === null) return null;
-          i--;
-        } else if (c === "{" || c === "[") depth++;
-        else if (c === "}" || c === "]") {
-          if (--depth === 0) return src.slice(start, ++i);
-        }
-      }
-      return null;
-    }
-    while (i < src.length && !",}] \t\n\r".includes(src[i])) i++;
-    const tok = src.slice(start, i);
-    return /^(-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?|true|false|null)$/.test(tok) ? tok : null;
-  };
-  ws();
-  if (src[i++] !== "{") return null;
-  const out: Array<[string, string]> = [];
-  ws();
-  if (src[i] === "}") {
-    i++;
-  } else {
+const WS = " \t\n\r";
+const NUMBER = /^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/;
+
+/** valueEnd is the index just past the JSON value at src[i], or -1 when what is there is not
+ *  strict JSON or has an object that names a member twice (by any spelling) at any depth. */
+function valueEnd(src: string, i: number): number {
+  const c = src[i];
+  if (c === '"') {
+    const e = stringEnd(src, i);
+    return e < 0 || validString(src.slice(i, e)) === null ? -1 : e;
+  }
+  if (c === "{") return objectEnd(src, i, null);
+  if (c === "[") {
+    let j = skip(src, i + 1);
+    if (src[j] === "]") return j + 1;
     for (;;) {
-      ws();
-      const k = str();
-      if (k === null) return null;
-      ws();
-      if (src[i++] !== ":") return null;
-      ws();
-      const v = value();
-      if (v === null) return null;
-      out.push([k, v]);
-      ws();
-      if (src[i] === ",") {
-        i++;
+      j = valueEnd(src, skip(src, j));
+      if (j < 0) return -1;
+      j = skip(src, j);
+      if (src[j] === ",") {
+        j++;
         continue;
       }
-      if (src[i++] !== "}") return null;
-      break;
+      return src[j] === "]" ? j + 1 : -1;
     }
   }
-  ws();
-  return i === src.length ? out : null;
+  let j = i;
+  while (j < src.length && !",}] \t\n\r".includes(src[j])) j++;
+  const tok = src.slice(i, j);
+  return NUMBER.test(tok) || tok === "true" || tok === "false" || tok === "null" ? j : -1;
+}
+
+const skip = (src: string, i: number) => {
+  while (i < src.length && WS.includes(src[i])) i++;
+  return i;
+};
+
+function stringEnd(src: string, i: number): number {
+  for (let j = i + 1; j < src.length; j++) {
+    if (src[j] === "\\") j++;
+    else if (src[j] === '"') return j + 1;
+  }
+  return -1;
+}
+
+/** validString is the decoded string for a literal, or null when it is not valid JSON or holds a
+ *  lone surrogate (it could not be shown as sent). */
+function validString(lit: string): string | null {
+  try {
+    const s: unknown = JSON.parse(lit);
+    return typeof s === "string" && (s as string & { isWellFormed?: () => boolean }).isWellFormed?.() !== false ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+/** objectEnd is the index past the object at src[i] (see valueEnd). `into`, when given, receives
+ *  the object's members as [raw name literal, raw value]. */
+function objectEnd(src: string, i: number, into: Array<[string, string]> | null): number {
+  const names = new Set<string>();
+  let j = skip(src, i + 1);
+  if (src[j] === "}") return j + 1;
+  for (;;) {
+    j = skip(src, j);
+    const ks = j;
+    const ke = stringEnd(src, j);
+    const name = src[j] === '"' && ke > 0 ? validString(src.slice(j, ke)) : null;
+    if (name === null || names.has(name)) return -1;
+    names.add(name);
+    j = skip(src, ke);
+    if (src[j++] !== ":") return -1;
+    j = skip(src, j);
+    const ve = valueEnd(src, j);
+    if (ve < 0) return -1;
+    into?.push([src.slice(ks, ke), src.slice(j, ve)]);
+    j = skip(src, ve);
+    if (src[j] === ",") {
+      j++;
+      continue;
+    }
+    return src[j] === "}" ? j + 1 : -1;
+  }
+}
+
+/** members is the top-level members of the object text, or null for anything that is not exactly
+ *  one strict JSON object (a name written twice anywhere in it included). */
+function members(src: string): Array<[string, string]> | null {
+  const i = skip(src, 0);
+  if (src[i] !== "{") return null;
+  const out: Array<[string, string]> = [];
+  const e = objectEnd(src, i, out);
+  return e > 0 && skip(src, e) === src.length ? out : null;
 }
 
 /** compact is raw JSON without the white space outside its strings. */
@@ -108,20 +135,10 @@ function compact(raw: string): string {
   return out;
 }
 
-function show(raw: string): { value: string; text: boolean } | null {
-  if (raw[0] === '"') {
-    let s: unknown;
-    try {
-      s = JSON.parse(raw);
-    } catch {
-      return null;
-    }
-    if (typeof s !== "string" || (s as string & { isWellFormed?: () => boolean }).isWellFormed?.() === false) return null;
-    // Nothing of an empty or blank string would show: it is shown as its literal.
-    return s.trim() === "" ? { value: escapeHidden(raw), text: false } : { value: visible(s), text: true };
-  }
-  return { value: escapeHidden(compact(raw)), text: false };
-}
+/** show is a value as the table writes it: the raw JSON literal (a string keeps its quotes and
+ *  escapes, so "null" and null, or a string with a control character and one without, never
+ *  read alike), without white space outside strings, with hidden characters escaped. */
+const show = (raw: string) => escapeHidden(compact(raw));
 
 /** argTable is the table for e's arguments, or null when there is none to show faithfully (no
  *  schema, no arguments, text that is not one plain object, a name written twice, an argument
@@ -142,10 +159,8 @@ export function argTable(e: Pick<McpElicitation, "arguments" | "toolParams">): A
     }
     if (typeof name !== "string" || seen.has(name) || !params.has(name)) return null;
     seen.add(name);
-    const v = show(rawValue);
-    if (!v) return null;
     const p = params.get(name)!;
-    rows.push({ name, title: p.title || undefined, description: p.description || undefined, ...v });
+    rows.push({ name, title: p.title || undefined, description: p.description || undefined, value: show(rawValue), key: escapeHidden(rawName) });
   }
   return rows.length ? rows : null;
 }

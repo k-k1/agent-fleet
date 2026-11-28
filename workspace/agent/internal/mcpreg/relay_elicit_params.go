@@ -42,14 +42,26 @@ const (
 // paramsTimeout bounds the whole read; a var so a test can shorten it.
 var paramsTimeout = 8 * time.Second
 
+// paramsMaxBody bounds one page of tools/list; a var so a test can lower it.
+var paramsMaxBody int64 = 4 << 20
+
 // fetchToolParams reads the tool's parameters from the server's tools/list. nil means it could
-// not: no such tool, an error, a slow server, an answer the relay cannot read. It sends on the
-// sign-in the call was first sent with (gen), like every other request of the call.
+// not: no such tool, an error, a slow server, a refusal, an answer the relay cannot read.
+//
+// It is a side read and must not disturb the call: it uses the bearer the grant holds right now
+// (peekGrantToken) and only on the sign-in the call was first sent with (gen) and the URL it
+// went to. It never renews a token and never reacts to a refusal (a 401 or 403 here is "no
+// parameters", not a reason to mark the sign-in), so a server that refuses only the list cannot
+// end a sign-in its call is allowed on.
 func fetchToolParams(ctx context.Context, up *http.Request, id string, target *url.URL, call elicitCall, gen *string) []ToolParam {
 	ctx, cancel := context.WithTimeout(ctx, paramsTimeout)
 	defer cancel()
 	cursor := ""
 	for page := 0; page < paramsMaxPages; page++ {
+		token, res, g, ok := peekGrantToken(id)
+		if !ok || *gen == "" || g != *gen || !relayBound(res, target) {
+			return nil
+		}
 		params := map[string]json.RawMessage{}
 		if meta, ok := call.params["_meta"]; ok {
 			params["_meta"] = meta
@@ -65,8 +77,8 @@ func fetchToolParams(ctx context.Context, up *http.Request, id string, target *u
 		// Streamable HTTP mirrors the method into a header (and the tool's name for a call).
 		lreq.Header.Set("Mcp-Method", "tools/list")
 		lreq.Header.Del("Mcp-Name")
-		resp, p := relayExchange(ctx, lreq, id, target, body, gen)
-		if p != nil {
+		resp, err := relayForward(ctx, lreq, target, body, token)
+		if err != nil {
 			return nil
 		}
 		tools, next, ok := readToolsPage(resp, rpcID)
@@ -91,53 +103,61 @@ type toolEntry struct {
 	InputSchema json.RawMessage `json:"inputSchema"`
 }
 
+// toolsPage is a tools/list response if m is the response to rpcID.
+func toolsPage(m []byte, rpcID json.RawMessage) (tools []toolEntry, next string, ok bool) {
+	var msg struct {
+		ID     json.RawMessage `json:"id"`
+		Result *struct {
+			Tools      []toolEntry `json:"tools"`
+			NextCursor string      `json:"nextCursor"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(m, &msg) != nil || msg.Result == nil || !bytes.Equal(bytes.TrimSpace(msg.ID), rpcID) {
+		return nil, "", false
+	}
+	return msg.Result.Tools, msg.Result.NextCursor, true
+}
+
 // readToolsPage reads one tools/list answer (a JSON body or an event stream carrying the
-// response to rpcID). ok is false for anything else.
+// response to rpcID, returned as soon as its event is complete: a server may keep the stream
+// open). ok is false for anything else, including a refusal.
 func readToolsPage(resp *http.Response, rpcID json.RawMessage) (tools []toolEntry, next string, ok bool) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || contentEncoded(resp.Header) {
 		return nil, "", false
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, relayMaxBody+1))
-	if err != nil || int64(len(b)) > relayMaxBody {
-		return nil, "", false
-	}
 	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	var msgs [][]byte
 	switch mt {
 	case "application/json":
-		msgs = [][]byte{b}
+		b, err := io.ReadAll(io.LimitReader(resp.Body, paramsMaxBody+1))
+		if err != nil || int64(len(b)) > paramsMaxBody {
+			return nil, "", false
+		}
+		return toolsPage(b, rpcID)
 	case "text/event-stream":
+		rd := &sseLines{r: io.LimitReader(resp.Body, paramsMaxBody), buf: make([]byte, 32<<10)}
 		var data []string
-		flush := func() {
-			if len(data) > 0 {
-				msgs = append(msgs, []byte(strings.Join(data, "\n")))
-				data = nil
+		for {
+			line, raw, err := rd.next()
+			if raw != nil {
+				switch {
+				case strings.HasPrefix(line, ":"):
+				case line == "":
+					if len(data) > 0 {
+						if tools, next, ok := toolsPage([]byte(strings.Join(data, "\n")), rpcID); ok {
+							return tools, next, true
+						}
+					}
+					data = nil
+				case line == "data" || strings.HasPrefix(line, "data:"):
+					v := strings.TrimPrefix(strings.TrimPrefix(line, "data"), ":")
+					data = append(data, strings.TrimPrefix(v, " "))
+				}
+			}
+			if err != nil {
+				return nil, "", false
 			}
 		}
-		for _, line := range strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n") {
-			switch {
-			case line == "":
-				flush()
-			case strings.HasPrefix(line, "data:"):
-				data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-			}
-		}
-	default:
-		return nil, "", false
-	}
-	for _, m := range msgs {
-		var msg struct {
-			ID     json.RawMessage `json:"id"`
-			Result *struct {
-				Tools      []toolEntry `json:"tools"`
-				NextCursor string      `json:"nextCursor"`
-			} `json:"result"`
-		}
-		if json.Unmarshal(m, &msg) != nil || msg.Result == nil || !bytes.Equal(bytes.TrimSpace(msg.ID), rpcID) {
-			continue
-		}
-		return msg.Result.Tools, msg.Result.NextCursor, true
 	}
 	return nil, "", false
 }

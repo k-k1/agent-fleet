@@ -11,23 +11,29 @@ const params = [
 const table = (args: string, toolParams = params) => argTable({ arguments: args, toolParams });
 
 describe("argTable", () => {
-  it("shows one row per argument with the schema's words and the value as sent", () => {
+  it("shows one row per argument with the schema's words and the value as the JSON spelled it", () => {
     const rows = table(`{"messageId": "1a21", "messageFormat":"METADATA_ONLY", "n": 1.0, "obj": { "a" : [1, 2.50, "x y"] }}`)!;
-    expect(rows.map((r) => [r.name, r.title, r.description, r.value, r.text])).toEqual([
-      ["messageId", "Message", "Which message", "1a21", true],
-      ["messageFormat", undefined, "How much", "METADATA_ONLY", true],
-      ["n", undefined, undefined, "1.0", false],
-      ["obj", undefined, undefined, `{"a":[1,2.50,"x y"]}`, false],
+    expect(rows.map((r) => [r.name, r.title, r.description, r.value, r.key])).toEqual([
+      ["messageId", "Message", "Which message", `"1a21"`, `"messageId"`],
+      ["messageFormat", undefined, "How much", `"METADATA_ONLY"`, `"messageFormat"`],
+      ["n", undefined, undefined, "1.0", `"n"`],
+      ["obj", undefined, undefined, `{"a":[1,2.50,"x y"]}`, `"obj"`],
     ]);
   });
-  it("marks hidden characters in a string and escapes them in nested JSON", () => {
-    const rows = table(`{"s":"a\\u202Eb","obj":{"k":"\\u202E"}}`)!;
-    expect(rows[0].value).toBe("a⟨U+202E⟩b");
-    expect(rows[1].value).toBe(`{"k":"\\u202E"}`);
+  it("tells a string from a literal, and a control character from none", () => {
+    const v = (args: string) => table(args)![0].value;
+    expect(v(`{"s":"null"}`)).toBe(`"null"`);
+    expect(v(`{"s":null}`)).toBe("null");
+    expect(v(`{"s":"true"}`)).not.toBe(v(`{"s":true}`));
+    expect(v(`{"s":"a\\nb"}`)).not.toBe(v(`{"s":"ab"}`));
+    expect(v(`{"s":"a\\u202Eb"}`)).toBe(`"a\\u202Eb"`);
+    expect(v(`{"s":"  "}`)).toBe(`"  "`);
+    expect(v(`{"s":""}`)).toBe(`""`);
+    expect(v(`{"s":{"k":"\\u202E"}}`)).toBe(`{"k":"\\u202E"}`);
   });
-  it("shows a blank string as its literal", () => {
-    expect(table(`{"s":"  "}`)![0]).toMatchObject({ value: `"  "`, text: false });
-    expect(table(`{"s":""}`)![0]).toMatchObject({ value: `""`, text: false });
+  it("keeps the exact key of a name with spaces, controls or hidden characters", () => {
+    const rows = argTable({ arguments: `{"a b":1,"c\\u202Ed":2}`, toolParams: [{ name: "a b" }, { name: "c\u202Ed" }] })!;
+    expect(rows.map((r) => r.key)).toEqual([`"a b"`, `"c\\u202Ed"`]);
   });
   it("gives no table when it could not stand for the call", () => {
     for (const bad of [
@@ -39,6 +45,11 @@ describe("argTable", () => {
       `{"n":NaN}`,
       `{"s":"\\ud800"}`, // a lone surrogate
       `{"n":`,
+      `{"obj":{"a":1,"a":2}}`, // a member twice, deeper down
+      `{"obj":[{"a":1,"\\u0061":2}]}`,
+      `{"obj":{"a":1,}}`, // broken syntax inside a value
+      `{"obj":[1,2}`,
+      `{"obj":tru}`,
       `{}`, // nothing to tabulate
     ]) {
       expect(table(bad), bad).toBeNull();

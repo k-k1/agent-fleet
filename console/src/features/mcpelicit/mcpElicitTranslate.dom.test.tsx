@@ -48,6 +48,7 @@ vi.mock("../mirror/useTranslate.ts", () => ({
 }));
 
 const { McpElicitCard } = await import("./McpElicitCard.tsx");
+const css = (await import("node:fs")).readFileSync("src/features/mcpelicit/mcpElicit.css", "utf8");
 const { useMcpElicitStore, ownerKey } = await import("./store.ts");
 const { elicitQuestions, guardReply, isGoogleServer, HEAD } = await import("./translate.ts");
 const { questionTranslateSource } = await import("../mirror/questionTranslate.ts");
@@ -305,9 +306,20 @@ describe("the arguments table", () => {
     expect(rows[0]).toContain("1a21");
     expect(rows[0]).toContain("Which message to read");
     expect(rows[1]).toContain("METADATA_ONLY");
+    expect(rows[0]).toContain(`"1a21"`);
     expect(open()).toBe(false);
+    // Long values scroll inside the card: the table sits in a bounded box, so the answer buttons stay on screen.
+    expect(host.querySelector(".mcp-elicit-args-scroll table")).not.toBeNull();
+    expect(css).toMatch(/\.mcp-elicit-args-scroll\s*\{[^}]*max-height:[^}]*overflow:\s*auto/);
     expect(host.querySelector("summary")!.textContent).toBe(t("mcpelicit.show_json"));
     expect(host.querySelector("pre")!.textContent).toBe(`{\n  "messageId": "1a21",\n  "messageFormat": "METADATA_ONLY"\n}`);
+  });
+
+  it("shows no table for a duplicate member nested in a value", async () => {
+    await setHeld(withArgs(`{"messageId":{"a":1,"a":2}}`));
+    await render();
+    expect(host.querySelector("table")).toBeNull();
+    expect(open()).toBe(true);
   });
 
   it("opens the JSON and shows no table for a duplicate member, an undescribed argument, or no schema", async () => {

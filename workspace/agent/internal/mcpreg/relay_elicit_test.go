@@ -1607,3 +1607,117 @@ func TestToolParamsOfKeepsOnlyText(t *testing.T) {
 		t.Fatal("a schema that is not an object has no parameters")
 	}
 }
+
+// A server that refuses only the list must not cost the call its sign-in: the read is a side
+// request that never renews a token or marks the grant, so the call it sits beside completes.
+func TestElicitRelayListRefusalLeavesTheSignInAlone(t *testing.T) {
+	resetElicitations(t)
+	up := newUpstream(t, jsonAnswer(askThenComplete))
+	up.listHandler = func(w http.ResponseWriter, r *http.Request, _ json.RawMessage) {
+		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="http://127.0.0.1:1/prm", scope="mcp:read"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	ch := e.startCall(elicitCallBody, sseHeaders)
+	p := waitPending(t, 1)[0]
+	if len(p.ToolParams) != 0 {
+		t.Fatalf("params %+v", p.ToolParams)
+	}
+	if _, err := AnswerElicitation(p.ID, allowOnce); err != nil {
+		t.Fatal(err)
+	}
+	res := waitCall(t, ch)
+	if !strings.Contains(res.body, "sent") || up.count() != 2 {
+		t.Fatalf("call did not complete: %q (%d requests)", res.body, up.count())
+	}
+	if len(e.as.tokens) != 0 {
+		t.Fatalf("the list's refusal renewed the token (%d token requests)", len(e.as.tokens))
+	}
+}
+
+// An event stream that stays open after the list's event is read at that event, not at EOF.
+func TestElicitRelayListFromAnOpenStream(t *testing.T) {
+	resetElicitations(t)
+	up := newUpstream(t, jsonAnswer(askThenComplete))
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	up.listHandler = func(w http.ResponseWriter, r *http.Request, id json.RawMessage) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "\xef\xbb\xbf: hi\r\rdata: {\"jsonrpc\":\"2.0\",\"id\":"+string(id)+",\"result\":"+sendMailTools+"}\r\r")
+		w.(http.Flusher).Flush()
+		select { // the stream stays open
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	e.startCall(elicitCallBody, sseHeaders)
+	start := time.Now()
+	p := waitPending(t, 1)[0]
+	if time.Since(start) > paramsTimeout/2 || len(p.ToolParams) != 3 {
+		t.Fatalf("after %v: params %+v", time.Since(start), p.ToolParams)
+	}
+	_, _ = AnswerElicitation(p.ID, allowOnce)
+}
+
+// The parameters are a reading aid: a call that only fits without them is held without them.
+func TestElicitRelayDropsParametersThatWouldNotFit(t *testing.T) {
+	resetElicitations(t)
+	up := newUpstream(t, jsonAnswer(askThenComplete))
+	up.tools = sendMailTools
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	// Room for the call as it is, not for its parameters.
+	old := elicitMaxHeldOne
+	elicitMaxHeldOne = len(elicitArgs) + 700
+	t.Cleanup(func() { elicitMaxHeldOne = old })
+	ch := e.startCall(elicitCallBody, sseHeaders)
+	p := waitPending(t, 1)[0]
+	if len(p.ToolParams) != 0 || string(p.Arguments) != elicitArgs {
+		t.Fatalf("params %+v", p.ToolParams)
+	}
+	// And a call too big even without them is still refused.
+	if _, err := AnswerElicitation(p.ID, allowOnce); err != nil {
+		t.Fatal(err)
+	}
+	waitCall(t, ch)
+}
+
+// A later hold of the same call is not shown the first one's reading.
+func TestElicitRelayLaterHoldHasNoParameters(t *testing.T) {
+	resetElicitations(t)
+	up := newUpstream(t, jsonAnswer(func(n int, id string) string {
+		if n < 2 {
+			return googleInputRequired(id)
+		}
+		return completeFor(id)
+	}))
+	up.tools = sendMailTools
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	ch := e.startCall(elicitCallBody, sseHeaders)
+	first := waitPending(t, 1)[0]
+	if len(first.ToolParams) != 3 {
+		t.Fatalf("first hold: %+v", first.ToolParams)
+	}
+	if _, err := AnswerElicitation(first.ID, allowOnce); err != nil {
+		t.Fatal(err)
+	}
+	var second PendingElicitation
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if ps := PendingElicitations(); len(ps) == 1 && ps[0].ID != first.ID {
+			second = ps[0]
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no second hold")
+		}
+	}
+	if len(second.ToolParams) != 0 || len(up.lists) != 1 {
+		t.Fatalf("second hold: %+v (%d reads)", second.ToolParams, len(up.lists))
+	}
+	_, _ = AnswerElicitation(second.ID, allowOnce)
+	waitCall(t, ch)
+}

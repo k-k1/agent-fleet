@@ -433,13 +433,16 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 		}
 		var responses json.RawMessage
 		if len(ir.inputs) > 0 {
-			// Read once per call, when it is first held: a later round asks for the same tool.
+			// Read once per call, at its first hold, and used for that hold only.
 			if !paramsRead {
 				call.toolParams, paramsRead = fetchToolParams(ctx, up, def.ID, target, call, &gen), true
 			}
 			if responses, ok = holdForAnswer(ctx, out, def, target, call, ir); !ok {
 				return
 			}
+			// A later hold of this call is not shown the first one's reading: the server's tools
+			// may have changed since, and the arguments' text shows alone rather than stale.
+			call.toolParams = nil
 		}
 		// A result with only a requestState is retried at once (MRTR client requirement 1).
 		if ctx.Err() != nil {
@@ -1517,11 +1520,17 @@ func (s *elicitStore) add(ctx context.Context, def ServerDef, origin string, cal
 		answer: make(chan ElicitAnswer, 1),
 	}
 	p.size = p.heldSize()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The parameters are a reading aid: when they alone make the call not fit (one call's limit
+	// or all calls'), it is held without them, as it would have been before they were read.
+	if len(p.ToolParams) > 0 && (p.size > elicitMaxHeldOne || s.bytes+p.size > elicitMaxHeld) {
+		p.ToolParams = nil
+		p.size = p.heldSize()
+	}
 	if p.size > elicitMaxHeldOne {
 		return nil, errors.New("the call is too large to put to a person for confirmation; the call was not completed")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if len(s.pending) >= elicitMaxPending || s.bytes+p.size > elicitMaxHeld {
 		return nil, errors.New("too many calls are already waiting for a person's confirmation; the call was not completed")
 	}

@@ -137,6 +137,7 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
         <div className="mcp-elicit-section">
           <div className="mcp-elicit-sub">{tr("mcpelicit.arguments")}</div>
           {table ? (
+            <div className="mcp-elicit-args-scroll">
             <table className="mcp-elicit-args-table">
               <tbody>
                 {table.map((row, ai) => {
@@ -145,10 +146,12 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
                     <tr key={row.name}>
                       <th scope="row">
                         {visible(row.title ?? row.name)}
-                        {row.title ? <div className="mcp-elicit-sub">{visible(row.name)}</div> : null}
+                        {/* The exact key, whenever the words above could stand for another: a title, or
+                            a name with anything but plain characters (spaces, controls, look-alikes). */}
+                        {row.title || !/^[A-Za-z0-9_.-]+$/.test(row.name) ? <div className="mcp-elicit-sub">{row.key}</div> : null}
                       </th>
                       <td>
-                        {row.text ? <span className="mcp-elicit-value">{row.value}</span> : <code className="mcp-elicit-value">{row.value}</code>}
+                        <code className="mcp-elicit-value">{row.value}</code>
                         {row.description ? (
                           <div className="mcp-elicit-sub">
                             {visible(said ?? row.description)}
@@ -163,6 +166,7 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
                 })}
               </tbody>
             </table>
+            </div>
           ) : null}
           {/* The exact text the server will run stays one disclosure away. With no table that
               could stand for it, it is the card's only view of the call, so it opens. */}

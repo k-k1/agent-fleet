@@ -45,6 +45,8 @@ type upstream struct {
 	// is kept out of reqs so a test counts only the calls it sent. Empty: no tools.
 	tools string
 	lists []seen
+	// listHandler, when set, answers the tools/list read instead of tools.
+	listHandler func(w http.ResponseWriter, r *http.Request, id json.RawMessage)
 }
 
 func newUpstream(t *testing.T, h func(w http.ResponseWriter, r *http.Request, n int)) *upstream {
@@ -55,12 +57,16 @@ func newUpstream(t *testing.T, h func(w http.ResponseWriter, r *http.Request, n 
 		if bytes.Contains(b, []byte(`"method":"tools/list"`)) && bytes.Contains(b, []byte(`"id":"af-relay-`)) {
 			u.mu.Lock()
 			u.lists = append(u.lists, seen{r.Method, r.RequestURI, r.Header.Clone(), string(b)})
-			tools := u.tools
+			tools, lh := u.tools, u.listHandler
 			u.mu.Unlock()
 			var m struct {
 				ID json.RawMessage `json:"id"`
 			}
 			_ = json.Unmarshal(b, &m)
+			if lh != nil {
+				lh(w, r, m.ID)
+				return
+			}
 			if tools == "" {
 				tools = `{"tools":[]}`
 			}
