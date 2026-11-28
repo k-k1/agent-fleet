@@ -26,6 +26,7 @@ import { SecretsForm, ServerForm } from "./mcpServerForm.tsx";
 import { DirectionNote } from "../parts/DirectionNote.tsx";
 import { takeReturn } from "./mcpOAuth.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
+import { useTenantStore } from "../../../core/store/tenant.ts";
 
 // McpTab — the member's own MCP server registry (docs/log/48 P1 + ADR0031). Lists the
 // EFFECTIVE registry (builtin ∪ tenant ∪ user) as one table, because that is what the
@@ -45,6 +46,16 @@ import { useInterval } from "../../../lib/useInterval.ts";
 // user had registered nothing.
 
 const WATCH_REFRESH_MS = 30_000;
+
+// McpTabForMember is the tab for the current tenant and member. Both change the headers every call
+// carries, so a tab that lived across the switch would show the previous member's registry and
+// sign-in state and act on it as the new one: it is remounted instead, which drops its registry,
+// its statuses and every read still in flight.
+export function McpTabForMember() {
+  const tenant = useTenantStore((s) => s.tenant);
+  const identityRev = useTenantStore((s) => s.identityRev);
+  return <McpTab key={tenant + "\u0001" + identityRev} />;
+}
 
 // --- tab -------------------------------------------------------------------------
 
@@ -77,7 +88,7 @@ export function McpTab() {
 
   // The sign-in statuses of the OAuth rows, read together so that servers sharing one grant are
   // shown as one panel and a sign-in on any of them refreshes all.
-  const board = useOAuthBoardState(reg?.servers ?? [], running);
+  const board = useOAuthBoardState(reg?.servers ?? [], running, reg?.tenantFetchedAt ?? 0);
 
   // A CP 502 while the agent is still booting must not render as "no servers
   // registered" — retry, and never downgrade a snapshot we already have
@@ -320,7 +331,7 @@ export function McpTab() {
             it.kind === "group" ? (
               <Fragment key={"group:" + it.key}>
                 <li className="ssm-item mcp-group" data-testid="mcp-group">
-                  <GroupOAuthPanel rep={panelServer(it.members, board.statuses)} members={it.members} failedReturn={failedReturn} />
+                  <GroupOAuthPanel rep={panelServer(it.members, board.statuses)} members={it.members} />
                 </li>
                 {it.members.map((m) => row(m, true))}
               </Fragment>

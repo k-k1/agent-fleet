@@ -13,6 +13,8 @@ package mcpreg
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -1576,5 +1578,82 @@ func TestStatusGrantGroupIsSharedByTheMembers(t *testing.T) {
 	}
 	if got := statusOf(t, "t-a").GrantGroup; got != "" {
 		t.Errorf("an own sign-in has group %q", got)
+	}
+}
+
+// A server is shown in a shared group before anyone has signed in only while a sign-in from it
+// would actually cover the group: StartOAuth signs a server in alone when the URLs or scopes do not
+// fit one request, or when the authorization server refused sharing.
+func TestStatusGrantGroupBeforeSignInFollowsWhatStartCovers(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	long := strings.Repeat("a", 2200)
+	cases := []struct {
+		name   string
+		defs   []ServerDef
+		refuse bool
+		want   bool
+	}{
+		{"fits", []ServerDef{grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c, "s:b")}, false, true},
+		{"urls too long together", []ServerDef{grantSetDef("t-a", f.url("/"+long), c, "s:a"), grantSetDef("t-b", f.url("/b/"+long), c, "s:b")}, false, false},
+		{"scopes too long together", []ServerDef{
+			grantSetDef("t-a", f.url("/mcp"), c, "s:"+strings.Repeat("a", 600)),
+			grantSetDef("t-b", f.url("/b/mcp"), c, "s:"+strings.Repeat("b", 600))}, false, false},
+		{"authorization server refused sharing", []ServerDef{grantSetDef("t-a", f.url("/mcp"), c, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c, "s:b")}, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resetOAuthState(t)
+			distributeSet(t, tc.defs...)
+			if tc.refuse {
+				markNoShare(grantGroup(tc.defs[0]))
+			}
+			for _, d := range tc.defs {
+				if got := statusOf(t, d.ID).GrantGroup != ""; got != tc.want {
+					t.Errorf("%s: grouped = %v, want %v", d.ID, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// Different issuer, client id or client kind are different groups; the digest differs for each
+// and is not a plain hash of the key (another Workspace cannot compare against it).
+func TestStatusGrantGroupSeparatesClients(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	mk := func(tag string, c *secrets.MCPTenantClient) []ServerDef {
+		return []ServerDef{grantSetDef(tag+"-1", f.url("/"+tag+"/1"), c, "s:a"), grantSetDef(tag+"-2", f.url("/"+tag+"/2"), c, "s:b")}
+	}
+	var defs []ServerDef
+	defs = append(defs, mk("pub", publicClient(f))...)
+	defs = append(defs, mk("id2", &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp-other"})...)
+	defs = append(defs, mk("conf", &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp-public", Confidential: true})...)
+	defs = append(defs, mk("iss", &secrets.MCPTenantClient{Issuer: f.url("/realm"), ClientID: "corp-public"})...)
+	distributeSet(t, defs...)
+	keys := map[string]string{}
+	for _, tag := range []string{"pub", "id2", "conf", "iss"} {
+		k1, k2 := statusOf(t, tag+"-1").GrantGroup, statusOf(t, tag+"-2").GrantGroup
+		if k1 == "" || k1 != k2 {
+			t.Fatalf("%s: members' keys %q, %q", tag, k1, k2)
+		}
+		if len(k1) < 32 {
+			t.Errorf("%s: digest %q is short", tag, k1)
+		}
+		if other, dup := keys[k1]; dup {
+			t.Errorf("%s shares a key with %s", tag, other)
+		}
+		keys[k1] = tag
+		var def ServerDef
+		for _, d := range defs {
+			if d.ID == tag+"-1" {
+				def = d
+			}
+		}
+		sum := sha256.Sum256([]byte(grantGroup(def)))
+		if k1 == hex.EncodeToString(sum[:])[:len(k1)] {
+			t.Errorf("%s: digest is an unkeyed hash", tag)
+		}
 	}
 }

@@ -48,7 +48,7 @@ export function ServerRow({
 }) {
   const tr = useT();
   const askConfirm = useConfirm();
-  const oauth = useOAuthFlow(s, failedReturn);
+  const oauth = useOAuthFlow(s, failedReturn, !!grouped);
   const del = async () => {
     const ok = await askConfirm({
       title: tr("mcp.del_title"),
@@ -141,7 +141,7 @@ export function ServerRow({
       {s.origin === "tenant" && (
         <p className="ps-note">{s.userSecret ? tr("mcp.tenant_user_secret_note") : tr("mcp.tenant_note")}</p>
       )}
-      {grouped ? <OAuthRowDiff flow={oauth} /> : <OAuthPanel flow={oauth} />}
+      {grouped ? <OAuthRowDiff flow={oauth} enabled={s.enabled} /> : <OAuthPanel flow={oauth} />}
       <ProbeView probe={probe} onSignIn={oauth.active ? () => void oauth.signIn() : undefined} />
     </li>
   );

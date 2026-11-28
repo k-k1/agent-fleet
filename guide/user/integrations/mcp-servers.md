@@ -108,7 +108,7 @@ A list of more than 12 scopes, here or in a connection test, is folded into "**S
 
 ### Sign in to Google Workspace
 
-When your administrator distributes Google Workspace, its services appear with the **Tenant** label. Leave the services you want switched on and press **Sign in** on any of their rows. Sign in to your Google account and approve the requested scopes. The same consent connects all switched-on services sharing the client when Google accepts the shared request. If the Console asks you to sign in separately, sign in on each service you want to use.
+When your administrator distributes Google Workspace, its services appear with the **Tenant** label. Leave the services you want switched on and press **Sign in** on the shared panel above their rows (the panel names the services it covers; a service that signs in separately has its own **Sign in** on its row). Sign in to your Google account and approve the requested scopes. The same consent connects all switched-on services sharing the client when Google accepts the shared request. If the Console asks you to sign in separately, sign in on each service you want to use.
 
 ## Answer an MCP confirmation card
 

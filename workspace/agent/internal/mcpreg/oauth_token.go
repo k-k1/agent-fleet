@@ -613,7 +613,8 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 		return OAuthStatus{}, err
 	}
 	st := OAuthStatus{ServerID: serverID, State: OAuthStateNotSignedIn}
-	if g := findGrantFor(data, d); g != nil {
+	g := findGrantFor(data, d)
+	if g != nil {
 		st.SharedWith = sharedNames(reg, d, g)
 		st.Issuer, st.Registration = g.Issuer, g.Registration
 		st.Scopes = splitScopes(g.Scope)
@@ -635,7 +636,7 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 			st.State = OAuthStateConnected
 		}
 	}
-	st.GrantGroup = statusGroup(data, reg, d, findGrantFor(data, d))
+	st.GrantGroup = statusGroup(data, reg, d, g)
 	for _, c := range data.MCPOAuthClients {
 		if c.Kind == OAuthRegPreregistered && c.ServerID == serverID {
 			st.PreregisteredIssuers = append(st.PreregisteredIssuers, c.Issuer)

@@ -50,7 +50,7 @@ import { GcpTab } from "./workspace/GcpTab.tsx";
 import { OpsTab } from "./connect/OpsTab.tsx";
 import { TrackerTab } from "./connect/TrackerTab.tsx";
 import { ChatTab } from "./chat/ChatTab.tsx";
-import { McpTab } from "./mcp/McpTab.tsx";
+import { McpTabForMember } from "./mcp/McpTab.tsx";
 import { TokensTab } from "./connect/TokensTab.tsx";
 import { DangerTab } from "./workspace/DangerTab.tsx";
 import { InternalReposTab } from "./workspace/InternalReposTab.tsx";
@@ -315,7 +315,7 @@ export function SettingsDialog() {
             {section === "ops" && <OpsTab />}
             {section === "tracker" && <TrackerTab />}
             {section === "chat" && <ChatTab />}
-            {section === "mcp" && <McpTab />}
+            {section === "mcp" && <McpTabForMember />}
             {section === "tokens" && <TokensTab />}
             {section === "internalrepos" && <InternalReposTab />}
             {section === "backup" && <BackupTab />}
