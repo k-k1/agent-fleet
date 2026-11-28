@@ -3,6 +3,7 @@ package mcpreg
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -31,9 +32,9 @@ func fakeCaller(t *testing.T, pid int, env string) *[2]*net.TCPAddr {
 	}
 	var seen [2]*net.TCPAddr
 	oldPID, oldRoot := CallerPID, procRoot
-	CallerPID = func(local, remote *net.TCPAddr) (int, bool) {
+	CallerPID = func(local, remote *net.TCPAddr) (CallerProc, bool) {
 		seen[0], seen[1] = local, remote
-		return pid, true
+		return CallerProc{PID: pid, Start: 7}, true
 	}
 	procRoot = root
 	t.Cleanup(func() { CallerPID, procRoot = oldPID, oldRoot })
@@ -101,7 +102,7 @@ func TestElicitRelayLeavesACallUnattributedWithoutALookup(t *testing.T) {
 	e := newRelayEnv(t, up)
 	flagElicitation(t, ElicitationRelay)
 	old := CallerPID
-	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (int, bool) { return 0, false }
+	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) { return CallerProc{}, false }
 	t.Cleanup(func() { CallerPID = old })
 	ch := e.startCall(elicitCallBody, sseHeaders)
 	p := waitPending(t, 1)[0]
@@ -395,7 +396,7 @@ func TestElicitRelayRefusesAFullListBeforeLookingUpTheCaller(t *testing.T) {
 	}
 	var lookups atomic.Int32
 	old := CallerPID
-	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (int, bool) { lookups.Add(1); return 0, false }
+	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) { lookups.Add(1); return CallerProc{}, false }
 	t.Cleanup(func() { CallerPID = old })
 	up := newUpstream(t, jsonAnswer(askThenComplete))
 	e := newRelayEnv(t, up)
@@ -409,17 +410,89 @@ func TestElicitRelayRefusesAFullListBeforeLookingUpTheCaller(t *testing.T) {
 	}
 }
 
-// A CLI that leaves while its caller is being looked up frees the slot it took.
+// blockedLookup makes the caller lookup wait until release is called (also on the test's way out,
+// so a failed assertion cannot leave a call blocked until the whole run times out).
+func blockedLookup(t *testing.T) (started <-chan struct{}, release func()) {
+	t.Helper()
+	st, rel := make(chan struct{}), make(chan struct{})
+	var once, relOnce sync.Once
+	old := CallerPID
+	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) {
+		once.Do(func() { close(st) })
+		<-rel
+		return CallerProc{}, false
+	}
+	release = func() { relOnce.Do(func() { close(rel) }) }
+	t.Cleanup(func() { release(); CallerPID = old })
+	return st, release
+}
+
+// reservations is what the store holds, listed or not.
+func reservations() int {
+	elicitations.mu.Lock()
+	defer elicitations.mu.Unlock()
+	return len(elicitations.pending)
+}
+
+func noticesCounted(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	var n atomic.Int32
+	old := noticeHeld
+	noticeHeld = func(PendingElicitation) { n.Add(1) }
+	t.Cleanup(func() { noticeHeld = old })
+	return &n
+}
+
+// While the caller is being looked up the call holds its slot but is not shown: it is not listed,
+// it cannot be answered, and nothing has been announced. It appears once its session is settled.
+func TestElicitRelayShowsAHeldCallOnlyAfterTheLookup(t *testing.T) {
+	resetElicitations(t)
+	started, release := blockedLookup(t)
+	notices := noticesCounted(t)
+	up := newUpstream(t, jsonAnswer(askThenComplete))
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	ch := e.startCall(elicitCallBody, sseHeaders)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lookup never started")
+	}
+	if n := reservations(); n != 1 {
+		t.Fatalf("the slot was not reserved before the lookup: %d held", n)
+	}
+	if n := len(PendingElicitations()); n != 0 {
+		t.Fatalf("a call still being attributed was listed (%d)", n)
+	}
+	elicitations.mu.Lock()
+	var id string
+	for k := range elicitations.pending {
+		id = k
+	}
+	elicitations.mu.Unlock()
+	if _, err := AnswerElicitation(id, ElicitAnswer{Decline: true}); !errors.Is(err, ErrElicitationNotFound) {
+		t.Fatalf("a call still being attributed was answerable: %v", err)
+	}
+	if notices.Load() != 0 {
+		t.Fatal("a call was announced before it was shown")
+	}
+	release()
+	p := waitPending(t, 1)[0]
+	if p.ID != id || notices.Load() != 1 {
+		t.Fatalf("after the lookup: %+v, %d notices", p, notices.Load())
+	}
+	if _, err := AnswerElicitation(p.ID, ElicitAnswer{Decline: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitCall(t, ch)
+}
+
+// A CLI that leaves while its caller is being looked up frees the slot it took, and announces
+// nothing.
 func TestElicitRelayFreesTheSlotWhenTheCLILeavesDuringTheLookup(t *testing.T) {
 	resetElicitations(t)
-	started, release := make(chan struct{}), make(chan struct{})
-	old := CallerPID
-	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (int, bool) {
-		close(started)
-		<-release
-		return 0, false
-	}
-	t.Cleanup(func() { CallerPID = old })
+	started, release := blockedLookup(t)
+	notices := noticesCounted(t)
 	up := newUpstream(t, jsonAnswer(askThenComplete))
 	e := newRelayEnv(t, up)
 	flagElicitation(t, ElicitationRelay)
@@ -436,19 +509,58 @@ func TestElicitRelayFreesTheSlotWhenTheCLILeavesDuringTheLookup(t *testing.T) {
 			resp.Body.Close()
 		}
 	}()
-	<-started
-	if n := len(PendingElicitations()); n != 1 {
-		t.Fatalf("the slot was not reserved before the lookup: %d held", n)
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lookup never started")
 	}
 	cancel()
 	<-done
-	close(release)
-	waitPending(t, 0)
+	release()
+	deadline := time.Now().Add(5 * time.Second)
+	for reservations() != 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	elicitations.mu.Lock()
-	left := elicitations.bytes
+	left, held := elicitations.bytes, len(elicitations.pending)
 	elicitations.mu.Unlock()
-	if left != 0 {
-		t.Fatalf("%d bytes still counted after the CLI left", left)
+	if left != 0 || held != 0 {
+		t.Fatalf("%d bytes, %d calls still counted after the CLI left", left, held)
+	}
+	if notices.Load() != 0 {
+		t.Fatal("a call whose CLI had left was announced")
+	}
+}
+
+// What was read about the caller counts only if it is still the process that was found: a pid
+// that was reused meanwhile leaves the call unattributed, in the environment branch and the
+// OpenCode one alike.
+func TestCallerSessionDropsAnAnswerAboutAReusedPID(t *testing.T) {
+	fakeCaller(t, 99, "AF_SESSION_NAME=fix-mail\x00")
+	oldHolds, oldRun, oldOC := SessionHoldsPID, CallerRunning, SharedOpenCodeCaller
+	t.Cleanup(func() { SessionHoldsPID, CallerRunning, SharedOpenCodeCaller = oldHolds, oldRun, oldOC })
+	SessionHoldsPID = func(string, CallerProc) bool { return true }
+	SharedOpenCodeCaller = func(context.Context, int, string) string { return "oc-slot" }
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.RemoteAddr = "127.0.0.1:40000"
+	req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}))
+	var asked []CallerProc
+	CallerRunning = func(p CallerProc) bool { asked = append(asked, p); return true }
+	if name, ok := callerSession(req, ""); name != "fix-mail" || !ok || len(asked) != 1 || asked[0] != (CallerProc{PID: 99, Start: 7}) {
+		t.Fatalf("a running caller: %q %v, asked %v", name, ok, asked)
+	}
+	CallerRunning = func(CallerProc) bool { return false }
+	if name, ok := callerSession(req, ""); name != "" || ok {
+		t.Fatalf("a reused pid was attributed: %q %v", name, ok)
+	}
+	// The OpenCode branch: a process with no name of its own.
+	fakeCaller(t, 100, "PATH=/bin\x00")
+	if name, ok := callerSession(req, "ses_1"); name != "" || ok {
+		t.Fatalf("a reused pid was attributed through OpenCode: %q %v", name, ok)
+	}
+	CallerRunning = func(CallerProc) bool { return true }
+	if name, ok := callerSession(req, "ses_1"); name != "oc-slot" || !ok {
+		t.Fatalf("a running OpenCode caller: %q %v", name, ok)
 	}
 }
 
@@ -457,9 +569,14 @@ func TestElicitRelayFreesTheSlotWhenTheCLILeavesDuringTheLookup(t *testing.T) {
 func TestCallerSessionBoundsConcurrentLookups(t *testing.T) {
 	release := make(chan struct{})
 	var inFlight atomic.Int32
+	var relOnce sync.Once
 	old := CallerPID
-	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (int, bool) { inFlight.Add(1); <-release; return 0, false }
-	t.Cleanup(func() { CallerPID = old })
+	CallerPID = func(*net.TCPAddr, *net.TCPAddr) (CallerProc, bool) {
+		inFlight.Add(1)
+		<-release
+		return CallerProc{}, false
+	}
+	t.Cleanup(func() { relOnce.Do(func() { close(release) }); CallerPID = old })
 	newReq := func() *http.Request {
 		r := httptest.NewRequest(http.MethodPost, "/", nil)
 		r.RemoteAddr = "127.0.0.1:40000"
@@ -477,7 +594,7 @@ func TestCallerSessionBoundsConcurrentLookups(t *testing.T) {
 	if name, ok := callerSession(newReq(), ""); name != "" || ok || inFlight.Load() != int32(cap(attribSlots)) {
 		t.Fatalf("past the bound: %q %v, %d lookups", name, ok, inFlight.Load())
 	}
-	close(release)
+	relOnce.Do(func() { close(release) })
 	wg.Wait()
 	if len(attribSlots) != 0 {
 		t.Fatalf("%d lookup slots still held", len(attribSlots))
@@ -495,11 +612,11 @@ func TestCallerSessionVerifiesTheClaimedName(t *testing.T) {
 	t.Cleanup(func() { SessionHoldsPID = old })
 	for _, tc := range []struct {
 		name  string
-		holds func(string, int) bool
+		holds func(string, CallerProc) bool
 		want  bool
 	}{
-		{"in the session", func(n string, pid int) bool { return n == "fix-mail" && pid == 99 }, true},
-		{"not in the session", func(string, int) bool { return false }, false},
+		{"in the session", func(n string, p CallerProc) bool { return n == "fix-mail" && p.PID == 99 && p.Start == 7 }, true},
+		{"not in the session", func(string, CallerProc) bool { return false }, false},
 		{"no check available", nil, false},
 	} {
 		SessionHoldsPID = tc.holds
@@ -517,7 +634,7 @@ func TestElicitRelayListsWhetherTheSessionWasVerified(t *testing.T) {
 	flagElicitation(t, ElicitationRelay)
 	fakeCaller(t, 4242, "AF_SESSION_NAME=fix-mail\x00")
 	old := SessionHoldsPID
-	SessionHoldsPID = func(string, int) bool { return false }
+	SessionHoldsPID = func(string, CallerProc) bool { return false }
 	t.Cleanup(func() { SessionHoldsPID = old })
 	ch := e.startCall(elicitCallBody, sseHeaders)
 	p := waitPending(t, 1)[0]

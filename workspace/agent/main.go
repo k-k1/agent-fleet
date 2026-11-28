@@ -209,7 +209,8 @@ func serve() {
 	// relay's URL, and only while something answers there. Fail-open: without it those
 	// servers are simply not written, as before the relay existed.
 	// Set before the relay serves: a CLI from the last boot reconnects as soon as it listens.
-	mcpreg.CallerPID = routegw.LoopbackPeerPID
+	mcpreg.CallerPID = routegw.LoopbackPeer
+	mcpreg.CallerRunning = routegw.ProcRunning
 	mcpreg.SharedOpenCodeCaller = opencode.SharedMCPCaller
 	mcpreg.SessionHoldsPID = routegw.PIDInSession
 	if stopRelay, err := mcpreg.StartRelay(); err != nil {

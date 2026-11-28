@@ -12,7 +12,19 @@ import (
 // CallerPID finds the process holding the CLI's end of a relayed connection: local is the
 // relay's end, remote the CLI's. main sets it, because the lookup (routegw) lives in a package
 // that imports this one; nil attributes nothing.
-var CallerPID func(local, remote *net.TCPAddr) (int, bool)
+var CallerPID func(local, remote *net.TCPAddr) (CallerProc, bool)
+
+// CallerProc is the process found at the CLI's end of a connection, pinned by its start time so a
+// pid reused by another process is told from it.
+type CallerProc struct {
+	PID   int
+	Start uint64
+}
+
+// CallerRunning reports whether p is still the process it was when it was found. callerSession
+// asks it after every read it makes about p, so an answer about a pid that was reused meanwhile
+// is dropped. main sets it; nil means no check.
+var CallerRunning func(p CallerProc) bool
 
 // OpenCodeSessionIDMetaKey is OpenCode 2's per-call native session ID in params._meta.
 const OpenCodeSessionIDMetaKey = "ai.opencode/sessionID"
@@ -21,9 +33,10 @@ const OpenCodeSessionIDMetaKey = "ai.opencode/sessionID"
 // Like CallerPID, it is set by main before the relay starts.
 var SharedOpenCodeCaller func(ctx context.Context, pid int, id string) string
 
-// SessionHoldsPID reports whether pid belongs to the runtime of the live session name (the
-// process tree under its launch pane). main sets it; nil verifies nothing.
-var SessionHoldsPID func(name string, pid int) bool
+// SessionHoldsPID reports whether p belongs to the runtime of the live session name (the
+// process tree under its launch pane), as the very process it was found to be. main sets it; nil
+// verifies nothing.
+var SessionHoldsPID func(name string, p CallerProc) bool
 
 // procRoot is where callerSession reads a process's environment; a test points it elsewhere.
 var procRoot = "/proc"
@@ -58,15 +71,25 @@ func callerSession(r *http.Request, openCodeID string) (name string, verified bo
 	if local == nil || err != nil {
 		return "", false
 	}
-	pid, ok := CallerPID(local, remote)
+	proc, ok := CallerPID(local, remote)
 	if !ok {
 		return "", false
 	}
-	if name := listenports.SessionOfPID(procRoot, pid); session.ValidName(name) {
-		return name, SessionHoldsPID != nil && SessionHoldsPID(name, pid)
+	name, verified = lookupCaller(r, proc, openCodeID)
+	// Whatever was read about proc above is about it only if it is still the process that was
+	// found: one that exited meanwhile may have had its pid reused by another session's.
+	if CallerRunning != nil && !CallerRunning(proc) {
+		return "", false
+	}
+	return name, verified
+}
+
+func lookupCaller(r *http.Request, proc CallerProc, openCodeID string) (string, bool) {
+	if name := listenports.SessionOfPID(procRoot, proc.PID); session.ValidName(name) {
+		return name, SessionHoldsPID != nil && SessionHoldsPID(name, proc)
 	}
 	if openCodeID != "" && SharedOpenCodeCaller != nil {
-		name := SharedOpenCodeCaller(r.Context(), pid, openCodeID)
+		name := SharedOpenCodeCaller(r.Context(), proc.PID, openCodeID)
 		return name, name != ""
 	}
 	return "", false

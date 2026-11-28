@@ -187,6 +187,16 @@ func TestRelaySignsTheHeldCallsRead(t *testing.T) {
 	if got := get(map[string]string{"Sec-Fetch-Site": "cross-site"}); got != http.StatusForbidden {
 		t.Fatalf("a cross-site read: %d", got)
 	}
+	// A read with a body is not what is signed.
+	{
+		req := httptest.NewRequest(http.MethodGet, "https://console.example/api/mcp-elicitations", strings.NewReader(`{"a":1}`))
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec := httptest.NewRecorder()
+		proxy.rest(rec, req, res)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("a read with a body: %d", rec.Code)
+		}
+	}
 	if len(marks) != 1 {
 		t.Fatalf("%d requests reached the Agent, want 1", len(marks))
 	}

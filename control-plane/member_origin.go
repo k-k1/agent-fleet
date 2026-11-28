@@ -160,6 +160,9 @@ func (m *manager) memberOriginMarkBuffered(r *http.Request, res *resolved, now t
 	if len(body) > memberOriginMaxBody {
 		return nil, "", &apiError{http.StatusRequestEntityTooLarge, "too_large", "request body is too large"}
 	}
+	if r.Method == http.MethodGet && len(body) > 0 {
+		return nil, "", &apiError{http.StatusBadRequest, "bad_request", "a read takes no request body"}
+	}
 	mark, aerr := m.memberOriginSign(res, r.Method, strings.TrimPrefix(r.URL.Path, "/api"), r.URL.RawQuery, body, now)
 	if aerr != nil {
 		return nil, "", aerr

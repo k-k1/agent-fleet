@@ -1350,7 +1350,7 @@ func cut(s string, n int) string {
 // CLI going away. ok=false means the call is over (the CLI left, or was told why not).
 func holdForAnswer(ctx context.Context, out *elicitOut, def ServerDef, target *url.URL, call elicitCall, ir inputRequired) (json.RawMessage, bool) {
 	call.session, call.sessionVerified = out.session, out.sessionVerified
-	p, err := elicitations.add(ctx, def, originOf(target), call, ir)
+	p, err := elicitations.reserve(ctx, def, originOf(target), call, ir)
 	if err != nil {
 		out.result(errorResult(err.Error()))
 		return nil, false
@@ -1361,8 +1361,16 @@ func holdForAnswer(ctx context.Context, out *elicitOut, def ServerDef, target *u
 	if !out.attributed {
 		out.session, out.sessionVerified = callerSession(out.r, call.openCodeID)
 		out.attributed = true
-		elicitations.attribute(p.ID, out.session, out.sessionVerified)
 	}
+	// Listed, answerable and announced only now, with its session settled: an answer given
+	// before the lookup ended would lose the name the audit could have had, and a CLI that left
+	// meanwhile must not leave a notification behind.
+	select {
+	case <-ctx.Done():
+		return nil, false
+	default:
+	}
+	elicitations.publish(p.ID, out.session, out.sessionVerified)
 	noticeHeld(p.PendingElicitation)
 	if out.acceptsSSE {
 		out.startStream(nil)
@@ -1496,6 +1504,9 @@ type pendingElicit struct {
 	PendingElicitation
 	// size is what the call counts against elicitMaxHeld.
 	size int
+	// published is false while the call only holds its slot (its caller is being looked up): it
+	// is not listed, cannot be answered and has sent no notification. publish makes it visible.
+	published bool
 	// gone is closed when the CLI's request ends.
 	gone   <-chan struct{}
 	answer chan ElicitAnswer
@@ -1541,7 +1552,18 @@ func originOf(u *url.URL) string {
 	return u.Scheme + "://" + u.Host
 }
 
+// add holds a call in the list at once: listed and answerable.
 func (s *elicitStore) add(ctx context.Context, def ServerDef, origin string, call elicitCall, ir inputRequired) (*pendingElicit, error) {
+	return s.admit(ctx, def, origin, call, ir, true)
+}
+
+// reserve takes a call's slot without showing it: it counts against the list's bounds but is
+// neither listed nor answerable until publish.
+func (s *elicitStore) reserve(ctx context.Context, def ServerDef, origin string, call elicitCall, ir inputRequired) (*pendingElicit, error) {
+	return s.admit(ctx, def, origin, call, ir, false)
+}
+
+func (s *elicitStore) admit(ctx context.Context, def ServerDef, origin string, call elicitCall, ir inputRequired, published bool) (*pendingElicit, error) {
 	// The list carries the arguments as text: bytes that are not UTF-8 would reach the person
 	// replaced, and the server would run something other than what was shown.
 	if !utf8.Valid(call.params["arguments"]) {
@@ -1557,8 +1579,9 @@ func (s *elicitStore) add(ctx context.Context, def ServerDef, origin string, cal
 			ID: hex.EncodeToString(b[:]), ServerID: def.ID, ServerName: def.Name, ServerLabel: def.Label, Origin: origin, Tool: call.tool,
 			Session: call.session, SessionVerified: call.sessionVerified, Arguments: call.params["arguments"], ToolParams: call.toolParams, Inputs: ir.inputs, CreatedAt: now, Deadline: now.Add(elicitWait),
 		},
-		gone:   ctx.Done(),
-		answer: make(chan ElicitAnswer, 1),
+		published: published,
+		gone:      ctx.Done(),
+		answer:    make(chan ElicitAnswer, 1),
 	}
 	p.size = p.heldSize()
 	s.mu.Lock()
@@ -1580,13 +1603,15 @@ func (s *elicitStore) add(ctx context.Context, def ServerDef, origin string, cal
 	return p, nil
 }
 
-// attribute sets a held call's session after it has been listed. A call already taken (answered,
-// timed out) is left alone.
-func (s *elicitStore) attribute(id, name string, verified bool) {
+// publish settles a reserved call's session and makes it visible. The time to answer runs from
+// here, not from the reservation, so a slow lookup does not eat it.
+func (s *elicitStore) publish(id, name string, verified bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if p, ok := s.pending[id]; ok {
-		p.Session, p.SessionVerified = name, verified
+		now := time.Now()
+		p.Session, p.SessionVerified, p.published = name, verified, true
+		p.CreatedAt, p.Deadline = now, now.Add(elicitWait)
 	}
 }
 
@@ -1611,7 +1636,9 @@ func PendingElicitations() []PendingElicitation {
 	s.mu.Lock()
 	out := make([]PendingElicitation, 0, len(s.pending))
 	for _, p := range s.pending {
-		out = append(out, p.PendingElicitation.clone())
+		if p.published {
+			out = append(out, p.PendingElicitation.clone())
+		}
 	}
 	s.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
@@ -1628,7 +1655,7 @@ func AnswerElicitation(id string, a ElicitAnswer) (PendingElicitation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, ok := s.pending[id]
-	if !ok {
+	if !ok || !p.published {
 		return PendingElicitation{}, ErrElicitationNotFound
 	}
 	if !a.Decline {
