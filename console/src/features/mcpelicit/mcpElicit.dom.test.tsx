@@ -46,9 +46,9 @@ const held = {
           title: "Allow?",
           required: true,
           options: [
-            { value: "ALLOW_ONCE", label: "Allow…" },
-            { value: "ALLOW_TOOL_ALWAYS", label: "Allow…" },
-            { value: "DENY_ONCE", label: "Deny" },
+            { value: "OK_ONCE", label: "Allow…" },
+            { value: "OK_ALWAYS", label: "Allow…" },
+            { value: "NO_ONCE", label: "Deny" },
           ],
         },
       ],
@@ -105,8 +105,8 @@ describe("the MCP confirmation card", () => {
     );
     expect(text).toContain("Send **mail** to a@example.com");
     // #5282: two options whose labels read the same show their values.
-    expect(radio("Allow… (ALLOW_ONCE)")).toBeTruthy();
-    expect(radio("Allow… (ALLOW_TOOL_ALWAYS)")).toBeTruthy();
+    expect(radio("Allow… (OK_ONCE)")).toBeTruthy();
+    expect(radio("Allow… (OK_ALWAYS)")).toBeTruthy();
     expect(radio("Deny")).toBeTruthy();
   });
   // The list belongs to the tenant and member it was read for: another one signed in on this
@@ -166,10 +166,10 @@ describe("the MCP confirmation card", () => {
     await render("s1");
     const send = button(t("mcpelicit.send"));
     expect(send.disabled).toBe(true);
-    await click(radio("Allow… (ALLOW_ONCE)"));
+    await click(radio("Allow… (OK_ONCE)"));
     expect(send.disabled).toBe(false);
     await click(send);
-    expect(posts).toEqual([{ id: "e1", action: "accept", choices: { approval_choice: { approval_choice: "ALLOW_ONCE" }, extra: {} } }]);
+    expect(posts).toEqual([{ id: "e1", action: "accept", choices: { approval_choice: { approval_choice: "OK_ONCE" }, extra: {} } }]);
     expect(host.textContent).toBe("");
   });
   it("sends an optional choice the member made, and drops it when taken back", async () => {
@@ -177,7 +177,7 @@ describe("the MCP confirmation card", () => {
     await click(radio("Deny"));
     await click(radio("Note"));
     await click(button(t("mcpelicit.send")));
-    expect(posts).toEqual([{ id: "e1", action: "accept", choices: { approval_choice: { approval_choice: "DENY_ONCE" }, extra: { note: "N" } } }]);
+    expect(posts).toEqual([{ id: "e1", action: "accept", choices: { approval_choice: { approval_choice: "NO_ONCE" }, extra: { note: "N" } } }]);
   });
   it("drops an optional choice the member took back", async () => {
     await render("s1");
@@ -186,11 +186,11 @@ describe("the MCP confirmation card", () => {
     await click(button(t("mcpelicit.clear_choice")));
     expect(radio("Note").checked).toBe(false);
     await click(button(t("mcpelicit.send")));
-    expect(posts).toEqual([{ id: "e1", action: "accept", choices: { approval_choice: { approval_choice: "DENY_ONCE" }, extra: {} } }]);
+    expect(posts).toEqual([{ id: "e1", action: "accept", choices: { approval_choice: { approval_choice: "NO_ONCE" }, extra: {} } }]);
   });
   it("declines with nothing else", async () => {
     await render("s1");
-    await click(radio("Allow… (ALLOW_ONCE)"));
+    await click(radio("Allow… (OK_ONCE)"));
     await click(button(t("mcpelicit.decline")));
     expect(posts).toEqual([{ id: "e1", action: "decline" }]);
     expect(host.textContent).toBe("");
@@ -205,7 +205,7 @@ describe("the MCP confirmation card", () => {
     expect(radio("Deny").checked).toBe(true);
     answerReply = { ok: true };
     await click(button(t("mcpelicit.send")));
-    expect(posts[1]).toEqual({ id: "e1", action: "accept", choices: { approval_choice: { approval_choice: "DENY_ONCE" }, extra: {} } });
+    expect(posts[1]).toEqual({ id: "e1", action: "accept", choices: { approval_choice: { approval_choice: "NO_ONCE" }, extra: {} } });
   });
   it("keeps the form, disabled, while an answer is on its way", async () => {
     let release!: () => void;
