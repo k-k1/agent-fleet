@@ -316,7 +316,8 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 		}
 	}
 
-	resp, p := relayExchange(r.Context(), r, id, target, body, nil)
+	var gen string
+	resp, p := relayExchange(r.Context(), r, id, target, body, &gen)
 	if p != nil {
 		p.write(w)
 		return
@@ -325,7 +326,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 	if r.Method == http.MethodPost {
 		callID, _ = watchedCallID(body)
 	}
-	relayFinish(w, r, id, resp, callID)
+	relayFinish(w, r, id, resp, callID, callKey(body), gen, target.String())
 }
 
 // relayProblem is a request the relay could not complete: the status and text the CLI is told.
@@ -400,14 +401,21 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 //
 // callID, when set, is the id of the JSON-RPC request this answers: a 2xx that is not a 200 carries
 // no response for it, and a stream must end with one (relay_watch.go).
-func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage) {
+func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage, key, gen, resource string) {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		relayFail(w, http.StatusBadGateway, relayRedirectMsg)
 		return
 	}
 	if resp.StatusCode == http.StatusForbidden {
-		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"))
+		// A refusal with a reason the relay can name is told to the CLI as text, never as a 403 it
+		// would read as a sign-in problem (relay_refusal.go).
+		if p := refusalOf(id, resp, key, gen, resource); p != nil {
+			p.write(w)
+			return
+		}
+		// An unnamed 403 still records a named step-up, as it always did, for the same sign-in only.
+		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"), gen, resource)
 	}
 	var watch *respWatch
 	if len(callID) > 0 {
@@ -420,7 +428,18 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 			watch = newRespWatch(callID)
 		}
 	}
+	// A refusal is resolved by a success of the request it answered, read from the answer: an
+	// initialize, a notification, an error or another tool says nothing about it.
+	if watch == nil && resp.StatusCode == http.StatusOK && key != "" && len(callID) > 0 && !contentEncoded(resp.Header) {
+		if lr := LastRefusal(id); lr != nil && lr.key == key {
+			mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+			watch = newObserveWatch(callID, mt == "text/event-stream")
+		}
+	}
 	relayCopyResponse(w, r, resp, watch)
+	if watch != nil && watch.succeeded && resp.StatusCode == http.StatusOK {
+		resolveRefusal(id, key, gen, resource)
+	}
 }
 
 const relayRedirectMsg = "the MCP server answered with a redirect, which the relay does not follow; check the registered URL"
@@ -444,10 +463,10 @@ func relayChanged(id string) *relayProblem {
 // asked for, so the Console can offer to sign in again with it. The challenge itself is dropped
 // by the caller either way: passed on, it would be the very thing that sends a CLI into its own
 // step-up flow against the relay. The CLI still sees the 403 and the server's body.
-func noteInsufficientScope(id string, challenges []string) {
+func noteInsufficientScope(id string, challenges []string, gen, resource string) {
 	for _, c := range parseBearerChallenges(challenges) {
 		if strings.EqualFold(c.errCode, "insufficient_scope") && strings.TrimSpace(c.scope) != "" {
-			if err := NoteInsufficientScope(id, c.scope); err != nil {
+			if err := noteInsufficientScopeGen(id, c.scope, gen, resource); err != nil {
 				log.Printf("mcp relay: %s: the scope request could not be recorded", id)
 			}
 			return
@@ -555,7 +574,7 @@ func relayUpstreamDown(id string, err error) *relayProblem {
 
 func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, watch *respWatch) {
 	copyResponseHeaders(w.Header(), resp.Header)
-	if watch != nil {
+	if watch != nil && !watch.observe {
 		// The relay may have to append an event, which a declared length or a digest would forbid.
 		w.Header().Del("Content-Length")
 		for _, h := range digestHeaders {

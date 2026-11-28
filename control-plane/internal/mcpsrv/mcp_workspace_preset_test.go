@@ -155,6 +155,30 @@ func TestAdminWorkspaceMCPPresetCreatesOrdinaryDefinitions(t *testing.T) {
 	}
 }
 
+// The preset names the product API to enable next to each MCP service where Google's guide lists
+// one (#5445). Classroom's own guide enables its API and its MCP service separately; Tasks, People
+// (the host is the API) and Universal Search carry none.
+func TestWorkspaceMCPPresetNamesTheProductAPIs(t *testing.T) {
+	want := map[string]string{
+		"gmail": "gmail.googleapis.com", "drive": "drive.googleapis.com", "docs": "docs.googleapis.com",
+		"sheets": "sheets.googleapis.com", "slides": "slides.googleapis.com", "calendar": "calendar-json.googleapis.com",
+		"chat": "chat.googleapis.com", "classroom": "classroom.googleapis.com", "tasks": "", "people": "", "search": "",
+	}
+	got := map[string]string{}
+	for _, s := range workspacePreset("https://af.example.com").Services {
+		got[s.ID] = s.API
+	}
+	for id, api := range want {
+		if g, ok := got[id]; !ok || g != api {
+			t.Errorf("%s: api = %q (present %v), want %q", id, g, ok, api)
+		}
+	}
+	b, _ := json.Marshal(workspacePreset("https://af.example.com").Services[4])
+	if !strings.Contains(string(b), `"api":"slides.googleapis.com"`) {
+		t.Errorf("slides on the wire: %s", b)
+	}
+}
+
 func TestAdminWorkspaceMCPPresetRequiresPublicBaseURL(t *testing.T) {
 	a, ctx := newMCPServerAPITest(t, true)
 	tenant := store.Tenant{ID: "tenant-a", Slug: "a"}

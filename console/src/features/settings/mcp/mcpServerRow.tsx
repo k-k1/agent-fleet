@@ -7,8 +7,8 @@ import type { McpServer, OAuthReport, ProbeResult } from "./mcpWire.ts";
 import { Meta } from "../parts/mcpForm.tsx";
 import { EgressNote } from "./EgressNote.tsx";
 import { ScopeList } from "./mcpScopeList.tsx";
-import { OAuthPanel, OAuthRowDiff, useOAuthFlow } from "./mcpOAuthPanel.tsx";
-import type { OAuthReturn } from "./mcpOAuth.ts";
+import { OAuthPanel, OAuthRowDiff, RefusalNote, refusalText, useOAuthFlow } from "./mcpOAuthPanel.tsx";
+import type { OAuthReturn, Refusal } from "./mcpOAuth.ts";
 import type { EgressCheck } from "./egressCheck.ts";
 
 export function OriginBadge({ origin }: { origin: string }) {
@@ -142,6 +142,7 @@ export function ServerRow({
         <p className="ps-note">{s.userSecret ? tr("mcp.tenant_user_secret_note") : tr("mcp.tenant_note")}</p>
       )}
       {grouped ? <OAuthRowDiff flow={oauth} enabled={s.enabled} /> : <OAuthPanel flow={oauth} />}
+      {oauth.active && <RefusalNote refusal={oauth.status?.lastRefusal} />}
       {/* A member of a shared sign-in does not sign in from its test result: that would start one from a
           switched-off server or past the group's panel. The result stays; the panel (or this row's
           fix) is where signing in happens. */}
@@ -167,7 +168,14 @@ export function ProbeView({ probe, onSignIn, hideSignInHint }: { probe?: ProbeRe
   const tr = useT();
   if (!probe) return null;
   if (isOAuthRequired(probe) && probe.oauth) {
-    return <OAuthProbeView report={probe.oauth} onSignIn={onSignIn} hideSignInHint={hideSignInHint} />;
+    // A refusal of the member's own authenticated call is the more specific news: a sign-in is not
+    // what is missing, so it comes first.
+    return (
+      <>
+        {probe.refusal && <RefusalProbe refusal={probe.refusal} />}
+        <OAuthProbeView report={probe.oauth} onSignIn={probe.refusal ? undefined : onSignIn} hideSignInHint={hideSignInHint || !!probe.refusal} />
+      </>
+    );
   }
   if (!probe.ok) {
     return (
@@ -198,7 +206,18 @@ export function ProbeView({ probe, onSignIn, hideSignInHint }: { probe?: ProbeRe
         </div>
       </div>
       {probe.oauth && <OAuthProbeView report={probe.oauth} publicTools />}
+      {probe.refusal && <RefusalProbe refusal={probe.refusal} />}
     </>
+  );
+}
+
+function RefusalProbe({ refusal }: { refusal: Refusal }) {
+  const tr = useT();
+  return (
+    <div className="mcp-probe mcp-probe--bad" data-testid="mcp-probe-refusal">
+      <Icon name="error" />
+      <div>{refusalText(tr, refusal)}</div>
+    </div>
   );
 }
 

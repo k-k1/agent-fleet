@@ -80,6 +80,7 @@ The registrations live inside your workspace, so start the workspace first if it
 - When the server asks for an OAuth sign-in, the test says "**OAuth sign-in required**" instead of failing, and lists the
   authorization server, how a client can register and the scopes it found. For a saved server whose authentication is OAuth, you can "**Sign in**" from there
 - When a public tool list is available and the test finds OAuth metadata, it shows "**OAuth metadata found**" alongside "**Connected**"
+- When you have signed in to the server, the test also makes one call with your sign-in. If the server refuses it, the result says why next to "**Connected**": a Google API that is not enabled in the Cloud project (ask the project's administrator to enable the API it names), or a permission your sign-in lacks. The same reason stays on the server's row until a later call goes through, so a server that reads "**Connected**" but is refused does not look healthy. The text comes from a fixed set of reasons, never from the server's own message; a refusal that does not fit one is not explained here. The remembered refusal is kept in memory only and is forgotten when you disconnect the server (for a shared sign-in, all of its servers)
 
 ## Sign in to an OAuth server
 

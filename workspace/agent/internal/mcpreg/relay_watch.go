@@ -50,13 +50,34 @@ type respWatch struct {
 	idBuf    string // the last event ID buffer (SSE): set by an id field, kept across events
 	resume   bool   // the cursor committed at the last blank line is non-empty: the client may resume
 	answered bool
+	// succeeded: the response for id carried a result and no error. observe: the watch only reads
+	// (nothing is appended or withheld); a plain JSON answer is buffered up to maxWatchedEvent, an
+	// event stream (stream) is read as newRespWatch reads it.
+	succeeded bool
+	observe   bool
+	stream    bool
+	plain     bytes.Buffer
 }
 
 func newRespWatch(id json.RawMessage) *respWatch { return &respWatch{id: id} }
 
+// newObserveWatch reads an answer to tell whether it succeeded, without changing it.
+func newObserveWatch(id json.RawMessage, stream bool) *respWatch {
+	return &respWatch{id: id, observe: true, stream: stream}
+}
+
+// plainBody: an observed answer that is not an event stream.
+func (w *respWatch) plainBody() bool { return w != nil && w.observe && !w.stream }
+
 // feed takes the next bytes of the stream.
 func (w *respWatch) feed(b []byte) {
-	if w == nil || w.answered {
+	if w == nil || (w.answered && !w.plainBody()) {
+		return
+	}
+	if w.plainBody() {
+		if w.plain.Len()+len(b) <= maxWatchedEvent {
+			w.plain.Write(b)
+		}
 		return
 	}
 	for _, c := range b {
@@ -131,6 +152,7 @@ func (w *respWatch) dispatch() {
 	_, hasError := vals["error"]
 	if (hasResult || hasError) && sameJSONID(vals["id"], w.id) {
 		w.answered = true
+		w.succeeded = hasResult && !hasError && resultSucceeded(vals["result"])
 	}
 }
 
@@ -141,7 +163,15 @@ func (w *respWatch) atBoundary() bool { return len(w.line) == 0 && !w.started }
 // call, the CLI is given one: a JSON-RPC error on the stream, or, when the stream stopped inside
 // an event so that nothing can be appended safely, an aborted connection.
 func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
-	if w == nil || w.answered || w.resume {
+	if w != nil && w.plainBody() {
+		keys, vals, ok := objectMembers(w.plain.Bytes())
+		if _, hasResult := vals["result"]; ok && vals != nil && !foldDuplicate(keys) && hasResult {
+			_, hasError := vals["error"]
+			w.succeeded = !hasError && sameJSONID(vals["id"], w.id) && resultSucceeded(vals["result"])
+		}
+		return
+	}
+	if w == nil || w.observe || w.answered || w.resume {
 		// A stream that gave a resumption cursor ends cleanly: the response may follow on a GET.
 		return
 	}

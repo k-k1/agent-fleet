@@ -20,6 +20,9 @@ interface Fake {
   connectedAt: number;
   pendingReg: boolean;
   throwFor: string[];
+  // The last refusal per server id, and the answer of a connection test.
+  refusals: Record<string, unknown>;
+  probe: Record<string, unknown>;
   holdClient?: Promise<void>;
 }
 let fake: Fake;
@@ -31,8 +34,9 @@ const statusOf = (id: string) => {
   const peers = fake.servers.filter((x) => x.id !== id && x.enabled && x.group === s.group && s.group);
   // As the Agent: a shared grant is shown as its group's whatever the enabled count; without one,
   // only while a sign-in from this server would cover an enabled peer.
+  const lastRefusal = fake.refusals[id];
   const group = s.group && (fake.granted || peers.length > 0) ? "grp-" + s.group : undefined;
-  if (!fake.granted || !s.group) return { serverId: id, state: "not_signed_in", grantGroup: fake.granted ? undefined : group };
+  if (!fake.granted || !s.group) return { serverId: id, state: "not_signed_in", grantGroup: fake.granted ? undefined : group, lastRefusal };
   const covered = fake.covers.includes(id);
   return {
     serverId: id,
@@ -44,6 +48,7 @@ const statusOf = (id: string) => {
     pendingRegistration: fake.pendingReg ? "tenant" : undefined,
     issuer: "https://as.example.com",
     grantGroup: group,
+    lastRefusal,
   };
 };
 vi.mock("../../../core/api/client.ts", async (importActual) => ({
@@ -83,7 +88,7 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
       return { hadGrant: true };
     }
     if (path === "api/mcp-servers/test") {
-      return { ok: false, toolCount: 0, elapsedMs: 5, error: "OAuth required", oauth: { required: true, servers: [] } };
+      return fake.probe;
     }
     if (path === "api/mcp-servers/tenant-refresh") return { servers: fake.servers.map(wire), tenantFetchedAt: fake.tenantFetchedAt };
     return {};
@@ -113,7 +118,7 @@ let root: Root, host: HTMLDivElement;
 const tab = { closed: false, close: vi.fn(), location: { href: "" }, opener: null };
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  fake = { servers: [def("a"), def("b"), def("solo", { group: "" })], granted: false, covers: [], reads: [], calls: [], tenantFetchedAt: 100, hold: {}, startNeedsClient: false, connectedAt: 1, pendingReg: false, throwFor: [] };
+  fake = { servers: [def("a"), def("b"), def("solo", { group: "" })], granted: false, covers: [], reads: [], calls: [], tenantFetchedAt: 100, hold: {}, startNeedsClient: false, connectedAt: 1, pendingReg: false, throwFor: [], refusals: {}, probe: { ok: false, toolCount: 0, elapsedMs: 5, error: "OAuth required", oauth: { required: true, servers: [] } } };
   toasts.length = 0;
   vi.stubGlobal("open", vi.fn(() => tab));
   setLocale("en");
@@ -463,5 +468,52 @@ describe("round 3", () => {
     expect(rowOf("SOLO").querySelector('[data-testid="mcp-oauth-status-error"]')).toBeTruthy();
     expect(button(rowOf("SOLO"), "Reload")).toBeTruthy();
     expect(groupPanel().getAttribute("data-state")).toBe("not_signed_in");
+  });
+});
+
+describe("refusals shown on the tab", () => {
+  const refused = { kind: "service_disabled", service: "docsmcp.googleapis.com", at: 1 };
+  const solo = () => rowOf("SOLO");
+  const note = (row: HTMLElement) => row.querySelector('[data-testid="mcp-refusal"]');
+
+  it("a refusal made from a CLI session appears when the member comes back to the tab, and goes when the call is fixed", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    fake.servers = [def("solo", { group: "", origin: "user", editable: true })];
+    await mount();
+    expect(note(solo())).toBeNull();
+    fake.refusals.solo = refused;
+    now += 30_000;
+    await returnToTab();
+    expect(note(solo())!.textContent).toContain("docsmcp.googleapis.com");
+    expect(solo().querySelector('[data-testid="mcp-oauth-panel"]')).toBeTruthy(); // same row, no remount
+    delete fake.refusals.solo;
+    now += 30_000;
+    await returnToTab();
+    expect(note(solo())).toBeNull();
+    vi.restoreAllMocks();
+  });
+
+  it("a connection test that makes or clears a refusal updates the row at once", async () => {
+    fake.servers = [def("solo", { group: "", origin: "user", editable: true })];
+    await mount();
+    fake.refusals.solo = refused;
+    fake.probe = { ok: true, toolCount: 3, elapsedMs: 5, serverName: "Docs", refusal: refused };
+    await click(button(solo(), "Test connection"));
+    expect(note(solo())).toBeTruthy();
+    expect(solo().querySelector('[data-testid="mcp-probe-refusal"]')).toBeTruthy();
+    delete fake.refusals.solo;
+    fake.probe = { ok: true, toolCount: 3, elapsedMs: 5, serverName: "Docs" };
+    await click(button(solo(), "Test connection"));
+    expect(note(solo())).toBeNull();
+  });
+
+  it("an OAuth-required test result that carries a refusal shows it first and offers no Sign in", async () => {
+    fake.servers = [def("solo", { group: "", origin: "user", editable: true })];
+    await mount();
+    fake.probe = { ok: false, toolCount: 0, elapsedMs: 5, error: "OAuth required", code: "oauth_required", oauth: { required: true, servers: [] }, refusal: refused };
+    await click(button(solo(), "Test connection"));
+    expect(solo().querySelector('[data-testid="mcp-probe-refusal"]')!.textContent).toContain("docsmcp.googleapis.com");
+    expect(solo().querySelector('[data-testid="mcp-oauth-probe"] button')).toBeNull();
   });
 });

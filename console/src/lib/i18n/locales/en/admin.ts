@@ -115,6 +115,8 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.mcp_workspace_read_only": "Read-only",
   "admin.mcp_workspace_standard": "Standard",
   "admin.mcp_workspace_services": "Services to distribute",
+  "admin.mcp_workspace_api": "Also enable {api}",
+  "admin.mcp_workspace_enable_note": "In the Cloud project, enable each selected MCP service (the host shown) and, where one is shown, the product API next to it. A service whose API is off signs in and lists its tools but refuses the calls; members see that on the server's row and in the test. Google's setup guide lists the product APIs; Tasks needs none.",
   "admin.mcp_workspace_egress": "If outbound traffic is restricted, allow each selected host exactly as shown and allow accounts.google.com for OAuth discovery. The control plane also uses oauth2.googleapis.com for token requests.",
   "admin.mcp_workspace_probe_hint": "Connection tests run from your current Workspace and check the server and its public OAuth metadata.",
   "admin.mcp_workspace_preview": "Google Developer Preview",

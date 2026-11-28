@@ -396,9 +396,9 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 	for _, h := range digestHeaders {
 		up.Header.Del(h)
 	}
-	out := &elicitOut{w: w, r: r, cliID: call.id, upID: call.id, token: call.progressToken,
-		acceptsSSE: acceptsEventStream(r.Header.Values("Accept"))}
 	var gen string
+	out := &elicitOut{w: w, r: r, cliID: call.id, upID: call.id, token: call.progressToken, serverID: def.ID, key: "tools/call:" + call.tool, gen: &gen, resource: target.String(),
+		acceptsSSE: acceptsEventStream(r.Header.Values("Accept"))}
 	paramsRead := false
 	body := call.body
 	for round := 0; ; round++ {
@@ -502,6 +502,11 @@ type elicitOut struct {
 	// same for every round.
 	session    string
 	attributed bool
+	// serverID and key say which server's refusal a success of this call resolves.
+	serverID, key string
+	// gen and resource: the sign-in and address of the exchange, to bind a refusal to them.
+	gen      *string
+	resource string
 }
 
 // startStream sends the CLI an event stream's headers, taking the server's (minus what the relay
@@ -633,6 +638,13 @@ const (
 	msgHeld                        // the current attempt's input_required result
 )
 
+// resolved forgets the server's last refusal when this call, the one it was about, got a result.
+func (o *elicitOut) resolved(m message) {
+	if len(m.Error) == 0 && len(m.Result) > 0 && resultSucceeded(m.Result) {
+		resolveRefusal(o.serverID, o.key, *o.gen, o.resource)
+	}
+}
+
 // classify reads one server message. A response counts only when its id is the current
 // attempt's; input_required is held only on a 200. A message whose control members are ambiguous
 // to a decoder that folds names is stray: the CLI might read another member than the relay did.
@@ -724,7 +736,11 @@ func (o *elicitOut) rewrite(msg []byte, m message, kind msgKind) ([]byte, bool) 
 func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMessage, ok bool) {
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusForbidden {
-		noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"))
+		if p := refusalOf(serverID, resp, o.key, *o.gen, o.resource); p != nil {
+			o.fail(p)
+			return nil, false
+		}
+		noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"), *o.gen, o.resource)
 	}
 	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	encoded := contentEncoded(resp.Header)
@@ -768,6 +784,7 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 		case msgHeld:
 			return m.Result, true
 		case msgResponse:
+			o.resolved(m)
 		default:
 			o.fail(&relayProblem{http.StatusBadGateway, fmt.Sprintf("the MCP server answered HTTP %d without the call's response", resp.StatusCode)})
 			return nil, false
@@ -840,6 +857,7 @@ func (o *elicitOut) passStream(body io.Reader) (json.RawMessage, bool) {
 						return nil, false
 					}
 					if kind == msgResponse {
+						o.resolved(m)
 						return nil, false
 					}
 				} else if o.streaming && ev.Len() > 0 && !o.raw(append(ev.Bytes(), '\n')) {

@@ -21,7 +21,7 @@ import { hostsOf } from "./egressCheck.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import { ServerRow } from "./mcpServerRow.tsx";
 import { GroupOAuthPanel } from "./mcpOAuthPanel.tsx";
-import { OAuthBoardContext, groupsOf, panelServer, useOAuthBoardState } from "./mcpOAuthBoard.tsx";
+import { OAuthBoardContext, groupsOf, isOAuthServer, panelServer, useOAuthBoardState } from "./mcpOAuthBoard.tsx";
 import { SecretsForm, ServerForm } from "./mcpServerForm.tsx";
 import { DirectionNote } from "../parts/DirectionNote.tsx";
 import { takeReturn } from "./mcpOAuth.ts";
@@ -307,7 +307,12 @@ export function McpTab() {
         egress={egress}
         onProposed={recheckEgress}
         onEdit={() => setForm(formOf(s))}
-        onTest={() => void test(formOf(s))}
+        onTest={() =>
+          void test(formOf(s)).then(() => {
+            // The test may have made or cleared the server's last refusal (an authenticated call).
+            if (isOAuthServer(s)) void board.load(s.id);
+          })
+        }
         onToggle={(on) => void setEnabled(s, on)}
         onDelete={() => void remove(s)}
         onEnterSecrets={() => setSecretFor(s)}

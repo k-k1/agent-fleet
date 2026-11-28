@@ -101,6 +101,7 @@ export function WorkspaceMcpForm({ slug, preset, rows, onSaved, onCancel, onConf
           <Field label={tr("admin.mcp_workspace_services")} req wide>
             <p className="ps-note">{tr("admin.mcp_workspace_egress")}</p>
             <p className="ps-note">{tr("admin.mcp_workspace_probe_hint")}</p>
+            <p className="ps-note" data-testid="mcp-workspace-enable-note">{tr("admin.mcp_workspace_enable_note")}</p>
             {preset.services.map((service) => {
               const added = existing.has(service.name);
               const checked = !added && selected.includes(service.id);
@@ -116,6 +117,11 @@ export function WorkspaceMcpForm({ slug, preset, rows, onSaved, onCancel, onConf
                     </label>
                     <span className="as-repo"><code title={service.host}>{service.host}</code></span>
                     {service.preview && <span className="muted">{tr("admin.mcp_workspace_preview")}</span>}
+                    {service.api && (
+                      <span className="muted" data-testid={"mcp-workspace-api-" + service.id}>
+                        {tr("admin.mcp_workspace_api", { api: service.api })}
+                      </span>
+                    )}
                     {added && <span className="muted">{tr("admin.mcp_workspace_exists")}</span>}
                     {checked && (
                       <span className="allow-acts">

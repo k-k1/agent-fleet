@@ -113,6 +113,8 @@ export const admin = {
   "admin.mcp_workspace_read_only": "読み取り専用",
   "admin.mcp_workspace_standard": "標準",
   "admin.mcp_workspace_services": "配布するサービス",
+  "admin.mcp_workspace_api": "あわせて {api} を有効化",
+  "admin.mcp_workspace_enable_note": "Cloud プロジェクトで、選んだ MCP サービス（表示されたホスト）と、横に表示がある場合はプロダクトの API も有効にしてください。API が無効なサービスは、サインインもツール一覧の取得もできますが、呼び出しは拒否されます。メンバーには、サーバーの行と接続テストに表示されます。プロダクトの API は Google のセットアップガイドに一覧があり、Tasks には不要です。",
   "admin.mcp_workspace_egress": "外部通信を制限している場合は、選んだサービスのホスト名を表示どおりに許可し、OAuth の構成情報を取得する accounts.google.com も許可してください。コントロールプレーンはトークンの取得に oauth2.googleapis.com も使います。",
   "admin.mcp_workspace_probe_hint": "接続テストは現在のワークスペースから実行し、サーバーと公開されている OAuth の構成情報を確認します。",
   "admin.mcp_workspace_preview": "Google 開発者プレビュー",
