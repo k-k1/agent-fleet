@@ -137,6 +137,26 @@ it("refreshes overlapping definitions and keeps the form ready to distribute the
   });
 });
 
+it("shows the translated message when the control plane refuses a create for a missing PUBLIC_BASE_URL", async () => {
+  setLocale("en");
+  vi.mocked(listTenantMcpServers).mockResolvedValue({
+    servers: [], google_workspace: { redirect_uri: "https://af.example.com/oauth2/mcp/callback", services: [gmailService] },
+  });
+  vi.mocked(createWorkspaceMcpServers).mockResolvedValue({ error: { status: 400, code: "no_public_base_url" } });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<McpAdminView tenants={[{ slug: "sales", name: "Sales" }]} />));
+  await click(button("Google Workspace preset"));
+  await click(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+  const [id, secret] = host.querySelectorAll<HTMLInputElement>("input.cinput");
+  await type(id, "tenant-agent");
+  await type(secret, "dummy-secret");
+  await click(button("Distribute"));
+
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("PUBLIC_BASE_URL");
+});
+
 it("warns instead of showing a placeholder redirect URI and blocks saving when PUBLIC_BASE_URL is unset", async () => {
   setLocale("en");
   vi.mocked(listTenantMcpServers).mockResolvedValue({ servers: [], google_workspace: { services: [gmailService] } });

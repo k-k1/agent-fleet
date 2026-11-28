@@ -77,7 +77,7 @@ func TestAdminWorkspaceMCPPresetCreatesOrdinaryDefinitions(t *testing.T) {
 	tenant := store.Tenant{ID: "tenant-a", Slug: "a"}
 	cp := a.cp.(testCP)
 	cp.admin = &tenant
-	a = NewServerAPI(cp)
+	a = NewServerAPI(identCP{testCP: cp, id: ServerIdentity{PublicBaseURL: "https://af.example.com"}})
 	const secret = "fake-client-secret"
 
 	post := func(bundle, clientSecret string, services ...string) *httptest.ResponseRecorder {
@@ -152,5 +152,42 @@ func TestAdminWorkspaceMCPPresetCreatesOrdinaryDefinitions(t *testing.T) {
 			def.Auth != "oauth" || len(def.Scopes) == 0 || def.Elicitation != "" || !def.Enabled || !def.Targets.Session || !def.Targets.Assistant {
 			t.Errorf("definition %s did not carry the preset's OAuth settings", def.Name)
 		}
+	}
+}
+
+func TestAdminWorkspaceMCPPresetRequiresPublicBaseURL(t *testing.T) {
+	a, ctx := newMCPServerAPITest(t, true)
+	tenant := store.Tenant{ID: "tenant-a", Slug: "a"}
+	cp := a.cp.(testCP)
+	cp.admin = &tenant
+	for _, base := range []string{"", "/"} {
+		a = NewServerAPI(identCP{testCP: cp, id: ServerIdentity{PublicBaseURL: base}})
+		body, err := json.Marshal(workspaceMCPRequest{
+			TenantSlug: tenant.Slug, ClientID: "tenant-agent", ClientSecret: "fake-client-secret",
+			Services: []string{"gmail"}, Bundle: "standard",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		a.AdminCreateWorkspacePreset(w, httptest.NewRequest(http.MethodPost, "/api/admin/mcp-servers/google-workspace", strings.NewReader(string(body))))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), codeNoPublicBaseURL) {
+			t.Fatalf("base %q: expected 400 %s, got %d: %s", base, codeNoPublicBaseURL, w.Code, w.Body)
+		}
+		rows, err := a.store.ListMCPServers(ctx, tenant.ID)
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("base %q: a refused create wrote %d rows (%v)", base, len(rows), err)
+		}
+	}
+}
+
+func TestWorkspacePresetRedirectURIIgnoresBareSlashes(t *testing.T) {
+	for _, base := range []string{"", "/", "///"} {
+		if got := workspacePreset(base).RedirectURI; got != "" {
+			t.Errorf("base %q: expected no redirect URI, got %q", base, got)
+		}
+	}
+	if got := workspacePreset("https://af.example.com//").RedirectURI; got != "https://af.example.com/oauth2/mcp/callback" {
+		t.Errorf("unexpected redirect URI %q", got)
 	}
 }

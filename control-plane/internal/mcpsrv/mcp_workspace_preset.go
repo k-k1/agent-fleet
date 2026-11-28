@@ -10,6 +10,10 @@ import (
 
 const googleWorkspaceIssuer = "https://accounts.google.com"
 
+// codeNoPublicBaseURL is the code the sign-in start answers with when PUBLIC_BASE_URL is unset
+// (control-plane/oauth_mcp_client.go); the Console already translates it.
+const codeNoPublicBaseURL = "no_public_base_url"
+
 type workspaceMCPService struct {
 	ID       string   `json:"id"`
 	Name     string   `json:"name"`
@@ -56,8 +60,10 @@ type workspaceMCPPreset struct {
 
 func workspacePreset(publicBase string) workspaceMCPPreset {
 	p := workspaceMCPPreset{Services: workspaceMCPServices}
-	if publicBase != "" {
-		p.RedirectURI = strings.TrimRight(publicBase, "/") + "/oauth2/mcp/callback"
+	// Trim before the emptiness test: "/" is as unset as "" for sign-in, and the create handler
+	// refuses it, so the list must not advertise a relative redirect URI.
+	if base := strings.TrimRight(publicBase, "/"); base != "" {
+		p.RedirectURI = base + "/oauth2/mcp/callback"
 	}
 	return p
 }
@@ -135,13 +141,20 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 		return
 	}
 	ctx := r.Context()
+	// Sign-in builds its redirect URI from the same PUBLIC_BASE_URL (oauth_mcp_client.go), so
+	// without it every member's sign-in fails with this code. Refuse before anything is written.
+	publicBase := a.cp.ServerIdentity(ctx).PublicBaseURL
+	if strings.TrimRight(publicBase, "/") == "" {
+		writeAPIErr(w, &APIError{http.StatusBadRequest, codeNoPublicBaseURL,
+			"the deployment's public address (PUBLIC_BASE_URL) is not set, so members could not sign in to these services"})
+		return
+	}
 	var client store.MCPServerRow
 	if aerr := a.resolveOAuthClient(ctx, tenant.ID, defs[0], nil, &client); aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
 	now := store.NowTS()
-	publicBase := a.cp.ServerIdentity(ctx).PublicBaseURL
 	rows := make([]store.MCPServerRow, 0, len(defs))
 	for _, def := range defs {
 		if aerr := refuseOwnMCP(def.URL, publicBase); aerr != nil {
