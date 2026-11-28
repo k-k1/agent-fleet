@@ -108,6 +108,8 @@ The preset uses `/mcp/v1self` for services that offer it. People API and Google 
 
 If outbound traffic is restricted, allow the exact service hostnames shown in the form and `accounts.google.com` for OAuth discovery. The Control Plane uses `oauth2.googleapis.com` for token requests. For example, Gmail uses `gmailmcp.googleapis.com` and People uses `people.googleapis.com`.
 
+The terms Google attaches to this access, and how to publish the app, are in [Check Google's terms before you distribute Google Workspace](google-workspace-mcp.md).
+
 ## When changes arrive
 
 | What you do | On the members' side |
