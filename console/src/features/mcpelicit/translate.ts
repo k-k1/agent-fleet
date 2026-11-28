@@ -20,6 +20,7 @@ import { questionTranslateSource, translationMarkers, useQuestionTranslate, type
 import { TRANSLATE_MAX_PART_BYTES, targetLang } from "../mirror/translate.ts";
 import type { Question } from "../mirror/transcript/types.ts";
 import { useTranslate } from "../mirror/useTranslate.ts";
+import { argTable } from "./argsTable.ts";
 import { ownerKey, type McpElicitation } from "./store.ts";
 import type { TranscriptTranslateWiring } from "../mirror/useTranslate.ts";
 
@@ -78,7 +79,8 @@ function guardTx(tx: TranscriptTranslateWiring | undefined): TranscriptTranslate
   return tx && { ...tx, get: (text) => guardReply(text, tx.get(text)) };
 }
 
-/** A card position: input index and field index (-1 for an input's message alone). */
+/** A card position: input index and field index (-1 for an input's message alone); ii -1 is the
+ *  description of argument number fi in the arguments table. */
 type Slot = { ii: number; fi: number };
 
 /** elicitQuestions lays the card out as the question card's shape, one entry per field (an
@@ -103,6 +105,12 @@ export function elicitQuestions(e: McpElicitation): { questions: Question[]; slo
       slots.push({ ii, fi });
     });
   });
+  // The table's descriptions are the tool's own words about each argument (never a value).
+  argTable(e)?.forEach((row, ai) => {
+    if (!row.description) return;
+    questions.push({ question: clean(row.description) });
+    slots.push({ ii: -1, fi: ai });
+  });
   return { questions, slots };
 }
 
@@ -118,6 +126,8 @@ export interface ElicitView {
   /** Translations of the server's words, only while the translation is shown. */
   message: (ii: number) => string | undefined;
   title: (ii: number, fi: number) => string | undefined;
+  /** The translation of argument number ai's description in the table. */
+  description: (ai: number) => string | undefined;
   /** Each option of a field as shown, value untouched. Our catalogue's labels do not depend on
    *  the translation (its switch, its toggle, a session): a known value reads the same always. */
   options: (e: McpElicitation, ii: number, fi: number) => Array<{ value: string; label: string; kind: LabelKind }>;
@@ -164,6 +174,10 @@ export function useElicitView(e: McpElicitation): ElicitView {
     translate: view,
     message: (ii) => {
       const x = q(ii, e.inputs[ii].fields.length ? 0 : -1);
+      return x && translated(x.got.question, x.sent.question);
+    },
+    description: (ai) => {
+      const x = q(-1, ai);
       return x && translated(x.got.question, x.sent.question);
     },
     title: (ii, fi) => {

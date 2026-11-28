@@ -544,3 +544,50 @@ func TestRefusalAddressesAreComparedInOneForm(t *testing.T) {
 		}
 	}
 }
+
+// The relay's own tools/list read for a held call (#5451) is a side read: a refusal of it is "no
+// parameters", never a recorded refusal or a step-up, and its success does not resolve the refusal
+// the CLI's own listing earned.
+func TestElicitParamsReadNeitherRecordsNorResolvesARefusal(t *testing.T) {
+	asGoogle(t)
+	resetElicitations(t)
+	clearRefusal(relayTestID)
+	up := newUpstream(t, jsonAnswer(askThenComplete))
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	up.listHandler = func(w http.ResponseWriter, r *http.Request, id json.RawMessage) {
+		refuseWith(http.StatusForbidden, map[string]string{"WWW-Authenticate": `Bearer error="insufficient_scope", scope="https://www.googleapis.com/auth/gmail.modify"`}, googleServiceDisabled)(w, r, 0)
+	}
+	ch := e.startCall(elicitCallBody, sseHeaders)
+	p := waitPending(t, 1)[0]
+	if len(p.ToolParams) != 0 {
+		t.Fatalf("params %+v", p.ToolParams)
+	}
+	if st := statusOf(t, relayTestID); st.LastRefusal != nil || st.State != OAuthStateConnected || recordedStepUp(relayTestID) != "" {
+		t.Fatalf("the side read's 403 changed the server: %+v", st)
+	}
+	if _, err := AnswerElicitation(p.ID, allowOnce); err != nil {
+		t.Fatal(err)
+	}
+	waitCall(t, ch)
+
+	// A refusal of the CLI's own listing stays through a side read that succeeds.
+	resetElicitations(t)
+	up2 := newUpstream(t, jsonAnswer(askThenComplete))
+	up2.tools = sendMailTools
+	e2 := newRelayEnv(t, up2)
+	flagElicitation(t, ElicitationRelay)
+	noteCurrent(t, relayTestID, Refusal{Kind: RefusalPermissionDenied, At: 1}, "tools/list")
+	ch = e2.startCall(elicitCallBody, sseHeaders)
+	p = waitPending(t, 1)[0]
+	if len(p.ToolParams) == 0 {
+		t.Fatal("the side read did not run")
+	}
+	if LastRefusal(relayTestID) == nil {
+		t.Error("the relay's own listing resolved the CLI's refusal")
+	}
+	if _, err := AnswerElicitation(p.ID, allowOnce); err != nil {
+		t.Fatal(err)
+	}
+	waitCall(t, ch)
+}

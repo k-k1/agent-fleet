@@ -109,6 +109,8 @@ MCP サーバーの認可サーバーに Agent Fleet 用のクライアントを
 
 外部通信を制限している場合は、フォームに表示される各サービスのホスト名と、OAuth の構成情報の取得先 `accounts.google.com` を許可します。コントロールプレーンはトークンの取得に `oauth2.googleapis.com` を使います。Gmail のホストは `gmailmcp.googleapis.com`、People API のホストは `people.googleapis.com` です。
 
+この利用に Google が付ける条件と、アプリの公開方法は、[Google Workspace を配る前に Google の利用条件を確認する](google-workspace-mcp.ja.md)にあります。
+
 ## 変更が届くまで
 
 | すること | メンバーの側 |

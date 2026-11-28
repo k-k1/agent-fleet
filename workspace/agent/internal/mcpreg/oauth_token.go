@@ -1010,3 +1010,24 @@ func purgeOAuthLocked(s *secrets.Data, serverID string) {
 	}
 	s.MCPOAuthClients = keptC
 }
+
+// peekGrantToken is the bearer the grant for serverID hands out right now, with the resource it
+// was issued for and its sign-in generation, and nothing else: no renewal, no wait on the grant's
+// lock, no mark on the grant. ok is false when no token is usable as it stands. A caller that
+// must not disturb the sign-in (a side read next to a call) uses this instead of
+// refreshGrantGen, whose renewal on a refusal can end a sign-in the call itself relies on.
+func peekGrantToken(serverID string) (token, resource, gen string, ok bool) {
+	data, _, d, err := grantLoad(serverID)
+	if err != nil {
+		return "", "", "", false
+	}
+	g := findGrantFor(data, d)
+	if g == nil || hasPendingRefusal(g) {
+		return "", "", "", false
+	}
+	res, usable := usableToken(g, d, "")
+	if !usable {
+		return "", "", "", false
+	}
+	return g.AccessToken, res, grantGeneration(g), true
+}
