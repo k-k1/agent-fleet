@@ -23,6 +23,8 @@ const chatList = vi.fn(async (): Promise<{ conversations: unknown[] }> => ({ con
 vi.mock("../chat/api.ts", () => ({ chatList: () => chatList() }));
 const apiMock = vi.fn();
 let liveNow: unknown[] = [];
+// When set, what GET api/sessions answers instead of { sessions: liveNow } (a failure, or a throw).
+let liveNowAnswer: (() => unknown) | null = null;
 vi.mock("../../core/api/client.ts", async (orig) => ({ ...(await orig<object>()), api: (...a: unknown[]) => apiMock(...a) }));
 const openFromList = vi.fn(() => true);
 const openChatMock = vi.fn();
@@ -61,7 +63,8 @@ async function render(schedules: unknown[], sessions: unknown[], shelf: unknown 
   // GET api/sessions answers with what the Agent has now (liveNow, by default what the store was seeded
   // with); everything else asked here is the archive shelf.
   liveNow = sessions;
-  apiMock.mockImplementation(async (url: unknown) => (url === "api/sessions" ? { sessions: liveNow } : shelf));
+  liveNowAnswer = null;
+  apiMock.mockImplementation(async (url: unknown) => (url === "api/sessions" ? (liveNowAnswer ? liveNowAnswer() : { sessions: liveNow }) : shelf));
   useSessionsStore.setState({ sessions: sessions as never, loaded: true });
   await act(async () => {
     root!.render(
@@ -572,6 +575,25 @@ describe("retarget a handed-over target", () => {
     liveNow = [sess("sOne", { movedTo: "sTwo" })];
     await act(async () => confirmBtn()!.click());
     expect(scheduleUpdate).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when the list cannot be read after the confirmation", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await act(async () => retargetBtn()!.click());
+    // The store still holds the old list (sOne handed to sTwo); only the re-read fails.
+    for (const failure of [{ error: { code: "http_503" } }, { sessions: "nope" }, null]) {
+      liveNowAnswer = () => failure;
+      scheduleUpdate.mockClear();
+      await act(async () => confirmBtn()!.click());
+      expect(scheduleUpdate).not.toHaveBeenCalled();
+      await act(async () => retargetBtn()!.click());
+    }
+    liveNowAnswer = () => {
+      throw new Error("network");
+    };
+    await act(async () => confirmBtn()!.click());
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+    expect(useSessionsStore.getState().sessions.map((x) => x.name)).toEqual(["sOne", "sTwo"]);
   });
 
   it("writes nothing if the original session was resumed in another tab while the dialog was open", async () => {

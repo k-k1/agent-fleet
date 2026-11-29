@@ -103,6 +103,7 @@ export const schedules = {
   "sched.retarget_stopped": "ワークスペースが停止中のため、セッション一覧を信頼できません。起動してから付け替えてください。",
   "sched.retarget_moved_on": "{name} も別のエージェントに移っているため、そこへ送る実行は拒否されます。",
   "sched.retarget_handover_changed": "{name} はもうそのセッションへ引き継がれていないため、何も変更していません。",
+  "sched.retarget_recheck_failed": "引き継ぎを確かめるためのセッション一覧を読めなかったため、何も変更していません。もう一度試してください。",
   "sched.retarget_unsaved": "先に編集内容を保存するか、破棄してください。",
   "sched.retargeted": "{name} に付け替えました",
   "sched.target_not_openable": "セッション {name} は今は開けません。",

@@ -1,12 +1,26 @@
-import { errText } from "../../core/api/client.ts";
+import { api, errText } from "../../core/api/client.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useSessionsStore } from "../sessions/store.ts";
 import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
 import { scheduleUpdate } from "./api.ts";
+import type { Session } from "../../types/session.ts";
 import { scheduleTitle, type ScheduleDTO } from "./read.ts";
 import { successorBlocked } from "./target.ts";
+
+/** The session list as the Agent has it now, or null when the read failed or answered something else
+ * (api() resolves an error body instead of throwing). A list that could not be read is not "unchanged":
+ * the caller refuses rather than judge from the one it had. */
+async function freshSessions(): Promise<Session[] | null> {
+  try {
+    const d = (await api("api/sessions")) as { sessions?: unknown; error?: unknown } | null;
+    if (!d || typeof d !== "object" || d.error || !Array.isArray(d.sessions)) return null;
+    return d.sessions as Session[];
+  } catch {
+    return null;
+  }
+}
 
 /** Points a pinned reuse schedule at `to` after the member confirms, with a PATCH of reuse_target
  * alone. Resolves the schedule the Control Plane returned, or null when the member declined or the
@@ -24,10 +38,15 @@ export function useRetarget(): (s: ScheduleDTO, to: string) => Promise<ScheduleD
     });
     if (!ok) return null;
     // The lists as they are after the member decided: the successor may have been archived or moved
-    // on, or the original session resumed, while the dialog was open. Read the list again first; a
-    // read that fails keeps the list the store had.
-    await useSessionsStore.getState().refresh();
-    const blocked = successorBlocked(s, to, useSessionsStore.getState().sessions, wsRunning(useWorkspaceStore.getState().state));
+    // on, or the original session resumed, while the dialog was open. Judged from a list read now and
+    // published to the store; a read that fails writes nothing.
+    const fresh = await freshSessions();
+    if (!fresh) {
+      toast(t("sched.retarget_recheck_failed"), { kind: "warn" });
+      return null;
+    }
+    useSessionsStore.getState().applyList(fresh);
+    const blocked = successorBlocked(s, to, fresh, wsRunning(useWorkspaceStore.getState().state));
     if (blocked) {
       toast(blocked, { kind: "warn" });
       return null;
