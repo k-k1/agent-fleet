@@ -24,6 +24,7 @@ type fakeGitHub struct {
 	served  map[string]int // path -> 200s
 	n304    int
 	tokens  []string
+	reqs    []string // every request, whatever the answer
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -35,6 +36,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	f.tokens = append(f.tokens, r.Header.Get("Authorization"))
 	key := r.URL.RequestURI()
+	f.reqs = append(f.reqs, key)
 	for k, v := range f.headers {
 		w.Header()[k] = v
 	}

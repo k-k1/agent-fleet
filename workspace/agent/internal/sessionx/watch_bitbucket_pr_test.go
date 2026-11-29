@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -118,5 +121,60 @@ func TestWatchBitbucketPRGoneIsConfirmedByARealRequest(t *testing.T) {
 	pr, err := watchBitbucketPR(watch.WithPokedSince(context.Background(), readAt), "w/r", 4)
 	if err != nil || pr == nil || calls.Load() == n {
 		t.Fatalf("confirming read = %+v, %v, calls %d -> %d: the cached gone answer was reused", pr, err, n, calls.Load())
+	}
+}
+
+// The Bitbucket watch row's view costs no request of its own: Poll through the real cache asks
+// for the pull request, its head's statuses and its conflicts, once each, and the next Poll is
+// answered from the cache with no request at all and the same view.
+func TestWatchBitbucketViewMakesNoRequestOfItsOwn(t *testing.T) {
+	var paths []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		switch p := r.URL.Path; {
+		case p == "/2.0/repositories/w/r/pullrequests/4":
+			fmt.Fprint(w, `{"id":4,"title":"A title","state":"OPEN","links":{"html":{"href":"https://bitbucket.org/w/r/pull-requests/4"}},`+
+				`"source":{"branch":{"name":"a"},"commit":{"hash":"c0ffee4"}}}`)
+		case strings.HasSuffix(p, "/commit/c0ffee4/statuses"):
+			fmt.Fprint(w, `{"values":[{"state":"FAILED","name":"unit","key":"u"},{"state":"INPROGRESS","key":"l"},{"state":"SUCCESSFUL","key":"b"}]}`)
+		case strings.HasSuffix(p, "/pullrequests/4/conflicts"):
+			http.Redirect(w, r, "/2.0/repositories/w/r/file-conflicts/c0ffee4..main", http.StatusFound)
+		case strings.Contains(p, "/file-conflicts/"):
+			fmt.Fprint(w, `{"values":[]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := branchpr.NewBitbucket(func() (string, error) { return "Bearer t", nil })
+	c.Endpoint = srv.URL
+	old := sessionBBPRs
+	sessionBBPRs = c
+	defer func() { sessionBBPRs = old }()
+
+	src := &watch.Bitbucket{Read: watchBitbucketPR}
+	_, cur, hint, err := src.Poll(context.Background(), "bitbucket:w/r#4", nil, nil)
+	if err != nil || hint.View == nil {
+		t.Fatalf("poll: %v %+v", err, hint.View)
+	}
+	want := watch.ViewChecks{State: watch.ChecksRunning, Total: 3, Pending: 1, Failed: 1}
+	if v := hint.View; v.Title != "A title" || v.State != watch.ViewOpen || v.Merge != watch.MergeMergeable || v.Checks != want || v.ReadAt.IsZero() {
+		t.Fatalf("view = %+v", v)
+	}
+	mu.Lock()
+	first := append([]string(nil), paths...)
+	mu.Unlock()
+	if len(first) != 4 {
+		t.Fatalf("first poll asked %v, want the pull request, its statuses and its conflicts (one redirect) only", first)
+	}
+	_, _, again, err := src.Poll(context.Background(), "bitbucket:w/r#4", cur, nil)
+	mu.Lock()
+	n := len(paths)
+	mu.Unlock()
+	if err != nil || n != len(first) || !reflect.DeepEqual(again.View, hint.View) {
+		t.Fatalf("second poll: err=%v requests %d -> %d view=%+v", err, len(first), n, again.View)
 	}
 }

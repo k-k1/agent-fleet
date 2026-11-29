@@ -74,10 +74,23 @@ type PR struct {
 	// (Bitbucket; "" on GitHub, whose watch source reads REST itself), so a re-run on the same
 	// commit is a new result for a watch. Never on the wire.
 	ChecksDigest string `json:"-"`
+	// ChecksCount counts the statuses of the head (Bitbucket; zero on GitHub, whose watch source
+	// reads REST itself). FailingChecks is by name and bounded, this is the real number. Never on
+	// the wire.
+	ChecksCount ChecksCount `json:"-"`
 	// ObservedAt is when the call that answered was sent (the cache's entry time), set as the
 	// answer is stored. A PR link records it with the facts it read here (ADR 0143 decision 4).
 	// Never on the wire.
 	ObservedAt time.Time `json:"-"`
+}
+
+// ChecksCount is the statuses of a head commit as counted. Total and Pending are known only when
+// Complete (no page of statuses was left unread); Failed is then exact, otherwise a lower bound.
+// ReadFailed says the statuses could not be read at all, so no count is an observation.
+type ChecksCount struct {
+	Total, Failed, Pending int
+	Complete               bool
+	ReadFailed             bool
 }
 
 // Check is one failed check of a PR's head commit. URL is the provider's, unchecked: whoever

@@ -130,6 +130,11 @@ type bbCursor struct {
 	ConflictWas     bool `json:"conflict_was,omitempty"`
 	CloseEpisode    int  `json:"close_episode,omitempty"`
 	ClosedWas       bool `json:"closed_was,omitempty"`
+	// ViewHead, ViewChecks and ViewMerge are the CI and merge state the last view of an open PR
+	// showed, for the head it showed them on: a read that could not refresh one keeps it.
+	ViewHead   string     `json:"view_head,omitempty"`
+	ViewChecks ViewChecks `json:"view_checks,omitempty"`
+	ViewMerge  string     `json:"view_merge,omitempty"`
 }
 
 // MaxSubscriptions bounds the live Bitbucket watches of a workspace: a watched open PR the list
@@ -180,11 +185,12 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 	switch pr.State {
 	case "merged":
 		out, _ := json.Marshal(cur)
-		return []Event{ev("pr.merged", "merged", ref+" was merged.", nil)}, out, Hint{After: bbSettledAfter, Settled: true}, nil
+		return []Event{ev("pr.merged", "merged", ref+" was merged.", nil)}, out,
+			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewMerged, ReadAt: pr.ObservedAt}}, nil
 	case "closed":
 		out, _ := json.Marshal(cur)
 		return []Event{ev("pr.closed", fmt.Sprintf("closed:%d", cur.CloseEpisode), ref+" was declined or superseded.", nil)}, out,
-			Hint{After: bbSettledAfter, Settled: true}, nil
+			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewClosed, ReadAt: pr.ObservedAt}}, nil
 	}
 
 	var events []Event
@@ -249,6 +255,67 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 	if pr.ChangesRequested {
 		events = append(events, ev("pr.review.changes_requested", fmt.Sprintf("%d", cur.CREpisode), fmt.Sprintf("Changes were requested on %s.", ref), nil))
 	}
+	view := bbOpenView(pr, &cur)
 	out, _ := json.Marshal(cur)
-	return events, out, Hint{After: bbOpenAfter}, nil
+	return events, out, Hint{After: bbOpenAfter, View: view}, nil
+}
+
+// bbOpenView is the row's snapshot of an open PR, and records in cur what it showed. Bitbucket's
+// UNKNOWN mergeability and a status list that could not be read are failed reads, not answers:
+// they keep what the last view showed for the same head and say the view is stale. The count of
+// checks is known only when every page of statuses was read; otherwise just the failures seen.
+func bbOpenView(pr *branchpr.PR, cur *bbCursor) *SubjectView {
+	v := &SubjectView{Title: pr.Title, State: ViewOpen, Merge: MergeUnknown, ReadAt: pr.ObservedAt}
+	if pr.Draft {
+		v.State = ViewDraft
+	}
+	switch pr.Mergeable {
+	case "MERGEABLE":
+		v.Merge = MergeMergeable
+	case "CONFLICTING":
+		v.Merge = MergeConflict
+	}
+	n := pr.ChecksCount
+	v.Checks.Failed = max(n.Failed, len(pr.FailingChecks))
+	v.Checks.Pending = n.Pending
+	if n.Complete {
+		v.Checks.Total = n.Total
+	} else {
+		v.Checks.Partial = pr.Checks != "" // a page of statuses was left unread
+	}
+	switch {
+	case v.Checks.Partial:
+		// What was observed: running only when a build was seen running, failed only when one
+		// was seen failed.
+		switch {
+		case n.Pending > 0:
+			v.Checks.State = ChecksRunning
+		case v.Checks.Failed > 0:
+			v.Checks.State = ChecksFailed
+		default:
+			v.Checks.State = ChecksPartial
+		}
+	case pr.ChecksPending:
+		v.Checks.State = ChecksRunning
+	case pr.Checks == "failure":
+		v.Checks.State = ChecksFailed
+	case pr.Checks == "success":
+		v.Checks.State = ChecksPassed
+	}
+	same := pr.Head != "" && cur.ViewHead == pr.Head
+	if n.ReadFailed {
+		v.Stale = true
+		v.Checks = ViewChecks{}
+		if same {
+			v.Checks = cur.ViewChecks
+		}
+	}
+	if pr.Mergeable == "UNKNOWN" {
+		v.Stale = true
+		if same {
+			v.Merge = cur.ViewMerge
+		}
+	}
+	cur.ViewHead, cur.ViewChecks, cur.ViewMerge = pr.Head, v.Checks, v.Merge
+	return v
 }

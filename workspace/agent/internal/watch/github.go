@@ -165,6 +165,9 @@ type ghCursor struct {
 	// ThreadEpisode counts the times the unresolved threads went back to zero, and ThreadHigh is
 	// the most seen since: the version of pr.review.threads_unresolved, so a rise is news and a
 	// fall is not.
+	// ViewV is the cursor's format: 0 predates the pull request's title being kept, so its cached
+	// answer has an ETag but no title, and a 304 would keep it that way.
+	ViewV         int `json:"view_v,omitempty"`
 	ThreadEpisode int `json:"thread_episode,omitempty"`
 	ThreadHigh    int `json:"thread_high,omitempty"`
 	ThreadFails   int `json:"thread_fails,omitempty"` // consecutive failed threads reads
@@ -175,6 +178,8 @@ type ghCursor struct {
 	ReviewPages map[string]ghCached[[]ghReview]  `json:"review_pages,omitempty"`
 }
 
+const ghViewV = 1
+
 type ghCached[T any] struct {
 	Key  string `json:"key,omitempty"` // the path asked; a new head SHA is a new key
 	ETag string `json:"etag,omitempty"`
@@ -182,6 +187,7 @@ type ghCached[T any] struct {
 }
 
 type ghPull struct {
+	Title          string `json:"title"`
 	State          string `json:"state"`
 	Merged         bool   `json:"merged"`
 	Draft          bool   `json:"draft"`
@@ -247,9 +253,13 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 	// The pull request itself missing or unreadable is ErrGone (the Actions source's definition:
 	// 404, 403 that is not a rate limit, 410; a 5xx or a rate limit never is). The other reads
 	// stay plain errors: a 404 on a head SHA's checks is a force-push, not a vanished PR.
+	if cur.ViewV < ghViewV {
+		cur.Pull.ETag = "" // one full read of the pull request fills the title in
+	}
 	if err := actionsGet(g, ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, n), &cur.Pull, gonePull); err != nil {
 		return nil, raw, Hint{}, err
 	}
+	cur.ViewV = ghViewV
 	pr := cur.Pull.Val
 	at := g.clock()
 	ev := func(typ, version, summary string, data []DataItem) Event {
@@ -259,15 +269,18 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 	if pr.Merged || pr.State == "closed" {
 		out, _ := json.Marshal(cur)
 		if pr.Merged {
-			return []Event{ev("pr.merged", "merged", ref+" was merged.", nil)}, out, Hint{After: ghSettledAfter, Settled: true}, nil
+			return []Event{ev("pr.merged", "merged", ref+" was merged.", nil)}, out,
+				Hint{After: ghSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewMerged}}, nil
 		}
-		return []Event{ev("pr.closed", "closed:"+pr.ClosedAt, ref+" was closed without merging.", nil)}, out, Hint{After: ghSettledAfter, Settled: true}, nil
+		return []Event{ev("pr.closed", "closed:"+pr.ClosedAt, ref+" was closed without merging.", nil)}, out,
+			Hint{After: ghSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewClosed}}, nil
 	}
 
 	head := pr.Head.SHA
 	busy := pr.Mergeable == nil
 	checksOK := true
 	var events []Event
+	var checks ViewChecks
 	if head != "" {
 		if err := g.cached(ctx, fmt.Sprintf("/repos/%s/commits/%s/check-runs?per_page=100", repo, head), &cur.Runs); err != nil {
 			return nil, raw, Hint{}, err
@@ -280,6 +293,10 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			return nil, raw, Hint{}, err
 		}
 		cs := summarizeChecks(runs, status)
+		// Pages the read stopped short of (the page limit) may hold a failing or running check: the
+		// view says it is partial and never "passed", and counts only what it observed.
+		unread := max(0, runs.Total-len(runs.Runs)) + max(0, status.Total-len(status.Statuses))
+		checks = cs.view(unread)
 		switch {
 		case cs.pending:
 			busy, checksOK = true, false
@@ -371,11 +388,28 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 
 done:
 	out, _ := json.Marshal(cur)
-	hint := Hint{After: ghOpenAfter, PokeUnserved: unserved}
+	hint := Hint{After: ghOpenAfter, PokeUnserved: unserved, View: ghOpenView(pr, checks)}
 	if busy {
 		hint.After = ghBusyAfter
 	}
 	return events, out, hint, nil
+}
+
+// ghOpenView is the row's snapshot of an open PR. GitHub's mergeable is null while it computes
+// the answer, which is unknown and never "mergeable"; a false that is not "dirty" (blocked by
+// something other than a conflict) is not a conflict either.
+func ghOpenView(pr ghPull, checks ViewChecks) *SubjectView {
+	v := &SubjectView{Title: pr.Title, State: ViewOpen, Merge: MergeUnknown, Checks: checks}
+	if pr.Draft {
+		v.State = ViewDraft
+	}
+	switch {
+	case pr.Mergeable != nil && *pr.Mergeable:
+		v.Merge = MergeMergeable
+	case pr.Mergeable != nil && pr.MergeableState == "dirty":
+		v.Merge = MergeConflict
+	}
+	return v
 }
 
 func short(sha string) string {
@@ -388,6 +422,7 @@ func short(sha string) string {
 type checkSummary struct {
 	total       int
 	pending     bool
+	nPending    int // checks not finished; pending is nPending > 0
 	failed      []DataItem
 	fingerprint string
 }
@@ -405,6 +440,7 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 		cs.total++
 		if r.Status != "completed" {
 			cs.pending = true
+			cs.nPending++
 		} else if failedConclusions[r.Conclusion] {
 			cs.failed = append(cs.failed, DataItem{Text: r.Name, URL: r.HTMLURL})
 		}
@@ -415,6 +451,7 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 		switch s.State {
 		case "pending":
 			cs.pending = true
+			cs.nPending++
 		case "failure", "error":
 			cs.failed = append(cs.failed, DataItem{Text: s.Context, URL: s.TargetURL})
 		}
@@ -424,6 +461,23 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 	h := sha256.Sum256([]byte(strings.Join(parts, "\n")))
 	cs.fingerprint = hex.EncodeToString(h[:6])
 	return cs
+}
+
+// view is the summary as a watch row shows it. A head with no check at all has no state: it must
+// not read as passed.
+func (cs checkSummary) view(unread int) ViewChecks {
+	v := ViewChecks{Total: cs.total + unread, Pending: cs.nPending, Failed: len(cs.failed), Partial: unread > 0}
+	switch {
+	case cs.pending:
+		v.State = ChecksRunning
+	case len(cs.failed) > 0:
+		v.State = ChecksFailed
+	case unread > 0:
+		v.State = ChecksPartial
+	case cs.total > 0:
+		v.State = ChecksPassed
+	}
+	return v
 }
 
 // changesRequested is the newest review id among reviewers whose latest decisive review asks for

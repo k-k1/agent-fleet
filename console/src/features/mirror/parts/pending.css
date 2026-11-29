@@ -458,6 +458,58 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A pull request row also shows the PR title (shrinks first, ellipsised) and what the latest read
+   saw as chips. The row may wrap so the End button stays on a narrow layout. */
+.mirror-watches .mw-pr {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.mirror-watches .mw-id {
+  /* Reference and title in one shrinkable group: the row wraps on this group's basis, not on a
+     long reference's full width. */
+  flex: 1 1 12rem;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+}
+.mirror-watches .mw-id .mw-ref {
+  flex: 0 1 auto;
+  max-width: 70%;
+  margin-right: 0;
+}
+.mirror-watches .mw-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.mirror-watches .mw-chips {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+.mirror-watches .mw-chips.mw-stale {
+  align-items: center;
+  color: var(--warn);
+}
+.mirror-watches .mw-chip {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 6px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.mirror-watches .mw-chip.ok {
+  color: var(--ok);
+}
+.mirror-watches .mw-chip.bad {
+  color: var(--err);
+}
+.mirror-watches .mw-chip.wait {
+  color: var(--warn);
+}
 .mirror-watches .mw-meta {
   flex: none;
   display: flex;

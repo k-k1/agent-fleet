@@ -80,6 +80,10 @@ type SubjectState struct {
 	Gone    int    `json:"gone,omitempty"`
 	LastErr string `json:"last_err,omitempty"`
 	Settled bool   `json:"settled,omitempty"`
+	// View is the latest successful read's snapshot of the subject. A failed read leaves it as
+	// it was, so a transient provider error does not blank a row that still has the error shown.
+	// An old state file has none until the next read.
+	View *SubjectView `json:"view,omitempty"`
 	// PokedAt is when a webhook poke last brought this subject's read forward and no read has
 	// followed it yet. The read carries it (PokedSince) so a source behind a cache does not answer
 	// with an entry from before the delivery.
@@ -505,6 +509,9 @@ type Listed struct {
 	LastPoll time.Time `json:"last_poll,omitempty"`
 	NextPoll time.Time `json:"next_poll,omitempty"`
 	LastErr  string    `json:"last_error,omitempty"`
+	// View is the subject as the latest successful read saw it; nil before one, for a source that
+	// shows nothing, and for an ended watch.
+	View *SubjectView `json:"view,omitempty"`
 }
 
 // List returns owner's subscriptions, oldest first.
@@ -522,10 +529,10 @@ func (e *Engine) List(owner string) []Listed {
 			continue
 		}
 		ss := e.state.Subjects[s.Subject]
-		l := Listed{Subscription: s, LastPoll: ss.LastPoll, NextPoll: ss.NextPoll, LastErr: ss.LastErr}
+		l := Listed{Subscription: s, LastPoll: ss.LastPoll, NextPoll: ss.NextPoll, LastErr: ss.LastErr, View: ss.View}
 		if endedPending(s) {
 			// An ended watch reports nothing of the subject, which another watcher may still read.
-			l.LastPoll, l.NextPoll, l.LastErr = time.Time{}, time.Time{}, ""
+			l.LastPoll, l.NextPoll, l.LastErr, l.View = time.Time{}, time.Time{}, "", nil
 		}
 		l.Told, l.Pending = nil, nil
 		out = append(out, l)
@@ -669,6 +676,14 @@ func (e *Engine) Tick(ctx context.Context) {
 		ss.Fails, ss.Gone, ss.LastErr = 0, 0, ""
 		ss.Cursor = p.cursor
 		ss.Settled = p.hint.Settled
+		ss.View = nil
+		if v := p.hint.View; v != nil {
+			c := *v
+			if c.ReadAt.IsZero() {
+				c.ReadAt = now.UTC()
+			}
+			ss.View = &c
+		}
 		after := p.hint.After
 		if after <= 0 {
 			after = time.Minute

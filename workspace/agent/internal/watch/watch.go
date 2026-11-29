@@ -59,6 +59,61 @@ type Hint struct {
 	// PokeUnserved says the read could not refresh what a poke was about (it still succeeded
 	// for the rest), so the engine keeps the poke time for the next read.
 	PokeUnserved bool
+	// View is what the read saw of the subject, for the member's watch row. nil: this source has
+	// nothing to show. It is built from the reads the poll already made; a source never makes a
+	// request for it.
+	View *SubjectView
+}
+
+// Subject states and merge states a SubjectView carries.
+const (
+	ViewOpen   = "open"
+	ViewDraft  = "draft"
+	ViewMerged = "merged"
+	ViewClosed = "closed"
+
+	MergeMergeable = "mergeable"
+	MergeConflict  = "conflict"
+	MergeUnknown   = "unknown"
+
+	ChecksPassed  = "passed"
+	ChecksFailed  = "failed"
+	ChecksRunning = "running"
+	// ChecksPartial: some checks were not read (a page limit) and none of those read is running
+	// or failed, so the CI is neither known to have passed nor to be running.
+	ChecksPartial = "partial"
+)
+
+// SubjectView is a source-neutral snapshot of a watched pull request as the latest successful
+// read saw it. Title is provider text written by the PR's author.
+type SubjectView struct {
+	Title string `json:"title,omitempty"`
+	// State is one of the View* constants; Merge one of the Merge* constants, "" for a PR that is
+	// no longer open (mergeability says nothing then).
+	State  string     `json:"state,omitempty"`
+	Merge  string     `json:"merge,omitempty"`
+	Checks ViewChecks `json:"checks,omitempty"`
+	// ReadAt is when the provider's answer behind this view was read. The engine stamps the poll's
+	// time when the source leaves it zero; a source that reuses a cached answer (Bitbucket) says
+	// when that answer was read, so a cache hit does not make an old view look new.
+	ReadAt time.Time `json:"read_at,omitempty"`
+	// Stale says part of the view (CI or merge state) could not be refreshed on this read and is
+	// what an earlier read saw.
+	Stale bool `json:"stale,omitempty"`
+}
+
+// ViewChecks is the head commit's CI. State is "" when nothing ran, so it never reads as green.
+// Total and Pending are 0 when the provider's read does not count them (Bitbucket), Failed is
+// then the failing checks the read named.
+//
+// Partial says some checks were left unread: Pending and Failed are then what was observed (a
+// lower bound), never a claim about the rest, and Total is what the provider reported.
+type ViewChecks struct {
+	State   string `json:"state,omitempty"`
+	Total   int    `json:"total,omitempty"`
+	Pending int    `json:"pending,omitempty"`
+	Failed  int    `json:"failed,omitempty"`
+	Partial bool   `json:"partial,omitempty"`
 }
 
 // Resolved is what Resolve made of a reference.
