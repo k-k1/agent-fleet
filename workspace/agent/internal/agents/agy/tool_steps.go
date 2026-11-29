@@ -37,8 +37,8 @@ type toolCall struct {
 // withToolCall names a result step the transcript left as an unclassified GENERIC from
 // the call that produced it. Only two calls are known: read_file (the path comes from
 // the call, and the result must carry the read template) and call_mcp_tool (server,
-// tool and arguments come from the call). Anything else stays as it was, so a
-// mispaired step can at worst keep its GENERIC label.
+// tool and arguments come from the call). Anything else stays as it was. The caller
+// (nameToolSteps) decides whether the call provably belongs to the step.
 func withToolCall(p transcript.Part, c toolCall) transcript.Part {
 	if p.Tool != "GENERIC" || p.Info != "" || p.File != "" {
 		return p

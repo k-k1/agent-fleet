@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // A condensed fixture from a real transcript_full.jsonl. One conversation walks all four
@@ -309,6 +311,79 @@ func TestTranscriptKeepsUnprovenResultsGeneric(t *testing.T) {
 	for i, p := range turns[0].Parts {
 		if p.Tool != "GENERIC" || p.Info != "" {
 			t.Errorf("part %d = %+v, want an unclassified GENERIC", i, p)
+		}
+	}
+}
+
+func stepRow(idx int, typ, body, extra string) string {
+	b, _ := json.Marshal(body)
+	idxField := ""
+	if idx >= 0 {
+		idxField = `"step_index":` + strconv.Itoa(idx) + ","
+	}
+	return `{` + idxField + `"source":"MODEL","type":"` + typ + `","content":` + string(b) + extra + "}\n"
+}
+
+const twoMCPCalls = `,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"s","ToolName":"a","Arguments":{}}},{"name":"call_mcp_tool","args":{"ServerName":"s","ToolName":"b","Arguments":{}}}]`
+
+func toolNames(turns []transcript.Turn) []string {
+	var out []string
+	for _, tn := range turns {
+		for _, p := range tn.Parts {
+			if p.Kind == "tool" {
+				out = append(out, p.Tool)
+			}
+		}
+	}
+	return out
+}
+
+// Results are named only when exactly one tool step per call follows the planner with
+// nothing in between; every other shape stays GENERIC.
+func TestTranscriptNamesResultsOnlyWhenAttributable(t *testing.T) {
+	two := twoMCPCalls
+	cases := []struct {
+		name  string
+		log   string
+		users []int
+		want  []string
+	}{
+		{"both results present", stepRow(10, "PLANNER_RESPONSE", "", two) + stepRow(11, "GENERIC", "x", "") + stepRow(12, "GENERIC", "y", ""),
+			nil, []string{"mcp__s__a", "mcp__s__b"}},
+		// A was rejected and left no result: B's result closes up under #11 and must not read as A.
+		{"one result for two calls", stepRow(10, "PLANNER_RESPONSE", "", two) + stepRow(11, "GENERIC", "y", ""),
+			nil, []string{"GENERIC"}},
+		// A prompt recorded only in the DB sits at #11; #12 belongs to the next turn.
+		{"DB-only prompt after the planner", stepRow(10, "PLANNER_RESPONSE", "", two) + stepRow(12, "GENERIC", "z", ""),
+			[]int{11}, []string{"GENERIC"}},
+		{"DB prompt between the results", stepRow(10, "PLANNER_RESPONSE", "", two) + stepRow(11, "GENERIC", "x", "") + stepRow(13, "GENERIC", "z", ""),
+			[]int{12}, []string{"GENERIC", "GENERIC"}},
+		// An old planner rewritten after a newer prompt and planner keeps its own results only.
+		{"late rewrite of an old planner", stepRow(10, "PLANNER_RESPONSE", "", two) + stepRow(11, "GENERIC", "x", "") + stepRow(12, "GENERIC", "y", "") +
+			`{"step_index":13,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"hi"}` + "\n" + stepRow(14, "GENERIC", "w", "") +
+			stepRow(10, "PLANNER_RESPONSE", "", two),
+			nil, []string{"mcp__s__a", "mcp__s__b", "GENERIC"}},
+		{"synthetic indexes", stepRow(-1, "PLANNER_RESPONSE", "", two) + stepRow(-1, "GENERIC", "x", "") + stepRow(-1, "GENERIC", "y", ""),
+			nil, []string{"GENERIC", "GENERIC"}},
+	}
+	for _, c := range cases {
+		turns := parseTranscript(strings.NewReader(c.log), c.users, nil, nil)
+		if got := toolNames(turns); !slices.Equal(got, c.want) {
+			t.Errorf("%s: tools = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A tool_calls value that is not a list, or holds a malformed element, costs only the
+// naming: the planner's text and the turn index survive.
+func TestTranscriptSurvivesMalformedToolCalls(t *testing.T) {
+	for _, extra := range []string{`,"tool_calls":{"name":"x"}`, `,"tool_calls":[{"name":7}]`, `,"tool_calls":"x"`} {
+		turns := parseTranscript(strings.NewReader(stepRow(4, "PLANNER_RESPONSE", "answer text", extra)+stepRow(5, "GENERIC", "out", "")), nil, nil, nil)
+		if len(turns) != 1 || turns[0].Text != "answer text" || turns[0].Idx != 9 || len(turns[0].Parts) != 2 {
+			t.Errorf("%s: turns = %+v", extra, turns)
+		}
+		if got := toolNames(turns); !slices.Equal(got, []string{"GENERIC"}) {
+			t.Errorf("%s: tools = %v", extra, got)
 		}
 	}
 }
