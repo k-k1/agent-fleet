@@ -140,6 +140,15 @@ describe("row states", () => {
     expect(items).toEqual([...scopes].sort());
   });
 
+  it("connected: repeated scopes keep their rows, so the rows equal the count in the summary", async () => {
+    // 13 entries, one distinct scope: still the disclosure with 13 rows.
+    setStatus({ state: "connected", scopes: Array.from({ length: 13 }, () => "dup.read") });
+    await mount(row());
+    const list = host!.querySelector<HTMLDetailsElement>('[data-testid="mcp-scope-list"]')!;
+    expect(list.querySelector("summary")!.textContent).toBe("Scopes (13)");
+    expect(list.querySelectorAll("li")).toHaveLength(13);
+  });
+
   it("connected: public probe metadata offers no second sign-in", async () => {
     setStatus({ state: "connected", sharedWith: ["Drive"] });
     await mount(row({ probe: {

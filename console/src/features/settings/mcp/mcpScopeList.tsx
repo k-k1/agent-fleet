@@ -5,9 +5,6 @@ import type { MsgKey } from "../../../lib/i18n/index.ts";
 // hundred) otherwise turns one row of the MCP list into a screenful of scope names.
 export const SCOPE_INLINE_MAX = 12;
 
-// One row per scope: Google's URL scopes are long enough that a space-joined run wraps mid-URL.
-const sortedScopes = (scopes: string[]) => Array.from(new Set(scopes)).sort();
-
 // One OAuth scope list on an MCP server row. Short lists stay on one line as "<label>: a b c";
 // long ones become a closed disclosure whose summary carries the count, opened to read them all.
 export function ScopeList({
@@ -31,7 +28,8 @@ export function ScopeList({
     <details className={`mcp-scopes ${className || ""}`.trim()} data-testid="mcp-scope-list">
       <summary>{tr(summaryKey, { n: scopes.length })}</summary>
       <ul className={`mono mcp-scopes-list ${monoClassName || ""}`.trim()}>
-        {sortedScopes(scopes).map((scope) => <li key={scope}>{scope}</li>)}
+        {/* A repeated entry keeps its row (index key), so the rows always equal the count in the summary. */}
+        {[...scopes].sort().map((scope, i) => <li key={`${i}:${scope}`}>{scope}</li>)}
       </ul>
     </details>
   );
