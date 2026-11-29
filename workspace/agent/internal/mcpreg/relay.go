@@ -428,6 +428,9 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 		// An unnamed 403 still records a named step-up, as it always did, for the same sign-in only.
 		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"), gen, resource)
 	}
+	// A Google server's answers are read for its disabled-service answer, a 200 (relay_refusal.go);
+	// judged from the address the call went to, which is already checked against the sign-in.
+	google := googleHost(resource)
 	var watch *respWatch
 	if len(callID) > 0 {
 		if resp.StatusCode/100 == 2 && resp.StatusCode != http.StatusOK {
@@ -444,20 +447,37 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); resp.StatusCode == http.StatusOK && mt == "text/event-stream" && !contentEncoded(resp.Header) {
 			watch = newRespWatch(callID)
 			watch.guardElicit = guardElicit
+			watch.classify = google
 		}
 	}
 	// A refusal is resolved by a success of the request it answered, read from the answer: an
 	// initialize, a notification, an error or another tool says nothing about it.
 	if watch == nil && resp.StatusCode == http.StatusOK && key != "" && len(callID) > 0 && !contentEncoded(resp.Header) {
-		if lr := LastRefusal(id); lr != nil && lr.key == key {
+		if google || relayHasRefusalFor(id, key) {
 			mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 			watch = newObserveWatch(callID, mt == "text/event-stream")
+			watch.classify = google
+		}
+	}
+	if watch != nil && resp.StatusCode == http.StatusOK {
+		// Settled once, as soon as the answer for the call has been read: a stream the upstream keeps
+		// open after it, or one that breaks, must not leave the row as it was.
+		watch.onAnswered = func() {
+			switch {
+			case watch.succeeded:
+				resolveRefusal(id, key, gen, resource)
+			case watch.disabled && key != "":
+				noteRefusal(id, disabledRefusal(watch.disabledService), key, gen, resource)
+			}
 		}
 	}
 	relayCopyResponse(w, r, resp, watch)
-	if watch != nil && watch.succeeded && resp.StatusCode == http.StatusOK {
-		resolveRefusal(id, key, gen, resource)
-	}
+}
+
+// relayHasRefusalFor reports whether server id shows a refusal of the request key.
+func relayHasRefusalFor(id, key string) bool {
+	lr := LastRefusal(id)
+	return lr != nil && lr.key == key
 }
 
 const relayRedirectMsg = "the MCP server answered with a redirect, which the relay does not follow; check the registered URL"
