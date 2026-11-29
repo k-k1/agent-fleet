@@ -77,6 +77,8 @@ If you registered a client for Agent Fleet at the server's authorization server,
 - Each scope is one word without quotes, backslashes or commas. Joined with single spaces, and with ` offline_access` added unless you listed it, they must fit in 1024 bytes
 - Members already signed in keep the scopes they granted until they sign in again. A scope you add shows "**More permission needed**" on their row, and the server keeps working with what was granted. Signing in again requests this list together with what was granted and what the server asked for
 
+"**Sign-in group name**" is optional. When several distributions share one sign-in (below), members see a card for the group; a name here, such as "Google Workspace", becomes its heading above the list of servers. The name is shown only when every enabled distribution of the group carries the same one, so set the same name on each. It only names the group: which servers share a sign-in depends on the client, never on this text. It is at most 64 characters.
+
 Under **Tool confirmations**, select **Show confirmation cards in the Console** if the server uses
 MCP confirmation forms with a fixed list of choices for every field. This setting is off by default.
 A form that asks for typed text ends the call with an error. See [Answer an MCP confirmation card](../user/integrations/mcp-servers.md#answer-an-mcp-confirmation-card).
@@ -102,7 +104,7 @@ These changes cut every member's sign-in, and members sign in again.
 2. Under Google Auth Platform → **Clients**, create a **Web application** OAuth client and select **Use this client for an AI-powered agent**. Add `{PUBLIC_BASE_URL}/oauth2/mcp/callback` under **Authorized redirect URIs**, replacing `{PUBLIC_BASE_URL}` with your Agent Fleet deployment's public URL. The preset displays the redirect URI when the deployment has configured its public URL.
 3. Open Tenant settings → **Operations** → **MCP distribution** → **Google Workspace preset**. Enter the client ID and secret, choose the services, and review the requested scopes. **Read-only** is the default. **Standard** adds selected write scopes for Gmail drafts, Drive files, Docs, Sheets, Slides, Calendar events, and Chat messages. Google limits available tools on the endpoints used by the preset.
 4. Use **Test connection** on a selected service to check it from your current workspace. If Google publishes both a public tool list and OAuth metadata, the test shows **Connected** and **OAuth metadata found** together.
-5. Press **Distribute**. The preset creates one ordinary OAuth definition per selected service. Members use one Google sign-in for the group when Google accepts the shared request. You can open each server's row later to edit it individually.
+5. Press **Distribute**. The preset creates one ordinary OAuth definition per selected service. Members use one Google sign-in for the group when Google accepts the shared request. You can open each server's row later to edit it individually. The preset names the group "Google Workspace". Pressing **Distribute** again with the same services over distributions made before the name existed fills the name in and changes nothing else.
 
 The preset uses `/mcp/v1self` for services that offer it. People API and Google Classroom use `/mcp/v1` with read-only scopes in both bundles. People API, Google Classroom, and Universal Search require Google's Developer Preview access. [Supported products and endpoints](https://developers.google.com/workspace/guides/configure-mcp-servers#supported-products)
 

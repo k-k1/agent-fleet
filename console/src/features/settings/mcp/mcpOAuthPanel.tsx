@@ -476,6 +476,11 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
       data-testid={group ? "mcp-oauth-group-panel" : "mcp-oauth-panel"}
       data-state={state}
     >
+      {group && status?.groupLabel && (
+        <div data-testid="mcp-oauth-group-name">
+          <strong>{status.groupLabel}</strong>
+        </div>
+      )}
       {group && (
         <div className="muted" id={group.headingId} data-testid="mcp-oauth-group-members">
           {tr("mcp.oauth_group_members", { count: group.names.length, names: group.names.join(", ") })}

@@ -74,7 +74,10 @@ func TestFetchTenantKeepsDistributedOAuthOptions(t *testing.T) {
 	if gmail.Elicitation != ElicitationRelay {
 		t.Fatalf("gmail elicitation = %q, want %q", gmail.Elicitation, ElicitationRelay)
 	}
-	if plain := byName["wiki"]; plain.Auth != "" || len(plain.Scopes) != 0 || plain.Elicitation != "" {
+	if gmail.GroupLabel != "Google Workspace" {
+		t.Fatalf("gmail group label = %q", gmail.GroupLabel)
+	}
+	if plain := byName["wiki"]; plain.GroupLabel != "" || plain.Auth != "" || len(plain.Scopes) != 0 || plain.Elicitation != "" {
 		t.Fatalf("wiki = %+v, want a static-header definition without OAuth options", plain)
 	}
 }

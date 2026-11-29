@@ -55,6 +55,8 @@ export interface OAuthStatus {
   // The shared sign-in this server belongs to, equal for its members (also before anyone has
   // signed in); absent for a server that signs in on its own. An opaque digest, never shown.
   grantGroup?: string;
+  // The tenant's name for that group, sent only when every enabled member agrees on it. Display only.
+  groupLabel?: string;
   // The last 403 the upstream gave a call of this server, until a later call went through: a server
   // can read "connected" and still be refused.
   lastRefusal?: Refusal;
@@ -83,6 +85,7 @@ export function normalizeStatus(body: unknown, serverId: string): OAuthStatus {
       ? (raw.sharedWith as unknown[]).filter((x): x is string => typeof x === "string")
       : undefined,
     grantGroup: typeof raw?.grantGroup === "string" && raw.grantGroup !== "" ? raw.grantGroup : undefined,
+    groupLabel: typeof raw?.groupLabel === "string" && raw.groupLabel.trim() !== "" ? raw.groupLabel.trim() : undefined,
     lastRefusal: asRefusal(raw?.lastRefusal),
     pendingRegistration: asRegistration(raw?.pendingRegistration),
   };

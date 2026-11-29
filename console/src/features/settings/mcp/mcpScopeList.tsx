@@ -27,7 +27,10 @@ export function ScopeList({
   return (
     <details className={`mcp-scopes ${className || ""}`.trim()} data-testid="mcp-scope-list">
       <summary>{tr(summaryKey, { n: scopes.length })}</summary>
-      <div className={`mono mcp-scopes-mono ${monoClassName || ""}`.trim()}>{scopes.join(" ")}</div>
+      <ul className={`mono mcp-scopes-list ${monoClassName || ""}`.trim()}>
+        {/* A repeated entry keeps its row (index key), so the rows always equal the count in the summary. */}
+        {[...scopes].sort().map((scope, i) => <li key={`${i}:${scope}`}>{scope}</li>)}
+      </ul>
     </details>
   );
 }

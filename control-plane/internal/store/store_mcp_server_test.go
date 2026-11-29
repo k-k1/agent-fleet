@@ -18,6 +18,7 @@ func TestMCPServerOAuthClientSQLite(t *testing.T) {
 	defer st.Close()
 	checkMCPServerOAuthClient(t, st)
 	t.Run("batch rollback", func(t *testing.T) { checkCreateMCPServersRollsBack(t, st) })
+	t.Run("label only", func(t *testing.T) { checkLabelMCPServers(t, st) })
 	t.Run("concurrent names", func(t *testing.T) { checkMCPServerConcurrentNames(t, st) })
 }
 
@@ -33,6 +34,7 @@ func TestMCPServerOAuthClientPostgres(t *testing.T) {
 	defer st.Close()
 	checkMCPServerOAuthClient(t, st)
 	t.Run("batch rollback", func(t *testing.T) { checkCreateMCPServersRollsBack(t, st) })
+	t.Run("label only", func(t *testing.T) { checkLabelMCPServers(t, st) })
 	t.Run("concurrent names", func(t *testing.T) { checkMCPServerConcurrentNames(t, st) })
 	t.Run("tenant deletion lock order", func(t *testing.T) { checkMCPServerTenantDeleteOrder(t, st) })
 }
@@ -55,8 +57,8 @@ func checkMCPServerOAuthClient(t *testing.T, st *SQL) {
 		Targets: "sessions", TimeoutMS: 0, Enabled: true, Auth: "oauth",
 		OAuthIssuer: "https://as.example.com", OAuthClientID: "af-client",
 		OAuthSecretEnc: "sealed", OAuthKeyRef: "k1", OAuthScopes: "openid email",
-		Elicitation: "relay",
-		CreatedBy:   "I1", CreatedAt: now, UpdatedAt: now,
+		Elicitation: "relay", GroupLabel: "Google Workspace",
+		CreatedBy: "I1", CreatedAt: now, UpdatedAt: now,
 	}
 	if err := st.CreateMCPServer(ctx, m); err != nil {
 		t.Fatal(err)
@@ -66,14 +68,14 @@ func checkMCPServerOAuthClient(t *testing.T, st *SQL) {
 		t.Fatalf("get = %v %v", ok, err)
 	}
 	if got.Auth != "oauth" || got.OAuthIssuer != m.OAuthIssuer || got.OAuthClientID != m.OAuthClientID ||
-		got.OAuthSecretEnc != "sealed" || got.OAuthKeyRef != "k1" || got.OAuthScopes != "openid email" || got.Elicitation != "relay" {
+		got.OAuthSecretEnc != "sealed" || got.OAuthKeyRef != "k1" || got.OAuthScopes != "openid email" || got.Elicitation != "relay" || got.GroupLabel != "Google Workspace" {
 		t.Fatalf("after create = %+v", got)
 	}
 
 	// Dropping to a public client clears the secret and its key.
 	got.OAuthClientID, got.OAuthSecretEnc, got.OAuthKeyRef = "af-public", "", ""
 	got.OAuthScopes = "https://www.googleapis.com/auth/drive.readonly openid"
-	got.Elicitation = ""
+	got.Elicitation, got.GroupLabel = "", "Workspace"
 	if err := st.UpdateMCPServer(ctx, got); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +84,7 @@ func checkMCPServerOAuthClient(t *testing.T, st *SQL) {
 		t.Fatalf("list = %+v %v", list, err)
 	}
 	if l := list[0]; l.OAuthIssuer != m.OAuthIssuer || l.OAuthClientID != "af-public" || l.OAuthSecretEnc != "" || l.OAuthKeyRef != "" ||
-		l.OAuthScopes != "https://www.googleapis.com/auth/drive.readonly openid" || l.Elicitation != "" {
+		l.OAuthScopes != "https://www.googleapis.com/auth/drive.readonly openid" || l.Elicitation != "" || l.GroupLabel != "Workspace" {
 		t.Fatalf("after update = %+v", l)
 	}
 }
@@ -101,6 +103,128 @@ func checkCreateMCPServersRollsBack(t *testing.T, st *SQL) {
 	}
 	if rows, err := st.ListMCPServers(ctx, first.TenantID); err != nil || len(rows) != 0 {
 		t.Fatalf("partial batch: %d rows, err=%v", len(rows), err)
+	}
+}
+
+// LabelMCPServers writes the label column alone and only over rows that still match; one row that
+// does not match rolls the whole set back.
+func checkLabelMCPServers(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "labels", "Labels")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(id, name string) MCPServerRow {
+		return MCPServerRow{ID: id, TenantID: tn.ID, Name: name, Transport: "http", URL: "https://" + name + ".example.com/mcp",
+			Auth: "oauth", OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Enabled: true}
+	}
+	a, b := mk("a", "a"), mk("b", "b")
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{a, b}); err != nil || name != "" {
+		t.Fatalf("create: %q %v", name, err)
+	}
+	ta := MCPGroupLabelTarget{ID: "a", Name: "a", URL: a.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Label: "G"}
+	tb := MCPGroupLabelTarget{ID: "b", Name: "b", URL: b.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Label: "G"}
+	// b was edited meanwhile (another URL): nothing is labeled, a included.
+	moved, _, _ := st.GetMCPServer(ctx, tn.ID, "b")
+	moved.URL = "https://moved.example.com/mcp"
+	if err := st.UpdateMCPServer(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{ta, tb}); err != nil || ok {
+		t.Fatalf("stale target: ok=%v err=%v", ok, err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "a"); got.GroupLabel != "" {
+		t.Fatalf("a partial label was kept: %q", got.GroupLabel)
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{ta}); err != nil || !ok {
+		t.Fatalf("label a: ok=%v err=%v", ok, err)
+	}
+	got, _, _ := st.GetMCPServer(ctx, tn.ID, "a")
+	want := a
+	want.GroupLabel, want.UpdatedAt = "G", got.UpdatedAt
+	if got != want {
+		t.Fatalf("more than the label changed: %+v", got)
+	}
+	if ok, _ := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{ta}); ok {
+		t.Fatal("an already labeled row was overwritten")
+	}
+
+	// A target that already has its label is re-checked, not written: a labeled row deleted between
+	// the read and the write stops the others from being labeled (c is unlabeled, d labeled then gone).
+	c, d := mk("c", "c"), mk("d", "d")
+	d.GroupLabel = "G"
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{c, d}); err != nil || name != "" {
+		t.Fatalf("create c,d: %q %v", name, err)
+	}
+	tc := MCPGroupLabelTarget{ID: "c", Name: "c", URL: c.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Label: "G"}
+	td := MCPGroupLabelTarget{ID: "d", Name: "d", URL: d.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Had: "G", Label: "G"}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{tc, td}); err != nil || !ok {
+		t.Fatalf("labeled sibling still valid: ok=%v err=%v", ok, err)
+	}
+	e := mk("e", "e")
+	e.GroupLabel = "G"
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{e}); err != nil || name != "" {
+		t.Fatal(name, err)
+	}
+	te := MCPGroupLabelTarget{ID: "e", Name: "e", URL: e.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Had: "G", Label: "G"}
+	f := mk("f", "f")
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{f}); err != nil || name != "" {
+		t.Fatal(name, err)
+	}
+	tf := MCPGroupLabelTarget{ID: "f", Name: "f", URL: f.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Label: "G"}
+	if err := st.DeleteMCPServer(ctx, tn.ID, "e"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{tf, te}); err != nil || ok {
+		t.Fatalf("a vanished labeled target: ok=%v err=%v", ok, err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "f"); got.GroupLabel != "" {
+		t.Fatalf("f was labeled although the snapshot was stale: %q", got.GroupLabel)
+	}
+
+	// An Absent target is a guard: a row of that name/URL/client that appeared since the read stops the
+	// write (a same-run service that was not selected must stay absent).
+	guard := MCPGroupLabelTarget{Absent: true, Name: "g", URL: "https://g.example.com/mcp", OAuthIssuer: "https://as.example.com", OAuthClientID: "c"}
+	target := func(id string) MCPGroupLabelTarget {
+		r := mk(id, id)
+		if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{r}); err != nil || name != "" {
+			t.Fatal(name, err)
+		}
+		return MCPGroupLabelTarget{ID: id, Name: id, URL: r.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Label: "G"}
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{target("h"), guard}); err != nil || !ok {
+		t.Fatalf("guard with no such row: ok=%v err=%v", ok, err)
+	}
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{mk("g", "g")}); err != nil || name != "" {
+		t.Fatal(name, err)
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{target("i"), guard}); err != nil || ok {
+		t.Fatalf("a guarded row appeared: ok=%v err=%v", ok, err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "i"); got.GroupLabel != "" {
+		t.Fatalf("i labeled despite the guard: %q", got.GroupLabel)
+	}
+
+	// KeepGroupLabel leaves whatever the database holds now: a label saved after the caller read the
+	// row is not put back to the old value.
+	stale, _, _ := st.GetMCPServer(ctx, tn.ID, "f")
+	if ok, _ := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{tf}); !ok {
+		t.Fatal("label f")
+	}
+	stale.Enabled, stale.KeepGroupLabel = false, true
+	if err := st.UpdateMCPServer(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "f"); got.GroupLabel != "G" || got.Enabled {
+		t.Fatalf("keep: label %q enabled %v", got.GroupLabel, got.Enabled)
+	}
+	stale.KeepGroupLabel, stale.GroupLabel = false, ""
+	if err := st.UpdateMCPServer(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "f"); got.GroupLabel != "" {
+		t.Fatalf("explicit clear kept %q", got.GroupLabel)
 	}
 }
 
