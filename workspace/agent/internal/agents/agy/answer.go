@@ -199,25 +199,22 @@ func answerStepsFrom(rd io.Reader) ([]answerStep, error) {
 	var steps []answerStep
 	sc := bufio.NewScanner(rd)
 	sc.Buffer(make([]byte, 0, 64*1024), answerLineLimit)
-	// A last line without its newline may be a row the CLI is still writing.
-	unterminated := false
-	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
-		adv, tok, err := bufio.ScanLines(data, atEOF)
-		if atEOF && tok != nil && len(data) > 0 && data[len(data)-1] != '\n' {
-			unterminated = true
-		}
-		return adv, tok, err
-	})
 	next := 0
+	// Whether the last non-blank line failed to decode: a row the CLI is still writing (with or
+	// without its newline yet) or a corrupt one. A bad row in the middle is skipped, as the
+	// mirror does, but the LAST row decides what the newest answer is, so a snapshot ending in
+	// one is not a result.
+	lastBad := false
 	for sc.Scan() {
-		partial := unterminated
-		var r answerRow
-		if json.Unmarshal(sc.Bytes(), &r) != nil {
-			if partial {
-				return nil, errPartialRow
-			}
+		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
 			continue
 		}
+		var r answerRow
+		if json.Unmarshal(sc.Bytes(), &r) != nil {
+			lastBad = true
+			continue
+		}
+		lastBad = false
 		st := answerStep{index: next, real: r.Index != nil}
 		if r.Index != nil {
 			st.index = *r.Index
@@ -230,14 +227,16 @@ func answerStepsFrom(rd io.Reader) ([]answerStep, error) {
 		case r.Source == "MODEL" && r.Type == "PLANNER_RESPONSE":
 			st.kind = answerStepPlanner
 			st.text = strings.TrimSpace(r.Content)
-			st.calls = hasToolCalls(r.ToolCalls)
+			var isList bool
+			st.calls, isList = toolCallsOf(r.ToolCalls)
 			st.done = r.Status == "" || r.Status == "DONE"
 			st.at = trustedTime(r.CreatedAt)
 			st.model = strings.TrimSpace(r.Model)
-			// created_at, model and tool_calls all come with the builds that record a planner's
-			// calls: a row carrying any of them proves itself, one carrying none is judged by the
-			// steps after it.
-			st.recorded = r.CreatedAt != "" || st.model != "" || len(bytes.TrimSpace(r.ToolCalls)) > 0
+			// created_at, model and a tool_calls list all come with the builds that record a
+			// planner's calls: a row carrying any of them proves itself, one carrying none is
+			// judged by the steps after it. Only a list counts (an empty one is the explicit "no
+			// calls"); null or any other value is not evidence.
+			st.recorded = r.CreatedAt != "" || st.model != "" || isList
 		case r.Type == "SYSTEM_MESSAGE":
 			st.kind = answerStepWake
 		case r.Type == "ERROR_MESSAGE":
@@ -252,20 +251,23 @@ func answerStepsFrom(rd io.Reader) ([]answerStep, error) {
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
+	if lastBad {
+		return nil, errPartialRow
+	}
 	return steps, nil
 }
 
 var errPartialRow = errors.New("agy: transcript ends in a row that is still being written")
 
-// hasToolCalls reports whether a planner row carries at least one call. Anything that is not a
-// non-empty list counts as none, like parseToolCalls.
-func hasToolCalls(raw json.RawMessage) bool {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 {
-		return false
-	}
+// toolCallsOf reads a planner row's tool_calls once: isList is true for a JSON list, empty
+// included, and calls for a list with at least one element. null, a missing field and any
+// other value are neither, like parseToolCalls.
+func toolCallsOf(raw json.RawMessage) (calls, isList bool) {
 	var elems []json.RawMessage
-	return json.Unmarshal(raw, &elems) == nil && len(elems) > 0
+	if json.Unmarshal(bytes.TrimSpace(raw), &elems) != nil || elems == nil {
+		return false, false
+	}
+	return len(elems) > 0, true
 }
 
 type answerCandidate struct {
@@ -323,11 +325,16 @@ func lastAnswerOf(steps []answerStep, inFlight bool, byLabel map[string]string) 
 		}
 	}
 	closeTurn := func(closed bool) {
+		// Only the turn's LAST candidate can be its answer: a later text row replaces an earlier
+		// one, so when that one is not yet confirmed the previous turn's answer stays.
 		for i := len(cands) - 1; i >= 0; i-- {
-			if c := cands[i]; c.valid && (c.proven || closed || !inFlight) {
-				best = agents.Answer{Say: agents.SayLine(c.text), At: c.at, Model: c.model}
-				break
+			if !cands[i].valid {
+				continue
 			}
+			if c := cands[i]; c.proven || closed || !inFlight {
+				best = agents.Answer{Say: agents.SayLine(c.text), At: c.at, Model: c.model}
+			}
+			break
 		}
 		cands = cands[:0]
 	}

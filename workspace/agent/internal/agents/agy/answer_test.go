@@ -744,6 +744,7 @@ func TestCatalogReadersDoNotWaitForAModelsRun(t *testing.T) {
 	case <-read:
 	case <-time.After(5 * time.Second):
 		close(release)
+		<-fetched // let Models() finish before the cache is restored
 		t.Fatal("a catalog read waited for the running `agy models`")
 	}
 	close(release)
@@ -846,5 +847,59 @@ func TestLastAnswerEmptyLogIsAFailedReadUntilItHasContent(t *testing.T) {
 	writeTranscript(t, "conv-1", "transcript_full.jsonl", strings.Join([]string{userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "Back."}.row(t)}, "\n")+"\n")
 	if ans, ok := (agentImpl{}).LastAnswer(m, false); !ok || ans.Say != "Back." {
 		t.Fatalf("after recovery: %+v ok=%v", ans, ok)
+	}
+}
+
+// Within one turn a later text row replaces an earlier one: when the latest is not yet
+// confirmed, the previous turn's answer stays instead of the earlier row of the open turn.
+func TestLastAnswerOfALaterTextRowReplacesTheEarlierOneOfItsTurn(t *testing.T) {
+	got := foldRows(t, true, nil,
+		userRow(t, 0, "a", "", ""), plannerRow{idx: 1, text: "Answer A."}.row(t),
+		userRow(t, 2, "b", "", ""),
+		plannerRow{idx: 3, text: "B, recorded.", model: "m", at: "2026-11-30T10:00:00Z"}.row(t),
+		plannerRow{idx: 4, text: "C, older style."}.row(t))
+	if got.Say != "Answer A." {
+		t.Fatalf("answer = %+v, want the previous turn's: the open turn's latest row is unconfirmed", got)
+	}
+}
+
+// Only a tool_calls LIST is evidence of a build that records calls; an empty one is the explicit
+// "no calls", while null, an object or a string prove nothing.
+func TestLastAnswerOfToolCallsValueKinds(t *testing.T) {
+	for name, tc := range map[string]struct {
+		raw  string // the row's tool_calls member, "" = absent
+		want string
+	}{
+		"absent": {"", "Answer A."}, "null": {`null`, "Answer A."}, "object": {`{"name":"x"}`, "Answer A."},
+		"string": {`"x"`, "Answer A."}, "empty list": {`[]`, "Plain B."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			row := `{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Plain B."`
+			if tc.raw != "" {
+				row += `,"tool_calls":` + tc.raw
+			}
+			row += "}"
+			got := foldRows(t, true, nil, userRow(t, 0, "a", "", ""), plannerRow{idx: 1, text: "Answer A."}.row(t), userRow(t, 2, "b", "", ""), row)
+			if got.Say != tc.want {
+				t.Fatalf("answer = %q, want %q", got.Say, tc.want)
+			}
+		})
+	}
+}
+
+// The LAST row decides the newest answer: a corrupt or half-written final row, newline or not,
+// is no result, and a corrupt row in the middle is skipped.
+func TestLastAnswerCorruptLastRowIsAFailedReadWhateverFollowsIt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := answerMeta(t, "conv-1")
+	head := strings.Join([]string{userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "Mid-turn text.", model: "m"}.row(t), toolRow(t, 2, "DONE")}, "\n") + "\n"
+	good := errorRow(t, 3) + "\n"
+	writeTranscript(t, "conv-1", "transcript_full.jsonl", head+"{\"step_index\":3,\"type\":\"ERROR_ME\n")
+	if ans, ok := (agentImpl{}).LastAnswer(m, false); ok {
+		t.Fatalf("a newline-terminated corrupt last row read as success: %+v", ans)
+	}
+	writeTranscript(t, "conv-1", "transcript_full.jsonl", head+good+"\n")
+	if ans, ok := (agentImpl{}).LastAnswer(m, false); !ok || ans.Say != "" {
+		t.Fatalf("after recovery: %+v ok=%v, want no answer: the error row follows the text", ans, ok)
 	}
 }
