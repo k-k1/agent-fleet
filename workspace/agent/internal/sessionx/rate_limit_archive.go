@@ -58,16 +58,17 @@ func shelvedProvisionally(name string) bool {
 }
 
 // shelveProvisionally is a recreate's shelf write of its old slot. The token it returns is the
-// recreate's hold on the mark; wrote false holds nothing.
+// recreate's hold on the mark; wrote false holds nothing. The mark is taken only once the write is
+// on disk (the sweep reads both under this lock, so the order is not visible to it): a write that
+// fails leaves the mark of a recreate already holding the shelf where it was.
 func shelveProvisionally(name string, shelve func(cur *session.Meta) bool) (session.Meta, shelfToken, bool, error) {
 	mu := rateLimitEpisodeLock(name)
 	mu.Lock()
 	defer mu.Unlock()
 	tok := shelfToken(shelfTokens.Add(1))
-	provisionalShelf.Store(name, tok)
 	m, wrote, err := updateSessionMetaChecked(name, shelve)
-	if !wrote {
-		provisionalShelf.CompareAndDelete(name, tok)
+	if wrote {
+		provisionalShelf.Store(name, tok)
 	}
 	return m, tok, wrote, err
 }
@@ -81,14 +82,17 @@ func unmarkShelvedProvisionally(name string, tok shelfToken) {
 	provisionalShelf.CompareAndDelete(name, tok)
 }
 
-// unshelveProvisionally takes the old slot off the shelf when the successor failed to launch.
+// unshelveProvisionally takes the old slot off the shelf when the successor failed to launch, as
+// long as the recreate still holds the mark. A shelf another recreate has taken over (the slot was
+// restored and recreated again meanwhile) is that one's to confirm or roll back.
 func unshelveProvisionally(name string, tok shelfToken) error {
 	mu := rateLimitEpisodeLock(name)
 	mu.Lock()
 	defer mu.Unlock()
-	err := unarchiveAfterFailedRecreate(name)
-	provisionalShelf.CompareAndDelete(name, tok)
-	return err
+	if !provisionalShelf.CompareAndDelete(name, tok) {
+		return nil
+	}
+	return unarchiveAfterFailedRecreate(name)
 }
 
 // confirmProvisionalShelf keeps the old slot on the shelf once the successor launched, and cancels

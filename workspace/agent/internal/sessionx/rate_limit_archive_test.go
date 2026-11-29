@@ -536,3 +536,72 @@ func TestSweepPrunesExpiredInMemoryRefusals(t *testing.T) {
 		t.Error("the live refusal was pruned")
 	}
 }
+
+// A recreate whose shelf another one has taken over leaves it alone when its own launch fails: the
+// slot stays on the newer recreate's shelf, confirmed or still provisional.
+func TestStaleRecreateFailureLeavesTheNewerShelf(t *testing.T) {
+	for _, confirmed := range []bool{true, false} {
+		t.Run(map[bool]string{true: "newer confirmed", false: "newer still launching"}[confirmed], func(t *testing.T) {
+			f, m, now := archiveRLEnv(t, "rlarc20")
+			_, tokA, _, _ := shelveProvisionally(m.Name, shelveForTest)
+			if _, ok := RestoreSession(m.Name); !ok {
+				t.Fatal("restore failed")
+			}
+			_, tokB, wrote, err := shelveProvisionally(m.Name, shelveForTest)
+			if !wrote || err != nil {
+				t.Fatalf("shelve B = %v %v", wrote, err)
+			}
+			if confirmed {
+				confirmProvisionalShelf(m.Name, tokB)
+			}
+			if err := unshelveProvisionally(m.Name, tokA); err != nil { // A's launch fails
+				t.Fatal(err)
+			}
+			if cur, _ := session.ReadMeta(m.Name); !cur.Archived {
+				t.Fatal("A's failure took the newer recreate's shelf down")
+			}
+			if confirmed {
+				assertDeleted(t, f, "sch_live", "sch_old")
+				return
+			}
+			if !shelvedProvisionally(m.Name) {
+				t.Fatal("A's failure cleared B's mark")
+			}
+			rateLimitTick(now.Add(time.Minute))
+			if len(f.deleted) != 0 {
+				t.Fatalf("deletes = %v while B launches", f.deleted)
+			}
+			if err := unshelveProvisionally(m.Name, tokB); err != nil {
+				t.Fatal(err)
+			}
+			if st, has := RateLimitStates.Read(m.Name); !has || st.ScheduleID != "sch_live" {
+				t.Fatalf("episode = %+v (%v), want the booking kept after B's failure", st, has)
+			}
+		})
+	}
+}
+
+// A second recreate whose shelf write fails leaves the first one's mark in place.
+func TestFailedShelfWriteKeepsTheHoldersMark(t *testing.T) {
+	f, m, now := archiveRLEnv(t, "rlarc21")
+	_, tokA, wrote, err := shelveProvisionally(m.Name, shelveForTest)
+	if !wrote || err != nil {
+		t.Fatalf("shelve A = %v %v", wrote, err)
+	}
+	t.Cleanup(func() { unmarkShelvedProvisionally(m.Name, tokA) })
+	shelved, _ := session.ReadMeta(m.Name)
+	if err := os.WriteFile(session.MetaPath(m.Name), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, wrote, _ := shelveProvisionally(m.Name, shelveForTest); wrote {
+		t.Fatal("the shelf write of an unreadable meta succeeded")
+	}
+	session.WriteMeta(shelved)
+	if !shelvedProvisionally(m.Name) {
+		t.Fatal("B's failed write cleared A's mark")
+	}
+	rateLimitTick(now.Add(time.Minute))
+	if len(f.deleted) != 0 {
+		t.Fatalf("deletes = %v while A launches", f.deleted)
+	}
+}
