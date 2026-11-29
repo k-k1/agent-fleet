@@ -449,6 +449,21 @@ func TestWorkItemFetchRecordOrder(t *testing.T) {
 		if r := f.queryRecord("q1"); r.lastError != "boom" || r.attemptAt != LiveTS(newer.Add(time.Minute)) || r.batchAt != LiveTS(newer.Add(30*time.Second)) {
 			t.Errorf("an older success overwrote the newer failure: %+v", r)
 		}
+		// Its rows are adopted, but without the posting capability the newer failure withdrew.
+		if canComment("q1") {
+			t.Errorf("an older success brought back the capability a newer failure withdrew")
+		}
+
+		// An unreachable Agent (no FetchedAt) advances the attempt and error, not the fetch stamp.
+		f.addQueries("q4")
+		withRows(newer.Add(4*time.Minute), "q4")
+		if err := f.st.RecordWorkItemFetchFailures(ctx, f.mid, newer.Add(5*time.Minute),
+			[]WorkItemFetchFailure{{QueryID: "q4", Message: "unreachable"}}); err != nil {
+			t.Fatal(err)
+		}
+		if r := f.queryRecord("q4"); r.lastError != "unreachable" || r.attemptAt != LiveTS(newer.Add(5*time.Minute)) || r.fetchedAt != LiveTS(newer.Add(4*time.Minute)) || !canComment("q4") {
+			t.Errorf("an unreachable failure: %+v, canComment=%v", r, canComment("q4"))
+		}
 
 		// One batch: q1 is skipped (a newer success is stored), q2 is written.
 		f.addQueries("q3")

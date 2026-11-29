@@ -8,13 +8,6 @@ import (
 	"time"
 )
 
-// WorkItemQuery is one saved search that feeds the work item inbox (docs/log/80). af holds
-// the query, not a copy of the tracker: GitHub gets search syntax, Jira gets JQL. Full
-// synchronisation is deliberately not a thing (docs/log/80 §80.12) — the query is what keeps
-// the rail short. FetchedAt/LastError record the last attempt (see
-// MarkWorkItemQueryFetched for why the stamp is written even when the fetch failed).
-// MatchTotal says whether the last successful fetch left rows out: 0 when it did not, the
-// tracker's count of matches when it did, -1 when it did but the tracker gave no count.
 // WorkItemBatch describes a list refresh for ReplaceWorkItemBatch: when it began, and what to
 // record per query it fetched successfully.
 type WorkItemBatch struct {
@@ -28,13 +21,21 @@ type WorkItemFetch struct {
 	MatchTotal int
 }
 
-// WorkItemFetchFailure is a failed fetch's record on its query. FetchedAt is what fetched_at keeps
-// (a failure inside a fetch stamps now, an unreachable Agent keeps the old one).
+// WorkItemFetchFailure is a failed fetch's record on its query. FetchedAt is what fetched_at is set
+// to: a failure inside a fetch stamps now; "" (an unreachable Agent) keeps the stored value, which
+// a refresh that began earlier may have advanced since the caller read it.
 type WorkItemFetchFailure struct {
 	QueryID, FetchedAt, Message string
 	WithdrawCanComment          bool
 }
 
+// WorkItemQuery is one saved search that feeds the work item inbox (docs/log/80). af holds
+// the query, not a copy of the tracker: GitHub gets search syntax, Jira gets JQL. Full
+// synchronisation is deliberately not a thing (docs/log/80 §80.12) — the query is what keeps
+// the rail short. FetchedAt/LastError record the last attempt (see
+// MarkWorkItemQueryFetched for why the stamp is written even when the fetch failed).
+// MatchTotal says whether the last successful fetch left rows out: 0 when it did not, the
+// tracker's count of matches when it did, -1 when it did but the tracker gave no count.
 type WorkItemQuery struct {
 	ID, MembershipID, Provider string
 	Label, Query, RepoHint     string
@@ -352,6 +353,7 @@ func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, que
 	// the lock, so nothing moves it in between.
 	var stamp string
 	attempt := map[string]string{} // the stored attempt_at of each replaced query
+	var lateFail map[string]bool   // queries a later refresh failed on: their rows may not be postable
 	if !b.At.IsZero() {
 		stamp = LiveTS(b.At)
 		kept := make([]string, 0, len(queryIDs))
@@ -366,6 +368,16 @@ func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, que
 				continue
 			}
 			attempt[qid] = att
+			if att > stamp {
+				// A later refresh failed on this query (a success of it would have moved batch_at
+				// past this batch, and this one would have been skipped). The failure may have
+				// withdrawn posting (a 401), and the store does not keep which kind it was, so these
+				// older rows are adopted without the capability rather than bring it back.
+				if lateFail == nil {
+					lateFail = map[string]bool{}
+				}
+				lateFail[qid] = true
+			}
 			kept = append(kept, qid)
 		}
 		if len(kept) == 0 {
@@ -383,6 +395,14 @@ func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, que
 				}
 			}
 			queryIDs, items = kept, rest
+		}
+	}
+	if len(lateFail) > 0 {
+		items = append([]WorkItem(nil), items...)
+		for i := range items {
+			if lateFail[items[i].QueryID] {
+				items[i].CanComment = false
+			}
 		}
 	}
 	if gen != nil {
@@ -493,8 +513,9 @@ func (s *SQL) RecordWorkItemFetchFailures(ctx context.Context, membershipID stri
 			}
 		}
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE work_item_query SET attempt_at=?, fetched_at=?, last_error=? WHERE id=? AND membership_id=?`,
-			stamp, f.FetchedAt, f.Message, f.QueryID, membershipID); err != nil {
+			`UPDATE work_item_query SET attempt_at=?, fetched_at=CASE WHEN ?='' THEN fetched_at ELSE ? END, last_error=?
+			 WHERE id=? AND membership_id=?`,
+			stamp, f.FetchedAt, f.FetchedAt, f.Message, f.QueryID, membershipID); err != nil {
 			return err
 		}
 	}

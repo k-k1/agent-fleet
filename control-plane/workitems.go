@@ -399,7 +399,7 @@ func (a workItemsAPI) refreshNow(ctx context.Context, res *resolved, force bool)
 		// about it for the next five minutes.
 		fails := make([]store.WorkItemFetchFailure, 0, len(due))
 		for _, q := range due {
-			fails = append(fails, store.WorkItemFetchFailure{QueryID: q.ID, FetchedAt: q.FetchedAt, Message: err.Error()})
+			fails = append(fails, store.WorkItemFetchFailure{QueryID: q.ID, Message: err.Error()})
 		}
 		_ = a.store.RecordWorkItemFetchFailures(ctx, mid, readAt, fails)
 		return
