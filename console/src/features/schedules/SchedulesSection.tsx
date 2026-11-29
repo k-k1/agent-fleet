@@ -24,8 +24,10 @@ import { fmtDateTime } from "../../lib/intl.ts";
 import { errText } from "../../core/api/client.ts";
 import { useFold } from "../../lib/useFold.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
+import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
 import { agentOf } from "../../agents/registry.ts";
-import { openSessionChat, openSessionTerminal } from "../sessions/open.ts";
+import { openSessionChat, openSessionTerminal, openSessionFromList } from "../sessions/open.ts";
+import { SessionRefLink } from "../sessions/SessionRefLink.tsx";
 import { ScheduledRunList, ScheduledSessions, useScheduledRuns } from "./ScheduledSessions.tsx";
 import { groupRunsBySchedule, type ScheduledRun } from "./scheduledSessions.ts";
 import { useSessionsStore } from "../sessions/store.ts";
@@ -35,6 +37,9 @@ import { useChatStore, ensureConvs } from "../chat/store.ts";
 import { sessionFolder } from "../../lib/project.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { useSchedulesStore } from "./store.ts";
+import { TargetStateBadge } from "./TargetStateBadge.tsx";
+import { useTargetStates } from "./useTargetStates.ts";
+import { isWarnState, scheduleTarget, targetReason, type ScheduleTarget, type TargetState } from "./target.ts";
 import {
   useActiveWorkingSet,
   workingSetList,
@@ -115,6 +120,10 @@ interface ScheduleRowProps {
    * ⋯ menu's membership toggles. */
   wsets: WorkingSet[];
   wctx: ScheduleSetContext;
+  /** What the next run acts on (or, for a new-mode schedule, the latest run's session), and its state. */
+  target: ScheduleTarget | null;
+  targetState: TargetState;
+  onOpenTarget: (target: ScheduleTarget) => void;
   onToggleRuns: (s: ScheduleDTO) => void;
   onDetail: (s: ScheduleDTO) => void;
   onPause: (s: ScheduleDTO) => void;
@@ -122,7 +131,7 @@ interface ScheduleRowProps {
   onDelete: (s: ScheduleDTO) => void;
 }
 
-function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, endedOpen, onEndedOpenChange, wsets, wctx, onToggleRuns, onDetail, onPause, onRunNow, onDelete }: ScheduleRowProps) {
+function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, endedOpen, onEndedOpenChange, wsets, wctx, target, targetState, onOpenTarget, onToggleRuns, onDetail, onPause, onRunNow, onDelete }: ScheduleRowProps) {
   const tr = useT();
   const paused = !s.enabled;
   const tone = statusTone(s.last_status);
@@ -141,6 +150,11 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
     const a = anchor.getBoundingClientRect();
     placeFixed(el, a.right - el.offsetWidth, a.bottom + 2, menuBtnRef.current?.closest<HTMLElement>(".app-rail"));
   });
+
+  // Only a session or conversation the member can still reach opens. When it cannot, the item stays
+  // and says why, so the menu does not change shape under the cursor.
+  const targetReasonText = target && (targetState.kind === "live" || targetState.kind === "handed") ? null : targetReason(targetState, target, s.missing_target_policy);
+  const warnTarget = !!target?.watched && isWarnState(targetState);
 
   const runAction = (fn: (s: ScheduleDTO) => void) => {
     setMenuOpen(false);
@@ -180,6 +194,17 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
             <code className="sched-spec">{specSummary(s)}</code>
             {s.agent_kind && <span className="sched-kind">{s.agent_kind}</span>}
           </div>
+          {warnTarget && (
+            // The successor's link is a link inside a row that toggles its history: its clicks stay here.
+            <div className="sched-target-state" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+              <TargetStateBadge
+                state={targetState}
+                target={target}
+                policy={s.missing_target_policy}
+                link={(name) => <SessionRefLink name={name} className="sched-target-link" />}
+              />
+            </div>
+          )}
           <div className="sched-times">
             {!paused && !s.approval_pending && s.next_run_local && (
               <span className="sched-next" title={`${tr("sched.next_run")}: ${s.next_run_local}`}>
@@ -227,6 +252,15 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
               <div className="ui-menu sched-menu" ref={menuElRef} onMouseDown={(e) => e.stopPropagation()}>
                 <button type="button" className="ui-menu-item" disabled={detailHeld} onClick={() => runAction(onDetail)}>
                   <Icon name="edit" /> {tr("sched.detail")}
+                </button>
+                <button
+                  type="button"
+                  className="ui-menu-item"
+                  disabled={!target || !!targetReasonText}
+                  title={targetReasonText ?? undefined}
+                  onClick={() => target && runAction(() => onOpenTarget(target))}
+                >
+                  <Icon name="link-external" /> {tr("sched.target_open")}
                 </button>
                 <button type="button" className="ui-menu-item" disabled={rowBusy} onClick={() => runAction(onPause)}>
                   <Icon name={paused ? "debug-start" : "debug-pause"} /> {paused ? tr("sched.resume") : tr("sched.pause")}
@@ -512,6 +546,22 @@ export const SchedulesSection = memo(function SchedulesSection() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [grouped]);
+  // Where each row's "Open target session" leads, and whether that target can still run. A new-mode
+  // schedule has no target of its own: its latest run's session is the nearest thing to open.
+  const targets = useMemo(() => {
+    const m = new Map<string, ScheduleTarget | null>();
+    for (const s of scoped) {
+      const latest = grouped.bySchedule.get(s.id)?.[0]?.root.name ?? runs[s.id]?.find((r) => r.session)?.session;
+      m.set(s.id, scheduleTarget(s, latest));
+    }
+    return m;
+  }, [scoped, grouped, runs]);
+  const targetStates = useTargetStates(targets);
+  // An assistant target is a conversation: whether it still exists comes from the conversation list.
+  const needsConvs = useMemo(() => [...targets.values()].some((x) => x?.conv), [targets]);
+  useEffect(() => {
+    if (needsConvs) void ensureConvs();
+  }, [needsConvs]);
   const activeCount = useMemo(() => scoped.filter((s) => s.enabled).length, [scoped]);
   // From the rows the active working set lists, not from everything loaded: opening the view
   // acknowledges what it publishes, and a failure the view does not show must stay unread.
@@ -618,6 +668,19 @@ export const SchedulesSection = memo(function SchedulesSection() {
     }
   };
 
+  // The target is looked up when the item is used, not when the menu was drawn: the list may have
+  // moved on. A conversation opens through the chat list, as a run's session does.
+  const openTarget = (target: ScheduleTarget) => {
+    if (target.conv) {
+      openRunSession(undefined, target.name);
+      return;
+    }
+    const x = useSessionsStore.getState().sessions.find((ss) => ss.name === target.name);
+    if (!x || !openSessionFromList(x, false, wsRunning(useWorkspaceStore.getState().state))) {
+      toast(t("sched.reuse_unavailable", { name: target.name }), { kind: "warn" });
+    }
+  };
+
   const toggleRuns = async (s: ScheduleDTO) => {
     if (openRuns === s.id) {
       setOpenRuns(null);
@@ -683,6 +746,9 @@ export const SchedulesSection = memo(function SchedulesSection() {
               onEndedOpenChange={(v) => setEnded(s.id, v)}
               wsets={wsets}
               wctx={wctx}
+              target={targets.get(s.id) ?? null}
+              targetState={targetStates.get(s.id) ?? { kind: "unknown" }}
+              onOpenTarget={openTarget}
               onToggleRuns={(x) => void toggleRuns(x)}
               onDetail={(x) => setDetail(x)}
               onPause={(x) => void doToggle(x)}
@@ -699,6 +765,8 @@ export const SchedulesSection = memo(function SchedulesSection() {
           key={detail.id}
           s={detail}
           onClose={() => setDetail(null)}
+          scheduleTarget={targets.get(detail.id) ?? null}
+          targetState={targetStates.get(detail.id) ?? { kind: "unknown" }}
           onStale={() => {
             setStaleIds((cur) => new Set(cur).add(detail.id));
             setReloadTick((n) => n + 1);

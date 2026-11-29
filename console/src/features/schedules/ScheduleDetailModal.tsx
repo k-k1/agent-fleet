@@ -44,6 +44,8 @@ import { workItemList } from "../workitems/api.ts";
 import { readWorkItems, type WorkItemQuery } from "../workitems/read.ts";
 import { openSessionFromList } from "../sessions/open.ts";
 import { SessionRefLink } from "../sessions/SessionRefLink.tsx";
+import { TargetStateBadge } from "./TargetStateBadge.tsx";
+import { isWarnState, type ScheduleTarget, type TargetState } from "./target.ts";
 import { SessionLinkMenuHost } from "../sessions/SessionLinkMenu.tsx";
 import { useIsMobile } from "../../lib/device.ts";
 import { useChromeBottom } from "../../ui/useChromeBottom.ts";
@@ -71,9 +73,12 @@ interface Props {
   onSaved: (dto: ScheduleDTO) => void;
   /** The CP refused an approval because the schedule moved on: the caller re-reads the list. */
   onStale?: () => void;
+  /** What the schedule acts on and whether it still can; the row's warning, repeated here. */
+  scheduleTarget?: ScheduleTarget | null;
+  targetState?: TargetState;
 }
 
-export function ScheduleDetailModal({ s, onClose, onSaved, onStale }: Props) {
+export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarget, targetState }: Props) {
   const tr = useT();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -285,6 +290,14 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale }: Props) {
   }
 
   const reuseSessionLink = (name?: string) => name && <SessionRefLink name={name} onOpen={openReuseSession} />;
+  // The same warning the row shows, next to the target it is about; nothing when the target is fine.
+  const targetNote =
+    targetState && scheduleTarget?.watched && isWarnState(targetState) ? (
+      <ReadRow
+        label={tr("sched.f_target_state")}
+        value={<TargetStateBadge state={targetState} target={scheduleTarget} policy={s.missing_target_policy} link={reuseSessionLink} />}
+      />
+    ) : null;
 
   // Keep the form state mounted while letting the session pane take focus.
   if (viewingSession) {
@@ -618,6 +631,7 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale }: Props) {
                     label={tr("sched.f_reuse_session")}
                     value={s.reuse_session === s.reuse_target ? s.reuse_session : reuseSessionLink(s.reuse_session)}
                   />
+                  {targetNote}
                   <ReadRow label={tr("sched.f_overlap")} value={s.overlap_policy} />
                   <ReadRow label={tr("sched.f_rotation")} value={s.rotation} />
                   <ReadRow label={tr("sched.f_missing")} value={s.missing_target_policy} />
@@ -629,6 +643,7 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale }: Props) {
               {s.session_mode === "assistant" && (
                 <ReadRow label={tr("sched.f_assistant_conv")} value={s.reuse_target || s.owner_conv} />
               )}
+              {s.session_mode === "assistant" && targetNote}
               <ReadRow label={tr("sched.f_repo")} value={s.repo} />
               {s.worktree && <ReadRow label={tr("sched.f_worktree")} value={s.worktree} />}
               <ReadRow label={tr("sched.f_next")} value={s.approval_pending ? tr("sched.held_tag") : s.enabled ? nextRunDetail(s) : tr("sched.paused_tag")} />
