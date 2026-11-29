@@ -137,21 +137,13 @@ func refreshOverviewFacts(e *overviewFactsEntry, m session.Meta, alive bool) {
 	}()
 	overviewFactsSem <- struct{}{}
 	defer func() { <-overviewFactsSem }()
-	// A kind with its own answer reader takes the line, its time and its model from it: the
-	// transcript's last text mixes commentary and streaming fragments, and carries no model per
-	// answer. The context fill and the spend trend still come from the transcript fold, as they
-	// always did (a stopped session has no live gauge to fall back on), and a transcript that
-	// cannot be read this time keeps the last ones.
+	// A kind with its own answer reader is not also read through Transcript(): the reader parses
+	// its store once, behind its own cache, and returns the line, its time and its model with
+	// the context fill and spend trend it found in the same pass (the transcript's last text
+	// mixes commentary and streaming fragments, and carries no model per answer).
 	if ans, readAns, handled := overviewAnswerRead(m, alive); handled {
 		if readAns {
-			if turns, read := overviewFactsRead(m); read {
-				facts = foldOverviewFacts(turns)
-			} else {
-				overviewFactsMu.Lock()
-				facts.ctx, facts.spends = e.facts.ctx, e.facts.spends
-				overviewFactsMu.Unlock()
-			}
-			facts.say, facts.answerAt, facts.answerModel = ans.Say, ans.At, ans.Model
+			facts = overviewFacts{ctx: ans.Ctx, spends: ans.Spends, say: ans.Say, answerAt: ans.At, answerModel: ans.Model}
 		}
 		ok = readAns
 		return
@@ -190,57 +182,17 @@ func pruneOverviewFacts(exists func(name string) bool) {
 // A user turn with neither text nor parts is not a person speaking, so it does not split a reply.
 func foldOverviewFacts(turns []transcript.Turn) overviewFacts {
 	var f overviewFacts
-	var out, in, read, create int
-	var model string
-	var window int
-	inReply := false
-	flush := func() {
-		if !inReply {
-			return
-		}
-		if n := in + create + out; n > 0 {
-			f.spends = append(f.spends, n)
-		}
-		if in+read+create > 0 {
-			f.ctx = &session.ContextUsage{Read: read, Create: create, Fresh: in, Model: model, Window: window}
-			if window > 0 {
-				f.ctx.WindowSource = "recorded"
-			}
-		}
-		out, in, read, create, model, window = 0, 0, 0, 0, "", 0
-		inReply = false
-	}
+	f.ctx, f.spends = transcript.UsageFacts(turns, claude.TokenSpendMax)
 	for _, t := range turns {
-		if t.Sidechain {
+		if t.Sidechain || t.Role != "assistant" {
 			continue
-		}
-		if t.Role != "assistant" {
-			if len(t.Parts) > 0 || strings.TrimSpace(t.Text) != "" {
-				flush()
-			}
-			continue
-		}
-		inReply = true
-		out += t.OutTok
-		if t.InTok+t.CacheRead+t.CacheCreate > 0 {
-			in, read, create = t.InTok, t.CacheRead, t.CacheCreate
-		}
-		if model == "" {
-			model = t.Model
-		}
-		if t.CtxWindow > 0 {
-			window = t.CtxWindow
 		}
 		if s := strings.TrimSpace(t.Text); s != "" {
 			f.say = s
 		}
 	}
-	flush()
 	if f.say != "" {
 		f.say = claude.LastSayLine(f.say)
-	}
-	if len(f.spends) > claude.TokenSpendMax {
-		f.spends = f.spends[len(f.spends)-claude.TokenSpendMax:]
 	}
 	return f
 }

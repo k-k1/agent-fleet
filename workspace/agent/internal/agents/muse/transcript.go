@@ -767,8 +767,16 @@ func (s *store) ForkAt(newSID, cutTurnID string) error {
 	}
 	for i := 0; i <= cut && i < len(items); i++ {
 		m := meta[items[i].ItemID]
-		if err := dst.appendRecord(record{Item: items[i], Model: m.model, Images: m.images}); err != nil {
+		// The first record keeps the source's first stamp (empty included), which is what an
+		// answer's model reads; a later stamp the source filled in for the mirror's badge rides
+		// a second record of the same revision, which the fold takes as the item's current state.
+		if err := dst.appendRecord(record{Item: items[i], Model: m.first, Images: m.images}); err != nil {
 			return err
+		}
+		if m.model != m.first {
+			if err := dst.appendRecord(record{Item: items[i], Model: m.model}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

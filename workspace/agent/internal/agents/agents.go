@@ -377,7 +377,8 @@ type RetryInfo struct {
 // has to be read off the CLI's own store rather than folded from Transcript(): a transcript
 // mixes commentary, final text and live fragments, and carries no per-answer model. It is
 // called from the overview card's background refresh (sessionx/overview_facts.go), never from
-// a request, and a kind that implements it is not also read through Transcript() there.
+// a request, and a kind that implements it is not also read through Transcript() there: its
+// Answer carries the usage facts too.
 //
 // ok=false is a failed or unreadable store; the caller keeps the last good Answer. An Answer
 // with an empty Say is a readable store with no completed answer yet. alive says the session
@@ -395,6 +396,12 @@ type Answer struct {
 	At string
 	// Model is the model that wrote the answer; "" when the store did not record it.
 	Model string
+	// Ctx and Spends are the context fill and per-reply token spends the same pass found in the
+	// store (transcript.UsageFacts), nil when it records none. Ctx.Model is left empty: the
+	// model that answered is Model, and a context reading's model belongs to the newest reply,
+	// which need not be this answer's.
+	Ctx    *session.ContextUsage
+	Spends []int
 }
 
 // SettingsRecaller is an optional Agent capability for TUI sessions: what the conversation

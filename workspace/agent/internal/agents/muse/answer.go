@@ -19,6 +19,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 var _ agents.AnswerReader = agentImpl{}
@@ -33,42 +34,47 @@ const answerCacheMax = 256
 //
 // "Changed" is the file's identity as well as its size and mtime: a store replaced by another
 // file of the same length and timestamp must not be served from the cache. The file is stat'ed
-// before the parse and again after it; a write that lands during the parse is seen as a change
-// at the next refresh and never cached over, and a store that vanished during the read is a
-// failed read, not an empty conversation. A store that was known and is now missing is a failed
-// read too (the caller keeps the previous card); an explicit reset forgets it first (Remove).
+// before the parse and again after it. A write or replacement that lands during the parse
+// makes the snapshot unreliable, so it is read again once and, if the file is still moving,
+// reported as a failed read (the caller keeps the previous card and retries) rather than
+// published. A store that is missing is a failed read too, unless it was deleted on purpose
+// (Remove) or has not been written yet and never was: a replace in progress must not blank the
+// card of a session that has spoken, and "known" is kept apart from the bounded cache so an
+// eviction cannot turn it back into "never spoke".
 //
 // A running session is "in flight" unless its status says idle: only then can a phase-less
 // message at the end of the store still turn out to be the sentence before a tool call.
 func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 	st := openStore(slotSid(m))
 	inFlight := alive && status.LiveState(st.sid) != "idle"
-	fi, err := os.Stat(st.Path())
-	if err != nil {
-		if os.IsNotExist(err) {
-			answerCacheMu.Lock()
-			_, known := answerCache[st.sid]
-			answerCacheMu.Unlock()
-			return agents.Answer{}, !known // never spoken: readable, nothing to show
+	for attempt := 0; attempt < 2; attempt++ {
+		fi, err := os.Stat(st.Path())
+		if err != nil {
+			if os.IsNotExist(err) {
+				answerCacheMu.Lock()
+				_, spoke := answerSpoke[st.sid]
+				answerCacheMu.Unlock()
+				return agents.Answer{}, !spoke // never written: readable, nothing to show
+			}
+			return agents.Answer{}, false
 		}
-		return agents.Answer{}, false
-	}
-	answerCacheMu.Lock()
-	c, hit := answerCache[st.sid]
-	answerCacheMu.Unlock()
-	if hit && c.inFlight == inFlight && sameStoreFile(c.fi, fi) {
-		return c.ans, true
-	}
-	items, meta, err := st.itemsWithMeta()
-	if err != nil {
-		return agents.Answer{}, false
-	}
-	ans := lastAnswerOf(items, meta, inFlight)
-	after, err := os.Stat(st.Path())
-	if err != nil {
-		return agents.Answer{}, false
-	}
-	if sameStoreFile(fi, after) {
+		answerCacheMu.Lock()
+		c, hit := answerCache[st.sid]
+		answerCacheMu.Unlock()
+		if hit && c.inFlight == inFlight && sameStoreFile(c.fi, fi) {
+			return c.ans, true
+		}
+		items, meta, err := st.readItems()
+		if err != nil {
+			return agents.Answer{}, false
+		}
+		ans := lastAnswerOf(items, meta, inFlight)
+		ans.Ctx, ans.Spends = usageOf(items, meta)
+		answerAfterRead()
+		after, err := os.Stat(st.Path())
+		if err != nil || !sameStoreFile(fi, after) {
+			continue // moved under the read: do not publish this snapshot
+		}
 		answerCacheMu.Lock()
 		if len(answerCache) >= answerCacheMax {
 			for k := range answerCache {
@@ -79,20 +85,66 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 			}
 		}
 		answerCache[st.sid] = answerCacheEntry{fi: fi, inFlight: inFlight, ans: ans}
+		if len(items) > 0 {
+			answerSpoke[st.sid] = struct{}{}
+		}
 		answerCacheMu.Unlock()
+		return ans, true
 	}
-	return ans, true
+	return agents.Answer{}, false
 }
+
+// readItems is itemsWithMeta for a reader that must tell a missing store from an empty one: the
+// shared fold reports a store that vanished between the stat and the open as a conversation
+// with no items, which would publish an empty card.
+func (s *store) readItems() ([]msp.Item, map[string]itemMeta, error) {
+	if _, err := os.Stat(s.Path()); err != nil {
+		return nil, nil, err
+	}
+	return s.itemsWithMeta()
+}
+
+// usageOf is the context fill and spend trend the store's usage records give, through the
+// fold every other kind's card uses. Most stores carry none (the host sends usage on its own
+// notification, which AF does not store), so the turn rendering is skipped when no item has any.
+func usageOf(items []msp.Item, meta map[string]itemMeta) (*session.ContextUsage, []int) {
+	any := false
+	for _, it := range items {
+		if it.Usage != nil {
+			any = true
+			break
+		}
+	}
+	if !any {
+		return nil, nil
+	}
+	turns := turnsFromItems(items)
+	for i := range turns {
+		if turns[i].Role == "assistant" && turns[i].Model == "" {
+			turns[i].Model = meta[turns[i].AnchorID].model
+		}
+	}
+	ctx, spends := transcript.UsageFacts(turns, claude.TokenSpendMax)
+	if ctx != nil {
+		ctx.Model = "" // see agents.Answer.Ctx: the answer's model is Answer.Model
+	}
+	return ctx, spends
+}
+
+// answerAfterRead runs between a parse and the re-stat that validates it; tests use it to land
+// a write in that window.
+var answerAfterRead = func() {}
 
 func sameStoreFile(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-// forgetAnswer drops a store's cached answer: the store was deleted on purpose, so its absence
-// is no longer a transient failure to paper over.
+// forgetAnswer drops a store's cached answer and its "has spoken" mark: the store was deleted
+// on purpose, so its absence is no longer a transient failure to paper over.
 func forgetAnswer(sid string) {
 	answerCacheMu.Lock()
 	delete(answerCache, sid)
+	delete(answerSpoke, sid)
 	answerCacheMu.Unlock()
 }
 
@@ -105,6 +157,9 @@ type answerCacheEntry struct {
 var (
 	answerCacheMu sync.Mutex
 	answerCache   = map[string]answerCacheEntry{}
+	// answerSpoke marks the stores that were read with items in them. It outlives the cache's
+	// evictions (an entry is a few bytes) and goes with Remove.
+	answerSpoke = map[string]struct{}{}
 )
 
 // answerCandidate is one completed agentMessage that may be the turn's answer.
@@ -160,7 +215,11 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 		// drop it; it is still work the parent's turn went on to do.
 		switch it.Kind {
 		case msp.ItemKindSubagent, msp.ItemKindWorkflow, msp.ItemKindReminderChild:
-			invalidate()
+			// Only the parent's own delegation: a child's delegation to a grandchild is
+			// interleaved into the same stream and says nothing about the parent's turn.
+			if it.ParentSubagentID == nil || *it.ParentSubagentID == "" {
+				invalidate()
+			}
 			continue
 		}
 		if isSidechain(it) {

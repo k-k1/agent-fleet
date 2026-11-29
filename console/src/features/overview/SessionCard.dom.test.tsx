@@ -4,7 +4,7 @@
 //      (`beside={false}`), and in another pane whenever Ctrl/⌘ or the wheel is used.
 //   2. Right-click, ⋯ and the Menu key open the same SessionMenu as the rail row and the tab.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 type Session = import("../../types/session.ts").Session;
@@ -317,6 +317,34 @@ describe("SessionCard", () => {
             <Two />
             <Two />
           </>,
+        );
+      });
+      expect(vi.getTimerCount()).toBe(base + 1);
+      await act(async () => {
+        root!.render(<></>);
+      });
+      expect(vi.getTimerCount()).toBe(base);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The production entry wraps the app in StrictMode, which subscribes, unsubscribes and
+  // subscribes again: the timer must still be one, and gone with the last listener.
+  it("keeps the shared timer single and releasable under StrictMode", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      const Probe = () => {
+        useSharedNow();
+        return null;
+      };
+      const base = vi.getTimerCount();
+      await act(async () => {
+        root!.render(
+          <StrictMode>
+            <Probe />
+            <Probe />
+          </StrictMode>,
         );
       });
       expect(vi.getTimerCount()).toBe(base + 1);

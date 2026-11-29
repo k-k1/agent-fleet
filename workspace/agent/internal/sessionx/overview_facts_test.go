@@ -389,16 +389,18 @@ func stubOverviewAnswer(t *testing.T, read func(m session.Meta, alive bool) (age
 	})
 }
 
-// A kind with its own answer reader fills the line, its time and its model from the reader (the
-// transcript's last text is not used), keeps the context fill and spend trend the transcript
-// fold gives, and shows its selected model beside them.
+// A kind with its own answer reader fills the line, its time, its model and the usage facts from
+// the reader alone — Transcript() is never read for it — and shows its selected model beside them.
 func TestWireSessionAnswerReaderFillsTheCard(t *testing.T) {
 	withTempHome(t)
+	own := &session.ContextUsage{Fresh: 99}
 	stubOverviewAnswer(t, func(m session.Meta, alive bool) (agents.Answer, bool, bool) {
-		return agents.Answer{Say: "the answer", At: "2026-11-30T10:00:00Z", Model: "model-a"}, true, true
+		return agents.Answer{Say: "the answer", At: "2026-11-30T10:00:00Z", Model: "model-a", Ctx: own, Spends: []int{100}}, true, true
 	})
+	var transcriptReads atomic.Int32
 	overviewFactsRead = func(session.Meta) ([]transcript.Turn, bool) {
-		return []transcript.Turn{{Role: "assistant", InTok: 99, OutTok: 1, Text: "from the transcript"}}, true
+		transcriptReads.Add(1)
+		return []transcript.Turn{{Role: "assistant", Text: "from the transcript"}}, true
 	}
 	m := session.Meta{Name: "mu", Kind: session.KindMuse, Dir: t.TempDir(), Model: "model-b"}
 	wireSession(m, false)
@@ -410,38 +412,46 @@ func TestWireSessionAnswerReaderFillsTheCard(t *testing.T) {
 	if got.SelectedModel != "model-b" {
 		t.Errorf("selectedModel = %q, want the meta's model beside (not instead of) the answer's", got.SelectedModel)
 	}
-	if got.Context == nil || got.Context.Fresh != 99 || !reflect.DeepEqual(got.TokenSpends, []int{100}) {
-		t.Errorf("context/spends = %+v / %v, want the transcript fold's (a stopped session has no live gauge)", got.Context, got.TokenSpends)
+	if got.Context != own || !reflect.DeepEqual(got.TokenSpends, []int{100}) {
+		t.Errorf("context/spends = %+v / %v, want the reader's usage facts", got.Context, got.TokenSpends)
+	}
+	if n := transcriptReads.Load(); n != 0 {
+		t.Errorf("Transcript() read %d times for a kind with an answer reader", n)
 	}
 }
 
-// A transcript that cannot be read this time keeps the previous gauge while the answer still
-// moves on.
-func TestOverviewAnswerKeepsGaugeWhenTranscriptFails(t *testing.T) {
-	var failTr atomic.Bool
-	var say atomic.Value
-	say.Store("one")
+// A stopped session whose first answer read fails is read again at the next poll, however
+// many polls the stop has seen; once it reads, it is read once per stop.
+func TestOverviewAnswerStoppedRetriedAfterAFailedRead(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	var reads atomic.Int32
 	stubOverviewAnswer(t, func(session.Meta, bool) (agents.Answer, bool, bool) {
-		return agents.Answer{Say: say.Load().(string)}, true, true
-	})
-	overviewFactsRead = func(session.Meta) ([]transcript.Turn, bool) {
-		if failTr.Load() {
-			return nil, false
+		reads.Add(1)
+		if fail.Load() {
+			return agents.Answer{}, false, true
 		}
-		return []transcript.Turn{{Role: "assistant", InTok: 50, OutTok: 1}}, true
+		return agents.Answer{Say: "back", Ctx: &session.ContextUsage{Fresh: 7}}, true, true
+	})
+	m := session.Meta{Name: "mu5", Kind: session.KindMuse}
+	for i := 0; i < 2; i++ {
+		overviewFactsFor(m, false)
+		waitOverviewFactsIdle(t)
+		overviewFactsMu.Lock()
+		overviewFactsCache["mu5"].at = time.Now().Add(-overviewFactsRefresh)
+		overviewFactsMu.Unlock()
 	}
-	m := session.Meta{Name: "mu4", Kind: session.KindMuse}
-	overviewFactsFor(m, true)
+	fail.Store(false)
+	overviewFactsFor(m, false)
 	waitOverviewFactsIdle(t)
-	failTr.Store(true)
-	say.Store("two")
-	overviewFactsMu.Lock()
-	overviewFactsCache["mu4"].at = time.Now().Add(-overviewFactsRefresh)
-	overviewFactsMu.Unlock()
-	overviewFactsFor(m, true)
+	if f := overviewFactsFor(m, false); f.say != "back" || f.ctx == nil || f.ctx.Fresh != 7 {
+		t.Fatalf("facts = %+v, want the recovered answer with its usage", f)
+	}
+	before := reads.Load()
+	overviewFactsFor(m, false)
 	waitOverviewFactsIdle(t)
-	if f := overviewFactsFor(m, true); f.say != "two" || f.ctx == nil || f.ctx.Fresh != 50 {
-		t.Fatalf("facts = %+v, want the new answer and the previous gauge", f)
+	if reads.Load() != before {
+		t.Errorf("a stopped session that read fine was read again")
 	}
 }
 

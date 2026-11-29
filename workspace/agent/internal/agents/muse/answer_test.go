@@ -407,3 +407,135 @@ func TestLastAnswerCacheIsBounded(t *testing.T) {
 		t.Errorf("cache holds %d entries, want at most %d", n, answerCacheMax)
 	}
 }
+
+// A delegation that a child made (to a grandchild) rides the same stream and says nothing
+// about the parent's turn; the parent's own delegation does.
+func TestLastAnswerOnlyTheParentsDelegationEndsTheSentenceBeforeIt(t *testing.T) {
+	base := []msp.Item{userMsg("u0"), agentMsg("f0", "previous answer", msp.MessagePhaseFinalAnswer, "2026-11-30T09:00:00Z"), userMsg("u1"), agentMsg("p", "asking a child", "", "2026-11-30T10:00:00Z")}
+	parents := item(msp.ItemKindSubagent, "d1", 1)
+	parents.ChildSessionID = sp("child-1")
+	parents.SubagentID = sp("child-1")
+	grand := item(msp.ItemKindSubagent, "d2", 1)
+	grand.ChildSessionID = sp("grand-1")
+	grand.SubagentID = sp("grand-1")
+	grand.ParentSubagentID = sp("child-1")
+
+	got := lastAnswerOf(append(append([]msp.Item{}, base...), parents, userMsg("u2")), nil, false).Say
+	if got != "previous answer" {
+		t.Errorf("with the parent's delegation: %q, want the previous answer", got)
+	}
+	got = lastAnswerOf(append(append([]msp.Item{}, base...), grand, userMsg("u2")), nil, false).Say
+	if got != "asking a child" {
+		t.Errorf("with only a child's delegation: %q, want the parent's own answer", got)
+	}
+}
+
+// A fork keeps the source's first model stamp (an unstamped answer stays unstamped) while the
+// mirror's badge model is kept too, for both a full and a positioned fork.
+func TestForkKeepsAnAnswersFirstModelStamp(t *testing.T) {
+	newStore(t)
+	src := metaFor(t, "muse-fork-src")
+	st := openStore(slotSid(src))
+	a := agentMsg("f1", "answer", msp.MessagePhaseFinalAnswer, "2026-11-30T10:00:00Z")
+	a.TurnID = sp("t1")
+	u := userMsg("u1")
+	u.TurnID = sp("t1")
+	if err := st.appendRecord(record{Item: u}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.appendRecord(record{Item: a}); err != nil {
+		t.Fatal(err)
+	}
+	a.Revision = 2
+	if err := st.appendRecord(record{Item: a, Model: "model-b"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cut := range []string{"", "t1"} {
+		fork := metaFor(t, "muse-fork-dst"+cut)
+		if err := st.ForkAt(slotSid(fork), cut); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := (agentImpl{}).LastAnswer(fork, false)
+		if !ok || got.Say != "answer" || got.Model != "" {
+			t.Errorf("cut %q: fork answer = %+v ok=%v, want the answer with no model", cut, got, ok)
+		}
+		td, _ := agentImpl{}.Transcript(fork)
+		var badge string
+		for _, tn := range td.Turns {
+			if tn.Role == "assistant" {
+				badge = tn.Model
+			}
+		}
+		if badge != "model-b" {
+			t.Errorf("cut %q: the mirror's badge model = %q, want model-b kept", cut, badge)
+		}
+	}
+}
+
+// Usage the store carries is folded in the same pass (so the reader kind needs no Transcript()
+// read), and the context reading never names a model: the answer's model is Answer.Model.
+func TestLastAnswerCarriesUsageWithoutAContextModel(t *testing.T) {
+	newStore(t)
+	m := metaFor(t, "muse-usage")
+	st := openStore(slotSid(m))
+	_ = st.AppendFrom(userMsg("u1"), "")
+	a := agentMsg("f1", "answer", msp.MessagePhaseFinalAnswer, "2026-11-30T10:00:00Z")
+	a.Usage = &msp.TokenUsage{InputTokens: 120, OutputTokens: 30}
+	_ = st.AppendFrom(a, "model-a")
+	// A later tool-using turn on another model, with its own usage, must not name the answer's model.
+	_ = st.AppendFrom(userMsg("u2"), "")
+	tool := answerToolItem("t")
+	tool.Usage = &msp.TokenUsage{InputTokens: 500, OutputTokens: 5}
+	_ = st.AppendFrom(tool, "model-b")
+	got, ok := (agentImpl{}).LastAnswer(m, false)
+	if !ok || got.Model != "model-a" {
+		t.Fatalf("answer = %+v ok=%v", got, ok)
+	}
+	if got.Ctx == nil || got.Ctx.Fresh != 500 || got.Ctx.Model != "" || len(got.Spends) != 2 {
+		t.Errorf("ctx = %+v spends = %v, want the newest reply's fill with no model and two spends", got.Ctx, got.Spends)
+	}
+}
+
+// The known/unknown distinction survives the cache evicting the entry, and a write that lands
+// while the store is being parsed is not published.
+func TestLastAnswerMissingAfterEvictionAndWriteDuringRead(t *testing.T) {
+	newStore(t)
+	m := metaFor(t, "muse-evict")
+	st := openStore(slotSid(m))
+	_ = st.Append(userMsg("u1"))
+	_ = st.Append(agentMsg("f1", "one", msp.MessagePhaseFinalAnswer, "2026-11-30T10:00:00Z"))
+	if a, ok := (agentImpl{}).LastAnswer(m, false); !ok || a.Say != "one" {
+		t.Fatalf("first read = %+v %v", a, ok)
+	}
+	answerCacheMu.Lock()
+	delete(answerCache, st.sid) // an eviction
+	answerCacheMu.Unlock()
+	_ = os.Remove(st.Path())
+	if _, ok := (agentImpl{}).LastAnswer(m, false); ok {
+		t.Error("a store that has spoken went missing after an eviction: want a failed read")
+	}
+
+	// A write between the parse and the validating stat is read again, not published stale.
+	m2 := metaFor(t, "muse-race")
+	st2 := openStore(slotSid(m2))
+	_ = st2.Append(userMsg("u1"))
+	_ = st2.Append(agentMsg("f1", "old", msp.MessagePhaseFinalAnswer, "2026-11-30T10:00:00Z"))
+	n := 0
+	answerAfterRead = func() {
+		n++
+		if n == 1 {
+			_ = st2.Append(userMsg("u2"))
+			_ = st2.Append(agentMsg("f2", "new", msp.MessagePhaseFinalAnswer, "2026-11-30T10:01:00Z"))
+		}
+	}
+	t.Cleanup(func() { answerAfterRead = func() {} })
+	if a, ok := (agentImpl{}).LastAnswer(m2, false); !ok || a.Say != "new" {
+		t.Errorf("read racing a write = %+v %v, want the read repeated and the new answer", a, ok)
+	}
+	// A store that never settles is a failed read, not a half-baked card.
+	_ = st2.Append(userMsg("u3")) // moves the file, so the cache is not served
+	answerAfterRead = func() { _ = st2.Append(userMsg("u" + time.Now().String())) }
+	if _, ok := (agentImpl{}).LastAnswer(m2, false); ok {
+		t.Error("a store that keeps moving was published")
+	}
+}
