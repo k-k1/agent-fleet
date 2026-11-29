@@ -29,7 +29,8 @@ The list can be read while the workspace is stopped.
 |---|---|
 | The number beside the heading | How many items are not done. The line under it says when the list was last fetched |
 | A dot and a bold title | The row has an update or new comments since you last looked. "N updated" appears under the heading |
-| CI and conflict marks | On an open GitHub or Bitbucket pull request: CI (failed, running, passed) and a conflict with its base, as of the last fetch. Bitbucket rows are read at most 10 per refresh, most recently updated first, so a row can show no mark until a later fetch; a row that could not be read shows no mark, never a passed one |
+| CI and conflict marks | On an open GitHub or Bitbucket pull request: CI (failed, running, passed) and a conflict with its base, as of the last read: a fetch of the list, opening the pull request's detail, or a watch reading it. Bitbucket rows are read at most 10 per refresh, most recently updated first, so a row can show no mark until a later fetch; a row that could not be read shows no mark, never a passed one. A CI read that could not be completed never replaces a known result, except that a certain failure is still shown |
+| State marks | Jira rows show the work type's icon and, separately, a mark for the workflow state. GitHub issues show **In progress** or **In review** when the issue has that status, otherwise open or closed. The title of a done item is dimmed |
 | Comment count | Shown on GitHub and Bitbucket rows |
 | 🔗 | Opens the item in the original tracker |
 | A round badge | Someone has already started a session on it. Press it to open that session; you notice before a second person picks it up |
@@ -142,6 +143,8 @@ base ← head and the size of the diff.
 
 - The first line always says whether you are looking at a fresh read or the content already fetched. While the workspace is stopped, nothing is fetched and the content already fetched is shown
 - When the fetch fails, press **Try again**
+- What the detail reads also updates the row's CI and conflict marks in the list, and the pull request chip in the session list
+- While CI is running, the open detail reads itself again for about 3½ minutes. After that the CI line offers **Check again**
 - Read the diff and the review discussion on the original page with **Open in GitHub** or **Open in Bitbucket**
 
 ### Merge

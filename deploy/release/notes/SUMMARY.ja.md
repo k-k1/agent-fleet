@@ -12,6 +12,43 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
+## [0.52.0](0.52.0.ja.md) — 2026-11-29
+
+**CLI ピン** — Copilot 1.0.117 / Antigravity 1.5.20
+
+**New / Improved**
+
+- **[MCP]** 配布する OAuth サーバーの確認カードを Console に表示。引数の表とサーバーの文面の翻訳つき。Claude Code・OpenCode が対象 ([#5174](https://github.com/k-k1/agent-fleet/issues/5174), [#5449](https://github.com/k-k1/agent-fleet/issues/5449), [#5451](https://github.com/k-k1/agent-fleet/issues/5451))
+- **[MCP]** Google Workspace プリセット: 1 つのクライアントで配布し、メンバーは 1 回のサインインで使う。管理者向けに Google の規約のガイド ([#5175](https://github.com/k-k1/agent-fleet/issues/5175), [#5177](https://github.com/k-k1/agent-fleet/issues/5177), [#5426](https://github.com/k-k1/agent-fleet/issues/5426))
+- **[MCP]** 共有サインインごとに 1 枚のカード。グループに名前を付けられ、付与済みのスコープは 1 行に 1 つ ([#5448](https://github.com/k-k1/agent-fleet/issues/5448), [#5474](https://github.com/k-k1/agent-fleet/issues/5474), [#5473](https://github.com/k-k1/agent-fleet/issues/5473))
+- **[メモ]** 管理者が決めるメンバーごとの自動実行の上限を「自動実行」ビューに表示 ([#5361](https://github.com/k-k1/agent-fleet/issues/5361))
+- **[セッション]** 稼働中のビューで自動実行のカテゴリごとの見出しと、リポジトリの見出しの「起動」分割ボタン ([#5286](https://github.com/k-k1/agent-fleet/issues/5286), [#5356](https://github.com/k-k1/agent-fleet/issues/5356))
+- **[スケジュール]** 行のメニューから送信先を開き、送信先の状態をバッジ表示、引き継ぎ先への付け替え ([#5462](https://github.com/k-k1/agent-fleet/issues/5462), [#5463](https://github.com/k-k1/agent-fleet/issues/5463), [#5298](https://github.com/k-k1/agent-fleet/issues/5298))
+- **[ミラー]** PR のウォッチにタイトルと CI・マージの状態、ウォッチとバックグラウンドコマンドのパネルを畳める ([#5454](https://github.com/k-k1/agent-fleet/issues/5454), [#5455](https://github.com/k-k1/agent-fleet/issues/5455))
+- **[セッション]** 別の子の作業コピーで子を起動 ([#5453](https://github.com/k-k1/agent-fleet/issues/5453))
+- **[作業項目]** PR を取り直すと行・セッション一覧・ウォッチも更新、CI 実行中は詳細が自動で取り直す ([#5501](https://github.com/k-k1/agent-fleet/issues/5501), [#5502](https://github.com/k-k1/agent-fleet/issues/5502), [#5503](https://github.com/k-k1/agent-fleet/issues/5503), [#5504](https://github.com/k-k1/agent-fleet/issues/5504), [#5505](https://github.com/k-k1/agent-fleet/issues/5505), [#5514](https://github.com/k-k1/agent-fleet/issues/5514))
+- **[課題管理]** Jira の作業タイプのアイコン、GitHub の「進行中」「レビュー中」 ([#5363](https://github.com/k-k1/agent-fleet/issues/5363), [#5359](https://github.com/k-k1/agent-fleet/issues/5359))
+- **[agy]** ミラーでコマンド・ファイルの読み取り・MCP の呼び出しを名前付きで表示、フィードバックのアンケートを既定でオフ ([#5335](https://github.com/k-k1/agent-fleet/issues/5335), [#5496](https://github.com/k-k1/agent-fleet/issues/5496), [#5340](https://github.com/k-k1/agent-fleet/issues/5340))
+- **[起動導線]** 起動後に添付のアップロードが失敗しても最初のメッセージを保留し、送り直せる ([#5279](https://github.com/k-k1/agent-fleet/issues/5279), [#5368](https://github.com/k-k1/agent-fleet/issues/5368), [#5375](https://github.com/k-k1/agent-fleet/issues/5375))
+- **[ミラー]** Codex の Code Mode からの AWS 実行をそのターンに表示 ([#5337](https://github.com/k-k1/agent-fleet/issues/5337))
+- **[セッション]** 1 つだけのアーカイブも確認、ごみ箱のシェルが端末の履歴を保持 ([#5357](https://github.com/k-k1/agent-fleet/issues/5357), [#5122](https://github.com/k-k1/agent-fleet/issues/5122), [#5374](https://github.com/k-k1/agent-fleet/issues/5374))
+- **[ワークスペース]** AWS CLI 2.42.5、Chromium 156.0.8078.114 に更新。ビルド時に Debian のセキュリティ更新を適用し、脆弱性のある Go モジュールを更新 ([#4959](https://github.com/k-k1/agent-fleet/issues/4959), [#5376](https://github.com/k-k1/agent-fleet/issues/5376))
+- **[ガイド]** 停止・再開、引き継ぎ、起動画面の「詳細」の説明を日英で改善 ([#5328](https://github.com/k-k1/agent-fleet/issues/5328), [#5422](https://github.com/k-k1/agent-fleet/issues/5422))
+
+**Fixed**
+
+- **[メモ]** 立ち直った前提でメモが動き、「完了を確認」、失敗した自動実行のターンを記録して通知 ([#5343](https://github.com/k-k1/agent-fleet/issues/5343), [#5339](https://github.com/k-k1/agent-fleet/issues/5339))
+- **[agy]** 失敗したターンをエラー付きで報告、ターミナル（CLI）で利用上限に達したら制限解除を待つ ([#5382](https://github.com/k-k1/agent-fleet/issues/5382), [#5379](https://github.com/k-k1/agent-fleet/issues/5379))
+- **[使用量]** アーカイブで利用上限後の自動再開の予約を取り消す ([#5461](https://github.com/k-k1/agent-fleet/issues/5461))
+- **[メモ]** 起動直後の Claude Code のターミナル（CLI）のセッションへのメモ送信を確認 ([#5285](https://github.com/k-k1/agent-fleet/issues/5285))
+- **[Codex]** 起動時の推論の強さに「設定に従う」、リポジトリごとの選択を再び記憶 ([#5338](https://github.com/k-k1/agent-fleet/issues/5338))
+- **[MCP]** 無効な Google API や足りないスコープの理由を表示、追加の権限はそのサーバーの行だけ ([#5445](https://github.com/k-k1/agent-fleet/issues/5445), [#5498](https://github.com/k-k1/agent-fleet/issues/5498), [#5508](https://github.com/k-k1/agent-fleet/issues/5508), [#5447](https://github.com/k-k1/agent-fleet/issues/5447))
+- **[MCP]** 中継の呼び出しが止まらない、agy の確認が必要な呼び出しはすぐ終わる、issuer の末尾スラッシュの違いでも OAuth クライアントを再利用 ([#5446](https://github.com/k-k1/agent-fleet/issues/5446), [#5486](https://github.com/k-k1/agent-fleet/issues/5486), [#5274](https://github.com/k-k1/agent-fleet/issues/5274))
+- **[スペース]** 削除の途中失敗を元に戻し、復元のやり直しを安全に、作り直しの失敗時は復元を案内 ([#5122](https://github.com/k-k1/agent-fleet/issues/5122), [#5346](https://github.com/k-k1/agent-fleet/issues/5346))
+- **[ターミナル]** 終了間際のセッションに接続しても素のシェルを起動しない、同じ 1 秒に終わったターンの通知を分ける ([#5304](https://github.com/k-k1/agent-fleet/issues/5304), [#5384](https://github.com/k-k1/agent-fleet/issues/5384))
+- **[Console]** タイマーのウォッチは設定のタイムゾーン、自分からの共有だけでも共有セッションのビューが空白にならない ([#5324](https://github.com/k-k1/agent-fleet/issues/5324), [#5424](https://github.com/k-k1/agent-fleet/issues/5424))
+- **[Console]** 質問の選択肢のコントラスト、セッションのカードのボタン、メニューのフォーカス ([#4835](https://github.com/k-k1/agent-fleet/issues/4835), [#5160](https://github.com/k-k1/agent-fleet/issues/5160), [#5103](https://github.com/k-k1/agent-fleet/issues/5103))
+
 ## [0.51.0](0.51.0.ja.md) — 2026-11-27
 
 **CLI ピン** — OpenCode 2.4.2 / Copilot 1.0.116 / Antigravity 1.5.18

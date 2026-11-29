@@ -80,7 +80,7 @@ The registrations live inside your workspace, so start the workspace first if it
 - When the server asks for an OAuth sign-in, the test says "**OAuth sign-in required**" instead of failing, and lists the
   authorization server, how a client can register and the scopes it found. For a saved server whose authentication is OAuth, you can "**Sign in**" from there
 - When a public tool list is available and the test finds OAuth metadata, it shows "**OAuth metadata found**" alongside "**Connected**"
-- When you have signed in to the server, the test also makes one call with your sign-in. If the server refuses it, the result says why next to "**Connected**": a Google API that is not enabled in the Cloud project (ask the project's administrator to enable the API it names), or a permission your sign-in lacks. The same reason stays on the server's row until a later call goes through, so a server that reads "**Connected**" but is refused does not look healthy. The text comes from a fixed set of reasons, never from the server's own message; a refusal that does not fit one is not explained here. The remembered refusal is kept in memory only and is forgotten when you disconnect the server (for a shared sign-in, all of its servers)
+- When you have signed in to the server, the test also makes one call with your sign-in. If the server refuses it, the result says why next to "**Connected**": a Google API that is not enabled in the Cloud project (ask the project's administrator to enable the API it names), a permission your sign-in lacks, a permission your administrator does not distribute for this server, or an account that has no permission for the call. Only the missing permission is fixed by signing in again ("**Approve the extra permission**"); for the other three, signing in again changes nothing. The same reason stays on the server's row until a later call goes through, so a server that reads "**Connected**" but is refused does not look healthy. The text comes from a fixed set of reasons, never from the server's own message; a refusal that does not fit one is not explained here. The remembered refusal is kept in memory only and is forgotten when you disconnect the server (for a shared sign-in, all of its servers)
 
 ## Sign in to an OAuth server
 
@@ -91,7 +91,7 @@ The registrations live inside your workspace, so start the workspace first if it
 
 The row reads "**Connected**" when it is done, with when the access token expires (it renews itself), the scopes you
 granted and how the client was identified.
-A list of more than 12 scopes, here or in a connection test, is folded into "**Scopes (N)**"; press it to see them all.
+A list of more than 12 scopes, here or in a connection test, is folded into "**Scopes (N)**"; press it to open a sorted list, one scope per row.
 
 | Row state | Meaning |
 |---|---|
@@ -105,7 +105,9 @@ A list of more than 12 scopes, here or in a connection test, is folded into "**S
 - When the authorization server offers no automatic registration, you see "**A client ID is needed**". Enter the client ID you registered
   there by hand (and the secret, if it has one) and press "**Save and sign in**"
 - "**Disconnect**" deletes the saved sign-in, and revokes it at the authorization server when that supports it
-- Servers your administrator distributed with one client can share one sign-in. The tab then shows **one panel** for the whole group, above its servers: the state, when the access token expires, the granted scopes, the authorization server, and "**Sign in**", "**Disconnect**" and "**Approve the extra permission**". Signing in or disconnecting there connects or disconnects every server of the group that is switched on, and all of their rows update at once. Each server's own row keeps its address, "**Disable**", the connection test and its targets, and adds a line only when the sign-in does not cover that server ("**Not covered by this sign-in.**", with the button that fixes it). Servers that cannot share (plain http, a group too large for one sign-in, a client you registered yourself, an authorization server that refuses a shared request) keep their own panel
+- Servers your administrator distributed with one client can share one sign-in. The tab then shows the group as **one card**: the shared panel on top, headed by the group's name when your administrator set one, and the group's servers inside the card. The panel holds the state, when the access token expires, the granted scopes, the authorization server, and "**Sign in**", "**Disconnect**" and "**Approve the extra permission**". Signing in or disconnecting there connects or disconnects every server of the group that is switched on, and all of their rows update at once. Each server's own row keeps its address, "**Disable**", the connection test and its targets, and adds a line only when the sign-in does not cover that server ("**Not covered by this sign-in.**", with the button that fixes it). Servers that cannot share (plain http, a group too large for one sign-in, a client you registered yourself, an authorization server that refuses a shared request) keep their own panel
+- If the group changed while the tab was open (your administrator added or removed a server, for example), signing in or disconnecting there does nothing: the Console says the shared sign-in changed and refreshes the panel. Try again on the refreshed panel
+- If one server cannot join its group's sign-in right now, its "**Sign in**" asks whether to sign it in on its own. "**Sign in on its own**" signs in that server only; the group's sign-in stays for the others
 
 ### Sign in to Google Workspace
 
@@ -118,15 +120,25 @@ What an agent reads from Google can remain in the session's history. Do not save
 A tenant administrator can turn on Console confirmation cards for a distributed OAuth server.
 If that server asks for confirmation during a supported tool call, the call waits for your answer.
 The card supports forms with a fixed list of choices for every field. A form that asks for typed
-text ends the call with an error. Cards work in both Managed and Terminal (CLI) sessions.
+text ends the call with an error. Cards work in both Managed and Terminal (CLI) sessions, but only
+with Claude Code or OpenCode. In other agents, a call the server wants confirmed ends at once with an
+error that says the server needs you to confirm it; use Claude Code or OpenCode for those actions.
 
 1. Look for the card above the session's message box. If the session's conversation is out of view or
    the Console cannot identify the session, look for a pop-up notification in the main Console window.
-2. Check the server, the tool, and **What the server will run**. Read the server's message and choose
-   an option for each required field. When options have the same label, the card also shows their
-   values so you can tell them apart.
+2. Check the server, the tool, and **What the server will run**. It lists each argument on a row with
+   its value and the tool's description of it (a long description folds behind **More**).
+   **Show exact JSON** shows the exact text the server will run; it opens by itself when the
+   arguments cannot be shown faithfully as a table. Read the server's message and choose an option
+   for each required field. When options have the same label, or a label is not the server's own
+   text (translated or reworded), the card also shows the value in parentheses.
 3. Press **Send answer** to send your choices to the server. If the server offers an option to
    always allow a tool, choosing it can let future calls run without another card.
+
+When the card offers **Translate** (the conversation's translation settings apply), press it to read the server's
+message, field titles, choices and descriptions in your language. The card then shows one language
+at a time, and **Original** switches the whole card back to the server's text. The translation is
+machine translation. Your answer always sends the server's own value, whatever label is shown.
 
 Press **Decline** or close the pop-up notification to decline the call. Agent Fleet also declines
 it at the time shown on the card. The card can disappear sooner if the agent cancels the call or

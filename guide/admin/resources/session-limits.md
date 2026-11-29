@@ -42,9 +42,9 @@ What a member sees at the limit is in [See how resources are used](overview.md#w
 
 ## Set the auto-run limit
 
-One member's open memo auto-runs share a limit across all categories. A deployment administrator can set the tenant default from 1 to 10 under **Admin → Tenants → Limits & idle**, in **Default open auto-runs per member**. The default is 4.
+One member's open memo auto-runs share a limit across all categories. A deployment administrator can set the tenant default from 1 to 10 under **Admin → Tenants → Limits & idle**, in **Default open auto-runs per member** (its own **Auto-run** group of the form). The default is 4.
 
-To set a member's override, open **Tenant settings → Members**, pick the member, then choose **Size and limits → Change**. Enter 1 to 10 in **Max open auto-runs**, or leave it blank to inherit. The card shows the effective limit. Changes appear in the audit log.
+To set a member's override, open **Tenant settings → Members**, pick the member, then choose **Size and limits → Change**. Enter 0 to 10 in **Max open auto-runs**; 0 uses the tenant default, as for the session limit. An override shows as a `runs≤N` chip on the member's card; an inherited value shows nothing. Changes appear in the audit log.
 
 If you lower the limit, existing runs continue. Automatic starts and both **Run now** actions wait for the open count to drop below the new limit. The category limit still tops out at 6, and the session limit also applies where the deployment enforces it.
 

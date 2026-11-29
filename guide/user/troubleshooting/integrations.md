@@ -45,6 +45,12 @@ These are the states of an OAuth server's row. An OAuth server is handed to sess
 | **"Sign in again"** | The saved sign-in can no longer be renewed | Press **"Sign in again"**. Until you do, sessions you start are not given the server |
 | **"More permission needed"** | You have not yet granted a permission a tool needs | Press **"Approve the extra permission"**. It signs you in again, adding that permission to what you granted |
 | A note that the sign-in has not finished | A sign-in was started and never came back | Retry as described in [Add an MCP server to your sessions](../integrations/mcp-servers.md#the-sign-in-never-finishes) |
+| **"The last call was refused: …"**, the API is not enabled | A Google API the server needs is off in the Cloud project | Ask the project's administrator to enable the API it names. Signing in again does not help |
+| **"The last call was refused: …"**, the sign-in lacks a permission | Your sign-in does not include a permission the call needs | Approve the extra permission, or sign in again |
+| **"The last call was refused: …"**, a permission your administrator does not distribute | The call needs a scope outside what the administrator distributed for this server | Ask your tenant administrator. Signing in again does not help |
+| **"The last call was refused: …"**, this account has no permission | The account you signed in with may not do this | Signing in again does not help. Use an account that has the permission, or ask whoever manages it |
+
+The refusal stays on the row until a later call goes through. See [Check it with a connection test](../integrations/mcp-servers.md#check-it-with-a-connection-test).
 
 ## An app connected from outside shows no tools
 

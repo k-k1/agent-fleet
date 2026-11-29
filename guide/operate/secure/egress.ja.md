@@ -59,6 +59,7 @@ source_of_truth: "Console の 管理 >「通信」、Control Plane の egress �
 | この配備の Control Plane | 公開 URL と、設定していれば内部 URL のホスト。「**組み込み**」として出て、取り消せません。ワークスペースは egress の経路を通って Control Plane に届くためです |
 
 - `www.googleapis.com` も既定に入っていません。Cloud Storage のアップロード API も提供しており、`storage.googleapis.com` と同じ危険があるためです。Antigravity のログインを使うワークスペースがあるときに足してください
+- Cursor はログインの宛先を `accounts.spacexsi.com` に移しています。このホストはまだ既定に入っていません。入るまでは、enforce で Cursor を使うワークスペースがあるときに足してください
 - Antigravity の付随通信（`www.gstatic.com`・`lh3.googleusercontent.com`・`play.googleapis.com`・`antigravity-unleash.goog`: 画像、アバター、テレメトリ、機能フラグ）は意図して外してあります。enforce で Antigravity が動かないときは、Egress の記録に出たホストを足してください
 - 実測で通信を確認したのは一覧で measured と付けたホストだけです。残りはベンダーのドキュメント由来で、enforce ではまだ動かしていません
 - `storage.googleapis.com` は既定に入っていません。誰でもアップロードできる汎用のストレージだからです。Antigravity を使うワークスペース（初回の導入と更新のたびにここから取得する）や、x64 で Chromium を導入するワークスペースがあるときに足してください

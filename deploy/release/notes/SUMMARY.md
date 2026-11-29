@@ -13,6 +13,43 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.52.0](0.52.0.md) — 2026-11-29
+
+**CLI pins** — Copilot 1.0.117 / Antigravity 1.5.20
+
+**New / Improved**
+
+- **[mcp]** Console confirmation cards for distributed OAuth servers, with an arguments table and translated server text; Claude Code and OpenCode ([#5174](https://github.com/k-k1/agent-fleet/issues/5174), [#5449](https://github.com/k-k1/agent-fleet/issues/5449), [#5451](https://github.com/k-k1/agent-fleet/issues/5451))
+- **[mcp]** Google Workspace preset: one client, one member sign-in; Google terms guide for admins ([#5175](https://github.com/k-k1/agent-fleet/issues/5175), [#5177](https://github.com/k-k1/agent-fleet/issues/5177), [#5426](https://github.com/k-k1/agent-fleet/issues/5426))
+- **[mcp]** One card per shared sign-in with an optional group name; granted scopes one per row ([#5448](https://github.com/k-k1/agent-fleet/issues/5448), [#5474](https://github.com/k-k1/agent-fleet/issues/5474), [#5473](https://github.com/k-k1/agent-fleet/issues/5473))
+- **[memos]** Per-member open auto-run limit set by administrators, shown in the Auto-run view ([#5361](https://github.com/k-k1/agent-fleet/issues/5361))
+- **[sessions]** Active view: a heading per auto-run category and a Launch split button on repository headings ([#5286](https://github.com/k-k1/agent-fleet/issues/5286), [#5356](https://github.com/k-k1/agent-fleet/issues/5356))
+- **[schedules]** Open the target from the row menu, target state badges, retarget a handed-over target ([#5462](https://github.com/k-k1/agent-fleet/issues/5462), [#5463](https://github.com/k-k1/agent-fleet/issues/5463), [#5298](https://github.com/k-k1/agent-fleet/issues/5298))
+- **[mirror]** PR watch rows show title and CI / merge state; watches and background commands panels fold ([#5454](https://github.com/k-k1/agent-fleet/issues/5454), [#5455](https://github.com/k-k1/agent-fleet/issues/5455))
+- **[sessions]** A child can start in another child's working copy ([#5453](https://github.com/k-k1/agent-fleet/issues/5453))
+- **[work items]** A PR's live read updates its row, session list and watches; the details re-read while CI runs ([#5501](https://github.com/k-k1/agent-fleet/issues/5501), [#5502](https://github.com/k-k1/agent-fleet/issues/5502), [#5503](https://github.com/k-k1/agent-fleet/issues/5503), [#5504](https://github.com/k-k1/agent-fleet/issues/5504), [#5505](https://github.com/k-k1/agent-fleet/issues/5505), [#5514](https://github.com/k-k1/agent-fleet/issues/5514))
+- **[issue tracker]** Jira work type icons; GitHub In progress / In review ([#5363](https://github.com/k-k1/agent-fleet/issues/5363), [#5359](https://github.com/k-k1/agent-fleet/issues/5359))
+- **[agy]** Mirror names commands, file reads and MCP calls; feedback survey off by default ([#5335](https://github.com/k-k1/agent-fleet/issues/5335), [#5496](https://github.com/k-k1/agent-fleet/issues/5496), [#5340](https://github.com/k-k1/agent-fleet/issues/5340))
+- **[start flow]** First message held and recoverable when an attachment upload fails after launch ([#5279](https://github.com/k-k1/agent-fleet/issues/5279), [#5368](https://github.com/k-k1/agent-fleet/issues/5368), [#5375](https://github.com/k-k1/agent-fleet/issues/5375))
+- **[mirror]** Codex Code Mode AWS runs listed with their turn ([#5337](https://github.com/k-k1/agent-fleet/issues/5337))
+- **[sessions]** Confirm before archiving a single session; trashed shells keep terminal history ([#5357](https://github.com/k-k1/agent-fleet/issues/5357), [#5122](https://github.com/k-k1/agent-fleet/issues/5122), [#5374](https://github.com/k-k1/agent-fleet/issues/5374))
+- **[workspace]** AWS CLI 2.42.5, Chromium 156.0.8078.114; Debian security updates at build; vulnerable Go modules updated ([#4959](https://github.com/k-k1/agent-fleet/issues/4959), [#5376](https://github.com/k-k1/agent-fleet/issues/5376))
+- **[guide]** Clearer stop/resume, handoff and launch Details guidance in both languages ([#5328](https://github.com/k-k1/agent-fleet/issues/5328), [#5422](https://github.com/k-k1/agent-fleet/issues/5422))
+
+**Fixed**
+
+- **[memos]** Recovered prerequisites unblock dependents, Confirm completion, failed auto-run turns recorded and pushed ([#5343](https://github.com/k-k1/agent-fleet/issues/5343), [#5339](https://github.com/k-k1/agent-fleet/issues/5339))
+- **[agy]** Failed turns reported with their error; Terminal quota refusals wait for the limit reset ([#5382](https://github.com/k-k1/agent-fleet/issues/5382), [#5379](https://github.com/k-k1/agent-fleet/issues/5379))
+- **[usage]** Archiving a session cancels its booked usage-limit resume ([#5461](https://github.com/k-k1/agent-fleet/issues/5461))
+- **[memos]** Memo sends to a just-started Claude Code Terminal session are confirmed as submitted ([#5285](https://github.com/k-k1/agent-fleet/issues/5285))
+- **[codex]** "Use setting" effort at launch and the repository's last choice remembered ([#5338](https://github.com/k-k1/agent-fleet/issues/5338))
+- **[mcp]** Disabled Google APIs and missing scopes explained; extra permissions only on their own server's row ([#5445](https://github.com/k-k1/agent-fleet/issues/5445), [#5498](https://github.com/k-k1/agent-fleet/issues/5498), [#5508](https://github.com/k-k1/agent-fleet/issues/5508), [#5447](https://github.com/k-k1/agent-fleet/issues/5447))
+- **[mcp]** Relayed calls no longer hang; agy confirmation calls end fast; OAuth clients reused across a trailing-slash issuer ([#5446](https://github.com/k-k1/agent-fleet/issues/5446), [#5486](https://github.com/k-k1/agent-fleet/issues/5486), [#5274](https://github.com/k-k1/agent-fleet/issues/5274))
+- **[spaces]** Failed deletes roll back, restore retries are safe, failed Recreate points to Restore ([#5122](https://github.com/k-k1/agent-fleet/issues/5122), [#5346](https://github.com/k-k1/agent-fleet/issues/5346))
+- **[terminal]** Attaching as a Terminal session exits no longer starts a bare shell; same-second turns get separate notifications ([#5304](https://github.com/k-k1/agent-fleet/issues/5304), [#5384](https://github.com/k-k1/agent-fleet/issues/5384))
+- **[console]** Timer watches use the Settings time zone; Shared sessions not blank with only outgoing shares ([#5324](https://github.com/k-k1/agent-fleet/issues/5324), [#5424](https://github.com/k-k1/agent-fleet/issues/5424))
+- **[console]** Question option contrast, session card buttons, menu focus recovery ([#4835](https://github.com/k-k1/agent-fleet/issues/4835), [#5160](https://github.com/k-k1/agent-fleet/issues/5160), [#5103](https://github.com/k-k1/agent-fleet/issues/5103))
+
 ## [0.51.0](0.51.0.md) — 2026-11-27
 
 **CLI pins** — OpenCode 2.4.2 / Copilot 1.0.116 / Antigravity 1.5.18

@@ -280,6 +280,15 @@ Control Plane は、内部 git のリポジトリとその LFS オブジェク�
 
 詳しくは [PARAMETERS.md](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) の "EFS: who may reach the mount targets" にあります。
 
+## v0.52.0 に上げる: ワークスペースの実行ロールを確かめる
+
+v0.52.0 の `20-platform` と `60-engines` は、Control Plane の実行ロールにワークスペースのパラメータと Hugging Face・Civitai のトークンを読ませていた移行用の権限を外します。更新する前に、すべてのワークスペースのサービスと、50-tts・60-engines のすべてのサービスが、実行ロールが `WsExecRole` のタスク定義を使っていることを確かめてください。関係するのは、v0.42.0 より前のタスク定義のままのサービスだけです。
+
+- ECS は、失敗したタスクをサービスの現在の定義で置き換えます。古いロールのままのサービスは、権限が外れるとシークレットを読めなくなります
+- 古い定義のまま動いているワークスペースは、先に Console から停止して起動し直してください。起動すると新しい定義に切り替わります。停止中のワークスペースは、次の起動で切り替わります
+
+詳しくは [PARAMETERS.md](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) の "Execution roles" にあります。
+
 ## v0.34.x から上げる
 
 v0.34.x の `00-network` には、ポリシーのない S3 のゲートウェイエンドポイントがあり、ワークスペース用のサブネットがありません。今のリリースでは、ワークスペースが専用のサブネットを持ち、エンドポイントには、許可していない S3 のリクエストを拒否するポリシーが付きます（AccessDenied、NAT への切り替えもなし）。プライベートサブネットで動いているワークスペースの S3 も拒否されます。
