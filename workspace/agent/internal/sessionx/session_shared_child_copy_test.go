@@ -696,9 +696,6 @@ func TestSharedChildCopyStoredDirWithSymlinkThenDotDot(t *testing.T) {
 	if sibs, _ := spawnChildWorkingCopy("parent1", lexical); sibs != nil {
 		t.Fatalf("siblings = %+v, want none: the stored Dir does not prove the child runs in %s", sibs, lexical)
 	}
-	if storedDirIsCanonical(link + "/..") {
-		t.Fatal("a stored Dir with a symlink and .. passed as canonical")
-	}
 }
 
 // The basis is a git checkout's top level wherever it lives, not a folder's place under ~/repos:
@@ -767,6 +764,47 @@ func TestSharedChildCopyLinkedWorktree(t *testing.T) {
 	}
 	if keys := noticeKeys(t); len(keys) != 1 || keys[0] != m.Name {
 		t.Fatalf("records = %v, want one for %s", keys, m.Name)
+	}
+}
+
+// A linked worktree whose admin directory git cannot use right now is "unknown", not "not a
+// checkout": the share is refused, never turned into a plain launch past a stopped implementer.
+func TestSharedChildCopyLinkedWorktreeWithUnusableAdminDir(t *testing.T) {
+	env, _, alive, _, _ := childCopyEnv(t)
+	main := filepath.Join(env.home, "repos", "proj")
+	gitInit(t, main)
+	linked := filepath.Join(env.home, "repos", "proj@impl")
+	if out, err := exec.Command("git", "-C", main, "worktree", "add", "-b", "impl-branch", linked).CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v: %s", err, out)
+	}
+	linked, _ = filepath.EvalSymlinks(linked)
+	childFixture(env, "wtimpl", linked)
+	alive["wtimpl"] = false
+	admin := filepath.Join(main, ".git", "worktrees", "proj@impl")
+	if err := os.Chmod(admin, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(admin, 0o755) })
+	// Asked of git itself, not of the function under test, so the skip cannot hide a regression.
+	if out, err := exec.Command("git", "-C", linked, "rev-parse", "--show-toplevel").CombinedOutput(); err == nil {
+		t.Skipf("git still answers with the admin directory unreadable (running as root?): %s", out)
+	}
+	if root, err := workingCopyRootFn(linked); err == nil {
+		t.Fatalf("unusable admin dir: root=%v, err=nil; want an error (unknown), not a definite answer", root)
+	}
+	code, raw := env.create(sharedBody(linked, map[string]any{"idempotency_key": "admin"}))
+	if code != http.StatusConflict || !strings.Contains(string(raw), "spawn_working_copy_busy") {
+		t.Fatalf("= %d %s, want 409 busy", code, raw)
+	}
+	_ = os.Chmod(admin, 0o755)
+	if root, err := workingCopyRootFn(linked); err != nil || !root {
+		t.Fatalf("restored admin dir: root=%v err=%v, want a checkout root", root, err)
+	}
+	// A plain folder with no repository anywhere above it is a definite "no".
+	plain := t.TempDir()
+	plain, _ = filepath.EvalSymlinks(plain)
+	if root, err := workingCopyRootFn(plain); err != nil || root {
+		t.Fatalf("plain folder: root=%v err=%v, want false, nil", root, err)
 	}
 }
 

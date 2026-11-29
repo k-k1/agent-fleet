@@ -415,17 +415,6 @@ func physicalDir(dir string) (string, error) {
 	return filepath.EvalSymlinks(dir)
 }
 
-// storedDirIsCanonical reports whether a stored Dir is spelled exactly as the directory it names
-// on disk: absolute, clean, no symlink and no "..". Only such a spelling proves where the session
-// runs; any other may have resolved somewhere else when it was launched.
-func storedDirIsCanonical(dir string) bool {
-	if !filepath.IsAbs(dir) || dir != filepath.Clean(dir) {
-		return false
-	}
-	real, err := filepath.EvalSymlinks(dir)
-	return err == nil && real == dir && session.DirExists(dir)
-}
-
 // workingCopyRootFn reports whether dir (canonical) is the root of a working copy: the top level
 // of a git checkout, wherever it lives, or a space. A child that runs in a folder INSIDE a checkout
 // is no basis for a share, because the occupancy check looks at and beneath the target, and a
@@ -439,15 +428,19 @@ var workingCopyRootFn = func(dir string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd := gitx.CmdContext(ctx, dir, "rev-parse", "--path-format=absolute", "--show-toplevel")
+	cmd.Env = append(cmd.Env, "LC_ALL=C")
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		// Only discovery finding no repository at all is a "no". git says "not a git repository:
+		// <gitdir>" when a worktree's .git file points at an admin directory it cannot use right
+		// now, and that is "unknown".
 		var ee *exec.ExitError
-		if errors.As(err, &ee) && ctx.Err() == nil && strings.Contains(stderr.String(), "not a git repository") {
+		if errors.As(err, &ee) && ctx.Err() == nil && strings.Contains(stderr.String(), "not a git repository (or any") {
 			return false, nil
 		}
-		return false, fmt.Errorf("git rev-parse in %s: %w", dir, err)
+		return false, fmt.Errorf("git rev-parse in %s: %w: %s", dir, err, strings.TrimSpace(stderr.String()))
 	}
 	// Only the line break git ends its answer with is taken off: a checkout whose name ends in a
 	// space is still that checkout.
@@ -463,9 +456,12 @@ var workingCopyRootFn = func(dir string) (bool, error) {
 // Its keys are session names, the tmux prefix already taken off.
 var liveTmuxNamesFn = tmuxx.LiveSessionNamesChecked
 
-// spawnChildWorkingCopy decides a share of target (a physicalKey) as the working copy of the
-// parent's own children. siblings are the children whose stored Dir is exactly target in its
-// canonical spelling (storedDirIsCanonical) and the root of a working copy (workingCopyRootFn), not
+// spawnChildWorkingCopy decides a share of target (physicalDir's answer: absolute, clean, every
+// symlink and ".." resolved) as the working copy of the parent's own children. siblings are the
+// children whose stored Dir is exactly target, so spelled as the directory it names on disk (any
+// other spelling cannot prove where that child runs, and is not resolved a second time here: a
+// read that failed once would drop the child silently), and the root of a working copy
+// (workingCopyRootFn), not
 // archived, live OR stopped (a reviewer may come after the implementer has been stopped), sorted
 // by name; none means target is not a child's copy and the caller goes on as without the flag.
 // blocker, when not empty, says why the share cannot be granted:
@@ -488,7 +484,7 @@ func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blo
 	}
 	var basis []session.Meta
 	for _, m := range metas {
-		if m.Archived || !spawnedChildOf(m, parent) || m.Dir != target || !storedDirIsCanonical(m.Dir) {
+		if m.Archived || !spawnedChildOf(m, parent) || m.Dir != target {
 			continue
 		}
 		basis = append(basis, m)
