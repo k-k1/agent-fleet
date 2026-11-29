@@ -67,5 +67,16 @@
      {"context": "s2", "state": "pending"},
      {"context": "s3", "state": "error"},
      {"context": "s4", "state": "failure"}],
-   "want": {"total": 19, "pending": 6, "failed": 4, "state": "failure"}}
+   "want": {"total": 19, "pending": 6, "failed": 4, "state": "failure"}},
+  {"name": "expected and unknown statuses are still waiting",
+   "check_runs": [],
+   "statuses": [
+     {"context": "s1", "state": "expected"},
+     {"context": "s2", "state": "whatever"},
+     {"context": "s3", "state": "success"}],
+   "want": {"total": 3, "pending": 2, "failed": 0, "state": "pending"}},
+  {"name": "a check run and a status with the same name count separately",
+   "check_runs": [{"name": "build", "status": "completed", "conclusion": "failure"}],
+   "statuses": [{"context": "build", "state": "pending"}],
+   "want": {"total": 2, "pending": 1, "failed": 1, "state": "failure"}}
 ]

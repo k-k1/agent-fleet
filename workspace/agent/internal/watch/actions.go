@@ -545,13 +545,6 @@ func conclusionWord(c string) string {
 	return "unknown"
 }
 
-// failedConclusions is the Actions source's own set for a workflow run or job: the run-failed
-// event semantics. It is deliberately not cifold's (which also counts "stale"): that is how a PR's
-// CI is counted, and widening this set would fire run.failed for runs that never fired it.
-var failedConclusions = map[string]bool{
-	"failure": true, "timed_out": true, "cancelled": true, "action_required": true, "startup_failure": true,
-}
-
 // runEvents is the events a completed run holds: completed always, failed besides when the
 // conclusion is a failure. The version is run id and attempt, so a re-run is news and the same
 // attempt seen twice is not. The summary uses only numbers and words this source controls; the
