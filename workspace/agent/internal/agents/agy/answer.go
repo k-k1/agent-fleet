@@ -12,8 +12,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -35,29 +37,40 @@ const answerCacheMax = 256
 // test can lower it.
 var answerLineLimit = 64 << 20
 
-// LastAnswer reads the conversation's transcript, re-parsing it only when it changed. The file
-// is append-only and holds whole tool outputs, so a parse per list refresh would be the
+// LastAnswer reads the conversation's full transcript, re-parsing it only when it changed. The
+// file is append-only and holds whole tool outputs, so a parse per list refresh would be the
 // heaviest thing the poll triggers.
 //
 // "Changed" is the file's identity as well as its size and mtime. The file is stat'ed before the
 // parse and again after it: a write that lands during the parse makes the snapshot unreliable,
 // so it is read once more and, if the file is still moving, reported as a failed read (the
-// caller keeps the previous card and retries) rather than published. A file that is missing is
-// a failed read too, never an empty answer: a replace in progress must not blank the card of a
-// conversation that has spoken, and one that was never written shows nothing either way. Before
-// the first prompt there is no conversation yet, which is readable and has nothing to show.
+// caller keeps the previous card and retries) rather than published. Every snapshot that may be
+// incomplete is a failed read, never an empty or older answer: a file that is missing, a last
+// line that is only half written, a conversation id that cannot be read. Only the full log is
+// read (transcript_full.jsonl): the short one (transcript.jsonl) drops the steps before a
+// checkpoint, and would publish a result without the earlier answer or model switch while the
+// full log is being replaced. Before the first prompt there is no conversation yet, which is
+// readable and has nothing to show.
 //
-// A running session is "in flight" unless its status says idle: only then can the text planner
-// row at the end of the file still turn out to be the sentence before the next tool call.
+// A conversation whose rows record their tool calls proves an answer by the row alone (see
+// lastAnswerOf). For an older one the answer at the very end of a running conversation may
+// still be the sentence before a tool call, so it is trusted only once the hook state says
+// idle; that state is read on every attempt and must not change under the parse. An answer
+// already shown is kept while the same log is read with the state gone to "working": the next
+// turn has not reached the log yet, and nothing in the log says the shown answer was wrong.
 func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 	sid := session.UUID(m.Dir, m.Name)
-	conv := sids.Read(sid)
+	conv, ok := conversationOf(sid)
+	if !ok {
+		return agents.Answer{}, false
+	}
 	if conv == "" {
 		return agents.Answer{}, true // no prompt yet: readable, nothing to show
 	}
-	path := transcriptPath(conv)
-	inFlight := alive && status.LiveState(sid) != "idle"
+	path := fullTranscriptPath(conv)
+	inFlightNow := func() bool { return alive && status.LiveState(sid) != "idle" }
 	for attempt := 0; attempt < 2; attempt++ {
+		inFlight := inFlightNow()
 		fi, err := os.Stat(path)
 		if err != nil {
 			return agents.Answer{}, false
@@ -65,17 +78,17 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 		answerCacheMu.Lock()
 		c, hit := answerCache[path]
 		answerCacheMu.Unlock()
-		if hit && c.inFlight == inFlight && sameTranscriptFile(c.fi, fi) {
+		if hit && sameTranscriptFile(c.fi, fi) && (c.inFlight == inFlight || inFlight) {
 			return c.ans, true
 		}
-		steps, err := readAnswerSteps(path)
+		steps, known, err := readAnswerSteps(path)
 		if err != nil {
 			return agents.Answer{}, false
 		}
-		ans := lastAnswerOf(steps, inFlight, cachedModelIDsByLabel())
+		ans := lastAnswerOf(steps, known, inFlight, cachedModelIDsByLabel())
 		answerAfterRead()
 		after, err := os.Stat(path)
-		if err != nil || !sameTranscriptFile(fi, after) {
+		if err != nil || !sameTranscriptFile(fi, after) || inFlightNow() != inFlight {
 			continue // moved under the read: do not publish this snapshot
 		}
 		answerCacheMu.Lock()
@@ -92,6 +105,25 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 		return ans, true
 	}
 	return agents.Answer{}, false
+}
+
+// conversationOf is the conversation id the slot adopted. A slot that has none yet is ok with
+// "", while an unreadable record is not: SidStore.Read folds both into "", which would blank
+// the card of a conversation that has already answered.
+func conversationOf(sid string) (conv string, ok bool) {
+	b, err := os.ReadFile(sids.Path(sid))
+	if os.IsNotExist(err) {
+		return "", true
+	}
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(b)), true
+}
+
+// fullTranscriptPath is transcriptPath without its fallback to the model-facing log.
+func fullTranscriptPath(conv string) string {
+	return filepath.Join(brainDir(), conv, ".system_generated", "logs", "transcript_full.jsonl")
 }
 
 // answerAfterRead runs between a parse and the re-stat that validates it; tests use it to land
@@ -120,12 +152,14 @@ const (
 	answerStepPlanner                           // a PLANNER_RESPONSE
 	answerStepWork                              // a tool step the model ran
 	answerStepFailure                           // an ERROR_MESSAGE
+	answerStepOther                             // system bookkeeping: says nothing about the turn
 )
 
 // answerStep is the part of one transcript row the answer rules look at. Tool output and
 // thinking are dropped as the row is read, so a long conversation costs its planner texts only.
 type answerStep struct {
 	index     int
+	real      bool // the index came from the row's step_index, not from the running counter
 	kind      answerStepKind
 	text      string // a planner's trimmed text, after the call/status rules below
 	at, model string
@@ -148,26 +182,42 @@ type answerRow struct {
 	ToolCalls json.RawMessage `json:"tool_calls"`
 }
 
-func readAnswerSteps(path string) ([]answerStep, error) {
+// readAnswerSteps parses the log. known says its rows record their tool calls (some planner row
+// has a `tool_calls` list or a `model`), so a text row without calls is a finished answer.
+func readAnswerSteps(path string) (steps []answerStep, known bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer f.Close()
 	return answerStepsFrom(f)
 }
 
-func answerStepsFrom(rd io.Reader) ([]answerStep, error) {
+func answerStepsFrom(rd io.Reader) ([]answerStep, bool, error) {
 	var steps []answerStep
+	known := false
 	sc := bufio.NewScanner(rd)
 	sc.Buffer(make([]byte, 0, 64*1024), answerLineLimit)
+	// A last line without its newline may be a row the CLI is still writing.
+	unterminated := false
+	sc.Split(func(data []byte, atEOF bool) (int, []byte, error) {
+		adv, tok, err := bufio.ScanLines(data, atEOF)
+		if atEOF && tok != nil && len(data) > 0 && data[len(data)-1] != '\n' {
+			unterminated = true
+		}
+		return adv, tok, err
+	})
 	next := 0
 	for sc.Scan() {
+		partial := unterminated
 		var r answerRow
 		if json.Unmarshal(sc.Bytes(), &r) != nil {
+			if partial {
+				return nil, false, errPartialRow
+			}
 			continue
 		}
-		st := answerStep{index: next}
+		st := answerStep{index: next, real: r.Index != nil}
 		if r.Index != nil {
 			st.index = *r.Index
 		}
@@ -183,20 +233,23 @@ func answerStepsFrom(rd io.Reader) ([]answerStep, error) {
 			st.done = r.Status == "" || r.Status == "DONE"
 			st.at = trustedTime(r.CreatedAt)
 			st.model = strings.TrimSpace(r.Model)
+			known = known || st.calls || st.model != ""
 		case r.Type == "ERROR_MESSAGE":
 			st.kind = answerStepFailure
 		case r.Source == "MODEL":
 			st.kind = answerStepWork
 		default:
-			continue // System bookkeeping says nothing about the turn.
+			st.kind = answerStepOther // kept: it still overwrites an earlier copy of its index
 		}
 		steps = append(steps, st)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return steps, nil
+	return steps, known, nil
 }
+
+var errPartialRow = errors.New("agy: transcript ends in a row that is still being written")
 
 // hasToolCalls reports whether a planner row carries at least one call. Anything that is not a
 // non-empty list counts as none, like parseToolCalls.
@@ -216,29 +269,34 @@ type answerCandidate struct {
 
 // lastAnswerOf folds the transcript's steps into the newest completed answer.
 //
-// An answer is the last text planner row of a turn; a turn is the run of steps between two
-// prompts. A planner row is a candidate only when it has text, called no tool and finished
-// (the rows of recent builds say so with a `tool_calls` list; an older row has none, so the
-// steps after it decide). It stays one only while nothing after it goes on or fails the turn:
-//   - a tool step, a planner row that calls tools, or one that did not finish (the model is
-//     still at work, or the step failed) ends it, and so does an error;
-//   - a later text planner row replaces it.
+// A text planner row (text, no tool call, finished) is a complete answer when the log records
+// tool calls (known): measured over 146 real conversations of that kind, such a row is never
+// followed by a tool step before the next prompt, so nothing after it can take it back. A later
+// text row replaces it; a newer turn that is in flight, failed or interrupted, a background
+// task's wake-up and the work that follows it leave it in place.
 //
-// The turn's last candidate is its answer when a later prompt closed the turn, or when no turn
-// is in flight: a candidate at the very end of a running conversation may still be the
-// sentence before a tool call that has not been written yet.
+// A log that does not record tool calls (older builds) cannot tell that row from the sentence
+// before a tool call, so there the answer is the last text row of a turn, a turn being the run
+// of steps between two prompts, and it stays one only while nothing after it goes on or fails
+// the turn: a tool step, an unfinished planner row, a planner row with calls or an error ends
+// it. The turn's last candidate counts when a later prompt closed the turn or when no turn is
+// in flight.
 //
-// A newer turn without such an answer (in flight, failed, interrupted) leaves the previous
-// answer in place. The model is the one the row records; a row without one takes the model the
-// prompts' switch notes name, so a later switch never relabels an earlier answer. A
-// conversation that never switched records none, and the card then says which model the
-// session is set to run.
-func lastAnswerOf(steps []answerStep, inFlight bool, byLabel map[string]string) agents.Answer {
-	// A late line can land after later turns: order by step index, as the mirror does. A second
-	// copy of one index needs no special care here, because it only ever follows the first and
-	// every kind of row either replaces a text candidate or ends it.
+// Rows are ordered by step index, and the last copy of an index replaces the earlier ones, as
+// in the mirror: a prompt later overwritten by a tool row must not still close a turn.
+//
+// The model is the one the row records; a row without one takes the model the prompts' switch
+// notes name, so a later switch never relabels an earlier answer. A conversation that never
+// switched records none, and the card then says which model the session is set to run.
+func lastAnswerOf(steps []answerStep, known, inFlight bool, byLabel map[string]string) agents.Answer {
 	sort.SliceStable(steps, func(i, j int) bool { return steps[i].index < steps[j].index })
-	live := steps
+	live := make([]answerStep, 0, len(steps))
+	for i, st := range steps {
+		if i+1 < len(steps) && st.real && steps[i+1].real && steps[i+1].index == st.index {
+			continue
+		}
+		live = append(live, st)
+	}
 	// The first switch note names the model every earlier turn ran with ("None" = the default
 	// before any choice, which is no name).
 	history := ""
@@ -286,6 +344,10 @@ func lastAnswerOf(steps []answerStep, inFlight bool, byLabel map[string]string) 
 			model := st.model
 			if model == "" {
 				model = history
+			}
+			if known {
+				best = agents.Answer{Say: agents.SayLine(st.text), At: st.at, Model: model}
+				continue
 			}
 			cands = append(cands, answerCandidate{text: st.text, at: st.at, model: model, valid: true})
 		}

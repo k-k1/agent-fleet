@@ -67,13 +67,28 @@ func errorRow(t *testing.T, idx int) string {
 	return jsonRow(t, map[string]any{"step_index": idx, "source": "SYSTEM", "type": "ERROR_MESSAGE", "status": "DONE", "content": "agent executor error: boom"})
 }
 
-func stepsOf(t *testing.T, rows ...string) []answerStep {
+func stepsOf(t *testing.T, rows ...string) ([]answerStep, bool) {
 	t.Helper()
-	steps, err := answerStepsFrom(strings.NewReader(strings.Join(rows, "\n") + "\n"))
+	steps, known, err := answerStepsFrom(strings.NewReader(strings.Join(rows, "\n") + "\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return steps
+	return steps, known
+}
+
+// foldRows is lastAnswerOf over rows as they sit in the file.
+func foldRows(t *testing.T, inFlight bool, byLabel map[string]string, rows ...string) agents.Answer {
+	t.Helper()
+	steps, known := stepsOf(t, rows...)
+	return lastAnswerOf(steps, known, inFlight, byLabel)
+}
+
+func systemRow(t *testing.T, idx int) string {
+	return jsonRow(t, map[string]any{"step_index": idx, "source": "SYSTEM", "type": "CHECKPOINT", "status": "DONE", "content": "summary"})
+}
+
+func systemMessageRow(t *testing.T, idx int) string {
+	return jsonRow(t, map[string]any{"step_index": idx, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "content": "background task finished"})
 }
 
 func TestLastAnswerOf(t *testing.T) {
@@ -252,6 +267,16 @@ func TestLastAnswerOf(t *testing.T) {
 			say: "Only answer.", at: t1, model: "gemini-4-neon-high",
 		},
 		{
+			name: "an answer before a first note from None names no model",
+			rows: func(t *testing.T) []string {
+				return []string{
+					userRow(t, 0, "a", "", ""), plannerRow{idx: 1, text: "Before any choice.", at: t1}.row(t),
+					userRow(t, 2, "b", "None", "Gemini 4 Neon (High)"),
+				}
+			},
+			say: "Before any choice.", at: t1, model: "",
+		},
+		{
 			name: "a model the row records beats the notes",
 			rows: func(t *testing.T) []string {
 				return []string{
@@ -270,7 +295,7 @@ func TestLastAnswerOf(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := lastAnswerOf(stepsOf(t, tc.rows(t)...), tc.inFlight, byLabel)
+			got := foldRows(t, tc.inFlight, byLabel, tc.rows(t)...)
 			if got.Say != tc.say || got.At != tc.at || got.Model != tc.model {
 				t.Fatalf("answer = {%q, %q, %q}, want {%q, %q, %q}", got.Say, got.At, got.Model, tc.say, tc.at, tc.model)
 			}
@@ -281,7 +306,7 @@ func TestLastAnswerOf(t *testing.T) {
 // The preview is one capped line: a long Markdown answer folds the way every kind's does.
 func TestLastAnswerOfFoldsTheSayLine(t *testing.T) {
 	long := "# Title\n\n" + strings.Repeat("word ", 100)
-	got := lastAnswerOf(stepsOf(t, userRow(t, 0, "a", "", ""), plannerRow{idx: 1, text: long}.row(t)), false, nil)
+	got := foldRows(t, false, nil, userRow(t, 0, "a", "", ""), plannerRow{idx: 1, text: long}.row(t))
 	if strings.ContainsAny(got.Say, "\n\t") || len([]rune(got.Say)) > agents.SayMax+1 || !strings.HasPrefix(got.Say, "# Title word") {
 		t.Fatalf("say = %q, want one capped line", got.Say)
 	}
@@ -443,13 +468,158 @@ func TestLastAnswerWriteDuringReadIsNotPublished(t *testing.T) {
 	}
 }
 
-func TestLastAnswerReadsTheTruncatedViewWhenTheFullLogIsAbsent(t *testing.T) {
+// The short log drops the steps before a checkpoint: with the full log missing (replaced, not
+// yet written) it must not be read in its place, or a result without the earlier answer and
+// model switch would be published as a success.
+func TestLastAnswerNeverReadsTheShortLogInPlaceOfTheFullOne(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	m := answerMeta(t, "conv-1")
 	writeTranscript(t, "conv-1", "transcript.jsonl", strings.Join([]string{userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "via the short log"}.row(t)}, "\n")+"\n")
-	if ans, ok := (agentImpl{}).LastAnswer(m, false); !ok || ans.Say != "via the short log" {
+	if ans, ok := (agentImpl{}).LastAnswer(m, false); ok {
+		t.Fatalf("read the short log: %+v", ans)
+	}
+	writeTranscript(t, "conv-1", "transcript_full.jsonl", strings.Join([]string{userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "via the full log"}.row(t)}, "\n")+"\n")
+	if ans, ok := (agentImpl{}).LastAnswer(m, false); !ok || ans.Say != "via the full log" {
+		t.Fatalf("after the full log appeared: %+v ok=%v", ans, ok)
+	}
+}
+
+// A last line the CLI is still writing is an incomplete snapshot, not a row to drop: the answer
+// before it would be published as the newest, and a stopped session is not read again.
+func TestLastAnswerHalfWrittenTailIsAFailedRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := answerMeta(t, "conv-1")
+	done := strings.Join([]string{userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "old answer"}.row(t), userRow(t, 2, "q2", "", "")}, "\n") + "\n"
+	next := plannerRow{idx: 3, text: "new answer"}.row(t)
+	writeTranscript(t, "conv-1", "transcript_full.jsonl", done+next[:len(next)/2])
+	if ans, ok := (agentImpl{}).LastAnswer(m, false); ok {
+		t.Fatalf("published a snapshot ending in half a row: %+v", ans)
+	}
+	writeTranscript(t, "conv-1", "transcript_full.jsonl", done+next)
+	if ans, ok := (agentImpl{}).LastAnswer(m, false); !ok || ans.Say != "new answer" {
+		t.Fatalf("after the row was completed: %+v ok=%v", ans, ok)
+	}
+	// A complete last row without its newline is fine; a garbled row in the middle is skipped.
+	writeTranscript(t, "conv-1", "transcript_full.jsonl", userRow(t, 0, "q", "", "")+"\n{garbage\n"+plannerRow{idx: 1, text: "ok"}.row(t))
+	if ans, ok := (agentImpl{}).LastAnswer(m, false); !ok || ans.Say != "ok" {
+		t.Fatalf("complete unterminated row: %+v ok=%v", ans, ok)
+	}
+}
+
+// A conversation id that cannot be read is a failed read: folding it into "no conversation"
+// would blank the card of a session that has answered.
+func TestLastAnswerUnreadableConversationIdIsAFailedRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Dir: "/home/dev/repos/proj", Name: "slotB", Kind: session.KindAgy}
+	if err := os.MkdirAll(sids.Path(session.UUID(m.Dir, m.Name)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := (agentImpl{}).LastAnswer(m, false); ok {
+		t.Fatal("an unreadable conversation id read as 'no conversation'")
+	}
+}
+
+// An answer already shown is kept when the state flips to working while the log has not moved
+// (the next turn has not reached it yet), for a log that cannot prove the answer by itself.
+func TestLastAnswerShownStaysWhenTheStateTurnsWorkingOnAnUnchangedLog(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := answerMeta(t, "conv-1")
+	writeTranscript(t, "conv-1", "transcript_full.jsonl", strings.Join([]string{userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "Shown."}.row(t)}, "\n")+"\n")
+	sid := session.UUID(m.Dir, m.Name)
+	status.Persist(sid, "idle")
+	if ans, ok := (agentImpl{}).LastAnswer(m, true); !ok || ans.Say != "Shown." {
+		t.Fatalf("idle: %+v ok=%v", ans, ok)
+	}
+	status.Persist(sid, "working")
+	if ans, ok := (agentImpl{}).LastAnswer(m, true); !ok || ans.Say != "Shown." {
+		t.Fatalf("working on the same log: %+v ok=%v, want the answer kept", ans, ok)
+	}
+}
+
+// A log that records tool calls proves the answer by the row: no state is read, so a stored
+// "working" that nothing cleared (a terminal session's Stop lands in a separate hook record)
+// does not hold the preview back.
+func TestLastAnswerOfARecordedLogNeedsNoIdleState(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := answerMeta(t, "conv-1")
+	writeTranscript(t, "conv-1", "transcript_full.jsonl", strings.Join([]string{
+		userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "Checking.", calls: true, model: "m1"}.row(t), toolRow(t, 2, "DONE"),
+		plannerRow{idx: 3, text: "All done.", model: "m1", at: "2026-11-30T10:00:00Z"}.row(t),
+	}, "\n")+"\n")
+	status.Persist(session.UUID(m.Dir, m.Name), "working")
+	if ans, ok := (agentImpl{}).LastAnswer(m, true); !ok || ans.Say != "All done." || ans.Model != "m1" {
 		t.Fatalf("got %+v ok=%v", ans, ok)
 	}
+}
+
+// Rows that record their tool calls: a finished text row stays the answer through whatever the
+// conversation does next without a prompt — a background task's wake-up, the work and the
+// failure after it, a row still being written.
+func TestLastAnswerOfARecordedLogKeepsTheAnswerThroughALaterWakeUp(t *testing.T) {
+	const t1 = "2026-11-30T10:00:00Z"
+	base := func(t *testing.T) []string {
+		return []string{
+			userRow(t, 0, "q", "", ""),
+			plannerRow{idx: 1, text: "Started it.", calls: true, model: "m1"}.row(t), toolRow(t, 2, "DONE"),
+			plannerRow{idx: 3, text: "Running in the background.", model: "m1", at: t1}.row(t),
+		}
+	}
+	tests := map[string][]func(t *testing.T) string{
+		"a task notification alone": {func(t *testing.T) string { return systemMessageRow(t, 4) }},
+		"the work and the failure after the notification": {
+			func(t *testing.T) string { return systemMessageRow(t, 4) },
+			func(t *testing.T) string {
+				return plannerRow{idx: 5, text: "Let me look.", calls: true, model: "m1"}.row(t)
+			},
+			func(t *testing.T) string { return toolRow(t, 6, "ERROR") },
+			func(t *testing.T) string { return errorRow(t, 7) },
+		},
+		"a row still being written": {func(t *testing.T) string {
+			return plannerRow{idx: 4, text: "half", status: "RUNNING", model: "m1"}.row(t)
+		}},
+	}
+	for name, more := range tests {
+		t.Run(name, func(t *testing.T) {
+			rows := base(t)
+			for _, f := range more {
+				rows = append(rows, f(t))
+			}
+			for _, inFlight := range []bool{false, true} {
+				if got := foldRows(t, inFlight, nil, rows...); got.Say != "Running in the background." || got.At != t1 || got.Model != "m1" {
+					t.Fatalf("inFlight=%v: answer = %+v", inFlight, got)
+				}
+			}
+		})
+	}
+}
+
+// The last copy of a step index replaces the earlier ones before anything is judged, whatever
+// kind of row it is.
+func TestLastAnswerOfLateOverwritesReplaceTheOlderCopy(t *testing.T) {
+	t.Run("a prompt later overwritten by a tool row no longer closes the turn", func(t *testing.T) {
+		got := foldRows(t, true, nil,
+			userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "Short text."}.row(t),
+			userRow(t, 2, "q2", "", ""), toolRow(t, 2, "DONE"))
+		if got.Say != "" {
+			t.Fatalf("answer = %+v, want none: the tool row follows the text in the same turn", got)
+		}
+	})
+	t.Run("a tool row later overwritten by bookkeeping no longer ends the text before it", func(t *testing.T) {
+		got := foldRows(t, false, nil,
+			userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "A real answer."}.row(t),
+			toolRow(t, 2, "DONE"), systemRow(t, 2))
+		if got.Say != "A real answer." {
+			t.Fatalf("answer = %+v", got)
+		}
+	})
+	t.Run("a switch note on an overwritten prompt is not read", func(t *testing.T) {
+		got := foldRows(t, false, map[string]string{"Gemini 4 Neon (High)": "neon"},
+			userRow(t, 0, "q", "None", "Gemini 4 Neon (High)"), plannerRow{idx: 1, text: "Hi."}.row(t),
+			userRow(t, 0, "q", "", ""))
+		if got.Say != "Hi." || got.Model != "" {
+			t.Fatalf("answer = %+v, want no model: the note's prompt was overwritten by one without it", got)
+		}
+	})
 }
 
 // A row longer than the read limit fails the read; it must not silently drop what follows it.
@@ -457,7 +627,7 @@ func TestAnswerStepsFailOnAnOverlongRow(t *testing.T) {
 	old := answerLineMaxForTest(t, 64<<10)
 	defer old()
 	huge := jsonRow(t, map[string]any{"step_index": 1, "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": strings.Repeat("x", 256<<10)})
-	if _, err := answerStepsFrom(strings.NewReader(huge + "\n")); err == nil {
+	if _, _, err := answerStepsFrom(strings.NewReader(huge + "\n")); err == nil {
 		t.Fatal("an overlong row did not fail the read")
 	}
 }
@@ -493,5 +663,67 @@ func TestModelSwitchReadsNotesOutsideTheRequestOnly(t *testing.T) {
 				t.Fatalf("modelSwitch = %q, %v; want %q, %v", to, ok, tc.to, tc.ok)
 			}
 		})
+	}
+}
+
+// Current agy builds write the switch note after the request. Every reader of it — the resume
+// flag, the mirror's per-response badge, the card — has to see it there.
+func TestSwitchNoteAfterTheRequestReachesResumeAndMirror(t *testing.T) {
+	rows := []string{
+		userRow(t, 0, "hi", "None", "Gemini 4 Neon (High)"), plannerRow{idx: 1, text: "ok"}.row(t),
+		userRow(t, 2, "again", "Gemini 4 Neon (High)", "Gemini 4 Hydrogen (High)"), plannerRow{idx: 3, text: "ok2"}.row(t),
+	}
+	byLabel := map[string]string{"Gemini 4 Hydrogen (High)": "gemini-4-hydrogen-high"}
+	if got := recallFrom(strings.NewReader(strings.Join(rows, "\n")+"\n"), byLabel); got.Model != "gemini-4-hydrogen-high" || got.Mode != "normal" {
+		t.Fatalf("recall = %+v, want the last switch's catalog id", got)
+	}
+	turns := parseTranscript(strings.NewReader(strings.Join(rows, "\n")+"\n"), nil, nil, nil)
+	var models []string
+	for _, turn := range turns {
+		if turn.Role == "assistant" {
+			models = append(models, turn.Model)
+		}
+	}
+	if strings.Join(models, "|") != "Gemini 4 Neon (High)|Gemini 4 Hydrogen (High)" {
+		t.Fatalf("mirror badges = %q", models)
+	}
+}
+
+// The state is part of the snapshot: a turn that starts while the file is parsed must not
+// publish a trailing text row, read as an answer under the old idle, as the new turn's.
+func TestLastAnswerStateChangeDuringReadIsNotPublished(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := answerMeta(t, "conv-1")
+	writeTranscript(t, "conv-1", "transcript_full.jsonl", strings.Join([]string{userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "Let me check."}.row(t)}, "\n")+"\n")
+	sid := session.UUID(m.Dir, m.Name)
+	status.Persist(sid, "idle")
+	flipped := false
+	t.Cleanup(func() { answerAfterRead = func() {} })
+	answerAfterRead = func() {
+		if !flipped {
+			flipped = true
+			status.Persist(sid, "working")
+		}
+	}
+	if ans, ok := (agentImpl{}).LastAnswer(m, true); !ok || ans.Say != "" {
+		t.Fatalf("got %+v ok=%v, want the row held back once the turn is running", ans, ok)
+	}
+}
+
+// Naming a model reads the cached catalog only: `agy models` runs for up to 15 s, and a card
+// refresh (or a resume, or a mirror poll) must not wait behind it.
+func TestCatalogReadersDoNotWaitForAModelsFetch(t *testing.T) {
+	modelsFetchMu.Lock()
+	defer modelsFetchMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		_ = cachedModelIDsByLabel()
+		_ = modelLabel("x")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a catalog read waited for the fetch lock")
 	}
 }

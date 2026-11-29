@@ -38,7 +38,7 @@ On a phone, open the left pane with **≡** to reach the activity bar.
 | Top right | The state (Idle, Working, Has a question, Stopped and so on) |
 | Second line | Project and branch. The difference from the parent ("parent +2 · FF ok", "unmerged 3" and so on, read the same way as the repository row in the left pane) |
 | Third line | Context in use, and a graph of the tokens each reply used (the same strip as in the chat view) |
-| Fourth line | The model that answered last (in italics with "(selected)" while no answer has recorded one and the card shows the model the session is set to run), "started …", how long it has been waiting ("waiting …", or "… since your reply" once you answered), and "last answer … ago" for sessions whose agent records when it last finished an answer (Muse and Agy now). On a narrow card the wait keeps the row and the "last answer" age folds away |
+| Fourth line | The model that answered last (in italics with "(selected)" while no answer has recorded one and the card shows the model the session is set to run), "started …", how long it has been waiting ("waiting …", or "… since your reply" once you answered), and "last answer … ago" for sessions whose agent records when an answer was written (Muse and Agy now; for Agy this is when the answer began, so a very long answer can read a little older than it is). On a narrow card the wait keeps the row and the "last answer" age folds away |
 | Bottom | The opening of the last thing the session said. Hover for the whole text |
 
 - The waiting time is worked out from notifications and from what this browser saw. When neither has a record, it does not show
