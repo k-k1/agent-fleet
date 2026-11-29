@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
@@ -40,6 +41,10 @@ type overviewFacts struct {
 	ctx    *session.ContextUsage
 	spends []int
 	say    string
+	// answerAt / answerModel belong to the answer say shows. Only a kind with an
+	// agents.AnswerReader fills them: the generic fold cannot tell which turn a line came from.
+	answerAt    string
+	answerModel string
 }
 
 type overviewFactsEntry struct {
@@ -62,6 +67,16 @@ var (
 	overviewFactsRead = func(m session.Meta) ([]transcript.Turn, bool) {
 		td, ok := AgentOf(m.Kind).Transcript(m)
 		return td.Turns, ok
+	}
+	// overviewAnswerRead is the answer source for the kinds that own one; handled=false means
+	// the kind has none and the transcript fold applies. Tests swap it.
+	overviewAnswerRead = func(m session.Meta, alive bool) (ans agents.Answer, ok, handled bool) {
+		r, isReader := AgentOf(m.Kind).(agents.AnswerReader)
+		if !isReader {
+			return agents.Answer{}, false, false
+		}
+		ans, ok = r.LastAnswer(m, alive)
+		return ans, ok, true
 	}
 )
 
@@ -122,6 +137,15 @@ func refreshOverviewFacts(e *overviewFactsEntry, m session.Meta, alive bool) {
 	}()
 	overviewFactsSem <- struct{}{}
 	defer func() { <-overviewFactsSem }()
+	// A kind with its own answer reader is not also read through Transcript(): the reader is
+	// the narrower, cached read, and the fold would put streaming fragments back in the line.
+	if ans, read, handled := overviewAnswerRead(m, alive); handled {
+		if read {
+			facts = overviewFacts{say: ans.Say, answerAt: ans.At, answerModel: ans.Model}
+		}
+		ok = read
+		return
+	}
 	turns, read := overviewFactsRead(m)
 	if read {
 		facts = foldOverviewFacts(turns) // inside the recovered region, like the read

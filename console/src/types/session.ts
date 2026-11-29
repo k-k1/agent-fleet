@@ -200,6 +200,15 @@ export interface Session {
   // it is a fragment of an answer with no turn boundary and no timestamp, so nothing may
   // decide anything from it.
   lastSay?: string;
+  // When the newest COMPLETED answer was recorded (RFC 3339) and the model that wrote it, read
+  // off the CLI's own store by the Agent for the kinds that have a reader (muse; agy later).
+  // They belong to the answer lastSay shows, survive a new prompt, a restart and a failed later
+  // turn, and are absent when the store gives no trustworthy value. Display only.
+  lastAnswerAt?: string;
+  lastAnswerModel?: string;
+  // The model the session is set to run (launch choice or a later switch): the card's labelled
+  // fallback until an answer records its own model. A switch alone never relabels an answer.
+  selectedModel?: string;
   // Each recent REPLY's newly-consumed tokens (uncached input + newly-cached + output),
   // oldest first, capped at the newest two dozen by the Agent — the trend the overview card
   // draws beside its context gauge (ADR 0078 decision 13). One point per reply, folded the

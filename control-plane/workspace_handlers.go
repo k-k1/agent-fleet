@@ -1039,6 +1039,16 @@ type sessionWire struct {
 	// read it from, and a stale copy would age silently on a card that offers no other clue
 	// to how old it is.
 	LastSay string `json:"lastSay,omitempty"`
+	// LastAnswerAt / LastAnswerModel: when the agent's newest completed answer was recorded
+	// and which model wrote it, the age and model the overview card shows beside LastSay.
+	// Absent here they are silently dropped and the card loses both while the line beside
+	// them keeps working. SelectedModel: the model the session is set to run, the card's
+	// labelled fallback until an answer records its own. No DB-mirror columns, for the same
+	// reason as lastSay: they are read out of the live store, and the offline Workspace
+	// catalog stays free of anything the agent said.
+	LastAnswerAt    string `json:"lastAnswerAt,omitempty"`
+	LastAnswerModel string `json:"lastAnswerModel,omitempty"`
+	SelectedModel   string `json:"selectedModel,omitempty"`
 	// TokenSpends: each recent reply's newly-consumed tokens, the trend the overview card
 	// draws beside its context gauge (ADR 0078 decision 13). Relayed as the plain number
 	// series it is; absent here it is silently dropped and every card loses its sparkline

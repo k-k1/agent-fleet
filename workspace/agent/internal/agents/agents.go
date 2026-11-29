@@ -373,6 +373,30 @@ type RetryInfo struct {
 	Failed bool `json:"failed,omitempty"`
 }
 
+// AnswerReader is an optional Agent capability for the kinds whose newest COMPLETED answer
+// has to be read off the CLI's own store rather than folded from Transcript(): a transcript
+// mixes commentary, final text and live fragments, and carries no per-answer model. It is
+// called from the overview card's background refresh (sessionx/overview_facts.go), never from
+// a request, and a kind that implements it is not also read through Transcript() there.
+//
+// ok=false is a failed or unreadable store; the caller keeps the last good Answer. An Answer
+// with an empty Say is a readable store with no completed answer yet. alive says the session
+// is running now: an answer whose completion cannot be proven from the store alone (no phase
+// recorded) is trusted only when no turn can still be in flight.
+type AnswerReader interface {
+	LastAnswer(m session.Meta, alive bool) (Answer, bool)
+}
+
+// Answer is the card's view of an agent's newest completed answer.
+type Answer struct {
+	// Say is the answer's opening line, already folded to one capped line (claude.LastSayLine).
+	Say string
+	// At is when the answer was recorded (RFC 3339); "" when the store gives no trustworthy time.
+	At string
+	// Model is the model that wrote the answer; "" when the store did not record it.
+	Model string
+}
+
 // SettingsRecaller is an optional Agent capability for TUI sessions: what the conversation
 // itself last ran with, read from the CLI's own store. The launch command passes meta.Model /
 // meta.Effort / meta.Mode as flags, and those flags beat whatever the conversation switched

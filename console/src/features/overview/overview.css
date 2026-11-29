@@ -248,6 +248,13 @@
     padding: 1px 4px;
   }
 }
+/* A wait for a person outranks the age of the last answer: on a narrow card that has both, the
+   age folds away (the Agent keeps it; the wide card and the tooltip still show it). */
+@container ovwcard (max-width: 320px) {
+  .ovw-answered--yield {
+    display: none;
+  }
+}
 /* Parent-diff chip and drift chip: the rail's own chip, allowed to shrink and ellipsize so a
    long one cannot push the fixed ordinals / state icons out of the card. */
 .ovw-where .repo-chip,
@@ -274,6 +281,11 @@
 }
 .ovw-waited.ovw-waited--on {
   color: var(--warn);
+}
+/* The model a card falls back to when no answer has recorded one: set apart in italics, so a
+   selected-but-unproven model does not read as the one that answered. */
+.ovw-model-selected {
+  font-style: italic;
 }
 .ovw-meta {
   display: flex;

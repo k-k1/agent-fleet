@@ -111,6 +111,44 @@ describe("ActiveSection", () => {
     expect(host.querySelector(".ovw-project")).toBeNull();
   });
 
+  // #5355: a family of mixed kinds in the rail's own card. Each kind shows only what its
+  // session has: a muse and an agy child carry their answer's model, age and line; an
+  // actionable wait keeps its own chip (the age yields to it on a narrow card); a session with
+  // no transcript draws no empty row and no placeholder.
+  it("shows each kind's model, answer age and last answer, and nothing for a session with no transcript", async () => {
+    const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+    // The parent is opened so its children are listed (they fold by default).
+    writeFoldValue(ACTIVE_EXPANDED_KEY, JSON.stringify(["p"]));
+    await render([
+      sess("p", { repo: "app", kind: "claude", context: { read: 1000, create: 0, fresh: 0, model: "claude-opus-5" }, lastSay: "claude says" }),
+      sess("cx", { repo: "app", kind: "codex", originSession: "p", context: { read: 500, create: 0, fresh: 0, model: "gpt-6.1-sol" }, lastSay: "codex says" }),
+      sess("ag", { repo: "app", kind: "agy", originSession: "p", lastAnswerModel: "gemini-4-neon-high", lastAnswerAt: ago(7), lastSay: "agy says" }),
+      sess("mu", { repo: "app", kind: "muse", originSession: "p", state: "question", lastAnswerModel: "muse-spark-1.3", lastAnswerAt: ago(2), lastSay: "muse says", selectedModel: "muse-spark-1.4" }),
+      sess("bare", { repo: "app", kind: "agy", originSession: "p" }),
+    ]);
+    const cardOf = (name: string) => host.querySelector<HTMLElement>(`.ovw-open[title$="ID: ${name}"]`)!.closest<HTMLElement>(".ovw-card")!;
+    expect(cardOf("p").querySelector(".ovw-meta")?.textContent).toContain("claude-opus-5");
+    expect(cardOf("cx").querySelector(".ovw-meta")?.textContent).toContain("gpt-6.1-sol");
+    expect(cardOf("cx").querySelector(".ovw-answered")).toBeNull();
+
+    const ag = cardOf("ag");
+    expect(ag.querySelector(".ovw-meta")?.textContent).toContain("gemini-4-neon-high");
+    expect(ag.querySelector(".ovw-answered")?.textContent).toBe("last answer 7m ago");
+    expect(ag.querySelector(".ovw-say")?.textContent).toBe("agy says");
+
+    const mu = cardOf("mu");
+    expect(mu.querySelector(".ovw-meta")?.textContent).toContain("muse-spark-1.3");
+    expect(mu.querySelector(".ovw-meta")?.textContent).not.toContain("muse-spark-1.4");
+    expect(mu.querySelector(".ovw-answered")?.textContent).toBe("last answer 2m ago");
+    expect(mu.querySelector(".ovw-say")?.textContent).toBe("muse says");
+
+    const bare = cardOf("bare");
+    expect(bare.querySelector(".ovw-say")).toBeNull();
+    expect(bare.querySelector(".ovw-answered")).toBeNull();
+    expect(bare.querySelector(".ovw-model-selected")).toBeNull();
+    expect(bare.querySelector(".ovw-ctx")).toBeNull();
+  });
+
   it("lists a session that stopped within a day and counts the older ones in a line at the group's foot", async () => {
     const ago = (h: number) => new Date(Date.now() - h * 3600 * 1000).toISOString();
     await render([

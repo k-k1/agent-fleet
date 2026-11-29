@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 722
+# count: 728
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -53,6 +53,8 @@ agentCatalogWire.sessions[].inputNotDelivered bool,omitempty
 agentCatalogWire.sessions[].keepAwakeUntil string,omitempty
 agentCatalogWire.sessions[].kind string
 agentCatalogWire.sessions[].label string
+agentCatalogWire.sessions[].lastAnswerAt string,omitempty
+agentCatalogWire.sessions[].lastAnswerModel string,omitempty
 agentCatalogWire.sessions[].lastSay string,omitempty
 agentCatalogWire.sessions[].lastTurnEndAt string,omitempty
 agentCatalogWire.sessions[].lastTurnEndReason string,omitempty
@@ -102,6 +104,7 @@ agentCatalogWire.sessions[].retired bool,omitempty
 agentCatalogWire.sessions[].route.connection string,omitempty
 agentCatalogWire.sessions[].route.route string
 agentCatalogWire.sessions[].scheduleId string,omitempty
+agentCatalogWire.sessions[].selectedModel string,omitempty
 agentCatalogWire.sessions[].space string,omitempty
 agentCatalogWire.sessions[].spendCapHitAt string,omitempty
 agentCatalogWire.sessions[].spendCapUsd number,omitempty
@@ -562,6 +565,8 @@ sessionWire.inputNotDelivered bool,omitempty
 sessionWire.keepAwakeUntil string,omitempty
 sessionWire.kind string
 sessionWire.label string
+sessionWire.lastAnswerAt string,omitempty
+sessionWire.lastAnswerModel string,omitempty
 sessionWire.lastSay string,omitempty
 sessionWire.lastTurnEndAt string,omitempty
 sessionWire.lastTurnEndReason string,omitempty
@@ -611,6 +616,7 @@ sessionWire.retired bool,omitempty
 sessionWire.route.connection string,omitempty
 sessionWire.route.route string
 sessionWire.scheduleId string,omitempty
+sessionWire.selectedModel string,omitempty
 sessionWire.space string,omitempty
 sessionWire.spendCapHitAt string,omitempty
 sessionWire.spendCapUsd number,omitempty

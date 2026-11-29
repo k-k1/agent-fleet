@@ -46,7 +46,7 @@ const agentSessionsPayload = `{"sessions":[{
 	"context":{"read":1000,"create":200,"fresh":30,"model":"claude-fable-5"},
 	"branch":"main","currentBranch":"dev","branchDrift":true,"worktree":true,
 	"exitReason":"oom","exitCode":137,"exitSignal":9,"handoffPending":true,
-	"originSession":"sparent","origin":"session","lastSay":"実装を終えて試験を回しています","tokenSpends":[1200,800,4300],
+	"originSession":"sparent","origin":"session","lastSay":"実装を終えて試験を回しています","lastAnswerAt":"2026-11-30T10:00:00Z","lastAnswerModel":"muse-spark-1.3","selectedModel":"muse-spark-1.3-contributor","tokenSpends":[1200,800,4300],
 	"pr":{"number":1062,"state":"open","draft":true,"url":"https://github.com/o/r/pull/1062","checks":"failure"},"ports":[5173,8080],
 	"generatedImages":3,"generatedImagesPath":".cache/agent-fleet/generated/2f1c0a7e-0000-5000-8000-000000000001",
 	"studio":"0b9d1f2e-7c4a-4e1b-9a3d-5f6e7a8b9c0d","initialPromptState":"pending",
@@ -149,6 +149,13 @@ func TestAgentSessionsRelayKeepsFields(t *testing.T) {
 		// nothing else in the stack says so: the Console declares it optional, and its own
 		// tests build Session objects by hand, on the far side of this relay.
 		"lastSay": "実装を終えて試験を回しています",
+		// The age and model of that answer, and the model the session is set to run (the card's
+		// labelled fallback). Dropped here, the card shows no "last answer … ago" and no model
+		// for a session whose gauge has none, with the Console's optional fields keeping its
+		// type check and hand-built tests silent.
+		"lastAnswerAt":    "2026-11-30T10:00:00Z",
+		"lastAnswerModel": "muse-spark-1.3",
+		"selectedModel":   "muse-spark-1.3-contributor",
 		// The image studio binding and the initial prompt's state (ADR 0100 decision 2).
 		// Dropped here, a studio session opens in the mirror beside its studio pane and the two
 		// overwrite each other's draft, and the pane cannot tell whether to offer a resend.

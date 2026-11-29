@@ -221,6 +221,77 @@ describe("SessionCard", () => {
     expect(host.querySelector(".ovw-say")?.textContent).toBe("テストが全部緑になりました");
   });
 
+  // #5355: agy and muse have no context reading to name a model, so the Agent relays the model
+  // of the newest completed answer on its own, and the card shows it with the answer's age.
+  it("names the answering model and the answer's age without a context reading (muse)", async () => {
+    const at = new Date(Date.now() - 12 * 60_000).toISOString();
+    await render({ kind: "muse", lastAnswerModel: "muse-spark-1.3", lastAnswerAt: at, selectedModel: "muse-spark-1.4", lastSay: "done" });
+    const meta = host.querySelector(".ovw-meta")!;
+    expect(meta.textContent).toContain("muse-spark-1.3");
+    // The model the session is SET to run is only a fallback: a switch after the answer must not
+    // relabel it.
+    expect(meta.textContent).not.toContain("muse-spark-1.4");
+    expect(host.querySelector(".ovw-model-selected")).toBeNull();
+    expect(host.querySelector(".ovw-answered")?.textContent).toBe(t("ovw.last_answer", { d: "12m" }));
+    expect(host.querySelector(".ovw-ctx")).toBeNull();
+  });
+
+  it("labels the selected model as such until an answer records one, and shows no age for no answer", async () => {
+    await render({ kind: "muse", selectedModel: "muse-spark-1.4" });
+    const chip = host.querySelector(".ovw-model-selected");
+    expect(chip?.textContent).toBe(t("ovw.selected_model", { model: "muse-spark-1.4" }));
+    expect(chip?.getAttribute("title")).toBe(t("ovw.selected_model_hint", { model: "muse-spark-1.4" }));
+    expect(host.querySelector(".ovw-answered")).toBeNull();
+    // Nothing known: no empty chip, and no empty meta row artefacts.
+    await render({ kind: "agy" });
+    expect(host.querySelector(".ovw-model-selected")).toBeNull();
+    expect(host.querySelector(".ovw-answered")).toBeNull();
+    expect(host.querySelector(".ovw-meta")?.textContent).not.toContain("undefined");
+  });
+
+  it("omits an age it cannot trust: unparseable or in the future", async () => {
+    await render({ kind: "muse", lastAnswerAt: "yesterday" });
+    expect(host.querySelector(".ovw-answered")).toBeNull();
+    await render({ kind: "muse", lastAnswerAt: new Date(Date.now() + 3_600_000).toISOString() });
+    expect(host.querySelector(".ovw-answered")).toBeNull();
+  });
+
+  // The wait for a person is what the card is watched for; on a narrow card the answer's age
+  // yields (CSS hides .ovw-answered--yield in the narrow container), and the wait stays.
+  it("marks the answer age as yielding when the card also shows a wait", async () => {
+    const at = new Date(Date.now() - 5 * 60_000).toISOString();
+    await render({ kind: "muse", state: "question", lastAnswerAt: at }, true, Date.now() - 60_000);
+    expect(host.querySelector(".ovw-waited")).not.toBeNull();
+    expect(host.querySelector(".ovw-answered")?.classList.contains("ovw-answered--yield")).toBe(true);
+    await render({ kind: "muse", state: "question", lastAnswerAt: at }, true, 0);
+    expect(host.querySelector(".ovw-answered")?.classList.contains("ovw-answered--yield")).toBe(false);
+  });
+
+  // The list can stay byte-identical for minutes (an idle session), so nothing re-renders the
+  // card: the age has to move on its own while the list is open.
+  it("ages the answer's label while the list stays open", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      const at = new Date(Date.now() - (4 * 60 + 40) * 1000).toISOString();
+      await render({ kind: "muse", lastAnswerAt: at });
+      expect(host.querySelector(".ovw-answered")?.textContent).toBe(t("ovw.last_answer", { d: "4m" }));
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(host.querySelector(".ovw-answered")?.textContent).toBe(t("ovw.last_answer", { d: "5m" }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the answer's age on a stopped card, and in the rail form", async () => {
+    const at = new Date(Date.now() - 3 * 3_600_000).toISOString();
+    await render({ kind: "muse", alive: false, state: "", lastAnswerAt: at, lastAnswerModel: "m1" });
+    expect(host.querySelector(".ovw-answered")?.textContent).toBe(t("ovw.last_answer", { d: "3h" }));
+    await render({ kind: "muse", lastAnswerAt: at, lastAnswerModel: "m1" }, true, 0, [], true);
+    expect(host.querySelector(".ovw-card--rail .ovw-answered")?.textContent).toBe(t("ovw.last_answer", { d: "3h" }));
+  });
+
   it("opens the session beside the grid on click, Enter and middle-click when there is room beside", async () => {
     await render({});
     await act(async () => openBtn().click());

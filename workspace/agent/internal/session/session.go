@@ -520,6 +520,19 @@ type Session struct {
 	// reads, multiplied by every session on a 4 s poll. Display only — nothing decides
 	// anything from this text.
 	LastSay string `json:"lastSay,omitempty"`
+	// LastAnswerAt is when the agent's newest COMPLETED answer was recorded (RFC 3339, the
+	// time the CLI's own store gives that answer), and LastAnswerModel the model that wrote it.
+	// Both describe the answer LastSay shows for the kinds whose reader owns them
+	// (agents.AnswerReader), and are empty when the store gives no trustworthy value. Unlike
+	// LastTurnEndAt they survive a new prompt, a restart and a failed or cancelled later turn,
+	// because they are read off the store rather than observed. Display only.
+	LastAnswerAt    string `json:"lastAnswerAt,omitempty"`
+	LastAnswerModel string `json:"lastAnswerModel,omitempty"`
+	// SelectedModel is the model the session is set to run (Meta.Model: the launch choice or a
+	// later switch), relayed only for the kinds whose answers record their own model
+	// (agents.AnswerReader). It is what a card falls back to, labelled as such, until an answer
+	// records the model that actually wrote it; a switch alone never relabels an earlier answer.
+	SelectedModel string `json:"selectedModel,omitempty"`
 	// TokenSpends is each recent REPLY's newly-consumed tokens (uncached input + newly-cached
 	// + output), oldest first, capped at the newest two dozen — the trend the overview card
 	// draws beside the context gauge (ADR 0078 decision 13). Empty for agy, shell and ssm.
