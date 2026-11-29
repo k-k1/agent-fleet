@@ -353,3 +353,19 @@ func TestGitHubPullRequestMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestBitbucketPullRequestMatch(t *testing.T) {
+	m := BitbucketPullRequest("Acme/Repo", 12)
+	for s, want := range map[SubjectID]bool{
+		"bitbucket:acme/repo#12":  true,
+		"bitbucket:ACME/REPO#12":  true,
+		"bitbucket:acme/repo#1":   false,
+		"bitbucket:acme/repo#120": false,
+		"bitbucket:acme/repos#12": false,
+		"github:acme/repo#12":     false,
+	} {
+		if got := m(s); got != want {
+			t.Errorf("%s: %v, want %v", s, got, want)
+		}
+	}
+}

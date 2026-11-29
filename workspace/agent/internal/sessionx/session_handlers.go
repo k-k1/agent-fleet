@@ -284,9 +284,7 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 		return dirInfo{branch: b, worktree: wt}
 	})
 	linkedAt := time.Now()
-	annotateLinks(sessions, dirBranch, linkedAt)
-	recordBranchPRs(sessions, linkedAt)
-	recordInferredLinks(sessions, dirBranch, linkedAt)
+	linkSessions(sessions, dirBranch, linkedAt)
 	// Stable order: newest first by creation time.
 	sortSessionsNewestFirst(sessions)
 	// repoJobs and imageJobs are the only channels telling the CP "no session, but the

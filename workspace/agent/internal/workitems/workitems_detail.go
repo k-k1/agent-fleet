@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cifold"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
@@ -216,18 +217,36 @@ func githubScopesCanMerge(h http.Header, private bool) bool {
 // HandleWorkItemsDetail — POST /work-items/detail {provider, key}.
 func HandleWorkItemsDetail(w http.ResponseWriter, r *http.Request) { serveWorkItemsDetail(w, r, nil) }
 
-// WorkItemsDetailHandler is HandleWorkItemsDetail that also calls onGitHubPR after it read a
-// GitHub pull request, so the watches on it read it now rather than at their next turn (#5501).
-// The call carries no data: a watch re-reads with its own conditional request, so whatever it
-// tells is what its source saw, and the engine's gap, backoff and budget still bound it.
-//
-// GitHub only. The Bitbucket watch source answers from the branchpr cache, which this read does
-// not refresh, so bringing its turn forward would read the same cached answer again.
-func WorkItemsDetailHandler(onGitHubPR func(repo string, number int)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { serveWorkItemsDetail(w, r, onGitHubPR) }
+// PRRead is what a successful pull request detail read said, handed to the hook of
+// WorkItemsDetailHandler. Provider is "github" or "bitbucket"; Repo and Number name the PR as the
+// key did. State is the panel's vocabulary ("open", "in_progress" for a draft, "done", "other")
+// and Merged tells a merged "done" from a closed one. Checks, ChecksRead, Mergeable and
+// MergeableRead are the detail's own (see workItemDetailOut), so the hook can honour what was
+// actually read.
+type PRRead struct {
+	Provider, Repo string
+	Number         int
+	// SentAt is when the first provider call of the read was sent: an answer says what the
+	// provider knew when it was asked.
+	SentAt                    time.Time
+	Title, State              string
+	Draft, Merged             bool
+	HeadSHA                   string
+	Checks                    string
+	ChecksPending             bool
+	ChecksRead, MergeableRead bool
+	Mergeable                 string
 }
 
-func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onGitHubPR func(repo string, number int)) {
+// WorkItemsDetailHandler is HandleWorkItemsDetail that also calls onPR after it read a GitHub or
+// Bitbucket pull request, so the Agent's own PR caches and the watches on it learn what the
+// member's panel just read (#5501, #5502). It runs on its own goroutine, off the response path.
+// The call carries the read itself, not a refreshed answer: a hook folds it into what it holds.
+func WorkItemsDetailHandler(onPR func(PRRead)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { serveWorkItemsDetail(w, r, onPR) }
+}
+
+func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onPR func(PRRead)) {
 	var in struct {
 		Provider string `json:"provider"`
 		Key      string `json:"key"`
@@ -256,6 +275,7 @@ func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onGitHubPR fun
 		return
 	}
 	var out *workItemDetailOut
+	sent := time.Now()
 	switch strings.TrimSpace(in.Provider) {
 	case "", "github":
 		errNotConnected := errors.New("GitHub is not connected")
@@ -296,11 +316,15 @@ func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onGitHubPR fun
 		httpx.WriteErr(w, http.StatusBadGateway, "provider_error", err.Error())
 		return
 	}
-	if onGitHubPR != nil && out != nil && out.Provider == "github" && out.Kind == "pr" {
+	if onPR != nil && out != nil && out.Kind == "pr" && (out.Provider == "github" || out.Provider == "bitbucket") {
 		if repo, number, ok := parseGitHubIssueKey(key); ok {
-			// Off the response path: a poke takes the engine's lock and saves its state, and the CP
-			// reads this answer to its end before the panel gets it.
-			go onGitHubPR(repo, number)
+			read := PRRead{Provider: out.Provider, Repo: repo, Number: number, SentAt: sent,
+				Title: out.Title, State: out.State, Draft: out.Draft, Merged: out.Merged, HeadSHA: out.HeadSHA,
+				Checks: out.Checks.State, ChecksPending: out.Checks.Pending > 0,
+				ChecksRead: out.ChecksRead, MergeableRead: out.MergeableRead, Mergeable: out.Mergeable}
+			// Off the response path: the hook takes cache and engine locks and a poke saves state,
+			// and the CP reads this answer to its end before the panel gets it.
+			go onPR(read)
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
@@ -781,9 +805,11 @@ func bitbucketFetchPRDetail(auth, repo string, number int, key string) (*workIte
 	// Best effort from here: a PR with no build status, or a connection that may not read them,
 	// still leaves a usable panel. Only the first call decides whether this succeeded.
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
-		prBase+"/statuses?pagelen=50&fields=values.state"); err == nil && st == http.StatusOK {
+		prBase+"/statuses?pagelen=50&fields=values.state,next"); err == nil && st == http.StatusOK {
 		out.Checks = parseBitbucketStatuses(b)
-		out.ChecksRead = true
+		// Read only when the page is well formed and says all it needs: a first page of green with
+		// more behind it, or a 200 that is not a status list, is not an answer about this head.
+		_, _, out.ChecksRead = parseBitbucketStatusesPage(b)
 	}
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
 		fmt.Sprintf("%s/diffstat?pagelen=%d&fields=size,values.lines_added,values.lines_removed", prBase, workItemDetailFiles)); err == nil && st == http.StatusOK {

@@ -197,3 +197,44 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 		s.Ports = ports[s.Name]
 	}
 }
+
+// linkSessions annotates the rows with their PRs and records what the poll saw. The order is the
+// contract: everything recorded (links, PR notices) reads the cache's full snapshot, and only then
+// does the response's chip take the work-item panel's newer read (displayLinks).
+func linkSessions(sessions []session.Session, dirBranch map[string]string, now time.Time) {
+	annotateLinks(sessions, dirBranch, now)
+	recordBranchPRs(sessions, now)
+	recordInferredLinks(sessions, dirBranch, now)
+	displayLinks(sessions, now)
+}
+
+// displayLinks puts the work-item panel's newer read of a PR over the response's s.PR: the chip
+// updates at once. It must run after recordBranchPRs and recordInferredLinks, which build notices
+// and persisted links from s.PR and must see the full snapshot only (a panel read has no ClosedAt,
+// check digest or review decision, so a notice or link made from it would be wrong). s.PR is
+// replaced by a copy, never edited: the cache hands the same pointer to every caller.
+func displayLinks(sessions []session.Session, now time.Time) {
+	for i := range sessions {
+		s := &sessions[i]
+		if s.PR == nil || s.Dir == "" {
+			continue
+		}
+		o := originOf(s.Dir, now)
+		s.PR = displayPR(o.provider, o.repo, s.PR)
+	}
+}
+
+// displayPR is replaced in tests; it shows pr over the cache of provider's newer panel read.
+var displayPR = func(provider, repo string, pr *branchpr.PR) *branchpr.PR {
+	var c *branchpr.Cache
+	switch provider {
+	case "github":
+		c = sessionPRs
+	case "bitbucket":
+		c = sessionBBPRs
+	default:
+		return pr
+	}
+	k := branchpr.Key{Repo: repo}
+	return c.Display(map[branchpr.Key]*branchpr.PR{k: pr})[k]
+}
