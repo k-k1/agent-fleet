@@ -319,7 +319,7 @@ func sharedCopyNoticeStepOne(child string) bool {
 }
 
 // sharedCopyNoticeTakes reports whether the sibling can take the notice now: no stop-after-turn
-// in force (typed input would cancel it; an expired or unreadable arm is none, as for every other
+// in force (injectSessionPrompt refuses a notice then; an expired or unreadable arm is none, as for every other
 // reader of it) and ready on this look and the one before, so a read caught while an answer
 // resumes a turn is not taken for idle (the pending-peer loop's rule).
 func sharedCopyNoticeTakes(key string, m session.Meta) bool {
@@ -380,14 +380,11 @@ func sendSharedCopyNotice(sibling, text string) noticeOutcome {
 // classifyNoticeErr sorts a failed send. A refusal made before anything reached the session is
 // retried, and so is a move still running (it may roll back). Dropped: a move that is done, and a
 // kind that takes no input — but only on a meta that read, because injectSessionPrompt answers an
-// unreadable meta with the same error. A failure while the line or its Enter was being typed may
-// already have landed: it counts as sent, since a second copy is worse than none (the
-// pending-peer delivery's rule for tmux_failed).
+// unreadable meta with the same error. A failure after the text went out never comes here:
+// injectSessionPrompt already counts it as sent for an Agent notice.
 func classifyNoticeErr(err error, m session.Meta, st session.MetaState) noticeOutcome {
 	var moved *lifegate.MovedError
 	switch {
-	case errors.Is(err, errInjectTyped):
-		return noticeSent
 	case errors.As(err, &moved):
 		if moved.Done {
 			return noticeDrop

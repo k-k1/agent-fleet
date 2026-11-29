@@ -32,6 +32,7 @@ Once armed, the row carries the badge **"Stops when the running turn ends (resum
 
 - The stop happens **after the running turn ends**. It will not stop while a question is waiting for you or while work is still going
 - **Sending a new instruction releases it.** "Stop when you are done" was said about the work in front of it at the time
+- An Agent notice (a watch firing, a stalled-tree or background-work nudge) does not release it: no notice is typed into a session armed to stop. A watch keeps its notice while the watch lasts, and delivers it once the stop is taken back or the session has stopped (the watch then starts it again). A nudge may be skipped
 - To take it back, choose **"Don't stop after this turn"** in the ⋯ menu. This also takes back a stop the session armed
 - Only a running session can be armed
 

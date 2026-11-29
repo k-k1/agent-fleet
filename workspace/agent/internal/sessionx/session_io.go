@@ -842,23 +842,20 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeGateErr(w, err)
 		return "", false
 	}
-	// A stop still taking a restored prompt back out of the input box (reclaimInterruptedPrompt)
-	// would get this text typed in after it: the two would run as one prompt (issue #3290). Held
-	// through the typing, so a stop cannot start between the guards and the Enter either.
-	unlock, locked := lockTerminal(name, sendLockWait)
-	if !locked {
+	unlock, err := lockComposer(name, pane, true)
+	switch {
+	case errors.Is(err, errInjectStopInProgress):
 		httpx.WriteErr(w, http.StatusConflict, "stop_in_progress",
 			"停止をまだ送っている途中です。少し待ってから送り直してください / "+
 				"a stop is still being delivered to this session; send again in a moment")
 		return "", false
-	}
-	defer unlock()
-	if strandedPromptBlocks(name, pane) || lateRestoredBlocks(name, pane) || unprovenBoxBlocks(name, pane) {
+	case errors.Is(err, errInjectPromptInBox):
 		httpx.WriteErr(w, http.StatusConflict, "stopped_prompt_in_box",
 			"止めたメッセージが端末の入力欄に残っています。端末で消してから送り直してください / "+
 				"the stopped message is still in the terminal's input box; clear it there and send again")
 		return "", false
 	}
+	defer unlock()
 	// While ANY interaction is pending (question / plan approval / permission), the TUI
 	// is showing a modal that swallows typed text and lets the trailing Enter confirm
 	// its highlighted row — a wrong answer, a silent plan approval, or a silent allow.
@@ -920,6 +917,43 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 	return workingRev, true
 }
 
+// lockComposer takes the Terminal pane for a send and runs the composer guards every typed send
+// shares (/input, /turn and injectSessionPrompt). A stop still taking a restored prompt back out
+// of the input box (reclaimInterruptedPrompt) would get the text typed in after it, and a box a
+// stop left holding text would take it as a suffix: the two would run as one prompt (issue
+// #3290). The lock is held through the typing, so a stop cannot start between the guards and the
+// Enter either. On success the caller must call unlock; on an error nothing was typed. erase is
+// lateRestoredBlocks': true only for a send the member typed at the Console. The wait can outlast
+// any state the caller read before it, so the caller reads it again once this returns.
+func lockComposer(name, pane string, erase bool) (unlock func(), err error) {
+	unlock, err = lockSend(name)
+	if err != nil {
+		return nil, err
+	}
+	if composerBlocks(name, pane, erase) {
+		unlock()
+		return nil, errInjectPromptInBox
+	}
+	return unlock, nil
+}
+
+// lockSend is lockComposer's lock alone, for a send that reads the box later (injectSessionPrompt).
+func lockSend(name string) (unlock func(), err error) {
+	unlock, locked := lockTerminal(name, sendLockWait)
+	if !locked {
+		return nil, errInjectStopInProgress
+	}
+	return unlock, nil
+}
+
+// composerBlocks reports that the input box holds text a stop left there (lockComposer's guards).
+// A send that cannot erase reads it once, right before its text goes out, still under the lock: a
+// stopped prompt can come back into the box while the paste buffer loads, and an earlier empty
+// look would already have lifted the marks that make this read the box.
+func composerBlocks(name, pane string, erase bool) bool {
+	return strandedPromptBlocks(name, pane) || lateRestoredBlocks(name, pane, erase) || unprovenBoxBlocks(name, pane)
+}
+
 // sendWaitsForComposer reports that kind's boot screen eats a Terminal send
 // (agents.PaneModeReader.SendWaitsForComposer).
 func sendWaitsForComposer(kind string) bool {
@@ -966,7 +1000,13 @@ func rememberCodexTUIMode(name, prompt string, keys []string) {
 // as a plain Go call (no HTTP round trip) for server-side orchestration (e.g.
 // disconnectRemoteControl's /remote-control, deliverInitialPrompt's launch task).
 func typeLineAndSubmit(name, pane, text string) error {
-	if err := typePromptText(name, pane, text); err != nil {
+	return typeLineAndSubmitGuarded(name, pane, text, nil)
+}
+
+// typeLineAndSubmitGuarded is typeLineAndSubmit with typePromptText's guard: the last look before
+// the text goes out, after every wait on the way there.
+func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error {
+	if err := typePromptText(name, pane, text, guard); err != nil {
 		return err
 	}
 	delay := inputSubmitDelay(name)
@@ -993,7 +1033,7 @@ func typeLineAndSubmit(name, pane, text string) error {
 		if mine != nil {
 			forgetSubmitted(name, *mine)
 		}
-		return fmt.Errorf("%w: %s", err, out)
+		return enterErr(err, out)
 	}
 	return nil
 }
@@ -1032,17 +1072,67 @@ func shapedPrompt(name, text string) string {
 // Enter as part of that paste. tmux paste-buffer -p uses the terminal's bracketed-paste
 // protocol, which gives the TUI an explicit end-of-paste marker before Enter arrives.
 // Which kinds paste, and for which texts, is agents.PromptPaste; the rest get literal keys.
-// errPromptNotTyped marks a typePromptText failure from before anything was sent to the pane (the
-// paste buffer did not load): a caller may retry it without risking a second copy.
+// errPromptNotTyped marks a typeLineAndSubmit failure after which nothing reached the session: the
+// paste buffer did not load, the guard refused (the guard's error is wrapped too), tmux never ran
+// or answered that the pane is gone for the text, or the pane was gone for the Enter. A caller may
+// retry it without risking a second copy.
 var errPromptNotTyped = errors.New("the prompt was not typed")
 
-func typePromptText(name, pane, text string) error {
+// tmuxNeverRan reports that the tmux client was not started at all (tmuxx.ErrNotStarted): the
+// binary was not found, fork/exec failed, or its pipes could not be made.
+func tmuxNeverRan(err error) bool {
+	return errors.Is(err, tmuxx.ErrNotStarted)
+}
+
+// tmuxPaneGone reports that tmux answered that the pane, its session or its server is not there.
+// A timeout may have run the call, so it never counts, whatever the output says.
+func tmuxPaneGone(err error, out []byte) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	msg := string(out)
+	return strings.Contains(msg, "can't find pane") || tmuxx.SaysAbsent(msg)
+}
+
+// textErr wraps a failed tmux call that would have typed the text: errPromptNotTyped when it ran
+// nothing (never started, or no pane to type into), the plain failure otherwise.
+func textErr(err error, out []byte) error {
+	if tmuxNeverRan(err) || tmuxPaneGone(err, out) {
+		return fmt.Errorf("%w: %w: %s", errPromptNotTyped, err, out)
+	}
+	return fmt.Errorf("%w: %s", err, out)
+}
+
+// enterErr wraps a failed Enter. Only a pane that is gone took the typed text with it; an Enter
+// that never started leaves the text in a live box, and a retry would type a second copy after it.
+func enterErr(err error, out []byte) error {
+	if !tmuxNeverRan(err) && tmuxPaneGone(err, out) {
+		return fmt.Errorf("%w: %w: %s", errPromptNotTyped, err, out)
+	}
+	return fmt.Errorf("%w: %s", err, out)
+}
+
+// guard, when set, runs immediately before the text reaches the pane (after the paste buffer
+// loaded): an error from it refuses the send with nothing typed, wrapped in errPromptNotTyped.
+func typePromptText(name, pane, text string, guard func() error) error {
 	kind := promptKind(name)
 	t := terminalTraits(kind)
 	text = shapedPrompt(name, text)
+	runGuard := func() error {
+		if guard == nil {
+			return nil
+		}
+		if err := guard(); err != nil {
+			return fmt.Errorf("%w: %w", errPromptNotTyped, err)
+		}
+		return nil
+	}
 	if !pasteNeeded(kind, text) {
+		if err := runGuard(); err != nil {
+			return err
+		}
 		if out, err := tmuxx.CombinedOutput("send-keys", "-t", pane, "-l", "--", text); err != nil {
-			return fmt.Errorf("%w: %s", err, out)
+			return textErr(err, out)
 		}
 		return nil
 	}
@@ -1058,11 +1148,15 @@ func typePromptText(name, pane, text string) error {
 		_ = tmuxx.Run("delete-buffer", "-b", buffer)
 		return fmt.Errorf("%w: %w: %s", errPromptNotTyped, err, out)
 	}
+	if err := runGuard(); err != nil {
+		_ = tmuxx.Run("delete-buffer", "-b", buffer)
+		return err
+	}
 	// -p enables bracketed paste when the target TUI requested it; -d removes the
 	// one-shot buffer even after a successful paste.
 	if out, err := tmuxx.CombinedOutput("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane); err != nil {
 		_ = tmuxx.Run("delete-buffer", "-b", buffer)
-		return fmt.Errorf("%w: %s", err, out)
+		return textErr(err, out)
 	}
 	return nil
 }

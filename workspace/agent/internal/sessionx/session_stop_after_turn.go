@@ -117,23 +117,42 @@ func cancelStopArmOnNewPrompt(name string) {
 	if !ok {
 		return
 	}
-	if overSpendCapArmed(m) {
-		// Re-checked under the meta mutex: a cap raised between the read above and here has
-		// cleared the hit, and re-arming then would stop a session the user just let go on.
-		UpdateSessionMeta(name, func(c *session.Meta) bool {
-			if !overSpendCapArmed(*c) {
-				return false
-			}
-			c.StopAfterTurnAt = time.Now().Format(time.RFC3339)
-			c.SpendCapArmAt, c.SpendCapArmPrev = c.StopAfterTurnAt, ""
-			return true
-		})
+	if rearmOverSpendCap(m, false) {
 		return
 	}
 	if m.StopAfterTurnAt == "" {
 		return
 	}
 	clearStopArm(m)
+}
+
+// rearmOverSpendCap is the budget half of cancelStopArmOnNewPrompt: a session over its spend cap
+// gets the stop armed at the new prompt's own instant, and it reports whether m is over the cap.
+// An Agent notice takes this half alone. A stop by the budget clears the arm and keeps the hit, so
+// a notice into a session a watch started again finds no arm; without this its turn would run on
+// unbudgeted, since the budget sweep arms nothing new for a hit it has already acted on.
+//
+// keepLive leaves a live arm as it is, owner and all: a notice is sent only into a session with
+// no live arm, so one found now was set during the send (by the member, or the budget sweep), and
+// taking it over would make a member's own arm go away when the budget is raised.
+func rearmOverSpendCap(m session.Meta, keepLive bool) bool {
+	if !overSpendCapArmed(m) {
+		return false
+	}
+	// Re-checked under the meta mutex: a cap raised between the caller's read and here has
+	// cleared the hit, and re-arming then would stop a session the user just let go on.
+	UpdateSessionMeta(m.Name, func(c *session.Meta) bool {
+		if !overSpendCapArmed(*c) {
+			return false
+		}
+		if _, live := session.StopArmedAt(*c, time.Now()); keepLive && live {
+			return false
+		}
+		c.StopAfterTurnAt = time.Now().Format(time.RFC3339)
+		c.SpendCapArmAt, c.SpendCapArmPrev = c.StopAfterTurnAt, ""
+		return true
+	})
+	return true
 }
 
 // StopArmedSession halts a session whose arm has come due. Called by the report reconciler,

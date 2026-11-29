@@ -5,6 +5,7 @@
 package tmuxx
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -125,12 +126,16 @@ func Output(args ...string) ([]byte, error) {
 	return out, timedOut(ctx, args, err)
 }
 
+// ErrNotStarted marks a CombinedOutput / CombinedOutputStdin failure from before the tmux client
+// ran: the binary was not found, fork/exec failed, or the pipes could not be made (EMFILE). Nothing
+// reached the server, so a caller that types into a pane may retry it without a second copy.
+var ErrNotStarted = errors.New("tmux was not started")
+
 // CombinedOutput is Output with stderr folded into the result.
 func CombinedOutput(args ...string) ([]byte, error) {
 	c, ctx, cancel := oneShot(args)
 	defer cancel()
-	out, err := c.CombinedOutput()
-	return out, timedOut(ctx, args, err)
+	return combined(c, ctx, args)
 }
 
 // CombinedOutputStdin is CombinedOutput with stdin supplied (load-buffer -).
@@ -138,8 +143,18 @@ func CombinedOutputStdin(stdin string, args ...string) ([]byte, error) {
 	c, ctx, cancel := oneShot(args)
 	defer cancel()
 	c.Stdin = strings.NewReader(stdin)
-	out, err := c.CombinedOutput()
-	return out, timedOut(ctx, args, err)
+	return combined(c, ctx, args)
+}
+
+// combined is exec.Cmd.CombinedOutput with a failed Start told apart (ErrNotStarted).
+func combined(c *exec.Cmd, ctx context.Context, args []string) ([]byte, error) {
+	var b bytes.Buffer
+	c.Stdout, c.Stderr = &b, &b
+	if err := c.Start(); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrNotStarted, err)
+	}
+	err := c.Wait()
+	return b.Bytes(), timedOut(ctx, args, err)
 }
 
 // Run runs a one-shot tmux call under OneShotTimeout, discarding its output.

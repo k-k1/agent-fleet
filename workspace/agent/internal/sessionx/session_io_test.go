@@ -611,7 +611,7 @@ func TestTypePromptTextSendsLeadingDashLiterally(t *testing.T) {
 		t.Fatalf("new-session: %v\n%s", err, out)
 	}
 	for _, text := range []string{"--account foo", "- item"} {
-		if err := typePromptText(name, tn, text); err != nil {
+		if err := typePromptText(name, tn, text, nil); err != nil {
 			t.Fatalf("typePromptText(%q): %v", text, err)
 		}
 		deadline := time.Now().Add(5 * time.Second)
