@@ -25,6 +25,13 @@ interface WorkItemState {
   reset(): void;
 }
 
+/** Bumped by every payload the store applies, push frame or REST answer. A GET captures it when
+ * it starts and drops its answer if it moved: the answer is older than what is already shown.
+ * Without it, a GET sent while the stream was down can land after the reconnecting stream's first
+ * frame and put the older cache back, and the stream (changes only) never sends that value again.
+ * Dropping is safe: the next poll or frame carries the newer state. */
+let revision = 0;
+
 export const useWorkItemStore = create<WorkItemState>((set) => ({
   payload: null,
   loaded: false,
@@ -32,21 +39,28 @@ export const useWorkItemStore = create<WorkItemState>((set) => ({
   refreshing: false,
   applyPush(d) {
     const { payload } = readWorkItems(d);
-    if (payload) set({ payload, loaded: true, loadErr: "" });
+    if (payload) {
+      revision++;
+      set({ payload, loaded: true, loadErr: "" });
+    }
   },
   async refresh() {
+    const started = revision;
     let res: unknown;
     try {
       res = await workItemList();
     } catch {
-      set({ loadErr: t("wi.load_failed") });
+      if (revision === started) set({ loadErr: t("wi.load_failed") });
       return;
     }
+    // Superseded: fresher data is on screen, so neither its payload nor its failure applies.
+    if (revision !== started) return;
     const { payload, error } = readWorkItems(res);
     if (!payload) {
       set({ loadErr: errText(error) || t("wi.load_failed") });
       return;
     }
+    revision++;
     set({ payload, loaded: true, loadErr: "" });
   },
   async forceRefresh() {
@@ -54,15 +68,20 @@ export const useWorkItemStore = create<WorkItemState>((set) => ({
     try {
       const res = await workItemRefresh();
       const { payload, error } = readWorkItems(res);
-      if (payload) set({ payload, loaded: true, loadErr: "" });
-      else set({ loadErr: errText(error) || t("wi.load_failed") });
+      if (payload) {
+        revision++;
+        set({ payload, loaded: true, loadErr: "" });
+      } else set({ loadErr: errText(error) || t("wi.load_failed") });
     } catch {
       set({ loadErr: t("wi.load_failed") });
     } finally {
       set({ refreshing: false });
     }
   },
-  reset: () => set({ payload: null, loaded: false, loadErr: "", refreshing: false }),
+  reset: () => {
+    revision++;
+    set({ payload: null, loaded: false, loadErr: "", refreshing: false });
+  },
 }));
 
 export const POLL_MS = 60000;
