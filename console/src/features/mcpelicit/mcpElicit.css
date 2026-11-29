@@ -103,16 +103,24 @@
 /* The table scrolls inside the card: a long value or many arguments must never push the answer
    buttons below out of the screen (the card sits outside the mirror's scrolling body). */
 .mcp-elicit-args-scroll {
-  max-height: 240px;
+  max-height: min(240px, 40vh);
   overflow: auto;
 }
 .mcp-elicit-args-table {
   width: 100%;
   border-collapse: collapse;
 }
+/* The name column keeps room for a normal name: "anywhere" would let the table shrink it to one
+   letter, so words break only when one is wider than the column. */
 .mcp-elicit-args-table th {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
+  min-width: 7em;
+  width: 7em;
   max-width: 40%;
+}
+.mcp-elicit-args-table td {
+  min-width: 0;
 }
 .mcp-elicit-args-table th,
 .mcp-elicit-args-table td {
@@ -123,4 +131,21 @@
 .mcp-elicit-value {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+/* A description shows a few lines until "more" opens it (and the original under a translation). */
+.mcp-elicit-clamp {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mcp-elicit-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+.mcp-elicit-more {
+  font-size: 12px;
+  padding: 0;
 }

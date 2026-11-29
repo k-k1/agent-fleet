@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { errText } from "../../core/api/client.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { Trans } from "../../lib/i18n/Trans.tsx";
@@ -144,7 +144,7 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
                   const said = view.description(ai);
                   return (
                     <tr key={row.name}>
-                      <th scope="row">
+                      <th scope="row" title={row.title ?? row.name}>
                         {visible(row.title ?? row.name)}
                         {/* The exact key, whenever the words above could stand for another: a title, or
                             a name with anything but plain characters (spaces, controls, look-alikes). */}
@@ -152,14 +152,7 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
                       </th>
                       <td>
                         <code className="mcp-elicit-value">{row.value}</code>
-                        {row.description ? (
-                          <div className="mcp-elicit-sub">
-                            {visible(said ?? row.description)}
-                            {said !== undefined ? (
-                              <div className="mcp-elicit-orig">{tr("mcpelicit.original_text", { text: visible(row.description) })}</div>
-                            ) : null}
-                          </div>
-                        ) : null}
+                        {row.description ? <ArgDescription text={row.description} said={said} /> : null}
                       </td>
                     </tr>
                   );
@@ -244,6 +237,49 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
           {tr("mcpelicit.decline")}
         </button>
       </div>
+    </div>
+  );
+}
+
+/** A description this long is offered a "more" toggle even where nothing can be measured (no
+ *  layout), so a long text is never clipped without a way to read it. */
+const CLAMP_CHARS = 120;
+
+/** ArgDescription is one argument's description, and the server's original under a translation,
+ *  each held to a few lines until one "more" toggle opens both. The text is never cut in the
+ *  DOM: only the lines shown are limited, so the whole of it is one click away. */
+function ArgDescription({ text, said }: { text: string; said: string | undefined }) {
+  const tr = useT();
+  const [open, setOpen] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  const main = useRef<HTMLDivElement>(null);
+  const orig = useRef<HTMLDivElement>(null);
+  const long = text.length > CLAMP_CHARS || (said?.length ?? 0) > CLAMP_CHARS;
+  useLayoutEffect(() => {
+    if (open) return;
+    const measure = () => setClipped([main.current, orig.current].some((el) => !!el && el.scrollHeight > el.clientHeight + 1));
+    measure();
+    if (typeof ResizeObserver === "undefined" || !main.current) return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(main.current);
+    return () => ro.disconnect();
+  }, [open, text, said]);
+  const cls = open ? "mcp-elicit-clamp" : "mcp-elicit-clamp mcp-elicit-clamped";
+  return (
+    <div className="mcp-elicit-sub mcp-elicit-desc">
+      <div ref={main} className={cls}>
+        {visible(said ?? text)}
+      </div>
+      {said !== undefined ? (
+        <div ref={orig} className={`${cls} mcp-elicit-orig`}>
+          {tr("mcpelicit.original_text", { text: visible(text) })}
+        </div>
+      ) : null}
+      {long || clipped || open ? (
+        <button type="button" className="linklike mcp-elicit-more" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {tr(open ? "mcpelicit.less" : "mcpelicit.more")}
+        </button>
+      ) : null}
     </div>
   );
 }
