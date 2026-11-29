@@ -101,69 +101,80 @@ func (s *watchReadSender) observe(source string, subject watch.SubjectID, v watc
 	if source != "github" || !watchSubjectRE.MatchString(key) || !strings.HasPrefix(key, "github:") || v.Title == "" {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.offerLocked(watchReadQueued{source, subject, v, s.now().Add(-age)})
+}
+
+// offerLocked decides what to do with the newest view of a subject, under s.mu. A send in flight
+// comes first: the view only replaces whatever was waiting behind it (always the latest, so an
+// A, B, A sequence leaves A and not the B in between), and is judged against what the Control
+// Plane has applied when that send is over. Otherwise it is dropped when it is what the Control
+// Plane last applied or what it is being held back from, and sent when not. The send slot is taken
+// in the same hold of the lock that took the view out of the queue, so a poll that arrives between
+// the two cannot be overwritten by an older one.
+func (s *watchReadSender) offerLocked(q watchReadQueued) {
+	key := string(q.subject)
+	now := s.now()
+	if now.Before(s.offUntil) {
+		return
+	}
+	if _, busy := s.inflight[key]; busy {
+		s.queued[key] = q
+		return
+	}
 	// ReadAt is the engine's own stamp and changes on every read: left out of the fingerprint.
-	fpView := v
+	fpView := q.view
 	fpView.ReadAt = time.Time{}
 	fpb, _ := json.Marshal(fpView)
 	fp := string(fpb)
-	started := s.now().Add(-age)
-	s.mu.Lock()
-	now := s.now()
-	if now.Before(s.offUntil) || s.sent[key] == fp {
-		s.mu.Unlock()
+	if s.sent[key] == fp {
 		return
 	}
 	if r, ok := s.retry[key]; ok && r.fp == fp && now.Before(r.at) {
-		s.mu.Unlock()
-		return
-	}
-	if cur, busy := s.inflight[key]; busy {
-		if cur != fp {
-			s.queued[key] = watchReadQueued{source, subject, v, started}
-		}
-		s.mu.Unlock()
 		return
 	}
 	s.inflight[key] = fp
-	s.mu.Unlock()
-	wire := watchReadWire{Subject: key, Title: v.Title, State: v.State, Merge: v.Merge, Checks: v.Checks,
-		Head: v.Head, Stale: v.Stale, MergeUnread: v.MergeUnread}
+	wire := watchReadWire{Subject: key, Title: q.view.Title, State: q.view.State, Merge: q.view.Merge, Checks: q.view.Checks,
+		Head: q.view.Head, Stale: q.view.Stale, MergeUnread: q.view.MergeUnread}
 	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), watchReadsTimeout)
-		defer cancel()
-		if s.beforeSend != nil {
-			s.beforeSend()
+	go s.send(wire, fp, q.started)
+}
+
+func (s *watchReadSender) send(wire watchReadWire, fp string, started time.Time) {
+	defer s.wg.Done()
+	key := wire.Subject
+	ctx, cancel := context.WithTimeout(context.Background(), watchReadsTimeout)
+	defer cancel()
+	if s.beforeSend != nil {
+		s.beforeSend()
+	}
+	wire.AgeMS = max(s.now().Sub(started).Milliseconds(), 0) // measured as the request leaves
+	status, applied, err := s.post(ctx, wire)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.inflight, key)
+	switch {
+	case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
+		s.offUntil = s.now().Add(watchReadsOffFor)
+	case status >= 200 && status < 300 && err == nil && applied > 0:
+		if len(s.sent) >= watchReadsRememberN {
+			s.sent, s.retry = map[string]string{}, map[string]watchReadRetry{}
 		}
-		wire.AgeMS = max(s.now().Sub(started).Milliseconds(), 0) // measured as the request leaves
-		status, applied, err := s.post(ctx, wire)
-		s.mu.Lock()
-		delete(s.inflight, key)
-		switch {
-		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
-			s.offUntil = s.now().Add(watchReadsOffFor)
-		case status >= 200 && status < 300 && err == nil && applied > 0:
-			if len(s.sent) >= watchReadsRememberN {
-				s.sent, s.retry = map[string]string{}, map[string]watchReadRetry{}
-			}
-			s.sent[key] = fp
-			delete(s.retry, key)
-		case status >= 200 && status < 300:
-			// Answered but not applied (no cached row yet, the row is newer, or the answer was not a
-			// valid acknowledgement): offer this view again later, not on every poll.
-			if len(s.retry) >= watchReadsRememberN {
-				s.retry = map[string]watchReadRetry{}
-			}
-			s.retry[key] = watchReadRetry{fp, s.now().Add(watchReadsRetryAfter)}
+		s.sent[key] = fp
+		delete(s.retry, key)
+	case status >= 200 && status < 300:
+		// Answered but not applied (no cached row yet, the row is newer, or the answer was not a
+		// valid acknowledgement): offer this view again later, not on every poll.
+		if len(s.retry) >= watchReadsRememberN {
+			s.retry = map[string]watchReadRetry{}
 		}
-		q, hasQ := s.queued[key]
+		s.retry[key] = watchReadRetry{fp, s.now().Add(watchReadsRetryAfter)}
+	}
+	if q, ok := s.queued[key]; ok {
 		delete(s.queued, key)
-		s.mu.Unlock()
-		if hasQ {
-			s.observe(q.source, q.subject, q.view, max(s.now().Sub(q.started), 0))
-		}
-	}()
+		s.offerLocked(q)
+	}
 }
 
 var errBadWatchReadAck = errors.New("the control plane's answer to a watch read was not a valid acknowledgement")

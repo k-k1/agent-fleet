@@ -2,6 +2,7 @@ package sessionx
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -240,4 +241,62 @@ func TestWatchReadAckIsValidatedThroughHTTP(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("a bad acknowledgement was recorded as applied")
 	}
+}
+
+// A view that arrives during a send replaces whatever waited behind it, and is judged against what
+// the Control Plane applied once the send is over: A, B, A leaves A, not the B in between.
+func TestWatchReadSenderJudgesTheLatestViewAfterTheSend(t *testing.T) {
+	const sub = "github:acme/web#7"
+	// run observes `first`, waits until its send is in flight and blocked, then observes `during`
+	// in order, releases the send and returns the states sent.
+	run := func(t *testing.T, s *watchReadSender, first string, during ...string) []string {
+		release := make(chan struct{})
+		var mu sync.Mutex
+		var got []string
+		inflight := make(chan struct{}, 1)
+		blockNext := true
+		s.post = func(_ context.Context, r watchReadWire) (int, int, error) {
+			mu.Lock()
+			got = append(got, r.Checks.State)
+			block := blockNext
+			blockNext = false
+			mu.Unlock()
+			if block {
+				inflight <- struct{}{}
+				<-release
+			}
+			return http.StatusOK, 1, nil
+		}
+		s.observe("github", sub, view(first), 0)
+		<-inflight
+		for _, st := range during {
+			s.observe("github", sub, view(st), 0)
+		}
+		close(release)
+		s.wg.Wait()
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), got...)
+	}
+	t.Run("A, B, A in flight sends A once", func(t *testing.T) {
+		s, _ := newTestReadSender(&readPosts{})
+		got := run(t, s, watch.ChecksRunning, watch.ChecksFailed, watch.ChecksRunning)
+		if len(got) != 1 || got[0] != watch.ChecksRunning {
+			t.Fatalf("sent = %v, want only running: the intermediate failed view is gone and the latest one was just applied", got)
+		}
+	})
+	t.Run("sent A, B in flight, latest A sends A again", func(t *testing.T) {
+		s, _ := newTestReadSender(&readPosts{})
+		s.sent["github:acme/web#7"] = fingerprintOf(view(watch.ChecksRunning))
+		got := run(t, s, watch.ChecksFailed, watch.ChecksRunning)
+		if len(got) != 2 || got[0] != watch.ChecksFailed || got[1] != watch.ChecksRunning {
+			t.Fatalf("sent = %v, want failed then running (the Control Plane holds failed by then)", got)
+		}
+	})
+}
+
+func fingerprintOf(v watch.SubjectView) string {
+	v.ReadAt = time.Time{}
+	b, _ := json.Marshal(v)
+	return string(b)
 }
