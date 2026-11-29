@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -11,37 +12,165 @@ import (
 
 // An older-era client (no 2026-07-28 protocolVersion in _meta) cannot be held: the relay passes its
 // tool call as bytes, and a server that sees a client declaring elicitation answers with an
-// `elicitation/create` request on the call's stream. A client that never answers one (agy, kiro,
-// muse: measured in #5282, #5486) then waits for its own timeout with nothing shown to the member.
-// For a flagged definition the relay ends such a call at once, with the reason.
+// `elicitation/create` request on the call's stream. A client that never answers one waits for its
+// own timeout with nothing shown to the member. For a flagged definition the relay ends such a tool
+// call at once, with the reason, and never writes the request to the CLI.
 
 // olderEraCallBody is a tools/call from a 2025-era client: no protocolVersion in _meta.
 const olderEraCallBody = `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"search_threads","arguments":{"query":"x"}}}`
 
-const serverElicitEvent = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"Allow?\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{}}}}\n\n"
+const (
+	serverElicitEvent = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"elicitation/create\",\"params\":{\"mode\":\"form\",\"message\":\"Allow?\",\"requestedSchema\":{\"type\":\"object\",\"properties\":{}}}}\n\n"
+	serverResultEvent = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[],\"upstream\":true}}\n\n"
+	progressEvent     = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\n\n"
+)
 
-// stallAfterElicitation streams the server's elicitation request and then waits, as Google's
-// server does for a client that never answers, until the relay drops the connection.
-func stallAfterElicitation(w http.ResponseWriter, r *http.Request, n int) {
-	_, _ = io.ReadAll(r.Body)
-	w.Header().Set("Content-Type", "text/event-stream")
-	_, _ = io.WriteString(w, serverElicitEvent)
-	w.(http.Flusher).Flush()
-	select {
-	case <-r.Context().Done():
-	case <-time.After(10 * time.Second):
+// chunkBody hands out its pieces one Read at a time, so a test fixes where the reads split.
+type chunkBody struct {
+	chunks []string
+	closed bool
+}
+
+func (c *chunkBody) Read(p []byte) (int, error) {
+	if len(c.chunks) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, c.chunks[0])
+	c.chunks[0] = c.chunks[0][n:]
+	if c.chunks[0] == "" {
+		c.chunks = c.chunks[1:]
+	}
+	return n, nil
+}
+func (c *chunkBody) Close() error { c.closed = true; return nil }
+
+// copyGuarded runs the relay's copy of a 200 event stream for a guarded tools/call (id 7).
+func copyGuarded(t *testing.T, guard bool, chunks ...string) (string, *chunkBody) {
+	t.Helper()
+	body := &chunkBody{chunks: chunks}
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	watch := newRespWatch([]byte("7"))
+	watch.guardElicit = guard
+	relayCopyResponse(w, r, resp, watch)
+	return w.Body.String(), body
+}
+
+// onlyRefusal fails unless the CLI got exactly one message for id 7, a standard error result, and
+// never the server's request.
+func onlyRefusal(t *testing.T, got string) {
+	t.Helper()
+	if strings.Contains(got, "elicitation/create") || strings.Contains(got, "upstream") {
+		t.Fatalf("the server's request or result reached the CLI: %q", got)
+	}
+	var n int
+	for _, m := range sseMessages(t, got) {
+		if fmt.Sprint(m["id"]) != "7" {
+			continue
+		}
+		n++
+		res, _ := m["result"].(map[string]any)
+		content, _ := res["content"].([]any)
+		if res == nil || res["isError"] != true || len(content) != 1 || len(res) != 2 || !strings.Contains(got, "confirm") {
+			t.Fatalf("not the standard error result: %v", m)
+		}
+	}
+	if n != 1 {
+		t.Fatalf("the CLI got %d responses for its call, want 1: %q", n, got)
 	}
 }
 
-func TestRelayEndsAnOlderEraCallThatTheServerWantsConfirmedAtOnce(t *testing.T) {
+func TestGuardedCopyRefusesAtEventBoundaries(t *testing.T) {
+	split := len(serverElicitEvent) / 2
+	for name, chunks := range map[string][]string{
+		"one read":                         {serverElicitEvent},
+		"request split mid-event":          {serverElicitEvent[:split], serverElicitEvent[split:]},
+		"request then a partial event":     {serverElicitEvent + "event: message\ndata: {\"jsonr"},
+		"request then the upstream result": {serverElicitEvent + serverResultEvent},
+		"notification first, one read":     {progressEvent + serverElicitEvent + serverResultEvent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, _ := copyGuarded(t, true, chunks...)
+			onlyRefusal(t, got)
+			if strings.Contains(name, "notification") && !strings.Contains(got, "notifications/progress") {
+				t.Fatalf("the notification before the request was not delivered: %q", got)
+			}
+		})
+	}
+}
+
+func TestGuardedCopyPassesWhatIsNotAnElicitationRequest(t *testing.T) {
+	sampling := "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sampling/createMessage\"}\n\n"
+	noID := "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"elicitation/create\"}\n\n"
+	for name, in := range map[string]string{
+		"a response only":                  serverResultEvent,
+		"another server request":           sampling + serverResultEvent,
+		"an elicitation notification":      noID + serverResultEvent,
+		"CRLF framing":                     strings.ReplaceAll(progressEvent+serverResultEvent, "\n", "\r\n"),
+		"the elicitation after the result": serverResultEvent + serverElicitEvent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, _ := copyGuarded(t, true, in[:len(in)/3], in[len(in)/3:])
+			if got != in {
+				t.Fatalf("stream changed:\n got %q\nwant %q", got, in)
+			}
+		})
+	}
+	// Unguarded (an unflagged definition, or not a tools/call): byte for byte, request included.
+	if got, _ := copyGuarded(t, false, serverElicitEvent+serverResultEvent); got != serverElicitEvent+serverResultEvent {
+		t.Fatalf("unguarded stream changed: %q", got)
+	}
+}
+
+// A stream cut inside an event is ended by abort, as for an unguarded stream, after the held bytes
+// were written.
+func TestGuardedCopyKeepsAPartialEventOnAnEarlyEnd(t *testing.T) {
+	in := progressEvent + "event: message\ndata: {\"json"
+	body := &chunkBody{chunks: []string{in}}
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: body}
+	w := httptest.NewRecorder()
+	watch := newRespWatch([]byte("7"))
+	watch.guardElicit = true
+	func() {
+		defer func() {
+			if recover() != http.ErrAbortHandler {
+				t.Error("a stream cut inside an event must end by abort")
+			}
+		}()
+		relayCopyResponse(w, httptest.NewRequest(http.MethodPost, "/", nil), resp, watch)
+	}()
+	if w.Body.String() != in {
+		t.Fatalf("got %q", w.Body.String())
+	}
+}
+
+// stallAfterElicitation streams the server's elicitation request and then waits, as Google's
+// server does for a client that never answers, until the relay drops the connection.
+func stallAfterElicitation(gone chan<- struct{}) func(http.ResponseWriter, *http.Request, int) {
+	return func(w http.ResponseWriter, r *http.Request, n int) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, serverElicitEvent)
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			gone <- struct{}{}
+		case <-time.After(10 * time.Second):
+		}
+	}
+}
+
+func TestRelayEndsAnOlderEraToolCallThatTheServerWantsConfirmedAtOnce(t *testing.T) {
 	resetElicitations(t)
-	up := newUpstream(t, stallAfterElicitation)
+	gone := make(chan struct{}, 1)
+	up := newUpstream(t, stallAfterElicitation(gone))
 	e := newRelayEnv(t, up)
 	flagElicitation(t, ElicitationRelay)
 
 	type out struct {
-		body string
-		err  error
+		body, ctype string
+		err         error
 	}
 	ch := make(chan out, 1)
 	go func() {
@@ -57,7 +186,7 @@ func TestRelayEndsAnOlderEraCallThatTheServerWantsConfirmedAtOnce(t *testing.T) 
 		}
 		defer resp.Body.Close()
 		b, err := io.ReadAll(resp.Body)
-		ch <- out{string(b), err}
+		ch <- out{string(b), resp.Header.Get("Content-Type"), err}
 	}()
 	var o out
 	select {
@@ -68,29 +197,47 @@ func TestRelayEndsAnOlderEraCallThatTheServerWantsConfirmedAtOnce(t *testing.T) 
 	if o.err != nil {
 		t.Fatalf("read: %v", o.err)
 	}
-	msgs := sseMessages(t, o.body)
-	last := msgs[len(msgs)-1]
-	res, _ := last["result"].(map[string]any)
-	if fmt.Sprint(last["id"]) != "7" || res == nil || res["isError"] != true || !strings.Contains(o.body, "confirmation") {
-		t.Fatalf("the CLI got %v, want an error result for its call that names the confirmation", msgs)
+	if !strings.HasPrefix(o.ctype, "text/event-stream") {
+		t.Fatalf("content type %q", o.ctype)
+	}
+	onlyRefusal(t, o.body)
+	select {
+	case <-gone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the upstream connection was not dropped")
 	}
 	if len(PendingElicitations()) != 0 {
 		t.Fatalf("a call that was not held is listed")
 	}
 }
 
-func TestRelayLeavesAnUnflaggedOlderEraStreamAlone(t *testing.T) {
-	resetElicitations(t)
-	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
-		_, _ = io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, serverElicitEvent)
-		_, _ = io.WriteString(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"ok\":true}}\n\n")
-	})
-	e := newRelayEnv(t, up)
-	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(olderEraCallBody), sseHeaders)
-	body := readAll(t, resp)
-	if !strings.Contains(body, "elicitation/create") || strings.Contains(body, "isError") || !strings.Contains(body, `"ok":true`) {
-		t.Fatalf("an unflagged server's stream must pass unchanged, got %q", body)
+// An initialize (or any request that is not a tools/call) is never turned into a tool result, and
+// an unflagged definition's stream is never read for elicitation.
+func TestRelayLeavesOtherRequestsAndUnflaggedStreamsAlone(t *testing.T) {
+	initBody := `{"jsonrpc":"2.0","id":7,"method":"initialize","params":{}}`
+	for name, tc := range map[string]struct {
+		flagged bool
+		body    string
+	}{
+		"flagged, initialize":   {true, initBody},
+		"unflagged, tools/call": {false, olderEraCallBody},
+		"unflagged, initialize": {false, initBody},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetElicitations(t)
+			up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+				_, _ = io.ReadAll(r.Body)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, serverElicitEvent+serverResultEvent)
+			})
+			e := newRelayEnv(t, up)
+			if tc.flagged {
+				flagElicitation(t, ElicitationRelay)
+			}
+			resp := e.do(http.MethodPost, relayPath(), strings.NewReader(tc.body), sseHeaders)
+			if got := readAll(t, resp); got != serverElicitEvent+serverResultEvent {
+				t.Fatalf("stream changed: %q", got)
+			}
+		})
 	}
 }

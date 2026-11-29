@@ -20,6 +20,16 @@ import (
 // unread and the call counts as answered: when in doubt, the relay does not invent an error.
 const maxWatchedEvent = 4 << 20
 
+// isToolsCall reports whether body is one JSON-RPC tools/call request.
+func isToolsCall(body []byte) bool {
+	keys, vals, ok := objectMembers(body)
+	if !ok || vals == nil || foldDuplicate(keys) {
+		return false
+	}
+	m, isStr := jsonString(vals["method"])
+	return isStr && m == "tools/call"
+}
+
 // watchedCallID is the id of a body that is one JSON-RPC request. A notification, a batch, a
 // response and anything the relay cannot read unambiguously have none, and are not watched.
 func watchedCallID(body []byte) (json.RawMessage, bool) {
@@ -57,11 +67,15 @@ type respWatch struct {
 	observe   bool
 	stream    bool
 	plain     bytes.Buffer
-	// guardElicit: the definition is one the relay holds confirmations for, and this call is not
-	// one it can hold (its client speaks an older revision). elicitAsked: the server then sent
-	// the client an elicitation request on the stream.
+	// guardElicit: the call is a tools/call of a definition the relay holds confirmations for, and
+	// not one it can hold (its client speaks an older revision). elicitAsked: the server then sent
+	// the client an elicitation request (a JSON-RPC request with an id) on the stream.
 	guardElicit bool
 	elicitAsked bool
+	// events counts the events dispatched so far; pending holds the bytes of the event being read,
+	// which a guarded copy withholds until the event is complete.
+	events  int
+	pending []byte
 }
 
 func newRespWatch(id json.RawMessage) *respWatch { return &respWatch{id: id} }
@@ -139,6 +153,7 @@ func (w *respWatch) endLine() {
 }
 
 func (w *respWatch) dispatch() {
+	w.events++
 	w.resume = w.idBuf != ""
 	data := bytes.TrimSuffix(w.data.Bytes(), []byte("\n"))
 	has := w.hasData
@@ -151,8 +166,11 @@ func (w *respWatch) dispatch() {
 		return
 	}
 	if m, isReq := vals["method"]; isReq {
+		// A notification (no id) is not a request the client could be left waiting on.
 		if method, _ := jsonString(m); w.guardElicit && method == "elicitation/create" {
-			w.elicitAsked = true
+			if _, hasID := idKey(vals["id"]); hasID {
+				w.elicitAsked = true
+			}
 		}
 		return
 	}
@@ -192,15 +210,67 @@ func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 	flush()
 }
 
-// refuseElicitation is called once the server has asked the client to confirm a call the relay
-// could not hold. A client of an older revision that never answers an elicitation request (agy,
-// kiro, muse) would wait for its own timeout with nothing shown to the member, so the call ends
-// now with the reason as a tool result. The stream is at an event boundary here (the request was
-// dispatched at its blank line); the caller then drops the upstream connection, which cancels the
-// server's wait. The relay answers nothing upstream: no choice is made for the person.
+// writeGuarded passes the stream on one complete event at a time, so that the server's elicitation
+// request is never written to the CLI and what the relay appends always follows a whole event. It
+// reports whether the call must now be refused (refuseElicitation); the request and every byte
+// after it are then dropped. Once the call's own response has gone by, the rest passes unread.
+func (w *respWatch) writeGuarded(rw http.ResponseWriter, chunk []byte, flush func()) (refuse bool, err error) {
+	start := 0
+	emit := func(b []byte) error {
+		if len(b) == 0 {
+			return nil
+		}
+		_, err := rw.Write(b)
+		flush()
+		return err
+	}
+	for i := 0; i < len(chunk) && !w.answered; i++ {
+		before := w.events
+		w.feed(chunk[i : i+1])
+		if w.events == before {
+			continue
+		}
+		if w.elicitAsked {
+			w.pending = nil
+			return true, nil
+		}
+		out := append(w.pending, chunk[start:i+1]...)
+		w.pending, start = nil, i+1
+		if err := emit(out); err != nil {
+			return false, err
+		}
+	}
+	rest := chunk[start:]
+	if w.answered {
+		out := append(w.pending, rest...)
+		w.pending = nil
+		return false, emit(out)
+	}
+	w.pending = append(w.pending, rest...)
+	return false, nil
+}
+
+// flushPending writes the partial event held back when the upstream stream ends, so that finish
+// sees the same cut the CLI would have seen.
+func (w *respWatch) flushPending(rw http.ResponseWriter, flush func()) {
+	if len(w.pending) > 0 {
+		_, _ = rw.Write(w.pending)
+		flush()
+		w.pending = nil
+	}
+}
+
+// refuseElicitation ends a call the relay could not hold once the server has asked the client to
+// confirm it. A client of an older revision that never answers an elicitation request (agy, kiro,
+// muse) would otherwise wait for its own timeout with nothing shown to the member. The result is
+// the standard tools/call shape of every revision (content, isError), under the call's own id; the
+// caller then drops the upstream connection. The relay answers nothing upstream: no choice is made
+// for the person, and the CLI never gets to answer the request itself.
 func (w *respWatch) refuseElicitation(rw http.ResponseWriter, flush func()) {
-	msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": w.id, "result": errorResult(
-		"the MCP server needs the member to confirm this call, and this client's MCP revision cannot carry the confirmation to the Console; the call was not completed. Use a client that speaks MCP 2026-07-28 (for example Claude Code) for actions that need confirmation")})
+	msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": w.id, "result": map[string]any{
+		"isError": true,
+		"content": []any{map[string]any{"type": "text", "text": "Agent Fleet: the MCP server needs the member to confirm this call, and this client's MCP revision cannot carry the confirmation to the Console; the call was not completed. Use a client that speaks MCP 2026-07-28 (for example Claude Code) for actions that need confirmation"}},
+	}})
 	_, _ = rw.Write([]byte("event: message\ndata: " + string(msg) + "\n\n"))
 	flush()
 }

@@ -339,11 +339,22 @@ not part of a grant's group key, URL or scopes, so an existing sign-in is untouc
 
 ## Note 2026-11-29 (#5486): an older-era client's call that needs confirmation ends at once
 
-An agy session's Gmail call that needs Google's confirmation waited out agy's 3-minute tool timeout
-with no card. The relay holds only tool calls of the 2026-07-28 era; any other call is passed as
-bytes, and a server that sees a client declaring elicitation answers it with an `elicitation/create`
-request on the call's stream. A client that never answers one (agy, like kiro and muse in #5282)
-waits for its own timeout, and nothing was listed because nothing was held. For a flagged
-definition the relay now reads that request on the stream of a call it could not hold and ends the
-call with a tool result that names the reason. It answers nothing upstream. Holding such a call
-for a card (presenting the relay as a 2026-07-28 client upstream) stays the open decision in #5282.
+Observed (#5486): an agy session's Gmail calls that need Google's confirmation waited out agy's
+3-minute tool timeout; no card, no held call, no audit row. Codex (2025-06-18) got Google's
+immediate refusal on the same calls (#5282). Not observed: what Google sent agy, and whether agy
+answered it; agy cannot run headless on the development host.
+
+Hypothesis, matching the relay's code: the relay holds only tool calls of the 2026-07-28 era and
+passes any other as bytes, so a server that sees a client declaring elicitation can answer with an
+`elicitation/create` request on the call's stream, which a client that never answers one (kiro and
+muse hang this way on a loopback probe, #5282) leaves unanswered. Nothing was held, so nothing was
+listed.
+
+Change: for a flagged definition, the stream of a `tools/call` the relay did not hold is passed one
+complete event at a time. A JSON-RPC request `elicitation/create` with an id is not written to the
+CLI; the call ends at once with a standard error result (`content`, `isError`) under its own id and
+the upstream connection is dropped. Nothing is answered upstream. This is deliberately fail closed:
+on a flagged definition, a client of an older revision that could answer the request itself no
+longer may; the member's confirmation is the Console's. Not caught: a request on a standalone GET
+stream or a resumed one, which this change cannot tie to a call. Holding such a call for a card
+(presenting the relay as a 2026-07-28 client upstream) stays the open decision in #5282.

@@ -326,7 +326,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 	if r.Method == http.MethodPost {
 		callID, _ = watchedCallID(body)
 	}
-	relayFinish(w, r, id, resp, callID, callKey(body), gen, target.String(), def.Elicitation == ElicitationRelay)
+	relayFinish(w, r, id, resp, callID, callKey(body), gen, target.String(), def.Elicitation == ElicitationRelay && isToolsCall(body))
 }
 
 // relayProblem is a request the relay could not complete: the status and text the CLI is told.
@@ -399,7 +399,8 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 
 // relayFinish passes the server's answer on to the CLI, minus what the relay never forwards.
 //
-// guardElicit: the definition is one the relay holds confirmations for (relay_watch.go refuseElicitation).
+// guardElicit: the request is a tools/call of a definition the relay holds confirmations for, and
+// the relay did not hold it (relay_watch.go refuseElicitation).
 //
 // callID, when set, is the id of the JSON-RPC request this answers: a 2xx that is not a 200 carries
 // no response for it, and a stream must end with one (relay_watch.go).
@@ -593,17 +594,27 @@ func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Respon
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				return
-			}
-			_ = rc.Flush()
-			watch.feed(buf[:n])
-			if watch != nil && watch.elicitAsked {
-				watch.refuseElicitation(w, func() { _ = rc.Flush() })
-				return
+			if watch != nil && watch.guardElicit {
+				refuse, werr := watch.writeGuarded(w, buf[:n], func() { _ = rc.Flush() })
+				if werr != nil {
+					return
+				}
+				if refuse {
+					watch.refuseElicitation(w, func() { _ = rc.Flush() })
+					return
+				}
+			} else {
+				if _, werr := w.Write(buf[:n]); werr != nil {
+					return
+				}
+				_ = rc.Flush()
+				watch.feed(buf[:n])
 			}
 		}
 		if err == io.EOF {
+			if watch != nil {
+				watch.flushPending(w, func() { _ = rc.Flush() })
+			}
 			watch.finish(w, func() { _ = rc.Flush() })
 			return
 		}
