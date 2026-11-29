@@ -53,6 +53,11 @@ func TestAnswerReadingOfADisabledServiceNamesOnlyTheHost(t *testing.T) {
 		"quoted in other data":   {"", `{"isError":true,"content":[{"type":"text","text":"could not read: \"X API has not been used in project 1 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/docsmcp.googleapis.com/overview\""}]}`, "", false},
 		"quoted in other error":  {`{"message":"failed to parse input: Docs MCP API has not been used in project 1 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/docsmcp.googleapis.com/overview"}`, "", "", false},
 		"unrelated host in text": {"", `{"isError":true,"content":[{"type":"text","text":"copied from drive.googleapis.com: X API has not been used in project 1 before or it is disabled."}]}`, "", false},
+		"url after quote":        {"", `{"isError":true,"content":[{"type":"text","text":"X API has not been used in project 1 before or it is disabled. It said: Enable it by visiting https://console.developers.google.com/apis/api/other.googleapis.com/overview"}]}`, "", true},
+		"path continues":         {"", `{"isError":true,"content":[{"type":"text","text":"X API has not been used in project 1 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/docsmcp.googleapis.com/overview-extra"}]}`, "", true},
+		"duplicate isError":      {"", `{"isError":false,"IsError":true,"content":[{"type":"text","text":"` + disabledSentence + `"}]}`, "", false},
+		"folded isError":         {"", `{"IsError":true,"content":[{"type":"text","text":"` + disabledSentence + `"}]}`, "", false},
+		"folded content item":    {"", `{"isError":true,"content":[{"Type":"text","text":"` + disabledSentence + `"}]}`, "", false},
 		"not an error":           {"", `{"isError":false,"content":[{"type":"text","text":"` + disabledSentence + `"}]}`, "", false},
 		"other isError":          {"", `{"isError":true,"content":[{"type":"text","text":"Google Slides API has not been used"}]}`, "", false},
 		"ErrorInfo other":        {`{"details":[{"@type":"google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED","domain":"googleapis.com"}]}`, "", "", false},
@@ -227,6 +232,37 @@ func TestProbeRecordsAJSONRPCDisabledServiceAnswer(t *testing.T) {
 			disabled.Store(false)
 			if gp := probeWithGrant(context.Background(), d); gp.listing == nil || LastRefusal(relayTestID) != nil {
 				t.Fatalf("a listing did not clear it: %+v", gp)
+			}
+		})
+	}
+}
+
+// The connection test reads a stream as the relay does: CR-only line ends, a leading BOM and a
+// data-only event all carry the answer.
+func TestProbeReadsTheStreamShapesTheRelayReads(t *testing.T) {
+	answer := strings.Replace(jsonrpcDisabledAnswers["isError result"], `"id":7`, `"id":1`, 1)
+	for name, body := range map[string]string{
+		"lf":        "event: message\ndata: " + answer + "\n\n",
+		"cr only":   "event: message\rdata: " + answer + "\r\r",
+		"crlf":      "data: " + answer + "\r\n\r\n",
+		"bom":       "\uFEFFdata: " + answer + "\n\n",
+		"data only": "data:" + answer + "\n\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			asGoogle(t)
+			clearRefusal(relayTestID)
+			up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, body)
+			})
+			newRelayEnv(t, up)
+			d, _, err := relayTarget(relayTestID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gp := probeWithGrant(context.Background(), d)
+			if gp.refusal == nil || gp.refusal.Service != "docsmcp.googleapis.com" || LastRefusal(relayTestID) == nil {
+				t.Fatalf("probe = %+v", gp)
 			}
 		})
 	}

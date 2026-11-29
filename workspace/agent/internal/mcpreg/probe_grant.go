@@ -9,7 +9,6 @@ package mcpreg
 // a session first, a 5xx, a timeout) says nothing about the grant, and the test result stands.
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -17,7 +16,6 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"strings"
 )
 
 // grantProbe is what the authenticated call found: a refusal, or the listing.
@@ -121,24 +119,21 @@ func readListing(mt string, body io.Reader) (json.RawMessage, *disabledListing, 
 		}
 		return listingMessage(b)
 	case "text/event-stream":
-		rd := bufio.NewReader(lr)
-		var data []string
-		for {
-			line, err := rd.ReadString('\n')
-			line = strings.TrimRight(line, "\r\n")
-			switch {
-			case line == "" && len(data) > 0:
-				if res, dis, ok := listingMessage([]byte(strings.Join(data, "\n"))); ok {
-					return res, dis, true
-				}
-				data = nil
-			case strings.HasPrefix(line, "data:"):
-				data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
-			}
+		// Read as the relay reads a stream (CR, LF or CRLF line ends, a leading BOM, an event's id
+		// and data fields), stopping at the event that answers the call.
+		w := &respWatch{id: json.RawMessage("1"), observe: true, stream: true, keep: true}
+		buf := make([]byte, 4<<10)
+		for !w.answered {
+			n, err := lr.Read(buf)
+			w.feed(buf[:n])
 			if err != nil {
-				return nil, nil, false
+				break
 			}
 		}
+		if w.answer == nil {
+			return nil, nil, false
+		}
+		return listingMessage(w.answer)
 	}
 	return nil, nil, false
 }

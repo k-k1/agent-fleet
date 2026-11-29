@@ -425,7 +425,8 @@ func refusalOf(serverID string, resp *http.Response, key, gen, resource string) 
 // it. An isError text with exactly this wording cannot be told from Google's, which is accepted.
 var (
 	disabledSentenceRe = regexp.MustCompile(`^\s*[A-Za-z0-9 ._()-]{1,80} API has not been used in project \S+ before or it is disabled\.`)
-	disabledURLRe      = regexp.MustCompile(`Enable it by visiting https://console\.developers\.google\.com/apis/api/([a-z0-9][a-z0-9.-]{0,100}\.googleapis\.com)/overview`)
+	// disabledURLRe is what must directly follow the sentence, and is bounded at the path's end.
+	disabledURLRe = regexp.MustCompile(`^\s+Enable it by visiting https://console\.developers\.google\.com/apis/api/([a-z0-9][a-z0-9.-]{0,100}\.googleapis\.com)/overview(?:[?#\s]|$)`)
 )
 
 const maxDisabledText = 4 << 10
@@ -438,10 +439,11 @@ func disabledText(s string) (service string, ok bool) {
 	if len(s) > maxDisabledText {
 		s = s[:maxDisabledText]
 	}
-	if !disabledSentenceRe.MatchString(s) {
+	end := disabledSentenceRe.FindStringIndex(s)
+	if end == nil {
 		return "", false
 	}
-	if m := disabledURLRe.FindStringSubmatch(s); m != nil && serviceHostRe.MatchString(m[1]) {
+	if m := disabledURLRe.FindStringSubmatch(s[end[1]:]); m != nil && serviceHostRe.MatchString(m[1]) {
 		return m[1], true
 	}
 	return "", true
@@ -492,24 +494,30 @@ func disabledAnswer(errObj, result json.RawMessage) (service string, ok bool) {
 		}
 		return disabledText(e.Message)
 	}
-	var flag struct {
-		IsError bool `json:"isError"`
-	}
-	if len(result) == 0 || json.Unmarshal(result, &flag) != nil || !flag.IsError {
+	// Read as resultSucceeded reads it: one object, no two names that fold to one, and the control
+	// members under their exact names. What a CLI could read differently records nothing.
+	keys, vals, ok := objectMembers(result)
+	if !ok || vals == nil || foldDuplicate(keys) || !canonical(keys, "isError", "content") {
 		return "", false
 	}
-	var tr struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-	}
-	if json.Unmarshal(result, &tr) != nil {
+	var isErr bool
+	if json.Unmarshal(vals["isError"], &isErr) != nil || !isErr {
 		return "", false
 	}
-	for _, c := range tr.Content {
-		if c.Type == "text" {
-			if svc, ok := disabledText(c.Text); ok {
+	var items []json.RawMessage
+	if json.Unmarshal(vals["content"], &items) != nil {
+		return "", false
+	}
+	for _, it := range items {
+		ik, iv, ok := objectMembers(it)
+		if !ok || iv == nil || foldDuplicate(ik) || !canonical(ik, "type", "text") {
+			continue
+		}
+		if typ, _ := jsonString(iv["type"]); typ != "text" {
+			continue
+		}
+		if text, isStr := jsonString(iv["text"]); isStr {
+			if svc, ok := disabledText(text); ok {
 				return svc, true
 			}
 		}

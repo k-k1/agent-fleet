@@ -72,9 +72,12 @@ type respWatch struct {
 	// as soon as the response for id has been read, so the outcome is recorded before the stream ends.
 	classify   bool
 	onAnswered func()
-	observe    bool
-	stream     bool
-	plain      bytes.Buffer
+	// keep: the message that answered id is copied to answer (the connection test reads its result).
+	keep    bool
+	answer  []byte
+	observe bool
+	stream  bool
+	plain   bytes.Buffer
 	// guardElicit: the call is a tools/call of a definition the relay holds confirmations for, and
 	// not one it can hold (its client speaks an older revision). elicitAsked: the server then sent
 	// the client an elicitation request (a JSON-RPC request with an id) on the stream.
@@ -188,6 +191,9 @@ func (w *respWatch) dispatch() {
 	_, hasError := vals["error"]
 	if (hasResult || hasError) && sameJSONID(vals["id"], w.id) {
 		w.answered = true
+		if w.keep {
+			w.answer = append([]byte(nil), data...)
+		}
 		w.succeeded = hasResult && !hasError && resultSucceeded(vals["result"])
 		if w.classify && !w.succeeded {
 			w.disabledService, w.disabled = disabledAnswer(vals["error"], vals["result"])
