@@ -1,6 +1,7 @@
 package workitems
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -753,6 +754,9 @@ func parseGitHubCheckRuns(body []byte) workItemChecksOut {
 	}
 	runs := make([]cifold.Run, 0, len(*cr.CheckRuns))
 	for _, run := range *cr.CheckRuns {
+		if !ciRunWhole(run.Status, run.Conclusion) {
+			continue
+		}
 		runs = append(runs, cifold.Run{Status: run.Status, Conclusion: run.Conclusion})
 	}
 	return workItemChecksFrom(cifold.Fold(runs, nil))
@@ -1110,6 +1114,37 @@ func parseBitbucketStatuses(body []byte) workItemChecksOut {
 	return out
 }
 
+// bitbucketExtraPagesBudget bounds the pages after the first together. They are read one after
+// another with no retry, so a slow Bitbucket costs the panel this much at most. What was read by
+// then is returned, and the diffstat, head and mergeability reads that follow go on. A var for the
+// tests.
+var bitbucketExtraPagesBudget = 8 * time.Second
+
+// bitbucketGetBounded is one GET under ctx with no retry (gitx.BitbucketGetStatus retries three
+// times, each up to the client timeout, which a few pages could stretch past the Control Plane's
+// two minutes). ok only for a complete 200.
+func bitbucketGetBounded(ctx context.Context, auth, u string) ([]byte, bool) {
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("Authorization", auth)
+	req.Header.Set("Accept", "application/json")
+	resp, err := workItemHTTPClient.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
+	if err != nil || len(body) > 1<<20 {
+		return nil, false
+	}
+	return body, true
+}
+
 // bitbucketDetailStatusPages bounds how many pages of build statuses the panel reads (50 each).
 const bitbucketDetailStatusPages = 4
 
@@ -1122,6 +1157,8 @@ const bitbucketDetailStatusPages = 4
 // page is a red whatever the others say, with counts that are a lower bound.
 func bitbucketReadStatuses(auth string, first []byte) (out workItemChecksOut, read bool) {
 	body := first
+	ctx, cancel := context.WithTimeout(context.Background(), bitbucketExtraPagesBudget)
+	defer cancel()
 	for page := 1; ; page++ {
 		c, next, whole := bitbucketStatusPage(body)
 		out.Total += c.Total
@@ -1137,8 +1174,8 @@ func bitbucketReadStatuses(auth string, first []byte) (out workItemChecksOut, re
 		if page >= bitbucketDetailStatusPages || !strings.HasPrefix(next, BitbucketAPIBase+"/") {
 			break
 		}
-		b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth, next)
-		if err != nil || st != http.StatusOK {
+		b, ok := bitbucketGetBounded(ctx, auth, next)
+		if !ok {
 			break
 		}
 		body = b

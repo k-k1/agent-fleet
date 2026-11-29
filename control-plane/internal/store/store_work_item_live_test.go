@@ -669,3 +669,55 @@ func TestWorkItemCIHeadOrder(t *testing.T) {
 		}
 	})
 }
+
+// #5514 review round 2: the head order and the CI choice are the pull request's, not one query
+// row's, whichever row a query happens to hold or the SELECT returns first.
+func TestWorkItemCIHeadOrderAcrossQueries(t *testing.T) {
+	const redA = `{"state":"failure","total":1,"failed":1,"pending":0}`
+	const greenB = `{"state":"success","total":3,"failed":0,"pending":0}`
+	const hA, hB = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+	t1, t2, t3 := t0.Add(time.Minute), t0.Add(2*time.Minute), t0.Add(3*time.Minute)
+	listed := func(f liveFixture, id, query string, at time.Time, head, checks, mergeable string) WorkItem {
+		w := f.row(id, query, "pr", livePR, at)
+		w.Checks, w.Mergeable, w.CIHead = checks, mergeable, head
+		return w
+	}
+
+	t.Run("a late live read of an older head writes no query's rows", func(t *testing.T) {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			f.replace("q1", listed(f, "a", "q1", t0, hA, redA, "conflict"))
+			f.replace("q2", listed(f, "b", "q2", t2, hB, greenB, "clean"))
+			if _, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+				WorkItemLive{Title: "late", State: "open", Checks: `{"state":"pending","total":9,"failed":0,"pending":9}`, Mergeable: "unknown", Head: hA}, t1); err != nil {
+				t.Fatal(err)
+			}
+			got := f.byQuery()
+			if got["q1 "+livePR].Checks != redA || got["q2 "+livePR].Checks != greenB {
+				t.Fatalf("a read of head A wrote after head B was seen: q1=%q q2=%q", got["q1 "+livePR].Checks, got["q2 "+livePR].Checks)
+			}
+		})
+	})
+
+	for _, via := range []string{"q1", "q2"} {
+		t.Run("a stale refresh keeps each column of the newest head across rows, via "+via, func(t *testing.T) {
+			eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+				f.replace("q1", listed(f, "a", "q1", t0, hA, redA, "conflict"))
+				f.replace("q2", listed(f, "b", "q2", t2, hB, greenB, "clean"))
+				// A partial read of head B: q1's A values are cleared, q2's B values kept.
+				if _, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+					WorkItemLive{Title: "live", State: "open", KeepChecks: true, KeepMergeable: true, Head: hB}, t3); err != nil {
+					t.Fatal(err)
+				}
+				// A refresh that read head A, started before all of it, commits last.
+				f.replace(via, listed(f, "c", via, t1, hA, redA, "conflict"))
+				got := f.byQuery()["q1 "+livePR]
+				if via == "q2" {
+					got = f.byQuery()["q2 "+livePR]
+				}
+				if got.Checks != greenB || got.Mergeable != "clean" {
+					t.Fatalf("%s = checks %q mergeable %q, want head B's green / clean", via, got.Checks, got.Mergeable)
+				}
+			})
+		})
+	}
+}

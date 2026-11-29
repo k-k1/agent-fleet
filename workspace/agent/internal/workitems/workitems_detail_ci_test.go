@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 const ciBase = "/repos/acme/web"
@@ -456,5 +457,81 @@ func TestBitbucketStatusPageKeepsAValidRedBesideAnUnknownEntry(t *testing.T) {
 				t.Errorf("read=%v counts=%+v, want read=%v total=%d failed=%d", read, c, tc.read, tc.total, tc.fail)
 			}
 		})
+	}
+}
+
+// #5514 review round 2: an element the fold cannot trust (a completed run with no conclusion, a
+// status with no state, a run with no status) must not become a confirmed green. It is left out
+// of the counts and the answer is not whole, but a valid red beside it is kept.
+func TestGitHubPanelChecksReadNeedsWholeElements(t *testing.T) {
+	status := ciBase + "/commits/" + mergeSHA + "/status"
+	runs := ciBase + "/actions/runs"
+	checkRuns := ciBase + "/commits/" + mergeSHA + "/check-runs"
+	whole := map[string]string{status: `{"total_count":0,"statuses":[]}`, runs: `{"total_count":0,"workflow_runs":[]}`}
+	with := func(over map[string]string) map[string]string {
+		r := map[string]string{}
+		for k, v := range whole {
+			r[k] = v
+		}
+		for k, v := range over {
+			r[k] = v
+		}
+		return ciRoutes(r)
+	}
+	for name, tc := range map[string]struct {
+		routes map[string]string
+		read   bool
+		state  string
+	}{
+		"completed check run without a conclusion": {with(map[string]string{
+			checkRuns: `{"total_count":1,"check_runs":[{"name":"build","status":"completed"}]}`}), false, ""},
+		"check run without a status": {with(map[string]string{
+			checkRuns: `{"total_count":1,"check_runs":[{"name":"build","conclusion":"success"}]}`}), false, ""},
+		"a red beside a damaged check run": {with(map[string]string{
+			checkRuns: `{"total_count":2,"check_runs":[{"name":"build","status":"completed"},{"name":"t","status":"completed","conclusion":"failure"}]}`}), true, "failure"},
+		"status without a state": {with(map[string]string{
+			status: `{"total_count":1,"statuses":[{"context":"x"}]}`}), false, "success"},
+		"completed workflow run without a conclusion": {with(map[string]string{
+			runs: `{"total_count":1,"workflow_runs":[{"status":"completed","check_suite_id":9}]}`}), false, "success"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGitHubScopes(t, nil, tc.routes)
+			out, err := githubPullRequestDetail("tok", "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.ChecksRead != tc.read || (tc.state != "" && out.Checks.State != tc.state) {
+				t.Errorf("checksRead=%v checks=%+v, want read=%v state=%q", out.ChecksRead, out.Checks, tc.read, tc.state)
+			}
+		})
+	}
+}
+
+// #5514 review round 2: the pages after the first share one short budget and are not retried, so a
+// slow Bitbucket cannot cost the whole panel. What was read by then comes back.
+func TestBitbucketExtraStatusPagesAreTimeBounded(t *testing.T) {
+	var base string
+	var slowHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/p2" {
+			slowHits++
+			time.Sleep(500 * time.Millisecond)
+			return
+		}
+		_, _ = w.Write([]byte(`{"values":[{"state":"FAILED"}],"next":"` + base + `/p2"}`))
+	}))
+	defer srv.Close()
+	base = srv.URL
+	prev, prevBudget := BitbucketAPIBase, bitbucketExtraPagesBudget
+	BitbucketAPIBase, bitbucketExtraPagesBudget = srv.URL, 50*time.Millisecond
+	defer func() { BitbucketAPIBase, bitbucketExtraPagesBudget = prev, prevBudget }()
+	start := time.Now()
+	first := []byte(`{"values":[{"state":"FAILED"}],"next":"` + base + `/p2"}`)
+	c, read := bitbucketReadStatuses("Bearer x", first)
+	if time.Since(start) > 400*time.Millisecond || slowHits != 1 {
+		t.Errorf("took %v with %d requests of the slow page, want it cut at the budget and not retried", time.Since(start), slowHits)
+	}
+	if !read || c.Failed != 1 || c.State != "failure" {
+		t.Errorf("read=%v counts=%+v, want the red of page one kept", read, c)
 	}
 }

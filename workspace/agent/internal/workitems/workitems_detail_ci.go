@@ -92,6 +92,10 @@ func githubFoldExtraChecks(
 		if json.Unmarshal(runsBody, &runs) == nil && runs.WorkflowRuns != nil {
 			runsFull = countCovers(runs.TotalCount, len(*runs.WorkflowRuns))
 			for _, r := range *runs.WorkflowRuns {
+				if !ciRunWhole(r.Status, r.Conclusion) {
+					runsFull = false
+					continue
+				}
 				// A run whose suite already has check runs is counted through them.
 				if suites[r.CheckSuiteID] {
 					continue
@@ -138,11 +142,18 @@ func githubFoldStatuses(body []byte, reported map[string]bool, c *cifold.Counts)
 	if json.Unmarshal(body, &st) != nil || st.Statuses == nil {
 		return false, false
 	}
+	full = countCovers(st.TotalCount, len(*st.Statuses))
 	for _, s := range *st.Statuses {
+		// A status with no state would classify as pending (never green), but it is not an entry
+		// that was read: it leaves the answer not whole.
+		if s.State == "" {
+			full = false
+			continue
+		}
 		reported[s.Context] = true
 		c.Add(cifold.ClassifyStatus(s.State), 1)
 	}
-	return true, countCovers(st.TotalCount, len(*st.Statuses))
+	return true, full
 }
 
 // githubCheckRunNames returns the names of the listed check runs and the check suites they
@@ -159,6 +170,8 @@ func githubCheckRunNames(
 		TotalCount *int `json:"total_count"`
 		CheckRuns  *[]struct {
 			Name       string `json:"name"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
 			CheckSuite struct {
 				ID int64 `json:"id"`
 			} `json:"check_suite"`
@@ -169,6 +182,9 @@ func githubCheckRunNames(
 	}
 	complete = countCovers(cr.TotalCount, len(*cr.CheckRuns))
 	for _, r := range *cr.CheckRuns {
+		if !ciRunWhole(r.Status, r.Conclusion) {
+			complete = false
+		}
 		names[r.Name] = true
 		if r.CheckSuite.ID != 0 {
 			suites[r.CheckSuite.ID] = true
@@ -235,3 +251,12 @@ func githubRequiredContexts(rulesBody, branchBody []byte) []string {
 // REST list endpoints always send the count, so an absent, null or negative one means the body is
 // not the answer it looks like and nothing can be said about what lies beyond the page.
 func countCovers(total *int, n int) bool { return total != nil && *total >= 0 && *total <= n }
+
+// ciRunWhole reports whether a check run or workflow run carries what the fold needs: a status,
+// and a conclusion once it has completed. The shared fold takes a completed run with no conclusion
+// for a settled one, which would build a confirmed green out of a damaged element. The entry stays
+// out of the counts (parseGitHubCheckRuns) and the answer is not whole, but a valid red beside it
+// is kept.
+func ciRunWhole(status, conclusion string) bool {
+	return status != "" && (!strings.EqualFold(status, "completed") || conclusion != "")
+}

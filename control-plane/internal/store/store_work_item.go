@@ -608,6 +608,24 @@ type newerPR struct {
 	meta, checks, mergeable, seen    WorkItem
 	hasMeta, hasChecks, hasMergeable bool
 	hasSeen                          bool
+	// rows is every later row of the pull request, for choosing the CI of one head across queries.
+	rows []WorkItem
+}
+
+// ciOfHead picks, across the later rows of a pull request, the stored checks and mergeability that
+// belong to head, each column on its own: the newest by its stamp among the rows whose value was
+// read for that head (or for an unknown one, which is compatible). ok is false when no row holds
+// any, and the caller falls back to the row that saw the head.
+func (n newerPR) ciOfHead(head string) (checks, mergeable WorkItem, hasChecks, hasMergeable bool) {
+	for _, r := range n.rows {
+		if (r.ChecksHead == head || r.ChecksHead == "") && (!hasChecks || r.ChecksAt > checks.ChecksAt) {
+			checks, hasChecks = r, true
+		}
+		if (r.MergeableHead == head || r.MergeableHead == "") && (!hasMergeable || r.MergeableAt > mergeable.MergeableAt) {
+			mergeable, hasMergeable = r, true
+		}
+	}
+	return
 }
 
 // carryOver replaces the columns of w, a row about to be stored from a refresh, with the stored
@@ -627,8 +645,15 @@ func (n newerPR) carryOver(w *WorkItem) {
 		stale := w.HeadSeen != "" && w.HeadSeen != n.seen.HeadSeen
 		w.HeadSeen, w.HeadSeenAt = n.seen.HeadSeen, n.seen.HeadSeenAt
 		if stale {
-			w.Checks, w.ChecksAt, w.ChecksHead = n.seen.Checks, n.seen.ChecksAt, n.seen.ChecksHead
-			w.Mergeable, w.MergeableAt, w.MergeableHead = n.seen.Mergeable, n.seen.MergeableAt, n.seen.MergeableHead
+			c, m, hc, hm := n.ciOfHead(n.seen.HeadSeen)
+			if !hc {
+				c = n.seen
+			}
+			if !hm {
+				m = n.seen
+			}
+			w.Checks, w.ChecksAt, w.ChecksHead = c.Checks, c.ChecksAt, c.ChecksHead
+			w.Mergeable, w.MergeableAt, w.MergeableHead = m.Mergeable, m.MergeableAt, m.MergeableHead
 			return
 		}
 	}
@@ -675,6 +700,7 @@ func newerObservedRows(ctx context.Context, tx *sqlTx, membershipID string, item
 		}
 		id := prIdent(w.Provider, w.Key)
 		n := out[id]
+		n.rows = append(n.rows, w)
 		if w.ObservedAt > fl && (!n.hasMeta || w.ObservedAt > n.meta.ObservedAt) {
 			n.meta, n.hasMeta = w, true
 		}
@@ -748,12 +774,21 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 		}
 		return cur, curAt, curHead, false
 	}
+	// The head order is the pull request's, not a row's: the newest known head seen on any of its
+	// rows decides for all of them, or a late read would refresh the rows of the query that happened
+	// not to see the newer head.
+	var gSeen, gSeenAt string
+	for _, r := range found {
+		if r.seen != "" && r.seenAt > gSeenAt {
+			gSeen, gSeenAt = r.seen, r.seenAt
+		}
+	}
+	old := head != "" && gSeen != "" && gSeenAt > ts && gSeen != head
 	var n int64
 	for _, r := range found {
 		meta := r.observed < ts
 		// A read that saw an older head than one seen after it describes a commit the pull request
 		// no longer has: it writes no CI, whatever the stamps of the stored values say.
-		old := head != "" && r.seen != "" && r.seenAt > ts && r.seen != head
 		checks, checksAt, checksHead, cc := r.checks, r.checksAt, r.checksHead, false
 		merge, mergeAt, mergeHead, mc := r.mergeable, r.mergeableAt, r.mergeableHead, false
 		if !old {
