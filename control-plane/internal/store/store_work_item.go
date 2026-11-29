@@ -69,10 +69,24 @@ type WorkItem struct {
 	// labels, checks, mergeable), in LiveTS format, by whichever wrote them last: a list refresh
 	// or a pull request panel's live read. "" for a row written without a time.
 	ObservedAt string
+	// ChecksAt / MergeableAt are when the provider was asked for Checks / Mergeable, and
+	// ChecksHead / MergeableHead the head commit (CIHeadKey form, "" = unknown) each was read for.
+	// They order the two columns apart from ObservedAt, because a live read that could not confirm
+	// CI leaves it as it was and must not make it look newer (#5514).
+	ChecksAt, ChecksHead       string
+	MergeableAt, MergeableHead string
+	// HeadSeen is the newest known head commit (CIHeadKey form) any read of this pull request saw,
+	// HeadSeenAt when. Unlike ChecksAt it moves on every read that knows the head, kept CI or not:
+	// a read that saw an older head than this must not store its CI, whatever the stamps say.
+	HeadSeen, HeadSeenAt string
 	// ReadAt is when the list refresh that produced this row asked the provider. Write-only, for
-	// ReplaceWorkItems, which stores it as ObservedAt. The zero time means unknown: such a row is
-	// stored as listed and never takes columns from a newer read.
+	// ReplaceWorkItems, which stores it as ObservedAt, ChecksAt and MergeableAt. The zero time
+	// means unknown: such a row is stored as listed and never takes columns from a newer read.
 	ReadAt time.Time
+	// CIHead is the head commit the list refresh read Checks and Mergeable for (any length;
+	// ReplaceWorkItems stores its CIHeadKey as ChecksHead and MergeableHead). "" = the Agent did
+	// not say, which is how an older Agent reads. Write-only.
+	CIHead string
 }
 
 // WorkItemLive is what a pull request panel's live read writes into the cached rows of that pull
@@ -81,9 +95,28 @@ type WorkItem struct {
 type WorkItemLive struct {
 	Title, State, Labels, LabelColors, Checks, Mergeable string
 	// KeepChecks and KeepMergeable leave those stored columns as they are: the read could not
-	// tell them (a failed check or mergeability read). The row is still stamped, so the kept
-	// value can lag a refresh that read it by one refresh interval.
+	// tell them (a failed, partial or malformed check or mergeability read). A kept column keeps
+	// its own stamp too, so it never outranks a refresh that read it. The one exception is a kept
+	// value stored for another head than Head: it describes a commit the pull request no longer
+	// has, so it is cleared to "not read" instead of shown for the new one. The clear has no stamp
+	// (""), so any read of the new head, in either order of arrival, replaces it; a read of the
+	// old head is stopped by HeadSeen. Either head unknown ("") keeps the value, which is what an
+	// Agent that sends no head gets.
 	KeepChecks, KeepMergeable bool
+	// Head is the pull request's head commit the live read saw, the one Checks and Mergeable
+	// belong to.
+	Head string
+}
+
+// CIHeadKey is the form a head commit is stored and compared in: 12 lowercase characters, the
+// length of Bitbucket's abbreviated hash in the list payload, so a list row and the panel's
+// resolved full id of one commit are equal.
+func CIHeadKey(sha string) string {
+	sha = strings.ToLower(strings.TrimSpace(sha))
+	if len(sha) > 12 {
+		sha = sha[:12]
+	}
+	return sha
 }
 
 // LiveTS formats t for observed_at: UTC with a fixed nine-digit fraction, so that comparing two
@@ -148,8 +181,9 @@ type WorkItemStore interface {
 	ReplaceWorkItemsAt(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem, gen int64) error
 	// UpdateWorkItemsLive writes a pull request panel's live read into every cached row of that
 	// pull request (any query; the key compared without case, as GitHub and Bitbucket compare
-	// repository names) whose pull request columns were observed before readAt, and reports how
-	// many rows it changed. A key with no cached row changes nothing: a live read never adds a
+	// repository names). Title, state and labels go to rows observed before readAt; Checks and
+	// Mergeable are ordered each by its own stamp (see WorkItemLive.Keep*). It reports how many rows
+	// it changed. A key with no cached row changes nothing: a live read never adds a
 	// row. It takes the same membership lock as ReplaceWorkItems.
 	UpdateWorkItemsLive(ctx context.Context, membershipID, provider, key string, live WorkItemLive, readAt time.Time) (int64, error)
 	// ClearWorkItemCanComment withdraws the posting capability of cached rows (the rows stay).
@@ -258,14 +292,16 @@ func (s *SQL) SetWorkItemQueryMatchTotal(ctx context.Context, id string, matchTo
 }
 
 const workItemCols = `SELECT id, membership_id, query_id, provider, item_kind, item_key,
-	title, state, url, assignee, labels, label_colors, repo, updated_at, fetched_at, checks, mergeable, item_type, can_comment, comments, observed_at FROM work_item_cache`
+	title, state, url, assignee, labels, label_colors, repo, updated_at, fetched_at, checks, mergeable, item_type, can_comment, comments, observed_at,
+	checks_at, checks_head, mergeable_at, mergeable_head, head_seen, head_seen_at FROM work_item_cache`
 
 func scanWorkItem(sc interface{ Scan(...any) error }) (WorkItem, error) {
 	var w WorkItem
 	var canComment int
 	err := sc.Scan(&w.ID, &w.MembershipID, &w.QueryID, &w.Provider, &w.Kind, &w.Key,
 		&w.Title, &w.State, &w.URL, &w.Assignee, &w.Labels, &w.LabelColors, &w.Repo, &w.UpdatedAt, &w.FetchedAt,
-		&w.Checks, &w.Mergeable, &w.ItemType, &canComment, &w.Comments, &w.ObservedAt)
+		&w.Checks, &w.Mergeable, &w.ItemType, &canComment, &w.Comments, &w.ObservedAt,
+		&w.ChecksAt, &w.ChecksHead, &w.MergeableAt, &w.MergeableHead, &w.HeadSeen, &w.HeadSeenAt)
 	w.CanComment = canComment != 0
 	return w, err
 }
@@ -433,22 +469,28 @@ func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, que
 		}
 	}
 	for _, w := range items {
-		w.ObservedAt = ""
+		w.ObservedAt, w.ChecksAt, w.MergeableAt, w.ChecksHead, w.MergeableHead, w.HeadSeen, w.HeadSeenAt = "", "", "", "", "", "", ""
 		if !w.ReadAt.IsZero() {
 			w.ObservedAt = LiveTS(w.ReadAt)
-			if n, ok := newer[prIdent(w.Provider, w.Key)]; ok && w.Kind == "pr" && n.ObservedAt > w.ObservedAt {
-				w.Title, w.State, w.Labels, w.LabelColors = n.Title, n.State, n.Labels, n.LabelColors
-				w.Checks, w.Mergeable, w.ObservedAt = n.Checks, n.Mergeable, n.ObservedAt
+			w.ChecksAt, w.MergeableAt = w.ObservedAt, w.ObservedAt
+			w.ChecksHead, w.MergeableHead = CIHeadKey(w.CIHead), CIHeadKey(w.CIHead)
+			if w.ChecksHead != "" {
+				w.HeadSeen, w.HeadSeenAt = w.ChecksHead, w.ObservedAt
+			}
+			if n, ok := newer[prIdent(w.Provider, w.Key)]; ok && w.Kind == "pr" {
+				n.carryOver(&w)
 			}
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO work_item_cache(id, membership_id, query_id, provider, item_kind, item_key,
 			 title, state, url, assignee, labels, label_colors, repo, updated_at, fetched_at,
-			 checks, mergeable, item_type, can_comment, comments, observed_at)
-			 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			 checks, mergeable, item_type, can_comment, comments, observed_at,
+			 checks_at, checks_head, mergeable_at, mergeable_head, head_seen, head_seen_at)
+			 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			w.ID, membershipID, w.QueryID, w.Provider, w.Kind, w.Key, w.Title, w.State,
 			w.URL, w.Assignee, w.Labels, w.LabelColors, w.Repo, w.UpdatedAt, w.FetchedAt,
-			w.Checks, w.Mergeable, w.ItemType, b2i(w.CanComment), w.Comments, w.ObservedAt); err != nil {
+			w.Checks, w.Mergeable, w.ItemType, b2i(w.CanComment), w.Comments, w.ObservedAt,
+			w.ChecksAt, w.ChecksHead, w.MergeableAt, w.MergeableHead, w.HeadSeen, w.HeadSeenAt); err != nil {
 			return nil, err
 		}
 	}
@@ -560,12 +602,75 @@ func prIdent(provider, key string) workItemIdent {
 	return workItemIdent{provider, strings.ToLower(key)}
 }
 
-// newerObservedRows returns, per pull request among items, the newest observed row in the
-// membership that is later than the earliest ReadAt of the batch, whoever wrote it: a live read, or
-// a refresh that asked the provider after this one did and committed first. Rows of every query
-// count: the panel writes all rows of a pull request, and a query that was not refreshed may hold
-// the only copy left. The caller still compares each item's own ReadAt.
-func newerObservedRows(ctx context.Context, tx *sqlTx, membershipID string, items []WorkItem) (map[workItemIdent]WorkItem, error) {
+// newerPR is, for one pull request, the newest stored value of each independently stamped column
+// group among the rows later than a refresh's read, and the row that saw the newest head.
+type newerPR struct {
+	meta, checks, mergeable, seen    WorkItem
+	hasMeta, hasChecks, hasMergeable bool
+	hasSeen                          bool
+	// rows is every later row of the pull request, for choosing the CI of one head across queries.
+	rows []WorkItem
+}
+
+// ciOfHead picks, across the later rows of a pull request, the stored checks and mergeability that
+// belong to head, each column on its own: the newest by its stamp among the rows whose value was
+// read for that head (or for an unknown one, which is compatible). ok is false when no row holds
+// any, and the caller falls back to the row that saw the head.
+func (n newerPR) ciOfHead(head string) (checks, mergeable WorkItem, hasChecks, hasMergeable bool) {
+	for _, r := range n.rows {
+		if (r.ChecksHead == head || r.ChecksHead == "") && (!hasChecks || r.ChecksAt > checks.ChecksAt) {
+			checks, hasChecks = r, true
+		}
+		if (r.MergeableHead == head || r.MergeableHead == "") && (!hasMergeable || r.MergeableAt > mergeable.MergeableAt) {
+			mergeable, hasMergeable = r, true
+		}
+	}
+	return
+}
+
+// carryOver replaces the columns of w, a row about to be stored from a refresh, with the stored
+// ones that were read later. Title, state and labels are ordered by observed_at; Checks and
+// Mergeable each by their own stamp, so a live read that kept them (and did not re-stamp them)
+// cannot outrank a refresh that read them.
+//
+// The head order is separate from the value stamps: when a read after this refresh saw another
+// known head than the one this refresh read CI for, that CI describes a commit the pull request no
+// longer has, so the refresh stores the CI that row holds (whatever its stamp) instead of its own.
+// Either head unknown does not suppress. The newest known head seen carries over either way.
+func (n newerPR) carryOver(w *WorkItem) {
+	if n.hasMeta && n.meta.ObservedAt > w.ObservedAt {
+		w.Title, w.State, w.Labels, w.LabelColors, w.ObservedAt = n.meta.Title, n.meta.State, n.meta.Labels, n.meta.LabelColors, n.meta.ObservedAt
+	}
+	if n.hasSeen && n.seen.HeadSeenAt > w.HeadSeenAt {
+		stale := w.HeadSeen != "" && w.HeadSeen != n.seen.HeadSeen
+		w.HeadSeen, w.HeadSeenAt = n.seen.HeadSeen, n.seen.HeadSeenAt
+		if stale {
+			c, m, hc, hm := n.ciOfHead(n.seen.HeadSeen)
+			if !hc {
+				c = n.seen
+			}
+			if !hm {
+				m = n.seen
+			}
+			w.Checks, w.ChecksAt, w.ChecksHead = c.Checks, c.ChecksAt, c.ChecksHead
+			w.Mergeable, w.MergeableAt, w.MergeableHead = m.Mergeable, m.MergeableAt, m.MergeableHead
+			return
+		}
+	}
+	if n.hasChecks && n.checks.ChecksAt > w.ChecksAt {
+		w.Checks, w.ChecksAt, w.ChecksHead = n.checks.Checks, n.checks.ChecksAt, n.checks.ChecksHead
+	}
+	if n.hasMergeable && n.mergeable.MergeableAt > w.MergeableAt {
+		w.Mergeable, w.MergeableAt, w.MergeableHead = n.mergeable.Mergeable, n.mergeable.MergeableAt, n.mergeable.MergeableHead
+	}
+}
+
+// newerObservedRows returns, per pull request among items, the newest stored value of each column
+// group (see newerPR) that is later than the earliest ReadAt of the batch, whoever wrote it: a live
+// read, or a refresh that asked the provider after this one did and committed first. Rows of every
+// query count: the panel writes all rows of a pull request, and a query that was not refreshed may
+// hold the only copy left. The caller still compares each item's own stamps.
+func newerObservedRows(ctx context.Context, tx *sqlTx, membershipID string, items []WorkItem) (map[workItemIdent]newerPR, error) {
 	var floor time.Time
 	for _, w := range items {
 		if w.Kind == "pr" && !w.ReadAt.IsZero() && (floor.IsZero() || w.ReadAt.Before(floor)) {
@@ -575,31 +680,47 @@ func newerObservedRows(ctx context.Context, tx *sqlTx, membershipID string, item
 	if floor.IsZero() {
 		return nil, nil
 	}
+	fl := LiveTS(floor)
 	rows, err := tx.QueryContext(ctx,
-		`SELECT provider, item_key, title, state, labels, label_colors, checks, mergeable, observed_at
-		 FROM work_item_cache WHERE membership_id=? AND item_kind='pr' AND observed_at > ?`,
-		membershipID, LiveTS(floor))
+		`SELECT provider, item_key, title, state, labels, label_colors, checks, mergeable, observed_at,
+		 checks_at, checks_head, mergeable_at, mergeable_head, head_seen, head_seen_at
+		 FROM work_item_cache WHERE membership_id=? AND item_kind='pr'
+		 AND (observed_at > ? OR checks_at > ? OR mergeable_at > ? OR head_seen_at > ?)`,
+		membershipID, fl, fl, fl, fl)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[workItemIdent]WorkItem{}
+	out := map[workItemIdent]newerPR{}
 	for rows.Next() {
 		var w WorkItem
 		if err := rows.Scan(&w.Provider, &w.Key, &w.Title, &w.State, &w.Labels, &w.LabelColors,
-			&w.Checks, &w.Mergeable, &w.ObservedAt); err != nil {
+			&w.Checks, &w.Mergeable, &w.ObservedAt, &w.ChecksAt, &w.ChecksHead, &w.MergeableAt, &w.MergeableHead, &w.HeadSeen, &w.HeadSeenAt); err != nil {
 			return nil, err
 		}
 		id := prIdent(w.Provider, w.Key)
-		if have, ok := out[id]; !ok || w.ObservedAt > have.ObservedAt {
-			out[id] = w
+		n := out[id]
+		n.rows = append(n.rows, w)
+		if w.ObservedAt > fl && (!n.hasMeta || w.ObservedAt > n.meta.ObservedAt) {
+			n.meta, n.hasMeta = w, true
 		}
+		if w.ChecksAt > fl && (!n.hasChecks || w.ChecksAt > n.checks.ChecksAt) {
+			n.checks, n.hasChecks = w, true
+		}
+		if w.MergeableAt > fl && (!n.hasMergeable || w.MergeableAt > n.mergeable.MergeableAt) {
+			n.mergeable, n.hasMergeable = w, true
+		}
+		if w.HeadSeen != "" && w.HeadSeenAt > fl && (!n.hasSeen || w.HeadSeenAt > n.seen.HeadSeenAt) {
+			n.seen, n.hasSeen = w, true
+		}
+		out[id] = n
 	}
 	return out, rows.Err()
 }
 
 func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, key string, live WorkItemLive, readAt time.Time) (int64, error) {
 	ts := LiveTS(readAt)
+	head := CIHeadKey(live.Head)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -608,20 +729,96 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 	if ok, err := lockWorkItems(ctx, tx, membershipID); err != nil || !ok {
 		return 0, err
 	}
-	// The observed_at guard keeps the later read whatever order the writes land in: an older live
-	// read, or one older than the refresh that last wrote the row, changes nothing.
-	res, err := tx.ExecContext(ctx,
-		`UPDATE work_item_cache SET title=?, state=?, labels=?, label_colors=?,
-		 checks=CASE WHEN ? THEN checks ELSE ? END, mergeable=CASE WHEN ? THEN mergeable ELSE ? END, observed_at=?
-		 WHERE membership_id=? AND provider=? AND LOWER(item_key)=LOWER(?) AND item_kind='pr' AND observed_at < ?`,
-		live.Title, live.State, live.Labels, live.LabelColors, live.KeepChecks, live.Checks, live.KeepMergeable, live.Mergeable, ts,
-		membershipID, provider, key, ts)
+	type stored struct {
+		id                                     string
+		observed, checks, checksAt, checksHead string
+		mergeable, mergeableAt, mergeableHead  string
+		seen, seenAt                           string
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT id, observed_at, checks, checks_at, checks_head, mergeable, mergeable_at, mergeable_head, head_seen, head_seen_at
+		 FROM work_item_cache WHERE membership_id=? AND provider=? AND LOWER(item_key)=LOWER(?) AND item_kind='pr'`,
+		membershipID, provider, key)
 	if err != nil {
 		return 0, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
+	var found []stored
+	for rows.Next() {
+		var r stored
+		if err := rows.Scan(&r.id, &r.observed, &r.checks, &r.checksAt, &r.checksHead,
+			&r.mergeable, &r.mergeableAt, &r.mergeableHead, &r.seen, &r.seenAt); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		found = append(found, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
 		return 0, err
+	}
+	rows.Close()
+
+	// settle decides one CI column: what to store, the stamp and head that go with it, and whether
+	// anything changed. A later stamp than this read is never touched, whatever order the writes
+	// land in. Clearing a value of another head leaves it with no stamp: "not read" is not a read, so
+	// any read of the new head replaces it in either order of arrival, and no choice among rows (the
+	// stale-refresh carry-over) can prefer it to a value some row did confirm.
+	settle := func(cur, curAt, curHead, read string, keep bool) (val, at, hd string, changed bool) {
+		if curAt >= ts {
+			return cur, curAt, curHead, false
+		}
+		switch {
+		case !keep:
+			return read, ts, head, true
+		case curHead != "" && head != "" && curHead != head && cur != "":
+			return "", "", head, true
+		}
+		return cur, curAt, curHead, false
+	}
+	// The head order is the pull request's, not a row's: the newest known head seen on any of its
+	// rows decides for all of them, or a late read would refresh the rows of the query that happened
+	// not to see the newer head.
+	var gSeen, gSeenAt string
+	for _, r := range found {
+		if r.seen != "" && r.seenAt > gSeenAt {
+			gSeen, gSeenAt = r.seen, r.seenAt
+		}
+	}
+	old := head != "" && gSeen != "" && gSeenAt > ts && gSeen != head
+	var n int64
+	for _, r := range found {
+		meta := r.observed < ts
+		// A read that saw an older head than one seen after it describes a commit the pull request
+		// no longer has: it writes no CI, whatever the stamps of the stored values say.
+		checks, checksAt, checksHead, cc := r.checks, r.checksAt, r.checksHead, false
+		merge, mergeAt, mergeHead, mc := r.mergeable, r.mergeableAt, r.mergeableHead, false
+		if !old {
+			checks, checksAt, checksHead, cc = settle(r.checks, r.checksAt, r.checksHead, live.Checks, live.KeepChecks)
+			merge, mergeAt, mergeHead, mc = settle(r.mergeable, r.mergeableAt, r.mergeableHead, live.Mergeable, live.KeepMergeable)
+		}
+		seen, seenAt, sc := r.seen, r.seenAt, false
+		if head != "" && ts > r.seenAt {
+			seen, seenAt, sc = head, ts, true
+		}
+		if !meta && !cc && !mc && !sc {
+			continue
+		}
+		if meta {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE work_item_cache SET title=?, state=?, labels=?, label_colors=?, observed_at=? WHERE id=?`,
+				live.Title, live.State, live.Labels, live.LabelColors, ts, r.id); err != nil {
+				return 0, err
+			}
+		}
+		if cc || mc || sc {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE work_item_cache SET checks=?, checks_at=?, checks_head=?, mergeable=?, mergeable_at=?, mergeable_head=?,
+				 head_seen=?, head_seen_at=? WHERE id=?`,
+				checks, checksAt, checksHead, merge, mergeAt, mergeHead, seen, seenAt, r.id); err != nil {
+				return 0, err
+			}
+		}
+		n++
 	}
 	return n, tx.Commit()
 }

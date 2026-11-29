@@ -798,5 +798,9 @@ func TestBitbucketReadsUseTheNewestCredentialOfDuplicateListings(t *testing.T) {
 		if r.Mergeable != "clean" || r.Checks.State != "success" {
 			t.Fatalf("row = %+v", r)
 		}
+		// #5514: the commit the row's CI was read for, which the Control Plane keeps it by.
+		if r.CIHead != "s1" {
+			t.Fatalf("CIHead = %q, want the listed source hash", r.CIHead)
+		}
 	}
 }

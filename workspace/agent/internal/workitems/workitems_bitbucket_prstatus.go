@@ -239,6 +239,7 @@ func bitbucketEnrichItems(s *secrets.Data, items []workItemOut, started time.Tim
 		}
 		for _, i := range g.idxs {
 			items[i].Checks, items[i].Mergeable = g.checks, g.mergeable
+			items[i].CIHead = g.srcHash
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package workitems
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -569,13 +570,14 @@ func parseGitHubPullRequest(body []byte, key string) (*workItemDetailOut, string
 		UpdatedAt string `json:"updated_at"`
 		Draft     bool   `json:"draft"`
 		Merged    bool   `json:"merged"`
-		// null while GitHub is still computing it — see workItemDetailOut.Mergeable.
-		Mergeable      *bool `json:"mergeable"`
-		Additions      int   `json:"additions"`
-		Deletions      int   `json:"deletions"`
-		ChangedFiles   int   `json:"changed_files"`
-		Comments       int   `json:"comments"`
-		ReviewComments int   `json:"review_comments"`
+		// null while GitHub is still computing it — see workItemDetailOut.Mergeable. Kept raw: an
+		// absent key (a truncated or foreign body) is not that answer.
+		Mergeable      json.RawMessage `json:"mergeable"`
+		Additions      int             `json:"additions"`
+		Deletions      int             `json:"deletions"`
+		ChangedFiles   int             `json:"changed_files"`
+		Comments       int             `json:"comments"`
+		ReviewComments int             `json:"review_comments"`
 		User           struct {
 			Login string `json:"login"`
 		} `json:"user"`
@@ -604,11 +606,25 @@ func parseGitHubPullRequest(body []byte, key string) (*workItemDetailOut, string
 	if err := json.Unmarshal(body, &pr); err != nil {
 		return nil, "", err
 	}
+	// null is GitHub's own "still computing" and a real answer ("unknown"); a missing key or a value
+	// that is neither null nor a boolean is no answer, and MergeableRead stays false.
+	var mergeable *bool
+	mergeableRead := false
+	if len(pr.Mergeable) > 0 {
+		if string(pr.Mergeable) == "null" {
+			mergeableRead = true
+		} else {
+			var b bool
+			if json.Unmarshal(pr.Mergeable, &b) == nil {
+				mergeable, mergeableRead = &b, true
+			}
+		}
+	}
 	out := &workItemDetailOut{
 		Provider: "github", Key: key, Kind: "pr", Title: pr.Title,
 		State: normalizeGitHubState(pr.State, pr.Draft), URL: pr.HTMLURL,
 		Author: pr.User.Login, Repo: pr.Base.Repo.FullName, UpdatedAt: pr.UpdatedAt,
-		Draft: pr.Draft, Merged: pr.Merged, Mergeable: githubMergeable(pr.Mergeable),
+		Draft: pr.Draft, Merged: pr.Merged, Mergeable: githubMergeable(mergeable),
 		BaseBranch: pr.Base.Ref, HeadBranch: pr.Head.Ref,
 		Additions: pr.Additions, Deletions: pr.Deletions, ChangedFiles: pr.ChangedFiles,
 		// Both counts, because a PR discussed entirely in line comments otherwise reads as
@@ -619,9 +635,7 @@ func parseGitHubPullRequest(body []byte, key string) (*workItemDetailOut, string
 		Labels: []string{}, LabelColors: gitHubLabelColors(pr.Labels), Reviews: []workItemReviewOut{},
 		Assignees: []string{}, MergeMethods: []string{},
 		HeadSHA: pr.Head.SHA, MergeableState: strings.ToLower(strings.TrimSpace(pr.MergeableState)),
-		// GitHub answers mergeability on the pull request itself; null there is its own "still
-		// computing", not a failed read.
-		MergeableRead: true,
+		MergeableRead: mergeableRead,
 	}
 	pr.Base.Repo.githubRepoMerge.apply(out)
 	for _, a := range pr.Assignees {
@@ -729,16 +743,20 @@ func mergeGitHubReviews(decided, pending []workItemReviewOut) []workItemReviewOu
 // count as neither — they are jobs that decided not to have an opinion.
 func parseGitHubCheckRuns(body []byte) workItemChecksOut {
 	var cr struct {
-		CheckRuns []struct {
+		CheckRuns *[]struct {
 			Status     string `json:"status"`
 			Conclusion string `json:"conclusion"`
 		} `json:"check_runs"`
 	}
-	if err := json.Unmarshal(body, &cr); err != nil {
+	// A body without the array (`{}`, `null`) is not a check-run list, so it counts nothing.
+	if err := json.Unmarshal(body, &cr); err != nil || cr.CheckRuns == nil {
 		return workItemChecksOut{}
 	}
-	runs := make([]cifold.Run, 0, len(cr.CheckRuns))
-	for _, run := range cr.CheckRuns {
+	runs := make([]cifold.Run, 0, len(*cr.CheckRuns))
+	for _, run := range *cr.CheckRuns {
+		if !ciRunWhole(run.Status, run.Conclusion) {
+			continue
+		}
 		runs = append(runs, cifold.Run{Status: run.Status, Conclusion: run.Conclusion})
 	}
 	return workItemChecksFrom(cifold.Fold(runs, nil))
@@ -806,10 +824,9 @@ func bitbucketFetchPRDetail(auth, repo string, number int, key string) (*workIte
 	// still leaves a usable panel. Only the first call decides whether this succeeded.
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
 		prBase+"/statuses?pagelen=50&fields=values.state,next"); err == nil && st == http.StatusOK {
-		out.Checks = parseBitbucketStatuses(b)
-		// Read only when the page is well formed and says all it needs: a first page of green with
+		// Read in full only when every page is there and well formed: a first page of green with
 		// more behind it, or a 200 that is not a status list, is not an answer about this head.
-		_, _, out.ChecksRead = parseBitbucketStatusesPage(b)
+		out.Checks, out.ChecksRead = bitbucketReadStatuses(auth, b)
 	}
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
 		fmt.Sprintf("%s/diffstat?pagelen=%d&fields=size,values.lines_added,values.lines_removed", prBase, workItemDetailFiles)); err == nil && st == http.StatusOK {
@@ -829,7 +846,8 @@ func bitbucketFetchPRDetail(auth, repo string, number int, key string) (*workIte
 			prBase+"/mergeability/checks?fields=values.type,values.status,values.reason,values.blocking,values.check.kind,values.check.name,values.message"); err == nil && st == http.StatusOK {
 			v := parseBitbucketMergeChecks(b)
 			out.Mergeable, out.MergeableState = v.mergeable, v.state
-			out.MergeableRead = true
+			// A 200 that is not a list of checks parses to "unknown", which is no answer.
+			out.MergeableRead = bitbucketValidMergeChecks(b)
 			out.MergeBlockers = v.blockers
 			// The Merge button needs a positive answer on both: the connection's write scope and
 			// the checks' own word that this user may merge. Either unknown withholds it.
@@ -1094,6 +1112,113 @@ func parseBitbucketStatuses(body []byte) workItemChecksOut {
 	}
 	out.settle()
 	return out
+}
+
+// bitbucketExtraPagesBudget bounds the pages after the first together. They are read one after
+// another with no retry, so a slow Bitbucket costs the panel this much at most. What was read by
+// then is returned, and the diffstat, head and mergeability reads that follow go on. A var for the
+// tests.
+var bitbucketExtraPagesBudget = 8 * time.Second
+
+// bitbucketGetBounded is one GET under ctx with no retry (gitx.BitbucketGetStatus retries three
+// times, each up to the client timeout, which a few pages could stretch past the Control Plane's
+// two minutes). ok only for a complete 200.
+func bitbucketGetBounded(ctx context.Context, auth, u string) ([]byte, bool) {
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("Authorization", auth)
+	req.Header.Set("Accept", "application/json")
+	resp, err := workItemHTTPClient.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20+1))
+	if err != nil || len(body) > 1<<20 {
+		return nil, false
+	}
+	return body, true
+}
+
+// bitbucketDetailStatusPages bounds how many pages of build statuses the panel reads (50 each).
+const bitbucketDetailStatusPages = 4
+
+// bitbucketReadStatuses folds the build statuses of a pull request from their first page, following
+// `next`. read says the answer may overwrite the row's stored CI: every page was read, well formed,
+// and the last one has no `next`. A page that fails, is malformed (no `values` array, an unknown
+// state), leaves the page budget or points off Bitbucket's API host (the next link would carry the
+// Authorization header there) ends the read with what was counted. Such a partial answer is still
+// returned for the panel, and it counts as read only when it already holds a failure: a red on one
+// page is a red whatever the others say, with counts that are a lower bound.
+func bitbucketReadStatuses(auth string, first []byte) (out workItemChecksOut, read bool) {
+	body := first
+	ctx, cancel := context.WithTimeout(context.Background(), bitbucketExtraPagesBudget)
+	defer cancel()
+	for page := 1; ; page++ {
+		c, next, whole := bitbucketStatusPage(body)
+		out.Total += c.Total
+		out.Failed += c.Failed
+		out.Pending += c.Pending
+		if !whole {
+			break
+		}
+		if next == "" {
+			out.settle()
+			return out, true
+		}
+		if page >= bitbucketDetailStatusPages || !strings.HasPrefix(next, BitbucketAPIBase+"/") {
+			break
+		}
+		b, ok := bitbucketGetBounded(ctx, auth, next)
+		if !ok {
+			break
+		}
+		body = b
+	}
+	out.settle()
+	return out, out.Failed > 0
+}
+
+// bitbucketStatusPage folds one page of build statuses. whole is false for a body that is not a
+// statuses page (no `values` array) or that holds an entry the fold cannot trust (no state, or one
+// Bitbucket does not document, which the counting parser would add to the total and let read as
+// green). c counts the entries that are valid either way, so a red next to an unknown entry is not
+// lost.
+func bitbucketStatusPage(body []byte) (c workItemChecksOut, next string, whole bool) {
+	var p struct {
+		Values *[]struct {
+			State *string `json:"state"`
+		} `json:"values"`
+		Next string `json:"next"`
+	}
+	if json.Unmarshal(body, &p) != nil || p.Values == nil {
+		return workItemChecksOut{}, "", false
+	}
+	whole = true
+	for _, v := range *p.Values {
+		if v.State == nil {
+			whole = false
+			continue
+		}
+		st := strings.ToUpper(strings.TrimSpace(*v.State))
+		if !bitbucketStatusStates[st] {
+			whole = false
+			continue
+		}
+		c.Total++
+		switch st {
+		case "FAILED", "STOPPED":
+			c.Failed++
+		case "INPROGRESS":
+			c.Pending++
+		}
+	}
+	return c, p.Next, whole
 }
 
 // parseBitbucketDiffstat sums the per-file line counts. `size` is the file count for the whole
