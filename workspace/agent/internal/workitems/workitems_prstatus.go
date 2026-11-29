@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cifold"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 )
 
@@ -145,28 +146,16 @@ func parseGitHubPRStatuses(body []byte) map[string]githubPRStatus {
 				out[n.ID] = st
 				continue
 			}
+			// The same classification the panel and the watch source use (internal/cifold), so
+			// the row, the panel and the watch agree on what red and pending mean.
+			var counts cifold.Counts
 			for _, x := range c.CheckRuns {
-				st.checks.Total += x.Count
-				switch strings.ToUpper(x.State) {
-				// The same conclusions parseGitHubCheckRuns counts as failed, so the row and the
-				// panel agree on what red means.
-				case "FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE":
-					st.checks.Failed += x.Count
-				case "QUEUED", "IN_PROGRESS", "PENDING", "WAITING":
-					st.checks.Pending += x.Count
-				}
+				counts.Add(cifold.ClassifyRollupRun(x.State), x.Count)
 			}
 			for _, x := range c.Statuses {
-				st.checks.Total += x.Count
-				switch strings.ToUpper(x.State) {
-				case "FAILURE", "ERROR":
-					st.checks.Failed += x.Count
-				// EXPECTED is a required status no one has reported yet — still waiting.
-				case "PENDING", "EXPECTED":
-					st.checks.Pending += x.Count
-				}
+				counts.Add(cifold.ClassifyRollupStatus(x.State), x.Count)
 			}
-			st.checks.settle()
+			st.checks = workItemChecksFrom(counts)
 		}
 		out[n.ID] = st
 	}

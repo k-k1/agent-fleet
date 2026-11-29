@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cifold"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
 )
 
@@ -427,32 +428,34 @@ type checkSummary struct {
 	fingerprint string
 }
 
-var failedConclusions = map[string]bool{
-	"failure": true, "timed_out": true, "cancelled": true, "action_required": true, "startup_failure": true,
-}
-
-// summarizeChecks combines check runs and commit statuses. The fingerprint covers every check's
+// summarizeChecks combines check runs and commit statuses. What counts as pending or failed is
+// internal/cifold's, shared with the work-item panel and the rail; this adds only what a watch
+// needs on top (the failing checks' names and links, the fingerprint). The panel's extra
+// lookups (queued workflow runs, unreported required contexts) are not made here: a poll
+// spends a rate budget the panel does not (ADR 0133 rule 6.2), so this can read lower than the
+// panel only when such a run or context exists. The fingerprint covers every check's
 // identity, state and completion time, so a re-run on the same commit is a new version.
 func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 	var cs checkSummary
 	var parts []string
 	for _, r := range runs.Runs {
 		cs.total++
-		if r.Status != "completed" {
+		switch cifold.ClassifyRun(r.Status, r.Conclusion) {
+		case cifold.Pending:
 			cs.pending = true
 			cs.nPending++
-		} else if failedConclusions[r.Conclusion] {
+		case cifold.Failed:
 			cs.failed = append(cs.failed, DataItem{Text: r.Name, URL: r.HTMLURL})
 		}
 		parts = append(parts, fmt.Sprintf("r%d|%s|%s|%s", r.ID, r.Status, r.Conclusion, r.CompletedAt))
 	}
 	for _, s := range st.Statuses {
 		cs.total++
-		switch s.State {
-		case "pending":
+		switch cifold.ClassifyStatus(s.State) {
+		case cifold.Pending:
 			cs.pending = true
 			cs.nPending++
-		case "failure", "error":
+		case cifold.Failed:
 			cs.failed = append(cs.failed, DataItem{Text: s.Context, URL: s.TargetURL})
 		}
 		parts = append(parts, fmt.Sprintf("s%s|%s|%s", s.Context, s.State, s.UpdatedAt))
