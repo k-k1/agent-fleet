@@ -13,53 +13,144 @@ const { useWorkItemStore } = await import("./store.ts");
 const body = (fetchedAt: string) => ({ items: [], queries: [], sessions: [], fetchedAt, running: true });
 const shown = () => useWorkItemStore.getState().payload?.fetchedAt;
 
+const deferred = () => {
+  let resolve: (v: unknown) => void = () => {};
+  let reject: (e: unknown) => void = () => {};
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+};
+const state = () => useWorkItemStore.getState();
+
 // A GET started while the push stream was down can land after the reconnecting stream's first
-// frame; the stream sends changes only, so the older answer would stay on screen (#5512).
+// frame; the stream sends changes only, so the older answer would stay on screen (#5512). An
+// overtaken GET is not dropped for good either: a read that starts after the frame is at least as
+// new as it, so the store reads again.
 describe("work item store revision guard", () => {
   beforeEach(() => {
     workItemList.mockReset();
-    useWorkItemStore.getState().reset();
+    workItemRefresh.mockReset();
+    state().reset();
   });
 
   it("applies a GET nothing overtook", async () => {
     workItemList.mockResolvedValue(body("rest"));
-    await useWorkItemStore.getState().refresh();
+    await state().refresh();
     expect(shown()).toBe("rest");
-    expect(useWorkItemStore.getState().loaded).toBe(true);
+    expect(state().loaded).toBe(true);
+    expect(workItemList).toHaveBeenCalledTimes(1);
   });
 
-  it("drops a GET answer that lands after a push frame applied meanwhile", async () => {
-    let release: (v: unknown) => void = () => {};
-    workItemList.mockImplementationOnce(() => new Promise((r) => (release = r)));
-    const get = useWorkItemStore.getState().refresh();
-    useWorkItemStore.getState().applyPush(body("push"));
-    release(body("rest-older"));
+  it("does not apply a GET a push frame overtook, but reads again and applies that", async () => {
+    const first = deferred();
+    workItemList.mockImplementationOnce(() => first.promise).mockResolvedValueOnce(body("rest-reread"));
+    const get = state().refresh();
+    state().applyPush(body("push"));
+    first.resolve(body("rest-older"));
     await get;
+    expect(workItemList).toHaveBeenCalledTimes(2);
+    expect(shown()).toBe("rest-reread");
+  });
+
+  it("keeps a newer GET answer when a stale push frame arrives while it waits", async () => {
+    // The CP cache was already new when the GET started; the frame was generated before it.
+    const first = deferred();
+    workItemList.mockImplementationOnce(() => first.promise).mockResolvedValueOnce(body("cache-new"));
+    const get = state().refresh();
+    state().applyPush(body("stale-frame"));
+    first.resolve(body("cache-new"));
+    await get;
+    expect(shown()).toBe("cache-new");
+  });
+
+  it("gives up after a few overtaken reads and leaves the push value", async () => {
+    workItemList.mockImplementation(async () => {
+      state().applyPush(body("push"));
+      return body("rest");
+    });
+    await state().refresh();
+    expect(workItemList).toHaveBeenCalledTimes(3);
     expect(shown()).toBe("push");
   });
 
-  it("drops the failure of a superseded GET too, and a later GET applies again", async () => {
-    let fail: (e: unknown) => void = () => {};
-    workItemList.mockImplementationOnce(() => new Promise((_, rej) => (fail = rej)));
-    const get = useWorkItemStore.getState().refresh();
-    useWorkItemStore.getState().applyPush(body("push"));
-    fail(new Error("down"));
+  it("drops the failure of a superseded GET", async () => {
+    const first = deferred();
+    workItemList.mockImplementationOnce(() => first.promise);
+    const get = state().refresh();
+    state().applyPush(body("push"));
+    first.reject(new Error("down"));
     await get;
-    expect(useWorkItemStore.getState().loadErr).toBe("");
-    workItemList.mockResolvedValue(body("rest-next"));
-    await useWorkItemStore.getState().refresh();
-    expect(shown()).toBe("rest-next");
+    expect(state().loadErr).toBe(""); // fresh data is on screen; the failure says nothing about it
+    expect(shown()).toBe("push");
   });
 
-  it("drops the older of two overlapping GETs", async () => {
-    const rel: ((v: unknown) => void)[] = [];
-    workItemList.mockImplementation(() => new Promise((r) => rel.push(r)));
-    const a = useWorkItemStore.getState().refresh();
-    const b = useWorkItemStore.getState().refresh();
-    rel[1](body("second"));
-    await b;
-    rel[0](body("first"));
-    await a;
-    expect(shown()).toBe("second");
+  it("drops a GET that lands after reset", async () => {
+    const first = deferred();
+    workItemList.mockImplementationOnce(() => first.promise);
+    const get = state().refresh();
+    state().reset();
+    first.resolve(body("old-workspace"));
+    await get;
+    expect(state().payload).toBeNull();
+    expect(workItemList).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("work item store forceRefresh races", () => {
+  beforeEach(() => {
+    workItemList.mockReset();
+    workItemRefresh.mockReset();
+    state().reset();
+  });
+
+  it("applies a forced refresh nothing overtook and clears refreshing", async () => {
+    workItemRefresh.mockResolvedValue(body("forced"));
+    const p = state().forceRefresh();
+    expect(state().refreshing).toBe(true);
+    await p;
+    expect(shown()).toBe("forced");
+    expect(state().refreshing).toBe(false);
+  });
+
+  it("does not revive a store that was reset while the forced refresh ran", async () => {
+    const d = deferred();
+    workItemRefresh.mockImplementationOnce(() => d.promise);
+    const p = state().forceRefresh();
+    state().reset();
+    d.resolve(body("old-workspace"));
+    await p;
+    expect(state().payload).toBeNull();
+    expect(state().loaded).toBe(false);
+  });
+
+  it("lets an old forced refresh neither clear a newer one's refreshing nor outlive a reset", async () => {
+    const a = deferred();
+    const b = deferred();
+    workItemRefresh.mockImplementationOnce(() => a.promise).mockImplementationOnce(() => b.promise);
+    const pa = state().forceRefresh();
+    state().reset();
+    const pb = state().forceRefresh();
+    a.resolve(body("old-workspace"));
+    await pa;
+    expect(state().refreshing).toBe(true); // still the second one's
+    expect(state().payload).toBeNull();
+    b.resolve(body("new-workspace"));
+    await pb;
+    expect(shown()).toBe("new-workspace");
+    expect(state().refreshing).toBe(false);
+  });
+
+  it("does not overwrite a push frame applied meanwhile with the forced answer; it reads again", async () => {
+    const d = deferred();
+    workItemRefresh.mockImplementationOnce(() => d.promise);
+    workItemList.mockResolvedValue(body("cache-now"));
+    const p = state().forceRefresh();
+    state().applyPush(body("push"));
+    d.resolve(body("forced-older"));
+    await p;
+    expect(shown()).toBe("cache-now");
+    expect(state().refreshing).toBe(false);
   });
 });
