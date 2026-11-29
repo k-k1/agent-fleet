@@ -459,6 +459,41 @@ implements, the other reviews). The decision itself is not reversed:
 - No "shared" marker is added to the session wire; no central (Settings) switch either. Both stay
   open until someone needs them.
 
+**Amendment (2026-11-29, #5453): the opt-in also covers the working copy of one of the parent's
+OWN children.** The target flow is an implementer child in a new worktree and a read-only reviewer
+child in that same worktree, so the reviewer reads the implementer's tree (unpushed commits
+included) without a second worktree, a second dependency install, or a push first. Only **whose**
+copy may be shared changes; everything above stands.
+
+- With the flag, the resolved `dir` may also be the canonical working copy of a session that is the
+  parent's own spawned child (decision 6's predicate: `origin_session` is the parent AND
+  origin=session; a fork, a handoff launch or another session's child does not qualify), not
+  archived, **live or stopped** (the reviewer may come after the implementer has stopped), whose
+  stored `Dir` is already canonical and still exists. The alias reason is the parent's own: a stored
+  spelling that is not canonical cannot prove where that child runs.
+- Any **other** live session in that copy refuses the share: the waiver covers the parent and the
+  parent's own children, never a stranger. That matters most for a stopped child, whose old
+  worktree a different session may be using now. A deleted worktree is refused before the guard
+  (the create's "dir does not exist").
+- Depth and the child budget are unchanged: the reviewer is the parent's child and takes one of its
+  slots; the implementer still cannot spawn.
+- The reviewer's standing warning names the sibling(s) instead of "your parent", with the same
+  rules; a sibling that was stopped when the guard decided is named as one that may be resumed into
+  the same copy. Liveness is read once, by the guard, as for the parent's own copy.
+- The sibling is a different session from the parent and cannot know a reviewer is in its copy, so
+  the Agent tells it: a one-line `[agent-fleet:shared-working-copy]` notice, sent as a peer
+  `notice` from the parent once the reviewer is started and published. A live sibling gets it now
+  (a busy one when its turn ends, as any peer message); a stopped one is never started for it and
+  gets it once it runs again. That wait is kept in its own record (`shared-copy-notice`), not the
+  pending-peer spool: a spooled message counts as in flight around its sender and target, which
+  would keep the parent's tree from reading as quiet and a queue run from closing for as long as
+  the sibling stays stopped. The record is dropped with the reviewer or the sibling (deleted or
+  archived) or after 14 days.
+- Resuming the sibling while the reviewer is live keeps it in the same copy on the same branch:
+  nothing about the share moves either session.
+- "Read-only" stays advisory, as with the parent's own copy: the reviewer's permission mode follows
+  the user's per-kind default. Enforcing it per kind is out of scope.
+
 ### 8. `kind=shell` and `ssm` are refused
 
 The reasoning of ADR 0041 decision 5. Launching a shell is arbitrary command execution, and a

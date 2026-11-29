@@ -333,6 +333,8 @@ func serve() {
 	agents.SweepHeld()
 	// Peer messages waiting for a user's answer (#1031) get their delivery loops back.
 	sessionx.ResumePendingPeers()
+	// Siblings still to be told that a session was started in their working copy (#5453).
+	sessionx.ResumeSharedCopyNotices()
 	// A plan auto-review round that died between its claim and its reject is ended with a reason (#2810).
 	sessionx.RecoverPlanAutoInflight()
 	// Started in internal/kinds order (managedLifecycles).

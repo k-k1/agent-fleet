@@ -83,6 +83,9 @@ var Entries = []string{
 	// A move target's first prompt until it is known to have arrived (session_move_deliver.go).
 	// Introduced directly under AgentStateDir.
 	"session-move-delivery",
+	// Siblings still to be told that a session was started in their working copy (sessionx
+	// shared_copy_notice.go). Introduced directly under AgentStateDir.
+	"shared-copy-notice",
 	// A route switch between begin and its end, for crash recovery (sessionx
 	// session_route_switch.go). Introduced directly under AgentStateDir.
 	"session-route-switch",

@@ -133,8 +133,13 @@ work you could simply do.
   for **your own** working copy (e.g. a reviewer on what you implement). You then share checkout,
   index and branch with the child: no checkout / switch / stash / branch changes, and stage and
   commit explicitly by path. It works only while you are live in a canonical path (a parent started
-  through a symlink is refused; the child's `dir` may be an alias). Another session's working copy
-  is still refused, and a repeated refusal with the flag means it cannot work: use a worktree.
+  through a symlink is refused; the child's `dir` may be an alias). The same flag also lets you
+  start a child in the working copy of **one of your own children** (e.g. a reviewer in your
+  implementer's worktree), live or stopped, as long as that child is not archived, its worktree
+  still exists, it was started in a canonical path, and no session other than you and your own
+  children is running there. The new child is told whom it shares with, and the Agent tells the
+  child whose copy it is (once it runs, if it is stopped). Any other session's working copy is
+  still refused, and a repeated refusal with the flag means it cannot work: use a worktree.
 - From a **space** (`~/spaces/<folder>`, no git repository) the default is a **new space**, not a
   worktree: leave `worktree` and `dir` unset. Name an existing one with `space=<folder>` (never with
   `dir` or `worktree=true`). `worktree=true` from a space is refused with that hint.

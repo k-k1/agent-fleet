@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -300,24 +301,45 @@ func workingCopyKey(dir string) string {
 // running at once, not a quota (that is SpawnChildLimit, which counts the other way round).
 //
 // allowShared is the caller's explicit opt-in (allow_shared_working_copy, ADR 0073 decision 7,
-// amendment 2026-10-07) and is honoured for exactly one directory: the PARENT's own canonical
-// working copy. A foreign directory stays refused even with the flag — a session another session
-// owns has not agreed to a second writer. An unreadable parent meta also refuses: when in doubt
-// the answer is "busy".
+// amendments 2026-10-07 and 2026-11-29) and is honoured for two kinds of directory: the PARENT's
+// own canonical working copy, and the canonical working copy of one of the parent's own spawned
+// children (spawnChildWorkingCopy). Any other directory stays refused even with the flag — a
+// session another session owns has not agreed to a second writer. An unreadable parent meta also
+// refuses: when in doubt the answer is "busy".
 func spawnWorkingCopyRefusal(dir, parent string, allowShared bool) *SpawnRefusal {
 	ref, _ := spawnWorkingCopyCheck(dir, parent, allowShared)
 	return ref
 }
 
-// spawnWorkingCopyCheck is spawnWorkingCopyRefusal plus the answer it acted on: sharedDir is the
-// canonical directory the guard was waived for (the parent's own copy), empty when it was not.
-// The caller launches in exactly that directory and adds the warning from THAT answer — neither
-// liveness nor an alias may be resolved a second time, or a parent that stops, or a symlink that
-// is retargeted, between the check and the launch moves the child somewhere never checked.
-func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefusal, sharedDir string) {
+// sharedSibling is one of the parent's children already in the working copy a share was granted
+// for, and whether it was live when the guard decided.
+type sharedSibling struct {
+	Name string
+	Live bool
+}
+
+// sharedCopyGrant is what the guard waived itself for: the canonical directory, and the parent's
+// children found in it. No siblings means the parent's own copy.
+type sharedCopyGrant struct {
+	Dir      string
+	Siblings []sharedSibling
+}
+
+// spawnWorkingCopyCheck is spawnWorkingCopyRefusal plus the answer it acted on: grant is the
+// canonical directory the guard was waived for and who is in it, nil when it was not waived.
+// The caller launches in exactly that directory and builds the warning and the siblings' notice
+// from THAT answer — neither liveness nor an alias may be resolved a second time, or a session
+// that stops, or a symlink that is retargeted, between the check and the launch moves the child
+// somewhere never checked.
+func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefusal, grant *sharedCopyGrant) {
 	target := workingCopyKey(dir)
-	if allowShared && spawnOwnWorkingCopy(parent, target) {
-		return nil, target
+	if allowShared {
+		if spawnOwnWorkingCopy(parent, target) {
+			return nil, &sharedCopyGrant{Dir: target}
+		}
+		if sibs := spawnChildWorkingCopy(parent, target); len(sibs) > 0 {
+			return nil, &sharedCopyGrant{Dir: target, Siblings: sibs}
+		}
 	}
 	for _, m := range session.ListMetas() {
 		if m.Archived || m.Dir == "" {
@@ -329,13 +351,14 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 		return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
 			Message: fmt.Sprintf("%s では既にセッション %s が動いています。"+
 				"worktree=true（既定）で起こすか、別の作業コピーを指定してください。"+
-				"自分自身の作業コピーを意図して共有するなら worktree=false と "+
-				"allow_shared_working_copy=true を併せて指定します（自分が symlink を含まない正規のパスで"+
-				"起動している場合に限ります。他セッションの作業コピーは共有できません）。"+
+				"自分自身の作業コピー、または自分が起こした子の作業コピーを意図して共有するなら worktree=false と "+
+				"allow_shared_working_copy=true を併せて指定します（自分の作業コピーは自分が symlink を含まない正規のパスで"+
+				"起動している場合、子の作業コピーはその子が正規のパスで起動し、アーカイブされておらず、"+
+				"自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業コピーは共有できません）。"+
 				"フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください",
-				m.Dir, m.Name)}, ""
+				m.Dir, m.Name)}, nil
 	}
-	return nil, ""
+	return nil, nil
 }
 
 // spawnOwnWorkingCopy reports whether target (a workingCopyKey) is the working copy the parent is
@@ -356,19 +379,80 @@ func spawnOwnWorkingCopy(parent, target string) bool {
 	return key == filepath.Clean(m.Dir) && key == target
 }
 
-// SharedWorkingCopyWarning is the standing warning for a child that was started INTO its parent's
-// live working copy. Built here for the reason SpawnEnvelope is: a caller cannot omit it. "Commit
-// only your files" is not enough — a commit takes the shared index — so the rule is to stage and
-// commit explicitly by path.
+// spawnedChildOf is countChildren's predicate: parent created m with create_session. A fork of a
+// child (origin=handoff) or a Console launch from a handoff proposal keeps the lineage but is a
+// person's launch, and does not qualify.
+func spawnedChildOf(m session.Meta, parent string) bool {
+	return parent != "" && m.OriginSession == parent && session.OriginOf(m) == session.OriginSession
+}
+
+// spawnChildWorkingCopy returns the parent's own children whose working copy target is, sorted
+// by name, or nil when the share is not allowed. A child qualifies when it is not archived (live
+// OR stopped: a reviewer may come after the implementer has finished its turn and been stopped)
+// and its stored Dir is already canonical and still exists, for the alias reason
+// spawnOwnWorkingCopy gives.
+//
+// Any OTHER live session in target refuses the share: the waiver covers the parent and the
+// parent's own children, never a stranger. That matters most for a stopped child, whose old
+// worktree a different session may be working in now. A child whose stored Dir is not canonical
+// is the parent's own and not a stranger, but it does not make the copy shareable by itself.
+func spawnChildWorkingCopy(parent, target string) []sharedSibling {
+	var sibs []sharedSibling
+	for _, m := range session.ListMetas() {
+		if m.Archived || m.Dir == "" || workingCopyKey(m.Dir) != target {
+			continue
+		}
+		if spawnedChildOf(m, parent) {
+			if target == filepath.Clean(m.Dir) && session.DirExists(target) {
+				sibs = append(sibs, sharedSibling{Name: m.Name, Live: sessionAliveFn(m)})
+			}
+			continue
+		}
+		if m.Name == parent {
+			continue
+		}
+		if sessionAliveFn(m) {
+			return nil
+		}
+	}
+	sort.Slice(sibs, func(i, j int) bool { return sibs[i].Name < sibs[j].Name })
+	return sibs
+}
+
+const sharedCopyRules = "Do not checkout, switch, stash, reset or change branches. Stage and commit explicitly by path " +
+	"(git add <path>; git commit <path> -m ...), never git add -A / commit -a: another session's changes sit in the same index."
+
+// SharedWorkingCopyWarning is the standing warning for a child that was started INTO a shared
+// working copy: its parent's live one when siblings is empty, otherwise the copy of the named
+// siblings (the parent's other children). Built here for the reason SpawnEnvelope is: a caller
+// cannot omit it. "Commit only your files" is not enough — a commit takes the shared index — so
+// the rule is to stage and commit explicitly by path.
+//
+// A stopped sibling is named as such and as one that may come back: a reviewer told the copy is
+// quiet would otherwise read a resumed implementer's edits as its own tree changing under it.
 //
 // With a task it is appended to it. Without one it IS the first instruction, under the spawn
 // envelope: a child that heard nothing about the shared copy would edit it as if it were alone
 // once its user hands it work.
-func SharedWorkingCopyWarning(parent, prompt string) string {
-	const warning = "[agent-fleet:shared-working-copy] You share this working copy, its index and its " +
-		"branch with your parent session, which is working in it right now. Do not checkout, switch, " +
-		"stash, reset or change branches. Stage and commit explicitly by path (git add <path>; " +
-		"git commit <path> -m ...), never git add -A / commit -a: another session's changes sit in the same index."
+func SharedWorkingCopyWarning(parent string, siblings []sharedSibling, prompt string) string {
+	warning := "[agent-fleet:shared-working-copy] You share this working copy, its index and its " +
+		"branch with your parent session, which is working in it right now. " + sharedCopyRules
+	if len(siblings) > 0 {
+		parts := make([]string, 0, len(siblings))
+		for _, s := range siblings {
+			if s.Live {
+				parts = append(parts, s.Name+" (working in it right now)")
+			} else {
+				parts = append(parts, s.Name+" (stopped now; it may be resumed into this same copy at any time)")
+			}
+		}
+		other := "another session"
+		if len(siblings) > 1 {
+			other = "other sessions"
+		}
+		warning = "[agent-fleet:shared-working-copy] You share this working copy, its index and its branch with " +
+			strings.Join(parts, ", ") + ", " + other + " your parent session started. " + sharedCopyRules
+	}
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return SpawnEnvelope(parent, warning+" No task has been given yet: wait for one.")

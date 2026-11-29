@@ -47,7 +47,7 @@ A session starts a child on its own when it judges the work splits. You can also
 | Model | Any model you have not hidden |
 | Effort | The parent can choose. When it also names the model, it picks from that model's effort levels |
 | Permission mode | The parent cannot choose. It follows the per-kind default in Settings > Agents |
-| Working copy | A new worktree, or a new space when the parent runs in a space. A working copy another session is using cannot be given |
+| Working copy | A new worktree, or a new space when the parent runs in a space. A working copy another session is using cannot be given, except the parent's own or a copy of one of its children when it asks for that explicitly |
 
 Which agents can start children is in the "Starts child sessions and messages other sessions" row of the [agents reference](../../ref/agents.md).
 
@@ -66,6 +66,16 @@ Only when the parent asks for it explicitly can a child start in the parent's ow
 - Parent and child share one checkout, index and branch
 - The child is told not to switch branches, not to stash, and to commit by path
 - This works only while the parent is running and the working copy's path has no symlink in it. Otherwise it is refused
+
+### Start a child in another child's working copy
+
+The parent can also ask for a child to start in the working copy of a child it started itself, for example a reviewer in the worktree of the child that implements. The reviewer then reads the implementer's work, commits not yet pushed included, without a second worktree.
+
+- The child whose copy it is may be running or stopped, but not archived, and its worktree must still exist
+- If any session other than the parent and its own children is running in that working copy, it is refused
+- The new child is told which session it shares the copy with, and that a stopped one may be resumed there
+- The child whose copy it is gets a message from the parent saying who joined and what not to do (no branch switch, no stash, no rewriting commits). A stopped one gets it once it runs again; it is not started for it
+- The new child takes one of the parent's child slots
 
 ## Watch the children
 

@@ -417,9 +417,10 @@ type CreateReq struct {
 	// working copy itself; only the launched process starts deeper (Meta.CWD).
 	Subdir string `json:"subdir"`
 	// AllowSharedWorkingCopy is a session-spawned create's explicit opt-in to run in its
-	// PARENT's own live working copy (ADR 0073 decision 7, amendment 2026-10-07). Honoured only
-	// with worktree=false and only for that one directory; everywhere else it changes nothing,
-	// so the spawn_working_copy_busy refusal stays the default.
+	// PARENT's own live working copy, or in the working copy of one of the parent's own children
+	// (ADR 0073 decision 7, amendments 2026-10-07 and 2026-11-29). Honoured only with
+	// worktree=false and only for those directories (spawnWorkingCopyCheck); everywhere else it
+	// changes nothing, so the spawn_working_copy_busy refusal stays the default.
 	AllowSharedWorkingCopy bool `json:"allow_shared_working_copy"`
 	// IdempotencyKey dedupes a retried/concurrent create so a client that times out
 	// (but whose request the backend actually completed) can't spawn a duplicate on

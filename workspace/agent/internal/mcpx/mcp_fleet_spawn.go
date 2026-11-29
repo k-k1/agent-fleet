@@ -107,8 +107,9 @@ type createSessionArgs struct {
 	// operator, true for a session (ADR 0073 decision 7). A plain bool cannot tell
 	// "worktree=false, work right here" from "not mentioned".
 	Worktree *bool `json:"worktree"`
-	// AllowSharedWorkingCopy is a session's explicit opt-in to share its own working copy
-	// with the child (needs worktree=false; the Agent enforces which directory).
+	// AllowSharedWorkingCopy is a session's explicit opt-in to share its own working copy, or
+	// one of its children's, with the child (needs worktree=false; the Agent enforces which
+	// directory).
 	AllowSharedWorkingCopy bool `json:"allow_shared_working_copy"`
 	// Space is the folder name of an EXISTING space (ADR 0142) to start the child in. A space
 	// replaces dir, so it is refused together with dir and with worktree=true.
@@ -262,8 +263,11 @@ func fleetSpawnTools() []toolSpec {
 						"pass worktree=false and allow_shared_working_copy=true: it shares your checkout, index and branch, so tell it " +
 						"(and keep to) no checkout/switch/stash/branch changes and stage and commit explicitly by path. " +
 						"It works only while you are running in a canonical path (no symlink in the one you were started with; " +
-						"naming the target dir through an alias is fine) and only for your own copy: another session's working " +
-						"copy cannot be shared this way, and if the refusal repeats with the flag, do not retry - use a worktree. " +
+						"naming the target dir through an alias is fine). The same flag also starts a child in the working copy of " +
+						"a child YOU started (e.g. a reviewer in your implementer's worktree), live or stopped, while that child is not " +
+						"archived, was started in a canonical path and its worktree exists, and no session other than you and your own " +
+						"children runs there; the new child is told whom it shares with and the Agent tells the owner. Any other " +
+						"session's working copy cannot be shared, and if the refusal repeats with the flag, do not retry - use a worktree. " +
 						"Limits: at most " + strconv.Itoa(session.SpawnChildLimit()) + " children at a time (a slot frees when the user deletes or " +
 						"archives that child" + stoppedChildExpiryClause() + " - list_child_sessions shows what " +
 						"you have), a session you started cannot start its own, and shell sessions cannot be started " +
@@ -285,7 +289,7 @@ func fleetSpawnTools() []toolSpec {
 							"initial_prompt":            map[string]any{"type": "string", "description": "The task, delivered as the child's first instruction. Write it for someone with none of your context: what to do, where, what done looks like. If it has to wait for a message (from you or another session), tell it to end its turn while it waits: a message to a busy session can be held until its turn ends, and waiting inside a tool (a sleep loop, a blocking wait) keeps that turn from ending"},
 							"worktree":                  map[string]any{"type": "boolean", "description": "Start in a new worktree off dir. Default TRUE from a session - two agents in one working copy corrupt each other's work. From a session that runs in a space the default is a new space instead (a space is not a git working copy), and worktree=true there is refused"},
 							"space":                     map[string]any{"type": "string", "description": "Folder name of an EXISTING space to start the child in (optional; the folder shown on a session that runs in one). Replaces dir: refused together with dir or worktree=true, and when the space does not exist or is being deleted. A space where a session is live is refused like any busy working copy; the space you run in yourself is shared only with allow_shared_working_copy=true. Leave it out to get a new space when you run in one"},
-							"allow_shared_working_copy": map[string]any{"type": "boolean", "description": "Opt in to starting the child in YOUR OWN working copy while you are running in it (default false). Needs worktree=false, dir = your working copy (an alias spelling of it is fine) and that you were started in a canonical path (no symlink); any other directory in use is still refused, and a repeated refusal means it cannot work - do not retry. You and the child then share one checkout, index and branch: no checkout/switch/stash/branch changes, stage and commit explicitly by path"},
+							"allow_shared_working_copy": map[string]any{"type": "boolean", "description": "Opt in to starting the child in YOUR OWN working copy while you are running in it, or in the working copy of a child you started yourself (default false). Needs worktree=false and dir = that working copy (an alias spelling of it is fine). Your own copy needs that you were started in a canonical path (no symlink); a child's copy needs that child not archived (live or stopped), started in a canonical path, its worktree still there, and no session other than you and your own children running in it. Any other directory in use is still refused, and a repeated refusal means it cannot work - do not retry. The sessions in the copy then share one checkout, index and branch: no checkout/switch/stash/branch changes, stage and commit explicitly by path"},
 							"branch":                    map[string]any{"type": "string", "description": "Base branch for the worktree (optional; default: current HEAD)"},
 							"new_branch":                map[string]any{"type": "string", "description": "Name of the branch to create in the worktree (optional; default: generated)"},
 							"subdir":                    map[string]any{"type": "string", "description": "Relative path inside the working copy to start in, e.g. console (optional)"},
