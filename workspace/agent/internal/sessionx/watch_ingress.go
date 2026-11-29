@@ -13,10 +13,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/workitems"
 )
 
 // Webhook ingress, Agent side (ADR 0133 §4). The Control Plane receives provider webhooks and
@@ -192,11 +194,58 @@ func HandleWatchPoke(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusAccepted, watchPokeResp{Held: held})
 }
 
-// PokeGitHubPullRequestWatches brings forward the next read of every live watch on repo#number,
-// for a member who just read that pull request in the work-item panel (#5501). It is the same
-// poke a webhook delivery makes, so a read it causes is bounded the same way.
-func PokeGitHubPullRequestWatches(repo string, number int) {
-	watchEngine().PokeMatching("github", watch.GitHubPullRequest(repo, number))
+// ApplyPullRequestRead is the hook of the work-item panel's detail read (#5501, #5502): it folds
+// what the panel just read into the matching PR cache, so the session list's chip and the watch
+// sources that answer from it show it, then brings forward the next read of every live watch on
+// that PR. It is the same poke a webhook delivery makes, so a read it causes is bounded the same
+// way, and it asks the provider for nothing: the merge uses the answer already read.
+//
+// The merge comes first. A Bitbucket watch answers from that cache, and poked before the merge it
+// would read the entry the panel just found stale. GitHub's watch reads REST itself, so its poke
+// stands whether or not the cache held the PR.
+func ApplyPullRequestRead(r workitems.PRRead) {
+	read := cacheReadOf(r)
+	switch r.Provider {
+	case "github":
+		sessionPRs.MergeRead(r.Repo, r.Number, read)
+		watchEngine().PokeMatching("github", watch.GitHubPullRequest(r.Repo, r.Number))
+	case "bitbucket":
+		sessionBBPRs.MergeRead(r.Repo, r.Number, read)
+		watchEngine().PokeMatching("bitbucket", watch.BitbucketPullRequest(r.Repo, r.Number))
+	}
+}
+
+// cacheReadOf maps a detail read's vocabulary to the cache's: the detail's "open" / "in_progress"
+// / "done" plus Merged against "open" / "merged" / "closed", and its mergeability words.
+func cacheReadOf(r workitems.PRRead) branchpr.Read {
+	read := branchpr.Read{
+		At: r.SentAt, Title: r.Title, Draft: r.Draft, Head: r.HeadSHA,
+		ChecksRead: r.ChecksRead, Checks: r.Checks, ChecksPending: r.ChecksPending,
+		MergeableRead: r.MergeableRead, Mergeable: mergeableOfDetail(r.Mergeable),
+	}
+	switch r.State {
+	case "open", "in_progress":
+		read.State = "open"
+	case "done":
+		read.State = "closed"
+		if r.Merged {
+			read.State = "merged"
+		}
+	}
+	return read
+}
+
+// mergeableOfDetail maps the detail's "clean" / "conflict" / "unknown" to the cache's GraphQL
+// words. Anything else is "UNKNOWN": claiming MERGEABLE from a word nobody recognises is how a
+// ready-to-merge notice goes out wrongly.
+func mergeableOfDetail(m string) string {
+	switch m {
+	case "clean":
+		return "MERGEABLE"
+	case "conflict":
+		return "CONFLICTING"
+	}
+	return "UNKNOWN"
 }
 
 // watchPokeResp is POST /watch/poke's answer.

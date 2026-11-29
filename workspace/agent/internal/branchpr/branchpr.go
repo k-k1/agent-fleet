@@ -209,9 +209,12 @@ type Cache struct {
 	Async func(func())
 	// fetch asks the provider about one batch. failed are the keys it could not answer this
 	// time; wait is how long to hold off after an error, and errUnauthorized asks for Renew.
-	fetch   func(token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error)
-	batch   int
-	openTTL time.Duration
+	fetch func(token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error)
+	// digestVersions says a completed-checks notice on this provider is versioned by ChecksDigest
+	// (Bitbucket), which only a full read can compute (MergeRead).
+	digestVersions bool
+	batch          int
+	openTTL        time.Duration
 
 	mu        sync.Mutex
 	entries   map[Key]*entry
