@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import { t as tr } from "../../../lib/i18n/index.ts";
-import { readLS, writeLS } from "../transcript/blocks.tsx";
+import { readLS } from "../transcript/blocks.tsx";
 
 /** Without a stored choice a panel is open up to this many items and collapsed above it. */
 export const PANEL_OPEN_MAX_ITEMS = 2;
@@ -29,15 +29,31 @@ export function usePanelOpen(storageKey: string, session: string | undefined, co
   }
   const open = choice ?? count <= PANEL_OPEN_MAX_ITEMS;
   const wasOpen = useRef(open);
+  // Read before React commits: an update that removes the focused row and folds the panel together
+  // would otherwise leave nothing in the list to find focus in by the time the layout effect runs.
+  const focusInList = useRef(false);
+  const list = listRef.current;
+  focusInList.current = !!list && list.contains(document.activeElement);
   useLayoutEffect(() => {
-    const list = listRef.current;
-    if (wasOpen.current && !open && list && list.contains(document.activeElement)) toggleRef.current?.focus();
+    if (wasOpen.current && !open && focusInList.current) toggleRef.current?.focus();
     wasOpen.current = open;
+    focusInList.current = false;
   }, [open]);
   const toggle = () => {
     const next = !open;
-    choices.current.set(key, next);
-    if (key) writeLS(key, next ? "1" : "0");
+    // A saved choice is read back from storage, so another tab's later save is seen when this
+    // session comes back; only a choice storage refused (or one with no key) lives in memory.
+    let saved = false;
+    if (key) {
+      try {
+        localStorage.setItem(key, next ? "1" : "0");
+        saved = true;
+      } catch {
+        /* storage unavailable: the in-memory choice below stands in */
+      }
+    }
+    if (saved) choices.current.delete(key);
+    else choices.current.set(key, next);
     bump((n) => n + 1);
   };
   return { open, toggle, listRef, toggleRef };

@@ -119,9 +119,9 @@ describe("needsAttention", () => {
 
 
 describe.each([
-  ["background commands", (n: number, session?: string) => bg(Array.from({ length: n }, (_, i) => shell(i + 1)), session), ".mbs-stop"],
-  ["watches", (n: number, session?: string) => wp(Array.from({ length: n }, (_, i) => watch(i + 1)), session), ".mw-end"],
-] as const)("%s panel: focus and storage failures", (_name, make, rowButton) => {
+  ["background commands", (n: number, session?: string, from = 1) => bg(Array.from({ length: n }, (_, i) => shell(i + from)), session), ".mbs-stop", "af.mirror-bg-open"],
+  ["watches", (n: number, session?: string, from = 1) => wp(Array.from({ length: n }, (_, i) => watch(i + from)), session), ".mw-end", "af.mirror-watches-open"],
+] as const)("%s panel: focus and storage failures", (_name, make, rowButton, key) => {
   it("moves focus to the toggle when the panel folds by itself around the focused row", () => {
     mount(make(2));
     const btn = document.querySelector<HTMLButtonElement>(rowButton)!;
@@ -130,6 +130,24 @@ describe.each([
     rerender(make(3));
     expect(toggle().getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(toggle());
+  });
+
+  it("moves focus to the toggle when the same update removes the focused row and folds the panel", () => {
+    mount(make(2));
+    document.querySelectorAll<HTMLButtonElement>(rowButton)[0]!.focus();
+    // Row 1 is gone and three others arrive: the focused node is deleted by the commit.
+    rerender(make(4, undefined, 2));
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle());
+  });
+
+  it("reads a choice another tab saved while this session was away", () => {
+    mount(make(1, "a"));
+    click(); // a: closed and saved
+    rerender(make(1, "b"));
+    localStorage.setItem(`${key}.a`, "1"); // another tab opens it
+    rerender(make(1, "a"));
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
   });
 
   it("leaves focus alone when it is outside the list", () => {
