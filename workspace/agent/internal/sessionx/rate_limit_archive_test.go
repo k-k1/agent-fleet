@@ -16,11 +16,20 @@ import (
 // early move replaced and has still to cancel).
 func archiveRLEnv(t *testing.T, name string) (*rateLimitFixture, session.Meta, time.Time) {
 	t.Helper()
+	return archiveRLEnvOf(t, session.Meta{Name: name, Kind: session.KindClaude})
+}
+
+// archiveRLEnvOf is archiveRLEnv for a session of another kind or driver.
+func archiveRLEnvOf(t *testing.T, m session.Meta) (*rateLimitFixture, session.Meta, time.Time) {
+	t.Helper()
 	f := newRateLimitFixture(t)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(t.TempDir(), ".claude"))
 	setRateLimitPref(t, true)
+	unrecordedCancels.Clear()
+	t.Cleanup(unrecordedCancels.Clear)
 	now := time.Now()
-	m := session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude}
+	name := m.Name
+	m.Dir = t.TempDir()
 	session.WriteMeta(m)
 	if err := RateLimitStates.Write(name, rateLimitState{At: now.Format(time.RFC3339),
 		ResumeAt: now.Add(time.Hour).Format(time.RFC3339), ScheduleID: "sch_live", MovedFrom: "sch_old"}); err != nil {
@@ -191,10 +200,12 @@ func failCleanupWrites(t *testing.T) func() {
 	}
 }
 
-// A cancellation that cannot be recorded is sent at once instead, and a restore after it finds
-// no booking.
+func markShelvedProvisionally(name string) { provisionalShelf.Store(name, struct{}{}) }
+
+// A cancellation that cannot be recorded is sent at once instead, and refused in memory: a restore
+// after it finds no booking, and a fire the Control Plane had already taken up is not delivered.
 func TestArchiveDeletesDirectlyWhenTheCancelCannotBeRecorded(t *testing.T) {
-	f, m, now := archiveRLEnv(t, "rlarc4")
+	f, m, now := archiveRLEnvOf(t, session.Meta{Name: "rlarc4", Kind: session.KindCodex, Driver: session.DriverManaged})
 	restore := failCleanupWrites(t)
 	if err := ArchiveSession(m); err != nil {
 		t.Fatal(err)
@@ -210,6 +221,11 @@ func TestArchiveDeletesDirectlyWhenTheCancelCannotBeRecorded(t *testing.T) {
 	rateLimitTick(now.Add(time.Minute))
 	if f.scheduled != 0 {
 		t.Errorf("booked %d resume(s) for the restored session", f.scheduled)
+	}
+	for id, want := range map[string]bool{"sch_live": true, "sch_old": true, "sch_other": false} {
+		if got := refuseCancelledResume(m.Name, TurnSourceSchedule, rateLimitResumePrompt(), id); got != want {
+			t.Errorf("a fire of %s refused = %v, want %v", id, got, want)
+		}
 	}
 }
 
@@ -356,5 +372,99 @@ func TestArchiveCancelsAfterItsBookkeeping(t *testing.T) {
 	assertDeleted(t, f, "sch_live", "sch_old")
 	if len(archivedBefore) != 1 {
 		t.Fatalf("archived events written before the delete = %v, want the archive's one", archivedBefore)
+	}
+}
+
+// A recreate whose launch fails puts the old slot back with its booking, though the sweep ran
+// while the launch was under way.
+func TestFailedRecreateKeepsTheBookingAcrossASweep(t *testing.T) {
+	f, m, now := archiveRLEnv(t, "rlarc15")
+	orig := launchTmuxFn
+	launchTmuxFn = func(session.Meta, bool) error {
+		if !shelvedProvisionally(m.Name) {
+			t.Error("the old slot is not on a provisional shelf during the launch")
+		}
+		rateLimitTick(now.Add(time.Minute))
+		return http.ErrAbortHandler
+	}
+	t.Cleanup(func() { launchTmuxFn = orig })
+	t.Cleanup(WaitListBackground)
+	if w := callHandler(HandleRecreateSession, http.MethodPost, m.Name, ""); w.Code != http.StatusInternalServerError {
+		t.Fatalf("recreate = %d %s, want the launch failure (500)", w.Code, w.Body)
+	}
+	rateLimitTick(now.Add(2 * time.Minute))
+	if cur, _ := session.ReadMeta(m.Name); cur.Archived || shelvedProvisionally(m.Name) {
+		t.Fatalf("archived = %v, provisional = %v; want the old slot active", cur.Archived, shelvedProvisionally(m.Name))
+	}
+	// sch_old is the booking an early move replaced: the active slot's sweep cancels it as usual.
+	if st, has := RateLimitStates.Read(m.Name); !has || st.ScheduleID != "sch_live" || slices.Contains(f.deleted, "sch_live") {
+		t.Fatalf("episode = %+v (%v), deletes = %v; want the booking kept", st, has, f.deleted)
+	}
+}
+
+// The rollback of a provisional shelf is one step under the episode lock: a sweep holding the lock
+// sees the slot either still provisional or active, never archived without the mark.
+func TestProvisionalShelfRollbackIsOneStepForTheSweep(t *testing.T) {
+	_, m, _ := archiveRLEnv(t, "rlarc16")
+	if _, wrote, err := shelveProvisionally(m.Name, func(cur *session.Meta) bool { markArchived(cur); return true }); !wrote || err != nil {
+		t.Fatalf("shelve = %v %v", wrote, err)
+	}
+	t.Cleanup(func() { unmarkShelvedProvisionally(m.Name) })
+	mu := rateLimitEpisodeLock(m.Name)
+	mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- unshelveProvisionally(m.Name) }()
+	time.Sleep(50 * time.Millisecond)
+	cur, _ := session.ReadMeta(m.Name)
+	if !cur.Archived || !shelvedProvisionally(m.Name) {
+		mu.Unlock()
+		t.Fatalf("the rollback went ahead under the sweep's lock: archived = %v, provisional = %v", cur.Archived, shelvedProvisionally(m.Name))
+	}
+	mu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if cur, _ := session.ReadMeta(m.Name); cur.Archived || shelvedProvisionally(m.Name) {
+		t.Fatalf("after the rollback: archived = %v, provisional = %v", cur.Archived, shelvedProvisionally(m.Name))
+	}
+}
+
+// An archive that lands while a recreate launches leaves the booking to the recreate: a failed
+// launch puts the slot back with its booking, a successful one cancels it.
+func TestArchiveDuringARecreateLeavesTheBookingToIt(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		launchErr error
+		active    bool
+	}{{"failed launch", http.ErrAbortHandler, true}, {"launched", nil, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, m, _ := archiveRLEnv(t, "rlarc17")
+			orig := launchTmuxFn
+			launchTmuxFn = func(session.Meta, bool) error {
+				cur, _ := session.ReadMeta(m.Name)
+				if err := ArchiveSession(cur); err != nil {
+					t.Errorf("archive during the launch: %v", err)
+				}
+				if len(f.deleted) != 0 {
+					t.Errorf("the archive cancelled %v during the recreate", f.deleted)
+				}
+				return tc.launchErr
+			}
+			t.Cleanup(func() { launchTmuxFn = orig })
+			t.Cleanup(WaitListBackground)
+			callHandler(HandleRecreateSession, http.MethodPost, m.Name, "")
+			cur, _ := session.ReadMeta(m.Name)
+			st, has := RateLimitStates.Read(m.Name)
+			if tc.active {
+				if cur.Archived || !has || st.ScheduleID != "sch_live" || len(f.deleted) != 0 {
+					t.Fatalf("archived = %v, episode = %+v (%v), deletes = %v; want an active slot with its booking", cur.Archived, st, has, f.deleted)
+				}
+				return
+			}
+			if !cur.Archived || has {
+				t.Fatalf("archived = %v, episode = %+v (%v); want the shelved slot without an episode", cur.Archived, st, has)
+			}
+			assertDeleted(t, f, "sch_live", "sch_old")
+		})
 	}
 }

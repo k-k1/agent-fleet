@@ -37,9 +37,12 @@ const archiveCancelKeep = 6 * time.Hour
 // provisionalShelf holds the sessions a recreate has put on the shelf and takes off again when its
 // successor fails to launch. In memory only: an Agent that restarts mid-recreate never finishes
 // that launch, so the old slot stays on the shelf and its booking is to go.
+//
+// It changes only under the episode lock, in the same step as the shelf write and the rollback,
+// so the sweep, which reads the archived mark and this under that lock, never sees a rolled-back
+// slot as archived for good.
 var provisionalShelf sync.Map
 
-func markShelvedProvisionally(name string)   { provisionalShelf.Store(name, struct{}{}) }
 func unmarkShelvedProvisionally(name string) { provisionalShelf.Delete(name) }
 
 func shelvedProvisionally(name string) bool {
@@ -47,20 +50,68 @@ func shelvedProvisionally(name string) bool {
 	return ok
 }
 
+// shelveProvisionally is a recreate's shelf write of its old slot.
+func shelveProvisionally(name string, shelve func(cur *session.Meta) bool) (session.Meta, bool, error) {
+	mu := rateLimitEpisodeLock(name)
+	mu.Lock()
+	defer mu.Unlock()
+	provisionalShelf.Store(name, struct{}{})
+	m, wrote, err := updateSessionMetaChecked(name, shelve)
+	if !wrote {
+		provisionalShelf.Delete(name)
+	}
+	return m, wrote, err
+}
+
+// unshelveProvisionally takes the old slot off the shelf when the successor failed to launch.
+func unshelveProvisionally(name string) error {
+	mu := rateLimitEpisodeLock(name)
+	mu.Lock()
+	defer mu.Unlock()
+	err := unarchiveAfterFailedRecreate(name)
+	provisionalShelf.Delete(name)
+	return err
+}
+
+// confirmProvisionalShelf keeps the old slot on the shelf once the successor launched, and cancels
+// its booking.
+func confirmProvisionalShelf(name string) {
+	mu := rateLimitEpisodeLock(name)
+	mu.Lock()
+	provisionalShelf.Delete(name)
+	ids := dropIfArchived(name)
+	mu.Unlock()
+	finishRateLimitCancels(ids)
+}
+
 // cancelArchivedResume cancels the usage-limit bookings of a session that is on the shelf now.
 // Taking the episode lock after the shelf write orders it with the sweep, which reads the mark
 // under the same lock: a booking a sweep step was making when the mark was written is in the
 // episode read here, and a later step sees the mark and books nothing.
+//
+// A provisional shelf is left to its recreate: an archive that lands while the successor launches
+// would otherwise cancel the booking of a slot the failed launch then puts back on the active list.
 func cancelArchivedResume(name string) {
 	mu := rateLimitEpisodeLock(name)
 	mu.Lock()
 	var ids []string
-	if m, ok := session.ReadMeta(name); ok && m.Archived {
-		ids = dropArchivedEpisode(name)
+	if !shelvedProvisionally(name) {
+		ids = dropIfArchived(name)
 	}
 	mu.Unlock()
-	// Outside the lock: the Control Plane may take its timeout. A delete it does not confirm stays
-	// recorded for the cleanup sweep to retry.
+	finishRateLimitCancels(ids)
+}
+
+func dropIfArchived(name string) []string {
+	if m, ok := session.ReadMeta(name); ok && m.Archived {
+		return dropArchivedEpisode(name)
+	}
+	return nil
+}
+
+// finishRateLimitCancels sends the recorded deletes, outside the episode lock: the Control Plane
+// may take its timeout. A delete it does not confirm stays recorded for the cleanup sweep.
+func finishRateLimitCancels(ids []string) {
 	for _, id := range ids {
 		finishRateLimitCancel(id)
 	}
@@ -69,9 +120,7 @@ func cancelArchivedResume(name string) {
 // settleArchivedEpisode is the sweep's step for an archived session. Called with the episode
 // lock held.
 func settleArchivedEpisode(name string) {
-	for _, id := range dropArchivedEpisode(name) {
-		finishRateLimitCancel(id)
-	}
+	finishRateLimitCancels(dropArchivedEpisode(name))
 }
 
 // dropArchivedEpisode takes every booking off an archived session's episode, returning the ids
@@ -89,6 +138,9 @@ func dropArchivedEpisode(name string) []string {
 			continue
 		}
 		if err := recordRateLimitCancelKeep(name, id, archiveCancelKeep); err != nil {
+			// Refused in memory at least, before the delete: a fire the Control Plane had already
+			// taken up is still on its way to a session that may be restored meanwhile.
+			refuseInMemory(id, archiveCancelKeep)
 			if derr := dropRateLimitSchedule(id); derr != nil {
 				log.Printf("rate-limit: %s is archived, but its booking %s could be neither recorded for cancellation (%v) nor cancelled (%v); the sweep retries", name, id, err, derr)
 				return nil
@@ -126,4 +178,25 @@ func bookRateLimitSchedule(m session.Meta, at time.Time) (string, error) {
 		return "", fmt.Errorf("%w (%s)", errBookingBeingCancelled, id)
 	}
 	return id, err
+}
+
+// unrecordedCancels holds, by id, until when a cancelled booking whose cancellation could not be
+// written to disk is still refused (rateLimitCancelRecorded). An Agent restart forgets it; it is
+// the fallback for a failed write, not the record.
+var unrecordedCancels sync.Map
+
+func refuseInMemory(id string, keep time.Duration) {
+	unrecordedCancels.Store(id, time.Now().Add(keep))
+}
+
+func refusedInMemory(id string) bool {
+	v, ok := unrecordedCancels.Load(id)
+	if !ok {
+		return false
+	}
+	if time.Now().Before(v.(time.Time)) {
+		return true
+	}
+	unrecordedCancels.Delete(id)
+	return false
 }
