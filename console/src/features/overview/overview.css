@@ -249,7 +249,7 @@
   }
 }
 /* A wait for a person outranks the age of the last answer: on a narrow card that has both, the
-   age folds away (the Agent keeps it; the wide card and the tooltip still show it). */
+   age folds away (the chip, with its tooltip, is hidden; a wider card still shows it). */
 @container ovwcard (max-width: 320px) {
   .ovw-answered--yield {
     display: none;

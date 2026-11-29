@@ -1,6 +1,7 @@
 package muse
 
 import (
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"os"
 	"strings"
 	"testing"
@@ -51,91 +52,91 @@ func TestLastAnswerOf(t *testing.T) {
 	turnErr := item(itemKindTurnError, "err", 1)
 
 	tests := []struct {
-		name  string
-		items []msp.Item
-		alive bool
-		meta  map[string]itemMeta
-		say   string
-		at    string
-		model string
+		name     string
+		items    []msp.Item
+		inFlight bool
+		meta     map[string]itemMeta
+		say      string
+		at       string
+		model    string
 	}{
 		{name: "no items", items: nil},
 		{
-			name:  "final answer preferred to commentary of the same turn",
-			items: []msp.Item{userMsg("u1"), agentMsg("c1", "let me look", msp.MessagePhaseCommentary, t1), answerToolItem("t1"), agentMsg("f1", "The fix is in.", msp.MessagePhaseFinalAnswer, t2)},
-			alive: true, say: "The fix is in.", at: t2,
+			name:     "final answer preferred to commentary of the same turn",
+			items:    []msp.Item{userMsg("u1"), agentMsg("c1", "let me look", msp.MessagePhaseCommentary, t1), answerToolItem("t1"), agentMsg("f1", "The fix is in.", msp.MessagePhaseFinalAnswer, t2)},
+			inFlight: true, say: "The fix is in.", at: t2,
 		},
 		{
-			name:  "commentary alone is not an answer",
-			items: []msp.Item{userMsg("u1"), agentMsg("c1", "let me look", msp.MessagePhaseCommentary, t1)},
-			alive: false,
+			name:     "commentary alone is not an answer",
+			items:    []msp.Item{userMsg("u1"), agentMsg("c1", "let me look", msp.MessagePhaseCommentary, t1)},
+			inFlight: false,
 		},
 		{
-			name:  "a newer in-flight message does not replace the previous answer",
-			items: []msp.Item{userMsg("u1"), agentMsg("f1", "old answer", msp.MessagePhaseFinalAnswer, t1), userMsg("u2"), inProgress},
-			alive: true, say: "old answer", at: t1,
+			name:     "a newer in-flight message does not replace the previous answer",
+			items:    []msp.Item{userMsg("u1"), agentMsg("f1", "old answer", msp.MessagePhaseFinalAnswer, t1), userMsg("u2"), inProgress},
+			inFlight: true, say: "old answer", at: t1,
 		},
 		{
-			name:  "a cancelled or cut-off or subagent message never counts",
-			items: []msp.Item{userMsg("u1"), agentMsg("f1", "old answer", msp.MessagePhaseFinalAnswer, t1), userMsg("u2"), cancelled, cutOff, sub},
-			alive: false, say: "old answer", at: t1,
+			name:     "a cancelled or cut-off or subagent message never counts",
+			items:    []msp.Item{userMsg("u1"), agentMsg("f1", "old answer", msp.MessagePhaseFinalAnswer, t1), userMsg("u2"), cancelled, cutOff, sub},
+			inFlight: false, say: "old answer", at: t1,
 		},
 		{
-			name:  "a failed newer turn keeps the previous answer",
-			items: []msp.Item{userMsg("u1"), agentMsg("f1", "old answer", msp.MessagePhaseFinalAnswer, t1), userMsg("u2"), agentMsg("p2", "trying", "", t2), turnErr},
-			alive: false, say: "old answer", at: t1,
+			name:     "a failed newer turn keeps the previous answer",
+			items:    []msp.Item{userMsg("u1"), agentMsg("f1", "old answer", msp.MessagePhaseFinalAnswer, t1), userMsg("u2"), agentMsg("p2", "trying", "", t2), turnErr},
+			inFlight: false, say: "old answer", at: t1,
 		},
 		{
-			name:  "legacy phase-less text before a tool call is not an answer",
-			items: []msp.Item{userMsg("u1"), agentMsg("a1", "checking the file", "", t1), answerToolItem("t1")},
-			alive: false,
+			name:     "legacy phase-less text before a tool call is not an answer",
+			items:    []msp.Item{userMsg("u1"), agentMsg("a1", "checking the file", "", t1), answerToolItem("t1")},
+			inFlight: false,
 		},
 		{
-			name:  "legacy phase-less last message of a closed turn is an answer",
-			items: []msp.Item{userMsg("u1"), agentMsg("a1", "checking", "", t1), answerToolItem("t1"), agentMsg("a2", "all done", "", t2), userMsg("u2")},
-			alive: true, say: "all done", at: t2,
+			name:     "legacy phase-less last message of a closed turn is an answer",
+			items:    []msp.Item{userMsg("u1"), agentMsg("a1", "checking", "", t1), answerToolItem("t1"), agentMsg("a2", "all done", "", t2), userMsg("u2")},
+			inFlight: true, say: "all done", at: t2,
 		},
 		{
-			name:  "legacy phase-less message of a running open turn is not yet trusted",
-			items: []msp.Item{userMsg("u1"), agentMsg("a1", "all done", "", t2)},
-			alive: true,
+			name:     "legacy phase-less message of a running open turn is not yet trusted",
+			items:    []msp.Item{userMsg("u1"), agentMsg("a1", "all done", "", t2)},
+			inFlight: true,
 		},
 		{
-			name:  "legacy phase-less message of a stopped open turn is trusted",
-			items: []msp.Item{userMsg("u1"), agentMsg("a1", "all done", "", t2)},
-			alive: false, say: "all done", at: t2,
+			name:     "legacy phase-less message of a stopped open turn is trusted",
+			items:    []msp.Item{userMsg("u1"), agentMsg("a1", "all done", "", t2)},
+			inFlight: false, say: "all done", at: t2,
 		},
 		{
-			name:  "a legacy answer followed by a turn error is not trusted",
-			items: []msp.Item{userMsg("u1"), agentMsg("a1", "all done", "", t2), turnErr},
-			alive: false,
+			name:     "a legacy answer followed by a turn error is not trusted",
+			items:    []msp.Item{userMsg("u1"), agentMsg("a1", "all done", "", t2), turnErr},
+			inFlight: false,
 		},
 		{
-			name:  "a missing or malformed recorded time yields no age but keeps the line",
-			items: []msp.Item{userMsg("u1"), agentMsg("f1", "answer", msp.MessagePhaseFinalAnswer, "yesterday")},
-			alive: false, say: "answer",
+			name:     "a missing or malformed recorded time yields no age but keeps the line",
+			items:    []msp.Item{userMsg("u1"), agentMsg("f1", "answer", msp.MessagePhaseFinalAnswer, "yesterday")},
+			inFlight: false, say: "answer",
 		},
 		{
-			name:  "the model is the one stamped on the answer, not the latest one",
-			items: []msp.Item{userMsg("u1"), agentMsg("f1", "first", msp.MessagePhaseFinalAnswer, t1), userMsg("u2"), agentMsg("f2", "second", msp.MessagePhaseFinalAnswer, t2), userMsg("u3")},
-			meta:  map[string]itemMeta{"f1": {model: "model-a"}, "f2": {model: "model-b"}},
-			alive: true, say: "second", at: t2, model: "model-b",
+			name:     "the model is the one stamped on the answer, not the latest one",
+			items:    []msp.Item{userMsg("u1"), agentMsg("f1", "first", msp.MessagePhaseFinalAnswer, t1), userMsg("u2"), agentMsg("f2", "second", msp.MessagePhaseFinalAnswer, t2), userMsg("u3")},
+			meta:     map[string]itemMeta{"f1": {first: "model-a"}, "f2": {first: "model-b"}},
+			inFlight: true, say: "second", at: t2, model: "model-b",
 		},
 		{
-			name:  "an answer with no stamped model carries none",
-			items: []msp.Item{userMsg("u1"), agentMsg("f1", "answer", msp.MessagePhaseFinalAnswer, t1)},
-			meta:  map[string]itemMeta{"f1": {}},
-			alive: false, say: "answer", at: t1,
+			name:     "an answer with no stamped model carries none",
+			items:    []msp.Item{userMsg("u1"), agentMsg("f1", "answer", msp.MessagePhaseFinalAnswer, t1)},
+			meta:     map[string]itemMeta{"f1": {}},
+			inFlight: false, say: "answer", at: t1,
 		},
 		{
-			name:  "the line is folded to one capped line",
-			items: []msp.Item{userMsg("u1"), agentMsg("f1", "line one\n\n  line   two "+strings.Repeat("x", 200), msp.MessagePhaseFinalAnswer, t1)},
-			alive: false, say: "line one line two " + strings.Repeat("x", 102) + "…", at: t1,
+			name:     "the line is folded to one capped line",
+			items:    []msp.Item{userMsg("u1"), agentMsg("f1", "line one\n\n  line   two "+strings.Repeat("x", 200), msp.MessagePhaseFinalAnswer, t1)},
+			inFlight: false, say: "line one line two " + strings.Repeat("x", 102) + "…", at: t1,
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := lastAnswerOf(tc.items, tc.meta, tc.alive)
+			got := lastAnswerOf(tc.items, tc.meta, tc.inFlight)
 			if got.Say != tc.say || got.At != tc.at || got.Model != tc.model {
 				t.Errorf("lastAnswerOf = {say %q, at %q, model %q}, want {say %q, at %q, model %q}",
 					got.Say, got.At, got.Model, tc.say, tc.at, tc.model)
@@ -245,5 +246,164 @@ func TestLastAnswerReparsesOnlyWhenTheStoreMoved(t *testing.T) {
 	_ = os.Chtimes(st.Path(), time.Now().Add(time.Second), time.Now().Add(time.Second))
 	if a, _ := r.LastAnswer(m, false); a.Say != "two" {
 		t.Errorf("a moved store was not parsed again (%q)", a.Say)
+	}
+}
+
+// Review round 1 (#5533): the legacy (phase-less) rules around steering, compaction, delegation,
+// discarded drafts and a model stamp that arrives late.
+func TestLastAnswerOfLegacyEvidence(t *testing.T) {
+	const t1, t2, t3 = "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z", "2026-11-30T10:09:00Z"
+	prior := []msp.Item{userMsg("u0"), agentMsg("f0", "previous answer", msp.MessagePhaseFinalAnswer, t1), userMsg("u1")}
+	steered := userMsg("u-steer")
+	steered.Steered = new(bool)
+	*steered.Steered = true
+	delegation := item(msp.ItemKindSubagent, "d1", 1)
+	delegation.ChildSessionID = sp("child-1")
+	delegation.SubagentID = sp("child-1")
+	childSay := agentMsg("child-a", "the child's own answer", msp.MessagePhaseFinalAnswer, t3)
+	childSay.SubagentID = sp("child-1")
+	draft := agentMsg("draft", "half a thought", "", t3)
+	draft.Status = msp.ItemStatusCancelled
+	cut := agentMsg("cut", "cut off", "", t3)
+	cut.CutOff = new(bool)
+	*cut.CutOff = true
+
+	tests := []struct {
+		name     string
+		tail     []msp.Item
+		inFlight bool
+		say      string
+	}{
+		{"a steered message then work: the steer does not close the turn", []msp.Item{agentMsg("p", "looking into it", "", t2), steered, answerToolItem("t")}, false, "previous answer"},
+		{"a steered message alone still means the turn went on", []msp.Item{agentMsg("p", "looking into it", "", t2), steered}, false, "previous answer"},
+		{"compaction is not a person's input and does not close the turn", []msp.Item{agentMsg("p", "looking into it", "", t2), item(msp.ItemKindCompaction, "c1", 1), answerToolItem("t")}, false, "previous answer"},
+		{"a delegation (with the child's ids) is work behind the sentence before it", []msp.Item{agentMsg("p", "asking a child", "", t2), delegation, childSay, userMsg("u2")}, false, "previous answer"},
+		{"a cancelled draft after a completed legacy message rejects it", []msp.Item{agentMsg("p", "looking into it", "", t2), draft}, false, "previous answer"},
+		{"a cut-off draft after a completed legacy message rejects it, even once a prompt closed the turn", []msp.Item{agentMsg("p", "looking into it", "", t2), cut, userMsg("u2")}, false, "previous answer"},
+		{"a later plain message makes the earlier one commentary, and is the answer itself once closed", []msp.Item{agentMsg("p", "looking into it", "", t2), agentMsg("q", "done, here it is", "", t3), userMsg("u2")}, false, "done, here it is"},
+		{"no turn in flight: the trailing legacy message is the answer (stopped, or idle after a resume)", []msp.Item{agentMsg("p", "all done", "", t2)}, false, "all done"},
+		{"turn in flight: the same message is not yet trusted", []msp.Item{agentMsg("p", "all done", "", t2)}, true, "previous answer"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			items := append(append([]msp.Item{}, prior...), tc.tail...)
+			if got := lastAnswerOf(items, nil, tc.inFlight).Say; got != tc.say {
+				t.Errorf("say = %q, want %q", got, tc.say)
+			}
+		})
+	}
+}
+
+// An answer whose first record carried no model keeps none: a later revision arriving after a
+// switch must not relabel it.
+func TestLastAnswerModelIsTheFirstRecordsStamp(t *testing.T) {
+	newStore(t)
+	m := metaFor(t, "muse-first-stamp")
+	st := openStore(slotSid(m))
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(st.appendRecord(record{Item: userMsg("u1")}))
+	a := agentMsg("f1", "answer", msp.MessagePhaseFinalAnswer, "2026-11-30T10:00:00Z")
+	must(st.appendRecord(record{Item: a})) // unstamped first record (older store / backfill)
+	a.Revision = 2
+	must(st.appendRecord(record{Item: a, Model: "model-after-switch"}))
+	got, ok := (agentImpl{}).LastAnswer(m, false)
+	if !ok || got.Say != "answer" || got.Model != "" {
+		t.Errorf("LastAnswer = %+v ok=%v, want the answer with no model", got, ok)
+	}
+}
+
+// Resuming a stopped session without input must not rewind the card: the legacy answer it
+// showed while stopped is still the answer while the session is idle, and is held back only
+// while a turn is actually running.
+func TestLastAnswerSurvivesAResumeWithoutInput(t *testing.T) {
+	newStore(t)
+	m := metaFor(t, "muse-resume")
+	st := openStore(slotSid(m))
+	_ = st.Append(userMsg("u0"))
+	_ = st.Append(agentMsg("f0", "previous answer", msp.MessagePhaseFinalAnswer, "2026-11-30T09:00:00Z"))
+	_ = st.Append(userMsg("u1"))
+	_ = st.Append(agentMsg("p", "legacy answer", "", "2026-11-30T10:00:00Z"))
+	say := func(alive bool) string {
+		a, ok := (agentImpl{}).LastAnswer(m, alive)
+		if !ok {
+			t.Fatal("not ok")
+		}
+		return a.Say
+	}
+	if got := say(false); got != "legacy answer" {
+		t.Fatalf("stopped: %q", got)
+	}
+	if got := say(true); got != "legacy answer" {
+		t.Errorf("resumed and idle: %q, want the same answer (no rewind)", got)
+	}
+	agents.MarkTurnStart(slotSid(m))
+	if got := say(true); got != "previous answer" {
+		t.Errorf("a turn is running: %q, want the previous answer until it completes", got)
+	}
+}
+
+// The cache follows the file, not just its size and timestamp, and a store that goes missing
+// is a failed read unless it was deleted on purpose.
+func TestLastAnswerCacheFollowsTheFileAndForgetsAReset(t *testing.T) {
+	newStore(t)
+	m := metaFor(t, "muse-replace")
+	st := openStore(slotSid(m))
+	_ = st.Append(userMsg("u1"))
+	_ = st.Append(agentMsg("f1", "AAAA", msp.MessagePhaseFinalAnswer, "2026-11-30T10:00:00Z"))
+	read := func() (string, bool) {
+		a, ok := (agentImpl{}).LastAnswer(m, false)
+		return a.Say, ok
+	}
+	if say, ok := read(); !ok || say != "AAAA" {
+		t.Fatalf("first read = %q %v", say, ok)
+	}
+	// Replace the store with another file of identical length and mtime.
+	fi, _ := os.Stat(st.Path())
+	body, _ := os.ReadFile(st.Path())
+	other := []byte(strings.ReplaceAll(string(body), "AAAA", "BBBB"))
+	tmp := st.Path() + ".new"
+	if err := os.WriteFile(tmp, other, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(tmp, fi.ModTime(), fi.ModTime())
+	if err := os.Rename(tmp, st.Path()); err != nil {
+		t.Fatal(err)
+	}
+	if say, ok := read(); !ok || say != "BBBB" {
+		t.Errorf("after a same-size, same-mtime replacement: %q %v, want BBBB", say, ok)
+	}
+	// A known store that vanishes (a replace in progress) is a failed read, so the card is kept.
+	if err := os.Remove(st.Path()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := read(); ok {
+		t.Error("a known store went missing: want a failed read, got ok")
+	}
+	// A deliberate reset forgets it: an empty store is then a plain empty answer.
+	st.Remove()
+	if say, ok := read(); !ok || say != "" {
+		t.Errorf("after Remove: %q %v, want an empty successful read", say, ok)
+	}
+}
+
+func TestLastAnswerCacheIsBounded(t *testing.T) {
+	newStore(t)
+	for i := 0; i < answerCacheMax+40; i++ {
+		m := metaFor(t, "muse-bound")
+		m.Name += string(rune('a'+i%26)) + string(rune('a'+i/26))
+		st := openStore(slotSid(m))
+		_ = st.Append(userMsg("u"))
+		_, _ = (agentImpl{}).LastAnswer(m, false)
+	}
+	answerCacheMu.Lock()
+	n := len(answerCache)
+	answerCacheMu.Unlock()
+	if n > answerCacheMax {
+		t.Errorf("cache holds %d entries, want at most %d", n, answerCacheMax)
 	}
 }

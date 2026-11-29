@@ -121,8 +121,11 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   // "last answer 12m ago": the age of the answer the line below shows, off the Agent's record
   // of WHEN it was recorded. Unlike the wait below it survives a new prompt and a reload, and
   // it is blank when the Agent has no trustworthy time (an unparseable or future one included).
-  const now = useSharedNow();
-  const answered = s.lastAnswerAt ? elapsedShort(Date.parse(s.lastAnswerAt), now) : "";
+  // The shared ticker only makes the card render again; the age is read against the clock at
+  // render time, because a snapshot taken at the last tick is older than an answer that landed
+  // since, and elapsedShort would take that answer for one from the future.
+  useSharedNow();
+  const answered = s.lastAnswerAt ? elapsedShort(Date.parse(s.lastAnswerAt), Date.now()) : "";
   // Context fill (absent for agy / shell / ssm). The gauge is the mirror's own ContextBar, so one session's
   // card and its chat can never disagree about how full it is.
   const used = s.context ? s.context.read + s.context.create + s.context.fresh : 0;

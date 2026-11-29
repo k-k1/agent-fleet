@@ -21,6 +21,7 @@ const { useLayoutStore } = await import("../../layout/store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { PaneHoverProvider } = await import("../../lib/panehover.tsx");
 const { t } = await import("../../lib/i18n/index.ts");
+const { useSharedNow } = await import("../../lib/useNow.ts");
 const { kindLabel } = await import("../../lib/sessionkind.ts");
 type SessionActions = import("../sessions/useSessionActions.tsx").SessionActions;
 
@@ -279,6 +280,50 @@ describe("SessionCard", () => {
         vi.advanceTimersByTime(30_000);
       });
       expect(host.querySelector(".ovw-answered")?.textContent).toBe(t("ovw.last_answer", { d: "5m" }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The ticker's snapshot is as old as its last tick: an answer that lands in between must not
+  // be taken for one from the future.
+  it("shows a new answer's age at once, even when the shared ticker last ticked before it", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      await render({ kind: "muse", lastAnswerAt: new Date(Date.now() - 60_000).toISOString() });
+      await act(async () => {
+        vi.advanceTimersByTime(20_000); // no tick yet (30 s)
+      });
+      await render({ kind: "muse", lastAnswerAt: new Date(Date.now() - 2_000).toISOString() });
+      expect(host.querySelector(".ovw-answered")?.textContent).toBe(t("ovw.last_answer", { d: "2s" }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // One timer serves every card, and it is gone with the last of them.
+  it("runs one shared timer however many cards listen, and none once they are gone", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    try {
+      const Two = () => {
+        useSharedNow();
+        useSharedNow();
+        return null;
+      };
+      const base = vi.getTimerCount();
+      await act(async () => {
+        root!.render(
+          <>
+            <Two />
+            <Two />
+          </>,
+        );
+      });
+      expect(vi.getTimerCount()).toBe(base + 1);
+      await act(async () => {
+        root!.render(<></>);
+      });
+      expect(vi.getTimerCount()).toBe(base);
     } finally {
       vi.useRealTimers();
     }

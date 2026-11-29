@@ -129,6 +129,10 @@ func (s *store) Items() ([]msp.Item, error) {
 type itemMeta struct {
 	model  string
 	images []string
+	// first is the model stamped on the item's FIRST record, empty included. model above lets
+	// a later revision fill an empty stamp (right for the mirror's badge); an answer's model
+	// must not be filled by one that arrived after a switch (answer.go).
+	first string
 }
 
 // itemsWithMeta is Items plus AF's own stamps on each item, by item id.
@@ -176,6 +180,9 @@ func (s *store) itemsWithMeta() ([]msp.Item, map[string]itemMeta, error) {
 		// The first stamp wins: a later revision of the same item may arrive after a switch,
 		// and only the first revision of a user message carries its images.
 		m := meta[r.Item.ItemID]
+		if !seen {
+			m.first = r.Model
+		}
 		if m.model == "" {
 			m.model = r.Model
 		}
@@ -243,6 +250,7 @@ func (s *store) Remove() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_ = os.Remove(s.Path())
+	forgetAnswer(s.sid)
 }
 
 // --- items to turns ----------------------------------------------------------

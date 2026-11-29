@@ -389,17 +389,16 @@ func stubOverviewAnswer(t *testing.T, read func(m session.Meta, alive bool) (age
 	})
 }
 
-// A kind with its own answer reader fills the line, its time and its model from the reader,
-// is not also read through Transcript(), and shows its selected model beside them.
+// A kind with its own answer reader fills the line, its time and its model from the reader (the
+// transcript's last text is not used), keeps the context fill and spend trend the transcript
+// fold gives, and shows its selected model beside them.
 func TestWireSessionAnswerReaderFillsTheCard(t *testing.T) {
 	withTempHome(t)
-	var transcriptReads atomic.Int32
 	stubOverviewAnswer(t, func(m session.Meta, alive bool) (agents.Answer, bool, bool) {
 		return agents.Answer{Say: "the answer", At: "2026-11-30T10:00:00Z", Model: "model-a"}, true, true
 	})
 	overviewFactsRead = func(session.Meta) ([]transcript.Turn, bool) {
-		transcriptReads.Add(1)
-		return []transcript.Turn{{Role: "assistant", Text: "from the transcript"}}, true
+		return []transcript.Turn{{Role: "assistant", InTok: 99, OutTok: 1, Text: "from the transcript"}}, true
 	}
 	m := session.Meta{Name: "mu", Kind: session.KindMuse, Dir: t.TempDir(), Model: "model-b"}
 	wireSession(m, false)
@@ -411,8 +410,38 @@ func TestWireSessionAnswerReaderFillsTheCard(t *testing.T) {
 	if got.SelectedModel != "model-b" {
 		t.Errorf("selectedModel = %q, want the meta's model beside (not instead of) the answer's", got.SelectedModel)
 	}
-	if n := transcriptReads.Load(); n != 0 {
-		t.Errorf("transcript read %d times for a kind with an answer reader", n)
+	if got.Context == nil || got.Context.Fresh != 99 || !reflect.DeepEqual(got.TokenSpends, []int{100}) {
+		t.Errorf("context/spends = %+v / %v, want the transcript fold's (a stopped session has no live gauge)", got.Context, got.TokenSpends)
+	}
+}
+
+// A transcript that cannot be read this time keeps the previous gauge while the answer still
+// moves on.
+func TestOverviewAnswerKeepsGaugeWhenTranscriptFails(t *testing.T) {
+	var failTr atomic.Bool
+	var say atomic.Value
+	say.Store("one")
+	stubOverviewAnswer(t, func(session.Meta, bool) (agents.Answer, bool, bool) {
+		return agents.Answer{Say: say.Load().(string)}, true, true
+	})
+	overviewFactsRead = func(session.Meta) ([]transcript.Turn, bool) {
+		if failTr.Load() {
+			return nil, false
+		}
+		return []transcript.Turn{{Role: "assistant", InTok: 50, OutTok: 1}}, true
+	}
+	m := session.Meta{Name: "mu4", Kind: session.KindMuse}
+	overviewFactsFor(m, true)
+	waitOverviewFactsIdle(t)
+	failTr.Store(true)
+	say.Store("two")
+	overviewFactsMu.Lock()
+	overviewFactsCache["mu4"].at = time.Now().Add(-overviewFactsRefresh)
+	overviewFactsMu.Unlock()
+	overviewFactsFor(m, true)
+	waitOverviewFactsIdle(t)
+	if f := overviewFactsFor(m, true); f.say != "two" || f.ctx == nil || f.ctx.Fresh != 50 {
+		t.Fatalf("facts = %+v, want the new answer and the previous gauge", f)
 	}
 }
 

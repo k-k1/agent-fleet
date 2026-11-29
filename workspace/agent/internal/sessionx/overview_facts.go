@@ -137,13 +137,23 @@ func refreshOverviewFacts(e *overviewFactsEntry, m session.Meta, alive bool) {
 	}()
 	overviewFactsSem <- struct{}{}
 	defer func() { <-overviewFactsSem }()
-	// A kind with its own answer reader is not also read through Transcript(): the reader is
-	// the narrower, cached read, and the fold would put streaming fragments back in the line.
-	if ans, read, handled := overviewAnswerRead(m, alive); handled {
-		if read {
-			facts = overviewFacts{say: ans.Say, answerAt: ans.At, answerModel: ans.Model}
+	// A kind with its own answer reader takes the line, its time and its model from it: the
+	// transcript's last text mixes commentary and streaming fragments, and carries no model per
+	// answer. The context fill and the spend trend still come from the transcript fold, as they
+	// always did (a stopped session has no live gauge to fall back on), and a transcript that
+	// cannot be read this time keeps the last ones.
+	if ans, readAns, handled := overviewAnswerRead(m, alive); handled {
+		if readAns {
+			if turns, read := overviewFactsRead(m); read {
+				facts = foldOverviewFacts(turns)
+			} else {
+				overviewFactsMu.Lock()
+				facts.ctx, facts.spends = e.facts.ctx, e.facts.spends
+				overviewFactsMu.Unlock()
+			}
+			facts.say, facts.answerAt, facts.answerModel = ans.Say, ans.At, ans.Model
 		}
-		ok = read
+		ok = readAns
 		return
 	}
 	turns, read := overviewFactsRead(m)
