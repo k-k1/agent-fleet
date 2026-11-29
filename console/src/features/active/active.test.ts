@@ -203,6 +203,12 @@ describe("activeGroups", () => {
     expect(noList(indep)).toEqual([["c:app", ["w1", "w2"]], ["c:app@wip-x@notes", ["k"]]]);
   });
 
+  it("never promotes a folder a row flags as a worktree to a base while no list loaded (#5200)", () => {
+    const list = [s("a", { repo: "app" }), s("w", { repo: "app@wip-x", worktree: true }), s("k", { repo: "app@wip-x@notes" })];
+    const groups = activeGroups(list, [], spaces, null, new Set(), undefined, false);
+    expect(groups.map((g) => [g.key, names(g.sessions).sort()]).sort()).toEqual([["c:app", ["a", "w"]], ["c:app@wip-x", ["k"]]]);
+  });
+
   it("names a space by its folder until the list knows it", () => {
     expect(activeGroups([s("sp", { space: "s9" })], [], spaces, null)[0].label).toBe("s9");
   });

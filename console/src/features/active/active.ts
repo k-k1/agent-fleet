@@ -233,11 +233,16 @@ const cutAtLastAt = (folder: string): string => (folder.includes("@") ? folder.s
  *  "app". Built once per render, not per row. */
 function guessedBases(sessions: Session[]): ReadonlySet<string> {
   const out = new Set<string>();
+  const worktrees = new Set<string>();
   for (const s of sessions) {
     if (s.place) continue;
     const folder = sessionFolder(s);
+    if (s.worktree) worktrees.add(folder);
     if (folder.includes("@")) out.add(cutAtLastAt(folder));
   }
+  // A row that says it is a worktree is never a base, whatever its name; a stopped mirror omits
+  // the flag, so the rows that carry it are what is used.
+  for (const w of worktrees) out.delete(w);
   return out;
 }
 
