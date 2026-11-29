@@ -298,12 +298,14 @@ func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onGitHubPR fun
 		httpx.WriteErr(w, http.StatusBadGateway, "provider_error", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, out)
 	if onGitHubPR != nil && out != nil && out.Provider == "github" && out.Kind == "pr" {
 		if repo, number, ok := parseGitHubIssueKey(key); ok {
-			onGitHubPR(repo, number)
+			// Off the response path: a poke takes the engine's lock and saves its state, and the CP
+			// reads this answer to its end before the panel gets it.
+			go onGitHubPR(repo, number)
 		}
 	}
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 // --- Jira ---------------------------------------------------------------------

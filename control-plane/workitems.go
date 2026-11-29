@@ -385,8 +385,11 @@ func (a workItemsAPI) refreshNow(ctx context.Context, res *resolved, force bool)
 		return
 	}
 	gen, gerr := a.store.WorkItemCommentGen(ctx, mid)
-	// Taken before the Agent is asked: a panel's live read stamped later than this saw the pull
-	// request after this refresh did, and ReplaceWorkItems keeps it.
+	// Taken before the Agent is asked, and stored as each row's observed_at. The Agent reads the
+	// queries one after another, so this is when the batch began, not when each row was read: a
+	// panel read made while the batch runs is kept over the batch's rows of that pull request even
+	// when a later query saw a newer state. Erring that way costs one refresh interval at most; the
+	// next refresh began after the panel read and replaces it.
 	readAt := time.Now()
 	rows, errs, truncs, err := fetchWorkItemsFromAgent(ctx, res.rt, due)
 	now := store.NowTS()
@@ -707,7 +710,7 @@ func (a workItemsAPI) detail(w http.ResponseWriter, r *http.Request, res *resolv
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode == http.StatusOK {
-		a.recordLiveDetail(ctx, res.mv.MembershipID, in.Key, body, readAt)
+		a.recordLiveDetail(ctx, res.mv.MembershipID, in.Provider, in.Key, body, readAt)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
@@ -719,6 +722,7 @@ func (a workItemsAPI) detail(w http.ResponseWriter, r *http.Request, res *resolv
 // the cache, and the answer never carries a body.
 type liveDetailIn struct {
 	Provider    string            `json:"provider"`
+	Key         string            `json:"key"`
 	Kind        string            `json:"kind"`
 	Title       string            `json:"title"`
 	State       string            `json:"state"`
@@ -728,14 +732,24 @@ type liveDetailIn struct {
 	Mergeable   string            `json:"mergeable"`
 }
 
+// liveDetailWriteTimeout bounds the cache write: the panel's answer waits for it, and a slow or
+// locked database must cost the rail its freshness, not the panel its answer.
+const liveDetailWriteTimeout = 2 * time.Second
+
 // recordLiveDetail writes a pull request's live read into its cached rows. readAt is when the
 // Agent was asked: the store keeps it only where no later read, live or listed, is already there.
 //
-// Best effort: a body it cannot read, an issue, or a key with no cached row writes nothing, and a
-// store error costs the rail its freshness only, never the panel its answer.
-func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, key string, body []byte, readAt time.Time) {
+// Only an answer that is the pull request asked for, from the provider asked, is written; a body
+// it cannot read, an issue, a reference with no cached row, or a store error writes nothing and
+// never fails the panel.
+func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key string, body []byte, readAt time.Time) {
+	if provider == "" {
+		provider = "github"
+	}
+	key = strings.TrimSpace(key)
 	var d liveDetailIn
-	if err := json.Unmarshal(body, &d); err != nil || d.Kind != "pr" {
+	if err := json.Unmarshal(body, &d); err != nil || d.Kind != "pr" || d.Provider != provider ||
+		d.Key != key || d.Title == "" || d.State == "" {
 		return
 	}
 	switch d.Provider {
@@ -748,11 +762,16 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, key string, bod
 		Labels: strings.Join(d.Labels, ","), LabelColors: encodeLabelColors(d.LabelColors),
 	}
 	// The list reads CI and mergeability for open pull requests only (closed ones have no
-	// meaningful mergeability), so a closed one is written the way the list would write it.
+	// meaningful mergeability), so a closed one is written the way the list would write it. An
+	// open one with no checks at all may be a check read that failed (the Agent folds a failed
+	// read into the same empty line), so the stored checks are kept rather than blanked.
 	if d.State == "open" || d.State == "in_progress" {
 		live.Checks, live.Mergeable = encodeWorkItemChecks(d.Checks), d.Mergeable
+		live.KeepChecks = live.Checks == ""
 	}
-	if _, err := a.store.UpdateWorkItemsLive(ctx, mid, d.Provider, strings.TrimSpace(key), live, readAt); err != nil {
+	wctx, cancel := context.WithTimeout(ctx, liveDetailWriteTimeout)
+	defer cancel()
+	if _, err := a.store.UpdateWorkItemsLive(wctx, mid, d.Provider, key, live, readAt); err != nil {
 		log.Printf("work items: live detail of %s not written to the cache: %v", key, err)
 	}
 }

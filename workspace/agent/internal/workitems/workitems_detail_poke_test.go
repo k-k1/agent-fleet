@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type pokeCall struct {
@@ -14,11 +15,21 @@ type pokeCall struct {
 
 func detailWithPoke(t *testing.T, in string) (int, []pokeCall) {
 	t.Helper()
-	var calls []pokeCall
-	h := WorkItemsDetailHandler(func(repo string, number int) { calls = append(calls, pokeCall{repo, number}) })
+	got := make(chan pokeCall, 4)
+	h := WorkItemsDetailHandler(func(repo string, number int) { got <- pokeCall{repo, number} })
 	w := httptest.NewRecorder()
 	h(w, httptest.NewRequest("POST", "/work-items/detail", strings.NewReader(in)))
-	return w.Code, calls
+	// The poke runs on its own goroutine; give it a moment, then take what arrived.
+	var calls []pokeCall
+	timeout := time.After(200 * time.Millisecond)
+	for {
+		select {
+		case c := <-got:
+			calls = append(calls, c)
+		case <-timeout:
+			return w.Code, calls
+		}
+	}
 }
 
 // #5501: a GitHub pull request read pokes the watches on it, once, with the repository and number

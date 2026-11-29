@@ -360,9 +360,15 @@ minutes behind both. Now:
   from a pull request's answer into **every** cached row of that pull request. Retention scope does
   not grow and decision 2 stands: the answer still carries no body, and the rest of it (reviews,
   diffstat, head SHA, merge gate) is relayed and forgotten. A key with no cached row adds none.
-- A list refresh whose provider read began before the live read keeps the live columns
-  (`work_item_cache.live_read_at`, compared with the refresh's own start time), so a refresh in
-  flight cannot roll the row back; the next refresh replaces them as usual.
+- Every write of those columns records when the provider was asked (`work_item_cache.observed_at`:
+  the refresh's start time, or the time the CP relayed the panel's request), and a write whose read
+  began earlier than the stored one keeps the stored columns. A refresh in flight cannot roll a
+  live read back, and a live read that answers late cannot roll a newer refresh back. The refresh,
+  the live write and the comment-generation bump take one per-membership lock, so on Postgres a
+  live write cannot land between a refresh's read and its delete. The stamp is the batch's start,
+  not each query's: a live read made while a batch runs wins over that batch for one interval.
+- An open pull request answered with no checks keeps the stored checks (a failed check read looks
+  the same), and only an answer for the provider and key asked for is written.
 - The Agent pokes the GitHub watch source for the pull request after the read, the poke a webhook
   delivery makes. The watch re-reads with its own conditional request and fires on what it saw, not
   on the panel's answer.

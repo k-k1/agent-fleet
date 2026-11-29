@@ -12,7 +12,7 @@
 // It still does NOT show the body. The CP is not allowed to hold ticket bodies (ADR 0061
 // decision 2) and the live read does not fetch one either — it is read inside the session by
 // `gh` or the MCP (§80.9). The fields the rail rows also hold (title, state, labels, CI,
-// mergeability) are written into the CP's cache by the relay and applied to the rail here at once
+// mergeability) are written into the CP's cache by the relay, and the rail re-reads that cache
 // (#5501), so the rail and the panel do not disagree; the rest is not stored.
 //
 // Choosing where to launch (repository, new worktree vs. existing working copy) is folded in here.
@@ -126,6 +126,14 @@ function StartSection({ fold, title, children }: { fold: boolean; title: string;
   );
 }
 
+/** Re-read the rail from the CP's cache after a live read. The CP has just written the read
+ * into it, unless a later one was already there, so the cache, not this answer, is what the rail
+ * must show; the push stream sends only changes and would not correct a tab that drew an answer
+ * the CP did not keep. A cache read, never a provider fetch. */
+function syncRail() {
+  void useWorkItemStore.getState().refresh();
+}
+
 /** Read the pull request again, live, when the panel opens (docs/log/80 §80.24).
  *
  * Only pull requests, and only on a human opening the panel — this spends provider calls, which
@@ -163,7 +171,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
         const got = readWorkItemDetail(res);
         if (got.detail) {
           setDetail(got.detail);
-          useWorkItemStore.getState().applyLiveDetail(got.detail);
+          syncRail();
           return;
         }
         const code = got.error && typeof got.error === "object" ? got.error.code : "";
@@ -202,7 +210,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
             const got = readWorkItemDetail(res);
             if (got.detail) {
               setDetail(got.detail);
-              useWorkItemStore.getState().applyLiveDetail(got.detail);
+              syncRail();
             }
           })
           .catch(() => {})

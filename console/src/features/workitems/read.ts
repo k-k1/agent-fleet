@@ -1008,29 +1008,3 @@ export function sessionsOnItem(
   }
   return out;
 }
-
-const EMPTY_CHECKS: WorkItemChecks = { state: "", total: 0, failed: 0, pending: 0 };
-
-/** The rail rows with a pull request's live read applied, the way the CP writes it into its
- * cache (#5501): every row of that pull request, whichever query it came from, and no CI or
- * mergeability marker once it is closed. Returns `items` itself when no row is that pull request,
- * so a caller can tell nothing changed. */
-export function applyLiveDetail(items: WorkItem[], d: WorkItemDetail): WorkItem[] {
-  if (d.kind !== "pr" || (d.provider !== "github" && d.provider !== "bitbucket")) return items;
-  const open = d.state === "open" || d.state === "in_progress";
-  let changed = false;
-  const out = items.map((it) => {
-    if (it.kind !== "pr" || it.provider !== d.provider || it.key !== d.key) return it;
-    changed = true;
-    return {
-      ...it,
-      title: d.title,
-      state: d.state,
-      labels: d.labels,
-      labelColors: d.labelColors,
-      checks: open ? d.checks : EMPTY_CHECKS,
-      mergeable: open ? d.mergeable : "",
-    };
-  });
-  return changed ? out : items;
-}

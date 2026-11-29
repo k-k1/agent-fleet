@@ -102,11 +102,11 @@ func TestWorkItemDetailWritesThePullRequestRows(t *testing.T) {
 	for _, k := range []string{"q1 acme/web#7", "q2 acme/web#7"} {
 		r := got[k]
 		if r.Title != "live title" || r.Mergeable != "clean" || r.Labels != "needs-live-run" ||
-			r.Checks != `{"state":"pending","total":19,"failed":0,"pending":8}` || r.LiveReadAt == "" {
+			r.Checks != `{"state":"pending","total":19,"failed":0,"pending":8}` || r.ObservedAt == "" {
 			t.Errorf("%s = %+v, want the live read", k, r)
 		}
 	}
-	if r := got["q1 acme/web#8"]; r.Title != "other" || r.LiveReadAt != "" {
+	if r := got["q1 acme/web#8"]; r.Title != "other" {
 		t.Errorf("another row was written: %+v", r)
 	}
 }
@@ -136,12 +136,18 @@ func TestWorkItemDetailWritesOnlyAPullRequestAnswer(t *testing.T) {
 		{"provider error", http.StatusBadGateway, `{"error":{"code":"provider_error","message":"x"}}`},
 		{"not json", http.StatusOK, `<html>`},
 		{"jira", http.StatusOK, strings.Replace(livePRAnswer, `"provider":"github"`, `"provider":"jira"`, 1)},
+		// The answer must be the pull request asked for, from the provider asked.
+		{"other provider", http.StatusOK, strings.Replace(livePRAnswer, `"provider":"github"`, `"provider":"bitbucket"`, 1)},
+		{"other key", http.StatusOK, strings.Replace(livePRAnswer, `"key":"acme/web#7"`, `"key":"acme/web#70"`, 1)},
+		{"no key", http.StatusOK, strings.Replace(livePRAnswer, `"key":"acme/web#7",`, ``, 1)},
+		{"no title", http.StatusOK, strings.Replace(livePRAnswer, `"title":"live title",`, ``, 1)},
+		{"no state", http.StatusOK, strings.Replace(livePRAnswer, `"state":"open",`, ``, 1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := liveEnv(t, func() (int, string) { return tc.code, tc.body }, nil)
 			env.seedRows(t, listedPR("q1"))
 			env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
-			if r := env.rows(t)["q1 acme/web#7"]; r.Title != "listed" || r.LiveReadAt != "" {
+			if r := env.rows(t)["q1 acme/web#7"]; r.Title != "listed" || r.Mergeable != "unknown" {
 				t.Errorf("row written: %+v", r)
 			}
 		})
@@ -175,7 +181,33 @@ func TestWorkItemRefreshKeepsALiveReadMadeDuringIt(t *testing.T) {
 	}
 	// The next refresh asked after the live read: the list's answer wins again.
 	env.api.refreshNow(context.Background(), env.res, true)
-	if r := env.rows(t)["q1 acme/web#7"]; r.Title != "listed again" || r.LiveReadAt != "" {
+	if r := env.rows(t)["q1 acme/web#7"]; r.Title != "listed again" || r.Mergeable != "unknown" {
 		t.Errorf("a later refresh did not replace the live read: %+v", r)
+	}
+}
+
+// An open pull request answered with no checks at all keeps the row's CI marker: the Agent folds a
+// failed check read into the same empty line, and blanking every row's marker on a transient
+// failure is worse than keeping the last one.
+func TestWorkItemDetailKeepsChecksOnAnEmptyRead(t *testing.T) {
+	t.Parallel()
+	noChecks := strings.Replace(livePRAnswer, `"checks":{"state":"pending","total":19,"failed":0,"pending":8},`, ``, 1)
+	env := liveEnv(t, func() (int, string) { return http.StatusOK, noChecks }, nil)
+	env.seedRows(t, listedPR("q1"))
+	env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	r := env.rows(t)["q1 acme/web#7"]
+	if r.Title != "live title" || r.Checks != listedPR("q1").Checks {
+		t.Errorf("row = %+v, want the live title and the listed checks", r)
+	}
+}
+
+// A request without a provider means GitHub, as the Agent reads it.
+func TestWorkItemDetailWritesForAnImplicitGitHubProvider(t *testing.T) {
+	t.Parallel()
+	env := liveEnv(t, func() (int, string) { return http.StatusOK, livePRAnswer }, nil)
+	env.seedRows(t, listedPR("q1"))
+	env.openPanel(t, `{"key":"acme/web#7","kind":"pr"}`)
+	if r := env.rows(t)["q1 acme/web#7"]; r.Title != "live title" {
+		t.Errorf("row = %+v", r)
 	}
 }
