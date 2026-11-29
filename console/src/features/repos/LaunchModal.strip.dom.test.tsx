@@ -110,6 +110,13 @@ const settleSaves = () => {
   cancelPrefsTimersForTest();
   resumePrefsTimersForTest();
 };
+// Waits for a condition instead of a fixed time: the dialog's retries are timers, and a fixed wait
+// fails when the worker stalls past it.
+const until = async (cond: () => boolean, ms = 8000) => {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+  expect(cond()).toBe(true);
+};
 // Ctrl/⌘+Enter in the prompt box, the default send key.
 const sendKey = async () => {
   await act(async () => {
@@ -513,18 +520,16 @@ describe("a read that did not land", () => {
       const afterFirst = prefsReads;
       prefsGate = new Promise<void>((r) => (release = r));
       serverPrefs = { claudeCustomModels: [...REGISTERED, "claude-opus-4-9"] };
-      await act(async () => void (await new Promise((r) => setTimeout(r, 900))));
+      await until(() => prefsReads > afterFirst);
       await settle();
       // The failed read did not unblock the launch: the retry is asked and still unanswered.
-      expect(prefsReads).toBeGreaterThan(afterFirst);
       expect(primary().disabled).toBe(true);
       await sendKey();
       expect(onLaunch).not.toHaveBeenCalled();
       expect(getSettings().claudeCustomModels).not.toContain("claude-opus-4-9");
       await act(async () => release());
       prefsGate = null;
-      // The sync's own retry can overtake the held read; the dialog then asks once more (400 ms).
-      await act(async () => void (await new Promise((r) => setTimeout(r, 900))));
+      await until(() => getSettings().claudeCustomModels.includes("claude-opus-4-9"));
       await settle();
       // Only the sync applying the answer's body can have registered the model.
       expect(getSettings().claudeCustomModels).toContain("claude-opus-4-9");
@@ -557,9 +562,8 @@ describe("a save pending when the row opens", () => {
       expect(primary().disabled).toBe(true);
       await sendKey();
       expect(onLaunch).not.toHaveBeenCalled();
-      await act(async () => void (await new Promise((r) => setTimeout(r, 1800)))); // the save lands, the retry reads
+      await until(() => prefsReads > before); // the save lands, the retry reads
       await settle();
-      expect(prefsReads).toBeGreaterThan(before);
       // The read is asked but held: still blocked, and nothing has registered the model yet.
       expect(primary().disabled).toBe(true);
       await sendKey();
