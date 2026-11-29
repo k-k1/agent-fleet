@@ -86,6 +86,32 @@ describe("work item store revision guard", () => {
       expect(workItemList).toHaveBeenCalledTimes(4); // one settle read, not a loop
     });
 
+    it("does not chain settle reads under sustained pushes", async () => {
+      workItemList.mockImplementation(async () => {
+        state().applyPush(body("push"));
+        return body("rest");
+      });
+      await state().refresh();
+      expect(workItemList).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(SETTLE_MS * 200);
+      expect(workItemList).toHaveBeenCalledTimes(4); // one settle try, overtaken, no new timer
+    });
+
+    it("skips the settle read while the tab is hidden", async () => {
+      workItemList.mockImplementation(async () => {
+        state().applyPush(body("push"));
+        return body("rest");
+      });
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+      try {
+        await state().refresh();
+        await vi.advanceTimersByTimeAsync(SETTLE_MS * 3);
+        expect(workItemList).toHaveBeenCalledTimes(3);
+      } finally {
+        delete (document as unknown as Record<string, unknown>).hidden;
+      }
+    });
+
     it("keeps one settle read pending however many GETs gave up, and reset cancels it", async () => {
       workItemList.mockImplementation(async () => {
         state().applyPush(body("push"));

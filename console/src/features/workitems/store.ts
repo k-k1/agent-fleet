@@ -51,8 +51,8 @@ export const useWorkItemStore = create<WorkItemState>((set) => {
    * after a payload was applied sees the server at least as new as that payload (a push frame is
    * emitted from the same cache), so a conflict is answered by reading again, not by dropping a
    * possibly newer answer for an older frame. */
-  async function readCache(gen: number): Promise<void> {
-    for (let i = 0; i < MAX_READS; i++) {
+  async function readCache(gen: number, settle = false): Promise<void> {
+    for (let i = 0; i < (settle ? 1 : MAX_READS); i++) {
       const started = revision;
       let res: unknown;
       try {
@@ -72,11 +72,13 @@ export const useWorkItemStore = create<WorkItemState>((set) => {
       set({ payload, loaded: true, loadErr: "" });
       return;
     }
-    // Overtaken every time: read once more later, when the pushes have settled.
-    if (settleTimer === null) {
+    // Overtaken every time: read once more later, when the pushes have settled. That read is a
+    // single try and never schedules another, so sustained pushes cost three GETs plus one per
+    // give-up, never a loop; a hidden tab skips it, as the poll does.
+    if (!settle && settleTimer === null) {
       settleTimer = setTimeout(() => {
         settleTimer = null;
-        if (gen === generation) void readCache(gen);
+        if (gen === generation && !document.hidden) void readCache(gen, true);
       }, SETTLE_MS);
     }
   }
