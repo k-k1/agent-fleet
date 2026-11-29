@@ -56,11 +56,11 @@ become links.
 | A path to a workspace file or folder (`[text](src/app.ts)` or `` `src/app.ts` ``) | Opens a file in the viewer and a folder in **Files** |
 | `$AF_WORK_DIR/…` in a session's reply | Opens that session's temporary work folder. Only what exists there becomes a link |
 | An issue number (`#956`, `owner/name#956`, a Jira key) | Opens the issue's details ([Start from an issue or a ticket](../sessions/from-issues.md#open-from-an-issue-number-in-the-conversation)) |
-| `http://127.0.0.1:<port>/…`, `http://localhost:…`, `http://0.0.0.0:…` | Opens that port of the workspace in the lightweight preview in a new tab (the subdomain when preview URLs are issued); Ctrl/⌘-click or middle-click opens the browser pane instead ([See a web app you started](../preview/browser-pane.md)) |
+| `http://127.0.0.1:<port>/…`, `http://localhost:…`, `http://0.0.0.0:…` | Opens that port of the workspace in the lightweight preview in a new tab (the subdomain when preview URLs are issued); Ctrl/⌘-click or middle-click opens the browser pane in a new Console tab instead, or the same preview in a browser tab where the pane is unavailable ([See a web app you started](../preview/browser-pane.md)) |
 
 - Right-click a file or folder link (or long-press, or the Menu key) for "**Open in pane**", "**Open in new pane**", "**Show in Files**" and the file menu's items that change nothing
 - In a file's preview, `#956` is read as a number of the working copy the file is in. Only files under `~/repos/<name>/` whose origin is on github.com or bitbucket.org count
-- A loopback URL with no session listening on its port is shown faded but still opens. Ctrl-click (⌘-click) or middle-click opens it in a new tab
+- A loopback URL with no session listening on its port is shown faded but still opens. It opens the same as any other loopback link
 - For someone reading a shared session, none of these links work. Paths and issue numbers stay plain text
 
 ## View Marp slides

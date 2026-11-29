@@ -91,7 +91,7 @@ export const viewer = {
   "view.cannot_open_from_here": "この画面からファイルを開けません: {path}",
   "view.open_in_pane_at_line": "{path}:{line} を別ペインで開く",
   "view.open_in_pane": "{path} を別ペインで開く",
-  "view.preview_link.title": "ワークスペースの :{port} をプレビューで開く — {url}（Ctrl / 中クリック: 新しいタブのブラウザペイン（プレビューは既定で軽量プレビュー））",
+  "view.preview_link.title": "ワークスペースの :{port} をプレビューで開く — {url}（Ctrl / 中クリック: 新しいタブのブラウザペイン）",
   "view.preview_link.idle": "いまこのポートで待ち受けているものはありません。それでも開けます。",
   "view.preview_link.not_running": "ワークスペースが起動していないため、このポートは開けません。",
   "view.open_in_pane_aria": "{label}を別ペインで開く",

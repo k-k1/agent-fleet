@@ -55,7 +55,7 @@ The lightweight preview's URL is a sub-path, `/preview/<port>/`, so an app that 
 There are other ways in, too.
 
 - **A port on a session row**: ports being listened on show on the session's row. Click to open the default way; the ⋯ beside it (or right-click, or long-press) picks the way
-- **A link in a document**: a URL such as `http://127.0.0.1:3000/` in a reply or document opens the same way ([View documents and diagrams](../files/view.md#links-in-documents))
+- **A link in a document**: a URL such as `http://127.0.0.1:3000/` in a reply or document opens in the lightweight preview (the subdomain if issued), not the pane unless you Ctrl-click ([View documents and diagrams](../files/view.md#links-in-documents))
 
 ## Examples by setup
 
