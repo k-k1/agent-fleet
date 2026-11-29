@@ -490,8 +490,8 @@ func membershipCascade(membershipID string) []struct {
 		{`DELETE FROM memo_delivery WHERE membership_id=?`, id},
 		{`DELETE FROM memo_pr_wake WHERE membership_id=?`, id},
 		// The generation row first: it is the work item writers' lock (lockWorkItems), and they
-		// take it before the cache rows. Deleting in the other order deadlocks with a refresh or a
-		// live write on Postgres.
+		// take it, after the membership row lockMemberships took above, before the cache rows.
+		// Deleting in the other order deadlocks with a refresh or a live write on Postgres.
 		{`DELETE FROM work_item_comment_gen WHERE membership_id=?`, id},
 		{`DELETE FROM work_item_cache WHERE membership_id=?`, id},
 		{`DELETE FROM work_item_query WHERE membership_id=?`, id},
