@@ -762,9 +762,9 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "start.home_note":
     "Launches in home (<0>~</0>). It doesn't work on a repository — good for drafts, research, and throwaway work.",
   "start.ssm_host_label": "Host to log in to",
-  "start.ssm_no_hosts": "No registered hosts.",
+  "start.ssm_no_hosts": "No registered hosts. ",
   "start.settings_ssm": "Settings → AWS profiles/SSM",
-  "start.register_there": "to register one.",
+  "start.register_there": " to register one.",
   "start.initial_prompt_auth_expired":
     "The first prompt for {name} was not sent: this workspace's Claude login has expired. Re-authenticate it, then send the task again.",
   "start.initial_prompt_auth_expired_kind":
