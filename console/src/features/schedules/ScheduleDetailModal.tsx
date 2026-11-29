@@ -45,7 +45,7 @@ import { readWorkItems, type WorkItemQuery } from "../workitems/read.ts";
 import { openSessionFromList } from "../sessions/open.ts";
 import { SessionRefLink } from "../sessions/SessionRefLink.tsx";
 import { TargetStateBadge } from "./TargetStateBadge.tsx";
-import { isWarnState, type ScheduleTarget, type TargetState } from "./target.ts";
+import { isWarnState, missingPolicy, type ScheduleTarget, type TargetState } from "./target.ts";
 import { SessionLinkMenuHost } from "../sessions/SessionLinkMenu.tsx";
 import { useIsMobile } from "../../lib/device.ts";
 import { useChromeBottom } from "../../ui/useChromeBottom.ts";
@@ -292,10 +292,10 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
   const reuseSessionLink = (name?: string) => name && <SessionRefLink name={name} onOpen={openReuseSession} />;
   // The same warning the row shows, next to the target it is about; nothing when the target is fine.
   const targetNote =
-    targetState && scheduleTarget?.watched && isWarnState(targetState) ? (
+    targetState && isWarnState(targetState) ? (
       <ReadRow
         label={tr("sched.f_target_state")}
-        value={<TargetStateBadge state={targetState} target={scheduleTarget} policy={s.missing_target_policy} link={reuseSessionLink} />}
+        value={<TargetStateBadge state={targetState} target={scheduleTarget ?? null} policy={missingPolicy(s)} link={reuseSessionLink} />}
       />
     ) : null;
 

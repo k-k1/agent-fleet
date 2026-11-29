@@ -45,7 +45,7 @@ The row's ⋯ menu (also opened with a right-click) offers:
 | Menu | What it does |
 |---|---|
 | Details / edit | Shows and changes what the schedule does |
-| Open target session | Opens the session a reuse schedule drives, the conversation of an assistant schedule, or the session of a new-session schedule's latest run. It is greyed out, with the reason as its tooltip, when there is nothing to open |
+| Open target session | Opens the session a reuse schedule drives, the conversation of an assistant schedule, or the session of a new-session schedule's latest run. It is greyed out, with the reason as its tooltip, when there is nothing to open (a new-session schedule is greyed out only until it has run once) |
 | Pause, Resume | While paused, the row shows **Paused** |
 | Run now | Runs it once without waiting for the time |
 | Delete | Removes the schedule |
@@ -56,9 +56,9 @@ A reuse or assistant schedule whose target can no longer run shows a warning bad
 
 | Badge | Meaning |
 |---|---|
-| **Target archived** | The session is archived. The next run is skipped, or starts a new session in its place, depending on the schedule's **Missing target** setting (the tooltip says which) |
+| **Target archived** | The session is archived. A schedule with a fixed reuse target follows its **Missing target** setting: the next run is skipped, or starts a new session in its place. A schedule that adopted its session on the first run always starts a new one. The tooltip says which |
 | **Handed over to** *session* | The conversation moved to another agent. The link opens the successor; the schedule still points at the old session |
-| **Target missing** | The session is neither on the list nor archived |
+| **Target missing** | The session is neither on the list nor archived; for an assistant schedule, the conversation is not in your conversation list |
 
 While the workspace is stopped the archive cannot be read, so no badge is shown rather than guessing.
 

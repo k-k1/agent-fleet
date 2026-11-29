@@ -39,7 +39,16 @@ import { useSettings } from "../../lib/settings.ts";
 import { useSchedulesStore } from "./store.ts";
 import { TargetStateBadge } from "./TargetStateBadge.tsx";
 import { useTargetStates } from "./useTargetStates.ts";
-import { isWarnState, scheduleTarget, targetReason, type ScheduleTarget, type TargetState } from "./target.ts";
+import {
+  findConv,
+  isWarnState,
+  latestRunSession,
+  missingPolicy,
+  openBlockedReason,
+  scheduleTarget,
+  type ScheduleTarget,
+  type TargetState,
+} from "./target.ts";
 import {
   useActiveWorkingSet,
   workingSetList,
@@ -72,6 +81,8 @@ import {
 } from "./read.ts";
 
 const POLL_MS = 15000;
+// Key of the open detail modal's own target in the target map (it is judged from the copy the modal shows).
+const DETAIL_KEY = "\u0000detail";
 // How long a run that names a schedule waits for the first schedule list before it is shown in the group.
 const FIRST_READ_WAIT_MS = 5000;
 // Deliberately the same key Section persists to on its own (ui/Section.tsx storeKey), so that
@@ -120,10 +131,12 @@ interface ScheduleRowProps {
    * ⋯ menu's membership toggles. */
   wsets: WorkingSet[];
   wctx: ScheduleSetContext;
-  /** What the next run acts on (or, for a new-mode schedule, the latest run's session), and its state. */
+  /** What the next run acts on, and its state. */
   target: ScheduleTarget | null;
   targetState: TargetState;
-  onOpenTarget: (target: ScheduleTarget) => void;
+  /** Why "Open target session" cannot open anything (null = it can). */
+  openBlocked: string | null;
+  onOpenTarget: (s: ScheduleDTO) => void;
   onToggleRuns: (s: ScheduleDTO) => void;
   onDetail: (s: ScheduleDTO) => void;
   onPause: (s: ScheduleDTO) => void;
@@ -131,7 +144,7 @@ interface ScheduleRowProps {
   onDelete: (s: ScheduleDTO) => void;
 }
 
-function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, endedOpen, onEndedOpenChange, wsets, wctx, target, targetState, onOpenTarget, onToggleRuns, onDetail, onPause, onRunNow, onDelete }: ScheduleRowProps) {
+function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, endedOpen, onEndedOpenChange, wsets, wctx, target, targetState, openBlocked, onOpenTarget, onToggleRuns, onDetail, onPause, onRunNow, onDelete }: ScheduleRowProps) {
   const tr = useT();
   const paused = !s.enabled;
   const tone = statusTone(s.last_status);
@@ -151,10 +164,7 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
     placeFixed(el, a.right - el.offsetWidth, a.bottom + 2, menuBtnRef.current?.closest<HTMLElement>(".app-rail"));
   });
 
-  // Only a session or conversation the member can still reach opens. When it cannot, the item stays
-  // and says why, so the menu does not change shape under the cursor.
-  const targetReasonText = target && (targetState.kind === "live" || targetState.kind === "handed") ? null : targetReason(targetState, target, s.missing_target_policy);
-  const warnTarget = !!target?.watched && isWarnState(targetState);
+  const warnTarget = isWarnState(targetState);
 
   const runAction = (fn: (s: ScheduleDTO) => void) => {
     setMenuOpen(false);
@@ -171,6 +181,8 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
         aria-expanded={runsOpen}
         onClick={() => onToggleRuns(s)}
         onKeyDown={(e) => {
+          // Keys from the ⋯ menu (a portal, still inside this element for React) are the menu's own.
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             onToggleRuns(s);
@@ -195,13 +207,17 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
             {s.agent_kind && <span className="sched-kind">{s.agent_kind}</span>}
           </div>
           {warnTarget && (
-            // The successor's link is a link inside a row that toggles its history: its clicks stay here.
-            <div className="sched-target-state" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+            <div className="sched-target-state">
               <TargetStateBadge
                 state={targetState}
                 target={target}
-                policy={s.missing_target_policy}
-                link={(name) => <SessionRefLink name={name} className="sched-target-link" />}
+                policy={missingPolicy(s)}
+                link={(name) => (
+                  // A link inside a row that toggles its history: its clicks and keys stay with it.
+                  <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+                    <SessionRefLink name={name} className="sched-target-link" />
+                  </span>
+                )}
               />
             </div>
           )}
@@ -256,9 +272,9 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
                 <button
                   type="button"
                   className="ui-menu-item"
-                  disabled={!target || !!targetReasonText}
-                  title={targetReasonText ?? undefined}
-                  onClick={() => target && runAction(() => onOpenTarget(target))}
+                  disabled={!!openBlocked}
+                  title={openBlocked ?? undefined}
+                  onClick={() => runAction(onOpenTarget)}
                 >
                   <Icon name="link-external" /> {tr("sched.target_open")}
                 </button>
@@ -546,22 +562,33 @@ export const SchedulesSection = memo(function SchedulesSection() {
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [grouped]);
-  // Where each row's "Open target session" leads, and whether that target can still run. A new-mode
-  // schedule has no target of its own: its latest run's session is the nearest thing to open.
+  // What each row acts on at its next fire, and whether that target can still run. The open detail
+  // modal is judged from its own copy of the schedule (it is a snapshot; the row may have moved on).
   const targets = useMemo(() => {
     const m = new Map<string, ScheduleTarget | null>();
-    for (const s of scoped) {
-      const latest = grouped.bySchedule.get(s.id)?.[0]?.root.name ?? runs[s.id]?.find((r) => r.session)?.session;
-      m.set(s.id, scheduleTarget(s, latest));
-    }
+    for (const x of scoped) m.set(x.id, scheduleTarget(x));
+    if (detail) m.set(DETAIL_KEY, scheduleTarget(detail));
     return m;
-  }, [scoped, grouped, runs]);
-  const targetStates = useTargetStates(targets);
-  // An assistant target is a conversation: whether it still exists comes from the conversation list.
+  }, [scoped, detail]);
+  const running = wsRunning(useWorkspaceStore((st) => st.state));
+  const targetStates = useTargetStates(targets, tenant, loadedFor === tenant);
+  const stateOf = (key: string): TargetState => targetStates.get(key) ?? { kind: "unknown" };
+  // An assistant target is a conversation: whether it still exists comes from the conversation list,
+  // asked for again at each poll until it has arrived (a failed read or a tenant reset empties it).
   const needsConvs = useMemo(() => [...targets.values()].some((x) => x?.conv), [targets]);
   useEffect(() => {
-    if (needsConvs) void ensureConvs();
-  }, [needsConvs]);
+    if (!needsConvs) return;
+    void ensureConvs();
+    const id = setInterval(() => void ensureConvs(), POLL_MS);
+    return () => clearInterval(id);
+  }, [needsConvs, tenant]);
+  const openBlockedOf = (x: ScheduleDTO): string | null => {
+    // A new-mode schedule opens its newest run's session, looked up when the item is used.
+    if (x.session_mode === "new") return x.last_run ? null : t("sched.target_none");
+    const tg = targets.get(x.id) ?? null;
+    const session = tg && !tg.conv ? sessions.find((ss) => ss.name === tg.name) : undefined;
+    return openBlockedReason(tg, stateOf(x.id), session, running, missingPolicy(x));
+  };
   const activeCount = useMemo(() => scoped.filter((s) => s.enabled).length, [scoped]);
   // From the rows the active working set lists, not from everything loaded: opening the view
   // acknowledges what it publishes, and a failure the view does not show must stay unread.
@@ -669,16 +696,37 @@ export const SchedulesSection = memo(function SchedulesSection() {
   };
 
   // The target is looked up when the item is used, not when the menu was drawn: the list may have
-  // moved on. A conversation opens through the chat list, as a run's session does.
-  const openTarget = (target: ScheduleTarget) => {
-    if (target.conv) {
-      openRunSession(undefined, target.name);
+  // moved on.
+  const openSessionNamed = (name: string) => {
+    const x = useSessionsStore.getState().sessions.find((ss) => ss.name === name);
+    if (!x || !openSessionFromList(x, false, wsRunning(useWorkspaceStore.getState().state))) {
+      toast(t("sched.reuse_unavailable", { name }), { kind: "warn" });
+    }
+  };
+  const openTarget = async (x: ScheduleDTO) => {
+    if (x.session_mode === "new") {
+      let name: string | undefined;
+      try {
+        const res = await scheduleRuns(x.id);
+        const list = res && typeof res === "object" && "runs" in res ? (res as { runs: ScheduleRun[] }).runs : [];
+        name = latestRunSession(Array.isArray(list) ? list : []);
+      } catch {
+        toast(t("sched.action_failed"), { kind: "warn" });
+        return;
+      }
+      if (name) openSessionNamed(name);
+      else toast(t("sched.target_none"), { kind: "warn" });
       return;
     }
-    const x = useSessionsStore.getState().sessions.find((ss) => ss.name === target.name);
-    if (!x || !openSessionFromList(x, false, wsRunning(useWorkspaceStore.getState().state))) {
-      toast(t("sched.reuse_unavailable", { name: target.name }), { kind: "warn" });
+    const tg = scheduleTarget(x);
+    if (!tg) return;
+    if (tg.conv) {
+      const c = findConv(useChatStore.getState().convs, tg.name);
+      if (c) openChat(c.id);
+      else toast(t("sched.reuse_unavailable", { name: tg.name }), { kind: "warn" });
+      return;
     }
+    openSessionNamed(tg.name);
   };
 
   const toggleRuns = async (s: ScheduleDTO) => {
@@ -747,8 +795,9 @@ export const SchedulesSection = memo(function SchedulesSection() {
               wsets={wsets}
               wctx={wctx}
               target={targets.get(s.id) ?? null}
-              targetState={targetStates.get(s.id) ?? { kind: "unknown" }}
-              onOpenTarget={openTarget}
+              targetState={stateOf(s.id)}
+              openBlocked={openBlockedOf(s)}
+              onOpenTarget={(x) => void openTarget(x)}
               onToggleRuns={(x) => void toggleRuns(x)}
               onDetail={(x) => setDetail(x)}
               onPause={(x) => void doToggle(x)}
@@ -765,8 +814,8 @@ export const SchedulesSection = memo(function SchedulesSection() {
           key={detail.id}
           s={detail}
           onClose={() => setDetail(null)}
-          scheduleTarget={targets.get(detail.id) ?? null}
-          targetState={targetStates.get(detail.id) ?? { kind: "unknown" }}
+          scheduleTarget={targets.get(DETAIL_KEY) ?? null}
+          targetState={stateOf(DETAIL_KEY)}
           onStale={() => {
             setStaleIds((cur) => new Set(cur).add(detail.id));
             setReloadTick((n) => n + 1);

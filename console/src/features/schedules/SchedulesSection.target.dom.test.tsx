@@ -7,9 +7,10 @@ import { createRoot, type Root } from "react-dom/client";
 import { t } from "../../lib/i18n/index.ts";
 
 const scheduleList = vi.fn();
+const scheduleRuns = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({ runs: [] }));
 vi.mock("./api.ts", () => ({
   scheduleList: (...a: unknown[]) => scheduleList(...a),
-  scheduleRuns: vi.fn(async () => ({ runs: [] })),
+  scheduleRuns: (...a: unknown[]) => scheduleRuns(...a),
   schedulePause: vi.fn(),
   scheduleResume: vi.fn(),
   scheduleRunNow: vi.fn(),
@@ -22,7 +23,13 @@ vi.mock("../chat/api.ts", () => ({ chatList: () => chatList() }));
 const apiMock = vi.fn();
 vi.mock("../../core/api/client.ts", async (orig) => ({ ...(await orig<object>()), api: (...a: unknown[]) => apiMock(...a) }));
 const openFromList = vi.fn(() => true);
-vi.mock("../sessions/open.ts", async (orig) => ({ ...(await orig<object>()), openSessionFromList: (...a: unknown[]) => openFromList(...(a as [])) }));
+const openChatMock = vi.fn();
+vi.mock("../sessions/open.ts", async (orig) => ({
+  ...(await orig<object>()),
+  openSessionFromList: (...a: unknown[]) => openFromList(...(a as [])),
+  openSessionChat: vi.fn(),
+}));
+vi.mock("../chat/open.ts", () => ({ openChat: (...a: unknown[]) => openChatMock(...a) }));
 
 const { SchedulesSection } = await import("./SchedulesSection.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
@@ -79,6 +86,9 @@ beforeEach(() => {
   apiMock.mockReset();
   openFromList.mockClear();
   chatList.mockClear();
+  openChatMock.mockClear();
+  scheduleRuns.mockReset();
+  scheduleRuns.mockResolvedValue({ runs: [] });
   useChatStore.setState({ convs: null });
   useTenantStore.setState({ tenant: "" });
   useWorkspaceStore.setState({ state: "running" });
@@ -149,38 +159,182 @@ describe("target state badge", () => {
 });
 
 describe("Open target session menu item", () => {
-  it("is disabled for a new-mode schedule that has not run, with the reason", async () => {
-    await render([{ ...reuse("x"), session_mode: "new", reuse_target: undefined }], []);
+  const newMode = (extra: Record<string, unknown> = {}) => ({ ...reuse("x"), session_mode: "new", reuse_target: undefined, ...extra });
+
+  it("is disabled for a new-mode schedule that has never run, with the reason", async () => {
+    await render([newMode()], []);
     const item = await openMenu();
     expect(item.disabled).toBe(true);
     expect(item.title).toBe(t("sched.target_none"));
   });
 
-  it("opens a new-mode schedule's latest run session, and badges nothing", async () => {
-    const run = sess("sRun", { origin: "schedule", scheduleId: "sch_1", createdAt: "2026-11-29T09:00:00Z" });
-    await render([{ ...reuse("x"), session_mode: "new", reuse_target: undefined }], [run]);
+  it("opens the newest run's session by fired time, without the history being expanded", async () => {
+    // Listed oldest-last on purpose, and the older session is still on the list.
+    scheduleRuns.mockResolvedValue({
+      runs: [
+        { fired_at: "2026-11-29T09:00:00Z", status: "ok", session: "sB" },
+        { fired_at: "2026-11-28T09:00:00Z", status: "ok", session: "sA" },
+      ],
+    });
+    await render([newMode({ last_run: "2026-11-29T09:00:00Z" })], [sess("sA"), sess("sB")]);
     expect(badge()).toBeNull();
     const item = await openMenu();
     expect(item.disabled).toBe(false);
     await act(async () => item.click());
-    expect((openFromList.mock.calls[0] as unknown[])[0]).toMatchObject({ name: "sRun" });
+    expect(scheduleRuns).toHaveBeenCalledTimes(1);
+    expect((openFromList.mock.calls[0] as unknown[])[0]).toMatchObject({ name: "sB" });
+    expect(host.querySelector(".sched-runs")).toBeNull();
+  });
+
+  it("does not fall back to an older run's session when the newest one is gone", async () => {
+    scheduleRuns.mockResolvedValue({
+      runs: [
+        { fired_at: "2026-11-28T09:00:00Z", status: "ok", session: "sA" },
+        { fired_at: "2026-11-29T09:00:00Z", status: "ok", session: "sB" },
+      ],
+    });
+    await render([newMode({ last_run: "2026-11-29T09:00:00Z" })], [sess("sA")]);
+    await act(async () => (await openMenu()).click());
+    expect(openFromList).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(t("sched.reuse_unavailable", { name: "sB" }));
+  });
+
+  it("a failed history read is an action failure, not 'no run yet'", async () => {
+    scheduleRuns.mockRejectedValue(new Error("down"));
+    await render([newMode({ last_run: "2026-11-29T09:00:00Z" })], []);
+    await act(async () => (await openMenu()).click());
+    expect(document.body.textContent).toContain(t("sched.action_failed"));
+    expect(document.body.textContent).not.toContain(t("sched.target_none"));
+  });
+
+  it("is disabled for a listed session that would open nowhere (stopped shell, workspace stopped)", async () => {
+    useWorkspaceStore.setState({ state: "stopped" });
+    await render([reuse("sOne")], [sess("sOne", { kind: "shell" })]);
+    const item = await openMenu();
+    expect(item.disabled).toBe(true);
+    expect(item.title).toBe(t("sched.target_not_openable", { name: "sOne" }));
+  });
+
+  it("is enabled for the same shell while the workspace runs (it opens as a terminal replay)", async () => {
+    await render([reuse("sOne")], [sess("sOne", { kind: "shell" })]);
+    expect((await openMenu()).disabled).toBe(false);
+  });
+});
+
+describe("row interaction", () => {
+  const press = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+
+  it("a key on a menu item does not toggle the run history through the row", async () => {
+    await render([reuse("sOne")], [sess("sOne")]);
+    const item = await openMenu();
+    await act(async () => void press(item, "Enter"));
+    expect(host.querySelector(".sched-runs")).toBeNull();
+  });
+
+  it("a key on the row itself still toggles it", async () => {
+    await render([reuse("sOne")], [sess("sOne")]);
+    await act(async () => void press(host.querySelector(".sched-main")!, "Enter"));
+    expect(host.querySelector(".sched-runs")).not.toBeNull();
+  });
+
+  it("the successor link does not toggle the history; the rest of the warning does", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await act(async () => host.querySelector<HTMLElement>(".sched-target-state .md-session-link")!.click());
+    expect(host.querySelector(".sched-runs")).toBeNull();
+    await act(async () => host.querySelector<HTMLElement>(".sched-target-badge")!.click());
+    expect(host.querySelector(".sched-runs")).not.toBeNull();
+  });
+});
+
+describe("what the shelf says over time", () => {
+  afterEach(() => vi.useRealTimers());
+  const later = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  it("retries a shelf read that failed once the workspace answers again", async () => {
+    vi.useFakeTimers();
+    await render([reuse("sOne")], [], { error: "503" });
+    expect(badge()).toBeNull();
+    apiMock.mockResolvedValue({ sessions: [sess("sOne")] });
+    await later(61_000);
+    expect(badge()?.textContent).toBe(t("sched.target_archived"));
+  });
+
+  it("drops 'archived' once the session is deleted from the shelf", async () => {
+    vi.useFakeTimers();
+    await render([reuse("sOne")], [], { sessions: [sess("sOne")] });
+    expect(badge()?.textContent).toBe(t("sched.target_archived"));
+    apiMock.mockResolvedValue({ sessions: [] });
+    await later(61_000);
+    expect(badge()?.textContent).toBe(t("sched.target_gone"));
+  });
+
+  it("never shows another tenant's shelf for a target of the same name", async () => {
+    await render([reuse("sOne")], [], { sessions: [sess("sOne")] });
+    expect(badge()?.textContent).toBe(t("sched.target_archived"));
+    // The new tenant's shelf never answers: the old answer must not stand in for it.
+    apiMock.mockReturnValue(new Promise(() => {}));
+    await act(async () => useTenantStore.setState({ tenant: "other" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(badge()).toBeNull();
+  });
+});
+
+describe("what a fire does with an archived target", () => {
+  it("a managed reuse recreates even when the policy says fail", async () => {
+    await render([{ ...reuse("x"), reuse_target: undefined, reuse_session: "sAdopted", missing_target_policy: "fail" }], [], {
+      sessions: [sess("sAdopted")],
+    });
+    expect(badge()?.getAttribute("title")).toBe(t("sched.target_archived_recreate", { name: "sAdopted" }));
   });
 });
 
 describe("assistant target and the detail modal", () => {
-  const assistant = (slug: string) => ({ ...reuse("x"), session_mode: "assistant", reuse_target: slug });
+  const uuid = "6f1c0a52-aaaa-bbbb-cccc-000000000001";
+  const assistant = (extra: Record<string, unknown>) => ({ ...reuse("x"), session_mode: "assistant", reuse_target: undefined, ...extra });
 
-  it("badges a conversation that is no longer in the list, once the list has loaded", async () => {
-    chatList.mockResolvedValue({ conversations: [{ id: "c1", slug: "azzzzzz", title: "other" }] });
-    await render([assistant("abcdefg")], []);
-    expect(badge()?.textContent).toBe(t("sched.target_gone"));
+  it("an assistant schedule without a reuse target resolves its owner conversation by id, and opens it", async () => {
+    chatList.mockResolvedValue({ conversations: [{ id: uuid, slug: "abcdefg", title: "mine" }] });
+    await render([assistant({ owner_conv: uuid })], []);
+    expect(badge()).toBeNull();
+    const item = await openMenu();
+    expect(item.disabled).toBe(false);
+    await act(async () => item.click());
+    expect(openChatMock).toHaveBeenCalledWith(uuid);
   });
 
-  it("shows nothing for a conversation that exists", async () => {
-    chatList.mockResolvedValue({ conversations: [{ id: "c1", slug: "abcdefg", title: "mine" }] });
-    await render([assistant("abcdefg")], []);
+  it("a reuse target given as a slug opens the conversation's id", async () => {
+    chatList.mockResolvedValue({ conversations: [{ id: uuid, slug: "abcdefg", title: "mine" }] });
+    await render([assistant({ reuse_target: "abcdefg" })], []);
+    await act(async () => (await openMenu()).click());
+    expect(openChatMock).toHaveBeenCalledWith(uuid);
+  });
+
+  it("badges a conversation that is not in the list, in words about the conversation list", async () => {
+    chatList.mockResolvedValue({ conversations: [{ id: "c1", slug: "azzzzzz", title: "other" }] });
+    await render([assistant({ owner_conv: uuid })], []);
+    expect(badge()?.textContent).toBe(t("sched.target_gone"));
+    expect(badge()?.getAttribute("title")).toBe(t("sched.target_conv_gone_hint", { name: uuid }));
+    expect((await openMenu()).disabled).toBe(true);
+  });
+
+  it("claims nothing about a conversation while the workspace is stopped", async () => {
+    useWorkspaceStore.setState({ state: "stopped" });
+    chatList.mockResolvedValue({ conversations: [] });
+    await render([assistant({ owner_conv: uuid })], []);
     expect(badge()).toBeNull();
+  });
+
+  it("asks for the conversation list again after a failed first read", async () => {
+    vi.useFakeTimers();
+    chatList.mockRejectedValueOnce(new Error("502")).mockResolvedValue({ conversations: [{ id: uuid, slug: "abcdefg", title: "mine" }] });
+    await render([assistant({ owner_conv: uuid })], []);
+    expect(badge()).toBeNull();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(16_000)));
+    expect(chatList).toHaveBeenCalledTimes(2);
     expect((await openMenu()).disabled).toBe(false);
+    vi.useRealTimers();
   });
 
   it("repeats the state in the detail modal next to the target", async () => {
@@ -191,5 +345,19 @@ describe("assistant target and the detail modal", () => {
     const dl = document.querySelector(".sched-dl")!;
     expect(dl.textContent).toContain(t("sched.f_target_state"));
     expect(dl.querySelector(".sched-target-badge")?.textContent).toBe(t("sched.target_archived"));
+  });
+
+  it("judges the modal's target from the copy it shows, not from the row that moved on", async () => {
+    vi.useFakeTimers();
+    await render([reuse("sOne", { missing_target_policy: "fail" })], [sess("sTwo")], { sessions: [sess("sOne")] });
+    await act(async () => host.querySelector<HTMLButtonElement>(".sched-menu-btn")!.click());
+    const detail = [...document.querySelectorAll<HTMLButtonElement>(".ui-menu-item")].find((b) => b.textContent?.includes(t("sched.detail")))!;
+    await act(async () => detail.click());
+    // Another tab re-pins the schedule to a live session; the poll brings the new row in.
+    scheduleList.mockResolvedValue([reuse("sTwo", { missing_target_policy: "fail" })]);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(16_000)));
+    const modalBadge = document.querySelector(".sched-dl .sched-target-badge");
+    expect(modalBadge?.getAttribute("title")).toBe(t("sched.target_archived_fail", { name: "sOne" }));
+    vi.useRealTimers();
   });
 });

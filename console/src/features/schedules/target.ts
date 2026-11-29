@@ -1,45 +1,46 @@
-// Pure helpers for a schedule's target session: which session a row's "Open target session"
-// leads to, and whether that target can still run. No React, no fetch — the section reads the
-// session lists and passes them in, so every state is table-testable.
-import type { Session } from "../../types/session.ts";
+// Pure helpers for a schedule's target: which session or conversation a row's "Open target session"
+// leads to, whether that target can still run, and why an item that cannot open is disabled. No
+// React, no fetch — the section reads the lists and passes them in, so every state is table-testable.
 import { t } from "../../lib/i18n/index.ts";
+import type { ConversationMeta } from "../../types/chat.ts";
+import type { Session } from "../../types/session.ts";
+import { sessionOpenable } from "../sessions/sessionOpenable.ts";
 import type { ScheduleDTO } from "./read.ts";
 
-/** An assistant fire records the CONVERSATION slug ("a" + 6 chars) instead of a session name. */
-export const CONV_SLUG_RE = /^a[a-z2-7]{6}$/;
-
+/** What a reuse or assistant schedule acts on at its next fire. A new-mode schedule has no target of
+ * its own; its menu item looks up the newest run's session when it is used. */
 export interface ScheduleTarget {
-  /** A session name, or a conversation slug when `conv` is set. */
+  /** A session name; for an assistant schedule a conversation slug or id. */
   name: string;
   conv: boolean;
-  /** Whether a bad state of this target is badged on the row. Only a reuse / assistant target is
-   * the thing the next fire acts on; a new-mode schedule's latest run is just where to look. */
-  watched: boolean;
 }
 
-/** The target the row menu opens, or null when there is none to name (a new-mode schedule that has
- * not run yet, or an assistant schedule with no conversation recorded). `latestRun` is the session
- * of the newest run, which only a new-mode schedule uses. */
-export function scheduleTarget(s: ScheduleDTO, latestRun?: string): ScheduleTarget | null {
+export function scheduleTarget(s: ScheduleDTO): ScheduleTarget | null {
   if (s.session_mode === "reuse") {
     const name = s.reuse_session || s.reuse_target;
-    return name ? { name, conv: false, watched: true } : null;
+    return name ? { name, conv: false } : null;
   }
   if (s.session_mode === "assistant") {
+    // owner_conv is the conversation's id (the operator stamps it on every schedule it creates);
+    // reuse_target, when set, is a slug or an id.
     const name = s.reuse_target || s.owner_conv;
-    return name ? { name, conv: CONV_SLUG_RE.test(name), watched: true } : null;
+    return name ? { name, conv: true } : null;
   }
-  if (s.session_mode === "new" && latestRun) return { name: latestRun, conv: CONV_SLUG_RE.test(latestRun), watched: false };
   return null;
 }
 
+/** The conversation a target names, by id or slug. */
+export function findConv(convs: ConversationMeta[] | null, name: string): ConversationMeta | undefined {
+  return (convs ?? []).find((c) => c.id === name || c.slug === name);
+}
+
 /** What a target is now.
- *  live      — on the session list (or the conversation list) and nothing to warn about
- *  archived  — on the shelf: a fire skips it or replaces it, per missing_target_policy
+ *  live      — on the session list (or the conversation list)
+ *  archived  — on the shelf: the next fire skips it or replaces it
  *  handed    — the conversation moved to another agent; `to` is the successor
  *  gone      — neither live nor shelved
- *  unknown   — not enough read yet (a list not loaded, the shelf unreadable on a stopped
- *              workspace): nothing is claimed
+ *  unknown   — not enough read yet (a list not loaded, the shelf unreadable, the workspace stopped):
+ *              nothing is claimed
  *  none      — the schedule names no target */
 export type TargetState =
   | { kind: "live" }
@@ -55,15 +56,15 @@ export interface TargetLists {
   sessionsLoaded: boolean;
   /** The archived shelf; null = not read, or unreadable. */
   archived: Session[] | null;
-  /** Conversation slugs the member has; null = not loaded. */
-  convSlugs: string[] | null;
+  /** The member's conversations; null = not loaded (or not trusted, e.g. the workspace is stopped). */
+  convs: ConversationMeta[] | null;
 }
 
 export function deriveTargetState(target: ScheduleTarget | null, l: TargetLists): TargetState {
   if (!target) return { kind: "none" };
   if (target.conv) {
-    if (!l.convSlugs) return { kind: "unknown" };
-    return l.convSlugs.includes(target.name) ? { kind: "live" } : { kind: "gone" };
+    if (!l.convs) return { kind: "unknown" };
+    return findConv(l.convs, target.name) ? { kind: "live" } : { kind: "gone" };
   }
   if (!l.sessionsLoaded) return { kind: "unknown" };
   const live = l.sessions.find((x) => x.name === target.name);
@@ -87,10 +88,15 @@ export function targetsToShelve(targets: (ScheduleTarget | null)[], sessions: Se
   return [...out];
 }
 
-/** Why a target cannot be opened or run, in words, or null when nothing is wrong. `policy` is the
- * schedule's missing_target_policy: it decides what a fire does with an archived target (the
- * Control Plane's default is recreate). */
-export function targetReason(st: TargetState, target: ScheduleTarget | null, policy: string | undefined): string | null {
+/** What a fire does with a target that is gone. The Control Plane applies missing_target_policy=fail
+ * only to a schedule with a fixed (pinned) reuse_target; a managed reuse, which adopted its session
+ * on the first run, always starts a new one. */
+export function missingPolicy(s: ScheduleDTO): "fail" | "recreate" {
+  return s.session_mode === "reuse" && s.reuse_target && s.missing_target_policy === "fail" ? "fail" : "recreate";
+}
+
+/** Why a target cannot be opened or run, in words, or null when nothing is wrong. */
+export function targetReason(st: TargetState, target: ScheduleTarget | null, policy: "fail" | "recreate"): string | null {
   const name = target?.name ?? "";
   switch (st.kind) {
     case "none":
@@ -98,13 +104,39 @@ export function targetReason(st: TargetState, target: ScheduleTarget | null, pol
     case "unknown":
       return t("sched.target_unknown");
     case "archived":
-      if (target && !target.watched) return t("sched.target_run_archived", { name });
       return t(policy === "fail" ? "sched.target_archived_fail" : "sched.target_archived_recreate", { name });
     case "handed":
       return t("sched.target_handed_hint", { name });
     case "gone":
-      return t("sched.target_gone_hint", { name });
+      return t(target?.conv ? "sched.target_conv_gone_hint" : "sched.target_gone_hint", { name });
     default:
       return null;
   }
+}
+
+/** Why the row menu's item cannot open the target (null = it can). A session on the list is still
+ * only openable when openSessionFromList would route it somewhere — a stopped session with no
+ * transcript and no working folder is not, nor any stopped one while the workspace is. */
+export function openBlockedReason(
+  target: ScheduleTarget | null,
+  st: TargetState,
+  session: Session | undefined,
+  running: boolean,
+  policy: "fail" | "recreate",
+): string | null {
+  if (st.kind !== "live" && st.kind !== "handed") return targetReason(st, target, policy);
+  if (target && !target.conv && !(session && sessionOpenable(session, running))) {
+    return t("sched.target_not_openable", { name: target.name });
+  }
+  return null;
+}
+
+/** The session of the newest run that drove one, by fired time (the API's order is not relied on). */
+export function latestRunSession(runs: { fired_at: string; session?: string }[]): string | undefined {
+  let best: { fired_at: string; session?: string } | undefined;
+  for (const r of runs) {
+    if (!r.session) continue;
+    if (!best || Date.parse(r.fired_at) > Date.parse(best.fired_at)) best = r;
+  }
+  return best?.session;
 }

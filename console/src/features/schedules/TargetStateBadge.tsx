@@ -14,7 +14,7 @@ export function TargetStateBadge({
 }: {
   state: TargetState;
   target: ScheduleTarget | null;
-  policy?: string;
+  policy: "fail" | "recreate";
   link: (name: string) => ReactNode;
 }) {
   const tr = useT();
