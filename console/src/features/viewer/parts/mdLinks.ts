@@ -1,5 +1,5 @@
 // Wiring for the rendered <a> / <img>: external URLs, in-page anchors, repo-relative links.
-import { dirName, baseName, isExternalUrl, resolveMarkdownFileTarget } from "../../../lib/filemeta.ts";
+import { dirName, baseName, imageFormat, isExternalUrl, resolveMarkdownFileTarget } from "../../../lib/filemeta.ts";
 import { isInternalMediaUrl } from "../sanitize.ts";
 import { api, downloadURL } from "../../../core/api/client.ts";
 import { t } from "../../../lib/i18n/index.ts";
@@ -68,10 +68,14 @@ async function openRepoTarget(
   onOpenDir?: (p: string) => void,
   onError?: (message: string) => void,
   openInNew = false,
+  onOpenImage?: (url: string, path: string) => void,
 ) {
   const type = await statRepoTarget(target.path, onError);
   if (!type) return;
   if (type === "dir") onOpenDir?.(target.path);
+  // A plain click on a picture is a quick look (lightbox), not a pane; the caller passes
+  // onOpenImage only for that case, so a modified click still lands in the File pane.
+  else if (onOpenImage && imageFormat(target.path)) onOpenImage(downloadURL(target.path), target.path);
   else if (onOpenFile) onOpenFile(target.path, target.line, target.column, openInNew);
   else onError?.(t("view.cannot_open_from_here", { path: target.path }));
 }
@@ -86,6 +90,7 @@ export function wireLinks(
   onError?: (message: string) => void,
   openMenu?: OpenPathLinkMenu,
   preview?: PreviewLinkWiring,
+  onOpenImage?: (url: string, path: string) => void,
 ) {
   el.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((a) => {
     const href = a.getAttribute("href") || "";
@@ -146,9 +151,9 @@ export function wireLinks(
         : t("view.open_in_pane", { path: target.path });
       a.setAttribute("aria-label", t("view.open_in_pane_aria", { label: a.textContent || target.path }));
     }
-    const openTarget = (openInNew: boolean) => {
+    const openTarget = (openInNew: boolean, plain = false) => {
       const resolved = resolveMarkdownFileTarget(href, basePath, baseDir);
-      if (resolved) openRepoTarget(resolved, onOpenFile, onOpenDir, onError, openInNew);
+      if (resolved) openRepoTarget(resolved, onOpenFile, onOpenDir, onError, openInNew, plain ? onOpenImage : undefined);
       else onError?.(t("view.cannot_resolve_link", { href }));
     };
     // A context menu only where files can be opened from here (the shared view has no
@@ -179,7 +184,8 @@ export function wireLinks(
       e.preventDefault();
       if (menu?.clickSwallowed()) return; // the lift of the long press that opened the menu
       const mouse = e as MouseEvent;
-      openTarget(mouse.ctrlKey || mouse.metaKey);
+      const modified = mouse.ctrlKey || mouse.metaKey;
+      openTarget(modified, !modified);
     });
     a.addEventListener("auxclick", (e) => {
       if (e.button !== 1) return;
