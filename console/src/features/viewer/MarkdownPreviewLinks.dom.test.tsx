@@ -163,6 +163,12 @@ describe("MarkdownView previewLinks", () => {
     act(() => {
       pv()[0].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
       expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenLastCalledWith(previewURL(8080, "/a"), "_blank", "noopener");
+    });
+    act(() => {
+      pv()[0].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }));
+      expect(open).toHaveBeenCalledTimes(2); // no pane, no domain: Ctrl-click falls back to the same preview
+      expect(open).toHaveBeenLastCalledWith(previewURL(8080, "/a"), "_blank", "noopener");
     });
     usePreviewStore.setState({
       scope: currentScope(),
@@ -175,15 +181,20 @@ describe("MarkdownView previewLinks", () => {
     act(() => {
       pv()[0].dispatchEvent(new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }));
       expect(openTargetInNew).toHaveBeenCalledTimes(0); // pane unavailable: the default opens instead
-      expect(open).toHaveBeenCalledTimes(3);
+      expect(open).toHaveBeenCalledTimes(4);
     });
   });
 
-  it("opens the pane on a plain click by default, and a new layout tab on Ctrl/⌘ and middle click", async () => {
+  it("opens the lightweight preview on a plain click, and a new layout tab pane on Ctrl/⌘ and middle click", async () => {
     await render("http://localhost:8080/a", { previewLinks: true });
-    await click(pv()[0]);
-    // Without a preview domain the pane is the default target.
-    expect(openTarget).toHaveBeenCalledWith({ content: { kind: "browser", port: 8080, path: "/a" } });
+    // Synchronous: window.open must run inside the click (popup blockers), pane available or not.
+    act(() => {
+      pv()[0].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledWith(previewURL(8080, "/a"), "_blank", "noopener");
+    });
+    // Without a preview domain a link takes the lightweight preview, not the pane.
+    expect(openTarget).not.toHaveBeenCalled();
     await click(pv()[0], { ctrlKey: true });
     expect(openTargetInNew).toHaveBeenLastCalledWith({ content: { kind: "browser", port: 8080, path: "/a" } }, true);
     await act(async () => {
@@ -192,7 +203,7 @@ describe("MarkdownView previewLinks", () => {
       await Promise.resolve();
     });
     expect(openTargetInNew).toHaveBeenCalledTimes(2);
-    expect(open).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it("opens the subdomain of a listed port when the preview state is held", async () => {
@@ -231,6 +242,10 @@ describe("MarkdownView previewLinks", () => {
     expect(ev.defaultPrevented).toBe(true);
     expect(document.body.querySelector(".port-menu")).not.toBeNull();
     expect(document.body.querySelectorAll(".port-menu-item").length).toBeGreaterThanOrEqual(4);
+    // The "default" mark sits on what a plain click opens: the lightweight preview, not the pane.
+    const marked = [...document.body.querySelectorAll(".port-menu-item.is-default")];
+    expect(marked).toHaveLength(1);
+    expect(marked[0].textContent).toContain(t("portopen.target.light"));
     await act(async () => root.render(<div />));
     const plain = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
     await render("http://localhost:8080/", { previewLinks: true });
@@ -257,7 +272,7 @@ describe("MarkdownView previewLinks", () => {
       useSessionsStore.setState({ sessions: [] });
     });
     await click(pv()[1]);
-    expect(openTarget).toHaveBeenCalled();
+    expect(open).toHaveBeenCalled();
   });
 
   describe("inline code of an idle port (#2426)", () => {
@@ -298,7 +313,7 @@ describe("MarkdownView previewLinks", () => {
       expect(codes()).toEqual(["http://localhost:8080/", "http://localhost:9090/"]);
       await setSessions([9090]);
       await click(pv()[0]);
-      expect(openTarget).toHaveBeenCalledTimes(1); // the relinked anchor is wired once
+      expect(open).toHaveBeenCalledTimes(1); // the relinked anchor is wired once
     });
 
     it("keeps the whole URL one link when its path holds a session slug and the port appears later", async () => {
