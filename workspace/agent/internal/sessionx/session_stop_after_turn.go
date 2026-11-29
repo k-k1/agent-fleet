@@ -117,7 +117,7 @@ func cancelStopArmOnNewPrompt(name string) {
 	if !ok {
 		return
 	}
-	if rearmOverSpendCap(m) {
+	if rearmOverSpendCap(m, false) {
 		return
 	}
 	if m.StopAfterTurnAt == "" {
@@ -131,7 +131,11 @@ func cancelStopArmOnNewPrompt(name string) {
 // An Agent notice takes this half alone. A stop by the budget clears the arm and keeps the hit, so
 // a notice into a session a watch started again finds no arm; without this its turn would run on
 // unbudgeted, since the budget sweep arms nothing new for a hit it has already acted on.
-func rearmOverSpendCap(m session.Meta) bool {
+//
+// keepLive leaves a live arm as it is, owner and all: a notice is sent only into a session with
+// no live arm, so one found now was set during the send (by the member, or the budget sweep), and
+// taking it over would make a member's own arm go away when the budget is raised.
+func rearmOverSpendCap(m session.Meta, keepLive bool) bool {
 	if !overSpendCapArmed(m) {
 		return false
 	}
@@ -139,6 +143,9 @@ func rearmOverSpendCap(m session.Meta) bool {
 	// cleared the hit, and re-arming then would stop a session the user just let go on.
 	UpdateSessionMeta(m.Name, func(c *session.Meta) bool {
 		if !overSpendCapArmed(*c) {
+			return false
+		}
+		if _, live := session.StopArmedAt(*c, time.Now()); keepLive && live {
 			return false
 		}
 		c.StopAfterTurnAt = time.Now().Format(time.RFC3339)

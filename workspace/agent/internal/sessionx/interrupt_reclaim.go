@@ -309,8 +309,9 @@ func armLateWatch(name, pane, own string) {
 //
 // erase is false for a send nobody at the Console typed (Agent notices, the chat bridge, the
 // auto-resumes): the box may hold the only copy of the stopped prompt (own, with the transcript
-// still empty), and nobody would be shown it. Any text then refuses the send and leaves the entry
-// for the member's next send to settle; only an empty box consumes it.
+// still empty), and nobody would be shown it. Any text then refuses the send, and the entry is
+// never consumed: the prompt can still come back after an empty look (the send may yet be refused
+// by a later check, or the restore lands after it), and the member's next send settles it.
 func lateRestoredBlocks(name, pane string, erase bool) bool {
 	v, ok := lateWatch.Load(name)
 	if !ok {
@@ -322,7 +323,9 @@ func lateRestoredBlocks(name, pane string, erase bool) bool {
 	}
 	captured := reclaimCapture(pane)
 	if composerEmpty(captured) {
-		lateWatch.CompareAndDelete(name, v)
+		if erase {
+			lateWatch.CompareAndDelete(name, v)
+		}
 		return false
 	}
 	if !erase {

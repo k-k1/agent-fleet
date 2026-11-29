@@ -113,18 +113,17 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 		return err
 	}
 	defer unlock()
-	// Read again under the lock, as submitPromptTUI does: a send that held the pane meanwhile may
-	// have started a turn that is now showing a permission or plan dialog, or an arm was set.
-	if err := injectRefusal(name, origin); err != nil {
-		return err
-	}
 	// The baseline is taken before the input lands, as submitPromptTUI does: without it a poll
 	// within the settle window could read the previous turn's end off a hook-less kind's source
 	// and stamp it as this turn's.
 	pre := captureTurnMark(name)
-	if err := typeLineAndSubmit(name, pane, prompt); err != nil {
+	// The state is read again as the last step before the text goes out, after every wait on the
+	// way (the terminal lock, the turn mark's source, the paste buffer): a send that held the pane
+	// may have started a turn now showing a permission or plan dialog, or an arm was set.
+	guard := func() error { return injectRefusal(name, origin) }
+	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
 		if errors.Is(err, errPromptNotTyped) {
-			return err
+			return unwrapRefusal(err)
 		}
 		if agentNotice(origin) {
 			// The text may have reached the session. Every notice caller retries an error, and a
@@ -149,10 +148,22 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 	return nil
 }
 
+// unwrapRefusal returns the guard's own refusal out of typeLineAndSubmitGuarded's wrapping, so a
+// caller sees errInjectStopArmed or a pending dialog exactly as from the first look; any other
+// failure is returned as it is.
+func unwrapRefusal(err error) error {
+	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed} {
+		if errors.Is(err, r) {
+			return r
+		}
+	}
+	return err
+}
+
 // injectRefusal is the state injectSessionPrompt refuses on: a pending interaction (typed text
 // mis-answers it), and for an Agent notice a live stop-after-turn arm. It is read once before the
 // pane is resolved and again immediately before the send, because a wait in between (the terminal
-// lock, a Managed resume) can outlast the first reading.
+// lock and the turn mark, a Managed resume) can outlast the first reading.
 func injectRefusal(name string, origin agents.Origin) error {
 	if st := promptBlocker(name); st != "" {
 		if st == "question" {
@@ -177,11 +188,11 @@ func stopArmLive(name string) bool {
 }
 
 // rearmAfterNotice is what an Agent notice does to the arm once it went out: never release one
-// (an arm set after the last look survives), but re-arm a session over its spend cap, as any
-// new turn does (rearmOverSpendCap).
+// (an arm set after the last look survives, whoever set it), but arm a session over its spend
+// cap that has none, as any new turn does (rearmOverSpendCap).
 func rearmAfterNotice(name string) {
 	if m, ok := session.ReadMeta(name); ok {
-		rearmOverSpendCap(m)
+		rearmOverSpendCap(m, true)
 	}
 }
 

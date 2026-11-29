@@ -5,8 +5,12 @@ package sessionx
 // shared-copy): the composer guards, the ambiguous Enter, and the stop-after-turn arm.
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -393,5 +397,234 @@ func TestManagedNoticeRefusedByAnArmSetDuringTheResume(t *testing.T) {
 	}
 	if d.h.got != 0 {
 		t.Fatalf("sends = %d, want none", d.h.got)
+	}
+}
+
+// overBudget marks name as stopped by its budget: a hit kept, no arm.
+func overBudget(t *testing.T, name string) {
+	t.Helper()
+	if _, ok := UpdateSessionMeta(name, func(m *session.Meta) bool {
+		m.SpendCapUSD, m.SpendCapHitAt = 5, time.Now().Add(-time.Hour).Format(time.RFC3339)
+		m.StopAfterTurnAt, m.SpendCapArmAt, m.SpendCapArmPrev = "", "", ""
+		return true
+	}); !ok {
+		t.Fatal("budget")
+	}
+}
+
+func budgetArmed(t *testing.T, name string) {
+	t.Helper()
+	m, _ := session.ReadMeta(name)
+	if _, armed := session.StopArmedAt(m, time.Now()); !armed || m.SpendCapArmAt != m.StopAfterTurnAt {
+		t.Fatalf("arm = %q, budget arm = %q; want a live arm the budget owns", m.StopAfterTurnAt, m.SpendCapArmAt)
+	}
+}
+
+// The budget re-arm on the Managed path, and after an Enter whose outcome is unknown (the text
+// may have started a turn).
+func TestNoticeReArmsOverBudgetOnEveryPath(t *testing.T) {
+	t.Run("managed", func(t *testing.T) {
+		h, m := useOriginFake(t, "notice_budget_managed")
+		overBudget(t, m.Name)
+		if err := injectSessionPrompt(m.Name, "a watch fired", noticeOrigin); err != nil {
+			t.Fatal(err)
+		}
+		h.next(t)
+		budgetArmed(t, m.Name)
+	})
+	t.Run("unknown enter", func(t *testing.T) {
+		failingTmux(t, true, "server exited unexpectedly")
+		name := "notice_budget_enter"
+		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
+		overBudget(t, name)
+		if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != nil {
+			t.Fatalf("inject = %v, want nil (counted as sent)", err)
+		}
+		budgetArmed(t, name)
+	})
+}
+
+// A member who arms the stop while a notice is on its way into a session over its budget keeps
+// that arm as their own: the notice's budget re-arm does not take it over, so raising the budget
+// afterwards does not drop it.
+func TestNoticeBudgetReArmKeepsTheMembersArm(t *testing.T) {
+	name := "notice_budget_member"
+	d := useArmingDriver(t, name)
+	overBudget(t, name)
+	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != nil {
+		t.Fatal(err)
+	}
+	if d.h.got != 1 {
+		t.Fatalf("sends = %d", d.h.got)
+	}
+	armed := stopArm(name)
+	if m, _ := session.ReadMeta(name); armed == "" || m.SpendCapArmAt != "" {
+		t.Fatalf("arm = %q, budget arm = %q; want the member's arm, not the budget's", armed, m.SpendCapArmAt)
+	}
+	if _, ok := setSpendCap(name, 50, session.Spend{USD: 6}); !ok {
+		t.Fatal("raise")
+	}
+	if got := stopArm(name); got != armed {
+		t.Fatalf("arm after raising the budget = %q, want the member's %q", got, armed)
+	}
+}
+
+// swapTmux is a fake tmux that, once it has answered trigger, replaces itself with a file that
+// cannot be executed: every later call fails in fork/exec, before tmux runs at all.
+func swapTmux(t *testing.T, trigger string) string {
+	t.Helper()
+	bin := t.TempDir()
+	logPath := filepath.Join(bin, "tmux.log")
+	garbage := filepath.Join(t.TempDir(), "garbage")
+	if err := os.WriteFile(garbage, []byte("\x00\x01\x02 not a program\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
+case "$1" in
+  has-session) ;;
+  list-panes) printf '1 %%7\n' ;;
+  capture-pane) printf '\n' ;;
+  load-buffer) /bin/cat > /dev/null ;;
+esac
+[ "$1" = "$SWAP_ON" ] && /bin/mv "$SWAP_GARBAGE" "$0"
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("TMUX_TEST_LOG", logPath)
+	t.Setenv("SWAP_ON", trigger)
+	t.Setenv("SWAP_GARBAGE", garbage)
+	t.Setenv("AGENT_INPUT_SUBMIT_DELAY_MS", "0")
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
+	isolateAgentConfigDirs(t)
+	return logPath
+}
+
+// A tmux that could not even be started for the text typed nothing: retried. One that could not
+// be started for the Enter leaves the text in a live box: counted as sent, since a retry would
+// type a second copy after it.
+func TestNoticeTmuxThatNeverStarted(t *testing.T) {
+	t.Run("text", func(t *testing.T) {
+		swapTmux(t, "list-panes")
+		name := "notice_exec_text"
+		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
+		if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); !errors.Is(err, errPromptNotTyped) {
+			t.Fatalf("inject = %v, want errPromptNotTyped", err)
+		}
+	})
+	t.Run("enter", func(t *testing.T) {
+		logPath := swapTmux(t, "send-keys")
+		name := "notice_exec_enter"
+		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
+		if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != nil {
+			t.Fatalf("inject = %v, want nil (counted as sent)", err)
+		}
+		if got := typed(t, logPath); got != "-l -- a watch fired" {
+			t.Fatalf("keys = %v, want the text typed and the Enter never run", got)
+		}
+	})
+}
+
+// How a failed tmux call is sorted: nothing ran only when tmux never started or said the pane is
+// gone; a timeout is unknown whatever the output says, and an Enter that never started is unknown.
+func TestTmuxFailureSorting(t *testing.T) {
+	garbage := filepath.Join(t.TempDir(), "garbage")
+	if err := os.WriteFile(garbage, []byte("\x00\x01\x02\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, forkErr := exec.Command(garbage).CombinedOutput()
+	_, missingErr := exec.Command(filepath.Join(t.TempDir(), "absent")).CombinedOutput()
+	gone := []byte("can't find pane: %7")
+	timeout := fmt.Errorf("tmux send-keys timed out (outcome unknown): %w", context.DeadlineExceeded)
+	exit1 := &exec.ExitError{}
+	for _, tc := range []struct {
+		name        string
+		err         error
+		out         []byte
+		text, enter bool // errPromptNotTyped from textErr / enterErr
+	}{
+		{"fork/exec failed", forkErr, nil, true, false},
+		{"binary missing", missingErr, nil, true, false},
+		{"pane gone", exit1, gone, true, true},
+		{"timeout with a pane-gone message", timeout, gone, false, false},
+		{"plain exit 1", exit1, []byte("something else"), false, false},
+	} {
+		if got := errors.Is(textErr(tc.err, tc.out), errPromptNotTyped); got != tc.text {
+			t.Errorf("%s: text not typed = %v, want %v (err %v)", tc.name, got, tc.text, tc.err)
+		}
+		if got := errors.Is(enterErr(tc.err, tc.out), errPromptNotTyped); got != tc.enter {
+			t.Errorf("%s: enter not typed = %v, want %v", tc.name, got, tc.enter)
+		}
+	}
+}
+
+// An arm set while the paste buffer loads (the last wait before a multi-line notice reaches the
+// pane) refuses the notice: no paste, no Enter.
+func TestNoticeRefusedByAnArmSetWhileTheBufferLoads(t *testing.T) {
+	bin := t.TempDir()
+	logPath := filepath.Join(bin, "tmux.log")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
+case "$1" in
+  has-session) ;;
+  list-panes) printf '1 %%7\n' ;;
+  capture-pane) printf '\n' ;;
+  load-buffer) /bin/cat > /dev/null; /bin/cp "$ARMED_META" "$META_PATH" ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("TMUX_TEST_LOG", logPath)
+	t.Setenv("AGENT_INPUT_SUBMIT_DELAY_MS", "0")
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
+	isolateAgentConfigDirs(t)
+	name := "notice_arm_paste"
+	m := session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex}
+	session.WriteMeta(m)
+	armed := filepath.Join(t.TempDir(), "armed.json")
+	m.StopAfterTurnAt = time.Now().Format(time.RFC3339)
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(armed, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ARMED_META", armed)
+	t.Setenv("META_PATH", session.MetaPath(name))
+	if err := injectSessionPrompt(name, "a watch fired\nwith a second line", noticeOrigin); !errors.Is(err, errInjectStopArmed) {
+		t.Fatalf("inject = %v, want errInjectStopArmed", err)
+	}
+	got, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(got), "load-buffer") {
+		t.Fatalf("tmux log = %q, want the buffer loaded (the paste path)", got)
+	}
+	if strings.Contains(string(got), "paste-buffer") || strings.Contains(string(got), "Enter") {
+		t.Fatalf("tmux log = %q, want no paste and no Enter", got)
+	}
+}
+
+// An empty box after a stop lets an automatic send go out, but the late-restore entry stays: the
+// stopped prompt can still come back after that look, and the member's next send settles it.
+func TestNoticeKeepsTheLateWatchOnAnEmptyBox(t *testing.T) {
+	name := "notice_late_empty"
+	logPath := noticePane(t, name)
+	stubNoticePane(t, func() string { return paneEmpty })
+	t.Cleanup(func() { lateWatch.Delete(name) })
+	armLateWatch(name, "%7", "SLOW 再レビュー")
+	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != nil {
+		t.Fatalf("inject = %v", err)
+	}
+	if got := typed(t, logPath); !strings.Contains(got, "a watch fired") {
+		t.Fatalf("keys = %v, want the notice typed", got)
+	}
+	if _, kept := lateWatch.Load(name); !kept {
+		t.Fatal("the late-restore entry was consumed by an automatic send")
 	}
 }

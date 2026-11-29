@@ -983,7 +983,13 @@ func rememberCodexTUIMode(name, prompt string, keys []string) {
 // as a plain Go call (no HTTP round trip) for server-side orchestration (e.g.
 // disconnectRemoteControl's /remote-control, deliverInitialPrompt's launch task).
 func typeLineAndSubmit(name, pane, text string) error {
-	if err := typePromptText(name, pane, text); err != nil {
+	return typeLineAndSubmitGuarded(name, pane, text, nil)
+}
+
+// typeLineAndSubmitGuarded is typeLineAndSubmit with typePromptText's guard: the last look before
+// the text goes out, after every wait on the way there.
+func typeLineAndSubmitGuarded(name, pane, text string, guard func() error) error {
+	if err := typePromptText(name, pane, text, guard); err != nil {
 		return err
 	}
 	delay := inputSubmitDelay(name)
@@ -1010,8 +1016,7 @@ func typeLineAndSubmit(name, pane, text string) error {
 		if mine != nil {
 			forgetSubmitted(name, *mine)
 		}
-		// A pane that is gone took the typed text with it: nothing reached a live session.
-		return typedErr(err, out)
+		return enterErr(err, out)
 	}
 	return nil
 }
@@ -1051,41 +1056,71 @@ func shapedPrompt(name, text string) string {
 // protocol, which gives the TUI an explicit end-of-paste marker before Enter arrives.
 // Which kinds paste, and for which texts, is agents.PromptPaste; the rest get literal keys.
 // errPromptNotTyped marks a typeLineAndSubmit failure after which nothing reached the session: the
-// paste buffer did not load, or tmux refused the text (tmuxRanNothing). A caller may retry it
-// without risking a second copy.
+// paste buffer did not load, the guard refused (the guard's error is wrapped too), tmux never ran
+// or answered that the pane is gone for the text, or the pane was gone for the Enter. A caller may
+// retry it without risking a second copy.
 var errPromptNotTyped = errors.New("the prompt was not typed")
 
-// tmuxRanNothing reports that a failed tmux call aimed at a pane did nothing there: tmux could not
-// be started, or it answered that the pane, its session or its server is not there. A timeout may
-// have run it, and any other exit is not known to be harmless, so both answer false.
-func tmuxRanNothing(err error, out []byte) bool {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return false
-	}
+// tmuxNeverRan reports that the tmux client was not started at all: the binary could not be
+// found, or the fork/exec failed (a transient EAGAIN arrives as an *os.PathError, not exec.Error).
+func tmuxNeverRan(err error) bool {
 	var ee *exec.Error
 	if errors.As(err, &ee) {
 		return true
+	}
+	var pe *os.PathError
+	return errors.As(err, &pe) && pe.Op == "fork/exec"
+}
+
+// tmuxPaneGone reports that tmux answered that the pane, its session or its server is not there.
+// A timeout may have run the call, so it never counts, whatever the output says.
+func tmuxPaneGone(err error, out []byte) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false
 	}
 	msg := string(out)
 	return strings.Contains(msg, "can't find pane") || tmuxx.SaysAbsent(msg)
 }
 
-// typedErr wraps a failed tmux call that would have typed into the pane: errPromptNotTyped when it
-// ran nothing, the plain failure otherwise.
-func typedErr(err error, out []byte) error {
-	if tmuxRanNothing(err, out) {
+// textErr wraps a failed tmux call that would have typed the text: errPromptNotTyped when it ran
+// nothing (never started, or no pane to type into), the plain failure otherwise.
+func textErr(err error, out []byte) error {
+	if tmuxNeverRan(err) || tmuxPaneGone(err, out) {
 		return fmt.Errorf("%w: %w: %s", errPromptNotTyped, err, out)
 	}
 	return fmt.Errorf("%w: %s", err, out)
 }
 
-func typePromptText(name, pane, text string) error {
+// enterErr wraps a failed Enter. Only a pane that is gone took the typed text with it; an Enter
+// that never started leaves the text in a live box, and a retry would type a second copy after it.
+func enterErr(err error, out []byte) error {
+	if !tmuxNeverRan(err) && tmuxPaneGone(err, out) {
+		return fmt.Errorf("%w: %w: %s", errPromptNotTyped, err, out)
+	}
+	return fmt.Errorf("%w: %s", err, out)
+}
+
+// guard, when set, runs immediately before the text reaches the pane (after the paste buffer
+// loaded): an error from it refuses the send with nothing typed, wrapped in errPromptNotTyped.
+func typePromptText(name, pane, text string, guard func() error) error {
 	kind := promptKind(name)
 	t := terminalTraits(kind)
 	text = shapedPrompt(name, text)
+	runGuard := func() error {
+		if guard == nil {
+			return nil
+		}
+		if err := guard(); err != nil {
+			return fmt.Errorf("%w: %w", errPromptNotTyped, err)
+		}
+		return nil
+	}
 	if !pasteNeeded(kind, text) {
+		if err := runGuard(); err != nil {
+			return err
+		}
 		if out, err := tmuxx.CombinedOutput("send-keys", "-t", pane, "-l", "--", text); err != nil {
-			return typedErr(err, out)
+			return textErr(err, out)
 		}
 		return nil
 	}
@@ -1101,11 +1136,15 @@ func typePromptText(name, pane, text string) error {
 		_ = tmuxx.Run("delete-buffer", "-b", buffer)
 		return fmt.Errorf("%w: %w: %s", errPromptNotTyped, err, out)
 	}
+	if err := runGuard(); err != nil {
+		_ = tmuxx.Run("delete-buffer", "-b", buffer)
+		return err
+	}
 	// -p enables bracketed paste when the target TUI requested it; -d removes the
 	// one-shot buffer even after a successful paste.
 	if out, err := tmuxx.CombinedOutput("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane); err != nil {
 		_ = tmuxx.Run("delete-buffer", "-b", buffer)
-		return typedErr(err, out)
+		return textErr(err, out)
 	}
 	return nil
 }
