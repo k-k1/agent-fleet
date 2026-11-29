@@ -218,7 +218,8 @@ export function useElicitView(e: McpElicitation): ElicitView {
     options: (e, ii, fi) => {
       const x = q(ii, fi);
       return e.inputs[ii].fields[fi].options.map((o, oi) => {
-        const own = catalogLabel(e, o.value);
+        // Pressed "Original": the whole card is the server's, our catalogue's labels included.
+        const own = orig && view ? undefined : catalogLabel(e, o.value);
         if (own !== undefined) return { value: o.value, label: own, kind: "catalog" as const };
         const m = x && translated(x.got.options?.[oi]?.label, x.sent.options?.[oi]?.label);
         return m === undefined ? { value: o.value, label: o.label, kind: "server" as const } : { value: o.value, label: m, kind: "model" as const };

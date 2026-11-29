@@ -235,6 +235,32 @@ describe("the MCP confirmation card's translation", () => {
     expect(posts).toEqual([{ id: "e1", action: "accept", choices: { approval_choice: { approval_choice: "SOMETHING_NEW" } } }]);
   });
 
+  it("gives the server's own label for a known Google value once Original is pressed", async () => {
+    listed = [{ ...held, inputs: [{ ...held.inputs[0], fields: [{ ...held.inputs[0].fields[0], options: [{ value: "ALLOW_ONCE", label: "Allow this once" }, { value: "SOMETHING_NEW", label: "Allow for this sender" }] }] }] }];
+    await useMcpElicitStore.getState().refresh();
+    reply = "`Q1.header` どう進めますか？\n\n`Q1.O2.label` この送信者を許可";
+    shownNow = true;
+    await render();
+    expect(rows()[0]).toContain(t("mcpelicit.choice.allow_once"));
+    await click(toggleBtn());
+    expect(rows()).toEqual(["Allow this once", "Allow for this sender"]);
+    await click(toggleBtn());
+    expect(rows()[0]).toContain(t("mcpelicit.choice.allow_once"));
+    expect(rows()[0]).toContain("(ALLOW_ONCE)");
+  });
+
+  it("tells assistive technology which language the toggle has on, in both states", async () => {
+    reply = TRANSLATED;
+    shownNow = true;
+    await render();
+    expect(toggleBtn().getAttribute("aria-pressed")).toBe("true");
+    expect(toggleBtn().title).toBe(t("mirror.translate_off_title"));
+    await click(toggleBtn());
+    expect(toggleBtn().getAttribute("aria-pressed")).toBe("false");
+    expect(toggleBtn().title).toBe(t("mirror.translate_title"));
+    expect(toggleBtn().textContent).toContain(t("mirror.translate"));
+  });
+
   it("shows a translation that is already held by default, without asking for it", async () => {
     reply = TRANSLATED;
     shownNow = false; // held, but not yet switched on
