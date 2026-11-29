@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cifold"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
@@ -57,16 +58,7 @@ type workItemChecksOut struct {
 // settle derives State from the counts. Any failure outranks anything still running: a red job
 // stays red however the rest finish.
 func (c *workItemChecksOut) settle() {
-	switch {
-	case c.Total == 0:
-		c.State = ""
-	case c.Failed > 0:
-		c.State = "failure"
-	case c.Pending > 0:
-		c.State = "pending"
-	default:
-		c.State = "success"
-	}
+	c.State = cifold.Counts{Total: c.Total, Pending: c.Pending, Failed: c.Failed}.State()
 }
 
 // workItemReviewOut is one reviewer's standing on the PR. State is "approved",
@@ -691,28 +683,16 @@ func parseGitHubCheckRuns(body []byte) workItemChecksOut {
 	if err := json.Unmarshal(body, &cr); err != nil {
 		return workItemChecksOut{}
 	}
-	out := workItemChecksOut{}
+	runs := make([]cifold.Run, 0, len(cr.CheckRuns))
 	for _, run := range cr.CheckRuns {
-		out.Total++
-		if strings.ToLower(run.Status) != "completed" {
-			out.Pending++
-			continue
-		}
-		if githubConclusionFailed(run.Conclusion) {
-			out.Failed++
-		}
+		runs = append(runs, cifold.Run{Status: run.Status, Conclusion: run.Conclusion})
 	}
-	out.settle()
-	return out
+	return workItemChecksFrom(cifold.Fold(runs, nil))
 }
 
-// githubConclusionFailed is the set of conclusions that make a check run or workflow run red.
-func githubConclusionFailed(conclusion string) bool {
-	switch strings.ToLower(conclusion) {
-	case "failure", "timed_out", "cancelled", "action_required", "startup_failure", "stale":
-		return true
-	}
-	return false
+// workItemChecksFrom settles shared counts into the panel's payload.
+func workItemChecksFrom(c cifold.Counts) workItemChecksOut {
+	return workItemChecksOut{State: c.State(), Total: c.Total, Failed: c.Failed, Pending: c.Pending}
 }
 
 // --- Bitbucket ----------------------------------------------------------------

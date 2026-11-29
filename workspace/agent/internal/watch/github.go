@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cifold"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
 )
 
@@ -419,28 +420,41 @@ func short(sha string) string {
 	return sha
 }
 
-type checkSummary struct {
-	total       int
-	pending     bool
-	nPending    int // checks not finished; pending is nPending > 0
-	failed      []DataItem
-	fingerprint string
-}
-
+// failedConclusions is the conclusions the notification reading treats as failed, for the PR
+// checks and the Actions source's run.failed alike. It is deliberately not cifold's (which also
+// counts "stale"): widening it would fire events that never fired before.
 var failedConclusions = map[string]bool{
 	"failure": true, "timed_out": true, "cancelled": true, "action_required": true, "startup_failure": true,
 }
 
-// summarizeChecks combines check runs and commit statuses. The fingerprint covers every check's
-// identity, state and completion time, so a re-run on the same commit is a new version.
+// checkSummary keeps two readings of one fetch, on purpose. counts is the shared fold
+// (internal/cifold) behind the row's numbers and state. pending and failed are the notification
+// reading — an exact match on the lower-case values GitHub sends, as the events have always
+// used — which decides busy, checksOK and which of pr.checks.completed / failing / failed fire.
+// Widening the notification reading to cifold's (stale, expected, unknown or upper-case values)
+// would add or suppress events, so only the counts moved.
+type checkSummary struct {
+	total       int
+	counts      cifold.Counts
+	pending     bool
+	failed      []DataItem
+	fingerprint string
+}
+
+// summarizeChecks combines check runs and commit statuses. What counts as pending or failed in
+// the row is internal/cifold's, shared with the work-item panel and the rail. The panel's extra
+// lookups (queued workflow runs, unreported required contexts) are not made here: a poll spends
+// a rate budget the panel does not (ADR 0133 rule 6.2), so this can read lower than the panel
+// only when such a run or context exists. The fingerprint covers every check's identity, state
+// and completion time, so a re-run on the same commit is a new version.
 func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 	var cs checkSummary
 	var parts []string
 	for _, r := range runs.Runs {
 		cs.total++
+		cs.counts.Add(cifold.ClassifyRun(r.Status, r.Conclusion), 1)
 		if r.Status != "completed" {
 			cs.pending = true
-			cs.nPending++
 		} else if failedConclusions[r.Conclusion] {
 			cs.failed = append(cs.failed, DataItem{Text: r.Name, URL: r.HTMLURL})
 		}
@@ -448,10 +462,10 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 	}
 	for _, s := range st.Statuses {
 		cs.total++
+		cs.counts.Add(cifold.ClassifyStatus(s.State), 1)
 		switch s.State {
 		case "pending":
 			cs.pending = true
-			cs.nPending++
 		case "failure", "error":
 			cs.failed = append(cs.failed, DataItem{Text: s.Context, URL: s.TargetURL})
 		}
@@ -464,17 +478,18 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 }
 
 // view is the summary as a watch row shows it. A head with no check at all has no state: it must
-// not read as passed.
+// not read as passed. Numbers and state come from the shared counts; a head that is failing and
+// still running stays "running" (the row says it is failing so far).
 func (cs checkSummary) view(unread int) ViewChecks {
-	v := ViewChecks{Total: cs.total + unread, Pending: cs.nPending, Failed: len(cs.failed), Partial: unread > 0}
+	v := ViewChecks{Total: cs.counts.Total + unread, Pending: cs.counts.Pending, Failed: cs.counts.Failed, Partial: unread > 0}
 	switch {
-	case cs.pending:
+	case cs.counts.Pending > 0:
 		v.State = ChecksRunning
-	case len(cs.failed) > 0:
+	case cs.counts.Failed > 0:
 		v.State = ChecksFailed
 	case unread > 0:
 		v.State = ChecksPartial
-	case cs.total > 0:
+	case cs.counts.Total > 0:
 		v.State = ChecksPassed
 	}
 	return v
