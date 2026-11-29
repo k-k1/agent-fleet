@@ -1,7 +1,14 @@
 package main
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // TestElicitationAnswerIsAuditedFromTheAgentsAnswer drives the answer route through the proxy: the
@@ -63,5 +70,82 @@ func TestElicitationAnswerFailureIsNotAudited(t *testing.T) {
 		if len(probes) != 1 || !probes[0].relayed() || len(probes[0].audits) != 0 || probes[0].status != status {
 			t.Fatalf("%q: %+v", answer, probes)
 		}
+	}
+}
+
+// A browser that leaves after the Agent got the answer must not take the row with it: the Agent
+// has already handed the answer to the held call, so the call goes ahead whatever the tab does.
+func TestElicitationAnswerIsAuditedWhenTheBrowserLeavesFirst(t *testing.T) {
+	cfg, mux := smokeEnvWith(t, allRouteSwitches(t)...)
+	mgr := cfg.mgr
+	ctx := context.Background()
+
+	got, release := make(chan struct{}), make(chan struct{})
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/mcp-elicitations/answer" {
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		close(got)
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"e1","serverId":"mcp-gmail1","tool":"send_mail","session":"fix-mail","action":"accept"}`))
+	}))
+	t.Cleanup(agent.Close)
+
+	id := mgr.resolveIdentity(httptest.NewRequest(http.MethodGet, "/", nil))
+	_, mv, aerr := mgr.resolveMembership(ctx, id.key, id.email, "")
+	if aerr != nil {
+		t.Fatalf("resolve membership: %v", aerr)
+	}
+	ws := store.Workspace{ID: "ws-elicit", TenantID: mv.TenantID, MembershipID: mv.MembershipID,
+		ContainerName: "relay", Network: "n", DataDir: "d", AgentPort: "1", AgentToken: "t",
+		State: "running", CreatedAt: store.NowTS()}
+	if err := mgr.store.CreateWorkspace(ctx, ws); err != nil {
+		t.Fatalf("create workspace: %v", err)
+	}
+	var built atomic.Int64
+	mgr.rtFactory = countingRuntimeFactory{endpoint: agent.URL, built: &built}
+	cp := httptest.NewServer(mux)
+	t.Cleanup(cp.Close)
+
+	rctx, leave := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := relayProbeRequest(t, rctx, cp.URL, http.MethodPost, "/api/mcp-elicitations/answer", "/api/mcp-elicitations/answer")
+		if resp, err := cp.Client().Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	select {
+	case <-got:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the Agent never got the answer")
+	}
+	leave()
+	<-done
+	time.Sleep(200 * time.Millisecond) // let the CP notice the disconnect before the Agent answers
+	close(release)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		rows, err := mgr.store.ListAuditByTenant(ctx, mv.TenantID, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) > 0 {
+			time.Sleep(200 * time.Millisecond) // a second row would show by now
+			rows, _ = mgr.store.ListAuditByTenant(ctx, mv.TenantID, 100)
+			if len(rows) != 1 || rows[0].Action != "mcp.elicitation" || rows[0].Target != "mcp-gmail1 send_mail" ||
+				rows[0].Detail != "accept session=fix-mail" {
+				t.Fatalf("audit rows %+v", rows)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no audit row after the browser left")
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }

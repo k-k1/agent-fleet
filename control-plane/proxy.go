@@ -34,6 +34,10 @@ func newAgentProxyAPI(m *manager) agentProxyAPI { return agentProxyAPI{memberAut
 // route-level audit classification).
 var agentRelayClient = newAgentClient(0, newAnswerTransport())
 
+// detachedAnswerBudget bounds the Agent round trip of a route that holds its audit for the
+// Agent's answer (auditAnswer), which runs on a context the browser cannot cancel.
+const detachedAnswerBudget = 30 * time.Second
+
 // unsafeRelayPath reports whether a decoded request path (or path suffix) contains a
 // dot-dot / dot / interior-empty segment. The Agent target URL is built by string
 // concatenation, and the mux does not normalize %2e%2e%2f, so such a segment would be
@@ -136,15 +140,25 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 	if u, ok := body.(spooledUpload); ok {
 		defer u.Close() // the transport closes it too; this covers a request that never goes out
 	}
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, target, body)
+	storedGate := auditGated(r)
+	answerAudit := auditFromAnswer(r)
+	reqCtx := r.Context()
+	if answerAudit != nil {
+		// The Agent hands the answer to the held call as soon as it reads it, so a browser that
+		// goes away mid-round-trip would otherwise cancel the read of the 2xx the row waits for:
+		// the call proceeds and nothing is recorded. The deadline keeps a stalled Agent, and
+		// server shutdown, from waiting on this handler longer than detachedAnswerBudget.
+		var cancel context.CancelFunc
+		reqCtx, cancel = context.WithTimeout(context.WithoutCancel(reqCtx), detachedAnswerBudget)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(reqCtx, r.Method, target, body)
 	if err != nil {
 		http.Error(w, "bad proxy request", http.StatusBadGateway)
 		return
 	}
 	req.Header = r.Header.Clone()
 	stripAgentRelayCredentials(req, r, a.mgr.emailHeader)
-	storedGate := auditGated(r)
-	answerAudit := auditFromAnswer(r)
 	if storedGate != nil || answerAudit != nil {
 		// The audit reads this answer, so it must come back readable: the Agent gzips a JSON 200
 		// for a client that accepts it, and the transport does not undo an Accept-Encoding it

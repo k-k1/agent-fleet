@@ -324,3 +324,13 @@ The live run's agent-kind check now covers Muse too. A Muse session (`muse-ember
 same deployment saw all eight servers and ran Tasks `list_task_lists`, Drive `search_files`,
 Gmail `list_labels` and Calendar `list_calendars` without an error. With the kinds in the
 2026-11-28 notes, every agent kind that takes MCP has been checked.
+
+## Note 2026-11-29 (#5315, item 1): the answer's audit outlives the browser
+
+The audit row is written only after the Agent's 2xx answer, and the Agent hands the answer to the
+held call as soon as it reads it. A browser that left in between cancelled the Control Plane's read
+of that 2xx, so the call went ahead and no `mcp.elicitation` row was written. The answer relay now
+runs its Agent round trip on a context the browser cannot cancel, bounded by 30 seconds, and only
+this route does (the others hold no audit for the answer). The row is unchanged; a round trip that
+fails still writes nothing. The Agent holds no record of its own, so a Control Plane that stops
+mid-round-trip, or an Agent that does not answer within the bound, still loses the row.
