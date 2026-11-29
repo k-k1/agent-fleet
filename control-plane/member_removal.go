@@ -29,7 +29,21 @@ type memberConnRegistry struct {
 // track derives a cancellable context from parent and files it under every non-empty
 // membership id given. The returned func must be called when the request ends.
 func (r *memberConnRegistry) track(parent context.Context, membershipIDs ...string) (context.Context, func()) {
+	ctx, _, untrack := r.trackBoth(parent, false, membershipIDs...)
+	return ctx, untrack
+}
+
+// trackBoth is track, and with detached also returns a second context that a removal ends but
+// the parent's own cancellation does not. Both are filed under one lock and share one cancel
+// func, so a removal ends both or lands before either exists.
+func (r *memberConnRegistry) trackBoth(parent context.Context, detached bool, membershipIDs ...string) (ctx, kept context.Context, untrack func()) {
 	ctx, cancel := context.WithCancel(parent)
+	if detached {
+		var cancelKept context.CancelFunc
+		kept, cancelKept = context.WithCancel(context.WithoutCancel(parent))
+		both := cancel
+		cancel = func() { both(); cancelKept() }
+	}
 	r.mu.Lock()
 	if r.conns == nil {
 		r.conns = map[string]map[uint64]context.CancelFunc{}
@@ -48,7 +62,7 @@ func (r *memberConnRegistry) track(parent context.Context, membershipIDs ...stri
 		filed = append(filed, mid)
 	}
 	r.mu.Unlock()
-	return ctx, func() {
+	return ctx, kept, func() {
 		r.mu.Lock()
 		for _, mid := range filed {
 			delete(r.conns[mid], id)

@@ -81,6 +81,20 @@
   letter-spacing: 0.02em;
 }
 
+/* The warning for a target that can no longer run, under the name; wraps rather than truncating
+   because the successor's slug after it is the part the member needs. */
+.sched-target-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-top: 2px;
+  font-size: 11px;
+}
+.sched-target-badge {
+  text-transform: none;
+}
+
 .sched-sub {
   display: flex;
   align-items: center;

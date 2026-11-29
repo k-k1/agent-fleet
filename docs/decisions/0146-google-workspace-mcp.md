@@ -337,6 +337,16 @@ definitions it wrote earlier, with the same services, fills in the label and cha
 partly different selection is still a name conflict. The field adds nothing to a set change: it is
 not part of a grant's group key, URL or scopes, so an existing sign-in is untouched.
 
+## Note 2026-11-29 (#5315, item 1): the answer's audit outlives the browser
+
+The audit row is written only after the Agent's 2xx answer, and the Agent hands the answer to the
+held call as soon as it reads it. A browser that left in between cancelled the Control Plane's read
+of that 2xx, so the call went ahead and no `mcp.elicitation` row was written. The answer relay now
+runs its Agent round trip on a context the browser cannot cancel, bounded by 30 seconds, and only
+this route does (the others hold no audit for the answer). Removing the member still cancels it. The row is unchanged; a round trip that
+fails still writes nothing. The Agent holds no record of its own, so a Control Plane that stops
+mid-round-trip, or an Agent that does not answer within the bound, still loses the row.
+
 ## Note 2026-11-29 (#5486): an older-era client's call that needs confirmation ends at once
 
 Observed (#5486): an agy session's Gmail calls that need Google's confirmation waited out agy's

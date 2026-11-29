@@ -5,6 +5,7 @@
 // mirror by default (showChat/showChatSplit). Until MirrorView is ported, every
 // open lands on the terminal; a stopped session shows the resume mask instead of
 // read-only history.
+import { sessionOpenable } from "./sessionOpenable.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { activePane } from "../../layout/ops.ts";
 import { reconnectSession } from "../../terminal/service.ts";
@@ -79,6 +80,7 @@ export function openSessionDefault(s: Session): void {
 // the caller does not silently let a click do nothing.
 export function openSessionFromList(s: Session, split: boolean, running: boolean): boolean {
   if (openStudioOf(s.name, split, s.studio)) return true;
+  if (!sessionOpenable(s, running)) return false;
   const caps = agentOf(s.kind).caps;
   if (s.alive) {
     (caps.chat

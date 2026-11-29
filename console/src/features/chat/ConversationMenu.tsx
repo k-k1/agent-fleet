@@ -19,7 +19,7 @@ import { useSettings } from "../../lib/settings.ts";
 import { convInSet, workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { chatDelete, chatList, chatSetLock } from "./api.ts";
-import { useChatStore } from "./store.ts";
+import { convsOf, useChatStore } from "./store.ts";
 import { ChatTitleModal } from "./ChatTitleModal.tsx";
 import type { ConversationMeta } from "../../types/chat.ts";
 
@@ -29,7 +29,8 @@ export function refreshConversations(): void {
   const started = getTenant();
   chatList()
     .then((r) => {
-      if (getTenant() === started) useChatStore.getState().setConvs(r.conversations || []);
+      const list = convsOf(r);
+      if (getTenant() === started && list) useChatStore.getState().setConvs(list);
     })
     .catch(() => {});
 }

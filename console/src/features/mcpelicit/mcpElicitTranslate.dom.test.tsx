@@ -360,6 +360,83 @@ describe("the arguments table", () => {
     expect(rows[0]).toContain("1a21");
     expect(rows[1]).toContain("METADATA_ONLY");
   });
+
+  // #5482: Google's whole operator list as one parameter description.
+  const longDoc = `Gmail search operators. ${"from:alice subject:report has:attachment older_than:7d ".repeat(60)}END-OF-DOC`;
+  const longHeld = () => withArgs(`{"query": "from:me"}`, [{ name: "query", description: longDoc }]);
+  const toggle = () => host.querySelector<HTMLButtonElement>(".mcp-elicit-more");
+
+  it("holds a long description to a few lines with one toggle, and opens all of it", async () => {
+    await setHeld(longHeld());
+    await render();
+    const clamp = host.querySelector(".mcp-elicit-clamp")!;
+    // Held to a few lines, but the whole text is in the page: nothing is cut, only hidden by lines.
+    expect(clamp.classList.contains("mcp-elicit-clamped")).toBe(true);
+    expect(clamp.textContent).toContain("END-OF-DOC");
+    expect(css).toMatch(/\.mcp-elicit-clamped\s*\{[^}]*-webkit-line-clamp:\s*3/);
+    expect(toggle()!.textContent).toBe(t("mcpelicit.more"));
+    expect(toggle()!.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle()!.click());
+    expect(host.querySelector(".mcp-elicit-clamped")).toBeNull();
+    expect(toggle()!.textContent).toBe(t("mcpelicit.less"));
+    expect(toggle()!.getAttribute("aria-expanded")).toBe("true");
+    // The exact-JSON disclosure is still there.
+    expect(host.querySelector("pre")!.textContent).toContain("from:me");
+  });
+
+  it("clamps the original under a translation too, and one toggle opens both", async () => {
+    await setHeld(longHeld());
+    reply = "`Q2.text` " + "検索演算子。".repeat(80);
+    shownNow = true;
+    await render();
+    expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(2);
+    expect(host.querySelectorAll(".mcp-elicit-more")).toHaveLength(1);
+    await act(async () => toggle()!.click());
+    expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(0);
+  });
+
+  it("measures again when the display language changes the original's prefix", async () => {
+    const { setLocale, getLocale } = await import("../../lib/i18n/index.ts");
+    const was = getLocale();
+    // No layout in jsdom: a line box "overflows" only while it carries the English prefix.
+    const sh = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return (this.textContent ?? "").startsWith("Server's text:") ? 100 : 0;
+      },
+    });
+    try {
+      setLocale("ja");
+      await setHeld(withArgs(`{"messageId": "1a21"}`));
+      reply = "`Q2.text` 短い訳";
+      shownNow = true;
+      await render();
+      expect(toggle()).toBeNull();
+      await act(async () => setLocale("en"));
+      expect(toggle()).not.toBeNull();
+      await act(async () => setLocale("ja"));
+      expect(toggle()).toBeNull();
+    } finally {
+      if (sh) Object.defineProperty(HTMLElement.prototype, "scrollHeight", sh);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
+      setLocale(was);
+    }
+  });
+
+  it("offers no toggle for a short description", async () => {
+    await setHeld(withArgs(`{"messageId": "1a21"}`));
+    await render();
+    expect(toggle()).toBeNull();
+  });
+
+  it("keeps the name column from collapsing to a letter in a narrow pane", () => {
+    const th = css.match(/\.mcp-elicit-args-table th\s*\{([^}]*)\}/)![1];
+    // overflow-wrap:anywhere lets the column shrink to one character; break-word does not.
+    expect(th).not.toMatch(/anywhere/);
+    expect(th).toMatch(/min-width:\s*\d/);
+    expect(css).toMatch(/\.mcp-elicit-args-scroll\s*\{[^}]*max-height:\s*min\(\d+px,\s*\d+vh\)/);
+  });
 });
 
 describe("guardReply", () => {
