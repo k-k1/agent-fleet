@@ -963,6 +963,9 @@ func (s *Data) Save() error {
 		// of a removed one may already be reclaimed. The stored ones win.
 		if s.mcpOAuthBase != nil && string(mcpOAuthJSON(s)) == string(s.mcpOAuthBase) {
 			s.MCPOAuth, s.MCPOAuthClients = cur.MCPOAuth, cur.MCPOAuthClients
+			// The baseline moves with the adopted value, so a retry after a failed write still
+			// reads them as untouched.
+			s.mcpOAuthBase = cur.mcpOAuthBase
 		}
 		if err := s.save(); err != nil {
 			return err

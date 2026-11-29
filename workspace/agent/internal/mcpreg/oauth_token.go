@@ -405,8 +405,8 @@ func refusalEpochNow() uint64 {
 	return refusalEpoch
 }
 
-// reclaimRefused drops the records of dead, sign-ins a committed write left out. A key names one
-// sign-in (grantKey) and never comes back, and every writer of grants goes through
+// reclaimRefused drops the records of dead: the sign-ins a committed write left out. A key names one
+// sign-in (grantKey) and never comes back, and the writers of grants go through
 // updateGrantSecrets, which keeps a stale snapshot from putting one back. Only the keys that write
 // found absent are dropped, never "everything not in the store": a sign-in saved afterwards has a
 // record that must stay. A reader of an older snapshot is told by the epoch. Called only after
@@ -1159,10 +1159,9 @@ func revokeTokenVia(ctx context.Context, g secrets.MCPOAuthGrant, via, token, hi
 	return resp.StatusCode == http.StatusOK
 }
 
-// saveDefs writes the definitions of a snapshot loaded earlier (and a purge of one deleted server's
-// sign-ins) through updateGrantSecrets. A plain Save would write the snapshot's whole MCPOAuth
-// back: a grant removed since the load, whose refusal record was reclaimed, would come back
-// without its refusal.
+// saveDefs writes the definitions of a snapshot loaded earlier through updateGrantSecrets, so that
+// the purge of a deleted server's sign-ins, the refusal records still waiting to be written and
+// their reclaim all happen in the same transaction as the definition change.
 func saveDefs(snap *secrets.Data, purge string) error {
 	return updateGrantSecrets(func(cur *secrets.Data) error {
 		cur.MCP, cur.MCPSecrets = snap.MCP, snap.MCPSecrets
