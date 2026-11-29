@@ -40,7 +40,8 @@ func githubFoldExtraChecks(
 	reported, suites, complete := githubCheckRunNames(checkRunsBody)
 	c := cifold.Counts{Total: out.Checks.Total, Pending: out.Checks.Pending, Failed: out.Checks.Failed}
 	sha := url.PathEscape(head)
-	open := out.State == "open"
+	// A draft is "in_progress" here and has the same unfinished runs and required contexts.
+	open := out.State == "open" || out.State == "in_progress"
 	// Runs and required contexts are only judged against a complete check-run list: with the
 	// first page alone, a context or suite on page two would read as unreported.
 	judge := open && complete
@@ -81,7 +82,7 @@ func githubFoldExtraChecks(
 	runsFull := !judge
 	if runsBody != nil {
 		var runs struct {
-			TotalCount   int `json:"total_count"`
+			TotalCount   *int `json:"total_count"`
 			WorkflowRuns *[]struct {
 				Status       string `json:"status"`
 				Conclusion   string `json:"conclusion"`
@@ -89,8 +90,7 @@ func githubFoldExtraChecks(
 			} `json:"workflow_runs"`
 		}
 		if json.Unmarshal(runsBody, &runs) == nil && runs.WorkflowRuns != nil {
-			// total_count is absent from a trimmed body: then the page is all there is to go by.
-			runsFull = runs.TotalCount <= len(*runs.WorkflowRuns)
+			runsFull = countCovers(runs.TotalCount, len(*runs.WorkflowRuns))
 			for _, r := range *runs.WorkflowRuns {
 				// A run whose suite already has check runs is counted through them.
 				if suites[r.CheckSuiteID] {
@@ -129,7 +129,7 @@ func githubFoldExtraChecks(
 // a present, empty array is a real "no statuses".
 func githubFoldStatuses(body []byte, reported map[string]bool, c *cifold.Counts) (read, full bool) {
 	var st struct {
-		TotalCount int `json:"total_count"`
+		TotalCount *int `json:"total_count"`
 		Statuses   *[]struct {
 			Context string `json:"context"`
 			State   string `json:"state"`
@@ -142,7 +142,7 @@ func githubFoldStatuses(body []byte, reported map[string]bool, c *cifold.Counts)
 		reported[s.Context] = true
 		c.Add(cifold.ClassifyStatus(s.State), 1)
 	}
-	return true, st.TotalCount <= len(*st.Statuses)
+	return true, countCovers(st.TotalCount, len(*st.Statuses))
 }
 
 // githubCheckRunNames returns the names of the listed check runs and the check suites they
@@ -156,7 +156,7 @@ func githubCheckRunNames(
 ) (names map[string]bool, suites map[int64]bool, complete bool) {
 	names, suites = map[string]bool{}, map[int64]bool{}
 	var cr struct {
-		TotalCount int `json:"total_count"`
+		TotalCount *int `json:"total_count"`
 		CheckRuns  *[]struct {
 			Name       string `json:"name"`
 			CheckSuite struct {
@@ -167,7 +167,7 @@ func githubCheckRunNames(
 	if json.Unmarshal(body, &cr) != nil || cr.CheckRuns == nil {
 		return
 	}
-	complete = cr.TotalCount <= len(*cr.CheckRuns)
+	complete = countCovers(cr.TotalCount, len(*cr.CheckRuns))
 	for _, r := range *cr.CheckRuns {
 		names[r.Name] = true
 		if r.CheckSuite.ID != 0 {
@@ -230,3 +230,8 @@ func githubRequiredContexts(rulesBody, branchBody []byte) []string {
 	}
 	return names
 }
+
+// countCovers reports whether a page of n items is the whole list its total_count describes. The
+// REST list endpoints always send the count, so an absent, null or negative one means the body is
+// not the answer it looks like and nothing can be said about what lies beyond the page.
+func countCovers(total *int, n int) bool { return total != nil && *total >= 0 && *total <= n }

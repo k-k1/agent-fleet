@@ -577,3 +577,95 @@ func TestWorkItemCIStampAndHead(t *testing.T) {
 		})
 	})
 }
+
+// #5514 review: the head order is kept apart from the value stamps. A read that saw an older head
+// than one seen after it stores no CI, and a cleared value and a confirmed empty one are different.
+func TestWorkItemCIHeadOrder(t *testing.T) {
+	const ciA = `{"state":"success","total":3,"failed":0,"pending":0}`
+	const ciB = `{"state":"pending","total":4,"failed":0,"pending":2}`
+	const red = `{"state":"failure","total":1,"failed":1,"pending":0}`
+	const hA, hB = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+	t1, t2 := t0.Add(time.Minute), t0.Add(2*time.Minute)
+	seed := func(f liveFixture, head, checks string) {
+		w := f.row("s", "q1", "pr", livePR, t0)
+		w.Checks, w.CIHead = checks, head
+		f.replace("q1", w)
+	}
+	live := func(f liveFixture, at time.Time, head, checks string, keep bool) {
+		f.t.Helper()
+		if _, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+			WorkItemLive{Title: "live", State: "open", Checks: checks, Mergeable: "clean", KeepChecks: keep, KeepMergeable: keep, Head: head}, at); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	refresh := func(f liveFixture, at time.Time, head, checks string) {
+		w := f.row("r"+head+checks[:5], "q1", "pr", livePR, at)
+		w.Checks, w.CIHead = checks, head
+		f.replace("q1", w)
+	}
+	checks := func(f liveFixture) string { return f.byQuery()["q1 "+livePR].Checks }
+
+	t.Run("a complete read of an older head arriving after a partial read of a newer one", func(t *testing.T) {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			seed(f, "", ciA) // unknown head: a migrated row or an older Agent
+			live(f, t2, hB, "", true)
+			live(f, t1, hA, ciB, false)
+			if got := checks(f); got != ciA {
+				t.Fatalf("a read of head A stored its CI after head B was seen: %q", got)
+			}
+		})
+	})
+	t.Run("a head that went away and came back", func(t *testing.T) {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			seed(f, hA, ciA)
+			live(f, t2, hA, "", true) // partial read back on A: keeps the value, stamp stays t0
+			live(f, t1, hB, ciB, false)
+			if got := checks(f); got != ciA {
+				t.Fatalf("the read of head B arrived after A was seen again and still stored: %q", got)
+			}
+		})
+	})
+	t.Run("a refresh that read an older head loses to a later partial read of a newer one", func(t *testing.T) {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			seed(f, "", ciA)
+			live(f, t2, hB, "", true)
+			refresh(f, t1, hA, ciB)
+			w := f.byQuery()["q1 "+livePR]
+			if w.Checks != ciA || w.HeadSeen != hB {
+				t.Fatalf("the refresh stored CI of head A over what was seen at head B: %+v", w)
+			}
+		})
+	})
+	t.Run("the same head, either order of arrival", func(t *testing.T) {
+		for name, order := range map[string]func(f liveFixture){
+			"partial first":  func(f liveFixture) { live(f, t2, hB, "", true); live(f, t1, hB, ciB, false) },
+			"complete first": func(f liveFixture) { live(f, t1, hB, ciB, false); live(f, t2, hB, "", true) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+					seed(f, hA, ciA)
+					order(f)
+					if got := checks(f); got != ciB {
+						t.Fatalf("checks = %q, want the complete read of head B", got)
+					}
+				})
+			})
+		}
+	})
+	t.Run("a confirmed empty read is a value, not a clear", func(t *testing.T) {
+		for name, order := range map[string]func(f liveFixture){
+			"live then refresh": func(f liveFixture) { live(f, t2, hB, "", false); refresh(f, t1, hB, red) },
+			"refresh then live": func(f liveFixture) { refresh(f, t1, hB, red); live(f, t2, hB, "", false) },
+		} {
+			t.Run(name, func(t *testing.T) {
+				eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+					seed(f, hA, ciA)
+					order(f)
+					if got := checks(f); got != "" {
+						t.Fatalf("checks = %q, want the later confirmed empty read to stand", got)
+					}
+				})
+			})
+		}
+	})
+}

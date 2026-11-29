@@ -10,7 +10,7 @@ import (
 
 const ciBase = "/repos/acme/web"
 
-var ciGreenRuns = `{"check_runs":[
+var ciGreenRuns = `{"total_count":2,"check_runs":[
   {"name":"build","status":"completed","conclusion":"success","check_suite":{"id":1}},
   {"name":"test","status":"completed","conclusion":"success","check_suite":{"id":1}}]}`
 
@@ -159,15 +159,20 @@ func TestGitHubPanelChecksRead(t *testing.T) {
 		"check runs on more than one page": {with(map[string]string{
 			checkRuns: `{"total_count":300,"check_runs":[{"name":"build","status":"completed","conclusion":"success","check_suite":{"id":1}}]}`,
 		}), false},
-		"check runs 200 with no array":    {with(map[string]string{checkRuns: `{}`}), false},
-		"check runs 200 null":             {with(map[string]string{checkRuns: `null`}), false},
-		"check runs truncated":            {with(map[string]string{checkRuns: `{"total_count":2,"check_runs":[{"name":"b`}), false},
-		"statuses 200 with no array":      {with(map[string]string{status: `{}`}), false},
-		"statuses broken JSON":            {with(map[string]string{status: `{"statuses":[`}), false},
-		"statuses beyond the page":        {with(map[string]string{status: `{"total_count":120,"statuses":[{"context":"a","state":"success"}]}`}), false},
-		"workflow runs 200 with no array": {with(map[string]string{runs: `{}`}), false},
-		"workflow runs broken JSON":       {with(map[string]string{runs: `{"workflow_runs":[{"sta`}), false},
-		"workflow runs beyond the page":   {with(map[string]string{runs: `{"total_count":130,"workflow_runs":[{"status":"completed","conclusion":"success","check_suite_id":1}]}`}), false},
+		"check runs 200 with no array":        {with(map[string]string{checkRuns: `{}`}), false},
+		"check runs 200 null":                 {with(map[string]string{checkRuns: `null`}), false},
+		"check runs truncated":                {with(map[string]string{checkRuns: `{"total_count":2,"check_runs":[{"name":"b`}), false},
+		"statuses 200 with no array":          {with(map[string]string{status: `{}`}), false},
+		"statuses broken JSON":                {with(map[string]string{status: `{"statuses":[`}), false},
+		"statuses beyond the page":            {with(map[string]string{status: `{"total_count":120,"statuses":[{"context":"a","state":"success"}]}`}), false},
+		"statuses without a total_count":      {with(map[string]string{status: `{"statuses":[]}`}), false},
+		"statuses with a null total_count":    {with(map[string]string{status: `{"total_count":null,"statuses":[]}`}), false},
+		"statuses with a negative count":      {with(map[string]string{status: `{"total_count":-1,"statuses":[]}`}), false},
+		"check runs without a total_count":    {with(map[string]string{checkRuns: `{"check_runs":[]}`}), false},
+		"workflow runs without a total_count": {with(map[string]string{runs: `{"workflow_runs":[]}`}), false},
+		"workflow runs 200 with no array":     {with(map[string]string{runs: `{}`}), false},
+		"workflow runs broken JSON":           {with(map[string]string{runs: `{"workflow_runs":[{"sta`}), false},
+		"workflow runs beyond the page":       {with(map[string]string{runs: `{"total_count":130,"workflow_runs":[{"status":"completed","conclusion":"success","check_suite_id":1}]}`}), false},
 		// A red is certain whatever else is missing: the read is written with counts that are a
 		// lower bound rather than dropped for a stale green.
 		"a red in a partial statuses page": {with(map[string]string{
@@ -188,13 +193,50 @@ func TestGitHubPanelChecksRead(t *testing.T) {
 	}
 }
 
+// A draft is "in_progress" and is judged against its workflow runs like an open one: a workflow that
+// never started leaves no check run, so empty check runs and statuses are not "no CI" for it.
+func TestGitHubPanelChecksReadDraftNeedsRuns(t *testing.T) {
+	draft := strings.Replace(string(mergePR(``)), `"mergeable":true,`, `"mergeable":true,"draft":true,`, 1)
+	routes := func(runs string) map[string]string {
+		r := map[string]string{
+			ciBase + "/pulls/3":                             draft,
+			ciBase + "/commits/" + mergeSHA + "/check-runs": `{"total_count":0,"check_runs":[]}`,
+			ciBase + "/commits/" + mergeSHA + "/status":     `{"total_count":0,"statuses":[]}`,
+		}
+		if runs != "" {
+			r[ciBase+"/actions/runs"] = runs
+		}
+		return r
+	}
+	for name, tc := range map[string]struct {
+		runs      string
+		read      bool
+		wantState string
+	}{
+		"runs unread":         {"", false, ""},
+		"runs read, none":     {`{"total_count":0,"workflow_runs":[]}`, true, ""},
+		"startup failure run": {`{"total_count":1,"workflow_runs":[{"status":"completed","conclusion":"startup_failure","check_suite_id":9}]}`, true, "failure"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGitHubScopes(t, nil, routes(tc.runs))
+			out, err := githubPullRequestDetail("tok", "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.State != "in_progress" || out.ChecksRead != tc.read || out.Checks.State != tc.wantState {
+				t.Errorf("state=%q checksRead=%v checks=%+v, want in_progress / %v / %q", out.State, out.ChecksRead, out.Checks, tc.read, tc.wantState)
+			}
+		})
+	}
+}
+
 // A closed pull request has no workflow runs to judge, so its statuses and check runs alone make
 // a whole read.
 func TestGitHubPanelChecksReadClosedNeedsNoRuns(t *testing.T) {
 	closed := strings.Replace(string(mergePR(``)), `"state":"open"`, `"state":"closed"`, 1)
 	fakeGitHubScopes(t, nil, map[string]string{
 		ciBase + "/pulls/3": closed, ciBase + "/commits/" + mergeSHA + "/check-runs": ciGreenRuns,
-		ciBase + "/commits/" + mergeSHA + "/status": `{"statuses":[]}`,
+		ciBase + "/commits/" + mergeSHA + "/status": `{"total_count":0,"statuses":[]}`,
 	})
 	out, err := githubPullRequestDetail("tok", "acme/web#3")
 	if err != nil || !out.ChecksRead {
@@ -392,5 +434,27 @@ func TestBitbucketPanelMergeableReadNeedsAList(t *testing.T) {
 		if out.MergeableRead != want {
 			t.Errorf("mergeability body %q: mergeableRead=%v, want %v", body, out.MergeableRead, want)
 		}
+	}
+}
+
+// #5514 review: a failure next to an entry the fold cannot trust is still a failure. The page is
+// not whole, so nothing but the red is written, with the valid entries as a lower bound.
+func TestBitbucketStatusPageKeepsAValidRedBesideAnUnknownEntry(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body        string
+		read        bool
+		total, fail int
+	}{
+		"red and unknown":   {`{"values":[{"state":"FAILED"},{"state":"WEIRD"}]}`, true, 1, 1},
+		"red and no state":  {`{"values":[{"state":"FAILED"},{}]}`, true, 1, 1},
+		"green and unknown": {`{"values":[{"state":"SUCCESSFUL"},{"state":"WEIRD"}]}`, false, 1, 0},
+		"stopped is a red":  {`{"values":[{"state":"STOPPED"},{"state":"WEIRD"}]}`, true, 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, read := bitbucketReadStatuses("Bearer x", []byte(tc.body))
+			if read != tc.read || c.Total != tc.total || c.Failed != tc.fail {
+				t.Errorf("read=%v counts=%+v, want read=%v total=%d failed=%d", read, c, tc.read, tc.total, tc.fail)
+			}
+		})
 	}
 }

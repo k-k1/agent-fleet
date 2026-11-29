@@ -1123,13 +1123,13 @@ const bitbucketDetailStatusPages = 4
 func bitbucketReadStatuses(auth string, first []byte) (out workItemChecksOut, read bool) {
 	body := first
 	for page := 1; ; page++ {
-		c, next, ok := bitbucketStatusPage(body)
-		if !ok {
-			break
-		}
+		c, next, whole := bitbucketStatusPage(body)
 		out.Total += c.Total
 		out.Failed += c.Failed
 		out.Pending += c.Pending
+		if !whole {
+			break
+		}
 		if next == "" {
 			out.settle()
 			return out, true
@@ -1147,10 +1147,12 @@ func bitbucketReadStatuses(auth string, first []byte) (out workItemChecksOut, re
 	return out, out.Failed > 0
 }
 
-// bitbucketStatusPage folds one page of build statuses. ok is false for a body that is not a
-// statuses page (no `values` array) or holds a state Bitbucket does not document, which the
-// counting parser would add to the total and let read as green.
-func bitbucketStatusPage(body []byte) (c workItemChecksOut, next string, ok bool) {
+// bitbucketStatusPage folds one page of build statuses. whole is false for a body that is not a
+// statuses page (no `values` array) or that holds an entry the fold cannot trust (no state, or one
+// Bitbucket does not document, which the counting parser would add to the total and let read as
+// green). c counts the entries that are valid either way, so a red next to an unknown entry is not
+// lost.
+func bitbucketStatusPage(body []byte) (c workItemChecksOut, next string, whole bool) {
 	var p struct {
 		Values *[]struct {
 			State *string `json:"state"`
@@ -1160,12 +1162,26 @@ func bitbucketStatusPage(body []byte) (c workItemChecksOut, next string, ok bool
 	if json.Unmarshal(body, &p) != nil || p.Values == nil {
 		return workItemChecksOut{}, "", false
 	}
+	whole = true
 	for _, v := range *p.Values {
-		if v.State == nil || !bitbucketStatusStates[strings.ToUpper(strings.TrimSpace(*v.State))] {
-			return workItemChecksOut{}, "", false
+		if v.State == nil {
+			whole = false
+			continue
+		}
+		st := strings.ToUpper(strings.TrimSpace(*v.State))
+		if !bitbucketStatusStates[st] {
+			whole = false
+			continue
+		}
+		c.Total++
+		switch st {
+		case "FAILED", "STOPPED":
+			c.Failed++
+		case "INPROGRESS":
+			c.Pending++
 		}
 	}
-	return parseBitbucketStatuses(body), p.Next, true
+	return c, p.Next, whole
 }
 
 // parseBitbucketDiffstat sums the per-file line counts. `size` is the file count for the whole

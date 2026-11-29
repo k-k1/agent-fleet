@@ -402,6 +402,12 @@ are ordered apart from the rest of the row:
   The list refresh sends the head it read CI for (`ciHead`: GraphQL's head commit, Bitbucket's source
   hash) and its carry-over compares each column by its own stamp. An Agent that sends no `ciHead`
   stores no head and behaves as before. No extra provider call is made for the list.
+  Heads are ordered apart from the values: `head_seen`/`head_seen_at` hold the newest known head any
+  read saw, and a read of an older head than one seen after it stores no CI (live and refresh alike).
+  Clearing a value of another head keeps its stamp, so a read of the new head wins in either order of
+  arrival, while a confirmed empty read is a stamped value. Counts are required (`total_count` must be
+  present and non-negative, else the page is not whole), drafts are judged against workflow runs like
+  open pull requests, and a red beside an unreadable Bitbucket entry is kept as a lower bound.
 
 **24.1. For a pull request the main button is "Open in GitHub / Bitbucket", and starting a session
 folds away.** af holds no diff, no review thread and no comment text, so the honest primary action is
