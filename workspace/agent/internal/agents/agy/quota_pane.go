@@ -23,8 +23,9 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
-// quotaBannerLines bounds how many transcript lines the banner may be wrapped over.
-const quotaBannerLines = 4
+// quotaBannerLines bounds how many transcript lines the banner may be wrapped over, its
+// "Error ID" line included, which itself takes two lines at 40 columns.
+const quotaBannerLines = 6
 
 // The banner is matched with every whitespace character removed: the TUI wraps it at a width
 // of its own, and a break can fall between words, inside a word or inside a number. Detection and
@@ -33,12 +34,22 @@ const quotaBannerLines = 4
 // head: optional glyphs and an "error:" label, then the phrase, at the very start. A markdown
 // quote or bullet (">", "-", "*"), a prompt echo and a sentence that merely mentions the phrase
 // all have something else in front of it. tail: the upgrade hint and the countdown, either of
-// them optional but not both; anything else is a newer line of the transcript.
+// them optional but not both, then the "Error ID" agy draws under the banner, which stripErrorID
+// removes first; anything else is a newer line of the transcript.
 var (
 	quotaHeadRe  = regexp.MustCompile(`(?i)^(?:[^\p{L}\p{N}>\-*+•])*(?:(?:error|warning)[:]?)?individualquotareached`)
 	quotaTailRe  = regexp.MustCompile(`(?i)^[.:,]*(?:pleaseupgradeyoursubscriptiontoincreaseyourlimits\.?)?(?:resetsin(?:\d+[a-z]+)+\.?)?$`)
 	quotaResetRe = regexp.MustCompile(`(?i)resetsin((?:\d+[a-z]+)+)`)
+	quotaErrIDRe = regexp.MustCompile(`(?i)errorid:[0-9a-f]+(?:-[0-9a-f]+)*$`)
 )
+
+// stripErrorID drops the trailing "Error ID: <uuid>-<n>" from compact banner text. Without it the
+// real banner never matched: the ID follows the countdown, so the tail read as a newer line.
+// Detection and the countdown both read the stripped text, so a countdown with no period before
+// the ID cannot swallow its letters as a unit.
+func stripErrorID(c string) string {
+	return quotaErrIDRe.ReplaceAllString(c, "")
+}
 
 func compact(s string) string {
 	return strings.Join(strings.Fields(s), "")
@@ -94,7 +105,7 @@ func quotaBannerInFrame(frame string) (text string, ok bool) {
 	// Newest candidate first: the banner may be wrapped over several lines.
 	for k := len(content) - 1; k >= 0; k-- {
 		joined := strings.Join(content[k:], " ")
-		c := compact(joined)
+		c := stripErrorID(compact(joined))
 		loc := quotaHeadRe.FindStringIndex(c)
 		if loc == nil {
 			continue
@@ -109,7 +120,7 @@ func quotaBannerInFrame(frame string) (text string, ok bool) {
 // quotaResetIn is the countdown of a banner, ok=false when it names none (or a unit it does not
 // know).
 func quotaResetIn(text string) (time.Duration, bool) {
-	m := quotaResetRe.FindStringSubmatch(compact(text))
+	m := quotaResetRe.FindStringSubmatch(stripErrorID(compact(text)))
 	if m == nil {
 		return 0, false
 	}
