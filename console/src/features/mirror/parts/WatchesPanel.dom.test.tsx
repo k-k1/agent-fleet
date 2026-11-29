@@ -372,6 +372,40 @@ describe("WatchesPanel PR view (#5454)", () => {
     expect(links[0].textContent).toBe("o/r#1");
   });
 
+  it("keeps the progress when a check has failed but others still run", () => {
+    mount([seen({ checks: { state: "running", total: 12, pending: 9, failed: 1 } })]);
+    expect(chips()).toEqual([
+      t("mirror.watch_chip_ci_running_n", { done: 3, total: 12 }),
+      t("mirror.watch_chip_ci_failed_n", { count: 1 }),
+    ]);
+  });
+
+  it("keeps a running chip with failures even when the provider does not count (Bitbucket)", () => {
+    mount([seen({ checks: { state: "running", failed: 2 } })]);
+    expect(chips()).toEqual([t("mirror.watch_chip_ci_running"), t("mirror.watch_chip_ci_failed_n", { count: 2 })]);
+  });
+
+  it("labels the awaited events apart from the chips", () => {
+    mount([seen({}), pr]);
+    expect(rows()[0].querySelector(".mw-awaiting")?.textContent).toBe(`${t("mirror.watch_awaiting")} `);
+    expect(rows()[1].querySelector(".mw-awaiting")).toBeNull();
+  });
+
+  it("marks chips that could not be refreshed and says so in the tooltip", () => {
+    mount([seen({ stale: true })]);
+    const c = document.querySelector(".mw-chips")!;
+    expect(c.classList.contains("stale")).toBe(true);
+    expect(c.querySelector(".codicon-warning")).not.toBeNull();
+    expect(c.getAttribute("title")).toBe(t("mirror.watch_seen_title_stale", { time: relTime("2026-11-12T09:55:00Z", now) }));
+  });
+
+  it("groups the reference and the title so a long one shrinks with it", () => {
+    mount([seen({ ref: "https://github.com/some-owner/some-repository/pull/12345", title: "x".repeat(200) })], vi.fn());
+    const id = rows()[0].querySelector(".mw-id")!;
+    expect(Array.from(id.children).map((c) => c.className)).toEqual(["mw-ref", "mw-title"]);
+    expect(rows()[0].querySelector(".mw-end")).not.toBeNull();
+  });
+
   it("words CI progress, and says nothing for an unknown merge state", () => {
     mount([seen({})]);
     expect(chips()).toEqual([t("mirror.watch_chip_ci_running_n", { done: 3, total: 12 })]);
@@ -389,6 +423,18 @@ describe("WatchesPanel PR view (#5454)", () => {
   ] as Array<[string, Partial<SessionWatch>, string[]]>)("draws %s", (_n, over, want) => {
     mount([seen(over)]);
     expect(chips()).toEqual(want);
+  });
+
+  it("moves the read time on with the clock when no timer runs", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse("2026-11-12T10:00:00Z"));
+    mount([seen({ polledAt: "2026-11-12T10:00:00Z" })], undefined, new Set(), true);
+    const first = document.querySelector(".mw-chips")!.getAttribute("title");
+    act(() => {
+      vi.setSystemTime(Date.parse("2026-11-12T10:10:00Z"));
+      vi.advanceTimersByTime(16 * 1000);
+    });
+    expect(document.querySelector(".mw-chips")!.getAttribute("title")).not.toBe(first);
   });
 
   it("looks as before without a view, and a time watch never gets chips", () => {

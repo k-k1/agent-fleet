@@ -165,6 +165,9 @@ type ghCursor struct {
 	// ThreadEpisode counts the times the unresolved threads went back to zero, and ThreadHigh is
 	// the most seen since: the version of pr.review.threads_unresolved, so a rise is news and a
 	// fall is not.
+	// ViewV is the cursor's format: 0 predates the pull request's title being kept, so its cached
+	// answer has an ETag but no title, and a 304 would keep it that way.
+	ViewV         int `json:"view_v,omitempty"`
 	ThreadEpisode int `json:"thread_episode,omitempty"`
 	ThreadHigh    int `json:"thread_high,omitempty"`
 	ThreadFails   int `json:"thread_fails,omitempty"` // consecutive failed threads reads
@@ -174,6 +177,8 @@ type ghCursor struct {
 	StatusPages map[string]ghCached[ghStatus]    `json:"status_pages,omitempty"`
 	ReviewPages map[string]ghCached[[]ghReview]  `json:"review_pages,omitempty"`
 }
+
+const ghViewV = 1
 
 type ghCached[T any] struct {
 	Key  string `json:"key,omitempty"` // the path asked; a new head SHA is a new key
@@ -248,9 +253,13 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 	// The pull request itself missing or unreadable is ErrGone (the Actions source's definition:
 	// 404, 403 that is not a rate limit, 410; a 5xx or a rate limit never is). The other reads
 	// stay plain errors: a 404 on a head SHA's checks is a force-push, not a vanished PR.
+	if cur.ViewV < ghViewV {
+		cur.Pull.ETag = "" // one full read of the pull request fills the title in
+	}
 	if err := actionsGet(g, ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, n), &cur.Pull, gonePull); err != nil {
 		return nil, raw, Hint{}, err
 	}
+	cur.ViewV = ghViewV
 	pr := cur.Pull.Val
 	at := g.clock()
 	ev := func(typ, version, summary string, data []DataItem) Event {
@@ -284,7 +293,10 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			return nil, raw, Hint{}, err
 		}
 		cs := summarizeChecks(runs, status)
-		checks = cs.view()
+		// Pages the read stopped short of (the page limit) may hold a failing or running check, so
+		// they count as running: a CI that is not fully seen is not "passed".
+		unread := max(0, runs.Total-len(runs.Runs)) + max(0, status.Total-len(status.Statuses))
+		checks = cs.view(unread)
 		switch {
 		case cs.pending:
 			busy, checksOK = true, false
@@ -453,10 +465,10 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 
 // view is the summary as a watch row shows it. A head with no check at all has no state: it must
 // not read as passed.
-func (cs checkSummary) view() ViewChecks {
-	v := ViewChecks{Total: cs.total, Pending: cs.nPending, Failed: len(cs.failed)}
+func (cs checkSummary) view(unread int) ViewChecks {
+	v := ViewChecks{Total: cs.total + unread, Pending: cs.nPending + unread, Failed: len(cs.failed)}
 	switch {
-	case cs.pending:
+	case cs.pending || unread > 0:
 		v.State = ChecksRunning
 	case len(cs.failed) > 0:
 		v.State = ChecksFailed

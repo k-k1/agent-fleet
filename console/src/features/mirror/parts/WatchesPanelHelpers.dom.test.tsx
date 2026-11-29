@@ -60,6 +60,21 @@ describe("parseWatches", () => {
     expect(got[3]).toEqual({ id: "w4", source: "github", ref: "o/r#4", types: [] });
   });
 
+  it("drops a read time that is not an RFC 3339 instant, and counts that contradict the total", () => {
+    const got = parseWatches([
+      { id: "a", source: "github", types: [], polledAt: "1" },
+      { id: "b", source: "github", types: [], polledAt: "2026-13-45T25:00:00Z" },
+      { id: "c", source: "github", types: [], polledAt: "2026-11-12T09:55:00+09:00", stale: true },
+      { id: "d", source: "github", types: [], checks: { state: "running", total: 2, pending: 9 } },
+      { id: "e", source: "github", types: [], checks: { state: "running", total: 12, pending: 9, failed: 1 } },
+    ]);
+    expect(got[0].polledAt).toBeUndefined();
+    expect(got[1].polledAt).toBeUndefined();
+    expect(got[2]).toMatchObject({ polledAt: "2026-11-12T09:55:00+09:00", stale: true });
+    expect(got[3].checks).toEqual({ state: "running" });
+    expect(got[4].checks).toEqual({ state: "running", total: 12, pending: 9, failed: 1 });
+  });
+
   it("watchChips says nothing for a row without a view", () => {
     expect(watchChips({ id: "w", source: "github", ref: "o/r#1", types: [] })).toEqual([]);
     expect(watchChips({ id: "w", source: "github", ref: "o/r#1", types: [], merge: "unknown" })).toEqual([]);

@@ -676,7 +676,14 @@ func (e *Engine) Tick(ctx context.Context) {
 		ss.Fails, ss.Gone, ss.LastErr = 0, 0, ""
 		ss.Cursor = p.cursor
 		ss.Settled = p.hint.Settled
-		ss.View = p.hint.View
+		ss.View = nil
+		if v := p.hint.View; v != nil {
+			c := *v
+			if c.ReadAt.IsZero() {
+				c.ReadAt = now.UTC()
+			}
+			ss.View = &c
+		}
 		after := p.hint.After
 		if after <= 0 {
 			after = time.Minute

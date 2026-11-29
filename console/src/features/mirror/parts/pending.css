@@ -464,8 +464,21 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   flex-wrap: wrap;
   row-gap: 4px;
 }
+.mirror-watches .mw-id {
+  /* Reference and title in one shrinkable group: the row wraps on this group's basis, not on a
+     long reference's full width. */
+  flex: 1 1 12rem;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+}
+.mirror-watches .mw-id .mw-ref {
+  flex: 0 1 auto;
+  max-width: 70%;
+  margin-right: 0;
+}
 .mirror-watches .mw-title {
-  flex: 1 1 8ch;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -476,6 +489,10 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   flex: none;
   display: flex;
   gap: 4px;
+}
+.mirror-watches .mw-chips.stale {
+  align-items: center;
+  color: var(--warn);
 }
 .mirror-watches .mw-chip {
   border: 1px solid var(--border);

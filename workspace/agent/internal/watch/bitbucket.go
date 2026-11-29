@@ -130,6 +130,11 @@ type bbCursor struct {
 	ConflictWas     bool `json:"conflict_was,omitempty"`
 	CloseEpisode    int  `json:"close_episode,omitempty"`
 	ClosedWas       bool `json:"closed_was,omitempty"`
+	// ViewHead, ViewChecks and ViewMerge are the CI and merge state the last view of an open PR
+	// showed, for the head it showed them on: a read that could not refresh one keeps it.
+	ViewHead   string     `json:"view_head,omitempty"`
+	ViewChecks ViewChecks `json:"view_checks,omitempty"`
+	ViewMerge  string     `json:"view_merge,omitempty"`
 }
 
 // MaxSubscriptions bounds the live Bitbucket watches of a workspace: a watched open PR the list
@@ -250,15 +255,17 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 	if pr.ChangesRequested {
 		events = append(events, ev("pr.review.changes_requested", fmt.Sprintf("%d", cur.CREpisode), fmt.Sprintf("Changes were requested on %s.", ref), nil))
 	}
+	view := bbOpenView(pr, &cur)
 	out, _ := json.Marshal(cur)
-	return events, out, Hint{After: bbOpenAfter, View: bbOpenView(pr)}, nil
+	return events, out, Hint{After: bbOpenAfter, View: view}, nil
 }
 
-// bbOpenView is the row's snapshot of an open PR. Bitbucket's reads name the failing checks but
-// do not count the others, so Total and Pending stay 0 and only the state is said. UNKNOWN
-// mergeability (a failed conflict read) stays unknown.
-func bbOpenView(pr *branchpr.PR) *SubjectView {
-	v := &SubjectView{Title: pr.Title, State: ViewOpen, Merge: MergeUnknown}
+// bbOpenView is the row's snapshot of an open PR, and records in cur what it showed. Bitbucket's
+// UNKNOWN mergeability and a status list that could not be read are failed reads, not answers:
+// they keep what the last view showed for the same head and say the view is stale. The count of
+// checks is known only when every page of statuses was read; otherwise just the failures seen.
+func bbOpenView(pr *branchpr.PR, cur *bbCursor) *SubjectView {
+	v := &SubjectView{Title: pr.Title, State: ViewOpen, Merge: MergeUnknown, ReadAt: pr.ObservedAt}
 	if pr.Draft {
 		v.State = ViewDraft
 	}
@@ -268,7 +275,11 @@ func bbOpenView(pr *branchpr.PR) *SubjectView {
 	case "CONFLICTING":
 		v.Merge = MergeConflict
 	}
-	v.Checks.Failed = len(pr.FailingChecks)
+	n := pr.ChecksCount
+	v.Checks.Failed = max(n.Failed, len(pr.FailingChecks))
+	if n.Complete {
+		v.Checks.Total, v.Checks.Pending = n.Total, n.Pending
+	}
 	switch {
 	case pr.ChecksPending:
 		v.Checks.State = ChecksRunning
@@ -277,5 +288,20 @@ func bbOpenView(pr *branchpr.PR) *SubjectView {
 	case pr.Checks == "success":
 		v.Checks.State = ChecksPassed
 	}
+	same := pr.Head != "" && cur.ViewHead == pr.Head
+	if n.ReadFailed {
+		v.Stale = true
+		v.Checks = ViewChecks{}
+		if same {
+			v.Checks = cur.ViewChecks
+		}
+	}
+	if pr.Mergeable == "UNKNOWN" {
+		v.Stale = true
+		if same {
+			v.Merge = cur.ViewMerge
+		}
+	}
+	cur.ViewHead, cur.ViewChecks, cur.ViewMerge = pr.Head, v.Checks, v.Merge
 	return v
 }

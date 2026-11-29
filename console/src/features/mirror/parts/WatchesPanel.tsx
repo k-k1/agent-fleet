@@ -33,7 +33,8 @@ export function parseWatches(v: unknown): SessionWatch[] {
       ...(oneOf(o.state, STATES) ? { state: o.state as string } : {}),
       ...(oneOf(o.merge, MERGES) ? { merge: o.merge as string } : {}),
       ...(parseChecks(o.checks) ? { checks: parseChecks(o.checks) } : {}),
-      ...(str(o.polledAt) ? { polledAt: str(o.polledAt) } : {}),
+      ...(validTime(o.polledAt) ? { polledAt: o.polledAt as string } : {}),
+      ...(o.stale === true ? { stale: true } : {}),
     });
   }
   return out;
@@ -43,6 +44,9 @@ const STATES = ["open", "draft", "merged", "closed"];
 const MERGES = ["mergeable", "conflict", "unknown"];
 const CHECK_STATES = ["running", "passed", "failed"];
 const oneOf = (x: unknown, list: string[]) => typeof x === "string" && list.includes(x);
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+/** validTime accepts an RFC 3339 date-time that is a real instant, which is what the Agent sends. */
+const validTime = (x: unknown) => typeof x === "string" && RFC3339.test(x) && Number.isFinite(Date.parse(x));
 
 /** parseChecks keeps a well-formed `checks` object; an unknown state drops the whole thing and
  *  a count that is not a non-negative integer is left out. */
@@ -51,11 +55,17 @@ function parseChecks(v: unknown): WatchChecks | undefined {
   const o = v as Record<string, unknown>;
   if (!oneOf(o.state, CHECK_STATES)) return undefined;
   const n = (x: unknown) => (typeof x === "number" && Number.isInteger(x) && x > 0 ? x : undefined);
+  const total = n(o.total);
+  const pending = n(o.pending);
+  const failed = n(o.failed);
+  // With the total known, a count above it is not a count: leave it (and the total, which a
+  // progress figure would be drawn from) out rather than show "0/2 running".
+  const consistent = total === undefined || ((pending ?? 0) <= total && (failed ?? 0) <= total);
   return {
     state: o.state as WatchChecks["state"],
-    ...(n(o.total) ? { total: n(o.total) } : {}),
-    ...(n(o.pending) ? { pending: n(o.pending) } : {}),
-    ...(n(o.failed) ? { failed: n(o.failed) } : {}),
+    ...(consistent && total ? { total } : {}),
+    ...(consistent && pending ? { pending } : {}),
+    ...(failed && (consistent || total === undefined) ? { failed } : {}),
   };
 }
 
@@ -72,16 +82,24 @@ export function watchChips(w: SessionWatch): { key: string; tone: ChipTone; text
   if (w.state === "draft") out.push({ key: "draft", tone: "muted", text: tr("mirror.watch_chip_draft") });
   const c = w.checks;
   if (c) {
-    if (c.failed) out.push({ key: "ci", tone: "bad", text: tr("mirror.watch_chip_ci_failed_n", { count: c.failed }) });
-    else if (c.state === "failed") out.push({ key: "ci", tone: "bad", text: tr("mirror.watch_chip_ci_failed") });
-    else if (c.state === "passed") out.push({ key: "ci", tone: "ok", text: tr("mirror.watch_chip_ci_passed") });
-    else if (c.total && c.pending !== undefined)
+    const failedChip = () => ({ key: "ci-failed", tone: "bad" as const, text: tr("mirror.watch_chip_ci_failed_n", { count: c.failed ?? 0 }) });
+    if (c.state === "running") {
+      // Progress stays while a check has failed: a failure does not end the run, and the failed
+      // count rides beside it instead of replacing it.
       out.push({
         key: "ci",
         tone: "wait",
-        text: tr("mirror.watch_chip_ci_running_n", { done: Math.max(0, c.total - c.pending), total: c.total }),
+        text:
+          c.total && c.pending !== undefined
+            ? tr("mirror.watch_chip_ci_running_n", { done: Math.max(0, c.total - c.pending), total: c.total })
+            : tr("mirror.watch_chip_ci_running"),
       });
-    else out.push({ key: "ci", tone: "wait", text: tr("mirror.watch_chip_ci_running") });
+      if (c.failed) out.push(failedChip());
+    } else if (c.state === "failed") {
+      out.push(c.failed ? { ...failedChip(), key: "ci" } : { key: "ci", tone: "bad", text: tr("mirror.watch_chip_ci_failed") });
+    } else {
+      out.push({ key: "ci", tone: "ok", text: tr("mirror.watch_chip_ci_passed") });
+    }
   }
   if (w.merge === "conflict") out.push({ key: "merge", tone: "bad", text: tr("mirror.watch_chip_conflict") });
   else if (w.merge === "mergeable") out.push({ key: "merge", tone: "ok", text: tr("mirror.watch_chip_mergeable") });
@@ -215,7 +233,8 @@ export function WatchesPanel({
   }, []);
   const [tick, setTick] = useState(() => Date.now());
   const has = watches.length > 0;
-  const timed = watches.some((w) => w.due);
+  // The clock runs for a timer's countdown and for the "read N minutes ago" of a pull request.
+  const timed = watches.some((w) => w.due || w.polledAt);
   useEffect(() => {
     if (!timed || fixedNow !== undefined) return;
     setTick(Date.now());
@@ -242,34 +261,42 @@ export function WatchesPanel({
           const fleet = w.source === "fleet" && Boolean(w.ref);
           const chips = isPullRequest(w.source) ? watchChips(w) : [];
           const title = isPullRequest(w.source) ? w.title : undefined;
+          const refEl = fleet ? (
+            <SessionRef name={w.ref} />
+          ) : href ? (
+            <a
+              className="mw-ref"
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={ref}
+              onClick={isPullRequest(w.source) ? (e) => openPullRequest(e, href) : undefined}
+            >
+              {label}
+            </a>
+          ) : (
+            <span className="mw-ref" title={ref}>
+              {label}
+            </span>
+          );
           return (
             <li className={"mw-item" + (w.error ? " failing" : "") + (fleet ? " mw-fleet" : "") + (title || chips.length > 0 ? " mw-pr" : "")} key={w.id}>
               <Icon name={sourceIcon(w.source)} title={sourceLabel(w.source)} />
-              {fleet ? (
-                <SessionRef name={w.ref} />
-              ) : href ? (
-                <a
-                  className="mw-ref"
-                  href={href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title={ref}
-                  onClick={isPullRequest(w.source) ? (e) => openPullRequest(e, href) : undefined}
-                >
-                  {label}
-                </a>
+              {title ? (
+                // The reference and the title shrink together, so the chips and the End button
+                // wrap onto their own line instead of the reference taking the whole row.
+                <span className="mw-id">
+                  {refEl}
+                  <span className="mw-title" title={title}>
+                    {title}
+                  </span>
+                </span>
               ) : (
-                <span className="mw-ref" title={ref}>
-                  {label}
-                </span>
-              )}
-              {title && (
-                <span className="mw-title" title={title}>
-                  {title}
-                </span>
+                refEl
               )}
               {chips.length > 0 && (
-                <span className="mw-chips" title={seenTitle(w, now)}>
+                <span className={"mw-chips" + (w.stale ? " stale" : "")} title={seenTitle(w, now)}>
+                  {w.stale && <Icon name="warning" />}
                   {chips.map((c) => (
                     <span className={"mw-chip " + c.tone} key={c.key}>
                       {c.text}
@@ -278,7 +305,10 @@ export function WatchesPanel({
                 </span>
               )}
               <span className="mw-meta">
-                <span className="mw-types">{w.types.map(typeLabel).join(" · ")}</span>
+                <span className="mw-types">
+                  {chips.length > 0 && <span className="mw-awaiting">{tr("mirror.watch_awaiting")} </span>}
+                  {w.types.map(typeLabel).join(" · ")}
+                </span>
                 {left !== null && (
                   <span className="mw-left">{left > 0 ? tr("mirror.watch_in", { time: elapsedShort(left) }) : tr("mirror.watch_due")}</span>
                 )}
@@ -326,9 +356,11 @@ export function WatchesPanel({
   );
 }
 
-/** seenTitle is the chips' tooltip: they are what the last read saw, so it says when that was. */
+/** seenTitle is the chips' tooltip: they are what the last read saw, so it says when that was,
+ *  and that part of them could not be refreshed when the Agent says so. */
 function seenTitle(w: SessionWatch, now: number): string {
-  const ago = w.polledAt ? relTime(w.polledAt, now) : "";
+  const ago = w.polledAt ? relTime(w.polledAt, Math.max(now, Date.parse(w.polledAt))) : "";
+  if (w.stale) return ago ? tr("mirror.watch_seen_title_stale", { time: ago }) : tr("mirror.watch_seen_title_stale_plain");
   return ago ? tr("mirror.watch_seen_title", { time: ago }) : tr("mirror.watch_seen_title_plain");
 }
 

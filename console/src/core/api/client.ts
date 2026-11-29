@@ -623,8 +623,10 @@ export interface SessionWatch {
   checks?: WatchChecks;
   /** "mergeable" | "conflict" | "unknown" */
   merge?: string;
-  /** RFC 3339: when that read happened. */
+  /** RFC 3339: when the provider's answer behind them was read. */
   polledAt?: string;
+  /** The latest read could not refresh part of them; they are what an earlier read saw. */
+  stale?: boolean;
 }
 
 export interface WatchChecks {

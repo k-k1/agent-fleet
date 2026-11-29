@@ -28,13 +28,16 @@ type watchRowWire struct {
 	Error string `json:"error,omitempty"`
 	// Title, State, Checks and Merge are what the latest successful read of a pull request saw
 	// (nothing for other watches, and nothing before the first read). Title is the PR author's
-	// text; the Console renders it as text only. PolledAt is that read's time (RFC 3339), so a
-	// stale view is recognisable.
+	// text; the Console renders it as text only. PolledAt is when the provider's answer behind
+	// them was read (RFC 3339), so a stale view is recognisable.
 	Title    string           `json:"title,omitempty"`
 	State    string           `json:"state,omitempty"`
 	Checks   *watchChecksWire `json:"checks,omitempty"`
 	Merge    string           `json:"merge,omitempty"`
 	PolledAt string           `json:"polledAt,omitempty"`
+	// Stale says the chips are in part what an earlier read saw: the latest read could not
+	// refresh them.
+	Stale bool `json:"stale,omitempty"`
 }
 
 // watchChecksWire is the CI of a pull request's head commit. State is "running", "passed" or
@@ -92,9 +95,12 @@ func watchRowOf(l watch.Listed) watchRowWire {
 		if v.Checks.State != "" {
 			row.Checks = &watchChecksWire{State: v.Checks.State, Total: v.Checks.Total, Pending: v.Checks.Pending, Failed: v.Checks.Failed}
 		}
-		if !l.LastPoll.IsZero() {
-			row.PolledAt = l.LastPoll.UTC().Format(time.RFC3339)
+		// When the answer behind the view was read: not the last poll, which a failed read or a
+		// cached answer moves without refreshing anything.
+		if !v.ReadAt.IsZero() {
+			row.PolledAt = v.ReadAt.UTC().Format(time.RFC3339)
 		}
+		row.Stale = v.Stale
 	}
 	return row
 }

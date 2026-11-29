@@ -126,8 +126,9 @@ func TestWatchRowOfCarriesTheViewBounded(t *testing.T) {
 	long := strings.Repeat("あ", 500)
 	row := watchRowOf(watch.Listed{
 		Subscription: watch.Subscription{ID: "w"},
-		LastPoll:     polled,
+		LastPoll:     polled.Add(5 * time.Minute), // a later failed read does not make the view newer
 		View: &watch.SubjectView{
+			ReadAt: polled, Stale: true,
 			Title: "  Fix\n the\tthing " + long, State: watch.ViewOpen, Merge: watch.MergeConflict,
 			Checks: watch.ViewChecks{State: watch.ChecksRunning, Total: 12, Pending: 9, Failed: 1},
 		},
@@ -135,7 +136,7 @@ func TestWatchRowOfCarriesTheViewBounded(t *testing.T) {
 	if !strings.HasPrefix(row.Title, "Fix the thing あ") || utf8.RuneCountInString(row.Title) != watchTitleRunes || !strings.HasSuffix(row.Title, "…") {
 		t.Fatalf("title = %q (%d runes)", row.Title, utf8.RuneCountInString(row.Title))
 	}
-	if row.State != "open" || row.Merge != "conflict" || row.PolledAt != "2026-11-12T09:55:00Z" ||
+	if row.Stale != true || row.State != "open" || row.Merge != "conflict" || row.PolledAt != "2026-11-12T09:55:00Z" ||
 		row.Checks == nil || *row.Checks != (watchChecksWire{State: "running", Total: 12, Pending: 9, Failed: 1}) {
 		t.Fatalf("row = %+v", row)
 	}

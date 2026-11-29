@@ -90,6 +90,13 @@ type SubjectView struct {
 	State  string     `json:"state,omitempty"`
 	Merge  string     `json:"merge,omitempty"`
 	Checks ViewChecks `json:"checks,omitempty"`
+	// ReadAt is when the provider's answer behind this view was read. The engine stamps the poll's
+	// time when the source leaves it zero; a source that reuses a cached answer (Bitbucket) says
+	// when that answer was read, so a cache hit does not make an old view look new.
+	ReadAt time.Time `json:"read_at,omitempty"`
+	// Stale says part of the view (CI or merge state) could not be refreshed on this read and is
+	// what an earlier read saw.
+	Stale bool `json:"stale,omitempty"`
 }
 
 // ViewChecks is the head commit's CI. State is "" when nothing ran, so it never reads as green.

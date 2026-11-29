@@ -834,3 +834,57 @@ func TestBitbucketClosedPRCarriesItsLastUpdate(t *testing.T) {
 		t.Fatalf("closedAt = %+v err %v", got[Key{Repo: "w/r", Branch: "a"}].pr, err)
 	}
 }
+
+// The count of checks is the statuses as counted, not the names kept for a notice: failures
+// beyond maxFailingChecks and under one name are still counted, and a page left unread makes
+// the total and the running count unknown (Complete false).
+func TestRollupCountsStatusesAsTheyAre(t *testing.T) {
+	var vals []string
+	for i := 0; i < 11; i++ {
+		vals = append(vals, `{"state":"FAILED","name":"job`+itoa(i)+`","key":"k`+itoa(i)+`"}`)
+	}
+	vals = append(vals, `{"state":"FAILED","name":"same","key":"a"}`, `{"state":"FAILED","name":"same","key":"b"}`,
+		`{"state":"INPROGRESS","key":"p"}`, `{"state":"SUCCESSFUL","key":"s"}`)
+	body := `{"values":[` + strings.Join(vals, ",") + `]}`
+	r := rollupPages([][]byte{[]byte(body)}, "", false)
+	if r.count != (ChecksCount{Total: 15, Failed: 13, Pending: 1, Complete: true}) {
+		t.Fatalf("count = %+v", r.count)
+	}
+	if len(r.failing) != maxFailingChecks {
+		t.Fatalf("names = %d, want the notice's bound %d", len(r.failing), maxFailingChecks)
+	}
+	if r := rollupPages([][]byte{[]byte(body)}, "", true); r.count.Complete || r.count.Failed != 13 {
+		t.Fatalf("with an unread page: %+v", r.count)
+	}
+}
+
+// A status list that cannot be read says so, and a commit with no status does not.
+func TestBitbucketChecksReadFailureIsNotAnEmptyCommit(t *testing.T) {
+	b := &bbServer{
+		main:     map[string]string{"/2.0/repositories/w/r": "main"},
+		pulls:    map[string]string{"/2.0/repositories/w/r": `{"values":[` + bbPR(4, "OPEN", false, "a", "w/r") + `]}`},
+		statuses: map[string]string{"/2.0/repositories/w/r/commit/c0ffee4/statuses": `{"values":[]}`},
+	}
+	c := newBBCache(t, b)
+	keys := []Key{{Repo: "w/r", Branch: "a"}}
+	c.Lookup(keys, time.Now())
+	pr := c.Lookup(keys, time.Now())[keys[0]]
+	if pr == nil || pr.ChecksCount.ReadFailed || pr.Checks != "" || !pr.ChecksCount.Complete {
+		t.Fatalf("no statuses: %+v", pr)
+	}
+	if pr.ObservedAt.IsZero() {
+		t.Fatal("the answer carries no time it was read")
+	}
+
+	b2 := &bbServer{
+		main:  map[string]string{"/2.0/repositories/w/r": "main"},
+		pulls: map[string]string{"/2.0/repositories/w/r": `{"values":[` + bbPR(4, "OPEN", false, "a", "w/r") + `]}`},
+		// No statuses entry: the fake answers 500 for it.
+	}
+	c2 := newBBCache(t, b2)
+	c2.Lookup(keys, time.Now())
+	pr = c2.Lookup(keys, time.Now())[keys[0]]
+	if pr == nil || !pr.ChecksCount.ReadFailed || pr.Checks != "" {
+		t.Fatalf("a 500 on the statuses: %+v", pr)
+	}
+}
