@@ -22,6 +22,7 @@ const scheduleUpdate = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({}))
 const chatList = vi.fn(async (): Promise<{ conversations: unknown[] }> => ({ conversations: [] }));
 vi.mock("../chat/api.ts", () => ({ chatList: () => chatList() }));
 const apiMock = vi.fn();
+let liveNow: unknown[] = [];
 vi.mock("../../core/api/client.ts", async (orig) => ({ ...(await orig<object>()), api: (...a: unknown[]) => apiMock(...a) }));
 const openFromList = vi.fn(() => true);
 const openChatMock = vi.fn();
@@ -57,7 +58,10 @@ const reuse = (target: string, extra: Record<string, unknown> = {}) => ({
 
 async function render(schedules: unknown[], sessions: unknown[], shelf: unknown = { sessions: [] }): Promise<void> {
   scheduleList.mockResolvedValue(schedules);
-  apiMock.mockResolvedValue(shelf);
+  // GET api/sessions answers with what the Agent has now (liveNow, by default what the store was seeded
+  // with); everything else asked here is the archive shelf.
+  liveNow = sessions;
+  apiMock.mockImplementation(async (url: unknown) => (url === "api/sessions" ? { sessions: liveNow } : shelf));
   useSessionsStore.setState({ sessions: sessions as never, loaded: true });
   await act(async () => {
     root!.render(
@@ -561,11 +565,20 @@ describe("retarget a handed-over target", () => {
     expect(scheduleUpdate).toHaveBeenCalledWith("sch_1", { reuse_target: "sTwo" });
   });
 
-  it("judges the successor again after the confirmation and writes nothing if it went away meanwhile", async () => {
+  it("reads the session list again after the confirmation and writes nothing if the successor went away meanwhile", async () => {
     await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
     await act(async () => retargetBtn()!.click());
-    // The successor is archived while the dialog is open.
-    await act(async () => useSessionsStore.setState({ sessions: [sess("sOne", { movedTo: "sTwo" })] as never }));
+    // The browser's list still has sTwo, but the Agent no longer lists it (archived in another tab).
+    liveNow = [sess("sOne", { movedTo: "sTwo" })];
+    await act(async () => confirmBtn()!.click());
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing if the original session was resumed in another tab while the dialog was open", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await act(async () => retargetBtn()!.click());
+    // "Resume here" cleared sOne's movedTo; sTwo is still a live session.
+    liveNow = [sess("sOne"), sess("sTwo")];
     await act(async () => confirmBtn()!.click());
     expect(scheduleUpdate).not.toHaveBeenCalled();
   });

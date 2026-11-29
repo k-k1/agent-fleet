@@ -24,7 +24,9 @@ export function useRetarget(): (s: ScheduleDTO, to: string) => Promise<ScheduleD
     });
     if (!ok) return null;
     // The lists as they are after the member decided: the successor may have been archived or moved
-    // on while the dialog was open.
+    // on, or the original session resumed, while the dialog was open. Read the list again first; a
+    // read that fails keeps the list the store had.
+    await useSessionsStore.getState().refresh();
     const blocked = successorBlocked(s, to, useSessionsStore.getState().sessions, wsRunning(useWorkspaceStore.getState().state));
     if (blocked) {
       toast(blocked, { kind: "warn" });

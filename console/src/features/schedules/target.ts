@@ -115,6 +115,10 @@ export function retargetOffer(s: ScheduleDTO, st: TargetState, sessions: Session
  * successor that is itself moving or handed over would be refused by the Agent at the next fire. */
 export function successorBlocked(s: ScheduleDTO, to: string, sessions: Session[], running: boolean): string | null {
   if (!running) return t("sched.retarget_stopped");
+  // The session the schedule runs on now must still be handed over to `to`: "resume here" in another
+  // tab clears its movedTo, and the conversation is back on it.
+  const origin = sessions.find((x) => x.name === (s.reuse_session || s.reuse_target));
+  if (origin && origin.movedTo !== to) return t("sched.retarget_handover_changed", { name: origin.name });
   const succ = sessions.find((x) => x.name === to);
   if (!succ) return t("sched.retarget_not_live", { name: to });
   if (succ.moving || succ.movedTo) return t("sched.retarget_moved_on", { name: to });

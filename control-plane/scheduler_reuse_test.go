@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -218,6 +219,8 @@ type fakeAgent struct {
 	// written verbatim instead of the encoded shelf; shelfGets counts the shelf requests.
 	shelfHang bool
 	shelfBody string
+	// shelfCut announces a longer body than it sends, so the client sees a read error after complete JSON.
+	shelfCut  bool
 	shelfGets int
 }
 
@@ -242,6 +245,9 @@ func (a *fakeAgent) handler() http.Handler {
 				return
 			}
 			if a.shelfBody != "" {
+				if a.shelfCut {
+					w.Header().Set("Content-Length", strconv.Itoa(len(a.shelfBody)+64))
+				}
 				_, _ = io.WriteString(w, a.shelfBody)
 				return
 			}
@@ -400,12 +406,13 @@ func TestFireReusePinnedArchivedFailRecordsArchived(t *testing.T) {
 func TestFireReusePinnedFailKeepsMissingWhenNotOnShelfOrShelfUnreadable(t *testing.T) {
 	t.Parallel()
 	for name, a := range map[string]*fakeAgent{
-		"not on the shelf":  {shelf: []string{"another"}},
-		"shelf errors":      {shelf: []string{"gone"}, shelfDown: true},
-		"shelf stalls":      {shelf: []string{"gone"}, shelfHang: true},
-		"truncated body":    {shelfBody: `{"sessions":[{"name":"gone"},{"name":"x`},
-		"trailing garbage":  {shelfBody: `{"sessions":[{"name":"gone"}]}garbage`},
-		"past the body cap": {shelfBody: `{"sessions":[{"name":"gone"}],"pad":"` + strings.Repeat("x", shelfBodyCap) + `"}`},
+		"not on the shelf":        {shelf: []string{"another"}},
+		"shelf errors":            {shelf: []string{"gone"}, shelfDown: true},
+		"shelf stalls":            {shelf: []string{"gone"}, shelfHang: true},
+		"truncated body":          {shelfBody: `{"sessions":[{"name":"gone"},{"name":"x`},
+		"trailing garbage":        {shelfBody: `{"sessions":[{"name":"gone"}]}garbage`},
+		"cut after complete JSON": {shelfBody: `{"sessions":[{"name":"gone"}]}`, shelfCut: true},
+		"one byte past the cap":   {shelfBody: shelfJSONPaddedTo(shelfBodyCap + 1)},
 	} {
 		sch := store.Schedule{ID: "sch_m", SessionMode: "reuse", ReuseTarget: "gone", MissingTargetPolicy: "fail", Prompt: "go"}
 		f, res, _, ctx := newReuseFixture(t, a, sch)
@@ -418,6 +425,25 @@ func TestFireReusePinnedFailKeepsMissingWhenNotOnShelfOrShelfUnreadable(t *testi
 		if took := time.Since(began); took > 5*time.Second {
 			t.Errorf("%s: the lookup held the fire for %v", name, took)
 		}
+	}
+}
+
+// shelfJSONPaddedTo is a valid shelf answer naming "gone", padded with trailing whitespace to n bytes,
+// so only an explicit size check (not a JSON error) can refuse it.
+func shelfJSONPaddedTo(n int) string {
+	const body = `{"sessions":[{"name":"gone"}]}`
+	return body + strings.Repeat(" ", n-len(body))
+}
+
+// A shelf answer of exactly the cap is read whole and believed.
+func TestFireReusePinnedArchivedAtTheBodyCap(t *testing.T) {
+	t.Parallel()
+	a := &fakeAgent{shelfBody: shelfJSONPaddedTo(shelfBodyCap)}
+	sch := store.Schedule{ID: "sch_cap", SessionMode: "reuse", ReuseTarget: "gone", MissingTargetPolicy: "fail", Prompt: "go"}
+	f, res, _, ctx := newReuseFixture(t, a, sch)
+	status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC())
+	if err != nil || status != "skipped_target_archived" {
+		t.Fatalf("status=%q err=%v, want skipped_target_archived", status, err)
 	}
 }
 
