@@ -13,12 +13,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 var noticeOrigin = agents.Origin{Kind: agents.OriginNotice}
@@ -531,12 +533,22 @@ func TestNoticeTmuxThatNeverStarted(t *testing.T) {
 // How a failed tmux call is sorted: nothing ran only when tmux never started or said the pane is
 // gone; a timeout is unknown whatever the output says, and an Enter that never started is unknown.
 func TestTmuxFailureSorting(t *testing.T) {
-	garbage := filepath.Join(t.TempDir(), "garbage")
-	if err := os.WriteFile(garbage, []byte("\x00\x01\x02\n"), 0o755); err != nil {
-		t.Fatal(err)
+	t.Setenv("AF_TMUX_SOCKET", "")
+	notStarted := func(body string) error {
+		dir := t.TempDir()
+		if body != "" {
+			if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("PATH", dir)
+		_, err := tmuxx.CombinedOutput("send-keys", "x")
+		return err
 	}
-	_, forkErr := exec.Command(garbage).CombinedOutput()
-	_, missingErr := exec.Command(filepath.Join(t.TempDir(), "absent")).CombinedOutput()
+	forkErr := notStarted("\x00\x01\x02 not a program\n")
+	missingErr := notStarted("")
+	// The pipes for the output could not be made (EMFILE): Start fails before any process.
+	pipeErr := fmt.Errorf("%w: %w", tmuxx.ErrNotStarted, os.NewSyscallError("pipe2", syscall.EMFILE))
 	gone := []byte("can't find pane: %7")
 	timeout := fmt.Errorf("tmux send-keys timed out (outcome unknown): %w", context.DeadlineExceeded)
 	exit1 := &exec.ExitError{}
@@ -548,6 +560,7 @@ func TestTmuxFailureSorting(t *testing.T) {
 	}{
 		{"fork/exec failed", forkErr, nil, true, false},
 		{"binary missing", missingErr, nil, true, false},
+		{"pipe2 failed", pipeErr, nil, true, false},
 		{"pane gone", exit1, gone, true, true},
 		{"timeout with a pane-gone message", timeout, gone, false, false},
 		{"plain exit 1", exit1, []byte("something else"), false, false},
@@ -558,6 +571,80 @@ func TestTmuxFailureSorting(t *testing.T) {
 		if got := errors.Is(enterErr(tc.err, tc.out), errPromptNotTyped); got != tc.enter {
 			t.Errorf("%s: enter not typed = %v, want %v", tc.name, got, tc.enter)
 		}
+	}
+}
+
+// A capture of the box that never answers ends at the one-shot deadline: the notice is refused
+// untyped (an unreadable box is not an empty one) and the terminal lock is free again.
+func TestNoticeBoxReadIsBounded(t *testing.T) {
+	bin := t.TempDir()
+	logPath := filepath.Join(bin, "tmux.log")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
+case "$1" in
+  has-session) ;;
+  list-panes) printf '1 %%7\n' ;;
+  capture-pane) exec /bin/sleep 5 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("TMUX_TEST_LOG", logPath)
+	t.Setenv("AF_TMUX_SOCKET", "")
+	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
+	isolateAgentConfigDirs(t)
+	old := tmuxx.OneShotTimeout
+	tmuxx.OneShotTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { tmuxx.OneShotTimeout = old })
+	name := "notice_box_hang"
+	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
+	t.Cleanup(func() { lateWatch.Delete(name) })
+	armLateWatch(name, "%7", "SLOW 再レビュー")
+	start := time.Now()
+	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); !errors.Is(err, errInjectPromptInBox) {
+		t.Fatalf("inject = %v, want errInjectPromptInBox", err)
+	}
+	if d := time.Since(start); d > 4*time.Second {
+		t.Fatalf("inject took %v, want it cut at the deadline", d)
+	}
+	if got := typed(t, logPath); got != "" {
+		t.Fatalf("keys = %v, want none", got)
+	}
+	unlock, ok := lockTerminal(name, 0)
+	if !ok {
+		t.Fatal("the terminal lock is still held")
+	}
+	unlock()
+}
+
+// A stopped prompt that comes back into the box while a multi-line notice's paste buffer loads
+// is seen by the last look: no paste, no Enter, and the late-restore entry stays.
+func TestNoticeRefusedByAPromptRestoredWhileTheBufferLoads(t *testing.T) {
+	name := "notice_late_paste"
+	logPath := noticePane(t, name)
+	stubNoticePane(t, func() string {
+		if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "load-buffer") {
+			return paneRestored
+		}
+		return paneEmpty
+	})
+	t.Cleanup(func() { lateWatch.Delete(name) })
+	armLateWatch(name, "%7", "SLOW 再レビュー")
+	if err := injectSessionPrompt(name, "a watch fired\nwith a second line", noticeOrigin); !errors.Is(err, errInjectPromptInBox) {
+		t.Fatalf("inject = %v, want errInjectPromptInBox", err)
+	}
+	got, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(got), "load-buffer") {
+		t.Fatalf("tmux log = %q, want the buffer loaded (the paste path)", got)
+	}
+	if strings.Contains(string(got), "paste-buffer") || strings.Contains(string(got), "Enter") {
+		t.Fatalf("tmux log = %q, want no paste and no Enter", got)
+	}
+	if _, kept := lateWatch.Load(name); !kept {
+		t.Fatal("the late-restore entry was consumed")
 	}
 }
 

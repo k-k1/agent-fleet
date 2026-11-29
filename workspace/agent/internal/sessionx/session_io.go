@@ -930,11 +930,18 @@ func lockComposer(name, pane string, erase bool) (unlock func(), err error) {
 	if !locked {
 		return nil, errInjectStopInProgress
 	}
-	if strandedPromptBlocks(name, pane) || lateRestoredBlocks(name, pane, erase) || unprovenBoxBlocks(name, pane) {
+	if composerBlocks(name, pane, erase) {
 		unlock()
 		return nil, errInjectPromptInBox
 	}
 	return unlock, nil
+}
+
+// composerBlocks reports that the input box holds text a stop left there (lockComposer's guards).
+// A send that cannot erase reads it again right before its text goes out, still under the lock:
+// a stopped prompt can come back into the box while the paste buffer loads.
+func composerBlocks(name, pane string, erase bool) bool {
+	return strandedPromptBlocks(name, pane) || lateRestoredBlocks(name, pane, erase) || unprovenBoxBlocks(name, pane)
 }
 
 // sendWaitsForComposer reports that kind's boot screen eats a Terminal send
@@ -1061,15 +1068,10 @@ func shapedPrompt(name, text string) string {
 // retry it without risking a second copy.
 var errPromptNotTyped = errors.New("the prompt was not typed")
 
-// tmuxNeverRan reports that the tmux client was not started at all: the binary could not be
-// found, or the fork/exec failed (a transient EAGAIN arrives as an *os.PathError, not exec.Error).
+// tmuxNeverRan reports that the tmux client was not started at all (tmuxx.ErrNotStarted): the
+// binary was not found, fork/exec failed, or its pipes could not be made.
 func tmuxNeverRan(err error) bool {
-	var ee *exec.Error
-	if errors.As(err, &ee) {
-		return true
-	}
-	var pe *os.PathError
-	return errors.As(err, &pe) && pe.Op == "fork/exec"
+	return errors.Is(err, tmuxx.ErrNotStarted)
 }
 
 // tmuxPaneGone reports that tmux answered that the pane, its session or its server is not there.

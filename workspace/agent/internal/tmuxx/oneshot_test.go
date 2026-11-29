@@ -92,3 +92,29 @@ func TestHasSessionAnswersFalseOnAHungTmux(t *testing.T) {
 	}
 	started(t, pidFile)
 }
+
+// A tmux client that never started is ErrNotStarted; one that ran and failed is not, so a caller
+// typing into a pane can tell "nothing reached the server" from "the outcome is unknown".
+func TestCombinedOutputTellsANotStartedClient(t *testing.T) {
+	t.Setenv("AF_TMUX_SOCKET", "")
+	write := func(body string) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", dir)
+	}
+	t.Setenv("PATH", t.TempDir()) // no tmux at all
+	if _, err := CombinedOutput("send-keys", "x"); !errors.Is(err, ErrNotStarted) {
+		t.Errorf("missing binary: err = %v, want ErrNotStarted", err)
+	}
+	write("\x00\x01\x02 not a program\n") // fork/exec: exec format error
+	if _, err := CombinedOutputStdin("hi", "load-buffer", "-"); !errors.Is(err, ErrNotStarted) {
+		t.Errorf("exec format error: err = %v, want ErrNotStarted", err)
+	}
+	write("#!/bin/sh\necho \"can't find pane: %7\" >&2\nexit 1\n")
+	out, err := CombinedOutput("send-keys", "x")
+	if err == nil || errors.Is(err, ErrNotStarted) || !strings.Contains(string(out), "can't find pane") {
+		t.Errorf("a client that ran and failed: out = %q, err = %v; want its output and not ErrNotStarted", out, err)
+	}
+}

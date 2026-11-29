@@ -25,9 +25,11 @@ const (
 	clearHint = "Esc again to clear"
 )
 
-// reclaimCapture reads the pane; replaceable in tests.
+// reclaimCapture reads the pane; replaceable in tests. The read is bounded (tmuxx.Output): its
+// callers hold the terminal lock, and an Agent notice also holds the watch engine's tick. A read
+// that fails or times out is "", which no guard takes for an empty box, so the send is refused.
 var reclaimCapture = func(pane string) string {
-	out, err := tmuxx.Cmd("capture-pane", "-p", "-t", pane).Output()
+	out, err := tmuxx.Output("capture-pane", "-p", "-t", pane)
 	if err != nil {
 		return ""
 	}

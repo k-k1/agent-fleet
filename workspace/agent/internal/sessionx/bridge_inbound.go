@@ -119,8 +119,17 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 	pre := captureTurnMark(name)
 	// The state is read again as the last step before the text goes out, after every wait on the
 	// way (the terminal lock, the turn mark's source, the paste buffer): a send that held the pane
-	// may have started a turn now showing a permission or plan dialog, or an arm was set.
-	guard := func() error { return injectRefusal(name, origin) }
+	// may have started a turn now showing a permission or plan dialog, an arm was set, or a stopped
+	// prompt came back into the box.
+	guard := func() error {
+		if err := injectRefusal(name, origin); err != nil {
+			return err
+		}
+		if composerBlocks(name, pane, false) {
+			return errInjectPromptInBox
+		}
+		return nil
+	}
 	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
 		if errors.Is(err, errPromptNotTyped) {
 			return unwrapRefusal(err)
@@ -152,7 +161,7 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 // caller sees errInjectStopArmed or a pending dialog exactly as from the first look; any other
 // failure is returned as it is.
 func unwrapRefusal(err error) error {
-	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed} {
+	for _, r := range []error{errInjectQuestionPending, errInjectDecisionPending, errInjectStopArmed, errInjectPromptInBox} {
 		if errors.Is(err, r) {
 			return r
 		}
