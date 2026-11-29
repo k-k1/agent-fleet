@@ -68,8 +68,10 @@ func TestGitHubPollEventsKeepTheirExactMatchWhileCountsAreShared(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeGitHub()
 			f.bodies[pullPath] = openPull(boolp(true), "clean")
-			f.bodies[runsPath] = map[string]any{"total_count": len(tc.runs), "check_runs": tc.runs}
-			f.bodies[statusPath] = map[string]any{"total_count": len(tc.statuses), "statuses": tc.statuses}
+			// An absent list is an empty array in a real answer: null is a defective one (Unverified).
+			runs, statuses := append([]any{}, tc.runs...), append([]any{}, tc.statuses...)
+			f.bodies[runsPath] = map[string]any{"total_count": len(runs), "check_runs": runs}
+			f.bodies[statusPath] = map[string]any{"total_count": len(statuses), "statuses": statuses}
 			f.bodies[reviewsPath] = []any{}
 			g := newTestGitHub(t, f)
 			evs, _, hint, err := g.Poll(context.Background(), "github:o/r#7", nil, nil)

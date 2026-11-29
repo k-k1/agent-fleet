@@ -28,7 +28,7 @@ func TestGitHubViewFromTheReadsThePollAlreadyMakes(t *testing.T) {
 		map[string]any{"id": 2, "name": "lint", "status": "in_progress"},
 		map[string]any{"id": 3, "name": "unit", "status": "completed", "conclusion": "failure"},
 	}}
-	f.bodies[statusPath] = map[string]any{"statuses": []any{map[string]any{"context": "ci/x", "state": "pending"}}}
+	f.bodies[statusPath] = map[string]any{"total_count": 1, "statuses": []any{map[string]any{"context": "ci/x", "state": "pending"}}}
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
 
@@ -76,8 +76,8 @@ func TestGitHubViewMergeableNullIsUnknownAndBlockedIsNotAConflict(t *testing.T) 
 	} {
 		f := newFakeGitHub()
 		f.bodies[pullPath] = ghPullWith("t", c.mergeable, c.state)
-		f.bodies[runsPath] = map[string]any{"check_runs": []any{}}
-		f.bodies[statusPath] = map[string]any{"statuses": []any{}}
+		f.bodies[runsPath] = map[string]any{"total_count": 0, "check_runs": []any{}}
+		f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
 		f.bodies[reviewsPath] = []any{}
 		_, _, hint, err := newTestGitHub(t, f).Poll(context.Background(), "github:o/r#7", nil, nil)
 		if err != nil || hint.View == nil || hint.View.Merge != c.want {
@@ -95,8 +95,8 @@ func TestGitHubViewOfDraftMergedAndClosed(t *testing.T) {
 	d := ghPullWith("wip", boolp(true), "draft")
 	d["draft"] = true
 	f.bodies[pullPath] = d
-	f.bodies[runsPath] = map[string]any{"check_runs": []any{map[string]any{"id": 1, "status": "completed", "conclusion": "success"}}}
-	f.bodies[statusPath] = map[string]any{"statuses": []any{}}
+	f.bodies[runsPath] = map[string]any{"total_count": 1, "check_runs": []any{map[string]any{"id": 1, "status": "completed", "conclusion": "success"}}}
+	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
 	_, _, hint, _ := g.Poll(context.Background(), "github:o/r#7", nil, nil)
@@ -272,8 +272,8 @@ func TestEngineLoadsAStateFileWithoutAView(t *testing.T) {
 func TestGitHubOldCursorGetsItsTitleOnTheFirstPoll(t *testing.T) {
 	f := newFakeGitHub()
 	f.bodies[pullPath] = ghPullWith("Now with a title", boolp(true), "clean")
-	f.bodies[runsPath] = map[string]any{"check_runs": []any{}}
-	f.bodies[statusPath] = map[string]any{"statuses": []any{}}
+	f.bodies[runsPath] = map[string]any{"total_count": 0, "check_runs": []any{}}
+	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
 
@@ -313,7 +313,7 @@ func TestGitHubViewDoesNotCallUnreadChecksPassed(t *testing.T) {
 	f.bodies[runsPath] = map[string]any{"total_count": 150, "check_runs": []any{
 		map[string]any{"id": 1, "name": "a", "status": "completed", "conclusion": "success"},
 	}}
-	f.bodies[statusPath] = map[string]any{"statuses": []any{}}
+	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
 	f.bodies[reviewsPath] = []any{}
 	// The later page comes back empty (the page limit, or checks that went away): the reported
 	// total is never reached.
@@ -325,7 +325,7 @@ func TestGitHubViewDoesNotCallUnreadChecksPassed(t *testing.T) {
 	}
 	// 150 reported, 1 read, the loop stops at the empty page: 149 are unread. Nothing was seen
 	// running or failing, so it is neither passed nor running, and says it is partial.
-	if c := hint.View.Checks; c != (ViewChecks{State: ChecksPartial, Total: 150, Partial: true}) {
+	if c := hint.View.Checks; c != (ViewChecks{State: ChecksPartial, Total: 150, Observed: 1, Partial: true}) {
 		t.Fatalf("checks = %+v", c)
 	}
 
@@ -337,5 +337,52 @@ func TestGitHubViewDoesNotCallUnreadChecksPassed(t *testing.T) {
 	_, _, hint, _ = g.Poll(context.Background(), "github:o/r#7", nil, nil)
 	if c := hint.View.Checks; c != (ViewChecks{State: ChecksPassed, Total: 2}) {
 		t.Fatalf("complete: %+v", c)
+	}
+}
+
+// #5503 review: the row's view does not call a check answer confirmed when its body was not a
+// whole list. The events keep their existing reading of what is there.
+func TestGitHubViewMarksADefectiveCheckAnswerUnverified(t *testing.T) {
+	run := func(status, conclusion string) map[string]any {
+		return map[string]any{"id": 1, "name": "build", "status": status, "conclusion": conclusion}
+	}
+	for name, tc := range map[string]struct {
+		runs, statuses map[string]any
+		want           ViewChecks
+	}{
+		"whole and empty": {
+			map[string]any{"total_count": 0, "check_runs": []any{}}, map[string]any{"total_count": 0, "statuses": []any{}},
+			ViewChecks{}},
+		"check runs without the array": {
+			map[string]any{}, map[string]any{"total_count": 0, "statuses": []any{}},
+			ViewChecks{Unverified: true}},
+		"statuses without the count": {
+			map[string]any{"total_count": 0, "check_runs": []any{}}, map[string]any{"statuses": []any{}},
+			ViewChecks{Unverified: true}},
+		"a completed run with no conclusion": {
+			map[string]any{"total_count": 1, "check_runs": []any{run("completed", "")}}, map[string]any{"total_count": 0, "statuses": []any{}},
+			ViewChecks{State: ChecksPassed, Total: 1, Unverified: true}},
+		"a red beside a defect": {
+			map[string]any{"total_count": 2, "check_runs": []any{run("completed", ""), run("completed", "failure")}}, map[string]any{},
+			ViewChecks{State: ChecksFailed, Total: 2, Failed: 1, Unverified: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeGitHub()
+			f.bodies[pullPath] = openPull(boolp(true), "clean")
+			f.bodies[runsPath], f.bodies[statusPath], f.bodies[reviewsPath] = tc.runs, tc.statuses, []any{}
+			g := newTestGitHub(t, f)
+			_, cur, hint, err := g.Poll(context.Background(), "github:o/r#7", nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hint.View.Checks != tc.want {
+				t.Errorf("view = %+v, want %+v", hint.View.Checks, tc.want)
+			}
+			// A 304 served from the cursor keeps the verdict.
+			_, _, hint, err = g.Poll(context.Background(), "github:o/r#7", cur, nil)
+			if err != nil || hint.View.Checks != tc.want {
+				t.Errorf("second poll: err=%v view=%+v, want %+v", err, hint.View.Checks, tc.want)
+			}
+		})
 	}
 }

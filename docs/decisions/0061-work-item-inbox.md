@@ -425,9 +425,29 @@ rail's cached rows too, with no provider call of its own:
   kept (the watch does not see them). Merged or closed is written as the list writes it.
 - A Partial check view is no confirmed CI line and is kept as stored, except a failure it observed
   (written with counts as a lower bound, as for the panel). A stale view keeps CI and mergeability.
-- Clock: the read's stamp is the CP's own receipt time minus an age the Agent measures as a
-  difference between two readings of its own clock, so no clock but the CP's is compared with the
-  refresh and live stamps. The send follows the read at once, so the stamp is at most a request late.
+- Clock: the read's stamp is the CP's own receipt time minus an age the Agent measures, as a
+  difference between two readings of its own clock, just before the request leaves, minus a 5 s
+  margin for the request's flight (the Agent gives it 5 s). No clock but the CP's is compared with the
+  refresh and live stamps, and a read is never stamped later than it was made, so a refresh that
+  read a newer head while the request was in flight still outranks it. Cost: a watch read loses a tie
+  with a refresh that began within 5 s of it; the next read repairs it.
+- Acknowledgement: the CP answers how many reads changed a row. The Agent records a view as sent
+  only then, and offers an unapplied one again after 2 minutes (a PR not cached yet, a row that is
+  newer), never on every poll and never not at all.
+- Labels have their own stamp (`labels_at`, migration 0183 / 0168): a view that does not see labels
+  advances title and state and leaves labels, so a refresh or panel read that did see them lands
+  whichever arrives last.
+- CI of the view: a failure outranks "running" (the watch bar says running while a check has
+  failed so far, the rail says failure, as the panel's fold does). A partial read writes the
+  observed counts, not the unread ones, as a lower bound. A check answer that was not a whole list
+  (no array or count, an entry without status or conclusion) is `Unverified` in the view and
+  confirms nothing, like Partial; the events' own reading is unchanged.
+- Bounds and trust: a request is one JSON value of at most 20 reads, all validated before any is
+  written, each read costing one token of a 5/s, 40-burst guard. The bridge token proves the caller is
+  that member's workspace, not that a view came from the watch source: any process in the workspace
+  that holds `AF_WATCH_TOKEN` can post a view of a PR for that member. It can change only the member's
+  own cached rows of a PR the member already has, and what it writes is display only (no event, no
+  notification, nothing acts on it), the same standing as the member's own panel read.
 - Not the panel's equal: the watch does not look up queued workflow runs or unreported required
   contexts (ADR 0133 rule 6.2), so a line it calls passed can read higher than the panel's while
   such a run exists. The rail then shows what the watch bar shows, as the list's rollup already

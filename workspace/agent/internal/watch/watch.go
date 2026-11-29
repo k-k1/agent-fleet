@@ -117,6 +117,12 @@ type ViewChecks struct {
 	Pending int    `json:"pending,omitempty"`
 	Failed  int    `json:"failed,omitempty"`
 	Partial bool   `json:"partial,omitempty"`
+	// Observed is, on a partial read only, how many checks were actually counted (Total adds the
+	// unread ones), so the counts of a partial read can be told as a lower bound.
+	Observed int `json:"observed,omitempty"`
+	// Unverified says the answer behind the counts was not whole (a missing array or count, an
+	// entry without a status or a conclusion): a state of "passed" or "" is then no confirmation.
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // Resolved is what Resolve made of a reference.

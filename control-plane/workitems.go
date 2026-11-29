@@ -1101,10 +1101,10 @@ func (a workItemsAPI) deleteSession(w http.ResponseWriter, r *http.Request, _ st
 // (state "done", no CI or mergeability marker), and the head it saw rides with the value.
 //
 // What the watch's read does not see is kept, not blanked: labels (KeepLabels), and CI or
-// mergeability when the read says it could not refresh them (Stale). A Partial check view leaves
-// some checks unread, so it confirms no CI line and is kept as stored, except a failure it did
-// observe: a failed check stays failed whatever else is unread, as for the panel (#5514), written
-// with the counts observed as a lower bound.
+// mergeability when the read says it could not refresh them (Stale). A Partial or Unverified check
+// view (checks left unread, or an answer that was not a whole list) confirms no CI line and is kept
+// as stored, except a failure it did observe: a failed check stays failed whatever else is unread,
+// as for the panel (#5514), written with the observed counts (not the unread ones) as a lower bound.
 //
 // Like the list rail's GraphQL rollup, and unlike the panel, the watch does not look up queued
 // workflow runs or required contexts nobody has reported, so a line it calls passed can read higher
@@ -1123,10 +1123,26 @@ func liveOfWatchRead(r watchingress.PRRead) store.WorkItemLive {
 	}
 	live.Head = r.Head
 	c := r.Checks
-	live.KeepChecks = r.Stale || (c.Partial && c.State != "failed")
+	// A failure outranks anything still running (as the panel's fold has it), though the watch bar
+	// says "running" while it is still failing so far.
+	partial := c.Partial || c.Unverified
+	live.KeepChecks = r.Stale || (partial && c.Failed == 0)
 	if !live.KeepChecks {
-		state := map[string]string{"passed": "success", "failed": "failure", "running": "pending"}[c.State]
-		live.Checks = encodeWorkItemChecks(workItemChecksDTO{State: state, Total: c.Total, Failed: c.Failed, Pending: c.Pending})
+		total := c.Total
+		if c.Partial {
+			// The counts are a lower bound: not the unread ones as well.
+			total = max(c.Observed, c.Failed+c.Pending)
+		}
+		state := ""
+		switch {
+		case c.Failed > 0:
+			state = "failure"
+		case c.Pending > 0 || c.State == "running":
+			state = "pending"
+		case total > 0 && c.State == "passed":
+			state = "success"
+		}
+		live.Checks = encodeWorkItemChecks(workItemChecksDTO{State: state, Total: total, Failed: c.Failed, Pending: c.Pending})
 	}
 	live.KeepMergeable = r.Stale
 	if !live.KeepMergeable {
@@ -1139,11 +1155,10 @@ func liveOfWatchRead(r watchingress.PRRead) store.WorkItemLive {
 }
 
 // recordWatchPRRead writes one watched pull request's read into the member's cached rows of it.
-// A key with no cached row changes nothing, and a read older than what a row already holds changes
-// nothing of that row (UpdateWorkItemsLive).
-func recordWatchPRRead(ctx context.Context, st store.WorkItemStore, membershipID, key string, r watchingress.PRRead, readAt time.Time) error {
+// It reports how many rows changed: none for a key with no cached row, or when every row holds
+// something newer (UpdateWorkItemsLive).
+func recordWatchPRRead(ctx context.Context, st store.WorkItemStore, membershipID, key string, r watchingress.PRRead, readAt time.Time) (int64, error) {
 	wctx, cancel := context.WithTimeout(ctx, liveDetailWriteTimeout)
 	defer cancel()
-	_, err := st.UpdateWorkItemsLive(wctx, membershipID, "github", key, liveOfWatchRead(r), readAt)
-	return err
+	return st.UpdateWorkItemsLive(wctx, membershipID, "github", key, liveOfWatchRead(r), readAt)
 }

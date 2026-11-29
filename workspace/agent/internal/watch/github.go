@@ -208,6 +208,35 @@ type ghPull struct {
 type ghCheckRuns struct {
 	Total int          `json:"total_count"`
 	Runs  []ghCheckRun `json:"check_runs"`
+	// Defect says the answer was not a whole check-run list: no count or no array (`{}`, `null`),
+	// or an entry without a status, or a completed one without a conclusion. The events keep their
+	// reading of what is there; the row's view does not call it confirmed (ViewChecks.Unverified).
+	// Persisted with the cursor so a 304 served from it keeps the verdict.
+	Defect bool `json:"defect,omitempty"`
+}
+
+func (c *ghCheckRuns) UnmarshalJSON(b []byte) error {
+	var a struct {
+		Total  *int          `json:"total_count"`
+		Runs   *[]ghCheckRun `json:"check_runs"`
+		Defect bool          `json:"defect"`
+	}
+	if err := json.Unmarshal(b, &a); err != nil {
+		return err
+	}
+	*c = ghCheckRuns{Defect: a.Defect || a.Total == nil || *a.Total < 0 || a.Runs == nil}
+	if a.Total != nil {
+		c.Total = *a.Total
+	}
+	if a.Runs != nil {
+		c.Runs = *a.Runs
+	}
+	for _, r := range c.Runs {
+		if r.Status == "" || (r.Status == "completed" && r.Conclusion == "") {
+			c.Defect = true
+		}
+	}
+	return nil
 }
 
 type ghCheckRun struct {
@@ -222,6 +251,32 @@ type ghCheckRun struct {
 type ghStatus struct {
 	Total    int            `json:"total_count"`
 	Statuses []ghStatusItem `json:"statuses"`
+	// Defect is ghCheckRuns.Defect's for a combined status: no count or array, or an entry with no state.
+	Defect bool `json:"defect,omitempty"`
+}
+
+func (c *ghStatus) UnmarshalJSON(b []byte) error {
+	var a struct {
+		Total    *int            `json:"total_count"`
+		Statuses *[]ghStatusItem `json:"statuses"`
+		Defect   bool            `json:"defect"`
+	}
+	if err := json.Unmarshal(b, &a); err != nil {
+		return err
+	}
+	*c = ghStatus{Defect: a.Defect || a.Total == nil || *a.Total < 0 || a.Statuses == nil}
+	if a.Total != nil {
+		c.Total = *a.Total
+	}
+	if a.Statuses != nil {
+		c.Statuses = *a.Statuses
+	}
+	for _, s := range c.Statuses {
+		if s.State == "" {
+			c.Defect = true
+		}
+	}
+	return nil
 }
 
 type ghStatusItem struct {
@@ -298,6 +353,7 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 		// view says it is partial and never "passed", and counts only what it observed.
 		unread := max(0, runs.Total-len(runs.Runs)) + max(0, status.Total-len(status.Statuses))
 		checks = cs.view(unread)
+		checks.Unverified = runs.Defect || status.Defect
 		switch {
 		case cs.pending:
 			busy, checksOK = true, false
@@ -482,6 +538,9 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 // still running stays "running" (the row says it is failing so far).
 func (cs checkSummary) view(unread int) ViewChecks {
 	v := ViewChecks{Total: cs.counts.Total + unread, Pending: cs.counts.Pending, Failed: cs.counts.Failed, Partial: unread > 0}
+	if unread > 0 {
+		v.Observed = cs.counts.Total
+	}
 	switch {
 	case cs.counts.Pending > 0:
 		v.State = ChecksRunning
@@ -629,7 +688,7 @@ const ghMaxPages = 10
 // each read conditionally with its own ETag, so a PR is never judged on its first hundred
 // checks and an unchanged page stays free.
 func (g *GitHub) allChecks(ctx context.Context, repo, head string, cur *ghCursor) (ghCheckRuns, ghStatus, error) {
-	runs := ghCheckRuns{Total: cur.Runs.Val.Total, Runs: append([]ghCheckRun(nil), cur.Runs.Val.Runs...)}
+	runs := ghCheckRuns{Total: cur.Runs.Val.Total, Runs: append([]ghCheckRun(nil), cur.Runs.Val.Runs...), Defect: cur.Runs.Val.Defect}
 	runPages := map[string]ghCached[ghCheckRuns]{}
 	for page := 2; len(runs.Runs) < runs.Total && page <= ghMaxPages; page++ {
 		path := fmt.Sprintf("/repos/%s/commits/%s/check-runs?per_page=100&page=%d", repo, head, page)
@@ -642,8 +701,9 @@ func (g *GitHub) allChecks(ctx context.Context, repo, head string, cur *ghCursor
 			break
 		}
 		runs.Runs = append(runs.Runs, c.Val.Runs...)
+		runs.Defect = runs.Defect || c.Val.Defect
 	}
-	st := ghStatus{Total: cur.Status.Val.Total, Statuses: append([]ghStatusItem(nil), cur.Status.Val.Statuses...)}
+	st := ghStatus{Total: cur.Status.Val.Total, Statuses: append([]ghStatusItem(nil), cur.Status.Val.Statuses...), Defect: cur.Status.Val.Defect}
 	statusPages := map[string]ghCached[ghStatus]{}
 	for page := 2; len(st.Statuses) < st.Total && page <= ghMaxPages; page++ {
 		path := fmt.Sprintf("/repos/%s/commits/%s/status?per_page=100&page=%d", repo, head, page)
@@ -656,6 +716,7 @@ func (g *GitHub) allChecks(ctx context.Context, repo, head string, cur *ghCursor
 			break
 		}
 		st.Statuses = append(st.Statuses, c.Val.Statuses...)
+		st.Defect = st.Defect || c.Val.Defect
 	}
 	cur.RunPages, cur.StatusPages = runPages, statusPages
 	return runs, st, nil

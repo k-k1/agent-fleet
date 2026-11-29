@@ -71,8 +71,8 @@ func TestWatchReadsWriteTheMembersCachedRows(t *testing.T) {
 		got.Labels != "needs-live-run" || got.ChecksHead != "abcdef123456" || got.State != "open" {
 		t.Errorf("row = %+v, want the watch's view, the list's labels and head 12 lower-case chars", got)
 	}
-	if want := store.LiveTS(f.now.Add(-200 * time.Millisecond)); got.ChecksAt != want {
-		t.Errorf("checks_at = %s, want the CP's now minus the read's age %s", got.ChecksAt, want)
+	if want := store.LiveTS(f.now.Add(-200*time.Millisecond - 5*time.Second)); got.ChecksAt != want {
+		t.Errorf("checks_at = %s, want the CP's now minus the read's age and the transit margin %s", got.ChecksAt, want)
 	}
 	if other := f.row(b, "Acme/Web#7"); other.Title != "listed" {
 		t.Errorf("another member's row was written: %+v", other)
@@ -82,9 +82,81 @@ func TestWatchReadsWriteTheMembersCachedRows(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status %d", w.Code)
 	}
+	if !strings.Contains(w.Body.String(), `"accepted":0`) {
+		t.Errorf("a read that changed no row was acknowledged as applied: %s", w.Body.String())
+	}
 	items, _ := f.st.ListWorkItems(context.Background(), a.MembershipID)
 	if len(items) != 1 {
 		t.Errorf("a read of an uncached pull request added a row: %d rows", len(items))
+	}
+}
+
+// An age that is huge, or whose multiplication into a Duration would wrap to a negative one, must
+// not become a stamp in the future: it is skipped (and answered as nothing applied), never written.
+func TestWatchReadAgeCannotOverflowIntoTheFuture(t *testing.T) {
+	f := newWIFixture(t, "")
+	a := f.member("t1", "a@t1.example", "running")
+	f.seedPR(a, "acme/web#7", f.now.Add(-time.Minute), `{"state":"pending","total":3,"failed":0,"pending":2}`, "unknown", "")
+	read := func(age string) *httptest.ResponseRecorder {
+		return f.postReads(a, "", strings.Replace(watchReadPassed, `"age_ms":200`, `"age_ms":`+age, 1))
+	}
+	if w := read("-1"); w.Code != http.StatusBadRequest {
+		t.Errorf("a negative age got %d", w.Code)
+	}
+	for _, age := range []string{"600001", "9223372036855", "9223372036854775807"} {
+		if w := read(age); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"accepted":0`) {
+			t.Errorf("age %s: %d %s, want it skipped", age, w.Code, w.Body.String())
+		}
+		if got := f.row(a, "acme/web#7"); got.Title != "listed" {
+			t.Fatalf("age %s wrote a row: %+v", age, got)
+		}
+	}
+	if w := read("600000"); !strings.Contains(w.Body.String(), `"accepted":1`) {
+		t.Errorf("the largest allowed age: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// A read posted late (its request waited) is stamped conservatively: a refresh of the newer head
+// that began after the read, while the request was in flight, still outranks it.
+func TestWatchReadOfAnOlderHeadDelayedBehindARefreshIsSuppressed(t *testing.T) {
+	f := newWIFixture(t, "")
+	a := f.member("t1", "a@t1.example", "running")
+	const ciB = `{"state":"pending","total":4,"failed":0,"pending":2}`
+	// A refresh read head B three seconds ago.
+	f.seedPR(a, "acme/web#7", f.now.Add(-3*time.Second), ciB, "unknown", "bbbbbbbbbbbb")
+	// The watch read head A one second before its request left, and the request took a while.
+	body := strings.Replace(strings.Replace(watchReadPassed, `"age_ms":200`, `"age_ms":1000`, 1), "ABCDEF1234567890", "AAAAAAAAAAAA", 1)
+	f.postReads(a, "", body)
+	if got := f.row(a, "acme/web#7"); got.Checks != ciB || got.ChecksHead != "bbbbbbbbbbbb" {
+		t.Errorf("a delayed read of head A rolled head B's CI back: %+v", got)
+	}
+}
+
+func TestWatchReadsAreValidatedWholeAndCostOneTokenEach(t *testing.T) {
+	f := newWIFixture(t, "")
+	a := f.member("t1", "a@t1.example", "running")
+	f.seedPR(a, "acme/web#7", f.now.Add(-time.Minute), "", "unknown", "")
+	one := strings.TrimSuffix(strings.TrimPrefix(watchReadPassed, `{"reads":[`), `]}`)
+	// The second read is bad: the first is not written either.
+	bad := `{"reads":[` + one + `,` + strings.Replace(one, `"open"`, `"gone"`, 1) + `]}`
+	if w := f.postReads(a, "", bad); w.Code != http.StatusBadRequest {
+		t.Fatalf("status %d", w.Code)
+	}
+	if got := f.row(a, "acme/web#7"); got.Title != "listed" {
+		t.Errorf("a request with a bad read was half applied: %+v", got)
+	}
+	// Anything after the JSON value is refused.
+	if w := f.postReads(a, "", watchReadPassed+` {"reads":[]}`); w.Code != http.StatusBadRequest {
+		t.Errorf("trailing JSON got %d", w.Code)
+	}
+	// Twenty reads cost twenty tokens: the burst of 40 is gone after two such requests.
+	twenty := `{"reads":[` + strings.TrimSuffix(strings.Repeat(one+",", 20), ",") + `]}`
+	codes := []int{}
+	for i := 0; i < 3; i++ {
+		codes = append(codes, f.postReads(a, "", twenty).Code)
+	}
+	if codes[0] != http.StatusOK || codes[1] != http.StatusOK || codes[2] != http.StatusTooManyRequests {
+		t.Errorf("codes = %v, want 200 200 429", codes)
 	}
 }
 
@@ -118,9 +190,21 @@ func TestLiveOfWatchRead(t *testing.T) {
 		"running": {read(func(r *watchingress.PRRead) { r.Checks.State, r.Checks.Pending = "running", 2 }), "open", `{"state":"pending","total":3,"failed":0,"pending":2}`, "clean", false, false, true},
 		"no CI":   {read(func(r *watchingress.PRRead) { r.Checks.State, r.Checks.Total = "", 0 }), "open", "", "clean", false, false, true},
 		"partial": {read(func(r *watchingress.PRRead) { r.Checks.State, r.Checks.Partial = "partial", true }), "open", "", "clean", true, false, true},
-		"partial but red": {read(func(r *watchingress.PRRead) { r.Checks.State, r.Checks.Partial, r.Checks.Failed = "failed", true, 1 }),
+		"partial but red": {read(func(r *watchingress.PRRead) {
+			r.Checks.State, r.Checks.Partial, r.Checks.Failed, r.Checks.Observed = "failed", true, 1, 2
+		}),
+			"open", `{"state":"failure","total":2,"failed":1,"pending":0}`, "clean", false, false, true},
+		"stale": {read(func(r *watchingress.PRRead) { r.Stale = true }), "open", "", "", true, true, true},
+		// The watch bar says "running" while a check has already failed; the rail says failure.
+		"failed and running": {read(func(r *watchingress.PRRead) {
+			r.Checks.State, r.Checks.Pending, r.Checks.Failed = "running", 1, 1
+		}), "open", `{"state":"failure","total":3,"failed":1,"pending":1}`, "clean", false, false, true},
+		"partial red with pending, observed counts": {read(func(r *watchingress.PRRead) {
+			r.Checks.State, r.Checks.Partial, r.Checks.Pending, r.Checks.Failed, r.Checks.Total, r.Checks.Observed = "running", true, 1, 1, 150, 2
+		}), "open", `{"state":"failure","total":2,"failed":1,"pending":1}`, "clean", false, false, true},
+		"unverified": {read(func(r *watchingress.PRRead) { r.Checks.State, r.Checks.Total, r.Checks.Unverified = "", 0, true }), "open", "", "clean", true, false, true},
+		"unverified but red": {read(func(r *watchingress.PRRead) { r.Checks.State, r.Checks.Failed, r.Checks.Unverified = "failed", 1, true }),
 			"open", `{"state":"failure","total":3,"failed":1,"pending":0}`, "clean", false, false, true},
-		"stale":     {read(func(r *watchingress.PRRead) { r.Stale = true }), "open", "", "", true, true, true},
 		"computing": {read(func(r *watchingress.PRRead) { r.Merge = "unknown" }), "open", passed, "unknown", false, false, true},
 		"conflict":  {read(func(r *watchingress.PRRead) { r.Merge = "conflict" }), "open", passed, "conflict", false, false, true},
 		"merged":    {read(func(r *watchingress.PRRead) { r.State, r.Merge, r.Head = "merged", "", "" }), "done", "", "", false, false, true},

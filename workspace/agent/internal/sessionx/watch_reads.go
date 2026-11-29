@@ -27,13 +27,20 @@ import (
 // No provider call is made for it: the view is what the poll already read. A send is made only
 // when the view changed from the last one the Control Plane accepted (a 304 changes nothing, so
 // a quiet PR sends nothing), at most one is in flight per subject, and a failed send is simply
-// repeated by the next read because nothing was recorded. A Control Plane that predates the route
-// answers 404 or 405 and is not asked again for a while.
+// repeated by the next read because nothing was recorded. A view is recorded as sent only when the
+// Control Plane says it changed a row: a PR with no cached row yet, or a read older than the row,
+// is asked again after watchReadsRetryAfter, not on every poll and not never. A Control Plane that
+// predates the route answers 404 or 405 and is not asked again for a while.
+//
+// The read's age is taken again just before the request leaves, so the wait for a goroutine or a
+// connection does not make an old read look new; the Control Plane subtracts a margin for the
+// request's own transit.
 
 const (
-	watchReadsTimeout   = 10 * time.Second
-	watchReadsOffFor    = 30 * time.Minute
-	watchReadsRememberN = 400
+	watchReadsTimeout    = 5 * time.Second
+	watchReadsRetryAfter = 2 * time.Minute
+	watchReadsOffFor     = 30 * time.Minute
+	watchReadsRememberN  = 400
 )
 
 type watchReadWire struct {
@@ -49,18 +56,22 @@ type watchReadWire struct {
 
 type watchReadSender struct {
 	mu       sync.Mutex
-	sent     map[string]string // subject -> fingerprint of the view the Control Plane last accepted
+	sent     map[string]string // subject -> fingerprint of the view the Control Plane last applied
+	retryAt  map[string]time.Time
 	inflight map[string]bool
 	offUntil time.Time
 	now      func() time.Time
-	// post sends one read and returns the HTTP status (0 when none was made).
-	post func(ctx context.Context, r watchReadWire) (int, error)
+	// post sends one read and returns the HTTP status (0 when none was made) and how many reads the
+	// Control Plane applied to a row.
+	post func(ctx context.Context, r watchReadWire) (status, applied int, err error)
+	// beforeSend, for tests, runs just before the age is measured.
+	beforeSend func()
 	// wg lets tests wait for the sends.
 	wg sync.WaitGroup
 }
 
 func newWatchReadSender() *watchReadSender {
-	return &watchReadSender{sent: map[string]string{}, inflight: map[string]bool{}, now: time.Now, post: postWatchRead}
+	return &watchReadSender{sent: map[string]string{}, retryAt: map[string]time.Time{}, inflight: map[string]bool{}, now: time.Now, post: postWatchRead}
 }
 
 // observe is the engine's OnRead hook.
@@ -74,56 +85,71 @@ func (s *watchReadSender) observe(source string, subject watch.SubjectID, v watc
 	fpView.ReadAt = time.Time{}
 	fp, _ := json.Marshal(fpView)
 	s.mu.Lock()
-	if s.now().Before(s.offUntil) || s.inflight[key] || s.sent[key] == string(fp) {
+	if now := s.now(); now.Before(s.offUntil) || now.Before(s.retryAt[key]) || s.inflight[key] || s.sent[key] == string(fp) {
 		s.mu.Unlock()
 		return
 	}
 	s.inflight[key] = true
 	s.mu.Unlock()
+	started := s.now().Add(-age)
 	wire := watchReadWire{Subject: key, Title: v.Title, State: v.State, Merge: v.Merge, Checks: v.Checks,
-		Head: v.Head, Stale: v.Stale, AgeMS: age.Milliseconds()}
+		Head: v.Head, Stale: v.Stale}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), watchReadsTimeout)
 		defer cancel()
-		status, err := s.post(ctx, wire)
+		if s.beforeSend != nil {
+			s.beforeSend()
+		}
+		wire.AgeMS = max(s.now().Sub(started).Milliseconds(), 0) // measured as the request leaves
+		status, applied, err := s.post(ctx, wire)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		delete(s.inflight, key)
 		switch {
 		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
 			s.offUntil = s.now().Add(watchReadsOffFor)
-		case status >= 200 && status < 300 && err == nil:
+		case status >= 200 && status < 300 && err == nil && applied > 0:
 			if len(s.sent) >= watchReadsRememberN {
-				s.sent = map[string]string{}
+				s.sent, s.retryAt = map[string]string{}, map[string]time.Time{}
 			}
 			s.sent[key] = string(fp)
+			delete(s.retryAt, key)
+		case status >= 200 && status < 300 && err == nil:
+			// Accepted but nothing changed (no cached row yet, or the row is newer): ask again later.
+			if len(s.retryAt) >= watchReadsRememberN {
+				s.retryAt = map[string]time.Time{}
+			}
+			s.retryAt[key] = s.now().Add(watchReadsRetryAfter)
 		}
 	}()
 }
 
 // postWatchRead makes one request. Without the bridge (no public URL or no token) it does nothing
 // and reports status 0.
-func postWatchRead(ctx context.Context, r watchReadWire) (int, error) {
+func postWatchRead(ctx context.Context, r watchReadWire) (status, applied int, err error) {
 	base, token := cpurl.Request(), os.Getenv("AF_WATCH_TOKEN")
 	if base == "" || token == "" {
-		return 0, nil
+		return 0, 0, nil
 	}
 	body, _ := json.Marshal(map[string][]watchReadWire{"reads": {r}})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/internal/watch-reads", bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := redirectpolicy.Client(0).Do(req)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-	return resp.StatusCode, nil
+	var ack struct {
+		Accepted int `json:"accepted"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&ack)
+	return resp.StatusCode, ack.Accepted, nil
 }
 
 var (

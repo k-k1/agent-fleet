@@ -770,3 +770,48 @@ func TestWorkItemLiveKeepLabels(t *testing.T) {
 		})
 	}
 }
+
+// #5503 review: labels are ordered by their own stamp. A read that does not see them (the watch
+// source's) advances the title and state and leaves the labels, so a refresh or panel read that
+// did see them lands whichever arrives last.
+func TestWorkItemLabelsAreOrderedApartFromTheTitle(t *testing.T) {
+	t1, t2 := t0.Add(time.Minute), t0.Add(2*time.Minute)
+	watch := func(f liveFixture) {
+		if _, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+			WorkItemLive{Title: "watched", State: "open", KeepLabels: true, KeepChecks: true, KeepMergeable: true}, t2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed := func(f liveFixture) {
+		w := f.row("a", "q1", "pr", livePR, t0)
+		w.Labels = "old"
+		f.replace("q1", w)
+	}
+	t.Run("a refresh that read newer labels arrives after the watch", func(t *testing.T) {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			seed(f)
+			watch(f)
+			w := f.row("b", "q1", "pr", livePR, t1)
+			w.Labels, w.Title = "new", "listed by refresh"
+			f.replace("q1", w)
+			got := f.byQuery()["q1 "+livePR]
+			if got.Labels != "new" || got.Title != "watched" {
+				t.Fatalf("row = %+v, want the refresh's labels and the newer watch title", got)
+			}
+		})
+	})
+	t.Run("a panel read that saw labels arrives after the watch", func(t *testing.T) {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			seed(f)
+			watch(f)
+			if _, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+				WorkItemLive{Title: "panel", State: "open", Labels: "panel-label", KeepChecks: true, KeepMergeable: true}, t1); err != nil {
+				t.Fatal(err)
+			}
+			got := f.byQuery()["q1 "+livePR]
+			if got.Labels != "panel-label" || got.Title != "watched" {
+				t.Fatalf("row = %+v, want the panel's labels and the newer watch title", got)
+			}
+		})
+	})
+}

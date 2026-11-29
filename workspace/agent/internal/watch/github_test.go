@@ -105,7 +105,7 @@ func TestGitHubPollReportsChecksAndUses304(t *testing.T) {
 		map[string]any{"id": 1, "name": "build", "status": "completed", "conclusion": "success", "completed_at": "t1"},
 		map[string]any{"id": 2, "name": "lint\nfoo", "status": "completed", "conclusion": "failure", "completed_at": "t2", "html_url": "https://github.com/o/r/runs/2"},
 	}}
-	f.bodies[statusPath] = map[string]any{"statuses": []any{}}
+	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
 
@@ -154,7 +154,7 @@ func TestGitHubPollRunningChecksConflictAndReviews(t *testing.T) {
 	f.bodies[runsPath] = map[string]any{"total_count": 1, "check_runs": []any{
 		map[string]any{"id": 1, "name": "build", "status": "in_progress"},
 	}}
-	f.bodies[statusPath] = map[string]any{"statuses": []any{}}
+	f.bodies[statusPath] = map[string]any{"total_count": 0, "statuses": []any{}}
 	f.bodies[reviewsPath] = []any{
 		map[string]any{"id": 10, "state": "CHANGES_REQUESTED", "user": map[string]any{"login": "rev"}},
 		map[string]any{"id": 11, "state": "COMMENTED", "user": map[string]any{"login": "rev"}},
