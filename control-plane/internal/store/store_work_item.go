@@ -282,12 +282,14 @@ func (s *SQL) BumpWorkItemCommentGen(ctx context.Context, membershipID string) e
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO work_item_comment_gen(membership_id, gen) VALUES(?, 1)
-		 ON CONFLICT(membership_id) DO UPDATE SET gen = work_item_comment_gen.gen + 1`, membershipID); err != nil {
+	if ok, err := lockWorkItems(ctx, tx, membershipID); err != nil || !ok {
 		return err
 	}
-	// The upsert holds the row's lock until commit, so a concurrent replaceWorkItems either
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE work_item_comment_gen SET gen = gen + 1 WHERE membership_id=?`, membershipID); err != nil {
+		return err
+	}
+	// The generation row's lock is held until commit, so a concurrent replaceWorkItems either
 	// committed before it (and is cleared here) or waits and then sees the new generation.
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE work_item_cache SET can_comment=0 WHERE membership_id=? AND can_comment<>0`, membershipID); err != nil {
@@ -305,7 +307,7 @@ func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryID
 		return err
 	}
 	defer tx.Rollback()
-	if err := lockWorkItems(ctx, tx, membershipID); err != nil {
+	if ok, err := lockWorkItems(ctx, tx, membershipID); err != nil || !ok {
 		return err
 	}
 	if gen != nil {
@@ -363,18 +365,29 @@ func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryID
 var replaceWorkItemsTestHook func(tx *sqlTx)
 
 // lockWorkItems serialises the writers of a membership's work item cache: the list refresh, the
-// live read and the comment-generation bump. It locks the membership's generation row (creating it
-// at 0 when absent). Without it, on Postgres (READ COMMITTED) a live write committed between a
+// live read and the comment-generation bump. Lock order, shared with deleteMembershipTx: the
+// membership row, then the generation row (created at 0 when absent), then the cache rows.
+// It reports false, having touched nothing, when the membership is gone. Locking only the
+// generation row let a writer that waited on it while the delete removed it insert the row again
+// after the delete committed, a stray row for a deleted membership.
+// Without the generation lock, on Postgres (READ COMMITTED) a live write committed between a
 // refresh's read of the newer rows and its delete is deleted and re-inserted with the older value,
 // and one that starts during the delete waits on the old row ids and then misses the new ones.
-func lockWorkItems(ctx context.Context, tx *sqlTx, membershipID string) error {
+func lockWorkItems(ctx context.Context, tx *sqlTx, membershipID string) (bool, error) {
+	res, err := tx.ExecContext(ctx, `UPDATE membership SET status=status WHERE id=?`, membershipID)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO work_item_comment_gen(membership_id, gen) VALUES(?, 0) ON CONFLICT(membership_id) DO NOTHING`,
 		membershipID); err != nil {
-		return err
+		return false, err
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE work_item_comment_gen SET gen=gen WHERE membership_id=?`, membershipID)
-	return err
+	_, err = tx.ExecContext(ctx, `UPDATE work_item_comment_gen SET gen=gen WHERE membership_id=?`, membershipID)
+	return err == nil, err
 }
 
 type workItemIdent struct{ provider, key string }
@@ -430,7 +443,7 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 		return 0, err
 	}
 	defer tx.Rollback()
-	if err := lockWorkItems(ctx, tx, membershipID); err != nil {
+	if ok, err := lockWorkItems(ctx, tx, membershipID); err != nil || !ok {
 		return 0, err
 	}
 	// The observed_at guard keeps the later read whatever order the writes land in: an older live

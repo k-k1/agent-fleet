@@ -230,3 +230,71 @@ func TestLiveTSSortsAsTime(t *testing.T) {
 		t.Fatal("LiveTS depends on the zone")
 	}
 }
+
+// #5513: a work item writer that waits while DeleteMembership runs finds the membership gone when
+// the delete commits and writes nothing, in particular no generation row for the deleted
+// membership. Before the writers locked the membership row they waited on the generation row the
+// delete removed, then inserted it again.
+func TestWorkItemWriterAfterDeleteMembership(t *testing.T) {
+	writers := map[string]func(f liveFixture) liveResult{
+		"live": func(f liveFixture) liveResult {
+			n, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+				WorkItemLive{Title: "live", State: "open"}, t0.Add(time.Hour))
+			return liveResult{n, err}
+		},
+		"refresh": func(f liveFixture) liveResult {
+			return liveResult{0, f.st.ReplaceWorkItems(context.Background(), f.mid, []string{"q1"},
+				[]WorkItem{f.row("z", "q1", "pr", livePR, t0.Add(time.Hour))})}
+		},
+		"refresh-at": func(f liveFixture) liveResult {
+			return liveResult{0, f.st.ReplaceWorkItemsAt(context.Background(), f.mid, []string{"q1"},
+				[]WorkItem{f.row("z", "q1", "pr", livePR, t0.Add(time.Hour))}, 0)}
+		},
+		"bump": func(f liveFixture) liveResult {
+			return liveResult{0, f.st.BumpWorkItemCommentGen(context.Background(), f.mid)}
+		},
+	}
+	for name, write := range writers {
+		t.Run(name, func(t *testing.T) {
+			eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+				ctx := context.Background()
+				f.replace("q1", f.row("a", "q1", "pr", livePR, t0))
+				if err := f.st.BumpWorkItemCommentGen(ctx, f.mid); err != nil {
+					t.Fatal(err)
+				}
+				del, err := f.st.db.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer del.Rollback()
+				if err := f.st.deleteMembershipTx(ctx, del, f.mid); err != nil {
+					t.Fatal(err)
+				}
+				done := make(chan liveResult, 1)
+				go func() { done <- write(f) }()
+				f.waitForTheLiveWrite(del, done)
+				if err := del.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case r := <-done:
+					if r.err != nil || r.n != 0 {
+						t.Fatalf("writer after the delete: %d rows, err %v; want nothing written", r.n, r.err)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("the writer never finished")
+				}
+				for _, tbl := range []string{"work_item_comment_gen", "work_item_cache"} {
+					var n int
+					if err := f.st.db.QueryRowContext(ctx,
+						`SELECT COUNT(*) FROM `+tbl+` WHERE membership_id=?`, f.mid).Scan(&n); err != nil {
+						t.Fatal(err)
+					}
+					if n != 0 {
+						t.Errorf("%s has %d row(s) for the deleted membership", tbl, n)
+					}
+				}
+			})
+		})
+	}
+}
