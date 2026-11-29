@@ -225,6 +225,11 @@ func rateLimitTickSession(m session.Meta, now time.Time) {
 	// what it books) or it sees the mark.
 	if fresh, ok := session.ReadMeta(m.Name); !ok || isRetired(fresh) {
 		return
+	} else if fresh.Archived {
+		// An archived session books nothing either, and a booking it still holds is cancelled
+		// (rate_limit_archive.go).
+		settleArchivedEpisode(fresh, now)
+		return
 	}
 	st, has := RateLimitStates.Read(m.Name)
 	if has && st.MovedFrom != "" {

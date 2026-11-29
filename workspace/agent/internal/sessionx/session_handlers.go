@@ -237,7 +237,9 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 				return true
 			})
 			if wrote {
-				forgetSessionCaches(name) // this path does not go through ArchiveSession
+				// This path does not go through ArchiveSession: a usage-limit booking it leaves is
+				// cancelled by the sweep (rate_limit_archive.go).
+				forgetSessionCaches(name)
 				finalizeSessionUsage(cur) // fold into the usage ledger at the same moment as before (docs/log/46 §3-b)
 				continue
 			}
@@ -1595,6 +1597,7 @@ func ArchiveSession(m session.Meta) error {
 	if !wrote {
 		return err
 	}
+	cancelArchivedResume(name)
 	// Dropping inputs is irreversible. The next start can still consume them if the shelf
 	// write failed and left the session active.
 	agents.DropHeld(name, agents.DropArchived)
@@ -1845,6 +1848,9 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 	recordFleetGraphBirth(newMeta)
 	handOverSpawnLineage(m.Name)
+	// Only now that the old slot stays on the shelf: a failed launch above takes it off again,
+	// with its usage-limit booking intact.
+	cancelArchivedResume(m.Name)
 	httpx.WriteJSON(w, http.StatusOK, wireSession(newMeta, true))
 }
 
