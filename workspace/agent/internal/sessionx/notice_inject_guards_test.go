@@ -14,6 +14,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
 var noticeOrigin = agents.Origin{Kind: agents.OriginNotice}
@@ -32,12 +33,19 @@ func noticePane(t *testing.T, name string) string {
 	return logPath
 }
 
+// stubNoticePane makes the pane what pane returns. Marking the session stranded makes the composer
+// guards read it, so pane also runs inside the terminal lock, after the first look at the state.
 func stubNoticePane(t *testing.T, pane func() string) {
 	t.Helper()
 	old := reclaimCapture
 	reclaimCapture = func(string) string { return pane() }
 	t.Cleanup(func() { reclaimCapture = old })
 	t.Cleanup(clearStrandedPrompts)
+}
+
+func typed(t *testing.T, logPath string) string {
+	t.Helper()
+	return strings.Join(sendKeysLines(t, logPath), ",")
 }
 
 // A notice never types while a stop holds the pane; past the wait it is refused, untyped, with
@@ -53,7 +61,7 @@ func TestNoticeRefusedWhileAStopHoldsThePane(t *testing.T) {
 	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); !errors.Is(err, errInjectStopInProgress) {
 		t.Fatalf("inject = %v, want errInjectStopInProgress", err)
 	}
-	if got := sendKeysLines(t, logPath); len(got) != 0 {
+	if got := typed(t, logPath); got != "" {
 		t.Fatalf("typed while a stop held the pane: %v", got)
 	}
 }
@@ -69,7 +77,7 @@ func TestNoticeRefusedWhileAStoppedPromptIsLeftInTheBox(t *testing.T) {
 	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); !errors.Is(err, errInjectPromptInBox) {
 		t.Fatalf("inject = %v, want errInjectPromptInBox", err)
 	}
-	if got := sendKeysLines(t, logPath); len(got) != 0 {
+	if got := typed(t, logPath); got != "" {
 		t.Fatalf("typed after the stranded prompt: %v", got)
 	}
 	if got := classifyNoticeErr(errInjectPromptInBox, session.Meta{Kind: session.KindClaude}, session.MetaOK); got != noticeRetry {
@@ -79,22 +87,54 @@ func TestNoticeRefusedWhileAStoppedPromptIsLeftInTheBox(t *testing.T) {
 	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != nil {
 		t.Fatalf("inject with an empty box = %v", err)
 	}
-	if got := strings.Join(sendKeysLines(t, logPath), ","); !strings.Contains(got, "a watch fired") {
+	if got := typed(t, logPath); !strings.Contains(got, "a watch fired") {
 		t.Fatalf("keys = %v, want the notice typed", got)
 	}
 }
 
-// failingEnterTmux is a fake tmux whose Enter fails after the text went out.
-func failingEnterTmux(t *testing.T) {
+// A stopped prompt that came back into the box late may exist nowhere else (the transcript did
+// not have it yet). An automatic send never erases it: it is refused, no key goes out, and the
+// entry stays for the member's own next send to settle.
+func TestNoticeNeverErasesALateRestoredPrompt(t *testing.T) {
+	name := "notice_late"
+	logPath := noticePane(t, name)
+	old := interruptedPrompt
+	interruptedPrompt = func(session.Meta) string { return "" }
+	t.Cleanup(func() { interruptedPrompt = old })
+	stubNoticePane(t, func() string { return paneRestored })
+	t.Cleanup(func() { lateWatch.Delete(name) })
+	armLateWatch(name, "%7", "SLOW 再レビュー")
+	for _, o := range []agents.Origin{noticeOrigin, {Kind: agents.OriginDiscord}, {Kind: agents.OriginAutoResume}} {
+		if err := injectSessionPrompt(name, "go on", o); !errors.Is(err, errInjectPromptInBox) {
+			t.Fatalf("%s: inject = %v, want errInjectPromptInBox", o.Kind, err)
+		}
+	}
+	if got := typed(t, logPath); got != "" {
+		t.Fatalf("keys = %v, want none (no Escape erased the box)", got)
+	}
+	if _, kept := lateWatch.Load(name); !kept {
+		t.Fatal("the late-restore entry was consumed by an automatic send")
+	}
+}
+
+// failingTmux is a fake tmux whose send-keys fails: on the Enter only (the text went out) or on
+// every call, and with msg on stderr.
+func failingTmux(t *testing.T, enterOnly bool, msg string) string {
 	t.Helper()
 	bin := t.TempDir()
+	logPath := filepath.Join(bin, "tmux.log")
+	cond := `true`
+	if enterOnly {
+		cond = `[ "$last" = Enter ]`
+	}
 	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$TMUX_TEST_LOG"
 case "$1" in
   has-session) exit 0 ;;
   list-panes) printf '1 %%7\n' ;;
   capture-pane) printf '\n' ;;
   load-buffer) /bin/cat > /dev/null ;;
-  send-keys) for a; do last="$a"; done; [ "$last" = Enter ] && { echo "server exited" >&2; exit 1; } ;;
+  send-keys) for a; do last="$a"; done; if ` + cond + `; then echo "$FAIL_MSG" >&2; exit 1; fi ;;
 esac
 exit 0
 `
@@ -102,22 +142,73 @@ exit 0
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin)
+	t.Setenv("TMUX_TEST_LOG", logPath)
+	t.Setenv("FAIL_MSG", msg)
 	t.Setenv("AGENT_INPUT_SUBMIT_DELAY_MS", "0")
 	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
 	isolateAgentConfigDirs(t)
+	return logPath
 }
 
 // An Enter that fails after the text went out may have landed. A notice counts it as sent, so
-// no caller retries it into a second copy; the chat bridge still hears errInjectTyped.
+// no caller retries it into a second copy, and leaves the turn state alone (the Enter may not
+// have landed, and no turn end would ever clear a working mark); the chat bridge still hears
+// errInjectTyped.
 func TestNoticeCountsAFailedEnterAsSent(t *testing.T) {
-	failingEnterTmux(t)
+	failingTmux(t, true, "server exited unexpectedly")
 	name := "notice_enter_failed"
-	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
+	m := session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude}
+	session.WriteMeta(m)
+	sid := session.UUID(m.Dir, name)
+	status.PersistRev(sid, "idle")
+	before, _ := status.Read(sid)
 	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != nil {
 		t.Fatalf("notice inject = %v, want nil (counted as sent)", err)
 	}
+	if after, _ := status.Read(sid); after.State != before.State || after.Rev != before.Rev {
+		t.Fatalf("status after = %+v, want unchanged %+v", after, before)
+	}
 	if err := injectSessionPrompt(name, "go on", agents.Origin{Kind: agents.OriginDiscord}); !errors.Is(err, errInjectTyped) {
 		t.Fatalf("bridge inject = %v, want errInjectTyped", err)
+	}
+}
+
+// A pane that is gone takes nothing: the failure is errPromptNotTyped, which every notice caller
+// retries, whether tmux refused the text itself or the Enter after it.
+func TestNoticeRetriesWhenThePaneIsGone(t *testing.T) {
+	for _, enterOnly := range []bool{false, true} {
+		logPath := failingTmux(t, enterOnly, "can't find pane: %7")
+		name := "notice_pane_gone"
+		session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindClaude})
+		err := injectSessionPrompt(name, "a watch fired", noticeOrigin)
+		if !errors.Is(err, errPromptNotTyped) || errors.Is(err, errInjectTyped) {
+			t.Fatalf("enterOnly=%v: inject = %v, want errPromptNotTyped", enterOnly, err)
+		}
+		if got := typed(t, logPath); got == "" {
+			t.Fatalf("enterOnly=%v: no send-keys was attempted", enterOnly)
+		}
+	}
+}
+
+// A pending dialog that appears while the send waits for the pane (a send that held it started a
+// turn that is now asking for permission) refuses the send under the lock, before any key: typed
+// text would be swallowed by the dialog and the Enter would allow it.
+func TestInjectReadsTheDialogAgainUnderTheLock(t *testing.T) {
+	for _, o := range []agents.Origin{noticeOrigin, {Kind: agents.OriginDiscord}} {
+		name := "inject_dialog_race"
+		logPath := noticePane(t, name)
+		m, _ := session.ReadMeta(name)
+		stubNoticePane(t, func() string {
+			status.PersistRev(session.UUID(m.Dir, name), "permission")
+			return paneEmpty
+		})
+		strandedPrompts.Store(name, struct{}{})
+		if err := injectSessionPrompt(name, "go on", o); !errors.Is(err, errInjectDecisionPending) {
+			t.Fatalf("%s: inject = %v, want errInjectDecisionPending", o.Kind, err)
+		}
+		if got := typed(t, logPath); got != "" {
+			t.Fatalf("%s: typed into the dialog: %v", o.Kind, got)
+		}
 	}
 }
 
@@ -145,7 +236,7 @@ func TestNoticeRefusedWhileArmedToStop(t *testing.T) {
 	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); !errors.Is(err, errInjectStopArmed) {
 		t.Fatalf("inject = %v, want errInjectStopArmed", err)
 	}
-	if got := sendKeysLines(t, logPath); len(got) != 0 {
+	if got := typed(t, logPath); got != "" {
 		t.Fatalf("typed into an armed session: %v", got)
 	}
 	if stopArm(name) == "" {
@@ -159,58 +250,101 @@ func TestNoticeRefusedWhileArmedToStop(t *testing.T) {
 	}
 }
 
-// An arm set after the notice's look, while the notice is still on its way, is not released by
-// it (Terminal: set while the composer guards run).
-func TestNoticeKeepsAnArmSetDuringTheSend(t *testing.T) {
+// An arm set while the notice waits for the pane or runs the composer guards is read again under
+// the lock, and the notice is refused before any key.
+func TestNoticeRefusedByAnArmSetWhileItWaits(t *testing.T) {
 	name := "notice_arm_race"
 	logPath := noticePane(t, name)
 	stubNoticePane(t, func() string {
 		armStop(t, name, time.Now())
 		return paneEmpty
 	})
-	strandedPrompts.Store(name, struct{}{}) // makes the guard read the pane, after the arm check
-	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != nil {
-		t.Fatalf("inject = %v", err)
+	strandedPrompts.Store(name, struct{}{})
+	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); !errors.Is(err, errInjectStopArmed) {
+		t.Fatalf("inject = %v, want errInjectStopArmed", err)
 	}
-	if got := strings.Join(sendKeysLines(t, logPath), ","); !strings.Contains(got, "a watch fired") {
-		t.Fatalf("keys = %v, want the notice typed", got)
+	if got := typed(t, logPath); got != "" {
+		t.Fatalf("typed into a session armed while the notice waited: %v", got)
 	}
 	if stopArm(name) == "" {
-		t.Fatal("the notice released an arm set during its send")
+		t.Fatal("the arm is gone")
 	}
 }
 
-// armOnSendHandle sets the stop arm while the input is being sent, as a member pressing "stop
-// after this turn" at that moment would.
-type armOnSendHandle struct {
+// A notice that goes out never clears the arm field. An expired arm does not hold the notice
+// back, and typed work would clear it; the notice leaves it as it was.
+func TestNoticeLeavesTheArmFieldAlone(t *testing.T) {
+	name := "notice_arm_expired"
+	logPath := noticePane(t, name)
+	armStop(t, name, time.Now().Add(-session.StopArmMaxAge-time.Minute))
+	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != nil {
+		t.Fatalf("inject = %v", err)
+	}
+	if got := typed(t, logPath); !strings.Contains(got, "a watch fired") {
+		t.Fatalf("keys = %v, want the notice typed", got)
+	}
+	if stopArm(name) == "" {
+		t.Fatal("the notice cleared the arm field")
+	}
+}
+
+// A session the budget stopped keeps its hit and loses its arm. A watch that starts it again
+// types its notice into a session with no arm; the notice re-arms the stop, as any new turn over
+// the budget does, so that turn ends in a stop instead of running on unbudgeted.
+func TestNoticeReArmsASessionOverItsBudget(t *testing.T) {
+	name := "notice_over_budget"
+	noticePane(t, name)
+	if _, ok := UpdateSessionMeta(name, func(m *session.Meta) bool {
+		m.SpendCapUSD, m.SpendCapHitAt = 5, time.Now().Add(-time.Hour).Format(time.RFC3339)
+		return true
+	}); !ok {
+		t.Fatal("budget")
+	}
+	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != nil {
+		t.Fatalf("inject = %v", err)
+	}
+	m, _ := session.ReadMeta(name)
+	if _, armed := session.StopArmedAt(m, time.Now()); !armed || m.SpendCapArmAt != m.StopAfterTurnAt {
+		t.Fatalf("arm = %q, budget arm = %q; want a live arm the budget owns", m.StopAfterTurnAt, m.SpendCapArmAt)
+	}
+}
+
+// armingHandle sets the stop arm while the input is being sent, as a member pressing "stop after
+// this turn" at that moment would.
+type armingHandle struct {
 	agents.ThreadHandle
 	t    *testing.T
 	name string
 	got  int
 }
 
-func (h *armOnSendHandle) Send(agents.TurnInput) error {
+func (h *armingHandle) Send(agents.TurnInput) error {
 	h.got++
 	armStop(h.t, h.name, time.Now())
 	return nil
 }
 
-type armOnSendDriver struct {
+// armingDriver resumes to the handle, setting the arm during the resume when onResume is set.
+type armingDriver struct {
 	agents.Driver
-	h *armOnSendHandle
+	h        *armingHandle
+	onResume bool
 }
 
-func (d *armOnSendDriver) Resume(session.Meta) (agents.ThreadHandle, error) { return d.h, nil }
+func (d *armingDriver) Resume(session.Meta) (agents.ThreadHandle, error) {
+	if d.onResume {
+		armStop(d.h.t, d.h.name, time.Now())
+	}
+	return d.h, nil
+}
 
-// The same on the Managed path: a notice leaves an arm set during its send, and a live arm
-// refuses it before the driver is reached.
-func TestManagedNoticeKeepsTheStopArm(t *testing.T) {
+func useArmingDriver(t *testing.T, name string) *armingDriver {
+	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AF_SESSIONS_DIR", filepath.Join(t.TempDir(), "sessions"))
-	name := "notice_managed_arm"
-	h := &armOnSendHandle{t: t, name: name}
+	d := &armingDriver{h: &armingHandle{t: t, name: name}}
 	prev, had := managedDrivers[session.KindCodex]
-	managedDrivers[session.KindCodex] = &armOnSendDriver{h: h}
+	managedDrivers[session.KindCodex] = d
 	t.Cleanup(func() {
 		if had {
 			managedDrivers[session.KindCodex] = prev
@@ -219,6 +353,15 @@ func TestManagedNoticeKeepsTheStopArm(t *testing.T) {
 		delete(managedDrivers, session.KindCodex)
 	})
 	session.WriteMeta(session.Meta{Name: name, Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged})
+	return d
+}
+
+// The same on the Managed path: a notice leaves an arm set once its send has started, a live arm
+// refuses it before the driver is reached, and the member's reply still releases the arm.
+func TestManagedNoticeKeepsTheStopArm(t *testing.T) {
+	name := "notice_managed_arm"
+	d := useArmingDriver(t, name)
+	h := d.h
 	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); err != nil {
 		t.Fatalf("inject = %v", err)
 	}
@@ -237,5 +380,18 @@ func TestManagedNoticeKeepsTheStopArm(t *testing.T) {
 	// The handle arms during the member's send too; typed work releases it afterwards.
 	if h.got != 2 || stopArm(name) != "" {
 		t.Fatalf("sends = %d, arm = %q; want the member's reply sent and the arm released", h.got, stopArm(name))
+	}
+}
+
+// An arm set while the Managed session resumes holds the notice back: nothing is sent.
+func TestManagedNoticeRefusedByAnArmSetDuringTheResume(t *testing.T) {
+	name := "notice_managed_resume"
+	d := useArmingDriver(t, name)
+	d.onResume = true
+	if err := injectSessionPrompt(name, "a watch fired", noticeOrigin); !errors.Is(err, errInjectStopArmed) {
+		t.Fatalf("inject = %v, want errInjectStopArmed", err)
+	}
+	if d.h.got != 0 {
+		t.Fatalf("sends = %d, want none", d.h.got)
 	}
 }

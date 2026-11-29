@@ -740,12 +740,12 @@ func TestLateRestoreClearsOwnSubmission(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: "late_first", Dir: t.TempDir(), Kind: session.KindClaude})
 	t.Cleanup(func() { lateWatch.Delete("late_first") })
 	armLateWatch("late_first", "%7", "SLOW 再レビュー")
-	if lateRestoredBlocks("late_first", "%7") {
+	if lateRestoredBlocks("late_first", "%7", true) {
 		t.Fatal("send refused; the own submission should have been cleared")
 	}
 	reclaimCapture = func(string) string { return paneRestored } // restored by stubReclaim's cleanup
 	armLateWatch("late_first", "%7", "")
-	if !lateRestoredBlocks("late_first", "%7") {
+	if !lateRestoredBlocks("late_first", "%7", true) {
 		t.Fatal("without a known prompt the send must stay refused")
 	}
 }

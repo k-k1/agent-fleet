@@ -306,15 +306,30 @@ func armLateWatch(name, pane, own string) {
 // placeholder, scrolled, unreadable, the prompt mixed with more text — marks the session
 // stranded and refuses, until the box reads empty (strandedPromptBlocks). An entry for another
 // pane is stale (the session was restarted) and is dropped.
-func lateRestoredBlocks(name, pane string) bool {
-	v, ok := lateWatch.LoadAndDelete(name)
-	if !ok || v.(lateWatchEntry).pane != pane {
+//
+// erase is false for a send nobody at the Console typed (Agent notices, the chat bridge, the
+// auto-resumes): the box may hold the only copy of the stopped prompt (own, with the transcript
+// still empty), and nobody would be shown it. Any text then refuses the send and leaves the entry
+// for the member's next send to settle; only an empty box consumes it.
+func lateRestoredBlocks(name, pane string, erase bool) bool {
+	v, ok := lateWatch.Load(name)
+	if !ok {
+		return false
+	}
+	if v.(lateWatchEntry).pane != pane {
+		lateWatch.CompareAndDelete(name, v)
 		return false
 	}
 	captured := reclaimCapture(pane)
 	if composerEmpty(captured) {
+		lateWatch.CompareAndDelete(name, v)
 		return false
 	}
+	if !erase {
+		log.Printf("interrupt: %s: the input box holds text after a stop; an automatic send is refused", name)
+		return true
+	}
+	lateWatch.CompareAndDelete(name, v)
 	if m, ok := session.ReadMeta(name); ok && restoresInterruptedPrompt(m.Kind) &&
 		time.Since(v.(lateWatchEntry).at) <= lateEraseTTL {
 		if prompt := matchingPrompt(captured, interruptedPrompt(m), v.(lateWatchEntry).own); prompt != "" &&

@@ -64,8 +64,10 @@ func agentNotice(origin agents.Origin) bool {
 // composer guards as /input (lockComposer).
 //
 // An Agent notice (agentNotice) differs in two ways, so that no notice caller has to repeat them:
-// it is refused while a stop-after-turn arm is live and never releases one, and a failure after
-// its text went out returns nil, since each caller retries an error and would type it twice.
+// it is refused while a stop-after-turn arm is live and never releases one (it only re-arms a
+// session over its spend cap), and a failure after its text may have gone out returns nil, since
+// each caller retries an error and would type it twice. The Terminal guards never erase text from
+// the input box here: nobody at the Console would see what they took (lateRestoredBlocks).
 func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
@@ -92,20 +94,8 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 	if origin.IsMember() { // the chat bridge's replies; every automatic caller has its own origin
 		notePersonAct(name)
 	}
-	if st := promptBlocker(name); st != "" {
-		if st == "question" {
-			return errInjectQuestionPending
-		}
-		return errInjectDecisionPending
-	}
-	// Read again here, not from the meta above, to keep the gap to the send short. An arm set
-	// after this look still survives, because a notice never calls cancelStopArmOnNewPrompt.
-	if agentNotice(origin) {
-		if m, ok := session.ReadMeta(name); ok {
-			if _, armed := session.StopArmedAt(m, time.Now()); armed {
-				return errInjectStopArmed
-			}
-		}
+	if err := injectRefusal(name, origin); err != nil {
+		return err
 	}
 	if meta.DriverKind() == session.DriverManaged {
 		return injectManagedPrompt(lease, meta, prompt, origin)
@@ -118,11 +108,16 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 	if pane == "" {
 		return fmt.Errorf("could not resolve session pane for %q", name)
 	}
-	unlock, err := lockComposer(name, pane)
+	unlock, err := lockComposer(name, pane, false)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	// Read again under the lock, as submitPromptTUI does: a send that held the pane meanwhile may
+	// have started a turn that is now showing a permission or plan dialog, or an arm was set.
+	if err := injectRefusal(name, origin); err != nil {
+		return err
+	}
 	// The baseline is taken before the input lands, as submitPromptTUI does: without it a poll
 	// within the settle window could read the previous turn's end off a hook-less kind's source
 	// and stamp it as this turn's.
@@ -136,6 +131,7 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 			// second copy is worse than none (the pending-peer delivery's rule for tmux_failed),
 			// so a notice counts as sent. No working mark: the Enter may not have landed.
 			log.Printf("inject: %s: notice typing failed after the text went out; counted as sent: %v", name, err)
+			rearmAfterNotice(name)
 			return nil
 		}
 		return fmt.Errorf("%w: %w", errInjectTyped, err)
@@ -144,11 +140,49 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 	// and for the same reason it does not supersede a stop-after-turn arm (docs/log/85).
 	if !slashCmdRe.MatchString(prompt) {
 		markSessionWorkingFrom(name, pre)
-		if !agentNotice(origin) {
+		if agentNotice(origin) {
+			rearmAfterNotice(name)
+		} else {
 			cancelStopArmOnNewPrompt(name)
 		}
 	}
 	return nil
+}
+
+// injectRefusal is the state injectSessionPrompt refuses on: a pending interaction (typed text
+// mis-answers it), and for an Agent notice a live stop-after-turn arm. It is read once before the
+// pane is resolved and again immediately before the send, because a wait in between (the terminal
+// lock, a Managed resume) can outlast the first reading.
+func injectRefusal(name string, origin agents.Origin) error {
+	if st := promptBlocker(name); st != "" {
+		if st == "question" {
+			return errInjectQuestionPending
+		}
+		return errInjectDecisionPending
+	}
+	if agentNotice(origin) && stopArmLive(name) {
+		return errInjectStopArmed
+	}
+	return nil
+}
+
+// stopArmLive reports a live stop-after-turn arm on name (an expired or unreadable one is none).
+func stopArmLive(name string) bool {
+	m, ok := session.ReadMeta(name)
+	if !ok {
+		return false
+	}
+	_, armed := session.StopArmedAt(m, time.Now())
+	return armed
+}
+
+// rearmAfterNotice is what an Agent notice does to the arm once it went out: never release one
+// (an arm set after the last look survives), but re-arm a session over its spend cap, as any
+// new turn does (rearmOverSpendCap).
+func rearmAfterNotice(name string) {
+	if m, ok := session.ReadMeta(name); ok {
+		rearmOverSpendCap(m)
+	}
 }
 
 // injectManagedPrompt is the managed-session (no tmux pane) counterpart — the non-HTTP core
@@ -171,11 +205,17 @@ func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string
 	if err != nil {
 		return err
 	}
+	// The resume can take a while; an arm set meanwhile still holds the notice back.
+	if agentNotice(origin) && stopArmLive(meta.Name) {
+		return errInjectStopArmed
+	}
 	if err := h.Send(agents.TurnInput{Prompt: prompt, Origin: origin}); err != nil {
 		return err
 	}
 	markSessionWorking(meta.Name)
-	if !agentNotice(origin) {
+	if agentNotice(origin) {
+		rearmAfterNotice(meta.Name)
+	} else {
 		cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
 	}
 	return nil

@@ -842,7 +842,7 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeGateErr(w, err)
 		return "", false
 	}
-	unlock, err := lockComposer(name, pane)
+	unlock, err := lockComposer(name, pane, true)
 	switch {
 	case errors.Is(err, errInjectStopInProgress):
 		httpx.WriteErr(w, http.StatusConflict, "stop_in_progress",
@@ -922,13 +922,15 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 // of the input box (reclaimInterruptedPrompt) would get the text typed in after it, and a box a
 // stop left holding text would take it as a suffix: the two would run as one prompt (issue
 // #3290). The lock is held through the typing, so a stop cannot start between the guards and the
-// Enter either. On success the caller must call unlock; on an error nothing was typed.
-func lockComposer(name, pane string) (unlock func(), err error) {
+// Enter either. On success the caller must call unlock; on an error nothing was typed. erase is
+// lateRestoredBlocks': true only for a send the member typed at the Console. The wait can outlast
+// any state the caller read before it, so the caller reads it again once this returns.
+func lockComposer(name, pane string, erase bool) (unlock func(), err error) {
 	unlock, locked := lockTerminal(name, sendLockWait)
 	if !locked {
 		return nil, errInjectStopInProgress
 	}
-	if strandedPromptBlocks(name, pane) || lateRestoredBlocks(name, pane) || unprovenBoxBlocks(name, pane) {
+	if strandedPromptBlocks(name, pane) || lateRestoredBlocks(name, pane, erase) || unprovenBoxBlocks(name, pane) {
 		unlock()
 		return nil, errInjectPromptInBox
 	}
@@ -1008,7 +1010,8 @@ func typeLineAndSubmit(name, pane, text string) error {
 		if mine != nil {
 			forgetSubmitted(name, *mine)
 		}
-		return fmt.Errorf("%w: %s", err, out)
+		// A pane that is gone took the typed text with it: nothing reached a live session.
+		return typedErr(err, out)
 	}
 	return nil
 }
@@ -1047,9 +1050,34 @@ func shapedPrompt(name, text string) string {
 // Enter as part of that paste. tmux paste-buffer -p uses the terminal's bracketed-paste
 // protocol, which gives the TUI an explicit end-of-paste marker before Enter arrives.
 // Which kinds paste, and for which texts, is agents.PromptPaste; the rest get literal keys.
-// errPromptNotTyped marks a typePromptText failure from before anything was sent to the pane (the
-// paste buffer did not load): a caller may retry it without risking a second copy.
+// errPromptNotTyped marks a typeLineAndSubmit failure after which nothing reached the session: the
+// paste buffer did not load, or tmux refused the text (tmuxRanNothing). A caller may retry it
+// without risking a second copy.
 var errPromptNotTyped = errors.New("the prompt was not typed")
+
+// tmuxRanNothing reports that a failed tmux call aimed at a pane did nothing there: tmux could not
+// be started, or it answered that the pane, its session or its server is not there. A timeout may
+// have run it, and any other exit is not known to be harmless, so both answer false.
+func tmuxRanNothing(err error, out []byte) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var ee *exec.Error
+	if errors.As(err, &ee) {
+		return true
+	}
+	msg := string(out)
+	return strings.Contains(msg, "can't find pane") || tmuxx.SaysAbsent(msg)
+}
+
+// typedErr wraps a failed tmux call that would have typed into the pane: errPromptNotTyped when it
+// ran nothing, the plain failure otherwise.
+func typedErr(err error, out []byte) error {
+	if tmuxRanNothing(err, out) {
+		return fmt.Errorf("%w: %w: %s", errPromptNotTyped, err, out)
+	}
+	return fmt.Errorf("%w: %s", err, out)
+}
 
 func typePromptText(name, pane, text string) error {
 	kind := promptKind(name)
@@ -1057,7 +1085,7 @@ func typePromptText(name, pane, text string) error {
 	text = shapedPrompt(name, text)
 	if !pasteNeeded(kind, text) {
 		if out, err := tmuxx.CombinedOutput("send-keys", "-t", pane, "-l", "--", text); err != nil {
-			return fmt.Errorf("%w: %s", err, out)
+			return typedErr(err, out)
 		}
 		return nil
 	}
@@ -1077,7 +1105,7 @@ func typePromptText(name, pane, text string) error {
 	// one-shot buffer even after a successful paste.
 	if out, err := tmuxx.CombinedOutput("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane); err != nil {
 		_ = tmuxx.Run("delete-buffer", "-b", buffer)
-		return fmt.Errorf("%w: %s", err, out)
+		return typedErr(err, out)
 	}
 	return nil
 }
