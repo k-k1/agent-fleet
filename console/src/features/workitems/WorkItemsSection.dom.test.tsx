@@ -1862,6 +1862,40 @@ describe("WorkItemDetailModal — merging a GitHub pull request", () => {
       expect(workItemDetail).toHaveBeenCalledTimes(1);
     });
 
+    it("pauses while the tab is hidden and resumes with the budget that is left", async () => {
+      const setVis = (v: string) => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => v });
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+      workItemDetail.mockResolvedValue(running);
+      try {
+        const modal = await open();
+        await tick(15000);
+        expect(workItemDetail).toHaveBeenCalledTimes(2); // first poll spent
+        await act(async () => setVis("hidden"));
+        await tick(300000);
+        expect(workItemDetail).toHaveBeenCalledTimes(2);
+        await act(async () => setVis("visible"));
+        await tick(19999);
+        expect(workItemDetail).toHaveBeenCalledTimes(2);
+        await tick(1); // the second step (20 s), not the first again
+        expect(workItemDetail).toHaveBeenCalledTimes(3);
+        expect(modal.querySelector(".wi-dskel")).toBeNull();
+      } finally {
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+      }
+    });
+
+    it("spends its budget even when every answer flips between merge-undecided and checks-running", async () => {
+      const unknownRunning = { ...running, mergeable: "unknown", mergeableState: "unknown" };
+      let n = 0;
+      workItemDetail.mockImplementation(async () => (n++ % 2 === 0 ? running : unknownRunning));
+      await open();
+      for (let i = 0; i < 40; i++) await tick(30000);
+      // The open plus at most one budget's worth (the longer of the two, six reads).
+      expect(workItemDetail.mock.calls.length).toBeLessThanOrEqual(1 + 6);
+    });
+
     it("stops re-reading when the panel closes", async () => {
       workItemDetail.mockResolvedValue(running);
       const modal = await open();

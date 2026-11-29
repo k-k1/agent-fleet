@@ -210,24 +210,33 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
   const checksRunning = checksPending(detail);
   const delays = mergeUndecided ? MERGE_RECHECK_DELAYS_MS : CHECKS_RECHECK_DELAYS_MS;
   const pending = mergeUndecided || checksRunning;
+  // A hidden tab pauses the schedule (an open panel on an idle tab would keep spending provider
+  // calls); coming back restarts the current step with the budget that is left.
+  const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
   useEffect(() => {
-    if (!pending || polls >= delays.length) return;
+    const on = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", on);
+    return () => document.removeEventListener("visibilitychange", on);
+  }, []);
+  useEffect(() => {
+    if (!pending || !visible || polls >= delays.length) return;
     let current = true;
     const timer = setTimeout(
       () => {
-        void workItemDetail({ provider, key, kind: reference ? "" : kind })
-          .then((res) => {
-            if (!current) return;
-            const got = readWorkItemDetail(res);
-            if (got.detail) {
-              setDetail(got.detail);
-              syncRail(got.detail);
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (current) setPolls((n) => n + 1);
-          });
+        // The answer and the budget it spends are applied in one synchronous block, so one
+        // render sees both. Spending it in a later `finally` lets a render in between (the answer
+        // flips merge/checks, so `delays` changes) run the cleanup first, and a poll that
+        // never counts would repeat without bound.
+        const finish = (detail: WorkItemDetail | null) => {
+          if (!current) return;
+          if (detail) setDetail(detail);
+          setPolls((n) => n + 1);
+          if (detail) syncRail(detail);
+        };
+        void workItemDetail({ provider, key, kind: reference ? "" : kind }).then(
+          (res) => finish(readWorkItemDetail(res).detail),
+          () => finish(null),
+        );
       },
       polls < 0 ? 0 : delays[polls],
     );
@@ -238,7 +247,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
     // `attempt` too: a fresh read (after a merge attempt) must cancel a poll in flight. Its own
     // setDetail(null) does not reliably do it — batched with a fast answer that is again
     // "unknown", `pending` never changes, and the old poll would land on top of the newer read.
-  }, [pending, delays, polls, provider, key, kind, reference, attempt]);
+  }, [pending, visible, delays, polls, provider, key, kind, reference, attempt]);
 
   return {
     detail,
