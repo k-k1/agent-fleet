@@ -188,6 +188,21 @@ describe("activeGroups", () => {
     ]);
   });
 
+  it("does not promote a prefix on a clone's or a missing session's say-so while no list loaded (#5200)", () => {
+    const noList = (list: Session[]) =>
+      activeGroups(list, [], spaces, null, new Set(), undefined, false).map((g) => [g.key, names(g.sessions).sort()]).sort();
+    // app is a clone of its own, and app@team has no session: its worktree keeps the old heading
+    expect(noList([s("a", { repo: "app" }), s("wt", { repo: "app@team@wip-x" })])).toEqual([["c:app", ["a"]], ["c:app@team", ["wt"]]]);
+    // the clone app@team is there too: it joins its worktree, not app
+    expect(noList([s("a", { repo: "app" }), s("c", { repo: "app@team" }), s("wt", { repo: "app@team@wip-x" })])).toEqual([
+      ["c:app", ["a"]],
+      ["c:app@team", ["c", "wt"]],
+    ]);
+    // an independent clone (stored place) is no evidence that app@wip-x is a base
+    const indep = [s("w1", { repo: "app@wip-x" }), s("w2", { repo: "app@wip-y" }), s("k", { repo: "app@wip-x@notes", place: { kind: "repo", id: "app@wip-x@notes" } })];
+    expect(noList(indep)).toEqual([["c:app", ["w1", "w2"]], ["c:app@wip-x@notes", ["k"]]]);
+  });
+
   it("names a space by its folder until the list knows it", () => {
     expect(activeGroups([s("sp", { space: "s9" })], [], spaces, null)[0].label).toBe("s9");
   });
