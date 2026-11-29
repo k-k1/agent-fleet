@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { useCallback, useId, useEffect, useRef, useState } from "react";
 import { isTransientErr, errText, rawJSON } from "../../../core/api/client.ts";
 import { useWorkspaceStore, wsStartBusy } from "../../../core/store/workspace.ts";
 import { EmptyState } from "../../../ui/EmptyState.tsx";
@@ -355,12 +356,9 @@ export function McpTab() {
         <ul className="ssm-list mcp-list">
           {order.map((it) =>
             it.kind === "group" ? (
-              <Fragment key={"group:" + it.key}>
-                <li className="ssm-item mcp-group" data-testid="mcp-group">
-                  <GroupOAuthPanel {...panelServer(it.members, board.statuses)} members={it.members} />
-                </li>
+              <GroupCard key={"group:" + it.key} panel={panelServer(it.members, board.statuses)} members={it.members}>
                 {it.members.map((m) => row(m, true))}
-              </Fragment>
+              </GroupCard>
             ) : (
               row(it.s, false)
             ),
@@ -390,6 +388,21 @@ export function McpTab() {
       )}
     </div>
     </OAuthBoardContext.Provider>
+  );
+}
+
+// GroupCard is one shared sign-in as one list item: the panel, then the members it covers as a nested
+// list labelled by the panel's members line. Members stay rows of their own (an edit or secret form
+// replaces a row in place inside this list), so nothing outside the card can read as covered by it.
+function GroupCard({ panel, members, children }: { panel: ReturnType<typeof panelServer>; members: McpServer[]; children: ReactNode }) {
+  const headingId = useId();
+  return (
+    <li className="ssm-item mcp-group" data-testid="mcp-group">
+      <GroupOAuthPanel {...panel} members={members} headingId={headingId} />
+      <ul className="mcp-group-members" aria-labelledby={headingId} data-testid="mcp-group-members">
+        {children}
+      </ul>
+    </li>
   );
 }
 

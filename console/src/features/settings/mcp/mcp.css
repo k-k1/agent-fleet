@@ -208,8 +208,21 @@
   margin-top: 0;
 }
 
-.mcp-item--grouped {
-  margin-left: 14px;
+/* The group is one card: the panel on top, its members in a nested list inside the same border. The
+   members keep a card of their own on the card's background so they read as inset, not as siblings. */
+.mcp-group-members {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0 0 0 12px;
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mcp-group-members > li {
+  background: var(--panel);
 }
 
 .mcp-oauth-diff {
