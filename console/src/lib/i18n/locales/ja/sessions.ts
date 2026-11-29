@@ -1102,8 +1102,7 @@ export const sessions = {
   "mcpelicit.choice.allow_once": "今回だけ許可",
   "mcpelicit.choice.deny_once": "許可しない",
   "mcpelicit.choice.allow_tool_always": "このツールを常に許可",
-  "mcpelicit.machine_translated": "機械翻訳です。各行の下か横に、サーバーの原文を併記しています。",
-  "mcpelicit.original_text": "サーバーの原文: {text}",
+  "mcpelicit.machine_translated": "機械翻訳です。サーバーの原文は「原文」で読めます。",
   "mcpelicit.original_choice": "サーバーの原文: {label}（値 {value}）",
 
   // === Launch dialog under the credential policy (ADR 0138 D10a, D11b) ===

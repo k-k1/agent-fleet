@@ -44,6 +44,10 @@ export interface TranscriptTranslateWiring {
   error: (key: string) => string | undefined;
   /** The press. Flipping back to the original never calls the server. */
   toggle: (key: string, texts: string[]) => void;
+  /** Turns the translation on when every text is already held; a no-op when it is shown
+   *  already or something is missing. Unlike toggle it cannot turn anything off, so several
+   *  callers that read the same stale snapshot in one tick cannot cancel each other. */
+  show: (key: string, texts: string[]) => void;
   /** Settings > AI assistance: press for the reader when a turn finishes (docs/log/97 §97.12). */
   auto: boolean;
   /** The press the reader did not make. At most one per turn per session+language, ever. */
@@ -262,6 +266,16 @@ export function useTranslate({ session, lang, enabled, auto = false, scope = "" 
     [session, lang, apply, stashKey],
   );
 
+  const show = useCallback(
+    (key: string, texts: string[]) => {
+      if (!key || !texts.length) return;
+      const held = readStore(stashKey);
+      if (held.shown.has(key) || !texts.every((t) => held.entries.has(translateHash(t)))) return;
+      apply((prev) => ({ ...prev, shown: new Set(prev.shown).add(key), errors: withoutKey(prev.errors, key) }));
+    },
+    [stashKey, apply],
+  );
+
   // The press made on the reader's behalf (docs/log/97 §97.12). It marks the turn BEFORE asking,
   // so two renders in the same tick — the mirror produces them — cannot both get through, and so
   // that a failure is not retried on every poll.
@@ -285,10 +299,11 @@ export function useTranslate({ session, lang, enabled, auto = false, scope = "" 
       busy: (key: string) => state.busy.has(key),
       error: (key: string) => state.errors.get(key),
       toggle,
+      show,
       auto,
       autoPress,
     };
-  }, [session, enabled, lang, state, toggle, auto, autoPress]);
+  }, [session, enabled, lang, state, toggle, show, auto, autoPress]);
 }
 
 /** Where a failed press is recorded — next to the answer for a press the reader made, nowhere
