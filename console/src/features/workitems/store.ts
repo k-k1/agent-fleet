@@ -40,6 +40,11 @@ let forceSeq = 0;
 /** A GET that keeps being overtaken is given up after this many tries: pushes then arrive faster
  * than reads, and the stream is carrying the data. */
 const MAX_READS = 3;
+/** Delay before the one read that follows a given-up GET. While the stream is healthy no poll
+ * runs, so without it the last overtaken frame (possibly an old one) would stay until the next
+ * change. One pending read at a time bounds the load even under continuous pushes. */
+export const SETTLE_MS = 5000;
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useWorkItemStore = create<WorkItemState>((set) => {
   /** Read the cache and apply it, unless something newer is applied first. A read that starts
@@ -67,6 +72,13 @@ export const useWorkItemStore = create<WorkItemState>((set) => {
       set({ payload, loaded: true, loadErr: "" });
       return;
     }
+    // Overtaken every time: read once more later, when the pushes have settled.
+    if (settleTimer === null) {
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        if (gen === generation) void readCache(gen);
+      }, SETTLE_MS);
+    }
   }
   return {
     payload: null,
@@ -90,19 +102,23 @@ export const useWorkItemStore = create<WorkItemState>((set) => {
         const res = await workItemRefresh();
         if (gen !== generation) return;
         const { payload, error } = readWorkItems(res);
-        if (!payload) set({ loadErr: errText(error) || t("wi.load_failed") });
-        else if (revision === started) {
+        // A failure is news only while nothing newer was applied since this call began.
+        if (!payload) {
+          if (revision === started) set({ loadErr: errText(error) || t("wi.load_failed") });
+        } else if (revision === started) {
           revision++;
           set({ payload, loaded: true, loadErr: "" });
         } else await readCache(gen); // something else was applied meanwhile: order unknown
       } catch {
-        if (gen === generation) set({ loadErr: t("wi.load_failed") });
+        if (gen === generation && revision === started) set({ loadErr: t("wi.load_failed") });
       } finally {
         if (gen === generation && id === forceSeq) set({ refreshing: false });
       }
     },
     reset: () => {
       generation++;
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      settleTimer = null;
       revision++;
       set({ payload: null, loaded: false, loadErr: "", refreshing: false });
     },

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const workItemList = vi.fn();
 const workItemRefresh = vi.fn();
@@ -8,7 +8,7 @@ vi.mock("./api.ts", () => ({
 }));
 vi.mock("../../core/push/events.ts", () => ({ pushHealthy: () => false }));
 
-const { useWorkItemStore } = await import("./store.ts");
+const { SETTLE_MS, useWorkItemStore } = await import("./store.ts");
 
 const body = (fetchedAt: string) => ({ items: [], queries: [], sessions: [], fetchedAt, running: true });
 const shown = () => useWorkItemStore.getState().payload?.fetchedAt;
@@ -65,14 +65,40 @@ describe("work item store revision guard", () => {
     expect(shown()).toBe("cache-new");
   });
 
-  it("gives up after a few overtaken reads and leaves the push value", async () => {
-    workItemList.mockImplementation(async () => {
-      state().applyPush(body("push"));
-      return body("rest");
+  describe("when every read is overtaken", () => {
+    beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+    afterEach(() => vi.useRealTimers());
+
+    it("gives up after a few tries, then reads once more later and converges", async () => {
+      let overtaken = true;
+      workItemList.mockImplementation(async () => {
+        if (overtaken) state().applyPush(body("push"));
+        return body("cache-final");
+      });
+      await state().refresh();
+      expect(workItemList).toHaveBeenCalledTimes(3);
+      expect(shown()).toBe("push");
+      overtaken = false; // the pushes stopped
+      await vi.advanceTimersByTimeAsync(SETTLE_MS);
+      expect(workItemList).toHaveBeenCalledTimes(4);
+      expect(shown()).toBe("cache-final");
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(workItemList).toHaveBeenCalledTimes(4); // one settle read, not a loop
     });
-    await state().refresh();
-    expect(workItemList).toHaveBeenCalledTimes(3);
-    expect(shown()).toBe("push");
+
+    it("keeps one settle read pending however many GETs gave up, and reset cancels it", async () => {
+      workItemList.mockImplementation(async () => {
+        state().applyPush(body("push"));
+        return body("rest");
+      });
+      await state().refresh();
+      await state().refresh();
+      expect(workItemList).toHaveBeenCalledTimes(6);
+      state().reset();
+      await vi.advanceTimersByTimeAsync(SETTLE_MS * 3);
+      expect(workItemList).toHaveBeenCalledTimes(6);
+      expect(state().payload).toBeNull();
+    });
   });
 
   it("drops the failure of a superseded GET", async () => {
@@ -140,6 +166,35 @@ describe("work item store forceRefresh races", () => {
     await pb;
     expect(shown()).toBe("new-workspace");
     expect(state().refreshing).toBe(false);
+  });
+
+  it("does not show the failure of a forced refresh (error answer or reject) once newer data was applied", async () => {
+    const d = deferred();
+    workItemRefresh.mockImplementationOnce(() => d.promise);
+    const p = state().forceRefresh();
+    state().applyPush(body("push"));
+    d.resolve({ error: { code: "x", message: "boom" } });
+    await p;
+    expect(state().loadErr).toBe("");
+
+    const e = deferred();
+    workItemRefresh.mockImplementationOnce(() => e.promise);
+    const q = state().forceRefresh();
+    state().applyPush(body("push-2"));
+    e.reject(new Error("down"));
+    await q;
+    expect(state().loadErr).toBe("");
+    expect(state().refreshing).toBe(false);
+  });
+
+  it("still shows a forced refresh's failure when nothing newer was applied", async () => {
+    workItemRefresh.mockRejectedValueOnce(new Error("down"));
+    await state().forceRefresh();
+    expect(state().loadErr).not.toBe("");
+    workItemRefresh.mockResolvedValueOnce({ error: { code: "x", message: "boom" } });
+    state().applyPush(body("ok"));
+    await state().forceRefresh();
+    expect(state().loadErr).not.toBe("");
   });
 
   it("does not overwrite a push frame applied meanwhile with the forced answer; it reads again", async () => {
