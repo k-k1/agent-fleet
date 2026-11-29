@@ -441,3 +441,19 @@ func TestRelayStreams403DisabledAnswerWithoutReadAhead(t *testing.T) {
 		t.Fatalf("not recorded while the stream is open: %+v", r)
 	}
 }
+
+// A 403 whose stream the watch will not read (here a notification, which carries no call id) keeps
+// the body-based judgement even when the upstream labels a REST error as an event stream.
+func TestRelayKeepsTheBodyJudgementOfAnUnwatched403Stream(t *testing.T) {
+	asGoogle(t)
+	clearRefusal(relayTestID)
+	e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, googleServiceDisabled)
+	}))
+	code, _ := e.relayOnce(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	if code != http.StatusBadGateway {
+		t.Fatalf("the CLI got HTTP %d, want the refusal wording (502)", code)
+	}
+}

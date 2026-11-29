@@ -398,7 +398,7 @@ Live, a disabled Docs MCP service made Claude Code print "Error POSTing to endpo
 it. Change: for a Google server, a keyed request answered with a status of 400 or more is read the same way
 (JSON or event stream, same strictness), and only the disabled reading applies there: an error status never
 clears a refusal. A 403 whose body is not the REST refusal shape reaches the same reader, so 403 and 400
-are covered alike. The relay logs the status when it records such an answer (no body, no token). The bytes
+are covered alike. A 403 event stream that the watch reads (Google, uncompressed, keyed call) is not read ahead, so a stream the upstream keeps open reaches the CLI at once; a JSON body over 4 MiB is not judged from its head. The relay logs the status when it records such an answer (no body, no token). The bytes
 the CLI gets are unchanged, except that a 403 carrying Google's `ErrorInfo` keeps its existing wording from
 the refusal path. The status the upstream actually used is still to be confirmed live (see the issue's
 Live check).

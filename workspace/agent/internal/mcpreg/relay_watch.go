@@ -114,7 +114,7 @@ func (w *respWatch) feed(b []byte) {
 			// Past the bound the body is not read at all: what was kept is only its head, and the
 			// CLI's whole body may not be the JSON the head looks like.
 			w.plainOver = true
-			w.plain.Reset()
+			w.plain = bytes.Buffer{} // drops the 4 MiB backing array
 			return
 		}
 		w.plain.Write(b)

@@ -425,7 +425,10 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 		// would read as a sign-in problem (relay_refusal.go). A Google event stream is not read
 		// ahead (the watch below reads it as it passes); its challenge still counts.
 		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-		if p := refusalOf(id, resp, key, gen, resource, google && mt == "text/event-stream"); p != nil {
+		// Only a stream the watch below will read is spared the read-ahead; anything else keeps the
+		// body-based judgement.
+		watched := google && mt == "text/event-stream" && key != "" && len(callID) > 0 && !contentEncoded(resp.Header)
+		if p := refusalOf(id, resp, key, gen, resource, watched); p != nil {
 			p.write(w)
 			return
 		}
