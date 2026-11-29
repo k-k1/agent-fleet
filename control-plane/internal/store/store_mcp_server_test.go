@@ -183,6 +183,29 @@ func checkLabelMCPServers(t *testing.T, st *SQL) {
 		t.Fatalf("f was labeled although the snapshot was stale: %q", got.GroupLabel)
 	}
 
+	// An Absent target is a guard: a row of that name/URL/client that appeared since the read stops the
+	// write (a same-run service that was not selected must stay absent).
+	guard := MCPGroupLabelTarget{Absent: true, Name: "g", URL: "https://g.example.com/mcp", OAuthIssuer: "https://as.example.com", OAuthClientID: "c"}
+	target := func(id string) MCPGroupLabelTarget {
+		r := mk(id, id)
+		if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{r}); err != nil || name != "" {
+			t.Fatal(name, err)
+		}
+		return MCPGroupLabelTarget{ID: id, Name: id, URL: r.URL, OAuthIssuer: "https://as.example.com", OAuthClientID: "c", Label: "G"}
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{target("h"), guard}); err != nil || !ok {
+		t.Fatalf("guard with no such row: ok=%v err=%v", ok, err)
+	}
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{mk("g", "g")}); err != nil || name != "" {
+		t.Fatal(name, err)
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{target("i"), guard}); err != nil || ok {
+		t.Fatalf("a guarded row appeared: ok=%v err=%v", ok, err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "i"); got.GroupLabel != "" {
+		t.Fatalf("i labeled despite the guard: %q", got.GroupLabel)
+	}
+
 	// KeepGroupLabel leaves whatever the database holds now: a label saved after the caller read the
 	// row is not put back to the old value.
 	stale, _, _ := st.GetMCPServer(ctx, tn.ID, "f")

@@ -216,6 +216,9 @@ func (s *SQL) insertMCPServer(ctx context.Context, tx *sqlTx, tenantID string, m
 // that already has one is only re-checked, never written.
 type MCPGroupLabelTarget struct {
 	ID, Name, URL, OAuthIssuer, OAuthClientID, Had, Label string
+	// Absent turns the target into a guard: no row with this name, URL, issuer and client may exist
+	// when the write happens (a service of the same run that was not selected and must stay so).
+	Absent bool
 }
 
 // LabelMCPServers sets group_label on the targets that have none, all or none. Under the tenant's
@@ -232,6 +235,18 @@ func (s *SQL) LabelMCPServers(ctx context.Context, tenantID string, targets []MC
 	now := NowTS()
 	for _, t := range targets {
 		var n int
+		if t.Absent {
+			if err = tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM mcp_server WHERE tenant_id=? AND `+s.mcpServerNameSQL()+`=? AND url=? AND auth='oauth'
+				   AND oauth_issuer=? AND oauth_client_id=?`,
+				tenantID, strings.ToLower(t.Name), t.URL, t.OAuthIssuer, t.OAuthClientID).Scan(&n); err != nil {
+				return false, err
+			}
+			if n != 0 {
+				return false, nil
+			}
+			continue
+		}
 		if t.Had != "" {
 			err = tx.QueryRowContext(ctx,
 				`SELECT COUNT(*) FROM mcp_server WHERE tenant_id=? AND id=? AND name=? AND url=? AND auth='oauth'

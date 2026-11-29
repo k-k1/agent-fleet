@@ -460,7 +460,6 @@ export function McpAdminForm({
                 <input {...NO_AUTOFILL}
                   className="cinput"
                   placeholder={tr("admin.mcp_group_label_placeholder")}
-                  maxLength={64}
                   value={form.groupLabel}
                   onChange={(e) => patch({ groupLabel: e.target.value })}
                 />
