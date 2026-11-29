@@ -283,9 +283,9 @@ type racingStore struct {
 	before func()
 }
 
-func (r racingStore) ReplaceWorkItemBatch(ctx context.Context, mid string, qids []string, items []store.WorkItem, batchAt time.Time, gen *int64) ([]string, error) {
+func (r racingStore) ReplaceWorkItemBatch(ctx context.Context, mid string, qids []string, items []store.WorkItem, b store.WorkItemBatch, gen *int64) ([]string, error) {
 	r.before()
-	return r.WorkItemStore.ReplaceWorkItemBatch(ctx, mid, qids, items, batchAt, gen)
+	return r.WorkItemStore.ReplaceWorkItemBatch(ctx, mid, qids, items, b, gen)
 }
 
 // The whole connection change (before-reset, new token, after-reset) completes between the fetch's
@@ -1093,41 +1093,111 @@ func TestWorkItemsCommentsThroughTheCache(t *testing.T) {
 	}
 }
 
+// holdAfterReplace lets the first refresh's store write commit, then keeps its caller waiting until
+// the test lets go: the older refresh stalls between its commit and whatever it does next.
+type holdAfterReplace struct {
+	store.WorkItemStore
+	calls     atomic.Int32
+	committed chan struct{}
+	release   chan struct{}
+}
+
+func (h *holdAfterReplace) ReplaceWorkItemBatch(ctx context.Context, mid string, qids []string, items []store.WorkItem, b store.WorkItemBatch, gen *int64) ([]string, error) {
+	got, err := h.WorkItemStore.ReplaceWorkItemBatch(ctx, mid, qids, items, b, gen)
+	if h.calls.Add(1) == 1 {
+		close(h.committed)
+		<-h.release
+	}
+	return got, err
+}
+
+func wiRow(q, key string) string {
+	return `{"queryId":"` + q + `","provider":"github","kind":"issue","key":"` + key + `","title":"t","state":"open","canComment":true}`
+}
+
 // #5511: a periodic refresh that began first but commits last must not roll back the manual
-// refresh that began after it: not the row that one dropped, and not the match total and fetch
-// stamp that go with its result.
+// refresh that began after it: not the row that one dropped, and not the match total, fetch stamp
+// and error that go with its result. Here the older one is also held after its commit until the
+// newer one has written everything, so its own metadata would land on top.
 func TestWorkItemsOlderRefreshCommittingLaterIsSkipped(t *testing.T) {
 	t.Parallel()
 	env := newWorkItemEnv(t, "running")
 	ctx := context.Background()
 	env.addQuery(t, "q1", "open", "is:open", true)
 	var calls atomic.Int32
-	slowStarted, release := make(chan struct{}), make(chan struct{})
-	row := func(key string) string {
-		return `{"queryId":"q1","provider":"github","kind":"issue","key":"` + key + `","title":"t","state":"open"}`
-	}
 	env.body = func() string {
 		if calls.Add(1) == 1 {
-			close(slowStarted)
-			<-release
-			return `{"items":[` + row("acme/web#1") + `,` + row("acme/web#2") + `],"errors":[]}`
+			return `{"items":[` + wiRow("q1", "acme/web#1") + `,` + wiRow("q1", "acme/web#2") + `],"errors":[],"truncated":[{"queryId":"q1","total":11}]}`
 		}
-		return `{"items":[` + row("acme/web#2") + `],"errors":[]}`
+		return `{"items":[` + wiRow("q1", "acme/web#2") + `],"errors":[],"truncated":[{"queryId":"q1","total":4}]}`
 	}
+	hold := &holdAfterReplace{WorkItemStore: env.st, committed: make(chan struct{}), release: make(chan struct{})}
+	apiA := env.api
+	apiA.store = hold
 	var wg sync.WaitGroup
 	wg.Add(1)
-	go func() { defer wg.Done(); env.api.refreshNow(ctx, env.res, true) }()
-	<-slowStarted
+	go func() { defer wg.Done(); apiA.refreshNow(ctx, env.res, true) }()
+	<-hold.committed
 	env.api.refreshNow(ctx, env.res, true)
 	q, _, _ := env.st.GetWorkItemQuery(ctx, "q1")
-	newerStamp := q.FetchedAt
-	close(release)
+	want := q
+	close(hold.release)
 	wg.Wait()
 	items, err := env.st.ListWorkItems(ctx, env.mid)
 	if err != nil || len(items) != 1 || items[0].Key != "acme/web#2" {
 		t.Fatalf("rows after the older refresh = %+v, %v; want only acme/web#2", items, err)
 	}
-	if q, _, _ = env.st.GetWorkItemQuery(ctx, "q1"); q.FetchedAt != newerStamp || q.MatchTotal != 0 {
-		t.Errorf("the older refresh touched the query: %+v (stamp was %s)", q, newerStamp)
+	if q, _, _ = env.st.GetWorkItemQuery(ctx, "q1"); q != want || q.MatchTotal != 4 {
+		t.Errorf("the older refresh wrote its record over the newer one's: %+v, want %+v with total 4", q, want)
+	}
+}
+
+// #5511 review: an older refresh whose fetch failed after a newer one succeeded puts no error on
+// the newer result and keeps its rows' posting capability; in one batch the skipped query is left
+// alone while the one that is still current takes the failure.
+func TestWorkItemsOlderFailureAfterNewerSuccess(t *testing.T) {
+	t.Parallel()
+	env := newWorkItemEnv(t, "running")
+	ctx := context.Background()
+	env.addQuery(t, "q1", "a", "is:open", true)
+	env.addQuery(t, "q2", "b", "is:closed", true)
+	var calls atomic.Int32
+	slowStarted, release := make(chan struct{}), make(chan struct{})
+	env.body = func() string {
+		if calls.Add(1) == 1 {
+			close(slowStarted)
+			<-release
+			return `{"items":[],"errors":[{"queryId":"q1","message":"late 401"},{"queryId":"q2","message":"late 401"}]}`
+		}
+		// The newer refresh reads q1 only (q2 is not due), so q2 keeps no newer record.
+		return `{"items":[` + wiRow("q1", "acme/web#2") + `],"errors":[],"truncated":[{"queryId":"q1","total":4}]}`
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); env.api.refreshNow(ctx, env.res, true) }()
+	<-slowStarted
+	// A second refresh over q1 alone: disable q2 for it, then re-enable.
+	q2, _, _ := env.st.GetWorkItemQuery(ctx, "q2")
+	off := q2
+	off.Enabled = false
+	if err := env.st.UpdateWorkItemQuery(ctx, off); err != nil {
+		t.Fatal(err)
+	}
+	env.api.refreshNow(ctx, env.res, true)
+	if err := env.st.UpdateWorkItemQuery(ctx, q2); err != nil {
+		t.Fatal(err)
+	}
+	q1, _, _ := env.st.GetWorkItemQuery(ctx, "q1")
+	close(release)
+	wg.Wait()
+	got1, _, _ := env.st.GetWorkItemQuery(ctx, "q1")
+	if got1 != q1 || got1.LastError != "" {
+		t.Errorf("the older failure touched the newer success: %+v, want %+v", got1, q1)
+	}
+	if items, _ := env.st.ListWorkItems(ctx, env.mid); len(items) != 1 || !items[0].CanComment {
+		t.Errorf("rows or posting capability changed: %+v", items)
+	}
+	if got2, _, _ := env.st.GetWorkItemQuery(ctx, "q2"); got2.LastError != "late 401" {
+		t.Errorf("q2 did not take its own failure: %+v", got2)
 	}
 }

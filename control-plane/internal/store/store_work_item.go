@@ -15,6 +15,26 @@ import (
 // MarkWorkItemQueryFetched for why the stamp is written even when the fetch failed).
 // MatchTotal says whether the last successful fetch left rows out: 0 when it did not, the
 // tracker's count of matches when it did, -1 when it did but the tracker gave no count.
+// WorkItemBatch describes a list refresh for ReplaceWorkItemBatch: when it began, and what to
+// record per query it fetched successfully.
+type WorkItemBatch struct {
+	At    time.Time
+	Fetch map[string]WorkItemFetch
+}
+
+// WorkItemFetch is a successful fetch's record on its query.
+type WorkItemFetch struct {
+	FetchedAt  string
+	MatchTotal int
+}
+
+// WorkItemFetchFailure is a failed fetch's record on its query. FetchedAt is what fetched_at keeps
+// (a failure inside a fetch stamps now, an unreachable Agent keeps the old one).
+type WorkItemFetchFailure struct {
+	QueryID, FetchedAt, Message string
+	WithdrawCanComment          bool
+}
+
 type WorkItemQuery struct {
 	ID, MembershipID, Provider string
 	Label, Query, RepoHint     string
@@ -104,14 +124,18 @@ type WorkItemStore interface {
 	// keeps the other queries' rows instead of blanking the rail.
 	ReplaceWorkItems(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem) error
 	// ReplaceWorkItemBatch is the list refresh's write: ReplaceWorkItems (or ReplaceWorkItemsAt
-	// when gen is non-nil) for a batch that began asking the provider at batchAt. In the same
-	// transaction it records batchAt on each query it replaces and skips a query whose stored
-	// batch began later, so a slow older refresh cannot roll back a newer one (a row the newer
-	// result dropped, or a row it added to a query the older one found empty). It returns the
-	// queries it replaced; the caller records the fetch (MarkWorkItemQueryFetched,
-	// SetWorkItemQueryMatchTotal) for those only. The zero batchAt records nothing and skips nothing.
-	ReplaceWorkItemBatch(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem, batchAt time.Time, gen *int64) ([]string, error)
-
+	// when gen is non-nil) for a batch that began asking the provider at b.At. In the same
+	// transaction it skips a query whose stored batch began later, so a slow older refresh cannot
+	// roll back a newer one (a row the newer result dropped, or a row it added to a query the older
+	// one found empty), and on the queries it replaces it records the batch and, from b.Fetch, the
+	// success fetch record. It returns the queries it replaced. The zero b.At records nothing and
+	// skips nothing.
+	ReplaceWorkItemBatch(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem, b WorkItemBatch, gen *int64) ([]string, error)
+	// RecordWorkItemFetchFailures records failed fetches of a batch that began at batchAt, under
+	// the same lock and ordering as ReplaceWorkItemBatch: a query whose stored batch or fetch
+	// record is from a later refresh keeps it (and its posting capability). Where it writes, it
+	// also withdraws the capability of the query's rows when asked.
+	RecordWorkItemFetchFailures(ctx context.Context, membershipID string, batchAt time.Time, fails []WorkItemFetchFailure) error
 	// WorkItemCommentGen is the membership's Bitbucket-connection generation (0 = never changed).
 	WorkItemCommentGen(ctx context.Context, membershipID string) (int64, error)
 	// BumpWorkItemCommentGen starts a new generation and withdraws every cached row's posting
@@ -307,11 +331,11 @@ func (s *SQL) BumpWorkItemCommentGen(ctx context.Context, membershipID string) e
 }
 
 func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem, gen *int64) error {
-	_, err := s.ReplaceWorkItemBatch(ctx, membershipID, queryIDs, items, time.Time{}, gen)
+	_, err := s.ReplaceWorkItemBatch(ctx, membershipID, queryIDs, items, WorkItemBatch{}, gen)
 	return err
 }
 
-func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem, batchAt time.Time, gen *int64) ([]string, error) {
+func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem, b WorkItemBatch, gen *int64) ([]string, error) {
 	if len(queryIDs) == 0 {
 		return nil, nil
 	}
@@ -327,19 +351,21 @@ func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, que
 	// of the stamp comes last (see below); every replacer of this membership is serialised on
 	// the lock, so nothing moves it in between.
 	var stamp string
-	if !batchAt.IsZero() {
-		stamp = LiveTS(batchAt)
+	attempt := map[string]string{} // the stored attempt_at of each replaced query
+	if !b.At.IsZero() {
+		stamp = LiveTS(b.At)
 		kept := make([]string, 0, len(queryIDs))
 		for _, qid := range queryIDs {
-			var have string
+			var have, att string
 			err := tx.QueryRowContext(ctx,
-				`SELECT batch_at FROM work_item_query WHERE id=? AND membership_id=?`, qid, membershipID).Scan(&have)
+				`SELECT batch_at, attempt_at FROM work_item_query WHERE id=? AND membership_id=?`, qid, membershipID).Scan(&have, &att)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
 			if have > stamp {
 				continue
 			}
+			attempt[qid] = att
 			kept = append(kept, qid)
 		}
 		if len(kept) == 0 {
@@ -408,8 +434,18 @@ func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, que
 	}
 	if stamp != "" {
 		for _, qid := range queryIDs {
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE work_item_query SET batch_at=? WHERE id=? AND membership_id=?`, stamp, qid, membershipID); err != nil {
+			// The rows are this batch's; the fetch record is too unless a later refresh already
+			// wrote its own (a newer failure stays shown over an older refresh's rows).
+			q, args := `UPDATE work_item_query SET batch_at=? WHERE id=? AND membership_id=?`, []any{stamp, qid, membershipID}
+			if f, ok := b.Fetch[qid]; ok && stamp >= attempt[qid] {
+				q = `UPDATE work_item_query SET batch_at=?, match_total=?, attempt_at=?, fetched_at=?, last_error='' WHERE id=? AND membership_id=?`
+				args = []any{stamp, f.MatchTotal, stamp, f.FetchedAt, qid, membershipID}
+			} else if ok {
+				// A later refresh's record stays; the total goes with the rows it counts.
+				q = `UPDATE work_item_query SET batch_at=?, match_total=? WHERE id=? AND membership_id=?`
+				args = []any{stamp, f.MatchTotal, qid, membershipID}
+			}
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 				return nil, err
 			}
 		}
@@ -418,6 +454,51 @@ func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, que
 		return nil, err
 	}
 	return queryIDs, nil
+}
+
+func (s *SQL) RecordWorkItemFetchFailures(ctx context.Context, membershipID string, batchAt time.Time, fails []WorkItemFetchFailure) error {
+	if len(fails) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if ok, err := lockWorkItems(ctx, tx, membershipID); err != nil || !ok {
+		return err
+	}
+	stamp := ""
+	if !batchAt.IsZero() {
+		stamp = LiveTS(batchAt)
+	}
+	for _, f := range fails {
+		var batch, att string
+		err := tx.QueryRowContext(ctx,
+			`SELECT batch_at, attempt_at FROM work_item_query WHERE id=? AND membership_id=?`, f.QueryID, membershipID).Scan(&batch, &att)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if stamp != "" && (stamp < batch || stamp < att) {
+			continue
+		}
+		// The cache rows before the query row: the order DeleteWorkItemQuery takes them in.
+		if f.WithdrawCanComment {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE work_item_cache SET can_comment=0 WHERE membership_id=? AND query_id=? AND can_comment<>0`, membershipID, f.QueryID); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE work_item_query SET attempt_at=?, fetched_at=?, last_error=? WHERE id=? AND membership_id=?`,
+			stamp, f.FetchedAt, f.Message, f.QueryID, membershipID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // replaceWorkItemsTestHook runs between replaceWorkItems' read of the newer rows and its delete.
