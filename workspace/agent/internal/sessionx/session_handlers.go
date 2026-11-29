@@ -1597,12 +1597,14 @@ func ArchiveSession(m session.Meta) error {
 	if !wrote {
 		return err
 	}
-	cancelArchivedResume(name)
 	// Dropping inputs is irreversible. The next start can still consume them if the shelf
 	// write failed and left the session active.
 	agents.DropHeld(name, agents.DropArchived)
 	dropPendingPeers(name, "archived")
 	fleetgraph.RecordArchived(name, true) // write site ④, part 2: AFTER the death above, never before
+	// Last: the Control Plane's delete can take its timeout, and a restore that lands meanwhile
+	// must not have its inputs dropped or its graph row overwritten by this archive.
+	cancelArchivedResume(name)
 	return nil
 }
 
@@ -1774,6 +1776,10 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	// Onto the meta as it is now, not m: the kill above takes seconds, and m written back would
 	// roll back a lock set meanwhile (issue #950). Gone meanwhile = deleted, and a recreate of a
 	// deleted session would bring its slot back, so stop here.
+	// The shelf is provisional until the successor launches: the sweep leaves the old slot's
+	// usage-limit booking alone until then.
+	markShelvedProvisionally(m.Name)
+	defer unmarkShelvedProvisionally(m.Name)
 	_, wrote, err := updateSessionMetaChecked(m.Name, func(cur *session.Meta) bool {
 		markArchived(cur)
 		return true

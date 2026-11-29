@@ -228,7 +228,9 @@ func rateLimitTickSession(m session.Meta, now time.Time) {
 	} else if fresh.Archived {
 		// An archived session books nothing either, and a booking it still holds is cancelled
 		// (rate_limit_archive.go).
-		settleArchivedEpisode(fresh, now)
+		if !shelvedProvisionally(m.Name) {
+			settleArchivedEpisode(m.Name)
+		}
 		return
 	}
 	st, has := RateLimitStates.Read(m.Name)
@@ -535,7 +537,7 @@ func rateLimitMoveEarly(m session.Meta, st rateLimitState, now time.Time) rateLi
 		return st
 	}
 	at := now.Add(rateLimitResumeLead)
-	id, err := putRateLimitSchedule(m, at)
+	id, err := bookRateLimitSchedule(m, at)
 	if err != nil {
 		log.Printf("rate-limit: could not move the auto-resume of %s earlier: %v", m.Name, err)
 		return st
@@ -626,9 +628,12 @@ func scheduleRateLimitResume(m session.Meta, st rateLimitState, now time.Time) r
 	}
 	st.ScheduleTries++
 	st.ResumeAt, st.Source = at.Format(time.RFC3339), source
-	id, err := putRateLimitSchedule(m, at)
+	id, err := bookRateLimitSchedule(m, at)
 	if err != nil {
 		log.Printf("rate-limit: could not register the auto-resume for %s: %v", m.Name, err)
+		if errors.Is(err, errBookingBeingCancelled) {
+			st.ScheduleTries-- // the CP answered; the cleanup sweep clears the old row first
+		}
 		return st
 	}
 	st.ScheduleID = id

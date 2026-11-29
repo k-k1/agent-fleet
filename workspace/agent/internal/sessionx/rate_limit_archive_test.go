@@ -99,60 +99,191 @@ func TestArchiveKeepsAFailedCancelForTheSweep(t *testing.T) {
 }
 
 // A session that is archived while its episode still holds a booking (the stopped-TTL sweep, an
-// archive from before archiving cancelled, an Agent that stopped mid-archive) books nothing, and
-// has the booking cancelled by the sweep once the grace has passed.
+// archive from before archiving cancelled, an Agent that stopped mid-archive) has it cancelled by
+// the next sweep.
 func TestSweepCancelsTheBookingOfAnArchivedSession(t *testing.T) {
 	f, m, now := archiveRLEnv(t, "rlarc3")
 	m.Archived, m.ArchivedAt = true, now.UTC().Format(time.RFC3339)
 	session.WriteMeta(m)
 	rateLimitTick(now.Add(time.Minute))
-	if len(f.deleted) != 0 || f.scheduled != 0 {
-		t.Fatalf("inside the grace: deleted %v, booked %d; want neither", f.deleted, f.scheduled)
-	}
-	if _, has := RateLimitStates.Read(m.Name); !has {
-		t.Fatal("the episode went inside the grace")
-	}
-	rateLimitTick(now.Add(archivedResumeGrace + time.Minute))
 	assertDeleted(t, f, "sch_live", "sch_old")
 	if _, has := RateLimitStates.Read(m.Name); has {
 		t.Error("the sweep left the archived session's episode")
 	}
-	rateLimitTick(now.Add(archivedResumeGrace + 2*time.Minute))
+	rateLimitTick(now.Add(2 * time.Minute))
 	if f.scheduled != 0 || len(f.deleted) != 2 {
 		t.Errorf("a later sweep booked %d / deleted %v", f.scheduled, f.deleted)
 	}
 }
 
-// A row archived before ArchivedAt existed has no date: the sweep cancels at once.
-func TestSweepCancelsTheBookingOfAnUndatedArchivedSession(t *testing.T) {
-	f, m, now := archiveRLEnv(t, "rlarc7")
-	m.Archived = true
+// The sweep books nothing for an archived session whose episode has no booking yet, though the
+// same episode on an active session is booked.
+func TestSweepBooksNothingForAnArchivedSession(t *testing.T) {
+	f := newRateLimitFixture(t)
+	setRateLimitPref(t, true)
+	now := time.Now()
+	f.codexResetOK, f.codexReset = true, now.Add(time.Hour)
+	unbooked := rateLimitState{At: now.Format(time.RFC3339)}
+	active := session.Meta{Name: "rlarc9a", Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged}
+	shelved := session.Meta{Name: "rlarc9b", Dir: t.TempDir(), Kind: session.KindCodex, Driver: session.DriverManaged,
+		Archived: true, ArchivedAt: now.UTC().Format(time.RFC3339)}
+	for _, m := range []session.Meta{active, shelved} {
+		session.WriteMeta(m)
+		if err := RateLimitStates.Write(m.Name, unbooked); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rateLimitTickSession(active, now)
+	if f.scheduled != 1 {
+		t.Fatalf("the active session was booked %d time(s), want 1: the fixture does not book", f.scheduled)
+	}
+	// A recreate's provisional shelf: the episode is kept, and still nothing is booked.
+	markShelvedProvisionally(shelved.Name)
+	rateLimitTickSession(shelved, now)
+	unmarkShelvedProvisionally(shelved.Name)
+	if f.scheduled != 1 {
+		t.Errorf("booked %d resume(s), want none for the provisional shelf", f.scheduled-1)
+	}
+	if _, has := RateLimitStates.Read(shelved.Name); !has {
+		t.Error("the sweep dropped the episode of a provisional shelf")
+	}
+	rateLimitTickSession(shelved, now)
+	if f.scheduled != 1 {
+		t.Errorf("booked %d resume(s), want none for the archived session", f.scheduled-1)
+	}
+	if _, has := RateLimitStates.Read(shelved.Name); has {
+		t.Error("the archived session's window episode survived the sweep")
+	}
+}
+
+// A recreate's provisional shelf is left alone by the sweep until the recreate is done with it.
+func TestSweepLeavesAProvisionalShelfAlone(t *testing.T) {
+	f, m, now := archiveRLEnv(t, "rlarc10")
+	m.Archived, m.ArchivedAt = true, now.UTC().Format(time.RFC3339)
 	session.WriteMeta(m)
-	rateLimitTick(now.Add(time.Minute))
+	markShelvedProvisionally(m.Name)
+	t.Cleanup(func() { unmarkShelvedProvisionally(m.Name) })
+	rateLimitTick(now.Add(time.Hour))
+	if len(f.deleted) != 0 || f.scheduled != 0 {
+		t.Fatalf("on a provisional shelf: deleted %v, booked %d; want neither", f.deleted, f.scheduled)
+	}
+	if st, has := RateLimitStates.Read(m.Name); !has || st.ScheduleID != "sch_live" {
+		t.Fatalf("episode = %+v (%v), want the booking kept", st, has)
+	}
+	unmarkShelvedProvisionally(m.Name)
+	rateLimitTick(now.Add(time.Hour + time.Minute))
 	assertDeleted(t, f, "sch_live", "sch_old")
 }
 
-// A cancellation that cannot be recorded keeps the episode of the archived session, so the sweep
-// tries again rather than forgetting a live booking.
-func TestArchivedEpisodeStaysWhenTheCancelCannotBeRecorded(t *testing.T) {
-	f, m, now := archiveRLEnv(t, "rlarc4")
+// failCleanupWrites makes the cleanup record unwritable (a directory where its file goes) until
+// the returned func is called.
+func failCleanupWrites(t *testing.T) func() {
+	t.Helper()
 	path := rateLimitCleanups.Path(rateLimitCleanupKey)
-	if err := os.MkdirAll(path, 0o700); err != nil { // a directory where the file goes: the write fails
+	if err := os.MkdirAll(path, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A cancellation that cannot be recorded is sent at once instead, and a restore after it finds
+// no booking.
+func TestArchiveDeletesDirectlyWhenTheCancelCannotBeRecorded(t *testing.T) {
+	f, m, now := archiveRLEnv(t, "rlarc4")
+	restore := failCleanupWrites(t)
+	if err := ArchiveSession(m); err != nil {
+		t.Fatal(err)
+	}
+	restore()
+	assertDeleted(t, f, "sch_live", "sch_old")
+	if _, has := RateLimitStates.Read(m.Name); has {
+		t.Error("the episode survived a direct cancel")
+	}
+	if w := callHandler(HandleRestoreSession, http.MethodPost, m.Name, ""); w.Code != http.StatusOK {
+		t.Fatalf("restore = %d %s", w.Code, w.Body)
+	}
+	rateLimitTick(now.Add(time.Minute))
+	if f.scheduled != 0 {
+		t.Errorf("booked %d resume(s) for the restored session", f.scheduled)
+	}
+}
+
+// When the cancellation can be neither recorded nor sent, the archived session keeps its episode
+// and the sweep tries again.
+func TestArchivedEpisodeStaysWhenTheCancelCanBeNeitherRecordedNorSent(t *testing.T) {
+	f, m, now := archiveRLEnv(t, "rlarc11")
+	restore := failCleanupWrites(t)
+	f.dropErr = errors.New("dial tcp: connection refused")
 	if err := ArchiveSession(m); err != nil {
 		t.Fatal(err)
 	}
 	if st, has := RateLimitStates.Read(m.Name); !has || st.ScheduleID != "sch_live" {
 		t.Fatalf("episode = %+v (%v), want it kept for the sweep", st, has)
 	}
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	rateLimitTick(now.Add(archivedResumeGrace + time.Minute))
+	restore()
+	f.dropErr = nil
+	f.deleted = nil
+	rateLimitTick(now.Add(time.Minute))
 	assertDeleted(t, f, "sch_live", "sch_old")
 	if _, has := RateLimitStates.Read(m.Name); has {
 		t.Error("the episode survived the sweep")
+	}
+}
+
+// A spend episode books nothing and is what shows a stopped row at its spend limit: archiving
+// keeps it, taking off any booking it holds.
+func TestArchiveKeepsTheSpendEpisode(t *testing.T) {
+	f, m, _ := archiveRLEnv(t, "rlarc12")
+	if err := RateLimitStates.Write(m.Name, rateLimitState{At: time.Now().Format(time.RFC3339), Spend: true,
+		ScheduleID: "sch_spend"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ArchiveSession(m); err != nil {
+		t.Fatal(err)
+	}
+	assertDeleted(t, f, "sch_spend")
+	st, has := RateLimitStates.Read(m.Name)
+	if !has || !st.Spend || st.ScheduleID != "" {
+		t.Fatalf("episode = %+v (%v), want the spend episode kept without its booking", st, has)
+	}
+}
+
+// The Control Plane answers a booking request with a live booking of the same session near the
+// instant asked for. A delete still pending comes back that way after a restore: it is not taken
+// as the new booking, and the resume is booked under a new id once the delete has gone through.
+func TestBookingRefusesAnIDBeingCancelled(t *testing.T) {
+	f, m, now := archiveRLEnv(t, "rlarc13")
+	f.dropErr = errors.New("dial tcp: connection refused")
+	if err := ArchiveSession(m); err != nil {
+		t.Fatal(err)
+	}
+	if w := callHandler(HandleRestoreSession, http.MethodPost, m.Name, ""); w.Code != http.StatusOK {
+		t.Fatalf("restore = %d %s", w.Code, w.Body)
+	}
+	answer := "sch_live"
+	putRateLimitSchedule = func(session.Meta, time.Time) (string, error) { f.scheduled++; return answer, nil }
+	if err := RateLimitStates.Write(m.Name, rateLimitState{At: now.Format(time.RFC3339)}); err != nil { // the next limit
+		t.Fatal(err)
+	}
+	f.resetAt, f.resetOK = now.Add(time.Hour), true
+	cur, _ := session.ReadMeta(m.Name)
+	st := scheduleRateLimitResume(cur, stateOf(t, m.Name), now)
+	if st.ScheduleID != "" || st.ScheduleTries != 0 || f.scheduled != 1 {
+		t.Fatalf("after the CP answered with the id being cancelled: %+v (asked %d); want no id and no try spent", st, f.scheduled)
+	}
+	f.dropErr, answer = nil, "sch_new"
+	retryRateLimitScheduleCleanups()
+	st = scheduleRateLimitResume(cur, st, now)
+	if st.ScheduleID != "sch_new" {
+		t.Fatalf("after the delete went through: %+v, want the new booking", st)
+	}
+	if refuseCancelledResume(m.Name, TurnSourceSchedule, rateLimitResumePrompt(), "sch_new") {
+		t.Error("the new booking would be refused")
 	}
 }
 
@@ -206,5 +337,24 @@ func TestFailedRecreateKeepsTheOldSlotsBooking(t *testing.T) {
 	}
 	if st, has := RateLimitStates.Read(m.Name); !has || st.ScheduleID != "sch_live" || len(f.deleted) != 0 {
 		t.Fatalf("episode = %+v (%v), deletes = %v; want the booking kept", st, has, f.deleted)
+	}
+}
+
+// The Control Plane's delete is the archive's last step: a restore that lands while it waits must
+// find the archive's own bookkeeping already written, not have it written over its own.
+func TestArchiveCancelsAfterItsBookkeeping(t *testing.T) {
+	f, m, _ := archiveRLEnv(t, "rlarc14")
+	var archivedBefore []int
+	dropRateLimitSchedule = func(id string) error {
+		f.deleted = append(f.deleted, id)
+		archivedBefore = lineageEventIndices(t, "archived", m.Name)
+		return nil
+	}
+	if err := ArchiveSession(m); err != nil {
+		t.Fatal(err)
+	}
+	assertDeleted(t, f, "sch_live", "sch_old")
+	if len(archivedBefore) != 1 {
+		t.Fatalf("archived events written before the delete = %v, want the archive's one", archivedBefore)
 	}
 }
