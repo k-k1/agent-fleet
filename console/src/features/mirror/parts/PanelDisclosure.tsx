@@ -1,7 +1,16 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import { t as tr } from "../../../lib/i18n/index.ts";
-import { readLS } from "../transcript/blocks.tsx";
+
+// Not transcript/blocks.tsx's readLS: importing that pulls the settings store in, and the node-project
+// tests of these panels' pure helpers run without a localStorage at import time.
+function readLS(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
 
 /** Without a stored choice a panel is open up to this many items and collapsed above it. */
 export const PANEL_OPEN_MAX_ITEMS = 2;
