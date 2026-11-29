@@ -259,13 +259,18 @@ func answerStepsFrom(rd io.Reader) ([]answerStep, error) {
 
 var errPartialRow = errors.New("agy: transcript ends in a row that is still being written")
 
-// toolCallsOf reads a planner row's tool_calls once: isList is true for a JSON list, empty
-// included, and calls for a list with at least one element. null, a missing field and any
-// other value are neither, like parseToolCalls.
+// toolCallsOf reads a planner row's tool_calls once. isList is true for a JSON list, empty
+// included, and calls for a list with at least one element. A missing field and null say
+// nothing; any other value is a malformed row, which cannot be told from a call the reader
+// failed to see, so it counts as calls (the row is no answer) rather than as none.
 func toolCallsOf(raw json.RawMessage) (calls, isList bool) {
-	var elems []json.RawMessage
-	if json.Unmarshal(bytes.TrimSpace(raw), &elems) != nil || elems == nil {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return false, false
+	}
+	var elems []json.RawMessage
+	if json.Unmarshal(raw, &elems) != nil || elems == nil {
+		return true, false
 	}
 	return len(elems) > 0, true
 }

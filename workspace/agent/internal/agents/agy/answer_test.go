@@ -866,15 +866,23 @@ func TestLastAnswerOfALaterTextRowReplacesTheEarlierOneOfItsTurn(t *testing.T) {
 // Only a tool_calls LIST is evidence of a build that records calls; an empty one is the explicit
 // "no calls", while null, an object or a string prove nothing.
 func TestLastAnswerOfToolCallsValueKinds(t *testing.T) {
+	// "" = the member is absent. A malformed value cannot be told from a call the reader failed
+	// to see, so such a row is never taken as the answer, whatever else it carries.
 	for name, tc := range map[string]struct {
-		raw  string // the row's tool_calls member, "" = absent
-		want string
+		raw, extra string
+		want       string
 	}{
-		"absent": {"", "Answer A."}, "null": {`null`, "Answer A."}, "object": {`{"name":"x"}`, "Answer A."},
-		"string": {`"x"`, "Answer A."}, "empty list": {`[]`, "Plain B."},
+		"absent": {"", "", "Answer A."}, "null": {`null`, "", "Answer A."}, "empty list": {`[]`, "", "Plain B."},
+		"object": {`{"name":"x"}`, "", "Answer A."}, "string": {`"x"`, "", "Answer A."},
+		"null with a model":      {`null`, `,"model":"m"`, "Plain B."},
+		"absent with a model":    {"", `,"model":"m","created_at":"2026-11-30T10:00:00Z"`, "Plain B."},
+		"object with a model":    {`{"name":"x"}`, `,"model":"m"`, "Answer A."},
+		"string with a time":     {`"x"`, `,"created_at":"2026-11-30T10:00:00Z"`, "Answer A."},
+		"number with a model":    {`3`, `,"model":"m"`, "Answer A."},
+		"object, model and time": {`{"name":"run_command"}`, `,"model":"m","created_at":"2026-11-30T10:00:00Z"`, "Answer A."},
 	} {
 		t.Run(name, func(t *testing.T) {
-			row := `{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Plain B."`
+			row := `{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Plain B."` + tc.extra
 			if tc.raw != "" {
 				row += `,"tool_calls":` + tc.raw
 			}
