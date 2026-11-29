@@ -648,7 +648,7 @@ func TestRefusalOfATenantServerRecordsNoStepUpOnTheSharedGrant(t *testing.T) {
 		Header:     http.Header{"Www-Authenticate": {`Bearer error="insufficient_scope", scope="https://mail.google.com/ https://www.googleapis.com/auth/gmail.modify"`}},
 		Body:       io.NopCloser(strings.NewReader(`{"error":{"code":403}}`)),
 	}
-	p := refusalOf("t-a", resp, "tools/call:trash_message", grantGeneration(g), g.Resource)
+	p := refusalOf("t-a", resp, "tools/call:trash_message", grantGeneration(g), g.Resource, false)
 	if p == nil || !strings.Contains(p.msg, "does not distribute") || strings.Contains(p.msg, "mail.google.com") {
 		t.Fatalf("problem = %+v", p)
 	}

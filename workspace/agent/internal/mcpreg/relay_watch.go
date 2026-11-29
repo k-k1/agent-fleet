@@ -78,6 +78,8 @@ type respWatch struct {
 	observe bool
 	stream  bool
 	plain   bytes.Buffer
+	// plainOver: a plain body outgrew maxWatchedEvent; it is not judged.
+	plainOver bool
 	// guardElicit: the call is a tools/call of a definition the relay holds confirmations for, and
 	// not one it can hold (its client speaks an older revision). elicitAsked: the server then sent
 	// the client an elicitation request (a JSON-RPC request with an id) on the stream.
@@ -105,9 +107,17 @@ func (w *respWatch) feed(b []byte) {
 		return
 	}
 	if w.plainBody() {
-		if w.plain.Len()+len(b) <= maxWatchedEvent {
-			w.plain.Write(b)
+		if w.plainOver {
+			return
 		}
+		if w.plain.Len()+len(b) > maxWatchedEvent {
+			// Past the bound the body is not read at all: what was kept is only its head, and the
+			// CLI's whole body may not be the JSON the head looks like.
+			w.plainOver = true
+			w.plain = bytes.Buffer{} // drops the 4 MiB backing array
+			return
+		}
+		w.plain.Write(b)
 		return
 	}
 	for _, c := range b {
@@ -212,6 +222,9 @@ func (w *respWatch) atBoundary() bool { return len(w.line) == 0 && !w.started }
 // an event so that nothing can be appended safely, an aborted connection.
 func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 	if w != nil && w.plainBody() {
+		if w.plainOver {
+			return
+		}
 		keys, vals, ok := objectMembers(w.plain.Bytes())
 		if ok && vals != nil && !foldDuplicate(keys) && sameJSONID(vals["id"], w.id) {
 			_, hasResult := vals["result"]

@@ -396,11 +396,17 @@ func (b refusedBody) Close() error { return b.c.Close() }
 // against the request it answers (key) and returned as the problem to tell the CLI; otherwise the
 // body is put back so the answer passes on unchanged. A body past the bound is not parsed, but a
 // challenge naming a missing scope still is.
-func refusalOf(serverID string, resp *http.Response, key, gen, resource string) *relayProblem {
-	head, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody+1))
-	resp.Body = refusedBody{Reader: io.MultiReader(strings.NewReader(string(head)), resp.Body), c: resp.Body}
-	if len(head) > maxRefusalBody {
-		head = nil
+//
+// headersOnly judges the challenge alone and never reads the body: an event stream the upstream
+// keeps open after its first event would hold the read-ahead, and with it the CLI's headers.
+func refusalOf(serverID string, resp *http.Response, key, gen, resource string, headersOnly bool) *relayProblem {
+	var head []byte
+	if !headersOnly {
+		head, _ = io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody+1))
+		resp.Body = refusedBody{Reader: io.MultiReader(strings.NewReader(string(head)), resp.Body), c: resp.Body}
+		if len(head) > maxRefusalBody {
+			head = nil
+		}
 	}
 	r, ok := parseRefusal(head, resp.Header.Values("Www-Authenticate"), contextOf(serverID))
 	if !ok {

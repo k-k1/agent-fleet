@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -265,5 +266,194 @@ func TestProbeReadsTheStreamShapesTheRelayReads(t *testing.T) {
 				t.Fatalf("probe = %+v", gp)
 			}
 		})
+	}
+}
+
+// The same answers under an error status (Claude Code reported "Error POSTing to endpoint" for a
+// disabled Docs service) are recorded too, the CLI gets the status and bytes unchanged, and the
+// next success of the request clears the record.
+func TestRelayRecordsADisabledServiceAnswerUnderAnErrorStatus(t *testing.T) {
+	for name, answer := range jsonrpcDisabledAnswers {
+		for _, status := range []int{http.StatusForbidden, http.StatusBadRequest} {
+			for _, sse := range []bool{false, true} {
+				t.Run(name+" "+strconv.Itoa(status)+map[bool]string{false: " json", true: " stream"}[sse], func(t *testing.T) {
+					asGoogle(t)
+					clearRefusal(relayTestID)
+					var disabled atomic.Bool
+					disabled.Store(true)
+					e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+						reply, code := `{"jsonrpc":"2.0","id":7,"result":{"content":[]}}`, http.StatusOK
+						if disabled.Load() {
+							reply, code = answer, status
+						}
+						if sse {
+							w.Header().Set("Content-Type", "text/event-stream")
+							w.WriteHeader(code)
+							_, _ = io.WriteString(w, "event: message\ndata: "+reply+"\n\n")
+							return
+						}
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(code)
+						_, _ = io.WriteString(w, reply)
+					}))
+					want := answer
+					if sse {
+						want = "event: message\ndata: " + answer + "\n\n"
+					}
+					code, b := e.relayOnce(elicitCallBody)
+					// A 403 whose error carries the ErrorInfo is the REST refusal path's: it already
+					// names the reason to the CLI in its own words (relay_refusal.go refusalOf).
+					told := status == http.StatusForbidden && name == "error ErrorInfo" && !sse
+					if told {
+						const wantText = "the MCP server refused the call: the API docsmcp.googleapis.com is not enabled in the Cloud project. Ask the project's administrator to enable it. This is not a sign-in problem\n"
+						if code != http.StatusBadGateway || !strings.HasSuffix(b, wantText) {
+							t.Fatalf("the CLI got HTTP %d %q", code, b)
+						}
+					} else if code != status || b != want {
+						t.Fatalf("the CLI got HTTP %d %q, want %d %q", code, b, status, want)
+					}
+					got := LastRefusal(relayTestID)
+					if got == nil || got.Kind != RefusalServiceDisabled || got.Service != "docsmcp.googleapis.com" {
+						t.Fatalf("last refusal = %+v", got)
+					}
+					disabled.Store(false)
+					e.relayOnce(elicitCallBody)
+					if LastRefusal(relayTestID) != nil {
+						t.Error("a later success did not clear the refusal")
+					}
+				})
+			}
+		}
+	}
+}
+
+// An error status with a body that is not Google's disabled-service answer records nothing.
+func TestRelayIgnoresOtherAnswersUnderAnErrorStatus(t *testing.T) {
+	other := map[string]string{
+		"other isError": `{"jsonrpc":"2.0","id":7,"result":{"isError":true,"content":[{"type":"text","text":"quota exceeded"}]}}`,
+		"other error":   `{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"bad params"}}`,
+		"quoted phrase": `{"jsonrpc":"2.0","id":7,"result":{"isError":true,"content":[{"type":"text","text":"cannot read \"Docs MCP API has not been used in project 1 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/docsmcp.googleapis.com/overview\""}]}}`,
+		"other id":      strings.Replace(jsonrpcDisabledAnswers["isError result"], `"id":7`, `"id":8`, 1),
+		"not json":      `<html>forbidden</html>`,
+		"not google":    jsonrpcDisabledAnswers["isError result"],
+	}
+	for name, answer := range other {
+		for _, status := range []int{http.StatusForbidden, http.StatusBadRequest} {
+			t.Run(name+" "+strconv.Itoa(status), func(t *testing.T) {
+				if name != "not google" {
+					asGoogle(t)
+				}
+				clearRefusal(relayTestID)
+				e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(status)
+					_, _ = io.WriteString(w, answer)
+				}))
+				if code, b := e.relayOnce(elicitCallBody); code != status || b != answer {
+					t.Fatalf("the CLI got HTTP %d %q", code, b)
+				}
+				if r := LastRefusal(relayTestID); r != nil {
+					t.Fatalf("recorded %+v", r)
+				}
+			})
+		}
+	}
+}
+
+// A success-shaped answer under an error status never clears a refusal recorded for the same
+// request: only a 200 resolves it.
+func TestRelayKeepsARefusalWhenAnErrorStatusCarriesASuccess(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusBadRequest} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			asGoogle(t)
+			clearRefusal(relayTestID)
+			var disabled atomic.Bool
+			disabled.Store(true)
+			e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+				w.Header().Set("Content-Type", "application/json")
+				if disabled.Load() {
+					_, _ = io.WriteString(w, jsonrpcDisabledAnswers["isError result"])
+					return
+				}
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":7,"result":{"content":[]}}`)
+			}))
+			e.relayOnce(elicitCallBody)
+			if LastRefusal(relayTestID) == nil {
+				t.Fatal("the refusal was not recorded")
+			}
+			disabled.Store(false)
+			e.relayOnce(elicitCallBody)
+			if LastRefusal(relayTestID) == nil {
+				t.Fatalf("an HTTP %d answer cleared the refusal", status)
+			}
+		})
+	}
+}
+
+// A body that outgrows the watched bound is not judged from its head: the CLI's whole body is not
+// the JSON the head looks like.
+func TestRelayDoesNotJudgeAnOversizedErrorBody(t *testing.T) {
+	asGoogle(t)
+	clearRefusal(relayTestID)
+	answer := jsonrpcDisabledAnswers["isError result"]
+	e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, answer)
+		_, _ = io.WriteString(w, strings.Repeat(" ", maxWatchedEvent))
+		_, _ = io.WriteString(w, "x")
+	}))
+	e.relayOnce(elicitCallBody)
+	if r := LastRefusal(relayTestID); r != nil {
+		t.Fatalf("recorded %+v from the head of an oversized body", r)
+	}
+}
+
+// A 403 event stream the upstream keeps open is not held back by a read-ahead: the CLI gets its
+// headers and the event, and the refusal is recorded before the stream ends.
+func TestRelayStreams403DisabledAnswerWithoutReadAhead(t *testing.T) {
+	asGoogle(t)
+	clearRefusal(relayTestID)
+	release := make(chan struct{})
+	e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, "event: message\ndata: "+jsonrpcDisabledAnswers["isError result"]+"\n\n")
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	defer close(release)
+	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(elicitCallBody), sseHeaders)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	buf := make([]byte, 7)
+	if _, err := io.ReadFull(resp.Body, buf); err != nil || string(buf) != "event: " {
+		t.Fatalf("the event did not reach the CLI: %q %v", buf, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for LastRefusal(relayTestID) == nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if r := LastRefusal(relayTestID); r == nil || r.Service != "docsmcp.googleapis.com" {
+		t.Fatalf("not recorded while the stream is open: %+v", r)
+	}
+}
+
+// A 403 whose stream the watch will not read (here a notification, which carries no call id) keeps
+// the body-based judgement even when the upstream labels a REST error as an event stream.
+func TestRelayKeepsTheBodyJudgementOfAnUnwatched403Stream(t *testing.T) {
+	asGoogle(t)
+	clearRefusal(relayTestID)
+	e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, googleServiceDisabled)
+	}))
+	code, _ := e.relayOnce(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	if code != http.StatusBadGateway {
+		t.Fatalf("the CLI got HTTP %d, want the refusal wording (502)", code)
 	}
 }
