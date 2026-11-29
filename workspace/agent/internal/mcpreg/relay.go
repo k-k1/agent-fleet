@@ -448,15 +448,23 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 	}
 	// A refusal is resolved by a success of the request it answered, read from the answer: an
 	// initialize, a notification, an error or another tool says nothing about it.
+	// A Google server is read for every call: its disabled-service answer is a 200 (relay_refusal.go).
+	google := false
 	if watch == nil && resp.StatusCode == http.StatusOK && key != "" && len(callID) > 0 && !contentEncoded(resp.Header) {
-		if lr := LastRefusal(id); lr != nil && lr.key == key {
+		google = contextOf(id).google
+		if lr := LastRefusal(id); google || (lr != nil && lr.key == key) {
 			mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 			watch = newObserveWatch(callID, mt == "text/event-stream")
 		}
 	}
 	relayCopyResponse(w, r, resp, watch)
-	if watch != nil && watch.succeeded && resp.StatusCode == http.StatusOK {
-		resolveRefusal(id, key, gen, resource)
+	if watch != nil && resp.StatusCode == http.StatusOK {
+		switch {
+		case watch.succeeded:
+			resolveRefusal(id, key, gen, resource)
+		case watch.disabled && key != "" && (google || contextOf(id).google):
+			noteRefusal(id, disabledRefusal(watch.disabledService), key, gen, resource)
+		}
 	}
 }
 

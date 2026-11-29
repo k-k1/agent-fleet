@@ -64,9 +64,13 @@ type respWatch struct {
 	// (nothing is appended or withheld); a plain JSON answer is buffered up to maxWatchedEvent, an
 	// event stream (stream) is read as newRespWatch reads it.
 	succeeded bool
-	observe   bool
-	stream    bool
-	plain     bytes.Buffer
+	// disabled: the response for id was Google's disabled-service answer (disabledAnswer), naming
+	// disabledService when it carried a well formed host.
+	disabled        bool
+	disabledService string
+	observe         bool
+	stream          bool
+	plain           bytes.Buffer
 	// guardElicit: the call is a tools/call of a definition the relay holds confirmations for, and
 	// not one it can hold (its client speaks an older revision). elicitAsked: the server then sent
 	// the client an elicitation request (a JSON-RPC request with an id) on the stream.
@@ -181,6 +185,7 @@ func (w *respWatch) dispatch() {
 	if (hasResult || hasError) && sameJSONID(vals["id"], w.id) {
 		w.answered = true
 		w.succeeded = hasResult && !hasError && resultSucceeded(vals["result"])
+		w.disabledService, w.disabled = disabledAnswer(vals["error"], vals["result"])
 	}
 }
 
@@ -193,9 +198,11 @@ func (w *respWatch) atBoundary() bool { return len(w.line) == 0 && !w.started }
 func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 	if w != nil && w.plainBody() {
 		keys, vals, ok := objectMembers(w.plain.Bytes())
-		if _, hasResult := vals["result"]; ok && vals != nil && !foldDuplicate(keys) && hasResult {
+		if ok && vals != nil && !foldDuplicate(keys) && sameJSONID(vals["id"], w.id) {
+			_, hasResult := vals["result"]
 			_, hasError := vals["error"]
-			w.succeeded = !hasError && sameJSONID(vals["id"], w.id) && resultSucceeded(vals["result"])
+			w.succeeded = hasResult && !hasError && resultSucceeded(vals["result"])
+			w.disabledService, w.disabled = disabledAnswer(vals["error"], vals["result"])
 		}
 		return
 	}

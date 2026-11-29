@@ -304,3 +304,21 @@ Addendum、利用枠の請求は、どれもそのプロジェクトに属する
 でも答えられなくなり、確認するのは Console の持ち主である。拾わないもの：単独の GET ストリームや再開したストリーム上の要求
 （呼び出しと結び付けられない）。そうした呼び出しを保留してカードに出すこと（リレーが上流に対して 2026-07-28 のクライアント
 として振る舞う）は、#5282 の未決の判断のまま。
+
+## 追記 2026-11-29 (#5498)：無効なサービスは 200 の応答でも返る
+
+Cloud プロジェクトで Docs MCP サービスを無効にして実機で確かめたところ、Google は `tools/call` に #5445 の 403 ではなく、
+HTTP 200 の JSON-RPC 結果 `isError: true`（本文は「<製品> MCP API has not been used in project … or it is disabled.
+Enable it by visiting …/apis/api/<service>/overview…」）を返した。リレーは何も記録せず、行の「<service> を有効にする」
+ヒントが出なかった。
+
+変更：Google の API ホストにあるサーバでは、キーの付く要求への応答（200、JSON でもイベントストリームでも）を読み、
+Google の `ErrorInfo`（`SERVICE_DISABLED` / `API_DISABLED`、ドメイン `googleapis.com`）か上の文を持つ JSON-RPC エラー、
+またはその文を本文とする `isError` 結果を `service_disabled` として記録する。本文から取るのはサービスのホストだけで、
+`*.googleapis.com` の形を検査する。ホストが無い文でも種別は記録する。CLI に渡すバイトは変えない。解消は 403 と同じで、
+同じ要求（メソッド、`tools/call` ではツールも）の次の成功で消す。接続テストの認証付き `tools/list` も同じ形を読む。
+
+新しいセッションが `tools/list` でサーバを落とす件：リレーはその要求への Google の応答をそのまま通すので、CLI が
+落とすのは Google 自身の一覧への返事である（オフラインでは再現できない。Console のテストが最初に使った認証なしの一覧は
+無効なサービスの影響を受けない）。`tools/list` もキーの付く要求なので、同じ読み取りでそこでも記録される。対象外：403 以外の
+200 でない応答。

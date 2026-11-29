@@ -82,9 +82,18 @@ func probeWithGrant(ctx context.Context, d ServerDef) grantProbe {
 		return grantProbe{refusal: &r}
 	case http.StatusOK:
 		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-		result, ok := readListing(mt, resp.Body)
+		result, dis, ok := readListing(mt, resp.Body)
 		if !ok {
 			return grantProbe{}
+		}
+		if dis != nil {
+			// Google's disabled-service answer in a 200 (relay_refusal.go), recorded like the 403.
+			if !contextOf(d.ID).google {
+				return grantProbe{}
+			}
+			r := disabledRefusal(dis.service)
+			noteRefusal(d.ID, r, msg.Method, gen, resource)
+			return grantProbe{refusal: &r}
 		}
 		listing, ok := listingOf(result)
 		if !ok {
@@ -102,13 +111,13 @@ const maxListingBody = 4 << 20
 // readListing reads the response for the call (id 1) from a JSON body or an event stream, and stops
 // at the event that carries it: a server that keeps its stream open after answering does not hold
 // the test until its deadline.
-func readListing(mt string, body io.Reader) (json.RawMessage, bool) {
+func readListing(mt string, body io.Reader) (json.RawMessage, *disabledListing, bool) {
 	lr := io.LimitReader(body, maxListingBody+1)
 	switch mt {
 	case "application/json":
 		b, err := io.ReadAll(lr)
 		if err != nil || len(b) > maxListingBody {
-			return nil, false
+			return nil, nil, false
 		}
 		return listingMessage(b)
 	case "text/event-stream":
@@ -119,28 +128,38 @@ func readListing(mt string, body io.Reader) (json.RawMessage, bool) {
 			line = strings.TrimRight(line, "\r\n")
 			switch {
 			case line == "" && len(data) > 0:
-				if res, ok := listingMessage([]byte(strings.Join(data, "\n"))); ok {
-					return res, true
+				if res, dis, ok := listingMessage([]byte(strings.Join(data, "\n"))); ok {
+					return res, dis, true
 				}
 				data = nil
 			case strings.HasPrefix(line, "data:"):
 				data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
 			}
 			if err != nil {
-				return nil, false
+				return nil, nil, false
 			}
 		}
 	}
-	return nil, false
+	return nil, nil, false
 }
 
-// listingMessage is the result of a message that answers id 1 with a result and no error.
-func listingMessage(b []byte) (json.RawMessage, bool) {
+// disabledListing marks a listing answer that is Google's disabled-service answer.
+type disabledListing struct{ service string }
+
+// listingMessage is the result of a message that answers id 1 with a result and no error, or the
+// disabled-service marker when the answer is that (an error object or an isError result).
+func listingMessage(b []byte) (json.RawMessage, *disabledListing, bool) {
 	keys, vals, ok := objectMembers(b)
-	if !ok || vals == nil || foldDuplicate(keys) || len(vals["error"]) > 0 || len(vals["result"]) == 0 || !sameJSONID(vals["id"], json.RawMessage("1")) {
-		return nil, false
+	if !ok || vals == nil || foldDuplicate(keys) || !sameJSONID(vals["id"], json.RawMessage("1")) {
+		return nil, nil, false
 	}
-	return vals["result"], true
+	if svc, dis := disabledAnswer(vals["error"], vals["result"]); dis {
+		return nil, &disabledListing{svc}, true
+	}
+	if len(vals["error"]) > 0 || len(vals["result"]) == 0 {
+		return nil, nil, false
+	}
+	return vals["result"], nil, true
 }
 
 // listingOf is the test's success for a tool list that came back: a finished result whose tools
