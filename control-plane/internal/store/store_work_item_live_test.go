@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -297,4 +300,187 @@ func TestWorkItemWriterAfterDeleteMembership(t *testing.T) {
 			})
 		})
 	}
+}
+
+// #5511: a list refresh that began earlier than the one a query holds is skipped for that query
+// even when it commits later, in both ways the old code lost: it put back a row the newer result
+// dropped, and it deleted a row the newer result added to a query the older one found empty. The
+// skipped query keeps its stamp, and the batch's other queries are still replaced.
+func TestWorkItemOlderBatchCommittingLater(t *testing.T) {
+	cases := map[string]struct {
+		newer, older []string // item keys each batch found in q1
+		want         []string
+	}{
+		"newer dropped a row": {newer: []string{"acme/web#2"}, older: []string{"acme/web#1", "acme/web#2"}, want: []string{"acme/web#2"}},
+		"newer added a row":   {newer: []string{"acme/web#1"}, older: nil, want: []string{"acme/web#1"}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+				ctx := context.Background()
+				for _, id := range []string{"q1", "q2"} {
+					if err := f.st.CreateWorkItemQuery(ctx, WorkItemQuery{ID: id, MembershipID: f.mid, Provider: "github", Enabled: true, CreatedAt: NowTS()}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				batch := func(at time.Time, q1 []string, total int) []string {
+					var items []WorkItem
+					for i, k := range q1 {
+						items = append(items, f.row(fmt.Sprintf("%s-%d", at.Format("150405"), i), "q1", "issue", k, at))
+					}
+					items = append(items, f.row("o"+at.Format("150405"), "q2", "issue", "acme/web#9", at))
+					fetch := map[string]WorkItemFetch{}
+					for _, id := range []string{"q1", "q2"} {
+						fetch[id] = WorkItemFetch{FetchedAt: LiveTS(at), MatchTotal: total}
+					}
+					got, err := f.st.ReplaceWorkItemBatch(ctx, f.mid, []string{"q1", "q2"}, items, WorkItemBatch{At: at, Fetch: fetch}, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return got
+				}
+				older, newer := t0, t0.Add(time.Minute)
+				if got := batch(newer, c.newer, 7); len(got) != 2 {
+					t.Fatalf("the first batch replaced %v", got)
+				}
+				// The older batch lands second, as when its provider read was slow.
+				if got := batch(older, c.older, 3); len(got) != 0 {
+					t.Fatalf("the older batch replaced %v, want nothing", got)
+				}
+				var keys []string
+				for _, w := range f.byQuery() {
+					if w.QueryID == "q1" {
+						keys = append(keys, w.Key)
+					}
+				}
+				sort.Strings(keys)
+				if strings.Join(keys, ",") != strings.Join(c.want, ",") {
+					t.Errorf("q1 holds %v after the older batch, want %v", keys, c.want)
+				}
+				if r := f.queryRecord("q1"); r != (queryRecord{LiveTS(newer), LiveTS(newer), LiveTS(newer), "", 7}) {
+					t.Errorf("q1 record = %+v after the older batch, want the newer batch's", r)
+				}
+				// A later batch replaces again.
+				if got := batch(newer.Add(time.Minute), nil, 5); len(got) != 2 {
+					t.Errorf("a newer batch replaced %v", got)
+				}
+			})
+		})
+	}
+}
+
+type queryRecord struct {
+	batchAt, attemptAt, fetchedAt, lastError string
+	matchTotal                               int
+}
+
+func (f liveFixture) queryRecord(id string) queryRecord {
+	f.t.Helper()
+	var r queryRecord
+	if err := f.st.db.QueryRowContext(context.Background(),
+		`SELECT batch_at, attempt_at, fetched_at, last_error, match_total FROM work_item_query WHERE id=?`, id).
+		Scan(&r.batchAt, &r.attemptAt, &r.fetchedAt, &r.lastError, &r.matchTotal); err != nil {
+		f.t.Fatal(err)
+	}
+	return r
+}
+
+func (f liveFixture) addQueries(ids ...string) {
+	f.t.Helper()
+	for _, id := range ids {
+		if err := f.st.CreateWorkItemQuery(context.Background(), WorkItemQuery{ID: id, MembershipID: f.mid, Provider: "github", Enabled: true, CreatedAt: NowTS()}); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// #5511 review: the fetch record follows the same order as the rows. A failure of a refresh that
+// began earlier than the one a query holds changes neither the record nor the posting capability;
+// a failure that began later does; and an older success after a newer failure keeps the newer
+// failure shown. In one batch the skipped query is left alone while the others are written.
+func TestWorkItemFetchRecordOrder(t *testing.T) {
+	eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+		ctx := context.Background()
+		f.addQueries("q1", "q2")
+		older, newer := t0, t0.Add(time.Minute)
+		withRows := func(at time.Time, ids ...string) {
+			t.Helper()
+			var items []WorkItem
+			fetch := map[string]WorkItemFetch{}
+			for _, id := range ids {
+				w := f.row(id+at.Format("150405"), id, "issue", "acme/web#"+id, at)
+				w.CanComment = true
+				items = append(items, w)
+				fetch[id] = WorkItemFetch{FetchedAt: LiveTS(at), MatchTotal: 9}
+			}
+			if _, err := f.st.ReplaceWorkItemBatch(ctx, f.mid, ids, items, WorkItemBatch{At: at, Fetch: fetch}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		canComment := func(q string) bool {
+			for _, w := range f.byQuery() {
+				if w.QueryID == q {
+					return w.CanComment
+				}
+			}
+			return false
+		}
+		withRows(newer, "q1", "q2")
+
+		// An older failure arriving after the newer success changes nothing.
+		fail := []WorkItemFetchFailure{{QueryID: "q1", FetchedAt: "old", Message: "boom", WithdrawCanComment: true}}
+		if err := f.st.RecordWorkItemFetchFailures(ctx, f.mid, older, fail); err != nil {
+			t.Fatal(err)
+		}
+		if r := f.queryRecord("q1"); r.lastError != "" || r.fetchedAt != LiveTS(newer) || r.matchTotal != 9 || !canComment("q1") {
+			t.Errorf("an older failure touched q1: %+v, canComment=%v", r, canComment("q1"))
+		}
+
+		// A newer failure is recorded and withdraws the capability, only on the query that failed.
+		if err := f.st.RecordWorkItemFetchFailures(ctx, f.mid, newer.Add(time.Minute), fail); err != nil {
+			t.Fatal(err)
+		}
+		if r := f.queryRecord("q1"); r.lastError != "boom" || r.attemptAt != LiveTS(newer.Add(time.Minute)) || canComment("q1") || !canComment("q2") {
+			t.Errorf("a newer failure: %+v, canComment q1=%v q2=%v", r, canComment("q1"), canComment("q2"))
+		}
+
+		// An older success that commits after that failure replaces the rows but not the record.
+		withRows(newer.Add(30*time.Second), "q1")
+		if r := f.queryRecord("q1"); r.lastError != "boom" || r.attemptAt != LiveTS(newer.Add(time.Minute)) || r.batchAt != LiveTS(newer.Add(30*time.Second)) {
+			t.Errorf("an older success overwrote the newer failure: %+v", r)
+		}
+		// Its rows are adopted, but without the posting capability the newer failure withdrew.
+		if canComment("q1") {
+			t.Errorf("an older success brought back the capability a newer failure withdrew")
+		}
+
+		// An unreachable Agent (no FetchedAt) advances the attempt and error, not the fetch stamp.
+		f.addQueries("q4")
+		withRows(newer.Add(4*time.Minute), "q4")
+		if err := f.st.RecordWorkItemFetchFailures(ctx, f.mid, newer.Add(5*time.Minute),
+			[]WorkItemFetchFailure{{QueryID: "q4", Message: "unreachable"}}); err != nil {
+			t.Fatal(err)
+		}
+		if r := f.queryRecord("q4"); r.lastError != "unreachable" || r.attemptAt != LiveTS(newer.Add(5*time.Minute)) || r.fetchedAt != LiveTS(newer.Add(4*time.Minute)) || !canComment("q4") {
+			t.Errorf("an unreachable failure: %+v, canComment=%v", r, canComment("q4"))
+		}
+
+		// One batch: q1 is skipped (a newer success is stored), q2 is written.
+		f.addQueries("q3")
+		withRows(newer.Add(3*time.Minute), "q1")
+		before := f.queryRecord("q1")
+		mixed := []WorkItemFetchFailure{
+			{QueryID: "q1", FetchedAt: "x", Message: "late", WithdrawCanComment: true},
+			{QueryID: "q3", FetchedAt: "x", Message: "late", WithdrawCanComment: true},
+		}
+		if err := f.st.RecordWorkItemFetchFailures(ctx, f.mid, newer.Add(2*time.Minute), mixed); err != nil {
+			t.Fatal(err)
+		}
+		if after := f.queryRecord("q1"); after != before || !canComment("q1") {
+			t.Errorf("the skipped q1 changed: %+v -> %+v", before, after)
+		}
+		if r := f.queryRecord("q3"); r.lastError != "late" {
+			t.Errorf("q3 was not written: %+v", r)
+		}
+	})
 }

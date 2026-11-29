@@ -397,21 +397,23 @@ func (a workItemsAPI) refreshNow(ctx context.Context, res *resolved, force bool)
 		// The Agent was unreachable (just stopped, or restarting). Do not advance
 		// fetched_at: doing so would pass the failure off as a fetch and stay quiet
 		// about it for the next five minutes.
+		fails := make([]store.WorkItemFetchFailure, 0, len(due))
 		for _, q := range due {
-			_ = a.store.MarkWorkItemQueryFetched(ctx, q.ID, q.FetchedAt, err.Error())
+			fails = append(fails, store.WorkItemFetchFailure{QueryID: q.ID, Message: err.Error()})
 		}
+		_ = a.store.RecordWorkItemFetchFailures(ctx, mid, readAt, fails)
 		return
 	}
 	ok := make([]string, 0, len(due))
 	items := make([]store.WorkItem, 0, 64)
+	var fails []store.WorkItemFetchFailure
+	fetch := make(map[string]store.WorkItemFetch, len(due))
 	for _, q := range due {
 		if msg := errs[q.ID]; msg != "" {
 			// Keep a failed query's cached rows. Dropping them empties the rail on a
-			// single 401.
-			_ = a.store.MarkWorkItemQueryFetched(ctx, q.ID, now, msg)
-			// The kept rows no longer say what the current connection may post: a failed read can
-			// mean the connection changed or lost access.
-			_ = a.store.ClearWorkItemCanComment(ctx, mid, []string{q.ID})
+			// single 401. The kept rows no longer say what the current connection may post: a
+			// failed read can mean the connection changed or lost access.
+			fails = append(fails, store.WorkItemFetchFailure{QueryID: q.ID, FetchedAt: now, Message: msg, WithdrawCanComment: true})
 			continue
 		}
 		ok = append(ok, q.ID)
@@ -423,20 +425,28 @@ func (a workItemsAPI) refreshNow(ctx context.Context, res *resolved, force bool)
 			it.ReadAt = readAt
 			items = append(items, it)
 		}
-		_ = a.store.MarkWorkItemQueryFetched(ctx, q.ID, now, "")
-		_ = a.store.SetWorkItemQueryMatchTotal(ctx, q.ID, truncs[q.ID])
+		fetch[q.ID] = store.WorkItemFetch{FetchedAt: now, MatchTotal: truncs[q.ID]}
 	}
+	// Every write below is conditioned, under the membership lock, on no later refresh having
+	// written the query: a slow older refresh must not put its rows, count, stamp or error over
+	// a newer one's (#5511).
 	if len(ok) > 0 {
+		genp := &gen
 		if gerr != nil {
 			// Without the generation there is no telling whether the connection changed.
+			genp = nil
 			for i := range items {
 				items[i].CanComment = false
 			}
-			_ = a.store.ReplaceWorkItems(ctx, mid, ok, items)
-			return
 		}
-		_ = a.store.ReplaceWorkItemsAt(ctx, mid, ok, items, gen)
+		if _, rerr := a.store.ReplaceWorkItemBatch(ctx, mid, ok, items, store.WorkItemBatch{At: readAt, Fetch: fetch}, genp); rerr != nil {
+			// The stamp still advances (the rate limiter), with the failure shown on the query.
+			for _, id := range ok {
+				fails = append(fails, store.WorkItemFetchFailure{QueryID: id, FetchedAt: now, Message: rerr.Error()})
+			}
+		}
 	}
+	_ = a.store.RecordWorkItemFetchFailures(ctx, mid, readAt, fails)
 }
 
 // agentWorkItemsReq/Resp is the CP -> Agent contract. The CP sends the queries it owns
