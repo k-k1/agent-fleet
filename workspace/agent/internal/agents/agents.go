@@ -7,6 +7,7 @@ package agents
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -390,7 +391,7 @@ type AnswerReader interface {
 
 // Answer is the card's view of an agent's newest completed answer.
 type Answer struct {
-	// Say is the answer's opening line, already folded to one capped line (claude.LastSayLine).
+	// Say is the answer's opening line, already folded to one capped line (SayLine).
 	Say string
 	// At is when the answer was recorded (RFC 3339); "" when the store gives no trustworthy time.
 	At string
@@ -402,6 +403,24 @@ type Answer struct {
 	// which need not be this answer's.
 	Ctx    *session.ContextUsage
 	Spends []int
+}
+
+// SayMax caps the utterance a card shows in RUNES, here rather than in the Console: a card
+// shows one ellipsized line whatever the number, so anything longer is payload nobody reads, on
+// every poll, for every session. 120 fills a wide card and truncates a narrow one.
+const SayMax = 120
+
+// SayLine folds an utterance into the single line a card can show: every run of whitespace
+// — the paragraph breaks and the indentation of a Markdown answer included — becomes one
+// space, and the result is capped at SayMax runes. Runes, not bytes: cutting a Japanese answer
+// mid-codepoint would emit invalid UTF-8 onto the wire. It lives here, not in the claude
+// package, because claude cannot be imported by every kind's reader (claude -> imagegen -> agy).
+func SayLine(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > SayMax {
+		return strings.TrimRight(string(r[:SayMax]), " ") + "…"
+	}
+	return s
 }
 
 // SettingsRecaller is an optional Agent capability for TUI sessions: what the conversation

@@ -215,7 +215,7 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			}
 		}
 		if pick != nil {
-			best = agents.Answer{Say: claude.LastSayLine(pick.text), At: pick.at, Model: pick.model}
+			best = agents.Answer{Say: agents.SayLine(pick.text), At: pick.at, Model: pick.model}
 		}
 		cands = cands[:0]
 	}
