@@ -386,6 +386,7 @@ func TestWorktreeRestoreKeepsASessionReshelvedDuringTheFirstScan(t *testing.T) {
 	e := tombstoneSetup(t)
 	id := worktreeDeletedWithEntry(t, e)
 	good := unreadableShelvedMeta(t)
+	savedNow := nowUTC
 	worktreeRestoreScanned = func() {
 		good.ShelfRevision = "member-reshelved"
 		good.ArchivedAt = time.Now().UTC().Format(time.RFC3339)
@@ -397,7 +398,7 @@ func TestWorktreeRestoreKeepsASessionReshelvedDuringTheFirstScan(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		worktreeRestoreScanned = nil
-		nowUTC = func() time.Time { return time.Now().UTC() }
+		nowUTC = savedNow
 	})
 	path := "/cleanup/archives/" + id + "/restore"
 	if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != "restore_incomplete" {
