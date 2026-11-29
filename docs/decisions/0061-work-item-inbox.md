@@ -367,8 +367,11 @@ minutes behind both. Now:
   the live write and the comment-generation bump take one per-membership lock, so on Postgres a
   live write cannot land between a refresh's read and its delete. The stamp is the batch's start,
   not each query's: a live read made while a batch runs wins over that batch for one interval.
-- An open pull request answered with no checks keeps the stored checks (a failed check read looks
-  the same), and only an answer for the provider and key asked for is written.
+- Only a complete answer for the provider and key asked for is written (the key compared without
+  case). An open pull request answered with no checks, or a Bitbucket one with unknown
+  mergeability, is skipped: a failed read looks the same, and stamping the row with it would
+  outrank a refresh that did read the new head.
+- Overlapping list refreshes are still ordered by commit, not start, per query (#5511).
 - The Agent pokes the GitHub watch source for the pull request after the read, the poke a webhook
   delivery makes. The watch re-reads with its own conditional request and fires on what it saw, not
   on the panel's answer.

@@ -58,10 +58,6 @@ type WorkItem struct {
 // never a body. Checks is the same JSON object as WorkItem.Checks.
 type WorkItemLive struct {
 	Title, State, Labels, LabelColors, Checks, Mergeable string
-	// KeepChecks leaves the stored checks as they are: the read could not tell "no checks" from a
-	// check read that failed, and blanking the CI marker of every row on a transient failure is
-	// worse than keeping the last one.
-	KeepChecks bool
 }
 
 // LiveTS formats t for observed_at: UTC with a fixed nine-digit fraction, so that comparing two
@@ -113,8 +109,9 @@ type WorkItemStore interface {
 	// are stored with CanComment cleared. Serialised against BumpWorkItemCommentGen by a row lock.
 	ReplaceWorkItemsAt(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem, gen int64) error
 	// UpdateWorkItemsLive writes a pull request panel's live read into every cached row of that
-	// pull request (any query) whose pull request columns were observed before readAt, and reports
-	// how many rows it changed. A key with no cached row changes nothing: a live read never adds a
+	// pull request (any query; the key compared without case, as GitHub and Bitbucket compare
+	// repository names) whose pull request columns were observed before readAt, and reports how
+	// many rows it changed. A key with no cached row changes nothing: a live read never adds a
 	// row. It takes the same membership lock as ReplaceWorkItems.
 	UpdateWorkItemsLive(ctx context.Context, membershipID, provider, key string, live WorkItemLive, readAt time.Time) (int64, error)
 	// ClearWorkItemCanComment withdraws the posting capability of cached rows (the rows stay).
@@ -428,10 +425,9 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 	// The observed_at guard keeps the later read whatever order the writes land in: an older live
 	// read, or one older than the refresh that last wrote the row, changes nothing.
 	res, err := tx.ExecContext(ctx,
-		`UPDATE work_item_cache SET title=?, state=?, labels=?, label_colors=?,
-		 checks=CASE WHEN ? THEN checks ELSE ? END, mergeable=?, observed_at=?
-		 WHERE membership_id=? AND provider=? AND item_key=? AND item_kind='pr' AND observed_at < ?`,
-		live.Title, live.State, live.Labels, live.LabelColors, live.KeepChecks, live.Checks, live.Mergeable, ts,
+		`UPDATE work_item_cache SET title=?, state=?, labels=?, label_colors=?, checks=?, mergeable=?, observed_at=?
+		 WHERE membership_id=? AND provider=? AND LOWER(item_key)=LOWER(?) AND item_kind='pr' AND observed_at < ?`,
+		live.Title, live.State, live.Labels, live.LabelColors, live.Checks, live.Mergeable, ts,
 		membershipID, provider, key, ts)
 	if err != nil {
 		return 0, err

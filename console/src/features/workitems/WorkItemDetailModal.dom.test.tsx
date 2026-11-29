@@ -6,6 +6,11 @@ import { createRoot, type Root } from "react-dom/client";
 
 const workItemDetail = vi.fn();
 const workItemList = vi.fn();
+let pushUp = false;
+vi.mock("../../core/push/events.ts", async (orig) => ({
+  ...(await orig<typeof import("../../core/push/events.ts")>()),
+  pushHealthy: () => pushUp,
+}));
 vi.mock("./api.ts", async (orig) => ({
   ...(await orig<typeof import("./api.ts")>()),
   workItemDetail: (...a: unknown[]) => workItemDetail(...a),
@@ -221,6 +226,22 @@ describe("WorkItemDetailModal live read and the rail", () => {
     const rows = useWorkItemStore.getState().payload!.items;
     expect(rows.map((r) => [r.title, r.mergeable])).toEqual([["kept by the CP", "clean"]]);
     useWorkItemStore.getState().reset();
+  });
+
+  it("leaves the rail to a healthy push stream", async () => {
+    workItemList.mockReset();
+    pushUp = true;
+    workItemDetail.mockResolvedValue({ provider: "github", key: "acme/web#7", kind: "pr", title: "live", state: "open" });
+    await render([], undefined, { ...item, provider: "github", kind: "pr", key: "acme/web#7" });
+    pushUp = false;
+    expect(workItemList).not.toHaveBeenCalled();
+  });
+
+  it("does not re-read the rail for an issue's read", async () => {
+    workItemList.mockReset();
+    workItemDetail.mockResolvedValue({ provider: "github", key: "acme/web#8", kind: "issue", title: "i", state: "open" });
+    await render([], undefined, { ...item, provider: "github", kind: "issue", key: "acme/web#8" }, true);
+    expect(workItemList).not.toHaveBeenCalled();
   });
 
   it("does not re-read the rail when the live read failed", async () => {

@@ -7,9 +7,10 @@ import (
 )
 
 type liveFixture struct {
-	t   *testing.T
-	st  interface{ WorkItemStore }
-	mid string
+	t       *testing.T
+	st      *SQL
+	mid     string
+	dialect string // "sqlite" or "postgres"
 }
 
 const livePR = "acme/web#7"
@@ -60,7 +61,7 @@ func eachLiveFixture(t *testing.T, fn func(t *testing.T, f liveFixture)) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fn(t, liveFixture{t: t, st: st, mid: mem.ID})
+			fn(t, liveFixture{t: t, st: st, mid: mem.ID, dialect: name})
 		})
 	}
 }
@@ -116,8 +117,7 @@ func TestWorkItemLiveRead(t *testing.T) {
 }
 
 // A refresh batch older than one already committed does not put its pull request columns back,
-// a row without ReadAt is stored as listed even next to rows with one, and KeepChecks leaves the
-// stored checks.
+// and a row without ReadAt is stored as listed even next to rows with one.
 func TestWorkItemObservedOrder(t *testing.T) {
 	eachLiveFixture(t, func(t *testing.T, f liveFixture) {
 		newer := f.row("n", "q1", "pr", livePR, t0.Add(2*time.Minute))
@@ -133,14 +133,6 @@ func TestWorkItemObservedOrder(t *testing.T) {
 			t.Errorf("a row without ReadAt took a newer read: %+v", w)
 		}
 
-		_, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
-			WorkItemLive{Title: "kept checks", State: "open", Mergeable: "clean", KeepChecks: true}, t0.Add(3*time.Minute))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if w := f.byQuery()["q1 "+livePR]; w.Title != "kept checks" || w.Checks != newer.Checks {
-			t.Errorf("KeepChecks: %+v", w)
-		}
 	})
 }
 
@@ -150,27 +142,66 @@ func TestWorkItemObservedOrder(t *testing.T) {
 func TestWorkItemLiveWriteDuringRefresh(t *testing.T) {
 	eachLiveFixture(t, func(t *testing.T, f liveFixture) {
 		f.replace("q1", f.row("a", "q1", "pr", livePR, t0))
-		done := make(chan int64, 1)
+		done := make(chan liveResult, 1)
 		replaceWorkItemsTestHook = func() {
 			replaceWorkItemsTestHook = nil
 			go func() {
-				n, _ := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+				n, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
 					WorkItemLive{Title: "live", State: "open", Mergeable: "clean"}, t0.Add(2*time.Minute))
-				done <- n
+				done <- liveResult{n, err}
 			}()
-			time.Sleep(300 * time.Millisecond) // long enough for an unblocked write to commit
+			f.waitForTheLiveWrite(done)
 		}
 		t.Cleanup(func() { replaceWorkItemsTestHook = nil })
 		f.replace("q1", f.row("b", "q1", "pr", livePR, t0.Add(time.Minute)))
+		var r liveResult
 		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
+		case r = <-done:
+		case <-time.After(10 * time.Second):
 			t.Fatal("the live write never finished")
+		}
+		if r.err != nil || r.n != 1 {
+			t.Fatalf("live write: %d rows, err %v; want the refreshed row", r.n, r.err)
 		}
 		if w := f.byQuery()["q1 "+livePR]; w.Title != "live" || w.Mergeable != "clean" {
 			t.Errorf("the live write was lost to the refresh: %+v", w)
 		}
 	})
+}
+
+type liveResult struct {
+	n   int64
+	err error
+}
+
+// waitForTheLiveWrite returns once the concurrent live write is either blocked behind the refresh
+// or finished (which, without the lock, is the failure the test catches). On Postgres it watches
+// for a backend waiting on a lock, so a slow host cannot let the write start only after the
+// refresh and pass without the lock; SQLite's single connection serialises the write on the pool,
+// which cannot be observed, so a pause stands in.
+func (f liveFixture) waitForTheLiveWrite(done <-chan liveResult) {
+	f.t.Helper()
+	if f.dialect != "postgres" {
+		time.Sleep(300 * time.Millisecond)
+		return
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(done) > 0 {
+			return
+		}
+		var waiting int
+		if err := f.st.db.QueryRowContext(context.Background(),
+			`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%work_item_comment_gen%'`).Scan(&waiting); err != nil {
+			f.t.Errorf("pg_stat_activity: %v", err)
+			return
+		}
+		if waiting > 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	f.t.Error("the live write neither blocked nor finished")
 }
 
 // LiveTS must sort as time does: RFC3339Nano would not (it trims trailing zeros).

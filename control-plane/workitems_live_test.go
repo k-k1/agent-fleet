@@ -186,18 +186,40 @@ func TestWorkItemRefreshKeepsALiveReadMadeDuringIt(t *testing.T) {
 	}
 }
 
-// An open pull request answered with no checks at all keeps the row's CI marker: the Agent folds a
-// failed check read into the same empty line, and blanking every row's marker on a transient
-// failure is worse than keeping the last one.
-func TestWorkItemDetailKeepsChecksOnAnEmptyRead(t *testing.T) {
+// An open pull request answered with no checks at all, or a Bitbucket one whose mergeability is
+// unknown, is not written: the Agent folds a failed read into the same answer, and stamping the
+// row with it would also outrank a refresh that read the new head's CI.
+func TestWorkItemDetailSkipsAnAnswerThatMayHaveFailedInPart(t *testing.T) {
 	t.Parallel()
 	noChecks := strings.Replace(livePRAnswer, `"checks":{"state":"pending","total":19,"failed":0,"pending":8},`, ``, 1)
-	env := liveEnv(t, func() (int, string) { return http.StatusOK, noChecks }, nil)
+	bbUnknown := strings.NewReplacer(`"provider":"github"`, `"provider":"bitbucket"`, `"mergeable":"clean"`, `"mergeable":"unknown"`).Replace(livePRAnswer)
+	for name, tc := range map[string]struct{ provider, body string }{
+		"no checks":               {"github", noChecks},
+		"bitbucket merge unknown": {"bitbucket", bbUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := liveEnv(t, func() (int, string) { return http.StatusOK, tc.body }, nil)
+			row := listedPR("q1")
+			row.Provider = tc.provider
+			env.seedRows(t, row)
+			env.openPanel(t, `{"provider":"`+tc.provider+`","key":"acme/web#7","kind":"pr"}`)
+			if r := env.rows(t)["q1 acme/web#7"]; r.Title != "listed" {
+				t.Errorf("row = %+v, want it untouched", r)
+			}
+		})
+	}
+}
+
+// A pull request opened under another spelling of its repository (a reference in a body) still
+// reaches its cached rows: GitHub compares repository names without case.
+func TestWorkItemDetailMatchesTheKeyWithoutCase(t *testing.T) {
+	t.Parallel()
+	upper := strings.Replace(livePRAnswer, `"key":"acme/web#7"`, `"key":"Acme/Web#7"`, 1)
+	env := liveEnv(t, func() (int, string) { return http.StatusOK, upper }, nil)
 	env.seedRows(t, listedPR("q1"))
-	env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
-	r := env.rows(t)["q1 acme/web#7"]
-	if r.Title != "live title" || r.Checks != listedPR("q1").Checks {
-		t.Errorf("row = %+v, want the live title and the listed checks", r)
+	env.openPanel(t, `{"provider":" github ","key":"Acme/Web#7","kind":"pr"}`)
+	if r := env.rows(t)["q1 acme/web#7"]; r.Title != "live title" {
+		t.Errorf("row = %+v", r)
 	}
 }
 

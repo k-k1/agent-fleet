@@ -48,6 +48,7 @@ import { errText } from "../../core/api/client.ts";
 import type { Repo } from "../repos/store.ts";
 import { workItemDetail, workItemMerge } from "./api.ts";
 import { useWorkItemStore } from "./store.ts";
+import { pushHealthy } from "../../core/push/events.ts";
 import { LabelBadge } from "./LabelBadge.tsx";
 import { AddToAutoRunDialog } from "../memo/AddToAutoRunDialog.tsx";
 import type { ResolvedSessionRef } from "./sessionRefs.ts";
@@ -126,11 +127,14 @@ function StartSection({ fold, title, children }: { fold: boolean; title: string;
   );
 }
 
-/** Re-read the rail from the CP's cache after a live read. The CP has just written the read
- * into it, unless a later one was already there, so the cache, not this answer, is what the rail
- * must show; the push stream sends only changes and would not correct a tab that drew an answer
- * the CP did not keep. A cache read, never a provider fetch. */
-function syncRail() {
+/** Bring the rail up to the CP's cache after a live read of a pull request. The CP has just
+ * written the read into the cache, unless a later one was already there, so the cache, not this
+ * answer, is what the rail must show. While the push stream is healthy it carries the change on
+ * its next tick and nothing is done here: a REST read racing the stream could land after a newer
+ * frame and put an older snapshot back, which the stream (changes only) would never correct.
+ * Without the stream, the rail re-reads the cache once, as its fallback poll would. */
+function syncRail(d: WorkItemDetail) {
+  if (d.kind !== "pr" || (d.provider !== "github" && d.provider !== "bitbucket") || pushHealthy()) return;
   void useWorkItemStore.getState().refresh();
 }
 
@@ -171,7 +175,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
         const got = readWorkItemDetail(res);
         if (got.detail) {
           setDetail(got.detail);
-          syncRail();
+          syncRail(got.detail);
           return;
         }
         const code = got.error && typeof got.error === "object" ? got.error.code : "";
@@ -210,7 +214,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
             const got = readWorkItemDetail(res);
             if (got.detail) {
               setDetail(got.detail);
-              syncRail();
+              syncRail(got.detail);
             }
           })
           .catch(() => {})

@@ -739,10 +739,11 @@ const liveDetailWriteTimeout = 2 * time.Second
 // recordLiveDetail writes a pull request's live read into its cached rows. readAt is when the
 // Agent was asked: the store keeps it only where no later read, live or listed, is already there.
 //
-// Only an answer that is the pull request asked for, from the provider asked, is written; a body
-// it cannot read, an issue, a reference with no cached row, or a store error writes nothing and
-// never fails the panel.
+// Only a complete answer that is the pull request asked for, from the provider asked, is written;
+// a body it cannot read, an issue, a reference with no cached row, a read that may have failed in
+// part, or a store error writes nothing and never fails the panel.
 func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key string, body []byte, readAt time.Time) {
+	provider = strings.TrimSpace(provider)
 	if provider == "" {
 		provider = "github"
 	}
@@ -762,12 +763,16 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 		Labels: strings.Join(d.Labels, ","), LabelColors: encodeLabelColors(d.LabelColors),
 	}
 	// The list reads CI and mergeability for open pull requests only (closed ones have no
-	// meaningful mergeability), so a closed one is written the way the list would write it. An
-	// open one with no checks at all may be a check read that failed (the Agent folds a failed
-	// read into the same empty line), so the stored checks are kept rather than blanked.
+	// meaningful mergeability), so a closed one is written the way the list would write it.
 	if d.State == "open" || d.State == "in_progress" {
 		live.Checks, live.Mergeable = encodeWorkItemChecks(d.Checks), d.Mergeable
-		live.KeepChecks = live.Checks == ""
+		// The Agent folds a failed check read into the same empty line as "no checks", and a
+		// failed Bitbucket mergeability read into "unknown". Such an answer is not written at all:
+		// keeping the old column while stamping the row would also make it outrank a refresh that
+		// did read the new head's CI.
+		if live.Checks == "" || (d.Provider == "bitbucket" && d.Mergeable == "unknown") {
+			return
+		}
 	}
 	wctx, cancel := context.WithTimeout(ctx, liveDetailWriteTimeout)
 	defer cancel()
