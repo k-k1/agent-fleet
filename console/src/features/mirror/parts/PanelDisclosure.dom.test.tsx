@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ConfirmProvider } from "../../../ui/ConfirmProvider.tsx";
@@ -117,3 +117,47 @@ describe("needsAttention", () => {
   });
 });
 
+
+describe.each([
+  ["background commands", (n: number, session?: string) => bg(Array.from({ length: n }, (_, i) => shell(i + 1)), session), ".mbs-stop"],
+  ["watches", (n: number, session?: string) => wp(Array.from({ length: n }, (_, i) => watch(i + 1)), session), ".mw-end"],
+] as const)("%s panel: focus and storage failures", (_name, make, rowButton) => {
+  it("moves focus to the toggle when the panel folds by itself around the focused row", () => {
+    mount(make(2));
+    const btn = document.querySelector<HTMLButtonElement>(rowButton)!;
+    btn.focus();
+    expect(document.activeElement).toBe(btn);
+    rerender(make(3));
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(toggle());
+  });
+
+  it("leaves focus alone when it is outside the list", () => {
+    mount(make(2));
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    outside.focus();
+    rerender(make(3));
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
+  it("keeps a different choice per session, and the latest one wins after A to B to A even when storage refuses writes", () => {
+    mount(make(1, "a"));
+    click(); // a: closed
+    rerender(make(1, "b"));
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    rerender(make(1, "a"));
+    expect(toggle().getAttribute("aria-expanded")).toBe("false");
+    // Storage now refuses every write; a stored "closed" for a is overtaken by an in-memory "open".
+    const set = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("quota");
+    });
+    click(); // a: open, write fails
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    rerender(make(1, "b"));
+    rerender(make(1, "a"));
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
+    set.mockRestore();
+  });
+});

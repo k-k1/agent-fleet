@@ -253,7 +253,7 @@ export function WatchesPanel({
   }, []);
   const [tick, setTick] = useState(() => Date.now());
   const has = watches.length > 0;
-  const { open, toggle } = usePanelOpen("af.mirror-watches-open", session, watches.length);
+  const { open, toggle, listRef, toggleRef } = usePanelOpen("af.mirror-watches-open", session, watches.length);
   const listId = useId();
   // The clock runs for a timer's countdown and for the "read N minutes ago" of a pull request.
   const timed = watches.some((w) => w.due || w.polledAt);
@@ -273,6 +273,7 @@ export function WatchesPanel({
           open={open}
           onToggle={toggle}
           controls={listId}
+          buttonRef={toggleRef}
           icon="eye"
           msgClass="mw-msg"
           attention={attentionCount > 0 ? tCount("mirror.watches_attention", attentionCount) : undefined}
@@ -280,7 +281,7 @@ export function WatchesPanel({
           {tCount("mirror.watches", watches.length)}
         </PanelToggle>
       </div>
-      <ul className="mw-items" id={listId} hidden={!open}>
+      <ul className="mw-items" ref={listRef as React.RefObject<HTMLUListElement>} id={listId} hidden={!open}>
         {watches.map((w) => {
           const left = timeLeftMs(w, now);
           const href = safeWatchUrl(w.url);

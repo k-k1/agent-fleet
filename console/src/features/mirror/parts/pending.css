@@ -573,9 +573,8 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
 }
 .mirror-panel-toggle > .mbs-msg,
 .mirror-panel-toggle > .mw-msg {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* Wraps rather than truncates: in a narrow pane the count must stay readable. */
+  min-width: 0;
 }
 .mirror-panel-attention {
   flex: none;

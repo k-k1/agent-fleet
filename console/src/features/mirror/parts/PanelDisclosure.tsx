@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import { t as tr } from "../../../lib/i18n/index.ts";
 import { readLS, writeLS } from "../transcript/blocks.tsx";
@@ -9,25 +9,38 @@ export const PANEL_OPEN_MAX_ITEMS = 2;
 /** usePanelOpen is a panel's open/closed state. The member's choice wins and is kept per session
  *  in localStorage (like the ToDo checklist); with none, the panel is open while it has few
  *  items. The default is derived from the live count, so a new item never opens a panel the
- *  member folded, and growing past the limit never opens one either. Without a session (tests,
- *  a viewer with no session) nothing is stored. */
+ *  member folded, and growing past the limit never opens one either. Choices are also held in
+ *  memory per session key, so a write the storage refuses still wins when the member comes back
+ *  to that session. Without a session (tests, a viewer with no session) nothing is stored.
+ *
+ *  When the panel folds by itself (the count grew) while focus is inside its list, focus moves
+ *  to the toggle: a hidden row would otherwise drop the keyboard position. Attach `listRef` to
+ *  the list and `toggleRef` to the toggle button. */
 export function usePanelOpen(storageKey: string, session: string | undefined, count: number) {
   const key = session ? `${storageKey}.${session}` : "";
-  const read = (): boolean | null => {
-    const v = key ? readLS(key) : null;
-    return v === "1" ? true : v === "0" ? false : null;
-  };
-  const [state, setState] = useState<{ key: string; choice: boolean | null }>(() => ({ key, choice: read() }));
-  // The same component instance can be handed another session: re-read that session's choice.
-  const choice = state.key === key ? state.choice : read();
-  if (state.key !== key) setState({ key, choice });
+  const choices = useRef(new Map<string, boolean>());
+  const [, bump] = useState(0);
+  const listRef = useRef<HTMLElement | null>(null);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  let choice = choices.current.get(key);
+  if (key && choice === undefined) {
+    const v = readLS(key);
+    if (v === "1" || v === "0") choice = v === "1";
+  }
   const open = choice ?? count <= PANEL_OPEN_MAX_ITEMS;
+  const wasOpen = useRef(open);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (wasOpen.current && !open && list && list.contains(document.activeElement)) toggleRef.current?.focus();
+    wasOpen.current = open;
+  }, [open]);
   const toggle = () => {
     const next = !open;
-    setState({ key, choice: next });
+    choices.current.set(key, next);
     if (key) writeLS(key, next ? "1" : "0");
+    bump((n) => n + 1);
   };
-  return { open, toggle };
+  return { open, toggle, listRef, toggleRef };
 }
 
 /** PanelToggle is the one-line header of a collapsible panel: a disclosure button holding the
@@ -37,6 +50,7 @@ export function PanelToggle({
   open,
   onToggle,
   controls,
+  buttonRef,
   icon,
   msgClass,
   children,
@@ -45,6 +59,7 @@ export function PanelToggle({
   open: boolean;
   onToggle: () => void;
   controls: string;
+  buttonRef: Ref<HTMLButtonElement>;
   icon: string;
   msgClass: string;
   children: ReactNode;
@@ -54,6 +69,7 @@ export function PanelToggle({
   return (
     <button
       type="button"
+      ref={buttonRef}
       className="mirror-panel-toggle"
       aria-expanded={open}
       aria-controls={controls}

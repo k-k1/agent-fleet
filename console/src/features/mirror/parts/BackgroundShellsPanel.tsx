@@ -82,7 +82,7 @@ export function BackgroundShellsPanel({
   }, []);
   const [tick, setTick] = useState(() => Date.now());
   const has = shells.length > 0;
-  const { open, toggle } = usePanelOpen("af.mirror-bg-open", session, shells.length);
+  const { open, toggle, listRef, toggleRef } = usePanelOpen("af.mirror-bg-open", session, shells.length);
   const listId = useId();
   useEffect(() => {
     if (!has || fixedNow !== undefined) return;
@@ -100,6 +100,7 @@ export function BackgroundShellsPanel({
           open={open}
           onToggle={toggle}
           controls={listId}
+          buttonRef={toggleRef}
           icon="terminal"
           msgClass="mbs-msg"
           attention={stuckCount > 0 ? tCount("mirror.bg_shells_attention", stuckCount) : undefined}
@@ -107,7 +108,7 @@ export function BackgroundShellsPanel({
           {tCount("mirror.bg_shells", shells.length)}
         </PanelToggle>
       </div>
-      <ul className="mbs-items" id={listId} hidden={!open}>
+      <ul className="mbs-items" ref={listRef as React.RefObject<HTMLUListElement>} id={listId} hidden={!open}>
         {shells.map((s) => {
           const age = ageMs(s, now);
           const stuck = mayBeStuck(s, now);
