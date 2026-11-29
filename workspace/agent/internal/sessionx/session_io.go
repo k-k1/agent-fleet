@@ -842,23 +842,20 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		writeGateErr(w, err)
 		return "", false
 	}
-	// A stop still taking a restored prompt back out of the input box (reclaimInterruptedPrompt)
-	// would get this text typed in after it: the two would run as one prompt (issue #3290). Held
-	// through the typing, so a stop cannot start between the guards and the Enter either.
-	unlock, locked := lockTerminal(name, sendLockWait)
-	if !locked {
+	unlock, err := lockComposer(name, pane)
+	switch {
+	case errors.Is(err, errInjectStopInProgress):
 		httpx.WriteErr(w, http.StatusConflict, "stop_in_progress",
 			"停止をまだ送っている途中です。少し待ってから送り直してください / "+
 				"a stop is still being delivered to this session; send again in a moment")
 		return "", false
-	}
-	defer unlock()
-	if strandedPromptBlocks(name, pane) || lateRestoredBlocks(name, pane) || unprovenBoxBlocks(name, pane) {
+	case errors.Is(err, errInjectPromptInBox):
 		httpx.WriteErr(w, http.StatusConflict, "stopped_prompt_in_box",
 			"止めたメッセージが端末の入力欄に残っています。端末で消してから送り直してください / "+
 				"the stopped message is still in the terminal's input box; clear it there and send again")
 		return "", false
 	}
+	defer unlock()
 	// While ANY interaction is pending (question / plan approval / permission), the TUI
 	// is showing a modal that swallows typed text and lets the trailing Enter confirm
 	// its highlighted row — a wrong answer, a silent plan approval, or a silent allow.
@@ -918,6 +915,24 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 		cancelStopArmOnNewPrompt(name)
 	}
 	return workingRev, true
+}
+
+// lockComposer takes the Terminal pane for a send and runs the composer guards every typed send
+// shares (/input, /turn and injectSessionPrompt). A stop still taking a restored prompt back out
+// of the input box (reclaimInterruptedPrompt) would get the text typed in after it, and a box a
+// stop left holding text would take it as a suffix: the two would run as one prompt (issue
+// #3290). The lock is held through the typing, so a stop cannot start between the guards and the
+// Enter either. On success the caller must call unlock; on an error nothing was typed.
+func lockComposer(name, pane string) (unlock func(), err error) {
+	unlock, locked := lockTerminal(name, sendLockWait)
+	if !locked {
+		return nil, errInjectStopInProgress
+	}
+	if strandedPromptBlocks(name, pane) || lateRestoredBlocks(name, pane) || unprovenBoxBlocks(name, pane) {
+		unlock()
+		return nil, errInjectPromptInBox
+	}
+	return unlock, nil
 }
 
 // sendWaitsForComposer reports that kind's boot screen eats a Terminal send

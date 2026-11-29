@@ -11,7 +11,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/bridge"
@@ -32,10 +34,24 @@ var (
 	// here exactly as peer messages and /mcp-input refuse them (peerTargetAllowed).
 	errInjectTargetForbidden = errors.New("this session kind cannot receive chat replies")
 	// errInjectTyped wraps a failure once the line or its Enter was being typed: unlike every
-	// refusal above, the text may already have reached the session, so a caller that retries
+	// refusal here, the text may already have reached the session, so a caller that retries
 	// would deliver it twice. A failure before anything was sent (errPromptNotTyped) is not one.
+	// An Agent notice never sees it: injectSessionPrompt counts that case as sent.
 	errInjectTyped = errors.New("typing into the pane failed")
+	// The composer guards lockComposer shares with /input: a stop holds the pane, or a stop left
+	// text in the input box that this prompt would be appended to. Nothing was typed.
+	errInjectStopInProgress = errors.New("a stop is still being delivered to this session")
+	errInjectPromptInBox    = errors.New("the stopped message is still in the terminal's input box")
+	// An Agent notice is not work the member sent, so it neither starts a turn under a live
+	// stop-after-turn arm nor releases it (cancelStopArmOnNewPrompt). Nothing was sent.
+	errInjectStopArmed = errors.New("the session is armed to stop after its turn")
 )
+
+// agentNotice reports that origin is an Agent notice (a watch, background-wake, stalled-tree or
+// shared-copy notice): text the Agent types on its own, which a person did not send.
+func agentNotice(origin agents.Origin) bool {
+	return origin.Kind == agents.OriginNotice
+}
 
 // injectSessionPrompt delivers a free-text prompt into a running session with no HTTP layer —
 // the in-process entry point behind chat-bridge inbound (docs/log/37 P2a). It mirrors
@@ -44,7 +60,12 @@ var (
 // markSessionWorking) so behavior can't drift. It refuses to free-text a session with a
 // pending interaction — typed text mis-answers an AUQ, and in the plan / permission
 // dialogs it is swallowed while the Enter confirms approve / allow (same guard as
-// submitPromptTUI); P2b will map such answers to buttons instead.
+// submitPromptTUI); P2b will map such answers to buttons instead. A Terminal send takes the same
+// composer guards as /input (lockComposer).
+//
+// An Agent notice (agentNotice) differs in two ways, so that no notice caller has to repeat them:
+// it is refused while a stop-after-turn arm is live and never releases one, and a failure after
+// its text went out returns nil, since each caller retries an error and would type it twice.
 func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
@@ -77,6 +98,15 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 		}
 		return errInjectDecisionPending
 	}
+	// Read again here, not from the meta above, to keep the gap to the send short. An arm set
+	// after this look still survives, because a notice never calls cancelStopArmOnNewPrompt.
+	if agentNotice(origin) {
+		if m, ok := session.ReadMeta(name); ok {
+			if _, armed := session.StopArmedAt(m, time.Now()); armed {
+				return errInjectStopArmed
+			}
+		}
+	}
 	if meta.DriverKind() == session.DriverManaged {
 		return injectManagedPrompt(lease, meta, prompt, origin)
 	}
@@ -88,6 +118,11 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 	if pane == "" {
 		return fmt.Errorf("could not resolve session pane for %q", name)
 	}
+	unlock, err := lockComposer(name, pane)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	// The baseline is taken before the input lands, as submitPromptTUI does: without it a poll
 	// within the settle window could read the previous turn's end off a hook-less kind's source
 	// and stamp it as this turn's.
@@ -96,13 +131,22 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 		if errors.Is(err, errPromptNotTyped) {
 			return err
 		}
+		if agentNotice(origin) {
+			// The text may have reached the session. Every notice caller retries an error, and a
+			// second copy is worse than none (the pending-peer delivery's rule for tmux_failed),
+			// so a notice counts as sent. No working mark: the Enter may not have landed.
+			log.Printf("inject: %s: notice typing failed after the text went out; counted as sent: %v", name, err)
+			return nil
+		}
 		return fmt.Errorf("%w: %w", errInjectTyped, err)
 	}
 	// A slash command isn't a turn — don't optimistically mark working (mirrors submitPromptTUI),
 	// and for the same reason it does not supersede a stop-after-turn arm (docs/log/85).
 	if !slashCmdRe.MatchString(prompt) {
 		markSessionWorkingFrom(name, pre)
-		cancelStopArmOnNewPrompt(name)
+		if !agentNotice(origin) {
+			cancelStopArmOnNewPrompt(name)
+		}
 	}
 	return nil
 }
@@ -131,7 +175,9 @@ func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string
 		return err
 	}
 	markSessionWorking(meta.Name)
-	cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
+	if !agentNotice(origin) {
+		cancelStopArmOnNewPrompt(meta.Name) // new work supersedes a stop-after-turn arm (docs/log/85)
+	}
 	return nil
 }
 
@@ -181,6 +227,12 @@ func injectFailureReason(err error) string {
 	case errors.Is(err, errInjectTargetForbidden):
 		return Fb(en, "⚠️ このセッションの種類にはチャットから返信できません（シェル / SSM セッションは対象外です）。Console から操作してください",
 			"⚠️ This kind of session can't take chat replies (shell / SSM sessions are excluded) — use the Console")
+	case errors.Is(err, errInjectStopInProgress):
+		return Fb(en, "⚠️ このセッションへの停止を送っている途中です。少し待ってから返信し直してください",
+			"⚠️ A stop is still being delivered to this session — reply again in a moment")
+	case errors.Is(err, errInjectPromptInBox):
+		return Fb(en, "⚠️ 止めたメッセージが端末の入力欄に残っています。Console の端末で消してから返信し直してください",
+			"⚠️ The stopped message is still in the terminal's input box — clear it in the Console's terminal, then reply again")
 	case errors.Is(err, errInjectNotRunning):
 		return Fb(en, "⚠️ セッションが停止しています。開始してから返信してください",
 			"⚠️ The session isn't running — start it, then reply")

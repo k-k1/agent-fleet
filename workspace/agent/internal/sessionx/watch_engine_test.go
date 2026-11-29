@@ -72,6 +72,29 @@ func TestWatchSinkWaitsForTwoReadyLooksAndStartsAStoppedOwner(t *testing.T) {
 	}
 }
 
+// A live stop-after-turn arm holds the notice: injectSessionPrompt would refuse it, and the
+// engine would claim and release the event on every tick. Released, the usual two looks follow.
+func TestWatchSinkWaitsWhileArmedToStop(t *testing.T) {
+	f := newWatchFixture(t)
+	now := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir(),
+		StopAfterTurnAt: now.Format(time.RFC3339)})
+	f.alive["a"], f.ready["a"] = true, true
+	s := newWatchSink()
+	for i := 0; i < 3; i++ {
+		if got := s.Ready("a", now.Add(time.Duration(i)*5*time.Second)); got != watch.Wait {
+			t.Fatalf("look %d on an armed owner: %v", i, got)
+		}
+	}
+	setStopArm("a", false)
+	if got := s.Ready("a", now.Add(20*time.Second)); got != watch.Wait {
+		t.Fatalf("first look after the release: %v", got)
+	}
+	if got := s.Ready("a", now.Add(25*time.Second)); got != watch.Ready {
+		t.Fatalf("second look after the release: %v", got)
+	}
+}
+
 func TestWatchSinkGoneOwnerFreesTheStartSlot(t *testing.T) {
 	f := newWatchFixture(t)
 	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})

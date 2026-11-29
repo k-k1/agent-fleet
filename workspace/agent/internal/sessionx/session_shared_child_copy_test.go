@@ -364,7 +364,8 @@ func TestClassifyNoticeErr(t *testing.T) {
 		st   session.MetaState
 		want noticeOutcome
 	}{
-		{"typed, may have landed", errors.Join(errInjectTyped, errors.New("tmux timeout")), tui, session.MetaOK, noticeSent},
+		{"armed to stop after its turn", errInjectStopArmed, tui, session.MetaOK, noticeRetry},
+		{"stopped prompt in the box", errInjectPromptInBox, tui, session.MetaOK, noticeRetry},
 		{"paste buffer never loaded", errors.Join(errPromptNotTyped, errors.New("load-buffer")), tui, session.MetaOK, noticeRetry},
 		{"not running", errInjectNotRunning, tui, session.MetaOK, noticeRetry},
 		{"question pending", errInjectQuestionPending, tui, session.MetaOK, noticeRetry},

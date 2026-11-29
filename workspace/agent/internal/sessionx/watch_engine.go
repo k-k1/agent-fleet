@@ -231,7 +231,11 @@ func (s *watchSink) readyLocked(name string, now time.Time) (r watch.Readiness, 
 		delete(s.readyOnce, name)
 		return watch.Wait, start
 	}
-	if m.InitialPromptState == session.InitialPromptPending || watchBusy(m) || !watchReady(m) {
+	// A live stop-after-turn arm: injectSessionPrompt refuses a notice until the session has
+	// stopped (a stopped owner is started for the notice above) or the arm is released. Waiting
+	// here keeps the engine from claiming and releasing the event on every tick meanwhile.
+	if _, armed := session.StopArmedAt(m, now); armed ||
+		m.InitialPromptState == session.InitialPromptPending || watchBusy(m) || !watchReady(m) {
 		delete(s.readyOnce, name)
 		return watch.Wait, ""
 	}
