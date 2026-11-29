@@ -142,6 +142,9 @@ interface ScheduleRowProps {
   onOpenTarget: (s: ScheduleDTO) => void;
   /** The ⋯ menu opened: a new-mode schedule reads its latest run now. */
   onMenuOpen: (s: ScheduleDTO) => void;
+  onMenuClose: (s: ScheduleDTO) => void;
+  /** This tenant's schedule list has arrived (a row left from the previous tenant is not acted on). */
+  listReady: boolean;
   onToggleRuns: (s: ScheduleDTO) => void;
   onDetail: (s: ScheduleDTO) => void;
   onPause: (s: ScheduleDTO) => void;
@@ -149,7 +152,7 @@ interface ScheduleRowProps {
   onDelete: (s: ScheduleDTO) => void;
 }
 
-function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, endedOpen, onEndedOpenChange, wsets, wctx, target, targetState, openBlocked, onOpenTarget, onMenuOpen, onToggleRuns, onDetail, onPause, onRunNow, onDelete }: ScheduleRowProps) {
+function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, endedOpen, onEndedOpenChange, wsets, wctx, target, targetState, openBlocked, onOpenTarget, onMenuOpen, onMenuClose, listReady, onToggleRuns, onDetail, onPause, onRunNow, onDelete }: ScheduleRowProps) {
   const tr = useT();
   const paused = !s.enabled;
   const tone = statusTone(s.last_status);
@@ -170,10 +173,14 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
   });
 
   const warnTarget = isWarnState(targetState);
+  // While the menu is open the history is (re)read whenever the schedule's last run moves, so a run
+  // that fires under an open menu is never answered with the history from before it.
   useEffect(() => {
-    if (menuOpen) onMenuOpen(s);
+    if (!menuOpen) return;
+    onMenuOpen(s);
+    return () => onMenuClose(s);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [menuOpen]);
+  }, [menuOpen, s.last_run, listReady]);
 
   const runAction = (fn: (s: ScheduleDTO) => void) => {
     setMenuOpen(false);
@@ -575,21 +582,44 @@ export const SchedulesSection = memo(function SchedulesSection() {
   // The latest run of each new-mode schedule, read when its row menu opens, with the tenant it was
   // read for: an answer that lands after a tenant switch is dropped, and one left from another
   // tenant is not shown.
-  const [latestRuns, setLatestRuns] = useState<Record<string, { tenant: string; info: LatestRunInfo }>>({});
-  const tenantNow = useRef(tenant);
-  tenantNow.current = tenant;
+  const [latestRuns, setLatestRuns] = useState<Record<string, { tenant: string; lastRun: string; info: LatestRunInfo }>>({});
+  // The row whose menu is open: only its latest run's session is looked up on the shelf, so a closed
+  // menu costs no archive reads.
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  // Generation of the tenant, and the order of the reads of each row: an answer is applied only when
+  // nothing newer was asked for that row and the tenant is still the one it was asked under (an
+  // A -> B -> A switch is a new generation, though the tenant's name is the same again).
+  const tenantGen = useRef(0);
+  useLayoutEffect(() => {
+    tenantGen.current++;
+    setLatestRuns({});
+    setMenuFor(null);
+  }, [tenant]);
+  const readSeq = useRef<Record<string, number>>({});
   const loadLatestRun = async (x: ScheduleDTO) => {
-    if (x.session_mode !== "new" || !x.last_run) return;
+    setMenuFor(x.id);
+    // Not before this tenant's own list is in: a row left over from the previous tenant must not
+    // start a read under the new one.
+    if (x.session_mode !== "new" || !x.last_run || loadedFor !== tenant) return;
     const tn = tenant;
-    setLatestRuns((m) => ({ ...m, [x.id]: { tenant: tn, info: { state: "loading" } } }));
+    const gen = tenantGen.current;
+    const lastRun = x.last_run;
+    const seq = (readSeq.current[x.id] = (readSeq.current[x.id] ?? 0) + 1);
+    setLatestRuns((m) => ({ ...m, [x.id]: { tenant: tn, lastRun, info: { state: "loading" } } }));
     let info: LatestRunInfo;
     try {
       info = latestRunInfo(await scheduleRuns(x.id));
     } catch {
       info = { state: "error" };
     }
-    if (tenantNow.current !== tn) return;
-    setLatestRuns((m) => ({ ...m, [x.id]: { tenant: tn, info } }));
+    if (tenantGen.current !== gen || readSeq.current[x.id] !== seq) return;
+    setLatestRuns((m) => ({ ...m, [x.id]: { tenant: tn, lastRun, info } }));
+  };
+  // The history read for the run the row shows now, or nothing: one read for an earlier last_run
+  // is not an answer about this one.
+  const latestInfoOf = (x: ScheduleDTO): LatestRunInfo | undefined => {
+    const e = latestRuns[x.id];
+    return e && e.tenant === tenant && e.lastRun === x.last_run ? e.info : undefined;
   };
   // What each row acts on at its next fire, and whether that target can still run. The open detail
   // modal is judged from its own copy of the schedule (it is a snapshot; the row may have moved on).
@@ -599,12 +629,13 @@ export const SchedulesSection = memo(function SchedulesSection() {
     const m = new Map<string, ScheduleTarget | null>();
     for (const x of scoped) {
       m.set(x.id, scheduleTarget(x));
-      const info = x.session_mode === "new" ? latestRuns[x.id] : undefined;
-      if (info?.tenant === tenant && info.info.state === "session") m.set(runKey(x.id), { name: info.info.session, conv: false });
+      const info = x.session_mode === "new" && x.id === menuFor ? latestInfoOf(x) : undefined;
+      if (info?.state === "session") m.set(runKey(x.id), { name: info.session, conv: false });
     }
     if (detail) m.set(DETAIL_KEY, scheduleTarget(detail));
     return m;
-  }, [scoped, detail, latestRuns, tenant]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scoped, detail, latestRuns, tenant, menuFor]);
   const targetStates = useTargetStates(targets, tenant, loadedFor === tenant);
   const stateOf = (key: string): TargetState => targetStates.get(key) ?? { kind: "unknown" };
   // An assistant target is a conversation: whether it still exists comes from the conversation list,
@@ -619,8 +650,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
   const openBlockedOf = (x: ScheduleDTO): string | null => {
     if (x.session_mode === "new") {
       if (!x.last_run) return t("sched.target_none");
-      const entry = latestRuns[x.id];
-      const info = entry?.tenant === tenant ? entry.info : undefined;
+      const info = latestInfoOf(x);
       const name = info?.state === "session" ? info.session : "";
       return latestRunBlockedReason(info, stateOf(runKey(x.id)), sessions.find((ss) => ss.name === name), running);
     }
@@ -745,8 +775,8 @@ export const SchedulesSection = memo(function SchedulesSection() {
   const openTarget = (x: ScheduleDTO) => {
     if (x.session_mode === "new") {
       // The menu read the history when it opened; the item is only enabled once that found a session.
-      const entry = latestRuns[x.id];
-      if (entry?.tenant === tenant && entry.info.state === "session") openSessionNamed(entry.info.session);
+      const info = latestInfoOf(x);
+      if (info?.state === "session") openSessionNamed(info.session);
       return;
     }
     const tg = scheduleTarget(x);
@@ -830,6 +860,8 @@ export const SchedulesSection = memo(function SchedulesSection() {
               openBlocked={openBlockedOf(s)}
               onOpenTarget={openTarget}
               onMenuOpen={(x) => void loadLatestRun(x)}
+              onMenuClose={(x) => setMenuFor((cur) => (cur === x.id ? null : cur))}
+              listReady={loadedFor === tenant}
               onToggleRuns={(x) => void toggleRuns(x)}
               onDetail={(x) => setDetail(x)}
               onPause={(x) => void doToggle(x)}

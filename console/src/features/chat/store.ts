@@ -97,6 +97,10 @@ export const useChatStore = create<ChatStore>((set) => ({
 // agent boots — the ws-boot-view-stuck class of bug), or any other error body, leaves convs = null instead
 // of confirming an empty list, so a later caller retries.
 let convsLoading: Promise<void> | null = null;
+
+/** Is an api() answer an error body? api() RESOLVES those (a 429, a 502) instead of throwing, and
+ * an answer that carries one must never be written into the shared list as "no conversations". */
+export const isErrorBody = (r: unknown): boolean => !!(r as { error?: unknown } | null)?.error;
 export function ensureConvs(): Promise<void> {
   if (useChatStore.getState().convs !== null) return Promise.resolve();
   if (!convsLoading) {
@@ -106,7 +110,7 @@ export function ensureConvs(): Promise<void> {
         // An answer for the tenant that was active when it was asked must not land after a switch.
         // Any error body (a 4xx such as 429 included) is a failed read, never an empty list: it would
         // report every existing conversation as missing and nothing would ask again.
-        const failed = isTransientErr(r) || !!(r as { error?: unknown }).error;
+        const failed = isTransientErr(r) || isErrorBody(r);
         if (!failed && getTenant() === tenant) useChatStore.getState().setConvs(r.conversations || []);
       })
       .catch(() => {})

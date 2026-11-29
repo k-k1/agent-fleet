@@ -255,6 +255,91 @@ describe("Open target session menu item", () => {
   });
 });
 
+describe("the latest-run read follows the row and the tenant", () => {
+  const newMode = (extra: Record<string, unknown> = {}) => ({ ...reuse("x"), session_mode: "new", reuse_target: undefined, ...extra });
+  const run = (id: string, at: string) => ({ fired_at: at, status: "ok", session: id });
+  const itemNow = () => [...document.querySelectorAll<HTMLButtonElement>(".ui-menu-item")].find((b) => b.textContent?.includes(t("sched.target_open")))!;
+  afterEach(() => vi.useRealTimers());
+  const later = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
+  it("a first run that fires under an open menu is read, not left at 'checking'", async () => {
+    vi.useFakeTimers();
+    await render([newMode()], [sess("sB")]);
+    await openMenu();
+    expect(itemNow().title).toBe(t("sched.target_none"));
+    expect(scheduleRuns).not.toHaveBeenCalled();
+    scheduleRuns.mockResolvedValue({ runs: [run("sB", "2026-11-29T09:00:00Z")] });
+    scheduleList.mockResolvedValue([newMode({ last_run: "2026-11-29T09:00:00Z" })]);
+    await later(16_000);
+    expect(scheduleRuns).toHaveBeenCalledTimes(1);
+    expect(itemNow().disabled).toBe(false);
+  });
+
+  it("an item that opened run A does not open it once the schedule has run again, until B is read", async () => {
+    vi.useFakeTimers();
+    scheduleRuns.mockResolvedValue({ runs: [run("sA", "2026-11-28T09:00:00Z")] });
+    await render([newMode({ last_run: "2026-11-28T09:00:00Z" })], [sess("sA"), sess("sB")]);
+    await openMenu();
+    expect(itemNow().disabled).toBe(false);
+    let answer!: (v: unknown) => void;
+    scheduleRuns.mockReturnValue(new Promise((res) => (answer = res)));
+    scheduleList.mockResolvedValue([newMode({ last_run: "2026-11-29T09:00:00Z" })]);
+    await later(16_000);
+    expect(itemNow().disabled).toBe(true);
+    expect(itemNow().title).toBe(t("sched.target_checking"));
+    await act(async () => answer({ runs: [run("sA", "2026-11-28T09:00:00Z"), run("sB", "2026-11-29T09:00:00Z")] }));
+    await act(async () => itemNow().click());
+    expect((openFromList.mock.calls[0] as unknown[])[0]).toMatchObject({ name: "sB" });
+  });
+
+  it("a slow failure of an earlier read does not undo a later success", async () => {
+    const slow: { fail?: (e: unknown) => void } = {};
+    scheduleRuns.mockReturnValueOnce(new Promise((_res, rej) => (slow.fail = rej)));
+    await render([newMode({ last_run: "2026-11-29T09:00:00Z" })], [sess("sB")]);
+    await openMenu();
+    await act(async () => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))); // close
+    scheduleRuns.mockResolvedValue({ runs: [run("sB", "2026-11-29T09:00:00Z")] });
+    const item = await openMenu();
+    expect(item.disabled).toBe(false);
+    await act(async () => slow.fail!(new Error("late")));
+    expect(itemNow().disabled).toBe(false);
+  });
+
+  it("a read begun under tenant A is dropped after A -> B -> A", async () => {
+    let first!: (v: unknown) => void;
+    scheduleRuns.mockReturnValueOnce(new Promise((res) => (first = res)));
+    await render([newMode({ last_run: "2026-11-29T09:00:00Z" })], [sess("sB")]);
+    await openMenu();
+    await act(async () => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })));
+    await act(async () => useTenantStore.setState({ tenant: "other" }));
+    await act(async () => useTenantStore.setState({ tenant: "" }));
+    scheduleRuns.mockReturnValue(new Promise(() => {})); // the new read never answers
+    await openMenu();
+    await act(async () => first({ runs: [run("sB", "2026-11-29T09:00:00Z")] }));
+    expect(itemNow().disabled).toBe(true);
+    expect(itemNow().title).toBe(t("sched.target_checking"));
+  });
+
+  it("does not start a read from a row left over from the previous tenant", async () => {
+    await render([newMode({ last_run: "2026-11-29T09:00:00Z" })], [sess("sB")]);
+    scheduleList.mockReturnValue(new Promise(() => {})); // the new tenant's list has not arrived
+    await act(async () => useTenantStore.setState({ tenant: "other" }));
+    await openMenu();
+    expect(scheduleRuns).not.toHaveBeenCalled();
+  });
+
+  it("asks the shelf about the latest session only while that row's menu is open", async () => {
+    vi.useFakeTimers();
+    scheduleRuns.mockResolvedValue({ runs: [run("sB", "2026-11-29T09:00:00Z")] });
+    await render([newMode({ last_run: "2026-11-29T09:00:00Z" })], [], { sessions: [sess("sB")] });
+    await openMenu();
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    await act(async () => document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }))); // close
+    await later(125_000);
+    expect(apiMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("row interaction", () => {
   const press = (el: Element, key: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 
