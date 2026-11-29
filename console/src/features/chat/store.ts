@@ -94,7 +94,7 @@ export const useChatStore = create<ChatStore>((set) => ({
 // need slug lookup before AssistantSection has fetched (or when it isn't mounted).
 // A single in-flight promise dedups concurrent callers. A transport failure or a
 // transient gateway error (api() resolves those as {error: http_5xx} while the
-// agent boots — the ws-boot-view-stuck class of bug) leaves convs = null instead
+// agent boots — the ws-boot-view-stuck class of bug), or any other error body, leaves convs = null instead
 // of confirming an empty list, so a later caller retries.
 let convsLoading: Promise<void> | null = null;
 export function ensureConvs(): Promise<void> {
@@ -104,7 +104,10 @@ export function ensureConvs(): Promise<void> {
     const p: Promise<void> = chatList()
       .then((r) => {
         // An answer for the tenant that was active when it was asked must not land after a switch.
-        if (!isTransientErr(r) && getTenant() === tenant) useChatStore.getState().setConvs(r.conversations || []);
+        // Any error body (a 4xx such as 429 included) is a failed read, never an empty list: it would
+        // report every existing conversation as missing and nothing would ask again.
+        const failed = isTransientErr(r) || !!(r as { error?: unknown }).error;
+        if (!failed && getTenant() === tenant) useChatStore.getState().setConvs(r.conversations || []);
       })
       .catch(() => {})
       .finally(() => {

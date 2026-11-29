@@ -131,12 +131,58 @@ export function openBlockedReason(
   return null;
 }
 
-/** The session of the newest run that drove one, by fired time (the API's order is not relied on). */
-export function latestRunSession(runs: { fired_at: string; session?: string }[]): string | undefined {
-  let best: { fired_at: string; session?: string } | undefined;
-  for (const r of runs) {
-    if (!r.session) continue;
-    if (!best || Date.parse(r.fired_at) > Date.parse(best.fired_at)) best = r;
+/** The newest run by fired time (the API's order is not relied on), whether or not it drove a
+ * session: an older run's session is not "the latest run's". */
+export function latestRun<R extends { fired_at: string }>(runs: R[]): R | undefined {
+  let best: R | undefined;
+  for (const r of runs) if (!best || Date.parse(r.fired_at) > Date.parse(best.fired_at)) best = r;
+  return best;
+}
+
+/** What reading a new-mode schedule's run history came to. */
+export type LatestRunInfo =
+  | { state: "loading" }
+  | { state: "error" }
+  | { state: "none" }
+  | { state: "nosession" }
+  | { state: "session"; session: string };
+
+/** The history out of an api() answer, or null when it is not one: api() RESOLVES an error body
+ * (a 503 from a stopped workspace) instead of throwing, and that is not an empty history. */
+export function readRuns(res: unknown): { fired_at: string; session?: string }[] | null {
+  const body = res as { runs?: unknown; error?: unknown } | null;
+  if (!body || typeof body !== "object" || body.error || !Array.isArray(body.runs)) return null;
+  return body.runs as { fired_at: string; session?: string }[];
+}
+
+export function latestRunInfo(res: unknown): LatestRunInfo {
+  const runs = readRuns(res);
+  if (!runs) return { state: "error" };
+  const r = latestRun(runs);
+  if (!r) return { state: "none" };
+  return r.session ? { state: "session", session: r.session } : { state: "nosession" };
+}
+
+/** Why the "Open target session" item of a new-mode schedule cannot open its latest run's session
+ * (null = it can). `st` is the state of that session, once it is known. */
+export function latestRunBlockedReason(
+  info: LatestRunInfo | undefined,
+  st: TargetState,
+  session: Session | undefined,
+  running: boolean,
+): string | null {
+  if (!info || info.state === "loading") return t("sched.target_checking");
+  switch (info.state) {
+    case "error":
+      return t("sched.target_history_failed");
+    case "none":
+      return t("sched.target_none");
+    case "nosession":
+      return t("sched.target_run_no_session");
+    default: {
+      const tg = { name: info.session, conv: false };
+      if (st.kind === "archived") return t("sched.target_run_archived", { name: info.session });
+      return openBlockedReason(tg, st, session, running, "recreate");
+    }
   }
-  return best?.session;
 }

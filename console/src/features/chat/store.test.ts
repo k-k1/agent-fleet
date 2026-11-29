@@ -61,3 +61,26 @@ describe("chat store across a tenant switch", () => {
     expect(useChatStore.getState().convs).toEqual([meta("beta-chat")]);
   });
 });
+
+describe("ensureConvs and error answers", () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    useChatStore.getState().resetConvs();
+    setTenant("alpha");
+  });
+
+  it("a 4xx error body is a failed read: the list stays unloaded and the next call asks again", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: "rate_limited" } }), { status: 429 }));
+    await ensureConvs();
+    expect(useChatStore.getState().convs).toBeNull();
+    fetchMock.mockResolvedValueOnce(json({ conversations: [meta("a1")] }));
+    await ensureConvs();
+    expect(useChatStore.getState().convs).toEqual([meta("a1")]);
+  });
+
+  it("a real empty answer still confirms an empty list", async () => {
+    fetchMock.mockResolvedValueOnce(json({ conversations: [] }));
+    await ensureConvs();
+    expect(useChatStore.getState().convs).toEqual([]);
+  });
+});

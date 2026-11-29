@@ -6,7 +6,9 @@ import type { ConversationMeta } from "../../types/chat.ts";
 import {
   deriveTargetState,
   isWarnState,
-  latestRunSession,
+  latestRun,
+  latestRunBlockedReason,
+  latestRunInfo,
   missingPolicy,
   openBlockedReason,
   scheduleTarget,
@@ -149,18 +151,46 @@ describe("openBlockedReason", () => {
   });
 });
 
-describe("latestRunSession", () => {
-  it("picks the newest run that drove a session by fired time, whatever the order", () => {
-    const runs = [
-      { fired_at: "2026-11-28T09:00:00Z", session: "sA" },
-      { fired_at: "2026-11-29T09:00:00Z", session: "sB" },
-      { fired_at: "2026-11-29T10:00:00Z" },
-    ];
-    expect(latestRunSession(runs)).toBe("sB");
-    expect(latestRunSession([...runs].reverse())).toBe("sB");
+describe("latestRun and latestRunInfo", () => {
+  const runs = [
+    { fired_at: "2026-11-28T09:00:00Z", session: "sA" },
+    { fired_at: "2026-11-29T09:00:00Z", session: "sB" },
+  ];
+  it("the newest run by fired time, whatever the order", () => {
+    expect(latestRun(runs)?.session).toBe("sB");
+    expect(latestRun([...runs].reverse())?.session).toBe("sB");
+    expect(latestRun([])).toBeUndefined();
   });
-  it("undefined when no run drove one", () => {
-    expect(latestRunSession([{ fired_at: "2026-11-29T10:00:00Z" }])).toBeUndefined();
-    expect(latestRunSession([])).toBeUndefined();
+  it("a newest run that started no session is not replaced by an older one's", () => {
+    expect(latestRunInfo({ runs: [...runs, { fired_at: "2026-11-30T09:00:00Z", status: "skipped" }] })).toEqual({ state: "nosession" });
+  });
+  it("a history that names a session, none, or no runs at all", () => {
+    expect(latestRunInfo({ runs })).toEqual({ state: "session", session: "sB" });
+    expect(latestRunInfo({ runs: [] })).toEqual({ state: "none" });
+  });
+  it("an error body (api() resolves a 503 instead of throwing) or a malformed answer is an error, not 'no runs'", () => {
+    expect(latestRunInfo({ error: { code: "http_503" } })).toEqual({ state: "error" });
+    expect(latestRunInfo({ error: { code: "http_503" }, runs: [] })).toEqual({ state: "error" });
+    expect(latestRunInfo(null)).toEqual({ state: "error" });
+    expect(latestRunInfo({ runs: "x" })).toEqual({ state: "error" });
+    expect(latestRunInfo([])).toEqual({ state: "error" });
+  });
+});
+
+describe("latestRunBlockedReason", () => {
+  const live = sess("sB", { alive: true });
+  it("each way the latest run's session cannot be opened has its own reason", () => {
+    expect(latestRunBlockedReason(undefined, { kind: "unknown" }, undefined, true)).toBe(t("sched.target_checking"));
+    expect(latestRunBlockedReason({ state: "loading" }, { kind: "unknown" }, undefined, true)).toBe(t("sched.target_checking"));
+    expect(latestRunBlockedReason({ state: "error" }, { kind: "unknown" }, undefined, true)).toBe(t("sched.target_history_failed"));
+    expect(latestRunBlockedReason({ state: "none" }, { kind: "none" }, undefined, true)).toBe(t("sched.target_none"));
+    expect(latestRunBlockedReason({ state: "nosession" }, { kind: "none" }, undefined, true)).toBe(t("sched.target_run_no_session"));
+    const info = { state: "session", session: "sB" } as const;
+    expect(latestRunBlockedReason(info, { kind: "archived" }, undefined, true)).toBe(t("sched.target_run_archived", { name: "sB" }));
+    expect(latestRunBlockedReason(info, { kind: "gone" }, undefined, true)).toBe(t("sched.target_gone_hint", { name: "sB" }));
+    expect(latestRunBlockedReason(info, { kind: "live" }, sess("sB", { kind: "shell" }), false)).toBe(t("sched.target_not_openable", { name: "sB" }));
+  });
+  it("a live, openable session is not blocked", () => {
+    expect(latestRunBlockedReason({ state: "session", session: "sB" }, { kind: "live" }, live, true)).toBeNull();
   });
 });

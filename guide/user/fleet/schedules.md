@@ -45,7 +45,7 @@ The row's ⋯ menu (also opened with a right-click) offers:
 | Menu | What it does |
 |---|---|
 | Details / edit | Shows and changes what the schedule does |
-| Open target session | Opens the session a reuse schedule drives, the conversation of an assistant schedule, or the session of a new-session schedule's latest run. It is greyed out, with the reason as its tooltip, when there is nothing to open (a new-session schedule is greyed out only until it has run once) |
+| Open target session | Opens the session a reuse schedule drives, the conversation of an assistant schedule, or the session of a new-session schedule's latest run. It is greyed out, with the reason as its tooltip, when there is nothing to open (for a new-session schedule the Console reads the run history when the menu opens, and the item is greyed out if the latest run started no session, its session is archived, or it cannot be opened) |
 | Pause, Resume | While paused, the row shows **Paused** |
 | Run now | Runs it once without waiting for the time |
 | Delete | Removes the schedule |
@@ -60,7 +60,7 @@ A reuse or assistant schedule whose target can no longer run shows a warning bad
 | **Handed over to** *session* | The conversation moved to another agent. The link opens the successor; the schedule still points at the old session |
 | **Target missing** | The session is neither on the list nor archived; for an assistant schedule, the conversation is not in your conversation list |
 
-While the workspace is stopped the archive cannot be read, so no badge is shown rather than guessing.
+While the workspace is stopped the archive cannot be read, so **Target archived** and **Target missing** are not shown rather than guessed. **Handed over to** is still shown, because it is already known.
 
 Below the list, "**Scheduled sessions**" shows the sessions schedules started, newest first, with the sessions they started one level under. Finished ones are folded into "**Finished N**". Press a row to open it. They are not listed in the "Sessions" view or the repository tree. The Schedules icon shows an amber number while one of them waits for your answer. A session does not say which schedule started it, so they are not grouped by schedule; the run history of a row names the session of each run.
 

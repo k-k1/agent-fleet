@@ -160,51 +160,85 @@ describe("target state badge", () => {
 
 describe("Open target session menu item", () => {
   const newMode = (extra: Record<string, unknown> = {}) => ({ ...reuse("x"), session_mode: "new", reuse_target: undefined, ...extra });
+  const ran = { last_run: "2026-11-29T09:00:00Z" };
+  const runsOf = (...r: { fired_at: string; session?: string }[]) => scheduleRuns.mockResolvedValue({ runs: r.map((x) => ({ status: "ok", ...x })) });
+  const A = { fired_at: "2026-11-28T09:00:00Z", session: "sA" };
+  const B = { fired_at: "2026-11-29T09:00:00Z", session: "sB" };
 
-  it("is disabled for a new-mode schedule that has never run, with the reason", async () => {
+  it("is disabled for a new-mode schedule that has never run, without reading anything", async () => {
     await render([newMode()], []);
     const item = await openMenu();
     expect(item.disabled).toBe(true);
     expect(item.title).toBe(t("sched.target_none"));
+    expect(scheduleRuns).not.toHaveBeenCalled();
   });
 
-  it("opens the newest run's session by fired time, without the history being expanded", async () => {
-    // Listed oldest-last on purpose, and the older session is still on the list.
-    scheduleRuns.mockResolvedValue({
-      runs: [
-        { fired_at: "2026-11-29T09:00:00Z", status: "ok", session: "sB" },
-        { fired_at: "2026-11-28T09:00:00Z", status: "ok", session: "sA" },
-      ],
-    });
-    await render([newMode({ last_run: "2026-11-29T09:00:00Z" })], [sess("sA"), sess("sB")]);
-    expect(badge()).toBeNull();
+  it("reads the history when the menu opens and opens the newest run's session", async () => {
+    runsOf(B, A); // newest first or last: the fired time decides
+    await render([newMode(ran)], [sess("sA"), sess("sB")]);
     const item = await openMenu();
+    expect(scheduleRuns).toHaveBeenCalledTimes(1);
     expect(item.disabled).toBe(false);
     await act(async () => item.click());
     expect(scheduleRuns).toHaveBeenCalledTimes(1);
     expect((openFromList.mock.calls[0] as unknown[])[0]).toMatchObject({ name: "sB" });
     expect(host.querySelector(".sched-runs")).toBeNull();
+    expect(badge()).toBeNull();
   });
 
-  it("does not fall back to an older run's session when the newest one is gone", async () => {
-    scheduleRuns.mockResolvedValue({
-      runs: [
-        { fired_at: "2026-11-28T09:00:00Z", status: "ok", session: "sA" },
-        { fired_at: "2026-11-29T09:00:00Z", status: "ok", session: "sB" },
-      ],
-    });
-    await render([newMode({ last_run: "2026-11-29T09:00:00Z" })], [sess("sA")]);
-    await act(async () => (await openMenu()).click());
-    expect(openFromList).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain(t("sched.reuse_unavailable", { name: "sB" }));
+  it("is disabled with the reason when the newest run's session is archived, even though an older one is listed", async () => {
+    runsOf(A, B);
+    await render([newMode(ran)], [sess("sA")], { sessions: [sess("sB")] });
+    const item = await openMenu();
+    expect(item.disabled).toBe(true);
+    expect(item.title).toBe(t("sched.target_run_archived", { name: "sB" }));
   });
 
-  it("a failed history read is an action failure, not 'no run yet'", async () => {
+  it("is disabled when the newest run started no session, and does not fall back to an older run's", async () => {
+    runsOf(A, { fired_at: "2026-11-29T09:00:00Z" });
+    await render([newMode(ran)], [sess("sA")]);
+    const item = await openMenu();
+    expect(item.disabled).toBe(true);
+    expect(item.title).toBe(t("sched.target_run_no_session"));
+  });
+
+  it("is disabled when the newest run's session cannot be opened (stopped shell, workspace stopped)", async () => {
+    useWorkspaceStore.setState({ state: "stopped" });
+    runsOf(B);
+    await render([newMode(ran)], [sess("sB", { kind: "shell" })]);
+    const item = await openMenu();
+    expect(item.disabled).toBe(true);
+    expect(item.title).toBe(t("sched.target_not_openable", { name: "sB" }));
+  });
+
+  it("an error body from the history API is a failure, not 'no run yet'", async () => {
+    scheduleRuns.mockResolvedValue({ error: { code: "http_503" } });
+    await render([newMode(ran)], []);
+    const item = await openMenu();
+    expect(item.disabled).toBe(true);
+    expect(item.title).toBe(t("sched.target_history_failed"));
+  });
+
+  it("a rejected history read is the same failure", async () => {
     scheduleRuns.mockRejectedValue(new Error("down"));
-    await render([newMode({ last_run: "2026-11-29T09:00:00Z" })], []);
-    await act(async () => (await openMenu()).click());
-    expect(document.body.textContent).toContain(t("sched.action_failed"));
-    expect(document.body.textContent).not.toContain(t("sched.target_none"));
+    await render([newMode(ran)], []);
+    expect((await openMenu()).title).toBe(t("sched.target_history_failed"));
+  });
+
+  it("an answer that lands after a tenant switch opens nothing and says nothing", async () => {
+    let answer!: (v: unknown) => void;
+    scheduleRuns.mockReturnValue(new Promise((res) => (answer = res)));
+    await render([newMode(ran)], [sess("sB")]);
+    const item = await openMenu();
+    expect(item.disabled).toBe(true);
+    expect(item.title).toBe(t("sched.target_checking"));
+    await act(async () => useTenantStore.setState({ tenant: "other" }));
+    await act(async () => answer({ runs: [{ fired_at: B.fired_at, status: "ok", session: "sB" }] }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(openFromList).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain("sB");
   });
 
   it("is disabled for a listed session that would open nowhere (stopped shell, workspace stopped)", async () => {
@@ -266,6 +300,37 @@ describe("what the shelf says over time", () => {
     apiMock.mockResolvedValue({ sessions: [] });
     await later(61_000);
     expect(badge()?.textContent).toBe(t("sched.target_gone"));
+  });
+
+  it("a read slower than the refresh period still lands", async () => {
+    vi.useFakeTimers();
+    let answer!: (v: unknown) => void;
+    await render([reuse("sOne")], [], new Promise((res) => (answer = res)));
+    expect(badge()).toBeNull();
+    await later(65_000); // the period has fired once more while the first read is still out
+    await act(async () => answer({ sessions: [sess("sOne")] }));
+    expect(badge()?.textContent).toBe(t("sched.target_archived"));
+  });
+
+  it("an older read that lands after a newer one does not replace it", async () => {
+    vi.useFakeTimers();
+    let first!: (v: unknown) => void;
+    await render([reuse("sOne")], [], new Promise((res) => (first = res)));
+    apiMock.mockResolvedValue({ sessions: [sess("sOne")] });
+    await later(61_000);
+    expect(badge()?.textContent).toBe(t("sched.target_archived"));
+    await act(async () => first({ sessions: [] })); // the first, slow read answers last, with an older shelf
+    expect(badge()?.textContent).toBe(t("sched.target_archived"));
+  });
+
+  it("after a stop and a restart the old answer is not shown while the new read is pending", async () => {
+    await render([reuse("sOne")], [], { sessions: [sess("sOne")] });
+    expect(badge()?.textContent).toBe(t("sched.target_archived"));
+    await act(async () => useWorkspaceStore.setState({ state: "stopped" }));
+    expect(badge()).toBeNull();
+    apiMock.mockReturnValue(new Promise(() => {}));
+    await act(async () => useWorkspaceStore.setState({ state: "running" }));
+    expect(badge()).toBeNull();
   });
 
   it("never shows another tenant's shelf for a target of the same name", async () => {
@@ -334,6 +399,21 @@ describe("assistant target and the detail modal", () => {
     await act(async () => void (await vi.advanceTimersByTimeAsync(16_000)));
     expect(chatList).toHaveBeenCalledTimes(2);
     expect((await openMenu()).disabled).toBe(false);
+    vi.useRealTimers();
+  });
+
+  it("an error body for the conversation list is not an empty list: nothing is called missing, and it recovers", async () => {
+    vi.useFakeTimers();
+    chatList.mockResolvedValueOnce({ error: { code: "rate_limited" } } as never).mockResolvedValue({ conversations: [{ id: uuid, slug: "abcdefg", title: "mine" }] });
+    await render([assistant({ owner_conv: uuid })], []);
+    expect(badge()).toBeNull();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(16_000)));
+    expect(chatList).toHaveBeenCalledTimes(2);
+    expect(badge()).toBeNull();
+    const item = await openMenu();
+    expect(item.disabled).toBe(false);
+    await act(async () => item.click());
+    expect(openChatMock).toHaveBeenCalledWith(uuid);
     vi.useRealTimers();
   });
 
