@@ -362,7 +362,7 @@ The "**...**" button on a row opens its menu. "**Stop this run's sessions**" sto
 
 The runs are not listed in the "Sessions" view: the working copies and sessions that auto-run started stay out of the repository tree. Stopping or deleting a repository from the tree still covers them, and its confirmation lists them as "Listed elsewhere". Runs that a [schedule](../fleet/schedules.md) started are not in the tree either; the **Schedules** view lists them.
 
-The activity-bar icon shows the same open count. It turns amber when a run is waiting for your answer. A failed run adds a red cue until you open the view. The view also lists a run that is older than the newest 50 of its category's history while it is still open. The row of the session open in the main area (a run, or a reviewer or other session it started) is highlighted like the active row in the Sessions view, and the view scrolls to it. A row inside a folded "Ended N" stays folded; open the fold to see it.
+The activity-bar icon shows the same open count, in the usual neutral tone. A run waiting for your answer adds an amber dot at the icon's lower left, and a failed run you have not seen yet a red dot, until you open the view. The view also lists a run that is older than the newest 50 of its category's history while it is still open. The row of the session open in the main area (a run, or a reviewer or other session it started) is highlighted like the active row in the Sessions view, and the view scrolls to it. A row inside a folded "Ended N" stays folded; open the fold to see it.
 
 ### Read the run history
 

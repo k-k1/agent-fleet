@@ -46,13 +46,15 @@ The items under "**Behavior**" on the **Antigravity** card in **⚙Settings → 
 - Such a turn is not reported as finished until agy has taken up the result: a parent, a `fleet.session.idle` watch or a queue run sees the end of the follow-up turn, not the moment the command was backgrounded. A command that keeps running (a dev server) holds the report back for at most 2 hours
 - Background work keeps the workspace awake for at most 2 hours by default, though. For a longer build, use "**Keep awake**" ([Stop when done, or keep a session awake](../sessions/auto-stop.md#keep-a-session-awake))
 - A turn agy never closes loses its in-progress mark after an hour without change. It keeps the mark while that turn's command is still running
+- A turn agy ends with an error is reported as failed: the error shows in the mirror, and an auto-run records the run as failed. A turn refused for the account's quota shows **Waiting for limit reset** and resumes by itself after the reset
 - **It is one of the routes a session can make images with.** It makes one image per call and takes up to 3 reference images for an edit ([Have a session make images](../images/from-session.md))
 
 ### What Agent Fleet adds to agy's configuration
 
-- It adds an entry named `agent-fleet` to `~/.gemini/config/hooks.json` and rewrites it at every start, to know the session's conversation and whether it is working. Entries under other names are left as they are
+- It adds an entry named `agent-fleet` to `~/.gemini/config/hooks.json` and rewrites it at every start, to know the session's conversation, whether it is working and which commands it ran, for the mirror. Entries under other names are left as they are
 - At every start it marks the working folder as trusted, so agy does not stop at its trust prompt
 - It keeps agy's telemetry setting off
+- When you have not set it yourself, it turns agy's feedback survey (**Show Feedback Survey**) off. A setting you changed yourself is kept
 
 ## When it goes wrong
 

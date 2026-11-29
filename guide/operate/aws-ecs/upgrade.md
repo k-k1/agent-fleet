@@ -280,6 +280,15 @@ It takes two steps, and the second one is yours to time.
 
 The details are in [PARAMETERS.md](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md), "EFS: who may reach the mount targets".
 
+## Upgrade to v0.52.0: check the workspace execution role
+
+v0.52.0's `20-platform` and `60-engines` remove the transitional grants that let the Control Plane's execution role read workspace parameters and the Hugging Face and Civitai tokens. Before updating them, check that every workspace service and every 50-tts and 60-engines service uses a task definition whose execution role is `WsExecRole`. This only concerns services still on a task definition from before v0.42.0.
+
+- ECS replaces a failed task from its service's current definition, so a service still on the old role cannot read its secrets once the grants are gone
+- Stop and start from the Console any running workspace still on an older definition first: a start picks up the new definition. A stopped workspace picks it up on its next start
+
+The details are in [PARAMETERS.md](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md), "Execution roles".
+
 ## Upgrade from v0.34.x
 
 v0.34.x's `00-network` has an S3 gateway endpoint without a policy and no workspace subnets. The current release gives workspaces subnets of their own and the endpoint a policy that refuses every S3 request it does not list (AccessDenied, with no NAT fallback), a workspace's own S3 included while that workspace still runs in a private subnet.

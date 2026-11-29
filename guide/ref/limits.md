@@ -141,7 +141,7 @@ in the table is **unknown**, never "available".
 | Codex | 5-hour and weekly windows | Managed sessions only |
 | Muse | its windows, with their length | yes |
 | Copilot | credit pools | unknown |
-| Antigravity (agy) | not collected: reading it means scraping the agent's screen | unknown |
+| Antigravity (agy) | not collected: reading it means scraping the agent's screen | Terminal (CLI) sessions only |
 | every other agent | unknown | unknown |
 
 Session limit states are: hit a limit (with the automatic resume time when one was scheduled),

@@ -3,6 +3,10 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
+## [0.52.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.52.0) — 2026-11-29
+
+配布した MCP サーバーがツール呼び出しの確認を求めたとき、メンバーは Console のカードで答えられます。テナント管理者は Google Workspace を 1 つのプリセットで配布できます。自動実行にはメンバーごとの上限と稼働中のビューのカテゴリ別の見出しが付き、プルリクエストの状態は Console 全体でそろい、Antigravity のセッションは実行した内容を表示します。
+
 ## [0.51.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.51.0) — 2026-11-27
 
 スペースで作業を始めたり引き継いだりできる場面が増え、スペース全体で 1 つのエージェントメモリのプロジェクトを共有します。配布された MCP サーバーはサインインを共有でき、稼働中のビューには最近停止したセッションが出ます。自動実行は、別のエージェントに移したセッションも追い続けます。

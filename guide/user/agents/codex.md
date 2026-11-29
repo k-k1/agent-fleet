@@ -52,7 +52,7 @@ Press "**Connect with an API key**", paste your OpenAI API key and connect.
 | Model-switch nudge at usage limits | Whether Codex shows its suggestion to switch to a lighter model as a usage limit nears. On by default |
 | Remember Codex's own model and reasoning level | When off, starting a new Managed or Terminal (CLI) session clears these two saved values from Codex's main user configuration. On by default |
 
-- **Auto-resume** applies to Managed Codex sessions
+- **Auto-resume** applies to Managed Codex sessions. Archiving the session cancels a booked resume, and restoring it does not book again
 - With the **nudge** on, following it may switch you to a lighter model. Turn it off if you do not want the model to change
 - With **remember** off, the change also affects Terminal launches that share the user configuration. Project and profile settings still apply
 - **RTK** only asks for rtk through `AGENTS.md`, best effort ([Check prices and usage](usage.md#save-tokens-with-rtk))

@@ -81,6 +81,10 @@ The first prompt box also lets you:
 - insert saved text or a prompt you sent before with **Templates**
 - move what you have written, with its attachments, into the memo queue with **Save to memo**. **Start with this** on the memo brings it back
 
+If an attachment cannot be uploaded after the session was created, the first message is held instead of sent without it.
+**Review draft** in the notification opens it: edit the text, replace the files and press **Send to session**. The held
+draft is kept in this browser, so it survives a reload; if the browser cannot keep it, a copy of the text is saved as a memo.
+
 ### Run with
 
 The strip under the first prompt shows which agent, route and model the launch will use. It has two lines: the one you
@@ -109,7 +113,7 @@ The agent, route and model are in the [run-with strip](#run-with), not here. Onl
 | Item | What it decides |
 |---|---|
 | Execution method | Managed (recommended) or Terminal (CLI) ([Choose the execution method](#choose-the-execution-method)) |
-| Reasoning effort | Left unset, the model's default applies |
+| Reasoning effort | Left unset, the model's default applies. For Codex the choice is **Use setting (…)**, which follows **Default effort** in ⚙ Settings → Agents (**Use setting (unspecified)** leaves it to the agent). A repository launch remembers the last choice that started a session; home and space launches start on Use setting |
 | Start mode | "Plan" spends the first turn on research and a plan |
 | Tool permissions | "Skip approvals (default)" or "Ask every time". When it asks, the agent stops for approval before edits and commands |
 | Session name | Left empty, a name is made from the repository name and the time |

@@ -178,6 +178,7 @@ A session waiting on a watch looks idle, so the session's chat view lists its li
 - **End watch** asks first, then ends that watch, the same as the agent's `unwatch`. If the watch had already ended, the row simply goes. Someone who can only view the session sees the rows without the button
 - A watch a child asked to send to its parent (`notify: parent`) shows on the parent's chat view, marked with the child's name
 - The panel hides when the session has no watches
+- Press the panel's header to fold it to that one line, which keeps the count; the background commands panel folds the same way. Your choice is remembered per session in this browser. With no choice saved, a panel is open for up to 2 items and folded above that. A folded header shows a warning mark when something needs you: a stuck command, a source that is not answering, or a pull request watch with failed CI or a conflict. An open list scrolls once it is taller than about a third of the screen
 - An idle session that holds watches shows **Ready · N watches** as its state chip in the header, and the same chip on its session list row and Home card. N is the number of rows in this panel: timers count; the agent's own PR-feedback subscriptions and notices being delivered do not. An older Agent that does not report the count shows plain "Ready"
 
 ### Limits on watches

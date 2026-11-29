@@ -93,6 +93,7 @@ rewrite above, as before.
 - A single memo is sent as its bare text
 - A memo that points at an item adds one line with the item's key and URL after its text, or alone when the memo is only the link
 - A memo never goes anywhere on its own, such as to someone's mail. It reaches only the destination you pick when you send it
+- A send to a Claude Code Terminal (CLI) session is refused while its terminal input box holds an unsent draft: clear or submit the draft there first. When the Console cannot confirm that the session received the message, the memos stay unsent; check the session before sending them again
 
 ### Memos taken in from the inbox
 
