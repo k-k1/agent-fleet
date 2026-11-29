@@ -34,20 +34,22 @@ type toolCall struct {
 	Args json.RawMessage `json:"args"`
 }
 
-// withToolCall names a result step the transcript left as an unclassified GENERIC from
-// the call that produced it. Only two calls are known: read_file (the path comes from
-// the call, and the result must carry the read template) and call_mcp_tool (server,
-// tool and arguments come from the call). Anything else stays as it was. The caller
-// (nameToolSteps) decides whether the call provably belongs to the step.
-func withToolCall(p transcript.Part, c toolCall) transcript.Part {
-	if p.Tool != "GENERIC" || p.Info != "" || p.File != "" {
-		return p
-	}
+// callMeta is what a call contributes to the step that answers it, reduced at scan time so
+// no raw arguments outlive the row. A zero value (kind "") names nothing but keeps its slot.
+type callMeta struct {
+	kind string // "read" | "mcp"
+	tool string // mcp: the Mirror tool name
+	info string // read: the path; mcp: the clipped arguments
+}
+
+// metaOf reduces a call to the two kinds withToolCall can name: read_file (the path comes
+// from the call) and call_mcp_tool (server, tool and arguments come from the call).
+func metaOf(c toolCall) callMeta {
 	switch c.Name {
 	case "read_file":
 		var a struct{ Path string }
-		if json.Unmarshal(c.Args, &a) == nil && a.Path != "" && readSliceRe.MatchString(p.Output) {
-			p.Tool, p.Info = "VIEW_FILE", transcript.Clip(agyPath(a.Path))
+		if json.Unmarshal(c.Args, &a) == nil && a.Path != "" {
+			return callMeta{kind: "read", info: transcript.Clip(agyPath(a.Path))}
 		}
 	case "call_mcp_tool":
 		var a struct {
@@ -55,13 +57,33 @@ func withToolCall(p transcript.Part, c toolCall) transcript.Part {
 			Arguments            json.RawMessage
 		}
 		if json.Unmarshal(c.Args, &a) != nil || !mcpNameRe.MatchString(a.ServerName) || !mcpNameRe.MatchString(a.ToolName) {
-			return p
+			return callMeta{}
 		}
-		p.Tool = "mcp__" + a.ServerName + "__" + a.ToolName
+		m := callMeta{kind: "mcp", tool: "mcp__" + a.ServerName + "__" + a.ToolName}
 		var buf bytes.Buffer
 		if json.Compact(&buf, a.Arguments) == nil && buf.String() != "{}" && buf.String() != "null" {
-			p.Info = transcript.Clip(buf.String())
+			m.info = transcript.Clip(buf.String())
 		}
+		return m
+	}
+	return callMeta{}
+}
+
+// withToolCall names a result step the transcript left as an unclassified GENERIC from
+// the call that produced it. A read needs the read template in the result; anything else
+// stays as it was. The caller (nameToolSteps) decides whether the call provably belongs
+// to the step.
+func withToolCall(p transcript.Part, c callMeta) transcript.Part {
+	if p.Tool != "GENERIC" || p.Info != "" || p.File != "" {
+		return p
+	}
+	switch c.kind {
+	case "read":
+		if readSliceRe.MatchString(p.Output) {
+			p.Tool, p.Info = "VIEW_FILE", c.info
+		}
+	case "mcp":
+		p.Tool, p.Info = c.tool, c.info
 	}
 	return p
 }

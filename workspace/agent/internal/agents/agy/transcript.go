@@ -150,6 +150,7 @@ type mirrorStep struct {
 	from, to string
 	part     transcript.Part
 	real     bool // the index came from the row's step_index, not from the running counter
+	seq      int  // line number of this copy, to tell whether a later row overwrote it
 }
 
 func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, commandAt func(int) string) []mirrorStep {
@@ -161,7 +162,11 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 	sc := bufio.NewScanner(log)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024) // steps can carry large tool output
 	nextIndex := 0
-	planners := map[int][]toolCall{} // real planner step index → its calls, last write wins
+	// The last row seen at each real step index, whatever it was: its line number and, for a
+	// planner, its calls. Rows the mirror hides (an empty planner, a system step) count, so
+	// an overwrite in either direction ends the older copy's say in the naming.
+	final := map[int]observed{}
+	seq := 0
 	boundaries := make(map[int]bool, len(users))
 	for _, u := range users {
 		boundaries[u] = true
@@ -176,13 +181,17 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 			step.index = *s.Index
 		}
 		nextIndex = max(nextIndex, step.index+1)
+		seq++
+		step.seq = seq
 		if s.Index != nil {
+			o := observed{seq: seq}
 			switch {
 			case s.Type == "USER_INPUT":
 				boundaries[step.index] = true
 			case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE":
-				planners[step.index] = parseToolCalls(s.ToolCalls)
+				o.calls = parseToolCalls(s.ToolCalls)
 			}
+			final[step.index] = o
 		}
 		switch {
 		case s.Type == "USER_INPUT":
@@ -211,7 +220,7 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 	// A late line can be written after later turns. Keep only normalized parts in
 	// memory so sorting never retains the full, potentially large tool payloads.
 	sort.SliceStable(steps, func(i, j int) bool { return steps[i].index < steps[j].index })
-	nameToolSteps(steps, planners, boundaries)
+	nameToolSteps(steps, final, boundaries)
 	return steps
 }
 
@@ -222,19 +231,20 @@ func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, c
 // result would be. So a planner's calls are applied only when exactly len(calls) tool
 // steps, all with real step indexes, follow it without a gap and without a user boundary
 // (JSONL or DB) in between. Any other shape leaves every one of those steps as it was.
-func nameToolSteps(steps []mirrorStep, planners map[int][]toolCall, boundaries map[int]bool) {
+func nameToolSteps(steps []mirrorStep, final map[int]observed, boundaries map[int]bool) {
 	last := make(map[int]int, len(steps)) // index → position of the surviving copy
 	for i, st := range steps {
 		last[st.index] = i
 	}
-	for at, calls := range planners {
+	for at, o := range final {
+		calls := o.calls
 		if len(calls) == 0 {
 			continue
 		}
 		run := make([]int, 0, len(calls))
 		for idx := at + 1; !boundaries[idx]; idx++ {
 			pos, ok := last[idx]
-			if !ok || !steps[pos].real || steps[pos].user || steps[pos].part.Kind != "tool" {
+			if !ok || !steps[pos].real || steps[pos].user || steps[pos].part.Kind != "tool" || steps[pos].seq != final[idx].seq {
 				break
 			}
 			run = append(run, pos)
@@ -251,16 +261,25 @@ func nameToolSteps(steps []mirrorStep, planners map[int][]toolCall, boundaries m
 // parseToolCalls reads a planner row's tool_calls leniently: anything that is not a list
 // yields none, and an element that does not decode keeps its slot (empty) so the
 // remaining calls stay aligned with their results.
-func parseToolCalls(raw json.RawMessage) []toolCall {
+func parseToolCalls(raw json.RawMessage) []callMeta {
 	var elems []json.RawMessage
 	if json.Unmarshal(raw, &elems) != nil {
 		return nil
 	}
-	calls := make([]toolCall, len(elems))
+	calls := make([]callMeta, len(elems))
 	for i, e := range elems {
-		_ = json.Unmarshal(e, &calls[i])
+		var c toolCall
+		if json.Unmarshal(e, &c) == nil {
+			calls[i] = metaOf(c)
+		}
 	}
 	return calls
+}
+
+// observed is the final row at one real step index (see readMirrorSteps).
+type observed struct {
+	seq   int
+	calls []callMeta
 }
 
 func parseTranscript(log io.Reader, users []int, failures []executorErrorStep, commandAt func(int) string) []transcript.Turn {

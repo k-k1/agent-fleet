@@ -387,3 +387,25 @@ func TestTranscriptSurvivesMalformedToolCalls(t *testing.T) {
 		}
 	}
 }
+
+// An overwrite of one step index, in either direction, ends the older copy's say: the
+// planner's calls and the result list follow the same last observation per index.
+func TestTranscriptNamingFollowsTheFinalCopyOfEachIndex(t *testing.T) {
+	one := `,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"s","ToolName":"a","Arguments":{}}}]`
+	cases := []struct {
+		name, log string
+		want      []string
+	}{
+		{"planner overwritten by a result", stepRow(10, "PLANNER_RESPONSE", "", one) + stepRow(10, "GENERIC", "x", "") + stepRow(11, "GENERIC", "y", ""),
+			[]string{"GENERIC", "GENERIC"}},
+		{"result overwritten by an empty planner", stepRow(11, "GENERIC", "old", "") + stepRow(10, "PLANNER_RESPONSE", "", one) + stepRow(11, "PLANNER_RESPONSE", "", ""),
+			[]string{"GENERIC"}},
+		{"control: no overwrite", stepRow(10, "PLANNER_RESPONSE", "", one) + stepRow(11, "GENERIC", "y", ""),
+			[]string{"mcp__s__a"}},
+	}
+	for _, c := range cases {
+		if got := toolNames(parseTranscript(strings.NewReader(c.log), nil, nil, nil)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: tools = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
