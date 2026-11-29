@@ -181,8 +181,12 @@ func pendingRateLimitCleanups() map[string]rateLimitScheduleCleanup {
 }
 
 // rateLimitCancelRecorded reports whether id was ever recorded for cancellation and not yet
-// forgotten — pending or confirmed. Either way the booking is not one to keep.
+// forgotten — pending or confirmed — or, its record having failed, is refused in memory
+// (refuseInMemory). Either way the booking is not one to keep.
 func rateLimitCancelRecorded(id string) bool {
+	if refusedInMemory(id) {
+		return true
+	}
 	rateLimitCleanupMu.Lock()
 	defer rateLimitCleanupMu.Unlock()
 	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)

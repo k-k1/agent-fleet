@@ -237,7 +237,9 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 				return true
 			})
 			if wrote {
-				forgetSessionCaches(name) // this path does not go through ArchiveSession
+				// This path does not go through ArchiveSession: a usage-limit booking it leaves is
+				// cancelled by the sweep (rate_limit_archive.go).
+				forgetSessionCaches(name)
 				finalizeSessionUsage(cur) // fold into the usage ledger at the same moment as before (docs/log/46 §3-b)
 				continue
 			}
@@ -1601,6 +1603,9 @@ func ArchiveSession(m session.Meta) error {
 	agents.DropHeld(name, agents.DropArchived)
 	dropPendingPeers(name, "archived")
 	fleetgraph.RecordArchived(name, true) // write site ④, part 2: AFTER the death above, never before
+	// Last: the Control Plane's delete can take its timeout, and a restore that lands meanwhile
+	// must not have its inputs dropped or its graph row overwritten by this archive.
+	cancelArchivedResume(name)
 	return nil
 }
 
@@ -1772,10 +1777,13 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	// Onto the meta as it is now, not m: the kill above takes seconds, and m written back would
 	// roll back a lock set meanwhile (issue #950). Gone meanwhile = deleted, and a recreate of a
 	// deleted session would bring its slot back, so stop here.
-	_, wrote, err := updateSessionMetaChecked(m.Name, func(cur *session.Meta) bool {
+	// The shelf is provisional until the successor launches: the old slot's usage-limit booking
+	// is left alone until then.
+	_, shelf, wrote, err := shelveProvisionally(m.Name, func(cur *session.Meta) bool {
 		markArchived(cur)
 		return true
 	})
+	defer unmarkShelvedProvisionally(m.Name, shelf) // an exit that neither confirms nor rolls back
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, "could not shelve the old session: "+err.Error())
 		return
@@ -1816,7 +1824,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		if newMeta.Studio != "" && imagegen.BindStudioSession != nil {
 			_, _ = imagegen.BindStudioSession(newMeta.Studio, m.Name, newMeta.Name)
 		}
-		if err := unarchiveAfterFailedRecreate(m.Name); err != nil {
+		if err := unshelveProvisionally(m.Name, shelf); err != nil {
 			ref.Message += fmt.Sprintf("\nCould not automatically restore the old session %s: %v. Open Archived sessions (the shelf) and choose Restore for the old session.", m.Name, err)
 		}
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
@@ -1846,6 +1854,9 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 	recordFleetGraphBirth(newMeta)
 	handOverSpawnLineage(m.Name)
+	// Only now that the old slot stays on the shelf: a failed launch above takes it off again,
+	// with its usage-limit booking intact.
+	confirmProvisionalShelf(m.Name, shelf)
 	httpx.WriteJSON(w, http.StatusOK, wireSession(newMeta, true))
 }
 

@@ -404,7 +404,7 @@ func rebookSpentRateLimitBooking(m session.Meta, st rateLimitState, now time.Tim
 	}
 	st.ResumeAt = at.Format(time.RFC3339)
 	st.ScheduleTries = 1 // this attempt; a failure leaves the sweep its usual retries
-	id, err := putRateLimitSchedule(m, at)
+	id, err := bookRateLimitSchedule(m, at)
 	if err != nil {
 		// Left without an id, so the sweep's follow-up books it as it does any failed booking.
 		log.Printf("move: %s: could not book the usage-limit resume again: %v", name, err)
