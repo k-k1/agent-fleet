@@ -22,6 +22,9 @@ package mcpreg
 //     and the person is shown exactly what the server will run.
 //   - Only tools/call of the 2026-07-28 era (a protocolVersion in _meta) is held. Other requests
 //     pass as bytes, so the relay never declares a capability for a result it does not handle.
+//     A call passed that way whose stream carries the server's elicitation request ends at once
+//     with the reason (respWatch.refuseElicitation): a client that never answers one would
+//     otherwise wait out its own timeout with nothing shown (#5486).
 //   - On a held call the CLI only gets notifications and the response to the call, under its own
 //     id. Any other response, a server request, or an unreadable event ends the call with an error.
 //   - A retry goes out only on the sign-in the call was first sent with.

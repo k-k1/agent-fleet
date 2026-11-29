@@ -324,3 +324,14 @@ The live run's agent-kind check now covers Muse too. A Muse session (`muse-ember
 same deployment saw all eight servers and ran Tasks `list_task_lists`, Drive `search_files`,
 Gmail `list_labels` and Calendar `list_calendars` without an error. With the kinds in the
 2026-11-28 notes, every agent kind that takes MCP has been checked.
+
+## Note 2026-11-29 (#5486): an older-era client's call that needs confirmation ends at once
+
+An agy session's Gmail call that needs Google's confirmation waited out agy's 3-minute tool timeout
+with no card. The relay holds only tool calls of the 2026-07-28 era; any other call is passed as
+bytes, and a server that sees a client declaring elicitation answers it with an `elicitation/create`
+request on the call's stream. A client that never answers one (agy, like kiro and muse in #5282)
+waits for its own timeout, and nothing was listed because nothing was held. For a flagged
+definition the relay now reads that request on the stream of a call it could not hold and ends the
+call with a tool result that names the reason. It answers nothing upstream. Holding such a call
+for a card (presenting the relay as a 2026-07-28 client upstream) stays the open decision in #5282.

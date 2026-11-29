@@ -57,6 +57,11 @@ type respWatch struct {
 	observe   bool
 	stream    bool
 	plain     bytes.Buffer
+	// guardElicit: the definition is one the relay holds confirmations for, and this call is not
+	// one it can hold (its client speaks an older revision). elicitAsked: the server then sent
+	// the client an elicitation request on the stream.
+	guardElicit bool
+	elicitAsked bool
 }
 
 func newRespWatch(id json.RawMessage) *respWatch { return &respWatch{id: id} }
@@ -145,7 +150,10 @@ func (w *respWatch) dispatch() {
 	if !ok || vals == nil || foldDuplicate(keys) {
 		return
 	}
-	if _, isReq := vals["method"]; isReq {
+	if m, isReq := vals["method"]; isReq {
+		if method, _ := jsonString(m); w.guardElicit && method == "elicitation/create" {
+			w.elicitAsked = true
+		}
 		return
 	}
 	_, hasResult := vals["result"]
@@ -180,6 +188,19 @@ func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 	}
 	msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": w.id, "error": map[string]any{
 		"code": -32603, "message": "Agent Fleet: the MCP server ended its answer without the call's response"}})
+	_, _ = rw.Write([]byte("event: message\ndata: " + string(msg) + "\n\n"))
+	flush()
+}
+
+// refuseElicitation is called once the server has asked the client to confirm a call the relay
+// could not hold. A client of an older revision that never answers an elicitation request (agy,
+// kiro, muse) would wait for its own timeout with nothing shown to the member, so the call ends
+// now with the reason as a tool result. The stream is at an event boundary here (the request was
+// dispatched at its blank line); the caller then drops the upstream connection, which cancels the
+// server's wait. The relay answers nothing upstream: no choice is made for the person.
+func (w *respWatch) refuseElicitation(rw http.ResponseWriter, flush func()) {
+	msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": w.id, "result": errorResult(
+		"the MCP server needs the member to confirm this call, and this client's MCP revision cannot carry the confirmation to the Console; the call was not completed. Use a client that speaks MCP 2026-07-28 (for example Claude Code) for actions that need confirmation")})
 	_, _ = rw.Write([]byte("event: message\ndata: " + string(msg) + "\n\n"))
 	flush()
 }

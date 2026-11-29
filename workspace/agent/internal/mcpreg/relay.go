@@ -326,7 +326,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 	if r.Method == http.MethodPost {
 		callID, _ = watchedCallID(body)
 	}
-	relayFinish(w, r, id, resp, callID, callKey(body), gen, target.String())
+	relayFinish(w, r, id, resp, callID, callKey(body), gen, target.String(), def.Elicitation == ElicitationRelay)
 }
 
 // relayProblem is a request the relay could not complete: the status and text the CLI is told.
@@ -399,9 +399,11 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 
 // relayFinish passes the server's answer on to the CLI, minus what the relay never forwards.
 //
+// guardElicit: the definition is one the relay holds confirmations for (relay_watch.go refuseElicitation).
+//
 // callID, when set, is the id of the JSON-RPC request this answers: a 2xx that is not a 200 carries
 // no response for it, and a stream must end with one (relay_watch.go).
-func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage, key, gen, resource string) {
+func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage, key, gen, resource string, guardElicit bool) {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		relayFail(w, http.StatusBadGateway, relayRedirectMsg)
@@ -426,6 +428,7 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 		// A compressed stream is passed through untouched (relayTransport) and cannot be read here.
 		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); resp.StatusCode == http.StatusOK && mt == "text/event-stream" && !contentEncoded(resp.Header) {
 			watch = newRespWatch(callID)
+			watch.guardElicit = guardElicit
 		}
 	}
 	// A refusal is resolved by a success of the request it answered, read from the answer: an
@@ -595,6 +598,10 @@ func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Respon
 			}
 			_ = rc.Flush()
 			watch.feed(buf[:n])
+			if watch != nil && watch.elicitAsked {
+				watch.refuseElicitation(w, func() { _ = rc.Flush() })
+				return
+			}
 		}
 		if err == io.EOF {
 			watch.finish(w, func() { _ = rc.Flush() })
