@@ -187,11 +187,14 @@ describe("MarkdownView previewLinks", () => {
 
   it("opens the lightweight preview on a plain click, and a new layout tab pane on Ctrl/⌘ and middle click", async () => {
     await render("http://localhost:8080/a", { previewLinks: true });
-    await click(pv()[0]);
+    // Synchronous: window.open must run inside the click (popup blockers), pane available or not.
+    act(() => {
+      pv()[0].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(open).toHaveBeenCalledWith(previewURL(8080, "/a"), "_blank", "noopener");
+    });
     // Without a preview domain a link takes the lightweight preview, not the pane.
     expect(openTarget).not.toHaveBeenCalled();
-    expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith(previewURL(8080, "/a"), "_blank", "noopener");
     await click(pv()[0], { ctrlKey: true });
     expect(openTargetInNew).toHaveBeenLastCalledWith({ content: { kind: "browser", port: 8080, path: "/a" } }, true);
     await act(async () => {
