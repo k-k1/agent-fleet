@@ -366,3 +366,49 @@ func TestAtQuotaLimitKeepsTheBannerForAQuotaErrorStep(t *testing.T) {
 		t.Fatal("no reset booked for it")
 	}
 }
+
+// realQuotaFrame is the tail of a real agy Terminal pane that a quota refusal ended, the banner
+// wrapped at the pane's width with the "Error ID" line agy draws under it (the ID is made up).
+const realQuotaFrame = "● Ran (grep -rn \"requestState\\|inputResponses\" /home/dev/repos/agent-fleet/workspace/ || true)\n" +
+	"● Explored 1 file (relay_elicit.go) (ctrl+o to expand)\n" +
+	"\n" +
+	"⚠  Individual quota reached. Please upgrade your subscription to increase your limits. Resets in\n" +
+	"90h39m41s.\n" +
+	"Error ID: 0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0-88\n" +
+	"\n" +
+	"────────────────────────────────────────────────────────────────────────────────\n" +
+	">\n" +
+	"────────────────────────────────────────────────────────────────────────────────\n" +
+	"? for shortcuts                                                         auto · Gemini 4 Carbon · medium\n"
+
+// The banner with its Error ID line is a refusal, and the countdown reads through any wrap of it.
+func TestQuotaBannerWithErrorID(t *testing.T) {
+	const id = "Error ID: 0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0-88"
+	want := 90*time.Hour + 39*time.Minute + 41*time.Second
+	for _, tc := range []struct {
+		name, frame string
+		ok          bool
+	}{
+		{"real frame", realQuotaFrame, true},
+		{"width 40, the ID wrapped too",
+			"Individual quota reached. Please upgrade\nyour subscription to increase your limi\nts. Resets in 90h39m41s.\nError ID: 0f1e2d3c-4b5a-4968-8776-a5b4c\n3d2e1f0-88" + idleChrome, true},
+		{"no period before the ID",
+			"Individual quota reached. Resets in 90h39m41s\n" + id + idleChrome, true},
+		{"a reply below the ID",
+			"Individual quota reached. Resets in 90h39m41s.\n" + id + "\nDone." + idleChrome, false},
+		{"an ID that is not hex",
+			"Individual quota reached. Resets in 90h39m41s.\nError ID: see the log" + idleChrome, false},
+	} {
+		text, ok := quotaBannerInFrame(tc.frame)
+		if ok != tc.ok {
+			t.Errorf("%s: detected %v want %v (text %q)", tc.name, ok, tc.ok, text)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if d, ok := quotaResetIn(text); !ok || d != want {
+			t.Errorf("%s: reset %v ok=%v, want %v", tc.name, d, ok, want)
+		}
+	}
+}
