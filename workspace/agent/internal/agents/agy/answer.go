@@ -72,7 +72,9 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 	for attempt := 0; attempt < 2; attempt++ {
 		inFlight := inFlightNow()
 		fi, err := os.Stat(path)
-		if err != nil {
+		if err != nil || fi.Size() == 0 {
+			// Missing, or empty while the conversation exists: not written yet or being
+			// recreated. Retried like any failed read, not published as "no answer".
 			return agents.Answer{}, false
 		}
 		answerCacheMu.Lock()
@@ -81,11 +83,11 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 		if hit && sameTranscriptFile(c.fi, fi) && (c.inFlight == inFlight || inFlight) {
 			return c.ans, true
 		}
-		steps, known, err := readAnswerSteps(path)
+		steps, err := readAnswerSteps(path)
 		if err != nil {
 			return agents.Answer{}, false
 		}
-		ans := lastAnswerOf(steps, known, inFlight, cachedModelIDsByLabel())
+		ans := lastAnswerOf(steps, inFlight, cachedModelIDsByLabel())
 		answerAfterRead()
 		after, err := os.Stat(path)
 		if err != nil || !sameTranscriptFile(fi, after) || inFlightNow() != inFlight {
@@ -152,6 +154,7 @@ const (
 	answerStepPlanner                           // a PLANNER_RESPONSE
 	answerStepWork                              // a tool step the model ran
 	answerStepFailure                           // an ERROR_MESSAGE
+	answerStepWake                              // a SYSTEM_MESSAGE: a background task woke the model, a new turn
 	answerStepOther                             // system bookkeeping: says nothing about the turn
 )
 
@@ -164,6 +167,7 @@ type answerStep struct {
 	text      string // a planner's trimmed text, after the call/status rules below
 	at, model string
 	calls     bool // a planner that called tools: the turn goes on after it
+	recorded  bool // a planner row of a build that records its calls: a text row without any is final
 	done      bool // a planner whose status says it finished
 	from, to  string
 }
@@ -182,20 +186,17 @@ type answerRow struct {
 	ToolCalls json.RawMessage `json:"tool_calls"`
 }
 
-// readAnswerSteps parses the log. known says its rows record their tool calls (some planner row
-// has a `tool_calls` list or a `model`), so a text row without calls is a finished answer.
-func readAnswerSteps(path string) (steps []answerStep, known bool, err error) {
+func readAnswerSteps(path string) ([]answerStep, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer f.Close()
 	return answerStepsFrom(f)
 }
 
-func answerStepsFrom(rd io.Reader) ([]answerStep, bool, error) {
+func answerStepsFrom(rd io.Reader) ([]answerStep, error) {
 	var steps []answerStep
-	known := false
 	sc := bufio.NewScanner(rd)
 	sc.Buffer(make([]byte, 0, 64*1024), answerLineLimit)
 	// A last line without its newline may be a row the CLI is still writing.
@@ -213,7 +214,7 @@ func answerStepsFrom(rd io.Reader) ([]answerStep, bool, error) {
 		var r answerRow
 		if json.Unmarshal(sc.Bytes(), &r) != nil {
 			if partial {
-				return nil, false, errPartialRow
+				return nil, errPartialRow
 			}
 			continue
 		}
@@ -233,7 +234,12 @@ func answerStepsFrom(rd io.Reader) ([]answerStep, bool, error) {
 			st.done = r.Status == "" || r.Status == "DONE"
 			st.at = trustedTime(r.CreatedAt)
 			st.model = strings.TrimSpace(r.Model)
-			known = known || st.calls || st.model != ""
+			// created_at, model and tool_calls all come with the builds that record a planner's
+			// calls: a row carrying any of them proves itself, one carrying none is judged by the
+			// steps after it.
+			st.recorded = r.CreatedAt != "" || st.model != "" || len(bytes.TrimSpace(r.ToolCalls)) > 0
+		case r.Type == "SYSTEM_MESSAGE":
+			st.kind = answerStepWake
 		case r.Type == "ERROR_MESSAGE":
 			st.kind = answerStepFailure
 		case r.Source == "MODEL":
@@ -244,9 +250,9 @@ func answerStepsFrom(rd io.Reader) ([]answerStep, bool, error) {
 		steps = append(steps, st)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	return steps, known, nil
+	return steps, nil
 }
 
 var errPartialRow = errors.New("agy: transcript ends in a row that is still being written")
@@ -265,22 +271,23 @@ func hasToolCalls(raw json.RawMessage) bool {
 type answerCandidate struct {
 	text, at, model string
 	valid           bool // dropped when the turn goes on, fails or goes unfinished after it
+	proven          bool // the row says by itself that it is final (see lastAnswerOf)
 }
 
 // lastAnswerOf folds the transcript's steps into the newest completed answer.
 //
-// A text planner row (text, no tool call, finished) is a complete answer when the log records
-// tool calls (known): measured over 146 real conversations of that kind, such a row is never
-// followed by a tool step before the next prompt, so nothing after it can take it back. A later
-// text row replaces it; a newer turn that is in flight, failed or interrupted, a background
-// task's wake-up and the work that follows it leave it in place.
+// An answer is the last text planner row (text, no tool call, finished) of a turn; a turn is
+// the run of steps between two things that start one: a prompt, or a SYSTEM_MESSAGE (a
+// background task finished and woke the model). The row stays a candidate while nothing after
+// it in its turn goes on or fails the turn: a tool step, an unfinished planner row, a planner
+// row with calls or an error ends it, and a later text row replaces it. A turn that is in
+// flight, failed or interrupted therefore leaves the previous turn's answer in place.
 //
-// A log that does not record tool calls (older builds) cannot tell that row from the sentence
-// before a tool call, so there the answer is the last text row of a turn, a turn being the run
-// of steps between two prompts, and it stays one only while nothing after it goes on or fails
-// the turn: a tool step, an unfinished planner row, a planner row with calls or an error ends
-// it. The turn's last candidate counts when a later prompt closed the turn or when no turn is
-// in flight.
+// What proves a candidate is the build that wrote it. A row of a build that records planner
+// calls (it carries created_at, a model or a tool_calls list) is final by itself: measured over
+// 146 real conversations of that kind, such a row is never followed by a tool step before the
+// next prompt. A row of an older build cannot be told from the sentence before a tool call, so
+// it counts when a later prompt or wake-up closed its turn, or when no turn is in flight.
 //
 // Rows are ordered by step index, and the last copy of an index replaces the earlier ones, as
 // in the mirror: a prompt later overwritten by a tool row must not still close a turn.
@@ -288,7 +295,7 @@ type answerCandidate struct {
 // The model is the one the row records; a row without one takes the model the prompts' switch
 // notes name, so a later switch never relabels an earlier answer. A conversation that never
 // switched records none, and the card then says which model the session is set to run.
-func lastAnswerOf(steps []answerStep, known, inFlight bool, byLabel map[string]string) agents.Answer {
+func lastAnswerOf(steps []answerStep, inFlight bool, byLabel map[string]string) agents.Answer {
 	sort.SliceStable(steps, func(i, j int) bool { return steps[i].index < steps[j].index })
 	live := make([]answerStep, 0, len(steps))
 	for i, st := range steps {
@@ -316,13 +323,10 @@ func lastAnswerOf(steps []answerStep, known, inFlight bool, byLabel map[string]s
 		}
 	}
 	closeTurn := func(closed bool) {
-		if closed || !inFlight {
-			for i := len(cands) - 1; i >= 0; i-- {
-				if cands[i].valid {
-					c := cands[i]
-					best = agents.Answer{Say: agents.SayLine(c.text), At: c.at, Model: c.model}
-					break
-				}
+		for i := len(cands) - 1; i >= 0; i-- {
+			if c := cands[i]; c.valid && (c.proven || closed || !inFlight) {
+				best = agents.Answer{Say: agents.SayLine(c.text), At: c.at, Model: c.model}
+				break
 			}
 		}
 		cands = cands[:0]
@@ -334,6 +338,8 @@ func lastAnswerOf(steps []answerStep, known, inFlight bool, byLabel map[string]s
 			if st.to != "" {
 				history = modelID(st.to, byLabel)
 			}
+		case answerStepWake:
+			closeTurn(true)
 		case answerStepWork, answerStepFailure:
 			invalidate()
 		case answerStepPlanner:
@@ -345,11 +351,7 @@ func lastAnswerOf(steps []answerStep, known, inFlight bool, byLabel map[string]s
 			if model == "" {
 				model = history
 			}
-			if known {
-				best = agents.Answer{Say: agents.SayLine(st.text), At: st.at, Model: model}
-				continue
-			}
-			cands = append(cands, answerCandidate{text: st.text, at: st.at, model: model, valid: true})
+			cands = append(cands, answerCandidate{text: st.text, at: st.at, model: model, valid: true, proven: st.recorded})
 		}
 	}
 	closeTurn(false)

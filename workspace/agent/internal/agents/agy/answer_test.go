@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -67,20 +68,19 @@ func errorRow(t *testing.T, idx int) string {
 	return jsonRow(t, map[string]any{"step_index": idx, "source": "SYSTEM", "type": "ERROR_MESSAGE", "status": "DONE", "content": "agent executor error: boom"})
 }
 
-func stepsOf(t *testing.T, rows ...string) ([]answerStep, bool) {
+func stepsOf(t *testing.T, rows ...string) []answerStep {
 	t.Helper()
-	steps, known, err := answerStepsFrom(strings.NewReader(strings.Join(rows, "\n") + "\n"))
+	steps, err := answerStepsFrom(strings.NewReader(strings.Join(rows, "\n") + "\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return steps, known
+	return steps
 }
 
 // foldRows is lastAnswerOf over rows as they sit in the file.
 func foldRows(t *testing.T, inFlight bool, byLabel map[string]string, rows ...string) agents.Answer {
 	t.Helper()
-	steps, known := stepsOf(t, rows...)
-	return lastAnswerOf(steps, known, inFlight, byLabel)
+	return lastAnswerOf(stepsOf(t, rows...), inFlight, byLabel)
 }
 
 func systemRow(t *testing.T, idx int) string {
@@ -175,7 +175,7 @@ func TestLastAnswerOf(t *testing.T) {
 		{
 			name: "the last text row of a running conversation waits for an idle status or a later prompt",
 			rows: func(t *testing.T) []string {
-				return []string{userRow(t, 0, "a", "", ""), plannerRow{idx: 1, text: "Maybe done", at: t1}.row(t)}
+				return []string{userRow(t, 0, "a", "", ""), plannerRow{idx: 1, text: "Maybe done"}.row(t)}
 			},
 			inFlight: true,
 		},
@@ -219,13 +219,13 @@ func TestLastAnswerOf(t *testing.T) {
 			rows: func(t *testing.T) []string {
 				return []string{
 					userRow(t, 0, "a", "", ""),
-					plannerRow{idx: 1, text: "Draft", at: t1}.row(t),
+					plannerRow{idx: 1, text: "Draft"}.row(t),
 					userRow(t, 2, "b", "", ""),
-					plannerRow{idx: 3, text: "Second answer.", at: t2}.row(t),
-					plannerRow{idx: 1, text: "Final first answer.", at: t1}.row(t),
+					plannerRow{idx: 3, text: "Second answer."}.row(t),
+					plannerRow{idx: 1, text: "Final first answer."}.row(t),
 				}
 			},
-			inFlight: true, say: "Final first answer.", at: t1, // turn two is open and unproven
+			inFlight: true, say: "Final first answer.", // turn two is open and, in an older log, unproven
 		},
 		{
 			name: "the model comes from the switch notes: the first note's origin names earlier turns, each note the later ones",
@@ -574,9 +574,12 @@ func TestLastAnswerOfARecordedLogKeepsTheAnswerThroughALaterWakeUp(t *testing.T)
 			func(t *testing.T) string { return toolRow(t, 6, "ERROR") },
 			func(t *testing.T) string { return errorRow(t, 7) },
 		},
-		"a row still being written": {func(t *testing.T) string {
-			return plannerRow{idx: 4, text: "half", status: "RUNNING", model: "m1"}.row(t)
-		}},
+		"a row still being written in the next turn": {
+			func(t *testing.T) string { return systemMessageRow(t, 4) },
+			func(t *testing.T) string {
+				return plannerRow{idx: 5, text: "half", status: "RUNNING", model: "m1"}.row(t)
+			},
+		},
 	}
 	for name, more := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -627,7 +630,7 @@ func TestAnswerStepsFailOnAnOverlongRow(t *testing.T) {
 	old := answerLineMaxForTest(t, 64<<10)
 	defer old()
 	huge := jsonRow(t, map[string]any{"step_index": 1, "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": strings.Repeat("x", 256<<10)})
-	if _, _, err := answerStepsFrom(strings.NewReader(huge + "\n")); err == nil {
+	if _, err := answerStepsFrom(strings.NewReader(huge + "\n")); err == nil {
 		t.Fatal("an overlong row did not fail the read")
 	}
 }
@@ -712,18 +715,136 @@ func TestLastAnswerStateChangeDuringReadIsNotPublished(t *testing.T) {
 
 // Naming a model reads the cached catalog only: `agy models` runs for up to 15 s, and a card
 // refresh (or a resume, or a mirror poll) must not wait behind it.
-func TestCatalogReadersDoNotWaitForAModelsFetch(t *testing.T) {
-	modelsFetchMu.Lock()
-	defer modelsFetchMu.Unlock()
-	done := make(chan struct{})
+func TestCatalogReadersDoNotWaitForAModelsRun(t *testing.T) {
+	modelsMu.Lock()
+	savedList, savedAt, savedCmd := modelsList, modelsAt, modelsCommand
+	modelsList, modelsAt = nil, time.Time{}
+	modelsMu.Unlock()
+	started, release := make(chan struct{}), make(chan struct{})
+	modelsCommand = func(context.Context) ([]byte, error) {
+		close(started)
+		<-release
+		return []byte("m1\tModel One\n"), nil
+	}
+	t.Cleanup(func() {
+		modelsMu.Lock()
+		modelsList, modelsAt, modelsCommand = savedList, savedAt, savedCmd
+		modelsMu.Unlock()
+	})
+	fetched := make(chan []agents.ModelChoice)
+	go func() { fetched <- Models() }()
+	<-started
+	read := make(chan struct{})
 	go func() {
 		_ = cachedModelIDsByLabel()
 		_ = modelLabel("x")
-		close(done)
+		close(read)
 	}()
 	select {
-	case <-done:
+	case <-read:
 	case <-time.After(5 * time.Second):
-		t.Fatal("a catalog read waited for the fetch lock")
+		close(release)
+		t.Fatal("a catalog read waited for the running `agy models`")
+	}
+	close(release)
+	if list := <-fetched; len(list) != 1 || list[0].ID != "m1" {
+		t.Fatalf("Models() = %+v", list)
+	}
+	if got := modelLabel("m1"); got != "Model One" {
+		t.Fatalf("label after the fetch = %q", got)
+	}
+}
+
+// Inside one turn of a log that records tool calls, a failure still takes a candidate back:
+// the text before an error, or before an unfinished row, is not an answer, and the previous
+// turn's stays.
+func TestLastAnswerOfARecordedLogFailureInTheSameTurnTakesTheCandidateBack(t *testing.T) {
+	const t1, t2 = "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z"
+	for name, after := range map[string]func(t *testing.T) string{
+		"error":     func(t *testing.T) string { return errorRow(t, 4) },
+		"tool step": func(t *testing.T) string { return toolRow(t, 4, "DONE") },
+		"unfinished": func(t *testing.T) string {
+			return plannerRow{idx: 4, text: "more", status: "RUNNING", model: "m1"}.row(t)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := foldRows(t, false, nil,
+				userRow(t, 0, "a", "", ""), plannerRow{idx: 1, text: "Answer A.", model: "m1", at: t1}.row(t),
+				userRow(t, 2, "b", "", ""), plannerRow{idx: 3, text: "Half a thought", model: "m1", at: t2}.row(t), after(t))
+			if got.Say != "Answer A." || got.At != t1 {
+				t.Fatalf("answer = %+v, want the previous turn's", got)
+			}
+		})
+	}
+}
+
+// What proves a row is the row's own build, so a log that changed format keeps judging its old
+// rows the old way, and a row whose proof was overwritten loses it.
+func TestLastAnswerOfMixedFormats(t *testing.T) {
+	const t1 = "2026-11-30T10:00:00Z"
+	t.Run("an older turn's mid-turn text is not promoted by a newer row's format", func(t *testing.T) {
+		got := foldRows(t, true, nil,
+			userRow(t, 0, "a", "", ""), plannerRow{idx: 1, text: "Answer A."}.row(t),
+			userRow(t, 2, "b", "", ""), plannerRow{idx: 3, text: "Looking."}.row(t), toolRow(t, 4, "DONE"),
+			userRow(t, 5, "c", "", ""), plannerRow{idx: 6, text: "Now.", calls: true, model: "m", at: t1}.row(t), toolRow(t, 7, "RUNNING"))
+		if got.Say != "Answer A." {
+			t.Fatalf("answer = %+v", got)
+		}
+	})
+	t.Run("a row whose recorded fields were overwritten is judged as an older row", func(t *testing.T) {
+		got := foldRows(t, true, nil,
+			userRow(t, 0, "a", "", ""), plannerRow{idx: 1, text: "Answer A."}.row(t),
+			userRow(t, 2, "b", "", ""), plannerRow{idx: 3, text: "Maybe.", model: "m", at: t1}.row(t),
+			plannerRow{idx: 3, text: "Maybe."}.row(t))
+		if got.Say != "Answer A." {
+			t.Fatalf("answer = %+v, want the earlier turn's: the last copy of idx 3 proves nothing and its turn is open", got)
+		}
+	})
+	t.Run("an explicit empty tool_calls list proves the row", func(t *testing.T) {
+		row := jsonRow(t, map[string]any{"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Plain answer.", "tool_calls": []any{}})
+		if got := foldRows(t, true, nil, userRow(t, 0, "a", "", ""), row); got.Say != "Plain answer." {
+			t.Fatalf("answer = %+v", got)
+		}
+	})
+}
+
+// An older log: an answer once confirmed is not lost to what comes after it without a prompt.
+func TestLastAnswerOfAnOlderLogKeepsTheAnswerThroughWakeUps(t *testing.T) {
+	base := func(t *testing.T) []string {
+		return []string{userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "Answer A."}.row(t)}
+	}
+	for name, more := range map[string][]func(t *testing.T) string{
+		"a task notification appended while the conversation is working": {func(t *testing.T) string { return systemMessageRow(t, 2) }},
+		"the model's work and a failure after the notification": {
+			func(t *testing.T) string { return systemMessageRow(t, 2) },
+			func(t *testing.T) string { return plannerRow{idx: 3, text: "Checking.", calls: true}.row(t) },
+			func(t *testing.T) string { return toolRow(t, 4, "ERROR") },
+			func(t *testing.T) string { return errorRow(t, 5) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rows := base(t)
+			for _, f := range more {
+				rows = append(rows, f(t))
+			}
+			if got := foldRows(t, true, nil, rows...); got.Say != "Answer A." {
+				t.Fatalf("answer = %+v", got)
+			}
+		})
+	}
+}
+
+// A conversation that exists but whose log is empty is not written yet or being recreated: a
+// failed read that is retried, not an empty answer a stopped session would keep.
+func TestLastAnswerEmptyLogIsAFailedReadUntilItHasContent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := answerMeta(t, "conv-1")
+	writeTranscript(t, "conv-1", "transcript_full.jsonl", "")
+	if ans, ok := (agentImpl{}).LastAnswer(m, false); ok {
+		t.Fatalf("an empty log read as success: %+v", ans)
+	}
+	writeTranscript(t, "conv-1", "transcript_full.jsonl", strings.Join([]string{userRow(t, 0, "q", "", ""), plannerRow{idx: 1, text: "Back."}.row(t)}, "\n")+"\n")
+	if ans, ok := (agentImpl{}).LastAnswer(m, false); !ok || ans.Say != "Back." {
+		t.Fatalf("after recovery: %+v ok=%v", ans, ok)
 	}
 }

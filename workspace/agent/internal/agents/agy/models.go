@@ -60,9 +60,7 @@ func Models() []agents.ModelChoice {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "agy", "models")
-	cmd.Env = Env(os.Environ())
-	out, err := cmd.Output()
+	out, err := modelsCommand(ctx)
 	if err == nil {
 		if list := parseModels(out); list != nil {
 			modelsMu.Lock()
@@ -74,6 +72,13 @@ func Models() []agents.ModelChoice {
 	// stale-if-error: an expired cache still beats an empty picker
 	list, _ := cachedModels()
 	return list
+}
+
+// modelsCommand runs `agy models`; tests replace it.
+var modelsCommand = func(ctx context.Context) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "agy", "models")
+	cmd.Env = Env(os.Environ())
+	return cmd.Output()
 }
 
 func cachedModels() (list []agents.ModelChoice, fresh bool) {
