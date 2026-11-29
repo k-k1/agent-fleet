@@ -84,14 +84,21 @@ func (a memberAuth) withResolved(h func(http.ResponseWriter, *http.Request, *res
 		}
 		// Filed under the membership so that removing it ends this request too — a
 		// terminal or event stream opened before the removal (member_removal.go).
-		ctx, untrack := a.mgr.memberConns.track(r.Context(), res.mv.MembershipID)
+		// A relay that must outlive a disconnect but not a removal (an answer whose audit is
+		// held for the Agent) gets a second context, filed in the same step as the first.
+		detached := auditFromAnswer(r) != nil
+		ctx, kept, untrack := a.mgr.memberConns.trackBoth(r.Context(), detached, res.mv.MembershipID)
 		defer untrack()
-		// The same filing without the client's cancellation, for a relay that must outlive a
-		// disconnect but not a removal. Taken here, beside the track above, so no removal falls
-		// between the two.
-		kept, untrackKept := a.mgr.memberConns.track(context.WithoutCancel(r.Context()), res.mv.MembershipID)
-		defer untrackKept()
-		h(w, r.WithContext(context.WithValue(ctx, removalOnlyKey{}, kept)), res)
+		if detached {
+			// A removal committed after resolveFull's check but before the filing above ended
+			// nothing; read the membership again now that a later one would.
+			if !a.mgr.membershipActive(r.Context(), res.ident.ID, res.mv.MembershipID) {
+				writeAPIErr(w, &apiError{http.StatusForbidden, "membership_removed", "membership was removed"})
+				return
+			}
+			ctx = context.WithValue(ctx, removalOnlyKey{}, kept)
+		}
+		h(w, r.WithContext(ctx), res)
 	}
 }
 

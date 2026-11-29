@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -75,29 +76,51 @@ func TestElicitationAnswerFailureIsNotAudited(t *testing.T) {
 	}
 }
 
-// A browser that leaves after the Agent got the answer must not take the row with it: the Agent
-// has already handed the answer to the held call, so the call goes ahead whatever the tab does.
-// The Agent answers only after the CP has seen the disconnect on the request's own context, so the
-// order the bug needs does not depend on timing.
-func TestElicitationAnswerIsAuditedWhenTheBrowserLeavesFirst(t *testing.T) {
-	cfg, mux := smokeEnvWith(t, allRouteSwitches(t)...)
-	mgr := cfg.mgr
-	ctx := context.Background()
-	const answerPath = "/api/mcp-elicitations/answer"
+const elicitAnswerPath = "/api/mcp-elicitations/answer"
 
-	got, release := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
-	letGo := func() { releaseOnce.Do(func() { close(release) }) }
+// elicitAnswerBody is a valid answer, as the real Agent reads it.
+const elicitAnswerBody = `{"id":"e1","action":"accept"}`
+
+// elicitRelay is the answer route behind a fake Agent that holds its reply until released.
+type elicitRelay struct {
+	mgr         *manager
+	mv          store.MembershipView
+	cp          *httptest.Server
+	hits        atomic.Int64
+	got         chan struct{} // closed once the Agent has read a valid answer in full
+	agentCtxEnd chan struct{} // closed when the Agent's request context ends
+	seen        chan struct{} // closed when the CP's request context for the answer ended
+	handlerDone chan struct{} // closed when the CP's handler for the answer returned
+	release     func()
+	leave       context.CancelFunc
+	rctx        context.Context
+}
+
+func newElicitRelay(t *testing.T) *elicitRelay {
+	t.Helper()
+	cfg, mux := smokeEnvWith(t, allRouteSwitches(t)...)
+	e := &elicitRelay{mgr: cfg.mgr, got: make(chan struct{}), agentCtxEnd: make(chan struct{}),
+		seen: make(chan struct{}), handlerDone: make(chan struct{})}
+	ctx := context.Background()
+	release := make(chan struct{})
+	var once sync.Once
+	e.release = func() { once.Do(func() { close(release) }) }
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/mcp-elicitations/answer" {
 			_, _ = w.Write([]byte(`{}`))
 			return
 		}
-		_, _ = io.Copy(io.Discard, r.Body) // the whole answer is read: the held call has it
-		close(got)
+		e.hits.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != elicitAnswerBody {
+			http.Error(w, "unreadable answer", http.StatusBadRequest)
+			return
+		}
+		close(e.got)
 		select {
 		case <-release:
 		case <-r.Context().Done():
+			close(e.agentCtxEnd)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -105,25 +128,24 @@ func TestElicitationAnswerIsAuditedWhenTheBrowserLeavesFirst(t *testing.T) {
 	}))
 	t.Cleanup(agent.Close)
 
-	id := mgr.resolveIdentity(httptest.NewRequest(http.MethodGet, "/", nil))
-	_, mv, aerr := mgr.resolveMembership(ctx, id.key, id.email, "")
+	id := e.mgr.resolveIdentity(httptest.NewRequest(http.MethodGet, "/", nil))
+	_, mv, aerr := e.mgr.resolveMembership(ctx, id.key, id.email, "")
 	if aerr != nil {
 		t.Fatalf("resolve membership: %v", aerr)
 	}
+	e.mv = mv
 	ws := store.Workspace{ID: "ws-elicit", TenantID: mv.TenantID, MembershipID: mv.MembershipID,
 		ContainerName: "relay", Network: "n", DataDir: "d", AgentPort: "1", AgentToken: "t",
 		State: "running", CreatedAt: store.NowTS()}
-	if err := mgr.store.CreateWorkspace(ctx, ws); err != nil {
+	if err := e.mgr.store.CreateWorkspace(ctx, ws); err != nil {
 		t.Fatalf("create workspace: %v", err)
 	}
 	var built atomic.Int64
-	mgr.rtFactory = countingRuntimeFactory{endpoint: agent.URL, built: &built}
+	e.mgr.rtFactory = countingRuntimeFactory{endpoint: agent.URL, built: &built}
 
-	// The CP's mux behind a wrapper that watches the request's original context and frees the
-	// Agent only once it is done, then reports when the handler has returned.
-	seen, handlerDone := make(chan struct{}), make(chan struct{})
-	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != answerPath {
+	// The CP's mux behind a wrapper that watches the request's original context.
+	e.cp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != elicitAnswerPath {
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -131,71 +153,121 @@ func TestElicitationAnswerIsAuditedWhenTheBrowserLeavesFirst(t *testing.T) {
 		go func() {
 			select {
 			case <-r.Context().Done():
-				close(seen)
-				letGo()
+				close(e.seen)
 			case <-finished:
 			}
 		}()
 		mux.ServeHTTP(w, r)
 		close(finished)
-		close(handlerDone)
+		close(e.handlerDone)
 	}))
-	rctx, leave := context.WithCancel(ctx)
-	// Cleanups run last-in first-out: the client leaves and the Agent is freed before the
-	// servers close, so a failure before the release cannot leave Close waiting on a handler.
-	t.Cleanup(cp.Close)
-	t.Cleanup(func() { leave(); letGo() })
+	e.rctx, e.leave = context.WithCancel(ctx)
+	// Last in, first out: the client leaves and the Agent is freed before the servers close,
+	// so a failure before the release cannot leave Close waiting on a handler.
+	t.Cleanup(e.cp.Close)
+	t.Cleanup(func() { e.leave(); e.release() })
+	return e
+}
 
+// send posts the answer from a goroutine; the returned channel yields the CP's status (0: none).
+func (e *elicitRelay) send(t *testing.T) <-chan int {
+	t.Helper()
+	status := make(chan int, 1)
 	go func() {
-		req := relayProbeRequest(t, rctx, cp.URL, http.MethodPost, answerPath, answerPath)
-		if resp, err := cp.Client().Do(req); err == nil {
+		req := relayProbeRequest(t, e.rctx, e.cp.URL, http.MethodPost, elicitAnswerPath, elicitAnswerPath)
+		req.Body = io.NopCloser(strings.NewReader(elicitAnswerBody))
+		req.ContentLength = int64(len(elicitAnswerBody))
+		req.GetBody = nil
+		code := 0
+		if resp, err := e.cp.Client().Do(req); err == nil {
+			code = resp.StatusCode
 			resp.Body.Close()
 		}
+		status <- code
 	}()
-	select {
-	case <-got:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the Agent never got the answer")
-	}
-	leave()
-	select {
-	case <-seen:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the CP never saw the browser leave")
-	}
-	select {
-	case <-handlerDone:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the relay handler never returned")
-	}
+	return status
+}
 
-	rows, err := mgr.store.ListAuditByTenant(ctx, mv.TenantID, 100)
+func waitElicit(t *testing.T, what string, ch <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timed out: %s", what)
+	}
+}
+
+func (e *elicitRelay) rows(t *testing.T) []store.AuditLog {
+	t.Helper()
+	rows, err := e.mgr.store.ListAuditByTenant(context.Background(), e.mv.TenantID, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return rows
+}
+
+// A browser that leaves after the Agent got the answer must not take the row with it: the Agent
+// has already handed the answer to the held call, so the call goes ahead whatever the tab does.
+// The Agent answers only after the CP has seen the disconnect on the request's own context, so the
+// order the bug needs does not depend on timing.
+func TestElicitationAnswerIsAuditedWhenTheBrowserLeavesFirst(t *testing.T) {
+	e := newElicitRelay(t)
+	e.send(t)
+	waitElicit(t, "the Agent never got the answer", e.got)
+	e.leave()
+	waitElicit(t, "the CP never saw the browser leave", e.seen)
+	e.release()
+	waitElicit(t, "the relay handler never returned", e.handlerDone)
+
+	rows := e.rows(t)
 	if len(rows) != 1 || rows[0].Action != "mcp.elicitation" || rows[0].Target != "mcp-gmail1 send_mail" ||
 		rows[0].Detail != "accept session=fix-mail" {
 		t.Fatalf("audit rows %+v", rows)
 	}
 }
 
-// Removing the member still ends a relay that outlives its browser: the signed answer must not
-// reach the Agent after the membership is gone.
+// Removing the member ends a relay that outlives its browser, through the real route: the held
+// request to the Agent is cancelled and nothing is audited.
 func TestElicitationAnswerIsCancelledByMemberRemoval(t *testing.T) {
+	e := newElicitRelay(t)
+	e.send(t)
+	waitElicit(t, "the Agent never got the answer", e.got)
+	e.leave()
+	waitElicit(t, "the CP never saw the browser leave", e.seen)
+	if err := e.mgr.store.SetMembershipStatus(context.Background(), e.mv.MembershipID, "removed"); err != nil {
+		t.Fatal(err)
+	}
+	e.mgr.memberConns.cancel(e.mv.MembershipID)
+	waitElicit(t, "the request to the Agent was not cancelled", e.agentCtxEnd)
+	waitElicit(t, "the relay handler never returned", e.handlerDone)
+	if rows := e.rows(t); len(rows) != 0 {
+		t.Fatalf("audit rows %+v", rows)
+	}
+}
+
+// A removal that is already committed when the request arrives never reaches the Agent.
+func TestElicitationAnswerIsRefusedAfterMemberRemoval(t *testing.T) {
+	e := newElicitRelay(t)
+	if err := e.mgr.store.SetMembershipStatus(context.Background(), e.mv.MembershipID, "removed"); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-e.send(t); code == http.StatusOK || e.hits.Load() != 0 || len(e.rows(t)) != 0 {
+		t.Fatalf("status %d, agent hits %d, rows %+v", code, e.hits.Load(), e.rows(t))
+	}
+}
+
+// One lock covers both contexts of a detached track, so a removal never ends only one of them,
+// and a disconnect ends only the first.
+func TestMemberConnTrackBothIsOneFiling(t *testing.T) {
 	var reg memberConnRegistry
 	browser, leave := context.WithCancel(context.Background())
-	tracked, untrack := reg.track(browser, "m1")
+	ctx, kept, untrack := reg.trackBoth(browser, true, "m1")
 	defer untrack()
-	kept, untrackKept := reg.track(context.WithoutCancel(browser), "m1")
-	defer untrackKept()
-	r := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.WithValue(tracked, removalOnlyKey{}, kept))
-
 	leave()
-	if err := removalOnlyContext(r).Err(); err != nil {
-		t.Fatalf("a browser leaving cancelled the detached context: %v", err)
+	if ctx.Err() == nil || kept.Err() != nil {
+		t.Fatalf("after a disconnect: ctx %v, kept %v", ctx.Err(), kept.Err())
 	}
-	reg.cancel("m1")
-	if removalOnlyContext(r).Err() == nil {
-		t.Fatal("a member removal did not cancel the detached context")
+	if n := reg.cancel("m1"); n != 1 || kept.Err() == nil {
+		t.Fatalf("a removal ended %d filings, kept %v", n, kept.Err())
 	}
 }
