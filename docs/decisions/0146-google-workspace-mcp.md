@@ -384,8 +384,9 @@ a sentence without one still records the kind. The bytes the CLI gets are unchan
 a later success of the same request (method, and tool for `tools/call`). The connection test's authenticated
 `tools/list` reads the same shapes.
 
-New sessions dropping the server at `tools/list`: the relay forwards Google's answer to that request
-verbatim, so what the CLI drops on is Google's own reply to the listing (not reproducible offline; the
-unauthenticated listing the Console test used first is unaffected by the disabled service). `tools/list` is a
-keyed request like any other, so the same reading records the refusal there. Not covered: a non-200 answer
-other than the 403.
+New sessions dropping the server at `tools/list`: the actual cause is not established (initialize and the
+client's own list handling were not ruled out; Google's reply to that request is not reproducible offline).
+`tools/list` is a keyed request like any other, so if Google answers it in one of the shapes above the same
+reading records the refusal there. The sentence is matched whole from the start of the text, with the service
+taken only from the console URL that follows "Enable it by visiting". Not covered: a non-200 answer other than
+the 403.

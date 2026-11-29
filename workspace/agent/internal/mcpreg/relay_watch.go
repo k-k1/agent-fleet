@@ -68,9 +68,13 @@ type respWatch struct {
 	// disabledService when it carried a well formed host.
 	disabled        bool
 	disabledService string
-	observe         bool
-	stream          bool
-	plain           bytes.Buffer
+	// classify turns the disabled-service reading on (a Google server only); onAnswered runs once,
+	// as soon as the response for id has been read, so the outcome is recorded before the stream ends.
+	classify   bool
+	onAnswered func()
+	observe    bool
+	stream     bool
+	plain      bytes.Buffer
 	// guardElicit: the call is a tools/call of a definition the relay holds confirmations for, and
 	// not one it can hold (its client speaks an older revision). elicitAsked: the server then sent
 	// the client an elicitation request (a JSON-RPC request with an id) on the stream.
@@ -185,7 +189,12 @@ func (w *respWatch) dispatch() {
 	if (hasResult || hasError) && sameJSONID(vals["id"], w.id) {
 		w.answered = true
 		w.succeeded = hasResult && !hasError && resultSucceeded(vals["result"])
-		w.disabledService, w.disabled = disabledAnswer(vals["error"], vals["result"])
+		if w.classify && !w.succeeded {
+			w.disabledService, w.disabled = disabledAnswer(vals["error"], vals["result"])
+		}
+		if w.onAnswered != nil {
+			w.onAnswered()
+		}
 	}
 }
 
@@ -202,7 +211,12 @@ func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 			_, hasResult := vals["result"]
 			_, hasError := vals["error"]
 			w.succeeded = hasResult && !hasError && resultSucceeded(vals["result"])
-			w.disabledService, w.disabled = disabledAnswer(vals["error"], vals["result"])
+			if w.classify && !w.succeeded {
+				w.disabledService, w.disabled = disabledAnswer(vals["error"], vals["result"])
+			}
+			if w.onAnswered != nil {
+				w.onAnswered()
+			}
 		}
 		return
 	}

@@ -419,34 +419,38 @@ func refusalOf(serverID string, resp *http.Response, key, gen, resource string) 
 // or as a JSON-RPC error. The relay only reads such an answer to record the refusal; the bytes the
 // CLI gets are the upstream's own. Nothing but the service host is taken from the text, and only
 // for a Google server (the caller checks), because the sentence is free text anyone can write.
+// The sentence is matched whole, from the start of the text: "<Product> API has not been used in
+// project <n> before or it is disabled." and, right after "Enable it by visiting", the console URL
+// that carries the service host. A text that merely quotes the phrase, or names other hosts, is not
+// it. An isError text with exactly this wording cannot be told from Google's, which is accepted.
 var (
-	disabledPhraseRe  = regexp.MustCompile(`(?i)has not been used in project \S+ before or it is disabled`)
-	disabledURLRe     = regexp.MustCompile(`console\.developers\.google\.com/apis/api/([a-z0-9][a-z0-9.-]{0,100}\.googleapis\.com)/overview`)
-	disabledHostRe    = regexp.MustCompile(`(?:^|[^A-Za-z0-9.-])([a-z0-9][a-z0-9-]{0,60}\.googleapis\.com)(?:\.?$|\.?[^A-Za-z0-9.-])`)
-	maxDisabledText   = 4 << 10
-	disabledReasonSet = map[string]bool{"SERVICE_DISABLED": true, "API_DISABLED": true}
+	disabledSentenceRe = regexp.MustCompile(`^\s*[A-Za-z0-9 ._()-]{1,80} API has not been used in project \S+ before or it is disabled\.`)
+	disabledURLRe      = regexp.MustCompile(`Enable it by visiting https://console\.developers\.google\.com/apis/api/([a-z0-9][a-z0-9.-]{0,100}\.googleapis\.com)/overview`)
 )
 
+const maxDisabledText = 4 << 10
+
+var disabledReasonSet = map[string]bool{"SERVICE_DISABLED": true, "API_DISABLED": true}
+
 // disabledText reports whether s is Google's disabled-service sentence and names the service host
-// it carries (empty when it names none that is well formed).
+// its console URL carries (empty when it names none that is well formed).
 func disabledText(s string) (service string, ok bool) {
 	if len(s) > maxDisabledText {
 		s = s[:maxDisabledText]
 	}
-	if !disabledPhraseRe.MatchString(s) {
+	if !disabledSentenceRe.MatchString(s) {
 		return "", false
 	}
-	for _, re := range []*regexp.Regexp{disabledURLRe, disabledHostRe} {
-		if m := re.FindStringSubmatch(s); m != nil && serviceHostRe.MatchString(m[1]) {
-			return m[1], true
-		}
+	if m := disabledURLRe.FindStringSubmatch(s); m != nil && serviceHostRe.MatchString(m[1]) {
+		return m[1], true
 	}
 	return "", true
 }
 
 // disabledAnswer reads the members of a JSON-RPC message (error, result) for Google's
 // disabled-service answer: an error object carrying a Google ErrorInfo with the SERVICE_DISABLED
-// reason or the sentence in its message, or a tool result with isError whose text is the sentence.
+// reason or the sentence as its message, or a tool result with isError whose text is the sentence.
+// A result is decoded past its top-level isError only when that is true.
 func disabledAnswer(errObj, result json.RawMessage) (service string, ok bool) {
 	if len(errObj) > 0 {
 		var e struct {
@@ -488,14 +492,19 @@ func disabledAnswer(errObj, result json.RawMessage) (service string, ok bool) {
 		}
 		return disabledText(e.Message)
 	}
-	var tr struct {
+	var flag struct {
 		IsError bool `json:"isError"`
+	}
+	if len(result) == 0 || json.Unmarshal(result, &flag) != nil || !flag.IsError {
+		return "", false
+	}
+	var tr struct {
 		Content []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		} `json:"content"`
 	}
-	if len(result) == 0 || json.Unmarshal(result, &tr) != nil || !tr.IsError {
+	if json.Unmarshal(result, &tr) != nil {
 		return "", false
 	}
 	for _, c := range tr.Content {

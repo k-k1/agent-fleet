@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,18 +25,19 @@ var jsonrpcDisabledAnswers = map[string]string{
 	"error message": `{"jsonrpc":"2.0","id":7,"error":{"code":403,"message":"` + disabledSentence + `"}}`,
 }
 
-// settled waits for the relay to finish what it does after the answer has gone out, then reports
-// whether the server shows a refusal.
-func refusalShown(t *testing.T, want bool) *Refusal {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		r := LastRefusal(relayTestID)
-		if (r != nil) == want || time.Now().After(deadline) {
-			return r
-		}
-		time.Sleep(5 * time.Millisecond)
+// relayOnce sends one request through the relay handler and returns when it has finished, so what
+// the relay records after the answer is already in place (or provably not).
+func (e *relayEnv) relayOnce(body string) (int, string) {
+	e.t.Helper()
+	req := httptest.NewRequest(http.MethodPost, relayPath(), strings.NewReader(body))
+	req.Host = strings.TrimPrefix(e.base, "http://")
+	req.Header.Set(RelayKeyHeader, e.key)
+	for k, v := range sseHeaders {
+		req.Header.Set(k, v)
 	}
+	rec := httptest.NewRecorder()
+	serveRelay(rec, req, e.key)
+	return rec.Code, rec.Body.String()
 }
 
 func TestAnswerReadingOfADisabledServiceNamesOnlyTheHost(t *testing.T) {
@@ -44,16 +46,19 @@ func TestAnswerReadingOfADisabledServiceNamesOnlyTheHost(t *testing.T) {
 		svc            string
 		ok             bool
 	}{
-		"text with url":    {"", `{"isError":true,"content":[{"type":"text","text":"` + disabledSentence + `"}]}`, "docsmcp.googleapis.com", true},
-		"text host only":   {"", `{"isError":true,"content":[{"type":"text","text":"X API has not been used in project 1 before or it is disabled. See sheets.googleapis.com"}]}`, "sheets.googleapis.com", true},
-		"text no host":     {"", `{"isError":true,"content":[{"type":"text","text":"X API has not been used in project 1 before or it is disabled."}]}`, "", true},
-		"foreign host":     {"", `{"isError":true,"content":[{"type":"text","text":"X API has not been used in project 1 before or it is disabled. Visit evil.example/apis/api/x.googleapis.com.evil.example/overview"}]}`, "", true},
-		"not an error":     {"", `{"isError":false,"content":[{"type":"text","text":"` + disabledSentence + `"}]}`, "", false},
-		"other isError":    {"", `{"isError":true,"content":[{"type":"text","text":"Google Slides API has not been used"}]}`, "", false},
-		"ErrorInfo other":  {`{"details":[{"@type":"google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED","domain":"googleapis.com"}]}`, "", "", false},
-		"ErrorInfo domain": {`{"details":[{"@type":"google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"evil.example","metadata":{"service":"x.googleapis.com"}}]}`, "", "", false},
-		"ErrorInfo":        {`{"details":[{"@type":"google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com","metadata":{"service":"x.googleapis.com"}}]}`, "", "x.googleapis.com", true},
-		"bad metadata":     {`{"details":[{"@type":"google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com","metadata":{"service":"evil.example"}}]}`, "", "", true},
+		"text with url":          {"", `{"isError":true,"content":[{"type":"text","text":"` + disabledSentence + `"}]}`, "docsmcp.googleapis.com", true},
+		"text host only":         {"", `{"isError":true,"content":[{"type":"text","text":"X API has not been used in project 1 before or it is disabled. See sheets.googleapis.com"}]}`, "", true},
+		"text no host":           {"", `{"isError":true,"content":[{"type":"text","text":"X API has not been used in project 1 before or it is disabled."}]}`, "", true},
+		"other host in url":      {"", `{"isError":true,"content":[{"type":"text","text":"X API has not been used in project 1 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/x.googleapis.com.evil.example/overview"}]}`, "", true},
+		"quoted in other data":   {"", `{"isError":true,"content":[{"type":"text","text":"could not read: \"X API has not been used in project 1 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/docsmcp.googleapis.com/overview\""}]}`, "", false},
+		"quoted in other error":  {`{"message":"failed to parse input: Docs MCP API has not been used in project 1 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/docsmcp.googleapis.com/overview"}`, "", "", false},
+		"unrelated host in text": {"", `{"isError":true,"content":[{"type":"text","text":"copied from drive.googleapis.com: X API has not been used in project 1 before or it is disabled."}]}`, "", false},
+		"not an error":           {"", `{"isError":false,"content":[{"type":"text","text":"` + disabledSentence + `"}]}`, "", false},
+		"other isError":          {"", `{"isError":true,"content":[{"type":"text","text":"Google Slides API has not been used"}]}`, "", false},
+		"ErrorInfo other":        {`{"details":[{"@type":"google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED","domain":"googleapis.com"}]}`, "", "", false},
+		"ErrorInfo domain":       {`{"details":[{"@type":"google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"evil.example","metadata":{"service":"x.googleapis.com"}}]}`, "", "", false},
+		"ErrorInfo":              {`{"details":[{"@type":"google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com","metadata":{"service":"x.googleapis.com"}}]}`, "", "x.googleapis.com", true},
+		"bad metadata":           {`{"details":[{"@type":"google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com","metadata":{"service":"evil.example"}}]}`, "", "", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			svc, ok := disabledAnswer([]byte(tc.errObj), []byte(tc.result))
@@ -87,12 +92,15 @@ func TestRelayRecordsAJSONRPCDisabledServiceAnswer(t *testing.T) {
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = io.WriteString(w, reply)
 				}))
-				resp := e.do(http.MethodPost, relayPath(), strings.NewReader(elicitCallBody), sseHeaders)
-				b := readAll(t, resp)
-				if resp.StatusCode != http.StatusOK || !strings.Contains(b, strings.TrimPrefix(answer, "{")[:20]) {
-					t.Fatalf("the CLI got HTTP %d %q, want Google's answer unchanged", resp.StatusCode, b)
+				want := answer
+				if sse {
+					want = "event: message\ndata: " + answer + "\n\n"
 				}
-				got := refusalShown(t, true)
+				code, b := e.relayOnce(elicitCallBody)
+				if code != http.StatusOK || b != want {
+					t.Fatalf("the CLI got HTTP %d %q, want Google's answer unchanged %q", code, b, want)
+				}
+				got := LastRefusal(relayTestID)
 				if got == nil || got.Kind != RefusalServiceDisabled || got.At == 0 {
 					t.Fatalf("last refusal = %+v", got)
 				}
@@ -104,8 +112,8 @@ func TestRelayRecordsAJSONRPCDisabledServiceAnswer(t *testing.T) {
 				}
 
 				disabled.Store(false)
-				readAll(t, e.do(http.MethodPost, relayPath(), strings.NewReader(elicitCallBody), sseHeaders))
-				if refusalShown(t, false) != nil {
+				e.relayOnce(elicitCallBody)
+				if LastRefusal(relayTestID) != nil {
 					t.Error("a later success did not clear the refusal")
 				}
 			})
@@ -113,8 +121,8 @@ func TestRelayRecordsAJSONRPCDisabledServiceAnswer(t *testing.T) {
 	}
 }
 
-// tools/list is a keyed request like any other: the answer that makes a CLI drop the server at
-// session start is recorded too.
+// tools/list is a keyed request like any other, so a disabled-service answer to it is recorded too.
+// Whether that is the answer behind a CLI dropping the server at session start is not established.
 func TestRelayRecordsADisabledServiceAnswerToToolsList(t *testing.T) {
 	asGoogle(t)
 	clearRefusal(relayTestID)
@@ -122,47 +130,73 @@ func TestRelayRecordsADisabledServiceAnswerToToolsList(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, strings.Replace(jsonrpcDisabledAnswers["error ErrorInfo"], `"id":7`, `"id":5`, 1))
 	}))
-	readAll(t, e.do(http.MethodPost, relayPath(), strings.NewReader(`{"jsonrpc":"2.0","id":5,"method":"tools/list"}`), sseHeaders))
-	if r := refusalShown(t, true); r == nil || r.Kind != RefusalServiceDisabled {
+	e.relayOnce(`{"jsonrpc":"2.0","id":5,"method":"tools/list"}`)
+	if r := LastRefusal(relayTestID); r == nil || r.Kind != RefusalServiceDisabled {
 		t.Fatalf("last refusal = %+v", r)
 	}
 }
 
 // What is not Google's disabled-service answer records nothing, and neither does the answer of a
-// server that is not at a Google host (the sentence is free text).
+// server that is not at a Google host (the sentence is free text), on JSON and a stream alike.
 func TestRelayIgnoresOtherJSONRPCAnswers(t *testing.T) {
 	other := map[string]string{
 		"other isError": `{"jsonrpc":"2.0","id":7,"result":{"isError":true,"content":[{"type":"text","text":"quota exceeded"}]}}`,
 		"other error":   `{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"bad params"}}`,
 		"plain":         `{"jsonrpc":"2.0","id":7,"result":{"content":[]}}`,
+		"quoted phrase": `{"jsonrpc":"2.0","id":7,"result":{"isError":true,"content":[{"type":"text","text":"cannot read \"Docs MCP API has not been used in project 1 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/docsmcp.googleapis.com/overview\""}]}}`,
+		"not google":    jsonrpcDisabledAnswers["isError result"],
 	}
 	for name, answer := range other {
-		t.Run(name, func(t *testing.T) {
-			asGoogle(t)
-			clearRefusal(relayTestID)
-			e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = io.WriteString(w, answer)
-			}))
-			readAll(t, e.do(http.MethodPost, relayPath(), strings.NewReader(elicitCallBody), sseHeaders))
-			time.Sleep(50 * time.Millisecond)
-			if r := LastRefusal(relayTestID); r != nil {
-				t.Fatalf("recorded %+v", r)
-			}
-		})
-	}
-	t.Run("not a Google host", func(t *testing.T) {
-		clearRefusal(relayTestID)
-		e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, jsonrpcDisabledAnswers["isError result"])
-		}))
-		readAll(t, e.do(http.MethodPost, relayPath(), strings.NewReader(elicitCallBody), sseHeaders))
-		time.Sleep(50 * time.Millisecond)
-		if r := LastRefusal(relayTestID); r != nil {
-			t.Fatalf("recorded %+v", r)
+		for _, sse := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: " json", true: " stream"}[sse], func(t *testing.T) {
+				if name != "not google" {
+					asGoogle(t)
+				}
+				clearRefusal(relayTestID)
+				e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+					if sse {
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = io.WriteString(w, "event: message\ndata: "+answer+"\n\n")
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, answer)
+				}))
+				e.relayOnce(elicitCallBody)
+				if r := LastRefusal(relayTestID); r != nil {
+					t.Fatalf("recorded %+v", r)
+				}
+			})
 		}
-	})
+	}
+}
+
+// The refusal is on the row as soon as the answer's event has gone by, while the upstream keeps the
+// stream open: a later close (or a break) neither delays it nor, after a newer success, revives it.
+func TestRelayRecordsAStreamedAnswerBeforeTheStreamEnds(t *testing.T) {
+	asGoogle(t)
+	clearRefusal(relayTestID)
+	release := make(chan struct{})
+	e := newRelayEnv(t, newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: message\ndata: "+jsonrpcDisabledAnswers["isError result"]+"\n\n")
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	defer close(release)
+	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(elicitCallBody), sseHeaders)
+	defer resp.Body.Close()
+	buf := make([]byte, 1)
+	if _, err := resp.Body.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for LastRefusal(relayTestID) == nil && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if r := LastRefusal(relayTestID); r == nil || r.Service != "docsmcp.googleapis.com" {
+		t.Fatalf("not recorded while the stream is open: %+v", r)
+	}
 }
 
 // The connection test's tools/list reads the same answers.
