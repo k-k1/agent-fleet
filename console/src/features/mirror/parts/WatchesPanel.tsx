@@ -311,7 +311,7 @@ export function WatchesPanel({
                 refEl
               )}
               {(chips.length > 0 || w.stale) && (
-                <span className={"mw-chips" + (w.stale ? " stale" : "")} title={seenTitle(w, now)}>
+                <span className={"mw-chips" + (w.stale ? " mw-stale" : "")} title={seenTitle(w, now)}>
                   {w.stale && <Icon name="warning" />}
                   {chips.map((c) => (
                     <span className={"mw-chip " + c.tone} key={c.key}>

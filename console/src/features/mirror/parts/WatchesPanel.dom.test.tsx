@@ -416,7 +416,7 @@ describe("WatchesPanel PR view (#5454)", () => {
   it("marks chips that could not be refreshed and says so in the tooltip", () => {
     mount([seen({ stale: true })]);
     const c = document.querySelector(".mw-chips")!;
-    expect(c.classList.contains("stale")).toBe(true);
+    expect(c.classList.contains("mw-stale")).toBe(true);
     expect(c.querySelector(".codicon-warning")).not.toBeNull();
     expect(c.getAttribute("title")).toBe(t("mirror.watch_seen_title_stale", { time: relTime("2026-11-12T09:55:00Z", now) }));
   });

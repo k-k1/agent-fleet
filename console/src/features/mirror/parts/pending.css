@@ -490,7 +490,7 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   display: flex;
   gap: 4px;
 }
-.mirror-watches .mw-chips.stale {
+.mirror-watches .mw-chips.mw-stale {
   align-items: center;
   color: var(--warn);
 }
