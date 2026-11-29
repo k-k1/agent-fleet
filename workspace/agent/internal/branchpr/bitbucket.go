@@ -357,7 +357,7 @@ func (b *bitbucket) checksFull(auth, repo string, pr int, head string) rollup {
 		repoPath(repo), head, bitbucketPageLen))
 	if err == nil {
 		r := rollupPages(pages, "", more)
-		r.readFailed = broke
+		r.readFailed = r.readFailed || broke
 		return r
 	}
 	if !errors.Is(err, errNotVisible) {
@@ -369,7 +369,7 @@ func (b *bitbucket) checksFull(auth, repo string, pr int, head string) rollup {
 		return rollup{readFailed: true}
 	}
 	r := rollupPages(pages, head, more)
-	r.readFailed = broke
+	r.readFailed = r.readFailed || broke
 	return r
 }
 

@@ -70,12 +70,14 @@ function parseChecks(v: unknown): WatchChecks | undefined {
   // checks) are not counts: they are left out with the total a progress figure would be drawn
   // from, rather than show "0/2 running" beside "1 failed".
   const consistent = total === undefined || (pending ?? 0) + (failed ?? 0) <= total;
+  // A result that includes unread checks is never "passed", whatever the sender said.
+  const partial = o.partial === true;
   return {
-    state: o.state as WatchChecks["state"],
+    state: (partial && o.state === "passed" ? "partial" : o.state) as WatchChecks["state"],
     ...(consistent && total ? { total } : {}),
     ...(consistent && pending ? { pending } : {}),
     ...(consistent && failed ? { failed } : {}),
-    ...(o.partial === true ? { partial: true } : {}),
+    ...(partial ? { partial: true } : {}),
   };
 }
 
@@ -104,7 +106,7 @@ export function watchChips(w: SessionWatch): { key: string; tone: ChipTone; text
         text:
           !c.partial && c.total && c.pending !== undefined
             ? tr("mirror.watch_chip_ci_running_n", { done: Math.max(0, c.total - c.pending), total: c.total })
-            : tr("mirror.watch_chip_ci_running"),
+            : tr(c.partial ? "mirror.watch_chip_ci_running_partial" : "mirror.watch_chip_ci_running"),
       });
       if (c.failed) out.push({ key: "ci-failed", tone: "bad", text: failedText(c.failed) });
     } else if (c.state === "failed") {

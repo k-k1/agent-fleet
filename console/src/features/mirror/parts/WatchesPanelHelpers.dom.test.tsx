@@ -74,6 +74,9 @@ describe("parseWatches", () => {
     expect(got[5].polledAt).toBeUndefined();
     expect(got[6].checks).toEqual({ state: "running" });
     expect(got[7].checks).toEqual({ state: "partial", partial: true });
+    // Unread checks are never a pass, whatever state the sender gave.
+    expect(parseWatches([{ id: "i", source: "github", types: [], checks: { state: "passed", partial: true } }])[0].checks)
+      .toEqual({ state: "partial", partial: true });
     expect(got[0].polledAt).toBeUndefined();
     expect(got[1].polledAt).toBeUndefined();
     expect(got[2]).toMatchObject({ polledAt: "2026-11-12T09:55:00+09:00", stale: true });

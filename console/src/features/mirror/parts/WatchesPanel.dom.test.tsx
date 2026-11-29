@@ -393,7 +393,7 @@ describe("WatchesPanel PR view (#5454)", () => {
     ]);
     const per = rows().map((r) => Array.from(r.querySelectorAll(".mw-chip")).map((c) => c.textContent));
     expect(per).toEqual([
-      [t("mirror.watch_chip_ci_running"), t("mirror.watch_chip_ci_failed_atleast", { count: 2 })],
+      [t("mirror.watch_chip_ci_running_partial"), t("mirror.watch_chip_ci_failed_atleast", { count: 2 })],
       [t("mirror.watch_chip_ci_failed_atleast", { count: 1 })],
       [t("mirror.watch_chip_ci_partial")],
     ]);

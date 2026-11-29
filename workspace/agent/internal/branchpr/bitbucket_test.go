@@ -924,3 +924,19 @@ func TestBitbucketLaterStatusPageFailureIsAReadFailure(t *testing.T) {
 		t.Fatalf("unread page: %+v", pr)
 	}
 }
+
+// A status list that answers 200 with a body that cannot be read is a failed read too: the
+// decode failure must survive the later-page bookkeeping.
+func TestBitbucketUnreadableStatusBodyIsAReadFailure(t *testing.T) {
+	b := &bbServer{
+		main:     map[string]string{"/2.0/repositories/w/r": "main"},
+		pulls:    map[string]string{"/2.0/repositories/w/r": `{"values":[` + bbPR(4, "OPEN", false, "a", "w/r") + `]}`},
+		statuses: map[string]string{"/2.0/repositories/w/r/commit/c0ffee4/statuses": `{"values":"not-an-array"}`},
+	}
+	c := newBBCache(t, b)
+	keys := []Key{{Repo: "w/r", Branch: "a"}}
+	c.Lookup(keys, time.Now())
+	if pr := c.Lookup(keys, time.Now())[keys[0]]; pr == nil || !pr.ChecksCount.ReadFailed || pr.Checks != "" {
+		t.Fatalf("an unreadable 200 body: %+v", pr)
+	}
+}
