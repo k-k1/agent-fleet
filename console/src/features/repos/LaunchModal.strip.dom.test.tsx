@@ -112,7 +112,9 @@ const settleSaves = () => {
 };
 // Waits for a condition instead of a fixed time: the dialog's retries are timers, and a fixed wait
 // fails when the worker stalls past it.
-const until = async (cond: () => boolean, ms = 8000) => {
+// Keep its total (at most 3 waits of `ms` per test) under the test timeout set on the callers, so a
+// failing condition ends the test through its `finally`, not by the runner abandoning it mid-poll.
+const until = async (cond: () => boolean, ms = 3000) => {
   const end = Date.now() + ms;
   while (!cond() && Date.now() < end) await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
   expect(cond()).toBe(true);
@@ -541,7 +543,7 @@ describe("a read that did not land", () => {
       prefsGate = null;
       serverPrefs = {};
     }
-  });
+  }, 15000);
 });
 
 describe("a save pending when the row opens", () => {
@@ -580,7 +582,7 @@ describe("a save pending when the row opens", () => {
       prefsGate = null;
       serverPrefs = {};
     }
-  });
+  }, 15000);
 });
 
 describe("a member default that is no longer registered", () => {
