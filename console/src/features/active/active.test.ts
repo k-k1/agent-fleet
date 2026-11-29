@@ -179,6 +179,15 @@ describe("activeGroups", () => {
     ]);
   });
 
+  it("keeps a clone named with @ under one heading with its worktrees while no list loaded (#5200)", () => {
+    const list = [s("clone", { repo: "app@team" }), s("wt", { repo: "app@team@wip-x" }), s("lone", { repo: "solo@x" })];
+    const groups = activeGroups(list, [], spaces, null, new Set(), undefined, false);
+    expect(groups.map((g) => [g.key, names(g.sessions).sort()]).sort()).toEqual([
+      ["c:app@team", ["clone", "wt"]],
+      ["c:solo", ["lone"]],
+    ]);
+  });
+
   it("names a space by its folder until the list knows it", () => {
     expect(activeGroups([s("sp", { space: "s9" })], [], spaces, null)[0].label).toBe("s9");
   });

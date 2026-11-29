@@ -223,9 +223,23 @@ function storedParent(s: Session, byFolder: Map<string, Repo>): string {
   return parent && byFolder.has(parent) ? parent : "";
 }
 
+/** The base working copy named by a place-less folder while no working-copy list is known. The
+ *  sessions' own folders stand in for the list: the longest "@" prefix that is another session's
+ *  folder is the parent, and a folder that is itself the parent of another session's folder is
+ *  a base, so a clone called "app@team" stays with its worktrees "app@team@wip-x". With no such
+ *  evidence the last "@" is cut, as before (a lone "app@team" is ambiguous and reads as a
+ *  worktree of "app"). */
+function guessedBase(folder: string, folders: ReadonlySet<string>): string {
+  for (let at = folder.lastIndexOf("@"); at > 0; at = folder.lastIndexOf("@", at - 1)) {
+    if (folders.has(folder.slice(0, at))) return folder.slice(0, at);
+  }
+  for (const f of folders) if (f.startsWith(folder + "@")) return folder;
+  return folder.includes("@") ? folder.slice(0, folder.lastIndexOf("@")) : folder;
+}
+
 // The space's name is looked up here rather than through the spaces store's helper: that
 // module reaches the api client, and this file has to stay loadable without a browser.
-function groupId(s: Session, byFolder: Map<string, Repo>, spaces: Space[], reposKnown: boolean): GroupId {
+function groupId(s: Session, byFolder: Map<string, Repo>, spaces: Space[], reposKnown: boolean, folders: ReadonlySet<string>): GroupId {
   const space = sessionSpace(s);
   if (space) return { key: "s:" + space, kind: "space", label: spaces.find((x) => x.folder === space)?.name || space, hint: space };
   const folder = sessionFolder(s);
@@ -244,7 +258,7 @@ function groupId(s: Session, byFolder: Map<string, Repo>, spaces: Space[], repos
   // yet, so the folder's base names the heading; it moves to the repository's own key once the
   // list arrives.
   if (!reposKnown && folder) {
-    const base = s.place ? storedParentName(s) || folder : folder.includes("@") ? folder.slice(0, folder.lastIndexOf("@")) : folder;
+    const base = s.place ? storedParentName(s) || folder : guessedBase(folder, folders);
     return { key: "c:" + base, kind: "repo", label: base, hint: base };
   }
   return { key: OTHER_GROUP, kind: "other", label: "", hint: "" };
@@ -268,9 +282,10 @@ export function activeGroups(
   queues: readonly QueueHeading[] = [],
 ): ActiveGroup[] {
   const byFolder = new Map(repos.map((r) => [r.name, r]));
+  const folders = new Set(sessions.map(sessionFolder).filter(Boolean));
   const members = new Map<string, { id: GroupId; sessions: Session[] }>();
   for (const s of activeScope(sessions, set, shown, repos, now)) {
-    const id = groupId(s, byFolder, spaces, reposKnown);
+    const id = groupId(s, byFolder, spaces, reposKnown, folders);
     const g = members.get(id.key) || { id, sessions: [] };
     g.sessions.push(s);
     members.set(id.key, g);
@@ -297,7 +312,7 @@ export function activeGroups(
   }
   const olderBy = new Map<string, number>();
   for (const s of olderStopped(sessions, set, shown, repos, now)) {
-    const key = groupId(s, byFolder, spaces, reposKnown).key;
+    const key = groupId(s, byFolder, spaces, reposKnown, folders).key;
     olderBy.set(key, (olderBy.get(key) || 0) + 1);
   }
   const out: ActiveGroup[] = [];
