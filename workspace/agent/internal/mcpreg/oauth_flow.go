@@ -55,6 +55,7 @@ const (
 	OAuthErrIssMissing       = "iss_missing"
 	OAuthErrTokenExchange    = "token_exchange_failed"
 	OAuthErrInternal         = "store_failed"
+	OAuthErrGroupChanged     = "grant_group_changed"
 	oauthStateTTL            = 10 * time.Minute
 	maxPendingAuth           = 128
 	oauthHTTPTimeout         = 15 * time.Second
@@ -109,6 +110,10 @@ type StartRequest struct {
 	Registration string `json:"registration,omitempty"`
 	// Scope replaces the challenge's scope for this request (a step-up).
 	Scope string `json:"scope,omitempty"`
+	// GrantGroup is the OAuthStatus.GrantGroup the Console acted on. When set, the start is
+	// refused with 409 grant_group_changed unless the server is still in that group and this
+	// sign-in would still be that group's. Empty: no check.
+	GrantGroup string `json:"grantGroup,omitempty"`
 }
 
 // StartResult is what the Console needs to open the authorization page and to say how the
@@ -596,6 +601,15 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	if !found {
 		return StartResult{}, oerr(http.StatusNotFound, OAuthErrNotFound, "no such MCP server")
 	}
+	if req.GrantGroup != "" {
+		data, derr := secrets.Load()
+		if derr != nil {
+			return StartResult{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
+		}
+		if e := groupMoved(req.GrantGroup, statusGroup(data, reg, now, findGrantFor(data, now))); e != nil {
+			return StartResult{}, e
+		}
+	}
 	// What discovery was given (where the server is, how it authenticates, which client) decides which
 	// authorization server was found: if any of it changed meanwhile, that answer is about another
 	// server and no authorization URL is made from it. Scopes alone may change; the latest is used.
@@ -654,6 +668,12 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 				members, group, scope, resources = all, grantGroup(d), sc, rs
 			}
 		}
+	}
+	// Discovery or the registration path may have led to another outcome than the group the
+	// member saw: another issuer, a forced path that is not the tenant's client, or a set that no
+	// longer fits one request, which would sign this server in alone.
+	if e := groupMoved(req.GrantGroup, groupDigest(group)); e != nil {
+		return StartResult{}, e
 	}
 	// A scope the Agent assembled from the server's challenge / PRM / AS metadata is
 	// remote input: refuse it as a caller-sent one would be, before any registration

@@ -92,8 +92,14 @@ func HandleOAuthDisconnect(w http.ResponseWriter, r *http.Request) {
 		writeMCPErr(w, err)
 		return
 	}
-	res, err := mcpreg.DisconnectOAuth(r.Context(), r.PathValue("id"))
+	// grantGroup (query): the group digest the Console saw; absent for an older Console.
+	res, err := mcpreg.DisconnectOAuthIn(r.Context(), r.PathValue("id"), r.URL.Query().Get("grantGroup"))
 	if err != nil {
+		var oe *mcpreg.OAuthError
+		if errors.As(err, &oe) {
+			writeOAuthErr(w, err)
+			return
+		}
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", "the secret store could not be written")
 		return
 	}

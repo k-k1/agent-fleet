@@ -23,6 +23,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync"
@@ -456,7 +457,26 @@ func statusGroup(data *secrets.Data, reg Registry, d ServerDef, g *secrets.MCPOA
 	if key == "" {
 		return ""
 	}
+	return groupDigest(key)
+}
+
+// groupDigest is a group key as the status publishes it.
+func groupDigest(key string) string {
+	if key == "" {
+		return ""
+	}
 	mac := hmac.New(sha256.New, statusGroupKey)
 	mac.Write([]byte(key))
 	return hex.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// groupMoved is the refusal for an action aimed at the grant group the Console showed (want, the
+// digest it read from the status) when the server is in another one now. An empty want is a caller
+// that sent no digest (an older Console): it gets today's behaviour, no check. A digest made by
+// another Agent process never matches, so a restart between the read and the call refuses too.
+func groupMoved(want, now string) *OAuthError {
+	if want == "" || want == now {
+		return nil
+	}
+	return oerr(http.StatusConflict, OAuthErrGroupChanged, "the shared sign-in group of this server changed; reopen the panel and try again")
 }

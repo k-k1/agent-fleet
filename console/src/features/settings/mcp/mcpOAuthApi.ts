@@ -24,7 +24,7 @@ export interface StartRefused {
 
 export async function startSignIn(
   id: string,
-  opts: { registration?: "dcr" | "cimd" | "preregistered"; scope?: string } = {},
+  opts: { registration?: "dcr" | "cimd" | "preregistered"; scope?: string; grantGroup?: string } = {},
 ): Promise<StartOk | StartRefused> {
   const res = await apiJSON(idPath(id) + "/start", "POST", opts);
   if (res && res.error) return { error: typeof res.error === "object" ? res.error : { message: String(res.error) } };
@@ -33,8 +33,10 @@ export async function startSignIn(
   return { authorizeUrl: url, issuer: String(res.issuer ?? ""), registration: asRegistration(res.registration) };
 }
 
-export async function disconnectOAuth(id: string): Promise<{ error?: ApiError | string }> {
-  const res = await apiJSON(idPath(id), "DELETE");
+// grantGroup: the status digest the member saw. The Agent refuses (409 grant_group_changed) when the
+// server is in another group by now; absent, there is no check.
+export async function disconnectOAuth(id: string, grantGroup?: string): Promise<{ error?: ApiError | string }> {
+  const res = await apiJSON(idPath(id) + (grantGroup ? `?grantGroup=${encodeURIComponent(grantGroup)}` : ""), "DELETE");
   return res && res.error ? { error: res.error } : {};
 }
 

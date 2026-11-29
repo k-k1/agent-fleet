@@ -1,7 +1,7 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOAuthBoard } from "./mcpOAuthBoard.tsx";
-import { errDetail, errText } from "../../../core/api/client.ts";
+import { errDetail, errText, type ApiError } from "../../../core/api/client.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
@@ -36,6 +36,9 @@ function openSignInTab(): Window | null {
   }
   return w;
 }
+
+// The Agent's refusal of an action aimed at a grant group the server has left (409).
+const isGroupChanged = (e: ApiError | string | undefined) => typeof e === "object" && e?.code === "grant_group_changed";
 
 // useOAuthFlow is the sign-in state of one OAuth server row (ADR 0119 P2): the Agent's status,
 // and the actions that change it. The row, its panel and the connection-test report share one
@@ -233,13 +236,20 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
           tab?.close();
           return;
         }
-        const r = await startSignIn(s.id, opts);
+        // The Agent checks the group again at the moment it acts: the re-read above narrows the
+        // window, the digest closes it.
+        const r = await startSignIn(s.id, guardGroup && shownGroup ? { ...opts, grantGroup: shownGroup } : opts);
         if (!alive.current) {
           tab?.close();
           return;
         }
         if ("error" in r) {
           tab?.close();
+          if (r.error.code === "grant_group_changed") {
+            toast(tr("mcp.oauth_group_changed"));
+            await refresh();
+            return;
+          }
           if (r.error.code === "client_id_needed" && r.error.issuer) {
             // A shared sign-in uses the tenant's client; the member's own client id belongs to one
             // server's own sign-in and is asked for on that server's panel only.
@@ -273,7 +283,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         setBusy(false);
       }
     },
-    [s.id, status, toast, tr, guardGroup, boardLoad, shownGroup, markPending],
+    [s.id, status, toast, tr, guardGroup, boardLoad, shownGroup, markPending, refresh],
   );
 
   const submitClient = useCallback(
@@ -319,7 +329,12 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
           return;
         }
       }
-      const r = await disconnectOAuth(s.id);
+      const r = await disconnectOAuth(s.id, guardGroup ? shownGroup : undefined);
+      if (isGroupChanged(r.error)) {
+        toast(tr("mcp.oauth_group_changed"));
+        await refresh();
+        return;
+      }
       if (r.error) {
         toast(tr("mcp.save_failed", { msg: errText(r.error) }));
         return;

@@ -22,8 +22,8 @@ import (
 // nothing the browser sent.
 
 type mcpClientAgentCall struct {
-	method, path string
-	body         map[string]string
+	method, path, query string
+	body                map[string]string
 }
 
 // mcpClientAgent answers the three OAuth routes of the Agent and records every call.
@@ -36,6 +36,7 @@ type mcpClientAgent struct {
 	startStatus, callbackStatus int
 	startBody, callbackBody     string
 	disconnectBody              string
+	disconnectStatus            int
 }
 
 func newMCPClientAgent(t *testing.T) *mcpClientAgent {
@@ -47,7 +48,7 @@ func newMCPClientAgent(t *testing.T) *mcpClientAgent {
 	}
 	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		c := mcpClientAgentCall{method: r.Method, path: r.URL.Path}
+		c := mcpClientAgentCall{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery}
 		_ = json.Unmarshal(b, &c.body)
 		a.mu.Lock()
 		a.calls = append(a.calls, c)
@@ -61,6 +62,9 @@ func newMCPClientAgent(t *testing.T) *mcpClientAgent {
 			w.WriteHeader(a.callbackStatus)
 			_, _ = w.Write([]byte(a.callbackBody))
 		case r.Method == http.MethodDelete:
+			if a.disconnectStatus != 0 {
+				w.WriteHeader(a.disconnectStatus)
+			}
 			_, _ = w.Write([]byte(a.disconnectBody))
 		case r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/connections/"):
 			_, _ = w.Write([]byte(`{}`)) // the Jira / Bitbucket token save
@@ -725,5 +729,75 @@ func TestMCPClientOAuthDisconnectEndsOpenSignIns(t *testing.T) {
 		if c.body["code"] != "" {
 			t.Error("the code was forwarded after the disconnect")
 		}
+	}
+}
+
+// The Console's grant group digest goes to the Agent as sent, on both calls, and is absent from
+// the Agent's request when the Console sent none (an older Console).
+func TestMCPClientOAuthPassesTheGrantGroupToTheAgent(t *testing.T) {
+	t.Parallel()
+	f := newMCPClientFixture(t)
+	if w, _ := f.start(t, f.alice, `{"grantGroup":"abc123"}`); w.Code != http.StatusOK {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	if w, _ := f.start(t, f.alice, `{}`); w.Code != http.StatusOK {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	starts := f.alice.agent.callsTo("/oauth/start")
+	if len(starts) != 2 || starts[0].body["grantGroup"] != "abc123" || starts[1].body["grantGroup"] != "" {
+		t.Fatalf("start bodies = %+v", starts)
+	}
+	if w, _ := f.start(t, f.alice, `{"grantGroup":"`+strings.Repeat("a", 129)+`"}`); w.Code != http.StatusBadRequest {
+		t.Errorf("an oversized digest: %d", w.Code)
+	}
+
+	del := func(query string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodDelete, "/api/mcp-servers/mcp-1/oauth"+query, nil)
+		r.SetPathValue("id", "mcp-1")
+		r = f.asMember(r, f.alice)
+		w := httptest.NewRecorder()
+		newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.handleMCPClientOAuthDisconnect)(w, r)
+		return w
+	}
+	if w := del("?grantGroup=abc%2B123"); w.Code != 200 {
+		t.Fatalf("disconnect: %d %s", w.Code, w.Body.String())
+	}
+	if w := del(""); w.Code != 200 {
+		t.Fatalf("disconnect: %d %s", w.Code, w.Body.String())
+	}
+	dels := f.alice.agent.callsTo("/oauth")
+	var queries []string
+	for _, c := range dels {
+		if c.method == http.MethodDelete {
+			queries = append(queries, c.query)
+		}
+	}
+	if len(queries) != 2 || queries[0] != "grantGroup=abc%2B123" || queries[1] != "" {
+		t.Errorf("agent queries = %q", queries)
+	}
+}
+
+// The Agent's grant_group_changed reaches the Console as a 409 with its code, from both calls, and
+// a refused disconnect neither drops open sign-ins nor is audited.
+func TestMCPClientOAuthRelaysGrantGroupChanged(t *testing.T) {
+	t.Parallel()
+	f := newMCPClientFixture(t)
+	body := `{"error":{"code":"grant_group_changed","message":"moved"}}`
+	f.alice.agent.startStatus, f.alice.agent.startBody = 409, body
+	w, _ := f.start(t, f.alice, `{"grantGroup":"abc"}`)
+	if w.Code != 409 || !strings.Contains(w.Body.String(), `"grant_group_changed"`) {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
+	f.alice.agent.disconnectStatus, f.alice.agent.disconnectBody = 409, body
+	r := httptest.NewRequest(http.MethodDelete, "/api/mcp-servers/mcp-1/oauth?grantGroup=abc", nil)
+	r.SetPathValue("id", "mcp-1")
+	r = f.asMember(r, f.alice)
+	dw := httptest.NewRecorder()
+	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.handleMCPClientOAuthDisconnect)(dw, r)
+	if dw.Code != 409 || !strings.Contains(dw.Body.String(), `"grant_group_changed"`) {
+		t.Fatalf("disconnect: %d %s", dw.Code, dw.Body.String())
+	}
+	if n := len(mcpClientAuditRows(t, f.st)); n != 0 {
+		t.Errorf("audit rows = %d, want 0", n)
 	}
 }

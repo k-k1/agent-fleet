@@ -832,10 +832,20 @@ type DisconnectResult struct {
 // of its group: they hold the same tokens.
 var disconnectSelected func() // test seam after selection, before taking the locks
 
-func DisconnectOAuth(ctx context.Context, serverID string) (res DisconnectResult, err error) {
+func DisconnectOAuth(ctx context.Context, serverID string) (DisconnectResult, error) {
+	return DisconnectOAuthIn(ctx, serverID, "")
+}
+
+// DisconnectOAuthIn is DisconnectOAuth for a caller that saw the server under the grant group
+// whose status digest is wantGroup: when the server is in another group now, it refuses with 409
+// grant_group_changed and removes nothing. Empty wantGroup: no check.
+func DisconnectOAuthIn(ctx context.Context, serverID, wantGroup string) (res DisconnectResult, err error) {
 	data, reg, d, lerr := grantLoad(serverID)
 	if lerr != nil {
 		return DisconnectResult{ServerID: serverID}, lerr
+	}
+	if e := groupMoved(wantGroup, statusGroup(data, reg, d, findGrantFor(data, d))); e != nil {
+		return DisconnectResult{ServerID: serverID}, e
 	}
 	// What the upstream refused is kept only while the sign-in it concerned exists (memory only, never
 	// stored): ending the sign-in forgets it for every server of a shared grant.

@@ -26,6 +26,8 @@ interface Fake {
   stepUps: Record<string, string>;
   probe: Record<string, unknown>;
   holdClient?: Promise<void>;
+  // The next start / DELETE answers 409 grant_group_changed (a tenant fetch landed after the re-read).
+  groupMoves?: boolean;
 }
 let fake: Fake;
 const toasts: string[] = [];
@@ -81,12 +83,16 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
       await fake.holdClient;
       return {};
     }
+    if (fake.groupMoves && (path.endsWith("/oauth/start") || (method === "DELETE" && path.includes("/oauth")))) {
+      fake.groupMoves = false;
+      return { error: { code: "grant_group_changed" } };
+    }
     if (path.endsWith("/oauth/start") && fake.startNeedsClient) {
       fake.startNeedsClient = false;
       return { error: { code: "client_id_needed", issuer: "https://as.example.com" } };
     }
     if (path.endsWith("/oauth/start")) return { authorize_url: "https://as.example.com/authorize", issuer: "https://as.example.com", registration: "tenant" };
-    if (method === "DELETE" && path.endsWith("/oauth")) {
+    if (method === "DELETE" && path.includes("/oauth")) {
       fake.granted = false;
       return { hadGrant: true };
     }
@@ -208,7 +214,7 @@ describe("a shared sign-in", () => {
     expect(diff(rowOf("A"))).toBeNull();
 
     await click(button(rowB, "Approve the extra permission"));
-    expect(starts()).toEqual([{ method: "POST", path: "api/mcp-servers/b/oauth/start", body: { scope: "s:a s:new" } }]);
+    expect(starts()).toEqual([{ method: "POST", path: "api/mcp-servers/b/oauth/start", body: { scope: "s:a s:new", grantGroup: "grp-g1" } }]);
     fake.covers = ["a", "b"];
     await returnToTab();
     expect(rowOf("B")).toBe(rowB); // not remounted
@@ -223,7 +229,7 @@ describe("a shared sign-in", () => {
     expect(groupPanel().getAttribute("data-state")).toBe("connected");
     fake.reads.length = 0;
     await click(button(groupPanel(), "Disconnect"));
-    expect(deletes().map((c) => c.path)).toEqual(["api/mcp-servers/a/oauth"]);
+    expect(deletes().map((c) => c.path)).toEqual(["api/mcp-servers/a/oauth?grantGroup=grp-g1"]);
     expect(groupPanel().getAttribute("data-state")).toBe("not_signed_in");
     expect(new Set(fake.reads)).toEqual(new Set(["a", "b", "solo"]));
   });
@@ -265,6 +271,41 @@ describe("a shared sign-in", () => {
 });
 
 describe("the group on screen is the one acted on", () => {
+  it("Sign in sends the group digest it saw, and a plain row sends none", async () => {
+    fake.servers = [def("a"), def("b"), def("solo", { group: "" })];
+    await mount();
+    await click(button(groupPanel(), "Sign in"));
+    expect(starts()[0]!.body.grantGroup).toBe("grp-g1");
+    await click(button(rowOf("SOLO"), "Sign in"));
+    expect(starts()[1]!.body.grantGroup).toBeUndefined();
+  });
+
+  it("an Agent refusal after the re-read (grant_group_changed) shows the notice and re-reads", async () => {
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    await mount();
+    fake.groupMoves = true;
+    fake.reads.length = 0;
+    await click(button(groupPanel(), "Disconnect"));
+    expect(toasts.join("\n")).toContain("changed");
+    expect(toasts.join("\n")).not.toContain("disconnected");
+    expect(fake.reads.length).toBeGreaterThan(0);
+    expect(groupPanel().getAttribute("data-state")).toBe("connected");
+  });
+
+  it("a start the Agent refuses with grant_group_changed opens no sign-in page and says so", async () => {
+    await mount();
+    fake.groupMoves = true;
+    fake.reads.length = 0;
+    tab.location.href = "";
+    tab.close.mockClear();
+    await click(button(groupPanel(), "Sign in"));
+    expect(toasts.join("\n")).toContain("changed");
+    expect(tab.location.href).toBe("");
+    expect(tab.close).toHaveBeenCalled();
+    expect(fake.reads.length).toBeGreaterThan(0);
+  });
+
   it("a member moved to another group by a tenant fetch is re-read, and a stale panel's Disconnect is refused", async () => {
     // a and b share g1; c and d share g2.
     fake.servers = [def("a"), def("b"), def("c", { group: "g2" }), def("d", { group: "g2" })];
@@ -539,7 +580,7 @@ describe("a step-up is one server's", () => {
     expect(own.textContent).toContain("wide:mail");
     // Approving it asks through that server only.
     await click(button(rowOf("B"), "Approve the extra permission"));
-    expect(starts()).toEqual([{ method: "POST", path: "api/mcp-servers/b/oauth/start", body: { scope: "s:a wide:mail" } }]);
+    expect(starts()).toEqual([{ method: "POST", path: "api/mcp-servers/b/oauth/start", body: { scope: "s:a wide:mail", grantGroup: "grp-g1" } }]);
   });
 
   it("a row whose latest refusal is for a scope the tenant does not distribute shows no approval beside it", async () => {
