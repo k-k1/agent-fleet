@@ -59,6 +59,9 @@ export interface TargetLists {
   sessionsLoaded: boolean;
   /** The archived shelf; null = not read, or unreadable. */
   archived: Session[] | null;
+  /** Whether the workspace is running. The Agent's retire mark rides only the live session list, so a
+   * list kept from before a stop must not be read for it (the mirror that replaces it has no mark). */
+  running: boolean;
   /** The member's conversations; null = not loaded (or not trusted, e.g. the workspace is stopped). */
   convs: ConversationMeta[] | null;
 }
@@ -74,8 +77,9 @@ export function deriveTargetState(target: ScheduleTarget | null, l: TargetLists)
   if (live) {
     if (live.movedTo) return { kind: "handed", to: live.movedTo };
     // A running session carrying the mark has been started by a person already, whatever the mark
-    // says for the moment; only a stopped one is a target that will not wake up.
-    return live.retired && !live.alive ? { kind: "retired" } : { kind: "live" };
+    // says for the moment; only a stopped one is a target that will not wake up. While the workspace
+    // is stopped the mark is not trusted either (the list may predate the stop).
+    return l.running && live.retired && !live.alive ? { kind: "retired" } : { kind: "live" };
   }
   if (!l.archived) return { kind: "unknown" };
   return l.archived.some((x) => x.name === target.name) ? { kind: "archived" } : { kind: "gone" };
@@ -195,7 +199,8 @@ export function openBlockedReason(
   running: boolean,
   policy: "fail" | "recreate",
 ): string | null {
-  // A retired session still opens: opening it is the person's start that takes the mark off.
+  // A retired session still opens, as history or a terminal; the mark comes off only when a person
+  // then resumes it.
   if (st.kind !== "live" && st.kind !== "handed" && st.kind !== "retired") return targetReason(st, target, policy);
   if (target && !target.conv && !(session && sessionOpenable(session, running))) {
     return t("sched.target_not_openable", { name: target.name });

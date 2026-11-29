@@ -25,6 +25,7 @@ const lists = (over: Partial<TargetLists> = {}): TargetLists => ({
   sessions: [],
   sessionsLoaded: true,
   archived: [],
+  running: true,
   convs: [],
   ...over,
 });
@@ -67,6 +68,11 @@ describe("deriveTargetState", () => {
     expect(deriveTargetState(tg, lists({ sessions: [sess("sOne", { retired: true, movedTo: "sTwo" })] }))).toEqual({ kind: "handed", to: "sTwo" });
     expect(deriveTargetState(tg, lists({ sessions: [sess("sOne", { retired: true, alive: true })] }))).toEqual({ kind: "live" });
     expect(deriveTargetState(tg, lists({ sessions: [sess("sOne", { retired: false })] }))).toEqual({ kind: "live" });
+  });
+
+  it("retired is not claimed while the workspace is stopped: the list may predate the stop", () => {
+    expect(deriveTargetState(tg, lists({ running: false, sessions: [sess("sOne", { retired: true })] }))).toEqual({ kind: "live" });
+    expect(deriveTargetState(tg, lists({ running: false, sessions: [sess("sOne", { retired: true, movedTo: "sTwo" })] }))).toEqual({ kind: "handed", to: "sTwo" });
   });
 
   it("gone only when the shelf was read and does not have it either", () => {
@@ -155,7 +161,7 @@ describe("openBlockedReason", () => {
   it("a handed-over session still opens when it routes somewhere", () => {
     expect(openBlockedReason(tg, { kind: "handed", to: "sTwo" }, sess("sOne"), true, "recreate")).toBeNull();
   });
-  it("a retired session still opens: opening it is the person's start", () => {
+  it("a retired session still opens (history or terminal); it is resumed from there", () => {
     expect(openBlockedReason(tg, { kind: "retired" }, sess("sOne"), true, "recreate")).toBeNull();
     expect(openBlockedReason(tg, { kind: "retired" }, sess("sOne", { kind: "shell", resumable: false }), true, "recreate")).toBe(
       t("sched.target_not_openable", { name: "sOne" }),

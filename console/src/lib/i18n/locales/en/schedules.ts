@@ -98,7 +98,7 @@ export const schedules: Record<keyof typeof jaSchedules, string> = {
   "sched.target_handed": "Handed over to",
   "sched.target_handed_hint": "The conversation of {name} moved to another agent.",
   "sched.target_retired": "Will not resume automatically",
-  "sched.target_retired_hint": "{name} was retired, so a schedule's run will not start it again. Open it yourself to resume it.",
+  "sched.target_retired_hint": "{name} was retired, so a schedule's run will not start it again. Open it and resume it yourself to continue.",
   "sched.retarget": "Retarget to {name}",
   "sched.retarget_title": "Retarget this schedule?",
   "sched.retarget_confirm": "From the next run, \"{spec}\" sends its prompt to {name} instead of {old}. The count of runs on the current target starts over.",

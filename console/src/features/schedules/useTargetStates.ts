@@ -75,7 +75,7 @@ export function useTargetStates(
   return useMemo(() => {
     const out = new Map<string, TargetState>();
     for (const [k, tg] of targets) {
-      out.set(k, deriveTargetState(tg, { sessions, sessionsLoaded: usable, archived, convs: running && ready ? convs : null }));
+      out.set(k, deriveTargetState(tg, { sessions, sessionsLoaded: usable, archived, running, convs: running && ready ? convs : null }));
     }
     return out;
   }, [targets, sessions, usable, archived, convs, running, ready]);
