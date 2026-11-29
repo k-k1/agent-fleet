@@ -471,7 +471,7 @@ copy may be shared changes; everything above stands.
   launch or another session's child does not qualify), not archived, **live or stopped** (the
   reviewer may come after the implementer has stopped), whose stored `Dir` is spelled exactly as
   that directory on disk (absolute, clean, no symlink, no `..`), still exists, and is the root of a
-  working copy (a repository or worktree under `~/repos`, or a space). Any other stored spelling
+  working copy (the top level of a git checkout, wherever it lives, or a space). Any other stored spelling
   cannot prove where that child runs, and a child in a folder inside a checkout would leave a
   stranger at that checkout's root outside the occupancy check below. Several such children of the
   parent in one copy coexist and are all named.
@@ -481,7 +481,8 @@ copy may be shared changes; everything above stands.
   it runs (it would share the copy without being named or told). Liveness comes from one tmux
   session listing, not per-session reads that turn a failed query into "stopped". It is also
   refused when the session list, a meta in it, or the tmux listing cannot be read. When in doubt the answer is "busy". A deleted worktree is
-  refused before the guard (the create's "dir does not exist"). A copy that is not a qualifying
+  refused before the guard (the create's "dir does not exist"), and a `dir` that no longer resolves
+  when the guard runs is refused rather than cleaned lexically. A copy that is not a qualifying
   child's goes on as without the flag.
 - Depth and the child budget are unchanged: the reviewer is the parent's child and takes one of its
   slots; the implementer still cannot spawn.

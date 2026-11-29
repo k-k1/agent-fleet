@@ -29,6 +29,7 @@ func childCopyEnv(t *testing.T) (env *spawnEnv, wt string, alive map[string]bool
 	if err := os.MkdirAll(filepath.Join(wt, "console"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	gitInit(t, wt)
 	wt, _ = filepath.EvalSymlinks(wt)
 	env.fixture(session.Meta{Name: "impl", Kind: session.KindClaude, Dir: wt,
 		Origin: session.OriginSession, OriginSession: "parent1"})
@@ -355,6 +356,7 @@ func TestClassifyNoticeErr(t *testing.T) {
 		want noticeOutcome
 	}{
 		{"typed, may have landed", errors.Join(errInjectTyped, errors.New("tmux timeout")), tui, session.MetaOK, noticeSent},
+		{"paste buffer never loaded", errors.Join(errPromptNotTyped, errors.New("load-buffer")), tui, session.MetaOK, noticeRetry},
 		{"not running", errInjectNotRunning, tui, session.MetaOK, noticeRetry},
 		{"question pending", errInjectQuestionPending, tui, session.MetaOK, noticeRetry},
 		{"move running", &lifegate.MovedError{Session: "s", Target: "t"}, tui, session.MetaOK, noticeRetry},
@@ -530,7 +532,8 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 	t.Run("a stranger live only by the tmux listing", func(t *testing.T) {
 		env, wt, _, _, _ := childCopyEnv(t)
 		env.fixture(session.Meta{Name: "other1", Kind: session.KindClaude, Dir: wt, Origin: session.OriginUser})
-		liveTmuxNamesFn = func() (map[string]bool, error) { return map[string]bool{session.TmuxName("other1"): true}, nil }
+		// Keyed as the real listing keys it: the session name, the tmux prefix taken off.
+		liveTmuxNamesFn = func() (map[string]bool, error) { return map[string]bool{"other1": true}, nil }
 		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "tmuxlive"})); !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
@@ -644,6 +647,7 @@ func TestSharedChildCopyStoredDirWithSymlinkThenDotDot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	gitInit(t, lexical)
 	lexical, _ = filepath.EvalSymlinks(lexical)
 	link := filepath.Join(lexical, "hop")
 	if err := os.Symlink(real, link); err != nil {
@@ -657,6 +661,98 @@ func TestSharedChildCopyStoredDirWithSymlinkThenDotDot(t *testing.T) {
 	}
 	if storedDirIsCanonical(link + "/..") {
 		t.Fatal("a stored Dir with a symlink and .. passed as canonical")
+	}
+}
+
+// The basis is a git checkout's top level wherever it lives, not a folder's place under ~/repos:
+// a worktree elsewhere qualifies, a folder inside a checkout does not, and a directory that does
+// not resolve now is refused rather than resolved lexically.
+func TestSharedChildCopyBasisIsACheckoutRoot(t *testing.T) {
+	env, _, alive, prompts, _ := childCopyEnv(t)
+	elsewhere := filepath.Join(env.home, "projects", "impl2")
+	gitInit(t, elsewhere)
+	elsewhere, _ = filepath.EvalSymlinks(elsewhere)
+	childFixture(env, "impl2", elsewhere)
+	alive["impl2"] = true
+	code, raw := env.create(sharedBody(elsewhere, map[string]any{"initial_prompt": "look", "idempotency_key": "elsewhere"}))
+	if code != http.StatusCreated {
+		t.Fatalf("worktree outside ~/repos = %d %s, want 201", code, raw)
+	}
+	if p := <-prompts; !strings.Contains(p, "with impl2 (working in it right now)") {
+		t.Fatalf("warning = %q", p)
+	}
+
+	upper := filepath.Join(env.home, "repos", "upper")
+	gitInit(t, upper)
+	upper, _ = filepath.EvalSymlinks(upper)
+	inner := filepath.Join(upper, "inner")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	childFixture(env, "innerkid", inner)
+	if sibs, _ := spawnChildWorkingCopy("parent1", inner); sibs != nil {
+		t.Fatalf("a folder inside a checkout qualified: %+v", sibs)
+	}
+
+	ref, grant := spawnWorkingCopyCheck(filepath.Join(env.home, "repos", "gone")+"/..", "parent1", true)
+	if ref == nil || ref.Code != "spawn_working_copy_busy" || grant != nil {
+		t.Fatalf("unresolvable dir = %+v %+v, want 409 and no grant", ref, grant)
+	}
+}
+
+// "Two in a row" means two looks with nothing skipped between them: a pass that could not read
+// the record breaks the run.
+func TestSharedCopyNoticeReadyLooksDoNotStraddleAFailedPass(t *testing.T) {
+	env, wt, _, _, sends := childCopyEnv(t)
+	childFixture(env, "rev", wt)
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl"})
+	steps(1) // ready
+	path := sharedCopyNotices.Path("rev")
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	steps(1) // the record does not read
+	_ = os.Chmod(path, 0o600)
+	if steps(1); len(*sends) != 0 {
+		t.Fatalf("sent on a ready look that straddled a failed pass: %+v", *sends)
+	}
+	if steps(1); len(*sends) != 1 {
+		t.Fatalf("sends = %+v, want impl told after two ready looks in a row", *sends)
+	}
+}
+
+// A record that never got written is still dropped when it expires or its child goes, and the
+// loop can end.
+func TestSharedCopyNoticeUnwrittenRecordExpires(t *testing.T) {
+	env, wt, _, _, _ := childCopyEnv(t)
+	childFixture(env, "rev", wt)
+	dir := sharedCopyNotices.Dir()
+	if err := os.MkdirAll(filepath.Join(dir, ".staging"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl"})
+	if left := steps(1); left == 0 {
+		t.Fatal("the unwritten record was not kept")
+	}
+	now := sharedCopyNoticeNow
+	t.Cleanup(func() { sharedCopyNoticeNow = now })
+	sharedCopyNoticeNow = func() time.Time { return time.Now().Add(sharedCopyNoticeTTL + time.Hour) }
+	if left := steps(1); left != 0 {
+		t.Fatalf("expired unwritten record: left = %d, want 0", left)
+	}
+	sharedCopyNoticeNow = now
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl"})
+	rm, _ := session.ReadMeta("rev")
+	rm.Archived = true
+	_ = os.Chmod(dir, 0o700)
+	session.WriteMeta(rm)
+	_ = os.Chmod(dir, 0o500)
+	if left := steps(1); left != 0 {
+		t.Fatalf("unwritten record of an archived child: left = %d, want 0", left)
 	}
 }
 

@@ -124,16 +124,35 @@ func queueSharedCopyNotice(parent, child, dir string, siblings []string) {
 }
 
 // writeUnwrittenNotices retries the records a create could not write and reports how many still
-// wait.
+// wait. One that a written record would be dropped for (expired, or its child gone or archived)
+// is dropped here too.
 func writeUnwrittenNotices() int {
 	sharedCopyNoticeMu.Lock()
 	defer sharedCopyNoticeMu.Unlock()
 	for child, rec := range noticeUnwritten {
+		m, st := session.ReadMetaState(child)
+		if sharedCopyNoticeNow().Sub(rec.QueuedAt) > sharedCopyNoticeTTL || st == session.MetaAbsent || st == session.MetaOK && m.Archived {
+			log.Printf("shared-copy notice: %s: dropped the unwritten record for %v", child, rec.Siblings)
+			delete(noticeUnwritten, child)
+			continue
+		}
 		if err := sharedCopyNotices.Write(child, rec); err == nil {
 			delete(noticeUnwritten, child)
 		}
 	}
 	return len(noticeUnwritten)
+}
+
+// forgetReadyLooks breaks the run of ready looks of child's siblings (every child's, for ""): a
+// pass that could not look at them is no look, so "two in a row" cannot straddle it.
+func forgetReadyLooks(child string) {
+	sharedCopyNoticeMu.Lock()
+	defer sharedCopyNoticeMu.Unlock()
+	for k := range noticeReadyOnce {
+		if child == "" || strings.HasPrefix(k, child+"|") {
+			delete(noticeReadyOnce, k)
+		}
+	}
 }
 
 // ResumeSharedCopyNotices runs at Agent boot: a sibling still to be told is told after a restart.
@@ -200,6 +219,7 @@ func sharedCopyNoticeStep() int {
 	keys, err := sharedCopyNoticeKeys()
 	if err != nil {
 		log.Printf("shared-copy notice: listing: %v", err)
+		forgetReadyLooks("")
 		return left + 1
 	}
 	for _, child := range keys {
@@ -220,10 +240,12 @@ func sharedCopyNoticeStepOne(child string) bool {
 		return false
 	}
 	if err != nil {
+		forgetReadyLooks(child)
 		return true
 	}
 	var rec sharedCopyNoticeRec
 	if err := json.Unmarshal(b, &rec); err != nil {
+		forgetReadyLooks(child)
 		sharedCopyNoticeMu.Lock()
 		noticeBadReads[child]++
 		n := noticeBadReads[child]
@@ -248,6 +270,7 @@ func sharedCopyNoticeStepOne(child string) bool {
 	case st == session.MetaAbsent || st == session.MetaOK && m.Archived:
 		return drop("the session that shares the copy is gone or archived")
 	case st == session.MetaUnreadable:
+		forgetReadyLooks(child)
 		return true
 	}
 	var pending []string

@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
@@ -339,7 +341,13 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 		if spawnOwnWorkingCopy(parent, target) {
 			return nil, &sharedCopyGrant{Dir: target}
 		}
-		phys := physicalKey(dir)
+		phys, err := physicalDir(dir)
+		if err != nil {
+			// A share is only ever granted on the directory as it resolves on disk: falling back
+			// to a lexical clean here could name another child's copy.
+			return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
+				Message: fmt.Sprintf("%s を解決できず、共有できるかを確かめられません。worktree=true（既定）で起こしてください", dir)}, nil
+		}
 		sibs, blocker := spawnChildWorkingCopy(parent, phys)
 		if blocker != "" {
 			return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
@@ -395,16 +403,15 @@ func spawnedChildOf(m session.Meta, parent string) bool {
 	return parent != "" && m.OriginSession == parent && session.OriginOf(m) == session.OriginSession
 }
 
-// physicalKey is the directory dir names on disk, resolved component by component. Unlike
-// workingCopyKey it does not clean the path lexically first: "link/.." is the parent of link's
-// TARGET, and a lexical clean would make it link's own parent, a different working copy.
-func physicalKey(dir string) string {
-	if filepath.IsAbs(dir) {
-		if real, err := filepath.EvalSymlinks(dir); err == nil {
-			return real
-		}
+// physicalDir is the directory an absolute dir names on disk, resolved component by component.
+// Unlike workingCopyKey it does not clean the path lexically first: "link/.." is the parent of
+// link's TARGET, and a lexical clean would make it link's own parent, a different working copy.
+// It has no fallback: a path that does not resolve now is an error.
+func physicalDir(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("not an absolute path: %s", dir)
 	}
-	return workingCopyKey(dir)
+	return filepath.EvalSymlinks(dir)
 }
 
 // storedDirIsCanonical reports whether a stored Dir is spelled exactly as the directory it names
@@ -418,20 +425,28 @@ func storedDirIsCanonical(dir string) bool {
 	return err == nil && real == dir && session.DirExists(dir)
 }
 
-// workingCopyRoot reports whether dir is the root of a working copy: a repository or worktree
-// directly under ~/repos, or a space. A child that runs in a folder INSIDE a checkout is no basis
-// for a share, because the occupancy check below looks at and beneath the target, and a stranger
-// at that checkout's root would sit above it while sharing its index and branch.
-func workingCopyRoot(dir string) bool {
-	switch PlaceOf(dir).Kind {
-	case session.PlaceRepo, session.PlaceWorktree, session.PlaceSpace:
+// workingCopyRootFn reports whether dir (canonical) is the root of a working copy: the top level
+// of a git checkout, wherever it lives, or a space. A child that runs in a folder INSIDE a checkout
+// is no basis for a share, because the occupancy check below looks at and beneath the target, and
+// a stranger at that checkout's root would sit above it while sharing its index and branch. A
+// variable so tests can stand in for git.
+var workingCopyRootFn = func(dir string) bool {
+	if spacex.FolderOf(dir) != "" {
 		return true
 	}
-	return false
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := gitx.CmdContext(ctx, dir, "rev-parse", "--path-format=absolute", "--show-toplevel").Output()
+	if err != nil {
+		return false
+	}
+	top, err := filepath.EvalSymlinks(strings.TrimSpace(string(out)))
+	return err == nil && top == dir
 }
 
 // liveTmuxNamesFn is tmuxx.LiveSessionNamesChecked behind a seam: the share is decided on one
 // listing that can fail, where a per-session has-session read turns a failed query into "stopped".
+// Its keys are session names, the tmux prefix already taken off.
 var liveTmuxNamesFn = tmuxx.LiveSessionNamesChecked
 
 // spawnChildWorkingCopy decides a share of target (a physicalKey) as the working copy of the
@@ -455,7 +470,7 @@ func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blo
 	}
 	var basis []session.Meta
 	for _, m := range metas {
-		if m.Archived || !spawnedChildOf(m, parent) || m.Dir != target || !storedDirIsCanonical(m.Dir) || !workingCopyRoot(m.Dir) {
+		if m.Archived || !spawnedChildOf(m, parent) || m.Dir != target || !storedDirIsCanonical(m.Dir) || !workingCopyRootFn(m.Dir) {
 			continue
 		}
 		basis = append(basis, m)
@@ -471,7 +486,7 @@ func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blo
 		return nil, "tmux のセッション一覧を読めず、ほかに動いているセッションがないことを確かめられない"
 	}
 	live := func(m session.Meta) bool {
-		return sessionAliveFn(m) || m.DriverKind() != session.DriverManaged && tmuxLive[session.TmuxName(m.Name)]
+		return sessionAliveFn(m) || m.DriverKind() != session.DriverManaged && tmuxLive[m.Name]
 	}
 	named := map[string]bool{}
 	for _, m := range basis {
