@@ -57,8 +57,12 @@ A reuse or assistant schedule whose target can no longer run shows a warning bad
 | Badge | Meaning |
 |---|---|
 | **Target archived** | The session is archived. A schedule with a fixed reuse target follows its **Missing target** setting: the next run is skipped, or starts a new session in its place. A schedule that adopted its session on the first run always starts a new one. The tooltip says which |
-| **Handed over to** *session* | The conversation moved to another agent. The link opens the successor; the schedule still points at the old session |
+| **Handed over to** *session* | The conversation moved to another agent. The link opens the successor; the schedule still points at the old session until you press **Retarget to** *session* beside it |
 | **Target missing** | The session is neither on the list nor archived; for an assistant schedule, the conversation is not in your conversation list |
+
+**Retarget to** *session* appears for a schedule with a fixed reuse target. After you confirm, the schedule sends to the successor from its next run, and the count of runs on the old target starts over. It is greyed out, with the reason in the tooltip, while the workspace is stopped, when the successor is not on the session list or has itself been handed over, or when the schedule is bound to a model route the successor does not run on. The session list is checked again after you confirm. In **Details / edit** it is also greyed out while you have unsaved edits. A schedule that adopted its session on the first run has no fixed target to move, so the button is not shown.
+
+When a run is skipped because a fixed reuse target is archived and **Missing target** is set to skip, the run history says **Skipped (target archived)** and the notification says the session is archived; a deleted target keeps the plain "no longer exists" wording.
 
 While the workspace is stopped the archive cannot be read, so **Target archived** and **Target missing** are not shown rather than guessed. **Handed over to** is still shown, because it is already known.
 

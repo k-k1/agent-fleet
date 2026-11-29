@@ -47,6 +47,8 @@ type wakeFirer struct {
 	settle time.Duration
 	// readyTimeout bounds the wait for the Agent to come up after a wake.
 	readyTimeout time.Duration
+	// shelfTimeout bounds the archive-shelf lookup of a skipped reuse fire (0 = shelfLookupTimeout).
+	shelfTimeout time.Duration
 	// sessionReadyTimeout bounds the per-session input-readiness wait a reuse send makes
 	// before typing (awaitSessionReady). Deliberately SEPARATE from readyTimeout: the two
 	// wait for different things. readyTimeout covers a container boot (minutes on ECS),

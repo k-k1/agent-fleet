@@ -39,6 +39,7 @@ import { useSettings } from "../../lib/settings.ts";
 import { useSchedulesStore } from "./store.ts";
 import { TargetStateBadge } from "./TargetStateBadge.tsx";
 import { useTargetStates } from "./useTargetStates.ts";
+import { useRetarget } from "./useRetarget.ts";
 import {
   findConv,
   isWarnState,
@@ -47,6 +48,8 @@ import {
   type LatestRunInfo,
   missingPolicy,
   openBlockedReason,
+  retargetOffer,
+  type RetargetOffer,
   scheduleTarget,
   type ScheduleTarget,
   type TargetState,
@@ -140,6 +143,9 @@ interface ScheduleRowProps {
   /** Why "Open target session" cannot open anything (null = it can). */
   openBlocked: string | null;
   onOpenTarget: (s: ScheduleDTO) => void;
+  /** The handed-over target's successor the schedule can be pointed at, and the action. */
+  retarget: RetargetOffer | null;
+  onRetarget: (s: ScheduleDTO, to: string) => void;
   /** The ⋯ menu opened: a new-mode schedule reads its latest run now. */
   onMenuOpen: (s: ScheduleDTO) => void;
   onMenuClose: (s: ScheduleDTO) => void;
@@ -152,7 +158,7 @@ interface ScheduleRowProps {
   onDelete: (s: ScheduleDTO) => void;
 }
 
-function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, endedOpen, onEndedOpenChange, wsets, wctx, target, targetState, openBlocked, onOpenTarget, onMenuOpen, onMenuClose, listReady, onToggleRuns, onDetail, onPause, onRunNow, onDelete }: ScheduleRowProps) {
+function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, endedOpen, onEndedOpenChange, wsets, wctx, target, targetState, openBlocked, onOpenTarget, retarget, onRetarget, onMenuOpen, onMenuClose, listReady, onToggleRuns, onDetail, onPause, onRunNow, onDelete }: ScheduleRowProps) {
   const tr = useT();
   const paused = !s.enabled;
   const tone = statusTone(s.last_status);
@@ -228,6 +234,7 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
                 state={targetState}
                 target={target}
                 policy={missingPolicy(s)}
+                retarget={retarget ? { offer: retarget, busy: rowBusy || !listReady, onClick: () => onRetarget(s, retarget.to) } : undefined}
                 link={(name) => (
                   // A link inside a row that toggles its history: its clicks and keys stay with it.
                   <span onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
@@ -706,6 +713,18 @@ export const SchedulesSection = memo(function SchedulesSection() {
     }
   };
 
+  const retargetTo = useRetarget();
+  const doRetarget = async (s: ScheduleDTO, to: string) => {
+    if (busy[s.id]) return;
+    setRowBusy(s.id, true);
+    try {
+      const dto = await retargetTo(s, to);
+      if (dto) applyDTO(dto);
+    } finally {
+      setRowBusy(s.id, false);
+    }
+  };
+
   const doRunNow = async (s: ScheduleDTO) => {
     if (busy[s.id]) return;
     setRowBusy(s.id, true);
@@ -859,6 +878,8 @@ export const SchedulesSection = memo(function SchedulesSection() {
               targetState={stateOf(s.id)}
               openBlocked={openBlockedOf(s)}
               onOpenTarget={openTarget}
+              retarget={retargetOffer(s, stateOf(s.id), sessions, running)}
+              onRetarget={(x, to) => void doRetarget(x, to)}
               onMenuOpen={(x) => void loadLatestRun(x)}
               onMenuClose={(x) => setMenuFor((cur) => (cur === x.id ? null : cur))}
               listReady={loadedFor === tenant}
@@ -880,6 +901,8 @@ export const SchedulesSection = memo(function SchedulesSection() {
           onClose={() => setDetail(null)}
           scheduleTarget={targets.get(DETAIL_KEY) ?? null}
           targetState={stateOf(DETAIL_KEY)}
+          retarget={retargetOffer(detail, stateOf(DETAIL_KEY), sessions, running)}
+          onRetarget={(to) => retargetTo(detail, to)}
           onStale={() => {
             setStaleIds((cur) => new Set(cur).add(detail.id));
             setReloadTick((n) => n + 1);

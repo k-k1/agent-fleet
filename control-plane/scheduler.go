@@ -460,7 +460,7 @@ func scheduleNotifyStatus(status string) bool {
 	}
 	switch status {
 	case "skipped_quota", "skipped_rate_limited", statusMembershipInactive,
-		"skipped_target_missing", "skipped_overlap":
+		"skipped_target_missing", statusTargetArchived, "skipped_overlap":
 		return true
 	}
 	return false

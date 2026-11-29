@@ -719,3 +719,63 @@ describe("ScheduleDetailModal approval of a held schedule (#4631)", () => {
     expect(document.body.textContent).not.toContain(t("sched.f_report_conv"));
   });
 });
+
+describe("ScheduleDetailModal retarget", () => {
+  const sch = { ...base, session_mode: "reuse", reuse_target: "sOne", agent_kind: "claude" };
+  async function mount(onRetarget: (to: string) => Promise<unknown>, onSaved = vi.fn()): Promise<void> {
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <ScheduleDetailModal
+            s={sch as never}
+            onClose={onCloseSpy}
+            onSaved={onSaved}
+            targetState={{ kind: "handed", to: "sTwo" }}
+            scheduleTarget={{ name: "sOne", conv: false }}
+            retarget={{ to: "sTwo", blocked: null }}
+            onRetarget={onRetarget as never}
+          />
+        </ToastProvider>,
+      );
+    });
+    await flush();
+  }
+  const btn = () => document.querySelector<HTMLButtonElement>(".sched-retarget-btn");
+
+  it("hands the schedule the retarget returned to onSaved and closes", async () => {
+    onCloseSpy.mockClear();
+    const saved = vi.fn();
+    const onRetarget = vi.fn(async () => ({ ...sch, reuse_target: "sTwo" }));
+    await mount(onRetarget, saved);
+    await act(async () => btn()!.click());
+    await flush();
+    expect(onRetarget).toHaveBeenCalledWith("sTwo");
+    expect(saved).toHaveBeenCalledWith({ ...sch, reuse_target: "sTwo" });
+    expect(onCloseSpy).toHaveBeenCalled();
+  });
+
+  it("keeps the modal open when the member declined or the write failed", async () => {
+    onCloseSpy.mockClear();
+    const saved = vi.fn();
+    await mount(async () => null, saved);
+    await act(async () => btn()!.click());
+    await flush();
+    expect(saved).not.toHaveBeenCalled();
+    expect(onCloseSpy).not.toHaveBeenCalled();
+  });
+
+  it("is disabled beside unsaved edits", async () => {
+    const onRetarget = vi.fn(async () => null);
+    await mount(onRetarget);
+    const prompt = document.querySelector<HTMLTextAreaElement>("textarea")!;
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      set.call(prompt, "edited");
+      prompt.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(btn()!.disabled).toBe(true);
+    expect(btn()!.title).toBe(t("sched.retarget_unsaved"));
+    await act(async () => btn()!.click());
+    expect(onRetarget).not.toHaveBeenCalled();
+  });
+});

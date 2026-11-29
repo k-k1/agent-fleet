@@ -15,12 +15,16 @@ vi.mock("./api.ts", () => ({
   scheduleResume: vi.fn(),
   scheduleRunNow: vi.fn(),
   scheduleDelete: vi.fn(),
-  scheduleUpdate: vi.fn(),
+  scheduleUpdate: (...a: unknown[]) => scheduleUpdate(...a),
   scheduleApprove: vi.fn(),
 }));
+const scheduleUpdate = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({}));
 const chatList = vi.fn(async (): Promise<{ conversations: unknown[] }> => ({ conversations: [] }));
 vi.mock("../chat/api.ts", () => ({ chatList: () => chatList() }));
 const apiMock = vi.fn();
+let liveNow: unknown[] = [];
+// When set, what GET api/sessions answers instead of { sessions: liveNow } (a failure, or a throw).
+let liveNowAnswer: (() => unknown) | null = null;
 vi.mock("../../core/api/client.ts", async (orig) => ({ ...(await orig<object>()), api: (...a: unknown[]) => apiMock(...a) }));
 const openFromList = vi.fn(() => true);
 const openChatMock = vi.fn();
@@ -56,7 +60,11 @@ const reuse = (target: string, extra: Record<string, unknown> = {}) => ({
 
 async function render(schedules: unknown[], sessions: unknown[], shelf: unknown = { sessions: [] }): Promise<void> {
   scheduleList.mockResolvedValue(schedules);
-  apiMock.mockResolvedValue(shelf);
+  // GET api/sessions answers with what the Agent has now (liveNow, by default what the store was seeded
+  // with); everything else asked here is the archive shelf.
+  liveNow = sessions;
+  liveNowAnswer = null;
+  apiMock.mockImplementation(async (url: unknown) => (url === "api/sessions" ? (liveNowAnswer ? liveNowAnswer() : { sessions: liveNow }) : shelf));
   useSessionsStore.setState({ sessions: sessions as never, loaded: true });
   await act(async () => {
     root!.render(
@@ -89,6 +97,7 @@ beforeEach(() => {
   openChatMock.mockClear();
   scheduleRuns.mockReset();
   scheduleRuns.mockResolvedValue({ runs: [] });
+  scheduleUpdate.mockReset();
   useChatStore.setState({ convs: null });
   useTenantStore.setState({ tenant: "" });
   useWorkspaceStore.setState({ state: "running" });
@@ -539,5 +548,114 @@ describe("assistant target and the detail modal", () => {
     const modalBadge = document.querySelector(".sched-dl .sched-target-badge");
     expect(modalBadge?.getAttribute("title")).toBe(t("sched.target_archived_fail", { name: "sOne" }));
     vi.useRealTimers();
+  });
+});
+
+describe("retarget a handed-over target", () => {
+  const retargetBtn = () => host.querySelector<HTMLButtonElement>(".sched-retarget-btn");
+  const confirmBtn = () => document.querySelector<HTMLButtonElement>(".ui-confirm-actions button:last-child");
+
+  it("offers the successor and sends a PATCH of reuse_target alone once confirmed", async () => {
+    scheduleUpdate.mockResolvedValue({ ...reuse("sTwo"), reuse_session: "" });
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    expect(retargetBtn()?.textContent).toBe(t("sched.retarget", { name: "sTwo" }));
+    expect(retargetBtn()?.disabled).toBe(false);
+    await act(async () => retargetBtn()!.click());
+    // Nothing is written before the member confirms.
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+    await act(async () => confirmBtn()!.click());
+    expect(scheduleUpdate).toHaveBeenCalledTimes(1);
+    expect(scheduleUpdate).toHaveBeenCalledWith("sch_1", { reuse_target: "sTwo" });
+  });
+
+  it("reads the session list again after the confirmation and writes nothing if the successor went away meanwhile", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await act(async () => retargetBtn()!.click());
+    // The browser's list still has sTwo, but the Agent no longer lists it (archived in another tab).
+    liveNow = [sess("sOne", { movedTo: "sTwo" })];
+    await act(async () => confirmBtn()!.click());
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+  });
+
+  it("writes nothing when the list cannot be read after the confirmation", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await act(async () => retargetBtn()!.click());
+    // The store still holds the old list (sOne handed to sTwo); only the re-read fails.
+    for (const failure of [{ error: { code: "http_503" } }, { sessions: "nope" }, { sessions: [null] }, { sessions: [{ kind: "claude" }] }, null]) {
+      liveNowAnswer = () => failure;
+      scheduleUpdate.mockClear();
+      await act(async () => confirmBtn()!.click());
+      expect(scheduleUpdate).not.toHaveBeenCalled();
+      await act(async () => retargetBtn()!.click());
+    }
+    liveNowAnswer = () => {
+      throw new Error("network");
+    };
+    await act(async () => confirmBtn()!.click());
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+    expect(useSessionsStore.getState().sessions.map((x) => x.name)).toEqual(["sOne", "sTwo"]);
+  });
+
+  it("does not let a slow re-read bring back a successor that a newer list already removed", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await act(async () => retargetBtn()!.click());
+    // The re-read is held; it will answer with the list it read before sTwo was archived.
+    let release!: (v: unknown) => void;
+    liveNowAnswer = () => new Promise((r) => (release = r));
+    await act(async () => confirmBtn()!.click());
+    // A newer list is pushed meanwhile: sTwo is gone.
+    await act(async () => useSessionsStore.setState({ sessions: [sess("sOne", { movedTo: "sTwo" })] as never }));
+    await act(async () => release({ sessions: [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")] }));
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+    expect(useSessionsStore.getState().sessions.map((x) => x.name)).toEqual(["sOne"]);
+  });
+
+  it("writes nothing if the original session was resumed in another tab while the dialog was open", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await act(async () => retargetBtn()!.click());
+    // "Resume here" cleared sOne's movedTo; sTwo is still a live session.
+    liveNow = [sess("sOne"), sess("sTwo")];
+    await act(async () => confirmBtn()!.click());
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+  });
+
+  it("is disabled when the successor has itself been handed over", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo", { movedTo: "sThree" })]);
+    expect(retargetBtn()?.disabled).toBe(true);
+    expect(retargetBtn()?.title).toBe(t("sched.retarget_moved_on", { name: "sTwo" }));
+  });
+
+  it("is disabled while the workspace is stopped, when the session list is only a mirror", async () => {
+    useWorkspaceStore.setState({ state: "stopped" });
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")], { error: "workspace stopped" });
+    expect(retargetBtn()?.disabled).toBe(true);
+    expect(retargetBtn()?.title).toBe(t("sched.retarget_stopped"));
+  });
+
+  it("writes nothing when the member declines", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await act(async () => retargetBtn()!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".ui-confirm-actions button:first-child")!.click());
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+  });
+
+  it("offers nothing for a live, archived or managed target", async () => {
+    await render([reuse("sOne")], [sess("sOne")]);
+    expect(retargetBtn()).toBeNull();
+  });
+
+  it("offers nothing for a managed reuse schedule, which has no pin to move", async () => {
+    await render([reuse("", { reuse_session: "sOne" })], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    expect(badge()?.textContent).toBe(t("sched.target_handed"));
+    expect(retargetBtn()).toBeNull();
+  });
+
+  it("is disabled, with the reason, when the successor runs on another route than the schedule's", async () => {
+    await render(
+      [reuse("sOne", { route: "bedrock" })],
+      [sess("sOne", { movedTo: "sTwo" }), sess("sTwo", { route: { route: "anthropic-subscription" } })],
+    );
+    expect(retargetBtn()?.disabled).toBe(true);
+    expect(retargetBtn()?.title).toBe(t("sched.retarget_route_differs", { name: "sTwo" }));
   });
 });

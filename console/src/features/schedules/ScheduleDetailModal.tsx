@@ -45,7 +45,7 @@ import { readWorkItems, type WorkItemQuery } from "../workitems/read.ts";
 import { openSessionFromList } from "../sessions/open.ts";
 import { SessionRefLink } from "../sessions/SessionRefLink.tsx";
 import { TargetStateBadge } from "./TargetStateBadge.tsx";
-import { isWarnState, missingPolicy, type ScheduleTarget, type TargetState } from "./target.ts";
+import { isWarnState, missingPolicy, type RetargetOffer, type ScheduleTarget, type TargetState } from "./target.ts";
 import { SessionLinkMenuHost } from "../sessions/SessionLinkMenu.tsx";
 import { useIsMobile } from "../../lib/device.ts";
 import { useChromeBottom } from "../../ui/useChromeBottom.ts";
@@ -76,9 +76,13 @@ interface Props {
   /** What the schedule acts on and whether it still can; the row's warning, repeated here. */
   scheduleTarget?: ScheduleTarget | null;
   targetState?: TargetState;
+  /** The successor a handed-over pinned target can be retargeted to (retargetOffer). */
+  retarget?: RetargetOffer | null;
+  /** Asks the member and writes it; resolves the saved schedule, or null when nothing was written. */
+  onRetarget?: (to: string) => Promise<ScheduleDTO | null>;
 }
 
-export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarget, targetState }: Props) {
+export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarget, targetState, retarget, onRetarget }: Props) {
   const tr = useT();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -289,13 +293,36 @@ export function ScheduleDetailModal({ s, onClose, onSaved, onStale, scheduleTarg
     else onClose();
   }
 
+  const retargetNow = async (to: string) => {
+    if (busy || dirty || !onRetarget) return;
+    setBusy(true);
+    try {
+      const dto = await onRetarget(to);
+      if (dto) {
+        onSaved(dto);
+        onClose();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const reuseSessionLink = (name?: string) => name && <SessionRefLink name={name} onOpen={openReuseSession} />;
   // The same warning the row shows, next to the target it is about; nothing when the target is fine.
   const targetNote =
     targetState && isWarnState(targetState) ? (
       <ReadRow
         label={tr("sched.f_target_state")}
-        value={<TargetStateBadge state={targetState} target={scheduleTarget ?? null} policy={missingPolicy(s)} link={reuseSessionLink} />}
+        value={
+          <TargetStateBadge
+            state={targetState}
+            target={scheduleTarget ?? null}
+            policy={missingPolicy(s)}
+            link={reuseSessionLink}
+            // Not beside unsaved edits: the retarget closes the modal on the schedule the CP returns.
+            retarget={retarget && onRetarget ? { offer: retarget, busy, note: dirty ? tr("sched.retarget_unsaved") : null, onClick: () => void retargetNow(retarget.to) } : undefined}
+          />
+        }
       />
     ) : null;
 

@@ -11,6 +11,8 @@ import {
   latestRunInfo,
   missingPolicy,
   openBlockedReason,
+  retargetOffer,
+  routeConnectionMatches,
   scheduleTarget,
   targetReason,
   targetsToShelve,
@@ -192,5 +194,81 @@ describe("latestRunBlockedReason", () => {
   });
   it("a live, openable session is not blocked", () => {
     expect(latestRunBlockedReason({ state: "session", session: "sB" }, { kind: "live" }, live, true)).toBeNull();
+  });
+});
+
+describe("retargetOffer", () => {
+  const pinned: ScheduleDTO = { ...base, session_mode: "reuse", reuse_target: "sOne" };
+  const handed = { kind: "handed", to: "sTwo" } as const;
+  const live = [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")];
+
+  it("offers the successor of a handed-over pinned target", () => {
+    expect(retargetOffer(pinned, handed, live, true)).toEqual({ to: "sTwo", blocked: null });
+  });
+
+  it("offers nothing unless the target was handed over", () => {
+    for (const st of [{ kind: "live" }, { kind: "archived" }, { kind: "gone" }, { kind: "unknown" }, { kind: "none" }] as const) {
+      expect(retargetOffer(pinned, st, live, true)).toBeNull();
+    }
+  });
+
+  it("offers nothing without a pin to move, or when the pin already is the successor", () => {
+    expect(retargetOffer({ ...pinned, reuse_target: undefined, reuse_session: "sOne" }, handed, live, true)).toBeNull();
+    expect(retargetOffer({ ...pinned, session_mode: "assistant" }, handed, live, true)).toBeNull();
+    expect(retargetOffer({ ...pinned, session_mode: "new" }, handed, live, true)).toBeNull();
+    expect(retargetOffer({ ...pinned, reuse_target: "sTwo", reuse_session: "sOne" }, handed, live, true)).toBeNull();
+  });
+
+  it("is blocked while the successor is not on the live list", () => {
+    expect(retargetOffer(pinned, handed, [sess("sOne", { movedTo: "sTwo" })], true)?.blocked).toBe(t("sched.retarget_not_live", { name: "sTwo" }));
+  });
+
+  it("is blocked while the workspace is stopped, and while the successor has itself moved on", () => {
+    expect(retargetOffer(pinned, handed, live, false)?.blocked).toBe(t("sched.retarget_stopped"));
+    const moved = t("sched.retarget_moved_on", { name: "sTwo" });
+    expect(retargetOffer(pinned, handed, [sess("sTwo", { movedTo: "sThree" })], true)?.blocked).toBe(moved);
+    expect(retargetOffer(pinned, handed, [sess("sTwo", { moving: "sThree" })], true)?.blocked).toBe(moved);
+  });
+
+  it("accepts a successor of another agent kind when the schedule names no route", () => {
+    expect(retargetOffer(pinned, handed, [sess("sTwo", { kind: "codex" })], true)?.blocked).toBeNull();
+  });
+
+  it("holds a schedule that names a route to a successor on that route and connection", () => {
+    const routed = { ...pinned, route: "bedrock", route_connection: "prof@us" };
+    const reason = t("sched.retarget_route_differs", { name: "sTwo" });
+    expect(retargetOffer(routed, handed, [sess("sTwo")], true)?.blocked).toBe(reason);
+    expect(retargetOffer(routed, handed, [sess("sTwo", { route: { route: "anthropic-subscription" } })], true)?.blocked).toBe(reason);
+    expect(retargetOffer(routed, handed, [sess("sTwo", { route: { route: "bedrock", connection: "other@us" } })], true)?.blocked).toBe(reason);
+    expect(retargetOffer(routed, handed, [sess("sTwo", { route: { route: "bedrock", connection: "prof@us" } })], true)?.blocked).toBeNull();
+    expect(retargetOffer({ ...pinned, route: "bedrock" }, handed, [sess("sTwo", { route: { route: "bedrock" } })], true)?.blocked).toBeNull();
+    // A profile-bound session satisfies the schedule that names the profile and region.
+    expect(retargetOffer(routed, handed, [sess("sTwo", { route: { route: "bedrock", connection: "prof@us#abc123" } })], true)?.blocked).toBeNull();
+  });
+});
+
+// The same cases as reuseRouteMismatch in control-plane/scheduler_reuse.go, which decides at the fire.
+describe("routeConnectionMatches", () => {
+  it("compares a whole name when it carries an @", () => {
+    expect(routeConnectionMatches("prof@us", "prof@us")).toBe(true);
+    expect(routeConnectionMatches("prof@us", "prof@eu")).toBe(false);
+  });
+
+  it("matches a profile-bound session by its profile and region, or the profile with an empty region", () => {
+    expect(routeConnectionMatches("prof@us", "prof@us#abc123")).toBe(true);
+    expect(routeConnectionMatches("prof@", "prof@us#abc123")).toBe(true);
+    expect(routeConnectionMatches("prof@", "other@us#abc123")).toBe(false);
+    expect(routeConnectionMatches("prof@eu", "prof@us#abc123")).toBe(false);
+  });
+
+  it("requires a bound reference to match exactly, fingerprint included", () => {
+    expect(routeConnectionMatches("prof@us#abc123", "prof@us#abc123")).toBe(true);
+    expect(routeConnectionMatches("prof@us#abc123", "prof@us#zzz999")).toBe(false);
+  });
+
+  it("compares a bare slot name by slot", () => {
+    expect(routeConnectionMatches("slot", "slot@abc123")).toBe(true);
+    expect(routeConnectionMatches("slot", "slot")).toBe(true);
+    expect(routeConnectionMatches("slot", "other@abc123")).toBe(false);
   });
 });
