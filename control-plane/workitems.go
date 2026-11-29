@@ -730,6 +730,11 @@ type liveDetailIn struct {
 	LabelColors map[string]string `json:"labelColors"`
 	Checks      workItemChecksDTO `json:"checks"`
 	Mergeable   string            `json:"mergeable"`
+	// ChecksRead and MergeableRead say the Agent really read those two: an empty line or
+	// "unknown" is otherwise also what a failed read looks like. An Agent from before them sends
+	// neither, and its CI and mergeability are then kept.
+	ChecksRead    bool `json:"checksRead"`
+	MergeableRead bool `json:"mergeableRead"`
 }
 
 // liveDetailWriteTimeout bounds the cache write: the panel's answer waits for it, and a slow or
@@ -739,9 +744,9 @@ const liveDetailWriteTimeout = 2 * time.Second
 // recordLiveDetail writes a pull request's live read into its cached rows. readAt is when the
 // Agent was asked: the store keeps it only where no later read, live or listed, is already there.
 //
-// Only a complete answer that is the pull request asked for, from the provider asked, is written;
-// a body it cannot read, an issue, a reference with no cached row, a read that may have failed in
-// part, or a store error writes nothing and never fails the panel.
+// Only an answer that is the pull request asked for, from the provider asked, is written, and of
+// it only what the Agent says it read; a body it cannot read, an issue, a reference with no cached
+// row, or a store error writes nothing and never fails the panel.
 func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key string, body []byte, readAt time.Time) {
 	provider = strings.TrimSpace(provider)
 	if provider == "" {
@@ -766,13 +771,8 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 	// meaningful mergeability), so a closed one is written the way the list would write it.
 	if d.State == "open" || d.State == "in_progress" {
 		live.Checks, live.Mergeable = encodeWorkItemChecks(d.Checks), d.Mergeable
-		// The Agent folds a failed check read into the same empty line as "no checks", and a
-		// failed Bitbucket mergeability read into "unknown". Such an answer is not written at all:
-		// keeping the old column while stamping the row would also make it outrank a refresh that
-		// did read the new head's CI.
-		if live.Checks == "" || (d.Provider == "bitbucket" && d.Mergeable == "unknown") {
-			return
-		}
+		// What the Agent could not read is kept rather than blanked; the rest is still written.
+		live.KeepChecks, live.KeepMergeable = !d.ChecksRead, !d.MergeableRead
 	}
 	wctx, cancel := context.WithTimeout(ctx, liveDetailWriteTimeout)
 	defer cancel()

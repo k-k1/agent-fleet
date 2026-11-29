@@ -128,6 +128,14 @@ func TestWorkItemObservedOrder(t *testing.T) {
 			t.Errorf("an older batch put its read back over a newer refresh: %+v", w)
 		}
 
+		// The repository's spelling changed between the cached row and the refresh: the newer read
+		// still carries over (keys compared without case, as the live write matches them).
+		renamed := f.row("r", "q4", "pr", "Acme/Web#7", t0.Add(time.Minute))
+		f.replace("q4", renamed)
+		if w := f.byQuery()["q4 Acme/Web#7"]; w.Title != "newer refresh" {
+			t.Errorf("a case-only rename lost the newer read: %+v", w)
+		}
+
 		f.replace("q3", f.row("z", "q3", "pr", livePR, time.Time{}), f.row("y", "q3", "pr", "acme/web#1", t0))
 		if w := f.byQuery()["q3 "+livePR]; w.Title != "listed" || w.ObservedAt != "" {
 			t.Errorf("a row without ReadAt took a newer read: %+v", w)
@@ -143,14 +151,14 @@ func TestWorkItemLiveWriteDuringRefresh(t *testing.T) {
 	eachLiveFixture(t, func(t *testing.T, f liveFixture) {
 		f.replace("q1", f.row("a", "q1", "pr", livePR, t0))
 		done := make(chan liveResult, 1)
-		replaceWorkItemsTestHook = func() {
+		replaceWorkItemsTestHook = func(tx *sqlTx) {
 			replaceWorkItemsTestHook = nil
 			go func() {
 				n, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
 					WorkItemLive{Title: "live", State: "open", Mergeable: "clean"}, t0.Add(2*time.Minute))
 				done <- liveResult{n, err}
 			}()
-			f.waitForTheLiveWrite(done)
+			f.waitForTheLiveWrite(tx, done)
 		}
 		t.Cleanup(func() { replaceWorkItemsTestHook = nil })
 		f.replace("q1", f.row("b", "q1", "pr", livePR, t0.Add(time.Minute)))
@@ -176,13 +184,20 @@ type liveResult struct {
 
 // waitForTheLiveWrite returns once the concurrent live write is either blocked behind the refresh
 // or finished (which, without the lock, is the failure the test catches). On Postgres it watches
-// for a backend waiting on a lock, so a slow host cannot let the write start only after the
+// for a backend the refresh's transaction blocks, so a slow host cannot let the write start only after the
 // refresh and pass without the lock; SQLite's single connection serialises the write on the pool,
 // which cannot be observed, so a pause stands in.
-func (f liveFixture) waitForTheLiveWrite(done <-chan liveResult) {
+func (f liveFixture) waitForTheLiveWrite(tx *sqlTx, done <-chan liveResult) {
 	f.t.Helper()
 	if f.dialect != "postgres" {
 		time.Sleep(300 * time.Millisecond)
+		return
+	}
+	// Only a backend the refresh's own transaction blocks counts: another test's lock wait in the
+	// same database must not stand in for this write.
+	var refresh int
+	if err := tx.QueryRowContext(context.Background(), `SELECT pg_backend_pid()`).Scan(&refresh); err != nil {
+		f.t.Errorf("pg_backend_pid: %v", err)
 		return
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -192,7 +207,7 @@ func (f liveFixture) waitForTheLiveWrite(done <-chan liveResult) {
 		}
 		var waiting int
 		if err := f.st.db.QueryRowContext(context.Background(),
-			`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%work_item_comment_gen%'`).Scan(&waiting); err != nil {
+			`SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))`, refresh).Scan(&waiting); err != nil {
 			f.t.Errorf("pg_stat_activity: %v", err)
 			return
 		}

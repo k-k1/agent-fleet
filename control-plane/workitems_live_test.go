@@ -78,7 +78,7 @@ func (e *workItemEnv) openPanel(t *testing.T, in string) *httptest.ResponseRecor
 const livePRAnswer = `{"provider":"github","key":"acme/web#7","kind":"pr","title":"live title","state":"open",
 	"labels":["needs-live-run"],"labelColors":{"needs-live-run":"fbca04"},
 	"checks":{"state":"pending","total":19,"failed":0,"pending":8},"mergeable":"clean",
-	"reviews":[],"headSha":"abc123"}`
+	"reviews":[],"headSha":"abc123","checksRead":true,"mergeableRead":true}`
 
 func listedPR(query string) store.WorkItem {
 	return store.WorkItem{QueryID: query, Provider: "github", Kind: "pr", Key: "acme/web#7", Title: "listed",
@@ -186,25 +186,28 @@ func TestWorkItemRefreshKeepsALiveReadMadeDuringIt(t *testing.T) {
 	}
 }
 
-// An open pull request answered with no checks at all, or a Bitbucket one whose mergeability is
-// unknown, is not written: the Agent folds a failed read into the same answer, and stamping the
-// row with it would also outrank a refresh that read the new head's CI.
-func TestWorkItemDetailSkipsAnAnswerThatMayHaveFailedInPart(t *testing.T) {
+// The Agent says what it read. A whole empty CI line (a repository with no CI) is written like
+// any other; CI or mergeability it could not read is kept while the rest of the answer is written.
+func TestWorkItemDetailWritesOnlyWhatWasRead(t *testing.T) {
 	t.Parallel()
 	noChecks := strings.Replace(livePRAnswer, `"checks":{"state":"pending","total":19,"failed":0,"pending":8},`, ``, 1)
-	bbUnknown := strings.NewReplacer(`"provider":"github"`, `"provider":"bitbucket"`, `"mergeable":"clean"`, `"mergeable":"unknown"`).Replace(livePRAnswer)
-	for name, tc := range map[string]struct{ provider, body string }{
-		"no checks":               {"github", noChecks},
-		"bitbucket merge unknown": {"bitbucket", bbUnknown},
+	listed := listedPR("q1")
+	listed.Mergeable = "conflict" // unlike every answer below, so a kept column shows
+	for name, tc := range map[string]struct {
+		body, wantChecks, wantMergeable string
+	}{
+		"no CI at all":          {noChecks, "", "clean"},
+		"checks not read":       {strings.Replace(noChecks, `"checksRead":true`, `"checksRead":false`, 1), listed.Checks, "clean"},
+		"mergeability not read": {strings.NewReplacer(`"mergeableRead":true`, `"mergeableRead":false`, `"mergeable":"clean"`, `"mergeable":"unknown"`).Replace(livePRAnswer), `{"state":"pending","total":19,"failed":0,"pending":8}`, listed.Mergeable},
+		"older Agent":           {strings.Replace(livePRAnswer, `,"checksRead":true,"mergeableRead":true`, ``, 1), listed.Checks, listed.Mergeable},
 	} {
 		t.Run(name, func(t *testing.T) {
 			env := liveEnv(t, func() (int, string) { return http.StatusOK, tc.body }, nil)
-			row := listedPR("q1")
-			row.Provider = tc.provider
-			env.seedRows(t, row)
-			env.openPanel(t, `{"provider":"`+tc.provider+`","key":"acme/web#7","kind":"pr"}`)
-			if r := env.rows(t)["q1 acme/web#7"]; r.Title != "listed" {
-				t.Errorf("row = %+v, want it untouched", r)
+			env.seedRows(t, listed)
+			env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+			r := env.rows(t)["q1 acme/web#7"]
+			if r.Title != "live title" || r.Checks != tc.wantChecks || r.Mergeable != tc.wantMergeable {
+				t.Errorf("row = title %q checks %q mergeable %q; want live title, %q, %q", r.Title, r.Checks, r.Mergeable, tc.wantChecks, tc.wantMergeable)
 			}
 		})
 	}

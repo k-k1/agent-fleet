@@ -68,6 +68,9 @@ func githubFoldExtraChecks(
 		} `json:"statuses"`
 	}
 	if statusBody != nil && json.Unmarshal(statusBody, &st) == nil {
+		// The check runs were read before this is called; with all of them on the page and the
+		// statuses read too, the line is a whole answer, even an empty one (no CI at all).
+		out.ChecksRead = complete
 		for _, s := range st.Statuses {
 			reported[s.Context] = true
 			c.Total++

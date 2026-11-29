@@ -126,6 +126,12 @@ type workItemDetailOut struct {
 	// MergeableState is GitHub's mergeable_state or Bitbucket's verdict in the same vocabulary.
 	// It folds in branch protection and required checks as well as Git conflicts.
 	MergeableState string `json:"mergeableState"`
+	// ChecksRead and MergeableRead say the head's CI and the mergeability were actually read: an
+	// empty Checks or an "unknown" Mergeable is otherwise both a real answer (no CI, GitHub still
+	// computing) and a read that failed. The CP writes those columns into its cache only when read
+	// (#5501); the panel does not use them.
+	ChecksRead    bool `json:"checksRead"`
+	MergeableRead bool `json:"mergeableRead"`
 	// MergeBlockers holds actionable Bitbucket check details for the live panel.
 	MergeBlockers []bitbucketMergeBlocker `json:"mergeBlockers,omitempty"`
 	// MergeMethods is the subset of "merge" / "squash" / "rebase" the repository allows, in that
@@ -597,6 +603,9 @@ func parseGitHubPullRequest(body []byte, key string) (*workItemDetailOut, string
 		Labels: []string{}, LabelColors: gitHubLabelColors(pr.Labels), Reviews: []workItemReviewOut{},
 		Assignees: []string{}, MergeMethods: []string{},
 		HeadSHA: pr.Head.SHA, MergeableState: strings.ToLower(strings.TrimSpace(pr.MergeableState)),
+		// GitHub answers mergeability on the pull request itself; null there is its own "still
+		// computing", not a failed read.
+		MergeableRead: true,
 	}
 	pr.Base.Repo.githubRepoMerge.apply(out)
 	for _, a := range pr.Assignees {
@@ -794,6 +803,7 @@ func bitbucketFetchPRDetail(auth, repo string, number int, key string) (*workIte
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
 		prBase+"/statuses?pagelen=50&fields=values.state"); err == nil && st == http.StatusOK {
 		out.Checks = parseBitbucketStatuses(b)
+		out.ChecksRead = true
 	}
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
 		fmt.Sprintf("%s/diffstat?pagelen=%d&fields=size,values.lines_added,values.lines_removed", prBase, workItemDetailFiles)); err == nil && st == http.StatusOK {
@@ -813,6 +823,7 @@ func bitbucketFetchPRDetail(auth, repo string, number int, key string) (*workIte
 			prBase+"/mergeability/checks?fields=values.type,values.status,values.reason,values.blocking,values.check.kind,values.check.name,values.message"); err == nil && st == http.StatusOK {
 			v := parseBitbucketMergeChecks(b)
 			out.Mergeable, out.MergeableState = v.mergeable, v.state
+			out.MergeableRead = true
 			out.MergeBlockers = v.blockers
 			// The Merge button needs a positive answer on both: the connection's write scope and
 			// the checks' own word that this user may merge. Either unknown withholds it.

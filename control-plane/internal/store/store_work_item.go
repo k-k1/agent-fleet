@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -58,6 +59,10 @@ type WorkItem struct {
 // never a body. Checks is the same JSON object as WorkItem.Checks.
 type WorkItemLive struct {
 	Title, State, Labels, LabelColors, Checks, Mergeable string
+	// KeepChecks and KeepMergeable leave those stored columns as they are: the read could not
+	// tell them (a failed check or mergeability read). The row is still stamped, so the kept
+	// value can lag a refresh that read it by one refresh interval.
+	KeepChecks, KeepMergeable bool
 }
 
 // LiveTS formats t for observed_at: UTC with a fixed nine-digit fraction, so that comparing two
@@ -322,7 +327,7 @@ func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryID
 		return err
 	}
 	if replaceWorkItemsTestHook != nil {
-		replaceWorkItemsTestHook()
+		replaceWorkItemsTestHook(tx)
 	}
 	for _, qid := range queryIDs {
 		if _, err := tx.ExecContext(ctx,
@@ -334,7 +339,7 @@ func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryID
 		w.ObservedAt = ""
 		if !w.ReadAt.IsZero() {
 			w.ObservedAt = LiveTS(w.ReadAt)
-			if n, ok := newer[workItemIdent{w.Provider, w.Key}]; ok && w.Kind == "pr" && n.ObservedAt > w.ObservedAt {
+			if n, ok := newer[prIdent(w.Provider, w.Key)]; ok && w.Kind == "pr" && n.ObservedAt > w.ObservedAt {
 				w.Title, w.State, w.Labels, w.LabelColors = n.Title, n.State, n.Labels, n.LabelColors
 				w.Checks, w.Mergeable, w.ObservedAt = n.Checks, n.Mergeable, n.ObservedAt
 			}
@@ -355,7 +360,7 @@ func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryID
 
 // replaceWorkItemsTestHook runs between replaceWorkItems' read of the newer rows and its delete.
 // Tests use it to land a concurrent live write exactly there.
-var replaceWorkItemsTestHook func()
+var replaceWorkItemsTestHook func(tx *sqlTx)
 
 // lockWorkItems serialises the writers of a membership's work item cache: the list refresh, the
 // live read and the comment-generation bump. It locks the membership's generation row (creating it
@@ -373,6 +378,12 @@ func lockWorkItems(ctx context.Context, tx *sqlTx, membershipID string) error {
 }
 
 type workItemIdent struct{ provider, key string }
+
+// prIdent names a pull request across spellings of its repository: GitHub and Bitbucket compare
+// repository names without case, and UpdateWorkItemsLive matches item_key the same way.
+func prIdent(provider, key string) workItemIdent {
+	return workItemIdent{provider, strings.ToLower(key)}
+}
 
 // newerObservedRows returns, per pull request among items, the newest observed row in the
 // membership that is later than the earliest ReadAt of the batch, whoever wrote it: a live read, or
@@ -404,7 +415,7 @@ func newerObservedRows(ctx context.Context, tx *sqlTx, membershipID string, item
 			&w.Checks, &w.Mergeable, &w.ObservedAt); err != nil {
 			return nil, err
 		}
-		id := workItemIdent{w.Provider, w.Key}
+		id := prIdent(w.Provider, w.Key)
 		if have, ok := out[id]; !ok || w.ObservedAt > have.ObservedAt {
 			out[id] = w
 		}
@@ -425,9 +436,10 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 	// The observed_at guard keeps the later read whatever order the writes land in: an older live
 	// read, or one older than the refresh that last wrote the row, changes nothing.
 	res, err := tx.ExecContext(ctx,
-		`UPDATE work_item_cache SET title=?, state=?, labels=?, label_colors=?, checks=?, mergeable=?, observed_at=?
+		`UPDATE work_item_cache SET title=?, state=?, labels=?, label_colors=?,
+		 checks=CASE WHEN ? THEN checks ELSE ? END, mergeable=CASE WHEN ? THEN mergeable ELSE ? END, observed_at=?
 		 WHERE membership_id=? AND provider=? AND LOWER(item_key)=LOWER(?) AND item_kind='pr' AND observed_at < ?`,
-		live.Title, live.State, live.Labels, live.LabelColors, live.Checks, live.Mergeable, ts,
+		live.Title, live.State, live.Labels, live.LabelColors, live.KeepChecks, live.Checks, live.KeepMergeable, live.Mergeable, ts,
 		membershipID, provider, key, ts)
 	if err != nil {
 		return 0, err
