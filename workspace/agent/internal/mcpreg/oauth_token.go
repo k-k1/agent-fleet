@@ -127,6 +127,9 @@ type disconnectOpt struct {
 	holdGroup    string
 	requireMatch func() (bool, error)
 	also         func(*secrets.Data)
+	// guard runs once the sign-in locks are held, before anything is ended, revoked or deleted;
+	// its error aborts the disconnect.
+	guard func() error
 }
 
 // lockAll takes the locks of keys in sorted order, each once, and returns their release.
@@ -844,7 +847,8 @@ func DisconnectOAuthIn(ctx context.Context, serverID, wantGroup string) (res Dis
 	if lerr != nil {
 		return DisconnectResult{ServerID: serverID}, lerr
 	}
-	if e := groupMoved(wantGroup, statusGroup(data, reg, d, findGrantFor(data, d))); e != nil {
+	confirmed := shownGroupKey(data, reg, d, findGrantFor(data, d))
+	if e := groupMoved(wantGroup, groupDigest(confirmed)); e != nil {
 		return DisconnectResult{ServerID: serverID}, e
 	}
 	// What the upstream refused is kept only while the sign-in it concerned exists (memory only, never
@@ -900,7 +904,27 @@ func DisconnectOAuthIn(ctx context.Context, serverID, wantGroup string) (res Dis
 		}})
 	}
 	group := grantGroup(d)
-	return disconnectWhere(ctx, serverID, group, func(g *secrets.MCPOAuthGrant) bool { return grantApplies(g, d) })
+	if wantGroup == "" {
+		return disconnectWhere(ctx, serverID, group, func(g *secrets.MCPOAuthGrant) bool { return grantApplies(g, d) })
+	}
+	// A caller that named the group disconnects that group's grants and no others. The check above
+	// ran before the locks; a sign-in of the server's own, or a tenant fetch that moved it, can
+	// land in between, so it runs again with the locks held, before anything is touched.
+	if disconnectSelected != nil {
+		disconnectSelected()
+	}
+	return disconnectWhere(ctx, serverID, group, func(g *secrets.MCPOAuthGrant) bool {
+		return g.Group == confirmed && grantApplies(g, d)
+	}, disconnectOpt{guard: func() error {
+		data, reg, now, err := grantLoad(serverID)
+		if err != nil {
+			return err
+		}
+		if shownGroupKey(data, reg, now, findGrantFor(data, now)) != confirmed {
+			return groupMoved(wantGroup, "")
+		}
+		return nil
+	}})
 }
 
 // disconnectWhere revokes and deletes every stored grant match selects, under the sign-in locks of
@@ -928,6 +952,11 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		defer gmu.Unlock()
 	}
 	res := DisconnectResult{ServerID: serverID}
+	if o.guard != nil {
+		if err := o.guard(); err != nil {
+			return res, err
+		}
+	}
 	pick := func() []secrets.MCPOAuthGrant {
 		data, err := secrets.Load()
 		if err != nil {

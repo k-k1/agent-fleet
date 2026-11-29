@@ -22,8 +22,8 @@ import (
 // nothing the browser sent.
 
 type mcpClientAgentCall struct {
-	method, path, query string
-	body                map[string]string
+	method, path, query, raw string
+	body                     map[string]string
 }
 
 // mcpClientAgent answers the three OAuth routes of the Agent and records every call.
@@ -48,7 +48,7 @@ func newMCPClientAgent(t *testing.T) *mcpClientAgent {
 	}
 	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		c := mcpClientAgentCall{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery}
+		c := mcpClientAgentCall{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, raw: string(b)}
 		_ = json.Unmarshal(b, &c.body)
 		a.mu.Lock()
 		a.calls = append(a.calls, c)
@@ -777,27 +777,74 @@ func TestMCPClientOAuthPassesTheGrantGroupToTheAgent(t *testing.T) {
 	}
 }
 
-// The Agent's grant_group_changed reaches the Console as a 409 with its code, from both calls, and
-// a refused disconnect neither drops open sign-ins nor is audited.
+// The Agent's grant_group_changed reaches the Console as a 409 with its code, from both calls. A
+// refused disconnect leaves the member's open sign-in alone and is not audited.
 func TestMCPClientOAuthRelaysGrantGroupChanged(t *testing.T) {
 	t.Parallel()
 	f := newMCPClientFixture(t)
+	w, state := f.start(t, f.alice, `{"grantGroup":"abc"}`) // an open sign-in
+	if w.Code != http.StatusOK {
+		t.Fatalf("start: %d %s", w.Code, w.Body.String())
+	}
 	body := `{"error":{"code":"grant_group_changed","message":"moved"}}`
 	f.alice.agent.startStatus, f.alice.agent.startBody = 409, body
-	w, _ := f.start(t, f.alice, `{"grantGroup":"abc"}`)
+	w, _ = f.start(t, f.alice, `{"grantGroup":"abc"}`)
 	if w.Code != 409 || !strings.Contains(w.Body.String(), `"grant_group_changed"`) {
 		t.Fatalf("start: %d %s", w.Code, w.Body.String())
 	}
 	f.alice.agent.disconnectStatus, f.alice.agent.disconnectBody = 409, body
-	r := httptest.NewRequest(http.MethodDelete, "/api/mcp-servers/mcp-1/oauth?grantGroup=abc", nil)
-	r.SetPathValue("id", "mcp-1")
-	r = f.asMember(r, f.alice)
-	dw := httptest.NewRecorder()
-	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.handleMCPClientOAuthDisconnect)(dw, r)
+	dw := f.disconnect(f.alice, "?grantGroup=abc")
 	if dw.Code != 409 || !strings.Contains(dw.Body.String(), `"grant_group_changed"`) {
 		t.Fatalf("disconnect: %d %s", dw.Code, dw.Body.String())
 	}
-	if n := len(mcpClientAuditRows(t, f.st)); n != 0 {
-		t.Errorf("audit rows = %d, want 0", n)
+	if n := len(mcpClientAuditRows(t, f.st)); n != 1 { // the successful start only
+		t.Errorf("audit rows = %d, want 1", n)
+	}
+	if _, ok, _, _ := f.st.TakeMCPClientOAuthState(context.Background(), state, time.Now().Unix()); !ok {
+		t.Error("a refused disconnect dropped the open sign-in")
+	}
+}
+
+func (f *mcpClientFixture) disconnect(m *mcpClientMember, query string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodDelete, "/api/mcp-servers/mcp-1/oauth"+query, nil)
+	r.SetPathValue("id", "mcp-1")
+	r = f.asMember(r, m)
+	w := httptest.NewRecorder()
+	newAgentProxyAPI(f.cfg.mgr).withResolved(f.cfg.handleMCPClientOAuthDisconnect)(w, r)
+	return w
+}
+
+// A guard that is damaged on the way (bad encoding, repeated, empty, too long) or a start body that
+// was cut off is refused before the Agent is called: read as "no guard" it would be the
+// unconditional action the guard exists to prevent.
+func TestMCPClientOAuthRefusesAMalformedGrantGroupGuard(t *testing.T) {
+	t.Parallel()
+	f := newMCPClientFixture(t)
+	for _, q := range []string{"?grantGroup=%zz", "?grantGroup=a&grantGroup=b", "?grantGroup=", "?grantGroup=" + strings.Repeat("a", 129), "?grantGroup=a;b=c"} {
+		if w := f.disconnect(f.alice, q); w.Code != http.StatusBadRequest {
+			t.Errorf("DELETE %s: %d", q, w.Code)
+		}
+	}
+	for name, body := range map[string]string{
+		"oversized, valid prefix": `{"grantGroup":"abc","scope":"` + strings.Repeat("a", 5<<10) + `"}`,
+		"alone without a digest":  `{"alone":true}`,
+		"digest too long":         `{"grantGroup":"` + strings.Repeat("a", 129) + `"}`,
+	} {
+		if w, _ := f.start(t, f.alice, body); w.Code != http.StatusBadRequest {
+			t.Errorf("start (%s): %d", name, w.Code)
+		}
+	}
+	if n := len(f.alice.agent.snapshot()); n != 0 {
+		t.Fatalf("the Agent was called %d times for refused requests", n)
+	}
+	// What is valid still goes through: no guard, one guard, and a confirmed alone.
+	if w := f.disconnect(f.alice, ""); w.Code != 200 {
+		t.Errorf("plain DELETE: %d", w.Code)
+	}
+	if w, _ := f.start(t, f.alice, `{"grantGroup":"abc","alone":true}`); w.Code != 200 {
+		t.Errorf("alone start: %d", w.Code)
+	}
+	if st := f.alice.agent.callsTo("/oauth/start"); len(st) != 1 || !strings.Contains(st[0].raw, `"alone":true`) {
+		t.Errorf("alone not passed on: %+v", st)
 	}
 }

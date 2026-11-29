@@ -439,6 +439,11 @@ func shareStartable(reg Registry, d ServerDef) bool {
 // sign-in from it would cover the group (shareStartable), and no shared grant of the group exists
 // that d is cut off from (that d would read as covered).
 func statusGroup(data *secrets.Data, reg Registry, d ServerDef, g *secrets.MCPOAuthGrant) string {
+	return groupDigest(shownGroupKey(data, reg, d, g))
+}
+
+// shownGroupKey is the group key statusGroup publishes a digest of.
+func shownGroupKey(data *secrets.Data, reg Registry, d ServerDef, g *secrets.MCPOAuthGrant) string {
 	key := grantGroup(d)
 	switch {
 	case g != nil:
@@ -454,10 +459,7 @@ func statusGroup(data *secrets.Data, reg Registry, d ServerDef, g *secrets.MCPOA
 			return ""
 		}
 	}
-	if key == "" {
-		return ""
-	}
-	return groupDigest(key)
+	return key
 }
 
 // groupDigest is a group key as the status publishes it.

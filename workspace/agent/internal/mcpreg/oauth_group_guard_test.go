@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -66,16 +67,105 @@ func TestStartRefusesAGroupChangedDuringDiscovery(t *testing.T) {
 	wantGroupChanged(t, err)
 }
 
+func wantConflictCode(t *testing.T, err error, code string) {
+	t.Helper()
+	var oe *OAuthError
+	if !errors.As(err, &oe) || oe.Status != http.StatusConflict || oe.Code != code {
+		t.Fatalf("err = %v, want 409 %s", err, code)
+	}
+}
+
 // A start that would sign this server in alone (a forced registration path, or a group that no
-// longer fits) is not the group's sign-in the member asked for.
+// longer fits) is not the group's sign-in the member asked for. The status group is unchanged, so
+// the answer says the group's sign-in is unavailable and a retry with the same digest reads the
+// same; the member can confirm a sign-in of this server alone, which is checked against the group
+// they saw all the same.
 func TestStartRefusesASingleServerFallbackForAGroupRequest(t *testing.T) {
 	resetOAuthState(t)
 	f := newASFake(t, nil)
 	seen := twoOfAGroup(t, f)
-	_, err := StartOAuth(context.Background(), "t-a", startReq(func(r *StartRequest) {
-		r.GrantGroup, r.Registration = seen, OAuthRegDCR
+	forced := func(r *StartRequest) { r.GrantGroup, r.Registration = seen, OAuthRegDCR }
+	_, err := StartOAuth(context.Background(), "t-a", startReq(forced))
+	wantConflictCode(t, err, OAuthErrSharedUnavailable)
+	if statusOf(t, "t-a").GrantGroup != seen {
+		t.Fatal("the status group moved; the refusal should not have been about it")
+	}
+	// Confirmed alone: goes through, and still refuses a digest that is not the server's group.
+	mustStart(t, "t-a", startReq(func(r *StartRequest) { forced(r); r.Alone = true }))
+	_, err = StartOAuth(context.Background(), "t-a", startReq(func(r *StartRequest) {
+		r.GrantGroup, r.Alone = "0123456789abcdef0123456789abcdef", true
 	}))
 	wantGroupChanged(t, err)
+}
+
+// The member confirmed the group's sign-in: if the Control Plane refuses the set at the callback
+// (a peer's resource changed), the code is not exchanged for this server alone behind their back.
+// A start without a digest keeps the single-server fallback.
+func TestCallbackDoesNotFallBackToASingleServerForAGuardedStart(t *testing.T) {
+	for _, guarded := range []bool{true, false} {
+		resetOAuthState(t)
+		f := newASFake(t, nil)
+		cp := newCPFake(t)
+		c := &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp", Confidential: true}
+		distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+		seen := statusOf(t, "t-a").GrantGroup
+		req := startReq(func(r *StartRequest) {
+			if guarded {
+				r.GrantGroup = seen
+			}
+		})
+		mustStart(t, "t-a", req)
+		cp.reply = func(n int, form url.Values) (int, string) {
+			if len(form["resource"]) > 1 {
+				return 400, `{"error":"unknown_resource"}`
+			}
+			return 200, `{"access_token":"cp-at","token_type":"Bearer","expires_in":3600,"refresh_token":"cp-rt"}`
+		}
+		_, err := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")})
+		if guarded {
+			wantGroupChanged(t, err)
+			if grantCount(t) != 0 || len(cp.forms) != 1 {
+				t.Fatalf("a guarded sign-in fell back: %d grants, %d exchanges", grantCount(t), len(cp.forms))
+			}
+		} else if err != nil || grantCount(t) != 1 || len(cp.forms) != 2 {
+			t.Fatalf("unguarded fallback: %v, %d grants, %d exchanges", err, grantCount(t), len(cp.forms))
+		}
+	}
+}
+
+// Between the check and the locks another tab finishes a sign-in of this server's own, or a tenant
+// fetch moves it to another client: the disconnect then removes nothing, least of all a grant
+// the member did not see.
+func TestDisconnectRechecksTheGroupUnderTheLocks(t *testing.T) {
+	for _, scenario := range []string{"own sign-in completes", "tenant moves the server"} {
+		t.Run(scenario, func(t *testing.T) {
+			resetOAuthState(t)
+			f := newASFake(t, nil)
+			c := publicClient(f)
+			seen := twoOfAGroup(t, f)
+			signInVia(t, f, "t-a")
+			disconnectSelected = func() {
+				disconnectSelected = nil
+				if scenario == "own sign-in completes" {
+					req := startReq(func(r *StartRequest) { r.Registration = OAuthRegDCR })
+					mustStart(t, "t-a", req)
+					if _, err := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: req.State, Code: "c", Iss: f.url("")}); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				other := &secrets.MCPTenantClient{Issuer: f.url(""), ClientID: "corp-2"}
+				distributeSet(t, grantSetDef("t-a", f.url("/mcp"), other, "s:a"), grantSetDef("t-b", f.url("/b/mcp"), c, "s:b"))
+			}
+			t.Cleanup(func() { disconnectSelected = nil })
+			before := grantCount(t)
+			res, err := DisconnectOAuthIn(context.Background(), "t-a", seen)
+			wantGroupChanged(t, err)
+			if res.HadGrant || grantCount(t) < before {
+				t.Fatalf("grants went from %d to %d, result %+v", before, grantCount(t), res)
+			}
+		})
+	}
 }
 
 func TestDisconnectChecksTheGroupTheConsoleSaw(t *testing.T) {

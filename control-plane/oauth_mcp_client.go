@@ -20,11 +20,13 @@ package main
 //
 // Wire shapes the Console consumes (console/src/features/settings/mcp/):
 //
-//	POST   /api/mcp-servers/{id}/oauth/start   body {registration?: "dcr"|"cimd"|"preregistered", scope?, grantGroup?}
+//	POST   /api/mcp-servers/{id}/oauth/start   body {registration?: "dcr"|"cimd"|"preregistered", scope?, grantGroup?, alone?}
 //	       200 {authorize_url, issuer, registration, scope?}
 //	       409 client_id_needed {error:{code,message,issuer}}: enter a client id for that issuer
 //	       409 grant_group_changed: the server is no longer in the grant group (status grantGroup) the
-//	           body names, or this sign-in would not be that group's
+//	           body names
+//	       409 shared_signin_unavailable: still that group, but this sign-in cannot be the group's now;
+//	           the same body with alone:true signs this server in on its own
 //	       other refusals: {error:{code,message,issuer?,registration?}} (codes: mcpreg.OAuthErr*)
 //	GET    /api/mcp-servers/{id}/oauth         Agent status (mcpreg.OAuthStatus), proxied
 //	DELETE /api/mcp-servers/{id}/oauth[?grantGroup=]  {serverId, issuer, hadGrant, revoked}; 409 grant_group_changed
@@ -57,6 +59,7 @@ const (
 	mcpClientOAuthAgentTimeout = 60 * time.Second
 	// mcpClientGrantGroupMax bounds the digest the Console echoes (the Agent's is 32 hex characters).
 	mcpClientGrantGroupMax = 128
+	mcpClientStartBodyMax  = 4 << 10
 	// mcpClientOAuthAbandonTimeout bounds the best-effort cleanup call, which runs while the
 	// member's browser waits for the redirect.
 	mcpClientOAuthAbandonTimeout = 5 * time.Second
@@ -226,14 +229,22 @@ func (c config) handleMCPClientOAuthStart(w http.ResponseWriter, r *http.Request
 		// GrantGroup is the status digest the Console acted on; the Agent refuses a start for
 		// another group. Absent from an older Console: no check.
 		GrantGroup string `json:"grantGroup"`
+		// Alone is the member's confirmed answer to shared_signin_unavailable; it needs GrantGroup.
+		Alone bool `json:"alone"`
 	}
-	if b, _ := io.ReadAll(io.LimitReader(r.Body, 4<<10)); len(bytes.TrimSpace(b)) > 0 {
+	b, rerr := io.ReadAll(io.LimitReader(r.Body, mcpClientStartBodyMax+1))
+	if rerr != nil || len(b) > mcpClientStartBodyMax {
+		// Cut off or unreadable: a valid prefix of it must not be taken for the whole request.
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "unreadable or oversized body"})
+		return
+	}
+	if len(bytes.TrimSpace(b)) > 0 {
 		if json.Unmarshal(b, &in) != nil {
 			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 			return
 		}
 	}
-	if len(in.GrantGroup) > mcpClientGrantGroupMax {
+	if len(in.GrantGroup) > mcpClientGrantGroupMax || (in.Alone && in.GrantGroup == "") {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid grant group"})
 		return
 	}
@@ -246,12 +257,16 @@ func (c config) handleMCPClientOAuthStart(w http.ResponseWriter, r *http.Request
 		cimd = base + mcpClientOAuthCIMDPath
 	}
 	state := randHex(32)
+	startBody := map[string]any{
+		"state": state, "redirectUri": base + mcpClientOAuthCallbackPath, "cimdUrl": cimd,
+		"clientName":   c.brand.get(r.Context()).name("Agent Fleet"),
+		"registration": in.Registration, "scope": in.Scope, "grantGroup": in.GrantGroup,
+	}
+	if in.Alone {
+		startBody["alone"] = true
+	}
 	status, raw, err := c.callAgentOAuth(r.Context(), res, http.MethodPost,
-		"/mcp-servers/"+url.PathEscape(serverID)+"/oauth/start", map[string]string{
-			"state": state, "redirectUri": base + mcpClientOAuthCallbackPath, "cimdUrl": cimd,
-			"clientName":   c.brand.get(r.Context()).name("Agent Fleet"),
-			"registration": in.Registration, "scope": in.Scope, "grantGroup": in.GrantGroup,
-		})
+		"/mcp-servers/"+url.PathEscape(serverID)+"/oauth/start", startBody)
 	if err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadGateway, "workspace_unreachable", "workspace agent unreachable (is the workspace running?)"})
 		return
@@ -467,12 +482,14 @@ func (c config) handleMCPClientOAuthDisconnect(w http.ResponseWriter, r *http.Re
 		return
 	}
 	path := "/mcp-servers/" + url.PathEscape(serverID) + "/oauth"
-	if g := r.URL.Query().Get("grantGroup"); g != "" {
-		if len(g) > mcpClientGrantGroupMax {
-			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid grant group"})
-			return
-		}
-		path += "?grantGroup=" + url.QueryEscape(g)
+	// An unparsable, repeated or empty guard is refused, never read as "no guard": that would turn
+	// a damaged one into the unconditional disconnect.
+	q, qerr := url.ParseQuery(r.URL.RawQuery)
+	if vals, present := q["grantGroup"]; qerr != nil || (present && (len(vals) != 1 || vals[0] == "" || len(vals[0]) > mcpClientGrantGroupMax)) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid grant group"})
+		return
+	} else if present {
+		path += "?grantGroup=" + url.QueryEscape(vals[0])
 	}
 	status, raw, err := c.callAgentOAuth(r.Context(), res, http.MethodDelete, path, nil)
 	if err != nil {

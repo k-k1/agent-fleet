@@ -200,7 +200,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // tab the caller already opened inside its own click; without one this opens it, which only
   // works when signIn runs synchronously from the click. A blocked tab falls back to this tab.
   const signIn = useCallback(
-    async (opts: { registration?: "dcr" | "cimd" | "preregistered"; scope?: string } = {}, pre?: Window | null) => {
+    async (opts: { registration?: "dcr" | "cimd" | "preregistered"; scope?: string; alone?: boolean } = {}, pre?: Window | null) => {
       if (inFlight.current) {
         pre?.close();
         return;
@@ -250,6 +250,21 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
             await refresh();
             return;
           }
+          if (r.error.code === "shared_signin_unavailable" && guardGroup && shownGroup && !opts.alone) {
+            // Still the same group, but this start cannot be its sign-in (another issuer found, or the
+            // set no longer fits): reloading reads the same, so the member picks. Alone is a sign-in of
+            // this server only; the Agent still checks it against the group they saw.
+            const again = await askConfirm({
+              title: tr("mcp.oauth_alone_title", { name: s.label || s.name }),
+              body: tr("mcp.oauth_alone_body"),
+              confirmLabel: tr("mcp.oauth_alone_confirm"),
+            });
+            if (again && alive.current) {
+              inFlight.current = false;
+              await signIn({ ...opts, alone: true }, undefined);
+            }
+            return;
+          }
           if (r.error.code === "client_id_needed" && r.error.issuer) {
             // A shared sign-in uses the tenant's client; the member's own client id belongs to one
             // server's own sign-in and is asked for on that server's panel only.
@@ -283,7 +298,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         setBusy(false);
       }
     },
-    [s.id, status, toast, tr, guardGroup, boardLoad, shownGroup, markPending, refresh],
+    [s.id, s.label, s.name, status, toast, tr, askConfirm, guardGroup, boardLoad, shownGroup, markPending, refresh],
   );
 
   const submitClient = useCallback(

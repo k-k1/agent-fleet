@@ -28,6 +28,8 @@ interface Fake {
   holdClient?: Promise<void>;
   // The next start / DELETE answers 409 grant_group_changed (a tenant fetch landed after the re-read).
   groupMoves?: boolean;
+  // The next start answers 409 with this code (same group, but the sign-in cannot be the group's).
+  startRefusal?: string;
 }
 let fake: Fake;
 const toasts: string[] = [];
@@ -85,7 +87,14 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
     }
     if (fake.groupMoves && (path.endsWith("/oauth/start") || (method === "DELETE" && path.includes("/oauth")))) {
       fake.groupMoves = false;
+      // What the tenant fetch did: a leaves g1, so the group on screen is gone once it is re-read.
+      fake.servers.find((x) => x.id === "a")!.group = "g2";
       return { error: { code: "grant_group_changed" } };
+    }
+    if (fake.startRefusal && path.endsWith("/oauth/start")) {
+      const code = fake.startRefusal;
+      fake.startRefusal = undefined;
+      return { error: { code } };
     }
     if (path.endsWith("/oauth/start") && fake.startNeedsClient) {
       fake.startNeedsClient = false;
@@ -289,8 +298,20 @@ describe("the group on screen is the one acted on", () => {
     await click(button(groupPanel(), "Disconnect"));
     expect(toasts.join("\n")).toContain("changed");
     expect(toasts.join("\n")).not.toContain("disconnected");
-    expect(fake.reads.length).toBeGreaterThan(0);
-    expect(groupPanel().getAttribute("data-state")).toBe("connected");
+    // The refresh reads every member (the re-read before the call reads this server only) and the
+    // panel is drawn from what it found: a left g1, so no group panel remains.
+    expect(new Set(fake.reads)).toContain("b");
+    expect(q('[data-testid="mcp-oauth-group-panel"]')).toHaveLength(0);
+  });
+
+  it("a group whose sign-in cannot be shared now offers a sign-in of this server alone, checked against the same group", async () => {
+    await mount();
+    fake.startRefusal = "shared_signin_unavailable";
+    await click(button(groupPanel(), "Sign in"));
+    const sent = starts();
+    expect(sent).toHaveLength(2);
+    expect(sent[0]!.body.alone).toBeUndefined();
+    expect(sent[1]!.body).toMatchObject({ alone: true, grantGroup: "grp-g1" });
   });
 
   it("a start the Agent refuses with grant_group_changed opens no sign-in page and says so", async () => {
@@ -303,7 +324,8 @@ describe("the group on screen is the one acted on", () => {
     expect(toasts.join("\n")).toContain("changed");
     expect(tab.location.href).toBe("");
     expect(tab.close).toHaveBeenCalled();
-    expect(fake.reads.length).toBeGreaterThan(0);
+    expect(new Set(fake.reads)).toContain("b");
+    expect(q('[data-testid="mcp-oauth-group-panel"]')).toHaveLength(0);
   });
 
   it("a member moved to another group by a tenant fetch is re-read, and a stale panel's Disconnect is refused", async () => {

@@ -24,7 +24,7 @@ export interface StartRefused {
 
 export async function startSignIn(
   id: string,
-  opts: { registration?: "dcr" | "cimd" | "preregistered"; scope?: string; grantGroup?: string } = {},
+  opts: { registration?: "dcr" | "cimd" | "preregistered"; scope?: string; grantGroup?: string; alone?: boolean } = {},
 ): Promise<StartOk | StartRefused> {
   const res = await apiJSON(idPath(id) + "/start", "POST", opts);
   if (res && res.error) return { error: typeof res.error === "object" ? res.error : { message: String(res.error) } };
