@@ -554,3 +554,37 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   font-size: 12px;
   padding: 1px 8px;
 }
+
+/* The one-line disclosure header of the background-shells and watches panels (#5455). Folding
+   leaves this line alone, so the live count and the warning mark stay on screen. */
+.mirror-panel-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mirror-panel-toggle > .mbs-msg,
+.mirror-panel-toggle > .mw-msg {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mirror-panel-attention {
+  flex: none;
+  display: inline-flex;
+  color: var(--warn);
+}
+/* An open panel never takes over the transcript: the list scrolls inside about 30% of the viewport. */
+.mirror-bg-shells .mbs-items,
+.mirror-watches .mw-items {
+  max-height: 30vh;
+  overflow-y: auto;
+}
