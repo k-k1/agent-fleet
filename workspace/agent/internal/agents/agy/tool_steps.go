@@ -1,6 +1,8 @@
 package agy
 
 import (
+	"bytes"
+	"encoding/json"
 	"regexp"
 	"strings"
 
@@ -17,6 +19,52 @@ var (
 	taskStatusRe        = regexp.MustCompile(`^Task: ` + taskIDPattern + `\nStatus: ((?i:pending|queued|running|waiting|done|completed|error|failed|canceled|interrupted|halted))(?:\n|$)`)
 	readFileRe          = regexp.MustCompile("^File Path: `((?:file:///|/)[^`\n]+)`\nTotal Lines: [0-9]+\nTotal Bytes: [0-9]+(?:\n|$)")
 )
+
+// readSliceRe is the result template of agy's read_file tool, which carries no path of
+// its own: "Showing lines 1-1 of 1" then numbered lines.
+var readSliceRe = regexp.MustCompile(`^Showing lines [0-9]+-[0-9]+ of [0-9]+(?:\n|$)`)
+
+// mcpNameRe bounds what becomes part of a tool name: server and tool names as MCP
+// servers register them.
+var mcpNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// toolCall is one entry of a PLANNER_RESPONSE's tool_calls.
+type toolCall struct {
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"args"`
+}
+
+// withToolCall names a result step the transcript left as an unclassified GENERIC from
+// the call that produced it. Only two calls are known: read_file (the path comes from
+// the call, and the result must carry the read template) and call_mcp_tool (server,
+// tool and arguments come from the call). Anything else stays as it was, so a
+// mispaired step can at worst keep its GENERIC label.
+func withToolCall(p transcript.Part, c toolCall) transcript.Part {
+	if p.Tool != "GENERIC" || p.Info != "" || p.File != "" {
+		return p
+	}
+	switch c.Name {
+	case "read_file":
+		var a struct{ Path string }
+		if json.Unmarshal(c.Args, &a) == nil && a.Path != "" && readSliceRe.MatchString(p.Output) {
+			p.Tool, p.Info = "VIEW_FILE", transcript.Clip(agyPath(a.Path))
+		}
+	case "call_mcp_tool":
+		var a struct {
+			ServerName, ToolName string
+			Arguments            json.RawMessage
+		}
+		if json.Unmarshal(c.Args, &a) != nil || !mcpNameRe.MatchString(a.ServerName) || !mcpNameRe.MatchString(a.ToolName) {
+			return p
+		}
+		p.Tool = "mcp__" + a.ServerName + "__" + a.ToolName
+		var buf bytes.Buffer
+		if json.Compact(&buf, a.Arguments) == nil && buf.String() != "{}" && buf.String() != "null" {
+			p.Info = transcript.Clip(buf.String())
+		}
+	}
+	return p
+}
 
 func toolStep(typ, content string) transcript.Part {
 	body := strings.TrimSpace(content[len(stepMetaLineRe.FindString(content)):])

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -253,5 +254,61 @@ func TestModelLabelFollowsCatalogOrder(t *testing.T) {
 	}
 	if got := modelLabel("unknown"); got != "unknown" {
 		t.Fatalf("uncatalogued id: got %q", got)
+	}
+}
+
+// testdata/mcp_steps.jsonl mirrors the step shapes of a real agy 1.5.x conversation (sanitised):
+// the result steps are bare GENERIC rows, and only the preceding PLANNER_RESPONSE's tool_calls
+// say what produced them.
+func TestTranscriptNamesMCPAndSchemaReadSteps(t *testing.T) {
+	f, err := os.Open("testdata/mcp_steps.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	turns := parseTranscript(f, nil, nil, nil)
+	if len(turns) != 2 {
+		t.Fatalf("turns = %+v", turns)
+	}
+	const dir = "/home/user/.gemini/antigravity-cli/mcp/example-mail/"
+	want := []struct{ tool, info, outPrefix string }{
+		{"VIEW_FILE", dir + "list_labels.json", "Showing lines 1-1 of 1"},
+		{"VIEW_FILE", dir + "search_threads.json", "Showing lines 1-1 of 1"},
+		{"mcp__example-mail__list_labels", "", "{\n  \"labels\""},
+		{"mcp__example-mail__search_threads", `{"pageSize":5,"query":"newer_than:30d"}`, "Encountered error"},
+	}
+	parts := turns[1].Parts
+	if len(parts) != len(want)+1 {
+		t.Fatalf("parts = %+v", parts)
+	}
+	for i, w := range want {
+		p := parts[i]
+		if p.Tool != w.tool || p.Info != w.info || !strings.HasPrefix(p.Output, w.outPrefix) || p.File != "" {
+			t.Errorf("part %d = %+v, want tool %q info %q output %q…", i, p, w.tool, w.info, w.outPrefix)
+		}
+	}
+}
+
+// A call only names a result it can account for: a read_file whose result lacks the read
+// template, a call of another tool, a call without a server, and a step past the call list
+// all stay GENERIC.
+func TestTranscriptKeepsUnprovenResultsGeneric(t *testing.T) {
+	planner := func(i int, calls string) string {
+		return `{"step_index":` + strconv.Itoa(i) + `,"source":"MODEL","type":"PLANNER_RESPONSE","content":"","tool_calls":` + calls + "}\n"
+	}
+	generic := func(i int, body string) string {
+		b, _ := json.Marshal(body)
+		return `{"step_index":` + strconv.Itoa(i) + `,"source":"MODEL","type":"GENERIC","content":` + string(b) + "}\n"
+	}
+	log := planner(1, `[{"name":"read_file","args":{"Path":"/a/b"}},{"name":"other","args":{}},{"name":"call_mcp_tool","args":{"Arguments":{},"ToolName":"x"}}]`) +
+		generic(2, "plain output") + generic(3, "Showing lines 1-1 of 1\n1: x") + generic(4, "{}") + generic(5, "stray")
+	turns := parseTranscript(strings.NewReader(log), nil, nil, nil)
+	if len(turns) != 1 || len(turns[0].Parts) != 4 {
+		t.Fatalf("turns = %+v", turns)
+	}
+	for i, p := range turns[0].Parts {
+		if p.Tool != "GENERIC" || p.Info != "" {
+			t.Errorf("part %d = %+v, want an unclassified GENERIC", i, p)
+		}
 	}
 }

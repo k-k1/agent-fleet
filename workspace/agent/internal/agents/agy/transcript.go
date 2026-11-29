@@ -117,6 +117,9 @@ type stepLine struct {
 	Source  string `json:"source"`
 	Type    string `json:"type"`
 	Content string `json:"content"`
+	// ToolCalls is on a PLANNER_RESPONSE: the calls the model made, in the order their
+	// result steps follow it.
+	ToolCalls []toolCall `json:"tool_calls"`
 }
 
 // userRequestRe extracts the actual prompt from agy's USER_INPUT wrapper — the
@@ -157,6 +160,11 @@ func readMirrorSteps(log io.Reader, failures []executorErrorStep, commandAt func
 	sc := bufio.NewScanner(log)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024) // steps can carry large tool output
 	nextIndex := 0
+	// The calls of the latest planner step. Its i-th call's result is the step at
+	// callsAt+1+i (measured on agy 1.5.x); the index, not the line order, keeps a
+	// rewritten line for the same step from shifting the pairing.
+	var calls []toolCall
+	callsAt := 0
 	for sc.Scan() {
 		var s stepLine
 		if json.Unmarshal(sc.Bytes(), &s) != nil {
@@ -167,6 +175,9 @@ func readMirrorSteps(log io.Reader, failures []executorErrorStep, commandAt func
 			step.index = *s.Index
 		}
 		nextIndex = max(nextIndex, step.index+1)
+		if s.Type == "USER_INPUT" || s.Type == "PLANNER_RESPONSE" {
+			calls, callsAt = s.ToolCalls, step.index
+		}
 		switch {
 		case s.Type == "USER_INPUT":
 			step.user = true
@@ -186,6 +197,9 @@ func readMirrorSteps(log io.Reader, failures []executorErrorStep, commandAt func
 			continue // The DB supplies the sanitized error at this step, even if this line arrived late.
 		case s.Source == "MODEL", s.Type == "ERROR_MESSAGE":
 			step.part = withCommand(toolStep(s.Type, s.Content), s, commandAt)
+			if k := step.index - callsAt - 1; k >= 0 && k < len(calls) {
+				step.part = withToolCall(step.part, calls[k])
+			}
 		default:
 			continue // System bookkeeping is model-facing context management.
 		}
