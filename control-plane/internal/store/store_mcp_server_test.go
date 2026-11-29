@@ -55,8 +55,8 @@ func checkMCPServerOAuthClient(t *testing.T, st *SQL) {
 		Targets: "sessions", TimeoutMS: 0, Enabled: true, Auth: "oauth",
 		OAuthIssuer: "https://as.example.com", OAuthClientID: "af-client",
 		OAuthSecretEnc: "sealed", OAuthKeyRef: "k1", OAuthScopes: "openid email",
-		Elicitation: "relay",
-		CreatedBy:   "I1", CreatedAt: now, UpdatedAt: now,
+		Elicitation: "relay", GroupLabel: "Google Workspace",
+		CreatedBy: "I1", CreatedAt: now, UpdatedAt: now,
 	}
 	if err := st.CreateMCPServer(ctx, m); err != nil {
 		t.Fatal(err)
@@ -66,14 +66,14 @@ func checkMCPServerOAuthClient(t *testing.T, st *SQL) {
 		t.Fatalf("get = %v %v", ok, err)
 	}
 	if got.Auth != "oauth" || got.OAuthIssuer != m.OAuthIssuer || got.OAuthClientID != m.OAuthClientID ||
-		got.OAuthSecretEnc != "sealed" || got.OAuthKeyRef != "k1" || got.OAuthScopes != "openid email" || got.Elicitation != "relay" {
+		got.OAuthSecretEnc != "sealed" || got.OAuthKeyRef != "k1" || got.OAuthScopes != "openid email" || got.Elicitation != "relay" || got.GroupLabel != "Google Workspace" {
 		t.Fatalf("after create = %+v", got)
 	}
 
 	// Dropping to a public client clears the secret and its key.
 	got.OAuthClientID, got.OAuthSecretEnc, got.OAuthKeyRef = "af-public", "", ""
 	got.OAuthScopes = "https://www.googleapis.com/auth/drive.readonly openid"
-	got.Elicitation = ""
+	got.Elicitation, got.GroupLabel = "", "Workspace"
 	if err := st.UpdateMCPServer(ctx, got); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func checkMCPServerOAuthClient(t *testing.T, st *SQL) {
 		t.Fatalf("list = %+v %v", list, err)
 	}
 	if l := list[0]; l.OAuthIssuer != m.OAuthIssuer || l.OAuthClientID != "af-public" || l.OAuthSecretEnc != "" || l.OAuthKeyRef != "" ||
-		l.OAuthScopes != "https://www.googleapis.com/auth/drive.readonly openid" || l.Elicitation != "" {
+		l.OAuthScopes != "https://www.googleapis.com/auth/drive.readonly openid" || l.Elicitation != "" || l.GroupLabel != "Workspace" {
 		t.Fatalf("after update = %+v", l)
 	}
 }

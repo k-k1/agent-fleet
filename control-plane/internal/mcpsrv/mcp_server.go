@@ -32,6 +32,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/agentkinds"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -67,6 +69,7 @@ const (
 	codeMCPOAuthScopes    = "mcp_oauth_scopes_invalid"
 	codeMCPElicitUnknown  = "mcp_elicitation_unknown"
 	codeMCPElicitOAuth    = "mcp_elicitation_oauth_only"
+	codeMCPGroupLabel     = "mcp_group_label_invalid"
 )
 
 // mcpAuthOAuth marks a definition each member signs in to with OAuth (ADR 0119 decision 9). It
@@ -159,9 +162,12 @@ type mcpServerBody struct {
 	// Scopes replaces what an OAuth server's sign-in would otherwise request (ADR 0146 decision 2).
 	Scopes      []string `json:"scopes,omitempty"`
 	Elicitation string   `json:"elicitation,omitempty"`
-	CreatedBy   string   `json:"created_by,omitempty"`
-	CreatedAt   string   `json:"created_at,omitempty"`
-	UpdatedAt   string   `json:"updated_at,omitempty"`
+	// GroupLabel names the shared sign-in this OAuth server is in, e.g. "Google Workspace". Display
+	// only: the Agent groups by client, never by this text.
+	GroupLabel string `json:"group_label,omitempty"`
+	CreatedBy  string `json:"created_by,omitempty"`
+	CreatedAt  string `json:"created_at,omitempty"`
+	UpdatedAt  string `json:"updated_at,omitempty"`
 }
 
 type mcpOAuthClientBody struct {
@@ -199,6 +205,8 @@ type distDef struct {
 	// validDefScopes is ever stored to be sent here.
 	Scopes      []string `json:"scopes,omitempty"`
 	Elicitation string   `json:"elicitation,omitempty"`
+	// GroupLabel is the agent's ServerDef.GroupLabel; an Agent that predates it ignores the field.
+	GroupLabel string `json:"groupLabel,omitempty"`
 }
 
 // distOAuthClient is the agent's secrets.MCPTenantClient.
@@ -320,6 +328,9 @@ func validateMCPBody(b mcpServerBody) *APIError {
 		}
 	default:
 		return &APIError{http.StatusBadRequest, codeMCPElicitUnknown, "unknown elicitation handling: " + b.Elicitation}
+	}
+	if aerr := validGroupLabel(b); aerr != nil {
+		return aerr
 	}
 	for k, v := range b.Headers {
 		if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "\r\n:") {
@@ -616,6 +627,7 @@ func rowToBody(row store.MCPServerRow, headers map[string]string) mcpServerBody 
 		TimeoutMS: row.TimeoutMS, Enabled: row.Enabled, UserSecret: row.UserSecret, Auth: row.Auth,
 		CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		OAuthClient: maskedOAuthClient(row), Scopes: distScopesOf(row), Elicitation: distElicitationOf(row),
+		GroupLabel: distGroupLabelOf(row),
 	}
 }
 
@@ -765,7 +777,7 @@ func (a ServerAPI) AdminUpsert(w http.ResponseWriter, r *http.Request) {
 		Transport: "http", URL: strings.TrimSpace(b.URL), HeadersEnc: enc, KeyRef: keyRef,
 		Targets: joinTargets(b.Targets), Kinds: strings.Join(b.Kinds, ","), TimeoutMS: b.TimeoutMS,
 		Enabled: b.Enabled, UserSecret: b.UserSecret, Auth: b.Auth, OAuthScopes: joinScopes(b.Scopes),
-		Elicitation: b.Elicitation, UpdatedAt: store.NowTS(),
+		Elicitation: b.Elicitation, GroupLabel: strings.TrimSpace(b.GroupLabel), UpdatedAt: store.NowTS(),
 	}
 	if aerr := a.resolveOAuthClient(r.Context(), t.ID, b, stored, &row); aerr != nil {
 		writeAPIErr(w, aerr)
@@ -813,7 +825,7 @@ func (a ServerAPI) recordMCPUpsert(ctx context.Context, ident store.Identity, ro
 	a.auditMCP(ctx, ident, row.TenantID, "mcp.upsert", row.Name,
 		"url="+row.URL+changed+" targets="+row.Targets+" enabled="+boolStr(row.Enabled)+" user_secret="+boolStr(row.UserSecret)+" auth="+row.Auth+
 			" oauth_client="+row.OAuthClientID+" confidential="+boolStr(row.OAuthSecretEnc != "")+
-			" scopes="+strings.ReplaceAll(row.OAuthScopes, " ", ",")+" elicitation="+row.Elicitation)
+			" scopes="+strings.ReplaceAll(row.OAuthScopes, " ", ",")+" elicitation="+row.Elicitation+" group_label="+row.GroupLabel)
 }
 
 // AdminDelete (DELETE /api/admin/mcp-servers/{id}?tenant=<slug>).
@@ -885,6 +897,35 @@ func distElicitationOf(row store.MCPServerRow) string {
 	return row.Elicitation
 }
 
+// maxGroupLabelRunes bounds a group label: it is a card heading, not a description.
+const maxGroupLabelRunes = 64
+
+// validGroupLabel refuses a label on a server with no sign-in (it would never be shown) and one that
+// is too long or holds a control character.
+func validGroupLabel(b mcpServerBody) *APIError {
+	label := strings.TrimSpace(b.GroupLabel)
+	if label == "" {
+		return nil
+	}
+	bad := b.Auth != mcpAuthOAuth || utf8.RuneCountInString(label) > maxGroupLabelRunes
+	for _, r := range label {
+		bad = bad || unicode.IsControl(r)
+	}
+	if bad {
+		return &APIError{http.StatusBadRequest, codeMCPGroupLabel, fmt.Sprintf(
+			"a group name belongs to an OAuth server and is %d characters at most, without control characters", maxGroupLabelRunes)}
+	}
+	return nil
+}
+
+// distGroupLabelOf hides a label left on a row whose authentication was changed away from OAuth.
+func distGroupLabelOf(row store.MCPServerRow) string {
+	if row.Auth != mcpAuthOAuth {
+		return ""
+	}
+	return row.GroupLabel
+}
+
 // Distribute (GET /internal/mcp-servers) serves the caller's tenant's ENABLED
 // definitions to their Workspace agent, which caches them (docs/log/48 §6). The tenant comes
 // from the token's membership, never the request, so this can never read another
@@ -920,6 +961,7 @@ func (a ServerAPI) Distribute(w http.ResponseWriter, r *http.Request, mv store.M
 			Targets: splitTargets(row.Targets), Kinds: splitKinds(row.Kinds),
 			TimeoutMS: row.TimeoutMS, UserSecret: row.UserSecret, Auth: row.Auth,
 			OAuthClient: distClientOf(row), Scopes: distScopesOf(row), Elicitation: distElicitationOf(row),
+			GroupLabel: distGroupLabelOf(row),
 		})
 	}
 	// The tenant switch for member-added watch sources rides on the same poll. A read that fails

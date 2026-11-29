@@ -468,6 +468,23 @@ func shownGroupKey(data *secrets.Data, reg Registry, d ServerDef, g *secrets.MCP
 	return key
 }
 
+// groupLabelOf is the name the tenant gave the shown group (key, from shownGroupKey), "" when it
+// has none: every enabled member must carry the same non-empty label, so one unlabeled or
+// disagreeing definition (a half-applied preset, an edit in progress) shows today's plain list
+// instead of a name that is wrong for part of the group. d counts as a member.
+func groupLabelOf(reg Registry, d ServerDef, key string) string {
+	if key == "" || grantGroup(d) != key {
+		return ""
+	}
+	label := d.GroupLabel
+	for _, o := range reg.Servers {
+		if o.ID != d.ID && o.Enabled && o.Transport == TransportHTTP && grantGroup(o) == key && o.GroupLabel != label {
+			return ""
+		}
+	}
+	return strings.TrimSpace(label)
+}
+
 // groupDigest is a group key as the status publishes it.
 func groupDigest(key string) string {
 	if key == "" {

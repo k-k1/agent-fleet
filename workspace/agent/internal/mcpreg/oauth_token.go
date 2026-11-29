@@ -795,6 +795,9 @@ type OAuthStatus struct {
 	// covers (or would cover, while none exists), absent for a server that signs in on its own.
 	// It is a digest of the group key, which holds the client id; no token and no secret is in it.
 	GrantGroup string `json:"grantGroup,omitempty"`
+	// GroupLabel is the tenant's name for that group, set only when every enabled member of it
+	// carries the same one (display only; see groupLabelOf).
+	GroupLabel string `json:"groupLabel,omitempty"`
 }
 
 // OAuthStatusOf reads the status of serverID.
@@ -829,6 +832,7 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 		}
 	}
 	st.GrantGroup = statusGroup(data, reg, d, g)
+	st.GroupLabel = groupLabelOf(reg, d, shownGroupKey(data, reg, d, g))
 	st.LastRefusal = LastRefusal(serverID)
 	// A scope a server's challenge named is the server's text: only names that can be vouched for are
 	// published (the Console shows them and sends them back). The rest stays in the grant, and a

@@ -149,9 +149,95 @@ func TestAdminWorkspaceMCPPresetCreatesOrdinaryDefinitions(t *testing.T) {
 	}
 	for _, def := range payload.Servers {
 		if def.OAuthClient == nil || !def.OAuthClient.Confidential || def.OAuthClient.ClientID != "tenant-agent" ||
-			def.Auth != "oauth" || len(def.Scopes) == 0 || def.Elicitation != "" || !def.Enabled || !def.Targets.Session || !def.Targets.Assistant {
+			def.Auth != "oauth" || len(def.Scopes) == 0 || def.Elicitation != "" || def.GroupLabel != googleWorkspaceGroupLabel || !def.Enabled || !def.Targets.Session || !def.Targets.Assistant {
 			t.Errorf("definition %s did not carry the preset's OAuth settings", def.Name)
 		}
+	}
+}
+
+// Applying the preset again over definitions an earlier run wrote without a group name fills the
+// name in and changes nothing else (#5474). Rows made before the column existed read as "".
+func TestAdminWorkspaceMCPPresetReapplyFillsTheGroupLabel(t *testing.T) {
+	a, ctx := newMCPServerAPITest(t, true)
+	tenant := store.Tenant{ID: "tenant-a", Slug: "a"}
+	cp := a.cp.(testCP)
+	cp.admin = &tenant
+	a = NewServerAPI(identCP{testCP: cp, id: ServerIdentity{PublicBaseURL: "https://af.example.com"}})
+	post := func(services ...string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(workspaceMCPRequest{
+			TenantSlug: tenant.Slug, ClientID: "tenant-agent", ClientSecret: "fake-client-secret", Services: services, Bundle: "standard",
+		})
+		w := httptest.NewRecorder()
+		a.AdminCreateWorkspacePreset(w, httptest.NewRequest(http.MethodPost, "/api/admin/mcp-servers/google-workspace", strings.NewReader(string(body))))
+		return w
+	}
+	if w := post("gmail", "people"); w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	rows, _ := a.store.ListMCPServers(ctx, tenant.ID)
+	for _, row := range rows {
+		if row.GroupLabel != googleWorkspaceGroupLabel {
+			t.Fatalf("%s: group label %q after create", row.Name, row.GroupLabel)
+		}
+		row.GroupLabel = ""
+		if err := a.store.UpdateMCPServer(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w := post("gmail", "drive"); w.Code != http.StatusConflict {
+		t.Fatalf("a partly new selection must stay a conflict: %d %s", w.Code, w.Body)
+	}
+	if rows, _ := a.store.ListMCPServers(ctx, tenant.ID); len(rows) != 2 || rows[0].GroupLabel != "" || rows[1].GroupLabel != "" {
+		t.Fatal("a conflicting apply changed rows")
+	}
+	before, _ := a.store.ListMCPServers(ctx, tenant.ID)
+	if w := post("gmail", "people"); w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"created":0`) {
+		t.Fatalf("reapply: %d %s", w.Code, w.Body)
+	}
+	after, _ := a.store.ListMCPServers(ctx, tenant.ID)
+	if len(after) != 2 {
+		t.Fatalf("rows after reapply: %d", len(after))
+	}
+	for i, row := range after {
+		if row.GroupLabel != googleWorkspaceGroupLabel {
+			t.Errorf("%s: group label %q after reapply", row.Name, row.GroupLabel)
+		}
+		row.GroupLabel, row.UpdatedAt = before[i].GroupLabel, before[i].UpdatedAt
+		if row != before[i] {
+			t.Errorf("%s: reapply changed more than the label", row.Name)
+		}
+	}
+}
+
+// The group label is display text on an OAuth definition: bounded, free of control characters, and
+// distributed under "groupLabel" only while the definition signs in with OAuth.
+func TestMCPGroupLabelValidationAndDistribution(t *testing.T) {
+	oauth := mcpServerBody{Name: "x", URL: "https://x.example.com/mcp", Transport: "http", Auth: mcpAuthOAuth, Enabled: true,
+		OAuthClient: &mcpOAuthClientBody{Issuer: "https://as.example.com", ClientID: "c"}, GroupLabel: "Google Workspace"}
+	if aerr := validGroupLabel(oauth); aerr != nil {
+		t.Fatalf("a plain label was refused: %+v", aerr)
+	}
+	for name, mutate := range map[string]func(*mcpServerBody){
+		"too long": func(b *mcpServerBody) { b.GroupLabel = strings.Repeat("あ", maxGroupLabelRunes+1) },
+		"newline":  func(b *mcpServerBody) { b.GroupLabel = "a\nb" },
+		"no oauth": func(b *mcpServerBody) { b.Auth, b.OAuthClient = "", nil },
+	} {
+		b := oauth
+		mutate(&b)
+		if aerr := validGroupLabel(b); aerr == nil || aerr.Code != codeMCPGroupLabel {
+			t.Errorf("%s: got %+v", name, aerr)
+		}
+	}
+	if got := distGroupLabelOf(store.MCPServerRow{Auth: "", GroupLabel: "stale"}); got != "" {
+		t.Errorf("a label on a non-OAuth row was distributed: %q", got)
+	}
+	b, _ := json.Marshal(distDef{GroupLabel: "Google Workspace"})
+	if !strings.Contains(string(b), `"groupLabel":"Google Workspace"`) {
+		t.Errorf("distribution wire: %s", b)
+	}
+	b, _ = json.Marshal(distDef{})
+	if strings.Contains(string(b), "groupLabel") {
+		t.Errorf("an unlabeled definition must not carry the field: %s", b)
 	}
 }
 

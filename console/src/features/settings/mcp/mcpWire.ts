@@ -496,6 +496,8 @@ export interface TenantServer {
   // OAuth only: the scopes the sign-in requests instead of what the server names (ADR 0146).
   scopes?: string[];
   elicitation?: "relay";
+  // OAuth only: the name the shared sign-in these servers are in is shown under. Display only.
+  group_label?: string;
   created_by?: string;
   updated_at?: string;
 }
@@ -535,6 +537,8 @@ export interface TenantForm {
   // sign-in requests what the server names.
   oauthScopes: string;
   relayElicitation: boolean;
+  // OAuth only: the name of the shared sign-in, as typed. Empty = unnamed.
+  groupLabel: string;
 }
 
 export const emptyTenantForm = (): TenantForm => ({
@@ -562,6 +566,7 @@ export const emptyTenantForm = (): TenantForm => ({
   oauthOrigClientId: "",
   oauthScopes: "",
   relayElicitation: false,
+  groupLabel: "",
 });
 
 export const tenantFormOf = (s: TenantServer): TenantForm => ({
@@ -589,6 +594,7 @@ export const tenantFormOf = (s: TenantServer): TenantForm => ({
   oauthOrigClientId: s.oauth_client?.client_id || "",
   oauthScopes: (s.scopes || []).join("\n"),
   relayElicitation: s.auth === "oauth" && s.elicitation === "relay",
+  groupLabel: s.auth === "oauth" ? s.group_label || "" : "",
 });
 
 // urlMoved mirrors the control plane's urlHostChanged: another host, another effective port
@@ -703,6 +709,7 @@ export const bodyOfTenant = (f: TenantForm, tenantSlug: string): Record<string, 
   ...(tenantOAuthClient(f) ? { oauth_client: tenantOAuthClient(f) } : {}),
   ...(tenantScopes(f).length > 0 ? { scopes: tenantScopes(f) } : {}),
   ...(f.auth === "oauth" && f.relayElicitation ? { elicitation: "relay" } : {}),
+  ...(f.auth === "oauth" && f.groupLabel.trim() ? { group_label: f.groupLabel.trim() } : {}),
 });
 
 // A tenant client names the authorization server it was registered at: an https issuer.

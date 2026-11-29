@@ -119,7 +119,7 @@ func TestAdminUpsertStoresAndDistributesOAuthOptions(t *testing.T) {
 	}
 	scopes := []string{"https://www.googleapis.com/auth/gmail.readonly", "openid"}
 	gmail := mcpServerBody{Name: "gmail", URL: "https://gmailmcp.googleapis.com/mcp/v1self", Auth: mcpAuthOAuth,
-		Scopes: scopes, Elicitation: mcpElicitationRelay, Targets: mcpTargets{Session: true}, Enabled: true}
+		Scopes: scopes, Elicitation: mcpElicitationRelay, GroupLabel: " Google Workspace ", Targets: mcpTargets{Session: true}, Enabled: true}
 	w := upsert(http.MethodPost, "", gmail)
 	if w.Code != http.StatusOK {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
@@ -139,8 +139,10 @@ func TestAdminUpsertStoresAndDistributesOAuthOptions(t *testing.T) {
 		!strings.Contains(rec.Body.String(), `"elicitation":"relay"`) {
 		t.Fatalf("list: %s", rec.Body)
 	}
-	if d := distribute(); len(d) != 1 || !reflect.DeepEqual(d[0].Scopes, scopes) || d[0].Elicitation != mcpElicitationRelay {
-		t.Fatalf("distributed %+v", d)
+	if d := distribute(); len(d) != 1 || !reflect.DeepEqual(d[0].Scopes, scopes) || d[0].Elicitation != mcpElicitationRelay ||
+		d[0].GroupLabel != "Google Workspace" || created.GroupLabel != "Google Workspace" ||
+		!strings.Contains(rec.Body.String(), `"group_label":"Google Workspace"`) {
+		t.Fatalf("distributed %+v (created label %q)", d, created.GroupLabel)
 	}
 
 	// An edit to another non-empty list replaces it, order kept.
@@ -193,7 +195,7 @@ func TestAdminUpsertStoresAndDistributesOAuthOptions(t *testing.T) {
 		t.Fatalf("after restoring scopes to an empty list: %q (%v %v)", row.OAuthScopes, ok, err)
 	}
 	static := gmail
-	static.Auth, static.Scopes, static.Elicitation = "", nil, ""
+	static.Auth, static.Scopes, static.Elicitation, static.GroupLabel = "", nil, "", ""
 	if w := upsert(http.MethodPut, created.ID, static); w.Code != http.StatusOK {
 		t.Fatalf("to static: %d %s", w.Code, w.Body)
 	}
@@ -209,7 +211,7 @@ func TestAdminUpsertStoresAndDistributesOAuthOptions(t *testing.T) {
 func TestDistributeSendsOAuthOptionsOnlyForOAuth(t *testing.T) {
 	a, ctx := newMCPServerAPITest(t, false)
 	row := store.MCPServerRow{ID: "s1", TenantID: "t", Name: "wiki", Transport: "http", URL: "https://wiki.example/mcp",
-		Targets: "session", Enabled: true, OAuthScopes: "openid", Elicitation: mcpElicitationRelay,
+		Targets: "session", Enabled: true, OAuthScopes: "openid", Elicitation: mcpElicitationRelay, GroupLabel: "stale",
 		CreatedAt: store.NowTS(), UpdatedAt: store.NowTS()}
 	if err := a.store.CreateMCPServer(ctx, row); err != nil {
 		t.Fatal(err)
@@ -227,6 +229,9 @@ func TestDistributeSendsOAuthOptionsOnlyForOAuth(t *testing.T) {
 	}
 	if _, ok := out.Servers[0]["scopes"]; ok {
 		t.Fatalf("a static-header row was sent with scopes: %s", rec.Body)
+	}
+	if _, ok := out.Servers[0]["groupLabel"]; ok {
+		t.Fatalf("a static-header row was sent with a group label: %s", rec.Body)
 	}
 	if _, ok := out.Servers[0]["elicitation"]; ok {
 		t.Fatalf("a static-header row was sent with an elicitation mode: %s", rec.Body)
@@ -254,7 +259,8 @@ func TestDistributeMatchesTheAgentFixture(t *testing.T) {
 		{ID: "t-gmail", TenantID: "t", Name: "gmail", Label: "Gmail", Transport: "http",
 			URL: "https://gmailmcp.googleapis.com/mcp/v1self", Targets: "assistant,session", Enabled: true,
 			Auth: mcpAuthOAuth, OAuthIssuer: "https://accounts.google.com", OAuthClientID: "corp-agent",
-			OAuthSecretEnc: secretEnc, OAuthScopes: "https://www.googleapis.com/auth/gmail.readonly openid", Elicitation: mcpElicitationRelay},
+			OAuthSecretEnc: secretEnc, OAuthScopes: "https://www.googleapis.com/auth/gmail.readonly openid", Elicitation: mcpElicitationRelay,
+			GroupLabel: "Google Workspace"},
 		{ID: "t-wiki", TenantID: "t", Name: "wiki", Transport: "http", URL: "https://wiki.corp.example/mcp",
 			HeadersEnc: headersEnc, Targets: "session", Kinds: "claude,codex", TimeoutMS: 30000, Enabled: true,
 			Elicitation: mcpElicitationRelay},

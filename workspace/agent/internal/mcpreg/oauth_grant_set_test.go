@@ -2172,3 +2172,50 @@ func TestRefusedRecordReclaimKeepsStaleReadersOut(t *testing.T) {
 }
 
 func persistTouch() error { return updateGrantSecrets(func(*secrets.Data) error { return nil }) }
+
+// The status names a shared group only when every enabled member carries the same non-empty label
+// (#5474). A disabled member is not asked, a mismatch or a missing label shows no name, and a
+// server that signs in on its own never gets its definition's label.
+func TestStatusGroupLabelNeedsEveryEnabledMemberToAgree(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	labeled := func(id, path, label string) ServerDef {
+		d := grantSetDef(id, f.url(path), c, "s:"+id)
+		d.GroupLabel = label
+		return d
+	}
+	distributeSet(t,
+		labeled("t-a", "/mcp", "Google Workspace"),
+		labeled("t-b", "/b/mcp", "Google Workspace"),
+		labeled("t-off", "/off/mcp", "Other"),
+	)
+	if err := SetEnabled("t-off", false); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = SetEnabled("t-off", true) })
+	for _, id := range []string{"t-a", "t-b"} {
+		if got := statusOf(t, id).GroupLabel; got != "Google Workspace" {
+			t.Errorf("%s: label %q, want the agreed one", id, got)
+		}
+	}
+
+	distributeSet(t,
+		labeled("t-a", "/mcp", "Google Workspace"),
+		labeled("t-b", "/b/mcp", "Google"),
+	)
+	if got := statusOf(t, "t-a").GroupLabel; got != "" {
+		t.Errorf("members disagree, label %q", got)
+	}
+	distributeSet(t,
+		labeled("t-a", "/mcp", "Google Workspace"),
+		labeled("t-b", "/b/mcp", ""),
+	)
+	if got := statusOf(t, "t-a").GroupLabel; got != "" {
+		t.Errorf("one member has none, label %q", got)
+	}
+	distributeSet(t, labeled("t-a", "/mcp", "Google Workspace"))
+	if st := statusOf(t, "t-a"); st.GrantGroup != "" || st.GroupLabel != "" {
+		t.Errorf("a lone server is no group: %+v", st)
+	}
+}
