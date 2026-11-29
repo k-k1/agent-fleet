@@ -405,17 +405,19 @@ func refusalEpochNow() uint64 {
 	return refusalEpoch
 }
 
-// reclaimRefused drops the records of sign-ins that are not in live, the keys of a store that was
-// just written. A key names one sign-in (grantKey) and never comes back once its grant is gone, so
-// a dropped record is never needed again by a reader of the current store; a reader of an older
-// snapshot is told by the epoch. Called only after the write succeeded: when in doubt a record
-// stays, since a refused bearer coming back is worse than a few bytes kept.
-func reclaimRefused(live map[string]bool) {
+// reclaimRefused drops the records of dead, sign-ins a committed write left out. A key names one
+// sign-in (grantKey) and never comes back, and every writer of grants goes through
+// updateGrantSecrets, which keeps a stale snapshot from putting one back. Only the keys that write
+// found absent are dropped, never "everything not in the store": a sign-in saved afterwards has a
+// record that must stay. A reader of an older snapshot is told by the epoch. Called only after
+// the write succeeded: when in doubt a record stays, since a refused bearer coming back is worse
+// than a few bytes kept.
+func reclaimRefused(dead []string) {
 	refusedMu.Lock()
 	defer refusedMu.Unlock()
 	dropped := false
-	for key := range refused {
-		if !live[key] {
+	for _, key := range dead {
+		if _, ok := refused[key]; ok {
 			delete(refused, key)
 			dropped = true
 		}
@@ -478,9 +480,9 @@ func refuseSet(g *secrets.MCPOAuthGrant, serverID string) {
 // updateGrantSecrets carries any failed refusal into the same transaction as the next update.
 // Once the write has succeeded, the records of sign-ins no longer in the store are reclaimed.
 func updateGrantSecrets(fn func(*secrets.Data) error) error {
-	var live map[string]bool
+	var dead []string
 	err := updateSecrets(func(s *secrets.Data) error {
-		live = nil
+		dead = nil
 		if err := fn(s); err != nil {
 			return err
 		}
@@ -500,14 +502,22 @@ func updateGrantSecrets(fn func(*secrets.Data) error) error {
 				}
 			}
 		}
-		live = make(map[string]bool, len(s.MCPOAuth))
+		// Taken here, under the store's lock: the records whose sign-in is absent from the store
+		// this transaction is writing. A sign-in saved after this point has a record created after
+		// it, which is not in dead.
+		live := make(map[string]bool, len(s.MCPOAuth))
 		for i := range s.MCPOAuth {
 			live[grantKey(&s.MCPOAuth[i])] = true
 		}
+		for key := range refused { // refusedMu is held (the loop above)
+			if !live[key] {
+				dead = append(dead, key)
+			}
+		}
 		return nil
 	})
-	if err == nil && live != nil {
-		reclaimRefused(live)
+	if err == nil && len(dead) > 0 {
+		reclaimRefused(dead)
 	}
 	return err
 }
@@ -1147,6 +1157,20 @@ func revokeTokenVia(ctx context.Context, g secrets.MCPOAuthGrant, via, token, hi
 	}
 	resp.Body.Close()
 	return resp.StatusCode == http.StatusOK
+}
+
+// saveDefs writes the definitions of a snapshot loaded earlier (and a purge of one deleted server's
+// sign-ins) through updateGrantSecrets. A plain Save would write the snapshot's whole MCPOAuth
+// back: a grant removed since the load, whose refusal record was reclaimed, would come back
+// without its refusal.
+func saveDefs(snap *secrets.Data, purge string) error {
+	return updateGrantSecrets(func(cur *secrets.Data) error {
+		cur.MCP, cur.MCPSecrets = snap.MCP, snap.MCPSecrets
+		if purge != "" {
+			purgeOAuthLocked(cur, purge) // a deleted server must not leave its tokens behind
+		}
+		return nil
+	})
 }
 
 // purgeOAuthLocked deletes every grant and pre-registered client of a server that is being deleted,
