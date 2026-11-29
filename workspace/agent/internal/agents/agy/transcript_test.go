@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
 // A condensed fixture from a real transcript_full.jsonl. One conversation walks all four
@@ -253,5 +256,156 @@ func TestModelLabelFollowsCatalogOrder(t *testing.T) {
 	}
 	if got := modelLabel("unknown"); got != "unknown" {
 		t.Fatalf("uncatalogued id: got %q", got)
+	}
+}
+
+// testdata/mcp_steps.jsonl mirrors the step shapes of a real agy 1.5.x conversation (sanitised):
+// the result steps are bare GENERIC rows, and only the preceding PLANNER_RESPONSE's tool_calls
+// say what produced them.
+func TestTranscriptNamesMCPAndSchemaReadSteps(t *testing.T) {
+	f, err := os.Open("testdata/mcp_steps.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	turns := parseTranscript(f, nil, nil, nil)
+	if len(turns) != 2 {
+		t.Fatalf("turns = %+v", turns)
+	}
+	const dir = "/home/user/.gemini/antigravity-cli/mcp/example-mail/"
+	want := []struct{ tool, info, outPrefix string }{
+		{"VIEW_FILE", dir + "list_labels.json", "Showing lines 1-1 of 1"},
+		{"VIEW_FILE", dir + "search_threads.json", "Showing lines 1-1 of 1"},
+		{"mcp__example-mail__list_labels", "", "{\n  \"labels\""},
+		{"mcp__example-mail__search_threads", `{"pageSize":5,"query":"newer_than:30d"}`, "Encountered error"},
+	}
+	parts := turns[1].Parts
+	if len(parts) != len(want)+1 {
+		t.Fatalf("parts = %+v", parts)
+	}
+	for i, w := range want {
+		p := parts[i]
+		if p.Tool != w.tool || p.Info != w.info || !strings.HasPrefix(p.Output, w.outPrefix) || p.File != "" {
+			t.Errorf("part %d = %+v, want tool %q info %q output %q…", i, p, w.tool, w.info, w.outPrefix)
+		}
+	}
+}
+
+// A call only names a result it can account for: a read_file whose result lacks the read
+// template, a call of another tool, a call without a server, and a step past the call list
+// all stay GENERIC.
+func TestTranscriptKeepsUnprovenResultsGeneric(t *testing.T) {
+	planner := func(i int, calls string) string {
+		return `{"step_index":` + strconv.Itoa(i) + `,"source":"MODEL","type":"PLANNER_RESPONSE","content":"","tool_calls":` + calls + "}\n"
+	}
+	generic := func(i int, body string) string {
+		b, _ := json.Marshal(body)
+		return `{"step_index":` + strconv.Itoa(i) + `,"source":"MODEL","type":"GENERIC","content":` + string(b) + "}\n"
+	}
+	log := planner(1, `[{"name":"read_file","args":{"Path":"/a/b"}},{"name":"other","args":{}},{"name":"call_mcp_tool","args":{"Arguments":{},"ToolName":"x"}}]`) +
+		generic(2, "plain output") + generic(3, "Showing lines 1-1 of 1\n1: x") + generic(4, "{}") + generic(5, "stray")
+	turns := parseTranscript(strings.NewReader(log), nil, nil, nil)
+	if len(turns) != 1 || len(turns[0].Parts) != 4 {
+		t.Fatalf("turns = %+v", turns)
+	}
+	for i, p := range turns[0].Parts {
+		if p.Tool != "GENERIC" || p.Info != "" {
+			t.Errorf("part %d = %+v, want an unclassified GENERIC", i, p)
+		}
+	}
+}
+
+func stepRow(idx int, typ, body, extra string) string {
+	b, _ := json.Marshal(body)
+	idxField := ""
+	if idx >= 0 {
+		idxField = `"step_index":` + strconv.Itoa(idx) + ","
+	}
+	return `{` + idxField + `"source":"MODEL","type":"` + typ + `","content":` + string(b) + extra + "}\n"
+}
+
+const twoMCPCalls = `,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"s","ToolName":"a","Arguments":{}}},{"name":"call_mcp_tool","args":{"ServerName":"s","ToolName":"b","Arguments":{}}}]`
+
+func toolNames(turns []transcript.Turn) []string {
+	var out []string
+	for _, tn := range turns {
+		for _, p := range tn.Parts {
+			if p.Kind == "tool" {
+				out = append(out, p.Tool)
+			}
+		}
+	}
+	return out
+}
+
+// Results are named only when exactly one tool step per call follows the planner with
+// nothing in between; every other shape stays GENERIC.
+func TestTranscriptNamesResultsOnlyWhenAttributable(t *testing.T) {
+	two := twoMCPCalls
+	cases := []struct {
+		name  string
+		log   string
+		users []int
+		want  []string
+	}{
+		{"both results present", stepRow(10, "PLANNER_RESPONSE", "", two) + stepRow(11, "GENERIC", "x", "") + stepRow(12, "GENERIC", "y", ""),
+			nil, []string{"mcp__s__a", "mcp__s__b"}},
+		// A was rejected and left no result: B's result closes up under #11 and must not read as A.
+		{"one result for two calls", stepRow(10, "PLANNER_RESPONSE", "", two) + stepRow(11, "GENERIC", "y", ""),
+			nil, []string{"GENERIC"}},
+		// A prompt recorded only in the DB sits at #11; #12 belongs to the next turn.
+		{"DB-only prompt after the planner", stepRow(10, "PLANNER_RESPONSE", "", two) + stepRow(12, "GENERIC", "z", ""),
+			[]int{11}, []string{"GENERIC"}},
+		{"DB prompt between the results", stepRow(10, "PLANNER_RESPONSE", "", two) + stepRow(11, "GENERIC", "x", "") + stepRow(13, "GENERIC", "z", ""),
+			[]int{12}, []string{"GENERIC", "GENERIC"}},
+		// An old planner rewritten after a newer prompt and planner keeps its own results only.
+		{"late rewrite of an old planner", stepRow(10, "PLANNER_RESPONSE", "", two) + stepRow(11, "GENERIC", "x", "") + stepRow(12, "GENERIC", "y", "") +
+			`{"step_index":13,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"hi"}` + "\n" + stepRow(14, "GENERIC", "w", "") +
+			stepRow(10, "PLANNER_RESPONSE", "", two),
+			nil, []string{"mcp__s__a", "mcp__s__b", "GENERIC"}},
+		{"synthetic indexes", stepRow(-1, "PLANNER_RESPONSE", "", two) + stepRow(-1, "GENERIC", "x", "") + stepRow(-1, "GENERIC", "y", ""),
+			nil, []string{"GENERIC", "GENERIC"}},
+	}
+	for _, c := range cases {
+		turns := parseTranscript(strings.NewReader(c.log), c.users, nil, nil)
+		if got := toolNames(turns); !slices.Equal(got, c.want) {
+			t.Errorf("%s: tools = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A tool_calls value that is not a list, or holds a malformed element, costs only the
+// naming: the planner's text and the turn index survive.
+func TestTranscriptSurvivesMalformedToolCalls(t *testing.T) {
+	for _, extra := range []string{`,"tool_calls":{"name":"x"}`, `,"tool_calls":[{"name":7}]`, `,"tool_calls":"x"`} {
+		turns := parseTranscript(strings.NewReader(stepRow(4, "PLANNER_RESPONSE", "answer text", extra)+stepRow(5, "GENERIC", "out", "")), nil, nil, nil)
+		if len(turns) != 1 || turns[0].Text != "answer text" || turns[0].Idx != 9 || len(turns[0].Parts) != 2 {
+			t.Errorf("%s: turns = %+v", extra, turns)
+		}
+		if got := toolNames(turns); !slices.Equal(got, []string{"GENERIC"}) {
+			t.Errorf("%s: tools = %v", extra, got)
+		}
+	}
+}
+
+// An overwrite of one step index, in either direction, ends the older copy's say: the
+// planner's calls and the result list follow the same last observation per index.
+func TestTranscriptNamingFollowsTheFinalCopyOfEachIndex(t *testing.T) {
+	one := `,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"s","ToolName":"a","Arguments":{}}}]`
+	cases := []struct {
+		name, log string
+		want      []string
+	}{
+		{"planner overwritten by a result", stepRow(10, "PLANNER_RESPONSE", "", one) + stepRow(10, "GENERIC", "x", "") + stepRow(11, "GENERIC", "y", ""),
+			[]string{"GENERIC", "GENERIC"}},
+		{"result overwritten by an empty planner", stepRow(11, "GENERIC", "old", "") + stepRow(10, "PLANNER_RESPONSE", "", one) + stepRow(11, "PLANNER_RESPONSE", "", ""),
+			[]string{"GENERIC"}},
+		{"control: no overwrite", stepRow(10, "PLANNER_RESPONSE", "", one) + stepRow(11, "GENERIC", "y", ""),
+			[]string{"mcp__s__a"}},
+	}
+	for _, c := range cases {
+		if got := toolNames(parseTranscript(strings.NewReader(c.log), nil, nil, nil)); !slices.Equal(got, c.want) {
+			t.Errorf("%s: tools = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

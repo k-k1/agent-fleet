@@ -117,6 +117,9 @@ type stepLine struct {
 	Source  string `json:"source"`
 	Type    string `json:"type"`
 	Content string `json:"content"`
+	// ToolCalls is on a PLANNER_RESPONSE: the calls the model made. Decoded apart from the
+	// row (parseToolCalls) so a malformed value never drops the row's text.
+	ToolCalls json.RawMessage `json:"tool_calls"`
 }
 
 // userRequestRe extracts the actual prompt from agy's USER_INPUT wrapper — the
@@ -146,9 +149,11 @@ type mirrorStep struct {
 	user     bool
 	from, to string
 	part     transcript.Part
+	real     bool // the index came from the row's step_index, not from the running counter
+	seq      int  // line number of this copy, to tell whether a later row overwrote it
 }
 
-func readMirrorSteps(log io.Reader, failures []executorErrorStep, commandAt func(int) string) []mirrorStep {
+func readMirrorSteps(log io.Reader, users []int, failures []executorErrorStep, commandAt func(int) string) []mirrorStep {
 	knownErrors := make(map[int]bool, len(failures))
 	for _, failure := range failures {
 		knownErrors[failure.index] = true
@@ -157,16 +162,37 @@ func readMirrorSteps(log io.Reader, failures []executorErrorStep, commandAt func
 	sc := bufio.NewScanner(log)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024) // steps can carry large tool output
 	nextIndex := 0
+	// The last row seen at each real step index, whatever it was: its line number and, for a
+	// planner, its calls. Rows the mirror hides (an empty planner, a system step) count, so
+	// an overwrite in either direction ends the older copy's say in the naming.
+	final := map[int]observed{}
+	seq := 0
+	boundaries := make(map[int]bool, len(users))
+	for _, u := range users {
+		boundaries[u] = true
+	}
 	for sc.Scan() {
 		var s stepLine
 		if json.Unmarshal(sc.Bytes(), &s) != nil {
 			continue
 		}
-		step := mirrorStep{index: nextIndex}
+		step := mirrorStep{index: nextIndex, real: s.Index != nil}
 		if s.Index != nil {
 			step.index = *s.Index
 		}
 		nextIndex = max(nextIndex, step.index+1)
+		seq++
+		step.seq = seq
+		if s.Index != nil {
+			o := observed{seq: seq}
+			switch {
+			case s.Type == "USER_INPUT":
+				boundaries[step.index] = true
+			case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE":
+				o.calls = parseToolCalls(s.ToolCalls)
+			}
+			final[step.index] = o
+		}
 		switch {
 		case s.Type == "USER_INPUT":
 			step.user = true
@@ -194,7 +220,66 @@ func readMirrorSteps(log io.Reader, failures []executorErrorStep, commandAt func
 	// A late line can be written after later turns. Keep only normalized parts in
 	// memory so sorting never retains the full, potentially large tool payloads.
 	sort.SliceStable(steps, func(i, j int) bool { return steps[i].index < steps[j].index })
+	nameToolSteps(steps, final, boundaries)
 	return steps
+}
+
+// nameToolSteps applies each planner's calls to the result steps that provably belong to
+// it. agy gives a planner's results the indexes right after it, one per call, in call
+// order (measured on 1.5.x), but a call that is rejected may leave no result, and a late
+// rewrite or a prompt recorded only in the DB can put a step of another turn where a
+// result would be. So a planner's calls are applied only when exactly len(calls) tool
+// steps, all with real step indexes, follow it without a gap and without a user boundary
+// (JSONL or DB) in between. Any other shape leaves every one of those steps as it was.
+func nameToolSteps(steps []mirrorStep, final map[int]observed, boundaries map[int]bool) {
+	last := make(map[int]int, len(steps)) // index → position of the surviving copy
+	for i, st := range steps {
+		last[st.index] = i
+	}
+	for at, o := range final {
+		calls := o.calls
+		if len(calls) == 0 {
+			continue
+		}
+		run := make([]int, 0, len(calls))
+		for idx := at + 1; !boundaries[idx]; idx++ {
+			pos, ok := last[idx]
+			if !ok || !steps[pos].real || steps[pos].user || steps[pos].part.Kind != "tool" || steps[pos].seq != final[idx].seq {
+				break
+			}
+			run = append(run, pos)
+		}
+		if len(run) != len(calls) {
+			continue
+		}
+		for k, pos := range run {
+			steps[pos].part = withToolCall(steps[pos].part, calls[k])
+		}
+	}
+}
+
+// parseToolCalls reads a planner row's tool_calls leniently: anything that is not a list
+// yields none, and an element that does not decode keeps its slot (empty) so the
+// remaining calls stay aligned with their results.
+func parseToolCalls(raw json.RawMessage) []callMeta {
+	var elems []json.RawMessage
+	if json.Unmarshal(raw, &elems) != nil {
+		return nil
+	}
+	calls := make([]callMeta, len(elems))
+	for i, e := range elems {
+		var c toolCall
+		if json.Unmarshal(e, &c) == nil {
+			calls[i] = metaOf(c)
+		}
+	}
+	return calls
+}
+
+// observed is the final row at one real step index (see readMirrorSteps).
+type observed struct {
+	seq   int
+	calls []callMeta
 }
 
 func parseTranscript(log io.Reader, users []int, failures []executorErrorStep, commandAt func(int) string) []transcript.Turn {
@@ -251,7 +336,7 @@ func parseTranscript(log io.Reader, users []int, failures []executorErrorStep, c
 			addFailure()
 		}
 	}
-	steps := readMirrorSteps(log, failures, commandAt)
+	steps := readMirrorSteps(log, users, failures, commandAt)
 	for i, step := range steps {
 		if i+1 < len(steps) && steps[i+1].index == step.index {
 			continue // The last write for this step supersedes earlier copies.
