@@ -140,12 +140,21 @@ func TestBitbucketViewFromTheCachedRead(t *testing.T) {
 		t.Fatalf("running with failures: reads=%d %+v", reads, hint.View.Checks)
 	}
 
-	// An unread page of statuses: only the failures seen, as a lower bound, and no total.
+	// An unread page of statuses: what was observed, as a lower bound, flagged partial, no total.
 	pr.ChecksCount = branchpr.ChecksCount{Total: 50, Failed: 11, Pending: 2, Complete: false}
 	_, cur, hint, _ = b.Poll(context.Background(), "bitbucket:w/r#4", cur, nil)
-	if hint.View.Checks != (ViewChecks{State: ChecksRunning, Failed: 11}) || hint.View.Stale {
+	if hint.View.Checks != (ViewChecks{State: ChecksRunning, Pending: 2, Failed: 11, Partial: true}) || hint.View.Stale {
 		t.Fatalf("partial: %+v", hint.View)
 	}
+	// Nothing observed running or failing in the part that was read: neither passed nor running.
+	pr.Checks, pr.ChecksPending, pr.FailingChecks = "pending", true, nil
+	pr.ChecksCount = branchpr.ChecksCount{Total: 50, Complete: false}
+	_, cur, hint, _ = b.Poll(context.Background(), "bitbucket:w/r#4", cur, nil)
+	if hint.View.Checks != (ViewChecks{State: ChecksPartial, Partial: true}) {
+		t.Fatalf("partial, nothing seen: %+v", hint.View.Checks)
+	}
+	pr.Checks, pr.ChecksPending = "failure", false
+	pr.FailingChecks = []branchpr.Check{{Name: "unit"}}
 
 	pr.ChecksPending, pr.Mergeable = false, "CONFLICTING"
 	pr.ChecksCount = branchpr.ChecksCount{Total: 12, Failed: 2, Complete: true}
@@ -172,8 +181,13 @@ func TestBitbucketViewFromTheCachedRead(t *testing.T) {
 
 	pr.State = "merged"
 	_, _, hint, _ = b.Poll(context.Background(), "bitbucket:w/r#4", cur, nil)
-	if !reflect.DeepEqual(hint.View, &SubjectView{Title: "Bitbucket title", State: ViewMerged}) {
+	if !reflect.DeepEqual(hint.View, &SubjectView{Title: "Bitbucket title", State: ViewMerged, ReadAt: seen}) {
 		t.Fatalf("merged: %+v", hint.View)
+	}
+	pr.State = "closed"
+	_, _, hint, _ = b.Poll(context.Background(), "bitbucket:w/r#4", cur, nil)
+	if !reflect.DeepEqual(hint.View, &SubjectView{Title: "Bitbucket title", State: ViewClosed, ReadAt: seen}) {
+		t.Fatalf("closed: %+v", hint.View)
 	}
 }
 
@@ -263,23 +277,27 @@ func TestGitHubOldCursorGetsItsTitleOnTheFirstPoll(t *testing.T) {
 	f.bodies[reviewsPath] = []any{}
 	g := newTestGitHub(t, f)
 
-	// The old cursor: the current answer's ETag, the answer's fields without the title.
-	body := ghPullWith("", boolp(true), "clean")
-	delete(body, "title")
+	// The old cursor, as the field-less JSON an old Agent wrote: the current answer's ETag, no title key.
 	old := ghCursor{Pull: ghCached[ghPull]{Key: pullPath, ETag: etagOf(ghPullWith("Now with a title", boolp(true), "clean")), Val: ghPull{
 		State: "open", Mergeable: boolp(true), MergeableState: "clean", HTMLURL: "https://github.com/o/r/pull/7",
 	}}}
 	old.Pull.Val.Head.SHA = "abc1234def"
 	raw, _ := json.Marshal(old)
+	var m map[string]any
+	_ = json.Unmarshal(raw, &m)
+	delete(m["pull"].(map[string]any)["val"].(map[string]any), "title")
+	delete(m, "view_v")
+	raw, _ = json.Marshal(m)
 
 	_, cur, hint, err := g.Poll(context.Background(), "github:o/r#7", raw, nil)
 	if err != nil || hint.View == nil || hint.View.Title != "Now with a title" {
 		t.Fatalf("first poll: err=%v view=%+v", err, hint.View)
 	}
-	before := f.n304
+	// Once only: the pull request was read in full (200) the first time and is answered 304 now.
+	servedBefore, n304Before := f.served[pullPath], f.n304
 	_, _, hint, err = g.Poll(context.Background(), "github:o/r#7", cur, nil)
-	if err != nil || hint.View.Title != "Now with a title" || f.n304 == before {
-		t.Fatalf("second poll: err=%v view=%+v 304s %d -> %d (the pull request should be answered 304 now)", err, hint.View, before, f.n304)
+	if err != nil || hint.View.Title != "Now with a title" || f.served[pullPath] != servedBefore || f.n304 != n304Before+4 {
+		t.Fatalf("second poll: err=%v view=%+v pull 200s %d -> %d, 304s %d -> %d (want all four answered 304)", err, hint.View, servedBefore, f.served[pullPath], n304Before, f.n304)
 	}
 }
 
@@ -305,8 +323,9 @@ func TestGitHubViewDoesNotCallUnreadChecksPassed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 150 reported, 1 read, the loop stops at the empty page: 149 are unread.
-	if c := hint.View.Checks; c.State != ChecksRunning || c.Total != 150 || c.Pending != 149 || c.Failed != 0 {
+	// 150 reported, 1 read, the loop stops at the empty page: 149 are unread. Nothing was seen
+	// running or failing, so it is neither passed nor running, and says it is partial.
+	if c := hint.View.Checks; c != (ViewChecks{State: ChecksPartial, Total: 150, Partial: true}) {
 		t.Fatalf("checks = %+v", c)
 	}
 
@@ -316,7 +335,7 @@ func TestGitHubViewDoesNotCallUnreadChecksPassed(t *testing.T) {
 		map[string]any{"id": 2, "name": "b", "status": "completed", "conclusion": "success"},
 	}}
 	_, _, hint, _ = g.Poll(context.Background(), "github:o/r#7", nil, nil)
-	if c := hint.View.Checks; c.State != ChecksPassed || c.Total != 2 || c.Pending != 0 {
+	if c := hint.View.Checks; c != (ViewChecks{State: ChecksPassed, Total: 2}) {
 		t.Fatalf("complete: %+v", c)
 	}
 }

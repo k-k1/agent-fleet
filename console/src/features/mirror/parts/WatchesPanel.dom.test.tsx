@@ -385,6 +385,28 @@ describe("WatchesPanel PR view (#5454)", () => {
     expect(chips()).toEqual([t("mirror.watch_chip_ci_running"), t("mirror.watch_chip_ci_failed_n", { count: 2 })]);
   });
 
+  it("says when checks were left unread: no fraction, and failures are a lower bound", () => {
+    mount([
+      seen({ checks: { state: "running", total: 1001, pending: 3, failed: 2, partial: true } }),
+      seen({ id: "w5", checks: { state: "failed", total: 1001, failed: 1, partial: true } }),
+      seen({ id: "w6", checks: { state: "partial", total: 1001, partial: true } }),
+    ]);
+    const per = rows().map((r) => Array.from(r.querySelectorAll(".mw-chip")).map((c) => c.textContent));
+    expect(per).toEqual([
+      [t("mirror.watch_chip_ci_running"), t("mirror.watch_chip_ci_failed_atleast", { count: 2 })],
+      [t("mirror.watch_chip_ci_failed_atleast", { count: 1 })],
+      [t("mirror.watch_chip_ci_partial")],
+    ]);
+  });
+
+  it("shows the warning of a stale view even when there are no chips", () => {
+    mount([seen({ checks: undefined, merge: "unknown", stale: true })]);
+    expect(chips()).toEqual([]);
+    const c = document.querySelector(".mw-chips")!;
+    expect(c.querySelector(".codicon-warning")).not.toBeNull();
+    expect(c.getAttribute("title")).toBe(t("mirror.watch_seen_title_stale", { time: relTime("2026-11-12T09:55:00Z", now) }));
+  });
+
   it("labels the awaited events apart from the chips", () => {
     mount([seen({}), pr]);
     expect(rows()[0].querySelector(".mw-awaiting")?.textContent).toBe(`${t("mirror.watch_awaiting")} `);

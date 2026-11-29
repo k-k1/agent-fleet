@@ -630,11 +630,12 @@ export interface SessionWatch {
 }
 
 export interface WatchChecks {
-  /** "running" | "passed" | "failed" */
-  state: "running" | "passed" | "failed";
+    state: "running" | "passed" | "failed" | "partial";
   total?: number;
   pending?: number;
   failed?: number;
+  /** Some checks were not read: pending and failed are what was seen, at least. */
+  partial?: boolean;
 }
 
 /** sessionEndWatch ends one watch of the session. code "not_found" means it had already gone. */

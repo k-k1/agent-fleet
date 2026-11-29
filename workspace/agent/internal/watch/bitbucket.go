@@ -186,11 +186,11 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 	case "merged":
 		out, _ := json.Marshal(cur)
 		return []Event{ev("pr.merged", "merged", ref+" was merged.", nil)}, out,
-			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewMerged}}, nil
+			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewMerged, ReadAt: pr.ObservedAt}}, nil
 	case "closed":
 		out, _ := json.Marshal(cur)
 		return []Event{ev("pr.closed", fmt.Sprintf("closed:%d", cur.CloseEpisode), ref+" was declined or superseded.", nil)}, out,
-			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewClosed}}, nil
+			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewClosed, ReadAt: pr.ObservedAt}}, nil
 	}
 
 	var events []Event
@@ -277,10 +277,24 @@ func bbOpenView(pr *branchpr.PR, cur *bbCursor) *SubjectView {
 	}
 	n := pr.ChecksCount
 	v.Checks.Failed = max(n.Failed, len(pr.FailingChecks))
+	v.Checks.Pending = n.Pending
 	if n.Complete {
-		v.Checks.Total, v.Checks.Pending = n.Total, n.Pending
+		v.Checks.Total = n.Total
+	} else {
+		v.Checks.Partial = pr.Checks != "" // a page of statuses was left unread
 	}
 	switch {
+	case v.Checks.Partial:
+		// What was observed: running only when a build was seen running, failed only when one
+		// was seen failed.
+		switch {
+		case n.Pending > 0:
+			v.Checks.State = ChecksRunning
+		case v.Checks.Failed > 0:
+			v.Checks.State = ChecksFailed
+		default:
+			v.Checks.State = ChecksPartial
+		}
 	case pr.ChecksPending:
 		v.Checks.State = ChecksRunning
 	case pr.Checks == "failure":

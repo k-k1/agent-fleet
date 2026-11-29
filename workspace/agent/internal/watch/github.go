@@ -293,8 +293,8 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 			return nil, raw, Hint{}, err
 		}
 		cs := summarizeChecks(runs, status)
-		// Pages the read stopped short of (the page limit) may hold a failing or running check, so
-		// they count as running: a CI that is not fully seen is not "passed".
+		// Pages the read stopped short of (the page limit) may hold a failing or running check: the
+		// view says it is partial and never "passed", and counts only what it observed.
 		unread := max(0, runs.Total-len(runs.Runs)) + max(0, status.Total-len(status.Statuses))
 		checks = cs.view(unread)
 		switch {
@@ -466,12 +466,14 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 // view is the summary as a watch row shows it. A head with no check at all has no state: it must
 // not read as passed.
 func (cs checkSummary) view(unread int) ViewChecks {
-	v := ViewChecks{Total: cs.total + unread, Pending: cs.nPending + unread, Failed: len(cs.failed)}
+	v := ViewChecks{Total: cs.total + unread, Pending: cs.nPending, Failed: len(cs.failed), Partial: unread > 0}
 	switch {
-	case cs.pending || unread > 0:
+	case cs.pending:
 		v.State = ChecksRunning
 	case len(cs.failed) > 0:
 		v.State = ChecksFailed
+	case unread > 0:
+		v.State = ChecksPartial
 	case cs.total > 0:
 		v.State = ChecksPassed
 	}

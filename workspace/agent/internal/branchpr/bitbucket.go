@@ -353,20 +353,24 @@ func (b *bitbucket) checksFull(auth, repo string, pr int, head string) rollup {
 		return rollup{}
 	}
 	// A failed call is no observation: readFailed tells it from a commit with no status at all.
-	pages, more, err := b.statusPages(auth, fmt.Sprintf("%s/commit/%s/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on",
+	pages, more, broke, err := b.statusPages(auth, fmt.Sprintf("%s/commit/%s/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on",
 		repoPath(repo), head, bitbucketPageLen))
 	if err == nil {
-		return rollupPages(pages, "", more)
+		r := rollupPages(pages, "", more)
+		r.readFailed = broke
+		return r
 	}
 	if !errors.Is(err, errNotVisible) {
 		return rollup{readFailed: true}
 	}
-	pages, more, err = b.statusPages(auth, fmt.Sprintf("%s/pullrequests/%d/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on,values.links.commit.href",
+	pages, more, broke, err = b.statusPages(auth, fmt.Sprintf("%s/pullrequests/%d/statuses?pagelen=%d&fields=next,values.state,values.name,values.key,values.url,values.updated_on,values.links.commit.href",
 		repoPath(repo), pr, bitbucketPageLen))
 	if err != nil {
 		return rollup{readFailed: true}
 	}
-	return rollupPages(pages, head, more)
+	r := rollupPages(pages, head, more)
+	r.readFailed = broke
+	return r
 }
 
 // bitbucketStatusPages bounds the pages of statuses one PR's read follows: one call each, and
@@ -375,26 +379,27 @@ const bitbucketStatusPages = 4
 
 // statusPages reads a status list and the pages after it, up to bitbucketStatusPages. more
 // reports statuses left unread: past the bound, or behind a next link that is not this API's.
-// A failed later page is the same: what it held is unknown.
-func (b *bitbucket) statusPages(auth, path string) (pages [][]byte, more bool, err error) {
+// A failed later page is the same: what it held is unknown. broke says it was a failed call, not
+// the bound: the watch row then keeps its last view instead of showing a partial one.
+func (b *bitbucket) statusPages(auth, path string) (pages [][]byte, more, broke bool, err error) {
 	for {
 		body, _, err := b.get(auth, path)
 		if err != nil {
 			if len(pages) == 0 {
-				return nil, false, err
+				return nil, false, false, err
 			}
-			return pages, true, nil
+			return pages, true, true, nil
 		}
 		pages = append(pages, body)
 		var p struct {
 			Next string `json:"next"`
 		}
 		if json.Unmarshal(body, &p) != nil || p.Next == "" {
-			return pages, false, nil
+			return pages, false, false, nil
 		}
 		rest, ok := strings.CutPrefix(p.Next, b.c.Endpoint)
 		if !ok || !strings.HasPrefix(rest, "/") || len(pages) >= bitbucketStatusPages {
-			return pages, true, nil
+			return pages, true, false, nil
 		}
 		path = rest
 	}

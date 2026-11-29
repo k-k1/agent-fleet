@@ -67,7 +67,13 @@ describe("parseWatches", () => {
       { id: "c", source: "github", types: [], polledAt: "2026-11-12T09:55:00+09:00", stale: true },
       { id: "d", source: "github", types: [], checks: { state: "running", total: 2, pending: 9 } },
       { id: "e", source: "github", types: [], checks: { state: "running", total: 12, pending: 9, failed: 1 } },
+      { id: "f", source: "github", types: [], polledAt: "2026-02-30T09:00:00Z" },
+      { id: "g", source: "github", types: [], checks: { state: "running", total: 2, pending: 2, failed: 1 } },
+      { id: "h", source: "github", types: [], checks: { state: "partial", total: 9007199254740993, partial: true } },
     ]);
+    expect(got[5].polledAt).toBeUndefined();
+    expect(got[6].checks).toEqual({ state: "running" });
+    expect(got[7].checks).toEqual({ state: "partial", partial: true });
     expect(got[0].polledAt).toBeUndefined();
     expect(got[1].polledAt).toBeUndefined();
     expect(got[2]).toMatchObject({ polledAt: "2026-11-12T09:55:00+09:00", stale: true });

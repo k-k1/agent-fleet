@@ -41,12 +41,14 @@ type watchRowWire struct {
 }
 
 // watchChecksWire is the CI of a pull request's head commit. State is "running", "passed" or
-// "failed"; the counts are 0 when the provider's read does not count them.
+// "failed" or "partial"; the counts are 0 when the provider's read does not count them.
 type watchChecksWire struct {
 	State   string `json:"state"`
 	Total   int    `json:"total,omitempty"`
 	Pending int    `json:"pending,omitempty"`
 	Failed  int    `json:"failed,omitempty"`
+	// Partial says some checks were not read: Pending and Failed are then what was seen, at least.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // watchRowsWire lists name's live watches for the transcript poll. It reads the engine's
@@ -93,7 +95,7 @@ func watchRowOf(l watch.Listed) watchRowWire {
 		row.State = v.State
 		row.Merge = v.Merge
 		if v.Checks.State != "" {
-			row.Checks = &watchChecksWire{State: v.Checks.State, Total: v.Checks.Total, Pending: v.Checks.Pending, Failed: v.Checks.Failed}
+			row.Checks = &watchChecksWire{State: v.Checks.State, Total: v.Checks.Total, Pending: v.Checks.Pending, Failed: v.Checks.Failed, Partial: v.Checks.Partial}
 		}
 		// When the answer behind the view was read: not the last poll, which a failed read or a
 		// cached answer moves without refreshing anything.

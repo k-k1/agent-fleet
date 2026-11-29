@@ -42,11 +42,19 @@ export function parseWatches(v: unknown): SessionWatch[] {
 
 const STATES = ["open", "draft", "merged", "closed"];
 const MERGES = ["mergeable", "conflict", "unknown"];
-const CHECK_STATES = ["running", "passed", "failed"];
 const oneOf = (x: unknown, list: string[]) => typeof x === "string" && list.includes(x);
-const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
-/** validTime accepts an RFC 3339 date-time that is a real instant, which is what the Agent sends. */
-const validTime = (x: unknown) => typeof x === "string" && RFC3339.test(x) && Number.isFinite(Date.parse(x));
+const RFC3339 = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+/** validTime accepts an RFC 3339 date-time naming a real calendar day and clock time, which is
+ *  what the Agent sends; "2026-02-30T09:00:00Z", which Date would shift to March, is refused. */
+function validTime(x: unknown): boolean {
+  if (typeof x !== "string") return false;
+  const m = RFC3339.exec(x);
+  if (!m) return false;
+  const [y, mo, d, h, mi, sec, oh, om] = m.slice(1).map((v) => (v === undefined ? 0 : Number(v)));
+  if (mo < 1 || mo > 12 || h > 23 || mi > 59 || sec > 59 || oh > 23 || om > 59) return false;
+  return new Date(Date.UTC(y, mo - 1, d)).getUTCDate() === d && Number.isFinite(Date.parse(x));
+}
+const CHECK_STATES = ["running", "passed", "failed", "partial"];
 
 /** parseChecks keeps a well-formed `checks` object; an unknown state drops the whole thing and
  *  a count that is not a non-negative integer is left out. */
@@ -54,18 +62,20 @@ function parseChecks(v: unknown): WatchChecks | undefined {
   if (!v || typeof v !== "object") return undefined;
   const o = v as Record<string, unknown>;
   if (!oneOf(o.state, CHECK_STATES)) return undefined;
-  const n = (x: unknown) => (typeof x === "number" && Number.isInteger(x) && x > 0 ? x : undefined);
+  const n = (x: unknown) => (typeof x === "number" && Number.isSafeInteger(x) && x > 0 ? x : undefined);
   const total = n(o.total);
   const pending = n(o.pending);
   const failed = n(o.failed);
-  // With the total known, a count above it is not a count: leave it (and the total, which a
-  // progress figure would be drawn from) out rather than show "0/2 running".
-  const consistent = total === undefined || ((pending ?? 0) <= total && (failed ?? 0) <= total);
+  // With the total known, counts that cannot all be true together (more pending and failed than
+  // checks) are not counts: they are left out with the total a progress figure would be drawn
+  // from, rather than show "0/2 running" beside "1 failed".
+  const consistent = total === undefined || (pending ?? 0) + (failed ?? 0) <= total;
   return {
     state: o.state as WatchChecks["state"],
     ...(consistent && total ? { total } : {}),
     ...(consistent && pending ? { pending } : {}),
-    ...(failed && (consistent || total === undefined) ? { failed } : {}),
+    ...(consistent && failed ? { failed } : {}),
+    ...(o.partial === true ? { partial: true } : {}),
   };
 }
 
@@ -82,21 +92,25 @@ export function watchChips(w: SessionWatch): { key: string; tone: ChipTone; text
   if (w.state === "draft") out.push({ key: "draft", tone: "muted", text: tr("mirror.watch_chip_draft") });
   const c = w.checks;
   if (c) {
-    const failedChip = () => ({ key: "ci-failed", tone: "bad" as const, text: tr("mirror.watch_chip_ci_failed_n", { count: c.failed ?? 0 }) });
+    // With checks left unread the counts are what was seen, at least.
+    const failedText = (count: number) =>
+      tr(c.partial ? "mirror.watch_chip_ci_failed_atleast" : "mirror.watch_chip_ci_failed_n", { count });
     if (c.state === "running") {
       // Progress stays while a check has failed: a failure does not end the run, and the failed
-      // count rides beside it instead of replacing it.
+      // count rides beside it instead of replacing it. With checks unread there is no fraction.
       out.push({
         key: "ci",
         tone: "wait",
         text:
-          c.total && c.pending !== undefined
+          !c.partial && c.total && c.pending !== undefined
             ? tr("mirror.watch_chip_ci_running_n", { done: Math.max(0, c.total - c.pending), total: c.total })
             : tr("mirror.watch_chip_ci_running"),
       });
-      if (c.failed) out.push(failedChip());
+      if (c.failed) out.push({ key: "ci-failed", tone: "bad", text: failedText(c.failed) });
     } else if (c.state === "failed") {
-      out.push(c.failed ? { ...failedChip(), key: "ci" } : { key: "ci", tone: "bad", text: tr("mirror.watch_chip_ci_failed") });
+      out.push({ key: "ci", tone: "bad", text: c.failed ? failedText(c.failed) : tr("mirror.watch_chip_ci_failed") });
+    } else if (c.state === "partial") {
+      out.push({ key: "ci", tone: "muted", text: tr("mirror.watch_chip_ci_partial") });
     } else {
       out.push({ key: "ci", tone: "ok", text: tr("mirror.watch_chip_ci_passed") });
     }
@@ -280,7 +294,7 @@ export function WatchesPanel({
             </span>
           );
           return (
-            <li className={"mw-item" + (w.error ? " failing" : "") + (fleet ? " mw-fleet" : "") + (title || chips.length > 0 ? " mw-pr" : "")} key={w.id}>
+            <li className={"mw-item" + (w.error ? " failing" : "") + (fleet ? " mw-fleet" : "") + (title || chips.length > 0 || w.stale ? " mw-pr" : "")} key={w.id}>
               <Icon name={sourceIcon(w.source)} title={sourceLabel(w.source)} />
               {title ? (
                 // The reference and the title shrink together, so the chips and the End button
@@ -294,7 +308,7 @@ export function WatchesPanel({
               ) : (
                 refEl
               )}
-              {chips.length > 0 && (
+              {(chips.length > 0 || w.stale) && (
                 <span className={"mw-chips" + (w.stale ? " stale" : "")} title={seenTitle(w, now)}>
                   {w.stale && <Icon name="warning" />}
                   {chips.map((c) => (

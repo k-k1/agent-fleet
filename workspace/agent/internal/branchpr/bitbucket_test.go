@@ -888,3 +888,39 @@ func TestBitbucketChecksReadFailureIsNotAnEmptyCommit(t *testing.T) {
 		t.Fatalf("a 500 on the statuses: %+v", pr)
 	}
 }
+
+// A later page of statuses that fails is a failed read for the watch row (it keeps its last
+// view), while the page limit alone is not: the rollup the events use stays "not known green".
+func TestBitbucketLaterStatusPageFailureIsAReadFailure(t *testing.T) {
+	b := &bbServer{
+		main:  map[string]string{"/2.0/repositories/w/r": "main"},
+		pulls: map[string]string{"/2.0/repositories/w/r": `{"values":[` + bbPR(4, "OPEN", false, "a", "w/r") + `]}`},
+	}
+	c := newBBCache(t, b)
+	first := "/2.0/repositories/w/r/commit/c0ffee4/statuses"
+	b.statuses = map[string]string{
+		// The second page has no entry in the fake: it answers 500.
+		first: `{"next":"` + c.Endpoint + first + `?page=2","values":[{"state":"SUCCESSFUL","key":"a"}]}`,
+	}
+	keys := []Key{{Repo: "w/r", Branch: "a"}}
+	c.Lookup(keys, time.Now())
+	pr := c.Lookup(keys, time.Now())[keys[0]]
+	if pr == nil || !pr.ChecksCount.ReadFailed || !pr.ChecksPending || pr.Checks != "pending" {
+		t.Fatalf("page 2 failed: %+v", pr)
+	}
+
+	// The same list with a next link that is not this API's (the bound): partial, not failed.
+	b2 := &bbServer{
+		main:  map[string]string{"/2.0/repositories/w/r": "main"},
+		pulls: map[string]string{"/2.0/repositories/w/r": `{"values":[` + bbPR(4, "OPEN", false, "a", "w/r") + `]}`},
+		statuses: map[string]string{
+			first: `{"next":"https://elsewhere.invalid/x","values":[{"state":"SUCCESSFUL","key":"a"}]}`,
+		},
+	}
+	c2 := newBBCache(t, b2)
+	c2.Lookup(keys, time.Now())
+	pr = c2.Lookup(keys, time.Now())[keys[0]]
+	if pr == nil || pr.ChecksCount.ReadFailed || pr.ChecksCount.Complete || pr.Checks != "pending" {
+		t.Fatalf("unread page: %+v", pr)
+	}
+}

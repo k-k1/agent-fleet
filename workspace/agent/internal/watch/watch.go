@@ -79,6 +79,9 @@ const (
 	ChecksPassed  = "passed"
 	ChecksFailed  = "failed"
 	ChecksRunning = "running"
+	// ChecksPartial: some checks were not read (a page limit) and none of those read is running
+	// or failed, so the CI is neither known to have passed nor to be running.
+	ChecksPartial = "partial"
 )
 
 // SubjectView is a source-neutral snapshot of a watched pull request as the latest successful
@@ -102,11 +105,15 @@ type SubjectView struct {
 // ViewChecks is the head commit's CI. State is "" when nothing ran, so it never reads as green.
 // Total and Pending are 0 when the provider's read does not count them (Bitbucket), Failed is
 // then the failing checks the read named.
+//
+// Partial says some checks were left unread: Pending and Failed are then what was observed (a
+// lower bound), never a claim about the rest, and Total is what the provider reported.
 type ViewChecks struct {
 	State   string `json:"state,omitempty"`
 	Total   int    `json:"total,omitempty"`
 	Pending int    `json:"pending,omitempty"`
 	Failed  int    `json:"failed,omitempty"`
+	Partial bool   `json:"partial,omitempty"`
 }
 
 // Resolved is what Resolve made of a reference.
