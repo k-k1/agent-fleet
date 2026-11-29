@@ -70,29 +70,37 @@ func githubFoldExtraChecks(
 	}
 	wg.Wait()
 
-	if statusBody != nil && githubFoldStatuses(statusBody, reported, &c) {
-		// The check runs were read before this is called; with all of them on the page and the
-		// statuses read too, the line is a whole answer, even an empty one (no CI at all).
-		out.ChecksRead = complete
+	// The line is a whole answer only when every source was read in full: the check runs and the
+	// commit statuses always, and for an open pull request the workflow runs too (a failed read of
+	// them drops queued and never-started runs, which would read as "all passed"). Any one source
+	// short of that leaves the row's stored CI alone (ChecksRead false) — except a red, below.
+	statusesFull := false
+	if statusBody != nil {
+		_, statusesFull = githubFoldStatuses(statusBody, reported, &c)
 	}
-
-	var runs struct {
-		WorkflowRuns []struct {
-			Status       string `json:"status"`
-			Conclusion   string `json:"conclusion"`
-			CheckSuiteID int64  `json:"check_suite_id"`
-		} `json:"workflow_runs"`
-	}
-	if runsBody != nil && json.Unmarshal(runsBody, &runs) == nil {
-		for _, r := range runs.WorkflowRuns {
-			// A run whose suite already has check runs is counted through them.
-			if suites[r.CheckSuiteID] {
-				continue
-			}
-			// A workflow that could not start (broken YAML) creates no jobs, so no check run
-			// ever records its failure.
-			if k := cifold.ClassifyRun(r.Status, r.Conclusion); k != cifold.Settled {
-				c.Add(k, 1)
+	runsFull := !judge
+	if runsBody != nil {
+		var runs struct {
+			TotalCount   int `json:"total_count"`
+			WorkflowRuns *[]struct {
+				Status       string `json:"status"`
+				Conclusion   string `json:"conclusion"`
+				CheckSuiteID int64  `json:"check_suite_id"`
+			} `json:"workflow_runs"`
+		}
+		if json.Unmarshal(runsBody, &runs) == nil && runs.WorkflowRuns != nil {
+			// total_count is absent from a trimmed body: then the page is all there is to go by.
+			runsFull = runs.TotalCount <= len(*runs.WorkflowRuns)
+			for _, r := range *runs.WorkflowRuns {
+				// A run whose suite already has check runs is counted through them.
+				if suites[r.CheckSuiteID] {
+					continue
+				}
+				// A workflow that could not start (broken YAML) creates no jobs, so no check run
+				// ever records its failure.
+				if k := cifold.ClassifyRun(r.Status, r.Conclusion); k != cifold.Settled {
+					c.Add(k, 1)
+				}
 			}
 		}
 	}
@@ -107,50 +115,60 @@ func githubFoldExtraChecks(
 		}
 	}
 	out.Checks = workItemChecksFrom(c)
+	// A red found in a source read in part is still a certain red (another page cannot make a
+	// failed job pass), so it is written, with counts that are a lower bound. Failed is only ever
+	// counted from a body that parsed. Nothing else is certain from a partial read: pending can
+	// finish, green can have a red behind it.
+	out.ChecksRead = complete && statusesFull && runsFull || c.Failed > 0
 }
 
 // githubFoldStatuses counts the commit statuses of a combined-status body into c and records
-// their contexts as reported. It reports whether the body was a combined status at all: a malformed
-// body contributes nothing and leaves the CI line unconfirmed (ChecksRead).
-func githubFoldStatuses(body []byte, reported map[string]bool, c *cifold.Counts) bool {
+// their contexts as reported. read says the body was a combined status with its `statuses` array,
+// full that the array holds every status (total_count says no more exist). A malformed body, one
+// without the array (`{}`, `null`) or a truncated one contributes nothing and is not a read: only
+// a present, empty array is a real "no statuses".
+func githubFoldStatuses(body []byte, reported map[string]bool, c *cifold.Counts) (read, full bool) {
 	var st struct {
-		Statuses []struct {
+		TotalCount int `json:"total_count"`
+		Statuses   *[]struct {
 			Context string `json:"context"`
 			State   string `json:"state"`
 		} `json:"statuses"`
 	}
-	if json.Unmarshal(body, &st) != nil {
-		return false
+	if json.Unmarshal(body, &st) != nil || st.Statuses == nil {
+		return false, false
 	}
-	for _, s := range st.Statuses {
+	for _, s := range *st.Statuses {
 		reported[s.Context] = true
 		c.Add(cifold.ClassifyStatus(s.State), 1)
 	}
-	return true
+	return true, st.TotalCount <= len(*st.Statuses)
 }
 
 // githubCheckRunNames returns the names of the listed check runs and the check suites they
 // belong to.
 //
-// complete is false when the page read is not the whole list (total_count says more exist).
+// complete is false when the body is not a check-run list (malformed, or without its `check_runs`
+// array) or the page read is not the whole list (total_count says more exist). Only a present,
+// empty array is a real "no check runs".
 func githubCheckRunNames(
 	body []byte,
 ) (names map[string]bool, suites map[int64]bool, complete bool) {
 	names, suites = map[string]bool{}, map[int64]bool{}
 	var cr struct {
 		TotalCount int `json:"total_count"`
-		CheckRuns  []struct {
+		CheckRuns  *[]struct {
 			Name       string `json:"name"`
 			CheckSuite struct {
 				ID int64 `json:"id"`
 			} `json:"check_suite"`
 		} `json:"check_runs"`
 	}
-	if json.Unmarshal(body, &cr) != nil {
+	if json.Unmarshal(body, &cr) != nil || cr.CheckRuns == nil {
 		return
 	}
-	complete = cr.TotalCount <= len(cr.CheckRuns)
-	for _, r := range cr.CheckRuns {
+	complete = cr.TotalCount <= len(*cr.CheckRuns)
+	for _, r := range *cr.CheckRuns {
 		names[r.Name] = true
 		if r.CheckSuite.ID != 0 {
 			suites[r.CheckSuite.ID] = true

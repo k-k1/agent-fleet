@@ -236,3 +236,36 @@ func TestWorkItemDetailWritesForAnImplicitGitHubProvider(t *testing.T) {
 		t.Errorf("row = %+v", r)
 	}
 }
+
+// #5514: a partial live answer (CI it could not read in full) committed while an earlier-started
+// refresh is reading the new head's CI must not put the previous head's CI over it. The kept CI
+// keeps its own stamp, so the refresh's value wins, and the live read's title is still taken.
+func TestWorkItemPartialLiveReadDoesNotOutrankARefreshOfTheNewHead(t *testing.T) {
+	t.Parallel()
+	const ciA = `{"state":"success","total":3,"failed":0,"pending":0}`
+	const ciB = `{"state":"pending","total":4,"failed":0,"pending":2}`
+	partial := strings.NewReplacer(`"checksRead":true`, `"checksRead":false`, `"headSha":"abc123"`, `"headSha":"bbbbbbbbbbbb111"`).Replace(livePRAnswer)
+	var env *workItemEnv
+	opened := false
+	env = liveEnv(t, func() (int, string) { return http.StatusOK, partial }, func() {
+		if opened {
+			return
+		}
+		opened = true
+		time.Sleep(time.Millisecond)
+		env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	})
+	env.addQuery(t, "q1", "PRs", "is:pr is:open", true)
+	seed := listedPR("q1")
+	seed.Checks, seed.CIHead = ciA, "aaaaaaaaaaaa111"
+	env.seedRows(t, seed)
+	env.body = func() string {
+		return `{"items":[{"queryId":"q1","provider":"github","kind":"pr","key":"acme/web#7","title":"listed again",
+		          "state":"open","checks":{"state":"pending","total":4,"failed":0,"pending":2},"mergeable":"unknown","ciHead":"BBBBBBBBBBBB111"}]}`
+	}
+	env.api.refreshNow(context.Background(), env.res, true)
+	r := env.rows(t)["q1 acme/web#7"]
+	if r.Title != "live title" || r.Checks != ciB || r.ChecksHead != "bbbbbbbbbbbb" {
+		t.Errorf("row = title %q checks %q head %q; want the live title and the refresh's CI of the new head", r.Title, r.Checks, r.ChecksHead)
+	}
+}

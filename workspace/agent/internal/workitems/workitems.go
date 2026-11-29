@@ -92,6 +92,11 @@ type workItemOut struct {
 	// the same as "no checks", and never as green.
 	Checks    workItemChecksOut `json:"checks"`
 	Mergeable string            `json:"mergeable"`
+	// CIHead is the head commit Checks and Mergeable were read for (a full id from GitHub, the
+	// list payload's abbreviated source hash from Bitbucket), set only on a row whose CI the
+	// refresh actually read. The Control Plane keeps a CI value only for the same head and orders
+	// it by its own stamp (#5514). "" = not read, or a row of a provider that has none.
+	CIHead string `json:"ciHead,omitempty"`
 	// CanComment is set on Bitbucket rows only, and only when the stored connection is known to
 	// hold the pull request write scope (gitx.BitbucketCanComment). Absent or false = the Console
 	// draws no report-back control. GitHub and Jira rows leave it false: their comment path has

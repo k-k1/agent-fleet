@@ -478,8 +478,11 @@ type agentWorkItemsResp struct {
 		CommentCount *int              `json:"commentCount"`
 		Checks       workItemChecksDTO `json:"checks"`
 		Mergeable    string            `json:"mergeable"`
-		Type         string            `json:"type"`
-		CanComment   bool              `json:"canComment"`
+		// CIHead is the head commit Checks and Mergeable were read for; "" from an Agent that does
+		// not send it (the rows are then stamped without a head, as before #5514).
+		CIHead     string `json:"ciHead"`
+		Type       string `json:"type"`
+		CanComment bool   `json:"canComment"`
 	} `json:"items"`
 	Errors []struct {
 		QueryID string `json:"queryId"`
@@ -536,6 +539,7 @@ func fetchWorkItemsFromAgent(ctx context.Context, rt runtime.Runtime, queries []
 			Labels: strings.Join(it.Labels, ","), LabelColors: encodeLabelColors(it.LabelColors),
 			Repo: it.Repo, UpdatedAt: it.UpdatedAt, Comments: commentCountIn(it.CommentCount),
 			Checks: encodeWorkItemChecks(it.Checks), Mergeable: it.Mergeable, ItemType: it.Type, CanComment: it.CanComment,
+			CIHead: it.CIHead,
 		})
 	}
 	errs := map[string]string{}
@@ -740,11 +744,15 @@ type liveDetailIn struct {
 	LabelColors map[string]string `json:"labelColors"`
 	Checks      workItemChecksDTO `json:"checks"`
 	Mergeable   string            `json:"mergeable"`
-	// ChecksRead and MergeableRead say the Agent really read those two: an empty line or
-	// "unknown" is otherwise also what a failed read looks like. An Agent from before them sends
-	// neither, and its CI and mergeability are then kept.
+	// ChecksRead and MergeableRead say the Agent really read those two, every source of them in
+	// full: an empty line or "unknown" is otherwise also what a failed, truncated or partial read
+	// looks like. An Agent from before them sends neither, and its CI and mergeability are then
+	// kept.
 	ChecksRead    bool `json:"checksRead"`
 	MergeableRead bool `json:"mergeableRead"`
+	// HeadSHA is the commit the panel was drawn from, which CI and mergeability were read for.
+	// The store keeps a value it could not re-read only while the head is the same (#5514).
+	HeadSHA string `json:"headSha"`
 }
 
 // liveDetailWriteTimeout bounds the cache write: the panel's answer waits for it, and a slow or
@@ -776,6 +784,7 @@ func (a workItemsAPI) recordLiveDetail(ctx context.Context, mid, provider, key s
 	live := store.WorkItemLive{
 		Title: d.Title, State: d.State,
 		Labels: strings.Join(d.Labels, ","), LabelColors: encodeLabelColors(d.LabelColors),
+		Head: d.HeadSHA,
 	}
 	// The list reads CI and mergeability for open pull requests only (closed ones have no
 	// meaningful mergeability), so a closed one is written the way the list would write it.

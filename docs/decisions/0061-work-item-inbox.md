@@ -382,6 +382,27 @@ The trigger is unchanged — only a human opening or retrying a panel — so the
 Follow-ups: #5502 (`branchpr` and the Bitbucket watch), #5503 (the watch's reads into the cache),
 #5504 (the panel going stale while checks run), #5505 (one CI fold for the panel and the watch).
 
+*Note 2026-11-29 (#5514, after review of #5506).* CI and mergeability are written only when whole, and
+are ordered apart from the rest of the row:
+
+- A read is "whole" only if every source was read in full. A body that parses is not a read (`{}`,
+  `null`, no array): only a present, empty array is a real "no CI". GitHub needs the check runs, the
+  commit statuses (`total_count` against the page) and, for an open pull request, the workflow runs
+  (a failed read of them drops queued and never-started runs). Bitbucket follows the statuses' `next`
+  for up to four pages, only on its own API host, and the mergeability checks must be a list of checks.
+  A pull request body without the `mergeable` key is not read either (`null` is GitHub's "computing").
+- A red found in a source read in part is still a certain red, so it is written as read, with counts
+  that are a lower bound. Nothing else is certain from a partial read: pending can finish and green can
+  have a red behind it. Such a read leaves the stored CI alone.
+- `checks` and `mergeable` have their own stamp and head (`checks_at`/`checks_head`,
+  `mergeable_at`/`mergeable_head`, 12 lowercase characters of the commit). `observed_at` now orders
+  title, state and labels only. A live read that kept a column does not re-stamp it, so it cannot
+  outrank a refresh that read it; a kept value stored for another known head than the read's is
+  cleared (not read) rather than shown for the new head, and an unknown head on either side keeps it.
+  The list refresh sends the head it read CI for (`ciHead`: GraphQL's head commit, Bitbucket's source
+  hash) and its carry-over compares each column by its own stamp. An Agent that sends no `ciHead`
+  stores no head and behaves as before. No extra provider call is made for the list.
+
 **24.1. For a pull request the main button is "Open in GitHub / Bitbucket", and starting a session
 folds away.** af holds no diff, no review thread and no comment text, so the honest primary action is
 going to where they are ("we do not build a ticket viewer", decision 1). Starting is **folded, not

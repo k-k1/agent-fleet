@@ -569,13 +569,14 @@ func parseGitHubPullRequest(body []byte, key string) (*workItemDetailOut, string
 		UpdatedAt string `json:"updated_at"`
 		Draft     bool   `json:"draft"`
 		Merged    bool   `json:"merged"`
-		// null while GitHub is still computing it — see workItemDetailOut.Mergeable.
-		Mergeable      *bool `json:"mergeable"`
-		Additions      int   `json:"additions"`
-		Deletions      int   `json:"deletions"`
-		ChangedFiles   int   `json:"changed_files"`
-		Comments       int   `json:"comments"`
-		ReviewComments int   `json:"review_comments"`
+		// null while GitHub is still computing it — see workItemDetailOut.Mergeable. Kept raw: an
+		// absent key (a truncated or foreign body) is not that answer.
+		Mergeable      json.RawMessage `json:"mergeable"`
+		Additions      int             `json:"additions"`
+		Deletions      int             `json:"deletions"`
+		ChangedFiles   int             `json:"changed_files"`
+		Comments       int             `json:"comments"`
+		ReviewComments int             `json:"review_comments"`
 		User           struct {
 			Login string `json:"login"`
 		} `json:"user"`
@@ -604,11 +605,25 @@ func parseGitHubPullRequest(body []byte, key string) (*workItemDetailOut, string
 	if err := json.Unmarshal(body, &pr); err != nil {
 		return nil, "", err
 	}
+	// null is GitHub's own "still computing" and a real answer ("unknown"); a missing key or a value
+	// that is neither null nor a boolean is no answer, and MergeableRead stays false.
+	var mergeable *bool
+	mergeableRead := false
+	if len(pr.Mergeable) > 0 {
+		if string(pr.Mergeable) == "null" {
+			mergeableRead = true
+		} else {
+			var b bool
+			if json.Unmarshal(pr.Mergeable, &b) == nil {
+				mergeable, mergeableRead = &b, true
+			}
+		}
+	}
 	out := &workItemDetailOut{
 		Provider: "github", Key: key, Kind: "pr", Title: pr.Title,
 		State: normalizeGitHubState(pr.State, pr.Draft), URL: pr.HTMLURL,
 		Author: pr.User.Login, Repo: pr.Base.Repo.FullName, UpdatedAt: pr.UpdatedAt,
-		Draft: pr.Draft, Merged: pr.Merged, Mergeable: githubMergeable(pr.Mergeable),
+		Draft: pr.Draft, Merged: pr.Merged, Mergeable: githubMergeable(mergeable),
 		BaseBranch: pr.Base.Ref, HeadBranch: pr.Head.Ref,
 		Additions: pr.Additions, Deletions: pr.Deletions, ChangedFiles: pr.ChangedFiles,
 		// Both counts, because a PR discussed entirely in line comments otherwise reads as
@@ -619,9 +634,7 @@ func parseGitHubPullRequest(body []byte, key string) (*workItemDetailOut, string
 		Labels: []string{}, LabelColors: gitHubLabelColors(pr.Labels), Reviews: []workItemReviewOut{},
 		Assignees: []string{}, MergeMethods: []string{},
 		HeadSHA: pr.Head.SHA, MergeableState: strings.ToLower(strings.TrimSpace(pr.MergeableState)),
-		// GitHub answers mergeability on the pull request itself; null there is its own "still
-		// computing", not a failed read.
-		MergeableRead: true,
+		MergeableRead: mergeableRead,
 	}
 	pr.Base.Repo.githubRepoMerge.apply(out)
 	for _, a := range pr.Assignees {
@@ -729,16 +742,17 @@ func mergeGitHubReviews(decided, pending []workItemReviewOut) []workItemReviewOu
 // count as neither — they are jobs that decided not to have an opinion.
 func parseGitHubCheckRuns(body []byte) workItemChecksOut {
 	var cr struct {
-		CheckRuns []struct {
+		CheckRuns *[]struct {
 			Status     string `json:"status"`
 			Conclusion string `json:"conclusion"`
 		} `json:"check_runs"`
 	}
-	if err := json.Unmarshal(body, &cr); err != nil {
+	// A body without the array (`{}`, `null`) is not a check-run list, so it counts nothing.
+	if err := json.Unmarshal(body, &cr); err != nil || cr.CheckRuns == nil {
 		return workItemChecksOut{}
 	}
-	runs := make([]cifold.Run, 0, len(cr.CheckRuns))
-	for _, run := range cr.CheckRuns {
+	runs := make([]cifold.Run, 0, len(*cr.CheckRuns))
+	for _, run := range *cr.CheckRuns {
 		runs = append(runs, cifold.Run{Status: run.Status, Conclusion: run.Conclusion})
 	}
 	return workItemChecksFrom(cifold.Fold(runs, nil))
@@ -806,10 +820,9 @@ func bitbucketFetchPRDetail(auth, repo string, number int, key string) (*workIte
 	// still leaves a usable panel. Only the first call decides whether this succeeded.
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
 		prBase+"/statuses?pagelen=50&fields=values.state,next"); err == nil && st == http.StatusOK {
-		out.Checks = parseBitbucketStatuses(b)
-		// Read only when the page is well formed and says all it needs: a first page of green with
+		// Read in full only when every page is there and well formed: a first page of green with
 		// more behind it, or a 200 that is not a status list, is not an answer about this head.
-		_, _, out.ChecksRead = parseBitbucketStatusesPage(b)
+		out.Checks, out.ChecksRead = bitbucketReadStatuses(auth, b)
 	}
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
 		fmt.Sprintf("%s/diffstat?pagelen=%d&fields=size,values.lines_added,values.lines_removed", prBase, workItemDetailFiles)); err == nil && st == http.StatusOK {
@@ -829,7 +842,8 @@ func bitbucketFetchPRDetail(auth, repo string, number int, key string) (*workIte
 			prBase+"/mergeability/checks?fields=values.type,values.status,values.reason,values.blocking,values.check.kind,values.check.name,values.message"); err == nil && st == http.StatusOK {
 			v := parseBitbucketMergeChecks(b)
 			out.Mergeable, out.MergeableState = v.mergeable, v.state
-			out.MergeableRead = true
+			// A 200 that is not a list of checks parses to "unknown", which is no answer.
+			out.MergeableRead = bitbucketValidMergeChecks(b)
 			out.MergeBlockers = v.blockers
 			// The Merge button needs a positive answer on both: the connection's write scope and
 			// the checks' own word that this user may merge. Either unknown withholds it.
@@ -1094,6 +1108,64 @@ func parseBitbucketStatuses(body []byte) workItemChecksOut {
 	}
 	out.settle()
 	return out
+}
+
+// bitbucketDetailStatusPages bounds how many pages of build statuses the panel reads (50 each).
+const bitbucketDetailStatusPages = 4
+
+// bitbucketReadStatuses folds the build statuses of a pull request from their first page, following
+// `next`. read says the answer may overwrite the row's stored CI: every page was read, well formed,
+// and the last one has no `next`. A page that fails, is malformed (no `values` array, an unknown
+// state), leaves the page budget or points off Bitbucket's API host (the next link would carry the
+// Authorization header there) ends the read with what was counted. Such a partial answer is still
+// returned for the panel, and it counts as read only when it already holds a failure: a red on one
+// page is a red whatever the others say, with counts that are a lower bound.
+func bitbucketReadStatuses(auth string, first []byte) (out workItemChecksOut, read bool) {
+	body := first
+	for page := 1; ; page++ {
+		c, next, ok := bitbucketStatusPage(body)
+		if !ok {
+			break
+		}
+		out.Total += c.Total
+		out.Failed += c.Failed
+		out.Pending += c.Pending
+		if next == "" {
+			out.settle()
+			return out, true
+		}
+		if page >= bitbucketDetailStatusPages || !strings.HasPrefix(next, BitbucketAPIBase+"/") {
+			break
+		}
+		b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth, next)
+		if err != nil || st != http.StatusOK {
+			break
+		}
+		body = b
+	}
+	out.settle()
+	return out, out.Failed > 0
+}
+
+// bitbucketStatusPage folds one page of build statuses. ok is false for a body that is not a
+// statuses page (no `values` array) or holds a state Bitbucket does not document, which the
+// counting parser would add to the total and let read as green.
+func bitbucketStatusPage(body []byte) (c workItemChecksOut, next string, ok bool) {
+	var p struct {
+		Values *[]struct {
+			State *string `json:"state"`
+		} `json:"values"`
+		Next string `json:"next"`
+	}
+	if json.Unmarshal(body, &p) != nil || p.Values == nil {
+		return workItemChecksOut{}, "", false
+	}
+	for _, v := range *p.Values {
+		if v.State == nil || !bitbucketStatusStates[strings.ToUpper(strings.TrimSpace(*v.State))] {
+			return workItemChecksOut{}, "", false
+		}
+	}
+	return parseBitbucketStatuses(body), p.Next, true
 }
 
 // parseBitbucketDiffstat sums the per-file line counts. `size` is the file count for the whole

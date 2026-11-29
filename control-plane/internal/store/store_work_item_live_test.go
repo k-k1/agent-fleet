@@ -484,3 +484,96 @@ func TestWorkItemFetchRecordOrder(t *testing.T) {
 		}
 	})
 }
+
+// #5514: CI and mergeability are ordered by their own stamp and the head they were read for, not by
+// the row's observed_at, so a live read that could not confirm them never makes a kept value look
+// newer than a refresh that read it.
+func TestWorkItemCIStampAndHead(t *testing.T) {
+	const ciA = `{"state":"success","total":3,"failed":0,"pending":0}`
+	const ciB = `{"state":"pending","total":4,"failed":0,"pending":2}`
+	listed := func(f liveFixture, id string, at time.Time, head, checks, mergeable string) WorkItem {
+		w := f.row(id, "q1", "pr", livePR, at)
+		w.Checks, w.Mergeable, w.CIHead = checks, mergeable, head
+		return w
+	}
+	partial := func(f liveFixture, at time.Time, head string) int64 {
+		f.t.Helper()
+		n, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+			WorkItemLive{Title: "live", State: "open", KeepChecks: true, KeepMergeable: true, Head: head}, at)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		return n
+	}
+	tLive := t0.Add(time.Minute)
+
+	t.Run("a kept CI of the same head keeps its own stamp and loses to an earlier-started refresh", func(t *testing.T) {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			f.replace("q1", listed(f, "a", t0, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ciA, "clean"))
+			if n := partial(f, tLive, "AAAAAAAAAAAA"); n != 1 {
+				t.Fatalf("partial live write changed %d rows", n)
+			}
+			w := f.byQuery()["q1 "+livePR]
+			if w.Title != "live" || w.Checks != ciA || w.ChecksAt != LiveTS(t0) || w.ChecksHead != "aaaaaaaaaaaa" || w.ObservedAt != LiveTS(tLive) {
+				t.Fatalf("kept CI was re-stamped or lost: %+v", w)
+			}
+			// A refresh that started between the two reads has a CI the kept one must not outrank.
+			f.replace("q1", listed(f, "b", t0.Add(30*time.Second), "aaaaaaaaaaaa", ciB, "clean"))
+			w = f.byQuery()["q1 "+livePR]
+			if w.Title != "live" || w.Checks != ciB || w.ChecksAt != LiveTS(t0.Add(30*time.Second)) {
+				t.Fatalf("the kept CI outranked a refresh that read it: %+v", w)
+			}
+		})
+	})
+
+	t.Run("a kept CI of another head is cleared and does not erase an earlier refresh's value for the new head", func(t *testing.T) {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			f.replace("q1", listed(f, "a", t0, "aaaaaaaaaaaa", ciA, "clean"))
+			partial(f, tLive, "bbbbbbbbbbbb") // head moved to B; the read could not tell B's CI
+			w := f.byQuery()["q1 "+livePR]
+			if w.Checks != "" || w.ChecksHead != "bbbbbbbbbbbb" || w.Mergeable != "" {
+				t.Fatalf("head A's CI still stands for head B: %+v", w)
+			}
+			// The refresh began before the live read and read B's CI: committing right after it,
+			// it keeps its value instead of taking the cleared one.
+			f.replace("q1", listed(f, "b", t0.Add(30*time.Second), "bbbbbbbbbbbb", ciB, "unknown"))
+			w = f.byQuery()["q1 "+livePR]
+			if w.Title != "live" || w.Checks != ciB || w.ChecksHead != "bbbbbbbbbbbb" || w.Mergeable != "unknown" {
+				t.Fatalf("a cleared value erased the new head's CI: %+v", w)
+			}
+		})
+	})
+
+	t.Run("an unknown head keeps the value", func(t *testing.T) {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			f.replace("q1", listed(f, "a", t0, "", ciA, "clean"))
+			partial(f, tLive, "bbbbbbbbbbbb")
+			if w := f.byQuery()["q1 "+livePR]; w.Checks != ciA || w.Mergeable != "clean" {
+				t.Fatalf("a row without a head lost its CI: %+v", w)
+			}
+			f.replace("q1", listed(f, "b", t0.Add(2*time.Minute), "cccccccccccc", ciB, "clean"))
+			partial(f, tLive.Add(5*time.Minute), "")
+			if w := f.byQuery()["q1 "+livePR]; w.Checks != ciB {
+				t.Fatalf("a live read without a head lost the CI: %+v", w)
+			}
+		})
+	})
+
+	t.Run("a complete live read orders CI by its own stamp", func(t *testing.T) {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			f.replace("q1", listed(f, "a", t0.Add(2*time.Minute), "aaaaaaaaaaaa", ciA, "clean"))
+			// Newer than nothing on the title, but older than the stored CI: only the CI is refused.
+			n, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+				WorkItemLive{Title: "live", State: "open", Checks: ciB, Mergeable: "conflict", Head: "aaaaaaaaaaaa"}, tLive)
+			if err != nil || n != 0 {
+				t.Fatalf("an older live read changed %d rows (err %v)", n, err)
+			}
+			n, err = f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+				WorkItemLive{Title: "live", State: "open", Checks: ciB, Mergeable: "conflict", Head: "aaaaaaaaaaaa"}, tLive.Add(2*time.Minute))
+			w := f.byQuery()["q1 "+livePR]
+			if err != nil || n != 1 || w.Checks != ciB || w.Mergeable != "conflict" || w.ChecksAt != LiveTS(tLive.Add(2*time.Minute)) {
+				t.Fatalf("a complete newer live read was not written: n=%d err=%v %+v", n, err, w)
+			}
+		})
+	})
+}
