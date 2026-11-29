@@ -151,6 +151,22 @@ describe("target state badge", () => {
     expect((await openMenu()).disabled).toBe(false);
   });
 
+  it("badges a stopped retired target as not resuming automatically, and the menu still opens it", async () => {
+    await render([reuse("sOne")], [sess("sOne", { retired: true })]);
+    expect(badge()?.textContent).toBe(t("sched.target_retired"));
+    expect(badge()?.getAttribute("title")).toBe(t("sched.target_retired_hint", { name: "sOne" }));
+    // Opening it is a person's start, which is what takes the mark off.
+    const item = await openMenu();
+    expect(item.disabled).toBe(false);
+    await act(async () => item.click());
+    expect(openFromList).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not badge a retired mark on a session that is running", async () => {
+    await render([reuse("sOne")], [sess("sOne", { retired: true, alive: true })]);
+    expect(badge()).toBeNull();
+  });
+
   it("claims nothing while the workspace is stopped", async () => {
     useWorkspaceStore.setState({ state: "stopped" });
     await render([reuse("sOne")], [], { error: "workspace stopped" });

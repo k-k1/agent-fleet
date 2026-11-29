@@ -50,7 +50,7 @@ const agentSessionsPayload = `{"sessions":[{
 	"pr":{"number":1062,"state":"open","draft":true,"url":"https://github.com/o/r/pull/1062","checks":"failure"},"ports":[5173,8080],
 	"generatedImages":3,"generatedImagesPath":".cache/agent-fleet/generated/2f1c0a7e-0000-5000-8000-000000000001",
 	"studio":"0b9d1f2e-7c4a-4e1b-9a3d-5f6e7a8b9c0d","initialPromptState":"pending",
-	"moving":"s2","movedTo":"s3","queueDelivery":"d-77","inputNotDelivered":true,
+	"moving":"s2","movedTo":"s3","retired":true,"queueDelivery":"d-77","inputNotDelivered":true,
 	"place":{"kind":"worktree","id":"x@wip","parent":"x"},
 	"ssm":{"target":"i-0abc123","region":"ap-northeast-1","accountId":"111122223333","profile":"ops","document":"AF-Shell"}
 }]}`
@@ -158,6 +158,9 @@ func TestAgentSessionsRelayKeepsFields(t *testing.T) {
 		// cannot say where its conversation went, and a pending move offers no retry or cancel.
 		"moving":  "s2",
 		"movedTo": "s3",
+		// The retire mark (ADR 0137 §6). Dropped here, the Schedules rail cannot warn that a
+		// schedule aimed at the session will not resume it.
+		"retired": true,
 		// The queue delivery that created the session (ADR 0137). Dropped here, reconciliation
 		// cannot find the session of a create whose answer was lost, and closes the delivery as
 		// unknown while its session runs.

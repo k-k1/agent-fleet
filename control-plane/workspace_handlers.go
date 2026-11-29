@@ -1114,6 +1114,11 @@ type sessionWire struct {
 	// went or offer "resume here anyway", and a pending move offers neither retry nor cancel.
 	Moving  string `json:"moving,omitempty"`
 	MovedTo string `json:"movedTo,omitempty"`
+	// Retired: the Agent's retire mark is set, so an automatic start of this session is refused
+	// (session_retired). Dropped here, the Schedules rail cannot warn that a schedule aimed at
+	// the session will not resume it. No DB-mirror column: the badge is only read from a
+	// Workspace that answers.
+	Retired bool `json:"retired,omitempty"`
 	// QueueReplaces preserves the earlier names of a queue node after its move.
 	QueueReplaces  []string `json:"queueReplaces,omitempty"`
 	QueueSuccessor string   `json:"queueSuccessor,omitempty"`

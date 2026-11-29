@@ -315,6 +315,11 @@ type Session struct {
 	// conversation went. The Control Plane's sessionWire has to carry them too.
 	Moving  string `json:"moving,omitempty"`
 	MovedTo string `json:"movedTo,omitempty"`
+	// Retired is true while Meta.RetiredAt is set: a retire ended everything that could start
+	// this session on its own, so a schedule aimed at it is refused with session_retired until a
+	// person starts it. The Console's Schedules rail badges such a target from it. The Control
+	// Plane's sessionWire has to carry it too.
+	Retired bool `json:"retired,omitempty"`
 	// QueueReplaces are earlier names of this queue node, oldest first.
 	QueueReplaces []string `json:"queueReplaces,omitempty"`
 	// QueueSuccessor persists queue ownership when a person reopens the source.

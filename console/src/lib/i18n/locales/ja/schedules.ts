@@ -95,6 +95,8 @@ export const schedules = {
   "sched.target_archived_recreate": "セッション {name} はアーカイブされています。次回の実行は代わりに新しいセッションを始めます。",
   "sched.target_handed": "引き継ぎ先",
   "sched.target_handed_hint": "{name} の会話は別のエージェントに移りました。",
+  "sched.target_retired": "自動では再開されません",
+  "sched.target_retired_hint": "{name} はリタイア済みのため、スケジュールの実行では再び起動されません。自分で開くと再開できます。",
   "sched.retarget": "{name} に付け替える",
   "sched.retarget_title": "このスケジュールの送信先を付け替えますか？",
   "sched.retarget_confirm": "次回の実行から、「{spec}」は {old} ではなく {name} にプロンプトを送ります。現在のターゲットでの実行回数は数え直しになります。",

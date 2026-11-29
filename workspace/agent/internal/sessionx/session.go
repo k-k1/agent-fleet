@@ -171,7 +171,7 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		// for a spawned session's first turn.
 		Origin: session.OriginOf(m), OriginSession: m.OriginSession, ScheduleID: m.ScheduleID, QueueCategoryID: m.QueueCategoryID,
 		Studio: m.Studio, InitialPromptState: m.InitialPromptState, InitialPromptReason: m.InitialPromptReason,
-		Moving: m.Moving, MovedTo: m.MovedTo, QueueDelivery: m.QueueDelivery,
+		Moving: m.Moving, MovedTo: m.MovedTo, Retired: m.RetiredAt != "", QueueDelivery: m.QueueDelivery,
 		// An outstanding handoff proposal is work this session has already described and
 		// handed on, and it is the row's only trace: the card lives in the mirror and nothing
 		// notifies. Read for stopped rows as well — a folded session with an unlaunched

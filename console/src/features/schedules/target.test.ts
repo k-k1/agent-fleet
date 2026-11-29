@@ -62,6 +62,13 @@ describe("deriveTargetState", () => {
     expect(deriveTargetState(tg, lists({ archived: [sess("sOne")] }))).toEqual({ kind: "archived" });
   });
 
+  it("retired: a stopped session with the retire mark, unless it has been handed over or is running", () => {
+    expect(deriveTargetState(tg, lists({ sessions: [sess("sOne", { retired: true })] }))).toEqual({ kind: "retired" });
+    expect(deriveTargetState(tg, lists({ sessions: [sess("sOne", { retired: true, movedTo: "sTwo" })] }))).toEqual({ kind: "handed", to: "sTwo" });
+    expect(deriveTargetState(tg, lists({ sessions: [sess("sOne", { retired: true, alive: true })] }))).toEqual({ kind: "live" });
+    expect(deriveTargetState(tg, lists({ sessions: [sess("sOne", { retired: false })] }))).toEqual({ kind: "live" });
+  });
+
   it("gone only when the shelf was read and does not have it either", () => {
     expect(deriveTargetState(tg, lists({ archived: [sess("sOther")] }))).toEqual({ kind: "gone" });
   });
@@ -85,9 +92,10 @@ describe("deriveTargetState", () => {
 });
 
 describe("isWarnState", () => {
-  it("warns on archived, handed over and gone only", () => {
+  it("warns on archived, handed over, retired and gone only", () => {
     expect(isWarnState({ kind: "archived" })).toBe(true);
     expect(isWarnState({ kind: "handed", to: "x" })).toBe(true);
+    expect(isWarnState({ kind: "retired" })).toBe(true);
     expect(isWarnState({ kind: "gone" })).toBe(true);
     expect(isWarnState({ kind: "live" })).toBe(false);
     expect(isWarnState({ kind: "unknown" })).toBe(false);
@@ -122,6 +130,9 @@ describe("targetReason", () => {
     expect(targetReason({ kind: "archived" }, tg, "fail")).toBe(t("sched.target_archived_fail", { name: "sOne" }));
     expect(targetReason({ kind: "archived" }, tg, "recreate")).toBe(t("sched.target_archived_recreate", { name: "sOne" }));
   });
+  it("a retired target says it will not be started by a run", () => {
+    expect(targetReason({ kind: "retired" }, tg, "recreate")).toBe(t("sched.target_retired_hint", { name: "sOne" }));
+  });
   it("a missing conversation talks about the conversation list", () => {
     expect(targetReason({ kind: "gone" }, { name: "abcdefg", conv: true }, "recreate")).toBe(t("sched.target_conv_gone_hint", { name: "abcdefg" }));
   });
@@ -143,6 +154,12 @@ describe("openBlockedReason", () => {
   });
   it("a handed-over session still opens when it routes somewhere", () => {
     expect(openBlockedReason(tg, { kind: "handed", to: "sTwo" }, sess("sOne"), true, "recreate")).toBeNull();
+  });
+  it("a retired session still opens: opening it is the person's start", () => {
+    expect(openBlockedReason(tg, { kind: "retired" }, sess("sOne"), true, "recreate")).toBeNull();
+    expect(openBlockedReason(tg, { kind: "retired" }, sess("sOne", { kind: "shell", resumable: false }), true, "recreate")).toBe(
+      t("sched.target_not_openable", { name: "sOne" }),
+    );
   });
   it("any other state is blocked with its own reason", () => {
     expect(openBlockedReason(tg, { kind: "archived" }, undefined, true, "fail")).toBe(t("sched.target_archived_fail", { name: "sOne" }));
