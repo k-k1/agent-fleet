@@ -653,6 +653,32 @@ describe("a step-up is one server's", () => {
     expect(starts()).toEqual([{ method: "POST", path: "api/mcp-servers/b/oauth/start", body: { scope: "s:a wide:mail", grantGroup: "grp-g1" } }]);
   });
 
+  it("a member row's step-up, confirmed to sign in alone, asks for the client id on that row and resumes with the same scope and group", async () => {
+    fake.servers = [def("a"), def("b"), def("c")];
+    fake.granted = true;
+    fake.covers = ["a", "b", "c"];
+    fake.stepUps = { b: "wide:mail" };
+    await mount();
+    fake.startRefusal = "shared_signin_unavailable";
+    fake.startNeedsClient = true;
+    await click(button(rowOf("B"), "Approve the extra permission"));
+    expect(starts()).toHaveLength(2);
+    const form = rowOf("B").querySelector('[data-testid="mcp-oauth-client"]');
+    expect(form).toBeTruthy();
+    const inputs = Array.from(form!.querySelectorAll("input"));
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(inputs[0], "my-client");
+      inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button(rowOf("B"), "Save and sign in"));
+    const put = fake.calls.find((c) => c.method === "PUT");
+    expect(put?.path).toBe("api/mcp-servers/b/oauth/client");
+    const sent = starts();
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toMatchObject({ path: "api/mcp-servers/b/oauth/start", body: { scope: "s:a wide:mail", alone: true, grantGroup: "grp-g1" } });
+  });
+
   it("a row whose latest refusal is for a scope the tenant does not distribute shows no approval beside it", async () => {
     fake.servers = [def("a"), def("b")];
     fake.granted = true;

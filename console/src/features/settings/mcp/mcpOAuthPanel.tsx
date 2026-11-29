@@ -658,7 +658,8 @@ export function OAuthRowDiff({ flow, enabled }: { flow: OAuthFlow; enabled: bool
   // Either the grant does not cover this server as it is now, or this server's own tool asked for a
   // permission (a step-up is kept per server: no other member is told about it).
   const asked = status?.state === "needs_more_permission" && !status.setChange && !stepUpHidden(status);
-  if (!flow.active || !(status?.setChange || asked)) return null;
+  const aloneForm = !!flow.clientFor && !!flow.aloneRetry;
+  if (!flow.active || !(status?.setChange || asked || aloneForm)) return null;
   const stepUp = stepUpRequest(status);
   return (
     <div className="mcp-oauth-diff ps-note ps-note-warn" data-testid="mcp-oauth-row-diff">
@@ -668,6 +669,19 @@ export function OAuthRowDiff({ flow, enabled }: { flow: OAuthFlow; enabled: bool
         {tr("mcp.oauth_btn_stepup")}
       </button>}
       {enabled && !stepUp.ok && <span data-testid="mcp-oauth-stepup-refused">{tr(stepUp.reason === "too_long" ? "mcp.oauth_stepup_too_long" : "mcp.oauth_stepup_invalid")}</span>}
+      {aloneForm && (
+        // This row's confirmed sign-in alone needs a client id of its own: the row is where it was asked.
+        <ClientIdForm
+          issuer={flow.clientFor!}
+          serverName={flow.serverName}
+          busy={busy}
+          onSubmit={flow.submitClient}
+          onCancel={() => {
+            flow.setClientFor(null);
+            flow.setAloneRetry(null);
+          }}
+        />
+      )}
     </div>
   );
 }
