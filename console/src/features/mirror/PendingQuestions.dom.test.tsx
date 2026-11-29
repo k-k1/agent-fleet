@@ -204,6 +204,7 @@ describe("PendingQuestions translation", () => {
             shown,
             busy: false,
             toggle: onToggle,
+            show: () => {},
           }}
         />,
       ),

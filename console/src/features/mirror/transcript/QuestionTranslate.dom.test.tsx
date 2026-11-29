@@ -38,6 +38,7 @@ function wiring(shown: boolean, toggled: string[][] = []): TranscriptTranslateWi
     toggle: (_k, texts) => toggled.push(texts),
     auto: false,
     autoPress: () => {},
+    show: () => {},
   };
 }
 

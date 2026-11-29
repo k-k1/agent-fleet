@@ -41,6 +41,9 @@ vi.mock("../mirror/useTranslate.ts", () => ({
         toggled.push(texts);
         shownNow = !shownNow;
       },
+      show: (_k: string, texts: string[]) => {
+        if (!shownNow) toggled.push(texts);
+      },
       auto: autoNow,
       autoPress: (_k: string, texts: string[]) => pressed.push(texts),
     };

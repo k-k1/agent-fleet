@@ -14,7 +14,7 @@
 //
 // Display only. The answer is built from each option's `value` (McpElicitCard toChoices), never
 // from a label, and the tool, server, origin and arguments never pass through here.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { t, useLocale, type MsgKey } from "../../lib/i18n/index.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { questionTranslateSource, translationMarkers, useQuestionTranslate, type QuestionTranslateView } from "../mirror/questionTranslate.ts";
@@ -175,14 +175,12 @@ export function useElicitView(e: McpElicitation): ElicitView {
   // A translation that is already held (an earlier press, another card of the same text) is the
   // default: switched on here, which asks for nothing because every text is in hand.
   const baseShown = !!base?.shown;
-  const baseToggle = base?.toggle;
-  const lit = useRef(false);
+  const baseShow = base?.show;
+  // show, not toggle: two cards of one text mount in the same tick on the same stale snapshot,
+  // and a toggle from the second would switch the first one's translation back off.
   useEffect(() => {
-    if (held && !baseShown && !lit.current && baseToggle) {
-      lit.current = true;
-      baseToggle();
-    }
-  }, [held, baseShown, baseToggle]);
+    if (held && !baseShown) baseShow?.();
+  }, [held, baseShown, baseShow]);
   // One toggle for the whole card. Pressed with the translation not loaded yet it asks for it;
   // after that it only flips which language this card draws.
   const view: QuestionTranslateView | undefined = base && {
