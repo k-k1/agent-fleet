@@ -82,6 +82,8 @@ import {
   checksTone,
   fullLocal,
   mergeGate,
+  checksPending,
+  CHECKS_RECHECK_DELAYS_MS,
   mergePending,
   MERGE_RECHECK_DELAYS_MS,
   PROVIDER_NAMES,
@@ -198,31 +200,45 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
     };
   }, [provider, key, kind, reference, attempt]);
 
-  // Re-read while GitHub has not decided whether the pull request can merge. Unlike the read
-  // above it keeps `detail` on screen and swaps it only for an answer: blanking it would flash
-  // every row back to skeletons once per poll. A failed poll keeps what is shown and counts
-  // against the budget, so a provider outage cannot keep it polling.
-  const pending = mergePending(detail);
+  // Re-read while GitHub has not decided whether the pull request can merge, or while its checks
+  // run. Unlike the read above it keeps `detail` on screen and swaps it only for an answer:
+  // blanking it would flash every row back to skeletons once per poll. A failed poll keeps what
+  // is shown and counts against the budget, so a provider outage cannot keep it polling. The two
+  // reasons share one counter, so a pull request that is undecided and then running checks
+  // still stays within the longer of the two budgets.
+  const mergeUndecided = mergePending(detail);
+  const checksRunning = checksPending(detail);
+  const delays = mergeUndecided ? MERGE_RECHECK_DELAYS_MS : CHECKS_RECHECK_DELAYS_MS;
+  const pending = mergeUndecided || checksRunning;
+  // A hidden tab pauses the schedule (an open panel on an idle tab would keep spending provider
+  // calls); coming back restarts the current step with the budget that is left.
+  const [visible, setVisible] = useState(() => typeof document === "undefined" || document.visibilityState !== "hidden");
   useEffect(() => {
-    if (!pending || polls >= MERGE_RECHECK_DELAYS_MS.length) return;
+    const on = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", on);
+    return () => document.removeEventListener("visibilitychange", on);
+  }, []);
+  useEffect(() => {
+    if (!pending || !visible || polls >= delays.length) return;
     let current = true;
     const timer = setTimeout(
       () => {
-        void workItemDetail({ provider, key, kind: reference ? "" : kind })
-          .then((res) => {
-            if (!current) return;
-            const got = readWorkItemDetail(res);
-            if (got.detail) {
-              setDetail(got.detail);
-              syncRail(got.detail);
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            if (current) setPolls((n) => n + 1);
-          });
+        // The answer and the budget it spends are applied in one synchronous block, so one
+        // render sees both. Spending it in a later `finally` lets a render in between (the answer
+        // flips merge/checks, so `delays` changes) run the cleanup first, and a poll that
+        // never counts would repeat without bound.
+        const finish = (detail: WorkItemDetail | null) => {
+          if (!current) return;
+          if (detail) setDetail(detail);
+          setPolls((n) => n + 1);
+          if (detail) syncRail(detail);
+        };
+        void workItemDetail({ provider, key, kind: reference ? "" : kind }).then(
+          (res) => finish(readWorkItemDetail(res).detail),
+          () => finish(null),
+        );
       },
-      polls < 0 ? 0 : MERGE_RECHECK_DELAYS_MS[polls],
+      polls < 0 ? 0 : delays[polls],
     );
     return () => {
       current = false;
@@ -231,7 +247,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
     // `attempt` too: a fresh read (after a merge attempt) must cancel a poll in flight. Its own
     // setDetail(null) does not reliably do it — batched with a fast answer that is again
     // "unknown", `pending` never changes, and the old poll would land on top of the newer read.
-  }, [pending, polls, provider, key, kind, reference, attempt]);
+  }, [pending, visible, delays, polls, provider, key, kind, reference, attempt]);
 
   return {
     detail,
@@ -240,9 +256,13 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
     busy,
     retry: () => setAttempt((n) => n + 1),
     /** GitHub is still computing mergeability and another automatic read is coming. */
-    rechecking: pending && polls < MERGE_RECHECK_DELAYS_MS.length,
+    rechecking: mergeUndecided && polls < MERGE_RECHECK_DELAYS_MS.length,
     /** Still undecided after the whole budget: the panel offers `recheck` by hand. */
-    recheckSpent: pending && polls >= MERGE_RECHECK_DELAYS_MS.length,
+    recheckSpent: mergeUndecided && polls >= MERGE_RECHECK_DELAYS_MS.length,
+    /** Checks are running and another automatic read is coming. */
+    checksPolling: !mergeUndecided && checksRunning && polls < CHECKS_RECHECK_DELAYS_MS.length,
+    /** Checks still running after the whole budget: `recheck` by hand. */
+    checksSpent: !mergeUndecided && checksRunning && polls >= CHECKS_RECHECK_DELAYS_MS.length,
     recheck: () => setPolls(-1),
   };
 }
@@ -774,7 +794,15 @@ export function WorkItemDetailModal({
           {d && d.checks.total > 0 && (
             <>
               <dt>{tr("wi.detail_checks")}</dt>
-              <dd className={`tone-${checksTone(d.checks)}`}>{checksText(d.checks)}</dd>
+              <dd className={`tone-${checksTone(d.checks)}`}>
+                {live.checksPolling && <Icon name="sync" spin />}
+                {checksText(d.checks)}
+                {live.checksSpent && (
+                  <button type="button" className="linklike" onClick={live.recheck}>
+                    {tr("wi.detail_merge_recheck")}
+                  </button>
+                )}
+              </dd>
             </>
           )}
           {d && d.comments > 0 && (

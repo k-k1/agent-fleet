@@ -428,6 +428,23 @@ export function mergePending(d: WorkItemDetail | null): boolean {
  * panel can make. After the last one the panel offers a manual re-check instead. */
 export const MERGE_RECHECK_DELAYS_MS: readonly number[] = [2000, 3000, 5000, 8000, 8000];
 
+/** Whether the head commit's checks are still running on an open pull request, so the panel
+ * should read it again by itself: without that its "latest state" falls behind the watch bar
+ * within a minute while CI runs. Never for a closed or merged pull request (its checks are
+ * final) and never for an issue. Unlike `mergePending` this covers Bitbucket too: its pipelines
+ * report a pending state that does change. */
+export function checksPending(d: WorkItemDetail | null): boolean {
+  if (!d || d.kind !== "pr" || (d.provider !== "github" && d.provider !== "bitbucket")) return false;
+  if (d.merged || d.state === "done") return false;
+  return d.checks.state === "pending";
+}
+
+/** Delays before each automatic re-read while `checksPending` holds: 215 s in total, six reads.
+ * Each read costs about 3-6 provider calls through the Agent, so one open panel spends at most
+ * about 18-36 calls on a CI run; CI takes minutes, hence the longer steps than
+ * `MERGE_RECHECK_DELAYS_MS`. After the last one the panel offers a manual re-check instead. */
+export const CHECKS_RECHECK_DELAYS_MS: readonly number[] = [15000, 20000, 30000, 30000, 60000, 60000];
+
 export interface WorkItemSearchResult {
   items: WorkItem[];
   /** Per-query failures, named on the rail the same way a refresh failure is. */

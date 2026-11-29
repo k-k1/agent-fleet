@@ -12,6 +12,7 @@ import {
   dedupeWorkItems,
   matchWorkItem,
   mergeGate,
+  checksPending,
   mergePending,
   promptForItem,
   readMergeResult,
@@ -916,5 +917,37 @@ describe("readMergeResult", () => {
   it("carries the code and the provider's wording", () => {
     expect(readMergeResult({ error: { code: "head_changed", message: "moved" } })).toEqual({ ok: false, code: "head_changed", message: "moved" });
     expect(readMergeResult({ error: "plain" })).toEqual({ ok: false, code: "", message: "plain" });
+  });
+});
+
+// CI running on an open pull request keeps the panel re-reading on a bounded schedule (#5504).
+describe("checksPending", () => {
+  const pr = (over: Record<string, unknown> = {}) =>
+    readWorkItemDetail({
+      provider: "github",
+      key: "acme/web#1",
+      kind: "pr",
+      state: "open",
+      checks: { state: "pending", total: 3, failed: 0, pending: 1 },
+      ...over,
+    }).detail;
+
+  it("holds while the checks run, for GitHub and Bitbucket", () => {
+    expect(checksPending(pr())).toBe(true);
+    expect(checksPending(pr({ provider: "bitbucket" }))).toBe(true);
+    expect(checksPending(pr({ draft: true }))).toBe(true);
+  });
+
+  it("stops once they settle", () => {
+    expect(checksPending(pr({ checks: { state: "success", total: 3, failed: 0, pending: 0 } }))).toBe(false);
+    expect(checksPending(pr({ checks: { state: "failure", total: 3, failed: 1, pending: 0 } }))).toBe(false);
+    expect(checksPending(pr({ checks: { state: "", total: 0, failed: 0, pending: 0 } }))).toBe(false);
+  });
+
+  it("never polls for an issue, a merged or closed pull request, or nothing", () => {
+    expect(checksPending(null)).toBe(false);
+    expect(checksPending(pr({ kind: "issue" }))).toBe(false);
+    expect(checksPending(pr({ merged: true }))).toBe(false);
+    expect(checksPending(pr({ state: "done" }))).toBe(false);
   });
 });
