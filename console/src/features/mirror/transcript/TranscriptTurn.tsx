@@ -377,6 +377,7 @@ function TranscriptTurnImpl({
           baseDir={turn.cwd}
           repo={caps.repo}
           onOpenFile={caps.openFile}
+          onOpenImage={caps.openImage}
           workItemRefs={caps.workItemRefs}
           previewLinks={caps.previewLinks}
         />
@@ -408,6 +409,7 @@ function TranscriptTurnImpl({
               baseDir={turn.cwd}
               repo={caps.repo}
               onOpenFile={caps.openFile}
+              onOpenImage={caps.openImage}
               workItemRefs={caps.workItemRefs}
           previewLinks={caps.previewLinks}
               // Marks are counted within this one part (docs/log/69 §69.3). The root comes from
@@ -617,6 +619,7 @@ function TranscriptTurnImpl({
                     baseDir={turn.cwd}
                     repo={caps.repo}
                     onOpenFile={caps.openFile}
+                    onOpenImage={caps.openImage}
                     workItemRefs={caps.workItemRefs}
           previewLinks={caps.previewLinks}
                     // A user bubble renders the block's text rather than its parts, so the root
