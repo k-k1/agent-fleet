@@ -134,8 +134,10 @@ describe("row states", () => {
     expect(list).toBeTruthy();
     expect(list.open).toBe(false);
     expect(list.querySelector("summary")!.textContent).toBe("Scopes (40)");
-    expect(list.textContent).toContain("api-0.read api-1.read");
-    expect(list.textContent).toContain("api-39.read");
+    // One scope per row, sorted as strings.
+    const items = Array.from(list.querySelectorAll("li")).map((li) => li.textContent);
+    expect(items).toHaveLength(40);
+    expect(items).toEqual([...scopes].sort());
   });
 
   it("connected: public probe metadata offers no second sign-in", async () => {

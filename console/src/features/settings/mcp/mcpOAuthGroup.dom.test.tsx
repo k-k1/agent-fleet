@@ -30,6 +30,8 @@ interface Fake {
   groupMoves?: boolean;
   // The next start answers 409 with this code (same group, but the sign-in cannot be the group's).
   startRefusal?: string;
+  // The scopes every connected status carries (default: one).
+  scopes?: string[];
 }
 let fake: Fake;
 const toasts: string[] = [];
@@ -50,7 +52,7 @@ const statusOf = (id: string) => {
     state: covered && !asked ? "connected" : "needs_more_permission",
     setChange: !covered || undefined,
     stepUpScope: covered ? asked : "s:new",
-    scopes: ["s:a"],
+    scopes: fake.scopes ?? ["s:a"],
     connectedAt: fake.connectedAt,
     pendingRegistration: fake.pendingReg ? "tenant" : undefined,
     issuer: "https://as.example.com",
@@ -210,6 +212,18 @@ describe("a shared sign-in", () => {
     expect(document.getElementById(label)).toBe(groupPanel().querySelector('[data-testid="mcp-oauth-group-members"]'));
     // Every row is still a direct item of some list: members of the nested one, SOLO of the top one.
     expect(rowOf("SOLO").parentElement).toBe(card.parentElement);
+  });
+
+  it("the group panel lists a long granted-scope set one scope per row, sorted, closed by default", async () => {
+    fake.granted = true;
+    fake.covers = ["a", "b"];
+    const urls = Array.from({ length: 18 }, (_, i) => `https://www.googleapis.com/auth/scope-${String(17 - i).padStart(2, "0")}`);
+    fake.scopes = urls;
+    await mount();
+    const details = groupPanel().querySelector<HTMLDetailsElement>('[data-testid="mcp-scope-list"]')!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")!.textContent).toBe("Scopes (18)");
+    expect(Array.from(details.querySelectorAll("li")).map((li) => li.textContent)).toEqual([...urls].sort());
   });
 
   it("an edit form opened on a member replaces that row in place, inside the group card", async () => {

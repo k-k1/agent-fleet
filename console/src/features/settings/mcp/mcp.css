@@ -287,3 +287,18 @@
   margin-top: 2px;
   overflow-wrap: anywhere;
 }
+
+/* One scope per row; a long value wraps inside its own row only. */
+.mcp-scopes > .mcp-scopes-list {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+}
+
+.mcp-scopes-list > li {
+  overflow-wrap: anywhere;
+}
+
+.mcp-scopes-list > li + li {
+  margin-top: 2px;
+}
