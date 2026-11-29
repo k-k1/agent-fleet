@@ -141,6 +141,7 @@ export const RETURN_REASONS = [
   "token_exchange_failed",
   "workspace_unreachable",
   "internal",
+  "grant_group_changed",
   "failed",
 ] as const;
 export type ReturnReason = (typeof RETURN_REASONS)[number];

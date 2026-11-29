@@ -1,7 +1,7 @@
 import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOAuthBoard } from "./mcpOAuthBoard.tsx";
-import { errDetail, errText } from "../../../core/api/client.ts";
+import { errDetail, errText, type ApiError } from "../../../core/api/client.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../../ui/ToastProvider.tsx";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
@@ -37,6 +37,9 @@ function openSignInTab(): Window | null {
   return w;
 }
 
+// The Agent's refusal of an action aimed at a grant group the server has left (409).
+const isGroupChanged = (e: ApiError | string | undefined) => typeof e === "object" && e?.code === "grant_group_changed";
+
 // useOAuthFlow is the sign-in state of one OAuth server row (ADR 0119 P2): the Agent's status,
 // and the actions that change it. The row, its panel and the connection-test report share one
 // instance, so a sign-in started from the report is the same one the panel shows.
@@ -59,6 +62,9 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   const [busy, setBusy] = useState(false);
   // Set by a 409 client_id_needed: the issuer a client id has to be entered for.
   const [clientFor, setClientFor] = useState<string | null>(null);
+  // Set when the client-id form is for a sign-in of this server alone that the member confirmed on a
+  // group panel: what the resumed start keeps (the group digest they saw, the step-up scope).
+  const [aloneRetry, setAloneRetry] = useState<{ grantGroup: string; scope?: string } | null>(null);
   const seq = useRef(0);
   // True while a sign-in started from this tab has not been seen to finish: only then does a
   // window focus re-read the status (a row per OAuth server would otherwise read on every focus).
@@ -123,6 +129,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // previous one's client-id form: it was for that server.
   useEffect(() => {
     setClientFor(null);
+    setAloneRetry(null);
   }, [s.id]);
   // The board reads every server's status itself.
   useEffect(() => {
@@ -197,7 +204,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // tab the caller already opened inside its own click; without one this opens it, which only
   // works when signIn runs synchronously from the click. A blocked tab falls back to this tab.
   const signIn = useCallback(
-    async (opts: { registration?: "dcr" | "cimd" | "preregistered"; scope?: string } = {}, pre?: Window | null) => {
+    async (opts: { registration?: "dcr" | "cimd" | "preregistered"; scope?: string; alone?: boolean } = {}, pre?: Window | null) => {
       if (inFlight.current) {
         pre?.close();
         return;
@@ -233,17 +240,43 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
           tab?.close();
           return;
         }
-        const r = await startSignIn(s.id, opts);
+        // The Agent checks the group again at the moment it acts: the re-read above narrows the
+        // window, the digest closes it.
+        const r = await startSignIn(s.id, guardGroup && shownGroup ? { ...opts, grantGroup: shownGroup } : opts);
         if (!alive.current) {
           tab?.close();
           return;
         }
         if ("error" in r) {
           tab?.close();
+          if (r.error.code === "grant_group_changed") {
+            toast(tr("mcp.oauth_group_changed"));
+            await refresh();
+            return;
+          }
+          if (r.error.code === "shared_signin_unavailable" && guardGroup && shownGroup && !opts.alone) {
+            // Still the same group, but this start cannot be its sign-in (another issuer found, or the
+            // set no longer fits): reloading reads the same, so the member picks. Alone is a sign-in of
+            // this server only; the Agent still checks it against the group they saw.
+            const again = await askConfirm({
+              title: tr("mcp.oauth_alone_title", { name: s.label || s.name }),
+              body: tr("mcp.oauth_alone_body"),
+              confirmLabel: tr("mcp.oauth_alone_confirm"),
+            });
+            if (again && alive.current) {
+              inFlight.current = false;
+              await signIn({ ...opts, alone: true }, undefined);
+            }
+            return;
+          }
           if (r.error.code === "client_id_needed" && r.error.issuer) {
             // A shared sign-in uses the tenant's client; the member's own client id belongs to one
             // server's own sign-in and is asked for on that server's panel only.
-            if (guardGroup) toast(tr("mcp.oauth_group_client_needed"));
+            // Only a confirmed sign-in of this server alone may ask for it, on this row's form.
+            if (guardGroup && opts.alone && shownGroup) {
+              setAloneRetry({ grantGroup: shownGroup, scope: opts.scope });
+              setClientFor(r.error.issuer);
+            } else if (guardGroup) toast(tr("mcp.oauth_group_client_needed"));
             else setClientFor(r.error.issuer);
             return;
           }
@@ -273,12 +306,19 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         setBusy(false);
       }
     },
-    [s.id, status, toast, tr, guardGroup, boardLoad, shownGroup, markPending],
+    [s.id, s.label, s.name, status, toast, tr, askConfirm, guardGroup, boardLoad, shownGroup, markPending, refresh],
   );
 
   const submitClient = useCallback(
     async (clientId: string, secret: string) => {
       if (!clientFor || inFlight.current) return;
+      if (aloneRetry && (!boardLoad || shownGroup !== aloneRetry.grantGroup)) {
+        // The group on screen is not the one the member confirmed this for.
+        setClientFor(null);
+        setAloneRetry(null);
+        toast(tr("mcp.oauth_group_changed"));
+        return;
+      }
       inFlight.current = true;
       const tab = openSignInTab(); // still inside the click: the save below would outlive it
       setBusy(true);
@@ -297,9 +337,22 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         if (!saved || !alive.current) tab?.close();
       }
       if (!alive.current) return; // switched while the client id was being saved: not this member's sign-in
+      if (aloneRetry) {
+        // The save took time: the group may have moved. The start checks it again (signIn re-reads
+        // and sends the digest), and a different group than the confirmed one is refused here.
+        setAloneRetry(null);
+        const cur = boardLoad ? await boardLoad(s.id) : null;
+        if (!alive.current || cur?.grantGroup !== aloneRetry.grantGroup) {
+          tab?.close();
+          if (alive.current) toast(tr("mcp.oauth_group_changed"));
+          return;
+        }
+        await signIn({ scope: aloneRetry.scope, alone: true }, tab);
+        return;
+      }
       await signIn({}, tab); // the stored client id is first in the registration order
     },
-    [clientFor, s.id, signIn, toast, tr],
+    [clientFor, aloneRetry, boardLoad, shownGroup, s.id, signIn, toast, tr],
   );
 
   const disconnect = useCallback(async () => {
@@ -319,7 +372,12 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
           return;
         }
       }
-      const r = await disconnectOAuth(s.id);
+      const r = await disconnectOAuth(s.id, guardGroup ? shownGroup : undefined);
+      if (isGroupChanged(r.error)) {
+        toast(tr("mcp.oauth_group_changed"));
+        await refresh();
+        return;
+      }
       if (r.error) {
         toast(tr("mcp.save_failed", { msg: errText(r.error) }));
         return;
@@ -342,7 +400,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // refused the client on its own error page, where it cannot redirect to us).
   const unfinished = status?.state !== "connected" && !!status?.pendingRegistration;
 
-  return { active, targets: s.targets, status, unfinished, statusErr, busy, clientFor, setClientFor, signIn, submitClient, disconnect, reload, cimdUnfinished, loading: !!board && !status && !statusErr };
+  return { active, targets: s.targets, status, unfinished, statusErr, busy, serverName: s.label || s.name, clientFor, setClientFor, aloneRetry, setAloneRetry, signIn, submitClient, disconnect, reload, cimdUnfinished, loading: !!board && !status && !statusErr };
 }
 
 export type OAuthFlow = ReturnType<typeof useOAuthFlow>;
@@ -516,18 +574,32 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
           )}
         </div>
       )}
-      {clientFor && !group && <ClientIdForm issuer={clientFor} busy={busy} onSubmit={flow.submitClient} onCancel={() => flow.setClientFor(null)} />}
+      {clientFor && (!group || flow.aloneRetry) && (
+        <ClientIdForm
+          issuer={clientFor}
+          serverName={flow.aloneRetry ? flow.serverName : undefined}
+          busy={busy}
+          onSubmit={flow.submitClient}
+          onCancel={() => {
+            flow.setClientFor(null);
+            flow.setAloneRetry(null);
+          }}
+        />
+      )}
     </div>
   );
 }
 
 function ClientIdForm({
   issuer,
+  serverName,
   busy,
   onSubmit,
   onCancel,
 }: {
   issuer: string;
+  // Named when the form is for one server of a shared sign-in, signed in on its own.
+  serverName?: string;
   busy: boolean;
   onSubmit: (id: string, secret: string) => Promise<void>;
   onCancel: () => void;
@@ -538,6 +610,7 @@ function ClientIdForm({
   return (
     <div className="mcp-oauth-client" data-testid="mcp-oauth-client">
       <div className="mcp-oauth-state">{tr("mcp.oauth_client_title")}</div>
+      {serverName && <p className="ps-note" data-testid="mcp-oauth-client-for">{tr("mcp.oauth_client_for", { name: serverName })}</p>}
       <p className="ps-note">{tr("mcp.oauth_client_hint", { issuer })}</p>
       <input {...NO_AUTOFILL}
         className="cinput mono"
@@ -587,7 +660,8 @@ export function OAuthRowDiff({ flow, enabled }: { flow: OAuthFlow; enabled: bool
   // Either the grant does not cover this server as it is now, or this server's own tool asked for a
   // permission (a step-up is kept per server: no other member is told about it).
   const asked = status?.state === "needs_more_permission" && !status.setChange && !stepUpHidden(status);
-  if (!flow.active || !(status?.setChange || asked)) return null;
+  const aloneForm = !!flow.clientFor && !!flow.aloneRetry;
+  if (!flow.active || !(status?.setChange || asked || aloneForm)) return null;
   const stepUp = stepUpRequest(status);
   return (
     <div className="mcp-oauth-diff ps-note ps-note-warn" data-testid="mcp-oauth-row-diff">
@@ -597,6 +671,19 @@ export function OAuthRowDiff({ flow, enabled }: { flow: OAuthFlow; enabled: bool
         {tr("mcp.oauth_btn_stepup")}
       </button>}
       {enabled && !stepUp.ok && <span data-testid="mcp-oauth-stepup-refused">{tr(stepUp.reason === "too_long" ? "mcp.oauth_stepup_too_long" : "mcp.oauth_stepup_invalid")}</span>}
+      {aloneForm && (
+        // This row's confirmed sign-in alone needs a client id of its own: the row is where it was asked.
+        <ClientIdForm
+          issuer={flow.clientFor!}
+          serverName={flow.serverName}
+          busy={busy}
+          onSubmit={flow.submitClient}
+          onCancel={() => {
+            flow.setClientFor(null);
+            flow.setAloneRetry(null);
+          }}
+        />
+      )}
     </div>
   );
 }

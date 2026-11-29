@@ -12,6 +12,7 @@ package mcpx
 import (
 	"errors"
 	"net/http"
+	"net/url"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
@@ -92,8 +93,26 @@ func HandleOAuthDisconnect(w http.ResponseWriter, r *http.Request) {
 		writeMCPErr(w, err)
 		return
 	}
-	res, err := mcpreg.DisconnectOAuth(r.Context(), r.PathValue("id"))
+	// grantGroup (query): the group digest the Console saw; absent for an older Console. A query
+	// that does not parse, or names it twice or empty, is refused rather than read as "absent":
+	// that would turn a damaged guard into the unconditional disconnect.
+	q, qerr := url.ParseQuery(r.URL.RawQuery)
+	vals, present := q["grantGroup"]
+	if qerr != nil || (present && (len(vals) != 1 || vals[0] == "")) {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid grantGroup")
+		return
+	}
+	want := ""
+	if present {
+		want = vals[0]
+	}
+	res, err := mcpreg.DisconnectOAuthIn(r.Context(), r.PathValue("id"), want)
 	if err != nil {
+		var oe *mcpreg.OAuthError
+		if errors.As(err, &oe) {
+			writeOAuthErr(w, err)
+			return
+		}
 		httpx.WriteErr(w, http.StatusInternalServerError, "store_failed", "the secret store could not be written")
 		return
 	}

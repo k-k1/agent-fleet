@@ -52,6 +52,10 @@ describe("parseOAuthReturn", () => {
     });
   });
 
+  it("reads the group-changed reason the Agent can end a callback with", () => {
+    expect(parseOAuthReturn("?mcp_oauth=failed&server=mcp-1&reason=grant_group_changed")?.reason).toBe("grant_group_changed");
+  });
+
   it("reads anything outside the closed sets as nothing", () => {
     const r = parseOAuthReturn(
       "?mcp_oauth=failed&server=" + encodeURIComponent("<img src=x onerror=1>") +

@@ -55,6 +55,7 @@ const (
 	OAuthErrIssMissing       = "iss_missing"
 	OAuthErrTokenExchange    = "token_exchange_failed"
 	OAuthErrInternal         = "store_failed"
+	OAuthErrGroupChanged     = "grant_group_changed"
 	oauthStateTTL            = 10 * time.Minute
 	maxPendingAuth           = 128
 	oauthHTTPTimeout         = 15 * time.Second
@@ -63,6 +64,10 @@ const (
 	pkceVerifierBytes        = 32
 	minStateLen, maxStateLen = 16, 256
 )
+
+// OAuthErrSharedUnavailable: the server is still in the group the caller saw, but this sign-in
+// cannot be the group's now (discovery chose another issuer, or the set no longer fits).
+const OAuthErrSharedUnavailable = "shared_signin_unavailable"
 
 // OAuthError is a refusal with a stable code. Message is safe to show to the member: it never
 // carries a value the AS or the caller sent.
@@ -109,6 +114,14 @@ type StartRequest struct {
 	Registration string `json:"registration,omitempty"`
 	// Scope replaces the challenge's scope for this request (a step-up).
 	Scope string `json:"scope,omitempty"`
+	// GrantGroup is the OAuthStatus.GrantGroup the Console acted on. When set, the start is
+	// refused with 409 grant_group_changed unless the server is still in that group and this
+	// sign-in would still be that group's. Empty: no check.
+	GrantGroup string `json:"grantGroup,omitempty"`
+	// Alone signs this server in on its own, whatever its group could share: the member's
+	// confirmed answer to OAuthErrSharedUnavailable. It needs GrantGroup, so the group the
+	// member saw is still checked.
+	Alone bool `json:"alone,omitempty"`
 }
 
 // StartResult is what the Console needs to open the authorization page and to say how the
@@ -147,6 +160,9 @@ type pendingAuth struct {
 	// tenantClient is the definition's tenant client when the sign-in started, whatever
 	// registration path it took: a tenant fetch that changes it ends every sign-in (endedOAuth).
 	tenantClient *secrets.MCPTenantClient
+	// guardedShared: the member asked for this group's sign-in by its digest. The callback must not
+	// fall back to a sign-in of this server alone (it ends in a conflict instead).
+	guardedShared bool
 }
 
 var (
@@ -596,6 +612,15 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	if !found {
 		return StartResult{}, oerr(http.StatusNotFound, OAuthErrNotFound, "no such MCP server")
 	}
+	if req.GrantGroup != "" {
+		data, derr := secrets.Load()
+		if derr != nil {
+			return StartResult{}, oerr(http.StatusInternalServerError, OAuthErrInternal, "the secret store could not be read")
+		}
+		if e := groupMoved(req.GrantGroup, statusGroup(data, reg, now, findGrantFor(data, now))); e != nil {
+			return StartResult{}, e
+		}
+	}
 	// What discovery was given (where the server is, how it authenticates, which client) decides which
 	// authorization server was found: if any of it changed meanwhile, that answer is about another
 	// server and no authorization URL is made from it. Scopes alone may change; the latest is used.
@@ -642,7 +667,7 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 	members := []secrets.MCPOAuthGrantMember{{ServerID: d.ID, Resource: rep.Resource, Scopes: d.Scopes}}
 	group := ""
 	scope, resources := plan(members, false)
-	if _, ok := tenantClient(d, srv); ok && grantGroup(d) != "" && groupIssuer(d.OAuthClient.Issuer) == groupIssuer(srv.Issuer) &&
+	if _, ok := tenantClient(d, srv); ok && !(req.Alone && req.GrantGroup != "") && grantGroup(d) != "" && groupIssuer(d.OAuthClient.Issuer) == groupIssuer(srv.Issuer) &&
 		!sharingRefused(grantGroup(d)) && (req.Registration == "" || req.Registration == OAuthRegPreregistered) {
 		if peers, ok := groupPeers(reg, d); ok {
 			all := members
@@ -653,6 +678,19 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 			if sc, rs := plan(all, true); sharedSetFits(rs, sc) {
 				members, group, scope, resources = all, grantGroup(d), sc, rs
 			}
+		}
+	}
+	// Discovery or the registration path may have led to another outcome than the group the
+	// member saw: another issuer, a forced path that is not the tenant's client, or a set that no
+	// longer fits one request, which would sign this server in alone.
+	if !req.Alone {
+		if e := groupMoved(req.GrantGroup, groupDigest(group)); e != nil {
+			// The status group was checked above and still holds when this is the only difference:
+			// the group's sign-in is unavailable to this server now, which is not "the group moved".
+			if e.Code == OAuthErrGroupChanged {
+				e = oerr(http.StatusConflict, OAuthErrSharedUnavailable, "this server cannot take part in its group's sign-in now; it can be signed in on its own")
+			}
+			return StartResult{}, e
 		}
 	}
 	// A scope the Agent assembled from the server's challenge / PRM / AS metadata is
@@ -695,7 +733,7 @@ func StartOAuth(ctx context.Context, serverID string, req StartRequest) (StartRe
 		tokenEndpoint: srv.ep.token, revocationEndpoint: revocation, resource: rep.Resource,
 		group: group, members: members, scope: scope, redirectURI: req.RedirectURI, verifier: verifier,
 		expires: oauthNow().Add(oauthStateTTL), tenantClient: copyTenantClient(d.OAuthClient),
-		ends: endCounts(d.ID, group),
+		ends: endCounts(d.ID, group), guardedShared: req.GrantGroup != "" && group != "",
 	}); e != nil {
 		return StartResult{}, e
 	}
@@ -796,6 +834,10 @@ func CompleteOAuth(ctx context.Context, serverID string, req CompleteRequest) (C
 	}
 	group := p.group
 	tok, terr := exchange(resources)
+	if cpRefusedSet(terr, p.tokenAuth, resources) && p.guardedShared {
+		// The member confirmed the group's sign-in, not this server's alone.
+		return fail(http.StatusConflict, OAuthErrGroupChanged, "the group's resources changed while this sign-in was open; sign in again")
+	}
 	if cpRefusedSet(terr, p.tokenAuth, resources) {
 		// The CP refused the set before calling the AS (the tenant changed a row this workspace has
 		// not fetched yet), so the code is unspent: exchange it for this server alone. The grant is

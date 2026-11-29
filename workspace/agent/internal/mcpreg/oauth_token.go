@@ -127,6 +127,12 @@ type disconnectOpt struct {
 	holdGroup    string
 	requireMatch func() (bool, error)
 	also         func(*secrets.Data)
+	// guard runs once the sign-in locks are held, before anything is ended, revoked or deleted;
+	// its error aborts the disconnect.
+	guard func() error
+	// groupOnly ends only the group's sign-ins (its counter and its pending ones), leaving the
+	// server's other sign-ins, such as an alone one open in another tab, untouched.
+	groupOnly bool
 }
 
 // lockAll takes the locks of keys in sorted order, each once, and returns their release.
@@ -890,10 +896,21 @@ type DisconnectResult struct {
 // of its group: they hold the same tokens.
 var disconnectSelected func() // test seam after selection, before taking the locks
 
-func DisconnectOAuth(ctx context.Context, serverID string) (res DisconnectResult, err error) {
+func DisconnectOAuth(ctx context.Context, serverID string) (DisconnectResult, error) {
+	return DisconnectOAuthIn(ctx, serverID, "")
+}
+
+// DisconnectOAuthIn is DisconnectOAuth for a caller that saw the server under the grant group
+// whose status digest is wantGroup: when the server is in another group now, it refuses with 409
+// grant_group_changed and removes nothing. Empty wantGroup: no check.
+func DisconnectOAuthIn(ctx context.Context, serverID, wantGroup string) (res DisconnectResult, err error) {
 	data, reg, d, lerr := grantLoad(serverID)
 	if lerr != nil {
 		return DisconnectResult{ServerID: serverID}, lerr
+	}
+	confirmed := shownGroupKey(data, reg, d, findGrantFor(data, d))
+	if e := groupMoved(wantGroup, groupDigest(confirmed)); e != nil {
+		return DisconnectResult{ServerID: serverID}, e
 	}
 	// What the upstream refused is kept only while the sign-in it concerned exists (memory only, never
 	// stored): ending the sign-in forgets it for every server of a shared grant.
@@ -948,7 +965,27 @@ func DisconnectOAuth(ctx context.Context, serverID string) (res DisconnectResult
 		}})
 	}
 	group := grantGroup(d)
-	return disconnectWhere(ctx, serverID, group, func(g *secrets.MCPOAuthGrant) bool { return grantApplies(g, d) })
+	if wantGroup == "" {
+		return disconnectWhere(ctx, serverID, group, func(g *secrets.MCPOAuthGrant) bool { return grantApplies(g, d) })
+	}
+	// A caller that named the group disconnects that group's grants and no others. The check above
+	// ran before the locks; a sign-in of the server's own, or a tenant fetch that moved it, can
+	// land in between, so it runs again with the locks held, before anything is touched.
+	if disconnectSelected != nil {
+		disconnectSelected()
+	}
+	return disconnectWhere(ctx, serverID, confirmed, func(g *secrets.MCPOAuthGrant) bool {
+		return g.Group == confirmed && grantApplies(g, d)
+	}, disconnectOpt{groupOnly: true, guard: func() error {
+		data, reg, now, err := grantLoad(serverID)
+		if err != nil {
+			return err
+		}
+		if shownGroupKey(data, reg, now, findGrantFor(data, now)) != confirmed {
+			return groupMoved(wantGroup, "")
+		}
+		return nil
+	}})
 }
 
 // disconnectWhere revokes and deletes every stored grant match selects, under the sign-in locks of
@@ -976,6 +1013,11 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		defer gmu.Unlock()
 	}
 	res := DisconnectResult{ServerID: serverID}
+	if o.guard != nil {
+		if err := o.guard(); err != nil {
+			return res, err
+		}
+	}
 	pick := func() []secrets.MCPOAuthGrant {
 		data, err := secrets.Load()
 		if err != nil {
@@ -999,8 +1041,16 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 			return res, errors.New("mcp oauth: the sign-in changed while disconnecting")
 		}
 	}
-	countEnd(serverID, group)
-	dropPendingFor(serverID, group)
+	endSignIns := func() {
+		if o.groupOnly {
+			countEndGroup(group)
+			dropPendingGroup(group)
+			return
+		}
+		countEnd(serverID, group)
+		dropPendingFor(serverID, group)
+	}
+	endSignIns()
 	if len(found) == 0 {
 		return res, nil
 	}
@@ -1052,7 +1102,11 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		res.Revoked = res.Revoked && revoked
 	}
 	// A sign-in still open in a browser tab must not bring the grant back after this.
-	dropPendingFor(serverID, group)
+	if o.groupOnly {
+		dropPendingGroup(group)
+	} else {
+		dropPendingFor(serverID, group)
+	}
 	err := updateGrantSecrets(func(s *secrets.Data) error {
 		kept := s.MCPOAuth[:0]
 		for _, o := range s.MCPOAuth {
@@ -1109,6 +1163,23 @@ func countEnd(serverID, group string) {
 	ends[serverLockKey(serverID)]++
 	if group != "" {
 		ends[signInLockKey(serverID, group)]++
+	}
+}
+
+func countEndGroup(group string) {
+	endsMu.Lock()
+	defer endsMu.Unlock()
+	ends[signInLockKey("", group)]++
+}
+
+// dropPendingGroup ends the sign-ins in flight for group, whichever server began them.
+func dropPendingGroup(group string) {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	for k, p := range pendingAuths {
+		if p.group == group {
+			delete(pendingAuths, k)
+		}
 	}
 }
 
