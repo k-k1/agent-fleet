@@ -11,6 +11,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
 // Session-spawned sessions (ADR 0073): the refusals that apply to a create whose origin is
@@ -417,38 +418,69 @@ func storedDirIsCanonical(dir string) bool {
 	return err == nil && real == dir && session.DirExists(dir)
 }
 
+// workingCopyRoot reports whether dir is the root of a working copy: a repository or worktree
+// directly under ~/repos, or a space. A child that runs in a folder INSIDE a checkout is no basis
+// for a share, because the occupancy check below looks at and beneath the target, and a stranger
+// at that checkout's root would sit above it while sharing its index and branch.
+func workingCopyRoot(dir string) bool {
+	switch PlaceOf(dir).Kind {
+	case session.PlaceRepo, session.PlaceWorktree, session.PlaceSpace:
+		return true
+	}
+	return false
+}
+
+// liveTmuxNamesFn is tmuxx.LiveSessionNamesChecked behind a seam: the share is decided on one
+// listing that can fail, where a per-session has-session read turns a failed query into "stopped".
+var liveTmuxNamesFn = tmuxx.LiveSessionNamesChecked
+
 // spawnChildWorkingCopy decides a share of target (a physicalKey) as the working copy of the
 // parent's own children. siblings are the children whose stored Dir is exactly target in its
-// canonical spelling (storedDirIsCanonical), not archived, live OR stopped (a reviewer may come
-// after the implementer has been stopped), sorted by name; none means target is not a child's
-// copy and the caller goes on as without the flag. blocker, when not empty, says why a child's
-// copy cannot be shared:
-//   - another live session may run in it, at its root or below (gitx.MayRunIn, the delete guards'
-//     own predicate, so an alias or a subfolder of the same checkout counts). The waiver covers
-//     the parent and the siblings named above, never a stranger, and not one of the parent's own
-//     children whose stored Dir does not prove where it runs: it would share the copy without
-//     being named in the warning or told. This matters most for a stopped child, whose old
-//     worktree a different session may be working in now;
-//   - the session list could not be read in full: when in doubt the answer is "busy".
+// canonical spelling (storedDirIsCanonical) and the root of a working copy (workingCopyRoot), not
+// archived, live OR stopped (a reviewer may come after the implementer has been stopped), sorted
+// by name; none means target is not a child's copy and the caller goes on as without the flag.
+// blocker, when not empty, says why the share cannot be granted:
+//   - another live session may run in the copy, at its root or below (gitx.MayRunIn, the delete
+//     guards' own predicate, so an alias or a subfolder of the same checkout counts). The waiver
+//     covers the parent and the siblings named above, never a stranger, and not one of the
+//     parent's own children whose stored Dir does not prove where it runs: it would share the
+//     copy without being named in the warning or told. This matters most for a stopped child,
+//     whose old worktree a different session may be working in now;
+//   - the session list, a meta in it, or the tmux session list could not be read: when in doubt
+//     the answer is "busy".
 func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blocker string) {
 	metas, unreadable, listErr := session.ListMetasChecked()
-	basis := map[string]bool{}
+	if listErr != nil {
+		return nil, "セッションの一覧を読めず、共有できるかを確かめられない"
+	}
+	var basis []session.Meta
 	for _, m := range metas {
-		if m.Archived || !spawnedChildOf(m, parent) || m.Dir != target || !storedDirIsCanonical(m.Dir) {
+		if m.Archived || !spawnedChildOf(m, parent) || m.Dir != target || !storedDirIsCanonical(m.Dir) || !workingCopyRoot(m.Dir) {
 			continue
 		}
-		basis[m.Name] = true
-		siblings = append(siblings, sharedSibling{Name: m.Name, Live: sessionAliveFn(m)})
+		basis = append(basis, m)
 	}
-	if len(siblings) == 0 {
+	if len(basis) == 0 {
 		return nil, ""
 	}
-	if listErr != nil || len(unreadable) > 0 {
-		return nil, "セッションの一覧を読み切れず、ほかに動いているセッションがないことを確かめられない"
+	if len(unreadable) > 0 {
+		return nil, "読めないセッション情報があり、ほかに動いているセッションがないことを確かめられない"
+	}
+	tmuxLive, err := liveTmuxNamesFn()
+	if err != nil {
+		return nil, "tmux のセッション一覧を読めず、ほかに動いているセッションがないことを確かめられない"
+	}
+	live := func(m session.Meta) bool {
+		return sessionAliveFn(m) || m.DriverKind() != session.DriverManaged && tmuxLive[session.TmuxName(m.Name)]
+	}
+	named := map[string]bool{}
+	for _, m := range basis {
+		named[m.Name] = true
+		siblings = append(siblings, sharedSibling{Name: m.Name, Live: live(m)})
 	}
 	in := gitx.MayRunIn(target)
 	for _, m := range metas {
-		if m.Archived || basis[m.Name] || m.Name == parent || !in(m) || !sessionAliveFn(m) {
+		if m.Archived || named[m.Name] || m.Name == parent || !in(m) || !live(m) {
 			continue
 		}
 		return nil, fmt.Sprintf("セッション %s もそこで動いている（またはそこで動いていないことを確かめられない）", m.Name)

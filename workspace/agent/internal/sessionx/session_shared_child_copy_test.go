@@ -9,7 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"errors"
+
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -39,8 +42,11 @@ func childCopyEnv(t *testing.T) (env *spawnEnv, wt string, alive map[string]bool
 		return noticeSent
 	}
 	sharedCopyNoticeReady = func(m session.Meta) bool { return alive[m.Name] }
+	tmuxNames := liveTmuxNamesFn
+	liveTmuxNamesFn = func() (map[string]bool, error) { return map[string]bool{}, nil }
 	t.Cleanup(func() {
 		sharedCopyNoticeKick, sharedCopyNoticeSend, sharedCopyNoticeReady = kick, send, ready
+		liveTmuxNamesFn = tmuxNames
 		resetNoticeMemory()
 	})
 	return env, wt, alive, prompts, sends
@@ -49,6 +55,7 @@ func childCopyEnv(t *testing.T) (env *spawnEnv, wt string, alive map[string]bool
 func resetNoticeMemory() {
 	sharedCopyNoticeMu.Lock()
 	noticeTold, noticeReadyOnce, noticeBadReads = map[string]bool{}, map[string]bool{}, map[string]int{}
+	noticeUnwritten = map[string]sharedCopyNoticeRec{}
 	sharedCopyNoticeMu.Unlock()
 }
 
@@ -173,10 +180,11 @@ func TestSharedCopyNoticeKeepsAnArmedStop(t *testing.T) {
 	if left := steps(3); left != 1 || len(*sends) != 0 {
 		t.Fatalf("armed stop: left=%d sends=%+v, want the notice held", left, *sends)
 	}
-	im.StopAfterTurnAt = ""
+	// An arm past its age is no arm, for this reader as for every other.
+	im.StopAfterTurnAt = time.Now().Add(-session.StopArmMaxAge - time.Hour).Format(time.RFC3339)
 	session.WriteMeta(im)
 	if left := steps(2); left != 0 || len(*sends) != 1 {
-		t.Fatalf("after the arm cleared: left=%d sends=%+v, want impl told", left, *sends)
+		t.Fatalf("after the arm expired: left=%d sends=%+v, want impl told", left, *sends)
 	}
 }
 
@@ -271,6 +279,93 @@ func TestSharedCopyNoticeDrops(t *testing.T) {
 	}
 	if len(*sends) != 0 {
 		t.Fatalf("sends = %+v, want none", *sends)
+	}
+}
+
+// The store failing for a while loses nothing: a record the create could not write waits in
+// memory, a record that cannot be read is kept for as long as that lasts, and a removal that
+// fails after the last sibling was told does not tell it again.
+func TestSharedCopyNoticeSurvivesStoreFaults(t *testing.T) {
+	env, wt, _, _, sends := childCopyEnv(t)
+	childFixture(env, "rev", wt)
+	dir := sharedCopyNotices.Dir()
+	if err := os.MkdirAll(filepath.Join(dir, ".staging"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	// Unwritable at create time, for several passes.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl"})
+	if left := steps(3); left == 0 || len(*sends) != 0 {
+		t.Fatalf("unwritable store: left=%d sends=%+v, want the record kept in memory", left, *sends)
+	}
+	_ = os.Chmod(dir, 0o700)
+	if left := steps(1); left != 1 || len(noticeKeys(t)) != 1 {
+		t.Fatalf("store back: left=%d records=%v, want the record written", left, noticeKeys(t))
+	}
+
+	// The removal after the last send fails (the pass above was the first ready look, the next
+	// one sends): impl is told once, not again.
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if left := steps(1); left != 1 || len(*sends) != 1 {
+		t.Fatalf("failed removal: left=%d sends=%+v, want impl told and the record still there", left, *sends)
+	}
+	steps(3)
+	if len(*sends) != 1 {
+		t.Fatalf("sends = %+v, want impl told once despite the failed removal", *sends)
+	}
+	_ = os.Chmod(dir, 0o700)
+	if left := steps(1); left != 0 || len(noticeKeys(t)) != 0 {
+		t.Fatalf("store back: left=%d records=%v, want the record removed", left, noticeKeys(t))
+	}
+
+	// A record that does not read (an I/O error) is kept however long it lasts; one that does not
+	// decode is dropped after its passes.
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl"})
+	path := sharedCopyNotices.Path("rev")
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if left := steps(sharedCopyNoticeBadReads + 5); left != 1 {
+		t.Fatalf("unreadable record: left = %d, want it kept", left)
+	}
+	_ = os.Chmod(path, 0o600)
+	if err := os.WriteFile(path, []byte("{cut"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if left := steps(sharedCopyNoticeBadReads); left != 0 {
+		t.Fatalf("undecodable record: left = %d, want it dropped after its passes", left)
+	}
+}
+
+// A failed send is sorted by what can have happened.
+func TestClassifyNoticeErr(t *testing.T) {
+	tui := session.Meta{Name: "s", Kind: session.KindClaude}
+	shell := session.Meta{Name: "s", Kind: session.KindShell}
+	for _, tc := range []struct {
+		name string
+		err  error
+		m    session.Meta
+		st   session.MetaState
+		want noticeOutcome
+	}{
+		{"typed, may have landed", errors.Join(errInjectTyped, errors.New("tmux timeout")), tui, session.MetaOK, noticeSent},
+		{"not running", errInjectNotRunning, tui, session.MetaOK, noticeRetry},
+		{"question pending", errInjectQuestionPending, tui, session.MetaOK, noticeRetry},
+		{"move running", &lifegate.MovedError{Session: "s", Target: "t"}, tui, session.MetaOK, noticeRetry},
+		{"move done", &lifegate.MovedError{Session: "s", Target: "t", Done: true}, tui, session.MetaOK, noticeDrop},
+		{"forbidden kind", errInjectTargetForbidden, shell, session.MetaOK, noticeDrop},
+		{"forbidden on an unreadable meta", errInjectTargetForbidden, session.Meta{}, session.MetaUnreadable, noticeRetry},
+		{"anything else", errors.New("runtime down"), tui, session.MetaOK, noticeRetry},
+	} {
+		if got := classifyNoticeErr(tc.err, tc.m, tc.st); got != tc.want {
+			t.Errorf("%s: = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -423,6 +518,53 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		alive["aliaskid"] = true
 		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "aliaskid"})); !busy(code, raw) || !strings.Contains(string(raw), "aliaskid") {
 			t.Fatalf("= %d %s, want 409 busy naming aliaskid", code, raw)
+		}
+	})
+	t.Run("tmux listing fails", func(t *testing.T) {
+		env, wt, _, _, _ := childCopyEnv(t)
+		liveTmuxNamesFn = func() (map[string]bool, error) { return nil, errors.New("tmux timed out") }
+		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "tmuxfail"})); !busy(code, raw) {
+			t.Fatalf("= %d %s, want 409 busy", code, raw)
+		}
+	})
+	t.Run("a stranger live only by the tmux listing", func(t *testing.T) {
+		env, wt, _, _, _ := childCopyEnv(t)
+		env.fixture(session.Meta{Name: "other1", Kind: session.KindClaude, Dir: wt, Origin: session.OriginUser})
+		liveTmuxNamesFn = func() (map[string]bool, error) { return map[string]bool{session.TmuxName("other1"): true}, nil }
+		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "tmuxlive"})); !busy(code, raw) {
+			t.Fatalf("= %d %s, want 409 busy", code, raw)
+		}
+	})
+	t.Run("session list fails", func(t *testing.T) {
+		env, wt, _, _, _ := childCopyEnv(t)
+		// Not listable, still readable by name: the parent's meta reads, the list does not.
+		if err := os.Chmod(session.MetaDir(), 0o300); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(session.MetaDir(), 0o700) })
+		code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "listfail"}))
+		_ = os.Chmod(session.MetaDir(), 0o700)
+		if !busy(code, raw) {
+			t.Fatalf("= %d %s, want 409 busy", code, raw)
+		}
+	})
+	t.Run("a child running in a subfolder is no basis", func(t *testing.T) {
+		env, wt, alive, prompts, _ := childCopyEnv(t)
+		im, _ := session.ReadMeta("impl")
+		im.Dir = filepath.Join(wt, "console")
+		session.WriteMeta(im)
+		alive["impl"] = false
+		env.fixture(session.Meta{Name: "other1", Kind: session.KindClaude, Dir: wt, Origin: session.OriginUser})
+		alive["other1"] = true
+		// No share is granted (no warning, no notice); what happens then is the no-flag answer.
+		code, raw := env.create(sharedBody(filepath.Join(wt, "console"), map[string]any{"initial_prompt": "go", "idempotency_key": "subdir"}))
+		if code == http.StatusCreated {
+			if p := <-prompts; strings.Contains(p, "shared-working-copy") {
+				t.Fatalf("a subfolder child granted a share: %q", p)
+			}
+		}
+		if keys := noticeKeys(t); len(keys) != 0 {
+			t.Fatalf("notice queued: %v (%d %s)", keys, code, raw)
 		}
 	})
 	t.Run("unreadable meta", func(t *testing.T) {
