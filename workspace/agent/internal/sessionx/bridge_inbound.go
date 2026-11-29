@@ -38,7 +38,7 @@ var (
 	// would deliver it twice. A failure before anything was sent (errPromptNotTyped) is not one.
 	// An Agent notice never sees it: injectSessionPrompt counts that case as sent.
 	errInjectTyped = errors.New("typing into the pane failed")
-	// The composer guards lockComposer shares with /input: a stop holds the pane, or a stop left
+	// The composer guards injectSessionPrompt shares with /input (lockComposer): a stop holds the pane, or a stop left
 	// text in the input box that this prompt would be appended to. Nothing was typed.
 	errInjectStopInProgress = errors.New("a stop is still being delivered to this session")
 	errInjectPromptInBox    = errors.New("the stopped message is still in the terminal's input box")
@@ -61,7 +61,7 @@ func agentNotice(origin agents.Origin) bool {
 // pending interaction — typed text mis-answers an AUQ, and in the plan / permission
 // dialogs it is swallowed while the Enter confirms approve / allow (same guard as
 // submitPromptTUI); P2b will map such answers to buttons instead. A Terminal send takes the same
-// composer guards as /input (lockComposer).
+// composer guards as /input (lockSend, composerBlocks).
 //
 // An Agent notice (agentNotice) differs in two ways, so that no notice caller has to repeat them:
 // it is refused while a stop-after-turn arm is live and never releases one (it only re-arms a
@@ -108,7 +108,10 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 	if pane == "" {
 		return fmt.Errorf("could not resolve session pane for %q", name)
 	}
-	unlock, err := lockComposer(name, pane, false)
+	// Only the lock here: the box is read once, in the guard right before the text. A first read
+	// would lift a stranded or unproven mark on an empty look, and a prompt restored after it
+	// (while the paste buffer loads) would then go unseen by the second.
+	unlock, err := lockSend(name)
 	if err != nil {
 		return err
 	}
@@ -117,18 +120,15 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 	// within the settle window could read the previous turn's end off a hook-less kind's source
 	// and stamp it as this turn's.
 	pre := captureTurnMark(name)
-	// The state is read again as the last step before the text goes out, after every wait on the
-	// way (the terminal lock, the turn mark's source, the paste buffer): a send that held the pane
-	// may have started a turn now showing a permission or plan dialog, an arm was set, or a stopped
-	// prompt came back into the box.
+	// The last step before the text goes out, after every wait on the way (the terminal lock, the
+	// turn mark's source, the paste buffer): the box first, since its capture can itself wait, and
+	// then the state, so that a dialog a held send started or an arm set during any of those waits
+	// is still seen.
 	guard := func() error {
-		if err := injectRefusal(name, origin); err != nil {
-			return err
-		}
 		if composerBlocks(name, pane, false) {
 			return errInjectPromptInBox
 		}
-		return nil
+		return injectRefusal(name, origin)
 	}
 	if err := typeLineAndSubmitGuarded(name, pane, prompt, guard); err != nil {
 		if errors.Is(err, errPromptNotTyped) {

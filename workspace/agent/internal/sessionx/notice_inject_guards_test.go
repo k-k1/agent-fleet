@@ -256,8 +256,8 @@ func TestNoticeRefusedWhileArmedToStop(t *testing.T) {
 	}
 }
 
-// An arm set while the notice waits for the pane or runs the composer guards is read again under
-// the lock, and the notice is refused before any key.
+// An arm set while the notice waits for the pane or while the box is captured (the capture can
+// itself wait) is read after that capture, and the notice is refused before any key.
 func TestNoticeRefusedByAnArmSetWhileItWaits(t *testing.T) {
 	name := "notice_arm_race"
 	logPath := noticePane(t, name)
@@ -713,5 +713,33 @@ func TestNoticeKeepsTheLateWatchOnAnEmptyBox(t *testing.T) {
 	}
 	if _, kept := lateWatch.Load(name); !kept {
 		t.Fatal("the late-restore entry was consumed by an automatic send")
+	}
+}
+
+// A stop that could not read the box before its keys leaves an unproven mark instead of a
+// late-restore entry. The box is read once, right before the text: a prompt restored while the
+// paste buffer loads is found there and refused, with no key sent that could destroy it.
+func TestNoticeRefusedByARestoreAfterAnUnprovenStop(t *testing.T) {
+	name := "notice_unproven_paste"
+	logPath := noticePane(t, name)
+	stubNoticePane(t, func() string {
+		if b, _ := os.ReadFile(logPath); strings.Contains(string(b), "load-buffer") {
+			return paneRestored
+		}
+		return paneEmpty
+	})
+	armUnprovenBox(name, "%7", "") // the frame before the keys could not be read
+	if err := injectSessionPrompt(name, "a watch fired\nwith a second line", noticeOrigin); !errors.Is(err, errInjectPromptInBox) {
+		t.Fatalf("inject = %v, want errInjectPromptInBox", err)
+	}
+	got, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(got), "load-buffer") {
+		t.Fatalf("tmux log = %q, want the buffer loaded (the paste path)", got)
+	}
+	if strings.Contains(string(got), "paste-buffer") || strings.Contains(string(got), "send-keys") {
+		t.Fatalf("tmux log = %q, want no paste and no key", got)
+	}
+	if _, kept := unprovenBoxes.Load(name); !kept {
+		t.Fatal("the unproven mark was lifted with the restored prompt in the box")
 	}
 }

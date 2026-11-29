@@ -926,9 +926,9 @@ func submitPromptTUI(ctx context.Context, lease *lifegate.Lease, w http.Response
 // lateRestoredBlocks': true only for a send the member typed at the Console. The wait can outlast
 // any state the caller read before it, so the caller reads it again once this returns.
 func lockComposer(name, pane string, erase bool) (unlock func(), err error) {
-	unlock, locked := lockTerminal(name, sendLockWait)
-	if !locked {
-		return nil, errInjectStopInProgress
+	unlock, err = lockSend(name)
+	if err != nil {
+		return nil, err
 	}
 	if composerBlocks(name, pane, erase) {
 		unlock()
@@ -937,9 +937,19 @@ func lockComposer(name, pane string, erase bool) (unlock func(), err error) {
 	return unlock, nil
 }
 
+// lockSend is lockComposer's lock alone, for a send that reads the box later (injectSessionPrompt).
+func lockSend(name string) (unlock func(), err error) {
+	unlock, locked := lockTerminal(name, sendLockWait)
+	if !locked {
+		return nil, errInjectStopInProgress
+	}
+	return unlock, nil
+}
+
 // composerBlocks reports that the input box holds text a stop left there (lockComposer's guards).
-// A send that cannot erase reads it again right before its text goes out, still under the lock:
-// a stopped prompt can come back into the box while the paste buffer loads.
+// A send that cannot erase reads it once, right before its text goes out, still under the lock: a
+// stopped prompt can come back into the box while the paste buffer loads, and an earlier empty
+// look would already have lifted the marks that make this read the box.
 func composerBlocks(name, pane string, erase bool) bool {
 	return strandedPromptBlocks(name, pane) || lateRestoredBlocks(name, pane, erase) || unprovenBoxBlocks(name, pane)
 }
