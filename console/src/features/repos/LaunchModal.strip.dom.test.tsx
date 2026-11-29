@@ -30,7 +30,7 @@ vi.mock("../../core/api/client.ts", () => ({
 const { LaunchModal, SpaceLaunchForm } = await import("./LaunchModal.tsx");
 const { resetAttachDraftDB, useAttachDraft } = await import("../../lib/attachDraft.ts");
 const { getSettings, setSettings, cancelPrefsTimersForTest } = await import("../../lib/settings.ts");
-const { resumePrefsTimersForTest } = await import("../../lib/settings/sync.ts");
+const { resumePrefsTimersForTest, hydrateUIPrefs } = await import("../../lib/settings/sync.ts");
 const { readRecentModels, rememberRecentModel } = await import("../../lib/recentModels.ts");
 const { ConfirmProvider } = await import("../../ui/ConfirmProvider.tsx");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
@@ -496,42 +496,59 @@ describe("a Settings default that is no longer registered", () => {
 });
 
 describe("a read that did not land", () => {
-  it("asks again instead of treating a failed or overtaken read as confirmation", async () => {
+  it("stays blocked on a real 502 and a held re-read, then applies the body that read returns", async () => {
     localStorage.setItem("af.repo-model.app", "claude-opus-4-9");
+    // An earlier test's edit may still be marked unsaved, and the sync keeps such a value over the
+    // server copy: one read of the same list clears the mark, so only this test's answer counts.
+    serverPrefs = { claudeCustomModels: REGISTERED };
+    await hydrateUIPrefs();
+    settleSaves();
+    // The first read is the CP's answer while a workspace starts; the next one is held open.
     serverPrefs = { error: { code: "http_502" } };
-    const reads = () => prefsReads;
-    const before = reads();
-    onPrefsAnswer = () => {
-      // The second answer is the good one and carries the model.
-      serverPrefs = {};
-      setSettings({ claudeCustomModels: [...REGISTERED, "claude-opus-4-9"] });
-      settleSaves();
-    };
+    let release!: () => void;
+    const before = prefsReads;
     try {
       await renderDialog(["claude"]);
+      expect(prefsReads).toBeGreaterThan(before);
+      const afterFirst = prefsReads;
+      prefsGate = new Promise<void>((r) => (release = r));
+      serverPrefs = { claudeCustomModels: [...REGISTERED, "claude-opus-4-9"] };
       await act(async () => void (await new Promise((r) => setTimeout(r, 900))));
       await settle();
-      expect(reads() - before).toBeGreaterThanOrEqual(2);
+      // The failed read did not unblock the launch: the retry is asked and still unanswered.
+      expect(prefsReads).toBeGreaterThan(afterFirst);
+      expect(primary().disabled).toBe(true);
+      await sendKey();
+      expect(onLaunch).not.toHaveBeenCalled();
+      expect(getSettings().claudeCustomModels).not.toContain("claude-opus-4-9");
+      await act(async () => release());
+      prefsGate = null;
+      // The sync's own retry can overtake the held read; the dialog then asks once more (400 ms).
+      await act(async () => void (await new Promise((r) => setTimeout(r, 900))));
+      await settle();
+      // Only the sync applying the answer's body can have registered the model.
+      expect(getSettings().claudeCustomModels).toContain("claude-opus-4-9");
       expect(active().map((b) => b.title)).toEqual(["claude-opus-4-9"]);
       expect(strip().querySelector(".run-strip-notice")).toBeNull();
+      await sendKey();
+      expect(onLaunch.mock.calls[0][0].model).toBe("claude-opus-4-9");
     } finally {
-      onPrefsAnswer = null;
+      prefsGate = null;
       serverPrefs = {};
     }
   });
 });
 
 describe("a save pending when the row opens", () => {
-  it("waits without reading or launching, then reads after the save and sends the model it found", async () => {
+  it("waits without reading or launching, then reads after the save and sends the model that read returned", async () => {
     localStorage.setItem("af.repo-model.app", "claude-opus-4-9");
     await renderDialog(["claude", "codex"]); // the first read lands: the prefs are loaded, saves can be armed
     const tile = (name: string) => [...strip().querySelectorAll<HTMLButtonElement>(".ui-seg.big .seg-btn")].find((b) => b.textContent?.includes(name))!;
     await click(tile("Codex"));
     setSettings({ claudeCustomModels: REGISTERED.slice(0, 4) }); // arms the debounced save
-    onPrefsAnswer = () => {
-      setSettings({ claudeCustomModels: [...REGISTERED, "claude-opus-4-9"] });
-      settleSaves();
-    };
+    let release!: () => void;
+    prefsGate = new Promise<void>((r) => (release = r));
+    serverPrefs = { claudeCustomModels: [...REGISTERED, "claude-opus-4-9"] };
     const before = prefsReads;
     try {
       await click(tile("Claude"));
@@ -543,11 +560,21 @@ describe("a save pending when the row opens", () => {
       await act(async () => void (await new Promise((r) => setTimeout(r, 1800)))); // the save lands, the retry reads
       await settle();
       expect(prefsReads).toBeGreaterThan(before);
+      // The read is asked but held: still blocked, and nothing has registered the model yet.
+      expect(primary().disabled).toBe(true);
+      await sendKey();
+      expect(onLaunch).not.toHaveBeenCalled();
+      expect(getSettings().claudeCustomModels).not.toContain("claude-opus-4-9");
+      await act(async () => release());
+      prefsGate = null;
+      await settle();
+      expect(getSettings().claudeCustomModels).toContain("claude-opus-4-9");
       expect(active().map((b) => b.title)).toEqual(["claude-opus-4-9"]);
       await sendKey();
       expect(onLaunch.mock.calls[0][0].model).toBe("claude-opus-4-9");
     } finally {
-      onPrefsAnswer = null;
+      prefsGate = null;
+      serverPrefs = {};
     }
   });
 });
