@@ -221,7 +221,7 @@
   min-width: 0;
 }
 
-.mcp-group-members > .ssm-item {
+.mcp-group-members > li {
   background: var(--panel);
 }
 
