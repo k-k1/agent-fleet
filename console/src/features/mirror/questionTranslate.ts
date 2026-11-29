@@ -124,6 +124,8 @@ export interface QuestionTranslateView {
   busy: boolean;
   error?: string;
   toggle: () => void;
+  /** Switches the translation on if it is held and not shown; never switches it off. */
+  show: () => void;
 }
 
 /**
@@ -185,5 +187,6 @@ export function useQuestionTranslate(
     busy: tx.busy(key) || (repair && tx.busy(restKey)),
     error: tx.error(key),
     toggle: () => tx.toggle(key, texts),
+    show: () => tx.show(key, texts),
   };
 }

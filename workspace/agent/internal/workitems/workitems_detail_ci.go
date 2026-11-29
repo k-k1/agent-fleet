@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/cifold"
 )
 
 // The check-runs list alone under-reports CI in two windows: a workflow run that is queued has
@@ -23,13 +25,20 @@ import (
 // that part out, so the line degrades to what the check runs alone said — never to success
 // that was not there before and never to an error for the panel.
 
+// The base fold — check runs and commit statuses, what is pending, what is failed — is
+// internal/cifold, shared with the watch source and the rail, so all three count the same CI
+// the same way. Everything below that is queued workflow runs and unreported required contexts
+// is panel-only: it needs extra REST lookups the watch source must not make (ADR 0133 rule 6.2,
+// a 10% rate budget served by ETag 304s), so the watch and the rail can read lower than the
+// panel exactly when such a run or context exists, and never otherwise.
+
 // githubFoldExtraChecks adds commit statuses, unfinished workflow runs and unreported required
 // contexts to out.Checks, which already holds the folded check runs (checkRunsBody).
 func githubFoldExtraChecks(
 	token, base, key, head string, out *workItemDetailOut, checkRunsBody []byte,
 ) {
 	reported, suites, complete := githubCheckRunNames(checkRunsBody)
-	c := out.Checks
+	c := cifold.Counts{Total: out.Checks.Total, Pending: out.Checks.Pending, Failed: out.Checks.Failed}
 	sha := url.PathEscape(head)
 	open := out.State == "open"
 	// Runs and required contexts are only judged against a complete check-run list: with the
@@ -61,27 +70,10 @@ func githubFoldExtraChecks(
 	}
 	wg.Wait()
 
-	var st struct {
-		Statuses []struct {
-			Context string `json:"context"`
-			State   string `json:"state"`
-		} `json:"statuses"`
-	}
-	if statusBody != nil && json.Unmarshal(statusBody, &st) == nil {
+	if statusBody != nil && githubFoldStatuses(statusBody, reported, &c) {
 		// The check runs were read before this is called; with all of them on the page and the
 		// statuses read too, the line is a whole answer, even an empty one (no CI at all).
 		out.ChecksRead = complete
-		for _, s := range st.Statuses {
-			reported[s.Context] = true
-			c.Total++
-			switch strings.ToLower(s.State) {
-			case "failure", "error":
-				c.Failed++
-			case "success":
-			default:
-				c.Pending++
-			}
-		}
 	}
 
 	var runs struct {
@@ -97,14 +89,10 @@ func githubFoldExtraChecks(
 			if suites[r.CheckSuiteID] {
 				continue
 			}
-			if strings.ToLower(r.Status) != "completed" {
-				c.Total++
-				c.Pending++
-			} else if githubConclusionFailed(r.Conclusion) {
-				// A workflow that could not start (broken YAML) creates no jobs, so no check
-				// run ever records its failure.
-				c.Total++
-				c.Failed++
+			// A workflow that could not start (broken YAML) creates no jobs, so no check run
+			// ever records its failure.
+			if k := cifold.ClassifyRun(r.Status, r.Conclusion); k != cifold.Settled {
+				c.Add(k, 1)
 			}
 		}
 	}
@@ -115,12 +103,30 @@ func githubFoldExtraChecks(
 				continue
 			}
 			reported[name] = true
-			c.Total++
-			c.Pending++
+			c.Add(cifold.Pending, 1)
 		}
 	}
-	c.settle()
-	out.Checks = c
+	out.Checks = workItemChecksFrom(c)
+}
+
+// githubFoldStatuses counts the commit statuses of a combined-status body into c and records
+// their contexts as reported. It reports whether the body was a combined status at all: a malformed
+// body contributes nothing and leaves the CI line unconfirmed (ChecksRead).
+func githubFoldStatuses(body []byte, reported map[string]bool, c *cifold.Counts) bool {
+	var st struct {
+		Statuses []struct {
+			Context string `json:"context"`
+			State   string `json:"state"`
+		} `json:"statuses"`
+	}
+	if json.Unmarshal(body, &st) != nil {
+		return false
+	}
+	for _, s := range st.Statuses {
+		reported[s.Context] = true
+		c.Add(cifold.ClassifyStatus(s.State), 1)
+	}
+	return true
 }
 
 // githubCheckRunNames returns the names of the listed check runs and the check suites they

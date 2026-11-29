@@ -373,7 +373,7 @@ minutes behind both. Now:
   stamped, so a kept column can lag a refresh that read it by one interval.
 - Open: overlapping list refreshes are ordered by commit, not start, per query (#5511); the
   Console's fallback re-read can land after a newer push frame (#5512); a write after a membership
-  is deleted recreates its generation row (#5513).
+  is deleted recreates its generation row (#5513); CI completeness and a per-head CI stamp (#5514).
 - The Agent pokes the GitHub watch source for the pull request after the read, the poke a webhook
   delivery makes. The watch re-reads with its own conditional request and fires on what it saw, not
   on the panel's answer.

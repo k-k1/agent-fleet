@@ -418,16 +418,25 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 		relayFail(w, http.StatusBadGateway, relayRedirectMsg)
 		return
 	}
+	// Judged from the address the call went to, which is already checked against the sign-in.
+	google := googleHost(resource)
 	if resp.StatusCode == http.StatusForbidden {
 		// A refusal with a reason the relay can name is told to the CLI as text, never as a 403 it
-		// would read as a sign-in problem (relay_refusal.go).
-		if p := refusalOf(id, resp, key, gen, resource); p != nil {
+		// would read as a sign-in problem (relay_refusal.go). A Google event stream is not read
+		// ahead (the watch below reads it as it passes); its challenge still counts.
+		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		// Only a stream the watch below will read is spared the read-ahead; anything else keeps the
+		// body-based judgement.
+		watched := google && mt == "text/event-stream" && key != "" && len(callID) > 0 && !contentEncoded(resp.Header)
+		if p := refusalOf(id, resp, key, gen, resource, watched); p != nil {
 			p.write(w)
 			return
 		}
 		// An unnamed 403 still records a named step-up, as it always did, for the same sign-in only.
 		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"), gen, resource)
 	}
+	// Only a Google server's answers are read for the disabled-service answer (relay_refusal.go):
+	// the sentence is free text, so it counts only from a host that can say it.
 	var watch *respWatch
 	if len(callID) > 0 {
 		if resp.StatusCode/100 == 2 && resp.StatusCode != http.StatusOK {
@@ -444,20 +453,48 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); resp.StatusCode == http.StatusOK && mt == "text/event-stream" && !contentEncoded(resp.Header) {
 			watch = newRespWatch(callID)
 			watch.guardElicit = guardElicit
+			watch.classify = google
 		}
 	}
 	// A refusal is resolved by a success of the request it answered, read from the answer: an
 	// initialize, a notification, an error or another tool says nothing about it.
 	if watch == nil && resp.StatusCode == http.StatusOK && key != "" && len(callID) > 0 && !contentEncoded(resp.Header) {
-		if lr := LastRefusal(id); lr != nil && lr.key == key {
+		if google || relayHasRefusalFor(id, key) {
 			mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 			watch = newObserveWatch(callID, mt == "text/event-stream")
+			watch.classify = google
+		}
+	}
+	// An error status is read for the disabled-service answer too, and only for that: an error
+	// answer never resolves a refusal.
+	if watch == nil && google && resp.StatusCode >= 400 && key != "" && len(callID) > 0 && !contentEncoded(resp.Header) {
+		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		watch = newObserveWatch(callID, mt == "text/event-stream")
+		watch.classify = true
+	}
+	if watch != nil && (resp.StatusCode == http.StatusOK || resp.StatusCode >= 400) {
+		status := resp.StatusCode
+		// Settled once, as soon as the answer for the call has been read: a stream the upstream keeps
+		// open after it, or one that breaks, must not leave the row as it was.
+		watch.onAnswered = func() {
+			switch {
+			case watch.succeeded && status == http.StatusOK:
+				resolveRefusal(id, key, gen, resource)
+			case watch.disabled && key != "":
+				if status != http.StatusOK {
+					log.Printf("mcp relay: %s: a disabled-service answer arrived with HTTP %d", id, status)
+				}
+				noteRefusal(id, disabledRefusal(watch.disabledService), key, gen, resource)
+			}
 		}
 	}
 	relayCopyResponse(w, r, resp, watch)
-	if watch != nil && watch.succeeded && resp.StatusCode == http.StatusOK {
-		resolveRefusal(id, key, gen, resource)
-	}
+}
+
+// relayHasRefusalFor reports whether server id shows a refusal of the request key.
+func relayHasRefusalFor(id, key string) bool {
+	lr := LastRefusal(id)
+	return lr != nil && lr.key == key
 }
 
 const relayRedirectMsg = "the MCP server answered with a redirect, which the relay does not follow; check the registered URL"

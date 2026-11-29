@@ -368,3 +368,37 @@ on a flagged definition, a client of an older revision that could answer the req
 longer may; the member's confirmation is the Console's. Not caught: a request on a standalone GET
 stream or a resumed one, which this change cannot tie to a call. Holding such a call for a card
 (presenting the relay as a 2026-07-28 client upstream) stays the open decision in #5282.
+
+## Note 2026-11-29 (#5498): a disabled service also answers in a 200
+
+Live, with the Docs MCP service disabled in the Cloud project, Google answered `tools/call` with an HTTP 200
+JSON-RPC result `isError: true` whose text is "<Product> MCP API has not been used in project … or it is
+disabled. Enable it by visiting …/apis/api/<service>/overview…", not the 403 of #5445. The relay recorded
+nothing, so the row's "enable <service>" hint never showed.
+
+Change: for a server at a Google API host, the relay reads every answer to a keyed request (a 200, JSON or
+event stream) and records `service_disabled` for a JSON-RPC error carrying Google's `ErrorInfo`
+(`SERVICE_DISABLED` / `API_DISABLED`, domain `googleapis.com`) or the sentence above, or an `isError` result
+whose text is that sentence. Only the service host is taken from the text, validated as `*.googleapis.com`;
+a sentence without one still records the kind. The bytes the CLI gets are unchanged. It clears like the 403:
+a later success of the same request (method, and tool for `tools/call`). The connection test's authenticated
+`tools/list` reads the same shapes.
+
+New sessions dropping the server at `tools/list`: the actual cause is not established (initialize and the
+client's own list handling were not ruled out; Google's reply to that request is not reproducible offline).
+`tools/list` is a keyed request like any other, so if Google answers it in one of the shapes above the same
+reading records the refusal there. The sentence is matched whole from the start of the text, with the service
+taken only from the console URL that follows "Enable it by visiting". Not covered: a non-200 answer other than
+the 403.
+
+## Note 2026-11-29 (#5508): the same answer under an error status
+
+Live, a disabled Docs MCP service made Claude Code print "Error POSTing to endpoint" with the JSON-RPC
+`isError` body, which it does only for a non-2xx status; the 200-only reading of the note above never saw
+it. Change: for a Google server, a keyed request answered with a status of 400 or more is read the same way
+(JSON or event stream, same strictness), and only the disabled reading applies there: an error status never
+clears a refusal. A 403 whose body is not the REST refusal shape reaches the same reader, so 403 and 400
+are covered alike. A 403 event stream that the watch reads (Google, uncompressed, keyed call) is not read ahead, so a stream the upstream keeps open reaches the CLI at once; a JSON body over 4 MiB is not judged from its head. The relay logs the status when it records such an answer (no body, no token). The bytes
+the CLI gets are unchanged, except that a 403 carrying Google's `ErrorInfo` keeps its existing wording from
+the refusal path. The status the upstream actually used is still to be confirmed live (see the issue's
+Live check).

@@ -14,6 +14,7 @@
 //
 // Display only. The answer is built from each option's `value` (McpElicitCard toChoices), never
 // from a label, and the tool, server, origin and arguments never pass through here.
+import { useEffect, useState } from "react";
 import { t, useLocale, type MsgKey } from "../../lib/i18n/index.ts";
 import { useSettings } from "../../lib/settings.ts";
 import { questionTranslateSource, translationMarkers, useQuestionTranslate, type QuestionTranslateView } from "../mirror/questionTranslate.ts";
@@ -123,7 +124,8 @@ export type LabelKind = "catalog" | "model" | "server";
  *  translation is missing or was refused shows what the server wrote. */
 export interface ElicitView {
   translate?: QuestionTranslateView;
-  /** Translations of the server's words, only while the translation is shown. */
+  /** Translations of the server's words, only while the translation is shown (the card's own
+   *  toggle, not the shared store's, decides). */
   message: (ii: number) => string | undefined;
   title: (ii: number, fi: number) => string | undefined;
   /** The translation of argument number ai's description in the table. */
@@ -147,6 +149,10 @@ const FITS = TRANSLATE_MAX_PART_BYTES - 256;
 const fits = (source: string) => new TextEncoder().encode(source).length <= FITS;
 
 export function useElicitView(e: McpElicitation): ElicitView {
+  // Which language this card shows once a translation exists. Held per card, never in the shared
+  // translation store: two cards with the same text must flip on their own, and flipping must
+  // never reach the server.
+  const [orig, setOrig] = useState(false);
   const settings = useSettings();
   const locale = useLocale();
   // One language rule for every placement: the answer language when one is fixed, else the
@@ -163,7 +169,30 @@ export function useElicitView(e: McpElicitation): ElicitView {
   });
   const { questions, slots } = elicitQuestions(e);
   const tx = fits(questionTranslateSource(questions, HEAD)) ? guardTx(raw) : undefined;
-  const view = useQuestionTranslate(tx, questions, "", true, HEAD);
+  const source = tx ? questionTranslateSource(questions, HEAD) : "";
+  const held = !!tx && !!source && tx.get(source) !== undefined;
+  const base = useQuestionTranslate(tx, questions, "", true, HEAD);
+  // A translation that is already held (an earlier press, another card of the same text) is the
+  // default: switched on here, which asks for nothing because every text is in hand.
+  const baseShown = !!base?.shown;
+  const baseShow = base?.show;
+  // show, not toggle: two cards of one text mount in the same tick on the same stale snapshot,
+  // and a toggle from the second would switch the first one's translation back off.
+  useEffect(() => {
+    if (held && !baseShown) baseShow?.();
+  }, [held, baseShown, baseShow]);
+  // One toggle for the whole card. Pressed with the translation not loaded yet it asks for it;
+  // after that it only flips which language this card draws.
+  const view: QuestionTranslateView | undefined = base && {
+    ...base,
+    shown: base.shown && !orig,
+    toggle: () => {
+      if (!base.shown) {
+        setOrig(false);
+        base.toggle();
+      } else setOrig(!orig);
+    },
+  };
   const shown = !!view?.shown;
   const slot = (ii: number, fi: number) => slots.findIndex((s) => s.ii === ii && s.fi === fi);
   const q = (ii: number, fi: number) => {
@@ -187,7 +216,8 @@ export function useElicitView(e: McpElicitation): ElicitView {
     options: (e, ii, fi) => {
       const x = q(ii, fi);
       return e.inputs[ii].fields[fi].options.map((o, oi) => {
-        const own = catalogLabel(e, o.value);
+        // Pressed "Original": the whole card is the server's, our catalogue's labels included.
+        const own = orig && view ? undefined : catalogLabel(e, o.value);
         if (own !== undefined) return { value: o.value, label: own, kind: "catalog" as const };
         const m = x && translated(x.got.options?.[oi]?.label, x.sent.options?.[oi]?.label);
         return m === undefined ? { value: o.value, label: o.label, kind: "server" as const } : { value: o.value, label: m, kind: "model" as const };

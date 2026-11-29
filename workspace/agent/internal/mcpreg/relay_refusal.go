@@ -396,11 +396,17 @@ func (b refusedBody) Close() error { return b.c.Close() }
 // against the request it answers (key) and returned as the problem to tell the CLI; otherwise the
 // body is put back so the answer passes on unchanged. A body past the bound is not parsed, but a
 // challenge naming a missing scope still is.
-func refusalOf(serverID string, resp *http.Response, key, gen, resource string) *relayProblem {
-	head, _ := io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody+1))
-	resp.Body = refusedBody{Reader: io.MultiReader(strings.NewReader(string(head)), resp.Body), c: resp.Body}
-	if len(head) > maxRefusalBody {
-		head = nil
+//
+// headersOnly judges the challenge alone and never reads the body: an event stream the upstream
+// keeps open after its first event would hold the read-ahead, and with it the CLI's headers.
+func refusalOf(serverID string, resp *http.Response, key, gen, resource string, headersOnly bool) *relayProblem {
+	var head []byte
+	if !headersOnly {
+		head, _ = io.ReadAll(io.LimitReader(resp.Body, maxRefusalBody+1))
+		resp.Body = refusedBody{Reader: io.MultiReader(strings.NewReader(string(head)), resp.Body), c: resp.Body}
+		if len(head) > maxRefusalBody {
+			head = nil
+		}
 	}
 	r, ok := parseRefusal(head, resp.Header.Values("Www-Authenticate"), contextOf(serverID))
 	if !ok {
@@ -411,6 +417,123 @@ func refusalOf(serverID string, resp *http.Response, key, gen, resource string) 
 	noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"), gen, resource)
 	noteRefusal(serverID, r, key, gen, resource)
 	return &relayProblem{http.StatusBadGateway, r.text()}
+}
+
+// A disabled Google service also arrives as an HTTP 200 JSON-RPC answer (measured 2026-11-29: a
+// tools/call result with isError, "<Product> MCP API has not been used in project <n> before or it
+// is disabled. Enable it by visiting https://console.developers.google.com/apis/api/<service>/overview…"),
+// or as a JSON-RPC error. The relay only reads such an answer to record the refusal; the bytes the
+// CLI gets are the upstream's own. Nothing but the service host is taken from the text, and only
+// for a Google server (the caller checks), because the sentence is free text anyone can write.
+// The sentence is matched whole, from the start of the text: "<Product> API has not been used in
+// project <n> before or it is disabled." and, right after "Enable it by visiting", the console URL
+// that carries the service host. A text that merely quotes the phrase, or names other hosts, is not
+// it. An isError text with exactly this wording cannot be told from Google's, which is accepted.
+var (
+	disabledSentenceRe = regexp.MustCompile(`^\s*[A-Za-z0-9 ._()-]{1,80} API has not been used in project \S+ before or it is disabled\.`)
+	// disabledURLRe is what must directly follow the sentence, and is bounded at the path's end.
+	disabledURLRe = regexp.MustCompile(`^\s+Enable it by visiting https://console\.developers\.google\.com/apis/api/([a-z0-9][a-z0-9.-]{0,100}\.googleapis\.com)/overview(?:[?#\s]|$)`)
+)
+
+const maxDisabledText = 4 << 10
+
+var disabledReasonSet = map[string]bool{"SERVICE_DISABLED": true, "API_DISABLED": true}
+
+// disabledText reports whether s is Google's disabled-service sentence and names the service host
+// its console URL carries (empty when it names none that is well formed).
+func disabledText(s string) (service string, ok bool) {
+	if len(s) > maxDisabledText {
+		s = s[:maxDisabledText]
+	}
+	end := disabledSentenceRe.FindStringIndex(s)
+	if end == nil {
+		return "", false
+	}
+	if m := disabledURLRe.FindStringSubmatch(s[end[1]:]); m != nil && serviceHostRe.MatchString(m[1]) {
+		return m[1], true
+	}
+	return "", true
+}
+
+// disabledAnswer reads the members of a JSON-RPC message (error, result) for Google's
+// disabled-service answer: an error object carrying a Google ErrorInfo with the SERVICE_DISABLED
+// reason or the sentence as its message, or a tool result with isError whose text is the sentence.
+// A result is decoded past its top-level isError only when that is true.
+func disabledAnswer(errObj, result json.RawMessage) (service string, ok bool) {
+	if len(errObj) > 0 {
+		var e struct {
+			Message string          `json:"message"`
+			Details json.RawMessage `json:"details"`
+			Data    json.RawMessage `json:"data"`
+		}
+		if json.Unmarshal(errObj, &e) != nil {
+			return "", false
+		}
+		holders := []json.RawMessage{e.Details}
+		var data struct {
+			Details json.RawMessage `json:"details"`
+		}
+		if json.Unmarshal(e.Data, &data) == nil {
+			holders = append(holders, data.Details)
+		} else {
+			holders = append(holders, e.Data)
+		}
+		for _, h := range holders {
+			var ds []struct {
+				Type     string            `json:"@type"`
+				Reason   string            `json:"reason"`
+				Domain   string            `json:"domain"`
+				Metadata map[string]string `json:"metadata"`
+			}
+			if json.Unmarshal(h, &ds) != nil {
+				continue
+			}
+			for _, d := range ds {
+				if strings.HasSuffix(d.Type, "google.rpc.ErrorInfo") && d.Domain == "googleapis.com" && disabledReasonSet[d.Reason] {
+					if svc := d.Metadata["service"]; serviceHostRe.MatchString(svc) {
+						return svc, true
+					}
+					svc, _ := disabledText(e.Message)
+					return svc, true
+				}
+			}
+		}
+		return disabledText(e.Message)
+	}
+	// Read as resultSucceeded reads it: one object, no two names that fold to one, and the control
+	// members under their exact names. What a CLI could read differently records nothing.
+	keys, vals, ok := objectMembers(result)
+	if !ok || vals == nil || foldDuplicate(keys) || !canonical(keys, "isError", "content") {
+		return "", false
+	}
+	var isErr bool
+	if json.Unmarshal(vals["isError"], &isErr) != nil || !isErr {
+		return "", false
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(vals["content"], &items) != nil {
+		return "", false
+	}
+	for _, it := range items {
+		ik, iv, ok := objectMembers(it)
+		if !ok || iv == nil || foldDuplicate(ik) || !canonical(ik, "type", "text") {
+			continue
+		}
+		if typ, _ := jsonString(iv["type"]); typ != "text" {
+			continue
+		}
+		if text, isStr := jsonString(iv["text"]); isStr {
+			if svc, ok := disabledText(text); ok {
+				return svc, true
+			}
+		}
+	}
+	return "", false
+}
+
+// disabledRefusal is the record for a disabled-service answer naming service (possibly empty).
+func disabledRefusal(service string) Refusal {
+	return Refusal{Kind: RefusalServiceDisabled, Service: service, At: time.Now().Unix()}
 }
 
 // resultSucceeded reports whether a JSON-RPC result is a finished success: not a tool result that
