@@ -29,8 +29,9 @@ import (
 //   - It returns no description and no comments. The promise that the CP never holds a ticket
 //     body (ADR 0061 decision 2) is kept by not fetching one: the field lists below are the
 //     promise written into the request, as in the list adapter.
-//   - Nothing is stored. Not here (this feature keeps no state in the container) and not in the
-//     CP, which relays this response to the browser and forgets it.
+//   - Nothing is stored here (this feature keeps no state in the container). The CP writes the
+//     fields its cached rows already hold (title, state, labels, CI, mergeability) into those rows
+//     and forgets the rest (ADR 0061 decision 24 as amended for #5501).
 //   - It never runs on its own. The list refresh is a background job on a timer; this runs only
 //     when a human opened the panel, which is why it may spend three calls on one item.
 const (
@@ -117,6 +118,12 @@ type workItemDetailOut struct {
 	// MergeableState is GitHub's mergeable_state or Bitbucket's verdict in the same vocabulary.
 	// It folds in branch protection and required checks as well as Git conflicts.
 	MergeableState string `json:"mergeableState"`
+	// ChecksRead and MergeableRead say the head's CI and the mergeability were actually read: an
+	// empty Checks or an "unknown" Mergeable is otherwise both a real answer (no CI, GitHub still
+	// computing) and a read that failed. The CP writes those columns into its cache only when read
+	// (#5501); the panel does not use them.
+	ChecksRead    bool `json:"checksRead"`
+	MergeableRead bool `json:"mergeableRead"`
 	// MergeBlockers holds actionable Bitbucket check details for the live panel.
 	MergeBlockers []bitbucketMergeBlocker `json:"mergeBlockers,omitempty"`
 	// MergeMethods is the subset of "merge" / "squash" / "rebase" the repository allows, in that
@@ -207,7 +214,20 @@ func githubScopesCanMerge(h http.Header, private bool) bool {
 }
 
 // HandleWorkItemsDetail — POST /work-items/detail {provider, key}.
-func HandleWorkItemsDetail(w http.ResponseWriter, r *http.Request) {
+func HandleWorkItemsDetail(w http.ResponseWriter, r *http.Request) { serveWorkItemsDetail(w, r, nil) }
+
+// WorkItemsDetailHandler is HandleWorkItemsDetail that also calls onGitHubPR after it read a
+// GitHub pull request, so the watches on it read it now rather than at their next turn (#5501).
+// The call carries no data: a watch re-reads with its own conditional request, so whatever it
+// tells is what its source saw, and the engine's gap, backoff and budget still bound it.
+//
+// GitHub only. The Bitbucket watch source answers from the branchpr cache, which this read does
+// not refresh, so bringing its turn forward would read the same cached answer again.
+func WorkItemsDetailHandler(onGitHubPR func(repo string, number int)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { serveWorkItemsDetail(w, r, onGitHubPR) }
+}
+
+func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onGitHubPR func(repo string, number int)) {
 	var in struct {
 		Provider string `json:"provider"`
 		Key      string `json:"key"`
@@ -275,6 +295,13 @@ func HandleWorkItemsDetail(w http.ResponseWriter, r *http.Request) {
 		// row and says the refresh failed, so this must stay distinguishable from af's own faults.
 		httpx.WriteErr(w, http.StatusBadGateway, "provider_error", err.Error())
 		return
+	}
+	if onGitHubPR != nil && out != nil && out.Provider == "github" && out.Kind == "pr" {
+		if repo, number, ok := parseGitHubIssueKey(key); ok {
+			// Off the response path: a poke takes the engine's lock and saves its state, and the CP
+			// reads this answer to its end before the panel gets it.
+			go onGitHubPR(repo, number)
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
@@ -568,6 +595,9 @@ func parseGitHubPullRequest(body []byte, key string) (*workItemDetailOut, string
 		Labels: []string{}, LabelColors: gitHubLabelColors(pr.Labels), Reviews: []workItemReviewOut{},
 		Assignees: []string{}, MergeMethods: []string{},
 		HeadSHA: pr.Head.SHA, MergeableState: strings.ToLower(strings.TrimSpace(pr.MergeableState)),
+		// GitHub answers mergeability on the pull request itself; null there is its own "still
+		// computing", not a failed read.
+		MergeableRead: true,
 	}
 	pr.Base.Repo.githubRepoMerge.apply(out)
 	for _, a := range pr.Assignees {
@@ -753,6 +783,7 @@ func bitbucketFetchPRDetail(auth, repo string, number int, key string) (*workIte
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
 		prBase+"/statuses?pagelen=50&fields=values.state"); err == nil && st == http.StatusOK {
 		out.Checks = parseBitbucketStatuses(b)
+		out.ChecksRead = true
 	}
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
 		fmt.Sprintf("%s/diffstat?pagelen=%d&fields=size,values.lines_added,values.lines_removed", prBase, workItemDetailFiles)); err == nil && st == http.StatusOK {
@@ -772,6 +803,7 @@ func bitbucketFetchPRDetail(auth, repo string, number int, key string) (*workIte
 			prBase+"/mergeability/checks?fields=values.type,values.status,values.reason,values.blocking,values.check.kind,values.check.name,values.message"); err == nil && st == http.StatusOK {
 			v := parseBitbucketMergeChecks(b)
 			out.Mergeable, out.MergeableState = v.mergeable, v.state
+			out.MergeableRead = true
 			out.MergeBlockers = v.blockers
 			// The Merge button needs a positive answer on both: the connection's write scope and
 			// the checks' own word that this user may merge. Either unknown withholds it.

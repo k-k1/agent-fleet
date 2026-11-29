@@ -517,11 +517,9 @@ func TestDeleteQueryKeepsLedger(t *testing.T) {
 // a TypeError; with no ErrorBoundary in the app it is the whole Console that goes blank, not
 // just the section. A single issue with no labels is enough to trigger it, so the wire is
 // pinned never to carry a null array.
-// The live pull request read (docs/log/80 §80.24) is a look, not a fetch: a stopped Workspace
-// answers 409 and is NOT started for it, and nothing reaches the cache either way. Both halves
-// matter — starting a workspace to render a panel is the same hole ADR 0061 decision 1 closed
-// for the list, and writing the answer into work_item_cache would put a panel's read into the
-// rail's history.
+// The live pull request read (docs/log/80 §80.24) never starts a stopped Workspace: it answers 409,
+// and with no answer there is nothing to write into the cache either. Starting a workspace to
+// render a panel is the same hole ADR 0061 decision 1 closed for the list.
 func TestWorkItemDetailStoppedDoesNotStartOrStore(t *testing.T) {
 	t.Parallel()
 	env := newWorkItemEnv(t, "stopped")

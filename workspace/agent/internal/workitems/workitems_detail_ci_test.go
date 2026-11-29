@@ -118,3 +118,40 @@ func TestGitHubPanelCIIncompleteCheckRunPageSkipsJudgement(t *testing.T) {
 		t.Errorf("= %+v, want no pending guessed from a partial page", got)
 	}
 }
+
+// #5501: ChecksRead tells a whole CI answer, even an empty one, from a read that failed, because
+// the CP writes the CI columns of its cache only for the former.
+func TestGitHubPanelChecksRead(t *testing.T) {
+	status := ciBase + "/commits/" + mergeSHA + "/status"
+	for name, tc := range map[string]struct {
+		routes map[string]string
+		want   bool
+	}{
+		"runs and statuses read": {ciRoutes(map[string]string{status: `{"statuses":[]}`}), true},
+		"no CI at all": {map[string]string{
+			ciBase + "/pulls/3":                             string(mergePR(``)),
+			ciBase + "/commits/" + mergeSHA + "/check-runs": `{"total_count":0,"check_runs":[]}`,
+			status: `{"statuses":[]}`,
+		}, true},
+		"statuses not read": {ciRoutes(nil), false},
+		"check runs not read": {map[string]string{
+			ciBase + "/pulls/3": string(mergePR(``)),
+			status:              `{"statuses":[]}`,
+		}, false},
+		"check runs on more than one page": {ciRoutes(map[string]string{
+			ciBase + "/commits/" + mergeSHA + "/check-runs": `{"total_count":300,"check_runs":[{"name":"build","status":"completed","conclusion":"success","check_suite":{"id":1}}]}`,
+			status: `{"statuses":[]}`,
+		}), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGitHubScopes(t, nil, tc.routes)
+			out, err := githubPullRequestDetail("tok", "acme/web#3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.ChecksRead != tc.want || !out.MergeableRead {
+				t.Errorf("checksRead=%v mergeableRead=%v, want %v / true", out.ChecksRead, out.MergeableRead, tc.want)
+			}
+		})
+	}
+}

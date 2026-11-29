@@ -575,6 +575,10 @@ func TestBitbucketFetchPRDetailMergeability(t *testing.T) {
 		if out.CanMerge != tc.allowed {
 			t.Errorf("%s: canMerge=%v, want %v", tc.name, out.CanMerge, tc.allowed)
 		}
+		// #5501: the CP writes mergeability into its cache only when it was really read.
+		if wantRead := tc.wantCalled && tc.checksStatus == http.StatusOK; out.MergeableRead != wantRead || !out.ChecksRead {
+			t.Errorf("%s: mergeableRead=%v checksRead=%v, want %v / true", tc.name, out.MergeableRead, out.ChecksRead, wantRead)
+		}
 		body, err := json.Marshal(out)
 		if err != nil {
 			t.Fatal(err)

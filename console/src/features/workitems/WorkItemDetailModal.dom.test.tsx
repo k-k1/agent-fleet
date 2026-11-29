@@ -5,9 +5,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 const workItemDetail = vi.fn();
+const workItemList = vi.fn();
+let pushUp = false;
+vi.mock("../../core/push/events.ts", async (orig) => ({
+  ...(await orig<typeof import("../../core/push/events.ts")>()),
+  pushHealthy: () => pushUp,
+}));
 vi.mock("./api.ts", async (orig) => ({
   ...(await orig<typeof import("./api.ts")>()),
   workItemDetail: (...a: unknown[]) => workItemDetail(...a),
+  workItemList: (...a: unknown[]) => workItemList(...a),
 }));
 
 const { WorkItemDetailModal } = await import("./WorkItemDetailModal.tsx");
@@ -187,5 +194,60 @@ describe("WorkItemDetailModal Kind row", () => {
   it("reads Pull request for a PR even when the row carries a type", async () => {
     await render([], undefined, { ...item, provider: "github", kind: "pr", type: "Epic" });
     expect(kindValue()).toBe(t("wi.kind_pr"));
+  });
+});
+
+// #5501: after a pull request's live read the rail re-reads the CP cache, which now holds what the
+// CP kept of that read, instead of drawing the panel's answer.
+describe("WorkItemDetailModal live read and the rail", () => {
+  it("re-reads the rail cache after a pull request's live read", async () => {
+    const { useWorkItemStore } = await import("./store.ts");
+    const pr: WorkItem = { ...item, provider: "github", kind: "pr", key: "acme/web#7", title: "listed", mergeable: "unknown" };
+    workItemList.mockReset();
+    workItemList.mockResolvedValue({
+      items: [{ ...pr, title: "kept by the CP", mergeable: "clean" }],
+      queries: [],
+      sessions: [],
+      fetchedAt: "",
+      running: true,
+    });
+    workItemDetail.mockResolvedValue({
+      provider: "github",
+      key: "acme/web#7",
+      kind: "pr",
+      title: "live",
+      state: "open",
+      url: "https://example.invalid/acme/web/pull/7",
+      mergeable: "clean",
+      checks: { state: "pending", total: 19, failed: 0, pending: 8 },
+    });
+    await render([], undefined, pr);
+    expect(workItemList).toHaveBeenCalledTimes(1);
+    const rows = useWorkItemStore.getState().payload!.items;
+    expect(rows.map((r) => [r.title, r.mergeable])).toEqual([["kept by the CP", "clean"]]);
+    useWorkItemStore.getState().reset();
+  });
+
+  it("leaves the rail to a healthy push stream", async () => {
+    workItemList.mockReset();
+    pushUp = true;
+    workItemDetail.mockResolvedValue({ provider: "github", key: "acme/web#7", kind: "pr", title: "live", state: "open" });
+    await render([], undefined, { ...item, provider: "github", kind: "pr", key: "acme/web#7" });
+    pushUp = false;
+    expect(workItemList).not.toHaveBeenCalled();
+  });
+
+  it("does not re-read the rail for an issue's read", async () => {
+    workItemList.mockReset();
+    workItemDetail.mockResolvedValue({ provider: "github", key: "acme/web#8", kind: "issue", title: "i", state: "open" });
+    await render([], undefined, { ...item, provider: "github", kind: "issue", key: "acme/web#8" }, true);
+    expect(workItemList).not.toHaveBeenCalled();
+  });
+
+  it("does not re-read the rail when the live read failed", async () => {
+    workItemList.mockReset();
+    workItemDetail.mockResolvedValue({ error: { code: "provider_error", message: "x" } });
+    await render([], undefined, { ...item, provider: "github", kind: "pr", key: "acme/web#7" });
+    expect(workItemList).not.toHaveBeenCalled();
   });
 });

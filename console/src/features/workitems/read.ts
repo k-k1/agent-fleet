@@ -222,8 +222,9 @@ function readBitbucketMergeBlockers(raw: unknown): BitbucketMergeBlocker[] {
   return [...result.values()];
 }
 
-/** A pull request read live, when its panel was opened (docs/log/80 §80.24). Nothing here is
- * cached — neither af nor the CP stores it; it is fetched, rendered and dropped. */
+/** A pull request read live, when its panel was opened (docs/log/80 §80.24). The CP writes the
+ * fields its cached rows also hold (title, state, labels, CI, mergeability) into those rows
+ * (#5501); the rest is rendered and dropped. */
 export interface WorkItemDetail {
   provider: string;
   key: string;

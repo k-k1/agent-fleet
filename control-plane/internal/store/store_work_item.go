@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
+	"time"
 )
 
 // WorkItemQuery is one saved search that feeds the work item inbox (docs/log/80). af holds
@@ -42,7 +44,31 @@ type WorkItem struct {
 	ItemType                            string // the tracker's issue type (GitHub type, Jira issuetype); "" when none
 	Comments                            int    // comment count from the provider's list response; -1 = unknown (provider does not say, or an older Agent)
 	CanComment                          bool   // the Agent says the connection may post a comment (Bitbucket rows only)
+	// ObservedAt is when the provider was asked for the row's pull request columns (title, state,
+	// labels, checks, mergeable), in LiveTS format, by whichever wrote them last: a list refresh
+	// or a pull request panel's live read. "" for a row written without a time.
+	ObservedAt string
+	// ReadAt is when the list refresh that produced this row asked the provider. Write-only, for
+	// ReplaceWorkItems, which stores it as ObservedAt. The zero time means unknown: such a row is
+	// stored as listed and never takes columns from a newer read.
+	ReadAt time.Time
 }
+
+// WorkItemLive is what a pull request panel's live read writes into the cached rows of that pull
+// request (ADR 0061 decision 24, amended for #5501): the columns the list refresh already fills,
+// never a body. Checks is the same JSON object as WorkItem.Checks.
+type WorkItemLive struct {
+	Title, State, Labels, LabelColors, Checks, Mergeable string
+	// KeepChecks and KeepMergeable leave those stored columns as they are: the read could not
+	// tell them (a failed check or mergeability read). The row is still stamped, so the kept
+	// value can lag a refresh that read it by one refresh interval.
+	KeepChecks, KeepMergeable bool
+}
+
+// LiveTS formats t for observed_at: UTC with a fixed nine-digit fraction, so that comparing two
+// stamps as strings, which the SQL does, compares them as times. RFC3339Nano trims trailing zeros
+// and would sort "…05.1Z" after "…05.12Z".
+func LiveTS(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }
 
 // WorkItemSession is the ledger row written when a session is started from an item.
 // It is keyed by ItemKey rather than a cache row id, and has no foreign key onto the
@@ -87,6 +113,12 @@ type WorkItemStore interface {
 	// same transaction that writes the rows it checks the generation, and when it moved, the rows
 	// are stored with CanComment cleared. Serialised against BumpWorkItemCommentGen by a row lock.
 	ReplaceWorkItemsAt(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem, gen int64) error
+	// UpdateWorkItemsLive writes a pull request panel's live read into every cached row of that
+	// pull request (any query; the key compared without case, as GitHub and Bitbucket compare
+	// repository names) whose pull request columns were observed before readAt, and reports how
+	// many rows it changed. A key with no cached row changes nothing: a live read never adds a
+	// row. It takes the same membership lock as ReplaceWorkItems.
+	UpdateWorkItemsLive(ctx context.Context, membershipID, provider, key string, live WorkItemLive, readAt time.Time) (int64, error)
 	// ClearWorkItemCanComment withdraws the posting capability of cached rows (the rows stay).
 	// queryIDs empty = every row of the membership.
 	ClearWorkItemCanComment(ctx context.Context, membershipID string, queryIDs []string) error
@@ -193,14 +225,14 @@ func (s *SQL) SetWorkItemQueryMatchTotal(ctx context.Context, id string, matchTo
 }
 
 const workItemCols = `SELECT id, membership_id, query_id, provider, item_kind, item_key,
-	title, state, url, assignee, labels, label_colors, repo, updated_at, fetched_at, checks, mergeable, item_type, can_comment, comments FROM work_item_cache`
+	title, state, url, assignee, labels, label_colors, repo, updated_at, fetched_at, checks, mergeable, item_type, can_comment, comments, observed_at FROM work_item_cache`
 
 func scanWorkItem(sc interface{ Scan(...any) error }) (WorkItem, error) {
 	var w WorkItem
 	var canComment int
 	err := sc.Scan(&w.ID, &w.MembershipID, &w.QueryID, &w.Provider, &w.Kind, &w.Key,
 		&w.Title, &w.State, &w.URL, &w.Assignee, &w.Labels, &w.LabelColors, &w.Repo, &w.UpdatedAt, &w.FetchedAt,
-		&w.Checks, &w.Mergeable, &w.ItemType, &canComment, &w.Comments)
+		&w.Checks, &w.Mergeable, &w.ItemType, &canComment, &w.Comments, &w.ObservedAt)
 	w.CanComment = canComment != 0
 	return w, err
 }
@@ -273,18 +305,10 @@ func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryID
 		return err
 	}
 	defer tx.Rollback()
+	if err := lockWorkItems(ctx, tx, membershipID); err != nil {
+		return err
+	}
 	if gen != nil {
-		// Lock the generation row (creating it at 0 when absent) before reading it, so the check
-		// and the write below sit on one side of any concurrent bump.
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO work_item_comment_gen(membership_id, gen) VALUES(?, 0) ON CONFLICT(membership_id) DO NOTHING`,
-			membershipID); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE work_item_comment_gen SET gen=gen WHERE membership_id=?`, membershipID); err != nil {
-			return err
-		}
 		var cur int64
 		if err := tx.QueryRowContext(ctx,
 			`SELECT gen FROM work_item_comment_gen WHERE membership_id=?`, membershipID).Scan(&cur); err != nil {
@@ -297,6 +321,14 @@ func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryID
 			}
 		}
 	}
+	// Read before the delete: the newer row may sit in one of the queries being replaced.
+	newer, err := newerObservedRows(ctx, tx, membershipID, items)
+	if err != nil {
+		return err
+	}
+	if replaceWorkItemsTestHook != nil {
+		replaceWorkItemsTestHook(tx)
+	}
 	for _, qid := range queryIDs {
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM work_item_cache WHERE membership_id=? AND query_id=?`, membershipID, qid); err != nil {
@@ -304,18 +336,119 @@ func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryID
 		}
 	}
 	for _, w := range items {
+		w.ObservedAt = ""
+		if !w.ReadAt.IsZero() {
+			w.ObservedAt = LiveTS(w.ReadAt)
+			if n, ok := newer[prIdent(w.Provider, w.Key)]; ok && w.Kind == "pr" && n.ObservedAt > w.ObservedAt {
+				w.Title, w.State, w.Labels, w.LabelColors = n.Title, n.State, n.Labels, n.LabelColors
+				w.Checks, w.Mergeable, w.ObservedAt = n.Checks, n.Mergeable, n.ObservedAt
+			}
+		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO work_item_cache(id, membership_id, query_id, provider, item_kind, item_key,
 			 title, state, url, assignee, labels, label_colors, repo, updated_at, fetched_at,
-			 checks, mergeable, item_type, can_comment, comments)
-			 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			 checks, mergeable, item_type, can_comment, comments, observed_at)
+			 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			w.ID, membershipID, w.QueryID, w.Provider, w.Kind, w.Key, w.Title, w.State,
 			w.URL, w.Assignee, w.Labels, w.LabelColors, w.Repo, w.UpdatedAt, w.FetchedAt,
-			w.Checks, w.Mergeable, w.ItemType, b2i(w.CanComment), w.Comments); err != nil {
+			w.Checks, w.Mergeable, w.ItemType, b2i(w.CanComment), w.Comments, w.ObservedAt); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
+}
+
+// replaceWorkItemsTestHook runs between replaceWorkItems' read of the newer rows and its delete.
+// Tests use it to land a concurrent live write exactly there.
+var replaceWorkItemsTestHook func(tx *sqlTx)
+
+// lockWorkItems serialises the writers of a membership's work item cache: the list refresh, the
+// live read and the comment-generation bump. It locks the membership's generation row (creating it
+// at 0 when absent). Without it, on Postgres (READ COMMITTED) a live write committed between a
+// refresh's read of the newer rows and its delete is deleted and re-inserted with the older value,
+// and one that starts during the delete waits on the old row ids and then misses the new ones.
+func lockWorkItems(ctx context.Context, tx *sqlTx, membershipID string) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO work_item_comment_gen(membership_id, gen) VALUES(?, 0) ON CONFLICT(membership_id) DO NOTHING`,
+		membershipID); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE work_item_comment_gen SET gen=gen WHERE membership_id=?`, membershipID)
+	return err
+}
+
+type workItemIdent struct{ provider, key string }
+
+// prIdent names a pull request across spellings of its repository: GitHub and Bitbucket compare
+// repository names without case, and UpdateWorkItemsLive matches item_key the same way.
+func prIdent(provider, key string) workItemIdent {
+	return workItemIdent{provider, strings.ToLower(key)}
+}
+
+// newerObservedRows returns, per pull request among items, the newest observed row in the
+// membership that is later than the earliest ReadAt of the batch, whoever wrote it: a live read, or
+// a refresh that asked the provider after this one did and committed first. Rows of every query
+// count: the panel writes all rows of a pull request, and a query that was not refreshed may hold
+// the only copy left. The caller still compares each item's own ReadAt.
+func newerObservedRows(ctx context.Context, tx *sqlTx, membershipID string, items []WorkItem) (map[workItemIdent]WorkItem, error) {
+	var floor time.Time
+	for _, w := range items {
+		if w.Kind == "pr" && !w.ReadAt.IsZero() && (floor.IsZero() || w.ReadAt.Before(floor)) {
+			floor = w.ReadAt
+		}
+	}
+	if floor.IsZero() {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx,
+		`SELECT provider, item_key, title, state, labels, label_colors, checks, mergeable, observed_at
+		 FROM work_item_cache WHERE membership_id=? AND item_kind='pr' AND observed_at > ?`,
+		membershipID, LiveTS(floor))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[workItemIdent]WorkItem{}
+	for rows.Next() {
+		var w WorkItem
+		if err := rows.Scan(&w.Provider, &w.Key, &w.Title, &w.State, &w.Labels, &w.LabelColors,
+			&w.Checks, &w.Mergeable, &w.ObservedAt); err != nil {
+			return nil, err
+		}
+		id := prIdent(w.Provider, w.Key)
+		if have, ok := out[id]; !ok || w.ObservedAt > have.ObservedAt {
+			out[id] = w
+		}
+	}
+	return out, rows.Err()
+}
+
+func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, key string, live WorkItemLive, readAt time.Time) (int64, error) {
+	ts := LiveTS(readAt)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err := lockWorkItems(ctx, tx, membershipID); err != nil {
+		return 0, err
+	}
+	// The observed_at guard keeps the later read whatever order the writes land in: an older live
+	// read, or one older than the refresh that last wrote the row, changes nothing.
+	res, err := tx.ExecContext(ctx,
+		`UPDATE work_item_cache SET title=?, state=?, labels=?, label_colors=?,
+		 checks=CASE WHEN ? THEN checks ELSE ? END, mergeable=CASE WHEN ? THEN mergeable ELSE ? END, observed_at=?
+		 WHERE membership_id=? AND provider=? AND LOWER(item_key)=LOWER(?) AND item_kind='pr' AND observed_at < ?`,
+		live.Title, live.State, live.Labels, live.LabelColors, live.KeepChecks, live.Checks, live.KeepMergeable, live.Mergeable, ts,
+		membershipID, provider, key, ts)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit()
 }
 
 func (s *SQL) ClearWorkItemCanComment(ctx context.Context, membershipID string, queryIDs []string) error {

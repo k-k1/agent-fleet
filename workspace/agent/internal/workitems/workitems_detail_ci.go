@@ -70,8 +70,10 @@ func githubFoldExtraChecks(
 	}
 	wg.Wait()
 
-	if statusBody != nil {
-		githubFoldStatuses(statusBody, reported, &c)
+	if statusBody != nil && githubFoldStatuses(statusBody, reported, &c) {
+		// The check runs were read before this is called; with all of them on the page and the
+		// statuses read too, the line is a whole answer, even an empty one (no CI at all).
+		out.ChecksRead = complete
 	}
 
 	var runs struct {
@@ -108,8 +110,9 @@ func githubFoldExtraChecks(
 }
 
 // githubFoldStatuses counts the commit statuses of a combined-status body into c and records
-// their contexts as reported. A malformed body contributes nothing.
-func githubFoldStatuses(body []byte, reported map[string]bool, c *cifold.Counts) {
+// their contexts as reported. It reports whether the body was a combined status at all: a malformed
+// body contributes nothing and leaves the CI line unconfirmed (ChecksRead).
+func githubFoldStatuses(body []byte, reported map[string]bool, c *cifold.Counts) bool {
 	var st struct {
 		Statuses []struct {
 			Context string `json:"context"`
@@ -117,12 +120,13 @@ func githubFoldStatuses(body []byte, reported map[string]bool, c *cifold.Counts)
 		} `json:"statuses"`
 	}
 	if json.Unmarshal(body, &st) != nil {
-		return
+		return false
 	}
 	for _, s := range st.Statuses {
 		reported[s.Context] = true
 		c.Add(cifold.ClassifyStatus(s.State), 1)
 	}
+	return true
 }
 
 // githubCheckRunNames returns the names of the listed check runs and the check suites they

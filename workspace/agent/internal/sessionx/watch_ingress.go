@@ -192,6 +192,13 @@ func HandleWatchPoke(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusAccepted, watchPokeResp{Held: held})
 }
 
+// PokeGitHubPullRequestWatches brings forward the next read of every live watch on repo#number,
+// for a member who just read that pull request in the work-item panel (#5501). It is the same
+// poke a webhook delivery makes, so a read it causes is bounded the same way.
+func PokeGitHubPullRequestWatches(repo string, number int) {
+	watchEngine().PokeMatching("github", watch.GitHubPullRequest(repo, number))
+}
+
 // watchPokeResp is POST /watch/poke's answer.
 type watchPokeResp struct {
 	Held bool `json:"held"`
