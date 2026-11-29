@@ -404,8 +404,9 @@ are ordered apart from the rest of the row:
   stores no head and behaves as before. No extra provider call is made for the list.
   Heads are ordered apart from the values: `head_seen`/`head_seen_at` hold the newest known head any
   read saw, and a read of an older head than one seen after it stores no CI (live and refresh alike).
-  Clearing a value of another head keeps its stamp, so a read of the new head wins in either order of
-  arrival, while a confirmed empty read is a stamped value. Counts are required (`total_count` must be
+  Clearing a value of another head leaves it with no stamp, so a read of the new head wins in either
+  order of arrival and no choice among rows prefers it to a value another row confirmed, while a
+  confirmed empty read is a stamped value. Counts are required (`total_count` must be
   present and non-negative, else the page is not whole), drafts are judged against workflow runs like
   open pull requests, and a red beside an unreadable Bitbucket entry is kept as a lower bound.
 

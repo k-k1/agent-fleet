@@ -98,8 +98,8 @@ type WorkItemLive struct {
 	// tell them (a failed, partial or malformed check or mergeability read). A kept column keeps
 	// its own stamp too, so it never outranks a refresh that read it. The one exception is a kept
 	// value stored for another head than Head: it describes a commit the pull request no longer
-	// has, so it is cleared to "not read" instead of shown for the new one. The clear keeps the old
-	// stamp, so any read of the new head, in either order of arrival, replaces it; a read of the
+	// has, so it is cleared to "not read" instead of shown for the new one. The clear has no stamp
+	// (""), so any read of the new head, in either order of arrival, replaces it; a read of the
 	// old head is stopped by HeadSeen. Either head unknown ("") keeps the value, which is what an
 	// Agent that sends no head gets.
 	KeepChecks, KeepMergeable bool
@@ -760,8 +760,9 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 
 	// settle decides one CI column: what to store, the stamp and head that go with it, and whether
 	// anything changed. A later stamp than this read is never touched, whatever order the writes
-	// land in. Clearing a value of another head keeps its stamp: "not read" is not a read, so it must
-	// neither outrank nor lose to a read of the new head arriving in either order.
+	// land in. Clearing a value of another head leaves it with no stamp: "not read" is not a read, so
+	// any read of the new head replaces it in either order of arrival, and no choice among rows (the
+	// stale-refresh carry-over) can prefer it to a value some row did confirm.
 	settle := func(cur, curAt, curHead, read string, keep bool) (val, at, hd string, changed bool) {
 		if curAt >= ts {
 			return cur, curAt, curHead, false
@@ -770,7 +771,7 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 		case !keep:
 			return read, ts, head, true
 		case curHead != "" && head != "" && curHead != head && cur != "":
-			return "", curAt, head, true
+			return "", "", head, true
 		}
 		return cur, curAt, curHead, false
 	}

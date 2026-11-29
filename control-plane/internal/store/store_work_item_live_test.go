@@ -721,3 +721,34 @@ func TestWorkItemCIHeadOrderAcrossQueries(t *testing.T) {
 		})
 	}
 }
+
+// A value cleared to "not read" has no stamp, so a stale refresh choosing among a pull request's
+// rows never prefers it to a value another row confirmed for the same head.
+func TestWorkItemClearedValueLosesToAConfirmedOneOfAnotherQuery(t *testing.T) {
+	const greenB = `{"state":"success","total":3,"failed":0,"pending":0}`
+	const redA = `{"state":"failure","total":1,"failed":1,"pending":0}`
+	const hA, hB = "aaaaaaaaaaaa", "bbbbbbbbbbbb"
+	t1, t2, t3 := t0.Add(time.Minute), t0.Add(2*time.Minute), t0.Add(3*time.Minute)
+	for _, via := range []string{"q1", "q2"} {
+		t.Run("via "+via, func(t *testing.T) {
+			eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+				row := func(id, q string, at time.Time, head, checks, mergeable string) WorkItem {
+					w := f.row(id, q, "pr", livePR, at)
+					w.Checks, w.Mergeable, w.CIHead = checks, mergeable, head
+					return w
+				}
+				f.replace("q1", row("a", "q1", t0, hB, greenB, "clean"))
+				f.replace("q2", row("b", "q2", t1, hA, redA, "conflict"))
+				if _, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+					WorkItemLive{Title: "live", State: "open", KeepChecks: true, KeepMergeable: true, Head: hB}, t3); err != nil {
+					t.Fatal(err)
+				}
+				f.replace(via, row("c", via, t2, hA, redA, "conflict"))
+				// The refreshed query's row takes the value another row confirmed for head B.
+				if w := f.byQuery()[via+" "+livePR]; w.Checks != greenB || w.Mergeable != "clean" {
+					t.Fatalf("%s = checks %q mergeable %q, want head B's confirmed green / clean", via, w.Checks, w.Mergeable)
+				}
+			})
+		})
+	}
+}
