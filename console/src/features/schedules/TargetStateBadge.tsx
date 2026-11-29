@@ -32,6 +32,12 @@ export function TargetStateBadge({
           {tr("sched.target_archived")}
         </span>
       );
+    case "retired":
+      return (
+        <span className={cls} title={title}>
+          {tr("sched.target_retired")}
+        </span>
+      );
     case "gone":
       return (
         <span className={cls} title={title}>

@@ -38,6 +38,8 @@ export function findConv(convs: ConversationMeta[] | null, name: string): Conver
  *  live      — on the session list (or the conversation list)
  *  archived  — on the shelf: the next fire skips it or replaces it
  *  handed    — the conversation moved to another agent; `to` is the successor
+ *  retired   — stopped with the Agent's retire mark: an automatic start is refused (session_retired)
+ *              until a person starts it, so a schedule's run will not resume it
  *  gone      — neither live nor shelved
  *  unknown   — not enough read yet (a list not loaded, the shelf unreadable, the workspace stopped):
  *              nothing is claimed
@@ -46,6 +48,7 @@ export type TargetState =
   | { kind: "live" }
   | { kind: "archived" }
   | { kind: "handed"; to: string }
+  | { kind: "retired" }
   | { kind: "gone" }
   | { kind: "unknown" }
   | { kind: "none" };
@@ -56,6 +59,9 @@ export interface TargetLists {
   sessionsLoaded: boolean;
   /** The archived shelf; null = not read, or unreadable. */
   archived: Session[] | null;
+  /** Whether the workspace is running. The Agent's retire mark rides only the live session list, so a
+   * list kept from before a stop must not be read for it (the mirror that replaces it has no mark). */
+  running: boolean;
   /** The member's conversations; null = not loaded (or not trusted, e.g. the workspace is stopped). */
   convs: ConversationMeta[] | null;
 }
@@ -68,14 +74,20 @@ export function deriveTargetState(target: ScheduleTarget | null, l: TargetLists)
   }
   if (!l.sessionsLoaded) return { kind: "unknown" };
   const live = l.sessions.find((x) => x.name === target.name);
-  if (live) return live.movedTo ? { kind: "handed", to: live.movedTo } : { kind: "live" };
+  if (live) {
+    if (live.movedTo) return { kind: "handed", to: live.movedTo };
+    // A running session carrying the mark has been started by a person already, whatever the mark
+    // says for the moment; only a stopped one is a target that will not wake up. While the workspace
+    // is stopped the mark is not trusted either (the list may predate the stop).
+    return l.running && live.retired && !live.alive ? { kind: "retired" } : { kind: "live" };
+  }
   if (!l.archived) return { kind: "unknown" };
   return l.archived.some((x) => x.name === target.name) ? { kind: "archived" } : { kind: "gone" };
 }
 
 /** Does the state deserve a badge? */
 export function isWarnState(st: TargetState): boolean {
-  return st.kind === "archived" || st.kind === "handed" || st.kind === "gone";
+  return st.kind === "archived" || st.kind === "handed" || st.kind === "retired" || st.kind === "gone";
 }
 
 /** The session names the shelf has to be asked about: the targets that are not on the live list.
@@ -168,6 +180,8 @@ export function targetReason(st: TargetState, target: ScheduleTarget | null, pol
       return t(policy === "fail" ? "sched.target_archived_fail" : "sched.target_archived_recreate", { name });
     case "handed":
       return t("sched.target_handed_hint", { name });
+    case "retired":
+      return t("sched.target_retired_hint", { name });
     case "gone":
       return t(target?.conv ? "sched.target_conv_gone_hint" : "sched.target_gone_hint", { name });
     default:
@@ -185,7 +199,9 @@ export function openBlockedReason(
   running: boolean,
   policy: "fail" | "recreate",
 ): string | null {
-  if (st.kind !== "live" && st.kind !== "handed") return targetReason(st, target, policy);
+  // A retired session still opens, as history or a terminal; the mark comes off only when a person
+  // then resumes it.
+  if (st.kind !== "live" && st.kind !== "handed" && st.kind !== "retired") return targetReason(st, target, policy);
   if (target && !target.conv && !(session && sessionOpenable(session, running))) {
     return t("sched.target_not_openable", { name: target.name });
   }

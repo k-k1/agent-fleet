@@ -162,6 +162,9 @@ export interface Session {
   // session's input; only "resume here anyway" (POST …/move/reopen) clears movedTo.
   moving?: string;
   movedTo?: string;
+  // The Agent's retire mark is set: nothing starts this session on its own (a schedule's start
+  // is refused with `session_retired`) until a person starts it.
+  retired?: boolean;
   queueReplaces?: string[];
   queueSuccessor?: string;
   model?: string; // claude model
