@@ -243,6 +243,7 @@ export const errors = {
   "err.mcp_oauth_scopes_invalid": "スコープは OAuth のサーバーにだけ設定できます。1 つずつ空白・カンマ・引用符を含めずに書き、offline_access を足しても合計 1024 バイトに収まる長さにしてください",
   "err.mcp_oauth_scopes_tenant_only": "独自のスコープは、テナント配布のサーバーにだけ設定できます",
   "err.mcp_elicitation_unknown": "サーバーの確認への答え方が不明です",
+  "err.mcp_group_label_invalid": "サインイングループの名前は OAuth のサーバーにだけ付けられ、64 文字まで、制御文字は使えません",
   "err.mcp_elicitation_oauth_only": "サーバーの確認に Agent Fleet が答えられるのは、OAuth でサインインするサーバーだけです",
   "err.mcp_elicitation_gone": "この確認はもう待っていません（回答済み・時間切れ、またはエージェントが呼び出しをやめました）",
   "err.mcp_elicitation_answer": "回答がサーバーの選択肢と合いません",

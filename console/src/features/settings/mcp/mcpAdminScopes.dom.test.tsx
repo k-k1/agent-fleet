@@ -114,3 +114,38 @@ describe("tenant form: Tool confirmations", () => {
     expect(bodyOfTenant(saved[0], "sales")).not.toHaveProperty("elicitation");
   });
 });
+
+describe("tenant form: sign-in group name", () => {
+  const base = { ...emptyTenantForm(), name: "wiki", url: "https://wiki.example/mcp" };
+  const nameInput = () => host!.querySelector<HTMLInputElement>('input[placeholder="Google Workspace"]');
+
+  it("is offered for OAuth only, and sent trimmed when set", async () => {
+    await mount(base);
+    expect(nameInput()).toBeNull();
+    await click(button("OAuth"));
+    expect(nameInput()?.value).toBe("");
+    await click(button("Distribute"));
+    expect(bodyOfTenant(saved[0], "sales").group_label).toBe("");
+
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(nameInput()!, "  Google Workspace ");
+      nameInput()!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(button("Distribute"));
+    expect(bodyOfTenant(saved[1], "sales").group_label).toBe("Google Workspace");
+
+    await click(button("None"));
+    expect(nameInput()).toBeNull();
+    await click(button("Distribute"));
+    expect(bodyOfTenant(saved[2], "sales")).not.toHaveProperty("group_label");
+  });
+
+  it("restores the saved name", async () => {
+    await mount(tenantFormOf({
+      id: "tenant-wiki", name: base.name, url: base.url, transport: "http", enabled: true,
+      targets: { assistant: false, session: true }, auth: "oauth", group_label: "Google Workspace",
+    }));
+    expect(nameInput()?.value).toBe("Google Workspace");
+  });
+});

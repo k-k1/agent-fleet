@@ -30,6 +30,8 @@ interface Fake {
   groupMoves?: boolean;
   // The next start answers 409 with this code (same group, but the sign-in cannot be the group's).
   startRefusal?: string;
+  // The name the Agent reports for the group (it sends one only when every enabled member agrees).
+  groupLabel?: string;
   // The scopes every connected status carries (default: one).
   scopes?: string[];
 }
@@ -44,7 +46,7 @@ const statusOf = (id: string) => {
   // only while a sign-in from this server would cover an enabled peer.
   const lastRefusal = fake.refusals[id];
   const group = s.group && (fake.granted || peers.length > 0) ? "grp-" + s.group : undefined;
-  if (!fake.granted || !s.group) return { serverId: id, state: "not_signed_in", grantGroup: fake.granted ? undefined : group, lastRefusal };
+  if (!fake.granted || !s.group) return { serverId: id, state: "not_signed_in", grantGroup: fake.granted ? undefined : group, groupLabel: fake.granted ? undefined : group && fake.groupLabel, lastRefusal };
   const covered = fake.covers.includes(id);
   const asked = covered ? fake.stepUps[id] : undefined;
   return {
@@ -57,6 +59,7 @@ const statusOf = (id: string) => {
     pendingRegistration: fake.pendingReg ? "tenant" : undefined,
     issuer: "https://as.example.com",
     grantGroup: group,
+    groupLabel: group && fake.groupLabel,
     lastRefusal,
   };
 };
@@ -212,6 +215,23 @@ describe("a shared sign-in", () => {
     expect(document.getElementById(label)).toBe(groupPanel().querySelector('[data-testid="mcp-oauth-group-members"]'));
     // Every row is still a direct item of some list: members of the nested one, SOLO of the top one.
     expect(rowOf("SOLO").parentElement).toBe(card.parentElement);
+  });
+
+  it("a named group shows its name as the card heading above the member line", async () => {
+    fake.groupLabel = "Google Workspace";
+    await mount();
+    const name = groupPanel().querySelector('[data-testid="mcp-oauth-group-name"]');
+    expect(name?.textContent).toBe("Google Workspace");
+    const members = groupPanel().querySelector('[data-testid="mcp-oauth-group-members"]')!;
+    expect(members.textContent).toContain("A, B");
+    expect(name!.compareDocumentPosition(members) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(q('[data-testid="mcp-oauth-group-name"]')).toHaveLength(1);
+  });
+
+  it("a group the Agent sends no name for keeps today's member line and no heading", async () => {
+    await mount();
+    expect(q('[data-testid="mcp-oauth-group-name"]')).toHaveLength(0);
+    expect(groupPanel().textContent).toContain("A, B");
   });
 
   it("the group panel lists a long granted-scope set one scope per row, sorted, closed by default", async () => {

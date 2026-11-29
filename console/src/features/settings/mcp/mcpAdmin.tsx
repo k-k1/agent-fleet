@@ -441,6 +441,7 @@ export function McpAdminForm({
             onAuth={(auth) => patch({
               ...switchAuth(form, auth, form.userSecret),
               relayElicitation: auth === "oauth" && form.relayElicitation,
+              groupLabel: auth === "oauth" ? form.groupLabel : "",
             })}
             token={form.token}
             onToken={(token) => patch({ token })}
@@ -455,6 +456,14 @@ export function McpAdminForm({
             <>
               <TenantClientFields form={form} patch={patch} />
               <TenantScopesField form={form} patch={patch} />
+              <Field label={tr("admin.mcp_group_label")} wide hint={tr("admin.mcp_group_label_hint")}>
+                <input {...NO_AUTOFILL}
+                  className="cinput"
+                  placeholder={tr("admin.mcp_group_label_placeholder")}
+                  value={form.groupLabel}
+                  onChange={(e) => patch({ groupLabel: e.target.value })}
+                />
+              </Field>
               <Field label={tr("admin.mcp_elicitation")} wide hint={tr("admin.mcp_elicitation_hint")}>
                 <CheckRow>
                   <Check checked={form.relayElicitation} onChange={(v) => patch({ relayElicitation: v })}>

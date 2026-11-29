@@ -142,6 +142,10 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
     "Optional. The scopes each member's sign-in requests, separated by spaces or new lines. Leave it empty to request what the server asks for, which for a server whose tool list is public can be every scope it supports.",
   "admin.mcp_oauth_scopes_bad":
     "Enter each scope without quotes, backslashes or commas. Together they must fit in 1024 bytes with offline_access added.",
+  "admin.mcp_group_label": "Sign-in group name",
+  "admin.mcp_group_label_placeholder": "Google Workspace",
+  "admin.mcp_group_label_hint":
+    "Optional. Shown as the heading of the card that members see when several servers share one sign-in. It only names the group; which servers share a sign-in does not depend on it.",
   "admin.mcp_elicitation": "Tool confirmations",
   "admin.mcp_elicitation_on": "Show confirmation cards in the Console",
   "admin.mcp_elicitation_hint":

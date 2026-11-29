@@ -325,6 +325,18 @@ same deployment saw all eight servers and ran Tasks `list_task_lists`, Drive `se
 Gmail `list_labels` and Calendar `list_calendars` without an error. With the kinds in the
 2026-11-28 notes, every agent kind that takes MCP has been checked.
 
+## Note 2026-11-29 (#5474): the shared sign-in has a display name
+
+A tenant definition carries an optional `group_label` (distributed to the Agent as `groupLabel`), for
+display only: grouping stays the Agent's `grantGroup`, so the text never decides what shares a
+sign-in. The preset writes "Google Workspace", and the admin form edits it for OAuth definitions. The
+Agent's OAuth status reports `groupLabel` only when every enabled member of the shown group carries
+the same non-empty one, otherwise none, so a half-applied or edited set shows the plain member line.
+The Console puts it above that line as the group card's heading. Applying the preset again over
+definitions it wrote earlier, with the same services, fills in the label and changes nothing else; a
+partly different selection is still a name conflict. The field adds nothing to a set change: it is
+not part of a grant's group key, URL or scopes, so an existing sign-in is untouched.
+
 ## Note 2026-11-29 (#5486): an older-era client's call that needs confirmation ends at once
 
 An agy session's Gmail call that needs Google's confirmation waited out agy's 3-minute tool timeout

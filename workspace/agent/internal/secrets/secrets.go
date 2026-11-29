@@ -392,6 +392,9 @@ type MCPServer struct {
 	// elicitation (input_required) itself, with a person's choice from the Console, instead of
 	// passing it to the CLI (ADR 0146 decision 6). Only an OAuth definition goes through the relay.
 	Elicitation string `json:"elicitation,omitempty"`
+	// GroupLabel is the tenant's name for the shared sign-in this definition is in, e.g. "Google
+	// Workspace". Display only: grouping is grantGroup, never this text. Tenant rows only.
+	GroupLabel string `json:"groupLabel,omitempty"`
 
 	Enabled   bool       `json:"enabled"`
 	Targets   MCPTargets `json:"targets"`
