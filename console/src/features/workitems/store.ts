@@ -25,45 +25,107 @@ interface WorkItemState {
   reset(): void;
 }
 
-export const useWorkItemStore = create<WorkItemState>((set) => ({
-  payload: null,
-  loaded: false,
-  loadErr: "",
-  refreshing: false,
-  applyPush(d) {
-    const { payload } = readWorkItems(d);
-    if (payload) set({ payload, loaded: true, loadErr: "" });
-  },
-  async refresh() {
-    let res: unknown;
-    try {
-      res = await workItemList();
-    } catch {
-      set({ loadErr: t("wi.load_failed") });
-      return;
-    }
-    const { payload, error } = readWorkItems(res);
-    if (!payload) {
-      set({ loadErr: errText(error) || t("wi.load_failed") });
-      return;
-    }
-    set({ payload, loaded: true, loadErr: "" });
-  },
-  async forceRefresh() {
-    set({ refreshing: true });
-    try {
-      const res = await workItemRefresh();
+/** Bumped by every payload the store applies, push frame or REST answer. A GET captures it when
+ * it starts: if it moved by the time the answer lands, something was applied in between and the
+ * answer's order against it is unknown, so the GET is not applied as it stands but sent again
+ * (see `readCache`). Without any guard, a GET sent while the stream was down can land after the
+ * reconnecting stream's first frame and put the older cache back, and the stream (changes only)
+ * never sends that value again. */
+let revision = 0;
+/** Bumped by `reset` (logout, Workspace switch). Anything started under an older generation
+ * belongs to the previous Workspace and must change nothing when it finishes. */
+let generation = 0;
+/** The latest forced refresh; only it may clear `refreshing`. */
+let forceSeq = 0;
+/** A GET that keeps being overtaken is given up after this many tries: pushes then arrive faster
+ * than reads, and the stream is carrying the data. */
+const MAX_READS = 3;
+/** Delay before the one read that follows a given-up GET. While the stream is healthy no poll
+ * runs, so without it the last overtaken frame (possibly an old one) would stay until the next
+ * change. One pending read at a time bounds the load even under continuous pushes. */
+export const SETTLE_MS = 5000;
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+export const useWorkItemStore = create<WorkItemState>((set) => {
+  /** Read the cache and apply it, unless something newer is applied first. A read that starts
+   * after a payload was applied sees the server at least as new as that payload (a push frame is
+   * emitted from the same cache), so a conflict is answered by reading again, not by dropping a
+   * possibly newer answer for an older frame. */
+  async function readCache(gen: number, settle = false): Promise<void> {
+    for (let i = 0; i < (settle ? 1 : MAX_READS); i++) {
+      const started = revision;
+      let res: unknown;
+      try {
+        res = await workItemList();
+      } catch {
+        if (gen === generation && revision === started) set({ loadErr: t("wi.load_failed") });
+        return;
+      }
+      if (gen !== generation) return;
+      if (revision !== started) continue;
       const { payload, error } = readWorkItems(res);
-      if (payload) set({ payload, loaded: true, loadErr: "" });
-      else set({ loadErr: errText(error) || t("wi.load_failed") });
-    } catch {
-      set({ loadErr: t("wi.load_failed") });
-    } finally {
-      set({ refreshing: false });
+      if (!payload) {
+        set({ loadErr: errText(error) || t("wi.load_failed") });
+        return;
+      }
+      revision++;
+      set({ payload, loaded: true, loadErr: "" });
+      return;
     }
-  },
-  reset: () => set({ payload: null, loaded: false, loadErr: "", refreshing: false }),
-}));
+    // Overtaken every time: read once more later, when the pushes have settled. That read is a
+    // single try and never schedules another, so sustained pushes cost three GETs plus one per
+    // give-up, never a loop; a hidden tab skips it, as the poll does.
+    if (!settle && settleTimer === null) {
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        if (gen === generation && !document.hidden) void readCache(gen, true);
+      }, SETTLE_MS);
+    }
+  }
+  return {
+    payload: null,
+    loaded: false,
+    loadErr: "",
+    refreshing: false,
+    applyPush(d) {
+      const { payload } = readWorkItems(d);
+      if (payload) {
+        revision++;
+        set({ payload, loaded: true, loadErr: "" });
+      }
+    },
+    refresh: () => readCache(generation),
+    async forceRefresh() {
+      const gen = generation;
+      const id = ++forceSeq;
+      const started = revision;
+      set({ refreshing: true });
+      try {
+        const res = await workItemRefresh();
+        if (gen !== generation) return;
+        const { payload, error } = readWorkItems(res);
+        // A failure is news only while nothing newer was applied since this call began.
+        if (!payload) {
+          if (revision === started) set({ loadErr: errText(error) || t("wi.load_failed") });
+        } else if (revision === started) {
+          revision++;
+          set({ payload, loaded: true, loadErr: "" });
+        } else await readCache(gen); // something else was applied meanwhile: order unknown
+      } catch {
+        if (gen === generation && revision === started) set({ loadErr: t("wi.load_failed") });
+      } finally {
+        if (gen === generation && id === forceSeq) set({ refreshing: false });
+      }
+    },
+    reset: () => {
+      generation++;
+      if (settleTimer !== null) clearTimeout(settleTimer);
+      settleTimer = null;
+      revision++;
+      set({ payload: null, loaded: false, loadErr: "", refreshing: false });
+    },
+  };
+});
 
 export const POLL_MS = 60000;
 
