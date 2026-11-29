@@ -17,9 +17,12 @@ export function activate(port: number, path: string, inNew: boolean, onError: (m
   }
   const targets = portTargets({ port, running, browserUnavailable: ws.browserUnavailable, info: currentPreviewInfo() });
   if (!targets.def) return;
-  // Ctrl/⌘/middle-click keeps the pane one gesture away, as on the chip; where the pane is
-  // unavailable the same gesture opens the default.
-  const target: PortTarget = inNew ? (targets.state.pane === "" ? "pane" : targets.def) : targets.def;
+  // A link is usually a one-off look at a static page or an image, so a plain click takes the
+  // lightweight preview (the subdomain still wins when issued; it is a real origin). Unlike the
+  // port chip, whose default favours the pane. Ctrl/⌘/middle-click keeps the pane one gesture
+  // away; where the pane is unavailable the same gesture opens the default.
+  const plain: PortTarget = targets.state.subdomain === "" ? "subdomain" : targets.state.light === "" ? "light" : targets.def;
+  const target: PortTarget = inNew ? (targets.state.pane === "" ? "pane" : plain) : plain;
   openPort(target, port, path, inNew);
 }
 

@@ -179,11 +179,12 @@ describe("MarkdownView previewLinks", () => {
     });
   });
 
-  it("opens the pane on a plain click by default, and a new layout tab on Ctrl/⌘ and middle click", async () => {
+  it("opens the lightweight preview on a plain click, and a new layout tab pane on Ctrl/⌘ and middle click", async () => {
     await render("http://localhost:8080/a", { previewLinks: true });
     await click(pv()[0]);
-    // Without a preview domain the pane is the default target.
-    expect(openTarget).toHaveBeenCalledWith({ content: { kind: "browser", port: 8080, path: "/a" } });
+    // Without a preview domain a link takes the lightweight preview, not the pane.
+    expect(openTarget).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(1);
     await click(pv()[0], { ctrlKey: true });
     expect(openTargetInNew).toHaveBeenLastCalledWith({ content: { kind: "browser", port: 8080, path: "/a" } }, true);
     await act(async () => {
@@ -192,7 +193,7 @@ describe("MarkdownView previewLinks", () => {
       await Promise.resolve();
     });
     expect(openTargetInNew).toHaveBeenCalledTimes(2);
-    expect(open).not.toHaveBeenCalled();
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it("opens the subdomain of a listed port when the preview state is held", async () => {
@@ -257,7 +258,7 @@ describe("MarkdownView previewLinks", () => {
       useSessionsStore.setState({ sessions: [] });
     });
     await click(pv()[1]);
-    expect(openTarget).toHaveBeenCalled();
+    expect(open).toHaveBeenCalled();
   });
 
   describe("inline code of an idle port (#2426)", () => {
@@ -298,7 +299,7 @@ describe("MarkdownView previewLinks", () => {
       expect(codes()).toEqual(["http://localhost:8080/", "http://localhost:9090/"]);
       await setSessions([9090]);
       await click(pv()[0]);
-      expect(openTarget).toHaveBeenCalledTimes(1); // the relinked anchor is wired once
+      expect(open).toHaveBeenCalledTimes(1); // the relinked anchor is wired once
     });
 
     it("keeps the whole URL one link when its path holds a session slug and the port appears later", async () => {
