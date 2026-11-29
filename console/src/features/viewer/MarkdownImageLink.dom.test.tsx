@@ -130,6 +130,14 @@ describe("image path links", () => {
 
   it("labels an image link as a view, not a pane", async () => {
     await render("[pic](a.png)", true);
-    expect(host.querySelector("a.repo-link")!.getAttribute("title")).toBe("View repos/x/a.png");
+    const a = host.querySelector("a.repo-link")!;
+    expect(a.getAttribute("title")).toBe("View repos/x/a.png");
+    await render("[pic](a.png)", false);
+    await act(async () => void a.dispatchEvent(new Event("pointerenter")));
+    expect(a.getAttribute("title")).toContain("separate pane");
+    expect(a.getAttribute("aria-label")).toContain("separate pane");
+    await render("[pic](a.png)", true);
+    await act(async () => void a.dispatchEvent(new Event("pointerenter")));
+    expect(a.getAttribute("aria-label")).toContain("View");
   });
 });

@@ -76,9 +76,12 @@ async function openRepoTarget(
   // A plain click on a picture is a quick look (lightbox), not a pane; the caller passes
   // imageOpener only for that case, so a modified click still lands in the File pane. Read
   // after the stat so the latest callback wins, and absent means the File pane as before.
-  else if (imageFormat(target.path) && imageOpener?.()) imageOpener()!(downloadURL(target.path), target.path);
-  else if (onOpenFile) onOpenFile(target.path, target.line, target.column, openInNew);
-  else onError?.(t("view.cannot_open_from_here", { path: target.path }));
+  else {
+    const openImage = imageFormat(target.path) ? imageOpener?.() : undefined;
+    if (openImage) openImage(downloadURL(target.path), target.path);
+    else if (onOpenFile) onOpenFile(target.path, target.line, target.column, openInNew);
+    else onError?.(t("view.cannot_open_from_here", { path: target.path }));
+  }
 }
 
 // wireLinks classifies and rewires every <a> in the rendered markdown.
@@ -148,16 +151,21 @@ export function wireLinks(
     a.classList.add("repo-link");
     const target = resolveMarkdownFileTarget(href, basePath, baseDir);
     if (target) {
-      if (imageFormat(target.path) && imageOpener?.()) {
-        // A plain click shows the picture in the lightbox (it may still turn out to be a directory).
-        a.title = t("view.open_image", { path: target.path });
-        a.setAttribute("aria-label", t("view.open_image_aria", { label: a.textContent || target.path }));
-      } else {
-        a.title = target.line
-          ? t("view.open_in_pane_at_line", { path: target.path, line: target.line })
-          : t("view.open_in_pane", { path: target.path });
-        a.setAttribute("aria-label", t("view.open_in_pane_aria", { label: a.textContent || target.path }));
-      }
+      const label = () => {
+        if (imageFormat(target.path) && imageOpener?.()) {
+          // A plain click shows the picture in the lightbox (it may still turn out to be a directory).
+          a.title = t("view.open_image", { path: target.path });
+          a.setAttribute("aria-label", t("view.open_image_aria", { label: a.textContent || target.path }));
+        } else {
+          a.title = target.line
+            ? t("view.open_in_pane_at_line", { path: target.path, line: target.line })
+            : t("view.open_in_pane", { path: target.path });
+          a.setAttribute("aria-label", t("view.open_in_pane_aria", { label: a.textContent || target.path }));
+        }
+      };
+      label();
+      // The lightbox callback can come or go without the text changing; refresh before it is read out.
+      if (imageFormat(target.path)) for (const ev of ["pointerenter", "focus"]) a.addEventListener(ev, label);
     }
     const openTarget = (openInNew: boolean, plain = false) => {
       const resolved = resolveMarkdownFileTarget(href, basePath, baseDir);
