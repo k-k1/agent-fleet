@@ -418,19 +418,22 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 		relayFail(w, http.StatusBadGateway, relayRedirectMsg)
 		return
 	}
+	// Judged from the address the call went to, which is already checked against the sign-in.
+	google := googleHost(resource)
 	if resp.StatusCode == http.StatusForbidden {
 		// A refusal with a reason the relay can name is told to the CLI as text, never as a 403 it
-		// would read as a sign-in problem (relay_refusal.go).
-		if p := refusalOf(id, resp, key, gen, resource); p != nil {
+		// would read as a sign-in problem (relay_refusal.go). A Google event stream is not read
+		// ahead (the watch below reads it as it passes); its challenge still counts.
+		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if p := refusalOf(id, resp, key, gen, resource, google && mt == "text/event-stream"); p != nil {
 			p.write(w)
 			return
 		}
 		// An unnamed 403 still records a named step-up, as it always did, for the same sign-in only.
 		noteInsufficientScope(id, resp.Header.Values("Www-Authenticate"), gen, resource)
 	}
-	// A Google server's answers are read for its disabled-service answer, a 200 (relay_refusal.go);
-	// judged from the address the call went to, which is already checked against the sign-in.
-	google := googleHost(resource)
+	// Only a Google server's answers are read for the disabled-service answer (relay_refusal.go):
+	// the sentence is free text, so it counts only from a host that can say it.
 	var watch *respWatch
 	if len(callID) > 0 {
 		if resp.StatusCode/100 == 2 && resp.StatusCode != http.StatusOK {
@@ -459,9 +462,8 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 			watch.classify = google
 		}
 	}
-	// A disabled service has also been seen under an error status (Claude Code printed its
-	// "Error POSTing to endpoint" prefix for it): the JSON-RPC answer is read the same way. Only the
-	// disabled reading applies there; an error status never clears a refusal.
+	// An error status is read for the disabled-service answer too, and only for that: an error
+	// answer never resolves a refusal.
 	if watch == nil && google && resp.StatusCode >= 400 && key != "" && len(callID) > 0 && !contentEncoded(resp.Header) {
 		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 		watch = newObserveWatch(callID, mt == "text/event-stream")

@@ -742,7 +742,7 @@ func (o *elicitOut) rewrite(msg []byte, m message, kind msgKind) ([]byte, bool) 
 func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMessage, ok bool) {
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusForbidden {
-		if p := refusalOf(serverID, resp, o.key, *o.gen, o.resource); p != nil {
+		if p := refusalOf(serverID, resp, o.key, *o.gen, o.resource, false); p != nil {
 			o.fail(p)
 			return nil, false
 		}
