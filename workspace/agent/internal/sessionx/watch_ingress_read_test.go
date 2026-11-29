@@ -9,7 +9,7 @@ import (
 
 // #5502: the detail's vocabulary maps onto the cache's, and an unrecognised word is never read as
 // a clean merge.
-func TestCacheReadOfMapsTheDetailVocabulary(t *testing.T) {
+func TestMergeReadVocabularyMapsTheDetailWords(t *testing.T) {
 	at := time.Now()
 	for _, c := range []struct {
 		in         workitems.PRRead

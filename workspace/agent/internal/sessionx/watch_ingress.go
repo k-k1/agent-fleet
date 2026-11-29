@@ -194,23 +194,23 @@ func HandleWatchPoke(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusAccepted, watchPokeResp{Held: held})
 }
 
-// ApplyPullRequestRead is the hook of the work-item panel's detail read (#5501, #5502): it folds
-// what the panel just read into the matching PR cache, so the session list's chip and the watch
-// sources that answer from it show it, then brings forward the next read of every live watch on
-// that PR. It is the same poke a webhook delivery makes, so a read it causes is bounded the same
-// way, and it asks the provider for nothing: the merge uses the answer already read.
+// ApplyPullRequestRead is the hook of the work-item panel's detail read (#5501, #5502): it keeps
+// what the panel just read beside the matching PR cache, so the session list's chip shows it
+// (branchpr.LookupDisplay), then brings forward the next read of every live watch on that PR. The
+// poke is the same one a webhook delivery makes, so a read it causes is bounded the same way.
 //
-// The merge comes first. A Bitbucket watch answers from that cache, and poked before the merge it
-// would read the entry the panel just found stale. GitHub's watch reads REST itself, so its poke
-// stands whether or not the cache held the PR.
+// The read is display-only: it never becomes the snapshot a notice is made from (see
+// branchpr.NoteRead). A Bitbucket watch poked here therefore makes its own read of the PR, with
+// the poke's freshness requirement, rather than answering from the panel's partial one; that read
+// refreshes the chip's source too. GitHub's watch reads REST itself.
 func ApplyPullRequestRead(r workitems.PRRead) {
 	read := cacheReadOf(r)
 	switch r.Provider {
 	case "github":
-		sessionPRs.MergeRead(r.Repo, r.Number, read)
+		sessionPRs.NoteRead(r.Repo, r.Number, read)
 		watchEngine().PokeMatching("github", watch.GitHubPullRequest(r.Repo, r.Number))
 	case "bitbucket":
-		sessionBBPRs.MergeRead(r.Repo, r.Number, read)
+		sessionBBPRs.NoteRead(r.Repo, r.Number, read)
 		watchEngine().PokeMatching("bitbucket", watch.BitbucketPullRequest(r.Repo, r.Number))
 	}
 }

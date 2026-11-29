@@ -78,8 +78,6 @@ func NewBitbucket(auth func() (string, error)) *Cache {
 		entries:  map[Key]*entry{},
 		batch:    batchSize,
 		openTTL:  bitbucketOpenTTL,
-
-		digestVersions: true,
 	}
 	b := &bitbucket{c: c, main: map[string]mainEntry{}, conflicts: map[string]conflictEntry{}}
 	c.fetch = b.fetch

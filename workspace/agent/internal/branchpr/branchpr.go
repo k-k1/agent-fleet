@@ -209,12 +209,9 @@ type Cache struct {
 	Async func(func())
 	// fetch asks the provider about one batch. failed are the keys it could not answer this
 	// time; wait is how long to hold off after an error, and errUnauthorized asks for Renew.
-	fetch func(token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error)
-	// digestVersions says a completed-checks notice on this provider is versioned by ChecksDigest
-	// (Bitbucket), which only a full read can compute (MergeRead).
-	digestVersions bool
-	batch          int
-	openTTL        time.Duration
+	fetch   func(token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error)
+	batch   int
+	openTTL time.Duration
 
 	mu        sync.Mutex
 	entries   map[Key]*entry
@@ -222,6 +219,8 @@ type Cache struct {
 	holdUntil time.Time
 	// watched is when Fetch last asked about a key: a PR a watch reads.
 	watched map[Key]time.Time
+	// panel is the newest detail read of each PR, shown over its snapshot by LookupDisplay only.
+	panel map[panelKey]Read
 }
 
 // watchedFor is how long a key counts as watched after Fetch last read it. A live watch reads

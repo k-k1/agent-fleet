@@ -177,10 +177,11 @@ func annotateLinks(sessions []session.Session, dirBranch map[string]string, now 
 	}
 	prs := map[string]map[branchpr.Key]*branchpr.PR{}
 	if k := ask["github"]; len(k) > 0 {
-		prs["github"] = lookupPRs(k, now)
+		// The chip shows the work-item panel's newer read over the snapshot; notices keep Lookup.
+		prs["github"] = sessionPRs.Display(lookupPRs(k, now))
 	}
 	if k := ask["bitbucket"]; len(k) > 0 {
-		prs["bitbucket"] = lookupBitbucketPRs(k, now)
+		prs["bitbucket"] = sessionBBPRs.Display(lookupBitbucketPRs(k, now))
 	}
 	var ports map[string][]int
 	for i := range sessions {
