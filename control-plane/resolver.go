@@ -150,6 +150,16 @@ func (m *manager) identityFor(ctx context.Context, r *http.Request) (store.Ident
 	return ident, nil
 }
 
+// membershipActive reports whether the membership is still active. A store error is the
+// caller's to refuse on as an internal error, not a removal.
+func (m *manager) membershipActive(ctx context.Context, membershipID string) (bool, *apiError) {
+	_, ok, err := m.store.GetMembershipByID(ctx, membershipID)
+	if err != nil {
+		return false, internalErr(err)
+	}
+	return ok, nil
+}
+
 // membershipsFor returns the caller's memberships, provisioning one when the
 // person has none. The order is docs/log/61 §61.9.8, and it matters:
 //
