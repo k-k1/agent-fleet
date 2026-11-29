@@ -235,8 +235,14 @@ func grantLoad(serverID string) (*secrets.Data, Registry, ServerDef, error) {
 		return nil, Registry{}, ServerDef{}, err
 	}
 	reg := compose(data, loadTenantCache(), loadOptOut())
+	if f := grantLoadedHook; f != nil {
+		f()
+	}
 	return data, reg, defIn(reg, serverID), nil
 }
+
+// grantLoadedHook runs after grantLoad has read the store; tests only.
+var grantLoadedHook func()
 
 func defIn(reg Registry, id string) ServerDef {
 	for _, d := range reg.Servers {

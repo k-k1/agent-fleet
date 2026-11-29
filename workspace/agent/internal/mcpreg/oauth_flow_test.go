@@ -232,6 +232,9 @@ func resetOAuthState(t *testing.T) {
 	rotatedMu.Lock()
 	rotated = map[string]rotation{}
 	rotatedMu.Unlock()
+	refusedMu.Lock()
+	refused = map[string]map[string]bool{}
+	refusedMu.Unlock()
 	oldNow, oldUpd := oauthNow, updateSecrets
 	t.Cleanup(func() { oauthNow, updateSecrets = oldNow, oldUpd })
 	_ = secrets.Update(func(s *secrets.Data) error {

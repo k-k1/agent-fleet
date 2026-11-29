@@ -122,3 +122,32 @@ func TestSaveOfAnUnloadedDataKeepsCustomAPI(t *testing.T) {
 		t.Fatalf("lost: %+v", got.CustomAPI)
 	}
 }
+
+// A Save that fails after adopting the stored MCP sign-ins must keep the baseline with them: a
+// retry after the sign-in was removed would read the adopted one as the caller's edit.
+func TestSaveRetryAfterFailedWriteDoesNotResurrectMCPOAuth(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stale, _ := Load() // no sign-ins yet
+	if err := Update(func(d *Data) error {
+		d.MCPOAuth = []MCPOAuthGrant{{ServerID: "t-a", SignInID: "g1"}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	prev := writeTemp
+	writeTemp = func(*os.File, []byte) (int, error) { return 0, errors.New("disk full") }
+	err := stale.Save()
+	writeTemp = prev
+	if err == nil {
+		t.Fatal("Save should have failed")
+	}
+	if err := Update(func(d *Data) error { d.MCPOAuth = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Load(); len(got.MCPOAuth) != 0 {
+		t.Fatalf("removed sign-in came back: %+v", got.MCPOAuth)
+	}
+}

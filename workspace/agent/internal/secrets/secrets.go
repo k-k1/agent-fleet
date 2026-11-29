@@ -541,12 +541,15 @@ type Data struct {
 	// ghBase is the GitHub entry as this snapshot was loaded (or last saved); ghBaseSet is
 	// false for a Data that did not come from the store. Save uses it to tell "the caller
 	// left the GitHub connection alone" from "the caller changed it".
-	ghBase      ghSnap
-	ghBaseSet   bool
-	Git         map[string]GitEntry    `json:"git"`                   // host -> https cred
-	GitIdentity map[string]GitIdentity `json:"gitIdentity,omitempty"` // host -> explicit commit identity
-	Claude      string                 `json:"claude"`                // CLAUDE_CODE_OAUTH_TOKEN
-	Bitbucket   *BitbucketCreds        `json:"bitbucket"`             // OAuth refresh creds (bitbucket.org)
+	ghBase    ghSnap
+	ghBaseSet bool
+	// mcpOAuthBase is MCPOAuth and MCPOAuthClients as loaded (JSON), nil for a Data that never
+	// came from load; Save compares against it.
+	mcpOAuthBase []byte
+	Git          map[string]GitEntry    `json:"git"`                   // host -> https cred
+	GitIdentity  map[string]GitIdentity `json:"gitIdentity,omitempty"` // host -> explicit commit identity
+	Claude       string                 `json:"claude"`                // CLAUDE_CODE_OAUTH_TOKEN
+	Bitbucket    *BitbucketCreds        `json:"bitbucket"`             // OAuth refresh creds (bitbucket.org)
 	// GitOAuthBridge points at the CP endpoint that runs the git OAuth refresh grant on
 	// this workspace's behalf (docs/log/71 §71.8). Not a provider credential — it is how the
 	// cred helper reaches the CP without holding the tenant's client secret.
@@ -955,6 +958,15 @@ func (s *Data) Save() error {
 			s.CustomAPI = cur.CustomAPI
 			s.customBase = cloneCustom(cur.CustomAPI)
 		}
+		// A caller that left the MCP sign-ins alone must not write back the ones it loaded: a
+		// sign-in replaced or removed since would come back, and the in-memory refusal records
+		// of a removed one may already be reclaimed. The stored ones win.
+		if s.mcpOAuthBase != nil && string(mcpOAuthJSON(s)) == string(s.mcpOAuthBase) {
+			s.MCPOAuth, s.MCPOAuthClients = cur.MCPOAuth, cur.MCPOAuthClients
+			// The baseline moves with the adopted value, so a retry after a failed write still
+			// reads them as untouched.
+			s.mcpOAuthBase = cur.mcpOAuthBase
+		}
 		if err := s.save(); err != nil {
 			return err
 		}
@@ -970,6 +982,15 @@ func (s *Data) Save() error {
 func (s *Data) setOAuthBase() {
 	s.jiraBase, s.bbBase = cloneJira(s.Jira), cloneBB(s.Bitbucket)
 	s.customBase = cloneCustom(s.CustomAPI)
+	s.mcpOAuthBase = mcpOAuthJSON(s)
+}
+
+func mcpOAuthJSON(s *Data) []byte {
+	b, err := json.Marshal([2]any{s.MCPOAuth, s.MCPOAuthClients})
+	if err != nil {
+		return nil // no baseline: the caller's sign-ins are written as they are
+	}
+	return b
 }
 
 func cloneCustom(c *CustomAPIConn) *CustomAPIConn {
