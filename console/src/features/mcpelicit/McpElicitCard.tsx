@@ -174,9 +174,6 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
           {input.message ? (
             <div className="mcp-elicit-message">
               {visible(view.message(ii) ?? input.message)}
-              {view.message(ii) !== undefined ? (
-                <div className="mcp-elicit-orig">{tr("mcpelicit.original_text", { text: visible(input.message) })}</div>
-              ) : null}
             </div>
           ) : null}
           {input.fields.map((f, fi) => {
@@ -189,9 +186,6 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
               <fieldset key={f.name} className="mcp-elicit-field" disabled={busy}>
                 <legend>
                   {visible(titled || f.title || f.name)}
-                  {titled !== undefined && f.title ? (
-                    <span className="mcp-elicit-orig"> {tr("mcpelicit.original_text", { text: visible(f.title) })}</span>
-                  ) : null}
                   {f.required ? null : <span className="mcp-elicit-sub"> {tr("mcpelicit.optional")}</span>}
                   {/* Taking back an optional choice is a button, not one more option: an option
                       could carry any label, this one's included. A legend's controls are outside
@@ -211,12 +205,15 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
                   <label key={o.value}>
                     <input type="radio" name={name} checked={chosenValue === o.value} onChange={() => pick(input.key, f.name, o.value)} />
                     {texts[i]}
-                    {/* What is shown is not what the server wrote: the server's label and the value
-                        that will be sent stay on the row, readable without hover or a pointer. */}
+                    {/* What is shown is not what the server wrote: the value that will be sent stays
+                        on the row, readable without a pointer; the tooltip has the server's label. */}
                     {opts[i].kind !== "server" && opts[i].label !== o.label ? (
-                      <span className="mcp-elicit-orig">
+                      <span
+                        className="mcp-elicit-orig"
+                        title={tr("mcpelicit.original_choice", { label: visible(o.label), value: visible(o.value) })}
+                      >
                         {" "}
-                        {tr("mcpelicit.original_choice", { label: visible(o.label), value: visible(o.value) })}
+                        ({visible(o.value)})
                       </span>
                     ) : null}
                   </label>
@@ -245,40 +242,31 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
  *  layout), so a long text is never clipped without a way to read it. */
 const CLAMP_CHARS = 120;
 
-/** ArgDescription is one argument's description, and the server's original under a translation,
- *  each held to a few lines until one "more" toggle opens both. The text is never cut in the
- *  DOM: only the lines shown are limited, so the whole of it is one click away. */
+/** ArgDescription is one argument's description in the language the card shows, held to a few
+ *  lines until the "more" toggle opens it. The text is never cut in the DOM: only the lines shown
+ *  are limited, so the whole of it is one click away. */
 function ArgDescription({ text, said }: { text: string; said: string | undefined }) {
   const tr = useT();
   const [open, setOpen] = useState(false);
   const [clipped, setClipped] = useState(false);
   const main = useRef<HTMLDivElement>(null);
-  const orig = useRef<HTMLDivElement>(null);
-  const long = text.length > CLAMP_CHARS || (said?.length ?? 0) > CLAMP_CHARS;
-  // What is on screen, language included: the original's prefix changes with the display
-  // language, so the lines it takes do too. Measuring follows these strings, not the raw inputs.
+  // What is on screen: measuring follows the text shown, so a switch of language re-measures.
   const shown = visible(said ?? text);
-  const origShown = said !== undefined ? tr("mcpelicit.original_text", { text: visible(text) }) : undefined;
+  const long = shown.length > CLAMP_CHARS;
   useLayoutEffect(() => {
     if (open) return;
-    const measure = () => setClipped([main.current, orig.current].some((el) => !!el && el.scrollHeight > el.clientHeight + 1));
+    const measure = () => setClipped(!!main.current && main.current.scrollHeight > main.current.clientHeight + 1);
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
-    for (const el of [main.current, orig.current]) if (el) ro.observe(el);
+    if (main.current) ro.observe(main.current);
     return () => ro.disconnect();
-  }, [open, shown, origShown]);
-  const cls = open ? "mcp-elicit-clamp" : "mcp-elicit-clamp mcp-elicit-clamped";
+  }, [open, shown]);
   return (
     <div className="mcp-elicit-sub mcp-elicit-desc">
-      <div ref={main} className={cls}>
+      <div ref={main} className={open ? "mcp-elicit-clamp" : "mcp-elicit-clamp mcp-elicit-clamped"}>
         {shown}
       </div>
-      {origShown !== undefined ? (
-        <div ref={orig} className={`${cls} mcp-elicit-orig`}>
-          {origShown}
-        </div>
-      ) : null}
       {long || clipped || open ? (
         <button type="button" className="linklike mcp-elicit-more" aria-expanded={open} onClick={() => setOpen(!open)}>
           {tr(open ? "mcpelicit.less" : "mcpelicit.more")}

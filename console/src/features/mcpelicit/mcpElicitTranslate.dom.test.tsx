@@ -129,7 +129,8 @@ const TRANSLATED = [
 
 describe("the MCP confirmation card's translation", () => {
   it("asks only for the server's free text, under its own head, never a known label, the tool or the arguments", async () => {
-    shownNow = true; // the button is offered once the text reads foreign, or while shown
+    setSettings({ outputLanguage: "ja" }); // the button is offered once the text reads foreign
+    shownNow = false;
     await render();
     const sent = sourceOf(held);
     expect(sent.startsWith(HEAD)).toBe(true);
@@ -163,7 +164,11 @@ describe("the MCP confirmation card's translation", () => {
     await render();
     // Ours, with the server's own wording and the value on the same row.
     expect(rows()[0]).toContain(t("mcpelicit.choice.allow_once"));
-    expect(rows()[0]).toContain(t("mcpelicit.original_choice", { label: "Allow this once", value: "ALLOW_ONCE" }));
+    expect(rows()[0]).toContain("(ALLOW_ONCE)");
+    expect(rows()[0].includes("Allow this once")).toBe(false);
+    expect(host.querySelector("label .mcp-elicit-orig")!.getAttribute("title")).toBe(
+      t("mcpelicit.original_choice", { label: "Allow this once", value: "ALLOW_ONCE" }),
+    );
     expect(host.textContent).toContain("This agent needs your permission");
     // The same with translation switched off and with no session at all.
     setSettings({ mirrorTranslateEnabled: false });
@@ -176,18 +181,22 @@ describe("the MCP confirmation card's translation", () => {
     expect(host.querySelector(".mt-translate")).toBeNull();
   });
 
-  it("shows the translation beside the original and the value, and sends the value", async () => {
+  it("shows the translation alone, with the value on the row, and sends the value", async () => {
     reply = TRANSLATED;
     shownNow = true;
     await render();
     expect(host.textContent).toContain("このエージェントは");
     expect(host.textContent).toContain(t("mcpelicit.machine_translated"));
-    // The server's message and title stay on screen under the translation.
-    expect(host.textContent).toContain(t("mcpelicit.original_text", { text: "This agent needs your permission to read content from outside its approved list." }));
-    expect(host.textContent).toContain(t("mcpelicit.original_text", { text: "How do you want to proceed?" }));
-    // The option: translated label, the server's label and the value that will be sent, in the row.
-    expect(rows()[2]).toContain("この送信者を許可");
-    expect(rows()[2]).toContain(t("mcpelicit.original_choice", { label: "Allow for this sender", value: "SOMETHING_NEW" }));
+    // One language at a time: nothing of the server's own message, title or label beside it.
+    expect(host.textContent).not.toContain("This agent needs your permission");
+    expect(host.textContent).not.toContain("How do you want to proceed?");
+    expect(host.textContent).not.toContain("Allow for this sender");
+    // The option: the translated label and the value that will be sent, on the row; the
+    // server's label is in the tooltip.
+    expect(rows()[2]).toBe("この送信者を許可 (SOMETHING_NEW)");
+    expect(host.querySelectorAll("label")[2].querySelector(".mcp-elicit-orig")!.getAttribute("title")).toBe(
+      t("mcpelicit.original_choice", { label: "Allow for this sender", value: "SOMETHING_NEW" }),
+    );
     expect(host.textContent).toContain("get_message");
     expect(host.textContent).toContain("(https://gmailmcp.googleapis.com)");
     expect(host.querySelector("pre")!.textContent).toBe(`{\n  "id": "abc"\n}`);
@@ -197,15 +206,50 @@ describe("the MCP confirmation card's translation", () => {
     expect(posts).toEqual([{ id: "e1", action: "accept", choices: { approval_choice: { approval_choice: "SOMETHING_NEW" } } }]);
   });
 
-  it("goes back to the server's text when the toggle is pressed", async () => {
+  const toggleBtn = () => host.querySelector<HTMLButtonElement>(".mt-translate")!;
+
+  it("switches the whole card to the server's text and back with one toggle, asking for nothing", async () => {
     reply = TRANSLATED;
     shownNow = true;
     await render();
-    await click(host.querySelector<HTMLButtonElement>(".mt-translate")!);
-    await render();
+    expect(toggleBtn().textContent).toContain(t("mirror.translate_off"));
+    await click(toggleBtn());
     expect(host.textContent).toContain("This agent needs your permission");
+    expect(host.textContent).toContain("How do you want to proceed?");
     expect(host.textContent).not.toContain("このエージェントは");
+    expect(host.textContent).not.toContain("どう進めますか");
     expect(rows()[2]).toBe("Allow for this sender");
+    expect(host.textContent).not.toContain(t("mcpelicit.machine_translated"));
+    expect(toggleBtn().textContent).toContain(t("mirror.translate"));
+    // Back to the translation.
+    await click(toggleBtn());
+    expect(host.textContent).toContain("このエージェントは");
+    expect(host.textContent).not.toContain("This agent needs your permission");
+    // Neither flip went to the translation store: nothing was requested again.
+    expect(toggled).toEqual([]);
+    expect(pressed.filter((p) => !p[0].includes("Remaining"))).toEqual([]);
+    // The answer is built from the value, whichever language is on screen.
+    await click(toggleBtn());
+    await click(radio("Allow for this sender"));
+    await send();
+    expect(posts).toEqual([{ id: "e1", action: "accept", choices: { approval_choice: { approval_choice: "SOMETHING_NEW" } } }]);
+  });
+
+  it("shows a translation that is already held by default, without asking for it", async () => {
+    reply = TRANSLATED;
+    shownNow = false; // held, but not yet switched on
+    await render();
+    expect(toggled).toEqual([[sourceOf(held)]]);
+  });
+
+  it("offers no toggle and shows the original alone when there is no translation", async () => {
+    reply = undefined;
+    shownNow = false;
+    await render();
+    expect(toggleBtn()).toBeNull();
+    expect(host.textContent).toContain("This agent needs your permission");
+    expect(host.textContent).not.toContain(t("mcpelicit.machine_translated"));
+    expect(toggled).toEqual([]);
   });
 
   it("shows a field whose translation was lost as the server wrote it, and asks for it once more", async () => {
@@ -344,7 +388,7 @@ describe("the arguments table", () => {
     }
   });
 
-  it("translates a description beside its original, never a value, and keeps the value as sent", async () => {
+  it("translates a description, never a value, and keeps the value as sent", async () => {
     await setHeld(withArgs(`{"messageId": "1a21", "messageFormat":"METADATA_ONLY"}`));
     const sent = sourceOf(listed[0]);
     expect(sent).toContain("Which message to read");
@@ -356,7 +400,7 @@ describe("the arguments table", () => {
     await render();
     const rows = [...host.querySelectorAll("tr")].map((r) => r.textContent!);
     expect(rows[0]).toContain("どのメッセージを読むか");
-    expect(rows[0]).toContain(t("mcpelicit.original_text", { text: "Which message to read" }));
+    expect(rows[0]).not.toContain("Which message to read");
     expect(rows[0]).toContain("1a21");
     expect(rows[1]).toContain("METADATA_ONLY");
   });
@@ -384,43 +428,51 @@ describe("the arguments table", () => {
     expect(host.querySelector("pre")!.textContent).toContain("from:me");
   });
 
-  it("clamps the original under a translation too, and one toggle opens both", async () => {
+  it("shows a description in one language, follows the card's toggle, and keeps the clamp and its expansion", async () => {
     await setHeld(longHeld());
-    reply = "`Q2.text` " + "検索演算子。".repeat(80);
+    reply = "`Q2.text` " + "検索演算子。".repeat(80) + "訳の終わり";
     shownNow = true;
     await render();
-    expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(2);
+    const clamps = () => host.querySelectorAll(".mcp-elicit-clamp");
+    expect(clamps()).toHaveLength(1);
+    expect(clamps()[0].textContent).toContain("訳の終わり");
+    expect(clamps()[0].textContent).not.toContain("END-OF-DOC");
+    expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(1);
     expect(host.querySelectorAll(".mcp-elicit-more")).toHaveLength(1);
     await act(async () => toggle()!.click());
     expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(0);
+    // The card's toggle switches the description to the original; it stays expanded.
+    await click(host.querySelector<HTMLButtonElement>(".mt-translate")!);
+    expect(clamps()).toHaveLength(1);
+    expect(clamps()[0].textContent).toContain("END-OF-DOC");
+    expect(clamps()[0].textContent).not.toContain("訳の終わり");
+    expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(0);
+    await act(async () => toggle()!.click());
+    expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(1);
   });
 
-  it("measures again when the display language changes the original's prefix", async () => {
-    const { setLocale, getLocale } = await import("../../lib/i18n/index.ts");
-    const was = getLocale();
-    // No layout in jsdom: a line box "overflows" only while it carries the English prefix.
+  it("measures again when the card switches the description to a longer text", async () => {
+    // No layout in jsdom: a line box "overflows" only while it carries the original's words.
     const sh = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
     Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
       configurable: true,
       get(this: HTMLElement) {
-        return (this.textContent ?? "").startsWith("Server's text:") ? 100 : 0;
+        return (this.textContent ?? "").startsWith("Which message") ? 100 : 0;
       },
     });
     try {
-      setLocale("ja");
       await setHeld(withArgs(`{"messageId": "1a21"}`));
       reply = "`Q2.text` 短い訳";
       shownNow = true;
       await render();
       expect(toggle()).toBeNull();
-      await act(async () => setLocale("en"));
+      await click(host.querySelector<HTMLButtonElement>(".mt-translate")!);
       expect(toggle()).not.toBeNull();
-      await act(async () => setLocale("ja"));
+      await click(host.querySelector<HTMLButtonElement>(".mt-translate")!);
       expect(toggle()).toBeNull();
     } finally {
       if (sh) Object.defineProperty(HTMLElement.prototype, "scrollHeight", sh);
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
-      setLocale(was);
     }
   });
 
