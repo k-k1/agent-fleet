@@ -423,19 +423,31 @@ func (a workItemsAPI) refreshNow(ctx context.Context, res *resolved, force bool)
 			it.ReadAt = readAt
 			items = append(items, it)
 		}
-		_ = a.store.MarkWorkItemQueryFetched(ctx, q.ID, now, "")
-		_ = a.store.SetWorkItemQueryMatchTotal(ctx, q.ID, truncs[q.ID])
 	}
-	if len(ok) > 0 {
-		if gerr != nil {
-			// Without the generation there is no telling whether the connection changed.
-			for i := range items {
-				items[i].CanComment = false
-			}
-			_ = a.store.ReplaceWorkItems(ctx, mid, ok, items)
-			return
+	if len(ok) == 0 {
+		return
+	}
+	genp := &gen
+	if gerr != nil {
+		// Without the generation there is no telling whether the connection changed.
+		genp = nil
+		for i := range items {
+			items[i].CanComment = false
 		}
-		_ = a.store.ReplaceWorkItemsAt(ctx, mid, ok, items, gen)
+	}
+	// A query whose stored batch began after this one is left as it is, and so are its fetch
+	// stamp and match total: they belong to the newer result.
+	adopted, rerr := a.store.ReplaceWorkItemBatch(ctx, mid, ok, items, readAt, genp)
+	if rerr != nil {
+		// The stamp still advances (the rate limiter), with the failure shown on the query.
+		for _, id := range ok {
+			_ = a.store.MarkWorkItemQueryFetched(ctx, id, now, rerr.Error())
+		}
+		return
+	}
+	for _, id := range adopted {
+		_ = a.store.MarkWorkItemQueryFetched(ctx, id, now, "")
+		_ = a.store.SetWorkItemQueryMatchTotal(ctx, id, truncs[id])
 	}
 }
 

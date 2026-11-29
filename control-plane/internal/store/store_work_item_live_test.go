@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -293,6 +296,70 @@ func TestWorkItemWriterAfterDeleteMembership(t *testing.T) {
 					if n != 0 {
 						t.Errorf("%s has %d row(s) for the deleted membership", tbl, n)
 					}
+				}
+			})
+		})
+	}
+}
+
+// #5511: a list refresh that began earlier than the one a query holds is skipped for that query
+// even when it commits later, in both ways the old code lost: it put back a row the newer result
+// dropped, and it deleted a row the newer result added to a query the older one found empty. The
+// skipped query keeps its stamp, and the batch's other queries are still replaced.
+func TestWorkItemOlderBatchCommittingLater(t *testing.T) {
+	cases := map[string]struct {
+		newer, older []string // item keys each batch found in q1
+		want         []string
+	}{
+		"newer dropped a row": {newer: []string{"acme/web#2"}, older: []string{"acme/web#1", "acme/web#2"}, want: []string{"acme/web#2"}},
+		"newer added a row":   {newer: []string{"acme/web#1"}, older: nil, want: []string{"acme/web#1"}},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+				ctx := context.Background()
+				for _, id := range []string{"q1", "q2"} {
+					if err := f.st.CreateWorkItemQuery(ctx, WorkItemQuery{ID: id, MembershipID: f.mid, Provider: "github", Enabled: true, CreatedAt: NowTS()}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				batch := func(at time.Time, q1 []string) []string {
+					var items []WorkItem
+					for i, k := range q1 {
+						items = append(items, f.row(fmt.Sprintf("%s-%d", at.Format("150405"), i), "q1", "issue", k, at))
+					}
+					items = append(items, f.row("o"+at.Format("150405"), "q2", "issue", "acme/web#9", at))
+					got, err := f.st.ReplaceWorkItemBatch(ctx, f.mid, []string{"q1", "q2"}, items, at, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return got
+				}
+				older, newer := t0, t0.Add(time.Minute)
+				if got := batch(newer, c.newer); len(got) != 2 {
+					t.Fatalf("the first batch replaced %v", got)
+				}
+				// The older batch lands second, as when its provider read was slow.
+				if got := batch(older, c.older); len(got) != 0 {
+					t.Fatalf("the older batch replaced %v, want nothing", got)
+				}
+				var keys []string
+				for _, w := range f.byQuery() {
+					if w.QueryID == "q1" {
+						keys = append(keys, w.Key)
+					}
+				}
+				sort.Strings(keys)
+				if strings.Join(keys, ",") != strings.Join(c.want, ",") {
+					t.Errorf("q1 holds %v after the older batch, want %v", keys, c.want)
+				}
+				var stamp string
+				if err := f.st.db.QueryRowContext(ctx, `SELECT batch_at FROM work_item_query WHERE id='q1'`).Scan(&stamp); err != nil || stamp != LiveTS(newer) {
+					t.Errorf("q1 batch stamp = %q, %v; want the newer batch's", stamp, err)
+				}
+				// A later batch replaces again.
+				if got := batch(newer.Add(time.Minute), nil); len(got) != 2 {
+					t.Errorf("a newer batch replaced %v", got)
 				}
 			})
 		})

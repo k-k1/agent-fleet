@@ -20,6 +20,8 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -281,9 +283,9 @@ type racingStore struct {
 	before func()
 }
 
-func (r racingStore) ReplaceWorkItemsAt(ctx context.Context, mid string, qids []string, items []store.WorkItem, gen int64) error {
+func (r racingStore) ReplaceWorkItemBatch(ctx context.Context, mid string, qids []string, items []store.WorkItem, batchAt time.Time, gen *int64) ([]string, error) {
 	r.before()
-	return r.WorkItemStore.ReplaceWorkItemsAt(ctx, mid, qids, items, gen)
+	return r.WorkItemStore.ReplaceWorkItemBatch(ctx, mid, qids, items, batchAt, gen)
 }
 
 // The whole connection change (before-reset, new token, after-reset) completes between the fetch's
@@ -1088,5 +1090,44 @@ func TestWorkItemsCommentsThroughTheCache(t *testing.T) {
 	}
 	if got := read(); got["acme/web#1"] != nil {
 		t.Errorf("an older Agent's refresh turned a count into %d, want unknown", *got["acme/web#1"])
+	}
+}
+
+// #5511: a periodic refresh that began first but commits last must not roll back the manual
+// refresh that began after it: not the row that one dropped, and not the match total and fetch
+// stamp that go with its result.
+func TestWorkItemsOlderRefreshCommittingLaterIsSkipped(t *testing.T) {
+	t.Parallel()
+	env := newWorkItemEnv(t, "running")
+	ctx := context.Background()
+	env.addQuery(t, "q1", "open", "is:open", true)
+	var calls atomic.Int32
+	slowStarted, release := make(chan struct{}), make(chan struct{})
+	row := func(key string) string {
+		return `{"queryId":"q1","provider":"github","kind":"issue","key":"` + key + `","title":"t","state":"open"}`
+	}
+	env.body = func() string {
+		if calls.Add(1) == 1 {
+			close(slowStarted)
+			<-release
+			return `{"items":[` + row("acme/web#1") + `,` + row("acme/web#2") + `],"errors":[]}`
+		}
+		return `{"items":[` + row("acme/web#2") + `],"errors":[]}`
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); env.api.refreshNow(ctx, env.res, true) }()
+	<-slowStarted
+	env.api.refreshNow(ctx, env.res, true)
+	q, _, _ := env.st.GetWorkItemQuery(ctx, "q1")
+	newerStamp := q.FetchedAt
+	close(release)
+	wg.Wait()
+	items, err := env.st.ListWorkItems(ctx, env.mid)
+	if err != nil || len(items) != 1 || items[0].Key != "acme/web#2" {
+		t.Fatalf("rows after the older refresh = %+v, %v; want only acme/web#2", items, err)
+	}
+	if q, _, _ = env.st.GetWorkItemQuery(ctx, "q1"); q.FetchedAt != newerStamp || q.MatchTotal != 0 {
+		t.Errorf("the older refresh touched the query: %+v (stamp was %s)", q, newerStamp)
 	}
 }

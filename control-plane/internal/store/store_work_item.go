@@ -103,6 +103,14 @@ type WorkItemStore interface {
 	// transaction. Only the listed queries are touched, so a partially failed refresh
 	// keeps the other queries' rows instead of blanking the rail.
 	ReplaceWorkItems(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem) error
+	// ReplaceWorkItemBatch is the list refresh's write: ReplaceWorkItems (or ReplaceWorkItemsAt
+	// when gen is non-nil) for a batch that began asking the provider at batchAt. In the same
+	// transaction it records batchAt on each query it replaces and skips a query whose stored
+	// batch began later, so a slow older refresh cannot roll back a newer one (a row the newer
+	// result dropped, or a row it added to a query the older one found empty). It returns the
+	// queries it replaced; the caller records the fetch (MarkWorkItemQueryFetched,
+	// SetWorkItemQueryMatchTotal) for those only. The zero batchAt records nothing and skips nothing.
+	ReplaceWorkItemBatch(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem, batchAt time.Time, gen *int64) ([]string, error)
 
 	// WorkItemCommentGen is the membership's Bitbucket-connection generation (0 = never changed).
 	WorkItemCommentGen(ctx context.Context, membershipID string) (int64, error)
@@ -299,22 +307,63 @@ func (s *SQL) BumpWorkItemCommentGen(ctx context.Context, membershipID string) e
 }
 
 func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem, gen *int64) error {
+	_, err := s.ReplaceWorkItemBatch(ctx, membershipID, queryIDs, items, time.Time{}, gen)
+	return err
+}
+
+func (s *SQL) ReplaceWorkItemBatch(ctx context.Context, membershipID string, queryIDs []string, items []WorkItem, batchAt time.Time, gen *int64) ([]string, error) {
 	if len(queryIDs) == 0 {
-		return nil
+		return nil, nil
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	if ok, err := lockWorkItems(ctx, tx, membershipID); err != nil || !ok {
-		return err
+		return nil, err
+	}
+	// Read after the lock, so a batch that committed while this one waited is seen. The write
+	// of the stamp comes last (see below); every replacer of this membership is serialised on
+	// the lock, so nothing moves it in between.
+	var stamp string
+	if !batchAt.IsZero() {
+		stamp = LiveTS(batchAt)
+		kept := make([]string, 0, len(queryIDs))
+		for _, qid := range queryIDs {
+			var have string
+			err := tx.QueryRowContext(ctx,
+				`SELECT batch_at FROM work_item_query WHERE id=? AND membership_id=?`, qid, membershipID).Scan(&have)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			if have > stamp {
+				continue
+			}
+			kept = append(kept, qid)
+		}
+		if len(kept) == 0 {
+			return nil, nil
+		}
+		if len(kept) < len(queryIDs) {
+			keep := make(map[string]bool, len(kept))
+			for _, q := range kept {
+				keep[q] = true
+			}
+			rest := make([]WorkItem, 0, len(items))
+			for _, w := range items {
+				if keep[w.QueryID] {
+					rest = append(rest, w)
+				}
+			}
+			queryIDs, items = kept, rest
+		}
 	}
 	if gen != nil {
 		var cur int64
 		if err := tx.QueryRowContext(ctx,
 			`SELECT gen FROM work_item_comment_gen WHERE membership_id=?`, membershipID).Scan(&cur); err != nil {
-			return err
+			return nil, err
 		}
 		if cur != *gen {
 			items = append([]WorkItem(nil), items...)
@@ -326,7 +375,7 @@ func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryID
 	// Read before the delete: the newer row may sit in one of the queries being replaced.
 	newer, err := newerObservedRows(ctx, tx, membershipID, items)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if replaceWorkItemsTestHook != nil {
 		replaceWorkItemsTestHook(tx)
@@ -334,7 +383,7 @@ func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryID
 	for _, qid := range queryIDs {
 		if _, err := tx.ExecContext(ctx,
 			`DELETE FROM work_item_cache WHERE membership_id=? AND query_id=?`, membershipID, qid); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, w := range items {
@@ -354,10 +403,21 @@ func (s *SQL) replaceWorkItems(ctx context.Context, membershipID string, queryID
 			w.ID, membershipID, w.QueryID, w.Provider, w.Kind, w.Key, w.Title, w.State,
 			w.URL, w.Assignee, w.Labels, w.LabelColors, w.Repo, w.UpdatedAt, w.FetchedAt,
 			w.Checks, w.Mergeable, w.ItemType, b2i(w.CanComment), w.Comments, w.ObservedAt); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return tx.Commit()
+	if stamp != "" {
+		for _, qid := range queryIDs {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE work_item_query SET batch_at=? WHERE id=? AND membership_id=?`, stamp, qid, membershipID); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return queryIDs, nil
 }
 
 // replaceWorkItemsTestHook runs between replaceWorkItems' read of the newer rows and its delete.
