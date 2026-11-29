@@ -316,8 +316,16 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 		}
 	}
 
+	// A tool call whose confirmation request the relay must read is sent for plain bytes, as the
+	// held path does: a compressed stream cannot be read.
+	guard := def.Elicitation == ElicitationRelay && isToolsCall(body)
+	up := r
+	if guard {
+		up = r.Clone(r.Context())
+		up.Header.Set("Accept-Encoding", "identity")
+	}
 	var gen string
-	resp, p := relayExchange(r.Context(), r, id, target, body, &gen)
+	resp, p := relayExchange(r.Context(), up, id, target, body, &gen)
 	if p != nil {
 		p.write(w)
 		return
@@ -326,7 +334,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 	if r.Method == http.MethodPost {
 		callID, _ = watchedCallID(body)
 	}
-	relayFinish(w, r, id, resp, callID, callKey(body), gen, target.String(), def.Elicitation == ElicitationRelay && isToolsCall(body))
+	relayFinish(w, r, id, resp, callID, callKey(body), gen, target.String(), guard)
 }
 
 // relayProblem is a request the relay could not complete: the status and text the CLI is told.
@@ -424,6 +432,12 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 	if len(callID) > 0 {
 		if resp.StatusCode/100 == 2 && resp.StatusCode != http.StatusOK {
 			relayFail(w, http.StatusBadGateway, "the MCP server answered HTTP "+strconv.Itoa(resp.StatusCode)+" to a request, which carries no response")
+			return
+		}
+		// A server that compresses a stream it was asked not to compress cannot be guarded: an error
+		// now, before any header, rather than a confirmation request that reaches the CLI unread.
+		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); guardElicit && resp.StatusCode == http.StatusOK && mt == "text/event-stream" && contentEncoded(resp.Header) {
+			relayFail(w, http.StatusBadGateway, "the MCP server compressed an answer the relay has to read for confirmation requests")
 			return
 		}
 		// A compressed stream is passed through untouched (relayTransport) and cannot be read here.
@@ -599,8 +613,8 @@ func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Respon
 				if werr != nil {
 					return
 				}
-				if refuse {
-					watch.refuseElicitation(w, func() { _ = rc.Flush() })
+				if refuse != refuseNone {
+					watch.refuseElicitation(w, func() { _ = rc.Flush() }, refuse)
 					return
 				}
 			} else {

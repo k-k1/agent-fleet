@@ -353,7 +353,7 @@ listed.
 Change: for a flagged definition, the stream of a `tools/call` the relay did not hold is passed one
 complete event at a time. A JSON-RPC request `elicitation/create` with an id is not written to the
 CLI; the call ends at once with a standard error result (`content`, `isError`) under its own id and
-the upstream connection is dropped. Nothing is answered upstream. This is deliberately fail closed:
+the upstream connection is dropped. Nothing is answered upstream. The call asks the server for an uncompressed stream, and an unfinished event is held only up to 4 MiB of raw bytes; past either limit the call ends with an error rather than leaving the unguarded wait in place. This is deliberately fail closed:
 on a flagged definition, a client of an older revision that could answer the request itself no
 longer may; the member's confirmation is the Console's. Not caught: a request on a standalone GET
 stream or a resumed one, which this change cannot tie to a call. Holding such a call for a card

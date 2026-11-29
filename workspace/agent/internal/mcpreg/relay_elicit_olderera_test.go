@@ -102,11 +102,13 @@ func TestGuardedCopyRefusesAtEventBoundaries(t *testing.T) {
 
 func TestGuardedCopyPassesWhatIsNotAnElicitationRequest(t *testing.T) {
 	sampling := "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sampling/createMessage\"}\n\n"
+	noVersion := "event: message\ndata: {\"id\":3,\"method\":\"elicitation/create\"}\n\n"
 	noID := "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"elicitation/create\"}\n\n"
 	for name, in := range map[string]string{
 		"a response only":                  serverResultEvent,
 		"another server request":           sampling + serverResultEvent,
 		"an elicitation notification":      noID + serverResultEvent,
+		"a non-JSON-RPC event":             noVersion + serverResultEvent,
 		"CRLF framing":                     strings.ReplaceAll(progressEvent+serverResultEvent, "\n", "\r\n"),
 		"the elicitation after the result": serverResultEvent + serverElicitEvent,
 	} {
@@ -239,5 +241,48 @@ func TestRelayLeavesOtherRequestsAndUnflaggedStreamsAlone(t *testing.T) {
 				t.Fatalf("stream changed: %q", got)
 			}
 		})
+	}
+}
+
+func TestGuardedCopyBoundsWhatItHolds(t *testing.T) {
+	// A run of comment lines never ends an event and carries no data: only the raw bound stops it.
+	comments := strings.Repeat(": keepalive\n", maxWatchedEvent/len(": keepalive\n")+10)
+	for name, in := range map[string]string{
+		"comment lines, then a confirmation":    comments + serverElicitEvent,
+		"a long data line, then a confirmation": "data: " + strings.Repeat("x", maxWatchedEvent+10) + "\n\n" + serverElicitEvent,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, _ := copyGuarded(t, true, in[:len(in)/2], in[len(in)/2:])
+			if strings.Contains(got, "elicitation/create") || strings.Contains(got, "xxxx") {
+				t.Fatalf("the unchecked stream reached the CLI (%d bytes)", len(got))
+			}
+			ms := sseMessages(t, got)
+			if len(ms) != 1 || fmt.Sprint(ms[0]["id"]) != "7" || !strings.Contains(got, "too large") {
+				t.Fatalf("want one error for id 7 saying the answer was too large, got %q", got)
+			}
+		})
+	}
+}
+
+func TestRelayAsksAGuardedCallForPlainBytesAndRefusesACompressedStream(t *testing.T) {
+	resetElicitations(t)
+	var enc string
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, n int) {
+		_, _ = io.ReadAll(r.Body)
+		enc = r.Header.Get("Accept-Encoding")
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Encoding", "gzip")
+		_, _ = w.Write(gzipBytes(t, serverElicitEvent))
+	})
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	h := map[string]string{"Accept": "application/json, text/event-stream", "Content-Type": "application/json", "Accept-Encoding": "gzip"}
+	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(olderEraCallBody), h)
+	body := readAll(t, resp)
+	if enc != "identity" {
+		t.Fatalf("upstream was sent Accept-Encoding %q", enc)
+	}
+	if resp.StatusCode != http.StatusBadGateway || strings.Contains(body, "elicitation/create") {
+		t.Fatalf("HTTP %d %q: a compressed stream must end with an error before any header", resp.StatusCode, body)
 	}
 }
