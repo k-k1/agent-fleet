@@ -226,6 +226,48 @@ func TestAdminWorkspaceMCPPresetReapplyFillsTheGroupLabel(t *testing.T) {
 	}
 }
 
+// Rows of the same preset made with another client, by an earlier run with another client id, are
+// not part of this selection: each run's own services can be re-applied (#5474 review).
+func TestAdminWorkspaceMCPPresetReapplyIgnoresOtherClientsRows(t *testing.T) {
+	a, ctx := newMCPServerAPITest(t, true)
+	tenant := store.Tenant{ID: "tenant-a", Slug: "a"}
+	cp := a.cp.(testCP)
+	cp.admin = &tenant
+	a = NewServerAPI(identCP{testCP: cp, id: ServerIdentity{PublicBaseURL: "https://af.example.com"}})
+	post := func(client string, services ...string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(workspaceMCPRequest{
+			TenantSlug: tenant.Slug, ClientID: client, ClientSecret: "fake-client-secret", Services: services, Bundle: "standard",
+		})
+		w := httptest.NewRecorder()
+		a.AdminCreateWorkspacePreset(w, httptest.NewRequest(http.MethodPost, "/api/admin/mcp-servers/google-workspace", strings.NewReader(string(body))))
+		return w
+	}
+	if w := post("client-a", "gmail"); w.Code != http.StatusCreated {
+		t.Fatalf("A: %d %s", w.Code, w.Body)
+	}
+	if w := post("client-b", "people"); w.Code != http.StatusCreated {
+		t.Fatalf("B: %d %s", w.Code, w.Body)
+	}
+	rows, _ := a.store.ListMCPServers(ctx, tenant.ID)
+	for _, row := range rows {
+		row.GroupLabel = ""
+		if err := a.store.UpdateMCPServer(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for client, svc := range map[string]string{"client-a": "gmail", "client-b": "people"} {
+		if w := post(client, svc); w.Code != http.StatusCreated {
+			t.Fatalf("re-apply %s: %d %s", client, w.Code, w.Body)
+		}
+	}
+	rows, _ = a.store.ListMCPServers(ctx, tenant.ID)
+	for _, row := range rows {
+		if row.GroupLabel != googleWorkspaceGroupLabel {
+			t.Errorf("%s: label %q", row.Name, row.GroupLabel)
+		}
+	}
+}
+
 // The group label is display text on an OAuth definition: bounded, free of control characters, and
 // distributed under "groupLabel" only while the definition signs in with OAuth.
 func TestMCPGroupLabelValidationAndDistribution(t *testing.T) {

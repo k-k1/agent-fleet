@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -2289,5 +2290,39 @@ func TestFetchTenantLabelOnlyChangeIsNoChange(t *testing.T) {
 	serveTenant(t, map[string]any{"servers": []ServerDef{func() ServerDef { d := def("Google Workspace"); d.URL += "/other"; return d }()}})
 	if res, err := FetchTenant(); err != nil || !res.Changed {
 		t.Fatalf("a real change must still count: %+v %v", res, err)
+	}
+}
+
+// A label-only update whose cache write fails is an error, not a quiet success that keeps the old
+// label: the stamp-only refresh stays best effort.
+func TestFetchTenantLabelWriteFailureIsReported(t *testing.T) {
+	withTempHome(t)
+	def := func(label string) ServerDef {
+		d := tenantDef("gmail")
+		d.Auth = AuthOAuth
+		d.OAuthClient = &secrets.MCPTenantClient{Issuer: "https://accounts.google.com", ClientID: "corp"}
+		d.GroupLabel = label
+		return d
+	}
+	serveTenant(t, map[string]any{"servers": []ServerDef{def("")}})
+	if _, err := FetchTenant(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(tenantCachePath())
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if f, err := os.CreateTemp(dir, "probe"); err == nil {
+		f.Close()
+		t.Skip("directory permissions do not stop this user from writing")
+	}
+	serveTenant(t, map[string]any{"servers": []ServerDef{def("Google Workspace")}})
+	if _, err := FetchTenant(); err == nil {
+		t.Fatal("a failed label write was reported as success")
+	}
+	serveTenant(t, map[string]any{"servers": []ServerDef{def("")}})
+	if res, err := FetchTenant(); err != nil || res.Changed {
+		t.Fatalf("an unchanged set must stay quiet when only the stamp cannot be written: %+v %v", res, err)
 	}
 }

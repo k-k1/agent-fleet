@@ -42,7 +42,10 @@ type MCPServerRow struct {
 	Elicitation string // "" or "relay"; relay is opt-in for OAuth definitions
 	// GroupLabel names the shared sign-in group the definition is in, for display only (#5474);
 	// "" = unnamed. Grouping never reads it.
-	GroupLabel           string
+	GroupLabel string
+	// KeepGroupLabel makes UpdateMCPServer leave the column as it is in the database at that moment
+	// instead of writing GroupLabel (not stored).
+	KeepGroupLabel       bool
 	CreatedBy            string
 	CreatedAt, UpdatedAt string
 }
@@ -208,16 +211,18 @@ func (s *SQL) insertMCPServer(ctx context.Context, tx *sqlTx, tenantID string, m
 		m.Elicitation, m.GroupLabel, m.CreatedBy, m.CreatedAt, m.UpdatedAt, tenantID, strings.ToLower(m.Name))
 }
 
-// MCPGroupLabelTarget is one definition that should receive a group label, with what it must
-// still look like when the label is written.
+// MCPGroupLabelTarget is one definition of a set that should be labeled, with what it must still
+// look like when the label is written. Had is the label it carried when it was read: a target
+// that already has one is only re-checked, never written.
 type MCPGroupLabelTarget struct {
-	ID, URL, OAuthClientID, Label string
+	ID, Name, URL, OAuthIssuer, OAuthClientID, Had, Label string
 }
 
-// LabelMCPServers sets group_label on every target, all or none: a target whose current row no
-// longer has that id, URL and OAuth client, or already has a label, makes ok false and rolls the
-// whole set back. Only the label column changes; a concurrent edit of anything else is never
-// written over.
+// LabelMCPServers sets group_label on the targets that have none, all or none. Under the tenant's
+// mutation lock it re-validates the whole snapshot, labeled targets included: a row whose id, name,
+// URL, OAuth issuer and client, or label no longer match (or that is gone) makes ok false and rolls
+// everything back. Only the label column is written, so a concurrent edit of anything else is
+// never overwritten.
 func (s *SQL) LabelMCPServers(ctx context.Context, tenantID string, targets []MCPGroupLabelTarget) (bool, error) {
 	tx, err := s.beginMCPServerWrite(ctx, tenantID)
 	if err != nil {
@@ -226,16 +231,28 @@ func (s *SQL) LabelMCPServers(ctx context.Context, tenantID string, targets []MC
 	defer tx.Rollback()
 	now := NowTS()
 	for _, t := range targets {
-		res, err := tx.ExecContext(ctx,
-			`UPDATE mcp_server SET group_label=?, updated_at=?
-			 WHERE tenant_id=? AND id=? AND url=? AND auth='oauth' AND oauth_client_id=? AND group_label=''`,
-			t.Label, now, tenantID, t.ID, t.URL, t.OAuthClientID)
+		var n int
+		if t.Had != "" {
+			err = tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM mcp_server WHERE tenant_id=? AND id=? AND name=? AND url=? AND auth='oauth'
+				   AND oauth_issuer=? AND oauth_client_id=? AND group_label=?`,
+				tenantID, t.ID, t.Name, t.URL, t.OAuthIssuer, t.OAuthClientID, t.Had).Scan(&n)
+		} else {
+			var res sql.Result
+			if res, err = tx.ExecContext(ctx,
+				`UPDATE mcp_server SET group_label=?, updated_at=?
+				 WHERE tenant_id=? AND id=? AND name=? AND url=? AND auth='oauth'
+				   AND oauth_issuer=? AND oauth_client_id=? AND group_label=''`,
+				t.Label, now, tenantID, t.ID, t.Name, t.URL, t.OAuthIssuer, t.OAuthClientID); err == nil {
+				var affected int64
+				affected, err = res.RowsAffected()
+				n = int(affected)
+			}
+		}
 		if err != nil {
 			return false, err
 		}
-		if n, err := res.RowsAffected(); err != nil {
-			return false, err
-		} else if n != 1 {
+		if n != 1 {
 			return false, nil
 		}
 	}
@@ -251,12 +268,12 @@ func (s *SQL) UpdateMCPServer(ctx context.Context, m MCPServerRow) error {
 	result, err := tx.ExecContext(ctx,
 		`UPDATE mcp_server SET name=?, label=?, transport=?, url=?, headers_enc=?, key_ref=?,
 		   targets=?, kinds=?, timeout_ms=?, enabled=?, user_secret=?, auth=?,
-		   oauth_issuer=?, oauth_client_id=?, oauth_secret_enc=?, oauth_key_ref=?, oauth_scopes=?, elicitation=?, group_label=?, updated_at=?
+		   oauth_issuer=?, oauth_client_id=?, oauth_secret_enc=?, oauth_key_ref=?, oauth_scopes=?, elicitation=?, group_label=CASE WHEN ?=1 THEN group_label ELSE ? END, updated_at=?
 		 WHERE tenant_id=? AND id=?
 		 AND NOT EXISTS (SELECT 1 FROM mcp_server WHERE tenant_id=? AND id<>? AND `+s.mcpServerNameSQL()+`=?)`,
 		m.Name, m.Label, m.Transport, m.URL, m.HeadersEnc, m.KeyRef,
 		m.Targets, m.Kinds, m.TimeoutMS, b2i(m.Enabled), b2i(m.UserSecret), m.Auth,
-		m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.OAuthScopes, m.Elicitation, m.GroupLabel, m.UpdatedAt,
+		m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.OAuthScopes, m.Elicitation, b2i(m.KeepGroupLabel), m.GroupLabel, m.UpdatedAt,
 		m.TenantID, m.ID, m.TenantID, m.ID, strings.ToLower(m.Name))
 	if err != nil {
 		return err

@@ -224,11 +224,12 @@ func saveTenantCache(servers []ServerDef, fetchedAt int64) (bool, error) {
 		// just confirmed — but say "unchanged" so no materialize is triggered.
 		// A display-only change (the group label) is stored but is not a change: no CLI
 		// configuration reads it.
-		keep := prev.Servers
 		if !reflect.DeepEqual(normalizeDefs(prev.Servers), normalizeDefs(servers)) {
-			keep = servers
+			// The label is data the Console reads: a write that fails is reported, unlike the
+			// stamp below, which only keeps the set from looking stale.
+			return false, writeTenantCache(servers, fetchedAt)
 		}
-		_ = writeTenantCache(keep, fetchedAt)
+		_ = writeTenantCache(prev.Servers, fetchedAt)
 		return false, nil
 	}
 	if err := writeTenantCache(servers, fetchedAt); err != nil {

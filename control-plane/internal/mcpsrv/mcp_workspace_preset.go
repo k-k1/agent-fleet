@@ -192,27 +192,30 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 		byName[strings.ToLower(row.Name)] = row
 	}
 	clientID := defs[0].OAuthClient.ClientID
-	var targets []store.MCPGroupLabelTarget
-	known, matched := 0, 0
 	requested := make(map[string]bool, len(defs))
 	for _, def := range defs {
 		requested[strings.ToLower(def.Name)] = true
 	}
+	// again holds while every requested service is an earlier run's row and no other service is a
+	// row of that same run (same address, Google issuer and client): another client's rows are not
+	// this selection's business, a same-client service that was not requested makes it a subset.
+	var targets []store.MCPGroupLabelTarget
+	again := true
 	for _, svc := range workspaceMCPServices {
 		old, ok := byName[strings.ToLower(svc.Name)]
-		if !ok {
-			continue
+		same := ok && old.Auth == mcpAuthOAuth && old.URL == svc.URL && old.OAuthIssuer == googleWorkspaceIssuer && old.OAuthClientID == clientID
+		if requested[strings.ToLower(svc.Name)] {
+			again = again && same
+		} else if same {
+			again = false
 		}
-		known++
-		if old.Auth == mcpAuthOAuth && old.URL == svc.URL && old.OAuthIssuer == googleWorkspaceIssuer &&
-			old.OAuthClientID == clientID && requested[strings.ToLower(svc.Name)] {
-			matched++
-			if old.GroupLabel == "" {
-				targets = append(targets, store.MCPGroupLabelTarget{ID: old.ID, URL: old.URL, OAuthClientID: old.OAuthClientID, Label: googleWorkspaceGroupLabel})
-			}
+		if same && requested[strings.ToLower(svc.Name)] {
+			targets = append(targets, store.MCPGroupLabelTarget{
+				ID: old.ID, Name: old.Name, URL: old.URL, OAuthIssuer: old.OAuthIssuer, OAuthClientID: old.OAuthClientID,
+				Had: old.GroupLabel, Label: googleWorkspaceGroupLabel,
+			})
 		}
 	}
-	again := matched > 0 && matched == known && matched == len(defs)
 	now := store.NowTS()
 	rows := make([]store.MCPServerRow, 0, len(defs))
 	for _, def := range defs {
@@ -242,7 +245,7 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	if again && len(targets) > 0 {
+	if again && labelsMissing(targets) {
 		ok, err := a.store.LabelMCPServers(ctx, tenant.ID, targets)
 		if err != nil {
 			writeAPIErr(w, mcpServerWriteError(err))
@@ -253,6 +256,9 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 			return
 		}
 		for _, t := range targets {
+			if t.Had != "" {
+				continue
+			}
 			if row, found, err := a.store.GetMCPServer(ctx, tenant.ID, t.ID); err == nil && found {
 				a.recordMCPUpsert(ctx, ident, row, nil)
 			}
@@ -262,4 +268,14 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 		a.recordMCPUpsert(ctx, ident, row, nil)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"created": len(rows)})
+}
+
+// labelsMissing: some target still lacks its label (a re-apply over fully labeled rows writes nothing).
+func labelsMissing(targets []store.MCPGroupLabelTarget) bool {
+	for _, t := range targets {
+		if t.Had == "" {
+			return true
+		}
+	}
+	return false
 }

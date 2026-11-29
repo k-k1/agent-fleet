@@ -793,6 +793,7 @@ func (a ServerAPI) AdminUpsert(w http.ResponseWriter, r *http.Request) {
 	} else {
 		row.CreatedBy = stored.CreatedBy
 		row.CreatedAt = stored.CreatedAt
+		row.KeepGroupLabel = keepGroupLabel(b, stored)
 		err = a.store.UpdateMCPServer(r.Context(), row)
 	}
 	if err != nil {
@@ -933,10 +934,16 @@ func groupLabelFor(b mcpServerBody, stored *store.MCPServerRow) string {
 	if b.GroupLabel != nil {
 		return strings.TrimSpace(*b.GroupLabel)
 	}
-	if stored != nil {
-		return stored.GroupLabel
+	if stored != nil && stored.Auth == mcpAuthOAuth {
+		return stored.GroupLabel // the response's best view; the UPDATE keeps the column itself (keepGroupLabel)
 	}
 	return ""
+}
+
+// keepGroupLabel: an OAuth save of an OAuth row that sent no label leaves the column to the database,
+// so a label another admin saved after this handler read the row is not put back.
+func keepGroupLabel(b mcpServerBody, stored *store.MCPServerRow) bool {
+	return b.GroupLabel == nil && b.Auth == mcpAuthOAuth && stored != nil && stored.Auth == mcpAuthOAuth
 }
 
 func labelPtr(s string) *string {
