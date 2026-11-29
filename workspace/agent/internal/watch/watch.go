@@ -97,6 +97,12 @@ type SubjectView struct {
 	// time when the source leaves it zero; a source that reuses a cached answer (Bitbucket) says
 	// when that answer was read, so a cache hit does not make an old view look new.
 	ReadAt time.Time `json:"read_at,omitempty"`
+	// Head is the commit the checks and the mergeability were read for ("" for a merged or closed
+	// PR, or a source that does not say). The Control Plane keeps CI per head.
+	Head string `json:"head,omitempty"`
+	// MergeUnread says the answer had no mergeability at all (not GitHub's null, "still
+	// computing"): Merge is then no reading of the pull request.
+	MergeUnread bool `json:"merge_unread,omitempty"`
 	// Stale says part of the view (CI or merge state) could not be refreshed on this read and is
 	// what an earlier read saw.
 	Stale bool `json:"stale,omitempty"`
@@ -114,6 +120,12 @@ type ViewChecks struct {
 	Pending int    `json:"pending,omitempty"`
 	Failed  int    `json:"failed,omitempty"`
 	Partial bool   `json:"partial,omitempty"`
+	// Observed is, on a partial read only, how many checks were actually counted (Total adds the
+	// unread ones), so the counts of a partial read can be told as a lower bound.
+	Observed int `json:"observed,omitempty"`
+	// Unverified says the answer behind the counts was not whole (a missing array or count, an
+	// entry without a status or a conclusion): a state of "passed" or "" is then no confirmation.
+	Unverified bool `json:"unverified,omitempty"`
 }
 
 // Resolved is what Resolve made of a reference.

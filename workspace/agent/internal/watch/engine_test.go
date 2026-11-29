@@ -648,3 +648,39 @@ func TestAnotherErrorBetweenGoneReadsRestartsTheConfirmation(t *testing.T) {
 		t.Fatalf("a good read did not reset: %v", sink.told)
 	}
 }
+
+// #5503: OnRead hears of every successful read that made a view, with how long ago the read
+// began, and of nothing else (a failed read, or a source with no view).
+func TestOnReadReportsViewsOfSuccessfulReadsWithTheirAge(t *testing.T) {
+	src := &fakeSource{hint: Hint{After: time.Minute, View: &SubjectView{Title: "t", State: ViewOpen, Head: "abc"}}}
+	e, _, c := newTestEngine(src, &fakeSink{answer: Ready})
+	type seen struct {
+		source string
+		id     SubjectID
+		v      SubjectView
+		age    time.Duration
+	}
+	var got []seen
+	e.OnRead = func(source string, id SubjectID, v SubjectView, age time.Duration) {
+		got = append(got, seen{source, id, v, age})
+	}
+	if _, err := e.Subscribe(context.Background(), Request{Owner: "a", Source: "fake", Ref: "o/r#1", Types: []string{"pr.checks.*"}}); err != nil {
+		t.Fatal(err)
+	}
+	src.onPoll = func() { c.t = c.t.Add(3 * time.Second) } // the provider answers 3 s after the read began
+	e.Tick(context.Background())
+	if len(got) != 1 || got[0].source != "fake" || got[0].id != "fake:o/r#1" || got[0].v.Head != "abc" || got[0].age < 3*time.Second {
+		t.Fatalf("OnRead = %+v, want one report of the view with an age of at least 3s", got)
+	}
+	// A failed read, and a read with no view, report nothing.
+	got = nil
+	src.err = errors.New("boom")
+	c.t = c.t.Add(time.Hour)
+	e.Tick(context.Background())
+	src.err, src.hint.View = nil, nil
+	c.t = c.t.Add(time.Hour)
+	e.Tick(context.Background())
+	if len(got) != 0 {
+		t.Fatalf("OnRead = %+v after a failed read and a view-less one", got)
+	}
+}

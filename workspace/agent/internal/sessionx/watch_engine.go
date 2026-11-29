@@ -89,6 +89,7 @@ func watchEngine() *watch.Engine {
 			watch.NewBitbucketPipelines(bitbucketAuth, renewBitbucketAuth), &watch.FleetSource{Fleet: watchFleet{}})
 		watchEngineInst.SetWaker(cpWaker{})
 		watchEngineInst.Barred = watchBarred
+		watchEngineInst.OnRead = watchReads().observe
 		watchEngineInst.Dynamic = watchMCPSources().Lookup
 	})
 	return watchEngineInst

@@ -1151,6 +1151,9 @@ func (d watchDeps) VerifyBridge(ctx context.Context, signKey []byte, token strin
 func (d watchDeps) SigningRoot() []byte       { return d.m.tokenSigningRoot() }
 func (d watchDeps) PublicBaseURL() string     { return d.m.publicBaseURL }
 func (d watchDeps) AgentClient() *http.Client { return agentHTTPClient }
+func (d watchDeps) RecordPRRead(ctx context.Context, membershipID, key string, r watchingress.PRRead, readAt time.Time) (int64, error) {
+	return recordWatchPRRead(ctx, d.m.store, membershipID, key, r, readAt)
+}
 func (d watchDeps) AgentEndpoint(ws store.Workspace) (string, string) {
 	rt := d.m.runtimeFor(ws, noSecretKeys)
 	if rt == nil {

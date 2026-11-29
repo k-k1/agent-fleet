@@ -21,7 +21,7 @@ func TestSummarizeChecksCountsSharedCases(t *testing.T) {
 			if err := json.Unmarshal(tc.StatusBody(), &st); err != nil {
 				t.Fatal(err)
 			}
-			v := summarizeChecks(runs, st).view(0)
+			v := summarizeChecks(runs, st).view(0, false)
 			if v.Total != tc.Want.Total || v.Pending != tc.Want.Pending || v.Failed != tc.Want.Failed || v.Partial {
 				t.Errorf("watch = %+v, want total=%d pending=%d failed=%d", v, tc.Want.Total, tc.Want.Pending, tc.Want.Failed)
 			}
@@ -68,8 +68,10 @@ func TestGitHubPollEventsKeepTheirExactMatchWhileCountsAreShared(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeGitHub()
 			f.bodies[pullPath] = openPull(boolp(true), "clean")
-			f.bodies[runsPath] = map[string]any{"total_count": len(tc.runs), "check_runs": tc.runs}
-			f.bodies[statusPath] = map[string]any{"total_count": len(tc.statuses), "statuses": tc.statuses}
+			// An absent list is an empty array in a real answer: null is a defective one (Unverified).
+			runs, statuses := append([]any{}, tc.runs...), append([]any{}, tc.statuses...)
+			f.bodies[runsPath] = map[string]any{"total_count": len(runs), "check_runs": runs}
+			f.bodies[statusPath] = map[string]any{"total_count": len(statuses), "statuses": statuses}
 			f.bodies[reviewsPath] = []any{}
 			g := newTestGitHub(t, f)
 			evs, _, hint, err := g.Poll(context.Background(), "github:o/r#7", nil, nil)

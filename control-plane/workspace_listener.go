@@ -79,6 +79,7 @@ var workspaceRoutes = map[string]bool{
 	// Watch ingress registration and hooks (AF_WATCH_TOKEN). /webhooks/* is for providers, not
 	// workspaces, and is not listed.
 	"PUT /internal/watch-subjects":      true,
+	"POST /internal/watch-reads":        true,
 	"GET /internal/watch-hooks":         true,
 	"POST /internal/watch-hooks":        true,
 	"DELETE /internal/watch-hooks/{id}": true,

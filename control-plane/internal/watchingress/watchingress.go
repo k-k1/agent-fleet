@@ -114,7 +114,10 @@ func newTokenBucket(rate, burst float64) *tokenBucket {
 	return &tokenBucket{rate: rate, burst: burst, tokens: burst}
 }
 
-func (b *tokenBucket) allow(now time.Time) bool {
+func (b *tokenBucket) allow(now time.Time) bool { return b.allowN(now, 1) }
+
+// allowN takes n tokens at once or none.
+func (b *tokenBucket) allowN(now time.Time, n int) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.last.IsZero() {
@@ -124,10 +127,10 @@ func (b *tokenBucket) allow(now time.Time) bool {
 		}
 	}
 	b.last = now
-	if b.tokens < 1 {
+	if b.tokens < float64(n) {
 		return false
 	}
-	b.tokens--
+	b.tokens -= float64(n)
 	return true
 }
 
@@ -150,7 +153,56 @@ type Deps interface {
 	AgentEndpoint(ws store.Workspace) (endpoint, token string)
 	// AgentClient sends the poke.
 	AgentClient() *http.Client
+	// RecordPRRead writes a watched pull request's read into the member's cached rail rows of
+	// that pull request (a key with no cached row writes nothing) and reports how many rows it
+	// changed. key is "owner/name#N", readAt the Control Plane's own time of the read.
+	RecordPRRead(ctx context.Context, membershipID, key string, r PRRead, readAt time.Time) (changed int64, err error)
 }
+
+// PRRead is one pull request as the Agent's watch source read it (POST /internal/watch-reads).
+// Only what the read saw: it carries no body, review text or token.
+type PRRead struct {
+	Subject string `json:"subject"`
+	Title   string `json:"title"`
+	// State is the watch view's: open, draft, merged or closed. Merge is mergeable, conflict or
+	// unknown, "" for a PR no longer open.
+	State  string `json:"state"`
+	Merge  string `json:"merge,omitempty"`
+	Checks struct {
+		// State is passed, failed, running or partial, "" when nothing ran. Partial says some checks were
+		// left unread, so the counts are what was observed and State no claim about the rest.
+		State   string `json:"state,omitempty"`
+		Total   int    `json:"total,omitempty"`
+		Pending int    `json:"pending,omitempty"`
+		Failed  int    `json:"failed,omitempty"`
+		Partial bool   `json:"partial,omitempty"`
+		// Observed is, on a partial read, how many checks were counted (Total adds unread ones).
+		Observed int `json:"observed,omitempty"`
+		// Unverified says the answer was not a whole list: no confirmation either way.
+		Unverified bool `json:"unverified,omitempty"`
+	} `json:"checks"`
+	Head string `json:"head,omitempty"`
+	// MergeUnread says the answer had no mergeability at all (not GitHub's null, "computing").
+	MergeUnread bool `json:"merge_unread,omitempty"`
+	// Stale says the CI or mergeability could not be refreshed on this read.
+	Stale bool `json:"stale,omitempty"`
+	// AgeMS is how long before the request left the Agent the read began, measured on the Agent's
+	// clock as a difference. The Control Plane stamps the read as its own now minus this and
+	// readTransitMargin, so the stamp is on the clock the refresh and live stamps are on and is never
+	// later than the read.
+	AgeMS int64 `json:"age_ms"`
+}
+
+// Bounds of POST /internal/watch-reads.
+const (
+	MaxReadsPerRequest = 20
+	maxReadAgeMS       = int64(10 * time.Minute / time.Millisecond)
+	// readTransitMargin is taken off every read's stamp for the request's own flight: the Agent
+	// gives a request 5 s, so a read is never stamped later than it was made, and a head read after
+	// it (a refresh that raced it) is not ordered behind it. Cost: a watch read loses a tie with a
+	// refresh that began within this margin of it, which the next read repairs.
+	readTransitMargin = 5 * time.Second
+)
 
 // Ingress is the state of the ingress.
 type Ingress struct {
@@ -189,6 +241,7 @@ func (wi *Ingress) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /webhooks/github", wi.handleApp)
 	mux.HandleFunc("POST /webhooks/hooks/{id}", wi.handleHook)
 	mux.HandleFunc("PUT /internal/watch-subjects", wi.withToken(wi.putSubjects))
+	mux.HandleFunc("POST /internal/watch-reads", wi.withToken(wi.postReads))
 	mux.HandleFunc("GET /internal/watch-hooks", wi.withToken(wi.listHooks))
 	mux.HandleFunc("POST /internal/watch-hooks", wi.withToken(wi.createHook))
 	mux.HandleFunc("DELETE /internal/watch-hooks/{id}", wi.withToken(wi.deleteHook))
@@ -467,6 +520,105 @@ func (wi *Ingress) putSubjects(w http.ResponseWriter, r *http.Request, mv store.
 	}
 	_ = wi.d.Store().SweepWatchSubjects(r.Context(), now.Format(time.RFC3339))
 	writeJSON(w, http.StatusOK, registeredResp{len(rows), int(SubjectTTL / time.Second)})
+}
+
+var (
+	readHeadRE    = regexp.MustCompile(`^[0-9a-fA-F]{1,64}$`)
+	readStates    = map[string]bool{"open": true, "draft": true, "merged": true, "closed": true}
+	readMerges    = map[string]bool{"": true, "mergeable": true, "conflict": true, "unknown": true}
+	readCheckSets = map[string]bool{"": true, "passed": true, "failed": true, "running": true, "partial": true}
+)
+
+// valid reports whether r is a read this endpoint accepts, and the "owner/name#N" key it names.
+// Only a GitHub pull request subject is taken: an Actions key or a Bitbucket subject is not a
+// read of the rail's GitHub rows.
+func (r PRRead) valid() (key string, ok bool) {
+	rest, isGH := strings.CutPrefix(r.Subject, "github:")
+	if !isGH || !webhookpoke.ValidSubject(r.Subject) || !strings.Contains(rest, "#") || strings.Contains(rest, "/runs/") {
+		return "", false
+	}
+	c := r.Checks
+	if strings.TrimSpace(r.Title) == "" || len(r.Title) > 1000 || !readStates[r.State] || !readMerges[r.Merge] ||
+		!readCheckSets[c.State] || c.Total < 0 || c.Pending < 0 || c.Failed < 0 || c.Observed < 0 ||
+		c.Total > 1_000_000 || c.Pending > 1_000_000 || c.Failed > 1_000_000 || c.Observed > c.Total ||
+		c.Pending+c.Failed > c.Total || (c.Observed > 0 && c.Pending+c.Failed > c.Observed) || (r.Head != "" && !readHeadRE.MatchString(r.Head)) ||
+		r.AgeMS < 0 {
+		return "", false
+	}
+	return rest, true
+}
+
+// readsResp: Accepted is how many reads changed a cached row. A read that changed none (no cached
+// row of that pull request yet, or every row newer than the read) is not counted, so the Agent
+// knows to offer it again.
+type readsResp struct {
+	Accepted int `json:"accepted"`
+}
+
+// postReads (POST /internal/watch-reads) takes the watch source's reads of the caller's watched
+// pull requests and writes them into the caller's cached rail rows. The Agent sends one only
+// when a read changed what the row shows, so the rate here is a guard, not the pacing.
+func (wi *Ingress) postReads(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	var in struct {
+		Reads []PRRead `json:"reads"`
+	}
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	// One JSON value and nothing after it: a second value or an unread tail is not a request.
+	if err := dec.Decode(&in); err != nil || dec.Decode(&struct{}{}) != io.EOF ||
+		len(in.Reads) == 0 || len(in.Reads) > MaxReadsPerRequest {
+		writeErr(w, &apiError{http.StatusBadRequest, "invalid", `body must be {"reads":[1 to 20 reads]}`})
+		return
+	}
+	// Every read is checked before any is written, so a bad one leaves nothing half applied.
+	keys := make([]string, len(in.Reads))
+	for i, rd := range in.Reads {
+		key, ok := rd.valid()
+		if !ok {
+			writeErr(w, &apiError{http.StatusBadRequest, "invalid_read", "a read is not a GitHub pull request view this endpoint accepts"})
+			return
+		}
+		keys[i] = key
+	}
+	// One token per read, not per request: twenty reads cost twenty writes.
+	if !wi.allowReads(mv.MembershipID, len(in.Reads)) {
+		tooMany(w)
+		return
+	}
+	now := wi.Now()
+	accepted := 0
+	for i, rd := range in.Reads {
+		if rd.AgeMS > maxReadAgeMS {
+			continue // too old to be worth ordering against anything
+		}
+		// Compared as integers: a huge age must not wrap when it becomes a Duration.
+		readAt := now.Add(-time.Duration(rd.AgeMS)*time.Millisecond - readTransitMargin)
+		changed, err := wi.d.RecordPRRead(r.Context(), mv.MembershipID, keys[i], rd, readAt)
+		if err != nil {
+			log.Printf("watch ingress: read of %s not written: %v", rd.Subject, err)
+			writeErr(w, internalErr(err))
+			return
+		}
+		if changed > 0 {
+			accepted++
+		}
+	}
+	writeJSON(w, http.StatusOK, readsResp{accepted})
+}
+
+// allowReads limits the reads one membership may post.
+func (wi *Ingress) allowReads(membershipID string, n int) bool {
+	wi.mu.Lock()
+	b, ok := wi.perKey["reads|"+membershipID]
+	if !ok {
+		if len(wi.perKey) > 10000 {
+			wi.perKey = map[string]*tokenBucket{}
+		}
+		b = newTokenBucket(5, 40)
+		wi.perKey["reads|"+membershipID] = b
+	}
+	wi.mu.Unlock()
+	return b.allowN(wi.Now(), n)
 }
 
 type hookWire struct {
