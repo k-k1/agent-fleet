@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import { t as tr, tCount } from "../../../lib/i18n/index.ts";
 import { DATETIME_FULL, fmtDateTime, relTime } from "../../../lib/intl.ts";
@@ -9,6 +9,7 @@ import { openWorkItemUrl } from "../../workitems/openUrl.ts";
 import { elapsedShort } from "./BackgroundShellsPanel.tsx";
 import { SessionRefLink } from "../../sessions/SessionRefLink.tsx";
 import { useSessionsStore } from "../../sessions/store.ts";
+import { PanelToggle, usePanelOpen } from "./PanelDisclosure.tsx";
 
 /** parseWatches keeps the well-formed entries of a messages payload's `watches`. */
 export function parseWatches(v: unknown): SessionWatch[] {
@@ -229,12 +230,15 @@ export function WatchesPanel({
   ending,
   onEnd,
   now: fixedNow,
+  session,
 }: {
   watches: SessionWatch[];
   ending: ReadonlySet<string>;
   onEnd?: (w: SessionWatch) => void;
   /** Pins the clock (tests). */
   now?: number;
+  /** Keys the remembered open/closed choice (af.mirror-watches-open.<session>). */
+  session?: string;
 }) {
   const askConfirm = useConfirm();
   // The dialog outlives the row: the watch may fire or end (or the panel unmount) while it is
@@ -249,6 +253,8 @@ export function WatchesPanel({
   }, []);
   const [tick, setTick] = useState(() => Date.now());
   const has = watches.length > 0;
+  const { open, toggle, listRef, toggleRef } = usePanelOpen("af.mirror-watches-open", session, watches.length);
+  const listId = useId();
   // The clock runs for a timer's countdown and for the "read N minutes ago" of a pull request.
   const timed = watches.some((w) => w.due || w.polledAt);
   useEffect(() => {
@@ -259,13 +265,23 @@ export function WatchesPanel({
   }, [timed, fixedNow]);
   if (!has) return null;
   const now = fixedNow ?? tick;
+  const attentionCount = watches.filter(needsAttention).length;
   return (
-    <div className="mirror-watches" role="status">
+    <div className={"mirror-watches" + (open ? "" : " collapsed")} role="status">
       <div className="mw-head">
-        <Icon name="eye" />
-        <span className="mw-msg">{tCount("mirror.watches", watches.length)}</span>
+        <PanelToggle
+          open={open}
+          onToggle={toggle}
+          controls={listId}
+          buttonRef={toggleRef}
+          icon="eye"
+          msgClass="mw-msg"
+          attention={attentionCount > 0 ? tCount("mirror.watches_attention", attentionCount) : undefined}
+        >
+          {tCount("mirror.watches", watches.length)}
+        </PanelToggle>
       </div>
-      <ul className="mw-items">
+      <ul className="mw-items" ref={listRef as React.RefObject<HTMLUListElement>} id={listId} hidden={!open}>
         {watches.map((w) => {
           const left = timeLeftMs(w, now);
           const href = safeWatchUrl(w.url);
@@ -370,6 +386,15 @@ export function WatchesPanel({
       </ul>
     </div>
   );
+}
+
+/** needsAttention: a watch whose source is failing, or a pull request whose latest read shows
+ *  failed CI or a conflict. A collapsed panel marks its header for these so a fold never hides
+ *  trouble. A merged or closed PR has nothing left to fail. */
+export function needsAttention(w: SessionWatch): boolean {
+  if (w.error) return true;
+  if (!isPullRequest(w.source) || w.state === "merged" || w.state === "closed") return false;
+  return w.checks?.state === "failed" || (w.checks?.failed ?? 0) > 0 || w.merge === "conflict";
 }
 
 /** seenTitle is the chips' tooltip: they are what the last read saw, so it says when that was,

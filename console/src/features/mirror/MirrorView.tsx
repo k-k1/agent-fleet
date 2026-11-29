@@ -755,12 +755,13 @@ function MirrorViewBody({
       {aboveComposer}
       <PendingPeersNotice items={pendingPeers} onDrop={(id) => void dropPendingPeer(id)} />
       {!readOnly && (
-        <BackgroundShellsPanel shells={st.bgShells} stopping={st.bgStopping} onStop={(sh) => void stopBackgroundShell(sh)} />
+        <BackgroundShellsPanel shells={st.bgShells} stopping={st.bgStopping} onStop={(sh) => void stopBackgroundShell(sh)} session={session} />
       )}
       <WatchesPanel
         watches={st.watches}
         ending={st.watchEnding}
         onEnd={readOnly ? undefined : (w) => void endWatch(w)}
+        session={session}
       />
       {!readOnly && <MirrorConfirmCards session={session} />}
       {!readOnly && <MirrorElicitCards session={session} />}
