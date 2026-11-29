@@ -100,6 +100,9 @@ type SubjectView struct {
 	// Head is the commit the checks and the mergeability were read for ("" for a merged or closed
 	// PR, or a source that does not say). The Control Plane keeps CI per head.
 	Head string `json:"head,omitempty"`
+	// MergeUnread says the answer had no mergeability at all (not GitHub's null, "still
+	// computing"): Merge is then no reading of the pull request.
+	MergeUnread bool `json:"merge_unread,omitempty"`
 	// Stale says part of the view (CI or merge state) could not be refreshed on this read and is
 	// what an earlier read saw.
 	Stale bool `json:"stale,omitempty"`

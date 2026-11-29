@@ -434,6 +434,13 @@ rail's cached rows too, with no provider call of its own:
 - Acknowledgement: the CP answers how many reads changed a row. The Agent records a view as sent
   only then, and offers an unapplied one again after 2 minutes (a PR not cached yet, a row that is
   newer), never on every poll and never not at all.
+- Held-back views are per view: an unapplied view waits 2 minutes only for itself, a different view
+  is sent at once, one that arrives while its subject is being sent is kept (the latest) and sent
+  afterwards, and a 2xx counts only with one valid acknowledgement of 0 or 1.
+- What the answer left out is not invented: a pull request without `mergeable` (null is "computing")
+  keeps the rail's mergeability, one without a head leaves CI unconfirmed, one without a state makes
+  no view. A defective check entry is left out of the numbers the rail gets (a lower bound), so a
+  valid failure beside it reads as 1 failed of 1, not 2 of 2; the events' fold is unchanged.
 - Labels have their own stamp (`labels_at`, migration 0183 / 0168): a view that does not see labels
   advances title and state and leaves labels, so a refresh or panel read that did see them lands
   whichever arrives last.

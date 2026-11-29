@@ -1129,7 +1129,7 @@ func liveOfWatchRead(r watchingress.PRRead) store.WorkItemLive {
 	live.KeepChecks = r.Stale || (partial && c.Failed == 0)
 	if !live.KeepChecks {
 		total := c.Total
-		if c.Partial {
+		if partial {
 			// The counts are a lower bound: not the unread ones as well.
 			total = max(c.Observed, c.Failed+c.Pending)
 		}
@@ -1144,7 +1144,7 @@ func liveOfWatchRead(r watchingress.PRRead) store.WorkItemLive {
 		}
 		live.Checks = encodeWorkItemChecks(workItemChecksDTO{State: state, Total: total, Failed: c.Failed, Pending: c.Pending})
 	}
-	live.KeepMergeable = r.Stale
+	live.KeepMergeable = r.Stale || r.MergeUnread
 	if !live.KeepMergeable {
 		live.Mergeable = map[string]string{"mergeable": "clean", "conflict": "conflict"}[r.Merge]
 		if live.Mergeable == "" {

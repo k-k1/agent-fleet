@@ -182,6 +182,8 @@ type PRRead struct {
 		Unverified bool `json:"unverified,omitempty"`
 	} `json:"checks"`
 	Head string `json:"head,omitempty"`
+	// MergeUnread says the answer had no mergeability at all (not GitHub's null, "computing").
+	MergeUnread bool `json:"merge_unread,omitempty"`
 	// Stale says the CI or mergeability could not be refreshed on this read.
 	Stale bool `json:"stale,omitempty"`
 	// AgeMS is how long before the request left the Agent the read began, measured on the Agent's
@@ -538,7 +540,8 @@ func (r PRRead) valid() (key string, ok bool) {
 	c := r.Checks
 	if strings.TrimSpace(r.Title) == "" || len(r.Title) > 1000 || !readStates[r.State] || !readMerges[r.Merge] ||
 		!readCheckSets[c.State] || c.Total < 0 || c.Pending < 0 || c.Failed < 0 || c.Observed < 0 ||
-		c.Total > 1_000_000 || c.Observed > c.Total || (r.Head != "" && !readHeadRE.MatchString(r.Head)) ||
+		c.Total > 1_000_000 || c.Pending > 1_000_000 || c.Failed > 1_000_000 || c.Observed > c.Total ||
+		c.Pending+c.Failed > c.Total || (c.Observed > 0 && c.Pending+c.Failed > c.Observed) || (r.Head != "" && !readHeadRE.MatchString(r.Head)) ||
 		r.AgeMS < 0 {
 		return "", false
 	}

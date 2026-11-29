@@ -188,16 +188,20 @@ type ghCached[T any] struct {
 }
 
 type ghPull struct {
-	Title          string `json:"title"`
-	State          string `json:"state"`
-	Merged         bool   `json:"merged"`
-	Draft          bool   `json:"draft"`
-	Mergeable      *bool  `json:"mergeable"`
-	MergeableState string `json:"mergeable_state"`
-	HTMLURL        string `json:"html_url"`
-	ClosedAt       string `json:"closed_at"`
-	MergedAt       string `json:"merged_at"`
-	Head           struct {
+	// MergeableMissing says the answer had no `mergeable` key (a truncated or foreign body): null
+	// is GitHub's own "still computing", a missing key is no answer about mergeability.
+	// Persisted with the cursor, so a 304 served from it keeps the verdict.
+	MergeableMissing bool   `json:"mergeable_missing,omitempty"`
+	Title            string `json:"title"`
+	State            string `json:"state"`
+	Merged           bool   `json:"merged"`
+	Draft            bool   `json:"draft"`
+	Mergeable        *bool  `json:"mergeable"`
+	MergeableState   string `json:"mergeable_state"`
+	HTMLURL          string `json:"html_url"`
+	ClosedAt         string `json:"closed_at"`
+	MergedAt         string `json:"merged_at"`
+	Head             struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
 	Base struct {
@@ -352,8 +356,7 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 		// Pages the read stopped short of (the page limit) may hold a failing or running check: the
 		// view says it is partial and never "passed", and counts only what it observed.
 		unread := max(0, runs.Total-len(runs.Runs)) + max(0, status.Total-len(status.Statuses))
-		checks = cs.view(unread)
-		checks.Unverified = runs.Defect || status.Defect
+		checks = cs.view(unread, runs.Defect || status.Defect)
 		switch {
 		case cs.pending:
 			busy, checksOK = true, false
@@ -377,6 +380,10 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 				events = append(events, ev("pr.checks.failed", version, sum, cs.failed))
 			}
 		}
+	}
+	if head == "" {
+		// No head to read checks for: the row's CI is unconfirmed, not "no CI".
+		checks = ViewChecks{Unverified: true}
 	}
 	pair := head + ":" + pr.Base.SHA
 	if pr.Mergeable != nil {
@@ -446,6 +453,10 @@ func (g *GitHub) Poll(ctx context.Context, subject SubjectID, raw json.RawMessag
 done:
 	out, _ := json.Marshal(cur)
 	hint := Hint{After: ghOpenAfter, PokeUnserved: unserved, View: ghOpenView(pr, checks)}
+	if pr.State != "open" {
+		// Neither merged nor closed nor open (the answer had no state): there is no row to show.
+		hint.View = nil
+	}
 	if busy {
 		hint.After = ghBusyAfter
 	}
@@ -456,7 +467,7 @@ done:
 // the answer, which is unknown and never "mergeable"; a false that is not "dirty" (blocked by
 // something other than a conflict) is not a conflict either.
 func ghOpenView(pr ghPull, checks ViewChecks) *SubjectView {
-	v := &SubjectView{Title: pr.Title, State: ViewOpen, Merge: MergeUnknown, Checks: checks, Head: pr.Head.SHA}
+	v := &SubjectView{Title: pr.Title, State: ViewOpen, Merge: MergeUnknown, Checks: checks, Head: pr.Head.SHA, MergeUnread: pr.MergeableMissing}
 	if pr.Draft {
 		v.State = ViewDraft
 	}
@@ -490,8 +501,12 @@ var failedConclusions = map[string]bool{
 // Widening the notification reading to cifold's (stale, expected, unknown or upper-case values)
 // would add or suppress events, so only the counts moved.
 type checkSummary struct {
-	total       int
-	counts      cifold.Counts
+	total  int
+	counts cifold.Counts
+	// seen is counts over the entries that were whole (a status, and a conclusion once completed;
+	// a state for a commit status): what the row's view can tell as a lower bound when the answer
+	// had a defective entry.
+	seen        cifold.Counts
 	pending     bool
 	failed      []DataItem
 	fingerprint string
@@ -509,6 +524,9 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 	for _, r := range runs.Runs {
 		cs.total++
 		cs.counts.Add(cifold.ClassifyRun(r.Status, r.Conclusion), 1)
+		if r.Status != "" && (r.Status != "completed" || r.Conclusion != "") {
+			cs.seen.Add(cifold.ClassifyRun(r.Status, r.Conclusion), 1)
+		}
 		if r.Status != "completed" {
 			cs.pending = true
 		} else if failedConclusions[r.Conclusion] {
@@ -519,6 +537,9 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 	for _, s := range st.Statuses {
 		cs.total++
 		cs.counts.Add(cifold.ClassifyStatus(s.State), 1)
+		if s.State != "" {
+			cs.seen.Add(cifold.ClassifyStatus(s.State), 1)
+		}
 		switch s.State {
 		case "pending":
 			cs.pending = true
@@ -536,19 +557,26 @@ func summarizeChecks(runs ghCheckRuns, st ghStatus) checkSummary {
 // view is the summary as a watch row shows it. A head with no check at all has no state: it must
 // not read as passed. Numbers and state come from the shared counts; a head that is failing and
 // still running stays "running" (the row says it is failing so far).
-func (cs checkSummary) view(unread int) ViewChecks {
-	v := ViewChecks{Total: cs.counts.Total + unread, Pending: cs.counts.Pending, Failed: cs.counts.Failed, Partial: unread > 0}
-	if unread > 0 {
-		v.Observed = cs.counts.Total
+//
+// defect says an entry of the answer was not whole: the numbers then count only the whole entries
+// (a lower bound), and the view is Unverified.
+func (cs checkSummary) view(unread int, defect bool) ViewChecks {
+	c := cs.counts
+	if defect {
+		c = cs.seen
+	}
+	v := ViewChecks{Total: c.Total + unread, Pending: c.Pending, Failed: c.Failed, Partial: unread > 0, Unverified: defect}
+	if unread > 0 || defect {
+		v.Observed = c.Total
 	}
 	switch {
-	case cs.counts.Pending > 0:
+	case c.Pending > 0:
 		v.State = ChecksRunning
-	case cs.counts.Failed > 0:
+	case c.Failed > 0:
 		v.State = ChecksFailed
 	case unread > 0:
 		v.State = ChecksPartial
-	case cs.counts.Total > 0:
+	case c.Total > 0:
 		v.State = ChecksPassed
 	}
 	return v
@@ -823,4 +851,31 @@ func rateLimitUntil(resp *http.Response, now time.Time) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+func (p *ghPull) UnmarshalJSON(b []byte) error {
+	type plain ghPull
+	var a struct {
+		plain
+		MergeableRaw json.RawMessage `json:"mergeable"`
+		Missing      bool            `json:"mergeable_missing"`
+	}
+	if err := json.Unmarshal(b, &a); err != nil {
+		return err
+	}
+	*p = ghPull(a.plain)
+	p.Mergeable, p.MergeableMissing = nil, a.Missing
+	switch {
+	case len(a.MergeableRaw) == 0:
+		p.MergeableMissing = true
+	case string(a.MergeableRaw) == "null":
+	default:
+		var v bool
+		if json.Unmarshal(a.MergeableRaw, &v) != nil {
+			p.MergeableMissing = true
+		} else {
+			p.Mergeable = &v
+		}
+	}
+	return nil
 }

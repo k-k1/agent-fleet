@@ -21,7 +21,7 @@ func TestSummarizeChecksCountsSharedCases(t *testing.T) {
 			if err := json.Unmarshal(tc.StatusBody(), &st); err != nil {
 				t.Fatal(err)
 			}
-			v := summarizeChecks(runs, st).view(0)
+			v := summarizeChecks(runs, st).view(0, false)
 			if v.Total != tc.Want.Total || v.Pending != tc.Want.Pending || v.Failed != tc.Want.Failed || v.Partial {
 				t.Errorf("watch = %+v, want total=%d pending=%d failed=%d", v, tc.Want.Total, tc.Want.Pending, tc.Want.Failed)
 			}

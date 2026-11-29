@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -44,25 +45,32 @@ const (
 )
 
 type watchReadWire struct {
-	Subject string           `json:"subject"`
-	Title   string           `json:"title"`
-	State   string           `json:"state"`
-	Merge   string           `json:"merge,omitempty"`
-	Checks  watch.ViewChecks `json:"checks"`
-	Head    string           `json:"head,omitempty"`
-	Stale   bool             `json:"stale,omitempty"`
-	AgeMS   int64            `json:"age_ms"`
+	Subject     string           `json:"subject"`
+	Title       string           `json:"title"`
+	State       string           `json:"state"`
+	Merge       string           `json:"merge,omitempty"`
+	Checks      watch.ViewChecks `json:"checks"`
+	Head        string           `json:"head,omitempty"`
+	Stale       bool             `json:"stale,omitempty"`
+	MergeUnread bool             `json:"merge_unread,omitempty"`
+	AgeMS       int64            `json:"age_ms"`
 }
 
 type watchReadSender struct {
-	mu       sync.Mutex
-	sent     map[string]string // subject -> fingerprint of the view the Control Plane last applied
-	retryAt  map[string]time.Time
-	inflight map[string]bool
+	mu   sync.Mutex
+	sent map[string]string // subject -> fingerprint of the view the Control Plane last applied
+	// retry holds, per subject, the view the Control Plane did not apply and when to offer exactly
+	// that view again. A different view is not held back by it.
+	retry map[string]watchReadRetry
+	// inflight is the fingerprint being sent per subject. A different view that arrives meanwhile
+	// is kept (the latest only) and handled when the send is over, so it is not lost.
+	inflight map[string]string
+	queued   map[string]watchReadQueued
 	offUntil time.Time
 	now      func() time.Time
 	// post sends one read and returns the HTTP status (0 when none was made) and how many reads the
-	// Control Plane applied to a row.
+	// Control Plane applied to a row (0 or 1 for one read). An answer that is not a whole, valid
+	// acknowledgement is an error.
 	post func(ctx context.Context, r watchReadWire) (status, applied int, err error)
 	// beforeSend, for tests, runs just before the age is measured.
 	beforeSend func()
@@ -70,8 +78,21 @@ type watchReadSender struct {
 	wg sync.WaitGroup
 }
 
+type watchReadRetry struct {
+	fp string
+	at time.Time
+}
+
+type watchReadQueued struct {
+	source  string
+	subject watch.SubjectID
+	view    watch.SubjectView
+	started time.Time
+}
+
 func newWatchReadSender() *watchReadSender {
-	return &watchReadSender{sent: map[string]string{}, retryAt: map[string]time.Time{}, inflight: map[string]bool{}, now: time.Now, post: postWatchRead}
+	return &watchReadSender{sent: map[string]string{}, retry: map[string]watchReadRetry{}, inflight: map[string]string{},
+		queued: map[string]watchReadQueued{}, now: time.Now, post: postWatchRead}
 }
 
 // observe is the engine's OnRead hook.
@@ -83,17 +104,30 @@ func (s *watchReadSender) observe(source string, subject watch.SubjectID, v watc
 	// ReadAt is the engine's own stamp and changes on every read: left out of the fingerprint.
 	fpView := v
 	fpView.ReadAt = time.Time{}
-	fp, _ := json.Marshal(fpView)
+	fpb, _ := json.Marshal(fpView)
+	fp := string(fpb)
+	started := s.now().Add(-age)
 	s.mu.Lock()
-	if now := s.now(); now.Before(s.offUntil) || now.Before(s.retryAt[key]) || s.inflight[key] || s.sent[key] == string(fp) {
+	now := s.now()
+	if now.Before(s.offUntil) || s.sent[key] == fp {
 		s.mu.Unlock()
 		return
 	}
-	s.inflight[key] = true
+	if r, ok := s.retry[key]; ok && r.fp == fp && now.Before(r.at) {
+		s.mu.Unlock()
+		return
+	}
+	if cur, busy := s.inflight[key]; busy {
+		if cur != fp {
+			s.queued[key] = watchReadQueued{source, subject, v, started}
+		}
+		s.mu.Unlock()
+		return
+	}
+	s.inflight[key] = fp
 	s.mu.Unlock()
-	started := s.now().Add(-age)
 	wire := watchReadWire{Subject: key, Title: v.Title, State: v.State, Merge: v.Merge, Checks: v.Checks,
-		Head: v.Head, Stale: v.Stale}
+		Head: v.Head, Stale: v.Stale, MergeUnread: v.MergeUnread}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -105,26 +139,34 @@ func (s *watchReadSender) observe(source string, subject watch.SubjectID, v watc
 		wire.AgeMS = max(s.now().Sub(started).Milliseconds(), 0) // measured as the request leaves
 		status, applied, err := s.post(ctx, wire)
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		delete(s.inflight, key)
 		switch {
 		case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
 			s.offUntil = s.now().Add(watchReadsOffFor)
 		case status >= 200 && status < 300 && err == nil && applied > 0:
 			if len(s.sent) >= watchReadsRememberN {
-				s.sent, s.retryAt = map[string]string{}, map[string]time.Time{}
+				s.sent, s.retry = map[string]string{}, map[string]watchReadRetry{}
 			}
-			s.sent[key] = string(fp)
-			delete(s.retryAt, key)
-		case status >= 200 && status < 300 && err == nil:
-			// Accepted but nothing changed (no cached row yet, or the row is newer): ask again later.
-			if len(s.retryAt) >= watchReadsRememberN {
-				s.retryAt = map[string]time.Time{}
+			s.sent[key] = fp
+			delete(s.retry, key)
+		case status >= 200 && status < 300:
+			// Answered but not applied (no cached row yet, the row is newer, or the answer was not a
+			// valid acknowledgement): offer this view again later, not on every poll.
+			if len(s.retry) >= watchReadsRememberN {
+				s.retry = map[string]watchReadRetry{}
 			}
-			s.retryAt[key] = s.now().Add(watchReadsRetryAfter)
+			s.retry[key] = watchReadRetry{fp, s.now().Add(watchReadsRetryAfter)}
+		}
+		q, hasQ := s.queued[key]
+		delete(s.queued, key)
+		s.mu.Unlock()
+		if hasQ {
+			s.observe(q.source, q.subject, q.view, max(s.now().Sub(q.started), 0))
 		}
 	}()
 }
+
+var errBadWatchReadAck = errors.New("the control plane's answer to a watch read was not a valid acknowledgement")
 
 // postWatchRead makes one request. Without the bridge (no public URL or no token) it does nothing
 // and reports status 0.
@@ -145,10 +187,20 @@ func postWatchRead(ctx context.Context, r watchReadWire) (status, applied int, e
 		return 0, 0, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return resp.StatusCode, 0, nil
+	}
+	// A 2xx counts only with a whole, valid acknowledgement: one JSON value, nothing after it, and
+	// accepted 0 or 1 for the one read sent.
 	var ack struct {
 		Accepted int `json:"accepted"`
 	}
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&ack)
+	dec := json.NewDecoder(io.LimitReader(resp.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&ack); err != nil || dec.Decode(&struct{}{}) != io.EOF || ack.Accepted < 0 || ack.Accepted > 1 {
+		return resp.StatusCode, 0, errBadWatchReadAck
+	}
 	return resp.StatusCode, ack.Accepted, nil
 }
 

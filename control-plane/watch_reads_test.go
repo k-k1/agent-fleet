@@ -204,11 +204,12 @@ func TestLiveOfWatchRead(t *testing.T) {
 		}), "open", `{"state":"failure","total":2,"failed":1,"pending":1}`, "clean", false, false, true},
 		"unverified": {read(func(r *watchingress.PRRead) { r.Checks.State, r.Checks.Total, r.Checks.Unverified = "", 0, true }), "open", "", "clean", true, false, true},
 		"unverified but red": {read(func(r *watchingress.PRRead) { r.Checks.State, r.Checks.Failed, r.Checks.Unverified = "failed", 1, true }),
-			"open", `{"state":"failure","total":3,"failed":1,"pending":0}`, "clean", false, false, true},
-		"computing": {read(func(r *watchingress.PRRead) { r.Merge = "unknown" }), "open", passed, "unknown", false, false, true},
-		"conflict":  {read(func(r *watchingress.PRRead) { r.Merge = "conflict" }), "open", passed, "conflict", false, false, true},
-		"merged":    {read(func(r *watchingress.PRRead) { r.State, r.Merge, r.Head = "merged", "", "" }), "done", "", "", false, false, true},
-		"closed":    {read(func(r *watchingress.PRRead) { r.State = "closed" }), "done", "", "", false, false, true},
+			"open", `{"state":"failure","total":1,"failed":1,"pending":0}`, "clean", false, false, true},
+		"mergeability not read": {read(func(r *watchingress.PRRead) { r.Merge, r.MergeUnread = "unknown", true }), "open", passed, "", false, true, true},
+		"computing":             {read(func(r *watchingress.PRRead) { r.Merge = "unknown" }), "open", passed, "unknown", false, false, true},
+		"conflict":              {read(func(r *watchingress.PRRead) { r.Merge = "conflict" }), "open", passed, "conflict", false, false, true},
+		"merged":                {read(func(r *watchingress.PRRead) { r.State, r.Merge, r.Head = "merged", "", "" }), "done", "", "", false, false, true},
+		"closed":                {read(func(r *watchingress.PRRead) { r.State = "closed" }), "done", "", "", false, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := liveOfWatchRead(tc.r)
@@ -227,15 +228,18 @@ func TestWatchReadsRejectBadInputAndOtherSources(t *testing.T) {
 	f := newWIFixture(t, "")
 	a := f.member("t1", "a@t1.example", "running")
 	for name, body := range map[string]string{
-		"bitbucket subject": strings.Replace(watchReadPassed, "github:acme/web#7", "bitbucket:acme/web#7", 1),
-		"actions run":       strings.Replace(watchReadPassed, "github:acme/web#7", "github:acme/web/runs/55", 1),
-		"bad state":         strings.Replace(watchReadPassed, `"open"`, `"gone"`, 1),
-		"negative age":      strings.Replace(watchReadPassed, `"age_ms":200`, `"age_ms":-1`, 1),
-		"bad head":          strings.Replace(watchReadPassed, "ABCDEF1234567890", "../x", 1),
-		"no title":          strings.Replace(watchReadPassed, `"watched"`, `""`, 1),
-		"unknown field":     strings.Replace(watchReadPassed, `"head"`, `"extra":1,"head"`, 1),
-		"empty":             `{"reads":[]}`,
-		"too many":          `{"reads":[` + strings.Repeat(strings.TrimSuffix(strings.TrimPrefix(watchReadPassed, `{"reads":[`), `]}`)+",", 21) + `{}]}`,
+		"bitbucket subject":             strings.Replace(watchReadPassed, "github:acme/web#7", "bitbucket:acme/web#7", 1),
+		"actions run":                   strings.Replace(watchReadPassed, "github:acme/web#7", "github:acme/web/runs/55", 1),
+		"bad state":                     strings.Replace(watchReadPassed, `"open"`, `"gone"`, 1),
+		"negative age":                  strings.Replace(watchReadPassed, `"age_ms":200`, `"age_ms":-1`, 1),
+		"bad head":                      strings.Replace(watchReadPassed, "ABCDEF1234567890", "../x", 1),
+		"no title":                      strings.Replace(watchReadPassed, `"watched"`, `""`, 1),
+		"unknown field":                 strings.Replace(watchReadPassed, `"head"`, `"extra":1,"head"`, 1),
+		"failed over total":             strings.Replace(watchReadPassed, `"total":3`, `"total":1,"failed":2`, 1),
+		"pending and failed over total": strings.Replace(watchReadPassed, `"total":3`, `"total":3,"pending":2,"failed":2`, 1),
+		"huge counts":                   strings.Replace(watchReadPassed, `"total":3`, `"total":3,"pending":9223372036854775807,"failed":9223372036854775807`, 1),
+		"empty":                         `{"reads":[]}`,
+		"too many":                      `{"reads":[` + strings.Repeat(strings.TrimSuffix(strings.TrimPrefix(watchReadPassed, `{"reads":[`), `]}`)+",", 21) + `{}]}`,
 	} {
 		if w := f.postReads(a, "", body); w.Code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want 400", name, w.Code)

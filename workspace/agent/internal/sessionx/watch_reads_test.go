@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -136,5 +137,107 @@ func TestWatchReadSenderMeasuresTheAgeWhenTheRequestLeaves(t *testing.T) {
 	s.wg.Wait()
 	if p.n() != 1 || p.got[0].AgeMS < 5500 {
 		t.Fatalf("posts = %+v, want an age of at least 5500 ms (1.5 s old when observed plus the 4 s wait)", p.got)
+	}
+}
+
+// #5503 review round 2: a held-back (unapplied) view does not hold back a different one, and a
+// view that arrives while its subject is being sent is kept and sent afterwards.
+func TestWatchReadSenderKeepsADifferentViewAfterAnUnappliedOne(t *testing.T) {
+	p := &readPosts{status: http.StatusOK, applied: 0}
+	s, _ := newTestReadSender(p)
+	const sub = "github:acme/web#7"
+	s.observe("github", sub, view(watch.ChecksRunning), 0) // not cached yet: unapplied, held back for 2 min
+	s.wg.Wait()
+	p.mu.Lock()
+	p.applied = 1
+	p.mu.Unlock()
+	closed := watch.SubjectView{Title: "t", State: watch.ViewClosed}
+	s.observe("github", sub, closed, 0) // the cache is in, the PR closed: a different view goes at once
+	s.wg.Wait()
+	if p.n() != 2 || p.got[1].State != watch.ViewClosed {
+		t.Fatalf("posts = %+v, want the closed view sent without waiting for the pause", p.got)
+	}
+}
+
+func TestWatchReadSenderSendsTheLatestViewThatArrivedDuringASend(t *testing.T) {
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var got []string
+	s, _ := newTestReadSender(&readPosts{})
+	s.post = func(_ context.Context, r watchReadWire) (int, int, error) {
+		mu.Lock()
+		got = append(got, r.Checks.State)
+		first := len(got) == 1
+		mu.Unlock()
+		if first {
+			<-release
+		}
+		return http.StatusOK, 1, nil
+	}
+	const sub = "github:acme/web#7"
+	s.observe("github", sub, view(watch.ChecksRunning), 0)
+	for i := 0; i < 50; i++ { // wait until the first send is in flight
+		mu.Lock()
+		n := len(got)
+		mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.observe("github", sub, view(watch.ChecksFailed), 0) // overtaken by the next one
+	s.observe("github", sub, view(watch.ChecksPassed), 0)
+	close(release)
+	s.wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || got[1] != watch.ChecksPassed {
+		t.Fatalf("sent states = %v, want running then only the latest, passed", got)
+	}
+}
+
+// Through HTTP: only a whole, valid acknowledgement of 0 or 1 counts, and a bad one is never
+// recorded as applied.
+func TestWatchReadAckIsValidatedThroughHTTP(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	t.Setenv("AF_CP_BASE_URL", srv.URL)
+	t.Setenv("AF_WATCH_TOKEN", "afw_x")
+	for name, tc := range map[string]struct {
+		body    string
+		applied int
+		bad     bool
+	}{
+		"applied":        {`{"accepted":1}`, 1, false},
+		"not applied":    {`{"accepted":0}`, 0, false},
+		"duplicate key":  {`{"accepted":1,"accepted":"bad"}`, 0, true},
+		"too many":       {`{"accepted":2}`, 0, true},
+		"negative":       {`{"accepted":-1}`, 0, true},
+		"trailing value": {`{"accepted":1} {"accepted":1}`, 0, true},
+		"unknown field":  {`{"accepted":1,"x":1}`, 0, true},
+		"not JSON":       {`ok`, 0, true},
+		"empty":          {``, 0, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body = tc.body
+			status, applied, err := postWatchRead(context.Background(), watchReadWire{Subject: "github:acme/web#7"})
+			if status != http.StatusOK || applied != tc.applied || (err != nil) != tc.bad {
+				t.Fatalf("status=%d applied=%d err=%v, want 200 / %d / bad=%v", status, applied, err, tc.applied, tc.bad)
+			}
+		})
+	}
+	// A sender over the real post: a bad acknowledgement leaves nothing in sent, so the view is offered again.
+	body = `{"accepted":1,"accepted":"bad"}`
+	s := newWatchReadSender()
+	s.observe("github", "github:acme/web#7", view(watch.ChecksPassed), 0)
+	s.wg.Wait()
+	s.mu.Lock()
+	n := len(s.sent)
+	s.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("a bad acknowledgement was recorded as applied")
 	}
 }
