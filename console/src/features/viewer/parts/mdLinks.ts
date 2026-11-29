@@ -68,14 +68,15 @@ async function openRepoTarget(
   onOpenDir?: (p: string) => void,
   onError?: (message: string) => void,
   openInNew = false,
-  onOpenImage?: (url: string, path: string) => void,
+  imageOpener?: () => ((url: string, path: string) => void) | undefined,
 ) {
   const type = await statRepoTarget(target.path, onError);
   if (!type) return;
   if (type === "dir") onOpenDir?.(target.path);
   // A plain click on a picture is a quick look (lightbox), not a pane; the caller passes
-  // onOpenImage only for that case, so a modified click still lands in the File pane.
-  else if (onOpenImage && imageFormat(target.path)) onOpenImage(downloadURL(target.path), target.path);
+  // imageOpener only for that case, so a modified click still lands in the File pane. Read
+  // after the stat so the latest callback wins, and absent means the File pane as before.
+  else if (imageFormat(target.path) && imageOpener?.()) imageOpener()!(downloadURL(target.path), target.path);
   else if (onOpenFile) onOpenFile(target.path, target.line, target.column, openInNew);
   else onError?.(t("view.cannot_open_from_here", { path: target.path }));
 }
@@ -90,7 +91,8 @@ export function wireLinks(
   onError?: (message: string) => void,
   openMenu?: OpenPathLinkMenu,
   preview?: PreviewLinkWiring,
-  onOpenImage?: (url: string, path: string) => void,
+  // The surface's lightbox, read at click time (see openRepoTarget).
+  imageOpener?: () => ((url: string, path: string) => void) | undefined,
 ) {
   el.querySelectorAll<HTMLAnchorElement>("a[href]").forEach((a) => {
     const href = a.getAttribute("href") || "";
@@ -146,14 +148,20 @@ export function wireLinks(
     a.classList.add("repo-link");
     const target = resolveMarkdownFileTarget(href, basePath, baseDir);
     if (target) {
-      a.title = target.line
-        ? t("view.open_in_pane_at_line", { path: target.path, line: target.line })
-        : t("view.open_in_pane", { path: target.path });
-      a.setAttribute("aria-label", t("view.open_in_pane_aria", { label: a.textContent || target.path }));
+      if (imageFormat(target.path) && imageOpener?.()) {
+        // A plain click shows the picture in the lightbox (it may still turn out to be a directory).
+        a.title = t("view.open_image", { path: target.path });
+        a.setAttribute("aria-label", t("view.open_image_aria", { label: a.textContent || target.path }));
+      } else {
+        a.title = target.line
+          ? t("view.open_in_pane_at_line", { path: target.path, line: target.line })
+          : t("view.open_in_pane", { path: target.path });
+        a.setAttribute("aria-label", t("view.open_in_pane_aria", { label: a.textContent || target.path }));
+      }
     }
     const openTarget = (openInNew: boolean, plain = false) => {
       const resolved = resolveMarkdownFileTarget(href, basePath, baseDir);
-      if (resolved) openRepoTarget(resolved, onOpenFile, onOpenDir, onError, openInNew, plain ? onOpenImage : undefined);
+      if (resolved) openRepoTarget(resolved, onOpenFile, onOpenDir, onError, openInNew, plain ? imageOpener : undefined);
       else onError?.(t("view.cannot_resolve_link", { href }));
     };
     // A context menu only where files can be opened from here (the shared view has no
@@ -185,7 +193,8 @@ export function wireLinks(
       if (menu?.clickSwallowed()) return; // the lift of the long press that opened the menu
       const mouse = e as MouseEvent;
       const modified = mouse.ctrlKey || mouse.metaKey;
-      openTarget(modified, !modified);
+      // Shift / Alt clicks were File-pane clicks before the lightbox existed; they stay so.
+      openTarget(modified, !modified && !mouse.shiftKey && !mouse.altKey);
     });
     a.addEventListener("auxclick", (e) => {
       if (e.button !== 1) return;

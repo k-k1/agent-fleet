@@ -245,8 +245,8 @@ export function MarkdownView({
       (message) => toast(message),
       hasPathMenu ? (target, x, y) => openPathMenuRef.current?.(target, x, y) : undefined,
       previewWiring,
-      // Absent on a surface without a lightbox, so its image links keep the File-pane route.
-      onOpenImageRef.current ? (url, path) => onOpenImageRef.current?.(url, path) : undefined,
+      // Read per click: absent on a surface without a lightbox, so its image links keep the File-pane route.
+      () => onOpenImageRef.current,
     );
     // Before the linkifiers: they skip anchors, so a loopback URL in backticks is claimed here.
     previewWiringRef.current = previewWiring;

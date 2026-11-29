@@ -95,6 +95,8 @@ export const viewer = {
   "view.preview_link.idle": "いまこのポートで待ち受けているものはありません。それでも開けます。",
   "view.preview_link.not_running": "ワークスペースが起動していないため、このポートは開けません。",
   "view.open_in_pane_aria": "{label}を別ペインで開く",
+  "view.open_image": "{path} を表示",
+  "view.open_image_aria": "{label}を表示",
   "view.reveal_in_files": "{path} をファイル一覧で表示",
   "view.cannot_resolve_link": "リンク先を解決できません: {href}",
   "view.cannot_load": "読み込めません",
