@@ -125,7 +125,7 @@ describe("tenant form: sign-in group name", () => {
     await click(button("OAuth"));
     expect(nameInput()?.value).toBe("");
     await click(button("Distribute"));
-    expect(bodyOfTenant(saved[0], "sales")).not.toHaveProperty("group_label");
+    expect(bodyOfTenant(saved[0], "sales").group_label).toBe("");
 
     await act(async () => {
       const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;

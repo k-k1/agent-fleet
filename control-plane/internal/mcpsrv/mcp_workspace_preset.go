@@ -113,6 +113,7 @@ func (b workspaceMCPRequest) definitions() ([]mcpServerBody, *APIError) {
 		requested[id] = true
 	}
 	var defs []mcpServerBody
+	presetLabel := googleWorkspaceGroupLabel
 	var scopes []string
 	seenScope := map[string]bool{}
 	for _, service := range workspaceMCPServices {
@@ -132,7 +133,7 @@ func (b workspaceMCPRequest) definitions() ([]mcpServerBody, *APIError) {
 		defs = append(defs, mcpServerBody{
 			Name: service.Name, Label: service.Label, URL: service.URL, Transport: "http",
 			Targets: mcpTargets{Assistant: true, Session: true}, Enabled: true,
-			Auth: mcpAuthOAuth, OAuthClient: client, Scopes: selectedScopes, GroupLabel: googleWorkspaceGroupLabel,
+			Auth: mcpAuthOAuth, OAuthClient: client, Scopes: selectedScopes, GroupLabel: &presetLabel,
 		})
 	}
 	if len(defs) != len(b.Services) {
@@ -179,26 +180,39 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	// Applying the preset again over definitions an earlier run wrote (same name, same address,
-	// OAuth) only fills in the group name they lack. Any other overlap stays the name conflict it
-	// always was, so a partly different selection is never half applied.
+	// Applying the preset again over the definitions an earlier run wrote only fills in the group
+	// name they lack. "The same run" is judged from the rows alone: the preset's services that exist
+	// now (same name, same address, OAuth, the same Google client) must be exactly the ones
+	// requested. A subset or superset, or a same-named row made by hand with another client or
+	// address, is not recognised and stays the name conflict it always was. A hand-made row that
+	// copies a preset's name, address and client is indistinguishable from the preset's own, and
+	// is labeled too.
 	byName := make(map[string]store.MCPServerRow, len(existing))
 	for _, row := range existing {
 		byName[strings.ToLower(row.Name)] = row
 	}
-	var unnamed []store.MCPServerRow
-	again := true
+	clientID := defs[0].OAuthClient.ClientID
+	var targets []store.MCPGroupLabelTarget
+	known, matched := 0, 0
+	requested := make(map[string]bool, len(defs))
 	for _, def := range defs {
-		old, ok := byName[strings.ToLower(def.Name)]
-		again = again && ok && old.Auth == mcpAuthOAuth && old.URL == def.URL
-		if again && old.GroupLabel == "" {
-			old.GroupLabel = def.GroupLabel
-			unnamed = append(unnamed, old)
+		requested[strings.ToLower(def.Name)] = true
+	}
+	for _, svc := range workspaceMCPServices {
+		old, ok := byName[strings.ToLower(svc.Name)]
+		if !ok {
+			continue
+		}
+		known++
+		if old.Auth == mcpAuthOAuth && old.URL == svc.URL && old.OAuthIssuer == googleWorkspaceIssuer &&
+			old.OAuthClientID == clientID && requested[strings.ToLower(svc.Name)] {
+			matched++
+			if old.GroupLabel == "" {
+				targets = append(targets, store.MCPGroupLabelTarget{ID: old.ID, URL: old.URL, OAuthClientID: old.OAuthClientID, Label: googleWorkspaceGroupLabel})
+			}
 		}
 	}
-	if !again {
-		unnamed = nil
-	}
+	again := matched > 0 && matched == known && matched == len(defs)
 	now := store.NowTS()
 	rows := make([]store.MCPServerRow, 0, len(defs))
 	for _, def := range defs {
@@ -213,7 +227,7 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 		row.ID, row.TenantID = store.NewID(), tenant.ID
 		row.Name, row.Label, row.URL, row.Transport = def.Name, def.Label, def.URL, def.Transport
 		row.Targets, row.Enabled, row.Auth, row.OAuthScopes = joinTargets(def.Targets), def.Enabled, def.Auth, joinScopes(def.Scopes)
-		row.GroupLabel = def.GroupLabel
+		row.GroupLabel = *def.GroupLabel
 		row.CreatedBy, row.CreatedAt, row.UpdatedAt = ident.Email, now, now
 		rows = append(rows, row)
 	}
@@ -228,14 +242,23 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 			return
 		}
 	}
-	for _, row := range unnamed {
-		row.UpdatedAt = now
-		if err := a.store.UpdateMCPServer(ctx, row); err != nil {
+	if again && len(targets) > 0 {
+		ok, err := a.store.LabelMCPServers(ctx, tenant.ID, targets)
+		if err != nil {
 			writeAPIErr(w, mcpServerWriteError(err))
 			return
 		}
+		if !ok {
+			writeAPIErr(w, &APIError{http.StatusConflict, codeMCPChanged, "a definition changed while the preset was applied; reload and try again"})
+			return
+		}
+		for _, t := range targets {
+			if row, found, err := a.store.GetMCPServer(ctx, tenant.ID, t.ID); err == nil && found {
+				a.recordMCPUpsert(ctx, ident, row, nil)
+			}
+		}
 	}
-	for _, row := range append(rows, unnamed...) {
+	for _, row := range rows {
 		a.recordMCPUpsert(ctx, ident, row, nil)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"created": len(rows)})

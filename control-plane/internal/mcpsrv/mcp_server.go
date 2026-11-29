@@ -70,6 +70,7 @@ const (
 	codeMCPElicitUnknown  = "mcp_elicitation_unknown"
 	codeMCPElicitOAuth    = "mcp_elicitation_oauth_only"
 	codeMCPGroupLabel     = "mcp_group_label_invalid"
+	codeMCPChanged        = "mcp_changed_meanwhile"
 )
 
 // mcpAuthOAuth marks a definition each member signs in to with OAuth (ADR 0119 decision 9). It
@@ -164,10 +165,11 @@ type mcpServerBody struct {
 	Elicitation string   `json:"elicitation,omitempty"`
 	// GroupLabel names the shared sign-in this OAuth server is in, e.g. "Google Workspace". Display
 	// only: the Agent groups by client, never by this text.
-	GroupLabel string `json:"group_label,omitempty"`
-	CreatedBy  string `json:"created_by,omitempty"`
-	CreatedAt  string `json:"created_at,omitempty"`
-	UpdatedAt  string `json:"updated_at,omitempty"`
+	// A body that omits it keeps the stored label; "" clears it.
+	GroupLabel *string `json:"group_label,omitempty"`
+	CreatedBy  string  `json:"created_by,omitempty"`
+	CreatedAt  string  `json:"created_at,omitempty"`
+	UpdatedAt  string  `json:"updated_at,omitempty"`
 }
 
 type mcpOAuthClientBody struct {
@@ -627,7 +629,7 @@ func rowToBody(row store.MCPServerRow, headers map[string]string) mcpServerBody 
 		TimeoutMS: row.TimeoutMS, Enabled: row.Enabled, UserSecret: row.UserSecret, Auth: row.Auth,
 		CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		OAuthClient: maskedOAuthClient(row), Scopes: distScopesOf(row), Elicitation: distElicitationOf(row),
-		GroupLabel: distGroupLabelOf(row),
+		GroupLabel: labelPtr(distGroupLabelOf(row)),
 	}
 }
 
@@ -777,7 +779,7 @@ func (a ServerAPI) AdminUpsert(w http.ResponseWriter, r *http.Request) {
 		Transport: "http", URL: strings.TrimSpace(b.URL), HeadersEnc: enc, KeyRef: keyRef,
 		Targets: joinTargets(b.Targets), Kinds: strings.Join(b.Kinds, ","), TimeoutMS: b.TimeoutMS,
 		Enabled: b.Enabled, UserSecret: b.UserSecret, Auth: b.Auth, OAuthScopes: joinScopes(b.Scopes),
-		Elicitation: b.Elicitation, GroupLabel: strings.TrimSpace(b.GroupLabel), UpdatedAt: store.NowTS(),
+		Elicitation: b.Elicitation, GroupLabel: groupLabelFor(b, stored), UpdatedAt: store.NowTS(),
 	}
 	if aerr := a.resolveOAuthClient(r.Context(), t.ID, b, stored, &row); aerr != nil {
 		writeAPIErr(w, aerr)
@@ -903,7 +905,10 @@ const maxGroupLabelRunes = 64
 // validGroupLabel refuses a label on a server with no sign-in (it would never be shown) and one that
 // is too long or holds a control character.
 func validGroupLabel(b mcpServerBody) *APIError {
-	label := strings.TrimSpace(b.GroupLabel)
+	label := ""
+	if b.GroupLabel != nil {
+		label = strings.TrimSpace(*b.GroupLabel)
+	}
 	if label == "" {
 		return nil
 	}
@@ -916,6 +921,29 @@ func validGroupLabel(b mcpServerBody) *APIError {
 			"a group name belongs to an OAuth server and is %d characters at most, without control characters", maxGroupLabelRunes)}
 	}
 	return nil
+}
+
+// groupLabelFor is the label a save stores: the body's, trimmed, when it sent one; otherwise what
+// the stored row has (an older Console or API client that never heard of the field must not clear
+// it by saving something else).
+func groupLabelFor(b mcpServerBody, stored *store.MCPServerRow) string {
+	if b.Auth != mcpAuthOAuth {
+		return ""
+	}
+	if b.GroupLabel != nil {
+		return strings.TrimSpace(*b.GroupLabel)
+	}
+	if stored != nil {
+		return stored.GroupLabel
+	}
+	return ""
+}
+
+func labelPtr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 // distGroupLabelOf hides a label left on a row whose authentication was changed away from OAuth.

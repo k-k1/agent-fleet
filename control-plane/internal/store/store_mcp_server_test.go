@@ -18,6 +18,7 @@ func TestMCPServerOAuthClientSQLite(t *testing.T) {
 	defer st.Close()
 	checkMCPServerOAuthClient(t, st)
 	t.Run("batch rollback", func(t *testing.T) { checkCreateMCPServersRollsBack(t, st) })
+	t.Run("label only", func(t *testing.T) { checkLabelMCPServers(t, st) })
 	t.Run("concurrent names", func(t *testing.T) { checkMCPServerConcurrentNames(t, st) })
 }
 
@@ -33,6 +34,7 @@ func TestMCPServerOAuthClientPostgres(t *testing.T) {
 	defer st.Close()
 	checkMCPServerOAuthClient(t, st)
 	t.Run("batch rollback", func(t *testing.T) { checkCreateMCPServersRollsBack(t, st) })
+	t.Run("label only", func(t *testing.T) { checkLabelMCPServers(t, st) })
 	t.Run("concurrent names", func(t *testing.T) { checkMCPServerConcurrentNames(t, st) })
 	t.Run("tenant deletion lock order", func(t *testing.T) { checkMCPServerTenantDeleteOrder(t, st) })
 }
@@ -101,6 +103,51 @@ func checkCreateMCPServersRollsBack(t *testing.T, st *SQL) {
 	}
 	if rows, err := st.ListMCPServers(ctx, first.TenantID); err != nil || len(rows) != 0 {
 		t.Fatalf("partial batch: %d rows, err=%v", len(rows), err)
+	}
+}
+
+// LabelMCPServers writes the label column alone and only over rows that still match; one row that
+// does not match rolls the whole set back.
+func checkLabelMCPServers(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "labels", "Labels")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(id, name string) MCPServerRow {
+		return MCPServerRow{ID: id, TenantID: tn.ID, Name: name, Transport: "http", URL: "https://" + name + ".example.com/mcp",
+			Auth: "oauth", OAuthClientID: "c", Enabled: true}
+	}
+	a, b := mk("a", "a"), mk("b", "b")
+	if name, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{a, b}); err != nil || name != "" {
+		t.Fatalf("create: %q %v", name, err)
+	}
+	ta := MCPGroupLabelTarget{ID: "a", URL: a.URL, OAuthClientID: "c", Label: "G"}
+	tb := MCPGroupLabelTarget{ID: "b", URL: b.URL, OAuthClientID: "c", Label: "G"}
+	// b was edited meanwhile (another URL): nothing is labeled, a included.
+	moved, _, _ := st.GetMCPServer(ctx, tn.ID, "b")
+	moved.URL = "https://moved.example.com/mcp"
+	if err := st.UpdateMCPServer(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{ta, tb}); err != nil || ok {
+		t.Fatalf("stale target: ok=%v err=%v", ok, err)
+	}
+	if got, _, _ := st.GetMCPServer(ctx, tn.ID, "a"); got.GroupLabel != "" {
+		t.Fatalf("a partial label was kept: %q", got.GroupLabel)
+	}
+	if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{ta}); err != nil || !ok {
+		t.Fatalf("label a: ok=%v err=%v", ok, err)
+	}
+	got, _, _ := st.GetMCPServer(ctx, tn.ID, "a")
+	want := a
+	want.GroupLabel, want.UpdatedAt = "G", got.UpdatedAt
+	if got != want {
+		t.Fatalf("more than the label changed: %+v", got)
+	}
+	if ok, _ := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{ta}); ok {
+		t.Fatal("an already labeled row was overwritten")
 	}
 }
 

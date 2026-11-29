@@ -218,11 +218,17 @@ func sameURL(a, b string) bool {
 // re-materialize every CLI config for nothing.
 func saveTenantCache(servers []ServerDef, fetchedAt int64) (bool, error) {
 	prev := loadTenantCache()
-	same := reflect.DeepEqual(normalizeDefs(prev.Servers), normalizeDefs(servers))
+	same := reflect.DeepEqual(runtimeDefs(prev.Servers), runtimeDefs(servers))
 	if same && prev.FetchedAt != 0 {
 		// Still refresh the stamp so the Console does not show a set as stale when it was
 		// just confirmed — but say "unchanged" so no materialize is triggered.
-		_ = writeTenantCache(prev.Servers, fetchedAt)
+		// A display-only change (the group label) is stored but is not a change: no CLI
+		// configuration reads it.
+		keep := prev.Servers
+		if !reflect.DeepEqual(normalizeDefs(prev.Servers), normalizeDefs(servers)) {
+			keep = servers
+		}
+		_ = writeTenantCache(keep, fetchedAt)
 		return false, nil
 	}
 	if err := writeTenantCache(servers, fetchedAt); err != nil {
@@ -244,6 +250,16 @@ func writeTenantCache(servers []ServerDef, fetchedAt int64) error {
 	// unavoidable, since the CLIs have to be able to read them; the mitigation is the
 	// mode and staying inside home).
 	return writeFileAtomic(tenantCachePath(), b, 0o600)
+}
+
+// runtimeDefs is normalizeDefs without the fields that only the Console reads, so a change to them
+// alone does not count as a change of the set (it would re-materialize every CLI configuration).
+func runtimeDefs(in []ServerDef) []ServerDef {
+	out := normalizeDefs(in)
+	for i := range out {
+		out[i].GroupLabel = ""
+	}
+	return out
 }
 
 // normalizeDefs makes two sets comparable regardless of nil-vs-empty map/slice

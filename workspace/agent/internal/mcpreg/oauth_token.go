@@ -832,7 +832,7 @@ func OAuthStatusOf(serverID string) (OAuthStatus, error) {
 		}
 	}
 	st.GrantGroup = statusGroup(data, reg, d, g)
-	st.GroupLabel = groupLabelOf(reg, d, shownGroupKey(data, reg, d, g))
+	st.GroupLabel = groupLabelOf(reg, shownGroupKey(data, reg, d, g))
 	st.LastRefusal = LastRefusal(serverID)
 	// A scope a server's challenge named is the server's text: only names that can be vouched for are
 	// published (the Console shows them and sends them back). The rest stays in the grant, and a

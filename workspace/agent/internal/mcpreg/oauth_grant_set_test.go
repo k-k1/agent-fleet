@@ -2219,3 +2219,75 @@ func TestStatusGroupLabelNeedsEveryEnabledMemberToAgree(t *testing.T) {
 		t.Errorf("a lone server is no group: %+v", st)
 	}
 }
+
+// The group's name is the group's, not the asked server's: a disabled member with another name does
+// not hide it, and a group with no enabled definition has none (#5474).
+func TestStatusGroupLabelIgnoresDisabledMembersAndAsksNoOneServer(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	labeled := func(id, path, label string) ServerDef {
+		d := grantSetDef(id, f.url(path), c, "s:"+id)
+		d.GroupLabel = label
+		return d
+	}
+	distributeSet(t,
+		labeled("t-a", "/mcp", "Renamed"),
+		labeled("t-b", "/b/mcp", "Google Workspace"),
+		labeled("t-c", "/c/mcp", "Google Workspace"),
+	)
+	if err := SetEnabled("t-a", false); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = SetEnabled("t-a", true) })
+	for _, id := range []string{"t-a", "t-b", "t-c"} {
+		if got := statusOf(t, id).GroupLabel; got != "Google Workspace" {
+			t.Errorf("%s: label %q, want the enabled members' name", id, got)
+		}
+	}
+	for _, id := range []string{"t-b", "t-c"} {
+		if err := SetEnabled(id, false); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = SetEnabled(id, true) })
+	}
+	if got := statusOf(t, "t-a").GroupLabel; got != "" {
+		t.Errorf("no enabled member, label %q", got)
+	}
+}
+
+// A change of the label alone refreshes the cache (the Console reads it) but is no change of the
+// set: no CLI configuration is rebuilt and no sign-in ends.
+func TestFetchTenantLabelOnlyChangeIsNoChange(t *testing.T) {
+	withTempHome(t)
+	def := func(label string) ServerDef {
+		d := tenantDef("gmail")
+		d.Auth = AuthOAuth
+		d.OAuthClient = &secrets.MCPTenantClient{Issuer: "https://accounts.google.com", ClientID: "corp"}
+		d.GroupLabel = label
+		return d
+	}
+	fetch := func(label string) TenantFetchResult {
+		t.Helper()
+		serveTenant(t, map[string]any{"servers": []ServerDef{def(label)}})
+		res, err := FetchTenant()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := fetch(""); !res.Changed {
+		t.Fatalf("first fetch: %+v", res)
+	}
+	res := fetch("Google Workspace")
+	if res.Changed || len(res.EndedOAuth) != 0 {
+		t.Fatalf("label-only fetch: %+v", res)
+	}
+	if got := loadTenantCache().Servers; len(got) != 1 || got[0].GroupLabel != "Google Workspace" {
+		t.Fatalf("the label was not stored: %+v", got)
+	}
+	serveTenant(t, map[string]any{"servers": []ServerDef{func() ServerDef { d := def("Google Workspace"); d.URL += "/other"; return d }()}})
+	if res, err := FetchTenant(); err != nil || !res.Changed {
+		t.Fatalf("a real change must still count: %+v %v", res, err)
+	}
+}

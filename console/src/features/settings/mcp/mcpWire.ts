@@ -709,7 +709,9 @@ export const bodyOfTenant = (f: TenantForm, tenantSlug: string): Record<string, 
   ...(tenantOAuthClient(f) ? { oauth_client: tenantOAuthClient(f) } : {}),
   ...(tenantScopes(f).length > 0 ? { scopes: tenantScopes(f) } : {}),
   ...(f.auth === "oauth" && f.relayElicitation ? { elicitation: "relay" } : {}),
-  ...(f.auth === "oauth" && f.groupLabel.trim() ? { group_label: f.groupLabel.trim() } : {}),
+  // An OAuth save always says what the name is ("" clears it): the control plane keeps the stored one
+  // when the field is absent, which only a client that never heard of it sends.
+  ...(f.auth === "oauth" ? { group_label: f.groupLabel.trim() } : {}),
 });
 
 // A tenant client names the authorization server it was registered at: an https issuer.

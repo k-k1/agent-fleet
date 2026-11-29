@@ -471,16 +471,22 @@ func shownGroupKey(data *secrets.Data, reg Registry, d ServerDef, g *secrets.MCP
 // groupLabelOf is the name the tenant gave the shown group (key, from shownGroupKey), "" when it
 // has none: every enabled member must carry the same non-empty label, so one unlabeled or
 // disagreeing definition (a half-applied preset, an edit in progress) shows today's plain list
-// instead of a name that is wrong for part of the group. d counts as a member.
-func groupLabelOf(reg Registry, d ServerDef, key string) string {
-	if key == "" || grantGroup(d) != key {
+// instead of a name that is wrong for part of the group. The asked server is no special member:
+// the answer is the group's, whichever of its servers is read, and a group with no enabled
+// definition has none.
+func groupLabelOf(reg Registry, key string) string {
+	if key == "" {
 		return ""
 	}
-	label := d.GroupLabel
+	label, any := "", false
 	for _, o := range reg.Servers {
-		if o.ID != d.ID && o.Enabled && o.Transport == TransportHTTP && grantGroup(o) == key && o.GroupLabel != label {
+		if !o.Enabled || o.Transport != TransportHTTP || grantGroup(o) != key {
+			continue
+		}
+		if any && o.GroupLabel != label {
 			return ""
 		}
+		label, any = o.GroupLabel, true
 	}
 	return strings.TrimSpace(label)
 }

@@ -58,6 +58,7 @@ type MCPServerStore interface {
 	CreateMCPServer(ctx context.Context, row MCPServerRow) error
 	CreateMCPServers(ctx context.Context, tenantID string, rows []MCPServerRow) (conflict string, err error)
 	UpdateMCPServer(ctx context.Context, row MCPServerRow) error
+	LabelMCPServers(ctx context.Context, tenantID string, targets []MCPGroupLabelTarget) (ok bool, err error)
 	DeleteMCPServer(ctx context.Context, tenantID, id string) error
 }
 
@@ -205,6 +206,40 @@ func (s *SQL) insertMCPServer(ctx context.Context, tx *sqlTx, tenantID string, m
 		m.ID, tenantID, m.Name, m.Label, m.Transport, m.URL, m.HeadersEnc, m.KeyRef,
 		m.Targets, m.Kinds, m.TimeoutMS, b2i(m.Enabled), b2i(m.UserSecret), m.Auth, m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.OAuthScopes,
 		m.Elicitation, m.GroupLabel, m.CreatedBy, m.CreatedAt, m.UpdatedAt, tenantID, strings.ToLower(m.Name))
+}
+
+// MCPGroupLabelTarget is one definition that should receive a group label, with what it must
+// still look like when the label is written.
+type MCPGroupLabelTarget struct {
+	ID, URL, OAuthClientID, Label string
+}
+
+// LabelMCPServers sets group_label on every target, all or none: a target whose current row no
+// longer has that id, URL and OAuth client, or already has a label, makes ok false and rolls the
+// whole set back. Only the label column changes; a concurrent edit of anything else is never
+// written over.
+func (s *SQL) LabelMCPServers(ctx context.Context, tenantID string, targets []MCPGroupLabelTarget) (bool, error) {
+	tx, err := s.beginMCPServerWrite(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	now := NowTS()
+	for _, t := range targets {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE mcp_server SET group_label=?, updated_at=?
+			 WHERE tenant_id=? AND id=? AND url=? AND auth='oauth' AND oauth_client_id=? AND group_label=''`,
+			t.Label, now, tenantID, t.ID, t.URL, t.OAuthClientID)
+		if err != nil {
+			return false, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return false, err
+		} else if n != 1 {
+			return false, nil
+		}
+	}
+	return true, tx.Commit()
 }
 
 func (s *SQL) UpdateMCPServer(ctx context.Context, m MCPServerRow) error {

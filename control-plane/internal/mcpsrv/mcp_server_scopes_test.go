@@ -119,7 +119,7 @@ func TestAdminUpsertStoresAndDistributesOAuthOptions(t *testing.T) {
 	}
 	scopes := []string{"https://www.googleapis.com/auth/gmail.readonly", "openid"}
 	gmail := mcpServerBody{Name: "gmail", URL: "https://gmailmcp.googleapis.com/mcp/v1self", Auth: mcpAuthOAuth,
-		Scopes: scopes, Elicitation: mcpElicitationRelay, GroupLabel: " Google Workspace ", Targets: mcpTargets{Session: true}, Enabled: true}
+		Scopes: scopes, Elicitation: mcpElicitationRelay, GroupLabel: strp(" Google Workspace "), Targets: mcpTargets{Session: true}, Enabled: true}
 	w := upsert(http.MethodPost, "", gmail)
 	if w.Code != http.StatusOK {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
@@ -140,9 +140,29 @@ func TestAdminUpsertStoresAndDistributesOAuthOptions(t *testing.T) {
 		t.Fatalf("list: %s", rec.Body)
 	}
 	if d := distribute(); len(d) != 1 || !reflect.DeepEqual(d[0].Scopes, scopes) || d[0].Elicitation != mcpElicitationRelay ||
-		d[0].GroupLabel != "Google Workspace" || created.GroupLabel != "Google Workspace" ||
+		d[0].GroupLabel != "Google Workspace" || created.GroupLabel == nil || *created.GroupLabel != "Google Workspace" ||
 		!strings.Contains(rec.Body.String(), `"group_label":"Google Workspace"`) {
-		t.Fatalf("distributed %+v (created label %q)", d, created.GroupLabel)
+		t.Fatalf("distributed %+v (created label %v)", d, created.GroupLabel)
+	}
+	// A save that never heard of the field keeps the label; an explicit empty string clears it.
+	omit := gmail
+	omit.GroupLabel = nil
+	if w := upsert(http.MethodPut, created.ID, omit); w.Code != http.StatusOK {
+		t.Fatalf("omit: %d %s", w.Code, w.Body)
+	}
+	if d := distribute(); len(d) != 1 || d[0].GroupLabel != "Google Workspace" {
+		t.Fatalf("a save without the field changed the label: %+v", d)
+	}
+	cleared := gmail
+	cleared.GroupLabel = strp("")
+	if w := upsert(http.MethodPut, created.ID, cleared); w.Code != http.StatusOK {
+		t.Fatalf("clear label: %d %s", w.Code, w.Body)
+	}
+	if d := distribute(); len(d) != 1 || d[0].GroupLabel != "" {
+		t.Fatalf("an empty label did not clear it: %+v", d)
+	}
+	if w := upsert(http.MethodPut, created.ID, gmail); w.Code != http.StatusOK {
+		t.Fatalf("restore label: %d %s", w.Code, w.Body)
 	}
 
 	// An edit to another non-empty list replaces it, order kept.
@@ -195,7 +215,7 @@ func TestAdminUpsertStoresAndDistributesOAuthOptions(t *testing.T) {
 		t.Fatalf("after restoring scopes to an empty list: %q (%v %v)", row.OAuthScopes, ok, err)
 	}
 	static := gmail
-	static.Auth, static.Scopes, static.Elicitation, static.GroupLabel = "", nil, "", ""
+	static.Auth, static.Scopes, static.Elicitation, static.GroupLabel = "", nil, "", nil
 	if w := upsert(http.MethodPut, created.ID, static); w.Code != http.StatusOK {
 		t.Fatalf("to static: %d %s", w.Code, w.Body)
 	}
@@ -296,3 +316,5 @@ func TestDistributeMatchesTheAgentFixture(t *testing.T) {
 			"TestFetchTenantKeepsDistributedOAuthOptions):\n got: %s\nwant: %s", agentTenantDistPath, got, want)
 	}
 }
+
+func strp(s string) *string { return &s }

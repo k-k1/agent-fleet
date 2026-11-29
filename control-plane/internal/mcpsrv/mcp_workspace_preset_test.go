@@ -184,11 +184,28 @@ func TestAdminWorkspaceMCPPresetReapplyFillsTheGroupLabel(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Only gmail of an earlier gmail+people run is not the same selection: conflict, nothing written.
+	if w := post("gmail"); w.Code != http.StatusConflict {
+		t.Fatalf("a subset must stay a conflict: %d %s", w.Code, w.Body)
+	}
 	if w := post("gmail", "drive"); w.Code != http.StatusConflict {
 		t.Fatalf("a partly new selection must stay a conflict: %d %s", w.Code, w.Body)
 	}
 	if rows, _ := a.store.ListMCPServers(ctx, tenant.ID); len(rows) != 2 || rows[0].GroupLabel != "" || rows[1].GroupLabel != "" {
 		t.Fatal("a conflicting apply changed rows")
+	}
+	// A same-named row with another client is not the preset's: conflict, nothing labeled.
+	other := rows[0]
+	other.OAuthClientID, other.GroupLabel = "someone-else", ""
+	if err := a.store.UpdateMCPServer(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if w := post("gmail", "people"); w.Code != http.StatusConflict {
+		t.Fatalf("another client must stay a conflict: %d %s", w.Code, w.Body)
+	}
+	other.OAuthClientID = "tenant-agent"
+	if err := a.store.UpdateMCPServer(ctx, other); err != nil {
+		t.Fatal(err)
 	}
 	before, _ := a.store.ListMCPServers(ctx, tenant.ID)
 	if w := post("gmail", "people"); w.Code != http.StatusCreated || !strings.Contains(w.Body.String(), `"created":0`) {
@@ -213,13 +230,13 @@ func TestAdminWorkspaceMCPPresetReapplyFillsTheGroupLabel(t *testing.T) {
 // distributed under "groupLabel" only while the definition signs in with OAuth.
 func TestMCPGroupLabelValidationAndDistribution(t *testing.T) {
 	oauth := mcpServerBody{Name: "x", URL: "https://x.example.com/mcp", Transport: "http", Auth: mcpAuthOAuth, Enabled: true,
-		OAuthClient: &mcpOAuthClientBody{Issuer: "https://as.example.com", ClientID: "c"}, GroupLabel: "Google Workspace"}
+		OAuthClient: &mcpOAuthClientBody{Issuer: "https://as.example.com", ClientID: "c"}, GroupLabel: strp("Google Workspace")}
 	if aerr := validGroupLabel(oauth); aerr != nil {
 		t.Fatalf("a plain label was refused: %+v", aerr)
 	}
 	for name, mutate := range map[string]func(*mcpServerBody){
-		"too long": func(b *mcpServerBody) { b.GroupLabel = strings.Repeat("あ", maxGroupLabelRunes+1) },
-		"newline":  func(b *mcpServerBody) { b.GroupLabel = "a\nb" },
+		"too long": func(b *mcpServerBody) { b.GroupLabel = strp(strings.Repeat("あ", maxGroupLabelRunes+1)) },
+		"newline":  func(b *mcpServerBody) { b.GroupLabel = strp("a\nb") },
 		"no oauth": func(b *mcpServerBody) { b.Auth, b.OAuthClient = "", nil },
 	} {
 		b := oauth
