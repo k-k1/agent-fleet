@@ -15,7 +15,7 @@ The trail of operations that cannot be undone, such as offboarding a member or d
 | What you do | What happens |
 |---|---|
 | Open "Audit" in Tenant settings | The tenant's change records are listed, newest first |
-| Type an action, target or user into the search box | The rows shown are filtered |
+| Type an action, target or user into the search box | The whole audit log is searched, not only the rows on screen |
 | Press the refresh button | The latest records are read again |
 
 You see your own tenant's records only. Other tenants and the deployment as a whole are the deployment administrator's to read.
@@ -36,7 +36,7 @@ One row is one operation.
 | Actor | Who did it. An email address, or an outside MCP client, or the system itself (auto-stop and the like) |
 | Target | Which file, repository, session or member it was done to |
 
-- The screen shows the newest 200 rows. The search filters within those 200
+- The screen shows at most the newest 200 rows. The search covers every record, so an older record is found too, and an empty result means no record matches. When more records match than fit, a note says that only the newest are shown; narrow the search to see older ones
 - It does not refresh by itself. Press the refresh button to see the latest
 - The detail of a result (what was removed, the error) is not on the screen. The `tail_audit` tool, from an MCP client connected as a tenant administrator, reads up to 500 rows with their details
 

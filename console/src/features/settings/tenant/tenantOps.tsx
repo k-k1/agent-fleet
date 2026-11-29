@@ -175,42 +175,56 @@ const fmtAt = (iso: string) => {
   return isNaN(d.getTime()) ? iso : fmtDateTime(d, DATETIME_FULL);
 };
 
+// How long typing pauses before the search goes to the server.
+const AUDIT_SEARCH_DEBOUNCE_MS = 300;
+
 export function AuditView({ tenants, isSuper }: { tenants: Tenant[]; isSuper: boolean }) {
   const tr = useT();
   const [tenant, setTenant] = useState(isSuper ? "" : tenants[0]?.slug || "");
   const [q, setQ] = useState("");
+  // The text the loaded rows were searched for: the server filters the whole ledger, so the
+  // rows are never narrowed client-side (that would only see the newest page and read an
+  // older entry as "never happened").
+  const [applied, setApplied] = useState("");
   const [rows, setRows] = useState<AuditRow[] | null>(null);
+  const [truncated, setTruncated] = useState(false);
   const [err, setErr] = useState("");
+  const seq = useRef(0);
+
+  useEffect(() => {
+    const needle = q.trim();
+    if (needle === applied) return;
+    const h = setTimeout(() => setApplied(needle), AUDIT_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(h);
+  }, [q, applied]);
 
   const load = useCallback(async () => {
+    const mine = ++seq.current;
     setRows(null);
     setErr("");
+    setTruncated(false);
     try {
-      const d = await getAdminAudit(tenant);
+      const d = await getAdminAudit(tenant, applied);
+      if (mine !== seq.current) return;
       if (!isOk(d)) {
         setErr(errText(d?.error));
         setRows([]);
         return;
       }
       setRows(d.audit || []);
+      setTruncated(!!d.truncated);
     } catch {
+      if (mine !== seq.current) return;
       setErr(tr("admin.load_error"));
       setRows([]);
     }
-  }, [tenant, tr]);
+  }, [tenant, applied, tr]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const needle = q.trim().toLowerCase();
-  const shown = needle
-    ? (rows || []).filter((a) =>
-        [a.action, a.target, a.actor_email, a.actor_id, a.tenant].some((v) =>
-          (v || "").toLowerCase().includes(needle),
-        ),
-      )
-    : rows || [];
+  const shown = rows || [];
 
   return (
     <div className="admin-stage audit-view">
@@ -234,16 +248,21 @@ export function AuditView({ tenants, isSuper }: { tenants: Tenant[]; isSuper: bo
           <button type="button" className="ghost" title={tr("admin.refresh")} onClick={load}>
             <Icon name="refresh" />
           </button>
-          <span className="as-count muted">{tr("admin.count_items", { n: (rows || []).length })}</span>
+          <span className="as-count muted">{tr("admin.count_items", { n: shown.length })}</span>
         </div>
         {err && <p className="form-err">{err}</p>}
+        {truncated && (
+          <p className="muted audit-truncated" role="status">
+            {tr(applied ? "admin.audit_truncated_search" : "admin.audit_truncated", { n: shown.length })}
+          </p>
+        )}
       </section>
 
       <section className="admin-panel">
         {rows === null ? (
           <p className="muted">{tr("common.loading")}</p>
         ) : shown.length === 0 ? (
-          <p className="muted">{(rows || []).length === 0 ? tr("admin.no_audit") : tr("admin.no_matching_audit")}</p>
+          <p className="muted">{applied ? tr("admin.no_matching_audit") : tr("admin.no_audit")}</p>
         ) : (
           <div className="adm-audit">
             {shown.map((a) => (
