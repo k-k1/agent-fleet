@@ -68,11 +68,15 @@ const CONV: Conversation = {
   ],
 };
 
+// The conversation chatGet serves; a case swaps it before mounting the view.
+let current: Conversation = CONV;
+
 vi.mock("../../core/api/client.ts", async (orig) => ({
   ...((await orig()) as Record<string, unknown>),
-  api: () => Promise.resolve({}),
+  // The parent listing an image link is stat'ed through; harmless for the other callers.
+  api: () => Promise.resolve({ entries: [{ name: "a.png", type: "file" }] }),
   apiJSON: () => Promise.resolve({}),
-  chatGet: () => Promise.resolve(CONV),
+  chatGet: () => Promise.resolve(current),
   chatList: () => Promise.resolve([]),
   assistantGet: () => Promise.resolve({ id: "a1", name: "アシスタント", agent: "claude", icon: "beaker", voice: "" }),
   chatSuggestReplies: () => Promise.resolve({ suggestions: [] }),
@@ -118,5 +122,34 @@ describe("already-sent pasted image lightbox", () => {
 
     await act(async () => root.unmount());
     host.remove();
+  });
+
+  it("an image link in an assistant reply opens the lightbox on its download URL", async () => {
+    useWorkspaceStore.setState({ state: "running" });
+    current = { ...CONV, messages: [{ role: "assistant", content: "ほら [pic](gen/a.png)", ts: 1_700_000_002_000 }] };
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => {
+      root.render(<ChatView conversationId="c1" paneId="p0" active />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 120));
+    });
+
+    expect(document.querySelector(".mirror-lightbox")).toBeNull();
+    await click(host.querySelector("a.repo-link"));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const img = document.querySelector(".mirror-lightbox .imgview-img") as HTMLImageElement | null;
+    expect(img).not.toBeNull();
+    expect(img!.src).toContain(encodeURIComponent("gen/a.png"));
+
+    await act(async () => root.unmount());
+    host.remove();
+    current = CONV;
   });
 });

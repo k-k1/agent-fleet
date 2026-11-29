@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { MarkdownView } from "../../viewer/MarkdownView.tsx";
 import { useLayoutStore } from "../../../layout/store.ts";
 import { openSessionChatSplit } from "../../sessions/open.ts";
@@ -77,8 +77,13 @@ export function StreamingMarkdown({ text, highlight }: { text: string; highlight
   );
 }
 
+// The chat view's lightbox, for image links in a reply. Absent outside it (surfaces without a
+// lightbox keep opening such links in a File pane).
+export const ChatImageOpenContext = createContext<((url: string) => void) | undefined>(undefined);
+
 export function ChatMarkdown({ source, breaks, streaming }: { source: string; breaks?: boolean; streaming?: boolean }) {
   const openTargetInNew = useLayoutStore((s) => s.openTargetInNew);
+  const openImage = useContext(ChatImageOpenContext);
   return (
     <MarkdownView
       source={source}
@@ -87,6 +92,7 @@ export function ChatMarkdown({ source, breaks, streaming }: { source: string; br
       onOpenFile={(path, line, column) =>
         openTargetInNew({ content: { kind: "file", filePath: path, targetLine: line, targetColumn: column } }, true)
       }
+      onOpenImage={openImage}
       // The chat lives in its own pane; opening a session or another conversation
       // in-place would replace it. Like file citations above, always open in a NEW pane.
       onOpenSession={(name) => openSessionChatSplit(name)}

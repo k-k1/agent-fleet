@@ -42,7 +42,7 @@ import { useDismiss } from "../../lib/useDismiss.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { getCachedConns, subscribeConns } from "../repos/connsCache.ts";
 import { assistantName, assistantDesc } from "./assistantI18n.ts";
-import { ChatMarkdown, StreamingMarkdown } from "./parts/ChatMarkdown.tsx";
+import { ChatImageOpenContext, ChatMarkdown, StreamingMarkdown } from "./parts/ChatMarkdown.tsx";
 import { ChatSteps } from "./parts/ChatSteps.tsx";
 import { ChatAuthError } from "./parts/ChatAuthError.tsx";
 import { isClaudeAuthExpired } from "./claudeAuthError.ts";
@@ -1043,6 +1043,7 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
   const asstAccent = surfaceAccent(settings.assistantColor);
 
   return (
+    <ChatImageOpenContext.Provider value={setLightbox}>
     <div
       className="chatview ui-bare-btns"
       data-theme={settings.assistantTheme !== "inherit" ? settings.assistantTheme : undefined}
@@ -1267,5 +1268,6 @@ function ChatViewBody({ conversationId, draftAssistantId, paneId, active, header
       </div>
       {lightbox && createPortal(<ImageLightbox src={lightbox} onClose={() => setLightbox(null)} />, document.body)}
     </div>
+    </ChatImageOpenContext.Provider>
   );
 }

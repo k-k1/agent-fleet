@@ -197,6 +197,7 @@ export function CompactBlock({
   after,
   repo,
   onOpenFile,
+  onOpenImage,
   workItemRefs,
   previewLinks,
 }: {
@@ -205,6 +206,7 @@ export function CompactBlock({
   after?: number;
   repo?: string | null;
   onOpenFile?: (path: string, line?: number, column?: number) => void;
+  onOpenImage?: (url: string, path: string) => void;
   workItemRefs?: boolean;
   previewLinks?: boolean;
 }) {
@@ -245,7 +247,7 @@ export function CompactBlock({
             </div>
           </div>
         )}
-        <MarkdownView source={turn.text} baseDir={turn.cwd} repo={repo} onOpenFile={onOpenFile} workItemRefs={workItemRefs} previewLinks={previewLinks} />
+        <MarkdownView source={turn.text} baseDir={turn.cwd} repo={repo} onOpenFile={onOpenFile} onOpenImage={onOpenImage} workItemRefs={workItemRefs} previewLinks={previewLinks} />
       </div>
     </details>
   );
@@ -269,6 +271,7 @@ export function ThinkingBlock({
   baseDir,
   repo,
   onOpenFile,
+  onOpenImage,
   workItemRefs,
   previewLinks,
 }: {
@@ -277,6 +280,7 @@ export function ThinkingBlock({
   baseDir?: string;
   repo?: string | null;
   onOpenFile?: (path: string, line?: number, column?: number) => void;
+  onOpenImage?: (url: string, path: string) => void;
   workItemRefs?: boolean;
   previewLinks?: boolean;
 }) {
@@ -305,7 +309,7 @@ export function ThinkingBlock({
       </button>
       <DisclosureContent open={open} className="mirror-thinking-body">
         <div ref={body}>
-          <MarkdownView source={text} baseDir={baseDir} repo={repo} onOpenFile={onOpenFile} workItemRefs={workItemRefs} previewLinks={previewLinks} />
+          <MarkdownView source={text} baseDir={baseDir} repo={repo} onOpenFile={onOpenFile} onOpenImage={onOpenImage} workItemRefs={workItemRefs} previewLinks={previewLinks} />
         </div>
         {long && (
           <DisclosureFoot
