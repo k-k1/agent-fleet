@@ -250,6 +250,22 @@ describe("SessionCard", () => {
     expect(host.querySelector(".ovw-meta")?.textContent).not.toContain("undefined");
   });
 
+  // Agy relays the same facts as muse: the id its own row recorded, or the model a switch note
+  // named, and a time only when the row had one.
+  it("names the answering model and age of an agy session, stopped or running, and its selected model before any answer", async () => {
+    const at = new Date(Date.now() - 5 * 60_000).toISOString();
+    await render({ kind: "agy", alive: false, state: "", lastAnswerModel: "gemini-4-neon-high", lastAnswerAt: at, selectedModel: "gemini-4-hydrogen-high", lastSay: "agy done" });
+    expect(host.querySelector(".ovw-meta")?.textContent).toContain("gemini-4-neon-high");
+    expect(host.querySelector(".ovw-meta")?.textContent).not.toContain("gemini-4-hydrogen-high");
+    expect(host.querySelector(".ovw-answered")?.textContent).toBe(t("ovw.last_answer", { d: "5m" }));
+    expect(host.querySelector(".ovw-say")?.textContent).toBe("agy done");
+    // An older conversation records no model and no time: only the labelled selected model shows.
+    await render({ kind: "agy", selectedModel: "gemini-4-hydrogen-high", lastSay: "legacy answer" });
+    expect(host.querySelector(".ovw-model-selected")?.textContent).toBe(t("ovw.selected_model", { model: "gemini-4-hydrogen-high" }));
+    expect(host.querySelector(".ovw-answered")).toBeNull();
+    expect(host.querySelector(".ovw-say")?.textContent).toBe("legacy answer");
+  });
+
   it("omits an age it cannot trust: unparseable or in the future", async () => {
     await render({ kind: "muse", lastAnswerAt: "yesterday" });
     expect(host.querySelector(".ovw-answered")).toBeNull();

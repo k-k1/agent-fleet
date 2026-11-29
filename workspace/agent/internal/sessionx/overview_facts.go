@@ -27,12 +27,11 @@ import (
 const overviewFactsRefresh = 10 * time.Second
 
 // overviewFactsSkip lists the kinds this must not read. claude fills the fields itself from a
-// cheaper tail read; agy's Transcript() probes its conversation DB for pending prompts and its
-// transcript carries no token counts anyway (its fill comes from a TUI scrape the mirror asks
-// for explicitly); shell/ssm have no conversation.
+// cheaper tail read; shell/ssm have no conversation. agy is read through its AnswerReader, not
+// its Transcript(): that one probes the conversation DB for pending prompts, and its fill comes
+// from a TUI scrape the mirror asks for explicitly.
 var overviewFactsSkip = map[string]bool{
 	session.KindClaude: true,
-	session.KindAgy:    true,
 	session.KindShell:  true,
 	session.KindSSM:    true,
 }

@@ -189,7 +189,7 @@ func TestOverviewFactsForCaching(t *testing.T) {
 		t.Fatalf("reads = %d for a stopped session, want 3 (one per stop)", n)
 	}
 
-	for _, kind := range []string{session.KindClaude, session.KindAgy, session.KindShell, session.KindSSM} {
+	for _, kind := range []string{session.KindClaude, session.KindShell, session.KindSSM} {
 		overviewFactsFor(session.Meta{Name: "skip-" + kind, Kind: kind}, true)
 	}
 	waitOverviewFactsIdle(t)
@@ -374,6 +374,21 @@ func TestWireSessionAgentFactsWin(t *testing.T) {
 	}
 	if got.LastSay != "derived" || !reflect.DeepEqual(got.TokenSpends, []int{100}) {
 		t.Errorf("lastSay/tokenSpends = %q/%v, want the derived ones filling the gaps", got.LastSay, got.TokenSpends)
+	}
+}
+
+// Agy's overview facts come from its answer reader, not from the transcript fold that probes
+// its conversation DB for pending prompts: the kind must be reachable through the seam and must
+// not sit in the skip list, or its card would stay as bare as before.
+func TestAgyIsReadThroughItsAnswerReader(t *testing.T) {
+	if overviewFactsSkip[session.KindAgy] {
+		t.Fatal("agy is in overviewFactsSkip: its card is never read")
+	}
+	if _, ok := AgentOf(session.KindAgy).(agents.AnswerReader); !ok {
+		t.Fatal("the agy agent does not implement agents.AnswerReader")
+	}
+	if got := selectedModelOf(session.Meta{Kind: session.KindAgy, Model: "gemini-4-neon-high"}); got != "gemini-4-neon-high" {
+		t.Errorf("selectedModel = %q, want the meta's model for a kind with an answer reader", got)
 	}
 }
 

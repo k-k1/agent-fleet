@@ -42,13 +42,19 @@ var (
 	modelSwitchRe    = regexp.MustCompile("changed setting `Model Selection` from (.+?) to (.+?)\\.(?:\\s|$)")
 )
 
-// modelSwitch reads the model switch notes agy prefixes to a USER_INPUT and returns the
-// model before the first and after the last. Only the <USER_SETTINGS_CHANGE> blocks ahead of
-// <USER_REQUEST> are searched: anything inside the request, tags included, is text the user
-// typed, not a switch.
+// modelSwitch reads the model switch notes agy adds to a USER_INPUT and returns the model
+// before the first and after the last. The notes sit outside the <USER_REQUEST> block, which is
+// cut out first: anything inside the request, tags included, is text the user typed, not a
+// switch. Builds measured so far write the notes after the request; the first ones wrote them
+// ahead of it, and both are read. The block runs from the first opening tag to the LAST closing
+// one, so a closing tag the user typed cannot end it early and expose what follows to the match.
 func modelSwitch(content string) (from, to string, ok bool) {
 	if i := strings.Index(content, "<USER_REQUEST>"); i >= 0 {
-		content = content[:i]
+		rest := ""
+		if j := strings.LastIndex(content, "</USER_REQUEST>"); j > i {
+			rest = content[j+len("</USER_REQUEST>"):]
+		}
+		content = content[:i] + rest
 	}
 	for _, blk := range settingsChangeRe.FindAllStringSubmatch(content, -1) {
 		for _, mm := range modelSwitchRe.FindAllStringSubmatch(blk[1], -1) {
