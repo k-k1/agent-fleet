@@ -180,7 +180,7 @@ function ScheduleRow({ s, rowBusy, detailHeld, runsOpen, runs, sessionRuns, ende
     onMenuOpen(s);
     return () => onMenuClose(s);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [menuOpen, s.last_run, listReady]);
+  }, [menuOpen, s.last_run, s.session_mode, listReady]);
 
   const runAction = (fn: (s: ScheduleDTO) => void) => {
     setMenuOpen(false);

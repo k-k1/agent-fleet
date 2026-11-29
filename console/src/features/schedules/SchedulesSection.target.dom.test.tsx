@@ -292,6 +292,21 @@ describe("the latest-run read follows the row and the tenant", () => {
     expect((openFromList.mock.calls[0] as unknown[])[0]).toMatchObject({ name: "sB" });
   });
 
+  it("a mode change to new under an open menu (same id, same last_run) reads the history", async () => {
+    vi.useFakeTimers();
+    const asReuse = reuse("sOne", { last_run: "2026-11-29T09:00:00Z" });
+    await render([asReuse], [sess("sOne"), sess("sB")]);
+    await openMenu();
+    expect(scheduleRuns).not.toHaveBeenCalled();
+    scheduleRuns.mockResolvedValue({ runs: [run("sB", "2026-11-29T09:00:00Z")] });
+    scheduleList.mockResolvedValue([{ ...asReuse, session_mode: "new", reuse_target: undefined }]);
+    await later(16_000);
+    expect(scheduleRuns).toHaveBeenCalledTimes(1);
+    expect(itemNow().disabled).toBe(false);
+    await act(async () => itemNow().click());
+    expect((openFromList.mock.calls[0] as unknown[])[0]).toMatchObject({ name: "sB" });
+  });
+
   it("a slow failure of an earlier read does not undo a later success", async () => {
     const slow: { fail?: (e: unknown) => void } = {};
     scheduleRuns.mockReturnValueOnce(new Promise((_res, rej) => (slow.fail = rej)));

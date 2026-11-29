@@ -65,6 +65,19 @@ describe("conversation list writers and error bodies", () => {
     expect(useChatStore.getState().convs).toBeNull();
   });
 
+  it("the rail's and the menu's reads keep the list on an answer without a conversations array", async () => {
+    api.chatList.mockResolvedValue({});
+    await mountSection();
+    expect(useChatStore.getState().convs).toEqual([conv]);
+    refreshConversations();
+    await act(async () => {});
+    expect(useChatStore.getState().convs).toEqual([conv]);
+    api.chatList.mockResolvedValue({ conversations: null });
+    refreshConversations();
+    await act(async () => {});
+    expect(useChatStore.getState().convs).toEqual([conv]);
+  });
+
   it("the rail's read still publishes a real empty list", async () => {
     api.chatList.mockResolvedValue({ conversations: [] });
     await mountSection();
