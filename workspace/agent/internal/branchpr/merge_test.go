@@ -1,0 +1,167 @@
+package branchpr
+
+import (
+	"testing"
+	"time"
+)
+
+// heldPR is a cache holding one full snapshot of o/r#7, read at t0, under its branch key and its
+// number key, with every field a detail read lacks filled in.
+func heldPR() (*Cache, time.Time) {
+	t0 := time.Now().Add(-time.Minute)
+	c := New(func() (string, error) { return "", nil })
+	pr := &PR{
+		Number: 7, State: "open", Title: "old", URL: "https://example.test/7", Checks: "pending", ChecksPending: true,
+		Mergeable: "CONFLICTING", Conflict: true, ReviewDecision: "APPROVED", Head: "abc1234def", Closes: []string{"o/r#2"},
+		FailingChecks: []Check{{Name: "lint"}}, NodeID: "N7", ChecksDigest: "dg", ClosedAt: "c",
+		ChecksCount: ChecksCount{Total: 3, Failed: 1, Pending: 1, Complete: true}, UnresolvedThreads: 2,
+		ObservedAt: t0,
+	}
+	c.entries[Key{Repo: "o/r", Branch: "feat"}] = &entry{pr: pr, fetched: t0, direct: t0}
+	c.entries[Key{Repo: "o/r", Number: 7}] = &entry{pr: pr, fetched: t0, direct: t0}
+	return c, t0
+}
+
+var chipKey = Key{Repo: "o/r", Branch: "feat"}
+
+func shown(c *Cache) *PR {
+	return c.Display(map[Key]*PR{chipKey: c.entries[chipKey].pr})[chipKey]
+}
+
+func TestNoteReadShowsTheReadOverTheSnapshotAndTouchesNoEntry(t *testing.T) {
+	c, t0 := heldPR()
+	held := c.entries[chipKey].pr
+	at := t0.Add(30 * time.Second)
+	if !c.NoteRead("O/R", 7, Read{At: at, State: "open", Draft: true, Title: "new", Head: "ABC1234DEF",
+		ChecksRead: true, Checks: "success", MergeableRead: true, Mergeable: "MERGEABLE"}) {
+		t.Fatal("a newer read was not kept")
+	}
+	got := shown(c)
+	if got == held || !got.Draft || got.Title != "new" || got.Checks != "success" || got.ChecksPending || got.Conflict {
+		t.Errorf("displayed %+v", got)
+	}
+	// What a notice is made from is the snapshot, exactly as the full read left it.
+	if cur := c.entries[chipKey].pr; cur != held || held.Title != "old" || held.Checks != "pending" || !held.Conflict || held.State != "open" {
+		t.Errorf("an entry changed: %+v", cur)
+	}
+	for k, e := range c.entries {
+		if e.pr != held || !e.fetched.Equal(t0) || !e.direct.Equal(t0) {
+			t.Errorf("%+v: pr %p fetched %v direct %v; a panel read must not move an entry", k, e.pr, e.fetched, e.direct)
+		}
+	}
+	if got.ReviewDecision != "APPROVED" || len(got.FailingChecks) != 1 || got.ChecksDigest != "dg" || got.ClosedAt != "c" || got.Mergeable != "CONFLICTING" {
+		t.Errorf("a field the read lacks changed: %+v", got)
+	}
+	if !got.ObservedAt.Equal(t0) {
+		t.Errorf("ObservedAt = %v, want the full read's %v", got.ObservedAt, t0)
+	}
+}
+
+func TestNoteReadIgnoresAnOlderReadAndAMissingPR(t *testing.T) {
+	c, t0 := heldPR()
+	if !c.NoteRead("o/r", 7, Read{At: t0.Add(10 * time.Second), State: "open", Title: "second"}) {
+		t.Fatal("not kept")
+	}
+	for _, at := range []time.Time{t0.Add(5 * time.Second), t0.Add(10 * time.Second)} {
+		if c.NoteRead("o/r", 7, Read{At: at, State: "closed", Title: "x"}) {
+			t.Errorf("a read sent at %v replaced a read sent at +10s", at)
+		}
+	}
+	if got := shown(c); got.Title != "second" || got.State != "open" {
+		t.Errorf("displayed %+v", got)
+	}
+	if c.NoteRead("o/r", 8, Read{At: time.Now(), State: "open"}) || c.NoteRead("o/other", 7, Read{At: time.Now(), State: "open"}) {
+		t.Error("a PR with no entry was kept")
+	}
+}
+
+// A panel read sent before the snapshot says less than it: the snapshot wins at display too.
+func TestDisplayPrefersASnapshotReadAfterThePanel(t *testing.T) {
+	c, t0 := heldPR()
+	c.NoteRead("o/r", 7, Read{At: t0.Add(-time.Second), State: "closed", Title: "panel"})
+	if got := shown(c); got.State != "open" || got.Title != "old" {
+		t.Errorf("an older panel read was shown: %+v", got)
+	}
+	c.NoteRead("o/r", 7, Read{At: t0.Add(time.Second), State: "closed", Title: "panel"})
+	if got := shown(c); got.State != "closed" {
+		t.Errorf("a newer panel read was not shown: %+v", got)
+	}
+	c.entries[chipKey].pr = &PR{Number: 7, State: "open", Title: "full", ObservedAt: t0.Add(time.Minute)}
+	if got := shown(c); got.State != "open" || got.Title != "full" {
+		t.Errorf("a full read after the panel was covered by it: %+v", got)
+	}
+}
+
+func TestDisplayHonoursWhatWasActuallyRead(t *testing.T) {
+	c, t0 := heldPR()
+	c.NoteRead("o/r", 7, Read{At: t0.Add(time.Second), State: "open", Head: "abc1234def", Title: "t"})
+	if got := shown(c); got.Checks != "pending" || !got.ChecksPending || !got.Conflict {
+		t.Errorf("an unread CI / mergeability was shown: %+v", got)
+	}
+	c.NoteRead("o/r", 7, Read{At: t0.Add(2 * time.Second), State: "open", Head: "abc1234def", MergeableRead: true, Mergeable: "MERGEABLE"})
+	if got := shown(c); got.Conflict || got.Checks != "pending" {
+		t.Errorf("mergeability only: %+v", got)
+	}
+	// A real "no CI" answer is shown: it is not the same as not having read.
+	c.NoteRead("o/r", 7, Read{At: t0.Add(3 * time.Second), State: "open", Head: "abc1234def", ChecksRead: true})
+	if got := shown(c); got.Checks != "" || got.ChecksPending {
+		t.Errorf("a read with no checks: %+v", got)
+	}
+}
+
+// CI and conflict belong to a commit: they are shown only when both sides name the same one.
+func TestDisplayWithholdsChecksOfAnotherOrUnknownHeadAndOfAClosedPR(t *testing.T) {
+	c, t0 := heldPR()
+	for _, head := range []string{"ffff", ""} {
+		c.NoteRead("o/r", 7, Read{At: t0.Add(time.Second), State: "open", Head: head, ChecksRead: true, Checks: "success",
+			MergeableRead: true, Mergeable: "MERGEABLE"})
+		if got := shown(c); got.Checks != "pending" || !got.Conflict {
+			t.Errorf("head %q: another commit's result was shown: %+v", head, got)
+		}
+		t0 = t0.Add(time.Second)
+	}
+	c.entries[chipKey].pr.Head = ""
+	c.NoteRead("o/r", 7, Read{At: t0.Add(time.Minute), State: "open", Head: "abc", ChecksRead: true, Checks: "success"})
+	if got := shown(c); got.Checks != "pending" {
+		t.Errorf("a snapshot with no head took a result: %+v", got)
+	}
+	c.entries[chipKey].pr.Head = "abc1234def"
+	c.NoteRead("o/r", 7, Read{At: t0.Add(2 * time.Minute), State: "merged", Draft: true, Head: "abc1234def", ChecksRead: true, Checks: "success"})
+	if got := shown(c); got.State != "merged" || got.Draft || got.Checks != "pending" {
+		t.Errorf("a merged PR: %+v", got)
+	}
+}
+
+func TestNoteReadSerialisesWithTheCache(t *testing.T) {
+	c, t0 := heldPR()
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 200; i++ {
+			c.NoteRead("o/r", 7, Read{At: t0.Add(time.Duration(i+1) * time.Millisecond), State: "open", Title: "t"})
+		}
+		close(done)
+	}()
+	for i := 0; i < 200; i++ {
+		shown(c)
+		c.Lookup([]Key{chipKey}, time.Now())
+	}
+	<-done
+}
+
+// A full read sent before the panel's but answered after it still lands: the panel read is not
+// an entry, so it cannot make the full read look older than what the cache holds.
+func TestAFullReadSentBeforeAPanelReadStillLands(t *testing.T) {
+	c, t0 := heldPR()
+	t1, t2 := t0.Add(time.Second), t0.Add(2*time.Second)
+	c.NoteRead("o/r", 7, Read{At: t2, State: "open", Title: "panel"})
+	full := &PR{Number: 7, State: "open", Title: "full", Head: "new5678", Checks: "success", ReviewDecision: "APPROVED"}
+	c.mu.Lock()
+	c.storeLocked(Key{Repo: "o/r", Number: 7}, c.entries[Key{Repo: "o/r", Number: 7}], full, t1)
+	c.mu.Unlock()
+	if got := c.entries[chipKey].pr; got != full || got.Head != "new5678" {
+		t.Fatalf("the full read sent at t1 was dropped: %+v", got)
+	}
+	if got := shown(c); got.Title != "panel" || got.Head != "new5678" {
+		t.Errorf("displayed %+v", got)
+	}
+}

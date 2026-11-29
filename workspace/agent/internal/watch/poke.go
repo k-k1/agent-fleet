@@ -110,3 +110,13 @@ func GitHubPullRequest(repo string, number int) func(SubjectID) bool {
 		return ok && n == number && strings.EqualFold(r, repo)
 	}
 }
+
+// BitbucketPullRequest matches the bitbucket source's subject of repo#number. The repository is
+// compared without case: a subject is lower-cased when made (ParseBitbucketRef), and Bitbucket
+// treats workspace and slug that way.
+func BitbucketPullRequest(repo string, number int) func(SubjectID) bool {
+	return func(s SubjectID) bool {
+		r, n, ok := parseBBSubject(s)
+		return ok && n == number && strings.EqualFold(r, repo)
+	}
+}

@@ -1,6 +1,12 @@
 package workitems
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+)
 
 const ciBase = "/repos/acme/web"
 
@@ -153,5 +159,51 @@ func TestGitHubPanelChecksRead(t *testing.T) {
 				t.Errorf("checksRead=%v mergeableRead=%v, want %v / true", out.ChecksRead, out.MergeableRead, tc.want)
 			}
 		})
+	}
+}
+
+// #5502: ChecksRead on Bitbucket is a whole, well-formed answer about the head. A first page of
+// green with more behind it, or a 200 that is not a status list, must not overwrite the full CI the
+// session list holds; the panel's own Checks output is unchanged by this.
+func TestBitbucketPanelChecksReadNeedsAWholeAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		read       bool
+	}{
+		{"whole and green", `{"values":[{"state":"SUCCESSFUL"}]}`, true},
+		{"no statuses", `{"values":[]}`, true},
+		{"green with a next page", `{"values":[{"state":"SUCCESSFUL"}],"next":"https://x/p2"}`, false},
+		{"failure with a next page", `{"values":[{"state":"FAILED"}],"next":"https://x/p2"}`, true},
+		{"not a status list", `{"error":"boom"}`, false},
+		{"unknown state", `{"values":[{"state":"WEIRD"}]}`, false},
+	} {
+		var sawNext bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case strings.HasSuffix(r.URL.Path, "/statuses"):
+				sawNext = slices.Contains(strings.Split(r.URL.Query().Get("fields"), ","), "next")
+				_, _ = w.Write([]byte(tc.body))
+			case strings.HasSuffix(r.URL.Path, "/diffstat"):
+				_, _ = w.Write([]byte(`{"values":[]}`))
+			case strings.HasSuffix(r.URL.Path, "/mergeability/checks"):
+				_, _ = w.Write([]byte(`{"values":[]}`))
+			default:
+				_, _ = w.Write([]byte(`{"id":7,"title":"t","state":"MERGED","draft":false,"updated_on":"2026-09-10T07:10:55+00:00",
+				  "author":{"display_name":"Taro"},"source":{"branch":{"name":"feat"},"commit":{"hash":"ab37a6993eb1"}},
+				  "destination":{"branch":{"name":"main"},"repository":{"full_name":"acme/web"}},
+				  "links":{"html":{"href":"https://example.test/pr/7"}},"participants":[]}`))
+			}
+		}))
+		prev := BitbucketAPIBase
+		BitbucketAPIBase = srv.URL
+		out, err := bitbucketFetchPRDetail("Bearer x", "acme/web", 7, "acme/web#7")
+		BitbucketAPIBase = prev
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if out.ChecksRead != tc.read || !sawNext {
+			t.Errorf("%s: checksRead=%v (want %v), next requested=%v", tc.name, out.ChecksRead, tc.read, sawNext)
+		}
 	}
 }

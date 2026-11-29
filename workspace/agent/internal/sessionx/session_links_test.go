@@ -144,3 +144,33 @@ func TestAnnotateLinksAsksBitbucketForABitbucketCopyOnly(t *testing.T) {
 		t.Fatalf("asked github=%v bitbucket=%v, want one key each", *asked, bbAsked)
 	}
 }
+
+// #5502: the chip takes the panel's newer read, but the links and PR notices recorded in the same
+// poll are made from the cache's full snapshot. A panel read has no ClosedAt, digest or review
+// decision, so a "closed" or "ready" taken from it would be recorded wrongly.
+func TestLinkSessionsRecordsTheSnapshotAndShowsThePanelRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	session.WriteMeta(session.Meta{Name: "own1", Dir: "/wt/a", Kind: session.KindClaude})
+	snap := &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", ObservedAt: time.Now().Add(-time.Minute)}
+	stubLinks(t, map[string]string{"/wt/a": "o/r"}, map[branchpr.Key]*branchpr.PR{{Repo: "o/r", Branch: "f"}: snap}, nil)
+	old := displayPR
+	t.Cleanup(func() { displayPR = old })
+	displayPR = func(provider, repo string, pr *branchpr.PR) *branchpr.PR {
+		if provider != "github" || repo != "o/r" {
+			t.Errorf("displayPR(%q, %q)", provider, repo)
+		}
+		cp := *pr
+		cp.State = "closed"
+		return &cp
+	}
+	sessions := []session.Session{{Name: "own1", Dir: "/wt/a", Branch: "f", Alive: true}}
+	linkSessions(sessions, map[string]string{"/wt/a": "f"}, time.Now())
+
+	if sessions[0].PR == nil || sessions[0].PR.State != "closed" || snap.State != "open" {
+		t.Fatalf("response pr = %+v, snapshot %+v; want the chip closed and the snapshot untouched", sessions[0].PR, snap)
+	}
+	m, _ := session.ReadMeta("own1")
+	if len(m.Links) != 1 || m.Links[0].State != "open" {
+		t.Fatalf("recorded links = %+v, want the snapshot's state open", m.Links)
+	}
+}

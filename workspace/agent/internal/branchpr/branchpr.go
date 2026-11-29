@@ -219,6 +219,8 @@ type Cache struct {
 	holdUntil time.Time
 	// watched is when Fetch last asked about a key: a PR a watch reads.
 	watched map[Key]time.Time
+	// panel is the newest detail read of each PR, shown over its snapshot by LookupDisplay only.
+	panel map[panelKey]Read
 }
 
 // watchedFor is how long a key counts as watched after Fetch last read it. A live watch reads
