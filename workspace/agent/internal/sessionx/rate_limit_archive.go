@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -35,51 +36,71 @@ import (
 const archiveCancelKeep = 6 * time.Hour
 
 // provisionalShelf holds the sessions a recreate has put on the shelf and takes off again when its
-// successor fails to launch. In memory only: an Agent that restarts mid-recreate never finishes
-// that launch, so the old slot stays on the shelf and its booking is to go.
+// successor fails to launch, each with the token of the recreate that owns the mark. In memory
+// only: an Agent that restarts mid-recreate never finishes that launch, so the old slot stays on
+// the shelf and its booking is to go.
 //
 // It changes only under the episode lock, in the same step as the shelf write and the rollback,
 // so the sweep, which reads the archived mark and this under that lock, never sees a rolled-back
-// slot as archived for good.
+// slot as archived for good. A recreate changes only its own mark: two recreates of one slot can
+// overlap (the first one's slot restored while it launched), and the first one's exit must not
+// clear the second one's mark.
 var provisionalShelf sync.Map
 
-func unmarkShelvedProvisionally(name string) { provisionalShelf.Delete(name) }
+// shelfToken names one recreate's mark.
+type shelfToken uint64
+
+var shelfTokens atomic.Uint64
 
 func shelvedProvisionally(name string) bool {
 	_, ok := provisionalShelf.Load(name)
 	return ok
 }
 
-// shelveProvisionally is a recreate's shelf write of its old slot.
-func shelveProvisionally(name string, shelve func(cur *session.Meta) bool) (session.Meta, bool, error) {
+// shelveProvisionally is a recreate's shelf write of its old slot. The token it returns is the
+// recreate's hold on the mark; wrote false holds nothing.
+func shelveProvisionally(name string, shelve func(cur *session.Meta) bool) (session.Meta, shelfToken, bool, error) {
 	mu := rateLimitEpisodeLock(name)
 	mu.Lock()
 	defer mu.Unlock()
-	provisionalShelf.Store(name, struct{}{})
+	tok := shelfToken(shelfTokens.Add(1))
+	provisionalShelf.Store(name, tok)
 	m, wrote, err := updateSessionMetaChecked(name, shelve)
 	if !wrote {
-		provisionalShelf.Delete(name)
+		provisionalShelf.CompareAndDelete(name, tok)
 	}
-	return m, wrote, err
+	return m, tok, wrote, err
+}
+
+// unmarkShelvedProvisionally drops the recreate's mark, if it still holds it, for an exit that
+// neither confirms nor rolls back.
+func unmarkShelvedProvisionally(name string, tok shelfToken) {
+	mu := rateLimitEpisodeLock(name)
+	mu.Lock()
+	defer mu.Unlock()
+	provisionalShelf.CompareAndDelete(name, tok)
 }
 
 // unshelveProvisionally takes the old slot off the shelf when the successor failed to launch.
-func unshelveProvisionally(name string) error {
+func unshelveProvisionally(name string, tok shelfToken) error {
 	mu := rateLimitEpisodeLock(name)
 	mu.Lock()
 	defer mu.Unlock()
 	err := unarchiveAfterFailedRecreate(name)
-	provisionalShelf.Delete(name)
+	provisionalShelf.CompareAndDelete(name, tok)
 	return err
 }
 
 // confirmProvisionalShelf keeps the old slot on the shelf once the successor launched, and cancels
-// its booking.
-func confirmProvisionalShelf(name string) {
+// its booking. A recreate whose mark another one has taken over cancels nothing: the slot was
+// restored meanwhile, and the shelf is now the other recreate's to confirm or roll back.
+func confirmProvisionalShelf(name string, tok shelfToken) {
 	mu := rateLimitEpisodeLock(name)
 	mu.Lock()
-	provisionalShelf.Delete(name)
-	ids := dropIfArchived(name)
+	var ids []string
+	if provisionalShelf.CompareAndDelete(name, tok) {
+		ids = dropIfArchived(name)
+	}
 	mu.Unlock()
 	finishRateLimitCancels(ids)
 }
@@ -197,6 +218,17 @@ func refusedInMemory(id string) bool {
 	if time.Now().Before(v.(time.Time)) {
 		return true
 	}
-	unrecordedCancels.Delete(id)
+	unrecordedCancels.CompareAndDelete(id, v)
 	return false
+}
+
+// pruneRefusedInMemory forgets the expired ones; a deleted booking is never asked about again, so
+// waiting for a lookup would keep each one until the Agent restarts.
+func pruneRefusedInMemory(now time.Time) {
+	unrecordedCancels.Range(func(k, v any) bool {
+		if !now.Before(v.(time.Time)) {
+			unrecordedCancels.CompareAndDelete(k, v)
+		}
+		return true
+	})
 }

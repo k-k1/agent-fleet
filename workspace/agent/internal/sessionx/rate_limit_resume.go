@@ -161,6 +161,7 @@ func StartRateLimitWatch() {
 // reading a pane for them would only cost a tmux call that can never say yes.
 func rateLimitTick(now time.Time) {
 	retryRateLimitScheduleCleanups()
+	pruneRefusedInMemory(time.Now())
 	metas := session.ListMetas()
 	refreshEarlyLiftEvidence(metas, now)
 	for _, m := range metas {

@@ -147,9 +147,9 @@ func TestSweepBooksNothingForAnArchivedSession(t *testing.T) {
 		t.Fatalf("the active session was booked %d time(s), want 1: the fixture does not book", f.scheduled)
 	}
 	// A recreate's provisional shelf: the episode is kept, and still nothing is booked.
-	markShelvedProvisionally(shelved.Name)
+	tok := markShelvedProvisionally(shelved.Name)
 	rateLimitTickSession(shelved, now)
-	unmarkShelvedProvisionally(shelved.Name)
+	unmarkShelvedProvisionally(shelved.Name, tok)
 	if f.scheduled != 1 {
 		t.Errorf("booked %d resume(s), want none for the provisional shelf", f.scheduled-1)
 	}
@@ -170,8 +170,8 @@ func TestSweepLeavesAProvisionalShelfAlone(t *testing.T) {
 	f, m, now := archiveRLEnv(t, "rlarc10")
 	m.Archived, m.ArchivedAt = true, now.UTC().Format(time.RFC3339)
 	session.WriteMeta(m)
-	markShelvedProvisionally(m.Name)
-	t.Cleanup(func() { unmarkShelvedProvisionally(m.Name) })
+	tok := markShelvedProvisionally(m.Name)
+	t.Cleanup(func() { unmarkShelvedProvisionally(m.Name, tok) })
 	rateLimitTick(now.Add(time.Hour))
 	if len(f.deleted) != 0 || f.scheduled != 0 {
 		t.Fatalf("on a provisional shelf: deleted %v, booked %d; want neither", f.deleted, f.scheduled)
@@ -179,7 +179,7 @@ func TestSweepLeavesAProvisionalShelfAlone(t *testing.T) {
 	if st, has := RateLimitStates.Read(m.Name); !has || st.ScheduleID != "sch_live" {
 		t.Fatalf("episode = %+v (%v), want the booking kept", st, has)
 	}
-	unmarkShelvedProvisionally(m.Name)
+	unmarkShelvedProvisionally(m.Name, tok)
 	rateLimitTick(now.Add(time.Hour + time.Minute))
 	assertDeleted(t, f, "sch_live", "sch_old")
 }
@@ -200,7 +200,11 @@ func failCleanupWrites(t *testing.T) func() {
 	}
 }
 
-func markShelvedProvisionally(name string) { provisionalShelf.Store(name, struct{}{}) }
+func markShelvedProvisionally(name string) shelfToken {
+	tok := shelfToken(shelfTokens.Add(1))
+	provisionalShelf.Store(name, tok)
+	return tok
+}
 
 // A cancellation that cannot be recorded is sent at once instead, and refused in memory: a restore
 // after it finds no booking, and a fire the Control Plane had already taken up is not delivered.
@@ -406,14 +410,15 @@ func TestFailedRecreateKeepsTheBookingAcrossASweep(t *testing.T) {
 // sees the slot either still provisional or active, never archived without the mark.
 func TestProvisionalShelfRollbackIsOneStepForTheSweep(t *testing.T) {
 	_, m, _ := archiveRLEnv(t, "rlarc16")
-	if _, wrote, err := shelveProvisionally(m.Name, func(cur *session.Meta) bool { markArchived(cur); return true }); !wrote || err != nil {
+	_, tok, wrote, err := shelveProvisionally(m.Name, shelveForTest)
+	if !wrote || err != nil {
 		t.Fatalf("shelve = %v %v", wrote, err)
 	}
-	t.Cleanup(func() { unmarkShelvedProvisionally(m.Name) })
+	t.Cleanup(func() { unmarkShelvedProvisionally(m.Name, tok) })
 	mu := rateLimitEpisodeLock(m.Name)
 	mu.Lock()
 	done := make(chan error, 1)
-	go func() { done <- unshelveProvisionally(m.Name) }()
+	go func() { done <- unshelveProvisionally(m.Name, tok) }()
 	time.Sleep(50 * time.Millisecond)
 	cur, _ := session.ReadMeta(m.Name)
 	if !cur.Archived || !shelvedProvisionally(m.Name) {
@@ -466,5 +471,68 @@ func TestArchiveDuringARecreateLeavesTheBookingToIt(t *testing.T) {
 			}
 			assertDeleted(t, f, "sch_live", "sch_old")
 		})
+	}
+}
+
+func shelveForTest(cur *session.Meta) bool { markArchived(cur); return true }
+
+// Two recreates of one slot can overlap: the first one's slot is restored while it launches, and a
+// second recreate shelves it again. Whatever the first one does afterwards (confirm, exit) leaves
+// the second one's mark and the booking alone, so a failed second launch puts the slot back with
+// its booking.
+func TestOverlappingRecreatesKeepEachOthersMark(t *testing.T) {
+	for _, confirmFirst := range []bool{true, false} {
+		t.Run(map[bool]string{true: "first confirms before the second shelves", false: "first confirms after"}[confirmFirst], func(t *testing.T) {
+			f, m, now := archiveRLEnv(t, "rlarc18")
+			_, tokA, wrote, err := shelveProvisionally(m.Name, shelveForTest)
+			if !wrote || err != nil {
+				t.Fatalf("shelve A = %v %v", wrote, err)
+			}
+			if _, ok := RestoreSession(m.Name); !ok { // restored while A launches
+				t.Fatal("restore failed")
+			}
+			if confirmFirst {
+				confirmProvisionalShelf(m.Name, tokA) // the slot is active: nothing to cancel
+			}
+			_, tokB, wrote, err := shelveProvisionally(m.Name, shelveForTest)
+			if !wrote || err != nil {
+				t.Fatalf("shelve B = %v %v", wrote, err)
+			}
+			if !confirmFirst {
+				confirmProvisionalShelf(m.Name, tokA) // B's shelf is not A's to confirm
+			}
+			unmarkShelvedProvisionally(m.Name, tokA) // A's deferred exit
+			if !shelvedProvisionally(m.Name) {
+				t.Fatal("A's exit cleared B's mark")
+			}
+			rateLimitTick(now.Add(time.Minute))
+			if len(f.deleted) != 0 {
+				t.Fatalf("deletes = %v while B launches", f.deleted)
+			}
+			if err := unshelveProvisionally(m.Name, tokB); err != nil { // B's launch fails
+				t.Fatal(err)
+			}
+			if cur, _ := session.ReadMeta(m.Name); cur.Archived || shelvedProvisionally(m.Name) {
+				t.Fatalf("archived = %v, provisional = %v; want the slot active", cur.Archived, shelvedProvisionally(m.Name))
+			}
+			if st, has := RateLimitStates.Read(m.Name); !has || st.ScheduleID != "sch_live" || slices.Contains(f.deleted, "sch_live") {
+				t.Fatalf("episode = %+v (%v), deletes = %v; want the booking kept", st, has, f.deleted)
+			}
+		})
+	}
+}
+
+// An expired in-memory refusal is pruned by the sweep rather than kept until a lookup that never
+// comes; a live one stays.
+func TestSweepPrunesExpiredInMemoryRefusals(t *testing.T) {
+	archiveRLEnv(t, "rlarc19")
+	unrecordedCancels.Store("sch_expired", time.Now().Add(-time.Second))
+	refuseInMemory("sch_live", time.Hour)
+	rateLimitTick(time.Now())
+	if _, ok := unrecordedCancels.Load("sch_expired"); ok {
+		t.Error("the expired refusal was kept")
+	}
+	if !refusedInMemory("sch_live") {
+		t.Error("the live refusal was pruned")
 	}
 }

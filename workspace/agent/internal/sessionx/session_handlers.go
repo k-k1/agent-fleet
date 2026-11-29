@@ -1778,11 +1778,11 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	// deleted session would bring its slot back, so stop here.
 	// The shelf is provisional until the successor launches: the old slot's usage-limit booking
 	// is left alone until then.
-	defer unmarkShelvedProvisionally(m.Name) // an exit that neither confirms nor rolls back
-	_, wrote, err := shelveProvisionally(m.Name, func(cur *session.Meta) bool {
+	_, shelf, wrote, err := shelveProvisionally(m.Name, func(cur *session.Meta) bool {
 		markArchived(cur)
 		return true
 	})
+	defer unmarkShelvedProvisionally(m.Name, shelf) // an exit that neither confirms nor rolls back
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, "could not shelve the old session: "+err.Error())
 		return
@@ -1823,7 +1823,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 		if newMeta.Studio != "" && imagegen.BindStudioSession != nil {
 			_, _ = imagegen.BindStudioSession(newMeta.Studio, m.Name, newMeta.Name)
 		}
-		if err := unshelveProvisionally(m.Name); err != nil {
+		if err := unshelveProvisionally(m.Name, shelf); err != nil {
 			ref.Message += fmt.Sprintf("\nCould not automatically restore the old session %s: %v. Open Archived sessions (the shelf) and choose Restore for the old session.", m.Name, err)
 		}
 		httpx.WriteErr(w, ref.Status, ref.Code, ref.Message)
@@ -1855,7 +1855,7 @@ func HandleRecreateSession(w http.ResponseWriter, r *http.Request) {
 	handOverSpawnLineage(m.Name)
 	// Only now that the old slot stays on the shelf: a failed launch above takes it off again,
 	// with its usage-limit booking intact.
-	confirmProvisionalShelf(m.Name)
+	confirmProvisionalShelf(m.Name, shelf)
 	httpx.WriteJSON(w, http.StatusOK, wireSession(newMeta, true))
 }
 
