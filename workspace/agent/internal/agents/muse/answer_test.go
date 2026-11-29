@@ -459,6 +459,13 @@ func TestForkKeepsAnAnswersFirstModelStamp(t *testing.T) {
 		if !ok || got.Say != "answer" || got.Model != "" {
 			t.Errorf("cut %q: fork answer = %+v ok=%v, want the answer with no model", cut, got, ok)
 		}
+		// One line per item: a second line would write a tool output twice and a full disk could
+		// cut the copy short between the two.
+		raw, _ := os.ReadFile(openStore(slotSid(fork)).Path())
+		const wantLines = 2
+		if n := strings.Count(strings.TrimSpace(string(raw)), "\n") + 1; n != wantLines {
+			t.Errorf("cut %q: fork has %d lines, want %d (one per item)", cut, n, wantLines)
+		}
 		td, _ := agentImpl{}.Transcript(fork)
 		var badge string
 		for _, tn := range td.Turns {
@@ -537,5 +544,45 @@ func TestLastAnswerMissingAfterEvictionAndWriteDuringRead(t *testing.T) {
 	answerAfterRead = func() { _ = st2.Append(userMsg("u" + time.Now().String())) }
 	if _, ok := (agentImpl{}).LastAnswer(m2, false); ok {
 		t.Error("a store that keeps moving was published")
+	}
+}
+
+// The store disappearing between the reader's stat and its open is a failed read, not an empty
+// conversation — even when it is back by the time the read is validated.
+func TestLastAnswerOpenFailureAfterAStatIsAFailedRead(t *testing.T) {
+	newStore(t)
+	m := metaFor(t, "muse-open")
+	st := openStore(slotSid(m))
+	_ = st.Append(userMsg("u1"))
+	_ = st.Append(agentMsg("f1", "one", msp.MessagePhaseFinalAnswer, "2026-11-30T10:00:00Z"))
+	moved := st.Path() + ".away"
+	answerBeforeOpen = func() { _ = os.Rename(st.Path(), moved) }
+	// Back at the validating stat: the file is the same inode, size and mtime, so only the open
+	// itself can tell the read went wrong.
+	answerAfterRead = func() { _ = os.Rename(moved, st.Path()) }
+	t.Cleanup(func() { answerBeforeOpen = func() {}; answerAfterRead = func() {} })
+	if a, ok := (agentImpl{}).LastAnswer(m, false); ok {
+		t.Errorf("a store that vanished at the open was published: %+v", a)
+	}
+	if _, err := os.Stat(moved); err == nil {
+		_ = os.Rename(moved, st.Path())
+	}
+}
+
+// Purging the session from the trash drops its cached answer and its "has spoken" mark.
+func TestPurgeSlotForgetsTheAnswer(t *testing.T) {
+	newStore(t)
+	m := metaFor(t, "muse-purge")
+	st := openStore(slotSid(m))
+	_ = st.Append(userMsg("u1"))
+	_ = st.Append(agentMsg("f1", "one", msp.MessagePhaseFinalAnswer, "2026-11-30T10:00:00Z"))
+	_, _ = (agentImpl{}).LastAnswer(m, false)
+	(agentImpl{}).PurgeSlot(m, nil)
+	answerCacheMu.Lock()
+	_, cached := answerCache[st.sid]
+	_, spoke := answerSpoke[st.sid]
+	answerCacheMu.Unlock()
+	if cached || spoke {
+		t.Errorf("after PurgeSlot: cached=%v spoke=%v, want both forgotten", cached, spoke)
 	}
 }

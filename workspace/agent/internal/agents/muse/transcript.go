@@ -47,6 +47,11 @@ type record struct {
 	// Model is the model the host reported as selected when AF saw the item; items carry no
 	// model of their own. Empty on lines written before it was recorded.
 	Model string `json:"model,omitempty"`
+	// FirstModel, when present, is the model stamped on the item's FIRST record, empty included,
+	// for a line that stands in for several (a fork copies one item as one line: Model is then
+	// the mirror's badge model and this the stamp an answer's model reads). Absent on every
+	// ordinary line, whose Model is its own first stamp.
+	FirstModel *string `json:"firstModel,omitempty"`
 	// Images are the paths of the attachments AF sent as `image` parts, on a `userMessage`
 	// only. The wire echoes their metadata but never the path (handle.go's sentImages).
 	Images []string `json:"images,omitempty"`
@@ -137,11 +142,18 @@ type itemMeta struct {
 
 // itemsWithMeta is Items plus AF's own stamps on each item, by item id.
 func (s *store) itemsWithMeta() ([]msp.Item, map[string]itemMeta, error) {
+	return s.readItemsFile(false)
+}
+
+// readItemsFile is itemsWithMeta; strict makes a missing file an error instead of an empty
+// conversation, for a reader (the overview's answer) that must not publish "never spoke" for a
+// store that went missing between its own checks and the open.
+func (s *store) readItemsFile(strict bool) ([]msp.Item, map[string]itemMeta, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f, err := os.Open(s.Path())
 	if err != nil {
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) && !strict {
 			return nil, nil, nil // a session that has not spoken yet is not an error
 		}
 		return nil, nil, err
@@ -182,6 +194,9 @@ func (s *store) itemsWithMeta() ([]msp.Item, map[string]itemMeta, error) {
 		m := meta[r.Item.ItemID]
 		if !seen {
 			m.first = r.Model
+			if r.FirstModel != nil {
+				m.first = *r.FirstModel
+			}
 		}
 		if m.model == "" {
 			m.model = r.Model
@@ -767,16 +782,12 @@ func (s *store) ForkAt(newSID, cutTurnID string) error {
 	}
 	for i := 0; i <= cut && i < len(items); i++ {
 		m := meta[items[i].ItemID]
-		// The first record keeps the source's first stamp (empty included), which is what an
-		// answer's model reads; a later stamp the source filled in for the mirror's badge rides
-		// a second record of the same revision, which the fold takes as the item's current state.
-		if err := dst.appendRecord(record{Item: items[i], Model: m.first, Images: m.images}); err != nil {
+		// One line per item, as in the source: Model is the mirror's badge model and FirstModel
+		// the first stamp (empty included) an answer's model reads. A second line would write a
+		// long tool output twice and could be cut short by a full disk.
+		first := m.first
+		if err := dst.appendRecord(record{Item: items[i], Model: m.model, FirstModel: &first, Images: m.images}); err != nil {
 			return err
-		}
-		if m.model != m.first {
-			if err := dst.appendRecord(record{Item: items[i], Model: m.model}); err != nil {
-				return err
-			}
 		}
 	}
 	return nil

@@ -22,7 +22,10 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
-var _ agents.AnswerReader = agentImpl{}
+var (
+	_ agents.AnswerReader = agentImpl{}
+	_ agents.SlotPurger   = agentImpl{}
+)
 
 // answerCacheMax bounds the per-store cache: one entry holds a preview line, and a long-lived
 // Agent sees sessions come and go.
@@ -95,14 +98,16 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 }
 
 // readItems is itemsWithMeta for a reader that must tell a missing store from an empty one: the
-// shared fold reports a store that vanished between the stat and the open as a conversation
-// with no items, which would publish an empty card.
+// shared fold reports a store that vanished before the open as a conversation with no items,
+// which would publish an empty card.
 func (s *store) readItems() ([]msp.Item, map[string]itemMeta, error) {
-	if _, err := os.Stat(s.Path()); err != nil {
-		return nil, nil, err
-	}
-	return s.itemsWithMeta()
+	answerBeforeOpen()
+	return s.readItemsFile(true)
 }
+
+// answerBeforeOpen runs between the reader's stat and its open; tests use it to take the file
+// away in that window.
+var answerBeforeOpen = func() {}
 
 // usageOf is the context fill and spend trend the store's usage records give, through the
 // fold every other kind's card uses. Most stores carry none (the host sends usage on its own
@@ -147,6 +152,10 @@ func forgetAnswer(sid string) {
 	delete(answerSpoke, sid)
 	answerCacheMu.Unlock()
 }
+
+// PurgeSlot forgets the slot's cached answer when its session is purged from the trash for good
+// (agents.SlotPurger), so neither the entry nor the "has spoken" mark outlives the session.
+func (agentImpl) PurgeSlot(m session.Meta, _ []session.Meta) { forgetAnswer(slotSid(m)) }
 
 type answerCacheEntry struct {
 	fi       os.FileInfo
