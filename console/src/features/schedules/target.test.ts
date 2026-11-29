@@ -11,6 +11,7 @@ import {
   latestRunInfo,
   missingPolicy,
   openBlockedReason,
+  retargetOffer,
   scheduleTarget,
   targetReason,
   targetsToShelve,
@@ -192,5 +193,46 @@ describe("latestRunBlockedReason", () => {
   });
   it("a live, openable session is not blocked", () => {
     expect(latestRunBlockedReason({ state: "session", session: "sB" }, { kind: "live" }, live, true)).toBeNull();
+  });
+});
+
+describe("retargetOffer", () => {
+  const pinned: ScheduleDTO = { ...base, session_mode: "reuse", reuse_target: "sOne" };
+  const handed = { kind: "handed", to: "sTwo" } as const;
+  const live = [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")];
+
+  it("offers the successor of a handed-over pinned target", () => {
+    expect(retargetOffer(pinned, handed, live)).toEqual({ to: "sTwo", blocked: null });
+  });
+
+  it("offers nothing unless the target was handed over", () => {
+    for (const st of [{ kind: "live" }, { kind: "archived" }, { kind: "gone" }, { kind: "unknown" }, { kind: "none" }] as const) {
+      expect(retargetOffer(pinned, st, live)).toBeNull();
+    }
+  });
+
+  it("offers nothing without a pin to move, or when the pin already is the successor", () => {
+    expect(retargetOffer({ ...pinned, reuse_target: undefined, reuse_session: "sOne" }, handed, live)).toBeNull();
+    expect(retargetOffer({ ...pinned, session_mode: "assistant" }, handed, live)).toBeNull();
+    expect(retargetOffer({ ...pinned, session_mode: "new" }, handed, live)).toBeNull();
+    expect(retargetOffer({ ...pinned, reuse_target: "sTwo", reuse_session: "sOne" }, handed, live)).toBeNull();
+  });
+
+  it("is blocked while the successor is not on the live list", () => {
+    expect(retargetOffer(pinned, handed, [sess("sOne", { movedTo: "sTwo" })])?.blocked).toBe(t("sched.retarget_not_live", { name: "sTwo" }));
+  });
+
+  it("accepts a successor of another agent kind when the schedule names no route", () => {
+    expect(retargetOffer(pinned, handed, [sess("sTwo", { kind: "codex" })])?.blocked).toBeNull();
+  });
+
+  it("holds a schedule that names a route to a successor on that route and connection", () => {
+    const routed = { ...pinned, route: "bedrock", route_connection: "prof@us" };
+    const reason = t("sched.retarget_route_differs", { name: "sTwo" });
+    expect(retargetOffer(routed, handed, [sess("sTwo")])?.blocked).toBe(reason);
+    expect(retargetOffer(routed, handed, [sess("sTwo", { route: { route: "anthropic-subscription" } })])?.blocked).toBe(reason);
+    expect(retargetOffer(routed, handed, [sess("sTwo", { route: { route: "bedrock", connection: "other@us" } })])?.blocked).toBe(reason);
+    expect(retargetOffer(routed, handed, [sess("sTwo", { route: { route: "bedrock", connection: "prof@us" } })])?.blocked).toBeNull();
+    expect(retargetOffer({ ...pinned, route: "bedrock" }, handed, [sess("sTwo", { route: { route: "bedrock" } })])?.blocked).toBeNull();
   });
 });

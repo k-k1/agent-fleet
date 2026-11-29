@@ -98,6 +98,7 @@ export const notifications = {
   "notif.schedule.reason_rate_limited": "利用上限に達していました",
   "notif.schedule.reason_membership": "所有メンバーシップが無効になっています（スケジュールは一時停止しました）",
   "notif.schedule.reason_target_missing": "送信先が見つかりません",
+  "notif.schedule.reason_target_archived": "送信先のセッションがアーカイブされています（復元するか、スケジュールの送信先を変更してください）",
   "notif.schedule.reason_gate": "ゲートの確認に失敗しました: {detail}",
   "notif.schedule.reason_gate_not_delivered": "ゲートは実行すると判定しましたが、実行は開始されませんでした（再試行はされません）",
   "notif.schedule.reason_overlap": "送信先が前のターンを実行中でした",

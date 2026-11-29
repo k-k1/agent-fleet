@@ -66,6 +66,12 @@ func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Sche
 		// (Re)create is required. A pinned schedule whose target is absent honors the
 		// missing-target policy before creating a replacement.
 		if pinned && reuseMissingPolicy(sch) == "fail" {
+			// GET /sessions omits the shelf, so an archived target and a deleted one look the
+			// same here; the member's next step differs (restore it, or point the schedule
+			// elsewhere), so the skip says which.
+			if f.sessionArchived(ctx, res.rt, curName) {
+				return statusTargetArchived, "", nil
+			}
 			return "skipped_target_missing", "", nil
 		}
 		title := reuseCreateTitle(sch, pinned)
@@ -103,6 +109,51 @@ func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Sche
 	}
 	f.saveReuse(ctx, sch.ID, cur.Name, started, sch.ReuseRunCount+1)
 	return "fired", cur.Name, nil
+}
+
+// statusTargetArchived is the run status of a fire skipped because its pinned target is on the
+// archive shelf (missing_target_policy=fail). It is a soft skip like skipped_target_missing and
+// notifies the same way.
+const statusTargetArchived = "skipped_target_archived"
+
+// sessionArchived reports whether the Agent's archive shelf holds a session called name. It is
+// asked only after the live list lacked the name, and it answers false for anything it cannot
+// establish (an old Agent without the route, an error, an unreadable body): the caller then
+// records the plain "missing" status it recorded before the shelf was consulted.
+func (f *wakeFirer) sessionArchived(ctx context.Context, rt runtime.Runtime, name string) bool {
+	if name == "" {
+		return false
+	}
+	// Not agentReq: its 64 KiB body cap would cut a long shelf mid-array and read as "not there".
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rt.Endpoint()+"/sessions/archived", nil)
+	if err != nil {
+		return false
+	}
+	if rt.Token() != "" {
+		req.Header.Set("Authorization", "Bearer "+rt.Token())
+	}
+	resp, err := agentHTTPClient.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return false
+	}
+	var env struct {
+		Sessions []struct {
+			Name string `json:"name"`
+		} `json:"sessions"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&env) != nil {
+		return false
+	}
+	for _, s := range env.Sessions {
+		if s.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // deliverReuse resolves the overlap policy against the target's live state, then sends

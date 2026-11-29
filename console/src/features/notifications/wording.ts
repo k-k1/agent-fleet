@@ -167,6 +167,8 @@ function scheduleFailureReason(status: string): string {
       return t("notif.schedule.reason_membership");
     case "skipped_target_missing":
       return t("notif.schedule.reason_target_missing");
+    case "skipped_target_archived":
+      return t("notif.schedule.reason_target_archived");
     case "skipped_overlap":
       return t("notif.schedule.reason_overlap");
   }

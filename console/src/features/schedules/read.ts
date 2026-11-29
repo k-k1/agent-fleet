@@ -97,6 +97,9 @@ export interface ScheduleEditable {
   route_connection?: string;
   report?: boolean;
   stop_after_run?: boolean;
+  /** The pinned session a reuse schedule sends to. Only the retarget action sends it; the CP starts
+   * the new target's reuse ledger afresh. */
+  reuse_target?: string;
   deliver_to?: string[];
   silent?: boolean;
   /** "Also show in the Sessions view": the worktree children this schedule's runs start are listed
@@ -199,6 +202,8 @@ export function runStatusLabelKey(status?: string): MsgKey {
   // The gate could not be checked (control plane: scheduler_gate.go). Nothing ran, and the cause
   // is the gate's, not the session's, so it does not read as a plain "Failed".
   if ((status || "").trim().startsWith("error:gate:")) return "sched.status_gate_fail";
+  // Skipped because the pinned target is on the archive shelf, not deleted: the history says so.
+  if ((status || "").trim() === "skipped_target_archived") return "sched.status_skip_archived";
   switch (statusTone(status)) {
     case "ok":
       return "sched.status_ok";

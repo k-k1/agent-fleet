@@ -88,6 +88,37 @@ export function targetsToShelve(targets: (ScheduleTarget | null)[], sessions: Se
   return [...out];
 }
 
+/** The one-click fix for a pinned target that was handed over: point the schedule at the session the
+ * conversation moved to. `to` is that session; `blocked` says why it cannot be offered as a click
+ * yet (null = it can).
+ *
+ * Offered only for a reuse schedule with its own pinned `reuse_target`, and only when the successor
+ * is a different name than the one stored (the Control Plane restarts the reuse ledger only when
+ * the stored target changes). A managed reuse schedule has no pin to move, and an assistant one
+ * names a conversation. The successor has to be on the live list. A schedule that names a model
+ * route is refused until the successor runs on that route: the next fire would otherwise fail the
+ * route check (reuseRouteMismatch) instead of sending. A schedule that names none accepts a
+ * successor of any agent kind. */
+export interface RetargetOffer {
+  to: string;
+  blocked: string | null;
+}
+
+export function retargetOffer(s: ScheduleDTO, st: TargetState, sessions: Session[]): RetargetOffer | null {
+  if (st.kind !== "handed" || s.session_mode !== "reuse" || !s.reuse_target || st.to === s.reuse_target) return null;
+  const succ = sessions.find((x) => x.name === st.to);
+  if (!succ) return { to: st.to, blocked: t("sched.retarget_not_live", { name: st.to }) };
+  const wantRoute = (s.route || "").trim();
+  const wantConn = (s.route_connection || "").trim();
+  if (wantRoute || wantConn) {
+    const have = succ.route;
+    if (!have || have.route !== wantRoute || (wantConn && have.connection !== wantConn)) {
+      return { to: st.to, blocked: t("sched.retarget_route_differs", { name: st.to }) };
+    }
+  }
+  return { to: st.to, blocked: null };
+}
+
 /** What a fire does with a target that is gone. The Control Plane applies missing_target_policy=fail
  * only to a schedule with a fixed (pinned) reuse_target; a managed reuse, which adopted its session
  * on the first run, always starts a new one. */

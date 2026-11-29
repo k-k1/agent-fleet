@@ -94,6 +94,20 @@
 .sched-target-badge {
   text-transform: none;
 }
+.sched-retarget-btn {
+  font: inherit;
+  font-size: 11px;
+  padding: 1px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--warn, var(--border));
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.sched-retarget-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 .sched-sub {
   display: flex;

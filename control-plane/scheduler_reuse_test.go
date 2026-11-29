@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/agentroutes"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -210,6 +211,9 @@ type fakeAgent struct {
 	// Agent refuses to start (the body it answers 409 with).
 	startQueries []string
 	startRefuse  map[string]string
+	// shelf names the archived sessions GET /sessions/archived lists; shelfDown makes it answer 500.
+	shelf     []string
+	shelfDown bool
 }
 
 func (a *fakeAgent) handler() http.Handler {
@@ -220,6 +224,16 @@ func (a *fakeAgent) handler() http.Handler {
 		switch {
 		case r.Method == http.MethodGet && p == "/sessions":
 			_ = json.NewEncoder(w).Encode(map[string]any{"sessions": a.sessions})
+		case r.Method == http.MethodGet && p == "/sessions/archived":
+			if a.shelfDown {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			rows := []map[string]any{}
+			for _, n := range a.shelf {
+				rows = append(rows, map[string]any{"name": n, "archived": true})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"sessions": rows})
 		case r.Method == http.MethodGet && strings.HasSuffix(p, "/status"):
 			name := sessionSeg(p)
 			alive := false
@@ -341,6 +355,66 @@ func TestFireReusePinnedMissingFail(t *testing.T) {
 	}
 	if a.created != 0 || len(a.inputs) != 0 {
 		t.Errorf("fail policy must not create/send (created=%d inputs=%v)", a.created, a.inputs)
+	}
+}
+
+// An archived pinned target and a deleted one are told apart on the fail policy: GET /sessions
+// omits the shelf, so only the shelf lookup can say which it is.
+func TestFireReusePinnedArchivedFailRecordsArchived(t *testing.T) {
+	t.Parallel()
+	a := &fakeAgent{sessions: nil, shelf: []string{"other", "gone"}}
+	sch := store.Schedule{ID: "sch_a", SessionMode: "reuse", ReuseTarget: "gone", MissingTargetPolicy: "fail", Prompt: "go"}
+	f, res, _, ctx := newReuseFixture(t, a, sch)
+
+	status, link, err := f.fireReuse(ctx, res, sch, time.Now().UTC())
+	if err != nil || status != "skipped_target_archived" || link != "" {
+		t.Fatalf("status=%q link=%q err=%v, want skipped_target_archived", status, link, err)
+	}
+	if a.created != 0 || len(a.inputs) != 0 {
+		t.Errorf("fail policy must not create/send (created=%d inputs=%v)", a.created, a.inputs)
+	}
+	if !scheduleNotifyStatus(status) {
+		t.Error("an archived-target skip must notify like a missing one")
+	}
+}
+
+func TestFireReusePinnedFailKeepsMissingWhenNotOnShelfOrShelfUnreadable(t *testing.T) {
+	t.Parallel()
+	for name, a := range map[string]*fakeAgent{
+		"not on the shelf": {shelf: []string{"another"}},
+		"shelf errors":     {shelf: []string{"gone"}, shelfDown: true},
+	} {
+		sch := store.Schedule{ID: "sch_m", SessionMode: "reuse", ReuseTarget: "gone", MissingTargetPolicy: "fail", Prompt: "go"}
+		f, res, _, ctx := newReuseFixture(t, a, sch)
+		status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC())
+		if err != nil || status != "skipped_target_missing" {
+			t.Errorf("%s: status=%q err=%v, want skipped_target_missing", name, status, err)
+		}
+	}
+}
+
+// A recreate policy never consults the shelf: an archived pinned target is replaced as before.
+func TestFireReusePinnedArchivedRecreateStillRecreates(t *testing.T) {
+	t.Parallel()
+	a := &fakeAgent{sessions: nil, shelf: []string{"gone"}, newName: "fresh-2"}
+	sch := store.Schedule{ID: "sch_rc", SessionMode: "reuse", ReuseTarget: "gone", MissingTargetPolicy: "recreate", Prompt: "go"}
+	f, res, _, ctx := newReuseFixture(t, a, sch)
+	status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC())
+	if err != nil || status != "fired" || a.created != 1 {
+		t.Fatalf("status=%q err=%v created=%d, want fired with one create", status, err, a.created)
+	}
+}
+
+// A schedule with no route accepts a successor of any agent kind: the route check compares routes
+// only, so retargeting a pinned schedule to the session its target was handed over to cannot fail it.
+func TestReuseRouteMismatchIgnoresAgentKind(t *testing.T) {
+	t.Parallel()
+	cur := &sessionWire{Name: "successor", Kind: "codex", Route: &agentroutes.Selection{Route: "anthropic-subscription"}}
+	if err := reuseRouteMismatch(store.Schedule{AgentKind: "claude"}, cur); err != nil {
+		t.Fatalf("no route named, different kind: %v", err)
+	}
+	if err := reuseRouteMismatch(store.Schedule{Route: "bedrock"}, cur); err == nil {
+		t.Fatal("a named route the successor is not on must still refuse")
 	}
 }
 

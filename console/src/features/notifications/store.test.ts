@@ -183,6 +183,15 @@ describe("scheduled-run notification wording (docs/log/38)", () => {
     expect(w.body).toContain("no longer exists");
   });
 
+  it("an archived target is worded apart from a missing one", () => {
+    setLocale("en");
+    const archived = notificationWording(sched("schedule-failed", "skipped_target_archived"));
+    expect(archived.body).toContain("archived");
+    expect(archived.body).not.toContain("no longer exists");
+    setLocale("ja");
+    expect(notificationWording(sched("schedule-failed", "skipped_target_archived")).body).toContain("アーカイブ");
+  });
+
   // #1560: a scheduled run's result names the schedule and opens with its answer; a failure says
   // so, and a chat connection that could not take the post is named instead of skipped quietly.
   const result = (payload: Record<string, unknown>) => ({

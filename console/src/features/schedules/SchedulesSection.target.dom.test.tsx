@@ -15,9 +15,10 @@ vi.mock("./api.ts", () => ({
   scheduleResume: vi.fn(),
   scheduleRunNow: vi.fn(),
   scheduleDelete: vi.fn(),
-  scheduleUpdate: vi.fn(),
+  scheduleUpdate: (...a: unknown[]) => scheduleUpdate(...a),
   scheduleApprove: vi.fn(),
 }));
+const scheduleUpdate = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({}));
 const chatList = vi.fn(async (): Promise<{ conversations: unknown[] }> => ({ conversations: [] }));
 vi.mock("../chat/api.ts", () => ({ chatList: () => chatList() }));
 const apiMock = vi.fn();
@@ -89,6 +90,7 @@ beforeEach(() => {
   openChatMock.mockClear();
   scheduleRuns.mockReset();
   scheduleRuns.mockResolvedValue({ runs: [] });
+  scheduleUpdate.mockReset();
   useChatStore.setState({ convs: null });
   useTenantStore.setState({ tenant: "" });
   useWorkspaceStore.setState({ state: "running" });
@@ -539,5 +541,50 @@ describe("assistant target and the detail modal", () => {
     const modalBadge = document.querySelector(".sched-dl .sched-target-badge");
     expect(modalBadge?.getAttribute("title")).toBe(t("sched.target_archived_fail", { name: "sOne" }));
     vi.useRealTimers();
+  });
+});
+
+describe("retarget a handed-over target", () => {
+  const retargetBtn = () => host.querySelector<HTMLButtonElement>(".sched-retarget-btn");
+  const confirmBtn = () => document.querySelector<HTMLButtonElement>(".ui-confirm-actions button:last-child");
+
+  it("offers the successor and sends a PATCH of reuse_target alone once confirmed", async () => {
+    scheduleUpdate.mockResolvedValue({ ...reuse("sTwo"), reuse_session: "" });
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    expect(retargetBtn()?.textContent).toBe(t("sched.retarget", { name: "sTwo" }));
+    expect(retargetBtn()?.disabled).toBe(false);
+    await act(async () => retargetBtn()!.click());
+    // Nothing is written before the member confirms.
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+    await act(async () => confirmBtn()!.click());
+    expect(scheduleUpdate).toHaveBeenCalledTimes(1);
+    expect(scheduleUpdate).toHaveBeenCalledWith("sch_1", { reuse_target: "sTwo" });
+  });
+
+  it("writes nothing when the member declines", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await act(async () => retargetBtn()!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".ui-confirm-actions button:first-child")!.click());
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+  });
+
+  it("offers nothing for a live, archived or managed target", async () => {
+    await render([reuse("sOne")], [sess("sOne")]);
+    expect(retargetBtn()).toBeNull();
+  });
+
+  it("offers nothing for a managed reuse schedule, which has no pin to move", async () => {
+    await render([reuse("", { reuse_session: "sOne" })], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    expect(badge()?.textContent).toBe(t("sched.target_handed"));
+    expect(retargetBtn()).toBeNull();
+  });
+
+  it("is disabled, with the reason, when the successor runs on another route than the schedule's", async () => {
+    await render(
+      [reuse("sOne", { route: "bedrock" })],
+      [sess("sOne", { movedTo: "sTwo" }), sess("sTwo", { route: { route: "anthropic-subscription" } })],
+    );
+    expect(retargetBtn()?.disabled).toBe(true);
+    expect(retargetBtn()?.title).toBe(t("sched.retarget_route_differs", { name: "sTwo" }));
   });
 });

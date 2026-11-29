@@ -319,3 +319,40 @@ func TestScheduleApproveAnswersChangedBeforeNotPending(t *testing.T) {
 		t.Fatalf("current generation: %d %s", cur.Code, cur.Body.String())
 	}
 }
+
+// Retargeting a pinned schedule to the successor of a handed-over target is a plain reuse_target
+// PATCH. The member's own edit starts the new target's ledger afresh and does not put the schedule
+// on hold; the same edit over the schedule token is held for approval like any other change of
+// where a fire goes (#4631).
+func TestSchedulePatchReuseTargetResetsLedgerAndHoldsOnlyTokenWrites(t *testing.T) {
+	api, ctx, mv := newSchedAPITest(t)
+	api.holdTokenWrites = true
+	var d scheduleDTO
+	_ = json.Unmarshal(doTokenJSON(api.create, mv, "POST",
+		`{"spec_kind":"interval","spec":"3600","prompt":"p","session_mode":"reuse","reuse_target":"old-sess","missing_target_policy":"fail"}`, "").Body.Bytes(), &d)
+	if d.ID == "" {
+		t.Fatal("create failed")
+	}
+	approveCurrent(api, mv, d.ID)
+	if err := api.store.SetScheduleReuse(ctx, d.ID, "old-sess", "2026-01-01T00:00:00Z", 7, store.NowTS()); err != nil {
+		t.Fatal(err)
+	}
+
+	rr := doJSON(api.update, mv, "PATCH", `{"reuse_target":"new-sess"}`, d.ID)
+	if rr.Code != 200 || strings.Contains(rr.Body.String(), "approval_pending") {
+		t.Fatalf("member retarget: %d %s", rr.Code, rr.Body.String())
+	}
+	sch, _, _ := api.store.GetSchedule(ctx, d.ID)
+	if sch.ReuseTarget != "new-sess" || sch.ReuseSession != "" || sch.ReuseRunCount != 0 || sch.ReuseStartedAt != "" || sch.ApprovalPending {
+		t.Fatalf("after member retarget: target=%q session=%q count=%d started=%q pending=%v",
+			sch.ReuseTarget, sch.ReuseSession, sch.ReuseRunCount, sch.ReuseStartedAt, sch.ApprovalPending)
+	}
+	if got := dueIDs(t, api, ctx); len(got) != 1 {
+		t.Fatalf("a member retarget must leave the schedule due: %v", got)
+	}
+
+	tr := doTokenJSON(api.update, mv, "PATCH", `{"reuse_target":"third-sess"}`, d.ID)
+	if tr.Code != 200 || !strings.Contains(tr.Body.String(), `"approval_pending":true`) {
+		t.Fatalf("token retarget not held: %d %s", tr.Code, tr.Body.String())
+	}
+}

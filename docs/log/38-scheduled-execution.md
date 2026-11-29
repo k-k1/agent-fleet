@@ -743,6 +743,10 @@ resume→readiness ゲート→`/input` 200 まで全部通っている。つま
 - **同期意味論**: 200＝ターン完走・エラー＝未実行なので配達検証（confirm）は不要。
   実行中の会話への発火は 409 `turn_in_progress` → `skipped_overlap`（busy reuse と
   同じ無人非配送サーフェス・通知対象）。会話消失は `skipped_target_missing`。
+  （reuse の固定ターゲットが消えていて `missing_target_policy=fail` のときも
+  `skipped_target_missing`。ただし CP は `GET /sessions` しか読まずアーカイブ棚を見ない
+  ので、棚にあるだけなら `GET /sessions/archived` で引き直して `skipped_target_archived`
+  と区別して記録する。棚を読めないときは従来どおり `skipped_target_missing`。）
   タイムアウトは CP 側 8m ＞ agent 側 operatorTurnTimeout 6m（先に諦めるのは agent）。
 - **履歴リンク**: run.session に会話 slug を記録。Console の実行履歴クリックは
   a-slug を検出してチャットペインを開く（セッションは従来どおり）。
