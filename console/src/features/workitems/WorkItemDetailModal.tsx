@@ -11,7 +11,9 @@
 //
 // It still does NOT show the body. The CP is not allowed to hold ticket bodies (ADR 0061
 // decision 2) and the live read does not fetch one either — it is read inside the session by
-// `gh` or the MCP (§80.9). Nothing the live read returns is stored, here or in the CP.
+// `gh` or the MCP (§80.9). The fields the rail rows also hold (title, state, labels, CI,
+// mergeability) are written into the CP's cache by the relay and applied to the rail here at once
+// (#5501), so the rail and the panel do not disagree; the rest is not stored.
 //
 // Choosing where to launch (repository, new worktree vs. existing working copy) is folded in here.
 // A ticket does not know where its work happens: a GitHub item names a repository but
@@ -45,6 +47,7 @@ import { useT } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import type { Repo } from "../repos/store.ts";
 import { workItemDetail, workItemMerge } from "./api.ts";
+import { useWorkItemStore } from "./store.ts";
 import { LabelBadge } from "./LabelBadge.tsx";
 import { AddToAutoRunDialog } from "../memo/AddToAutoRunDialog.tsx";
 import type { ResolvedSessionRef } from "./sessionRefs.ts";
@@ -126,8 +129,8 @@ function StartSection({ fold, title, children }: { fold: boolean; title: string;
 /** Read the pull request again, live, when the panel opens (docs/log/80 §80.24).
  *
  * Only pull requests, and only on a human opening the panel — this spends provider calls, which
- * is exactly why the rail's own refresh stays on a five-minute timer and why nothing here is
- * cached: neither af nor the CP stores the answer.
+ * is exactly why the rail's own refresh stays on a five-minute timer. Each answer also refreshes
+ * the rail rows of the pull request (#5501).
  *
  * A stopped Workspace answers 409 and is NOT started for a panel (ADR 0061 decision 1). That is
  * the feature working as designed, not a failure, so it is told apart from a real error: the
@@ -160,6 +163,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
         const got = readWorkItemDetail(res);
         if (got.detail) {
           setDetail(got.detail);
+          useWorkItemStore.getState().applyLiveDetail(got.detail);
           return;
         }
         const code = got.error && typeof got.error === "object" ? got.error.code : "";
@@ -196,7 +200,10 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
           .then((res) => {
             if (!current) return;
             const got = readWorkItemDetail(res);
-            if (got.detail) setDetail(got.detail);
+            if (got.detail) {
+              setDetail(got.detail);
+              useWorkItemStore.getState().applyLiveDetail(got.detail);
+            }
           })
           .catch(() => {})
           .finally(() => {

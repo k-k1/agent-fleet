@@ -1,0 +1,181 @@
+package main
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+)
+
+// liveEnv is a work item env whose stub Agent also answers /work-items/detail with detail().
+func liveEnv(t *testing.T, detail func() (int, string), onFetch func()) *workItemEnv {
+	t.Helper()
+	env := newWorkItemEnv(t, "running")
+	fetchBody := func() string { return env.body() }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/work-items/detail":
+			code, body := detail()
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte(body))
+		case "/work-items/fetch":
+			*env.hits++
+			if onFetch != nil {
+				onFetch()
+			}
+			_, _ = w.Write([]byte(fetchBody()))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	env.res = &resolved{rt: stubRuntime{endpoint: srv.URL, token: "tok", state: "running"}, mv: env.res.mv}
+	return env
+}
+
+func (e *workItemEnv) seedRows(t *testing.T, rows ...store.WorkItem) {
+	t.Helper()
+	byQuery := map[string][]store.WorkItem{}
+	for _, w := range rows {
+		w.ID, w.MembershipID = store.NewID(), e.mid
+		if w.FetchedAt == "" {
+			w.FetchedAt = "2026-11-29T07:00:00Z"
+		}
+		byQuery[w.QueryID] = append(byQuery[w.QueryID], w)
+	}
+	for q, ws := range byQuery {
+		if err := e.st.ReplaceWorkItems(context.Background(), e.mid, []string{q}, ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (e *workItemEnv) rows(t *testing.T) map[string]store.WorkItem {
+	t.Helper()
+	items, err := e.st.ListWorkItems(context.Background(), e.mid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]store.WorkItem{}
+	for _, it := range items {
+		out[it.QueryID+" "+it.Key] = it
+	}
+	return out
+}
+
+func (e *workItemEnv) openPanel(t *testing.T, in string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := httptest.NewRecorder()
+	e.api.detail(w, httptest.NewRequest("POST", "/api/work-items/detail", strings.NewReader(in)), e.res)
+	return w
+}
+
+const livePRAnswer = `{"provider":"github","key":"acme/web#7","kind":"pr","title":"live title","state":"open",
+	"labels":["needs-live-run"],"labelColors":{"needs-live-run":"fbca04"},
+	"checks":{"state":"pending","total":19,"failed":0,"pending":8},"mergeable":"clean",
+	"reviews":[],"headSha":"abc123"}`
+
+func listedPR(query string) store.WorkItem {
+	return store.WorkItem{QueryID: query, Provider: "github", Kind: "pr", Key: "acme/web#7", Title: "listed",
+		State: "open", Checks: `{"state":"pending","total":19,"failed":0,"pending":11}`, Mergeable: "unknown"}
+}
+
+// #5501: the panel's answer for a pull request reaches every cached row of it, so the rail (and,
+// through the push stream, every tab) shows what the panel shows. The answer itself still passes
+// through to the panel untouched.
+func TestWorkItemDetailWritesThePullRequestRows(t *testing.T) {
+	t.Parallel()
+	env := liveEnv(t, func() (int, string) { return http.StatusOK, livePRAnswer }, nil)
+	env.seedRows(t, listedPR("q1"), listedPR("q2"),
+		store.WorkItem{QueryID: "q1", Provider: "github", Kind: "issue", Key: "acme/web#8", Title: "other", State: "open"})
+
+	w := env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	if w.Code != http.StatusOK || w.Body.String() != livePRAnswer {
+		t.Fatalf("relay changed: %d %s", w.Code, w.Body.String())
+	}
+	got := env.rows(t)
+	for _, k := range []string{"q1 acme/web#7", "q2 acme/web#7"} {
+		r := got[k]
+		if r.Title != "live title" || r.Mergeable != "clean" || r.Labels != "needs-live-run" ||
+			r.Checks != `{"state":"pending","total":19,"failed":0,"pending":8}` || r.LiveReadAt == "" {
+			t.Errorf("%s = %+v, want the live read", k, r)
+		}
+	}
+	if r := got["q1 acme/web#8"]; r.Title != "other" || r.LiveReadAt != "" {
+		t.Errorf("another row was written: %+v", r)
+	}
+}
+
+// A closed pull request is written the way the list writes one: no CI or mergeability marker.
+func TestWorkItemDetailClosedPullRequestClearsTheMarkers(t *testing.T) {
+	t.Parallel()
+	closed := strings.Replace(livePRAnswer, `"state":"open"`, `"state":"done"`, 1)
+	env := liveEnv(t, func() (int, string) { return http.StatusOK, closed }, nil)
+	env.seedRows(t, listedPR("q1"))
+	env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	if r := env.rows(t)["q1 acme/web#7"]; r.State != "done" || r.Checks != "" || r.Mergeable != "" {
+		t.Errorf("closed pull request row = %+v", r)
+	}
+}
+
+// Nothing but a successful pull request answer writes: an issue answer, a provider error and a
+// body that is not JSON leave the rows as the list wrote them.
+func TestWorkItemDetailWritesOnlyAPullRequestAnswer(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		code int
+		body string
+	}{
+		{"issue", http.StatusOK, strings.Replace(livePRAnswer, `"kind":"pr"`, `"kind":"issue"`, 1)},
+		{"provider error", http.StatusBadGateway, `{"error":{"code":"provider_error","message":"x"}}`},
+		{"not json", http.StatusOK, `<html>`},
+		{"jira", http.StatusOK, strings.Replace(livePRAnswer, `"provider":"github"`, `"provider":"jira"`, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := liveEnv(t, func() (int, string) { return tc.code, tc.body }, nil)
+			env.seedRows(t, listedPR("q1"))
+			env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+			if r := env.rows(t)["q1 acme/web#7"]; r.Title != "listed" || r.LiveReadAt != "" {
+				t.Errorf("row written: %+v", r)
+			}
+		})
+	}
+}
+
+// A list refresh that was already asking the provider when the panel read the pull request must
+// not put its older read back: refreshNow stamps its rows with the time it asked.
+func TestWorkItemRefreshKeepsALiveReadMadeDuringIt(t *testing.T) {
+	t.Parallel()
+	var env *workItemEnv
+	opened := false
+	env = liveEnv(t, func() (int, string) { return http.StatusOK, livePRAnswer }, func() {
+		if opened {
+			return
+		}
+		opened = true
+		// The panel opens while the Agent is answering the first refresh.
+		time.Sleep(time.Millisecond)
+		env.openPanel(t, `{"provider":"github","key":"acme/web#7","kind":"pr"}`)
+	})
+	env.addQuery(t, "q1", "PRs", "is:pr is:open", true)
+	env.seedRows(t, listedPR("q1"))
+	env.body = func() string {
+		return `{"items":[{"queryId":"q1","provider":"github","kind":"pr","key":"acme/web#7","title":"listed again",
+		          "state":"open","checks":{"state":"pending","total":19,"failed":0,"pending":11},"mergeable":"unknown"}]}`
+	}
+	env.api.refreshNow(context.Background(), env.res, true)
+	if r := env.rows(t)["q1 acme/web#7"]; r.Title != "live title" || r.Mergeable != "clean" {
+		t.Errorf("the refresh rolled the live read back: %+v", r)
+	}
+	// The next refresh asked after the live read: the list's answer wins again.
+	env.api.refreshNow(context.Background(), env.res, true)
+	if r := env.rows(t)["q1 acme/web#7"]; r.Title != "listed again" || r.LiveReadAt != "" {
+		t.Errorf("a later refresh did not replace the live read: %+v", r)
+	}
+}

@@ -28,8 +28,9 @@ import (
 //   - It returns no description and no comments. The promise that the CP never holds a ticket
 //     body (ADR 0061 decision 2) is kept by not fetching one: the field lists below are the
 //     promise written into the request, as in the list adapter.
-//   - Nothing is stored. Not here (this feature keeps no state in the container) and not in the
-//     CP, which relays this response to the browser and forgets it.
+//   - Nothing is stored here (this feature keeps no state in the container). The CP writes the
+//     fields its cached rows already hold (title, state, labels, CI, mergeability) into those rows
+//     and forgets the rest (ADR 0061 decision 24 as amended for #5501).
 //   - It never runs on its own. The list refresh is a background job on a timer; this runs only
 //     when a human opened the panel, which is why it may spend three calls on one item.
 const (
@@ -215,7 +216,20 @@ func githubScopesCanMerge(h http.Header, private bool) bool {
 }
 
 // HandleWorkItemsDetail — POST /work-items/detail {provider, key}.
-func HandleWorkItemsDetail(w http.ResponseWriter, r *http.Request) {
+func HandleWorkItemsDetail(w http.ResponseWriter, r *http.Request) { serveWorkItemsDetail(w, r, nil) }
+
+// WorkItemsDetailHandler is HandleWorkItemsDetail that also calls onGitHubPR after it read a
+// GitHub pull request, so the watches on it read it now rather than at their next turn (#5501).
+// The call carries no data: a watch re-reads with its own conditional request, so whatever it
+// tells is what its source saw, and the engine's gap, backoff and budget still bound it.
+//
+// GitHub only. The Bitbucket watch source answers from the branchpr cache, which this read does
+// not refresh, so bringing its turn forward would read the same cached answer again.
+func WorkItemsDetailHandler(onGitHubPR func(repo string, number int)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { serveWorkItemsDetail(w, r, onGitHubPR) }
+}
+
+func serveWorkItemsDetail(w http.ResponseWriter, r *http.Request, onGitHubPR func(repo string, number int)) {
 	var in struct {
 		Provider string `json:"provider"`
 		Key      string `json:"key"`
@@ -285,6 +299,11 @@ func HandleWorkItemsDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+	if onGitHubPR != nil && out != nil && out.Provider == "github" && out.Kind == "pr" {
+		if repo, number, ok := parseGitHubIssueKey(key); ok {
+			onGitHubPR(repo, number)
+		}
+	}
 }
 
 // --- Jira ---------------------------------------------------------------------

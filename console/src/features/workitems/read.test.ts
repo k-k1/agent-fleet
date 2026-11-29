@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { t } from "../../lib/i18n/index.ts";
 import {
+  applyLiveDetail,
   branchForItem,
   checksText,
   canComment,
@@ -916,5 +917,58 @@ describe("readMergeResult", () => {
   it("carries the code and the provider's wording", () => {
     expect(readMergeResult({ error: { code: "head_changed", message: "moved" } })).toEqual({ ok: false, code: "head_changed", message: "moved" });
     expect(readMergeResult({ error: "plain" })).toEqual({ ok: false, code: "", message: "plain" });
+  });
+});
+
+// #5501: the panel's answer reaches the rail rows of the same pull request, the way the CP writes
+// it into its cache.
+describe("applyLiveDetail", () => {
+  const live = readWorkItemDetail({
+    provider: "github",
+    key: "acme/web#7",
+    kind: "pr",
+    title: "live",
+    state: "open",
+    labels: ["needs-live-run"],
+    labelColors: { "needs-live-run": "fbca04" },
+    mergeable: "clean",
+    checks: { state: "pending", total: 19, failed: 0, pending: 8 },
+  }).detail!;
+  const listed = (over: Partial<WorkItem> = {}) =>
+    item({
+      kind: "pr",
+      key: "acme/web#7",
+      title: "listed",
+      mergeable: "unknown",
+      checks: { state: "pending", total: 19, failed: 0, pending: 11 },
+      ...over,
+    });
+
+  it("updates every row of the pull request and no other", () => {
+    const rows = [
+      listed({ id: "a", queryId: "q1" }),
+      listed({ id: "b", queryId: "q2" }),
+      item({ id: "c", key: "acme/web#8" }),
+    ];
+    const out = applyLiveDetail(rows, live);
+    expect(out.map((r) => r.title)).toEqual(["live", "live", rows[2].title]);
+    expect(out[0].checks.pending).toBe(8);
+    expect(out[1].mergeable).toBe("clean");
+    expect(out[0].labels).toEqual(["needs-live-run"]);
+    expect(out[2]).toBe(rows[2]);
+  });
+
+  it("drops the CI and mergeability markers of a closed pull request", () => {
+    const [r] = applyLiveDetail([listed()], { ...live, state: "done" });
+    expect(r.state).toBe("done");
+    expect(r.checks.state).toBe("");
+    expect(r.mergeable).toBe("");
+  });
+
+  it("returns the same array when nothing matches, for an issue, or for another provider", () => {
+    const rows = [listed()];
+    expect(applyLiveDetail(rows, { ...live, key: "acme/web#9" })).toBe(rows);
+    expect(applyLiveDetail(rows, { ...live, kind: "issue" })).toBe(rows);
+    expect(applyLiveDetail(rows, { ...live, provider: "jira" })).toBe(rows);
   });
 });

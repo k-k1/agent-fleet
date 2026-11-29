@@ -10,7 +10,7 @@ import { errText } from "../../core/api/client.ts";
 import { pushHealthy } from "../../core/push/events.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { workItemList, workItemRefresh } from "./api.ts";
-import { readWorkItems, type WorkItemPayload } from "./read.ts";
+import { applyLiveDetail, readWorkItems, type WorkItemDetail, type WorkItemPayload } from "./read.ts";
 
 interface WorkItemState {
   payload: WorkItemPayload | null;
@@ -20,6 +20,10 @@ interface WorkItemState {
   /** True while the refresh button's forced refresh is in flight. */
   refreshing: boolean;
   applyPush(d: unknown): void;
+  /** Show a pull request's live read on its rail rows at once. The CP has written the same into
+   * its cache, so the next push or poll carries it too; this only spares the opener's tab the
+   * wait for that tick. */
+  applyLiveDetail(d: WorkItemDetail): void;
   refresh(): Promise<void>;
   forceRefresh(): Promise<void>;
   reset(): void;
@@ -33,6 +37,13 @@ export const useWorkItemStore = create<WorkItemState>((set) => ({
   applyPush(d) {
     const { payload } = readWorkItems(d);
     if (payload) set({ payload, loaded: true, loadErr: "" });
+  },
+  applyLiveDetail(d) {
+    set((st) => {
+      if (!st.payload) return {};
+      const items = applyLiveDetail(st.payload.items, d);
+      return items === st.payload.items ? {} : { payload: { ...st.payload, items } };
+    });
   },
   async refresh() {
     let res: unknown;

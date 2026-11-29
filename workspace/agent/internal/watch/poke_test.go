@@ -335,3 +335,21 @@ func TestPokeSurvivesARestartThroughTheStore(t *testing.T) {
 		t.Fatalf("polls=%d pokedSince=%v, want the first read after a restart to carry %v", src.polls, src.pokedSince, pokeAt)
 	}
 }
+
+// #5501: the work-item panel pokes by repository and number, and a watch's subject keeps the
+// spelling it was made with, so the match ignores the repository's case and nothing else.
+func TestGitHubPullRequestMatch(t *testing.T) {
+	m := GitHubPullRequest("k-k1/agent-fleet", 5497)
+	for s, want := range map[SubjectID]bool{
+		"github:k-k1/agent-fleet#5497":    true,
+		"github:K-K1/Agent-Fleet#5497":    true,
+		"github:k-k1/agent-fleet#549":     false,
+		"github:k-k1/agent-fleet#54970":   false,
+		"github:k-k1/agent-fleets#5497":   false,
+		"bitbucket:k-k1/agent-fleet#5497": false,
+	} {
+		if got := m(s); got != want {
+			t.Errorf("%s: %v, want %v", s, got, want)
+		}
+	}
+}

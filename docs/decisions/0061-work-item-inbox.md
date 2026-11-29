@@ -10,6 +10,7 @@ English | [日本語](0061-work-item-inbox.ja.md)
   **2026-10-05: decision 26 added** — a reference that is not in the inbox is read live too, GitHub only (#1697). It departs narrowly from decision 20.1's "no single-item read for an issue".
   **2026-10-08: decision 27 added** — the same read for a Jira key and a Bitbucket number that are not in the inbox (#1661). Follow-ups: #1661.
   **2026-10-08: decision 28 added** — the Jira connection's project keys let a key link without a cached row of its project (#1899). Not checked against a real Jira site.
+  **2026-11-29: decision 24 amended** — a pull request panel's live read is written into the rail's cached rows and pokes the watches on it (#5501).
 - See also: [0031-mcp-registry.md](0031-mcp-registry.md) (MCP means "each CLI speaks it directly and af only distributes the definitions"; OAuth MCP is a non-goal) / [0036-working-sets.md](0036-working-sets.md) (the unit of "a piece of work") /
   [0055-idle-stop-and-carried-interactions.md](0055-idle-stop-and-carried-interactions.md) (do not keep it warm) / [0052-tenant-git-oauth.md](0052-tenant-git-oauth.md) (the CP passes secrets through and does not hold them) / [0059-repo-import-jobs.md](0059-repo-import-jobs.md) (the relationship between self-running work and the busy check)
 
@@ -349,6 +350,26 @@ reasons that decision gave are exactly what bounds it.
 Nothing is stored on either side: the CP relays and forgets, and the rail's cache keeps its own
 rhythm. The cost stays bounded because **a human opening a panel is the only trigger** — unlike the
 list, this never runs on a timer.
+
+*Amended 2026-11-29 (#5501, owner's decision).* "Nothing is stored" no longer holds for the CP. The
+panel, the rail row and the session watches drew one pull request from three reads, so one screen
+showed "CI 8/19" in the panel and "CI 11/19, mergeable" in the watch bar, with the rail up to five
+minutes behind both. Now:
+
+- The CP writes the fields its cached rows already hold (title, state, labels, CI, mergeability)
+  from a pull request's answer into **every** cached row of that pull request. Retention scope does
+  not grow and decision 2 stands: the answer still carries no body, and the rest of it (reviews,
+  diffstat, head SHA, merge gate) is relayed and forgotten. A key with no cached row adds none.
+- A list refresh whose provider read began before the live read keeps the live columns
+  (`work_item_cache.live_read_at`, compared with the refresh's own start time), so a refresh in
+  flight cannot roll the row back; the next refresh replaces them as usual.
+- The Agent pokes the GitHub watch source for the pull request after the read, the poke a webhook
+  delivery makes. The watch re-reads with its own conditional request and fires on what it saw, not
+  on the panel's answer.
+
+The trigger is unchanged — only a human opening or retrying a panel — so the cost stays bounded.
+Follow-ups: #5502 (`branchpr` and the Bitbucket watch), #5503 (the watch's reads into the cache),
+#5504 (the panel going stale while checks run), #5505 (one CI fold for the panel and the watch).
 
 **24.1. For a pull request the main button is "Open in GitHub / Bitbucket", and starting a session
 folds away.** af holds no diff, no review thread and no comment text, so the honest primary action is

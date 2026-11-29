@@ -189,3 +189,32 @@ describe("WorkItemDetailModal Kind row", () => {
     expect(kindValue()).toBe(t("wi.kind_pr"));
   });
 });
+
+// #5501: the panel's live read of a pull request is applied to the rail rows of the same pull
+// request in this tab at once; the CP has written it into its cache for every other tab.
+describe("WorkItemDetailModal live read and the rail", () => {
+  it("applies a pull request's live read to its rail rows", async () => {
+    const { useWorkItemStore } = await import("./store.ts");
+    const pr: WorkItem = { ...item, provider: "github", kind: "pr", key: "acme/web#7", title: "listed", mergeable: "unknown" };
+    useWorkItemStore.setState({
+      payload: { items: [pr, { ...pr, id: "2", queryId: "q2" }], queries: [], sessions: [], fetchedAt: "", running: true },
+    });
+    workItemDetail.mockResolvedValue({
+      provider: "github",
+      key: "acme/web#7",
+      kind: "pr",
+      title: "live",
+      state: "open",
+      url: "https://example.invalid/acme/web/pull/7",
+      mergeable: "clean",
+      checks: { state: "pending", total: 19, failed: 0, pending: 8 },
+    });
+    await render([], undefined, pr);
+    const rows = useWorkItemStore.getState().payload!.items;
+    expect(rows.map((r) => [r.title, r.mergeable, r.checks.pending])).toEqual([
+      ["live", "clean", 8],
+      ["live", "clean", 8],
+    ]);
+    useWorkItemStore.getState().reset();
+  });
+});

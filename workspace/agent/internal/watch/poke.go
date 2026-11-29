@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -98,4 +99,14 @@ func WithPokedSince(ctx context.Context, t time.Time) context.Context {
 func PokedSince(ctx context.Context) time.Time {
 	t, _ := ctx.Value(pokedSinceKey{}).(time.Time)
 	return t
+}
+
+// GitHubPullRequest matches the github source's subject of repo#number. The repository is
+// compared without case: a subject keeps the spelling its watch was made with, and GitHub treats
+// "Owner/Repo" and "owner/repo" as one repository.
+func GitHubPullRequest(repo string, number int) func(SubjectID) bool {
+	return func(s SubjectID) bool {
+		r, n, ok := parseGHSubject(s)
+		return ok && n == number && strings.EqualFold(r, repo)
+	}
 }
