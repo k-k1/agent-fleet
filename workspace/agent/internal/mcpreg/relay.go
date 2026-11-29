@@ -459,14 +459,26 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 			watch.classify = google
 		}
 	}
-	if watch != nil && resp.StatusCode == http.StatusOK {
+	// A disabled service has also been seen under an error status (Claude Code printed its
+	// "Error POSTing to endpoint" prefix for it): the JSON-RPC answer is read the same way. Only the
+	// disabled reading applies there; an error status never clears a refusal.
+	if watch == nil && google && resp.StatusCode >= 400 && key != "" && len(callID) > 0 && !contentEncoded(resp.Header) {
+		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		watch = newObserveWatch(callID, mt == "text/event-stream")
+		watch.classify = true
+	}
+	if watch != nil && (resp.StatusCode == http.StatusOK || resp.StatusCode >= 400) {
+		status := resp.StatusCode
 		// Settled once, as soon as the answer for the call has been read: a stream the upstream keeps
 		// open after it, or one that breaks, must not leave the row as it was.
 		watch.onAnswered = func() {
 			switch {
-			case watch.succeeded:
+			case watch.succeeded && status == http.StatusOK:
 				resolveRefusal(id, key, gen, resource)
 			case watch.disabled && key != "":
+				if status != http.StatusOK {
+					log.Printf("mcp relay: %s: a disabled-service answer arrived with HTTP %d", id, status)
+				}
 				noteRefusal(id, disabledRefusal(watch.disabledService), key, gen, resource)
 			}
 		}
