@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseWatches, safeWatchUrl, sameWatches, sourceIcon, timeLeftMs, typeLabel } from "./WatchesPanel.tsx";
+import { parseWatches, safeWatchUrl, watchChips, sameWatches, sourceIcon, timeLeftMs, typeLabel } from "./WatchesPanel.tsx";
 import { t } from "../../../lib/i18n/index.ts";
 
 describe("safeWatchUrl", () => {
@@ -39,6 +39,30 @@ describe("parseWatches", () => {
       { id: "w2", source: "ext.jira", ref: "", types: [], error: "boom" },
     ]);
     expect(parseWatches(undefined)).toEqual([]);
+  });
+
+  it("keeps a well-formed PR view and leaves out unknown or malformed values", () => {
+    const got = parseWatches([
+      {
+        id: "w1", source: "github", ref: "o/r#1", types: [], title: "A title", state: "open", merge: "conflict",
+        checks: { state: "failed", total: 12, pending: 0, failed: 2 }, polledAt: "2026-11-12T09:55:00Z",
+      },
+      { id: "w2", source: "github", ref: "o/r#2", types: [], title: 7, state: "weird", merge: "yes", checks: { state: "green", total: 3 } },
+      { id: "w3", source: "github", ref: "o/r#3", types: [], checks: { state: "running", total: -1, pending: 1.5, failed: "2" } },
+      { id: "w4", source: "github", ref: "o/r#4", types: [], checks: "passed" },
+    ]);
+    expect(got[0]).toMatchObject({
+      title: "A title", state: "open", merge: "conflict", polledAt: "2026-11-12T09:55:00Z",
+      checks: { state: "failed", total: 12, failed: 2 },
+    });
+    expect(got[1]).toEqual({ id: "w2", source: "github", ref: "o/r#2", types: [] });
+    expect(got[2].checks).toEqual({ state: "running" });
+    expect(got[3]).toEqual({ id: "w4", source: "github", ref: "o/r#4", types: [] });
+  });
+
+  it("watchChips says nothing for a row without a view", () => {
+    expect(watchChips({ id: "w", source: "github", ref: "o/r#1", types: [] })).toEqual([]);
+    expect(watchChips({ id: "w", source: "github", ref: "o/r#1", types: [], merge: "unknown" })).toEqual([]);
   });
 
   it("sameWatches keeps the old array for an unchanged poll", () => {

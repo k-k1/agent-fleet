@@ -59,6 +59,47 @@ type Hint struct {
 	// PokeUnserved says the read could not refresh what a poke was about (it still succeeded
 	// for the rest), so the engine keeps the poke time for the next read.
 	PokeUnserved bool
+	// View is what the read saw of the subject, for the member's watch row. nil: this source has
+	// nothing to show. It is built from the reads the poll already made; a source never makes a
+	// request for it.
+	View *SubjectView
+}
+
+// Subject states and merge states a SubjectView carries.
+const (
+	ViewOpen   = "open"
+	ViewDraft  = "draft"
+	ViewMerged = "merged"
+	ViewClosed = "closed"
+
+	MergeMergeable = "mergeable"
+	MergeConflict  = "conflict"
+	MergeUnknown   = "unknown"
+
+	ChecksPassed  = "passed"
+	ChecksFailed  = "failed"
+	ChecksRunning = "running"
+)
+
+// SubjectView is a source-neutral snapshot of a watched pull request as the latest successful
+// read saw it. Title is provider text written by the PR's author.
+type SubjectView struct {
+	Title string `json:"title,omitempty"`
+	// State is one of the View* constants; Merge one of the Merge* constants, "" for a PR that is
+	// no longer open (mergeability says nothing then).
+	State  string     `json:"state,omitempty"`
+	Merge  string     `json:"merge,omitempty"`
+	Checks ViewChecks `json:"checks,omitempty"`
+}
+
+// ViewChecks is the head commit's CI. State is "" when nothing ran, so it never reads as green.
+// Total and Pending are 0 when the provider's read does not count them (Bitbucket), Failed is
+// then the failing checks the read named.
+type ViewChecks struct {
+	State   string `json:"state,omitempty"`
+	Total   int    `json:"total,omitempty"`
+	Pending int    `json:"pending,omitempty"`
+	Failed  int    `json:"failed,omitempty"`
 }
 
 // Resolved is what Resolve made of a reference.

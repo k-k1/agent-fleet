@@ -614,6 +614,25 @@ export interface SessionWatch {
   by?: string;
   /** The provider's last read error: it is not answering. */
   error?: string;
+  /** What the latest successful read of a pull request saw. The title is the PR author's text:
+   *  render it as text only. All absent before the first read and for other watches. */
+  title?: string;
+  /** "open" | "draft" | "merged" | "closed" */
+  state?: string;
+  /** The head commit's CI. The counts are absent when the provider's read does not count. */
+  checks?: WatchChecks;
+  /** "mergeable" | "conflict" | "unknown" */
+  merge?: string;
+  /** RFC 3339: when that read happened. */
+  polledAt?: string;
+}
+
+export interface WatchChecks {
+  /** "running" | "passed" | "failed" */
+  state: "running" | "passed" | "failed";
+  total?: number;
+  pending?: number;
+  failed?: number;
 }
 
 /** sessionEndWatch ends one watch of the session. code "not_found" means it had already gone. */

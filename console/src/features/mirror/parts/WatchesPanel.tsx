@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Icon } from "../../../ui/Icon.tsx";
 import { t as tr, tCount } from "../../../lib/i18n/index.ts";
-import { DATETIME_FULL, fmtDateTime } from "../../../lib/intl.ts";
+import { DATETIME_FULL, fmtDateTime, relTime } from "../../../lib/intl.ts";
 import { displayName } from "../../../lib/sessionview.ts";
 import { useConfirm } from "../../../ui/ConfirmProvider.tsx";
-import type { SessionWatch } from "../../../core/api/client.ts";
+import type { SessionWatch, WatchChecks } from "../../../core/api/client.ts";
 import { openWorkItemUrl } from "../../workitems/openUrl.ts";
 import { elapsedShort } from "./BackgroundShellsPanel.tsx";
 import { SessionRefLink } from "../../sessions/SessionRefLink.tsx";
@@ -29,8 +29,62 @@ export function parseWatches(v: unknown): SessionWatch[] {
       ...(str(o.expires) ? { expires: str(o.expires) } : {}),
       ...(str(o.by) ? { by: str(o.by) } : {}),
       ...(str(o.error) ? { error: str(o.error) } : {}),
+      ...(str(o.title) ? { title: str(o.title) } : {}),
+      ...(oneOf(o.state, STATES) ? { state: o.state as string } : {}),
+      ...(oneOf(o.merge, MERGES) ? { merge: o.merge as string } : {}),
+      ...(parseChecks(o.checks) ? { checks: parseChecks(o.checks) } : {}),
+      ...(str(o.polledAt) ? { polledAt: str(o.polledAt) } : {}),
     });
   }
+  return out;
+}
+
+const STATES = ["open", "draft", "merged", "closed"];
+const MERGES = ["mergeable", "conflict", "unknown"];
+const CHECK_STATES = ["running", "passed", "failed"];
+const oneOf = (x: unknown, list: string[]) => typeof x === "string" && list.includes(x);
+
+/** parseChecks keeps a well-formed `checks` object; an unknown state drops the whole thing and
+ *  a count that is not a non-negative integer is left out. */
+function parseChecks(v: unknown): WatchChecks | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Record<string, unknown>;
+  if (!oneOf(o.state, CHECK_STATES)) return undefined;
+  const n = (x: unknown) => (typeof x === "number" && Number.isInteger(x) && x > 0 ? x : undefined);
+  return {
+    state: o.state as WatchChecks["state"],
+    ...(n(o.total) ? { total: n(o.total) } : {}),
+    ...(n(o.pending) ? { pending: n(o.pending) } : {}),
+    ...(n(o.failed) ? { failed: n(o.failed) } : {}),
+  };
+}
+
+type ChipTone = "ok" | "bad" | "wait" | "muted";
+
+/** watchChips words what the latest read of a pull request saw, in the order they are drawn: a
+ *  merged or closed PR is one chip, an open one has its CI and then its merge state. An unknown
+ *  merge state (GitHub still computing it) and a PR not read yet say nothing, so they never read
+ *  as mergeable. These are what was seen, not what the watch awaits (the types beside them). */
+export function watchChips(w: SessionWatch): { key: string; tone: ChipTone; text: string }[] {
+  const out: { key: string; tone: ChipTone; text: string }[] = [];
+  if (w.state === "merged") return [{ key: "merged", tone: "ok", text: tr("mirror.watch_chip_merged") }];
+  if (w.state === "closed") return [{ key: "closed", tone: "muted", text: tr("mirror.watch_chip_closed") }];
+  if (w.state === "draft") out.push({ key: "draft", tone: "muted", text: tr("mirror.watch_chip_draft") });
+  const c = w.checks;
+  if (c) {
+    if (c.failed) out.push({ key: "ci", tone: "bad", text: tr("mirror.watch_chip_ci_failed_n", { count: c.failed }) });
+    else if (c.state === "failed") out.push({ key: "ci", tone: "bad", text: tr("mirror.watch_chip_ci_failed") });
+    else if (c.state === "passed") out.push({ key: "ci", tone: "ok", text: tr("mirror.watch_chip_ci_passed") });
+    else if (c.total && c.pending !== undefined)
+      out.push({
+        key: "ci",
+        tone: "wait",
+        text: tr("mirror.watch_chip_ci_running_n", { done: Math.max(0, c.total - c.pending), total: c.total }),
+      });
+    else out.push({ key: "ci", tone: "wait", text: tr("mirror.watch_chip_ci_running") });
+  }
+  if (w.merge === "conflict") out.push({ key: "merge", tone: "bad", text: tr("mirror.watch_chip_conflict") });
+  else if (w.merge === "mergeable") out.push({ key: "merge", tone: "ok", text: tr("mirror.watch_chip_mergeable") });
   return out;
 }
 
@@ -186,8 +240,10 @@ export function WatchesPanel({
             : ref;
           const busy = ending.has(w.id);
           const fleet = w.source === "fleet" && Boolean(w.ref);
+          const chips = isPullRequest(w.source) ? watchChips(w) : [];
+          const title = isPullRequest(w.source) ? w.title : undefined;
           return (
-            <li className={"mw-item" + (w.error ? " failing" : "") + (fleet ? " mw-fleet" : "")} key={w.id}>
+            <li className={"mw-item" + (w.error ? " failing" : "") + (fleet ? " mw-fleet" : "") + (title || chips.length > 0 ? " mw-pr" : "")} key={w.id}>
               <Icon name={sourceIcon(w.source)} title={sourceLabel(w.source)} />
               {fleet ? (
                 <SessionRef name={w.ref} />
@@ -205,6 +261,20 @@ export function WatchesPanel({
               ) : (
                 <span className="mw-ref" title={ref}>
                   {label}
+                </span>
+              )}
+              {title && (
+                <span className="mw-title" title={title}>
+                  {title}
+                </span>
+              )}
+              {chips.length > 0 && (
+                <span className="mw-chips" title={seenTitle(w, now)}>
+                  {chips.map((c) => (
+                    <span className={"mw-chip " + c.tone} key={c.key}>
+                      {c.text}
+                    </span>
+                  ))}
                 </span>
               )}
               <span className="mw-meta">
@@ -254,6 +324,12 @@ export function WatchesPanel({
       </ul>
     </div>
   );
+}
+
+/** seenTitle is the chips' tooltip: they are what the last read saw, so it says when that was. */
+function seenTitle(w: SessionWatch, now: number): string {
+  const ago = w.polledAt ? relTime(w.polledAt, now) : "";
+  return ago ? tr("mirror.watch_seen_title", { time: ago }) : tr("mirror.watch_seen_title_plain");
 }
 
 /** SessionRef shows a fleet watch's ref, the name of the session it waits on, as the shared

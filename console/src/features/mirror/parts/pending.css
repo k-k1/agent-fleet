@@ -458,6 +458,41 @@ the typing indicator and stop control, mode chips, and the floating pills (.mirr
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A pull request row also shows the PR title (shrinks first, ellipsised) and what the latest read
+   saw as chips. The row may wrap so the End button stays on a narrow layout. */
+.mirror-watches .mw-pr {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.mirror-watches .mw-title {
+  flex: 1 1 8ch;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.mirror-watches .mw-chips {
+  flex: none;
+  display: flex;
+  gap: 4px;
+}
+.mirror-watches .mw-chip {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0 6px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.mirror-watches .mw-chip.ok {
+  color: var(--ok);
+}
+.mirror-watches .mw-chip.bad {
+  color: var(--err);
+}
+.mirror-watches .mw-chip.wait {
+  color: var(--warn);
+}
 .mirror-watches .mw-meta {
   flex: none;
   display: flex;

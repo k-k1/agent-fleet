@@ -180,11 +180,12 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 	switch pr.State {
 	case "merged":
 		out, _ := json.Marshal(cur)
-		return []Event{ev("pr.merged", "merged", ref+" was merged.", nil)}, out, Hint{After: bbSettledAfter, Settled: true}, nil
+		return []Event{ev("pr.merged", "merged", ref+" was merged.", nil)}, out,
+			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewMerged}}, nil
 	case "closed":
 		out, _ := json.Marshal(cur)
 		return []Event{ev("pr.closed", fmt.Sprintf("closed:%d", cur.CloseEpisode), ref+" was declined or superseded.", nil)}, out,
-			Hint{After: bbSettledAfter, Settled: true}, nil
+			Hint{After: bbSettledAfter, Settled: true, View: &SubjectView{Title: pr.Title, State: ViewClosed}}, nil
 	}
 
 	var events []Event
@@ -250,5 +251,31 @@ func (b *Bitbucket) Poll(ctx context.Context, subject SubjectID, raw json.RawMes
 		events = append(events, ev("pr.review.changes_requested", fmt.Sprintf("%d", cur.CREpisode), fmt.Sprintf("Changes were requested on %s.", ref), nil))
 	}
 	out, _ := json.Marshal(cur)
-	return events, out, Hint{After: bbOpenAfter}, nil
+	return events, out, Hint{After: bbOpenAfter, View: bbOpenView(pr)}, nil
+}
+
+// bbOpenView is the row's snapshot of an open PR. Bitbucket's reads name the failing checks but
+// do not count the others, so Total and Pending stay 0 and only the state is said. UNKNOWN
+// mergeability (a failed conflict read) stays unknown.
+func bbOpenView(pr *branchpr.PR) *SubjectView {
+	v := &SubjectView{Title: pr.Title, State: ViewOpen, Merge: MergeUnknown}
+	if pr.Draft {
+		v.State = ViewDraft
+	}
+	switch pr.Mergeable {
+	case "MERGEABLE":
+		v.Merge = MergeMergeable
+	case "CONFLICTING":
+		v.Merge = MergeConflict
+	}
+	v.Checks.Failed = len(pr.FailingChecks)
+	switch {
+	case pr.ChecksPending:
+		v.Checks.State = ChecksRunning
+	case pr.Checks == "failure":
+		v.Checks.State = ChecksFailed
+	case pr.Checks == "success":
+		v.Checks.State = ChecksPassed
+	}
+	return v
 }

@@ -17,7 +17,7 @@ import { ConfirmProvider } from "../../../ui/ConfirmProvider.tsx";
 import { answerConfirm, confirmDialog } from "../../../test/confirmDialog.ts";
 import { WatchesPanel } from "./WatchesPanel.tsx";
 import { t } from "../../../lib/i18n/index.ts";
-import { setFormatPrefs } from "../../../lib/intl.ts";
+import { relTime, setFormatPrefs } from "../../../lib/intl.ts";
 import { useWorkItemStore } from "../../workitems/store.ts";
 import type { WorkItem } from "../../workitems/read.ts";
 import { useWorkItemModal } from "../../workitems/modal.ts";
@@ -345,5 +345,76 @@ describe("WatchesPanel", () => {
       act(() => a.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 6 })));
       expect(menu).toHaveBeenCalledWith("s4uyskj", 5, 6);
     });
+  });
+});
+
+describe("WatchesPanel PR view (#5454)", () => {
+  const seen = (over: Partial<SessionWatch>): SessionWatch => ({
+    ...pr,
+    title: "Fix the <b>thing</b>",
+    state: "open",
+    checks: { state: "running", total: 12, pending: 9 },
+    merge: "unknown",
+    polledAt: "2026-11-12T09:55:00Z",
+    ...over,
+  });
+  const chips = () => Array.from(document.querySelectorAll(".mw-chip")).map((c) => c.textContent);
+
+  it("shows the title as plain text beside the unchanged reference link", () => {
+    mount([seen({})]);
+    const title = rows()[0].querySelector(".mw-title")!;
+    expect(title.textContent).toBe("Fix the <b>thing</b>");
+    expect(title.getAttribute("title")).toBe("Fix the <b>thing</b>");
+    expect(title.querySelector("b")).toBeNull();
+    expect(title.closest("a")).toBeNull();
+    const links = rows()[0].querySelectorAll("a");
+    expect(links).toHaveLength(1);
+    expect(links[0].textContent).toBe("o/r#1");
+  });
+
+  it("words CI progress, and says nothing for an unknown merge state", () => {
+    mount([seen({})]);
+    expect(chips()).toEqual([t("mirror.watch_chip_ci_running_n", { done: 3, total: 12 })]);
+  });
+
+  it.each([
+    ["passed", { checks: { state: "passed", total: 4 }, merge: "mergeable" }, [t("mirror.watch_chip_ci_passed"), t("mirror.watch_chip_mergeable")]],
+    ["failed with a count", { checks: { state: "failed", total: 4, failed: 2 } }, [t("mirror.watch_chip_ci_failed_n", { count: 2 })]],
+    ["failed without a count", { checks: { state: "failed" } }, [t("mirror.watch_chip_ci_failed")]],
+    ["running without counts", { checks: { state: "running" } }, [t("mirror.watch_chip_ci_running")]],
+    ["a conflict", { checks: undefined, merge: "conflict" }, [t("mirror.watch_chip_conflict")]],
+    ["merged", { state: "merged", checks: undefined, merge: undefined }, [t("mirror.watch_chip_merged")]],
+    ["closed", { state: "closed", checks: undefined, merge: undefined }, [t("mirror.watch_chip_closed")]],
+    ["a draft", { state: "draft", checks: undefined }, [t("mirror.watch_chip_draft")]],
+  ] as Array<[string, Partial<SessionWatch>, string[]]>)("draws %s", (_n, over, want) => {
+    mount([seen(over)]);
+    expect(chips()).toEqual(want);
+  });
+
+  it("looks as before without a view, and a time watch never gets chips", () => {
+    mount([pr, { ...timer, state: "open", checks: { state: "passed" } }]);
+    for (const r of rows()) {
+      expect(r.querySelector(".mw-title")).toBeNull();
+      expect(r.querySelector(".mw-chips")).toBeNull();
+      expect(r.classList.contains("mw-pr")).toBe(false);
+    }
+  });
+
+  it("tells when the view was read, in the chips' tooltip", () => {
+    mount([seen({})]);
+    expect(document.querySelector(".mw-chips")?.getAttribute("title")).toBe(
+      t("mirror.watch_seen_title", { time: relTime("2026-11-12T09:55:00Z", now) }),
+    );
+  });
+
+  it("has a plain tooltip when the read time is unknown", () => {
+    mount([seen({ polledAt: undefined })]);
+    expect(document.querySelector(".mw-chips")?.getAttribute("title")).toBe(t("mirror.watch_seen_title_plain"));
+  });
+
+  it("keeps the view next to the error marker of a failing poll", () => {
+    mount([seen({ error: "HTTP 502" })]);
+    expect(rows()[0].querySelector(".mw-title")).not.toBeNull();
+    expect(rows()[0].querySelector(".mw-warn")?.textContent).toContain("HTTP 502");
   });
 });
