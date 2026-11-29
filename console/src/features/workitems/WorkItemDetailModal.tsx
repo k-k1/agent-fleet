@@ -82,6 +82,8 @@ import {
   checksTone,
   fullLocal,
   mergeGate,
+  checksPending,
+  CHECKS_RECHECK_DELAYS_MS,
   mergePending,
   MERGE_RECHECK_DELAYS_MS,
   PROVIDER_NAMES,
@@ -198,13 +200,18 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
     };
   }, [provider, key, kind, reference, attempt]);
 
-  // Re-read while GitHub has not decided whether the pull request can merge. Unlike the read
-  // above it keeps `detail` on screen and swaps it only for an answer: blanking it would flash
-  // every row back to skeletons once per poll. A failed poll keeps what is shown and counts
-  // against the budget, so a provider outage cannot keep it polling.
-  const pending = mergePending(detail);
+  // Re-read while GitHub has not decided whether the pull request can merge, or while its checks
+  // run. Unlike the read above it keeps `detail` on screen and swaps it only for an answer:
+  // blanking it would flash every row back to skeletons once per poll. A failed poll keeps what
+  // is shown and counts against the budget, so a provider outage cannot keep it polling. The two
+  // reasons share one counter, so a pull request that is undecided and then running checks
+  // still stays within the longer of the two budgets.
+  const mergeUndecided = mergePending(detail);
+  const checksRunning = checksPending(detail);
+  const delays = mergeUndecided ? MERGE_RECHECK_DELAYS_MS : CHECKS_RECHECK_DELAYS_MS;
+  const pending = mergeUndecided || checksRunning;
   useEffect(() => {
-    if (!pending || polls >= MERGE_RECHECK_DELAYS_MS.length) return;
+    if (!pending || polls >= delays.length) return;
     let current = true;
     const timer = setTimeout(
       () => {
@@ -222,7 +229,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
             if (current) setPolls((n) => n + 1);
           });
       },
-      polls < 0 ? 0 : MERGE_RECHECK_DELAYS_MS[polls],
+      polls < 0 ? 0 : delays[polls],
     );
     return () => {
       current = false;
@@ -231,7 +238,7 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
     // `attempt` too: a fresh read (after a merge attempt) must cancel a poll in flight. Its own
     // setDetail(null) does not reliably do it — batched with a fast answer that is again
     // "unknown", `pending` never changes, and the old poll would land on top of the newer read.
-  }, [pending, polls, provider, key, kind, reference, attempt]);
+  }, [pending, delays, polls, provider, key, kind, reference, attempt]);
 
   return {
     detail,
@@ -240,9 +247,13 @@ function useLiveDetail(item: WorkItem, reference: boolean) {
     busy,
     retry: () => setAttempt((n) => n + 1),
     /** GitHub is still computing mergeability and another automatic read is coming. */
-    rechecking: pending && polls < MERGE_RECHECK_DELAYS_MS.length,
+    rechecking: mergeUndecided && polls < MERGE_RECHECK_DELAYS_MS.length,
     /** Still undecided after the whole budget: the panel offers `recheck` by hand. */
-    recheckSpent: pending && polls >= MERGE_RECHECK_DELAYS_MS.length,
+    recheckSpent: mergeUndecided && polls >= MERGE_RECHECK_DELAYS_MS.length,
+    /** Checks are running and another automatic read is coming. */
+    checksPolling: !mergeUndecided && checksRunning && polls < CHECKS_RECHECK_DELAYS_MS.length,
+    /** Checks still running after the whole budget: `recheck` by hand. */
+    checksSpent: !mergeUndecided && checksRunning && polls >= CHECKS_RECHECK_DELAYS_MS.length,
     recheck: () => setPolls(-1),
   };
 }
@@ -774,7 +785,15 @@ export function WorkItemDetailModal({
           {d && d.checks.total > 0 && (
             <>
               <dt>{tr("wi.detail_checks")}</dt>
-              <dd className={`tone-${checksTone(d.checks)}`}>{checksText(d.checks)}</dd>
+              <dd className={`tone-${checksTone(d.checks)}`}>
+                {live.checksPolling && <Icon name="sync" spin />}
+                {checksText(d.checks)}
+                {live.checksSpent && (
+                  <button type="button" className="linklike" onClick={live.recheck}>
+                    {tr("wi.detail_merge_recheck")}
+                  </button>
+                )}
+              </dd>
             </>
           )}
           {d && d.comments > 0 && (

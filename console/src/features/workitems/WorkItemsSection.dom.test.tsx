@@ -1805,6 +1805,72 @@ describe("WorkItemDetailModal — merging a GitHub pull request", () => {
       expect(workItemDetail).toHaveBeenCalledTimes(1);
     });
   });
+
+  // CI running on an open pull request: the panel follows it on a fixed budget (#5504).
+  describe("while the checks run", () => {
+    const running = { ...mergeable, checks: { state: "pending", total: 3, failed: 0, pending: 2 } };
+    const done = { ...mergeable, checks: { state: "success", total: 3, failed: 0, pending: 0 } };
+    beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+    afterEach(() => vi.useRealTimers());
+    const tick = async (ms: number) => {
+      await act(async () => {
+        vi.advanceTimersByTime(ms);
+      });
+      await settle();
+    };
+    const recheckBtn = (m: Element) =>
+      [...m.querySelectorAll<HTMLButtonElement>("dd button")].find((b) => b.textContent === t("wi.detail_merge_recheck"));
+
+    it("re-reads without blanking and stops once the checks finish", async () => {
+      workItemDetail.mockResolvedValue(running);
+      const modal = await open();
+      expect(modal.querySelector(".wi-dmerge .codicon-spin")).toBeNull(); // mergeability is decided
+      let release: (v: unknown) => void = () => {};
+      workItemDetail.mockImplementationOnce(() => new Promise((r) => (release = r)));
+      await tick(14000);
+      expect(workItemDetail).toHaveBeenCalledTimes(1);
+      await tick(1000);
+      expect(workItemDetail).toHaveBeenCalledTimes(2);
+      expect(modal.textContent).toContain("feature/x");
+      expect(modal.querySelector(".wi-dskel")).toBeNull();
+      await act(async () => release(done));
+      await settle();
+      expect(modal.textContent).toContain(t("wi.detail_checks_ok", { total: 3 }));
+      await tick(120000);
+      expect(workItemDetail).toHaveBeenCalledTimes(2);
+    });
+
+    it("stops after its budget and offers a manual re-check that gets a fresh budget", async () => {
+      workItemDetail.mockResolvedValue(running);
+      const modal = await open();
+      expect(modal.querySelector("dd.tone-warn .codicon-spin")).not.toBeNull();
+      for (let i = 0; i < 12; i++) await tick(30000);
+      expect(workItemDetail).toHaveBeenCalledTimes(7); // the open + six re-reads
+      const again = recheckBtn(modal)!;
+      expect(again).toBeDefined();
+      workItemDetail.mockResolvedValue(done);
+      await act(async () => again.click());
+      await tick(0);
+      expect(workItemDetail).toHaveBeenCalledTimes(8);
+      expect(recheckBtn(modal)).toBeUndefined();
+    });
+
+    it("never re-reads a merged pull request", async () => {
+      workItemDetail.mockResolvedValue({ ...running, merged: true, state: "done" });
+      await open();
+      await tick(120000);
+      expect(workItemDetail).toHaveBeenCalledTimes(1);
+    });
+
+    it("stops re-reading when the panel closes", async () => {
+      workItemDetail.mockResolvedValue(running);
+      const modal = await open();
+      const cancel = [...footer(modal).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t("common.cancel"))!;
+      await act(async () => cancel.click());
+      await tick(300000);
+      expect(workItemDetail).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
 describe("WorkItemsSection — the sessions a ticket was started in (#1108)", () => {
