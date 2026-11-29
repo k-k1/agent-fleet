@@ -317,3 +317,10 @@ nowhere: the server's row says the tool needs a permission the tenant does not d
 sign-in is offered. For a member-registered server, or a tenant definition without `scopes`, the
 step-up is offered on that server's row only. The status publishes only scope names the Agent can
 vouch for; the rest stays in the grant and is added at the next start from that server.
+
+## Note 2026-11-29 (#5178): Muse in the live run
+
+The live run's agent-kind check now covers Muse too. A Muse session (`muse-ember-1.0`) on the
+same deployment saw all eight servers and ran Tasks `list_task_lists`, Drive `search_files`,
+Gmail `list_labels` and Calendar `list_calendars` without an error. With the kinds in the
+2026-11-28 notes, every agent kind that takes MCP has been checked.

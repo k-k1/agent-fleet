@@ -193,6 +193,35 @@ describe("a shared sign-in", () => {
     expect(diff(rowOf("A"))).toBeNull();
   });
 
+  it("is one group card: the members sit in a nested list inside it, labelled by the panel; a server outside is not in it", async () => {
+    await mount();
+    const cards = q('[data-testid="mcp-group"]');
+    expect(cards).toHaveLength(1);
+    const card = cards[0]!;
+    expect(card.contains(groupPanel())).toBe(true);
+    const list = card.querySelector<HTMLElement>('ul[data-testid="mcp-group-members"]')!;
+    expect(list).toBeTruthy();
+    expect(Array.from(list.children).map((li) => li.querySelector(".mcp-title")?.textContent)).toEqual(["A", "B"]);
+    expect(card.contains(rowOf("SOLO"))).toBe(false);
+    // The nested list is a list item's child, and the panel's members line names it.
+    expect(card.tagName).toBe("LI");
+    const label = list.getAttribute("aria-labelledby")!;
+    expect(label).toBeTruthy();
+    expect(document.getElementById(label)).toBe(groupPanel().querySelector('[data-testid="mcp-oauth-group-members"]'));
+    // Every row is still a direct item of some list: members of the nested one, SOLO of the top one.
+    expect(rowOf("SOLO").parentElement).toBe(card.parentElement);
+  });
+
+  it("an edit form opened on a member replaces that row in place, inside the group card", async () => {
+    fake.servers[0]!.editable = true;
+    await mount();
+    await click(button(rowOf("A"), "Edit"));
+    const list = q('[data-testid="mcp-group-members"]')[0]!;
+    expect(list.children).toHaveLength(2);
+    expect(list.children[0]!.querySelector("form, input")).toBeTruthy();
+    expect(list.children[1]!.querySelector(".mcp-title")?.textContent).toBe("B");
+  });
+
   it("Sign in on the group panel starts through its member and updates the panel and both rows in place", async () => {
     await mount();
     const rowA = rowOf("A");

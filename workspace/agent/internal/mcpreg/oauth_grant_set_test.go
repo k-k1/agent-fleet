@@ -16,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1976,3 +1977,198 @@ func TestCompleteChecksAMemberThatLeftTheGrant(t *testing.T) {
 		t.Errorf("%d grants, %d token requests (want 0, %d)", grantCount(t), len(f.tokens), tokens)
 	}
 }
+
+func refusedRecordCount() int {
+	refusedMu.Lock()
+	defer refusedMu.Unlock()
+	return len(refused)
+}
+
+// refuseTA signs t-a in on a two-member set and has the AS refuse its set renewal.
+func refuseTA(t *testing.T) *asFake {
+	t.Helper()
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	signInVia(t, f, "t-a")
+	f.tokenReply = func(n int, form url.Values) (int, string) {
+		if form.Get("grant_type") == "refresh_token" {
+			return 400, `{"error":"invalid_target"}`
+		}
+		return 200, `{"access_token":"at-x","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-x"}`
+	}
+	if _, err := RefreshAccessToken(context.Background(), "t-a", "at-0"); err == nil {
+		t.Fatal("the refused renewal succeeded")
+	}
+	if refusedRecordCount() != 1 {
+		t.Fatalf("want one refusal record, have %d", refusedRecordCount())
+	}
+	return f
+}
+
+// A record is kept while its grant is stored (a rotation or an unrelated write does not touch it)
+// and reclaimed once a write leaves the grant out.
+func TestRefusedRecordIsReclaimedWhenItsGrantIsGone(t *testing.T) {
+	resetOAuthState(t)
+	refuseTA(t)
+	if err := persistTouch(); err != nil {
+		t.Fatal(err)
+	}
+	if refusedRecordCount() != 1 {
+		t.Fatal("the record of a stored grant was dropped")
+	}
+	if err := updateGrantSecrets(func(s *secrets.Data) error {
+		s.MCPOAuth = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := refusedRecordCount(); n != 0 {
+		t.Fatalf("the record of a deleted grant stays: %d", n)
+	}
+}
+
+// A failed write must not drop a record: the grant is still stored.
+func TestRefusedRecordSurvivesAFailedWrite(t *testing.T) {
+	resetOAuthState(t)
+	refuseTA(t)
+	real := updateSecrets
+	updateSecrets = func(fn func(*secrets.Data) error) error {
+		return real(func(s *secrets.Data) error {
+			if err := fn(s); err != nil {
+				return err
+			}
+			return errors.New("disk full") // fn ran on the snapshot, nothing is kept
+		})
+	}
+	err := updateGrantSecrets(func(s *secrets.Data) error {
+		s.MCPOAuth = nil
+		return nil
+	})
+	updateSecrets = real
+	if err == nil {
+		t.Fatal("the write was meant to fail")
+	}
+	if refusedRecordCount() != 1 {
+		t.Fatal("a record was dropped though the write failed")
+	}
+	if stored, _ := secrets.Load(); len(stored.MCPOAuth) != 1 {
+		t.Fatalf("the failed write changed the store: %+v", stored.MCPOAuth)
+	}
+}
+
+// A write that left a sign-in out reclaims only the records it found stale: a sign-in saved
+// after its snapshot, whose refusal could not be written yet, keeps its record.
+func TestRefusedReclaimSparesASignInSavedAfterTheSnapshot(t *testing.T) {
+	resetOAuthState(t)
+	refuseTA(t)
+	stored, _ := secrets.Load()
+	newer := stored.MCPOAuth[0]
+	newer.SignInID = "newer-sign-in"
+	newerKey := grantKey(&newer)
+	oldKey := grantKey(&stored.MCPOAuth[0])
+	real := updateSecrets
+	updateSecrets = func(fn func(*secrets.Data) error) error {
+		err := real(fn)
+		updateSecrets = real
+		// After the commit and before the reclaim: a new sign-in is saved and refused, and the
+		// refusal's own write has not landed.
+		_ = real(func(s *secrets.Data) error { s.MCPOAuth = append(s.MCPOAuth, newer); return nil })
+		refusedMu.Lock()
+		refused[newerKey] = map[string]bool{"t-a": true}
+		refusedMu.Unlock()
+		return err
+	}
+	if err := updateGrantSecrets(func(s *secrets.Data) error { s.MCPOAuth = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	refusedMu.Lock()
+	_, keptNew := refused[newerKey]
+	_, keptOld := refused[oldKey]
+	refusedMu.Unlock()
+	if !keptNew || keptOld {
+		t.Fatalf("new record kept=%v, old record kept=%v", keptNew, keptOld)
+	}
+}
+
+// A snapshot loaded before a sign-in was removed must not bring it back when it is saved for
+// something else (a definition edit): the refusal record of the removed sign-in is gone.
+func TestStaleSaveDoesNotRestoreARemovedGrant(t *testing.T) {
+	resetOAuthState(t)
+	refuseTA(t)
+	stale, err := secrets.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := updateGrantSecrets(func(s *secrets.Data) error { s.MCPOAuth = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := secrets.Load(); len(now.MCPOAuth) != 0 {
+		t.Fatalf("a stale save restored the grant: %+v", now.MCPOAuth)
+	}
+}
+
+// A reader whose snapshot predates the reclaim, and whose grant carries no departure because the
+// refusal could not be written, must not hand out the bearer once the record is gone.
+func TestRefusedRecordReclaimKeepsStaleReadersOut(t *testing.T) {
+	for _, via := range []string{"AccessToken", "peek"} {
+		t.Run(via, func(t *testing.T) {
+			resetOAuthState(t)
+			f := newASFake(t, nil)
+			c := publicClient(f)
+			distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+			signInVia(t, f, "t-a")
+			f.tokenReply = func(n int, form url.Values) (int, string) {
+				return 400, `{"error":"invalid_target"}`
+			}
+			real := updateSecrets
+			updateSecrets = func(fn func(*secrets.Data) error) error { return errors.New("disk full") }
+			if _, err := RefreshAccessToken(context.Background(), "t-a", "at-0"); err == nil {
+				t.Fatal("the refused renewal succeeded")
+			}
+			updateSecrets = real
+			if stored, _ := secrets.Load(); stored.MCPOAuth[0].SetRefused || len(stored.MCPOAuth[0].Left) != 0 {
+				t.Fatalf("the refusal was written: %+v", stored.MCPOAuth[0])
+			}
+
+			loaded, resume := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			grantLoadedHook = func() {
+				once.Do(func() { close(loaded); <-resume })
+			}
+			t.Cleanup(func() { grantLoadedHook = nil })
+			done := make(chan error, 1)
+			go func() {
+				if via == "peek" {
+					if tok, _, _, ok := peekGrantToken("t-a"); ok {
+						done <- fmt.Errorf("peek returned %q", tok)
+						return
+					}
+					done <- nil
+					return
+				}
+				if tok, err := AccessToken(context.Background(), "t-a"); err == nil {
+					done <- fmt.Errorf("the refused member got %q", tok)
+					return
+				}
+				done <- nil
+			}()
+			<-loaded // the reader holds a snapshot whose grant has no Left
+			if err := updateGrantSecrets(func(s *secrets.Data) error { s.MCPOAuth = nil; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if refusedRecordCount() != 0 {
+				t.Fatal("record not reclaimed")
+			}
+			close(resume)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func persistTouch() error { return updateGrantSecrets(func(*secrets.Data) error { return nil }) }

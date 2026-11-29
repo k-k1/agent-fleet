@@ -440,6 +440,8 @@ export interface OAuthGroupInfo {
   // asks for the enabled ones only), "rows" = none that is on is covered, so each uncovered row
   // carries the fix. The state and Disconnect remain.
   block?: "off" | "rows";
+  // The id of the line that names the members: the group card's nested list is labelled by it.
+  headingId?: string;
 }
 
 // OAuthPanel is the sign-in block of an OAuth row, or of a whole shared sign-in (`group`): state,
@@ -475,7 +477,7 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
       data-state={state}
     >
       {group && (
-        <div className="muted" data-testid="mcp-oauth-group-members">
+        <div className="muted" id={group.headingId} data-testid="mcp-oauth-group-members">
           {tr("mcp.oauth_group_members", { count: group.names.length, names: group.names.join(", ") })}
         </div>
       )}
@@ -641,11 +643,11 @@ function ClientIdForm({
 // GroupOAuthPanel is the one panel of a shared sign-in. It acts through `rep`, a member the grant
 // covers; the Agent applies Sign in and Disconnect to every member, and the board re-reads them all.
 // Its actions run only while `rep` still reports the group the panel was drawn for.
-export function GroupOAuthPanel({ rep, members, block }: { rep: McpServer; members: McpServer[]; block?: "off" | "rows" }) {
+export function GroupOAuthPanel({ rep, members, block, headingId }: { rep: McpServer; members: McpServer[]; block?: "off" | "rows"; headingId?: string }) {
   const flow = useOAuthFlow(rep, undefined, true);
   const noTarget = members.every((m) => !m.targets?.assistant && !m.targets?.session);
   return (
-    <OAuthPanel flow={flow} group={{ names: members.map((m) => m.label || m.name), noTarget, block }} />
+    <OAuthPanel flow={flow} group={{ names: members.map((m) => m.label || m.name), noTarget, block, headingId }} />
   );
 }
 
