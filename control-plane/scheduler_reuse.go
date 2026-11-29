@@ -116,6 +116,11 @@ func (f *wakeFirer) fireReuse(ctx context.Context, res *resolved, sch store.Sche
 // notifies the same way.
 const statusTargetArchived = "skipped_target_archived"
 
+const (
+	shelfLookupTimeout = 10 * time.Second
+	shelfBodyCap       = 16 << 20
+)
+
 // sessionArchived reports whether the Agent's archive shelf holds a session called name. It is
 // asked only after the live list lacked the name, and it answers false for anything it cannot
 // establish (an old Agent without the route, an error, an unreadable body): the caller then
@@ -124,7 +129,14 @@ func (f *wakeFirer) sessionArchived(ctx context.Context, rt runtime.Runtime, nam
 	if name == "" {
 		return false
 	}
-	// Not agentReq: its 64 KiB body cap would cut a long shelf mid-array and read as "not there".
+	// A short bound of its own: this lookup is an add-on to a skip that main records at once, so a
+	// stalled shelf must not hold the tick (which waits for every fire) for the shared client's 2 min.
+	limit := f.shelfTimeout
+	if limit <= 0 {
+		limit = shelfLookupTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rt.Endpoint()+"/sessions/archived", nil)
 	if err != nil {
 		return false
@@ -140,12 +152,19 @@ func (f *wakeFirer) sessionArchived(ctx context.Context, rt runtime.Runtime, nam
 	if resp.StatusCode >= 300 {
 		return false
 	}
+	// The whole body, then one decode: a stream cut mid-array, a read error after a complete first
+	// object, or trailing garbage is not an answer, and neither is a body past the cap (not agentReq:
+	// its 64 KiB cap would cut a long shelf and read as "not there").
+	body, err := io.ReadAll(io.LimitReader(resp.Body, shelfBodyCap+1))
+	if err != nil || len(body) > shelfBodyCap {
+		return false
+	}
 	var env struct {
 		Sessions []struct {
 			Name string `json:"name"`
 		} `json:"sessions"`
 	}
-	if json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(&env) != nil {
+	if json.Unmarshal(body, &env) != nil {
 		return false
 	}
 	for _, s := range env.Sessions {

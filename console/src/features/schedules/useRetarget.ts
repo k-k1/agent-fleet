@@ -2,8 +2,11 @@ import { errText } from "../../core/api/client.ts";
 import { t } from "../../lib/i18n/index.ts";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
+import { useSessionsStore } from "../sessions/store.ts";
+import { useWorkspaceStore, wsRunning } from "../../core/store/workspace.ts";
 import { scheduleUpdate } from "./api.ts";
 import { scheduleTitle, type ScheduleDTO } from "./read.ts";
+import { successorBlocked } from "./target.ts";
 
 /** Points a pinned reuse schedule at `to` after the member confirms, with a PATCH of reuse_target
  * alone. Resolves the schedule the Control Plane returned, or null when the member declined or the
@@ -20,6 +23,13 @@ export function useRetarget(): (s: ScheduleDTO, to: string) => Promise<ScheduleD
       danger: false,
     });
     if (!ok) return null;
+    // The lists as they are after the member decided: the successor may have been archived or moved
+    // on while the dialog was open.
+    const blocked = successorBlocked(s, to, useSessionsStore.getState().sessions, wsRunning(useWorkspaceStore.getState().state));
+    if (blocked) {
+      toast(blocked, { kind: "warn" });
+      return null;
+    }
     try {
       const res = await scheduleUpdate(s.id, { reuse_target: to });
       if (res && typeof res === "object" && "id" in res) {

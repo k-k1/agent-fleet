@@ -104,19 +104,45 @@ export interface RetargetOffer {
   blocked: string | null;
 }
 
-export function retargetOffer(s: ScheduleDTO, st: TargetState, sessions: Session[]): RetargetOffer | null {
+export function retargetOffer(s: ScheduleDTO, st: TargetState, sessions: Session[], running: boolean): RetargetOffer | null {
   if (st.kind !== "handed" || s.session_mode !== "reuse" || !s.reuse_target || st.to === s.reuse_target) return null;
-  const succ = sessions.find((x) => x.name === st.to);
-  if (!succ) return { to: st.to, blocked: t("sched.retarget_not_live", { name: st.to }) };
+  return { to: st.to, blocked: successorBlocked(s, st.to, sessions, running) };
+}
+
+/** Why the schedule cannot be pointed at `to` right now (null = it can). Judged again after the member
+ * confirms, from the lists as they are then. While the workspace is stopped the session list is the
+ * Control Plane's last mirror, which cannot say whether the successor still exists or has moved on. A
+ * successor that is itself moving or handed over would be refused by the Agent at the next fire. */
+export function successorBlocked(s: ScheduleDTO, to: string, sessions: Session[], running: boolean): string | null {
+  if (!running) return t("sched.retarget_stopped");
+  const succ = sessions.find((x) => x.name === to);
+  if (!succ) return t("sched.retarget_not_live", { name: to });
+  if (succ.moving || succ.movedTo) return t("sched.retarget_moved_on", { name: to });
   const wantRoute = (s.route || "").trim();
   const wantConn = (s.route_connection || "").trim();
   if (wantRoute || wantConn) {
     const have = succ.route;
-    if (!have || have.route !== wantRoute || (wantConn && have.connection !== wantConn)) {
-      return { to: st.to, blocked: t("sched.retarget_route_differs", { name: st.to }) };
+    if (!have || have.route !== wantRoute || (wantConn && !routeConnectionMatches(wantConn, have.connection ?? ""))) {
+      return t("sched.retarget_route_differs", { name: to });
     }
   }
-  return { to: st.to, blocked: null };
+  return null;
+}
+
+/** Does a session's connection satisfy the schedule's? The same rules as reuseRouteMismatch in
+ * control-plane/scheduler_reuse.go, which decides at the next fire: an AWS-profile connection is stored
+ * bound to its identity ("<id>@<region>#<fingerprint>"), so a schedule naming the profile and region,
+ * or the profile with an empty region ("<id>@"), matches the session it was bound from; a name with
+ * "@" must then match whole, and a bare slot name is compared by slot. */
+export function routeConnectionMatches(want: string, session: string): boolean {
+  let have = session;
+  const hash = have.indexOf("#");
+  if (hash >= 0 && !want.includes("#")) {
+    have = have.slice(0, hash);
+    if (want.endsWith("@")) have = have.split("@")[0] + "@";
+  }
+  if (want.includes("@")) return want === have;
+  return have.split("@")[0] === want;
 }
 
 /** What a fire does with a target that is gone. The Control Plane applies missing_target_policy=fail

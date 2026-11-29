@@ -102,6 +102,8 @@ export const schedules: Record<keyof typeof jaSchedules, string> = {
   "sched.retarget_confirm": "From the next run, \"{spec}\" sends its prompt to {name} instead of {old}. The count of runs on the current target starts over.",
   "sched.retarget_not_live": "{name} is not on the session list, so the schedule cannot be pointed at it.",
   "sched.retarget_route_differs": "This schedule is bound to a model route, and {name} does not run on it. A run would fail instead of sending.",
+  "sched.retarget_stopped": "The workspace is stopped, so the session list cannot be trusted. Start it to retarget.",
+  "sched.retarget_moved_on": "{name} has itself moved to another agent, so a run sent there would be refused.",
   "sched.retarget_unsaved": "Save or discard your edits first.",
   "sched.retargeted": "Retargeted to {name}",
   "sched.target_not_openable": "Session {name} can't be opened right now.",

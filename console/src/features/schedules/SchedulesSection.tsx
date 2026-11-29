@@ -878,7 +878,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
               targetState={stateOf(s.id)}
               openBlocked={openBlockedOf(s)}
               onOpenTarget={openTarget}
-              retarget={retargetOffer(s, stateOf(s.id), sessions)}
+              retarget={retargetOffer(s, stateOf(s.id), sessions, running)}
               onRetarget={(x, to) => void doRetarget(x, to)}
               onMenuOpen={(x) => void loadLatestRun(x)}
               onMenuClose={(x) => setMenuFor((cur) => (cur === x.id ? null : cur))}
@@ -901,7 +901,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
           onClose={() => setDetail(null)}
           scheduleTarget={targets.get(DETAIL_KEY) ?? null}
           targetState={stateOf(DETAIL_KEY)}
-          retarget={retargetOffer(detail, stateOf(DETAIL_KEY), sessions)}
+          retarget={retargetOffer(detail, stateOf(DETAIL_KEY), sessions, running)}
           onRetarget={(to) => retargetTo(detail, to)}
           onStale={() => {
             setStaleIds((cur) => new Set(cur).add(detail.id));

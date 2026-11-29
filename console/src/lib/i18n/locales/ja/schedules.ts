@@ -100,6 +100,8 @@ export const schedules = {
   "sched.retarget_confirm": "次回の実行から、「{spec}」は {old} ではなく {name} にプロンプトを送ります。現在のターゲットでの実行回数は数え直しになります。",
   "sched.retarget_not_live": "{name} はセッション一覧にないため、付け替えられません。",
   "sched.retarget_route_differs": "このスケジュールはモデルのルートに固定されていて、{name} はそのルートで動いていません。実行は送信されずに失敗します。",
+  "sched.retarget_stopped": "ワークスペースが停止中のため、セッション一覧を信頼できません。起動してから付け替えてください。",
+  "sched.retarget_moved_on": "{name} も別のエージェントに移っているため、そこへ送る実行は拒否されます。",
   "sched.retarget_unsaved": "先に編集内容を保存するか、破棄してください。",
   "sched.retargeted": "{name} に付け替えました",
   "sched.target_not_openable": "セッション {name} は今は開けません。",

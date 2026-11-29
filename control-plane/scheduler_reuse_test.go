@@ -214,6 +214,11 @@ type fakeAgent struct {
 	// shelf names the archived sessions GET /sessions/archived lists; shelfDown makes it answer 500.
 	shelf     []string
 	shelfDown bool
+	// shelfHang makes the shelf answer only once the request is cancelled; shelfBody, when set, is
+	// written verbatim instead of the encoded shelf; shelfGets counts the shelf requests.
+	shelfHang bool
+	shelfBody string
+	shelfGets int
 }
 
 func (a *fakeAgent) handler() http.Handler {
@@ -225,8 +230,19 @@ func (a *fakeAgent) handler() http.Handler {
 		case r.Method == http.MethodGet && p == "/sessions":
 			_ = json.NewEncoder(w).Encode(map[string]any{"sessions": a.sessions})
 		case r.Method == http.MethodGet && p == "/sessions/archived":
+			a.shelfGets++
 			if a.shelfDown {
 				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			if a.shelfHang {
+				a.mu.Unlock() // let other requests through while this one stalls
+				<-r.Context().Done()
+				a.mu.Lock()
+				return
+			}
+			if a.shelfBody != "" {
+				_, _ = io.WriteString(w, a.shelfBody)
 				return
 			}
 			rows := []map[string]any{}
@@ -376,19 +392,31 @@ func TestFireReusePinnedArchivedFailRecordsArchived(t *testing.T) {
 	if !scheduleNotifyStatus(status) {
 		t.Error("an archived-target skip must notify like a missing one")
 	}
+	if a.shelfGets != 1 {
+		t.Errorf("shelf requests = %d, want exactly 1", a.shelfGets)
+	}
 }
 
 func TestFireReusePinnedFailKeepsMissingWhenNotOnShelfOrShelfUnreadable(t *testing.T) {
 	t.Parallel()
 	for name, a := range map[string]*fakeAgent{
-		"not on the shelf": {shelf: []string{"another"}},
-		"shelf errors":     {shelf: []string{"gone"}, shelfDown: true},
+		"not on the shelf":  {shelf: []string{"another"}},
+		"shelf errors":      {shelf: []string{"gone"}, shelfDown: true},
+		"shelf stalls":      {shelf: []string{"gone"}, shelfHang: true},
+		"truncated body":    {shelfBody: `{"sessions":[{"name":"gone"},{"name":"x`},
+		"trailing garbage":  {shelfBody: `{"sessions":[{"name":"gone"}]}garbage`},
+		"past the body cap": {shelfBody: `{"sessions":[{"name":"gone"}],"pad":"` + strings.Repeat("x", shelfBodyCap) + `"}`},
 	} {
 		sch := store.Schedule{ID: "sch_m", SessionMode: "reuse", ReuseTarget: "gone", MissingTargetPolicy: "fail", Prompt: "go"}
 		f, res, _, ctx := newReuseFixture(t, a, sch)
+		f.shelfTimeout = 300 * time.Millisecond
+		began := time.Now()
 		status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC())
 		if err != nil || status != "skipped_target_missing" {
 			t.Errorf("%s: status=%q err=%v, want skipped_target_missing", name, status, err)
+		}
+		if took := time.Since(began); took > 5*time.Second {
+			t.Errorf("%s: the lookup held the fire for %v", name, took)
 		}
 	}
 }
@@ -402,6 +430,9 @@ func TestFireReusePinnedArchivedRecreateStillRecreates(t *testing.T) {
 	status, _, err := f.fireReuse(ctx, res, sch, time.Now().UTC())
 	if err != nil || status != "fired" || a.created != 1 {
 		t.Fatalf("status=%q err=%v created=%d, want fired with one create", status, err, a.created)
+	}
+	if a.shelfGets != 0 {
+		t.Errorf("a recreate must not read the shelf (requests = %d)", a.shelfGets)
 	}
 }
 

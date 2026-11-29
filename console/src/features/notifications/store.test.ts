@@ -185,11 +185,15 @@ describe("scheduled-run notification wording (docs/log/38)", () => {
 
   it("an archived target is worded apart from a missing one", () => {
     setLocale("en");
-    const archived = notificationWording(sched("schedule-failed", "skipped_target_archived"));
+    // The Control Plane files every soft skip under kind schedule-skipped.
+    const archived = notificationWording(sched("schedule-skipped", "skipped_target_archived"));
+    expect(archived.title).toBe("A schedule was skipped");
     expect(archived.body).toContain("archived");
     expect(archived.body).not.toContain("no longer exists");
     setLocale("ja");
-    expect(notificationWording(sched("schedule-failed", "skipped_target_archived")).body).toContain("アーカイブ");
+    const ja = notificationWording(sched("schedule-skipped", "skipped_target_archived"));
+    expect(ja.title).toBe("定時実行が見送られました");
+    expect(ja.body).toContain("アーカイブ");
   });
 
   // #1560: a scheduled run's result names the schedule and opens with its answer; a failure says

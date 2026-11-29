@@ -561,6 +561,28 @@ describe("retarget a handed-over target", () => {
     expect(scheduleUpdate).toHaveBeenCalledWith("sch_1", { reuse_target: "sTwo" });
   });
 
+  it("judges the successor again after the confirmation and writes nothing if it went away meanwhile", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await act(async () => retargetBtn()!.click());
+    // The successor is archived while the dialog is open.
+    await act(async () => useSessionsStore.setState({ sessions: [sess("sOne", { movedTo: "sTwo" })] as never }));
+    await act(async () => confirmBtn()!.click());
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+  });
+
+  it("is disabled when the successor has itself been handed over", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo", { movedTo: "sThree" })]);
+    expect(retargetBtn()?.disabled).toBe(true);
+    expect(retargetBtn()?.title).toBe(t("sched.retarget_moved_on", { name: "sTwo" }));
+  });
+
+  it("is disabled while the workspace is stopped, when the session list is only a mirror", async () => {
+    useWorkspaceStore.setState({ state: "stopped" });
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")], { error: "workspace stopped" });
+    expect(retargetBtn()?.disabled).toBe(true);
+    expect(retargetBtn()?.title).toBe(t("sched.retarget_stopped"));
+  });
+
   it("writes nothing when the member declines", async () => {
     await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
     await act(async () => retargetBtn()!.click());
