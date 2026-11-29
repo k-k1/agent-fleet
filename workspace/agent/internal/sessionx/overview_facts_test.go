@@ -42,6 +42,7 @@ func TestMain(m *testing.M) {
 		// A throwaway engine per poll: nothing a list test does reaches disk or the next test.
 		prNoticesEngine = func() *watch.Engine { return watch.New(&memWatchStore{}, newWatchSink()) }
 		prFeedbackEngine = prNoticesEngine
+		displayPR = func(_, _ string, pr *branchpr.PR) *branchpr.PR { return pr }
 		lookupPorts = func(time.Time) map[string][]int { return nil }
 		_ = os.Unsetenv("AF_CODEX_APP_SERVER_ADDR")
 	}))
