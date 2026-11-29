@@ -105,6 +105,17 @@ func wireArchivedRow(m session.Meta) session.Session {
 	}
 }
 
+// selectedModelOf is the model the card falls back to, for the kinds whose answers record the
+// model themselves (agents.AnswerReader). It is not relayed for the others: their cards name a
+// model from the context reading as before, and a fallback label there would change every
+// existing card for no answer to compare it with.
+func selectedModelOf(m session.Meta) string {
+	if _, ok := AgentOf(m.Kind).(agents.AnswerReader); !ok {
+		return ""
+	}
+	return m.Model
+}
+
 // wireSession builds the API representation from a meta and liveness.
 func wireSession(m session.Meta, alive bool) session.Session {
 	started := startedLabel(m)
@@ -156,6 +167,7 @@ func wireSession(m session.Meta, alive bool) session.Session {
 		RemoteUrl: li.RemoteURL, State: li.State, Alive: alive, Resumable: li.Resumable,
 		BackgroundBusy: li.BackgroundBusy, BackgroundBusyReason: li.BackgroundBusyReason,
 		Context: li.Context, LastSay: li.LastSay, TokenSpends: li.TokenSpends,
+		LastAnswerAt: f.answerAt, LastAnswerModel: f.answerModel, SelectedModel: selectedModelOf(m),
 		Locked: m.Locked, Archived: m.Archived,
 		KeepAwakeUntil: m.KeepAwakeUntil, StopAfterTurnAt: stopArmVisible(m),
 		SpendCapUSD: m.SpendCapUSD, SpendCapHitAt: m.SpendCapHitAt,

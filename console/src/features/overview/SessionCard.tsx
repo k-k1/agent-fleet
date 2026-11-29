@@ -33,6 +33,7 @@ import { tCount, useT } from "../../lib/i18n/index.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { ordClass } from "../../layout/badges.ts";
 import { relTime } from "../../lib/intl.ts";
+import { useSharedNow } from "../../lib/useNow.ts";
 import { stateClass, displayName, stateInfo, exitLabel, remainingShort } from "../../lib/sessionview.ts";
 import { sessionFolder, lineageColorOf, workingCopyLabel, worktreeTag } from "../../lib/project.ts";
 import { agentOf } from "../../agents/registry.ts";
@@ -109,10 +110,22 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   const open = opens.length > 0;
   const hl = open && hover?.session === s.name;
   // Which model actually ANSWERED, not which one the session was launched with (ADR 0078
-  // decision 13): `context.model` is read off the newest assistant turn, so it follows a
-  // model switched mid-conversation — and on a grid the question is always "what is running
-  // in here now". Falls back to the launch model until the session has answered once.
-  const model = s.context?.model || s.model;
+  // decision 13). The Agent's own record of the newest completed answer comes first
+  // (`lastAnswerModel`, for the kinds that have a reader), then the context reading, which is
+  // read off the newest assistant turn: both follow a model switched mid-conversation, and on a
+  // grid the question is always "what is running in here now". Only when no answer has recorded
+  // a model does the card fall back to the model the session is SET to run, and it says so: a
+  // switch alone must not look like an answer the new model wrote.
+  const answerModel = s.lastAnswerModel || s.context?.model || "";
+  const selectedModel = answerModel ? "" : s.selectedModel || s.model || "";
+  // "last answer 12m ago": the age of the answer the line below shows, off the Agent's record
+  // of WHEN it was recorded. Unlike the wait below it survives a new prompt and a reload, and
+  // it is blank when the Agent has no trustworthy time (an unparseable or future one included).
+  // The shared ticker only makes the card render again; the age is read against the clock at
+  // render time, because a snapshot taken at the last tick is older than an answer that landed
+  // since, and elapsedShort would take that answer for one from the future.
+  useSharedNow();
+  const answered = s.lastAnswerAt ? elapsedShort(Date.parse(s.lastAnswerAt), Date.now()) : "";
   // Context fill (absent for agy / shell / ssm). The gauge is the mirror's own ContextBar, so one session's
   // card and its chat can never disagree about how full it is.
   const used = s.context ? s.context.read + s.context.create + s.context.fresh : 0;
@@ -348,11 +361,23 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
             in the head already says which agent this is, and the word repeated on every card
             was a column of "Claude". What the row leads with instead is the model that
             answered last, which is the part that actually varies. */}
-        {model && <span title={model}>{model}</span>}
+        {answerModel && <span title={answerModel}>{answerModel}</span>}
+        {selectedModel && (
+          <span className="ovw-model-selected" title={tr("ovw.selected_model_hint", { model: selectedModel })}>
+            {tr("ovw.selected_model", { model: selectedModel })}
+          </span>
+        )}
         {started && <span>{tr("ovw.started", { ago: started })}</span>}
         {waited && (
           <span className={waitingNow ? "ovw-waited ovw-waited--on" : "ovw-waited"} title={tr(waitingNow ? "ovw.waiting_hint" : "ovw.since_wait_hint")}>
             {tr(waitingNow ? "ovw.waiting_for" : "ovw.since_wait", { d: waited })}
+          </span>
+        )}
+        {/* A wait for a person is what the card is watched for, so on a narrow card the wait
+            keeps the row and this chip is the one that folds away (overview.css). */}
+        {answered && (
+          <span className={waited ? "ovw-answered ovw-answered--yield" : "ovw-answered"} title={tr("ovw.last_answer_hint")}>
+            {tr("ovw.last_answer", { d: answered })}
           </span>
         )}
       </div>
