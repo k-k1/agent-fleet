@@ -92,7 +92,12 @@ func (a memberAuth) withResolved(h func(http.ResponseWriter, *http.Request, *res
 		if detached {
 			// A removal committed after resolveFull's check but before the filing above ended
 			// nothing; read the membership again now that a later one would.
-			if !a.mgr.membershipActive(r.Context(), res.ident.ID, res.mv.MembershipID) {
+			active, aerr := a.mgr.membershipActive(r.Context(), res.mv.MembershipID)
+			if aerr != nil {
+				writeAPIErr(w, aerr)
+				return
+			}
+			if !active {
 				writeAPIErr(w, &apiError{http.StatusForbidden, "membership_removed", "membership was removed"})
 				return
 			}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -269,5 +270,52 @@ func TestMemberConnTrackBothIsOneFiling(t *testing.T) {
 	}
 	if n := reg.cancel("m1"); n != 1 || kept.Err() == nil {
 		t.Fatalf("a removal ended %d filings, kept %v", n, kept.Err())
+	}
+}
+
+// removeOnBuild runs hook when the runtime is built: for a request through withResolved that is
+// after resolveFull's membership check and before the request is filed under the membership.
+type removeOnBuild struct {
+	inner runtime.RuntimeFactory
+	hook  func()
+}
+
+func (f removeOnBuild) New(ws runtime.Workspace, k runtime.SecretKeys, env []string) runtime.Runtime {
+	f.hook()
+	return f.inner.New(ws, k, env)
+}
+
+// A removal that lands after resolveFull's check but before the request is filed ends nothing in
+// the registry; only the re-read after filing refuses it. It must be a 403 and never reach the
+// Agent.
+func TestElicitationAnswerIsRefusedWhenRemovedBeforeItIsFiled(t *testing.T) {
+	e := newElicitRelay(t)
+	e.mgr.rtFactory = removeOnBuild{inner: e.mgr.rtFactory, hook: func() {
+		if err := e.mgr.store.SetMembershipStatus(context.Background(), e.mv.MembershipID, "removed"); err != nil {
+			t.Error(err)
+		}
+		e.mgr.memberConns.cancel(e.mv.MembershipID)
+	}}
+	status := make(chan int, 1)
+	var body string
+	go func() {
+		req := relayProbeRequest(t, e.rctx, e.cp.URL, http.MethodPost, elicitAnswerPath, elicitAnswerPath)
+		req.Body = io.NopCloser(strings.NewReader(elicitAnswerBody))
+		req.ContentLength = int64(len(elicitAnswerBody))
+		req.GetBody = nil
+		resp, err := e.cp.Client().Do(req)
+		if err != nil {
+			status <- 0
+			return
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		body = string(b)
+		status <- resp.StatusCode
+	}()
+	code := <-status
+	if code != http.StatusForbidden || !strings.Contains(body, "membership_removed") ||
+		e.hits.Load() != 0 || len(e.rows(t)) != 0 {
+		t.Fatalf("status %d body %q, agent hits %d, rows %+v", code, body, e.hits.Load(), e.rows(t))
 	}
 }

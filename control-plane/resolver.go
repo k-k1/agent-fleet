@@ -150,6 +150,16 @@ func (m *manager) identityFor(ctx context.Context, r *http.Request) (store.Ident
 	return ident, nil
 }
 
+// membershipActive reports whether the membership is still active. A store error is the
+// caller's to refuse on as an internal error, not a removal.
+func (m *manager) membershipActive(ctx context.Context, membershipID string) (bool, *apiError) {
+	_, ok, err := m.store.GetMembershipByID(ctx, membershipID)
+	if err != nil {
+		return false, internalErr(err)
+	}
+	return ok, nil
+}
+
 // membershipsFor returns the caller's memberships, provisioning one when the
 // person has none. The order is docs/log/61 §61.9.8, and it matters:
 //
@@ -162,21 +172,6 @@ func (m *manager) identityFor(ctx context.Context, r *http.Request) (store.Ident
 // An invite-run deployment lives entirely in 1; a small single-tenant one lives
 // entirely in 2 and never opens the invite screen. Steps 3 and 4 are exactly what
 // they were, so a deployment that sets no auto_join_domains sees no change.
-// membershipActive reports whether the identity still holds the membership. A store error
-// counts as no: the caller refuses rather than relay on a membership it could not confirm.
-func (m *manager) membershipActive(ctx context.Context, identityID, membershipID string) bool {
-	ms, err := m.store.ListMemberships(ctx, identityID)
-	if err != nil {
-		return false
-	}
-	for _, x := range ms {
-		if x.MembershipID == membershipID {
-			return true
-		}
-	}
-	return false
-}
-
 func (m *manager) membershipsFor(ctx context.Context, ident store.Identity) ([]store.MembershipView, *apiError) {
 	ms, err := m.store.ListMemberships(ctx, ident.ID)
 	if err != nil {
