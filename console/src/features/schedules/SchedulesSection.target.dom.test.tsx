@@ -581,7 +581,7 @@ describe("retarget a handed-over target", () => {
     await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
     await act(async () => retargetBtn()!.click());
     // The store still holds the old list (sOne handed to sTwo); only the re-read fails.
-    for (const failure of [{ error: { code: "http_503" } }, { sessions: "nope" }, null]) {
+    for (const failure of [{ error: { code: "http_503" } }, { sessions: "nope" }, { sessions: [null] }, { sessions: [{ kind: "claude" }] }, null]) {
       liveNowAnswer = () => failure;
       scheduleUpdate.mockClear();
       await act(async () => confirmBtn()!.click());
@@ -594,6 +594,20 @@ describe("retarget a handed-over target", () => {
     await act(async () => confirmBtn()!.click());
     expect(scheduleUpdate).not.toHaveBeenCalled();
     expect(useSessionsStore.getState().sessions.map((x) => x.name)).toEqual(["sOne", "sTwo"]);
+  });
+
+  it("does not let a slow re-read bring back a successor that a newer list already removed", async () => {
+    await render([reuse("sOne")], [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")]);
+    await act(async () => retargetBtn()!.click());
+    // The re-read is held; it will answer with the list it read before sTwo was archived.
+    let release!: (v: unknown) => void;
+    liveNowAnswer = () => new Promise((r) => (release = r));
+    await act(async () => confirmBtn()!.click());
+    // A newer list is pushed meanwhile: sTwo is gone.
+    await act(async () => useSessionsStore.setState({ sessions: [sess("sOne", { movedTo: "sTwo" })] as never }));
+    await act(async () => release({ sessions: [sess("sOne", { movedTo: "sTwo" }), sess("sTwo")] }));
+    expect(scheduleUpdate).not.toHaveBeenCalled();
+    expect(useSessionsStore.getState().sessions.map((x) => x.name)).toEqual(["sOne"]);
   });
 
   it("writes nothing if the original session was resumed in another tab while the dialog was open", async () => {

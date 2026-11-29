@@ -16,7 +16,10 @@ async function freshSessions(): Promise<Session[] | null> {
   try {
     const d = (await api("api/sessions")) as { sessions?: unknown; error?: unknown } | null;
     if (!d || typeof d !== "object" || d.error || !Array.isArray(d.sessions)) return null;
-    return d.sessions as Session[];
+    // Every row has to read as a session: one that does not is not an answer to trust.
+    const rows = d.sessions as unknown[];
+    if (!rows.every((r) => !!r && typeof r === "object" && typeof (r as { name?: unknown }).name === "string")) return null;
+    return rows as Session[];
   } catch {
     return null;
   }
@@ -38,15 +41,18 @@ export function useRetarget(): (s: ScheduleDTO, to: string) => Promise<ScheduleD
     });
     if (!ok) return null;
     // The lists as they are after the member decided: the successor may have been archived or moved
-    // on, or the original session resumed, while the dialog was open. Judged from a list read now and
-    // published to the store; a read that fails writes nothing.
+    // on, or the original session resumed, while the dialog was open. Judged from a list read now AND
+    // from the store as it is when that read lands: a pushed list that arrived while the read was in
+    // flight is newer than the read's answer, so either one refusing is enough. The read is not
+    // published to the store (a slow answer must not put back what a newer list removed); the store's
+    // own poll and push keep it current. A read that fails writes nothing.
     const fresh = await freshSessions();
     if (!fresh) {
       toast(t("sched.retarget_recheck_failed"), { kind: "warn" });
       return null;
     }
-    useSessionsStore.getState().applyList(fresh);
-    const blocked = successorBlocked(s, to, fresh, wsRunning(useWorkspaceStore.getState().state));
+    const running = wsRunning(useWorkspaceStore.getState().state);
+    const blocked = successorBlocked(s, to, fresh, running) ?? successorBlocked(s, to, useSessionsStore.getState().sessions, running);
     if (blocked) {
       toast(blocked, { kind: "warn" });
       return null;
