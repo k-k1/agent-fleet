@@ -139,6 +139,10 @@ export const admin = {
     "任意。各メンバーのサインインが要求するスコープを、空白か改行で区切って入力します。空のままだとサーバーが求めるものを要求します。ツール一覧を公開しているサーバーでは、対応するすべてのスコープになることがあります。",
   "admin.mcp_oauth_scopes_bad":
     "スコープには引用符・バックスラッシュ・カンマを含めないでください。offline_access を足しても合計 1024 バイトに収まる長さにしてください。",
+  "admin.mcp_group_label": "サインイングループの名前",
+  "admin.mcp_group_label_placeholder": "Google Workspace",
+  "admin.mcp_group_label_hint":
+    "任意です。複数のサーバーで 1 回のサインインを共有するとき、メンバーに見えるカードの見出しになります。名前をつけるだけで、どのサーバーがサインインを共有するかには影響しません。",
   "admin.mcp_elicitation": "ツール呼び出しの確認",
   "admin.mcp_elicitation_on": "Console に確認カードを表示する",
   "admin.mcp_elicitation_hint":

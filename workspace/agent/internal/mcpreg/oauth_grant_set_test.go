@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -2172,3 +2173,156 @@ func TestRefusedRecordReclaimKeepsStaleReadersOut(t *testing.T) {
 }
 
 func persistTouch() error { return updateGrantSecrets(func(*secrets.Data) error { return nil }) }
+
+// The status names a shared group only when every enabled member carries the same non-empty label
+// (#5474). A disabled member is not asked, a mismatch or a missing label shows no name, and a
+// server that signs in on its own never gets its definition's label.
+func TestStatusGroupLabelNeedsEveryEnabledMemberToAgree(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	labeled := func(id, path, label string) ServerDef {
+		d := grantSetDef(id, f.url(path), c, "s:"+id)
+		d.GroupLabel = label
+		return d
+	}
+	distributeSet(t,
+		labeled("t-a", "/mcp", "Google Workspace"),
+		labeled("t-b", "/b/mcp", "Google Workspace"),
+		labeled("t-off", "/off/mcp", "Other"),
+	)
+	if err := SetEnabled("t-off", false); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = SetEnabled("t-off", true) })
+	for _, id := range []string{"t-a", "t-b"} {
+		if got := statusOf(t, id).GroupLabel; got != "Google Workspace" {
+			t.Errorf("%s: label %q, want the agreed one", id, got)
+		}
+	}
+
+	distributeSet(t,
+		labeled("t-a", "/mcp", "Google Workspace"),
+		labeled("t-b", "/b/mcp", "Google"),
+	)
+	if got := statusOf(t, "t-a").GroupLabel; got != "" {
+		t.Errorf("members disagree, label %q", got)
+	}
+	distributeSet(t,
+		labeled("t-a", "/mcp", "Google Workspace"),
+		labeled("t-b", "/b/mcp", ""),
+	)
+	if got := statusOf(t, "t-a").GroupLabel; got != "" {
+		t.Errorf("one member has none, label %q", got)
+	}
+	distributeSet(t, labeled("t-a", "/mcp", "Google Workspace"))
+	if st := statusOf(t, "t-a"); st.GrantGroup != "" || st.GroupLabel != "" {
+		t.Errorf("a lone server is no group: %+v", st)
+	}
+}
+
+// The group's name is the group's, not the asked server's: a disabled member with another name does
+// not hide it, and a group with no enabled definition has none (#5474).
+func TestStatusGroupLabelIgnoresDisabledMembersAndAsksNoOneServer(t *testing.T) {
+	resetOAuthState(t)
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	labeled := func(id, path, label string) ServerDef {
+		d := grantSetDef(id, f.url(path), c, "s:"+id)
+		d.GroupLabel = label
+		return d
+	}
+	distributeSet(t,
+		labeled("t-a", "/mcp", "Renamed"),
+		labeled("t-b", "/b/mcp", "Google Workspace"),
+		labeled("t-c", "/c/mcp", "Google Workspace"),
+	)
+	if err := SetEnabled("t-a", false); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = SetEnabled("t-a", true) })
+	for _, id := range []string{"t-a", "t-b", "t-c"} {
+		if got := statusOf(t, id).GroupLabel; got != "Google Workspace" {
+			t.Errorf("%s: label %q, want the enabled members' name", id, got)
+		}
+	}
+	for _, id := range []string{"t-b", "t-c"} {
+		if err := SetEnabled(id, false); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = SetEnabled(id, true) })
+	}
+	if got := statusOf(t, "t-a").GroupLabel; got != "" {
+		t.Errorf("no enabled member, label %q", got)
+	}
+}
+
+// A change of the label alone refreshes the cache (the Console reads it) but is no change of the
+// set: no CLI configuration is rebuilt and no sign-in ends.
+func TestFetchTenantLabelOnlyChangeIsNoChange(t *testing.T) {
+	withTempHome(t)
+	def := func(label string) ServerDef {
+		d := tenantDef("gmail")
+		d.Auth = AuthOAuth
+		d.OAuthClient = &secrets.MCPTenantClient{Issuer: "https://accounts.google.com", ClientID: "corp"}
+		d.GroupLabel = label
+		return d
+	}
+	fetch := func(label string) TenantFetchResult {
+		t.Helper()
+		serveTenant(t, map[string]any{"servers": []ServerDef{def(label)}})
+		res, err := FetchTenant()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := fetch(""); !res.Changed {
+		t.Fatalf("first fetch: %+v", res)
+	}
+	res := fetch("Google Workspace")
+	if res.Changed || len(res.EndedOAuth) != 0 {
+		t.Fatalf("label-only fetch: %+v", res)
+	}
+	if got := loadTenantCache().Servers; len(got) != 1 || got[0].GroupLabel != "Google Workspace" {
+		t.Fatalf("the label was not stored: %+v", got)
+	}
+	serveTenant(t, map[string]any{"servers": []ServerDef{func() ServerDef { d := def("Google Workspace"); d.URL += "/other"; return d }()}})
+	if res, err := FetchTenant(); err != nil || !res.Changed {
+		t.Fatalf("a real change must still count: %+v %v", res, err)
+	}
+}
+
+// A label-only update whose cache write fails is an error, not a quiet success that keeps the old
+// label: the stamp-only refresh stays best effort.
+func TestFetchTenantLabelWriteFailureIsReported(t *testing.T) {
+	withTempHome(t)
+	def := func(label string) ServerDef {
+		d := tenantDef("gmail")
+		d.Auth = AuthOAuth
+		d.OAuthClient = &secrets.MCPTenantClient{Issuer: "https://accounts.google.com", ClientID: "corp"}
+		d.GroupLabel = label
+		return d
+	}
+	serveTenant(t, map[string]any{"servers": []ServerDef{def("")}})
+	if _, err := FetchTenant(); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(tenantCachePath())
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if f, err := os.CreateTemp(dir, "probe"); err == nil {
+		f.Close()
+		t.Skip("directory permissions do not stop this user from writing")
+	}
+	serveTenant(t, map[string]any{"servers": []ServerDef{def("Google Workspace")}})
+	if _, err := FetchTenant(); err == nil {
+		t.Fatal("a failed label write was reported as success")
+	}
+	serveTenant(t, map[string]any{"servers": []ServerDef{def("")}})
+	if res, err := FetchTenant(); err != nil || res.Changed {
+		t.Fatalf("an unchanged set must stay quiet when only the stamp cannot be written: %+v %v", res, err)
+	}
+}

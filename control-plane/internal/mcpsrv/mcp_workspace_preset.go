@@ -10,6 +10,10 @@ import (
 
 const googleWorkspaceIssuer = "https://accounts.google.com"
 
+// googleWorkspaceGroupLabel names the sign-in the preset's definitions share; the Console shows it
+// as the group card's heading. Display only.
+const googleWorkspaceGroupLabel = "Google Workspace"
+
 // codeNoPublicBaseURL is the code the sign-in start answers with when PUBLIC_BASE_URL is unset
 // (control-plane/oauth_mcp_client.go); the Console already translates it.
 const codeNoPublicBaseURL = "no_public_base_url"
@@ -109,6 +113,7 @@ func (b workspaceMCPRequest) definitions() ([]mcpServerBody, *APIError) {
 		requested[id] = true
 	}
 	var defs []mcpServerBody
+	presetLabel := googleWorkspaceGroupLabel
 	var scopes []string
 	seenScope := map[string]bool{}
 	for _, service := range workspaceMCPServices {
@@ -128,7 +133,7 @@ func (b workspaceMCPRequest) definitions() ([]mcpServerBody, *APIError) {
 		defs = append(defs, mcpServerBody{
 			Name: service.Name, Label: service.Label, URL: service.URL, Transport: "http",
 			Targets: mcpTargets{Assistant: true, Session: true}, Enabled: true,
-			Auth: mcpAuthOAuth, OAuthClient: client, Scopes: selectedScopes,
+			Auth: mcpAuthOAuth, OAuthClient: client, Scopes: selectedScopes, GroupLabel: &presetLabel,
 		})
 	}
 	if len(defs) != len(b.Services) {
@@ -170,6 +175,53 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 		writeAPIErr(w, aerr)
 		return
 	}
+	existing, err := a.store.ListMCPServers(ctx, tenant.ID)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	// Applying the preset again over the definitions an earlier run wrote only fills in the group
+	// name they lack. "The same run" is judged from the rows alone: the preset's services that exist
+	// now (same name, same address, OAuth, the same Google client) must be exactly the ones
+	// requested. A subset or superset, or a same-named row made by hand with another client or
+	// address, is not recognised and stays the name conflict it always was. A hand-made row that
+	// copies a preset's name, address and client is indistinguishable from the preset's own, and
+	// is labeled too.
+	byName := make(map[string]store.MCPServerRow, len(existing))
+	for _, row := range existing {
+		byName[strings.ToLower(row.Name)] = row
+	}
+	clientID := defs[0].OAuthClient.ClientID
+	requested := make(map[string]bool, len(defs))
+	for _, def := range defs {
+		requested[strings.ToLower(def.Name)] = true
+	}
+	// again holds while every requested service is an earlier run's row and no other service is a
+	// row of that same run (same address, Google issuer and client): another client's rows are not
+	// this selection's business, a same-client service that was not requested makes it a subset.
+	var targets []store.MCPGroupLabelTarget
+	again := true
+	for _, svc := range workspaceMCPServices {
+		old, ok := byName[strings.ToLower(svc.Name)]
+		same := ok && old.Auth == mcpAuthOAuth && old.URL == svc.URL && old.OAuthIssuer == googleWorkspaceIssuer && old.OAuthClientID == clientID
+		if requested[strings.ToLower(svc.Name)] {
+			again = again && same
+		} else if same {
+			again = false
+		}
+		switch {
+		case same && requested[strings.ToLower(svc.Name)]:
+			targets = append(targets, store.MCPGroupLabelTarget{
+				ID: old.ID, Name: old.Name, URL: old.URL, OAuthIssuer: old.OAuthIssuer, OAuthClientID: old.OAuthClientID,
+				Had: old.GroupLabel, Label: googleWorkspaceGroupLabel,
+			})
+		case !requested[strings.ToLower(svc.Name)]:
+			// Not requested: the write re-checks that no same-run row for it appeared since the read.
+			targets = append(targets, store.MCPGroupLabelTarget{
+				Absent: true, Name: svc.Name, URL: svc.URL, OAuthIssuer: googleWorkspaceIssuer, OAuthClientID: clientID,
+			})
+		}
+	}
 	now := store.NowTS()
 	rows := make([]store.MCPServerRow, 0, len(defs))
 	for _, def := range defs {
@@ -177,24 +229,59 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 			writeAPIErr(w, aerr)
 			return
 		}
+		if again {
+			continue
+		}
 		row := client
 		row.ID, row.TenantID = store.NewID(), tenant.ID
 		row.Name, row.Label, row.URL, row.Transport = def.Name, def.Label, def.URL, def.Transport
 		row.Targets, row.Enabled, row.Auth, row.OAuthScopes = joinTargets(def.Targets), def.Enabled, def.Auth, joinScopes(def.Scopes)
+		row.GroupLabel = *def.GroupLabel
 		row.CreatedBy, row.CreatedAt, row.UpdatedAt = ident.Email, now, now
 		rows = append(rows, row)
 	}
-	name, err := a.store.CreateMCPServers(ctx, tenant.ID, rows)
-	if err != nil {
-		writeAPIErr(w, mcpServerWriteError(err))
-		return
+	if !again {
+		name, err := a.store.CreateMCPServers(ctx, tenant.ID, rows)
+		if err != nil {
+			writeAPIErr(w, mcpServerWriteError(err))
+			return
+		}
+		if name != "" {
+			writeAPIErr(w, mcpNameConflict(name))
+			return
+		}
 	}
-	if name != "" {
-		writeAPIErr(w, mcpNameConflict(name))
-		return
+	if again && labelsMissing(targets) {
+		ok, err := a.store.LabelMCPServers(ctx, tenant.ID, targets)
+		if err != nil {
+			writeAPIErr(w, mcpServerWriteError(err))
+			return
+		}
+		if !ok {
+			writeAPIErr(w, &APIError{http.StatusConflict, codeMCPChanged, "a definition changed while the preset was applied; reload and try again"})
+			return
+		}
+		for _, t := range targets {
+			if t.Had != "" || t.Absent {
+				continue
+			}
+			if row, found, err := a.store.GetMCPServer(ctx, tenant.ID, t.ID); err == nil && found {
+				a.recordMCPUpsert(ctx, ident, row, nil)
+			}
+		}
 	}
 	for _, row := range rows {
 		a.recordMCPUpsert(ctx, ident, row, nil)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"created": len(rows)})
+}
+
+// labelsMissing: some target still lacks its label (a re-apply over fully labeled rows writes nothing).
+func labelsMissing(targets []store.MCPGroupLabelTarget) bool {
+	for _, t := range targets {
+		if t.Had == "" && !t.Absent {
+			return true
+		}
+	}
+	return false
 }
