@@ -31,6 +31,10 @@ var (
 	// the tenant's connection-source restriction, so those kinds (and unknown ones) are refused
 	// here exactly as peer messages and /mcp-input refuse them (peerTargetAllowed).
 	errInjectTargetForbidden = errors.New("this session kind cannot receive chat replies")
+	// errInjectTyped wraps a failure once the line or its Enter was being typed: unlike every
+	// refusal above, the text may already have reached the session, so a caller that retries
+	// would deliver it twice. A failure before anything was sent (errPromptNotTyped) is not one.
+	errInjectTyped = errors.New("typing into the pane failed")
 )
 
 // injectSessionPrompt delivers a free-text prompt into a running session with no HTTP layer —
@@ -89,7 +93,10 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 	// and stamp it as this turn's.
 	pre := captureTurnMark(name)
 	if err := typeLineAndSubmit(name, pane, prompt); err != nil {
-		return err
+		if errors.Is(err, errPromptNotTyped) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", errInjectTyped, err)
 	}
 	// A slash command isn't a turn — don't optimistically mark working (mirrors submitPromptTUI),
 	// and for the same reason it does not supersede a stop-after-turn arm (docs/log/85).

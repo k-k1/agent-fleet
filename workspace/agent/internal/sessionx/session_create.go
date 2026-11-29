@@ -70,6 +70,9 @@ type createRun struct {
 	defaultFixed *routes.Selection
 	// subdir is the cleaned subdir, checked to exist beneath the resolved working copy.
 	subdir string
+	// sharedSiblings are the parent's other children in the working copy this spawn was let into
+	// (spawnChildWorkingCopy); each is told once the child exists (queueSharedCopyNotice).
+	sharedSiblings []sharedSibling
 
 	// Stage 7's answers: who the session is.
 	name                              string
@@ -680,17 +683,18 @@ func (c *createRun) resolveWorkingCopy() bool {
 	// A worktree launch has replaced req.Dir with the fresh worktree by now and cannot collide,
 	// which is why the check is scoped to the non-worktree case rather than the raw flag.
 	if c.spawnParent != "" && !c.req.Worktree {
-		ref, sharedDir := spawnWorkingCopyCheck(c.req.Dir, c.spawnParent, c.req.AllowSharedWorkingCopy)
+		ref, grant := spawnWorkingCopyCheck(c.req.Dir, c.spawnParent, c.req.AllowSharedWorkingCopy)
 		if ref != nil {
 			httpx.WriteErr(c.w, ref.Status, ref.Code, ref.Message)
 			return false
 		}
-		if sharedDir != "" {
+		if grant != nil {
 			// Launch through the canonical spelling so Meta.Dir matches what the delete and
 			// checkout guards compare, and tell the child it is not alone in the checkout. Taken
 			// from the check's own answer: a second liveness read could disagree.
-			c.req.Dir = sharedDir
-			c.req.InitialPrompt = SharedWorkingCopyWarning(c.spawnParent, c.req.InitialPrompt)
+			c.req.Dir = grant.Dir
+			c.req.InitialPrompt = SharedWorkingCopyWarning(c.spawnParent, grant.Siblings, c.req.InitialPrompt)
+			c.sharedSiblings = grant.Siblings
 		}
 	}
 	// Subdir (optional): the CWD narrows to a folder beneath the resolved working copy.
@@ -906,6 +910,20 @@ func (c *createRun) recordCreator() {
 	}
 }
 
+// noticeSharedSiblings queues the shared-copy notice for every sibling this spawn shares a working
+// copy with. It runs once the child is started and published, so a launch refused after the guard
+// tells nobody about a session that does not exist.
+func (c *createRun) noticeSharedSiblings() {
+	if len(c.sharedSiblings) == 0 {
+		return
+	}
+	names := make([]string, 0, len(c.sharedSiblings))
+	for _, s := range c.sharedSiblings {
+		names = append(names, s.Name)
+	}
+	queueSharedCopyNotice(c.spawnParent, c.name, c.req.Dir, names)
+}
+
 // launch is stage 9: start the session, publish its meta, record where its launch task came
 // from, deliver that task, and answer the create.
 func (c *createRun) launch(meta session.Meta) {
@@ -959,6 +977,7 @@ func (c *createRun) launch(meta session.Meta) {
 		}
 		releaseLaunch()
 		c.recordCreator()
+		c.noticeSharedSiblings()
 		recordFleetGraphBirth(meta)
 		req.managed = true
 		noteCreateOrigin(name, req, c.spawnParent, c.origin)
@@ -998,6 +1017,7 @@ func (c *createRun) launch(meta session.Meta) {
 	}
 	releaseLaunch()
 	c.recordCreator()
+	c.noticeSharedSiblings()
 	recordFleetGraphBirth(meta)
 
 	// BEFORE the delivery below, not after: the record is what the mirror matches the turn

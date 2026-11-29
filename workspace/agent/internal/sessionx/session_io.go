@@ -1032,6 +1032,10 @@ func shapedPrompt(name, text string) string {
 // Enter as part of that paste. tmux paste-buffer -p uses the terminal's bracketed-paste
 // protocol, which gives the TUI an explicit end-of-paste marker before Enter arrives.
 // Which kinds paste, and for which texts, is agents.PromptPaste; the rest get literal keys.
+// errPromptNotTyped marks a typePromptText failure from before anything was sent to the pane (the
+// paste buffer did not load): a caller may retry it without risking a second copy.
+var errPromptNotTyped = errors.New("the prompt was not typed")
+
 func typePromptText(name, pane, text string) error {
 	kind := promptKind(name)
 	t := terminalTraits(kind)
@@ -1052,7 +1056,7 @@ func typePromptText(name, pane, text string) error {
 	if out, err := tmuxx.CombinedOutputStdin(text, "load-buffer", "-b", buffer, "-"); err != nil {
 		// A load that timed out may still have created the buffer.
 		_ = tmuxx.Run("delete-buffer", "-b", buffer)
-		return fmt.Errorf("%w: %s", err, out)
+		return fmt.Errorf("%w: %w: %s", errPromptNotTyped, err, out)
 	}
 	// -p enables bracketed paste when the target TUI requested it; -d removes the
 	// one-shot buffer even after a successful paste.

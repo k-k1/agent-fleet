@@ -47,7 +47,7 @@ A session starts a child on its own when it judges the work splits. You can also
 | Model | Any model you have not hidden |
 | Effort | The parent can choose. When it also names the model, it picks from that model's effort levels |
 | Permission mode | The parent cannot choose. It follows the per-kind default in Settings > Agents |
-| Working copy | A new worktree, or a new space when the parent runs in a space. A working copy another session is using cannot be given |
+| Working copy | A new worktree, or a new space when the parent runs in a space. A working copy another session is using cannot be given, except the parent's own or a copy of one of its children when it asks for that explicitly |
 
 Which agents can start children is in the "Starts child sessions and messages other sessions" row of the [agents reference](../../ref/agents.md).
 
@@ -66,6 +66,17 @@ Only when the parent asks for it explicitly can a child start in the parent's ow
 - Parent and child share one checkout, index and branch
 - The child is told not to switch branches, not to stash, and to commit by path
 - This works only while the parent is running and the working copy's path has no symlink in it. Otherwise it is refused
+
+### Start a child in another child's working copy
+
+The parent can also ask for a child to start in the working copy of a child it started itself, for example a reviewer in the worktree of the child that implements. The reviewer then reads the implementer's work, commits not yet pushed included, without a second worktree.
+
+- The child whose copy it is may be running or stopped, but not archived. It must have been started at the root of the repository, worktree or space, in a path with no symlink in it, and its worktree must still exist
+- Other children of the parent started the same way in that copy may stay there too, and are all named to the new child
+- If any other session is running in that working copy or a folder inside it, it is refused. That includes one of the parent's own children started through a symlink. It is also refused when Agent Fleet cannot read which sessions are running
+- The new child is told which session it shares the copy with, and that a stopped one may be resumed there
+- The child whose copy it is gets a notice from Agent Fleet naming the parent and the new child, and saying what not to do (no branch switch, no stash, no rewriting commits). It arrives when that child is idle; a stopped one gets it once it runs again and is not started for it
+- The new child takes one of the parent's child slots
 
 ## Watch the children
 
