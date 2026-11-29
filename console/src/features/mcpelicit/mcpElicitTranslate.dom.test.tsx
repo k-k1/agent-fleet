@@ -395,6 +395,35 @@ describe("the arguments table", () => {
     expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(0);
   });
 
+  it("measures again when the display language changes the original's prefix", async () => {
+    const { setLocale, getLocale } = await import("../../lib/i18n/index.ts");
+    const was = getLocale();
+    // No layout in jsdom: a line box "overflows" only while it carries the English prefix.
+    const sh = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return (this.textContent ?? "").startsWith("Server's text:") ? 100 : 0;
+      },
+    });
+    try {
+      setLocale("ja");
+      await setHeld(withArgs(`{"messageId": "1a21"}`));
+      reply = "`Q2.text` 短い訳";
+      shownNow = true;
+      await render();
+      expect(toggle()).toBeNull();
+      await act(async () => setLocale("en"));
+      expect(toggle()).not.toBeNull();
+      await act(async () => setLocale("ja"));
+      expect(toggle()).toBeNull();
+    } finally {
+      if (sh) Object.defineProperty(HTMLElement.prototype, "scrollHeight", sh);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
+      setLocale(was);
+    }
+  });
+
   it("offers no toggle for a short description", async () => {
     await setHeld(withArgs(`{"messageId": "1a21"}`));
     await render();

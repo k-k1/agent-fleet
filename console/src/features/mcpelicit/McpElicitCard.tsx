@@ -255,24 +255,28 @@ function ArgDescription({ text, said }: { text: string; said: string | undefined
   const main = useRef<HTMLDivElement>(null);
   const orig = useRef<HTMLDivElement>(null);
   const long = text.length > CLAMP_CHARS || (said?.length ?? 0) > CLAMP_CHARS;
+  // What is on screen, language included: the original's prefix changes with the display
+  // language, so the lines it takes do too. Measuring follows these strings, not the raw inputs.
+  const shown = visible(said ?? text);
+  const origShown = said !== undefined ? tr("mcpelicit.original_text", { text: visible(text) }) : undefined;
   useLayoutEffect(() => {
     if (open) return;
     const measure = () => setClipped([main.current, orig.current].some((el) => !!el && el.scrollHeight > el.clientHeight + 1));
     measure();
-    if (typeof ResizeObserver === "undefined" || !main.current) return;
+    if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
-    ro.observe(main.current);
+    for (const el of [main.current, orig.current]) if (el) ro.observe(el);
     return () => ro.disconnect();
-  }, [open, text, said]);
+  }, [open, shown, origShown]);
   const cls = open ? "mcp-elicit-clamp" : "mcp-elicit-clamp mcp-elicit-clamped";
   return (
     <div className="mcp-elicit-sub mcp-elicit-desc">
       <div ref={main} className={cls}>
-        {visible(said ?? text)}
+        {shown}
       </div>
-      {said !== undefined ? (
+      {origShown !== undefined ? (
         <div ref={orig} className={`${cls} mcp-elicit-orig`}>
-          {tr("mcpelicit.original_text", { text: visible(text) })}
+          {origShown}
         </div>
       ) : null}
       {long || clipped || open ? (
