@@ -177,14 +177,14 @@ func TestCreateSessionDescriptionNamesTheChildCopyShare(t *testing.T) {
 		t.Fatal("create_session is not advertised")
 	}
 	desc, _ := tool["description"].(string)
-	for _, want := range []string{"working copy of a child YOU started", "live or stopped", "no session other than you and your own children"} {
+	for _, want := range []string{"working copy of a child YOU started", "live or stopped", "no other session (a child of yours started through an alias included) runs there or below"} {
 		if !strings.Contains(desc, want) {
 			t.Errorf("tool description lacks %q: %s", want, desc)
 		}
 	}
 	props, _ := tool["inputSchema"].(map[string]any)["properties"].(map[string]any)
 	flag, _ := props["allow_shared_working_copy"].(map[string]any)["description"].(string)
-	for _, want := range []string{"working copy of a child you started yourself", "not archived (live or stopped)", "no session other than you and your own children"} {
+	for _, want := range []string{"working copy of a child you started yourself", "not archived (live or stopped)", "no other session running in it or below"} {
 		if !strings.Contains(flag, want) {
 			t.Errorf("flag description lacks %q: %s", want, flag)
 		}

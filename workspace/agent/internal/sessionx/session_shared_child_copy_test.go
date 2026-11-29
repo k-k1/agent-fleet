@@ -9,15 +9,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 // noticeSend is one captured shared-copy notice.
-type noticeSend struct{ parent, sibling, text string }
+type noticeSend struct{ sibling, text string }
 
 // childCopyEnv is sharedCopyEnv plus the parent's implementer child "impl" in a worktree of its
-// own (canonical, existing). alive decides liveness by name; the notice loop is stepped by hand and
-// its sends are captured, answering ok.
+// own (canonical, existing). alive decides liveness and readiness by name; the notice loop is
+// stepped by hand and its sends are captured, answering sent.
 func childCopyEnv(t *testing.T) (env *spawnEnv, wt string, alive map[string]bool, prompts chan string, sends *[]noticeSend) {
 	t.Helper()
 	env, _, _, prompts = sharedCopyEnv(t)
@@ -30,15 +31,44 @@ func childCopyEnv(t *testing.T) (env *spawnEnv, wt string, alive map[string]bool
 		Origin: session.OriginSession, OriginSession: "parent1"})
 	alive = map[string]bool{"parent1": true, "stranger": true, "impl": true}
 	sessionAliveFn = func(m session.Meta) bool { return alive[m.Name] }
-	kick, send := sharedCopyNoticeKick, sharedCopyNoticeSend
+	kick, send, ready := sharedCopyNoticeKick, sharedCopyNoticeSend, sharedCopyNoticeReady
 	sharedCopyNoticeKick = func() {}
 	sends = &[]noticeSend{}
-	sharedCopyNoticeSend = func(parent, sibling, text string) bool {
-		*sends = append(*sends, noticeSend{parent, sibling, text})
-		return true
+	sharedCopyNoticeSend = func(sibling, text string) noticeOutcome {
+		*sends = append(*sends, noticeSend{sibling, text})
+		return noticeSent
 	}
-	t.Cleanup(func() { sharedCopyNoticeKick, sharedCopyNoticeSend = kick, send })
+	sharedCopyNoticeReady = func(m session.Meta) bool { return alive[m.Name] }
+	t.Cleanup(func() {
+		sharedCopyNoticeKick, sharedCopyNoticeSend, sharedCopyNoticeReady = kick, send, ready
+		resetNoticeMemory()
+	})
 	return env, wt, alive, prompts, sends
+}
+
+func resetNoticeMemory() {
+	sharedCopyNoticeMu.Lock()
+	noticeTold, noticeReadyOnce, noticeBadReads = map[string]bool{}, map[string]bool{}, map[string]int{}
+	sharedCopyNoticeMu.Unlock()
+}
+
+// steps runs the notice loop's pass n times (a sibling is told on its second ready look) and
+// returns the last pass's count of records left.
+func steps(n int) int {
+	left := 0
+	for i := 0; i < n; i++ {
+		left = sharedCopyNoticeStep()
+	}
+	return left
+}
+
+func noticeKeys(t *testing.T) []string {
+	t.Helper()
+	keys, err := sharedCopyNoticeKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keys
 }
 
 func createdMeta(t *testing.T, raw []byte) session.Meta {
@@ -54,8 +84,13 @@ func createdMeta(t *testing.T, raw []byte) session.Meta {
 	return m
 }
 
+func childFixture(env *spawnEnv, name, dir string) {
+	env.fixture(session.Meta{Name: name, Kind: session.KindClaude, Dir: dir,
+		Origin: session.OriginSession, OriginSession: "parent1"})
+}
+
 // The reviewer starts in the implementer's worktree while the implementer is live: canonical Dir,
-// the sibling warning naming it as working, and the implementer is told once, from the parent.
+// the sibling warning naming it as working, and the implementer is told once, naming the parent.
 func TestSharedChildCopyLiveSibling(t *testing.T) {
 	env, wt, _, prompts, sends := childCopyEnv(t)
 	before := countChildren("parent1")
@@ -77,24 +112,28 @@ func TestSharedChildCopyLiveSibling(t *testing.T) {
 		strings.Contains(p, "with your parent session") || !strings.Contains(p, "explicitly by path") {
 		t.Fatalf("first prompt lacks the sibling warning: %q", p)
 	}
-	if _, ok := sharedCopyNotices.Read(m.Name); !ok {
-		t.Fatal("no notice recorded for the sibling")
+	if keys := noticeKeys(t); len(keys) != 1 || keys[0] != m.Name {
+		t.Fatalf("records = %v, want one for %s", keys, m.Name)
 	}
-	if left := sharedCopyNoticeStep(); left != 0 {
+	if left := steps(1); left != 1 || len(*sends) != 0 {
+		t.Fatalf("first look: left=%d sends=%+v, want nothing sent before a second ready look", left, *sends)
+	}
+	if left := steps(1); left != 0 {
 		t.Fatalf("records left = %d, want 0 after a live sibling was told", left)
 	}
-	if len(*sends) != 1 || (*sends)[0].parent != "parent1" || (*sends)[0].sibling != "impl" ||
-		!strings.Contains((*sends)[0].text, m.Name) || !strings.Contains((*sends)[0].text, wt) ||
+	if len(*sends) != 1 || (*sends)[0].sibling != "impl" ||
+		!strings.Contains((*sends)[0].text, "parent1 started "+m.Name) || !strings.Contains((*sends)[0].text, wt) ||
 		!strings.HasPrefix((*sends)[0].text, "[agent-fleet:shared-working-copy]") {
-		t.Fatalf("sends = %+v, want one notice to impl from parent1 naming %s", *sends, m.Name)
+		t.Fatalf("sends = %+v, want one notice to impl naming parent1 and %s", *sends, m.Name)
 	}
-	if sharedCopyNoticeStep(); len(*sends) != 1 {
+	if steps(3); len(*sends) != 1 {
 		t.Fatal("the sibling was told twice")
 	}
 }
 
 // A stopped implementer: the reviewer still starts, the warning says the sibling may come back,
-// and the notice waits — never starting the sibling — until it runs again.
+// and the notice waits — never starting the sibling — until it runs again, even with the parent
+// archived meanwhile.
 func TestSharedChildCopyStoppedSibling(t *testing.T) {
 	env, wt, alive, prompts, sends := childCopyEnv(t)
 	alive["impl"] = false
@@ -106,60 +145,96 @@ func TestSharedChildCopyStoppedSibling(t *testing.T) {
 	if p := <-prompts; !strings.Contains(p, "impl (stopped now; it may be resumed into this same copy at any time)") {
 		t.Fatalf("first prompt lacks the stopped-sibling warning: %q", p)
 	}
-	for i := 0; i < 2; i++ {
-		if left := sharedCopyNoticeStep(); left != 1 || len(*sends) != 0 {
-			t.Fatalf("stopped sibling: left=%d sends=%+v, want the record kept and nothing sent", left, *sends)
-		}
+	if left := steps(3); left != 1 || len(*sends) != 0 {
+		t.Fatalf("stopped sibling: left=%d sends=%+v, want the record kept and nothing sent", left, *sends)
 	}
+	pm, _ := session.ReadMeta("parent1")
+	pm.Archived = true
+	session.WriteMeta(pm)
 	// Resumed into the same copy: nothing about it moved, and now it hears.
 	if im, _ := session.ReadMeta("impl"); im.Dir != wt {
 		t.Fatalf("impl Dir = %q, want %q", im.Dir, wt)
 	}
 	alive["impl"] = true
 	alive[m.Name] = true
-	if left := sharedCopyNoticeStep(); left != 0 || len(*sends) != 1 || (*sends)[0].sibling != "impl" {
-		t.Fatalf("after resume: left=%d sends=%+v, want impl told once", left, *sends)
+	if left := steps(2); left != 0 || len(*sends) != 1 || (*sends)[0].sibling != "impl" {
+		t.Fatalf("after resume: left=%d sends=%+v, want impl told once with the parent archived", left, *sends)
 	}
 }
 
-// A send that may clear keeps the sibling for the next look; the others are told meanwhile.
-func TestSharedCopyNoticeKeepsWhatCouldNotBeSent(t *testing.T) {
-	_, wt, alive, _, sends := childCopyEnv(t)
+// A stop-after-turn armed on the sibling holds the notice: typing it would cancel the stop.
+func TestSharedCopyNoticeKeepsAnArmedStop(t *testing.T) {
+	env, wt, _, _, sends := childCopyEnv(t)
+	childFixture(env, "rev", wt)
+	im, _ := session.ReadMeta("impl")
+	im.StopAfterTurnAt = time.Now().Format(time.RFC3339)
+	session.WriteMeta(im)
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl"})
+	if left := steps(3); left != 1 || len(*sends) != 0 {
+		t.Fatalf("armed stop: left=%d sends=%+v, want the notice held", left, *sends)
+	}
+	im.StopAfterTurnAt = ""
+	session.WriteMeta(im)
+	if left := steps(2); left != 0 || len(*sends) != 1 {
+		t.Fatalf("after the arm cleared: left=%d sends=%+v, want impl told", left, *sends)
+	}
+}
+
+// A send that may clear keeps the sibling for the next look; the others are told meanwhile, and a
+// sibling already told is not told again even when the record's write-back failed.
+func TestSharedCopyNoticeRetryAndFailedWriteBack(t *testing.T) {
+	env, wt, alive, _, sends := childCopyEnv(t)
 	for _, n := range []string{"rev", "impl2"} {
-		session.WriteMeta(session.Meta{Name: n, Kind: session.KindClaude, Dir: wt,
-			Origin: session.OriginSession, OriginSession: "parent1"})
+		childFixture(env, n, wt)
 		alive[n] = true
 	}
 	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl", "impl2"})
 	refuse := true
-	sharedCopyNoticeSend = func(parent, sibling, text string) bool {
-		*sends = append(*sends, noticeSend{parent, sibling, text})
-		return sibling != "impl2" || !refuse
+	sharedCopyNoticeSend = func(sibling, text string) noticeOutcome {
+		*sends = append(*sends, noticeSend{sibling, text})
+		if sibling == "impl2" && refuse {
+			return noticeRetry
+		}
+		return noticeSent
 	}
-	if left := sharedCopyNoticeStep(); left != 1 {
+	dir := sharedCopyNotices.Dir()
+	steps(1)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if left := steps(1); left != 1 {
 		t.Fatalf("left = %d, want the record kept for impl2", left)
 	}
-	if rec, _ := sharedCopyNotices.Read("rev"); len(rec.Siblings) != 1 || rec.Siblings[0] != "impl2" {
-		t.Fatalf("record = %+v, want only impl2 left", rec)
+	if rec, _ := sharedCopyNotices.Read("rev"); len(rec.Siblings) != 2 {
+		t.Fatalf("record = %+v, want the write-back to have failed (both still listed)", rec)
 	}
+	_ = os.Chmod(dir, 0o700)
 	refuse = false
-	if left := sharedCopyNoticeStep(); left != 0 || len(*sends) != 3 || (*sends)[2].sibling != "impl2" {
-		t.Fatalf("left=%d sends=%+v, want impl2 told on the second look and impl not again", left, *sends)
+	if left := steps(2); left != 0 {
+		t.Fatalf("left = %d, want the record gone once impl2 was told", left)
+	}
+	told := map[string]int{}
+	for _, s := range *sends {
+		told[s.sibling]++
+	}
+	if told["impl"] != 1 || told["impl2"] != 2 {
+		t.Fatalf("sends per sibling = %v, want impl once and impl2 refused then told", told)
 	}
 }
 
-// Records nobody can use are dropped: the sharing child or a sibling archived or gone, or expired.
+// Records nobody can use are dropped: the sharing child or a sibling archived or gone, or expired;
+// an unreadable meta is not "gone".
 func TestSharedCopyNoticeDrops(t *testing.T) {
-	_, wt, alive, _, sends := childCopyEnv(t)
-	session.WriteMeta(session.Meta{Name: "rev", Kind: session.KindClaude, Dir: wt,
-		Origin: session.OriginSession, OriginSession: "parent1"})
+	env, wt, alive, _, sends := childCopyEnv(t)
+	childFixture(env, "rev", wt)
 	alive["impl"] = false
 
 	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl", "ghost"})
 	rm, _ := session.ReadMeta("rev")
 	rm.Archived = true
 	session.WriteMeta(rm)
-	if left := sharedCopyNoticeStep(); left != 0 {
+	if left := steps(1); left != 0 {
 		t.Fatalf("archived sharer: left = %d, want the record dropped", left)
 	}
 	rm.Archived = false
@@ -169,21 +244,102 @@ func TestSharedCopyNoticeDrops(t *testing.T) {
 	im.Archived = true
 	session.WriteMeta(im)
 	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl", "ghost"})
-	if left := sharedCopyNoticeStep(); left != 0 {
+	if left := steps(1); left != 0 {
 		t.Fatalf("archived and missing siblings: left = %d, want the record dropped", left)
 	}
 	im.Archived = false
 	session.WriteMeta(im)
 
+	// A sibling whose meta does not read is kept, not dropped.
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl"})
+	good, _ := os.ReadFile(session.MetaPath("impl"))
+	if err := os.WriteFile(session.MetaPath("impl"), []byte("{cut"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if left := steps(2); left != 1 {
+		t.Fatalf("unreadable sibling meta: left = %d, want the record kept", left)
+	}
+	if err := os.WriteFile(session.MetaPath("impl"), good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	now := sharedCopyNoticeNow
 	t.Cleanup(func() { sharedCopyNoticeNow = now })
-	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl"})
 	sharedCopyNoticeNow = func() time.Time { return time.Now().Add(sharedCopyNoticeTTL + time.Hour) }
-	if left := sharedCopyNoticeStep(); left != 0 {
+	if left := steps(1); left != 0 {
 		t.Fatalf("expired: left = %d, want the record dropped", left)
 	}
 	if len(*sends) != 0 {
 		t.Fatalf("sends = %+v, want none", *sends)
+	}
+}
+
+// The real send: the notice goes through injectSessionPrompt to a Managed sibling as an Agent
+// notice — not a peer message, so nothing lands in a peer spool or the held queue.
+func TestSharedCopyNoticeRealSendReachesTheRuntime(t *testing.T) {
+	env, wt, alive, _, _ := childCopyEnv(t)
+	deliveries := useFakeManagedDriver(t, session.KindCodex)
+	env.fixture(session.Meta{Name: "implm", Kind: session.KindCodex, Driver: session.DriverManaged, Dir: wt,
+		Origin: session.OriginSession, OriginSession: "parent1"})
+	childFixture(env, "rev", wt)
+	alive["implm"] = true
+	sharedCopyNoticeSend = sendSharedCopyNotice
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"implm"})
+	if left := steps(2); left != 0 {
+		t.Fatalf("left = %d, want the record gone after the real send", left)
+	}
+	select {
+	case d := <-deliveries:
+		if !strings.HasPrefix(d.prompt, "[agent-fleet:shared-working-copy] Your parent session parent1 started rev") {
+			t.Fatalf("runtime got %q", d.prompt)
+		}
+		if d.origin.Kind != agents.OriginNotice {
+			t.Fatalf("origin = %+v, want an Agent notice", d.origin)
+		}
+	default:
+		t.Fatal("nothing reached the runtime")
+	}
+	if n, _ := agents.QueuedPeersTo("implm"); n != 0 {
+		t.Fatalf("queued peer messages to the sibling = %d, want 0", n)
+	}
+}
+
+// The real loop: started at boot over a record left by an earlier Agent, it tells the sibling and
+// ends; a record queued while it runs is still delivered by it.
+func TestSharedCopyNoticeLoopResumesAtBoot(t *testing.T) {
+	env, wt, _, _, sends := childCopyEnv(t)
+	childFixture(env, "rev", wt)
+	childFixture(env, "rev2", wt)
+	if err := sharedCopyNotices.Write("rev", sharedCopyNoticeRec{Parent: "parent1", Dir: wt,
+		Siblings: []string{"impl"}, QueuedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	poll := sharedCopyNoticePoll
+	sharedCopyNoticePoll = 5 * time.Millisecond
+	t.Cleanup(func() { sharedCopyNoticePoll = poll })
+	var mu = make(chan struct{}, 1)
+	mu <- struct{}{}
+	sharedCopyNoticeSend = func(sibling, text string) noticeOutcome {
+		<-mu
+		*sends = append(*sends, noticeSend{sibling, text})
+		mu <- struct{}{}
+		return noticeSent
+	}
+	sharedCopyNoticeKick = kickSharedCopyNotices
+	ResumeSharedCopyNotices()
+	queueSharedCopyNotice("parent1", "rev2", wt, []string{"impl"})
+	done := make(chan struct{})
+	go func() { sharedCopyNoticeLoops.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the loop did not end")
+	}
+	<-mu
+	got := len(*sends)
+	mu <- struct{}{}
+	if got != 2 || len(noticeKeys(t)) != 0 {
+		t.Fatalf("sends = %d, records = %v; want both reviewers' notices delivered and none left", got, noticeKeys(t))
 	}
 }
 
@@ -198,15 +354,13 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
 	})
-	t.Run("archived child", func(t *testing.T) {
-		env, wt, _, _, _ := childCopyEnv(t)
+	t.Run("archived child with a live stranger", func(t *testing.T) {
+		env, wt, alive, _, _ := childCopyEnv(t)
 		im, _ := session.ReadMeta("impl")
 		im.Archived = true
 		session.WriteMeta(im)
-		// A live stranger makes the copy busy; an archived child is not a sibling to share with.
 		env.fixture(session.Meta{Name: "other1", Kind: session.KindClaude, Dir: wt, Origin: session.OriginUser})
-		alive := sessionAliveFn
-		sessionAliveFn = func(m session.Meta) bool { return m.Name == "other1" || alive(m) }
+		alive["other1"] = true
 		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "archived"})); !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
@@ -216,7 +370,7 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		im, _ := session.ReadMeta("impl")
 		im.Archived = true
 		session.WriteMeta(im)
-		// Nobody is in the copy: a plain launch, but no share was granted, so no warning and no notice.
+		// Nobody is in the copy: a plain launch, as without the flag; no share, no warning, no notice.
 		code, raw := env.create(sharedBody(wt, map[string]any{"initial_prompt": "go", "idempotency_key": "archived-alone"}))
 		if code != http.StatusCreated {
 			t.Fatalf("= %d %s, want 201 into a free directory", code, raw)
@@ -224,7 +378,7 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		if p := <-prompts; strings.Contains(p, "shared-working-copy") {
 			t.Fatalf("archived child named as a sibling: %q", p)
 		}
-		if keys := sharedCopyNoticeKeys(); len(keys) != 0 {
+		if keys := noticeKeys(t); len(keys) != 0 {
 			t.Fatalf("notice queued for an archived child: %v", keys)
 		}
 	})
@@ -236,7 +390,7 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "deleted"})); code < 400 {
 			t.Fatalf("= %d %s, want a refusal", code, raw)
 		}
-		if spawnChildWorkingCopy("parent1", wt) != nil {
+		if sibs, _ := spawnChildWorkingCopy("parent1", wt); sibs != nil {
 			t.Fatal("a deleted worktree qualified as a child's copy")
 		}
 	})
@@ -246,6 +400,38 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		env.fixture(session.Meta{Name: "other1", Kind: session.KindClaude, Dir: wt, Origin: session.OriginUser})
 		alive["other1"] = true
 		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "stranger"})); !busy(code, raw) {
+			t.Fatalf("= %d %s, want 409 busy", code, raw)
+		}
+	})
+	t.Run("stranger live in a subfolder of the child's copy", func(t *testing.T) {
+		env, wt, _, _, _ := childCopyEnv(t)
+		env.fixture(session.Meta{Name: "other1", Kind: session.KindClaude, Dir: filepath.Join(wt, "console"), Origin: session.OriginUser})
+		alive := sessionAliveFn
+		sessionAliveFn = func(m session.Meta) bool { return m.Name == "other1" || alive(m) }
+		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "nested"})); !busy(code, raw) || !strings.Contains(string(raw), "other1") {
+			t.Fatalf("= %d %s, want 409 busy naming other1", code, raw)
+		}
+	})
+	t.Run("the parent's alias-launched child live in the copy", func(t *testing.T) {
+		env, wt, alive, _, _ := childCopyEnv(t)
+		link := filepath.Join(env.home, "repos", "impl-link")
+		if err := os.Symlink(wt, link); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		alive["impl"] = false
+		childFixture(env, "aliaskid", link)
+		alive["aliaskid"] = true
+		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "aliaskid"})); !busy(code, raw) || !strings.Contains(string(raw), "aliaskid") {
+			t.Fatalf("= %d %s, want 409 busy naming aliaskid", code, raw)
+		}
+	})
+	t.Run("unreadable meta", func(t *testing.T) {
+		env, wt, _, _, _ := childCopyEnv(t)
+		if err := os.WriteFile(session.MetaPath("broken"), []byte("{cut"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(session.MetaPath("broken")) })
+		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "unreadable"})); !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
 	})
@@ -304,25 +490,59 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 	})
 }
 
-// Two of the parent's children already in the copy (the implementer and an earlier reviewer)
-// are both named and both told; another live child of the parent there is not a stranger.
+// A stored Dir of "<link>/.." names the parent of the link's TARGET; a lexical clean would take it
+// for the link's own parent. Such a child is no basis for sharing that lexical directory.
+func TestSharedChildCopyStoredDirWithSymlinkThenDotDot(t *testing.T) {
+	env, _, alive, _, _ := childCopyEnv(t)
+	base := filepath.Join(env.home, "repos")
+	real := filepath.Join(base, "deep", "inner")
+	lexical := filepath.Join(base, "lex")
+	for _, d := range []string{real, lexical} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lexical, _ = filepath.EvalSymlinks(lexical)
+	link := filepath.Join(lexical, "hop")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	// Runs in <base>/deep (the target's parent); Clean would say <base>/lex.
+	childFixture(env, "dotkid", link+"/..")
+	alive["dotkid"] = true
+	if sibs, _ := spawnChildWorkingCopy("parent1", lexical); sibs != nil {
+		t.Fatalf("siblings = %+v, want none: the stored Dir does not prove the child runs in %s", sibs, lexical)
+	}
+	if storedDirIsCanonical(link + "/..") {
+		t.Fatal("a stored Dir with a symlink and .. passed as canonical")
+	}
+}
+
+// Two of the parent's children already in the copy, both live (the implementer and an earlier
+// reviewer), are both named and both told; neither counts as a stranger.
 func TestSharedChildCopyNamesEverySibling(t *testing.T) {
 	env, wt, alive, prompts, sends := childCopyEnv(t)
-	env.fixture(session.Meta{Name: "rev1", Kind: session.KindClaude, Dir: wt,
-		Origin: session.OriginSession, OriginSession: "parent1"})
-	alive["rev1"] = false
+	childFixture(env, "rev1", wt)
+	alive["rev1"] = true
 	code, raw := env.create(sharedBody(wt, map[string]any{"initial_prompt": "second look", "idempotency_key": "two"}))
 	if code != http.StatusCreated {
 		t.Fatalf("create = %d %s", code, raw)
 	}
 	p := <-prompts
-	if !strings.Contains(p, "with impl (working in it right now), rev1 (stopped now;") || !strings.Contains(p, "other sessions your parent session started") {
-		t.Fatalf("warning = %q, want both siblings named in order", p)
+	if !strings.Contains(p, "with impl (working in it right now), rev1 (working in it right now), other sessions your parent session started") {
+		t.Fatalf("warning = %q, want both live siblings named in order", p)
 	}
-	alive["rev1"] = true
-	sharedCopyNoticeStep()
+	steps(2)
 	if len(*sends) != 2 || (*sends)[0].sibling != "impl" || (*sends)[1].sibling != "rev1" {
 		t.Fatalf("sends = %+v, want impl and rev1", *sends)
+	}
+}
+
+// A stopped sibling is named as one that may come back.
+func TestSharedWorkingCopyWarningMixedSiblings(t *testing.T) {
+	got := SharedWorkingCopyWarning("p", []sharedSibling{{Name: "a", Live: true}, {Name: "b"}}, "x")
+	if !strings.Contains(got, "with a (working in it right now), b (stopped now; it may be resumed into this same copy at any time), other sessions") {
+		t.Fatalf("warning = %q", got)
 	}
 }
 
@@ -337,7 +557,7 @@ func TestSharedOwnCopyQueuesNoNotice(t *testing.T) {
 	if p := <-prompts; !strings.Contains(p, "with your parent session, which is working in it right now") {
 		t.Fatalf("own-copy warning changed: %q", p)
 	}
-	if keys := sharedCopyNoticeKeys(); len(keys) != 0 {
+	if keys := noticeKeys(t); len(keys) != 0 {
 		t.Fatalf("notice queued for the parent's own copy: %v", keys)
 	}
 }

@@ -136,9 +136,10 @@ work you could simply do.
   through a symlink is refused; the child's `dir` may be an alias). The same flag also lets you
   start a child in the working copy of **one of your own children** (e.g. a reviewer in your
   implementer's worktree), live or stopped, as long as that child is not archived, its worktree
-  still exists, it was started in a canonical path, and no session other than you and your own
-  children is running there. The new child is told whom it shares with, and the Agent tells the
-  child whose copy it is (once it runs, if it is stopped). Any other session's working copy is
+  still exists, it was started in a canonical path, and no other session (a stranger, or a child
+  of yours started through an alias) is running there or below. The new child is told whom it
+  shares with, and the Agent tells the child whose copy it is with a notice once it is idle (once
+  it runs again, if it is stopped). Any other session's working copy is
   still refused, and a repeated refusal with the flag means it cannot work: use a worktree.
 - From a **space** (`~/spaces/<folder>`, no git repository) the default is a **new space**, not a
   worktree: leave `worktree` and `dir` unset. Name an existing one with `space=<folder>` (never with

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -337,8 +338,15 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 		if spawnOwnWorkingCopy(parent, target) {
 			return nil, &sharedCopyGrant{Dir: target}
 		}
-		if sibs := spawnChildWorkingCopy(parent, target); len(sibs) > 0 {
-			return nil, &sharedCopyGrant{Dir: target, Siblings: sibs}
+		phys := physicalKey(dir)
+		sibs, blocker := spawnChildWorkingCopy(parent, phys)
+		if blocker != "" {
+			return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
+				Message: fmt.Sprintf("%s は自分が起こした子の作業コピーですが、%s ため共有できません。"+
+					"worktree=true（既定）で起こしてください。同じ呼び出しを繰り返さないでください", phys, blocker)}, nil
+		}
+		if len(sibs) > 0 {
+			return nil, &sharedCopyGrant{Dir: phys, Siblings: sibs}
 		}
 	}
 	for _, m := range session.ListMetas() {
@@ -386,37 +394,67 @@ func spawnedChildOf(m session.Meta, parent string) bool {
 	return parent != "" && m.OriginSession == parent && session.OriginOf(m) == session.OriginSession
 }
 
-// spawnChildWorkingCopy returns the parent's own children whose working copy target is, sorted
-// by name, or nil when the share is not allowed. A child qualifies when it is not archived (live
-// OR stopped: a reviewer may come after the implementer has finished its turn and been stopped)
-// and its stored Dir is already canonical and still exists, for the alias reason
-// spawnOwnWorkingCopy gives.
-//
-// Any OTHER live session in target refuses the share: the waiver covers the parent and the
-// parent's own children, never a stranger. That matters most for a stopped child, whose old
-// worktree a different session may be working in now. A child whose stored Dir is not canonical
-// is the parent's own and not a stranger, but it does not make the copy shareable by itself.
-func spawnChildWorkingCopy(parent, target string) []sharedSibling {
-	var sibs []sharedSibling
-	for _, m := range session.ListMetas() {
-		if m.Archived || m.Dir == "" || workingCopyKey(m.Dir) != target {
-			continue
-		}
-		if spawnedChildOf(m, parent) {
-			if target == filepath.Clean(m.Dir) && session.DirExists(target) {
-				sibs = append(sibs, sharedSibling{Name: m.Name, Live: sessionAliveFn(m)})
-			}
-			continue
-		}
-		if m.Name == parent {
-			continue
-		}
-		if sessionAliveFn(m) {
-			return nil
+// physicalKey is the directory dir names on disk, resolved component by component. Unlike
+// workingCopyKey it does not clean the path lexically first: "link/.." is the parent of link's
+// TARGET, and a lexical clean would make it link's own parent, a different working copy.
+func physicalKey(dir string) string {
+	if filepath.IsAbs(dir) {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			return real
 		}
 	}
-	sort.Slice(sibs, func(i, j int) bool { return sibs[i].Name < sibs[j].Name })
-	return sibs
+	return workingCopyKey(dir)
+}
+
+// storedDirIsCanonical reports whether a stored Dir is spelled exactly as the directory it names
+// on disk: absolute, clean, no symlink and no "..". Only such a spelling proves where the session
+// runs; any other may have resolved somewhere else when it was launched.
+func storedDirIsCanonical(dir string) bool {
+	if !filepath.IsAbs(dir) || dir != filepath.Clean(dir) {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	return err == nil && real == dir && session.DirExists(dir)
+}
+
+// spawnChildWorkingCopy decides a share of target (a physicalKey) as the working copy of the
+// parent's own children. siblings are the children whose stored Dir is exactly target in its
+// canonical spelling (storedDirIsCanonical), not archived, live OR stopped (a reviewer may come
+// after the implementer has been stopped), sorted by name; none means target is not a child's
+// copy and the caller goes on as without the flag. blocker, when not empty, says why a child's
+// copy cannot be shared:
+//   - another live session may run in it, at its root or below (gitx.MayRunIn, the delete guards'
+//     own predicate, so an alias or a subfolder of the same checkout counts). The waiver covers
+//     the parent and the siblings named above, never a stranger, and not one of the parent's own
+//     children whose stored Dir does not prove where it runs: it would share the copy without
+//     being named in the warning or told. This matters most for a stopped child, whose old
+//     worktree a different session may be working in now;
+//   - the session list could not be read in full: when in doubt the answer is "busy".
+func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blocker string) {
+	metas, unreadable, listErr := session.ListMetasChecked()
+	basis := map[string]bool{}
+	for _, m := range metas {
+		if m.Archived || !spawnedChildOf(m, parent) || m.Dir != target || !storedDirIsCanonical(m.Dir) {
+			continue
+		}
+		basis[m.Name] = true
+		siblings = append(siblings, sharedSibling{Name: m.Name, Live: sessionAliveFn(m)})
+	}
+	if len(siblings) == 0 {
+		return nil, ""
+	}
+	if listErr != nil || len(unreadable) > 0 {
+		return nil, "セッションの一覧を読み切れず、ほかに動いているセッションがないことを確かめられない"
+	}
+	in := gitx.MayRunIn(target)
+	for _, m := range metas {
+		if m.Archived || basis[m.Name] || m.Name == parent || !in(m) || !sessionAliveFn(m) {
+			continue
+		}
+		return nil, fmt.Sprintf("セッション %s もそこで動いている（またはそこで動いていないことを確かめられない）", m.Name)
+	}
+	sort.Slice(siblings, func(i, j int) bool { return siblings[i].Name < siblings[j].Name })
+	return siblings, ""
 }
 
 const sharedCopyRules = "Do not checkout, switch, stash, reset or change branches. Stage and commit explicitly by path " +

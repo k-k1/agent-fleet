@@ -465,30 +465,38 @@ child in that same worktree, so the reviewer reads the implementer's tree (unpus
 included) without a second worktree, a second dependency install, or a push first. Only **whose**
 copy may be shared changes; everything above stands.
 
-- With the flag, the resolved `dir` may also be the canonical working copy of a session that is the
-  parent's own spawned child (decision 6's predicate: `origin_session` is the parent AND
-  origin=session; a fork, a handoff launch or another session's child does not qualify), not
-  archived, **live or stopped** (the reviewer may come after the implementer has stopped), whose
-  stored `Dir` is already canonical and still exists. The alias reason is the parent's own: a stored
-  spelling that is not canonical cannot prove where that child runs.
-- Any **other** live session in that copy refuses the share: the waiver covers the parent and the
-  parent's own children, never a stranger. That matters most for a stopped child, whose old
-  worktree a different session may be using now. A deleted worktree is refused before the guard
-  (the create's "dir does not exist").
+- With the flag, the resolved `dir` (resolved physically: `link/..` is the parent of the link's
+  target) may also be the working copy of a session that is the parent's own spawned child
+  (decision 6's predicate: `origin_session` is the parent AND origin=session; a fork, a handoff
+  launch or another session's child does not qualify), not archived, **live or stopped** (the
+  reviewer may come after the implementer has stopped), whose stored `Dir` is spelled exactly as
+  that directory on disk (absolute, clean, no symlink, no `..`) and still exists. Any other stored
+  spelling cannot prove where that child runs.
+- The share is refused (409) when any **other** session is live at the copy's root or below it
+  (the delete guards' own "may run in" predicate, so an alias or a subfolder of the same checkout
+  counts): a stranger, or one of the parent's own children whose stored `Dir` does not prove where
+  it runs (it would share the copy without being named or told). It is also refused when the
+  session list cannot be read in full. When in doubt the answer is "busy". A deleted worktree is
+  refused before the guard (the create's "dir does not exist"). A copy that is not a qualifying
+  child's goes on as without the flag.
 - Depth and the child budget are unchanged: the reviewer is the parent's child and takes one of its
   slots; the implementer still cannot spawn.
 - The reviewer's standing warning names the sibling(s) instead of "your parent", with the same
   rules; a sibling that was stopped when the guard decided is named as one that may be resumed into
   the same copy. Liveness is read once, by the guard, as for the parent's own copy.
 - The sibling is a different session from the parent and cannot know a reviewer is in its copy, so
-  the Agent tells it: a one-line `[agent-fleet:shared-working-copy]` notice, sent as a peer
-  `notice` from the parent once the reviewer is started and published. A live sibling gets it now
-  (a busy one when its turn ends, as any peer message); a stopped one is never started for it and
-  gets it once it runs again. That wait is kept in its own record (`shared-copy-notice`), not the
-  pending-peer spool: a spooled message counts as in flight around its sender and target, which
-  would keep the parent's tree from reading as quiet and a queue run from closing for as long as
-  the sibling stays stopped. The record is dropped with the reviewer or the sibling (deleted or
-  archived) or after 14 days.
+  the Agent tells it: a one-line `[agent-fleet:shared-working-copy]` notice naming the parent and the
+  reviewer, recorded once the reviewer is started and published. It is the Agent's own notice
+  (origin notice, as the stalled-tree notice), not a peer message from the parent, and it is typed
+  only into a sibling that can take it now: running, idle, nothing to answer, no stop-after-turn
+  armed, on two looks in a row. So it never starts a stopped sibling, never cancels an armed stop,
+  does not depend on the parent still existing, and never sits in the pending-peer spool or a
+  Managed runtime's held queue, where it would count as a message in flight: that keeps the
+  parent's tree from reading as quiet to the stalled-tree watch, and holds a queue run open (up to
+  the Control Plane's 15-minute bound on a peer message in transit). Until it can be typed it waits
+  in its own record (`shared-copy-notice`), resumed at Agent boot. The record goes once every sibling
+  is told, with the reviewer or the sibling (deleted or archived), or after 14 days; a record or a
+  meta that cannot be read now is looked at again, not taken for gone.
 - Resuming the sibling while the reviewer is live keeps it in the same copy on the same branch:
   nothing about the share moves either session.
 - "Read-only" stays advisory, as with the parent's own copy: the reviewer's permission mode follows
