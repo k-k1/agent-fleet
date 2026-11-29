@@ -478,9 +478,11 @@ copy may be shared changes; everything above stands.
 - The share is refused (409) when any **other** session is live at the copy's root or below it
   (the delete guards' own "may run in" predicate, so an alias or a subfolder of the same checkout
   counts): a stranger, or one of the parent's own children whose stored `Dir` does not prove where
-  it runs (it would share the copy without being named or told). Liveness comes from one tmux
-  session listing, not per-session reads that turn a failed query into "stopped". It is also
-  refused when the session list, a meta in it, or the tmux listing cannot be read. When in doubt the answer is "busy". A deleted worktree is
+  it runs (it would share the copy without being named or told). A Terminal session's
+  liveness comes from one tmux session listing, not per-session reads that turn a failed query into
+  "stopped"; a Managed one's from its handle. An archived session that still runs counts: archiving
+  does not prove the process ended. It is also refused when the session list, a meta in it, or the
+  tmux listing cannot be read, or git cannot say whether the target is a checkout's top level. When in doubt the answer is "busy". A deleted worktree is
   refused before the guard (the create's "dir does not exist"), and a `dir` that no longer resolves
   when the guard runs is refused rather than cleaned lexically. A copy that is not a qualifying
   child's goes on as without the flag.

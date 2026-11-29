@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
 
 // noticeSend is one captured shared-copy notice.
@@ -44,7 +46,14 @@ func childCopyEnv(t *testing.T) (env *spawnEnv, wt string, alive map[string]bool
 	}
 	sharedCopyNoticeReady = func(m session.Meta) bool { return alive[m.Name] }
 	tmuxNames := liveTmuxNamesFn
-	liveTmuxNamesFn = func() (map[string]bool, error) { return map[string]bool{}, nil }
+	// Terminal liveness is read from the tmux listing: stage it from the same map.
+	liveTmuxNamesFn = func() (map[string]bool, error) {
+		out := map[string]bool{}
+		for n, a := range alive {
+			out[n] = a
+		}
+		return out, nil
+	}
 	t.Cleanup(func() {
 		sharedCopyNoticeKick, sharedCopyNoticeSend, sharedCopyNoticeReady = kick, send, ready
 		liveTmuxNamesFn = tmuxNames
@@ -501,10 +510,9 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		}
 	})
 	t.Run("stranger live in a subfolder of the child's copy", func(t *testing.T) {
-		env, wt, _, _, _ := childCopyEnv(t)
+		env, wt, alive, _, _ := childCopyEnv(t)
 		env.fixture(session.Meta{Name: "other1", Kind: session.KindClaude, Dir: filepath.Join(wt, "console"), Origin: session.OriginUser})
-		alive := sessionAliveFn
-		sessionAliveFn = func(m session.Meta) bool { return m.Name == "other1" || alive(m) }
+		alive["other1"] = true
 		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "nested"})); !busy(code, raw) || !strings.Contains(string(raw), "other1") {
 			t.Fatalf("= %d %s, want 409 busy naming other1", code, raw)
 		}
@@ -568,6 +576,35 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		}
 		if keys := noticeKeys(t); len(keys) != 0 {
 			t.Fatalf("notice queued: %v (%d %s)", keys, code, raw)
+		}
+	})
+	t.Run("git cannot say whether the copy is a checkout root", func(t *testing.T) {
+		env, wt, alive, _, _ := childCopyEnv(t)
+		alive["impl"] = false
+		root := workingCopyRootFn
+		workingCopyRootFn = func(string) (bool, error) { return false, errors.New("git timed out") }
+		t.Cleanup(func() { workingCopyRootFn = root })
+		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "gitfail"})); !busy(code, raw) {
+			t.Fatalf("= %d %s, want 409 busy (unknown is not no)", code, raw)
+		}
+	})
+	t.Run("the child's own meta does not read", func(t *testing.T) {
+		env, wt, _, _, _ := childCopyEnv(t)
+		good, _ := os.ReadFile(session.MetaPath("impl"))
+		if err := os.WriteFile(session.MetaPath("impl"), []byte("{cut"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.WriteFile(session.MetaPath("impl"), good, 0o600) })
+		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "ownmeta"})); !busy(code, raw) {
+			t.Fatalf("= %d %s, want 409 busy", code, raw)
+		}
+	})
+	t.Run("an archived stranger still running", func(t *testing.T) {
+		env, wt, alive, _, _ := childCopyEnv(t)
+		env.fixture(session.Meta{Name: "other1", Kind: session.KindClaude, Dir: wt, Origin: session.OriginUser, Archived: true})
+		alive["other1"] = true
+		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "archivedlive"})); !busy(code, raw) || !strings.Contains(string(raw), "other1") {
+			t.Fatalf("= %d %s, want 409 busy naming other1", code, raw)
 		}
 	})
 	t.Run("unreadable meta", func(t *testing.T) {
@@ -697,6 +734,67 @@ func TestSharedChildCopyBasisIsACheckoutRoot(t *testing.T) {
 	ref, grant := spawnWorkingCopyCheck(filepath.Join(env.home, "repos", "gone")+"/..", "parent1", true)
 	if ref == nil || ref.Code != "spawn_working_copy_busy" || grant != nil {
 		t.Fatalf("unresolvable dir = %+v %+v, want 409 and no grant", ref, grant)
+	}
+}
+
+// The flow #5453 is for: the implementer in a linked git worktree (a .git file), the reviewer
+// started into it.
+func TestSharedChildCopyLinkedWorktree(t *testing.T) {
+	env, _, alive, prompts, _ := childCopyEnv(t)
+	main := filepath.Join(env.home, "repos", "proj")
+	gitInit(t, main)
+	linked := filepath.Join(env.home, "repos", "proj@impl")
+	cmd := exec.Command("git", "-C", main, "worktree", "add", "-b", "impl-branch", linked)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v: %s", err, out)
+	}
+	if fi, err := os.Stat(filepath.Join(linked, ".git")); err != nil || fi.IsDir() {
+		t.Fatalf("%s/.git is not a file: %v", linked, err)
+	}
+	linked, _ = filepath.EvalSymlinks(linked)
+	childFixture(env, "wtimpl", linked)
+	alive["wtimpl"] = true
+	code, raw := env.create(sharedBody(linked, map[string]any{"initial_prompt": "review", "idempotency_key": "linked"}))
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s, want 201", code, raw)
+	}
+	m := createdMeta(t, raw)
+	if m.Dir != linked {
+		t.Fatalf("Dir = %q, want %q", m.Dir, linked)
+	}
+	if p := <-prompts; !strings.Contains(p, "with wtimpl (working in it right now)") {
+		t.Fatalf("warning = %q", p)
+	}
+	if keys := noticeKeys(t); len(keys) != 1 || keys[0] != m.Name {
+		t.Fatalf("records = %v, want one for %s", keys, m.Name)
+	}
+}
+
+// A child in a space (no git): named through the space argument, the space's root is the basis.
+func TestSharedChildCopySpace(t *testing.T) {
+	env, _, alive, prompts, _ := childCopyEnv(t)
+	sp, err := spacex.Create("impl-space")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := filepath.EvalSymlinks(sp.Dir)
+	childFixture(env, "spimpl", dir)
+	alive["spimpl"] = false
+	b := spawnBody(map[string]any{"space": map[string]any{"folder": sp.Folder}, "allow_shared_working_copy": true,
+		"initial_prompt": "review", "idempotency_key": "space"})
+	code, raw := env.create(b)
+	if code != http.StatusCreated {
+		t.Fatalf("create = %d %s, want 201", code, raw)
+	}
+	m := createdMeta(t, raw)
+	if m.Dir != dir {
+		t.Fatalf("Dir = %q, want %q", m.Dir, dir)
+	}
+	if p := <-prompts; !strings.Contains(p, "with spimpl (stopped now;") {
+		t.Fatalf("warning = %q", p)
+	}
+	if keys := noticeKeys(t); len(keys) != 1 || keys[0] != m.Name {
+		t.Fatalf("records = %v, want one for %s", keys, m.Name)
 	}
 }
 

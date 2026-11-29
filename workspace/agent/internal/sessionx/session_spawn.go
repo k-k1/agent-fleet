@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -427,21 +428,34 @@ func storedDirIsCanonical(dir string) bool {
 
 // workingCopyRootFn reports whether dir (canonical) is the root of a working copy: the top level
 // of a git checkout, wherever it lives, or a space. A child that runs in a folder INSIDE a checkout
-// is no basis for a share, because the occupancy check below looks at and beneath the target, and
-// a stranger at that checkout's root would sit above it while sharing its index and branch. A
-// variable so tests can stand in for git.
-var workingCopyRootFn = func(dir string) bool {
+// is no basis for a share, because the occupancy check looks at and beneath the target, and a
+// stranger at that checkout's root would sit above it while sharing its index and branch. err is
+// set when git could not answer (a timeout, a failure other than "not a git repository"): that is
+// "unknown", never "no". A variable so tests can stand in for git.
+var workingCopyRootFn = func(dir string) (bool, error) {
 	if spacex.FolderOf(dir) != "" {
-		return true
+		return true, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	out, err := gitx.CmdContext(ctx, dir, "rev-parse", "--path-format=absolute", "--show-toplevel").Output()
+	cmd := gitx.CmdContext(ctx, dir, "rev-parse", "--path-format=absolute", "--show-toplevel")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return false
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ctx.Err() == nil && strings.Contains(stderr.String(), "not a git repository") {
+			return false, nil
+		}
+		return false, fmt.Errorf("git rev-parse in %s: %w", dir, err)
 	}
-	top, err := filepath.EvalSymlinks(strings.TrimSpace(string(out)))
-	return err == nil && top == dir
+	// Only the line break git ends its answer with is taken off: a checkout whose name ends in a
+	// space is still that checkout.
+	top, err := filepath.EvalSymlinks(strings.TrimSuffix(string(out), "\n"))
+	if err != nil {
+		return false, err
+	}
+	return top == dir, nil
 }
 
 // liveTmuxNamesFn is tmuxx.LiveSessionNamesChecked behind a seam: the share is decided on one
@@ -451,7 +465,7 @@ var liveTmuxNamesFn = tmuxx.LiveSessionNamesChecked
 
 // spawnChildWorkingCopy decides a share of target (a physicalKey) as the working copy of the
 // parent's own children. siblings are the children whose stored Dir is exactly target in its
-// canonical spelling (storedDirIsCanonical) and the root of a working copy (workingCopyRoot), not
+// canonical spelling (storedDirIsCanonical) and the root of a working copy (workingCopyRootFn), not
 // archived, live OR stopped (a reviewer may come after the implementer has been stopped), sorted
 // by name; none means target is not a child's copy and the caller goes on as without the flag.
 // blocker, when not empty, says why the share cannot be granted:
@@ -461,16 +475,20 @@ var liveTmuxNamesFn = tmuxx.LiveSessionNamesChecked
 //     parent's own children whose stored Dir does not prove where it runs: it would share the
 //     copy without being named in the warning or told. This matters most for a stopped child,
 //     whose old worktree a different session may be working in now;
-//   - the session list, a meta in it, or the tmux session list could not be read: when in doubt
-//     the answer is "busy".
+//   - the session list, a meta in it, or the tmux session list could not be read, or git could not
+//     say whether target is a checkout's top level: when in doubt the answer is "busy".
 func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blocker string) {
 	metas, unreadable, listErr := session.ListMetasChecked()
 	if listErr != nil {
 		return nil, "セッションの一覧を読めず、共有できるかを確かめられない"
 	}
+	// Ahead of looking for a basis: the unreadable meta may be the child whose copy this is.
+	if len(unreadable) > 0 {
+		return nil, "読めないセッション情報があり、共有できるかを確かめられない"
+	}
 	var basis []session.Meta
 	for _, m := range metas {
-		if m.Archived || !spawnedChildOf(m, parent) || m.Dir != target || !storedDirIsCanonical(m.Dir) || !workingCopyRootFn(m.Dir) {
+		if m.Archived || !spawnedChildOf(m, parent) || m.Dir != target || !storedDirIsCanonical(m.Dir) {
 			continue
 		}
 		basis = append(basis, m)
@@ -478,15 +496,25 @@ func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blo
 	if len(basis) == 0 {
 		return nil, ""
 	}
-	if len(unreadable) > 0 {
-		return nil, "読めないセッション情報があり、ほかに動いているセッションがないことを確かめられない"
+	// One answer for the target, which every basis shares: a per-child query that failed once
+	// could drop just that child from the warning and the notice.
+	root, err := workingCopyRootFn(target)
+	if err != nil {
+		return nil, "作業コピーのルートかどうかを確かめられない"
+	}
+	if !root {
+		return nil, ""
 	}
 	tmuxLive, err := liveTmuxNamesFn()
 	if err != nil {
 		return nil, "tmux のセッション一覧を読めず、ほかに動いているセッションがないことを確かめられない"
 	}
+	// A Terminal session is live by the checked listing alone; a Managed one by its handle.
 	live := func(m session.Meta) bool {
-		return sessionAliveFn(m) || m.DriverKind() != session.DriverManaged && tmuxLive[m.Name]
+		if m.DriverKind() == session.DriverManaged {
+			return sessionAliveFn(m)
+		}
+		return tmuxLive[m.Name]
 	}
 	named := map[string]bool{}
 	for _, m := range basis {
@@ -495,7 +523,9 @@ func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blo
 	}
 	in := gitx.MayRunIn(target)
 	for _, m := range metas {
-		if m.Archived || named[m.Name] || m.Name == parent || !in(m) || !live(m) {
+		// Archived sessions are looked at too: archiving does not prove the process ended (a
+		// failed kill is not undone), and what decides occupancy is whether it runs.
+		if named[m.Name] || m.Name == parent || !in(m) || !live(m) {
 			continue
 		}
 		return nil, fmt.Sprintf("セッション %s もそこで動いている（またはそこで動いていないことを確かめられない）", m.Name)
