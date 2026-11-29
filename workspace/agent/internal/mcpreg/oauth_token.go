@@ -264,6 +264,7 @@ func refreshGrantGen(ctx context.Context, serverID, rejected string) (token, res
 }
 
 func refreshGrantOnce(ctx context.Context, serverID, rejected string) (token, resource, gen string, err error, retry bool) {
+	epoch := refusalEpochNow()
 	data, reg, d, lerr := grantLoad(serverID)
 	if lerr != nil {
 		return "", "", "", ErrNotSignedIn, false
@@ -274,7 +275,7 @@ func refreshGrantOnce(ctx context.Context, serverID, rejected string) (token, re
 	}
 	// A token that is usable now is handed out without waiting for any renewal: the lock below
 	// is only for the request that spends the refresh token.
-	if res, ok := usableToken(g0, d, rejected); ok && !hasPendingRefusal(g0) {
+	if res, ok := usableToken(g0, d, rejected); ok && !hasPendingRefusal(g0, epoch) {
 		return g0.AccessToken, res, grantGeneration(g0), nil, false
 	}
 	key := grantKey(g0)
@@ -282,6 +283,7 @@ func refreshGrantOnce(ctx context.Context, serverID, rejected string) (token, re
 	mu.Lock()
 	defer mu.Unlock()
 
+	epoch = refusalEpochNow()
 	if data, reg, d, lerr = grantLoad(serverID); lerr != nil {
 		return "", "", "", ErrNotSignedIn, false
 	}
@@ -315,7 +317,7 @@ func refreshGrantOnce(ctx context.Context, serverID, rejected string) (token, re
 		delete(rotated, rk)
 		rotatedMu.Unlock()
 	}
-	if hasPendingRefusal(g) {
+	if hasPendingRefusal(g, epoch) {
 		persistRefusedSet(g)
 	}
 	if res, ok := usableToken(g, d, rejected); ok {
@@ -391,7 +393,37 @@ var (
 	// the store has not recorded it (SetRefused): a failed write must not let another member send
 	// that refresh token again.
 	refused = map[string]map[string]bool{}
+	// refusalEpoch moves whenever reclaimRefused drops a record. A reader that took its store
+	// snapshot before the move may hold a grant whose record is gone, so it must not hand out that
+	// snapshot's bearer without reading the store again (hasPendingRefusal).
+	refusalEpoch uint64
 )
+
+func refusalEpochNow() uint64 {
+	refusedMu.Lock()
+	defer refusedMu.Unlock()
+	return refusalEpoch
+}
+
+// reclaimRefused drops the records of sign-ins that are not in live, the keys of a store that was
+// just written. A key names one sign-in (grantKey) and never comes back once its grant is gone, so
+// a dropped record is never needed again by a reader of the current store; a reader of an older
+// snapshot is told by the epoch. Called only after the write succeeded: when in doubt a record
+// stays, since a refused bearer coming back is worse than a few bytes kept.
+func reclaimRefused(live map[string]bool) {
+	refusedMu.Lock()
+	defer refusedMu.Unlock()
+	dropped := false
+	for key := range refused {
+		if !live[key] {
+			delete(refused, key)
+			dropped = true
+		}
+	}
+	if dropped {
+		refusalEpoch++
+	}
+}
 
 func setRefusedInMemory(key string) bool {
 	refusedMu.Lock()
@@ -399,10 +431,15 @@ func setRefusedInMemory(key string) bool {
 	return refused[key] != nil
 }
 
-// hasPendingRefusal detects departures absent from this store snapshot.
-func hasPendingRefusal(g *secrets.MCPOAuthGrant) bool {
+// hasPendingRefusal detects departures absent from this store snapshot. since is the epoch read
+// before the snapshot was loaded: a record reclaimed since then may have belonged to g, so the
+// answer is "pending" and the caller reads the store again.
+func hasPendingRefusal(g *secrets.MCPOAuthGrant, since uint64) bool {
 	refusedMu.Lock()
 	defer refusedMu.Unlock()
+	if refusalEpoch != since {
+		return true
+	}
 	ids := refused[grantKey(g)]
 	if len(ids) > 0 && !g.SetRefused {
 		return true
@@ -439,8 +476,11 @@ func refuseSet(g *secrets.MCPOAuthGrant, serverID string) {
 }
 
 // updateGrantSecrets carries any failed refusal into the same transaction as the next update.
+// Once the write has succeeded, the records of sign-ins no longer in the store are reclaimed.
 func updateGrantSecrets(fn func(*secrets.Data) error) error {
-	return updateSecrets(func(s *secrets.Data) error {
+	var live map[string]bool
+	err := updateSecrets(func(s *secrets.Data) error {
+		live = nil
 		if err := fn(s); err != nil {
 			return err
 		}
@@ -460,8 +500,16 @@ func updateGrantSecrets(fn func(*secrets.Data) error) error {
 				}
 			}
 		}
+		live = make(map[string]bool, len(s.MCPOAuth))
+		for i := range s.MCPOAuth {
+			live[grantKey(&s.MCPOAuth[i])] = true
+		}
 		return nil
 	})
+	if err == nil && live != nil {
+		reclaimRefused(live)
+	}
+	return err
 }
 
 // persistRefusedSet retries the pending refusal without removing another member.
@@ -1126,12 +1174,13 @@ func purgeOAuthLocked(s *secrets.Data, serverID string) {
 // must not disturb the sign-in (a side read next to a call) uses this instead of
 // refreshGrantGen, whose renewal on a refusal can end a sign-in the call itself relies on.
 func peekGrantToken(serverID string) (token, resource, gen string, ok bool) {
+	epoch := refusalEpochNow()
 	data, _, d, err := grantLoad(serverID)
 	if err != nil {
 		return "", "", "", false
 	}
 	g := findGrantFor(data, d)
-	if g == nil || hasPendingRefusal(g) {
+	if g == nil || hasPendingRefusal(g, epoch) {
 		return "", "", "", false
 	}
 	res, usable := usableToken(g, d, "")

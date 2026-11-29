@@ -1976,3 +1976,138 @@ func TestCompleteChecksAMemberThatLeftTheGrant(t *testing.T) {
 		t.Errorf("%d grants, %d token requests (want 0, %d)", grantCount(t), len(f.tokens), tokens)
 	}
 }
+
+func refusedRecordCount() int {
+	refusedMu.Lock()
+	defer refusedMu.Unlock()
+	return len(refused)
+}
+
+// refuseTA signs t-a in on a two-member set and has the AS refuse its set renewal.
+func refuseTA(t *testing.T) *asFake {
+	t.Helper()
+	f := newASFake(t, nil)
+	c := publicClient(f)
+	distributeSet(t, grantSetDef("t-a", f.url("/mcp"), c), grantSetDef("t-b", f.url("/b/mcp"), c))
+	signInVia(t, f, "t-a")
+	f.tokenReply = func(n int, form url.Values) (int, string) {
+		if form.Get("grant_type") == "refresh_token" {
+			return 400, `{"error":"invalid_target"}`
+		}
+		return 200, `{"access_token":"at-x","token_type":"Bearer","expires_in":3600,"refresh_token":"rt-x"}`
+	}
+	if _, err := RefreshAccessToken(context.Background(), "t-a", "at-0"); err == nil {
+		t.Fatal("the refused renewal succeeded")
+	}
+	if refusedRecordCount() != 1 {
+		t.Fatalf("want one refusal record, have %d", refusedRecordCount())
+	}
+	return f
+}
+
+// A record is kept while its grant is stored (a rotation or an unrelated write does not touch it)
+// and reclaimed once a write leaves the grant out.
+func TestRefusedRecordIsReclaimedWhenItsGrantIsGone(t *testing.T) {
+	resetOAuthState(t)
+	refuseTA(t)
+	if err := persistTouch(); err != nil {
+		t.Fatal(err)
+	}
+	if refusedRecordCount() != 1 {
+		t.Fatal("the record of a stored grant was dropped")
+	}
+	if err := updateGrantSecrets(func(s *secrets.Data) error {
+		s.MCPOAuth = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := refusedRecordCount(); n != 0 {
+		t.Fatalf("the record of a deleted grant stays: %d", n)
+	}
+}
+
+// A failed write must not drop a record: the grant is still stored.
+func TestRefusedRecordSurvivesAFailedWrite(t *testing.T) {
+	resetOAuthState(t)
+	refuseTA(t)
+	real := updateSecrets
+	updateSecrets = func(fn func(*secrets.Data) error) error {
+		_ = real(func(s *secrets.Data) error { return fn(s) }) // fn ran, but nothing is kept
+		return errors.New("disk full")
+	}
+	err := updateGrantSecrets(func(s *secrets.Data) error {
+		s.MCPOAuth = nil
+		return nil
+	})
+	updateSecrets = real
+	if err == nil {
+		t.Fatal("the write was meant to fail")
+	}
+	if refusedRecordCount() != 1 {
+		t.Fatal("a record was dropped though the write failed")
+	}
+}
+
+// A reader whose snapshot predates the reclaim must read again instead of handing out the
+// bearer of the grant it saw, and readers racing a replacement never get the refused member's
+// bearer.
+func TestRefusedRecordReclaimKeepsStaleReadersOut(t *testing.T) {
+	resetOAuthState(t)
+	refuseTA(t)
+	epoch := refusalEpochNow()
+	stale, err := secrets.Load()
+	if err != nil || len(stale.MCPOAuth) != 1 {
+		t.Fatalf("load: %v %+v", err, stale)
+	}
+	g := stale.MCPOAuth[0]
+	if err := updateGrantSecrets(func(s *secrets.Data) error {
+		s.MCPOAuth = nil
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if refusedRecordCount() != 0 {
+		t.Fatal("record not reclaimed")
+	}
+	if !hasPendingRefusal(&g, epoch) {
+		t.Fatal("a stale snapshot reads as having no refusal after the reclaim")
+	}
+	if hasPendingRefusal(&g, refusalEpochNow()) {
+		t.Fatal("a fresh read of a reclaimed key still reads as pending")
+	}
+
+	// Concurrent readers while the grant is replaced by a write that drops it.
+	resetOAuthState(t)
+	refuseTA(t)
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if tok, err := AccessToken(context.Background(), "t-a"); err == nil {
+					t.Errorf("the refused member got a bearer: %q", tok)
+					return
+				}
+			}
+		}()
+	}
+	for i := 0; i < 20; i++ {
+		_ = updateGrantSecrets(func(*secrets.Data) error { return nil })
+	}
+	_ = updateGrantSecrets(func(s *secrets.Data) error {
+		s.MCPOAuth = nil
+		return nil
+	})
+	close(stop)
+	wg.Wait()
+}
+
+func persistTouch() error { return updateGrantSecrets(func(*secrets.Data) error { return nil }) }
