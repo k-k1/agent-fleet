@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,19 +77,29 @@ func TestElicitationAnswerFailureIsNotAudited(t *testing.T) {
 
 // A browser that leaves after the Agent got the answer must not take the row with it: the Agent
 // has already handed the answer to the held call, so the call goes ahead whatever the tab does.
+// The Agent answers only after the CP has seen the disconnect on the request's own context, so the
+// order the bug needs does not depend on timing.
 func TestElicitationAnswerIsAuditedWhenTheBrowserLeavesFirst(t *testing.T) {
 	cfg, mux := smokeEnvWith(t, allRouteSwitches(t)...)
 	mgr := cfg.mgr
 	ctx := context.Background()
+	const answerPath = "/api/mcp-elicitations/answer"
 
 	got, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	letGo := func() { releaseOnce.Do(func() { close(release) }) }
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/mcp-elicitations/answer" {
 			_, _ = w.Write([]byte(`{}`))
 			return
 		}
+		_, _ = io.Copy(io.Discard, r.Body) // the whole answer is read: the held call has it
 		close(got)
-		<-release
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"e1","serverId":"mcp-gmail1","tool":"send_mail","session":"fix-mail","action":"accept"}`))
 	}))
@@ -106,14 +118,36 @@ func TestElicitationAnswerIsAuditedWhenTheBrowserLeavesFirst(t *testing.T) {
 	}
 	var built atomic.Int64
 	mgr.rtFactory = countingRuntimeFactory{endpoint: agent.URL, built: &built}
-	cp := httptest.NewServer(mux)
-	t.Cleanup(cp.Close)
 
+	// The CP's mux behind a wrapper that watches the request's original context and frees the
+	// Agent only once it is done, then reports when the handler has returned.
+	seen, handlerDone := make(chan struct{}), make(chan struct{})
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != answerPath {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		finished := make(chan struct{})
+		go func() {
+			select {
+			case <-r.Context().Done():
+				close(seen)
+				letGo()
+			case <-finished:
+			}
+		}()
+		mux.ServeHTTP(w, r)
+		close(finished)
+		close(handlerDone)
+	}))
 	rctx, leave := context.WithCancel(ctx)
-	done := make(chan struct{})
+	// Cleanups run last-in first-out: the client leaves and the Agent is freed before the
+	// servers close, so a failure before the release cannot leave Close waiting on a handler.
+	t.Cleanup(cp.Close)
+	t.Cleanup(func() { leave(); letGo() })
+
 	go func() {
-		defer close(done)
-		req := relayProbeRequest(t, rctx, cp.URL, http.MethodPost, "/api/mcp-elicitations/answer", "/api/mcp-elicitations/answer")
+		req := relayProbeRequest(t, rctx, cp.URL, http.MethodPost, answerPath, answerPath)
 		if resp, err := cp.Client().Do(req); err == nil {
 			resp.Body.Close()
 		}
@@ -124,28 +158,44 @@ func TestElicitationAnswerIsAuditedWhenTheBrowserLeavesFirst(t *testing.T) {
 		t.Fatal("the Agent never got the answer")
 	}
 	leave()
-	<-done
-	time.Sleep(200 * time.Millisecond) // let the CP notice the disconnect before the Agent answers
-	close(release)
+	select {
+	case <-seen:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the CP never saw the browser leave")
+	}
+	select {
+	case <-handlerDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the relay handler never returned")
+	}
 
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		rows, err := mgr.store.ListAuditByTenant(ctx, mv.TenantID, 100)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(rows) > 0 {
-			time.Sleep(200 * time.Millisecond) // a second row would show by now
-			rows, _ = mgr.store.ListAuditByTenant(ctx, mv.TenantID, 100)
-			if len(rows) != 1 || rows[0].Action != "mcp.elicitation" || rows[0].Target != "mcp-gmail1 send_mail" ||
-				rows[0].Detail != "accept session=fix-mail" {
-				t.Fatalf("audit rows %+v", rows)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no audit row after the browser left")
-		}
-		time.Sleep(20 * time.Millisecond)
+	rows, err := mgr.store.ListAuditByTenant(ctx, mv.TenantID, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Action != "mcp.elicitation" || rows[0].Target != "mcp-gmail1 send_mail" ||
+		rows[0].Detail != "accept session=fix-mail" {
+		t.Fatalf("audit rows %+v", rows)
+	}
+}
+
+// Removing the member still ends a relay that outlives its browser: the signed answer must not
+// reach the Agent after the membership is gone.
+func TestElicitationAnswerIsCancelledByMemberRemoval(t *testing.T) {
+	var reg memberConnRegistry
+	browser, leave := context.WithCancel(context.Background())
+	tracked, untrack := reg.track(browser, "m1")
+	defer untrack()
+	kept, untrackKept := reg.track(context.WithoutCancel(browser), "m1")
+	defer untrackKept()
+	r := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.WithValue(tracked, removalOnlyKey{}, kept))
+
+	leave()
+	if err := removalOnlyContext(r).Err(); err != nil {
+		t.Fatalf("a browser leaving cancelled the detached context: %v", err)
+	}
+	reg.cancel("m1")
+	if removalOnlyContext(r).Err() == nil {
+		t.Fatal("a member removal did not cancel the detached context")
 	}
 }

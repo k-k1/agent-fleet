@@ -146,10 +146,10 @@ func (a agentProxyAPI) rest(w http.ResponseWriter, r *http.Request, res *resolve
 	if answerAudit != nil {
 		// The Agent hands the answer to the held call as soon as it reads it, so a browser that
 		// goes away mid-round-trip would otherwise cancel the read of the 2xx the row waits for:
-		// the call proceeds and nothing is recorded. The deadline keeps a stalled Agent, and
-		// server shutdown, from waiting on this handler longer than detachedAnswerBudget.
+		// the call proceeds and nothing is recorded. Removing the member still cancels it, and
+		// the deadline bounds the Agent round trip (not the audit write that follows).
 		var cancel context.CancelFunc
-		reqCtx, cancel = context.WithTimeout(context.WithoutCancel(reqCtx), detachedAnswerBudget)
+		reqCtx, cancel = context.WithTimeout(removalOnlyContext(r), detachedAnswerBudget)
 		defer cancel()
 	}
 	req, err := http.NewRequestWithContext(reqCtx, r.Method, target, body)
