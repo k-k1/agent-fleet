@@ -805,9 +805,11 @@ func bitbucketFetchPRDetail(auth, repo string, number int, key string) (*workIte
 	// Best effort from here: a PR with no build status, or a connection that may not read them,
 	// still leaves a usable panel. Only the first call decides whether this succeeded.
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
-		prBase+"/statuses?pagelen=50&fields=values.state"); err == nil && st == http.StatusOK {
+		prBase+"/statuses?pagelen=50&fields=values.state,next"); err == nil && st == http.StatusOK {
 		out.Checks = parseBitbucketStatuses(b)
-		out.ChecksRead = true
+		// Read only when the page is well formed and says all it needs: a first page of green with
+		// more behind it, or a 200 that is not a status list, is not an answer about this head.
+		_, _, out.ChecksRead = parseBitbucketStatusesPage(b)
 	}
 	if b, st, err := gitx.BitbucketGetStatus(workItemHTTPClient, auth,
 		fmt.Sprintf("%s/diffstat?pagelen=%d&fields=size,values.lines_added,values.lines_removed", prBase, workItemDetailFiles)); err == nil && st == http.StatusOK {
