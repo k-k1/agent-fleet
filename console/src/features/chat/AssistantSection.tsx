@@ -18,7 +18,7 @@ import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { activeChatId, chatPanes, ordClass, paneCount } from "../../layout/badges.ts";
-import { useChatStore } from "./store.ts";
+import { convsOf, useChatStore } from "./store.ts";
 import { openChat, openAssistantDraft, convTarget, draftTarget } from "./open.ts";
 import { AssistantModal } from "./AssistantModal.tsx";
 import { ConversationMenu, refreshConversations } from "./ConversationMenu.tsx";
@@ -91,7 +91,12 @@ export const AssistantSection = memo(function AssistantSection() {
       if (signal.aborted) return true;
       const stalled = (r: unknown) => r === null || isTransientErr(r); // a throw (network drop) is transient too
       if (running && (stalled(c) || stalled(a))) return false; // agent still booting — retry
-      setConvs(c?.conversations || []);
+      // An answer that is not a good list (an error body, an empty 200) is not "no conversations".
+      // While running the list already held stays; while stopped the rail shows none, and the list
+      // goes back to "not loaded" so that nothing reads an empty one as fact once the workspace is up.
+      const list = convsOf(c);
+      if (list) setConvs(list);
+      else if (!running) useChatStore.setState({ convs: null });
       setAssistants(a?.assistants || []);
       return true;
     },

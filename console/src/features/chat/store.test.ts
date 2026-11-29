@@ -61,3 +61,38 @@ describe("chat store across a tenant switch", () => {
     expect(useChatStore.getState().convs).toEqual([meta("beta-chat")]);
   });
 });
+
+describe("ensureConvs and error answers", () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    useChatStore.getState().resetConvs();
+    setTenant("alpha");
+  });
+
+  it("a 4xx error body is a failed read: the list stays unloaded and the next call asks again", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: "rate_limited" } }), { status: 429 }));
+    await ensureConvs();
+    expect(useChatStore.getState().convs).toBeNull();
+    fetchMock.mockResolvedValueOnce(json({ conversations: [meta("a1")] }));
+    await ensureConvs();
+    expect(useChatStore.getState().convs).toEqual([meta("a1")]);
+  });
+
+  it("an empty 200 body ({}) is a failed read too: only a conversations array counts", async () => {
+    fetchMock.mockResolvedValueOnce(new Response("", { status: 200 }));
+    await ensureConvs();
+    expect(useChatStore.getState().convs).toBeNull();
+    fetchMock.mockResolvedValueOnce(json({}));
+    await ensureConvs();
+    expect(useChatStore.getState().convs).toBeNull();
+    fetchMock.mockResolvedValueOnce(json({ conversations: { not: "a list" } }));
+    await ensureConvs();
+    expect(useChatStore.getState().convs).toBeNull();
+  });
+
+  it("a real empty answer still confirms an empty list", async () => {
+    fetchMock.mockResolvedValueOnce(json({ conversations: [] }));
+    await ensureConvs();
+    expect(useChatStore.getState().convs).toEqual([]);
+  });
+});
