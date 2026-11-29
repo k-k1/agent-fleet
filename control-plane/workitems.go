@@ -13,6 +13,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
+	"github.com/k-k1/agent-fleet/control-plane/internal/watchingress"
 )
 
 // Work item inbox (docs/log/80 / ADR 0061) — external tickets (GitHub Issue / PR; Jira in
@@ -1092,4 +1093,57 @@ func (a workItemsAPI) deleteSession(w http.ResponseWriter, r *http.Request, _ st
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// liveOfWatchRead maps a watched pull request's read (the Agent's watch source, ADR 0133) onto the
+// columns a panel's live read writes (recordLiveDetail), under the same rules: only what the read
+// confirmed is written, a merged or closed pull request is written the way the list writes one
+// (state "done", no CI or mergeability marker), and the head it saw rides with the value.
+//
+// What the watch's read does not see is kept, not blanked: labels (KeepLabels), and CI or
+// mergeability when the read says it could not refresh them (Stale). A Partial check view leaves
+// some checks unread, so it confirms no CI line and is kept as stored, except a failure it did
+// observe: a failed check stays failed whatever else is unread, as for the panel (#5514), written
+// with the counts observed as a lower bound.
+//
+// Like the list rail's GraphQL rollup, and unlike the panel, the watch does not look up queued
+// workflow runs or required contexts nobody has reported, so a line it calls passed can read higher
+// than the panel's while such a run exists (ADR 0133 rule 6.2). The rail then shows what the watch
+// bar shows.
+func liveOfWatchRead(r watchingress.PRRead) store.WorkItemLive {
+	live := store.WorkItemLive{Title: r.Title, KeepLabels: true}
+	switch r.State {
+	case "open":
+		live.State = "open"
+	case "draft":
+		live.State = "in_progress"
+	default: // merged, closed
+		live.State = "done"
+		return live
+	}
+	live.Head = r.Head
+	c := r.Checks
+	live.KeepChecks = r.Stale || (c.Partial && c.State != "failed")
+	if !live.KeepChecks {
+		state := map[string]string{"passed": "success", "failed": "failure", "running": "pending"}[c.State]
+		live.Checks = encodeWorkItemChecks(workItemChecksDTO{State: state, Total: c.Total, Failed: c.Failed, Pending: c.Pending})
+	}
+	live.KeepMergeable = r.Stale
+	if !live.KeepMergeable {
+		live.Mergeable = map[string]string{"mergeable": "clean", "conflict": "conflict"}[r.Merge]
+		if live.Mergeable == "" {
+			live.Mergeable = "unknown"
+		}
+	}
+	return live
+}
+
+// recordWatchPRRead writes one watched pull request's read into the member's cached rows of it.
+// A key with no cached row changes nothing, and a read older than what a row already holds changes
+// nothing of that row (UpdateWorkItemsLive).
+func recordWatchPRRead(ctx context.Context, st store.WorkItemStore, membershipID, key string, r watchingress.PRRead, readAt time.Time) error {
+	wctx, cancel := context.WithTimeout(ctx, liveDetailWriteTimeout)
+	defer cancel()
+	_, err := st.UpdateWorkItemsLive(wctx, membershipID, "github", key, liveOfWatchRead(r), readAt)
+	return err
 }

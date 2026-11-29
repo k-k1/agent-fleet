@@ -103,6 +103,9 @@ type WorkItemLive struct {
 	// old head is stopped by HeadSeen. Either head unknown ("") keeps the value, which is what an
 	// Agent that sends no head gets.
 	KeepChecks, KeepMergeable bool
+	// KeepLabels leaves the stored labels and label colours as they are: the read does not see
+	// them (the watch source's does not), so blanking them would erase what the list read.
+	KeepLabels bool
 	// Head is the pull request's head commit the live read saw, the one Checks and Mergeable
 	// belong to.
 	Head string
@@ -804,9 +807,13 @@ func (s *SQL) UpdateWorkItemsLive(ctx context.Context, membershipID, provider, k
 			continue
 		}
 		if meta {
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE work_item_cache SET title=?, state=?, labels=?, label_colors=?, observed_at=? WHERE id=?`,
-				live.Title, live.State, live.Labels, live.LabelColors, ts, r.id); err != nil {
+			q, args := `UPDATE work_item_cache SET title=?, state=?, labels=?, label_colors=?, observed_at=? WHERE id=?`,
+				[]any{live.Title, live.State, live.Labels, live.LabelColors, ts, r.id}
+			if live.KeepLabels {
+				q, args = `UPDATE work_item_cache SET title=?, state=?, observed_at=? WHERE id=?`,
+					[]any{live.Title, live.State, ts, r.id}
+			}
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 				return 0, err
 			}
 		}

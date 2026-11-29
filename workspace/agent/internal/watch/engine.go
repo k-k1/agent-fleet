@@ -126,6 +126,11 @@ type Engine struct {
 	// built-in has nothing pending then and a deadline watch may cross its deadline, yet the
 	// notice is still going into the owner (Wakers, EndOwner).
 	inflight map[string]int
+	// OnRead, when set, is called after every successful read that produced a view, outside the
+	// lock and before delivery. age is how long ago the read began (a monotonic difference, so it
+	// does not depend on this machine's clock agreeing with anyone else's): the Control Plane
+	// stamps the read as now minus age. It must not block or call back into the engine.
+	OnRead func(source string, subject SubjectID, v SubjectView, age time.Duration)
 }
 
 // New builds an engine over the given sources.
@@ -570,6 +575,9 @@ func (e *Engine) Tick(ctx context.Context) {
 		err    error
 		// poked is the poke time the read was given (zero for none).
 		poked time.Time
+		// source is the kind that read it and started when the read began.
+		source  string
+		started time.Time
 	}
 	var results []polled
 	batches := map[string][]dueSubject{}
@@ -593,12 +601,13 @@ func (e *Engine) Tick(ctx context.Context) {
 		if !d.freshSince.IsZero() {
 			pctx = WithPokedSince(pctx, d.freshSince)
 		}
+		started := e.now()
 		evs, cur, hint, err := src.Poll(pctx, d.id, d.cursor, d.want)
 		cancel()
 		if err != nil && ctx.Err() != nil {
 			break // cut off by the tick's deadline, not the provider's fault: no backoff
 		}
-		results = append(results, polled{d.id, evs, cur, hint, err, d.pokedAt})
+		results = append(results, polled{d.id, evs, cur, hint, err, d.pokedAt, d.source, started})
 	}
 	// A batch source reads up to MaxBatch subjects in one call, least recently read first (the
 	// order of due).
@@ -618,6 +627,7 @@ func (e *Engine) Tick(ctx context.Context) {
 				req[i] = PollItem{Subject: d.id, Cursor: d.cursor, Want: d.want}
 			}
 			pctx, cancel := context.WithTimeout(ctx, e.pollTimeout)
+			started := e.now()
 			got := bp.PollBatch(pctx, req)
 			cancel()
 			if ctx.Err() != nil {
@@ -632,11 +642,18 @@ func (e *Engine) Tick(ctx context.Context) {
 				if !ok {
 					r = PollResult{Subject: d.id, Err: errors.New("the source did not answer for this subject")}
 				}
-				results = append(results, polled{d.id, r.Events, r.Cursor, r.Hint, r.Err, d.pokedAt})
+				results = append(results, polled{d.id, r.Events, r.Cursor, r.Hint, r.Err, d.pokedAt, kind, started})
 			}
 		}
 	}
 
+	type observed struct {
+		source  string
+		id      SubjectID
+		view    SubjectView
+		started time.Time
+	}
+	var seen []observed
 	e.mu.Lock()
 	now = e.now()
 	for _, p := range results {
@@ -683,6 +700,7 @@ func (e *Engine) Tick(ctx context.Context) {
 				c.ReadAt = now.UTC()
 			}
 			ss.View = &c
+			seen = append(seen, observed{p.source, p.id, c, p.started})
 		}
 		after := p.hint.After
 		if after <= 0 {
@@ -699,8 +717,14 @@ func (e *Engine) Tick(ctx context.Context) {
 		e.save()
 	}
 	cands := e.candidatesLocked()
+	onRead := e.OnRead
 	e.mu.Unlock()
 
+	if onRead != nil {
+		for _, o := range seen {
+			onRead(o.source, o.id, o.view, max(e.now().Sub(o.started), 0))
+		}
+	}
 	e.deliver(cands, now)
 	e.reconcileWakes(ctx)
 }

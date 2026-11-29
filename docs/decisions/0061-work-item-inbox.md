@@ -410,6 +410,29 @@ are ordered apart from the rest of the row:
   present and non-negative, else the page is not whole), drafts are judged against workflow runs like
   open pull requests, and a red beside an unreadable Bitbucket entry is kept as a lower bound.
 
+*Note 2026-11-29 (#5503, stacked on #5514).* The GitHub watch source reads a watched pull request
+every 15 s while checks run, far more often than the rail refreshes. Its read now reaches the
+rail's cached rows too, with no provider call of its own:
+
+- Path: `POST /internal/watch-reads` on the bridge the subject registration already uses (the
+  workspace's `AF_WATCH_TOKEN`; also on the workspace-only listener). The notification outbox is pulled
+  by the CP and stores durable notifications for devices, and the registration PUT replaces a set on a
+  timer, so neither fits a per-read message.
+- The Agent sends a view only when it differs from the last one the CP accepted (a 304 changes
+  nothing), at most one in flight per subject, and stops asking a CP that answers 404 for 30
+  minutes. The CP writes it through `UpdateWorkItemsLive`, so ordering, heads and the "newer head"
+  suppression of #5514 apply unchanged. A key with no cached row writes nothing, and labels are
+  kept (the watch does not see them). Merged or closed is written as the list writes it.
+- A Partial check view is no confirmed CI line and is kept as stored, except a failure it observed
+  (written with counts as a lower bound, as for the panel). A stale view keeps CI and mergeability.
+- Clock: the read's stamp is the CP's own receipt time minus an age the Agent measures as a
+  difference between two readings of its own clock, so no clock but the CP's is compared with the
+  refresh and live stamps. The send follows the read at once, so the stamp is at most a request late.
+- Not the panel's equal: the watch does not look up queued workflow runs or unreported required
+  contexts (ADR 0133 rule 6.2), so a line it calls passed can read higher than the panel's while
+  such a run exists. The rail then shows what the watch bar shows, as the list's rollup already
+  did. Bitbucket is out of scope (its source reads through `branchpr`).
+
 **24.1. For a pull request the main button is "Open in GitHub / Bitbucket", and starting a session
 folds away.** af holds no diff, no review thread and no comment text, so the honest primary action is
 going to where they are ("we do not build a ticket viewer", decision 1). Starting is **folded, not

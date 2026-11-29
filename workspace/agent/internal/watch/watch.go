@@ -97,6 +97,9 @@ type SubjectView struct {
 	// time when the source leaves it zero; a source that reuses a cached answer (Bitbucket) says
 	// when that answer was read, so a cache hit does not make an old view look new.
 	ReadAt time.Time `json:"read_at,omitempty"`
+	// Head is the commit the checks and the mergeability were read for ("" for a merged or closed
+	// PR, or a source that does not say). The Control Plane keeps CI per head.
+	Head string `json:"head,omitempty"`
 	// Stale says part of the view (CI or merge state) could not be refreshed on this read and is
 	// what an earlier read saw.
 	Stale bool `json:"stale,omitempty"`

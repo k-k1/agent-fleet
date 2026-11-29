@@ -400,7 +400,7 @@ done:
 // the answer, which is unknown and never "mergeable"; a false that is not "dirty" (blocked by
 // something other than a conflict) is not a conflict either.
 func ghOpenView(pr ghPull, checks ViewChecks) *SubjectView {
-	v := &SubjectView{Title: pr.Title, State: ViewOpen, Merge: MergeUnknown, Checks: checks}
+	v := &SubjectView{Title: pr.Title, State: ViewOpen, Merge: MergeUnknown, Checks: checks, Head: pr.Head.SHA}
 	if pr.Draft {
 		v.State = ViewDraft
 	}

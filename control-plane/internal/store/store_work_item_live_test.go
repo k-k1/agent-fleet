@@ -752,3 +752,21 @@ func TestWorkItemClearedValueLosesToAConfirmedOneOfAnotherQuery(t *testing.T) {
 		})
 	}
 }
+
+// #5503: a read that does not see labels (the watch source's) keeps the stored ones.
+func TestWorkItemLiveKeepLabels(t *testing.T) {
+	for keep, want := range map[bool]string{true: "needs-live-run", false: ""} {
+		eachLiveFixture(t, func(t *testing.T, f liveFixture) {
+			w := f.row("a", "q1", "pr", livePR, t0)
+			w.Labels, w.LabelColors = "needs-live-run", `{"needs-live-run":"fbca04"}`
+			f.replace("q1", w)
+			if _, err := f.st.UpdateWorkItemsLive(context.Background(), f.mid, "github", livePR,
+				WorkItemLive{Title: "watched", State: "open", KeepLabels: keep, KeepChecks: true, KeepMergeable: true}, t0.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+			if got := f.byQuery()["q1 "+livePR]; got.Title != "watched" || got.Labels != want {
+				t.Fatalf("keep=%v: row = %+v, want title watched, labels %q", keep, got, want)
+			}
+		})
+	}
+}

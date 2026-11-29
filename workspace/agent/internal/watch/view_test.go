@@ -36,7 +36,7 @@ func TestGitHubViewFromTheReadsThePollAlreadyMakes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &SubjectView{Title: "Add the thing", State: ViewOpen, Merge: MergeMergeable,
+	want := &SubjectView{Title: "Add the thing", State: ViewOpen, Merge: MergeMergeable, Head: "abc1234def",
 		Checks: ViewChecks{State: ChecksRunning, Total: 4, Pending: 2, Failed: 1}}
 	if !reflect.DeepEqual(hint.View, want) {
 		t.Fatalf("view = %+v, want %+v", hint.View, want)
