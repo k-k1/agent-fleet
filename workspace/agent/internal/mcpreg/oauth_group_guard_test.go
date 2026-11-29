@@ -204,3 +204,37 @@ func TestDisconnectWithoutADigestKeepsTodaysBehaviour(t *testing.T) {
 		t.Fatalf("%+v, %v", res, err)
 	}
 }
+
+// A guarded disconnect of the group ends the group's sign-ins only: a sign-in of this server's own
+// that the member confirmed in another tab survives it and can complete, while the group's pending
+// one (started from another member) is gone. Without a digest the server's sign-ins end as before.
+func TestGuardedDisconnectEndsOnlyTheGroupsSignIns(t *testing.T) {
+	for _, guarded := range []bool{true, false} {
+		resetOAuthState(t)
+		f := newASFake(t, nil)
+		seen := twoOfAGroup(t, f)
+		signInVia(t, f, "t-a")
+		alone := startReq(func(r *StartRequest) { r.GrantGroup, r.Alone = seen, true })
+		mustStart(t, "t-a", alone)
+		shared := startReq(func(r *StartRequest) { r.GrantGroup = seen })
+		mustStart(t, "t-a", shared)
+		want := ""
+		if guarded {
+			want = seen
+		}
+		if _, err := DisconnectOAuthIn(context.Background(), "t-a", want); err != nil {
+			t.Fatal(err)
+		}
+		_, errB := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: shared.State, Code: "c", Iss: f.url("")})
+		if errB == nil {
+			t.Fatalf("guarded=%v: the group's pending sign-in completed after the disconnect", guarded)
+		}
+		_, errA := CompleteOAuth(context.Background(), "t-a", CompleteRequest{State: alone.State, Code: "c", Iss: f.url("")})
+		if guarded && (errA != nil || grantCount(t) != 1 || currentGrant("t-a").Group != "") {
+			t.Fatalf("the confirmed alone sign-in did not survive: %v, %d grants", errA, grantCount(t))
+		}
+		if !guarded && errA == nil {
+			t.Fatal("an unguarded disconnect left the server's pending sign-in open")
+		}
+	}
+}

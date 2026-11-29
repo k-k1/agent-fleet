@@ -826,7 +826,8 @@ func TestMCPClientOAuthRefusesAMalformedGrantGroupGuard(t *testing.T) {
 		}
 	}
 	for name, body := range map[string]string{
-		"oversized, valid prefix": `{"grantGroup":"abc","scope":"` + strings.Repeat("a", 5<<10) + `"}`,
+		// Complete JSON by the 4 KiB mark, with more after it: only the size check refuses this.
+		"oversized, valid prefix": `{"grantGroup":"abc"}` + strings.Repeat(" ", 5<<10) + `{"x":1}`,
 		"alone without a digest":  `{"alone":true}`,
 		"digest too long":         `{"grantGroup":"` + strings.Repeat("a", 129) + `"}`,
 	} {
@@ -846,5 +847,40 @@ func TestMCPClientOAuthRefusesAMalformedGrantGroupGuard(t *testing.T) {
 	}
 	if st := f.alice.agent.callsTo("/oauth/start"); len(st) != 1 || !strings.Contains(st[0].raw, `"alone":true`) {
 		t.Errorf("alone not passed on: %+v", st)
+	}
+}
+
+// The Agent's grant_group_changed at the callback reaches the Console as its own reason (the group
+// changed while the sign-in was open), not as a generic failure.
+func TestMCPClientOAuthCallbackRelaysGrantGroupChanged(t *testing.T) {
+	t.Parallel()
+	f := newMCPClientFixture(t)
+	_, state := f.start(t, f.alice, `{"grantGroup":"abc"}`)
+	f.alice.agent.callbackStatus = 409
+	f.alice.agent.callbackBody = `{"error":{"code":"grant_group_changed","message":"moved"}}`
+	loc := mcpClientLocation(t, f.callback(t, f.alice.session, "code=c&state="+state))
+	if loc.Query().Get("mcp_oauth") != "failed" || loc.Query().Get("reason") != "grant_group_changed" {
+		t.Errorf("Location = %s", loc)
+	}
+}
+
+// A guarded disconnect ends the group's sign-ins, which the Agent has dropped; the member's other
+// open sign-ins (here the row of this server) are not removed from the CP, as an unguarded one does.
+func TestMCPClientOAuthGuardedDisconnectKeepsTheServersOpenSignIns(t *testing.T) {
+	t.Parallel()
+	f := newMCPClientFixture(t)
+	_, kept := f.start(t, f.alice, `{"grantGroup":"abc","alone":true}`)
+	if w := f.disconnect(f.alice, "?grantGroup=abc"); w.Code != 200 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if _, ok, _, _ := f.st.TakeMCPClientOAuthState(context.Background(), kept, time.Now().Unix()); !ok {
+		t.Error("a guarded disconnect removed the server's other open sign-in")
+	}
+	_, dropped := f.start(t, f.alice, ``)
+	if w := f.disconnect(f.alice, ""); w.Code != 200 {
+		t.Fatalf("%d", w.Code)
+	}
+	if _, ok, _, _ := f.st.TakeMCPClientOAuthState(context.Background(), dropped, time.Now().Unix()); ok {
+		t.Error("an unguarded disconnect left an open sign-in")
 	}
 }

@@ -118,7 +118,8 @@ vi.mock("../../../core/api/client.ts", async (importActual) => ({
   },
 }));
 vi.mock("../../../ui/ToastProvider.tsx", () => ({ useToast: () => (m: string) => void toasts.push(m) }));
-vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => true }));
+const confirmState = vi.hoisted(() => ({ answer: true }));
+vi.mock("../../../ui/ConfirmProvider.tsx", () => ({ useConfirm: () => async () => confirmState.answer }));
 
 const { announceSignInDone } = await import("./mcpOAuthSignal.ts");
 const { McpTab, McpTabForMember } = await import("./McpTab.tsx");
@@ -138,6 +139,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   fake = { servers: [def("a"), def("b"), def("solo", { group: "" })], granted: false, covers: [], reads: [], calls: [], tenantFetchedAt: 100, hold: {}, startNeedsClient: false, connectedAt: 1, pendingReg: false, throwFor: [], refusals: {}, stepUps: {}, probe: { ok: false, toolCount: 0, elapsedMs: 5, error: "OAuth required", oauth: { required: true, servers: [] } } };
   toasts.length = 0;
+  confirmState.answer = true;
   vi.stubGlobal("open", vi.fn(() => tab));
   setLocale("en");
   useWorkspaceStore.setState({ state: "running" } as never);
@@ -312,6 +314,52 @@ describe("the group on screen is the one acted on", () => {
     expect(sent).toHaveLength(2);
     expect(sent[0]!.body.alone).toBeUndefined();
     expect(sent[1]!.body).toMatchObject({ alone: true, grantGroup: "grp-g1" });
+  });
+
+  it("cancelling the offer to sign in alone starts nothing", async () => {
+    await mount();
+    fake.startRefusal = "shared_signin_unavailable";
+    confirmState.answer = false;
+    await click(button(groupPanel(), "Sign in"));
+    expect(starts()).toHaveLength(1);
+  });
+
+  const typeClientId = async () => {
+    const inputs = q('[data-testid="mcp-oauth-client"] input');
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(inputs[0], "my-client");
+      inputs[0]!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+
+  it("a confirmed sign-in alone that needs a client id asks on a form naming the row, then resumes alone with the same group", async () => {
+    await mount();
+    fake.startRefusal = "shared_signin_unavailable";
+    fake.startNeedsClient = true;
+    await click(button(groupPanel(), "Sign in"));
+    expect(starts()).toHaveLength(2);
+    const form = groupPanel().querySelector('[data-testid="mcp-oauth-client"]');
+    expect(form).toBeTruthy();
+    expect(groupPanel().querySelector('[data-testid="mcp-oauth-client-for"]')!.textContent).toContain("A");
+    await typeClientId();
+    await click(button(groupPanel(), "Save and sign in"));
+    expect(fake.calls.some((c) => c.method === "PUT")).toBe(true);
+    const sent = starts();
+    expect(sent).toHaveLength(3);
+    expect(sent[2]!.body).toMatchObject({ alone: true, grantGroup: "grp-g1" });
+  });
+
+  it("the resumed sign-in alone is refused when the group changed while the client id was being saved", async () => {
+    await mount();
+    fake.startRefusal = "shared_signin_unavailable";
+    fake.startNeedsClient = true;
+    await click(button(groupPanel(), "Sign in"));
+    await typeClientId();
+    fake.servers.find((x) => x.id === "a")!.group = "g2"; // a leaves g1 before the save returns
+    await click(button(groupPanel(), "Save and sign in"));
+    expect(starts()).toHaveLength(2);
+    expect(toasts.join("\n")).toContain("changed");
   });
 
   it("a start the Agent refuses with grant_group_changed opens no sign-in page and says so", async () => {

@@ -62,6 +62,9 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   const [busy, setBusy] = useState(false);
   // Set by a 409 client_id_needed: the issuer a client id has to be entered for.
   const [clientFor, setClientFor] = useState<string | null>(null);
+  // Set when the client-id form is for a sign-in of this server alone that the member confirmed on a
+  // group panel: what the resumed start keeps (the group digest they saw, the step-up scope).
+  const [aloneRetry, setAloneRetry] = useState<{ grantGroup: string; scope?: string } | null>(null);
   const seq = useRef(0);
   // True while a sign-in started from this tab has not been seen to finish: only then does a
   // window focus re-read the status (a row per OAuth server would otherwise read on every focus).
@@ -126,6 +129,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // previous one's client-id form: it was for that server.
   useEffect(() => {
     setClientFor(null);
+    setAloneRetry(null);
   }, [s.id]);
   // The board reads every server's status itself.
   useEffect(() => {
@@ -268,7 +272,11 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
           if (r.error.code === "client_id_needed" && r.error.issuer) {
             // A shared sign-in uses the tenant's client; the member's own client id belongs to one
             // server's own sign-in and is asked for on that server's panel only.
-            if (guardGroup) toast(tr("mcp.oauth_group_client_needed"));
+            // Only a confirmed sign-in of this server alone may ask for it, on this row's form.
+            if (guardGroup && opts.alone && shownGroup) {
+              setAloneRetry({ grantGroup: shownGroup, scope: opts.scope });
+              setClientFor(r.error.issuer);
+            } else if (guardGroup) toast(tr("mcp.oauth_group_client_needed"));
             else setClientFor(r.error.issuer);
             return;
           }
@@ -304,6 +312,13 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   const submitClient = useCallback(
     async (clientId: string, secret: string) => {
       if (!clientFor || inFlight.current) return;
+      if (aloneRetry && (!boardLoad || shownGroup !== aloneRetry.grantGroup)) {
+        // The group on screen is not the one the member confirmed this for.
+        setClientFor(null);
+        setAloneRetry(null);
+        toast(tr("mcp.oauth_group_changed"));
+        return;
+      }
       inFlight.current = true;
       const tab = openSignInTab(); // still inside the click: the save below would outlive it
       setBusy(true);
@@ -322,9 +337,22 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
         if (!saved || !alive.current) tab?.close();
       }
       if (!alive.current) return; // switched while the client id was being saved: not this member's sign-in
+      if (aloneRetry) {
+        // The save took time: the group may have moved. The start checks it again (signIn re-reads
+        // and sends the digest), and a different group than the confirmed one is refused here.
+        setAloneRetry(null);
+        const cur = boardLoad ? await boardLoad(s.id) : null;
+        if (!alive.current || cur?.grantGroup !== aloneRetry.grantGroup) {
+          tab?.close();
+          if (alive.current) toast(tr("mcp.oauth_group_changed"));
+          return;
+        }
+        await signIn({ scope: aloneRetry.scope, alone: true }, tab);
+        return;
+      }
       await signIn({}, tab); // the stored client id is first in the registration order
     },
-    [clientFor, s.id, signIn, toast, tr],
+    [clientFor, aloneRetry, boardLoad, shownGroup, s.id, signIn, toast, tr],
   );
 
   const disconnect = useCallback(async () => {
@@ -372,7 +400,7 @@ export function useOAuthFlow(s: McpServer, failedReturn?: OAuthReturn | null, gu
   // refused the client on its own error page, where it cannot redirect to us).
   const unfinished = status?.state !== "connected" && !!status?.pendingRegistration;
 
-  return { active, targets: s.targets, status, unfinished, statusErr, busy, clientFor, setClientFor, signIn, submitClient, disconnect, reload, cimdUnfinished, loading: !!board && !status && !statusErr };
+  return { active, targets: s.targets, status, unfinished, statusErr, busy, serverName: s.label || s.name, clientFor, setClientFor, aloneRetry, setAloneRetry, signIn, submitClient, disconnect, reload, cimdUnfinished, loading: !!board && !status && !statusErr };
 }
 
 export type OAuthFlow = ReturnType<typeof useOAuthFlow>;
@@ -544,18 +572,32 @@ export function OAuthPanel({ flow, group }: { flow: OAuthFlow; group?: OAuthGrou
           )}
         </div>
       )}
-      {clientFor && !group && <ClientIdForm issuer={clientFor} busy={busy} onSubmit={flow.submitClient} onCancel={() => flow.setClientFor(null)} />}
+      {clientFor && (!group || flow.aloneRetry) && (
+        <ClientIdForm
+          issuer={clientFor}
+          serverName={flow.aloneRetry ? flow.serverName : undefined}
+          busy={busy}
+          onSubmit={flow.submitClient}
+          onCancel={() => {
+            flow.setClientFor(null);
+            flow.setAloneRetry(null);
+          }}
+        />
+      )}
     </div>
   );
 }
 
 function ClientIdForm({
   issuer,
+  serverName,
   busy,
   onSubmit,
   onCancel,
 }: {
   issuer: string;
+  // Named when the form is for one server of a shared sign-in, signed in on its own.
+  serverName?: string;
   busy: boolean;
   onSubmit: (id: string, secret: string) => Promise<void>;
   onCancel: () => void;
@@ -566,6 +608,7 @@ function ClientIdForm({
   return (
     <div className="mcp-oauth-client" data-testid="mcp-oauth-client">
       <div className="mcp-oauth-state">{tr("mcp.oauth_client_title")}</div>
+      {serverName && <p className="ps-note" data-testid="mcp-oauth-client-for">{tr("mcp.oauth_client_for", { name: serverName })}</p>}
       <p className="ps-note">{tr("mcp.oauth_client_hint", { issuer })}</p>
       <input {...NO_AUTOFILL}
         className="cinput mono"

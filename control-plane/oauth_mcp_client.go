@@ -75,6 +75,7 @@ var mcpClientOAuthReasons = map[string]bool{
 	"state_unknown": true, "state_expired": true, "state_mismatch": true, "session": true,
 	"authorization_denied": true, "iss_mismatch": true, "iss_missing": true, "no_code": true,
 	"token_exchange_failed": true, "workspace_unreachable": true, "internal": true, "failed": true,
+	"grant_group_changed": true,
 }
 
 var mcpClientOAuthRegistrations = map[string]bool{"preregistered": true, "cimd": true, "dcr": true}
@@ -510,9 +511,14 @@ func (c config) handleMCPClientOAuthDisconnect(w http.ResponseWriter, r *http.Re
 		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_error", "unreadable answer from the workspace agent"})
 		return
 	}
-	// A sign-in still open in a browser tab must not complete after the disconnect.
-	if err := c.mgr.store.DeleteMCPClientOAuthStates(r.Context(), res.mv.MembershipID, serverID); err != nil {
-		log.Printf("mcp client oauth: drop open sign-ins: %v", err)
+	// A sign-in still open in a browser tab must not complete after the disconnect. A guarded one
+	// ends the group's sign-ins only, and the Agent has dropped those: the callbacks of the rows left
+	// here are refused by it, so the server's other open sign-ins (its own, confirmed in another tab)
+	// are not removed.
+	if guarded := r.URL.Query().Has("grantGroup"); !guarded {
+		if err := c.mgr.store.DeleteMCPClientOAuthStates(r.Context(), res.mv.MembershipID, serverID); err != nil {
+			log.Printf("mcp client oauth: drop open sign-ins: %v", err)
+		}
 	}
 	if out.HadGrant {
 		reason := ""

@@ -130,6 +130,9 @@ type disconnectOpt struct {
 	// guard runs once the sign-in locks are held, before anything is ended, revoked or deleted;
 	// its error aborts the disconnect.
 	guard func() error
+	// groupOnly ends only the group's sign-ins (its counter and its pending ones), leaving the
+	// server's other sign-ins, such as an alone one open in another tab, untouched.
+	groupOnly bool
 }
 
 // lockAll takes the locks of keys in sorted order, each once, and returns their release.
@@ -913,9 +916,9 @@ func DisconnectOAuthIn(ctx context.Context, serverID, wantGroup string) (res Dis
 	if disconnectSelected != nil {
 		disconnectSelected()
 	}
-	return disconnectWhere(ctx, serverID, group, func(g *secrets.MCPOAuthGrant) bool {
+	return disconnectWhere(ctx, serverID, confirmed, func(g *secrets.MCPOAuthGrant) bool {
 		return g.Group == confirmed && grantApplies(g, d)
-	}, disconnectOpt{guard: func() error {
+	}, disconnectOpt{groupOnly: true, guard: func() error {
 		data, reg, now, err := grantLoad(serverID)
 		if err != nil {
 			return err
@@ -980,8 +983,16 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 			return res, errors.New("mcp oauth: the sign-in changed while disconnecting")
 		}
 	}
-	countEnd(serverID, group)
-	dropPendingFor(serverID, group)
+	endSignIns := func() {
+		if o.groupOnly {
+			countEndGroup(group)
+			dropPendingGroup(group)
+			return
+		}
+		countEnd(serverID, group)
+		dropPendingFor(serverID, group)
+	}
+	endSignIns()
 	if len(found) == 0 {
 		return res, nil
 	}
@@ -1033,7 +1044,11 @@ func disconnectWhere(ctx context.Context, serverID, group string, match func(*se
 		res.Revoked = res.Revoked && revoked
 	}
 	// A sign-in still open in a browser tab must not bring the grant back after this.
-	dropPendingFor(serverID, group)
+	if o.groupOnly {
+		dropPendingGroup(group)
+	} else {
+		dropPendingFor(serverID, group)
+	}
 	err := updateGrantSecrets(func(s *secrets.Data) error {
 		kept := s.MCPOAuth[:0]
 		for _, o := range s.MCPOAuth {
@@ -1090,6 +1105,23 @@ func countEnd(serverID, group string) {
 	ends[serverLockKey(serverID)]++
 	if group != "" {
 		ends[signInLockKey(serverID, group)]++
+	}
+}
+
+func countEndGroup(group string) {
+	endsMu.Lock()
+	defer endsMu.Unlock()
+	ends[signInLockKey("", group)]++
+}
+
+// dropPendingGroup ends the sign-ins in flight for group, whichever server began them.
+func dropPendingGroup(group string) {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	for k, p := range pendingAuths {
+		if p.group == group {
+			delete(pendingAuths, k)
+		}
 	}
 }
 
