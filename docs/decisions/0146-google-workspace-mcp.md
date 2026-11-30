@@ -118,6 +118,11 @@ always need approval are then absent instead of failing with `-32021`. When deci
 preset rewrites them to `/mcp/v1`; that changes the URL, so per 0119 the grant follows the set
 change of decision 4 rather than ending.
 
+Addendum (#5552): after decision 6 shipped, the preset still writes `/mcp/v1self` for the services that
+offer it (People API and Google Classroom stay on `/mcp/v1`) and creates every definition with
+`elicitation: relay`, because Google asks for confirmation on v1self too, before
+reading an external user's content. Moving to `/mcp/v1` remains a separate decision.
+
 ### 6. The relay answers elicitation, and only a person can say yes (#5174)
 
 For definitions flagged `elicitation: relay` (the preset sets it), the relay parses JSON-RPC:

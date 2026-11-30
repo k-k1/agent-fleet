@@ -134,6 +134,10 @@ func (b workspaceMCPRequest) definitions() ([]mcpServerBody, *APIError) {
 			Name: service.Name, Label: service.Label, URL: service.URL, Transport: "http",
 			Targets: mcpTargets{Assistant: true, Session: true}, Enabled: true,
 			Auth: mcpAuthOAuth, OAuthClient: client, Scopes: selectedScopes, GroupLabel: &presetLabel,
+			// Google asks for confirmation on /mcp/v1self too (reads of an external user's content):
+			// without the relay the CLI shows its own form in a terminal, or a Managed session's CLI
+			// answers "cancel" and nobody is asked (ADR 0146 decision 6).
+			Elicitation: mcpElicitationRelay,
 		})
 	}
 	if len(defs) != len(b.Services) {
@@ -237,6 +241,7 @@ func (a ServerAPI) AdminCreateWorkspacePreset(w http.ResponseWriter, r *http.Req
 		row.Name, row.Label, row.URL, row.Transport = def.Name, def.Label, def.URL, def.Transport
 		row.Targets, row.Enabled, row.Auth, row.OAuthScopes = joinTargets(def.Targets), def.Enabled, def.Auth, joinScopes(def.Scopes)
 		row.GroupLabel = *def.GroupLabel
+		row.Elicitation = def.Elicitation
 		row.CreatedBy, row.CreatedAt, row.UpdatedAt = ident.Email, now, now
 		rows = append(rows, row)
 	}
