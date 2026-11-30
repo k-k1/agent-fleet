@@ -3,6 +3,7 @@ package msp_test
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -235,8 +236,9 @@ func TestCallRefusedOrNeverWrittenIsNotAckLost(t *testing.T) {
 	host.Handle(msp.MethodApprovalDecide, func(m msptest.Message) (any, *msp.Error) {
 		return nil, &msp.Error{Code: msp.ErrCodeApprovalNotFound, Message: "no such approval"}
 	})
-	if _, err := client.Call(msp.MethodApprovalDecide, map[string]any{}, 5*time.Second); err == nil || errors.Is(err, msp.ErrAckLost) {
-		t.Errorf("an error answer = %v, want an error that is not ErrAckLost", err)
+	_, err := client.Call(msp.MethodApprovalDecide, map[string]any{}, 5*time.Second)
+	if !msp.HasCode(err, msp.ErrCodeApprovalNotFound) || errors.Is(err, msp.ErrAckLost) {
+		t.Errorf("an error answer = %v, want the host's own error and not ErrAckLost", err)
 	}
 
 	host.Close()
@@ -245,7 +247,7 @@ func TestCallRefusedOrNeverWrittenIsNotAckLost(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Closed() never fired")
 	}
-	_, err := client.Call(msp.MethodUsageRead, nil, time.Second)
+	_, err = client.Call(msp.MethodUsageRead, nil, time.Second)
 	if !errors.Is(err, msp.ErrClosed) || errors.Is(err, msp.ErrAckLost) {
 		t.Errorf("a call on a closed connection = %v, want ErrClosed and not ErrAckLost", err)
 	}
@@ -280,6 +282,47 @@ func TestClosedConnectionFailsInflightCalls(t *testing.T) {
 	}
 	if _, err := client.Call(msp.MethodUsageRead, nil, time.Second); !errors.Is(err, msp.ErrClosed) {
 		t.Errorf("a call after close returned %v, want ErrClosed", err)
+	}
+}
+
+// failingWriter is a stdin whose Write is reached and fails, with some of the bytes accepted.
+type failingWriter struct {
+	n     int
+	err   error
+	calls int
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	w.calls++
+	return w.n, w.err
+}
+
+// A write that fails (EPIPE, a pipe cut inside a long frame) is the other half of the contract:
+// the original error comes back and it is not an unknown outcome, because the child never got a
+// whole request. This reaches the Write itself, which a connection closed before the call does not.
+func TestCallWriteFailureIsNotAckLost(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		n    int
+	}{{"nothing written", 0}, {"partial write", 5}} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stdoutW := io.Pipe() // stays open: the connection itself is alive
+			t.Cleanup(func() { stdoutW.Close() })
+			cause := errors.New("write |1: broken pipe")
+			w := &failingWriter{n: tc.n, err: cause}
+			client := msp.NewClient(w, stdout, msp.Handler{})
+
+			_, err := client.Call(msp.MethodTurnStart, map[string]any{}, 5*time.Second)
+			if w.calls == 0 {
+				t.Fatal("Write was never reached")
+			}
+			if !errors.Is(err, cause) {
+				t.Errorf("err = %v, want the write's own error", err)
+			}
+			if errors.Is(err, msp.ErrAckLost) {
+				t.Errorf("err = %v is tagged ErrAckLost though the write failed", err)
+			}
+		})
 	}
 }
 

@@ -280,8 +280,9 @@ var ErrTerminalRespond = errors.New("this terminal session cannot be answered by
 // runtime's acknowledgement (a timeout, or the connection closing first), so the input may
 // already be in the session. A driver wraps its own error with it only once the command is on
 // the wire; a failure before that stays plain, because nothing was delivered. runtimeFailure
-// answers it 502 delivery_unconfirmed, the code every sender already reads as "check the
-// session before sending again", where a plain runtime failure reads as a refusal.
+// answers it 502 delivery_unconfirmed, the code the CP's memo send and the Console's send
+// dialog already read as "check the session before sending again"; a plain runtime failure
+// reads as a refusal there.
 var ErrDeliveryUnconfirmed = errors.New("the input was written to the agent runtime but its acknowledgement did not arrive; it may already be in the session, so check before sending again")
 
 // QueueingSender is implemented by a handle whose Send can hold input behind a running turn.

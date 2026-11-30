@@ -263,8 +263,15 @@ func (c *Client) Call(method string, params any, timeout time.Duration) (json.Ra
 		defer t.Stop()
 		timer = t.C
 	}
-	// From here the request is on the child's stdin: every way out of the wait except its
-	// answer is an ErrAckLost.
+	return c.awaitAck(id, method, ch, timer)
+}
+
+// awaitAck waits for the answer to a request that is already on the child's stdin: every way out
+// of the wait except the answer itself is an ErrAckLost. An answer that was received before the
+// connection closed or the timer fired is the child's verdict and wins over either: select picks
+// among ready cases at random, and an explicit refusal read as "outcome unknown" would tell the
+// sender its text may be in the session when it is not.
+func (c *Client) awaitAck(id int64, method string, ch chan rpcResult, timer <-chan time.Time) (json.RawMessage, error) {
 	select {
 	case r := <-ch:
 		return r.result, ackLost(r.err)
@@ -277,10 +284,17 @@ func (c *Client) Call(method string, params any, timeout time.Duration) (json.Ra
 			return nil, ackLost(ErrClosed)
 		}
 	case <-timer:
+		// Off the pending map first: a response that deliver took before this lock is already in
+		// ch, and one that comes later finds nobody.
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		return nil, &ackLostError{fmt.Errorf("Muse Code が応答しません: %s", method)}
+		select {
+		case r := <-ch:
+			return r.result, ackLost(r.err)
+		default:
+			return nil, &ackLostError{fmt.Errorf("Muse Code が応答しません: %s", method)}
+		}
 	}
 }
 
