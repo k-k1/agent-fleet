@@ -23,8 +23,10 @@ vi.stubGlobal("window", {
 vi.stubGlobal("fetch", fetchMock);
 
 let push: typeof import("./events.ts");
+let setFoldScope: typeof import("../../lib/foldStore.ts")["setFoldScope"];
 beforeAll(async () => {
   push = await import("./events.ts");
+  ({ setFoldScope } = await import("../../lib/foldStore.ts"));
 });
 
 const enc = new TextEncoder();
@@ -139,6 +141,27 @@ describe("push events hub", () => {
     push.restartPush();
     await settle();
     expect(connects).toBe(2); // not called after unsubscribing
+  });
+
+  // A frame of the previous tenant must not land after the scope moved: the stream is dropped in
+  // the same tick, not when the App effect gets to restartPush.
+  it("drops the stream the moment the fold scope changes, so a late frame is not applied", async () => {
+    const sse = sseResponse();
+    fetchMock.mockResolvedValue(sse.res);
+    const got: unknown[] = [];
+    const un = push.onPush("sessions", (d) => got.push(d));
+    cleanup = push.startPushChannel();
+    await settle();
+    sse.enqueue(frame("sessions", { sessions: ["a1"] }));
+    await settle();
+    expect(got).toHaveLength(1);
+    const stamp = push.pushStamp("sessions");
+    setFoldScope({ tenant: "other" });
+    sse.enqueue(frame("sessions", { sessions: ["a2"] }));
+    await settle();
+    expect(got).toHaveLength(1);
+    expect(push.pushStamp("sessions")).toBe(stamp);
+    un();
   });
 
   it("isolates a throwing connect handler from the stream", async () => {

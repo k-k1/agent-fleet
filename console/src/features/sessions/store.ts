@@ -209,12 +209,22 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
  * (api/events — the poll is the fallback). Returns cleanup (StrictMode-safe). */
 export function startSessionsPolling(): () => void {
   const load = () => {
-    if (document.hidden || pushHealthy() || !wsRunning(useWorkspaceStore.getState().state)) return;
+    if (document.hidden || !wsRunning(useWorkspaceStore.getState().state)) return;
+    // A list asked for another scope keeps the Active view's folds inert, so a healthy push
+    // channel (which sends a frame only on a change) does not excuse the poll: a failed read
+    // after a switch would otherwise never be retried.
+    if (pushHealthy() && sessionListIsCurrent(useSessionsStore.getState().owner, foldScopeKey())) return;
     void useSessionsStore.getState().refresh();
   };
   load();
   const t = setInterval(load, 4000);
-  return () => clearInterval(t);
+  // A tenant or member switch, or a whoami that lands late, changes the scope without a tenant
+  // change the App effect would see: ask for the list of the new scope at once.
+  const unScope = subscribeFoldScope(() => void useSessionsStore.getState().refresh());
+  return () => {
+    clearInterval(t);
+    unScope();
+  };
 }
 
 /** True when the list on screen was asked for the scope the fold keys are in now. Right after a
@@ -224,5 +234,7 @@ export function startSessionsPolling(): () => void {
 export function useSessionListIsCurrent(): boolean {
   const scope = useSyncExternalStore(subscribeFoldScope, foldScopeKey);
   const owner = useSessionsStore((s) => s.owner);
-  return owner === null || owner === scope;
+  return sessionListIsCurrent(owner, scope);
 }
+
+export const sessionListIsCurrent = (owner: string | null, scope: string): boolean => owner === null || owner === scope;
