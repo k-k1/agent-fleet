@@ -865,14 +865,15 @@ func gitCheckoutNewBranch(dir, newBranch string) error {
 	return nil
 }
 
-// IsLinkedWorktree reports whether dir is a linked worktree (from `git worktree add`), as opposed
-// to a normal/main working copy. It is the rule the repo list and a session's place use
-// (LinkedWorktreeMain): read from the .git gitfile and commondir, so a worktree of a bare
-// repository or of a --separate-git-dir copy counts, whatever its common directory is called. No
-// git is run.
+// IsLinkedWorktree reports whether dir is a linked worktree (from `git worktree
+// add`), as opposed to a normal/main working copy. A linked worktree's git dir lives
+// under the parent's common dir (…/.git/worktrees/<name>).
 func IsLinkedWorktree(dir string) bool {
-	_, linked, _ := linkedWorktreeMain(dir, func(string) bool { return false })
-	return linked
+	out, err := Run(dir, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return false
+	}
+	return strings.Contains(filepath.ToSlash(out), "/.git/worktrees/")
 }
 
 // worktreeCreatedAt returns a linked worktree's creation time (RFC3339) from the
@@ -889,45 +890,13 @@ func worktreeCreatedAt(dir string) string {
 }
 
 // WorktreeParent returns the main working copy a linked worktree belongs to (the
-// directory holding the shared .git), so `git worktree remove` can be run from it. It is ""
-// when the worktree has no such copy (a bare repository, a --separate-git-dir copy; see
-// LinkedWorktreeMain) or git does not answer: a folder above the common directory would be
-// invented there. WorktreeRunDir is the location for running git against such a worktree.
+// directory holding the shared .git), so `git worktree remove` can be run from it.
 func WorktreeParent(dir string) string {
-	main, _ := LinkedWorktreeMain(dir, nil)
-	return main
-}
-
-// ErrWorktreeRunDirUnknown: git did not answer where the worktree's repository is.
-// ErrWorktreeNoWorkingCopy: the repository has no working copy of its own to run git from.
-var (
-	ErrWorktreeRunDirUnknown = errors.New("could not tell where this worktree's repository is")
-	ErrWorktreeNoWorkingCopy = errors.New("this worktree belongs to a repository without a working copy of its own (a bare repository or a separate git directory)")
-)
-
-// WorktreeRunDir is the directory to run repository-level git in (`git worktree remove`, `prune`,
-// `update-ref`), and to key a delete's mark by, for the linked worktree dir: its main working
-// copy, or the folder above a common directory called .git (git runs in it as a git directory, and
-// a restore finds the repository there). A common directory called anything else belongs to a
-// bare repository or a --separate-git-dir copy, which has no folder that stands for it: the
-// worktree is refused (ErrWorktreeNoWorkingCopy) rather than deleted from a place the trash, the
-// recreate flow and the delete marks do not know. Only files are read, apart from the bounded
-// ownership check of LinkedWorktreeMain.
-func WorktreeRunDir(dir string) (string, error) {
-	main, linked, answered := linkedWorktreeMain(dir, nil)
-	switch {
-	case !linked:
-		return "", fmt.Errorf("%s is not a linked worktree", dir)
-	case !answered:
-		return "", ErrWorktreeRunDirUnknown
-	case main != "":
-		return main, nil
+	out, err := Run(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return ""
 	}
-	common, _ := linkedCommonDir(dir)
-	if filepath.Base(common) == ".git" {
-		return filepath.Dir(common), nil
-	}
-	return "", ErrWorktreeNoWorkingCopy
+	return filepath.Dir(out) // …/repos/app/.git -> …/repos/app
 }
 
 // LinkedWorktreeMain reports whether dir is a linked worktree (`git worktree add`) and, when it
@@ -2327,16 +2296,17 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if linked {
-					var err error
-					if parent, err = WorktreeRunDir(dir); err != nil {
-						// Nothing can be removed from the right place: git did not answer (try
-						// again), or the repository has no folder to run from (never deletable here).
-						code := http.StatusServiceUnavailable
-						msg := err.Error() + ", so it was left as it is; try again in a moment"
-						if errors.Is(err, ErrWorktreeNoWorkingCopy) {
-							code, msg = http.StatusConflict, err.Error()+", so it was left as it is; remove it with `git worktree remove` in that repository"
-						}
-						httpx.WriteErr(w, code, "delete_failed", msg)
+					parent = WorktreeParent(dir)
+				}
+				if !linked && !svn && !linkOnly {
+					if _, foreign := linkedCommonDir(dir); foreign {
+						// A worktree of a repository with no working copy of its own (a bare
+						// repository, a --separate-git-dir copy not called .git): the git-dir
+						// substring rule above misses it, and the plain-copy branch would answer
+						// has_worktrees or remove the folder behind git's back. Nothing here knows
+						// where its trash entry or delete marks would live, so it is left as it is.
+						httpx.WriteErr(w, http.StatusConflict, "delete_failed",
+							"this worktree belongs to a repository without a working copy of its own (a bare repository or a separate git directory), so it was left as it is; remove it with `git worktree remove` in that repository")
 						return
 					}
 				}

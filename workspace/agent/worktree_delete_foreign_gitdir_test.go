@@ -30,8 +30,8 @@ func foreignGitDirEnv(t *testing.T) (home string, srv *httptest.Server) {
 }
 
 // A linked worktree whose repository has no working copy of its own (a bare repository, a
-// --separate-git-dir copy) is judged linked, as the repo list does, and refused with a clear
-// message: nothing here knows where its trash entry or its delete marks would live. Judged by the
+// --separate-git-dir copy not called .git) is recognised as the repo list does, by its gitfile
+// and commondir, and refused with a clear message: nothing here knows where its trash entry or its delete marks would live. Judged by the
 // "/.git/worktrees/" substring it took the plain-copy branch instead, and the Agent answered
 // has_worktrees or removed the folder behind git's back.
 func TestDeleteRefusesAWorktreeOfARepositoryWithoutAWorkingCopy(t *testing.T) {
@@ -64,9 +64,6 @@ func TestDeleteRefusesAWorktreeOfARepositoryWithoutAWorkingCopy(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home, srv := foreignGitDirEnv(t)
 			gitRun, wt := tc.layout(t, home)
-			if !gitx.IsLinkedWorktree(wt) {
-				t.Fatal("the fixture's worktree is not read as a linked worktree")
-			}
 			session.WriteMeta(session.Meta{Name: "aibare01", Dir: wt, Kind: session.KindClaude})
 			if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
 				t.Fatal(err)
@@ -138,7 +135,7 @@ func TestDeleteAndRestoreAWorktreeOfABareRepositoryCalledDotGit(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
 		t.Fatalf("the uncommitted file did not come back: %q, %v", got, err)
 	}
-	if m, _ := session.ReadMeta("aibare01"); m.Archived {
-		t.Fatal("the worktree's AI session is still on the shelf")
+	if m, ok := session.ReadMeta("aibare01"); !ok || m.Archived {
+		t.Fatalf("the worktree's AI session did not come back from the shelf: meta=%+v ok=%v", m, ok)
 	}
 }
