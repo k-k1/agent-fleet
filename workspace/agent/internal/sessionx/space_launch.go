@@ -9,65 +9,81 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
 
-// spaceLaunches counts the AI creates in flight per space, keyed by workingCopyKey. The busy test
-// reads published metas, and a create publishes its meta only after its process started, so
-// without this two creates reaching the same idle space at once both pass the test and two agents
-// end up editing the same files (#5577). The busy test and the reservation run under one lock, so
-// of two creates one sees the other's reservation.
+// spaceLaunches holds the AI creates in flight per space, keyed by the space's physical root
+// (launchRootKey). The busy test reads published metas, and a create publishes its meta only
+// after its process started, so without this two creates reaching the same idle space at once
+// both pass the test and two agents end up editing the same files (#5577).
+//
+// The lock covers the map alone. The busy test runs after this create's own entry is in, outside
+// the lock: a liveness probe can wait on tmux for seconds, and creates into other spaces must not
+// queue behind it. Entering first is what keeps that sound: a create that publishes keeps its
+// entry until after the publish, so a later create either meets the entry or reads the meta.
 var spaceLaunches = struct {
 	sync.Mutex
-	inFlight map[string]*spaceLaunch
-}{inFlight: map[string]*spaceLaunch{}}
+	inFlight map[string][]*spaceLaunch
+}{inFlight: map[string][]*spaceLaunch{}}
 
-// spaceLaunch is one space's creates in flight: how many, and who the earliest still held is,
-// for the refusal to name.
+// spaceLaunch is one create in flight; who names it in a refusal another create meets.
 type spaceLaunch struct {
-	count int
-	who   string
+	who string
 }
 
-// reserveSpaceLaunch reserves the space at dir for a create of an AI session, and answers the
+// launchRootKey is the physical root of the working copy a session with dir and subdir runs in,
+// by the rule its launch follows (sessionRootKey): with a subdir the path is Joined, which drops a
+// `link/..` lexically, and without one the raw dir is entered.
+func launchRootKey(dir, subdir string) string {
+	return sessionRootKey(session.Meta{Dir: dir, Subdir: subdir})
+}
+
+// reserveSpaceLaunch enters a create of an AI session into the space at root, and answers the
 // release to call once that create has published its meta or given up (safe more than once).
-// It first refuses, writing 409 space_busy, a space where an AI session is live (checkLive) or
-// another create is in flight (checkInFlight); a create that checks neither (allow_busy) only
-// reserves, so a checked create still sees it. who names this create in a refusal another create
-// meets.
-func reserveSpaceLaunch(w http.ResponseWriter, folder, dir string, checkLive, checkInFlight bool, who string) (func(), bool) {
-	key := workingCopyKey(dir)
+// It refuses, writing 409 space_busy and holding nothing, when checkInFlight is set and another
+// create is in flight there, or checkLive is set and an AI session is live there. A create that
+// checks neither only enters, so a checked create still meets it. folder names the space in the
+// refusal, who names this create in a refusal another create meets.
+func reserveSpaceLaunch(w http.ResponseWriter, folder, root string, checkLive, checkInFlight bool, who string) (func(), bool) {
+	me := &spaceLaunch{who: who}
 	spaceLaunches.Lock()
-	defer spaceLaunches.Unlock()
+	if held := spaceLaunches.inFlight[root]; checkInFlight && len(held) > 0 {
+		other := held[0].who
+		spaceLaunches.Unlock()
+		writeSpaceStarting(w, folder, other)
+		return nil, false
+	}
+	spaceLaunches.inFlight[root] = append(spaceLaunches.inFlight[root], me)
+	spaceLaunches.Unlock()
+	release := spaceLaunchRelease(root, me)
 	if checkLive {
-		if m, busy := spaceBusySession(dir); busy {
+		if m, busy := spaceBusySession(root); busy {
+			release()
 			writeSpaceBusy(w, folder, m)
 			return nil, false
 		}
 	}
-	if checkInFlight {
-		if cur := spaceLaunches.inFlight[key]; cur != nil {
-			writeSpaceStarting(w, folder, cur.who)
-			return nil, false
-		}
-	}
-	return reserveSpaceLaunchLocked(key, who), true
+	return release, true
 }
 
-// reserveSpaceLaunchLocked adds one create to the space at key. The caller holds spaceLaunches.
-func reserveSpaceLaunchLocked(key, who string) func() {
-	cur := spaceLaunches.inFlight[key]
-	if cur == nil {
-		cur = &spaceLaunch{who: who}
-		spaceLaunches.inFlight[key] = cur
-	}
-	cur.count++
+// spaceLaunchRelease removes me from the space at root, once however often it is called.
+func spaceLaunchRelease(root string, me *spaceLaunch) func() {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			spaceLaunches.Lock()
 			defer spaceLaunches.Unlock()
-			if cur.count--; cur.count == 0 && spaceLaunches.inFlight[key] == cur {
-				delete(spaceLaunches.inFlight, key)
+			held := spaceLaunches.inFlight[root]
+			for i, e := range held {
+				if e == me {
+					held = append(held[:i:i], held[i+1:]...)
+					break
+				}
+			}
+			if len(held) == 0 {
+				delete(spaceLaunches.inFlight, root)
+			} else {
+				spaceLaunches.inFlight[root] = held
 			}
 		})
 	}
@@ -96,12 +112,12 @@ func writeSpaceStarting(w http.ResponseWriter, folder, who string) {
 	}})
 }
 
-// subdirInSpace reports whether the subdir beneath the space at dir, symlinks followed, is still
-// inside that space. The busy and being-deleted tests look at the space, so a subdir that leads
-// out of it (a link to another space) would run an agent where neither test looked. A path that
-// cannot be resolved is not inside.
-func subdirInSpace(dir, subdir string) bool {
-	root := workingCopyKey(dir)
+// subdirInSpace reports whether the subdir beneath dir, symlinks followed, is still inside the
+// space whose physical root is root. The busy and being-deleted tests look at the space, so a
+// subdir that leads out of it (a link to another space) would run an agent where neither test
+// looked. The subdir is Joined as the launch Joins it. A path that cannot be resolved is not
+// inside.
+func subdirInSpace(root, dir, subdir string) bool {
 	real, err := filepath.EvalSymlinks(filepath.Join(dir, filepath.FromSlash(subdir)))
 	if err != nil {
 		return false
@@ -113,19 +129,52 @@ func subdirInSpace(dir, subdir string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
-// isSpaceDir reports whether dir is a space's root (session.PlaceSpace).
-func isSpaceDir(dir string) bool {
-	return PlaceOf(dir).Kind == session.PlaceSpace
+// reserveSpace is the end of stage 6 for a create whose working copy is a space: it enters this
+// create into the space (reserveSpaceLaunch), checking what the way the space was named calls
+// for. It runs once the subdir has been judged, so a subdir that leads out of the space is refused
+// as such rather than as space_busy. A create that made its space holds an entry already, a shell
+// is no second agent, and a dir that is no space has nothing to reserve.
+func (c *createRun) reserveSpace() bool {
+	if c.releaseSpace != nil || NormalizeKind(c.req.Kind) == session.KindShell {
+		return true
+	}
+	root := launchRootKey(c.req.Dir, c.subdir)
+	folder := spacex.FolderOf(root)
+	if folder == "" {
+		return true
+	}
+	spawned := c.spawnParent != ""
+	var checkLive, checkInFlight bool
+	if sp := c.req.Space; sp != nil {
+		if sp.Folder != "" {
+			folder = sp.Folder
+		}
+		checkLive = !spawned && !sp.AllowBusy
+		checkInFlight = checkLive || (spawned && !c.req.AllowSharedWorkingCopy)
+	} else {
+		// A create that names the space by dir is not held to the busy test (spaceBusySession), as
+		// before; it still enters, so a create naming the space by folder meets it.
+		checkInFlight = spawned && !c.req.AllowSharedWorkingCopy
+	}
+	release, ok := reserveSpaceLaunch(c.w, folder, root, checkLive, checkInFlight, spaceLaunchWho(c.title, c.req.Kind))
+	if !ok {
+		return false
+	}
+	c.releaseSpace = release
+	return true
 }
 
-// createSpaceReserved makes a new space and reserves it for this create in one step: the space is
-// listed from the moment its marker exists, and a checked create naming it by folder then has to
-// see this create in flight. Without the lock held across both, it could look in between.
-func createSpaceReserved(create func() (string, error), who string) (dir string, release func(), err error) {
-	spaceLaunches.Lock()
-	defer spaceLaunches.Unlock()
-	if dir, err = create(); err != nil {
-		return "", nil, err
+// reserveNewSpace enters a create into the space it has just made, without a check: nobody else
+// can have started there yet. It runs right after spacex.Create, not under one lock with it, so a
+// delete holding the spaces' own locks cannot stall creates into other spaces.
+func (c *createRun) reserveNewSpace(dir string) {
+	if NormalizeKind(c.req.Kind) == session.KindShell {
+		return
 	}
-	return dir, reserveSpaceLaunchLocked(workingCopyKey(dir), who), nil
+	root := launchRootKey(dir, "")
+	me := &spaceLaunch{who: spaceLaunchWho(c.title, c.req.Kind)}
+	spaceLaunches.Lock()
+	spaceLaunches.inFlight[root] = append(spaceLaunches.inFlight[root], me)
+	spaceLaunches.Unlock()
+	c.releaseSpace = spaceLaunchRelease(root, me)
 }

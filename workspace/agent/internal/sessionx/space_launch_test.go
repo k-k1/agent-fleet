@@ -40,11 +40,38 @@ func TestCreateInASpaceRefusesASubdirLinkedOutOfIt(t *testing.T) {
 	if err := os.Symlink(filepath.Join(sp.Dir, "notes"), filepath.Join(sp.Dir, "in")); err != nil {
 		t.Fatal(err)
 	}
+	alias := filepath.Join(p.home, "alias")
+	if err := os.Symlink(sp.Dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	// ~/spaces/link -> ~/elsewhere/child, and ~/elsewhere has a folder named like the space whose
+	// own "out" leads to the other space too.
+	elsewhere := filepath.Join(p.home, "elsewhere")
+	for _, d := range []string{filepath.Join(elsewhere, "child"), filepath.Join(elsewhere, sp.Folder)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(elsewhere, "child"), filepath.Join(spacex.Root(), "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other.Dir, filepath.Join(elsewhere, sp.Folder, "out")); err != nil {
+		t.Fatal(err)
+	}
+	// ~/elsewhere/up -> a plain folder in the spaces root, so `up/..` is the spaces root.
+	if err := os.MkdirAll(filepath.Join(spacex.Root(), "plain"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(spacex.Root(), "plain"), filepath.Join(elsewhere, "up")); err != nil {
+		t.Fatal(err)
+	}
 	// A busy space B is what the outward link would reach.
 	p.meta(session.Meta{Name: "busy", Kind: session.KindClaude, Dir: other.Dir, Origin: session.OriginUser})
-	sessionAliveFn = func(m session.Meta) bool { return m.Name == "busy" }
+	live := map[string]bool{"busy": true}
+	sessionAliveFn = func(m session.Meta) bool { return live[m.Name] }
 
-	for _, tc := range []struct {
+	// Concatenated, not Joined: Join would clean the `..` away before the code under test sees it.
+	cases := []struct {
 		name   string
 		body   map[string]any
 		status int
@@ -55,7 +82,14 @@ func TestCreateInASpaceRefusesASubdirLinkedOutOfIt(t *testing.T) {
 		{"outward link with allow_busy", map[string]any{"space": map[string]any{"folder": sp.Folder, "allow_busy": true}, "subdir": "out"}, http.StatusBadRequest},
 		{"plain folder by dir", map[string]any{"dir": sp.Dir, "subdir": "notes"}, http.StatusCreated},
 		{"outward link by dir", map[string]any{"dir": sp.Dir, "subdir": "out"}, http.StatusBadRequest},
-	} {
+		{"outward link by an alias of the space", map[string]any{"dir": alias, "subdir": "out"}, http.StatusBadRequest},
+		// The launch Joins dir and subdir, which drops `link/..`: this runs in the space's own "out".
+		{"outward link past link/.. into the space", map[string]any{"dir": spacex.Root() + "/link/../" + sp.Folder, "subdir": "out"}, http.StatusBadRequest},
+		// And this one runs in ~/elsewhere/<folder>/out, no space, though `up/..` resolves to the
+		// spaces root: a linked subdir there is the folder's own business, as before.
+		{"linked subdir past up/.. outside spaces", map[string]any{"dir": elsewhere + "/up/../" + sp.Folder, "subdir": "out"}, http.StatusCreated},
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			// Each create may leave a session; none of them makes the space busy here.
 			metas := len(session.ListMetas())
@@ -76,6 +110,14 @@ func TestCreateInASpaceRefusesASubdirLinkedOutOfIt(t *testing.T) {
 		})
 	}
 
+	// A busy space still answers the bad subdir first: "here anyway" would not make it valid.
+	p.meta(session.Meta{Name: "resident", Kind: session.KindClaude, Dir: sp.Dir, Origin: session.OriginUser})
+	live["resident"] = true
+	rec := p.post(map[string]any{"kind": "claude", "space": map[string]any{"folder": sp.Folder}, "subdir": "out"}, "")
+	if rec.Code != http.StatusBadRequest || spaceErrCode(t, rec.Body.Bytes()) != "bad_subdir" {
+		t.Fatalf("outward subdir in a busy space = %d %s, want 400 bad_subdir", rec.Code, rec.Body)
+	}
+
 	// Outside a space a subdir link is the working copy's own business, as before.
 	if err := os.Symlink(other.Dir, filepath.Join(p.repo, "out")); err != nil {
 		t.Fatal(err)
@@ -85,47 +127,92 @@ func TestCreateInASpaceRefusesASubdirLinkedOutOfIt(t *testing.T) {
 	}
 }
 
-// launchGate holds the launch of the first create that reaches it until released, so a second
-// create can arrive while the first is between its busy test and its meta's publication.
-type launchGate struct {
-	mu      sync.Mutex
-	held    bool
+// heldLaunch is one create whose launch is held until open, so other creates can arrive while it
+// is between its busy test and its meta's publication.
+type heldLaunch struct {
 	reached chan struct{}
 	release chan struct{}
+	fail    bool
+	once    sync.Once
 }
 
-func gateFirstLaunch(fail bool) *launchGate {
-	g := &launchGate{reached: make(chan struct{}), release: make(chan struct{})}
-	launchTmuxFn = func(session.Meta, bool) error {
-		g.mu.Lock()
-		first := !g.held
-		g.held = true
-		g.mu.Unlock()
-		if first {
-			close(g.reached)
-			<-g.release
-			if fail {
-				return errors.New("probe: launch refused")
-			}
+func (h *heldLaunch) open() { h.once.Do(func() { close(h.release) }) }
+
+// launchHolds holds the launch of every create whose title it was given; others launch at once.
+type launchHolds struct {
+	mu sync.Mutex
+	by map[string]*heldLaunch
+}
+
+func holdLaunches() *launchHolds {
+	h := &launchHolds{by: map[string]*heldLaunch{}}
+	launchTmuxFn = func(m session.Meta, _ bool) error {
+		h.mu.Lock()
+		hl := h.by[m.Title]
+		h.mu.Unlock()
+		if hl == nil {
+			return nil
+		}
+		close(hl.reached)
+		<-hl.release
+		if hl.fail {
+			return errors.New("probe: launch refused")
 		}
 		return nil
 	}
-	return g
+	return h
 }
 
-// startGated posts body in the background and waits until its launch is held.
-func startGated(t *testing.T, p *createProbe, g *launchGate, body map[string]any) <-chan *httptest.ResponseRecorder {
+// start posts body titled title in the background and waits until its launch is held. A cleanup
+// opens it and waits for the handler, so a test that fails meanwhile leaves no create behind.
+func (h *launchHolds) start(t *testing.T, p *createProbe, title string, fail bool, body map[string]any) (*heldLaunch, <-chan *httptest.ResponseRecorder) {
 	t.Helper()
+	hl := &heldLaunch{reached: make(chan struct{}), release: make(chan struct{}), fail: fail}
+	h.mu.Lock()
+	h.by[title] = hl
+	h.mu.Unlock()
+	body["title"] = title
 	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- p.post(body, "") }()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		done <- p.post(body, "")
+	}()
+	t.Cleanup(func() {
+		hl.open()
+		<-ended
+	})
 	select {
-	case <-g.reached:
+	case <-hl.reached:
 	case rec := <-done:
-		t.Fatalf("the first create ended before its launch: %d %s", rec.Code, rec.Body)
+		t.Fatalf("create %q ended before its launch: %d %s", title, rec.Code, rec.Body)
 	case <-time.After(10 * time.Second):
-		t.Fatal("the first create never reached its launch")
+		t.Fatalf("create %q never reached its launch", title)
 	}
-	return done
+	return hl, done
+}
+
+func wantSpaceBusy(t *testing.T, what string, rec *httptest.ResponseRecorder, display string) {
+	t.Helper()
+	var e struct {
+		Error struct{ Code, Message, Session, Display string } `json:"error"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &e)
+	if rec.Code != http.StatusConflict || e.Error.Code != "space_busy" {
+		t.Fatalf("%s = %d %s, want 409 space_busy", what, rec.Code, rec.Body)
+	}
+	if display != "" && (e.Error.Display != display || e.Error.Session != "" || !strings.Contains(e.Error.Message, display)) {
+		t.Fatalf("%s names %+v, want the create in flight %q", what, e.Error, display)
+	}
+}
+
+func wantNoSpaceLaunches(t *testing.T) {
+	t.Helper()
+	spaceLaunches.Lock()
+	defer spaceLaunches.Unlock()
+	if n := len(spaceLaunches.inFlight); n != 0 {
+		t.Fatalf("reservations left after every create ended: %v", spaceLaunches.inFlight)
+	}
 }
 
 // Two creates reaching one idle space at once: the one that arrives while the other is still
@@ -137,33 +224,25 @@ func TestConcurrentCreatesInOneSpace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := gateFirstLaunch(false)
+	h := holdLaunches()
 	space := map[string]any{"folder": sp.Folder}
-	done := startGated(t, p, g, map[string]any{"kind": "claude", "title": "First run", "space": space})
+	first, done := h.start(t, p, "First run", false, map[string]any{"kind": "claude", "space": space})
 
-	rec := p.post(map[string]any{"kind": "codex", "space": space}, "")
-	var e struct {
-		Error struct{ Code, Message, Session, Display string } `json:"error"`
-	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &e)
-	if rec.Code != http.StatusConflict || e.Error.Code != "space_busy" {
-		t.Fatalf("second create = %d %s, want 409 space_busy", rec.Code, rec.Body)
-	}
-	if e.Error.Display != "First run" || e.Error.Session != "" || !strings.Contains(e.Error.Message, "First run") {
-		t.Fatalf("refusal names %+v, want the create in flight titled First run", e.Error)
-	}
+	wantSpaceBusy(t, "second create", p.post(map[string]any{"kind": "codex", "space": space}, ""), "First run")
 	// A spawned child without the shared-copy opt-in meets the create in flight too.
-	if rec := p.post(spawn("parent1", map[string]any{"space": space}), ""); rec.Code != http.StatusConflict || spaceErrCode(t, rec.Body.Bytes()) != "space_busy" {
-		t.Fatalf("spawn next to a create in flight = %d %s, want 409 space_busy", rec.Code, rec.Body)
-	}
+	wantSpaceBusy(t, "spawn", p.post(spawn("parent1", map[string]any{"space": space}), ""), "First run")
 	if rec := p.post(map[string]any{"kind": "shell", "space": space}, ""); rec.Code != http.StatusCreated {
 		t.Fatalf("a shell next to a create in flight = %d %s, want 201", rec.Code, rec.Body)
 	}
 	if rec := p.post(map[string]any{"kind": "claude", "space": map[string]any{"folder": sp.Folder, "allow_busy": true}}, ""); rec.Code != http.StatusCreated {
 		t.Fatalf("allow_busy next to a create in flight = %d %s, want 201", rec.Code, rec.Body)
 	}
+	// A create that names the space by dir is not held to the busy test, as before.
+	if rec := p.post(map[string]any{"kind": "claude", "dir": sp.Dir}, ""); rec.Code != http.StatusCreated {
+		t.Fatalf("a create by dir next to a create in flight = %d %s, want 201", rec.Code, rec.Body)
+	}
 
-	close(g.release)
+	first.open()
 	if rec := <-done; rec.Code != http.StatusCreated {
 		t.Fatalf("first create = %d %s, want 201", rec.Code, rec.Body)
 	}
@@ -171,9 +250,54 @@ func TestConcurrentCreatesInOneSpace(t *testing.T) {
 	if rec := p.post(map[string]any{"kind": "codex", "space": space}, ""); rec.Code != http.StatusCreated {
 		t.Fatalf("create once the first was published = %d %s, want 201", rec.Code, rec.Body)
 	}
-	if n := len(spaceLaunches.inFlight); n != 0 {
-		t.Fatalf("reservations left after every create ended: %d", n)
+	wantNoSpaceLaunches(t)
+}
+
+// A create that names the space by dir, by its own path or by an alias, is still a create in
+// flight there: a create naming it by folder meanwhile is refused.
+func TestCreateByDirReservesTheSpace(t *testing.T) {
+	p := newCreateProbe(t)
+	sp, err := spacex.Create("shared")
+	if err != nil {
+		t.Fatal(err)
 	}
+	alias := filepath.Join(p.home, "alias")
+	if err := os.Symlink(sp.Dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	h := holdLaunches()
+	for _, dir := range []string{sp.Dir, alias} {
+		held, done := h.start(t, p, "By dir "+dir, false, map[string]any{"kind": "claude", "dir": dir})
+		wantSpaceBusy(t, "create by folder next to "+dir, p.post(map[string]any{"kind": "codex", "space": map[string]any{"folder": sp.Folder}}, ""), "By dir "+dir)
+		held.open()
+		if rec := <-done; rec.Code != http.StatusCreated {
+			t.Fatalf("create by %s = %d %s, want 201", dir, rec.Code, rec.Body)
+		}
+	}
+	wantNoSpaceLaunches(t)
+}
+
+// With several creates in flight, a refusal names one that is still in flight, not one that has
+// ended.
+func TestSpaceBusyNamesACreateStillInFlight(t *testing.T) {
+	p := newCreateProbe(t)
+	sp, err := spacex.Create("shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := holdLaunches()
+	first, firstDone := h.start(t, p, "First", true, map[string]any{"kind": "claude", "space": map[string]any{"folder": sp.Folder}})
+	second, secondDone := h.start(t, p, "Second", false, map[string]any{"kind": "claude", "space": map[string]any{"folder": sp.Folder, "allow_busy": true}})
+	first.open()
+	if rec := <-firstDone; rec.Code == http.StatusCreated {
+		t.Fatalf("first create = %d, want its launch to fail", rec.Code)
+	}
+	wantSpaceBusy(t, "create next to Second", p.post(map[string]any{"kind": "codex", "space": map[string]any{"folder": sp.Folder}}, ""), "Second")
+	second.open()
+	if rec := <-secondDone; rec.Code != http.StatusCreated {
+		t.Fatalf("second create = %d %s, want 201", rec.Code, rec.Body)
+	}
+	wantNoSpaceLaunches(t)
 }
 
 // A create that gives up after reserving the space leaves no reservation behind.
@@ -183,34 +307,96 @@ func TestFailedCreateReleasesTheSpace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := gateFirstLaunch(true)
+	h := holdLaunches()
 	space := map[string]any{"folder": sp.Folder}
-	done := startGated(t, p, g, map[string]any{"kind": "claude", "space": space})
-	close(g.release)
+	held, done := h.start(t, p, "Doomed", true, map[string]any{"kind": "claude", "space": space})
+	held.open()
 	if rec := <-done; rec.Code == http.StatusCreated {
 		t.Fatalf("first create = %d, want its launch to fail", rec.Code)
 	}
 	if rec := p.post(map[string]any{"kind": "claude", "space": space}, ""); rec.Code != http.StatusCreated {
 		t.Fatalf("create after a failed one = %d %s, want 201", rec.Code, rec.Body)
 	}
+	wantNoSpaceLaunches(t)
 }
 
-// A space this create just made is reserved from the moment it is listed: a create naming it by
-// folder while the maker is still launching is refused.
+// A space this create just made is reserved before its launch: a create naming it by folder while
+// the maker is still launching is refused.
 func TestCreateInANewSpaceReservesIt(t *testing.T) {
 	p := newCreateProbe(t)
-	g := gateFirstLaunch(false)
-	done := startGated(t, p, g, map[string]any{"kind": "claude", "space": map[string]any{"name": "fresh"}})
+	h := holdLaunches()
+	held, done := h.start(t, p, "Maker", false, map[string]any{"kind": "claude", "space": map[string]any{"name": "fresh"}})
 	sps, err := spacex.List()
 	if err != nil || len(sps) != 1 {
 		t.Fatalf("spaces = %+v, %v", sps, err)
 	}
-	rec := p.post(map[string]any{"kind": "claude", "space": map[string]any{"folder": sps[0].Folder}}, "")
-	if rec.Code != http.StatusConflict || spaceErrCode(t, rec.Body.Bytes()) != "space_busy" {
-		t.Fatalf("create in a space being started = %d %s, want 409 space_busy", rec.Code, rec.Body)
-	}
-	close(g.release)
+	wantSpaceBusy(t, "create in a space being started", p.post(map[string]any{"kind": "claude", "space": map[string]any{"folder": sps[0].Folder}}, ""), "Maker")
+	held.open()
 	if rec := <-done; rec.Code != http.StatusCreated {
 		t.Fatalf("first create = %d %s, want 201", rec.Code, rec.Body)
+	}
+	wantNoSpaceLaunches(t)
+}
+
+// The busy test of one space runs outside the reservation lock: a liveness probe stuck on a
+// session in space A does not hold up a create into space B.
+func TestSlowBusyTestDoesNotStallOtherSpaces(t *testing.T) {
+	p := newCreateProbe(t)
+	launchTmuxFn = func(session.Meta, bool) error { return nil }
+	a, err := spacex.Create("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := spacex.Create("b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.meta(session.Meta{Name: "slow", Kind: session.KindClaude, Dir: a.Dir, Origin: session.OriginUser})
+	probing, unstick := make(chan struct{}), make(chan struct{})
+	var probeOnce, unstickOnce sync.Once
+	sessionAliveFn = func(m session.Meta) bool {
+		if m.Name != "slow" {
+			return false
+		}
+		probeOnce.Do(func() { close(probing) })
+		<-unstick
+		return false
+	}
+	aDone := make(chan *httptest.ResponseRecorder, 1)
+	aEnded := make(chan struct{})
+	go func() {
+		defer close(aEnded)
+		aDone <- p.post(map[string]any{"kind": "claude", "space": map[string]any{"folder": a.Folder}}, "")
+	}()
+	t.Cleanup(func() {
+		unstickOnce.Do(func() { close(unstick) })
+		<-aEnded
+	})
+	select {
+	case <-probing:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the create into A never probed its session")
+	}
+	bDone := make(chan *httptest.ResponseRecorder, 1)
+	bEnded := make(chan struct{})
+	go func() {
+		defer close(bEnded)
+		bDone <- p.post(map[string]any{"kind": "claude", "space": map[string]any{"folder": b.Folder}}, "")
+	}()
+	t.Cleanup(func() {
+		unstickOnce.Do(func() { close(unstick) })
+		<-bEnded
+	})
+	select {
+	case rec := <-bDone:
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("create into B = %d %s, want 201", rec.Code, rec.Body)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the create into B waited for A's busy test")
+	}
+	unstickOnce.Do(func() { close(unstick) })
+	if rec := <-aDone; rec.Code != http.StatusCreated {
+		t.Fatalf("create into A = %d %s, want 201", rec.Code, rec.Body)
 	}
 }

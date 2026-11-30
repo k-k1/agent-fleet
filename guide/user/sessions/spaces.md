@@ -54,7 +54,7 @@ Work that goes on over several days stays in one space. Open **Place** and pick 
   is judged by the child-session rule instead, where `space.allow_busy` grants nothing
 - A session that is still being started in a space counts as running there: of two starts that reach the same space
   at the same moment, the second is asked (or refused) the same way. A start folder (`subdir`) inside a space has to
-  stay in that space: one that a link leads into another folder is refused
+  stay in that space: one that a link leads outside the space is refused
 
 Without a pick, each start makes a new space.
 
