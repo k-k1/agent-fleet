@@ -33,7 +33,7 @@ vi.mock("../repos/useQuickLaunch.ts", () => ({ useQuickLaunch: () => quickLaunch
 
 const { ActiveSection } = await import("./ActiveSection.tsx");
 const { ACTIVE_EXPANDED_KEY, ACTIVE_EXPANDED_MAX, ACTIVE_GROUPS_FOLDED_KEY, ACTIVE_GROUPS_OPENED_KEY } = await import("./store.ts");
-const { readFoldValue, setFoldScope, writeFoldValue } = await import("../../lib/foldStore.ts");
+const { foldScopeKey, readFoldValue, setFoldScope, writeFoldValue } = await import("../../lib/foldStore.ts");
 const { useLayoutStore } = await import("../../layout/store.ts");
 const { waitingSessions, sessionBadges } = await import("../../app/activity/badges.ts");
 const { queueScope, useQueueSettingsCache } = await import("../memo/queueSettingsCache.ts");
@@ -55,8 +55,9 @@ const flush = () =>
     await new Promise((r) => setTimeout(r, 5));
   });
 
-async function render(sessions: Session[]): Promise<void> {
-  useSessionsStore.setState({ sessions });
+// `owner` defaults to the scope now, as a list that has just been fetched for it.
+async function render(sessions: Session[], owner: string | null = foldScopeKey()): Promise<void> {
+  useSessionsStore.setState({ sessions, owner });
   await act(async () => {
     root!.render(
       <ToastProvider>
@@ -264,19 +265,62 @@ describe("ActiveSection", () => {
     writeFoldValue(ACTIVE_EXPANDED_KEY, JSON.stringify(["q"]));
     await act(async () => setFoldScope({ tenant: "t1" }));
     // The switch: the scope changes at once, the session list a moment later. Until then the
-    // previous tenant's rows are on screen, and a fold pressed on one must not cost this
-    // tenant what it had open.
+    // previous tenant's rows are on screen, and a fold pressed on one changes nothing stored.
     await act(async () => setFoldScope({ tenant: "t2" }));
     expect(cards()).toEqual(["p"]);
     await act(async () => host.querySelector<HTMLButtonElement>(".ovw-fold")!.click());
-    expect(stored()).toEqual(["q", "p"]);
-    await act(async () => host.querySelector<HTMLButtonElement>(".ovw-fold")!.click());
     expect(stored()).toEqual(["q"]);
+    expect(cards()).toEqual(["p"]);
     await render([sess("q", { repo: "app" }), sess("d1", { repo: "app", originSession: "q" })]);
     expect(cards()).toEqual(["q", "d1"]);
     await act(async () => setFoldScope({ tenant: "t1" }));
     await render(family);
     expect(cards()).toEqual(["p", "c1"]);
+  });
+
+  it("a fold pressed on the previous tenant's row leaves a full list of the new tenant alone", async () => {
+    const stored = () => JSON.parse(readFoldValue(ACTIVE_EXPANDED_KEY) || "[]") as string[];
+    const full = Array.from({ length: ACTIVE_EXPANDED_MAX }, (_, i) => "n" + i);
+    await render([sess("p", { repo: "app" }), sess("c1", { repo: "app", originSession: "p" })]);
+    await act(async () => setFoldScope({ tenant: "t2" }));
+    writeFoldValue(ACTIVE_EXPANDED_KEY, JSON.stringify(full));
+    await act(async () => setFoldScope({ tenant: "t1" }));
+    await act(async () => setFoldScope({ tenant: "t2" }));
+    // Control: before the fix this appended "p" and dropped "n0".
+    await act(async () => host.querySelector<HTMLButtonElement>(".ovw-fold")!.click());
+    expect(stored()).toEqual(full);
+    // The new tenant's list arrives: the same control works again.
+    await render([sess("n5", { repo: "app" }), sess("m1", { repo: "app", originSession: "n5" })]);
+    await act(async () => host.querySelector<HTMLButtonElement>(".ovw-fold")!.click());
+    expect(stored()).toEqual(full.filter((n) => n !== "n5"));
+  });
+
+  it("works on first load and after a poll that returns the same list", async () => {
+    const stored = () => JSON.parse(readFoldValue(ACTIVE_EXPANDED_KEY) || "[]") as string[];
+    const family = [sess("p", { repo: "app" }), sess("c1", { repo: "app", originSession: "p" })];
+    // Nothing has arrived yet: no stamp, and nothing is held back.
+    await render(family, null);
+    await act(async () => host.querySelector<HTMLButtonElement>(".ovw-fold")!.click());
+    expect(stored()).toEqual(["p"]);
+    await act(async () => host.querySelector<HTMLButtonElement>(".ovw-fold")!.click());
+    // The scope moves, then the poll answers with a list that serializes the same: the rows keep
+    // their identity (applyList publishes nothing) and the control still has to come back.
+    await act(async () => useSessionsStore.getState().applyList(family));
+    const rows = useSessionsStore.getState().sessions;
+    await act(async () => setFoldScope({ tenant: "t2" }));
+    await act(async () => host.querySelector<HTMLButtonElement>(".ovw-fold")!.click());
+    expect(stored()).toEqual([]);
+    await act(async () => useSessionsStore.getState().applyList(family));
+    expect(useSessionsStore.getState().sessions).toBe(rows);
+    await act(async () => host.querySelector<HTMLButtonElement>(".ovw-fold")!.click());
+    expect(stored()).toEqual(["p"]);
+    // A scope set late (whoami): the list stamped under the old user is inert until the next one.
+    await act(async () => setFoldScope({ user: "u2" }));
+    await act(async () => host.querySelector<HTMLButtonElement>(".ovw-fold")!.click());
+    expect(stored()).toEqual([]);
+    await act(async () => useSessionsStore.getState().applyList(family));
+    await act(async () => host.querySelector<HTMLButtonElement>(".ovw-fold")!.click());
+    expect(stored()).toEqual(["p"]);
   });
 
   it("a middle click or a key on the fold button does not open the session", async () => {
@@ -295,6 +339,23 @@ describe("ActiveSection", () => {
     const two = () => [sess("a", { repo: "app" }), sess("w", { repo: "app", state: "question" }), sess("sp", { space: "q3-abcdef" })];
     const headBtn = (key: string) => host.querySelector<HTMLButtonElement>(`[data-active-group="${key}"] .act-gfold`)!;
     const storedFolded = () => JSON.parse(readFoldValue(ACTIVE_GROUPS_FOLDED_KEY) || "[]") as string[];
+
+    it("a heading pressed on the previous tenant's list during a switch changes nothing stored", async () => {
+      const opened = () => JSON.parse(readFoldValue(ACTIVE_GROUPS_OPENED_KEY) || "[]") as string[];
+      await render([...two(), sess("run", { origin: "queue" })]);
+      await act(async () => setFoldScope({ tenant: "t2" }));
+      writeFoldValue(ACTIVE_GROUPS_FOLDED_KEY, JSON.stringify(["o:"]));
+      await act(async () => setFoldScope({ tenant: "t1" }));
+      await act(async () => setFoldScope({ tenant: "t2" }));
+      // Both kinds of heading: an ordinary group stores FOLDED keys, an unattended one OPENED keys.
+      await act(async () => headBtn("r:github.com/acme/app").click());
+      await act(async () => headBtn("u:autorun").click());
+      expect(storedFolded()).toEqual(["o:"]);
+      expect(opened()).toEqual([]);
+      await render([sess("x", { repo: "app" })]);
+      await act(async () => headBtn("r:github.com/acme/app").click());
+      expect(storedFolded()).toEqual(["o:", "r:github.com/acme/app"]);
+    });
 
     it("starts open, folds on the heading button, and keeps the counts on the folded heading", async () => {
       await render(two());

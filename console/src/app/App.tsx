@@ -506,6 +506,9 @@ export function App() {
     // The member's UI state is keyed by (user, tenant): a whoami that resolves late moves that key
     // without a tenant change, and the answer the boot load got under the old key was dropped.
     void useUIStateStore.getState().load();
+    // The session list on screen was asked for the previous fold scope, which keeps the Active
+    // view's folds inert until a list arrives; the push channel's poll stands down, so ask now.
+    void useSessionsStore.getState().refresh();
     // A whoami that failed at boot, or a user change inside one tenant, moves the owner without
     // a tenant change, so the per-tenant effect above never re-applied the look.
     applyTenantAppearance();
