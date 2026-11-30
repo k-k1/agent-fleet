@@ -258,6 +258,20 @@ describe("Start hub — seeded by a session that runs in a space", () => {
     expect(profileReads() - before).toBe(1); // the form was remounted for the new opening, not twice
   });
 
+  it("drops a space continuation's place when the tenant switches under an open hub", async () => {
+    seedFromSpaceSession();
+    await openHub();
+    expect(chip().disabled).toBe(true);
+    await act(async () => {
+      // What the inbox does on a tenant switch: the seed goes, and no start request is made.
+      useTenantStore.setState({ tenant: "other-tenant" });
+      useLaunchSeed.getState().clear();
+    });
+    await settle();
+    expect(head(t("start.sec_repo")).disabled).toBe(false);
+    expect(chip().textContent).toContain(t("start.place_new_space"));
+  });
+
   it("keeps the place of the continuation: another space or a new one cannot be picked, even once that space is gone", async () => {
     seedFromSpaceSession();
     await openHub();
@@ -416,6 +430,48 @@ describe("Start hub — seeded by a session that runs in a space", () => {
       await settle();
       expect(useLaunchTarget.getState().target).toMatchObject({ name: "other" });
       expect(useLaunchSeed.getState().prompt).toBe("本文B");
+    });
+
+    it("keeps the hub under a dialog opened from it when the older launch succeeds late", async () => {
+      let answerA!: (v: unknown) => void;
+      await openHub("repo");
+      await typeInto(hubBox(), "本文A");
+      await click([...document.querySelectorAll<HTMLButtonElement>(".start-row")].find((b) => b.textContent?.includes("app"))!);
+      apiPost.mockImplementationOnce((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (answerA = r)) : Promise.resolve({})));
+      await act(async () => {
+        lastBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      });
+      await settle();
+      expect(createCalls()).toHaveLength(1); // A is in flight
+      await act(async () => useLaunchTarget.getState().open(repoB));
+      await settle();
+      await act(async () => answerA({ name: "space-A" }));
+      await settle();
+      expect(useLaunchTarget.getState().target).toMatchObject({ name: "other" });
+      expect(hubBox()).not.toBeNull(); // the hub was not closed by the replaced dialog's launch
+    });
+
+    it.each([
+      ["another repository", repoB],
+      ["the same repository", repoA],
+    ] as const)("leaves %s's replacing dialog usable (not locked by the older launch) and able to send", async (_n, next) => {
+      let answerA!: (v: unknown) => void;
+      await startA((r) => (answerA = r));
+      await act(async () => {
+        useLaunchSeed.getState().set("本文B", "題B", "", "");
+        useLaunchTarget.getState().open(next);
+      });
+      await settle();
+      expect(lastBox().value).toBe("本文B"); // a form of its own, not the older one carried over
+      await act(async () => answerA({ name: "space-A" }));
+      await settle();
+      expect(document.querySelector(".ui-modal[inert]")).toBeNull();
+      await act(async () => {
+        lastBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      });
+      await settle();
+      expect(createCalls()).toHaveLength(2);
+      expect(useLaunchTarget.getState().target).toBeNull(); // B's own success closes it
     });
   });
 

@@ -89,8 +89,14 @@ export function StartHost() {
   // The space and title the opening was seeded with are taken in the same state update as its
   // tick. Read live from the seed, they changed a render before the tick did, and the form
   // mounted once for the new seed under the old opening and again under the new one.
-  const [opening, setOpening] = useState({ tick: startTick, space: "", title: "" });
-  const { tick: opened, space: seedSpace, title: openingTitle } = opening;
+  const [opening, setOpening] = useState({ tick: startTick, space: "", title: "", scope });
+  // The seed this opening took belongs to the scope it was taken in: a tenant or account switch
+  // clears the seed without a start request, and the hub must not stay locked to a space of the
+  // previous tenant.
+  const sameScope = opening.scope === scope;
+  const { tick: opened } = opening;
+  const seedSpace = sameScope ? opening.space : "";
+  const openingTitle = sameScope ? opening.title : "";
   const openedRef = useRef(opened);
   // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
   // rendered with, so a launch that answers after a newer opening restarted the draft finds the
@@ -113,7 +119,7 @@ export function StartHost() {
       if (useSpaceHandoff.getState().offerId) return;
       openedRef.current = startTick;
       const seed = useLaunchSeed.getState();
-      setOpening({ tick: startTick, space: seed.space, title: seed.title });
+      setOpening({ tick: startTick, space: seed.space, title: seed.title, scope });
       clearLaunch();
       setHome(false);
       setCarry(false);
@@ -273,6 +279,7 @@ export function StartHost() {
       {launch && (
         <LaunchModal
           repo={launch.name}
+          openingId={launchId}
           branch={launch.branch}
           path={launch.path}
           kinds={agentKinds}
