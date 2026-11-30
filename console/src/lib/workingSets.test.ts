@@ -7,6 +7,7 @@ import {
   repoBaseName,
   noteRepoOf,
   repoInSet,
+  folderInSet,
   sessionInSet,
   convInSet,
   scheduleInSet,
@@ -164,5 +165,32 @@ describe("scheduleInSet", () => {
     const ctx = { folderOfSession: (name: string) => (name === "s777777" ? "app@t1" : undefined) };
     expect(scheduleInSet(w, { id: "x", reuse_target: "s777777" }, ctx)).toBe(true);
     expect(scheduleInSet(w, { id: "x", reuse_target: "s888888" }, ctx)).toBe(false);
+  });
+});
+
+describe("folderInSet / a listed worktree without a parent", () => {
+  // ~/elsewhere/vendor has a linked worktree at ~/repos/app@topic (listed, no parent);
+  // ~/repos/app is an unrelated clone.
+  const rows = new Map([
+    ["app", { name: "app", worktree: false }],
+    ["app@topic", { name: "app@topic", worktree: true }],
+  ]);
+  const lookup = (f: string) => rows.get(f);
+
+  it("judges a known folder by its row and an unknown one by its prefix", () => {
+    const w = set({ repos: ["app"] });
+    expect(folderInSet(w, "app@topic", lookup)).toBe(false);
+    expect(folderInSet(set({ repos: ["app@topic"] }), "app@topic", lookup)).toBe(true);
+    expect(folderInSet(w, "app@gone", lookup)).toBe(true);
+    expect(folderInSet(w, "app@topic")).toBe(true); // no list at all
+  });
+
+  it("derives a schedule's launch target and reuse target by the same row", () => {
+    const w = set({ repos: ["app"] });
+    const ctx = { repoOfFolder: lookup, folderOfSession: (n: string) => (n === "s1" ? "app@topic" : undefined) };
+    expect(scheduleInSet(w, { id: "x", repo: "/home/dev/repos/app@topic" }, ctx)).toBe(false);
+    expect(scheduleInSet(w, { id: "x", reuse_target: "s1" }, ctx)).toBe(false);
+    expect(scheduleInSet(set({ repos: ["app@topic"] }), { id: "x", repo: "/home/dev/repos/app@topic" }, ctx)).toBe(true);
+    expect(scheduleInSet(w, { id: "x", repo: "/home/dev/repos/app@topic" })).toBe(true); // no list: prefix guess
   });
 });

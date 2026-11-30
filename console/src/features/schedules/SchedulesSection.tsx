@@ -61,6 +61,7 @@ import {
   scheduleInSet,
 } from "../../lib/workingSetsStore.ts";
 import type { WorkingSet, ScheduleSetContext } from "../../lib/workingSetsStore.ts";
+import { useReposStore } from "../repos/store.ts";
 import {
   scheduleList,
   scheduleRuns,
@@ -473,6 +474,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
   const wsets = workingSetList(useSettings());
   const sessions = useSessionsStore((s) => s.sessions);
   const convs = useChatStore((s) => s.convs);
+  const repos = useReposStore((s) => s.repos);
   // Resolving slug→id (the reuse_target of an assistant fire) needs the conversation list, so
   // load it once even when AssistantSection is not mounted. Not needed without working sets.
   useEffect(() => {
@@ -485,8 +487,9 @@ export const SchedulesSection = memo(function SchedulesSection() {
         const x = sessions.find((ss) => ss.name === name);
         return x ? sessionFolder(x) : undefined;
       },
+      repoOfFolder: (folder) => repos.find((r) => r.name === folder),
     }),
-    [convs, sessions],
+    [convs, sessions, repos],
   );
 
   // Refetch on mount / tenant switch / retry, and poll while mounted (CP is pull-only —

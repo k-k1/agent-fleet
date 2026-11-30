@@ -90,8 +90,8 @@ export function folderNameOf(pathOrName: string): string {
 }
 
 /** The folder name a working copy belongs to a set by: a base clone by its own
- * name, a worktree by its parent's. A listed worktree whose parent is empty (its main copy
- * is not directly under ~/repos, or is bare) belongs by its OWN folder name, as sessionInSet
+ * name, a worktree by its parent's. A listed worktree whose parent is empty (the Agent names a
+ * parent only when it could settle the parent copy's folder) belongs by its OWN folder name, as sessionInSet
  * judges the same place: the "<base>@" prefix of its folder can name an unrelated clone.
  * The prefix is a guess for a path with no list record at all (folderBase). */
 export function repoBaseName(r: Pick<Repo, "name" | "worktree" | "parent">): string {
@@ -103,6 +103,18 @@ export function repoBaseName(r: Pick<Repo, "name" | "worktree" | "parent">): str
  * folder is never a repository notes are filed under, and its prefix may name another clone. */
 export function noteRepoOf(r: Pick<Repo, "name" | "worktree" | "parent">): string {
   return r.worktree && !r.parent ? "" : repoBaseName(r);
+}
+
+/** Is a working-copy folder in the set? A folder the list knows is judged as its row is
+ * (repoInSet); one it does not know (the list not loaded, a copy that is gone, a path with no
+ * row) goes by its "<base>@" prefix. */
+export function folderInSet(
+  set: WorkingSet,
+  folder: string,
+  repoOf?: (folder: string) => Pick<Repo, "name" | "worktree" | "parent"> | undefined,
+): boolean {
+  const repo = repoOf?.(folder);
+  return repo ? repoInSet(set, repo) : set.repos.includes(folderBase(folder));
 }
 
 export function repoInSet(set: WorkingSet, r: Pick<Repo, "name" | "worktree" | "parent">): boolean {
@@ -133,9 +145,8 @@ export function sessionInWorkingSet(
   byFolder: ReadonlyMap<string, Pick<Repo, "name" | "worktree" | "parent">>,
 ): boolean {
   if (set.sessions.includes(s.name)) return true;
-  // A stored place names its own parent, which the list's row can only guess (a worktree of a
-  // repository outside ~/repos gets the parent folder of a same-named one), so it decides before
-  // and after the row arrives alike.
+  // A stored place names its own parent, which the list's row may leave empty (a worktree whose
+  // parent copy the Agent could not name), so it decides before and after the row arrives alike.
   if (s.place) return sessionInSet(set, s);
   const folder = sessionFolder(s);
   const repo = folder ? byFolder.get(folder) : undefined;
@@ -176,6 +187,9 @@ export interface ScheduleSetContext {
   convIdBySlug?: (slug: string) => string | undefined;
   /** Session name → its working-copy folder (sessionFolder), "" / undefined = none. */
   folderOfSession?: (name: string) => string | undefined;
+  /** Working-copy folder → its row in the repo list. Without it a launch target goes by its
+   * "<base>@" prefix, which names the wrong clone for a listed worktree that has no parent. */
+  repoOfFolder?: (folder: string) => Pick<Repo, "name" | "worktree" | "parent"> | undefined;
 }
 
 const CONV_SLUG_RE = /^a[a-z2-7]{6}$/;
@@ -188,7 +202,7 @@ export function scheduleInSet(set: WorkingSet, s: ScheduleLike, ctx: ScheduleSet
   // usual case since the operator picks a worktree's own list_repos path) thus
   // inherits its base repo's membership, exactly as sessionInSet does.
   const folder = folderNameOf(s.worktree || s.repo || "");
-  if (folder && set.repos.includes(folderBase(folder))) return true;
+  if (folder && folderInSet(set, folder, ctx.repoOfFolder)) return true;
   // The conversation that authored it — a schedule created from a group's
   // operator chat follows that chat (the schedules' analog of auto-add: there is
   // no Console creation seam to hook, the operator creates them via MCP).
@@ -203,7 +217,7 @@ export function scheduleInSet(set: WorkingSet, s: ScheduleLike, ctx: ScheduleSet
     }
     if (set.sessions.includes(tgt)) return true;
     const f = ctx.folderOfSession?.(tgt);
-    if (f && set.repos.includes(folderBase(f))) return true;
+    if (f && folderInSet(set, f, ctx.repoOfFolder)) return true;
   }
   return false;
 }

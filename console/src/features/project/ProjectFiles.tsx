@@ -34,7 +34,7 @@ import { openRepoLog } from "../scm/open.ts";
 import { splitRepoPath } from "../scm/svnLog.ts";
 import { useFilesFilter } from "./filesFilter.ts";
 import { normQuery } from "./filter.ts";
-import { useActiveWorkingSet, folderBase } from "../../lib/workingSetsStore.ts";
+import { useActiveWorkingSet, folderInSet } from "../../lib/workingSetsStore.ts";
 import { WorkingCopyLabel } from "./WorkingCopyLabel.tsx";
 import { isContextMenuKey, menuAnchor } from "./contextMenuKey.ts";
 import { stickyAncestors } from "./stickyTree.ts";
@@ -672,7 +672,7 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
   // The rows actually shown / navigated: flat search hits in search mode, else
   // the (tree-)filtered rows — both scoped to the active working set (docs/log/52)
   // for the repos-rooted tree: a row is kept when its top-level working copy
-  // belongs to the group (worktree folders resolve via their "<base>@" prefix).
+  // belongs to the group (a listed worktree as its row says, an unlisted folder by its "<base>@" prefix).
   // A tenant switch held while hidden is applied by the loader's effect, after the first paint
   // on show; until then the rows are the other workspace's, so show the loading state instead.
   const otherTenant = loadedTenantRef.current !== tenant;
@@ -681,9 +681,9 @@ export function ProjectFiles({ root, markRepos, searchable, groupByRepo, seconda
     if (!wset || root !== "repos") return allRows;
     return allRows.filter((r) => {
       const top = repoOf(r.path);
-      return !top || wset.repos.includes(folderBase(top));
+      return !top || folderInSet(wset, top, (f) => repos.find((x) => x.name === f));
     });
-  }, [allRows, wset, root]);
+  }, [allRows, wset, root, repos]);
   const navigationRows = useMemo(
     () => (searchMode && groupByRepo ? displayRows.filter((r) => !collapsedRepos.has(repoOf(r.path))) : displayRows),
     [searchMode, groupByRepo, displayRows, collapsedRepos],
