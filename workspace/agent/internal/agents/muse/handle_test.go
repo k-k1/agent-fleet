@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -215,6 +216,78 @@ func TestSteerReachesTurnSteerWithTheRunningTurnID(t *testing.T) {
 	if p.ExpectedTurnID != "t-9" {
 		t.Errorf("expectedTurnId = %q, want t-9", p.ExpectedTurnID)
 	}
+}
+
+// A turn/start that was written and never answered may be in the session: Send says so
+// (ErrDeliveryUnconfirmed) instead of failing like a refusal. Closing the host stands for the
+// lost acknowledgement; a real timeout takes callTimeout (30 s) and takes the same path.
+func TestSendWithALostAckIsUnconfirmed(t *testing.T) {
+	h := &threadHandle{}
+	host := newTestHandle(t, h) // no turn/start handler: the command is never answered
+	errCh := make(chan error, 1)
+	go func() { errCh <- h.Send(agents.TurnInput{Prompt: "hello"}) }()
+	host.WaitForMethod(msp.MethodTurnStart)
+	host.Close()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, agents.ErrDeliveryUnconfirmed) {
+			t.Fatalf("err = %v, want ErrDeliveryUnconfirmed", err)
+		}
+		if !errors.Is(err, msp.ErrClosed) {
+			t.Errorf("err = %v lost the cause (ErrClosed)", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Send never returned")
+	}
+}
+
+func TestSteerWithALostAckIsUnconfirmed(t *testing.T) {
+	h := &threadHandle{}
+	host := newTestHandle(t, h)
+	host.Notify(msp.NotificationTurnStarted, msp.TurnStartedParams{TurnID: "t-9", SessionID: h.sid})
+	waitEvent(t, h, agents.TurnRunning)
+	errCh := make(chan error, 1)
+	go func() { errCh <- h.Steer(agents.TurnInput{Prompt: "also this"}) }()
+	host.WaitForMethod(msp.MethodTurnSteer)
+	host.Close()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, agents.ErrDeliveryUnconfirmed) {
+			t.Fatalf("err = %v, want ErrDeliveryUnconfirmed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Steer never returned")
+	}
+}
+
+// The boundary of the tag: a refusal from the host, and a connection that was already closed
+// before anything was written, delivered nothing and stay plain failures.
+func TestSendThatDeliveredNothingIsNotUnconfirmed(t *testing.T) {
+	t.Run("host refuses", func(t *testing.T) {
+		h := &threadHandle{}
+		host := newTestHandle(t, h)
+		host.Handle(msp.MethodTurnStart, func(m msptest.Message) (any, *msp.Error) {
+			return nil, &msp.Error{Code: msp.ErrCodeApprovalNotFound, Message: "refused"}
+		})
+		err := h.Send(agents.TurnInput{Prompt: "hello"})
+		if err == nil || errors.Is(err, agents.ErrDeliveryUnconfirmed) {
+			t.Errorf("err = %v, want a failure that is not ErrDeliveryUnconfirmed", err)
+		}
+	})
+	t.Run("connection already closed", func(t *testing.T) {
+		h := &threadHandle{}
+		host := newTestHandle(t, h)
+		host.Close()
+		select {
+		case <-h.cl.Closed():
+		case <-time.After(5 * time.Second):
+			t.Fatal("Closed() never fired")
+		}
+		err := h.Send(agents.TurnInput{Prompt: "hello"})
+		if err == nil || errors.Is(err, agents.ErrDeliveryUnconfirmed) {
+			t.Errorf("err = %v, want a failure that is not ErrDeliveryUnconfirmed", err)
+		}
+	})
 }
 
 // With no turn running there is nothing to steer, so a steer is a plain send — otherwise the

@@ -57,6 +57,11 @@ func runtimeFailure(err error) SpawnRefusal {
 	if errors.Is(err, errRetireClearFailed) {
 		return SpawnRefusal{http.StatusInternalServerError, "retire_clear_failed", err.Error()}
 	}
+	if errors.Is(err, agents.ErrDeliveryUnconfirmed) {
+		// The input reached the runtime and only its acknowledgement was lost: not a refusal, so
+		// not runtime_failed, which every sender reads as "nothing was delivered, retry".
+		return SpawnRefusal{http.StatusBadGateway, "delivery_unconfirmed", err.Error()}
+	}
 	if errors.Is(err, errDriverSwitching) {
 		return SpawnRefusal{http.StatusConflict, errCodeDriverSwitching, err.Error()}
 	}
