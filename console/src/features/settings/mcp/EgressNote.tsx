@@ -49,17 +49,23 @@ export function useEgressCheck(hosts: string[]): { check: EgressCheck | null; re
  * EgressNote renders the warning for one MCP server URL, with the request form when the
  * member can act. `defaultReason` is prefilled into the reason box so the approving admin
  * gets context ("which MCP server is this for") without the member having to type it.
+ *
+ * `distributed` marks a definition the tenant distributed, shown on a member's list. Its host is
+ * the tenant administrator's to get allowed (the distribution screen warns them and offers the
+ * request), so the member is told only when it actually cannot connect, with no request button.
  */
 export function EgressNote({
   url,
   check,
   defaultReason,
   onProposed,
+  distributed,
 }: {
   url?: string;
   check: EgressCheck | null;
   defaultReason?: string;
   onProposed: () => void;
+  distributed?: boolean;
 }) {
   const tr = useT();
   const host = hostOf(url);
@@ -70,6 +76,11 @@ export function EgressNote({
   const { saving: busy, save: propose } = useApiSave(proposeEgress);
 
   if (level === "none") return null;
+  if (distributed) {
+    // A pending request does not connect either while egress is enforced.
+    const cannot = level === "blocked" || (level === "pending" && !!check?.enforce);
+    return cannot ? <p className="ps-note ps-note-warn egress-mcp-note">{tr("mcp.egress_blocked_distributed", { host })}</p> : null;
+  }
   if (level === "pending") {
     return <p className="ps-note egress-mcp-note">{tr("mcp.egress_pending", { host })}</p>;
   }

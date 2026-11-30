@@ -226,6 +226,8 @@ export const tools: Record<keyof typeof jaTools, string> = {
   // Say that a destination is (or is about to be) blocked while it can still be fixed.
   "mcp.egress_blocked":
     "This destination ({host}) is not on the outbound allowlist, so the workspace cannot reach it.",
+  "mcp.egress_blocked_distributed":
+    "This destination ({host}) is not on the outbound allowlist, so the workspace cannot reach it. Ask your tenant administrator.",
   "mcp.egress_would_block":
     "This destination ({host}) is not on the outbound allowlist. It still works while egress is log-only, but it will stop once enforcement is switched on.",
   "mcp.egress_pending": "{host} has been requested and is awaiting an administrator's approval.",
