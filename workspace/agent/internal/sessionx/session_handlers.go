@@ -879,6 +879,8 @@ func createSession(w http.ResponseWriter, r *http.Request, req CreateReq) {
 	// The failure net for a reserved slot: every path that ends without a meta. A no-op for a
 	// create that is not a spawn.
 	defer c.slot.release()
+	// Held from the space's busy test until the meta is published, or the create gives up.
+	defer c.releaseSpaceLaunch()
 	if !c.validateOptions() || !c.resolveDriver() || !c.checkModel() || !c.checkRoute() || !c.resolveWorkingCopy() || !c.judgeDeferredDefault() || !c.identify() || !c.composeQueue() {
 		return
 	}

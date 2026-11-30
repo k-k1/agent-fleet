@@ -52,6 +52,9 @@ Work that goes on over several days stays in one space. Open **Place** and pick 
   about. A regular AI session start that names the space through the API (`space.folder`) is held to the same rule:
   the Agent refuses it unless it says "here anyway" (`space.allow_busy`). A child session started by another session
   is judged by the child-session rule instead, where `space.allow_busy` grants nothing
+- A session that is still being started in a space counts as running there: of two starts that reach the same space
+  at the same moment, the second is asked (or refused) the same way. A start folder (`subdir`) inside a space has to
+  stay in that space: one that a link leads into another folder is refused
 
 Without a pick, each start makes a new space.
 

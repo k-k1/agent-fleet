@@ -70,6 +70,9 @@ type createRun struct {
 	defaultFixed *routes.Selection
 	// subdir is the cleaned subdir, checked to exist beneath the resolved working copy.
 	subdir string
+	// releaseSpace ends this create's reservation of the space it starts in (reserveSpaceLaunch),
+	// nil when it holds none. createSession defers it, so it outlasts the meta's publication.
+	releaseSpace func()
 	// sharedSiblings are the parent's other children in the working copy this spawn was let into
 	// (spawnChildWorkingCopy); each is told once the child exists (queueSharedCopyNotice).
 	sharedSiblings []sharedSibling
@@ -500,16 +503,33 @@ func (c *createRun) resolveWorkingCopy() bool {
 			}
 			// Two agents in one space edit the same files (#5230). A new shell is a person's terminal,
 			// not a second agent. A spawned child is checked by the spawn guard further down instead,
-			// which has its own opt-in for the parent's own copy.
-			if c.spawnParent == "" && !sp.AllowBusy && NormalizeKind(c.req.Kind) != session.KindShell {
-				if m, busy := spaceBusySession(existing.Dir); busy {
-					writeSpaceBusy(c.w, sp.Folder, m)
+			// which has its own opt-in for the parent's own copy. That guard reads published metas
+			// only, so a spawn without the opt-in still meets the creates in flight here. Every AI
+			// create reserves the space until its meta is published, so two creates arriving at
+			// one idle space are not both let in (#5577).
+			if NormalizeKind(c.req.Kind) != session.KindShell {
+				spawned := c.spawnParent != ""
+				checkLive := !spawned && !sp.AllowBusy
+				checkInFlight := checkLive || (spawned && !c.req.AllowSharedWorkingCopy)
+				release, ok := reserveSpaceLaunch(c.w, sp.Folder, existing.Dir, checkLive, checkInFlight, spaceLaunchWho(c.title, c.req.Kind))
+				if !ok {
 					return false
 				}
+				c.releaseSpace = release
 			}
 			c.req.Dir = existing.Dir
 		} else {
-			made, err := spacex.Create(sp.Name)
+			create := func() (string, error) {
+				made, err := spacex.Create(sp.Name)
+				return made.Dir, err
+			}
+			var dir string
+			var err error
+			if NormalizeKind(c.req.Kind) != session.KindShell {
+				dir, c.releaseSpace, err = createSpaceReserved(create, spaceLaunchWho(c.title, c.req.Kind))
+			} else {
+				dir, err = create()
+			}
 			if err != nil {
 				httpx.WriteErr(c.w, http.StatusInternalServerError, "space_create_failed", err.Error())
 				return false
@@ -518,7 +538,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 			// is not safe: the space is listed from the moment its marker exists, so another
 			// create can already have started in it, and a launch that succeeded can still
 			// fail to publish its meta. An empty space costs a row in the list, nothing more.
-			c.req.Dir = made.Dir
+			c.req.Dir = dir
 		}
 	}
 	c.queueRepo = c.req.QueueDelivery != nil && c.req.Space == nil && strings.TrimSpace(c.req.Dir) != ""
@@ -709,6 +729,13 @@ func (c *createRun) resolveWorkingCopy() bool {
 	if subdir != "" && !session.DirExists(filepath.Join(c.req.Dir, filepath.FromSlash(subdir))) {
 		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_subdir",
 			"subdir does not exist: "+filepath.Join(c.req.Dir, filepath.FromSlash(subdir)))
+		return false
+	}
+	// In a space the busy and being-deleted tests looked at the space itself, so a subdir that a
+	// symlink leads out of it (into another space, say) would put an agent where neither looked.
+	if subdir != "" && (c.req.Space != nil || isSpaceDir(c.req.Dir)) && !subdirInSpace(c.req.Dir, subdir) {
+		httpx.WriteErr(c.w, http.StatusBadRequest, "bad_subdir",
+			"subdir must stay inside the space; it leads out of it through a symlink: "+subdir)
 		return false
 	}
 	c.subdir = subdir
@@ -1030,4 +1057,11 @@ func (c *createRun) launch(meta session.Meta) {
 	}
 
 	c.writeCreated(meta)
+}
+
+// releaseSpaceLaunch ends the space reservation this create holds, if any.
+func (c *createRun) releaseSpaceLaunch() {
+	if c.releaseSpace != nil {
+		c.releaseSpace()
+	}
 }
