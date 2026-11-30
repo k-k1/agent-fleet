@@ -783,3 +783,46 @@ func TestComputeIdentKeepsAPlainCopyWithASelfPointingCommondir(t *testing.T) {
 		t.Fatalf("complete=%v ident=%+v, want a remembered plain copy", complete, id)
 	}
 }
+
+// The same hand-made commondir in a copy that sits in a folder called "worktrees": the git dir's
+// parent folder and the commondir file together used to read as git's linked-worktree shape, so
+// the copy was listed as a worktree and never remembered.
+func TestComputeIdentKeepsAPlainCopyInAFolderCalledWorktreesWithASelfPointingCommondir(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(os.Getenv("HOME"), ".gitconfig"))
+	dir := filepath.Join(ReposRoot(), "worktrees")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "init", "-b", "main")
+	for _, content := range []string{".\n", "../.git\n", filepath.Join(dir, ".git") + "\n"} {
+		writeFile(t, filepath.Join(dir, ".git", "commondir"), content)
+		if id, complete := computeIdent(dir, nil); !complete || id.worktree || id.parent != "" {
+			t.Fatalf("commondir %q: complete=%v ident=%+v, want a remembered plain copy", content, complete, id)
+		}
+	}
+	// A commondir that names another repository is still the linked-worktree shape.
+	other := filepath.Join(os.Getenv("HOME"), "other.git")
+	mustGit(t, os.Getenv("HOME"), "init", "--bare", "-b", "main", other)
+	writeFile(t, filepath.Join(dir, ".git", "commondir"), other+"\n")
+	if id, _ := computeIdent(dir, nil); !id.worktree {
+		t.Fatalf("foreign commondir: ident=%+v, want a worktree", id)
+	}
+}
+
+// A pipe that appears at the parent's config.worktree after a warm read must reach the next
+// listing: the parent check refuses to run git against it, so the cached name is stale.
+func TestRepoCacheDropsTheParentWhenAPipeAppearsAfterAWarmRead(t *testing.T) {
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	if _, id := listCache.inspect(wt, f.global); id.parent != "copy" {
+		t.Fatalf("warm read: %+v", id)
+	}
+	if err := syscall.Mkfifo(filepath.Join(f.copyDir, ".git", "config.worktree"), 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	if _, id := listCache.inspect(wt, f.global); !id.worktree || id.parent != "" {
+		t.Fatalf("the cached parent outlived the planted pipe: %+v", id)
+	}
+}

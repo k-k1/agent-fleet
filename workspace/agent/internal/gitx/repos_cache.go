@@ -328,7 +328,7 @@ func refsFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
 }
 
 // identFingerprint covers what the identity result reads: the .git marker (its mtime is
-// createdAt), the repository config and the global configs.
+// createdAt), the repository config, the common dir's config.worktree and the global configs.
 func identFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
 	_, commonDir, found := gitLocation(dir)
 	if !found || !global.simple {
@@ -337,6 +337,9 @@ func identFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
 	fp.add(filepath.Join(dir, ".git"))
 	cfgPath := filepath.Join(commonDir, "config")
 	fp.add(cfgPath)
+	// The parent check runs git in the main copy, which reads its config.worktree; a pipe planted
+	// there changes the answer without touching any other file listed here.
+	fp.add(filepath.Join(commonDir, "config.worktree"))
 	for _, g := range global.paths {
 		fp.add(g)
 	}
@@ -539,19 +542,33 @@ func computeIdent(dir string, env []string) (id repoIdent, complete bool) {
 	return id, complete
 }
 
-// hasCommondir reports whether git dir abs holds a commondir file, which every linked
-// worktree's does. unsure is true when that could not be looked up at all (anything but "no
-// such file"), which is no answer.
+// hasCommondir reports whether git dir abs holds a commondir file that names another directory,
+// which is what every linked worktree's does. A file that resolves to abs itself (git reads "."
+// that way) names no other repository, so it does not make a plain copy a worktree; one that
+// cannot be read or resolved still counts, since git accepted the git dir and the caller must
+// not remember a plain copy then. unsure is true when the file could not be looked up at all
+// (anything but "no such file"), which is no answer.
 func hasCommondir(abs string) (has, unsure bool) {
-	_, err := os.Lstat(filepath.Join(abs, "commondir"))
-	switch {
-	case err == nil:
-		return true, false
-	case errors.Is(err, fs.ErrNotExist):
-		return false, false
-	default:
-		return false, true
+	path := filepath.Join(abs, "commondir")
+	body, ok := readSmallRegular(path, smallFileMax)
+	if !ok {
+		_, err := os.Lstat(path)
+		switch {
+		case err == nil:
+			return true, false
+		case errors.Is(err, fs.ErrNotExist):
+			return false, false
+		default:
+			return false, true
+		}
 	}
+	target := strings.TrimRight(string(body), "\r\n")
+	if target == "" {
+		return true, false
+	}
+	common, resolved := physicalFrom(abs, target)
+	self, selfResolved := physicalFrom(abs, ".")
+	return !(resolved && selfResolved && common == self), false
 }
 
 // directlyUnderRepos reports whether main, a physical path, is a folder directly under ~/repos
