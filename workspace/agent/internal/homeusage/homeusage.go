@@ -241,8 +241,9 @@ func newWalker(cfg Config, tracked map[string]map[string]bool, scanned *atomic.I
 		// would leave "Working copies" for the link's category, and an af-work folder's would be
 		// counted as that category's orphans. They keep their classification. A root that is
 		// written under those folders (a cache directory inside a working copy, or ~/repos
-		// itself) is a real place there, whether or not ~/repos is a link, and stays.
-		if !within(dir, cfg.Repos) && !within(dir, cfg.AfWork) && (within(k, w.repos) || within(k, w.afWork)) {
+		// itself, or a path that names the link's target directly, so k == dir) is a real place
+		// there, whether or not ~/repos is a link, and stays.
+		if k != dir && !within(dir, cfg.Repos) && !within(dir, cfg.AfWork) && (within(k, w.repos) || within(k, w.afWork)) {
 			continue
 		}
 		if w.roots[k] == (Root{}) {

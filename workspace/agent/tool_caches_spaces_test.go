@@ -89,6 +89,9 @@ func TestCacheVariableOverlappingSpacesIsProtected(t *testing.T) {
 			if _, err := os.Stat(keep); err != nil {
 				t.Fatalf("the member's file was touched: %v", err)
 			}
+			if blob := filepath.Join(dir, "blob"); tc.name == "inside it" && !pathExists(blob) {
+				t.Fatal("the file inside the cache directory was removed")
+			}
 			if d := goBuildCacheDir(); d != "" {
 				t.Fatalf("go-build trim dir = %q, want none", d)
 			}

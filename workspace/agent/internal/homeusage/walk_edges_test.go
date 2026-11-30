@@ -239,6 +239,7 @@ func TestMeasureKeepsARootWrittenInsideAWorkingCopy(t *testing.T) {
 				real = filepath.Join(home, "data", "repos")
 			}
 			write(t, filepath.Join(real, "app", "pip-downloads", "wheel"), 40000)
+			write(t, filepath.Join(real, "app", "pip-direct", "wheel"), 20000)
 			write(t, filepath.Join(real, "app", "sub", "doc"), 30000)
 			write(t, filepath.Join(real, "app", "main.go"), 4000)
 			if linked {
@@ -252,12 +253,14 @@ func TestMeasureKeepsARootWrittenInsideAWorkingCopy(t *testing.T) {
 			cfg := cfgFor(home)
 			pip := filepath.Join(cfg.Repos, "app", "pip-downloads")
 			cfg.Roots = map[string]Root{
-				cfg.Repos:                     {Cat: CatSource},
-				pip:                           {Cat: CatToolCache, Part: "pip", Reclaimable: true},
-				filepath.Join(home, "spaces"): {Cat: CatSpaces, Part: "spaces"},
+				cfg.Repos: {Cat: CatSource},
+				pip:       {Cat: CatToolCache, Part: "pip", Reclaimable: true},
+				// The same copy named by its real path (no link in it) is also a real place.
+				filepath.Join(real, "app", "pip-direct"): {Cat: CatToolCache, Part: "pip-direct", Reclaimable: true},
+				filepath.Join(home, "spaces"):            {Cat: CatSpaces, Part: "spaces"},
 			}
 			u := measure(t, cfg)
-			if b, rec := catBytes(u, CatToolCache); b < 40000 || rec != b {
+			if b, rec := catBytes(u, CatToolCache); b < 60000 || rec != b {
 				t.Fatalf("tool_cache = %d, reclaimable %d: the root inside the copy was dropped", b, rec)
 			}
 			if b, _ := catBytes(u, CatSpaces); b != 0 {
