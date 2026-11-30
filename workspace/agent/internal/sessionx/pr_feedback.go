@@ -77,10 +77,12 @@ var prFeedbackInterval = time.Minute
 
 // Side effects, replaceable by tests.
 var (
-	prFeedbackEnabled  = uiprefs.PRFeedback
-	prFeedbackLookup   = func(keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR { return lookupPRs(keys, now) }
-	prFeedbackBBLookup = func(keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR {
-		return lookupBitbucketPRs(keys, now)
+	prFeedbackEnabled = uiprefs.PRFeedback
+	prFeedbackLookup  = func(keys []branchpr.Key, now time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
+		return sessionPRs.LookupHeld(keys, now)
+	}
+	prFeedbackBBLookup = func(keys []branchpr.Key, now time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
+		return sessionBBPRs.LookupHeld(keys, now)
 	}
 	prFeedbackPeek   = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionPRs.Peek(keys) }
 	prFeedbackBBPeek = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionBBPRs.Peek(keys) }
@@ -221,7 +223,10 @@ var prLinkReads = struct {
 	sync.Mutex
 	// asked is when each session's link was last asked, answered or not: rotating by the last
 	// attempt rather than the last answer keeps a link whose read keeps failing (a lost
-	// permission) from holding the front for good.
+	// permission) from holding the front for good. An ask the cache held (no refresh started:
+	// one in flight, or its backoff after a failure) is no attempt and stamps nothing, or one
+	// failing key, whose failure holds the whole cache, would keep the same turn coming back
+	// each time the backoff ends and starve every other turn.
 	asked map[string]time.Time // prLinkReadID
 	// closedDone is when each closed link's last recheck completed (or it was first seen
 	// closed). Zero: the last recheck saw the PR no longer closed, and the link stays due until
@@ -249,9 +254,9 @@ func prPRKey(provider string, k branchpr.Key) prAnswerKey {
 // pickHeldPRLinks is the part of name's held links (heldPRLinks' order) a tick asks about: at
 // most prFeedbackMaxLinks, the least recently asked first, so with n open links each is asked
 // at least once every ceil(n/prFeedbackMaxLinks) ticks. A closed link competes only once
-// prClosedRecheck has passed since its last completed recheck. The chosen links are stamped as asked now,
-// and seen collects every key considered, so the caller can forget the rest. The caller holds
-// prLinkReads.
+// prClosedRecheck has passed since its last completed recheck. The caller stamps the chosen links as
+// asked once the cache took the ask (collectPRFeedback), and seen collects every key considered,
+// so the caller can forget the rest. The caller holds prLinkReads.
 func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, seen map[string]bool) []session.WorkItemLink {
 	type cand struct {
 		l     session.WorkItemLink
@@ -287,7 +292,6 @@ func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, s
 	}
 	out := make([]session.WorkItemLink, 0, len(cands))
 	for _, c := range cands {
-		prLinkReads.asked[c.id] = now
 		out = append(out, c.l)
 	}
 	return out
@@ -327,6 +331,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	defer prLinkReads.Unlock()
 	seen := map[string]bool{}
 	ask := map[string][]branchpr.Key{}
+	stamp := map[string][]string{} // provider → prLinkReadID of the links picked this tick
 	type branchHold struct {
 		name string
 		ask  prBranchAsk
@@ -355,6 +360,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		picked := map[string]bool{}
 		for _, l := range pickHeldPRLinks(m.Name, held, now, seen) {
 			picked[l.Provider+":"+l.Key] = true
+			stamp[l.Provider] = append(stamp[l.Provider], prLinkReadID(m.Name, l))
 		}
 		for _, l := range held {
 			k, _ := prKeyOfLink(l.Key)
@@ -382,11 +388,22 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		return true
 	})
 	got := map[string]map[branchpr.Key]*branchpr.PR{}
-	if k := ask["github"]; len(k) > 0 {
-		got["github"] = prFeedbackLookup(k, now)
+	lookups := map[string]func([]branchpr.Key, time.Time) (map[branchpr.Key]*branchpr.PR, bool){
+		"github": prFeedbackLookup, "bitbucket": prFeedbackBBLookup,
 	}
-	if k := ask["bitbucket"]; len(k) > 0 {
-		got["bitbucket"] = prFeedbackBBLookup(k, now)
+	for _, provider := range []string{"github", "bitbucket"} {
+		k := ask[provider]
+		if len(k) == 0 {
+			continue
+		}
+		var heldAsk bool
+		got[provider], heldAsk = lookups[provider](k, now)
+		if heldAsk {
+			continue
+		}
+		for _, id := range stamp[provider] {
+			prLinkReads.asked[id] = now
+		}
 	}
 	// The links this tick did not ask are read without asking: the cache entry each one made on
 	// an earlier ask, which every other read of the same PR keeps current, and which goes when

@@ -59,7 +59,10 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 		return out
 	}
 	prFeedbackEnabled = func() bool { return f.on }
-	prFeedbackLookup, prFeedbackBBLookup = lookup, lookup
+	held := func(keys []branchpr.Key, now time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
+		return lookup(keys, now), false
+	}
+	prFeedbackLookup, prFeedbackBBLookup = held, held
 	peek := func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR {
 		out := map[branchpr.Key]*branchpr.PR{}
 		for _, k := range keys {

@@ -273,7 +273,16 @@ func (c *Cache) Peek(keys []Key) map[Key]*PR {
 // Lookup returns what is known for keys right now and starts one background refresh for the
 // ones that are missing or stale. It never waits on the network.
 func (c *Cache) Lookup(keys []Key, now time.Time) map[Key]*PR {
-	out := map[Key]*PR{}
+	out, _ := c.LookupHeld(keys, now)
+	return out
+}
+
+// LookupHeld is Lookup, and also reports held: some of keys were due and no refresh started
+// for them, because one is in flight or the cache is backing off after a failure. A caller that
+// takes turns over more keys than it asks at once needs it: counting a held ask as a turn lets
+// one key that keeps failing, whose failure holds the whole cache, starve the others.
+func (c *Cache) LookupHeld(keys []Key, now time.Time) (out map[Key]*PR, held bool) {
+	out = map[Key]*PR{}
 	var due []Key
 	queued := map[Key]bool{}
 	c.mu.Lock()
@@ -309,7 +318,7 @@ func (c *Cache) Lookup(keys []Key, now time.Time) map[Key]*PR {
 	if start {
 		c.Async(func() { c.refresh(due) })
 	}
-	return out
+	return out, len(due) > 0 && !start
 }
 
 // refresh asks GitHub about due and stores the answers. On failure the previous answers stay:

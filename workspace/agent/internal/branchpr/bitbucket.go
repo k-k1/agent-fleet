@@ -31,7 +31,8 @@ import (
 // conflicts call per open PR every bitbucketConflictTTL (4 an hour), which Bitbucket answers with a
 // redirect, so two requests: 20×4×2 = 160 more. A PR asked by number (the PR feedback watch's
 // held links) costs one call of its own per refresh instead of a share of a list call, plus the
-// same status and conflict calls; the watch asks at most 5 per session, and only with its switch on.
+// same status and conflict calls; the watch asks at most 5 per session a tick, with its notice
+// switch on or off.
 
 const (
 	// bitbucketOpenTTL is GitHub's openTTL stretched for that budget: an open PR costs a status

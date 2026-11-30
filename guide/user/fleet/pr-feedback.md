@@ -24,7 +24,7 @@ In **⚙ Settings → Sessions**, turn on **Tell sessions about their PR's feedb
 
 It spends turns and starts stopped sessions without your asking, so it is off by default.
 
-Even with it off, Agent Fleet reads the pull requests your sessions hold, with the same limits as below (5 per session a minute, in turn), and records whether each is open, merged or closed on the session's link. Nothing is told to the session or to you; it only keeps a merged pull request from showing as still open. The reads use your own GitHub or Bitbucket connection and happen only while your Workspace is running.
+Even with it off, Agent Fleet reads the pull requests your sessions hold, with the same limits as below (5 per session a minute, in turn), and records whether each is open, merged or closed on the session's link. Nothing is told to the session, and it keeps a merged pull request from showing as still open. A merge or close it sees reaches **Pull requests** in the notification center, as one of the pull request of a session's branch does. The reads use your own GitHub or Bitbucket connection and happen only while your Workspace is running.
 
 ## What it tells
 

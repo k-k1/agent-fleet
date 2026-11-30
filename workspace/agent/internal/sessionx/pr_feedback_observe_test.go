@@ -141,6 +141,70 @@ func TestPRObservationRotatesThroughMoreLinksThanTheCap(t *testing.T) {
 	}
 }
 
+// One link whose read keeps failing holds the whole cache in backoff after each refresh. An ask
+// the cache held is not a turn, so the other links still get theirs: with the turns counted on
+// every ask, the newest five (#6 to #10, the first turn) and #1 to #5 alternate, the backoff
+// ends on a turn of the newest five each time, and #1 to #5 are never read.
+func TestPRObservationAHeldAskIsNotATurn(t *testing.T) {
+	for _, notify := range []bool{false, true} {
+		t.Run(map[bool]string{false: "observing", true: "notices on"}[notify], func(t *testing.T) {
+			f := newFeedbackFixture(t)
+			f.on = notify
+			c := f.async()
+			c.failing, c.backoff = map[branchpr.Key]bool{{Repo: "o/r", Number: 10}: true}, 5
+			var links []session.WorkItemLink
+			for n := 1; n <= 10; n++ {
+				links = append(links, prLink(n, session.LinkCreated, "2026-11-01T00:00:"+pad2(n)+"Z"))
+				pr := f.pr(n, "h"+itoa(n))
+				if n <= 5 {
+					pr.State = "merged"
+				}
+			}
+			f.session("a", links...)
+			f.ticks(20)
+			f.askedNumbers(1, 10) // the cap still holds
+			for n := 1; n <= 5; n++ {
+				if got := linkState(t, "a", n); got != "merged" {
+					t.Errorf("#%d recorded %q after 20 ticks, want merged", n, got)
+				}
+			}
+		})
+	}
+}
+
+// With the switch off the branch PR the list keeps warm is not asked: the list records its state,
+// and the tick asks only the held links by number. Turned on, the tick asks it too.
+func TestPRObservationAsksNoBranchKeyWithTheSwitchOff(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.on = false
+	f.session("a", prLink(1, session.LinkCreated, ""))
+	f.pr(1, "h1")
+	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
+	f.prs[bk] = &branchpr.PR{Number: 9, State: "open", URL: "https://github.com/o/r/pull/9", Head: "h9"}
+	rememberBranchAsk("a", "github", bk)
+	counts := func() (number, branch int) {
+		for _, keys := range f.asked {
+			for _, k := range keys {
+				if k == bk {
+					branch++
+				} else if k.Number == 1 {
+					number++
+				}
+			}
+		}
+		return
+	}
+	f.ticks(2)
+	if number, branch := counts(); number == 0 || branch != 0 {
+		t.Fatalf("asked #1 %d times and the branch %d times with the switch off, want #1 only", number, branch)
+	}
+	f.asked, f.on = nil, true
+	f.ticks(1)
+	if _, branch := counts(); branch == 0 {
+		t.Fatalf("asked %v with the switch on, want the branch key too", f.asked)
+	}
+}
+
 func pad2(n int) string {
 	if n < 10 {
 		return "0" + itoa(n)
@@ -213,17 +277,21 @@ func TestPRFeedbackRotationKeepsWhatABuiltinOwes(t *testing.T) {
 // refresh stored, and starts a refresh of what it was asked that lands after the call, stamped with
 // the time it was sent, and handed to the PR's number entry too when a branch read it; Peek
 // answers what is stored. skip > 0 drops that many refreshes, as one already in flight makes
-// Lookup do. wipe drops every answer, as a removed connection does.
+// Lookup do, and reports the ask held. A refresh that asks a failing key stores no answer for it
+// and holds the next backoff asks, as branchpr's backoff after a partial failure holds the whole
+// cache. wipe drops every answer, as a removed connection does.
 type asyncCache struct {
-	f     *feedbackFixture
-	have  map[branchpr.Key]*branchpr.PR
-	skip  int
-	calls int
+	f       *feedbackFixture
+	have    map[branchpr.Key]*branchpr.PR
+	skip    int
+	calls   int
+	failing map[branchpr.Key]bool
+	backoff int
 }
 
 func (f *feedbackFixture) async() *asyncCache {
 	c := &asyncCache{f: f, have: map[branchpr.Key]*branchpr.PR{}}
-	lookup := func(keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR {
+	lookup := func(keys []branchpr.Key, now time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
 		f.asked = append(f.asked, keys)
 		out := map[branchpr.Key]*branchpr.PR{}
 		for _, k := range keys {
@@ -234,9 +302,13 @@ func (f *feedbackFixture) async() *asyncCache {
 		c.calls++
 		if c.skip > 0 {
 			c.skip--
-			return out
+			return out, true
 		}
 		for _, k := range keys {
+			if c.failing[k] {
+				c.skip = c.backoff
+				continue
+			}
 			if pr := f.prs[k]; pr != nil {
 				cp := *pr
 				cp.ObservedAt = now
@@ -248,7 +320,7 @@ func (f *feedbackFixture) async() *asyncCache {
 				delete(c.have, k) // the provider no longer answers it
 			}
 		}
-		return out
+		return out, false
 	}
 	peek := func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR {
 		out := map[branchpr.Key]*branchpr.PR{}
@@ -536,14 +608,14 @@ func TestPRFeedbackSweepKeepsTheNewestReadOfAPR(t *testing.T) {
 	newer.Checks, newer.ObservedAt = "success", t0.Add(time.Second)
 	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
 	nk := branchpr.Key{Repo: "o/r", Number: 5}
-	prFeedbackLookup = func(keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
+	prFeedbackLookup = func(keys []branchpr.Key, _ time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
 		out := map[branchpr.Key]*branchpr.PR{}
 		for _, k := range keys {
 			if k == bk {
 				out[k] = old // the branch's answer, read before the refresh landed
 			}
 		}
-		return out
+		return out, false
 	}
 	prFeedbackPeek = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR {
 		out := map[branchpr.Key]*branchpr.PR{}

@@ -209,6 +209,37 @@ func TestLookupHoldsOffAfterTheRateLimit(t *testing.T) {
 	}
 }
 
+// LookupHeld says when keys that were due got no refresh: a caller taking turns over its keys
+// must not count that ask as a turn.
+func TestLookupHeldReportsADueAskThatStartedNoRefresh(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusForbidden, map[string]string{"Retry-After": "600"})
+	c := newTestCache(srv.URL, "tok")
+	a, b := []Key{{Repo: "o/r", Branch: "a"}}, []Key{{Repo: "o/r", Branch: "b"}}
+	now := time.Now()
+	if _, held := c.LookupHeld(a, now); held {
+		t.Fatal("held = true for the ask that started the refresh")
+	}
+	if _, held := c.LookupHeld(b, now); !held || calls.Load() != 1 {
+		t.Fatalf("held = %v, calls %d: a due key asked during the backoff is held", held, calls.Load())
+	}
+	c.mu.Lock()
+	c.holdUntil = time.Time{}
+	c.inflight = true
+	c.mu.Unlock()
+	if _, held := c.LookupHeld(b, now); !held {
+		t.Fatal("held = false while a refresh is in flight")
+	}
+	c.mu.Lock()
+	c.inflight = false
+	c.entries[b[0]].fetched, c.entries[b[0]].pr = now, &PR{State: "open"}
+	c.holdUntil = now.Add(time.Hour)
+	c.mu.Unlock()
+	if _, held := c.LookupHeld(b, now); held {
+		t.Fatal("held = true for a fresh key: nothing was due")
+	}
+}
+
 func TestLookupWithoutATokenAsksNothing(t *testing.T) {
 	var calls atomic.Int32
 	srv := server(t, &calls, http.StatusOK, nil)
