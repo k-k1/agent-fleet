@@ -810,6 +810,55 @@ describe("Start hub — an existing space", () => {
     expect(document.activeElement).toBe(chip()); // the trash can that opened the dialog is gone
   });
 
+  it("holds Escape on the delete dialog while its request is out, then peels dialog, list and hub in turn", async () => {
+    withSpaces([space("old-aaa", "Budget", "2026-09-01T00:00:00Z")]);
+    let answer: (v: unknown) => void = () => {};
+    apiPost.mockImplementation((...a: unknown[]) => (String(a[0]).startsWith("api/spaces/old-aaa") ? new Promise((r) => (answer = r)) : Promise.resolve({})));
+    await openHub();
+    await click(chip());
+    await click(trashOf("old-aaa")!);
+    await click(confirmDelete());
+    await esc();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(2); // hub and delete dialog
+    expect(document.querySelector(".start-place-list")).not.toBeNull();
+    await act(async () => answer({ error: { code: "space_trash_failed", message: "x" } }));
+    await settle();
+    await esc();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1); // the delete dialog first
+    expect(document.querySelector(".start-place-list")).not.toBeNull();
+    await esc();
+    expect(document.querySelector(".start-place-list")).toBeNull();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1);
+    await esc();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(0);
+  });
+
+  it("marks the pick gone and launches nothing when the picked space itself is deleted from the list", async () => {
+    let list = [space("old-aaa", "Budget", "2026-09-01T00:00:00Z")];
+    apiGet.mockImplementation(async (path: string) => (path === "api/spaces" ? { spaces: list } : []));
+    apiPost.mockImplementation(async (...a: unknown[]) => {
+      if (String(a[0]).startsWith("api/spaces/old-aaa") && a[1] === "DELETE") list = [];
+      return {};
+    });
+    await openHub();
+    await click(chip());
+    await click(options()[1]); // Budget is the pick
+    await typeInto(hubBox(), "続きの作業");
+    await click(chip());
+    await click(trashOf("old-aaa")!);
+    await click(confirmDelete());
+    await settle();
+    expect(chip().textContent).toContain("old-aaa"); // its name left with the list; the folder stands in
+    expect(chip().className).toContain("start-place-chip--gone");
+    expect(hubBox().value).toBe("続きの作業");
+    expect(spaceGo().disabled).toBe(true);
+    await act(async () => {
+      hubBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+    });
+    await settle();
+    expect(createCalls()).toHaveLength(0);
+  });
+
   it("keeps the dialog's Delete off while a session in the space is running", async () => {
     const dir = "/home/dev/spaces/old-aaa";
     withSpaces([space("old-aaa", "Budget", "2026-09-01T00:00:00Z")]);
