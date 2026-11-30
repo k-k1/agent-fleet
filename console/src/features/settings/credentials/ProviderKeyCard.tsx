@@ -116,7 +116,7 @@ export function ProviderKeyCard({
                   onChange={(e) => setCustomEnv(e.target.value)}
                 />
               )}
-              <input
+              <input {...NO_AUTOFILL}
                 className="cinput"
                 type="password"
                 placeholder={envName ? tr("agents.oc_key_value", { env: envName }) : tr("agents.oc_key_fallback")}

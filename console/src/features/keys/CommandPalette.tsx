@@ -93,6 +93,7 @@ import {
   type FsChange,
   type SessionFile,
 } from "../mirror/sessionFiles.ts";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 
 // `sessions` = the session list; `sfiles` = the active session's changed files. Their UI
 // labels are easy to confuse as well ("sessions" / "this session's changes"), so the mode
@@ -907,7 +908,7 @@ export function CommandPalette() {
                         : "keys.palette.placeholder",
           )}
           aria-label={t("keys.palette.aria")}
-          autoComplete="off"
+          {...NO_AUTOFILL}
           spellCheck={false}
           onChange={(e) => {
             setQ(e.target.value);

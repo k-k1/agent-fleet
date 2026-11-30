@@ -198,7 +198,7 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
       ) : !insp ? (
         <div className="p-body">
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("ops.sl_bot_placeholder")}
@@ -207,7 +207,7 @@ export function SlackCard({ st, reload }: { st: ChatConn | undefined; reload: ()
             />
           </div>
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("ops.sl_app_placeholder")}

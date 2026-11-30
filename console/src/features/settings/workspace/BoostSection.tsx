@@ -9,6 +9,7 @@ import { useWorkspaceStore } from "../../../core/store/workspace.ts";
 import { Row } from "../parts/controls.tsx";
 import { boostReasonKey, boxText, type WsSizingView } from "./boost.ts";
 import { cancelBoost, getWorkspaceSizing, pressBoost } from "./workspaceApi.ts";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 // useSizing reads the CP's sizing answer, and re-reads it whenever the workspace changes state:
 // a Stop → Start is exactly when the next-start box becomes the running one.
@@ -115,7 +116,7 @@ export function BoostView({ d, reload }: { d: WsSizingView; reload: () => Promis
               <>
                 <label className="boost-hours">
                   {tr("boost.hours")}
-                  <input
+                  <input {...NO_AUTOFILL}
                     type="number"
                     min={1}
                     max={boost.max_hours}

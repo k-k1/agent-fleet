@@ -287,7 +287,7 @@ export function TenantLimits({
         <div className="admin-fgrid">
           <label className="admin-fld">
             <span className="af-cap">{tr("admin.max_workspace")}</span>
-            <input type="number" min="0" value={maxWs} onChange={(e) => setMaxWs(e.target.value)} />
+            <input {...NO_AUTOFILL} type="number" min="0" value={maxWs} onChange={(e) => setMaxWs(e.target.value)} />
             {/* State next to the field what the limit counts. On a slot-pool deployment,
                 reading it as "how many instances this tenant occupies" is always wrong: a
                 stopped workspace still holds its instance but is not counted here. */}
@@ -295,23 +295,23 @@ export function TenantLimits({
           </label>
           <label className="admin-fld">
             <span className="af-cap">{tr("admin.max_session")}</span>
-            <input type="number" min="0" value={maxSs} onChange={(e) => setMaxSs(e.target.value)} />
+            <input {...NO_AUTOFILL} type="number" min="0" value={maxSs} onChange={(e) => setMaxSs(e.target.value)} />
           </label>
           <label className="admin-fld">
             <span className="af-cap">{tr("admin.max_repos")}</span>
-            <input type="number" min="0" value={maxRepos} onChange={(e) => setMaxRepos(e.target.value)} />
+            <input {...NO_AUTOFILL} type="number" min="0" value={maxRepos} onChange={(e) => setMaxRepos(e.target.value)} />
           </label>
           <label className="admin-fld">
             <span className="af-cap">{tr("admin.max_lfs")}</span>
             <span className="af-inputwrap">
-              <input type="number" min="0" value={maxLfsMb} onChange={(e) => setMaxLfsMb(e.target.value)} />
+              <input {...NO_AUTOFILL} type="number" min="0" value={maxLfsMb} onChange={(e) => setMaxLfsMb(e.target.value)} />
               <span className="af-suffix">MB</span>
             </span>
           </label>
           <div className="admin-fld">
             <FieldLabel htmlFor="ts-max-ws-mem" plain className="af-cap" info={<>{tr("admin.ws_mem_hint_1")}<code>WS_MEMORY</code>{tr("admin.ws_mem_hint_2")}<code>AF_MAX_WORKSPACE_MEM</code>{tr("admin.ws_mem_hint_3")}<b>{tr("admin.ws_mem_hint_bold")}</b>{tr("admin.ws_mem_hint_4")}</>}>{tr("admin.max_ws_mem")}</FieldLabel>
             <span className="af-inputwrap">
-              <input id="ts-max-ws-mem" type="number" min="0" step="256" value={maxWsMemMb} onChange={(e) => setMaxWsMemMb(e.target.value)} />
+              <input {...NO_AUTOFILL} id="ts-max-ws-mem" type="number" min="0" step="256" value={maxWsMemMb} onChange={(e) => setMaxWsMemMb(e.target.value)} />
               <span className="af-suffix">MB</span>
             </span>
             <span className="af-unit">{+maxWsMemMb > 0 ? tr("admin.per_container", { hint: fmtGbHint(+maxWsMemMb) }) : tr("admin.zero_no_tenant_cap")}</span>
@@ -319,7 +319,7 @@ export function TenantLimits({
           <label className="admin-fld">
             <span className="af-cap">{tr("admin.pat_max_days")}</span>
             <span className="af-inputwrap">
-              <input type="number" min="0" max="3650" value={patMaxDays} onChange={(e) => setPatMaxDays(e.target.value)} />
+              <input {...NO_AUTOFILL} type="number" min="0" max="3650" value={patMaxDays} onChange={(e) => setPatMaxDays(e.target.value)} />
               <span className="af-suffix">{tr("admin.pat_max_days_unit")}</span>
             </span>
             <span className="af-unit">{+patMaxDays > 0 ? tr("admin.pat_max_days_set") : tr("admin.zero_no_tenant_cap")}</span>
@@ -334,7 +334,7 @@ export function TenantLimits({
         <div className="admin-fgrid">
           <label className="admin-fld">
             <span className="af-cap">{tr("admin.memo_run_limit_default")}</span>
-            <input ref={runLimitRef} type="number" min="1" max="10" value={memoRunLimit} onChange={(e) => setMemoRunLimit(e.target.value)} />
+            <input {...NO_AUTOFILL} ref={runLimitRef} type="number" min="1" max="10" value={memoRunLimit} onChange={(e) => setMemoRunLimit(e.target.value)} />
             <span className="af-note">{tr("admin.memo_run_limit_range")}</span>
           </label>
         </div>

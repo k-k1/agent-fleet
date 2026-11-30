@@ -1297,7 +1297,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
             aria-invalid={(bedrockModelBad && bedrockModel.trim() !== "") || undefined}
             spellCheck={false}
             autoCapitalize="off"
-            autoComplete="off"
+            {...NO_AUTOFILL}
             onChange={(e) => {
               const v = e.target.value;
               setBedrockModels((m) => ({ ...m, [bedrockPick!.id]: v }));

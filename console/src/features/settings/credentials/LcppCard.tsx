@@ -173,7 +173,7 @@ export function LcppCard({
                 />
               </div>
               <div className="flow">
-                <input
+                <input {...NO_AUTOFILL}
                   className="cinput"
                   type="password"
                   placeholder={tr("agents.lcpp_conn_key_placeholder")}

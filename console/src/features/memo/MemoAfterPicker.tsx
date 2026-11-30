@@ -11,6 +11,7 @@ import type { Memo } from "../../types/memo.ts";
 import { useWorkItemStore } from "../workitems/store.ts";
 import { findWorkItem, memoReference } from "./reference.ts";
 import { afterEntryOf, memoStateWords, searchAfterEntries, type AfterEntry } from "./queues.ts";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 
 const NO_NOTE = "";
 
@@ -276,7 +277,7 @@ export function MemoAfterPicker({
         aria-autocomplete="list"
         aria-activedescendant={listOpen && cur >= 0 ? optId(shown[cur].entry.id) : undefined}
         placeholder={tr("memo.after_search_ph")}
-        autoComplete="off"
+        {...NO_AUTOFILL}
         value={query}
         onChange={(e) => {
           setQuery(e.target.value);

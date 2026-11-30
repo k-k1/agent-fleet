@@ -627,7 +627,7 @@ function ClientIdForm({
       <input
         className="cinput"
         type="password"
-        autoComplete="off"
+        {...NO_AUTOFILL}
         aria-label={tr("mcp.oauth_client_secret")}
         placeholder={tr("mcp.oauth_client_secret")}
         value={secret}

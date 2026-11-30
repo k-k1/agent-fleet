@@ -5,6 +5,7 @@ import { sendComfyLan } from "./adminApi.ts";
 import { fmtDateTime } from "../../../lib/intl.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { Button } from "../../../ui/Button.tsx";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 /** What the CP says about the LAN ComfyUI behind the image role (#957). Never the key: only
  *  whether the panel holds one. */
@@ -88,7 +89,7 @@ export function ComfyLanPanel({ status, onChanged }: { status: ComfyLanStatus; o
             <span>{tr("admin.engines_comfy_lan_url")}</span>
             <input
               type="url"
-              autoComplete="off"
+              {...NO_AUTOFILL}
               value={url}
               placeholder="http://192.168.1.20:8188"
               onChange={(ev) => setUrl(ev.currentTarget.value)}
@@ -98,7 +99,7 @@ export function ComfyLanPanel({ status, onChanged }: { status: ComfyLanStatus; o
             <span>{tr("admin.engines_comfy_lan_key")}</span>
             <input
               type="password"
-              autoComplete="off"
+              {...NO_AUTOFILL}
               value={key}
               placeholder={st.panel_key_set ? tr("admin.engines_comfy_lan_key_keep") : ""}
               onChange={(ev) => setKey(ev.currentTarget.value)}

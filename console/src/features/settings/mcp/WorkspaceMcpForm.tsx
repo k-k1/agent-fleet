@@ -88,7 +88,7 @@ export function WorkspaceMcpForm({ slug, preset, rows, onSaved, onCancel, onConf
               value={clientId} onChange={(e) => setClientId(e.target.value)} disabled={busy} />
           </Field>
           <Field label={tr("admin.mcp_oauth_secret")} req>
-            <input className="cinput" type="password" autoComplete="new-password" aria-label={tr("admin.mcp_oauth_secret")} maxLength={1024}
+            <input {...NO_AUTOFILL} className="cinput" type="password" aria-label={tr("admin.mcp_oauth_secret")} maxLength={1024}
               value={secret} onChange={(e) => setSecret(e.target.value)} disabled={busy} />
           </Field>
           <Field label={tr("admin.mcp_workspace_bundle")} wide hint={tr("admin.mcp_workspace_bundle_hint")}>

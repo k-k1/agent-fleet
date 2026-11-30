@@ -16,6 +16,7 @@ import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { fmtDateTime, DATETIME_FULL } from "../../../lib/intl.ts";
 import type { PurgePreview } from "./memoryTypes.ts";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 export interface PurgeTarget {
   scope: string;
@@ -135,7 +136,7 @@ export function PurgeHistoryDialog({
             <p className="muted">{tr("mem.pg_irreversible")}</p>
             <label>
               {tr("mem.pg_type", { name: target.name })}
-              <input value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />
+              <input value={typed} onChange={(e) => setTyped(e.target.value)} {...NO_AUTOFILL} />
             </label>
           </>
         )}

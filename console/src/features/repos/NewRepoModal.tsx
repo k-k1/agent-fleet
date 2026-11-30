@@ -216,11 +216,11 @@ export function NewRepoModal({ onClose, onClone, onSvnCheckout, onInit, repos = 
             </label>
             <label className="ui-field">
               <span className="ui-field-label">{tr("rp.svn_username")}</span>
-              <input value={svnUser} onChange={(e) => setSvnUser(e.target.value)} autoComplete="off" />
+              <input value={svnUser} onChange={(e) => setSvnUser(e.target.value)} {...NO_AUTOFILL} />
             </label>
             <label className="ui-field">
               <span className="ui-field-label">{tr("rp.svn_password")}</span>
-              <input type="password" value={svnPass} onChange={(e) => setSvnPass(e.target.value)} autoComplete="off" />
+              <input type="password" value={svnPass} onChange={(e) => setSvnPass(e.target.value)} {...NO_AUTOFILL} />
             </label>
             {!!svnUser.trim() && (
               <label className="ui-field" style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>

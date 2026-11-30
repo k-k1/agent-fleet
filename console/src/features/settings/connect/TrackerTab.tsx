@@ -229,10 +229,10 @@ function JiraCard({ st, reload, oauthAvailable }: { st: JiraConn | undefined; re
                 <input {...NO_AUTOFILL} className="cinput" type="url" placeholder={tr("ops.jira_site_placeholder")} value={site} onChange={(e) => setSite(e.target.value)} />
               </div>
               <div className="flow">
-                <input className="cinput" type="email" placeholder={tr("ops.jira_email_placeholder")} value={email} onChange={(e) => setEmail(e.target.value)} />
+                <input className="cinput" type="email" autoComplete="email" placeholder={tr("ops.jira_email_placeholder")} value={email} onChange={(e) => setEmail(e.target.value)} />
               </div>
               <div className="flow">
-                <input className="cinput" type="password" placeholder={tr("ops.jira_token_placeholder")} value={token} onChange={(e) => setToken(e.target.value)} />
+                <input {...NO_AUTOFILL} className="cinput" type="password" placeholder={tr("ops.jira_token_placeholder")} value={token} onChange={(e) => setToken(e.target.value)} />
                 <button disabled={busy || !ready} onClick={() => void saveToken()}>
                   {busy ? tr("admin.checking") : tr("conn.connect")}
                 </button>

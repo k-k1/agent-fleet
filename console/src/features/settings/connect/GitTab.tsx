@@ -206,7 +206,7 @@ function SvnCard({ servers, reload }: { servers: SvnServer[]; reload: () => void
             placeholder={tr("git.svn_pass_ph")}
             value={pass}
             onChange={(e) => setPass(e.target.value)}
-            autoComplete="off"
+            {...NO_AUTOFILL}
           />
           <button disabled={busy || !prefix.trim()} onClick={save}>
             {tr("common.save")}
@@ -431,7 +431,7 @@ function GithubRow({ st, reload, oauthAvailable, installURL }: RowProps & { inst
       ) : mode === "token" ? (
         <div className="p-body">
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("git.github_token_ph")}
@@ -589,7 +589,7 @@ function BitbucketRow({ st, reload, oauthAvailable }: RowProps) {
               value={username}
               onChange={(e) => setUsername(e.target.value)}
             />
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("git.bb_token_ph")}

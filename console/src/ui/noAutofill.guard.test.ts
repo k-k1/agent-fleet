@@ -1,9 +1,11 @@
-// Guard: a free-text <input> (text/search/url/no type) or <textarea> must opt out of browser
-// autofill, otherwise Chrome may pop the saved e-mail/address list over it. Spread NO_AUTOFILL
-// (src/ui/noAutofill.ts) or set `autoComplete` explicitly (e.g. "new-password" on a credential).
+// Guard: every <input> Chrome fills (text/search/url/number/password/email/tel or no type) and every
+// <textarea> must opt out of browser autofill, otherwise Chrome may pop the saved e-mail/address or
+// password list over it. Spread NO_AUTOFILL (src/ui/noAutofill.ts), or set `autoComplete` to a real
+// field type on the user's own personal data ("name", "email", "username"). "off" is no opt-out.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { NO_AUTOFILL } from "./noAutofill.ts";
 
 // Intentional exceptions: "<file>:<nth control in that file>" with the reason. Keep empty unless
 // a control really wants autofill.
@@ -90,18 +92,45 @@ export function parseControls(src: string): Tag[] {
   return res;
 }
 
-export function needsOptOut(t: Tag): boolean {
-  if (t.attrs.some((a) => a.name === "autoComplete")) return false;
-  if (t.spreads.includes("NO_AUTOFILL")) return false;
+// The literal value of a string attribute, also when written as {"…"}; null for an expression.
+const literal = (v: string): string | null =>
+  /^\{\s*["']([\w-]+)["']\s*\}$/.exec(v)?.[1] ?? (v.startsWith("{") ? null : v);
+
+// Input types Chrome's autofill or password manager offers suggestions on. date, file, range,
+// checkbox and radio get none.
+const AUTOFILLED = new Set(["text", "search", "url", "number", "password", "email", "tel"]);
+
+// autoComplete values that keep autofill on purpose: fields holding the user's own name, e-mail or
+// login name.
+const PERSONAL = new Set(["name", "email", "username"]);
+
+function takesAutofill(t: Tag): boolean {
   if (t.kind === "textarea") return true;
   const ty = t.attrs.find((a) => a.name === "type")?.value;
   if (ty == null) return true;
-  const lit = /^\{\s*["']([\w-]+)["']\s*\}$/.exec(ty)?.[1] ?? (ty.startsWith("{") ? null : ty);
+  const lit = literal(ty);
   // A dynamic type can render as text, so it counts as text.
-  return lit === null || lit === "text" || lit === "search" || lit === "url";
+  return lit === null || AUTOFILLED.has(lit);
+}
+
+export function needsOptOut(t: Tag): boolean {
+  if (!takesAutofill(t)) return false;
+  if (t.spreads.includes("NO_AUTOFILL")) return false;
+  const ac = t.attrs.find((a) => a.name === "autoComplete")?.value;
+  // "off" does not stop Chrome's address autofill (see noAutofill.ts), and "new-password" opens the
+  // strong-password popup, so only the user's own personal-data types count. A dynamic value is
+  // trusted.
+  if (ac == null) return true;
+  const lit = literal(ac);
+  return lit !== null && !PERSONAL.has(lit);
 }
 
 const first = (src: string) => parseControls(src)[0];
+
+it("NO_AUTOFILL is not a value Chrome ignores or recognises", () => {
+  const v = NO_AUTOFILL.autoComplete as string;
+  expect(["off", "on", "new-password", "current-password"]).not.toContain(v.toLowerCase());
+});
 
 describe("autofill opt-out guard", () => {
   it("detects an unmarked control and accepts a marked one", () => {
@@ -109,9 +138,17 @@ describe("autofill opt-out guard", () => {
     expect(needsOptOut(first("<textarea rows={2}>"))).toBe(true);
     expect(needsOptOut(first('<input type="search" />'))).toBe(true);
     expect(needsOptOut(first("<input {...NO_AUTOFILL} />"))).toBe(false);
-    expect(needsOptOut(first('<input autoComplete="new-password" />'))).toBe(false);
+    expect(needsOptOut(first('<input autoComplete="email" />'))).toBe(false);
+    expect(needsOptOut(first('<input type="password" autoComplete="new-password" />'))).toBe(true);
     expect(needsOptOut(first('<input type="checkbox" />'))).toBe(false);
     expect(needsOptOut(first('<input type={"radio"} />'))).toBe(false);
+    expect(needsOptOut(first('<input autoComplete="off" />'))).toBe(true);
+    expect(needsOptOut(first('<textarea autoComplete={"off"} />'))).toBe(true);
+    expect(needsOptOut(first('<input type="password" autoComplete="off" />'))).toBe(true);
+    expect(needsOptOut(first('<input type="password" />'))).toBe(true);
+    expect(needsOptOut(first('<input type="number" />'))).toBe(true);
+    expect(needsOptOut(first('<input type="date" />'))).toBe(false);
+    expect(needsOptOut(first('<input type="file" />'))).toBe(false);
   });
 
   it("is not fooled by text inside attribute values or dynamic types", () => {
@@ -125,7 +162,7 @@ describe("autofill opt-out guard", () => {
     expect(parseControls("<input a={1} />\n<textarea />").map((t) => t.kind)).toEqual(["input", "textarea"]);
   });
 
-  it("keeps real autofill on personal-data and credential fields", () => {
+  it("keeps real autofill on personal-data fields", () => {
     // Exact number of controls per file whose autoComplete is the given literal. Putting any one
     // of them back on NO_AUTOFILL lowers its count, so each field is pinned on its own.
     const want: Record<string, Record<string, number>> = {
@@ -133,6 +170,7 @@ describe("autofill opt-out guard", () => {
       "src/features/scm/ChangesView.tsx": { name: 1, email: 1 },
       "src/features/settings/tenant/tenantMembers.tsx": { email: 1 },
       "src/features/settings/workspace/GcpTab.tsx": { email: 1 },
+      "src/features/settings/connect/TrackerTab.tsx": { email: 1 },
     };
     for (const [f, counts] of Object.entries(want)) {
       const got: Record<string, number> = {};
@@ -144,7 +182,7 @@ describe("autofill opt-out guard", () => {
     }
   });
 
-  it("has no unmarked free-text control in console/src", () => {
+  it("has no unmarked autofillable control in console/src", () => {
     const bad: string[] = [];
     for (const f of files("src")) {
       const src = fs.readFileSync(f, "utf8");

@@ -499,7 +499,7 @@ function EngineIdle({ row, busy, onSave }: { row: EngineRow; busy: boolean; onSa
     <div className="engines-negative">
       <label className="engines-model-add-row">
         <span>{tr("admin.engines_idle_label")}</span>
-        <input
+        <input {...NO_AUTOFILL}
           type="number"
           min={minimum}
           max={1440}

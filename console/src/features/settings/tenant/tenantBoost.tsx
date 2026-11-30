@@ -13,6 +13,7 @@ import { useToast } from "../../../ui/ToastProvider.tsx";
 import { useT } from "../../../lib/i18n/index.ts";
 import { fmtGbHint, WS_SIZING_FALLBACK } from "../parts/adminShared.ts";
 import type { WsSizing } from "../parts/adminShared.ts";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 export interface BoostPolicy {
   enabled: boolean;
@@ -124,7 +125,7 @@ export function TenantBoostView({ slug }: { slug: string }) {
           </p>
           <label className="admin-field">
             <span className="admin-hint">{tr("tenant.boost_hours")}</span>
-            <input
+            <input {...NO_AUTOFILL}
               type="number"
               min={0}
               defaultValue={view.monthly_hours}
