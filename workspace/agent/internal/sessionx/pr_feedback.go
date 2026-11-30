@@ -212,6 +212,12 @@ func heldPRLinks(m session.Meta) []session.WorkItemLink {
 // turns in the rotation like an open one.
 const prClosedRecheck = 30 * time.Minute
 
+// prClosedPatience is how long a due recheck waits for that answer before it counts as done
+// anyway. A PR the provider no longer shows (access lost, a 404 kept as "no PR") never answers,
+// and without a bound its link would be asked at every turn for good. Longer than the cache's
+// settledTTL, so a refresh skipped once still lands within it.
+const prClosedPatience = 15 * time.Minute
+
 // prLinkReads is the watch's memory of its reads by number, for the life of the process. A
 // restart forgets it: the rotation starts again from the strongest and newest links, and a closed
 // link waits one prClosedRecheck from its first sight.
@@ -221,7 +227,10 @@ var prLinkReads = struct {
 	// attempt rather than the last answer keeps a link whose read keeps failing (a lost
 	// permission) from holding the front for good.
 	asked map[string]time.Time // prLinkReadID
-	// closedDone is when each closed link's last recheck completed (or it was first seen closed).
+	// closedDone is when each closed link's last recheck completed (or it was first seen
+	// closed). Zero: the last recheck saw the PR no longer closed, and the link stays due until
+	// that is recorded on it, so one failed write does not cost another prClosedRecheck. Dropped
+	// once the link is no longer closed, so the next close starts from a first sight.
 	closedDone map[string]time.Time // prLinkReadID
 	// answers is the last answer to each PR asked by number. A PR nobody asked this tick keeps
 	// its built-ins from it: a built-in missing from one sweep is retired, and a notice it still
@@ -237,6 +246,12 @@ func prLinkReadID(name string, l session.WorkItemLink) string {
 type prAnswerKey struct {
 	provider string
 	key      branchpr.Key
+}
+
+// prPRKey is the PR k names, whatever the spelling of its repository: link keys match without
+// case (session.SameLinkItem), and so must the answers shared between their holders.
+func prPRKey(provider string, k branchpr.Key) prAnswerKey {
+	return prAnswerKey{provider, branchpr.Key{Repo: strings.ToLower(k.Repo), Number: k.Number}}
 }
 
 // pickHeldPRLinks is the part of name's held links (heldPRLinks' order) a tick asks about: at
@@ -255,14 +270,21 @@ func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, s
 	for _, l := range links {
 		id := prLinkReadID(name, l)
 		seen[id] = true
-		if l.State == "closed" {
+		if l.State != "closed" {
+			delete(prLinkReads.closedDone, id)
+		} else {
 			done, ok := prLinkReads.closedDone[id]
 			if !ok {
 				prLinkReads.closedDone[id] = now // first seen closed: history until the first recheck
 				continue
 			}
-			if now.Sub(done) < prClosedRecheck {
-				continue
+			if !done.IsZero() {
+				if since := now.Sub(done); since < prClosedRecheck {
+					continue
+				} else if since >= prClosedRecheck+prClosedPatience {
+					prLinkReads.closedDone[id] = now // no answer came: rest, and try again later
+					continue
+				}
 			}
 		}
 		cands = append(cands, cand{l, id, prLinkReads.asked[id]})
@@ -343,9 +365,6 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		for _, l := range held {
 			k, _ := prKeyOfLink(l.Key)
 			asked := picked[l.Provider+":"+l.Key]
-			if !asked && l.State == "closed" {
-				continue // a closed PR has no built-ins to keep; it is only read to see a reopen
-			}
 			numbers = append(numbers, numberHold{m.Name, m.Archived, l.Provider, l, k, asked})
 			if asked {
 				ask[l.Provider] = append(ask[l.Provider], k)
@@ -375,6 +394,9 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	if k := ask["bitbucket"]; len(k) > 0 {
 		got["bitbucket"] = prFeedbackBBLookup(k, now)
 	}
+	// settled is this tick's answer for each PR, whichever ask brought it (a number in any
+	// spelling of its key, or a session's branch).
+	settled := map[prAnswerKey]*branchpr.PR{}
 	place := func(provider string, pr *branchpr.PR, h prHolder, fresh bool) {
 		p, linkKey, ok := prLinkKey(pr)
 		if !ok || p != provider {
@@ -412,40 +434,64 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 			continue
 		}
 		place(b.ask.provider, pr, prHolder{name: b.name, role: role, at: at, viaBranch: true}, true)
+		if key, ok := prKeyOfLink(k); ok {
+			if ak := prPRKey(p, key); settled[ak] == nil {
+				settled[ak] = pr
+			}
+		}
 	}
 	// One answer per PR, settled before any holder is placed, so which holder's turn asked it
-	// does not decide who owns it: this tick's answer when a holder asked and the cache answered;
-	// nothing when a holder asked and the cache has no answer (it dropped the PR, as on a lost
-	// connection, and the PR leaves the watch as it always has); the remembered answer only when
-	// nobody asked.
+	// does not decide who owns it: this tick's answer when any ask brought one; nothing when it was
+	// asked and no ask brought one (the cache dropped the PR, as on a lost connection, and the PR
+	// leaves the watch as it always has); the remembered answer only when nobody asked.
 	askedPR := map[prAnswerKey]bool{}
 	for _, n := range numbers {
 		if !n.asked {
 			continue
 		}
-		ak := prAnswerKey{n.provider, n.key}
+		ak := prPRKey(n.provider, n.key)
 		askedPR[ak] = true
-		pr := got[n.provider][n.key]
-		if pr == nil || pr.Number != n.key.Number {
+		if pr := got[n.provider][n.key]; pr != nil && pr.Number == n.key.Number && settled[ak] == nil {
+			settled[ak] = pr
+		}
+	}
+	for ak := range askedPR {
+		if pr := settled[ak]; pr != nil {
+			prLinkReads.answers[ak] = pr
+		} else {
 			delete(prLinkReads.answers, ak)
-			continue
 		}
+	}
+	for ak, pr := range settled {
 		prLinkReads.answers[ak] = pr
-		if n.link.State == "closed" {
-			id := prLinkReadID(n.name, n.link)
-			due := prLinkReads.closedDone[id].Add(prClosedRecheck)
-			if pr.ObservedAt.IsZero() || !pr.ObservedAt.Before(due) {
-				prLinkReads.closedDone[id] = now
-			}
-		}
 	}
 	remembered := map[prAnswerKey]bool{}
 	for _, n := range numbers {
-		ak := prAnswerKey{n.provider, n.key}
+		ak := prPRKey(n.provider, n.key)
 		remembered[ak] = true
-		pr := prLinkReads.answers[ak]
+		pr, fresh := settled[ak], settled[ak] != nil
+		if n.link.State == "closed" {
+			id := prLinkReadID(n.name, n.link)
+			switch {
+			case pr == nil:
+			case pr.State != "closed":
+				prLinkReads.closedDone[id] = time.Time{} // due until the new state is on the link
+			case n.asked:
+				if due := prLinkReads.closedDone[id].Add(prClosedRecheck); pr.ObservedAt.IsZero() || !pr.ObservedAt.Before(due) {
+					prLinkReads.closedDone[id] = now
+				}
+			}
+			// A closed link resting this tick joins only on news of a reopen another ask brought,
+			// so its holder still counts as an owner; a remembered answer makes no built-in for it.
+			if !n.asked && (pr == nil || (pr.State != "open" && pr.State != "draft")) {
+				continue
+			}
+		}
+		if !fresh && !askedPR[ak] {
+			pr = prLinkReads.answers[ak]
+		}
 		if pr != nil && pr.Number == n.key.Number {
-			place(n.provider, pr, prHolder{name: n.name, role: n.link.Role, at: n.link.At, archived: n.archived}, askedPR[ak])
+			place(n.provider, pr, prHolder{name: n.name, role: n.link.Role, at: n.link.At, archived: n.archived}, fresh)
 		}
 	}
 	for ak := range prLinkReads.answers {

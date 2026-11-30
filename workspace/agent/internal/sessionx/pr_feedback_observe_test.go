@@ -310,3 +310,145 @@ func TestPRObservationClosedRecheckWaitsForAFreshAnswer(t *testing.T) {
 		t.Fatalf("link state %q after %d asks, want the reopen recorded within 3 ticks", got, len(f.asked))
 	}
 }
+
+// ownerOf is who owns PR #n of what one collect sees, and whether that answer is this tick's.
+func ownerOf(t *testing.T, now time.Time, n int) (string, bool) {
+	t.Helper()
+	for _, w := range collectPRFeedback(session.ListMetas(), now, true) {
+		if w.key.Number == n {
+			return w.owner().name, w.fresh
+		}
+	}
+	return "", false
+}
+
+// The answer is shared by every spelling of a PR's key, and by an answer that came through a
+// session's branch.
+func TestPRFeedbackOwnerSharesAnswersAcrossKeySpellingsAndBranches(t *testing.T) {
+	for _, via := range []string{"spelling", "branch"} {
+		t.Run(via, func(t *testing.T) {
+			f := newFeedbackFixture(t)
+			f.async()
+			var links []session.WorkItemLink
+			for n := 1; n <= 6; n++ {
+				l := prLink(n, session.LinkCreated, "2026-11-01T00:00:"+pad2(7-n)+"Z")
+				if n == 5 {
+					l.Key = "O/R#5"
+				}
+				links = append(links, l)
+				f.pr(n, "h"+itoa(n))
+			}
+			f.session("a", links...) // a asks #5 on the first tick only
+			if via == "spelling" {
+				f.session("b", prLink(5, session.LinkWorking, ""))
+			} else {
+				f.session("b")
+				bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
+				f.prs[bk] = f.prs[branchpr.Key{Repo: "o/r", Number: 5}]
+				rememberBranchAsk("b", "github", bk)
+			}
+			ownerOf(t, f.now, 5)
+			if o, fresh := ownerOf(t, f.now.Add(time.Minute), 5); o != "a" || !fresh {
+				t.Fatalf("owner %q (fresh %v), want a, the creator", o, fresh)
+			}
+		})
+	}
+}
+
+// News of a reopen another holder's recheck brought counts for every holder of the closed PR, so
+// the stronger one still owns it.
+func TestPRFeedbackReopenSeenByOneHolderReachesTheOthers(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.async()
+	closed := func(role string) session.WorkItemLink {
+		l := prLink(5, role, "")
+		l.State = "closed"
+		return l
+	}
+	f.session("b", closed(session.LinkWorking))
+	pr := f.pr(5, "h5")
+	pr.State = "closed"
+	ownerOf(t, f.now, 5) // b's first sight
+	f.session("a", closed(session.LinkCreated))
+	ownerOf(t, f.now.Add(5*time.Minute), 5) // a's first sight: a's recheck falls due 5 minutes after b's
+	pr.State = "open"
+	for m := 30; m < 35; m++ {
+		if o, fresh := ownerOf(t, f.now.Add(time.Duration(m)*time.Minute), 5); fresh {
+			if o != "a" {
+				t.Fatalf("owner %q at minute %d, want a: the reopen b's recheck saw holds for a too", o, m)
+			}
+			return
+		}
+	}
+	t.Fatal("the reopen was never seen")
+}
+
+// A recheck that saw the PR reopened keeps the link due until that is recorded on it: a write
+// that did not happen (collect alone writes nothing) costs a tick, not another rest.
+func TestPRObservationReopenStaysDueUntilRecorded(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.async()
+	l := prLink(1, session.LinkCreated, "")
+	l.State = "closed"
+	f.session("a", l)
+	pr := f.pr(1, "h1")
+	pr.State = "closed"
+	collectPRFeedback(session.ListMetas(), f.now, true)
+	pr.State = "open"
+	at := f.now.Add(prClosedRecheck)
+	for range 3 { // cold cache, then the answer
+		collectPRFeedback(session.ListMetas(), at, true)
+		at = at.Add(time.Minute)
+	}
+	f.asked = nil
+	collectPRFeedback(session.ListMetas(), at, true)
+	if len(f.asked) != 1 {
+		t.Fatalf("asked %v, want the reopened link still asked while it reads closed", f.asked)
+	}
+}
+
+// A closed PR the provider no longer shows is not asked at every turn: a recheck that gets no
+// answer gives up after prClosedPatience and rests.
+func TestPRObservationClosedRecheckWithoutAnswerRests(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.on, f.observe = false, true
+	f.async()
+	l := prLink(1, session.LinkCreated, "")
+	l.State = "closed"
+	f.session("a", l) // no PR in the cache: the provider answers "no PR" every time
+	f.ticks(120)
+	limit := 2 * int((prClosedPatience+time.Minute)/time.Minute)
+	if len(f.asked) == 0 || len(f.asked) > limit {
+		t.Fatalf("asked %d times in 2 hours, want some and at most %d", len(f.asked), limit)
+	}
+}
+
+// Close, reopen, close: each close rests a full prClosedRecheck from when it was recorded.
+func TestPRObservationEachCloseRestsFromItsOwnStart(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.on, f.observe = false, true
+	l := prLink(1, session.LinkCreated, "")
+	l.State = "closed"
+	f.session("a", l)
+	pr := f.pr(1, "h1")
+	pr.State, pr.ObservedAt = "open", f.now // reopened before the first sight
+	f.ticks(int(prClosedRecheck/time.Minute) + 1)
+	if got := linkState(t, "a", 1); got != "open" {
+		t.Fatalf("link %q, want the reopen recorded at the first recheck", got)
+	}
+	f.ticks(int(prClosedRecheck / time.Minute)) // open for a while: read every tick
+	pr.State, pr.ObservedAt = "closed", f.now
+	f.tick()
+	if got := linkState(t, "a", 1); got != "closed" {
+		t.Fatalf("link %q, want closed recorded", got)
+	}
+	f.asked = nil
+	f.ticks(int(prClosedRecheck/time.Minute) - 2)
+	if len(f.asked) != 0 {
+		t.Fatalf("asked %d times within the rest after the second close", len(f.asked))
+	}
+	f.ticks(3)
+	if len(f.asked) == 0 {
+		t.Fatal("not rechecked after the rest")
+	}
+}

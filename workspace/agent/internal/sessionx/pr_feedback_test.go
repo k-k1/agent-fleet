@@ -96,6 +96,7 @@ func resetPRLinkReads() {
 	prLinkReads.Lock()
 	defer prLinkReads.Unlock()
 	clear(prLinkReads.asked)
+	clear(prLinkReads.closedDone)
 	clear(prLinkReads.answers)
 }
 
