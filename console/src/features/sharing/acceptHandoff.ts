@@ -30,8 +30,8 @@
 //
 // It lives in sharing, not in the launch flow, to avoid a circular import (an offer's lifetime
 // is subordinate to the share ACL).
-import { apiJSON, errText } from "../../core/api/client.ts";
-import { identityScope, useTenantStore } from "../../core/store/tenant.ts";
+import { apiJSON, errText, getTenant } from "../../core/api/client.ts";
+import { useTenantStore } from "../../core/store/tenant.ts";
 import { t } from "../../lib/i18n/index.ts";
 import type { LaunchResult } from "../repos/LaunchModal.tsx";
 import type { HandoffTake } from "../repos/useStartWork.ts";
@@ -78,6 +78,29 @@ function takeRefusal(e: HandoffErrorBody | undefined): string {
 }
 
 /**
+ * A check that the tenant and account a launch began under are still the active ones. Two
+ * sources must agree: the store (what the Console shows) and the API client's selection (what
+ * the next request is stamped with); a tenant switch whose storage write throws updates only the
+ * second. An account that was still unresolved at the start (whoami arrives late, with the same
+ * login) is not a switch: the first identity seen afterwards is the one the launch then holds.
+ */
+function scopeWatch(): () => boolean {
+  const who = () => {
+    const w = useTenantStore.getState().whoami;
+    return w?.email || w?.user || "";
+  };
+  const tenant = useTenantStore.getState().tenant;
+  const sent = getTenant();
+  let account = who();
+  return () => {
+    if (useTenantStore.getState().tenant !== tenant || getTenant() !== sent) return false;
+    const now = who();
+    if (!account) account = now;
+    return now === account;
+  };
+}
+
+/**
  * Takes the offer, runs the launch, then accepts or gives it back. A refused take launches
  * nothing and tells the user why through `notify`. The launch's own result is returned as it
  * is, so the dialog behaves exactly as for any other launch.
@@ -87,8 +110,7 @@ export async function launchFromHandoffOffer(
   launch: (take: HandoffTake) => Promise<LaunchResult>,
   notify: (msg: string) => void,
 ): Promise<LaunchResult> {
-  const began = identityScope(useTenantStore.getState());
-  const sameScope = () => identityScope(useTenantStore.getState()) === began;
+  const sameScope = scopeWatch();
   const prev = lostTakes.get(offerId);
   const taken = await apiJSON(offerPath(offerId, "take"), "POST", prev ? { token: prev } : {}).catch(() => ({ error: {} }));
   let token = typeof taken?.token === "string" ? taken.token : "";
@@ -135,8 +157,10 @@ export async function launchFromHandoffOffer(
   } finally {
     if (!sameScope()) {
       // Neither the accept nor the release may go to another tenant. A create that was already
-      // out reached the tenant it began under, whose CP settles the take itself.
-      if (r.unknown) lostTakes.set(offerId, token);
+      // out reached the tenant it began under, whose CP settles the take itself; the token is
+      // kept either way, so the next press there reconciles a create the CP could not settle
+      // (an Agent that cannot confirm it) instead of taking the offer afresh.
+      if (r.unknown || r.ok) lostTakes.set(offerId, token);
     } else if (r.unknown) {
       lostTakes.set(offerId, token);
       notify(t("handoff.launch_unknown"));
