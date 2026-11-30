@@ -82,6 +82,7 @@ and execution state.** `kind` is the agent; `driver` is how it is controlled.
 | retire | `POST /sessions/{name}/retire` | ends everything the Agent holds that would start the session again, and the same for every session it started, then halts them all; see below |
 | delete | `DELETE /sessions/{name}[?stop=1]`, or its old name `POST /sessions/{name}/stop` | moves the session **to the trash** (`trashSession`, [decisions/0101](../decisions/0101-session-delete-via-trash.md)); see below |
 | archive / restore | `POST /sessions/{name}/archive`, `…/restore` | hides the row and brings it back as stopped |
+| archive stopped | `POST /sessions/archive-stopped` `{"names":[…]}` | archives each named session only while it is still stopped, judged under its lifecycle gate (`lifegate.Lock`), so a session resumed after the Console's preview is skipped, never stopped. Skips locked, shell / SSM, moving or retired sessions and those waiting for the member (a carried exchange, an untaken handoff); answers each outcome (`archived` / `skipped` with a reason / `failed`) and the counts. At most 100 names, 20 s per request (#5354) |
 | recreate | `POST /sessions/{name}/recreate` | archives the old slot and starts a new conversation with the same directory, kind, driver and settings; if the launch fails, the old slot is restored |
 | lock | `POST /sessions/{name}/lock` | refuses delete and TTL archiving (403); archive is still allowed |
 
