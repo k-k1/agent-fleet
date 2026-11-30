@@ -442,7 +442,13 @@ export async function hydrateUIPrefs(): Promise<boolean> {
   hydrateInFlight++;
   notifyPrefsLoading();
   try {
-    return await hydrateUIPrefsOnce();
+    const out = { held: false };
+    const ok = await hydrateUIPrefsOnce(out);
+    // A key held back over a read that may be newer than its save: ask once more now, a read that
+    // begins after the landing cannot be held for it. Not left to the caller, which may have
+    // nothing to ask again (the focus refresh) or a retry that a pending save skips (the dialog's):
+    // the next whole-object PUT would write the held key's old value over the newer one.
+    return out.held ? await hydrateUIPrefsOnce(out) : ok;
   } finally {
     hydrateInFlight--;
     if (hydrateInFlight === 0) landedAt.clear(); // a later read starts after every landing so far
@@ -450,7 +456,8 @@ export async function hydrateUIPrefs(): Promise<boolean> {
   }
 }
 
-async function hydrateUIPrefsOnce(): Promise<boolean> {
+async function hydrateUIPrefsOnce(out: { held: boolean }): Promise<boolean> {
+  out.held = false;
   const gen = ++hydrateGen;
   const owner = ownerSource();
   const startedAt = landedSeq;
@@ -646,6 +653,7 @@ async function hydrateUIPrefsOnce(): Promise<boolean> {
   // Accumulated data the server did not have is written back from here to restore it.
   if (restore) scheduleServerSave();
   // false = the read landed but did not confirm every key (see `held`).
+  out.held = held;
   if (!changed) return !held;
   setState(withCaughtUp(merged, builtFrom));
   persist();
