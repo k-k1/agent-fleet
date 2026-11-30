@@ -41,6 +41,7 @@ const { useLaunchSeed, useLaunchTarget } = await import("./store.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { useTenantStore } = await import("../../core/store/tenant.ts");
 const { setTenant } = await import("../../core/api/client.ts");
+const { forgetHandoffLaunches } = await import("../sharing/acceptHandoff.ts");
 const { t } = await import("../../lib/i18n/index.ts");
 
 let root: Root | null = null;
@@ -107,6 +108,7 @@ afterEach(async () => {
   useLaunchTarget.getState().clear();
   useTenantStore.setState({ tenant: "", whoami: null });
   setTenant("");
+  forgetHandoffLaunches();
   vi.unstubAllGlobals();
 });
 
@@ -509,28 +511,85 @@ describe("launching from a received handoff", () => {
       expect(document.body.textContent).not.toContain(t("handoff.take_withdrawn"));
     });
 
-    it("keeps the take of a create that finished after a switch, so the next press in the original scope reconciles it", async () => {
+    describe("a create that finished after a switch", () => {
+      const finishAfterSwitch = async (returnToScope = true) => {
+        fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+          const path = new URL(url, "http://console.test/").pathname;
+          if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+          if (path.endsWith("/offer-1/take")) return json(200, { status: "pending", token: "tok-k" });
+          if (path.endsWith("/api/sessions")) {
+            switches.tenant();
+            return json(201, { name: "s-k" });
+          }
+          throw new Error("unexpected call " + path);
+        });
+        await pressLaunch();
+        expect(seq()).toEqual(["take", "sessions"]);
+        if (returnToScope) back();
+        // A created session closes the dialog; the offer is still pending on the CP, so it is opened again.
+        await act(async () => {
+          useLaunchSeed.getState().set("carry on", "Carry on", "", "", "offer-1");
+          useLaunchTarget.getState().open({ name: "private", path: "/home/dev/repos/private", branch: "feature/x" } as never);
+        });
+        fetchMock.mockClear();
+      };
+
+      // An Agent that cannot confirm a create leaves the CP's take unsettled, and its take then
+      // answers unknown: only the Console's own accept can finish the offer.
+      it("sends the accept for it, with its token and session, before any new take in the original scope", async () => {
+        await finishAfterSwitch();
+        routes({ "/offer-1/accept": { status: 200, body: { status: "accepted" } } });
+        await pressLaunch();
+        expect(seq()).toEqual(["accept"]);
+        expect(posts("/offer-1/accept")[0]).toEqual({ sessionName: "s-k", token: "tok-k" });
+        expect(document.body.textContent).toContain(t("handoff.launch_recovered", { name: "s-k" }));
+      });
+
+      it("never sends that accept to the tenant the member switched to", async () => {
+        await finishAfterSwitch(false);
+        routes({ "/offer-1/take": { status: 409, body: { error: { code: "not_found", message: "no such offer" } } } });
+        await pressLaunch();
+        expect(seq()).toEqual(["take"]);
+      });
+
+      it("falls back to the token take when the accept cannot be sent", async () => {
+        await finishAfterSwitch();
+        routes({ "/offer-1/accept": "network-error", "/offer-1/take": { status: 200, body: { status: "accepted", sessionName: "s-k" } } });
+        await pressLaunch();
+        expect(seq()).toEqual(["accept", "take"]);
+        expect(posts("/offer-1/take")[0]).toEqual({ token: "tok-k" });
+      });
+    });
+
+    it("stops when the account resolved and then changed within the take's round trip", async () => {
+      useTenantStore.setState({ whoami: null });
       fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
         const path = new URL(url, "http://console.test/").pathname;
         if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
-        if (path.endsWith("/offer-1/take")) return json(200, { status: "pending", token: "tok-k" });
-        if (path.endsWith("/api/sessions")) {
-          switches.tenant();
-          return json(201, { name: "s-k" });
+        if (path.endsWith("/offer-1/take")) {
+          useTenantStore.setState({ whoami: { email: "first@example.test" } as never });
+          switches.account();
+          return json(200, { status: "pending", token: "tok-r" });
         }
         throw new Error("unexpected call " + path);
       });
       await pressLaunch();
-      back();
-      // A created session closes the dialog; the offer is still pending on the CP, so it is opened again.
-      await act(async () => {
-        useLaunchSeed.getState().set("carry on", "Carry on", "", "", "offer-1");
-        useLaunchTarget.getState().open({ name: "private", path: "/home/dev/repos/private", branch: "feature/x" } as never);
+      expect(seq()).toEqual(["take"]);
+    });
+
+    it("stops when the tenant switched away and back within the take's round trip", async () => {
+      fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        const path = new URL(url, "http://console.test/").pathname;
+        if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
+        if (path.endsWith("/offer-1/take")) {
+          switches.tenant();
+          back();
+          return json(200, { status: "pending", token: "tok-ab" });
+        }
+        throw new Error("unexpected call " + path);
       });
-      fetchMock.mockClear();
-      routes({ "/offer-1/take": { status: 200, body: { status: "accepted", sessionName: "s-k" } } });
       await pressLaunch();
-      expect(posts("/offer-1/take")[0]).toEqual({ token: "tok-k" });
+      expect(seq()).toEqual(["take"]);
     });
 
     it("does not send a spent token with the next take when the switch came right after the fresh take", async () => {
