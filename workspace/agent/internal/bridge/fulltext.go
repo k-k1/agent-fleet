@@ -213,7 +213,9 @@ func assignmentSpans(s string, known [][2]int) (spans, reach [][2]int, names []i
 			w++
 		}
 		e := w
-		for e < stop && (s[e] == ' ' || s[e] == '\t') {
+		// A secret-word name may have any whitespace, a newline included, before its `=`
+		// (nameRe's `\s*`), so the window runs over all of it, not just blanks.
+		for e < stop && isSpace(s[e]) {
 			e++
 		}
 		window := masked[markAt[i]+len(redactedMark):][:min(e+1, stop)-k[1]]
@@ -384,7 +386,13 @@ func isPunct(c byte) bool {
 	return c > ' ' && c < 0x7f && !isWordByte(c)
 }
 
+// isSpace reports regexp's \s for one byte.
+func isSpace(c byte) bool {
+	return strings.IndexByte(" \t\n\f\r", c) >= 0
+}
+
 // isSpaceOrQuote reports what ends an assignment value: regexp's \s, or a quote.
+
 func isSpaceOrQuote(c byte) bool {
 	return strings.IndexByte(" \t\n\f\r'\"", c) >= 0
 }
