@@ -188,17 +188,22 @@ func (c *Client) deliver(rawID, result json.RawMessage, rpcErr *Error) {
 	if json.Unmarshal(rawID, &id) != nil {
 		return
 	}
-	c.mu.Lock()
-	ch := c.pending[id]
-	delete(c.pending, id)
-	c.mu.Unlock()
-	if ch == nil {
-		return
-	}
 	var err error
 	if rpcErr != nil {
 		err = rpcErr
 	}
+	// The answer is published under the same lock that removes the entry. A waiter whose timer
+	// fired takes this lock to remove the entry itself; if the answer went in after the unlock, it
+	// could find the entry gone and the channel still empty, and report a refusal as a lost ACK.
+	// The send cannot block: ch has room for one, and only deliver or markClosed, both holding
+	// c.mu with the entry in the map, ever write to it.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	ch := c.pending[id]
+	if ch == nil {
+		return
+	}
+	delete(c.pending, id)
 	ch <- rpcResult{result: result, err: err}
 }
 

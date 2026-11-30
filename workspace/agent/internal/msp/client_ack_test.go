@@ -42,3 +42,38 @@ func TestAwaitAckTimerWithNoAnswerIsAckLost(t *testing.T) {
 func NewClientForTest() *Client {
 	return &Client{pending: map[int64]chan rpcResult{}, closed: make(chan struct{})}
 }
+
+// Whenever the pending entry is gone, the answer is already in its channel: deliver publishes
+// both under one lock. A waiter whose timer fired relies on it (awaitAck), because it removes the
+// entry itself and then looks at the channel. The observer takes the same lock in a loop, so an
+// answer published after the unlock shows up as an empty channel with the entry gone.
+func TestDeliverPublishesTheAnswerWithTheEntryRemoval(t *testing.T) {
+	for i := range 3000 {
+		c := NewClientForTest()
+		ch := make(chan rpcResult, 1)
+		const id = 9
+		c.pending[id] = ch
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.deliver([]byte("9"), nil, &Error{Code: ErrCodeApprovalNotFound, Message: "refused"})
+		}()
+		for finished := false; !finished; {
+			c.mu.Lock()
+			_, present := c.pending[id]
+			empty := len(ch) == 0
+			c.mu.Unlock()
+			if !present && empty {
+				t.Fatalf("iteration %d: the entry was removed before its answer was published", i)
+			}
+			select {
+			case <-done:
+				finished = true
+			default:
+			}
+		}
+		if len(ch) != 1 {
+			t.Fatalf("iteration %d: the answer was never published", i)
+		}
+	}
+}
