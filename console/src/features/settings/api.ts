@@ -252,8 +252,18 @@ export type AuditRow = {
   http_status: number;
   at: string;
 };
-export const getAdminAudit = (tenant: string): Promise<Reply<{ audit: AuditRow[] }>> =>
-  api("api/admin/audit" + (tenant ? "?tenant=" + encodeURIComponent(tenant) : ""));
+/**
+ * `q` is searched by the server over the whole ledger (a client-side filter would only see the
+ * newest page). `truncated` is true when more rows matched than `limit` returned.
+ */
+export type AuditReply = { audit: AuditRow[]; truncated?: boolean; limit?: number };
+export const getAdminAudit = (tenant: string, q = ""): Promise<Reply<AuditReply>> => {
+  const qs = new URLSearchParams();
+  if (tenant) qs.set("tenant", tenant);
+  if (q) qs.set("q", q);
+  const s = qs.toString();
+  return api("api/admin/audit" + (s ? "?" + s : ""));
+};
 
 /** One member's total of GET /api/admin/usage (usageTotal). */
 export type UsageTotal = {

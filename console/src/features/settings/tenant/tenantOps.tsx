@@ -175,42 +175,64 @@ const fmtAt = (iso: string) => {
   return isNaN(d.getTime()) ? iso : fmtDateTime(d, DATETIME_FULL);
 };
 
+// How long typing pauses before the search goes to the server.
+const AUDIT_SEARCH_DEBOUNCE_MS = 300;
+
+// One finished fetch, tagged with what it was for. It is shown only while the tenant and the
+// (trimmed) search box still equal that tag: a slow or stale answer is never read as the
+// answer for what is typed now, and a failed fetch is never read as "no rows".
+type AuditResult = { tenant: string; needle: string; rows: AuditRow[]; truncated: boolean; err: string };
+
 export function AuditView({ tenants, isSuper }: { tenants: Tenant[]; isSuper: boolean }) {
   const tr = useT();
   const [tenant, setTenant] = useState(isSuper ? "" : tenants[0]?.slug || "");
   const [q, setQ] = useState("");
-  const [rows, setRows] = useState<AuditRow[] | null>(null);
-  const [err, setErr] = useState("");
+  // The text the next fetch searches for. The server filters the whole ledger, so rows are never
+  // narrowed client-side (that would only see the newest page and read an older entry as
+  // "never happened").
+  const [applied, setApplied] = useState("");
+  const [res, setRes] = useState<AuditResult | null>(null);
+  const seq = useRef(0);
+  const needle = q.trim();
+
+  useEffect(() => {
+    if (needle === applied) return;
+    const h = setTimeout(() => setApplied(needle), AUDIT_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(h);
+  }, [needle, applied]);
 
   const load = useCallback(async () => {
-    setRows(null);
-    setErr("");
+    const mine = ++seq.current;
+    setRes(null);
+    const done = (r: Omit<AuditResult, "tenant" | "needle">) => {
+      if (mine === seq.current) setRes({ tenant, needle: applied, ...r });
+    };
     try {
-      const d = await getAdminAudit(tenant);
-      if (!isOk(d)) {
-        setErr(errText(d?.error));
-        setRows([]);
-        return;
-      }
-      setRows(d.audit || []);
+      const d = await getAdminAudit(tenant, applied);
+      if (!isOk(d)) done({ rows: [], truncated: false, err: errText(d?.error) || tr("admin.load_error") });
+      else done({ rows: d.audit || [], truncated: !!d.truncated, err: "" });
     } catch {
-      setErr(tr("admin.load_error"));
-      setRows([]);
+      done({ rows: [], truncated: false, err: tr("admin.load_error") });
     }
-  }, [tenant, tr]);
+  }, [tenant, applied, tr]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  const needle = q.trim().toLowerCase();
-  const shown = needle
-    ? (rows || []).filter((a) =>
-        [a.action, a.target, a.actor_email, a.actor_id, a.tenant].some((v) =>
-          (v || "").toLowerCase().includes(needle),
-        ),
-      )
-    : rows || [];
+  // The refresh button searches for what is in the box now, without waiting for the debounce.
+  const refresh = () => {
+    if (needle !== applied) setApplied(needle);
+    else load();
+  };
+  // Switching tenant searches the current text at once (no fetch with the previous text first).
+  const pickTenant = (slug: string) => {
+    setTenant(slug);
+    setApplied(needle);
+  };
+
+  const cur = res && res.tenant === tenant && res.needle === needle ? res : null;
+  const shown = cur?.rows || [];
 
   return (
     <div className="admin-stage audit-view">
@@ -219,7 +241,7 @@ export function AuditView({ tenants, isSuper }: { tenants: Tenant[]; isSuper: bo
           {isSuper && (
             <label>
               {tr("admin.tenant")}
-              <select value={tenant} onChange={(e) => setTenant(e.target.value)}>
+              <select value={tenant} onChange={(e) => pickTenant(e.target.value)}>
                 <option value="">{tr("admin.all_tenants")}</option>
                 {tenants.map((t) => (
                   <option key={t.slug} value={t.slug}>{t.name}</option>
@@ -231,19 +253,24 @@ export function AuditView({ tenants, isSuper }: { tenants: Tenant[]; isSuper: bo
             {tr("admin.search")}
             <input {...NO_AUTOFILL} type="text" value={q} onChange={(e) => setQ(e.target.value)} placeholder={tr("admin.search_ph_audit")} />
           </label>
-          <button type="button" className="ghost" title={tr("admin.refresh")} onClick={load}>
+          <button type="button" className="ghost" title={tr("admin.refresh")} onClick={refresh}>
             <Icon name="refresh" />
           </button>
-          <span className="as-count muted">{tr("admin.count_items", { n: (rows || []).length })}</span>
+          <span className="as-count muted">{tr("admin.count_items", { n: shown.length })}</span>
         </div>
-        {err && <p className="form-err">{err}</p>}
+        {cur?.err && <p className="form-err">{cur.err}</p>}
+        {cur?.truncated && (
+          <p className="muted audit-truncated" role="status">
+            {tr(cur.needle ? "admin.audit_truncated_search" : "admin.audit_truncated", { n: shown.length })}
+          </p>
+        )}
       </section>
 
       <section className="admin-panel">
-        {rows === null ? (
+        {cur === null ? (
           <p className="muted">{tr("common.loading")}</p>
-        ) : shown.length === 0 ? (
-          <p className="muted">{(rows || []).length === 0 ? tr("admin.no_audit") : tr("admin.no_matching_audit")}</p>
+        ) : cur.err ? null : shown.length === 0 ? (
+          <p className="muted">{cur.needle ? tr("admin.no_matching_audit") : tr("admin.no_audit")}</p>
         ) : (
           <div className="adm-audit">
             {shown.map((a) => (

@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -31,8 +32,10 @@ func refuseIrreversible(w http.ResponseWriter, r *http.Request, in *store.AuditI
 // relay rows' classification from auditActionTarget in relays.go) and mcp.go/ssm.go. This exposes the ledger to operators; there is no
 // read path anywhere else yet.
 
-// audit (GET /api/admin/audit?tenant=<slug>&limit=N) serves the most recent
-// audit entries. super_admin sees the whole deployment; a tenant_admin is scoped to a
+// audit (GET /api/admin/audit?tenant=<slug>&limit=N&q=<text>) serves the most recent
+// audit entries. q is a case-insensitive substring over action, target, actor and tenant,
+// applied to the whole ledger before the limit, so an empty answer means no such entry
+// exists. "truncated" says more matching rows exist than the limit returned. super_admin sees the whole deployment; a tenant_admin is scoped to a
 // tenant they administer (via ?tenant=), enforced by tenantScope. Entries are
 // enriched best-effort with the tenant slug and the actor's email for display.
 func (a adminAPI) audit(w http.ResponseWriter, r *http.Request) {
@@ -50,10 +53,20 @@ func (a adminAPI) audit(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	rows, err := a.mgr.store.ListAuditByTenant(ctx, tenantID, limit)
+	// A NUL ends the pattern early in SQLite's LIKE and is not valid text in Postgres.
+	if strings.ContainsRune(r.URL.Query().Get("q"), 0) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "q must not contain NUL"})
+		return
+	}
+	// One row beyond the limit tells whether the answer was cut off.
+	rows, err := a.mgr.store.SearchAuditByTenant(ctx, tenantID, r.URL.Query().Get("q"), limit+1)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
+	}
+	truncated := len(rows) > limit
+	if truncated {
+		rows = rows[:limit]
 	}
 	// tenant id -> slug (one query), and a small actor id -> email cache (best-effort).
 	slug := map[string]string{}
@@ -86,5 +99,5 @@ func (a adminAPI) audit(w http.ResponseWriter, r *http.Request) {
 			"at":          row.At,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"audit": out})
+	writeJSON(w, http.StatusOK, map[string]any{"audit": out, "truncated": truncated, "limit": limit})
 }
