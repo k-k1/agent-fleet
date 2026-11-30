@@ -130,7 +130,7 @@ error that says the server needs you to confirm it; use Claude Code or OpenCode 
    its name and its value as sent.
    **Show exact JSON** shows the exact text the server will run; it opens by itself when the
    arguments cannot be shown faithfully as a table. Read the server's message (its bold and code within a line are shown as such; everything else,
-   including a line with a link or URL, stays as written) and choose an option
+   including a line with a URL or an explicit link, stays as written) and choose an option
    for each required field. When options have the same label, or a label is not the server's own
    text (translated or reworded), the card also shows the value in parentheses.
 3. Press **Send answer** to send your choices to the server. If the server offers an option to

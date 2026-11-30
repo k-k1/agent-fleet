@@ -11,8 +11,10 @@ import { visible } from "./format.ts";
 // the tests pin (rebuild). Everything else stays as written:
 //   - no escapes (a path like \\host\share keeps both backslashes), no italic or strikethrough
 //     (a lone * or ~ is too often a glob, a filter or part of a URL: *.pdf,*.docx);
-//   - a line with a URL or link syntax is shown whole, as written: its brackets and characters
-//     cannot be told from emphasis reliably, and a lost character there changes what is read;
+//   - a line with a URL, explicit link or image syntax, an autolink or a reference definition is
+//     shown whole, as written: its characters cannot be told from emphasis reliably, and a lost
+//     character there changes what is read (a shortcut reference [x] alone is not recognised);
+//   - a ** next to a file extension (**.pdf) is part of a filter;
 //   - fenced blocks are shown whole;
 //   - ** is a delimiter only where its outer side is not an ASCII letter or digit (2**10 stays)
 //     and not a path separator (src/**/test/** stays). Unlike CommonMark, punctuation next to it
@@ -32,8 +34,18 @@ const isOuterBlock = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_/
 
 const LINE_END = /\r\n|\r|\n/g;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
-// A URL, link or image syntax, an autolink, or a reference definition anywhere on the line.
-const LINKISH = /[A-Za-z][A-Za-z0-9+.-]*:\/\/|\]\(|\]\[|<[A-Za-z][A-Za-z0-9+.-]*:|^ {0,3}\[[^\]]*\]:/;
+// Explicit link or image syntax, an autolink, or a reference definition on the line (a URL is
+// found by its "://", hasURL).
+const LINKISH = /\]\(|\]\[|<[A-Za-z][A-Za-z0-9+.-]*:|^ {0,3}\[[^\]]*\]:/;
+
+/** hasURL finds "://" after a scheme character. Looking for the "://" first keeps a long line
+ *  of identifiers linear. */
+function hasURL(line: string): boolean {
+  for (let i = line.indexOf("://"); i >= 0; i = line.indexOf("://", i + 1)) if (/[A-Za-z0-9]/.test(line[i - 1] ?? "")) return true;
+  return false;
+}
+// A ** next to a file extension (報告**.pdf, **.xlsx) is part of a filter, not a delimiter.
+const isExtension = (line: string, i: number) => line[i] === "." && /[A-Za-z0-9]/.test(line[i + 1] ?? "");
 
 /** firstAtLeast is the first position in sorted ps that is >= from, or -1. */
 function firstAtLeast(ps: number[], from: number): number {
@@ -56,7 +68,7 @@ function emit(into: InlineNode[], text: string) {
 
 /** parseLine draws the bold and code of one line (without its line end) into `into`. */
 function parseLine(line: string, into: InlineNode[]) {
-  if (LINKISH.test(line)) {
+  if (LINKISH.test(line) || hasURL(line)) {
     emit(into, line);
     return;
   }
@@ -83,7 +95,7 @@ function parseLine(line: string, into: InlineNode[]) {
   }
   const closers: number[] = [];
   for (let i = line.indexOf("**"); i >= 0; i = line.indexOf("**", i + 1)) {
-    if (!inCode[i] && !inCode[i + 1] && !isSpace(line[i - 1]) && line[i - 1] !== "*" && !isOuterBlock(line[i + 2])) closers.push(i);
+    if (!inCode[i] && !inCode[i + 1] && !isSpace(line[i - 1]) && line[i - 1] !== "*" && !isOuterBlock(line[i + 2]) && !isExtension(line, i + 2)) closers.push(i);
   }
 
   const runs = (from: number, to: number, out: InlineNode[]) => {
@@ -98,7 +110,7 @@ function parseLine(line: string, into: InlineNode[]) {
         plain = i;
         continue;
       }
-      if (!line.startsWith("**", i) || inCode[i] || isOuterBlock(line[i - 1]) || isSpace(line[i + 2]) || line[i + 2] === "*") {
+      if (!line.startsWith("**", i) || inCode[i] || isOuterBlock(line[i - 1]) || isSpace(line[i + 2]) || line[i + 2] === "*" || isExtension(line, i + 2)) {
         i++;
         continue;
       }
@@ -134,7 +146,8 @@ export function parseInline(s: string): InlineNode[] {
       if (new RegExp(`^ {0,3}${fence[0] === "`" ? "`" : "~"}{${fence.length},}\\s*$`).test(line)) fence = "";
     } else {
       const f = FENCE_OPEN.exec(line);
-      if (f) {
+      // A backtick fence's opening line has no other backtick (```x``` is inline code).
+      if (f && !(f[1][0] === "`" && line.indexOf("`", f[0].length) >= 0)) {
         fence = f[1];
         emit(out, line + sep);
       } else {

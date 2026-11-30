@@ -68,6 +68,12 @@ describe("MessageText", () => {
     expect([...host.querySelectorAll("strong")].map((s) => s.textContent)).toEqual(["b"]);
   });
 
+  it("takes ```x``` on one line as text, not a fence", () => {
+    show("```example```\n**Review the next step.**");
+    expect(host.querySelector("strong")!.textContent).toBe("Review the next step.");
+    expect(host.textContent).toBe("```example```\nReview the next step.");
+  });
+
   it("shows fences and block syntax as written", () => {
     const text = "# Allow\n- one\n> quote\n```js\nconst **example** = `1`;\n```\n~~~\n**x**\n~~~";
     show(text);
@@ -76,7 +82,7 @@ describe("MessageText", () => {
   });
 
   it("keeps globs, paths, powers and intraword asterisks as written", () => {
-    for (const text of ["Find files in src/**/test/**", "match C:\\**\\*.log", "2**10 and 3**4", "foo**bar**baz", "***x***", "** spaced **"]) {
+    for (const text of ["Find files in src/**/test/**", "match C:\\**\\*.log", "2**10 and 3**4", "foo**bar**baz", "***x***", "** spaced **", "対象は 報告**.pdf,集計**.xlsx です。", "**.pdf and **.xlsx"]) {
       show(text);
       expect(host.querySelector("strong")).toBeNull();
       expect(host.textContent).toBe(text);
@@ -119,6 +125,8 @@ describe("MessageText", () => {
     parseInline("`x` ".repeat(2048));
     parseInline("[".repeat(8192));
     parseInline("**a ".repeat(2048));
+    parseInline("a".repeat(8189) + "://");
+    parseInline("abc ".repeat(2048));
     expect(performance.now() - t0).toBeLessThan(200);
   });
 
