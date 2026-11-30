@@ -209,18 +209,22 @@ export const useSessionsStore = create<SessionsStore>((set, get) => ({
  * (api/events — the poll is the fallback). Returns cleanup (StrictMode-safe). */
 export function startSessionsPolling(): () => void {
   const load = () => {
-    if (document.hidden || !wsRunning(useWorkspaceStore.getState().state)) return;
-    // A list asked for another scope keeps the Active view's folds inert, so a healthy push
-    // channel (which sends a frame only on a change) does not excuse the poll: a failed read
-    // after a switch would otherwise never be retried.
-    if (pushHealthy() && sessionListIsCurrent(useSessionsStore.getState().owner, foldScopeKey())) return;
+    if (document.hidden) return;
+    // A list asked for another scope keeps the Active view's folds inert, so until one for the
+    // scope now arrives the poll runs whatever push or a stopped workspace would excuse: a frame
+    // is sent only on a change, and a read that failed after a switch would never be retried.
+    const stale = !sessionListIsCurrent(useSessionsStore.getState().owner, foldScopeKey());
+    if (!stale && (pushHealthy() || !wsRunning(useWorkspaceStore.getState().state))) return;
     void useSessionsStore.getState().refresh();
   };
   load();
   const t = setInterval(load, 4000);
   // A tenant or member switch, or a whoami that lands late, changes the scope without a tenant
-  // change the App effect would see: ask for the list of the new scope at once.
-  const unScope = subscribeFoldScope(() => void useSessionsStore.getState().refresh());
+  // change the App effect would see: ask for the list of the new scope at once. A hidden tab
+  // asks when it is shown again (the poll above).
+  const unScope = subscribeFoldScope(() => {
+    if (!document.hidden) void useSessionsStore.getState().refresh();
+  });
   return () => {
     clearInterval(t);
     unScope();

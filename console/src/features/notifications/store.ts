@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { api, apiJSON, chatGet, isTransientErr } from "../../core/api/client.ts";
 import { pushHealthy } from "../../core/push/events.ts";
+import { foldScopeKey } from "../../lib/foldStore.ts";
 import { getSettings, subscribe as subscribeSettings } from "../../lib/settings.ts";
 import { toast } from "../../ui/toast.ts";
 import { t as tr } from "../../lib/i18n/index.ts";
@@ -294,17 +295,26 @@ async function openNotificationSession(n: FleetNotification, split: boolean): Pr
   return { opened: false };
 }
 
+// The fold scope (user, tenant) the delivery baseline (`maxSeq`) was taken under. The push stream
+// follows a scope change at once, so the new scope's first list can land before the App effect
+// resets this store; compared against another scope's maxSeq it would raise its old unread rows
+// as new. A list under a different scope is a first list again: shown, never delivered.
+let baselineScope = "";
+
 export const useNotificationStore = create<NotificationState>((set, get) => ({
   items: [], maxSeq: 0, unseenCount: 0, sourceState: "unknown", initialized: false,
   reset: () => {
     generation++;
+    baselineScope = "";
     set({ items: [], maxSeq: 0, unseenCount: 0, sourceState: "unknown", initialized: false });
   },
   applyPayload(d) {
     if (d.error) return;
     const items: FleetNotification[] = d.items || [];
     const previous = get().maxSeq;
-    const initialized = get().initialized;
+    const scope = foldScopeKey();
+    const initialized = get().initialized && baselineScope === scope;
+    baselineScope = scope;
     set({ items, maxSeq: d.maxSeq || 0, unseenCount: d.unseenCount || 0, sourceState: d.sourceState || "offline", initialized: true });
     if (initialized) {
       for (const n of items.filter((x) => x.seq > previous).sort((a, b) => a.seq - b.seq)) void deliver(n);
