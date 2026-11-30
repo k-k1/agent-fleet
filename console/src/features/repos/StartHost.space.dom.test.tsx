@@ -17,13 +17,14 @@ vi.mock("./useRepoRail.ts", () => ({
 const markHandoffLaunched = vi.fn();
 vi.mock("../mirror/HandoffProposal.tsx", () => ({ markHandoffLaunched: (...a: unknown[]) => markHandoffLaunched(...a) }));
 
+const ws = vi.hoisted(() => ({ tenant: "" }));
 const apiGet = vi.fn(async (_path: string): Promise<unknown> => []);
 const apiPost = vi.fn(async (..._a: unknown[]): Promise<unknown> => ({}));
 const pasteImage = vi.fn(async (..._a: unknown[]) => ({ status: 201, path: "/home/dev/.cache/pasted/space-1/shot.png" }));
 const stashLaunchDraft = vi.fn(async (..._a: unknown[]) => ({ ok: true }));
 const fetchMemoAttachments = vi.fn(async (_a: unknown[]): Promise<File[]> => []);
 vi.mock("../../core/api/client.ts", () => ({
-  getTenant: () => "",
+  getTenant: () => ws.tenant,
   getUser: () => "",
   api: (path: string) => apiGet(path),
   apiJSON: (...a: unknown[]) => apiPost(...a),
@@ -92,6 +93,7 @@ async function openHub(section: "space" | "repo" | "other" = "space"): Promise<v
 }
 
 beforeEach(async () => {
+  ws.tenant = "";
   localStorage.clear();
   useTenantStore.setState({ resolved: true, whoami: { email: "member@example.com" } });
   pasteImage.mockClear();
@@ -663,6 +665,155 @@ describe("Start hub — an existing space", () => {
     expect(optionLabels().slice(6)).toEqual(["Space 2", "Space 1", "Space 0"]);
     await click(options()[8]); // an older one can be picked too
     expect(chip().textContent).toContain("Space 0");
+  });
+
+  it("renames a space from the list, even one with no session and no shell to show a row for it", async () => {
+    let list = [space("old-aaa", "Budget", "2026-09-01T00:00:00Z")];
+    apiGet.mockImplementation(async (path: string) => (path === "api/spaces" ? { spaces: list } : []));
+    apiPost.mockImplementation(async (...a: unknown[]) => {
+      if (a[0] === "api/spaces/old-aaa" && a[1] === "PATCH") {
+        list = [{ ...list[0], name: (a[2] as { name: string }).name }];
+        return { space: list[0] };
+      }
+      return {};
+    });
+    await openHub();
+    await click(chip());
+    const pencil = document.querySelector<HTMLButtonElement>(".start-place-rename")!;
+    expect(pencil.getAttribute("aria-label")).toBe(t("pj.space_rename_aria", { name: "Budget" }));
+    // Only a real space has one: the "New space" entry is not renamed.
+    expect(document.querySelectorAll(".start-place-rename")).toHaveLength(1);
+    await click(pencil);
+    const input = [...document.querySelectorAll<HTMLInputElement>(".ui-modal input[type=text]")].pop()!;
+    expect(input.value).toBe("Budget");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Budget 2027");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input.form!.requestSubmit();
+    });
+    await settle();
+    expect(apiPost).toHaveBeenCalledWith("api/spaces/old-aaa", "PATCH", { name: "Budget 2027" });
+    // Picking the pencil did not pick the space; the list shows the new name.
+    expect(chip().textContent).not.toContain("Budget");
+    expect(optionLabels()).toEqual([t("start.place_new_space"), "Budget 2027"]);
+  });
+
+  const renameInput = () => [...document.querySelectorAll<HTMLInputElement>(".ui-modal input[type=text]")].pop()!;
+  const typeName = async (v: string) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(renameInput(), v);
+      renameInput().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  };
+  const esc = () =>
+    act(async () => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+  const many = () => Array.from({ length: 8 }, (_, i) => space("sp-" + i, "Space " + i, `2026-11-0${i + 1}T00:00:00Z`));
+
+  it("renames an older space from All spaces by the pencil beside it, without picking it", async () => {
+    withSpaces(many());
+    apiPost.mockImplementation(async (...a: unknown[]) => (String(a[0]).startsWith("api/spaces/") ? { space: {} } : {}));
+    await openHub();
+    await click(chip());
+    await click(document.querySelector<HTMLButtonElement>(".start-place-more")!);
+    // The first row the button revealed takes the focus, and every older row has its pencil.
+    expect(document.activeElement).toBe(options()[6]);
+    expect(options()[6].textContent).toContain("Space 2");
+    const pencils = [...document.querySelectorAll<HTMLButtonElement>(".start-place-rename")];
+    expect(pencils).toHaveLength(8);
+    await click(pencils[7]); // beside "Space 0", the oldest
+    expect(renameInput().value).toBe("Space 0");
+    await typeName("Zero");
+    await act(async () => {
+      renameInput().form!.requestSubmit();
+    });
+    await settle();
+    expect(apiPost).toHaveBeenCalledWith("api/spaces/sp-0", "PATCH", { name: "Zero" });
+    expect(chip().textContent).toContain(t("start.place_new_space")); // nothing was picked
+  });
+
+  it("holds Escape on the rename dialog while its request is out, then peels dialog, list and hub in turn", async () => {
+    withSpaces([space("old-aaa", "Budget", "2026-09-01T00:00:00Z")]);
+    let answer: (v: unknown) => void = () => {};
+    apiPost.mockImplementation((...a: unknown[]) => (a[0] === "api/spaces/old-aaa" ? new Promise((r) => (answer = r)) : Promise.resolve({})));
+    await openHub();
+    await click(chip());
+    await click(document.querySelector<HTMLButtonElement>(".start-place-rename")!);
+    await typeName("Budget 2");
+    await act(async () => {
+      renameInput().form!.requestSubmit();
+    });
+    await esc();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(2); // hub and rename dialog
+    expect(document.querySelector(".start-place-list")).not.toBeNull();
+    await act(async () => answer({ error: { code: "bad_name", message: "x" } }));
+    await settle();
+    await esc();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1); // the rename dialog first
+    expect(document.querySelector(".start-place-list")).not.toBeNull();
+    await esc();
+    expect(document.querySelector(".start-place-list")).toBeNull();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1);
+    await esc();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(0);
+  });
+
+  it("does not bring a rename dialog back after a trip to another workspace and back", async () => {
+    withSpaces([space("old-aaa", "Budget", "2026-09-01T00:00:00Z")]);
+    await openHub();
+    await click(chip());
+    await click(document.querySelector<HTMLButtonElement>(".start-place-rename")!);
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(2);
+    ws.tenant = "other";
+    await act(async () => useSpacesStore.getState().clear());
+    await settle();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1);
+    ws.tenant = "";
+    await act(async () => useSpacesStore.getState().clear());
+    await settle();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1); // only when the pencil is pressed again
+  });
+
+  // Space 3 is the 5th recent one; a session started in the oldest space (another tab) moves it
+  // out of the recent part of the list while its rename dialog is open.
+  const pencilOf = (folder: string) => [...document.querySelectorAll<HTMLButtonElement>(".start-place-rename")].find((b) => b.dataset.folder === folder);
+  const moveRanking = async () => {
+    await act(async () => useSessionsStore.setState({ sessions: [{ name: "s9", kind: "claude", space: "sp-0", createdAt: "2026-12-01T00:00:00Z" }] as never }));
+    await settle();
+  };
+
+  it("puts the focus on the place chip when the pencil that opened the dialog has left the list", async () => {
+    withSpaces(many());
+    await openHub();
+    await click(chip());
+    const old = pencilOf("sp-3")!;
+    await click(old);
+    await moveRanking();
+    expect(old.isConnected).toBe(false);
+    expect(pencilOf("sp-3")).toBeUndefined(); // the older part is not unfolded
+    await esc();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1);
+    expect(document.activeElement).toBe(chip());
+  });
+
+  it("puts the focus on the same space's new pencil when the list is unfolded and the space moved within it", async () => {
+    withSpaces(many());
+    await openHub();
+    await click(chip());
+    await click(document.querySelector<HTMLButtonElement>(".start-place-more")!);
+    const old = pencilOf("sp-3")!;
+    await click(old);
+    await moveRanking();
+    expect(old.isConnected).toBe(false);
+    const now = pencilOf("sp-3")!;
+    expect(now).toBeDefined();
+    expect(now).not.toBe(old);
+    await esc();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1);
+    expect(document.activeElement).toBe(now);
   });
 
   const spaceAsks = () => apiGet.mock.calls.filter((c) => c[0] === "api/spaces").length;

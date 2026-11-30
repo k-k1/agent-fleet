@@ -1212,6 +1212,35 @@ button.start-place-chip--gone {
 .start-place-opt--on {
   background: var(--hover-bg);
 }
+/* A space's pick button and its rename pencil, side by side. */
+.start-place-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.start-place-row .start-place-opt {
+  flex: 1;
+  min-width: 0;
+}
+.start-place-rename {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 6px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.start-place-rename:hover {
+  color: var(--fg);
+  background: var(--hover-bg);
+}
+.start-place-rename:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
 .start-place-opt-label {
   flex: 1;
   min-width: 0;

@@ -1167,6 +1167,36 @@ func TestRenameAgreesWithLookupOnKeySpellings(t *testing.T) {
 	}
 }
 
+// Two spellings of createdAt holding different valid dates: the readers keep the last one in file
+// order, and a rename must keep that one too, or the space moves in the list (newest first).
+func TestRenameKeepsTheCreatedAtLookupReads(t *testing.T) {
+	for name, orig := range map[string]string{
+		"canonical last":  `{"CreatedAt":"2019-01-01T00:00:00Z","name":"Draft","createdAt":"2022-02-02T00:00:00Z"}`,
+		"canonical first": `{"createdAt":"2022-02-02T00:00:00Z","name":"Draft","CreatedAt":"2019-01-01T00:00:00Z"}`,
+		"a later null":    `{"createdAt":"2022-02-02T00:00:00Z","name":"Draft","createdAt":null}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			withHome(t)
+			sp, _ := Create("Draft")
+			if err := os.WriteFile(filepath.Join(sp.Dir, MarkerFile), []byte(orig), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			before, ok := Lookup(sp.Folder)
+			if !ok || before.CreatedAt == "" {
+				t.Fatalf("Lookup before the rename = %+v, %v", before, ok)
+			}
+			got, err := Rename(sp.Folder, "Updated")
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, ok := Lookup(sp.Folder)
+			if !ok || after.CreatedAt != before.CreatedAt || got.CreatedAt != before.CreatedAt {
+				t.Fatalf("createdAt before %q, Rename answered %q, Lookup after %q", before.CreatedAt, got.CreatedAt, after.CreatedAt)
+			}
+		})
+	}
+}
+
 func TestMoveOutAndInKeepTheWholeFolder(t *testing.T) {
 	home := withHome(t)
 	sp, err := Create("Notes")
