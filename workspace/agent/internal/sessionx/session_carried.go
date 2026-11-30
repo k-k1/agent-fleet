@@ -369,11 +369,7 @@ func startForCarriedAnswer(w http.ResponseWriter, lease *lifegate.Lease, name st
 // What cannot be obtained (an ACP or a pane after the container was SIGKILLed) is simply lost.
 // We never pretend otherwise.
 func promoteCarriedOther(m session.Meta) bool {
-	mr, ok := AgentOf(m.Kind).(agents.ModalReporter)
-	if !ok {
-		return false // kinds with no notion of a pending interaction (shell / ssm)
-	}
-	pm, ok := mr.PendingModal(m)
+	c, ok := pendingModalCarried(m)
 	if !ok {
 		return false
 	}
@@ -381,15 +377,28 @@ func promoteCarriedOther(m session.Meta) bool {
 	if SessionAlive(m) {
 		reason = "halt"
 	}
+	return status.PutCarried(session.UUID(m.Dir, m.Name), c, reason)
+}
+
+// pendingModalCarried is a NON-claude session's pending modal as the carried record it would
+// become; ok is false when the kind reports none. A question whose form cannot be encoded comes
+// back without it, which PutCarried refuses: it was found, but cannot be carried.
+func pendingModalCarried(m session.Meta) (status.Carried, bool) {
+	mr, ok := AgentOf(m.Kind).(agents.ModalReporter)
+	if !ok {
+		return status.Carried{}, false // kinds with no notion of a pending interaction (shell / ssm)
+	}
+	pm, ok := mr.PendingModal(m)
+	if !ok {
+		return status.Carried{}, false
+	}
 	c := status.Carried{Kind: pm.Kind, Permission: strings.TrimSpace(pm.Detail), Plan: strings.TrimSpace(pm.Plan), Text: strings.TrimSpace(pm.Text)}
 	if pm.Kind == "question" {
-		raw, err := json.Marshal(pm.Questions)
-		if err != nil {
-			return false
+		if raw, err := json.Marshal(pm.Questions); err == nil {
+			c.Questions = raw
 		}
-		c.Questions = raw
 	}
-	return status.PutCarried(session.UUID(m.Dir, m.Name), c, reason)
+	return c, true
 }
 
 // sendManagedPrompt delivers one prose turn to a managed thread.

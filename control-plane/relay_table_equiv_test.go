@@ -422,6 +422,8 @@ var auditedAfterTheFreeze = map[string]bool{
 	"PATCH /api/spaces/{folder}": true,
 	// ADR 0142 decision 2: deleting a space through the trash.
 	"DELETE /api/spaces/{folder}": true,
+	// #5354: the bulk archive of confirmed sessions that are still stopped.
+	"POST /api/sessions/archive-stopped": true,
 }
 
 // auditAddedSinceTheFreeze are routes that existed at the freeze and that the frozen switch

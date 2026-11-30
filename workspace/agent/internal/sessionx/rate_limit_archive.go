@@ -20,6 +20,7 @@ package sessionx
 // episode stays (it never books, and it is what shows the stopped row as at its spend limit).
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -127,6 +128,117 @@ func cancelArchivedResume(name string) {
 	finishRateLimitCancels(ids)
 }
 
+// cancelShelvedBookings is cancelArchivedResume for a caller that answers within a budget (the
+// stopped-only bulk archive). The bookings the episode holds now are refused in memory at once.
+// Within ctx they are also recorded for cancellation and taken off the episode, as
+// cancelArchivedResume does, so the record survives an Agent restart and a restore that
+// follows; only the deletes, which wait on the Control Plane, go to the background. The episode
+// lock and the record's lock can both be held across a delete by the sweep, so each is waited for
+// only within ctx; past it the whole cancellation goes to the background, which cancels exactly
+// those bookings even if the session was restored meanwhile.
+func cancelShelvedBookings(ctx context.Context, name string) {
+	st, has := RateLimitStates.Read(name)
+	if !has {
+		return
+	}
+	var ids []string
+	for _, id := range []string{st.ScheduleID, st.MovedFrom} {
+		if id != "" {
+			refuseInMemory(id, archiveCancelKeep)
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	// A sweep stuck on an unanswered delete would otherwise hold every later session of the batch
+	// to the end of the budget.
+	ctx, cancel := context.WithTimeout(ctx, shelvedRecordWait)
+	defer cancel()
+	if recordShelvedBookings(ctx, name, st, ids) {
+		inBackground(func() { finishRateLimitCancels(ids) })
+		return
+	}
+	inBackground(func() { cancelBookingsLater(name, st, ids) })
+}
+
+// recordShelvedBookings records ids for cancellation and takes them off name's episode, provided
+// the episode still holds st's bookings and both locks come free within ctx. It reports whether it
+// did; both locks are released on every path out.
+func recordShelvedBookings(ctx context.Context, name string, st rateLimitState, ids []string) bool {
+	mu := rateLimitEpisodeLock(name)
+	if !tryLockWithin(ctx, mu) {
+		return false
+	}
+	defer mu.Unlock()
+	cur, has := RateLimitStates.Read(name)
+	if !has || !sameBookings(cur, st) || !tryLockWithin(ctx, &rateLimitCleanupMu) {
+		return false
+	}
+	err := func() error {
+		defer rateLimitCleanupMu.Unlock()
+		return recordRateLimitCancelsLocked(name, ids, archiveCancelKeep)
+	}()
+	if err != nil {
+		log.Printf("rate-limit: could not record the cancellation of the shelved bookings of %s, leaving it to the background step: %v", name, err)
+		return false
+	}
+	forgetEpisodeBookings(name, cur)
+	return true
+}
+
+// inBackground starts f on its own goroutine; a variable so a test can hold the background
+// half back and see what was done before the answer.
+var inBackground = func(f func()) { go f() }
+
+// cancelBookingsLater is the background half of cancelShelvedBookings when the record could not
+// be made in time: the shelved bookings are recorded and deleted even if the session was
+// restored meanwhile, and an episode the restored session has started since is left as it is.
+func cancelBookingsLater(name string, st rateLimitState, ids []string) {
+	mu := rateLimitEpisodeLock(name)
+	mu.Lock()
+	var send []string
+	cur, has := RateLimitStates.Read(name)
+	switch {
+	case has && sameBookings(cur, st):
+		send = dropArchivedEpisode(name)
+	case has: // a newer episode: only the shelved bookings go
+		for _, id := range ids {
+			if err := recordRateLimitCancelKeep(name, id, archiveCancelKeep); err != nil {
+				if derr := dropRateLimitSchedule(id); derr != nil {
+					log.Printf("rate-limit: the booking %s of %s, archived, could be neither recorded for cancellation (%v) nor cancelled (%v)", id, name, err, derr)
+				}
+				continue
+			}
+			send = append(send, id)
+		}
+	}
+	// No episode left: the sweep settled it while the session was on the shelf.
+	mu.Unlock()
+	finishRateLimitCancels(send)
+}
+
+// shelvedRecordWait bounds how long one session's cancellation record waits for its locks.
+var shelvedRecordWait = 500 * time.Millisecond
+
+func sameBookings(a, b rateLimitState) bool {
+	return a.ScheduleID == b.ScheduleID && a.MovedFrom == b.MovedFrom
+}
+
+// tryLockWithin takes mu unless ctx ends first.
+func tryLockWithin(ctx context.Context, mu *sync.Mutex) bool {
+	for {
+		if mu.TryLock() {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+}
+
 func dropIfArchived(name string) []string {
 	if m, ok := session.ReadMeta(name); ok && m.Archived {
 		return dropArchivedEpisode(name)
@@ -174,9 +286,16 @@ func dropArchivedEpisode(name string) []string {
 		}
 		ids = append(ids, id)
 	}
+	forgetEpisodeBookings(name, st)
+	return ids
+}
+
+// forgetEpisodeBookings takes the bookings, recorded for cancellation already, off st, the
+// episode as read: a spend episode stays without them, any other goes.
+func forgetEpisodeBookings(name string, st rateLimitState) {
 	if !st.Spend {
 		RateLimitStates.Remove(name)
-		return ids
+		return
 	}
 	if st.ScheduleID != "" || st.MovedFrom != "" {
 		st.ScheduleID, st.MovedFrom = "", ""
@@ -185,7 +304,6 @@ func dropArchivedEpisode(name string) []string {
 			log.Printf("rate-limit: could not clear the bookings off the spend episode of %s: %v", name, err)
 		}
 	}
-	return ids
 }
 
 // errBookingBeingCancelled is a booking request the Control Plane answered with a booking this

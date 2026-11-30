@@ -182,6 +182,8 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /sessions/{name}/spend-cap", sessionx.HandleSessionSpendCap)
 	mux.HandleFunc("GET /sessions/{name}/spend", sessionx.HandleSessionSpend)
 	mux.HandleFunc("POST /sessions/{name}/archive", sessionx.HandleArchiveSession)
+	// Bulk archive that never stops a session: each one is archived only while still stopped (#5354).
+	mux.HandleFunc("POST /sessions/archive-stopped", sessionx.HandleArchiveStopped)
 	mux.HandleFunc("POST /sessions/{name}/restore", sessionx.HandleRestoreSession)
 	// Programmatic drive I/O for the MCP tools (docs/0006 P3-6 E).
 	mux.HandleFunc("POST /sessions/{name}/input", sessionx.HandleSessionInput)

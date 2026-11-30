@@ -205,6 +205,8 @@ var agentProbeAnswers = map[string]string{
 	"POST /cleanup/worktree-output": `{"status":"candidate","removed":[{"rel":"node_modules","bytes":1}]}`,
 	// An af-work age removal is audited only when the answer lists a removed folder.
 	"POST /cleanup/af-work": `{"removed":[{"name":"x","bytes":1}]}`,
+	// A bulk archive is audited only when the answer says a session was archived.
+	"POST /sessions/archive-stopped": `{"results":[{"name":"s1","outcome":"archived"}],"archived":1}`,
 	// A sign-in step is audited only when the Agent says it stored the credential.
 	"POST /connections/agy/complete":        `{"connected":true,"stored":true}`,
 	"POST /connections/claude/complete":     `{"connected":true,"stored":true}`,

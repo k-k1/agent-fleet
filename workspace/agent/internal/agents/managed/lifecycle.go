@@ -5,10 +5,13 @@
 package managed
 
 import (
+	"context"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -147,40 +150,70 @@ func (l *Lifecycle[H]) Shutdown() {
 	}
 }
 
+// reconcileGateWait bounds how long a reconcile waits for one session's lifecycle gate (a move,
+// a route switch or a stopped-only archive holding it). A session it gives up on stays stopped,
+// and the member's resume click retries it.
+var reconcileGateWait = 30 * time.Second
+
 // Reconcile reattaches the kind's managed sessions after an Agent boot or a runtime death. It
 // covers every managed meta of the kind that is not archived and not deliberately stopped. On
 // failure the session stays stopped and the member's resume click retries it.
+//
+// Each Resume holds the session's lifecycle gate shared (lifegate), as /start does, and the meta
+// is judged again inside it: a stopped-only archive decides "not running" under the gate held
+// exclusively, so a reconcile working from the list read before the archive's mark must not
+// bring the shelved session back to life.
 func (l *Lifecycle[H]) Reconcile(reason string) {
 	for _, m := range session.ListMetas() {
-		if m.Kind != l.Kind || m.DriverKind() != session.DriverManaged || m.Archived {
+		if !l.reconcilable(m) {
 			continue
 		}
-		if m.StoppedAt != "" {
-			if _, ok := l.Get(m.Name); !ok {
-				continue // deliberately stopped — resume only on user action
-			}
+		ctx, cancel := context.WithTimeout(context.Background(), reconcileGateWait)
+		lease, err := lifegate.Enter(ctx, m.Name)
+		cancel()
+		if err != nil {
+			log.Printf("%s managed: reconcile %s (%s): not resumed: %v", l.Name, m.Name, reason, err)
+			continue
 		}
-		if l.SkipReconcile != nil && l.SkipReconcile(m) {
+		cur, ok := session.ReadMeta(m.Name)
+		if !ok || !l.reconcilable(cur) {
+			lease.Release()
 			continue
 		}
 		release := func() {}
 		if l.Claim != nil {
-			r, ok := l.Claim(m.Name)
+			r, ok := l.Claim(cur.Name)
 			if !ok {
+				lease.Release()
 				continue
 			}
 			release = r
 		}
-		if err := l.Resume(m); err != nil {
+		if err := l.Resume(cur); err != nil {
 			if l.LogReconcile != nil {
-				l.LogReconcile(m, reason, err)
+				l.LogReconcile(cur, reason, err)
 			} else {
-				log.Printf("%s managed: reconcile %s (%s): %v", l.Name, m.Name, reason, err)
+				log.Printf("%s managed: reconcile %s (%s): %v", l.Name, cur.Name, reason, err)
 			}
 		}
 		release()
+		lease.Release()
 	}
 	if l.AfterReconcile != nil {
 		l.AfterReconcile(reason)
 	}
+}
+
+// reconcilable reports whether Reconcile resumes m: a managed session of this kind that is not
+// archived and not deliberately stopped, and that the kind does not skip.
+func (l *Lifecycle[H]) reconcilable(m session.Meta) bool {
+	if m.Kind != l.Kind || m.DriverKind() != session.DriverManaged || m.Archived {
+		return false
+	}
+	if m.StoppedAt != "" {
+		if _, ok := l.Get(m.Name); !ok {
+			return false // deliberately stopped — resume only on user action
+		}
+	}
+	return l.SkipReconcile == nil || !l.SkipReconcile(m)
 }
