@@ -1102,8 +1102,11 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       // Clear this form once delivery succeeds or recovery moves to a memo or retry form.
       // An unsuccessful launch leaves the fields here for the next attempt.
       if (!r.incomplete || r.incomplete.saved || r.incomplete.held) {
-        clearPromptDraft();
-        attach.clear();
+        if (shared?.clearAfterLaunch) shared.clearAfterLaunch();
+        else {
+          clearPromptDraft();
+          attach.clear();
+        }
       }
       onClose();
       return;
