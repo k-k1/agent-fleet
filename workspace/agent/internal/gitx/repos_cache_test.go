@@ -927,3 +927,20 @@ func TestRepoCacheFollowsALinkTheCommondirPathRunsThrough(t *testing.T) {
 		t.Fatalf("the remembered plain copy outlived the re-pointed link: %+v", id)
 	}
 }
+
+// A linked worktree's identity fingerprint must not move when the parent's git dir only gains a
+// file (every ref write does): that would rerun git for every worktree on every listing.
+func TestIdentFingerprintIgnoresTheCommonDirsOwnMtime(t *testing.T) {
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	before, ok := identFingerprint(wt, f.global)
+	if !ok {
+		t.Fatal("no fingerprint")
+	}
+	writeFile(t, filepath.Join(f.copyDir, ".git", "ORIG_HEAD"), "0000000000000000000000000000000000000000\n")
+	after, ok := identFingerprint(wt, f.global)
+	if !ok || !before.equal(after) {
+		t.Fatalf("a new file in the common dir changed the identity fingerprint (ok=%v)", ok)
+	}
+}

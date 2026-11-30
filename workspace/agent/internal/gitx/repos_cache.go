@@ -91,6 +91,13 @@ func (f *fingerprint) add(path string) {
 	f.sigs = append(f.sigs, sigOf(path))
 }
 
+// addPath records a path without a signature: the path itself is what is compared. For a
+// directory whose own mtime moves with every file created inside it (a common git dir).
+func (f *fingerprint) addPath(path string) {
+	f.paths = append(f.paths, path)
+	f.sigs = append(f.sigs, fileSig{})
+}
+
 func (a fingerprint) equal(b fingerprint) bool {
 	if len(a.paths) != len(b.paths) {
 		return false
@@ -339,14 +346,15 @@ func identFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
 	// repository is a worktree: rewriting it in place moves neither .git (a directory) nor the config.
 	fp.add(filepath.Join(gitDir, "commondir"))
 	// ...and where it resolves to: the path it names can run through a link that is re-pointed
-	// without the file changing. The resolved path is part of the fingerprint, so a different
-	// target is a different fingerprint; one that cannot be resolved is not remembered.
+	// without the file changing. Only the resolved path is compared, not its mtime, which moves
+	// whenever a ref is written there and would rerun git for every worktree. One that cannot be
+	// resolved is not remembered.
 	if body, ok := readSmallRegular(filepath.Join(gitDir, "commondir"), smallFileMax); ok {
 		resolved, ok := physicalFrom(gitDir, strings.TrimRight(string(body), "\r\n"))
 		if !ok {
 			return fp, false
 		}
-		fp.add(resolved)
+		fp.addPath(resolved)
 	} else if _, err := os.Lstat(filepath.Join(gitDir, "commondir")); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return fp, false // present but unreadable, or not even lookable
 	}
