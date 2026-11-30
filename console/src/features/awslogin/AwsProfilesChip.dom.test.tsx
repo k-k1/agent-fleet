@@ -227,6 +227,7 @@ describe("AWS profiles chip", () => {
       { ...prod, name: "a", label: "A", startUrl: "https://example.awsapps.com/start", source: "b" },
       { ...prod, name: "b", label: "B", startUrl: "https://identitycenter.amazonaws.com/ssoins-1234567890abcdef" },
       { ...prod, name: "b2", label: "B2", startUrl: "https://identitycenter.amazonaws.com.cn/ssoins-1234567890abcdef" },
+      { ...prod, name: "b4", label: "B4", startUrl: "https://identitycenter.amazonaws.com./ssoins-1234567890abcdef" },
       { ...prod, name: "b3", label: "B3", startUrl: "https://user:pw@example.awsapps.com/start" },
       { ...prod, name: "c", label: "C", startUrl: "http://example.awsapps.com/start" },
       { ...prod, name: "d", label: "D", startUrl: "javascript:alert(1)" },
@@ -235,7 +236,7 @@ describe("AWS profiles chip", () => {
     ];
     await mount();
     await openPop();
-    expect(rows()).toHaveLength(8);
+    expect(rows()).toHaveLength(9);
     expect(host.querySelectorAll("a.ws-aws-console")).toHaveLength(0);
   });
 

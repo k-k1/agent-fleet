@@ -46,7 +46,7 @@ export function sortProfiles(list: AwsProfileState[]): AwsProfileState[] {
 
 // IAM Identity Center issuer hosts (…/ssoins-…): an OIDC issuer, not a portal page. Exact names,
 // as the Agent's allowedDeviceHosts has them: a company's own vanity domain may well start with
-// "identitycenter." and is a real portal.
+// "identitycenter." and is a real portal. Compared without a trailing root dot, which URL keeps.
 const ISSUER_HOSTS = new Set(["identitycenter.amazonaws.com", "identitycenter.amazonaws.com.cn"]);
 
 // The access portal's console shortcut for an SSO profile's account and permission set, or ""
@@ -63,7 +63,7 @@ export function consoleShortcut(p: AwsProfileState): string {
   } catch {
     return "";
   }
-  if (u.protocol !== "https:" || u.username || u.password || ISSUER_HOSTS.has(u.hostname)) return "";
+  if (u.protocol !== "https:" || u.username || u.password || ISSUER_HOSTS.has(u.hostname.replace(/\.$/, ""))) return "";
   const base = u.origin + u.pathname.replace(/\/+$/, "");
   const q = new URLSearchParams({ account_id: p.accountId, role_name: p.roleName });
   return `${base}/#/console?${q}`;
