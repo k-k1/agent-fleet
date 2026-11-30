@@ -475,12 +475,52 @@ describe("the collision retry while the strip is blocked", () => {
       expect(retry().disabled).toBe(false);
       expect(retry().title).toBe("");
       expect(document.querySelector(".launch-conflict .ui-field-hint")).toBeNull();
+      // Disabled for a reason that is not the strip's (an unparsable budget): no route hint.
+      await click([...document.querySelectorAll<HTMLElement>(".launch-sec-head")].find((h) => h.textContent?.includes("Details"))!);
+      const budget = document.querySelector<HTMLInputElement>('input[inputmode="decimal"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(budget, "abc");
+        budget.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(retry().disabled).toBe(true);
+      expect(retry().title).toBe("");
+      expect(document.querySelector(".launch-conflict .ui-field-hint")).toBeNull();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(budget, "5");
+        budget.dispatchEvent(new Event("input", { bubbles: true }));
+      });
       await click(retry());
       expect(onLaunch).toHaveBeenCalledTimes(2);
     } finally {
       prefsGate = null;
       onPrefsAnswer = null;
     }
+  });
+});
+
+describe("the collision retry with an unusable saved default route", () => {
+  it("stays usable and says nothing about the route", async () => {
+    const defaults = getSettings().agentLaunchDefaults;
+    setSettings({ agentLaunchDefaults: { ...defaults, claude: { ...defaults.claude, route: { route: "anthropic-api" } } } });
+    settleSaves();
+    onLaunch = vi.fn<Launch>(async () => ({ ok: false, conflict: "local" }));
+    await renderDialog(["claude"]);
+    // The strip names the unusable default, yet the launch is allowed (another route can be chosen).
+    expect(strip().querySelector(".run-strip-why")).not.toBeNull();
+    expect(primary().disabled).toBe(false);
+    await click([...document.querySelectorAll<HTMLElement>(".launch-sec-head")].find((h) => h.textContent?.includes("Location"))!);
+    const input = document.querySelector<HTMLInputElement>('input[placeholder*="temporary name"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "develop");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(primary());
+    const retry = [...document.querySelectorAll<HTMLButtonElement>(".launch-conflict button")].find((b) => b.textContent?.includes("existing branch"))!;
+    expect(retry.disabled).toBe(false);
+    expect(retry.title).toBe("");
+    expect(document.querySelector(".launch-conflict .ui-field-hint")).toBeNull();
+    setSettings({ agentLaunchDefaults: defaults });
+    settleSaves();
   });
 });
 

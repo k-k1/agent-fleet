@@ -44,6 +44,9 @@ let saveInFlight: Promise<void> | null = null;
 // Only the newest PUT's answer speaks for the sync state: an older one landing late (or the
 // previous owner's, across an identity switch) must not overwrite it.
 let saveGen = 0;
+// Counts the PUTs that landed for the current owner; a caller compares it across a read to tell a
+// read dropped for a landing save from one that failed.
+let saveLanded = 0;
 // Server-synced keys changed on this tab and not yet confirmed saved, with a per-key change
 // count so a save only confirms the version it carried. A hydrate keeps these local values
 // over the server's: without that, the only ways out of a failed save were to lose the change
@@ -212,9 +215,7 @@ export function scheduleServerSave(): void {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     const gen = ++saveGen;
-    // A read that began before this save may answer after it lands with the value from before it,
-    // and nothing would stop that answer from replacing the saved one: an overtaken read is dropped.
-    hydrateGen++;
+    const sentFor = ownerSource();
     const carried = new Map(unsaved);
     // A mergeable key changed here is first merged with the server's copy, so a stale tab's save
     // adds to what other tabs and devices saved instead of replacing it.
@@ -231,6 +232,16 @@ export function scheduleServerSave(): void {
           if (gen === saveGen) setSyncState("failed");
           return;
         }
+        // A read that began before this PUT may answer after it landed with the value from before
+        // it, and once the keys below leave `unsaved` nothing would stop that answer from replacing
+        // the saved one: it is dropped, and a caller that needs the answer asks again. Only the
+        // success of the owner now signed in counts (a previous owner's PUT landing after an
+        // identity switch says nothing about the new owner's read), and a failed PUT drops nothing:
+        // its keys stay in `unsaved`, which guards them, and a read still brings other devices' edits.
+        if (ownerSource() === sentFor) {
+          hydrateGen++;
+          saveLanded++;
+        }
         for (const [k, seq] of carried) if (unsaved.get(k) === seq) unsaved.delete(k);
         if (gen === saveGen && !saveTimer && unsaved.size === 0) setSyncState("synced");
       })
@@ -240,9 +251,6 @@ export function scheduleServerSave(): void {
       })
       .finally(() => {
         if (saveInFlight === flight) saveInFlight = null;
-        // The PUT has landed (or failed); a read that began while it was in flight may have read
-        // either side of it.
-        hydrateGen++;
       });
     saveInFlight = flight;
   }, 600);
@@ -376,7 +384,10 @@ export const uiPrefsLoaded = (): boolean => prefsLoaded;
 export async function refreshUIPrefs(): Promise<void> {
   if (saveTimer || saveInFlight) return;
   hydrateAttempt = 0; // back in the foreground = conditions changed; restore the retry budget
-  await hydrateUIPrefs();
+  const landed = saveLanded;
+  // A read dropped because a save landed meanwhile may hold other devices' edits the save did not
+  // carry: ask once more now that nothing is pending.
+  if (!(await hydrateUIPrefs()) && saveLanded !== landed && !saveTimer && !saveInFlight) await hydrateUIPrefs();
 }
 
 /** refreshUIPrefs that says whether it read: true/false = a read ran (and succeeded or not), null =
@@ -423,9 +434,8 @@ function serverPrefs(s: Settings): Partial<Settings> {
 // Each hydrate's number; only the newest one's answer is merged. api() sends the tenant current at
 // call time, so an answer asked before an identity switch is the previous owner's copy, and
 // merging it after the switch's resync would show — and could send — that owner's settings as
-// the new owner's. A save's start and its end advance it too: a read begun before either may
-// answer with the value from before the save, and the unsaved record that guards a key against
-// the server's copy is gone once the PUT has landed. The caller of a dropped read (false) asks
+// the new owner's. A landed PUT advances it too (see the save's success path): a read begun before
+// it may answer with the value from before the save. The caller of a dropped read (false) asks
 // again; the dialog's re-read does.
 let hydrateGen = 0;
 

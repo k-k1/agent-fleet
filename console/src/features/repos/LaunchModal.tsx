@@ -1204,6 +1204,11 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
               ? "launch.bedrock_model_invalid"
               : "launch.bedrock_model_needed",
   );
+  // Why the collision retry is disabled, when it is the strip's choices that stop the launch. A
+  // saved default route that cannot be used is in routeProblem but not in canLaunch (the member may
+  // pick another route), so it never explains a disabled retry; other blockers (a bad budget, …)
+  // have their own place and no hint here.
+  const retryWhy = !canLaunch && !!kinds.length && (prefsLoading || choiceSettling || routeMissing || bedrockBlocked || routeModelBlocked) ? routeWhy : null;
   const routeLabel = chosenRoute ? tr(("cred.route." + chosenRoute) as never) : emptyOk ? tr("launch.route_default_short") : tr("launch.route_choose");
   const routeStrip =
     (routeOptions.length > 0 || routeMissing) && !!kinds.length
@@ -1698,12 +1703,12 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                           small
                           icon="git-branch"
                           disabled={busy || !canLaunch}
-                          title={routeProblem && !!kinds.length ? routeWhy : undefined}
+                          title={retryWhy ?? undefined}
                           onClick={() => void start(true)}
                         >
                           {tr("launch.work_existing_branch")}
                         </Button>
-                        {routeProblem && !!kinds.length && <span className="ui-field-hint">{routeWhy}</span>}
+                        {retryWhy && <span className="ui-field-hint">{retryWhy}</span>}
                       </>
                     )}
                   </div>
