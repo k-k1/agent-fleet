@@ -433,7 +433,8 @@ const noticeQuotaFrame = "  > Live check (agy quota refusal in a queue run). Rep
 	"\n\n\n"
 
 // A dismissable notice above the composer is not transcript content: the refusal above it is still
-// the newest turn's outcome. A bar block that is not such a notice, or a reply, still hides it.
+// the newest turn's outcome. A bar block that is not such a notice, a reply, or a notice that
+// touches the line above it still hides it.
 func TestQuotaBannerUnderADismissableNotice(t *testing.T) {
 	const banner = "Individual quota reached. Resets in 81h5m42s.\nError ID: 0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0-1\n"
 	const notice = " ┃ Gemini 4 Carbon now available!\n ┃ esc to dismiss\n"
@@ -442,10 +443,12 @@ func TestQuotaBannerUnderADismissableNotice(t *testing.T) {
 		ok          bool
 	}{
 		{"real frame", noticeQuotaFrame, true},
-		{"two notices", banner + notice + "\n" + notice + idleChrome, true},
-		{"a reply between the banner and the notice", banner + "Done.\n" + notice + idleChrome, false},
+		{"two notices", banner + "\n" + notice + "\n" + notice + idleChrome, true},
+		{"a notice touching the banner", banner + notice + idleChrome, false},
+		{"a bar reply set off from the notice", banner + "\n ┃ Done.\n\n" + notice + idleChrome, false},
+		{"a reply between the banner and the notice", banner + "Done.\n\n" + notice + idleChrome, false},
 		{"a bar block that is not dismissable", banner + " ┃ quoted text\n ┃ more\n" + idleChrome, false},
-		{"a prompt echo between the banner and the notice", banner + "> next prompt\n" + notice + idleChrome, false},
+		{"a prompt echo between the banner and the notice", banner + "> next prompt\n\n" + notice + idleChrome, false},
 	} {
 		text, ok := quotaBannerInFrame(tc.frame)
 		if ok != tc.ok {
@@ -458,5 +461,45 @@ func TestQuotaBannerUnderADismissableNotice(t *testing.T) {
 		if d, ok := quotaResetIn(text); !ok || d != 81*time.Hour+5*time.Minute+42*time.Second {
 			t.Errorf("%s: reset %v ok=%v", tc.name, d, ok)
 		}
+	}
+}
+
+// A reply drawn with the notice's bar just above it is skipped with the notice, so the frame alone
+// cannot tell it from the notice: the banner it reaches counts only while the conversation's
+// newest run did not complete. A banner with no notice under it is not asked about.
+func TestQuotaBannerUnderANoticeNeedsAnUnfinishedRun(t *testing.T) {
+	old := capturePaneFrame
+	defer func() { capturePaneFrame = old }()
+	const banner = "Individual quota reached. Resets in 81h5m42s.\n"
+	underNotice := banner + "\n ┃ Done.\n ┃ Gemini 4 Carbon now available!\n ┃ esc to dismiss\n" + idleChrome
+	if _, viaNotice, ok := quotaBannerSeen(underNotice); !ok || !viaNotice {
+		t.Fatalf("control: the frame alone reads ok=%v viaNotice=%v", ok, viaNotice)
+	}
+	refused := [][3]any{{14, stepStatusDone, []byte("x")}, {stepTypeError, stepStatusDone, failurePayload("RESOURCE_EXHAUSTED: Individual quota reached.")}}
+	for _, tc := range []struct {
+		name  string
+		m     func() session.Meta // built in turn: each fixture has a HOME of its own
+		frame string
+		want  bool
+	}{
+		{"refused run", func() session.Meta {
+			m, _ := staleFixture(t, "slot-notice-refused", refused, [][]byte{executorRow(4, 1)}, time.Minute)
+			return m
+		}, underNotice, true},
+		{"completed run", func() session.Meta { return endedTurnFixture(t, "slot-notice-done") }, underNotice, false},
+		{"completed run, no notice", func() session.Meta { return endedTurnFixture(t, "slot-notice-plain") }, banner + idleChrome, true},
+	} {
+		m := tc.m()
+		capturePaneFrame = func(string) string { return tc.frame }
+		_, at := atQuotaLimit(m)
+		_, _, booked := quotaResetAt(m, false, time.Time{})
+		forgetQuota(m.Name)
+		if at != tc.want || booked != tc.want {
+			t.Errorf("%s: at limit %v, booked %v, want %v", tc.name, at, booked, tc.want)
+		}
+	}
+	// No conversation to ask: when in doubt, the banner under a notice is not read.
+	if bannerUnderNotice(session.Meta{Dir: "/home/dev/repos/proj", Name: "slot-notice-none"}) {
+		t.Error("a session with no conversation read as refused")
 	}
 }
