@@ -246,6 +246,32 @@ func TestLookupHeldReportsADueAskThatStartedNoRefresh(t *testing.T) {
 	}
 }
 
+// PeekAsked keeps an entry a backoff keeps from being asked: a Lookup of another key an hour on
+// would otherwise forget it.
+func TestPeekAskedKeepsTheEntryAndStartsNothing(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusOK, nil)
+	c := newTestCache(srv.URL, "tok")
+	a, b := []Key{{Repo: "o/r", Branch: "a"}}, []Key{{Repo: "o/r", Branch: "b"}}
+	now := time.Now()
+	c.Lookup(a, now)
+	want := c.Peek(a)[a[0]]
+	if want == nil || calls.Load() != 1 {
+		t.Fatalf("Lookup stored %v, calls %d", want, calls.Load())
+	}
+	later := now.Add(forgetAfter - time.Minute)
+	if got := c.PeekAsked(append(a, b...), later)[a[0]]; got != want {
+		t.Fatalf("PeekAsked = %v, want the stored answer", got)
+	}
+	if calls.Load() != 1 || c.entries[b[0]] != nil {
+		t.Fatalf("calls %d, entry for b %v: PeekAsked starts no refresh and makes no entry", calls.Load(), c.entries[b[0]])
+	}
+	c.Lookup(b, now.Add(forgetAfter+time.Minute))
+	if c.Peek(a)[a[0]] == nil {
+		t.Fatal("the entry PeekAsked counted as asked was forgotten")
+	}
+}
+
 func TestLookupWithoutATokenAsksNothing(t *testing.T) {
 	var calls atomic.Int32
 	srv := server(t, &calls, http.StatusOK, nil)

@@ -92,6 +92,12 @@ var (
 		}
 		return sessionPRs.Holding(now)
 	}
+	prFeedbackPeekAsked = func(provider string, keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR {
+		if provider == "bitbucket" {
+			return sessionBBPRs.PeekAsked(keys, now)
+		}
+		return sessionPRs.PeekAsked(keys, now)
+	}
 	prFeedbackPeek   = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionPRs.Peek(keys) }
 	prFeedbackBBPeek = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionBBPRs.Peek(keys) }
 	prFeedbackPut    = notice.PutOnce
@@ -262,12 +268,13 @@ func prPRKey(provider string, k branchpr.Key) prAnswerKey {
 // pickHeldPRLinks is the part of name's held links (heldPRLinks' order) a tick asks about: at
 // most prFeedbackMaxLinks, the least recently asked first, so with n open links each is asked
 // at least once every ceil(n/prFeedbackMaxLinks) ticks in which their cache takes an ask. A link
-// whose provider's cache is holding (holding) waits without taking a place, so a backoff on one
-// provider does not keep the other's links from their turn. A closed link competes only once
-// prClosedRecheck has passed since its last completed recheck. The caller stamps the chosen links as
-// asked once the cache took the ask (collectPRFeedback), and seen collects every key considered,
-// so the caller can forget the rest. The caller holds prLinkReads.
-func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, holding map[string]bool, seen map[string]bool) []session.WorkItemLink {
+// whose provider's cache is holding (holding) takes no place, so a backoff on one provider does
+// not keep the other's links from their turn: it is returned in waiting instead, every one that
+// would compete, to be read from the cache as asked links are, at no cost. A closed link competes
+// only once prClosedRecheck has passed since its last completed recheck. The caller stamps the
+// chosen links as asked once the cache took the ask (collectPRFeedback), and seen collects every
+// key considered, so the caller can forget the rest. The caller holds prLinkReads.
+func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, holding map[string]bool, seen map[string]bool) (picked, waiting []session.WorkItemLink) {
 	type cand struct {
 		l     session.WorkItemLink
 		asked time.Time
@@ -294,6 +301,7 @@ func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, h
 			}
 		}
 		if holding[l.Provider] {
+			waiting = append(waiting, l)
 			continue
 		}
 		cands = append(cands, cand{l, prLinkReads.asked[id]})
@@ -302,11 +310,11 @@ func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, h
 	if len(cands) > prFeedbackMaxLinks {
 		cands = cands[:prFeedbackMaxLinks]
 	}
-	out := make([]session.WorkItemLink, 0, len(cands))
+	picked = make([]session.WorkItemLink, 0, len(cands))
 	for _, c := range cands {
-		out = append(out, c.l)
+		picked = append(picked, c.l)
 	}
-	return out
+	return picked, waiting
 }
 
 // collectPRFeedback gathers every PR the sessions hold and reads each from the caches: asked (so a
@@ -344,6 +352,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	seen := map[string]bool{}
 	ask := map[string][]branchpr.Key{}
 	stamp := map[string][]string{} // provider → prLinkReadID of the links picked this tick
+	wait := map[string][]branchpr.Key{}
 	holding := map[string]bool{"github": prFeedbackHolding("github", now), "bitbucket": prFeedbackHolding("bitbucket", now)}
 	type branchHold struct {
 		name string
@@ -356,7 +365,8 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		provider string
 		link     session.WorkItemLink
 		key      branchpr.Key
-		asked    bool
+		asked    bool // picked this tick, or waiting on a holding cache (pickHeldPRLinks)
+		waiting  bool
 	}
 	var numbers []numberHold
 	names := map[string]bool{}
@@ -370,17 +380,24 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 			ask[b.provider] = append(ask[b.provider], b.key)
 		}
 		held := heldPRLinks(m)
-		picked := map[string]bool{}
-		for _, l := range pickHeldPRLinks(m.Name, held, now, holding, seen) {
+		picks, waits := pickHeldPRLinks(m.Name, held, now, holding, seen)
+		picked, waiting := map[string]bool{}, map[string]bool{}
+		for _, l := range picks {
 			picked[l.Provider+":"+l.Key] = true
 			stamp[l.Provider] = append(stamp[l.Provider], prLinkReadID(m.Name, l))
 		}
+		for _, l := range waits {
+			waiting[l.Provider+":"+l.Key] = true
+		}
 		for _, l := range held {
 			k, _ := prKeyOfLink(l.Key)
-			asked := picked[l.Provider+":"+l.Key]
-			numbers = append(numbers, numberHold{m.Name, m.Archived, l.Provider, l, k, asked})
-			if asked {
+			id := l.Provider + ":" + l.Key
+			numbers = append(numbers, numberHold{m.Name, m.Archived, l.Provider, l, k, picked[id] || waiting[id], waiting[id]})
+			switch {
+			case picked[id]:
 				ask[l.Provider] = append(ask[l.Provider], k)
+			case waiting[id]:
+				wait[l.Provider] = append(wait[l.Provider], k)
 			}
 		}
 	}
@@ -417,6 +434,14 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		for _, id := range stamp[provider] {
 			prLinkReads.asked[id] = now
 		}
+	}
+	// A link waiting on a holding cache is read from it as an asked one would be, and counts as
+	// asked there: a backoff longer than the cache's forgetAfter must not drop the entry, and with
+	// it a built-in's pending notice; and a closed link due for its recheck must take a merge the
+	// cache already holds.
+	waited := map[string]map[branchpr.Key]*branchpr.PR{}
+	for provider, k := range wait {
+		waited[provider] = prFeedbackPeekAsked(provider, k, now)
 	}
 	// The links this tick did not ask are read without asking: the cache entry each one made on
 	// an earlier ask, which every other read of the same PR keeps current, and which goes when
@@ -458,7 +483,9 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	}
 	for _, n := range numbers {
 		answers := got
-		if !n.asked {
+		if n.waiting {
+			answers = waited
+		} else if !n.asked {
 			answers = peeked
 		}
 		if pr := answers[n.provider][n.key]; pr != nil && pr.Number == n.key.Number {

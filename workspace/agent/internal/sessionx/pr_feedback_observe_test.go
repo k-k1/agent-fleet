@@ -224,6 +224,13 @@ func TestPRObservationAHoldingProviderLeavesTheTurnToTheOther(t *testing.T) {
 	bbAsks := 0
 	prFeedbackHolding = func(provider string, now time.Time) bool { return provider == "bitbucket" && now.Before(until) }
 	ghLookup := prFeedbackLookup
+	var bbKept []branchpr.Key
+	prFeedbackPeekAsked = func(provider string, keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
+		if provider == "bitbucket" {
+			bbKept = append(bbKept, keys...)
+		}
+		return nil
+	}
 	prFeedbackBBLookup = func(keys []branchpr.Key, now time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
 		bbAsks++
 		if now.Before(until) {
@@ -237,6 +244,10 @@ func TestPRObservationAHoldingProviderLeavesTheTurnToTheOther(t *testing.T) {
 	}
 	if bbAsks != 0 {
 		t.Fatalf("Bitbucket asked %d times while holding", bbAsks)
+	}
+	// Each tick counts the waiting links' cache entries as asked, so a long backoff keeps them.
+	if len(bbKept) != 10 {
+		t.Fatalf("PeekAsked got %v over 2 ticks, want the 5 Bitbucket keys each tick", bbKept)
 	}
 	f.ticks(4)
 	if bbAsks == 0 {
@@ -263,6 +274,32 @@ func TestPRObservationAnAskSkippedByARefreshInFlightIsNotATurn(t *testing.T) {
 	f.ticks(2)
 	if got := linkState(t, "a", 1); got != "merged" {
 		t.Fatalf("#1 recorded %q, want merged: the skipped ask should have come back on the next tick", got)
+	}
+}
+
+// A closed link due for its recheck while its cache holds takes the merge the cache already has
+// (a refresh that answered it and failed another key, which started the backoff).
+func TestPRObservationAClosedLinkTakesAMergeTheHoldingCacheHas(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.on = false
+	c := f.async()
+	l := prLink(1, session.LinkCreated, "")
+	l.State = "closed"
+	f.session("a", l)
+	f.pr(1, "h1").State = "closed"
+	f.tick() // first sight: the link rests for prClosedRecheck
+	f.now = f.now.Add(prClosedRecheck)
+	merged := *f.prs[branchpr.Key{Repo: "o/r", Number: 1}]
+	merged.State, merged.ObservedAt = "merged", f.now
+	c.have[branchpr.Key{Repo: "o/r", Number: 1}] = &merged
+	c.holdUntil = f.now.Add(5 * time.Minute)
+	f.asked = nil
+	f.tick()
+	if got := linkState(t, "a", 1); got != "merged" {
+		t.Fatalf("link %q, want merged from the holding cache's answer", got)
+	}
+	if len(f.asked) != 0 {
+		t.Fatalf("asked %v while the cache holds", f.asked)
 	}
 }
 
@@ -399,6 +436,7 @@ func (f *feedbackFixture) async() *asyncCache {
 	}
 	prFeedbackLookup, prFeedbackBBLookup = lookup, lookup
 	prFeedbackPeek, prFeedbackBBPeek = peek, peek
+	prFeedbackPeekAsked = func(_ string, keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR { return peek(keys) }
 	prFeedbackHolding = func(_ string, now time.Time) bool { return now.Before(c.holdUntil) }
 	return c
 }

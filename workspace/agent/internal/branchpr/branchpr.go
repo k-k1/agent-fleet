@@ -270,6 +270,26 @@ func (c *Cache) Peek(keys []Key) map[Key]*PR {
 	return out
 }
 
+// PeekAsked is Peek that also counts the keys that have an entry as asked now, so a caller whose
+// asks a backoff holds (Holding) keeps its entries from being forgotten, without starting a
+// refresh or making an entry for a key never looked up.
+func (c *Cache) PeekAsked(keys []Key, now time.Time) map[Key]*PR {
+	out := map[Key]*PR{}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, k := range keys {
+		e := c.entries[k]
+		if e == nil {
+			continue
+		}
+		e.asked = now
+		if e.pr != nil {
+			out[k] = e.pr
+		}
+	}
+	return out
+}
+
 // Lookup returns what is known for keys right now and starts one background refresh for the
 // ones that are missing or stale. It never waits on the network.
 func (c *Cache) Lookup(keys []Key, now time.Time) map[Key]*PR {
