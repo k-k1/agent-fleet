@@ -890,7 +890,7 @@ func TestUnreadableAnswerLogsWhichFieldItWas(t *testing.T) {
 	line := logged.String()
 	// Go 1.27 names the field by its path in the answer (".0.downloads"), no longer by the
 	// Go struct type, so the type name is not a requirement here.
-	for _, want := range []string{"downloads", "/api/models"} {
+	for _, want := range []string{".downloads", "/api/models"} {
 		if !strings.Contains(line, want) {
 			t.Errorf("log line %q does not say %q — the field has to be findable from it", line, want)
 		}
