@@ -74,8 +74,9 @@ func headOf(s string) string {
 
 // slimParts is a turn's parts as the answer read uses them (memoafter.LastAnswer, hasError), in
 // at most three parts whatever the turn holds: an error part when the turn has any, the kind of
-// the last part that is neither thinking nor a blank text (a response that ended on a tool call or
-// a question has no answer), and the run of text parts after it as one part, holding its head. A turn with nothing but thinking and blank text has no parts: the read passes over it.
+// the kind of the last part that is neither thinking nor text (a response that ended on a tool call
+// or a question has no answer), and the run of non-blank text parts after it as one part, holding
+// its head. A turn with nothing but thinking and blank text has no parts: the read passes over it.
 func slimParts(parts []transcript.Part) []answerPart {
 	var out []answerPart
 	for _, p := range parts {
@@ -110,8 +111,9 @@ func slimParts(parts []transcript.Part) []answerPart {
 
 // slimTurns drops what an answer read never looks at: a turn is its role, its time, its ids and
 // slimParts. A turn holds at most three parts and about 1 KiB of text, so a page costs about
-// 1 KiB per turn, not per line (about 5.9 MiB for 1000 lines, 6x that when every byte is escaped);
-// 4000 lines can pass 8 MiB, which the Control Plane's shrink retry covers.
+// 1 KiB of text per turn, not per line: up to about 5.9 MiB for 1000 turns when every byte is
+// escaped to 6 bytes (about 1 MiB unescaped), plus the JSON fields. 4000 lines can pass 8 MiB; the
+// Control Plane retries such a reply with a smaller limit.
 func slimTurns(turns []transcript.Turn) []answerTurn {
 	out := make([]answerTurn, 0, len(turns))
 	for _, t := range turns {
