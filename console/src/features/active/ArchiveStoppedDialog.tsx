@@ -5,7 +5,7 @@
 // the Agent and skips, never stops, one that was resumed since the list was drawn. The list is
 // recomputed from the live stores: after a run the archived sessions are gone from it and the
 // failed ones are still there, with their panes untouched.
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -15,7 +15,8 @@ import { displayName } from "../../lib/sessionview.ts";
 import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { useReposStore } from "../repos/store.ts";
-import { useSessionsStore } from "../sessions/store.ts";
+import { sessionListIsCurrent, useSessionsStore } from "../sessions/store.ts";
+import { foldScopeKey, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useArchiveStoppedTarget } from "./archiveStoppedStore.ts";
 import type { ArchiveStoppedTarget } from "./archiveStoppedStore.ts";
 import { ARCHIVE_BATCH, EMPTY_OUTCOME, addResults, archiveBatches, archiveSelection, archiveStoppedWorktrees, resultsOf } from "./archiveStopped.ts";
@@ -48,11 +49,58 @@ export function ArchiveStoppedHost() {
   return target ? <ArchiveStoppedDialog key={target.groupKey + "\u0000" + (target.folder ?? "")} target={target} /> : null;
 }
 
+/** One request, bounded on the client too: the Agent's own budget does not help when the answer
+ *  never arrives (a connection that stays open, a body that stalls). An unanswered request reads
+ *  as no answer for every name in it. */
+const REQUEST_MS = 30_000;
+
+async function post(names: string[]): Promise<unknown> {
+  const ctl = new AbortController();
+  let timer = 0;
+  const limit = new Promise<null>((resolve) => {
+    timer = window.setTimeout(() => {
+      ctl.abort();
+      resolve(null);
+    }, REQUEST_MS);
+  });
+  const ask = (async () => {
+    try {
+      const res = await raw("api/sessions/archive-stopped", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ names }),
+        signal: ctl.signal,
+      });
+      return res.ok ? ((await res.json()) as unknown) : null;
+    } catch {
+      return null;
+    }
+  })();
+  try {
+    return await Promise.race([ask, limit]);
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
   const tr = useT();
+  // The scope (member and tenant) the member opened this in. Names mean nothing in another one:
+  // after a switch the dialog closes, and a run that was in flight stops sending and touching panes.
+  const [scope] = useState(foldScopeKey);
+  const scopeNow = useSyncExternalStore(subscribeFoldScope, foldScopeKey);
   const reason = useReason();
   const close = useArchiveStoppedTarget((s) => s.close);
-  const sessions = useSessionsStore((s) => s.sessions);
+  const rawSessions = useSessionsStore((s) => s.sessions);
+  const owner = useSessionsStore((s) => s.owner);
+  const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
+  // What a confirmed answer archived stays out of the candidates even while the refreshed list is
+  // still on its way, so a retry never sends it again.
+  const sessions = useMemo(() => (gone.size ? rawSessions.filter((s) => !gone.has(s.name)) : rawSessions), [rawSessions, gone]);
+  const current = scopeNow === scope && sessionListIsCurrent(owner, scope);
+  useEffect(() => {
+    if (scopeNow !== scope) close();
+  }, [scopeNow, scope, close]);
   const repos = useReposStore((s) => s.repos);
   const wset = useActiveWorkingSet();
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
@@ -90,26 +138,23 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
     setProgress({ done: 0, total: sent.length });
     let acc = EMPTY_OUTCOME;
     for (const batch of archiveBatches(sent, ARCHIVE_BATCH)) {
-      let body: unknown = null;
-      try {
-        const res = await raw("api/sessions/archive-stopped", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ names: batch }),
-        });
-        body = res.ok ? await res.json() : null;
-      } catch {
-        body = null;
-      }
+      // A member or tenant switch while the run goes: the rest of the names belong to the scope
+      // the member left, so nothing more is sent, and nothing of the answer is applied.
+      if (foldScopeKey() !== scope) return;
+      const body = await post(batch);
+      if (foldScopeKey() !== scope) return;
       const results = resultsOf(batch, body);
       // Only a session that is really archived loses its panes; a failed or skipped one is
       // still there to look at.
-      for (const r of results) if (r.outcome === "archived") closeSessionPanes(r.name);
+      const done = results.filter((r) => r.outcome === "archived").map((r) => r.name);
+      for (const n of done) closeSessionPanes(n);
+      if (done.length) setGone((g) => new Set([...g, ...done]));
       acc = addResults(acc, results);
       setOutcome(acc);
       setProgress({ done: acc.results.length, total: sent.length });
     }
-    await refresh();
+    // The list is refreshed in the background: a read that stalls must not hold the result or Close.
+    void refresh();
     setPhase("done");
   };
 
@@ -118,6 +163,8 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
     return s ? displayName(s) : name;
   };
   const problems = outcome.results.filter((r) => r.outcome !== "archived");
+  // The list on screen is another scope's (a switch just happened): nothing here may be acted on.
+  if (!current) return null;
 
   return (
     <Modal title={tr("active.arch_title", { repo: target.label })} onClose={close} lockClose={busy} className="act-arch">

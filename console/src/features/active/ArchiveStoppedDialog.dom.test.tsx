@@ -207,4 +207,106 @@ describe("ArchiveStoppedDialog", () => {
     expect(dialog()!.querySelector(".act-arch-s--failed")?.textContent).toContain("boom");
     expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
   });
+
+  it("keeps going after a failed batch in the middle, and closes panes only for the batches that were archived", async () => {
+    const many = Array.from({ length: 201 }, (_, i) => inWt("m" + i, "a"));
+    raw.mockResolvedValueOnce(body(many.slice(0, 100).map((s) => s.name)));
+    raw.mockRejectedValueOnce(new Error("network"));
+    raw.mockResolvedValueOnce(body(many.slice(200).map((s) => s.name)));
+    const closeSessionPanes = vi.spyOn(useLayoutStore.getState(), "closeSessionPanes");
+    await render(many);
+    await openDialog();
+    await click(box("app@a"));
+    await click(doBtn());
+    await flush();
+    expect(sent().map((n) => n.length)).toEqual([100, 100, 1]);
+    expect(dialog()!.querySelector(".act-arch-result")?.textContent).toContain("Archived 101, skipped 0, failed 100.");
+    expect(closeSessionPanes).toHaveBeenCalledTimes(101);
+    closeSessionPanes.mockRestore();
+  });
+
+  it("stops sending, and touches no pane, once the member or tenant changed during a run", async () => {
+    const many = Array.from({ length: 101 }, (_, i) => inWt("m" + i, "a"));
+    let answer: (v: unknown) => void = () => {};
+    raw.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    const closeSessionPanes = vi.spyOn(useLayoutStore.getState(), "closeSessionPanes");
+    await render(many);
+    await openDialog();
+    await click(box("app@a"));
+    await click(doBtn());
+    await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); });
+    await act(async () => { answer(body(many.slice(0, 100).map((s) => s.name))); });
+    await flush();
+    expect(raw).toHaveBeenCalledTimes(1);
+    expect(closeSessionPanes).not.toHaveBeenCalled();
+    expect(dialog()).toBeNull();
+    closeSessionPanes.mockRestore();
+  });
+
+  it("counts a request that never answers as failed once its time is up, without holding the dialog", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      raw.mockReturnValue(new Promise(() => {}));
+      await render([inWt("s1", "a")]);
+      await openDialog();
+      await click(box("app@a"));
+      await click(doBtn());
+      await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+      expect(dialog()!.querySelector(".act-arch-result")?.textContent).toContain("Archived 0, skipped 0, failed 1.");
+      expect(doBtn().disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not offer a session that was archived again while the refreshed list is still on its way", async () => {
+    raw.mockResolvedValue(body(["s1", "s2"], { s2: ["failed", "boom"] }));
+    await render([inWt("s1", "a"), inWt("s2", "a")]);
+    await openDialog();
+    await click(box("app@a"));
+    // The refresh never lands: the archived session must still leave the candidates.
+    await act(async () => { useSessionsStore.setState({ refresh: () => new Promise(() => {}) }); });
+    await click(doBtn());
+    await flush();
+    expect(dialog()!.querySelector(".act-arch-result")).not.toBeNull();
+    await click(doBtn());
+    await flush();
+    expect(sent()).toEqual([["s1", "s2"], ["s2"]]);
+  });
+});
+
+describe("heading menu focus", () => {
+  it("hands focus back to the heading on Escape, and when the dialog closes", async () => {
+    raw.mockResolvedValue(body([]));
+    await render([inWt("s1", "a")]);
+    const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+    fold.focus();
+    await act(async () => { fold.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true })); });
+    const item = document.body.querySelector<HTMLElement>(".act-gmenu [role=menuitem]")!;
+    item.focus();
+    await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(document.body.querySelector(".act-gmenu")).toBeNull();
+    expect(document.activeElement).toBe(fold);
+    // Through the dialog: Close returns to the heading, not to <body>.
+    await act(async () => { fold.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true })); });
+    await click(document.body.querySelector(".act-gmenu [role=menuitem]")!);
+    await click([...dialog()!.querySelectorAll<HTMLButtonElement>("footer button")].find((b) => b.textContent === "Cancel")!);
+    expect(dialog()).toBeNull();
+    expect(document.activeElement).toBe(fold);
+  });
+
+  it("does not fold the heading with the click that follows a touch long press, but folds on the next tap", async () => {
+    await render([inWt("s1", "a")]);
+    const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+    await act(async () => {
+      const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+      Object.defineProperty(ev, "pointerType", { value: "touch" });
+      fold.dispatchEvent(ev);
+    });
+    expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
+    await act(async () => { fold.click(); });
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => { fold.click(); });
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+  });
 });

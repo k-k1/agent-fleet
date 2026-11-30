@@ -50,15 +50,22 @@ function skipReason(s: Session): ArchiveSkipReason | "" {
   return "";
 }
 
-const trimSlash = (p: string): string => p.replace(/\/+$/, "");
+/** A path as one spelling: duplicate slashes and "." segments gone, no trailing slash. Enough for
+ *  the Agent's own spellings of one directory; symlinks are not resolved here. */
+const cleanPath = (p: string): string => {
+  const out = p.split("/").filter((seg, i) => seg !== "." && (seg !== "" || i === 0));
+  return out.join("/").replace(/\/+$/, "");
+};
 
 /** The session runs in this worktree's checkout and nowhere else. The folder name alone proves
  *  nothing (a clone may be called "app@notes"), so the recorded place, the folder match that
  *  predates places (sessionsActedOnInFolder) and the directory must all agree. */
 function runsIn(s: Session, r: Repo): boolean {
   if (s.place && (s.place.kind !== "worktree" || s.place.id !== r.name)) return false;
-  const dir = trimSlash(s.dir || "");
-  const path = trimSlash(r.path || "");
+  // A checkout identity both sides carry decides alone; the path is for rows that have none.
+  if (s.workingCopyId && r.workingCopyId) return s.workingCopyId === r.workingCopyId;
+  const dir = cleanPath(s.dir || "");
+  const path = cleanPath(r.path || "");
   if (dir && path && dir !== path && !dir.startsWith(path + "/")) return false;
   return true;
 }

@@ -127,7 +127,7 @@ export const ActiveSection = memo(function ActiveSection() {
   // the member's own are running, and a queue's runs would bury it.
   const alive = groups.reduce((n, g) => n + (isUnattendedKind(g.kind) ? 0 : g.alive), 0);
   // A repository heading's menu: its linked worktrees' stopped sessions, archived together.
-  const headingMenu = useActiveHeadingMenu((g) => g.kind === "repo" && running, (g) => g.label);
+  const headingMenu = useActiveHeadingMenu((g) => g.kind === "repo" && running && listCurrent, (g) => g.label);
 
   // "Waiting since", composed as the overview composes it. Shown, never ordered by.
   const notifications = useNotificationStore((st) => st.items);

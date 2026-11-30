@@ -33,13 +33,21 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   const press = useLongPressMenu();
   const openArchive = useArchiveStoppedTarget((s) => s.open);
   const open = (g: ActiveGroup, x: number, y: number, from: HTMLElement | null) => setMenu({ groupKey: g.key, label: label(g), x, y, from });
-  const close = () => {
-    const from = menu?.from;
+  // The heading's fold button, where focus belongs after the menu: the group is found by key, so a
+  // touch or mouse open (which has no focused opener) returns there too.
+  const foldOf = (m: OpenMenu) =>
+    m.from?.isConnected ? m.from : [...document.querySelectorAll<HTMLElement>("[data-active-group]")].find((el) => el.dataset.activeGroup === m.groupKey)?.querySelector<HTMLElement>(".act-gfold") ?? null;
+  const close = (refocus = true) => {
+    if (!menu) return;
+    const m = menu;
+    // Read before the menu unmounts: the focused item is still in the document here, and focus is
+    // taken back only when it sits in the menu or nowhere (a click elsewhere keeps its own).
+    const at = document.activeElement;
+    const inMenu = !!at && (at === document.body || !!menuRef.current?.contains(at));
     setMenu(null);
-    // Focus is handed back only when nothing else took it (a click elsewhere keeps its own).
-    if (from?.isConnected && (!document.activeElement || document.activeElement === document.body)) from.focus({ preventScroll: true });
+    if (refocus && inMenu) foldOf(m)?.focus({ preventScroll: true });
   };
-  useDismiss([menuRef], !!menu, close);
+  useDismiss([menuRef], !!menu, () => close());
   useMenuRoving(menuRef, !!menu);
   useLayoutEffect(() => {
     if (menu && menuRef.current) placeFixed(menuRef.current, menu.x, menu.y, document.querySelector<HTMLElement>(".app-rail"));
@@ -50,6 +58,14 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
     if (!enabled(g)) return {};
     return {
       ...press.props((x, y) => open(g, x, y, null)),
+      // The lift of a long press can still deliver a click: it must not fold the heading or press
+      // the launch button under the finger.
+      onClickCapture: (e: RMouseEvent<HTMLElement>) => {
+        if (press.clickSwallowed()) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
       onContextMenu: (e: RMouseEvent<HTMLElement>) => {
         press.onContextMenu(e);
         e.preventDefault();
@@ -67,7 +83,8 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   const element =
     menu &&
     createPortal(
-      <ul className="ui-menu act-gmenu" ref={menuRef} role="menu" aria-label={tr("active.menu_label", { repo: menu.label })} onMouseDown={(e) => e.stopPropagation()}>
+      <ul className="ui-menu act-gmenu" ref={menuRef} role="menu" aria-label={tr("active.menu_label", { repo: menu.label })} onMouseDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === "Tab") close(false); }}>
         <li role="none">
           <button
             type="button"
@@ -76,6 +93,9 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
             tabIndex={-1}
             onClick={() => {
               const m = menu;
+              // The dialog's focus trap returns focus to whatever holds it now: the heading, not the
+              // menu item that is about to unmount.
+              foldOf(m)?.focus({ preventScroll: true });
               setMenu(null);
               openArchive({ groupKey: m.groupKey, label: m.label });
             }}

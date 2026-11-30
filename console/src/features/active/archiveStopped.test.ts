@@ -86,6 +86,17 @@ describe("archiveStoppedWorktrees", () => {
     expect(names(list[0]!.eligible).sort()).toEqual(["child", "old"]);
   });
 
+  it("reads another spelling of the same directory as the same, and a checkout identity as decisive", () => {
+    const odd = inWt("odd", "a", { dir: "/home/dev/repos/./app@a//" });
+    expect(names(archiveStoppedWorktrees([odd], repos, null, KEY)[0]!.eligible)).toEqual(["odd"]);
+    const ids = [base, wt("a", { workingCopyId: "wc1" }), wt("b")];
+    // Both sides carry an identity and they differ: not this worktree, whatever the path says.
+    expect(archiveStoppedWorktrees([inWt("x", "a", { workingCopyId: "wc2" })], ids, null, KEY)).toEqual([]);
+    expect(names(archiveStoppedWorktrees([inWt("y", "a", { workingCopyId: "wc1" })], ids, null, KEY)[0]!.eligible)).toEqual(["y"]);
+    // A prefix that is only a longer folder name is not inside the worktree.
+    expect(archiveStoppedWorktrees([inWt("z", "a", { dir: "/home/dev/repos/app@ab" })], repos, null, KEY)).toEqual([]);
+  });
+
   it("honours the active working set", () => {
     const sessions = [inWt("in", "a"), inWt("out", "b")];
     expect(archiveStoppedWorktrees(sessions, repos, set({ repos: ["elsewhere"], sessions: ["in"] }), KEY).map((w) => w.folder)).toEqual(["app@a"]);
