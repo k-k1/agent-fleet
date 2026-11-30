@@ -46,7 +46,7 @@ vi.mock("./clone.ts", () => ({ cloneRepo: vi.fn(), svnCheckout: vi.fn(), initRep
 
 const { StartHost } = await import("./StartHost.tsx");
 const { useSessionsStore } = await import("../sessions/store.ts");
-const { useLaunchSeed, useLaunchTarget, useReposStore } = await import("./store.ts");
+const { useLaunchSeed, useLaunchTarget, useReposStore, useSpaceHandoff } = await import("./store.ts");
 const { useUIStateStore } = await import("../../core/store/uiState.ts");
 const { ToastProvider } = await import("../../ui/ToastProvider.tsx");
 const { writeFoldValue } = await import("../../lib/foldStore.ts");
@@ -124,6 +124,7 @@ afterEach(async () => {
   host.remove();
   useLaunchSeed.getState().clear();
   useLaunchTarget.getState().clear();
+  useSpaceHandoff.getState().clear();
 });
 
 describe("Start hub — start in a space", () => {
@@ -322,6 +323,22 @@ describe("Start hub — seeded by a session that runs in a space", () => {
     expect(chips()).toBe(1);
   });
 
+  it("still closes and empties a hub whose start request was swallowed by a space handoff's own dialog", async () => {
+    let answerA!: (v: unknown) => void;
+    apiPost.mockImplementationOnce((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (answerA = r)) : Promise.resolve({})));
+    await openHub();
+    await typeInto(hubBox(), "本文A");
+    await click(spaceGo()); // A is in flight
+    await act(async () => {
+      useSpaceHandoff.getState().open("offer-1", "別の引き継ぎ", "題");
+      useSessionsStore.getState().openStart(); // the hub does not reopen over the handoff's dialog
+    });
+    await settle();
+    await act(async () => answerA({ name: "space-A" }));
+    await settle();
+    expect(document.querySelector("#start-draft-text")).toBeNull();
+  });
+
   it("finishes what seeded the launch (a plan review's record and the carried card) only once the space session exists", async () => {
     const onLaunched = vi.fn();
     seedFromSpaceSession();
@@ -371,6 +388,46 @@ describe("Start hub — a repository picked with the draft", () => {
     await openHub("repo");
     await click(repoRow());
     expect(lastBox().value).toBe("保存済みの下書き");
+  });
+});
+
+describe("Start hub — a dialog launch that finishes after a newer hub opened", () => {
+  const rowWith = (label: string) => [...document.querySelectorAll<HTMLButtonElement>(".start-row")].find((b) => b.textContent?.includes(label))!;
+  const sendKey = async () => {
+    await act(async () => {
+      lastBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+    });
+    await settle();
+  };
+  beforeEach(() => {
+    apiGet.mockImplementation(async (path: string) => (path === "api/spaces" ? { spaces: [{ folder: "new-bbb", name: "B", dir: "/home/dev/spaces/new-bbb" }] } : []));
+  });
+
+  it.each([
+    ["a repository dialog", "repo", "app"],
+    ["the home dialog", "other", t("start.home_title")],
+  ] as const)("leaves the newer hub's screen, text and seed alone after %s of the older one answers", async (_n, section, rowLabel) => {
+    const finishedB = vi.fn();
+    let answerA!: (v: unknown) => void;
+    await openHub(section);
+    await typeInto(hubBox(), "本文A");
+    await click(rowWith(rowLabel));
+    apiPost.mockImplementationOnce((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (answerA = r)) : Promise.resolve({})));
+    await sendKey(); // A is in flight
+    await act(async () => {
+      useLaunchSeed.getState().set("本文B", "題B", "srcB", "pB");
+      useLaunchSeed.getState().setSpace("new-bbb");
+      useLaunchSeed.getState().setOnLaunched(finishedB);
+      useSessionsStore.getState().openStart(); // B's hub opens over A's dialog
+    });
+    await settle();
+    await typeInto(hubBox(), "本文B、追記");
+    await act(async () => answerA({ name: "space-A" }));
+    await settle();
+    expect(hubBox()).not.toBeNull();
+    expect(hubBox().value).toBe("本文B、追記");
+    expect(finishedB).not.toHaveBeenCalled();
+    expect(useLaunchSeed.getState()).toMatchObject({ handoffSession: "srcB", space: "new-bbb" });
   });
 });
 

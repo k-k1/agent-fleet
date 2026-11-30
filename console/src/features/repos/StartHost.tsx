@@ -72,10 +72,13 @@ export function StartHost() {
   const [pickPending, setPickPending] = useState(false);
   // A memo whose files did not all come back is not finished by a launch: deleting it would lose
   // the ones that never reached the session.
-  const finishSeed = (name: string, incomplete?: unknown) => {
-    if (draft.missing === 0 && !incomplete) useLaunchSeed.getState().onLaunched?.(name);
+  // The seed is the one the launch was sent with (taken when it started), never the one a newer
+  // opening has put in the store since.
+  const finishSeed = (sent: { onLaunched: ((name: string) => void) | null }, name: string, incomplete?: unknown) => {
+    if (draft.missing === 0 && !incomplete) sent.onLaunched?.(name);
   };
-  // Open the hub whenever the global tick changes (skip the mount value).
+  // The tick of the opening the hub shows now: a form rendered for an earlier one is stale, and its
+  // late success must touch neither the newer opening's draft, screen nor seed.
   const lastTickRef = useRef(startTick);
   // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
   // rendered with, so a launch that answers after a newer opening restarted the draft finds the
@@ -90,12 +93,12 @@ export function StartHost() {
   };
   useEffect(() => {
     if (startTick !== lastTickRef.current) {
-      lastTickRef.current = startTick;
       // A handoff from a member's space has a launch of its own, holding the offer. The hub would
       // copy its text into a draft that a repository launch could then send under the same offer
       // (a workspace that finished starting opens the hub by itself), so the dedicated launch
       // keeps the screen and the hub does not open over it.
       if (useSpaceHandoff.getState().offerId) return;
+      lastTickRef.current = startTick; // only an opening that really restarts the hub makes the older ones stale
       clearLaunch();
       setHome(false);
       setCarry(false);
@@ -204,14 +207,19 @@ export function StartHost() {
           settling={ctx.connsSettling}
           allowWorktree={false}
           shared={openingDraft}
-          onClose={() => setHome(false)}
+          onClose={() => {
+            if (lastTickRef.current === startTick) setHome(false);
+          }}
           onBack={() => setHome(false)}
           onLaunch={async (o) => {
+            const sent = useLaunchSeed.getState();
             // dir "" = the home directory, no working copy; useStartWork skips the repo-scoped
             // bookkeeping and adds the new session to the active working set.
             const r = await startWork({ dir: "", repo: "" }, o);
             if (r.ok) {
-              finishSeed(r.name || "", r.incomplete);
+              finishSeed(sent, r.name || "", r.incomplete);
+              // A hub opened over this one meanwhile is not this launch's to close.
+              if (lastTickRef.current !== startTick) return r;
               setHome(false);
               setShow(false); // launched — drop the hub underneath too
               clearSeed();
@@ -276,11 +284,13 @@ export function StartHost() {
           // Closed over the hub, it goes back to the hub like Back: the seed stays with the hub's
           // draft, so a launch from there still finishes the memo it holds.
           onClose={() => {
+            if (lastTickRef.current !== startTick) return;
             clearLaunch();
             if (!show) clearSeed();
           }}
           onBack={show ? clearLaunch : undefined}
           onLaunch={async (o) => {
+            const sent = useLaunchSeed.getState();
             // Over the hub without its draft, the seed (a memo) never reached this session.
             const run = (take?: HandoffTake) => startWork({ dir: launch.path || "", repo: launch.name, seedless: show && !carry }, o, take);
             // A handoff received from another member (docs/log/77) is taken BEFORE the session
@@ -299,8 +309,9 @@ export function StartHost() {
               }
               // Over the hub the memo is finished only by a launch that took the hub's draft (the
               // seed is in it); without the hub the dialog was seeded directly, as before.
-              if (!show) { if (!r.incomplete) useLaunchSeed.getState().onLaunched?.(r.name || ""); }
-              else if (carry) finishSeed(r.name || "", r.incomplete);
+              if (!show) { if (!r.incomplete) sent.onLaunched?.(r.name || ""); }
+              else if (carry) finishSeed(sent, r.name || "", r.incomplete);
+              if (lastTickRef.current !== startTick) return r; // a newer hub keeps its screen and seed
               setShow(false); // launched — drop the hub underneath too
               clearSeed();
             }
