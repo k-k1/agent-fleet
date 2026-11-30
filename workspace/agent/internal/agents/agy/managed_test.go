@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -257,12 +258,18 @@ type fakeStream struct {
 
 func newFakeStream(t *testing.T) *fakeStream {
 	t.Helper()
+	// Unique per run: the sid store and the ledger persist under the package's scratch HOME, and
+	// -count=N would otherwise start a test's second run as a resume of its first.
+	return newFakeStreamNamed(t, fmt.Sprintf("agy-managed-%s-%d", strings.ToLower(strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())), time.Now().UnixNano()))
+}
+
+// newFakeStreamNamed is newFakeStream under a chosen name. The default name is longer than a
+// session name may be (session.ValidName), and a held input's file is only written for a valid one.
+func newFakeStreamNamed(t *testing.T, name string) *fakeStream {
+	t.Helper()
 	dir := t.TempDir()
 	logPath := dir + "/spawns.log"
 	f := &fakeStream{log: logPath, gate: dir + "/gate"}
-	// Unique per run: the sid store and the ledger persist under the package's scratch HOME, and
-	// -count=N would otherwise start a test's second run as a resume of its first.
-	name := fmt.Sprintf("agy-managed-%s-%d", strings.ToLower(strings.NewReplacer("/", "-", " ", "-").Replace(t.Name())), time.Now().UnixNano())
 	h := newStreamHandle(name, dir, "slot-"+name, "")
 	h.sids = agents.NewSidStore("agy-managed-test-sid")
 	h.stopGrace = 2 * time.Second
@@ -1411,6 +1418,12 @@ func TestStreamWaitidRefusedAtSpawn(t *testing.T) {
 	waitidUsable = func() bool { return false }
 	t.Cleanup(func() { waitidUsable = orig })
 	f := newFakeStream(t)
+	var commands atomic.Int32
+	inner := f.h.command
+	f.h.command = func(h *streamHandle, st agents.ThreadSettings, conv string) *exec.Cmd {
+		commands.Add(1)
+		return inner(h, st, conv)
+	}
 	send(t, f.h, "hello")
 	waitFor(t, "the handle to go down", func() bool {
 		f.h.mu.Lock()
@@ -1425,6 +1438,11 @@ func TestStreamWaitidRefusedAtSpawn(t *testing.T) {
 	}
 	if got := f.spawns(); len(got) != 0 {
 		t.Fatalf("spawns = %q, want no process created on such a host", got)
+	}
+	// The fake logs only once it runs, so a child started and killed first would pass the check
+	// above; the command hook is where a process would be built.
+	if n := commands.Load(); n != 0 {
+		t.Fatalf("command hook called %d times, want no child built on such a host", n)
 	}
 }
 
@@ -1731,7 +1749,7 @@ func TestStreamStopWhileWaitingForTheOldChild(t *testing.T) {
 // A shutdown while a prompt moves to a new child after its write failed keeps the prompt: it was
 // never delivered, and after Resume it reaches a child once.
 func TestStreamDownDuringTheRetryKeepsThePrompt(t *testing.T) {
-	f := newFakeStream(t)
+	f := newFakeStreamNamed(t, fmt.Sprintf("agy-held-%d", time.Now().UnixNano()))
 	calls := 0
 	f.h.beforeWrite = func() {
 		f.h.mu.Lock()
@@ -1771,7 +1789,12 @@ func TestStreamDownDuringTheRetryKeepsThePrompt(t *testing.T) {
 	}
 	send(t, f.h, "result-exit")
 	waitChan(t, firstAnswered, "the first answer")
-	send(t, f.h, "hello")
+	// A peer input is held on disk: Requeue must write its file back (TurnQueue.Requeue -> putHeld).
+	const heldID = "peer-b-5060"
+	if err := f.h.Send(agents.TurnInput{Prompt: "hello", ClientMessageID: heldID,
+		Origin: agents.Origin{Kind: agents.OriginPeer, From: "peer-x"}}); err != nil {
+		t.Fatalf("Send(peer): %v", err)
+	}
 	waitChan(t, respawn, "the replacement spawn")
 	f.h.Down()()
 	close(release)
@@ -1780,11 +1803,17 @@ func TestStreamDownDuringTheRetryKeepsThePrompt(t *testing.T) {
 		defer f.h.mu.Unlock()
 		return f.h.q.Len() == 1 && f.h.q.Head() == nil
 	})
+	if !agents.HeldWaiting(f.h.name, heldID) {
+		t.Fatalf("no held file for %s after the requeue, want it waiting for the next start", heldID)
+	}
 	f.h.Start(session.Meta{Name: f.h.name, Kind: session.KindAgy, Dir: f.h.dir})
 	if st := settled(t, f.h); st != agents.TurnCompleted {
 		t.Fatalf("prompt after Resume = %s, want completed", st)
 	}
 	if got := f.lines("turn "); strings.Join(got, ",") != "result-exit,hello" {
 		t.Fatalf("turns read = %q, want the kept prompt read once", got)
+	}
+	if agents.HeldWaiting(f.h.name, heldID) {
+		t.Fatalf("held file for %s still present after delivery", heldID)
 	}
 }
