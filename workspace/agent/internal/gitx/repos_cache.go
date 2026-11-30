@@ -19,6 +19,7 @@ import (
 //
 //	branch, unborn, ahead, behind  git status --branch: HEAD, the current branch's ref, its
 //	                               upstream ref, packed-refs, config      -> refsFP; maxStatusAge
+//	upstream                       the same status: whether the upstream ref resolves
 //	dirty                          git status: the INDEX and the TREE      -> refsFP (index) and
 //	                               maxStatusAge, because a file edited in the tree changes no
 //	                               git metadata at all
@@ -615,6 +616,7 @@ func fillGitFacts(c *repoCache, repos []Repo, idx []int, global gitGlobals) {
 		st, id := c.inspect(dir, global)
 		repos[i].WorkingCopyID = WorkingCopyID(dir)
 		repos[i].Branch, repos[i].Dirty, repos[i].Ahead, repos[i].Behind, repos[i].Unborn = st.Branch, st.Dirty, st.Ahead, st.Behind, st.Unborn
+		repos[i].Upstream = st.Upstream
 		repos[i].Provider, repos[i].Remote, repos[i].RemotePath = id.provider, id.host, id.remotePath
 		if id.worktree {
 			repos[i].Worktree, repos[i].Parent, repos[i].CreatedAt = true, id.parent, id.createdAt

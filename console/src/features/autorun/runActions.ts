@@ -76,27 +76,21 @@ function leavesRunSessions(folder: string, sessions: Session[], gone: ReadonlySe
   return sessions.some((t) => sessionFolder(t) !== folder && !gone.has(t.name) && roots.has(runRootName(t, byName)));
 }
 
-/** A run that ended without a PR (it skipped an issue, or ended deferred) leaves a worktree that
- *  holds nothing when it is clean and its branch has no commit the parent lacks. Anything else may
- *  be work a person wants, so it is not offered. Unknown integration counts as not safe. */
-function nothingToLose(run: RunRow, repos: Repo[], sessions: Session[]): boolean {
-  const wt = createdWorktree(run, repos, sessions)?.repo;
-  if (!wt) return false;
-  const rel = wt.integration?.relation;
-  return (rel === "same" || rel === "contained") && wt.dirty !== true && (wt.ahead ?? 0) === 0 && (wt.integration?.worktreeUnique ?? 0) === 0;
-}
-
 /** "Clear finished runs": per ended run, the stopped sessions to archive (what the run started
  *  first, the run itself last, so a failure part-way leaves the run listed and retryable), and one
- *  delete plan over the worktrees of runs whose PR was merged, and of runs without a PR whose
- *  worktree is clean and fully contained in its parent. A worktree another session also
- *  lives in is not offered, and its sessions are archived like any other copy's. Session state is
- *  read from `sessions`, so call it with the latest list. */
+ *  delete plan over the worktrees the ended runs created. Every such worktree is offered, whatever
+ *  became of its PR: a run whose sessions are archived while its copy stays leaves a worktree no
+ *  run lists any more, and dozens of those pile up. The sessions inside an offered copy are left
+ *  to the dialog, which archives them only with the copy, so an unticked row keeps its run listed.
+ *  The dialog's grade decides what is ticked; `landed` names the copies whose run's PR was merged,
+ *  which grades them safe once the remote branch is gone. A worktree another session also lives in
+ *  is not offered, and its sessions are archived like any other copy's. Session state is read from
+ *  `sessions`, so call it with the latest list. */
 export function planClearFinished(
   runs: RunRow[],
   sessions: Session[],
   repos: Repo[],
-): { archive: Session[][]; nodes: RepoTreeNode[] } {
+): { archive: Session[][]; nodes: RepoTreeNode[]; landed: Set<string> } {
   const fresh = new Map(sessions.map((s) => [s.name, s]));
   const ended = runs.filter((r) => r.state === "ended");
   const ownedBy = (r: RunRow) => runSessions(r).flatMap((s) => fresh.get(s.name) ?? []);
@@ -107,13 +101,14 @@ export function planClearFinished(
   // not deleted) keeps its copy and root until a later clear finds it clear.
   const offeredWts: RepoTreeNode[] = [];
   const offered = new Set<string>();
+  const landed = new Set<string>();
   for (const r of ended) {
-    if (r.pr?.state !== "merged" && !(r.pr == null && nothingToLose(r, repos, sessions))) continue;
     const wt = createdWorktree(r, repos, sessions);
     if (!wt || offered.has(wt.repo.name)) continue;
     if (!sessionsInFolder(sessions, wt.repo.name).every((s) => mine.has(s.name))) continue;
     offered.add(wt.repo.name);
     offeredWts.push(wt);
+    if (r.pr?.state === "merged") landed.add(wt.repo.name);
   }
   // A session is archived only when it and everything the run started below it can be: an ancestor
   // archived while a descendant stays would leave that descendant unreachable from its run.
@@ -144,7 +139,7 @@ export function planClearFinished(
   const gone = new Set(archive.flat().map((s) => s.name));
   const heads = offeredWts.filter((wt) => !leavesRunSessions(wt.repo.name, sessions, gone));
   // Siblings, not a tree: the delete dialog plans each at depth 0 rather than nesting them under the first.
-  return { archive, nodes: heads };
+  return { archive, nodes: heads, landed };
 }
 
 /** The names above `name` in its run (its parent, that one's parent, ...), for skipping the

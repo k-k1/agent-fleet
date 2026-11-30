@@ -69,6 +69,7 @@ type Repo struct {
 	Dirty         bool   `json:"dirty"`
 	Ahead         int    `json:"ahead"`
 	Behind        int    `json:"behind"`
+	Upstream      bool   `json:"upstream,omitempty"` // RepoStatus.Upstream: Ahead 0 means "pushed" only when true
 	Provider      string `json:"provider,omitempty"` // origin host slug: github/bitbucket/gitlab, or the bare host
 	Remote        string `json:"remote,omitempty"`   // origin host (for a tooltip); no path/token
 	// RemotePath is the repository's path on that host ("owner/name"), credentials stripped
@@ -532,6 +533,10 @@ type RepoStatus struct {
 	Staged    int  `json:"staged"`
 	Unstaged  int  `json:"unstaged"`
 	Untracked int  `json:"untracked"`
+	// Upstream is true when the branch has an upstream ref that exists, so Ahead is measured
+	// against something. False for no upstream, a detached HEAD and an upstream deleted by a
+	// prune: there Ahead is 0 because nothing was compared, not because everything is pushed.
+	Upstream bool `json:"upstream,omitempty"`
 }
 
 // GitStatus parses `git status --porcelain=v2 --branch` into a RepoStatus.
@@ -559,8 +564,9 @@ func gitStatusEnv(dir string, env []string) (RepoStatus, error) {
 			// "(initial)" is git's marker for an unborn branch (no commit yet).
 			s.Unborn = strings.TrimSpace(strings.TrimPrefix(line, "# branch.oid ")) == "(initial)"
 		case strings.HasPrefix(line, "# branch.ab "):
-			// "# branch.ab +N -M"
+			// "# branch.ab +N -M"; git prints it only when the upstream ref resolves.
 			if f := strings.Fields(strings.TrimPrefix(line, "# branch.ab ")); len(f) == 2 {
+				s.Upstream = true
 				s.Ahead, _ = strconv.Atoi(strings.TrimPrefix(f[0], "+"))
 				s.Behind, _ = strconv.Atoi(strings.TrimPrefix(f[1], "-"))
 			}

@@ -91,6 +91,8 @@ const (
 	cleanReasonWtDirty      = "clean.reason.wt_dirty"
 	cleanReasonWtMerged     = "clean.reason.wt_merged"
 	cleanReasonWtUnmerged   = "clean.reason.wt_unmerged"
+	cleanReasonWtPushed     = "clean.reason.wt_pushed"
+	cleanReasonWtLanded     = "clean.reason.wt_landed"
 	cleanReasonBranchMerged = "clean.reason.branch_merged"
 	cleanReasonCacheOrphan  = "clean.reason.cache_orphan"
 	cleanReasonCacheUnsafe  = "clean.reason.cache_unsafe"
@@ -113,6 +115,8 @@ var cleanupReasonJA = map[string]string{
 	cleanReasonWtDirty:      "未コミット/未pushの変更あり（push か Console で強制削除）",
 	cleanReasonWtMerged:     "マージ済み・クリーン（親に取り込み済み）",
 	cleanReasonWtUnmerged:   "クリーンだが未マージ（固有コミットあり。削除でブランチは残るが要確認）",
+	cleanReasonWtPushed:     "クリーンで、コミットはすべてリモートのブランチに push 済み。残っているセッションもない（削除はごみ箱から復元可）",
+	cleanReasonWtLanded:     "クリーンで、作成したセッションのプルリクエストはマージ済み。残っているセッションもない（削除はごみ箱から復元可）",
 	cleanReasonBranchMerged: "マージ済みローカルブランチ（親に取り込み済み。削除しても復元可）",
 	cleanReasonCacheOrphan:  "削除済みセッション／会話のキャッシュ（ごみ箱にも無く、もう参照されない。削除は元に戻せない）",
 	cleanReasonCacheUnsafe:  "読めないセッション情報かごみ箱があり、参照の有無を判定できない（何も消さない）",
@@ -167,26 +171,54 @@ func classifySessionCleanup(locked, archived, live, ephemeral, prsMerged bool) (
 	}
 }
 
-// classifyWorktreeCleanup grades a linked worktree from its live-session count and git
-// state. Pure — the handler supplies the git facts. Mirrors maybePruneWorktree's
-// conservatism (never touch dirty/ahead). Since the stopped-TTL sweep stopped taking
-// worktrees down with it (ADR 0097), this is the only thing that proposes the worktree of
-// a session that is merely shelved.
-func classifyWorktreeCleanup(locked bool, lockedSessions, liveCount, ahead int, dirty bool, relation string) (action, safety, reasonKey string) {
+// worktreeFacts is what classifyWorktreeCleanup grades a linked worktree from. The handler
+// reads the git and session state; the grading stays pure.
+type worktreeFacts struct {
+	locked         bool
+	lockedSessions int
+	liveCount      int
+	// sessions counts the non-archived sessions that may run in the worktree, live or stopped.
+	sessions int
+	ahead    int
+	dirty    bool
+	// upstream: the branch's upstream ref exists, so ahead 0 means every commit is on the remote.
+	upstream bool
+	relation string
+	// landed: the session that created the worktree has its pull requests all merged
+	// (session.PRsAllMerged), read from its meta even when it is archived.
+	landed bool
+}
+
+// classifyWorktreeCleanup grades a linked worktree from its sessions and git state. Mirrors
+// maybePruneWorktree's conservatism (never touch dirty/ahead). Since the stopped-TTL sweep
+// stopped taking worktrees down with it (ADR 0097), this is the only thing that proposes the
+// worktree of a session that is merely shelved.
+//
+// Safe means nothing exists only here: the parent has the commits, or they are on the
+// remote branch or in a merged pull request. A squash-merged branch never reaches the
+// parent's history, so the parent alone would leave every finished run's worktree for review.
+// The remote and merged-PR cases also want no session left in the copy: one still listed may
+// be waiting on a review of that very branch. The delete itself is restorable from the trash
+// (recordWorktreeTombstone pins the commit).
+func classifyWorktreeCleanup(f worktreeFacts) (action, safety, reasonKey string) {
 	switch {
-	case locked:
+	case f.locked:
 		return "", "keep", cleanReasonLocked // docs/log/45
-	case lockedSessions > 0:
+	case f.lockedSessions > 0:
 		// handleDeleteRepo refuses a worktree a deletion-locked session (docs/log/45) lives
 		// in with 403. Proposing it as safe would only fail at execution time, so show it as
 		// keep together with the reason.
 		return "", "keep", cleanReasonWtLockedSess
-	case liveCount > 0:
+	case f.liveCount > 0:
 		return "", "keep", cleanReasonWtLive
-	case dirty || ahead > 0:
+	case f.dirty || f.ahead > 0:
 		return "", "keep", cleanReasonWtDirty
-	case relation == "contained" || relation == "same":
+	case f.relation == "contained" || f.relation == "same":
 		return "delete_worktree", "safe", cleanReasonWtMerged
+	case f.sessions == 0 && f.landed:
+		return "delete_worktree", "safe", cleanReasonWtLanded
+	case f.sessions == 0 && f.upstream:
+		return "delete_worktree", "safe", cleanReasonWtPushed
 	default:
 		// clean but the branch has commits not in the parent (unmerged/diverged/unknown).
 		return "delete_worktree", "review", cleanReasonWtUnmerged
@@ -225,6 +257,10 @@ func HandleSessionsCleanup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Worktrees under ~/repos: linked worktrees whose work may be done.
+	byName := make(map[string]session.Meta, len(metas))
+	for _, m := range metas {
+		byName[m.Name] = m
+	}
 	entries, _ := os.ReadDir(gitx.ReposRoot())
 	for _, e := range entries {
 		if !e.IsDir() {
@@ -244,7 +280,12 @@ func HandleSessionsCleanup(w http.ResponseWriter, r *http.Request) {
 		// ones count) is refused with 403 too, so the same check handleDeleteRepo uses
 		// (LockedSessionsInDir) marks it keep first.
 		lockedSess := len(LockedSessionsInDir(metas, dir))
-		action, safety, reasonKey := classifyWorktreeCleanup(RepoLocked(dir), lockedSess, liveCount, st.Ahead, st.Dirty, relation)
+		action, safety, reasonKey := classifyWorktreeCleanup(worktreeFacts{
+			locked: RepoLocked(dir), lockedSessions: lockedSess, liveCount: liveCount,
+			sessions: len(sessionsInDir(metas, func(session.Meta) bool { return true }, dir)),
+			ahead:    st.Ahead, dirty: st.Dirty, upstream: st.Upstream, relation: relation,
+			landed: creatorLanded(byName, dir),
+		})
 		out = append(out, cleanupCandidate{
 			Type: "worktree", Action: action, ID: e.Name(), Path: dir, Repo: e.Name(), Branch: st.Branch,
 			Relation: relation, Dirty: st.Dirty, Ahead: st.Ahead, Safety: safety,
@@ -343,4 +384,15 @@ func cacheReason(found CacheOrphans) string {
 		return cleanReasonCachePartial
 	}
 	return cleanReasonCacheOrphan
+}
+
+// creatorLanded reports whether the session recorded as the worktree's creator has its pull
+// requests all merged. An unknown or unreadable creator answers false: when in doubt, review.
+func creatorLanded(byName map[string]session.Meta, dir string) bool {
+	creator, _ := gitx.ReadWorktreeCreatorState(dir)
+	if creator == "" {
+		return false
+	}
+	m, ok := byName[creator]
+	return ok && session.PRsAllMerged(m)
 }

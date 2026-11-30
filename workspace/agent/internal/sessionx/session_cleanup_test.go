@@ -39,35 +39,43 @@ func TestClassifySessionCleanup(t *testing.T) {
 func TestClassifyWorktreeCleanup(t *testing.T) {
 	cases := []struct {
 		name       string
-		locked     bool
-		lockedSess int
-		liveCount  int
-		ahead      int
-		dirty      bool
-		relation   string
+		f          worktreeFacts
 		wantAction string
 		wantSafety string
+		wantReason string
 	}{
-		{"live session blocks", false, 0, 1, 0, false, "contained", "", "keep"},
-		{"dirty is protected", false, 0, 0, 0, true, "contained", "", "keep"},
-		{"ahead is protected", false, 0, 0, 2, false, "contained", "", "keep"},
-		{"merged clean is safe", false, 0, 0, 0, false, "contained", "delete_worktree", "safe"},
-		{"same as parent is safe", false, 0, 0, 0, false, "same", "delete_worktree", "safe"},
-		{"clean unmerged needs review", false, 0, 0, 0, false, "unmerged", "delete_worktree", "review"},
-		{"clean diverged needs review", false, 0, 0, 0, false, "diverged", "delete_worktree", "review"},
-		{"unknown relation reviews", false, 0, 0, 0, false, "", "delete_worktree", "review"},
+		{"live session blocks", worktreeFacts{liveCount: 1, sessions: 1, relation: "contained"}, "", "keep", cleanReasonWtLive},
+		{"dirty is protected", worktreeFacts{dirty: true, relation: "contained"}, "", "keep", cleanReasonWtDirty},
+		{"ahead is protected", worktreeFacts{ahead: 2, upstream: true, relation: "contained"}, "", "keep", cleanReasonWtDirty},
+		{"merged clean is safe", worktreeFacts{relation: "contained"}, "delete_worktree", "safe", cleanReasonWtMerged},
+		{"same as parent is safe", worktreeFacts{relation: "same"}, "delete_worktree", "safe", cleanReasonWtMerged},
+		{"merged clean is safe with a stopped session", worktreeFacts{sessions: 1, relation: "contained"}, "delete_worktree", "safe", cleanReasonWtMerged},
+		{"clean unmerged needs review", worktreeFacts{relation: "unmerged"}, "delete_worktree", "review", cleanReasonWtUnmerged},
+		{"clean diverged needs review", worktreeFacts{relation: "diverged"}, "delete_worktree", "review", cleanReasonWtUnmerged},
+		{"unknown relation reviews", worktreeFacts{}, "delete_worktree", "review", cleanReasonWtUnmerged},
+		// A squash-merged branch stays "unmerged" against the parent; its commits are on the
+		// remote branch, so a worktree nobody is in loses nothing.
+		{"pushed unmerged without sessions is safe", worktreeFacts{upstream: true, relation: "unmerged"}, "delete_worktree", "safe", cleanReasonWtPushed},
+		{"pushed diverged without sessions is safe", worktreeFacts{upstream: true, relation: "diverged"}, "delete_worktree", "safe", cleanReasonWtPushed},
+		{"pushed but a stopped session is still listed", worktreeFacts{sessions: 1, upstream: true, relation: "unmerged"}, "delete_worktree", "review", cleanReasonWtUnmerged},
+		// The remote branch deleted after the merge: no upstream, but the creator's PR merged.
+		{"landed without upstream is safe", worktreeFacts{landed: true, relation: "unmerged"}, "delete_worktree", "safe", cleanReasonWtLanded},
+		{"landed but a stopped session is still listed", worktreeFacts{sessions: 1, landed: true, relation: "unmerged"}, "delete_worktree", "review", cleanReasonWtUnmerged},
+		{"landed but dirty is protected", worktreeFacts{landed: true, dirty: true, relation: "unmerged"}, "", "keep", cleanReasonWtDirty},
 		// A deletion lock (docs/log/45) stops at keep even when the "safe to delete"
 		// conditions are met.
-		{"locked beats safe", true, 0, 0, 0, false, "contained", "", "keep"},
+		{"locked beats safe", worktreeFacts{locked: true, relation: "contained"}, "", "keep", cleanReasonLocked},
+		{"locked beats pushed", worktreeFacts{locked: true, upstream: true, landed: true, relation: "unmerged"}, "", "keep", cleanReasonLocked},
 		// Same for a worktree a deletion-locked session lives in — handleDeleteRepo
 		// refuses with 403, so it must never be proposed as safe (locks on stopped and
 		// archived sessions count too).
-		{"locked session inside beats safe", false, 1, 0, 0, false, "contained", "", "keep"},
+		{"locked session inside beats safe", worktreeFacts{lockedSessions: 1, relation: "contained"}, "", "keep", cleanReasonWtLockedSess},
+		{"locked session inside beats pushed", worktreeFacts{lockedSessions: 1, upstream: true, relation: "unmerged"}, "", "keep", cleanReasonWtLockedSess},
 	}
 	for _, c := range cases {
-		action, safety, reasonKey := classifyWorktreeCleanup(c.locked, c.lockedSess, c.liveCount, c.ahead, c.dirty, c.relation)
-		if action != c.wantAction || safety != c.wantSafety {
-			t.Errorf("%s: action=%q safety=%q (want %q/%q)", c.name, action, safety, c.wantAction, c.wantSafety)
+		action, safety, reasonKey := classifyWorktreeCleanup(c.f)
+		if action != c.wantAction || safety != c.wantSafety || reasonKey != c.wantReason {
+			t.Errorf("%s: action=%q safety=%q reason=%q (want %q/%q/%q)", c.name, action, safety, reasonKey, c.wantAction, c.wantSafety, c.wantReason)
 		}
 		// A classifier must return a KNOWN key — an ad-hoc sentence would reach the Console
 		// untranslated (ADR 0033) and cleanupReasonText would echo it back as its own text.

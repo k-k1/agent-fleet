@@ -15,6 +15,9 @@ export interface Repo {
   dirty?: boolean;
   ahead?: number;
   behind?: number;
+  /** The branch's upstream ref exists, so `ahead` 0 means pushed. Absent for no upstream, one
+   *  deleted on the remote and pruned, and an Agent that predates the field. */
+  upstream?: boolean;
   provider?: string; // origin host slug: github/bitbucket/gitlab, or a bare host
   remote?: string; // origin host (tooltip)
   /** The repository's path on that host ("owner/name"), credentials stripped. `remote` +

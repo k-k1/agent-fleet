@@ -426,6 +426,8 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "rp.del.why_unmerged": "{count} commit(s) the parent does not have (deleting loses them)",
   "rp.del.why_unpushed": "{count} unpushed commit(s)",
   "rp.del.why_unknown": "its relation to the parent could not be determined",
+  "rp.del.why_pushed": "Every commit is on the remote branch (the delete can be restored from the trash)",
+  "rp.del.why_landed": "The pull request is merged (the delete can be restored from the trash)",
   "rp.del.why_base_has_wt": "cannot go while any working copy below it stays",
   "rp.del.sessions_n": "{count} session(s)",
   "rp.del.sessions_n_alive": "{count} session(s), {alive} running",

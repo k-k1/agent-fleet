@@ -245,3 +245,41 @@ func TestGitWorktreeIntegrationUpstreamEdgeCases(t *testing.T) {
 		t.Fatalf("detached parent: integration = %+v, want parent-HEAD fallback", got)
 	}
 }
+
+// Upstream separates "ahead 0 because it is pushed" from "ahead 0 because there is nothing to
+// compare with": the cleanup grades a worktree safe on the first and never on the second.
+func TestGitStatusUpstream(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	parent := filepath.Join(home, "repos", "app")
+	gitInit(t, parent)
+	setupIntegrationUpstream(t, parent)
+	upstream := func(label string, want bool, wantAhead int) {
+		t.Helper()
+		st, err := GitStatus(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Upstream != want || st.Ahead != wantAhead {
+			t.Errorf("%s: upstream=%v ahead=%d, want %v/%d", label, st.Upstream, st.Ahead, want, wantAhead)
+		}
+	}
+	upstream("pushed", true, 0)
+	commitIntegrationFile(t, parent, "local-only")
+	upstream("one unpushed commit", true, 1)
+	runIntegrationGit(t, parent, "push", "origin", "main")
+	upstream("pushed again", true, 0)
+
+	runIntegrationGit(t, parent, "switch", "-c", "no-upstream")
+	upstream("branch without upstream", false, 0)
+
+	// The remote branch deleted after a merge, then pruned: the upstream is still configured
+	// but no longer resolves.
+	runIntegrationGit(t, parent, "push", "-u", "origin", "no-upstream")
+	upstream("branch pushed", true, 0)
+	runIntegrationGit(t, parent, "push", "origin", "--delete", "no-upstream")
+	upstream("upstream deleted", false, 0)
+}

@@ -58,7 +58,7 @@ const PR_KEY = { open: "autorun.pr_open", merged: "autorun.pr_merged", closed: "
 
 /** What an open dialog acts on, frozen when the menu item is chosen. The view owns the dialog
  *  (not the row) so it survives the row moving to "Ended" or the list refreshing under it. */
-type RunDialog = { kind: "stop"; node: RepoTreeNode; only: Set<string> } | { kind: "delete"; node: RepoTreeNode };
+type RunDialog = { kind: "stop"; node: RepoTreeNode; only: Set<string> } | { kind: "delete"; node: RepoTreeNode; landed: ReadonlySet<string> };
 
 /** Only one of the view's menus is open at a time. The menus dismiss on a pointer press or Escape,
  *  not on keyboard focus moving, so opening one announces itself and the others close. */
@@ -141,7 +141,7 @@ function RunMenu({ run, onDialog }: { run: RunRow; onDialog: (d: RunDialog) => v
             </li>
             {wt && (
               <li>
-                <button type="button" className="ui-menu-item" onClick={() => { setAt(null); if (wt) onDialog({ kind: "delete", node: wt }); }}>
+                <button type="button" className="ui-menu-item" onClick={() => { setAt(null); if (wt) onDialog({ kind: "delete", node: wt, landed: run.pr?.state === "merged" ? new Set([wt.repo.name]) : new Set() }); }}>
                   <Icon name="trash" /> {tr("autorun.delete_worktree")}
                 </button>
               </li>
@@ -391,9 +391,9 @@ function Category({
   );
 }
 
-/** "Clear finished runs": after one confirmation, offers the worktrees of merged runs to the delete
- *  dialog at once (its own confirmation) and archives, in the background, the stopped sessions of
- *  ended runs that live outside those copies. */
+/** "Clear finished runs": after one confirmation, offers the worktrees the ended runs created to the
+ *  delete dialog at once (its own confirmation) and archives, in the background, the stopped
+ *  sessions of ended runs that live outside those copies. */
 /** Runs archived at the same time by "Clear finished runs" (sessions of one run stay sequential). */
 const CLEAR_PARALLEL = 3;
 
@@ -402,7 +402,7 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
   const sessions = useSessionsStore((s) => s.sessions);
   const repos = useReposStore((s) => s.repos);
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
-  const [del, setDel] = useState<RepoTreeNode[] | null>(null);
+  const [del, setDel] = useState<{ nodes: RepoTreeNode[]; landed: ReadonlySet<string> } | null>(null);
   const [busy, setBusy] = useState(false);
   const runsRef = useRef(runs);
   runsRef.current = runs;
@@ -425,7 +425,7 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
       // The dialog opens at once on the nodes the plan takes; the sessions inside those copies are
       // archived by the dialog per row, the rest here in the background.
       const plan = latest();
-      if (plan.nodes.length > 0) setDel(plan.nodes);
+      if (plan.nodes.length > 0) setDel({ nodes: plan.nodes, landed: plan.landed });
       setBusy(true);
       let archived = 0;
       let failed = 0;
@@ -464,14 +464,14 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
       if (archived > 0 && failed === 0) toast(tr("autorun.cleared", { count: archived }), { kind: "success" });
       return;
     }
-    const nodes = latest().nodes;
-    if (nodes.length > 0) setDel(nodes);
+    const { nodes, landed } = latest();
+    if (nodes.length > 0) setDel({ nodes, landed });
   };
   return (
     <>
       <IconButton icon={busy ? "loading" : "clear-all"} spin={busy} className="autorun-clear" label={tr("autorun.clear")} disabled={nothing || busy} onClick={() => void click()} />
       {del && (
-        <DeleteCopyModal nodes={del} onClose={() => setDel(null)} onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })} />
+        <DeleteCopyModal nodes={del.nodes} landed={del.landed} onClose={() => setDel(null)} onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })} />
       )}
     </>
   );
@@ -572,7 +572,7 @@ export const AutoRunSection = memo(function AutoRunSection() {
         />
       )}
       {dialog?.kind === "delete" && (
-        <DeleteCopyModal node={dialog.node} onClose={() => setDialog(null)} onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })} />
+        <DeleteCopyModal node={dialog.node} landed={dialog.landed} onClose={() => setDialog(null)} onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })} />
       )}
       {settingsQueue && (
         <MemoQueueSettingsModal

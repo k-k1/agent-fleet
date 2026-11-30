@@ -138,12 +138,15 @@ describe("planClearFinished", () => {
   ];
   const runs = runsOf(sessions, ["r1", "r2", "r3"]);
 
-  it("offers the merged worktrees only, and archives the rest of the stopped finished sessions", () => {
+  it("offers every finished run's worktree, merged or not, and archives the sessions outside them", () => {
     const p = planClearFinished(runs, sessions, repos);
-    expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+    expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a", "base@wip-b"]);
     expect(p.nodes[0].children).toEqual([]);
-    // r1/k1 go with their worktree; r2 is unmerged; r3's copy holds a session of the member's.
-    expect(p.archive.flat().map((s) => s.name).sort()).toEqual(["r2", "r3"]);
+    // r1/k1 and r2 go with their worktrees, so neither run loses its sessions while its copy
+    // stays; r3's copy holds a session of the member's, so it is not offered.
+    expect(p.archive.flat().map((s) => s.name)).toEqual(["r3"]);
+    // Only the merged run's copy counts as landed; the open PR's copy is graded by its git state.
+    expect([...p.landed]).toEqual(["base@wip-a"]);
   });
 
   it("never touches a run that has not ended, nor a member's session", () => {
@@ -239,7 +242,9 @@ describe("planClearFinished", () => {
       }
     });
 
-    it("does not offer a dirty tree, unique commits, an unpushed-ahead branch or unknown state", () => {
+    // Archiving the run while its copy stays is what left worktrees no run lists any more: the
+    // copy is offered whatever it holds, and the dialog's grade decides whether it is ticked.
+    it("offers a dirty tree, unique commits, an unpushed-ahead branch or unknown state, and archives nothing of the run", () => {
       for (const extra of [
         { dirty: true, integration: integ("same") },
         { integration: integ("unmerged", 2) },
@@ -248,15 +253,19 @@ describe("planClearFinished", () => {
         { integration: undefined },
       ] as Partial<Repo>[]) {
         const p = plan(wt(extra));
-        expect(p.nodes).toEqual([]);
-        expect(p.archive.flat().map((s) => s.name)).toEqual(["r"]);
+        expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+        expect(p.archive).toEqual([]);
+        expect(p.landed.size).toBe(0);
       }
     });
 
-    it("leaves a run whose PR is open or closed to its own rule", () => {
-      for (const state of ["open", "closed"] as const) {
+    it("offers the worktree of a run whose PR is open, closed or merged; only merged is landed", () => {
+      for (const state of ["open", "closed", "merged"] as const) {
         const withPr = tree.map((s) => ({ ...s, pr: { number: 3, state, url: "u" } }));
-        expect(planClearFinished(runsOf(withPr, ["r"]), withPr, wt({ integration: integ("same") })).nodes).toEqual([]);
+        const p = planClearFinished(runsOf(withPr, ["r"]), withPr, wt({ integration: integ("unmerged", 5) }));
+        expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+        expect(p.archive).toEqual([]);
+        expect(p.landed.has("base@wip-a")).toBe(state === "merged");
       }
     });
 
@@ -286,9 +295,10 @@ describe("planClearFinished", () => {
     expect(ancestorNames("g", tree)).toEqual(["c", "r"]);
   });
 
-  it("offers several merged worktrees as siblings, none nested under another", () => {
-    const more = [...sessions.filter((s) => s.name !== "mine"), ];
+  it("offers several worktrees as siblings, none nested under another", () => {
+    const more = sessions.filter((s) => s.name !== "mine");
     const p = planClearFinished(runsOf(more, ["r1", "r2", "r3"]), more, repos);
-    expect(p.nodes.map((n) => n.repo.name).sort()).toEqual(["base@wip-a", "base@wip-c"]);
+    expect(p.nodes.map((n) => n.repo.name).sort()).toEqual(["base@wip-a", "base@wip-b", "base@wip-c"]);
+    expect(p.nodes.every((n) => n.children.length === 0)).toBe(true);
   });
 });
