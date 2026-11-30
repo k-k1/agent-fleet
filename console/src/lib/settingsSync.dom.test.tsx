@@ -305,10 +305,10 @@ describe("ui-prefs: a save that does not land is shown", () => {
     await vi.advanceTimersByTimeAsync(1_000); // the PUT lands while the GET is still out
     expect(apiJSONMock).toHaveBeenCalledTimes(1);
     answer({ chatSize: 12, iconSet: "seti" }); // the server copy as it was before the PUT, plus another device's edit
-    expect(await read).toBe(true);
+    expect(await read).toBe(false); // read, but the saved key is not confirmed: the caller asks again
     expect(s.getSettings().chatSize).toBe(17);
     expect(s.getSettings().iconSet).toBe("seti"); // only the saved key is held back
-    // A read begun after the landing is taken as it is.
+    // The read that follows began after the landing: it confirms, and takes what is newer.
     apiMock.mockResolvedValueOnce({ chatSize: 20 });
     expect(await sync.refreshUIPrefsChecked()).toBe(true);
     expect(s.getSettings().chatSize).toBe(20);
@@ -411,6 +411,44 @@ describe("ui-prefs: a save that does not land is shown", () => {
     expect(await resync).toBe(true);
     expect(s.getSettings().chatSize).toBe(19);
     expect(s.getSettings().iconSet).toBe("seti");
+  });
+
+  // A newer edit of the same key that has not been saved wins over the record of the earlier save.
+  it("keeps sending a newer unsaved edit of a key whose earlier save landed during the read", async () => {
+    apiMock.mockResolvedValueOnce({});
+    const s = await freshSettings({});
+    await s.hydrateUIPrefs();
+    let answer!: (v: unknown) => void;
+    apiMock.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    const refresh = s.refreshUIPrefs();
+    s.setSetting("chatSize", 17);
+    await vi.advanceTimersByTimeAsync(1_000); // 17 lands
+    apiJSONMock.mockResolvedValueOnce({ error: { code: "http_502" } });
+    s.setSetting("chatSize", 19);
+    await vi.advanceTimersByTimeAsync(1_000); // 19 fails
+    expect(s.prefsSyncState()).toBe("failed");
+    answer({ chatSize: 12 });
+    await refresh;
+    expect(s.getSettings().chatSize).toBe(19);
+    await vi.advanceTimersByTimeAsync(1_000); // sent again
+    const last = apiJSONMock.mock.calls.at(-1) as [string, string, Record<string, any>];
+    expect(last[2].chatSize).toBe(19);
+  });
+
+  it("holds a launch-defaults edit that landed during the read, and says it did not confirm", async () => {
+    apiMock.mockResolvedValueOnce({});
+    const s = await freshSettings({});
+    const sync = await import("./settings/sync.ts");
+    await s.hydrateUIPrefs();
+    const server = s.getSettings().agentLaunchDefaults;
+    let answer!: (v: unknown) => void;
+    apiMock.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    const read = sync.refreshUIPrefsChecked();
+    s.setSetting("agentLaunchDefaults", { ...server, codex: { ...server.codex, model: "gpt-6-sol" } });
+    await vi.advanceTimersByTimeAsync(1_000); // lands
+    answer({ agentLaunchDefaults: server }); // the map as it was before the PUT
+    expect(await read).toBe(false);
+    expect(s.getSettings().agentLaunchDefaults.codex.model).toBe("gpt-6-sol");
   });
 
   // Review of #1023, round 2: agentLaunchDefaults is merged apart from the loop, and took the

@@ -506,6 +506,8 @@ async function hydrateUIPrefsOnce(): Promise<boolean> {
   // migrateIncoming applies each descriptor's migrate (opencodeCatalog's is this one).
   migrateIncoming(srv);
   let changed = false;
+  // A key kept over the server's copy because its save landed while this read was out.
+  let held = false;
   const merged: Settings = { ...getSettings() };
   // Whose accumulated data this browser holds. Another known owner's is dropped before the merge,
   // so neither restore path below can send it to this account (the identity-switch resync does
@@ -566,13 +568,17 @@ async function hydrateUIPrefsOnce(): Promise<boolean> {
       }
       continue;
     }
-    // Saved here while this read was out: the answer may predate that save, so the server copy
-    // already holds this tab's value (or a newer one a later hydrate brings).
-    if ((landedAt.get(key) ?? 0) > startedAt) continue;
     // Changed here and not yet saved (a save pending or failed): this tab's value stands and goes
     // out with the save below, over the server copy that is otherwise taken as it is.
     if (unsaved.has(key)) {
       restore = true;
+      continue;
+    }
+    // Saved here while this read was out: the answer may predate that save, so this tab's value
+    // stands. The answer may also be newer than the save (another device wrote after it), which a
+    // read cannot tell: the caller is told it did not confirm this key, and asks again.
+    if ((landedAt.get(key) ?? 0) > startedAt) {
+      held = true;
       continue;
     }
     if (isAccumulatedSetting(key) && isEmptyPref(srv[k]) && !isEmptyPref((merged as any)[k])) {
@@ -600,7 +606,9 @@ async function hydrateUIPrefsOnce(): Promise<boolean> {
   // map deleted on another device must not come back with them, and another account's must
   // never be sent.
   const localRows = knownLaunchDefaults(merged.agentLaunchDefaults);
-  const rows = unsaved.has("agentLaunchDefaults") || (landedAt.get("agentLaunchDefaults") ?? 0) > startedAt
+  const launchLanded = !unsaved.has("agentLaunchDefaults") && (landedAt.get("agentLaunchDefaults") ?? 0) > startedAt && !sameValue(srv.agentLaunchDefaults, merged.agentLaunchDefaults);
+  if (launchLanded) held = true;
+  const rows = unsaved.has("agentLaunchDefaults") || launchLanded
     ? merged.agentLaunchDefaults
     : serverRows && typeof serverRows === "object"
     ? serverRows
@@ -637,13 +645,14 @@ async function hydrateUIPrefsOnce(): Promise<boolean> {
   markPrefsLoaded();
   // Accumulated data the server did not have is written back from here to restore it.
   if (restore) scheduleServerSave();
-  if (!changed) return true;
+  // false = the read landed but did not confirm every key (see `held`).
+  if (!changed) return !held;
   setState(withCaughtUp(merged, builtFrom));
   persist();
   // persist() may have taken another tab's changes over `merged`; show what is now the state.
   applyToPage(getSettings());
   notify();
-  return true;
+  return !held;
 }
 
 // Legacy keys a migration above has carried into today's keys. They are the one kind of unknown
