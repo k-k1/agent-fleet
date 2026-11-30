@@ -53,6 +53,7 @@ import { MemberAutoStopDetail, MemberIdleDetail, MemberSizeChips } from "./tenan
 import { MemberEngineAccessPanel } from "./tenantEngineAccess.tsx";
 import { useReadGuard } from "../../../lib/readGuard.ts";
 import { useInterval } from "../../../lib/useInterval.ts";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 // Whether a poll answer lands its lane: a real answer or a definitive refusal. Anything else is a
 // transient fault that must leave an older good answer free to land.
@@ -707,7 +708,7 @@ export function MemberView({
               <label className="admin-fld">
                 <span className="af-cap">{onSlots ? tr("admin.ws_mem_req") : tr("admin.ws_memory")}</span>
                 <span className="af-inputwrap">
-                  <input type="number" min="0" step="256" value={memMb} onChange={(e) => setMemMb(e.target.value)} autoFocus />
+                  <input {...NO_AUTOFILL} type="number" min="0" step="256" value={memMb} onChange={(e) => setMemMb(e.target.value)} autoFocus />
                   <span className="af-suffix">MB</span>
                 </span>
                 <span className="af-unit">{memHint}</span>
@@ -719,7 +720,7 @@ export function MemberView({
               {sizing.cpu_effective && (
                 <label className="admin-fld">
                   <span className="af-cap">{tr("admin.ws_cpu")}</span>
-                  <input type="number" min="0" step="256" value={cpuUnits} onChange={(e) => setCpuUnits(e.target.value)} />
+                  <input {...NO_AUTOFILL} type="number" min="0" step="256" value={cpuUnits} onChange={(e) => setCpuUnits(e.target.value)} />
                   <span className="af-unit">
                     {+cpuUnits > 0 ? tr("admin.ws_cpu_vcpu", { n: String(+cpuUnits / 1024) }) : tr("admin.zero_deploy_default_cpu")}
                   </span>
@@ -728,7 +729,7 @@ export function MemberView({
               <label className="admin-fld">
                 <span className="af-cap">{sizing.disk_meaning === "home" ? tr("admin.ws_disk_home") : tr("admin.ws_disk")}</span>
                 <span className="af-inputwrap">
-                  <input type="number" min="0" step="10" value={diskGb} onChange={(e) => setDiskGb(e.target.value)} />
+                  <input {...NO_AUTOFILL} type="number" min="0" step="10" value={diskGb} onChange={(e) => setDiskGb(e.target.value)} />
                   <span className="af-suffix">GB</span>
                 </span>
                 <span className="af-unit">{diskHint}</span>
@@ -790,12 +791,12 @@ export function MemberView({
             <div className="admin-fgrid">
               <div className="admin-fld">
                 <FieldLabel htmlFor="md-max-sessions" plain className="af-cap" info={tr("admin.max_sessions_hint")}>{tr("admin.max_sessions_label")}</FieldLabel>
-                <input id="md-max-sessions" type="number" min="0" value={limit} onChange={(e) => setLimit(e.target.value)} />
+                <input {...NO_AUTOFILL} id="md-max-sessions" type="number" min="0" value={limit} onChange={(e) => setLimit(e.target.value)} />
                 <span className="af-unit">{tr("admin.max_sessions_zero")}</span>
               </div>
               <div className="admin-fld">
                 <FieldLabel htmlFor="md-memo-run-limit" plain className="af-cap" info={tr("admin.memo_run_limit_member_range")}>{tr("admin.memo_run_limit")}</FieldLabel>
-                <input id="md-memo-run-limit" type="number" min="0" max="10" value={memoRunLimit} onChange={(e) => setMemoRunLimit(e.target.value)} />
+                <input {...NO_AUTOFILL} id="md-memo-run-limit" type="number" min="0" max="10" value={memoRunLimit} onChange={(e) => setMemoRunLimit(e.target.value)} />
                 <span className="af-unit">
                   {cur.memo_run_limit_default !== undefined ? tr("admin.memo_run_limit_zero_n", { n: cur.memo_run_limit_default }) : tr("admin.memo_run_limit_zero")}
                 </span>

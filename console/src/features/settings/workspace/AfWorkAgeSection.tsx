@@ -7,6 +7,7 @@ import { fmtDateTime, relTime } from "../../../lib/intl.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { Row } from "../parts/controls.tsx";
 import { PlaceLine, type Place } from "./machinePlace.tsx";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 // The /cleanup/af-work answer (workspace/agent/leftovers_afwork_age.go).
 export interface AgeFolder extends Place {
@@ -103,7 +104,7 @@ export function AfWorkAgeSection() {
     <>
       <h5 className="hb-subtitle">{tr("machine.afage_title")}</h5>
       <Row label={tr("machine.afage_older_than")}>
-        <input
+        <input {...NO_AUTOFILL}
           type="number"
           min={1}
           max={3650}

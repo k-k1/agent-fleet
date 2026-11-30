@@ -127,7 +127,7 @@ export function usePortPreview(
       <div className="pv-section">
         <label className="pv-label">{tr("wsbar.preview.port_label")}</label>
         <div className="pv-row">
-          <input
+          <input {...NO_AUTOFILL}
             className="preview-port"
             type="number"
             min="1"

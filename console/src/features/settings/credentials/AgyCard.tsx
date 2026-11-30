@@ -7,6 +7,7 @@ import { kindDisplayName } from "../../../lib/sessionkind.ts";
 import { ProviderCard, StatusPill, Hint, DisconnectButton, ReauthButton } from "../parts/providerCard.tsx";
 import { ConnPaused, type LoginFlow } from "../agents/AgentCardParts.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 export function AgyCard({
   running,
@@ -105,7 +106,7 @@ export function AgyCard({
                 placeholder={tr("agents.paste_code")}
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
-                autoComplete="off"
+                {...NO_AUTOFILL}
                 autoCorrect="off"
                 autoCapitalize="off"
                 spellCheck={false}

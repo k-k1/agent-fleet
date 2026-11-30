@@ -19,6 +19,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { useT } from "../../lib/i18n/index.ts";
 import { branchPlace, fetchGitflow, gitflowChanges, saveGitflow, upstreamCommand } from "./gitflow.ts";
 import type { GitflowState, GitflowValues } from "./gitflow.ts";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 
 interface GitflowInitModalProps {
   repo: string;
@@ -185,7 +186,7 @@ export function GitflowInitModal({ repo, onClose, onSaved }: GitflowInitModalPro
                   value={v[f]}
                   list={listId}
                   onChange={(e) => set(f)(e.target.value)}
-                  autoComplete="off"
+                  {...NO_AUTOFILL}
                   spellCheck={false}
                   aria-invalid={err?.field === f || undefined}
                 />
@@ -204,7 +205,7 @@ export function GitflowInitModal({ repo, onClose, onSaved }: GitflowInitModalPro
                     name={f}
                     value={v[f]}
                     onChange={(e) => set(f)(e.target.value)}
-                    autoComplete="off"
+                    {...NO_AUTOFILL}
                     spellCheck={false}
                     placeholder={f === "bugfix" || f === "versiontag" ? tr("gitflow.optional") : undefined}
                     aria-invalid={err?.field === f || undefined}

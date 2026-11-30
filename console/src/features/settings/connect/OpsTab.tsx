@@ -131,7 +131,7 @@ function PagerDutyCard({ st, reload }: { st: PagerDutyConn | undefined; reload: 
       ) : (
         <div className="p-body">
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("ops.pd_api_key_placeholder")}
@@ -215,7 +215,7 @@ function GrafanaCard({ st, reload }: { st: ProviderConn | undefined; reload: () 
             />
           </div>
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("ops.grafana_token_placeholder")}

@@ -270,7 +270,7 @@ function TenantClientFields({ form, patch }: { form: TenantForm; patch: (p: Part
       <Field label={tr("admin.mcp_oauth_client_id")} hint={tr("admin.mcp_oauth_client_id_hint")}>
         <input
           className="cinput mono"
-          autoComplete="off"
+          {...NO_AUTOFILL}
           value={form.oauthClientId}
           onChange={(e) => patch({ oauthClientId: e.target.value })}
         />
@@ -301,7 +301,7 @@ function TenantClientFields({ form, patch }: { form: TenantForm; patch: (p: Part
           <input
             className="cinput"
             type="password"
-            autoComplete="off"
+            {...NO_AUTOFILL}
             placeholder={form.oauthSecretStored && !form.oauthSecretDrop && !reentry ? tr("mcp.token_kept") : ""}
             value={form.oauthSecret}
             onChange={(e) => patch({ oauthSecret: e.target.value })}
@@ -343,7 +343,7 @@ function TenantScopesField({ form, patch }: { form: TenantForm; patch: (p: Parti
         className="cinput mono"
         rows={3}
         spellCheck={false}
-        autoComplete="off"
+        {...NO_AUTOFILL}
         aria-label={tr("admin.mcp_oauth_scopes")}
         aria-describedby="adm-mcp-scopes-hint"
         aria-invalid={!valid}

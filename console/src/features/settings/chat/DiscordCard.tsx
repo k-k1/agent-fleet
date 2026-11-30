@@ -224,7 +224,7 @@ export function DiscordCard({ st, reload }: { st: ChatConn | undefined; reload: 
       ) : !insp ? (
         <div className="p-body">
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("ops.dc_token_placeholder")}

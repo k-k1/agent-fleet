@@ -298,7 +298,7 @@ export function GenerateForm({
           <FieldLabel htmlFor={jobsId} plain className="igen-label" info={tr("imggen.jobs_hint")}>
             {tr("imggen.jobs")}
           </FieldLabel>
-          <input
+          <input {...NO_AUTOFILL}
             id={jobsId}
             className="ds-input"
             type="number"
@@ -372,7 +372,7 @@ export function GenerateForm({
         </summary>
         <div className="igen-grid">
           <Knobbed label={tr("imggen.steps")} on={reads("steps")} family={family} lock={lk("params")} extra={hl("params.steps")}>
-            <input
+            <input {...NO_AUTOFILL}
               className="ds-input"
               type="number"
               min={1}
@@ -384,7 +384,7 @@ export function GenerateForm({
             />
           </Knobbed>
           <Knobbed label={tr("imggen.cfg")} on={reads("cfg")} family={family} lock={lk("params")} extra={hl("params.cfg")}>
-            <input
+            <input {...NO_AUTOFILL}
               className="ds-input"
               type="number"
               min={0}
@@ -398,7 +398,7 @@ export function GenerateForm({
           </Knobbed>
           {offers("guidance", draft.guidance) && (
             <Knobbed label={tr("imggen.guidance")} on={knobOn("guidance")} family={family} lock={lk("params")} extra={hl("params.guidance")}>
-              <input
+              <input {...NO_AUTOFILL}
                 className="ds-input"
                 type="number"
                 min={0}
@@ -413,7 +413,7 @@ export function GenerateForm({
           )}
           {offers("shift", draft.shift) && (
             <Knobbed label={tr("imggen.shift")} on={knobOn("shift")} family={family} lock={lk("params")} extra={hl("params.shift")}>
-              <input
+              <input {...NO_AUTOFILL}
                 className="ds-input"
                 type="number"
                 min={0}
@@ -428,7 +428,7 @@ export function GenerateForm({
           )}
           {offers("clip_skip", draft.clipSkip) && (
             <Knobbed label={tr("imggen.clip_skip")} on={knobOn("clip_skip")} family={family} lock={lk("params")} extra={hl("params.clip_skip")}>
-              <input
+              <input {...NO_AUTOFILL}
                 className="ds-input"
                 type="number"
                 min={1}
@@ -499,7 +499,7 @@ export function GenerateForm({
           )}
           <label className="igen-field">
             <span className="igen-label">{tr("imggen.batch")}</span>
-            <input
+            <input {...NO_AUTOFILL}
               className="ds-input"
               type="number"
               min={1}

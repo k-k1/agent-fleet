@@ -178,7 +178,7 @@ export function GcpConfigImport({ onClose, onImported }: { onClose: () => void; 
               rows={8}
               value={text}
               spellCheck={false}
-              autoComplete="off"
+              {...NO_AUTOFILL}
               placeholder={tr("gcp.imp_paste")}
               aria-label={tr("gcp.imp_paste")}
               onChange={(e) => setText(e.target.value)}

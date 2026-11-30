@@ -16,6 +16,7 @@ import {
 import { usePolling } from "../parts/usePolling.ts";
 import { ConnPaused, type DeviceFlow } from "../agents/AgentCardParts.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 // Codex: ChatGPT subscription (device code) or API key. Its RTK toggle and nudge are on the
 // Agents page (AgentBehaviors).
@@ -178,7 +179,7 @@ export function CodexCard({
       ) : mode === "key" ? (
         <div className="p-body">
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("agents.openai_key_placeholder")}

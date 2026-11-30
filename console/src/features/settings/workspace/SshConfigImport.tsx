@@ -157,7 +157,7 @@ export function SshConfigImport({ onClose, onImported }: { onClose: () => void; 
               rows={8}
               value={text}
               spellCheck={false}
-              autoComplete="off"
+              {...NO_AUTOFILL}
               placeholder={tr("ssm.ssh_paste")}
               aria-label={tr("ssm.ssh_paste")}
               onChange={(e) => setText(e.target.value)}

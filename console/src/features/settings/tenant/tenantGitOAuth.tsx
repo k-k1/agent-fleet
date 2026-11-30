@@ -222,7 +222,7 @@ function GitOAuthCard({ slug, app, onChanged }: { slug: string; app: GitOAuthApp
         {app.needs_secret && (
           <div className="admin-fld wide">
             <FieldLabel htmlFor={`oauth-secret-${app.provider}`} plain className="af-cap" info={tr("tenant.git_oauth_secret_unit")}>{tr("tenant.git_oauth_client_secret")}</FieldLabel>
-            <input id={`oauth-secret-${app.provider}`}
+            <input {...NO_AUTOFILL} id={`oauth-secret-${app.provider}`}
               type="password"
               placeholder={app.has_secret ? tr("tenant.git_oauth_secret_kept") : ""}
               value={secret}

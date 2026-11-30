@@ -1,9 +1,11 @@
-// Guard: a free-text <input> (text/search/url/no type) or <textarea> must opt out of browser
-// autofill, otherwise Chrome may pop the saved e-mail/address list over it. Spread NO_AUTOFILL
-// (src/ui/noAutofill.ts) or set `autoComplete` explicitly (e.g. "new-password" on a credential).
+// Guard: every <input> Chrome fills (text/search/url/number/password/email/tel or no type) and every
+// <textarea> must opt out of browser autofill, otherwise Chrome may pop the saved e-mail/address or
+// password list over it. Spread NO_AUTOFILL (src/ui/noAutofill.ts), or set `autoComplete` to a real
+// field type on the user's own personal data ("name", "email", "username"). "off" is no opt-out.
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { NO_AUTOFILL } from "./noAutofill.ts";
 
 // Intentional exceptions: "<file>:<nth control in that file>" with the reason. Keep empty unless
 // a control really wants autofill.
@@ -19,7 +21,9 @@ function files(dir: string, out: string[] = []): string[] {
 }
 
 type Attr = { name: string; value: string | null };
-type Tag = { kind: string; line: number; attrs: Attr[]; spreads: string[] };
+// `order` keeps attributes and spreads in source order: in JSX the last one to set a prop wins.
+type Item = { attr: Attr } | { spread: string };
+type Tag = { kind: string; line: number; attrs: Attr[]; spreads: string[]; order: Item[] };
 
 // Skips a balanced {…} expression starting at `i` (src[i] === "{"), honouring strings and template
 // literals, and returns the index after the closing brace.
@@ -50,6 +54,7 @@ export function parseControls(src: string): Tag[] {
     let i = m.index + m[0].length;
     const attrs: Attr[] = [];
     const spreads: string[] = [];
+    const order: Item[] = [];
     for (; i < src.length; ) {
       while (/\s/.test(src[i])) i++;
       if (src.startsWith("//", i)) {
@@ -64,6 +69,7 @@ export function parseControls(src: string): Tag[] {
       if (src[i] === "{") {
         const e = skipBraces(src, i);
         spreads.push(src.slice(i + 1, e - 1).replace(/^\s*\.\.\./, "").trim());
+        order.push({ spread: spreads[spreads.length - 1] });
         i = e;
         continue;
       }
@@ -84,24 +90,67 @@ export function parseControls(src: string): Tag[] {
         }
       }
       attrs.push({ name: n[0], value });
+      order.push({ attr: attrs[attrs.length - 1] });
     }
-    res.push({ kind: m[1], line: src.slice(0, m.index).split("\n").length, attrs, spreads });
+    res.push({ kind: m[1], line: src.slice(0, m.index).split("\n").length, attrs, spreads, order });
   }
   return res;
 }
 
-export function needsOptOut(t: Tag): boolean {
-  if (t.attrs.some((a) => a.name === "autoComplete")) return false;
-  if (t.spreads.includes("NO_AUTOFILL")) return false;
+// The literal value of a string attribute, also when written as {"…"}; null for an expression.
+const literal = (v: string): string | null =>
+  /^\{\s*["']([\w-]+)["']\s*\}$/.exec(v)?.[1] ?? (v.startsWith("{") ? null : v);
+
+// Input types Chrome's autofill and password manager never offer suggestions on. Anything else,
+// an unknown type included (the browser renders it as text), is checked.
+const NOT_AUTOFILLED = new Set([
+  "checkbox", "radio", "file", "date", "datetime-local", "month", "week", "time", "range", "color",
+  "hidden", "submit", "button", "reset", "image",
+]);
+
+// autoComplete values that keep autofill on purpose: fields holding the user's own name, e-mail or
+// login name.
+const PERSONAL = new Set(["name", "email", "username"]);
+
+// The value a prop ends up with: props are replayed in source order because in JSX the last one to
+// set a prop wins. undefined = never set; null = unknown (a dynamic value, or a spread other than
+// NO_AUTOFILL after the last literal, which may set it).
+export function effective(t: Tag, prop: "type" | "autoComplete"): string | null | undefined {
+  let v: string | null | undefined;
+  for (const it of t.order) {
+    if ("spread" in it) {
+      if (it.spread !== "NO_AUTOFILL") v = null;
+      else if (prop === "autoComplete") v = NO_AUTOFILL.autoComplete;
+    } else if (it.attr.name === prop) {
+      v = it.attr.value === null ? null : literal(it.attr.value);
+    }
+  }
+  return v;
+}
+
+function takesAutofill(t: Tag): boolean {
   if (t.kind === "textarea") return true;
-  const ty = t.attrs.find((a) => a.name === "type")?.value;
-  if (ty == null) return true;
-  const lit = /^\{\s*["']([\w-]+)["']\s*\}$/.exec(ty)?.[1] ?? (ty.startsWith("{") ? null : ty);
-  // A dynamic type can render as text, so it counts as text.
-  return lit === null || lit === "text" || lit === "search" || lit === "url";
+  const ty = effective(t, "type");
+  // No type, an unknown one and a dynamic one all can render as text. HTML type values are
+  // case-insensitive.
+  return ty == null || !NOT_AUTOFILLED.has(ty.toLowerCase());
+}
+
+export function needsOptOut(t: Tag): boolean {
+  if (!takesAutofill(t)) return false;
+  // "off" does not stop Chrome's address autofill (see noAutofill.ts) and "new-password" opens the
+  // strong-password popup, so besides NO_AUTOFILL only a literal personal-data type counts.
+  const ac = effective(t, "autoComplete");
+  return !(ac === NO_AUTOFILL.autoComplete || (ac != null && PERSONAL.has(ac)));
 }
 
 const first = (src: string) => parseControls(src)[0];
+
+it("NO_AUTOFILL stays the unrecognised token", () => {
+  // Any autofill field type ("email", "off", "new-password", …) would bring a popup back on every
+  // control at once; change this pin only together with the reasoning in noAutofill.ts.
+  expect(NO_AUTOFILL).toEqual({ autoComplete: "af-no-autofill" });
+});
 
 describe("autofill opt-out guard", () => {
   it("detects an unmarked control and accepts a marked one", () => {
@@ -109,9 +158,33 @@ describe("autofill opt-out guard", () => {
     expect(needsOptOut(first("<textarea rows={2}>"))).toBe(true);
     expect(needsOptOut(first('<input type="search" />'))).toBe(true);
     expect(needsOptOut(first("<input {...NO_AUTOFILL} />"))).toBe(false);
-    expect(needsOptOut(first('<input autoComplete="new-password" />'))).toBe(false);
+    expect(needsOptOut(first('<input autoComplete="email" />'))).toBe(false);
+    expect(effective(first('<input autoComplete="email" {...NO_AUTOFILL} />'), "autoComplete")).toBe(NO_AUTOFILL.autoComplete);
+    expect(effective(first('<input {...NO_AUTOFILL} autoComplete="email" />'), "autoComplete")).toBe("email");
+    expect(effective(first('<input autoComplete="email" {...p} />'), "autoComplete")).toBeNull();
+    expect(needsOptOut(first('<input type="password" autoComplete="new-password" />'))).toBe(true);
     expect(needsOptOut(first('<input type="checkbox" />'))).toBe(false);
     expect(needsOptOut(first('<input type={"radio"} />'))).toBe(false);
+    expect(needsOptOut(first('<input autoComplete="off" />'))).toBe(true);
+    expect(needsOptOut(first('<textarea autoComplete={"off"} />'))).toBe(true);
+    expect(needsOptOut(first('<input type="password" autoComplete="off" />'))).toBe(true);
+    expect(needsOptOut(first('<input type="password" />'))).toBe(true);
+    expect(needsOptOut(first('<input type="number" />'))).toBe(true);
+    expect(needsOptOut(first('<input type="date" />'))).toBe(false);
+    expect(needsOptOut(first('<input type="TEXT" />'))).toBe(true);
+    expect(needsOptOut(first('<input type="txt" />'))).toBe(true);
+    expect(needsOptOut(first('<input type="CHECKBOX" />'))).toBe(false);
+    expect(needsOptOut(first("<input {...NO_AUTOFILL} {...props} />"))).toBe(true);
+    expect(needsOptOut(first('<input {...NO_AUTOFILL} autoComplete="off" />'))).toBe(true);
+    expect(needsOptOut(first('<input {...props} {...NO_AUTOFILL} />'))).toBe(false);
+    expect(needsOptOut(first('<input autoComplete="off" {...NO_AUTOFILL} />'))).toBe(false);
+    expect(needsOptOut(first("<textarea autoComplete={c ? 'off' : 'email'} />"))).toBe(true);
+    expect(needsOptOut(first("<input autoComplete={ac} />"))).toBe(true);
+    expect(needsOptOut(first('<input type="checkbox" {...props} />'))).toBe(true);
+    expect(needsOptOut(first('<input {...props} type="checkbox" />'))).toBe(false);
+    expect(needsOptOut(first('<input {...props} type="text" />'))).toBe(true);
+    expect(needsOptOut(first('<input {...props} type="text" {...NO_AUTOFILL} />'))).toBe(false);
+    expect(needsOptOut(first('<input type="file" />'))).toBe(false);
   });
 
   it("is not fooled by text inside attribute values or dynamic types", () => {
@@ -125,26 +198,28 @@ describe("autofill opt-out guard", () => {
     expect(parseControls("<input a={1} />\n<textarea />").map((t) => t.kind)).toEqual(["input", "textarea"]);
   });
 
-  it("keeps real autofill on personal-data and credential fields", () => {
-    // Exact number of controls per file whose autoComplete is the given literal. Putting any one
-    // of them back on NO_AUTOFILL lowers its count, so each field is pinned on its own.
+  it("keeps real autofill on personal-data fields", () => {
+    // Exact number of controls per file whose effective autoComplete is the given type. Putting any
+    // one of them back on NO_AUTOFILL, before or after the literal, lowers its count, so each field
+    // is pinned on its own.
     const want: Record<string, Record<string, number>> = {
       "src/features/settings/connect/GitTab.tsx": { username: 1, name: 2, email: 3 },
       "src/features/scm/ChangesView.tsx": { name: 1, email: 1 },
       "src/features/settings/tenant/tenantMembers.tsx": { email: 1 },
       "src/features/settings/workspace/GcpTab.tsx": { email: 1 },
+      "src/features/settings/connect/TrackerTab.tsx": { email: 1 },
     };
     for (const [f, counts] of Object.entries(want)) {
       const got: Record<string, number> = {};
       for (const c of parseControls(fs.readFileSync(f, "utf8"))) {
-        const v = c.attrs.find((a) => a.name === "autoComplete")?.value;
+        const v = effective(c, "autoComplete");
         if (v && counts[v] !== undefined) got[v] = (got[v] ?? 0) + 1;
       }
       expect({ f, got }).toEqual({ f, got: counts });
     }
   });
 
-  it("has no unmarked free-text control in console/src", () => {
+  it("has no unmarked autofillable control in console/src", () => {
     const bad: string[] = [];
     for (const f of files("src")) {
       const src = fs.readFileSync(f, "utf8");

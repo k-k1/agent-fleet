@@ -8,6 +8,7 @@ import { kindDisplayName } from "../../../lib/sessionkind.ts";
 import { ProviderCard, StatusPill, Hint, DisconnectButton, ReauthButton } from "../parts/providerCard.tsx";
 import { ConnPaused, type LoginFlow } from "../agents/AgentCardParts.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 // Claude: OAuth connect (start → approve in a new tab → paste code → complete). Its behaviour
 // settings (Remote Control / notifications / idle compaction / RTK) are on the Agents page.
@@ -124,7 +125,7 @@ export function ClaudeCard({
                 placeholder={tr("agents.paste_code")}
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
-                autoComplete="off"
+                {...NO_AUTOFILL}
                 autoCorrect="off"
                 autoCapitalize="off"
                 spellCheck={false}

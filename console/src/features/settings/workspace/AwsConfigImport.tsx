@@ -214,7 +214,7 @@ export function AwsConfigImport({ onClose, onImported }: { onClose: () => void; 
               rows={8}
               value={text}
               spellCheck={false}
-              autoComplete="off"
+              {...NO_AUTOFILL}
               placeholder={tr("ssm.imp_paste")}
               aria-label={tr("ssm.imp_paste")}
               onChange={(e) => setText(e.target.value)}

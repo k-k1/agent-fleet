@@ -16,6 +16,7 @@ import { Button } from "../../ui/Button.tsx";
 import { api, apiJSON, errText } from "../../core/api/client.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useT } from "../../lib/i18n/index.ts";
+import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
 
 interface SvnAuthInfo {
   url?: string;
@@ -97,11 +98,11 @@ export function SvnAuthModal({ repo, onClose, onSaved }: SvnAuthModalProps) {
         </div>
         <label className="ui-field">
           <span className="ui-field-label">{tr("rp.svn_auth_user")}</span>
-          <input value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" />
+          <input value={user} onChange={(e) => setUser(e.target.value)} {...NO_AUTOFILL} />
         </label>
         <label className="ui-field">
           <span className="ui-field-label">{tr("rp.svn_auth_password")}</span>
-          <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} autoComplete="off" />
+          <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} {...NO_AUTOFILL} />
         </label>
         <label className="ui-field-inline">
           <input type="checkbox" checked={trust} onChange={(e) => setTrust(e.target.checked)} />

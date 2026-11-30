@@ -5,6 +5,7 @@ import { deleteCivitaiToken, deleteHfToken, getCivitaiRed, getCivitaiToken, getH
 import { fmtDateTime } from "../../../lib/intl.ts";
 import { useT } from "../../../lib/i18n/index.ts";
 import { Button } from "../../../ui/Button.tsx";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 // The deployment's upstream account tokens (Hugging Face, Civitai): one screen, its own rail
 // item, rather than tucked below one engine's catalogue — a super_admin looking for "where do I
@@ -127,7 +128,7 @@ export function HfTokenPanel() {
             <span>{tr("admin.engines_hf_token_field")}</span>
             <input
               type="password"
-              autoComplete="off"
+              {...NO_AUTOFILL}
               value={token}
               placeholder="hf_..."
               onChange={(ev) => setToken(ev.currentTarget.value)}
@@ -235,7 +236,7 @@ export function CivitaiTokenPanel() {
             <span>{tr("admin.engines_civitai_token_field")}</span>
             <input
               type="password"
-              autoComplete="off"
+              {...NO_AUTOFILL}
               value={token}
               placeholder="..."
               onChange={(ev) => setToken(ev.currentTarget.value)}

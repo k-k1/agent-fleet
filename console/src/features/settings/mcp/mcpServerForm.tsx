@@ -86,7 +86,7 @@ export function SecretsForm({
                     <input
                       className="cinput"
                       type="password"
-                      autoComplete="off"
+                      {...NO_AUTOFILL}
                       placeholder={
                         bare
                           ? stored(r.k) !== ""
@@ -322,7 +322,7 @@ export function ServerForm({
               </div>
             </Field>
             <Field label={tr("mcp.f_timeout")} hint={tr("mcp.f_timeout_hint")}>
-              <input
+              <input {...NO_AUTOFILL}
                 className="cinput"
                 type="number"
                 min={1000}

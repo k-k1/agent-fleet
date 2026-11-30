@@ -513,8 +513,8 @@ function IdPForm({
           hint={form.id && form.has_secret ? tr("admin.idp_secret_kept") : tr("admin.idp_secret_hint")}
         >
           <input
+            {...NO_AUTOFILL}
             type="password"
-            autoComplete="new-password"
             value={form.client_secret || ""}
             placeholder={form.id && form.has_secret ? "***" : ""}
             onChange={(e) => set({ client_secret: e.target.value })}

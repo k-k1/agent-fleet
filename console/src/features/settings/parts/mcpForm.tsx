@@ -81,7 +81,7 @@ export function KVEditor({
             onChange={(e) => patch(i, { k: e.target.value })}
           />
           {!noValue && (
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("mcp.kv_value")}
@@ -195,7 +195,7 @@ export function AuthFields({
             <input
               className="cinput"
               type="password"
-              autoComplete="off"
+              {...NO_AUTOFILL}
               placeholder={tokenStored ? tr("mcp.token_kept") : tr("mcp.token_placeholder")}
               value={token}
               onChange={(e) => onToken(e.target.value)}

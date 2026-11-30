@@ -10,6 +10,7 @@ import { usePolling } from "../parts/usePolling.ts";
 import { ConnPaused, type DeviceFlow } from "../agents/AgentCardParts.tsx";
 import { NotInstalled } from "./NotInstalled.tsx";
 import type { ProviderConn } from "../../../types/session.ts";
+import { NO_AUTOFILL } from "../../../ui/noAutofill.ts";
 
 // Muse Code (ADR 0095). Three states, and the order matters because each is a precondition of
 // the next: the proprietary binary is not in the image, so a fresh workspace points to the install
@@ -194,7 +195,7 @@ export function MuseCard({
               read that while deciding rather than in a toast. */}
           <p className="ps-note ps-note-warn">{tr("agents.muse_key_warn")}</p>
           <div className="flow">
-            <input
+            <input {...NO_AUTOFILL}
               className="cinput"
               type="password"
               placeholder={tr("agents.muse_key_placeholder")}
