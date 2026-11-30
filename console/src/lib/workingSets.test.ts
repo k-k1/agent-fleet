@@ -221,7 +221,7 @@ describe("repoAtTarget", () => {
     expect(repoAtTarget(repos, "app@topic")?.parent).toBe("vendor");
     expect(repoAtTarget(repos, "app@topic", "app@topic")?.parent).toBe("vendor");
     expect(repoAtTarget(repos, "app@topic", "/home/dev/repos/app@topic/")?.parent).toBe("vendor");
-    expect(repoAtTarget(repos, "app@topic", "/home/dev/elsewhere/app@topic")).toBeUndefined();
+    expect(repoAtTarget(repos, "app@topic", "/home/dev/elsewhere/app@topic")).toBeNull(); // same name, another directory
     expect(repoAtTarget(repos, "nope", "/x/nope")).toBeUndefined();
   });
 
@@ -230,5 +230,34 @@ describe("repoAtTarget", () => {
     const ctx = { repoOfFolder: (f: string, t?: string) => repoAtTarget(repos, f, t) };
     expect(scheduleInSet(w, { id: "x", repo: "/home/dev/repos/app@topic" }, ctx)).toBe(true);
     expect(scheduleInSet(w, { id: "x", repo: "/home/dev/elsewhere/app@topic" }, ctx)).toBe(false);
+  });
+});
+
+describe("a schedule target's spelling and a same-named directory elsewhere", () => {
+  const repos = [{ name: "app@topic", path: "/home/dev/repos/app@topic", worktree: true }, { name: "app", path: "/home/dev/repos/app" }];
+  const ctx = { repoOfFolder: (f: string, t?: string) => repoAtTarget(repos, f, t) };
+  const own = set({ repos: ["app@topic"] });
+  const prefix = set({ repos: ["app"] });
+
+  it("reads every spelling of the listed directory as that row", () => {
+    for (const repo of [
+      "/home/dev/repos/app@topic",
+      "/home/dev/repos/app@topic/",
+      "/home/dev/repos/./app@topic",
+      "/home/dev/repos//app@topic",
+      "repos/app@topic", // home-relative, as the Agent resolves it
+      "app@topic",
+    ]) {
+      expect(scheduleInSet(own, { id: "x", repo }, ctx), repo).toBe(true);
+      expect(scheduleInSet(prefix, { id: "x", repo }, ctx), repo).toBe(false);
+    }
+  });
+
+  it("does not take a same-named directory elsewhere as a member by that name", () => {
+    expect(scheduleInSet(own, { id: "x", repo: "/home/dev/elsewhere/app@topic" }, ctx)).toBe(false);
+    // the prefix guess stays as it was
+    expect(scheduleInSet(prefix, { id: "x", repo: "/home/dev/elsewhere/app@topic" }, ctx)).toBe(true);
+    // with no list the real worktree's own name still counts
+    expect(scheduleInSet(own, { id: "x", repo: "/home/dev/repos/app@topic" }, { repoOfFolder: () => undefined })).toBe(true);
   });
 });

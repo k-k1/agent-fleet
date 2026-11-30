@@ -108,26 +108,41 @@ export function noteRepoOf(r: Pick<Repo, "name" | "worktree" | "parent">): strin
 }
 
 /** Is a working-copy folder in the set? A folder the list knows is judged as its row is
- * (repoInSet). One it does not know (the list not loaded or empty while the workspace is stopped,
+ * (repoInSet). `repoOf` answers null for a folder whose name the list has but whose directory is
+ * another one (a launch target elsewhere): that is no member by its own name, only by the prefix
+ * guess. One the list does not know (the list not loaded or empty while the workspace is stopped,
  * a copy that is gone, a path with no row) is a member by its own name (a parentless worktree
  * assigned from its row menu) or, failing that, by its "<base>@" prefix. */
 export function folderInSet(
   set: WorkingSet,
   folder: string,
-  repoOf?: (folder: string) => Pick<Repo, "name" | "worktree" | "parent"> | undefined,
+  repoOf?: (folder: string) => Pick<Repo, "name" | "worktree" | "parent"> | undefined | null,
 ): boolean {
   const repo = repoOf?.(folder);
+  if (repo === null) return set.repos.includes(folderBase(folder));
   return repo ? repoInSet(set, repo) : set.repos.includes(folder) || set.repos.includes(folderBase(folder));
 }
 
-/** The list row a schedule's launch target names. The CP holds the target as the path it was
- * given, so a path must be the row's own path: a same-named directory elsewhere is not that row
- * and must not inherit its parent. A bare folder name matches by name. */
-export function repoAtTarget<R extends Pick<Repo, "name" | "path">>(repos: readonly R[], folder: string, target?: string): R | undefined {
+/** A path without "." segments, repeated or trailing slashes, so the spellings of one directory
+ * compare equal. ".." is left alone: the Agent resolves it against the real tree. */
+const cleanPath = (p: string): string => {
+  const segs = p.split("/").filter((x) => x && x !== ".");
+  return (p.startsWith("/") ? "/" : "") + segs.join("/");
+};
+
+/** The list row a schedule's launch target names: the row, undefined when the list has none of
+ * that name, or null when the list has a row of that name but the target is a different directory.
+ * The CP holds the target as the path it was given, so a path must be the row's own path: a
+ * same-named directory elsewhere is not that row and must not inherit its parent. A bare folder
+ * name matches by name; a home-relative path ("repos/<folder>"), which the Agent resolves against
+ * the home directory, by the tail of the row's path. */
+export function repoAtTarget<R extends Pick<Repo, "name" | "path">>(repos: readonly R[], folder: string, target?: string): R | undefined | null {
   const r = repos.find((x) => x.name === folder);
   if (!r || !target || !target.includes("/") || !r.path) return r;
-  const trim = (p: string) => p.replace(/\/+$/, "");
-  return trim(target) === trim(r.path) ? r : undefined;
+  const t = cleanPath(target);
+  const p = cleanPath(r.path);
+  const same = t.startsWith("/") ? t === p : p.endsWith("/" + t);
+  return same ? r : null;
 }
 
 export function repoInSet(set: WorkingSet, r: Pick<Repo, "name" | "worktree" | "parent">): boolean {
@@ -200,9 +215,10 @@ export interface ScheduleSetContext {
   convIdBySlug?: (slug: string) => string | undefined;
   /** Session name → its working-copy folder (sessionFolder), "" / undefined = none. */
   folderOfSession?: (name: string) => string | undefined;
-  /** Working-copy folder → its row in the repo list. Without it a launch target goes by its
-   * "<base>@" prefix, which names the wrong clone for a listed worktree that has no parent. */
-  repoOfFolder?: (folder: string, target?: string) => Pick<Repo, "name" | "worktree" | "parent"> | undefined;
+  /** Working-copy folder (and the launch target it was cut from) → its row in the repo list,
+   * undefined when there is none, null when the target is another directory of the same name
+   * (repoAtTarget). Without it a launch target goes by its own name, then its "<base>@" prefix. */
+  repoOfFolder?: (folder: string, target?: string) => Pick<Repo, "name" | "worktree" | "parent"> | undefined | null;
 }
 
 const CONV_SLUG_RE = /^a[a-z2-7]{6}$/;
@@ -210,10 +226,9 @@ const CONV_SLUG_RE = /^a[a-z2-7]{6}$/;
 export function scheduleInSet(set: WorkingSet, s: ScheduleLike, ctx: ScheduleSetContext = {}): boolean {
   if (set.schedules.includes(s.id)) return true;
   // Launch target: the worktree folder when set, else the repo the fire launches
-  // in — which the CP holds as an absolute path, so reduce to the folder name
-  // first and then to its base clone. A worktree target ("<base>@<slug>", the
-  // usual case since the operator picks a worktree's own list_repos path) thus
-  // inherits its base repo's membership, exactly as sessionInSet does.
+  // in — which the CP holds as an absolute path, so reduce to the folder name and judge it by
+  // its list row when the target is that row's directory (a worktree follows its parent, one
+  // without a parent is its own member), else by the folder name's own and "<base>@" guess.
   const target = s.worktree || s.repo || "";
   const folder = folderNameOf(target);
   if (folder && folderInSet(set, folder, (f) => ctx.repoOfFolder?.(f, target))) return true;
