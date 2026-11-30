@@ -223,3 +223,71 @@ func TestDeleteOfAWorktreeWhenGitStopsAnsweringAsksToRetry(t *testing.T) {
 		t.Fatalf("the uncommitted edit is gone: %q", got)
 	}
 }
+
+// A copy whose management directory sits under <common>/worktrees but that git does not register
+// (no gitdir file pointing back at it, so `git worktree list` omits it) is no linked worktree:
+// deleted as the plain copy it is, not refused with advice that fails.
+func TestDeleteOfACopyInAHandMadeRegistryEntryGoesOnAsBefore(t *testing.T) {
+	for _, backRef := range []string{"", "elsewhere"} { // no gitdir file, or one pointing at another .git
+		t.Run("gitdir="+backRef, func(t *testing.T) {
+			home, srv := foreignGitDirEnv(t)
+			gitInit(t, filepath.Join(home, "common.git", "..", "src")) // the common dir's own history is irrelevant
+			if err := os.MkdirAll(filepath.Join(home, "common.git", "objects"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			app := filepath.Join(home, "repos", "app")
+			entry := filepath.Join(home, "common.git", "worktrees", "manual")
+			if err := os.MkdirAll(app, 0o755); err != nil || os.MkdirAll(filepath.Dir(entry), 0o755) != nil {
+				t.Fatal("mkdir")
+			}
+			gitAt(t, app, "init", "-q", "-b", "main", "--separate-git-dir", entry)
+			if err := os.WriteFile(filepath.Join(entry, "commondir"), []byte("../..\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if backRef != "" {
+				other := filepath.Join(home, backRef, ".git")
+				if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil || os.WriteFile(other, nil, 0o644) != nil {
+					t.Fatal("fixture")
+				}
+				if err := os.WriteFile(filepath.Join(entry, "gitdir"), []byte(other+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			do(t, srv, "DELETE", "/repos/app", nil, http.StatusOK, nil)
+			if _, err := os.Stat(app); err == nil {
+				t.Fatal("the copy is still there")
+			}
+		})
+	}
+}
+
+// The registry may be a link (worktrees -> records): the worktree is still registered, and still
+// refused as one of a repository without a working copy.
+func TestDeleteRefusesAWorktreeWhoseRegistryIsALink(t *testing.T) {
+	home, srv := foreignGitDirEnv(t)
+	seed := filepath.Join(home, "seed")
+	gitInit(t, seed)
+	bare := filepath.Join(home, "store", "app.git")
+	gitAt(t, home, "clone", "-q", "--bare", seed, bare)
+	wt := filepath.Join(home, "repos", "app@wt")
+	gitAt(t, bare, "worktree", "add", "-q", "-b", "temp/wt", wt, "main")
+	if err := os.Rename(filepath.Join(bare, "worktrees"), filepath.Join(bare, "records")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("records", filepath.Join(bare, "worktrees")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Error struct{ Code, Message string }
+	}
+	do(t, srv, "DELETE", "/repos/app@wt?force=true", nil, http.StatusConflict, &body)
+	if !strings.Contains(body.Error.Message, "without a working copy") {
+		t.Fatalf("answered %+v, want the refusal for a worktree without a working copy", body.Error)
+	}
+	if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
+		t.Fatalf("the uncommitted file is gone: %q, %v", got, err)
+	}
+}

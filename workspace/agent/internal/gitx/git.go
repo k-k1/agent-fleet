@@ -970,6 +970,27 @@ func linkedGitDirs(dir string) (gitDir, common string, linked bool) {
 	return gitDir, common, true
 }
 
+// registeredWorktree reports whether the common git directory registers dir as one of its
+// worktrees, the way `git worktree list` reads it: gitDir is an entry of <common>/worktrees (that
+// folder may itself be a link) and the entry's gitdir file points back at dir's .git. A hand-made
+// commondir that merely names a repository, or an entry nothing points back from, is not one.
+func registeredWorktree(dir, gitDir, common string) bool {
+	registry, err := filepath.EvalSymlinks(filepath.Join(common, "worktrees"))
+	if err != nil || filepath.Dir(gitDir) != registry {
+		return false
+	}
+	back, ok := readSmallRegular(filepath.Join(gitDir, "gitdir"), smallFileMax)
+	if !ok {
+		return false
+	}
+	target, ok := physicalFrom(gitDir, strings.TrimRight(string(back), "\r\n"))
+	if !ok {
+		return false
+	}
+	own, err := filepath.EvalSymlinks(filepath.Join(dir, ".git"))
+	return err == nil && target == own
+}
+
 // physicalFrom resolves p, taken relative to base when it is not absolute, to its physical
 // path, the way git reads the relative paths in a gitfile and in commondir: with ~/repos a
 // symlink, "../../x" leaves from the link's target, not from its spelling. The two are joined
@@ -2299,7 +2320,7 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 					parent = WorktreeParent(dir)
 				}
 				if !linked && !svn && !linkOnly {
-					if gitDir, common, wt := linkedGitDirs(dir); wt && filepath.Dir(gitDir) == filepath.Join(common, "worktrees") {
+					if gitDir, common, wt := linkedGitDirs(dir); wt && registeredWorktree(dir, gitDir, common) {
 						// A worktree the common git directory itself registers, which the git-dir
 						// substring rule above did not call linked. A common directory called .git
 						// means that rule's git run failed just now: try again. Any other is a
