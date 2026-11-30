@@ -41,7 +41,7 @@ RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build   # -> /src/console/dis
 
 # --- 2. control-plane (Go) ---------------------------------------------------
 # Native on the builder, cross-compiling to the target: see the header.
-FROM --platform=$BUILDPLATFORM golang:1.26-trixie AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-trixie AS build
 WORKDIR /src/control-plane
 COPY control-plane/go.mod control-plane/go.sum ./
 RUN go mod download

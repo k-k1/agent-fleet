@@ -284,8 +284,8 @@ func TestBitbucket401RenewsOnce(t *testing.T) {
 
 func TestBitbucketRollup(t *testing.T) {
 	for body, want := range map[string]string{
-		`{"values":[]}`:                       "",
-		`{"values":[{"state":"SUCCESSFUL"}]}`: "success",
+		`{"values":[]}`:                                              "",
+		`{"values":[{"state":"SUCCESSFUL"}]}`:                        "success",
 		`{"values":[{"state":"SUCCESSFUL"},{"state":"INPROGRESS"}]}`: "pending",
 		`{"values":[{"state":"INPROGRESS"},{"state":"STOPPED"}]}`:    "failure",
 		`{"values":[{"state":"FAILED"}]}`:                            "failure",

@@ -1143,7 +1143,7 @@ func largestAnswer(inputs []ElicitInput) int {
 }
 
 // jsonStringLen is len(mustJSON(s)) without encoding s: encoding/json's escapes, HTML ones
-// included, and \ufffd for each invalid byte.
+// included, and the replacement rune (3 bytes) for each invalid byte.
 func jsonStringLen(s string) int { return jsonStringLenWithin(s, math.MaxInt) }
 
 // jsonStringLenWithin is jsonStringLen when that is at most budget. Past it, it returns some
@@ -1171,7 +1171,9 @@ func jsonStringLenWithin(s string, budget int) int {
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		switch {
-		case r == utf8.RuneError && size == 1, r == '\u2028', r == '\u2029':
+		case r == utf8.RuneError && size == 1:
+			n += len(string(utf8.RuneError)) // Go 1.27 writes the raw replacement rune, not \ufffd
+		case r == '\u2028', r == '\u2029':
 			n += 6
 		default:
 			n += size

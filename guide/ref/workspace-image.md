@@ -84,7 +84,7 @@ The tools a workspace comes with, the version the image fixes, and each tool's l
 | Tool | What it is for | Version | Licence |
 |---|---|---|---|
 | [Node.js](https://nodejs.org/) | JavaScript runtime | [Selectable](../user/workspace/toolchains.md); image default `22` | [MIT](https://github.com/nodejs/node/blob/main/LICENSE) |
-| [Go](https://go.dev/) | Go toolchain | [Selectable](../user/workspace/toolchains.md); image default `1.26.11` | [BSD-3-Clause](https://github.com/golang/go/blob/go1.26.11/LICENSE) |
+| [Go](https://go.dev/) | Go toolchain | [Selectable](../user/workspace/toolchains.md); image default `1.27.4` | [BSD-3-Clause](https://github.com/golang/go/blob/go1.27.4/LICENSE) |
 | [Java (Eclipse Temurin)](https://adoptium.net/) | Java Development Kit from Eclipse Adoptium | [Selectable](../user/workspace/toolchains.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://adoptium.net/docs/faq/) |
 | [Java (Amazon Corretto)](https://aws.amazon.com/corretto/) | Java Development Kit from Amazon | [Selectable](../user/workspace/toolchains.md) | [GPL-2.0-only WITH Classpath-exception-2.0](https://github.com/corretto/corretto-21/blob/develop/LICENSE) |
 | [Python](https://www.python.org/) | Python, with pip and venv | Debian 13 (trixie) package | [PSF-2.0](https://github.com/python/cpython/blob/main/LICENSE) |

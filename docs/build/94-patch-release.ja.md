@@ -7,7 +7,7 @@ source_of_truth: ".github/workflows/image-vuln-scan.yml、deploy/local/vuln-scan
 
 [English](94-patch-release.md) | 日本語
 
-配布イメージは浮動ベースタグ（`debian:trixie-slim`・`node:22-trixie-slim`・`golang:1.26-trixie`）から
+配布イメージは浮動ベースタグ（`debian:trixie-slim`・`node:22-trixie-slim`・`golang:1.27-trixie`）から
 ビルドされ、Go のバイナリは再ビルドされるまで新しい標準ライブラリを取り込まない。
 そのためリリースにはビルド当日の状態が入り、次のリリースまで何も動かない。ホスト側は別の仕組み
 （Fargate・SSM 解決の AMI）で足りている。本書はイメージ側、つまり未適用の修正を**検知**する方法と、
@@ -78,7 +78,7 @@ issue に `rebuild` の行があり、通常のリリースがすぐには出な
   `CP_CACHE_REF` / `WS_CACHE_REF` は空）ので、浮動ベースタグと golang イメージは*ビルド時点*のものに
   解決される。これと、control-plane・workspace のランタイム段の `apt-get upgrade` が更新のすべてである。
   古いタグでは、片方または両方のランタイム段にこの upgrade が無いことがある（v0.51.0 は control-plane の段にだけある）。
-  手順 2 で確かめて持ち込む。修正が `golang:1.26-trixie` より
+  手順 2 で確かめて持ち込む。修正が再ビルド対象のタグの Dockerfile にある Go ビルド段の `golang` タグより
   新しい Go マイナーにしかない場合は、再ビルドでは入らない。通常の PR で Dockerfile と `go` ディレクティブを上げる。
 
 手順（自分のシェルで。例は `0.40.0` → `0.40.1`）:
@@ -127,7 +127,7 @@ git tag -a v0.40.1 <build commit> -m "agent-fleet 0.40.1" && git push origin v0.
 残りは `bump` の行か、ビルドで直らなかった `rebuild` の行である。Debian パッケージなら、Dockerfile が
 `apt-get upgrade` を走らせたか（手順 2）と、修正版がすでに trixie-security か trixie-updates に出ているかを
 確かめる。Go の `stdlib` の行なら、バイナリをビルドした Go の版を "Fixed in" と比べる。修正が
-`golang:1.26-trixie` より新しい Go マイナーにしかなければ、上記の toolchain の引き上げが要る。
+再ビルド対象のタグの Dockerfile にある Go ビルド段の `golang` タグより新しい Go マイナーにしかなければ、上記の toolchain の引き上げが要る。
 
 デプロイ側にとってパッチ版は普通の新しい `ImageTag` で、特別な展開手順はない。通常の publish 手順は
 [deploy/release/notes](../../deploy/release/notes/README.md#publishing-a-version) にある。
