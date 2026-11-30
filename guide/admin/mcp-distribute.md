@@ -81,9 +81,9 @@ If you registered a client for Agent Fleet at the server's authorization server,
 
 Under **Tool confirmations**, select **Show confirmation cards in the Console** if the server uses
 MCP confirmation forms with a fixed list of choices for every field. This setting is off by default.
-A form that asks for typed text ends the call with an error. With the option on, the relay reads the
-server's streamed answers to agents other than Claude Code and OpenCode, and one streamed answer larger than 4 MiB ends
-the call with an error. See [Answer an MCP confirmation card](../user/integrations/mcp-servers.md#answer-an-mcp-confirmation-card).
+A form that asks for typed text ends the call with an error. With the option on, a tool call in an older MCP
+revision (the agents other than Claude Code and OpenCode) ends with an error when one stream event the
+server sends before the result is larger than 4 MiB. See [Answer an MCP confirmation card](../user/integrations/mcp-servers.md#answer-an-mcp-confirmation-card).
 
 #### One sign-in for several servers
 
