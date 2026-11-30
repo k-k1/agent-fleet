@@ -46,6 +46,7 @@ const (
 //	slow          a partial answer, then waits for SIGINT: result "interrupted", exit 1
 //	crash         exit 3 with no result
 //	result-exit   SUCCESS, then exit 1 300 ms later without reading stdin
+//	result-exit-gated  SUCCESS, then exit 1 once the gate file exists, without reading stdin
 //	gate          SUCCESS once the file named by AGY_STREAM_TEST_GATE exists
 //	slowok        SUCCESS after 500 ms, or "interrupted" and exit 1 on SIGINT
 //	stubborn      never answers and ignores SIGINT
@@ -211,6 +212,16 @@ func runFakeAgy(argv []string) {
 			answer("bye")
 			result("SUCCESS", "bye", "")
 			time.Sleep(300 * time.Millisecond) // room for the next turn to be committed to it
+			os.Exit(1)
+		case "result-exit-gated":
+			answer("bye")
+			result("SUCCESS", "bye", "")
+			for {
+				if _, err := os.Stat(os.Getenv(streamGateEnv)); err == nil {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
 			os.Exit(1)
 		case "gate":
 			for {
@@ -1757,6 +1768,11 @@ func TestStreamDownDuringTheRetryKeepsThePrompt(t *testing.T) {
 		n, c := calls, f.h.sending
 		f.h.mu.Unlock()
 		if n == 2 && c != nil {
+			// The old child exits only now, after Commit claimed the held file, so the replacement
+			// is always the retry's and never an ensureChild before Commit.
+			if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+				t.Error(err)
+			}
 			<-c.exited
 		}
 	}
@@ -1787,7 +1803,7 @@ func TestStreamDownDuringTheRetryKeepsThePrompt(t *testing.T) {
 			close(firstAnswered)
 		}
 	}
-	send(t, f.h, "result-exit")
+	send(t, f.h, "result-exit-gated")
 	waitChan(t, firstAnswered, "the first answer")
 	// A peer input is held on disk: Requeue must write its file back (TurnQueue.Requeue -> putHeld).
 	const heldID = "peer-b-5060"
@@ -1815,7 +1831,7 @@ func TestStreamDownDuringTheRetryKeepsThePrompt(t *testing.T) {
 	if st := settled(t, f.h); st != agents.TurnCompleted {
 		t.Fatalf("prompt after Resume = %s, want completed", st)
 	}
-	if got := f.lines("turn "); strings.Join(got, ",") != "result-exit,hello" {
+	if got := f.lines("turn "); strings.Join(got, ",") != "result-exit-gated,hello" {
 		t.Fatalf("turns read = %q, want the kept prompt read once", got)
 	}
 	if agents.HeldWaiting(f.h.name, heldID) {
