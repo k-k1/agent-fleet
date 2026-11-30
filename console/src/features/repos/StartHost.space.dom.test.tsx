@@ -300,6 +300,28 @@ describe("Start hub — seeded by a session that runs in a space", () => {
     expect(useLaunchSeed.getState()).toMatchObject({ handoffSession: "srcB", space: "new-bbb" });
   });
 
+  it("keeps the text and files typed in a newer hub when an older launch finishes late", async () => {
+    useLaunchSeed.getState().set("本文A", "題A", "srcA", "pA");
+    useLaunchSeed.getState().setSpace("old-aaa");
+    let answerA!: (v: unknown) => void;
+    apiPost.mockImplementationOnce((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (answerA = r)) : Promise.resolve({})));
+    await openHub();
+    await click(spaceGo()); // A is in flight
+    await act(async () => {
+      useLaunchSeed.getState().set("本文B", "題B", "srcB", "pB");
+      useLaunchSeed.getState().setSpace("new-bbb");
+      useSessionsStore.getState().openStart(); // B's hub opens over A's
+    });
+    await settle();
+    await typeInto(hubBox(), "本文B、追記");
+    await attachToHub(new File(["BYTES"], "shot.png", { type: "image/png" }));
+    expect(chips()).toBe(1);
+    await act(async () => answerA({ name: "space-A" }));
+    await settle();
+    expect(hubBox().value).toBe("本文B、追記");
+    expect(chips()).toBe(1);
+  });
+
   it("finishes what seeded the launch (a plan review's record and the carried card) only once the space session exists", async () => {
     const onLaunched = vi.fn();
     seedFromSpaceSession();

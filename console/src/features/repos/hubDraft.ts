@@ -19,6 +19,10 @@ export interface SharedDraft {
   loading: boolean;
   /** Seed files that could not be fetched (a memo whose files are gone from the server). */
   missing: number;
+  /** What a successful launch from this form does to the draft, in place of emptying it. The hub
+   *  binds it to the opening the form was shown for: a launch that answers after a newer opening
+   *  restarted the one draft must leave that opening's text and files alone. */
+  clearAfterLaunch?: () => void;
 }
 
 /** Whether the draft holds anything a launch would carry. */

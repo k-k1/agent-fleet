@@ -21,7 +21,7 @@ import { recordWorkItemLaunch } from "../workitems/launch.ts";
 import { workItemLaunchBranch } from "../workitems/read.ts";
 import { stashStoredDraft } from "../memo/launchStash.ts";
 import { t } from "../../lib/i18n/index.ts";
-import { draftHasContent, useHubDraft } from "./hubDraft.ts";
+import { draftHasContent, useHubDraft, type HubDraft } from "./hubDraft.ts";
 
 export function StartHost() {
   const startTick = useSessionsStore((s) => s.startTick);
@@ -64,8 +64,6 @@ export function StartHost() {
   // The hub's one draft (ADR 0142 decision 5). Every opening starts it from the seed, so a memo
   // being sent or restored is the text the hub opens with.
   const draft = useHubDraft();
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
   // A repository picked in the hub with something in the draft takes the draft into its dialog;
   // with nothing in it, the dialog shows that repository's own stored draft as before.
   const [carry, setCarry] = useState(false);
@@ -79,6 +77,17 @@ export function StartHost() {
   };
   // Open the hub whenever the global tick changes (skip the mount value).
   const lastTickRef = useRef(startTick);
+  // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
+  // rendered with, so a launch that answers after a newer opening restarted the draft finds the
+  // opening it belonged to gone, and leaves what the newer one holds alone.
+  const openingDraft: HubDraft = {
+    ...draft,
+    clearAfterLaunch: () => {
+      if (lastTickRef.current !== startTick) return;
+      draft.setPrompt("");
+      draft.attach.clear();
+    },
+  };
   useEffect(() => {
     if (startTick !== lastTickRef.current) {
       lastTickRef.current = startTick;
@@ -127,7 +136,7 @@ export function StartHost() {
           access={ctx.access}
           claudeExpired={ctx.claudeExpired}
           settling={ctx.connsSettling}
-          draft={draft}
+          draft={openingDraft}
           onLaunchSpace={async (o) => {
             // The seed this launch carries, taken now: a hub opened for another seed while the
             // create is in flight must not have that seed finished by this launch's result.
@@ -148,13 +157,7 @@ export function StartHost() {
           onClose={() => {
             // A hub since replaced by a newer opening (this instance's launch finished late) must
             // not close the new one or drop its seed.
-            if (lastTickRef.current !== startTick) {
-              // The finished launch has just emptied the shared draft; the newer opening's text is
-              // the seed's, so put it back.
-              const seed = useLaunchSeed.getState();
-              draftRef.current.reset({ prompt: seed.prompt, attachments: seed.attachments });
-              return;
-            }
+            if (lastTickRef.current !== startTick) return;
             hubGen.current++;
             setShow(false);
             clearSeed();
@@ -200,7 +203,7 @@ export function StartHost() {
           claudeExpired={ctx.claudeExpired}
           settling={ctx.connsSettling}
           allowWorktree={false}
-          shared={draft}
+          shared={openingDraft}
           onClose={() => setHome(false)}
           onBack={() => setHome(false)}
           onLaunch={async (o) => {
@@ -261,7 +264,7 @@ export function StartHost() {
           isUnborn={!!launch.unborn}
           // From the hub the seed is already in the hub's draft (and may have been edited or
           // emptied there), so only a launch opened without the hub reads it.
-          shared={show && carry ? draft : undefined}
+          shared={show && carry ? openingDraft : undefined}
           initialPrompt={!show && seedPrompt ? seedPrompt : undefined}
           initialAttachments={!show && seedAttachments.length ? seedAttachments : undefined}
           initialTitle={seedTitle || undefined}
