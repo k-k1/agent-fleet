@@ -61,6 +61,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.recreate_failed": "Couldn't recreate the working copy.",
   "err.space_protected":
     "This is a space's folder (or the file that makes it a space), so it can't be renamed or deleted here. To delete the space, use its menu under Spaces in Sessions.",
+  "err.space_holder":
+    "~/spaces is a link into this folder, so renaming or deleting it here would take your spaces with it. Move the spaces back (or change the link) first if you want to change this folder.",
   "err.space_restore_exists":
     "Something already exists at this space's folder under ~/spaces, so it was not put back. Move or delete that, then restore again.",
   "err.space_restore_missing":

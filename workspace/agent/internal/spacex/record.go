@@ -22,9 +22,11 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -195,6 +197,55 @@ func updateRecord(change func(map[string]recordEntry) bool) error {
 	return writeRecordLocked(rec)
 }
 
+// recordWarnEvery is how long the same record failure is logged only once: List runs on every
+// poll of the Spaces list, and a record that stays unwritable (full disk, a size bound) would
+// otherwise put one line per poll in the log.
+const recordWarnEvery = 10 * time.Minute
+
+// recordWarn remembers the last failure logged, so the same one is not logged again within
+// recordWarnEvery. recordNow and recordLogf are test seams.
+var (
+	recordWarn struct {
+		mu   sync.Mutex
+		last string
+		at   time.Time
+	}
+	recordNow  = time.Now
+	recordLogf = log.Printf
+)
+
+// noteRecordFailure logs a failed record update. The callers cannot return it (the space the
+// record describes is already made, renamed or moved), but a failure that goes unseen leaves the
+// record behind the marker until the next List, and a marker lost in that window comes back with
+// the old name; the line is what lets a member or an operator see it. A repeat of the same
+// failure is logged again only after recordWarnEvery.
+func noteRecordFailure(op string, err error) {
+	if err == nil {
+		return
+	}
+	msg := op + ": " + failureKind(err)
+	now := recordNow()
+	recordWarn.mu.Lock()
+	repeat := recordWarn.last == msg && now.Sub(recordWarn.at) < recordWarnEvery
+	if !repeat {
+		recordWarn.last, recordWarn.at = msg, now
+	}
+	recordWarn.mu.Unlock()
+	if !repeat {
+		recordLogf("spaces record: %s", msg)
+	}
+}
+
+// failureKind words err without the temporary file's random name, so the same failure compares
+// equal from one attempt to the next.
+func failureKind(err error) string {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Op + ": " + pe.Err.Error()
+	}
+	return err.Error()
+}
+
 // dirID is a directory's identity: its inode and birth time. The inode alone is not one: a folder
 // made after the space was removed may get the same inode back.
 type dirID struct {
@@ -258,11 +309,11 @@ func inoOf(fi os.FileInfo) uint64 {
 	return 0
 }
 
-// remember records the space in folder. A failure is not the caller's: the marker is written
+// remember records the space in folder. A failure is logged, not returned: the marker is written
 // already, and the next List records the space again (syncRecord). An entry without an identity
 // keeps the one already recorded, so a passing statx failure does not unprotect a space.
 func remember(folder string, e recordEntry) {
-	_ = updateRecord(func(m map[string]recordEntry) bool {
+	noteRecordFailure("remember", updateRecord(func(m map[string]recordEntry) bool {
 		old, ok := m[folder]
 		if ok && e.Ino == 0 {
 			e.Ino, e.Born = old.Ino, old.Born
@@ -272,18 +323,18 @@ func remember(folder string, e recordEntry) {
 		}
 		m[folder] = e
 		return true
-	})
+	}))
 }
 
 // forget drops folder from the record, once the folder has left ~/spaces.
 func forget(folder string) {
-	_ = updateRecord(func(m map[string]recordEntry) bool {
+	noteRecordFailure("forget", updateRecord(func(m map[string]recordEntry) bool {
 		if _, ok := m[folder]; !ok {
 			return false
 		}
 		delete(m, folder)
 		return true
-	})
+	}))
 }
 
 // recorded answers folder's record entry. A record that cannot be read records nothing.
@@ -302,7 +353,9 @@ func recorded(folder string) (recordEntry, bool) {
 // made before the record existed is added, and an entry whose marker says otherwise (a rename
 // whose record write failed, a folder replaced by a restore) is corrected. It holds lifeMu, so a
 // delete that moved a listed folder away since the list was read is seen as gone and not
-// recorded again. A marker that does not parse keeps the recorded name and creation time.
+// recorded again. A marker that does not parse keeps the recorded name and creation time. An entry
+// whose folder is gone is dropped, so the record cannot fill up with them. A failed write is
+// logged (noteRecordFailure); the next List tries again.
 //
 // It takes renameMu as well, so a rename cannot publish a new name and record it between this
 // reading the old marker and writing the record back.
@@ -333,13 +386,16 @@ func syncRecord(spaces []Space) {
 		}
 		now[sp.Folder] = seen{id: before, m: m, parsed: parsed}
 	}
-	if len(now) == 0 {
-		return
-	}
-	if afterSyncRead != nil {
+	if len(now) > 0 && afterSyncRead != nil {
 		afterSyncRead()
 	}
-	_ = updateRecord(func(rec map[string]recordEntry) bool {
+	// Only a ~/spaces that can be read says an entry's folder is gone: a home volume not attached
+	// yet shows no ~/spaces at all, and that is no reason to forget every space.
+	rootReadable := false
+	if fi, err := os.Stat(Root()); err == nil && fi.IsDir() {
+		rootReadable = true
+	}
+	noteRecordFailure("sync", updateRecord(func(rec map[string]recordEntry) bool {
 		changed := false
 		for folder, s := range now {
 			old, had := rec[folder]
@@ -353,8 +409,23 @@ func syncRecord(spaces []Space) {
 			rec[folder] = e
 			changed = true
 		}
+		// An entry whose folder is gone (removed by hand, or by a delete that could not forget it)
+		// would stay for good, and a record at its size bound refuses every later write, this one
+		// included. lifeMu is held shared, so no delete or restore moves a folder meanwhile, and a
+		// space made after the listing has an entry only once its folder exists.
+		if rootReadable {
+			for folder := range rec {
+				if _, listed := now[folder]; listed {
+					continue
+				}
+				if _, err := os.Lstat(filepath.Join(Root(), folder)); errors.Is(err, fs.ErrNotExist) {
+					delete(rec, folder)
+					changed = true
+				}
+			}
+		}
 		return changed
-	})
+	}))
 }
 
 // afterSyncRead is a test seam between syncRecord's reading of the markers and its write. Nil in
@@ -496,6 +567,42 @@ func Protected(p string) bool {
 		return false
 	}
 	return isRoot(filepath.Dir(parent)) && isSpaceFolder(filepath.Base(parent))
+}
+
+// HoldsSpaces reports whether the file browser must refuse to delete or rename the entry at the
+// absolute path p because ~/spaces is a link into it: p is a real directory strictly between
+// boundary (the folder the caller lets its member change things under) and where ~/spaces really
+// is. With ~/spaces -> ~/data/store, deleting or renaming ~/data would take every space along,
+// which Protected alone (it stops at ~/data/store) lets through. It is the same rule as the
+// denylist's ancestors, for the one path that moves with the member's own link.
+//
+// The last element is judged as it is spelt, as in Protected: a link to ~/data is only a link, and
+// removing it leaves ~/data alone; so is a folder that merely contains a link into the store. A
+// ~/spaces that is no link has no ancestor below boundary, and one that does not resolve has none.
+func HoldsSpaces(p, boundary string) bool {
+	if p == "" || !filepath.IsAbs(p) {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(Root())
+	if err != nil {
+		return false
+	}
+	if b, err := filepath.EvalSymlinks(boundary); err == nil {
+		boundary = b
+	}
+	parent, base := filepath.Split(filepath.Clean(p))
+	parent = filepath.Clean(parent)
+	if r, err := filepath.EvalSymlinks(parent); err == nil {
+		parent = r
+	}
+	q := filepath.Join(parent, base)
+	return strictlyUnder(q, boundary) && strictlyUnder(real, q)
+}
+
+// strictlyUnder reports whether p lies below dir, not at it. Both are clean absolute paths.
+func strictlyUnder(p, dir string) bool {
+	rel, err := filepath.Rel(dir, p)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
 // isSpaceFolder reports whether folder under Root is a real directory that is a space or is the
