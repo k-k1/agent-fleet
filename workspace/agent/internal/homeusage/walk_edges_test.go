@@ -144,3 +144,131 @@ func TestMeasureCountsAHardLinkOnce(t *testing.T) {
 		t.Fatal("approximate with one hard link")
 	}
 }
+
+func catBytes(u *Usage, key string) (int64, int64) {
+	for _, c := range u.Categories {
+		if c.Key == key {
+			return c.Bytes, c.Reclaimable
+		}
+	}
+	return 0, 0
+}
+
+// A root that is a link into the working copies or ~/.af-work keeps those bytes where they were
+// classified: the deepest root wins, so ~/spaces -> ~/repos/app/sub would otherwise move sub out
+// of "Working copies", and for an af-work folder the orphan figure would stay in that category.
+func TestMeasureRootLinkedIntoAnotherRootKeepsItsClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name, target string
+		cat          string
+	}{
+		{"repos", filepath.Join("repos", "app", "sub"), CatSource},
+		{"af-work", filepath.Join(".af-work", "sgone01"), CatAfWork},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			write(t, filepath.Join(home, tc.target, "big"), 60000)
+			write(t, filepath.Join(home, "repos", "app", "main.go"), 4000)
+			target := filepath.Join(home, tc.target)
+			if err := os.Symlink(target, filepath.Join(home, "spaces")); err != nil {
+				t.Fatal(err)
+			}
+			cfg := cfgFor(home)
+			cfg.Roots = map[string]Root{
+				cfg.Repos:                     {Cat: CatSource},
+				cfg.AfWork:                    {Cat: CatAfWork, Part: ".af-work"},
+				filepath.Join(home, "spaces"): {Cat: CatSpaces, Part: "spaces"},
+			}
+			cfg.AfWorkOrphans = func() (map[string]bool, bool) { return map[string]bool{"sgone01": true}, true }
+			u := measure(t, cfg)
+
+			if b, _ := catBytes(u, CatSpaces); b != 0 {
+				t.Fatalf("spaces = %d bytes: the link carved its target out of %s", b, tc.cat)
+			}
+			if b, _ := catBytes(u, tc.cat); b < 60000 {
+				t.Fatalf("%s = %d bytes, want the target's 60000 kept in it", tc.cat, b)
+			}
+			if want := treeBelow(t, home); u.Total != want || catSum(u) != u.Total {
+				t.Fatalf("total = %d, categories %d, want %d", u.Total, catSum(u), want)
+			}
+			if tc.cat == CatAfWork {
+				// Only the folder's own bytes are orphans; the link entry sits outside it.
+				var want int64
+				for _, f := range u.AfWork {
+					if f.Orphan {
+						want += f.Bytes
+					}
+				}
+				if _, rec := catBytes(u, CatAfWork); rec != want || want < 60000 {
+					t.Fatalf("af_work reclaimable = %d, orphans hold %d", rec, want)
+				}
+			}
+		})
+	}
+}
+
+// The control: a root that is a link to a folder no other root covers is still filed by its
+// target.
+func TestMeasureRootLinkedToUnclassifiedFolderIsFiledByTarget(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "disk", "ws", "doc"), 60000)
+	if err := os.Symlink(filepath.Join(home, "disk", "ws"), filepath.Join(home, "spaces")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := cfgFor(home)
+	cfg.Roots = map[string]Root{filepath.Join(home, "spaces"): {Cat: CatSpaces, Part: "spaces"}}
+	u := measure(t, cfg)
+	if b, _ := catBytes(u, CatSpaces); b < 60000 {
+		t.Fatalf("spaces = %d bytes", b)
+	}
+}
+
+// A root written under the working copies is a real place there, not a link into them, and
+// keeps its own category (a cache directory inside a copy) whether ~/repos is a real folder or
+// itself a link; a link into the same copy still does not carve its target out.
+func TestMeasureKeepsARootWrittenInsideAWorkingCopy(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		name := "repos real"
+		if linked {
+			name = "repos linked"
+		}
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			real := filepath.Join(home, "repos")
+			if linked {
+				real = filepath.Join(home, "data", "repos")
+			}
+			write(t, filepath.Join(real, "app", "pip-downloads", "wheel"), 40000)
+			write(t, filepath.Join(real, "app", "pip-direct", "wheel"), 20000)
+			write(t, filepath.Join(real, "app", "sub", "doc"), 30000)
+			write(t, filepath.Join(real, "app", "main.go"), 4000)
+			if linked {
+				if err := os.Symlink(real, filepath.Join(home, "repos")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(filepath.Join(real, "app", "sub"), filepath.Join(home, "spaces")); err != nil {
+				t.Fatal(err)
+			}
+			cfg := cfgFor(home)
+			pip := filepath.Join(cfg.Repos, "app", "pip-downloads")
+			cfg.Roots = map[string]Root{
+				cfg.Repos: {Cat: CatSource},
+				pip:       {Cat: CatToolCache, Part: "pip", Reclaimable: true},
+				// The same copy named by its real path (no link in it) is also a real place.
+				filepath.Join(real, "app", "pip-direct"): {Cat: CatToolCache, Part: "pip-direct", Reclaimable: true},
+				filepath.Join(home, "spaces"):            {Cat: CatSpaces, Part: "spaces"},
+			}
+			u := measure(t, cfg)
+			if b, rec := catBytes(u, CatToolCache); b < 60000 || rec != b {
+				t.Fatalf("tool_cache = %d, reclaimable %d: the root inside the copy was dropped", b, rec)
+			}
+			if b, _ := catBytes(u, CatSpaces); b != 0 {
+				t.Fatalf("spaces = %d: the link carved its target out of the copy", b)
+			}
+			if b, _ := catBytes(u, CatSource); b < 34000 {
+				t.Fatalf("source = %d, want the copy's files kept", b)
+			}
+		})
+	}
+}

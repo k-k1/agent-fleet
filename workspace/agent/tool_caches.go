@@ -32,6 +32,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gradlecache"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/rmtree"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
 
 // toolCache is one cache the Machine tab offers to empty.
@@ -81,6 +82,55 @@ func (c toolCache) dir() string {
 		return filepath.Join(v, c.envSub)
 	}
 	return filepath.Join(homeDir(), c.rel)
+}
+
+// overlapsSpaces reports whether dir is ~/spaces, inside it, or holds it, by its own spelling or
+// once links are resolved (emptyDir follows a link, and a cache variable can name any path).
+// ~/spaces is the member's own work, kept by Recreate (ADR 0142): a cache variable aimed there
+// (PIP_CACHE_DIR=~/spaces) would otherwise make the report call it reclaimable and the empty
+// button, the Gradle plan and the go-build trim delete it. The survey, the delete, the trim and
+// the home breakdown all ask this one question.
+func overlapsSpaces(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	spaces := spacex.Root()
+	for _, d := range pathSpellings(dir) {
+		for _, s := range pathSpellings(spaces) {
+			if pathWithin(d, s) || pathWithin(s, d) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// pathSpellings returns p cleaned and, when it differs, p with its links resolved. A tail that
+// does not exist yet is resolved through its deepest existing parent.
+func pathSpellings(p string) []string {
+	clean := filepath.Clean(p)
+	out := []string{clean}
+	rest := ""
+	for cur := clean; ; {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			if full := filepath.Join(real, rest); full != clean {
+				out = append(out, full)
+			}
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
+	return out
+}
+
+// pathWithin reports whether p is root or lies under it (both cleaned, absolute).
+func pathWithin(p, root string) bool {
+	return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, string(filepath.Separator))+string(filepath.Separator))
 }
 
 func findToolCache(name string) (toolCache, bool) {
@@ -260,6 +310,9 @@ func measureToolCaches(now time.Time) *toolCacheUsage {
 		if c.noFollow && isSymlink(dir) {
 			continue // never walked or emptied through a link; see toolCache.noFollow
 		}
+		if overlapsSpaces(dir) {
+			continue // no row, so no button: see overlapsSpaces
+		}
 		row := toolCacheRow{Name: c.Name, Busy: cacheUsers(c), usagePlace: placeOf(dir)}
 		if c.plan != nil {
 			p := c.plan(dir)
@@ -291,6 +344,10 @@ func handleDeleteToolCache(w http.ResponseWriter, r *http.Request) {
 	}
 	if pids := cacheUsers(c); len(pids) > 0 {
 		httpx.WriteErr(w, http.StatusConflict, "cache_in_use", c.Name+" is in use by pid "+joinInts(pids))
+		return
+	}
+	if overlapsSpaces(c.dir()) {
+		httpx.WriteErr(w, http.StatusConflict, "cache_overlaps_spaces", c.Name+" cache directory overlaps ~/spaces, which holds your own work and is never emptied here")
 		return
 	}
 	if c.noFollow && isSymlink(c.dir()) {
@@ -405,8 +462,12 @@ func emptyGradlePlan(p gradlecache.Plan) (bytes int64, files int, err error) {
 	return bytes, files, err
 }
 
-// goBuildCacheDir is where the go-build row lives, for the automatic trim.
+// goBuildCacheDir is where the go-build row lives, for the automatic trim. "" (no trim) when
+// GOCACHE overlaps ~/spaces.
 func goBuildCacheDir() string {
 	c, _ := findToolCache("go-build")
-	return c.dir()
+	if d := c.dir(); !overlapsSpaces(d) {
+		return d
+	}
+	return ""
 }

@@ -126,6 +126,32 @@ func TestTrimDoesNothingWhenDisabled(t *testing.T) {
 	}
 }
 
+// An empty directory means "do not trim" (the caller refuses a cache that overlaps ~/spaces).
+// filepath.EvalSymlinks("") answers ".", so without the check the trimmer would work on the
+// Agent's own working directory.
+func TestTrimWithNoDirectoryNeverTouchesTheWorkingDirectory(t *testing.T) {
+	now := time.Now()
+	dir := fakeGoCache(t, now, map[string]time.Duration{"ab/a-a": 9 * 24 * time.Hour})
+	home := filepath.Dir(filepath.Dir(dir))
+	old := filepath.Join(home, "ab", "old")
+	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old, make([]byte, 1000), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mt := now.Add(-9 * 24 * time.Hour)
+	if err := os.Chtimes(old, mt, mt); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(home)
+	g := trimmerFor(dir, now, 1000, 100000, true)
+	g.dir = func() string { return "" }
+	if _, trimmed, _ := g.pass(); trimmed || !exists(old) {
+		t.Fatal("no directory: nothing may be removed, least of all from the working directory")
+	}
+}
+
 func TestTrimSkipsACacheOutsideHome(t *testing.T) {
 	now := time.Now()
 	dir := fakeGoCache(t, now, map[string]time.Duration{"ab/a-a": 9 * 24 * time.Hour})
