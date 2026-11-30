@@ -974,21 +974,26 @@ func linkedGitDirs(dir string) (gitDir, common string, linked bool) {
 // worktrees, the way `git worktree list` reads it: gitDir is an entry of <common>/worktrees (that
 // folder may itself be a link) and the entry's gitdir file points back at dir's .git. A hand-made
 // commondir that merely names a repository, or an entry nothing points back from, is not one.
-func registeredWorktree(dir, gitDir, common string) bool {
+//
+// unreadable is true when the entry's gitdir file exists but cannot be read (a permission, a
+// pipe): git may still register the worktree then, so the caller must not take it for a plain copy.
+func registeredWorktree(dir, gitDir, common string) (registered, unreadable bool) {
 	registry, err := filepath.EvalSymlinks(filepath.Join(common, "worktrees"))
 	if err != nil || filepath.Dir(gitDir) != registry {
-		return false
+		return false, false
 	}
-	back, ok := readSmallRegular(filepath.Join(gitDir, "gitdir"), smallFileMax)
+	backPath := filepath.Join(gitDir, "gitdir")
+	back, ok := readSmallRegular(backPath, smallFileMax)
 	if !ok {
-		return false
+		_, err := os.Lstat(backPath)
+		return false, err == nil
 	}
 	target, ok := physicalFrom(gitDir, strings.TrimRight(string(back), "\r\n"))
 	if !ok {
-		return false
+		return false, false
 	}
 	own, err := filepath.EvalSymlinks(filepath.Join(dir, ".git"))
-	return err == nil && target == own
+	return err == nil && target == own, false
 }
 
 // physicalFrom resolves p, taken relative to base when it is not absolute, to its physical
@@ -2320,7 +2325,12 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 					parent = WorktreeParent(dir)
 				}
 				if !linked && !svn && !linkOnly {
-					if gitDir, common, wt := linkedGitDirs(dir); wt && registeredWorktree(dir, gitDir, common) {
+					gitDir, common, wt := linkedGitDirs(dir)
+					registered, unreadable := false, false
+					if wt {
+						registered, unreadable = registeredWorktree(dir, gitDir, common)
+					}
+					if registered || unreadable {
 						// A worktree the common git directory itself registers, which the git-dir
 						// substring rule above did not call linked. A common directory called .git
 						// means that rule's git run failed just now: try again. Any other is a
@@ -2330,7 +2340,7 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 						// here knows where its trash entry or delete marks would live. A copy whose
 						// commondir names a repository that does not register it is no worktree and
 						// goes on as before.
-						if filepath.Base(common) == ".git" {
+						if unreadable || filepath.Base(common) == ".git" {
 							httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
 								"could not tell again what this worktree is, so it was left as it is; try again in a moment")
 						} else {
