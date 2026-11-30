@@ -3,10 +3,15 @@ package opencode
 import (
 	"encoding/json"
 	"errors"
+	"net"
+	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -160,6 +165,99 @@ func TestSharedServeIsNotSpawnedWhenTheSettingMovesAfterTheGate(t *testing.T) {
 			}
 			if env != "" {
 				t.Errorf("a serve was spawned:\n%s", env)
+			}
+		})
+	}
+}
+
+// The third reading of the same condition: "off" saved after the pin was built, while the daemon is
+// still coming up. The pin and the generation are the same on "own" and "off" for a custom-only
+// workspace, and no daemon is up for a restart to replace, so the start itself has to notice before
+// it publishes the daemon. The control publishes the same start when nothing moves, so the refusal
+// is the route change and not the fake serve.
+func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
+	for name, tc := range map[string]struct{ off bool }{"off saved before the first healthy answer": {true}, "control: nothing moves": {false}} {
+		t.Run(name, func(t *testing.T) {
+			home := isolatedHome(t)
+			t.Setenv("AF_SECRET_KEY", "")
+			_ = newFakeDaemon(t)
+			useMajor(t, 2)
+			t.Setenv(standaloneEnv, "")
+			t.Setenv("AF_OPENCODE_SERVE_DISABLE", "")
+			storeCustom(t, selfHosted)
+			useIsolationPolicy(t, approvedCustom())
+
+			var pref atomic.Value
+			pref.Store(UsageOwn)
+			prev := UsagePref
+			UsagePref = func() string { return pref.Load().(string) }
+			t.Cleanup(func() { UsagePref = prev })
+
+			bin := t.TempDir()
+			started := filepath.Join(home, "spawned")
+			script := "#!/bin/sh\n: > " + started + "\nexec sleep 30\n"
+			if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			port := freePortForTest(t)
+			t.Setenv(serveAddrEnv, "http://127.0.0.1:"+port)
+
+			// The serve only answers once the fake opencode was spawned, and its first answer is the
+			// moment the member saves "off". Joined before the shared state is put back.
+			done := make(chan struct{})
+			var workerErr error
+			t.Cleanup(func() {
+				<-done
+				if workerErr != nil {
+					t.Error(workerErr)
+				}
+			})
+			go func() {
+				defer close(done)
+				spawned := false
+				for i := 0; i < 400 && !spawned; i++ {
+					_, err := os.Stat(started)
+					spawned = err == nil
+					if !spawned {
+						time.Sleep(10 * time.Millisecond)
+					}
+				}
+				if !spawned {
+					workerErr = errors.New("the fake opencode never started")
+					return
+				}
+				l, err := net.Listen("tcp", "127.0.0.1:"+port)
+				if err != nil {
+					workerErr = err
+					return
+				}
+				srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					if tc.off {
+						pref.Store(UsageOff)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"version":"2.0.28"}`))
+				})}
+				go func() { _ = srv.Serve(l) }()
+				time.Sleep(3 * time.Second)
+				_ = srv.Close()
+			}()
+
+			s := &Supervisor{}
+			t.Cleanup(s.Shutdown)
+			addr, _, err := s.Ensure()
+			if tc.off {
+				if !errors.Is(err, ErrServePolicyMoved) {
+					t.Errorf("Ensure = %q, %v; want ErrServePolicyMoved", addr, err)
+				}
+				if s.up {
+					t.Error("a serve pinned to the custom endpoint was published after off was saved")
+				}
+				return
+			}
+			if err != nil || !s.up {
+				t.Errorf("control: Ensure = %q, %v (up %v); want the start published", addr, err, s.up)
 			}
 		})
 	}
