@@ -605,3 +605,23 @@ func TestPlaceOfDropsParentWhenReposMovesDuringTheGitRun(t *testing.T) {
 		t.Errorf("PlaceOf = %+v, want no parent: ~/repos no longer holds the main copy", got)
 	}
 }
+
+// A main copy whose folder name holds a newline (only possible when placed by hand under
+// ~/repos) keeps its worktree's parent: git's answer is read as a whole, never split at newlines.
+func TestPlaceOfKeepsParentWhenMainFolderNameHasANewline(t *testing.T) {
+	isolateAgentState(t)
+	repos := filepath.Join(homeDir(), "repos")
+	main := filepath.Join(repos, "two\nlines")
+	gitInit(t, main)
+	placeWorktree(t, main, filepath.Join(repos, "two-lines@wt"), "wt")
+	// A newline in the worktree's own folder name changes nothing about the parent.
+	placeWorktree(t, main, filepath.Join(repos, "wt\nnl"), "wt2")
+	for dir, want := range map[string]session.Place{
+		filepath.Join(repos, "two-lines@wt"): {Kind: session.PlaceWorktree, ID: "two-lines@wt", Parent: "two\nlines"},
+		filepath.Join(repos, "wt\nnl"):       {Kind: session.PlaceWorktree, ID: "wt\nnl", Parent: "two\nlines"},
+	} {
+		if got := PlaceOf(dir); *got != want {
+			t.Errorf("PlaceOf(%q) = %+v, want %+v", dir, got, want)
+		}
+	}
+}

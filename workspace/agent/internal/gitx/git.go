@@ -987,20 +987,36 @@ func ownsCommonDir(candidate, common string) bool {
 	if err != nil {
 		return false // a bare repository fails --show-toplevel
 	}
-	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
-	if len(lines) != 3 || lines[0] != "false" {
+	// The two paths follow "false\n" and each ends in "\n". A folder name may hold a newline, so
+	// the text is never split at newlines: every split point is tried and the one that names
+	// both expected paths wins (a path that is not a working copy's cannot resolve to both).
+	rest, ok := strings.CutPrefix(string(out), "false\n")
+	if !ok {
 		return false
 	}
-	top, err := filepath.EvalSymlinks(lines[1])
-	if err != nil {
-		return false
-	}
-	cd, err := filepath.EvalSymlinks(lines[2])
-	if err != nil {
+	rest, ok = strings.CutSuffix(rest, "\n")
+	if !ok {
 		return false
 	}
 	cand, err := filepath.EvalSymlinks(candidate)
-	return err == nil && top == cand && cd == common
+	if err != nil {
+		return false
+	}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] != '\n' {
+			continue
+		}
+		if resolvesTo(rest[:i], cand) && resolvesTo(rest[i+1:], common) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvesTo reports whether p, once its symlinks are resolved, is want.
+func resolvesTo(p, want string) bool {
+	got, err := filepath.EvalSymlinks(p)
+	return err == nil && got == want
 }
 
 // smallFileMax bounds a gitfile, a commondir or a creator marker: each holds one path or one
