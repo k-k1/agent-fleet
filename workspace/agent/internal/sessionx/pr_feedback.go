@@ -409,7 +409,8 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	}
 	// One answer per PR (provider, repository in any case, number), settled before any holder is
 	// placed, so neither whose turn asked it nor which session's branch brought it decides who
-	// owns it. A PR no read answers leaves the watch, as it always has.
+	// owns it: the newest read among them, since a refresh can land between two of this sweep's
+	// reads. A PR no read answers leaves the watch, as it always has.
 	settled := map[prAnswerKey]*branchpr.PR{}
 	settle := func(provider string, pr *branchpr.PR) {
 		if pr == nil || pr.Number <= 0 {
@@ -420,7 +421,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 			return
 		}
 		if key, ok := prKeyOfLink(linkKey); ok {
-			if ak := prPRKey(p, key); settled[ak] == nil {
+			if ak := prPRKey(p, key); settled[ak] == nil || pr.ObservedAt.After(settled[ak].ObservedAt) {
 				settled[ak] = pr
 			}
 		}

@@ -520,3 +520,50 @@ func TestPRFeedbackDropsAPRLeftOutOfTheTurnWhenTheCacheIsWiped(t *testing.T) {
 		t.Fatalf("sent %v: a CI failure of a PR the cache dropped was told", f.sent)
 	}
 }
+
+// Of two answers one sweep reads for the same PR, the newer read wins, whichever came first: a
+// refresh can land between the branch Lookup and the number Peek.
+func TestPRFeedbackSweepKeepsTheNewestReadOfAPR(t *testing.T) {
+	f := newFeedbackFixture(t)
+	t0 := f.now
+	old := &branchpr.PR{Number: 5, State: "open", URL: "https://github.com/o/r/pull/5", Head: "h5", Checks: "failure", ObservedAt: t0}
+	newer := *old
+	newer.Checks, newer.ObservedAt = "success", t0.Add(time.Second)
+	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
+	nk := branchpr.Key{Repo: "o/r", Number: 5}
+	prFeedbackLookup = func(keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
+		out := map[branchpr.Key]*branchpr.PR{}
+		for _, k := range keys {
+			if k == bk {
+				out[k] = old // the branch's answer, read before the refresh landed
+			}
+		}
+		return out
+	}
+	prFeedbackPeek = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR {
+		out := map[branchpr.Key]*branchpr.PR{}
+		for _, k := range keys {
+			if k == nk {
+				out[k] = &newer
+			}
+		}
+		return out
+	}
+	var links []session.WorkItemLink
+	for n := 1; n <= 6; n++ {
+		links = append(links, prLink(n, session.LinkCreated, "2026-11-01T00:00:"+pad2(7-n)+"Z"))
+	}
+	f.session("a", links...)
+	f.session("b")
+	rememberBranchAsk("b", "github", bk)
+	collectPRFeedback(session.ListMetas(), t0, true) // a asks #5 on this tick
+	for _, w := range collectPRFeedback(session.ListMetas(), t0.Add(time.Minute), true) {
+		if w.key.Number == 5 {
+			if w.pr.Checks != "success" {
+				t.Fatalf("checks = %q, want the newer read's success", w.pr.Checks)
+			}
+			return
+		}
+	}
+	t.Fatal("#5 not watched")
+}

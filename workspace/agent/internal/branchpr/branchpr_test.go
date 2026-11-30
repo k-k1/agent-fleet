@@ -173,17 +173,27 @@ func TestPeekAnswersWithoutAskingOrRefreshing(t *testing.T) {
 	}
 	now := time.Now()
 	c.Lookup(keys, now)
-	if got := c.Peek(keys); got[keys[0]] == nil {
-		t.Fatalf("Peek = %v, want the answer Lookup stored", got)
+	want := c.Peek(keys)[keys[0]]
+	if want == nil {
+		t.Fatal("Peek answered nothing, want the answer Lookup stored")
 	}
-	// Stale, and peeked: nothing is asked.
-	if c.Peek(keys); calls.Load() != 1 {
-		t.Fatalf("calls = %d, want Peek to start no refresh", calls.Load())
+	// Stale, and peeked: the same answer, nothing asked, the key not counted as asked.
+	e := c.entries[keys[0]]
+	e.fetched = e.fetched.Add(-2 * settledTTL)
+	asked := e.asked
+	if got := c.Peek(keys)[keys[0]]; got != want {
+		t.Fatalf("Peek of a stale entry = %v, want the stored answer", got)
 	}
-	asked := c.entries[keys[0]].asked
-	c.Peek(keys)
-	if !c.entries[keys[0]].asked.Equal(asked) {
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("calls = %d, want Peek to start no refresh of a stale entry", n)
+	}
+	if !e.asked.Equal(asked) {
 		t.Error("Peek counted the key as asked")
+	}
+	// Lookup of the same stale entry does refresh: the check above can fail.
+	c.Lookup(keys, now.Add(time.Second))
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("calls = %d after a Lookup of the stale entry, want 2", n)
 	}
 }
 
