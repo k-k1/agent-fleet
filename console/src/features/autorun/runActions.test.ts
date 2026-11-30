@@ -312,6 +312,14 @@ describe("planClearFinished", () => {
       }
     });
 
+    // A handoff the member opened records the run's session as its origin, but is no part of the
+    // run: it must not keep the run's copy from being offered.
+    it("offers the copy while a member's handoff from the run goes on elsewhere", () => {
+      const t = [...tree, sess("h", { origin: "user", originSession: "r", alive: false, repo: "base", createdAt: "2026-11-02T00:00:00Z" })];
+      const p = planClearFinished(runsOf(t, ["r"]), t, wt({ integration: integ("unmerged", 2) }));
+      expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+    });
+
     it("plans nothing before the repository list has loaded, place or no place", () => {
       const p = planClearFinished(runsOf(tree, ["r"]), tree, [], false);
       expect(p.nodes).toEqual([]);

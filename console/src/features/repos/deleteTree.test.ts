@@ -377,6 +377,18 @@ describe("copies held by the copies they depend on", () => {
     expect([...heldByDependents(locked, new Set(["app@a", "app@b", "app@c"]), holds)]).toEqual(["app@a"]);
   });
 
+  // A session started into the copy it was itself started from: a -> b and b -> a. No order
+  // deletes one without stranding the other's sessions, so both stay, and so does what waits.
+  it("holds copies that depend on each other, and what depends on them", () => {
+    const ps = plans();
+    const cyc = new Map([
+      ["app@a", ["app@b"]],
+      ["app@b", ["app@a"]],
+      ["app@c", ["app@a"]],
+    ]);
+    expect([...heldByDependents(ps, new Set(["app@a", "app@b", "app@c"]), cyc)].sort()).toEqual(["app@a", "app@b", "app@c"]);
+  });
+
   it("orders a copy after the copies it depends on", () => {
     const ps = plans();
     expect(holdLevels(ps, holds).map((l) => l.map((p) => p.repo.name))).toEqual([["app@c"], ["app@b"], ["app@a"]]);

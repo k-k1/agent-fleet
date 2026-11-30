@@ -176,9 +176,12 @@ export function planClearFinished(
   // copy wait for that one in the dialog (`holds`); dropping a copy re-checks the rest.
   const planned = new Set(archive.flat().map((s) => s.name));
   const byName = new Map(sessions.map((s) => [s.name, s]));
+  // The run's own edges only (origin=session, as runRootName follows): a member's handoff records
+  // where it came from but is not part of the run.
+  const parentOf = (c: Session) => (c.origin === "session" && c.originSession ? byName.get(c.originSession) : undefined);
   const ancestorIn = (s: Session, folder: string): boolean => {
     const seen = new Set<string>();
-    for (let c = s.originSession ? byName.get(s.originSession) : undefined; c && !seen.has(c.name); c = c.originSession ? byName.get(c.originSession) : undefined) {
+    for (let c = parentOf(s); c && !seen.has(c.name); c = parentOf(c)) {
       seen.add(c.name);
       if (sessionFolder(c) === folder) return true;
     }

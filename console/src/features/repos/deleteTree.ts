@@ -281,7 +281,9 @@ export async function runPool<T>(items: T[], limit: number, fn: (item: T) => Pro
  *  that have to go with it (Clear finished runs: the copies holding sessions a run started from
  *  this one). Deleting the copy archives its sessions, and a session archived while one it started
  *  stays in a kept copy leaves that one unreachable from its run. A dependency stays when it is
- *  not selected, blocked, or itself held, so this runs to a fixpoint. Depends on the SELECTION. */
+ *  not selected, blocked, or itself held, so this runs to a fixpoint. Copies that depend on each
+ *  other (a session started into a copy it was itself started from) have no order that keeps the
+ *  rule, so they are held outright. Depends on the SELECTION. */
 export function heldByDependents(
   plans: CopyPlan[],
   selected: ReadonlySet<string>,
@@ -294,6 +296,9 @@ export function heldByDependents(
     return !!p && selected.has(name) && effectiveGrade(p, withStop) !== "blocked";
   };
   const held = new Set<string>();
+  const reaches = (from: string, to: string, seen: Set<string>): boolean =>
+    (holds.get(from) ?? []).some((d) => d === to || (!seen.has(d) && (seen.add(d), reaches(d, to, seen))));
+  for (const name of holds.keys()) if (goes(name) && reaches(name, name, new Set())) held.add(name);
   for (let changed = true; changed; ) {
     changed = false;
     for (const [name, deps] of holds) {
