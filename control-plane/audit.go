@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
@@ -51,6 +52,11 @@ func (a adminAPI) audit(w http.ResponseWriter, r *http.Request) {
 			}
 			limit = n
 		}
+	}
+	// A NUL ends the pattern early in SQLite's LIKE and is not valid text in Postgres.
+	if strings.ContainsRune(r.URL.Query().Get("q"), 0) {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "q must not contain NUL"})
+		return
 	}
 	// One row beyond the limit tells whether the answer was cut off.
 	rows, err := a.mgr.store.SearchAuditByTenant(ctx, tenantID, r.URL.Query().Get("q"), limit+1)

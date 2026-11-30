@@ -51,6 +51,9 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 		ins(36, other.ID, "", "fs.read", "/shared/target")
 		ins(37, tn.ID, "", "fs.read", "/shared/target")
 		ins(38, other.ID, "actor-only-77", "fs.read", "/n/b")
+		ins(39, tn.ID, "", "fs.read", "/docs/ΟΣ")
+		ins(40, other.ID, "", "fs.read", "/docs/Ångström-other.txt")
+		ins(41, tn.ID, "", "fs.read", "/docs/Ångström-newer.txt")
 
 		// The old behaviour: the newest 10 rows do not contain it.
 		newest, err := st.ListAuditByTenant(ctx, tn.ID, 10)
@@ -72,7 +75,7 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 			t.Fatalf("deployment-wide search = %d rows, want 2", len(got))
 		}
 		// Actor email, tenant slug and target are searched too.
-		for q, want := range map[string]int{"dana@acme": 1, "ACME": 36, "i-0abc": 1} {
+		for q, want := range map[string]int{"dana@acme": 1, "ACME": 38, "i-0abc": 1} {
 			if got, _ = st.SearchAuditByTenant(ctx, tn.ID, q, 100); len(got) != want {
 				t.Errorf("search %q = %d rows, want %d", q, len(got), want)
 			}
@@ -89,9 +92,25 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 		}
 		// Non-ASCII: SQLite's own LOWER leaves "Å" alone, so the fold must be ours on both sides.
 		for _, q := range []string{"ÅNGSTRÖM", "ångström", "Ångström"} {
-			if got, _ = st.SearchAuditByTenant(ctx, tn.ID, q, 10); len(got) != 1 || got[0].ID != "a0032" {
-				t.Errorf("non-ASCII search %q = %+v, want a0032", q, got)
+			if got, _ = st.SearchAuditByTenant(ctx, tn.ID, q, 10); len(got) != 2 || got[1].ID != "a0032" {
+				t.Errorf("non-ASCII search %q = %+v, want a0041, a0032", q, got)
 			}
+		}
+		// Greek: a capital sigma is the same letter as σ and as the word-final ς.
+		for _, q := range []string{"ος", "οσ", "ΟΣ", "Ος"} {
+			if got, _ = st.SearchAuditByTenant(ctx, tn.ID, q, 10); len(got) != 1 || got[0].ID != "a0039" {
+				t.Errorf("sigma search %q = %+v, want a0039", q, got)
+			}
+		}
+		// The non-ASCII path keeps tenant scope, newest-first order and the limit.
+		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "ångström", 10); len(got) != 2 || got[0].ID != "a0041" || got[1].ID != "a0032" {
+			t.Errorf("tenant-scoped non-ASCII search = %+v, want a0041 then a0032", got)
+		}
+		if got, _ = st.SearchAuditByTenant(ctx, "", "ångström", 10); len(got) != 3 {
+			t.Errorf("deployment-wide non-ASCII search = %d rows, want 3", len(got))
+		}
+		if got, _ = st.SearchAuditByTenant(ctx, "", "ångström", 2); len(got) != 2 || got[0].ID != "a0041" || got[1].ID != "a0040" {
+			t.Errorf("non-ASCII search with limit 2 = %+v, want a0041, a0040", got)
 		}
 		// Tenant scope holds on branches other than the action one: both tenants have the target
 		// and the actor id, only tn's rows come back; the deployment-wide view sees both.
@@ -112,7 +131,7 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 			t.Errorf("literal '!' search = %d rows, want 1", len(got))
 		}
 		// Blank query is the plain newest-first list.
-		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "  ", 5); len(got) != 5 || got[0].ID != "a0037" {
+		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "  ", 5); len(got) != 5 || got[0].ID != "a0041" {
 			t.Errorf("blank query = %+v", got)
 		}
 	})

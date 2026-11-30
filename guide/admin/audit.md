@@ -36,7 +36,7 @@ One row is one operation.
 | Actor | Who did it. An email address, or an outside MCP client, or the system itself (auto-stop and the like) |
 | Target | Which file, repository, session or member it was done to |
 
-- The screen shows at most the newest 200 rows. The search covers every record, so an older record is found too, and an empty result means no record matches. When more records match than fit, a note says that only the newest are shown; narrowing the search usually brings up older ones
+- The screen shows at most the newest 200 rows. The search covers every record, so an older record is found too, and an empty result means no record matches. When more records match than fit, a note says that only the newest are shown; narrowing the search may bring up older ones
 - It does not refresh by itself. Press the refresh button to see the latest
 - The detail of a result (what was removed, the error) is not on the screen. The `tail_audit` tool, from an MCP client connected as a tenant administrator, reads up to 500 rows with their details
 

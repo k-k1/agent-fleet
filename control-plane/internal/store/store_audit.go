@@ -2,10 +2,7 @@ package store
 
 import (
 	"context"
-	"database/sql/driver"
 	"strings"
-
-	"modernc.org/sqlite"
 )
 
 // AuditLog records one administrative action (docs/decisions/0006, P3-6).
@@ -29,32 +26,6 @@ type AuditStore interface {
 	SearchAuditByTenant(ctx context.Context, tenantID, query string, limit int) ([]AuditLog, error)
 }
 
-// SQLite's built-in LOWER only folds ASCII, so "ÅNGSTRÖM" would not find "Ångström" there;
-// Postgres folds Unicode itself. audit search therefore applies one fold function per dialect
-// to the column AND the term, so both sides always follow the same rule.
-func init() {
-	err := sqlite.RegisterDeterministicScalarFunction("af_fold", 1,
-		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-			switch v := args[0].(type) {
-			case string:
-				return strings.ToLower(v), nil
-			case []byte:
-				return strings.ToLower(string(v)), nil
-			}
-			return args[0], nil
-		})
-	if err != nil {
-		panic("store: register af_fold: " + err.Error())
-	}
-}
-
-func (s *SQL) auditFold() string {
-	if s.dialect == "postgres" {
-		return "LOWER"
-	}
-	return "af_fold"
-}
-
 // auditLikeEscape makes s a literal inside a LIKE pattern (escape character '!').
 var auditLikeEscape = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 
@@ -72,11 +43,20 @@ func (s *SQL) ListAuditByTenant(ctx context.Context, tenantID string, limit int)
 
 // SearchAuditByTenant returns the newest limit rows whose action, target, actor id, actor
 // email or tenant slug contains query (case-insensitive; "" matches every row). The filter
-// runs in SQL, before LIMIT: filtering the newest N rows afterwards would answer "none" for
-// an action that is older than those N rows.
+// runs before the limit: filtering the newest N rows afterwards would answer "none" for an
+// action that is older than those N rows.
+//
+// An ASCII query is matched in SQL (LOWER of an ASCII term is the same in every dialect,
+// collation and locale). A query with any other character is matched in Go by auditFold,
+// because the database's own LOWER cannot be relied on there: SQLite folds only ASCII, and
+// Postgres follows the database's LC_CTYPE (a C-locale database folds only ASCII).
 func (s *SQL) SearchAuditByTenant(ctx context.Context, tenantID, query string, limit int) ([]AuditLog, error) {
 	if limit <= 0 {
 		limit = 100
+	}
+	query = strings.TrimSpace(query)
+	if !auditASCII(query) {
+		return s.searchAuditFolded(ctx, tenantID, query, limit)
 	}
 	// tenantID=="" spans every tenant (super_admin, deployment-wide view); a set
 	// tenantID scopes to that tenant only.
@@ -86,14 +66,13 @@ func (s *SQL) SearchAuditByTenant(ctx context.Context, tenantID, query string, l
 		q += ` AND tenant_id=?`
 		args = append(args, tenantID)
 	}
-	if query = strings.TrimSpace(query); query != "" {
-		f := s.auditFold()
-		pat := "%" + auditLikeEscape.Replace(query) + "%"
-		q += ` AND (` + f + `(action) LIKE ` + f + `(?) ESCAPE '!'
-		    OR ` + f + `(target) LIKE ` + f + `(?) ESCAPE '!'
-		    OR ` + f + `(actor_id) LIKE ` + f + `(?) ESCAPE '!'
-		    OR actor_id IN (SELECT id FROM identity WHERE ` + f + `(email) LIKE ` + f + `(?) ESCAPE '!')
-		    OR tenant_id IN (SELECT id FROM tenant WHERE ` + f + `(slug) LIKE ` + f + `(?) ESCAPE '!'))`
+	if query != "" {
+		pat := "%" + auditLikeEscape.Replace(strings.ToLower(query)) + "%"
+		q += ` AND (LOWER(action) LIKE ? ESCAPE '!'
+		    OR LOWER(target) LIKE ? ESCAPE '!'
+		    OR LOWER(actor_id) LIKE ? ESCAPE '!'
+		    OR actor_id IN (SELECT id FROM identity WHERE LOWER(email) LIKE ? ESCAPE '!')
+		    OR tenant_id IN (SELECT id FROM tenant WHERE LOWER(slug) LIKE ? ESCAPE '!'))`
 		args = append(args, pat, pat, pat, pat, pat)
 	}
 	q += ` ORDER BY at DESC, id DESC LIMIT ?`
@@ -111,6 +90,63 @@ func (s *SQL) SearchAuditByTenant(ctx context.Context, tenantID, query string, l
 			return nil, err
 		}
 		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func auditASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+// auditFold is the case rule of the non-ASCII search path: Unicode lower-casing with the
+// two Greek sigmas equal, because strings.ToLower maps a capital sigma to σ everywhere while
+// JavaScript's toLowerCase (what the old browser filter used) writes ς at a word end.
+func auditFold(s string) string {
+	return strings.ToLower(strings.ReplaceAll(s, "ς", "σ"))
+}
+
+// searchAuditFolded reads the ledger newest first and keeps the first limit rows that match,
+// so a term that occurs often stops early and a rare one reads the whole scope.
+func (s *SQL) searchAuditFolded(ctx context.Context, tenantID, query string, limit int) ([]AuditLog, error) {
+	q := `SELECT a.id, a.tenant_id, a.actor_kind, a.actor_id, a.action, a.target, a.detail, a.at, a.http_status,
+	             COALESCE(i.email, ''), COALESCE(t.slug, '')
+	      FROM audit_log a
+	      LEFT JOIN identity i ON i.id = a.actor_id
+	      LEFT JOIN tenant t ON t.id = a.tenant_id`
+	args := []any{}
+	if tenantID != "" {
+		q += ` WHERE a.tenant_id=?`
+		args = append(args, tenantID)
+	}
+	q += ` ORDER BY a.at DESC, a.id DESC`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	needle := auditFold(query)
+	var out []AuditLog
+	for rows.Next() {
+		var a AuditLog
+		var email, slug string
+		if err := rows.Scan(&a.ID, &a.TenantID, &a.ActorKind, &a.ActorID,
+			&a.Action, &a.Target, &a.Detail, &a.At, &a.HTTPStatus, &email, &slug); err != nil {
+			return nil, err
+		}
+		for _, f := range []string{a.Action, a.Target, a.ActorID, email, slug} {
+			if strings.Contains(auditFold(f), needle) {
+				out = append(out, a)
+				break
+			}
+		}
+		if len(out) == limit {
+			break
+		}
 	}
 	return out, rows.Err()
 }
