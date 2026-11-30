@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
@@ -533,5 +534,36 @@ func TestPlaceOfDotDotOverALinkInsideACopy(t *testing.T) {
 	}
 	if got := PlaceOf(filepath.Join(a, "src", "x") + "/../.."); got.Kind != session.PlaceOther {
 		t.Errorf("a .. over a missing component: %+v", got)
+	}
+}
+
+// A worktree under ~/repos whose main copy is elsewhere has no parent to name, so deciding it
+// must not run git at all: its answer would be discarded, and a slow main copy would cost the
+// create git's timeout. The control (main under ~/repos) proves the counter does see the run.
+func TestPlaceOfSkipsGitForAMainCopyOutsideRepos(t *testing.T) {
+	isolateAgentState(t)
+	repos := filepath.Join(homeDir(), "repos")
+	outside := filepath.Join(homeDir(), "elsewhere", "app")
+	gitInit(t, outside)
+	placeWorktree(t, outside, filepath.Join(repos, "stray"), "stray")
+	gitInit(t, filepath.Join(repos, "app"))
+	placeWorktree(t, filepath.Join(repos, "app"), filepath.Join(repos, "wt"), "wt")
+
+	before := gitx.SpawnCount()
+	got := PlaceOf(filepath.Join(repos, "stray"))
+	if n := gitx.SpawnCount() - before; n != 0 {
+		t.Errorf("PlaceOf spawned %d git processes for a main copy outside ~/repos, want 0", n)
+	}
+	if *got != (session.Place{Kind: session.PlaceWorktree, ID: "stray"}) {
+		t.Errorf("PlaceOf = %+v, want a worktree with no parent", got)
+	}
+
+	before = gitx.SpawnCount()
+	got = PlaceOf(filepath.Join(repos, "wt"))
+	if n := gitx.SpawnCount() - before; n == 0 {
+		t.Error("PlaceOf spawned no git process for a main copy under ~/repos: the counter does not see the confirmation")
+	}
+	if *got != (session.Place{Kind: session.PlaceWorktree, ID: "wt", Parent: "app"}) {
+		t.Errorf("PlaceOf = %+v, want worktree wt of app", got)
 	}
 }
