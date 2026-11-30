@@ -2454,6 +2454,17 @@ export function memoryGuideLint(locale, scope) {
         { term: "cart session v1", kind: "superseded-adr", evidence: "ADR 12: Status: Superseded by ADR 31", memories: ["cart-session-cookie"] },
       ],
     },
+    // One memory superseded by a repository document whose file was renamed since.
+    documents: {
+      checked: 2,
+      findings: [
+        {
+          memory: "release-branch-naming", revision: 2, problem: "renamed", path: "docs/release-process.md", headingFound: true,
+          commit: "9d3e7a1c5b20",
+          target: { repo: "github.com/example/webshop", path: "docs/releases.md", heading: "Branch naming", commit: "4f2a9c1e8b37" },
+        },
+      ],
+    },
   };
 }
 // The tidy-up ran 5 hours ago (one a day, after 15 idle minutes), queued two proposals and left one
