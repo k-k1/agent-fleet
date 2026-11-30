@@ -95,6 +95,11 @@ export function StartHost() {
   // previous tenant.
   const sameScope = opening.scope === scope;
   const { tick: opened } = opening;
+  // A switch away drops the seed for good: switching back must not bring the old place back, so
+  // the snapshot is emptied rather than only hidden.
+  useEffect(() => {
+    setOpening((o) => (o.scope === scope ? o : { ...o, space: "", title: "", scope }));
+  }, [scope]);
   const seedSpace = sameScope ? opening.space : "";
   const openingTitle = sameScope ? opening.title : "";
   const openedRef = useRef(opened);

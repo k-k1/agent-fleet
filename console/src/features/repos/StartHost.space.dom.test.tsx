@@ -272,6 +272,21 @@ describe("Start hub — seeded by a session that runs in a space", () => {
     expect(chip().textContent).toContain(t("start.place_new_space"));
   });
 
+  it("does not bring a continuation's place back when the tenant switches away and back", async () => {
+    seedFromSpaceSession();
+    await openHub();
+    expect(chip().disabled).toBe(true);
+    await act(async () => {
+      useTenantStore.setState({ tenant: "other-tenant" });
+      useLaunchSeed.getState().clear();
+    });
+    await settle();
+    await act(async () => useTenantStore.setState({ tenant: "" }));
+    await settle();
+    expect(head(t("start.sec_repo")).disabled).toBe(false);
+    expect(chip().textContent).toContain(t("start.place_new_space"));
+  });
+
   it("keeps the place of the continuation: another space or a new one cannot be picked, even once that space is gone", async () => {
     seedFromSpaceSession();
     await openHub();
@@ -430,6 +445,28 @@ describe("Start hub — seeded by a session that runs in a space", () => {
       await settle();
       expect(useLaunchTarget.getState().target).toMatchObject({ name: "other" });
       expect(useLaunchSeed.getState().prompt).toBe("本文B");
+    });
+
+    it("keeps the replacing dialog locked while the older launch fails late", async () => {
+      let answerA!: (v: unknown) => void;
+      let answerB!: (v: unknown) => void;
+      await startA((r) => (answerA = r));
+      await openB();
+      apiPost.mockImplementationOnce((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (answerB = r)) : Promise.resolve({})));
+      await act(async () => {
+        lastBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      });
+      await settle();
+      expect(createCalls()).toHaveLength(2); // B is in flight too
+      await act(async () => answerA({ error: { code: "runtime_failed", message: "boom" } }));
+      await settle();
+      await act(async () => {
+        lastBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      });
+      await settle();
+      expect(createCalls()).toHaveLength(2); // still locked: no second send of B
+      await act(async () => answerB({ name: "space-B" }));
+      await settle();
     });
 
     it("keeps the hub under a dialog opened from it when the older launch succeeds late", async () => {

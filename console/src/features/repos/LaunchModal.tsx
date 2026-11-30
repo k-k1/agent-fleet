@@ -285,7 +285,9 @@ export function LaunchModal(props: LaunchModalProps) {
   // lock the new form nor, when it answers, unlock it.
   const [busyOf, setBusyOf] = useState({ target: "", on: false });
   const busy = busyOf.on && busyOf.target === target;
-  const setBusy = useCallback((on: boolean) => setBusyOf({ target, on }), [target]);
+  // Only the form that holds the lock releases it: a replaced form's launch that fails late must
+  // not unlock the form that replaced it.
+  const setBusy = useCallback((on: boolean) => setBusyOf((cur) => (on ? { target, on } : cur.target === target ? { target, on } : cur)), [target]);
   return (
     <Modal
       title={
