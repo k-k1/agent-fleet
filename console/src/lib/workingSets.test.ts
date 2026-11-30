@@ -8,6 +8,7 @@ import {
   noteRepoOf,
   repoInSet,
   folderInSet,
+  repoAtTarget,
   sessionInSet,
   convInSet,
   scheduleInSet,
@@ -192,5 +193,42 @@ describe("folderInSet / a listed worktree without a parent", () => {
     expect(scheduleInSet(w, { id: "x", reuse_target: "s1" }, ctx)).toBe(false);
     expect(scheduleInSet(set({ repos: ["app@topic"] }), { id: "x", repo: "/home/dev/repos/app@topic" }, ctx)).toBe(true);
     expect(scheduleInSet(w, { id: "x", repo: "/home/dev/repos/app@topic" })).toBe(true); // no list: prefix guess
+  });
+});
+
+describe("a parentless worktree assigned by its own name without the list", () => {
+  const w = set({ repos: ["app@topic"] });
+
+  it("keeps a member by its exact folder name when no row is known, with the prefix as the fallback", () => {
+    expect(folderInSet(w, "app@topic")).toBe(true);
+    expect(folderInSet(w, "app@other")).toBe(false);
+    expect(folderInSet(set({ repos: ["app"] }), "app@topic")).toBe(true);
+    // a session with no stored place and no list (stopped workspace history)
+    expect(sessionInSet(w, sess({ repo: "app@topic" }))).toBe(true);
+    expect(sessionInSet(set({ repos: ["app"] }), sess({ repo: "app@topic" }))).toBe(true);
+    expect(sessionInSet(w, sess({ repo: "app@other" }))).toBe(false);
+    // a schedule's launch target with an empty list
+    expect(scheduleInSet(w, { id: "x", repo: "/home/dev/repos/app@topic" }, { repoOfFolder: () => undefined })).toBe(true);
+  });
+});
+
+describe("repoAtTarget", () => {
+  const repos = [
+    { name: "app@topic", path: "/home/dev/repos/app@topic", worktree: true, parent: "vendor" },
+    { name: "vendor", path: "/home/dev/repos/vendor" },
+  ];
+  it("takes a row by name for a bare folder and by its own path for an absolute target", () => {
+    expect(repoAtTarget(repos, "app@topic")?.parent).toBe("vendor");
+    expect(repoAtTarget(repos, "app@topic", "app@topic")?.parent).toBe("vendor");
+    expect(repoAtTarget(repos, "app@topic", "/home/dev/repos/app@topic/")?.parent).toBe("vendor");
+    expect(repoAtTarget(repos, "app@topic", "/home/dev/elsewhere/app@topic")).toBeUndefined();
+    expect(repoAtTarget(repos, "nope", "/x/nope")).toBeUndefined();
+  });
+
+  it("does not hand a same-named directory elsewhere the row's parent", () => {
+    const w = set({ repos: ["vendor"] });
+    const ctx = { repoOfFolder: (f: string, t?: string) => repoAtTarget(repos, f, t) };
+    expect(scheduleInSet(w, { id: "x", repo: "/home/dev/repos/app@topic" }, ctx)).toBe(true);
+    expect(scheduleInSet(w, { id: "x", repo: "/home/dev/elsewhere/app@topic" }, ctx)).toBe(false);
   });
 });

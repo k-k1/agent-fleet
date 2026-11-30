@@ -59,6 +59,7 @@ import {
   workingSetList,
   toggleWorkingSetMember,
   scheduleInSet,
+  repoAtTarget,
 } from "../../lib/workingSetsStore.ts";
 import type { WorkingSet, ScheduleSetContext } from "../../lib/workingSetsStore.ts";
 import { useReposStore } from "../repos/store.ts";
@@ -487,7 +488,7 @@ export const SchedulesSection = memo(function SchedulesSection() {
         const x = sessions.find((ss) => ss.name === name);
         return x ? sessionFolder(x) : undefined;
       },
-      repoOfFolder: (folder) => repos.find((r) => r.name === folder),
+      repoOfFolder: (folder, target) => repoAtTarget(repos, folder, target),
     }),
     [convs, sessions, repos],
   );

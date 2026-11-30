@@ -5,8 +5,9 @@
 // the row menus and the rail-top switcher.
 //
 // Membership rules (docs/log/52 §1):
-// - a base clone belongs by its FOLDER NAME; its worktrees follow the base
-//   (worktrees are never assigned individually);
+// - a base clone belongs by its FOLDER NAME; its worktrees follow the base. A worktree the
+//   Agent lists without a parent (it could not settle the parent copy's folder) is assigned by
+//   its own folder name instead;
 // - a session inherits its working copy's membership (sessionFolder → base);
 //   repo-less sessions (shell/ssm, or one whose repo is gone) are assigned
 //   directly by session name;
@@ -25,7 +26,8 @@ export interface WorkingSet {
   /** Immutable id ("w" + 6 chars), minted at creation — renames don't move members. */
   id: string;
   name: string;
-  /** Base-clone folder names (~/repos/<name>). Worktrees follow their base. */
+  /** Base-clone folder names (~/repos/<name>). A worktree follows its parent; one listed without
+   * a parent is named here by its own folder. */
   repos: string[];
   /** Conversation ids (UUID). */
   convs: string[];
@@ -106,15 +108,26 @@ export function noteRepoOf(r: Pick<Repo, "name" | "worktree" | "parent">): strin
 }
 
 /** Is a working-copy folder in the set? A folder the list knows is judged as its row is
- * (repoInSet); one it does not know (the list not loaded, a copy that is gone, a path with no
- * row) goes by its "<base>@" prefix. */
+ * (repoInSet). One it does not know (the list not loaded or empty while the workspace is stopped,
+ * a copy that is gone, a path with no row) is a member by its own name (a parentless worktree
+ * assigned from its row menu) or, failing that, by its "<base>@" prefix. */
 export function folderInSet(
   set: WorkingSet,
   folder: string,
   repoOf?: (folder: string) => Pick<Repo, "name" | "worktree" | "parent"> | undefined,
 ): boolean {
   const repo = repoOf?.(folder);
-  return repo ? repoInSet(set, repo) : set.repos.includes(folderBase(folder));
+  return repo ? repoInSet(set, repo) : set.repos.includes(folder) || set.repos.includes(folderBase(folder));
+}
+
+/** The list row a schedule's launch target names. The CP holds the target as the path it was
+ * given, so a path must be the row's own path: a same-named directory elsewhere is not that row
+ * and must not inherit its parent. A bare folder name matches by name. */
+export function repoAtTarget<R extends Pick<Repo, "name" | "path">>(repos: readonly R[], folder: string, target?: string): R | undefined {
+  const r = repos.find((x) => x.name === folder);
+  if (!r || !target || !target.includes("/") || !r.path) return r;
+  const trim = (p: string) => p.replace(/\/+$/, "");
+  return trim(target) === trim(r.path) ? r : undefined;
 }
 
 export function repoInSet(set: WorkingSet, r: Pick<Repo, "name" | "worktree" | "parent">): boolean {
@@ -125,13 +138,13 @@ export function repoInSet(set: WorkingSet, r: Pick<Repo, "name" | "worktree" | "
  * working copy's membership — resolved without the repo list, so this also works while
  * the list is unavailable (stopped WS) or the repo was deleted: by the stored place (a
  * worktree belongs to the parent it names, any other copy to itself, as repoBaseName
- * judges a listed row), and on a row without one by the folder name. */
+ * judges a listed row), and on a row without one by the folder name (its own, then its "<base>@" prefix). */
 export function sessionInSet(set: WorkingSet, s: Session): boolean {
   if (set.sessions.includes(s.name)) return true;
   const folder = sessionFolder(s);
   if (!folder) return false;
   if (s.place) return set.repos.includes((s.place.kind === "worktree" && s.place.parent) || folder);
-  return set.repos.includes(folderBase(folder));
+  return set.repos.includes(folder) || set.repos.includes(folderBase(folder));
 }
 
 /** Is a session in the set, judged the way the Sessions tree places its row: a row with a stored
@@ -189,7 +202,7 @@ export interface ScheduleSetContext {
   folderOfSession?: (name: string) => string | undefined;
   /** Working-copy folder → its row in the repo list. Without it a launch target goes by its
    * "<base>@" prefix, which names the wrong clone for a listed worktree that has no parent. */
-  repoOfFolder?: (folder: string) => Pick<Repo, "name" | "worktree" | "parent"> | undefined;
+  repoOfFolder?: (folder: string, target?: string) => Pick<Repo, "name" | "worktree" | "parent"> | undefined;
 }
 
 const CONV_SLUG_RE = /^a[a-z2-7]{6}$/;
@@ -201,8 +214,9 @@ export function scheduleInSet(set: WorkingSet, s: ScheduleLike, ctx: ScheduleSet
   // first and then to its base clone. A worktree target ("<base>@<slug>", the
   // usual case since the operator picks a worktree's own list_repos path) thus
   // inherits its base repo's membership, exactly as sessionInSet does.
-  const folder = folderNameOf(s.worktree || s.repo || "");
-  if (folder && folderInSet(set, folder, ctx.repoOfFolder)) return true;
+  const target = s.worktree || s.repo || "";
+  const folder = folderNameOf(target);
+  if (folder && folderInSet(set, folder, (f) => ctx.repoOfFolder?.(f, target))) return true;
   // The conversation that authored it — a schedule created from a group's
   // operator chat follows that chat (the schedules' analog of auto-add: there is
   // no Console creation seam to hook, the operator creates them via MCP).
