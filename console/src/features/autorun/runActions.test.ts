@@ -289,6 +289,35 @@ describe("planClearFinished", () => {
       expect(guess.archive).toEqual([]);
     });
 
+    it("makes the root's copy wait for a reviewer's copy that needs review", () => {
+      const t = [...tree, sess("rv", { origin: "session", originSession: "r", alive: false, repo: "base@wip-b", createdAt: "2026-11-02T00:00:00Z" })];
+      const rp = [...wt({ integration: integ("unmerged", 4) }), { name: "base@wip-b", worktree: true, parent: "base", createdBy: "rv", dirty: true }];
+      const p = planClearFinished(runsOf(t, ["r"]), t, rp);
+      expect([...p.holds]).toEqual([["base@wip-a", ["base@wip-b"]]]);
+    });
+
+    // The reviewer's copy can go while the root stays in a base clone or home: archiving a
+    // descendant leaves its ancestor listed, and the next clear takes the root.
+    it("offers a reviewer's copy while the root lives outside any worktree", () => {
+      for (const where of [{ repo: "base" }, { repo: undefined, dir: "/home/dev", place: { kind: "home" as const } }]) {
+        const t = [
+          sess("r", { origin: "queue", alive: false, createdAt: "2026-11-01T00:00:00Z", ...where }),
+          sess("rv", { origin: "session", originSession: "r", alive: false, repo: "base@wip-b", createdAt: "2026-11-02T00:00:00Z" }),
+        ];
+        const rp: Repo[] = [{ name: "base" }, { name: "base@wip-b", worktree: true, parent: "base", createdBy: "rv" }];
+        const p = planClearFinished(runsOf(t, ["r"]), t, rp);
+        expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-b"]);
+        expect(p.archive).toEqual([]);
+        expect(p.holds.size).toBe(0);
+      }
+    });
+
+    it("plans nothing before the repository list has loaded, place or no place", () => {
+      const p = planClearFinished(runsOf(tree, ["r"]), tree, [], false);
+      expect(p.nodes).toEqual([]);
+      expect(p.archive).toEqual([]);
+    });
+
     it("archives nothing in a worktree the repository list does not know yet", () => {
       const inWt = tree.map((s) => ({ ...s, place: { kind: "worktree" as const, id: "base@wip-a", parent: "base" } }));
       for (const rp of [[], [{ name: "base" }]] as Repo[][]) {

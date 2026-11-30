@@ -112,7 +112,11 @@ export function planClearFinished(
   runs: RunRow[],
   sessions: Session[],
   repos: Repo[],
-): { archive: Session[][]; nodes: RepoTreeNode[] } {
+  reposLoaded = true,
+): { archive: Session[][]; nodes: RepoTreeNode[]; holds: Map<string, string[]> } {
+  // Before the first repository list nothing can tell a session's copy from a base clone, and a
+  // session with no place recorded names its copy only by folder: hold everything.
+  if (!reposLoaded) return { archive: [], nodes: [], holds: new Map() };
   const fresh = new Map(sessions.map((s) => [s.name, s]));
   const ended = runs.filter((r) => r.state === "ended");
   const ownedBy = (r: RunRow) => runSessions(r).flatMap((s) => fresh.get(s.name) ?? []);
@@ -165,20 +169,45 @@ export function planClearFinished(
     })
     .filter((g) => g.length > 0);
   // Decided from the plan, not from a re-read after the archive: the dialog opens before the
-  // archive of the sessions outside the copies has run. A run's sessions in its other offered
-  // copies count as gone while those copies stay in the plan, so a root and a reviewer in
-  // worktrees of their own are offered together; dropping one copy re-checks the rest.
+  // archive of the sessions outside the copies has run. Deleting a copy archives its sessions, so
+  // it is offered only when nothing they started would stay listed outside it: a session started
+  // from one in the copy, neither planned for archive nor in another offered copy. An ancestor
+  // that stays is fine (the next clear takes it). A descendant in another offered copy makes this
+  // copy wait for that one in the dialog (`holds`); dropping a copy re-checks the rest.
   const planned = new Set(archive.flat().map((s) => s.name));
+  const byName = new Map(sessions.map((s) => [s.name, s]));
+  const ancestorIn = (s: Session, folder: string): boolean => {
+    const seen = new Set<string>();
+    for (let c = s.originSession ? byName.get(s.originSession) : undefined; c && !seen.has(c.name); c = c.originSession ? byName.get(c.originSession) : undefined) {
+      seen.add(c.name);
+      if (sessionFolder(c) === folder) return true;
+    }
+    return false;
+  };
   let heads = offeredWts;
   for (;;) {
     const folders = new Set(heads.map((wt) => wt.repo.name));
-    const gone = new Set([...planned, ...sessions.filter((s) => folders.has(sessionFolder(s))).map((s) => s.name)]);
-    const next = heads.filter((wt) => !leavesRunSessions(wt.repo.name, sessions, gone));
+    const next = heads.filter(
+      (wt) =>
+        !sessions.some(
+          (t) => sessionFolder(t) !== wt.repo.name && !planned.has(t.name) && !folders.has(sessionFolder(t)) && ancestorIn(t, wt.repo.name),
+        ),
+    );
     if (next.length === heads.length) break;
     heads = next;
   }
+  const folders = new Set(heads.map((wt) => wt.repo.name));
+  const holds = new Map<string, string[]>();
+  for (const wt of heads) {
+    const deps = new Set<string>();
+    for (const t of sessions) {
+      const f = sessionFolder(t);
+      if (f !== wt.repo.name && folders.has(f) && ancestorIn(t, wt.repo.name)) deps.add(f);
+    }
+    if (deps.size > 0) holds.set(wt.repo.name, [...deps]);
+  }
   // Siblings, not a tree: the delete dialog plans each at depth 0 rather than nesting them under the first.
-  return { archive, nodes: heads };
+  return { archive, nodes: heads, holds };
 }
 
 /** The names above `name` in its run (its parent, that one's parent, ...), for skipping the

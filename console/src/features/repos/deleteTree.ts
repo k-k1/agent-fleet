@@ -277,6 +277,58 @@ export async function runPool<T>(items: T[], limit: number, fn: (item: T) => Pro
   await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
 }
 
+/** Rows that must not go because a row they depend on stays: `holds` maps a copy to the copies
+ *  that have to go with it (Clear finished runs: the copies holding sessions a run started from
+ *  this one). Deleting the copy archives its sessions, and a session archived while one it started
+ *  stays in a kept copy leaves that one unreachable from its run. A dependency stays when it is
+ *  not selected, blocked, or itself held, so this runs to a fixpoint. Depends on the SELECTION. */
+export function heldByDependents(
+  plans: CopyPlan[],
+  selected: ReadonlySet<string>,
+  holds: ReadonlyMap<string, readonly string[]>,
+  withStop = false,
+): Set<string> {
+  const byName = new Map(plans.map((p) => [p.repo.name, p]));
+  const goes = (name: string) => {
+    const p = byName.get(name);
+    return !!p && selected.has(name) && effectiveGrade(p, withStop) !== "blocked";
+  };
+  const held = new Set<string>();
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [name, deps] of holds) {
+      if (held.has(name) || !goes(name)) continue;
+      if (deps.some((d) => !goes(d) || held.has(d))) {
+        held.add(name);
+        changed = true;
+      }
+    }
+  }
+  return held;
+}
+
+/** `order` cut into levels by `holds`: a copy comes after every copy it depends on, so its delete
+ *  can check that they went first. Rows outside `holds` are level 0. */
+export function holdLevels(order: CopyPlan[], holds: ReadonlyMap<string, readonly string[]>): CopyPlan[][] {
+  const level = new Map<string, number>();
+  const of = (name: string, seen: Set<string>): number => {
+    const known = level.get(name);
+    if (known !== undefined) return known;
+    if (seen.has(name)) return 0;
+    seen.add(name);
+    const deps = holds.get(name) ?? [];
+    const l = deps.length === 0 ? 0 : 1 + Math.max(...deps.map((d) => of(d, seen)));
+    level.set(name, l);
+    return l;
+  };
+  const out: CopyPlan[][] = [];
+  for (const p of order) {
+    const l = of(p.repo.name, new Set());
+    (out[l] ??= []).push(p);
+  }
+  return out.filter((rows) => rows.length > 0);
+}
+
 /** A base clone cannot go while any linked worktree of it survives — the Agent answers
  *  has_worktrees, and no force flag passes it. The rail nests a base's whole group under
  *  it, so "every other row in this plan is going too" is exactly the condition. It depends

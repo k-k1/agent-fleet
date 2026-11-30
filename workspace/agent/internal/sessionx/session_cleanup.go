@@ -259,11 +259,7 @@ func HandleSessionsCleanup(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		liveCount := len(LiveSessionsInDir(dir))
-		st, _ := gitx.GitStatus(dir)
-		relation := ""
-		if parent := gitx.WorktreeParent(dir); parent != "" {
-			relation = gitx.GitWorktreeIntegration(parent, dir, gitx.GitCurrentBranch(parent)).Relation
-		}
+		st, pushed, relation := worktreeGitFacts(dir)
 		// Deleting a worktree that holds a deletion-locked session (stopped and archived
 		// ones count) is refused with 403 too, so the same check handleDeleteRepo uses
 		// (LockedSessionsInDir) marks it keep first.
@@ -271,7 +267,7 @@ func HandleSessionsCleanup(w http.ResponseWriter, r *http.Request) {
 		action, safety, reasonKey := classifyWorktreeCleanup(worktreeFacts{
 			locked: RepoLocked(dir), lockedSessions: lockedSess, liveCount: liveCount,
 			sessions: len(sessionsInDir(metas, func(session.Meta) bool { return true }, dir)),
-			ahead:    st.Ahead, dirty: st.Dirty, pushed: gitx.HeadOnRemote(dir), relation: relation,
+			ahead:    st.Ahead, dirty: st.Dirty, pushed: pushed, relation: relation,
 		})
 		out = append(out, cleanupCandidate{
 			Type: "worktree", Action: action, ID: e.Name(), Path: dir, Repo: e.Name(), Branch: st.Branch,
@@ -371,4 +367,19 @@ func cacheReason(found CacheOrphans) string {
 		return cleanReasonCachePartial
 	}
 	return cleanReasonCacheOrphan
+}
+
+// worktreeGitFacts reads what the cleanup grades a worktree on. A status that cannot be read
+// (a broken index, a git that failed) answers no evidence at all: zero dirty and ahead from a
+// failed read are not "clean", so neither the parent nor the remote may then vouch for it, and
+// the worktree falls through to review.
+func worktreeGitFacts(dir string) (st gitx.RepoStatus, pushed bool, relation string) {
+	st, err := gitx.GitStatus(dir)
+	if err != nil {
+		return st, false, ""
+	}
+	if parent := gitx.WorktreeParent(dir); parent != "" {
+		relation = gitx.GitWorktreeIntegration(parent, dir, gitx.GitCurrentBranch(parent)).Relation
+	}
+	return st, gitx.HeadOnRemote(dir), relation
 }

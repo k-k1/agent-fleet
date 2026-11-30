@@ -426,6 +426,7 @@ export const repos = {
   "rp.del.why_unknown": "親との関係を判定できませんでした",
   "rp.del.why_pushed": "コミットはすべてリモートにあります（削除はごみ箱から戻せます）",
   "rp.del.why_base_has_wt": "下の作業コピーを 1 つでも残すあいだは削除できません",
+  "rp.del.why_dependents_kept": "この実行がここから始めたセッションのある作業コピーを残すあいだは削除できません",
   "rp.del.sessions_n": "セッション {count} 件",
   "rp.del.sessions_n_alive": "セッション {count} 件（稼働 {alive}）",
   "rp.del.no_sessions": "セッションなし",

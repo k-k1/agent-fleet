@@ -59,6 +59,7 @@ beforeEach(async () => {
   rawCall.mockImplementation(archiveLands);
   useReposStore.setState({
     repos: [{ name: "base" }, { name: "base@wip-a", worktree: true, parent: "base" }, { name: "base@wip-o", worktree: true, parent: "base" }],
+    loaded: true,
   } as never);
   useSessionsStore.setState({
     sessions: [

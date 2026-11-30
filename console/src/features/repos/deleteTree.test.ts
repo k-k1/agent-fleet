@@ -11,6 +11,8 @@ import {
   runPool,
   baseBlockedByWorktrees,
   effectiveGrade,
+  heldByDependents,
+  holdLevels,
   sessionsToClear,
   stopUnblocks,
   stoppableSessions,
@@ -350,5 +352,34 @@ describe("a session the Agent now places in another copy", () => {
     const [p] = planTree(node(a), [here, moved, unknown]);
     expect(p.sessions.map((s) => s.name).sort()).toEqual(["here", "unknown"]);
     expect(sessionsToClear(p, true).archive.map((s) => s.name).sort()).toEqual(["here", "unknown"]);
+  });
+});
+
+describe("copies held by the copies they depend on", () => {
+  const plans = () => [
+    ...planTree(node(repo("app@a")), []),
+    ...planTree(node(repo("app@b", { integration: { relation: "unmerged", targetUnique: 0, worktreeUnique: 2 } })), []),
+    ...planTree(node(repo("app@c")), []),
+  ];
+  const holds = new Map([
+    ["app@a", ["app@b"]],
+    ["app@b", ["app@c"]],
+  ]);
+
+  it("holds a copy whose dependency is unticked, blocked, or held itself", () => {
+    const ps = plans();
+    // As the dialog opens: b (review) is unticked, so a waits; c is ticked and goes.
+    expect([...heldByDependents(ps, defaultSelection(ps), holds)]).toEqual(["app@a"]);
+    expect(heldByDependents(ps, new Set(["app@a", "app@b", "app@c"]), holds).size).toBe(0);
+    // c unticked holds b, and through b, a.
+    expect([...heldByDependents(ps, new Set(["app@a", "app@b"]), holds)].sort()).toEqual(["app@a", "app@b"]);
+    const locked = [ps[0], { ...ps[1], grade: "blocked" as const, stoppedGrade: "blocked" as const }, ps[2]];
+    expect([...heldByDependents(locked, new Set(["app@a", "app@b", "app@c"]), holds)]).toEqual(["app@a"]);
+  });
+
+  it("orders a copy after the copies it depends on", () => {
+    const ps = plans();
+    expect(holdLevels(ps, holds).map((l) => l.map((p) => p.repo.name))).toEqual([["app@c"], ["app@b"], ["app@a"]]);
+    expect(holdLevels(ps, new Map()).map((l) => l.length)).toEqual([3]);
   });
 });

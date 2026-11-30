@@ -1,6 +1,9 @@
 package sessionx
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -125,5 +128,48 @@ func TestAStoppedSessionWhosePRsAllMergedSaysSoButStaysReview(t *testing.T) {
 	}
 	if reasonKey := cleanupReasonText(cleanReasonPRsMerged); reasonKey == cleanReasonPRsMerged {
 		t.Fatal("no source-language sentence for prs_merged")
+	}
+}
+
+// A worktree whose status cannot be read gives no evidence: the zeros of a failed read must not
+// pass for "clean", whatever the remote or the parent would vouch for.
+func TestWorktreeGitFactsUnreadableStatus(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	app := filepath.Join(home, "repos", "app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g := func(dir string, args ...string) {
+		mustGit(t, dir, append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+	}
+	g(app, "init", "-b", "main")
+	g(app, "commit", "--allow-empty", "-m", "first")
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	g(app, "init", "--bare", bare)
+	g(app, "remote", "add", "origin", bare)
+	g(app, "push", "-u", "origin", "main")
+	wt := filepath.Join(home, "repos", "app@wt")
+	g(app, "worktree", "add", "-b", "temp/wt", wt)
+	g(wt, "commit", "--allow-empty", "-m", "on the branch")
+	g(wt, "push", "-u", "origin", "temp/wt")
+
+	if _, pushed, relation := worktreeGitFacts(wt); !pushed || relation != "unmerged" {
+		t.Fatalf("readable: pushed=%v relation=%q, want true/unmerged", pushed, relation)
+	}
+	if err := os.WriteFile(filepath.Join(app, ".git", "worktrees", "app@wt", "index"), []byte("not an index"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, pushed, relation := worktreeGitFacts(wt)
+	if pushed || relation != "" {
+		t.Fatalf("broken index: pushed=%v relation=%q, want false and no relation", pushed, relation)
+	}
+	_, safety, _ := classifyWorktreeCleanup(worktreeFacts{ahead: st.Ahead, dirty: st.Dirty, pushed: pushed, relation: relation})
+	if safety == "safe" {
+		t.Fatal("a worktree with an unreadable status was graded safe")
 	}
 }

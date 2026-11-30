@@ -53,7 +53,7 @@ const onClose = vi.fn();
 let root: Root | null = null;
 let host: HTMLDivElement;
 
-const render = async (n: RepoTreeNode | RepoTreeNode[], sessions: Session[]) => {
+const render = async (n: RepoTreeNode | RepoTreeNode[], sessions: Session[], holds?: Map<string, string[]>) => {
   // Tests that compare "without the tick" against "with it" render twice; both dialogs
   // portal to <body>, so leaving the first mounted would make every query read the wrong one.
   if (root) {
@@ -67,7 +67,7 @@ const render = async (n: RepoTreeNode | RepoTreeNode[], sessions: Session[]) => 
   await act(async () => {
     root!.render(
       <ToastProvider>
-        <DeleteCopyModal {...(Array.isArray(n) ? { nodes: n } : { node: n })} onClose={onClose} />
+        <DeleteCopyModal {...(Array.isArray(n) ? { nodes: n } : { node: n })} holds={holds} onClose={onClose} />
       </ToastProvider>,
     );
   });
@@ -271,6 +271,44 @@ describe("作業コピー削除モーダル", () => {
     await click(rowFor("app@a"));
     await click(runButton());
     expect(sent()).toEqual(["POST api/sessions/s2/archive", "DELETE api/repos/app%40b"]);
+  });
+
+  // Clear finished runs: the run's root in app@a, a reviewer it started in app@b. Deleting a
+  // while b stays would archive the root and strand the reviewer outside any run.
+  describe("a copy held by the copies it depends on", () => {
+    const holds = new Map([["app@a", ["app@b"]]]);
+    const unmerged = { relation: "unmerged" as const, targetUnique: 0, worktreeUnique: 3 };
+    const pair = () => [node(repo("app@a")), node(repo("app@b", { integration: unmerged }))];
+    const both = [sess("root", "app@a"), sess("rv", "app@b", { originSession: "root" })];
+
+    it("is not deleted while its dependency is left unticked, as it opens", async () => {
+      await render(pair(), both, holds);
+      expect(rowFor("app@a").disabled).toBe(true);
+      expect(runButton().disabled).toBe(true);
+    });
+
+    it("goes after its dependency once that is ticked", async () => {
+      await render(pair(), both, holds);
+      await click(rowFor("app@b"));
+      expect(rowFor("app@a").disabled).toBe(false);
+      await click(runButton());
+      expect(sent()).toEqual([
+        "POST api/sessions/rv/archive",
+        "DELETE api/repos/app%40b",
+        "POST api/sessions/root/archive",
+        "DELETE api/repos/app%40a",
+      ]);
+    });
+
+    it("stays, sessions and all, when the dependency's delete fails", async () => {
+      raw.mockImplementation((url: string, init: { method: string }) =>
+        Promise.resolve(init.method === "DELETE" && url.endsWith("app%40b") ? { ok: false, json: async () => ({ error: "nope" }) } : ok()),
+      );
+      await render(pair(), both, holds);
+      await click(rowFor("app@b"));
+      await click(runButton());
+      expect(sent()).toEqual(["POST api/sessions/rv/archive", "DELETE api/repos/app%40b"]);
+    });
   });
 
   it("a single entry in `nodes` keeps the single-copy wording", async () => {
