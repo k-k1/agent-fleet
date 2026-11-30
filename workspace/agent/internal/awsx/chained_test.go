@@ -370,6 +370,10 @@ func TestProfileLoginStateOfAChainFollowsItsSource(t *testing.T) {
 			t.Errorf("%s startUrl = %q, want %q", p.Name, p.StartURL, want[p.Name])
 		}
 	}
+	// The chain's row carries no key at all, not an empty one.
+	if n := strings.Count(rec.Body.String(), `"startUrl"`); n != 1 {
+		t.Errorf("startUrl appears %d times, want once (the SSO row): %s", n, rec.Body.String())
+	}
 	path := ssoCachePath("af-src")
 	os.MkdirAll(filepath.Dir(path), 0o700)
 	doc, _ := json.Marshal(map[string]string{"accessToken": "t", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "startUrl": "https://example.awsapps.com/start", "region": "ap-northeast-1"})
