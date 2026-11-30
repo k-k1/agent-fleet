@@ -1796,6 +1796,11 @@ func TestStreamDownDuringTheRetryKeepsThePrompt(t *testing.T) {
 		t.Fatalf("Send(peer): %v", err)
 	}
 	waitChan(t, respawn, "the replacement spawn")
+	// The replacement is spawned after Commit claimed the file, so it is gone here. Without this the
+	// file Send wrote could stand in for the one Requeue must write back.
+	if agents.HeldWaiting(f.h.name, heldID) {
+		t.Fatalf("held file for %s still present at the replacement spawn, want it claimed by Commit", heldID)
+	}
 	f.h.Down()()
 	close(release)
 	waitFor(t, "the prompt to go back", func() bool {
