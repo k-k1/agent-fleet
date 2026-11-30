@@ -477,7 +477,7 @@ function useRailBadges(onScreen: RailView | null, activeShown: boolean): Partial
   // subscription to the list itself would re-render the column each time.
   // Where a shell's notice leads depends on where its row is: the Terminal view lists it while the
   // workspace runs, and the Sessions view's history lists every session while it is stopped.
-  const unreadSessions = useNotificationStore((s) => hasUnreadSession(s.items, sessions, wset, !terminalsViewLive, shownSchedules));
+  const unreadSessions = useNotificationStore((s) => hasUnreadSession(s.items, sessions, wset, !terminalsViewLive, shownSchedules, reposForCount));
   const unreadTerminals = useNotificationStore((s) => terminalsViewLive && hasUnreadTerminal(s.items, sessions, reposForTerminals, wset));
   const unreadConversation = useNotificationStore((s) => hasUnreadConversation(s.items, wset));
   const payload = useWorkItemStore((s) => s.payload);

@@ -1,19 +1,19 @@
 // The pure side of "Add to auto-run" on a work item: which repository the picker starts on, which
 // categories it offers and in what order, and the note the Control Plane is asked to create. No
 // React, so the choices are testable without the dialog.
-import { repoBaseName } from "../../lib/workingSets.ts";
+import { noteRepoOf } from "../../lib/workingSets.ts";
 import type { Repo } from "../repos/store.ts";
 import type { Memo, MemoCategory, MemoInput, MemoQueue, MemoReference } from "../../types/memo.ts";
 
 /** The repository the picker starts on: the one a launch from this item would default to
  *  (`defaultRepo`, resolved by resolveLaunchRepo), as its PARENT repository when that is a
- *  worktree. Notes are filed per base repository, never under a worktree folder, so a worktree
+ *  worktree (left unchosen when the list names no parent: its folder prefix may be another clone). Notes are filed per base repository, never under a worktree folder, so a worktree
  *  name here would put the note in a bucket nobody looks in. "" = nothing resolved: the member
  *  chooses, as in the launch panel. */
 export function defaultMemoRepo(repos: readonly Repo[], defaultRepo: string): string {
   const hit = repos.find((r) => r.name === defaultRepo);
   if (!hit) return "";
-  const base = repoBaseName(hit);
+  const base = noteRepoOf(hit);
   return repos.some((r) => r.name === base && !r.worktree) ? base : "";
 }
 

@@ -46,7 +46,7 @@ import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { useReposStore } from "../repos/store.ts";
-import { repoBaseName } from "../../lib/workingSets.ts";
+import { noteRepoOf } from "../../lib/workingSets.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useDraft } from "../../lib/draft.ts";
@@ -186,7 +186,7 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   const [newCatRepo, setNewCatRepo] = useState("");
   const workRepos = useReposStore((st) => st.repos);
   // Worktree folders file under their base repo (as add_memo does), so offer each base once.
-  const repoChoices = useMemo(() => [...new Set(workRepos.map(repoBaseName))].sort(), [workRepos]);
+  const repoChoices = useMemo(() => [...new Set(workRepos.map(noteRepoOf).filter(Boolean))].sort(), [workRepos]);
   // A selection that left the list (repo removed, tenant switched) falls back to unfiled for good,
   // so the same name reappearing later is not picked up silently.
   useEffect(() => {

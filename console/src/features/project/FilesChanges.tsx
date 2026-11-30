@@ -25,7 +25,7 @@ import { REVALIDATE_GAP_MS } from "../files/refreshPolicy.ts";
 import { MiddleEllipsis } from "../files/MiddleEllipsis.tsx";
 import { useReposStore } from "../repos/store.ts";
 import { orderedRepos } from "../../lib/project.ts";
-import { useActiveWorkingSet, folderBase } from "../../lib/workingSetsStore.ts";
+import { useActiveWorkingSet, folderInSet } from "../../lib/workingSetsStore.ts";
 import { compareText } from "../../lib/intl.ts";
 import { WorkingCopyLabel } from "./WorkingCopyLabel.tsx";
 import { openFileDiff } from "../scm/open.ts";
@@ -220,8 +220,8 @@ export function FilesChanges() {
   if (!running) return <EmptyState icon="debug-disconnect" title={tr("pj.ws_stopped")} />;
   if (changes === null || loadedTenantRef.current !== tenant) return <EmptyState icon="loading" title={tr("pj.loading")} />;
   // Working sets (docs/log/52): keep only changes in the set's working copies —
-  // a worktree folder ("<base>@<slug>") resolves via its base prefix.
-  const scoped = wset ? changes.filter((c) => wset.repos.includes(folderBase(c.repo))) : changes;
+  // a listed worktree as its row says, an unlisted folder by its "<base>@" prefix.
+  const scoped = wset ? changes.filter((c) => folderInSet(wset, c.repo, (f) => repos.find((x) => x.name === f))) : changes;
   if (scoped.length === 0) return <EmptyState icon="check" title={tr("pj.no_changes")} />;
 
   const byRepo = scoped.reduce((acc: Record<string, FsChange[]>, c) => {

@@ -833,3 +833,39 @@ describe("SchedulesSection show_in_sessions", () => {
     expect(useSchedulesStore.getState().shownIds.size).toBe(0);
   });
 });
+
+describe("SchedulesSection definitions under a working set", () => {
+  it("places a launch target by its listed row: a parentless worktree is not its prefix's clone, a same-named path elsewhere is not the listed row", async () => {
+    const { useReposStore } = await import("../repos/store.ts");
+    const { createWorkingSet, setActiveWorkingSet, toggleWorkingSetMember, deleteWorkingSet } = await import("../../lib/workingSetsStore.ts");
+    useReposStore.setState({
+      repos: [
+        { name: "app", path: "/home/dev/repos/app" },
+        { name: "app@topic", path: "/home/dev/repos/app@topic", worktree: true },
+        { name: "w@x", path: "/home/dev/repos/w@x", worktree: true, parent: "vendor" },
+      ] as never,
+    });
+    const mk = (id: string, repo: string) => ({ ...sched, id, spec_label: id, repo });
+    scheduleList.mockResolvedValue([
+      mk("sch_app", "/home/dev/repos/app"),
+      mk("sch_topic", "/home/dev/repos/app@topic"),
+      mk("sch_listed", "/home/dev/repos/w@x"),
+      mk("sch_elsewhere", "/home/dev/elsewhere/w@x"),
+    ]);
+    const id = createWorkingSet("app only");
+    toggleWorkingSetMember(id, "repos", "app");
+    setActiveWorkingSet(id);
+    try {
+      await render();
+      const shown = () => [...host.querySelectorAll<HTMLElement>("[data-sched-id]")].map((e) => e.dataset.schedId).sort();
+      expect(shown()).toEqual(["sch_app"]);
+      toggleWorkingSetMember(id, "repos", "vendor");
+      await act(async () => {});
+      expect(shown()).toEqual(["sch_app", "sch_listed"]);
+    } finally {
+      setActiveWorkingSet("");
+      deleteWorkingSet(id);
+      useReposStore.setState({ repos: [] });
+    }
+  });
+});

@@ -159,3 +159,25 @@ describe("reveal", () => {
     outside.remove();
   });
 });
+
+describe("working-set scoping of the repos tree", () => {
+  afterEach(async () => {
+    const { setSettings } = await import("../../lib/settings.ts");
+    setSettings({ workingSets: [], workingSetActive: "" });
+  });
+
+  it("keeps a listed worktree without a parent out of its prefix's clone's group", async () => {
+    const { setSettings } = await import("../../lib/settings.ts");
+    useReposStore.setState({ repos: [{ name: "app" }, { name: "app@topic", worktree: true }] as never });
+    served = { repos: [{ name: "app", type: "dir" }, { name: "app@topic", type: "dir" }] };
+    const w = { id: "w1", name: "A", repos: ["app"], convs: [], sessions: [], schedules: [] };
+    setSettings({ workingSets: [w], workingSetActive: "w1" });
+    await render();
+    expect(rows().map((r) => r[0])).toEqual(["app"]);
+    act(() => root!.unmount());
+    root = createRoot(host);
+    setSettings({ workingSets: [{ ...w, repos: ["app@topic"] }], workingSetActive: "w1" });
+    await render();
+    expect(rows().map((r) => r[0])).toEqual(["app@topic"]);
+  });
+});

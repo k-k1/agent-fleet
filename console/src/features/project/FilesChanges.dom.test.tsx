@@ -47,6 +47,7 @@ vi.mock("../scm/open.ts", () => ({ openFileDiff: (...a: unknown[]) => openFileDi
 vi.mock("../viewer/openFile.ts", () => ({ openFileMode: (...a: unknown[]) => openFileMode(...a) }));
 
 const { FilesChanges } = await import("./FilesChanges.tsx");
+const { setSettings } = await import("../../lib/settings.ts");
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 const { useReposStore } = await import("../repos/store.ts");
 const { useFilesStore } = await import("../files/store.ts");
@@ -465,5 +466,26 @@ describe("on a tenant switch", () => {
       await Promise.resolve();
     });
     expect(names()).toEqual(["beta.ts"]);
+  });
+});
+
+describe("working-set scoping", () => {
+  const SET = { id: "w1", name: "A", repos: ["app"], convs: [], sessions: [], schedules: [] };
+  afterEach(() => setSettings({ workingSets: [], workingSetActive: "" }));
+
+  it("places a listed worktree without a parent by its own folder, not by its prefix", async () => {
+    // ~/repos/app is an unrelated clone; ~/repos/app@topic is listed with no parent
+    useReposStore.setState({ repos: [{ name: "app" }, { name: "app@topic", worktree: true }] as never });
+    served = [
+      { path: "repos/app/a.ts", repo: "app", worktree: "M", index: " " },
+      { path: "repos/app@topic/b.ts", repo: "app@topic", worktree: "M", index: " " },
+    ];
+    setSettings({ workingSets: [SET], workingSetActive: "w1" });
+    await render();
+    expect(rows()).toHaveLength(1);
+    setSettings({ workingSets: [{ ...SET, repos: ["app@topic"] }], workingSetActive: "w1" });
+    await render();
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("b.ts");
   });
 });
