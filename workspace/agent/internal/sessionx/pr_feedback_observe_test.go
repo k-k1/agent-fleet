@@ -66,8 +66,10 @@ func TestPRObservationWithNoticesOffRecordsAMergeAndTellsTheSessionNothing(t *te
 	if got := linkState(t, "a", 1); got != "merged" {
 		t.Fatalf("link state = %q, want merged", got)
 	}
-	if len(f.sent) != 0 {
-		t.Fatalf("sent %v: no notice is injected with notices off", f.sent)
+	// The member's merge notification is the one the session list sends whatever the switch says;
+	// recorded here first, the list would see no change and never send it.
+	if len(f.sent) != 0 || len(told) != 1 || told[0] != prMergedNotice {
+		t.Fatalf("sent %v told %v: no notice is injected, and the member hears the merge once", f.sent, told)
 	}
 	f.asked = nil
 	f.ticks(40)
@@ -199,5 +201,112 @@ func TestPRFeedbackRotationKeepsWhatABuiltinOwes(t *testing.T) {
 	f.ticks(3)
 	if len(f.sent) != 1 {
 		t.Fatalf("sent %v, want #1's CI failure told once", f.sent)
+	}
+}
+
+// asyncCache makes the fixture's lookup behave as branchpr's: Lookup answers what an earlier
+// refresh stored, and starts a refresh of what it was asked that lands after the call, stamped with
+// the time it was sent. skip > 0 drops that many refreshes, as one already in flight makes Lookup
+// do.
+type asyncCache struct {
+	f     *feedbackFixture
+	have  map[branchpr.Key]*branchpr.PR
+	skip  int
+	calls int
+}
+
+func (f *feedbackFixture) async() *asyncCache {
+	c := &asyncCache{f: f, have: map[branchpr.Key]*branchpr.PR{}}
+	lookup := func(keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR {
+		f.asked = append(f.asked, keys)
+		out := map[branchpr.Key]*branchpr.PR{}
+		for _, k := range keys {
+			if pr := c.have[k]; pr != nil {
+				out[k] = pr
+			}
+		}
+		c.calls++
+		if c.skip > 0 {
+			c.skip--
+			return out
+		}
+		for _, k := range keys {
+			if pr := f.prs[k]; pr != nil {
+				cp := *pr
+				cp.ObservedAt = now
+				c.have[k] = &cp
+			} else {
+				delete(c.have, k) // the provider no longer answers it
+			}
+		}
+		return out
+	}
+	prFeedbackLookup, prFeedbackBBLookup = lookup, lookup
+	return c
+}
+
+// A PR two sessions hold is owned by the stronger holder even on the tick its first answer arrives
+// through the weaker holder's ask alone.
+func TestPRFeedbackOwnerDoesNotDependOnWhoseTurnAsked(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.async()
+	var links []session.WorkItemLink
+	for n := 1; n <= 6; n++ {
+		links = append(links, prLink(n, session.LinkCreated, "2026-11-01T00:00:"+pad2(7-n)+"Z"))
+		f.pr(n, "h"+itoa(n))
+	}
+	f.session("a", links...) // #5 is the fifth newest: a asks it on the first tick, not the second
+	f.session("b", prLink(5, session.LinkWorking, ""))
+	collectPRFeedback(session.ListMetas(), f.now, true) // nothing cached yet: every answer is missing
+	for _, w := range collectPRFeedback(session.ListMetas(), f.now.Add(time.Minute), true) {
+		if w.key.Number != 5 {
+			continue
+		}
+		if o := w.owner(); o.name != "a" || !w.fresh {
+			t.Fatalf("owner %q (fresh %v, holders %+v), want a, the creator", o.name, w.fresh, w.holders)
+		}
+		return
+	}
+	t.Fatal("#5 not watched on the tick its first answer arrived")
+}
+
+// A PR the cache stops answering leaves the watch, and a notice it still owed goes with it, as
+// before: a remembered answer stands in only for a PR nobody asked this tick.
+func TestPRFeedbackDropsAPRTheCacheNoLongerAnswers(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.async()
+	f.session("a", prLink(1, session.LinkCreated, ""))
+	failing(f.pr(1, "h1"), "unit")
+	f.ready["a"] = false
+	f.ticks(3)
+	delete(f.prs, branchpr.Key{Repo: "o/r", Number: 1}) // the connection was removed
+	f.ticks(3)
+	f.ready["a"] = true
+	f.ticks(3)
+	if len(f.sent) != 0 {
+		t.Fatalf("sent %v: a CI failure of a PR the cache dropped was told", f.sent)
+	}
+}
+
+// The closed recheck counts only once an answer read after it fell due has arrived: a refresh
+// that was not started, or has not landed yet, keeps the link in the rotation.
+func TestPRObservationClosedRecheckWaitsForAFreshAnswer(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.on, f.observe = false, true
+	c := f.async()
+	l := prLink(1, session.LinkCreated, "")
+	l.State = "closed"
+	f.session("a", l)
+	pr := f.pr(1, "h1")
+	pr.State = "closed"
+	f.ticks(int(prClosedRecheck / time.Minute))
+	if len(f.asked) != 0 {
+		t.Fatalf("asked %v before the recheck was due", f.asked)
+	}
+	pr.State = "open" // reopened while the link rested
+	c.skip = 1        // the first recheck's refresh is not started
+	f.ticks(3)
+	if got := linkState(t, "a", 1); got != "open" {
+		t.Fatalf("link state %q after %d asks, want the reopen recorded within 3 ticks", got, len(f.asked))
 	}
 }
