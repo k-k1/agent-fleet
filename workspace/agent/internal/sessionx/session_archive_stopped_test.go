@@ -375,7 +375,7 @@ func TestArchiveStoppedReportsAFailedShelfWrite(t *testing.T) {
 // runtime that died leaves its handle, with any input still queued in it.
 func TestArchiveStoppedDropsTheManagedHandle(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
-	session.WriteMeta(session.Meta{Name: "mh1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged, StoppedAt: time.Now().Format(time.RFC3339)})
+	session.WriteMeta(session.Meta{Name: "mh1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged, StoppedAt: time.Now().Format(time.RFC3339), HaltedAt: time.Now().Format(time.RFC3339)})
 	var dropped []string
 	prev := dropArchivedRuntime
 	dropArchivedRuntime = func(m session.Meta) { dropped = append(dropped, m.Name) }
@@ -435,7 +435,7 @@ func TestArchiveStoppedAnswersWithinTheBudgetWhenThePendingCheckHangs(t *testing
 // pending payload file that exists but cannot be read.
 func TestArchiveStoppedKeepsAnExchangeTheKindReports(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
-	session.WriteMeta(session.Meta{Name: "lost1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged, StoppedAt: time.Now().Format(time.RFC3339)})
+	session.WriteMeta(session.Meta{Name: "lost1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged, StoppedAt: time.Now().Format(time.RFC3339), HaltedAt: time.Now().Format(time.RFC3339)})
 	session.WriteMeta(session.Meta{Name: "empty1", Dir: home, Kind: session.KindClaude})
 	status.WritePendingQuestion(session.UUID(home, "empty1"), json.RawMessage{}) // present, unreadable
 	prev := pendingForArchive
@@ -717,20 +717,22 @@ func TestArchiveStoppedLeavesAManagedSlotThatKeptItsHandle(t *testing.T) {
 	t.Cleanup(agentreg.SwapForTest("kh-mute", keptHandleAgent{Agent: AgentOf(session.KindClaude), dropped: &dropped}))
 	stopped := time.Now().Format(time.RFC3339)
 	for _, m := range []session.Meta{
-		{Name: "kept1", Kind: "kh-fake", StoppedAt: stopped}, {Name: "free1", Kind: "kh-fake", StoppedAt: stopped},
-		{Name: "mute1", Kind: "kh-mute", StoppedAt: stopped},
-		// Never deliberately stopped and not reattached yet: after an Agent crash the registry is
-		// empty while a runtime that outlives the Agent may still run the turn.
+		{Name: "kept1", Kind: "kh-fake", StoppedAt: stopped, HaltedAt: stopped},
+		{Name: "free1", Kind: "kh-fake", StoppedAt: stopped, HaltedAt: stopped},
+		{Name: "mute1", Kind: "kh-mute", StoppedAt: stopped, HaltedAt: stopped},
+		// Not halted on purpose: after an Agent crash the registry is empty and the list stamps
+		// StoppedAt, while a runtime that outlives the Agent may still run the turn.
 		{Name: "boot1", Kind: "kh-fake"},
+		{Name: "crash1", Kind: "kh-fake", StoppedAt: stopped},
 	} {
 		m.Dir, m.Driver = home, session.DriverManaged
 		session.WriteMeta(m)
 	}
 
-	_, out := postArchiveStopped(t, `{"names":["kept1","free1","mute1","boot1"]}`)
+	_, out := postArchiveStopped(t, `{"names":["kept1","free1","mute1","boot1","crash1"]}`)
 	got := outcomesOf(out)
 	if got["kept1"] != "skipped:unverified" || got["mute1"] != "skipped:unverified" ||
-		got["boot1"] != "skipped:unverified" || got["free1"] != "archived:" {
+		got["boot1"] != "skipped:unverified" || got["crash1"] != "skipped:unverified" || got["free1"] != "archived:" {
 		t.Fatalf("outcomes = %v", got)
 	}
 	if archivedOnDisk(t, "kept1") || archivedOnDisk(t, "mute1") || fmt.Sprint(dropped) != "[free1]" {
@@ -834,8 +836,9 @@ func TestArchiveStoppedKeepsACarriedExchangeItCannotRead(t *testing.T) {
 func TestArchiveStoppedNeverOverwritesAnUnreadableCancellationLedger(t *testing.T) {
 	_, m, _ := archiveRLEnv(t, "rlbulk4")
 	setRunning(t, func(session.Meta) (bool, error) { return false, nil })
+	var deferred []func()
 	prev := inBackground
-	inBackground = func(func()) {}
+	inBackground = func(f func()) { deferred = append(deferred, f) }
 	t.Cleanup(func() { inBackground = prev })
 	path := rateLimitCleanups.Path(rateLimitCleanupKey)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -854,6 +857,63 @@ func TestArchiveStoppedNeverOverwritesAnUnreadableCancellationLedger(t *testing.
 	}
 	if st, has := RateLimitStates.Read(m.Name); !has || st.ScheduleID != "sch_live" {
 		t.Fatal("the episode lost its bookings without a record")
+	}
+	// The background step, run for real, must not rewrite it either.
+	if len(deferred) != 1 {
+		t.Fatalf("%d background steps, want 1", len(deferred))
+	}
+	deferred[0]()
+	if b, _ := os.ReadFile(path); string(b) != string(torn) {
+		t.Fatalf("the background step rewrote the unreadable ledger: %s", b)
+	}
+}
+
+// A ledger that holds JSON null is an empty one: the record is made, and both locks are free
+// afterwards.
+func TestArchiveStoppedRecordsOnANullCancellationLedger(t *testing.T) {
+	_, m, _ := archiveRLEnv(t, "rlbulk6")
+	setRunning(t, func(session.Meta) (bool, error) { return false, nil })
+	prev := inBackground
+	inBackground = func(func()) {}
+	t.Cleanup(func() { inBackground = prev })
+	path := rateLimitCleanups.Path(rateLimitCleanupKey)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("null"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, out := postArchiveStopped(t, `{"names":["`+m.Name+`"]}`); out.Archived != 1 {
+		t.Fatalf("answer = %+v", out)
+	}
+	if p := pendingRateLimitCleanups(); p["sch_live"].Session != m.Name || p["sch_old"].Session != m.Name {
+		t.Fatalf("ledger = %v, want both bookings recorded", p)
+	}
+	episode := rateLimitEpisodeLock(m.Name)
+	if !episode.TryLock() || !rateLimitCleanupMu.TryLock() {
+		t.Fatal("a lock was left held")
+	}
+	rateLimitCleanupMu.Unlock()
+	episode.Unlock()
+}
+
+// Only a halt marks a stop as deliberate; a restore clears it with StoppedAt.
+func TestHaltedAtFollowsAHaltAndClearsWithTheStop(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "ht1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged})
+	m, _ := session.ReadMeta("ht1")
+	if got := stampHalted(m); got.HaltedAt == "" || got.HaltedAt != got.StoppedAt {
+		t.Fatalf("after a halt: stoppedAt=%q haltedAt=%q", got.StoppedAt, got.HaltedAt)
+	}
+	m, _ = session.ReadMeta("ht1")
+	markArchived(&m)
+	session.WriteMeta(m)
+	if w := callHandler(HandleRestoreSession, http.MethodPost, "ht1", ""); w.Code != http.StatusOK {
+		t.Fatalf("restore = %d %s", w.Code, w.Body)
+	}
+	if got, _ := session.ReadMeta("ht1"); got.StoppedAt != "" || got.HaltedAt != "" {
+		t.Fatalf("after a restore: stoppedAt=%q haltedAt=%q", got.StoppedAt, got.HaltedAt)
 	}
 }
 

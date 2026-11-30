@@ -155,23 +155,36 @@ func cancelShelvedBookings(ctx context.Context, name string) {
 	// to the end of the budget.
 	ctx, cancel := context.WithTimeout(ctx, shelvedRecordWait)
 	defer cancel()
-	mu := rateLimitEpisodeLock(name)
-	if tryLockWithin(ctx, mu) {
-		recorded := false
-		if cur, has := RateLimitStates.Read(name); has && sameBookings(cur, st) && tryLockWithin(ctx, &rateLimitCleanupMu) {
-			recorded = recordRateLimitCancelsLocked(name, ids, archiveCancelKeep) == nil
-			rateLimitCleanupMu.Unlock()
-			if recorded {
-				forgetEpisodeBookings(name, cur)
-			}
-		}
-		mu.Unlock()
-		if recorded {
-			inBackground(func() { finishRateLimitCancels(ids) })
-			return
-		}
+	if recordShelvedBookings(ctx, name, st, ids) {
+		inBackground(func() { finishRateLimitCancels(ids) })
+		return
 	}
 	inBackground(func() { cancelBookingsLater(name, st, ids) })
+}
+
+// recordShelvedBookings records ids for cancellation and takes them off name's episode, provided
+// the episode still holds st's bookings and both locks come free within ctx. It reports whether it
+// did; both locks are released on every path out.
+func recordShelvedBookings(ctx context.Context, name string, st rateLimitState, ids []string) bool {
+	mu := rateLimitEpisodeLock(name)
+	if !tryLockWithin(ctx, mu) {
+		return false
+	}
+	defer mu.Unlock()
+	cur, has := RateLimitStates.Read(name)
+	if !has || !sameBookings(cur, st) || !tryLockWithin(ctx, &rateLimitCleanupMu) {
+		return false
+	}
+	err := func() error {
+		defer rateLimitCleanupMu.Unlock()
+		return recordRateLimitCancelsLocked(name, ids, archiveCancelKeep)
+	}()
+	if err != nil {
+		log.Printf("rate-limit: could not record the cancellation of the shelved bookings of %s, leaving it to the background step: %v", name, err)
+		return false
+	}
+	forgetEpisodeBookings(name, cur)
+	return true
 }
 
 // inBackground starts f on its own goroutine; a variable so a test can hold the background

@@ -113,7 +113,8 @@ func PromoteCarried(sid, reason string) bool {
 
 // CarriedOwed reports whether sid may hold a carried interaction the member still owes an
 // answer: false only when the file system says there is no file, or the record read is empty or
-// past CarriedTTL. A file that exists but cannot be read counts as owed. Unlike ReadCarried it
+// proven past CarriedTTL. A file that exists but cannot be read, and a record whose capture time
+// cannot be parsed, count as owed. Unlike ReadCarried it
 // never deletes an expired one: a caller that may be abandoned mid-check must not remove a file
 // that a new carry could have replaced meanwhile.
 func CarriedOwed(sid string) bool {
@@ -124,7 +125,11 @@ func CarriedOwed(sid string) bool {
 	if !ok {
 		return true
 	}
-	return c.Kind != "" && carriedFresh(c, time.Now())
+	if c.Kind == "" {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, c.CapturedAt)
+	return err != nil || time.Since(t) < CarriedTTL
 }
 
 // ReadCarried returns the carried interaction, dropping (and deleting) one that has

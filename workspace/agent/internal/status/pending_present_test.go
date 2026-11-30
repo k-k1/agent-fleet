@@ -65,4 +65,11 @@ func TestCarriedOwedNeverDeletesAndKeepsWhatItCannotRead(t *testing.T) {
 	if !CarriedOwed(sid + "3") {
 		t.Fatal("a carried file that cannot be read counted as none")
 	}
+	badTime := Carried{Kind: "question", Questions: json.RawMessage(`[{"question":"q"}]`), CapturedAt: "yesterday"}
+	if err := carriedFiles.Write(sid+"4", badTime); err != nil {
+		t.Fatal(err)
+	}
+	if !CarriedOwed(sid + "4") {
+		t.Fatal("a carried question whose capture time cannot be parsed counted as expired")
+	}
 }

@@ -832,6 +832,12 @@ type Meta struct {
 	CreatedAt string `json:"createdAt"` // RFC3339, set at create
 	StoppedAt string `json:"stoppedAt"` // RFC3339, set lazily when first seen exited; "" while live
 	Archived  bool   `json:"archived"`  // true = hidden from the active list, restorable (jsonl kept)
+	// HaltedAt is when the session was last stopped on purpose (a halt, RFC3339), and is cleared
+	// wherever StoppedAt is. StoppedAt alone cannot tell a halt from a pane or runtime the list
+	// found gone, an Agent crash included, after which a runtime that outlives the Agent may
+	// still run the turn; the stopped-only bulk archive takes a Managed slot as stopped only
+	// with this set.
+	HaltedAt string `json:"haltedAt,omitempty"`
 	// ArchivedAt is when the session went onto the shelf (RFC3339); "" while it is live and on
 	// a row archived before the field existed. The af-work prune stamps such a row the first
 	// time it sees it, and removes ~/.af-work/<name> once the stamp is a week old.

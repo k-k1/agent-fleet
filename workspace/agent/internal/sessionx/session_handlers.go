@@ -158,7 +158,7 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 					if cur.Archived {
 						return false
 					}
-					cur.StoppedAt = ""
+					cur.StoppedAt, cur.HaltedAt = "", ""
 					return true
 				})
 				if !ok {
@@ -1503,7 +1503,7 @@ func haltSession(m session.Meta, promote bool) (session.Meta, error) {
 func stampHalted(m session.Meta) session.Meta {
 	stoppedAt := time.Now().Format(time.RFC3339)
 	halt := func(cur *session.Meta) bool {
-		cur.StoppedAt = stoppedAt
+		cur.StoppedAt, cur.HaltedAt = stoppedAt, stoppedAt
 		cur.StopAfterTurnAt = ""
 		return true
 	}
@@ -1649,7 +1649,7 @@ func restoreSession(name string, belongs func(session.Meta) bool) (session.Meta,
 			return false
 		}
 		clearArchived(m)
-		m.StoppedAt = "" // re-stamped on next list, resetting the prune clock
+		m.StoppedAt, m.HaltedAt = "", "" // re-stamped on next list, resetting the prune clock
 		return true
 	})
 	if !ok {

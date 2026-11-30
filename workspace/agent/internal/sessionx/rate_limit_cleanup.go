@@ -85,17 +85,29 @@ func recordRateLimitCancelKeep(name, id string, keep time.Duration) error {
 	return recordRateLimitCancelKeepLocked(name, id, keep)
 }
 
-// recordRateLimitCancelsLocked records every id of name for cancellation, kept for keep, in one
-// read-modify-write with rateLimitCleanupMu held. Unlike recordRateLimitCancelKeepLocked it never
-// takes a ledger that exists but cannot be read for an empty one: rewriting it would drop every
-// cancellation already on it.
-func recordRateLimitCancelsLocked(name string, ids []string, keep time.Duration) error {
+// readRateLimitCleanupsForWrite reads the ledger a record is about to rewrite. Only a ledger the
+// file system says does not exist, or one that holds JSON null, is empty: one that exists but
+// cannot be read is an error, since rewriting it would drop every cancellation already on it.
+// The caller holds rateLimitCleanupMu.
+func readRateLimitCleanupsForWrite() (map[string]rateLimitScheduleCleanup, error) {
 	all, ok := rateLimitCleanups.Read(rateLimitCleanupKey)
 	if !ok {
 		if _, err := os.Lstat(rateLimitCleanups.Path(rateLimitCleanupKey)); !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("the cancellation ledger cannot be read: %v", err)
+			return nil, fmt.Errorf("the cancellation ledger cannot be read: %v", err)
 		}
+	}
+	if all == nil {
 		all = map[string]rateLimitScheduleCleanup{}
+	}
+	return all, nil
+}
+
+// recordRateLimitCancelsLocked records every id of name for cancellation, kept for keep, in one
+// read-modify-write with rateLimitCleanupMu held.
+func recordRateLimitCancelsLocked(name string, ids []string, keep time.Duration) error {
+	all, err := readRateLimitCleanupsForWrite()
+	if err != nil {
+		return err
 	}
 	now := time.Now()
 	for _, id := range ids {
@@ -111,9 +123,9 @@ func recordRateLimitCancelsLocked(name string, ids []string, keep time.Duration)
 
 // recordRateLimitCancelKeepLocked is recordRateLimitCancelKeep with rateLimitCleanupMu held.
 func recordRateLimitCancelKeepLocked(name, id string, keep time.Duration) error {
-	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
-	if all == nil {
-		all = map[string]rateLimitScheduleCleanup{}
+	all, err := readRateLimitCleanupsForWrite()
+	if err != nil {
+		return err
 	}
 	c, ok := all[id]
 	if !ok {
