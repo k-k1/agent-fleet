@@ -112,33 +112,25 @@ describe("作業コピーの判定", () => {
   });
 
   // A squash-merged branch stays "unmerged" against the parent for good; what decides whether
-  // the folder holds anything is whether its commits are kept somewhere else.
+  // the folder holds anything is whether a remote has its commits.
   it("pushed commits the parent lacks are safe and ticked, unforced", () => {
     const unmerged = { relation: "unmerged" as const, targetUnique: 0, worktreeUnique: 120 };
     for (const integration of [unmerged, { ...unmerged, relation: "diverged" as const, targetUnique: 4 }]) {
-      const plans = planTree(node(repo("app@a", { upstream: true, integration })), []);
+      const plans = planTree(node(repo("app@a", { pushed: true, integration })), []);
       expect(plans[0].grade).toBe("safe");
       expect(plans[0].whyKey).toBe("rp.del.why_pushed");
       expect(plans[0].force).toBe(false);
       expect(defaultSelection(plans).has("app@a")).toBe(true);
     }
+    // Without the Agent's evidence, ahead 0 alone is not "pushed".
+    expect(planTree(node(repo("app@a", { integration: unmerged })), [])[0].grade).toBe("review");
   });
 
-  it("a merged PR is safe without an upstream (the remote branch was deleted on merge)", () => {
-    const r = repo("app@a", { integration: { relation: "unmerged", targetUnique: 0, worktreeUnique: 7 } });
-    const [p] = planTree(node(r), [], 0, new Set(), false, new Set(["app@a"]));
-    expect(p.grade).toBe("safe");
-    expect(p.whyKey).toBe("rp.del.why_landed");
-    // Not landed and no upstream: nothing says the commits exist elsewhere.
-    expect(planTree(node(r), [])[0].grade).toBe("review");
-  });
-
-  it("pushed or landed never outranks uncommitted or unpushed work", () => {
+  it("pushed never outranks uncommitted or unpushed work", () => {
     const unmerged = { relation: "unmerged" as const, targetUnique: 0, worktreeUnique: 3 };
-    const landed = new Set(["app@a"]);
-    const dirty = planTree(node(repo("app@a", { dirty: true, upstream: true, integration: unmerged })), [], 0, new Set(), false, landed)[0];
+    const dirty = planTree(node(repo("app@a", { dirty: true, pushed: true, integration: unmerged })), [])[0];
     expect([dirty.grade, dirty.whyKey]).toEqual(["review", "rp.del.why_dirty"]);
-    const ahead = planTree(node(repo("app@a", { ahead: 2, upstream: true, integration: unmerged })), [], 0, new Set(), false, landed)[0];
+    const ahead = planTree(node(repo("app@a", { ahead: 2, pushed: true, integration: unmerged })), [])[0];
     expect(ahead.grade).toBe("review");
     expect(ahead.force).toBe(true);
   });

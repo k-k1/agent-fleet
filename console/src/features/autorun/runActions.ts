@@ -33,11 +33,31 @@ export function runStopScope(run: RunRow, repos: Repo[]): { node: RepoTreeNode; 
 
 /** The run's own worktree for the delete plan; null when it runs in a base clone, its copy is
  *  unknown, or the run did not create it (see createdWorktree for how that is decided). A member's
- *  worktree a run was later pointed at is not the run's to delete. `sessions` is the list the
- *  owner is read from. */
+ *  worktree a run was later pointed at is not the run's to delete, and neither is one a member's
+ *  session joined later: the dialog would archive it along. `sessions` is the list the owner is
+ *  read from. */
 export function runWorktreeNode(run: RunRow, repos: Repo[], sessions: Session[]): RepoTreeNode | null {
   const wt = createdWorktree(run, repos, sessions);
-  return wt && !leavesRunSessions(wt.repo.name, sessions) ? wt : null;
+  if (!wt || hasMemberSession(wt.repo.name, sessions)) return null;
+  return leavesRunSessions(wt.repo.name, sessions) ? null : wt;
+}
+
+/** Whether a session of no run is listed in `folder`. Another run's session may share the copy;
+ *  leavesRunSessions keeps that run whole. */
+function hasMemberSession(folder: string, sessions: Session[]): boolean {
+  const byName = new Map(sessions.map((s) => [s.name, s]));
+  return sessionsInFolder(sessions, folder).some((s) => runRootName(s, byName) === "");
+}
+
+/** Worktrees the run's other sessions created for themselves (a reviewer started in a worktree of
+ *  its own). Only the Agent's record counts here: the first-session guess is for the root alone. */
+function childWorktrees(run: RunRow, repos: Repo[]): RepoTreeNode[] {
+  const out: RepoTreeNode[] = [];
+  for (const c of run.children) {
+    const repo = repos.find((r) => r.name === sessionFolder(c));
+    if (repo?.worktree === true && !repo.createdByState && repo.createdBy === c.name) out.push(node(repo));
+  }
+  return out;
 }
 
 /** The copy the run created, whatever else of the run lives elsewhere. When the Agent recorded the
@@ -78,38 +98,48 @@ function leavesRunSessions(folder: string, sessions: Session[], gone: ReadonlySe
 
 /** "Clear finished runs": per ended run, the stopped sessions to archive (what the run started
  *  first, the run itself last, so a failure part-way leaves the run listed and retryable), and one
- *  delete plan over the worktrees the ended runs created. Every such worktree is offered, whatever
- *  became of its PR: a run whose sessions are archived while its copy stays leaves a worktree no
- *  run lists any more, and dozens of those pile up. The sessions inside an offered copy are left
- *  to the dialog, which archives them only with the copy, so an unticked row keeps its run listed.
- *  The dialog's grade decides what is ticked; `landed` names the copies whose run's PR was merged,
- *  which grades them safe once the remote branch is gone. A worktree another session also lives in
- *  is not offered, and its sessions are archived like any other copy's. Session state is read from
- *  `sessions`, so call it with the latest list. */
+ *  delete plan over the worktrees the ended runs created: the root's, and those its sessions made
+ *  for themselves. Every such worktree is offered, whatever became of its PR: a run whose sessions
+ *  are archived while its copy stays leaves a worktree no run lists any more, and dozens of those
+ *  pile up. The sessions inside an offered copy are left to the dialog, which archives them only
+ *  with the copy, so an unticked row keeps its run listed; the dialog's grade decides what is
+ *  ticked. A session in a worktree that is not offered and holds only finished runs' sessions
+ *  (one created without the Agent's record, say) is not archived either, nor one in a worktree the
+ *  repository list does not know yet: either would strand the copy. A worktree another session
+ *  also lives in is not offered, and its sessions are archived like any other copy's. Session state is read from `sessions`, so call it with the
+ *  latest list. */
 export function planClearFinished(
   runs: RunRow[],
   sessions: Session[],
   repos: Repo[],
-): { archive: Session[][]; nodes: RepoTreeNode[]; landed: Set<string> } {
+): { archive: Session[][]; nodes: RepoTreeNode[] } {
   const fresh = new Map(sessions.map((s) => [s.name, s]));
   const ended = runs.filter((r) => r.state === "ended");
   const ownedBy = (r: RunRow) => runSessions(r).flatMap((s) => fresh.get(s.name) ?? []);
   const mine = new Set(ended.flatMap(ownedBy).map((s) => s.name));
+  const known = new Set(repos.map((r) => r.name));
+  const worktrees = new Set(repos.filter((r) => r.worktree === true).map((r) => r.name));
   // `offered` holds every candidate copy, so its sessions are left to the delete dialog; `heads`
-  // only those whose run has nothing left outside the copy once the planned archive is done. A run
-  // with a session elsewhere that is not planned for archive (alive, locked, or in a copy that is
-  // not deleted) keeps its copy and root until a later clear finds it clear.
+  // only those whose run has nothing left outside the offered copies once the planned archive is
+  // done. A run with a session elsewhere that is not planned for archive (alive, locked, or in a
+  // copy that is not deleted) keeps its copies and root until a later clear finds it clear.
   const offeredWts: RepoTreeNode[] = [];
   const offered = new Set<string>();
-  const landed = new Set<string>();
   for (const r of ended) {
-    const wt = createdWorktree(r, repos, sessions);
-    if (!wt || offered.has(wt.repo.name)) continue;
-    if (!sessionsInFolder(sessions, wt.repo.name).every((s) => mine.has(s.name))) continue;
-    offered.add(wt.repo.name);
-    offeredWts.push(wt);
-    if (r.pr?.state === "merged") landed.add(wt.repo.name);
+    const root = createdWorktree(r, repos, sessions);
+    for (const wt of [...(root ? [root] : []), ...childWorktrees(r, repos)]) {
+      if (offered.has(wt.repo.name)) continue;
+      if (!sessionsInFolder(sessions, wt.repo.name).every((s) => mine.has(s.name))) continue;
+      offered.add(wt.repo.name);
+      offeredWts.push(wt);
+    }
   }
+  // Archiving would strand the copy: a worktree that is not offered and holds nothing but the
+  // finished runs' sessions ends up with no session and no run listing it, and one the list does
+  // not know cannot be told apart from that.
+  const strands = (folder: string, s: Session) =>
+    (s.place?.kind === "worktree" && !known.has(folder)) ||
+    (worktrees.has(folder) && sessionsInFolder(sessions, folder).every((t) => mine.has(t.name)));
   // A session is archived only when it and everything the run started below it can be: an ancestor
   // archived while a descendant stays would leave that descendant unreachable from its run.
   const archive = ended
@@ -118,7 +148,7 @@ export function planClearFinished(
       const kids = new Map<string, string[]>();
       for (const s of all) if (s.originSession) kids.set(s.originSession, [...(kids.get(s.originSession) ?? []), s.name]);
       const byName = new Map(all.map((s) => [s.name, s]));
-      const ok = (s: Session) => !s.alive && !s.locked && !offered.has(sessionFolder(s));
+      const ok = (s: Session) => !s.alive && !s.locked && !offered.has(sessionFolder(s)) && !strands(sessionFolder(s), s);
       const clearable = (name: string, seen = new Set<string>()): boolean => {
         const s = byName.get(name);
         if (!s) return false;
@@ -135,11 +165,20 @@ export function planClearFinished(
     })
     .filter((g) => g.length > 0);
   // Decided from the plan, not from a re-read after the archive: the dialog opens before the
-  // archive of the sessions outside the copies has run.
-  const gone = new Set(archive.flat().map((s) => s.name));
-  const heads = offeredWts.filter((wt) => !leavesRunSessions(wt.repo.name, sessions, gone));
+  // archive of the sessions outside the copies has run. A run's sessions in its other offered
+  // copies count as gone while those copies stay in the plan, so a root and a reviewer in
+  // worktrees of their own are offered together; dropping one copy re-checks the rest.
+  const planned = new Set(archive.flat().map((s) => s.name));
+  let heads = offeredWts;
+  for (;;) {
+    const folders = new Set(heads.map((wt) => wt.repo.name));
+    const gone = new Set([...planned, ...sessions.filter((s) => folders.has(sessionFolder(s))).map((s) => s.name)]);
+    const next = heads.filter((wt) => !leavesRunSessions(wt.repo.name, sessions, gone));
+    if (next.length === heads.length) break;
+    heads = next;
+  }
   // Siblings, not a tree: the delete dialog plans each at depth 0 rather than nesting them under the first.
-  return { archive, nodes: heads, landed };
+  return { archive, nodes: heads };
 }
 
 /** The names above `name` in its run (its parent, that one's parent, ...), for skipping the

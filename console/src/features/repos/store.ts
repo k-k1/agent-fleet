@@ -15,9 +15,10 @@ export interface Repo {
   dirty?: boolean;
   ahead?: number;
   behind?: number;
-  /** The branch's upstream ref exists, so `ahead` 0 means pushed. Absent for no upstream, one
-   *  deleted on the remote and pruned, and an Agent that predates the field. */
-  upstream?: boolean;
+  /** Linked worktrees: HEAD is reachable from a remote-tracking ref, so a remote has every
+   *  commit. `ahead` 0 cannot say that (no upstream, a local upstream, a detached HEAD). Absent
+   *  when not, and from an Agent that predates the field. */
+  pushed?: boolean;
   provider?: string; // origin host slug: github/bitbucket/gitlab, or a bare host
   remote?: string; // origin host (tooltip)
   /** The repository's path on that host ("owner/name"), credentials stripped. `remote` +

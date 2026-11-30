@@ -246,9 +246,10 @@ func TestGitWorktreeIntegrationUpstreamEdgeCases(t *testing.T) {
 	}
 }
 
-// Upstream separates "ahead 0 because it is pushed" from "ahead 0 because there is nothing to
-// compare with": the cleanup grades a worktree safe on the first and never on the second.
-func TestGitStatusUpstream(t *testing.T) {
+// HeadOnRemote is the evidence a cleanup deletes a worktree on, so every way "ahead 0" can
+// lie must read false: no upstream, an upstream that is a local branch, a detached HEAD past
+// the remote, and a remote branch deleted and pruned.
+func TestHeadOnRemote(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
@@ -257,29 +258,39 @@ func TestGitStatusUpstream(t *testing.T) {
 	parent := filepath.Join(home, "repos", "app")
 	gitInit(t, parent)
 	setupIntegrationUpstream(t, parent)
-	upstream := func(label string, want bool, wantAhead int) {
+	check := func(label string, want bool) {
 		t.Helper()
-		st, err := GitStatus(parent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if st.Upstream != want || st.Ahead != wantAhead {
-			t.Errorf("%s: upstream=%v ahead=%d, want %v/%d", label, st.Upstream, st.Ahead, want, wantAhead)
+		if got := HeadOnRemote(parent); got != want {
+			t.Errorf("%s: HeadOnRemote=%v, want %v", label, got, want)
 		}
 	}
-	upstream("pushed", true, 0)
+	check("pushed main", true)
 	commitIntegrationFile(t, parent, "local-only")
-	upstream("one unpushed commit", true, 1)
+	check("one unpushed commit", false)
 	runIntegrationGit(t, parent, "push", "origin", "main")
-	upstream("pushed again", true, 0)
+	check("pushed again", true)
 
-	runIntegrationGit(t, parent, "switch", "-c", "no-upstream")
-	upstream("branch without upstream", false, 0)
+	// A branch tracking the local main reads ahead 0 with its upstream resolved, yet its
+	// commit is on no remote.
+	runIntegrationGit(t, parent, "switch", "-c", "local-track", "--track", "main")
+	commitIntegrationFile(t, parent, "tracks-local")
+	runIntegrationGit(t, parent, "switch", "main")
+	runIntegrationGit(t, parent, "merge", "--ff-only", "local-track")
+	runIntegrationGit(t, parent, "switch", "local-track")
+	if st, err := GitStatus(parent); err != nil || st.Ahead != 0 {
+		t.Fatalf("local-track: ahead=%d err=%v, want 0 (the case the check exists for)", st.Ahead, err)
+	}
+	check("branch tracking a local branch", false)
 
-	// The remote branch deleted after a merge, then pruned: the upstream is still configured
-	// but no longer resolves.
-	runIntegrationGit(t, parent, "push", "-u", "origin", "no-upstream")
-	upstream("branch pushed", true, 0)
-	runIntegrationGit(t, parent, "push", "origin", "--delete", "no-upstream")
-	upstream("upstream deleted", false, 0)
+	runIntegrationGit(t, parent, "switch", "--detach", "origin/main")
+	check("detached at a pushed commit", true)
+	commitIntegrationFile(t, parent, "detached-only")
+	check("detached past the remote", false)
+
+	// Pushed, then the remote branch deleted (merge with auto-delete) and pruned.
+	runIntegrationGit(t, parent, "switch", "-c", "to-merge")
+	runIntegrationGit(t, parent, "push", "-u", "origin", "to-merge")
+	check("to-merge pushed", true)
+	runIntegrationGit(t, parent, "push", "origin", "--delete", "to-merge")
+	check("remote branch deleted", false)
 }

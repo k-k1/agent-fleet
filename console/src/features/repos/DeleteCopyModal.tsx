@@ -71,9 +71,6 @@ interface DeleteCopyModalProps {
   /** Unrelated copies offered together (Clear finished runs): each is planned at depth 0, none is
    *  the parent of another. Takes precedence over `node`. */
   nodes?: RepoTreeNode[];
-  /** Copies whose run's pull request was merged: with no upstream left to compare against (the
-   *  remote branch deleted on merge), that is what grades them safe. */
-  landed?: ReadonlySet<string>;
   onClose: () => void;
   /** Fired only when the run cleared EVERY selected row and the dialog closes itself —
    *  that is the one moment the outcome is not readable on screen, so it is the one that
@@ -81,7 +78,7 @@ interface DeleteCopyModalProps {
   onDeleted?: (count: number) => void;
 }
 
-export function DeleteCopyModal({ node, nodes, landed, onClose, onDeleted }: DeleteCopyModalProps) {
+export function DeleteCopyModal({ node, nodes, onClose, onDeleted }: DeleteCopyModalProps) {
   const tr = useT();
   const sessions = useSessionsStore((s) => s.sessions);
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
@@ -89,8 +86,8 @@ export function DeleteCopyModal({ node, nodes, landed, onClose, onDeleted }: Del
   // re-graded under the pointer is how a tick lands on a row the user never read.
   const plans = useMemo(() => {
     const seen = new Set<string>();
-    return (nodes ?? (node ? [node] : [])).flatMap((n) => planTree(n, sessions, 0, seen, false, landed));
-  }, [node, nodes, landed]); // eslint-disable-line react-hooks/exhaustive-deps
+    return (nodes ?? (node ? [node] : [])).flatMap((n) => planTree(n, sessions, 0, seen));
+  }, [node, nodes]); // eslint-disable-line react-hooks/exhaustive-deps
   const flat = !!nodes && nodes.length > 1;
   const [selected, setSelected] = useState<Set<string>>(() => defaultSelection(plans));
   const [withStop, setWithStop] = useState(false);

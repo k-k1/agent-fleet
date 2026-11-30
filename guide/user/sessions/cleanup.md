@@ -82,7 +82,7 @@ Every candidate carries a safety rating and a reason.
 
 | Safety | Meaning |
 |---|---|
-| **Safe** | Merged and clean, and so on: nothing is lost by removing it. A clean worktree no session is left in also counts when its commits are pushed to the remote branch, or when the pull request of the session that created it is merged (a squash merge never brings the branch's commits into the parent) |
+| **Safe** | Merged and clean, and so on: nothing is lost by removing it. A clean worktree no session is left in also counts when its checked-out commit is reachable from a remote branch (a squash merge never brings the branch's commits into the parent) |
 | **Review** | A stopped session, a clean but unmerged worktree, and the like. Look before you decide |
 | **Keep** | Running, uncommitted or unpushed, or locked against deletion. Cleanup leaves it alone |
 

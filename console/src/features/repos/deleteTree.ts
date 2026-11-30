@@ -19,7 +19,7 @@ import { agentOf } from "../../agents/registry.ts";
 
 /**
  * safe    — nothing is lost by removing it: clean, nobody working in it, and its commits are in the
- *           parent, on the remote branch, or in a merged pull request.
+ *           parent or on a remote.
  * review  — removable, but something goes with it (uncommitted, unpushed, or kept nowhere else).
  * blocked — the Agent will refuse it (a lock, a live session), and no force flag gets past that.
  */
@@ -78,21 +78,16 @@ type Graded = Pick<CopyPlan, "grade" | "whyKey" | "whyCount">;
  *  committed cannot be recovered from anywhere, commits the parent does not have are
  *  recoverable only by reflog, and unpushed commits at least exist in the parent's history.
  *
- *  Commits that are on the remote branch, or in a pull request that was merged (`landed`), are
- *  not lost with the folder either. A squash-merged branch never enters the parent's history, so
- *  without this every finished run's worktree would ask for review, and a hundred of them is a
- *  hundred ticks nobody gives. */
-function gradeWork(r: Repo, landed: boolean): Graded {
+ *  Commits a remote has (`pushed`) are not lost with the folder either. A squash-merged branch
+ *  never enters the parent's history, so without this every finished run's worktree would ask
+ *  for review, and a hundred of them is a hundred ticks nobody gives. A merged PR alone is no
+ *  evidence: the branch can have moved past the PR's head. */
+function gradeWork(r: Repo): Graded {
   if (r.dirty) return { grade: "review", whyKey: "rp.del.why_dirty", whyCount: 0 };
   const rel = r.integration?.relation;
-  const inParent = rel === "same" || rel === "contained";
   const ahead = r.ahead || 0;
-  if (!inParent && ahead === 0) {
-    // An upstream that resolves is checked first: with one, `ahead` says whether anything is
-    // missing from it. Without one, a merged PR is the evidence, and the Agent's trash pins the
-    // commit if the branch held anything past the PR.
-    if (r.upstream) return { grade: "safe", whyKey: "rp.del.why_pushed", whyCount: 0 };
-    if (landed) return { grade: "safe", whyKey: "rp.del.why_landed", whyCount: 0 };
+  if (rel !== "same" && rel !== "contained" && ahead === 0 && r.pushed) {
+    return { grade: "safe", whyKey: "rp.del.why_pushed", whyCount: 0 };
   }
   if (rel === "unmerged" || rel === "diverged") {
     return { grade: "review", whyKey: "rp.del.why_unmerged", whyCount: r.integration?.worktreeUnique || 0 };
@@ -109,10 +104,9 @@ function gradeWork(r: Repo, landed: boolean): Graded {
 function gradeCopy(
   r: Repo,
   sessions: Session[],
-  landed: boolean,
 ): Graded & Pick<CopyPlan, "aliveOnlyBlock" | "stoppedGrade" | "stoppedWhyKey" | "stoppedWhyCount"> {
   const { alive, locked } = blockers(sessions);
-  const work = gradeWork(r, landed);
+  const work = gradeWork(r);
   // What the row becomes once its sessions are out of the way is the same question either
   // way, so it is carried on every row: the modal reads it when the "stop them first" tick
   // is on, and it is simply the row's own grade when nothing is running.
@@ -160,7 +154,6 @@ export function planTree(
   depth = 0,
   seen: Set<string> = new Set(),
   detached = false,
-  landed: ReadonlySet<string> = new Set(),
 ): CopyPlan[] {
   const r = node.repo;
   // A copy is reachable twice when the rail displays it under the root but its lineage
@@ -181,7 +174,7 @@ export function planTree(
     archive: stopped.filter((s) => !agentOf(s.kind).caps.ephemeral),
     forget: stopped.filter((s) => agentOf(s.kind).caps.ephemeral),
     alive: mine.filter((s) => s.alive && !s.locked),
-    ...gradeCopy(r, mine, landed.has(r.name)),
+    ...gradeCopy(r, mine),
     force: !!r.dirty || (r.ahead || 0) > 0,
     branch,
     branchIn,
@@ -189,8 +182,8 @@ export function planTree(
   };
   return [
     row,
-    ...childNodes(node).flatMap((c) => planTree(c, sessions, depth + 1, seen, detached, landed)),
-    ...(node.detached ?? []).flatMap((c) => planTree(c, sessions, depth + 1, seen, true, landed)),
+    ...childNodes(node).flatMap((c) => planTree(c, sessions, depth + 1, seen, detached)),
+    ...(node.detached ?? []).flatMap((c) => planTree(c, sessions, depth + 1, seen, true)),
   ];
 }
 

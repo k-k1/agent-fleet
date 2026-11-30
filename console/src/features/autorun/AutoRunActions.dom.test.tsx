@@ -107,9 +107,17 @@ describe("run row menu", () => {
   });
 
   it("opens the delete dialog on the run's worktree", async () => {
+    useSessionsStore.setState({ sessions: useSessionsStore.getState().sessions.filter((s) => s.name !== "mine") } as never);
+    await flush();
     await openMenu("run-a");
     await act(async () => item(1).click());
     expect(document.body.querySelector("[data-delete-modal]")!.getAttribute("data-delete-modal")).toBe("base@wip-a");
+  });
+
+  // The dialog would archive the member's session along with the copy.
+  it("offers no worktree deletion while a member's own session is in the copy", async () => {
+    await openMenu("run-a");
+    expect(document.body.querySelectorAll(".ui-menu .ui-menu-item")).toHaveLength(1);
   });
 
   it("offers no worktree deletion for a run in a base clone, and no stop once nothing is alive", async () => {

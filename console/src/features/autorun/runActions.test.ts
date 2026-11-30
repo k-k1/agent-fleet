@@ -87,6 +87,15 @@ describe("runWorktreeNode", () => {
     ];
     expect(runWorktreeNode(buildRuns(sessions, new Map())[0], repos, sessions)).toBeNull();
   });
+
+  it("does not offer a worktree a member's session joined after the run made it", () => {
+    const sessions = [
+      sess("r", { origin: "queue", alive: false, repo: "base@wip-a", createdAt: "2026-11-01T00:00:00Z" }),
+      sess("mine", { origin: "user", alive: false, repo: "base@wip-a", createdAt: "2026-11-02T00:00:00Z" }),
+    ];
+    const rec: Repo[] = [{ name: "base" }, { name: "base@wip-a", worktree: true, parent: "base", createdBy: "r" }];
+    for (const rp of [repos, rec]) expect(runWorktreeNode(buildRuns(sessions, new Map())[0], rp, sessions)).toBeNull();
+  });
 });
 
 describe("a worktree whose creator the Agent recorded", () => {
@@ -145,8 +154,6 @@ describe("planClearFinished", () => {
     // r1/k1 and r2 go with their worktrees, so neither run loses its sessions while its copy
     // stays; r3's copy holds a session of the member's, so it is not offered.
     expect(p.archive.flat().map((s) => s.name)).toEqual(["r3"]);
-    // Only the merged run's copy counts as landed; the open PR's copy is graded by its git state.
-    expect([...p.landed]).toEqual(["base@wip-a"]);
   });
 
   it("never touches a run that has not ended, nor a member's session", () => {
@@ -255,17 +262,39 @@ describe("planClearFinished", () => {
         const p = plan(wt(extra));
         expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
         expect(p.archive).toEqual([]);
-        expect(p.landed.size).toBe(0);
       }
     });
 
-    it("offers the worktree of a run whose PR is open, closed or merged; only merged is landed", () => {
+    it("offers the worktree of a run whose PR is open, closed or merged", () => {
       for (const state of ["open", "closed", "merged"] as const) {
         const withPr = tree.map((s) => ({ ...s, pr: { number: 3, state, url: "u" } }));
         const p = planClearFinished(runsOf(withPr, ["r"]), withPr, wt({ integration: integ("unmerged", 5) }));
         expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
         expect(p.archive).toEqual([]);
-        expect(p.landed.has("base@wip-a")).toBe(state === "merged");
+      }
+    });
+
+    // A reviewer the run started in a worktree of its own: archiving it while the root's copy
+    // is offered would leave that worktree with no session and no run.
+    it("offers a worktree a session of the run created for itself, together with the root's", () => {
+      const t = [...tree, sess("rv", { origin: "session", originSession: "r", alive: false, repo: "base@wip-b", createdAt: "2026-11-02T00:00:00Z" })];
+      const rp = [...wt({ integration: integ("unmerged", 4) }), { name: "base@wip-b", worktree: true, parent: "base", createdBy: "rv" }];
+      const p = planClearFinished(runsOf(t, ["r"]), t, rp);
+      expect(p.nodes.map((n) => n.repo.name).sort()).toEqual(["base@wip-a", "base@wip-b"]);
+      expect(p.archive).toEqual([]);
+      // The child's copy without the Agent's record is not guessed at: it stays, with its
+      // session, and so does the root (the root's copy cannot go while its reviewer stays).
+      const guess = planClearFinished(runsOf(t, ["r"]), t, [...wt({}), { name: "base@wip-b", worktree: true, parent: "base" }]);
+      expect(guess.nodes).toEqual([]);
+      expect(guess.archive).toEqual([]);
+    });
+
+    it("archives nothing in a worktree the repository list does not know yet", () => {
+      const inWt = tree.map((s) => ({ ...s, place: { kind: "worktree" as const, id: "base@wip-a", parent: "base" } }));
+      for (const rp of [[], [{ name: "base" }]] as Repo[][]) {
+        const p = planClearFinished(runsOf(inWt, ["r"]), inWt, rp);
+        expect(p.nodes).toEqual([]);
+        expect(p.archive).toEqual([]);
       }
     });
 

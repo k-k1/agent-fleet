@@ -46,31 +46,29 @@ func TestClassifyWorktreeCleanup(t *testing.T) {
 	}{
 		{"live session blocks", worktreeFacts{liveCount: 1, sessions: 1, relation: "contained"}, "", "keep", cleanReasonWtLive},
 		{"dirty is protected", worktreeFacts{dirty: true, relation: "contained"}, "", "keep", cleanReasonWtDirty},
-		{"ahead is protected", worktreeFacts{ahead: 2, upstream: true, relation: "contained"}, "", "keep", cleanReasonWtDirty},
+		{"ahead is protected", worktreeFacts{ahead: 2, pushed: true, relation: "contained"}, "", "keep", cleanReasonWtDirty},
 		{"merged clean is safe", worktreeFacts{relation: "contained"}, "delete_worktree", "safe", cleanReasonWtMerged},
 		{"same as parent is safe", worktreeFacts{relation: "same"}, "delete_worktree", "safe", cleanReasonWtMerged},
 		{"merged clean is safe with a stopped session", worktreeFacts{sessions: 1, relation: "contained"}, "delete_worktree", "safe", cleanReasonWtMerged},
 		{"clean unmerged needs review", worktreeFacts{relation: "unmerged"}, "delete_worktree", "review", cleanReasonWtUnmerged},
 		{"clean diverged needs review", worktreeFacts{relation: "diverged"}, "delete_worktree", "review", cleanReasonWtUnmerged},
 		{"unknown relation reviews", worktreeFacts{}, "delete_worktree", "review", cleanReasonWtUnmerged},
-		// A squash-merged branch stays "unmerged" against the parent; its commits are on the
-		// remote branch, so a worktree nobody is in loses nothing.
-		{"pushed unmerged without sessions is safe", worktreeFacts{upstream: true, relation: "unmerged"}, "delete_worktree", "safe", cleanReasonWtPushed},
-		{"pushed diverged without sessions is safe", worktreeFacts{upstream: true, relation: "diverged"}, "delete_worktree", "safe", cleanReasonWtPushed},
-		{"pushed but a stopped session is still listed", worktreeFacts{sessions: 1, upstream: true, relation: "unmerged"}, "delete_worktree", "review", cleanReasonWtUnmerged},
-		// The remote branch deleted after the merge: no upstream, but the creator's PR merged.
-		{"landed without upstream is safe", worktreeFacts{landed: true, relation: "unmerged"}, "delete_worktree", "safe", cleanReasonWtLanded},
-		{"landed but a stopped session is still listed", worktreeFacts{sessions: 1, landed: true, relation: "unmerged"}, "delete_worktree", "review", cleanReasonWtUnmerged},
-		{"landed but dirty is protected", worktreeFacts{landed: true, dirty: true, relation: "unmerged"}, "", "keep", cleanReasonWtDirty},
+		// A squash-merged branch stays "unmerged" against the parent; its commits are on a
+		// remote, so a worktree nobody is in loses nothing.
+		{"pushed unmerged without sessions is safe", worktreeFacts{pushed: true, relation: "unmerged"}, "delete_worktree", "safe", cleanReasonWtPushed},
+		{"pushed diverged without sessions is safe", worktreeFacts{pushed: true, relation: "diverged"}, "delete_worktree", "safe", cleanReasonWtPushed},
+		{"pushed unknown relation without sessions is safe", worktreeFacts{pushed: true}, "delete_worktree", "safe", cleanReasonWtPushed},
+		{"pushed but a stopped session is still listed", worktreeFacts{sessions: 1, pushed: true, relation: "unmerged"}, "delete_worktree", "review", cleanReasonWtUnmerged},
+		{"pushed but dirty is protected", worktreeFacts{pushed: true, dirty: true, relation: "unmerged"}, "", "keep", cleanReasonWtDirty},
 		// A deletion lock (docs/log/45) stops at keep even when the "safe to delete"
 		// conditions are met.
 		{"locked beats safe", worktreeFacts{locked: true, relation: "contained"}, "", "keep", cleanReasonLocked},
-		{"locked beats pushed", worktreeFacts{locked: true, upstream: true, landed: true, relation: "unmerged"}, "", "keep", cleanReasonLocked},
+		{"locked beats pushed", worktreeFacts{locked: true, pushed: true, relation: "unmerged"}, "", "keep", cleanReasonLocked},
 		// Same for a worktree a deletion-locked session lives in — handleDeleteRepo
 		// refuses with 403, so it must never be proposed as safe (locks on stopped and
 		// archived sessions count too).
 		{"locked session inside beats safe", worktreeFacts{lockedSessions: 1, relation: "contained"}, "", "keep", cleanReasonWtLockedSess},
-		{"locked session inside beats pushed", worktreeFacts{lockedSessions: 1, upstream: true, relation: "unmerged"}, "", "keep", cleanReasonWtLockedSess},
+		{"locked session inside beats pushed", worktreeFacts{lockedSessions: 1, pushed: true, relation: "unmerged"}, "", "keep", cleanReasonWtLockedSess},
 	}
 	for _, c := range cases {
 		action, safety, reasonKey := classifyWorktreeCleanup(c.f)
