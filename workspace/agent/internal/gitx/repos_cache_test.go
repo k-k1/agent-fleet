@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -605,5 +606,94 @@ func TestRepoCacheDoesNotRememberAFailedParentCheck(t *testing.T) {
 	}
 	if _, id := listCache.inspect(wt, f.global); id.parent != "copy" || id.parentDir == "" {
 		t.Fatalf("a failed parent check was cached: %+v", id)
+	}
+}
+
+// A file read that failed is not an answer either: with git healthy, a worktree whose metadata
+// could not be read once must come back as a worktree on the next listing, not "plain copy"
+// for minutes. (gitLocation, which the cache consults first, reads the same commondir, so this
+// pins the combined behaviour; computeIdent's own cross-check covers a read that fails only
+// after that one succeeded.)
+func TestRepoCacheDoesNotRememberAFailedMetadataRead(t *testing.T) {
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	out, err := exec.Command(real, "-C", wt, "rev-parse", "--absolute-git-dir").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitDir := strings.TrimSpace(string(out))
+	commondir := filepath.Join(gitDir, "commondir")
+	// The shim answers the two calls that need the metadata itself, so the failure is the Go
+	// side's read alone (a mode 000 file stands for a transient EIO).
+	dir := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *get-url*) exit 2;; *--absolute-git-dir*) echo %q; exit 0;; esac\nexec %q \"$@\"\n", gitDir, real)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.Chmod(commondir, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, id := listCache.inspect(wt, f.global); id.worktree {
+		t.Fatalf("the unreadable commondir did not fail the read: %+v", id)
+	}
+	if err := os.Chmod(commondir, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, id := listCache.inspect(wt, f.global); !id.worktree || id.parent != "copy" {
+		t.Fatalf("a failed metadata read was cached: %+v", id)
+	}
+}
+
+// A pipe planted at the parent's config.worktree stops the parent check without a git run; once
+// it is gone the same cache must name the parent again.
+func TestRepoCacheRecoversWhenAPlantedPipeIsRemoved(t *testing.T) {
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	pipe := filepath.Join(f.copyDir, ".git", "config.worktree")
+	if err := syscall.Mkfifo(pipe, 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	if _, id := listCache.inspect(wt, f.global); !id.worktree || id.parent != "" {
+		t.Fatalf("the pipe did not stop the parent check: %+v", id)
+	}
+	if err := os.Remove(pipe); err != nil {
+		t.Fatal(err)
+	}
+	if _, id := listCache.inspect(wt, f.global); id.parent != "copy" {
+		t.Fatalf("an unanswered parent check was cached: %+v", id)
+	}
+}
+
+// ~/repos that cannot be resolved says nothing about the candidate parent: the answer must not
+// be remembered as "outside ~/repos".
+func TestComputeIdentIsIncompleteWhenReposRootCannotBeResolved(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	app := filepath.Join(home, "elsewhere", "app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, app, "init", "-b", "main")
+	writeFile(t, filepath.Join(app, "a.txt"), "a\n")
+	mustGit(t, app, "add", ".")
+	mustGit(t, app, "commit", "-m", "first")
+	wt := filepath.Join(home, "elsewhere", "app@wt")
+	mustGit(t, app, "worktree", "add", "-b", "temp/wt", wt)
+	if id, complete := computeIdent(wt, nil); complete || !id.worktree {
+		t.Fatalf("no ~/repos: complete=%v ident=%+v, want a worktree that is not remembered", complete, id)
+	}
+	if err := os.MkdirAll(ReposRoot(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if id, complete := computeIdent(wt, nil); !complete || !id.worktree || id.parent != "" {
+		t.Fatalf("with ~/repos: complete=%v ident=%+v, want a remembered worktree without a parent", complete, id)
 	}
 }

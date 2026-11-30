@@ -989,7 +989,7 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	// session needs (its git reads the worktree's own), so a fault there must not cost the
 	// create even the timeout: anything but a regular file means no parent and no git run.
 	if fi, err := os.Stat(filepath.Join(common, "config.worktree")); err == nil && !fi.Mode().IsRegular() {
-		return false, true
+		return false, false // a pipe planted there: no git run, and no answer to remember
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, false
 	}

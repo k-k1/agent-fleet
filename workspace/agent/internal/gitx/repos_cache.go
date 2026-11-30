@@ -488,22 +488,34 @@ func computeIdent(dir string, env []string) (id repoIdent, complete bool) {
 	case !isNoSuchRemote(err):
 		complete = false
 	}
-	// The rev-parse answers nothing the fields below use: it is the "git answers here" guard, so
-	// a git that failed is kept out of the cache rather than stored as "not a worktree".
-	if _, err := runEnv(dir, env, "rev-parse", "--absolute-git-dir"); err != nil {
+	// The rev-parse names no field below: it is the "git answers here" guard, so a git that failed
+	// is kept out of the cache rather than stored as "not a worktree", and its answer is the
+	// cross-check for the file reads that follow.
+	abs, err := runEnv(dir, env, "rev-parse", "--absolute-git-dir")
+	if err != nil {
 		return id, false
 	}
 	// The same rule as the session's stored place (sessionx.PlaceOf): a parent is named only for
 	// a main copy directly under ~/repos that owns the common git directory. Guessing it from the
 	// folder above the common dir would nest a worktree under an unrelated clone of the same name
 	// and name a folder that is no working copy for a bare or --separate-git-dir repository.
-	if main, linked, answered := linkedWorktreeMain(dir, directlyUnderRepos); linked {
-		if !answered {
-			complete = false // git did not confirm the parent: do not remember "none" for minutes
-		}
+	rootFailed := false
+	underRepos := func(main string) bool {
+		ok, answered := directlyUnderRepos(main)
+		rootFailed = rootFailed || !answered
+		return ok
+	}
+	main, linked, answered := linkedWorktreeMain(dir, underRepos)
+	// A read that failed is an answer of "not a worktree" or "no parent" to the code above, and
+	// remembering it would hold the row wrong for minutes after the disk recovers. git's own
+	// view is the check: its git dir is <common>/worktrees/<name> for every linked worktree.
+	if !answered || rootFailed || (!linked && filepath.Base(filepath.Dir(abs)) == "worktrees") {
+		complete = false
+	}
+	if linked {
 		id.worktree = true
 		id.createdAt = worktreeCreatedAt(dir)
-		if main != "" && directlyUnderRepos(main) {
+		if main != "" {
 			id.parentDir = main
 			id.parent = filepath.Base(main)
 		}
@@ -512,10 +524,14 @@ func computeIdent(dir string, env []string) (id repoIdent, complete bool) {
 }
 
 // directlyUnderRepos reports whether main, a physical path, is a folder directly under ~/repos
-// (itself resolved, so a symlinked ~/repos still matches).
-func directlyUnderRepos(main string) bool {
+// (itself resolved, so a symlinked ~/repos still matches). answered is false when ~/repos could
+// not be resolved, which says nothing about main.
+func directlyUnderRepos(main string) (ok, answered bool) {
 	root, err := filepath.EvalSymlinks(ReposRoot())
-	return err == nil && filepath.Dir(main) == root
+	if err != nil {
+		return false, false
+	}
+	return filepath.Dir(main) == root, true
 }
 
 // isNoSuchRemote: `git remote get-url` exits 2 for a remote that is not configured.
