@@ -21,7 +21,9 @@ function files(dir: string, out: string[] = []): string[] {
 }
 
 type Attr = { name: string; value: string | null };
-type Tag = { kind: string; line: number; attrs: Attr[]; spreads: string[] };
+// `order` keeps attributes and spreads in source order: in JSX the last one to set a prop wins.
+type Item = { attr: Attr } | { spread: string };
+type Tag = { kind: string; line: number; attrs: Attr[]; spreads: string[]; order: Item[] };
 
 // Skips a balanced {…} expression starting at `i` (src[i] === "{"), honouring strings and template
 // literals, and returns the index after the closing brace.
@@ -52,6 +54,7 @@ export function parseControls(src: string): Tag[] {
     let i = m.index + m[0].length;
     const attrs: Attr[] = [];
     const spreads: string[] = [];
+    const order: Item[] = [];
     for (; i < src.length; ) {
       while (/\s/.test(src[i])) i++;
       if (src.startsWith("//", i)) {
@@ -66,6 +69,7 @@ export function parseControls(src: string): Tag[] {
       if (src[i] === "{") {
         const e = skipBraces(src, i);
         spreads.push(src.slice(i + 1, e - 1).replace(/^\s*\.\.\./, "").trim());
+        order.push({ spread: spreads[spreads.length - 1] });
         i = e;
         continue;
       }
@@ -86,8 +90,9 @@ export function parseControls(src: string): Tag[] {
         }
       }
       attrs.push({ name: n[0], value });
+      order.push({ attr: attrs[attrs.length - 1] });
     }
-    res.push({ kind: m[1], line: src.slice(0, m.index).split("\n").length, attrs, spreads });
+    res.push({ kind: m[1], line: src.slice(0, m.index).split("\n").length, attrs, spreads, order });
   }
   return res;
 }
@@ -96,9 +101,12 @@ export function parseControls(src: string): Tag[] {
 const literal = (v: string): string | null =>
   /^\{\s*["']([\w-]+)["']\s*\}$/.exec(v)?.[1] ?? (v.startsWith("{") ? null : v);
 
-// Input types Chrome's autofill or password manager offers suggestions on. date, file, range,
-// checkbox and radio get none.
-const AUTOFILLED = new Set(["text", "search", "url", "number", "password", "email", "tel"]);
+// Input types Chrome's autofill and password manager never offer suggestions on. Anything else,
+// an unknown type included (the browser renders it as text), is checked.
+const NOT_AUTOFILLED = new Set([
+  "checkbox", "radio", "file", "date", "datetime-local", "month", "week", "time", "range", "color",
+  "hidden", "submit", "button", "reset", "image",
+]);
 
 // autoComplete values that keep autofill on purpose: fields holding the user's own name, e-mail or
 // login name.
@@ -109,27 +117,33 @@ function takesAutofill(t: Tag): boolean {
   const ty = t.attrs.find((a) => a.name === "type")?.value;
   if (ty == null) return true;
   const lit = literal(ty);
-  // A dynamic type can render as text, so it counts as text.
-  return lit === null || AUTOFILLED.has(lit);
+  // A dynamic type can render as text, so it counts as text. HTML type values are case-insensitive.
+  return lit === null || !NOT_AUTOFILLED.has(lit.toLowerCase());
 }
 
 export function needsOptOut(t: Tag): boolean {
   if (!takesAutofill(t)) return false;
-  if (t.spreads.includes("NO_AUTOFILL")) return false;
-  const ac = t.attrs.find((a) => a.name === "autoComplete")?.value;
-  // "off" does not stop Chrome's address autofill (see noAutofill.ts), and "new-password" opens the
-  // strong-password popup, so only the user's own personal-data types count. A dynamic value is
-  // trusted.
-  if (ac == null) return true;
-  const lit = literal(ac);
-  return lit !== null && !PERSONAL.has(lit);
+  // Replays the props in source order, so a later attribute or spread overrides NO_AUTOFILL. "off"
+  // does not stop Chrome's address autofill (see noAutofill.ts) and "new-password" opens the
+  // strong-password popup, so besides NO_AUTOFILL only a literal personal-data type counts. A
+  // dynamic value or another spread cannot be proven safe, so it counts as unmarked.
+  let safe = false;
+  for (const it of t.order) {
+    if ("spread" in it) safe = it.spread === "NO_AUTOFILL";
+    else if (it.attr.name === "autoComplete") {
+      const lit = it.attr.value === null ? null : literal(it.attr.value);
+      safe = lit !== null && PERSONAL.has(lit);
+    }
+  }
+  return !safe;
 }
 
 const first = (src: string) => parseControls(src)[0];
 
-it("NO_AUTOFILL is not a value Chrome ignores or recognises", () => {
-  const v = NO_AUTOFILL.autoComplete as string;
-  expect(["off", "on", "new-password", "current-password"]).not.toContain(v.toLowerCase());
+it("NO_AUTOFILL stays the unrecognised token", () => {
+  // Any autofill field type ("email", "off", "new-password", …) would bring a popup back on every
+  // control at once; change this pin only together with the reasoning in noAutofill.ts.
+  expect(NO_AUTOFILL).toEqual({ autoComplete: "af-no-autofill" });
 });
 
 describe("autofill opt-out guard", () => {
@@ -148,6 +162,15 @@ describe("autofill opt-out guard", () => {
     expect(needsOptOut(first('<input type="password" />'))).toBe(true);
     expect(needsOptOut(first('<input type="number" />'))).toBe(true);
     expect(needsOptOut(first('<input type="date" />'))).toBe(false);
+    expect(needsOptOut(first('<input type="TEXT" />'))).toBe(true);
+    expect(needsOptOut(first('<input type="txt" />'))).toBe(true);
+    expect(needsOptOut(first('<input type="CHECKBOX" />'))).toBe(false);
+    expect(needsOptOut(first("<input {...NO_AUTOFILL} {...props} />"))).toBe(true);
+    expect(needsOptOut(first('<input {...NO_AUTOFILL} autoComplete="off" />'))).toBe(true);
+    expect(needsOptOut(first('<input {...props} {...NO_AUTOFILL} />'))).toBe(false);
+    expect(needsOptOut(first('<input autoComplete="off" {...NO_AUTOFILL} />'))).toBe(false);
+    expect(needsOptOut(first("<textarea autoComplete={c ? 'off' : 'email'} />"))).toBe(true);
+    expect(needsOptOut(first("<input autoComplete={ac} />"))).toBe(true);
     expect(needsOptOut(first('<input type="file" />'))).toBe(false);
   });
 
