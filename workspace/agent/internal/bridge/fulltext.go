@@ -128,10 +128,10 @@ func isTokenByte(c byte) bool {
 // Without a known token the output is the same as running the passes in sequence.
 func ScrubSecrets(s string) string {
 	known := sortedMerged(append(secretpat.Spans(s, knownSecretPatterns...), secretpat.GitHubStatelessSpans(s)...))
-	values, reach, names := assignmentSpans(s, known)
+	values, reach, names, lineNames := assignmentSpans(s, known)
 	floor := sortedMerged(append(values, known...))
 	entropy := entropySpans(s, floor)
-	spans := append(append(floor, reach...), gluedTails(s, known, names)...)
+	spans := append(append(floor, reach...), gluedTails(s, known, sortedInts(names, lineNames))...)
 	return writeRedacted(s, sortedMerged(spans), entropy)
 }
 
@@ -161,8 +161,8 @@ func sortedMerged(spans [][2]int) [][2]int {
 // assignmentSpans finds the UPPERCASE assignments in s with each known span (sorted, merged)
 // masked. It returns each value's span as main masks it (quotes included, the name kept), the
 // rest of each value a mark cut short, and the start of each nameRe match, all ascending and in
-// s's offsets.
-func assignmentSpans(s string, known [][2]int) (spans, reach [][2]int, names []int) {
+// s's offsets. lineNames are the names found only past a newline before their `=`.
+func assignmentSpans(s string, known [][2]int) (spans, reach [][2]int, names, lineNames []int) {
 	masked, markAt := s, []int(nil)
 	if len(known) > 0 {
 		var b strings.Builder
@@ -199,8 +199,8 @@ func assignmentSpans(s string, known [][2]int) (spans, reach [][2]int, names []i
 	}
 	var cuts []cut
 	// Names only bound what reaches past a mark, which never passes whitespace or a quote, so
-	// they are looked for only from each mark to there (or to the next mark), plus the blanks and
-	// the one byte a name's `=` may need. Only the first in each window is kept: whatever reaches
+	// they are looked for only from each mark to there (or to the next mark), plus the blanks
+	// and the one byte a name's `=` may need (lineNames: and a newline before the `=`). Only the first in each window is kept: whatever reaches
 	// from a mark stops at the first name after it, and a window ends at the next mark. The mark
 	// before each window is a word boundary, as the slice's start is taken to be.
 	for i, k := range known {
@@ -216,9 +216,29 @@ func assignmentSpans(s string, known [][2]int) (spans, reach [][2]int, names []i
 		for e < stop && (s[e] == ' ' || s[e] == '\t') {
 			e++
 		}
-		window := masked[markAt[i]+len(redactedMark):][:min(e+1, stop)-k[1]]
-		if m := nameRe.FindStringIndex(window); m != nil && m[0] < w-k[1] {
-			names = append(names, k[1]+m[0])
+		at := func(end int) int {
+			window := masked[markAt[i]+len(redactedMark):][:min(end+1, stop)-k[1]]
+			if m := nameRe.FindStringIndex(window); m != nil && m[0] < w-k[1] {
+				return k[1] + m[0]
+			}
+			return -1
+		}
+		if x := at(e); x >= 0 {
+			names = append(names, x)
+			continue
+		}
+		// A secret-word name may have a newline before its `=` (nameRe's `\s*`), so the window
+		// runs on over whitespace to an `=`. Only an `=`: `:` after a newline is as often shell
+		// (`: # no-op`) as a separator. Such a name only stops a glued tail: a value already
+		// begun keeps its own text, as `PASSWORD=<token>+x` over a Markdown `===` underline.
+		f := e
+		for f < stop && isSpace(s[f]) {
+			f++
+		}
+		if f > e && f < stop && s[f] == '=' && !isHeadingMark(s, f) {
+			if x := at(f); x >= 0 {
+				lineNames = append(lineNames, x)
+			}
 		}
 	}
 	// One match at a time, not FindAll: a dense body would hold every match's submatch slice.
@@ -245,7 +265,7 @@ func assignmentSpans(s string, known [][2]int) (spans, reach [][2]int, names []i
 			reach = append(reach, [2]int{from, end})
 		}
 	}
-	return spans, reach, names
+	return spans, reach, names, lineNames
 }
 
 // valueEnd returns where an assignment value that a mark cut short at from ends in s: at
@@ -300,6 +320,27 @@ func gluedTails(s string, known [][2]int, names []int) [][2]int {
 		}
 	}
 	return tails
+}
+
+// isHeadingMark reports whether the `=` at at starts a markup run, not an assignment: `==` or
+// `===` (an AsciiDoc heading, a Setext underline), or a line of `=` and blanks only.
+func isHeadingMark(s string, at int) bool {
+	if at+1 < len(s) && s[at+1] == '=' {
+		return true
+	}
+	for at++; at < len(s) && (s[at] == ' ' || s[at] == '\t'); at++ {
+	}
+	return at >= len(s) || s[at] == '\n' || s[at] == '\r'
+}
+
+// sortedInts returns the ascending offsets of a and b together.
+func sortedInts(a, b []int) []int {
+	if len(b) == 0 {
+		return a
+	}
+	out := append(append(make([]int, 0, len(a)+len(b)), a...), b...)
+	sort.Ints(out)
+	return out
 }
 
 // nextAt returns the first of the ascending offsets at or after x, or def.
@@ -384,7 +425,13 @@ func isPunct(c byte) bool {
 	return c > ' ' && c < 0x7f && !isWordByte(c)
 }
 
+// isSpace reports regexp's \s for one byte.
+func isSpace(c byte) bool {
+	return strings.IndexByte(" \t\n\f\r", c) >= 0
+}
+
 // isSpaceOrQuote reports what ends an assignment value: regexp's \s, or a quote.
+
 func isSpaceOrQuote(c byte) bool {
 	return strings.IndexByte(" \t\n\f\r'\"", c) >= 0
 }
