@@ -1,7 +1,6 @@
 package gitx
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,7 +36,8 @@ func TestSplitRevParse(t *testing.T) {
 // Confirming a parent starts one git process, whatever the answer, so its three facts come from
 // one reading of the repository.
 func TestOwnsCommonDirRunsGitOnce(t *testing.T) {
-	gitShim(t)
+	realGit(t)
+	count := gitShim(t)
 	root := t.TempDir()
 	app := filepath.Join(root, "app")
 	mustInit(t, app, "init", "-b", "main")
@@ -50,12 +50,12 @@ func TestOwnsCommonDirRunsGitOnce(t *testing.T) {
 		{"working copy", app, filepath.Join(app, ".git"), true},
 		{"bare repository", bare, bare, false},
 	} {
-		before := SpawnCount()
+		before := count()
 		owns, answered := ownsCommonDir(c.dir, c.common)
 		if owns != c.owns || !answered {
 			t.Errorf("%s: owns=%v answered=%v, want owns=%v answered=true", c.name, owns, answered, c.owns)
 		}
-		if n := SpawnCount() - before; n != 1 {
+		if n := count() - before; n != 1 {
 			t.Errorf("%s: %d git processes, want 1", c.name, n)
 		}
 	}
@@ -74,6 +74,7 @@ func mustInit(t *testing.T, dir string, args ...string) {
 // is removed (so git reads core.worktree and the top level is elsewhere). No single state of the
 // repository makes app the owner, and answers mixed from the two would.
 func TestLinkedWorktreeMainIgnoresMetadataChangingDuringTheCheck(t *testing.T) {
+	real := realGit(t)
 	root := t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, ".gitconfig"))
@@ -98,14 +99,11 @@ func TestLinkedWorktreeMainIgnoresMetadataChangingDuringTheCheck(t *testing.T) {
 	if err := os.WriteFile(commondir, []byte(filepath.Join(other, ".git")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Before the run that reads the common dir, commondir goes away (a shim of the real git).
-	real := realGit(t)
-	bin := t.TempDir()
-	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *--git-common-dir*) rm -f %q;; esac\nexec %q \"$@\"\n", commondir, real)
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Before the git run that reads the common dir, commondir goes away (a shim of the real git).
+	// The paths travel through the environment so no path is ever parsed as shell text.
+	t.Setenv("AF_TEST_REAL_GIT", real)
+	t.Setenv("AF_TEST_COMMONDIR", commondir)
+	shimGit(t, "for a in \"$@\"; do [ \"$a\" = --git-common-dir ] && rm -f \"$AF_TEST_COMMONDIR\"; done\nexec \"$AF_TEST_REAL_GIT\" \"$@\"\n")
 	if got, linked := LinkedWorktreeMain(wt, nil); !linked || got != "" {
 		t.Errorf("LinkedWorktreeMain = %q, %v, want a worktree with no parent", got, linked)
 	}
@@ -121,4 +119,47 @@ func realGit(t *testing.T) string {
 		t.Skip("git not installed")
 	}
 	return p
+}
+
+// shimGit puts a `git` with the given sh body first on PATH.
+func shimGit(t *testing.T, body string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// "true" on stdout is an answer only when git itself ended the run the way it ends it for a bare
+// repository (exit 128). A run killed right after printing it, or cut off by the timeout, is no
+// answer: the caller must not remember "no parent" for a git that was merely interrupted.
+func TestOwnsCommonDirBareAnswerNeedsGitsOwnExit(t *testing.T) {
+	real := realGit(t)
+	root := t.TempDir()
+	app := filepath.Join(root, "app")
+	mustInit(t, app, "init", "-b", "main")
+	common := filepath.Join(app, ".git")
+	t.Setenv("AF_TEST_REAL_GIT", real)
+	// Print what a bare repository's run prints before it dies, then die the given way.
+	body := func(tail string) string {
+		return "tok=\nwhile [ $# -gt 0 ]; do [ \"$1\" = --is-bare-repository ] && tok=$2; shift; done\nprintf 'true\\n%s\\n' \"$tok\"\n" + tail + "\n"
+	}
+	for _, c := range []struct {
+		name, tail string
+		answered   bool
+	}{
+		{"exit 128, as git dies for a bare repository", "exit 128", true},
+		{"killed by a signal", "kill -KILL $$", false},
+		{"another exit code", "exit 1", false},
+		{"clean exit", "exit 0", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			shimGit(t, body(c.tail))
+			owns, answered := ownsCommonDir(app, common)
+			if owns || answered != c.answered {
+				t.Errorf("owns=%v answered=%v, want owns=false answered=%v", owns, answered, c.answered)
+			}
+		})
+	}
 }

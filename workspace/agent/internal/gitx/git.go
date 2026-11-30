@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -1034,6 +1035,8 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	// One git process answers all three questions, so they come from one reading of the
 	// repository: separate runs can see the metadata at different moments, and a mix of two
 	// states (top level from one, common dir from the other) may match when neither does.
+	// Git itself reads commondir twice inside that process, so a hand-made inconsistent copy
+	// edited within microseconds can still mix (#5615); the window is no wider than main's was.
 	tok, ok := newSplitToken()
 	if !ok {
 		return false, false
@@ -1047,7 +1050,10 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 		"--is-bare-repository", tok, "--show-toplevel", tok, "--git-common-dir", tok).Output()
 	bare, top, cd, ok := splitRevParse(string(out), tok)
 	if bare == "true" {
-		return false, true
+		// Only git's own die() (exit 128) after the bare answer is "bare repository". A run that
+		// was killed or timed out after printing it is no answer, as in any other failure.
+		var ee *exec.ExitError
+		return false, errors.As(err, &ee) && ee.ExitCode() == 128 && ctx.Err() == nil
 	}
 	if err != nil || !ok || bare != "false" || top == "" || cd == "" {
 		return false, false
