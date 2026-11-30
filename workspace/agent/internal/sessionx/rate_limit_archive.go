@@ -127,6 +127,23 @@ func cancelArchivedResume(name string) {
 	finishRateLimitCancels(ids)
 }
 
+// cancelArchivedResumeLater is cancelArchivedResume for a caller that answers within a budget
+// (the stopped-only bulk archive): the cancellations are recorded now, under the same lock, and
+// the deletes are sent in the background. A delete the Control Plane does not confirm stays
+// recorded for the cleanup sweep either way.
+func cancelArchivedResumeLater(name string) {
+	mu := rateLimitEpisodeLock(name)
+	mu.Lock()
+	var ids []string
+	if !shelvedProvisionally(name) {
+		ids = dropIfArchived(name)
+	}
+	mu.Unlock()
+	if len(ids) > 0 {
+		go finishRateLimitCancels(ids)
+	}
+}
+
 func dropIfArchived(name string) []string {
 	if m, ok := session.ReadMeta(name); ok && m.Archived {
 		return dropArchivedEpisode(name)

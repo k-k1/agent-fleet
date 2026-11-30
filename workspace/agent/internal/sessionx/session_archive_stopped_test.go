@@ -3,9 +3,12 @@ package sessionx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -20,9 +23,9 @@ func archiveStoppedEnv(t *testing.T) (home string, running map[string]bool) {
 	t.Helper()
 	home = writebackEnv(t)
 	running = map[string]bool{}
-	prev := sessionRunning
-	sessionRunning = func(m session.Meta) bool { return running[m.Name] }
-	t.Cleanup(func() { sessionRunning = prev })
+	prev := sessionRunningChecked
+	sessionRunningChecked = func(m session.Meta) (bool, error) { return running[m.Name], nil }
+	t.Cleanup(func() { sessionRunningChecked = prev })
 	return home, running
 }
 
@@ -184,12 +187,10 @@ func TestArchiveStoppedRefusesAStartThatReadTheMetaBefore(t *testing.T) {
 func TestArchiveStoppedHonoursALockSetDuringTheDecision(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
 	session.WriteMeta(session.Meta{Name: "race1", Dir: home, Kind: session.KindClaude})
-	prev := sessionRunning
-	sessionRunning = func(m session.Meta) bool {
+	setRunning(t, func(m session.Meta) (bool, error) {
 		lockOnDisk(t, m.Name) // the member locks it while the archive is deciding
-		return false
-	}
-	t.Cleanup(func() { sessionRunning = prev })
+		return false, nil
+	})
 
 	_, out := postArchiveStopped(t, `{"names":["race1"]}`)
 	if got := outcomesOf(out)["race1"]; got != "skipped:locked" {
@@ -218,7 +219,8 @@ func TestArchiveStoppedReportsWhatTheBudgetDidNotReach(t *testing.T) {
 }
 
 func TestArchiveStoppedRejectsABadRequest(t *testing.T) {
-	archiveStoppedEnv(t)
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "ok1", Dir: home, Kind: session.KindClaude})
 	many := make([]string, archiveStoppedMaxNames+1)
 	for i := range many {
 		many[i] = fmt.Sprintf("%q", fmt.Sprintf("s%d", i))
@@ -229,9 +231,160 @@ func TestArchiveStoppedRejectsABadRequest(t *testing.T) {
 		`{"names":["ok1","../x"]}`,
 		`{"names":[` + strings.Join(many, ",") + `]}`,
 		`not json`,
+		`{"names":["ok1"]}{"names":["ok2"]}`,
+		`{"names":["ok1"]} trailing`,
 	} {
 		if code, _ := postArchiveStopped(t, body); code != http.StatusBadRequest {
 			t.Errorf("%.60s: status %d, want 400", body, code)
 		}
+	}
+	if archivedOnDisk(t, "ok1") {
+		t.Error("a refused request archived a session")
+	}
+	big := `{"names":["ok1"],"pad":"` + strings.Repeat("x", archiveStoppedMaxBody) + `"}`
+	if code, _ := postArchiveStopped(t, big); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversized body: status %d, want 413", code)
+	}
+}
+
+func setRunning(t *testing.T, fn func(session.Meta) (bool, error)) {
+	t.Helper()
+	prev := sessionRunningChecked
+	sessionRunningChecked = fn
+	t.Cleanup(func() { sessionRunningChecked = prev })
+}
+
+// A tmux that cannot answer is not "no pane": the session is reported failed and left as it was.
+func TestArchiveStoppedFailsWhenLivenessCannotBeRead(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "probe1", Dir: home, Kind: session.KindClaude})
+	setRunning(t, func(session.Meta) (bool, error) { return false, errors.New("tmux list-sessions: permission denied") })
+
+	_, out := postArchiveStopped(t, `{"names":["probe1"]}`)
+	if r := out.Results[0]; r.Outcome != "failed" || !strings.Contains(r.Reason, "permission denied") || out.Failed != 1 {
+		t.Fatalf("answer = %+v, want probe1 failed with the tmux error", out)
+	}
+	if archivedOnDisk(t, "probe1") {
+		t.Fatal("a session whose liveness could not be read was archived")
+	}
+}
+
+// A liveness check that hangs is cut off by the request's budget: what was decided before it
+// stays in the answer, and nothing after it is touched.
+func TestArchiveStoppedAnswersWithinTheBudgetWhenAProbeHangs(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	prev := archiveStoppedBudget
+	archiveStoppedBudget = 300 * time.Millisecond
+	t.Cleanup(func() { archiveStoppedBudget = prev })
+	for _, n := range []string{"fast1", "hang1", "after1"} {
+		session.WriteMeta(session.Meta{Name: n, Dir: home, Kind: session.KindClaude})
+	}
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	setRunning(t, func(m session.Meta) (bool, error) {
+		if m.Name == "hang1" {
+			<-release
+		}
+		return false, nil
+	})
+
+	start := time.Now()
+	_, out := postArchiveStopped(t, `{"names":["fast1","hang1","after1"]}`)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("the answer took %v", took)
+	}
+	got := outcomesOf(out)
+	if got["fast1"] != "archived:" || got["hang1"] != "skipped:timeout" || got["after1"] != "skipped:timeout" {
+		t.Fatalf("outcomes = %v", got)
+	}
+	if !archivedOnDisk(t, "fast1") || archivedOnDisk(t, "hang1") || archivedOnDisk(t, "after1") {
+		t.Fatal("the shelf does not match the answer")
+	}
+}
+
+// A question the session stopped on before any list noticed is carried first, and the session is
+// left listed with it.
+func TestArchiveStoppedKeepsAQuestionThatWasNotCarriedYet(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "q1", Dir: home, Kind: session.KindClaude})
+	sid := session.UUID(home, "q1")
+	status.WritePendingQuestion(sid, json.RawMessage(`[{"question":"Which one?","options":[{"label":"A"}]}]`))
+
+	_, out := postArchiveStopped(t, `{"names":["q1"]}`)
+	if got := outcomesOf(out)["q1"]; got != "skipped:needs_member" {
+		t.Fatalf("q1 = %q, want skipped:needs_member", got)
+	}
+	if archivedOnDisk(t, "q1") {
+		t.Fatal("a session holding a question was archived")
+	}
+	if _, carried := status.ReadCarried(sid); !carried {
+		if _, pending := status.ReadPendingQuestion(sid); !pending {
+			t.Fatal("the question is gone")
+		}
+	}
+}
+
+// A handoff file that cannot be read is taken for a pending handoff, not for none.
+func TestArchiveStoppedKeepsASessionWhoseHandoffCannotBeRead(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "ho1", Dir: home, Kind: session.KindClaude})
+	path := HandoffProposalPath("ho1")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil { // a directory where the file belongs: unreadable
+		t.Fatal(err)
+	}
+
+	_, out := postArchiveStopped(t, `{"names":["ho1"]}`)
+	if got := outcomesOf(out)["ho1"]; got != "skipped:needs_member" {
+		t.Fatalf("ho1 = %q, want skipped:needs_member", got)
+	}
+}
+
+// A shelf write that fails reports that session failed and leaves it as it was; the batch goes on.
+func TestArchiveStoppedReportsAFailedShelfWrite(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	arm := time.Now().Format(time.RFC3339)
+	session.WriteMeta(session.Meta{Name: "wf1", Dir: home, Kind: session.KindClaude, StopAfterTurnAt: arm})
+	session.WriteMeta(session.Meta{Name: "ok2", Dir: home, Kind: session.KindClaude})
+	prev := writeArchiveMark
+	writeArchiveMark = func(name string, fn func(*session.Meta) bool) (session.Meta, bool, error) {
+		if name == "wf1" {
+			return session.Meta{}, false, errors.New("disk full")
+		}
+		return prev(name, fn)
+	}
+	t.Cleanup(func() { writeArchiveMark = prev })
+
+	_, out := postArchiveStopped(t, `{"names":["wf1","ok2"]}`)
+	got := outcomesOf(out)
+	if got["wf1"] != "failed:could not shelve the session: disk full" || got["ok2"] != "archived:" ||
+		out.Failed != 1 || out.Archived != 1 {
+		t.Fatalf("answer = %+v", out)
+	}
+	if archivedOnDisk(t, "wf1") || !archivedOnDisk(t, "ok2") {
+		t.Fatal("the shelf does not match the answer")
+	}
+	if m, _ := session.ReadMeta("wf1"); m.StopAfterTurnAt != arm {
+		t.Fatal("a session whose shelf write failed lost its state")
+	}
+}
+
+// The managed handle of a session archived here is dropped, as the single archive drops it: a
+// runtime that died leaves its handle, with any input still queued in it.
+func TestArchiveStoppedDropsTheManagedHandle(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "mh1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged})
+	var dropped []string
+	prev := dropArchivedRuntime
+	dropArchivedRuntime = func(m session.Meta) { dropped = append(dropped, m.Name) }
+	t.Cleanup(func() { dropArchivedRuntime = prev })
+
+	if _, out := postArchiveStopped(t, `{"names":["mh1"]}`); out.Archived != 1 {
+		t.Fatalf("answer = %+v", out)
+	}
+	if fmt.Sprint(dropped) != "[mh1]" {
+		t.Fatalf("dropped = %v, want [mh1]", dropped)
 	}
 }

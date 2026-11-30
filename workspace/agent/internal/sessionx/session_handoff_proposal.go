@@ -108,9 +108,17 @@ func ReadHandoffProposals(name string) ([]*sessionHandoffProposal, error) {
 // failed open. A read error counts as "nothing pending" — the flag only adds a badge, and a
 // transient failure must not make a row claim work that may not exist.
 func handoffPending(name string) bool {
+	pending, _ := handoffPendingChecked(name)
+	return pending
+}
+
+// handoffPendingChecked is handoffPending that reports a read error instead of answering false:
+// a caller that would hide the session on "nothing pending" must not take an unreadable file
+// for that.
+func handoffPendingChecked(name string) (bool, error) {
 	list, err := ReadHandoffProposals(name)
 	if err != nil {
-		return false
+		return false, err
 	}
 	// By CreatedAt rather than by position: that is the moment the mirror orders the cards by,
 	// and an edit rewrites a proposal in place without moving it. >= so that the later entry
@@ -121,7 +129,7 @@ func handoffPending(name string) bool {
 			newest = p
 		}
 	}
-	return newest != nil && newest.LaunchedAt == 0
+	return newest != nil && newest.LaunchedAt == 0, nil
 }
 
 // writeHandoffProposals persists list as-is, oldest first. An empty list removes the

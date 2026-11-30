@@ -75,7 +75,7 @@ source_of_truth: "コード（本書は地図と設計意図）"
 | retire | `POST /sessions/{name}/retire` | セッションを再び起動しうるものを Agent が持っている分すべて終わらせ、そのセッションが始めたセッションにも同じことをして、全部を halt する。下記 |
 | 削除 | `DELETE /sessions/{name}[?stop=1]`、または旧名の `POST /sessions/{name}/stop` | セッションを**ごみ箱へ移す**（`trashSession`、[decisions/0101](../decisions/0101-session-delete-via-trash.ja.md)）。下記 |
 | archive / restore | `POST /sessions/{name}/archive`・`…/restore` | 行を隠す／停止中として戻す |
-| archive stopped | `POST /sessions/archive-stopped` `{"names":[…]}` | 名前を挙げたセッションを、まだ停止中のときだけアーカイブする。判定はライフサイクルゲート（`lifegate.Lock`）を排他で持って行うので、Console のプレビュー後に再開したセッションは止めずに飛ばす。ロック中・shell / SSM・移動中や retire 済み・利用者の応答待ち（持ち越した質問、未実行の引き継ぎ）も飛ばす。セッションごとの結果（`archived`／理由付きの `skipped`／`failed`）と件数を返す。1 回 100 件・20 秒まで（#5354） |
+| archive stopped | `POST /sessions/archive-stopped` `{"names":[…]}` | 名前を挙げたセッションを、まだ停止中のときだけアーカイブする。判定はセッションのライフサイクルゲート（`lifegate.Lock`）を排他で持って行う（起動の経路はマネージドの再接続も含めて、プロセスが立つまでこれを共有で持つ）ので、Console のプレビュー後に再開したセッションは止めずに飛ばす。ロック中・shell / SSM・移動中や retire 済み・利用者の応答待ち（持ち越した、またはまだ保留中のやり取り、未実行または読めない引き継ぎ）も飛ばす。tmux が応答しなければ、そのセッションは何も書かずに failed にする。セッションごとの結果（`archived`／理由付きの `skipped`／`failed`）と件数を返す。1 回 100 件・15 秒まで。使用量制限の予約の取り消しは裏で送る（#5354） |
 | recreate | `POST /sessions/{name}/recreate` | 旧スロットをアーカイブし、同じディレクトリ・kind・driver・設定で新しい会話を始める。起動に失敗したら旧スロットを戻す |
 | lock | `POST /sessions/{name}/lock` | 削除と TTL アーカイブを断る（403）。archive はできる |
 
