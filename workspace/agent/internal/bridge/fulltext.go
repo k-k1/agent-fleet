@@ -235,7 +235,7 @@ func assignmentSpans(s string, known [][2]int) (spans, reach [][2]int, names, li
 		for f < stop && isSpace(s[f]) {
 			f++
 		}
-		if f > e && f < stop && s[f] == '=' && !isUnderline(s, f) {
+		if f > e && f < stop && s[f] == '=' && !isHeadingMark(s, f) {
 			if x := at(f); x >= 0 {
 				lineNames = append(lineNames, x)
 			}
@@ -322,14 +322,13 @@ func gluedTails(s string, known [][2]int, names []int) [][2]int {
 	return tails
 }
 
-// isUnderline reports whether the line from at, which starts with `=`, is only `=` and blanks:
-// a Markdown Setext heading's underline, not an assignment.
-func isUnderline(s string, at int) bool {
-	for at < len(s) && s[at] == '=' {
-		at++
+// isHeadingMark reports whether the `=` at at starts a markup run, not an assignment: `==` or
+// `===` (an AsciiDoc heading, a Setext underline), or a line of `=` and blanks only.
+func isHeadingMark(s string, at int) bool {
+	if at+1 < len(s) && s[at+1] == '=' {
+		return true
 	}
-	for at < len(s) && (s[at] == ' ' || s[at] == '\t') {
-		at++
+	for at++; at < len(s) && (s[at] == ' ' || s[at] == '\t'); at++ {
 	}
 	return at >= len(s) || s[at] == '\n' || s[at] == '\r'
 }
