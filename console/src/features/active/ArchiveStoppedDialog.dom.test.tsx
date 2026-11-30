@@ -243,6 +243,43 @@ describe("ArchiveStoppedDialog", () => {
     closeSessionPanes.mockRestore();
   });
 
+  it("does not resume a run after a switch away and back, nor keep a menu opened before the switch", async () => {
+    const many = Array.from({ length: 101 }, (_, i) => inWt("m" + i, "a"));
+    let answer: (v: unknown) => void = () => {};
+    raw.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    await render(many);
+    await openDialog();
+    await click(box("app@a"));
+    await click(doBtn());
+    await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); });
+    await act(async () => { setFoldScope({ user: "u", tenant: "t1" }); });
+    await act(async () => { answer(body(many.slice(0, 100).map((s) => s.name))); });
+    await flush();
+    expect(raw).toHaveBeenCalledTimes(1);
+    expect(dialog()).toBeNull();
+    // A menu left open across a switch is gone, and cannot open the dialog in the new scope.
+    await rightClick();
+    expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
+    await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); });
+    await act(async () => { setFoldScope({ user: "u", tenant: "t1" }); });
+    expect(document.body.querySelector(".act-gmenu")).toBeNull();
+  });
+
+  it("brings a restored session back after the archived row left the list", async () => {
+    raw.mockResolvedValue(body(["s1"]));
+    await render([inWt("s1", "a"), inWt("s2", "a")]);
+    await openDialog();
+    await click(box("app@a"));
+    await act(async () => { useSessionsStore.setState({ refresh: async () => {} }); });
+    await click(doBtn());
+    await flush();
+    expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
+    // The refreshed list no longer has s1; later another tab restores it.
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s2", "a")] }); });
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s1", "a"), inWt("s2", "a")] }); });
+    expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("2 to archive");
+  });
+
   it("counts a request that never answers as failed once its time is up, without holding the dialog", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -276,6 +313,18 @@ describe("ArchiveStoppedDialog", () => {
 });
 
 describe("heading menu focus", () => {
+  it("puts focus back on the heading when Tab closes the menu", async () => {
+    await render([inWt("s1", "a")]);
+    const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+    fold.focus();
+    await act(async () => { fold.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true })); });
+    const item = document.body.querySelector<HTMLElement>(".act-gmenu [role=menuitem]")!;
+    item.focus();
+    await act(async () => { item.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true })); });
+    expect(document.body.querySelector(".act-gmenu")).toBeNull();
+    expect(document.activeElement).toBe(fold);
+  });
+
   it("hands focus back to the heading on Escape, and when the dialog closes", async () => {
     raw.mockResolvedValue(body([]));
     await render([inWt("s1", "a")]);
@@ -308,5 +357,29 @@ describe("heading menu focus", () => {
     expect(fold.getAttribute("aria-expanded")).toBe("true");
     await act(async () => { fold.click(); });
     expect(fold.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("opens from the long-press timer alone, and the click after the lift does not fold the heading", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await render([inWt("s1", "a")]);
+      const head = heading();
+      const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+      const touches = (e: Event) => Object.defineProperty(e, "touches", { value: [{ clientX: 5, clientY: 5 }] });
+      await act(async () => {
+        const down = new Event("pointerdown", { bubbles: true });
+        Object.defineProperty(down, "pointerType", { value: "touch" });
+        fold.dispatchEvent(down);
+        fold.dispatchEvent(touches(new Event("touchstart", { bubbles: true, cancelable: true })));
+        await vi.advanceTimersByTimeAsync(600);
+      });
+      expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
+      await act(async () => { fold.dispatchEvent(new Event("touchend", { bubbles: true, cancelable: true })); });
+      await act(async () => { fold.click(); });
+      expect(fold.getAttribute("aria-expanded")).toBe("true");
+      expect(head).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

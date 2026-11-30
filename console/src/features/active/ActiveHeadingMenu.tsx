@@ -2,7 +2,7 @@
 // click, the Menu key / Shift+F10 on the heading's fold button, and a long press on touch (iOS
 // never sends `contextmenu` for one). Today it holds one entry, the bulk archive of stopped
 // sessions in the repository's worktrees.
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { KeyboardEvent as RKeyboardEvent, MouseEvent as RMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../../ui/Icon.tsx";
@@ -12,6 +12,7 @@ import { useDismiss } from "../../lib/useDismiss.ts";
 import { useMenuRoving } from "../../lib/useMenuRoving.ts";
 import { useLongPressMenu } from "../../lib/useLongPressMenu.ts";
 import { isContextMenuKey, menuAnchor } from "../project/contextMenuKey.ts";
+import { getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useArchiveStoppedTarget } from "./archiveStoppedStore.ts";
 import type { ActiveGroup } from "./active.ts";
 
@@ -20,24 +21,26 @@ interface OpenMenu {
   label: string;
   x: number;
   y: number;
+  /** The fold scope revision it was opened in: a switch (even one that comes back) drops it. */
+  rev: number;
   /** Where focus goes back to when the menu closes. */
   from: HTMLElement | null;
 }
 
 /** What the heading element needs to open the menu. `enabled` is false for a heading that has
  *  none (not a repository, or a stopped workspace, where nothing can be archived). */
-export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label: (g: ActiveGroup) => string) {
+export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label: (g: ActiveGroup) => string, usable: boolean) {
   const tr = useT();
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const menuRef = useRef<HTMLUListElement>(null);
   const press = useLongPressMenu();
   const openArchive = useArchiveStoppedTarget((s) => s.open);
-  const open = (g: ActiveGroup, x: number, y: number, from: HTMLElement | null) => setMenu({ groupKey: g.key, label: label(g), x, y, from });
+  const open = (g: ActiveGroup, x: number, y: number, from: HTMLElement | null) => setMenu({ groupKey: g.key, label: label(g), x, y, rev: getFoldScopeRev(), from });
   // The heading's fold button, where focus belongs after the menu: the group is found by key, so a
   // touch or mouse open (which has no focused opener) returns there too.
   const foldOf = (m: OpenMenu) =>
     m.from?.isConnected ? m.from : [...document.querySelectorAll<HTMLElement>("[data-active-group]")].find((el) => el.dataset.activeGroup === m.groupKey)?.querySelector<HTMLElement>(".act-gfold") ?? null;
-  const close = (refocus = true) => {
+  const close = () => {
     if (!menu) return;
     const m = menu;
     // Read before the menu unmounts: the focused item is still in the document here, and focus is
@@ -45,8 +48,14 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
     const at = document.activeElement;
     const inMenu = !!at && (at === document.body || !!menuRef.current?.contains(at));
     setMenu(null);
-    if (refocus && inMenu) foldOf(m)?.focus({ preventScroll: true });
+    if (inMenu) foldOf(m)?.focus({ preventScroll: true });
   };
+  // An open menu belongs to the scope and the conditions it was opened in: binding no longer
+  // being offered does not remove it, so it is dropped here.
+  const revNow = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
+  useEffect(() => {
+    if (menu && (!usable || revNow !== menu.rev)) setMenu(null);
+  }, [menu, usable, revNow]);
   useDismiss([menuRef], !!menu, () => close());
   useMenuRoving(menuRef, !!menu);
   useLayoutEffect(() => {
@@ -55,7 +64,7 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
 
   /** Props for the heading's title row. */
   const bind = (g: ActiveGroup) => {
-    if (!enabled(g)) return {};
+    if (!usable || !enabled(g)) return {};
     return {
       ...press.props((x, y) => open(g, x, y, null)),
       // The lift of a long press can still deliver a click: it must not fold the heading or press
@@ -84,7 +93,7 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
     menu &&
     createPortal(
       <ul className="ui-menu act-gmenu" ref={menuRef} role="menu" aria-label={tr("active.menu_label", { repo: menu.label })} onMouseDown={(e) => e.stopPropagation()}
-        onKeyDown={(e) => { if (e.key === "Tab") close(false); }}>
+        onKeyDown={(e) => { if (e.key === "Tab") close(); }}>
         <li role="none">
           <button
             type="button"
@@ -93,6 +102,10 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
             tabIndex={-1}
             onClick={() => {
               const m = menu;
+              if (m.rev !== getFoldScopeRev() || !usable) {
+                setMenu(null);
+                return;
+              }
               // The dialog's focus trap returns focus to whatever holds it now: the heading, not the
               // menu item that is about to unmount.
               foldOf(m)?.focus({ preventScroll: true });

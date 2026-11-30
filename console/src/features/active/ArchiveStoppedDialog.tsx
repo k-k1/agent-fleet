@@ -16,7 +16,7 @@ import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { useReposStore } from "../repos/store.ts";
 import { sessionListIsCurrent, useSessionsStore } from "../sessions/store.ts";
-import { foldScopeKey, subscribeFoldScope } from "../../lib/foldStore.ts";
+import { foldScopeKey, getFoldScopeRev, subscribeFoldScope } from "../../lib/foldStore.ts";
 import { useArchiveStoppedTarget } from "./archiveStoppedStore.ts";
 import type { ArchiveStoppedTarget } from "./archiveStoppedStore.ts";
 import { ARCHIVE_BATCH, EMPTY_OUTCOME, addResults, archiveBatches, archiveSelection, archiveStoppedWorktrees, resultsOf } from "./archiveStopped.ts";
@@ -87,8 +87,11 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
   const tr = useT();
   // The scope (member and tenant) the member opened this in. Names mean nothing in another one:
   // after a switch the dialog closes, and a run that was in flight stops sending and touching panes.
+  // Taken as a revision as well as a key: a switch away and back (A, B, A) leaves the key as it
+  // was but is still a switch, and what was opened for the first A must not act in the second.
   const [scope] = useState(foldScopeKey);
-  const scopeNow = useSyncExternalStore(subscribeFoldScope, foldScopeKey);
+  const [rev] = useState(getFoldScopeRev);
+  const revNow = useSyncExternalStore(subscribeFoldScope, getFoldScopeRev);
   const reason = useReason();
   const close = useArchiveStoppedTarget((s) => s.close);
   const rawSessions = useSessionsStore((s) => s.sessions);
@@ -97,10 +100,18 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
   // What a confirmed answer archived stays out of the candidates even while the refreshed list is
   // still on its way, so a retry never sends it again.
   const sessions = useMemo(() => (gone.size ? rawSessions.filter((s) => !gone.has(s.name)) : rawSessions), [rawSessions, gone]);
-  const current = scopeNow === scope && sessionListIsCurrent(owner, scope);
+  const current = revNow === rev && sessionListIsCurrent(owner, scope);
   useEffect(() => {
-    if (scopeNow !== scope) close();
-  }, [scopeNow, scope, close]);
+    if (revNow !== rev) close();
+  }, [revNow, rev, close]);
+  // A name that left the list is no longer held back: the session may come back (restored in
+  // another tab), and a stale exclusion would hide it for as long as the dialog stays open.
+  useEffect(() => {
+    if (gone.size === 0) return;
+    const present = new Set(rawSessions.map((x) => x.name));
+    const still = [...gone].filter((n) => present.has(n));
+    if (still.length !== gone.size) setGone(new Set(still));
+  }, [rawSessions]); // eslint-disable-line react-hooks/exhaustive-deps
   const repos = useReposStore((s) => s.repos);
   const wset = useActiveWorkingSet();
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
@@ -140,9 +151,9 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
     for (const batch of archiveBatches(sent, ARCHIVE_BATCH)) {
       // A member or tenant switch while the run goes: the rest of the names belong to the scope
       // the member left, so nothing more is sent, and nothing of the answer is applied.
-      if (foldScopeKey() !== scope) return;
+      if (getFoldScopeRev() !== rev) return;
       const body = await post(batch);
-      if (foldScopeKey() !== scope) return;
+      if (getFoldScopeRev() !== rev) return;
       const results = resultsOf(batch, body);
       // Only a session that is really archived loses its panes; a failed or skipped one is
       // still there to look at.

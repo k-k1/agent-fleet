@@ -7,7 +7,7 @@
 // way round. The reasons below mirror the Agent's skip codes so the two read alike.
 import { agentOf } from "../../agents/registry.ts";
 import { compareText } from "../../lib/intl.ts";
-import { sessionsActedOnInFolder } from "../../lib/project.ts";
+import { sessionsActedOnInFolder, sessionsInFolder } from "../../lib/project.ts";
 import { sessionInWorkingSet } from "../../lib/workingSets.ts";
 import type { WorkingSet } from "../../lib/workingSets.ts";
 import { repoGroupId } from "../overview/overview.ts";
@@ -92,7 +92,11 @@ export function archiveStoppedWorktrees(
   for (const r of repos) {
     if (!r.worktree || (folder && r.name !== folder)) continue;
     if (repoGroupId(r.name, byFolder).key !== groupKey) continue;
-    const mine = sessionsActedOnInFolder(sessions, r.name).filter((s) => runsIn(s, r) && (!set || sessionInWorkingSet(set, s, byFolder)));
+    // The recorded folder name can be a spelling the Agent resolved anyway (a Dir ending in "/." gives
+    // "."), so a session whose stored place and checkout identity both name this worktree counts too.
+    const acted = new Set(sessionsActedOnInFolder(sessions, r.name).map((s) => s.name));
+    const sameCheckout = (s: Session) => !!s.workingCopyId && s.workingCopyId === r.workingCopyId;
+    const mine = sessionsInFolder(sessions, r.name).filter((s) => acted.has(s.name) || sameCheckout(s)).filter((s) => runsIn(s, r) && (!set || sessionInWorkingSet(set, s, byFolder)));
     if (mine.length === 0) continue;
     const wt: ArchiveWorktree = { folder: r.name, branch: r.branch || "", eligible: [], skipped: [] };
     for (const s of mine) {

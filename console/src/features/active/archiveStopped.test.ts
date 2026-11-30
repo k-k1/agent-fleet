@@ -97,6 +97,14 @@ describe("archiveStoppedWorktrees", () => {
     expect(archiveStoppedWorktrees([inWt("z", "a", { dir: "/home/dev/repos/app@ab" })], repos, null, KEY)).toEqual([]);
   });
 
+  it("keeps a session whose recorded folder is a resolved spelling when place and checkout identity agree", () => {
+    const ids = [base, wt("a", { workingCopyId: "wc1" }), wt("b")];
+    const dot = inWt("dot", "a", { repo: ".", dir: "/home/dev/repos/app@a/.", workingCopyId: "wc1" });
+    expect(names(archiveStoppedWorktrees([dot], ids, null, KEY)[0]!.eligible)).toEqual(["dot"]);
+    // Without an identity on both sides the old folder match still decides.
+    expect(archiveStoppedWorktrees([{ ...dot, workingCopyId: undefined }], ids, null, KEY)).toEqual([]);
+  });
+
   it("honours the active working set", () => {
     const sessions = [inWt("in", "a"), inWt("out", "b")];
     expect(archiveStoppedWorktrees(sessions, repos, set({ repos: ["elsewhere"], sessions: ["in"] }), KEY).map((w) => w.folder)).toEqual(["app@a"]);
