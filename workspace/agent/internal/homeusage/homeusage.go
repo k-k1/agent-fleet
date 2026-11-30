@@ -235,7 +235,16 @@ func newWalker(cfg Config, tracked map[string]map[string]bool, scanned *atomic.I
 	// from one walk to the next with map order.
 	w.roots = make(map[string]Root, len(cfg.Roots))
 	for _, dir := range slices.Sorted(maps.Keys(cfg.Roots)) {
-		if k := w.resolve(cfg.Home, dir); w.roots[k] == (Root{}) {
+		k := w.resolve(cfg.Home, dir)
+		// A root that is a link into the working copies or ~/.af-work (~/spaces -> a copy's
+		// folder) must not carve its target out of them: the deepest root wins, so those bytes
+		// would leave "Working copies" for the link's category, and an af-work folder's would be
+		// counted as that category's orphans. The two keep their own classification; the
+		// roots themselves are exempt.
+		if dir != cfg.Repos && dir != cfg.AfWork && (within(k, w.repos) || within(k, w.afWork)) {
+			continue
+		}
+		if w.roots[k] == (Root{}) {
 			w.roots[k] = cfg.Roots[dir]
 		}
 	}
@@ -332,6 +341,11 @@ func (w *walker) resolve(home, dir string) string {
 	}
 	// The walk starts at home as given; map the target back under it.
 	return filepath.Join(home, real[len(realHome):])
+}
+
+// within reports whether p is root or lies under it. An empty root contains nothing.
+func within(p, root string) bool {
+	return root != "" && (p == root || strings.HasPrefix(p, root+string(filepath.Separator)))
 }
 
 // walk visits dir's entries; dir itself has been counted by the caller.

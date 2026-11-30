@@ -300,7 +300,8 @@ var homeUsageRunner homeusage.Runner
 // toolCaches, so a GOCACHE pointed to another place inside home is still filed where the
 // button would empty it. One pointed outside home is not walked and is left out rather than
 // listed with a zero; the Tool caches section still measures it. ~/spaces holds the member's
-// own work and is never reclaimable: Recreate keeps it and Clean home deletes it with the rest.
+// own work and is never reclaimable: Recreate keeps it and Clean home deletes it with the rest;
+// a cache row that overlaps it is left out (overlapsSpaces).
 func homeRoots(home string) map[string]homeusage.Root {
 	at := func(rel ...string) string { return filepath.Join(append([]string{home}, rel...)...) }
 	r := map[string]homeusage.Root{
@@ -332,7 +333,9 @@ func homeRoots(home string) map[string]homeusage.Root {
 	}
 	for _, c := range toolCaches {
 		// A partial row (Gradle) frees only part of its folder, so the folder is not "reclaimable".
-		if d := c.dir(); c.plan == nil && strings.HasPrefix(d, home+string(filepath.Separator)) {
+		// A row overlapping ~/spaces is no root: it would overwrite the Spaces root (or sit
+		// inside it) and file the member's own work as reclaimable (#5104).
+		if d := c.dir(); c.plan == nil && strings.HasPrefix(d, home+string(filepath.Separator)) && !overlapsSpaces(d) {
 			r[d] = homeusage.Root{Cat: homeusage.CatToolCache, Part: c.Name, Reclaimable: true}
 		}
 	}

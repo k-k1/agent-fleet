@@ -144,3 +144,81 @@ func TestMeasureCountsAHardLinkOnce(t *testing.T) {
 		t.Fatal("approximate with one hard link")
 	}
 }
+
+func catBytes(u *Usage, key string) (int64, int64) {
+	for _, c := range u.Categories {
+		if c.Key == key {
+			return c.Bytes, c.Reclaimable
+		}
+	}
+	return 0, 0
+}
+
+// A root that is a link into the working copies or ~/.af-work keeps those bytes where they were
+// classified: the deepest root wins, so ~/spaces -> ~/repos/app/sub would otherwise move sub out
+// of "Working copies", and for an af-work folder the orphan figure would stay in that category.
+func TestMeasureRootLinkedIntoAnotherRootKeepsItsClassification(t *testing.T) {
+	for _, tc := range []struct {
+		name, target string
+		cat          string
+	}{
+		{"repos", filepath.Join("repos", "app", "sub"), CatSource},
+		{"af-work", filepath.Join(".af-work", "sgone01"), CatAfWork},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			write(t, filepath.Join(home, tc.target, "big"), 60000)
+			write(t, filepath.Join(home, "repos", "app", "main.go"), 4000)
+			target := filepath.Join(home, tc.target)
+			if err := os.Symlink(target, filepath.Join(home, "spaces")); err != nil {
+				t.Fatal(err)
+			}
+			cfg := cfgFor(home)
+			cfg.Roots = map[string]Root{
+				cfg.Repos:                     {Cat: CatSource},
+				cfg.AfWork:                    {Cat: CatAfWork, Part: ".af-work"},
+				filepath.Join(home, "spaces"): {Cat: CatSpaces, Part: "spaces"},
+			}
+			cfg.AfWorkOrphans = func() (map[string]bool, bool) { return map[string]bool{"sgone01": true}, true }
+			u := measure(t, cfg)
+
+			if b, _ := catBytes(u, CatSpaces); b != 0 {
+				t.Fatalf("spaces = %d bytes: the link carved its target out of %s", b, tc.cat)
+			}
+			if b, _ := catBytes(u, tc.cat); b < 60000 {
+				t.Fatalf("%s = %d bytes, want the target's 60000 kept in it", tc.cat, b)
+			}
+			if want := treeBelow(t, home); u.Total != want || catSum(u) != u.Total {
+				t.Fatalf("total = %d, categories %d, want %d", u.Total, catSum(u), want)
+			}
+			if tc.cat == CatAfWork {
+				// Only the folder's own bytes are orphans; the link entry sits outside it.
+				var want int64
+				for _, f := range u.AfWork {
+					if f.Orphan {
+						want += f.Bytes
+					}
+				}
+				if _, rec := catBytes(u, CatAfWork); rec != want || want < 60000 {
+					t.Fatalf("af_work reclaimable = %d, orphans hold %d", rec, want)
+				}
+			}
+		})
+	}
+}
+
+// The control: a root that is a link to a folder no other root covers is still filed by its
+// target.
+func TestMeasureRootLinkedToUnclassifiedFolderIsFiledByTarget(t *testing.T) {
+	home := t.TempDir()
+	write(t, filepath.Join(home, "disk", "ws", "doc"), 60000)
+	if err := os.Symlink(filepath.Join(home, "disk", "ws"), filepath.Join(home, "spaces")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := cfgFor(home)
+	cfg.Roots = map[string]Root{filepath.Join(home, "spaces"): {Cat: CatSpaces, Part: "spaces"}}
+	u := measure(t, cfg)
+	if b, _ := catBytes(u, CatSpaces); b < 60000 {
+		t.Fatalf("spaces = %d bytes", b)
+	}
+}
