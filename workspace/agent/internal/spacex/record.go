@@ -368,12 +368,15 @@ func recorded(folder string) (recordEntry, bool) {
 // whose record write failed, a folder replaced by a restore) is corrected. It holds lifeMu, so a
 // delete that moved a listed folder away since the list was read is seen as gone and not
 // recorded again. A marker that does not parse keeps the recorded name and creation time. An entry
-// whose folder is gone is dropped, so the record cannot fill up with them. A failed write is
+// whose folder is gone is dropped, so the record cannot fill up with them; listed is every name
+// the list found under ~/spaces, and an entry of one of them is kept even when the folder cannot
+// be read again here, since a ~/spaces that goes away mid-list (a volume unmounted) would show an
+// empty mount point. A failed write is
 // logged (noteRecordFailure); the next List tries again.
 //
 // It takes renameMu as well, so a rename cannot publish a new name and record it between this
 // reading the old marker and writing the record back.
-func syncRecord(spaces []Space) {
+func syncRecord(spaces []Space, listed map[string]bool) {
 	renameMu.Lock()
 	defer renameMu.Unlock()
 	lifeMu.RLock()
@@ -428,7 +431,7 @@ func syncRecord(spaces []Space) {
 		// space made after the listing has an entry only once its folder exists.
 		if sweep {
 			for folder := range rec {
-				if _, listed := now[folder]; listed {
+				if _, read := now[folder]; read || listed[folder] {
 					continue
 				}
 				if _, err := os.Lstat(filepath.Join(Root(), folder)); errors.Is(err, fs.ErrNotExist) {
@@ -583,15 +586,16 @@ func Protected(p string) bool {
 }
 
 // HoldsSpaces reports whether the file browser must refuse to delete or rename the entry at the
-// absolute path p because ~/spaces is a link into it: p is a real directory strictly between
-// boundary (the folder the caller lets its member change things under) and where ~/spaces really
-// is. With ~/spaces -> ~/data/store, deleting or renaming ~/data would take every space along,
-// which Protected alone (it stops at ~/data/store) lets through. It is the same rule as the
-// denylist's ancestors, for the one path that moves with the member's own link.
+// absolute path p because it is a real directory that contains where ~/spaces really is, strictly
+// between boundary (the folder the caller lets its member change things under) and that place.
+// With ~/spaces -> ~/data/store, deleting or renaming ~/data would take every space along, which
+// Protected alone (it stops at ~/data/store) lets through; so would home itself under a browse
+// root above it. It is the same rule as the denylist's ancestors, for the one path that moves
+// with the member's own link.
 //
 // The last element is judged as it is spelt, as in Protected: a link to ~/data is only a link, and
 // removing it leaves ~/data alone; so is a folder that merely contains a link into the store. A
-// ~/spaces that is no link has no ancestor below boundary, and one that does not resolve has none.
+// ~/spaces that does not resolve to a directory has no ancestor to hold.
 func HoldsSpaces(p, boundary string) bool {
 	if p == "" || !filepath.IsAbs(p) {
 		return false

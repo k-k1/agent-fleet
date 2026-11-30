@@ -218,8 +218,8 @@ const (
 )
 
 // spaceHolderCode / spaceHolderMsg refuse deleting or renaming a real folder that contains where
-// ~/spaces really is (spacex.HoldsSpaces): the folder ~/spaces links into, or a wider browse root's
-// home. The Console words the code (err.space_holder).
+// ~/spaces really is (spacex.HoldsSpaces): a folder above the target of a linked ~/spaces, or home
+// under a wider browse root. The Console words the code (err.space_holder).
 const (
 	spaceHolderCode = "space_holder"
 	spaceHolderMsg  = "this folder contains the place where ~/spaces keeps the spaces, so deleting or renaming it would take them with it"

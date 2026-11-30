@@ -1,7 +1,7 @@
 import { errText, type ApiError } from "../../core/api/client.ts";
 
 /** The message of a rename or delete the Agent refused. A space's folder or marker
- *  (space_protected) and the folder ~/spaces is a link into (space_holder) are worded in the
+ *  (space_protected) and a folder that contains where ~/spaces keeps the spaces (space_holder) are worded in the
  *  member's language; the server's sentence would say it only in English. Every other refusal
  *  keeps the server's message, as the file tree always showed it. */
 export const fsErrMsg = (error: unknown): string => {

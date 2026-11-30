@@ -317,7 +317,7 @@ func TestSyncAfterADeleteDoesNotRecordTheSpaceAgain(t *testing.T) {
 	if err := moveOutPath(sp.Folder, filepath.Join(home, "trash-entry")); err != nil {
 		t.Fatal(err)
 	}
-	syncRecord(rows)
+	syncRecord(rows, nil)
 	if _, ok := recorded(sp.Folder); ok {
 		t.Fatal("a stale list recorded the deleted space again")
 	}
@@ -798,7 +798,7 @@ func TestListKeepsEntriesWhileRootShowsNothing(t *testing.T) {
 	if err := os.Rename(Root(), away); err != nil {
 		t.Fatal(err)
 	}
-	syncRecord(nil)                                 // ~/spaces vanishing after List read it
+	syncRecord(nil, nil)                            // ~/spaces vanishing after List read it
 	if err := os.Mkdir(Root(), 0o755); err != nil { // the mount point under an unmounted volume
 		t.Fatal(err)
 	}
@@ -817,6 +817,41 @@ func TestListKeepsEntriesWhileRootShowsNothing(t *testing.T) {
 	_ = os.Remove(filepath.Join(sp.Dir, MarkerFile))
 	if _, ok := Lookup(sp.Folder); !ok {
 		t.Fatal("the space is not restored once ~/spaces is back")
+	}
+}
+
+// ~/spaces going away in the middle of a list (the volume it links into is unmounted after one
+// space was read) leaves an empty mount point where the other, still recorded space was: its entry
+// stays, because the list had found its folder.
+func TestSweepKeepsWhatTheListFoundWhenRootGoesMidList(t *testing.T) {
+	home := withHome(t)
+	a, _ := Create("A")
+	b, _ := Create("B")
+	afterSyncRead = func() {
+		afterSyncRead = nil
+		if err := os.Rename(Root(), filepath.Join(home, "away")); err != nil {
+			t.Error(err)
+		}
+		if err := os.Mkdir(Root(), 0o755); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterSyncRead = nil })
+	syncRecord([]Space{a}, map[string]bool{a.Folder: true, b.Folder: true})
+	if _, ok := recorded(b.Folder); !ok {
+		t.Fatal("the entry of a space the list found was swept when ~/spaces went away")
+	}
+}
+
+// A different failure is logged at once even inside the interval of an earlier one; only the same
+// failure waits.
+func TestADifferentRecordFailureIsLoggedAtOnce(t *testing.T) {
+	lines, _ := captureRecordLog(t)
+	for _, err := range []error{syscall.ENOSPC, syscall.EIO, syscall.ENOSPC} {
+		noteRecordFailure("sync", err)
+	}
+	if len(*lines) != 2 || !strings.Contains((*lines)[0], "no space") || !strings.Contains((*lines)[1], "input/output") {
+		t.Fatalf("log = %q, want ENOSPC then EIO, the repeat suppressed", *lines)
 	}
 }
 
