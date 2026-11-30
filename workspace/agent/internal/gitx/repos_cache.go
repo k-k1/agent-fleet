@@ -516,15 +516,19 @@ func computeIdent(dir string, env []string) (id repoIdent, complete bool) {
 	}
 	// A read that failed is an answer of "not a worktree" or "no parent" to the code above, and
 	// remembering it would hold the row wrong for minutes after the disk recovers. git's own
-	// view is the check: a linked worktree's git dir holds a commondir file, so one that is
-	// there but was not accepted means a read went wrong, and one that cannot be looked for
-	// leaves the answer open. The row keeps the flag git's guard gave it (a worktree whose parent
-	// is unconfirmed), as it does when only a later git call fails.
-	gitLinked, unsure := hasCommondir(abs)
+	// view is the check: a linked worktree's git dir is <common>/worktrees/<name> and holds a
+	// commondir file, so that shape without an accepted read means a read went wrong, and a git
+	// dir that cannot be looked into leaves the answer open. The row keeps the flag git's guard
+	// gave it (a worktree whose parent is unconfirmed), as it does when only a later git call
+	// fails; both signals are asked for the flag, so a lone commondir file in a plain copy
+	// (git resolves "." to the git dir itself) does not make one.
+	inWorktrees := filepath.Base(filepath.Dir(abs)) == "worktrees"
+	has, unsure := hasCommondir(abs)
+	gitLinked := inWorktrees && has
 	if !answered || rootFailed || unsure || (!linked && gitLinked) {
 		complete = false
 	}
-	if linked || gitLinked {
+	if linked || gitLinked || (unsure && inWorktrees) {
 		id.worktree = true
 		id.createdAt = worktreeCreatedAt(dir)
 	}

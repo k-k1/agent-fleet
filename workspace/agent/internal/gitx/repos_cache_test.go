@@ -652,8 +652,8 @@ func TestComputeIdentIsIncompleteWhenAMetadataReadFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(gitDir, 0o755) })
-	if _, complete := computeIdent(wt, nil); complete {
-		t.Fatal("an unreachable git dir was taken for an answer")
+	if id, complete := computeIdent(wt, nil); complete || !id.worktree || id.parent != "" {
+		t.Fatalf("unreachable git dir: complete=%v ident=%+v, want a worktree without a parent, not remembered", complete, id)
 	}
 	if err := os.Chmod(gitDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -771,5 +771,15 @@ func TestComputeIdentIsIncompleteWhenReposRootCannotBeResolved(t *testing.T) {
 	}
 	if id, complete := computeIdent(wt, nil); !complete || !id.worktree || id.parent != "" {
 		t.Fatalf("with ~/repos: complete=%v ident=%+v, want a remembered worktree without a parent", complete, id)
+	}
+}
+
+// A commondir file that points at the git dir itself (git resolves "." to it) does not make a
+// plain copy a worktree.
+func TestComputeIdentKeepsAPlainCopyWithASelfPointingCommondir(t *testing.T) {
+	f := newCacheFixture(t)
+	writeFile(t, filepath.Join(f.copyDir, ".git", "commondir"), ".\n")
+	if id, complete := computeIdent(f.copyDir, nil); !complete || id.worktree {
+		t.Fatalf("complete=%v ident=%+v, want a remembered plain copy", complete, id)
 	}
 }
