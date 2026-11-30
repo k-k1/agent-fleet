@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -516,25 +517,37 @@ func computeIdent(dir string, env []string) (id repoIdent, complete bool) {
 	// A read that failed is an answer of "not a worktree" or "no parent" to the code above, and
 	// remembering it would hold the row wrong for minutes after the disk recovers. git's own
 	// view is the check: a linked worktree's git dir holds a commondir file, so one that is
-	// there but was not accepted means a read went wrong. The row itself stays as read: the
-	// response of a failed run is no worse than when git fails.
-	if !answered || rootFailed || (!linked && fileExists(filepath.Join(abs, "commondir"))) {
+	// there but was not accepted means a read went wrong, and one that cannot be looked for
+	// leaves the answer open. The row keeps the flag git's guard gave it (a worktree whose parent
+	// is unconfirmed), as it does when only a later git call fails.
+	gitLinked, unsure := hasCommondir(abs)
+	if !answered || rootFailed || unsure || (!linked && gitLinked) {
 		complete = false
 	}
-	if linked {
+	if linked || gitLinked {
 		id.worktree = true
 		id.createdAt = worktreeCreatedAt(dir)
-		if main != "" {
-			id.parentDir = main
-			id.parent = filepath.Base(main)
-		}
+	}
+	if linked && main != "" {
+		id.parentDir = main
+		id.parent = filepath.Base(main)
 	}
 	return id, complete
 }
 
-func fileExists(p string) bool {
-	_, err := os.Lstat(p)
-	return err == nil
+// hasCommondir reports whether git dir abs holds a commondir file, which every linked
+// worktree's does. unsure is true when that could not be looked up at all (anything but "no
+// such file"), which is no answer.
+func hasCommondir(abs string) (has, unsure bool) {
+	_, err := os.Lstat(filepath.Join(abs, "commondir"))
+	switch {
+	case err == nil:
+		return true, false
+	case errors.Is(err, fs.ErrNotExist):
+		return false, false
+	default:
+		return false, true
+	}
 }
 
 // directlyUnderRepos reports whether main, a physical path, is a folder directly under ~/repos

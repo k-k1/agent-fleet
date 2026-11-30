@@ -638,14 +638,28 @@ func TestComputeIdentIsIncompleteWhenAMetadataReadFailed(t *testing.T) {
 	if err := os.Chmod(commondir, 0); err != nil {
 		t.Fatal(err)
 	}
-	if id, complete := computeIdent(wt, nil); complete || id.worktree {
-		t.Fatalf("unreadable commondir: complete=%v ident=%+v, want an unremembered answer", complete, id)
+	if id, complete := computeIdent(wt, nil); complete || !id.worktree || id.parent != "" {
+		t.Fatalf("unreadable commondir: complete=%v ident=%+v, want a worktree without a parent, not remembered", complete, id)
 	}
 	if err := os.Chmod(commondir, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if id, complete := computeIdent(wt, nil); !complete || !id.worktree || id.parent != "copy" {
 		t.Fatalf("readable commondir: complete=%v ident=%+v", complete, id)
+	}
+	// The whole git dir unreachable: commondir cannot even be looked for, which is no answer.
+	if err := os.Chmod(gitDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(gitDir, 0o755) })
+	if _, complete := computeIdent(wt, nil); complete {
+		t.Fatal("an unreachable git dir was taken for an answer")
+	}
+	if err := os.Chmod(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if id, complete := computeIdent(wt, nil); !complete || !id.worktree || id.parent != "copy" {
+		t.Fatalf("reachable git dir: complete=%v ident=%+v", complete, id)
 	}
 }
 
