@@ -24,7 +24,7 @@ Nothing is written until you confirm. Each imported or moved memory shows as a c
 
 Open **⚙ Settings → Agent memory → Import & export**. It does not work while the workspace is stopped, so start it first.
 
-![The Import & export screen. Three groups, Import, Export and Maintenance, hold the cards Import from Claude Code, Import from muse, Agent Fleet memory in this bundle, Write back to Claude Code, Move memories of a project that no longer exists and Memory lint report, each with a Start button](../../assets/memio-hub-en-light.webp)
+![The Import & export screen. Three groups, Import, Export and Maintenance, hold the cards Import from Claude Code, Import from muse, Agent Fleet memory in this bundle, Write back to Claude Code, Move memories of a project that no longer exists, Memory lint report and Promote to project documents, each with a Start button](../../assets/memio-hub-en-light.webp)
 
 | Group | Card | What it does |
 |---|---|---|

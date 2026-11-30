@@ -261,10 +261,14 @@ func agentMemDocBlob(ctx context.Context, gitDir, rev, path string) ([]byte, err
 // out of its history. When the target's commit came in on a branch, the merge that brought it
 // adds the file, which leaves it where it is. A rename whose paths git had to quote cannot be read and is not followed.
 func agentMemDocFollow(ctx context.Context, gitDir, path, target, ref string) (to, commit string, err error) {
-	// Start where the target entered the default branch: the oldest first-parent commit that
-	// descends from it (the target itself on the branch, else the merge that brought it in), from
-	// that commit's first parent. A range from the target alone would also hold the default
-	// branch's own commits from before that merge, a delete of the same name among them.
+	// Start where the target entered the default branch. The first rev-list result is the oldest
+	// first-parent commit descending from the target, and the range starts at its first parent:
+	//   - target on the first-parent chain: the result is the target's child, whose first parent
+	//     is the target, so the range is the commits after the target;
+	//   - target on a merged branch: the result is the merge that brought it in, so the range is
+	//     the commits from that merge on (the merge is read against its first parent).
+	// A range from the target alone would, in the branch case, also hold the default branch's own
+	// commits from before that merge, a delete of the same name among them.
 	out, err := agentMemLintGit(ctx, gitDir, nil, "rev-list", "--first-parent", "--ancestry-path", "--reverse", target+".."+ref)
 	if err != nil {
 		return "", "", err

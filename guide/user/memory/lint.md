@@ -24,7 +24,7 @@ Write its findings into the memories and agents read them as suspect.
 2. Under Maintenance, press **Start** on **Memory lint report**
 3. In **Scope**, pick a project or **User memory**
 
-![The Memory lint report: the scope picker, the summary, the findings per memory, the Retired terms box and Proposed retired terms](../../assets/memory-lint-en-light.webp)
+![The Memory lint report: the scope picker, the summary, the findings per memory, the Document targets section with one renamed file to re-point, the Retired terms box and Proposed retired terms](../../assets/memory-lint-en-light.webp)
 
 The report only checks: it writes nothing, no memory changes, and reading is not counted as a use. From a terminal, `af-memory lint [--user | --project <id or name>] [--json]` prints the same report. With no scope given, it checks every scope.
 
