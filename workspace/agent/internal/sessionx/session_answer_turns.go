@@ -74,7 +74,7 @@ func headOf(s string) string {
 
 // slimParts is a turn's parts as the answer read uses them (memoafter.LastAnswer, hasError), in
 // at most three parts whatever the turn holds: an error part when the turn has any, the kind of
-// the kind of the last part that is neither thinking nor text (a response that ended on a tool call
+// the last part that is neither thinking nor text (a response that ended on a tool call
 // or a question has no answer), and the run of non-blank text parts after it as one part, holding
 // its head. A turn with nothing but thinking and blank text has no parts: the read passes over it.
 func slimParts(parts []transcript.Part) []answerPart {
