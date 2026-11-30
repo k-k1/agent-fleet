@@ -65,10 +65,10 @@ A throwaway shell / SSM is not archived: **"Delete"** in its ⋯ menu moves it t
 
 ## Archive stopped sessions of several worktrees at once
 
-In the **Active** view, right-click a repository heading (or press the Menu key / Shift+F10 on it, or long-press it on a touch screen) and choose **"Archive stopped sessions in worktrees…"**. A session's own ⋯ menu has **"Archive stopped sessions in this worktree…"**, which opens the same window with that worktree already selected.
+In the **Active** view, right-click a repository heading (or press the Menu key / Shift+F10 on it, or long-press it on a touch screen) and choose **"Archive stopped sessions in worktrees…"**. A session's own ⋯ menu has **"Archive stopped sessions in this worktree…"**, which opens the same window with only that worktree listed and selected. The entry appears only for a session in a linked worktree that has at least one stopped session to archive, so a base checkout's sessions never show it.
 
 - The window lists the repository's linked worktrees by folder and branch, with how many sessions can be archived and how many are left out. Tick the worktrees you want and open **"Sessions"** to see exactly which ones are included.
-- Only stopped sessions are offered, and sessions of the base checkout never are. Running or locked sessions, sessions waiting for your answer or a handoff, terminal logins, and sessions whose stop cannot be confirmed (Managed sessions and OpenCode terminals) are left out, and the window says why. A worktree with mixed states still contributes its stopped sessions.
+- Only stopped sessions are offered, and sessions of the base checkout never are. Running or locked sessions, sessions waiting for your answer or a handoff, sessions that are being moved, terminal logins, and sessions whose stop cannot be confirmed (Managed sessions and OpenCode terminals; archive those one by one with **"Archive (remove from the list)"** in their own ⋯ menu) are left out, and the window says why. A worktree with mixed states still contributes its stopped sessions.
 - Sessions folded under their parent or stopped long ago are included. The active working set narrows the list as it does everywhere else.
 - Just before archiving, the Agent checks each session again. One that was resumed after you opened the window is skipped and keeps running; it is never stopped by this.
 - Progress is shown while it runs, then the counts of archived, skipped and failed sessions. Failed sessions and their tabs stay where they were.

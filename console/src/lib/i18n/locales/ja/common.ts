@@ -414,7 +414,7 @@ export const common = {
   "active.arch_reason_terminal": "ターミナルのログイン",
   "active.arch_reason_needs_member": "あなたの回答またはハンドオフを待っています",
   "active.arch_reason_moving": "移動中または退役中",
-  "active.arch_reason_unverified": "停止を確認できません。セッション自身のメニューからアーカイブしてください",
+  "active.arch_reason_unverified": "停止を確認できません。セッション自身のメニューの「アーカイブする（一覧から消す）」からアーカイブしてください",
   "active.arch_reason_archived": "アーカイブ済み",
   "active.arch_reason_not_found": "もう存在しません",
   "active.arch_reason_busy": "処理中です。もう一度お試しください",

@@ -6,6 +6,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ToastProvider } from "../../ui/ToastProvider.tsx";
 import { SessionMenu } from "./SessionMenu.tsx";
+import { SessionModals } from "./SessionModals.tsx";
+import { foldScopeKey } from "../../lib/foldStore.ts";
 import { useSessionsStore } from "./store.ts";
 import { useReposStore } from "../repos/store.ts";
 import { useArchiveStoppedTarget } from "../active/archiveStoppedStore.ts";
@@ -24,7 +26,7 @@ let root: Root;
 let host: HTMLDivElement;
 const render = async (s: Session, running = true) => {
   await act(async () => {
-    root.render(<ToastProvider><SessionMenu s={s} actions={actions} running={running} open place={() => {}} onClose={() => {}} /></ToastProvider>);
+    root.render(<ToastProvider><SessionModals /><SessionMenu s={s} actions={actions} running={running} open place={() => {}} onClose={() => {}} /></ToastProvider>);
   });
 };
 const entry = () => [...document.querySelectorAll<HTMLElement>(".sess-menu button")].find((b) => b.textContent?.includes(t("srow.archive_worktree"))) ?? null;
@@ -33,6 +35,7 @@ beforeEach(() => {
   localStorage.clear();
   useReposStore.setState({ repos: [base, wt] });
   useArchiveStoppedTarget.setState({ target: null });
+  useSessionsStore.setState({ owner: null });
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -63,6 +66,36 @@ describe("session menu → archive stopped sessions in this worktree", () => {
     const s = inWt("s1");
     useSessionsStore.setState({ sessions: [s] });
     await render(s, false);
+    expect(entry()).toBeNull();
+  });
+
+  it("opens the dialog itself (the host lives with the app-level session dialogs), with only that worktree picked", async () => {
+    const s = inWt("s1");
+    const other = inWt("s2", { repo: "app@b", dir: "/r/app@b", place: { kind: "worktree", id: "app@b", parent: "app" } });
+    useReposStore.setState({ repos: [base, wt, { ...wt, name: "app@b", path: "/r/app@b", branch: "feature/b" } as Repo] });
+    useSessionsStore.setState({ sessions: [s, other] });
+    await render(s);
+    await act(async () => entry()!.click());
+    const boxes = [...document.querySelectorAll<HTMLInputElement>('[data-archive-worktree] input[type="checkbox"]')];
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0]!.checked).toBe(true);
+  });
+
+  it("is hidden while the session list belongs to another scope, and back once it is the current one's", async () => {
+    const s = inWt("s1");
+    useSessionsStore.setState({ sessions: [s], owner: "someone-else\u0000other-tenant" });
+    await render(s);
+    expect(entry()).toBeNull();
+    await act(async () => useSessionsStore.setState({ owner: foldScopeKey() }));
+    expect(entry()).not.toBeNull();
+  });
+
+  it("is not computed for a closed menu", async () => {
+    const s = inWt("s1");
+    useSessionsStore.setState({ sessions: [s] });
+    await act(async () => {
+      root.render(<ToastProvider><SessionMenu s={s} actions={actions} running open={false} place={() => {}} onClose={() => {}} /></ToastProvider>);
+    });
     expect(entry()).toBeNull();
   });
 });

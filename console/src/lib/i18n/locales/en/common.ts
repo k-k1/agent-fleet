@@ -412,7 +412,7 @@ export const common: Record<keyof typeof jaCommon, string> = {
   "active.arch_reason_terminal": "Terminal login",
   "active.arch_reason_needs_member": "Waiting for your answer or a handoff",
   "active.arch_reason_moving": "Being moved or retired",
-  "active.arch_reason_unverified": "Cannot confirm it stopped; archive it from its own menu",
+  "active.arch_reason_unverified": "Cannot confirm it stopped; archive it with “Archive (remove from the list)” in its own menu",
   "active.arch_reason_archived": "Already archived",
   "active.arch_reason_not_found": "No longer exists",
   "active.arch_reason_busy": "Busy; try again",

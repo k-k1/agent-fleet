@@ -155,7 +155,8 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const listCurrent = useSessionListIsCurrent();
   const wsetNow = useActiveWorkingSet();
   const openArchiveStopped = useArchiveStoppedTarget((u) => u.open);
-  const archiveScope = running && listCurrent ? sessionArchiveScope(s, allSessions, repos, wsetNow) : null;
+  // Only an open menu computes it: rows mount a closed SessionMenu each, and the scan is per worktree.
+  const archiveScope = open && running && listCurrent ? sessionArchiveScope(s, allSessions, repos, wsetNow) : null;
   const repoLess = !folder || !repos.some((r) => r.name === folder);
   const wsetShown = repoLess && wsets.length > 0;
   // The Agent reads the transcript, so it has to be reachable; the session itself may be stopped.

@@ -34,7 +34,6 @@ import { queueLabel } from "../memo/queueLabel.ts";
 import { AUTORUN_GROUP, activeGroups, activeLaunchCopies, isUnattendedKind } from "./active.ts";
 import type { ActiveGroup } from "./active.ts";
 import { ActiveRepoLaunch } from "./ActiveRepoLaunch.tsx";
-import { ArchiveStoppedHost } from "./ArchiveStoppedDialog.tsx";
 import { useActiveHeadingMenu } from "./ActiveHeadingMenu.tsx";
 import { useActiveExpanded, useActiveFoldedGroups, useActiveOpenedGroups } from "./store.ts";
 import "../overview/overview.css";
@@ -200,7 +199,6 @@ export const ActiveSection = memo(function ActiveSection() {
       )}
       {headingMenu.element}
     </Section>
-    <ArchiveStoppedHost />
     </>
   );
 });
