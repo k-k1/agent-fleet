@@ -291,6 +291,28 @@ describe("ui-prefs: a save that does not land is shown", () => {
     expect(s.getSettings().iconSet).toBe("seti");
   });
 
+  // The other order: a read already running when the save is made. Its answer was taken before the
+  // PUT, so once the PUT has landed (and the unsaved record with it) it would put the old value back.
+  it("drops a read that began before a save and answers after it", async () => {
+    apiMock.mockResolvedValueOnce({ chatSize: 12 });
+    const s = await freshSettings({});
+    const sync = await import("./settings/sync.ts");
+    await s.hydrateUIPrefs();
+    let answer!: (v: unknown) => void;
+    apiMock.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    const read = sync.refreshUIPrefsChecked(); // no save yet, so it runs
+    s.setSetting("chatSize", 17);
+    await vi.advanceTimersByTimeAsync(1_000); // the PUT lands while the GET is still out
+    expect(apiJSONMock).toHaveBeenCalledTimes(1);
+    answer({ chatSize: 12 }); // the server copy as it was before the PUT
+    expect(await read).toBe(false); // overtaken: the caller asks again
+    expect(s.getSettings().chatSize).toBe(17);
+    // The retry reads the saved value.
+    apiMock.mockResolvedValueOnce({ chatSize: 17 });
+    expect(await sync.refreshUIPrefsChecked()).toBe(true);
+    expect(s.getSettings().chatSize).toBe(17);
+  });
+
   // Review of #1023, round 2: agentLaunchDefaults is merged apart from the loop, and took the
   // server's map over an unsaved local edit.
   it("keeps an unsaved launch-defaults edit over the server copy on refresh", async () => {

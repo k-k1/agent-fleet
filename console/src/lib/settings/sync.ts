@@ -212,6 +212,9 @@ export function scheduleServerSave(): void {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     const gen = ++saveGen;
+    // A read that began before this save may answer after it lands with the value from before it,
+    // and nothing would stop that answer from replacing the saved one: an overtaken read is dropped.
+    hydrateGen++;
     const carried = new Map(unsaved);
     // A mergeable key changed here is first merged with the server's copy, so a stale tab's save
     // adds to what other tabs and devices saved instead of replacing it.
@@ -237,6 +240,9 @@ export function scheduleServerSave(): void {
       })
       .finally(() => {
         if (saveInFlight === flight) saveInFlight = null;
+        // The PUT has landed (or failed); a read that began while it was in flight may have read
+        // either side of it.
+        hydrateGen++;
       });
     saveInFlight = flight;
   }, 600);
@@ -417,7 +423,10 @@ function serverPrefs(s: Settings): Partial<Settings> {
 // Each hydrate's number; only the newest one's answer is merged. api() sends the tenant current at
 // call time, so an answer asked before an identity switch is the previous owner's copy, and
 // merging it after the switch's resync would show — and could send — that owner's settings as
-// the new owner's.
+// the new owner's. A save's start and its end advance it too: a read begun before either may
+// answer with the value from before the save, and the unsaved record that guards a key against
+// the server's copy is gone once the PUT has landed. The caller of a dropped read (false) asks
+// again; the dialog's re-read does.
 let hydrateGen = 0;
 
 // hydrateUIPrefs pulls the server-stored prefs (if any) and merges the known keys

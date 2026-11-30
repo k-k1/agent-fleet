@@ -1690,9 +1690,21 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
                         out instead of forking a divergent one. A LOCAL clash used to
                         dead-end here even though the worktree path handles it fine. */}
                     {(conflict === "local" || conflict === "remote") && (
-                      <Button small icon="git-branch" disabled={busy} onClick={() => void start(true)}>
-                        {tr("launch.work_existing_branch")}
-                      </Button>
+                      <>
+                        {/* The same gate as the start button: start() ignores the click while the
+                            launch is blocked, so the button must not look usable. The strip says
+                            why when the block is on its choices. */}
+                        <Button
+                          small
+                          icon="git-branch"
+                          disabled={busy || !canLaunch}
+                          title={routeProblem && !!kinds.length ? routeWhy : undefined}
+                          onClick={() => void start(true)}
+                        >
+                          {tr("launch.work_existing_branch")}
+                        </Button>
+                        {routeProblem && !!kinds.length && <span className="ui-field-hint">{routeWhy}</span>}
+                      </>
                     )}
                   </div>
                 )}

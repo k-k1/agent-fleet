@@ -434,6 +434,56 @@ describe("a model another device registered", () => {
   });
 });
 
+describe("the collision retry while the strip is blocked", () => {
+  it("is disabled and says why, like the start button, until the choice is verified", async () => {
+    onLaunch = vi.fn<Launch>(async () => ({ ok: false, conflict: "local" }));
+    await renderDialog(["claude", "codex"]);
+    await click([...document.querySelectorAll<HTMLElement>(".launch-sec-head")].find((h) => h.textContent?.includes("Location"))!);
+    const input = document.querySelector<HTMLInputElement>('input[placeholder*="temporary name"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "develop");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await click(primary());
+    const retry = () => [...document.querySelectorAll<HTMLButtonElement>(".launch-conflict button")].find((b) => b.textContent?.includes("existing branch"))!;
+    const tile = (name: string) => [...strip().querySelectorAll<HTMLButtonElement>(".ui-seg.big .seg-btn")].find((b) => b.textContent?.includes(name))!;
+    expect(onLaunch).toHaveBeenCalledTimes(1);
+    expect(retry().disabled).toBe(false);
+    // A model another device registered is remembered for this repository; the switch back to
+    // Claude re-reads the synced list, and that read is held open here.
+    localStorage.setItem("af.repo-model.app", "claude-opus-4-9");
+    await click(tile("Codex"));
+    let release!: () => void;
+    prefsGate = new Promise<void>((r) => (release = r));
+    onPrefsAnswer = () => {
+      setSettings({ claudeCustomModels: [...REGISTERED, "claude-opus-4-9"] });
+      settleSaves();
+    };
+    settleSaves();
+    try {
+      await click(tile("Claude"));
+      await settle();
+      expect(primary().disabled).toBe(true);
+      expect(retry().disabled).toBe(true);
+      expect(retry().title).toBe("Loading your saved settings…");
+      expect(document.querySelector(".launch-conflict .ui-field-hint")?.textContent).toBe("Loading your saved settings…");
+      await click(retry());
+      expect(onLaunch).toHaveBeenCalledTimes(1);
+      await act(async () => release());
+      prefsGate = null;
+      await settle();
+      expect(retry().disabled).toBe(false);
+      expect(retry().title).toBe("");
+      expect(document.querySelector(".launch-conflict .ui-field-hint")).toBeNull();
+      await click(retry());
+      expect(onLaunch).toHaveBeenCalledTimes(2);
+    } finally {
+      prefsGate = null;
+      onPrefsAnswer = null;
+    }
+  });
+});
+
 describe("the registered models are read again when the agent becomes Claude", () => {
   it("picks up a model registered elsewhere after switching from another agent", async () => {
     localStorage.setItem("af.repo-model.app", "claude-opus-4-9");
