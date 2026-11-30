@@ -666,19 +666,43 @@ describe("Start hub — an existing space", () => {
     expect(document.querySelectorAll(".ui-modal")).toHaveLength(1); // only when the pencil is pressed again
   });
 
+  // Space 3 is the 5th recent one; a session started in the oldest space (another tab) moves it
+  // out of the recent part of the list while its rename dialog is open.
+  const pencilOf = (folder: string) => [...document.querySelectorAll<HTMLButtonElement>(".start-place-rename")].find((b) => b.dataset.folder === folder);
+  const moveRanking = async () => {
+    await act(async () => useSessionsStore.setState({ sessions: [{ name: "s9", kind: "claude", space: "sp-0", createdAt: "2026-12-01T00:00:00Z" }] as never }));
+    await settle();
+  };
+
   it("puts the focus on the place chip when the pencil that opened the dialog has left the list", async () => {
     withSpaces(many());
     await openHub();
     await click(chip());
-    const pencil = [...document.querySelectorAll<HTMLButtonElement>(".start-place-rename")].at(-1)!; // Space 3, the 5th recent
-    await click(pencil);
-    // Another tab starts a session in the oldest space: the ranking moves, and the 5th recent space with it.
-    await act(async () => useSessionsStore.setState({ sessions: [{ name: "s9", kind: "claude", space: "sp-0", createdAt: "2026-12-01T00:00:00Z" }] as never }));
-    await settle();
+    const old = pencilOf("sp-3")!;
+    await click(old);
+    await moveRanking();
+    expect(old.isConnected).toBe(false);
+    expect(pencilOf("sp-3")).toBeUndefined(); // the older part is not unfolded
     await esc();
     expect(document.querySelectorAll(".ui-modal")).toHaveLength(1);
-    const now = [...document.querySelectorAll<HTMLButtonElement>(".start-place-rename")].find((b) => b.dataset.folder === "sp-3");
-    expect(document.activeElement).toBe(now ?? chip());
+    expect(document.activeElement).toBe(chip());
+  });
+
+  it("puts the focus on the same space's new pencil when the list is unfolded and the space moved within it", async () => {
+    withSpaces(many());
+    await openHub();
+    await click(chip());
+    await click(document.querySelector<HTMLButtonElement>(".start-place-more")!);
+    const old = pencilOf("sp-3")!;
+    await click(old);
+    await moveRanking();
+    expect(old.isConnected).toBe(false);
+    const now = pencilOf("sp-3")!;
+    expect(now).toBeDefined();
+    expect(now).not.toBe(old);
+    await esc();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1);
+    expect(document.activeElement).toBe(now);
   });
 
   const spaceAsks = () => apiGet.mock.calls.filter((c) => c[0] === "api/spaces").length;
