@@ -1,35 +1,39 @@
 import { useMemo, type ReactNode } from "react";
 import { visible } from "./format.ts";
 
-// The server's message on a confirmation card, with its inline emphasis drawn (#5554). Google
-// writes "read **3 external items** from **someone@example.com**", and the asterisks shown raw
-// bury the part that matters.
+// The server's message on a confirmation card, with its **bold** and `code` drawn (#5554).
+// Google writes "read **3 external items** from **someone@example.com**", and the asterisks
+// shown raw bury the part that matters.
 //
 // The card is where a person approves what the server asks, so the server's text must reach the
-// screen unchanged apart from the delimiters drawn here: **bold**, *italic*, ~~strikethrough~~
-// and `code`, each opened and closed on one line. Nothing else is Markdown on this card: no
-// escapes (a path like \\host\share keeps both backslashes), and fenced blocks, links, reference
-// definitions and autolinks are kept whole as written, with nothing drawn inside. A * next to a
-// slash or backslash is part of a path or glob (src/**/test/**), never a delimiter. Putting each
-// drawn run's delimiters back gives exactly the message, which the tests pin (rebuild).
+// screen unchanged apart from the delimiters drawn here. Only bold and code are drawn, each
+// opened and closed on one line; putting the delimiters back gives exactly the message, which
+// the tests pin (rebuild). Everything else stays as written:
+//   - no escapes (a path like \\host\share keeps both backslashes), no italic or strikethrough
+//     (a lone * or ~ is too often a glob, a filter or part of a URL: *.pdf,*.docx);
+//   - a line with a URL or link syntax is shown whole, as written: its brackets and characters
+//     cannot be told from emphasis reliably, and a lost character there changes what is read;
+//   - fenced blocks are shown whole;
+//   - ** is a delimiter only where its outer side is not an ASCII letter or digit (2**10 stays)
+//     and not a path separator (src/**/test/** stays). Unlike CommonMark, punctuation next to it
+//     does not matter, so Japanese bold needs no spaces: あ**「強調」**です.
 //
-// A general Markdown lexer is deliberately not used: it rewrites escapes and code-span spaces,
-// joins fenced code onto one line, and its URL rules can cost time quadratic in the length of a
-// hostile message on every render. Everything here is linear apart from binary searches.
+// A Markdown library is deliberately not used: it rewrites escapes and code-span spaces, joins
+// fenced code onto one line, and its rules can cost quadratic time on a hostile message. This is
+// linear apart from binary searches.
 
-type Tag = "strong" | "em" | "del" | "code";
+type Tag = "strong" | "code";
 /** A drawn run with the delimiter it was written with, or the message's own text. */
 export type InlineNode = string | { tag: Tag; delim: string; children: InlineNode[] };
 
 const isSpace = (c: string | undefined) => c === undefined || /\s/u.test(c);
-const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
-const isPath = (c: string | undefined) => c === "/" || c === "\\";
+// What may not touch a ** on its outer side: an ASCII word character or a path separator.
+const isOuterBlock = (c: string | undefined) => c !== undefined && /[A-Za-z0-9_/\\*]/.test(c);
 
 const LINE_END = /\r\n|\r|\n/g;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
-// Spans kept whole within a line: inline and reference links and images, autolinks.
-const LITERAL_SPAN = /!?\[[^\]\r\n]*\](?:\([^)\r\n]*\)|\[[^\]\r\n]*\])|<[A-Za-z][A-Za-z0-9+.-]*:[^\s<>]*>/g;
-const REF_DEF = /^ {0,3}\[[^\]]*\]:/;
+// A URL, link or image syntax, an autolink, or a reference definition anywhere on the line.
+const LINKISH = /[A-Za-z][A-Za-z0-9+.-]*:\/\/|\]\(|\]\[|<[A-Za-z][A-Za-z0-9+.-]*:|^ {0,3}\[[^\]]*\]:/;
 
 /** firstAtLeast is the first position in sorted ps that is >= from, or -1. */
 function firstAtLeast(ps: number[], from: number): number {
@@ -50,47 +54,36 @@ function emit(into: InlineNode[], text: string) {
   else into.push(text);
 }
 
-/** parseLine draws the runs of one line (without its line end) into `into`. */
+/** parseLine draws the bold and code of one line (without its line end) into `into`. */
 function parseLine(line: string, into: InlineNode[]) {
-  const n = line.length;
-  // What may not hold a delimiter: 1 = kept whole as text, 2 = inside a code span. codeEnd maps
-  // a code span's opening backtick to its closing one.
-  const mask = new Uint8Array(n);
-  const codeEnd = new Map<number, number>();
-  if (REF_DEF.test(line)) {
+  if (LINKISH.test(line)) {
     emit(into, line);
     return;
   }
-  for (const m of line.matchAll(LITERAL_SPAN)) mask.fill(1, m.index!, m.index! + m[0].length);
-  // Code spans: a single backtick to the next single backtick, outside the kept spans. A run of
-  // two or more backticks is text.
+  const n = line.length;
+  // Code spans, paired left to right in one pass: a single backtick to the next single
+  // backtick. A run of two or more backticks is text.
+  const inCode = new Uint8Array(n);
+  const codeEnd = new Map<number, number>();
   let open = -1;
   for (let i = 0; i < n; i++) {
     if (line[i] !== "`") continue;
     let run = i;
     while (run < n && line[run] === "`") run++;
-    if (run - i > 1 || mask[i]) {
+    if (run - i > 1) {
       i = run - 1;
       continue;
     }
-    if (open < 0) open = i;
-    else if (i > open + 1 && !mask.subarray(open, i).includes(1)) {
+    if (open < 0 || i === open + 1) open = i;
+    else {
       codeEnd.set(open, i);
-      mask.fill(2, open, i + 1);
+      inCode.fill(1, open, i + 1);
       open = -1;
-    } else open = i;
+    }
   }
-  // A delimiter is never in a kept span or code, nor next to a path separator.
-  const ok = (i: number, len: number) => !mask[i] && !mask[i + len - 1] && !isPath(line[i - 1]) && !isPath(line[i + len]);
-  const pair = (d: string) => {
-    const out: number[] = [];
-    for (let i = line.indexOf(d); i >= 0; i = line.indexOf(d, i + 1)) if (ok(i, d.length) && !isSpace(line[i - 1])) out.push(i);
-    return out;
-  };
-  const closers: Record<string, number[]> = { "**": pair("**"), "~~": pair("~~"), "*": [] };
-  // A lone * closes italic only at a word's end: 2*3*4 and *.txt stay as written.
-  for (let i = line.indexOf("*"); i >= 0; i = line.indexOf("*", i + 1)) {
-    if (line[i - 1] !== "*" && line[i + 1] !== "*" && ok(i, 1) && !isSpace(line[i - 1]) && !isWord(line[i + 1])) closers["*"].push(i);
+  const closers: number[] = [];
+  for (let i = line.indexOf("**"); i >= 0; i = line.indexOf("**", i + 1)) {
+    if (!inCode[i] && !inCode[i + 1] && !isSpace(line[i - 1]) && line[i - 1] !== "*" && !isOuterBlock(line[i + 2])) closers.push(i);
   }
 
   const runs = (from: number, to: number, out: InlineNode[]) => {
@@ -105,21 +98,20 @@ function parseLine(line: string, into: InlineNode[]) {
         plain = i;
         continue;
       }
-      const d = line.startsWith("**", i) ? "**" : line.startsWith("~~", i) ? "~~" : line[i] === "*" && !isWord(line[i - 1]) ? "*" : "";
-      if (!d || !ok(i, d.length) || isSpace(line[i + d.length]) || (d === "*" && line[i + 1] === "*")) {
-        i += d === "**" || d === "~~" ? 2 : 1;
+      if (!line.startsWith("**", i) || inCode[i] || isOuterBlock(line[i - 1]) || isSpace(line[i + 2]) || line[i + 2] === "*") {
+        i++;
         continue;
       }
-      const c = firstAtLeast(closers[d], i + d.length + 1);
-      if (c < 0 || c + d.length > to) {
-        i += d.length;
+      const c = firstAtLeast(closers, i + 3);
+      if (c < 0 || c + 2 > to) {
+        i += 2;
         continue;
       }
       emit(out, line.slice(plain, i));
       const children: InlineNode[] = [];
-      runs(i + d.length, c, children);
-      out.push({ tag: d === "**" ? "strong" : d === "~~" ? "del" : "em", delim: d, children });
-      i = c + d.length;
+      runs(i + 2, c, children);
+      out.push({ tag: "strong", delim: "**", children });
+      i = c + 2;
       plain = i;
     }
     emit(out, line.slice(plain, to));
@@ -169,7 +161,7 @@ function draw(nodes: InlineNode[], key: string): ReactNode[] {
   });
 }
 
-/** MessageText is a server's message with its inline emphasis drawn and everything else as
+/** MessageText is a server's message with its bold and code drawn and everything else as
  *  written. */
 export function MessageText({ text }: { text: string }) {
   const nodes = useMemo(() => parseInline(text), [text]);
