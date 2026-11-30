@@ -526,6 +526,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "srow.link_role.watching": "watching",
   "srow.locked_hint": "Locked against deletion. Unlock it first.",
   "srow.archive": "Archive (remove from the list)",
+  "srow.archive_worktree": "Archive stopped sessions in this worktree…",
   "srow.prs_merged": "Merged",
   "srow.prs_merged_hint": "Every pull request of this session is finished (merged, or closed). Archive it to tidy the list",
   "srow.archive_title": "Archive “{name}”?",

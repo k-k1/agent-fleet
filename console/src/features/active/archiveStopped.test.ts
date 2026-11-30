@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ARCHIVE_BATCH, addResults, archiveBatches, archiveSelection, archiveStoppedWorktrees, EMPTY_OUTCOME, resultsOf } from "./archiveStopped.ts";
+import { ARCHIVE_BATCH, addResults, sessionArchiveScope, archiveBatches, archiveSelection, archiveStoppedWorktrees, EMPTY_OUTCOME, resultsOf } from "./archiveStopped.ts";
 import type { Repo } from "../repos/store.ts";
 import type { WorkingSet } from "../../lib/workingSets.ts";
 import type { Session } from "../../types/session.ts";
@@ -164,5 +164,31 @@ describe("batches and results", () => {
   it("tallies across batches", () => {
     const t = addResults(addResults(EMPTY_OUTCOME, [{ name: "a", outcome: "archived" }]), [{ name: "b", outcome: "skipped", reason: "live" }, { name: "c", outcome: "failed" }]);
     expect([t.archived, t.skipped, t.failed]).toEqual([1, 1, 1]);
+  });
+});
+
+describe("sessionArchiveScope", () => {
+  const repos = [base, wt("a"), wt("b")];
+  it("scopes a linked worktree's session to its own folder and the repository's heading", () => {
+    const s = inWt("s1", "a");
+    expect(sessionArchiveScope(s, [s, inWt("s3", "b")], repos, null)).toEqual({ groupKey: KEY, label: "app", folder: "app@a" });
+  });
+  it("is offered from a live session of a worktree that has something eligible", () => {
+    const live = inWt("live", "a", { alive: true });
+    expect(sessionArchiveScope(live, [live, inWt("s1", "a")], repos, null)?.folder).toBe("app@a");
+  });
+  it("is null when nothing in the worktree is eligible", () => {
+    const live = inWt("live", "a", { alive: true });
+    expect(sessionArchiveScope(live, [live], repos, null)).toBeNull();
+  });
+  it("is null for a base checkout's session", () => {
+    const own: Session = { name: "base", kind: "claude", alive: false, repo: "app", dir: base.path, place: { kind: "repo", id: "app" } };
+    expect(sessionArchiveScope(own, [own], repos, null)).toBeNull();
+  });
+  it("is null for a session the dialog would not list (a Dir with .., outside the working set)", () => {
+    const dotdot = inWt("dd", "a", { dir: "/home/dev/repos/x/../app@a" });
+    expect(sessionArchiveScope(dotdot, [dotdot, inWt("s1", "a")], repos, null)).toBeNull();
+    const s = inWt("s1", "a");
+    expect(sessionArchiveScope(s, [s], repos, set({ repos: ["app@b"] }))).toBeNull();
   });
 });

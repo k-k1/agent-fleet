@@ -26,6 +26,7 @@ vi.mock("../repos/useRepoRail.ts", () => ({ useRepoRailContext: () => rail }));
 vi.mock("../repos/useQuickLaunch.ts", () => ({ useQuickLaunch: () => async () => undefined }));
 
 const { ActiveSection } = await import("./ActiveSection.tsx");
+const { ArchiveStoppedHost } = await import("./ArchiveStoppedDialog.tsx");
 const { useArchiveStoppedTarget } = await import("./archiveStoppedStore.ts");
 const { foldScopeKey, setFoldScope } = await import("../../lib/foldStore.ts");
 const { useLayoutStore } = await import("../../layout/store.ts");
@@ -54,7 +55,7 @@ async function render(list: Session[]) {
   const sessions = list.some((s) => s.name === "live") ? list : [LIVE, ...list];
   useSessionsStore.setState({ sessions, owner: foldScopeKey(), refresh: async () => {} });
   await act(async () => {
-    root!.render(<ToastProvider><ConfirmProvider><ActiveSection /></ConfirmProvider></ToastProvider>);
+    root!.render(<ToastProvider><ConfirmProvider><ActiveSection /><ArchiveStoppedHost /></ConfirmProvider></ToastProvider>);
   });
   await flush();
 }

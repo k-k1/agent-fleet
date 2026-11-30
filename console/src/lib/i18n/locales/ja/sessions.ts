@@ -534,6 +534,7 @@ export const sessions = {
   "srow.link_role.watching": "ウォッチ中",
   "srow.locked_hint": "削除ロック中です。先にロックを解除してください。",
   "srow.archive": "アーカイブする（一覧から消す）",
+  "srow.archive_worktree": "このワークツリーの停止中セッションをアーカイブ…",
   "srow.prs_merged": "マージ済み",
   "srow.prs_merged_hint": "このセッションのプルリクエストはすべて終わっています（マージ済み、またはクローズ）。アーカイブして一覧から片付けます",
   "srow.archive_title": "「{name}」をアーカイブしますか？",
