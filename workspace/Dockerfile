@@ -5,7 +5,7 @@
 # the home volume. See docs/11-phase1-plan.md / docs/09-portability.md.
 
 # Pins shared by the build stages below; the runtime stage redeclares them (no value) to inherit.
-ARG GO_VERSION=1.26.11
+ARG GO_VERSION=1.27.4
 ARG JIRA_CLI_VERSION=1.7.0
 ARG JIRA_CLI_COMMIT=79067e2422df10e59f310bd6fd4979f43a1df0e7
 

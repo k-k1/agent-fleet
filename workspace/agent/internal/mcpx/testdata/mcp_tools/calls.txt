@@ -426,7 +426,7 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: answer_session_question","type":"text"}],"isError":true,"resultType":"complete"}}
 ## answer_session_question badtype-choices {"choices":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"choices\" for answer_session_question: got a JSON array, want int","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"choices.0\" for answer_session_question: got a JSON array, want int","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: answer_session_question","type":"text"}],"isError":true,"resultType":"complete"}}
 ## answer_session_question badtype-name {"name":[[{}]]}
@@ -1581,7 +1581,7 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: generate_image","type":"text"}],"isError":true,"resultType":"complete"}}
 ## generate_image badtype-inputs {"inputs":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags session-imagegen session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"inputs\" for generate_image: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"inputs.0\" for generate_image: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: generate_image","type":"text"}],"isError":true,"resultType":"complete"}}
 ## generate_image badtype-op {"op":[[{}]]}
@@ -2727,7 +2727,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_patch","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_patch の引数を読めません: json: cannot unmarshal array into Go struct field .edits of type struct { Old string \"json:\\\"old\\\"\"; New *string \"json:\\\"new\\\"\" }","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_patch の引数を読めません: json: cannot unmarshal array into .edits.0 of type struct { Old string \"json:\\\"old\\\"\"; New *string \"json:\\\"new\\\"\" }","type":"text"}],"isError":true,"resultType":"complete"}}
 ## memory_patch badtype-name {"name":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_patch はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -2841,7 +2841,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save の引数を読めません: json: cannot unmarshal array into Go struct field .anchors of type string","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save の引数を読めません: json: cannot unmarshal array into .anchors.0 of type string","type":"text"}],"isError":true,"resultType":"complete"}}
 ## memory_save badtype-body {"body":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -2869,7 +2869,7 @@
 [session session-write session-chromium session-chromium-nobrowser session-peer session-search session-spawn session-imagegen session-studio session-queue-run]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: memory_save","type":"text"}],"isError":true,"resultType":"complete"}}
 [session-memory session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save の引数を読めません: json: cannot unmarshal array into Go struct field .kinds of type string","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save の引数を読めません: json: cannot unmarshal array into .kinds.0 of type string","type":"text"}],"isError":true,"resultType":"complete"}}
 ## memory_save badtype-name {"name":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"memory_save はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -3512,12 +3512,12 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: restore_memory_snapshot","type":"text"}],"isError":true,"resultType":"complete"}}
 ## restore_memory_snapshot badtype-kinds {"kinds":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"kinds\" for restore_memory_snapshot: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"kinds.0\" for restore_memory_snapshot: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: restore_memory_snapshot","type":"text"}],"isError":true,"resultType":"complete"}}
 ## restore_memory_snapshot badtype-projects {"projects":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"projects\" for restore_memory_snapshot: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"projects.0\" for restore_memory_snapshot: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: restore_memory_snapshot","type":"text"}],"isError":true,"resultType":"complete"}}
 ## restore_memory_snapshot badtype-rev {"rev":[[{}]]}
@@ -4636,7 +4636,7 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"source\" for watch: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
 ## watch badtype-types {"types":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"types\" for watch: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"types.0\" for watch: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
 ## watch badtype-until {"until":[[{}]]}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"invalid argument \"until\" for watch: got a JSON array, want string","type":"text"}],"isError":true,"resultType":"complete"}}
