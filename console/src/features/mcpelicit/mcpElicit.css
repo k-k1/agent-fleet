@@ -30,7 +30,7 @@
   color: var(--muted);
   font-weight: normal;
 }
-/* The server's own text: shown as written, never rendered as markup. */
+/* The server's own text: shown as written, with only its inline emphasis and code drawn (MessageText). */
 .mcp-elicit-message {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
