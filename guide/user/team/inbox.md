@@ -28,7 +28,7 @@ The inbox sits next to the bell in the bar at the top of the screen. It has its 
 3. Search for people under "**To**", pick them, and write the "**Message**"
 4. Press "**Send**"
 
-![The inbox's New tab: Request chosen as the kind, suggested recipients, the message, and "Attach a recipe" ticked with the prompt, agent, model, effort and repository fields](../../assets/team-inbox-compose-en-light.webp)
+![The inbox's New tab: Request chosen as the kind, suggested recipients, the message, and "Attach a recipe" ticked with the prompt, agent, model, effort and repository fields, then an optional "Attach a session" field below the recipe, left empty in the example](../../assets/team-inbox-compose-en-light.webp)
 
 - Either every recipient gets it or none does. If one of them does not accept items from you, nothing is sent and their name is shown
 - To have an agent write the request, have it draft a memo, then paste that into the message

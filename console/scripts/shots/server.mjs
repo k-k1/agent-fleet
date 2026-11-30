@@ -577,6 +577,16 @@ const exact = {
   // The settings pages (SHOT_SETTINGS_GUIDE): both speech engines ready, so the read-aloud tab
   // shows its VOICEVOX rows. Without it the status stays unknown, as it always was.
   ...(process.env.SHOT_SETTINGS_GUIDE ? { "/api/tts/status": () => fx.settingsTtsStatus() } : {}),
+  // Web Push switched on (SHOT_SETTINGS_PUSH), no device subscribed, every switch on: the "Push to this
+  // device" section is absent without a key. A separate flag, because the section also lands under the
+  // kind table and would push the settings-notifications clip out of its viewport.
+  ...(process.env.SHOT_SETTINGS_PUSH
+    ? {
+        "/api/push/config": () => ({ publicKey: "BDemoKeyForScreenshotsOnlyNotARealVapidKey" }),
+        "/api/push/subscriptions": () => ({ subscriptions: [] }),
+        "/api/push/prefs": () => ({ off: [], offOrigins: [] }),
+      }
+    : {}),
   "/api/internal-git/repos": () => ({ repos: process.env.SHOT_CODE_GUIDE ? fx.codeGuideInternalRepos() : [] }),
   // The clone dialog's picker for the code pages (SHOT_CODE_GUIDE): Bitbucket's repositories and
   // the branches of the one the scene picks.

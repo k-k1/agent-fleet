@@ -2970,6 +2970,32 @@ const SCENES = [
     settle: 2500,
   },
   {
+    // Settings › Notifications, "Push to this device": the kind switches and the per-origin switches
+    // ("Send a push for sessions started by"). The stub answers a Web Push key and no devices.
+    name: "settings-push-origins",
+    guide: true,
+    stubEnv: { SHOT_SETTINGS_GUIDE: "1", SHOT_SETTINGS_PUSH: "1" },
+    clip: '[data-testid="push-section"]',
+    pad: 0,
+    sections: FOCUS_TREE,
+    settings: "notifications",
+    width: 1500,
+    height: 1600,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      document.querySelector(".acct-btn")?.click();
+      await new Promise((r) => setTimeout(r, 500));
+      const items = [...document.querySelectorAll(".acct-item")];
+      items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
+      await new Promise((r) => setTimeout(r, 1500));
+      const m = document.querySelector(".settings-modal");
+      if (m) { m.style.height = "auto"; m.style.maxHeight = "none"; }
+    })()`,
+    // The rows render once the key probe answers but are usable only after the prefs load; the fieldset (not each input) is disabled until then, hence :disabled.
+    verify: `(() => { const sw = [...document.querySelectorAll('[data-testid="push-section"] .push-origins input[role="switch"]')]; return sw.length === 6 && sw.every((x) => x.checked && !x.matches(":disabled")); })()`,
+    settle: 2500,
+  },
+  {
     // Settings › Read aloud with speech turned on: the switch and the voice group under it.
     name: "settings-tts",
     guide: true,
