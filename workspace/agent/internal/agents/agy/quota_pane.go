@@ -61,10 +61,11 @@ const quotaRefusalSource = "agy:quota-banner"
 // contentAboveComposer returns the non-blank transcript lines just above the idle composer,
 // oldest first. The composer is the footer, its rules and exactly ONE input row: a second row
 // starting with ">" above it is the echo of a user prompt, a turn boundary that ends the
-// search for the refusal of the turn before it. ok=false without the idle footer.
-func contentAboveComposer(frame string) ([]string, bool) {
+// search for the refusal of the turn before it. A dismissable notice between the transcript and
+// the composer is skipped, and viaNotice says so. ok=false without the idle footer.
+func contentAboveComposer(frame string) (content []string, viaNotice, ok bool) {
 	if !hasIdleFooter(frame) {
-		return nil, false
+		return nil, false, false
 	}
 	lines := strings.Split(strings.TrimRight(frame, "\n "), "\n")
 	i := len(lines) - 1
@@ -84,13 +85,26 @@ func contentAboveComposer(frame string) ([]string, bool) {
 		i--
 	}
 	skip()
-	var content []string
+	for i >= 0 && isNoticeDismiss(lines[i]) {
+		j := i - 1
+		for ; j >= 0 && strings.HasPrefix(strings.TrimSpace(lines[j]), noticeBar); j-- {
+		}
+		// The notice has no first line of its own, so a reply drawn with the same bar just above it
+		// is skipped with it. A block touching the transcript is kept (agy leaves blank lines
+		// there); for one set off, the caller asks the conversation (bannerUnderNotice).
+		if j >= 0 && strings.TrimSpace(lines[j]) != "" && !isRule(strings.TrimSpace(lines[j])) {
+			break
+		}
+		i = j
+		viaNotice = true
+		skip()
+	}
 	for ; i >= 0 && len(content) < quotaBannerLines; i-- {
 		if t := strings.TrimSpace(lines[i]); t != "" && !isRule(t) {
 			content = append([]string{t}, content...)
 		}
 	}
-	return content, true
+	return content, viaNotice, true
 }
 
 // quotaBannerInFrame returns the refusal text, and only that, when the frame's newest
@@ -98,9 +112,16 @@ func contentAboveComposer(frame string) ([]string, bool) {
 // without the idle footer (a turn running, a prompt waiting), a banner with anything after it,
 // a line that quotes the phrase, and no banner.
 func quotaBannerInFrame(frame string) (text string, ok bool) {
-	content, ok := contentAboveComposer(frame)
+	text, _, ok = quotaBannerSeen(frame)
+	return text, ok
+}
+
+// quotaBannerSeen is quotaBannerInFrame that also says whether a notice was skipped to reach the
+// banner.
+func quotaBannerSeen(frame string) (text string, viaNotice, ok bool) {
+	content, viaNotice, ok := contentAboveComposer(frame)
 	if !ok {
-		return "", false
+		return "", false, false
 	}
 	// Newest candidate first: the banner may be wrapped over several lines.
 	for k := len(content) - 1; k >= 0; k-- {
@@ -111,10 +132,10 @@ func quotaBannerInFrame(frame string) (text string, ok bool) {
 			continue
 		}
 		if tail := c[loc[1]:]; quotaTailRe.MatchString(tail) && strings.Trim(tail, ".:,") != "" {
-			return joined, true
+			return joined, viaNotice, true
 		}
 	}
-	return "", false
+	return "", false, false
 }
 
 // quotaResetIn is the countdown of a banner, ok=false when it names none (or a unit it does not
@@ -128,15 +149,65 @@ func quotaResetIn(text string) (time.Duration, bool) {
 	return d, d > 0
 }
 
+// noticeBar is the left bar of the dismissable notice agy draws just above the composer (a new
+// model announcement, measured on 1.5.20 after a relaunch with --conversation). The notice is no
+// transcript content: without skipping it the refusal above it never reads as the newest line,
+// and a session at its limit after a stop and a start is never detected again.
+const noticeBar = "┃"
+
+// isNoticeDismiss: the line is a notice's last one, "┃ esc to dismiss". Only a bar block that
+// ends so is skipped; any other bar line (a quote in a reply) stays transcript content.
+func isNoticeDismiss(line string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasPrefix(t, noticeBar) && strings.TrimSpace(strings.TrimPrefix(t, noticeBar)) == "esc to dismiss"
+}
+
 func isRule(t string) bool { return strings.Trim(t, "─━-═ ") == "" }
 
 // quotaNow is the clock of the first sighting, read when the pane was actually captured (not the
 // sweep's start time, which a slow earlier session can leave seconds behind).
 var quotaNow = time.Now
 
-// paneQuotaBanner is quotaBannerInFrame on the session's live pane.
-func paneQuotaBanner(name string) (string, bool) {
-	return quotaBannerInFrame(capturePaneFrame(session.TmuxName(name)))
+// sessionQuotaBanner is the session's refusal in frame. A banner reached only by skipping a
+// notice also needs the conversation to name that refusal as its newest step
+// (bannerUnderNotice), since a reply drawn with the notice's bar would have been skipped with it.
+// shown says the frame itself has the banner, whatever the conversation says.
+func sessionQuotaBanner(m session.Meta, frame string) (text string, shown, ok bool) {
+	text, viaNotice, shown := quotaBannerSeen(frame)
+	if !shown {
+		return "", false, false
+	}
+	if viaNotice && !bannerUnderNotice(m, text) {
+		return "", true, false
+	}
+	return text, true, true
+}
+
+// bannerUnderNotice: the conversation's newest step is the refusal the banner shows, an error
+// step whose message carries the same phrase and countdown (measured on 1.5.20: agy records the
+// RESOURCE_EXHAUSTED text there). A newer reply or tool step, an older refusal with another
+// countdown, or a conversation that cannot be read all answer false.
+func bannerUnderNotice(m session.Meta, banner string) bool {
+	r, ok := lastStep(m)
+	if !ok || r.stepType != stepTypeError || r.status != stepStatusDone {
+		return false
+	}
+	step := strings.ToLower(compact(string(r.payload)))
+	if !strings.Contains(step, "individualquotareached") {
+		return false
+	}
+	reset := strings.ToLower(quotaResetRe.FindString(stripErrorID(compact(banner))))
+	if reset == "" {
+		return true
+	}
+	// Whole countdown only: "resetsin1h5m" must not match inside "resetsin1h5m42s".
+	return regexp.MustCompile(regexp.QuoteMeta(reset) + `(?:[^0-9a-z]|$)`).MatchString(step)
+}
+
+// paneQuotaBanner is sessionQuotaBanner on the session's live pane.
+func paneQuotaBanner(m session.Meta) (string, bool) {
+	text, _, ok := sessionQuotaBanner(m, capturePaneFrame(session.TmuxName(m.Name)))
+	return text, ok
 }
 
 // quotaSeen remembers when each session's current banner was first read. The countdown is
@@ -197,11 +268,11 @@ func newestTurnEnded(m session.Meta) bool {
 
 func atQuotaLimit(m session.Meta) (agents.LimitKind, bool) {
 	frame := capturePaneFrame(session.TmuxName(m.Name))
-	text, ok := quotaBannerInFrame(frame)
+	text, shown, ok := sessionQuotaBanner(m, frame)
 	if !ok {
 		// Forget the first sighting only on an idle frame that shows the banner gone: a failed
 		// capture or an unpainted footer says nothing, and dropping it would move the reset.
-		if hasIdleFooter(frame) {
+		if !shown && hasIdleFooter(frame) {
 			forgetQuota(m.Name)
 		}
 		return agents.LimitWindow, false
@@ -219,7 +290,7 @@ func atQuotaLimit(m session.Meta) (agents.LimitKind, bool) {
 // quotaResetAt is agents.UsageLimitTraits.ResetAt: the banner's countdown from its first
 // sighting. ok=false when the newest banner names no countdown, so an older one is never read.
 func quotaResetAt(m session.Meta, _ bool, _ time.Time) (time.Time, string, bool) {
-	text, ok := paneQuotaBanner(m.Name)
+	text, ok := paneQuotaBanner(m)
 	// The same newest-turn condition as AtLimit: a follow-up that books late (auto-resume turned on
 	// after the episode opened) must not book from a frame AtLimit rejected.
 	if !ok || !newestTurnEnded(m) {
