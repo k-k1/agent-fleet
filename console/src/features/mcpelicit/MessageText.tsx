@@ -7,21 +7,29 @@ import { visible } from "./format.ts";
 //
 // The card is where a person approves what the server asks, so the server's text must reach the
 // screen unchanged apart from the delimiters drawn here: **bold**, *italic*, ~~strikethrough~~
-// and `code`. Nothing else is Markdown on this card: no escapes (a path like \\host\share keeps
-// both backslashes), no links, images, HTML, fences or blocks, and no normalising of spaces or
-// line ends. Removing the delimiters of the drawn runs from the message gives back exactly its
-// text, which the tests pin. Every piece is a React text node with hidden characters marked, as
-// elsewhere on the card.
+// and `code`, each opened and closed on one line. Nothing else is Markdown on this card: no
+// escapes (a path like \\host\share keeps both backslashes), and fenced blocks, links, reference
+// definitions and autolinks are kept whole as written, with nothing drawn inside. A * next to a
+// slash or backslash is part of a path or glob (src/**/test/**), never a delimiter. Putting each
+// drawn run's delimiters back gives exactly the message, which the tests pin (rebuild).
 //
 // A general Markdown lexer is deliberately not used: it rewrites escapes and code-span spaces,
 // joins fenced code onto one line, and its URL rules can cost time quadratic in the length of a
-// hostile message on every render.
+// hostile message on every render. Everything here is linear apart from binary searches.
 
-/** A drawn run, or the message's own text. */
-export type InlineNode = string | { tag: "strong" | "em" | "del" | "code"; children: InlineNode[] };
+type Tag = "strong" | "em" | "del" | "code";
+/** A drawn run with the delimiter it was written with, or the message's own text. */
+export type InlineNode = string | { tag: Tag; delim: string; children: InlineNode[] };
 
 const isSpace = (c: string | undefined) => c === undefined || /\s/u.test(c);
 const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
+const isPath = (c: string | undefined) => c === "/" || c === "\\";
+
+const LINE_END = /\r\n|\r|\n/g;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
+// Spans kept whole within a line: inline and reference links and images, autolinks.
+const LITERAL_SPAN = /!?\[[^\]\r\n]*\](?:\([^)\r\n]*\)|\[[^\]\r\n]*\])|<[A-Za-z][A-Za-z0-9+.-]*:[^\s<>]*>/g;
+const REF_DEF = /^ {0,3}\[[^\]]*\]:/;
 
 /** firstAtLeast is the first position in sorted ps that is >= from, or -1. */
 function firstAtLeast(ps: number[], from: number): number {
@@ -35,106 +43,129 @@ function firstAtLeast(ps: number[], from: number): number {
   return lo < ps.length ? ps[lo] : -1;
 }
 
-/** parseInline splits s into its text and the drawn runs. Every closing delimiter a run could
- *  end on is listed once up front, so finding a run's end is a binary search, not a scan. */
-export function parseInline(s: string): InlineNode[] {
+function emit(into: InlineNode[], text: string) {
+  if (!text) return;
+  const last = into.length - 1;
+  if (typeof into[last] === "string") into[last] = (into[last] as string) + text;
+  else into.push(text);
+}
+
+/** parseLine draws the runs of one line (without its line end) into `into`. */
+function parseLine(line: string, into: InlineNode[]) {
+  const n = line.length;
+  // What may not hold a delimiter: 1 = kept whole as text, 2 = inside a code span. codeEnd maps
+  // a code span's opening backtick to its closing one.
+  const mask = new Uint8Array(n);
+  const codeEnd = new Map<number, number>();
+  if (REF_DEF.test(line)) {
+    emit(into, line);
+    return;
+  }
+  for (const m of line.matchAll(LITERAL_SPAN)) mask.fill(1, m.index!, m.index! + m[0].length);
+  // Code spans: a single backtick to the next single backtick, outside the kept spans. A run of
+  // two or more backticks is text.
+  let open = -1;
+  for (let i = 0; i < n; i++) {
+    if (line[i] !== "`") continue;
+    let run = i;
+    while (run < n && line[run] === "`") run++;
+    if (run - i > 1 || mask[i]) {
+      i = run - 1;
+      continue;
+    }
+    if (open < 0) open = i;
+    else if (i > open + 1 && !mask.subarray(open, i).includes(1)) {
+      codeEnd.set(open, i);
+      mask.fill(2, open, i + 1);
+      open = -1;
+    } else open = i;
+  }
+  // A delimiter is never in a kept span or code, nor next to a path separator.
+  const ok = (i: number, len: number) => !mask[i] && !mask[i + len - 1] && !isPath(line[i - 1]) && !isPath(line[i + len]);
   const pair = (d: string) => {
     const out: number[] = [];
-    for (let i = s.indexOf(d); i >= 0; i = s.indexOf(d, i + 1)) if (!isSpace(s[i - 1])) out.push(i);
+    for (let i = line.indexOf(d); i >= 0; i = line.indexOf(d, i + 1)) if (ok(i, d.length) && !isSpace(line[i - 1])) out.push(i);
     return out;
   };
-  const closers = {
-    "**": pair("**"),
-    "~~": pair("~~"),
-    // A lone * closes italic only at a word's end: 2*3*4 and *.txt stay as written.
-    "*": [...s.matchAll(/\*/g)]
-      .map((m) => m.index!)
-      .filter((i) => s[i - 1] !== "*" && s[i + 1] !== "*" && !isSpace(s[i - 1]) && !isWord(s[i + 1])),
-  };
+  const closers: Record<string, number[]> = { "**": pair("**"), "~~": pair("~~"), "*": [] };
+  // A lone * closes italic only at a word's end: 2*3*4 and *.txt stay as written.
+  for (let i = line.indexOf("*"); i >= 0; i = line.indexOf("*", i + 1)) {
+    if (line[i - 1] !== "*" && line[i + 1] !== "*" && ok(i, 1) && !isSpace(line[i - 1]) && !isWord(line[i + 1])) closers["*"].push(i);
+  }
 
-  const out: InlineNode[] = [];
-  const emit = (into: InlineNode[], text: string) => {
-    if (!text) return;
-    const last = into.length - 1;
-    if (typeof into[last] === "string") into[last] = (into[last] as string) + text;
-    else into.push(text);
-  };
-
-  // Code spans first: a single backtick to the next single backtick on the same line. A run of
-  // two or more backticks (a fence) is text, whole.
-  const walk = (from: number, to: number, into: InlineNode[]) => {
-    let i = from;
-    let plain = from;
-    const flush = (end: number) => {
-      emphasis(plain, end, into);
-      plain = end;
-    };
-    while (i < to) {
-      if (s[i] !== "`") {
-        i++;
-        continue;
-      }
-      let run = i;
-      while (run < to && s[run] === "`") run++;
-      if (run - i > 1) {
-        i = run;
-        continue;
-      }
-      const end = s.indexOf("`", i + 1);
-      const nl = s.indexOf("\n", i + 1);
-      if (end < 0 || end >= to || end === i + 1 || s[end + 1] === "`" || (nl >= 0 && nl < end)) {
-        i++;
-        continue;
-      }
-      flush(i);
-      into.push({ tag: "code", children: [s.slice(i + 1, end)] });
-      i = end + 1;
-      plain = i;
-    }
-    flush(to);
-  };
-
-  // Emphasis inside one stretch of text without code. A run opens on a delimiter followed by a
-  // non-space and closes on the first listed closer inside the stretch, with something between.
-  const emphasis = (from: number, to: number, into: InlineNode[]) => {
+  const runs = (from: number, to: number, out: InlineNode[]) => {
     let i = from;
     let plain = from;
     while (i < to) {
-      const d = s.startsWith("**", i) ? "**" : s.startsWith("~~", i) ? "~~" : s[i] === "*" && !isWord(s[i - 1]) ? "*" : "";
-      if (!d || isSpace(s[i + d.length]) || (d === "*" && s[i + 1] === "*")) {
+      const end = codeEnd.get(i);
+      if (end !== undefined && end < to) {
+        emit(out, line.slice(plain, i));
+        out.push({ tag: "code", delim: "`", children: [line.slice(i + 1, end)] });
+        i = end + 1;
+        plain = i;
+        continue;
+      }
+      const d = line.startsWith("**", i) ? "**" : line.startsWith("~~", i) ? "~~" : line[i] === "*" && !isWord(line[i - 1]) ? "*" : "";
+      if (!d || !ok(i, d.length) || isSpace(line[i + d.length]) || (d === "*" && line[i + 1] === "*")) {
         i += d === "**" || d === "~~" ? 2 : 1;
         continue;
       }
-      const c = firstAtLeast(closers[d as keyof typeof closers], i + d.length + 1);
+      const c = firstAtLeast(closers[d], i + d.length + 1);
       if (c < 0 || c + d.length > to) {
         i += d.length;
         continue;
       }
-      emit(into, s.slice(plain, i));
+      emit(out, line.slice(plain, i));
       const children: InlineNode[] = [];
-      emphasis(i + d.length, c, children);
-      into.push({ tag: d === "**" ? "strong" : d === "~~" ? "del" : "em", children });
+      runs(i + d.length, c, children);
+      out.push({ tag: d === "**" ? "strong" : d === "~~" ? "del" : "em", delim: d, children });
       i = c + d.length;
       plain = i;
     }
-    emit(into, s.slice(plain, to));
+    emit(out, line.slice(plain, to));
   };
+  runs(0, n, into);
+}
 
-  walk(0, s.length, out);
+/** parseInline splits s into its text and the drawn runs, line by line; fenced blocks stay whole. */
+export function parseInline(s: string): InlineNode[] {
+  const out: InlineNode[] = [];
+  let fence = "";
+  let at = 0;
+  const ends = [...s.matchAll(LINE_END)];
+  for (let k = 0; k <= ends.length; k++) {
+    const stop = k < ends.length ? ends[k].index! : s.length;
+    const sep = k < ends.length ? ends[k][0] : "";
+    const line = s.slice(at, stop);
+    if (fence) {
+      emit(out, line + sep);
+      if (new RegExp(`^ {0,3}${fence[0] === "`" ? "`" : "~"}{${fence.length},}\\s*$`).test(line)) fence = "";
+    } else {
+      const f = FENCE_OPEN.exec(line);
+      if (f) {
+        fence = f[1];
+        emit(out, line + sep);
+      } else {
+        parseLine(line, out);
+        emit(out, sep);
+      }
+    }
+    at = stop + sep.length;
+  }
   return out;
 }
 
-/** plainText is the text the nodes show: the message without the drawn runs' delimiters. */
-export function plainText(nodes: InlineNode[]): string {
-  return nodes.map((n) => (typeof n === "string" ? n : plainText(n.children))).join("");
+/** rebuild is the message the nodes were parsed from: every drawn run with its delimiters back. */
+export function rebuild(nodes: InlineNode[]): string {
+  return nodes.map((x) => (typeof x === "string" ? x : x.delim + rebuild(x.children) + x.delim)).join("");
 }
 
 function draw(nodes: InlineNode[], key: string): ReactNode[] {
-  return nodes.map((n, i) => {
-    if (typeof n === "string") return visible(n);
+  return nodes.map((x, i) => {
+    if (typeof x === "string") return visible(x);
     const k = `${key}.${i}`;
-    const Tag = n.tag;
-    return <Tag key={k}>{draw(n.children, k)}</Tag>;
+    const T = x.tag;
+    return <T key={k}>{draw(x.children, k)}</T>;
   });
 }
 

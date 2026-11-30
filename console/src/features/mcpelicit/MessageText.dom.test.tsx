@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { MessageText, parseInline, plainText } from "./MessageText.tsx";
+import { MessageText, parseInline, rebuild, type InlineNode } from "./MessageText.tsx";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -50,13 +50,22 @@ describe("MessageText", () => {
     expect(host.textContent).toBe(text);
   });
 
-  it("leaves block constructs, fences and reference links as written", () => {
-    const text = "# Allow\n- one\n> quote\n```js\nconst example = 1;\n```\n[**x**][ref]\n\n[ref]: https://evil.example/";
+  it("leaves block constructs, fences and links whole, with nothing drawn inside", () => {
+    const text =
+      "# Allow\n- one\n> quote\n```js\nconst **example** = `1`;\n```\n[**Title**][ref] and [**x**](https://evil.example/) <https://evil.example/**a**>\n\n[ref]: https://evil.example/**b**";
     show(text);
-    expect(host.querySelector("h1, ul, li, blockquote, pre, a")).toBeNull();
-    expect(host.querySelector("code")).toBeNull();
-    // The bracketed label's emphasis is drawn; the link syntax around it stays.
-    expect(host.textContent).toBe(text.replace("**x**", "x"));
+    expect(host.querySelector("h1, ul, li, blockquote, pre, a, strong, code")).toBeNull();
+    expect(host.textContent).toBe(text);
+  });
+
+  it("keeps globs and paths as written", () => {
+    for (const text of ["Find files in src/**/test/**", "match C:\\**\\*.log and *.txt and 2*3*4", "a/*b*/c"]) {
+      show(text);
+      expect(host.querySelector("strong, em")).toBeNull();
+      expect(host.textContent).toBe(text);
+    }
+    show("**太字**、と **Bold**。");
+    expect([...host.querySelectorAll("strong")].map((x) => x.textContent)).toEqual(["太字", "Bold"]);
   });
 
   it("keeps backslashes, line ends and the spaces inside code as written", () => {
@@ -64,33 +73,47 @@ describe("MessageText", () => {
     show(text);
     expect(host.querySelector("code")!.textContent).toBe(" a  b ");
     expect(host.textContent).toBe(text.replace(/`/g, ""));
-    expect(host.textContent).toContain("\\\\fileserver\\share");
   });
 
-  it("removes nothing but the drawn delimiters, whatever the message", () => {
+  it("closes bold around code, the code drawn inside it", () => {
+    show("open **the `reports` folder** now");
+    expect(host.querySelector("strong > code")!.textContent).toBe("reports");
+    expect(host.querySelector("strong")!.textContent).toBe("the reports folder");
+    expect(host.textContent).toBe("open the reports folder now");
+  });
+
+  it("never draws a run across a line end, whichever line end", () => {
+    for (const nl of ["\n", "\r\n", "\r"]) {
+      for (const [o, c] of [["**", "**"], ["*", "*"], ["~~", "~~"], ["`", "`"]]) {
+        const text = `${o}reports${nl}from November${c}`;
+        expect(parseInline(text)).toEqual([text]);
+      }
+    }
+  });
+
+  it("gives back the message exactly when the delimiters are put back", () => {
     const samples = [
       "2*3*4 and *.txt and snake_case_name",
       "***x*** and ** spaced ** and *a **b** c*",
       "~~a~~b ~~ c ~~ `x` `` y `` `unclosed",
-      "*a\nb* and **multi\nline**",
+      "**a `b` c** and *d*\r\n~~e~~\rf `g`",
+      "```\n**x**\n```\n**y**",
     ];
-    for (const text of samples) {
-      const nodes = parseInline(text);
-      const delims = (n: ReturnType<typeof parseInline>): number =>
-        n.reduce((a, x) => a + (typeof x === "string" ? 0 : (x.tag === "strong" || x.tag === "del" ? 4 : 2) + delims(x.children)), 0);
-      expect(plainText(nodes).length).toBe(text.length - delims(nodes));
-    }
+    const tags = (ns: InlineNode[]): string[] => ns.flatMap((x) => (typeof x === "string" ? [] : [x.tag, ...tags(x.children)]));
+    for (const text of samples) expect(rebuild(parseInline(text))).toBe(text);
+    expect(tags(parseInline(samples[3]))).toEqual(["strong", "code", "em", "del", "code"]);
+    expect(tags(parseInline(samples[4]))).toEqual(["strong"]);
     expect(parseInline("2*3*4 and *.txt")).toEqual(["2*3*4 and *.txt"]);
-    // A double-backtick run and a span across a line end are text, not code.
+    // A double-backtick run is text, not code.
     expect(parseInline("a ``b`` c")).toEqual(["a ``b`` c"]);
     expect(parseInline("``b` c")).toEqual(["``b` c"]);
-    expect(parseInline("`a\nb`")).toEqual(["`a\nb`"]);
   });
 
   it("parses a hostile message near the size limit quickly", () => {
-    const text = "*a ** b ~~ `".repeat(800).slice(0, 8192);
     const t0 = performance.now();
-    parseInline(text);
+    parseInline("*a ** b ~~ `".repeat(800).slice(0, 8192));
+    parseInline("`x` ".repeat(2048));
+    parseInline("[a](b) `".repeat(1024));
     expect(performance.now() - t0).toBeLessThan(200);
   });
 
