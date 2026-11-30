@@ -412,3 +412,51 @@ func TestQuotaBannerWithErrorID(t *testing.T) {
 		}
 	}
 }
+
+// noticeQuotaFrame is the tail of a real agy 1.5.20 pane relaunched with --conversation after a
+// stop: the refusal of the turn before, then the dismissable notice agy draws above the composer
+// (the ID is made up).
+const noticeQuotaFrame = "  > Live check (agy quota refusal in a queue run). Reply with a token only.\n" +
+	"  Use no tools and make no changes.\n" +
+	"⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 81h5m42s.\n" +
+	"Error ID: 0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0-1\n" +
+	"\n" +
+	"\n" +
+	" ┃ Gemini 4 Carbon now available!\n" +
+	" ┃ Both Carbon and Argon are now included as part of the entire Gemini entitlement, so you can use them for\n" +
+	" ┃ much longer.\n" +
+	" ┃ esc to dismiss\n" +
+	"─────────────────────────────────────────────────────────────────────────────────────────────────────────────\n" +
+	"> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n" +
+	"─────────────────────────────────────────────────────────────────────────────────────────────────────────────\n" +
+	"? for shortcuts                                                                 auto · Gemini 3.8 Flash · low\n" +
+	"\n\n\n"
+
+// A dismissable notice above the composer is not transcript content: the refusal above it is still
+// the newest turn's outcome. A bar block that is not such a notice, or a reply, still hides it.
+func TestQuotaBannerUnderADismissableNotice(t *testing.T) {
+	const banner = "Individual quota reached. Resets in 81h5m42s.\nError ID: 0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0-1\n"
+	const notice = " ┃ Gemini 4 Carbon now available!\n ┃ esc to dismiss\n"
+	for _, tc := range []struct {
+		name, frame string
+		ok          bool
+	}{
+		{"real frame", noticeQuotaFrame, true},
+		{"two notices", banner + notice + "\n" + notice + idleChrome, true},
+		{"a reply between the banner and the notice", banner + "Done.\n" + notice + idleChrome, false},
+		{"a bar block that is not dismissable", banner + " ┃ quoted text\n ┃ more\n" + idleChrome, false},
+		{"a prompt echo between the banner and the notice", banner + "> next prompt\n" + notice + idleChrome, false},
+	} {
+		text, ok := quotaBannerInFrame(tc.frame)
+		if ok != tc.ok {
+			t.Errorf("%s: detected %v want %v (text %q)", tc.name, ok, tc.ok, text)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if d, ok := quotaResetIn(text); !ok || d != 81*time.Hour+5*time.Minute+42*time.Second {
+			t.Errorf("%s: reset %v ok=%v", tc.name, d, ok)
+		}
+	}
+}

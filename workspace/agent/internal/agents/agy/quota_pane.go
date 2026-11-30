@@ -61,7 +61,8 @@ const quotaRefusalSource = "agy:quota-banner"
 // contentAboveComposer returns the non-blank transcript lines just above the idle composer,
 // oldest first. The composer is the footer, its rules and exactly ONE input row: a second row
 // starting with ">" above it is the echo of a user prompt, a turn boundary that ends the
-// search for the refusal of the turn before it. ok=false without the idle footer.
+// search for the refusal of the turn before it. A dismissable notice between the transcript and
+// the composer is skipped. ok=false without the idle footer.
 func contentAboveComposer(frame string) ([]string, bool) {
 	if !hasIdleFooter(frame) {
 		return nil, false
@@ -84,6 +85,11 @@ func contentAboveComposer(frame string) ([]string, bool) {
 		i--
 	}
 	skip()
+	for i >= 0 && isNoticeDismiss(lines[i]) {
+		for i--; i >= 0 && strings.HasPrefix(strings.TrimSpace(lines[i]), noticeBar); i-- {
+		}
+		skip()
+	}
 	var content []string
 	for ; i >= 0 && len(content) < quotaBannerLines; i-- {
 		if t := strings.TrimSpace(lines[i]); t != "" && !isRule(t) {
@@ -126,6 +132,19 @@ func quotaResetIn(text string) (time.Duration, bool) {
 	}
 	d := resetDuration(strings.Join(resetPartRe.FindAllString(m[1], -1), " "))
 	return d, d > 0
+}
+
+// noticeBar is the left bar of the dismissable notice agy draws just above the composer (a new
+// model announcement, measured on 1.5.20 after a relaunch with --conversation). The notice is no
+// transcript content: without skipping it the refusal above it never reads as the newest line,
+// and a session at its limit after a stop and a start is never detected again.
+const noticeBar = "┃"
+
+// isNoticeDismiss: the line is a notice's last one, "┃ esc to dismiss". Only a bar block that
+// ends so is skipped; any other bar line (a quote in a reply) stays transcript content.
+func isNoticeDismiss(line string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasPrefix(t, noticeBar) && strings.TrimSpace(strings.TrimPrefix(t, noticeBar)) == "esc to dismiss"
 }
 
 func isRule(t string) bool { return strings.Trim(t, "─━-═ ") == "" }
