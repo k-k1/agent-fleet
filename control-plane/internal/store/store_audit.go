@@ -68,11 +68,12 @@ func (s *SQL) SearchAuditByTenant(ctx context.Context, tenantID, query string, l
 	}
 	if query != "" {
 		pat := "%" + auditLikeEscape.Replace(strings.ToLower(query)) + "%"
-		q += ` AND (LOWER(action) LIKE ? ESCAPE '!'
-		    OR LOWER(target) LIKE ? ESCAPE '!'
-		    OR LOWER(actor_id) LIKE ? ESCAPE '!'
-		    OR actor_id IN (SELECT id FROM identity WHERE LOWER(email) LIKE ? ESCAPE '!')
-		    OR tenant_id IN (SELECT id FROM tenant WHERE LOWER(slug) LIKE ? ESCAPE '!'))`
+		lc := s.auditASCIILower
+		q += ` AND (` + lc("action") + ` LIKE ? ESCAPE '!'
+		    OR ` + lc("target") + ` LIKE ? ESCAPE '!'
+		    OR ` + lc("actor_id") + ` LIKE ? ESCAPE '!'
+		    OR actor_id IN (SELECT id FROM identity WHERE ` + lc("email") + ` LIKE ? ESCAPE '!')
+		    OR tenant_id IN (SELECT id FROM tenant WHERE ` + lc("slug") + ` LIKE ? ESCAPE '!'))`
 		args = append(args, pat, pat, pat, pat, pat)
 	}
 	q += ` ORDER BY at DESC, id DESC LIMIT ?`
@@ -94,6 +95,16 @@ func (s *SQL) SearchAuditByTenant(ctx context.Context, tenantID, query string, l
 	return out, rows.Err()
 }
 
+// auditASCIILower lower-cases a column the way strings.ToLower lowers an ASCII term. Postgres'
+// LOWER follows the column's collation, and under a Turkish one "I" becomes "ı", so the
+// collation is pinned to C there (SQLite's LOWER is ASCII-only already).
+func (s *SQL) auditASCIILower(col string) string {
+	if s.dialect == "postgres" {
+		return `LOWER(` + col + ` COLLATE "C")`
+	}
+	return `LOWER(` + col + `)`
+}
+
 func auditASCII(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] >= 0x80 {
@@ -103,11 +114,12 @@ func auditASCII(s string) bool {
 	return true
 }
 
-// auditFold is the case rule of the non-ASCII search path: Unicode lower-casing with the
-// two Greek sigmas equal, because strings.ToLower maps a capital sigma to σ everywhere while
-// JavaScript's toLowerCase (what the old browser filter used) writes ς at a word end.
+// auditFold is the case rule of the non-ASCII search path: Unicode lower-casing as
+// JavaScript's toLowerCase (what the old browser filter used) does it, where Go differs.
+// Capital sigma: Go always writes σ, JavaScript writes ς at a word end, so the two sigmas are
+// made equal. U+0130 (İ): Go writes plain i, JavaScript writes i + U+0307.
 func auditFold(s string) string {
-	return strings.ToLower(strings.ReplaceAll(s, "ς", "σ"))
+	return strings.ToLower(strings.NewReplacer("ς", "σ", "İ", "i\u0307").Replace(s))
 }
 
 // searchAuditFolded reads the ledger newest first and keeps the first limit rows that match,

@@ -10,7 +10,7 @@ import (
 // A search must look through the whole ledger: an action older than the newest `limit`
 // rows is found, and a term that matches nothing answers empty (not "outside the window").
 func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
-	dialects(t, func(t *testing.T, st *SQL, _ bool) {
+	dialects(t, func(t *testing.T, st *SQL, pg bool) {
 		ctx := context.Background()
 		tn, err := st.CreateTenant(ctx, "acme", "Acme")
 		if err != nil {
@@ -21,6 +21,10 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 			t.Fatal(err)
 		}
 		id, err := st.UpsertIdentity(ctx, "Dana@acme.example", "dana-acme", "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+		jorg, err := st.UpsertIdentity(ctx, "Jörg.Müller@acme.example", "jorg-acme", "user")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -54,6 +58,9 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 		ins(39, tn.ID, "", "fs.read", "/docs/ΟΣ")
 		ins(40, other.ID, "", "fs.read", "/docs/Ångström-other.txt")
 		ins(41, tn.ID, "", "fs.read", "/docs/Ångström-newer.txt")
+		ins(42, tn.ID, "", "fs.read", "/docs/İstanbul.txt")
+		ins(43, tn.ID, jorg.ID, "fs.read", "/plain/ascii-target")
+		ins(44, tn.ID, "", "fs.read", "/docs/FILE.txt")
 
 		// The old behaviour: the newest 10 rows do not contain it.
 		newest, err := st.ListAuditByTenant(ctx, tn.ID, 10)
@@ -75,7 +82,7 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 			t.Fatalf("deployment-wide search = %d rows, want 2", len(got))
 		}
 		// Actor email, tenant slug and target are searched too.
-		for q, want := range map[string]int{"dana@acme": 1, "ACME": 38, "i-0abc": 1} {
+		for q, want := range map[string]int{"dana@acme": 1, "ACME": 41, "i-0abc": 1} {
 			if got, _ = st.SearchAuditByTenant(ctx, tn.ID, q, 100); len(got) != want {
 				t.Errorf("search %q = %d rows, want %d", q, len(got), want)
 			}
@@ -89,6 +96,19 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 		}
 		if got, err = st.SearchAuditByTenant(ctx, tn.ID, "never.happened", 10); err != nil || len(got) != 0 {
 			t.Errorf("no-match search = %+v, %v", got, err)
+		}
+		// U+0130 lower-cases to "i" + U+0307 in JavaScript, which the old filter relied on.
+		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "i\u0307stanbul", 10); len(got) != 1 || got[0].ID != "a0042" {
+			t.Errorf("dotted-I search = %+v, want a0042", got)
+		}
+		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "İSTANBUL", 10); len(got) != 1 || got[0].ID != "a0042" {
+			t.Errorf("capital dotted-I search = %+v, want a0042", got)
+		}
+		// Only the actor's e-mail (a non-ASCII local part) matches: the row's own fields are ASCII.
+		for _, q := range []string{"jörg", "JÖRG.MÜLLER", "müller@ACME"} {
+			if got, _ = st.SearchAuditByTenant(ctx, tn.ID, q, 10); len(got) != 1 || got[0].ID != "a0043" {
+				t.Errorf("non-ASCII e-mail search %q = %+v, want a0043", q, got)
+			}
 		}
 		// Non-ASCII: SQLite's own LOWER leaves "Å" alone, so the fold must be ours on both sides.
 		for _, q := range []string{"ÅNGSTRÖM", "ångström", "Ångström"} {
@@ -131,8 +151,23 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 			t.Errorf("literal '!' search = %d rows, want 1", len(got))
 		}
 		// Blank query is the plain newest-first list.
-		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "  ", 5); len(got) != 5 || got[0].ID != "a0041" {
+		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "  ", 5); len(got) != 5 || got[0].ID != "a0044" {
 			t.Errorf("blank query = %+v", got)
+		}
+		// Postgres lower-cases by the column's collation; under a Turkish one "I" becomes "ı".
+		// The ASCII path must not depend on it.
+		if pg {
+			for _, col := range []string{"action", "target", "actor_id"} {
+				if _, err := st.db.ExecContext(ctx, `ALTER TABLE audit_log ALTER COLUMN `+col+` TYPE text COLLATE "tr-TR-x-icu"`); err != nil {
+					t.Logf("tr-TR-x-icu collation unavailable, skipping the Turkish check: %v", err)
+					return
+				}
+			}
+			// The ALTER changes the result type of statements the driver has already cached.
+			st.db.SetMaxIdleConns(0)
+			if got, err = st.SearchAuditByTenant(ctx, tn.ID, "file", 10); err != nil || len(got) != 1 || got[0].ID != "a0044" {
+				t.Errorf("ASCII search under a Turkish collation = %+v, %v, want a0044", got, err)
+			}
 		}
 	})
 }
