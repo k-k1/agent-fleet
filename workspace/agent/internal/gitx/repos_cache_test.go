@@ -491,6 +491,23 @@ func TestListedWorktreeParentFollowsThePlaceRule(t *testing.T) {
 	dotWT := filepath.Join(repos, "dot@wt")
 	mustGit(t, dot, "worktree", "add", "-b", "temp/dot", dotWT)
 
+	// A git directory kept inside a folder under ~/repos that is not the copy's own: the copy
+	// (~/repos/vaulted) points at ~/repos/vault/.git through core.worktree, so the candidate
+	// passes the ~/repos filter and only git's answer rules it out.
+	vaultGit := filepath.Join(repos, "vault", ".git")
+	vaulted := filepath.Join(repos, "vaulted")
+	if err := os.MkdirAll(filepath.Dir(vaultGit), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(vaulted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, vaulted, "init", "-b", "main", "--separate-git-dir", vaultGit)
+	mustGit(t, vaulted, "config", "core.worktree", vaulted)
+	commit(vaulted)
+	vaultWT := filepath.Join(repos, "vaulted@wt")
+	mustGit(t, vaulted, "worktree", "add", "-b", "temp/vault", vaultWT)
+
 	// Worktrees of bare repositories, one called like a working copy's git directory.
 	bare := filepath.Join(repos, "bare")
 	mk(bare, "--bare")
@@ -510,6 +527,7 @@ func TestListedWorktreeParentFollowsThePlaceRule(t *testing.T) {
 		{"parent outside ~/repos", stray, ""},
 		{"separate git dir", sepWT, ""},
 		{"separate git dir called .git", dotWT, ""},
+		{"git directory in another folder under ~/repos", vaultWT, ""},
 		{"bare repository", bareWT, ""},
 		{"bare repository called .git", bareDotWT, ""},
 	}
@@ -531,5 +549,61 @@ func TestListedWorktreeParentFollowsThePlaceRule(t *testing.T) {
 		if (r.Integration != nil) != (c.parent != "") {
 			t.Errorf("%s: integration = %+v, want one only with a parent", c.name, r.Integration)
 		}
+	}
+}
+
+// ~/repos reached through a symlink, and a worktree added from another worktree, still name the
+// parent: the rule compares physical paths.
+func TestListedWorktreeParentThroughSymlinkedRepos(t *testing.T) {
+	real := t.TempDir()
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(real, home); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	app := filepath.Join(ReposRoot(), "app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, app, "init", "-b", "main")
+	writeFile(t, filepath.Join(app, "a.txt"), "a\n")
+	mustGit(t, app, "add", ".")
+	mustGit(t, app, "commit", "-m", "first")
+	first := filepath.Join(ReposRoot(), "app@one")
+	mustGit(t, app, "worktree", "add", "-b", "temp/one", first)
+	second := filepath.Join(ReposRoot(), "app@one@two")
+	mustGit(t, first, "worktree", "add", "-b", "temp/two", second)
+	repoList := []Repo{{Name: "app", Path: app}, {Name: "app@one", Path: first}, {Name: "app@one@two", Path: second}}
+	fillGitFacts(&repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 16}, repoList, []int{0, 1, 2}, globalConfigPaths())
+	for _, r := range repoList[1:] {
+		if !r.Worktree || r.Parent != "app" || r.Integration == nil || r.Integration.Relation != "same" {
+			t.Errorf("%s: worktree=%v parent=%q integration=%+v", r.Name, r.Worktree, r.Parent, r.Integration)
+		}
+	}
+}
+
+// A git that fails while confirming the parent is not an answer: the empty parent must not be
+// remembered, or the row loses its parent and its comparison for minutes after git recovers.
+func TestRepoCacheDoesNotRememberAFailedParentCheck(t *testing.T) {
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	dir := t.TempDir()
+	flag := filepath.Join(dir, "failed")
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *--is-bare-repository*) if [ ! -e %q ]; then : > %q; exit 1; fi;; esac\nexec %q \"$@\"\n", flag, flag, real)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, id := listCache.inspect(wt, f.global); !id.worktree || id.parent != "" {
+		t.Fatalf("the shim did not fail the parent check once: %+v", id)
+	}
+	if _, id := listCache.inspect(wt, f.global); id.parent != "copy" || id.parentDir == "" {
+		t.Fatalf("a failed parent check was cached: %+v", id)
 	}
 }

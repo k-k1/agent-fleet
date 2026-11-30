@@ -497,7 +497,10 @@ func computeIdent(dir string, env []string) (id repoIdent, complete bool) {
 	// a main copy directly under ~/repos that owns the common git directory. Guessing it from the
 	// folder above the common dir would nest a worktree under an unrelated clone of the same name
 	// and name a folder that is no working copy for a bare or --separate-git-dir repository.
-	if main, linked := LinkedWorktreeMain(dir, directlyUnderRepos); linked {
+	if main, linked, answered := linkedWorktreeMain(dir, directlyUnderRepos); linked {
+		if !answered {
+			complete = false // git did not confirm the parent: do not remember "none" for minutes
+		}
 		id.worktree = true
 		id.createdAt = worktreeCreatedAt(dir)
 		if main != "" && directlyUnderRepos(main) {
