@@ -21,7 +21,7 @@ vi.mock("../core/store/tenant.ts", () => ({
 }));
 
 let sessions: Row[] = [];
-const applyList = vi.fn((list: Row[]) => void (sessions = list));
+const applyList = vi.fn((list: Row[], _owner?: string) => void (sessions = list));
 vi.mock("../features/sessions/store.ts", () => ({ useSessionsStore: { getState: () => ({ sessions, applyList }) } }));
 vi.mock("../agents/registry.ts", () => ({ agentOf: (k: string) => ({ caps: { chat: k === "claude" } }) }));
 let stamp = 0;
@@ -45,6 +45,7 @@ vi.mock("../features/sessions/open.ts", () => ({
   openSessionTerminal: (n: string) => void opened.push(`term:${n}`),
 }));
 
+import { foldScopeKey, setFoldScope } from "./foldStore.ts";
 import { consumeSessionDeepLink, listenPushOpen, openSessionByName } from "./sessionDeepLink.ts";
 
 let onMessage: (e: unknown) => void = () => {};
@@ -59,6 +60,7 @@ beforeEach(() => {
   apiCalls.length = 0;
   declineSwitch = false;
   stamp = 0;
+  setFoldScope({ user: "ua", tenant: "a" });
   clientTenant = null;
   tenantState.tenant = "a";
   tenantState.tenants = [{ slug: "a" }, { slug: "b" }];
@@ -99,7 +101,7 @@ describe("listenPushOpen", () => {
     expect(tenantState.select).toHaveBeenCalledWith("b");
     expect(opened).toEqual(["term:work"]);
     expect(tenantState.tenant).toBe("b");
-    expect(applyList).toHaveBeenCalledWith([{ name: "work", kind: "codex" }]);
+    expect(applyList).toHaveBeenCalledWith([{ name: "work", kind: "codex" }], foldScopeKey());
   });
   it("discards an answer that a newer pushed list overtook, and asks again", async () => {
     let answer!: (v: unknown) => void;
@@ -124,6 +126,23 @@ describe("listenPushOpen", () => {
     answer({ sessions: [{ name: "work", kind: "codex" }] }); // the stale answer
     await vi.advanceTimersByTimeAsync(100_000);
     expect(opened).toEqual([]);
+  });
+  it("does not publish an answer under a member who signed in while it was out, and asks again", async () => {
+    let answer!: (v: unknown) => void;
+    apiAnswer = () => new Promise((r) => (answer = r));
+    await tap({ session: "work", tenant: "b" });
+    const asked = foldScopeKey();
+    // Same tenant, another member: the answer is the first member's list.
+    setFoldScope({ user: "ub" });
+    apiAnswer = async () => ({ sessions: [{ name: "work", kind: "codex" }] });
+    answer({ sessions: [{ name: "work", kind: "codex" }] });
+    await flush();
+    expect(applyList).not.toHaveBeenCalled();
+    expect(opened).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(applyList).toHaveBeenCalledOnce();
+    expect(applyList.mock.calls[0]?.[1]).toBe(foldScopeKey());
+    expect(foldScopeKey()).not.toBe(asked);
   });
   it("does not reopen a session this tab archived while the answer was out", async () => {
     let answer!: (v: unknown) => void;

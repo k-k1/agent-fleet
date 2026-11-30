@@ -19,6 +19,8 @@ export const subscribeFoldScope = (fn: () => void): (() => void) => {
   return () => listeners.delete(fn);
 };
 export const getFoldScopeRev = (): number => rev;
+/** The (user, tenant) the fold keys are scoped to right now, as one comparable string. */
+export const foldScopeKey = (): string => `${user}\0${tenant}`;
 
 // NUL is the segment separator, so strip it from the identity parts (a value holding one
 // could otherwise collide with another account's scope).

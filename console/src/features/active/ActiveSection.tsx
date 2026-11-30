@@ -20,7 +20,7 @@ import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { useLayoutStore } from "../../layout/store.ts";
 import { activePane } from "../../layout/ops.ts";
 import { paneCount, sessionPanes } from "../../layout/badges.ts";
-import { useSessionsStore } from "../sessions/store.ts";
+import { useSessionListIsCurrent, useSessionsStore } from "../sessions/store.ts";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
 import { useNotificationStore } from "../notifications/store.ts";
 import { waitingAtFromNotifications } from "../sessions/order.ts";
@@ -88,9 +88,17 @@ export const ActiveSection = memo(function ActiveSection() {
   const sPanes = useMemo(() => (paneCount(layout) > 1 ? sessionPanes(layout) : null), [layout]);
   const activeSession = activePane(layout)?.session ?? null;
   const actions = useSessionActions();
-  const [expanded, toggle] = useActiveExpanded();
-  const [foldedGroups, toggleGroup] = useActiveFoldedGroups();
-  const [openedGroups, toggleOpened] = useActiveOpenedGroups();
+  const [expanded, toggleStored] = useActiveExpanded();
+  const [foldedGroups, toggleGroupStored] = useActiveFoldedGroups();
+  const [openedGroups, toggleOpenedStored] = useActiveOpenedGroups();
+  // Right after a tenant or member switch the rows are still the previous scope's, and the
+  // stores above already read the new one: a fold pressed on such a row would write its name
+  // into the new scope (and, at the cap, push out that scope's oldest opened parent). The
+  // controls stay as they are and do nothing until the list for this scope has arrived.
+  const listCurrent = useSessionListIsCurrent();
+  const toggle = (name: string) => listCurrent && toggleStored(name);
+  const toggleGroup = (key: string) => listCurrent && toggleGroupStored(key);
+  const toggleOpened = (key: string) => listCurrent && toggleOpenedStored(key);
   const foldedSet = useMemo(() => new Set(foldedGroups), [foldedGroups]);
   const openedSet = useMemo(() => new Set(openedGroups), [openedGroups]);
   // Ordinary groups start open and store the folded ones; unattended groups start folded and store the opened ones.

@@ -13,6 +13,7 @@
 // same-named session of another tenant.
 import { api, getTenant, isTransientErr } from "../core/api/client.ts";
 import { pushStamp } from "../core/push/events.ts";
+import { foldScopeKey } from "./foldStore.ts";
 import { setLandingTenantHint, useTenantStore } from "../core/store/tenant.ts";
 import { useSessionsStore } from "../features/sessions/store.ts";
 import { agentOf } from "../agents/registry.ts";
@@ -78,6 +79,9 @@ export function openSessionByName(name: string, tenant = ""): void {
     const mine = ++seq;
     const stamp = pushStamp("sessions");
     const rows = useSessionsStore.getState().sessions;
+    // The fold scope the request goes out under: the list answers for it, whoever is signed in
+    // when it lands.
+    const scope = foldScopeKey();
     void (async () => {
       let list: { name: string; kind: string }[] | null = null;
       try {
@@ -92,12 +96,12 @@ export function openSessionByName(name: string, tenant = ""): void {
       busyUntil = 0;
       // Any list published meanwhile (a frame, the poll, or this tab archiving the session and
       // re-reading) is newer than this answer: it is not used, and the next tick asks again.
-      if (!list || !here() || pushStamp("sessions") !== stamp || useSessionsStore.getState().sessions !== rows) return;
+      if (!list || !here() || foldScopeKey() !== scope || pushStamp("sessions") !== stamp || useSessionsStore.getState().sessions !== rows) return;
       const s = list.find((x) => x.name === name);
       if (!s) return;
       done = true;
       clearTimeout(timer);
-      useSessionsStore.getState().applyList(list as never);
+      useSessionsStore.getState().applyList(list as never, scope);
       open(s.kind);
     })();
   };
