@@ -1,9 +1,10 @@
 // "Archive stopped sessions in this worktree…" in the session context menu (#5354 part 3): it
 // opens the bulk-archive dialog scoped to the session's own linked worktree, and is offered only
 // where the dialog itself would list the session.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import * as scope from "../active/archiveStopped.ts";
 import { ToastProvider } from "../../ui/ToastProvider.tsx";
 import { SessionMenu } from "./SessionMenu.tsx";
 import { SessionModals } from "./SessionModals.tsx";
@@ -15,6 +16,8 @@ import { t } from "../../lib/i18n/index.ts";
 import type { Session } from "../../types/session.ts";
 import type { Repo } from "../repos/store.ts";
 import type { SessionActions } from "./useSessionActions.tsx";
+
+vi.mock("../active/archiveStopped.ts", { spy: true });
 
 const actions = new Proxy({}, { get: () => async () => {} }) as SessionActions;
 const base = { name: "app", path: "/r/app", remote: "github.com", remotePath: "acme/app" } as Repo;
@@ -90,12 +93,19 @@ describe("session menu → archive stopped sessions in this worktree", () => {
     expect(entry()).not.toBeNull();
   });
 
-  it("is not computed for a closed menu", async () => {
+  it("does not scan the worktrees for a closed menu, only once it opens", async () => {
     const s = inWt("s1");
     useSessionsStore.setState({ sessions: [s] });
-    await act(async () => {
-      root.render(<ToastProvider><SessionMenu s={s} actions={actions} running open={false} place={() => {}} onClose={() => {}} /></ToastProvider>);
-    });
+    const spy = vi.mocked(scope.sessionArchiveScope);
+    spy.mockClear();
+    const menu = (open: boolean) => (
+      <ToastProvider><SessionMenu s={s} actions={actions} running open={open} place={() => {}} onClose={() => {}} /></ToastProvider>
+    );
+    await act(async () => root.render(menu(false)));
+    expect(spy).not.toHaveBeenCalled();
     expect(entry()).toBeNull();
+    await act(async () => root.render(menu(true)));
+    expect(spy).toHaveBeenCalled();
+    expect(entry()).not.toBeNull();
   });
 });
