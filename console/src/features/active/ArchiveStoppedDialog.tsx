@@ -1,0 +1,203 @@
+// ArchiveStoppedDialog — "Archive stopped sessions in worktrees…" (#5354).
+//
+// The member picks linked worktrees of one repository; the dialog sends the eligible stopped
+// sessions of the picked ones to POST /api/sessions/archive-stopped, which judges each again on
+// the Agent and skips, never stops, one that was resumed since the list was drawn. The list is
+// recomputed from the live stores: after a run the archived sessions are gone from it and the
+// failed ones are still there, with their panes untouched.
+import { useMemo, useState } from "react";
+import { Modal } from "../../ui/Modal.tsx";
+import { Button } from "../../ui/Button.tsx";
+import { Icon } from "../../ui/Icon.tsx";
+import { useT, tCount } from "../../lib/i18n/index.ts";
+import { raw } from "../../core/api/client.ts";
+import { displayName } from "../../lib/sessionview.ts";
+import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
+import { useLayoutStore } from "../../layout/store.ts";
+import { useReposStore } from "../repos/store.ts";
+import { useSessionsStore } from "../sessions/store.ts";
+import { useArchiveStoppedTarget } from "./archiveStoppedStore.ts";
+import type { ArchiveStoppedTarget } from "./archiveStoppedStore.ts";
+import { ARCHIVE_BATCH, EMPTY_OUTCOME, addResults, archiveBatches, archiveSelection, archiveStoppedWorktrees, resultsOf } from "./archiveStopped.ts";
+import type { ArchiveOutcome } from "./archiveStopped.ts";
+
+/** The words for a skip or failure code. A code the Console does not know reads as itself. */
+function useReason(): (code: string | undefined) => string {
+  const tr = useT();
+  return (code) => {
+    switch (code) {
+      case "live": return tr("active.arch_reason_live");
+      case "locked": return tr("active.arch_reason_locked");
+      case "terminal": return tr("active.arch_reason_terminal");
+      case "needs_member": return tr("active.arch_reason_needs_member");
+      case "moving": return tr("active.arch_reason_moving");
+      case "unverified": return tr("active.arch_reason_unverified");
+      case "archived": return tr("active.arch_reason_archived");
+      case "not_found": return tr("active.arch_reason_not_found");
+      case "busy": return tr("active.arch_reason_busy");
+      case "timeout": return tr("active.arch_reason_timeout");
+      case "no_answer": return tr("active.arch_reason_no_answer");
+      default: return code || tr("active.arch_reason_unknown");
+    }
+  };
+}
+
+export function ArchiveStoppedHost() {
+  const target = useArchiveStoppedTarget((s) => s.target);
+  // Keyed so a second open for another heading starts from a clean selection.
+  return target ? <ArchiveStoppedDialog key={target.groupKey + "\u0000" + (target.folder ?? "")} target={target} /> : null;
+}
+
+function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
+  const tr = useT();
+  const reason = useReason();
+  const close = useArchiveStoppedTarget((s) => s.close);
+  const sessions = useSessionsStore((s) => s.sessions);
+  const repos = useReposStore((s) => s.repos);
+  const wset = useActiveWorkingSet();
+  const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
+  const refresh = useSessionsStore((s) => s.refresh);
+  const worktrees = useMemo(
+    () => archiveStoppedWorktrees(sessions, repos, wset, target.groupKey, target.folder),
+    [sessions, repos, wset, target.groupKey, target.folder],
+  );
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set(target.folder ? [target.folder] : []));
+  const [phase, setPhase] = useState<"pick" | "running" | "done">("pick");
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
+  const [outcome, setOutcome] = useState<ArchiveOutcome>(EMPTY_OUTCOME);
+
+  // A worktree that left the list (its last session was archived, the set changed) cannot stay picked.
+  const selected = useMemo(() => new Set([...picked].filter((f) => worktrees.some((w) => w.folder === f && w.eligible.length > 0))), [picked, worktrees]);
+  const names = useMemo(() => archiveSelection(worktrees, selected), [worktrees, selected]);
+  const selectable = worktrees.filter((w) => w.eligible.length > 0);
+  const allPicked = selectable.length > 0 && selectable.every((w) => selected.has(w.folder));
+  const busy = phase === "running";
+  const byName = useMemo(() => new Map(sessions.map((s) => [s.name, s] as const)), [sessions]);
+
+  const toggle = (folder: string) =>
+    setPicked((p) => {
+      const next = new Set(p);
+      if (!next.delete(folder)) next.add(folder);
+      return next;
+    });
+
+  const run = async () => {
+    // The names are fixed here: what the member sees counted on the button is what is sent.
+    const sent = names;
+    if (sent.length === 0 || busy) return;
+    setPhase("running");
+    setOutcome(EMPTY_OUTCOME);
+    setProgress({ done: 0, total: sent.length });
+    let acc = EMPTY_OUTCOME;
+    for (const batch of archiveBatches(sent, ARCHIVE_BATCH)) {
+      let body: unknown = null;
+      try {
+        const res = await raw("api/sessions/archive-stopped", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ names: batch }),
+        });
+        body = res.ok ? await res.json() : null;
+      } catch {
+        body = null;
+      }
+      const results = resultsOf(batch, body);
+      // Only a session that is really archived loses its panes; a failed or skipped one is
+      // still there to look at.
+      for (const r of results) if (r.outcome === "archived") closeSessionPanes(r.name);
+      acc = addResults(acc, results);
+      setOutcome(acc);
+      setProgress({ done: acc.results.length, total: sent.length });
+    }
+    await refresh();
+    setPhase("done");
+  };
+
+  const nameOf = (name: string) => {
+    const s = byName.get(name);
+    return s ? displayName(s) : name;
+  };
+  const problems = outcome.results.filter((r) => r.outcome !== "archived");
+
+  return (
+    <Modal title={tr("active.arch_title", { repo: target.label })} onClose={close} lockClose={busy} className="act-arch">
+      <div className="ui-modal-body act-arch-body">
+        <p className="act-arch-lead">{tr("active.arch_lead")}</p>
+        {worktrees.length === 0 ? (
+          <div className="section-empty">{phase === "done" ? tr("active.arch_none_left") : tr("active.arch_none")}</div>
+        ) : (
+          <>
+            {selectable.length > 1 && (
+              <label className="act-arch-all">
+                <input type="checkbox" checked={allPicked} disabled={busy} onChange={() => setPicked(allPicked ? new Set() : new Set(selectable.map((w) => w.folder)))} />
+                {tr("active.arch_select_all")}
+              </label>
+            )}
+            <ul className="act-arch-list">
+              {worktrees.map((w) => (
+                <li key={w.folder} className="act-arch-wt" data-archive-worktree={w.folder}>
+                  <label className="act-arch-row">
+                    <input type="checkbox" checked={selected.has(w.folder)} disabled={busy || w.eligible.length === 0} onChange={() => toggle(w.folder)} />
+                    <span className="act-arch-name">
+                      <span className="act-arch-folder">{w.folder}</span>
+                      {w.branch && <span className="act-arch-branch">{w.branch}</span>}
+                    </span>
+                    <span className="act-arch-counts">
+                      {tCount("active.arch_eligible", w.eligible.length)}
+                      {w.skipped.length > 0 && <> · {tCount("active.arch_skipped", w.skipped.length)}</>}
+                    </span>
+                  </label>
+                  <details className="act-arch-sessions">
+                    <summary>{tr("active.arch_inspect")}</summary>
+                    <ul>
+                      {w.eligible.map((s) => (
+                        <li key={s.name} className="act-arch-s">
+                          <Icon name="archive" /> {displayName(s)}
+                        </li>
+                      ))}
+                      {w.skipped.map(({ session, reason: why }) => (
+                        <li key={session.name} className="act-arch-s act-arch-s--skipped">
+                          <Icon name="circle-slash" /> {displayName(session)}
+                          <span className="act-arch-why">{reason(why)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        <p className="act-arch-keep">{tr("active.arch_keep")}</p>
+        {busy && (
+          <div className="act-arch-progress" role="status">
+            <Icon name="loading" spin /> {tr("active.arch_progress", { done: progress.done, total: progress.total })}
+          </div>
+        )}
+        {phase === "done" && (
+          <div className="act-arch-result" role="status">
+            <strong>{tr("active.arch_result", { archived: outcome.archived, skipped: outcome.skipped, failed: outcome.failed })}</strong>
+            {problems.length > 0 && (
+              <ul>
+                {problems.map((r) => (
+                  <li key={r.name} className={r.outcome === "failed" ? "act-arch-s act-arch-s--failed" : "act-arch-s act-arch-s--skipped"}>
+                    {nameOf(r.name)}
+                    <span className="act-arch-why">{r.outcome === "failed" && r.reason && r.reason !== "no_answer" ? r.reason : reason(r.reason)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+      <footer className="ui-modal-foot">
+        <Button variant="ghost" onClick={close} disabled={busy}>
+          {phase === "done" ? tr("ui.close") : tr("ui.cancel")}
+        </Button>
+        <Button variant="primary" icon="archive" onClick={() => void run()} disabled={busy || names.length === 0}>
+          {tCount("active.arch_do", names.length)}
+        </Button>
+      </footer>
+    </Modal>
+  );
+}
