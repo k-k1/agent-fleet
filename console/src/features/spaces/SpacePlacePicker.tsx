@@ -12,6 +12,7 @@ import { RECENT_SPACES, rankSpaces } from "./recent.ts";
 import { busySpaces } from "./running.ts";
 import { spaceLabel, spacesFor, spacesOwner, useSpacesStore } from "./store.ts";
 import { useSpaceGone } from "./useSpaceGone.ts";
+import { SpaceRenameModal } from "./SpaceRenameModal.tsx";
 
 interface Props {
   /** The folder of the chosen space; "" is a new one. */
@@ -26,12 +27,19 @@ export function SpacePlacePicker({ folder, onChange, disabled = false, gone: ref
   const tr = useT();
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState(false);
+  // The rename dialog that is open: the space, and the workspace it was opened in (as in the Sessions
+  // view's Spaces section). This list reaches spaces that have no row there (no session, no
+  // shell), so it is where such a space can still be renamed.
+  const [renaming, setRenaming] = useState<{ folder: string; owner: string } | null>(null);
   const chipRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const owner = spacesOwner();
   const spaces = useSpacesStore((s) => spacesFor(s, owner));
   const sessions = useSessionsStore((s) => s.sessions);
   const gone = useSpaceGone(folder) || (!!folder && refused);
+  useEffect(() => {
+    setRenaming((cur) => (cur && cur.owner !== owner ? null : cur));
+  }, [owner]);
   const ranked = useMemo(() => rankSpaces(spaces, sessions), [spaces, sessions]);
   // Spaces an agent is working in right now: a launch there shares its files (#5230).
   const busy = useMemo(() => busySpaces(sessions), [sessions]);
@@ -54,21 +62,39 @@ export function SpacePlacePicker({ folder, onChange, disabled = false, gone: ref
     if (all) listRef.current?.querySelector<HTMLButtonElement>("[data-rest]")?.focus();
   }, [all]);
 
-  const row = (f: string, label: string, icon: string, isRest = false) => (
-    <button
-      key={f || "new"}
-      type="button"
-      aria-pressed={f === folder}
-      data-rest={isRest ? "" : undefined}
-      className={"start-place-opt" + (f === folder ? " start-place-opt--on" : "")}
-      onClick={() => pick(f)}
-    >
-      <Icon name={icon} />
-      <span className="start-place-opt-label">{label}</span>
-      {f && busy.has(f) && running}
-      {f === folder && <Icon name="check" className="start-place-opt-tick" />}
-    </button>
-  );
+  const row = (f: string, label: string, icon: string, isRest = false) => {
+    const choose = (
+      <button
+        key={f || "new"}
+        type="button"
+        aria-pressed={f === folder}
+        data-rest={isRest ? "" : undefined}
+        className={"start-place-opt" + (f === folder ? " start-place-opt--on" : "")}
+        onClick={() => pick(f)}
+      >
+        <Icon name={icon} />
+        <span className="start-place-opt-label">{label}</span>
+        {f && busy.has(f) && running}
+        {f === folder && <Icon name="check" className="start-place-opt-tick" />}
+      </button>
+    );
+    if (!f) return choose;
+    // The pencil is a sibling of the pick button (a button cannot hold another), in one row.
+    return (
+      <div key={f} className="start-place-row">
+        {choose}
+        <button
+          type="button"
+          className="start-place-rename"
+          title={tr("pj.space_rename")}
+          aria-label={tr("pj.space_rename_aria", { name: label })}
+          onClick={() => setRenaming({ folder: f, owner })}
+        >
+          <Icon name="edit" />
+        </button>
+      </div>
+    );
+  };
 
   return (
     <div className="start-place-pick">
@@ -99,6 +125,14 @@ export function SpacePlacePicker({ folder, onChange, disabled = false, gone: ref
           {all && rest.length > 0 && <span className="start-place-head">{tr("start.place_all_head")}</span>}
           {all && rest.map((s) => row(s.folder, spaceLabel(s.folder, spaces), "folder", true))}
         </div>
+      )}
+      {renaming !== null && renaming.owner === owner && (
+        <SpaceRenameModal
+          space={{ folder: renaming.folder, name: spaces.find((x) => x.folder === renaming.folder)?.name ?? "" }}
+          owner={renaming.owner}
+          // Only this dialog's own close: a late one must not take down a newer dialog.
+          onClose={() => setRenaming((cur) => (cur === renaming ? null : cur))}
+        />
       )}
     </div>
   );

@@ -532,16 +532,26 @@ func Rename(folder, name string) (Space, error) {
 	// The readers decode the marker with encoding/json, which matches keys without regard to case
 	// and drops the whole marker (name included) when name or createdAt has the wrong type. So
 	// the two keys are normalised the way the readers see them: every spelling is taken out, the
-	// first createdAt that is a string is kept under its own name, and the new name is set; any
-	// other createdAt is dropped, which is what lets the new name be read back.
+	// createdAt the readers see is kept under its own name, and the new name is set; any other
+	// createdAt is dropped, which is what lets the new name be read back.
+	//
+	// A marker the readers can decode keeps the createdAt they decode (the last matching key in file
+	// order): with two spellings holding different dates, the sorted-key walk below would pick the
+	// other one and move the space in the list. Only a marker they cannot decode is repaired, from
+	// the first createdAt that is a string.
 	createdAt := ""
+	var seen marker
+	readable := json.Unmarshal(raw, &seen) == nil
+	if readable {
+		createdAt = seen.CreatedAt
+	}
 	for _, k := range slices.Sorted(maps.Keys(fields)) {
 		switch {
 		case strings.EqualFold(k, "name"):
 			delete(fields, k)
 		case strings.EqualFold(k, "createdAt"):
 			var v string
-			if createdAt == "" && json.Unmarshal(fields[k], &v) == nil {
+			if !readable && createdAt == "" && json.Unmarshal(fields[k], &v) == nil {
 				createdAt = v
 			}
 			delete(fields, k)

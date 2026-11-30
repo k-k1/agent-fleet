@@ -366,6 +366,75 @@ describe("Spaces section", () => {
       expect(spaceCalls() - listCalls).toBeLessThanOrEqual(1);
     });
 
+    it("does not show the late failure of an old dialog's rename in the dialog that replaced it", async () => {
+      let answer: (v: unknown) => void = () => {};
+      patchAnswer = () => new Promise((r) => (answer = r));
+      await open();
+      await type("Renamed");
+      await act(async () => {
+        input().form!.requestSubmit();
+      });
+      // Away to another workspace (the dialog goes with it) and back: the old request is now
+      // for the workspace on screen again.
+      tenant = "other";
+      await act(async () => {
+        useSpacesStore.getState().clear();
+      });
+      await flush();
+      expect(dialog()).toBeNull();
+      tenant = "";
+      await act(async () => {
+        useSpacesStore.getState().clear();
+      });
+      await tick();
+      patchAnswer = () => ({});
+      const btn = host.querySelector<HTMLButtonElement>(".space-group-rename")!;
+      await act(async () => {
+        btn.focus();
+        btn.click();
+      });
+      expect(dialog()).not.toBeNull();
+      await act(async () => {
+        answer({ error: { code: "space_not_found", message: "no such space" } });
+      });
+      await flush();
+      expect(document.body.textContent).not.toContain("This space no longer exists");
+      expect(dialog()).not.toBeNull();
+      expect(input().value).toBe("Q3 report");
+    });
+
+    it("does not show the late network failure of an old dialog's rename either", async () => {
+      let fail: (e: unknown) => void = () => {};
+      patchAnswer = () => new Promise((_, rej) => (fail = rej));
+      await open();
+      await type("Renamed");
+      await act(async () => {
+        input().form!.requestSubmit();
+      });
+      tenant = "other";
+      await act(async () => {
+        useSpacesStore.getState().clear();
+      });
+      await flush();
+      tenant = "";
+      await act(async () => {
+        useSpacesStore.getState().clear();
+      });
+      await tick();
+      patchAnswer = () => ({});
+      const btn = host.querySelector<HTMLButtonElement>(".space-group-rename")!;
+      await act(async () => {
+        btn.focus();
+        btn.click();
+      });
+      await act(async () => {
+        fail(new Error("offline"));
+      });
+      await flush();
+      expect(document.body.textContent).not.toContain("network error");
+      expect(dialog()).not.toBeNull();
+    });
+
     it("counts characters, not UTF-16 units: 100 astral characters fit, 101 do not", async () => {
       patchAnswer = (folder, body) => ({ space: { ...LIST.spaces[0], folder, name: body.name } });
       await open();

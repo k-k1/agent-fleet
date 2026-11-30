@@ -554,6 +554,39 @@ describe("Start hub — an existing space", () => {
     expect(chip().textContent).toContain("Space 0");
   });
 
+  it("renames a space from the list, even one with no session and no shell to show a row for it", async () => {
+    let list = [space("old-aaa", "Budget", "2026-09-01T00:00:00Z")];
+    apiGet.mockImplementation(async (path: string) => (path === "api/spaces" ? { spaces: list } : []));
+    apiPost.mockImplementation(async (...a: unknown[]) => {
+      if (a[0] === "api/spaces/old-aaa" && a[1] === "PATCH") {
+        list = [{ ...list[0], name: (a[2] as { name: string }).name }];
+        return { space: list[0] };
+      }
+      return {};
+    });
+    await openHub();
+    await click(chip());
+    const pencil = document.querySelector<HTMLButtonElement>(".start-place-rename")!;
+    expect(pencil.getAttribute("aria-label")).toBe(t("pj.space_rename_aria", { name: "Budget" }));
+    // Only a real space has one: the "New space" entry is not renamed.
+    expect(document.querySelectorAll(".start-place-rename")).toHaveLength(1);
+    await click(pencil);
+    const input = [...document.querySelectorAll<HTMLInputElement>(".ui-modal input[type=text]")].pop()!;
+    expect(input.value).toBe("Budget");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Budget 2027");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input.form!.requestSubmit();
+    });
+    await settle();
+    expect(apiPost).toHaveBeenCalledWith("api/spaces/old-aaa", "PATCH", { name: "Budget 2027" });
+    // Picking the pencil did not pick the space; the list shows the new name.
+    expect(chip().textContent).not.toContain("Budget");
+    expect(optionLabels()).toEqual([t("start.place_new_space"), "Budget 2027"]);
+  });
+
   const spaceAsks = () => apiGet.mock.calls.filter((c) => c[0] === "api/spaces").length;
 
   it("stops a launch aimed at a space that is gone, keeps the draft, and goes on once another place is picked", async () => {
