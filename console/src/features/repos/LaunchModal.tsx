@@ -1190,25 +1190,27 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // line 2, so what a launch will run with stands under the prompt rather than inside Details.
   // Everything that stops a launch for one of these choices is explained here, never behind a fold.
   const routeProblem = prefsLoading || choiceSettling || savedUnusable || routeMissing || bedrockBlocked || routeModelBlocked;
-  // What the route chip says is wrong, most basic first (the launch is blocked on each of these).
-  const routeWhy = tr(
+  // What blocks the launch on the current choice, most basic first; "" when nothing does. A saved
+  // default route that cannot be used is not one of them: the member may pick another route.
+  const blockingKey =
     prefsLoading || choiceSettling
       ? "launch.route_loading"
-      : savedUnusable
-        ? "launch.route_default_unusable"
-        : routeMissing
-          ? "launch.route_required_hint"
+      : routeMissing
+        ? "launch.route_required_hint"
+        : !(bedrockBlocked || routeModelBlocked)
+          ? ""
           : chosenRoute === "bedrock" && !regionOk(bedrockRegion)
             ? "launch.bedrock_region_invalid"
             : bedrockModelBad
               ? "launch.bedrock_model_invalid"
-              : "launch.bedrock_model_needed",
+              : "launch.bedrock_model_needed";
+  // What the route chip says is wrong: the saved default's warning first, then what blocks.
+  const routeWhy = tr(
+    prefsLoading || choiceSettling ? "launch.route_loading" : savedUnusable ? "launch.route_default_unusable" : ((blockingKey || "launch.bedrock_model_needed") as never),
   );
-  // Why the collision retry is disabled, when it is the strip's choices that stop the launch. A
-  // saved default route that cannot be used is in routeProblem but not in canLaunch (the member may
-  // pick another route), so it never explains a disabled retry; other blockers (a bad budget, …)
-  // have their own place and no hint here.
-  const retryWhy = !canLaunch && !!kinds.length && (prefsLoading || choiceSettling || routeMissing || bedrockBlocked || routeModelBlocked) ? routeWhy : null;
+  // Why the collision retry is disabled, when it is the strip's choices that stop the launch; other
+  // blockers (a bad budget, …) have their own place and no hint here.
+  const retryWhy = !canLaunch && !!kinds.length && blockingKey ? tr(blockingKey as never) : null;
   const routeLabel = chosenRoute ? tr(("cred.route." + chosenRoute) as never) : emptyOk ? tr("launch.route_default_short") : tr("launch.route_choose");
   const routeStrip =
     (routeOptions.length > 0 || routeMissing) && !!kinds.length

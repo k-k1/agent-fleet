@@ -293,7 +293,7 @@ describe("ui-prefs: a save that does not land is shown", () => {
 
   // The other order: a read already running when the save is made. Its answer was taken before the
   // PUT, so once the PUT has landed (and the unsaved record with it) it would put the old value back.
-  it("drops a read that began before a save and answers after it", async () => {
+  it("keeps a saved value over a read that began before the save and answers after it", async () => {
     apiMock.mockResolvedValueOnce({ chatSize: 12 });
     const s = await freshSettings({});
     const sync = await import("./settings/sync.ts");
@@ -304,16 +304,39 @@ describe("ui-prefs: a save that does not land is shown", () => {
     s.setSetting("chatSize", 17);
     await vi.advanceTimersByTimeAsync(1_000); // the PUT lands while the GET is still out
     expect(apiJSONMock).toHaveBeenCalledTimes(1);
-    answer({ chatSize: 12 }); // the server copy as it was before the PUT
-    expect(await read).toBe(false); // overtaken: the caller asks again
+    answer({ chatSize: 12, iconSet: "seti" }); // the server copy as it was before the PUT, plus another device's edit
+    expect(await read).toBe(true);
     expect(s.getSettings().chatSize).toBe(17);
-    // The retry reads the saved value.
-    apiMock.mockResolvedValueOnce({ chatSize: 17 });
+    expect(s.getSettings().iconSet).toBe("seti"); // only the saved key is held back
+    // A read begun after the landing is taken as it is.
+    apiMock.mockResolvedValueOnce({ chatSize: 20 });
     expect(await sync.refreshUIPrefsChecked()).toBe(true);
-    expect(s.getSettings().chatSize).toBe(17);
+    expect(s.getSettings().chatSize).toBe(20);
   });
 
-  // Only a PUT that landed drops a running read, and only for the owner who sent it.
+  // The next save is only debounced when the read answers: the other device's edit must still be
+  // taken, and must be in the next PUT.
+  it("takes another device's edit from a read that overlapped a save, and sends it on", async () => {
+    apiMock.mockResolvedValueOnce({});
+    const s = await freshSettings({});
+    await s.hydrateUIPrefs();
+    let answer!: (v: unknown) => void;
+    apiMock.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
+    const refresh = s.refreshUIPrefs();
+    s.setSetting("chatSize", 17);
+    await vi.advanceTimersByTimeAsync(1_000); // the first PUT lands
+    s.setSetting("lineNumbers", false); // the next save waits on its debounce
+    answer({ chatSize: 12, iconSet: "seti" });
+    await refresh;
+    expect(s.getSettings().iconSet).toBe("seti");
+    expect(s.getSettings().chatSize).toBe(17);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const body = (apiJSONMock.mock.calls[1] as [string, string, Record<string, any>])[2];
+    expect(body.iconSet).toBe("seti");
+    expect(body.chatSize).toBe(17);
+  });
+
+  // A save that has not landed guards nothing yet, and a previous owner's landing guards nothing.
   it("keeps a read that answers before the save has landed", async () => {
     apiMock.mockResolvedValueOnce({});
     const s = await freshSettings({});
@@ -371,21 +394,23 @@ describe("ui-prefs: a save that does not land is shown", () => {
     expect(s.getSettings().chatSize).toBe(19);
   });
 
-  it("asks the focus refresh again when a landed save overtook it", async () => {
-    apiMock.mockResolvedValueOnce({});
+  it("takes the new owner's first read whole when that owner saved something meanwhile", async () => {
+    apiMock.mockResolvedValueOnce({ chatSize: 12 });
     const s = await freshSettings({});
+    const sync = await import("./settings/sync.ts");
+    let owner = "t|A";
+    sync.setPrefsOwnerSource(() => owner);
     await s.hydrateUIPrefs();
+    owner = "t|B";
     let answer!: (v: unknown) => void;
     apiMock.mockImplementationOnce(() => new Promise((r) => { answer = r; }));
-    const refresh = s.refreshUIPrefs();
-    s.setSetting("chatSize", 17);
-    await vi.advanceTimersByTimeAsync(1_000); // the PUT lands while the GET is out
-    apiMock.mockResolvedValueOnce({ chatSize: 17, iconSet: "seti" });
-    answer({ chatSize: 12 });
-    await refresh;
-    expect(apiMock).toHaveBeenCalledTimes(3);
+    const resync = sync.resyncAccumulatedForIdentitySwitch();
+    s.setSetting("iconSet", "seti"); // B's edit, saved before B's first read answers
+    await vi.advanceTimersByTimeAsync(1_000);
+    answer({ chatSize: 19 });
+    expect(await resync).toBe(true);
+    expect(s.getSettings().chatSize).toBe(19);
     expect(s.getSettings().iconSet).toBe("seti");
-    expect(s.getSettings().chatSize).toBe(17);
   });
 
   // Review of #1023, round 2: agentLaunchDefaults is merged apart from the loop, and took the
