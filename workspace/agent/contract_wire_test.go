@@ -157,7 +157,7 @@ func agentContractFamilies() []contractFamily {
 			binding: profileLoginStateBinding,
 			tsPath:  "../../console/src/features/awslogin/store.ts",
 			tsName:  "AwsProfileState",
-			tsKeys:  keySet("name", "label", "accountId", "roleName", "state", "source", "expiresAt", "expiring", "deadline", "signIn"),
+			tsKeys:  keySet("name", "label", "accountId", "roleName", "state", "source", "expiresAt", "expiring", "deadline", "signIn", "startUrl"),
 			tsOnly: map[string]string{
 				"deadline": "Intended: the store turns expiresInSec into a deadline on this browser's clock (deadlineFrom).",
 			},
@@ -465,7 +465,7 @@ var loginRequestBinding = map[string]string{
 var profileLoginStateBinding = map[string]string{
 	"Name": "name", "State": "state", "Source": "source", "Label": "label", "AccountID": "accountId",
 	"RoleName": "roleName", "ExpiresAt": "expiresAt", "ExpiresInSec": "expiresInSec", "Expiring": "expiring",
-	"SignIn": "signIn",
+	"SignIn": "signIn", "StartURL": "startUrl",
 }
 
 var signInStateBinding = map[string]string{

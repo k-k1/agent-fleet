@@ -44,6 +44,31 @@ export function sortProfiles(list: AwsProfileState[]): AwsProfileState[] {
   );
 }
 
+// IAM Identity Center issuer hosts (…/ssoins-…): an OIDC issuer, not a portal page. Exact names,
+// as the Agent's allowedDeviceHosts has them: a company's own vanity domain may well start with
+// "identitycenter." and is a real portal. Compared without a trailing root dot, which URL keeps.
+const ISSUER_HOSTS = new Set(["identitycenter.amazonaws.com", "identitycenter.amazonaws.com.cn"]);
+
+// The access portal's console shortcut for an SSO profile's account and permission set, or ""
+// when there is none to build: a chain's role is not a permission set, an issuer URL is not a
+// portal page, and only an https:// portal is ever linked, whatever the Agent sends. Vanity
+// domains are not narrowed to AWS's own: the same start URL already decides which hosts the
+// device-code login accepts, and the link's title names the host it opens. The link opens the
+// browser's own portal session, not the workspace's CLI login, so the row's state does not gate it.
+export function consoleShortcut(p: AwsProfileState): string {
+  if (p.source || !p.accountId || !p.roleName || !p.startUrl) return "";
+  let u: URL;
+  try {
+    u = new URL(p.startUrl);
+  } catch {
+    return "";
+  }
+  if (u.protocol !== "https:" || u.username || u.password || ISSUER_HOSTS.has(u.hostname.replace(/\.$/, ""))) return "";
+  const base = u.origin + u.pathname.replace(/\/+$/, "");
+  const q = new URLSearchParams({ account_id: p.accountId, role_name: p.roleName });
+  return `${base}/#/console?${q}`;
+}
+
 // The longest a one-shot refresh waits; setTimeout overflows past ~24.8 days anyway.
 const MAX_WAIT_MS = 24 * 3600_000;
 
@@ -129,6 +154,7 @@ export function AwsProfilesChip({ hidden = false, passive = false }: { hidden?: 
               const src = p.source ? profiles.find((x) => x.name === p.source && ownsLogin(x)) : undefined;
               const loginTarget = src ?? p;
               const end = p.expiresAt && Date.parse(p.expiresAt) > Date.now() ? p.expiresAt : "";
+              const consoleURL = consoleShortcut(p);
               return (
                 <li key={p.name} className="ws-aws-row">
                   <div className="ws-aws-head">
@@ -151,13 +177,25 @@ export function AwsProfilesChip({ hidden = false, passive = false }: { hidden?: 
                   )}
                   {(end || (p.state !== "signed_in" && p.state !== "source_unavailable") || isActive(p)) && (
                     <div className="ws-aws-foot">
-                      {end ? (
-                        <span className={p.expiring ? "ws-aws-foot--warn" : "muted"}>
-                          {tr("wsbar.aws.ends", { time: fmtDateTime(end, TIME_HM) })}
-                        </span>
-                      ) : (
-                        <span />
-                      )}
+                      <span className="ws-aws-foot-info">
+                        {end && (
+                          <span className={p.expiring ? "ws-aws-foot--warn" : "muted"}>
+                            {tr("wsbar.aws.ends", { time: fmtDateTime(end, TIME_HM) })}
+                          </span>
+                        )}
+                        {consoleURL && (
+                          <a
+                            className="ws-aws-console"
+                            href={consoleURL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={tr("wsbar.aws.open_console_title", { host: new URL(consoleURL).host })}
+                            onClick={() => setOpen(false)}
+                          >
+                            {tr("wsbar.aws.open_console")}
+                          </a>
+                        )}
+                      </span>
                       <span className="ws-aws-actions">
                         {((p.state !== "signed_in" && p.state !== "source_unavailable") || p.expiring) && (
                           <Button

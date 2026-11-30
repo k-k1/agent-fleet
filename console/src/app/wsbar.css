@@ -960,6 +960,9 @@ button.ws-aws-btn.ws-gcp-btn .codicon:not(.codicon-chevron-down) {
 .ws-aws-foot {
   margin-top: 4px;
   font-size: 11px;
+  /* The popover is at most 320px: an expiring row's end, link and both buttons do not fit on one line. */
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
 .ws-aws-foot .ws-aws-foot--warn {
   color: var(--warn);
@@ -989,9 +992,19 @@ button.ws-aws-btn.ws-gcp-btn .codicon:not(.codicon-chevron-down) {
   white-space: nowrap;
   font-family: var(--mono);
 }
+.ws-aws-foot-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+a.ws-aws-console {
+  white-space: nowrap;
+}
 .ws-aws-actions {
   display: flex;
   gap: 4px;
+  margin-left: auto;
 }
 button.ws-aws-login,
 button.ws-aws-logout {

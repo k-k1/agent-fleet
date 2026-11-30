@@ -216,7 +216,13 @@ tooltip then reads "AWS profiles: a login ends soon". Press it for the list: eac
 end is known (amber when it ends soon), **Log in** on a row that is not signed in or ends soon, and **Log out** on
 a signed-in row ([login and states](#login-and-states)). A chained profile's row reads **"Follows {source}'s login"**, or **Source
 unavailable** when the source is missing or not exported; its **Log in** signs in to the source, and its **Log out**
-ends the source's login (after a confirmation naming it). There is no default profile: every logged-in profile can be used at the same time, and each command
+ends the source's login (after a confirmation naming it). An SSO profile with an account ID, a role and an https://
+access portal start URL also has **Open console** on its row, which opens
+the AWS Management Console for that account and role in a new tab through the access portal's shortcut
+(`<start URL>/#/console?account_id=…&role_name=…`). It uses this browser's access portal sign-in, not the
+workspace's login, so it is there whatever the row's state (the portal asks you to sign in when the browser has no
+portal session). A profile that assumes a role, one with no account ID or role, and one whose start URL is an IAM Identity
+Center issuer URL (`https://identitycenter.amazonaws.com/ssoins-…`) have none. The link's tooltip names the portal's host. There is no default profile: every logged-in profile can be used at the same time, and each command
 picks one with `af-aws-exec --profile <name>`. **AWS profile settings** at the bottom opens the Settings tab.
 The list is refreshed when the workspace comes up, when you open it, after a login or logout, and when a known
 login end passes.

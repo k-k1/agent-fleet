@@ -152,6 +152,8 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "wsbar.aws.state_no_source": "Source unavailable",
   "wsbar.aws.state_no_source_title": "The profile this one assumes a role from is missing or not exported to the workspace, so there is no login to follow. Fix it in AWS profile settings.",
   "wsbar.aws.login": "Log in",
+  "wsbar.aws.open_console": "Open console",
+  "wsbar.aws.open_console_title": "Open the AWS Management Console for this account and role in a new tab through the access portal at {host} (uses this browser's portal sign-in)",
   "wsbar.aws.settings": "AWS profile settings",
   "wsbar.gcp.title": "Google Cloud profiles",
   "wsbar.gcp.chip_title": "Google Cloud profiles: {active} of {total} logged in",
