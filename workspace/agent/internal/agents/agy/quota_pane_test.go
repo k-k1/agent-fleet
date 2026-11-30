@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -465,9 +466,9 @@ func TestQuotaBannerUnderADismissableNotice(t *testing.T) {
 }
 
 // A reply drawn with the notice's bar just above it is skipped with the notice, so the frame alone
-// cannot tell it from the notice: the banner it reaches counts only while the conversation's
-// newest run did not complete. A banner with no notice under it is not asked about.
-func TestQuotaBannerUnderANoticeNeedsAnUnfinishedRun(t *testing.T) {
+// cannot tell it from the notice: the banner it reaches counts only when the conversation's newest
+// step is that same refusal. A banner with no notice under it is not asked about.
+func TestQuotaBannerUnderANoticeNeedsTheRefusalStep(t *testing.T) {
 	old := capturePaneFrame
 	defer func() { capturePaneFrame = old }()
 	const banner = "Individual quota reached. Resets in 81h5m42s.\n"
@@ -475,31 +476,53 @@ func TestQuotaBannerUnderANoticeNeedsAnUnfinishedRun(t *testing.T) {
 	if _, viaNotice, ok := quotaBannerSeen(underNotice); !ok || !viaNotice {
 		t.Fatalf("control: the frame alone reads ok=%v viaNotice=%v", ok, viaNotice)
 	}
-	refused := [][3]any{{14, stepStatusDone, []byte("x")}, {stepTypeError, stepStatusDone, failurePayload("RESOURCE_EXHAUSTED: Individual quota reached.")}}
+	const user, model = 14, 15
+	refusal := func(msg string) [3]any {
+		return [3]any{stepTypeError, stepStatusDone, failurePayload("RESOURCE_EXHAUSTED (code 429): " + msg)}
+	}
+	refused := refusal("Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 81h5m42s.")
 	for _, tc := range []struct {
 		name  string
-		m     func() session.Meta // built in turn: each fixture has a HOME of its own
+		rows  [][3]any
+		turns [][]byte
 		frame string
 		want  bool
 	}{
-		{"refused run", func() session.Meta {
-			m, _ := staleFixture(t, "slot-notice-refused", refused, [][]byte{executorRow(4, 1)}, time.Minute)
-			return m
-		}, underNotice, true},
-		{"completed run", func() session.Meta { return endedTurnFixture(t, "slot-notice-done") }, underNotice, false},
-		{"completed run, no notice", func() session.Meta { return endedTurnFixture(t, "slot-notice-plain") }, banner + idleChrome, true},
+		{"the refusal is the newest step, run unfinished", [][3]any{{user, stepStatusDone, []byte("x")}, refused}, [][]byte{executorRow(1, 1)}, underNotice, true},
+		{"the refusal is the newest step, run completed", [][3]any{{user, stepStatusDone, []byte("x")}, refused}, [][]byte{executorRow(4, 1)}, underNotice, true},
+		{"a reply after the refusal, completed", [][3]any{{user, stepStatusDone, []byte("x")}, refused, {user, stepStatusDone, []byte("x")}, {model, stepStatusDone, []byte("Done.")}}, [][]byte{executorRow(1, 1), executorRow(4, 3)}, underNotice, false},
+		{"a reply after the refusal, cancelled by Esc", [][3]any{{user, stepStatusDone, []byte("x")}, refused, {user, stepStatusDone, []byte("x")}, {model, stepStatusDone, []byte("Done.")}}, [][]byte{executorRow(1, 1), executorRow(2, 3)}, underNotice, false},
+		{"an older refusal with another countdown", [][3]any{{user, stepStatusDone, []byte("x")}, refusal("Individual quota reached. Resets in 81h5m4s.")}, [][]byte{executorRow(1, 1)}, underNotice, false},
+		{"another error step", [][3]any{{user, stepStatusDone, []byte("x")}, refusal("invalid tool call")}, [][]byte{executorRow(1, 1)}, underNotice, false},
+		{"no notice, a completed reply", [][3]any{{user, stepStatusDone, []byte("x")}, {model, stepStatusDone, []byte("x")}}, [][]byte{executorRow(4, 1)}, banner + idleChrome, true},
 	} {
-		m := tc.m()
-		capturePaneFrame = func(string) string { return tc.frame }
+		t.Run(tc.name, func(t *testing.T) {
+			m, _ := staleFixture(t, "slot-notice", tc.rows, tc.turns, time.Minute)
+			defer forgetQuota(m.Name)
+			capturePaneFrame = func(string) string { return tc.frame }
+			_, at := atQuotaLimit(m)
+			_, _, booked := quotaResetAt(m, false, time.Time{})
+			if at != tc.want || booked != tc.want {
+				t.Errorf("at limit %v, booked %v, want %v", at, booked, tc.want)
+			}
+		})
+	}
+	// A conversation that cannot be read, or none at all: when in doubt, the banner is not read.
+	t.Run("unreadable conversation", func(t *testing.T) {
+		m, _ := staleFixture(t, "slot-notice-bad", [][3]any{{user, stepStatusDone, []byte("x")}, refused}, [][]byte{executorRow(1, 1)}, time.Minute)
+		conv := sids.Read(session.UUID(m.Dir, m.Name))
+		if err := os.WriteFile(conversationDBPath(conv), []byte("not a database"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		defer forgetQuota(m.Name)
+		capturePaneFrame = func(string) string { return underNotice }
 		_, at := atQuotaLimit(m)
 		_, _, booked := quotaResetAt(m, false, time.Time{})
-		forgetQuota(m.Name)
-		if at != tc.want || booked != tc.want {
-			t.Errorf("%s: at limit %v, booked %v, want %v", tc.name, at, booked, tc.want)
+		if at || booked {
+			t.Errorf("at limit %v, booked %v from an unreadable conversation", at, booked)
 		}
-	}
-	// No conversation to ask: when in doubt, the banner under a notice is not read.
-	if bannerUnderNotice(session.Meta{Dir: "/home/dev/repos/proj", Name: "slot-notice-none"}) {
+	})
+	if bannerUnderNotice(session.Meta{Dir: "/home/dev/repos/proj", Name: "slot-notice-none"}, banner) {
 		t.Error("a session with no conversation read as refused")
 	}
 }

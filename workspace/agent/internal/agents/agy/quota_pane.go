@@ -169,31 +169,39 @@ func isRule(t string) bool { return strings.Trim(t, "─━-═ ") == "" }
 var quotaNow = time.Now
 
 // sessionQuotaBanner is the session's refusal in frame. A banner reached only by skipping a
-// notice also needs the conversation to agree: the newest run did not complete (a refused run
-// stays unfinished, measured on 1.5.20), since a reply drawn with the notice's bar would have
-// been skipped with it. shown says the frame itself has the banner, whatever the conversation says.
+// notice also needs the conversation to name that refusal as its newest step
+// (bannerUnderNotice), since a reply drawn with the notice's bar would have been skipped with it.
+// shown says the frame itself has the banner, whatever the conversation says.
 func sessionQuotaBanner(m session.Meta, frame string) (text string, shown, ok bool) {
 	text, viaNotice, shown := quotaBannerSeen(frame)
 	if !shown {
 		return "", false, false
 	}
-	if viaNotice && !bannerUnderNotice(m) {
+	if viaNotice && !bannerUnderNotice(m, text) {
 		return "", true, false
 	}
 	return text, true, true
 }
 
-// bannerUnderNotice: the conversation is readable and its newest run did not complete. When in
-// doubt, answer false.
-func bannerUnderNotice(m session.Meta) bool {
-	conv := sids.Read(session.UUID(m.Dir, m.Name))
-	if conv == "" {
+// bannerUnderNotice: the conversation's newest step is the refusal the banner shows, an error
+// step whose message carries the same phrase and countdown (measured on 1.5.20: agy records the
+// RESOURCE_EXHAUSTED text there). A newer reply or tool step, an older refusal with another
+// countdown, or a conversation that cannot be read all answer false.
+func bannerUnderNotice(m session.Meta, banner string) bool {
+	r, ok := lastStep(m)
+	if !ok || r.stepType != stepTypeError || r.status != stepStatusDone {
 		return false
 	}
-	if _, ok := dbModTime(conv); !ok {
+	step := strings.ToLower(compact(string(r.payload)))
+	if !strings.Contains(step, "individualquotareached") {
 		return false
 	}
-	return !lastRunCompleted(conv)
+	reset := strings.ToLower(quotaResetRe.FindString(stripErrorID(compact(banner))))
+	if reset == "" {
+		return true
+	}
+	// Whole countdown only: "resetsin1h5m" must not match inside "resetsin1h5m42s".
+	return regexp.MustCompile(regexp.QuoteMeta(reset) + `(?:[^0-9a-z]|$)`).MatchString(step)
 }
 
 // paneQuotaBanner is sessionQuotaBanner on the session's live pane.
