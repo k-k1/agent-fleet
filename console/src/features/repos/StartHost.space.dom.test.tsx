@@ -777,6 +777,78 @@ describe("Start hub — an existing space", () => {
     expect(document.querySelectorAll(".ui-modal")).toHaveLength(1); // only when the pencil is pressed again
   });
 
+  const trashOf = (folder: string) => [...document.querySelectorAll<HTMLButtonElement>(".start-place-delete")].find((b) => b.dataset.folder === folder);
+  const confirmDelete = () => document.querySelector<HTMLButtonElement>(".ui-modal-foot .ui-btn-danger")!;
+
+  it("deletes a space from the list, even one with no session and no shell to show a row for it", async () => {
+    let list = [space("old-aaa", "Budget", "2026-09-01T00:00:00Z"), space("new-bbb", "Plans", "2026-11-20T00:00:00Z")];
+    apiGet.mockImplementation(async (path: string) => (path === "api/spaces" ? { spaces: list } : []));
+    apiPost.mockImplementation(async (...a: unknown[]) => {
+      if (String(a[0]).startsWith("api/spaces/old-aaa") && a[1] === "DELETE") {
+        list = list.filter((x) => x.folder !== "old-aaa");
+        return {};
+      }
+      return {};
+    });
+    await openHub();
+    await click(chip());
+    // Only a real space has one: the "New space" entry is not deleted.
+    expect(document.querySelectorAll(".start-place-delete")).toHaveLength(2);
+    const trash = trashOf("old-aaa")!;
+    expect(trash.getAttribute("aria-label")).toBe(t("pj.space_delete_aria", { name: "Budget" }));
+    await click(trash);
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(2); // hub and delete dialog
+    expect(confirmDelete().disabled).toBe(false);
+    await click(confirmDelete());
+    await settle();
+    // The folder alone is sent, with the (empty) list of sessions the member was shown.
+    expect(apiPost).toHaveBeenCalledWith("api/spaces/old-aaa?expect=", "DELETE");
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1);
+    // Pressing the trash can did not pick the space, and the list no longer holds it.
+    expect(chip().textContent).toContain(t("start.place_new_space"));
+    expect(optionLabels()).toEqual([t("start.place_new_space"), "Plans"]);
+    expect(document.activeElement).toBe(chip()); // the trash can that opened the dialog is gone
+  });
+
+  it("keeps the dialog's Delete off while a session in the space is running", async () => {
+    const dir = "/home/dev/spaces/old-aaa";
+    withSpaces([space("old-aaa", "Budget", "2026-09-01T00:00:00Z")]);
+    useSessionsStore.setState({ sessions: [{ name: "s1", kind: "claude", space: "old-aaa", dir, alive: true, createdAt: "2026-11-23T10:00:00Z" }] as never });
+    await openHub();
+    await click(chip());
+    await click(trashOf("old-aaa")!);
+    expect(confirmDelete().disabled).toBe(true);
+    await click(confirmDelete());
+    expect(apiPost.mock.calls.filter((c) => c[1] === "DELETE")).toHaveLength(0);
+  });
+
+  it("puts the focus back on the trash can when the delete dialog is cancelled", async () => {
+    withSpaces([space("old-aaa", "Budget", "2026-09-01T00:00:00Z")]);
+    await openHub();
+    await click(chip());
+    const trash = trashOf("old-aaa")!;
+    await click(trash);
+    await esc();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1);
+    expect(document.activeElement).toBe(trash);
+  });
+
+  it("does not bring a delete dialog back after a trip to another workspace and back", async () => {
+    withSpaces([space("old-aaa", "Budget", "2026-09-01T00:00:00Z")]);
+    await openHub();
+    await click(chip());
+    await click(trashOf("old-aaa")!);
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(2);
+    ws.tenant = "other";
+    await act(async () => useSpacesStore.getState().clear());
+    await settle();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1);
+    ws.tenant = "";
+    await act(async () => useSpacesStore.getState().clear());
+    await settle();
+    expect(document.querySelectorAll(".ui-modal")).toHaveLength(1);
+  });
+
   // Space 3 is the 5th recent one; a session started in the oldest space (another tab) moves it
   // out of the recent part of the list while its rename dialog is open.
   const pencilOf = (folder: string) => [...document.querySelectorAll<HTMLButtonElement>(".start-place-rename")].find((b) => b.dataset.folder === folder);

@@ -60,15 +60,16 @@ Without a pick, each start makes a new space.
 In the **Spaces** section of the Sessions view, point at a space's row and press the pencil. Type the new name and
 **Save** (on a touch screen the pencil is always shown). Leave the name empty to show the folder name again. Only the name shown in the Console changes: the folder
 and the files in it stay where they are, and so do the sessions. A space shows in this section while it has a session or a shell; after you delete the last one,
-the space and its files stay, but it has no row to delete it from. You can still rename it: open **Place** on the Start screen and press the pencil beside the space
-(if the space is not among the recent ones, press **All spaces** first to list the rest).
+the space and its files stay, but it has no row in this section. You can still rename it: open **Place** on the Start screen and press the pencil beside the space
+(if the space is not among the recent ones, press **All spaces** first to list the rest). The same list has the trash can for [deleting it](#delete-a-space).
 
 ## Delete a space
 
 In the **Spaces** section of the Sessions view, point at a space's row and press the trash can (on a touch screen it is
 always shown). The dialog says what goes: the space's folder and every file in it move to the trash, and its sessions go
 with it, the way [deleting a working copy](cleanup.md#delete-one-jobs-working-copies) does. Stopped AI sessions move to the archive, and
-shell and SSM sessions to the trash.
+shell and SSM sessions to the trash. A space that has no row there (no session or shell left) is deleted from **Place** on the Start screen: press the
+trash can beside the space, and the same dialog opens.
 
 - **A session that is running, or locked against deletion, stops it.** The dialog names it, and the button stays off.
   Stop it, or unlock it, and press again
@@ -96,7 +97,7 @@ If a file cannot be copied into the space, it is not attached, and the launch sa
 
 - **The folder name never changes.** The session and its conversation history are tied to the folder, so the folder is
   never renamed or moved. The name you gave is shown in the Sessions view and is stored apart from the folder, so you
-  can [rename](#rename-a-space) it while it has a row in the Sessions view
+  can [rename](#rename-a-space) it from the Sessions view or from **Place** on the Start screen
 - **Deleting a session keeps its space**, and the files in it. Deleting the space is the other way round: its sessions
   go with it, to the archive and the trash, and come back with it
 - **The file browser does not delete or rename it.** `~/spaces`, a space's folder and the `.af-space.json` file

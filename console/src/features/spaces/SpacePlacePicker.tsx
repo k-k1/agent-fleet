@@ -13,6 +13,7 @@ import { busySpaces } from "./running.ts";
 import { spaceLabel, spacesFor, spacesOwner, useSpacesStore } from "./store.ts";
 import { useSpaceGone } from "./useSpaceGone.ts";
 import { SpaceRenameModal } from "./SpaceRenameModal.tsx";
+import { SpaceDeleteModal } from "./SpaceDeleteModal.tsx";
 
 interface Props {
   /** The folder of the chosen space; "" is a new one. */
@@ -29,8 +30,10 @@ export function SpacePlacePicker({ folder, onChange, disabled = false, gone: ref
   const [all, setAll] = useState(false);
   // The rename dialog that is open: the space, and the workspace it was opened in (as in the Sessions
   // view's Spaces section). This list reaches spaces that have no row there (no session, no
-  // shell), so it is where such a space can still be renamed.
+  // shell), so it is where such a space can still be renamed or deleted.
   const [renaming, setRenaming] = useState<{ folder: string; owner: string } | null>(null);
+  // The same for the delete dialog.
+  const [deleting, setDeleting] = useState<{ folder: string; owner: string } | null>(null);
   const chipRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const owner = spacesOwner();
@@ -39,22 +42,26 @@ export function SpacePlacePicker({ folder, onChange, disabled = false, gone: ref
   const gone = useSpaceGone(folder) || (!!folder && refused);
   useEffect(() => {
     setRenaming((cur) => (cur && cur.owner !== owner ? null : cur));
+    setDeleting((cur) => (cur && cur.owner !== owner ? null : cur));
   }, [owner]);
-  // When the dialog closes, the focus goes back to the pencil that opened it. The shared focus trap
+  // When a dialog closes, the focus goes back to the button that opened it. The shared focus trap
   // restores the element it saw, which is gone when the ranking moved the space to another part of
-  // the list meanwhile (another tab started a session in a different space); then the chip takes it.
-  const renamedRef = useRef("");
+  // the list meanwhile (another tab started a session in a different space) or when the space was
+  // deleted; then the chip takes it.
+  const openedRef = useRef<{ folder: string; cls: string } | null>(null);
   useEffect(() => {
-    if (renaming) {
-      renamedRef.current = renaming.folder;
+    if (renaming || deleting) {
+      openedRef.current = renaming
+        ? { folder: renaming.folder, cls: ".start-place-rename" }
+        : { folder: deleting!.folder, cls: ".start-place-delete" };
       return;
     }
-    const f = renamedRef.current;
-    if (!f) return;
-    renamedRef.current = "";
-    const pencil = [...(listRef.current?.querySelectorAll<HTMLElement>(".start-place-rename") ?? [])].find((el) => el.dataset.folder === f);
-    (pencil ?? chipRef.current)?.focus();
-  }, [renaming]);
+    const opened = openedRef.current;
+    if (!opened) return;
+    openedRef.current = null;
+    const btn = [...(listRef.current?.querySelectorAll<HTMLElement>(opened.cls) ?? [])].find((el) => el.dataset.folder === opened.folder);
+    (btn ?? chipRef.current)?.focus();
+  }, [renaming, deleting]);
   const ranked = useMemo(() => rankSpaces(spaces, sessions), [spaces, sessions]);
   // Spaces an agent is working in right now: a launch there shares its files (#5230).
   const busy = useMemo(() => busySpaces(sessions), [sessions]);
@@ -94,7 +101,8 @@ export function SpacePlacePicker({ folder, onChange, disabled = false, gone: ref
       </button>
     );
     if (!f) return choose;
-    // The pencil is a sibling of the pick button (a button cannot hold another), in one row.
+    // The pencil and the trash can are siblings of the pick button (a button cannot hold another),
+    // in one row.
     return (
       <div key={f} className="start-place-row">
         {choose}
@@ -107,6 +115,16 @@ export function SpacePlacePicker({ folder, onChange, disabled = false, gone: ref
           onClick={() => setRenaming({ folder: f, owner })}
         >
           <Icon name="edit" />
+        </button>
+        <button
+          type="button"
+          className="start-place-delete"
+          data-folder={f}
+          title={tr("pj.space_delete")}
+          aria-label={tr("pj.space_delete_aria", { name: label })}
+          onClick={() => setDeleting({ folder: f, owner })}
+        >
+          <Icon name="trash" />
         </button>
       </div>
     );
@@ -148,6 +166,14 @@ export function SpacePlacePicker({ folder, onChange, disabled = false, gone: ref
           owner={renaming.owner}
           // Only this dialog's own close: a late one must not take down a newer dialog.
           onClose={() => setRenaming((cur) => (cur === renaming ? null : cur))}
+        />
+      )}
+      {deleting !== null && deleting.owner === owner && (
+        <SpaceDeleteModal
+          folder={deleting.folder}
+          label={spaceLabel(deleting.folder, spaces)}
+          owner={deleting.owner}
+          onClose={() => setDeleting((cur) => (cur === deleting ? null : cur))}
         />
       )}
     </div>
