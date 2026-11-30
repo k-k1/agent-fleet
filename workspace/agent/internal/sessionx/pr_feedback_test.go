@@ -23,6 +23,7 @@ import (
 type feedbackFixture struct {
 	t       *testing.T
 	on      bool
+	observe bool                          // prObserveHeldLinks
 	prs     map[branchpr.Key]*branchpr.PR // both providers
 	asked   [][]branchpr.Key
 	alive   map[string]bool
@@ -42,8 +43,9 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
 	f := &feedbackFixture{t: t, on: true, prs: map[branchpr.Key]*branchpr.PR{}, alive: map[string]bool{},
 		ready: map[string]bool{}, once: map[string]bool{}, now: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)}
-	oe, ol, ob, oa, or, obz, oi, os, op, oen := prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive,
-		watchReady, watchBusy, watchInject, watchStart, prFeedbackPut, prFeedbackEngine
+	oe, ol, ob, oa, or, obz, oi, os, op, oen, oo := prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive,
+		watchReady, watchBusy, watchInject, watchStart, prFeedbackPut, prFeedbackEngine, prObserveHeldLinks
+	resetPRLinkReads()
 	lookup := func(keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
 		f.asked = append(f.asked, keys)
 		out := map[branchpr.Key]*branchpr.PR{}
@@ -55,6 +57,7 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 		return out
 	}
 	prFeedbackEnabled = func() bool { return f.on }
+	prObserveHeldLinks = func() bool { return f.observe }
 	prFeedbackLookup, prFeedbackBBLookup = lookup, lookup
 	watchAlive = func(m session.Meta) bool { return f.alive[m.Name] }
 	watchReady = func(m session.Meta) bool { return f.ready[m.Name] }
@@ -80,11 +83,20 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 	prLegacyOnce, prLegacyRecords = sync.Once{}, nil
 	t.Cleanup(func() {
 		prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive, watchReady, watchBusy,
-			watchInject, watchStart, prFeedbackPut, prFeedbackEngine = oe, ol, ob, oa, or, obz, oi, os, op, oen
+			watchInject, watchStart, prFeedbackPut, prFeedbackEngine, prObserveHeldLinks = oe, ol, ob, oa, or, obz, oi, os, op, oen, oo
+		resetPRLinkReads()
 		prFeedbackBranch.Range(func(k, _ any) bool { prFeedbackBranch.Delete(k); return true })
 		prLegacyOnce, prLegacyRecords = sync.Once{}, nil
 	})
 	return f
+}
+
+// resetPRLinkReads forgets the rotation and the remembered answers, as a new process starts with.
+func resetPRLinkReads() {
+	prLinkReads.Lock()
+	defer prLinkReads.Unlock()
+	clear(prLinkReads.asked)
+	clear(prLinkReads.answers)
 }
 
 // restart is an Agent restart: the engine and its sink start over from what is on disk.
@@ -377,25 +389,35 @@ func TestPRFeedbackReadsTheBranchPRFromTheListsKey(t *testing.T) {
 	}
 }
 
-func TestHeldPRLinksSkipIssuesSettledPRsAndKeepFive(t *testing.T) {
+func TestHeldPRLinksSkipIssuesAndMergedPRs(t *testing.T) {
 	links := []session.WorkItemLink{
 		{Provider: "github", Key: "o/r#100", Role: session.LinkCreated}, // an issue: no state, no PR URL
 		{Provider: "github", Key: "o/r#101", Role: session.LinkCreated, State: "merged"},
 		{Provider: "github", Key: "o/r#102", Role: session.LinkReviewing, State: "open"},
 		{Provider: "jira", Key: "P-1", Role: session.LinkCreated, State: "open"},
 		{Provider: "bitbucket", Key: "w/r#7", Role: session.LinkWorking, URL: "https://bitbucket.org/w/r/pull-requests/7"},
+		{Provider: "github", Key: "o/r", Role: session.LinkCreated, State: "open"}, // no number to ask by
 	}
 	for i := 1; i <= 6; i++ {
 		links = append(links, prLink(i, session.LinkWorking, "2026-11-0"+strconv.Itoa(i)+"T00:00:00Z"))
 	}
-	got := heldPRLinks(session.Meta{Links: links})
-	var keys []string
-	for _, l := range got {
-		keys = append(keys, l.Key)
+	closed := prLink(7, session.LinkCreated, "")
+	closed.State = "closed"
+	links = append(links, closed)
+	keysOf := func(ls []session.WorkItemLink) string {
+		var keys []string
+		for _, l := range ls {
+			keys = append(keys, l.Key)
+		}
+		return strings.Join(keys, " ")
 	}
-	want := "o/r#6 o/r#5 o/r#4 o/r#3 o/r#2"
-	if strings.Join(keys, " ") != want {
-		t.Fatalf("held = %v, want %s (newest five PR links)", keys, want)
+	got := heldPRLinks(session.Meta{Links: links})
+	want := "o/r#7 o/r#6 o/r#5 o/r#4 o/r#3 o/r#2 o/r#1 w/r#7"
+	if keysOf(got) != want {
+		t.Fatalf("held = %v, want %s (every PR link, strongest and newest first)", keysOf(got), want)
+	}
+	if got := heldPRLinks(session.Meta{Links: links, Archived: true}); strings.Contains(keysOf(got), "o/r#7") {
+		t.Errorf("held = %v: an archived session's closed link is history", keysOf(got))
 	}
 	if got := heldPRLinks(session.Meta{Links: links[4:5]}); len(got) != 1 {
 		t.Errorf("a Bitbucket PR URL makes a link a PR: %v", got)
