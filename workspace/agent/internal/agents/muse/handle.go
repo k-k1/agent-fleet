@@ -1195,7 +1195,7 @@ func (h *threadHandle) startTurn(in agents.TurnInput, id string) (msp.TurnStartD
 	}
 	raw, err := cl.Call(msp.MethodTurnStart, params, callTimeout)
 	if err != nil {
-		return "", err
+		return "", unconfirmedIfAckLost(err)
 	}
 	// Read leniently: the turn is already admitted, so an answer without a disposition (or in
 	// another shape) must not turn it into a failed send. It reads as started, as before.
@@ -1229,6 +1229,17 @@ func (h *threadHandle) steerNow(in agents.TurnInput, turnID string) error {
 		h.mu.Lock()
 		delete(h.sentImages, id) // a refused steer echoes nothing
 		h.mu.Unlock()
+	}
+	return unconfirmedIfAckLost(err)
+}
+
+// unconfirmedIfAckLost tags a turn command whose acknowledgement was lost after it was written
+// (msp.ErrAckLost) as agents.ErrDeliveryUnconfirmed, so the caller can tell "the host may have
+// the input" from "the host never got it". Every other error, nil included, passes through; the
+// original stays in the chain (msp.ErrClosed still reads as a lost host to startFailed).
+func unconfirmedIfAckLost(err error) error {
+	if errors.Is(err, msp.ErrAckLost) {
+		return fmt.Errorf("%w: %w", agents.ErrDeliveryUnconfirmed, err)
 	}
 	return err
 }

@@ -120,3 +120,43 @@ func TestWriteRuntimeErrUnsupportedOpencodeVersion(t *testing.T) {
 		}
 	}
 }
+
+// A runtime that took the input and lost only its acknowledgement is answered 502
+// delivery_unconfirmed, the code every sender reads as "the text may already be in the session".
+// As runtime_failed it read as a refusal: the CP kept a queue message pending and the Console
+// offered a plain retry, which sent the text twice.
+func TestWriteRuntimeErrAnswersAnUnconfirmedDeliveryAsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		err      error
+		wantCode string
+	}{
+		{"unconfirmed", agents.ErrDeliveryUnconfirmed, "delivery_unconfirmed"},
+		{"wrapped as the driver returns it", fmt.Errorf("%w: %w", agents.ErrDeliveryUnconfirmed, errors.New("no answer")), "delivery_unconfirmed"},
+		// The boundary: a failure that is not this one stays a plain runtime failure.
+		{"plain failure", errors.New("the host is not running"), "runtime_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			writeRuntimeErr(rec, tc.err)
+			if rec.Code != http.StatusBadGateway {
+				t.Errorf("status = %d, want 502", rec.Code)
+			}
+			var body struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if e := json.Unmarshal(rec.Body.Bytes(), &body); e != nil {
+				t.Fatalf("body is not the error envelope: %s", rec.Body.String())
+			}
+			if body.Error.Code != tc.wantCode {
+				t.Errorf("code = %q, want %q", body.Error.Code, tc.wantCode)
+			}
+			if !strings.Contains(body.Error.Message, tc.err.Error()) {
+				t.Errorf("message %q lost the error text %q", body.Error.Message, tc.err.Error())
+			}
+		})
+	}
+}

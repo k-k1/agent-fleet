@@ -107,6 +107,30 @@ func Settled(err error) bool {
 // ErrClosed is returned once the child's stdout has closed; every in-flight call fails with it.
 var ErrClosed = errors.New("Muse Code との接続が切れました")
 
+// ErrAckLost marks a Call whose request was written to the child and whose answer never came:
+// the wait timed out, or the connection closed first. The child may have acted on the command
+// either way, so a caller that must not repeat a command (a turn/start carries the user's text)
+// reads it as "outcome unknown", unlike a failed write or a JSON-RPC error, which the child did
+// not accept. Test with errors.Is; the error keeps its own message and its own chain
+// (ErrClosed stays visible through it).
+var ErrAckLost = errors.New("msp: acknowledgement lost after the request was written")
+
+// ackLostError is err tagged as ErrAckLost without changing err's message.
+type ackLostError struct{ err error }
+
+func (e *ackLostError) Error() string        { return e.err.Error() }
+func (e *ackLostError) Unwrap() error        { return e.err }
+func (e *ackLostError) Is(target error) bool { return target == ErrAckLost }
+
+// ackLost tags err, the end of a wait that started after the request was written. A JSON-RPC
+// error answer is the child's own verdict and passes through untouched.
+func ackLost(err error) error {
+	if errors.Is(err, ErrClosed) {
+		return &ackLostError{err}
+	}
+	return err
+}
+
 // NewClient starts reading stdout and returns a client writing to stdin. It does not own the
 // child process: the caller starts and reaps it.
 func NewClient(stdin io.Writer, stdout io.Reader, h Handler) *Client {
@@ -239,22 +263,24 @@ func (c *Client) Call(method string, params any, timeout time.Duration) (json.Ra
 		defer t.Stop()
 		timer = t.C
 	}
+	// From here the request is on the child's stdin: every way out of the wait except its
+	// answer is an ErrAckLost.
 	select {
 	case r := <-ch:
-		return r.result, r.err
+		return r.result, ackLost(r.err)
 	case <-c.closed:
 		// markClosed may already have delivered into ch, so collect it before giving up.
 		select {
 		case r := <-ch:
-			return r.result, r.err
+			return r.result, ackLost(r.err)
 		default:
-			return nil, ErrClosed
+			return nil, ackLost(ErrClosed)
 		}
 	case <-timer:
 		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
-		return nil, fmt.Errorf("Muse Code が応答しません: %s", method)
+		return nil, &ackLostError{fmt.Errorf("Muse Code が応答しません: %s", method)}
 	}
 }
 

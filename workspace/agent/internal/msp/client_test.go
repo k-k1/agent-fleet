@@ -196,6 +196,61 @@ func TestCallTimesOut(t *testing.T) {
 	}
 }
 
+// A request that was written and never answered is ErrAckLost: the child may have acted on it.
+// A timeout keeps its message.
+func TestCallTimeoutAfterTheWriteIsAckLost(t *testing.T) {
+	host, client := msptest.New(t, msp.Handler{}) // nothing answers
+	_, err := client.Call(msp.MethodUsageRead, nil, 100*time.Millisecond)
+	if !errors.Is(err, msp.ErrAckLost) {
+		t.Fatalf("err = %v, want ErrAckLost", err)
+	}
+	if !strings.Contains(err.Error(), msp.MethodUsageRead) {
+		t.Errorf("tagging the error changed its message: %v", err)
+	}
+	host.WaitForMethod(msp.MethodUsageRead) // it was on the wire
+}
+
+func TestCallClosedAfterTheWriteIsAckLost(t *testing.T) {
+	host, client := msptest.New(t, msp.Handler{})
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := client.Call(msp.MethodSessionRead, map[string]any{}, 0)
+		errCh <- err
+	}()
+	host.WaitForMethod(msp.MethodSessionRead)
+	host.Close()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, msp.ErrAckLost) || !errors.Is(err, msp.ErrClosed) {
+			t.Errorf("err = %v, want both ErrAckLost and ErrClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the in-flight call never returned")
+	}
+}
+
+// What the child never saw, or answered with its own verdict, is not an unknown outcome.
+func TestCallRefusedOrNeverWrittenIsNotAckLost(t *testing.T) {
+	host, client := msptest.New(t, msp.Handler{})
+	host.Handle(msp.MethodApprovalDecide, func(m msptest.Message) (any, *msp.Error) {
+		return nil, &msp.Error{Code: msp.ErrCodeApprovalNotFound, Message: "no such approval"}
+	})
+	if _, err := client.Call(msp.MethodApprovalDecide, map[string]any{}, 5*time.Second); err == nil || errors.Is(err, msp.ErrAckLost) {
+		t.Errorf("an error answer = %v, want an error that is not ErrAckLost", err)
+	}
+
+	host.Close()
+	select {
+	case <-client.Closed():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Closed() never fired")
+	}
+	_, err := client.Call(msp.MethodUsageRead, nil, time.Second)
+	if !errors.Is(err, msp.ErrClosed) || errors.Is(err, msp.ErrAckLost) {
+		t.Errorf("a call on a closed connection = %v, want ErrClosed and not ErrAckLost", err)
+	}
+}
+
 // A dead child must fail every in-flight call rather than leave a turn hanging on a channel
 // nobody will ever write to.
 func TestClosedConnectionFailsInflightCalls(t *testing.T) {
