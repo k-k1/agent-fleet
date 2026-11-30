@@ -2,6 +2,7 @@ package msp
 
 import (
 	"errors"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -70,6 +71,7 @@ func TestDeliverPublishesTheAnswerWithTheEntryRemoval(t *testing.T) {
 			case <-done:
 				finished = true
 			default:
+				runtime.Gosched() // on one CPU the spinning observer would starve deliver
 			}
 		}
 		if len(ch) != 1 {
