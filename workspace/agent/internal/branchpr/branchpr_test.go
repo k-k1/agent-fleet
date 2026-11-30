@@ -163,6 +163,40 @@ func TestLookupNeverWaitsAndBatchesOneCall(t *testing.T) {
 	}
 }
 
+func TestPeekAnswersWithoutAskingOrRefreshing(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusOK, nil)
+	c := newTestCache(srv.URL, "tok")
+	keys := []Key{{Repo: "o/r", Branch: "a"}}
+	if got := c.Peek(keys); len(got) != 0 || calls.Load() != 0 {
+		t.Fatalf("Peek = %v, calls %d: a key never looked up answers nothing and asks nothing", got, calls.Load())
+	}
+	now := time.Now()
+	c.Lookup(keys, now)
+	want := c.Peek(keys)[keys[0]]
+	if want == nil {
+		t.Fatal("Peek answered nothing, want the answer Lookup stored")
+	}
+	// Stale, and peeked: the same answer, nothing asked, the key not counted as asked.
+	e := c.entries[keys[0]]
+	e.fetched = e.fetched.Add(-2 * settledTTL)
+	asked := e.asked
+	if got := c.Peek(keys)[keys[0]]; got != want {
+		t.Fatalf("Peek of a stale entry = %v, want the stored answer", got)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("calls = %d, want Peek to start no refresh of a stale entry", n)
+	}
+	if !e.asked.Equal(asked) {
+		t.Error("Peek counted the key as asked")
+	}
+	// Lookup of the same stale entry does refresh: the check above can fail.
+	c.Lookup(keys, now.Add(time.Second))
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("calls = %d after a Lookup of the stale entry, want 2", n)
+	}
+}
+
 func TestLookupHoldsOffAfterTheRateLimit(t *testing.T) {
 	var calls atomic.Int32
 	srv := server(t, &calls, http.StatusForbidden, map[string]string{"Retry-After": "600"})

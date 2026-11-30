@@ -70,6 +70,9 @@ type createRun struct {
 	defaultFixed *routes.Selection
 	// subdir is the cleaned subdir, checked to exist beneath the resolved working copy.
 	subdir string
+	// releaseSpace ends this create's reservation of the space it starts in (reserveSpaceLaunch),
+	// nil when it holds none. createSession defers it, so it outlasts the meta's publication.
+	releaseSpace func()
 	// sharedSiblings are the parent's other children in the working copy this spawn was let into
 	// (spawnChildWorkingCopy); each is told once the child exists (queueSharedCopyNotice).
 	sharedSiblings []sharedSibling
@@ -498,18 +501,11 @@ func (c *createRun) resolveWorkingCopy() bool {
 				httpx.WriteErr(c.w, http.StatusConflict, gitx.ErrCodeDeleteInProgress(), "this space is being deleted")
 				return false
 			}
-			// Two agents in one space edit the same files (#5230). A new shell is a person's terminal,
-			// not a second agent. A spawned child is checked by the spawn guard further down instead,
-			// which has its own opt-in for the parent's own copy.
-			if c.spawnParent == "" && !sp.AllowBusy && NormalizeKind(c.req.Kind) != session.KindShell {
-				if m, busy := spaceBusySession(existing.Dir); busy {
-					writeSpaceBusy(c.w, sp.Folder, m)
-					return false
-				}
-			}
+			// Two agents in one space edit the same files (#5230): the busy test and this create's
+			// entry into the space run once the subdir is judged (reserveSpace).
 			c.req.Dir = existing.Dir
 		} else {
-			made, err := spacex.Create(sp.Name)
+			made, err := spacex.CreateClaimed(sp.Name, c.reserveNewSpace)
 			if err != nil {
 				httpx.WriteErr(c.w, http.StatusInternalServerError, "space_create_failed", err.Error())
 				return false
@@ -711,8 +707,18 @@ func (c *createRun) resolveWorkingCopy() bool {
 			"subdir does not exist: "+filepath.Join(c.req.Dir, filepath.FromSlash(subdir)))
 		return false
 	}
+	// In a space the busy and being-deleted tests looked at the space itself, so a subdir that a
+	// symlink leads out of it (into another space, say) would put an agent where neither looked.
+	if subdir != "" {
+		root := launchRootKey(c.req.Dir, subdir)
+		if (c.req.Space != nil || spacex.FolderOfReal(root) != "") && !subdirInSpace(root, c.req.Dir, subdir) {
+			httpx.WriteErr(c.w, http.StatusBadRequest, "bad_subdir",
+				"subdir must stay inside the space; it leads out of it through a symlink: "+subdir)
+			return false
+		}
+	}
 	c.subdir = subdir
-	return true
+	return c.reserveSpace()
 }
 
 // queueDirIsRepository refuses a queue's create whose dir is not a repository or a worktree
@@ -1030,4 +1036,11 @@ func (c *createRun) launch(meta session.Meta) {
 	}
 
 	c.writeCreated(meta)
+}
+
+// releaseSpaceLaunch ends the space reservation this create holds, if any.
+func (c *createRun) releaseSpaceLaunch() {
+	if c.releaseSpace != nil {
+		c.releaseSpace()
+	}
 }

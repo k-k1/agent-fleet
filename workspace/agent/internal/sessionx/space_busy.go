@@ -72,8 +72,8 @@ func sessionRootKey(m session.Meta) string {
 	return workingCopyKey(m.Dir)
 }
 
-// writeSpaceBusy answers 409 space_busy naming m.
-func writeSpaceBusy(w http.ResponseWriter, folder string, m session.Meta) {
+// writeSpaceBusy answers 409 space_busy naming m, with hint as the next step.
+func writeSpaceBusy(w http.ResponseWriter, folder string, m session.Meta, hint string) {
 	who := m.Name
 	if m.Title != "" {
 		who = fmt.Sprintf("%s (%s)", m.Title, m.Name)
@@ -81,9 +81,8 @@ func writeSpaceBusy(w http.ResponseWriter, folder string, m session.Meta) {
 	httpx.WriteJSON(w, http.StatusConflict, struct {
 		Error spaceBusyError `json:"error"`
 	}{spaceBusyError{
-		Code: errCodeSpaceBusy,
-		Message: fmt.Sprintf("session %s is already running in space %q; start in a new space, "+
-			"or send space.allow_busy=true to start here anyway", who, folder),
+		Code:    errCodeSpaceBusy,
+		Message: fmt.Sprintf("session %s is already running in space %q; %s", who, folder, hint),
 		Session: m.Name,
 		Title:   m.Title,
 		Display: session.Display(m),

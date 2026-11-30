@@ -39,7 +39,7 @@ It spends turns and starts stopped sessions without your asking, so it is off by
 ## Which session is told
 
 - The pull request of the branch each session is on
-- Up to 5 PR links a session holds as "started from", "created" or "working on". Both GitHub and Bitbucket
+- The PR links a session holds as "started from", "created" or "working on", read 5 at a time per session, once a minute; a session with more is read in turn, 5 a minute, so none of them is left out. For a session that is not archived, a PR recorded as closed is read again about every 30 minutes, so a reopened one is watched again; a merged one is not read again. Both GitHub and Bitbucket
 - Not a session that holds the PR only to review or watch it
 - When several sessions hold the same PR, the one with the strongest link is told: started from, then created, then working on, and the newer link on a tie
 

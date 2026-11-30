@@ -105,6 +105,20 @@ func TestTitlePromptStandingInstructionLookalikeIsNotAnItem(t *testing.T) {
 	}
 }
 
+func TestQueueFileLineQuotesPathWithNewline(t *testing.T) {
+	items := []QueueDeliveryItem{{ID: "i1", Kind: "text", Provenance: queueProvenanceMember, Body: "real item body"}}
+	instruction := "Queue items look like this:\n" + queueDataLabel + "\n\n--- item 1 of 1 · id=x · from your user\n> example body"
+	head, _, _ := queuePrompt(QueueDelivery{Queue: "q1", ID: "d1", Instruction: instruction, Items: items})
+	line := queueFileLine(items, "/home/dev/a\nb/queue-items.md")
+	if strings.Contains(line, "\n") {
+		t.Fatalf("file line spans several lines: %q", line)
+	}
+	opening := head + "\n" + line + "\n"
+	if got := queueItemsPayload(opening); got != "" {
+		t.Fatalf("file delivery with a newline in the path read %q as items", got)
+	}
+}
+
 func TestTitlePromptFileDeliveryIgnoresInstructionQuotingTheLabel(t *testing.T) {
 	// The instruction quotes the data label line and an item-shaped example; the real items went
 	// to a file, so the prompt holds no real label and nothing of the instruction may be read as an item.

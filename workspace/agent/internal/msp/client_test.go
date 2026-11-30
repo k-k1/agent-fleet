@@ -3,6 +3,7 @@ package msp_test
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -196,6 +197,62 @@ func TestCallTimesOut(t *testing.T) {
 	}
 }
 
+// A request that was written and never answered is ErrAckLost: the child may have acted on it.
+// A timeout keeps its message.
+func TestCallTimeoutAfterTheWriteIsAckLost(t *testing.T) {
+	host, client := msptest.New(t, msp.Handler{}) // nothing answers
+	_, err := client.Call(msp.MethodUsageRead, nil, 100*time.Millisecond)
+	if !errors.Is(err, msp.ErrAckLost) {
+		t.Fatalf("err = %v, want ErrAckLost", err)
+	}
+	if !strings.Contains(err.Error(), msp.MethodUsageRead) {
+		t.Errorf("tagging the error changed its message: %v", err)
+	}
+	host.WaitForMethod(msp.MethodUsageRead) // it was on the wire
+}
+
+func TestCallClosedAfterTheWriteIsAckLost(t *testing.T) {
+	host, client := msptest.New(t, msp.Handler{})
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := client.Call(msp.MethodSessionRead, map[string]any{}, 0)
+		errCh <- err
+	}()
+	host.WaitForMethod(msp.MethodSessionRead)
+	host.Close()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, msp.ErrAckLost) || !errors.Is(err, msp.ErrClosed) {
+			t.Errorf("err = %v, want both ErrAckLost and ErrClosed", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the in-flight call never returned")
+	}
+}
+
+// What the child never saw, or answered with its own verdict, is not an unknown outcome.
+func TestCallRefusedOrNeverWrittenIsNotAckLost(t *testing.T) {
+	host, client := msptest.New(t, msp.Handler{})
+	host.Handle(msp.MethodApprovalDecide, func(m msptest.Message) (any, *msp.Error) {
+		return nil, &msp.Error{Code: msp.ErrCodeApprovalNotFound, Message: "no such approval"}
+	})
+	_, err := client.Call(msp.MethodApprovalDecide, map[string]any{}, 5*time.Second)
+	if !msp.HasCode(err, msp.ErrCodeApprovalNotFound) || errors.Is(err, msp.ErrAckLost) {
+		t.Errorf("an error answer = %v, want the host's own error and not ErrAckLost", err)
+	}
+
+	host.Close()
+	select {
+	case <-client.Closed():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Closed() never fired")
+	}
+	_, err = client.Call(msp.MethodUsageRead, nil, time.Second)
+	if !errors.Is(err, msp.ErrClosed) || errors.Is(err, msp.ErrAckLost) {
+		t.Errorf("a call on a closed connection = %v, want ErrClosed and not ErrAckLost", err)
+	}
+}
+
 // A dead child must fail every in-flight call rather than leave a turn hanging on a channel
 // nobody will ever write to.
 func TestClosedConnectionFailsInflightCalls(t *testing.T) {
@@ -225,6 +282,47 @@ func TestClosedConnectionFailsInflightCalls(t *testing.T) {
 	}
 	if _, err := client.Call(msp.MethodUsageRead, nil, time.Second); !errors.Is(err, msp.ErrClosed) {
 		t.Errorf("a call after close returned %v, want ErrClosed", err)
+	}
+}
+
+// failingWriter is a stdin whose Write is reached and fails, with some of the bytes accepted.
+type failingWriter struct {
+	n     int
+	err   error
+	calls int
+}
+
+func (w *failingWriter) Write(p []byte) (int, error) {
+	w.calls++
+	return w.n, w.err
+}
+
+// A write that fails (EPIPE, a pipe cut inside a long frame) is the other half of the contract:
+// the original error comes back and it is not an unknown outcome, because the child never got a
+// whole request. This reaches the Write itself, which a connection closed before the call does not.
+func TestCallWriteFailureIsNotAckLost(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		n    int
+	}{{"nothing written", 0}, {"partial write", 5}} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stdoutW := io.Pipe() // stays open: the connection itself is alive
+			t.Cleanup(func() { stdoutW.Close() })
+			cause := errors.New("write |1: broken pipe")
+			w := &failingWriter{n: tc.n, err: cause}
+			client := msp.NewClient(w, stdout, msp.Handler{})
+
+			_, err := client.Call(msp.MethodTurnStart, map[string]any{}, 5*time.Second)
+			if w.calls == 0 {
+				t.Fatal("Write was never reached")
+			}
+			if !errors.Is(err, cause) {
+				t.Errorf("err = %v, want the write's own error", err)
+			}
+			if errors.Is(err, msp.ErrAckLost) {
+				t.Errorf("err = %v is tagged ErrAckLost though the write failed", err)
+			}
+		})
 	}
 }
 
