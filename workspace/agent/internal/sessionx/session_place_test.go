@@ -625,3 +625,35 @@ func TestPlaceOfKeepsParentWhenMainFolderNameHasANewline(t *testing.T) {
 		}
 	}
 }
+
+// Newlines at the very end of a name sit next to the line end git prints, and a newline in the
+// working tree's real path must not let a wrong split name another folder as the parent.
+func TestPlaceOfNewlineEdgeCases(t *testing.T) {
+	isolateAgentState(t)
+	repos := filepath.Join(homeDir(), "repos")
+	tail := filepath.Join(repos, "tail\n")
+	gitInit(t, tail)
+	placeWorktree(t, tail, filepath.Join(repos, "wt\n"), "wt")
+	if got, want := *PlaceOf(filepath.Join(repos, "wt\n")), (session.Place{Kind: session.PlaceWorktree, ID: "wt\n", Parent: "tail\n"}); got != want {
+		t.Errorf("trailing newlines: PlaceOf = %+v, want %+v", got, want)
+	}
+
+	// core.worktree names a folder whose path is "<app>\n<alias>", and "<alias>\n" is a link to /:
+	// git prints "false\n<app>\n<alias>\n<app>/.git\n", whose first split leaves <app> on the
+	// left and a path through the link that resolves to <app>/.git on the right. The real top
+	// level is <app>\n<alias>, not <app>, so no parent is named.
+	app := filepath.Join(repos, "app")
+	gitInit(t, app)
+	placeWorktree(t, app, filepath.Join(repos, "app@wt"), "appwt")
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.MkdirAll(filepath.Join(repos, "app\n"+alias), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/", alias+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, app, "config", "core.worktree", app+"\n"+alias)
+	if got, want := *PlaceOf(filepath.Join(repos, "app@wt")), (session.Place{Kind: session.PlaceWorktree, ID: "app@wt"}); got != want {
+		t.Errorf("ambiguous split: PlaceOf = %+v, want %+v", got, want)
+	}
+}
