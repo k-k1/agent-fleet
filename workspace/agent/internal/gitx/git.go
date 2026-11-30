@@ -902,8 +902,8 @@ func WorktreeParent(dir string) string {
 // LinkedWorktreeMain reports whether dir is a linked worktree (`git worktree add`) and, when it
 // is, the main working copy it hangs off. Whether dir is a linked worktree is read from the
 // .git gitfile and commondir the way git reads them, without running git; a submodule's
-// gitfile has no commondir and is not a linked worktree. Only naming the parent may run git,
-// once (ownsCommonDir).
+// gitfile has no commondir and is not a linked worktree. Only naming the parent may run git
+// (three short rev-parse runs under one timeout, ownsCommonDir).
 //
 // wantParent, when non-nil, is asked about the candidate main copy before that git run, and a
 // false answer means no parent and no git run: a caller that would discard the parent anyway
@@ -961,9 +961,9 @@ func physicalFrom(base, p string) (string, bool) {
 	return real, err == nil
 }
 
-// mainCopyTimeout bounds the one git run that confirms a parent. It reads only local files and
-// answers in milliseconds; the bound is for a named pipe planted where git reads, which would
-// otherwise hold the create (and a recreate, after it stopped the old slot) forever.
+// mainCopyTimeout bounds the git runs that confirm a parent, all together. They read only local
+// files and answer in milliseconds; the bound is for a named pipe planted where git reads, which
+// would otherwise hold the create (and a recreate, after it stopped the old slot) forever.
 const mainCopyTimeout = 3 * time.Second
 
 // ownsCommonDir reports whether candidate is, as git itself reads it, a non-bare working copy
@@ -982,25 +982,39 @@ func ownsCommonDir(candidate, common string) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), mainCopyTimeout)
 	defer cancel()
-	out, err := CmdContext(ctx, candidate, "rev-parse", "--path-format=absolute",
-		"--is-bare-repository", "--show-toplevel", "--git-common-dir").Output()
-	if err != nil {
-		return false // a bare repository fails --show-toplevel
-	}
-	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
-	if len(lines) != 3 || lines[0] != "false" {
+	// One git run per answer: a folder name may hold a newline, so a run that prints several
+	// paths cannot be split back into them unambiguously (a link and a core.worktree can make
+	// two different splits both resolve to the expected paths). All runs share one timeout.
+	if revParse(ctx, candidate, "--is-bare-repository") != "false" { // a bare repository fails --show-toplevel
 		return false
 	}
-	top, err := filepath.EvalSymlinks(lines[1])
-	if err != nil {
-		return false
-	}
-	cd, err := filepath.EvalSymlinks(lines[2])
-	if err != nil {
+	top := revParse(ctx, candidate, "--show-toplevel")
+	cd := revParse(ctx, candidate, "--git-common-dir")
+	if top == "" || cd == "" {
 		return false
 	}
 	cand, err := filepath.EvalSymlinks(candidate)
-	return err == nil && top == cand && cd == common
+	return err == nil && resolvesTo(top, cand) && resolvesTo(cd, common)
+}
+
+// revParse returns the one line `git rev-parse --path-format=absolute <arg>` prints for dir,
+// minus its single line end (any further newline belongs to the path), or "" when git fails.
+func revParse(ctx context.Context, dir, arg string) string {
+	out, err := CmdContext(ctx, dir, "rev-parse", "--path-format=absolute", arg).Output()
+	if err != nil {
+		return ""
+	}
+	s, ok := strings.CutSuffix(string(out), "\n")
+	if !ok {
+		return ""
+	}
+	return s
+}
+
+// resolvesTo reports whether p, once its symlinks are resolved, is want.
+func resolvesTo(p, want string) bool {
+	got, err := filepath.EvalSymlinks(p)
+	return err == nil && got == want
 }
 
 // smallFileMax bounds a gitfile, a commondir or a creator marker: each holds one path or one
