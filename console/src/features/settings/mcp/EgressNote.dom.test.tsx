@@ -50,3 +50,33 @@ describe("EgressNote propose", () => {
     expect(onProposed).toHaveBeenCalledTimes(1);
   });
 });
+
+// A tenant-distributed definition on a member's list (#5555): its host is the tenant
+// administrator's to get allowed, so the member hears only that it cannot connect.
+describe("EgressNote on a distributed definition", () => {
+  const checkFor = (enforce: boolean, proposed = false) => ({
+    configured: true, mode: enforce ? "enforce" : "log-only", enforce,
+    hosts: { "mcp.example.com": { host: "mcp.example.com", allowed: false, proposed } },
+  });
+  const show = async (check: unknown, distributed: boolean) => {
+    await act(async () => { root.render(<EgressNote url="https://mcp.example.com/mcp" check={check as never} onProposed={onProposed} distributed={distributed} />); });
+  };
+  it("says nothing while the host is log-only or already requested", async () => {
+    for (const check of [checkFor(false), checkFor(false, true)]) {
+      await show(check, true);
+      expect(host.textContent).toBe("");
+    }
+  });
+  it("says it cannot connect when blocked, requested or not, with no request button", async () => {
+    for (const check of [checkFor(true), checkFor(true, true)]) {
+      await show(check, true);
+      expect(host.textContent).toContain("Ask your tenant administrator");
+      expect(host.querySelector("button")).toBeNull();
+    }
+  });
+  it("keeps the warning and the request for a member's own definition", async () => {
+    await show(checkFor(false), false);
+    expect(host.textContent).toContain("mcp.example.com");
+    expect(host.querySelector("button")).not.toBeNull();
+  });
+});

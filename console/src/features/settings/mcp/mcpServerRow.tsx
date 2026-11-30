@@ -131,6 +131,7 @@ export function ServerRow({
         check={egress}
         defaultReason={tr("mcp.egress_reason_for", { name: s.name })}
         onProposed={onProposed}
+        distributed={s.origin === "tenant"}
       />
       {/* The builtin "af" server has no connection details (it is the session-side server of the
           self-reporting fast path, docs/log/51 Phase 3), so showing it the same "configure this

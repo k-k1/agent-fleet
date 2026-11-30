@@ -201,6 +201,8 @@ repository's right-click menu shows how each agent picks them up, with warnings.
 Your workspace's outbound traffic is restricted. Press "**Request access**" on the row, give a reason and press "**Send request**".
 The server works once an administrator approves it. While egress is log-only it still works, but it stops once enforcement is switched on.
 
+A server your tenant distributed shows nothing about this while it still works: getting its destination allowed is the tenant administrator's job. If it cannot connect, its row says so; ask your tenant administrator.
+
 ### The sign-in never finishes
 
 The row says a sign-in was started but never finished.
