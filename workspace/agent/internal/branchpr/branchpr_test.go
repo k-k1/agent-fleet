@@ -220,6 +220,9 @@ func TestLookupHeldReportsADueAskThatStartedNoRefresh(t *testing.T) {
 	if _, held := c.LookupHeld(a, now); held {
 		t.Fatal("held = true for the ask that started the refresh")
 	}
+	if !c.Holding(now) {
+		t.Fatal("Holding = false during the backoff")
+	}
 	if _, held := c.LookupHeld(b, now); !held || calls.Load() != 1 {
 		t.Fatalf("held = %v, calls %d: a due key asked during the backoff is held", held, calls.Load())
 	}
@@ -227,7 +230,7 @@ func TestLookupHeldReportsADueAskThatStartedNoRefresh(t *testing.T) {
 	c.holdUntil = time.Time{}
 	c.inflight = true
 	c.mu.Unlock()
-	if _, held := c.LookupHeld(b, now); !held {
+	if _, held := c.LookupHeld(b, now); !held || !c.Holding(now) {
 		t.Fatal("held = false while a refresh is in flight")
 	}
 	c.mu.Lock()
@@ -237,6 +240,9 @@ func TestLookupHeldReportsADueAskThatStartedNoRefresh(t *testing.T) {
 	c.mu.Unlock()
 	if _, held := c.LookupHeld(b, now); held {
 		t.Fatal("held = true for a fresh key: nothing was due")
+	}
+	if c.Holding(now.Add(2 * time.Hour)) {
+		t.Fatal("Holding = true once the backoff has passed")
 	}
 }
 

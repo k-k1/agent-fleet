@@ -321,6 +321,15 @@ func (c *Cache) LookupHeld(keys []Key, now time.Time) (out map[Key]*PR, held boo
 	return out, len(due) > 0 && !start
 }
 
+// Holding reports whether a Lookup now would start no refresh whatever it was asked: one is in
+// flight, or the cache is backing off after a failure. A caller sharing a turn among keys of
+// several caches gives the turn to the keys of one that is not holding.
+func (c *Cache) Holding(now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.inflight || now.Before(c.holdUntil)
+}
+
 // refresh asks GitHub about due and stores the answers. On failure the previous answers stay:
 // a row keeps the PR it showed rather than blinking out while GitHub is unreachable.
 func (c *Cache) refresh(due []Key) {

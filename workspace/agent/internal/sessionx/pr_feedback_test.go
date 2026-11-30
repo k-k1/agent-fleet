@@ -44,7 +44,8 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 		ready: map[string]bool{}, once: map[string]bool{}, now: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)}
 	oe, ol, ob, oa, or, obz, oi, os, op, oen := prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive,
 		watchReady, watchBusy, watchInject, watchStart, prFeedbackPut, prFeedbackEngine
-	opk, opb := prFeedbackPeek, prFeedbackBBPeek
+	opk, opb, oh := prFeedbackPeek, prFeedbackBBPeek, prFeedbackHolding
+	prFeedbackHolding = func(string, time.Time) bool { return false }
 	resetPRLinkReads()
 	looked := map[branchpr.Key]bool{} // the cache has an entry only for a key once looked up
 	lookup := func(keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
@@ -98,7 +99,7 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 	t.Cleanup(func() {
 		prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive, watchReady, watchBusy,
 			watchInject, watchStart, prFeedbackPut, prFeedbackEngine = oe, ol, ob, oa, or, obz, oi, os, op, oen
-		prFeedbackPeek, prFeedbackBBPeek = opk, opb
+		prFeedbackPeek, prFeedbackBBPeek, prFeedbackHolding = opk, opb, oh
 		resetPRLinkReads()
 		prFeedbackBranch.Range(func(k, _ any) bool { prFeedbackBranch.Delete(k); return true })
 		prLegacyOnce, prLegacyRecords = sync.Once{}, nil

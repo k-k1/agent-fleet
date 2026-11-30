@@ -84,6 +84,14 @@ var (
 	prFeedbackBBLookup = func(keys []branchpr.Key, now time.Time) (map[branchpr.Key]*branchpr.PR, bool) {
 		return sessionBBPRs.LookupHeld(keys, now)
 	}
+	// prFeedbackHolding reports whether provider's cache would start no refresh now
+	// (branchpr.Cache.Holding).
+	prFeedbackHolding = func(provider string, now time.Time) bool {
+		if provider == "bitbucket" {
+			return sessionBBPRs.Holding(now)
+		}
+		return sessionPRs.Holding(now)
+	}
 	prFeedbackPeek   = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionPRs.Peek(keys) }
 	prFeedbackBBPeek = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionBBPRs.Peek(keys) }
 	prFeedbackPut    = notice.PutOnce
@@ -253,14 +261,15 @@ func prPRKey(provider string, k branchpr.Key) prAnswerKey {
 
 // pickHeldPRLinks is the part of name's held links (heldPRLinks' order) a tick asks about: at
 // most prFeedbackMaxLinks, the least recently asked first, so with n open links each is asked
-// at least once every ceil(n/prFeedbackMaxLinks) ticks. A closed link competes only once
+// at least once every ceil(n/prFeedbackMaxLinks) ticks in which their cache takes an ask. A link
+// whose provider's cache is holding (holding) waits without taking a place, so a backoff on one
+// provider does not keep the other's links from their turn. A closed link competes only once
 // prClosedRecheck has passed since its last completed recheck. The caller stamps the chosen links as
 // asked once the cache took the ask (collectPRFeedback), and seen collects every key considered,
 // so the caller can forget the rest. The caller holds prLinkReads.
-func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, seen map[string]bool) []session.WorkItemLink {
+func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, holding map[string]bool, seen map[string]bool) []session.WorkItemLink {
 	type cand struct {
 		l     session.WorkItemLink
-		id    string
 		asked time.Time
 	}
 	var cands []cand
@@ -284,7 +293,10 @@ func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, s
 				}
 			}
 		}
-		cands = append(cands, cand{l, id, prLinkReads.asked[id]})
+		if holding[l.Provider] {
+			continue
+		}
+		cands = append(cands, cand{l, prLinkReads.asked[id]})
 	}
 	sort.SliceStable(cands, func(i, j int) bool { return cands[i].asked.Before(cands[j].asked) })
 	if len(cands) > prFeedbackMaxLinks {
@@ -332,6 +344,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	seen := map[string]bool{}
 	ask := map[string][]branchpr.Key{}
 	stamp := map[string][]string{} // provider → prLinkReadID of the links picked this tick
+	holding := map[string]bool{"github": prFeedbackHolding("github", now), "bitbucket": prFeedbackHolding("bitbucket", now)}
 	type branchHold struct {
 		name string
 		ask  prBranchAsk
@@ -358,7 +371,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		}
 		held := heldPRLinks(m)
 		picked := map[string]bool{}
-		for _, l := range pickHeldPRLinks(m.Name, held, now, seen) {
+		for _, l := range pickHeldPRLinks(m.Name, held, now, holding, seen) {
 			picked[l.Provider+":"+l.Key] = true
 			stamp[l.Provider] = append(stamp[l.Provider], prLinkReadID(m.Name, l))
 		}
