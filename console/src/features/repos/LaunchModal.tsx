@@ -14,7 +14,7 @@
 // values the launch will actually use, so nothing is ever launched from a setting the fold
 // hid.
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { KeyboardEvent, ClipboardEvent, DragEvent, MutableRefObject, ReactNode } from "react";
 import { Modal } from "../../ui/Modal.tsx";
@@ -346,7 +346,9 @@ const NARROW_LAUNCH_PX = 520;
 function useNarrowLaunchLabel(): [(el: HTMLButtonElement | null) => void, boolean] {
   const [el, setEl] = useState<HTMLButtonElement | null>(null);
   const [narrow, setNarrow] = useState(false);
-  useEffect(() => {
+  // A layout effect so the first measurement lands before paint: a form opened in a narrow pane
+  // never shows the long label for a frame.
+  useLayoutEffect(() => {
     const parent = el?.parentElement;
     if (!parent) return;
     const measure = () => {
@@ -1970,7 +1972,11 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           {busy && stash !== "busy"
             ? tr("launch.launching")
             : runWith
-              ? tr(worktree ? (narrowLabel ? "launch.start_short" : "launch.start_worktree_with") : "launch.start_with", { what: runWith })
+              ? worktree || spaceLaunch
+                ? narrowLabel
+                  ? tr("launch.start_short", { what: runWith })
+                  : fullLabel
+                : tr("launch.start_with", { what: runWith })
               : worktree
                 ? tr("launch.start_worktree")
                 : tr("launch.launch")}

@@ -94,14 +94,16 @@ import { readFileSync } from "node:fs";
 // jsdom has no layout, so the button's container width is simulated: clientWidth answers `width`,
 // and a ResizeObserver stub lets a test resize the container and fire the observers by hand.
 let width = 0;
-const observers: Array<() => void> = [];
+// One entry per observer: its callback and the elements it observes. A resize only reaches an
+// observer that observes something, and `disconnect` unregisters it.
+const observers: Array<{ cb: () => void; targets: Set<Element> }> = [];
 const OrigRO = globalThis.ResizeObserver;
 function setWidth(px: number): void {
   width = px;
 }
 async function resizeTo(px: number): Promise<void> {
   width = px;
-  await act(async () => observers.forEach((cb) => cb()));
+  await act(async () => observers.forEach((o) => o.targets.size && o.cb()));
 }
 async function mountHome(): Promise<void> {
   await act(async () => {
@@ -119,14 +121,26 @@ async function mountHome(): Promise<void> {
 beforeEach(() => {
   width = 0;
   observers.length = 0;
-  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => width });
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get(this: HTMLElement) {
+      // Only the launch button's own container has a width; the button and everything else is 0.
+      return this.querySelector(":scope > button.launch-go") ? width : 0;
+    },
+  });
   globalThis.ResizeObserver = class {
+    #o: { cb: () => void; targets: Set<Element> };
     constructor(cb: () => void) {
-      observers.push(cb);
+      this.#o = { cb, targets: new Set() };
+      observers.push(this.#o);
     }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
+    observe(t: Element) {
+      this.#o.targets.add(t);
+    }
+    unobserve(t: Element) {
+      this.#o.targets.delete(t);
+    }
+    disconnect() {
+      this.#o.targets.clear();
+    }
   } as unknown as typeof ResizeObserver;
   localStorage.clear();
   globalThis.indexedDB = new IDBFactory();
@@ -197,6 +211,36 @@ describe.each([
     expect(goButton().textContent).toMatch(lang === "en" ? /Start in a new space with/ : /新しいスペースで/);
     await resizeTo(400);
     expect(goButton().textContent).toBe(lang === "en" ? "Start · Claude Code · Sonnet" : "Claude Code · Sonnet を始める");
+    await resizeTo(900);
+    expect(goButton().textContent).toMatch(lang === "en" ? /Start in a new space with/ : /新しいスペースで/);
+  });
+
+  it("switches exactly above 520 px of container width", async () => {
+    setLocale(lang);
+    setWidth(520);
+    await renderHub(["claude"]);
+    expect(goButton().textContent).toMatch(lang === "en" ? /^Start · / : /を始める$/);
+    await resizeTo(521);
+    expect(goButton().textContent).toMatch(lang === "en" ? /Start in a new space with/ : /新しいスペースで/);
+    await resizeTo(0);
+    expect(goButton().textContent).toMatch(lang === "en" ? /Start in a new space with/ : /新しいスペースで/);
+  });
+
+  it("shortens the standalone new-space dialog too, and the tooltip keeps the place", async () => {
+    setLocale(lang);
+    setWidth(400);
+    await act(async () => {
+      root!.render(
+        <ToastProvider>
+          <ConfirmProvider>
+            <LaunchModal repo="" newSpace kinds={["claude"]} access={access} onClose={() => {}} onLaunch={onLaunch} />
+          </ConfirmProvider>
+        </ToastProvider>,
+      );
+    });
+    await settle();
+    expect(goButton().textContent).toBe(lang === "en" ? "Start · Claude Code · Sonnet" : "Claude Code · Sonnet を始める");
+    expect(goButton().title).toMatch(lang === "en" ? /new space/ : /新しいスペース/);
     await resizeTo(900);
     expect(goButton().textContent).toMatch(lang === "en" ? /Start in a new space with/ : /新しいスペースで/);
   });
