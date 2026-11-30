@@ -146,8 +146,11 @@ func TestScrubSecretsMatchesAssignmentsAroundMarks(t *testing.T) {
 		cl + ".COUNT=42":                                  redactedMark + ".COUNT=42",
 		cl + ".COUNT =42":                                 redactedMark + ".COUNT =42",
 		// A secret-word name may have a newline before its `=`; it is still a name.
-		cl + ".PASSWORD\n=short":        redactedMark + ".PASSWORD\n=short",
-		"--token=" + cl + "-count=42 x": "--token=" + redactedMark + "-count=42 x",
+		cl + ".PASSWORD\n=short":   redactedMark + ".PASSWORD\n=short",
+		cl + ".PASSWORD\r\n=" + cl: redactedMark + ".PASSWORD\r\n=" + redactedMark,
+		// A `:` on the next line is shell, not the name's separator: the value's own tail goes.
+		"export PASSWORD=" + cl + "+RECOVERY_KEY42\n: # no-op": "export PASSWORD=" + redactedMark + "\n: # no-op",
+		"--token=" + cl + "-count=42 x":                        "--token=" + redactedMark + "-count=42 x",
 		// The separator steps back over punctuation only, never into the value.
 		"API_TOKEN=" + cl + ":secret-PASSWORD=hunter2": "API_TOKEN=" + redactedMark + "-PASSWORD=" + redactedMark,
 		"API_TOKEN=" + cl + ":秘密-PASSWORD=hunter2":     "API_TOKEN=" + redactedMark + "-PASSWORD=" + redactedMark,

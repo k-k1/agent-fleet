@@ -199,8 +199,8 @@ func assignmentSpans(s string, known [][2]int) (spans, reach [][2]int, names []i
 	}
 	var cuts []cut
 	// Names only bound what reaches past a mark, which never passes whitespace or a quote, so
-	// they are looked for only from each mark to there (or to the next mark), plus the blanks and
-	// the one byte a name's `=` may need. Only the first in each window is kept: whatever reaches
+	// they are looked for only from each mark to there (or to the next mark), plus the blanks
+	// (or whitespace up to an `=`) and the one byte a name's `=` may need. Only the first in each window is kept: whatever reaches
 	// from a mark stops at the first name after it, and a window ends at the next mark. The mark
 	// before each window is a word boundary, as the slice's start is taken to be.
 	for i, k := range known {
@@ -213,10 +213,15 @@ func assignmentSpans(s string, known [][2]int) (spans, reach [][2]int, names []i
 			w++
 		}
 		e := w
-		// A secret-word name may have any whitespace, a newline included, before its `=`
-		// (nameRe's `\s*`), so the window runs over all of it, not just blanks.
-		for e < stop && isSpace(s[e]) {
-			e++
+		// A secret-word name may have a newline before its `=` (nameRe's `\s*`), so the window
+		// runs on over whitespace to an `=`. Only an `=`: `:` after a newline is as often shell
+		// (`: # no-op`) as a separator, and a name found there would end a value early.
+		f := e
+		for f < stop && isSpace(s[f]) {
+			f++
+		}
+		if f < stop && s[f] == '=' {
+			e = f
 		}
 		window := masked[markAt[i]+len(redactedMark):][:min(e+1, stop)-k[1]]
 		if m := nameRe.FindStringIndex(window); m != nil && m[0] < w-k[1] {
