@@ -190,7 +190,7 @@ func PinDeletedWorktree(t WorktreeTombstone) error {
 
 // UnpinDeletedWorktree drops the pin. Best-effort: a parent that is gone took the ref with it.
 func UnpinDeletedWorktree(t WorktreeTombstone) {
-	if !strings.HasPrefix(t.Ref, DeletedWorktreeRefPrefix) || !(IsGitRepo(t.Parent) || isGitDir(t.Parent)) {
+	if !strings.HasPrefix(t.Ref, DeletedWorktreeRefPrefix) || !IsGitRepo(t.Parent) {
 		return
 	}
 	_ = Cmd(t.Parent, "update-ref", "-d", t.Ref).Run()

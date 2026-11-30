@@ -898,23 +898,36 @@ func WorktreeParent(dir string) string {
 	return main
 }
 
+// ErrWorktreeRunDirUnknown: git did not answer where the worktree's repository is.
+// ErrWorktreeNoWorkingCopy: the repository has no working copy of its own to run git from.
+var (
+	ErrWorktreeRunDirUnknown = errors.New("could not tell where this worktree's repository is")
+	ErrWorktreeNoWorkingCopy = errors.New("this worktree belongs to a repository without a working copy of its own (a bare repository or a separate git directory)")
+)
+
 // WorktreeRunDir is the directory to run repository-level git in (`git worktree remove`, `prune`,
-// `update-ref`) for the linked worktree dir: its main working copy when it has one, otherwise the
-// common git directory itself, which git accepts as a place to run in (a bare repository, a
-// --separate-git-dir copy). ok is false when dir is not a linked worktree or git did not answer:
-// the caller must then leave the worktree as it is.
-func WorktreeRunDir(dir string) (runDir string, ok bool) {
+// `update-ref`), and to key a delete's mark by, for the linked worktree dir: its main working
+// copy, or the folder above a common directory called .git (git runs in it as a git directory, and
+// a restore finds the repository there). A common directory called anything else belongs to a
+// bare repository or a --separate-git-dir copy, which has no folder that stands for it: the
+// worktree is refused (ErrWorktreeNoWorkingCopy) rather than deleted from a place the trash, the
+// recreate flow and the delete marks do not know. Only files are read, apart from the bounded
+// ownership check of LinkedWorktreeMain.
+func WorktreeRunDir(dir string) (string, error) {
 	main, linked, answered := linkedWorktreeMain(dir, nil)
 	switch {
-	case !linked || !answered:
-		return "", false
+	case !linked:
+		return "", fmt.Errorf("%s is not a linked worktree", dir)
+	case !answered:
+		return "", ErrWorktreeRunDirUnknown
 	case main != "":
-		return main, true
+		return main, nil
 	}
-	if common := commonGitDir(dir); common != "" {
-		return common, true
+	common, _ := linkedCommonDir(dir)
+	if filepath.Base(common) == ".git" {
+		return filepath.Dir(common), nil
 	}
-	return "", false
+	return "", ErrWorktreeNoWorkingCopy
 }
 
 // LinkedWorktreeMain reports whether dir is a linked worktree (`git worktree add`) and, when it
@@ -941,29 +954,8 @@ func LinkedWorktreeMain(dir string, wantParent func(candidate string) bool) (mai
 // false when git was asked to confirm the candidate and did not answer (killed, timed out, a
 // lock, a transient error), so a caller that remembers results can leave this one out.
 func linkedWorktreeMain(dir string, wantParent func(candidate string) bool) (main string, linked, answered bool) {
-	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
-	if !ok {
-		return "", false, true // a .git directory (a main copy), none, or not a regular file
-	}
-	// git accepts a gitfile only as "gitdir: <path>", dropping trailing line ends alone.
-	rest, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
-	if !ok || rest == "" {
-		return "", false, true
-	}
-	gitDir, ok := physicalFrom(dir, rest)
-	if !ok {
-		return "", false, true
-	}
-	c, ok := readSmallRegular(filepath.Join(gitDir, "commondir"), smallFileMax)
-	if !ok {
-		return "", false, true
-	}
-	rest = strings.TrimRight(string(c), "\r\n")
-	if rest == "" {
-		return "", false, true
-	}
-	common, ok := physicalFrom(gitDir, rest)
-	if !ok || common == gitDir {
+	common, linked := linkedCommonDir(dir)
+	if !linked {
 		return "", false, true
 	}
 	// A common dir not called .git is never a working copy's own; skip the git run for it.
@@ -976,6 +968,37 @@ func linkedWorktreeMain(dir string, wantParent func(candidate string) bool) (mai
 		return "", true, answered
 	}
 	return main, true, true
+}
+
+// linkedCommonDir is the file-only half of the rule: whether dir is a linked worktree, and its
+// physical common git directory when it is. Nothing here runs git, so nothing can wait on it.
+func linkedCommonDir(dir string) (common string, linked bool) {
+	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
+	if !ok {
+		return "", false // a .git directory (a main copy), none, or not a regular file
+	}
+	// git accepts a gitfile only as "gitdir: <path>", dropping trailing line ends alone.
+	rest, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
+	if !ok || rest == "" {
+		return "", false
+	}
+	gitDir, ok := physicalFrom(dir, rest)
+	if !ok {
+		return "", false
+	}
+	c, ok := readSmallRegular(filepath.Join(gitDir, "commondir"), smallFileMax)
+	if !ok {
+		return "", false
+	}
+	rest = strings.TrimRight(string(c), "\r\n")
+	if rest == "" {
+		return "", false
+	}
+	common, ok = physicalFrom(gitDir, rest)
+	if !ok || common == gitDir {
+		return "", false
+	}
+	return common, true
 }
 
 // physicalFrom resolves p, taken relative to base when it is not absolute, to its physical
@@ -2304,12 +2327,16 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if linked {
-					var ok bool
-					if parent, ok = WorktreeRunDir(dir); !ok {
-						// Linked by its gitfile, but git did not say where the repository lives (git
-						// failing, say): nothing can be removed from the right place.
-						httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
-							"could not tell where this worktree's repository is, so it was left as it is; try again in a moment")
+					var err error
+					if parent, err = WorktreeRunDir(dir); err != nil {
+						// Nothing can be removed from the right place: git did not answer (try
+						// again), or the repository has no folder to run from (never deletable here).
+						code := http.StatusServiceUnavailable
+						msg := err.Error() + ", so it was left as it is; try again in a moment"
+						if errors.Is(err, ErrWorktreeNoWorkingCopy) {
+							code, msg = http.StatusConflict, err.Error()+", so it was left as it is; remove it with `git worktree remove` in that repository"
+						}
+						httpx.WriteErr(w, code, "delete_failed", msg)
 						return
 					}
 				}
