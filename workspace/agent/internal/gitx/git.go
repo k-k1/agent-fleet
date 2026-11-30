@@ -923,29 +923,8 @@ func LinkedWorktreeMain(dir string, wantParent func(candidate string) bool) (mai
 // false when git was asked to confirm the candidate and did not answer (killed, timed out, a
 // lock, a transient error), so a caller that remembers results can leave this one out.
 func linkedWorktreeMain(dir string, wantParent func(candidate string) bool) (main string, linked, answered bool) {
-	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
-	if !ok {
-		return "", false, true // a .git directory (a main copy), none, or not a regular file
-	}
-	// git accepts a gitfile only as "gitdir: <path>", dropping trailing line ends alone.
-	rest, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
-	if !ok || rest == "" {
-		return "", false, true
-	}
-	gitDir, ok := physicalFrom(dir, rest)
-	if !ok {
-		return "", false, true
-	}
-	c, ok := readSmallRegular(filepath.Join(gitDir, "commondir"), smallFileMax)
-	if !ok {
-		return "", false, true
-	}
-	rest = strings.TrimRight(string(c), "\r\n")
-	if rest == "" {
-		return "", false, true
-	}
-	common, ok := physicalFrom(gitDir, rest)
-	if !ok || common == gitDir {
+	_, common, linked := linkedGitDirs(dir)
+	if !linked {
 		return "", false, true
 	}
 	// A common dir not called .git is never a working copy's own; skip the git run for it.
@@ -958,6 +937,63 @@ func linkedWorktreeMain(dir string, wantParent func(candidate string) bool) (mai
 		return "", true, answered
 	}
 	return main, true, true
+}
+
+// linkedGitDirs is the file-only half of the rule: whether dir is a linked worktree, and its
+// physical git directory and common git directory when it is. Nothing here runs git, so nothing can wait on it.
+func linkedGitDirs(dir string) (gitDir, common string, linked bool) {
+	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
+	if !ok {
+		return "", "", false // a .git directory (a main copy), none, or not a regular file
+	}
+	// git accepts a gitfile only as "gitdir: <path>", dropping trailing line ends alone.
+	rest, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
+	if !ok || rest == "" {
+		return "", "", false
+	}
+	gitDir, ok = physicalFrom(dir, rest)
+	if !ok {
+		return "", "", false
+	}
+	c, ok := readSmallRegular(filepath.Join(gitDir, "commondir"), smallFileMax)
+	if !ok {
+		return "", "", false
+	}
+	rest = strings.TrimRight(string(c), "\r\n")
+	if rest == "" {
+		return "", "", false
+	}
+	common, ok = physicalFrom(gitDir, rest)
+	if !ok || common == gitDir {
+		return "", "", false
+	}
+	return gitDir, common, true
+}
+
+// registeredWorktree reports whether the common git directory registers dir as one of its
+// worktrees, the way `git worktree list` reads it: gitDir is an entry of <common>/worktrees (that
+// folder may itself be a link) and the entry's gitdir file points back at dir's .git. A hand-made
+// commondir that merely names a repository, or an entry nothing points back from, is not one.
+//
+// unreadable is true when the entry's gitdir file exists but cannot be read (a permission, a
+// pipe): git may still register the worktree then, so the caller must not take it for a plain copy.
+func registeredWorktree(dir, gitDir, common string) (registered, unreadable bool) {
+	registry, err := filepath.EvalSymlinks(filepath.Join(common, "worktrees"))
+	if err != nil || filepath.Dir(gitDir) != registry {
+		return false, false
+	}
+	backPath := filepath.Join(gitDir, "gitdir")
+	back, ok := readSmallRegular(backPath, smallFileMax)
+	if !ok {
+		_, err := os.Lstat(backPath)
+		return false, err == nil
+	}
+	target, ok := physicalFrom(gitDir, strings.TrimRight(string(back), "\r\n"))
+	if !ok {
+		return false, false
+	}
+	own, err := filepath.EvalSymlinks(filepath.Join(dir, ".git"))
+	return err == nil && target == own, false
 }
 
 // physicalFrom resolves p, taken relative to base when it is not absolute, to its physical
@@ -2287,6 +2323,32 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 				}
 				if linked {
 					parent = WorktreeParent(dir)
+				}
+				if !linked && !svn && !linkOnly {
+					gitDir, common, wt := linkedGitDirs(dir)
+					registered, unreadable := false, false
+					if wt {
+						registered, unreadable = registeredWorktree(dir, gitDir, common)
+					}
+					if registered || unreadable {
+						// A worktree the common git directory itself registers, which the git-dir
+						// substring rule above did not call linked. A common directory called .git
+						// means that rule's git run failed just now: try again. Any other is a
+						// repository with no working copy of its own (a bare repository, a
+						// --separate-git-dir copy not called .git): the plain-copy branch would
+						// answer has_worktrees or remove the folder behind git's back, and nothing
+						// here knows where its trash entry or delete marks would live. A copy whose
+						// commondir names a repository that does not register it is no worktree and
+						// goes on as before.
+						if unreadable || filepath.Base(common) == ".git" {
+							httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+								"could not tell again what this worktree is, so it was left as it is; try again in a moment")
+						} else {
+							httpx.WriteErr(w, http.StatusConflict, "delete_failed",
+								"this worktree belongs to a repository without a working copy of its own (a bare repository or a separate git directory), so it was left as it is; remove it with `git worktree remove` in that repository")
+						}
+						return
+					}
 				}
 				end = decideDeleteRepo(w, r, dir, parent, linked)
 			})
