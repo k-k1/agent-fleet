@@ -2,6 +2,7 @@ package spacex
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -316,7 +317,7 @@ func TestSyncAfterADeleteDoesNotRecordTheSpaceAgain(t *testing.T) {
 	if err := moveOutPath(sp.Folder, filepath.Join(home, "trash-entry")); err != nil {
 		t.Fatal(err)
 	}
-	syncRecord(rows)
+	syncRecord(rows, nil)
 	if _, ok := recorded(sp.Folder); ok {
 		t.Fatal("a stale list recorded the deleted space again")
 	}
@@ -645,5 +646,340 @@ func TestRepairOfANameLookupDrops(t *testing.T) {
 	_ = os.Remove(filepath.Join(dir, MarkerFile))
 	if FolderOf(dir) != "old-abcdef" {
 		t.Fatal("the space whose name Lookup drops was not restored")
+	}
+}
+
+// captureRecordLog collects what noteRecordFailure logs and starts its throttle afresh, on a clock
+// the test moves.
+func captureRecordLog(t *testing.T) (lines *[]string, now *time.Time) {
+	t.Helper()
+	lines, now = new([]string), new(time.Time)
+	*now = time.Now()
+	oldLogf, oldNow := recordLogf, recordNow
+	recordLogf = func(format string, args ...any) { *lines = append(*lines, fmt.Sprintf(format, args...)) }
+	recordNow = func() time.Time { return *now }
+	recordWarn.mu.Lock()
+	recordWarn.last = nil
+	recordWarn.mu.Unlock()
+	t.Cleanup(func() { recordLogf, recordNow = oldLogf, oldNow })
+	return lines, now
+}
+
+// blockRecordWrites makes the state dir read-only, so the record can be read but not replaced.
+func blockRecordWrites(t *testing.T) {
+	t.Helper()
+	dir := filepath.Dir(recordPath())
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if f, err := os.CreateTemp(dir, ".probe-*"); err == nil {
+		f.Close()
+		os.Remove(f.Name())
+		t.Skip("the state dir is writable despite its mode (running as root?)")
+	}
+}
+
+// A record write that fails is logged (it used to vanish), once per failure and not once per
+// operation or poll, and again after the interval.
+func TestFailedRecordWriteIsLogged(t *testing.T) {
+	home := withHome(t)
+	sp, err := Create("Draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, now := captureRecordLog(t)
+	blockRecordWrites(t)
+
+	// Rename's write and the list's resync fail the same way, in turn: one line.
+	for _, name := range []string{"Final", "Final 2"} {
+		if _, err := Rename(sp.Folder, name); err != nil {
+			t.Fatal(err) // the rename itself still succeeds: the marker is what decides
+		}
+		if _, err := List(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(*lines) != 1 || !strings.Contains((*lines)[0], "spaces record: remember: ") || strings.Contains((*lines)[0], home) {
+		t.Fatalf("log after four failed record writes = %q, want one line without a path", *lines)
+	}
+	*now = now.Add(recordWarnEvery + time.Second)
+	if _, err := List(); err != nil {
+		t.Fatal(err)
+	}
+	if len(*lines) != 2 {
+		t.Fatalf("log after the interval = %q, want the failure again", *lines)
+	}
+}
+
+// A record that cannot be published (a directory sits where spaces.json goes) fails in the rename,
+// whose error names the temporary file: it is still one line, without the path.
+func TestFailedRecordPublishIsLoggedOnceWithoutPaths(t *testing.T) {
+	home := withHome(t)
+	sp, err := Create("Draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(recordPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(recordPath(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lines, _ := captureRecordLog(t)
+	for i := 0; i < 3; i++ {
+		if _, err := Rename(sp.Folder, fmt.Sprintf("Name %d", i)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := List(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(*lines) != 1 || strings.Contains((*lines)[0], home) || !strings.HasPrefix((*lines)[0], "spaces record: remember: rename: ") {
+		t.Fatalf("log = %q, want one line from the failed rename, without a path", *lines)
+	}
+}
+
+// A write that succeeds logs nothing.
+func TestRecordWriteThatWorksLogsNothing(t *testing.T) {
+	withHome(t)
+	lines, _ := captureRecordLog(t)
+	sp, err := Create("Draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rename(sp.Folder, "Final"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := List(); err != nil {
+		t.Fatal(err)
+	}
+	if len(*lines) != 0 {
+		t.Fatalf("logged %q", *lines)
+	}
+}
+
+// An entry whose folder is gone is dropped by the next list, and the entries of folders that are
+// still there are kept (also those the list does not show: a folder replaced by another entry).
+func TestListSweepsEntriesOfGoneFolders(t *testing.T) {
+	home := withHome(t)
+	gone, _ := Create("Gone")
+	kept, _ := Create("Kept")
+	replaced, _ := Create("Replaced")
+	if err := os.RemoveAll(gone.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replaced.Dir, filepath.Join(home, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(replaced.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := List(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := recorded(gone.Folder); ok {
+		t.Error("the entry of a folder that is gone was kept")
+	}
+	for _, f := range []string{kept.Folder, replaced.Folder} {
+		if _, ok := recorded(f); !ok {
+			t.Errorf("the entry of %s was dropped though its folder is there", f)
+		}
+	}
+}
+
+// A ~/spaces that shows nothing says nothing about its folders: a volume it links into that is not
+// mounted (an empty directory in its place), or one that vanishes between the list reading it and
+// the sync, must not make the list forget every space.
+func TestListKeepsEntriesWhileRootShowsNothing(t *testing.T) {
+	home := withHome(t)
+	sp, _ := Create("Draft")
+	away := filepath.Join(home, "away")
+	if err := os.Rename(Root(), away); err != nil {
+		t.Fatal(err)
+	}
+	syncRecord(nil, nil)                            // ~/spaces vanishing after List read it
+	if err := os.Mkdir(Root(), 0o755); err != nil { // the mount point under an unmounted volume
+		t.Fatal(err)
+	}
+	if list, err := List(); err != nil || len(list) != 0 {
+		t.Fatalf("List = %v, %v", list, err)
+	}
+	if _, ok := recorded(sp.Folder); !ok {
+		t.Fatal("the entry was swept while ~/spaces showed nothing")
+	}
+	if err := os.Remove(Root()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(away, Root()); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(sp.Dir, MarkerFile))
+	if _, ok := Lookup(sp.Folder); !ok {
+		t.Fatal("the space is not restored once ~/spaces is back")
+	}
+}
+
+// ~/spaces going away in the middle of a list (the volume it links into is unmounted after one
+// space was read) leaves an empty mount point where the other, still recorded space was: its entry
+// stays, because the list had found its folder.
+func TestSweepKeepsWhatTheListFoundWhenRootGoesMidList(t *testing.T) {
+	home := withHome(t)
+	a, _ := Create("A")
+	b, _ := Create("B")
+	afterSyncRead = func() {
+		afterSyncRead = nil
+		if err := os.Rename(Root(), filepath.Join(home, "away")); err != nil {
+			t.Error(err)
+		}
+		if err := os.Mkdir(Root(), 0o755); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { afterSyncRead = nil })
+	syncRecord([]Space{a}, map[string]bool{a.Folder: true, b.Folder: true})
+	if _, ok := recorded(b.Folder); !ok {
+		t.Fatal("the entry of a space the list found was swept when ~/spaces went away")
+	}
+}
+
+// A different failure is logged at once even inside the interval of an earlier one; only the same
+// failure waits.
+func TestADifferentRecordFailureIsLoggedAtOnce(t *testing.T) {
+	lines, _ := captureRecordLog(t)
+	for _, err := range []error{syscall.ENOSPC, syscall.EIO, syscall.ENOSPC} {
+		noteRecordFailure("sync", err)
+	}
+	if len(*lines) != 2 || !strings.Contains((*lines)[0], "no space") || !strings.Contains((*lines)[1], "input/output") {
+		t.Fatalf("log = %q, want ENOSPC then EIO, the repeat suppressed", *lines)
+	}
+}
+
+// A record full of entries of gone folders refuses every later write, the list's resync included;
+// the sweep is what makes room again.
+func TestSweepFreesARecordAtItsBound(t *testing.T) {
+	withHome(t)
+	lines, _ := captureRecordLog(t)
+	// Fill the record with entries of folders that do not exist, up to a few dozen bytes short of
+	// the bound: less than the entry a new space takes.
+	size := func(m map[string]recordEntry) int {
+		b, _ := json.Marshal(recordFile{Spaces: m})
+		return len(b) + 1
+	}
+	if err := updateRecord(func(m map[string]recordEntry) bool {
+		for i := 0; ; i++ {
+			gap := recordMaxBytes - 60 - size(m)
+			if gap <= 0 {
+				return true
+			}
+			m[fmt.Sprintf("gone-%d", i)] = recordEntry{Name: strings.Repeat("x", min(max(gap-45, 1), 500_000))}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := Create("Draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := recorded(sp.Folder); ok || len(*lines) == 0 {
+		t.Fatalf("the full record took a new entry (logged %q)", *lines)
+	}
+	if _, err := List(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := recorded(sp.Folder); !ok {
+		t.Fatal("the list did not make room for the space")
+	}
+	if _, ok := recorded("gone-0"); ok {
+		t.Fatal("an entry of a gone folder is still there")
+	}
+}
+
+// ~/spaces moved behind a link: the real directories above its target, inside the browse root,
+// are held. A folder that merely contains a link, the link itself, ~/spaces' own target and the
+// browse root are not (the target is Protected's).
+func TestHoldsSpacesCoversTheRealAncestorsOfALinkedRoot(t *testing.T) {
+	home := withHome(t)
+	if _, err := Create("Draft"); err != nil {
+		t.Fatal(err)
+	}
+	data := filepath.Join(home, "data")
+	store := filepath.Join(data, "deeper", "store")
+	if err := os.MkdirAll(filepath.Dir(store), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(Root(), store); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(store, Root()); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(home, "other")
+	if err := os.Mkdir(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(store, filepath.Join(other, "link")); err != nil { // contains a link, holds nothing
+		t.Fatal(err)
+	}
+	if err := os.Symlink(data, filepath.Join(home, "data-alias")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(home, filepath.Join(other, "home-alias")); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]bool{
+		data:                                     true,
+		filepath.Join(data, "deeper"):            true,
+		filepath.Join(home, "data-alias/deeper"): true, // the same directory through a link above it
+		filepath.Join(data, "deeper") + "/":      true,
+		store:                                    false, // Protected's: it is the real ~/spaces
+		filepath.Join(home, "data-alias"):        false, // removing the link leaves data alone
+		other:                                    false,
+		filepath.Join(other, "link"):             false,
+		filepath.Join(data, "deeper", "elsewhere"): false,
+		home:               false, // the browse root itself is refused elsewhere
+		filepath.Dir(home): false, // above the browse root
+		"data":             false, // relative
+		"":                 false,
+	} {
+		if got := HoldsSpaces(p, home); got != want {
+			t.Errorf("HoldsSpaces(%q) = %v, want %v", p, got, want)
+		}
+	}
+	// Under another browse root the folders outside it are no one's to change here.
+	if HoldsSpaces(data, filepath.Join(data, "deeper")) {
+		t.Error("an ancestor above the boundary was held")
+	}
+}
+
+// A link to a file holds no spaces, so the folder above it stays the member's.
+func TestHoldsSpacesIgnoresALinkToAFile(t *testing.T) {
+	home := withHome(t)
+	data := filepath.Join(home, "data")
+	if err := os.Mkdir(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "store"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(data, "store"), Root()); err != nil {
+		t.Fatal(err)
+	}
+	if HoldsSpaces(data, home) {
+		t.Fatal("held a folder above a file")
+	}
+}
+
+// A ~/spaces that is a real directory has no ancestor to hold, and neither has a missing one.
+func TestHoldsSpacesIsFalseWithoutALink(t *testing.T) {
+	home := withHome(t)
+	if HoldsSpaces(home, home) || HoldsSpaces(filepath.Join(home, "x"), home) {
+		t.Fatal("held something with no ~/spaces")
+	}
+	if _, err := Create("Draft"); err != nil {
+		t.Fatal(err)
+	}
+	if HoldsSpaces(home, home) || HoldsSpaces(Root(), home) {
+		t.Fatal("held something though ~/spaces is a plain directory")
 	}
 }

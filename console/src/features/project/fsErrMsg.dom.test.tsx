@@ -9,6 +9,12 @@ describe("fsErrMsg", () => {
     expect(msg).not.toBe("server sentence");
   });
 
+  it("words the folder ~/spaces links into in the catalogue too", () => {
+    const msg = fsErrMsg({ code: "space_holder", message: "server sentence" });
+    expect(msg).toBe(t("err.space_holder"));
+    expect(msg).not.toBe("server sentence");
+  });
+
   it("keeps the server's message for every other refusal", () => {
     expect(fsErrMsg({ code: "denied", message: "this path is protected and cannot be changed" })).toBe(
       "this path is protected and cannot be changed",

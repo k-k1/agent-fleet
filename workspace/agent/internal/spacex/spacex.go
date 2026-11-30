@@ -404,7 +404,9 @@ func List() ([]Space, error) {
 		return nil, err
 	}
 	out := []Space{}
+	names := make(map[string]bool, len(ents))
 	for _, e := range ents {
+		names[e.Name()] = true
 		if !e.IsDir() {
 			continue
 		}
@@ -418,7 +420,7 @@ func List() ([]Space, error) {
 		}
 		return out[i].Folder < out[j].Folder
 	})
-	syncRecord(out)
+	syncRecord(out, names)
 	return out, nil
 }
 

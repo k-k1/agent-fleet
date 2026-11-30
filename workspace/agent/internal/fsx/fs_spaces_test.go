@@ -179,3 +179,92 @@ func TestSearchHidesOnlyTheSpaceMarker(t *testing.T) {
 		}
 	}
 }
+
+// ~/spaces moved behind a link (~/spaces -> ~/data/store): the real folders above its target
+// cannot be deleted or renamed either, since that takes every space with it. A folder that only
+// holds a link into the store, and a link to the folder, are the member's to change.
+func TestFolderHoldingLinkedSpacesCannotBeDeletedOrRenamed(t *testing.T) {
+	home, sp := withSpace(t)
+	data := filepath.Join(home, "data")
+	store := filepath.Join(data, "store")
+	if err := os.Mkdir(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(home, "spaces"), store); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(store, filepath.Join(home, "spaces")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, "other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(store, filepath.Join(home, "other", "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(data, filepath.Join(home, "data-alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"data"} {
+		rec := fsCall(HandleDelete, "/fs/delete?path="+p)
+		if rec.Code != http.StatusForbidden || errCode(t, rec.Body.Bytes()) != spaceHolderCode {
+			t.Errorf("delete %s = %d %s, want 403 %s", p, rec.Code, rec.Body.String(), spaceHolderCode)
+		}
+		rec = fsCall(HandleRename, "/fs/rename?from="+p+"&to=moved")
+		if rec.Code != http.StatusForbidden || errCode(t, rec.Body.Bytes()) != spaceHolderCode {
+			t.Errorf("rename %s = %d %s, want 403 %s", p, rec.Code, rec.Body.String(), spaceHolderCode)
+		}
+	}
+	// Renaming something onto it is refused too (it exists, so it would only 409; the guard comes first).
+	rec := fsCall(HandleRename, "/fs/rename?from=other&to=data")
+	if rec.Code != http.StatusForbidden || errCode(t, rec.Body.Bytes()) != spaceHolderCode {
+		t.Errorf("rename onto data = %d %s, want 403 %s", rec.Code, rec.Body.String(), spaceHolderCode)
+	}
+	if _, ok := spacex.Lookup(sp.Folder); !ok {
+		t.Fatal("the space is gone")
+	}
+	// The link to the folder and the folder that only holds a link go as before.
+	for _, p := range []string{"data-alias", "other"} {
+		rec := fsCall(HandleDelete, "/fs/delete?path="+p)
+		if rec.Code != http.StatusOK {
+			t.Errorf("delete %s = %d %s, want 200", p, rec.Code, rec.Body.String())
+		}
+	}
+	if _, err := os.Lstat(data); err != nil {
+		t.Fatalf("deleting the link removed the folder: %v", err)
+	}
+}
+
+// A rename between a protected entry and a folder holding the spaces answers the older code, which
+// names what is protected.
+func TestRenameBetweenProtectedAndHolderKeepsTheOlderCode(t *testing.T) {
+	home, _ := withSpace(t)
+	data := filepath.Join(home, "data")
+	if err := os.Mkdir(data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(home, "spaces"), filepath.Join(data, "store")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(data, "store"), filepath.Join(home, "spaces")); err != nil {
+		t.Fatal(err)
+	}
+	rec := fsCall(HandleRename, "/fs/rename?from=data&to=spaces")
+	if rec.Code != http.StatusForbidden || errCode(t, rec.Body.Bytes()) != spaceProtectedCode {
+		t.Fatalf("rename data -> spaces = %d %s, want 403 %s", rec.Code, rec.Body.String(), spaceProtectedCode)
+	}
+}
+
+// A browse root above home: home holds ~/spaces (a plain directory) and is refused too, with the
+// holder code; with the browse root at home, home is the root and is refused as always.
+func TestHomeBelowAWiderBrowseRootHoldsTheSpaces(t *testing.T) {
+	home, _ := withSpace(t)
+	t.Setenv("AF_BROWSE_ROOT", filepath.Dir(home))
+	rec := fsCall(HandleDelete, "/fs/delete?path="+filepath.Base(home))
+	if rec.Code != http.StatusForbidden || errCode(t, rec.Body.Bytes()) != spaceHolderCode {
+		t.Fatalf("delete home = %d %s, want 403 %s", rec.Code, rec.Body.String(), spaceHolderCode)
+	}
+	if _, err := os.Lstat(filepath.Join(home, "spaces")); err != nil {
+		t.Fatal(err)
+	}
+}

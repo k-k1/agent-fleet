@@ -217,6 +217,34 @@ const (
 	spaceProtectedMsg  = "this is a space's folder or its marker file; delete the space from Spaces in the Console instead"
 )
 
+// spaceHolderCode / spaceHolderMsg refuse deleting or renaming a real folder that contains where
+// ~/spaces really is (spacex.HoldsSpaces): a folder above the target of a linked ~/spaces, or home
+// under a wider browse root. The Console words the code (err.space_holder).
+const (
+	spaceHolderCode = "space_holder"
+	spaceHolderMsg  = "this folder contains the place where ~/spaces keeps the spaces, so deleting or renaming it would take them with it"
+)
+
+// refuseSpaceChange answers 403 and true when deleting or renaming one of the entries at targets (or
+// putting something onto it) would break a space: ~/spaces itself, a space's folder or marker, or
+// a real folder that contains where ~/spaces really is. Every path is checked for the first kind
+// before any for the second, so a rename between the two answers the older code.
+func refuseSpaceChange(w http.ResponseWriter, targets ...string) bool {
+	for _, p := range targets {
+		if spacex.Protected(p) {
+			httpx.WriteErr(w, http.StatusForbidden, spaceProtectedCode, spaceProtectedMsg)
+			return true
+		}
+	}
+	for _, p := range targets {
+		if spacex.HoldsSpaces(p, BrowseRoot()) {
+			httpx.WriteErr(w, http.StatusForbidden, spaceHolderCode, spaceHolderMsg)
+			return true
+		}
+	}
+	return false
+}
+
 // SafeBrowsePath resolves a query path to an absolute file the browser may serve, plus a
 // display path. Two forms are accepted:
 //   - browse-root-relative (no leading slash): the form the Console's file tree and FileView
@@ -753,8 +781,7 @@ func HandleRename(w http.ResponseWriter, r *http.Request) {
 	}
 	// The destination too: renaming a folder onto the marker's place while the marker is missing
 	// would leave a directory there that the repair never replaces.
-	if spacex.Protected(srcFull) || spacex.Protected(dstFull) {
-		httpx.WriteErr(w, http.StatusForbidden, spaceProtectedCode, spaceProtectedMsg)
+	if refuseSpaceChange(w, srcFull, dstFull) {
 		return
 	}
 	if _, err := os.Stat(srcFull); err != nil {
@@ -784,8 +811,7 @@ func HandleDelete(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusForbidden, "denied", writeRefusedMsg)
 		return
 	}
-	if spacex.Protected(full) {
-		httpx.WriteErr(w, http.StatusForbidden, spaceProtectedCode, spaceProtectedMsg)
+	if refuseSpaceChange(w, full) {
 		return
 	}
 	if _, err := os.Stat(full); err != nil {
