@@ -81,7 +81,9 @@ var (
 	prFeedbackBBLookup = func(keys []branchpr.Key, now time.Time) map[branchpr.Key]*branchpr.PR {
 		return lookupBitbucketPRs(keys, now)
 	}
-	prFeedbackPut = notice.PutOnce
+	prFeedbackPeek   = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionPRs.Peek(keys) }
+	prFeedbackBBPeek = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionBBPRs.Peek(keys) }
+	prFeedbackPut    = notice.PutOnce
 	// prObserveHeldLinks reports whether held PR links are observed while PR notices are off. It
 	// answers false until the owner chooses between always and only once the work-item board has
 	// been opened (ADR 0143, open question 4); either answer sets it here.
@@ -124,9 +126,6 @@ type prWatched struct {
 	key      branchpr.Key
 	holders  []prHolder
 	pr       *branchpr.PR
-	// fresh: pr is this tick's answer. A PR placed only from the answer to an earlier tick's ask
-	// keeps its built-ins, but is neither observed nor recorded again from that old answer.
-	fresh bool
 }
 
 // owner picks the holder feedback is for: a session not archived over one that is (whoever
@@ -232,11 +231,7 @@ var prLinkReads = struct {
 	// that is recorded on it, so one failed write does not cost another prClosedRecheck. Dropped
 	// once the link is no longer closed, so the next close starts from a first sight.
 	closedDone map[string]time.Time // prLinkReadID
-	// answers is the last answer to each PR asked by number. A PR nobody asked this tick keeps
-	// its built-ins from it: a built-in missing from one sweep is retired, and a notice it still
-	// owed the owner session would go with it.
-	answers map[prAnswerKey]*branchpr.PR
-}{asked: map[string]time.Time{}, closedDone: map[string]time.Time{}, answers: map[prAnswerKey]*branchpr.PR{}}
+}{asked: map[string]time.Time{}, closedDone: map[string]time.Time{}}
 
 // prLinkReadID keys one session's hold on one link in prLinkReads.
 func prLinkReadID(name string, l session.WorkItemLink) string {
@@ -301,9 +296,11 @@ func pickHeldPRLinks(name string, links []session.WorkItemLink, now time.Time, s
 	return out
 }
 
-// collectPRFeedback gathers every PR the sessions hold and reads from the caches the ones this tick
-// asks about (pickHeldPRLinks). An open held link left out of this tick's asks is placed from its
-// last answer, not fresh; a PR no read has answered yet is left out until a later tick. With
+// collectPRFeedback gathers every PR the sessions hold and reads each from the caches: asked (so a
+// stale answer is refreshed) for the links of this tick's turn (pickHeldPRLinks) and the branch
+// PRs, peeked for the rest, which keeps every held PR's built-ins in each sweep at no API cost (a
+// built-in missing from one sweep is retired, with any notice it still owed the owner session). A
+// PR no read has answered yet is left out until a later tick. With
 // branches false (observing only) the branch PRs are not asked: they serve the notices alone, as
 // the list records their state.
 func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*prWatched {
@@ -394,10 +391,53 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	if k := ask["bitbucket"]; len(k) > 0 {
 		got["bitbucket"] = prFeedbackBBLookup(k, now)
 	}
-	// settled is this tick's answer for each PR, whichever ask brought it (a number in any
-	// spelling of its key, or a session's branch).
+	// The links this tick did not ask are read without asking: the cache entry each one made on
+	// an earlier ask, which every other read of the same PR keeps current, and which goes when
+	// the cache drops it (a removed connection).
+	peek := map[string][]branchpr.Key{}
+	for _, n := range numbers {
+		if !n.asked {
+			peek[n.provider] = append(peek[n.provider], n.key)
+		}
+	}
+	peeked := map[string]map[branchpr.Key]*branchpr.PR{}
+	if k := peek["github"]; len(k) > 0 {
+		peeked["github"] = prFeedbackPeek(k)
+	}
+	if k := peek["bitbucket"]; len(k) > 0 {
+		peeked["bitbucket"] = prFeedbackBBPeek(k)
+	}
+	// One answer per PR (provider, repository in any case, number), settled before any holder is
+	// placed, so neither whose turn asked it nor which session's branch brought it decides who
+	// owns it. A PR no read answers leaves the watch, as it always has.
 	settled := map[prAnswerKey]*branchpr.PR{}
-	place := func(provider string, pr *branchpr.PR, h prHolder, fresh bool) {
+	settle := func(provider string, pr *branchpr.PR) {
+		if pr == nil || pr.Number <= 0 {
+			return
+		}
+		p, linkKey, ok := prLinkKey(pr)
+		if !ok || p != provider {
+			return
+		}
+		if key, ok := prKeyOfLink(linkKey); ok {
+			if ak := prPRKey(p, key); settled[ak] == nil {
+				settled[ak] = pr
+			}
+		}
+	}
+	for _, b := range onBranch {
+		settle(b.ask.provider, got[b.ask.provider][b.ask.key])
+	}
+	for _, n := range numbers {
+		answers := got
+		if !n.asked {
+			answers = peeked
+		}
+		if pr := answers[n.provider][n.key]; pr != nil && pr.Number == n.key.Number {
+			settle(n.provider, pr)
+		}
+	}
+	place := func(provider string, pr *branchpr.PR, h prHolder) {
 		p, linkKey, ok := prLinkKey(pr)
 		if !ok || p != provider {
 			return
@@ -407,8 +447,8 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 			return
 		}
 		add(provider, linkKey, key, h)
-		if w := byID[provider+":"+linkKey]; w.pr == nil || (fresh && !w.fresh) {
-			w.pr, w.fresh = pr, fresh
+		if w := byID[provider+":"+linkKey]; w.pr == nil {
+			w.pr = settled[prPRKey(provider, key)]
 		}
 	}
 	for _, b := range onBranch {
@@ -433,43 +473,10 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		if !prFeedbackOwns(role) {
 			continue
 		}
-		place(b.ask.provider, pr, prHolder{name: b.name, role: role, at: at, viaBranch: true}, true)
-		if key, ok := prKeyOfLink(k); ok {
-			if ak := prPRKey(p, key); settled[ak] == nil {
-				settled[ak] = pr
-			}
-		}
+		place(b.ask.provider, pr, prHolder{name: b.name, role: role, at: at, viaBranch: true})
 	}
-	// One answer per PR, settled before any holder is placed, so which holder's turn asked it
-	// does not decide who owns it: this tick's answer when any ask brought one; nothing when it was
-	// asked and no ask brought one (the cache dropped the PR, as on a lost connection, and the PR
-	// leaves the watch as it always has); the remembered answer only when nobody asked.
-	askedPR := map[prAnswerKey]bool{}
 	for _, n := range numbers {
-		if !n.asked {
-			continue
-		}
-		ak := prPRKey(n.provider, n.key)
-		askedPR[ak] = true
-		if pr := got[n.provider][n.key]; pr != nil && pr.Number == n.key.Number && settled[ak] == nil {
-			settled[ak] = pr
-		}
-	}
-	for ak := range askedPR {
-		if pr := settled[ak]; pr != nil {
-			prLinkReads.answers[ak] = pr
-		} else {
-			delete(prLinkReads.answers, ak)
-		}
-	}
-	for ak, pr := range settled {
-		prLinkReads.answers[ak] = pr
-	}
-	remembered := map[prAnswerKey]bool{}
-	for _, n := range numbers {
-		ak := prPRKey(n.provider, n.key)
-		remembered[ak] = true
-		pr, fresh := settled[ak], settled[ak] != nil
+		pr := settled[prPRKey(n.provider, n.key)]
 		if n.link.State == "closed" {
 			id := prLinkReadID(n.name, n.link)
 			switch {
@@ -481,22 +488,14 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 					prLinkReads.closedDone[id] = now
 				}
 			}
-			// A closed link resting this tick joins only on news of a reopen another ask brought,
-			// so its holder still counts as an owner; a remembered answer makes no built-in for it.
+			// A closed link resting this tick joins only on news of a reopen, so its holder still
+			// counts as an owner of the reopened PR.
 			if !n.asked && (pr == nil || (pr.State != "open" && pr.State != "draft")) {
 				continue
 			}
 		}
-		if !fresh && !askedPR[ak] {
-			pr = prLinkReads.answers[ak]
-		}
-		if pr != nil && pr.Number == n.key.Number {
-			place(n.provider, pr, prHolder{name: n.name, role: n.link.Role, at: n.link.At, archived: n.archived}, fresh)
-		}
-	}
-	for ak := range prLinkReads.answers {
-		if !remembered[ak] {
-			delete(prLinkReads.answers, ak)
+		if pr != nil {
+			place(n.provider, pr, prHolder{name: n.name, role: n.link.Role, at: n.link.At, archived: n.archived})
 		}
 	}
 	out := make([]*prWatched, 0, len(order))
@@ -729,9 +728,6 @@ func prFeedbackTick(now time.Time) {
 	e.SyncBuiltins(prFeedbackReviewPurpose, review)
 	e.SyncBuiltins(prFeedbackConflictPurpose, conflict)
 	for _, w := range watched {
-		if !w.fresh {
-			continue // an earlier answer, already observed
-		}
 		subject, pr := prSubject(w.provider, w.linkKey), w.pr
 		e.ObserveBuiltin(subject, func(cur json.RawMessage) ([]watch.Event, json.RawMessage, bool) {
 			return watch.PRConditions(subject, pr, cur, now)
@@ -816,9 +812,6 @@ func startSessionInProcess(name string) error {
 // nothing. A holder on the PR's branch is left to recordBranchPRs, which reads the same answer.
 func recordWatchedLinkStates(watched []*prWatched) {
 	for _, w := range watched {
-		if !w.fresh {
-			continue
-		}
 		state := prLinkState(w.pr)
 		facts := prLinkFacts(w.pr)
 		for _, h := range w.holders {

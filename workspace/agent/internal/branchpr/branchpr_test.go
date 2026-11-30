@@ -163,6 +163,30 @@ func TestLookupNeverWaitsAndBatchesOneCall(t *testing.T) {
 	}
 }
 
+func TestPeekAnswersWithoutAskingOrRefreshing(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusOK, nil)
+	c := newTestCache(srv.URL, "tok")
+	keys := []Key{{Repo: "o/r", Branch: "a"}}
+	if got := c.Peek(keys); len(got) != 0 || calls.Load() != 0 {
+		t.Fatalf("Peek = %v, calls %d: a key never looked up answers nothing and asks nothing", got, calls.Load())
+	}
+	now := time.Now()
+	c.Lookup(keys, now)
+	if got := c.Peek(keys); got[keys[0]] == nil {
+		t.Fatalf("Peek = %v, want the answer Lookup stored", got)
+	}
+	// Stale, and peeked: nothing is asked.
+	if c.Peek(keys); calls.Load() != 1 {
+		t.Fatalf("calls = %d, want Peek to start no refresh", calls.Load())
+	}
+	asked := c.entries[keys[0]].asked
+	c.Peek(keys)
+	if !c.entries[keys[0]].asked.Equal(asked) {
+		t.Error("Peek counted the key as asked")
+	}
+}
+
 func TestLookupHoldsOffAfterTheRateLimit(t *testing.T) {
 	var calls atomic.Int32
 	srv := server(t, &calls, http.StatusForbidden, map[string]string{"Retry-After": "600"})

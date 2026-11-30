@@ -45,11 +45,14 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 		ready: map[string]bool{}, once: map[string]bool{}, now: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)}
 	oe, ol, ob, oa, or, obz, oi, os, op, oen, oo := prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive,
 		watchReady, watchBusy, watchInject, watchStart, prFeedbackPut, prFeedbackEngine, prObserveHeldLinks
+	opk, opb := prFeedbackPeek, prFeedbackBBPeek
 	resetPRLinkReads()
+	looked := map[branchpr.Key]bool{} // the cache has an entry only for a key once looked up
 	lookup := func(keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
 		f.asked = append(f.asked, keys)
 		out := map[branchpr.Key]*branchpr.PR{}
 		for _, k := range keys {
+			looked[k] = true
 			if pr := f.prs[k]; pr != nil {
 				out[k] = pr
 			}
@@ -59,6 +62,16 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 	prFeedbackEnabled = func() bool { return f.on }
 	prObserveHeldLinks = func() bool { return f.observe }
 	prFeedbackLookup, prFeedbackBBLookup = lookup, lookup
+	peek := func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR {
+		out := map[branchpr.Key]*branchpr.PR{}
+		for _, k := range keys {
+			if pr := f.prs[k]; pr != nil && looked[k] {
+				out[k] = pr
+			}
+		}
+		return out
+	}
+	prFeedbackPeek, prFeedbackBBPeek = peek, peek
 	watchAlive = func(m session.Meta) bool { return f.alive[m.Name] }
 	watchReady = func(m session.Meta) bool { return f.ready[m.Name] }
 	watchBusy = func(session.Meta) bool { return false }
@@ -84,6 +97,7 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 	t.Cleanup(func() {
 		prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive, watchReady, watchBusy,
 			watchInject, watchStart, prFeedbackPut, prFeedbackEngine, prObserveHeldLinks = oe, ol, ob, oa, or, obz, oi, os, op, oen, oo
+		prFeedbackPeek, prFeedbackBBPeek = opk, opb
 		resetPRLinkReads()
 		prFeedbackBranch.Range(func(k, _ any) bool { prFeedbackBranch.Delete(k); return true })
 		prLegacyOnce, prLegacyRecords = sync.Once{}, nil
@@ -91,13 +105,12 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 	return f
 }
 
-// resetPRLinkReads forgets the rotation and the remembered answers, as a new process starts with.
+// resetPRLinkReads forgets the rotation and the closed rechecks, as a new process starts with.
 func resetPRLinkReads() {
 	prLinkReads.Lock()
 	defer prLinkReads.Unlock()
 	clear(prLinkReads.asked)
 	clear(prLinkReads.closedDone)
-	clear(prLinkReads.answers)
 }
 
 // restart is an Agent restart: the engine and its sink start over from what is on disk.

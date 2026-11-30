@@ -206,8 +206,9 @@ func TestPRFeedbackRotationKeepsWhatABuiltinOwes(t *testing.T) {
 
 // asyncCache makes the fixture's lookup behave as branchpr's: Lookup answers what an earlier
 // refresh stored, and starts a refresh of what it was asked that lands after the call, stamped with
-// the time it was sent. skip > 0 drops that many refreshes, as one already in flight makes Lookup
-// do.
+// the time it was sent, and handed to the PR's number entry too when a branch read it; Peek
+// answers what is stored. skip > 0 drops that many refreshes, as one already in flight makes
+// Lookup do. wipe drops every answer, as a removed connection does.
 type asyncCache struct {
 	f     *feedbackFixture
 	have  map[branchpr.Key]*branchpr.PR
@@ -235,15 +236,30 @@ func (f *feedbackFixture) async() *asyncCache {
 				cp := *pr
 				cp.ObservedAt = now
 				c.have[k] = &cp
+				if nk := (branchpr.Key{Repo: k.Repo, Number: pr.Number}); k.Branch != "" && c.have[nk] != nil {
+					c.have[nk] = &cp
+				}
 			} else {
 				delete(c.have, k) // the provider no longer answers it
 			}
 		}
 		return out
 	}
+	peek := func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR {
+		out := map[branchpr.Key]*branchpr.PR{}
+		for _, k := range keys {
+			if pr := c.have[k]; pr != nil {
+				out[k] = pr
+			}
+		}
+		return out
+	}
 	prFeedbackLookup, prFeedbackBBLookup = lookup, lookup
+	prFeedbackPeek, prFeedbackBBPeek = peek, peek
 	return c
 }
+
+func (c *asyncCache) wipe() { clear(c.have) }
 
 // A PR two sessions hold is owned by the stronger holder even on the tick its first answer arrives
 // through the weaker holder's ask alone.
@@ -262,8 +278,8 @@ func TestPRFeedbackOwnerDoesNotDependOnWhoseTurnAsked(t *testing.T) {
 		if w.key.Number != 5 {
 			continue
 		}
-		if o := w.owner(); o.name != "a" || !w.fresh {
-			t.Fatalf("owner %q (fresh %v, holders %+v), want a, the creator", o.name, w.fresh, w.holders)
+		if o := w.owner(); o.name != "a" {
+			t.Fatalf("owner %q (holders %+v), want a, the creator", o.name, w.holders)
 		}
 		return
 	}
@@ -311,15 +327,15 @@ func TestPRObservationClosedRecheckWaitsForAFreshAnswer(t *testing.T) {
 	}
 }
 
-// ownerOf is who owns PR #n of what one collect sees, and whether that answer is this tick's.
-func ownerOf(t *testing.T, now time.Time, n int) (string, bool) {
+// ownerOf is who owns PR #n of what one collect sees, and the state it was seen in.
+func ownerOf(t *testing.T, now time.Time, n int) (owner, state string) {
 	t.Helper()
 	for _, w := range collectPRFeedback(session.ListMetas(), now, true) {
 		if w.key.Number == n {
-			return w.owner().name, w.fresh
+			return w.owner().name, w.pr.State
 		}
 	}
-	return "", false
+	return "", ""
 }
 
 // The answer is shared by every spelling of a PR's key, and by an answer that came through a
@@ -348,8 +364,8 @@ func TestPRFeedbackOwnerSharesAnswersAcrossKeySpellingsAndBranches(t *testing.T)
 				rememberBranchAsk("b", "github", bk)
 			}
 			ownerOf(t, f.now, 5)
-			if o, fresh := ownerOf(t, f.now.Add(time.Minute), 5); o != "a" || !fresh {
-				t.Fatalf("owner %q (fresh %v), want a, the creator", o, fresh)
+			if o, _ := ownerOf(t, f.now.Add(time.Minute), 5); o != "a" {
+				t.Fatalf("owner %q, want a, the creator", o)
 			}
 		})
 	}
@@ -373,7 +389,7 @@ func TestPRFeedbackReopenSeenByOneHolderReachesTheOthers(t *testing.T) {
 	ownerOf(t, f.now.Add(5*time.Minute), 5) // a's first sight: a's recheck falls due 5 minutes after b's
 	pr.State = "open"
 	for m := 30; m < 35; m++ {
-		if o, fresh := ownerOf(t, f.now.Add(time.Duration(m)*time.Minute), 5); fresh {
+		if o, state := ownerOf(t, f.now.Add(time.Duration(m)*time.Minute), 5); state == "open" {
 			if o != "a" {
 				t.Fatalf("owner %q at minute %d, want a: the reopen b's recheck saw holds for a too", o, m)
 			}
@@ -450,5 +466,57 @@ func TestPRObservationEachCloseRestsFromItsOwnStart(t *testing.T) {
 	f.ticks(3)
 	if len(f.asked) == 0 {
 		t.Fatal("not rechecked after the rest")
+	}
+}
+
+// A held PR outside this tick's asks follows what other reads of it keep current: a success that
+// only another session's branch read brought clears the CI failure still owed to its owner.
+func TestPRFeedbackPRLeftOutOfTheTurnFollowsOtherReads(t *testing.T) {
+	f := newFeedbackFixture(t)
+	f.async()
+	dir := t.TempDir()
+	var links []session.WorkItemLink
+	for n := 1; n <= 50; n++ {
+		links = append(links, prLink(n, session.LinkCreated, "2026-11-01T00:00:"+pad2(51-n)+"Z"))
+		f.pr(n, "h"+itoa(n))
+	}
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: dir, Links: links})
+	f.alive["a"] = true
+	// b is a's child on a's copy, on #5's branch: it watches, so it never owns #5.
+	session.WriteMeta(session.Meta{Name: "b", Kind: session.KindClaude, Dir: dir, OriginSession: "a"})
+	f.alive["b"], f.ready["b"] = true, true
+	bk := branchpr.Key{Repo: "o/r", Branch: "feature/x"}
+	pr := f.prs[branchpr.Key{Repo: "o/r", Number: 5}]
+	f.prs[bk] = pr
+	rememberBranchAsk("b", "github", bk)
+	failing(pr, "unit")
+	f.ticks(11) // a asks #5 on ticks 0 and 10 (50 links, 5 a tick): observed failing while a is busy
+	pr.Checks, pr.FailingChecks = "success", nil
+	f.ready["a"] = true
+	f.ticks(6) // only b's branch asks #5 now
+	if len(f.sent) != 0 {
+		t.Fatalf("sent %v: a failure the PR no longer has was told", f.sent)
+	}
+}
+
+// A removed connection drops a held PR at once, even one outside this tick's asks.
+func TestPRFeedbackDropsAPRLeftOutOfTheTurnWhenTheCacheIsWiped(t *testing.T) {
+	f := newFeedbackFixture(t)
+	c := f.async()
+	var links []session.WorkItemLink
+	for n := 1; n <= 50; n++ {
+		links = append(links, prLink(n, session.LinkCreated, "2026-11-01T00:00:"+pad2(51-n)+"Z"))
+		f.pr(n, "h"+itoa(n))
+	}
+	f.session("a", links...)
+	failing(f.prs[branchpr.Key{Repo: "o/r", Number: 5}], "unit")
+	f.ready["a"] = false
+	f.ticks(11) // a asks #5 on ticks 0 and 10: observed failing while a is busy
+	c.wipe()
+	clear(f.prs)
+	f.ready["a"] = true
+	f.ticks(6) // #5 is not asked again before tick 20
+	if len(f.sent) != 0 {
+		t.Fatalf("sent %v: a CI failure of a PR the cache dropped was told", f.sent)
 	}
 }

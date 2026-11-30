@@ -457,7 +457,7 @@ func TestRecordWatchedLinkStatesKeepsTheFactsOfAHeldPR(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: "wf2", Dir: "/wt/wf2", Kind: session.KindClaude,
 		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: session.LinkWorking, State: "open"}}})
 	at := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
-	w := &prWatched{provider: "github", linkKey: "o/r#7", fresh: true,
+	w := &prWatched{provider: "github", linkKey: "o/r#7",
 		holders: []prHolder{{name: "wf1", role: session.LinkCreated}, {name: "wf2", role: session.LinkWorking, viaBranch: true}},
 		pr:      &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", Checks: "pending", ObservedAt: at}}
 	recordWatchedLinkStates([]*prWatched{w})
@@ -498,7 +498,7 @@ func TestRecordWatchedLinkStatesHoldsTheReadWhileItsNoticeFails(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: "nf1", Dir: "/wt/nf", Kind: session.KindClaude,
 		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: session.LinkCreated, State: "open", Facts: before}}})
 	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", Checks: "success", ObservedAt: t0.Add(time.Minute)}
-	w := &prWatched{provider: "github", linkKey: "o/r#7", holders: []prHolder{{name: "nf1", role: session.LinkCreated}}, pr: merged, fresh: true}
+	w := &prWatched{provider: "github", linkKey: "o/r#7", holders: []prHolder{{name: "nf1", role: session.LinkCreated}}, pr: merged}
 
 	recordWatchedLinkStates([]*prWatched{w})
 	m, _ := session.ReadMeta("nf1")

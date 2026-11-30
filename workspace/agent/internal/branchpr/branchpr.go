@@ -254,6 +254,22 @@ func New(token func() (string, error)) *Cache {
 	return c
 }
 
+// Peek returns what is known for keys right now, as Lookup does, but neither counts them as asked
+// nor starts a refresh: a caller that asks about a key only in turn still reads what every other
+// read of the same PR keeps current (storeLocked), at no cost to the provider. A key no Lookup
+// has made, or one forgotten, answers nothing.
+func (c *Cache) Peek(keys []Key) map[Key]*PR {
+	out := map[Key]*PR{}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, k := range keys {
+		if e := c.entries[k]; e != nil && e.pr != nil {
+			out[k] = e.pr
+		}
+	}
+	return out
+}
+
 // Lookup returns what is known for keys right now and starts one background refresh for the
 // ones that are missing or stale. It never waits on the network.
 func (c *Cache) Lookup(keys []Key, now time.Time) map[Key]*PR {
