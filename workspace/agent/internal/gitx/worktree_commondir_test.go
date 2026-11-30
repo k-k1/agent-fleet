@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// linkedCommonDir is the file-only half of the repo list's rule: a worktree of a bare repository or
+// linkedGitDirs is the file-only half of the repo list's rule: a worktree of a bare repository or
 // of a --separate-git-dir copy is linked whatever its common directory is called, and a main copy,
 // a bare repository itself and a plain folder are not. The delete uses it to refuse a worktree the
 // git-dir substring rule of IsLinkedWorktree misses.
@@ -58,9 +58,9 @@ func TestLinkedCommonDir(t *testing.T) {
 		{"bare repository", bare, ""},
 		{"plain folder", root, ""},
 	} {
-		got, linked := linkedCommonDir(tc.dir)
+		_, got, linked := linkedGitDirs(tc.dir)
 		if linked != (tc.common != "") || got != tc.common {
-			t.Errorf("%s: linkedCommonDir = %q, %v, want %q", tc.name, got, linked, tc.common)
+			t.Errorf("%s: linkedGitDirs = %q, %v, want %q", tc.name, got, linked, tc.common)
 		}
 	}
 	// What the substring rule misses is exactly what the delete refuses.

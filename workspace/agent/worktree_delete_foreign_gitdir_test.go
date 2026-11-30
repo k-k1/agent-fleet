@@ -139,3 +139,87 @@ func TestDeleteAndRestoreAWorktreeOfABareRepositoryCalledDotGit(t *testing.T) {
 		t.Fatalf("the worktree's AI session did not come back from the shelf: meta=%+v ok=%v", m, ok)
 	}
 }
+
+// A link to a worktree of such a repository is removed as the link alone, as before; the worktree
+// it points at, its uncommitted file, its registration and its session stay. The direct delete of
+// the same worktree is the refusal.
+func TestDeleteOfALinkToAWorktreeWithoutAWorkingCopyRemovesOnlyTheLink(t *testing.T) {
+	home, srv := foreignGitDirEnv(t)
+	seed := filepath.Join(home, "seed")
+	gitInit(t, seed)
+	bare := filepath.Join(home, "store", "app.git")
+	gitAt(t, home, "clone", "-q", "--bare", seed, bare)
+	wt := filepath.Join(home, "repos", "app@wt")
+	gitAt(t, bare, "worktree", "add", "-q", "-b", "temp/wt", wt, "main")
+	if err := os.WriteFile(filepath.Join(wt, "wip.txt"), []byte("wip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	session.WriteMeta(session.Meta{Name: "aibare01", Dir: wt, Kind: session.KindClaude})
+	alias := filepath.Join(home, "repos", "wtalias")
+	if err := os.Symlink(wt, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	if code := httpStatus(t, srv, "DELETE", "/repos/app@wt", nil); code != http.StatusConflict {
+		t.Fatalf("direct delete = %d, want 409", code)
+	}
+	do(t, srv, "DELETE", "/repos/wtalias", nil, http.StatusOK, nil)
+	if _, err := os.Lstat(alias); err == nil {
+		t.Fatal("the link is still there")
+	}
+	if got, err := os.ReadFile(filepath.Join(wt, "wip.txt")); err != nil || string(got) != "wip" {
+		t.Fatalf("the worktree's uncommitted file is gone: %q, %v", got, err)
+	}
+	if list := gitAt(t, bare, "worktree", "list", "--porcelain"); !strings.Contains(list, "app@wt") {
+		t.Fatalf("the worktree was deregistered:\n%s", list)
+	}
+	if m, ok := session.ReadMeta("aibare01"); !ok || m.Archived {
+		t.Fatalf("the worktree's session was settled: %+v %v", m, ok)
+	}
+}
+
+// A copy whose commondir names a repository that does not register it is no linked worktree (git
+// itself lists only the other repository's own folder), so it is deleted as the plain copy it
+// always was instead of being refused.
+func TestDeleteOfACopyWithAnUnregisteredCommondirGoesOnAsBefore(t *testing.T) {
+	home, srv := foreignGitDirEnv(t)
+	source := filepath.Join(home, "source")
+	gitInit(t, source)
+	app := filepath.Join(home, "repos", "app")
+	private := filepath.Join(home, "private.git")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitAt(t, app, "init", "-q", "-b", "main", "--separate-git-dir", private)
+	if err := os.WriteFile(filepath.Join(private, "commondir"), []byte(filepath.Join(source, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	do(t, srv, "DELETE", "/repos/app", nil, http.StatusOK, nil)
+	if _, err := os.Stat(app); err == nil {
+		t.Fatal("the copy is still there")
+	}
+}
+
+// An ordinary linked worktree whose git cannot be asked for a moment is neither deleted as a plain
+// folder nor refused with advice that fits only a repository without a working copy: it answers
+// 503 and is left whole.
+func TestDeleteOfAWorktreeWhenGitStopsAnsweringAsksToRetry(t *testing.T) {
+	e := tombstoneSetup(t)
+	tmuxSays(t, tmuxNoServer)
+	path := os.Getenv("PATH")
+	empty := t.TempDir()
+	restore := gitx.SetDeleteStepHook(func(step, dir string) {
+		if step == "pre-gate" {
+			_ = os.Setenv("PATH", empty)
+		}
+	})
+	defer restore()
+	code := httpStatus(t, e.srv, "DELETE", "/repos/"+filepath.Base(e.wt)+"?force=true", nil)
+	_ = os.Setenv("PATH", path)
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("delete with git gone = %d, want 503", code)
+	}
+	if got, _ := os.ReadFile(filepath.Join(e.wt, "f")); string(got) != "edited" {
+		t.Fatalf("the uncommitted edit is gone: %q", got)
+	}
+}

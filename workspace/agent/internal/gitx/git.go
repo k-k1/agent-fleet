@@ -923,7 +923,7 @@ func LinkedWorktreeMain(dir string, wantParent func(candidate string) bool) (mai
 // false when git was asked to confirm the candidate and did not answer (killed, timed out, a
 // lock, a transient error), so a caller that remembers results can leave this one out.
 func linkedWorktreeMain(dir string, wantParent func(candidate string) bool) (main string, linked, answered bool) {
-	common, linked := linkedCommonDir(dir)
+	_, common, linked := linkedGitDirs(dir)
 	if !linked {
 		return "", false, true
 	}
@@ -939,35 +939,35 @@ func linkedWorktreeMain(dir string, wantParent func(candidate string) bool) (mai
 	return main, true, true
 }
 
-// linkedCommonDir is the file-only half of the rule: whether dir is a linked worktree, and its
-// physical common git directory when it is. Nothing here runs git, so nothing can wait on it.
-func linkedCommonDir(dir string) (common string, linked bool) {
+// linkedGitDirs is the file-only half of the rule: whether dir is a linked worktree, and its
+// physical git directory and common git directory when it is. Nothing here runs git, so nothing can wait on it.
+func linkedGitDirs(dir string) (gitDir, common string, linked bool) {
 	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
 	if !ok {
-		return "", false // a .git directory (a main copy), none, or not a regular file
+		return "", "", false // a .git directory (a main copy), none, or not a regular file
 	}
 	// git accepts a gitfile only as "gitdir: <path>", dropping trailing line ends alone.
 	rest, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
 	if !ok || rest == "" {
-		return "", false
+		return "", "", false
 	}
-	gitDir, ok := physicalFrom(dir, rest)
+	gitDir, ok = physicalFrom(dir, rest)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 	c, ok := readSmallRegular(filepath.Join(gitDir, "commondir"), smallFileMax)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 	rest = strings.TrimRight(string(c), "\r\n")
 	if rest == "" {
-		return "", false
+		return "", "", false
 	}
 	common, ok = physicalFrom(gitDir, rest)
 	if !ok || common == gitDir {
-		return "", false
+		return "", "", false
 	}
-	return common, true
+	return gitDir, common, true
 }
 
 // physicalFrom resolves p, taken relative to base when it is not absolute, to its physical
@@ -2299,14 +2299,23 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 					parent = WorktreeParent(dir)
 				}
 				if !linked && !svn && !linkOnly {
-					if _, foreign := linkedCommonDir(dir); foreign {
-						// A worktree of a repository with no working copy of its own (a bare
-						// repository, a --separate-git-dir copy not called .git): the git-dir
-						// substring rule above misses it, and the plain-copy branch would answer
-						// has_worktrees or remove the folder behind git's back. Nothing here knows
-						// where its trash entry or delete marks would live, so it is left as it is.
-						httpx.WriteErr(w, http.StatusConflict, "delete_failed",
-							"this worktree belongs to a repository without a working copy of its own (a bare repository or a separate git directory), so it was left as it is; remove it with `git worktree remove` in that repository")
+					if gitDir, common, wt := linkedGitDirs(dir); wt && filepath.Dir(gitDir) == filepath.Join(common, "worktrees") {
+						// A worktree the common git directory itself registers, which the git-dir
+						// substring rule above did not call linked. A common directory called .git
+						// means that rule's git run failed just now: try again. Any other is a
+						// repository with no working copy of its own (a bare repository, a
+						// --separate-git-dir copy not called .git): the plain-copy branch would
+						// answer has_worktrees or remove the folder behind git's back, and nothing
+						// here knows where its trash entry or delete marks would live. A copy whose
+						// commondir names a repository that does not register it is no worktree and
+						// goes on as before.
+						if filepath.Base(common) == ".git" {
+							httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+								"could not tell again what this worktree is, so it was left as it is; try again in a moment")
+						} else {
+							httpx.WriteErr(w, http.StatusConflict, "delete_failed",
+								"this worktree belongs to a repository without a working copy of its own (a bare repository or a separate git directory), so it was left as it is; remove it with `git worktree remove` in that repository")
+						}
 						return
 					}
 				}
