@@ -270,10 +270,39 @@ func (c *Cache) Peek(keys []Key) map[Key]*PR {
 	return out
 }
 
+// PeekAsked is Peek that also counts the keys that have an entry as asked now, so a caller whose
+// asks a backoff holds (Holding) keeps its entries from being forgotten, without starting a
+// refresh or making an entry for a key never looked up.
+func (c *Cache) PeekAsked(keys []Key, now time.Time) map[Key]*PR {
+	out := map[Key]*PR{}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, k := range keys {
+		e := c.entries[k]
+		if e == nil {
+			continue
+		}
+		e.asked = now
+		if e.pr != nil {
+			out[k] = e.pr
+		}
+	}
+	return out
+}
+
 // Lookup returns what is known for keys right now and starts one background refresh for the
 // ones that are missing or stale. It never waits on the network.
 func (c *Cache) Lookup(keys []Key, now time.Time) map[Key]*PR {
-	out := map[Key]*PR{}
+	out, _ := c.LookupHeld(keys, now)
+	return out
+}
+
+// LookupHeld is Lookup, and also reports held: some of keys were due and no refresh started
+// for them, because one is in flight or the cache is backing off after a failure. A caller that
+// takes turns over more keys than it asks at once needs it: counting a held ask as a turn lets
+// one key that keeps failing, whose failure holds the whole cache, starve the others.
+func (c *Cache) LookupHeld(keys []Key, now time.Time) (out map[Key]*PR, held bool) {
+	out = map[Key]*PR{}
 	var due []Key
 	queued := map[Key]bool{}
 	c.mu.Lock()
@@ -309,7 +338,16 @@ func (c *Cache) Lookup(keys []Key, now time.Time) map[Key]*PR {
 	if start {
 		c.Async(func() { c.refresh(due) })
 	}
-	return out
+	return out, len(due) > 0 && !start
+}
+
+// Holding reports whether a Lookup now would start no refresh whatever it was asked: one is in
+// flight, or the cache is backing off after a failure. A caller sharing a turn among keys of
+// several caches gives the turn to the keys of one that is not holding.
+func (c *Cache) Holding(now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.inflight || now.Before(c.holdUntil)
 }
 
 // refresh asks GitHub about due and stores the answers. On failure the previous answers stay:
