@@ -506,10 +506,19 @@ func computeIdent(dir string, env []string) (id repoIdent, complete bool) {
 		return ok
 	}
 	main, linked, answered := linkedWorktreeMain(dir, underRepos)
+	// ~/repos can be re-pointed while git confirms the parent (as PlaceOf asks again): a parent
+	// that is no longer directly under it is not named, and the answer is not remembered.
+	if main != "" {
+		if ok, resolved := directlyUnderRepos(main); !ok || !resolved {
+			main, complete = "", false
+		}
+	}
 	// A read that failed is an answer of "not a worktree" or "no parent" to the code above, and
 	// remembering it would hold the row wrong for minutes after the disk recovers. git's own
-	// view is the check: its git dir is <common>/worktrees/<name> for every linked worktree.
-	if !answered || rootFailed || (!linked && filepath.Base(filepath.Dir(abs)) == "worktrees") {
+	// view is the check: a linked worktree's git dir holds a commondir file, so one that is
+	// there but was not accepted means a read went wrong. The row itself stays as read: the
+	// response of a failed run is no worse than when git fails.
+	if !answered || rootFailed || (!linked && fileExists(filepath.Join(abs, "commondir"))) {
 		complete = false
 	}
 	if linked {
@@ -521,6 +530,11 @@ func computeIdent(dir string, env []string) (id repoIdent, complete bool) {
 		}
 	}
 	return id, complete
+}
+
+func fileExists(p string) bool {
+	_, err := os.Lstat(p)
+	return err == nil
 }
 
 // directlyUnderRepos reports whether main, a physical path, is a folder directly under ~/repos

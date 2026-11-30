@@ -609,12 +609,11 @@ func TestRepoCacheDoesNotRememberAFailedParentCheck(t *testing.T) {
 	}
 }
 
-// A file read that failed is not an answer either: with git healthy, a worktree whose metadata
-// could not be read once must come back as a worktree on the next listing, not "plain copy"
-// for minutes. (gitLocation, which the cache consults first, reads the same commondir, so this
-// pins the combined behaviour; computeIdent's own cross-check covers a read that fails only
-// after that one succeeded.)
-func TestRepoCacheDoesNotRememberAFailedMetadataRead(t *testing.T) {
+// A file read that failed after git's own guard succeeded is not an answer: the identity is left
+// out of the cache, so the next listing reads the worktree again. computeIdent is called
+// directly because the cache's fingerprint (gitLocation) reads the same commondir and refuses an
+// unreadable one on its own, which would hide the cross-check.
+func TestComputeIdentIsIncompleteWhenAMetadataReadFailed(t *testing.T) {
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("git not installed")
@@ -639,14 +638,77 @@ func TestRepoCacheDoesNotRememberAFailedMetadataRead(t *testing.T) {
 	if err := os.Chmod(commondir, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, id := listCache.inspect(wt, f.global); id.worktree {
-		t.Fatalf("the unreadable commondir did not fail the read: %+v", id)
+	if id, complete := computeIdent(wt, nil); complete || id.worktree {
+		t.Fatalf("unreadable commondir: complete=%v ident=%+v, want an unremembered answer", complete, id)
 	}
 	if err := os.Chmod(commondir, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, id := listCache.inspect(wt, f.global); !id.worktree || id.parent != "copy" {
-		t.Fatalf("a failed metadata read was cached: %+v", id)
+	if id, complete := computeIdent(wt, nil); !complete || !id.worktree || id.parent != "copy" {
+		t.Fatalf("readable commondir: complete=%v ident=%+v", complete, id)
+	}
+}
+
+// A plain copy whose git dir sits under a folder called "worktrees" is still an ordinary,
+// cacheable copy: only a commondir in the git dir marks a linked worktree.
+func TestComputeIdentCachesACopyWhoseGitDirIsUnderAFolderCalledWorktrees(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	app := filepath.Join(ReposRoot(), "app")
+	if err := os.MkdirAll(filepath.Join(home, "worktrees"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, app, "init", "-b", "main", "--separate-git-dir", filepath.Join(home, "worktrees", "app"))
+	if id, complete := computeIdent(app, nil); !complete || id.worktree {
+		t.Fatalf("complete=%v ident=%+v, want a remembered plain copy", complete, id)
+	}
+}
+
+// ~/repos re-pointed while git confirms the parent: the parent found under the old target is not
+// named, and the answer is not remembered.
+func TestComputeIdentDropsAParentWhenReposIsRepointedDuringTheCheck(t *testing.T) {
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	a, b := filepath.Join(home, "a"), filepath.Join(home, "b")
+	for _, d := range []string{a, b} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(a, ReposRoot()); err != nil {
+		t.Fatal(err)
+	}
+	app := filepath.Join(ReposRoot(), "app")
+	if err := os.Mkdir(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, app, "init", "-b", "main")
+	writeFile(t, filepath.Join(app, "a.txt"), "a\n")
+	mustGit(t, app, "add", ".")
+	mustGit(t, app, "commit", "-m", "first")
+	wt := filepath.Join(ReposRoot(), "app@wt")
+	mustGit(t, app, "worktree", "add", "-b", "temp/wt", wt)
+	if id, complete := computeIdent(wt, nil); !complete || id.parent != "app" {
+		t.Fatalf("before the swap: complete=%v ident=%+v", complete, id)
+	}
+	// The shim re-points ~/repos while the parent is being confirmed.
+	dir := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *--is-bare-repository*) ln -sfn %q %q;; esac\nexec %q \"$@\"\n", b, ReposRoot(), real)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if id, complete := computeIdent(wt, nil); complete || id.parent != "" || !id.worktree {
+		t.Fatalf("during the swap: complete=%v ident=%+v, want a worktree with no parent, not remembered", complete, id)
 	}
 }
 

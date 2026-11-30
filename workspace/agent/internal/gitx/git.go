@@ -1014,7 +1014,15 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	if err != nil {
 		return false, false
 	}
-	return resolvesTo(top, cand) && resolvesTo(cd, common), true
+	realTop, err := filepath.EvalSymlinks(top)
+	if err != nil {
+		return false, false
+	}
+	realCD, err := filepath.EvalSymlinks(cd)
+	if err != nil {
+		return false, false
+	}
+	return realTop == cand && realCD == common, true
 }
 
 // revParse returns the one line `git rev-parse --path-format=absolute <arg>` prints for dir,
@@ -1029,12 +1037,6 @@ func revParse(ctx context.Context, dir, arg string) string {
 		return ""
 	}
 	return s
-}
-
-// resolvesTo reports whether p, once its symlinks are resolved, is want.
-func resolvesTo(p, want string) bool {
-	got, err := filepath.EvalSymlinks(p)
-	return err == nil && got == want
 }
 
 // smallFileMax bounds a gitfile, a commondir or a creator marker: each holds one path or one
