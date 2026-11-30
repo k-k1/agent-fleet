@@ -738,7 +738,7 @@ func memberToolsHiding(hidden hiddenKinds, routes allowedRoutes) []mcpTool {
 		},
 		{
 			name: "create_session", minScope: scopeWrite,
-			desc: "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Before a model override (any kind), call list_models and use a returned model id; " + spaced(managedKindsSentence(hidden)) + "If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session; drive it with get_session_status / get_session_output by the returned `name`.",
+			desc: "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Set `space` to the folder name of an EXISTING space (the last segment of a session's `dir` under ~/spaces in list_my_sessions) to start the session there instead; it replaces `dir` and cannot be combined with `dir` or `worktree`. A space that does not exist, is being deleted, or has another session running in it is refused. Before a model override (any kind), call list_models and use a returned model id; " + spaced(managedKindsSentence(hidden)) + "If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session; drive it with get_session_status / get_session_output by the returned `name`.",
 			schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -750,6 +750,7 @@ func memberToolsHiding(hidden hiddenKinds, routes allowedRoutes) []mcpTool {
 					"worktree":         map[string]any{"type": "boolean", "description": "create a new isolated worktree from dir before launch (optional; default false)"},
 					"branch":           map[string]any{"type": "string", "description": "base branch for the new worktree (optional; default current HEAD)"},
 					"new_branch":       map[string]any{"type": "string", "description": "branch to create in the new worktree (optional; omitted = temporary branch)"},
+					"space":            map[string]any{"type": "string", "description": "folder name of an existing space (the last path segment of ~/spaces/<folder>) to start the session in (optional). Replaces dir; refused together with dir or worktree=true, and when another session is running in that space."},
 					"subdir":           map[string]any{"type": "string", "description": "relative path INSIDE the working copy to start the agent in, e.g. \"console\" or \"apps/web\" (optional; default = the working copy root). With worktree=true it is resolved inside the newly created worktree. A path that does not exist is rejected."},
 					"route":            map[string]any{"type": "string", "description": createRouteDesc(hidden, routes)},
 					"route_connection": map[string]any{"type": "string", "description": createRouteConnectionDesc(hidden, routes)},
@@ -811,6 +812,14 @@ func memberToolsHiding(hidden hiddenKinds, routes allowedRoutes) []mcpTool {
 				}
 				if route != nil {
 					fields["route"] = route
+				}
+				// A space replaces dir (the Agent's validateSpace), so the conflict is refused
+				// here, before the Workspace is touched, with a message naming the arguments.
+				if folder := strings.TrimSpace(argStr(args, "space")); folder != "" {
+					if strings.TrimSpace(argStr(args, "dir")) != "" || argBool(args, "worktree") {
+						return "", errors.New("space cannot be combined with dir or worktree: a space is its own working directory, not a git working copy")
+					}
+					fields["space"] = map[string]any{"folder": folder}
 				}
 				body, err := createSessionBody(ctx, fields)
 				if err != nil {

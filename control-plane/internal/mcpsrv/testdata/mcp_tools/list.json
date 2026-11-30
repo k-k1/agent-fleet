@@ -747,7 +747,7 @@
       "name": "archive_session"
     },
     "create_session": {
-      "description": "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Before a model override (any kind), call list_models and use a returned model id; codex, copilot, cursor, kiro and opencode sessions default to the managed driver, not TUI; lcpp and muse are always managed. If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session; drive it with get_session_status / get_session_output by the returned `name`.",
+      "description": "Start a NEW coding session in your Workspace. `dir` selects the repo to launch in (a `dir` from list_my_sessions or a `path` from list_repos; omitted = home). Set `worktree=true` to create an isolated git worktree from that repo before launch; `branch` optionally selects its base and `new_branch` optionally names the new branch (omitted = server-generated temporary branch). Set `space` to the folder name of an EXISTING space (the last segment of a session's `dir` under ~/spaces in list_my_sessions) to start the session there instead; it replaces `dir` and cannot be combined with `dir` or `worktree`. A space that does not exist, is being deleted, or has another session running in it is refused. Before a model override (any kind), call list_models and use a returned model id; codex, copilot, cursor, kiro and opencode sessions default to the managed driver, not TUI; lcpp and muse are always managed. If `initial_prompt` is set it is delivered as the session's first task once its CLI boots (no separate send_to_session needed); like send_to_session it arrives with a header naming this connection, so the session knows it came through MCP and not from the member typing, and a prompt that itself starts with \"[agent-fleet:\" is refused — use it to hand off context from another session (read it first with get_session_output) or to kick off a task decided in chat. Returns the new session; drive it with get_session_status / get_session_output by the returned `name`.",
       "inputSchema": {
         "properties": {
           "branch": {
@@ -780,6 +780,10 @@
           },
           "route_connection": {
             "description": "stable reference to the connection the route runs on (optional; only with route). anthropic-api takes empty or ANTHROPIC_API_KEY, the Anthropic API key you saved under Settings > Connections > Model credentials > Anthropic API key; bedrock takes <profile id>@<region> for one of your Settings AWS profiles marked as a model route (the region may be empty for the profile's own); bedrock-deployment takes none",
+            "type": "string"
+          },
+          "space": {
+            "description": "folder name of an existing space (the last path segment of ~/spaces/<folder>) to start the session in (optional). Replaces dir; refused together with dir or worktree=true, and when another session is running in that space.",
             "type": "string"
           },
           "subdir": {
