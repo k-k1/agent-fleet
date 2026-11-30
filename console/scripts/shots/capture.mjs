@@ -2991,8 +2991,8 @@ const SCENES = [
       const m = document.querySelector(".settings-modal");
       if (m) { m.style.height = "auto"; m.style.maxHeight = "none"; }
     })()`,
-    // The section renders only after the key probe answers, and the origin rows only after the prefs load.
-    verify: `(() => { const sw = [...document.querySelectorAll('[data-testid="push-section"] .push-origins input[role="switch"]')]; return sw.length === 6 && sw.every((x) => x.checked && !x.disabled); })()`,
+    // The rows render once the key probe answers but are usable only after the prefs load; the fieldset (not each input) is disabled until then, hence :disabled.
+    verify: `(() => { const sw = [...document.querySelectorAll('[data-testid="push-section"] .push-origins input[role="switch"]')]; return sw.length === 6 && sw.every((x) => x.checked && !x.matches(":disabled")); })()`,
     settle: 2500,
   },
   {
