@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -350,7 +351,7 @@ func identFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
 type repoIdent struct {
 	provider, host, remotePath string
 	worktree                   bool
-	parent                     string // folder name of the main working copy
+	parent                     string // folder name of the main working copy; "" when none is confirmed
 	parentDir                  string
 	createdAt                  string
 }
@@ -488,21 +489,80 @@ func computeIdent(dir string, env []string) (id repoIdent, complete bool) {
 	case !isNoSuchRemote(err):
 		complete = false
 	}
+	// The rev-parse names no field below: it is the "git answers here" guard, so a git that failed
+	// is kept out of the cache rather than stored as "not a worktree", and its answer is the
+	// cross-check for the file reads that follow.
 	abs, err := runEnv(dir, env, "rev-parse", "--absolute-git-dir")
 	if err != nil {
 		return id, false
 	}
-	if strings.Contains(filepath.ToSlash(abs), "/.git/worktrees/") {
-		id.worktree = true
-		common, err := runEnv(dir, env, "rev-parse", "--path-format=absolute", "--git-common-dir")
-		if err != nil {
-			return id, false
+	// The same rule as the session's stored place (sessionx.PlaceOf): a parent is named only for
+	// a main copy directly under ~/repos that owns the common git directory. Guessing it from the
+	// folder above the common dir would nest a worktree under an unrelated clone of the same name
+	// and name a folder that is no working copy for a bare or --separate-git-dir repository.
+	rootFailed := false
+	underRepos := func(main string) bool {
+		ok, answered := directlyUnderRepos(main)
+		rootFailed = rootFailed || !answered
+		return ok
+	}
+	main, linked, answered := linkedWorktreeMain(dir, underRepos)
+	// ~/repos can be re-pointed while git confirms the parent (as PlaceOf asks again): a parent
+	// that is no longer directly under it is not named, and the answer is not remembered.
+	if main != "" {
+		if ok, resolved := directlyUnderRepos(main); !ok || !resolved {
+			main, complete = "", false
 		}
-		id.parentDir = filepath.Dir(common)
-		id.parent = filepath.Base(id.parentDir)
+	}
+	// A read that failed is an answer of "not a worktree" or "no parent" to the code above, and
+	// remembering it would hold the row wrong for minutes after the disk recovers. git's own
+	// view is the check: a linked worktree's git dir is <common>/worktrees/<name> and holds a
+	// commondir file, so that shape without an accepted read means a read went wrong, and a git
+	// dir that cannot be looked into leaves the answer open. The row keeps the flag git's guard
+	// gave it (a worktree whose parent is unconfirmed), as it does when only a later git call
+	// fails; both signals are asked for the flag, so a lone commondir file in a plain copy
+	// (git resolves "." to the git dir itself) does not make one.
+	inWorktrees := filepath.Base(filepath.Dir(abs)) == "worktrees"
+	has, unsure := hasCommondir(abs)
+	gitLinked := inWorktrees && has
+	if !answered || rootFailed || unsure || (!linked && gitLinked) {
+		complete = false
+	}
+	if linked || gitLinked || (unsure && inWorktrees) {
+		id.worktree = true
 		id.createdAt = worktreeCreatedAt(dir)
 	}
+	if linked && main != "" {
+		id.parentDir = main
+		id.parent = filepath.Base(main)
+	}
 	return id, complete
+}
+
+// hasCommondir reports whether git dir abs holds a commondir file, which every linked
+// worktree's does. unsure is true when that could not be looked up at all (anything but "no
+// such file"), which is no answer.
+func hasCommondir(abs string) (has, unsure bool) {
+	_, err := os.Lstat(filepath.Join(abs, "commondir"))
+	switch {
+	case err == nil:
+		return true, false
+	case errors.Is(err, fs.ErrNotExist):
+		return false, false
+	default:
+		return false, true
+	}
+}
+
+// directlyUnderRepos reports whether main, a physical path, is a folder directly under ~/repos
+// (itself resolved, so a symlinked ~/repos still matches). answered is false when ~/repos could
+// not be resolved, which says nothing about main.
+func directlyUnderRepos(main string) (ok, answered bool) {
+	root, err := filepath.EvalSymlinks(ReposRoot())
+	if err != nil {
+		return false, false
+	}
+	return filepath.Dir(main) == root, true
 }
 
 // isNoSuchRemote: `git remote get-url` exits 2 for a remote that is not configured.
@@ -576,6 +636,9 @@ func fillGitFacts(c *repoCache, repos []Repo, idx []int, global gitGlobals) {
 		}
 	}
 	parallel(wtIdx, func(i int) {
+		if parents[i] == "" {
+			return // no confirmed parent, nothing to compare against
+		}
 		targetBranch := ""
 		if parent, ok := byName[repos[i].Parent]; ok {
 			targetBranch = parent.Branch

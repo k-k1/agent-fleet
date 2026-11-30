@@ -915,37 +915,49 @@ func WorktreeParent(dir string) string {
 // is called), a core.worktree that points elsewhere, or a git that does not answer. A parent
 // named there would be invented, so when in doubt there is none.
 func LinkedWorktreeMain(dir string, wantParent func(candidate string) bool) (main string, linked bool) {
+	main, linked, _ = linkedWorktreeMain(dir, wantParent)
+	return main, linked
+}
+
+// linkedWorktreeMain is LinkedWorktreeMain plus whether an empty main is an answer: answered is
+// false when git was asked to confirm the candidate and did not answer (killed, timed out, a
+// lock, a transient error), so a caller that remembers results can leave this one out.
+func linkedWorktreeMain(dir string, wantParent func(candidate string) bool) (main string, linked, answered bool) {
 	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
 	if !ok {
-		return "", false // a .git directory (a main copy), none, or not a regular file
+		return "", false, true // a .git directory (a main copy), none, or not a regular file
 	}
 	// git accepts a gitfile only as "gitdir: <path>", dropping trailing line ends alone.
 	rest, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
 	if !ok || rest == "" {
-		return "", false
+		return "", false, true
 	}
 	gitDir, ok := physicalFrom(dir, rest)
 	if !ok {
-		return "", false
+		return "", false, true
 	}
 	c, ok := readSmallRegular(filepath.Join(gitDir, "commondir"), smallFileMax)
 	if !ok {
-		return "", false
+		return "", false, true
 	}
 	rest = strings.TrimRight(string(c), "\r\n")
 	if rest == "" {
-		return "", false
+		return "", false, true
 	}
 	common, ok := physicalFrom(gitDir, rest)
 	if !ok || common == gitDir {
-		return "", false
+		return "", false, true
 	}
 	// A common dir not called .git is never a working copy's own; skip the git run for it.
 	main = filepath.Dir(common) // …/repos/app/.git -> …/repos/app
-	if filepath.Base(common) != ".git" || (wantParent != nil && !wantParent(main)) || !ownsCommonDir(main, common) {
-		return "", true
+	if filepath.Base(common) != ".git" || (wantParent != nil && !wantParent(main)) {
+		return "", true, true
 	}
-	return main, true
+	owns, answered := ownsCommonDir(main, common)
+	if !owns {
+		return "", true, answered
+	}
+	return main, true, true
 }
 
 // physicalFrom resolves p, taken relative to base when it is not absolute, to its physical
@@ -970,31 +982,47 @@ const mainCopyTimeout = 3 * time.Second
 // whose top level is candidate and whose common git directory is common. git is asked rather
 // than the config parsed here: core.bare and core.worktree follow git's full config syntax
 // (comments, subsections, includes), and a parser of our own that misread one would name a
-// folder that holds no working copy.
-func ownsCommonDir(candidate, common string) bool {
+// folder that holds no working copy. answered is false when git (or the filesystem) failed to
+// give an answer, as opposed to answering no.
+func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	// The main copy's own config.worktree is read by this run and by nothing the worktree's
 	// session needs (its git reads the worktree's own), so a fault there must not cost the
 	// create even the timeout: anything but a regular file means no parent and no git run.
 	if fi, err := os.Stat(filepath.Join(common, "config.worktree")); err == nil && !fi.Mode().IsRegular() {
-		return false
+		return false, false // a pipe planted there: no git run, and no answer to remember
 	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false
+		return false, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), mainCopyTimeout)
 	defer cancel()
 	// One git run per answer: a folder name may hold a newline, so a run that prints several
 	// paths cannot be split back into them unambiguously (a link and a core.worktree can make
 	// two different splits both resolve to the expected paths). All runs share one timeout.
-	if revParse(ctx, candidate, "--is-bare-repository") != "false" { // a bare repository fails --show-toplevel
-		return false
+	switch revParse(ctx, candidate, "--is-bare-repository") { // a bare repository fails --show-toplevel
+	case "false":
+	case "true":
+		return false, true
+	default:
+		return false, false
 	}
 	top := revParse(ctx, candidate, "--show-toplevel")
 	cd := revParse(ctx, candidate, "--git-common-dir")
 	if top == "" || cd == "" {
-		return false
+		return false, false
 	}
 	cand, err := filepath.EvalSymlinks(candidate)
-	return err == nil && resolvesTo(top, cand) && resolvesTo(cd, common)
+	if err != nil {
+		return false, false
+	}
+	realTop, err := filepath.EvalSymlinks(top)
+	if err != nil {
+		return false, false
+	}
+	realCD, err := filepath.EvalSymlinks(cd)
+	if err != nil {
+		return false, false
+	}
+	return realTop == cand && realCD == common, true
 }
 
 // revParse returns the one line `git rev-parse --path-format=absolute <arg>` prints for dir,
@@ -1009,12 +1037,6 @@ func revParse(ctx context.Context, dir, arg string) string {
 		return ""
 	}
 	return s
-}
-
-// resolvesTo reports whether p, once its symlinks are resolved, is want.
-func resolvesTo(p, want string) bool {
-	got, err := filepath.EvalSymlinks(p)
-	return err == nil && got == want
 }
 
 // smallFileMax bounds a gitfile, a commondir or a creator marker: each holds one path or one

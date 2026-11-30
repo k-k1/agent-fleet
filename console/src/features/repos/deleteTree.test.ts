@@ -123,6 +123,16 @@ describe("作業コピーの判定", () => {
     expect(p.archive.map((s) => s.name)).toEqual(["s2"]);
   });
 
+  it("親を確認できず比較の無い worktree は要確認で、既定では選ばれない", () => {
+    const orphan = repo("stray", { parent: undefined, integration: undefined });
+    const [p] = planTree(node(orphan), []);
+    expect(p.grade).toBe("review");
+    expect(p.whyKey).toBe("rp.del.why_unknown");
+    expect([...defaultSelection([p])]).toEqual([]);
+    // A plain working copy has no comparison either, and is not made a review row by it.
+    expect(planTree(node(repo("app", { worktree: false, parent: undefined, integration: undefined })), [])[0].grade).toBe("safe");
+  });
+
   it("既定でチェックが入るのは安全な行だけ", () => {
     const plans = planTree(node(repo("app@a", { dirty: true }), [node(repo("app@b"))]), []);
     expect([...defaultSelection(plans)]).toEqual(["app@b"]);

@@ -84,7 +84,10 @@ function gradeWork(r: Repo): Graded {
   }
   if ((r.ahead || 0) > 0) return { grade: "review", whyKey: "rp.del.why_unpushed", whyCount: r.ahead || 0 };
   // "unknown" is not "fine": it is the answer when the comparison could not be made at all.
-  if (rel === "unknown") return { grade: "review", whyKey: "rp.del.why_unknown", whyCount: 0 };
+  // A worktree listed without a comparison is one whose parent the Agent could not confirm
+  // (a main copy outside ~/repos, a bare or separate git dir): what it holds beyond its own
+  // branch is unknown, which is not "nothing".
+  if (rel === "unknown" || (r.worktree && !r.integration)) return { grade: "review", whyKey: "rp.del.why_unknown", whyCount: 0 };
   return { grade: "safe", whyKey: "", whyCount: 0 };
 }
 
