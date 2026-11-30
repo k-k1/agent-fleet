@@ -1,10 +1,11 @@
 package mcpreg
 
-// The parameter descriptions of a held call's tool, for the Console's arguments table (#5451).
+// The parameters of a held call's tool, for the Console's arguments table (#5451).
 //
 // The relay asks the server's own tools/list, with the grant the call itself goes out on, and
-// keeps from the tool's inputSchema only what a person reads: each property's name, title and
-// description. The schema is the server's text and is never trusted for anything but display:
+// keeps from the tool's inputSchema only each property's name and title. Descriptions are not
+// kept: they are written for the model ("must only be set when ..."), not for the person who
+// approves the call (#5554). The schema is the server's text and is never trusted for anything but display:
 // the arguments are still listed as the exact text the server will run, and the Console falls
 // back to that text whenever the table could not stand for it. A failed or slow read leaves the
 // list without parameters and the call is held as before.
@@ -23,17 +24,14 @@ import (
 
 // ToolParam is one parameter of a tool, as the server's inputSchema describes it.
 type ToolParam struct {
-	Name        string `json:"name"`
-	Title       string `json:"title,omitempty"`
-	Description string `json:"description,omitempty"`
+	Name  string `json:"name"`
+	Title string `json:"title,omitempty"`
 }
 
 const (
-	// elicitMaxParams and elicitMaxDescription cut what is kept of a schema. A tool with more
-	// parameters than the first is shown by the Console's fallback (an argument the list does
-	// not describe).
-	elicitMaxParams      = 64
-	elicitMaxDescription = 1024
+	// elicitMaxParams cuts what is kept of a schema. A tool with more parameters is shown by the
+	// Console's fallback (an argument the list does not describe).
+	elicitMaxParams = 64
 	// paramsMaxPages bounds the pages of tools/list read to find the tool.
 	paramsMaxPages = 5
 )
@@ -169,8 +167,8 @@ func readToolsPage(resp *http.Response, rpcID json.RawMessage) (tools []toolEntr
 	return nil, "", false
 }
 
-// toolParamsOf is the schema's properties as the Console reads them, sorted by name. Only strings are
-// kept as title and description; anything else about a property is not read.
+// toolParamsOf is the schema's properties as the Console reads them, sorted by name. Only a string
+// is kept as the title; anything else about a property is not read.
 func toolParamsOf(schema json.RawMessage) []ToolParam {
 	var s struct {
 		Properties map[string]json.RawMessage `json:"properties"`
@@ -189,11 +187,10 @@ func toolParamsOf(schema json.RawMessage) []ToolParam {
 	out := make([]ToolParam, 0, len(names))
 	for _, n := range names {
 		var p struct {
-			Title       string `json:"title"`
-			Description string `json:"description"`
+			Title string `json:"title"`
 		}
 		_ = json.Unmarshal(s.Properties[n], &p) // a property that is not an object has no text
-		out = append(out, ToolParam{Name: n, Title: cut(p.Title, elicitMaxText), Description: cut(p.Description, elicitMaxDescription)})
+		out = append(out, ToolParam{Name: n, Title: cut(p.Title, elicitMaxText)})
 	}
 	return out
 }

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { errText } from "../../core/api/client.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { Trans } from "../../lib/i18n/Trans.tsx";
@@ -9,6 +9,7 @@ import { indentJSON, optionTexts, visible } from "./format.ts";
 import { TranslateToggle } from "../mirror/transcript/blocks.tsx";
 import { useElicitView } from "./translate.ts";
 import { argTable } from "./argsTable.ts";
+import { MessageText } from "./MessageText.tsx";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { live, ownerKey, useMcpElicitStore, type McpElicitChoices, type McpElicitation } from "./store.ts";
 import "./mcpElicit.css";
@@ -140,8 +141,7 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
             <div className="mcp-elicit-args-scroll">
             <table className="mcp-elicit-args-table">
               <tbody>
-                {table.map((row, ai) => {
-                  const said = view.description(ai);
+                {table.map((row) => {
                   return (
                     <tr key={row.name}>
                       <th scope="row" title={row.title ?? row.name}>
@@ -152,7 +152,6 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
                       </th>
                       <td>
                         <code className="mcp-elicit-value">{row.value}</code>
-                        {row.description ? <ArgDescription text={row.description} said={said} /> : null}
                       </td>
                     </tr>
                   );
@@ -173,7 +172,7 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
         <div key={input.key} className="mcp-elicit-section">
           {input.message ? (
             <div className="mcp-elicit-message">
-              {visible(view.message(ii) ?? input.message)}
+              <MessageText text={view.message(ii) ?? input.message} />
             </div>
           ) : null}
           {input.fields.map((f, fi) => {
@@ -234,44 +233,6 @@ function CardBody({ e, showSession }: { e: McpElicitation; showSession?: boolean
           {tr("mcpelicit.decline")}
         </button>
       </div>
-    </div>
-  );
-}
-
-/** A description this long is offered a "more" toggle even where nothing can be measured (no
- *  layout), so a long text is never clipped without a way to read it. */
-const CLAMP_CHARS = 120;
-
-/** ArgDescription is one argument's description in the language the card shows, held to a few
- *  lines until the "more" toggle opens it. The text is never cut in the DOM: only the lines shown
- *  are limited, so the whole of it is one click away. */
-function ArgDescription({ text, said }: { text: string; said: string | undefined }) {
-  const tr = useT();
-  const [open, setOpen] = useState(false);
-  const [clipped, setClipped] = useState(false);
-  const main = useRef<HTMLDivElement>(null);
-  // What is on screen: measuring follows the text shown, so a switch of language re-measures.
-  const shown = visible(said ?? text);
-  const long = shown.length > CLAMP_CHARS;
-  useLayoutEffect(() => {
-    if (open) return;
-    const measure = () => setClipped(!!main.current && main.current.scrollHeight > main.current.clientHeight + 1);
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    if (main.current) ro.observe(main.current);
-    return () => ro.disconnect();
-  }, [open, shown]);
-  return (
-    <div className="mcp-elicit-sub mcp-elicit-desc">
-      <div ref={main} className={open ? "mcp-elicit-clamp" : "mcp-elicit-clamp mcp-elicit-clamped"}>
-        {shown}
-      </div>
-      {long || clipped || open ? (
-        <button type="button" className="linklike mcp-elicit-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {tr(open ? "mcpelicit.less" : "mcpelicit.more")}
-        </button>
-      ) : null}
     </div>
   );
 }

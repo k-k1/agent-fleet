@@ -19,12 +19,11 @@ export interface McpElicitField {
   options: McpElicitOption[];
 }
 
-/** One parameter of the tool, from the server's own tools/list: the table's title and the text
- *  that is translated. Display only; the arguments are the text next to it. */
+/** One parameter of the tool, from the server's own tools/list: the table's name and title.
+ *  Display only; the arguments are the text next to it. */
 export interface McpElicitToolParam {
   name: string;
   title?: string;
-  description?: string;
 }
 
 /** One of the server's input requests: its message (the server's text) and its fields. */

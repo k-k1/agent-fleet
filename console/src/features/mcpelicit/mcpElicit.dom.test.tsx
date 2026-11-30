@@ -103,7 +103,9 @@ describe("the MCP confirmation card", () => {
     expect(host.querySelector("pre")!.textContent).toBe(
       `{\n  "to": "a@example.com",\n  "n": 1.0,\n  "file": "report\\u202Efdp.exe"\n}`,
     );
-    expect(text).toContain("Send **mail** to a@example.com");
+    // The message draws its inline emphasis (#5554).
+    expect(text).toContain("Send mail to a@example.com");
+    expect(host.querySelector(".mcp-elicit-message strong")!.textContent).toBe("mail");
     // #5282: two options whose labels read the same show their values.
     expect(radio("Allow… (OK_ONCE)")).toBeTruthy();
     expect(radio("Allow… (OK_ALWAYS)")).toBeTruthy();

@@ -1532,7 +1532,7 @@ const elicitItemCost = 96
 func (p PendingElicitation) heldSize() int {
 	n := len(p.Arguments) + len(p.Tool) + len(p.ServerName) + len(p.ServerLabel) + len(p.Origin)
 	for _, tp := range p.ToolParams {
-		n += elicitItemCost + len(tp.Name) + len(tp.Title) + len(tp.Description)
+		n += elicitItemCost + len(tp.Name) + len(tp.Title)
 	}
 	for _, in := range p.Inputs {
 		n += elicitItemCost + len(in.Key) + len(in.Message)

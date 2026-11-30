@@ -30,7 +30,7 @@
   color: var(--muted);
   font-weight: normal;
 }
-/* The server's own text: shown as written, never rendered as markup. */
+/* The server's own text: shown as written, with only its bold and code drawn (MessageText). */
 .mcp-elicit-message {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -131,21 +131,4 @@
 .mcp-elicit-value {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-}
-
-/* A description shows a few lines until "more" opens it (and the original under a translation). */
-.mcp-elicit-clamp {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.mcp-elicit-clamped {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  line-clamp: 3;
-  overflow: hidden;
-}
-.mcp-elicit-more {
-  font-size: 12px;
-  padding: 0;
 }
