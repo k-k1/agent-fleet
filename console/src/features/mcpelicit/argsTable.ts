@@ -9,11 +9,10 @@
 import { escapeHidden } from "./format.ts";
 import type { McpElicitation } from "./store.ts";
 
-/** ArgRow is one argument: the schema's words for it and the value as sent. */
+/** ArgRow is one argument: the schema's name or title for it and the value as sent. */
 export interface ArgRow {
   name: string;
   title?: string;
-  description?: string;
   /** The value as the JSON text spelled it (a string with its quotes and escapes), without
    *  white space outside strings, hidden characters escaped. */
   value: string;
@@ -165,7 +164,7 @@ export function argTable(e: Pick<McpElicitation, "arguments" | "toolParams">): A
     if (typeof name !== "string" || seen.has(name) || !params.has(name)) return null;
     seen.add(name);
     const p = params.get(name)!;
-    rows.push({ name, title: p.title || undefined, description: p.description || undefined, value: show(rawValue), key: escapeHidden(rawName) });
+    rows.push({ name, title: p.title || undefined, value: show(rawValue), key: escapeHidden(rawName) });
   }
   return rows.length ? rows : null;
 }

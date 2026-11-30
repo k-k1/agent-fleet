@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { argTable } from "./argsTable.ts";
 
 const params = [
-  { name: "messageId", title: "Message", description: "Which message" },
-  { name: "messageFormat", description: "How much" },
+  { name: "messageId", title: "Message" },
+  { name: "messageFormat" },
   { name: "n" },
   { name: "obj" },
   { name: "s" },
@@ -11,13 +11,13 @@ const params = [
 const table = (args: string, toolParams = params) => argTable({ arguments: args, toolParams });
 
 describe("argTable", () => {
-  it("shows one row per argument with the schema's words and the value as the JSON spelled it", () => {
+  it("shows one row per argument with the schema's name and title and the value as the JSON spelled it", () => {
     const rows = table(`{"messageId": "1a21", "messageFormat":"METADATA_ONLY", "n": 1.0, "obj": { "a" : [1, 2.50, "x y"] }}`)!;
-    expect(rows.map((r) => [r.name, r.title, r.description, r.value, r.key])).toEqual([
-      ["messageId", "Message", "Which message", `"1a21"`, `"messageId"`],
-      ["messageFormat", undefined, "How much", `"METADATA_ONLY"`, `"messageFormat"`],
-      ["n", undefined, undefined, "1.0", `"n"`],
-      ["obj", undefined, undefined, `{"a":[1,2.50,"x y"]}`, `"obj"`],
+    expect(rows.map((r) => [r.name, r.title, r.value, r.key])).toEqual([
+      ["messageId", "Message", `"1a21"`, `"messageId"`],
+      ["messageFormat", undefined, `"METADATA_ONLY"`, `"messageFormat"`],
+      ["n", undefined, "1.0", `"n"`],
+      ["obj", undefined, `{"a":[1,2.50,"x y"]}`, `"obj"`],
     ]);
   });
   it("tells a string from a literal, and a control character from none", () => {

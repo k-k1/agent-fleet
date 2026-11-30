@@ -231,7 +231,7 @@ func agentContractFamilies() []contractFamily {
 			binding: toolParamBinding,
 			tsPath:  "../../console/src/features/mcpelicit/store.ts",
 			tsName:  "McpElicitToolParam",
-			tsKeys:  keySet("name", "title", "description"),
+			tsKeys:  keySet("name", "title"),
 			tsOnly:  map[string]string{},
 			goOnly:  map[string]string{},
 		},
@@ -488,7 +488,7 @@ var pendingElicitationBinding = map[string]string{
 	"Session": "session", "SessionVerified": "sessionVerified", "Arguments": "arguments", "ToolParams": "toolParams", "Inputs": "inputs", "CreatedAt": "createdAt", "Deadline": "deadline",
 }
 
-var toolParamBinding = map[string]string{"Name": "name", "Title": "title", "Description": "description"}
+var toolParamBinding = map[string]string{"Name": "name", "Title": "title"}
 
 var elicitInputBinding = map[string]string{"Key": "key", "Message": "message", "Fields": "fields"}
 

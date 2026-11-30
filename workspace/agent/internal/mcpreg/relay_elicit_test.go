@@ -1554,7 +1554,7 @@ func TestElicitRelayListsTheToolsParameters(t *testing.T) {
 	flagElicitation(t, ElicitationRelay)
 	ch := e.startCall(elicitCallBody, sseHeaders)
 	p := waitPending(t, 1)[0]
-	want := []ToolParam{{Name: "body", Description: "The text"}, {Name: "n"}, {Name: "to", Title: "Recipient", Description: "Who gets the mail"}}
+	want := []ToolParam{{Name: "body"}, {Name: "n"}, {Name: "to", Title: "Recipient"}}
 	if !reflect.DeepEqual(p.ToolParams, want) {
 		t.Fatalf("tool params %+v", p.ToolParams)
 	}
@@ -1600,7 +1600,7 @@ func TestElicitRelayHoldsWithoutParametersWhenTheListFails(t *testing.T) {
 
 func TestToolParamsOfKeepsOnlyText(t *testing.T) {
 	got := toolParamsOf(json.RawMessage(`{"properties":{"b":{"title":5,"description":"d"},"a":"not an object"}}`))
-	if !reflect.DeepEqual(got, []ToolParam{{Name: "a"}, {Name: "b", Description: "d"}}) && !reflect.DeepEqual(got, []ToolParam{{Name: "a"}, {Name: "b"}}) {
+	if !reflect.DeepEqual(got, []ToolParam{{Name: "a"}, {Name: "b"}}) {
 		t.Fatalf("%+v", got)
 	}
 	if toolParamsOf(json.RawMessage(`[1]`)) != nil {

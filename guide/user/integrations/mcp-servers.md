@@ -127,16 +127,17 @@ error that says the server needs you to confirm it; use Claude Code or OpenCode 
 1. Look for the card above the session's message box. If the session's conversation is out of view or
    the Console cannot identify the session, look for a pop-up notification in the main Console window.
 2. Check the server, the tool, and **What the server will run**. It lists each argument on a row with
-   its value and the tool's description of it (a long description folds behind **More**).
+   its name and its value as sent.
    **Show exact JSON** shows the exact text the server will run; it opens by itself when the
-   arguments cannot be shown faithfully as a table. Read the server's message and choose an option
+   arguments cannot be shown faithfully as a table. Read the server's message (its bold, italic and code are shown as such; links and other markup stay
+   as plain text) and choose an option
    for each required field. When options have the same label, or a label is not the server's own
    text (translated or reworded), the card also shows the value in parentheses.
 3. Press **Send answer** to send your choices to the server. If the server offers an option to
    always allow a tool, choosing it can let future calls run without another card.
 
 When the card offers **Translate** (the conversation's translation settings apply), press it to read the server's
-message, field titles, choices and descriptions in your language. The card then shows one language
+message, field titles and choices in your language. The card then shows one language
 at a time, and **Original** switches the whole card back to the server's text. The translation is
 machine translation. Your answer always sends the server's own value, whatever label is shown.
 

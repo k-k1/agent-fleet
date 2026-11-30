@@ -328,7 +328,8 @@ describe("the MCP confirmation card's translation", () => {
     reply = "`Q1.header` どう進めますか？\n\n`Q1.O2.label` for details";
     shownNow = true;
     await render();
-    expect(host.textContent).toContain(msg);
+    expect(host.querySelector(".mcp-elicit-message")!.textContent).toBe("See Q1.O2.label for details");
+    expect(host.querySelector(".mcp-elicit-message code")!.textContent).toBe("Q1.O2.label");
     expect(rows()[1]).toContain(t("mcpelicit.choice.deny_once"));
     expect(host.textContent).not.toContain("どう進めますか？");
   });
@@ -358,6 +359,7 @@ describe("the MCP confirmation card's translation", () => {
 });
 
 describe("the arguments table", () => {
+  // An Agent from before #5554 still sends descriptions: the card ignores them.
   const tp = [
     { name: "messageId", title: "Message", description: "Which message to read" },
     { name: "messageFormat", description: "How much of it" },
@@ -377,8 +379,9 @@ describe("the arguments table", () => {
     expect(rows[0]).toContain("Message");
     expect(rows[0]).toContain("messageId");
     expect(rows[0]).toContain("1a21");
-    expect(rows[0]).toContain("Which message to read");
+    expect(rows[0]).not.toContain("Which message to read");
     expect(rows[1]).toContain("METADATA_ONLY");
+    expect(rows[1]).not.toContain("How much of it");
     expect(rows[0]).toContain(`"1a21"`);
     expect(open()).toBe(false);
     // Long values scroll inside the card: the table sits in a bounded box, so the answer buttons stay on screen.
@@ -417,98 +420,10 @@ describe("the arguments table", () => {
     }
   });
 
-  it("translates a description, never a value, and keeps the value as sent", async () => {
+  it("never sends a description or a value for translation", async () => {
     await setHeld(withArgs(`{"messageId": "1a21", "messageFormat":"METADATA_ONLY"}`));
     const sent = sourceOf(listed[0]);
-    expect(sent).toContain("Which message to read");
-    expect(sent).toContain("How much of it");
-    for (const v of ["1a21", "METADATA_ONLY", "get_message"]) expect(sent).not.toContain(v);
-    // Questions 1 is the form, 2 and 3 are the two descriptions.
-    reply = ["`Q2.text` どのメッセージを読むか", "`Q3.text` どこまで読むか"].join("\n\n");
-    shownNow = true;
-    await render();
-    const rows = [...host.querySelectorAll("tr")].map((r) => r.textContent!);
-    expect(rows[0]).toContain("どのメッセージを読むか");
-    expect(rows[0]).not.toContain("Which message to read");
-    expect(rows[0]).toContain("1a21");
-    expect(rows[1]).toContain("METADATA_ONLY");
-  });
-
-  // #5482: Google's whole operator list as one parameter description.
-  const longDoc = `Gmail search operators. ${"from:alice subject:report has:attachment older_than:7d ".repeat(60)}END-OF-DOC`;
-  const longHeld = () => withArgs(`{"query": "from:me"}`, [{ name: "query", description: longDoc }]);
-  const toggle = () => host.querySelector<HTMLButtonElement>(".mcp-elicit-more");
-
-  it("holds a long description to a few lines with one toggle, and opens all of it", async () => {
-    await setHeld(longHeld());
-    await render();
-    const clamp = host.querySelector(".mcp-elicit-clamp")!;
-    // Held to a few lines, but the whole text is in the page: nothing is cut, only hidden by lines.
-    expect(clamp.classList.contains("mcp-elicit-clamped")).toBe(true);
-    expect(clamp.textContent).toContain("END-OF-DOC");
-    expect(css).toMatch(/\.mcp-elicit-clamped\s*\{[^}]*-webkit-line-clamp:\s*3/);
-    expect(toggle()!.textContent).toBe(t("mcpelicit.more"));
-    expect(toggle()!.getAttribute("aria-expanded")).toBe("false");
-    await act(async () => toggle()!.click());
-    expect(host.querySelector(".mcp-elicit-clamped")).toBeNull();
-    expect(toggle()!.textContent).toBe(t("mcpelicit.less"));
-    expect(toggle()!.getAttribute("aria-expanded")).toBe("true");
-    // The exact-JSON disclosure is still there.
-    expect(host.querySelector("pre")!.textContent).toContain("from:me");
-  });
-
-  it("shows a description in one language, follows the card's toggle, and keeps the clamp and its expansion", async () => {
-    await setHeld(longHeld());
-    reply = "`Q2.text` " + "検索演算子。".repeat(80) + "訳の終わり";
-    shownNow = true;
-    await render();
-    const clamps = () => host.querySelectorAll(".mcp-elicit-clamp");
-    expect(clamps()).toHaveLength(1);
-    expect(clamps()[0].textContent).toContain("訳の終わり");
-    expect(clamps()[0].textContent).not.toContain("END-OF-DOC");
-    expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(1);
-    expect(host.querySelectorAll(".mcp-elicit-more")).toHaveLength(1);
-    await act(async () => toggle()!.click());
-    expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(0);
-    // The card's toggle switches the description to the original; it stays expanded.
-    await click(host.querySelector<HTMLButtonElement>(".mt-translate")!);
-    expect(clamps()).toHaveLength(1);
-    expect(clamps()[0].textContent).toContain("END-OF-DOC");
-    expect(clamps()[0].textContent).not.toContain("訳の終わり");
-    expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(0);
-    await act(async () => toggle()!.click());
-    expect(host.querySelectorAll(".mcp-elicit-clamped")).toHaveLength(1);
-  });
-
-  it("measures again when the card switches the description to a longer text", async () => {
-    // No layout in jsdom: a line box "overflows" only while it carries the original's words.
-    const sh = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
-    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return (this.textContent ?? "").startsWith("Which message") ? 100 : 0;
-      },
-    });
-    try {
-      await setHeld(withArgs(`{"messageId": "1a21"}`));
-      reply = "`Q2.text` 短い訳";
-      shownNow = true;
-      await render();
-      expect(toggle()).toBeNull();
-      await click(host.querySelector<HTMLButtonElement>(".mt-translate")!);
-      expect(toggle()).not.toBeNull();
-      await click(host.querySelector<HTMLButtonElement>(".mt-translate")!);
-      expect(toggle()).toBeNull();
-    } finally {
-      if (sh) Object.defineProperty(HTMLElement.prototype, "scrollHeight", sh);
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight;
-    }
-  });
-
-  it("offers no toggle for a short description", async () => {
-    await setHeld(withArgs(`{"messageId": "1a21"}`));
-    await render();
-    expect(toggle()).toBeNull();
+    for (const v of ["Which message to read", "How much of it", "1a21", "METADATA_ONLY", "get_message"]) expect(sent).not.toContain(v);
   });
 
   it("keeps the name column from collapsing to a letter in a narrow pane", () => {
