@@ -105,6 +105,12 @@ describe("archiveStoppedWorktrees", () => {
     expect(archiveStoppedWorktrees([{ ...dot, workingCopyId: undefined }], ids, null, KEY)).toEqual([]);
   });
 
+  it("does not take a session through a \"..\" spelling for the worktree, even when the identity and place agree (#5268)", () => {
+    const ids = [base, wt("a", { workingCopyId: "wc1" }), wt("b")];
+    const up = inWt("up", "a", { repo: "..", dir: "/home/dev/repos/app@a/current/..", workingCopyId: "wc1" });
+    expect(archiveStoppedWorktrees([up], ids, null, KEY)).toEqual([]);
+  });
+
   it("honours the active working set", () => {
     const sessions = [inWt("in", "a"), inWt("out", "b")];
     expect(archiveStoppedWorktrees(sessions, repos, set({ repos: ["elsewhere"], sessions: ["in"] }), KEY).map((w) => w.folder)).toEqual(["app@a"]);

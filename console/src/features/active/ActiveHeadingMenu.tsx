@@ -66,7 +66,11 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   const bind = (g: ActiveGroup) => {
     if (!usable || !enabled(g)) return {};
     return {
-      ...press.props((x, y) => open(g, x, y, null)),
+      ...press.props((x, y) => {
+        // The timer fires 500 ms after the press began: a switch in between leaves the same
+        // heading on screen for another scope, and the press was not meant for it.
+        if (getFoldScopeRev() === revNow) open(g, x, y, null);
+      }),
       // The lift of a long press can still deliver a click: it must not fold the heading or press
       // the launch button under the finger.
       onClickCapture: (e: RMouseEvent<HTMLElement>) => {

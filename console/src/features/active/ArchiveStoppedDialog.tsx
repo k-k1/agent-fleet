@@ -159,7 +159,11 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
       // still there to look at.
       const done = results.filter((r) => r.outcome === "archived").map((r) => r.name);
       for (const n of done) closeSessionPanes(n);
-      if (done.length) setGone((g) => new Set([...g, ...done]));
+      // Only names the list still holds are held back: a refresh that landed before this answer
+      // already dropped the others, and a later restore of one must show.
+      const listed = new Set(useSessionsStore.getState().sessions.map((x) => x.name));
+      const held = done.filter((n) => listed.has(n));
+      if (held.length) setGone((g) => new Set([...g, ...held]));
       acc = addResults(acc, results);
       setOutcome(acc);
       setProgress({ done: acc.results.length, total: sent.length });

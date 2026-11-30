@@ -280,6 +280,21 @@ describe("ArchiveStoppedDialog", () => {
     expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("2 to archive");
   });
 
+  it("keeps a restored session visible when the refreshed list arrives before the answer", async () => {
+    let answer: (v: unknown) => void = () => {};
+    raw.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    await render([inWt("s1", "a"), inWt("s2", "a")]);
+    await openDialog();
+    await click(box("app@a"));
+    await click(doBtn());
+    // The list drops s1 first, then the POST answers, then another tab restores s1.
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s2", "a")] }); });
+    await act(async () => { answer(body(["s1", "s2"])); });
+    await flush();
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s1", "a")] }); });
+    expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
+  });
+
   it("counts a request that never answers as failed once its time is up, without holding the dialog", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -378,6 +393,29 @@ describe("heading menu focus", () => {
       await act(async () => { fold.click(); });
       expect(fold.getAttribute("aria-expanded")).toBe("true");
       expect(head).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not open from a press that began in another scope", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await render([inWt("s1", "a")]);
+      const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+      await act(async () => {
+        const down = new Event("pointerdown", { bubbles: true });
+        Object.defineProperty(down, "pointerType", { value: "touch" });
+        fold.dispatchEvent(down);
+        const start = new Event("touchstart", { bubbles: true, cancelable: true });
+        Object.defineProperty(start, "touches", { value: [{ clientX: 5, clientY: 5 }] });
+        fold.dispatchEvent(start);
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); });
+      await act(async () => { setFoldScope({ user: "u", tenant: "t1" }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      expect(document.body.querySelector(".act-gmenu")).toBeNull();
     } finally {
       vi.useRealTimers();
     }

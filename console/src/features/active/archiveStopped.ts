@@ -95,7 +95,11 @@ export function archiveStoppedWorktrees(
     // The recorded folder name can be a spelling the Agent resolved anyway (a Dir ending in "/." gives
     // "."), so a session whose stored place and checkout identity both name this worktree counts too.
     const acted = new Set(sessionsActedOnInFolder(sessions, r.name).map((s) => s.name));
-    const sameCheckout = (s: Session) => !!s.workingCopyId && s.workingCopyId === r.workingCopyId;
+    // The identity is computed from the directory's spelling, so it can agree where the directory
+    // itself points elsewhere (a link swapped in under a ".." spelling, #5268). It counts only for
+    // a Dir that is this worktree's own path once "." and duplicate slashes are gone.
+    const sameCheckout = (s: Session) =>
+      !!s.workingCopyId && s.workingCopyId === r.workingCopyId && !!r.path && cleanPath(s.dir || "") === cleanPath(r.path) && !(s.dir || "").split("/").includes("..");
     const mine = sessionsInFolder(sessions, r.name).filter((s) => acted.has(s.name) || sameCheckout(s)).filter((s) => runsIn(s, r) && (!set || sessionInWorkingSet(set, s, byFolder)));
     if (mine.length === 0) continue;
     const wt: ArchiveWorktree = { folder: r.name, branch: r.branch || "", eligible: [], skipped: [] };
