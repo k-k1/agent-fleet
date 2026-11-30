@@ -245,6 +245,19 @@ describe("Start hub — seeded by a session that runs in a space", () => {
     expect(createCalls()[0][2]).toMatchObject({ space: { folder: "old-aaa" }, initial_prompt: "引き継ぎの本文", origin_proposal: "p-1" });
   });
 
+  it("mounts the hub's form once when a continuation is opened over a visible hub", async () => {
+    await openHub("repo"); // an ordinary hub, already showing
+    const profileReads = () => apiGet.mock.calls.filter((c) => c[0] === "api/ssm/profiles").length;
+    const before = profileReads();
+    await act(async () => {
+      seedFromSpaceSession();
+      useSessionsStore.getState().openStart();
+    });
+    await settle();
+    expect(chip().textContent).toContain("Budget");
+    expect(profileReads() - before).toBe(1); // the form was remounted for the new opening, not twice
+  });
+
   it("keeps the place of the continuation: another space or a new one cannot be picked, even once that space is gone", async () => {
     seedFromSpaceSession();
     await openHub();
@@ -370,6 +383,39 @@ describe("Start hub — seeded by a session that runs in a space", () => {
       expect(createCalls()).toHaveLength(1);
       expect(useLaunchTarget.getState().target).toBeNull();
       expect(useLaunchSeed.getState().prompt).toBe("");
+    });
+  });
+
+  describe("a repository dialog replaced by another one while its launch is out", () => {
+    const repoA = { name: "app", path: "/home/dev/repos/app", branch: "main" } as never;
+    const repoB = { name: "other", path: "/home/dev/repos/other", branch: "main" } as never;
+    const startA = async (answer: (resolve: (v: unknown) => void) => void) => {
+      useLaunchSeed.getState().set("本文A", "題A", "", "");
+      await act(async () => useLaunchTarget.getState().open(repoA));
+      await settle();
+      apiPost.mockImplementationOnce((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => answer(r)) : Promise.resolve({})));
+      await act(async () => {
+        lastBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      });
+      await settle();
+      expect(createCalls()).toHaveLength(1); // A is in flight
+    };
+    const openB = async () => {
+      await act(async () => {
+        useLaunchSeed.getState().set("本文B", "題B", "", "");
+        useLaunchTarget.getState().open(repoB);
+      });
+      await settle();
+    };
+
+    it("keeps the newer dialog (its target and seed) when the older launch succeeds late", async () => {
+      let answerA!: (v: unknown) => void;
+      await startA((r) => (answerA = r));
+      await openB();
+      await act(async () => answerA({ name: "space-A" }));
+      await settle();
+      expect(useLaunchTarget.getState().target).toMatchObject({ name: "other" });
+      expect(useLaunchSeed.getState().prompt).toBe("本文B");
     });
   });
 
