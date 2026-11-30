@@ -62,6 +62,10 @@ const cleanPath = (p: string): string => {
  *  predates places (sessionsActedOnInFolder) and the directory must all agree. */
 function runsIn(s: Session, r: Repo): boolean {
   if (s.place && (s.place.kind !== "worktree" || s.place.id !== r.name)) return false;
+  // A Dir with a ".." in it is never vouched for, by identity or by folder name: the identity is
+  // computed from the spelling (it drops "x/.." lexically) while the directory may since point
+  // elsewhere through a link on "x" (#5268), and nothing here can resolve it.
+  if ((s.dir || "").split("/").includes("..")) return false;
   // A checkout identity both sides carry decides alone; the path is for rows that have none.
   if (s.workingCopyId && r.workingCopyId) return s.workingCopyId === r.workingCopyId;
   const dir = cleanPath(s.dir || "");

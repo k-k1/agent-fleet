@@ -111,6 +111,14 @@ describe("archiveStoppedWorktrees", () => {
     expect(archiveStoppedWorktrees([up], ids, null, KEY)).toEqual([]);
   });
 
+  it("does not vouch for a \"..\" Dir even when the recorded folder, place and identity all name the worktree", () => {
+    const ids = [base, wt("a", { workingCopyId: "wc1" }), wt("b")];
+    const alias = inWt("alias", "a", { dir: "/home/dev/repos/alias/../app@a", workingCopyId: "wc1" });
+    expect(archiveStoppedWorktrees([alias], ids, null, KEY)).toEqual([]);
+    // Without identities the folder match and the path decide, and ".." is refused there too.
+    expect(archiveStoppedWorktrees([inWt("p", "a", { dir: "/home/dev/repos/app@a/x/.." })], repos, null, KEY)).toEqual([]);
+  });
+
   it("honours the active working set", () => {
     const sessions = [inWt("in", "a"), inWt("out", "b")];
     expect(archiveStoppedWorktrees(sessions, repos, set({ repos: ["elsewhere"], sessions: ["in"] }), KEY).map((w) => w.folder)).toEqual(["app@a"]);
