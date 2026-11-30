@@ -61,7 +61,7 @@ In the **Spaces** section of the Sessions view, point at a space's row and press
 **Save** (on a touch screen the pencil is always shown). Leave the name empty to show the folder name again. Only the name shown in the Console changes: the folder
 and the files in it stay where they are, and so do the sessions. A space shows in this section while it has a session or a shell; after you delete the last one,
 the space and its files stay, but it has no row to delete it from. You can still rename it: open **Place** on the Start screen and press the pencil beside the space
-(it is in the list of every space, under **All spaces** when it is an older one).
+(if the space is not among the recent ones, press **All spaces** first to list the rest).
 
 ## Delete a space
 

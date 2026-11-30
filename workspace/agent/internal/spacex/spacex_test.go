@@ -1173,6 +1173,7 @@ func TestRenameKeepsTheCreatedAtLookupReads(t *testing.T) {
 	for name, orig := range map[string]string{
 		"canonical last":  `{"CreatedAt":"2019-01-01T00:00:00Z","name":"Draft","createdAt":"2022-02-02T00:00:00Z"}`,
 		"canonical first": `{"createdAt":"2022-02-02T00:00:00Z","name":"Draft","CreatedAt":"2019-01-01T00:00:00Z"}`,
+		"a later null":    `{"createdAt":"2022-02-02T00:00:00Z","name":"Draft","createdAt":null}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			withHome(t)

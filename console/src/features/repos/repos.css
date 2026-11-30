@@ -1234,7 +1234,7 @@ button.start-place-chip--gone {
   cursor: pointer;
 }
 .start-place-rename:hover {
-  color: var(--text);
+  color: var(--fg);
   background: var(--hover-bg);
 }
 .start-place-rename:focus-visible {

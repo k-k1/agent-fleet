@@ -59,11 +59,12 @@ export function SpaceRenameModal({
     setSaving(true);
     try {
       const res = await renameSpace(space.folder, value.trim(), owner);
+      // Nothing of a dialog that is gone: not its toast, not its close.
+      if (!live.current) return;
       if (res?.stale) {
         onClose();
         return;
       }
-      if (!live.current) return;
       if (res?.error) {
         const err = res.error as Parameters<typeof errText>[0];
         const key = err && typeof err === "object" && err.code ? RENAME_ERRORS[err.code] : undefined;
@@ -77,12 +78,14 @@ export function SpaceRenameModal({
       // A failure of a request made for another workspace says nothing about this one.
       if (live.current && spacesOwner() === owner) toast(tr("pj.space_rename_failed"));
     } finally {
-      setSaving(false);
+      if (live.current) setSaving(false);
     }
   };
 
   return (
-    <Modal title={tr("pj.space_rename_title")} onClose={onClose} as="form" onSubmit={submit} lockClose={saving}>
+    // holdKeys: opened over the Start hub's place list, Escape and Back while the request is in
+    // flight must not fall through to the list and the hub underneath.
+    <Modal title={tr("pj.space_rename_title")} onClose={onClose} as="form" onSubmit={submit} lockClose={saving} holdKeys>
       <div className="ui-modal-body">
         <label className="ui-field">
           <span className="ui-field-label">{tr("pj.space_rename_label")}</span>

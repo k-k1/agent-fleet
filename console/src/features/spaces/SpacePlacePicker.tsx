@@ -40,6 +40,21 @@ export function SpacePlacePicker({ folder, onChange, disabled = false, gone: ref
   useEffect(() => {
     setRenaming((cur) => (cur && cur.owner !== owner ? null : cur));
   }, [owner]);
+  // When the dialog closes, the focus goes back to the pencil that opened it. The shared focus trap
+  // restores the element it saw, which is gone when the ranking moved the space to another part of
+  // the list meanwhile (another tab started a session in a different space); then the chip takes it.
+  const renamedRef = useRef("");
+  useEffect(() => {
+    if (renaming) {
+      renamedRef.current = renaming.folder;
+      return;
+    }
+    const f = renamedRef.current;
+    if (!f) return;
+    renamedRef.current = "";
+    const pencil = [...(listRef.current?.querySelectorAll<HTMLElement>(".start-place-rename") ?? [])].find((el) => el.dataset.folder === f);
+    (pencil ?? chipRef.current)?.focus();
+  }, [renaming]);
   const ranked = useMemo(() => rankSpaces(spaces, sessions), [spaces, sessions]);
   // Spaces an agent is working in right now: a launch there shares its files (#5230).
   const busy = useMemo(() => busySpaces(sessions), [sessions]);
@@ -86,6 +101,7 @@ export function SpacePlacePicker({ folder, onChange, disabled = false, gone: ref
         <button
           type="button"
           className="start-place-rename"
+          data-folder={f}
           title={tr("pj.space_rename")}
           aria-label={tr("pj.space_rename_aria", { name: label })}
           onClick={() => setRenaming({ folder: f, owner })}

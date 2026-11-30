@@ -535,10 +535,10 @@ func Rename(folder, name string) (Space, error) {
 	// createdAt the readers see is kept under its own name, and the new name is set; any other
 	// createdAt is dropped, which is what lets the new name be read back.
 	//
-	// A marker the readers can decode keeps the createdAt they decode (the last matching key in file
-	// order): with two spellings holding different dates, the sorted-key walk below would pick the
-	// other one and move the space in the list. Only a marker they cannot decode is repaired, from
-	// the first createdAt that is a string.
+	// A marker the readers can decode keeps whatever createdAt they decode (the last string among the
+	// matching keys in file order; a null leaves the value as it was): with two spellings holding
+	// different dates, the sorted-key walk below would pick the other one and move the space in the
+	// list. Only a marker they cannot decode is repaired, from the first createdAt that is a string.
 	createdAt := ""
 	var seen marker
 	readable := json.Unmarshal(raw, &seen) == nil
