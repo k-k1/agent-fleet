@@ -105,6 +105,14 @@ var heldCheck func(name string) string
 // restart does not open what was closed. Installed once at start-up.
 func SetHeldCheck(fn func(name string) string) { heldCheck = fn }
 
+// HeldReason is the installed held check's answer for name, "" when its input is not held closed.
+func HeldReason(name string) string {
+	if heldCheck == nil {
+		return ""
+	}
+	return heldCheck(name)
+}
+
 // ErrNotHeld is what a step that requires a lease answers when it was handed none, or one
 // that is released or names another session. It is a programming error made visible: without
 // it a nil lease would silently run the step ungated.

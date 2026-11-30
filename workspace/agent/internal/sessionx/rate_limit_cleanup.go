@@ -78,6 +78,11 @@ func recordRateLimitCancel(name, id string) error { return recordRateLimitCancel
 func recordRateLimitCancelKeep(name, id string, keep time.Duration) error {
 	rateLimitCleanupMu.Lock()
 	defer rateLimitCleanupMu.Unlock()
+	return recordRateLimitCancelKeepLocked(name, id, keep)
+}
+
+// recordRateLimitCancelKeepLocked is recordRateLimitCancelKeep with rateLimitCleanupMu held.
+func recordRateLimitCancelKeepLocked(name, id string, keep time.Duration) error {
 	all, _ := rateLimitCleanups.Read(rateLimitCleanupKey)
 	if all == nil {
 		all = map[string]rateLimitScheduleCleanup{}

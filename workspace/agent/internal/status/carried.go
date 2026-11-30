@@ -109,6 +109,14 @@ func PromoteCarried(sid, reason string) bool {
 	return true
 }
 
+// CarriedFresh reports whether sid holds a carried interaction still within CarriedTTL. Unlike
+// ReadCarried it never deletes an expired one: a caller that may be abandoned mid-check must not
+// remove a file that a new carry could have replaced meanwhile.
+func CarriedFresh(sid string) bool {
+	c, ok := carriedFiles.Read(sid)
+	return ok && c.Kind != "" && carriedFresh(c, time.Now())
+}
+
 // ReadCarried returns the carried interaction, dropping (and deleting) one that has
 // outlived CarriedTTL.
 func ReadCarried(sid string) (Carried, bool) {

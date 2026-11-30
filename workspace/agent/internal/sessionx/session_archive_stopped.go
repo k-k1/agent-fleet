@@ -60,10 +60,10 @@ const (
 	archiveSkipArchived    = "archived"     // already on the shelf
 	archiveSkipLocked      = "locked"       // deletion lock: the member pinned it
 	archiveSkipTerminal    = "terminal"     // a shell or SSM login: nothing to keep on the shelf
-	archiveSkipMoving      = "moving"       // a move or a retire owns the session
+	archiveSkipMoving      = "moving"       // a move, a route switch or a retire owns the session
 	archiveSkipLive        = "live"         // running (resumed or launched since the preview)
 	archiveSkipNeedsMember = "needs_member" // an unanswered exchange or an untaken handoff
-	archiveSkipUnverified  = "unverified"   // a turn may run on a shared server with no pane
+	archiveSkipUnverified  = "unverified"   // stop cannot be proven: a paneless runner or a kept handle
 	archiveSkipBusy        = "busy"         // an input or a start held the gate past the wait
 	archiveSkipTimeout     = "timeout"      // the request's budget ran out before this one
 )
@@ -99,10 +99,16 @@ var sessionRunningChecked = func(m session.Meta) (bool, error) {
 	return live[m.Name], nil
 }
 
-// runsWithoutPane reports a slot whose turn can outlive its pane (agents.PanelessRunner): no pane
-// is no proof it stopped, and nothing here can ask its server, so it is left alone. A variable so
-// a test can stand in for the kind.
-var runsWithoutPane = func(m session.Meta) bool {
+// stopUnprovable reports a session whose stop cannot be proven from here, so it is left alone: a
+// Terminal slot whose turn can outlive its pane (agents.PanelessRunner), or a Managed slot that
+// still holds a handle, alive or not (a runtime that went away keeps it until a reconnect or a
+// drop, and its process may still be working), or whose kind cannot say. A variable so a test can
+// stand in for the kind.
+var stopUnprovable = func(m session.Meta) bool {
+	if m.DriverKind() == session.DriverManaged {
+		ops, ok := managedRuntimeOf(m.Kind)
+		return ok && (ops.Registered == nil || ops.Registered(m.Name))
+	}
 	pr, ok := AgentOf(m.Kind).(agents.PanelessRunner)
 	return ok && pr.RunsWithoutPane(m)
 }
@@ -243,7 +249,7 @@ func archiveIfStopped(ctx context.Context, name string) archiveStoppedResult {
 	agents.DropHeld(name, agents.DropArchived)
 	dropPendingPeers(name, "archived")
 	fleetgraph.RecordArchived(name, true)
-	cancelShelvedBookings(name)
+	cancelShelvedBookings(ctx, name)
 	return archiveStoppedResult{Name: name, Outcome: archiveOutcomeArchived}
 }
 
@@ -280,14 +286,14 @@ func inspectWithin(ctx context.Context, m session.Meta) (inspection, error) {
 	}
 	ch := make(chan answer, 1)
 	// Read once: an abandoned check outlives this call, and a test restores the variables.
-	probe, pending := sessionRunningChecked, pendingForArchive
+	probe, pending, await := sessionRunningChecked, pendingForArchive, awaitsMemberCheck
 	go func() {
 		live, err := probe(m)
 		if err != nil || live {
 			ch <- answer{inspection{live: live}, err}
 			return
 		}
-		ch <- answer{inspection{owed: pending(m) || awaitsMember(m)}, nil}
+		ch <- answer{inspection{owed: pending(m) || await(m)}, nil}
 	}()
 	select {
 	case a := <-ch:
@@ -297,12 +303,15 @@ func inspectWithin(ctx context.Context, m session.Meta) (inspection, error) {
 	}
 }
 
+// awaitsMemberCheck is awaitsMember; a variable so a test can see when an abandoned check ends.
+var awaitsMemberCheck = awaitsMember
+
 // awaitsMember reports whether the stopped session m still holds something the member has to
-// answer: a carried exchange, a pending question, plan or permission file (readable or not), or
+// answer: a carried exchange within its TTL, a pending question, plan or permission file (readable or not), or
 // an untaken handoff. An unreadable handoff file counts as pending.
 func awaitsMember(m session.Meta) bool {
 	sid := session.UUID(m.Dir, m.Name)
-	if _, ok := status.ReadCarried(sid); ok {
+	if status.CarriedFresh(sid) { // never ReadCarried: it deletes an expired one
 		return true
 	}
 	if status.PendingPayloadPresent(sid) {
@@ -385,7 +394,12 @@ func shelveIfStopped(ctx context.Context, name string) (string, error) {
 	if reason := archiveSkipReason(m); reason != "" {
 		return reason, nil
 	}
-	if runsWithoutPane(m) {
+	// An unfinished route switch keeps the session's input closed, and a handoff proposal is
+	// let through it unserialised: the session is left to the switch.
+	if lifegate.HeldReason(name) != "" {
+		return archiveSkipMoving, nil
+	}
+	if stopUnprovable(m) {
 		return archiveSkipUnverified, nil
 	}
 	in, err := inspectWithin(ctx, m)

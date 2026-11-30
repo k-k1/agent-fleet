@@ -8,6 +8,7 @@ var _ agents.ManagedRuntime = agentImpl{}
 func (agentImpl) ManagedRuntime() agents.ManagedRuntimeOps {
 	return agents.ManagedRuntimeOps{
 		Alive:        ManagedAlive,
+		Registered:   managedKind.Registered,
 		Busy:         ManagedBusy,
 		InFlight:     ManagedInFlight,
 		Drop:         DropHandle,

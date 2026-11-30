@@ -262,6 +262,10 @@ type ManagedRuntimeOps struct {
 	Drop func(name string)
 	// RemoveLedger drops the ClientMessageID ledger, and the slot's identity with it.
 	RemoveLedger func(name string)
+	// Registered: a handle is registered, alive or not. A runtime that went away keeps its handle
+	// (and any input queued in it) until a reconnect or a drop, and its process may still be
+	// working, so no live handle is no proof the session stopped. nil: the kind cannot say.
+	Registered func(name string) bool
 }
 
 // ModelChoice is one launch-time model option for the Console's model picker:

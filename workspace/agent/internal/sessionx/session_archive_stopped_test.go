@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
@@ -391,7 +393,7 @@ func TestArchiveStoppedDropsTheManagedHandle(t *testing.T) {
 // server may still run after the pane is gone: it is never called for one.
 func TestArchiveStoppedLeavesATerminalSlotsRuntimeAlone(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
-	session.WriteMeta(session.Meta{Name: "tui1", Dir: home, Kind: session.KindOpencode})
+	session.WriteMeta(session.Meta{Name: "tui1", Dir: home, Kind: session.KindClaude})
 	var dropped []string
 	prev := dropArchivedRuntime
 	dropArchivedRuntime = func(m session.Meta) { dropped = append(dropped, m.Name) }
@@ -557,9 +559,9 @@ func TestHandoffProposalWaitsForTheArchiveAndIsRefusedOnTheShelf(t *testing.T) {
 func TestArchiveStoppedLeavesAPanelessRunnerAlone(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
 	session.WriteMeta(session.Meta{Name: "shared1", Dir: home, Kind: session.KindOpencode})
-	prev := runsWithoutPane
-	runsWithoutPane = func(m session.Meta) bool { return m.Name == "shared1" }
-	t.Cleanup(func() { runsWithoutPane = prev })
+	prev := stopUnprovable
+	stopUnprovable = func(m session.Meta) bool { return m.Name == "shared1" }
+	t.Cleanup(func() { stopUnprovable = prev })
 
 	_, out := postArchiveStopped(t, `{"names":["shared1"]}`)
 	if got := outcomesOf(out)["shared1"]; got != "skipped:unverified" || archivedOnDisk(t, "shared1") {
@@ -684,5 +686,121 @@ func TestHandoffProposalAbandonedBehindTheArchiveSavesNothing(t *testing.T) {
 	}
 	if pending, _ := handoffPendingChecked("hp2"); pending {
 		t.Fatal("a proposal was saved without the gate")
+	}
+}
+
+// keptHandleAgent is a Managed runtime that is never alive and reports which names still hold a
+// handle; registered nil means the kind cannot say.
+type keptHandleAgent struct {
+	agents.Agent
+	registered map[string]bool
+	dropped    *[]string
+}
+
+func (k keptHandleAgent) ManagedRuntime() agents.ManagedRuntimeOps {
+	no := func(string) bool { return false }
+	ops := agents.ManagedRuntimeOps{Alive: no, Busy: no, InFlight: no, RemoveLedger: func(string) {},
+		Drop: func(n string) { *k.dropped = append(*k.dropped, n) }}
+	if k.registered != nil {
+		ops.Registered = func(n string) bool { return k.registered[n] }
+	}
+	return ops
+}
+
+// A Managed slot that kept its handle after its runtime went away may still be working or about
+// to reconnect: it is left alone, and so is every slot of a kind that cannot say.
+func TestArchiveStoppedLeavesAManagedSlotThatKeptItsHandle(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	var dropped []string
+	t.Cleanup(agentreg.SwapForTest("kh-fake", keptHandleAgent{Agent: AgentOf(session.KindClaude),
+		registered: map[string]bool{"kept1": true}, dropped: &dropped}))
+	t.Cleanup(agentreg.SwapForTest("kh-mute", keptHandleAgent{Agent: AgentOf(session.KindClaude), dropped: &dropped}))
+	for _, m := range []session.Meta{
+		{Name: "kept1", Kind: "kh-fake"}, {Name: "free1", Kind: "kh-fake"}, {Name: "mute1", Kind: "kh-mute"},
+	} {
+		m.Dir, m.Driver = home, session.DriverManaged
+		session.WriteMeta(m)
+	}
+
+	_, out := postArchiveStopped(t, `{"names":["kept1","free1","mute1"]}`)
+	got := outcomesOf(out)
+	if got["kept1"] != "skipped:unverified" || got["mute1"] != "skipped:unverified" || got["free1"] != "archived:" {
+		t.Fatalf("outcomes = %v", got)
+	}
+	if archivedOnDisk(t, "kept1") || archivedOnDisk(t, "mute1") || fmt.Sprint(dropped) != "[free1]" {
+		t.Fatalf("archived kept1=%v mute1=%v, dropped %v", archivedOnDisk(t, "kept1"), archivedOnDisk(t, "mute1"), dropped)
+	}
+}
+
+// An unfinished route switch owns the session: it is left to the switch.
+func TestArchiveStoppedLeavesASessionWithAnUnfinishedRouteSwitch(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "sw1", Dir: home, Kind: session.KindClaude})
+	if err := routeSwitchRecords.Write("sw1", routeSwitchRecord{}); err != nil {
+		t.Fatal(err)
+	}
+	_, out := postArchiveStopped(t, `{"names":["sw1"]}`)
+	if got := outcomesOf(out)["sw1"]; got != "skipped:moving" || archivedOnDisk(t, "sw1") {
+		t.Fatalf("sw1 = %q, want skipped:moving and left listed", got)
+	}
+}
+
+// The shelved bookings are recorded for cancellation before the answer: an Agent restart that
+// loses the in-memory refusal, followed by a restore, still refuses and deletes them.
+func TestArchiveStoppedRecordsTheBookingCancellationBeforeAnswering(t *testing.T) {
+	_, m, _ := archiveRLEnv(t, "rlbulk3")
+	setRunning(t, func(session.Meta) (bool, error) { return false, nil })
+	prev := inBackground
+	inBackground = func(func()) {} // the restart: nothing started in the background ever runs
+	t.Cleanup(func() { inBackground = prev })
+
+	if _, out := postArchiveStopped(t, `{"names":["`+m.Name+`"]}`); out.Archived != 1 {
+		t.Fatalf("answer = %+v", out)
+	}
+	if _, has := RateLimitStates.Read(m.Name); has {
+		t.Fatal("the episode still holds the shelved bookings after the answer")
+	}
+	if p := pendingRateLimitCleanups(); p["sch_live"].Session != m.Name || p["sch_old"].Session != m.Name {
+		t.Fatalf("recorded cancellations = %v, want sch_live and sch_old", p)
+	}
+	unrecordedCancels.Clear() // the in-memory refusal goes with the process
+	if w := callHandler(HandleRestoreSession, http.MethodPost, m.Name, ""); w.Code != http.StatusOK {
+		t.Fatalf("restore = %d %s", w.Code, w.Body)
+	}
+	if !refuseCancelledResume(m.Name, TurnSourceSchedule, rateLimitResumePrompt(), "sch_live") {
+		t.Fatal("a fire of the shelved booking would reach the restored session after a restart")
+	}
+}
+
+// A check the budget abandoned deletes nothing either: an expired carried file is left for the
+// sweep, never unlinked by the archive.
+func TestArchiveStoppedAbandonedCheckLeavesAnExpiredCarry(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	prevBudget := archiveStoppedBudget
+	archiveStoppedBudget = 200 * time.Millisecond
+	t.Cleanup(func() { archiveStoppedBudget = prevBudget })
+	session.WriteMeta(session.Meta{Name: "late5", Dir: home, Kind: session.KindClaude})
+	sid := session.UUID(home, "late5")
+	path := filepath.Join(home, ".local", "state", "agent-fleet", "carried-interaction", sid+".json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * status.CarriedTTL).Format(time.RFC3339)
+	if err := os.WriteFile(path, []byte(`{"kind":"permission","permission":"Bash","capturedAt":"`+old+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	release, finished := make(chan struct{}), make(chan struct{})
+	setRunning(t, func(session.Meta) (bool, error) { <-release; return false, nil })
+	prevAwait := awaitsMemberCheck
+	awaitsMemberCheck = func(m session.Meta) bool { defer close(finished); return prevAwait(m) }
+	t.Cleanup(func() { awaitsMemberCheck = prevAwait })
+
+	if _, out := postArchiveStopped(t, `{"names":["late5"]}`); outcomesOf(out)["late5"] != "skipped:timeout" {
+		t.Fatalf("answer = %+v, want late5 skipped:timeout", out)
+	}
+	close(release)
+	<-finished
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the abandoned check removed the expired carry: %v", err)
 	}
 }
