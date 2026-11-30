@@ -8,7 +8,7 @@ source_of_truth: ".github/workflows/image-vuln-scan.yml, deploy/local/vuln-scan-
 English | [日本語](94-patch-release.ja.md)
 
 The shipped images build from floating base tags (`debian:trixie-slim`, `node:22-trixie-slim`,
-`golang:1.26-trixie`), and a Go binary only gets a newer standard library when it is rebuilt. A release therefore carries what was current on its build day, and
+`golang:1.27-trixie`), and a Go binary only gets a newer standard library when it is rebuilt. A release therefore carries what was current on its build day, and
 nothing moves until the next release. Hosts are covered elsewhere (Fargate, SSM-resolved AMIs).
 This chapter covers the images: how a missing fix is **detected**, and the cheap path from the
 detection to a **patch release**. Scheduled patch releases are not adopted; the maintainer
@@ -85,7 +85,7 @@ Constraints:
   are *now*. That, plus the `apt-get upgrade` in the control-plane and workspace runtime stages, is
   the whole refresh. An older tag may lack that upgrade in one or both runtime stages (v0.51.0 has
   it in the control-plane stage only); step 2 checks and brings it over. If a fix exists
-  only in a newer Go minor than `golang:1.26-trixie`, a rebuild does not carry it; bump the Dockerfile
+  only in a newer Go minor than `golang:1.27-trixie`, a rebuild does not carry it; bump the Dockerfile
   and the `go` directives by a normal PR instead.
 
 Steps (in your own shell; `0.40.0` → `0.40.1` as the example):
@@ -136,7 +136,7 @@ succeeds, `image-vuln-scan` runs by itself and closes the issue if nothing fixab
 does not close, the remaining rows are `bump` rows or `rebuild` rows the build did not cure. For a
 Debian package, check that the Dockerfile ran `apt-get upgrade` (step 2) and that the fixed version
 is already in trixie-security or trixie-updates. For a Go `stdlib` row, compare the Go version the
-binary was built with against "Fixed in": a fix only in a newer Go minor than `golang:1.26-trixie`
+binary was built with against "Fixed in": a fix only in a newer Go minor than `golang:1.27-trixie`
 needs the toolchain bump above.
 
 For a deployment, the patch version is an ordinary new `ImageTag`; there is nothing special to
