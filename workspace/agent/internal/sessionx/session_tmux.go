@@ -175,7 +175,7 @@ func ensureSessionTmuxFrom(lease *lifegate.Lease, name string, ssmForce bool, sn
 			if cur.StoppedAt == "" {
 				return false // a list poll got there first, and recorded the revive itself
 			}
-			cur.StoppedAt, cur.HaltedAt = "", ""
+			cur.StoppedAt = ""
 			return true
 		}); cleared {
 			fleetgraph.RecordRevive(name) // write site ③: the slot became alive again

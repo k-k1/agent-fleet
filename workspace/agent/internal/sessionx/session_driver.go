@@ -228,7 +228,7 @@ func HandleSessionDriver(w http.ResponseWriter, r *http.Request) {
 		// recorded the death) that this revive answers.
 		wasStopped = cur.StoppedAt != ""
 		cur.Driver = m.Driver
-		cur.StoppedAt, cur.HaltedAt = "", ""
+		cur.StoppedAt = ""
 		return true
 	})
 	if !ok {

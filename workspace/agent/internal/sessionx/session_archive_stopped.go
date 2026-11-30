@@ -63,7 +63,7 @@ const (
 	archiveSkipMoving      = "moving"       // a move, a route switch or a retire owns the session
 	archiveSkipLive        = "live"         // running (resumed or launched since the preview)
 	archiveSkipNeedsMember = "needs_member" // an unanswered exchange or an untaken handoff
-	archiveSkipUnverified  = "unverified"   // stop cannot be proven: a paneless runner or a kept handle
+	archiveSkipUnverified  = "unverified"   // stop cannot be proven: a paneless runner or a Managed slot
 	archiveSkipBusy        = "busy"         // an input or a start held the gate past the wait
 	archiveSkipTimeout     = "timeout"      // the request's budget ran out before this one
 )
@@ -100,28 +100,23 @@ var sessionRunningChecked = func(m session.Meta) (bool, error) {
 }
 
 // stopUnprovable reports a session whose stop cannot be proven from here, so it is left alone: a
-// Terminal slot whose turn can outlive its pane (agents.PanelessRunner), or a Managed slot that
-// holds a handle, alive or not (a runtime that went away keeps it until a reconnect or a drop,
-// and its process may still be working), or that was not halted on purpose (HaltedAt): after an
-// Agent crash the registry is empty and the list stamps StoppedAt, while a runtime that outlives
-// the Agent, such as OpenCode's shared serve, may still run the turn. A kind that cannot say
-// whether it holds a handle is never provable either. A variable so a test can stand in for the
-// kind.
+// Terminal slot whose turn can outlive its pane (agents.PanelessRunner), and every Managed slot.
+// A Managed slot's work runs in a runtime the Agent only holds a handle to: a halt drops the
+// handle without confirming the runtime stopped the turn (OpenCode's abort on its shared serve is
+// best effort), and after an Agent crash the registry is empty while such a runtime may still run
+// it. Neither the handle nor the meta proves the work ended. A variable so a test can stand in
+// for the kind.
 var stopUnprovable = func(m session.Meta) bool {
 	if m.DriverKind() == session.DriverManaged {
-		ops, ok := managedRuntimeOf(m.Kind)
-		return ok && (ops.Registered == nil || ops.Registered(m.Name) || m.HaltedAt == "")
+		_, ok := managedRuntimeOf(m.Kind)
+		return ok
 	}
 	pr, ok := AgentOf(m.Kind).(agents.PanelessRunner)
 	return ok && pr.RunsWithoutPane(m)
 }
 
-// writeArchiveMark is the shelf write, and dropArchivedRuntime the managed handle's drop;
-// variables so a test can make the write fail and see the drop.
-var (
-	writeArchiveMark    = updateSessionMetaChecked
-	dropArchivedRuntime = dropManagedRuntime
-)
+// writeArchiveMark is the shelf write; a variable so a test can make it fail.
+var writeArchiveMark = updateSessionMetaChecked
 
 // HandleArchiveStopped (POST /sessions/archive-stopped) takes {"names": [...]} and archives each
 // named session that is still stopped and eligible, in order. Always 200 once the body is valid:
@@ -422,13 +417,6 @@ func shelveIfStopped(ctx context.Context, name string) (string, error) {
 	// The clean-up ArchiveSession does before its mark, after the mark here: nothing can start the
 	// session while the gate is held, and a session the write skipped keeps its state.
 	endRouteTokens(name)
-	if m.DriverKind() == session.DriverManaged {
-		// The handle goes with any input still queued in it (a runtime that died leaves its
-		// handle). Only a Managed slot has one: for a Terminal slot the kind's drop interrupts
-		// the turn a shared server may still be running after the pane is gone, and this route
-		// never stops anything.
-		dropArchivedRuntime(m)
-	}
 	forgetSessionCaches(name)
 	status.Remove(session.UUID(m.Dir, name))
 	status.RemoveExit(name)

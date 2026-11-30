@@ -109,12 +109,6 @@ func (l *Lifecycle[H]) Alive(name string) bool {
 	return ok && h.Alive()
 }
 
-// Registered reports whether the session has a handle, alive or not.
-func (l *Lifecycle[H]) Registered(name string) bool {
-	_, ok := l.Get(name)
-	return ok
-}
-
 // Busy reports a turn running or queued for the session.
 func (l *Lifecycle[H]) Busy(name string) bool {
 	h, ok := l.Get(name)

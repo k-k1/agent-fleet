@@ -101,25 +101,6 @@ func TestManagedRuntimeWithoutHandle(t *testing.T) {
 	}
 }
 
-// Every kind with a Managed runtime says whether it holds a handle, so the stopped-only archive
-// can leave a slot whose runtime went away but kept its handle (#5354); without one it answers no.
-func TestManagedRuntimeSaysWhetherAHandleIsRegistered(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	for kind, want := range wantRuntime {
-		if want == nil {
-			continue
-		}
-		got, _ := managedRuntimeOf(kind)
-		if got.Registered == nil {
-			t.Errorf("%q: no Registered op", kind)
-			continue
-		}
-		if got.Registered("no-such-managed-runtime") {
-			t.Errorf("%q: Registered without a handle", kind)
-		}
-	}
-}
-
 // fakeRuntimeAgent answers each question independently, and only for its own session name, so a
 // wrapper that asks the wrong op or passes the wrong name gets a different answer.
 type fakeRuntimeAgent struct {

@@ -371,42 +371,6 @@ func TestArchiveStoppedReportsAFailedShelfWrite(t *testing.T) {
 	}
 }
 
-// The managed handle of a session archived here is dropped, as the single archive drops it: a
-// runtime that died leaves its handle, with any input still queued in it.
-func TestArchiveStoppedDropsTheManagedHandle(t *testing.T) {
-	home, _ := archiveStoppedEnv(t)
-	session.WriteMeta(session.Meta{Name: "mh1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged, StoppedAt: time.Now().Format(time.RFC3339), HaltedAt: time.Now().Format(time.RFC3339)})
-	var dropped []string
-	prev := dropArchivedRuntime
-	dropArchivedRuntime = func(m session.Meta) { dropped = append(dropped, m.Name) }
-	t.Cleanup(func() { dropArchivedRuntime = prev })
-
-	if _, out := postArchiveStopped(t, `{"names":["mh1"]}`); out.Archived != 1 {
-		t.Fatalf("answer = %+v", out)
-	}
-	if fmt.Sprint(dropped) != "[mh1]" {
-		t.Fatalf("dropped = %v, want [mh1]", dropped)
-	}
-}
-
-// A Terminal slot has no handle to drop, and the kind's drop would interrupt a turn a shared
-// server may still run after the pane is gone: it is never called for one.
-func TestArchiveStoppedLeavesATerminalSlotsRuntimeAlone(t *testing.T) {
-	home, _ := archiveStoppedEnv(t)
-	session.WriteMeta(session.Meta{Name: "tui1", Dir: home, Kind: session.KindClaude})
-	var dropped []string
-	prev := dropArchivedRuntime
-	dropArchivedRuntime = func(m session.Meta) { dropped = append(dropped, m.Name) }
-	t.Cleanup(func() { dropArchivedRuntime = prev })
-
-	if _, out := postArchiveStopped(t, `{"names":["tui1"]}`); out.Archived != 1 {
-		t.Fatalf("answer = %+v", out)
-	}
-	if len(dropped) != 0 {
-		t.Fatalf("dropped %v for a Terminal slot", dropped)
-	}
-}
-
 // The check for a pending exchange is bounded by the budget like the running check: one that
 // hangs leaves the session as it is.
 func TestArchiveStoppedAnswersWithinTheBudgetWhenThePendingCheckHangs(t *testing.T) {
@@ -435,13 +399,13 @@ func TestArchiveStoppedAnswersWithinTheBudgetWhenThePendingCheckHangs(t *testing
 // pending payload file that exists but cannot be read.
 func TestArchiveStoppedKeepsAnExchangeTheKindReports(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
-	session.WriteMeta(session.Meta{Name: "lost1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged, StoppedAt: time.Now().Format(time.RFC3339), HaltedAt: time.Now().Format(time.RFC3339)})
+	session.WriteMeta(session.Meta{Name: "lost1", Dir: home, Kind: session.KindCodex})
 	session.WriteMeta(session.Meta{Name: "empty1", Dir: home, Kind: session.KindClaude})
 	status.WritePendingQuestion(session.UUID(home, "empty1"), json.RawMessage{}) // present, unreadable
 	prev := pendingForArchive
 	pendingForArchive = func(m session.Meta) bool {
 		if m.Name == "lost1" {
-			return true // the kind's ModalReporter sees an Interaction in the dead handle
+			return true // the kind's ModalReporter peeks at an exchange the list has not carried
 		}
 		return prev(m)
 	}
@@ -689,54 +653,40 @@ func TestHandoffProposalAbandonedBehindTheArchiveSavesNothing(t *testing.T) {
 	}
 }
 
-// keptHandleAgent is a Managed runtime that is never alive and reports which names still hold a
-// handle; registered nil means the kind cannot say.
-type keptHandleAgent struct {
-	agents.Agent
-	registered map[string]bool
-	dropped    *[]string
-}
+// managedRuntimeAgent is a kind with a Managed runtime that is never alive.
+type managedRuntimeAgent struct{ agents.Agent }
 
-func (k keptHandleAgent) ManagedRuntime() agents.ManagedRuntimeOps {
+func (managedRuntimeAgent) ManagedRuntime() agents.ManagedRuntimeOps {
 	no := func(string) bool { return false }
-	ops := agents.ManagedRuntimeOps{Alive: no, Busy: no, InFlight: no, RemoveLedger: func(string) {},
-		Drop: func(n string) { *k.dropped = append(*k.dropped, n) }}
-	if k.registered != nil {
-		ops.Registered = func(n string) bool { return k.registered[n] }
-	}
-	return ops
+	return agents.ManagedRuntimeOps{Alive: no, Busy: no, InFlight: no, Drop: func(string) {}, RemoveLedger: func(string) {}}
 }
 
-// A Managed slot that kept its handle after its runtime went away may still be working or about
-// to reconnect: it is left alone, and so is every slot of a kind that cannot say.
-func TestArchiveStoppedLeavesAManagedSlotThatKeptItsHandle(t *testing.T) {
+// No Managed slot is provably stopped from here, whether it was halted, found gone by the list
+// after an Agent crash, or never stopped: a halt drops the handle without confirming the runtime
+// ended the turn, and a runtime can outlive the Agent. Every one is left alone.
+func TestArchiveStoppedLeavesManagedSlotsAlone(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
-	var dropped []string
-	t.Cleanup(agentreg.SwapForTest("kh-fake", keptHandleAgent{Agent: AgentOf(session.KindClaude),
-		registered: map[string]bool{"kept1": true}, dropped: &dropped}))
-	t.Cleanup(agentreg.SwapForTest("kh-mute", keptHandleAgent{Agent: AgentOf(session.KindClaude), dropped: &dropped}))
+	t.Cleanup(agentreg.SwapForTest("mr-fake", managedRuntimeAgent{Agent: AgentOf(session.KindClaude)}))
 	stopped := time.Now().Format(time.RFC3339)
 	for _, m := range []session.Meta{
-		{Name: "kept1", Kind: "kh-fake", StoppedAt: stopped, HaltedAt: stopped},
-		{Name: "free1", Kind: "kh-fake", StoppedAt: stopped, HaltedAt: stopped},
-		{Name: "mute1", Kind: "kh-mute", StoppedAt: stopped, HaltedAt: stopped},
-		// Not halted on purpose: after an Agent crash the registry is empty and the list stamps
-		// StoppedAt, while a runtime that outlives the Agent may still run the turn.
-		{Name: "boot1", Kind: "kh-fake"},
-		{Name: "crash1", Kind: "kh-fake", StoppedAt: stopped},
+		{Name: "halted1", Kind: "mr-fake", StoppedAt: stopped},
+		{Name: "boot1", Kind: "mr-fake"},
+		{Name: "real1", Kind: session.KindCodex, StoppedAt: stopped},
 	} {
 		m.Dir, m.Driver = home, session.DriverManaged
 		session.WriteMeta(m)
 	}
+	session.WriteMeta(session.Meta{Name: "tui2", Dir: home, Kind: "mr-fake", StoppedAt: stopped}) // its Terminal slot
 
-	_, out := postArchiveStopped(t, `{"names":["kept1","free1","mute1","boot1","crash1"]}`)
+	_, out := postArchiveStopped(t, `{"names":["halted1","boot1","real1","tui2"]}`)
 	got := outcomesOf(out)
-	if got["kept1"] != "skipped:unverified" || got["mute1"] != "skipped:unverified" ||
-		got["boot1"] != "skipped:unverified" || got["crash1"] != "skipped:unverified" || got["free1"] != "archived:" {
-		t.Fatalf("outcomes = %v", got)
+	for _, n := range []string{"halted1", "boot1", "real1"} {
+		if got[n] != "skipped:unverified" || archivedOnDisk(t, n) {
+			t.Errorf("%s = %q (archived=%v), want skipped:unverified and left listed", n, got[n], archivedOnDisk(t, n))
+		}
 	}
-	if archivedOnDisk(t, "kept1") || archivedOnDisk(t, "mute1") || fmt.Sprint(dropped) != "[free1]" {
-		t.Fatalf("archived kept1=%v mute1=%v, dropped %v", archivedOnDisk(t, "kept1"), archivedOnDisk(t, "mute1"), dropped)
+	if got["tui2"] != "archived:" {
+		t.Errorf("tui2 = %q, want the Terminal slot of the same kind archived", got["tui2"])
 	}
 }
 
@@ -896,25 +846,6 @@ func TestArchiveStoppedRecordsOnANullCancellationLedger(t *testing.T) {
 	}
 	rateLimitCleanupMu.Unlock()
 	episode.Unlock()
-}
-
-// Only a halt marks a stop as deliberate; a restore clears it with StoppedAt.
-func TestHaltedAtFollowsAHaltAndClearsWithTheStop(t *testing.T) {
-	home, _ := archiveStoppedEnv(t)
-	session.WriteMeta(session.Meta{Name: "ht1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged})
-	m, _ := session.ReadMeta("ht1")
-	if got := stampHalted(m); got.HaltedAt == "" || got.HaltedAt != got.StoppedAt {
-		t.Fatalf("after a halt: stoppedAt=%q haltedAt=%q", got.StoppedAt, got.HaltedAt)
-	}
-	m, _ = session.ReadMeta("ht1")
-	markArchived(&m)
-	session.WriteMeta(m)
-	if w := callHandler(HandleRestoreSession, http.MethodPost, "ht1", ""); w.Code != http.StatusOK {
-		t.Fatalf("restore = %d %s", w.Code, w.Body)
-	}
-	if got, _ := session.ReadMeta("ht1"); got.StoppedAt != "" || got.HaltedAt != "" {
-		t.Fatalf("after a restore: stoppedAt=%q haltedAt=%q", got.StoppedAt, got.HaltedAt)
-	}
 }
 
 // Both bookings are recorded in one write: neither can be lost to the other's read.

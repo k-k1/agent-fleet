@@ -526,7 +526,7 @@ func (r *routeSwitchRun) resume() error {
 		if c.StoppedAt == "" {
 			return false
 		}
-		c.StoppedAt, c.HaltedAt = "", ""
+		c.StoppedAt = ""
 		return true
 	}); cleared {
 		fleetgraph.RecordRevive(r.name)
@@ -647,7 +647,7 @@ func rollbackRouteSwitch(name string, rec routeSwitchRecord) (relaunch, rollback
 						if c.StoppedAt == "" {
 							return false
 						}
-						c.StoppedAt, c.HaltedAt = "", ""
+						c.StoppedAt = ""
 						return true
 					})
 				}
