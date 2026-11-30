@@ -34,6 +34,8 @@ import { queueLabel } from "../memo/queueLabel.ts";
 import { AUTORUN_GROUP, activeGroups, activeLaunchCopies, isUnattendedKind } from "./active.ts";
 import type { ActiveGroup } from "./active.ts";
 import { ActiveRepoLaunch } from "./ActiveRepoLaunch.tsx";
+import { ArchiveStoppedHost } from "./ArchiveStoppedDialog.tsx";
+import { useActiveHeadingMenu } from "./ActiveHeadingMenu.tsx";
 import { useActiveExpanded, useActiveFoldedGroups, useActiveOpenedGroups } from "./store.ts";
 import "../overview/overview.css";
 
@@ -124,6 +126,8 @@ export const ActiveSection = memo(function ActiveSection() {
   // The unattended groups are left out of the section's count: it says how many sessions of
   // the member's own are running, and a queue's runs would bury it.
   const alive = groups.reduce((n, g) => n + (isUnattendedKind(g.kind) ? 0 : g.alive), 0);
+  // A repository heading's menu: its linked worktrees' stopped sessions, archived together.
+  const headingMenu = useActiveHeadingMenu((g) => g.kind === "repo", (g) => g.label, running && listCurrent);
 
   // "Waiting since", composed as the overview composes it. Shown, never ordered by.
   const notifications = useNotificationStore((st) => st.items);
@@ -131,6 +135,7 @@ export const ActiveSection = memo(function ActiveSection() {
   const waitingAt = (name: string) => Math.max(fromNotifications[name] || 0, observedWaitingAt(name));
 
   return (
+    <>
     <Section id="active" title={tr("rail.view.active")} icon="pulse" count={alive}>
       {groups.length === 0 ? (
         <div className="section-empty">{!running ? tr("active.empty_stopped") : wset ? tr("active.empty_in_set", { set: wset.name }) : tr("active.empty")}</div>
@@ -139,7 +144,7 @@ export const ActiveSection = memo(function ActiveSection() {
           {groups.map((g) => (
             <section className="act-group" key={g.key} data-active-group={g.key}>
               {/* The full queue heading is available when its text is truncated. */}
-              <div className="ovw-gtitle act-gtitle">
+              <div className="ovw-gtitle act-gtitle" {...headingMenu.bind(g)}>
                 <h3 className="act-gheading" title={(g.kind === "autorun" ? groupName(g) : g.hint) || undefined}>
                   <button type="button" className="act-gfold" aria-expanded={!isFolded(g)}
                     aria-label={[groupName(g), tr("ovw.group_count", { alive: g.alive, n: g.total }), g.waiting > 0 ? tCount("active.group_waiting_hint", g.waiting) : ""].filter(Boolean).join(", ")}
@@ -193,6 +198,9 @@ export const ActiveSection = memo(function ActiveSection() {
           ))}
         </div>
       )}
+      {headingMenu.element}
     </Section>
+    <ArchiveStoppedHost />
+    </>
   );
 });
