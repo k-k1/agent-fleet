@@ -512,11 +512,16 @@ describe("launching from a received handoff", () => {
     });
 
     describe("a create that finished after a switch", () => {
-      const finishAfterSwitch = async (returnToScope = true) => {
+      const finishAfterSwitch = async (returnToScope = true, lateWho = false) => {
+        if (lateWho) useTenantStore.setState({ whoami: null });
         fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
           const path = new URL(url, "http://console.test/").pathname;
           if ((init?.method ?? "GET") === "GET") return json(200, { offers: [] });
-          if (path.endsWith("/offer-1/take")) return json(200, { status: "pending", token: "tok-k" });
+          if (path.endsWith("/offer-1/take")) {
+            // The account resolves while the take is out; the create then waits across a switch.
+            if (lateWho) useTenantStore.setState({ whoami: { email: "first@example.test" } as never });
+            return json(200, { status: "pending", token: "tok-k" });
+          }
           if (path.endsWith("/api/sessions")) {
             switches.tenant();
             return json(201, { name: "s-k" });
@@ -536,8 +541,11 @@ describe("launching from a received handoff", () => {
 
       // An Agent that cannot confirm a create leaves the CP's take unsettled, and its take then
       // answers unknown: only the Console's own accept can finish the offer.
-      it("sends the accept for it, with its token and session, before any new take in the original scope", async () => {
-        await finishAfterSwitch();
+      it.each([
+        ["the account was known at the start", false],
+        ["the account resolved while the take was out", true],
+      ])("sends the accept for it, with its token and session, before any new take in the original scope (%s)", async (_, lateWho) => {
+        await finishAfterSwitch(true, lateWho);
         routes({ "/offer-1/accept": { status: 200, body: { status: "accepted" } } });
         await pressLaunch();
         expect(seq()).toEqual(["accept"]);

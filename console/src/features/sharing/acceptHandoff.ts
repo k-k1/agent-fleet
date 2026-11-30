@@ -96,17 +96,22 @@ function scopeWatch() {
   const tenant = useTenantStore.getState().tenant;
   const sent = getTenant();
   let account = who();
-  const began = [tenant, sent, account].join("|");
+  // The key names the scope as the launch held it: the identity latched before any switch, never
+  // one seen afterwards, so a kept accept is found again when the member returns to this scope.
+  const key = () => [tenant, sent, account].join("|");
+  const began = key();
   let moved = false;
   const same = () => {
     if (useTenantStore.getState().tenant !== tenant || getTenant() !== sent) moved = true;
-    const now = who();
-    if (!account) account = now;
-    else if (now !== account) moved = true;
+    if (!moved) {
+      const now = who();
+      if (!account) account = now;
+      else if (now !== account) moved = true;
+    }
     return !moved;
   };
   const stop = useTenantStore.subscribe(same);
-  return { same, stop, began };
+  return { same, stop, began, key };
 }
 
 /** Forgets the launches this tab remembers across presses (tests: the maps outlive a mounted dialog). */
@@ -213,7 +218,7 @@ async function launchWatched(
       // kept either way, so the next press there reconciles a create the CP could not settle
       // (an Agent that cannot confirm it) instead of taking the offer afresh.
       if (r.unknown || r.ok) lostTakes.set(offerId, token);
-      if (r.ok && r.name) lostAccepts.set(offerId, { token, sessionName: r.name, scope: watch.began });
+      if (r.ok && r.name) lostAccepts.set(offerId, { token, sessionName: r.name, scope: watch.key() });
     } else if (r.unknown) {
       lostTakes.set(offerId, token);
       notify(t("handoff.launch_unknown"));
