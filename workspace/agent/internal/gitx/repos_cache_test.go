@@ -895,3 +895,35 @@ func TestRepoCacheDropsTheParentWhenConfigWorktreeBecomesASelfLoop(t *testing.T)
 		t.Fatalf("the cached parent outlived the self-looping link: %+v", id)
 	}
 }
+
+// The path a commondir names can run through a link that is re-pointed while the file stays as it
+// is; the link sits outside .git here so no directory mtime invalidates the entry by accident.
+func TestRepoCacheFollowsALinkTheCommondirPathRunsThrough(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(os.Getenv("HOME"), ".gitconfig"))
+	dir := filepath.Join(ReposRoot(), "worktrees")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "init", "-b", "main")
+	link := filepath.Join(os.Getenv("HOME"), "common-link")
+	if err := os.Symlink(filepath.Join(dir, ".git"), link); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, ".git", "commondir"), link+"\n")
+	global := globalConfigPaths()
+	if _, id := listCache.inspect(dir, global); id.worktree {
+		t.Fatalf("self-pointing through a link: %+v", id)
+	}
+	other := filepath.Join(os.Getenv("HOME"), "other.git")
+	mustGit(t, os.Getenv("HOME"), "init", "--bare", "-b", "main", other)
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, id := listCache.inspect(dir, global); !id.worktree {
+		t.Fatalf("the remembered plain copy outlived the re-pointed link: %+v", id)
+	}
+}
