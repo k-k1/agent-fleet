@@ -47,6 +47,30 @@ func TestCreateMakesAMarkedFolderUnderRoot(t *testing.T) {
 	}
 }
 
+// CreateClaimed calls its claim with the new folder before the marker is written, so nothing can
+// look the space up (Lookup needs the marker) before the claim is in place; the space it answers
+// is the one claimed.
+func TestCreateClaimedClaimsBeforeTheMarker(t *testing.T) {
+	withHome(t)
+	var claimed string
+	sp, err := CreateClaimed("Claimed", func(dir string) {
+		claimed = dir
+		if _, err := os.Stat(filepath.Join(dir, MarkerFile)); !os.IsNotExist(err) {
+			t.Errorf("marker present at claim time: %v", err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Lookup only after CreateClaimed returned: claim must not call into this package.
+	if claimed == "" || claimed != sp.Dir {
+		t.Fatalf("claimed %q, made %q", claimed, sp.Dir)
+	}
+	if _, ok := Lookup(sp.Folder); !ok {
+		t.Fatal("the made space is not listed")
+	}
+}
+
 func TestCreateWithoutASCIIFallsBackToSpace(t *testing.T) {
 	withHome(t)
 	sp, err := Create("議事録のまとめ")
@@ -1433,5 +1457,47 @@ func TestTrashIdentityWithoutBirthTimeSurvivesRename(t *testing.T) {
 	makeFolder("original")
 	if got, err := ReadTrashIdentity(root, "original"); err != nil || got == want {
 		t.Fatalf("replacement identity = %+v, %v; want a different identity", got, err)
+	}
+}
+
+// FolderOfReal resolves ~/spaces afresh: after the link is pointed at another real folder, a space
+// there is recognised and the old target's folders are not.
+func TestFolderOfRealFollowsAMovedRoot(t *testing.T) {
+	home := withHome(t)
+	realA, realB := filepath.Join(home, "real-a"), filepath.Join(home, "real-b")
+	for _, d := range []string{realA, realB} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(realA, Root()); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := Create("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(realA, sp.Folder)
+	if FolderOf(old) != sp.Folder || FolderOfReal(old) != sp.Folder {
+		t.Fatalf("through the first root: FolderOf %q, FolderOfReal %q", FolderOf(old), FolderOfReal(old))
+	}
+	if err := os.Remove(Root()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realB, Root()); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := Create("new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := FolderOfReal(old); got != "" {
+		t.Fatalf("the old target's folder reads as space %q", got)
+	}
+	if got := FolderOfReal(filepath.Join(realB, moved.Folder)); got != moved.Folder {
+		t.Fatalf("the new target's space = %q, want %q", got, moved.Folder)
+	}
+	if got := FolderOfReal(filepath.Join(realB, "missing")); got != "" {
+		t.Fatalf("a folder that does not exist reads as space %q", got)
 	}
 }
