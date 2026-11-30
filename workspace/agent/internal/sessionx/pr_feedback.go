@@ -15,8 +15,9 @@ package sessionx
 // about; one recorded as closed is asked again now and then, to see a reopen.
 //
 // The same reads write each held link's state and facts back (recordWatchedLinkStates), which is
-// what keeps a PR the session has left from showing open after its merge. That observation can run
-// with the notices off (prObserveHeldLinks).
+// what keeps a PR the session has left from showing open after its merge. That observation runs
+// with the notices off too, under the same per-session cap: without it a work-item board card
+// stays In review for good after the merge (ADR 0143 decision 5).
 //
 // Who owns a PR several sessions hold: the strongest role (started > created > working; a child
 // reviewing or watching from a shared working copy never owns it), the newest link on a tie.
@@ -84,10 +85,6 @@ var (
 	prFeedbackPeek   = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionPRs.Peek(keys) }
 	prFeedbackBBPeek = func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR { return sessionBBPRs.Peek(keys) }
 	prFeedbackPut    = notice.PutOnce
-	// prObserveHeldLinks reports whether held PR links are observed while PR notices are off. It
-	// answers false until the owner chooses between always and only once the work-item board has
-	// been opened (ADR 0143, open question 4); either answer sets it here.
-	prObserveHeldLinks = func() bool { return false }
 )
 
 // prFeedbackBranch remembers the branch PR key each session's row last asked (annotateLinks), so
@@ -694,22 +691,19 @@ func StartPRFeedbackWatch() {
 }
 
 // prFeedbackTick is one sweep. Observing the held links (reading them and recording their state
-// and facts) and notifying about them are separate: notices follow the member's switch, and with
-// it off the links are still observed when prObserveHeldLinks says so (ADR 0143 decision 5).
+// and facts) and notifying about them are separate: notices follow the member's switch, and the
+// links are observed whether it is on or off (ADR 0143 decision 5).
 //
 // With notices off, the built-ins end, and the engine keeps their records, so turning notices on
 // again repeats nothing. A conflict seen but not yet in the member's outbox still goes there: the
 // engine delivers what a member-bound built-in owes before it retires it (normally within one of
-// its ticks). With both off, it asks nothing.
+// its ticks).
 func prFeedbackTick(now time.Time) {
 	e := prFeedbackEngine()
 	notify := prFeedbackEnabled()
 	if !notify {
 		for _, p := range prFeedbackPurposes {
 			e.SyncBuiltins(p, nil)
-		}
-		if !prObserveHeldLinks() {
-			return
 		}
 		recordWatchedLinkStates(collectPRFeedback(session.ListMetas(), now, false))
 		return

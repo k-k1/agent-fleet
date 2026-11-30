@@ -194,9 +194,9 @@ must therefore rotate through links within the cap, ordered by the time of the l
 than the last success, so a link whose read keeps failing (a lost permission, say) cannot hold the
 front forever; and re-read a `closed` link slowly (`merged` is final). #5053 carries both.
 
-The cost is bounded by those caps per session and by the cache TTL per PR; whether to run it always or
-only after the board has been opened is open question 4. Nothing here reads while the Workspace is
-stopped (ADR 0055): see decision 6.
+The cost is bounded by those caps per session and by the cache TTL per PR. It runs always, not only
+after the board has been opened (open question 4, answered on #5051). Nothing here reads while the
+Workspace is stopped (ADR 0055): see decision 6.
 
 ### 6. A stopped Workspace draws the same board, labelled with when it was true.
 
@@ -268,7 +268,8 @@ These are the owner's, and are collected on #5051. Each has a recommendation abo
 2. **A second view or its own pane** (decision 8).
 3. **Do `watching` and `reviewing` move a card** (decision 1)? Recommended: no. The alternative is
    that `reviewing` counts on the card of the PR it reviews only.
-4. **Always observe, or only once the board has been opened** (decision 5).
+4. **Always observe, or only once the board has been opened** (decision 5). Answered: always, bounded
+   as decision 5 says (#5051).
 5. **Paused sessions.** A stopped, unarchived session keeps its card In progress until ADR 0097's
    retention archives it. A months-old paused session therefore holds a card. The opposite error is
    in the table too: a stopped session with no carried interaction cannot be told from a finished

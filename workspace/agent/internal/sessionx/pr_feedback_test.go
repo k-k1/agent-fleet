@@ -23,7 +23,6 @@ import (
 type feedbackFixture struct {
 	t       *testing.T
 	on      bool
-	observe bool                          // prObserveHeldLinks
 	prs     map[branchpr.Key]*branchpr.PR // both providers
 	asked   [][]branchpr.Key
 	alive   map[string]bool
@@ -43,8 +42,8 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
 	f := &feedbackFixture{t: t, on: true, prs: map[branchpr.Key]*branchpr.PR{}, alive: map[string]bool{},
 		ready: map[string]bool{}, once: map[string]bool{}, now: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)}
-	oe, ol, ob, oa, or, obz, oi, os, op, oen, oo := prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive,
-		watchReady, watchBusy, watchInject, watchStart, prFeedbackPut, prFeedbackEngine, prObserveHeldLinks
+	oe, ol, ob, oa, or, obz, oi, os, op, oen := prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive,
+		watchReady, watchBusy, watchInject, watchStart, prFeedbackPut, prFeedbackEngine
 	opk, opb := prFeedbackPeek, prFeedbackBBPeek
 	resetPRLinkReads()
 	looked := map[branchpr.Key]bool{} // the cache has an entry only for a key once looked up
@@ -60,7 +59,6 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 		return out
 	}
 	prFeedbackEnabled = func() bool { return f.on }
-	prObserveHeldLinks = func() bool { return f.observe }
 	prFeedbackLookup, prFeedbackBBLookup = lookup, lookup
 	peek := func(keys []branchpr.Key) map[branchpr.Key]*branchpr.PR {
 		out := map[branchpr.Key]*branchpr.PR{}
@@ -96,7 +94,7 @@ func newFeedbackFixture(t *testing.T) *feedbackFixture {
 	prLegacyOnce, prLegacyRecords = sync.Once{}, nil
 	t.Cleanup(func() {
 		prFeedbackEnabled, prFeedbackLookup, prFeedbackBBLookup, watchAlive, watchReady, watchBusy,
-			watchInject, watchStart, prFeedbackPut, prFeedbackEngine, prObserveHeldLinks = oe, ol, ob, oa, or, obz, oi, os, op, oen, oo
+			watchInject, watchStart, prFeedbackPut, prFeedbackEngine = oe, ol, ob, oa, or, obz, oi, os, op, oen
 		prFeedbackPeek, prFeedbackBBPeek = opk, opb
 		resetPRLinkReads()
 		prFeedbackBranch.Range(func(k, _ any) bool { prFeedbackBranch.Delete(k); return true })
@@ -184,14 +182,14 @@ func failing(pr *branchpr.PR, names ...string) {
 	}
 }
 
-func TestPRFeedbackOffAsksNothing(t *testing.T) {
+func TestPRFeedbackOffTellsNothing(t *testing.T) {
 	f := newFeedbackFixture(t)
 	f.on = false
 	f.session("a", prLink(1, session.LinkCreated, ""))
 	failing(f.pr(1, "h1"), "unit")
 	f.ticks(3)
-	if len(f.asked) != 0 || len(f.sent) != 0 {
-		t.Fatalf("asked %v sent %v: off is no lookup and no notice", f.asked, f.sent)
+	if len(f.sent) != 0 || len(f.member) != 0 || len(f.started) != 0 {
+		t.Fatalf("sent %v member %v started %v: off is no notice", f.sent, f.member, f.started)
 	}
 }
 

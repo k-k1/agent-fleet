@@ -38,7 +38,7 @@ func (f *feedbackFixture) askedNumbers(lo, hi int) map[int]int {
 
 func TestPRObservationWithNoticesOffRecordsAMergeAndTellsTheSessionNothing(t *testing.T) {
 	f := newFeedbackFixture(t)
-	f.on, f.observe = false, true
+	f.on = false
 	var told []string
 	old := putPRNotice
 	putPRNotice = func(key string, e notice.Event) error { told = append(told, e.Kind); return nil }
@@ -78,14 +78,19 @@ func TestPRObservationWithNoticesOffRecordsAMergeAndTellsTheSessionNothing(t *te
 	}
 }
 
-func TestPRObservationOffWithNoticesOffAsksNothing(t *testing.T) {
+// The switch only governs notices: with it off, as it is by default, a held PR merged on the
+// provider still reaches the link, so a board card leaves In review.
+func TestPRObservationWithTheSwitchOffRecordsAMerge(t *testing.T) {
 	f := newFeedbackFixture(t)
 	f.on = false
 	f.session("a", prLink(1, session.LinkCreated, ""))
 	f.pr(1, "h1").State = "merged"
 	f.ticks(3)
-	if len(f.asked) != 0 || linkState(t, "a", 1) != "open" {
-		t.Fatalf("asked %v, link %q: with both off nothing is read", f.asked, linkState(t, "a", 1))
+	if got := linkState(t, "a", 1); got != "merged" {
+		t.Fatalf("link %q after 3 ticks with the switch off, want merged", got)
+	}
+	if len(f.sent) != 0 || len(f.member) != 0 || len(f.started) != 0 {
+		t.Fatalf("sent %v member %v started %v: observing tells nobody", f.sent, f.member, f.started)
 	}
 }
 
@@ -95,7 +100,7 @@ func TestPRObservationRotatesThroughMoreLinksThanTheCap(t *testing.T) {
 	for _, notify := range []bool{false, true} {
 		t.Run(map[bool]string{false: "observing", true: "notices on"}[notify], func(t *testing.T) {
 			f := newFeedbackFixture(t)
-			f.on, f.observe = notify, true
+			f.on = notify
 			var links []session.WorkItemLink
 			for n := 1; n <= 12; n++ {
 				links = append(links, prLink(n, session.LinkCreated, "2026-11-01T00:00:"+pad2(n)+"Z"))
@@ -147,7 +152,7 @@ func pad2(n int) string {
 // an open link that is read every tick again.
 func TestPRObservationRechecksAClosedLinkSlowly(t *testing.T) {
 	f := newFeedbackFixture(t)
-	f.on, f.observe = false, true
+	f.on = false
 	l := prLink(1, session.LinkCreated, "")
 	l.State = "closed"
 	f.session("a", l)
@@ -172,7 +177,7 @@ func TestPRObservationRechecksAClosedLinkSlowly(t *testing.T) {
 	}
 	// An archived session's closed link is not rechecked.
 	f2 := newFeedbackFixture(t)
-	f2.on, f2.observe = false, true
+	f2.on = false
 	session.WriteMeta(session.Meta{Name: "z", Kind: session.KindClaude, Dir: t.TempDir(), Archived: true, Links: []session.WorkItemLink{l}})
 	f2.pr(1, "h1")
 	f2.ticks(int(prClosedRecheck/time.Minute) * 2)
@@ -308,7 +313,7 @@ func TestPRFeedbackDropsAPRTheCacheNoLongerAnswers(t *testing.T) {
 // that was not started, or has not landed yet, keeps the link in the rotation.
 func TestPRObservationClosedRecheckWaitsForAFreshAnswer(t *testing.T) {
 	f := newFeedbackFixture(t)
-	f.on, f.observe = false, true
+	f.on = false
 	c := f.async()
 	l := prLink(1, session.LinkCreated, "")
 	l.State = "closed"
@@ -427,7 +432,7 @@ func TestPRObservationReopenStaysDueUntilRecorded(t *testing.T) {
 // answer gives up after prClosedPatience and rests.
 func TestPRObservationClosedRecheckWithoutAnswerRests(t *testing.T) {
 	f := newFeedbackFixture(t)
-	f.on, f.observe = false, true
+	f.on = false
 	f.async()
 	l := prLink(1, session.LinkCreated, "")
 	l.State = "closed"
@@ -442,7 +447,7 @@ func TestPRObservationClosedRecheckWithoutAnswerRests(t *testing.T) {
 // Close, reopen, close: each close rests a full prClosedRecheck from when it was recorded.
 func TestPRObservationEachCloseRestsFromItsOwnStart(t *testing.T) {
 	f := newFeedbackFixture(t)
-	f.on, f.observe = false, true
+	f.on = false
 	l := prLink(1, session.LinkCreated, "")
 	l.State = "closed"
 	f.session("a", l)
