@@ -85,6 +85,8 @@ The section is shown only on a deployment where the administrator has switched W
 | Auto-run | Sessions an auto-run started, and the sessions they start |
 | Schedule | Sessions a schedule started, and the sessions they start |
 
+![The "Push to this device" section of Settings: the "Push notifications on this device" switch, the "Send a push for" switches by kind, and under "Send a push for sessions started by" a row each for You, Auto-run and Schedule with "The session" and "Sessions it starts" switches](../../assets/settings-push-origins-en-light.webp)
+
 - A push is sent only when both its kind switch and its origin switch are on. All switches are on by default
 - For example, turn off "Sessions it starts" under Auto-run to keep an auto-run's own pushes and drop those from the reviewers it starts
 - A push from an auto-run or a schedule starts its title with a label such as "Auto-run · " or "Scheduled · ", and one from a session another session started adds "Child · ". Your own sessions have no label

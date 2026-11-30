@@ -28,7 +28,7 @@ Auto-run is not a [schedule](../fleet/schedules.md). A schedule runs a fixed pro
 3. Press "**Save**"
 4. To have it start by itself, turn on "**Run by itself**" and save again
 
-![The "Auto-run settings" screen: Instruction, Agent, Model, Effort, Spend limit, Sessions at the same time, Memos per session, When it runs, Runs per day, Overdue after, and Run by itself](../../assets/chatpages-autorun-settings-en-light.webp)
+![The "Auto-run settings" screen: Instruction, Agent, Model, Effort, Spend limit, Sessions at the same time, Memos per session, "Accept notes from sessions I started without approval", "Follow-ups a run may add without approval", "Tidy the waiting memos before a run", When it runs, Runs per day, Overdue after, and Run by itself](../../assets/chatpages-autorun-settings-en-light.webp)
 
 - Only a category with a name can have it. "**Uncategorized**" cannot
 - "**Run by itself**" starts off. Save it off and nothing starts by itself. If you turn it on in the first save and memos are already waiting to run, they start. "Run now" works whether it is on or off

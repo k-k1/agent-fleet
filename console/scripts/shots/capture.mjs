@@ -2970,6 +2970,34 @@ const SCENES = [
     settle: 2500,
   },
   {
+    // Settings › Notifications, "Push to this device": the kind switches and the per-origin switches
+    // ("Send a push for sessions started by"). The stub answers a Web Push key and no devices.
+    name: "settings-push-origins",
+    guide: true,
+    stubEnv: { SHOT_SETTINGS_GUIDE: "1" },
+    clip: "#shot-settings-push",
+    pad: 0,
+    sections: FOCUS_TREE,
+    settings: "notifications",
+    width: 1500,
+    height: 1600,
+    layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
+    action: `(async () => {
+      document.querySelector(".acct-btn")?.click();
+      await new Promise((r) => setTimeout(r, 500));
+      const items = [...document.querySelectorAll(".acct-item")];
+      items.find((el) => /設定|Settings/.test(el.textContent || ""))?.click();
+      await new Promise((r) => setTimeout(r, 1500));
+      const m = document.querySelector(".settings-modal");
+      if (m) { m.style.height = "auto"; m.style.maxHeight = "none"; }
+      const s = document.querySelector('.settings-modal [data-testid="push-section"]');
+      if (s) s.id = "shot-settings-push";
+    })()`,
+    // The section renders only after the key probe answers, and the origin rows only after the prefs load.
+    verify: `!!document.querySelector("#shot-settings-push .push-origin-row")`,
+    settle: 2500,
+  },
+  {
     // Settings › Read aloud with speech turned on: the switch and the voice group under it.
     name: "settings-tts",
     guide: true,

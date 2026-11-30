@@ -85,7 +85,7 @@ After approval, a session that changes what the schedule runs (the prompt, label
 
 Open **Details / edit** from the row's ⋯ menu.
 
-![A schedule's Details / edit: label, type, spec, time zone, wake policy, agent and model; Report to assistant with Deliver to; Stay silent when there is nothing to report and Stop when done; the prompt; and the read-only fields below](../../assets/fleet-schedule-en-light.webp)
+![A schedule's Details / edit: label, type, spec, time zone, wake policy, agent and model; Model route; Report to assistant with Deliver to; Stay silent when there is nothing to report, Stop when done and Also show in the Sessions view; the prompt; the Gate; and the read-only fields below](../../assets/fleet-schedule-en-light.webp)
 
 | Field | What it holds |
 |---|---|
