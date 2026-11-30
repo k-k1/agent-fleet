@@ -7,7 +7,7 @@
 // way round. The reasons below mirror the Agent's skip codes so the two read alike.
 import { agentOf } from "../../agents/registry.ts";
 import { compareText } from "../../lib/intl.ts";
-import { sessionsActedOnInFolder, sessionsInFolder } from "../../lib/project.ts";
+import { sessionFolder, sessionsActedOnInFolder, sessionsInFolder } from "../../lib/project.ts";
 import { sessionInWorkingSet } from "../../lib/workingSets.ts";
 import type { WorkingSet } from "../../lib/workingSets.ts";
 import { repoGroupId } from "../overview/overview.ts";
@@ -118,6 +118,27 @@ export function archiveStoppedWorktrees(
   const created = new Map(repos.map((r) => [r.name, r.createdAt || ""]));
   out.sort((a, b) => compareText(created.get(a.folder) || "", created.get(b.folder) || "") || compareText(a.folder, b.folder));
   return out;
+}
+
+/** The dialog scope a session's own menu may open: the session's linked worktree, and only when
+ *  the same check the dialog runs lists this session in it and offers something to archive.
+ *  Null for a base checkout, a folder the list does not know, or a session the dialog would not
+ *  show (outside the working set, a Dir the identity cannot vouch for). */
+export function sessionArchiveScope(
+  s: Session,
+  sessions: Session[],
+  repos: Repo[],
+  set: WorkingSet | null,
+): { groupKey: string; label: string; folder: string } | null {
+  const folder = sessionFolder(s);
+  const byFolder = new Map(repos.map((r) => [r.name, r]));
+  const r = byFolder.get(folder);
+  if (!r || !r.worktree) return null;
+  const g = repoGroupId(folder, byFolder);
+  const wt = archiveStoppedWorktrees(sessions, repos, set, g.key, folder)[0];
+  if (!wt || wt.eligible.length === 0) return null;
+  if (!wt.eligible.some((e) => e.name === s.name) && !wt.skipped.some((k) => k.session.name === s.name)) return null;
+  return { groupKey: g.key, label: g.label, folder };
 }
 
 /** The names to send for the selected worktrees: the eligible sessions of those worktrees, each

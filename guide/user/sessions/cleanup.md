@@ -63,6 +63,17 @@ Archived sessions are listed behind the **"Open archive (restore)"** icon in the
 
 A throwaway shell / SSM is not archived: **"Delete"** in its ⋯ menu moves it to the trash.
 
+## Archive stopped sessions of several worktrees at once
+
+In the **Active** view, right-click a repository heading (or press the Menu key / Shift+F10 on it, or long-press it on a touch screen) and choose **"Archive stopped sessions in worktrees…"**. A session's own ⋯ menu has **"Archive stopped sessions in this worktree…"**, which opens the same window with that worktree already selected.
+
+- The window lists the repository's linked worktrees by folder and branch, with how many sessions can be archived and how many are left out. Tick the worktrees you want and open **"Sessions"** to see exactly which ones are included.
+- Only stopped sessions are offered, and sessions of the base checkout never are. Running or locked sessions, sessions waiting for your answer or a handoff, terminal logins, and sessions whose stop cannot be confirmed (Managed sessions and OpenCode terminals) are left out, and the window says why. A worktree with mixed states still contributes its stopped sessions.
+- Sessions folded under their parent or stopped long ago are included. The active working set narrows the list as it does everywhere else.
+- Just before archiving, the Agent checks each session again. One that was resumed after you opened the window is skipped and keeps running; it is never stopped by this.
+- Progress is shown while it runs, then the counts of archived, skipped and failed sessions. Failed sessions and their tabs stay where they were.
+- Worktree folders, branches and files are untouched. Bring the sessions back from **"Open archive (restore)"** as described above.
+
 ## Tidy up in bulk (cleanup)
 
 Press **"Open cleanup (survey & tidy)"** (the trash icon) in the **Repositories** heading to open the **"Clean up"** window.
