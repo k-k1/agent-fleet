@@ -2974,8 +2974,8 @@ const SCENES = [
     // ("Send a push for sessions started by"). The stub answers a Web Push key and no devices.
     name: "settings-push-origins",
     guide: true,
-    stubEnv: { SHOT_SETTINGS_GUIDE: "1" },
-    clip: "#shot-settings-push",
+    stubEnv: { SHOT_SETTINGS_GUIDE: "1", SHOT_SETTINGS_PUSH: "1" },
+    clip: '[data-testid="push-section"]',
     pad: 0,
     sections: FOCUS_TREE,
     settings: "notifications",
@@ -2990,11 +2990,9 @@ const SCENES = [
       await new Promise((r) => setTimeout(r, 1500));
       const m = document.querySelector(".settings-modal");
       if (m) { m.style.height = "auto"; m.style.maxHeight = "none"; }
-      const s = document.querySelector('.settings-modal [data-testid="push-section"]');
-      if (s) s.id = "shot-settings-push";
     })()`,
     // The section renders only after the key probe answers, and the origin rows only after the prefs load.
-    verify: `!!document.querySelector("#shot-settings-push .push-origin-row")`,
+    verify: `(() => { const sw = [...document.querySelectorAll('[data-testid="push-section"] .push-origins input[role="switch"]')]; return sw.length === 6 && sw.every((x) => x.checked && !x.disabled); })()`,
     settle: 2500,
   },
   {

@@ -577,9 +577,10 @@ const exact = {
   // The settings pages (SHOT_SETTINGS_GUIDE): both speech engines ready, so the read-aloud tab
   // shows its VOICEVOX rows. Without it the status stays unknown, as it always was.
   ...(process.env.SHOT_SETTINGS_GUIDE ? { "/api/tts/status": () => fx.settingsTtsStatus() } : {}),
-  // Web Push switched on, no device subscribed, every switch on: the "Push to this device" section
-  // is absent without a key, so the per-origin switches have nothing to render in.
-  ...(process.env.SHOT_SETTINGS_GUIDE
+  // Web Push switched on (SHOT_SETTINGS_PUSH), no device subscribed, every switch on: the "Push to this
+  // device" section is absent without a key. A separate flag, because the section also lands under the
+  // kind table and would push the settings-notifications clip out of its viewport.
+  ...(process.env.SHOT_SETTINGS_PUSH
     ? {
         "/api/push/config": () => ({ publicKey: "BDemoKeyForScreenshotsOnlyNotARealVapidKey" }),
         "/api/push/subscriptions": () => ({ subscriptions: [] }),
