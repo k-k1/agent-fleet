@@ -46,11 +46,12 @@ async function settle(): Promise<void> {
   for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 0))));
 }
 
-function Hub({ kinds }: { kinds: string[] }) {
+function Hub({ kinds, spaceFolder }: { kinds: string[]; spaceFolder?: string }) {
   const [prompt, setPrompt] = useState("");
   const attach = useAttachDraft(null);
   return (
     <SpaceLaunchForm
+      initialSpaceFolder={spaceFolder}
       kinds={kinds}
       access={access}
       shared={{ prompt, setPrompt, attach, loading: false, missing: 0 }}
@@ -74,12 +75,12 @@ async function renderDialog(kinds: string[]): Promise<void> {
   });
   await settle();
 }
-async function renderHub(kinds: string[]): Promise<void> {
+async function renderHub(kinds: string[], spaceFolder?: string): Promise<void> {
   await act(async () => {
     root!.render(
       <ToastProvider>
         <ConfirmProvider>
-          <Hub kinds={kinds} />
+          <Hub kinds={kinds} spaceFolder={spaceFolder} />
         </ConfirmProvider>
       </ToastProvider>,
     );
@@ -103,7 +104,11 @@ function setWidth(px: number): void {
 }
 async function resizeTo(px: number): Promise<void> {
   width = px;
-  await act(async () => observers.forEach((o) => o.targets.size && o.cb()));
+  await act(async () => {
+    // Only the observers watching the container that resized hear about it.
+    const container = document.querySelector("button.launch-go")!.parentElement!;
+    observers.forEach((o) => o.targets.has(container) && o.cb());
+  });
 }
 async function mountHome(): Promise<void> {
   await act(async () => {
@@ -215,15 +220,29 @@ describe.each([
     expect(goButton().textContent).toMatch(lang === "en" ? /Start in a new space with/ : /新しいスペースで/);
   });
 
-  it("switches exactly above 520 px of container width", async () => {
+  it("switches exactly above 520 px of container width, and a hidden container keeps the full label", async () => {
     setLocale(lang);
+    const short = lang === "en" ? "Start · Claude Code · Sonnet" : "Claude Code · Sonnet を始める";
+    const long = lang === "en" ? /Start in a new space with/ : /新しいスペースで/;
     setWidth(520);
     await renderHub(["claude"]);
-    expect(goButton().textContent).toMatch(lang === "en" ? /^Start · / : /を始める$/);
+    expect(goButton().textContent).toBe(short);
     await resizeTo(521);
-    expect(goButton().textContent).toMatch(lang === "en" ? /Start in a new space with/ : /新しいスペースで/);
+    expect(goButton().textContent).toMatch(long);
+    await resizeTo(520);
+    expect(goButton().textContent).toBe(short);
     await resizeTo(0);
-    expect(goButton().textContent).toMatch(lang === "en" ? /Start in a new space with/ : /新しいスペースで/);
+    expect(goButton().textContent).toMatch(long);
+  });
+
+  it("shortens an existing-space launch too, and the tooltip keeps 'this space'", async () => {
+    setLocale(lang);
+    setWidth(400);
+    await renderHub(["claude"], "work");
+    expect(goButton().textContent).toBe(lang === "en" ? "Start · Claude Code · Sonnet" : "Claude Code · Sonnet を始める");
+    expect(goButton().title).toMatch(lang === "en" ? /Start in this space with/ : /このスペースで/);
+    await resizeTo(900);
+    expect(goButton().textContent).toMatch(lang === "en" ? /Start in this space with/ : /このスペースで/);
   });
 
   it("shortens the standalone new-space dialog too, and the tooltip keeps the place", async () => {
@@ -245,7 +264,7 @@ describe.each([
     expect(goButton().textContent).toMatch(lang === "en" ? /Start in a new space with/ : /新しいスペースで/);
   });
 
-  it("keeps the full sentence on a wide viewport", async () => {
+  it("keeps the full sentence in a wide container", async () => {
     setLocale(lang);
     setWidth(1200);
     await renderHub(["claude"]);
