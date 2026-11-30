@@ -328,18 +328,35 @@ func refsFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
 }
 
 // identFingerprint covers what the identity result reads: the .git marker (its mtime is
-// createdAt), the repository config, the common dir's config.worktree and the global configs.
+// createdAt), the repository config, the commondir file, config.worktree and the global configs.
 func identFingerprint(dir string, global gitGlobals) (fp fingerprint, ok bool) {
-	_, commonDir, found := gitLocation(dir)
+	gitDir, commonDir, found := gitLocation(dir)
 	if !found || !global.simple {
 		return fp, false
 	}
 	fp.add(filepath.Join(dir, ".git"))
+	// A commondir that names the git dir itself is a plain copy, and one that names another
+	// repository is a worktree: rewriting it in place moves neither .git (a directory) nor the config.
+	fp.add(filepath.Join(gitDir, "commondir"))
 	cfgPath := filepath.Join(commonDir, "config")
 	fp.add(cfgPath)
-	// The parent check runs git in the main copy, which reads its config.worktree; a pipe planted
-	// there changes the answer without touching any other file listed here.
-	fp.add(filepath.Join(commonDir, "config.worktree"))
+	// The parent check runs git in the main copy, which reads its config.worktree and is refused
+	// on anything but a regular file; a pipe planted there changes the answer without touching any
+	// other file listed here. The check follows the physical common dir, which can differ from
+	// the lexical one above when the git dir is reached through a link. A file whose state cannot
+	// be told (a self-looping link) is not remembered: its signature would read as "missing".
+	watched := []string{filepath.Join(commonDir, "config.worktree")}
+	if _, physical, linked := linkedGitDirs(dir); linked {
+		if p := filepath.Join(physical, "config.worktree"); p != watched[0] {
+			watched = append(watched, p)
+		}
+	}
+	for _, p := range watched {
+		fp.add(p)
+		if _, err := os.Stat(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fp, false
+		}
+	}
 	for _, g := range global.paths {
 		fp.add(g)
 	}

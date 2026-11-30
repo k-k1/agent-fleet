@@ -826,3 +826,72 @@ func TestRepoCacheDropsTheParentWhenAPipeAppearsAfterAWarmRead(t *testing.T) {
 		t.Fatalf("the cached parent outlived the planted pipe: %+v", id)
 	}
 }
+
+// A commondir rewritten in place, after a self-pointing one was remembered, must reach the next
+// listing: a .git directory does not move when a file inside it is overwritten.
+func TestRepoCacheFollowsACommondirRewrittenAfterAWarmRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(os.Getenv("HOME"), ".gitconfig"))
+	dir := filepath.Join(ReposRoot(), "worktrees")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dir, "init", "-b", "main")
+	commondir := filepath.Join(dir, ".git", "commondir")
+	writeFile(t, commondir, ".\n")
+	global := globalConfigPaths()
+	if _, id := listCache.inspect(dir, global); id.worktree {
+		t.Fatalf("self-pointing commondir: %+v", id)
+	}
+	other := filepath.Join(os.Getenv("HOME"), "other.git")
+	mustGit(t, os.Getenv("HOME"), "init", "--bare", "-b", "main", other)
+	writeFile(t, commondir, other+"\n")
+	if _, id := listCache.inspect(dir, global); !id.worktree {
+		t.Fatalf("the remembered plain copy outlived the rewritten commondir: %+v", id)
+	}
+}
+
+// The parent check follows the physical common dir; a worktree whose git dir is reached through a
+// link in another repository must be watched at that same place, not at the link's lexical one.
+func TestRepoCacheWatchesThePhysicalCommonDirsConfigWorktree(t *testing.T) {
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	other := filepath.Join(filepath.Dir(f.copyDir), "elsewhere")
+	mustGit(t, filepath.Dir(f.copyDir), "clone", f.origin, other)
+	if err := os.MkdirAll(filepath.Join(other, ".git", "worktrees"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(other, ".git", "worktrees", "alias")
+	if err := os.Symlink(filepath.Join(f.copyDir, ".git", "worktrees", filepath.Base(wt)), alias); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(wt, ".git"), "gitdir: "+alias+"\n")
+	if _, id := listCache.inspect(wt, f.global); id.parent != "copy" {
+		t.Fatalf("warm read through the link: %+v", id)
+	}
+	if err := syscall.Mkfifo(filepath.Join(f.copyDir, ".git", "config.worktree"), 0o644); err != nil {
+		t.Skip("mkfifo:", err)
+	}
+	if _, id := listCache.inspect(wt, f.global); id.parent != "" {
+		t.Fatalf("the cached parent outlived the planted pipe: %+v", id)
+	}
+}
+
+// A config.worktree whose state cannot be told (a link to itself) is no better than a pipe for the
+// parent check, and it must not read as "missing" in the fingerprint.
+func TestRepoCacheDropsTheParentWhenConfigWorktreeBecomesASelfLoop(t *testing.T) {
+	f := newCacheFixture(t)
+	wt := filepath.Join(filepath.Dir(f.copyDir), "copy@wt")
+	mustGit(t, f.copyDir, "worktree", "add", "-b", "temp/wt", wt)
+	if _, id := listCache.inspect(wt, f.global); id.parent != "copy" {
+		t.Fatalf("warm read: %+v", id)
+	}
+	loop := filepath.Join(f.copyDir, ".git", "config.worktree")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatal(err)
+	}
+	if _, id := listCache.inspect(wt, f.global); !id.worktree || id.parent != "" {
+		t.Fatalf("the cached parent outlived the self-looping link: %+v", id)
+	}
+}
