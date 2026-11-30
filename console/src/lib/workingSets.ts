@@ -90,10 +90,19 @@ export function folderNameOf(pathOrName: string): string {
 }
 
 /** The folder name a working copy belongs to a set by: a base clone by its own
- * name, a worktree by its parent's (falling back to its folder's "<base>@" prefix
- * when the parent record is gone). */
+ * name, a worktree by its parent's. A listed worktree whose parent is empty (its main copy
+ * is not directly under ~/repos, or is bare) belongs by its OWN folder name, as sessionInSet
+ * judges the same place: the "<base>@" prefix of its folder can name an unrelated clone.
+ * The prefix is a guess for a path with no list record at all (folderBase). */
 export function repoBaseName(r: Pick<Repo, "name" | "worktree" | "parent">): string {
-  return r.worktree ? r.parent || folderBase(r.name) : r.name;
+  return r.worktree ? r.parent || r.name : r.name;
+}
+
+/** The repository a note is filed under for a working copy the list knows: its base clone,
+ * or "" (left for the member to choose) for a worktree that names no parent. A worktree's own
+ * folder is never a repository notes are filed under, and its prefix may name another clone. */
+export function noteRepoOf(r: Pick<Repo, "name" | "worktree" | "parent">): string {
+  return r.worktree && !r.parent ? "" : repoBaseName(r);
 }
 
 export function repoInSet(set: WorkingSet, r: Pick<Repo, "name" | "worktree" | "parent">): boolean {

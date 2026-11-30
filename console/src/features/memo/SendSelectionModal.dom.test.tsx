@@ -63,6 +63,16 @@ describe("SendSelectionModal filing", () => {
     expect(created.map((c) => c.repo)).toEqual(["app"]);
   });
 
+  it("leaves the repository unset for a listed worktree without a parent, even beside an unrelated clone", async () => {
+    // the main copy sits outside ~/repos, so the list gives no parent; ~/repos/app is a different clone
+    useReposStore.setState({
+      repos: [{ name: "app@topic", worktree: true } as unknown as Repo, { name: "app" } as unknown as Repo],
+    });
+    await open("repos/app@topic/src/a.ts");
+    await queue();
+    expect(created.map((c) => c.repo)).toEqual([""]);
+  });
+
   it("falls back to the folder name's base when the repo record is gone", async () => {
     await open("repos/app@one/src/a.ts");
     await queue();

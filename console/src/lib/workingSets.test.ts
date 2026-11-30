@@ -5,6 +5,7 @@ import {
   normalizeWorkingSets,
   folderBase,
   repoBaseName,
+  noteRepoOf,
   repoInSet,
   sessionInSet,
   convInSet,
@@ -58,16 +59,27 @@ describe("folderBase / repoBaseName", () => {
     expect(folderBase("")).toBe("");
   });
 
-  it("a worktree belongs by its parent; an orphan worktree by its folder prefix", () => {
+  it("a worktree belongs by its parent; a listed one without a parent by its own folder name", () => {
     expect(repoBaseName({ name: "app", worktree: false })).toBe("app");
     expect(repoBaseName({ name: "app@x", worktree: true, parent: "app" })).toBe("app");
-    // parent record gone → the "<base>@" prefix of the folder still resolves
-    expect(repoBaseName({ name: "app@x", worktree: true })).toBe("app");
+    // main copy outside ~/repos: the "<base>@" prefix may name an unrelated clone, so it is not used
+    expect(repoBaseName({ name: "app@x", worktree: true })).toBe("app@x");
+  });
+
+  it("noteRepoOf files a note under the base clone, and leaves a parentless worktree unset", () => {
+    expect(noteRepoOf({ name: "app", worktree: false })).toBe("app");
+    expect(noteRepoOf({ name: "vendor@x", worktree: true, parent: "vendor" })).toBe("vendor");
+    expect(noteRepoOf({ name: "app@topic", worktree: true })).toBe("");
   });
 });
 
 describe("repoInSet", () => {
   const w = set({ repos: ["app"] });
+  it("a listed worktree without a parent follows its own folder name, not the prefix", () => {
+    // ~/elsewhere/vendor has a linked worktree at ~/repos/app@topic; an unrelated ~/repos/app exists
+    expect(repoInSet(w, { name: "app@topic", worktree: true })).toBe(false);
+    expect(repoInSet(set({ repos: ["app@topic"] }), { name: "app@topic", worktree: true })).toBe(true);
+  });
   it("matches the base clone and lets its worktrees follow", () => {
     expect(repoInSet(w, { name: "app", worktree: false })).toBe(true);
     expect(repoInSet(w, { name: "app@t1", worktree: true, parent: "app" })).toBe(true);
