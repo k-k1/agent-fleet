@@ -339,6 +339,38 @@ describe("Start hub — seeded by a session that runs in a space", () => {
     expect(document.querySelector("#start-draft-text")).toBeNull();
   });
 
+  describe("a repository dialog opened without the hub after a start request a handoff dialog swallowed", () => {
+    const openSwallowed = async () => {
+      useLaunchSeed.getState().set("本文X", "題X", "", "");
+      await act(async () => {
+        useSpaceHandoff.getState().open("offer-1", "別の引き継ぎ", "題");
+        useSessionsStore.getState().openStart(); // the hub does not open over the handoff's dialog
+      });
+      await settle();
+      await act(async () => useSpaceHandoff.getState().clear());
+      await act(async () => useLaunchTarget.getState().open({ name: "app", path: "/home/dev/repos/app", branch: "main" } as never));
+      await settle();
+    };
+    it("closes with its close button, dropping the target and the seed", async () => {
+      await openSwallowed();
+      expect(useLaunchTarget.getState().target).not.toBeNull();
+      const closes = document.querySelectorAll<HTMLButtonElement>(`button[aria-label="${t("ui.close")}"]`);
+      await click(closes[closes.length - 1]);
+      expect(useLaunchTarget.getState().target).toBeNull();
+      expect(useLaunchSeed.getState().prompt).toBe("");
+    });
+    it("drops the target and the seed once its launch succeeds", async () => {
+      await openSwallowed();
+      await act(async () => {
+        lastBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      });
+      await settle();
+      expect(createCalls()).toHaveLength(1);
+      expect(useLaunchTarget.getState().target).toBeNull();
+      expect(useLaunchSeed.getState().prompt).toBe("");
+    });
+  });
+
   it("finishes what seeded the launch (a plan review's record and the carried card) only once the space session exists", async () => {
     const onLaunched = vi.fn();
     seedFromSpaceSession();

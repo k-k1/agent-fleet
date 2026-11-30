@@ -77,28 +77,36 @@ export function StartHost() {
   const finishSeed = (sent: { onLaunched: ((name: string) => void) | null }, name: string, incomplete?: unknown) => {
     if (draft.missing === 0 && !incomplete) sent.onLaunched?.(name);
   };
-  // The tick of the opening the hub shows now: a form rendered for an earlier one is stale, and its
-  // late success must touch neither the newer opening's draft, screen nor seed.
+  // The last start request looked at, however it was answered.
   const lastTickRef = useRef(startTick);
+  // The opening the hub shows now (the tick of the request that restarted it): a form rendered
+  // for an earlier one is stale, and its late success must touch neither the newer opening's
+  // draft, screen nor seed. A request the hub did not act on (a handoff dialog kept the screen)
+  // is no opening, so it makes nothing stale. `opened` is what a render captures; the ref is
+  // what is true now.
+  const [opened, setOpened] = useState(startTick);
+  const openedRef = useRef(opened);
   // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
   // rendered with, so a launch that answers after a newer opening restarted the draft finds the
   // opening it belonged to gone, and leaves what the newer one holds alone.
   const openingDraft: HubDraft = {
     ...draft,
     clearAfterLaunch: () => {
-      if (lastTickRef.current !== startTick) return;
+      if (openedRef.current !== opened) return;
       draft.setPrompt("");
       draft.attach.clear();
     },
   };
   useEffect(() => {
     if (startTick !== lastTickRef.current) {
+      lastTickRef.current = startTick;
       // A handoff from a member's space has a launch of its own, holding the offer. The hub would
       // copy its text into a draft that a repository launch could then send under the same offer
       // (a workspace that finished starting opens the hub by itself), so the dedicated launch
       // keeps the screen and the hub does not open over it.
       if (useSpaceHandoff.getState().offerId) return;
-      lastTickRef.current = startTick; // only an opening that really restarts the hub makes the older ones stale
+      openedRef.current = startTick;
+      setOpened(startTick);
       clearLaunch();
       setHome(false);
       setCarry(false);
@@ -134,7 +142,7 @@ export function StartHost() {
         <StartModal
           // A space-seeded opening starts the hub over, also when one is already open: the form
           // reads its space and title only when it mounts.
-          key={seedSpace ? `space:${startTick}` : "hub"}
+          key={seedSpace ? `space:${opened}` : "hub"}
           kinds={agentKinds}
           access={ctx.access}
           claudeExpired={ctx.claudeExpired}
@@ -160,7 +168,7 @@ export function StartHost() {
           onClose={() => {
             // A hub since replaced by a newer opening (this instance's launch finished late) must
             // not close the new one or drop its seed.
-            if (lastTickRef.current !== startTick) return;
+            if (openedRef.current !== opened) return;
             hubGen.current++;
             setShow(false);
             clearSeed();
@@ -208,7 +216,7 @@ export function StartHost() {
           allowWorktree={false}
           shared={openingDraft}
           onClose={() => {
-            if (lastTickRef.current === startTick) setHome(false);
+            if (openedRef.current === opened) setHome(false);
           }}
           onBack={() => setHome(false)}
           onLaunch={async (o) => {
@@ -219,7 +227,7 @@ export function StartHost() {
             if (r.ok) {
               finishSeed(sent, r.name || "", r.incomplete);
               // A hub opened over this one meanwhile is not this launch's to close.
-              if (lastTickRef.current !== startTick) return r;
+              if (openedRef.current !== opened) return r;
               setHome(false);
               setShow(false); // launched — drop the hub underneath too
               clearSeed();
@@ -284,7 +292,7 @@ export function StartHost() {
           // Closed over the hub, it goes back to the hub like Back: the seed stays with the hub's
           // draft, so a launch from there still finishes the memo it holds.
           onClose={() => {
-            if (lastTickRef.current !== startTick) return;
+            if (openedRef.current !== opened) return;
             clearLaunch();
             if (!show) clearSeed();
           }}
@@ -311,7 +319,7 @@ export function StartHost() {
               // seed is in it); without the hub the dialog was seeded directly, as before.
               if (!show) { if (!r.incomplete) sent.onLaunched?.(r.name || ""); }
               else if (carry) finishSeed(sent, r.name || "", r.incomplete);
-              if (lastTickRef.current !== startTick) return r; // a newer hub keeps its screen and seed
+              if (openedRef.current !== opened) return r; // a newer hub keeps its screen and seed
               setShow(false); // launched — drop the hub underneath too
               clearSeed();
             }
