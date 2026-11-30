@@ -989,6 +989,15 @@ button.ws-aws-btn.ws-gcp-btn .codicon:not(.codicon-chevron-down) {
   white-space: nowrap;
   font-family: var(--mono);
 }
+.ws-aws-foot-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+a.ws-aws-console {
+  white-space: nowrap;
+}
 .ws-aws-actions {
   display: flex;
   gap: 4px;

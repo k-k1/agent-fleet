@@ -354,6 +354,22 @@ func TestProfileLoginStateOfAChainFollowsItsSource(t *testing.T) {
 	if s := states(); s["deploy"] != loginStateNone || s["src"] != loginStateNone {
 		t.Fatalf("no login: %v", s)
 	}
+	// Only the SSO row names a portal: the console shortcut cannot open a chain's role.
+	rec := httptest.NewRecorder()
+	HandleProfileLoginStates(rec, httptest.NewRequest(http.MethodGet, "/aws-login/profiles", nil))
+	var out profileLoginStatesWire
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"src": chainSrc().StartURL, "deploy": ""}
+	if want["src"] == "" || len(out.Profiles) != len(want) {
+		t.Fatalf("fixture or list changed: %+v", out.Profiles)
+	}
+	for _, p := range out.Profiles {
+		if p.StartURL != want[p.Name] {
+			t.Errorf("%s startUrl = %q, want %q", p.Name, p.StartURL, want[p.Name])
+		}
+	}
 	path := ssoCachePath("af-src")
 	os.MkdirAll(filepath.Dir(path), 0o700)
 	doc, _ := json.Marshal(map[string]string{"accessToken": "t", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "startUrl": "https://example.awsapps.com/start", "region": "ap-northeast-1"})

@@ -83,7 +83,8 @@ Press "**Log in**" on the profile's row. The login screen opens.
 You are done when the row's badge changes to **Signed in**.
 
 The **AWS badge** in the WS bar at the top shows the login state at any time. Press it to open the profile list,
-where you can also log in and out.
+where you can also log in and out, and open the AWS Management Console for a profile's account and role
+(**Open console**).
 
 ![The AWS badge in the WS bar, opened. Staging is Signed in, Sandbox Renews on use, Production Not signed in](../../assets/aws-badge-en-light.webp)
 

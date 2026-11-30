@@ -158,6 +158,8 @@ export const sessions = {
   "wsbar.aws.state_no_source": "元プロファイルなし",
   "wsbar.aws.state_no_source_title": "このプロファイルの元になるプロファイルが見つからないか、ワークスペースに書き出されていないため、従うログインがありません。AWS プロファイルの設定で直してください。",
   "wsbar.aws.login": "ログイン",
+  "wsbar.aws.open_console": "コンソールを開く",
+  "wsbar.aws.open_console_title": "このアカウントとロールで AWS マネジメントコンソールを新しいタブで開きます（ブラウザのアクセスポータルのログインを使います）",
   "wsbar.aws.settings": "AWS プロファイルの設定",
   "wsbar.gcp.title": "Google Cloud プロファイル",
   "wsbar.gcp.chip_title": "Google Cloud プロファイル: {total} 件中 {active} 件ログイン済み",

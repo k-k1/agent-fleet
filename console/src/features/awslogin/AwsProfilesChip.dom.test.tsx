@@ -172,6 +172,41 @@ describe("AWS profiles chip", () => {
     expect(host.querySelector(".ws-aws-pop")).toBeNull();
   });
 
+  it("links each SSO row to the access portal's console shortcut, whatever its login state", async () => {
+    profiles = [
+      { ...prod, startUrl: "https://example.awsapps.com/start/" },
+      { ...dev, startUrl: "https://example.awsapps.com/start", roleName: "Dev Ops&x" },
+    ];
+    await mount();
+    await openPop();
+    const links = rows().map((r) => r.querySelector("a.ws-aws-console") as HTMLAnchorElement | null);
+    expect(links[0]!.getAttribute("href")).toBe(
+      "https://example.awsapps.com/start/#/console?account_id=111111111111&role_name=Admin",
+    );
+    expect(links[0]!.textContent).toBe("Open console");
+    expect(links[0]!.target).toBe("_blank");
+    expect(links[0]!.rel).toBe("noopener noreferrer");
+    // Not signed in: the portal session is the browser's, so the link is still there.
+    expect(links[1]!.getAttribute("href")).toBe(
+      "https://example.awsapps.com/start/#/console?account_id=333333333333&role_name=Dev+Ops%26x",
+    );
+  });
+
+  it("offers no console link where the shortcut cannot open the role", async () => {
+    profiles = [
+      { ...prod, name: "a", label: "A", startUrl: "https://example.awsapps.com/start", source: "b" },
+      { ...prod, name: "b", label: "B", startUrl: "https://identitycenter.amazonaws.com/ssoins-1234567890abcdef" },
+      { ...prod, name: "c", label: "C", startUrl: "http://example.awsapps.com/start" },
+      { ...prod, name: "d", label: "D", startUrl: "javascript:alert(1)" },
+      { ...prod, name: "e", label: "E" },
+      { ...prod, name: "f", label: "F", startUrl: "https://example.awsapps.com/start", roleName: "" },
+    ];
+    await mount();
+    await openPop();
+    expect(rows()).toHaveLength(6);
+    expect(host.querySelectorAll("a.ws-aws-console")).toHaveLength(0);
+  });
+
   it("opens Settings on the AWS profiles tab", async () => {
     await mount();
     await openPop();

@@ -224,6 +224,10 @@ type ProfileLoginStateWire struct {
 	Expiring     bool   `json:"expiring,omitempty"`
 	// SignIn is the shared sign-in an SSO profile is in (ADR 0125); its State is the sign-in's.
 	SignIn string `json:"signIn,omitempty"`
+	// StartURL is an SSO profile's access portal, from which the Console builds the portal's
+	// console shortcut for AccountID and RoleName. Empty on a chain: it has no portal, and its
+	// role is not a permission set the shortcut could open.
+	StartURL string `json:"startUrl,omitempty"`
 }
 
 // SignInStateWire is one shared sign-in's login (ADR 0125 decision 5): one state for all its
@@ -286,7 +290,7 @@ func HandleProfileLoginStates(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		p := ProfileLoginStateWire{Name: name, State: keyLoginState(sp, settings, exported, now),
-			Label: sp.Label, AccountID: sp.AccountID, RoleName: sp.RoleName, SignIn: sp.SignIn}
+			Label: sp.Label, AccountID: sp.AccountID, RoleName: sp.RoleName, SignIn: sp.SignIn, StartURL: sp.StartURL}
 		if end, ok := keyExpiry(sp, settings, exported, now); ok {
 			p.ExpiresAt = end.Format(time.RFC3339)
 			p.ExpiresInSec = cloudlogin.SecondsLeft(end, now)
