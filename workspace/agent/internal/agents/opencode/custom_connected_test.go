@@ -218,8 +218,14 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 			t.Cleanup(srv.Close)
 			t.Setenv(serveAddrEnv, srv.URL)
 
-			// A published serve starts one account reading in the background. The stub marks it done,
-			// so the shared hooks are not put back under it.
+			// A published serve starts one account reading in the background, after it invalidated the
+			// cached one. The cache is made current first, so no reading before the publish (the policy
+			// view asks for it) reaches the stub: the only call it sees is the post-publish one, and the
+			// control waits for it before the shared hooks are put back under that goroutine.
+			oauthMu.Lock()
+			oauthAt = time.Now()
+			oauthMu.Unlock()
+			t.Cleanup(invalidateOAuthStatus)
 			refreshed := make(chan struct{}, 1)
 			oldRefresh := refreshOAuthAsync
 			refreshOAuthAsync = func() { refreshed <- struct{}{} }
@@ -234,6 +240,11 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 				}
 				if s.Running() {
 					t.Error("a serve pinned to the custom endpoint was published after off was saved")
+				}
+				select {
+				case <-refreshed:
+					t.Error("the post-publish account reading ran for a serve that was not published")
+				default:
 				}
 				return
 			}

@@ -442,8 +442,8 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			//
 			// A custom-only start is also held to "own" until here: the saved route going to "off"
 			// while the daemon came up leaves the pin and the generation as they were (same custom
-			// provider list), so the comparison above cannot see it, and a change saved with no daemon
-			// up restarts nothing (a later one only notes a pending restart, it stops nothing).
+			// provider list), so the generation comparison cannot detect it. A usage change can mark a
+			// pending restart but does not stop the daemon.
 			cur := readView()
 			if credGen != credentialGenFrom(cur) || (viaCustom && !customOnlyHeld(cur)) {
 				_ = cmd.Process.Kill()
