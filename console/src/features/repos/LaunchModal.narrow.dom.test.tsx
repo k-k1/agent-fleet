@@ -91,13 +91,17 @@ async function renderHub(kinds: string[]): Promise<void> {
 const goButton = () => document.querySelector<HTMLButtonElement>("button.launch-go")!;
 import { readFileSync } from "node:fs";
 
-// jsdom has no layout, so the viewport is simulated through matchMedia: a query "(max-width: Npx)"
-// matches when the simulated width is at most N. The wrapping itself is a CSS rule, checked below.
+// jsdom has no layout, so the button's container width is simulated: clientWidth answers `width`,
+// and a ResizeObserver stub lets a test resize the container and fire the observers by hand.
+let width = 0;
+const observers: Array<() => void> = [];
+const OrigRO = globalThis.ResizeObserver;
 function setWidth(px: number): void {
-  window.matchMedia = ((query: string) => {
-    const m = /max-width:\s*(\d+)px/.exec(query);
-    return { matches: m ? px <= Number(m[1]) : false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false, onchange: null };
-  }) as unknown as typeof window.matchMedia;
+  width = px;
+}
+async function resizeTo(px: number): Promise<void> {
+  width = px;
+  await act(async () => observers.forEach((cb) => cb()));
 }
 async function mountHome(): Promise<void> {
   await act(async () => {
@@ -113,6 +117,17 @@ async function mountHome(): Promise<void> {
 }
 
 beforeEach(() => {
+  width = 0;
+  observers.length = 0;
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => width });
+  globalThis.ResizeObserver = class {
+    constructor(cb: () => void) {
+      observers.push(cb);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
   localStorage.clear();
   globalThis.indexedDB = new IDBFactory();
   resetAttachDraftDB();
@@ -126,6 +141,8 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(() => {
+  delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
+  globalThis.ResizeObserver = OrigRO;
   act(() => root?.unmount());
   root = null;
   host.remove();
@@ -141,7 +158,6 @@ describe.each([
     describe.each([
       ["the dialog", renderDialog],
       ["the hub's space form", renderHub],
-      ["the home variant", async () => mountHome()],
     ] as const)("%s", (_n, mount) => {
       it("names the agent and the model in full, with the fixed words shortened", async () => {
         setLocale(lang);
@@ -155,9 +171,34 @@ describe.each([
         expect(text).not.toMatch(/worktree|スペース|space/);
         expect(goButton().title).toContain(agent);
         // The tooltip keeps the words the short label dropped.
-        if (_n !== "the home variant") expect(goButton().title).toMatch(/worktree|スペース|space/);
+        expect(goButton().title).toMatch(/worktree|スペース|space/);
       });
     });
+  });
+
+  it("keeps the full sentence in a wide container", async () => {
+    setLocale(lang);
+    setWidth(900);
+    await renderDialog(["claude"]);
+    expect(goButton().textContent).toMatch(lang === "en" ? /Start in a worktree with/ : /worktree で/);
+  });
+
+  it("has no short form where there is no place phrase to replace", async () => {
+    setLocale(lang);
+    setWidth(360);
+    await mountHome();
+    expect(goButton().textContent).toBe(lang === "en" ? "Start with Claude Code · Sonnet" : "Claude Code · Sonnet で始める");
+  });
+
+  it("follows the container when it is resized across the breakpoint", async () => {
+    setLocale(lang);
+    setWidth(900);
+    await renderHub(["claude"]);
+    expect(goButton().textContent).toMatch(lang === "en" ? /Start in a new space with/ : /新しいスペースで/);
+    await resizeTo(400);
+    expect(goButton().textContent).toBe(lang === "en" ? "Start · Claude Code · Sonnet" : "Claude Code · Sonnet を始める");
+    await resizeTo(900);
+    expect(goButton().textContent).toMatch(lang === "en" ? /Start in a new space with/ : /新しいスペースで/);
   });
 
   it("keeps the full sentence on a wide viewport", async () => {

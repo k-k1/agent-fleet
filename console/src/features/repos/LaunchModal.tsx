@@ -337,20 +337,28 @@ export function SpaceLaunchForm(props: SpaceLaunchProps) {
   return <LaunchForm repo="" allowWorktree={false} {...props} space />;
 }
 
-// Same breakpoint as the run-with strip's fold (repos.css). Below it the launch button drops its
-// fixed words ("in a new space", "in a worktree") so the agent and model it names keep the room;
-// the full sentence stays in the tooltip. The place is still shown by the form above the button.
-const NARROW_LAUNCH_QUERY = "(max-width: 520px)";
-function useNarrowLaunchLabel(): boolean {
-  const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.matchMedia(NARROW_LAUNCH_QUERY).matches);
+// Below this width of the button's own container the launch button swaps its place phrase
+// ("in a new space", "in a worktree") for a short form, so the agent and model it names keep the
+// room; the full sentence stays in the tooltip. It follows the container, not the viewport: a
+// narrow pane at a wide viewport is just as cramped. A width of 0 means "not laid out" (jsdom, a
+// hidden tab) and keeps the full label.
+const NARROW_LAUNCH_PX = 520;
+function useNarrowLaunchLabel(): [(el: HTMLButtonElement | null) => void, boolean] {
+  const [el, setEl] = useState<HTMLButtonElement | null>(null);
+  const [narrow, setNarrow] = useState(false);
   useEffect(() => {
-    const mq = window.matchMedia(NARROW_LAUNCH_QUERY);
-    const on = () => setNarrow(mq.matches);
-    on();
-    mq.addEventListener("change", on);
-    return () => mq.removeEventListener("change", on);
-  }, []);
-  return narrow;
+    const parent = el?.parentElement;
+    if (!parent) return;
+    const measure = () => {
+      const w = parent.clientWidth;
+      setNarrow(w > 0 && w <= NARROW_LAUNCH_PX);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(parent);
+    return () => ro.disconnect();
+  }, [el]);
+  return [setEl, narrow];
 }
 
 function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKind: wantKind, claudeExpired = false, settling = false, allowWorktree = true, isSvn = false, isUnborn = false, home = false, newSpace = false, onClose, onBack, initialPrompt, initialAttachments, initialTitle, initialExistingBranch, initialNewBranch, workItem, initialWorktree, shared, onLaunch, busy, setBusy, space = false, launchBlocked = false, submitRef, initialSpaceFolder, spaceLocked = false }: LaunchModalProps & FormExtras) {
@@ -1133,7 +1141,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
           ? ""
           : tr("launch.strip.model_default")
       : "";
-  const narrowLabel = useNarrowLaunchLabel();
+  const [launchBtnRef, narrowLabel] = useNarrowLaunchLabel();
   const runWith = kinds.length ? [kindDisplayName(kind), modelShown].filter(Boolean).join(" · ") : "";
   // The tooltip always carries the full sentence, whichever label the button shows.
   const fullLabel = runWith
@@ -1925,7 +1933,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
         {detailsNotes}
         {launchUnknown && unknownNote}
         <div className="start-space-actions">
-          <Button variant="primary" className="launch-go" icon="play" title={fullLabel} onClick={submit} disabled={busy || !canLaunch || asking}>
+          <Button ref={launchBtnRef} variant="primary" className="launch-go" icon="play" title={fullLabel} onClick={submit} disabled={busy || !canLaunch || asking}>
             {busy
               ? tr("launch.launching")
               : runWith
@@ -1958,11 +1966,11 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
         <Button variant="ghost" onClick={onClose} disabled={busy}>
           {tr("common.cancel")}
         </Button>
-        <Button variant="primary" className="launch-go" title={fullLabel} onClick={submit} disabled={busy || !canLaunch}>
+        <Button ref={launchBtnRef} variant="primary" className="launch-go" title={fullLabel} onClick={submit} disabled={busy || !canLaunch}>
           {busy && stash !== "busy"
             ? tr("launch.launching")
             : runWith
-              ? tr(narrowLabel ? "launch.start_short" : worktree ? "launch.start_worktree_with" : "launch.start_with", { what: runWith })
+              ? tr(worktree ? (narrowLabel ? "launch.start_short" : "launch.start_worktree_with") : "launch.start_with", { what: runWith })
               : worktree
                 ? tr("launch.start_worktree")
                 : tr("launch.launch")}
