@@ -155,14 +155,6 @@ func TestCreateSessionSpaceArgument(t *testing.T) {
 		}
 	}
 
-	// The conflict is decided before the route policy and kind checks, which can call the
-	// Workspace: an invalid route beside a conflicting space still answers about the space.
-	text, isErr := memCall(t, cp, scopeWrite, "create_session",
-		map[string]any{"space": "notes-2", "dir": "/x", "route": "bedrock"})
-	if !isErr || !strings.Contains(text, "space cannot be combined") {
-		t.Errorf("space+dir+route: %q isErr=%v, want the space refusal first", text, isErr)
-	}
-
 	// Absent, null and "" mean no space: the body carries none, so the Agent's defaults apply.
 	for _, args := range []map[string]any{
 		{"initial_prompt": "go"},
@@ -175,6 +167,36 @@ func TestCreateSessionSpaceArgument(t *testing.T) {
 		if strings.Contains(cp.gotBody, `"space"`) {
 			t.Errorf("%v: body %s carries a space", args, cp.gotBody)
 		}
+	}
+}
+
+// A bad `space` is refused before the credential policy is asked, because that check can call
+// the Workspace (an unresponsive Agent would hide the refusal), and nothing reaches the Agent. A
+// valid call asks the policy exactly once.
+func TestCreateSessionSpaceIsCheckedBeforeThePolicy(t *testing.T) {
+	var raw []byte
+	var asked []string
+	a := API{cp: policyRefusingCP{bodyCP: bodyCP{body: &raw}, asked: &asked}}
+	res := &Resolved{}
+	res.MV.MembershipID, res.MV.TenantID = "m1", "t1"
+	ctx := withMCPCall(context.Background(), mcpCallInfo{patID: "grant_k"})
+	tool := memberTool(t, "create_session")
+	for _, args := range []map[string]any{
+		{"space": "notes-2", "dir": "/x"},
+		{"space": "notes-2", "worktree": true},
+		{"space": "   "},
+		{"space": 42},
+	} {
+		_, err := tool.run(ctx, a, res, args)
+		if err == nil || !strings.Contains(err.Error(), "space ") || len(asked) != 0 || raw != nil {
+			t.Errorf("%v: err=%v policy asked %v, Agent body %q, want a space refusal and neither", args, err, asked, raw)
+		}
+	}
+	if _, err := tool.run(ctx, a, res, map[string]any{"space": "notes-2"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 1 || raw == nil {
+		t.Errorf("valid space: policy asked %v, Agent body %q, want one policy call and a POST", asked, raw)
 	}
 }
 

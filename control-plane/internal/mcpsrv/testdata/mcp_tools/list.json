@@ -783,7 +783,7 @@
             "type": "string"
           },
           "space": {
-            "description": "folder name of an existing space (the `space` field of a session in list_my_sessions) to start the session in (optional). Replaces dir; refused together with dir or worktree=true, when the space does not exist or is being deleted, and when another AI session is running in it.",
+            "description": "folder name of an existing space (the `space` field of a session in list_my_sessions) to start the session in (optional). Replaces dir; refused together with dir or worktree=true, and when the space does not exist or is being deleted. A new AI session is also refused while another AI session is running there; a `shell` session may share it.",
             "type": "string"
           },
           "subdir": {
