@@ -44,6 +44,12 @@ let saveInFlight: Promise<void> | null = null;
 // Only the newest PUT's answer speaks for the sync state: an older one landing late (or the
 // previous owner's, across an identity switch) must not overwrite it.
 let saveGen = 0;
+// Keys whose save landed, with the landing's number: a read that began before that landing may
+// answer with the value from before it, and `unsaved` no longer guards the key once it has landed.
+// Only a read started before the landing guards the key against that answer (hydrateUIPrefsOnce);
+// emptied when no read is out. The owner's keys only: an identity switch clears it.
+const landedAt = new Map<keyof Settings, number>();
+let landedSeq = 0;
 // Server-synced keys changed on this tab and not yet confirmed saved, with a per-key change
 // count so a save only confirms the version it carried. A hydrate keeps these local values
 // over the server's: without that, the only ways out of a failed save were to lose the change
@@ -212,6 +218,7 @@ export function scheduleServerSave(): void {
   saveTimer = setTimeout(() => {
     saveTimer = null;
     const gen = ++saveGen;
+    const sentFor = ownerSource();
     const carried = new Map(unsaved);
     // A mergeable key changed here is first merged with the server's copy, so a stale tab's save
     // adds to what other tabs and devices saved instead of replacing it.
@@ -228,7 +235,14 @@ export function scheduleServerSave(): void {
           if (gen === saveGen) setSyncState("failed");
           return;
         }
-        for (const [k, seq] of carried) if (unsaved.get(k) === seq) unsaved.delete(k);
+        // Only the owner now signed in counts: a previous owner's PUT landing after an identity
+        // switch says nothing about the new owner's keys.
+        const landed = ownerSource() === sentFor ? ++landedSeq : 0;
+        for (const [k, seq] of carried) {
+          if (unsaved.get(k) !== seq) continue;
+          unsaved.delete(k);
+          if (landed) landedAt.set(k, landed);
+        }
         if (gen === saveGen && !saveTimer && unsaved.size === 0) setSyncState("synced");
       })
       .catch((e) => {
@@ -428,16 +442,25 @@ export async function hydrateUIPrefs(): Promise<boolean> {
   hydrateInFlight++;
   notifyPrefsLoading();
   try {
-    return await hydrateUIPrefsOnce();
+    const out = { held: false };
+    const ok = await hydrateUIPrefsOnce(out);
+    // A key held back over a read that may be newer than its save: ask once more now, a read that
+    // begins after the landing cannot be held for it. Not left to the caller, which may have
+    // nothing to ask again (the focus refresh) or a retry that a pending save skips (the dialog's):
+    // the next whole-object PUT would write the held key's old value over the newer one.
+    return out.held ? await hydrateUIPrefsOnce(out) : ok;
   } finally {
     hydrateInFlight--;
+    if (hydrateInFlight === 0) landedAt.clear(); // a later read starts after every landing so far
     notifyPrefsLoading();
   }
 }
 
-async function hydrateUIPrefsOnce(): Promise<boolean> {
+async function hydrateUIPrefsOnce(out: { held: boolean }): Promise<boolean> {
+  out.held = false;
   const gen = ++hydrateGen;
   const owner = ownerSource();
+  const startedAt = landedSeq;
   let srv: any;
   try {
     srv = await api("api/env/ui-prefs");
@@ -490,6 +513,8 @@ async function hydrateUIPrefsOnce(): Promise<boolean> {
   // migrateIncoming applies each descriptor's migrate (opencodeCatalog's is this one).
   migrateIncoming(srv);
   let changed = false;
+  // A key kept over the server's copy because its save landed while this read was out.
+  let held = false;
   const merged: Settings = { ...getSettings() };
   // Whose accumulated data this browser holds. Another known owner's is dropped before the merge,
   // so neither restore path below can send it to this account (the identity-switch resync does
@@ -556,6 +581,13 @@ async function hydrateUIPrefsOnce(): Promise<boolean> {
       restore = true;
       continue;
     }
+    // Saved here while this read was out: the answer may predate that save, so this tab's value
+    // stands. The answer may also be newer than the save (another device wrote after it), which a
+    // read cannot tell: the caller is told it did not confirm this key, and asks again.
+    if ((landedAt.get(key) ?? 0) > startedAt) {
+      held = true;
+      continue;
+    }
     if (isAccumulatedSetting(key) && isEmptyPref(srv[k]) && !isEmptyPref((merged as any)[k])) {
       restore = true;
       continue;
@@ -581,7 +613,9 @@ async function hydrateUIPrefsOnce(): Promise<boolean> {
   // map deleted on another device must not come back with them, and another account's must
   // never be sent.
   const localRows = knownLaunchDefaults(merged.agentLaunchDefaults);
-  const rows = unsaved.has("agentLaunchDefaults")
+  const launchLanded = !unsaved.has("agentLaunchDefaults") && (landedAt.get("agentLaunchDefaults") ?? 0) > startedAt && !sameValue(srv.agentLaunchDefaults, merged.agentLaunchDefaults);
+  if (launchLanded) held = true;
+  const rows = unsaved.has("agentLaunchDefaults") || launchLanded
     ? merged.agentLaunchDefaults
     : serverRows && typeof serverRows === "object"
     ? serverRows
@@ -618,13 +652,15 @@ async function hydrateUIPrefsOnce(): Promise<boolean> {
   markPrefsLoaded();
   // Accumulated data the server did not have is written back from here to restore it.
   if (restore) scheduleServerSave();
-  if (!changed) return true;
+  // false = the read landed but did not confirm every key (see `held`).
+  out.held = held;
+  if (!changed) return !held;
   setState(withCaughtUp(merged, builtFrom));
   persist();
   // persist() may have taken another tab's changes over `merged`; show what is now the state.
   applyToPage(getSettings());
   notify();
-  return true;
+  return !held;
 }
 
 // Legacy keys a migration above has carried into today's keys. They are the one kind of unknown
@@ -691,6 +727,7 @@ export function resyncAccumulatedForIdentitySwitch(): Promise<boolean> {
   // and an answer to the previous owner's PUT still in flight no longer speaks for it.
   saveGen++;
   unsaved.clear();
+  landedAt.clear();
   setSyncState("synced");
   const cleared: Partial<Settings> = {};
   for (const k of Object.keys(DEFAULTS) as (keyof Settings)[]) {
