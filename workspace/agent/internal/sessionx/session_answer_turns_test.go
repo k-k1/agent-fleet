@@ -182,24 +182,30 @@ func TestSlimTurnsAreBounded(t *testing.T) {
 // error kind), not only through slimTurns.
 func TestAnswerTurnsWireCarriesThePinFields(t *testing.T) {
 	name := claudeLog(t, "answer_turns_wire", []string{
-		claudeUser(0, "go"),
-		claudeAssistant(1, "Done: run"),
+		`{"type":"user","uuid":"u0","parentUuid":null,"timestamp":"2026-11-05T10:00:00Z","message":{"role":"user","content":"go"}}`,
+		`{"type":"assistant","uuid":"s1","parentUuid":null,"isSidechain":true,"timestamp":"2026-11-05T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"side"}]}}`,
+		`{"type":"assistant","uuid":"a2","parentUuid":null,"timestamp":"2026-11-05T10:00:09Z","message":{"role":"assistant","content":[{"type":"text","text":"Done: run"}]}}`,
 	})
 	_, body := getAnswerTurns(t, name, "limit=50")
 	var reply struct {
 		Messages []struct {
-			Role string `json:"role"`
-			TS   string `json:"ts"`
+			Role      string `json:"role"`
+			TS        string `json:"ts"`
+			Sidechain bool   `json:"sidechain"`
 			// anchorId is the kind's own id; claude writes its uuid.
 			AnchorID string `json:"anchorId"`
 		} `json:"messages"`
 	}
-	if err := json.Unmarshal(body, &reply); err != nil || len(reply.Messages) != 2 {
+	if err := json.Unmarshal(body, &reply); err != nil || len(reply.Messages) != 3 {
 		t.Fatalf("%v: %.300s", err, body)
 	}
-	for _, m := range reply.Messages {
-		if m.TS != "2026-11-05T10:00:00Z" && m.TS != "2026-11-05T10:00:01Z" {
-			t.Errorf("%s turn ts = %q", m.Role, m.TS)
+	want := []struct {
+		ts, id string
+		side   bool
+	}{{"2026-11-05T10:00:00Z", "u0", false}, {"2026-11-05T10:00:05Z", "s1", true}, {"2026-11-05T10:00:09Z", "a2", false}}
+	for i, m := range reply.Messages {
+		if m.TS != want[i].ts || m.AnchorID != want[i].id || m.Sidechain != want[i].side {
+			t.Errorf("turn %d = {%s %q %q %v}, want %+v", i, m.Role, m.TS, m.AnchorID, m.Sidechain, want[i])
 		}
 	}
 	// A generic-path kind carries anchorId and sidechain from its own turns.
@@ -431,5 +437,21 @@ func TestAnswerTurnsStepIndexedWindowIsNotCappedAtOneMiB(t *testing.T) {
 	}
 	if len(reply.Messages) != 7 || reply.HasMore || reply.FirstLine != 0 || reply.Messages[0].Parts[0].Text != "the answer" {
 		t.Fatalf("reply = %d turns hasMore=%v firstLine=%d, want all 7 turns from the answer", len(reply.Messages), reply.HasMore, reply.FirstLine)
+	}
+}
+
+// A run of text parts is read from its oldest non-blank part: later parts and blank lines never
+// change the head, and a "Partial:" that follows many blank lines is still found.
+func TestSlimPartsHeadIsTheOldestTextsFirstLine(t *testing.T) {
+	text := func(s string) transcript.Part { return transcript.Part{Kind: "text", Text: s} }
+	parts := []transcript.Part{
+		{Kind: "tool_use"},
+		text("  \n"),
+		text(strings.Repeat("\n", 5000) + " Partial: x\nmore"),
+		text("Done: later"),
+	}
+	got := slimParts(parts)
+	if len(got) != 2 || got[0].Kind != "tool_use" || got[1].Kind != "text" || got[1].Text != "Partial: x" {
+		t.Fatalf("%+v", got)
 	}
 }

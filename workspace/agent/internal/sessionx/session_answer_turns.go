@@ -14,8 +14,7 @@ import (
 
 // answerTextMax bounds the text a slim turn keeps per text part, counted after the leading
 // whitespace is dropped. The Control Plane keeps only the first non-blank line of an answer, at
-// most store.AnswerHeadMax (200) runes, so 1 KiB holds it; the bound also keeps a page of 4000
-// turns under the Control Plane's reply bound even when every byte is escaped (6x).
+// most store.AnswerHeadMax (200) runes, so 1 KiB holds it.
 const answerTextMax = 1 << 10
 
 // answerTurn and answerPart are the slim shape of a transcript turn served by
@@ -52,7 +51,11 @@ type answerTurnsReply struct {
 // "Partial:" that follows a long run of blank lines into a blank part, and the read would take an
 // earlier "Done:" for the last answer.
 func headOf(s string) string {
-	for _, line := range strings.Split(s, "\n") {
+	// Cut line by line: splitting the whole text would allocate a slice of every line of a page
+	// of newline-heavy text to keep one of them.
+	for rest := s; rest != ""; {
+		var line string
+		line, rest, _ = strings.Cut(rest, "\n")
 		if line = strings.TrimSpace(line); line != "" {
 			s = line
 			break
@@ -71,9 +74,9 @@ func headOf(s string) string {
 
 // slimParts is a turn's parts as the answer read uses them (memoafter.LastAnswer, hasError), in
 // at most three parts whatever the turn holds: an error part when the turn has any, the kind of
-// the last part that is neither thinking nor a blank text (a response that ended on a tool call or
-// a question has no answer), and the run of text parts after it joined into one part, holding its
-// head. A turn with nothing but thinking and blank text has no parts: the read passes over it.
+// the last part that is neither thinking nor text (a response that ended on a tool call
+// or a question has no answer), and the run of non-blank text parts after it as one part, holding
+// its head. A turn with nothing but thinking and blank text has no parts: the read passes over it.
 func slimParts(parts []transcript.Part) []answerPart {
 	var out []answerPart
 	for _, p := range parts {
@@ -82,7 +85,9 @@ func slimParts(parts []transcript.Part) []answerPart {
 			break
 		}
 	}
-	var texts []string
+	// The head of the run is the first non-blank line of its oldest non-blank text part (blank
+	// parts are skipped, so every part seen here has one), so only that part is kept.
+	oldest, haveText := "", false
 	for i := len(parts) - 1; i >= 0; i-- {
 		p := parts[i]
 		if p.Kind == "thinking" || (p.Kind == "text" && strings.TrimSpace(p.Text) == "") {
@@ -94,22 +99,21 @@ func slimParts(parts []transcript.Part) []answerPart {
 			}
 			break
 		}
-		texts = append(texts, p.Text)
+		oldest, haveText = p.Text, true
 	}
-	if len(texts) > 0 {
-		for l, r := 0, len(texts)-1; l < r; l, r = l+1, r-1 {
-			texts[l], texts[r] = texts[r], texts[l]
-		}
+	if haveText {
 		// The error and the break kind above come first, the text run last, as the parts of the
 		// turn read: the run is what follows its last other part.
-		out = append(out, answerPart{Kind: "text", Text: headOf(strings.Join(texts, "\n"))})
+		out = append(out, answerPart{Kind: "text", Text: headOf(oldest)})
 	}
 	return out
 }
 
 // slimTurns drops what an answer read never looks at: a turn is its role, its time, its ids and
-// slimParts. The size of a turn is bounded (three parts, 1 KiB of text), so a page of n lines is
-// bounded by n whatever the transcript holds.
+// slimParts. A turn holds at most three parts and about 1 KiB of text, so a page costs about
+// 1 KiB of text per turn, not per line: up to about 5.9 MiB for 1000 turns when every byte is
+// escaped to 6 bytes (about 1 MiB unescaped), plus the JSON fields. 4000 lines can pass 8 MiB; the
+// Control Plane retries such a reply with a smaller limit.
 func slimTurns(turns []transcript.Turn) []answerTurn {
 	out := make([]answerTurn, 0, len(turns))
 	for _, t := range turns {

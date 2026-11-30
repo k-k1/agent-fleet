@@ -2042,8 +2042,10 @@ const (
 	// the Agent's window takes no fewer lines.
 	memoAnswerPageMin = 50
 	// memoAnswerSlimPage and memoAnswerSlimPages are the same for the Agent's answer-turns route,
-	// whose turns carry no tool bodies: a page is a few hundred KiB at most, so the read goes back
-	// 6000 lines where the plain route reaches 800.
+	// whose turns carry no tool bodies: a turn holds about 1 KiB of text at most, so the text of a
+	// page of 1000 turns is up to about 5.9 MiB when every byte is escaped to 6, and the read goes
+	// back 6000 lines where the plain route reaches 800. A reply that reaches memoAnswerReplyMax is
+	// asked again with a smaller limit.
 	memoAnswerSlimPage  = 1000
 	memoAnswerSlimPages = 6
 	// memoAnswerReplyMax bounds one page's reply: a page of tool output can be large.
