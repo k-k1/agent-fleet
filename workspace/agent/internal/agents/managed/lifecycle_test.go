@@ -175,13 +175,17 @@ func TestReconcileSkipsASessionShelvedWhileItWaitedForTheGate(t *testing.T) {
 		return nil
 	}
 
+	// The first judgement is made on the list read before the mark; the signal says it passed.
+	passed := make(chan struct{}, 2)
+	l.SkipReconcile = func(session.Meta) bool { passed <- struct{}{}; return false }
+
 	x, err := lifegate.Lock(context.Background(), "shelf1") // the archive's decision
 	if err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
 	go func() { l.Reconcile("daemon death"); close(done) }()
-	time.Sleep(20 * time.Millisecond) // let the reconcile reach the gate; it waits behind the hold
+	<-passed // judged on the stale meta; now it waits behind the hold
 	m, _ := session.ReadMeta("shelf1")
 	m.Archived = true
 	session.WriteMeta(m)

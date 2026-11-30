@@ -866,6 +866,20 @@ func WritePendingPlan(sid, plan string)         { _ = pendingPlans.Write(sid, pl
 func ReadPendingPlan(sid string) (string, bool) { return pendingPlans.Read(sid) }
 func RemovePendingPlan(sid string)              { pendingPlans.Remove(sid) }
 
+// PendingPayloadPresent reports whether a pending question, plan or permission file exists for
+// sid, whether or not it can be read: a caller about to delete them (Remove) must not take a
+// payload it failed to read for no payload.
+func PendingPayloadPresent(sid string) bool {
+	if _, ok := pendingQuestions.ModTime(sid); ok {
+		return true
+	}
+	if _, ok := pendingPlans.ModTime(sid); ok {
+		return true
+	}
+	_, ok := pendingPerms.ModTime(sid)
+	return ok
+}
+
 // The plan file claude is writing this session's plan into
 // ($CLAUDE_CONFIG_DIR/plans/<slug>.md). Recorded from the Write/Edit PreToolUse hook,
 // which is the only place the path appears while the plan is still pending: the

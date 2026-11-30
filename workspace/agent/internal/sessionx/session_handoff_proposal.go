@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -326,6 +327,18 @@ func HandleSessionHandoffProposal(w http.ResponseWriter, r *http.Request) {
 		var p *sessionHandoffProposal
 		var err error
 		if id == "" {
+			// Serialised with the stopped-only archive's decision, which holds this gate
+			// exclusively (HandleArchiveStopped): a proposal saved first keeps the session listed,
+			// and one that arrives after the shelf mark is refused rather than hidden on the shelf.
+			// A gate that cannot be entered (a move or a route switch owns the session) is passed
+			// by, as before.
+			if lease, gerr := lifegate.Enter(r.Context(), name); gerr == nil {
+				defer lease.Release()
+			}
+			if cur, ok := session.ReadMeta(name); ok && cur.Archived {
+				httpx.WriteErr(w, http.StatusConflict, "session_archived", "the session is archived; restore it before proposing a handoff")
+				return
+			}
 			p, err = AddHandoffProposal(name, prompt, title)
 		} else {
 			p, err = editHandoffProposal(name, id, prompt, title)

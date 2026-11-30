@@ -388,3 +388,168 @@ func TestArchiveStoppedDropsTheManagedHandle(t *testing.T) {
 		t.Fatalf("dropped = %v, want [mh1]", dropped)
 	}
 }
+
+// A Terminal slot has no handle to drop, and the kind's drop would interrupt a turn a shared
+// server may still run after the pane is gone: it is never called for one.
+func TestArchiveStoppedLeavesATerminalSlotsRuntimeAlone(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "tui1", Dir: home, Kind: session.KindOpencode})
+	var dropped []string
+	prev := dropArchivedRuntime
+	dropArchivedRuntime = func(m session.Meta) { dropped = append(dropped, m.Name) }
+	t.Cleanup(func() { dropArchivedRuntime = prev })
+
+	if _, out := postArchiveStopped(t, `{"names":["tui1"]}`); out.Archived != 1 {
+		t.Fatalf("answer = %+v", out)
+	}
+	if len(dropped) != 0 {
+		t.Fatalf("dropped %v for a Terminal slot", dropped)
+	}
+}
+
+// The carry step is bounded by the budget like the running check: one that hangs leaves the
+// session as it is.
+func TestArchiveStoppedAnswersWithinTheBudgetWhenTheCarryHangs(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	prevBudget := archiveStoppedBudget
+	archiveStoppedBudget = 300 * time.Millisecond
+	t.Cleanup(func() { archiveStoppedBudget = prevBudget })
+	session.WriteMeta(session.Meta{Name: "carry1", Dir: home, Kind: session.KindClaude})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	prev := promoteForArchive
+	promoteForArchive = func(session.Meta) bool { <-release; return false }
+	t.Cleanup(func() { promoteForArchive = prev })
+
+	start := time.Now()
+	_, out := postArchiveStopped(t, `{"names":["carry1"]}`)
+	if took := time.Since(start); took > 3*time.Second {
+		t.Fatalf("the answer took %v", took)
+	}
+	if got := outcomesOf(out)["carry1"]; got != "skipped:timeout" || archivedOnDisk(t, "carry1") {
+		t.Fatalf("carry1 = %q (archived=%v), want skipped:timeout and left alone", got, archivedOnDisk(t, "carry1"))
+	}
+}
+
+// An exchange the kind reports but that could not be saved as carried still keeps the session
+// listed; so does a pending payload file that exists but cannot be read.
+func TestArchiveStoppedKeepsAnExchangeThatCouldNotBeCarried(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "lost1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged})
+	session.WriteMeta(session.Meta{Name: "empty1", Dir: home, Kind: session.KindClaude})
+	status.WritePendingQuestion(session.UUID(home, "empty1"), json.RawMessage{}) // present, unreadable
+	prev := promoteForArchive
+	promoteForArchive = func(m session.Meta) bool {
+		if m.Name == "lost1" {
+			return true // found, the carried store refused it
+		}
+		return prev(m)
+	}
+	t.Cleanup(func() { promoteForArchive = prev })
+
+	_, out := postArchiveStopped(t, `{"names":["lost1","empty1"]}`)
+	got := outcomesOf(out)
+	if got["lost1"] != "skipped:needs_member" || got["empty1"] != "skipped:needs_member" {
+		t.Fatalf("outcomes = %v, want both skipped:needs_member", got)
+	}
+	if !status.PendingPayloadPresent(session.UUID(home, "empty1")) {
+		t.Fatal("the unreadable payload was removed")
+	}
+}
+
+// The usage-limit cancellation waits on a lock the sweep holds across its deletes; the answer
+// does not wait for it.
+func TestArchiveStoppedDoesNotWaitForTheBookingCancellation(t *testing.T) {
+	_, m, _ := archiveRLEnv(t, "rlbulk1")
+	setRunning(t, func(session.Meta) (bool, error) { return false, nil })
+	rateLimitCleanupMu.Lock() // a sweep stuck on an unanswered delete
+	locked := true
+	defer func() {
+		if locked {
+			rateLimitCleanupMu.Unlock()
+		}
+	}()
+
+	start := time.Now()
+	_, out := postArchiveStopped(t, `{"names":["`+m.Name+`"]}`)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("the answer waited %v for the cancellation", took)
+	}
+	if out.Archived != 1 {
+		t.Fatalf("answer = %+v", out)
+	}
+	rateLimitCleanupMu.Unlock()
+	locked = false
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, has := RateLimitStates.Read(m.Name); !has && len(pendingRateLimitCleanups()) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the bookings were never cancelled")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The meta lock can be held across a tmux call by another operation. A wait for it that outlasts
+// the budget answers timeout, and the write that gets the lock afterwards writes nothing.
+func TestArchiveStoppedWritesNothingAfterTheBudget(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	prevBudget := archiveStoppedBudget
+	archiveStoppedBudget = 300 * time.Millisecond
+	t.Cleanup(func() { archiveStoppedBudget = prevBudget })
+	session.WriteMeta(session.Meta{Name: "slow1", Dir: home, Kind: session.KindClaude})
+	held, release := make(chan struct{}), make(chan struct{})
+	go WithSessionMetaLock(func() { close(held); <-release })
+	<-held
+
+	_, out := postArchiveStopped(t, `{"names":["slow1"]}`)
+	if got := outcomesOf(out)["slow1"]; got != "skipped:timeout" {
+		t.Fatalf("slow1 = %q, want skipped:timeout", got)
+	}
+	close(release)
+	WithSessionMetaLock(func() {}) // the abandoned write has had the lock by now, or never will
+	time.Sleep(50 * time.Millisecond)
+	if archivedOnDisk(t, "slow1") {
+		t.Fatal("the write landed after the budget")
+	}
+}
+
+// A handoff proposal is serialised with the archive's decision: one that arrives after the shelf
+// mark is refused rather than hidden on the shelf.
+func TestHandoffProposalWaitsForTheArchiveAndIsRefusedOnTheShelf(t *testing.T) {
+	lifegate.ResetForTest()
+	t.Cleanup(lifegate.ResetForTest)
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "hp1", Dir: home, Kind: session.KindClaude})
+	post := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/sessions/hp1/handoff-proposal", strings.NewReader(`{"prompt":"go on","title":"next"}`))
+		r.SetPathValue("name", "hp1")
+		w := httptest.NewRecorder()
+		HandleSessionHandoffProposal(w, r)
+		return w
+	}
+
+	x, err := lifegate.Lock(context.Background(), "hp1") // the archive deciding
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- post() }()
+	select {
+	case w := <-done:
+		t.Fatalf("the proposal was saved while the archive held the gate: %d %s", w.Code, w.Body)
+	case <-time.After(100 * time.Millisecond):
+	}
+	m, _ := session.ReadMeta("hp1")
+	markArchived(&m)
+	session.WriteMeta(m)
+	x.Unlock()
+	if w := <-done; w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "session_archived") {
+		t.Fatalf("proposal after the shelf mark = %d %s, want 409 session_archived", w.Code, w.Body)
+	}
+	if pending, _ := handoffPendingChecked("hp1"); pending {
+		t.Fatal("a proposal was saved on the shelf")
+	}
+}
