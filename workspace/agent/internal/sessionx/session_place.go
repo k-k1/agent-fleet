@@ -44,9 +44,14 @@ func PlaceOf(dir string) *session.Place {
 	if fi, err := os.Lstat(full); err != nil || !fi.IsDir() {
 		return other // missing, a file, or a symlink entry, which GET /repos skips too
 	}
-	if main, linked := gitx.LinkedWorktreeMain(full); linked {
+	// A parent is named only for a main copy directly under ~/repos. Asking before git runs
+	// spares the confirming git run for a main copy elsewhere (up to its timeout on a slow
+	// directory); the answer is asked again below because ~/repos can be re-pointed while that
+	// run is in flight.
+	underRoot := func(main string) bool { return sameDir(filepath.Dir(main), root) }
+	if main, linked := gitx.LinkedWorktreeMain(full, underRoot); linked {
 		p := &session.Place{Kind: session.PlaceWorktree, ID: folder}
-		if main != "" && sameDir(filepath.Dir(main), root) {
+		if main != "" && underRoot(main) {
 			p.Parent = filepath.Base(main)
 		}
 		return p

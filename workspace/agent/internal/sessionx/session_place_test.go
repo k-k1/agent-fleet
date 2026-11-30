@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/spacex"
 )
@@ -533,5 +534,74 @@ func TestPlaceOfDotDotOverALinkInsideACopy(t *testing.T) {
 	}
 	if got := PlaceOf(filepath.Join(a, "src", "x") + "/../.."); got.Kind != session.PlaceOther {
 		t.Errorf("a .. over a missing component: %+v", got)
+	}
+}
+
+// A worktree under ~/repos whose main copy is elsewhere has no parent to name, so deciding it
+// must not run git at all: its answer would be discarded, and a slow main copy would cost the
+// create git's timeout. The control (main under ~/repos) proves the counter does see the run.
+func TestPlaceOfSkipsGitForAMainCopyOutsideRepos(t *testing.T) {
+	isolateAgentState(t)
+	repos := filepath.Join(homeDir(), "repos")
+	outside := filepath.Join(homeDir(), "elsewhere", "app")
+	gitInit(t, outside)
+	placeWorktree(t, outside, filepath.Join(repos, "stray"), "stray")
+	gitInit(t, filepath.Join(repos, "app"))
+	placeWorktree(t, filepath.Join(repos, "app"), filepath.Join(repos, "wt"), "wt")
+
+	before := gitx.SpawnCount()
+	got := PlaceOf(filepath.Join(repos, "stray"))
+	if n := gitx.SpawnCount() - before; n != 0 {
+		t.Errorf("PlaceOf spawned %d git processes for a main copy outside ~/repos, want 0", n)
+	}
+	if *got != (session.Place{Kind: session.PlaceWorktree, ID: "stray"}) {
+		t.Errorf("PlaceOf = %+v, want a worktree with no parent", got)
+	}
+
+	before = gitx.SpawnCount()
+	got = PlaceOf(filepath.Join(repos, "wt"))
+	if n := gitx.SpawnCount() - before; n == 0 {
+		t.Error("PlaceOf spawned no git process for a main copy under ~/repos: the counter does not see the confirmation")
+	}
+	if *got != (session.Place{Kind: session.PlaceWorktree, ID: "wt", Parent: "app"}) {
+		t.Errorf("PlaceOf = %+v, want worktree wt of app", got)
+	}
+}
+
+// ~/repos can be re-pointed while the confirming git run is in flight. The parent was accepted
+// against the old target, so it is judged again once git has answered: a main copy that is no
+// longer directly under ~/repos is no parent.
+func TestPlaceOfDropsParentWhenReposMovesDuringTheGitRun(t *testing.T) {
+	isolateAgentState(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not available")
+	}
+	ws := t.TempDir()
+	a, b := filepath.Join(ws, "a"), filepath.Join(ws, "b")
+	for _, d := range []string{a, b} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(homeDir(), "repos")
+	if err := os.Symlink(a, link); err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, filepath.Join(a, "app"))
+	placeWorktree(t, filepath.Join(a, "app"), filepath.Join(a, "wt"), "wt")
+
+	// A git that re-points ~/repos at b before it runs the real one, so the flip lands inside
+	// the confirming run without depending on timing.
+	bin := t.TempDir()
+	script := "#!/bin/sh\nln -sfn '" + b + "' '" + link + "'\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	got := PlaceOf(filepath.Join(link, "wt"))
+	if got.Parent != "" {
+		t.Errorf("PlaceOf = %+v, want no parent: ~/repos no longer holds the main copy", got)
 	}
 }

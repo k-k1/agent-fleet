@@ -905,11 +905,16 @@ func WorktreeParent(dir string) string {
 // gitfile has no commondir and is not a linked worktree. Only naming the parent may run git,
 // once (ownsCommonDir).
 //
+// wantParent, when non-nil, is asked about the candidate main copy before that git run, and a
+// false answer means no parent and no git run: a caller that would discard the parent anyway
+// (PlaceOf keeps one only directly under ~/repos) must not pay git's up-to-3-second bound on a
+// slow directory for an answer it throws away. nil asks for every candidate.
+//
 // main is "" whenever the folder above the common git directory is not, as git reads it, a
 // working copy that owns it: a --separate-git-dir, a bare repository (whatever its directory
 // is called), a core.worktree that points elsewhere, or a git that does not answer. A parent
 // named there would be invented, so when in doubt there is none.
-func LinkedWorktreeMain(dir string) (main string, linked bool) {
+func LinkedWorktreeMain(dir string, wantParent func(candidate string) bool) (main string, linked bool) {
 	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
 	if !ok {
 		return "", false // a .git directory (a main copy), none, or not a regular file
@@ -937,7 +942,7 @@ func LinkedWorktreeMain(dir string) (main string, linked bool) {
 	}
 	// A common dir not called .git is never a working copy's own; skip the git run for it.
 	main = filepath.Dir(common) // …/repos/app/.git -> …/repos/app
-	if filepath.Base(common) != ".git" || !ownsCommonDir(main, common) {
+	if filepath.Base(common) != ".git" || (wantParent != nil && !wantParent(main)) || !ownsCommonDir(main, common) {
 		return "", true
 	}
 	return main, true
