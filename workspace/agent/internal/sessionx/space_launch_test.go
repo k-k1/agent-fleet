@@ -230,7 +230,11 @@ func TestConcurrentCreatesInOneSpace(t *testing.T) {
 
 	wantSpaceBusy(t, "second create", p.post(map[string]any{"kind": "codex", "space": space}, ""), "First run")
 	// A spawned child without the shared-copy opt-in meets the create in flight too.
-	wantSpaceBusy(t, "spawn", p.post(spawn("parent1", map[string]any{"space": space}), ""), "First run")
+	rec := p.post(spawn("parent1", map[string]any{"space": space}), "")
+	wantSpaceBusy(t, "spawn", rec, "First run")
+	if strings.Contains(rec.Body.String(), "allow_busy") {
+		t.Fatalf("a spawn's refusal offers allow_busy, which cannot let it in: %s", rec.Body)
+	}
 	if rec := p.post(map[string]any{"kind": "shell", "space": space}, ""); rec.Code != http.StatusCreated {
 		t.Fatalf("a shell next to a create in flight = %d %s, want 201", rec.Code, rec.Body)
 	}
@@ -429,6 +433,9 @@ func TestSpawnIntoASpaceSeesASessionPublishedAfterItsGuard(t *testing.T) {
 	if rec.Code != http.StatusConflict || spaceErrCode(t, rec.Body.Bytes()) != "space_busy" || !strings.Contains(rec.Body.String(), `"session":"late"`) {
 		t.Fatalf("spawn next to a session published after its guard = %d %s, want 409 space_busy naming late", rec.Code, rec.Body)
 	}
+	if strings.Contains(rec.Body.String(), "allow_busy") {
+		t.Fatalf("a spawn's refusal offers allow_busy, which cannot let it in: %s", rec.Body)
+	}
 	if reads < 2 {
 		t.Fatalf("the session was read %d time(s); the case needs the guard's read and the busy test's", reads)
 	}
@@ -466,9 +473,11 @@ func TestPanicInTheBusyTestReleasesTheSpace(t *testing.T) {
 	}
 }
 
-// A space named by folder is busy-tested whatever its path resolves to: after ~/spaces is pointed
-// at another real folder, a stale resolution of that root must not let a second agent in.
-func TestCreateByFolderAfterTheSpacesRootMoved(t *testing.T) {
+// After ~/spaces is pointed at another real folder, a stale resolution of that root must not
+// decide which launches are guarded: the space named by folder is busy-tested, the new target's
+// space is one when named by dir (its subdir judged, its create reserved), and the old target's
+// copy, no longer under ~/spaces, is a plain folder again.
+func TestCreateAfterTheSpacesRootMoved(t *testing.T) {
 	p := newCreateProbe(t)
 	launchTmuxFn = func(session.Meta, bool) error { return nil }
 	realA, realB := filepath.Join(p.home, "real-a"), filepath.Join(p.home, "real-b")
@@ -482,11 +491,31 @@ func TestCreateByFolderAfterTheSpacesRootMoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Resolve the root once through the old target, then move everything to the new one.
-	if f := spacex.FolderOf(filepath.Join(realA, sp.Folder)); f != sp.Folder {
+	outside := filepath.Join(p.home, "outside")
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(sp.Dir, "out")); err != nil {
+		t.Fatal(err)
+	}
+	// Resolve the root once through the old target, then point ~/spaces at a copy of the space in
+	// a new one, leaving the old one in place.
+	oldDir := filepath.Join(realA, sp.Folder)
+	if f := spacex.FolderOf(oldDir); f != sp.Folder {
 		t.Fatalf("FolderOf through the old root = %q, want %q", f, sp.Folder)
 	}
-	if err := os.Rename(realA, realB); err != nil {
+	newDir := filepath.Join(realB, sp.Folder)
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker, err := os.ReadFile(filepath.Join(oldDir, spacex.MarkerFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(newDir, spacex.MarkerFile), marker, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(newDir, "out")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Remove(spacex.Root()); err != nil {
@@ -495,10 +524,29 @@ func TestCreateByFolderAfterTheSpacesRootMoved(t *testing.T) {
 	if err := os.Symlink(realB, spacex.Root()); err != nil {
 		t.Fatal(err)
 	}
+
+	for _, dir := range []string{sp.Dir, newDir} {
+		rec := p.post(map[string]any{"kind": "claude", "dir": dir, "subdir": "out"}, "")
+		if rec.Code != http.StatusBadRequest || spaceErrCode(t, rec.Body.Bytes()) != "bad_subdir" {
+			t.Fatalf("outward subdir by dir %s = %d %s, want 400 bad_subdir", dir, rec.Code, rec.Body)
+		}
+	}
+	if rec := p.post(map[string]any{"kind": "claude", "dir": oldDir, "subdir": "out"}, ""); rec.Code != http.StatusCreated {
+		t.Fatalf("linked subdir in the old target's folder = %d %s, want 201", rec.Code, rec.Body)
+	}
+	h := holdLaunches()
+	held, done := h.start(t, p, "By dir", false, map[string]any{"kind": "claude", "dir": sp.Dir})
+	wantSpaceBusy(t, "create by folder next to a create by dir", p.post(map[string]any{"kind": "codex", "space": map[string]any{"folder": sp.Folder}}, ""), "By dir")
+	held.open()
+	if rec := <-done; rec.Code != http.StatusCreated {
+		t.Fatalf("create by dir = %d %s, want 201", rec.Code, rec.Body)
+	}
+
 	p.meta(session.Meta{Name: "resident", Kind: session.KindClaude, Dir: sp.Dir, Origin: session.OriginUser})
 	sessionAliveFn = func(m session.Meta) bool { return m.Name == "resident" }
 	rec := p.post(map[string]any{"kind": "claude", "space": map[string]any{"folder": sp.Folder}}, "")
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"session":"resident"`) {
 		t.Fatalf("create by folder after the root moved = %d %s, want 409 space_busy naming resident", rec.Code, rec.Body)
 	}
+	wantNoSpaceLaunches(t)
 }

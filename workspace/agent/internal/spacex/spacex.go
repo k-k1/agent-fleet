@@ -131,6 +131,25 @@ func FolderOf(dir string) string {
 	return f
 }
 
+// FolderOfReal answers the space whose root is real, a physical path with no symlink left, or ""
+// when it is none. Unlike FolderOf it resolves Root afresh on every call: a caller that decides
+// whether a launch is guarded as a space's must not go by a resolution of ~/spaces taken before
+// the link was pointed elsewhere.
+func FolderOfReal(real string) string {
+	if real == "" || !filepath.IsAbs(real) {
+		return ""
+	}
+	root, err := filepath.EvalSymlinks(Root())
+	if err != nil || filepath.Dir(real) != root {
+		return ""
+	}
+	f := filepath.Base(real)
+	if !ValidFolder(f) || (!markerPresent(real) && !repairMarker(f)) {
+		return ""
+	}
+	return f
+}
+
 // trimSelf drops trailing "/" and "/." elements, which name the directory before them.
 func trimSelf(p string) string {
 	for len(p) > 1 {

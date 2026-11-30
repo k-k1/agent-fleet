@@ -711,7 +711,7 @@ func (c *createRun) resolveWorkingCopy() bool {
 	// symlink leads out of it (into another space, say) would put an agent where neither looked.
 	if subdir != "" {
 		root := launchRootKey(c.req.Dir, subdir)
-		if (c.req.Space != nil || spacex.FolderOf(root) != "") && !subdirInSpace(root, c.req.Dir, subdir) {
+		if (c.req.Space != nil || spacex.FolderOfReal(root) != "") && !subdirInSpace(root, c.req.Dir, subdir) {
 			httpx.WriteErr(c.w, http.StatusBadRequest, "bad_subdir",
 				"subdir must stay inside the space; it leads out of it through a symlink: "+subdir)
 			return false

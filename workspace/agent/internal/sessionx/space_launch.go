@@ -43,14 +43,15 @@ func launchRootKey(dir, subdir string) string {
 // It refuses, writing 409 space_busy and holding nothing, when checkInFlight is set and another
 // create is in flight there, or checkLive is set and an AI session is live there. A create that
 // checks neither only enters, so a checked create still meets it. folder names the space in the
-// refusal, who names this create in a refusal another create meets.
-func reserveSpaceLaunch(w http.ResponseWriter, folder, root string, checkLive, checkInFlight bool, who string) (func(), bool) {
+// refusal, who names this create in a refusal another create meets, and hint is the refusal's
+// next step (spaceBusyHint).
+func reserveSpaceLaunch(w http.ResponseWriter, folder, root string, checkLive, checkInFlight bool, who, hint string) (func(), bool) {
 	me := &spaceLaunch{who: who}
 	spaceLaunches.Lock()
 	if held := spaceLaunches.inFlight[root]; checkInFlight && len(held) > 0 {
 		other := held[0].who
 		spaceLaunches.Unlock()
-		writeSpaceStarting(w, folder, other)
+		writeSpaceStarting(w, folder, other, hint)
 		return nil, false
 	}
 	spaceLaunches.inFlight[root] = append(spaceLaunches.inFlight[root], me)
@@ -66,7 +67,7 @@ func reserveSpaceLaunch(w http.ResponseWriter, folder, root string, checkLive, c
 	}()
 	if checkLive {
 		if m, busy := spaceBusySession(root); busy {
-			writeSpaceBusy(w, folder, m)
+			writeSpaceBusy(w, folder, m, hint)
 			return nil, false
 		}
 	}
@@ -106,16 +107,22 @@ func spaceLaunchWho(title, kind string) string {
 	return NormalizeKind(kind)
 }
 
+// Next steps a space_busy refusal offers. A spawned child cannot be let in by space.allow_busy
+// (its guard ignores it), so its refusal must not offer it.
+const (
+	spaceBusyHintRegular = "start in a new space, or send space.allow_busy=true to start here anyway"
+	spaceBusyHintSpawn   = "start the child in another space"
+)
+
 // writeSpaceStarting answers 409 space_busy for a space another create is starting an agent in.
 // The same code as a running session, so a client offers the same "new space or here anyway"; the
 // session field is empty because that session has no name yet.
-func writeSpaceStarting(w http.ResponseWriter, folder, who string) {
+func writeSpaceStarting(w http.ResponseWriter, folder, who, hint string) {
 	httpx.WriteJSON(w, http.StatusConflict, struct {
 		Error spaceBusyError `json:"error"`
 	}{spaceBusyError{
-		Code: errCodeSpaceBusy,
-		Message: fmt.Sprintf("a session (%s) is being started in space %q; start in a new space, "+
-			"or send space.allow_busy=true to start here anyway", who, folder),
+		Code:    errCodeSpaceBusy,
+		Message: fmt.Sprintf("a session (%s) is being started in space %q; %s", who, folder, hint),
 		Display: who,
 	}})
 }
@@ -161,14 +168,18 @@ func (c *createRun) reserveSpace() bool {
 		checkLive = (!spawned && !sp.AllowBusy) || spawnAlone
 		checkInFlight = checkLive
 	} else {
-		if folder = spacex.FolderOf(root); folder == "" {
+		if folder = spacex.FolderOfReal(root); folder == "" {
 			return true
 		}
 		// A create that names the space by dir is not held to the busy test (spaceBusySession), as
 		// before; it still enters, so a create naming the space by folder meets it.
 		checkLive, checkInFlight = spawnAlone, spawnAlone
 	}
-	release, ok := reserveSpaceLaunch(c.w, folder, root, checkLive, checkInFlight, spaceLaunchWho(c.title, c.req.Kind))
+	hint := spaceBusyHintRegular
+	if spawned {
+		hint = spaceBusyHintSpawn
+	}
+	release, ok := reserveSpaceLaunch(c.w, folder, root, checkLive, checkInFlight, spaceLaunchWho(c.title, c.req.Kind), hint)
 	if !ok {
 		return false
 	}
