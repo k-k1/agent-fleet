@@ -146,12 +146,35 @@ func TestCreateSessionSpaceArgument(t *testing.T) {
 		}
 	}
 
-	// No space: the body carries none, so the Agent's own defaults apply.
-	if text, isErr := memCall(t, cp, scopeWrite, "create_session", map[string]any{"initial_prompt": "go"}); isErr {
-		t.Fatal(text)
+	// A space that is present but not a usable folder name is refused, not read as "no space"
+	// (which would start the child in home): tools/call checks argument names only.
+	for _, bad := range []any{"   ", 42, true, map[string]any{"folder": "x"}, []any{"x"}} {
+		text, isErr := memCall(t, cp, scopeWrite, "create_session", map[string]any{"space": bad, "initial_prompt": "go"})
+		if !isErr || !strings.Contains(text, "space must be") || cp.calls != calls {
+			t.Errorf("space=%#v: %q isErr=%v calls=%d, want the refusal before the Agent", bad, text, isErr, cp.calls-calls)
+		}
 	}
-	if strings.Contains(cp.gotBody, `"space"`) {
-		t.Errorf("body %s carries a space without the argument", cp.gotBody)
+
+	// The conflict is decided before the route policy and kind checks, which can call the
+	// Workspace: an invalid route beside a conflicting space still answers about the space.
+	text, isErr := memCall(t, cp, scopeWrite, "create_session",
+		map[string]any{"space": "notes-2", "dir": "/x", "route": "bedrock"})
+	if !isErr || !strings.Contains(text, "space cannot be combined") {
+		t.Errorf("space+dir+route: %q isErr=%v, want the space refusal first", text, isErr)
+	}
+
+	// Absent, null and "" mean no space: the body carries none, so the Agent's defaults apply.
+	for _, args := range []map[string]any{
+		{"initial_prompt": "go"},
+		{"initial_prompt": "go", "space": nil},
+		{"initial_prompt": "go", "space": ""},
+	} {
+		if text, isErr := memCall(t, cp, scopeWrite, "create_session", args); isErr {
+			t.Fatalf("%v: %s", args, text)
+		}
+		if strings.Contains(cp.gotBody, `"space"`) {
+			t.Errorf("%v: body %s carries a space", args, cp.gotBody)
+		}
 	}
 }
 
