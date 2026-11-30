@@ -29,6 +29,8 @@ export function StartHost() {
   // The repo-less (home) start-work dialog, stacked on the hub like a picked repo's.
   const [home, setHome] = useState(false);
   const launch = useLaunchTarget((s) => s.target);
+  // Which opening of the repository dialog this render belongs to (see LaunchTargetStore.id).
+  const launchId = useLaunchTarget((s) => s.id);
   const launchExisting = useLaunchTarget((s) => s.existingBranch);
   const launchInPlace = useLaunchTarget((s) => s.inPlace);
   const launchKind = useLaunchTarget((s) => s.initialKind);
@@ -46,7 +48,6 @@ export function StartHost() {
   const spaceHandoff = useSpaceHandoff((s) => s.offerId);
   const spaceHandoffPrompt = useSpaceHandoff((s) => s.prompt);
   const spaceHandoffTitle = useSpaceHandoff((s) => s.title);
-  const seedSpace = useLaunchSeed((s) => s.space);
   // A launch that came from a work item (docs/log/80). The ledger is written only AFTER the
   // launch succeeded.
   const seedWorkItem = useLaunchSeed((s) => s.workItem);
@@ -84,7 +85,23 @@ export function StartHost() {
   // draft, screen nor seed. A request the hub did not act on (a handoff dialog kept the screen)
   // is no opening, so it makes nothing stale. `opened` is what a render captures; the ref is
   // what is true now.
-  const [opened, setOpened] = useState(startTick);
+  //
+  // The space and title the opening was seeded with are taken in the same state update as its
+  // tick. Read live from the seed, they changed a render before the tick did, and the form
+  // mounted once for the new seed under the old opening and again under the new one.
+  const [opening, setOpening] = useState({ tick: startTick, space: "", title: "", scope });
+  // The seed this opening took belongs to the scope it was taken in: a tenant or account switch
+  // clears the seed without a start request, and the hub must not stay locked to a space of the
+  // previous tenant.
+  const sameScope = opening.scope === scope;
+  const { tick: opened } = opening;
+  // A switch away drops the seed for good: switching back must not bring the old place back, so
+  // the snapshot is emptied rather than only hidden.
+  useEffect(() => {
+    setOpening((o) => (o.scope === scope ? o : { ...o, space: "", title: "", scope }));
+  }, [scope]);
+  const seedSpace = sameScope ? opening.space : "";
+  const openingTitle = sameScope ? opening.title : "";
   const openedRef = useRef(opened);
   // The draft as this opening of the hub hands it to its forms. A form keeps the object it was
   // rendered with, so a launch that answers after a newer opening restarted the draft finds the
@@ -106,17 +123,18 @@ export function StartHost() {
       // keeps the screen and the hub does not open over it.
       if (useSpaceHandoff.getState().offerId) return;
       openedRef.current = startTick;
-      setOpened(startTick);
+      const seed = useLaunchSeed.getState();
+      setOpening({ tick: startTick, space: seed.space, title: seed.title, scope });
       clearLaunch();
       setHome(false);
       setCarry(false);
-      const seed = useLaunchSeed.getState();
       draft.reset({ prompt: seed.prompt, attachments: seed.attachments });
       setShow(true);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- draft.reset is a fresh closure each render
   }, [startTick, clearLaunch]);
 
+  const sameLaunch = () => useLaunchTarget.getState().id === launchId;
   const toast = useToast();
   // Hub picks that restore a memo await a draft save before opening (onPickRepo below).
   // picking stops a second click from saving twice; hubGen tells a save that finished
@@ -164,7 +182,7 @@ export function StartHost() {
             return r;
           }}
           seedSpace={seedSpace}
-          seedTitle={seedTitle}
+          seedTitle={openingTitle}
           onClose={() => {
             // A hub since replaced by a newer opening (this instance's launch finished late) must
             // not close the new one or drop its seed.
@@ -266,6 +284,7 @@ export function StartHost() {
       {launch && (
         <LaunchModal
           repo={launch.name}
+          openingId={launchId}
           branch={launch.branch}
           path={launch.path}
           kinds={agentKinds}
@@ -292,7 +311,7 @@ export function StartHost() {
           // Closed over the hub, it goes back to the hub like Back: the seed stays with the hub's
           // draft, so a launch from there still finishes the memo it holds.
           onClose={() => {
-            if (openedRef.current !== opened) return;
+            if (openedRef.current !== opened || !sameLaunch()) return;
             clearLaunch();
             if (!show) clearSeed();
           }}
@@ -319,7 +338,9 @@ export function StartHost() {
               // seed is in it); without the hub the dialog was seeded directly, as before.
               if (!show) { if (!r.incomplete) sent.onLaunched?.(r.name || ""); }
               else if (carry) finishSeed(sent, r.name || "", r.incomplete);
-              if (openedRef.current !== opened) return r; // a newer hub keeps its screen and seed
+              // A newer hub keeps its screen and seed; so does another repository dialog opened
+              // over this one while it was out.
+              if (openedRef.current !== opened || !sameLaunch()) return r;
               setShow(false); // launched — drop the hub underneath too
               clearSeed();
             }
