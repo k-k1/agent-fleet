@@ -47,6 +47,31 @@ func TestCreateMakesAMarkedFolderUnderRoot(t *testing.T) {
 	}
 }
 
+// CreateClaimed calls its claim with the new folder before the marker is written, so nothing can
+// look the space up before the claim is in place; the space it answers is the one claimed.
+func TestCreateClaimedClaimsBeforeTheMarker(t *testing.T) {
+	withHome(t)
+	var claimed string
+	sp, err := CreateClaimed("Claimed", func(dir string) {
+		claimed = dir
+		if _, err := os.Stat(filepath.Join(dir, MarkerFile)); !os.IsNotExist(err) {
+			t.Errorf("marker present at claim time: %v", err)
+		}
+		if _, ok := Lookup(filepath.Base(dir)); ok {
+			t.Error("the space could be looked up before its claim")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if claimed == "" || claimed != sp.Dir {
+		t.Fatalf("claimed %q, made %q", claimed, sp.Dir)
+	}
+	if _, ok := Lookup(sp.Folder); !ok {
+		t.Fatal("the made space is not listed")
+	}
+}
+
 func TestCreateWithoutASCIIFallsBackToSpace(t *testing.T) {
 	withHome(t)
 	sp, err := Create("議事録のまとめ")

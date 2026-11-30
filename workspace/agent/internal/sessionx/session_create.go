@@ -505,12 +505,11 @@ func (c *createRun) resolveWorkingCopy() bool {
 			// entry into the space run once the subdir is judged (reserveSpace).
 			c.req.Dir = existing.Dir
 		} else {
-			made, err := spacex.Create(sp.Name)
+			made, err := spacex.CreateClaimed(sp.Name, c.reserveNewSpace)
 			if err != nil {
 				httpx.WriteErr(c.w, http.StatusInternalServerError, "space_create_failed", err.Error())
 				return false
 			}
-			c.reserveNewSpace(made.Dir)
 			// A create that fails after this point keeps the space it made. Removing it again
 			// is not safe: the space is listed from the moment its marker exists, so another
 			// create can already have started in it, and a launch that succeeded can still

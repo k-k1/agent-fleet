@@ -266,9 +266,10 @@ func TestCreateByDirReservesTheSpace(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := holdLaunches()
-	for _, dir := range []string{sp.Dir, alias} {
-		held, done := h.start(t, p, "By dir "+dir, false, map[string]any{"kind": "claude", "dir": dir})
-		wantSpaceBusy(t, "create by folder next to "+dir, p.post(map[string]any{"kind": "codex", "space": map[string]any{"folder": sp.Folder}}, ""), "By dir "+dir)
+	for _, tc := range []struct{ title, dir string }{{"By path", sp.Dir}, {"By alias", alias}} {
+		title, dir := tc.title, tc.dir
+		held, done := h.start(t, p, title, false, map[string]any{"kind": "claude", "dir": dir})
+		wantSpaceBusy(t, "create by folder next to "+dir, p.post(map[string]any{"kind": "codex", "space": map[string]any{"folder": sp.Folder}}, ""), title)
 		held.open()
 		if rec := <-done; rec.Code != http.StatusCreated {
 			t.Fatalf("create by %s = %d %s, want 201", dir, rec.Code, rec.Body)
@@ -398,5 +399,106 @@ func TestSlowBusyTestDoesNotStallOtherSpaces(t *testing.T) {
 	unstickOnce.Do(func() { close(unstick) })
 	if rec := <-aDone; rec.Code != http.StatusCreated {
 		t.Fatalf("create into A = %d %s, want 201", rec.Code, rec.Body)
+	}
+}
+
+// A spawn without the shared-copy opt-in passed its guard on the metas published then. A session
+// published in the space after that guard read, by a create that has also left the reservations,
+// is still caught: the spawn runs the busy test once it holds its own entry.
+func TestSpawnIntoASpaceSeesASessionPublishedAfterItsGuard(t *testing.T) {
+	p := newCreateProbe(t)
+	launchTmuxFn = func(session.Meta, bool) error { return nil }
+	sp, err := spacex.Create("shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.meta(session.Meta{Name: "late", Kind: session.KindClaude, Dir: sp.Dir, Origin: session.OriginUser})
+	// The first read of "late" is the spawn guard's: not running yet. Every later read: running.
+	var mu sync.Mutex
+	reads := 0
+	sessionAliveFn = func(m session.Meta) bool {
+		if m.Name != "late" {
+			return false
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+		return reads > 1
+	}
+	rec := p.post(spawn("parent1", map[string]any{"space": map[string]any{"folder": sp.Folder}}), "")
+	if rec.Code != http.StatusConflict || spaceErrCode(t, rec.Body.Bytes()) != "space_busy" || !strings.Contains(rec.Body.String(), `"session":"late"`) {
+		t.Fatalf("spawn next to a session published after its guard = %d %s, want 409 space_busy naming late", rec.Code, rec.Body)
+	}
+	if reads < 2 {
+		t.Fatalf("the session was read %d time(s); the case needs the guard's read and the busy test's", reads)
+	}
+	wantNoSpaceLaunches(t)
+}
+
+// A busy test that panics (the HTTP server recovers the handler) leaves no create in flight
+// behind: the next create into the space starts.
+func TestPanicInTheBusyTestReleasesTheSpace(t *testing.T) {
+	p := newCreateProbe(t)
+	launchTmuxFn = func(session.Meta, bool) error { return nil }
+	sp, err := spacex.Create("shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.meta(session.Meta{Name: "odd", Kind: session.KindClaude, Dir: sp.Dir, Origin: session.OriginUser})
+	sessionAliveFn = func(m session.Meta) bool {
+		if m.Name == "odd" {
+			panic("probe: liveness probe failed")
+		}
+		return false
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the busy test did not panic")
+			}
+		}()
+		p.post(map[string]any{"kind": "claude", "space": map[string]any{"folder": sp.Folder}}, "")
+	}()
+	wantNoSpaceLaunches(t)
+	sessionAliveFn = func(session.Meta) bool { return false }
+	if rec := p.post(map[string]any{"kind": "claude", "space": map[string]any{"folder": sp.Folder}}, ""); rec.Code != http.StatusCreated {
+		t.Fatalf("create after the panic = %d %s, want 201", rec.Code, rec.Body)
+	}
+}
+
+// A space named by folder is busy-tested whatever its path resolves to: after ~/spaces is pointed
+// at another real folder, a stale resolution of that root must not let a second agent in.
+func TestCreateByFolderAfterTheSpacesRootMoved(t *testing.T) {
+	p := newCreateProbe(t)
+	launchTmuxFn = func(session.Meta, bool) error { return nil }
+	realA, realB := filepath.Join(p.home, "real-a"), filepath.Join(p.home, "real-b")
+	if err := os.MkdirAll(realA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realA, spacex.Root()); err != nil {
+		t.Fatal(err)
+	}
+	sp, err := spacex.Create("moved")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Resolve the root once through the old target, then move everything to the new one.
+	if f := spacex.FolderOf(filepath.Join(realA, sp.Folder)); f != sp.Folder {
+		t.Fatalf("FolderOf through the old root = %q, want %q", f, sp.Folder)
+	}
+	if err := os.Rename(realA, realB); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(spacex.Root()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realB, spacex.Root()); err != nil {
+		t.Fatal(err)
+	}
+	p.meta(session.Meta{Name: "resident", Kind: session.KindClaude, Dir: sp.Dir, Origin: session.OriginUser})
+	sessionAliveFn = func(m session.Meta) bool { return m.Name == "resident" }
+	rec := p.post(map[string]any{"kind": "claude", "space": map[string]any{"folder": sp.Folder}}, "")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"session":"resident"`) {
+		t.Fatalf("create by folder after the root moved = %d %s, want 409 space_busy naming resident", rec.Code, rec.Body)
 	}
 }

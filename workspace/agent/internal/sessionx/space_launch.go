@@ -56,13 +56,21 @@ func reserveSpaceLaunch(w http.ResponseWriter, folder, root string, checkLive, c
 	spaceLaunches.inFlight[root] = append(spaceLaunches.inFlight[root], me)
 	spaceLaunches.Unlock()
 	release := spaceLaunchRelease(root, me)
+	// The entry is in the map and nobody owns its release yet: a panic in the busy test (recovered
+	// by the HTTP server) would otherwise leave a create in flight there until the Agent restarts.
+	handed := false
+	defer func() {
+		if !handed {
+			release()
+		}
+	}()
 	if checkLive {
 		if m, busy := spaceBusySession(root); busy {
-			release()
 			writeSpaceBusy(w, folder, m)
 			return nil, false
 		}
 	}
+	handed = true
 	return release, true
 }
 
@@ -139,22 +147,26 @@ func (c *createRun) reserveSpace() bool {
 		return true
 	}
 	root := launchRootKey(c.req.Dir, c.subdir)
-	folder := spacex.FolderOf(root)
-	if folder == "" {
-		return true
-	}
 	spawned := c.spawnParent != ""
+	// A spawn without the shared-copy opt-in passed the spawn guard on the metas published then;
+	// one published since, by a create that has also left the map, is seen only by the busy test
+	// run here, after this create's entry is in.
+	spawnAlone := spawned && !c.req.AllowSharedWorkingCopy
+	var folder string
 	var checkLive, checkInFlight bool
 	if sp := c.req.Space; sp != nil {
-		if sp.Folder != "" {
-			folder = sp.Folder
-		}
-		checkLive = !spawned && !sp.AllowBusy
-		checkInFlight = checkLive || (spawned && !c.req.AllowSharedWorkingCopy)
+		// Named, and looked up already: the space is not judged again by its path, which a stale
+		// resolution of the spaces root could fail to recognise.
+		folder = sp.Folder
+		checkLive = (!spawned && !sp.AllowBusy) || spawnAlone
+		checkInFlight = checkLive
 	} else {
+		if folder = spacex.FolderOf(root); folder == "" {
+			return true
+		}
 		// A create that names the space by dir is not held to the busy test (spaceBusySession), as
 		// before; it still enters, so a create naming the space by folder meets it.
-		checkInFlight = spawned && !c.req.AllowSharedWorkingCopy
+		checkLive, checkInFlight = spawnAlone, spawnAlone
 	}
 	release, ok := reserveSpaceLaunch(c.w, folder, root, checkLive, checkInFlight, spaceLaunchWho(c.title, c.req.Kind))
 	if !ok {
@@ -164,9 +176,8 @@ func (c *createRun) reserveSpace() bool {
 	return true
 }
 
-// reserveNewSpace enters a create into the space it has just made, without a check: nobody else
-// can have started there yet. It runs right after spacex.Create, not under one lock with it, so a
-// delete holding the spaces' own locks cannot stall creates into other spaces.
+// reserveNewSpace enters a create into the space it is making, without a check. spacex calls it
+// before the space's marker is written, so before any create can name the space by folder.
 func (c *createRun) reserveNewSpace(dir string) {
 	if NormalizeKind(c.req.Kind) == session.KindShell {
 		return

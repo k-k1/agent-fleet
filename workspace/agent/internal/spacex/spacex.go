@@ -259,6 +259,14 @@ var randSuffix = func() string {
 // folder is "<slug>-<random>", or "space-<random>" when the name has no ASCII letters; it is
 // claimed with os.Mkdir, so two creates can never share one.
 func Create(name string) (Space, error) {
+	return CreateClaimed(name, nil)
+}
+
+// CreateClaimed is Create that calls claim with the new folder's path after it is made and before
+// its marker is written, so before any Lookup can hand it out. A launch into the space claims it
+// there, and no other create can name the space before the claim is in place. claim must be quick
+// and must not call into this package: it runs under the package's write locks.
+func CreateClaimed(name string, claim func(dir string)) (Space, error) {
 	root := Root()
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return Space{}, err
@@ -285,6 +293,9 @@ func Create(name string) (Space, error) {
 			return Space{}, err
 		}
 		id, _ := idOf(dir) // of the folder Mkdir made, before anything else can replace it
+		if claim != nil {
+			claim(dir)
+		}
 		m := newMarker(name, time.Now().UTC().Format(time.RFC3339))
 		if err := writeMarker(dir, m); err != nil {
 			// writeMarker leaves nothing behind, so the folder Mkdir made is empty and unmarked:
