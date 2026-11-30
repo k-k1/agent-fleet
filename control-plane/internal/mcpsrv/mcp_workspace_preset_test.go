@@ -180,6 +180,10 @@ func TestAdminWorkspaceMCPPresetReapplyFillsTheGroupLabel(t *testing.T) {
 			t.Fatalf("%s: group label %q after create", row.Name, row.GroupLabel)
 		}
 		row.GroupLabel = ""
+		if row.Name == "google-people" {
+			// A row from before the preset set the confirmation cards must stay without them.
+			row.Elicitation = ""
+		}
 		if err := a.store.UpdateMCPServer(ctx, row); err != nil {
 			t.Fatal(err)
 		}
@@ -222,6 +226,9 @@ func TestAdminWorkspaceMCPPresetReapplyFillsTheGroupLabel(t *testing.T) {
 		row.GroupLabel, row.UpdatedAt = before[i].GroupLabel, before[i].UpdatedAt
 		if row != before[i] {
 			t.Errorf("%s: reapply changed more than the label", row.Name)
+		}
+		if want := map[string]string{"google-gmail": mcpElicitationRelay, "google-people": ""}[row.Name]; row.Elicitation != want {
+			t.Errorf("%s: elicitation %q after reapply, want %q", row.Name, row.Elicitation, want)
 		}
 	}
 }
