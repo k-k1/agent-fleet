@@ -14,6 +14,9 @@ class FakeNotification {
   close() {}
 }
 
+let answer: () => Promise<unknown> = async () => ({});
+vi.mock("../../core/api/client.ts", async (orig) => ({ ...(await orig<typeof import("../../core/api/client.ts")>()), api: () => answer() }));
+
 const { useNotificationStore } = await import("./store.ts");
 const { setFoldScope } = await import("../../lib/foldStore.ts");
 const { useSessionsStore } = await import("../sessions/store.ts");
@@ -52,6 +55,22 @@ describe("notification delivery baseline", () => {
     expect(raised).toEqual(["n7"]);
     setFoldScope({ user: "u2" });
     useNotificationStore.getState().applyPayload({ items: [note(8)], maxSeq: 8, sourceState: "ready" });
+    expect(raised).toEqual(["n7"]);
+  });
+
+  it("drops a read that was sent under the previous scope and lands after the switch", async () => {
+    useNotificationStore.getState().applyPayload({ items: [], maxSeq: 1, sourceState: "ready" });
+    let land!: (v: unknown) => void;
+    answer = () => new Promise((r) => (land = r));
+    const pending = useNotificationStore.getState().refresh();
+    setFoldScope({ tenant: "b" });
+    // a's answer arrives before b's first frame and before the reset.
+    land({ items: [], maxSeq: 1, sourceState: "ready" });
+    await pending;
+    // b's first list holds unread rows past that number: still silent, and only a new row is raised.
+    useNotificationStore.getState().applyPayload({ items: [note(5), note(6)], maxSeq: 6, sourceState: "ready" });
+    expect(raised).toEqual([]);
+    useNotificationStore.getState().applyPayload({ items: [note(5), note(6), note(7)], maxSeq: 7, sourceState: "ready" });
     expect(raised).toEqual(["n7"]);
   });
 });

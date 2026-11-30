@@ -324,8 +324,11 @@ export const useNotificationStore = create<NotificationState>((set, get) => ({
     try {
       const ownGeneration = generation;
       const ownRequest = ++requestSeq;
+      // The answer is the list of the scope the request went out under. Landing after a switch
+      // and before the reset, it would otherwise be taken as the new scope's baseline.
+      const scope = foldScopeKey();
       const d = await api("api/notifications");
-      if (ownGeneration !== generation || ownRequest < appliedSeq) return;
+      if (ownGeneration !== generation || ownRequest < appliedSeq || scope !== foldScopeKey()) return;
       appliedSeq = ownRequest;
       get().applyPayload(d);
     } catch {}
