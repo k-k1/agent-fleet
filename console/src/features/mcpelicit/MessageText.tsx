@@ -38,10 +38,10 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
 // found by its "://", hasURL).
 const LINKISH = /\]\(|\]\[|<[A-Za-z][A-Za-z0-9+.-]*:|^ {0,3}\[[^\]]*\]:/;
 
-/** hasURL finds "://" after a scheme character. Looking for the "://" first keeps a long line
+/** hasURL finds "://" after a scheme character (a letter, digit, +, . or -). Looking for the "://" first keeps a long line
  *  of identifiers linear. */
 function hasURL(line: string): boolean {
-  for (let i = line.indexOf("://"); i >= 0; i = line.indexOf("://", i + 1)) if (/[A-Za-z0-9]/.test(line[i - 1] ?? "")) return true;
+  for (let i = line.indexOf("://"); i >= 0; i = line.indexOf("://", i + 1)) if (/[A-Za-z0-9+.-]/.test(line[i - 1] ?? "")) return true;
   return false;
 }
 // A ** next to a file extension (報告**.pdf, **.xlsx) is part of a filter, not a delimiter.

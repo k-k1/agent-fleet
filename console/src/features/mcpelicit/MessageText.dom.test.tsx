@@ -53,6 +53,7 @@ describe("MessageText", () => {
   it("shows a line with a URL or link syntax whole", () => {
     for (const text of [
       "Read https://example.org/report~~draft~~final and **this**",
+      "Open app+://example.org/report-**draft**?view=files",
       "[**Q1 [draft] summary**](https://example.org/report)",
       "see [**Title**][ref] and `x`",
       "<mailto:**a**@example.com> **b**",
@@ -126,6 +127,7 @@ describe("MessageText", () => {
     parseInline("[".repeat(8192));
     parseInline("**a ".repeat(2048));
     parseInline("a".repeat(8189) + "://");
+    parseInline("a".repeat(8192));
     parseInline("abc ".repeat(2048));
     expect(performance.now() - t0).toBeLessThan(200);
   });
