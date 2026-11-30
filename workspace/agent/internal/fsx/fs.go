@@ -217,26 +217,32 @@ const (
 	spaceProtectedMsg  = "this is a space's folder or its marker file; delete the space from Spaces in the Console instead"
 )
 
-// spaceHolderCode / spaceHolderMsg refuse deleting or renaming a real folder that ~/spaces is a
-// link into (spacex.HoldsSpaces). The Console words the code (err.space_holder).
+// spaceHolderCode / spaceHolderMsg refuse deleting or renaming a real folder that contains where
+// ~/spaces really is (spacex.HoldsSpaces): the folder ~/spaces links into, or a wider browse root's
+// home. The Console words the code (err.space_holder).
 const (
 	spaceHolderCode = "space_holder"
-	spaceHolderMsg  = "~/spaces is a link into this folder, so deleting or renaming it would take the spaces with it"
+	spaceHolderMsg  = "this folder contains the place where ~/spaces keeps the spaces, so deleting or renaming it would take them with it"
 )
 
-// refuseSpaceChange answers 403 and true when deleting or renaming the entry at full (or putting
-// something onto it) would break a space: ~/spaces itself, a space's folder or marker, or a real
-// folder that ~/spaces is a link into.
-func refuseSpaceChange(w http.ResponseWriter, full string) bool {
-	switch {
-	case spacex.Protected(full):
-		httpx.WriteErr(w, http.StatusForbidden, spaceProtectedCode, spaceProtectedMsg)
-	case spacex.HoldsSpaces(full, BrowseRoot()):
-		httpx.WriteErr(w, http.StatusForbidden, spaceHolderCode, spaceHolderMsg)
-	default:
-		return false
+// refuseSpaceChange answers 403 and true when deleting or renaming one of the entries at targets (or
+// putting something onto it) would break a space: ~/spaces itself, a space's folder or marker, or
+// a real folder that contains where ~/spaces really is. Every path is checked for the first kind
+// before any for the second, so a rename between the two answers the older code.
+func refuseSpaceChange(w http.ResponseWriter, targets ...string) bool {
+	for _, p := range targets {
+		if spacex.Protected(p) {
+			httpx.WriteErr(w, http.StatusForbidden, spaceProtectedCode, spaceProtectedMsg)
+			return true
+		}
 	}
-	return true
+	for _, p := range targets {
+		if spacex.HoldsSpaces(p, BrowseRoot()) {
+			httpx.WriteErr(w, http.StatusForbidden, spaceHolderCode, spaceHolderMsg)
+			return true
+		}
+	}
+	return false
 }
 
 // SafeBrowsePath resolves a query path to an absolute file the browser may serve, plus a
@@ -775,7 +781,7 @@ func HandleRename(w http.ResponseWriter, r *http.Request) {
 	}
 	// The destination too: renaming a folder onto the marker's place while the marker is missing
 	// would leave a directory there that the repair never replaces.
-	if refuseSpaceChange(w, srcFull) || refuseSpaceChange(w, dstFull) {
+	if refuseSpaceChange(w, srcFull, dstFull) {
 		return
 	}
 	if _, err := os.Stat(srcFull); err != nil {

@@ -202,13 +202,13 @@ func updateRecord(change func(map[string]recordEntry) bool) error {
 // otherwise put one line per poll in the log.
 const recordWarnEvery = 10 * time.Minute
 
-// recordWarn remembers the last failure logged, so the same one is not logged again within
-// recordWarnEvery. recordNow and recordLogf are test seams.
+// recordWarn remembers when each failure was last logged, so the same one is not logged again
+// within recordWarnEvery; entries past it are dropped as new failures come in. recordNow and
+// recordLogf are test seams.
 var (
 	recordWarn struct {
 		mu   sync.Mutex
-		last string
-		at   time.Time
+		last map[string]time.Time
 	}
 	recordNow  = time.Now
 	recordLogf = log.Printf
@@ -217,31 +217,45 @@ var (
 // noteRecordFailure logs a failed record update. The callers cannot return it (the space the
 // record describes is already made, renamed or moved), but a failure that goes unseen leaves the
 // record behind the marker until the next List, and a marker lost in that window comes back with
-// the old name; the line is what lets a member or an operator see it. A repeat of the same
-// failure is logged again only after recordWarnEvery.
+// the old name; the line is what lets a member or an operator see it. One fault shows up through
+// several operations (a rename's write, then the list's), so the throttle is keyed by the
+// failure, not the operation: it is logged again only after recordWarnEvery.
 func noteRecordFailure(op string, err error) {
 	if err == nil {
 		return
 	}
-	msg := op + ": " + failureKind(err)
+	kind := failureKind(err)
 	now := recordNow()
 	recordWarn.mu.Lock()
-	repeat := recordWarn.last == msg && now.Sub(recordWarn.at) < recordWarnEvery
+	for k, at := range recordWarn.last {
+		if now.Sub(at) >= recordWarnEvery {
+			delete(recordWarn.last, k)
+		}
+	}
+	_, repeat := recordWarn.last[kind]
 	if !repeat {
-		recordWarn.last, recordWarn.at = msg, now
+		if recordWarn.last == nil {
+			recordWarn.last = map[string]time.Time{}
+		}
+		recordWarn.last[kind] = now
 	}
 	recordWarn.mu.Unlock()
 	if !repeat {
-		recordLogf("spaces record: %s", msg)
+		recordLogf("spaces record: %s: %s", op, kind)
 	}
 }
 
-// failureKind words err without the temporary file's random name, so the same failure compares
-// equal from one attempt to the next.
+// failureKind words err without the temporary file's random name or any other path, so the same
+// failure compares equal from one attempt to the next: a failed open, write or remove is a
+// *fs.PathError and a failed rename a *os.LinkError.
 func failureKind(err error) string {
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
 		return pe.Op + ": " + pe.Err.Error()
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Op + ": " + le.Err.Error()
 	}
 	return err.Error()
 }
@@ -389,12 +403,11 @@ func syncRecord(spaces []Space) {
 	if len(now) > 0 && afterSyncRead != nil {
 		afterSyncRead()
 	}
-	// Only a ~/spaces that can be read says an entry's folder is gone: a home volume not attached
-	// yet shows no ~/spaces at all, and that is no reason to forget every space.
-	rootReadable := false
-	if fi, err := os.Stat(Root()); err == nil && fi.IsDir() {
-		rootReadable = true
-	}
+	// Only a listing that found a space says an entry's folder is gone: a ~/spaces that shows
+	// nothing (a volume it links into that is not mounted, an empty directory in its place) says
+	// nothing about the folders it held, and sweeping then would forget every space. A record whose
+	// folders all vanished is swept once one space is listed again.
+	sweep := len(now) > 0
 	noteRecordFailure("sync", updateRecord(func(rec map[string]recordEntry) bool {
 		changed := false
 		for folder, s := range now {
@@ -413,7 +426,7 @@ func syncRecord(spaces []Space) {
 		// would stay for good, and a record at its size bound refuses every later write, this one
 		// included. lifeMu is held shared, so no delete or restore moves a folder meanwhile, and a
 		// space made after the listing has an entry only once its folder exists.
-		if rootReadable {
+		if sweep {
 			for folder := range rec {
 				if _, listed := now[folder]; listed {
 					continue
@@ -585,6 +598,10 @@ func HoldsSpaces(p, boundary string) bool {
 	}
 	real, err := filepath.EvalSymlinks(Root())
 	if err != nil {
+		return false
+	}
+	// A link to a file or a socket holds no spaces: only a directory has anything to lose.
+	if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
 		return false
 	}
 	if b, err := filepath.EvalSymlinks(boundary); err == nil {
