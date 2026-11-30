@@ -28,14 +28,26 @@ const row = (id: string, action: string) => ({
   action, target: "x", detail: "", http_status: 0, at: "2026-01-01T00:00:00Z",
 });
 
-async function mount() {
+async function mount(tenants: { slug: string; name: string }[] = []) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
   await act(async () => {
-    root!.render(<AuditView tenants={[]} isSuper />);
+    root!.render(<AuditView tenants={tenants as never} isSuper />);
   });
 }
+
+// Types without waiting out the debounce.
+async function typeNoWait(value: string) {
+  const input = host!.querySelector<HTMLInputElement>(".as-search input")!;
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    set.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+const NO_MATCH = "監査ログ全体";
 
 async function type(value: string) {
   const input = host!.querySelector<HTMLInputElement>(".as-search input")!;
@@ -95,7 +107,7 @@ describe("audit search", () => {
     await type("never.happened");
     expect(rowCount()).toBe(0);
     expect(host!.textContent).not.toContain(emptyLedger);
-    expect(host!.textContent).toContain("監査ログ全体");
+    expect(host!.textContent).toContain(NO_MATCH);
   });
 
   it("says the list was cut off when the server reports truncation", async () => {
@@ -124,5 +136,79 @@ describe("audit search", () => {
     await act(async () => release({ audit: [row("slow", "fs.slow")] }));
     expect(host!.textContent).toContain("fs.fast");
     expect(host!.textContent).not.toContain("fs.slow");
+  });
+
+  it("does not show the old answer under text that was typed after it", async () => {
+    let release!: (v: unknown) => void;
+    api.mockImplementation((p: string) => {
+      if (p.endsWith("q=slow")) return new Promise((r) => (release = r));
+      return Promise.resolve({ audit: [] });
+    });
+    await mount();
+    await type("slow");
+    // "fast" is typed, but its request has not started yet when slow's empty answer lands.
+    await typeNoWait("fast");
+    await act(async () => release({ audit: [] }));
+    expect(host!.textContent).not.toContain(NO_MATCH);
+    expect(host!.textContent).toContain("読み込み");
+  });
+
+  it("refresh searches for the text in the box at once, not the previous one", async () => {
+    api.mockResolvedValue({ audit: [] });
+    await mount();
+    await type("old");
+    await typeNoWait("new");
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>("button.ghost")!.click();
+    });
+    expect(paths().at(-1)).toBe("api/admin/audit?q=new");
+  });
+
+  it("switching tenant fetches once, with the text in the box", async () => {
+    api.mockResolvedValue({ audit: [] });
+    await mount([{ slug: "a", name: "A" }, { slug: "b", name: "B" }]);
+    await typeNoWait("foo");
+    const before = api.mock.calls.length;
+    const sel = host!.querySelector<HTMLSelectElement>("select")!;
+    const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+    await act(async () => {
+      set.call(sel, "b");
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(paths().slice(before)).toEqual(["api/admin/audit?tenant=b&q=foo"]);
+  });
+
+  it("a failed search shows the error, never 'no match'", async () => {
+    api.mockImplementation((p: string) =>
+      Promise.resolve(p.includes("q=") ? { error: { code: "internal", message: "boom" } } : { audit: [row("a", "fs.write")] }),
+    );
+    await mount();
+    await type("x");
+    expect(host!.querySelector(".form-err")).not.toBeNull();
+    expect(host!.textContent).not.toContain(NO_MATCH);
+    expect(rowCount()).toBe(0);
+  });
+
+  it("a network failure shows the error, never 'no match'", async () => {
+    api.mockImplementation((p: string) => (p.includes("q=") ? Promise.reject(new Error("offline")) : Promise.resolve({ audit: [] })));
+    await mount();
+    await type("x");
+    expect(host!.querySelector(".form-err")).not.toBeNull();
+    expect(host!.textContent).not.toContain(NO_MATCH);
+  });
+
+  it("uses the search wording for a cut-off search", async () => {
+    api.mockImplementation((p: string) =>
+      Promise.resolve({ audit: [row("a", "fs.write")], truncated: true, limit: 1 }),
+    );
+    await mount();
+    const plain = host!.querySelector(".audit-truncated")!.textContent;
+    await type("fs");
+    const searched = host!.querySelector(".audit-truncated")!.textContent;
+    expect(searched).not.toBe(plain);
+    expect(searched).toContain("一致");
   });
 });

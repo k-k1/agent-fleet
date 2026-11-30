@@ -41,6 +41,16 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 			ins(i, tn.ID, "", "fs.write", fmt.Sprintf("/home/x_%d", i))
 		}
 		ins(31, other.ID, "", "pool.slot_dark_detected", "i-other")
+		// Rows that only a correct tenant scope, escape handling or fold rule tells apart.
+		ins(32, tn.ID, "", "fs.read", "/docs/Ångström.txt")
+		ins(33, tn.ID, "", "fs.read", "/home/xa1")
+		ins(34, tn.ID, "actor-only-77", "fs.read", "/n/a")
+		ins(35, tn.ID, "", "fs.read", "/bang!bang")
+		// The same target and actor text in another tenant: a search scoped to tn must not see it,
+		// even when only the target / actor / slug OR-branches match (an unparenthesised OR would).
+		ins(36, other.ID, "", "fs.read", "/shared/target")
+		ins(37, tn.ID, "", "fs.read", "/shared/target")
+		ins(38, other.ID, "actor-only-77", "fs.read", "/n/b")
 
 		// The old behaviour: the newest 10 rows do not contain it.
 		newest, err := st.ListAuditByTenant(ctx, tn.ID, 10)
@@ -62,7 +72,7 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 			t.Fatalf("deployment-wide search = %d rows, want 2", len(got))
 		}
 		// Actor email, tenant slug and target are searched too.
-		for q, want := range map[string]int{"dana@acme": 1, "ACME": 31, "i-0abc": 1} {
+		for q, want := range map[string]int{"dana@acme": 1, "ACME": 36, "i-0abc": 1} {
 			if got, _ = st.SearchAuditByTenant(ctx, tn.ID, q, 100); len(got) != want {
 				t.Errorf("search %q = %d rows, want %d", q, len(got), want)
 			}
@@ -77,8 +87,32 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 		if got, err = st.SearchAuditByTenant(ctx, tn.ID, "never.happened", 10); err != nil || len(got) != 0 {
 			t.Errorf("no-match search = %+v, %v", got, err)
 		}
+		// Non-ASCII: SQLite's own LOWER leaves "Å" alone, so the fold must be ours on both sides.
+		for _, q := range []string{"ÅNGSTRÖM", "ångström", "Ångström"} {
+			if got, _ = st.SearchAuditByTenant(ctx, tn.ID, q, 10); len(got) != 1 || got[0].ID != "a0032" {
+				t.Errorf("non-ASCII search %q = %+v, want a0032", q, got)
+			}
+		}
+		// Tenant scope holds on branches other than the action one: both tenants have the target
+		// and the actor id, only tn's rows come back; the deployment-wide view sees both.
+		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "/shared/target", 10); len(got) != 1 || got[0].TenantID != tn.ID {
+			t.Errorf("target search leaked across tenants: %+v", got)
+		}
+		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "actor-only-77", 10); len(got) != 1 || got[0].ID != "a0034" {
+			t.Errorf("actor id search = %+v, want a0034 only", got)
+		}
+		if got, _ = st.SearchAuditByTenant(ctx, "", "actor-only-77", 10); len(got) != 2 {
+			t.Errorf("deployment-wide actor id search = %d rows, want 2", len(got))
+		}
+		// The escape character itself is literal.
+		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "bang!!bang", 10); len(got) != 0 {
+			t.Errorf("'!' must not act as an escape: %+v", got)
+		}
+		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "bang!bang", 10); len(got) != 1 {
+			t.Errorf("literal '!' search = %d rows, want 1", len(got))
+		}
 		// Blank query is the plain newest-first list.
-		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "  ", 5); len(got) != 5 || got[0].ID != "a0030" {
+		if got, _ = st.SearchAuditByTenant(ctx, tn.ID, "  ", 5); len(got) != 5 || got[0].ID != "a0037" {
 			t.Errorf("blank query = %+v", got)
 		}
 	})

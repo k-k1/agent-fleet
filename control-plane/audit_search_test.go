@@ -64,6 +64,10 @@ func TestAdminAuditSearchReachesOlderRowsAndReportsTruncation(t *testing.T) {
 	if r := get("limit=3&q=wedged"); len(r.Audit) != 1 || r.Truncated || r.Audit[0]["id"] != "r0" {
 		t.Fatalf("search = %+v truncated=%v, want the oldest row, not truncated", r.Audit, r.Truncated)
 	}
+	// A search with more matches than the limit is cut off too, newest first.
+	if r := get("limit=3&q=fs.write"); len(r.Audit) != 3 || !r.Truncated || r.Limit != 3 || r.Audit[0]["id"] != "r7" {
+		t.Fatalf("cut-off search = %+v truncated=%v limit=%d, want the newest 3, truncated", r.Audit, r.Truncated, r.Limit)
+	}
 	// An exact fit is not truncation.
 	if r := get("limit=8"); len(r.Audit) != 8 || r.Truncated {
 		t.Fatalf("exact fit = %d rows truncated=%v", len(r.Audit), r.Truncated)

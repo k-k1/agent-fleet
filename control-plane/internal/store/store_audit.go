@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"database/sql/driver"
 	"strings"
+
+	"modernc.org/sqlite"
 )
 
 // AuditLog records one administrative action (docs/decisions/0006, P3-6).
@@ -24,6 +27,32 @@ type AuditStore interface {
 	InsertAudit(ctx context.Context, a AuditLog) error
 	ListAuditByTenant(ctx context.Context, tenantID string, limit int) ([]AuditLog, error)
 	SearchAuditByTenant(ctx context.Context, tenantID, query string, limit int) ([]AuditLog, error)
+}
+
+// SQLite's built-in LOWER only folds ASCII, so "ÅNGSTRÖM" would not find "Ångström" there;
+// Postgres folds Unicode itself. audit search therefore applies one fold function per dialect
+// to the column AND the term, so both sides always follow the same rule.
+func init() {
+	err := sqlite.RegisterDeterministicScalarFunction("af_fold", 1,
+		func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+			switch v := args[0].(type) {
+			case string:
+				return strings.ToLower(v), nil
+			case []byte:
+				return strings.ToLower(string(v)), nil
+			}
+			return args[0], nil
+		})
+	if err != nil {
+		panic("store: register af_fold: " + err.Error())
+	}
+}
+
+func (s *SQL) auditFold() string {
+	if s.dialect == "postgres" {
+		return "LOWER"
+	}
+	return "af_fold"
 }
 
 // auditLikeEscape makes s a literal inside a LIKE pattern (escape character '!').
@@ -58,12 +87,13 @@ func (s *SQL) SearchAuditByTenant(ctx context.Context, tenantID, query string, l
 		args = append(args, tenantID)
 	}
 	if query = strings.TrimSpace(query); query != "" {
-		pat := "%" + auditLikeEscape.Replace(strings.ToLower(query)) + "%"
-		q += ` AND (LOWER(action) LIKE ? ESCAPE '!'
-		    OR LOWER(target) LIKE ? ESCAPE '!'
-		    OR LOWER(actor_id) LIKE ? ESCAPE '!'
-		    OR actor_id IN (SELECT id FROM identity WHERE LOWER(email) LIKE ? ESCAPE '!')
-		    OR tenant_id IN (SELECT id FROM tenant WHERE LOWER(slug) LIKE ? ESCAPE '!'))`
+		f := s.auditFold()
+		pat := "%" + auditLikeEscape.Replace(query) + "%"
+		q += ` AND (` + f + `(action) LIKE ` + f + `(?) ESCAPE '!'
+		    OR ` + f + `(target) LIKE ` + f + `(?) ESCAPE '!'
+		    OR ` + f + `(actor_id) LIKE ` + f + `(?) ESCAPE '!'
+		    OR actor_id IN (SELECT id FROM identity WHERE ` + f + `(email) LIKE ` + f + `(?) ESCAPE '!')
+		    OR tenant_id IN (SELECT id FROM tenant WHERE ` + f + `(slug) LIKE ` + f + `(?) ESCAPE '!'))`
 		args = append(args, pat, pat, pat, pat, pat)
 	}
 	q += ` ORDER BY at DESC, id DESC LIMIT ?`
