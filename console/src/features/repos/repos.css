@@ -1212,7 +1212,7 @@ button.start-place-chip--gone {
 .start-place-opt--on {
   background: var(--hover-bg);
 }
-/* A space's pick button and its rename pencil, side by side. */
+/* A space's pick button, its rename pencil and its trash can, side by side. */
 .start-place-row {
   display: flex;
   align-items: center;
@@ -1222,7 +1222,8 @@ button.start-place-chip--gone {
   flex: 1;
   min-width: 0;
 }
-.start-place-rename {
+.start-place-rename,
+.start-place-delete {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -1233,11 +1234,13 @@ button.start-place-chip--gone {
   border-radius: 4px;
   cursor: pointer;
 }
-.start-place-rename:hover {
+.start-place-rename:hover,
+.start-place-delete:hover {
   color: var(--fg);
   background: var(--hover-bg);
 }
-.start-place-rename:focus-visible {
+.start-place-rename:focus-visible,
+.start-place-delete:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }

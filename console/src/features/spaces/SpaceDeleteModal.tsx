@@ -156,10 +156,13 @@ export function SpaceDeleteModal({
   };
 
   return (
+    // holdKeys: opened over the Start hub's place list, Escape and Back while the request is in
+    // flight must not fall through to the list and the hub underneath.
     <Modal
       title={tr("pj.space_delete_title")}
       onClose={onClose}
       lockClose={busy}
+      holdKeys
     >
       <div className="ui-modal-body">
         <p>{tr("pj.space_delete_body", { name: label, folder })}</p>
