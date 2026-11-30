@@ -53,7 +53,12 @@ func newCacheFixture(t *testing.T) *cacheFixture {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(os.Getenv("HOME"), ".gitconfig"))
 	root := t.TempDir()
-	f := &cacheFixture{origin: filepath.Join(root, "origin.git"), copyDir: filepath.Join(root, "copy"), other: filepath.Join(root, "other")}
+	// The copy sits directly under ~/repos: a listed worktree names a parent only there.
+	repos := ReposRoot()
+	if err := os.MkdirAll(repos, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := &cacheFixture{origin: filepath.Join(root, "origin.git"), copyDir: filepath.Join(repos, "copy"), other: filepath.Join(root, "other")}
 	mustGit(t, root, "init", "--bare", "-b", "main", f.origin)
 	mustGit(t, root, "clone", f.origin, f.other)
 	writeFile(t, filepath.Join(f.other, "a.txt"), "a\n")
@@ -423,4 +428,108 @@ func TestRepoCacheFollowsAGlobalFetchRefspec(t *testing.T) {
 	// --refmap= stops git's opportunistic update of origin/main, moving only the real upstream.
 	mustGit(t, d, "fetch", "--refmap=", "origin", "main:refs/remotes/custom/main")
 	f.check(t, d, "fetch moved the remapped upstream only")
+}
+
+// A listed worktree names a parent by the rule of the session's stored place (LinkedWorktreeMain):
+// the main copy must sit directly under ~/repos and own the common git directory. Before, the
+// folder above the common dir was named whatever it was.
+func TestListedWorktreeParentFollowsThePlaceRule(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	repos := ReposRoot()
+	commit := func(dir string) {
+		writeFile(t, filepath.Join(dir, "a.txt"), "a\n")
+		mustGit(t, dir, "add", ".")
+		mustGit(t, dir, "commit", "-m", "first")
+	}
+	mk := func(dir string, args ...string) {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, dir, append([]string{"init", "-b", "main"}, args...)...)
+	}
+
+	// The control: a main copy directly under ~/repos is named.
+	app := filepath.Join(repos, "app")
+	mk(app)
+	commit(app)
+	okWT := filepath.Join(repos, "app@ok")
+	mustGit(t, app, "worktree", "add", "-b", "temp/ok", okWT)
+
+	// A main copy outside ~/repos, next to an unrelated ~/repos/app of the same folder name.
+	other := filepath.Join(home, "elsewhere", "app")
+	mk(other)
+	commit(other)
+	stray := filepath.Join(repos, "stray")
+	mustGit(t, other, "worktree", "add", "-b", "temp/stray", stray)
+
+	// A worktree of a --separate-git-dir copy: the common dir is no folder of a working copy,
+	// and one called .git still hangs off a folder outside ~/repos.
+	sepDir := filepath.Join(home, "gitdirs", "sep.git")
+	sep := filepath.Join(repos, "sep")
+	if err := os.MkdirAll(filepath.Dir(sepDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sep, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, sep, "init", "-b", "main", "--separate-git-dir", sepDir)
+	commit(sep)
+	sepWT := filepath.Join(repos, "sep@wt")
+	mustGit(t, sep, "worktree", "add", "-b", "temp/sep", sepWT)
+	dotDir := filepath.Join(home, "gitdirs", "dot", ".git")
+	dot := filepath.Join(repos, "dot")
+	if err := os.MkdirAll(filepath.Dir(dotDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, dot, "init", "-b", "main", "--separate-git-dir", dotDir)
+	commit(dot)
+	dotWT := filepath.Join(repos, "dot@wt")
+	mustGit(t, dot, "worktree", "add", "-b", "temp/dot", dotWT)
+
+	// Worktrees of bare repositories, one called like a working copy's git directory.
+	bare := filepath.Join(repos, "bare")
+	mk(bare, "--bare")
+	mustGit(t, other, "push", bare, "main")
+	bareWT := filepath.Join(repos, "bare@wt")
+	mustGit(t, bare, "worktree", "add", "-b", "temp/bare", bareWT, "main")
+	bareDot := filepath.Join(repos, "baredot")
+	mk(filepath.Join(bareDot, ".git"), "--bare")
+	mustGit(t, other, "push", filepath.Join(bareDot, ".git"), "main")
+	bareDotWT := filepath.Join(repos, "baredot@wt")
+	mustGit(t, filepath.Join(bareDot, ".git"), "worktree", "add", "-b", "temp/baredot", bareDotWT, "main")
+
+	cases := []struct {
+		name, dir, parent string
+	}{
+		{"control", okWT, "app"},
+		{"parent outside ~/repos", stray, ""},
+		{"separate git dir", sepWT, ""},
+		{"separate git dir called .git", dotWT, ""},
+		{"bare repository", bareWT, ""},
+		{"bare repository called .git", bareDotWT, ""},
+	}
+	repoList := []Repo{{Name: "app", Path: app}}
+	idx := []int{0}
+	for _, c := range cases {
+		repoList = append(repoList, Repo{Name: filepath.Base(c.dir), Path: c.dir})
+		idx = append(idx, len(repoList)-1)
+	}
+	fillGitFacts(&repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 16}, repoList, idx, globalConfigPaths())
+	for i, c := range cases {
+		r := repoList[i+1]
+		if !r.Worktree {
+			t.Errorf("%s: not reported as a worktree", c.name)
+		}
+		if r.Parent != c.parent {
+			t.Errorf("%s: parent = %q, want %q", c.name, r.Parent, c.parent)
+		}
+		if (r.Integration != nil) != (c.parent != "") {
+			t.Errorf("%s: integration = %+v, want one only with a parent", c.name, r.Integration)
+		}
+	}
 }
