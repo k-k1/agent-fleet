@@ -38,21 +38,31 @@ func TestPendingPayloadPresentCountsWhatCannotBeStated(t *testing.T) {
 	}
 }
 
-// CarriedFresh judges the TTL without deleting: an expired carried file stays for the sweep.
-func TestCarriedFreshNeverDeletes(t *testing.T) {
+// CarriedOwed judges the TTL without deleting: an expired carried file stays for the sweep, and
+// one that cannot be read counts as owed.
+func TestCarriedOwedNeverDeletesAndKeepsWhatItCannotRead(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const sid = "sid-carried"
 	old := Carried{Kind: "permission", Permission: "Bash", CapturedAt: time.Now().Add(-2 * CarriedTTL).Format(time.RFC3339)}
 	if err := carriedFiles.Write(sid, old); err != nil {
 		t.Fatal(err)
 	}
-	if CarriedFresh(sid) {
-		t.Fatal("an expired carried interaction counted as fresh")
+	if CarriedOwed(sid) {
+		t.Fatal("an expired carried interaction counted as owed")
 	}
 	if _, err := os.Stat(carriedFiles.Path(sid)); err != nil {
 		t.Fatalf("CarriedFresh removed the expired file: %v", err)
 	}
-	if !PutCarried(sid+"2", Carried{Kind: "permission", Permission: "Bash"}, "halt") || !CarriedFresh(sid+"2") {
+	if !PutCarried(sid+"2", Carried{Kind: "permission", Permission: "Bash"}, "halt") || !CarriedOwed(sid+"2") {
 		t.Fatal("a fresh carried interaction did not count")
+	}
+	if CarriedOwed(sid + "absent") {
+		t.Fatal("no file counted as owed")
+	}
+	if err := os.WriteFile(carriedFiles.Path(sid+"3"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !CarriedOwed(sid + "3") {
+		t.Fatal("a carried file that cannot be read counted as none")
 	}
 }

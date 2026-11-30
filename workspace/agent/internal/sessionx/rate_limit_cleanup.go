@@ -17,7 +17,11 @@ package sessionx
 // reopens a source whose resume nobody will book again.
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -79,6 +83,30 @@ func recordRateLimitCancelKeep(name, id string, keep time.Duration) error {
 	rateLimitCleanupMu.Lock()
 	defer rateLimitCleanupMu.Unlock()
 	return recordRateLimitCancelKeepLocked(name, id, keep)
+}
+
+// recordRateLimitCancelsLocked records every id of name for cancellation, kept for keep, in one
+// read-modify-write with rateLimitCleanupMu held. Unlike recordRateLimitCancelKeepLocked it never
+// takes a ledger that exists but cannot be read for an empty one: rewriting it would drop every
+// cancellation already on it.
+func recordRateLimitCancelsLocked(name string, ids []string, keep time.Duration) error {
+	all, ok := rateLimitCleanups.Read(rateLimitCleanupKey)
+	if !ok {
+		if _, err := os.Lstat(rateLimitCleanups.Path(rateLimitCleanupKey)); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("the cancellation ledger cannot be read: %v", err)
+		}
+		all = map[string]rateLimitScheduleCleanup{}
+	}
+	now := time.Now()
+	for _, id := range ids {
+		c, had := all[id]
+		if !had {
+			c = rateLimitScheduleCleanup{Session: name, Since: now.Format(time.RFC3339)}
+		}
+		c.KeepUntil = now.Add(keep).Format(time.RFC3339)
+		all[id] = c
+	}
+	return rateLimitCleanups.Write(rateLimitCleanupKey, all)
 }
 
 // recordRateLimitCancelKeepLocked is recordRateLimitCancelKeep with rateLimitCleanupMu held.

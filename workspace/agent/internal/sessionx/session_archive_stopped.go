@@ -100,14 +100,17 @@ var sessionRunningChecked = func(m session.Meta) (bool, error) {
 }
 
 // stopUnprovable reports a session whose stop cannot be proven from here, so it is left alone: a
-// Terminal slot whose turn can outlive its pane (agents.PanelessRunner), or a Managed slot that
-// still holds a handle, alive or not (a runtime that went away keeps it until a reconnect or a
-// drop, and its process may still be working), or whose kind cannot say. A variable so a test can
-// stand in for the kind.
+// Terminal slot whose turn can outlive its pane (agents.PanelessRunner), or a Managed slot the
+// boot reconcile would still resume. That is one that holds a handle, alive or not (a runtime
+// that went away keeps it until a reconnect or a drop, and its process may still be working), or
+// one that was never deliberately stopped (StoppedAt empty): after an Agent crash the registry is
+// empty while a runtime that outlives the Agent, such as OpenCode's shared serve, still runs its
+// turn. A kind that cannot say whether it holds a handle is never provable either. A variable so a
+// test can stand in for the kind.
 var stopUnprovable = func(m session.Meta) bool {
 	if m.DriverKind() == session.DriverManaged {
 		ops, ok := managedRuntimeOf(m.Kind)
-		return ok && (ops.Registered == nil || ops.Registered(m.Name))
+		return ok && (ops.Registered == nil || ops.Registered(m.Name) || m.StoppedAt == "")
 	}
 	pr, ok := AgentOf(m.Kind).(agents.PanelessRunner)
 	return ok && pr.RunsWithoutPane(m)
@@ -307,11 +310,11 @@ func inspectWithin(ctx context.Context, m session.Meta) (inspection, error) {
 var awaitsMemberCheck = awaitsMember
 
 // awaitsMember reports whether the stopped session m still holds something the member has to
-// answer: a carried exchange within its TTL, a pending question, plan or permission file (readable or not), or
+// answer: a carried exchange not proven expired, a pending question, plan or permission file (readable or not), or
 // an untaken handoff. An unreadable handoff file counts as pending.
 func awaitsMember(m session.Meta) bool {
 	sid := session.UUID(m.Dir, m.Name)
-	if status.CarriedFresh(sid) { // never ReadCarried: it deletes an expired one
+	if status.CarriedOwed(sid) { // never ReadCarried: it deletes an expired one
 		return true
 	}
 	if status.PendingPayloadPresent(sid) {

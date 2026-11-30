@@ -375,7 +375,7 @@ func TestArchiveStoppedReportsAFailedShelfWrite(t *testing.T) {
 // runtime that died leaves its handle, with any input still queued in it.
 func TestArchiveStoppedDropsTheManagedHandle(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
-	session.WriteMeta(session.Meta{Name: "mh1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged})
+	session.WriteMeta(session.Meta{Name: "mh1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged, StoppedAt: time.Now().Format(time.RFC3339)})
 	var dropped []string
 	prev := dropArchivedRuntime
 	dropArchivedRuntime = func(m session.Meta) { dropped = append(dropped, m.Name) }
@@ -435,7 +435,7 @@ func TestArchiveStoppedAnswersWithinTheBudgetWhenThePendingCheckHangs(t *testing
 // pending payload file that exists but cannot be read.
 func TestArchiveStoppedKeepsAnExchangeTheKindReports(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
-	session.WriteMeta(session.Meta{Name: "lost1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged})
+	session.WriteMeta(session.Meta{Name: "lost1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged, StoppedAt: time.Now().Format(time.RFC3339)})
 	session.WriteMeta(session.Meta{Name: "empty1", Dir: home, Kind: session.KindClaude})
 	status.WritePendingQuestion(session.UUID(home, "empty1"), json.RawMessage{}) // present, unreadable
 	prev := pendingForArchive
@@ -715,16 +715,22 @@ func TestArchiveStoppedLeavesAManagedSlotThatKeptItsHandle(t *testing.T) {
 	t.Cleanup(agentreg.SwapForTest("kh-fake", keptHandleAgent{Agent: AgentOf(session.KindClaude),
 		registered: map[string]bool{"kept1": true}, dropped: &dropped}))
 	t.Cleanup(agentreg.SwapForTest("kh-mute", keptHandleAgent{Agent: AgentOf(session.KindClaude), dropped: &dropped}))
+	stopped := time.Now().Format(time.RFC3339)
 	for _, m := range []session.Meta{
-		{Name: "kept1", Kind: "kh-fake"}, {Name: "free1", Kind: "kh-fake"}, {Name: "mute1", Kind: "kh-mute"},
+		{Name: "kept1", Kind: "kh-fake", StoppedAt: stopped}, {Name: "free1", Kind: "kh-fake", StoppedAt: stopped},
+		{Name: "mute1", Kind: "kh-mute", StoppedAt: stopped},
+		// Never deliberately stopped and not reattached yet: after an Agent crash the registry is
+		// empty while a runtime that outlives the Agent may still run the turn.
+		{Name: "boot1", Kind: "kh-fake"},
 	} {
 		m.Dir, m.Driver = home, session.DriverManaged
 		session.WriteMeta(m)
 	}
 
-	_, out := postArchiveStopped(t, `{"names":["kept1","free1","mute1"]}`)
+	_, out := postArchiveStopped(t, `{"names":["kept1","free1","mute1","boot1"]}`)
 	got := outcomesOf(out)
-	if got["kept1"] != "skipped:unverified" || got["mute1"] != "skipped:unverified" || got["free1"] != "archived:" {
+	if got["kept1"] != "skipped:unverified" || got["mute1"] != "skipped:unverified" ||
+		got["boot1"] != "skipped:unverified" || got["free1"] != "archived:" {
 		t.Fatalf("outcomes = %v", got)
 	}
 	if archivedOnDisk(t, "kept1") || archivedOnDisk(t, "mute1") || fmt.Sprint(dropped) != "[free1]" {
@@ -802,5 +808,69 @@ func TestArchiveStoppedAbandonedCheckLeavesAnExpiredCarry(t *testing.T) {
 	<-finished
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("the abandoned check removed the expired carry: %v", err)
+	}
+}
+
+// A carried exchange whose file cannot be read still waits for the member.
+func TestArchiveStoppedKeepsACarriedExchangeItCannotRead(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "cr1", Dir: home, Kind: session.KindClaude})
+	path := filepath.Join(home, ".local", "state", "agent-fleet", "carried-interaction", session.UUID(home, "cr1")+".json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{torn"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, out := postArchiveStopped(t, `{"names":["cr1"]}`)
+	if got := outcomesOf(out)["cr1"]; got != "skipped:needs_member" || archivedOnDisk(t, "cr1") {
+		t.Fatalf("cr1 = %q, want skipped:needs_member and left listed", got)
+	}
+}
+
+// A cancellation ledger that exists but cannot be read is never rewritten by the record made before
+// the answer: the cancellations already on it stay, and the episode keeps its bookings for the
+// background step and the sweep.
+func TestArchiveStoppedNeverOverwritesAnUnreadableCancellationLedger(t *testing.T) {
+	_, m, _ := archiveRLEnv(t, "rlbulk4")
+	setRunning(t, func(session.Meta) (bool, error) { return false, nil })
+	prev := inBackground
+	inBackground = func(func()) {}
+	t.Cleanup(func() { inBackground = prev })
+	path := rateLimitCleanups.Path(rateLimitCleanupKey)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	torn := []byte(`{"sch_prev":{"session":"other","since":"2026-11-30T00:00:00Z"`)
+	if err := os.WriteFile(path, torn, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, out := postArchiveStopped(t, `{"names":["`+m.Name+`"]}`); out.Archived != 1 {
+		t.Fatalf("answer = %+v", out)
+	}
+	if b, _ := os.ReadFile(path); string(b) != string(torn) {
+		t.Fatalf("the unreadable ledger was rewritten: %s", b)
+	}
+	if st, has := RateLimitStates.Read(m.Name); !has || st.ScheduleID != "sch_live" {
+		t.Fatal("the episode lost its bookings without a record")
+	}
+}
+
+// Both bookings are recorded in one write: neither can be lost to the other's read.
+func TestRecordRateLimitCancelsKeepsWhatIsOnTheLedger(t *testing.T) {
+	newRateLimitFixture(t)
+	if err := recordRateLimitCancelKeep("other", "sch_prev", 0); err != nil {
+		t.Fatal(err)
+	}
+	rateLimitCleanupMu.Lock()
+	err := recordRateLimitCancelsLocked("rlbulk5", []string{"sch_a", "sch_b"}, time.Hour)
+	rateLimitCleanupMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pendingRateLimitCleanups()
+	if p["sch_prev"].Session != "other" || p["sch_a"].Session != "rlbulk5" || p["sch_b"].Session != "rlbulk5" || p["sch_a"].KeepUntil == "" {
+		t.Fatalf("ledger = %v", p)
 	}
 }

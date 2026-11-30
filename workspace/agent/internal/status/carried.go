@@ -2,6 +2,8 @@ package status
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"strings"
 	"time"
@@ -109,12 +111,20 @@ func PromoteCarried(sid, reason string) bool {
 	return true
 }
 
-// CarriedFresh reports whether sid holds a carried interaction still within CarriedTTL. Unlike
-// ReadCarried it never deletes an expired one: a caller that may be abandoned mid-check must not
-// remove a file that a new carry could have replaced meanwhile.
-func CarriedFresh(sid string) bool {
+// CarriedOwed reports whether sid may hold a carried interaction the member still owes an
+// answer: false only when the file system says there is no file, or the record read is empty or
+// past CarriedTTL. A file that exists but cannot be read counts as owed. Unlike ReadCarried it
+// never deletes an expired one: a caller that may be abandoned mid-check must not remove a file
+// that a new carry could have replaced meanwhile.
+func CarriedOwed(sid string) bool {
+	if _, err := os.Lstat(carriedFiles.Path(sid)); errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
 	c, ok := carriedFiles.Read(sid)
-	return ok && c.Kind != "" && carriedFresh(c, time.Now())
+	if !ok {
+		return true
+	}
+	return c.Kind != "" && carriedFresh(c, time.Now())
 }
 
 // ReadCarried returns the carried interaction, dropping (and deleting) one that has

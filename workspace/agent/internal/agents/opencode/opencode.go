@@ -110,12 +110,11 @@ func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn { return usageTurn
 // The pending state lives in opencode's own store (a running question tool in the part
 // table) and survives the process dying, so a trigger later than halt can still pick it up.
 // RunsWithoutPane is agents.PanelessRunner: a slot attached to the shared serve keeps its turn and
-// its queued input on the server when its pane goes. Only a slot recorded as standalone is known
-// not to: a mode that cannot be read, or a slot from before the record existed, counts as one
-// that may.
+// its queued input on the server when its pane goes. Every Terminal slot counts, whatever its
+// mode record says: the record is written best effort at launch (markSlotMode), so a standalone
+// record can outlive a later launch on the shared serve.
 func (agentImpl) RunsWithoutPane(m session.Meta) bool {
-	return m.Kind == session.KindOpencode && m.DriverKind() == session.DriverTUI &&
-		slotModes.Read(session.UUID(m.Dir, m.Name)) != modeStandalone
+	return m.Kind == session.KindOpencode && m.DriverKind() == session.DriverTUI
 }
 
 func (a agentImpl) PendingModal(m session.Meta) (agents.PendingModal, bool) {

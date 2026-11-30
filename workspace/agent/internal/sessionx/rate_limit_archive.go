@@ -159,13 +159,7 @@ func cancelShelvedBookings(ctx context.Context, name string) {
 	if tryLockWithin(ctx, mu) {
 		recorded := false
 		if cur, has := RateLimitStates.Read(name); has && sameBookings(cur, st) && tryLockWithin(ctx, &rateLimitCleanupMu) {
-			recorded = true
-			for _, id := range ids {
-				if err := recordRateLimitCancelKeepLocked(name, id, archiveCancelKeep); err != nil {
-					recorded = false
-					break
-				}
-			}
+			recorded = recordRateLimitCancelsLocked(name, ids, archiveCancelKeep) == nil
 			rateLimitCleanupMu.Unlock()
 			if recorded {
 				forgetEpisodeBookings(name, cur)
