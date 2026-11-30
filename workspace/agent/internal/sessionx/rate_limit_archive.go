@@ -127,6 +127,53 @@ func cancelArchivedResume(name string) {
 	finishRateLimitCancels(ids)
 }
 
+// cancelShelvedBookings is cancelArchivedResume for a caller that answers within a budget (the
+// stopped-only bulk archive). The bookings the episode holds now are refused in memory at once,
+// so a fire on its way is refused, and their record and deletes, which wait on the sweep's lock
+// and on the Control Plane, run in the background. The background step cancels exactly those
+// bookings even if the session was restored meanwhile: the answer said it was archived, and a
+// restore that follows must not inherit them. An episode the restored session has started since
+// is left as it is.
+func cancelShelvedBookings(name string) {
+	st, has := RateLimitStates.Read(name)
+	if !has {
+		return
+	}
+	var ids []string
+	for _, id := range []string{st.ScheduleID, st.MovedFrom} {
+		if id != "" {
+			refuseInMemory(id, archiveCancelKeep)
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	go func() {
+		mu := rateLimitEpisodeLock(name)
+		mu.Lock()
+		var send []string
+		cur, has := RateLimitStates.Read(name)
+		switch {
+		case has && cur.ScheduleID == st.ScheduleID && cur.MovedFrom == st.MovedFrom:
+			send = dropArchivedEpisode(name)
+		case has: // a newer episode: only the shelved bookings go
+			for _, id := range ids {
+				if err := recordRateLimitCancelKeep(name, id, archiveCancelKeep); err != nil {
+					if derr := dropRateLimitSchedule(id); derr != nil {
+						log.Printf("rate-limit: the booking %s of %s, archived, could be neither recorded for cancellation (%v) nor cancelled (%v)", id, name, err, derr)
+					}
+					continue
+				}
+				send = append(send, id)
+			}
+		}
+		// No episode left: the sweep settled it while the session was on the shelf.
+		mu.Unlock()
+		finishRateLimitCancels(send)
+	}()
+}
+
 func dropIfArchived(name string) []string {
 	if m, ok := session.ReadMeta(name); ok && m.Archived {
 		return dropArchivedEpisode(name)

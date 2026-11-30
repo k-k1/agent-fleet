@@ -63,6 +63,7 @@ const (
 	archiveSkipMoving      = "moving"       // a move or a retire owns the session
 	archiveSkipLive        = "live"         // running (resumed or launched since the preview)
 	archiveSkipNeedsMember = "needs_member" // an unanswered exchange or an untaken handoff
+	archiveSkipUnverified  = "unverified"   // a turn may run on a shared server with no pane
 	archiveSkipBusy        = "busy"         // an input or a start held the gate past the wait
 	archiveSkipTimeout     = "timeout"      // the request's budget ran out before this one
 )
@@ -96,6 +97,14 @@ var sessionRunningChecked = func(m session.Meta) (bool, error) {
 		return false, err
 	}
 	return live[m.Name], nil
+}
+
+// runsWithoutPane reports a slot whose turn can outlive its pane (agents.PanelessRunner): no pane
+// is no proof it stopped, and nothing here can ask its server, so it is left alone. A variable so
+// a test can stand in for the kind.
+var runsWithoutPane = func(m session.Meta) bool {
+	pr, ok := AgentOf(m.Kind).(agents.PanelessRunner)
+	return ok && pr.RunsWithoutPane(m)
 }
 
 // writeArchiveMark is the shelf write, and dropArchivedRuntime the managed handle's drop;
@@ -202,9 +211,7 @@ func archiveSkipReason(m session.Meta) string {
 // session.
 //
 // What follows the mark outside the gate is what ArchiveSession also does after its mark: the
-// held inputs, the graph, and the usage-limit bookings. The bookings are cancelled in the
-// background: their record and their deletes wait on the Control Plane, and the rate-limit sweep
-// settles an archived session's bookings by its mark should this never run.
+// held inputs, the graph, and the usage-limit bookings (cancelShelvedBookings).
 func archiveIfStopped(ctx context.Context, name string) archiveStoppedResult {
 	skip := func(reason string) archiveStoppedResult {
 		return archiveStoppedResult{Name: name, Outcome: archiveOutcomeSkipped, Reason: reason}
@@ -236,30 +243,21 @@ func archiveIfStopped(ctx context.Context, name string) archiveStoppedResult {
 	agents.DropHeld(name, agents.DropArchived)
 	dropPendingPeers(name, "archived")
 	fleetgraph.RecordArchived(name, true)
-	go cancelArchivedResume(name)
+	cancelShelvedBookings(name)
 	return archiveStoppedResult{Name: name, Outcome: archiveOutcomeArchived}
 }
 
-// promoteForArchive carries a stopped session's pending exchange as PromoteCarriedFor does,
-// without asking tmux again (the caller has just found no pane), and reports whether there was
-// one, carried or not: a session whose exchange could not be saved still waits for the member.
-// A variable so a test can make it hang.
-var promoteForArchive = func(m session.Meta) (found bool) {
-	sid := session.UUID(m.Dir, m.Name)
-	if NormalizeKind(m.Kind) == session.KindClaude {
-		if status.PromoteCarried(sid, "stopped") {
-			notifyCarried(m)
-		}
-		return status.PendingPayloadPresent(sid)
+// pendingForArchive reports whether the stopped session holds an exchange it was folded on that
+// the list has not carried yet: the pending files a hook-driven kind writes, or what the kind's
+// ModalReporter peeks at. It only reads. Carrying it is left to the list's stop detection, which
+// sees the session still listed, so a check the budget abandons has nothing left to write. A
+// variable so a test can make it hang.
+var pendingForArchive = func(m session.Meta) bool {
+	if status.PendingPayloadPresent(session.UUID(m.Dir, m.Name)) {
+		return true
 	}
-	c, ok := pendingModalCarried(m)
-	if !ok {
-		return false
-	}
-	if status.PutCarried(sid, c, "stopped") {
-		notifyCarried(m)
-	}
-	return true
+	_, ok := pendingModalCarried(m)
+	return ok
 }
 
 // inspection is what archiveIfStopped learns about a session before it may mark it.
@@ -272,10 +270,9 @@ type inspection struct {
 var errInspectTimeout = errors.New("timed out")
 
 // inspectWithin finds out, within ctx, whether m is running and whether it still holds something
-// for the member: the running check, then the carry of a pending exchange, then what is owed.
-// One bound covers all three, since each may wait on tmux or a runtime. A check cut short is
-// abandoned (it ends on its own deadline) and answered as errInspectTimeout: the session is left
-// as it is, and a carry the abandoned check still makes is the one the list would make.
+// for the member. One bound covers both, since each may wait on tmux or a runtime. Both only
+// read, so a check cut short is simply abandoned (it ends on its own deadline) and answered as
+// errInspectTimeout: the session is left as it is.
 func inspectWithin(ctx context.Context, m session.Meta) (inspection, error) {
 	type answer struct {
 		in  inspection
@@ -283,15 +280,14 @@ func inspectWithin(ctx context.Context, m session.Meta) (inspection, error) {
 	}
 	ch := make(chan answer, 1)
 	// Read once: an abandoned check outlives this call, and a test restores the variables.
-	probe, promote := sessionRunningChecked, promoteForArchive
+	probe, pending := sessionRunningChecked, pendingForArchive
 	go func() {
 		live, err := probe(m)
 		if err != nil || live {
 			ch <- answer{inspection{live: live}, err}
 			return
 		}
-		found := promote(m)
-		ch <- answer{inspection{owed: found || awaitsMember(m)}, nil}
+		ch <- answer{inspection{owed: pending(m) || awaitsMember(m)}, nil}
 	}()
 	select {
 	case a := <-ch:
@@ -332,12 +328,17 @@ func markWithin(ctx context.Context, name string) (skipped string, err error) {
 		wrote   bool
 		err     error
 	}
+	if ctx.Err() != nil {
+		return archiveSkipTimeout, nil
+	}
 	ch := make(chan answer, 1)
 	write := writeArchiveMark // read once, as in inspectWithin
 	go func() {
 		var a answer
 		_, a.wrote, a.err = write(name, func(cur *session.Meta) bool {
-			if !state.CompareAndSwap(pending, writing) {
+			// The deadline is judged here, with the lock held, not when the waiter notices it:
+			// a lock freed just after the deadline must not let the mark through.
+			if ctx.Err() != nil || !state.CompareAndSwap(pending, writing) {
 				return false
 			}
 			// Judged once more on the meta the write starts from: a lock or a move set since the
@@ -363,6 +364,8 @@ func markWithin(ctx context.Context, name string) (skipped string, err error) {
 	switch {
 	case a.err != nil:
 		return "", fmt.Errorf("could not shelve the session: %w", a.err)
+	case state.Load() != writing && ctx.Err() != nil:
+		return archiveSkipTimeout, nil
 	case a.skipped != "":
 		return a.skipped, nil
 	case !a.wrote:
@@ -381,6 +384,9 @@ func shelveIfStopped(ctx context.Context, name string) (string, error) {
 	}
 	if reason := archiveSkipReason(m); reason != "" {
 		return reason, nil
+	}
+	if runsWithoutPane(m) {
+		return archiveSkipUnverified, nil
 	}
 	in, err := inspectWithin(ctx, m)
 	switch {

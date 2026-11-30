@@ -330,10 +330,18 @@ func HandleSessionHandoffProposal(w http.ResponseWriter, r *http.Request) {
 			// Serialised with the stopped-only archive's decision, which holds this gate
 			// exclusively (HandleArchiveStopped): a proposal saved first keeps the session listed,
 			// and one that arrives after the shelf mark is refused rather than hidden on the shelf.
-			// A gate that cannot be entered (a move or a route switch owns the session) is passed
-			// by, as before.
-			if lease, gerr := lifegate.Enter(r.Context(), name); gerr == nil {
+			// A move or a route switch owning the session is passed by, as before; any other
+			// failure to enter (the caller gone while it waited, an unreadable meta) saves nothing.
+			lease, gerr := lifegate.Enter(r.Context(), name)
+			var moved *lifegate.MovedError
+			var held *lifegate.HeldError
+			switch {
+			case gerr == nil:
 				defer lease.Release()
+			case errors.As(gerr, &moved), errors.As(gerr, &held):
+			default:
+				writeGateErr(w, gerr)
+				return
 			}
 			if cur, ok := session.ReadMeta(name); ok && cur.Archived {
 				httpx.WriteErr(w, http.StatusConflict, "session_archived", "the session is archived; restore it before proposing a handoff")

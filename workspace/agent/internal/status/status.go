@@ -866,18 +866,16 @@ func WritePendingPlan(sid, plan string)         { _ = pendingPlans.Write(sid, pl
 func ReadPendingPlan(sid string) (string, bool) { return pendingPlans.Read(sid) }
 func RemovePendingPlan(sid string)              { pendingPlans.Remove(sid) }
 
-// PendingPayloadPresent reports whether a pending question, plan or permission file exists for
-// sid, whether or not it can be read: a caller about to delete them (Remove) must not take a
-// payload it failed to read for no payload.
+// PendingPayloadPresent reports whether a pending question, plan or permission file may exist for
+// sid: only a file the file system says does not exist counts as absent. A caller about to delete
+// them (Remove) must not take a payload it failed to read, or even to stat, for no payload.
 func PendingPayloadPresent(sid string) bool {
-	if _, ok := pendingQuestions.ModTime(sid); ok {
-		return true
+	for _, p := range []string{pendingQuestions.Path(sid), pendingPlans.Path(sid), pendingPerms.Path(sid)} {
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
 	}
-	if _, ok := pendingPlans.ModTime(sid); ok {
-		return true
-	}
-	_, ok := pendingPerms.ModTime(sid)
-	return ok
+	return false
 }
 
 // The plan file claude is writing this session's plan into

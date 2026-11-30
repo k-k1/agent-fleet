@@ -109,6 +109,10 @@ func (agentImpl) UsageTurns(m session.Meta) []transcript.Turn { return usageTurn
 //
 // The pending state lives in opencode's own store (a running question tool in the part
 // table) and survives the process dying, so a trigger later than halt can still pick it up.
+// RunsWithoutPane is agents.PanelessRunner: a slot attached to the shared serve keeps its turn and
+// its queued input on the server when its pane goes.
+func (agentImpl) RunsWithoutPane(m session.Meta) bool { return sharedSlot(m) }
+
 func (a agentImpl) PendingModal(m session.Meta) (agents.PendingModal, bool) {
 	td, _ := a.Transcript(m)
 	if len(td.Pending) == 0 {

@@ -492,6 +492,13 @@ type BackgroundReporter interface {
 	BackgroundWork(m session.Meta) (busy bool, reason string)
 }
 
+// PanelessRunner is an optional Agent capability: whether a Terminal slot's turn can keep running
+// on a server after its pane is gone (opencode's shared serve), so that no pane is no proof the
+// session has stopped. A caller that must never touch a running session leaves such a slot alone.
+type PanelessRunner interface {
+	RunsWithoutPane(m session.Meta) bool
+}
+
 // BackgroundWaker is an optional Agent capability, and the opt-in to the background-done
 // nudge (sessionx/background_wake.go, #4581): the kind's CLI is supposed to start a turn by
 // itself when background work an earlier turn left running finishes, and is known to miss it

@@ -317,10 +317,8 @@ func TestArchiveStoppedKeepsAQuestionThatWasNotCarriedYet(t *testing.T) {
 	if archivedOnDisk(t, "q1") {
 		t.Fatal("a session holding a question was archived")
 	}
-	if _, carried := status.ReadCarried(sid); !carried {
-		if _, pending := status.ReadPendingQuestion(sid); !pending {
-			t.Fatal("the question is gone")
-		}
+	if _, pending := status.ReadPendingQuestion(sid); !pending {
+		t.Fatal("the question is gone")
 	}
 }
 
@@ -407,9 +405,9 @@ func TestArchiveStoppedLeavesATerminalSlotsRuntimeAlone(t *testing.T) {
 	}
 }
 
-// The carry step is bounded by the budget like the running check: one that hangs leaves the
-// session as it is.
-func TestArchiveStoppedAnswersWithinTheBudgetWhenTheCarryHangs(t *testing.T) {
+// The check for a pending exchange is bounded by the budget like the running check: one that
+// hangs leaves the session as it is.
+func TestArchiveStoppedAnswersWithinTheBudgetWhenThePendingCheckHangs(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
 	prevBudget := archiveStoppedBudget
 	archiveStoppedBudget = 300 * time.Millisecond
@@ -417,9 +415,9 @@ func TestArchiveStoppedAnswersWithinTheBudgetWhenTheCarryHangs(t *testing.T) {
 	session.WriteMeta(session.Meta{Name: "carry1", Dir: home, Kind: session.KindClaude})
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	prev := promoteForArchive
-	promoteForArchive = func(session.Meta) bool { <-release; return false }
-	t.Cleanup(func() { promoteForArchive = prev })
+	prev := pendingForArchive
+	pendingForArchive = func(session.Meta) bool { <-release; return false }
+	t.Cleanup(func() { pendingForArchive = prev })
 
 	start := time.Now()
 	_, out := postArchiveStopped(t, `{"names":["carry1"]}`)
@@ -431,21 +429,21 @@ func TestArchiveStoppedAnswersWithinTheBudgetWhenTheCarryHangs(t *testing.T) {
 	}
 }
 
-// An exchange the kind reports but that could not be saved as carried still keeps the session
-// listed; so does a pending payload file that exists but cannot be read.
-func TestArchiveStoppedKeepsAnExchangeThatCouldNotBeCarried(t *testing.T) {
+// An exchange the kind reports keeps the session listed whether or not it was carried; so does a
+// pending payload file that exists but cannot be read.
+func TestArchiveStoppedKeepsAnExchangeTheKindReports(t *testing.T) {
 	home, _ := archiveStoppedEnv(t)
 	session.WriteMeta(session.Meta{Name: "lost1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged})
 	session.WriteMeta(session.Meta{Name: "empty1", Dir: home, Kind: session.KindClaude})
 	status.WritePendingQuestion(session.UUID(home, "empty1"), json.RawMessage{}) // present, unreadable
-	prev := promoteForArchive
-	promoteForArchive = func(m session.Meta) bool {
+	prev := pendingForArchive
+	pendingForArchive = func(m session.Meta) bool {
 		if m.Name == "lost1" {
-			return true // found, the carried store refused it
+			return true // the kind's ModalReporter sees an Interaction in the dead handle
 		}
 		return prev(m)
 	}
-	t.Cleanup(func() { promoteForArchive = prev })
+	t.Cleanup(func() { pendingForArchive = prev })
 
 	_, out := postArchiveStopped(t, `{"names":["lost1","empty1"]}`)
 	got := outcomesOf(out)
@@ -551,5 +549,140 @@ func TestHandoffProposalWaitsForTheArchiveAndIsRefusedOnTheShelf(t *testing.T) {
 	}
 	if pending, _ := handoffPendingChecked("hp1"); pending {
 		t.Fatal("a proposal was saved on the shelf")
+	}
+}
+
+// A Terminal slot whose turn can run on a shared server without a pane cannot be proven stopped
+// from here, and is left alone.
+func TestArchiveStoppedLeavesAPanelessRunnerAlone(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "shared1", Dir: home, Kind: session.KindOpencode})
+	prev := runsWithoutPane
+	runsWithoutPane = func(m session.Meta) bool { return m.Name == "shared1" }
+	t.Cleanup(func() { runsWithoutPane = prev })
+
+	_, out := postArchiveStopped(t, `{"names":["shared1"]}`)
+	if got := outcomesOf(out)["shared1"]; got != "skipped:unverified" || archivedOnDisk(t, "shared1") {
+		t.Fatalf("shared1 = %q, want skipped:unverified and left listed", got)
+	}
+}
+
+// A check the budget abandoned only reads: released after the answer, it carries nothing and
+// notifies nobody.
+func TestArchiveStoppedAbandonedCheckWritesNothing(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	prevBudget := archiveStoppedBudget
+	archiveStoppedBudget = 200 * time.Millisecond
+	t.Cleanup(func() { archiveStoppedBudget = prevBudget })
+	session.WriteMeta(session.Meta{Name: "late3", Dir: home, Kind: session.KindClaude})
+	sid := session.UUID(home, "late3")
+	status.WritePendingQuestion(sid, json.RawMessage(`[{"question":"Which one?","options":[{"label":"A"}]}]`))
+	release, finished := make(chan struct{}), make(chan struct{})
+	setRunning(t, func(session.Meta) (bool, error) { <-release; return false, nil })
+	prev := pendingForArchive
+	pendingForArchive = func(m session.Meta) bool { defer close(finished); return prev(m) }
+	t.Cleanup(func() { pendingForArchive = prev })
+
+	if got := outcomesOf(func() archiveStoppedAnswer { _, o := postArchiveStopped(t, `{"names":["late3"]}`); return o }())["late3"]; got != "skipped:timeout" {
+		t.Fatalf("late3 = %q, want skipped:timeout", got)
+	}
+	close(release)
+	<-finished
+	if _, carried := status.ReadCarried(sid); carried {
+		t.Fatal("the abandoned check carried the question")
+	}
+}
+
+// The deadline is judged with the meta lock held: a write that gets the lock after it writes
+// nothing, whether or not the waiter has noticed the deadline yet.
+func TestArchiveStoppedMarkAfterTheDeadlineWritesNothing(t *testing.T) {
+	home, _ := archiveStoppedEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if reason, err := markWithin(ctx, "none"); reason != archiveSkipTimeout || err != nil {
+		t.Fatalf("markWithin after the deadline = %q, %v", reason, err)
+	}
+	prev := writeArchiveMark
+	t.Cleanup(func() { writeArchiveMark = prev })
+	for i := range 50 {
+		name := fmt.Sprintf("late4x%d", i)
+		session.WriteMeta(session.Meta{Name: name, Dir: home, Kind: session.KindClaude})
+		ctx, cancel := context.WithCancel(context.Background())
+		// The lock comes free at the deadline: the write runs at once, racing the waiter.
+		writeArchiveMark = func(n string, fn func(*session.Meta) bool) (session.Meta, bool, error) {
+			cancel()
+			return prev(n, fn)
+		}
+		if reason, err := markWithin(ctx, name); reason != archiveSkipTimeout || err != nil {
+			t.Fatalf("%s: markWithin = %q, %v, want timeout", name, reason, err)
+		}
+		if archivedOnDisk(t, name) {
+			t.Fatalf("%s: the mark was written after the deadline", name)
+		}
+	}
+}
+
+// The bookings of a session the answer called archived are cancelled even when the member restores
+// it before the background step runs.
+func TestArchiveStoppedCancelsTheBookingsOfASessionRestoredRightAway(t *testing.T) {
+	_, m, _ := archiveRLEnv(t, "rlbulk2")
+	setRunning(t, func(session.Meta) (bool, error) { return false, nil })
+	episode := rateLimitEpisodeLock(m.Name) // the background step waits for the episode
+	episode.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			episode.Unlock()
+		}
+	}()
+
+	if _, out := postArchiveStopped(t, `{"names":["`+m.Name+`"]}`); out.Archived != 1 {
+		t.Fatalf("answer = %+v", out)
+	}
+	if !refuseCancelledResume(m.Name, TurnSourceSchedule, rateLimitResumePrompt(), "sch_live") {
+		t.Fatal("a fire of the shelved booking would be delivered before the background step")
+	}
+	if w := callHandler(HandleRestoreSession, http.MethodPost, m.Name, ""); w.Code != http.StatusOK {
+		t.Fatalf("restore = %d %s", w.Code, w.Body)
+	}
+	episode.Unlock()
+	locked = false
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, has := RateLimitStates.Read(m.Name); !has && len(pendingRateLimitCleanups()) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the shelved bookings survived the restore: episode/pending = %v", pendingRateLimitCleanups())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !refuseCancelledResume(m.Name, TurnSourceSchedule, rateLimitResumePrompt(), "sch_live") {
+		t.Fatal("a fire of the shelved booking would be delivered to the restored session")
+	}
+}
+
+// A proposal whose caller goes away while the archive holds the gate saves nothing.
+func TestHandoffProposalAbandonedBehindTheArchiveSavesNothing(t *testing.T) {
+	lifegate.ResetForTest()
+	t.Cleanup(lifegate.ResetForTest)
+	home, _ := archiveStoppedEnv(t)
+	session.WriteMeta(session.Meta{Name: "hp2", Dir: home, Kind: session.KindClaude})
+	x, err := lifegate.Lock(context.Background(), "hp2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer x.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	r := httptest.NewRequest(http.MethodPost, "/sessions/hp2/handoff-proposal", strings.NewReader(`{"prompt":"go on","title":"next"}`)).WithContext(ctx)
+	r.SetPathValue("name", "hp2")
+	w := httptest.NewRecorder()
+	HandleSessionHandoffProposal(w, r)
+	if w.Code == http.StatusOK {
+		t.Fatalf("a proposal was saved without the gate: %s", w.Body)
+	}
+	if pending, _ := handoffPendingChecked("hp2"); pending {
+		t.Fatal("a proposal was saved without the gate")
 	}
 }
