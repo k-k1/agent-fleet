@@ -135,13 +135,15 @@ const cleanPath = (p: string): string => {
  * The CP holds the target as the path it was given, so a path must be the row's own path: a
  * same-named directory elsewhere is not that row and must not inherit its parent. A bare folder
  * name matches by name; a home-relative path ("repos/<folder>"), which the Agent resolves against
- * the home directory, by the tail of the row's path. */
+ * the home directory, by exactly "repos/<folder>". */
 export function repoAtTarget<R extends Pick<Repo, "name" | "path">>(repos: readonly R[], folder: string, target?: string): R | undefined | null {
   const r = repos.find((x) => x.name === folder);
   if (!r || !target || !target.includes("/") || !r.path) return r;
   const t = cleanPath(target);
   const p = cleanPath(r.path);
-  const same = t.startsWith("/") ? t === p : p.endsWith("/" + t);
+  // The Agent builds a row from "<home>/repos/<folder>", so a relative target is that row only
+  // as "repos/<folder>"; any other relative spelling ("./app@topic") is a directory of its own.
+  const same = t.startsWith("/") ? t === p : t === "repos/" + r.name;
   return same ? r : null;
 }
 

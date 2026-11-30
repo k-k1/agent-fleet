@@ -253,6 +253,18 @@ describe("a schedule target's spelling and a same-named directory elsewhere", ()
     }
   });
 
+  it("reads a relative target as the row only when it is repos/<folder>", () => {
+    // ./app@topic is ~/app@topic for the Agent: a directory of its own, not the listed row
+    expect(repoAtTarget(repos, "app@topic", "./app@topic")).toBeNull();
+    expect(repoAtTarget(repos, "app@topic", "./repos/app@topic")?.name).toBe("app@topic");
+    expect(repoAtTarget(repos, "app@topic", "other/app@topic")).toBeNull();
+    const vendor = set({ repos: ["vendor"] });
+    const listed = [{ name: "app@topic", path: "/home/dev/repos/app@topic", worktree: true, parent: "vendor" }];
+    const c = { repoOfFolder: (f: string, t?: string) => repoAtTarget(listed, f, t) };
+    expect(scheduleInSet(vendor, { id: "x", repo: "./app@topic" }, c)).toBe(false);
+    expect(scheduleInSet(vendor, { id: "x", repo: "./repos/app@topic" }, c)).toBe(true);
+  });
+
   it("does not take a same-named directory elsewhere as a member by that name", () => {
     expect(scheduleInSet(own, { id: "x", repo: "/home/dev/elsewhere/app@topic" }, ctx)).toBe(false);
     // the prefix guess stays as it was
