@@ -334,7 +334,7 @@ func homeRoots(home string) map[string]homeusage.Root {
 	for _, c := range toolCaches {
 		// A partial row (Gradle) frees only part of its folder, so the folder is not "reclaimable".
 		// A row overlapping ~/spaces is no root: it would overwrite the Spaces root (or sit
-		// inside it) and file the member's own work as reclaimable (#5104).
+		// inside it) and file the member's own work as reclaimable.
 		if d := c.dir(); c.plan == nil && strings.HasPrefix(d, home+string(filepath.Separator)) && !overlapsSpaces(d) {
 			r[d] = homeusage.Root{Cat: homeusage.CatToolCache, Part: c.Name, Reclaimable: true}
 		}

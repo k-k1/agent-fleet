@@ -178,7 +178,13 @@ func (g trimmer) pass() (res Result, trimmed, done bool) {
 	if !ok || float64(free) >= belowFrac*float64(total) {
 		return res, false, true
 	}
-	real, err := filepath.EvalSymlinks(g.dir())
+	// "" means no directory to trim. EvalSymlinks("") answers ".", which would trim the Agent's
+	// working directory.
+	dir := g.dir()
+	if dir == "" {
+		return res, false, true
+	}
+	real, err := filepath.EvalSymlinks(dir)
 	if err != nil || !sameVolumeFn(real, paths.HomeDir()) {
 		return res, false, true
 	}

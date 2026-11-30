@@ -222,3 +222,50 @@ func TestMeasureRootLinkedToUnclassifiedFolderIsFiledByTarget(t *testing.T) {
 		t.Fatalf("spaces = %d bytes", b)
 	}
 }
+
+// A root written under the working copies is a real place there, not a link into them, and
+// keeps its own category (a cache directory inside a copy) whether ~/repos is a real folder or
+// itself a link; a link into the same copy still does not carve its target out.
+func TestMeasureKeepsARootWrittenInsideAWorkingCopy(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		name := "repos real"
+		if linked {
+			name = "repos linked"
+		}
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			real := filepath.Join(home, "repos")
+			if linked {
+				real = filepath.Join(home, "data", "repos")
+			}
+			write(t, filepath.Join(real, "app", "pip-downloads", "wheel"), 40000)
+			write(t, filepath.Join(real, "app", "sub", "doc"), 30000)
+			write(t, filepath.Join(real, "app", "main.go"), 4000)
+			if linked {
+				if err := os.Symlink(real, filepath.Join(home, "repos")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(filepath.Join(real, "app", "sub"), filepath.Join(home, "spaces")); err != nil {
+				t.Fatal(err)
+			}
+			cfg := cfgFor(home)
+			pip := filepath.Join(cfg.Repos, "app", "pip-downloads")
+			cfg.Roots = map[string]Root{
+				cfg.Repos:                     {Cat: CatSource},
+				pip:                           {Cat: CatToolCache, Part: "pip", Reclaimable: true},
+				filepath.Join(home, "spaces"): {Cat: CatSpaces, Part: "spaces"},
+			}
+			u := measure(t, cfg)
+			if b, rec := catBytes(u, CatToolCache); b < 40000 || rec != b {
+				t.Fatalf("tool_cache = %d, reclaimable %d: the root inside the copy was dropped", b, rec)
+			}
+			if b, _ := catBytes(u, CatSpaces); b != 0 {
+				t.Fatalf("spaces = %d: the link carved its target out of the copy", b)
+			}
+			if b, _ := catBytes(u, CatSource); b < 34000 {
+				t.Fatalf("source = %d, want the copy's files kept", b)
+			}
+		})
+	}
+}

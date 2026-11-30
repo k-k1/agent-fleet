@@ -236,12 +236,13 @@ func newWalker(cfg Config, tracked map[string]map[string]bool, scanned *atomic.I
 	w.roots = make(map[string]Root, len(cfg.Roots))
 	for _, dir := range slices.Sorted(maps.Keys(cfg.Roots)) {
 		k := w.resolve(cfg.Home, dir)
-		// A root that is a link into the working copies or ~/.af-work (~/spaces -> a copy's
+		// A root reached by a link into the working copies or ~/.af-work (~/spaces -> a copy's
 		// folder) must not carve its target out of them: the deepest root wins, so those bytes
 		// would leave "Working copies" for the link's category, and an af-work folder's would be
-		// counted as that category's orphans. The two keep their own classification; the
-		// roots themselves are exempt.
-		if dir != cfg.Repos && dir != cfg.AfWork && (within(k, w.repos) || within(k, w.afWork)) {
+		// counted as that category's orphans. They keep their classification. A root that is
+		// written under those folders (a cache directory inside a working copy, or ~/repos
+		// itself) is a real place there, whether or not ~/repos is a link, and stays.
+		if !within(dir, cfg.Repos) && !within(dir, cfg.AfWork) && (within(k, w.repos) || within(k, w.afWork)) {
 			continue
 		}
 		if w.roots[k] == (Root{}) {
