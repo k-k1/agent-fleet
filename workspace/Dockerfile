@@ -275,7 +275,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
 # volume; the Control Plane only resolves non-secret host bookmarks. arch auto-detected.
 # Versions are pinned by ARG through versioned URLs (docs/log/35 §35.9-7(c)); bump the ARGs
 # below and rebuild.
-ARG AWSCLI_VERSION=2.42.6
+ARG AWSCLI_VERSION=2.42.7
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -364,7 +364,7 @@ RUN /usr/local/libexec/jira version
 # ships an npm-shrinkwrap.json that pins its dependency tree. /usr/local/libexec/confluence links
 # to its bin and /usr/local/bin/confluence is the transparent-auth wrapper
 # (confluence-auth-wrapper.sh). Bump CONFLUENCE_CLI_VERSION to upgrade (docs/build/08 §8.4.3).
-ARG CONFLUENCE_CLI_VERSION=2.31.3
+ARG CONFLUENCE_CLI_VERSION=2.31.4
 RUN set -eux; \
     npm install -g --prefix /usr/local/lib/confluence-cli "confluence-cli@${CONFLUENCE_CLI_VERSION}"; \
     install -d /usr/local/libexec; \
