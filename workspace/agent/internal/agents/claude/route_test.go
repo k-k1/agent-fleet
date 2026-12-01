@@ -279,7 +279,7 @@ func TestRouteLaunchRefusedOnSettingsConflict(t *testing.T) {
 			}
 			// Control: no selection, same file, the launch is exactly what it was.
 			plain := session.Meta{Kind: session.KindClaude, Name: "sc-plain", Dir: dir}
-			if plan, err := launchOf(t, plain); err != nil || len(plan.Env) != 0 || strings.HasPrefix(plan.Program, "env -u ") {
+			if plan, err := launchOf(t, plain); err != nil || len(plan.Env) != 0 || strings.Contains(plan.Program, "-u CLAUDE_CODE_OAUTH_TOKEN") {
 				t.Errorf("%s %s: an empty selection was affected: %v %+v", layer, body, err, plan)
 			}
 			_ = os.Remove(path)

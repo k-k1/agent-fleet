@@ -58,15 +58,15 @@ As the sign-in nears its expiry, the card shows "**Expires in N day(s)**". The C
 
 Remote control is off in a new workspace. Turn it on, and sessions started or resumed afterwards can use it.
 
-- The workspace image normally sets `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`. While it is set, Remote control does not start
-- While the toggle is on, claude sessions start without that variable. Release notes, PR/MR status and feature availability are then fetched too, and `/feedback` works
-- Telemetry, error reporting and auto-update stay off through their own variables
+- Claude sessions start without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY`, because Remote control and MCP skills need Claude Code's feature-flag fetching. Release notes, PR/MR status and feature availability are fetched too, and `/feedback` works
+- Error reporting and auto-update stay off through their own variables
+- A deployment can keep both variables set ([Keep Claude's telemetry gate variables set](../../operate/secure/controls.md#keep-claudes-telemetry-gate-variables-set)). Then Remote control does not start whatever the toggle says, and the toggle shows a note saying so. Ask your administrator
 
 Turning it on is not enough in these cases.
 
 | Situation | What to do |
 |---|---|
-| The same variable is in the `env` of a Claude `settings.json` (user, project, local or managed) | Delete that line. The toggle does not edit settings files |
+| One of those variables is in the `env` of a Claude `settings.json` (user, project, local or managed) | Delete that line. The toggle does not edit settings files |
 | A project or local settings file overrides `remoteControlAtStartup` | Fix that settings file |
 | Your organisation requires Trusted Devices | It cannot connect from this workspace |
 

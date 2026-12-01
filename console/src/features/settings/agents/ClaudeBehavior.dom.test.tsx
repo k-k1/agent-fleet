@@ -82,3 +82,19 @@ describe("ClaudeBehavior idle compaction", () => {
     expect(host!.textContent).not.toContain(tr("agents.note_claude_idle_compaction"));
   });
 });
+
+describe("ClaudeBehavior remote control under the deployment opt-out", () => {
+  it("says Remote Control cannot start when the deployment kept the telemetry gates", async () => {
+    await mount({ ...base, telemetryGatesKept: true });
+    expect(host!.textContent).toContain(tr("agents.note_claude_remote_control_blocked"));
+  });
+
+  it("stays quiet on a default deployment and on an Agent that omits the field", async () => {
+    await mount({ ...base, telemetryGatesKept: false });
+    expect(host!.textContent).not.toContain(tr("agents.note_claude_remote_control_blocked"));
+    act(() => root?.unmount());
+    host?.remove();
+    await mount(base);
+    expect(host!.textContent).not.toContain(tr("agents.note_claude_remote_control_blocked"));
+  });
+});

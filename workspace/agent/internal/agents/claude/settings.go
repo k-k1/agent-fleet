@@ -466,6 +466,9 @@ func settingsBody(m map[string]any) map[string]any {
 		idleCompactionKey:                   idleCompactionEnabled(m),
 		"rtk_enabled":                       rtkEnabled(m),
 		"rtk_available":                     RTKAvailable(),
+		// The deployment kept the telemetry gate variables, so Remote Control cannot start
+		// however the toggle is set; the Console says so next to it.
+		"telemetryGatesKept": TelemetryGatesKept(),
 	}
 }
 

@@ -411,7 +411,9 @@ export const settings: Record<keyof typeof jaSettings, string> = {
     "On: Meta may use your Muse Code conversations, including messages between sessions, to improve its product (Muse Code's contributor mode). Off by default. Each session keeps the mode it was created with, also across a stop and start and an Agent restart; a change applies to sessions created afterwards, and to assistant and AI assist turns from the next one.",
   "agents.remote_control": "Remote control",
   "agents.note_claude_remote_control":
-    "Applies to Claude sessions started after you change it. Remote Control will not start while the workspace's CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC is set. While this is on, Claude sessions started afterwards are launched without it, so that variable no longer suppresses release notes, PR/MR status and availability checks. Telemetry, error reports and auto-update stay off. A copy of the variable in a Claude settings.json env block, or an organization that requires Trusted Devices, still prevents connecting. See the guide (Agents) for details.",
+    "Applies to Claude sessions started after you change it. A copy of CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC in a Claude settings.json env block, or an organization that requires Trusted Devices, prevents connecting. See the guide (Agents) for details.",
+  "agents.note_claude_remote_control_blocked":
+    "This deployment keeps Claude's telemetry gate variables set (CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC and DISABLE_TELEMETRY), so Remote Control does not start in Claude sessions whatever this toggle says. Ask your administrator to lift the opt-out.",
   "agents.notifications": "Notifications",
   "agents.idle_compaction": "Idle compaction",
   "agents.note_claude_idle_compaction":
