@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -284,6 +285,19 @@ func (s *SQL) DeleteTenant(ctx context.Context, tenantID string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if s.dialect == "postgres" {
+		// The tenant row first, before any membership or child row: the order of a limit write
+		// (tenant, membership, epoch), of the MCP OAuth grant and of the memo transactions that
+		// switch on the tenant. Children first and the tenant last meets them the other way
+		// round (40P01). NO KEY UPDATE, not UPDATE: a session or inbox share locks its membership
+		// and then checks the tenant foreign key (a key share), which must not wait for this
+		// transaction while this one waits for that membership. The final DELETE FROM tenant
+		// takes the full lock once the children are gone.
+		var one int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM tenant WHERE id=? FOR NO KEY UPDATE`, tenantID).Scan(&one); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM membership WHERE tenant_id=?`, tenantID)
 	if err != nil {
 		return err

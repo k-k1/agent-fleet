@@ -146,7 +146,7 @@ func limitEpochSince(s string, _ time.Time) (string, bool) {
 
 // limitClockSkew bounds how far in the future an observation may claim to be. A workspace
 // clock ahead of the CP's would otherwise pin a value as "newest" until the clock caught up.
-const limitClockSkew = 5 * time.Minute
+const limitClockSkew = store.LimitClockSkew
 
 // validLimitUnits keeps the units that honour the contract: a known unit, a real observation
 // time, a sane percentage, and not derived. A derived value never clears "reset not yet
@@ -717,4 +717,32 @@ func (a limitBoardAPI) setTenantSwitch(w http.ResponseWriter, r *http.Request) {
 		Action: "limit_board.set", Target: t.Slug, Detail: strconv.FormatBool(*in.Enabled), At: store.NowTS(),
 	})
 	writeJSON(w, http.StatusOK, limitBoardSwitch{Tenant: t.Slug, Enabled: *in.Enabled})
+}
+
+// Limit history retention (ADR 0148 decision 1): a run goes when its last observation is older
+// than store.LimitHistoryRetention (90 days), so a run that started earlier but was observed since is kept whole.
+const (
+	limitHistoryPruneBatch = 500
+	// limitHistoryPruneMaxBatches bounds one sweep, so a large backlog is worked off over several
+	// days instead of holding the janitor (and the SQLite write lock between batches).
+	limitHistoryPruneMaxBatches = 40
+	limitHistoryPruneHourUTC    = 4
+)
+
+// pruneLimitHistory runs from the hourly janitor and acts once a day, in batches.
+func (u *usageSampler) pruneLimitHistory(ctx context.Context, now time.Time) {
+	if now.UTC().Hour() != limitHistoryPruneHourUTC {
+		return
+	}
+	cut := now.UTC().Add(-store.LimitHistoryRetention).Format(time.RFC3339)
+	for i := 0; i < limitHistoryPruneMaxBatches && ctx.Err() == nil; i++ {
+		n, err := u.mgr.store.PruneLimitHistory(ctx, cut, limitHistoryPruneBatch)
+		if err != nil {
+			log.Printf("limit history: prune: %v", err)
+			return
+		}
+		if n < limitHistoryPruneBatch {
+			return
+		}
+	}
 }

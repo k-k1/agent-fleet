@@ -600,7 +600,7 @@ func (r *memoQueueRunner) fireQueue(ctx context.Context, views map[string]*memoM
 	var out store.MemoDelivery
 	var job *memoTidyJob
 	claimed := false
-	err := r.mgr.store.MemoTx(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.mgr.store.MemoTxSwitch(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
 		// Everything below is read again behind the membership lock: what the tick read before
 		// the lock (the queue, the tenant switch, a usage limit, the deliveries) may be old.
 		on, err := tx.LockTenantSwitch()
@@ -828,7 +828,7 @@ func (r *memoQueueRunner) settleWake(ctx context.Context, w *memoQueueWork, live
 		MessageIDs: []string{}, CreatedAt: store.DeliveryTS(now), UpdatedAt: store.DeliveryTS(now), ClosedAt: store.DeliveryTS(now), Auto: true}
 	record := false
 	var held []store.MemoDelivery // the deliveries behind the wake, as read under the lock
-	err := r.mgr.store.MemoTx(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.mgr.store.MemoTxSwitch(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
 		// The same conditions as the snapshot above, read again behind the lock: a switch turned
 		// off, a queue disabled or paused, a cap lowered, or a slot freed since this tick read
 		// them makes a wake that nothing needs.
@@ -1606,7 +1606,7 @@ func (r *memoQueueRunner) prWake(ctx context.Context, views map[string]*memoMemb
 	}
 	var due []string
 	wakeID := store.NewID()
-	err := r.mgr.store.MemoTx(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
+	err := r.mgr.store.MemoTxSwitch(ctx, q.MembershipID, func(tx store.MemoTxOps) error {
 		due = nil
 		if on, err := tx.LockTenantSwitch(); err != nil || !on {
 			return err

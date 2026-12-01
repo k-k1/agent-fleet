@@ -658,7 +658,7 @@ func (a memoAPI) repoApprove(w http.ResponseWriter, r *http.Request, res *resolv
 		return
 	}
 	var out memoQueueDTO
-	err := a.store.MemoTx(ctx, res.mv.MembershipID, func(tx store.MemoTxOps) error {
+	err := a.store.MemoTxSwitch(ctx, res.mv.MembershipID, func(tx store.MemoTxOps) error {
 		// Read again behind the tenant row's lock: the switch may have been turned off while the
 		// workspace read the file, and turning it off waits for this transaction.
 		if on, err := tx.LockTenantSwitch(); err != nil {
@@ -1077,7 +1077,7 @@ func memoRepoCheckFrom(c store.MemoCategory, cur store.MemoQueue, out *memoRepoS
 // never replaces one taken against the current ones. Between two reads of the same basis the one
 // that began later stays.
 func (m *manager) memoRepoRecord(ctx context.Context, membershipID string, rc store.MemoRepoCheck, categoryID string) error {
-	return m.store.MemoTx(ctx, membershipID, func(tx store.MemoTxOps) error {
+	return m.store.MemoTxSwitch(ctx, membershipID, func(tx store.MemoTxOps) error {
 		if on, err := tx.LockTenantSwitch(); err != nil || !on {
 			return err
 		}

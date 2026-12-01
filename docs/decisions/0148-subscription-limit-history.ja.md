@@ -281,3 +281,21 @@ CP で計算するのは、後で MCP の読み取りやメモキューが同じ
 - 履歴は観測と同じだけしか完全ではない。af の CLI が動いていない区間は穴になり、他で使われた分は飛びになり、board を
   オンに戻した直後の、Agent の時計によって長さの変わる数分は残らない（決定 1）。第 1 段では、同じ系列のより新しい観測の後に CP に届いた観測も残らず、
   グラフはその箇所を示せない。
+
+## 注記（2026-12-01）— 第 1 段の第 1 部の実装（#5626）
+
+決定 1 の保存と書き込みの経路は記述どおりに実装した（マイグレーション 0184 / pg 0169）。本文が決めていなかった点を残す。
+
+- **純粋な核。** `decideLimitRun` / `matchLimitWindow`（`internal/store/limit_history.go`）が、系列の最新の run と
+  それ以前の window を受け取り、skip / drop / extend / new を返す。window の id はその最初の run の初回観測時刻で、
+  window の reset・精度・長さは window の全 run で同じ値に保つ。
+- **reset が不明。** reset のない単位は、reset のない別の window とだけ一致する。不明と既知（逆も）は新しい window。
+- **数える。** 捨てたもの（過去の window の再報告、許容を超えて早い reset）は `cp_counter` の
+  `limit_history_dropped` に加える。
+- **スイッチ。** `limit_board_tenant` に `resumed_at`（UTC、ナノ秒固定幅、テナントロックの下で読んだ CP の時計）と
+  `period` を足した。`RecordLimitObservations` は、ロックの下で読んだスイッチが off なら `accepted=false` で何も書かない。
+- **まだ配線していない。** 履歴に入れるかは `LimitObservation.History` で決まり、この部ではどの呼び出し元も立てない。
+  window ごとの epoch の受け入れと `limits` ブロックが第 2 部で先に入る。今の種別全体の epoch で入れると、
+  前のアカウントの window を新しいアカウントの下に置いてしまうため。
+- **読み取りの上限。** `ListLimitHistory` は 90 日を超える範囲を断り、系列ごとに新しい方から 2000 run を返して
+  `Truncated` を立てる。

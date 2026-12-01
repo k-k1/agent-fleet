@@ -367,6 +367,7 @@ func (u *usageSampler) prune(ctx context.Context, now time.Time) {
 	// engine racing on the same clock — and so an engine table that shrinks does not strand
 	// the rows of an engine nobody runs any more.
 	u.pruneUsageHistory(ctx, now)
+	u.pruneLimitHistory(ctx, now)
 	if err := u.mgr.store.PruneEngineHourly(ctx, cutoff); err != nil {
 		log.Printf("showback: prune hourly engine occupancy: %v", err)
 	}
