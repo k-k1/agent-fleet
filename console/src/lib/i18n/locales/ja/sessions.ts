@@ -720,6 +720,11 @@ export const sessions = {
   "launch.strip.model_more": "ほかのモデル {n} 件",
   "launch.strip.model_fallback": "{model} はこのエージェントまたは経路では使えないため外しました。",
   "launch.strip.model_required": "このエージェントには既定のモデルがありません。起動するにはモデルを選んでください。",
+  "launch.codex_saved_model": "Codex のユーザー設定に {model} が保存されています。モデルが既定のままなら、プロジェクトやプロファイルで別のモデルを指定していない限り、このモデルで起動します。",
+  "launch.codex_saved_model_effort": "Codex のユーザー設定に {model}（推論レベル {effort}）が保存されています。既定のままなら、プロジェクトやプロファイルで別の値を指定していない限り、この値で起動します。",
+  "launch.codex_saved_effort": "Codex のユーザー設定に推論レベル {effort} が保存されています。プロジェクトやプロファイルで別の値を指定していない限り、この推論レベルで起動します。",
+  "launch.codex_saved_hidden": "このモデルは「使わないモデル」に入っています。",
+  "launch.codex_saved_settings": "Codex の設定を開く",
   "launch.strip.model_default": "既定のモデル",
   "launch.start_worktree": "worktree で始める",
   // 折りたたみセクション（場所 / 詳細）の見出しと、畳んでいる間に出す要約。要約は

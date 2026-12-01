@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+	"github.com/pelletier/go-toml/v2"
 	"github.com/pelletier/go-toml/v2/unstable"
 )
 
@@ -76,10 +79,27 @@ var errCodexConfigChanged = errors.New("Codex の設定が変更されました�
 // Only the two root assignments belong to this preference. Quoted keys and
 // multiline strings require parsing so unrelated tables and their text survive.
 func stripSavedLaunchDefaults(src []byte) ([]byte, error) {
-	var parser unstable.Parser
-	parser.Reset(src)
 	var out []byte
 	var next uint32
+	err := eachSavedLaunchDefault(src, func(_ string, keyStart uint32, value *unstable.Node) {
+		out = append(out, src[next:keyStart]...)
+		next = value.Raw.Offset + value.Raw.Length
+	})
+	if err != nil {
+		return nil, err
+	}
+	if next == 0 {
+		return src, nil
+	}
+	return append(out, src[next:]...), nil
+}
+
+// eachSavedLaunchDefault calls fn for every root `model` / `model_reasoning_effort` assignment in
+// src, in file order. A profile's or project's own keys sit in a table and are never reported:
+// they are not what a Terminal model picker saves, and clearing them is not this preference's to do.
+func eachSavedLaunchDefault(src []byte, fn func(name string, keyStart uint32, value *unstable.Node)) error {
+	var parser unstable.Parser
+	parser.Reset(src)
 	root := true
 	for parser.NextExpression() {
 		expr := parser.Expression()
@@ -92,23 +112,81 @@ func stripSavedLaunchDefaults(src []byte) ([]byte, error) {
 		keys := expr.Key()
 		keys.Next()
 		key := keys.Node()
-		start := key.Raw.Offset
 		name := string(key.Data)
 		if keys.Next() || (name != "model" && name != "model_reasoning_effort") {
 			continue
 		}
 		value := expr.Value()
 		if value.Kind != unstable.String {
-			return nil, errors.New("Codex のモデル設定が文字列ではありません (Codex model defaults must be strings)")
+			return errors.New("Codex のモデル設定が文字列ではありません (Codex model defaults must be strings)")
 		}
-		out = append(out, src[next:start]...)
-		next = value.Raw.Offset + value.Raw.Length
+		fn(name, key.Raw.Offset, value)
 	}
 	if parser.Error() != nil {
-		return nil, errors.New("Codex の設定を TOML として読み取れませんでした (Could not parse Codex config as TOML)")
+		return errors.New("Codex の設定を TOML として読み取れませんでした (Could not parse Codex config as TOML)")
 	}
-	if next == 0 {
-		return src, nil
+	return nil
+}
+
+// SavedLaunchDefaults is what a fresh launch left on Default inherits from Codex's user config:
+// with no model in thread/start or -m, Codex takes these root keys before its catalog
+// recommendation. Both are "" when the file or the key is absent. Only the user layer is read: a
+// trusted project's .codex/config.toml can pin a model too, but which one applies depends on the
+// launch directory, which the launch dialog does not know yet.
+//
+// The whole document is decoded, not walked like stripSavedLaunchDefaults does: the streaming
+// parser accepts a repeated key or a value redefined as a table, which Codex refuses, and naming
+// a model from such a file would describe a launch that cannot happen.
+func SavedLaunchDefaults() (model, effort string, err error) {
+	b, err := os.ReadFile(codexConfigPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "", nil
 	}
-	return append(out, src[next:]...), nil
+	if err != nil {
+		return "", "", err
+	}
+	var doc map[string]any
+	if toml.Unmarshal(b, &doc) != nil {
+		return "", "", errors.New("Codex の設定を TOML として読み取れませんでした (Could not parse Codex config as TOML)")
+	}
+	str := func(key string) (string, error) {
+		v, ok := doc[key]
+		if !ok {
+			return "", nil
+		}
+		s, isString := v.(string)
+		if !isString {
+			return "", errors.New("Codex のモデル設定が文字列ではありません (Codex model defaults must be strings)")
+		}
+		return s, nil
+	}
+	if model, err = str("model"); err != nil {
+		return "", "", err
+	}
+	if effort, err = str("model_reasoning_effort"); err != nil {
+		return "", "", err
+	}
+	return model, effort, nil
+}
+
+// launchDefaultsBody is GET /codex/launch-defaults: what Codex's user config holds for a new
+// session left on Default, so the launch dialog can name it before the launch rather than the
+// first reply revealing it. Remembered is the saved preference; when false the next fresh launch
+// clears both keys first (prepareFreshLaunch). The values are reported either way: the Console
+// decides with its own current setting, which its debounced save may not have delivered yet.
+type launchDefaultsBody struct {
+	Model      string `json:"model"`
+	Effort     string `json:"effort"`
+	Remembered bool   `json:"remembered"`
+}
+
+// HandleLaunchDefaultsGet answers GET /codex/launch-defaults. It reads the file on every call: a
+// Terminal model picker can save a new choice at any moment, and the read is a few KB.
+func HandleLaunchDefaultsGet(w http.ResponseWriter, _ *http.Request) {
+	model, effort, err := SavedLaunchDefaults()
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, launchDefaultsBody{Model: model, Effort: effort, Remembered: RememberLaunchDefaults()})
 }

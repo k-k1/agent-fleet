@@ -67,6 +67,7 @@ import { PromptTemplateButton, PromptTemplatePopover } from "./PromptTemplatePic
 import { bitbucketPending, warningText } from "./branchRule.ts";
 import type { BranchItem } from "./branchRule.ts";
 import { ClaudeExpiredHint, claudeExpiredShows } from "./ClaudeExpiredHint.tsx";
+import { CodexSavedDefaultHint } from "./CodexSavedDefaultHint.tsx";
 import { fetchMemoAttachments, stashLaunchDraft } from "../memo/launchStash.ts";
 import type { MemoAttachment } from "../../types/memo.ts";
 import type { SharedDraft } from "./hubDraft.ts";
@@ -1336,6 +1337,9 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
         </span>
       )}
       <ClaudeExpiredHint kind={kind} expired={claudeLoginGone} />
+      {agentOf(kind).savedLaunchDefaults && hasModel && !onBedrock && (
+        <CodexSavedDefaultHint kind={kind} model={model} effort={hasEffort ? resolveEffortOverride(kind, effort, defaults.effort) : ""} />
+      )}
     </>
   );
   const agentBlock = (

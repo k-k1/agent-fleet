@@ -562,6 +562,7 @@ func buildMux() *http.ServeMux {
 	// Every chip above (and agy's) in one response, for the WS bar's single poll (#3127).
 	mux.HandleFunc("GET /usage/all", usageall.Handle)
 	mux.HandleFunc("GET /codex/settings", codex.HandleSettingsGet)
+	mux.HandleFunc("GET /codex/launch-defaults", codex.HandleLaunchDefaultsGet)
 	mux.HandleFunc("PUT /codex/settings", codex.HandleSettingsPut)
 	// codex / opencode rtk toggle (durable pref → on-disk artifacts) — Console.
 	mux.HandleFunc("GET /agents/rtk", handleAgentRTKGet)
