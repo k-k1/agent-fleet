@@ -1,6 +1,6 @@
 module github.com/k-k1/agent-fleet/control-plane
 
-go 1.27.0
+go 1.27.4
 
 require (
 	cloud.google.com/go/storage v1.70.0
