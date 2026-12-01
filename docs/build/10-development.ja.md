@@ -51,8 +51,9 @@ CLI は通常 §10.2.2 が自動で開く版上げ PR で上がる。下の手�
 
 1. **latest を確かめる。** `deploy/local/cli-drift-check.sh [cli]` が、全エージェント CLI と
    `rtk` についてピンと公開 latest を並べて出す（CI と同じ取得元を読む）。gh はその releases
-   ページ。Go は `workspace/agent/go.mod` の `go` ディレクティブと歩調を合わせる（go.mod を
-   上げないなら据え置く）。
+   ページ。Go は `workspace/Dockerfile`・`control-plane/Dockerfile`・`deploy/release/native/Dockerfile.afcp` の
+   `GO_VERSION` と、全 `go.mod` の `go` ディレクティブ（`git grep -n -E '^go 1\.'`。`liveproject` の
+   testdata は対象外）をまとめて上げる。全部を上げないなら据え置く。
 2. **ビルド引数を書き換える**（`workspace/Dockerfile`）。バイナリで配られる CLI（agy・cursor・
    kiro・muse）はアーキテクチャ別の sha256 もピンしている。取り方は各引数の上のコメントにある。
    引数の変更は確実にキャッシュを破るので `--no-cache` は不要。

@@ -21,7 +21,7 @@ report() { rc=0; python3 -I "$REPORT" --release 9.9.9 --out "$WORK/body.md" "$@"
 has() { grep -qF -- "$1" "$WORK/body.md" || fail "body lacks: $1"; }
 hasnt() { ! grep -qF -- "$1" "$WORK/body.md" || fail "body must not contain: $1"; }
 
-# 1. Trivy: only HIGH/CRITICAL with a fixed version; OS and own-Go stdlib rebuild, a baked tool's bumps.
+# 1. Trivy: only HIGH/CRITICAL with a fixed version; OS packages rebuild; Go stdlib (pinned GO_VERSION) and a baked tool's findings bump.
 report --trivy "image=$FX/trivy-findings.json" --pinned-dockerfile "$FX/Dockerfile.pins"
 [ "$rc" = 0 ] || fail "1: rc=$rc"
 [ "$(cat "$WORK/out")" = "fixable=5" ] || fail "1: expected fixable=5"
@@ -31,18 +31,18 @@ grep -F "CVE-2099-0002" "$WORK/body.md" | grep -qF "| rebuild |" || fail "1: unp
 has "CVE-2099-0001"; has "CVE-2099-0002"
 hasnt "CVE-2099-0003"   # no fix available
 hasnt "CVE-2099-0004"   # MEDIUM
-grep -F "CVE-2099-0005" "$WORK/body.md" | grep -qF "| rebuild |" || fail "1: own-binary stdlib should be rebuild"
+grep -F "CVE-2099-0005" "$WORK/body.md" | grep -qF "| bump |" || fail "1: own-binary stdlib should be bump (GO_VERSION is pinned)"
 grep -F "CVE-2099-0006" "$WORK/body.md" | grep -qF "| bump |" || fail "1: third-party tool stdlib should be bump"
-has "**3** can be cured by rebuilding with current Debian archive fixes, a refreshed base image, or Go toolchain"
+has "**2** can be cured by rebuilding with current Debian archive fixes or a refreshed base image"
 
 # 2. Table cells cannot be broken by scanner text (the title is not rendered at all).
 hasnt "a | b"
 
-# 3. govulncheck: fixed findings only, de-duplicated, CVE alias shown, stdlib = rebuild.
+# 3. govulncheck: fixed findings only, de-duplicated, CVE alias shown, stdlib = bump.
 report --govulncheck "bin=$FX/govuln-findings.json"
 [ "$rc" = 0 ] && [ "$(cat "$WORK/out")" = "fixable=2" ] || fail "3: expected fixable=2"
 has "GO-2099-0001 (CVE-2099-1001)"; hasnt "GO-2099-0003"
-grep -F "GO-2099-0002" "$WORK/body.md" | grep -qF "| rebuild |" || fail "3: stdlib should be rebuild"
+grep -F "GO-2099-0002" "$WORK/body.md" | grep -qF "| bump |" || fail "3: stdlib should be bump (GO_VERSION is pinned)"
 
 # 4. Clean inputs: fixable=0, and the body says so.
 report --trivy "image=$FX/trivy-clean.json" --govulncheck "bin=$FX/govuln-clean.json"

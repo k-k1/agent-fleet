@@ -8,7 +8,7 @@ source_of_truth: ".github/workflows/image-vuln-scan.yml, deploy/local/vuln-scan-
 English | [日本語](94-patch-release.ja.md)
 
 The shipped images build from floating base tags (`debian:trixie-slim`, `node:22-trixie-slim`)
-and a Go build stage pinned to an exact patch (`golang:1.27.4-trixie`, from `GO_VERSION`), and a Go binary only gets a newer standard library when it is rebuilt with a newer pin. A release therefore carries what was current on its build day, and
+and a Go build stage pinned to an exact patch (`golang:${GO_VERSION}-trixie`), and a Go binary only gets a newer standard library when it is rebuilt with a newer pin. A release therefore carries what was current on its build day, and
 nothing moves until the next release. Hosts are covered elsewhere (Fargate, SSM-resolved AMIs).
 This chapter covers the images: how a missing fix is **detected**, and the cheap path from the
 detection to a **patch release**. Scheduled patch releases are not adopted; the maintainer
@@ -115,7 +115,7 @@ git grep -n -e 'apt-get update' -e 'apt-get upgrade' HEAD -- workspace/Dockerfil
 # 3) the release notes, as for any release (deploy/release/notes/README.md): 0.40.1.md and
 #    0.40.1.ja.md, a SUMMARY.md / SUMMARY.ja.md section, a `pending` row at the end of
 #    index.tsv, then deploy/release/gen-changelog.sh. The notes say what the user gets:
-#    "Updated base images and the Go toolchain to pick up security fixes. Nothing to do."
+#    "Updated base images to pick up security fixes. Nothing to do."
 git commit -m "docs(release): draft 0.40.1 notes, ledger row and SUMMARY"
 git push origin release/0.40.1
 

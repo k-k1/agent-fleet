@@ -8,7 +8,7 @@ source_of_truth: ".github/workflows/image-vuln-scan.yml、deploy/local/vuln-scan
 [English](94-patch-release.md) | 日本語
 
 配布イメージは浮動ベースタグ（`debian:trixie-slim`・`node:22-trixie-slim`）と、パッチ版まで固定した Go のビルド段
-（`golang:1.27.4-trixie`。`GO_VERSION`）からビルドされ、Go のバイナリは新しいピンで再ビルドされるまで新しい標準ライブラリを取り込まない。
+（`golang:${GO_VERSION}-trixie`）からビルドされ、Go のバイナリは新しいピンで再ビルドされるまで新しい標準ライブラリを取り込まない。
 そのためリリースにはビルド当日の状態が入り、次のリリースまで何も動かない。ホスト側は別の仕組み
 （Fargate・SSM 解決の AMI）で足りている。本書はイメージ側、つまり未適用の修正を**検知**する方法と、
 検知から**パッチリリース**までの安い経路を扱う。定期的なパッチリリースは採用していない。出すかどうかは
@@ -107,7 +107,7 @@ git grep -n -e 'apt-get update' -e 'apt-get upgrade' HEAD -- workspace/Dockerfil
 # 3) リリースノートは通常どおり（deploy/release/notes/README.md）: 0.40.1.md と 0.40.1.ja.md、
 #    SUMMARY.md / SUMMARY.ja.md の節、index.tsv 末尾に `pending` 行、deploy/release/gen-changelog.sh。
 #    ノートは利用者に何が届くかだけ書く:
-#    「ベースイメージと Go toolchain を更新し、セキュリティ修正を取り込みました。対応は不要です。」
+#    「ベースイメージを更新し、セキュリティ修正を取り込みました。対応は不要です。」
 git commit -m "docs(release): draft 0.40.1 notes, ledger row and SUMMARY"
 git push origin release/0.40.1
 

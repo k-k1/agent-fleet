@@ -257,8 +257,9 @@ RUN apt-get update \
 # image; arch auto-detected). Pure-Go builds work as-is; cgo / node-gyp / native
 # Python wheels use the C toolchain (build-essential) installed above. `go install`
 # binaries and the module cache land under ~/go (home volume → persist). Keep
-# GO_VERSION in step with every go.mod `go` directive, the golang: build images (control-plane/Dockerfile,
-# deploy/release/native/Dockerfile.afcp) and image-vuln-scan; bump all of them together to upgrade.
+# GO_VERSION in step with every go.mod `go` directive and the golang: build images (control-plane/Dockerfile,
+# deploy/release/native/Dockerfile.afcp); bump all of them together to upgrade (image-vuln-scan follows
+# control-plane/go.mod by itself).
 ARG GO_VERSION
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
