@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -31,31 +34,49 @@ const (
 	homeActionRemounted     = "remounted"
 	homeActionRemountFailed = "remount_failed"
 
-	// ec2TagHomeRemount on a home volume is `<RFC 3339 time>/<ok|failed>`: the last re-mount
-	// any replica sent. It is what keeps two replicas, or one restarted, from acting on the
-	// same failed start twice: only a start that failed after it asks again.
+	// homeRemountHandled names, in cp_counter, one failed task the re-mount acted on: the
+	// first replica to bump it owns that failure, so no failed start is acted on twice. A
+	// counter rather than a volume tag because EC2 tags are eventually consistent, and a
+	// replica that takes the lock right after another wrote one can still read the old value.
+	homeRemountHandled = "ec2-home-remount/"
+
+	// ec2TagHomeRemount on a home volume is `<RFC 3339 nano time>/<ok|failed>/<attach time,
+	// unix seconds>`: the last re-mount sent to that attachment. It only paces retries after a
+	// failure (homeRemountBackoff); a stale read costs one early retry, never a duplicate.
 	ec2TagHomeRemount  = "af-home-remount"
 	homeRemountOK      = "ok"
 	homeRemountFailed  = "failed"
-	homeRemountBackoff = 15 * time.Minute // after a failed re-mount, before the next one
+	homeRemountBackoff = 15 * time.Minute
 
-	// homeRemountBudget bounds one slot's re-mount (the attachment wait, the lock, the EFS
-	// and home mounts), and homeRemountPassBudget the whole stage: it runs last in the sweep
-	// and must not hold the next pass back behind slots whose SSM agent is silent.
+	// homeRemountBudget bounds one slot's re-mount (the attachment wait, the locks, the
+	// check and the mounts), and homeRemountPassBudget the whole stage: it runs last in the
+	// sweep and must not hold the next pass back behind slots whose SSM agent is silent.
 	homeRemountBudget     = 3 * time.Minute
 	homeRemountPassBudget = 5 * time.Minute
-	// homeRemountAuditBudget bounds the report of a re-mount that was sent, on a context of
-	// its own: the pass's may have run out by then, and the attempt must still be recorded.
-	homeRemountAuditBudget = 15 * time.Second
+	// homeRemountRecordBudget bounds the volume tag and the audit of an attempt, each on a
+	// context of its own: the attempt's may have run out, and the attempt must be recorded.
+	homeRemountRecordBudget = 15 * time.Second
+
+	// homeMountedMarker is what the check command prints when the home is mounted already.
+	homeMountedMarker = "af-home-already-mounted"
 )
 
-// errRemountNotWanted is a re-mount that the check under the mount lock called off: a Stop,
-// a Start, a release or a rescue moved since the decision, or a read failed.
+// errRemountNotWanted is a re-mount that the check under the locks called off: a Stop, a
+// Start, a release or a rescue moved since the decision, another replica took the failure,
+// or a read failed.
 var errRemountNotWanted = errors.New("the re-mount is no longer wanted")
+
+// errHomeAlreadyMounted is a slot that answered that the home is mounted: the failure the
+// decision rested on was not (or is no longer) an unmounted home.
+var errHomeAlreadyMounted = errors.New("the home is already mounted on the slot")
+
+// homeRemountSeen stands in for homeRemountHandled where there is no store (one process).
+var homeRemountSeen sync.Map // failed task ARN -> struct{}
 
 // sweepUnmountedHomes walks the homes that are attached to a slot with no live claim (a
 // Start in flight mounts the home itself) and re-mounts the ones whose task failed to start
-// because the home was not mounted.
+// because the home was not mounted. The candidates are taken in random order, so a slot that
+// uses up the budget every pass does not keep the ones behind it waiting.
 func (f *ecsEC2Factory) sweepUnmountedHomes(ctx context.Context, homes []ec2types.Volume) {
 	ctx, cancel := context.WithTimeout(ctx, homeRemountPassBudget)
 	defer cancel()
@@ -76,6 +97,7 @@ func (f *ecsEC2Factory) sweepUnmountedHomes(ctx context.Context, homes []ec2type
 		}
 		byInstance[inst] = vol
 	}
+	rand.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
 	for _, chunk := range chunkStrings(ids, 100) {
 		out, err := f.ec2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{
 			Filters: []ec2types.Filter{
@@ -116,16 +138,16 @@ func remountableSlot(inst *ec2types.Instance) bool {
 }
 
 // remountIfUnmounted re-mounts vol on slot when the newest failed start of its service, on
-// this slot and under the service's current task definition, names the home's bind source and
-// happened after the home was attached and after the last re-mount. A read that fails is not
-// an answer and does nothing.
+// this slot and under the service's current task definition, failed because the home's bind
+// source could not be created, after the home was attached, and no replica has acted on that
+// failure yet. A read that fails is not an answer and does nothing.
 func (f *ecsEC2Factory) remountIfUnmounted(ctx context.Context, slot string, vol *ec2types.Volume) {
 	rt := f.runtimeForVolume(vol)
 	if rt == nil {
 		return
 	}
-	// Read before anything else, so that a Start landing while the rest is read is seen as a
-	// moved count under the lock.
+	// Read before anything else, so that a Start or Stop landing while the rest is read is
+	// seen as a moved count under the locks.
 	gen, err := rt.startGenNow(ctx)
 	if err != nil {
 		return
@@ -135,20 +157,14 @@ func (f *ecsEC2Factory) remountIfUnmounted(ctx context.Context, slot string, vol
 		return // a stopped workspace has no task to start; Start mounts the home again
 	}
 	attachedAt := aws.ToTime(attachment(vol).AttachTime)
-	after := attachedAt
-	if at, state, ok := parseHomeRemount(ec2TagValue(vol.Tags, ec2TagHomeRemount)); ok {
-		if state == homeRemountFailed && time.Since(at) < homeRemountBackoff {
-			return
-		}
-		if at.After(after) {
-			after = at
-		}
+	if remountBackingOff(vol, attachedAt) {
+		return
 	}
 	tasks, ok := f.serviceTasks(ctx, rt.base.name)
 	if !ok {
 		return
 	}
-	failed, reason := unmountedHomeFailure(tasks, rt.homeMountPoint()+"/dev", after)
+	failed, reason := unmountedHomeFailure(tasks, rt.homeMountPoint()+"/dev", attachedAt)
 	if failed == nil {
 		return
 	}
@@ -161,7 +177,11 @@ func (f *ecsEC2Factory) remountIfUnmounted(ctx context.Context, slot string, vol
 		slots[aws.ToString(failed.ContainerInstanceArn)] != slot {
 		return
 	}
-	prep, err := rt.efsAccessPointsOf(ctx, taskDef)
+	failedTask := aws.ToString(failed.TaskArn)
+	if handled, err := rt.remountHandled(ctx, failedTask); err != nil || handled {
+		return
+	}
+	cmds, err := rt.remountCommands(ctx, taskDef, vol)
 	if err != nil {
 		log.Printf("ecs-ec2 sweep: not re-mounting the home of %s on slot %s: %v", rt.base.name, slot, err)
 		return
@@ -173,16 +193,20 @@ func (f *ecsEC2Factory) remountIfUnmounted(ctx context.Context, slot string, vol
 	defer cancel()
 	ev := SlotWedged{Slot: slot, Volume: aws.ToString(vol.VolumeId), Since: time.Now(), Signal: homeSignalNotMounted,
 		MembershipID: ec2TagValue(vol.Tags, EC2TagMembership), Workspace: rt.base.name}
-	sent, err := rt.remountHome(rctx, ec2Placement{volumeID: ev.Volume, instanceID: slot}, prep, homeRemountWant{
-		gen: gen, attachedAt: attachedAt, failedAt: aws.ToTime(failed.StoppedAt),
+	sent, err := rt.remountHome(rctx, ec2Placement{volumeID: ev.Volume, instanceID: slot}, cmds, homeRemountWant{
+		gen: gen, attachedAt: attachedAt, failedTask: failedTask,
 	})
-	if !sent {
+	switch {
+	case errors.Is(err, errHomeAlreadyMounted):
+		log.Printf("ecs-ec2 sweep: the home of %s is mounted on slot %s already; nothing to re-mount", rt.base.name, slot)
+		return
+	case !sent:
 		if err != nil {
 			log.Printf("ecs-ec2 sweep: re-mount of the home of %s on slot %s not sent: %v", rt.base.name, slot, err)
 		}
 		return
 	}
-	actx, acancel := context.WithTimeout(context.WithoutCancel(ctx), homeRemountAuditBudget)
+	actx, acancel := context.WithTimeout(context.WithoutCancel(ctx), homeRemountRecordBudget)
 	defer acancel()
 	if err != nil {
 		ev.Reason = clipMiddle(err.Error(), 300)
@@ -194,71 +218,168 @@ func (f *ecsEC2Factory) remountIfUnmounted(ctx context.Context, slot string, vol
 	f.reportWedged(actx, ev, homeActionRemounted)
 }
 
-// homeRemountWant is what the decision to re-mount rested on, re-checked under the lock.
+// remountBackingOff reports whether the last re-mount of this very attachment failed less
+// than homeRemountBackoff ago. A failure recorded against an earlier attachment (the home
+// has moved since, or was detached and attached again) does not hold a new one back.
+func remountBackingOff(vol *ec2types.Volume, attachedAt time.Time) bool {
+	at, state, attach, ok := parseHomeRemount(ec2TagValue(vol.Tags, ec2TagHomeRemount))
+	return ok && state == homeRemountFailed && attach == attachedAt.Unix() && time.Since(at) < homeRemountBackoff
+}
+
+// remountHandled reports whether some replica has already acted on the failed task.
+func (e *ecsEC2Runtime) remountHandled(ctx context.Context, failedTask string) (bool, error) {
+	if e.leases == nil {
+		_, seen := homeRemountSeen.Load(failedTask)
+		return seen, nil
+	}
+	n, err := e.leases.CPCounter(ctx, homeRemountHandled+failedTask)
+	return n > 0, err
+}
+
+// takeRemount claims the failed task for this attempt: true for the first caller only.
+func (e *ecsEC2Runtime) takeRemount(ctx context.Context, failedTask string) (bool, error) {
+	if e.leases == nil {
+		_, seen := homeRemountSeen.LoadOrStore(failedTask, struct{}{})
+		return !seen, nil
+	}
+	n, err := e.leases.BumpCPCounter(ctx, homeRemountHandled+failedTask)
+	return err == nil && n == 1, err
+}
+
+// homeRemountCmds are the scripts of one re-mount, built before anything is sent so that a
+// value no script can carry stops it with nothing sent.
+type homeRemountCmds struct {
+	check, efs, home string
+}
+
+func (e *ecsEC2Runtime) remountCommands(ctx context.Context, taskDef string, vol *ec2types.Volume) (homeRemountCmds, error) {
+	mp := e.homeMountPoint()
+	if !safeHomeMountPoint.MatchString(mp) {
+		return homeRemountCmds{}, fmt.Errorf("mountpoint %q is not one this script can carry", mp)
+	}
+	c := homeRemountCmds{
+		check: homeMountVars(mp, slotMountInfo, slotSysBlock) +
+			`if awk -v m="$MP" '$5 == m { found = 1 } END { exit !found }' "$MOUNTINFO"; then echo "` + homeMountedMarker + `" >&2; exit 1; fi`,
+		home: homeMountCommand(aws.ToString(vol.VolumeId), mp, slotMountInfo, slotSysBlock),
+	}
+	prep, err := e.efsAccessPointsOf(ctx, taskDef)
+	if err != nil {
+		return c, err
+	}
+	if prep.claudeAP != "" || prep.keepAP != "" {
+		if c.efs, err = efsMountCommand(e.base.cfg.efsFileSystem, []string{prep.claudeAP, prep.keepAP}, e.efsMountDir(), slotMountInfo); err != nil {
+			return c, err
+		}
+	}
+	return c, nil
+}
+
+// homeRemountWant is what the decision to re-mount rested on, re-checked under the locks.
 type homeRemountWant struct {
 	gen        int64     // the Start count read before the decision
 	attachedAt time.Time // the attachment the failure was read against
-	failedAt   time.Time // when the failed start stopped
+	failedTask string    // the failed start acted on
 }
 
-// remountHome sends the mounts a Start sends, the member's EFS access points first and the
-// home last: the home's bind source is what the guard holds back, so until it is mounted ECS
-// cannot start a task that would bind the bare EFS directories on the root disk (a bind
-// mount does not see a mount made on the host after the container started). If the EFS
-// mounts fail the home is not mounted, and the next start fails the same way.
+// remountHome sends the re-mount: a check that the home is in fact not mounted, the member's
+// EFS access points, and the home last. The home's bind source is what the guard holds back,
+// so until it is mounted ECS cannot start a task that would bind the bare EFS directories on
+// the root disk (a bind mount does not see a mount made on the host after the container
+// started); if the EFS mounts fail the home is not mounted, and the next start fails the
+// same way.
 //
-// Everything runs under homeLockMount, after remountStillWanted. sent reports whether any
-// command went to the slot; only then is the attempt recorded on the volume (under the same
-// lock, so another replica waiting for it sees the record) and reported. Nothing is
-// quarantined: the slot was working until it rebooted.
-func (e *ecsEC2Runtime) remountHome(ctx context.Context, p ec2Placement, prep ec2Prep, want homeRemountWant) (sent bool, err error) {
+// It holds homeLockMount and, inside it, homeLockClaim, the order the rescues take them in,
+// from the re-check through the last command. The mount lock keeps a release's umount and
+// detach out; the claim lock keeps a Start's or Stop's count and a rescue's marker from
+// moving between the re-check and a send, so a rescue that lists the slot's commands sees
+// every one this sends. A Start or Stop waits for it, at most homeRemountBudget.
+//
+// sent reports whether a command went to the slot; only then is the attempt recorded on the
+// volume and reported. Nothing is quarantined: the slot was working until it rebooted.
+func (e *ecsEC2Runtime) remountHome(ctx context.Context, p ec2Placement, cmds homeRemountCmds, want homeRemountWant) (sent bool, err error) {
 	if err := e.waitHomeAttached(ctx, p); err != nil {
 		return false, err
 	}
-	lctx, unlock, err := e.lockHome(ctx, homeLockMount)
+	mctx, unlockMount, err := e.lockHome(ctx, homeLockMount)
 	if err != nil {
 		return false, err
 	}
-	defer unlock()
-	if err := e.remountStillWanted(lctx, p, want); err != nil {
+	defer unlockMount()
+	cctx, unlockClaim, err := e.lockHome(mctx, homeLockClaim)
+	if err != nil {
 		return false, err
 	}
-	sent = true
-	err = e.remountHomeLocked(lctx, p, prep)
+	defer unlockClaim()
+	mg, cg := homeGuardOf(mctx), homeGuardOf(cctx)
+	held := func() error {
+		if err := mg.check(); err != nil {
+			return err
+		}
+		return cg.check()
+	}
+	if err := e.remountStillWanted(cctx, p, want); err != nil {
+		return false, err
+	}
+	if err := held(); err != nil {
+		return false, err
+	}
+	if took, err := e.takeRemount(cctx, want.failedTask); err != nil || !took {
+		return false, fmt.Errorf("%w: another replica took this failure (or the count failed: %v)", errRemountNotWanted, err)
+	}
+	if err := held(); err != nil {
+		return false, err
+	}
+	if err := cg.outcome(e.runOnSlot(cctx, p.instanceID, cmds.check)); err != nil {
+		if strings.Contains(err.Error(), homeMountedMarker) {
+			return false, errHomeAlreadyMounted
+		}
+		return e.recordRemount(cctx, p, want, fmt.Errorf("check the home's mount: %w", err))
+	}
+	if cmds.efs != "" {
+		if err := held(); err != nil {
+			return e.recordRemount(cctx, p, want, err)
+		}
+		if err := cg.outcome(e.runOnSlot(cctx, p.instanceID, cmds.efs)); err != nil {
+			return e.recordRemount(cctx, p, want, fmt.Errorf("mount the EFS access points: %w", err))
+		}
+	}
+	if err := held(); err != nil {
+		return e.recordRemount(cctx, p, want, err)
+	}
+	err = cg.outcome(e.runOnSlot(cctx, p.instanceID, cmds.home))
+	if err != nil {
+		err = fmt.Errorf("mount the home: %w", err)
+	}
+	return e.recordRemount(cctx, p, want, err)
+}
+
+// recordRemount writes the attempt's outcome on the volume, on a short context of its own
+// (the attempt's may have run out) and only while both locks still hold. It returns sent =
+// true and the attempt's error.
+func (e *ecsEC2Runtime) recordRemount(lctx context.Context, p ec2Placement, want homeRemountWant, attempt error) (bool, error) {
 	state := homeRemountOK
-	if err != nil {
+	if attempt != nil {
 		state = homeRemountFailed
 	}
-	if _, terr := e.ec2.CreateTags(lctx, &ec2.CreateTagsInput{
+	if err := homeGuardOf(lctx).check(); err != nil {
+		log.Printf("ecs-ec2: not recording the re-mount of %s on %s, its lock lapsed: %v", p.volumeID, p.instanceID, err)
+		return true, attempt
+	}
+	tctx, cancel := context.WithTimeout(context.WithoutCancel(lctx), homeRemountRecordBudget)
+	defer cancel()
+	value := e.now().UTC().Format(time.RFC3339Nano) + "/" + state + "/" + strconv.FormatInt(want.attachedAt.Unix(), 10)
+	if _, err := e.ec2.CreateTags(tctx, &ec2.CreateTagsInput{
 		Resources: []string{p.volumeID},
-		Tags: []ec2types.Tag{{Key: aws.String(ec2TagHomeRemount),
-			Value: aws.String(e.now().UTC().Format(time.RFC3339) + "/" + state)}},
-	}); terr != nil {
-		log.Printf("ecs-ec2: recording the re-mount of %s on %s failed (a later pass may send it again): %v", p.volumeID, p.instanceID, terr)
+		Tags:      []ec2types.Tag{{Key: aws.String(ec2TagHomeRemount), Value: aws.String(value)}},
+	}); err != nil {
+		log.Printf("ecs-ec2: recording the re-mount of %s on %s failed (only the retry pace is lost): %v", p.volumeID, p.instanceID, err)
 	}
-	return sent, err
+	return true, attempt
 }
 
-func (e *ecsEC2Runtime) remountHomeLocked(lctx context.Context, p ec2Placement, prep ec2Prep) error {
-	g := homeGuardOf(lctx)
-	if prep.claudeAP != "" || prep.keepAP != "" {
-		cmd, err := efsMountCommand(e.base.cfg.efsFileSystem, []string{prep.claudeAP, prep.keepAP}, e.efsMountDir(), slotMountInfo)
-		if err != nil {
-			return fmt.Errorf("mount the EFS access points: %w", err)
-		}
-		if err := g.outcome(e.runOnSlot(lctx, p.instanceID, cmd)); err != nil {
-			return fmt.Errorf("mount the EFS access points: %w", err)
-		}
-	}
-	if err := g.outcome(e.runOnSlot(lctx, p.instanceID, homeMountCommand(p.volumeID, e.homeMountPoint(), slotMountInfo, slotSysBlock))); err != nil {
-		return fmt.Errorf("mount the home: %w", err)
-	}
-	return nil
-}
-
-// remountStillWanted re-reads, under homeLockMount, everything the decision rested on. Unlike
+// remountStillWanted re-reads, under both locks, everything the decision rested on. Unlike
 // homeStillOn an unreadable answer is "no": this mount is optional, and sending it into a
-// release that is between its umount and its detach is what the lock exists to prevent.
+// release that is between its umount and its detach is what the locks exist to prevent.
 func (e *ecsEC2Runtime) remountStillWanted(lctx context.Context, p ec2Placement, want homeRemountWant) error {
 	notWanted := func(why string, args ...any) error {
 		return fmt.Errorf("%w: %s", errRemountNotWanted, fmt.Sprintf(why, args...))
@@ -278,8 +399,11 @@ func (e *ecsEC2Runtime) remountStillWanted(lctx context.Context, p ec2Placement,
 	if e.claimLive(vol) {
 		return notWanted("a Start holds the claim")
 	}
-	if at, _, ok := parseHomeRemount(ec2TagValue(vol.Tags, ec2TagHomeRemount)); ok && !at.Before(want.failedAt) {
-		return notWanted("a re-mount was already sent for this failure")
+	if remountBackingOff(vol, want.attachedAt) {
+		return notWanted("a re-mount of this attachment failed less than %s ago", homeRemountBackoff)
+	}
+	if handled, err := e.remountHandled(lctx, want.failedTask); err != nil || handled {
+		return notWanted("the failure was taken already (or the count could not be read: %v)", err)
 	}
 	s, ok, err := e.base.describeService(lctx)
 	if err != nil || !ok || s.DesiredCount < 1 {
@@ -290,19 +414,23 @@ func (e *ecsEC2Runtime) remountStillWanted(lctx context.Context, p ec2Placement,
 		!remountableSlot(&out.Reservations[0].Instances[0]) {
 		return notWanted("%s is no longer a running slot free of a rescue (or could not be read: %v)", p.instanceID, err)
 	}
-	return homeGuardOf(lctx).check()
+	return nil
 }
 
-func parseHomeRemount(v string) (time.Time, string, bool) {
-	ts, state, ok := strings.Cut(v, "/")
-	if !ok {
-		return time.Time{}, "", false
+func parseHomeRemount(v string) (at time.Time, state string, attach int64, ok bool) {
+	parts := strings.Split(v, "/")
+	if len(parts) != 3 {
+		return time.Time{}, "", 0, false
 	}
-	at, err := time.Parse(time.RFC3339, ts)
+	at, err := time.Parse(time.RFC3339Nano, parts[0])
 	if err != nil {
-		return time.Time{}, "", false
+		return time.Time{}, "", 0, false
 	}
-	return at, state, true
+	attach, err = strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		return time.Time{}, "", 0, false
+	}
+	return at, parts[1], attach, true
 }
 
 // efsAccessPointsOf reads the access points a task definition binds from the slot, by the
@@ -336,10 +464,11 @@ func (e *ecsEC2Runtime) efsAccessPointsOf(ctx context.Context, taskDef string) (
 }
 
 // unmountedHomeFailure returns the newest task that stopped after `after` and the reason it
-// gave, when that reason names bindSource: the start Docker refused because the guarded,
-// unmounted mountpoint would not let it create the bind source. A newer task that stopped
-// for another reason, or one that is running, means the home is not the problem (any more),
-// and the answer is nil.
+// gave, when that reason is Docker failing to create, or finding missing, bindSource: the
+// start the guarded, unmounted mountpoint refused. Another error that merely mentions the
+// path (a mount type mismatch inside the container) does not count. A newer task that
+// stopped for another reason, or one that is running, means the home is not the problem
+// (any more), and the answer is nil.
 func unmountedHomeFailure(tasks []ecstypes.Task, bindSource string, after time.Time) (*ecstypes.Task, string) {
 	var newest *ecstypes.Task
 	for i := range tasks {
@@ -366,9 +495,17 @@ func unmountedHomeFailure(tasks []ecstypes.Task, bindSource string, after time.T
 		reasons = append(reasons, aws.ToString(c.Reason))
 	}
 	for _, r := range reasons {
-		if strings.Contains(r, bindSource) {
+		if bindSourceMissing(r, bindSource) {
 			return newest, r
 		}
 	}
 	return nil, ""
+}
+
+// bindSourceMissing matches Docker's two shapes of a bind source it could not have: the
+// legacy Binds path ("error while creating mount source path '<p>': mkdir <p>: ...", what
+// the ECS agent uses) and the Mounts API ("bind source path does not exist: <p>").
+func bindSourceMissing(reason, bindSource string) bool {
+	return strings.Contains(reason, "mkdir "+bindSource+":") ||
+		strings.Contains(reason, "bind source path does not exist: "+bindSource)
 }

@@ -171,10 +171,29 @@ func TestHomeMountScriptGuardsTheBareMountpoint(t *testing.T) {
 		t.Fatalf("ok=%v calls=%q", ok, calls)
 	}
 	g := w.homeDir()
-	if !equalCalls(w.guardCalls(), "chattr -i "+g, "chattr +i "+g) {
+	if !equalCalls(w.guardCalls(), "chattr -i "+g, "chattr +i "+g, "chattr +i "+g) {
 		t.Fatalf("guard calls = %q", w.guardCalls())
 	}
 	assertGuarded(t, g)
+}
+
+// The re-mount after a reboot finds the mountpoint guarded and bare, while ECS keeps
+// retrying the task: the guard must not be lifted even for a moment.
+func TestHomeMountScriptNeverUnguardsAGuardedBarePath(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.mounts(miRoot)
+	if err := os.MkdirAll(w.homeDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	w.write(filepath.Join("root", "af-home", "M-1.immutable"), "")
+	if _, ok := w.run(w.mountCommand()); !ok {
+		t.Fatal("mount failed")
+	}
+	if g := w.guardCalls(); !equalCalls(g, "chattr +i "+w.homeDir()) {
+		t.Fatalf("guard calls = %q, want only the flag set again", g)
+	}
+	assertGuarded(t, w.homeDir())
 }
 
 // A dev/ with something in it (a hand, a start that ran as root) cannot be removed, and a

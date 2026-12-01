@@ -330,6 +330,8 @@ INVENTORY = [
         on_existing("ec2:CreateTags", "snapshot", HIBERNATED, {"af-home-wipe-clean": T})]),
     ("internal/runtime/runtime_ecs_ec2_home_wipe.go", "wipeMountedHome", "DeleteTags", 1, [
         on_existing("ec2:DeleteTags", "volume", HOME, {"af-home-wipe-clean": None, "af-home-wipe-repos": None})]),
+    ("internal/runtime/runtime_ecs_ec2_home_remount.go", "recordRemount", "CreateTags", 1, [
+        on_existing("ec2:CreateTags", "volume", HOME, {"af-home-remount": T + "/ok/1764590400"})]),
     ("internal/runtime/runtime_ecs_ec2_golden.go", "MarkHomeBaked", "CreateTags", 1, [
         on_existing("ec2:CreateTags", "volume", HOME, {"af-bake-ready": T})]),
     # --- slot instance bookkeeping ---
@@ -491,7 +493,9 @@ ATTACKS = [
 
 # --- call-site discovery ----------------------------------------------------------------
 
-SITE_RE = re.compile(r"\.(CreateTags|DeleteTags)\(ctx|TagSpecifications:\s*\[\]ec2types\.TagSpecification")
+# Any first argument, not just `ctx`: a call made on a lock's context (lctx, cctx) is a tag
+# write all the same, and one that slips past here is never checked against the policy.
+SITE_RE = re.compile(r"\.(CreateTags|DeleteTags)\(\s*[A-Za-z_][A-Za-z0-9_]*\s*,|TagSpecifications:\s*\[\]ec2types\.TagSpecification")
 FUNC_RE = re.compile(r"^func (?:\([^)]*\) )?([A-Za-z0-9_]+)")
 
 
