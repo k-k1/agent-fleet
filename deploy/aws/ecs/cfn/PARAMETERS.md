@@ -1168,6 +1168,17 @@ live stack; to return to empty use `clear-params.sh` ([Clear a parameter](../../
 (default `3m`, not exposed as a parameter) to be on; see
 `guide/operate/run/idle-stop.md#stop-a-silent-agent-automatically`.
 
+### Claude telemetry gate variables
+
+| Parameter | CP variable | Empty means |
+|---|---|---|
+| `ClaudeKeepTelemetryGates` | `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES`: `1` keeps `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY` set for claude sessions (no MCP skills, no Remote Control in claude) | off: claude starts without them |
+
+Set it on the ingress stack **before** the update that ships the new default: `update.sh` introduces a new parameter
+empty. The steps (deploy the new template at the live `ImageTag` with `ClaudeKeepTelemetryGates=1`, then run
+`update.sh`) are in `guide/operate/aws-ecs/options.md`, "Keep Claude's telemetry gates through an update". A later deploy that omits the override keeps the stack's current value. It reaches Workspaces at their
+next Start. Only the exact value `1` counts. See `guide/operate/secure/controls.md`.
+
 ### GitHub sign-in extras
 
 `GithubLoginClientId` (`AF_GITHUB_LOGIN_CLIENT_ID`) and the switch `GithubLoginSecret=on`

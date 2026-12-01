@@ -29,6 +29,7 @@ because "does this apply to a plain shell session?" is a real question.
 | Fork from a past message | ✓ | ✓²⁰ | ✓²⁰ | ✓ | — | — | — | ✓ | ✓ | — | — |
 | Choosing to skip permission prompts | ✓ | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | —¹³ | — | — |
 | Skill / command picker | ✓ | ✓ | ✓ | —⁴ | ✓ | —⁴ | —⁴ | —⁴ | ✓⁴ | — | — |
+| Skills served by MCP servers | ✓²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | —²⁶ | — | — |
 | Handoff to another session | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
 | Start in a git worktree | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | Scheduled (unattended) runs | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | — | — |
@@ -535,3 +536,11 @@ their only route anyway; codex binds under either method, and lcpp (Managed only
 mode is refused for the same reason, so a muse session cannot be bound yet. The binding is
 checked against the code. A worktree is on by default for the studio's session; as the Console
 offers it, only a Terminal (CLI) session and lcpp can turn it off.
+
+²⁶ Whether the CLI lists and loads the skills a connected MCP server serves (measured in docs/log/139).
+claude does, because af starts it without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY`,
+which would turn off the feature-flag fetching the feature needs. A deployment that keeps them set
+([Keep Claude's telemetry gate variables set](../operate/secure/controls.md#keep-claudes-telemetry-gate-variables-set))
+loses it, and so does a claude on a Bedrock route. opencode takes them only with
+`experimental.mcp_skills: true`, which af does not set. codex, cursor, kiro and muse were measured not to take them.
+copilot and agy are not measured, so their — means "not shown to work". lcpp drives no CLI, so there is nothing to load them.

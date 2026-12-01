@@ -167,6 +167,8 @@ export type ClaudeSettings = {
   idleCompaction: boolean;
   rtk_enabled: boolean;
   rtk_available: boolean;
+  /** The deployment kept claude's telemetry gate variables: Remote Control and MCP skills cannot work. Absent on an older Agent. */
+  telemetryGatesKept?: boolean;
 };
 /** The PUT body: every key optional, only those present are applied (settingsReq). */
 export type ClaudeSettingsPatch = Partial<

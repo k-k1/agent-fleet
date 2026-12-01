@@ -51,6 +51,8 @@ const UNMAPPED_ROWS: Record<string, string> = {
   "Plan mode": "caps.planMode is the TUI mode-cycle toggle; the row is the feature, which copilot/cursor/lcpp have by another route",
   "Copy the conversation into a new session": "server-side fork, no Console cap",
   "Skill / command picker": "the row is NATIVE enumeration (footnote 4); caps.slashSkills is also true for foreign-only kinds",
+  "Skills served by MCP servers":
+    "measured per CLI in docs/log/139 (copilot and agy not measured, shown as —); a vendor-CLI behaviour, no Console cap",
   "Handoff to another session": "a server capability, not a Console cap",
   "Start in a git worktree": "a repo/launch option, not a cap",
   "Chat bridge (Discord / Slack)": "keyed on notification kind, never on the agent kind",

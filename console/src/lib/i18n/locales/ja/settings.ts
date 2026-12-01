@@ -411,7 +411,9 @@ export const settings = {
     "オンにすると、Muse Code の会話（セッション間のメッセージを含む）が Meta の製品改善に使われることがあります（Muse Code の contributor モード）。既定はオフです。各セッションは作成時のモードを、停止・再開や Agent の再起動をまたいでも保ちます。変更は、以後に作成するセッションと、次回以降のアシスタント・AI 補助に反映されます。",
   "agents.remote_control": "リモートコントロール",
   "agents.note_claude_remote_control":
-    "変更後に起動する Claude セッションから反映されます。このワークスペースの CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC が設定されていると、リモートコントロールは起動しません。オンの間は、以後に起動する Claude セッションをこの変数なしで起動するので、リリースノート・PR/MR の状態・利用可否の確認も、この変数では抑止されなくなります。テレメトリ・エラーレポート・自動更新は止めたままです。Claude の settings.json の env に同じ変数が書かれている場合や、組織が Trusted Devices を必須にしている場合は、接続できません。詳細はガイド（エージェント）を参照してください。",
+    "変更後に起動する Claude セッションに反映されます。Claude の settings.json の env に CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC が書かれていると、それだけで接続できません。DISABLE_TELEMETRY は、組織が Trusted Devices を必須にしている場合にだけ接続を止め、その場合は端末の登録と再認証も必要です。詳細はガイド（エージェント）を参照してください。",
+  "agents.note_claude_remote_control_blocked":
+    "このデプロイでは Claude のテレメトリ関連の変数（CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC と DISABLE_TELEMETRY）を設定したままにしているため、このトグルの設定にかかわらず、Claude セッションでリモートコントロールは起動しません。管理者にオプトアウトの解除を依頼してください。",
   "agents.notifications": "通知",
   "agents.idle_compaction": "アイドル中の自動圧縮",
   "agents.note_claude_idle_compaction":

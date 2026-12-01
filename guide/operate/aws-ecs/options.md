@@ -171,6 +171,26 @@ Once it is on:
 
 Off adds nothing. How to size budgets and the registration body are in [`cfn/PARAMETERS.md`, "Provided routes"](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#provided-routes).
 
+## Keep Claude's telemetry gates through an update
+
+From the release that unsets claude's `DISABLE_TELEMETRY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` by default, a deployment that wants them kept needs `ClaudeKeepTelemetryGates=1`. The parameter exists only in that release's `30-ingress.yaml`, and `update.sh` introduces it **empty**, so set it before the update:
+
+1. In the checkout of the new release, read the live `ImageTag`: `aws cloudformation describe-stacks --stack-name <ingress stack> --query "Stacks[0].Parameters[?ParameterKey=='ImageTag'].ParameterValue" --output text`
+2. Deploy the new template at that same tag, with the opt-out. The image tag stays, but the new template can still change other resources, so review the change set first (add `--no-execute-changeset`, read it, then run the command again without it):
+
+```bash
+aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-ingress.yaml --s3-bucket "$CFN_BUCKET" --s3-prefix cfn \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides ImageTag=<the tag from step 1> ClaudeKeepTelemetryGates=1
+```
+
+3. Run `update.sh` as usual. It does not touch the parameter, so the value stays
+4. Stop and start the workspaces; they keep the environment they started with
+
+Check it with `describe-stacks` (the parameter reads `1`).
+
+**If step 2 fails, hold the update.** Do not run `update.sh` first: it would start Workspaces, including scheduled and queued ones, without the opt-out, and usage telemetry sent from them cannot be taken back by a restart. Read the error. If the release added a parameter with no default, add it to the same `--parameter-overrides` and retry. Until the value reads `1`, keep Workspaces from starting (pause schedules and queues, and leave stopped Workspaces stopped). A deployment that can accept that traffic may instead update first and then apply the same deploy with `ImageTag=<VERSION>`, stopping and starting every Workspace started in between.
+
 ## Set timers, GitHub sign-in and outside engines
 
 ```bash
@@ -185,6 +205,7 @@ Each Control Plane variable the operator guide calls configurable has a paramete
 |---|---|
 | Timers | `SessionIdleTimeout`, `InteractionIdleTimeout`, `WsIdleTimeout`, `PresenceIdleTimeout`, `BackgroundHoldMax`, `WorkspaceStartDeadline`, `UsageSampleInterval`, `AgentSilentStopAfter` |
 | GitHub sign-in | `GithubLoginClientId`, `GithubLabelJa`, `GithubLabelEn`, `GithubMembershipTtl`, `GithubMembershipGrace` |
+| Claude telemetry gates | `ClaudeKeepTelemetryGates` (`1` keeps claude's `DISABLE_TELEMETRY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set; see [Keep Claude's telemetry gate variables set](../secure/controls.md#keep-claudes-telemetry-gate-variables-set)) |
 | Outside engines | `LlmUrl`, `ComfyUrl`, `RemoteEngineUrl`, `RemoteEngineKeys` |
 | Web Push | `WebPush`, `WebPushSubject`, `WebPushEndpointHosts`, `NotificationDrainInterval` (see [Switch on Web Push](../run/web-push.md#on-ecs)) |
 

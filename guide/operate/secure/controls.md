@@ -61,9 +61,27 @@ The allowlist is written in email addresses, so why the address an IdP returns c
 - The raw terminal stream is never stored, because secrets can be mixed into it
 - The deployment administrator and tenant administrators read it in Admin > Audit ([Read the audit log](../../admin/audit.md))
 
+## Keep Claude's telemetry gate variables set
+
+By default claude sessions start without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY`. Those two variables also switch off Claude Code's feature-flag fetching, and without it MCP skills and Remote Control do not work. With them gone, **usage telemetry is on by default for claude sessions that talk to Anthropic directly**: operational metrics such as latency, reliability and usage patterns are sent to Anthropic and to its third-party logging providers ([what Claude Code sends](https://code.claude.com/docs/en/data-usage#operational-telemetry)). A claude session also fetches feature flags, release notes and PR/MR status, and runs availability checks. On a Bedrock or other third-party route Claude Code does not send usage metrics by default; the other checks (feature flags, release notes, PR/MR status, availability, background plugin start-up and dependency installs) can still run, so keeping the variables is what restores the old suppression of those too ([environment variables](https://code.claude.com/docs/en/env-vars)). `DISABLE_ERROR_REPORTING` and `DISABLE_AUTOUPDATER` stay set, and the other agent kinds see the variables exactly as the image sets them.
+
+`AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` on the Control Plane keeps both variables set for claude. Use it on a restricted or air-gapped network, or where your privacy policy rules out that traffic, and set it before you upgrade.
+
+| | Default | `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` |
+|---|---|---|
+| Both variables in a claude session | Unset | Set, as the image has them |
+| MCP skills in claude | Work | Do not work |
+| Remote Control | Works (when turned on in Settings > Agents) | Does not start. The Console says so next to the toggle |
+
+- On the standard AWS deployment the setting is the `ClaudeKeepTelemetryGates` parameter, and it has to be applied **before** the update that ships this default: follow [Keep Claude's telemetry gates through an update](../aws-ecs/options.md#keep-claudes-telemetry-gates-through-an-update)
+- Exactly `1` counts; any other value is the default. It reaches every runtime at the next workspace Start (docker: a running container keeps its environment until Stop → Start)
+- **Upgrading changes the default.** A deployment that relied on the old hardening has to set it before it updates, or its claude sessions begin to make these calls
+- Claude Code's cross-session messaging stays off either way. It is closed by launch settings Agent Fleet passes to every claude session, not by these variables
+- A copy of either variable in a Claude `settings.json` `env` block is applied by Claude Code itself and keeps feature flags off for that member
+
 ## A vendor's equivalent feature is turned off on purpose
 
-Claude Code's own cross-session messaging (`/list-agents`, `SendMessage`) also brings back usage telemetry to Claude when enabled, so a self-hosted deployment leaves it off by default.
+Claude Code's own cross-session messaging (`/list-agents`, `SendMessage`) also brings back usage telemetry to Claude when enabled, so a self-hosted deployment leaves it off by default. It is closed by launch settings on every claude session, so it stays off whether or not [Claude's telemetry gate variables](#keep-claudes-telemetry-gate-variables-set) are kept.
 
 - Agent Fleet's **Messages between sessions** (Settings > Sessions, off by default) covers the same need. Delivery and attribution stay under Agent Fleet's control: messages reach only the same workspace, and the receiver is told the message is not the user's instruction
 - When a member reports that "`/list-agents` doesn't work", it is this decision, not a fault

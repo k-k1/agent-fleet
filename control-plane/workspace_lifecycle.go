@@ -564,6 +564,12 @@ func (m *manager) workspaceExtraEnv(ctx context.Context, ws store.Workspace) []s
 	if os.Getenv("AF_WS_WORKLOAD_AWS") == "1" {
 		env = append(env, "AF_WS_WORKLOAD_AWS=1")
 	}
+	// Deployment opt-out of unsetting claude's telemetry gate variables (they gate feature-flag
+	// evaluation, so MCP skills and Remote Control). The Agent reads the AF_CLAUDE_ name; like
+	// AF_WS_WORKLOAD_AWS it has to travel from here to reach the ECS runtimes. Exactly "1".
+	if os.Getenv("AF_WS_CLAUDE_KEEP_TELEMETRY_GATES") == "1" {
+		env = append(env, "AF_CLAUDE_KEEP_TELEMETRY_GATES=1")
+	}
 	// Internal git provider: inject the host + this membership's deterministic git
 	// token so the Agent seeds its cred store (secrets.go seedInternalGit) and
 	// clone/push authenticate transparently. Deterministic per epoch, so re-injection

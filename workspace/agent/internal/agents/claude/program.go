@@ -59,29 +59,42 @@ func envOr(key, def string) string {
 // silently.
 const nativePeerSettings = `{"permissions":{"deny":["ListAgents","SendMessage"]},"crossSessionInbound":"refuse"}`
 
-// nonessentialTrafficEnv is the image variable that also turns off claude's feature-flag
-// evaluation, and Remote Control refuses to start while it is set (measured on 2.1.293: with it set,
-// `--remote-control` creates no session and only logs a [WARN] line, so the failure is silent;
-// unset, it connects). The other image variables (DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING,
-// DISABLE_AUTOUPDATER) are left alone.
-const nonessentialTrafficEnv = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+// The two image variables that gate claude's feature-flag evaluation. Each one alone is enough
+// to switch it off, so both have to be gone for MCP skills to work (docs/log/139; the matrix
+// for cross-session messaging, which is gated the same way, is docs/log/58 §58.12). With
+// nonessentialTrafficEnv set, Remote Control also refuses to start (measured on 2.1.293:
+// `--remote-control` creates no session and only logs a [WARN] line, so the failure is silent).
+// DISABLE_ERROR_REPORTING and DISABLE_AUTOUPDATER are never touched.
+const (
+	nonessentialTrafficEnv = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+	disableTelemetryEnv    = "DISABLE_TELEMETRY"
+)
 
-// remoteControlOn reads the toggle the Console writes (settings.go). It is read at every launch,
-// so a change reaches sessions started afterwards and never one already running.
-func remoteControlOn() bool { return settingBool(readSettings(), "remoteControlAtStartup") }
+// KeepTelemetryGatesEnv is the deployment-level opt-out, set by the Control Plane from its own
+// AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1. Exactly "1" keeps both gate variables set for claude, which
+// turns MCP skills and Remote Control off in claude.
+const KeepTelemetryGatesEnv = "AF_CLAUDE_KEEP_TELEMETRY_GATES"
 
-// launchCommand prefixes cmd so the claude process is exec'd without nonessentialTrafficEnv in its
-// inherited environment while Remote Control is on. The variable is presence-based, so it is
-// removed rather than set to 0 or empty; `tmux new-session -e` can only add variables, hence
-// `env -u` in the pane program. This does not reach claude's own settings.json `env` blocks
-// (user, project, local, managed): claude writes those entries into its environment after start,
-// so a copy there re-disables Remote Control and has to be removed from where it is set. Off
-// leaves the environment exactly as the image set it.
+// TelemetryGatesKept reports whether this deployment opted out of unsetting the gate variables.
+func TelemetryGatesKept() bool { return os.Getenv(KeepTelemetryGatesEnv) == "1" }
+
+// launchCommand prefixes cmd so the claude process is exec'd without the two gate variables in
+// its inherited environment, or, when the deployment kept them, with both set to 1. The variables are presence-based, so
+// they are removed rather than set to 0 or empty; `tmux new-session -e` can only add variables,
+// hence `env -u` in the pane program. The unset is per claude process: the image ENV stays, so
+// every other agent kind sees the variables exactly as before. This does not reach claude's own
+// settings.json `env` blocks (user, project, local, managed): claude writes those entries into its
+// environment after start, so a copy there re-disables feature flags and has to be removed from
+// where it is set. The cross-session channel does not depend on these variables
+// (nativePeerSettings is passed on every launch).
 func launchCommand(cmd string) string {
-	if remoteControlOn() {
-		return "env -u " + nonessentialTrafficEnv + " " + cmd
+	if TelemetryGatesKept() {
+		// Set them explicitly rather than rely on the inherited environment: a native workspace
+		// without a rootfs builds its process env without the image's ENV, so "leave it alone"
+		// would not keep them there and the Console's "Remote Control does not start" would be false.
+		return "env " + nonessentialTrafficEnv + "=1 " + disableTelemetryEnv + "=1 " + cmd
 	}
-	return cmd
+	return "env -u " + nonessentialTrafficEnv + " -u " + disableTelemetryEnv + " " + cmd
 }
 
 // nativePeerSettingsNoAutoMemory is nativePeerSettings plus claude's own auto-memory switched off
