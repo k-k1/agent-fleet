@@ -116,12 +116,19 @@ unattributed and still counts towards the member.
   first attempt, a connection refused before the request was written. Every later attempt of the
   same call (the relay's own retry after a 401, the confirmation loop's retries) uses the same
   slot, so a failure there never gives it back. A decline, a timeout, a lost answer and an error all
-  keep the count. Reservations are short: they last until the first write.
-- **The date** is fixed at admission, as the calendar date in the deployment's metering time zone
-  (decision 5), and stored with the call. A call admitted at 23:59 and answered after midnight
-  belongs to the earlier day. The Agent persists the latest date it has admitted under, and the
-  date it uses is never earlier than that: a clock moved backwards, a restart or a change of
-  metering time zone cannot reopen a date that has ended.
+  keep the count.
+- **Reservations end.** The first attempt has its own deadline for connecting and writing the
+  request, separate from the stream, which has none (`relay.go:584-614`). A reservation whose fate
+  the relay cannot establish (the Agent restarted, the deadline passed, a write error left it
+  unclear) is closed as **assumed sent**: it keeps its slot and is reported as sent, and the day
+  carries the number of assumed calls. The count can be too high, never too low.
+- **The date.** The Agent persists an **open date**: the earliest date a new reservation may use.
+  It advances at local midnight in the deployment's metering time zone (decision 5), under the same
+  lock as reservations, whether or not any call was made, and it never moves back. A call is
+  admitted under the later of the clock's date and the open date, and keeps that date: a call
+  admitted at 23:59 and answered after midnight belongs to the earlier day. A clock moved backwards,
+  a restart or a change of metering time zone cannot reopen a closed date, and no reservation can be
+  made under a date once the open date has passed it.
 - **The outcome** is a label beside the count, never a reason to give it back: `ok`, `tool_error`
   (a result with `isError`), `rpc_error`, `upstream_error`, `declined` (a person answered no, or the
   confirmation timed out), `limited` (refused by decision 5; not sent, not counted) and `unknown`
@@ -130,10 +137,13 @@ unattributed and still counts towards the member.
 ### 3. The ledger stays in the workspace
 
 - The Agent keeps two things with different lifetimes:
-  - **Counters**, per date and definition: reserved and sent tool calls, unclassifiable POSTs, calls
-    refused by the limit, and the day's health (decision 5). They are small, written durably, and
-    kept until the CP has collected the day and the day has ended, and for at least the collection
-    window (decision 4).
+  - **Counters**: one record per date holding every definition used that day, written atomically:
+    reserved, sent and assumed tool calls, unclassifiable POSTs, calls refused by the limit, and the
+    day's coverage (decision 5). A definition absent from an existing record had no calls that day;
+    a record missing for a date the Agent metered is lost. The open date's record and any record
+    with an open reservation are always kept; a closed date's record is kept for a fixed window (for
+    example 90 days) and then deleted, whether or not the CP collected it. User-registered
+    definitions follow the same window.
   - **A detail log**, an append-only JSONL beside the token ledger
     (`~/.local/share/agent-fleet/usage/…`), one row per call: time, date, definition id, origin
     (user or tenant), tool name, caller and outcome.
@@ -142,7 +152,8 @@ unattributed and still counts towards the member.
   folding the rest into one "other" entry.
 - The detail log has a cap per day in rows and bytes, past which it records only how many rows it
   left out; calls refused by the limit are counted, not logged one by one. It is deleted after a
-  number of days, like the token ledger. A full disk must hit the detail log before the counters.
+  number of days, like the token ledger. The cap bounds what the log itself takes; when storage runs
+  out anyway, a failed counter write is handled by the coverage rules (decision 5).
 - The member's own detailed view (by tool, caller and outcome, any definition) is answered by the
   Agent and relayed verbatim by the CP to the member who owns the workspace, the way
   `/api/usage/series` is. The CP does not store it, log its body, include it in any admin API, or
@@ -156,16 +167,17 @@ unattributed and still counts towards the member.
 - Collection is its own job, independent of the runtime (not the ecs-ec2-only usage-history pull). It
   shares the sampler's schedule, runs once before a workspace stops and once after it starts, and
   carries a cursor.
-- Sent counts only grow, so the Agent reports absolute totals per date and the CP stores the higher
-  of what it has and what it receives: a repeated or out-of-order pull never adds twice and never
-  moves a total backwards.
-- Each date comes with a status: **final** (the day has ended and no reservation dated that day is
-  left), **provisional** (today, or reservations still open), **partial** (metering did not cover
-  the whole day: a gap, or the Agent started metering mid-day) or **unavailable** (the Agent no
-  longer has it). The Agent keeps a day's counters for a fixed collection window (for example 90
-  days); a day not collected within it becomes unavailable. The Console shows a missing or partial
-  day as such, never as zero.
-- The CP keeps the totals for a fixed retention period.
+- Sent counts (assumed ones included) only grow, so the Agent reports absolute totals per date and
+  the CP stores the higher of what it has and what it receives: a repeated or out-of-order pull
+  never adds twice and never moves a total backwards.
+- Each date carries two independent flags, and both only move one way. **Closure**: open (the open
+  date has not passed it, or a reservation dated that day is open) → closed. **Coverage**: complete
+  → partial (decision 5). The CP merges what it receives the same way: closed wins over open,
+  partial over complete. A date the Agent no longer has and the CP never received is shown as
+  **not collected**; what the CP already holds is kept for its own retention period, regardless of
+  the Agent's window. The Console never shows a missing day as zero.
+- The answer also returns the CP's stored totals, so the Agent can notice its own counter is
+  below what was already collected (decision 5).
 - The admin API checks that the caller is an admin of the membership's tenant and returns tenant
   definitions only.
 
@@ -178,7 +190,7 @@ bucket prices, and only successful ones bill.
 
 - **Member view:** the member's own calls by day, definition and tool, with outcomes (from the
   Agent, decision 3).
-- **Tenant admin view:** tenant definitions by member, day and definition, with each day's status
+- **Tenant admin view:** tenant definitions by member, day and definition, with each day's closure and coverage
   (from the CP, decision 4), and whether each member's Agent has applied the current limit (below).
 - **Google definitions:** the panel links Google's cost estimator and project billing usage in the
   Cloud console, and says that af counts tool calls it sent while Google bills successful requests.
@@ -196,13 +208,21 @@ bucket prices, and only successful ones bill.
 - The Agent enforces it with a lock per definition and date: read sent + reserved, refuse at the
   limit, otherwise record a reservation durably, release the lock, then forward. Concurrent calls
   from several sessions therefore cannot both take the last slot.
-- **A day's health.** Each date × definition counter is healthy only if the Agent counted every call
-  of that date. A day becomes unhealthy when a counter write fails, when the counter is lost or
-  unreadable, or when the Agent started metering after the day began (a first start, an upgrade).
-  A missing counter for a date the Agent has already admitted under is lost, not new. On an
-  unhealthy day a limited definition refuses new tool calls until the next day, with a message
-  saying why; the admin view shows it. An unlimited definition keeps working and the day is
-  reported as partial. Setting a limit on a definition does not make an unhealthy day healthy.
+- **Coverage.** A limited definition is write-ahead: its reservation is durably written before the
+  call is forwarded, and a call whose reservation cannot be written is refused. Its count can only
+  be too high (assumed calls), never too low. An unlimited definition is best-effort: a failed write
+  does not stop the call. A date × definition becomes **partial**, and never goes back, when:
+  - a counter write failed while calls went on;
+  - the Agent stopped without a clean shutdown while the definition was unlimited (a failed write
+    may not have been recorded);
+  - an unclassifiable POST was forwarded;
+  - metering began after the date opened (a first start, an upgrade);
+  - the day's record is lost or unreadable;
+  - its sent count is below what the CP has already collected for that date (an older copy of the
+    store was restored).
+- On a partial day a limited definition refuses new tool calls until the next open date, with a
+  message saying why, and the admin view shows it. This covers a limit set mid-day on a definition
+  whose day is already partial. An unlimited definition keeps working.
 - At the limit the relay does not forward the call. It answers HTTP 200 with a complete `tools/call`
   result carrying the request's id, `isError: true` and text naming the definition, the limit and when
   it resets, the shape the relay already uses for a failed confirmation (`errorResult`,
@@ -213,26 +233,28 @@ bucket prices, and only successful ones bill.
   compressed request body with 415, an ambiguous body with 400. Valid notifications, responses and
   other methods pass even at the limit.
 - A limit set or raised mid-day applies to the counter as it stands; calls already sent that day
-  count (on a healthy day; see above).
+  count (on a complete day; see above).
 - A new or changed limit applies once the Agent has fetched and adopted the new set (normally within
   five minutes). While the CP is unreachable the Agent keeps its cached set, and with it the old
   limit, as the distribution cache already does. Each definition carries a revision; the Agent
   reports the revision it has actually adopted for each definition (not the time of its last poll,
   which advances even when a definition was dropped), and the admin view compares it with the CP's
   current one, so a limit that has not landed is visible.
-- User-registered definitions get no limit; the member is the one paying for them.
+- User-registered definitions get no limit: the tenant did not distribute them. Who Google bills for
+  them depends on whose OAuth client they use, which can be the tenant's.
 
 **What the limit is not.** A session runs as the same uid as the Agent, so a member can edit the
 counter, the cached limit, or use the grant without the relay. The limit bounds how many tool calls
 a runaway agent makes on one path; it does not guarantee the project's quota or spend, and it does
-not stop a member who sets out to get round it. A hard boundary would need the counter and the grant
+not stop a member who sets out to get round it. A restored older copy of the store is caught only
+once the CP has collected a higher count. A hard boundary would need the counter and the grant
 outside the workspace, which this ADR does not take on.
 
 **The day.** The metering time zone is one IANA zone for the whole deployment. The default is
 `America/Los_Angeles`, on the assumption that Google's MCP window resets at midnight Pacific time,
 which is not confirmed (open question 1). A day resets at the next local midnight, so it is 23 or
-25 hours long when daylight saving changes. A clock moved backwards cannot free slots: the date in
-use never goes back (decision 2), so the counters of an ended day are never admitted under again.
+25 hours long when daylight saving changes. A clock moved backwards cannot free slots: the open date
+never goes back (decision 2), so a closed date is never admitted under again.
 
 ### 6. Order
 
@@ -252,7 +274,8 @@ Scaled invoice.
   manual step that adds nothing the Cloud console does not already show.
 - **Counting from the outcome row.** A call whose row is lost or never written (an Agent stopped
   mid-call, a full disk) would give its slot back.
-- **Sending per-call or per-tool detail to the CP.** On a quiet day a per-tool, per-session total is
+- **Collecting or storing per-call or per-tool detail in the CP** (on a schedule, for admins, or at
+  rest; relaying the owner's own view is decision 3). On a quiet day a per-tool, per-session total is
   the call history itself, and a member's own servers and tool names can be private. ADR 0029 keeps
   per-call detail in the workspace for the same reason.
 - **Admission by the CP for every call, as `/internal/route/check` does for routes.** It adds a round
