@@ -77,9 +77,13 @@ in the order 1 → 3; direction 2 is defined here and waits for its trigger.
 
 ### 1. Registered servers → sessions: let skills through and make them visible
 
-af does not parse, cache or rewrite skills from a registered server. The CLI is the host in the
-specification's sense and already owns digest checks, approvals and naming; a copy in af would be a
-second host that answers to nobody.
+af does not parse, cache or rewrite skills from a registered server, and adds no switch of its
+own. The CLI is the host in the specification's sense and already owns the controls the
+specification asks for: digest checks, approvals bound to a version, naming that keeps local skills
+unshadowed, and an on/off decision. claude ships those controls in a public beta, on by default for
+individual plans and behind an organisation switch for Team and Enterprise. A second switch in af
+would be a second host that answers to nobody, and one more place for a member to find the feature
+off.
 
 - **Transport: no change.** The relay is byte-transparent and was measured to carry every method.
 - **Connection test.** `mcpreg.Probe` reads `capabilities.extensions` from `server/discover`. When
@@ -90,9 +94,12 @@ second host that answers to nobody.
 - **Console.** The registry row and the test result show the skill count next to the tool count.
   The skill names are listed so an administrator sees what a tenant-distributed server will put in
   every member's sessions.
-- **opencode.** af writes `experimental.mcp_skills` into opencode's config according to one tenant
-  setting, **Skills from MCP servers**, off by default. The flag name is experimental; it is read
-  from the pinned version and re-measured on every opencode bump.
+- **opencode.** af writes nothing. While opencode keeps the feature behind
+  `experimental.mcp_skills`, it is off for af's sessions as it is for any opencode user. A member who
+  wants it sets the key in their own opencode config: af edits only the `mcp` map of that file and
+  never removes a key it did not write. When opencode turns the feature on by default, sessions get
+  it with the next version pin and nothing in af changes. Each opencode bump re-checks the default
+  and updates the guide's capability row.
 - **claude.** af does not override Claude's own switch. For a Team/Enterprise login the
   organisation decides; af documents the setting and does not inject `disableDirectMcpSkills`.
   Whether `--managed-settings` is a source that setting obeys is unmeasured, and
@@ -177,7 +184,8 @@ own claude to af gets the procedures with the tools, and af updates both togethe
 |---|---|
 | One decision for all three directions | The trust and the code differ per direction. A single switch would either expose tenant-distributed skills before anyone looked at them or hold back af's own read-only skill for no reason |
 | af parses and caches registered servers' skills (a proxy host) | Duplicates the CLI's digest checks and approvals, and ADR 0119 keeps the relay transport-only. The measured relay already works |
-| Turn `experimental.mcp_skills` on for every opencode session | A tenant-distributed server would put model instructions in every member's session with nobody having chosen that. Default off matches Claude's own default for organisations |
+| Turn `experimental.mcp_skills` on for every opencode session | It is opencode's experimental flag, and its name and behaviour may change in any release. opencode is moving the feature towards a default; af follows that default instead of running ahead of it |
+| A tenant setting in af that turns skills from MCP servers on or off | The CLI already owns the decision and the controls (decision 1). For claude the organisation already has a switch, and for opencode the switch is opencode's own flag; an af setting would only add a third place where the feature can be off |
 | Move the fleet skills to the `af` server now | Reaches fewer kinds (codex, the excluded claude routes) and the rotating name breaks approvals; see decision 2 |
 | Serve the fleet skills over both files and the `af` server | Two copies of one procedure in claude's list, the shadowing the specification forbids hosts to allow silently |
 | Give the `af` server a stable name to fix approvals | Reopens the `.mcp.json` shadowing that the rotation exists to prevent. Measure first (decision 2) |
@@ -187,16 +195,12 @@ own claude to af gets the procedures with the tools, and af updates both togethe
 
 ## Consequences
 
-- Direction 1 is small and independent: the probe, two Console fields, one tenant setting, one
-  opencode config key and the guide. Members can use skill-serving servers in claude today without
-  it; with it they can see what they registered, and opencode members can opt in.
+- Direction 1 is small and independent: the probe, two Console fields and the guide. Members can
+  use skill-serving servers in claude today without it; with it they can see what they registered.
+  opencode members get skills when opencode turns them on by default, or earlier by setting the
+  flag themselves.
 - Direction 3 adds four methods and an embedded skill set to the Control Plane. Each skill is a
   promise about tools, held by a test, so renaming a tool breaks the build instead of the skill.
 - Direction 2 costs nothing now and has a written shape for when it is wanted.
 - af cannot see whether a claude session actually loaded a registered server's skill. The CLI
   decides; af only shows what the server offers.
-
-## Open questions
-
-1. Is a tenant setting the right level for decision 1's opencode switch, or should a member be able
-   to turn it on for themselves when the tenant leaves it off?
