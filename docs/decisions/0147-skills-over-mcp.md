@@ -152,9 +152,20 @@ own claude to af gets the procedures with the tools, and af updates both togethe
   client adds its own prefix, ADR 0135), no brand, host or tenant names, so the release scan covers
   them like any other file. A test checks that every tool a skill's text names is in its manifest
   entry, and every manifest tool exists.
-- **First skill.** One read-only procedure: checking where a session or a pull request stands
-  (session status and output, then the PR's state) and, when it is still running, setting a
-  `watch` instead of polling. It needs only `read`-scope tools.
+- **First skills: one read, one write.**
+  - `check-sessions` (`read`): find the session (`list_my_sessions`), read where it stands
+    (`get_session_status`, then `get_session_output`) and answer in a sentence: running, waiting
+    for input, finished or failed.
+  - `delegate-task` (`write`): hand a task to a new session and follow it — pick the repository and
+    model (`list_repos`, `list_models`), start it (`create_session`), read its progress with the
+    `read` tools, answer it (`send_to_session`) and stop it when done (`stop_session_after_turn`).
+  `/mcp` has no `watch`, so neither skill tells the model to wait on one; they say to check again
+  when the user asks. A principal with only `read` scope sees `check-sessions` alone, because
+  `delegate-task` names `write` tools.
+- **Rules for a write skill.** It never tells the model to skip the client's own approval of a tool
+  call or to act without the user's request. It states the user's request back before
+  `create_session` and `send_to_session`. Tools that delete or purge (`delete_*`,
+  `purge_cleanup_archive`) and admin tools are in no first skill.
 - **Record.** `skills/get` and `resources/read` go into the existing call record with the skill
   name, so an administrator can see which skills were loaded and by whom.
 - **Guide.** The page for connecting claude.ai or claude to af says that the connector's skills need
@@ -189,5 +200,3 @@ own claude to af gets the procedures with the tools, and af updates both togethe
 
 1. Is a tenant setting the right level for decision 1's opencode switch, or should a member be able
    to turn it on for themselves when the tenant leaves it off?
-2. Does decision 3 start with only the read-only skill, or also with a `write`-scope procedure such
-   as starting a session?
