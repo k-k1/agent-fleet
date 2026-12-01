@@ -83,9 +83,10 @@ interface DeleteCopyModalProps {
   /** Copies the archive's failures took back once it settled: shown blocked, never deleted. */
   keptBack?: ReadonlySet<string>;
   /** Read right before the run starts: the copies that may not go after all (something their
-   *  sessions started appeared outside them since the dialog opened). Those rows are skipped
-   *  and say why; nothing is added to the run. */
-  recheck?: () => ReadonlySet<string>;
+   *  sessions started appeared outside them since the dialog opened), and the dependencies
+   *  between copies as they are now. Those rows are skipped and say why, and a copy whose
+   *  dependency is not among the rows this run deletes stays too; nothing is added to the run. */
+  recheck?: () => { kept: ReadonlySet<string>; holds: ReadonlyMap<string, readonly string[]> };
   onClose: () => void;
   /** Fired only when the run cleared EVERY selected row and the dialog closes itself —
    *  that is the one moment the outcome is not readable on screen, so it is the one that
@@ -200,7 +201,12 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
   };
 
   const run = async () => {
-    const stale = recheck?.() ?? EMPTY_SET;
+    const now = recheck?.();
+    const stale = now?.kept ?? EMPTY_SET;
+    // The edges the dialog opened with, plus the ones that appeared since: a copy waits for, and
+    // stays without, every copy its sessions' children now sit in.
+    const depsNow = new Map<string, readonly string[]>(deps);
+    for (const [k, v] of now?.holds ?? []) depsNow.set(k, [...new Set([...(deps.get(k) ?? []), ...v])]);
     const all = deleteOrder(plans, effective, withStop);
     const order = all.filter((p) => !stale.has(p.repo.name));
     if (all.length === 0) return;
@@ -223,7 +229,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
       const doRow = async (p: CopyPlan) => {
         // A copy waits for the ones it depends on (holdLevels runs them first); if one of them
         // did not go, deleting this one would strand the sessions left in it.
-        if ((deps.get(p.repo.name) ?? []).some((d) => !out.get(d)?.ok)) {
+        if ((depsNow.get(p.repo.name) ?? []).some((d) => !out.get(d)?.ok)) {
           out.set(p.repo.name, { ok: false, note: tr("rp.del.why_dependents_kept") });
           return;
         }
@@ -250,7 +256,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
         deleted += 1;
         out.set(p.repo.name, { ok: true, note: tr("rp.del.row_done") + (await branchInTurn(p)) });
       };
-      for (const level of holdLevels(order, deps)) {
+      for (const level of holdLevels(order, depsNow)) {
         for (const wave of deleteWaves(level)) await runPool(wave, DELETE_CONCURRENCY, doRow);
       }
     } finally {

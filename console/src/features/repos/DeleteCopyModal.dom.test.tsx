@@ -376,7 +376,7 @@ describe("作業コピー削除モーダル", () => {
       await act(async () => {
         root!.render(
           <ToastProvider>
-            <DeleteCopyModal nodes={[node(repo("app@a")), node(repo("app@b"))]} recheck={() => new Set(["app@a"])} onClose={onClose} />
+            <DeleteCopyModal nodes={[node(repo("app@a")), node(repo("app@b"))]} recheck={() => ({ kept: new Set(["app@a"]), holds: new Map() })} onClose={onClose} />
           </ToastProvider>,
         );
       });
@@ -384,6 +384,52 @@ describe("作業コピー削除モーダル", () => {
       expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
       expect(document.querySelectorAll(".wcdel-result.is-failed")).toHaveLength(1);
       expect(onClose).not.toHaveBeenCalled();
+    });
+
+    // A and B opened as independent rows; while the dialog waited, a session A's run started
+    // appeared in B, so deleting A would archive the run's root and strand it there.
+    describe("a dependency that appeared after the dialog opened", () => {
+      const mount = async (nodes: RepoTreeNode[]) => {
+        if (root) {
+          await act(async () => root?.unmount());
+          host.remove();
+        }
+        useSessionsStore.setState({ sessions: [] });
+        host = document.createElement("div");
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => {
+          root!.render(
+            <ToastProvider>
+              <DeleteCopyModal nodes={nodes} recheck={() => ({ kept: new Set(), holds: new Map([["app@a", ["app@b"]]]) })} onClose={onClose} />
+            </ToastProvider>,
+          );
+        });
+      };
+
+      it("keeps A when B is not selected", async () => {
+        await mount([node(repo("app@a")), node(repo("app@b", { dirty: true }))]);
+        expect(rowFor("app@b").checked).toBe(false);
+        await click(runButton());
+        expect(sent()).toEqual([]);
+      });
+
+      it("keeps A when B's DELETE is refused, and deletes A after B when it goes", async () => {
+        raw.mockImplementation(async (url: string, init: { method: string }) =>
+          init.method === "DELETE" && url.endsWith("app%40b")
+            ? { ok: false, json: async () => ({ error: { code: "locked_sessions", message: "locked" } }) }
+            : ok(),
+        );
+        await mount([node(repo("app@a")), node(repo("app@b"))]);
+        await click(runButton());
+        expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+
+        raw.mockReset();
+        raw.mockResolvedValue(ok());
+        await mount([node(repo("app@a")), node(repo("app@b"))]);
+        await click(runButton());
+        expect(sent()).toEqual(["DELETE api/repos/app%40b", "DELETE api/repos/app%40a"]);
+      });
     });
 
     it("announces the wait and ties a blocked row's reason to its checkbox", async () => {

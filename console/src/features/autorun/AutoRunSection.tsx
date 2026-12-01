@@ -45,7 +45,7 @@ import { refQuery } from "../sessions/refSearch.ts";
 import { normQuery, runMatches } from "./filter.ts";
 import { refreshAutoRuns, reloadAutoRuns, useAutoRunFeed, useScopedAutoRuns } from "./store.ts";
 import { buildRuns, fmtElapsed, scopeRuns, waitsForMember, type RunRow } from "./runs.ts";
-import { ancestorNames, planClearFinished, runStopScope, runWorktreeNode } from "./runActions.ts";
+import { ancestorNames, planClearFinished, survivingDescendants, runStopScope, runWorktreeNode } from "./runActions.ts";
 import "./autorun.css";
 
 const STATE_KEY = { running: "autorun.state_running", waiting: "autorun.state_waiting", ended: "autorun.state_ended" } as const;
@@ -436,13 +436,14 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
     const r = useReposStore.getState();
     return planClearFinished(runsRef.current, useSessionsStore.getState().sessions, r.repos, r.loaded, settled);
   };
-  /** The offered copies that may no longer go: something their sessions started stays listed
-   *  outside them. Read from the live list, so it also catches a session that appeared (or came
-   *  back from the shelf) after the dialog opened. Only copies already on offer are ever named;
-   *  nothing is added to the dialog. */
-  const keptOf = (offered: RepoTreeNode[]): ReadonlySet<string> => {
-    const still = new Set(latest(true).nodes.map((n) => n.repo.name));
-    return new Set(offered.map((n) => n.repo.name).filter((n) => !still.has(n)));
+  /** What the offered copies may still do, from the live list: the ones that may no longer go
+   *  (something their sessions started stays listed outside them), and the dependencies between
+   *  copies as they are now, including edges that appeared after the dialog opened. Only copies
+   *  already on offer are named in `kept`; nothing is added to the dialog. */
+  const recheckOf = (offered: RepoTreeNode[]): { kept: ReadonlySet<string>; holds: ReadonlyMap<string, readonly string[]> } => {
+    const now = latest(true);
+    const still = new Set(now.nodes.map((n) => n.repo.name));
+    return { kept: new Set(offered.map((n) => n.repo.name).filter((n) => !still.has(n))), holds: now.holds };
   };
   const nothing = useMemo(() => {
     const p = planClearFinished(runs, sessions, repos, reposLoaded);
@@ -465,6 +466,7 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
       setBusy(true);
       let archived = 0;
       let failed = 0;
+      const archivedNames = new Set<string>();
       const runGroup = async (group: Session[]) => {
         // Deepest first: a session whose archive failed keeps its ancestors, so the run stays
         // listed with everything below it and the next clear retries.
@@ -481,7 +483,12 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
           // is as good as archived.
           const cur = useSessionsStore.getState().sessions.find((x) => x.name === s.name);
           if (!cur) continue;
-          if (cur.alive || cur.locked || sessionFolder(cur) !== sessionFolder(s)) {
+          if (
+            cur.alive ||
+            cur.locked ||
+            sessionFolder(cur) !== sessionFolder(s) ||
+            survivingDescendants(s.name, useSessionsStore.getState().sessions, archivedNames).length > 0
+          ) {
             fail("");
             continue;
           }
@@ -495,6 +502,7 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
           );
           if (res?.ok) {
             archived++;
+            archivedNames.add(s.name);
             closeSessionPanes(s.name);
             continue;
           }
@@ -515,7 +523,7 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
         // unreachable from its run once the copy and the root go, so the copies it takes back are
         // held in the dialog, and the next clear finds them again. Read from the list itself, not
         // from what failed: it also holds what appeared meanwhile, and a request that timed out.
-        if (gen.current === mine) setDel((d) => (d ? { ...d, pending: false, kept: keptOf(plan.nodes) } : d));
+        if (gen.current === mine) setDel((d) => (d ? { ...d, pending: false, kept: recheckOf(plan.nodes).kept } : d));
         setBusy(false);
       }
       if (archived > 0 && failed === 0) toast(tr("autorun.cleared", { count: archived }), { kind: "success" });
@@ -531,7 +539,7 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
     <>
       <IconButton icon={busy ? "loading" : "clear-all"} spin={busy} className="autorun-clear" label={tr("autorun.clear")} disabled={nothing || busy} onClick={() => void click()} />
       {del && (
-        <DeleteCopyModal nodes={del.nodes} holds={del.holds} pending={del.pending} keptBack={del.kept} recheck={() => keptOf(del.nodes)} onClose={() => setDel(null)} onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })} />
+        <DeleteCopyModal nodes={del.nodes} holds={del.holds} pending={del.pending} keptBack={del.kept} recheck={() => recheckOf(del.nodes)} onClose={() => setDel(null)} onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })} />
       )}
     </>
   );

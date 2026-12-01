@@ -21,12 +21,12 @@ vi.mock("../repos/StopSessionsModal.tsx", () => ({
   ),
 }));
 vi.mock("../repos/DeleteCopyModal.tsx", () => ({
-  DeleteCopyModal: (p: { node?: { repo: { name: string } }; nodes?: { repo: { name: string } }[]; pending?: boolean; keptBack?: ReadonlySet<string>; recheck?: () => ReadonlySet<string> }) => (
+  DeleteCopyModal: (p: { node?: { repo: { name: string } }; nodes?: { repo: { name: string } }[]; pending?: boolean; keptBack?: ReadonlySet<string>; recheck?: () => { kept: ReadonlySet<string> } }) => (
     <div
       data-delete-modal={(p.nodes ?? (p.node ? [p.node] : [])).map((n) => n.repo.name).join(",")}
       data-pending={p.pending ? "1" : "0"}
       data-kept={[...(p.keptBack ?? [])].join(",")}
-      data-recheck={p.recheck ? [...p.recheck()].join(",") : ""}
+      data-recheck={p.recheck ? [...p.recheck().kept].join(",") : ""}
     />
   ),
 }));
@@ -248,6 +248,33 @@ describe("Clear finished runs", () => {
     await act(async () => release({ ok: true }));
     await flush();
     expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-z/archive"]);
+  });
+
+  // run-z -> rev-z (X) -> c-z (C), all in the base clone. While C's request is in flight, another
+  // tab restores X's other child (Y) from the shelf: X is unchanged, but archiving it would leave Y
+  // outside any run.
+  it("keeps a parent whose child was restored while the batch ran", async () => {
+    const old = (n: string, extra: Partial<Session>) => sess(n, { alive: false, repo: "base", createdAt: "2026-11-01T00:00:00Z", ...extra });
+    useSessionsStore.setState({
+      sessions: [
+        old("run-z", { origin: "queue" }),
+        old("rev-z", { origin: "session", originSession: "run-z" }),
+        old("c-z", { origin: "session", originSession: "rev-z" }),
+      ],
+    } as never);
+    await flush();
+    let release: (v: { ok: boolean }) => void = () => {};
+    rawCall.mockImplementation(() => new Promise((r) => (release = r)));
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-z/archive"]);
+    useSessionsStore.setState({
+      sessions: [...useSessionsStore.getState().sessions, old("y-z", { origin: "session", originSession: "rev-z", createdAt: "2026-11-04T00:00:00Z" })],
+    } as never);
+    // c-z lands but stays listed until the next refresh.
+    await act(async () => release({ ok: true }));
+    await flush();
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-z/archive"]);
   });
 
   it("does not wait for ever on an archive that never answers: Run is released with the copy held", async () => {

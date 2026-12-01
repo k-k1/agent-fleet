@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../../types/session.ts";
 import type { Repo } from "../repos/store.ts";
 import { buildRuns, type RunDelivery } from "./runs.ts";
-import { ancestorNames, planClearFinished, runStopScope, runWorktreeNode } from "./runActions.ts";
+import { ancestorNames, planClearFinished, survivingDescendants, runStopScope, runWorktreeNode } from "./runActions.ts";
 import { planStopTree } from "../repos/stopTree.ts";
 
 const sess = (name: string, extra: Partial<Session>): Session => ({ name, kind: "claude", alive: true, ...extra });
@@ -388,5 +388,21 @@ describe("planClearFinished", () => {
     const p = planClearFinished(runsOf(more, ["r1", "r2", "r3"]), more, repos);
     expect(p.nodes.map((n) => n.repo.name).sort()).toEqual(["base@wip-a", "base@wip-b", "base@wip-c"]);
     expect(p.nodes.every((n) => n.children.length === 0)).toBe(true);
+  });
+});
+
+describe("survivingDescendants", () => {
+  const tree = [
+    sess("x", {}),
+    sess("c", { originSession: "x" }),
+    sess("g", { originSession: "c" }),
+    sess("y", { originSession: "x" }),
+    sess("other", { originSession: "z" }),
+  ];
+  it("lists what is still listed below a session, except what this batch archived", () => {
+    expect(survivingDescendants("x", tree, new Set()).sort()).toEqual(["c", "g", "y"]);
+    expect(survivingDescendants("x", tree, new Set(["c", "g", "y"]))).toEqual([]);
+    // c is archived but still listed: what it started is still looked at.
+    expect(survivingDescendants("x", tree, new Set(["c", "y"]))).toEqual(["g"]);
   });
 });
