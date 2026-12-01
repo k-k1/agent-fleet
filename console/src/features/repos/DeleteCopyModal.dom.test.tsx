@@ -18,8 +18,9 @@ vi.mock("../../core/api/client.ts", async (orig) => {
     raw(`api/sessions/${encodeURIComponent(name)}?reclaim=1${opts.stop ? "&stop=1" : ""}`, { method: "DELETE" });
   return { ...real, raw: (...a: unknown[]) => raw(...a), sessionDelete };
 });
+const closeSessionPanes = vi.fn();
 vi.mock("../../layout/store.ts", () => ({
-  useLayoutStore: (sel: (s: unknown) => unknown) => sel({ closeSessionPanes: vi.fn() }),
+  useLayoutStore: (sel: (s: unknown) => unknown) => sel({ closeSessionPanes: (n: string) => closeSessionPanes(n) }),
 }));
 
 const { DeleteCopyModal } = await import("./DeleteCopyModal.tsx");
@@ -88,6 +89,7 @@ const sent = () => raw.mock.calls.map((c) => `${(c[1] as { method: string }).met
 
 beforeEach(() => {
   raw.mockReset();
+  closeSessionPanes.mockReset();
   onClose.mockReset();
   raw.mockResolvedValue(ok());
   useReposStore.setState({ repos: [] });
@@ -145,12 +147,23 @@ describe("作業コピー削除モーダル", () => {
 
   it("DELETE が拒否されても、停止中のセッションはアーカイブされないまま残る（run が一覧から消えない）", async () => {
     raw.mockImplementation(async (url: string) =>
-      url.startsWith("api/repos/") ? { ok: false, status: 403, json: async () => ({ error: "locked" }) } : ok(),
+      url.startsWith("api/repos/")
+        ? { ok: false, status: 403, json: async () => ({ error: { code: "locked_sessions", message: "locked session(s) live here" } }) }
+        : ok(),
     );
     await render(node(repo("app@a")), [sess("root", "app@a", { origin: "queue" }), sess("k", "app@a", { originSession: "root" })]);
     await click(runButton());
     expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
     expect(document.querySelector(".wcdel-result.is-failed")).not.toBeNull();
+    // Refused: the copy is still there, so its sessions' panes stay.
+    expect(closeSessionPanes).not.toHaveBeenCalled();
+  });
+
+  it("DELETE が通ったら、委譲した停止中セッション（最後の1件を含む）のペインを閉じる", async () => {
+    await render(node(repo("app@a")), [sess("s1", "app@a"), sess("s2", "app@a")]);
+    await click(runButton());
+    expect(sent()).toEqual(["DELETE api/repos/app%40a"]);
+    expect(closeSessionPanes.mock.calls.map((c) => c[0]).sort()).toEqual(["s1", "s2"]);
   });
 
   it("shell も停止中なら事前に消さない（DELETE がごみ箱へ移す, ADR 0101）", async () => {
@@ -349,6 +362,36 @@ describe("作業コピー削除モーダル", () => {
       expect(runButton().disabled).toBe(true);
       await click(runButton());
       expect(sent()).toEqual([]);
+    });
+
+    it("skips a copy the re-check names right before the run, and says why", async () => {
+      if (root) {
+        await act(async () => root?.unmount());
+        host.remove();
+      }
+      useSessionsStore.setState({ sessions: [] });
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <ToastProvider>
+            <DeleteCopyModal nodes={[node(repo("app@a")), node(repo("app@b"))]} recheck={() => new Set(["app@a"])} onClose={onClose} />
+          </ToastProvider>,
+        );
+      });
+      await click(runButton());
+      expect(sent()).toEqual(["DELETE api/repos/app%40b"]);
+      expect(document.querySelectorAll(".wcdel-result.is-failed")).toHaveLength(1);
+      expect(onClose).not.toHaveBeenCalled();
+    });
+
+    it("announces the wait and ties a blocked row's reason to its checkbox", async () => {
+      await renderWith({ pending: true, keptBack: new Set(["app@a"]) });
+      expect(document.querySelector("p.wcdel-why[role=status]")).not.toBeNull();
+      const id = rowFor("app@a").getAttribute("aria-describedby");
+      expect(id).toBeTruthy();
+      expect(document.getElementById(id!)?.textContent).toBeTruthy();
     });
 
     it("holds the copies a failed archive took back, and deletes only the rest", async () => {

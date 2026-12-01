@@ -21,11 +21,12 @@ vi.mock("../repos/StopSessionsModal.tsx", () => ({
   ),
 }));
 vi.mock("../repos/DeleteCopyModal.tsx", () => ({
-  DeleteCopyModal: (p: { node?: { repo: { name: string } }; nodes?: { repo: { name: string } }[]; pending?: boolean; keptBack?: ReadonlySet<string> }) => (
+  DeleteCopyModal: (p: { node?: { repo: { name: string } }; nodes?: { repo: { name: string } }[]; pending?: boolean; keptBack?: ReadonlySet<string>; recheck?: () => ReadonlySet<string> }) => (
     <div
       data-delete-modal={(p.nodes ?? (p.node ? [p.node] : [])).map((n) => n.repo.name).join(",")}
       data-pending={p.pending ? "1" : "0"}
       data-kept={[...(p.keptBack ?? [])].join(",")}
+      data-recheck={p.recheck ? [...p.recheck()].join(",") : ""}
     />
   ),
 }));
@@ -186,6 +187,7 @@ describe("Clear finished runs", () => {
     await flush();
     const modal = () => document.body.querySelector("[data-delete-modal]")!;
     expect(modal().getAttribute("data-pending")).toBe("1");
+    useSessionsStore.setState({ sessions: useSessionsStore.getState().sessions.filter((x) => x.name !== "rev-old") } as never);
     await act(async () => release({ ok: true }));
     await flush();
     expect(modal().getAttribute("data-pending")).toBe("0");
@@ -195,12 +197,75 @@ describe("Clear finished runs", () => {
   // rev-old (a session run-old started, in the base clone) is refused. If the dialog then deleted
   // run-old's copy, run-old would be archived with it and rev-old would stay with no run (#5606).
   it("takes the copy back when the archive of a session outside it failed", async () => {
-    rawCall.mockImplementation(async () => ({ ok: false, json: async () => ({ error: "locked" }) }) as never);
+    rawCall.mockImplementation(
+      async () => ({ ok: false, json: async () => ({ error: { code: "meta_write_failed", message: "could not write the meta" } }) }) as never,
+    );
     await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
     await flush();
     const modal = document.body.querySelector("[data-delete-modal]")!;
     expect(modal.getAttribute("data-pending")).toBe("0");
     expect(modal.getAttribute("data-kept")).toBe("base@wip-o");
+  });
+
+  // Everything archived fine, but a stopped child of the run appeared outside the copy while the
+  // archive ran (another tab, or a restore from the shelf): the plan never saw it.
+  it("takes the copy back when a new stopped child of the run appears outside it meanwhile", async () => {
+    rawCall.mockImplementation(async (u: string) => {
+      const r = await archiveLands(u);
+      useSessionsStore.setState({
+        sessions: [
+          ...useSessionsStore.getState().sessions,
+          sess("rev-new", { origin: "session", originSession: "run-old", alive: false, repo: "base", createdAt: "2026-11-05T00:00:00Z" }),
+        ],
+      } as never);
+      return r;
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    const modal = document.body.querySelector("[data-delete-modal]")!;
+    expect(modal.getAttribute("data-pending")).toBe("0");
+    expect(modal.getAttribute("data-kept")).toBe("base@wip-o");
+    // Run re-reads it too, so a child that shows up after the dialog settled is caught as well.
+    expect(modal.getAttribute("data-recheck")).toBe("base@wip-o");
+  });
+
+  // The run's root queues behind its child in one group. The member resumes it while the child's
+  // request is in flight; /archive would stop the running session, so it must not be sent.
+  it("does not archive a session resumed after the plan, and keeps what it holds", async () => {
+    const old = (n: string, extra: Partial<Session>) => sess(n, { alive: false, repo: "base", createdAt: "2026-11-01T00:00:00Z", ...extra });
+    useSessionsStore.setState({
+      sessions: [old("run-z", { origin: "queue" }), old("rev-z", { origin: "session", originSession: "run-z" })],
+    } as never);
+    await flush();
+    let release: (v: { ok: boolean }) => void = () => {};
+    rawCall.mockImplementation(() => new Promise((r) => (release = r)));
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-z/archive"]);
+    useSessionsStore.setState({
+      sessions: useSessionsStore.getState().sessions.map((s) => (s.name === "run-z" ? { ...s, alive: true } : s)),
+    } as never);
+    await act(async () => release({ ok: true }));
+    await flush();
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-z/archive"]);
+  });
+
+  it("does not wait for ever on an archive that never answers: Run is released with the copy held", async () => {
+    vi.useFakeTimers();
+    try {
+      rawCall.mockImplementation(() => new Promise(() => {}));
+      await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+      await flush();
+      const modal = () => document.body.querySelector("[data-delete-modal]")!;
+      expect(modal().getAttribute("data-pending")).toBe("1");
+      // The request, then its (absent) error body... the first wait is the request itself.
+      await act(async () => { await vi.advanceTimersByTimeAsync(31000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(31000); });
+      expect(modal().getAttribute("data-pending")).toBe("0");
+      expect(modal().getAttribute("data-kept")).toBe("base@wip-o");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("archives at most three runs at once, each run child-first, and a failure keeps only its own ancestors", async () => {

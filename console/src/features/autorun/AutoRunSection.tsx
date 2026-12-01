@@ -31,7 +31,7 @@ import { activePane } from "../../layout/ops.ts";
 import { useReposStore } from "../repos/store.ts";
 import { StopSessionsModal } from "../repos/StopSessionsModal.tsx";
 import { DeleteCopyModal } from "../repos/DeleteCopyModal.tsx";
-import type { RepoTreeNode } from "../../lib/project.ts";
+import { sessionFolder, type RepoTreeNode } from "../../lib/project.ts";
 import type { MemoQueue } from "../../types/memo.ts";
 import { useSessionsStore } from "../sessions/store.ts";
 import { SessionMenu } from "../sessions/SessionMenu.tsx";
@@ -396,6 +396,20 @@ function Category({
  *  sessions of ended runs that live outside those copies. */
 /** Runs archived at the same time by "Clear finished runs" (sessions of one run stay sequential). */
 const CLEAR_PARALLEL = 3;
+/** Longest wait for one archive request, its error body, or the list refresh after them. */
+const CLEAR_WAIT_MS = 30000;
+
+/** `p`, or null once CLEAR_WAIT_MS has passed: a request that never answers must not hold the
+ *  dialog's Run back for good. The caller treats null as "not done". */
+function bounded<T>(p: Promise<T>): Promise<T | null> {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => resolve(null), CLEAR_WAIT_MS);
+    p.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      () => { clearTimeout(t); resolve(null); },
+    );
+  });
+}
 
 function ClearFinished({ runs }: { runs: RunRow[] }) {
   const tr = useT();
@@ -404,7 +418,9 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
   const reposLoaded = useReposStore((s) => s.loaded);
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
   // `pending` while the background archive runs (the dialog is open but cannot start yet), `kept`
-  // the offered copies the archive's failures took back (see planClearFinished's `failed`).
+  // the offered copies what stayed listed took back (see planClearFinished's `settled`). `gen`
+  // names the clear a dialog belongs to, so a slow earlier clear cannot touch a later dialog.
+  const gen = useRef(0);
   const [del, setDel] = useState<{
     nodes: RepoTreeNode[];
     holds: Map<string, string[]>;
@@ -416,9 +432,17 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
   runsRef.current = runs;
   // Read at the moment of use: a member can start a session in a candidate copy while the
   // confirmation is open or the archive runs, and that session must not be swept along.
-  const latest = (failed?: ReadonlySet<string>) => {
+  const latest = (settled = false) => {
     const r = useReposStore.getState();
-    return planClearFinished(runsRef.current, useSessionsStore.getState().sessions, r.repos, r.loaded, failed);
+    return planClearFinished(runsRef.current, useSessionsStore.getState().sessions, r.repos, r.loaded, settled);
+  };
+  /** The offered copies that may no longer go: something their sessions started stays listed
+   *  outside them. Read from the live list, so it also catches a session that appeared (or came
+   *  back from the shelf) after the dialog opened. Only copies already on offer are ever named;
+   *  nothing is added to the dialog. */
+  const keptOf = (offered: RepoTreeNode[]): ReadonlySet<string> => {
+    const still = new Set(latest(true).nodes.map((n) => n.repo.name));
+    return new Set(offered.map((n) => n.repo.name).filter((n) => !still.has(n)));
   };
   const nothing = useMemo(() => {
     const p = planClearFinished(runs, sessions, repos, reposLoaded);
@@ -436,31 +460,46 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
       // The dialog opens at once on the nodes the plan takes; the sessions inside those copies are
       // archived by the dialog per row, the rest here in the background.
       const plan = latest();
+      const mine = ++gen.current;
       if (plan.nodes.length > 0) setDel({ nodes: plan.nodes, holds: plan.holds, pending: true, kept: new Set() });
       setBusy(true);
       let archived = 0;
       let failed = 0;
-      const failedNames = new Set<string>();
       const runGroup = async (group: Session[]) => {
         // Deepest first: a session whose archive failed keeps its ancestors, so the run stays
         // listed with everything below it and the next clear retries.
         const keep = new Set<string>();
         for (const s of group) {
           if (keep.has(s.name)) continue;
-          const res = await (agentOf(s.kind).caps.ephemeral
-            ? sessionDelete(s.name, { stop: true })
-            : raw(`api/sessions/${encodeURIComponent(s.name)}/archive`, { method: "POST" })
-          ).catch(() => null);
+          const fail = (err: string) => {
+            failed++;
+            toast(tr("autorun.clear_failed", { name: s.name, err }));
+            for (const n of ancestorNames(s.name, useSessionsStore.getState().sessions)) keep.add(n);
+          };
+          // The plan is older than the queue ahead of this request: the session may have been
+          // resumed, locked or moved meanwhile, and /archive stops a running one. Gone already
+          // is as good as archived.
+          const cur = useSessionsStore.getState().sessions.find((x) => x.name === s.name);
+          if (!cur) continue;
+          if (cur.alive || cur.locked || sessionFolder(cur) !== sessionFolder(s)) {
+            fail("");
+            continue;
+          }
+          // An answer that never comes is not a success: the session may or may not have gone,
+          // and the list read afterwards decides what stays held.
+          const res = await bounded(
+            (agentOf(s.kind).caps.ephemeral
+              ? sessionDelete(s.name, { stop: true })
+              : raw(`api/sessions/${encodeURIComponent(s.name)}/archive`, { method: "POST" })
+            ).catch(() => null),
+          );
           if (res?.ok) {
             archived++;
             closeSessionPanes(s.name);
             continue;
           }
-          failed++;
-          failedNames.add(s.name);
-          const j = await res?.json().catch(() => null);
-          toast(tr("autorun.clear_failed", { name: s.name, err: j?.error ? errText(j.error) : "" }));
-          for (const n of ancestorNames(s.name, useSessionsStore.getState().sessions)) keep.add(n);
+          const j = await bounded(res?.json().catch(() => null) ?? Promise.resolve(null));
+          fail(j?.error ? errText(j.error) : "");
         }
       };
       try {
@@ -471,27 +510,28 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
           }),
         );
       } finally {
-        setBusy(false);
-        await useSessionsStore.getState().refresh();
+        await bounded(useSessionsStore.getState().refresh());
         // The dialog counted this archive as done when it opened. A session that stayed would be
-        // unreachable from its run once the copy and the root go, so the copies the failures
-        // take back are held in the dialog, and the next clear finds them again.
-        const { nodes } = failedNames.size > 0 ? latest(failedNames) : plan;
-        const offered = new Set(nodes.map((n) => n.repo.name));
-        const kept = new Set(plan.nodes.map((n) => n.repo.name).filter((n) => !offered.has(n)));
-        setDel((d) => (d ? { ...d, pending: false, kept } : d));
+        // unreachable from its run once the copy and the root go, so the copies it takes back are
+        // held in the dialog, and the next clear finds them again. Read from the list itself, not
+        // from what failed: it also holds what appeared meanwhile, and a request that timed out.
+        if (gen.current === mine) setDel((d) => (d ? { ...d, pending: false, kept: keptOf(plan.nodes) } : d));
+        setBusy(false);
       }
       if (archived > 0 && failed === 0) toast(tr("autorun.cleared", { count: archived }), { kind: "success" });
       return;
     }
     const { nodes, holds } = latest();
-    if (nodes.length > 0) setDel({ nodes, holds, pending: false, kept: new Set() });
+    if (nodes.length > 0) {
+      gen.current++;
+      setDel({ nodes, holds, pending: false, kept: new Set() });
+    }
   };
   return (
     <>
       <IconButton icon={busy ? "loading" : "clear-all"} spin={busy} className="autorun-clear" label={tr("autorun.clear")} disabled={nothing || busy} onClick={() => void click()} />
       {del && (
-        <DeleteCopyModal nodes={del.nodes} holds={del.holds} pending={del.pending} keptBack={del.kept} onClose={() => setDel(null)} onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })} />
+        <DeleteCopyModal nodes={del.nodes} holds={del.holds} pending={del.pending} keptBack={del.kept} recheck={() => keptOf(del.nodes)} onClose={() => setDel(null)} onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })} />
       )}
     </>
   );

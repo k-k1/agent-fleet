@@ -13,7 +13,7 @@
 //     deliberate act the old second dialog asked for.
 //   - A blocked row is not a scarier review row. A lock or a live session is refused by
 //     the Agent whatever flags we send, so those rows cannot be ticked at all and say why.
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
@@ -82,6 +82,10 @@ interface DeleteCopyModalProps {
   pending?: boolean;
   /** Copies the archive's failures took back once it settled: shown blocked, never deleted. */
   keptBack?: ReadonlySet<string>;
+  /** Read right before the run starts: the copies that may not go after all (something their
+   *  sessions started appeared outside them since the dialog opened). Those rows are skipped
+   *  and say why; nothing is added to the run. */
+  recheck?: () => ReadonlySet<string>;
   onClose: () => void;
   /** Fired only when the run cleared EVERY selected row and the dialog closes itself —
    *  that is the one moment the outcome is not readable on screen, so it is the one that
@@ -89,8 +93,9 @@ interface DeleteCopyModalProps {
   onDeleted?: (count: number) => void;
 }
 
-export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack, onClose, onDeleted }: DeleteCopyModalProps) {
+export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack, recheck, onClose, onDeleted }: DeleteCopyModalProps) {
   const tr = useT();
+  const uid = useId();
   const sessions = useSessionsStore((s) => s.sessions);
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
   // Frozen at open: the sessions list is polled every 4s, and rows appearing or being
@@ -195,10 +200,15 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
   };
 
   const run = async () => {
-    const order = deleteOrder(plans, effective, withStop);
-    if (order.length === 0) return;
+    const stale = recheck?.() ?? EMPTY_SET;
+    const all = deleteOrder(plans, effective, withStop);
+    const order = all.filter((p) => !stale.has(p.repo.name));
+    if (all.length === 0) return;
     setBusy(true);
     const out = new Map<string, RowResult>();
+    for (const p of all) {
+      if (stale.has(p.repo.name)) out.set(p.repo.name, { ok: false, note: tr("rp.del.why_outside_failed") });
+    }
     let deleted = 0;
     try {
       // Rows of one depth have no order between them and run through a small pool; a wave
@@ -233,6 +243,10 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
           });
           return;
         }
+        // The stopped sessions went with the copy (the Agent settled them): their panes would
+        // otherwise stay open on a session that is gone, the last one included (the pane
+        // reconcile ignores an empty list on purpose).
+        for (const s of p.sessions) closeSessionPanes(s.name);
         deleted += 1;
         out.set(p.repo.name, { ok: true, note: tr("rp.del.row_done") + (await branchInTurn(p)) });
       };
@@ -248,7 +262,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
     useFilesStore.getState().bump();
     // Nothing left to read means nothing left to fix — close instead of making the user
     // dismiss a list of ticks.
-    if (deleted === order.length) {
+    if (deleted === all.length) {
       onDeleted?.(deleted);
       onClose();
     }
@@ -282,10 +296,11 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
             : tr("rp.delete_workcopy_body", { name: plans[0].repo.name })}
         </p>
 
-        {pending && <p className="wcdel-why">{tr("rp.del.pending_outside")}</p>}
+        {pending && <p className="wcdel-why" role="status">{tr("rp.del.pending_outside")}</p>}
 
         <ul className="wcdel-list">
-          {plans.map((p) => {
+          {plans.map((p, i) => {
+            const whyId = `${uid}-why-${i}`;
             const grade = gradeOf(p);
             const why = whyOf(p);
             const res = results.get(p.repo.name);
@@ -301,6 +316,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
                     type="checkbox"
                     checked={grade !== "blocked" && selected.has(p.repo.name)}
                     disabled={busy || done || grade === "blocked"}
+                    aria-describedby={why.key && !res ? whyId : undefined}
                     onChange={() => toggle(p.repo.name)}
                   />
                   <span className="wcdel-name">{p.repo.name}</span>
@@ -341,7 +357,7 @@ export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack,
                     )}
                   </ul>
                 )}
-                {why.key && !res && <p className="wcdel-why">{tr(why.key, { count: why.count })}</p>}
+                {why.key && !res && <p id={whyId} className="wcdel-why" role="status">{tr(why.key, { count: why.count })}</p>}
                 {res && (
                   <p className={"wcdel-result" + (res.ok ? "" : " is-failed")}>
                     <Icon name={res.ok ? "check" : "error"} />
