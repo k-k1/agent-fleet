@@ -163,14 +163,30 @@ func homeMountVars(mp, mountinfo, sysblock string) string {
 	return fmt.Sprintf("MP=%s MOUNTINFO=%s SYSBLOCK=%s\n", mp, mountinfo, sysblock)
 }
 
+// unmountedHomeGuardScript makes the directory under $MP immutable while nothing is
+// mounted at it. Nothing on the slot mounts the home at boot (only this CP does, over SSM),
+// so after an in-place reboot ECS restarts the task before the home is back; without the
+// guard Docker creates the bind source $MP/dev on the root disk, root-owned, and the Agent
+// runs against that and exits. With it the task fails to start with an error naming
+// $MP/dev, which is what sweepUnmountedHomes looks for. A filesystem mounted over the
+// directory is not affected. An empty dev/ such a start already left is removed first.
+// Best-effort: a slot that cannot set the flag still mounts.
+const unmountedHomeGuardScript = `if ! awk -v m="$MP" '$5 == m { found = 1 } END { exit !found }' "$MOUNTINFO"; then
+  mkdir -p "$MP"
+  chattr -i "$MP" 2>/dev/null
+  rmdir "$MP/dev" 2>/dev/null
+  chattr +i "$MP" || echo "could not make $MP immutable; a task started while the home is not mounted would run on the root disk" >&2
+fi
+`
+
 // homeMountCommand is the SSM script for a mount: clear a dead mount at the mountpoint,
-// then the slot's af-mount. af-mount's status is the script's.
+// guard the bare mountpoint, then the slot's af-mount. af-mount's status is the script's.
 func homeMountCommand(volumeID, mp, mountinfo, sysblock string) string {
 	mount := fmt.Sprintf("af-mount %s %s --mkfs", volumeID, mp)
 	if !safeHomeMountPoint.MatchString(mp) {
 		return mount
 	}
-	return homeMountVars(mp, mountinfo, sysblock) + staleHomeMountScript + mount
+	return homeMountVars(mp, mountinfo, sysblock) + staleHomeMountScript + unmountedHomeGuardScript + mount
 }
 
 // homeUmountCommand is the SSM script for an umount, and it succeeds only once nothing at

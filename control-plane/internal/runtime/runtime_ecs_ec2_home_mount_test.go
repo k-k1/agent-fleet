@@ -62,7 +62,25 @@ drop_top "$2"`,
 			t.Fatal(err)
 		}
 	}
+	// The unmounted-home guard's commands go to their own log, so the tests above that list
+	// the mount and umount calls are not about it, and the real /af-home is never touched.
+	for _, name := range []string{"mkdir", "chattr", "rmdir"} {
+		body := "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$FAKE/guard\"\n[ ! -e \"$FAKE/$(basename \"$0\")-fails\" ]\n"
+		if err := os.WriteFile(filepath.Join(w.dir, "bin", name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return w
+}
+
+// guardCalls is what the unmounted-home guard ran, in order.
+func (w *slotScriptWorld) guardCalls() []string {
+	w.t.Helper()
+	b, _ := os.ReadFile(filepath.Join(w.dir, "guard"))
+	if s := strings.TrimSpace(string(b)); s != "" {
+		return strings.Split(s, "\n")
+	}
+	return nil
 }
 
 func (w *slotScriptWorld) write(name, body string) {
@@ -128,6 +146,63 @@ func TestHomeMountScriptClearsADeadMountFirst(t *testing.T) {
 	calls, ok := w.run(w.mountCommand())
 	if !ok || !equalCalls(calls, "umount -l /af-home/M-1", "af-mount vol-1 /af-home/M-1 --mkfs") {
 		t.Fatalf("ok=%v calls=%q, want the dead mount lazily unmounted, then af-mount", ok, calls)
+	}
+}
+
+// After an in-place reboot nothing is mounted at the home's path. The mountpoint is made
+// immutable before af-mount, so a task ECS starts before the next mount cannot get its bind
+// source created on the root disk; an empty dev/ an earlier such start left goes first.
+func TestHomeMountScriptGuardsTheBareMountpoint(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.mounts(miRoot)
+	calls, ok := w.run(w.mountCommand())
+	if !ok || !equalCalls(calls, "af-mount vol-1 /af-home/M-1 --mkfs") {
+		t.Fatalf("ok=%v calls=%q", ok, calls)
+	}
+	if g := w.guardCalls(); !equalCalls(g, "mkdir -p /af-home/M-1", "chattr -i /af-home/M-1", "rmdir /af-home/M-1/dev", "chattr +i /af-home/M-1") {
+		t.Fatalf("guard calls = %q", g)
+	}
+}
+
+// A dead mount is cleared first, and then the path is bare: the guard applies to it too.
+func TestHomeMountScriptGuardsAfterClearingADeadMount(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.mounts(miRoot, miHomeDead)
+	if _, ok := w.run(w.mountCommand()); !ok {
+		t.Fatal("mount failed")
+	}
+	if g := w.guardCalls(); len(g) == 0 || g[len(g)-1] != "chattr +i /af-home/M-1" {
+		t.Fatalf("guard calls = %q, want the bare path made immutable", g)
+	}
+}
+
+// A home that is still mounted (a retained slot) is left exactly as it is: the flag would
+// land on the mounted filesystem's root, which the member's task writes under.
+func TestHomeMountScriptLeavesAMountedHomeUnguarded(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.device("259:2")
+	w.mounts(miRoot, miHomeLive)
+	calls, ok := w.run(w.mountCommand())
+	if !ok || !equalCalls(calls, "af-mount vol-1 /af-home/M-1 --mkfs") {
+		t.Fatalf("ok=%v calls=%q", ok, calls)
+	}
+	if g := w.guardCalls(); len(g) != 0 {
+		t.Fatalf("guard ran over a mounted home: %q", g)
+	}
+}
+
+// A slot without chattr (or a filesystem that refuses the flag) still mounts the home.
+func TestHomeMountScriptMountsWhenTheGuardCannotBeSet(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.mounts(miRoot)
+	w.write("chattr-fails", "")
+	calls, ok := w.run(w.mountCommand())
+	if !ok || !equalCalls(calls, "af-mount vol-1 /af-home/M-1 --mkfs") {
+		t.Fatalf("ok=%v calls=%q, want af-mount to run anyway", ok, calls)
 	}
 }
 

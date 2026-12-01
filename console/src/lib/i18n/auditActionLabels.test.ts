@@ -7,6 +7,8 @@ describe("audit action labels", () => {
   const actions = [
     ...["detected", "rescued", "blocked", "quarantined"].map((a) => "pool.slot_dark_" + a),
     ...["detected", "released", "blocked"].map((a) => "pool.slot_wedged_" + a),
+    "pool.home_remounted",
+    "pool.home_remount_failed",
     "workspace.queue_settle_wake",
     "workspace.queue_pr_wake",
   ];

@@ -54,6 +54,7 @@ func (f *ecsEC2Factory) sweep(ctx context.Context) error {
 	f.probes.reset()
 	f.sweepDarkSlots(ctx, vols.Volumes)
 	f.sweepWedgedSlots(ctx, vols.Volumes)
+	f.sweepUnmountedHomes(ctx, vols.Volumes)
 	for i := range vols.Volumes {
 		f.sweepVolume(ctx, &vols.Volumes[i])
 	}

@@ -169,6 +169,8 @@ export const ops: Record<keyof typeof jaOps, string> = {
   "pool.rung_released": "home released",
   "audit.action.workspace.queue_pr_wake": "Auto-run asked for a member's stopped workspace to be started so that the pull requests a waiting memo depends on could be read",
   "audit.action.workspace.queue_settle_wake": "Auto-run asked for a member's stopped workspace to be started so that a run counted in a category's \u201cSessions at the same time\u201d could be settled",
+  "audit.action.pool.home_remounted": "A home that was attached but not mounted after its slot rebooted was mounted again; ECS starts the workspace's next task on it",
+  "audit.action.pool.home_remount_failed": "A home that was attached but not mounted after its slot rebooted could not be mounted again; the workspace keeps failing to start until an operator steps in or it is stopped and started",
   "audit.action.pool.slot_wedged_released": "A wedged slot's home was released: unmounted and detached, the slot stays in the pool",
   "audit.action.pool.slot_wedged_blocked": "The release of a wedged slot is blocked (for example SSM is offline, or the unmount did not finish) and waits for an operator",
   "audit.action.pool.slot_wedged_detected": "A slot holding a home stayed wedged (agents answer, but a task is stuck stopping or the Agent drops its probe) for the detection time",

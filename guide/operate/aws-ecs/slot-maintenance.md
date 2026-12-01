@@ -239,6 +239,15 @@ A slot is considered wedged when it holds a home, no start is in flight, EC2 say
 - A read that fails counts for nothing: the slot is neither tagged nor cleared
 - The Slots table shows a badge "**last seen wedged N min · observing**", with the same meaning as the dark badge (the last observation, not a live check). The pool API carries it as `wedged_since` and `wedged_rung`. `wedged_rung` is `observing` from the stamp, and `releasing`, `blocked` or `released` while a release's marker is on the instance
 
+### A slot that rebooted in place
+
+Only the Control Plane mounts a home, over SSM when a workspace starts; the slot's user data writes no `fstab` entry, because whose home it holds changes several times a day. A reboot the Control Plane did not ask for (EC2 scheduled maintenance, a reboot from inside the box, a kernel panic with automatic recovery) therefore leaves the home attached but not mounted, and ECS restarts the workspace's task before anything mounts it.
+
+- Every mount makes the home's mountpoint (`/af-home/<membership>`) immutable while nothing is mounted at it. A task started after such a reboot fails to start, with an error naming `/af-home/<membership>/dev`, instead of running against the slot's root disk
+- The sweep reads that failure: for a home attached to a running slot, with no start in flight and the workspace service at 1, whose newest stopped task stopped after the home was attached for that reason, it sends the mounts a start sends (the home, then the member's EFS access points) and records `pool.home_remounted`. ECS's next attempt starts the task on the mounted home. Nothing is asked again until a task fails that way after the re-mount
+- When the re-mount fails, it records one `pool.home_remount_failed` row with the reason and does not quarantine the slot. The workspace keeps failing to start until the cause is fixed or the member stops and starts it
+- A slot whose home was mounted before the Control Plane carried this has no immutable mountpoint yet: after a reboot its task still runs on the root disk and exits, as before, until the next start mounts the home again
+
 ## Related
 
 - [Upgrade](../run/upgrade.md)
