@@ -49,10 +49,16 @@ who drives it before the first invoice.
   refuses a compressed body. For the rest, `callKey` derives `tools/call:<name>` after the upstream
   answer, for the refusal memory (`relay.go:337`, `relay_refusal.go:328-347`). The underlying
   `watchedCallID` (`relay_watch.go:33-49`) returns nothing for a notification, a response, a batch,
-  `subscriptions/listen` or a non-canonical body, all of which are legitimate traffic.
-- The relay does not always see a call's outcome: a compressed answer passes unread, an SSE event
-  over 4 MiB is let through unread, and a resumable stream may finish on a later GET
-  (`relay_watch.go:13-21`).
+  `subscriptions/listen` or a non-canonical body. Some of those are valid messages that carry no
+  key (a notification, a response, a listen stream, and a batch in the older protocol eras that
+  allow one); others are malformed, and the confirmation parser already refuses those
+  (`relay_elicit.go:128-160`).
+- The relay does not always see a call's outcome. On paths that do not require inspection a
+  compressed answer passes unread, an SSE event over 4 MiB is let through unread, and a resumable
+  stream may finish on a later GET (`relay_watch.go:13-21`). The held path refuses a compressed
+  answer instead (`relay_elicit.go:751-760`).
+- After a 401 the relay refreshes the token and sends the request again (`relay.go:373-399`), so
+  one call can reach the server more than once.
 - The caller's session is looked up by `callerSession` (`relay_attrib.go:44-95`) only for calls held
   for a confirmation (`relay_elicit.go:1354-1368`). The lookup can also fail to verify a process or
   run out of its four concurrent slots.
@@ -63,8 +69,13 @@ who drives it before the first invoice.
   what it pulls is host statistics from `/workspace/usage-windows` (`control-plane/usage_history.go:70-75`).
   The token ledger is append-only JSONL inside the workspace (`usagex/ledger.go`); ADR 0029 keeps
   per-call detail there.
+- The Console's usage series is answered by the Agent and relayed verbatim by the CP
+  (`GET /api/usage/series`, `control-plane/relays_sessions.go:37-39`). The token ledger's daily
+  files are deleted after a number of days (`usagex/ledger.go:246-254`); nothing bounds a day's size.
 - Tenant definitions live in `mcp_server` and reach the Agent by a five-minute pull into a cache
-  that is kept when the CP cannot be reached (`mcpreg/tenant.go:11-16`, `:48`).
+  that is kept when the CP cannot be reached (`mcpreg/tenant.go:11-16`, `:48`). The poll's
+  `FetchedAt` is the Agent's clock and is set even when some definitions were dropped
+  (`tenant.go:55-66`, `:96-114`).
 - Nothing counts relay tool calls today. The CP's in-memory ring of its own `/mcp` calls
   (`control-plane/internal/mcpsrv/mcp_calls.go`) is neither a counter nor kept.
 
@@ -82,8 +93,11 @@ not worth a per-CLI transcript parser (see Rejected).
 
 The relay classifies every POST before forwarding it, for every definition: one request (with its
 method and, for `tools/call`, the tool name), a notification, a response, or unclassifiable (a batch,
-a compressed body, a body that is not one canonical JSON-RPC object). Only requests whose method is
-`tools/call` are tool calls. Unclassifiable POSTs are counted separately and never as tool calls.
+a compressed body, a body that is not one canonical JSON-RPC object). A notification or a response
+is only classified as such when it is a valid message of the protocol era in use; anything else is
+unclassifiable. Only requests whose method is `tools/call` are tool calls. Unclassifiable POSTs are
+counted separately and never as tool calls. Classification adds to the existing guards: the
+confirmation parser and the compression refusal of `elicitation: relay` definitions still apply.
 
 Attributing every call to a session, and telling the assistant and watch apart from sessions, is new
 work: today the relay only attributes held calls. A call whose session cannot be found is recorded as
@@ -96,13 +110,18 @@ unattributed and still counts towards the member.
   answer) is one call. A retry that a CLI makes itself after an `input_required` is a new
   `tools/call` with its own id and is a separate call; the relay cannot tell it from an independent
   call.
-- **When it counts.** The count is taken when the relay commits to sending the call, before it is
-  forwarded. A call is released only when the relay knows it never left (no grant, a token refresh
-  that failed, a connection refused before the request was written). A decline, a timeout, a lost
-  answer and an error all keep the count, because the request was sent.
-- **The date** is fixed at that moment, as the calendar date in the deployment's metering time zone
+- **When it counts.** Before forwarding, the relay takes a **reservation**. The reservation becomes
+  **sent** as soon as any attempt of the call has been written to the upstream connection, and is
+  **released** only when no attempt was written: no grant, a token refresh that failed before the
+  first attempt, a connection refused before the request was written. Every later attempt of the
+  same call (the relay's own retry after a 401, the confirmation loop's retries) uses the same
+  slot, so a failure there never gives it back. A decline, a timeout, a lost answer and an error all
+  keep the count. Reservations are short: they last until the first write.
+- **The date** is fixed at admission, as the calendar date in the deployment's metering time zone
   (decision 5), and stored with the call. A call admitted at 23:59 and answered after midnight
-  belongs to the earlier day.
+  belongs to the earlier day. The Agent persists the latest date it has admitted under, and the
+  date it uses is never earlier than that: a clock moved backwards, a restart or a change of
+  metering time zone cannot reopen a date that has ended.
 - **The outcome** is a label beside the count, never a reason to give it back: `ok`, `tool_error`
   (a result with `isError`), `rpc_error`, `upstream_error`, `declined` (a person answered no, or the
   confirmation timed out), `limited` (refused by decision 5; not sent, not counted) and `unknown`
@@ -110,30 +129,43 @@ unattributed and still counts towards the member.
 
 ### 3. The ledger stays in the workspace
 
-- The Agent keeps, per date and definition, a durable counter of sent tool calls and unclassifiable
-  POSTs, and an append-only JSONL log beside the token ledger
-  (`~/.local/share/agent-fleet/usage/…`) with one row per call: time, date, definition id, origin
-  (user or tenant), tool name, caller and outcome.
+- The Agent keeps two things with different lifetimes:
+  - **Counters**, per date and definition: reserved and sent tool calls, unclassifiable POSTs, calls
+    refused by the limit, and the day's health (decision 5). They are small, written durably, and
+    kept until the CP has collected the day and the day has ended, and for at least the collection
+    window (decision 4).
+  - **A detail log**, an append-only JSONL beside the token ledger
+    (`~/.local/share/agent-fleet/usage/…`), one row per call: time, date, definition id, origin
+    (user or tenant), tool name, caller and outcome.
 - Arguments, results and bodies are never written. A tool name comes from the client, so the log
   stores it only up to a fixed length and a fixed number of distinct names per definition and day,
   folding the rest into one "other" entry.
-- The log is bounded the way the token ledger is.
-- The member's own detailed view (by tool, caller and outcome, any definition) is served by the
-  Agent to its owner, as the token ledger is. It does not go to the Control Plane.
+- The detail log has a cap per day in rows and bytes, past which it records only how many rows it
+  left out; calls refused by the limit are counted, not logged one by one. It is deleted after a
+  number of days, like the token ledger. A full disk must hit the detail log before the counters.
+- The member's own detailed view (by tool, caller and outcome, any definition) is answered by the
+  Agent and relayed verbatim by the CP to the member who owns the workspace, the way
+  `/api/usage/series` is. The CP does not store it, log its body, include it in any admin API, or
+  fetch it on a schedule.
 
 ### 4. The Control Plane gets tenant-definition totals only
 
-- The CP collects, per membership, **date × tenant definition → tool call count**, plus the count of
-  calls refused by the limit. Nothing about user-registered definitions, tool names, sessions or
-  outcomes leaves the workspace.
+- The CP collects, per membership, **date × tenant definition → sent tool calls**, plus the count of
+  calls refused by the limit. Reservations are never reported. Nothing about user-registered
+  definitions, tool names, sessions or outcomes is collected.
 - Collection is its own job, independent of the runtime (not the ecs-ec2-only usage-history pull). It
   shares the sampler's schedule, runs once before a workspace stops and once after it starts, and
   carries a cursor.
-- The Agent reports absolute totals per date. The CP stores the higher of what it has and what it
-  receives, so a repeated or out-of-order pull never adds twice and never moves a total backwards.
-  A day stays provisional until a pull made after that day ended has covered it.
-- The CP keeps the totals for a fixed retention period and knows the last successful pull per
-  membership, so the Console can tell "no calls" from "not collected yet".
+- Sent counts only grow, so the Agent reports absolute totals per date and the CP stores the higher
+  of what it has and what it receives: a repeated or out-of-order pull never adds twice and never
+  moves a total backwards.
+- Each date comes with a status: **final** (the day has ended and no reservation dated that day is
+  left), **provisional** (today, or reservations still open), **partial** (metering did not cover
+  the whole day: a gap, or the Agent started metering mid-day) or **unavailable** (the Agent no
+  longer has it). The Agent keeps a day's counters for a fixed collection window (for example 90
+  days); a day not collected within it becomes unavailable. The Console shows a missing or partial
+  day as such, never as zero.
+- The CP keeps the totals for a fixed retention period.
 - The admin API checks that the caller is an admin of the membership's tenant and returns tenant
   definitions only.
 
@@ -146,8 +178,8 @@ bucket prices, and only successful ones bill.
 
 - **Member view:** the member's own calls by day, definition and tool, with outcomes (from the
   Agent, decision 3).
-- **Tenant admin view:** tenant definitions by member, day and definition (from the CP, decision 4),
-  with whether each member's Agent has picked up the current limit (below).
+- **Tenant admin view:** tenant definitions by member, day and definition, with each day's status
+  (from the CP, decision 4), and whether each member's Agent has applied the current limit (below).
 - **Google definitions:** the panel links Google's cost estimator and project billing usage in the
   Cloud console, and says that af counts tool calls it sent while Google bills successful requests.
 
@@ -157,14 +189,20 @@ bucket prices, and only successful ones bill.
   limit per member**. Unset is the default and means no limit. It cannot be set on a static-header
   definition, which the relay never sees. It is a new `mcp_server` column, distributed with the
   definition.
-- It limits **that definition's path**. A member who registers their own definition for the same
-  server is not counted against it; tying several definitions to one Google project is not part of
-  this ADR.
-- The Agent enforces it with a lock per definition and date: read the counter, refuse at the limit,
-  otherwise increment it durably, release the lock, then forward. Concurrent calls from several
-  sessions therefore cannot both take the last slot.
-- If the counter cannot be read or written, a limited definition refuses new tool calls with a
-  message saying why. An unlimited definition keeps working and records the gap.
+- It bounds **the logical tool calls on that definition's path**, not Google requests (one call can
+  be several) and not the project's whole spend. A member who registers their own definition for
+  the same server, possibly with the same OAuth client, is not counted against it; tying several
+  definitions to one Google project is not part of this ADR.
+- The Agent enforces it with a lock per definition and date: read sent + reserved, refuse at the
+  limit, otherwise record a reservation durably, release the lock, then forward. Concurrent calls
+  from several sessions therefore cannot both take the last slot.
+- **A day's health.** Each date × definition counter is healthy only if the Agent counted every call
+  of that date. A day becomes unhealthy when a counter write fails, when the counter is lost or
+  unreadable, or when the Agent started metering after the day began (a first start, an upgrade).
+  A missing counter for a date the Agent has already admitted under is lost, not new. On an
+  unhealthy day a limited definition refuses new tool calls until the next day, with a message
+  saying why; the admin view shows it. An unlimited definition keeps working and the day is
+  reported as partial. Setting a limit on a definition does not make an unhealthy day healthy.
 - At the limit the relay does not forward the call. It answers HTTP 200 with a complete `tools/call`
   result carrying the request's id, `isError: true` and text naming the definition, the limit and when
   it resets, the shape the relay already uses for a failed confirmation (`errorResult`,
@@ -172,26 +210,29 @@ bucket prices, and only successful ones bill.
   the model, so the agent can tell the member why. It is not HTTP 429, which some CLIs retry or read as
   a broken transport, and not a top-level JSON-RPC error, which a client only MAY pass on.
 - On a limited definition the relay refuses what it cannot classify: a batch with HTTP 400, a
-  compressed request body with 415, an ambiguous body with 400. Notifications, responses and other
-  methods pass even at the limit.
+  compressed request body with 415, an ambiguous body with 400. Valid notifications, responses and
+  other methods pass even at the limit.
 - A limit set or raised mid-day applies to the counter as it stands; calls already sent that day
-  count.
-- A new or changed limit applies once the Agent has fetched the new set (normally within five
-  minutes). While the CP is unreachable the Agent keeps its cached set, and with it the old limit,
-  as the distribution cache already does. The admin view shows each member's last fetch so a limit
-  that has not landed is visible.
+  count (on a healthy day; see above).
+- A new or changed limit applies once the Agent has fetched and adopted the new set (normally within
+  five minutes). While the CP is unreachable the Agent keeps its cached set, and with it the old
+  limit, as the distribution cache already does. Each definition carries a revision; the Agent
+  reports the revision it has actually adopted for each definition (not the time of its last poll,
+  which advances even when a definition was dropped), and the admin view compares it with the CP's
+  current one, so a limit that has not landed is visible.
 - User-registered definitions get no limit; the member is the one paying for them.
 
 **What the limit is not.** A session runs as the same uid as the Agent, so a member can edit the
-counter, the cached limit, or use the grant without the relay. The limit stops a runaway agent from
-spending the tenant's quota; it does not stop a member who sets out to get round it. A hard boundary
-would need the counter and the grant outside the workspace, which this ADR does not take on.
+counter, the cached limit, or use the grant without the relay. The limit bounds how many tool calls
+a runaway agent makes on one path; it does not guarantee the project's quota or spend, and it does
+not stop a member who sets out to get round it. A hard boundary would need the counter and the grant
+outside the workspace, which this ADR does not take on.
 
 **The day.** The metering time zone is one IANA zone for the whole deployment. The default is
 `America/Los_Angeles`, on the assumption that Google's MCP window resets at midnight Pacific time,
 which is not confirmed (open question 1). A day resets at the next local midnight, so it is 23 or
-25 hours long when daylight saving changes. A clock moved backwards cannot free slots, because calls
-already counted stay on the date they were admitted under.
+25 hours long when daylight saving changes. A clock moved backwards cannot free slots: the date in
+use never goes back (decision 2), so the counters of an ended day are never admitted under again.
 
 ### 6. Order
 
@@ -199,7 +240,8 @@ already counted stay on the date they were admitted under.
 2. The CP collection and the tenant admin view (decisions 4 and 5, counts).
 3. The per-member daily limit (decision 5, limit).
 
-Step 1 should land well before 2027-04-01, so tenants have counts before the first Scaled invoice.
+Steps 1 and 2 should land well before 2027-04-01, so tenant admins have counts before the first
+Scaled invoice.
 
 ## Rejected
 
@@ -217,7 +259,7 @@ Step 1 should land well before 2027-04-01, so tenants have counts before the fir
   trip per tool call, and it still would not be a hard boundary while the grant sits in the
   workspace.
 - **A tenant-wide daily cap in af.** Google already enforces the project's 5,000 a day on Standard,
-  and on Scaled the tenant sets quotas in the Cloud console.
+  and on Scaled a higher quota takes a quota increase request to Google.
 - **Metering at the egress gateway.** It sees TLS, not the JSON-RPC body, and cannot name the tool.
 
 ## Open questions
