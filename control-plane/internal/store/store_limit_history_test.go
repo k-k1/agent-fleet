@@ -938,6 +938,32 @@ func TestLimitWriteVersusMemoAndMCPLockOrders(t *testing.T) {
 			return entered, proceed, done
 		},
 	}
+	// A share insert locks its membership, then its foreign key checks the tenant (a key share).
+	holders["share insert order (membership, then tenant key share)"] = func(st *SQL, m, tenantID string) (chan struct{}, chan struct{}, chan error) {
+		entered, proceed, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+		go func() {
+			ctx := context.Background()
+			tx, err := st.db.BeginTx(ctx, nil)
+			if err != nil {
+				done <- err
+				return
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, `UPDATE membership SET status=status WHERE id=?`, m); err != nil {
+				done <- err
+				return
+			}
+			close(entered)
+			<-proceed
+			var one int
+			if err := tx.QueryRowContext(ctx, `SELECT 1 FROM tenant WHERE id=? FOR KEY SHARE`, tenantID).Scan(&one); err != nil {
+				done <- err
+				return
+			}
+			done <- tx.Commit()
+		}()
+		return entered, proceed, done
+	}
 	for name, hold := range holders {
 		t.Run(name+"/limit write", func(t *testing.T) {
 			lhPostgres(t, func(t *testing.T, st *SQL) {

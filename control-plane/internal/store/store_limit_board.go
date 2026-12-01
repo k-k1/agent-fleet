@@ -191,7 +191,10 @@ func (s *SQL) lockLimitSwitch(ctx context.Context, tx *sqlTx, tenantID string, w
 	if s.dialect == "postgres" {
 		lock = " FOR SHARE"
 		if write {
-			lock = " FOR UPDATE"
+			// NO KEY UPDATE conflicts with the shared lock of the limit writes and with every
+			// tenant UPDATE, but lets the foreign-key check of a child insert (a session share
+			// or an inbox attachment share, which lock their membership first) through.
+			lock = " FOR NO KEY UPDATE"
 		}
 	}
 	var one int
