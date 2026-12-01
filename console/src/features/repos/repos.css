@@ -1284,6 +1284,13 @@ button.start-place-chip--gone {
   display: flex;
   justify-content: flex-end;
 }
+/* The 26em cap above is for the modal footer; in the Start hub the button has the whole row, and a
+   Japanese label ("... を始める") would otherwise wrap a single trailing character. balance spreads
+   a label that must wrap evenly over its lines. */
+.start-space-actions .ui-btn.launch-go {
+  max-width: 100%;
+  text-wrap: balance;
+}
 .start-repos {
   min-height: 0;
 }
