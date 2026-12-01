@@ -171,6 +171,24 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 
 オフなら何も足しません。予算の決めかたと、登録のリクエスト本文は、[`cfn/PARAMETERS.md` の「Provided routes」](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#provided-routes) にあります。
 
+## 更新をまたいで Claude のテレメトリ関連の変数を保つ
+
+claude の `DISABLE_TELEMETRY` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` を既定で外すリリースから、これらを保ちたい配備は `ClaudeKeepTelemetryGates=1` が必要です。このパラメーターはそのリリースの `30-ingress.yaml` にしかなく、`update.sh` は**空のまま**導入するので、更新の前に設定します。
+
+1. 新しいリリースのチェックアウトで、稼働中の `ImageTag` を読みます: `aws cloudformation describe-stacks --stack-name <ingress スタック> --query "Stacks[0].Parameters[?ParameterKey=='ImageTag'].ParameterValue" --output text`
+2. 新しいテンプレートを同じタグのまま、オプトアウト付きでデプロイします。新しいパラメーターの値のほかは何も変わらないので、動いているイメージはそのままです。
+
+```bash
+aws cloudformation deploy --stack-name <ingress スタック> --template-file cfn/30-ingress.yaml --s3-bucket "$CFN_BUCKET" --s3-prefix cfn \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides ImageTag=<手順 1 のタグ> ClaudeKeepTelemetryGates=1
+```
+
+3. いつもどおり `update.sh` を実行します。`update.sh` はこのパラメーターに触れないので、値は残ります
+4. ワークスペースを停止して開始します。ワークスペースは起動時の環境を保ちます
+
+`describe-stacks` でパラメーターが `1` になっていることを確かめます。リリースが既定値のないパラメーターも追加していて手順 2 が失敗する場合は、先に通常の更新をし、続けて `ImageTag=<VERSION>` で同じデプロイをして、その間に起動したワークスペースをすべて停止して開始してください（既定の環境で起動しています）。
+
 ## タイマー・GitHub サインイン・外部のエンジンを設定する
 
 ```bash

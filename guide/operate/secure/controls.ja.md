@@ -63,7 +63,7 @@ Control Plane は次の安全策を備えています。
 
 ## Claude のテレメトリ関連の変数を設定したままにする
 
-既定では、claude セッションは `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` と `DISABLE_TELEMETRY` なしで起動します。この 2 つは Claude Code の feature flag の取得も止めるため、設定されたままだと MCP スキルとリモートコントロールが使えません。外すと、**Anthropic に直接つなぐ claude セッションでは、利用状況のテレメトリが既定で有効になります**。レイテンシ、信頼性、利用パターンなどの運用メトリクスが、Anthropic とそのサードパーティーのログ基盤へ送られます（[Claude Code が送るもの](https://code.claude.com/docs/en/data-usage#operational-telemetry)）。さらに feature flag、リリースノート、PR/MR の状態を取得し、利用可否を確認します。Bedrock などサードパーティー経路では、既定ではこれらを送りません。`DISABLE_ERROR_REPORTING` と `DISABLE_AUTOUPDATER` は設定したままで、ほかのエージェントの種類には、イメージが設定したとおりに変数が見えます。
+既定では、claude セッションは `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` と `DISABLE_TELEMETRY` なしで起動します。この 2 つは Claude Code の feature flag の取得も止めるため、設定されたままだと MCP スキルとリモートコントロールが使えません。外すと、**Anthropic に直接つなぐ claude セッションでは、利用状況のテレメトリが既定で有効になります**。レイテンシ、信頼性、利用パターンなどの運用メトリクスが、Anthropic とそのサードパーティーのログ基盤へ送られます（[Claude Code が送るもの](https://code.claude.com/docs/en/data-usage#operational-telemetry)）。さらに feature flag、リリースノート、PR/MR の状態を取得し、利用可否を確認します。Bedrock などサードパーティー経路でも、利用状況メトリクスは既定では送られませんが、ほかのチェック（feature flag、リリースノート、PR/MR の状態、利用可否の確認、プラグインのバックグラウンド起動と依存のインストール）は動き得ます。変数を保つと、これらも従来どおり抑止されます（[環境変数](https://code.claude.com/docs/en/env-vars)）。`DISABLE_ERROR_REPORTING` と `DISABLE_AUTOUPDATER` は設定したままで、ほかのエージェントの種類には、イメージが設定したとおりに変数が見えます。
 
 Control Plane に `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` を設定すると、claude でも 2 つの変数を設定したままにします。制限されたネットワークや閉域網、またはプライバシー方針でこの通信を認められない環境で使い、アップグレードの前に設定してください。
 
@@ -73,6 +73,7 @@ Control Plane に `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` を設定すると、cla
 | claude の MCP スキル | 使える | 使えない |
 | リモートコントロール | 使える（設定 > エージェントでオンにしたとき） | 起動しない。Console がトグルの横で伝える |
 
+- 標準の AWS 配備では `ClaudeKeepTelemetryGates` パラメーターがその設定で、この既定を含む更新の**前**に適用する必要があります。手順は[更新をまたいで Claude のテレメトリ関連の変数を保つ](../aws-ecs/options.ja.md#更新をまたいで-claude-のテレメトリ関連の変数を保つ)にあります
 - 効くのは `1` ちょうどだけで、それ以外の値は既定と同じです。次のワークスペース開始から全ランタイムに届きます（docker は、実行中のコンテナが作成時の環境を保つので、停止 → 開始が必要です）
 - **アップグレードで既定が変わります。** 従来の抑止に頼っていた配備は、更新の前にこれを設定してください。しないと、claude セッションがこれらの通信を始めます
 - Claude Code 自身のセッション間メッセージは、どちらの場合も無効のままです。閉じているのはこれらの変数ではなく、Agent Fleet がすべての claude セッションに渡す起動時の設定です

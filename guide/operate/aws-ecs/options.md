@@ -171,6 +171,24 @@ Once it is on:
 
 Off adds nothing. How to size budgets and the registration body are in [`cfn/PARAMETERS.md`, "Provided routes"](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#provided-routes).
 
+## Keep Claude's telemetry gates through an update
+
+From the release that unsets claude's `DISABLE_TELEMETRY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` by default, a deployment that wants them kept needs `ClaudeKeepTelemetryGates=1`. The parameter exists only in that release's `30-ingress.yaml`, and `update.sh` introduces it **empty**, so set it before the update:
+
+1. In the checkout of the new release, read the live `ImageTag`: `aws cloudformation describe-stacks --stack-name <ingress stack> --query "Stacks[0].Parameters[?ParameterKey=='ImageTag'].ParameterValue" --output text`
+2. Deploy the new template at that same tag, with the opt-out. This changes nothing but the new parameter's value, so the running images stay as they are:
+
+```bash
+aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-ingress.yaml --s3-bucket "$CFN_BUCKET" --s3-prefix cfn \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides ImageTag=<the tag from step 1> ClaudeKeepTelemetryGates=1
+```
+
+3. Run `update.sh` as usual. It does not touch the parameter, so the value stays
+4. Stop and start the workspaces; they keep the environment they started with
+
+Check it with `describe-stacks` (the parameter reads `1`). If step 2 fails because the release also added a parameter that has no default, run the normal update first and then the same deploy with `ImageTag=<VERSION>`, and stop and start every workspace that was started in between: those carry the default.
+
 ## Set timers, GitHub sign-in and outside engines
 
 ```bash
