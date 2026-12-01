@@ -117,18 +117,26 @@ unattributed and still counts towards the member.
   same call (the relay's own retry after a 401, the confirmation loop's retries) uses the same
   slot, so a failure there never gives it back. A decline, a timeout, a lost answer and an error all
   keep the count.
-- **Reservations end.** The first attempt has its own deadline for connecting and writing the
-  request, separate from the stream, which has none (`relay.go:584-614`). A reservation whose fate
-  the relay cannot establish (the Agent restarted, the deadline passed, a write error left it
-  unclear) is closed as **assumed sent**: it keeps its slot and is reported as sent, and the day
-  carries the number of assumed calls. The count can be too high, never too low.
+- **Reservations end.** The relay obtains a usable token before it takes the reservation, because a
+  token refresh can wait on another call's lock (`relay.go:373-380`, `oauth_token.go:272-290`).
+  A reservation has a deadline from the moment it is taken until its first attempt is written,
+  separate from the stream, which has none (`relay.go:584-614`). At the deadline, a reservation the
+  relay knows was never written is released; one whose fate it cannot establish (the Agent
+  restarted, a write error left it unclear) is closed as **assumed sent**: it keeps its slot, is
+  counted in the sent total, and the day carries the number of assumed calls. The count can be too
+  high, never too low.
 - **The date.** The Agent persists an **open date**: the earliest date a new reservation may use.
-  It advances at local midnight in the deployment's metering time zone (decision 5), under the same
-  lock as reservations, whether or not any call was made, and it never moves back. A call is
-  admitted under the later of the clock's date and the open date, and keeps that date: a call
-  admitted at 23:59 and answered after midnight belongs to the earlier day. A clock moved backwards,
-  a restart or a change of metering time zone cannot reopen a closed date, and no reservation can be
-  made under a date once the open date has passed it.
+  It advances at local midnight in the deployment's metering time zone (decision 5), whether or not
+  any call was made, and it never moves back. Admission and the closure check also advance it first
+  whenever the clock's date is later (a time zone change, a clock corrected forwards), so the open
+  date is never behind a date already admitted under. A call is admitted under the open date and
+  keeps it: a call admitted at 23:59 and answered after midnight belongs to the earlier day. A clock
+  moved backwards, a restart or a change of metering time zone cannot reopen a closed date. If the
+  advanced open date cannot be persisted, limited definitions admit nothing.
+- **One lock.** Taking, settling, releasing and closing reservations, advancing the open date and
+  writing the day record all happen under one metering lock per Agent. The day record is read,
+  changed and written back whole under that lock, so two definitions' updates cannot overwrite each
+  other. The lock is held only for that bookkeeping, never while a call is forwarded.
 - **The outcome** is a label beside the count, never a reason to give it back: `ok`, `tool_error`
   (a result with `isError`), `rpc_error`, `upstream_error`, `declined` (a person answered no, or the
   confirmation timed out), `limited` (refused by decision 5; not sent, not counted) and `unknown`
@@ -138,8 +146,9 @@ unattributed and still counts towards the member.
 
 - The Agent keeps two things with different lifetimes:
   - **Counters**: one record per date holding every definition used that day, written atomically:
-    reserved, sent and assumed tool calls, unclassifiable POSTs, calls refused by the limit, and the
-    day's coverage (decision 5). A definition absent from an existing record had no calls that day;
+    reserved, sent and assumed tool calls, unclassifiable POSTs, calls refused by the limit, the
+    day's coverage (decision 5), and the Agent runs that touched the date (decision 5, runs). A
+    definition absent from an existing record had no calls that day unless a run makes it partial;
     a record missing for a date the Agent metered is lost. The open date's record and any record
     with an open reservation are always kept; a closed date's record is kept for a fixed window (for
     example 90 days) and then deleted, whether or not the CP collected it. User-registered
@@ -161,8 +170,9 @@ unattributed and still counts towards the member.
 
 ### 4. The Control Plane gets tenant-definition totals only
 
-- The CP collects, per membership, **date × tenant definition → sent tool calls**, plus the count of
-  calls refused by the limit. Reservations are never reported. Nothing about user-registered
+- The CP collects, per membership, **date × tenant definition → sent tool calls**, with how many of
+  them were assumed, plus the count of calls refused by the limit. Open reservations are never
+  reported. Nothing about user-registered
   definitions, tool names, sessions or outcomes is collected.
 - Collection is its own job, independent of the runtime (not the ecs-ec2-only usage-history pull). It
   shares the sampler's schedule, runs once before a workspace stops and once after it starts, and
@@ -190,10 +200,11 @@ bucket prices, and only successful ones bill.
 
 - **Member view:** the member's own calls by day, definition and tool, with outcomes (from the
   Agent, decision 3).
-- **Tenant admin view:** tenant definitions by member, day and definition, with each day's closure and coverage
+- **Tenant admin view:** tenant definitions by member, day and definition, with each day's closure and coverage and the assumed calls shown as part of the total
   (from the CP, decision 4), and whether each member's Agent has applied the current limit (below).
 - **Google definitions:** the panel links Google's cost estimator and project billing usage in the
-  Cloud console, and says that af counts tool calls it sent while Google bills successful requests.
+  Cloud console, and says that af counts tool calls it sent (assumed ones included) while Google
+  bills successful requests.
 
 **The limit.**
 
@@ -205,7 +216,7 @@ bucket prices, and only successful ones bill.
   be several) and not the project's whole spend. A member who registers their own definition for
   the same server, possibly with the same OAuth client, is not counted against it; tying several
   definitions to one Google project is not part of this ADR.
-- The Agent enforces it with a lock per definition and date: read sent + reserved, refuse at the
+- The Agent enforces it under the metering lock (decision 2): read sent + reserved, refuse at the
   limit, otherwise record a reservation durably, release the lock, then forward. Concurrent calls
   from several sessions therefore cannot both take the last slot.
 - **Coverage.** A limited definition is write-ahead: its reservation is durably written before the
@@ -213,8 +224,7 @@ bucket prices, and only successful ones bill.
   be too high (assumed calls), never too low. An unlimited definition is best-effort: a failed write
   does not stop the call. A date × definition becomes **partial**, and never goes back, when:
   - a counter write failed while calls went on;
-  - the Agent stopped without a clean shutdown while the definition was unlimited (a failed write
-    may not have been recorded);
+  - a run in which the definition was unlimited did not end cleanly (see runs, below);
   - an unclassifiable POST was forwarded;
   - metering began after the date opened (a first start, an upgrade);
   - the day's record is lost or unreadable;
@@ -223,6 +233,14 @@ bucket prices, and only successful ones bill.
 - On a partial day a limited definition refuses new tool calls until the next open date, with a
   message saying why, and the admin view shows it. This covers a limit set mid-day on a definition
   whose day is already partial. An unlimited definition keeps working.
+- **Runs.** Each Agent run writes to the open date's record, when it starts and before any change of
+  policy takes effect, the set of definitions it meters best-effort (every unlimited one, used or
+  not). At a clean stop it records whether any counter write failed during the run; a write failure
+  is also kept in memory from the moment it happens. On start, a previous run that did not record a
+  clean stop with no failed writes makes each of its best-effort definitions partial on every date
+  it touched. A definition moves from unlimited to limited only after the Agent has durably written
+  its current coverage, marking it partial first if this run has had a failed write; if that cannot
+  be written, the new limit takes effect as refusing every call until the next open date.
 - At the limit the relay does not forward the call. It answers HTTP 200 with a complete `tools/call`
   result carrying the request's id, `isError: true` and text naming the definition, the limit and when
   it resets, the shape the relay already uses for a failed confirmation (`errorResult`,
