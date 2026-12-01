@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Session } from "../../types/session.ts";
 import type { Repo } from "../repos/store.ts";
 import { buildRuns, type RunDelivery } from "./runs.ts";
-import { ancestorNames, planClearFinished, runStopScope, runWorktreeNode } from "./runActions.ts";
+import { ancestorNames, planClearFinished, survivingDescendants, runStopScope, runWorktreeNode } from "./runActions.ts";
 import { planStopTree } from "../repos/stopTree.ts";
 
 const sess = (name: string, extra: Partial<Session>): Session => ({ name, kind: "claude", alive: true, ...extra });
@@ -237,6 +237,28 @@ describe("planClearFinished", () => {
     expect(planClearFinished(runsOf(locked, ["r"]), locked, repos).nodes).toEqual([]);
   });
 
+  it("does not offer the copy again once a session started from it stays listed after the archive", () => {
+    const tree = [
+      sess("r", { origin: "queue", alive: false, repo: "base@wip-a", pr: { number: 1, state: "merged", url: "u" }, createdAt: "2026-11-01T00:00:00Z" }),
+      sess("c", { origin: "session", originSession: "r", alive: false, repo: "base", createdAt: "2026-11-02T00:00:00Z" }),
+    ];
+    const rs = runsOf(tree, ["r"]);
+    expect(planClearFinished(rs, tree, repos).nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+    // `c` stayed listed: deleting the copy would archive the root and leave `c` outside any run.
+    const after = planClearFinished(rs, tree, repos, true, true);
+    expect(after.nodes).toEqual([]);
+    expect(after.holds.size).toBe(0);
+  });
+
+  it("settled: a stopped child that appeared outside the copy after the plan keeps the copy too", () => {
+    const root = sess("r", { origin: "queue", alive: false, repo: "base@wip-a", pr: { number: 1, state: "merged", url: "u" }, createdAt: "2026-11-01T00:00:00Z" });
+    const planTime = [root];
+    const later = [...planTime, sess("y", { origin: "session", originSession: "r", alive: false, repo: "base", createdAt: "2026-11-03T00:00:00Z" })];
+    expect(planClearFinished(runsOf(planTime, ["r"]), planTime, repos).nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+    // Unsettled, y is a session the plan would archive; settled, nothing is planned, so it stays.
+    expect(planClearFinished(runsOf(later, ["r"]), later, repos, true, true).nodes).toEqual([]);
+  });
+
   describe("runs that ended without a PR", () => {
     const integ = (relation: "same" | "contained" | "unmerged", worktreeUnique = 0) => ({ targetUnique: 0, worktreeUnique, relation });
     const wt = (extra: Partial<Repo>): Repo[] => [{ name: "base" }, { name: "base@wip-a", worktree: true, parent: "base", createdBy: "r", ...extra }];
@@ -366,5 +388,27 @@ describe("planClearFinished", () => {
     const p = planClearFinished(runsOf(more, ["r1", "r2", "r3"]), more, repos);
     expect(p.nodes.map((n) => n.repo.name).sort()).toEqual(["base@wip-a", "base@wip-b", "base@wip-c"]);
     expect(p.nodes.every((n) => n.children.length === 0)).toBe(true);
+  });
+});
+
+describe("survivingDescendants", () => {
+  const child = (name: string, parent: string) => sess(name, { origin: "session", originSession: parent });
+  const tree = [
+    sess("x", {}),
+    child("c", "x"),
+    child("g", "c"),
+    child("y", "x"),
+    child("other", "z"),
+    // A member's own handoff from x is not part of the run, so it never holds x back.
+    sess("h", { origin: "user", originSession: "x" }),
+  ];
+  it("lists what is still listed below a session, except what this batch archived", () => {
+    expect(survivingDescendants("x", tree, new Set()).sort()).toEqual(["c", "g", "y"]);
+    expect(survivingDescendants("x", tree, new Set(["c", "g", "y"]))).toEqual([]);
+    // c is archived but still listed: what it started is still looked at.
+    expect(survivingDescendants("x", tree, new Set(["c", "y"]))).toEqual(["g"]);
+  });
+  it("does not follow a member's manual handoff", () => {
+    expect(survivingDescendants("x", tree, new Set(["c", "g", "y"]))).not.toContain("h");
   });
 });

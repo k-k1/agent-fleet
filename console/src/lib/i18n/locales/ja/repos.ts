@@ -428,6 +428,8 @@ export const repos = {
   "rp.del.why_pushed": "コミットはすべてリモートにあります（削除はごみ箱から戻せます）",
   "rp.del.why_base_has_wt": "下の作業コピーを 1 つでも残すあいだは削除できません",
   "rp.del.why_dependents_kept": "この実行がここから始めたセッションのある作業コピーを残すあいだは削除できません",
+  "rp.del.why_outside_failed": "削除できません：この実行が別の場所で始めたセッションをアーカイブできませんでした",
+  "rp.del.pending_outside": "この実行のほかのセッションをアーカイブしています。終わると削除を始められます。",
   "rp.del.sessions_n": "セッション {count} 件",
   "rp.del.sessions_n_alive": "セッション {count} 件（稼働 {alive}）",
   "rp.del.no_sessions": "セッションなし",

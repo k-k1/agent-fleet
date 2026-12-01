@@ -107,12 +107,16 @@ function leavesRunSessions(folder: string, sessions: Session[], gone: ReadonlySe
  *  (one created without the Agent's record, say) is not archived either, nor one in a worktree the
  *  repository list does not know yet: either would strand the copy. A worktree another session
  *  also lives in is not offered, and its sessions are archived like any other copy's. Session state is read from `sessions`, so call it with the
- *  latest list. */
+ *  latest list. `settled` says the planned archive has run (or been given up on): nothing is
+ *  planned any more, so whatever is still listed stays, and the copies of anything it descends from
+ *  are not offered. The dialog is already open when the archive settles, and holds those rows back
+ *  (and re-checks them right before it deletes) with this. */
 export function planClearFinished(
   runs: RunRow[],
   sessions: Session[],
   repos: Repo[],
   reposLoaded = true,
+  settled = false,
 ): { archive: Session[][]; nodes: RepoTreeNode[]; holds: Map<string, string[]> } {
   // Before the first repository list nothing can tell a session's copy from a base clone, and a
   // session with no place recorded names its copy only by folder: hold everything.
@@ -174,7 +178,7 @@ export function planClearFinished(
   // from one in the copy, neither planned for archive nor in another offered copy. An ancestor
   // that stays is fine (the next clear takes it). A descendant in another offered copy makes this
   // copy wait for that one in the dialog (`holds`); dropping a copy re-checks the rest.
-  const planned = new Set(archive.flat().map((s) => s.name));
+  const planned = new Set(settled ? [] : archive.flat().map((s) => s.name));
   const byName = new Map(sessions.map((s) => [s.name, s]));
   // The run's own edges only (origin=session, as runRootName follows): a member's handoff records
   // where it came from but is not part of the run.
@@ -219,5 +223,26 @@ export function ancestorNames(name: string, sessions: Session[]): string[] {
   const byName = new Map(sessions.map((s) => [s.name, s]));
   const out: string[] = [];
   for (let c = byName.get(name)?.originSession; c && !out.includes(c) && out.length < sessions.length; c = byName.get(c)?.originSession) out.push(c);
+  return out;
+}
+
+/** Sessions still listed below `name` (what the run started from it, and what those started: the
+ *  run's own edges, origin=session, as runRootName follows; a member's handoff is not part of the
+ *  run) that are not in `archived`. A session archived in this batch can stay listed until the next refresh, so it is
+ *  passed over, but what it started is still looked at. Read from the latest list right before
+ *  `name` is archived: a child restored from the shelf meanwhile was not in the plan, and
+ *  archiving its parent would leave it outside any run. */
+export function survivingDescendants(name: string, sessions: Session[], archived: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  const seen = new Set([name]);
+  const walk = (n: string) => {
+    for (const c of sessions) {
+      if (c.origin !== "session" || c.originSession !== n || seen.has(c.name)) continue;
+      seen.add(c.name);
+      if (!archived.has(c.name)) out.push(c.name);
+      walk(c.name);
+    }
+  };
+  walk(name);
   return out;
 }

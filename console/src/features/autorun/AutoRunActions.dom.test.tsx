@@ -21,8 +21,13 @@ vi.mock("../repos/StopSessionsModal.tsx", () => ({
   ),
 }));
 vi.mock("../repos/DeleteCopyModal.tsx", () => ({
-  DeleteCopyModal: (p: { node?: { repo: { name: string } }; nodes?: { repo: { name: string } }[] }) => (
-    <div data-delete-modal={(p.nodes ?? (p.node ? [p.node] : [])).map((n) => n.repo.name).join(",")} />
+  DeleteCopyModal: (p: { node?: { repo: { name: string } }; nodes?: { repo: { name: string } }[]; pending?: boolean; keptBack?: ReadonlySet<string>; recheck?: () => { kept: ReadonlySet<string> } }) => (
+    <div
+      data-delete-modal={(p.nodes ?? (p.node ? [p.node] : [])).map((n) => n.repo.name).join(",")}
+      data-pending={p.pending ? "1" : "0"}
+      data-kept={[...(p.keptBack ?? [])].join(",")}
+      data-recheck={p.recheck ? [...p.recheck().kept].join(",") : ""}
+    />
   ),
 }));
 const confirm = vi.fn(async (_o: unknown) => true);
@@ -35,9 +40,24 @@ const archiveLands = async (u: string) => {
   st.setState({ sessions: st.getState().sessions.filter((x) => x.name !== name) } as never);
   return { ok: true };
 };
+// The Agent's shelf (GET api/sessions/archived): every session whose archive answered ok, minus
+// those a test restores from it. It is the only read of a parent's clean-up that is not the
+// polled list, so it is served here rather than through rawCall (which counts archive requests).
+const shelf = new Set<string>();
+const restored = new Set<string>();
+let shelfDown = false;
 vi.mock("../../core/api/client.ts", async (orig) => ({
   ...(await orig<object>()),
-  raw: (u: string, o?: unknown) => rawCall(u, o),
+  raw: async (u: string, o?: unknown) => {
+    if (u === "api/sessions/archived") {
+      return shelfDown
+        ? ({ ok: false, json: async () => ({}) } as never)
+        : ({ ok: true, json: async () => ({ sessions: [...shelf].filter((n) => !restored.has(n)).map((name) => ({ name })) }) } as never);
+    }
+    const r = await rawCall(u, o);
+    if (r?.ok && u.endsWith("/archive")) shelf.add(u.split("/")[2]);
+    return r;
+  },
   sessionDelete: async () => ({ ok: true }),
 }));
 
@@ -56,6 +76,9 @@ const flush = () => act(async () => { await Promise.resolve(); await Promise.res
 beforeEach(async () => {
   confirm.mockClear();
   rawCall.mockReset();
+  shelf.clear();
+  restored.clear();
+  shelfDown = false;
   rawCall.mockImplementation(archiveLands);
   useReposStore.setState({
     repos: [{ name: "base" }, { name: "base@wip-a", worktree: true, parent: "base" }, { name: "base@wip-o", worktree: true, parent: "base" }],
@@ -173,6 +196,196 @@ describe("Clear finished runs", () => {
     await act(async () => release({ ok: true }));
     await flush();
     expect(host.querySelector<HTMLButtonElement>(".autorun-clear")!.disabled).toBe(false);
+  });
+
+  it("holds the dialog back while the outside archive runs, and releases it once the archive landed", async () => {
+    let release: (v: { ok: boolean }) => void = () => {};
+    rawCall.mockImplementation(() => new Promise((r) => (release = r)));
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    const modal = () => document.body.querySelector("[data-delete-modal]")!;
+    expect(modal().getAttribute("data-pending")).toBe("1");
+    useSessionsStore.setState({ sessions: useSessionsStore.getState().sessions.filter((x) => x.name !== "rev-old") } as never);
+    await act(async () => release({ ok: true }));
+    await flush();
+    expect(modal().getAttribute("data-pending")).toBe("0");
+    expect(modal().getAttribute("data-kept")).toBe("");
+  });
+
+  // rev-old (a session run-old started, in the base clone) is refused. If the dialog then deleted
+  // run-old's copy, run-old would be archived with it and rev-old would stay with no run (#5606).
+  it("takes the copy back when the archive of a session outside it failed", async () => {
+    rawCall.mockImplementation(
+      async () => ({ ok: false, json: async () => ({ error: { code: "meta_write_failed", message: "could not write the meta" } }) }) as never,
+    );
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    const modal = document.body.querySelector("[data-delete-modal]")!;
+    expect(modal.getAttribute("data-pending")).toBe("0");
+    expect(modal.getAttribute("data-kept")).toBe("base@wip-o");
+  });
+
+  // Everything archived fine, but a stopped child of the run appeared outside the copy while the
+  // archive ran (another tab, or a restore from the shelf): the plan never saw it.
+  it("takes the copy back when a new stopped child of the run appears outside it meanwhile", async () => {
+    rawCall.mockImplementation(async (u: string) => {
+      const r = await archiveLands(u);
+      useSessionsStore.setState({
+        sessions: [
+          ...useSessionsStore.getState().sessions,
+          sess("rev-new", { origin: "session", originSession: "run-old", alive: false, repo: "base", createdAt: "2026-11-05T00:00:00Z" }),
+        ],
+      } as never);
+      return r;
+    });
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    const modal = document.body.querySelector("[data-delete-modal]")!;
+    expect(modal.getAttribute("data-pending")).toBe("0");
+    expect(modal.getAttribute("data-kept")).toBe("base@wip-o");
+    // Run re-reads it too, so a child that shows up after the dialog settled is caught as well.
+    expect(modal.getAttribute("data-recheck")).toBe("base@wip-o");
+  });
+
+  // The run's root queues behind its child in one group. The member resumes it while the child's
+  // request is in flight; /archive would stop the running session, so it must not be sent.
+  it("does not archive a session resumed after the plan, and keeps what it holds", async () => {
+    const old = (n: string, extra: Partial<Session>) => sess(n, { alive: false, repo: "base", createdAt: "2026-11-01T00:00:00Z", ...extra });
+    useSessionsStore.setState({
+      sessions: [old("run-z", { origin: "queue" }), old("rev-z", { origin: "session", originSession: "run-z" })],
+    } as never);
+    await flush();
+    let release: (v: { ok: boolean }) => void = () => {};
+    rawCall.mockImplementation(() => new Promise((r) => (release = r)));
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-z/archive"]);
+    useSessionsStore.setState({
+      sessions: useSessionsStore.getState().sessions.map((s) => (s.name === "run-z" ? { ...s, alive: true } : s)),
+    } as never);
+    await act(async () => release({ ok: true }));
+    await flush();
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/rev-z/archive"]);
+  });
+
+  // run-z -> rev-z (X) -> c-z (C), all in the base clone. While C's request is in flight, another
+  // tab restores X's other child (Y) from the shelf: X is unchanged, but archiving it would leave Y
+  // outside any run.
+  it("keeps a parent whose child was restored while the batch ran", async () => {
+    const old = (n: string, extra: Partial<Session>) => sess(n, { alive: false, repo: "base", createdAt: "2026-11-01T00:00:00Z", ...extra });
+    useSessionsStore.setState({
+      sessions: [
+        old("run-z", { origin: "queue" }),
+        old("rev-z", { origin: "session", originSession: "run-z" }),
+        old("c-z", { origin: "session", originSession: "rev-z" }),
+      ],
+    } as never);
+    await flush();
+    let release: (v: { ok: boolean }) => void = () => {};
+    rawCall.mockImplementation(() => new Promise((r) => (release = r)));
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-z/archive"]);
+    useSessionsStore.setState({
+      sessions: [...useSessionsStore.getState().sessions, old("y-z", { origin: "session", originSession: "rev-z", createdAt: "2026-11-04T00:00:00Z" })],
+    } as never);
+    // c-z lands but stays listed until the next refresh.
+    await act(async () => release({ ok: true }));
+    await flush();
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-z/archive"]);
+  });
+
+  // R -> C and D in the base clone. C is archived and leaves the list; while D's request waits,
+  // another tab restores C. Passing over C by name alone would archive R and strand C.
+  it("keeps the parent when a child archived in this batch is restored while it ran", async () => {
+    const old = (n: string, extra: Partial<Session>) => sess(n, { alive: false, repo: "base", createdAt: "2026-11-01T00:00:00Z", ...extra });
+    const c = old("c-r", { origin: "session", originSession: "run-r", createdAt: "2026-11-02T00:00:00Z" });
+    useSessionsStore.setState({
+      sessions: [old("run-r", { origin: "queue" }), c, old("d-r", { origin: "session", originSession: "run-r", createdAt: "2026-11-03T00:00:00Z" })],
+    } as never);
+    await flush();
+    const release = new Map<string, () => void>();
+    rawCall.mockImplementation((u: string) => new Promise((r) => release.set(u.split("/")[2], () => r({ ok: true }))));
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    // A run's sessions go one after another: c first. It lands and leaves the list.
+    expect([...release.keys()]).toEqual(["c-r"]);
+    useSessionsStore.setState({ sessions: useSessionsStore.getState().sessions.filter((x) => x.name !== "c-r") } as never);
+    await act(async () => release.get("c-r")!());
+    await flush();
+    // d's request is out; before the run's own turn another tab brings c back.
+    expect([...release.keys()]).toEqual(["c-r", "d-r"]);
+    restored.add("c-r");
+    useSessionsStore.setState({ sessions: [...useSessionsStore.getState().sessions, c] } as never);
+    await act(async () => release.get("d-r")!());
+    await flush();
+    expect([...release.keys()]).not.toContain("run-r");
+  });
+
+  // The reviewer's timeline: the list is only polled and never shows c-r absent, so a name-only
+  // pass-over would archive run-r. The Agent's shelf says c-r is not archived any more.
+  it("keeps the parent when a child archived in this batch is restored and the list never showed it gone", async () => {
+    const old = (n: string, extra: Partial<Session>) => sess(n, { alive: false, repo: "base", createdAt: "2026-11-01T00:00:00Z", ...extra });
+    useSessionsStore.setState({
+      sessions: [
+        old("run-r", { origin: "queue" }),
+        old("c-r", { origin: "session", originSession: "run-r", createdAt: "2026-11-02T00:00:00Z" }),
+        old("d-r", { origin: "session", originSession: "run-r", createdAt: "2026-11-03T00:00:00Z" }),
+      ],
+    } as never);
+    await flush();
+    const release = new Map<string, () => void>();
+    rawCall.mockImplementation((u: string) => new Promise((r) => release.set(u.split("/")[2], () => r({ ok: true }))));
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    await act(async () => release.get("c-r")!());
+    await flush();
+    expect([...release.keys()]).toEqual(["c-r", "d-r"]);
+    restored.add("c-r"); // restored in another tab; the polled list is untouched
+    await act(async () => release.get("d-r")!());
+    await flush();
+    expect([...release.keys()]).not.toContain("run-r");
+  });
+
+  it("archives the parent once the shelf lists every child archived under it", async () => {
+    const old = (n: string, extra: Partial<Session>) => sess(n, { alive: false, repo: "base", createdAt: "2026-11-01T00:00:00Z", ...extra });
+    useSessionsStore.setState({
+      sessions: [old("run-r", { origin: "queue" }), old("c-r", { origin: "session", originSession: "run-r" })],
+    } as never);
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-r/archive", "api/sessions/run-r/archive"]);
+  });
+
+  it("keeps the parent when the shelf cannot be read (unknown is not archived)", async () => {
+    const old = (n: string, extra: Partial<Session>) => sess(n, { alive: false, repo: "base", createdAt: "2026-11-01T00:00:00Z", ...extra });
+    useSessionsStore.setState({
+      sessions: [old("run-r", { origin: "queue" }), old("c-r", { origin: "session", originSession: "run-r" })],
+    } as never);
+    await flush();
+    shelfDown = true;
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-r/archive"]);
+  });
+
+  it("does not wait for ever on an archive that never answers: Run is released with the copy held", async () => {
+    vi.useFakeTimers();
+    try {
+      rawCall.mockImplementation(() => new Promise(() => {}));
+      await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+      await flush();
+      const modal = () => document.body.querySelector("[data-delete-modal]")!;
+      expect(modal().getAttribute("data-pending")).toBe("1");
+      // The request, then its (absent) error body... the first wait is the request itself.
+      await act(async () => { await vi.advanceTimersByTimeAsync(31000); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(31000); });
+      expect(modal().getAttribute("data-pending")).toBe("0");
+      expect(modal().getAttribute("data-kept")).toBe("base@wip-o");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("archives at most three runs at once, each run child-first, and a failure keeps only its own ancestors", async () => {
