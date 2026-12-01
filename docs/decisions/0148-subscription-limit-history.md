@@ -137,18 +137,19 @@ the race between the two paths instead of merging late points (see Phases).
 - A reset later than the current window's beyond that tolerance starts a new window. A reset
   earlier than it beyond the tolerance (a newer observation of an older window, as codex can pick
   per window from its rollout, push and account cache) is left out of history and counted.
-- An unknown length (0) becoming known for the same reset fills in the window's length; one known
-  length becoming another starts a new window, **whatever the reset's direction**: an old window
-  re-reported would carry its old length, so a new length is taken as a confirmed change and wins
-  over the backward-reset rule.
+- An unknown length (0) becoming known for the same reset fills in the window's length; a known length
+  that differs from the current window's is checked first against the series' earlier windows: one
+  whose length matches and whose reset is within the tolerance is a re-report of that past window
+  and is left out of history and counted. A different length that matches no earlier window starts a
+  new window, whatever the reset's direction, and wins over the backward-reset rule.
 - A unit sent with no reset (copilot's pools; agy's unstarted buckets are not sent) is kept as a
   window with an unknown reset, drawn but never forecast.
 - Any change of value is a new run, a decrease included (a provider correction), and so is an equal
   value in a new window.
 - Tests: approximate then exact, exact then approximate, a same-second precision improvement, a
   reset that moves forward and back by less and by more than each tolerance, an unknown length
-  filled in, a known length changed, a known length changed together with an earlier reset, and a
-  decrease.
+  filled in, a known length changed, a known length changed together with an earlier reset (a
+  real change, and a re-report of the window before the change), and a decrease.
 
 **Serialisation and the tenant switch.** Every call to `RecordLimitObservations` locks, in this
 order, the tenant's `tenant` row (shared: `FOR SHARE` on PostgreSQL) and the (membership, kind) row
@@ -170,9 +171,9 @@ time is at least `resumed_at + limitClockSkew` (5 minutes). The boundary is `res
 commit: a reading taken in the moment between the two, while the board is still off, can be taken.
 The guarantee holds for Agent clocks within that skew of the CP's when the reading was taken: the
 CP's future-time check bounds a clock only at arrival, so a clock further ahead can still slip an
-off-period reading in. The real time lost after "on" is five minutes minus how far the Agent clock
-runs ahead: about one minute for a clock four minutes fast, five for one in step, about nine for one
-four minutes slow. Tests: a reading between `resumed_at` and the commit, and clocks fast and slow. A run never extends
+off-period reading in. Counted from `resumed_at`, the real time lost is five minutes minus how far the
+Agent clock ran ahead when the reading was taken: about one minute for a clock four minutes fast,
+five for one in step, about nine for one four minutes slow. Tests: a reading between `resumed_at` and the commit, and clocks fast and slow. A run never extends
 across a period boundary, and the chart draws the boundary as a gap.
 
 **The board switch, for the owner.** While the board is off, the history, its labels and the
@@ -347,6 +348,6 @@ The CP computes it so a later MCP read and the memo queue can use the same answe
 - Every limit write now takes the tenant row shared and the (membership, kind) row exclusively; a
   board switch waits for the writes in flight. That is a handful of writes a minute per member.
 - The history is as complete as the observations: gaps where no af CLI ran, jumps where the account
-  was used elsewhere, a few minutes after a board is turned back on (decision 1), and in phase 1 any
+  was used elsewhere, the minutes after a board is turned back on, more or fewer with the Agent's clock (decision 1), and in phase 1 any
   observation that reaches the CP after a newer one of the same series, which the chart cannot
   point out.
