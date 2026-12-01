@@ -31,8 +31,6 @@ import sys
 
 MARKER = "<!-- af-image-vuln-scan -->"
 SEVERITIES = ("CRITICAL", "HIGH")
-# Our own Go binaries: their standard library comes from the build's Go toolchain.
-OWN_BINARIES = ("af-cp", "workspace-agent")
 # An issue body is limited to 65536 characters. Rows are added until BODY_BUDGET is reached,
 # each cell is capped, and the rest is left to the run's artifact; the total count in the
 # text above the tables is never reduced.
@@ -91,8 +89,9 @@ def parse_trivy(path, pinned=frozenset()):
     rows = []
     for res in doc.get("Results") or []:
         # OS packages can be cured by Debian archive fixes or a base image refresh. A language
-        # package is cured by a rebuild only when it is the Go standard library inside our binaries; a
-        # module, an npm package or a third-party tool's own runtime is a pin to bump.
+        # package is a pin to bump: a Go module, an npm package, a third-party tool's own runtime,
+        # or the Go standard library of our own binaries (the build stage is pinned by GO_VERSION,
+        # so a rebuild keeps the same Go).
         target = res.get("Target", "?")
         is_os = res.get("Class") == "os-pkgs"
         for v in res.get("Vulnerabilities") or []:
@@ -103,10 +102,9 @@ def parse_trivy(path, pinned=frozenset()):
             # An OS package the Dockerfile pins to an exact version is not moved by a
             # rebuild: it installs the same pinned (vulnerable) build.
             pinned_os = is_os and v.get("PkgName") in pinned
-            own_stdlib = v.get("PkgName") == "stdlib" and target.rsplit("/", 1)[-1] in OWN_BINARIES
             rows.append((v.get("VulnerabilityID", "?"), sev, v.get("PkgName", "?"),
                          v.get("InstalledVersion", "?"), fixed,
-                         "rebuild" if (is_os and not pinned_os) or own_stdlib else "bump",
+                         "rebuild" if is_os and not pinned_os else "bump",
                          "" if is_os else target))
     return rows
 
@@ -150,9 +148,9 @@ def parse_govulncheck(path):
         aliases = osv.get(f["osv"], {}).get("aliases") or []
         cve = next((a for a in aliases if a.startswith("CVE-")), "")
         vid = f"{f['osv']} ({cve})" if cve else f["osv"]
-        # stdlib is fixed by the Go toolchain; any other module by go.mod.
+        # stdlib is fixed by raising the pinned GO_VERSION; any other module by go.mod.
         rows.append((vid, "-", mod, ver, f["fixed_version"],
-                     "rebuild" if mod == "stdlib" else "bump", ""))
+                     "bump", ""))
     return rows
 
 
@@ -177,10 +175,10 @@ def render(release, targets):
            f"contain **{total}** fixable finding(s) "
            "(HIGH/CRITICAL with a fixed version; Go findings from `govulncheck`, which has no severity).", ""]
     if total:
-        out += [f"- **{rebuild}** can be cured by rebuilding with current Debian archive fixes, a refreshed base image, or Go toolchain "
+        out += [f"- **{rebuild}** can be cured by rebuilding with current Debian archive fixes or a refreshed base image "
                 "(remedy `rebuild`): cut a patch release.",
-                f"- **{total - rebuild}** need a pin or dependency bump (remedy `bump`: a Go module, an npm "
-                "package, a baked tool): fix those through a normal PR first; a rebuild alone does not move them.",
+                f"- **{total - rebuild}** need a pin or dependency bump (remedy `bump`: a Go module or the pinned Go "
+                "standard library, an npm package, a baked tool): fix those through a normal PR first; a rebuild alone does not move them.",
                 f"- How to cut the patch release: [{DOC_URL.rsplit('/', 1)[1]}]({DOC_URL}).", ""]
     for label, arches, rows in targets:
         out.append(f"### {label} ({', '.join(arches)})" if arches else f"### {label}")

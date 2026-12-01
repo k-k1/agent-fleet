@@ -1,6 +1,6 @@
 module github.com/k-k1/agent-fleet/workspace/agent
 
-go 1.27.0
+go 1.27.4
 
 require (
 	github.com/creack/pty v1.1.24

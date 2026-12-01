@@ -17,7 +17,7 @@ ARG JIRA_CLI_COMMIT=79067e2422df10e59f310bd6fd4979f43a1df0e7
 # ⚠️ Dropping `--platform=$BUILDPLATFORM` still produces a CORRECT image — the cost
 # shows up as build minutes, not as a failure, which is how it went unnoticed here
 # while the CP had it from the start.
-FROM --platform=$BUILDPLATFORM golang:1.27-trixie AS agentbuild
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS agentbuild
 WORKDIR /src
 COPY agent/go.mod agent/go.sum ./
 RUN go mod download
@@ -257,7 +257,9 @@ RUN apt-get update \
 # image; arch auto-detected). Pure-Go builds work as-is; cgo / node-gyp / native
 # Python wheels use the C toolchain (build-essential) installed above. `go install`
 # binaries and the module cache land under ~/go (home volume → persist). Keep
-# GO_VERSION in step with agent/go.mod's `go` directive; bump here to upgrade.
+# GO_VERSION in step with every go.mod `go` directive and the golang: build images (control-plane/Dockerfile,
+# deploy/release/native/Dockerfile.afcp); bump all of them together to upgrade (image-vuln-scan follows
+# control-plane/go.mod by itself).
 ARG GO_VERSION
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \

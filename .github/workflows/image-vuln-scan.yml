@@ -159,7 +159,9 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: stable
+          # Same Go as the images. This only builds govulncheck: in binary mode it judges stdlib
+          # findings by the version recorded in the scanned binary, so the runner's Go hides nothing.
+          go-version-file: control-plane/go.mod
           cache: false # no go.sum in play: govulncheck is installed from a pinned module version
 
       - name: install govulncheck (pinned)

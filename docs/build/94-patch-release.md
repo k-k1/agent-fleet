@@ -7,8 +7,8 @@ source_of_truth: ".github/workflows/image-vuln-scan.yml, deploy/local/vuln-scan-
 
 English | [日本語](94-patch-release.ja.md)
 
-The shipped images build from floating base tags (`debian:trixie-slim`, `node:22-trixie-slim`,
-`golang:1.27-trixie`), and a Go binary only gets a newer standard library when it is rebuilt. A release therefore carries what was current on its build day, and
+The shipped images build from floating base tags (`debian:trixie-slim`, `node:22-trixie-slim`)
+and a Go build stage pinned to an exact patch (`golang:${GO_VERSION}-trixie`), and a Go binary only gets a newer standard library when it is rebuilt with a newer pin. A release therefore carries what was current on its build day, and
 nothing moves until the next release. Hosts are covered elsewhere (Fargate, SSM-resolved AMIs).
 This chapter covers the images: how a missing fix is **detected**, and the cheap path from the
 detection to a **patch release**. Scheduled patch releases are not adopted; the maintainer
@@ -54,13 +54,13 @@ missing, empty or non-scanner file. A red run leaves the issue as it was.
 
 Each row has a **Remedy**:
 
-- `rebuild`: an OS package that the Dockerfile does not pin, or the Go standard library in `af-cp` / `workspace-agent`. A rebuild
-  with a refreshed base image and Go toolchain cures it, so it is a patch-release case. The control-plane
+- `rebuild`: an OS package that the Dockerfile does not pin. A rebuild
+  with a refreshed base image cures it, so it is a patch-release case. The control-plane
   and workspace images (and so the native rootfs, built from the workspace Dockerfile) run `apt-get upgrade`,
   so their Debian fixes arrive on a rebuild even before the base tag is refreshed, provided the rebuild
   re-runs that layer: a release build has no layer cache, but a `dev-image.yml` build on an unchanged
   base can reuse the cached layer and skip it.
-- `bump`: a Debian package the Dockerfile pins to an exact version (`chromium`, `chromium-common`, `chromium-sandbox` via `CHROMIUM_VERSION`: a fresh base reinstalls the same build), a Go module, an npm package, or a tool we bake in (its own pin, e.g. a Go tool built with
+- `bump`: a Debian package the Dockerfile pins to an exact version (`chromium`, `chromium-common`, `chromium-sandbox` via `CHROMIUM_VERSION`: a fresh base reinstalls the same build), a Go module, the Go standard library in `af-cp` / `workspace-agent` (the Go build stage is pinned by `GO_VERSION`, so a rebuild keeps the same Go), an npm package, or a tool we bake in (its own pin, e.g. a Go tool built with
   an old toolchain). A rebuild does not move it. Fix it with a normal PR to `main`, which the next
   release carries; if it cannot wait, the patch release has to carry that bump too (see below).
 
@@ -81,12 +81,12 @@ Constraints:
   installer and `af update` follow, so publishing an older line last would point them backwards.
 - Never re-push a tag or image. Published tags and digests are immutable; the fix is a new version.
 - The images are built without a layer cache on a clean runner (`CP_CACHE_REF` / `WS_CACHE_REF`
-  are empty for releases), so the floating base tags and the golang image resolve to whatever they
+  are empty for releases), so the floating base tags resolve to whatever they
   are *now*. That, plus the `apt-get upgrade` in the control-plane and workspace runtime stages, is
   the whole refresh. An older tag may lack that upgrade in one or both runtime stages (v0.51.0 has
-  it in the control-plane stage only); step 2 checks and brings it over. If a fix exists
-  only in a newer Go minor than the `golang` tag in the Go build stage of the Dockerfile at the tag being rebuilt, a rebuild does not carry it; bump the Dockerfile
-  and the `go` directives by a normal PR instead.
+  it in the control-plane stage only); step 2 checks and brings it over. The Go build stage is
+  pinned (`GO_VERSION`), so a Go standard-library fix, whether in a patch or a minor release, is not carried by a rebuild: bump `GO_VERSION` in the Dockerfiles
+  (`workspace/Dockerfile`, `control-plane/Dockerfile`, `deploy/release/native/Dockerfile.afcp`) and the `go` directives of every `go.mod` together by a normal PR.
 
 Steps (in your own shell; `0.40.0` → `0.40.1` as the example):
 
@@ -115,7 +115,7 @@ git grep -n -e 'apt-get update' -e 'apt-get upgrade' HEAD -- workspace/Dockerfil
 # 3) the release notes, as for any release (deploy/release/notes/README.md): 0.40.1.md and
 #    0.40.1.ja.md, a SUMMARY.md / SUMMARY.ja.md section, a `pending` row at the end of
 #    index.tsv, then deploy/release/gen-changelog.sh. The notes say what the user gets:
-#    "Updated base images and the Go toolchain to pick up security fixes. Nothing to do."
+#    "Updated base images to pick up security fixes. Nothing to do."
 git commit -m "docs(release): draft 0.40.1 notes, ledger row and SUMMARY"
 git push origin release/0.40.1
 
@@ -136,7 +136,7 @@ succeeds, `image-vuln-scan` runs by itself and closes the issue if nothing fixab
 does not close, the remaining rows are `bump` rows or `rebuild` rows the build did not cure. For a
 Debian package, check that the Dockerfile ran `apt-get upgrade` (step 2) and that the fixed version
 is already in trixie-security or trixie-updates. For a Go `stdlib` row, compare the Go version the
-binary was built with against "Fixed in": a fix only in a newer Go minor than the `golang` tag in the Go build stage of the Dockerfile at the tag being rebuilt
+binary was built with against "Fixed in": a fix in any Go release newer than the `GO_VERSION` pin in the Dockerfile at the tag being rebuilt
 needs the toolchain bump above.
 
 For a deployment, the patch version is an ordinary new `ImageTag`; there is nothing special to

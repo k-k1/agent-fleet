@@ -53,8 +53,10 @@ manifest `versions.json` on the default lean image — is
 
 1. **Check what latest is.** `deploy/local/cli-drift-check.sh [cli]` prints the pin and
    the published latest for every agent CLI and `rtk`, reading the same release sources
-   as CI. For `gh`, its releases page. For Go, keep step with the `go` directive in
-   `workspace/agent/go.mod` — if you are not raising that, leave it.
+   as CI. For `gh`, its releases page. For Go, raise `GO_VERSION` in
+   `workspace/Dockerfile`, `control-plane/Dockerfile` and `deploy/release/native/Dockerfile.afcp`
+   together with the `go` directive of every `go.mod` (`git grep -n -E '^go 1\.'`; the
+   `liveproject` testdata is exempt) — if you are not raising all of them, leave it.
 2. **Bump the build argument** in `workspace/Dockerfile`. The CLIs that ship as
    binaries (agy, cursor, kiro, muse) also pin a sha256 per architecture; the comment
    above each argument says how to get them. Changing an argument reliably breaks the

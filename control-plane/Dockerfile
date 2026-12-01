@@ -31,6 +31,9 @@
 
 # --- 1. console (Vite + React) ----------------------------------------------
 # Native on the builder: the artifact is architecture-independent (see above).
+# Same Go as every go.mod `go` directive and the Workspace image's GO_VERSION: bump them together.
+# Declared before the first FROM so the `build` stage's FROM line can read it.
+ARG GO_VERSION=1.27.4
 FROM --platform=$BUILDPLATFORM node:22-trixie AS console
 WORKDIR /src/console
 COPY console/package.json console/package-lock.json ./
@@ -41,7 +44,7 @@ RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build   # -> /src/console/dis
 
 # --- 2. control-plane (Go) ---------------------------------------------------
 # Native on the builder, cross-compiling to the target: see the header.
-FROM --platform=$BUILDPLATFORM golang:1.27-trixie AS build
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-trixie AS build
 WORKDIR /src/control-plane
 COPY control-plane/go.mod control-plane/go.sum ./
 RUN go mod download
