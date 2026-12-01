@@ -44,7 +44,7 @@ func (s *SQL) appendLimitHistory(ctx context.Context, tx *sqlTx, membershipID, k
 		}
 		in := limitHistoryObs{UsedPct: o.UsedPct, Reset: o.ResetsAt, ResetApprox: o.ResetApprox,
 			Mins: o.WindowMins, At: o.ObservedAt, EpochSince: epochSince, Period: sw.Period}
-		tail, err := limitTail(ctx, tx, membershipID, kind, o.Unit, epoch)
+		tail, err := limitTail(ctx, tx, s.dialect, membershipID, kind, o.Unit, epoch)
 		if err != nil {
 			return err
 		}
@@ -62,18 +62,21 @@ func (s *SQL) appendLimitHistory(ctx context.Context, tx *sqlTx, membershipID, k
 				return err
 			}
 		case limitRunExtend:
-			if _, err := tx.ExecContext(ctx, `UPDATE limit_history_run SET last_observed_at=?
+			res, err := tx.ExecContext(ctx, `UPDATE limit_history_run SET last_observed_at=?
 				WHERE membership_id=? AND kind=? AND unit=? AND epoch=? AND first_observed_at=? AND last_observed_at < ?`,
-				in.At, membershipID, kind, o.Unit, epoch, tail.FirstObservedAt, in.At); err != nil {
+				in.At, membershipID, kind, o.Unit, epoch, tail.FirstObservedAt, in.At)
+			if err != nil {
 				return err
 			}
+			// A same-second refinement moves no last_observed_at, so only a later observation
+			// can find the tail gone. The tail is locked on Postgres, so this is the belt.
+			if n, _ := res.RowsAffected(); n == 0 && in.At > tail.LastObservedAt {
+				if err := insertLimitRun(ctx, tx, membershipID, kind, o.Unit, epoch, epochSince, d.Window, in); err != nil {
+					return err
+				}
+			}
 		case limitRunNew:
-			if _, err := tx.ExecContext(ctx, `INSERT INTO limit_history_run
-				(membership_id, kind, unit, epoch, epoch_since, window_id, window_reset, reset_approx, window_mins,
-				 used_pct, first_observed_at, last_observed_at, period)
-				VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-				membershipID, kind, o.Unit, epoch, epochSince, d.Window.ID, d.Window.Reset, b2i(d.Window.ResetApprox),
-				d.Window.Mins, in.UsedPct, in.At, in.At, sw.Period); err != nil {
+			if err := insertLimitRun(ctx, tx, membershipID, kind, o.Unit, epoch, epochSince, d.Window, in); err != nil {
 				return err
 			}
 		}
@@ -89,6 +92,16 @@ func (s *SQL) appendLimitHistory(ctx context.Context, tx *sqlTx, membershipID, k
 	return nil
 }
 
+func insertLimitRun(ctx context.Context, tx *sqlTx, membershipID, kind, unit, epoch, epochSince string, w limitWindow, in limitHistoryObs) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO limit_history_run
+		(membership_id, kind, unit, epoch, epoch_since, window_id, window_reset, reset_approx, window_mins,
+		 used_pct, first_observed_at, last_observed_at, period)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		membershipID, kind, unit, epoch, epochSince, w.ID, w.Reset, b2i(w.ResetApprox),
+		w.Mins, in.UsedPct, in.At, in.At, in.Period)
+	return err
+}
+
 const limitRunCols = `membership_id, kind, unit, epoch, epoch_since, window_id, window_reset, reset_approx, window_mins,
 	used_pct, first_observed_at, last_observed_at, period`
 
@@ -102,10 +115,16 @@ func scanLimitRun(sc interface{ Scan(...any) error }) (LimitRun, error) {
 }
 
 // limitTail is the series' newest run, nil for an empty series.
-func limitTail(ctx context.Context, tx *sqlTx, membershipID, kind, unit, epoch string) (*LimitRun, error) {
+func limitTail(ctx context.Context, tx *sqlTx, dialect, membershipID, kind, unit, epoch string) (*LimitRun, error) {
+	// On Postgres the tail is locked: a prune that picked it as expired waits (it skips locked
+	// rows) instead of deleting the run this append is about to extend.
+	lock := ""
+	if dialect == "postgres" {
+		lock = " FOR UPDATE"
+	}
 	r, err := scanLimitRun(tx.QueryRowContext(ctx, `SELECT `+limitRunCols+` FROM limit_history_run
 		WHERE membership_id=? AND kind=? AND unit=? AND epoch=?
-		ORDER BY last_observed_at DESC, first_observed_at DESC LIMIT 1`, membershipID, kind, unit, epoch))
+		ORDER BY last_observed_at DESC, first_observed_at DESC LIMIT 1`+lock, membershipID, kind, unit, epoch))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -148,9 +167,16 @@ func (s *SQL) LimitHistoryDropped(ctx context.Context) (int64, error) {
 }
 
 func (s *SQL) PruneLimitHistory(ctx context.Context, before string, limit int) (int, error) {
+	// On Postgres the candidates are locked with SKIP LOCKED, so a run an append holds (it locks
+	// its tail) is left for the next sweep, and the outer condition re-checks the expiry on the
+	// row as it is when deleted: an append that extended the run and committed first keeps it.
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR UPDATE SKIP LOCKED"
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM limit_history_run WHERE (membership_id, kind, unit, epoch, first_observed_at) IN
 		(SELECT membership_id, kind, unit, epoch, first_observed_at FROM limit_history_run
-		 WHERE last_observed_at < ? ORDER BY last_observed_at LIMIT ?)`, before, limit)
+		 WHERE last_observed_at < ? ORDER BY last_observed_at LIMIT ?`+lock+`) AND last_observed_at < ?`, before, limit, before)
 	return rowsDeleted(res, err)
 }
 
@@ -176,6 +202,18 @@ func (s *SQL) ListLimitHistory(ctx context.Context, q LimitHistoryQuery) (LimitH
 	if err1 != nil || err2 != nil || to.Before(from) || to.Sub(from) > LimitHistoryMaxSpan {
 		return LimitHistory{}, ErrLimitHistorySpan
 	}
+	// The stored times are UTC seconds compared as strings, so the bounds are brought to that
+	// form: the same instant in another offset or with a fraction must read the same rows.
+	// Rounded inward-out (From up, To down) so a fraction never admits a run it does not reach.
+	to = to.UTC().Truncate(time.Second)
+	from = from.UTC()
+	if f := from.Truncate(time.Second); !f.Equal(from) {
+		from = f.Add(time.Second)
+	}
+	if to.Before(from) {
+		return LimitHistory{}, nil
+	}
+	q.From, q.To = from.Format(time.RFC3339), to.Format(time.RFC3339)
 	// The newest runs of each series win the cap, so the chart's recent end is never the part
 	// that is missing. One more than the cap is read to tell "exactly the cap" from "more".
 	rows, err := s.db.QueryContext(ctx, `SELECT `+limitRunCols+` FROM (

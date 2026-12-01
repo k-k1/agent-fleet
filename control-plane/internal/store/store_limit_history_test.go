@@ -102,21 +102,36 @@ func TestLimitHistoryRetentionAndRefusal(t *testing.T) {
 		_, ms := limitMembers(t, st, "alice")
 		m := ms[0].ID
 		g1 := "2026-10-01T09:00:00.000000000Z"
-		old := "2026-06-01T10:00:00Z" // 122 days before lhNow
-		lhRecord(t, st, m, "A", g1, lhObs("5h", 10, "2026-06-01T15:00:00Z", 300, old))
+		rec := func(at string, o LimitObservation) {
+			t.Helper()
+			if _, err := st.RecordLimitObservations(ctx, m, "claude", "A", g1, at, []LimitObservation{o}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Older than 90 days when it arrives: refused outright.
+		rec(lhNow, lhObs("5h", 10, "2026-06-01T15:00:00Z", 300, "2026-06-01T10:00:00Z"))
 		if n := len(lhRuns2(t, st, m, "2026-05-01T00:00:00Z", "2026-07-01T00:00:00Z")); n != 0 {
 			t.Fatalf("an observation older than 90 days was taken: %d runs", n)
 		}
-		// A run pruned by retention does not come back when its capture is re-sent.
-		recent := "2026-09-01T10:00:00Z"
-		lhRecord(t, st, m, "A", g1, lhObs("5h", 10, "2026-09-01T15:00:00Z", 300, recent))
-		n, err := st.PruneLimitHistory(ctx, "2026-09-15T00:00:00Z", 10)
-		if err != nil || n != 1 {
+		// The same payload twice: taken on 2 Sep (a day old), pruned by the real cutoff once
+		// the CP clock is past 90 days, and refused when it is sent again.
+		payload := lhObs("5h", 10, "2026-09-01T15:00:00Z", 300, "2026-09-01T10:00:00Z")
+		rec("2026-09-02T00:00:00Z", payload)
+		span := func() int { return len(lhRuns2(t, st, m, "2026-08-25T00:00:00Z", "2026-09-10T00:00:00Z")) }
+		if span() != 1 {
+			t.Fatalf("the capture was not taken while recent: %d runs", span())
+		}
+		asOf := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC) // 95 days later
+		cut := asOf.Add(-LimitHistoryRetention).Format(time.RFC3339)
+		if n, err := st.PruneLimitHistory(ctx, cut, 10); err != nil || n != 1 {
 			t.Fatalf("prune = %d, %v", n, err)
 		}
-		lhRecord(t, st, m, "A", "2026-10-01T09:00:00.000000000Z", lhObs("5h", 10, "2026-09-01T15:00:00Z", 300, "2026-07-01T10:00:00Z"))
-		if n := len(lhRuns2(t, st, m, "2026-06-30T00:00:00Z", "2026-09-28T00:00:00Z")); n != 0 {
-			t.Fatalf("a re-sent capture older than 90 days came back after pruning: %d", n)
+		if span() != 0 {
+			t.Fatal("the run was not pruned")
+		}
+		rec(asOf.Format(time.RFC3339), payload)
+		if span() != 0 {
+			t.Fatal("a re-sent capture older than 90 days came back after pruning")
 		}
 	})
 }
@@ -315,7 +330,7 @@ func TestLimitHistoryLateGenerationAfterABA(t *testing.T) {
 		u := func(pct float64, at string) LimitObservation { return lhObs("5h", pct, lhReset, 300, at) }
 		lhRecord(t, st, m, "A", g1, u(10, "2026-10-01T09:30:00Z"))
 		lhRecord(t, st, m, "B", g2, u(50, "2026-10-01T10:30:00Z"))
-		lhRecord(t, st, m, "A", g3, u(12, "2026-10-01T11:30:00Z"))
+		lhRecord(t, st, m, "A", g3, u(10, "2026-10-01T11:30:00Z"))
 		if lhRecord(t, st, m, "A", g1, u(99, "2026-10-01T12:00:00Z")) {
 			t.Fatal("a late write of generation A was accepted after A->B->A")
 		}
@@ -327,8 +342,8 @@ func TestLimitHistoryLateGenerationAfterABA(t *testing.T) {
 				b = append(b, r)
 			}
 		}
-		// A's two generations are two runs even though the value and window are one: a run never
-		// crosses a generation. B keeps its own line.
+		// A's two generations are two runs although the value (10) and the window are the same
+		// in both: only the generation tells them apart. B keeps its own line.
 		if len(a) != 2 || a[0].EpochSince != g1 || a[1].EpochSince != g3 || len(b) != 1 {
 			t.Fatalf("A runs = %+v, B runs = %+v", a, b)
 		}
@@ -338,7 +353,7 @@ func TestLimitHistoryLateGenerationAfterABA(t *testing.T) {
 			}
 		}
 		// The history survived the generation changes, the current value did not.
-		if rows, _ := st.ListLimitObservations(context.Background(), []string{m}); len(rows) != 1 || rows[0].Epoch != "A" || rows[0].UsedPct != 12 {
+		if rows, _ := st.ListLimitObservations(context.Background(), []string{m}); len(rows) != 1 || rows[0].Epoch != "A" || rows[0].UsedPct != 10 {
 			t.Fatalf("current value = %+v", rows)
 		}
 	})
@@ -396,24 +411,18 @@ func TestLimitHistoryBoardSwitch(t *testing.T) {
 		if sw.ResumedAt != "2026-10-01T12:00:00.500000000Z" || sw.Period != 1 || !sw.Enabled {
 			t.Fatalf("switch = %+v", sw)
 		}
-		// Observation times against resumed_at + 5 min = 12:05:00.5 (boundary is resumed_at).
-		rec(u(30, "2026-10-01T12:00:10Z")) // between resumed_at and the commit, a clock in step
-		rec(u(31, "2026-10-01T12:05:00Z")) // a second short of the margin
-		rec(u(32, "2026-10-01T12:05:01Z")) // a clock four minutes fast, about a minute after the switch
-		rec(u(33, "2026-10-01T12:20:00Z"))
-		var pcts []float64
+		// After the resume: the same value and window as before the pause. Only the period tells
+		// the runs apart, and a restatement inside the period extends its run.
+		rec(u(10, "2026-10-01T12:10:00Z"))
+		rec(u(10, "2026-10-01T12:20:00Z"))
 		var periods []int
+		var lasts []string
 		for _, r := range lhRuns(t, st, m, "claude") {
-			pcts = append(pcts, r.UsedPct)
 			periods = append(periods, r.Period)
+			lasts = append(lasts, r.LastObservedAt)
 		}
-		// 10 from the first period, then 32 and 33 from the second: the runs never cross it.
-		if fmt.Sprint(pcts) != "[10 32 33]" || fmt.Sprint(periods) != "[0 1 1]" {
-			t.Fatalf("runs = %v periods %v, want [10 32 33] in periods [0 1 1]", pcts, periods)
-		}
-		// The current value follows its own rule, whatever the history takes.
-		if rows, _ := st.ListLimitObservations(ctx, []string{m}); len(rows) != 1 || rows[0].UsedPct != 33 {
-			t.Fatalf("current = %+v", rows)
+		if fmt.Sprint(periods) != "[0 1]" || lasts[1] != "2026-10-01T12:20:00Z" {
+			t.Fatalf("periods %v lasts %v, want [0 1] and the second run extended to 12:20", periods, lasts)
 		}
 		// A second off/on is another period.
 		clock = clock.Add(time.Hour)
@@ -536,6 +545,363 @@ func TestLimitHistoryWriterWaitsForEpochRow(t *testing.T) {
 		<-done
 		if n := len(lhRuns(t, st, m, "claude")); n != 2 {
 			t.Fatalf("%d runs, want 2", n)
+		}
+	})
+}
+
+// The boundary of "after the board was switched back on" is resumed_at plus the skew margin,
+// built from real instants and an Agent clock offset: a reading is stamped real + offset. The
+// switch commits two seconds after resumed_at was read, so a boundary taken from the commit
+// would differ from the right one by two seconds.
+func TestLimitHistoryResumeBoundary(t *testing.T) {
+	limitBoardStores(t, func(t *testing.T, st *SQL) {
+		ctx := context.Background()
+		tn, ms := limitMembers(t, st, "alice")
+		m := ms[0].ID
+		g1 := "2026-10-01T09:00:00.000000000Z"
+		x := time.Date(2026, 10, 1, 12, 0, 0, 500_000_000, time.UTC) // resumed_at
+		clock := x
+		st.limitNow = func() time.Time { return clock }
+		st.beforeLimitSwitchCommit = func() { clock = x.Add(2 * time.Second) } // the commit instant
+		if err := st.SetLimitBoardEnabled(ctx, tn.ID, false, "t0"); err != nil {
+			t.Fatal(err)
+		}
+		clock = x
+		if err := st.SetLimitBoardEnabled(ctx, tn.ID, true, "t1"); err != nil {
+			t.Fatal(err)
+		}
+		if sw := lhSwitch(t, st, tn.ID); sw.ResumedAt != "2026-10-01T12:00:00.500000000Z" {
+			t.Fatalf("resumed_at = %q: it must be the clock read under the lock, not the commit's", sw.ResumedAt)
+		}
+		at := x.Add(20 * time.Minute).Format(time.RFC3339)
+		cases := []struct {
+			name      string
+			real, off time.Duration // real instant after resumed_at, Agent clock offset
+			taken     bool
+		}{
+			{"clock 4 min fast, 1 s after resumed_at (before the commit)", time.Second, 4 * time.Minute, false},
+			{"clock 4 min fast, 61 s after (about a minute lost)", 61 * time.Second, 4 * time.Minute, true},
+			{"clock 4 min fast, 59 s after", 59 * time.Second, 4 * time.Minute, false},
+			{"in step, 30 s after resumed_at (before the commit)", 30 * time.Second, 0, false},
+			{"in step, 4 min 59 s after", 299 * time.Second, 0, false},
+			{"in step, 5 min 1 s after (five minutes lost)", 301 * time.Second, 0, true},
+			{"clock 4 min slow, 9 min after", 9 * time.Minute, -4 * time.Minute, false},
+			{"clock 4 min slow, 9 min 1 s after (about nine lost)", 9*time.Minute + time.Second, -4 * time.Minute, true},
+			{"reading while still off (before the lock), clock 4 min fast", -time.Minute, 4 * time.Minute, false},
+			{"clock 6 min fast slips a reading from before the lock in (documented limit)", -30 * time.Second, 6 * time.Minute, true},
+		}
+		for i, c := range cases {
+			stamp := x.Add(c.real + c.off).Truncate(time.Second).Format(time.RFC3339)
+			unit := fmt.Sprintf("u%d", i)
+			if _, err := st.RecordLimitObservations(ctx, m, "claude", "A", g1, at,
+				[]LimitObservation{lhObs(unit, 10, "2026-10-01T17:00:00Z", 300, stamp)}); err != nil {
+				t.Fatal(err)
+			}
+			got := false
+			for _, r := range lhRuns(t, st, m, "claude") {
+				if r.Unit == unit {
+					got = true
+				}
+			}
+			if got != c.taken {
+				t.Errorf("%s: stamped %s, taken=%v, want %v", c.name, stamp, got, c.taken)
+			}
+		}
+	})
+}
+
+// Postgres only: the prune and an append meet on the series' tail. SQLite has one connection,
+// so the two cannot overlap there.
+func lhPostgres(t *testing.T, f func(t *testing.T, st *SQL)) {
+	t.Helper()
+	limitBoardStores(t, func(t *testing.T, st *SQL) {
+		if st.dialect != "postgres" {
+			t.Skip("needs row locks")
+		}
+		f(t, st)
+	})
+}
+
+func TestLimitHistoryPruneSkipsALockedTailAndKeepsAnExtendedRun(t *testing.T) {
+	lhPostgres(t, func(t *testing.T, st *SQL) {
+		ctx := context.Background()
+		_, ms := limitMembers(t, st, "alice")
+		m := ms[0].ID
+		g1 := "2026-10-01T09:00:00.000000000Z"
+		lhRecord(t, st, m, "A", g1, lhObs("5h", 10, lhReset, 300, "2026-10-01T10:00:00Z"))
+		cut := "2026-10-01T11:00:00Z"
+		// An append holds the tail (locked FOR UPDATE, then extended, not yet committed).
+		tx, err := st.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tail, err := limitTail(ctx, tx, "postgres", m, "claude", "5h", "A"); err != nil || tail == nil {
+			t.Fatalf("tail = %v, %v", tail, err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE limit_history_run SET last_observed_at='2026-10-01T11:30:00Z' WHERE membership_id=?`, m); err != nil {
+			t.Fatal(err)
+		}
+		// The prune does not wait for it and does not delete it.
+		done := make(chan int, 1)
+		go func() {
+			n, err := st.PruneLimitHistory(ctx, cut, 10)
+			if err != nil {
+				t.Error(err)
+			}
+			done <- n
+		}()
+		select {
+		case n := <-done:
+			if n != 0 {
+				t.Fatalf("prune deleted %d runs an append held", n)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("the prune waited for a locked run instead of skipping it")
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		// The extended run is no longer expired: the same cutoff leaves it.
+		if n, err := st.PruneLimitHistory(ctx, cut, 10); err != nil || n != 0 {
+			t.Fatalf("prune after the extension = %d, %v, want 0", n, err)
+		}
+		if countRows(t, st, "limit_history_run") != 1 {
+			t.Fatal("the extended run was deleted")
+		}
+	})
+}
+
+// A prune that took its candidates before an append extended and committed the run must not
+// delete the newer version: the expiry is checked again on the row being deleted.
+func TestLimitHistoryPruneRechecksExpiryOnDelete(t *testing.T) {
+	limitBoardStores(t, func(t *testing.T, st *SQL) {
+		ctx := context.Background()
+		_, ms := limitMembers(t, st, "alice")
+		m := ms[0].ID
+		g1 := "2026-10-01T09:00:00.000000000Z"
+		lhRecord(t, st, m, "A", g1, lhObs("5h", 10, lhReset, 300, "2026-10-01T10:00:00Z"))
+		lhRecord(t, st, m, "A", g1, lhObs("5h", 10, lhReset, 300, "2026-10-01T10:30:00Z"))
+		if n, err := st.PruneLimitHistory(ctx, "2026-10-01T10:15:00Z", 10); err != nil || n != 0 {
+			t.Fatalf("prune of a run observed after the cutoff = %d, %v", n, err)
+		}
+	})
+}
+
+func TestLimitHistoryAppendWaitsForLockedTailThenExtends(t *testing.T) {
+	lhPostgres(t, func(t *testing.T, st *SQL) {
+		ctx := context.Background()
+		_, ms := limitMembers(t, st, "alice")
+		m := ms[0].ID
+		g1 := "2026-10-01T09:00:00.000000000Z"
+		lhRecord(t, st, m, "A", g1, lhObs("5h", 10, lhReset, 300, "2026-10-01T10:00:00Z"))
+		// A prune holds the expired tail, and an append arrives: it waits, then finds the run gone
+		// and starts a fresh one instead of reporting success with nothing written.
+		tx, err := st.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM limit_history_run WHERE membership_id=? FOR UPDATE) t`, m).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			lhRecord(t, st, m, "A", g1, lhObs("5h", 10, lhReset, 300, "2026-10-01T10:30:00Z"))
+		}()
+		select {
+		case <-done:
+			t.Fatal("the append did not wait for the locked tail")
+		case <-time.After(300 * time.Millisecond):
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM limit_history_run WHERE membership_id=?`, m); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		runs := lhRuns(t, st, m, "claude")
+		if len(runs) != 1 || runs[0].LastObservedAt != "2026-10-01T10:30:00Z" {
+			t.Fatalf("runs = %+v, want the new observation kept", runs)
+		}
+	})
+}
+
+// A hook that parks RecordLimitObservations right after it took the tenant lock.
+func lhParkRecord(st *SQL) (entered <-chan struct{}, release func()) {
+	in, out := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	st.afterLimitTenantLock = func() {
+		once.Do(func() { close(in) })
+		<-out
+	}
+	return in, func() { close(out) }
+}
+
+// Deleting a tenant or a membership while a limit write is in flight must neither deadlock nor
+// leave rows behind (the writer takes tenant -> membership -> epoch).
+func TestLimitWriteVersusTenantAndMembershipDelete(t *testing.T) {
+	g1 := "2026-10-01T09:00:00.000000000Z"
+	t.Run("tenant delete after the writer took the tenant lock", func(t *testing.T) {
+		lhPostgres(t, func(t *testing.T, st *SQL) {
+			ctx := context.Background()
+			tn, ms := limitMembers(t, st, "alice")
+			m := ms[0].ID
+			if err := st.SetMembershipStatus(ctx, m, "inactive"); err != nil {
+				t.Fatal(err)
+			}
+			entered, release := lhParkRecord(st)
+			rec := make(chan error, 1)
+			go func() {
+				_, err := st.RecordLimitObservations(ctx, m, "claude", "A", g1, lhNow,
+					[]LimitObservation{lhObs("5h", 10, lhReset, 300, "2026-10-01T10:00:00Z")})
+				rec <- err
+			}()
+			<-entered
+			del := make(chan error, 1)
+			go func() { del <- st.DeleteTenant(ctx, tn.ID) }()
+			select {
+			case err := <-del:
+				t.Fatalf("the tenant delete did not wait for the writer's tenant lock: %v", err)
+			case <-time.After(400 * time.Millisecond):
+			}
+			release()
+			if err := <-rec; err != nil {
+				t.Fatalf("record: %v", err)
+			}
+			if err := <-del; err != nil {
+				t.Fatalf("delete tenant: %v", err)
+			}
+			for _, table := range []string{"limit_history_run", "limit_observation", "limit_epoch", "limit_board_tenant"} {
+				if n := countRows(t, st, table); n != 0 {
+					t.Errorf("%s: %d rows left", table, n)
+				}
+			}
+		})
+	})
+	t.Run("writer after the tenant delete committed", func(t *testing.T) {
+		lhPostgres(t, func(t *testing.T, st *SQL) {
+			ctx := context.Background()
+			tn, ms := limitMembers(t, st, "alice")
+			m := ms[0].ID
+			if err := st.SetMembershipStatus(ctx, m, "inactive"); err != nil {
+				t.Fatal(err)
+			}
+			// The writer read the membership, the delete then committed, the writer locks.
+			if err := st.DeleteTenant(ctx, tn.ID); err != nil {
+				t.Fatal(err)
+			}
+			ok, err := st.RecordLimitObservations(ctx, m, "claude", "A", g1, lhNow,
+				[]LimitObservation{lhObs("5h", 10, lhReset, 300, "2026-10-01T10:00:00Z")})
+			if err != nil || ok {
+				t.Fatalf("record after delete = %v, %v, want false, nil", ok, err)
+			}
+		})
+	})
+	t.Run("switch held while the tenant is deleted", func(t *testing.T) {
+		lhPostgres(t, func(t *testing.T, st *SQL) {
+			ctx := context.Background()
+			tn, ms := limitMembers(t, st, "alice")
+			if err := st.SetMembershipStatus(ctx, ms[0].ID, "inactive"); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SetLimitBoardEnabled(ctx, tn.ID, false, "t0"); err != nil {
+				t.Fatal(err)
+			}
+			in, out := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			st.beforeLimitSwitchCommit = func() { once.Do(func() { close(in) }); <-out }
+			set := make(chan error, 1)
+			go func() { set <- st.SetLimitBoardEnabled(ctx, tn.ID, true, "t1") }()
+			<-in
+			del := make(chan error, 1)
+			go func() { del <- st.DeleteTenant(ctx, tn.ID) }()
+			select {
+			case err := <-del:
+				t.Fatalf("the tenant delete did not wait for the switch: %v", err)
+			case <-time.After(400 * time.Millisecond):
+			}
+			close(out)
+			if err := <-set; err != nil {
+				t.Fatalf("set: %v", err)
+			}
+			if err := <-del; err != nil {
+				t.Fatalf("delete tenant: %v", err)
+			}
+			if n := countRows(t, st, "limit_board_tenant"); n != 0 {
+				t.Fatalf("%d switch rows left", n)
+			}
+		})
+	})
+	t.Run("membership delete while a writer is parked", func(t *testing.T) {
+		lhPostgres(t, func(t *testing.T, st *SQL) {
+			ctx := context.Background()
+			_, ms := limitMembers(t, st, "alice")
+			m := ms[0].ID
+			lhRecord(t, st, m, "A", g1, lhObs("5h", 5, lhReset, 300, "2026-10-01T09:30:00Z"))
+			if err := st.SetMembershipStatus(ctx, m, "inactive"); err != nil {
+				t.Fatal(err)
+			}
+			entered, release := lhParkRecord(st)
+			rec := make(chan bool, 1)
+			go func() {
+				ok, err := st.RecordLimitObservations(ctx, m, "claude", "A", g1, lhNow,
+					[]LimitObservation{lhObs("5h", 10, lhReset, 300, "2026-10-01T10:00:00Z")})
+				if err != nil {
+					t.Errorf("record: %v", err)
+				}
+				rec <- ok
+			}()
+			<-entered
+			if err := st.DeleteMembership(ctx, m); err != nil {
+				t.Fatalf("delete membership: %v", err)
+			}
+			release()
+			if ok := <-rec; ok {
+				t.Fatal("a write was accepted for a membership that was deleted meanwhile")
+			}
+			for _, table := range []string{"limit_history_run", "limit_observation", "limit_epoch"} {
+				if n := countRows(t, st, table); n != 0 {
+					t.Errorf("%s: %d rows left", table, n)
+				}
+			}
+		})
+	})
+}
+
+// The bounds mean the same instant whatever offset or fraction they are written in.
+func TestLimitHistoryReadBoundsAreNormalised(t *testing.T) {
+	limitBoardStores(t, func(t *testing.T, st *SQL) {
+		ctx := context.Background()
+		_, ms := limitMembers(t, st, "alice")
+		m := ms[0].ID
+		if _, err := st.DB().ExecContext(ctx, `INSERT INTO limit_history_run(membership_id, kind, unit, epoch, epoch_since, window_id,
+			used_pct, first_observed_at, last_observed_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+			m, "claude", "5h", "A", "g", "w", 1, "2026-10-01T10:00:00Z", "2026-10-01T10:40:00Z"); err != nil {
+			t.Fatal(err)
+		}
+		cases := []struct {
+			name, from, to string
+			want           int
+		}{
+			{"Z", "2026-10-01T10:30:00Z", "2026-10-01T11:00:00Z", 1},
+			{"same instants at +01:00", "2026-10-01T11:30:00+01:00", "2026-10-01T12:00:00+01:00", 1},
+			{"to at the first second, written with a zero fraction", "2026-10-01T09:00:00Z", "2026-10-01T10:00:00.000Z", 1},
+			{"to a fraction after the first second floors to it", "2026-10-01T09:00:00Z", "2026-10-01T10:00:00.900Z", 1},
+			{"to a fraction before the first second", "2026-10-01T09:00:00Z", "2026-10-01T09:59:59.900Z", 0},
+			{"from a fraction after the last second rounds up past it", "2026-10-01T10:40:00.500Z", "2026-10-01T11:00:00Z", 0},
+			{"from exactly the last second", "2026-10-01T10:40:00.000Z", "2026-10-01T11:00:00Z", 1},
+			{"from at +01:00 after the last second", "2026-10-01T11:40:01+01:00", "2026-10-01T12:30:00+01:00", 0},
+		}
+		for _, c := range cases {
+			h, err := st.ListLimitHistory(ctx, LimitHistoryQuery{MembershipID: m, Kind: "claude", From: c.from, To: c.to})
+			if err != nil {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			if len(h.Runs) != c.want {
+				t.Errorf("%s: %d runs, want %d", c.name, len(h.Runs), c.want)
+			}
 		}
 	})
 }

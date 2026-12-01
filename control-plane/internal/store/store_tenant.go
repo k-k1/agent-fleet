@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 )
 
@@ -284,6 +285,15 @@ func (s *SQL) DeleteTenant(ctx context.Context, tenantID string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if s.dialect == "postgres" {
+		// The tenant row first, before any child row: a limit write holds it shared and then
+		// takes the membership and limit_epoch rows, so deleting children first and the tenant
+		// last meets it the other way round (40P01).
+		var one int
+		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM tenant WHERE id=? FOR UPDATE`, tenantID).Scan(&one); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT id FROM membership WHERE tenant_id=?`, tenantID)
 	if err != nil {
 		return err

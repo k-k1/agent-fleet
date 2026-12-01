@@ -92,7 +92,22 @@ func (s *SQL) RecordLimitObservations(ctx context.Context, membershipID, kind, e
 		return false, err
 	}
 	sw, err := s.lockLimitSwitch(ctx, tx, tenantID, false)
+	if errors.Is(err, errLimitTenantGone) {
+		return false, nil
+	}
 	if err != nil {
+		return false, err
+	}
+	if s.afterLimitTenantLock != nil {
+		s.afterLimitTenantLock()
+	}
+	// The membership is locked shared after the tenant and before the epoch row: the order a
+	// tenant delete (tenant row first) and a membership delete (membership row first) both keep,
+	// so neither meets this write the other way round. A delete that committed while this waited
+	// leaves no row, and nothing is written.
+	if err := s.lockLimitMembership(ctx, tx, membershipID); errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
 		return false, err
 	}
 	// The switch is read again here, under the lock: a caller's earlier read of "on" can be
@@ -166,18 +181,25 @@ type limitSwitch struct {
 	Period    int
 }
 
+// errLimitTenantGone: the tenant row is gone (a tenant delete committed while the caller waited).
+var errLimitTenantGone = errors.New("limit board: tenant is gone")
+
 // lockLimitSwitch locks the tenant row (shared, or exclusive when write) and reads the switch.
 // SQLite has no row locks: its single connection already serialises every transaction.
 func (s *SQL) lockLimitSwitch(ctx context.Context, tx *sqlTx, tenantID string, write bool) (limitSwitch, error) {
+	lock := ""
 	if s.dialect == "postgres" {
-		mode := "FOR SHARE"
+		lock = " FOR SHARE"
 		if write {
-			mode = "FOR UPDATE"
+			lock = " FOR UPDATE"
 		}
-		var one int
-		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM tenant WHERE id=? `+mode, tenantID).Scan(&one); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return limitSwitch{}, err
+	}
+	var one int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM tenant WHERE id=?`+lock, tenantID).Scan(&one); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return limitSwitch{}, errLimitTenantGone
 		}
+		return limitSwitch{}, err
 	}
 	sw := limitSwitch{Enabled: true}
 	var enabled int
@@ -188,6 +210,17 @@ func (s *SQL) lockLimitSwitch(ctx context.Context, tx *sqlTx, tenantID string, w
 	}
 	sw.Enabled = enabled != 0
 	return sw, err
+}
+
+// lockLimitMembership takes the membership row shared on Postgres (it conflicts with the
+// status=status update a membership delete starts with). ErrNoRows: the membership is gone.
+func (s *SQL) lockLimitMembership(ctx context.Context, tx *sqlTx, membershipID string) error {
+	lock := ""
+	if s.dialect == "postgres" {
+		lock = " FOR SHARE"
+	}
+	var one int
+	return tx.QueryRowContext(ctx, `SELECT 1 FROM membership WHERE id=?`+lock, membershipID).Scan(&one)
 }
 
 // inList renders "?,?,…" for n arguments.
@@ -362,6 +395,9 @@ func (s *SQL) SetLimitBoardEnabled(ctx context.Context, tenantID string, enabled
 			resumed_at=excluded.resumed_at, period=excluded.period`,
 		tenantID, b2i(enabled), at, resumed, period); err != nil {
 		return err
+	}
+	if s.beforeLimitSwitchCommit != nil {
+		s.beforeLimitSwitchCommit()
 	}
 	return tx.Commit()
 }
