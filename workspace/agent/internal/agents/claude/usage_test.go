@@ -329,3 +329,57 @@ func TestHandleUsageFallsBackToTheStoredCapture(t *testing.T) {
 		t.Fatalf("usage = %+v, want the stored 40%%", out)
 	}
 }
+
+// The chip response carries the per-window envelope (ADR 0148 decision 1) beside the legacy
+// fields: both windows with their own times, the raw values (the expired 5h window is not rolled
+// forward into a made-up 0%), and an epoch alone when there is no capture.
+func TestHandleUsageCarriesTheLimitsEnvelope(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("HOME", t.TempDir())
+	writeCreds(t, dir, "tok-123")
+	get := func() map[string]any {
+		rec := httptest.NewRecorder()
+		HandleUsage(rec, httptest.NewRequest(http.MethodGet, "/claude/usage", nil))
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("bad json: %v", err)
+		}
+		return out
+	}
+	kind := func(out map[string]any) map[string]any {
+		k, _ := out["limits"].(map[string]any)["kinds"].(map[string]any)["claude"].(map[string]any)
+		if k == nil {
+			t.Fatalf("no claude kind in %+v", out["limits"])
+		}
+		return k
+	}
+
+	empty := kind(get())
+	if empty["epoch"] == "" || len(empty["units"].([]any)) != 0 {
+		t.Fatalf("no capture: %+v, want an epoch alone", empty)
+	}
+
+	past := time.Now().Add(-3 * time.Hour).Unix()
+	future := time.Now().Add(12 * time.Hour).Unix()
+	captureFromStatusLine([]byte(`{"rate_limits":{` +
+		`"five_hour":{"used_percentage":17,"resets_at":` + strconv.FormatInt(past, 10) + `},` +
+		`"seven_day":{"used_percentage":65,"resets_at":` + strconv.FormatInt(future, 10) + `}}}`))
+	out := get()
+	k := kind(out)
+	if k["epoch"] != empty["epoch"] {
+		t.Fatalf("the epoch moved without a login: %v -> %v", empty["epoch"], k["epoch"])
+	}
+	byUnit := map[string]map[string]any{}
+	for _, x := range k["units"].([]any) {
+		m := x.(map[string]any)
+		byUnit[m["unit"].(string)] = m
+	}
+	if byUnit["5h"]["usedPct"] != float64(17) || byUnit["7d"]["usedPct"] != float64(65) || byUnit["5h"]["observedAt"] == nil {
+		t.Fatalf("units = %+v, want the raw values with their own times", byUnit)
+	}
+	// The legacy fields are untouched: the reset notification still reads them.
+	if out["limitEpoch"] == nil || out["observedAt"] == nil {
+		t.Fatalf("legacy epoch stamp missing: %+v", out)
+	}
+}

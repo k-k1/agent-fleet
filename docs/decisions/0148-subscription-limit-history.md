@@ -373,3 +373,33 @@ the choices the text left open.
   first, since admitting today's kind-wide epoch would file an old account's window under the new one.
 - **Read caps.** `ListLimitHistory` refuses a span over 90 days and returns each series' newest 2000
   runs, flagging `Truncated`.
+
+## Note (2026-12-02) — phase 1 part 2 as built (#5626)
+
+Decisions 1 and 5 are built as written: per-window attribution, the `limits` envelope on both
+paths, and agy. This records the choices the text left open.
+
+- **One envelope builder.** `workspace/agent/internal/limitwire` builds the `{"v":1,"kinds":…}`
+  envelope for the reaper's snapshot (`limitsnap`, every kind) and for a chip's response (a
+  `limits` member holding that chip's one kind, built from the same `LimitReading`), so both
+  paths carry the same units. The CP parses either with `parseLimitSnapshotFrom`; only the stored
+  `source` differs (`agent` / `browser`). An envelope with no units is kept: it is an epoch alone.
+- **History is set only here.** `validLimitUnits` sets `History` on every unit that came through
+  an envelope. The legacy `windows` post still feeds the current value and the reset notification,
+  and clears `History`: its windows share one observation time and carry no per-window attribution.
+- **Browser post.** `muse` and `agy` are accepted as `source` for their envelope alone (their
+  `windows` are ignored); any other source is still `400 bad_source`. The post speaks for the kind
+  it names: another kind inside its envelope is ignored.
+- **agy.** The scrape records the account e-mail before and after; a different one discards the
+  scrape whole. The chip's cache is bound to the account and is not served to another. An immutable
+  copy (account, scrape time, origin) is published for `LimitReading`, so a snapshot never waits on
+  `usageMu`. The disk fallback is the account-bound form only: an entry written before this part
+  has no account in it and is not used, which costs one scrape after the upgrade. Windows are the
+  scrape's own values, never `adjustGroups`' rolled ones; a bucket with no reset is not sent.
+- **Label map.** Masked labels are kept in the epoch ledger (`limit-epochs.json`, already a
+  registered state store) as `kind → epoch → label`, written where a reading is attributed to an
+  account, and kept after the account stops being the current one. `internal/limitlabels` serves
+  them.
+- **Left for part 3.** `GET /usage/account-labels` is not registered: it comes with the CP's
+  owner-only route, behind `memberorigin.Require`, with the signed-routes entry, the route-catalog
+  snapshot and the CP's signer.

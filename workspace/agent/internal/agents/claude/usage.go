@@ -6,6 +6,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitepoch"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagewin"
 )
 
@@ -62,6 +63,11 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 			}
 			limitepoch.Annotate(out, "claude", accountID(), cap.observedAt())
 		}
+	}
+	// The per-window envelope (ADR 0148 decision 1), whether or not there is a reading: an
+	// epoch alone is what clears the previous account's values after a re-login.
+	if l := limitwire.Of("claude", LimitReading(), time.Now()); l != nil {
+		out["limits"] = l
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

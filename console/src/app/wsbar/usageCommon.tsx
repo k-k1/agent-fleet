@@ -29,6 +29,9 @@ export interface UsageReading {
   observedAt?: string;
   limitEpoch?: string;
   limitEpochSince?: string;
+  // The Agent's per-window envelope for the limit history (ADR 0148); forwarded verbatim by
+  // usageResetNotify.ts. claude, codex, muse and agy.
+  limits?: unknown;
   user?: string;
   plan?: string;
   planType?: string;

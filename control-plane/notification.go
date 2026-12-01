@@ -625,15 +625,24 @@ func (a notificationAPI) observeUsage(w http.ResponseWriter, r *http.Request, _ 
 		// LimitEpochSince that login's time, which orders it against the stored epoch.
 		LimitEpoch      string `json:"limitEpoch,omitempty"`
 		LimitEpochSince string `json:"limitEpochSince,omitempty"`
+		// Limits is the chip's own snapshot envelope (ADR 0148 decision 1): the chip's one kind,
+		// with its epoch and every unit admitted to that epoch on its own observation time. It
+		// feeds the board and the history. The fields above feed only the reset notification.
+		Limits json.RawMessage `json:"limits,omitempty"`
 	}
 	if json.NewDecoder(r.Body).Decode(&in) != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
 		return
 	}
 	in.Source = strings.ToLower(strings.TrimSpace(in.Source))
-	if in.Source != "claude" && in.Source != "codex" {
-		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_source", "source must be claude or codex"})
+	notifies := in.Source == "claude" || in.Source == "codex"
+	// muse and agy have no reset notification: they post only their `limits` envelope.
+	if !notifies && in.Source != "muse" && in.Source != "agy" {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_source", "source must be claude, codex, muse or agy"})
 		return
+	}
+	if !notifies {
+		in.Windows = nil
 	}
 	for _, obs := range in.Windows {
 		if obs.WindowKey != "5h" && obs.WindowKey != "7d" || obs.Percent < 0 || obs.Percent > 100 {
@@ -649,7 +658,16 @@ func (a notificationAPI) observeUsage(w http.ResponseWriter, r *http.Request, _ 
 	if a.now != nil {
 		now = a.now()
 	}
-	a.recordBoardObservations(r.Context(), mv, in.Source, in.LimitEpoch, in.LimitEpochSince, in.Windows, now)
+	if len(in.Limits) > 0 {
+		a.recordBoardEnvelope(r.Context(), mv, in.Source, in.Limits, now)
+	} else if notifies {
+		// An older Console: the current value only, never the history.
+		a.recordBoardObservations(r.Context(), mv, in.Source, in.LimitEpoch, in.LimitEpochSince, in.Windows, now)
+	}
+	if !notifies {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	// The reset notification is fenced by the same login generation as the board, but on its
 	// own row per source, so it keeps working with the tenant's board switched off. The whole
 	// read-decide-write runs in one store transaction (ApplyUsageObservation).
@@ -729,13 +747,7 @@ func (a notificationAPI) recordBoardObservations(ctx context.Context, mv store.M
 	if !ok {
 		return
 	}
-	tenantID := mv.TenantID
-	if tenantID == "" {
-		if m, ok, err := a.limits.GetMembershipByID(ctx, mv.MembershipID); err == nil && ok {
-			tenantID = m.TenantID
-		}
-	}
-	if on, err := a.limits.LimitBoardEnabled(ctx, tenantID); err != nil || !on {
+	if !a.boardOn(ctx, mv) {
 		return
 	}
 	units := make([]limitUnitWire, 0, len(windows))
@@ -750,8 +762,47 @@ func (a notificationAPI) recordBoardObservations(ctx context.Context, mv store.M
 	if len(obs) == 0 {
 		return
 	}
+	// These windows carry one observation time for both, the older window's, and no per-window
+	// attribution to the account: good for the current value, never for history.
+	for i := range obs {
+		obs[i].History = false
+	}
 	if _, err := a.limits.RecordLimitObservations(ctx, mv.MembershipID, kind, epoch, since, now.UTC().Format(time.RFC3339), obs); err != nil {
 		log.Printf("limit board: browser observation %s/%s: %v", mv.MembershipID, kind, err)
+	}
+}
+
+// boardOn reads the tenant switch for the member's tenant. A read that fails reads as off.
+func (a notificationAPI) boardOn(ctx context.Context, mv store.MembershipView) bool {
+	tenantID := mv.TenantID
+	if tenantID == "" {
+		if m, ok, err := a.limits.GetMembershipByID(ctx, mv.MembershipID); err == nil && ok {
+			tenantID = m.TenantID
+		}
+	}
+	on, err := a.limits.LimitBoardEnabled(ctx, tenantID)
+	return err == nil && on
+}
+
+// recordBoardEnvelope feeds the board and the history from the `limits` member of a chip post,
+// through the same parser as the reaper's snapshot, so both paths carry the same units, lengths
+// and times (ADR 0148 decision 1). The post speaks for one kind, the one it names as its source:
+// any other kind in the envelope is ignored. An envelope with no units is an epoch alone, which
+// clears the previous account's current values exactly as the snapshot does. An envelope that
+// does not parse yields nothing, and the epoch must be present: the time this post was sent
+// never stands in for either.
+func (a notificationAPI) recordBoardEnvelope(ctx context.Context, mv store.MembershipView, source string, raw json.RawMessage, now time.Time) {
+	if a.limits == nil || !a.boardOn(ctx, mv) {
+		return
+	}
+	for _, k := range parseLimitSnapshotFrom(raw, now, "browser") {
+		if k.Kind != source || k.Epoch == "" {
+			continue
+		}
+		if _, err := a.limits.RecordLimitObservations(ctx, mv.MembershipID, k.Kind, k.Epoch, k.EpochSince,
+			now.UTC().Format(time.RFC3339), k.Obs); err != nil {
+			log.Printf("limit board: browser envelope %s/%s: %v", mv.MembershipID, k.Kind, err)
+		}
 	}
 }
 

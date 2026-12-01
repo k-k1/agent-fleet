@@ -21,7 +21,7 @@ import (
 // Windows are reported as recorded, never rolled past their reset: adjustWindow's 0% is the
 // chip's guess, and the snapshot carries observations only.
 func LimitReading() limitobs.Reading {
-	r := limitobs.Reading{Identity: accountIdentity()}
+	r := limitobs.Reading{Identity: accountIdentity(), Label: AccountEmail()}
 	var readings []usage
 	if u, ok := observedUsage(); ok {
 		readings = append(readings, u)

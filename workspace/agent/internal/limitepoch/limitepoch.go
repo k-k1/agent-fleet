@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,6 +61,10 @@ type ledger struct {
 	// strictly after it, so two logins recognised in the same instant, or after the clock went
 	// back, are still ordered.
 	Last time.Time `json:"last"`
+	// Labels is kind -> epoch -> masked account label. It outlives the account's time as the
+	// current one: the history keeps runs of earlier logins, and a member picking between them
+	// needs to tell them apart. Never an unmasked e-mail.
+	Labels map[string]map[string]string `json:"labels,omitempty"`
 }
 
 var (
@@ -178,4 +183,67 @@ func Annotate(out map[string]any, kind, identity string, observedAt time.Time) {
 	out["observedAt"] = observedAt.UTC().Format(time.RFC3339)
 	out["limitEpoch"] = st.Epoch
 	out["limitEpochSince"] = st.SeenText()
+}
+
+// maxLabelsPerKind bounds the label map: one entry per login the Agent has ever recognised, which
+// is a handful in practice. A kind past it keeps the labels it has and stops adding.
+const maxLabelsPerKind = 64
+
+// MaskEmail is how an account is named to the member: the first two characters of the local part
+// (one when it is that short), "***", and the domain, as in k1***@example.com. "" for anything
+// that is not an e-mail: no label is better than a wrong one.
+func MaskEmail(email string) string {
+	email = strings.TrimSpace(email)
+	local, domain, ok := strings.Cut(email, "@")
+	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+		return ""
+	}
+	keep := []rune(local)
+	n := 2
+	if len(keep) <= 2 {
+		n = 1
+	}
+	return string(keep[:n]) + "***@" + domain
+}
+
+// RememberLabel records the masked label of the account that epoch names for kind. It is called
+// where a reading is attributed to an account, with whatever e-mail the kind's own credentials
+// give; "" (or something that is not an e-mail) records nothing.
+func RememberLabel(kind, epoch, email string) {
+	label := MaskEmail(email)
+	if label == "" || epoch == "" {
+		return
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	load()
+	if cur.Labels == nil {
+		cur.Labels = map[string]map[string]string{}
+	}
+	m := cur.Labels[kind]
+	if m == nil {
+		m = map[string]string{}
+		cur.Labels[kind] = m
+	}
+	if m[epoch] == label || (m[epoch] == "" && len(m) >= maxLabelsPerKind) {
+		return
+	}
+	m[epoch] = label
+	save()
+}
+
+// Labels is a copy of the label map: kind -> epoch -> masked label.
+func Labels() map[string]map[string]string {
+	mu.Lock()
+	defer mu.Unlock()
+	load()
+	out := make(map[string]map[string]string, len(cur.Labels))
+	for k, m := range cur.Labels {
+		c := make(map[string]string, len(m))
+		for e, l := range m {
+			c[e] = l
+		}
+		out[k] = c
+	}
+	return out
 }

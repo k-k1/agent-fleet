@@ -23,7 +23,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagestore"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagewin"
 )
 
@@ -60,7 +60,17 @@ type usageResult struct {
 	Account string       `json:"account,omitempty"`
 	Plan    string       `json:"plan,omitempty"`
 	Groups  []UsageGroup `json:"groups"`
+	// Origin is which source answered: originPrint (exact reset instants) or originTUI (the
+	// panel's "Refreshes in", resolved to minutes). Kept for the limit history, which matches a
+	// window to its past by reset and must know how exact the reset is.
+	Origin string `json:"origin,omitempty"`
 }
+
+// The scrape's two sources.
+const (
+	originPrint = "print"
+	originTUI   = "tui"
+)
 
 // Spawning the TUI costs seconds; /usage output changes slowly, so cache it and
 // let the Console force a refresh explicitly (?refresh=1).
@@ -70,6 +80,9 @@ var (
 	usageMu     sync.Mutex
 	usageCached *usageResult
 	usageAt     time.Time
+	// usageEmail is the account usageCached was scraped under. A cache of another account is
+	// never served: after a sign-in to a different Google account the next request scrapes again.
+	usageEmail string
 )
 
 // tokenPath is where agy persists its OAuth token when no keyring exists
@@ -163,23 +176,31 @@ func learnedLimits(now time.Time) []LearnedLimit {
 // Always 200 with {ok, authed, …} so the card can degrade in place.
 func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	if !SignedIn() {
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{"ok": false, "authed": false})
+		httpx.WriteJSON(w, http.StatusOK, withLimits(map[string]any{"ok": false, "authed": false}))
 		return
 	}
 	learned := learnedLimits(time.Now())
 	usageMu.Lock()
 	defer usageMu.Unlock()
+	acct := accountEmail()
+	if usageCached != nil && usageEmail != acct {
+		usageCached, usageAt, usageEmail = nil, time.Time{}, ""
+	}
 	if usageCached == nil || time.Since(usageAt) > usageCacheTTL || r.URL.Query().Get("refresh") != "" {
 		res, err := scrape()
+		// The scrape takes seconds to a minute; an account switched meanwhile would put one
+		// account's numbers under the other's name. Nothing of it is kept.
+		if err == nil && accountEmail() != acct {
+			res, err = nil, errString("agy account changed during the scrape")
+		}
 		if err != nil {
 			out := map[string]any{"ok": false, "authed": true, "error": err.Error(), "learned": learned}
 			// Serve the stale cache alongside the error so a transient scrape
 			// failure doesn't blank an already-shown gauge. Right after an Agent restart there
 			// is no cache yet, so the reading stored before the restart stands in.
 			if usageCached == nil {
-				var stored usageResult
-				if at, ok := usagestore.Load("agy", accountEmail(), &stored); ok {
-					usageCached, usageAt = &stored, at
+				if p := loadStored(acct); p != nil {
+					usageCached, usageAt, usageEmail = p.Res, p.At, p.Email
 				}
 			}
 			if usageCached != nil {
@@ -187,13 +208,13 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 				out["account"], out["plan"], out["groups"] = usageCached.Account, usageCached.Plan, adjustGroups(usageCached.Groups, time.Now())
 				out["ageSec"] = int(time.Since(usageAt).Seconds())
 			}
-			httpx.WriteJSON(w, http.StatusOK, out)
+			httpx.WriteJSON(w, http.StatusOK, withLimits(out))
 			return
 		}
-		usageCached, usageAt = res, time.Now()
-		usagestore.Record("agy", accountEmail(), usageAt, res)
+		usageCached, usageAt, usageEmail = res, time.Now(), acct
+		publish(acct, usageAt, res)
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
+	httpx.WriteJSON(w, http.StatusOK, withLimits(map[string]any{
 		"ok":      true,
 		"authed":  true,
 		"account": usageCached.Account,
@@ -201,7 +222,17 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 		"groups":  adjustGroups(usageCached.Groups, time.Now()),
 		"ageSec":  int(time.Since(usageAt).Seconds()),
 		"learned": learned,
-	})
+	}))
+}
+
+// withLimits adds the per-window envelope (ADR 0148 decision 1) to a chip response. It is on
+// every answer, a signed-out one and a failed scrape included: an epoch alone is what clears the
+// previous account's values on the CP. It reads the published copy, never usageMu.
+func withLimits(out map[string]any) map[string]any {
+	if l := limitwire.Of("agy", LimitReading(), time.Now()); l != nil {
+		out["limits"] = l
+	}
+	return out
 }
 
 // The windows' lengths, for rolling a stale reset forward (the panel only gives "Refreshes in").
@@ -271,9 +302,14 @@ var scrape = scrapeUsage
 // PTY) and falls back to driving the TUI, so an agy build without that command keeps working.
 func scrapeUsage() (*usageResult, error) {
 	if res, err := queryUsageJSON(); err == nil {
+		res.Origin = originPrint
 		return res, nil
 	}
-	return scrapeUsageTUI()
+	res, err := scrapeUsageTUI()
+	if res != nil {
+		res.Origin = originTUI
+	}
+	return res, err
 }
 
 // usageJSONTimeout bounds the print-mode call; it measured ~5 s, most of it agy's own startup.

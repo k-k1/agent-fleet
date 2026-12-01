@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -391,5 +392,24 @@ func TestCodexResetAtTakesAFullWindowFromEitherReading(t *testing.T) {
 	at, source, ok := ResetAt(now)
 	if !ok || !at.Equal(localReset.UTC()) || source != "codex:5h" {
 		t.Errorf("ResetAt = %v / %q / ok=%v, want %v / codex:5h", at, source, ok, localReset.UTC())
+	}
+}
+
+// The chip response carries the per-window envelope (ADR 0148 decision 1) even with nothing
+// read: an epoch alone is what a sign-out or a switch to another account sends.
+func TestHandleUsageCarriesAnEpochWithNoReading(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	rec := httptest.NewRecorder()
+	HandleUsage(rec, httptest.NewRequest(http.MethodGet, "/codex/usage", nil))
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("bad json: %v", err)
+	}
+	k, _ := out["limits"].(map[string]any)["kinds"].(map[string]any)["codex"].(map[string]any)
+	if k == nil || k["epoch"] == "" || k["epochSince"] == "" {
+		t.Fatalf("limits = %+v, want a codex epoch", out["limits"])
+	}
+	if u, ok := k["units"].([]any); !ok || len(u) != 0 {
+		t.Fatalf("units = %+v, want an empty array", k["units"])
 	}
 }

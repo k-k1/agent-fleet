@@ -299,3 +299,28 @@ CP で計算するのは、後で MCP の読み取りやメモキューが同じ
   前のアカウントの window を新しいアカウントの下に置いてしまうため。
 - **読み取りの上限。** `ListLimitHistory` は 90 日を超える範囲を断り、系列ごとに新しい方から 2000 run を返して
   `Truncated` を立てる。
+
+## 注記（2026-12-02）— 第 1 段の第 2 部の実装（#5626）
+
+決定 1 と決定 5 は記述どおりに実装した。window ごとの帰属、両経路の `limits` エンベロープ、agy。
+本文が決めていなかった点を残す。
+
+- **エンベロープの組み立ては 1 か所。** `workspace/agent/internal/limitwire` が、reaper のスナップショット
+  （`limitsnap`、全種別）と chip の応答（その chip の 1 種別だけを持つ `limits` メンバー。同じ `LimitReading` から作る）の
+  両方のエンベロープ `{"v":1,"kinds":…}` を作る。両経路が同じ単位を運ぶ。CP はどちらも `parseLimitSnapshotFrom` で読み、
+  保存する `source`（`agent` / `browser`）だけが違う。単位のないエンベロープも捨てない。それが epoch だけの報告になる。
+- **履歴に入れるのはここだけ。** `validLimitUnits` は、エンベロープ経由の単位すべてに `History` を立てる。従来の `windows` の
+  post は現在値とリセット通知には使われるが、`History` は落とす。2 つの window が観測時刻を 1 つ共有し、window ごとの
+  アカウントへの帰属を持たないため。
+- **ブラウザの post。** `muse` と `agy` は、エンベロープに限って `source` として受け付ける（`windows` は無視）。それ以外は
+  従来どおり `400 bad_source`。post は名乗った種別についてだけ語る。エンベロープの中の別の種別は無視する。
+- **agy。** scrape の前後でアカウントの e-mail を記録し、違えば scrape 全体を捨てる。chip のキャッシュはアカウントに
+  結びつけ、別アカウントには返さない。`LimitReading` 用に不変のコピー（アカウント・scrape 時刻・取得元）を公開し、
+  スナップショットが `usageMu` を待たない。ディスクのフォールバックはアカウントを含む形だけで、この部より前に書かれた
+  エントリはアカウントを持たないため使わない（更新後に 1 回 scrape し直すだけ）。window は scrape の値そのままで、
+  `adjustGroups` が先へ進めた値は使わない。reset のない bucket は送らない。
+- **ラベル表。** マスク済みのラベルは epoch の台帳（`limit-epochs.json`、登録済みの state ストア）に
+  `種別 → epoch → ラベル` で持つ。読み取りをアカウントに帰属させる箇所で書き、そのアカウントが現在でなくなっても残す。
+  `internal/limitlabels` が返す。
+- **第 3 部に回したもの。** `GET /usage/account-labels` は登録しない。CP の owner 限定ルートと一緒に、
+  `memberorigin.Require` の下で、signed_routes の行・ルートカタログのスナップショット・CP の署名側と同時に入れる。

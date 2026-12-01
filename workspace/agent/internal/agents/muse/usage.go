@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagestore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagewin"
@@ -104,8 +105,15 @@ func readQuota() {
 func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	authed := Installed() && readCredential().Present
 	out := map[string]any{"ok": false, "authed": authed}
-	if !authed {
+	// The per-window envelope (ADR 0148 decision 1), on every answer below: signed out is an
+	// account state of its own, and its epoch alone clears the previous account's values.
+	defer func() {
+		if l := limitwire.Of("muse", LimitReading(), time.Now()); l != nil {
+			out["limits"] = l
+		}
 		httpx.WriteJSON(w, http.StatusOK, out)
+	}()
+	if !authed {
 		return
 	}
 	// A live host may hold a newer reading than the stored one, so it is asked whenever this
@@ -117,7 +125,6 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	if u == nil {
 		// Signed in, nothing observed yet. The chip stays visible (authed) and says it has no
 		// reading, which is a different fact from 0% used.
-		httpx.WriteJSON(w, http.StatusOK, out)
 		return
 	}
 	out["ok"] = true
@@ -127,7 +134,6 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	out["fiveHour"] = quotaWindow(u.Window.UsedPercent, int(u.Window.WindowDurationMins), u.Window.ResetsAtMs, now)
 	out["sevenDay"] = quotaWindow(u.Weekly.UsedPercent, 7*24*60, u.Weekly.ResetsAtMs, now)
 	out["ageSec"] = int(now.Sub(time.UnixMilli(u.ObservedAtMs)).Seconds())
-	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 // quotaWindow is one chip window. The observation only refreshes when a muse turn completes,

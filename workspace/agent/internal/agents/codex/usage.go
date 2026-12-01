@@ -15,6 +15,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitepoch"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagestore"
@@ -90,6 +91,10 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	if u.OK {
 		limitepoch.Annotate(out, "codex", accountIdentity(), u.ObservedAt)
+	}
+	// The per-window envelope (ADR 0148 decision 1), whether or not there is a reading.
+	if l := limitwire.Of("codex", LimitReading(), time.Now()); l != nil {
+		out["limits"] = l
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }

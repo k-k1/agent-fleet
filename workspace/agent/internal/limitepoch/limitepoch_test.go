@@ -78,3 +78,21 @@ func TestSeenIsStrictlyIncreasingEvenWithoutClockProgress(t *testing.T) {
 		t.Fatal("a reading from the switch's own second was admitted under the new account")
 	}
 }
+
+func TestMaskEmail(t *testing.T) {
+	for in, want := range map[string]string{
+		"k1.kami@example.com": "k1***@example.com",
+		"ab@example.com":      "a***@example.com",
+		"a@example.com":       "a***@example.com",
+		"日本語メール@example.jp":   "日本***@example.jp",
+		"":                    "",
+		"no-at-sign":          "",
+		"@example.com":        "",
+		"x@":                  "",
+		"a@b@c":               "",
+	} {
+		if got := MaskEmail(in); got != want {
+			t.Errorf("MaskEmail(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
