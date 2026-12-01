@@ -89,6 +89,8 @@ trash can beside the space, and the same dialog opens.
 
 Deleting a single session never deletes its space.
 
+A space shown under another one (a space a [child session](../fleet/child-sessions.md#when-the-parent-runs-in-a-space) was started in) is a space of its own: deleting the space above it does not delete it, and it is deleted from its own row.
+
 ## Files you attach
 
 For a session in a space, each attached file is also copied into the space's `attachments` folder, under its own name

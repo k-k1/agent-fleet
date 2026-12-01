@@ -14,6 +14,7 @@ import {
   sessionsInFolder,
   orphanSessions,
   spaceGroups,
+  spaceTree,
   terminalGroups,
   shellPlaceOf,
   placeRepos,
@@ -948,5 +949,114 @@ describe("a schedule that also shows in the Sessions view", () => {
     const noId = sessions.map((s) => (s.name === "cron" ? { ...s, scheduleId: undefined } : s));
     expect(withoutUnattended(noId, on)).toEqual([]);
     expect(withoutUnattended(sessions, new Set(["other"]))).toEqual([]);
+  });
+});
+
+describe("spaceTree", () => {
+  const sp = (name: string, folder: string, createdAt: string, extra: Partial<Session> = {}): Session => ({
+    name,
+    kind: "claude",
+    dir: "/home/dev/spaces/" + folder,
+    space: folder,
+    createdAt,
+    ...extra,
+  });
+  const at = (n: number) => `2026-12-0${n}T00:00:00Z`;
+  const shape = (nodes: { folder: string; children: unknown[] }[]): unknown =>
+    nodes.map((n) => [n.folder, shape(n.children as { folder: string; children: unknown[] }[])]);
+
+  it("nests a space under the space its maker was spawned from, two levels deep", () => {
+    const all = [
+      sp("lead", "main", at(1)),
+      sp("helper", "kid", at(2), { originSession: "lead" }),
+      sp("grand", "grandkid", at(3), { originSession: "helper" }),
+      sp("loner", "solo", at(4)),
+    ];
+    const tree = spaceTree(spaceGroups(all), all);
+    expect(shape(tree)).toEqual([
+      ["solo", []],
+      ["main", [["kid", [["grandkid", []]]]]],
+    ]);
+    // One family shares one spine colour; a space of one has none.
+    expect(tree[1].spine).not.toBe("");
+    expect(tree[1].children[0].spine).toBe(tree[1].spine);
+    expect(tree[0].spine).toBe("");
+  });
+
+  it("judges by the space's oldest session, not by a later child started in it", () => {
+    const all = [
+      sp("lead", "main", at(1)),
+      sp("person", "kid", at(2)),
+      // Shared into "kid" later: it does not make "kid" the lead's.
+      sp("late", "kid", at(3), { originSession: "lead" }),
+    ];
+    expect(shape(spaceTree(spaceGroups(all), all))).toEqual([
+      ["kid", []],
+      ["main", []],
+    ]);
+  });
+
+  it("keeps the parent when the maker's own row is filtered out of the listed group", () => {
+    const all = [
+      sp("lead", "main", at(1)),
+      sp("helper", "kid", at(2), { originSession: "lead" }),
+      sp("later", "kid", at(3)),
+    ];
+    // A search that hides the maker's row leaves only "later" in the kid group.
+    const listed = spaceGroups(all).map((g) => (g.folder === "kid" ? { ...g, sessions: g.sessions.filter((s) => s.name === "later") } : g));
+    expect(shape(spaceTree(listed, all))).toEqual([["main", [["kid", []]]]]);
+  });
+
+  it("keeps the order of the groups among siblings", () => {
+    const all = [
+      sp("lead", "main", at(1)),
+      sp("a", "first-kid", at(2), { originSession: "lead" }),
+      sp("b", "second-kid", at(3), { originSession: "lead" }),
+    ];
+    const groups = spaceGroups(all);
+    const kids = spaceTree(groups, all)[0].children.map((c) => c.folder);
+    expect(kids).toEqual(groups.map((g) => g.folder).filter((f) => f !== "main"));
+    expect(kids).toEqual(["second-kid", "first-kid"]);
+  });
+
+  it("keeps a space whose parent space is not listed as a root", () => {
+    const all = [sp("lead", "main", at(1)), sp("helper", "kid", at(2), { originSession: "lead" })];
+    const listed = spaceGroups(all).filter((g) => g.folder === "kid");
+    expect(shape(spaceTree(listed, all))).toEqual([["kid", []]]);
+  });
+
+  it("does not nest under a parent that runs in a repository, or that is gone", () => {
+    const all = [
+      { name: "repo-lead", kind: "claude", repo: "app", dir: "/home/dev/repos/app", createdAt: at(1) } as Session,
+      sp("a", "from-repo", at(2), { originSession: "repo-lead" }),
+      sp("b", "orphan", at(3), { originSession: "deleted" }),
+    ];
+    expect(shape(spaceTree(spaceGroups(all), all))).toEqual([
+      ["orphan", []],
+      ["from-repo", []],
+    ]);
+  });
+
+  it("ignores a shell as the maker", () => {
+    const all = [
+      sp("lead", "main", at(1)),
+      sp("sh", "kid", at(1), { kind: "shell" }),
+      sp("helper", "kid", at(2), { originSession: "lead" }),
+    ];
+    expect(shape(spaceTree(spaceGroups(all), all))).toEqual([["main", [["kid", []]]]]);
+  });
+
+  it("cuts a cycle instead of dropping its spaces", () => {
+    const all = [sp("x", "one", at(1), { originSession: "y" }), sp("y", "two", at(2), { originSession: "x" })];
+    const tree = spaceTree(spaceGroups(all), all);
+    const folders: string[] = [];
+    const walk = (ns: { folder: string; children: unknown[] }[]) =>
+      ns.forEach((n) => {
+        folders.push(n.folder);
+        walk(n.children as { folder: string; children: unknown[] }[]);
+      });
+    walk(tree);
+    expect(folders.sort()).toEqual(["one", "two"]);
+    expect(tree.length).toBe(1);
   });
 });

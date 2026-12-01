@@ -640,6 +640,74 @@ export function spaceGroups(sessions: Session[], terminals = false, shown?: Read
     .sort((a, b) => compareText(newest(b), newest(a)) || compareText(a.folder, b.folder));
 }
 
+/** A space group placed in the spawn forest: the spaces its sessions' children made nest under it. */
+export type SpaceTreeNode<G extends SpaceGroup> = G & {
+  children: SpaceTreeNode<G>[];
+  /** CSS colour of the space's lineage spine; "" = it belongs to no family. */
+  spine: string;
+};
+
+// spaceTree nests space groups by spawn lineage, the way repoTree nests worktrees: a space hangs
+// under the space the session that MADE it was spawned from. create_session from a session in a
+// space starts the child in a new space of its own, so without this a parent and its helpers show
+// as unrelated folders.
+//
+// The relation is display only and lives nowhere on disk: every space stays a flat folder under
+// ~/spaces (spacex recognises nothing deeper), and rename and delete still act on one space.
+//
+// The maker is the space's oldest non-terminal session in `all` (worktreeOwners' argument: a space
+// is made by a launch, so the first session in it made it). `all` is the unfiltered list, so a
+// search or working set that hides the maker's row cannot change which space is the parent. A
+// space whose parent space is not among `groups` (filtered out, no session left, the parent in a
+// repository) is a root. On an originSession loop one link is cut, so one space of the loop
+// becomes a root and the rest hang under it. Each level keeps the order of `groups`.
+export function spaceTree<G extends SpaceGroup>(groups: G[], all: Session[]): SpaceTreeNode<G>[] {
+  const makers = new Map<string, Session>();
+  for (const s of all) {
+    const f = sessionSpace(s);
+    if (!f || isTerminalSession(s)) continue;
+    const cur = makers.get(f);
+    if (!cur || olderSession(s, cur)) makers.set(f, s);
+  }
+  const byName = new Map(all.map((s) => [s.name, s]));
+  const lineages = sessionLineages(all);
+  const listed = new Set(groups.map((g) => g.folder));
+  const parentOf = new Map<string, string>();
+  for (const g of groups) {
+    const maker = makers.get(g.folder);
+    const parent = maker?.originSession ? byName.get(maker.originSession) : undefined;
+    const p = parent ? sessionSpace(parent) : "";
+    if (p && p !== g.folder && listed.has(p)) parentOf.set(g.folder, p);
+  }
+  // A corrupted originSession can close a loop, which would leave every space on it out of the
+  // root list. The first space found on a loop is cut loose; a walk that only runs INTO a loop
+  // stops without cutting, since the loop's own member is cut on its turn.
+  for (const f of [...parentOf.keys()]) {
+    const seen = new Set([f]);
+    for (let cur = parentOf.get(f); cur; cur = parentOf.get(cur)) {
+      if (cur === f) {
+        parentOf.delete(f);
+        break;
+      }
+      if (seen.has(cur)) break;
+      seen.add(cur);
+    }
+  }
+  const nodes = new Map<string, SpaceTreeNode<G>>();
+  for (const g of groups) {
+    const maker = makers.get(g.folder);
+    nodes.set(g.folder, { ...g, children: [], spine: maker ? lineageColor(lineages.get(maker.name)) : "" });
+  }
+  const roots: SpaceTreeNode<G>[] = [];
+  for (const g of groups) {
+    const node = nodes.get(g.folder)!;
+    const p = parentOf.get(g.folder);
+    if (p) nodes.get(p)!.children.push(node);
+    else roots.push(node);
+  }
+  return roots;
+}
+
 /** The Sessions view's rows: what is neither an unattended run nor a shell / SSM login. */
 export function withoutTerminals(sessions: Session[]): Session[] {
   return sessions.filter((s) => !isTerminalSession(s));

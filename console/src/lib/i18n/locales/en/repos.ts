@@ -227,6 +227,7 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "pj.space_rename_changed": "The space changed while it was being renamed. Try again.",
   "pj.space_delete": "Delete this space",
   "pj.space_delete_aria": "Delete space {name}",
+  "pj.space_children_aria": "Spaces started from {name}",
   "pj.space_delete_title": "Delete space",
   "pj.space_delete_body": "Move the space \"{name}\" (~/spaces/{folder}) and every file in it to the trash?",
   "pj.space_delete_sessions": "Its sessions go with it: {ai} AI session(s) move to the archive and {shells} shell / SSM session(s) to the trash.",

@@ -212,3 +212,23 @@ Settling the open points of #5085 that this touches:
   during the upload stay open, as before: that process already has the user's rights.
 - *Archived sessions and the recent order* (item 1) is unchanged: a deleted space is gone from the
   list, so it has no rank to lose.
+
+## Amendment: child spaces nest in the Sessions view
+
+A session in a space that starts a child with no place gets a new space for it (#5220), so the Spaces
+section listed a parent and its helpers as unrelated folders. Decided with the owner on 2026-12-01:
+
+- **The Spaces section nests a space under the space its maker was spawned from**, as the repository
+  tree nests a worktree under the working copy its maker was spawned from, with the same family spine
+  colour. The maker is the space's oldest non-shell session; a later session shared into the space
+  does not move it. Nesting stops adding indentation after three levels, as in the repository tree.
+- **It is derived in the Console** (`spaceTree`, `console/src/lib/project.ts`) from the session list.
+  No wire field and no marker field: a space a person made by hand has no maker to record, and the
+  repository tree already derives its lineage the same way.
+- **The folders stay flat.** Rename, delete and restore still act on one space; deleting a space that
+  has spaces under it leaves those spaces alone. A parent whose space is filtered out, deleted or in a
+  repository leaves the child's space at the top level.
+- **Several sessions in one space** stays as decided: a person asks "start here anyway", a session
+  asks with `allow_shared_working_copy`.
+
+Follow-ups: #5619 (real sub-folders of a parent's space for its children).
