@@ -351,3 +351,25 @@ The CP computes it so a later MCP read and the memo queue can use the same answe
   was used elsewhere, the minutes after a board is turned back on, more or fewer with the Agent's clock (decision 1), and in phase 1 any
   observation that reaches the CP after a newer one of the same series, which the chart cannot
   point out.
+
+## Note (2026-12-01) — phase 1 part 1 as built (#5626)
+
+Decision 1's storage and write path are built as written (migrations 0184 / pg 0169); this records
+the choices the text left open.
+
+- **Pure core.** `decideLimitRun` / `matchLimitWindow` (`internal/store/limit_history.go`) take the
+  series' newest run and the earlier windows and return skip / drop / extend / new. A window's id is
+  the first observation time of its first run, and its reset, precision and length are kept equal on
+  every run of the window.
+- **Unknown reset.** A unit with no reset matches only another unknown-reset window. A known reset
+  after an unknown one (or the reverse) is a new window.
+- **Counting.** Drops (a re-report of an earlier window, an earlier reset beyond the tolerance) add
+  to the `cp_counter` row `limit_history_dropped`.
+- **Switch.** `limit_board_tenant` gains `resumed_at` (UTC, fixed-width nanoseconds, the CP clock read
+  under the tenant lock) and `period`. `RecordLimitObservations` returns `accepted=false` and writes
+  nothing when the switch read under the lock says off.
+- **Not wired yet.** `LimitObservation.History` is what lets an observation into history and no
+  caller sets it in this part: the per-window epoch admission and the `limits` block of part 2 come
+  first, since admitting today's kind-wide epoch would file an old account's window under the new one.
+- **Read caps.** `ListLimitHistory` refuses a span over 90 days and returns each series' newest 2000
+  runs, flagging `Truncated`.
