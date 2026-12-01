@@ -996,6 +996,29 @@ describe("spaceTree", () => {
     ]);
   });
 
+  it("keeps the parent when the maker's own row is filtered out of the listed group", () => {
+    const all = [
+      sp("lead", "main", at(1)),
+      sp("helper", "kid", at(2), { originSession: "lead" }),
+      sp("later", "kid", at(3)),
+    ];
+    // A search that hides the maker's row leaves only "later" in the kid group.
+    const listed = spaceGroups(all).map((g) => (g.folder === "kid" ? { ...g, sessions: g.sessions.filter((s) => s.name === "later") } : g));
+    expect(shape(spaceTree(listed, all))).toEqual([["main", [["kid", []]]]]);
+  });
+
+  it("keeps the order of the groups among siblings", () => {
+    const all = [
+      sp("lead", "main", at(1)),
+      sp("a", "first-kid", at(2), { originSession: "lead" }),
+      sp("b", "second-kid", at(3), { originSession: "lead" }),
+    ];
+    const groups = spaceGroups(all);
+    const kids = spaceTree(groups, all)[0].children.map((c) => c.folder);
+    expect(kids).toEqual(groups.map((g) => g.folder).filter((f) => f !== "main"));
+    expect(kids).toEqual(["second-kid", "first-kid"]);
+  });
+
   it("keeps a space whose parent space is not listed as a root", () => {
     const all = [sp("lead", "main", at(1)), sp("helper", "kid", at(2), { originSession: "lead" })];
     const listed = spaceGroups(all).filter((g) => g.folder === "kid");

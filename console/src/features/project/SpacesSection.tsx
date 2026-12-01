@@ -147,11 +147,15 @@ interface SpaceNodeProps {
 // what tells a screen reader the sessions and the child spaces belong to this space.
 function SpaceNode({ g, depth, idBase, named, ctx, actions, onRename, onDelete }: SpaceNodeProps) {
   const tr = useT();
-  const sessId = `${idBase}-${g.folder}`;
-  const kidsId = `${idBase}-${g.folder}-spaces`;
+  // The kind of group leads, the folder follows: a suffix would let a folder named
+  // "<other>-spaces" take another space's id.
+  const sessId = `${idBase}-sessions-${g.folder}`;
+  const kidsId = `${idBase}-children-${g.folder}`;
   const owns = [g.sessions.length > 0 ? sessId : "", g.children.length > 0 ? kidsId : ""].filter(Boolean).join(" ");
   return (
     <li
+      // The row inside is the treeitem; a listitem around it would hide its level from the tree.
+      role="presentation"
       className={"proj-node space-group" + (depth > 0 ? " space-child" : "") + (g.spine ? " proj-lineage" : "")}
       style={g.spine ? ({ "--proj-lineage": g.spine } as CSSProperties) : undefined}
     >

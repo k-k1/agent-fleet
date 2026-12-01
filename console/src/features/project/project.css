@@ -449,6 +449,15 @@
 .space-children.flat {
   margin-left: 0;
 }
+/* Past the indentation cap the spine is painted inside the row instead of taking width, so
+   deeper rows stay aligned rather than creeping right by the border's width per level. */
+.space-children.flat > .proj-node.space-child {
+  border-left: 0;
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--lp-accent, var(--accent)) 45%, transparent);
+}
+.space-children.flat > .proj-node.space-child.proj-lineage {
+  box-shadow: inset 2px 0 0 var(--proj-lineage);
+}
 .proj-node.space-child {
   border-left: 2px solid color-mix(in srgb, var(--lp-accent, var(--accent)) 45%, transparent);
 }

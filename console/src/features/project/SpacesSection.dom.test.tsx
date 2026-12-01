@@ -718,4 +718,27 @@ describe("Spaces section", () => {
     expect(document.activeElement).toBe(parentRow);
   });
 
+
+  it("gives each group an id no other space's folder can take", async () => {
+    useSessionsStore.setState({
+      sessions: [
+        inSpaceAt("lead", "lab-abcdef", "2026-12-01T00:00:00Z"),
+        inSpaceAt("helper", "kid-cccccc", "2026-12-01T01:00:00Z", { originSession: "lead" }),
+        // Folder named like the old "<folder>-spaces" id of the space above, and listed first.
+        inSpaceAt("other", "lab-abcdef-spaces", "2026-12-01T03:00:00Z"),
+      ],
+    });
+    await render();
+    const ids = [...host.querySelectorAll("[role=group][id]")].map((e) => e.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    const parentRow = [...host.querySelectorAll<HTMLElement>(".space-group-row")].find(
+      (r) => r.querySelector(".space-group-name")!.textContent === "lab-abcdef",
+    )!;
+    const owned = parentRow.getAttribute("aria-owns")!.split(" ").map((id) => document.getElementById(id)!);
+    expect(owned.map((g) => g.querySelector(".space-group-name, .sess-btn") !== null)).toEqual([true, true]);
+    expect(owned[1].querySelector(".space-group-name")!.textContent).toBe("kid-cccccc");
+    // The space's list item does not wrap its treeitem in a listitem.
+    expect(parentRow.closest("li")!.getAttribute("role")).toBe("presentation");
+  });
+
 });

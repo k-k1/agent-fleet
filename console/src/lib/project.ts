@@ -659,7 +659,8 @@ export type SpaceTreeNode<G extends SpaceGroup> = G & {
 // is made by a launch, so the first session in it made it). `all` is the unfiltered list, so a
 // search or working set that hides the maker's row cannot change which space is the parent. A
 // space whose parent space is not among `groups` (filtered out, no session left, the parent in a
-// repository) is a root, and so is every space on a cycle. Each level keeps the order of `groups`.
+// repository) is a root. On an originSession loop one link is cut, so one space of the loop
+// becomes a root and the rest hang under it. Each level keeps the order of `groups`.
 export function spaceTree<G extends SpaceGroup>(groups: G[], all: Session[]): SpaceTreeNode<G>[] {
   const makers = new Map<string, Session>();
   for (const s of all) {
