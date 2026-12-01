@@ -176,7 +176,7 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 claude の `DISABLE_TELEMETRY` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` を既定で外すリリースから、これらを保ちたい配備は `ClaudeKeepTelemetryGates=1` が必要です。このパラメーターはそのリリースの `30-ingress.yaml` にしかなく、`update.sh` は**空のまま**導入するので、更新の前に設定します。
 
 1. 新しいリリースのチェックアウトで、稼働中の `ImageTag` を読みます: `aws cloudformation describe-stacks --stack-name <ingress スタック> --query "Stacks[0].Parameters[?ParameterKey=='ImageTag'].ParameterValue" --output text`
-2. 新しいテンプレートを同じタグのまま、オプトアウト付きでデプロイします。新しいパラメーターの値のほかは何も変わらないので、動いているイメージはそのままです。
+2. 新しいテンプレートを同じタグのまま、オプトアウト付きでデプロイします。イメージタグは変わりませんが、新しいテンプレートがほかのリソースを変えることはあるので、先に変更セットを確認します（`--no-execute-changeset` を付けて内容を読み、付けずにもう一度実行します）。
 
 ```bash
 aws cloudformation deploy --stack-name <ingress スタック> --template-file cfn/30-ingress.yaml --s3-bucket "$CFN_BUCKET" --s3-prefix cfn \
@@ -187,7 +187,9 @@ aws cloudformation deploy --stack-name <ingress スタック> --template-file cf
 3. いつもどおり `update.sh` を実行します。`update.sh` はこのパラメーターに触れないので、値は残ります
 4. ワークスペースを停止して開始します。ワークスペースは起動時の環境を保ちます
 
-`describe-stacks` でパラメーターが `1` になっていることを確かめます。リリースが既定値のないパラメーターも追加していて手順 2 が失敗する場合は、先に通常の更新をし、続けて `ImageTag=<VERSION>` で同じデプロイをして、その間に起動したワークスペースをすべて停止して開始してください（既定の環境で起動しています）。
+`describe-stacks` でパラメーターが `1` になっていることを確かめます。
+
+**手順 2 が失敗したら、更新を保留します。** 先に `update.sh` を実行してはいけません。定時実行やキューのものを含め、ワークスペースがオプトアウトなしで起動し、そこから送られた利用状況テレメトリは、再起動しても取り消せません。エラーを読み、リリースが既定値のないパラメーターを追加していたら、同じ `--parameter-overrides` にそれを加えて再実行します。値が `1` になるまでは、ワークスペースを起動させないでください（スケジュールとキューを止め、停止中のワークスペースは停止したままにします）。この通信を許容できる配備は、先に更新してから `ImageTag=<VERSION>` で同じデプロイを適用し、その間に起動したワークスペースをすべて停止して開始する方法も取れます。
 
 ## タイマー・GitHub サインイン・外部のエンジンを設定する
 
