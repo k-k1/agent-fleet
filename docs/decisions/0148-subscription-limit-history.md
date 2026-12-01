@@ -88,9 +88,11 @@ looks like a new account).
 
 ### 1. Keep history in the Control Plane, as runs appended in observation order
 
-**Storage.** A new table `limit_history_run` (membership, kind, unit, epoch, window_id,
+**Storage.** A new table `limit_history_run` (membership, kind, unit, epoch, epoch_since, window_id,
 window_reset, reset_approx, window_mins, used_pct, first_observed_at, last_observed_at, period).
-A row is a **run**: one value observed one or more times in a row within one window. Unique key
+A row is a **run**: one value observed one or more times in a row within one window, one login
+generation (`epoch_since`) and one collection period. A run never extends across a generation or a
+period, so A→B→A starts new runs for A. Unique key
 (membership, kind, unit, epoch, first_observed_at); index on (membership, kind, unit, epoch,
 last_observed_at) for the read and the append, and on last_observed_at for pruning. A restated
 value extends `last_observed_at`, so an agy scrape every five minutes costs no rows. A run keeps
@@ -102,11 +104,16 @@ attribution to the account:
 - Each window is admitted to the epoch on its own (`limitepoch.Admit` on that window's time). After
   A→B, a claude capture whose five-hour window is B's and weekly window is still A's sends B's
   epoch with the five-hour unit only.
-- The chip payloads gain a `limits` block in exactly the snapshot's shape (epoch, epochSince, and
-  per unit: unit, usedPct, resetsAt, resetApprox, windowMins, observedAt), present even with no
-  units. The Console forwards that block verbatim in the browser post, so both paths carry the same
-  units, lengths and times. The post's existing `windows` stay for the claude and codex reset
-  notification, which keeps its own rules; the `limits` block feeds only the board and the history.
+- The chip payloads gain a `limits` member that **is** a snapshot envelope with the chip's one
+  kind: `{"v": 1, "kinds": {"muse": {"epoch": "…", "epochSince": "…", "units": [{"unit": "window",
+  "usedPct": 12, "resetsAt": "…", "resetApprox": false, "windowMins": 300, "observedAt": "…"}]}}}`,
+  present even with no units. `resetApprox` is a new optional unit field on both paths. The Console
+  forwards the envelope verbatim in the browser post and the CP parses it with the same
+  `parseLimitSnapshot` as the reaper's, so both paths carry the same units, lengths and times.
+- The post's existing top-level `windows`, `limitEpoch` and `limitEpochSince` stay, unchanged, for the
+  claude and codex reset notification, which keeps its own rules. The `limits` envelope feeds only the
+  board and the history. Compatibility test: B accepted through `limits` first, then B's notification
+  through the legacy stamp still arms.
 - An epoch-only post (no units) is accepted: it clears the previous account's current values on
   the board, as the snapshot does, and never reaches the notification.
 - A browser post without the `limits` block (an older Console) is still taken for the current value
@@ -115,23 +122,30 @@ attribution to the account:
 **Order.** Phase 1 appends only: an observation is taken for history when its time is after the
 series' `last_observed_at`. It extends the last run (same window, same value), or starts a new run.
 An observation at or before it is left out of history (the current value still follows its own
-rule): a resend is then a no-op, and a late one from the slower path is lost, a gap the chart shows
-as nothing. An observation at the same second as `last_observed_at` with the same value may only
-improve the run's reset precision. Phase 2 makes late points unnecessary instead of merging them
-(see Phases).
+rule): a resend is then a no-op, and a late one from the slower path is lost. Nothing records the
+loss, so the chart cannot tell it from time nobody observed; only period boundaries are drawn as
+gaps. An observation at the same second as `last_observed_at` with the same value may only improve
+the run's reset precision or fill in an unknown length. An observation more than 90 days old is
+refused, so a capture re-sent after its run was pruned does not come back (tested). Phase 2 removes
+the race between the two paths instead of merging late points (see Phases).
 
 **Windows.** Each observation is matched to the series' current window before values are compared:
 - `reset_approx` is carried from the source (agy's TUI fallback sets it) and stored. Two resets are
   the same window when they are within 2 minutes and either is approximate, or within 60 s when both
   are exact. An exact reset then replaces an approximate one as the window's `window_reset`; the
   window keeps its `window_id`, so its runs stay together.
-- A reset later than the current window's beyond that tolerance, or a different window length,
-  starts a new window. A kind that sends no reset (none does in phase 1; agy's unstarted buckets are
-  not sent) would start a window with an unknown reset, drawn but never forecast.
-- A value equal to the previous run's but in a new window is a new run; inside one window a value
-  can only rise, and an equal value after a different one is a new run too.
-- Tests: approximate then exact, exact then approximate, a same-second precision improvement, and a
-  reset that moves by less and by more than each tolerance.
+- A reset later than the current window's beyond that tolerance starts a new window. A reset
+  earlier than it beyond the tolerance (a newer observation of an older window, as codex can pick
+  per window from its rollout, push and account cache) is left out of history and counted.
+- An unknown length (0) becoming known for the same reset fills in the window's length; one known
+  length becoming another starts a new window.
+- A unit sent with no reset (copilot's pools; agy's unstarted buckets are not sent) is kept as a
+  window with an unknown reset, drawn but never forecast.
+- Any change of value is a new run, a decrease included (a provider correction), and so is an equal
+  value in a new window.
+- Tests: approximate then exact, exact then approximate, a same-second precision improvement, a
+  reset that moves forward and back by less and by more than each tolerance, an unknown length
+  filled in, a known length changed, and a decrease.
 
 **Serialisation and the tenant switch.** Every call to `RecordLimitObservations` locks, in this
 order, the tenant's `tenant` row (shared: `FOR SHARE` on PostgreSQL) and the (membership, kind) row
@@ -145,15 +159,23 @@ the first "off" and a later "off".
 
 **Acceptance.** Phase 1 keeps the board's rule: only the current generation's observations, and a
 generation change deletes the current value as today and **never** the history. An actual off→on
-transition records `resumed_at` (CP time) in `limit_board_tenant` and starts a new `period`; a `PUT`
-that does not change the state moves neither. History takes an observation only when its time is at
-least `resumed_at + limitClockSkew` (5 minutes): an Agent clock that runs up to that much fast cannot
-slip a reading from the off period in, at the cost of the first five minutes after "on". A run never
-extends across a period boundary, and the chart draws the boundary as a gap.
+transition records `resumed_at` in `limit_board_tenant` and starts a new `period`; a `PUT` that does
+not change the state moves neither. `resumed_at` is read from the CP clock **after** the `tenant` row
+lock is held and is committed in that transaction, so no observation can commit between it and the
+switch (the handler's earlier timestamp is not used). History takes an observation only when its
+time is at least `resumed_at + limitClockSkew` (5 minutes). The guarantee holds for Agent clocks
+within that skew of the CP's when the reading was taken: the CP's future-time check bounds a clock
+only at arrival, so a clock further ahead can still slip an off-period reading in. The cost is at
+least the first five minutes after "on", longer for an Agent clock running slow. A run never extends
+across a period boundary, and the chart draws the boundary as a gap.
 
 **The board switch, for the owner.** While the board is off, the history, its labels and the
 nickname edits are unavailable to the owner too, as the board's own values are (`limit_board.go`).
-The data is kept, ages out by retention, and reappears when the board is turned on.
+The data is kept, ages out by retention, and reappears when the board is turned on. The Console
+draws history and cached labels only while the newest history response for the current membership
+says the board is on; it asks again when the view opens, when the tab regains focus and every 60
+seconds while the view is shown, and hides both at once on "off", a 403 or a lost membership (UI
+test: shown, then turned off).
 
 **Retention.** A run is pruned when its `last_observed_at` is more than 90 days old, in batches by a
 daily sweep; a run that started earlier but was observed since is kept whole. Nicknames stay until
@@ -188,12 +210,11 @@ a second copy of what the CP has).
      by the workspace user like the credentials it was derived from.
      The Agent serves it at `GET /usage/account-labels`. The CP's route for it checks the owner, the
      membership and the board switch before relaying it with the member-origin mark (ADR 0113), which
-     keeps the Agent's HTTP API to the member's own press. The CP relays the answer and **never stores
+     keeps the Agent's HTTP API to the member's own press, and answers with `Cache-Control: no-store`. The CP relays the answer and **never stores
      or logs it**; that, not "never passes the CP", is the promise.
   3. "Account 1", "Account 2" in order of first observation.
 - The Console caches the masked labels per user and membership, so a stopped workspace still shows
-  them; it draws the cache only after the history route has answered (so never while the board is
-  off), and clears it on sign-out or when the membership is gone.
+  them, under decision 1's on-check, and clears them on sign-out or when the membership is gone.
 - Limits: a home re-creation splits one account into two lines (a new key); copilot's token-based
   identity splits one account at every token refresh, so copilot is not charted until phase 2
   settles a stable id.
@@ -206,8 +227,11 @@ of each unit, and only when all of these hold:
 - the window length is a known positive number (see Context; copilot and a codex payload without
   `window_minutes` never);
 - the window reset is known, and start < newest observation < reset, with start = reset − length;
-- the newest real observation (`last_observed_at`) is less than 60 minutes old (60 minutes is
-  stale, as on the board), and now is before the reset. Past either, the band is removed, including
+- the newest run belongs to the current generation (`epoch_since` equal to `limit_epoch`'s) and the
+  current period. After A→B→A, or after "off" then "on", A's earlier runs never produce a band or an
+  exhausted state until a new observation arrives (tested both ways);
+- the newest real observation (`last_observed_at`) is at most 60 minutes old (stale past 60
+  minutes, as on the board), and now is before the reset. Past either, the band is removed, including
   on a screen left open.
 
 What it answers:
@@ -270,10 +294,14 @@ The CP computes it so a later MCP read and the memo queue can use the same answe
 - **Phase 2**:
   - an Agent-side ring of observations, each with the epoch and generation it was admitted under,
     pulled by the CP with a cursor (the shape of `control-plane/usage_history.go`) that advances in
-    the run-writing transaction. Once a workspace's Agent serves the ring, its history comes from the
-    ring alone, in the Agent's order, and the snapshot and the browser post feed only the current
-    value; the late-arrival loss of phase 1 ends there. Whether points of an earlier generation enter
-    history (never the current value) is decided in #5627;
+    the run-writing transaction. The Agent keeps each series in observation order and drops a point
+    older than that series' newest, as muse already does for pushes from another host; that loss is
+    part of the ring's contract. A workspace switches to the ring only after the CP has pulled it
+    once and the ring reaches back to the series' stored tail; from then on history comes from the
+    ring alone and the snapshot and the browser post feed only the current value. The pull must reach
+    every running workspace, tenants with every tier clock off included, or those keep phase 1's
+    path. What ends is the loss from the two CP paths racing each other. Whether points of an earlier
+    generation enter history (never the current value) is decided in #5627;
   - the weekly forecast from an hour-of-week profile of the account's previous weeks (at least
     two), in the member's display timezone, telling unobserved hours from hours of zero use;
   - copilot charted, after a stable account id replaces the token.
@@ -284,7 +312,7 @@ The CP computes it so a later MCP read and the memo queue can use the same answe
 |---|---|
 | Keep the history in the Agent's home | Unavailable while stopped, lost on a home wipe, and a second copy of observations the CP already has |
 | One row per observation | An agy scrape every five minutes is about 290 rows a day per unit; a run keeps each change and the latest restatement, losing only the times of the restatements in between |
-| Merge late observations into runs | A run's two ends cannot tell where an earlier restatement fell, so a late point cannot split it correctly; phase 2's ordered ring removes the need |
+| Merge late observations into runs | A run's two ends cannot tell where an earlier restatement fell, so a late point cannot split it correctly; phase 2's single path removes the race that makes them |
 | Take the browser post's single observation time for history | It is the older window's time stamped on both, which moves a five-hour change into the past |
 | Stamp one epoch on a capture whose windows straddle a switch | Either drops B's fresh window or files A's old one under B |
 | Record history even when the tenant turned the board off | The switch is the tenant's "do not collect" |
@@ -306,5 +334,6 @@ The CP computes it so a later MCP read and the memo queue can use the same answe
 - Every limit write now takes the tenant row shared and the (membership, kind) row exclusively; a
   board switch waits for the writes in flight. That is a handful of writes a minute per member.
 - The history is as complete as the observations: gaps where no af CLI ran, jumps where the account
-  was used elsewhere, the first five minutes after a board is turned back on, and in phase 1 any
-  observation that reaches the CP after a newer one of the same series.
+  was used elsewhere, at least the first five minutes after a board is turned back on, and in phase 1 any
+  observation that reaches the CP after a newer one of the same series, which the chart cannot
+  point out.
