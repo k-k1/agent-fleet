@@ -4,6 +4,7 @@ English | [日本語](0147-skills-over-mcp.ja.md)
 
 - Status: **proposed** (2026-12-01). Documentation only: nothing is built. The Context facts were
   measured or read on 2026-11-30 and 2026-12-01 against checkout `01825eb16`.
+- Follow-ups: #5632
 - Related: [0031](0031-mcp-registry.md) (the registry and the connection test) /
   [0032](0032-mcp-2026-07-28.md) (the protocol era the extension requires) /
   [0119](0119-mcp-client-oauth.md) (the OAuth relay that direction 1 rides on) /
@@ -204,3 +205,24 @@ own claude to af gets the procedures with the tools, and af updates both togethe
 - Direction 2 costs nothing now and has a written shape for when it is wanted.
 - af cannot see whether a claude session actually loaded a registered server's skill. The CLI
   decides; af only shows what the server offers.
+
+## Note 2026-12-01 (#5625): measured support per kind
+
+Measured in [log/139](../log/139-skills-over-mcp-agent-support.md). This corrects the Context table:
+
+- **claude**: the workspace image sets `DISABLE_TELEMETRY=1` and
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, and either one turns off the feature-flag fetching
+  that MCP skills need. No claude session af starts gets MCP skills, with Remote Control on or off.
+  With both unset, 2.1.333 listed, loaded and used the skill. The Consequences line "members can use
+  skill-serving servers in claude today" does not hold until af changes the environment.
+  **Owner decision:** af unsets both variables for the claude sessions it starts, by default, and a
+  deployment that wants the old hardening (restricted networks, privacy policy) keeps them set through
+  an opt-out, which also leaves Remote Control off. `DISABLE_ERROR_REPORTING` stays set. Cross-session
+  messaging stays closed by launch settings, not by these variables. Built in #5632.
+- **opencode 2.4.3**: works with `experimental.mcp_skills`, asks a digest-bound permission per skill,
+  and refuses a `resources/read` result without `ttlMs` and `cacheScope`. Decision 3 (and decision 2,
+  if built) sends both on `resources/read`.
+- **codex 0.172.0, cursor, kiro 3.3.0, muse 1.4.25**: `initialize` era only, no skills. codex and
+  cursor drop a server that answers `tools/list` with `-32601`, so decision 1's connection test also
+  names the kinds that will not see a skills-only server.
+- copilot and agy were not measured.
