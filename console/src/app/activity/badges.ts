@@ -23,7 +23,7 @@ import type { SeenMap } from "../../features/workitems/seen.ts";
 import { seenId, unreadOf } from "../../features/workitems/seen.ts";
 import type { FleetNotification } from "../../features/notifications/store.ts";
 import { opensConversation, unreadSessionNames } from "../../features/notifications/read.ts";
-import { convInSet, sessionInSet, sessionInWorkingSet } from "../../lib/workingSets.ts";
+import { convInSet, sessionInWorkingSet } from "../../lib/workingSets.ts";
 import { withoutTerminals, withoutUnattended } from "../../lib/project.ts";
 import { visibleTerminals } from "../../features/terminals/visible.ts";
 import type { Repo } from "../../features/repos/store.ts";
@@ -63,8 +63,16 @@ export function sessionBadges(waiting: number, unread: boolean, activeShown: boo
 }
 
 /** Is there an unseen notification on a session the Sessions view lists? Under a working set
- * a session the list does not know cannot be placed in it, so it does not count. */
-export function hasUnreadSession(items: FleetNotification[], sessions: Session[], set: WorkingSet | null, withTerminals = false, shown?: ReadonlySet<string>): boolean {
+ * a session the list does not know cannot be placed in it, so it does not count. `repos` is the
+ * working-copy list while the workspace runs (empty when it is stopped). */
+export function hasUnreadSession(
+  items: FleetNotification[],
+  sessions: Session[],
+  set: WorkingSet | null,
+  withTerminals = false,
+  shown?: ReadonlySet<string>,
+  repos: Repo[] = [],
+): boolean {
   const names = unreadSessionNames(items);
   // A shell's or an SSM login's unread notice (an OSC desktop notification from a program in it)
   // is the Terminal view's: the Sessions view does not list the row, so its icon would point at
@@ -74,9 +82,12 @@ export function hasUnreadSession(items: FleetNotification[], sessions: Session[]
   const hidden = new Set(sessions.map((s) => s.name).filter((n) => !listed.has(n)));
   if (!set) return names.some((n) => !hidden.has(n));
   const byName = new Map(sessions.map((s) => [s.name, s] as const));
+  // Placed as the tree places the row (sessionInWorkingSet): by the working-copy list when it is
+  // there, by the stored place or folder name when it is not (stopped workspace).
+  const byFolder = new Map(repos.map((r) => [r.name, r]));
   return names.some((n) => {
     const s = byName.get(n);
-    return !!s && listed.has(n) && sessionInSet(set, s);
+    return !!s && listed.has(n) && sessionInWorkingSet(set, s, byFolder);
   });
 }
 

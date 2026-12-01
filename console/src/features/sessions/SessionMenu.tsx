@@ -18,8 +18,10 @@ import { copyText } from "../../lib/clipboard.ts";
 import { useShownSchedules } from "..//schedules/store.ts";
 import { isUnattendedOnlyFolder, sessionFolder } from "../../lib/project.ts";
 import { getSettings, useSettings } from "../../lib/settings.ts";
-import { activeWorkingSet, repoInSet, workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
+import { activeWorkingSet, useActiveWorkingSet, repoInSet, workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
 import { useReposStore } from "../repos/store.ts";
+import { useArchiveStoppedTarget } from "../active/archiveStoppedStore.ts";
+import { sessionArchiveScope } from "../active/archiveStopped.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { displayName, remainingShort, KEEP_AWAKE_HOURS } from "../../lib/sessionview.ts";
 import { agentOf } from "../../agents/registry.ts";
@@ -30,7 +32,7 @@ import { openRepoMenuInRail } from "../repos/reveal.ts";
 import { useIsMobile } from "../../lib/device.ts";
 import { usePopoutMode } from "../../lib/popoutMode.ts";
 import { useSessionUI } from "./ui.ts";
-import { useSessionsStore } from "./store.ts";
+import { useSessionListIsCurrent, useSessionsStore } from "./store.ts";
 import { HandoffModal } from "./HandoffModal.tsx";
 import { exportSessionMarkdown } from "./exportMarkdown.ts";
 import { RecreateWorktreeModal } from "./RecreateWorktreeModal.tsx";
@@ -146,6 +148,15 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const wsets = workingSetList(useSettings());
   const repos = useReposStore((st) => st.repos);
   const folder = sessionFolder(s);
+  // "Archive stopped sessions in this worktree…": the bulk dialog scoped to this session's linked
+  // worktree. Offered only where the dialog itself lists the session (verified checkout, working
+  // set) and a current list backs it; the dialog re-derives everything from the live stores.
+  const allSessions = useSessionsStore((st) => st.sessions);
+  const listCurrent = useSessionListIsCurrent();
+  const wsetNow = useActiveWorkingSet();
+  const openArchiveStopped = useArchiveStoppedTarget((u) => u.open);
+  // Only an open menu computes it: rows mount a closed SessionMenu each, and the scan is per worktree.
+  const archiveScope = open && running && listCurrent ? sessionArchiveScope(s, allSessions, repos, wsetNow) : null;
   const repoLess = !folder || !repos.some((r) => r.name === folder);
   const wsetShown = repoLess && wsets.length > 0;
   // The Agent reads the transcript, so it has to be reachable; the session itself may be stopped.
@@ -440,6 +451,11 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
             tr("srow.recreate_worktree"),
             { title: tr("arch.recreate_title") },
           ),
+        archiveScope &&
+          item("archive-worktree", () => {
+            onClose();
+            openArchiveStopped(archiveScope);
+          }, <Icon name="archive" />, tr("srow.archive_worktree")),
         !dead &&
           item("recreate", () => {
             onClose();

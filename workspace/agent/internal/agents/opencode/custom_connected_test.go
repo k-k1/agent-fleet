@@ -3,10 +3,15 @@ package opencode
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routepolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
@@ -160,6 +165,96 @@ func TestSharedServeIsNotSpawnedWhenTheSettingMovesAfterTheGate(t *testing.T) {
 			}
 			if env != "" {
 				t.Errorf("a serve was spawned:\n%s", env)
+			}
+		})
+	}
+}
+
+// The third reading of the same condition: "off" saved after the pin was built, while the daemon is
+// still coming up. The pin and the generation are the same on "own" and "off" for a custom-only
+// workspace, and no daemon is up for a restart to replace, so the start itself has to notice before
+// it publishes the daemon. The control publishes the same start when nothing moves, so the refusal
+// is the route change and not the fake serve.
+func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
+	for name, tc := range map[string]struct{ off bool }{"off saved before the first healthy answer": {true}, "control: nothing moves": {false}} {
+		t.Run(name, func(t *testing.T) {
+			home := isolatedHome(t)
+			t.Setenv("AF_SECRET_KEY", "")
+			_ = newFakeDaemon(t)
+			useMajor(t, 2)
+			t.Setenv(standaloneEnv, "")
+			t.Setenv("AF_OPENCODE_SERVE_DISABLE", "")
+			storeCustom(t, selfHosted)
+			useIsolationPolicy(t, approvedCustom())
+
+			var pref atomic.Value
+			pref.Store(UsageOwn)
+			prev := UsagePref
+			UsagePref = func() string { return pref.Load().(string) }
+			t.Cleanup(func() { UsagePref = prev })
+
+			bin := t.TempDir()
+			started := filepath.Join(home, "spawned")
+			script := "#!/bin/sh\n: > " + started + "\nexec sleep 30\n"
+			if err := os.WriteFile(filepath.Join(bin, "opencode"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+			// The listener is held from the start (port 0, no reuse race). It answers 503 until the
+			// fake opencode was spawned, so the first healthy answer is the one after the spawn, and
+			// that first answer is the moment the member saves "off".
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if _, err := os.Stat(started); err != nil {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				if tc.off {
+					pref.Store(UsageOff)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"version":"2.0.28"}`))
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv(serveAddrEnv, srv.URL)
+
+			// A published serve starts one account reading in the background, after it invalidated the
+			// cached one. The cache is made current first, so no reading before the publish (the policy
+			// view asks for it) reaches the stub: the only call it sees is the post-publish one, and the
+			// control waits for it before the shared hooks are put back under that goroutine.
+			oauthMu.Lock()
+			oauthAt = time.Now()
+			oauthMu.Unlock()
+			t.Cleanup(invalidateOAuthStatus)
+			refreshed := make(chan struct{}, 1)
+			oldRefresh := refreshOAuthAsync
+			refreshOAuthAsync = func() { refreshed <- struct{}{} }
+			t.Cleanup(func() { refreshOAuthAsync = oldRefresh })
+
+			s := &Supervisor{}
+			t.Cleanup(s.Shutdown)
+			addr, _, err := s.Ensure()
+			if tc.off {
+				if !errors.Is(err, ErrServePolicyMoved) {
+					t.Errorf("Ensure = %q, %v; want ErrServePolicyMoved", addr, err)
+				}
+				if s.Running() {
+					t.Error("a serve pinned to the custom endpoint was published after off was saved")
+				}
+				select {
+				case <-refreshed:
+					t.Error("the post-publish account reading ran for a serve that was not published")
+				default:
+				}
+				return
+			}
+			if err != nil || !s.Running() {
+				t.Errorf("control: Ensure = %q, %v (running %v); want the start published", addr, err, s.Running())
+			}
+			select {
+			case <-refreshed:
+			case <-time.After(10 * time.Second):
+				t.Error("control: the published serve never started its account reading")
 			}
 		})
 	}

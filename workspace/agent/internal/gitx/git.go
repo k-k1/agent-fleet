@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -919,7 +920,7 @@ func WorktreeParent(dir string) string {
 // is, the main working copy it hangs off. Whether dir is a linked worktree is read from the
 // .git gitfile and commondir the way git reads them, without running git; a submodule's
 // gitfile has no commondir and is not a linked worktree. Only naming the parent may run git
-// (three short rev-parse runs under one timeout, ownsCommonDir).
+// (one short rev-parse run under a timeout, ownsCommonDir).
 //
 // wantParent, when non-nil, is asked about the candidate main copy before that git run, and a
 // false answer means no parent and no git run: a caller that would discard the parent anyway
@@ -939,29 +940,8 @@ func LinkedWorktreeMain(dir string, wantParent func(candidate string) bool) (mai
 // false when git was asked to confirm the candidate and did not answer (killed, timed out, a
 // lock, a transient error), so a caller that remembers results can leave this one out.
 func linkedWorktreeMain(dir string, wantParent func(candidate string) bool) (main string, linked, answered bool) {
-	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
-	if !ok {
-		return "", false, true // a .git directory (a main copy), none, or not a regular file
-	}
-	// git accepts a gitfile only as "gitdir: <path>", dropping trailing line ends alone.
-	rest, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
-	if !ok || rest == "" {
-		return "", false, true
-	}
-	gitDir, ok := physicalFrom(dir, rest)
-	if !ok {
-		return "", false, true
-	}
-	c, ok := readSmallRegular(filepath.Join(gitDir, "commondir"), smallFileMax)
-	if !ok {
-		return "", false, true
-	}
-	rest = strings.TrimRight(string(c), "\r\n")
-	if rest == "" {
-		return "", false, true
-	}
-	common, ok := physicalFrom(gitDir, rest)
-	if !ok || common == gitDir {
+	_, common, linked := linkedGitDirs(dir)
+	if !linked {
 		return "", false, true
 	}
 	// A common dir not called .git is never a working copy's own; skip the git run for it.
@@ -974,6 +954,63 @@ func linkedWorktreeMain(dir string, wantParent func(candidate string) bool) (mai
 		return "", true, answered
 	}
 	return main, true, true
+}
+
+// linkedGitDirs is the file-only half of the rule: whether dir is a linked worktree, and its
+// physical git directory and common git directory when it is. Nothing here runs git, so nothing can wait on it.
+func linkedGitDirs(dir string) (gitDir, common string, linked bool) {
+	body, ok := readSmallRegular(filepath.Join(dir, ".git"), smallFileMax)
+	if !ok {
+		return "", "", false // a .git directory (a main copy), none, or not a regular file
+	}
+	// git accepts a gitfile only as "gitdir: <path>", dropping trailing line ends alone.
+	rest, ok := strings.CutPrefix(strings.TrimRight(string(body), "\r\n"), "gitdir: ")
+	if !ok || rest == "" {
+		return "", "", false
+	}
+	gitDir, ok = physicalFrom(dir, rest)
+	if !ok {
+		return "", "", false
+	}
+	c, ok := readSmallRegular(filepath.Join(gitDir, "commondir"), smallFileMax)
+	if !ok {
+		return "", "", false
+	}
+	rest = strings.TrimRight(string(c), "\r\n")
+	if rest == "" {
+		return "", "", false
+	}
+	common, ok = physicalFrom(gitDir, rest)
+	if !ok || common == gitDir {
+		return "", "", false
+	}
+	return gitDir, common, true
+}
+
+// registeredWorktree reports whether the common git directory registers dir as one of its
+// worktrees, the way `git worktree list` reads it: gitDir is an entry of <common>/worktrees (that
+// folder may itself be a link) and the entry's gitdir file points back at dir's .git. A hand-made
+// commondir that merely names a repository, or an entry nothing points back from, is not one.
+//
+// unreadable is true when the entry's gitdir file exists but cannot be read (a permission, a
+// pipe): git may still register the worktree then, so the caller must not take it for a plain copy.
+func registeredWorktree(dir, gitDir, common string) (registered, unreadable bool) {
+	registry, err := filepath.EvalSymlinks(filepath.Join(common, "worktrees"))
+	if err != nil || filepath.Dir(gitDir) != registry {
+		return false, false
+	}
+	backPath := filepath.Join(gitDir, "gitdir")
+	back, ok := readSmallRegular(backPath, smallFileMax)
+	if !ok {
+		_, err := os.Lstat(backPath)
+		return false, err == nil
+	}
+	target, ok := physicalFrom(gitDir, strings.TrimRight(string(back), "\r\n"))
+	if !ok {
+		return false, false
+	}
+	own, err := filepath.EvalSymlinks(filepath.Join(dir, ".git"))
+	return err == nil && target == own, false
 }
 
 // physicalFrom resolves p, taken relative to base when it is not absolute, to its physical
@@ -989,8 +1026,8 @@ func physicalFrom(base, p string) (string, bool) {
 	return real, err == nil
 }
 
-// mainCopyTimeout bounds the git runs that confirm a parent, all together. They read only local
-// files and answer in milliseconds; the bound is for a named pipe planted where git reads, which
+// mainCopyTimeout bounds the git run that confirms a parent. It reads only local
+// files and answers in milliseconds; the bound is for a named pipe planted where git reads, which
 // would otherwise hold the create (and a recreate, after it stopped the old slot) forever.
 const mainCopyTimeout = 3 * time.Second
 
@@ -1011,19 +1048,30 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), mainCopyTimeout)
 	defer cancel()
-	// One git run per answer: a folder name may hold a newline, so a run that prints several
-	// paths cannot be split back into them unambiguously (a link and a core.worktree can make
-	// two different splits both resolve to the expected paths). All runs share one timeout.
-	switch revParse(ctx, candidate, "--is-bare-repository") { // a bare repository fails --show-toplevel
-	case "false":
-	case "true":
-		return false, true
-	default:
+	// One git process answers all three questions, so they come from one reading of the
+	// repository: separate runs can see the metadata at different moments, and a mix of two
+	// states (top level from one, common dir from the other) may match when neither does.
+	// Git itself reads commondir twice inside that process, so a hand-made inconsistent copy
+	// edited within microseconds can still mix (#5615); the window is no wider than main's was.
+	tok, ok := newSplitToken()
+	if !ok {
 		return false, false
 	}
-	top := revParse(ctx, candidate, "--show-toplevel")
-	cd := revParse(ctx, candidate, "--git-common-dir")
-	if top == "" || cd == "" {
+	// A folder name may hold a newline, so the paths cannot be split at line ends. rev-parse
+	// echoes an option it does not know as its own line, which puts a random line between them
+	// that no path can spell (the token is drawn per call). It also prints each answer before
+	// it fails on the next, so a bare repository (--show-toplevel fails there) still leaves its
+	// "true" on stdout.
+	out, err := CmdContext(ctx, candidate, "rev-parse", "--path-format=absolute",
+		"--is-bare-repository", tok, "--show-toplevel", tok, "--git-common-dir", tok).Output()
+	bare, top, cd, ok := splitRevParse(string(out), tok)
+	if bare == "true" {
+		// Only git's own die() (exit 128) after the bare answer is "bare repository". A run that
+		// was killed or timed out after printing it is no answer, as in any other failure.
+		var ee *exec.ExitError
+		return false, errors.As(err, &ee) && ee.ExitCode() == 128 && ctx.Err() == nil
+	}
+	if err != nil || !ok || bare != "false" || top == "" || cd == "" {
 		return false, false
 	}
 	cand, err := filepath.EvalSymlinks(candidate)
@@ -1041,18 +1089,34 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	return realTop == cand && realCD == common, true
 }
 
-// revParse returns the one line `git rev-parse --path-format=absolute <arg>` prints for dir,
-// minus its single line end (any further newline belongs to the path), or "" when git fails.
-func revParse(ctx context.Context, dir, arg string) string {
-	out, err := CmdContext(ctx, dir, "rev-parse", "--path-format=absolute", arg).Output()
-	if err != nil {
-		return ""
+// newSplitToken returns an unguessable option-shaped argument for rev-parse to echo.
+func newSplitToken() (string, bool) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", false
 	}
-	s, ok := strings.CutSuffix(string(out), "\n")
-	if !ok {
-		return ""
+	return "--af-split-" + hex.EncodeToString(b[:]), true
+}
+
+// splitRevParse splits the output of `git rev-parse <bare> tok <top> tok <common> tok`, the
+// three flags of ownsCommonDir. A path may hold newlines, so only the token lines split it: each
+// answer is followed by "\n<tok>\n", and the output must hold exactly three of them. A run that
+// failed after the bare answer (a bare repository has no top level) leaves just that answer
+// and a token, returned with ok false. Any other shape (a token missing or repeated, a stray
+// line) is refused whole.
+func splitRevParse(out, tok string) (bare, top, common string, ok bool) {
+	sep := "\n" + tok + "\n"
+	if n := strings.Count(out, tok); n != 3 {
+		if rest, found := strings.CutSuffix(out, sep); found && n == 1 && !strings.Contains(rest, "\n") {
+			return rest, "", "", false
+		}
+		return "", "", "", false
 	}
-	return s
+	parts := strings.Split(out, sep)
+	if len(parts) != 4 || parts[3] != "" {
+		return "", "", "", false
+	}
+	return parts[0], parts[1], parts[2], true
 }
 
 // smallFileMax bounds a gitfile, a commondir or a creator marker: each holds one path or one
@@ -2303,6 +2367,32 @@ func HandleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 				}
 				if linked {
 					parent = WorktreeParent(dir)
+				}
+				if !linked && !svn && !linkOnly {
+					gitDir, common, wt := linkedGitDirs(dir)
+					registered, unreadable := false, false
+					if wt {
+						registered, unreadable = registeredWorktree(dir, gitDir, common)
+					}
+					if registered || unreadable {
+						// A worktree the common git directory itself registers, which the git-dir
+						// substring rule above did not call linked. A common directory called .git
+						// means that rule's git run failed just now: try again. Any other is a
+						// repository with no working copy of its own (a bare repository, a
+						// --separate-git-dir copy not called .git): the plain-copy branch would
+						// answer has_worktrees or remove the folder behind git's back, and nothing
+						// here knows where its trash entry or delete marks would live. A copy whose
+						// commondir names a repository that does not register it is no worktree and
+						// goes on as before.
+						if unreadable || filepath.Base(common) == ".git" {
+							httpx.WriteErr(w, http.StatusServiceUnavailable, "delete_failed",
+								"could not tell again what this worktree is, so it was left as it is; try again in a moment")
+						} else {
+							httpx.WriteErr(w, http.StatusConflict, "delete_failed",
+								"this worktree belongs to a repository without a working copy of its own (a bare repository or a separate git directory), so it was left as it is; remove it with `git worktree remove` in that repository")
+						}
+						return
+					}
 				}
 				end = decideDeleteRepo(w, r, dir, parent, linked)
 			})

@@ -51,6 +51,9 @@ export interface HandoffTake {
   /** Gives this take up and takes the offer again, for a second create: the CP lets a take
    *  start one create only (#2040). null when the offer could not be taken again. */
   renew?: () => Promise<HandoffTake | null>;
+  /** False once the tenant or account the take was made under is no longer the active one. A
+   *  create sent then would go to another tenant, so the launch stops without sending it (#5254). */
+  sameScope?: () => boolean;
 }
 
 /**
@@ -170,6 +173,8 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
         if (take) return { lost: true };
         throw e;
       });
+    // The take was made under the scope the launch began in; the create must go to the same one.
+    if (take?.sameScope && !take.sameScope()) return { ok: false };
     let res = await post();
     // Fleet rebuild lag: a P1.5-generation Agent rejects an explicit driver:"managed"
     // (driver_unsupported). If managed cannot be started, starting on tui is kinder than
@@ -184,6 +189,7 @@ export function useStartWork({ policyInline = false }: { policyInline?: boolean 
         if (!next) return { ok: false };
         take = next;
         body.handoff_take = { offerId: next.offerId, token: next.token };
+        if (take.sameScope && !take.sameScope()) return { ok: false };
       }
       res = await post();
     }

@@ -110,9 +110,9 @@ describe("the picker", () => {
     expect([...sel(t("memo.addrun_repo")).options].map((o) => o.value)).toEqual(["app"]);
   });
 
-  it("falls back to the folder's base name when the worktree's parent record is gone", async () => {
+  it("starts unchosen for a listed worktree without a parent, whose prefix may name an unrelated clone", async () => {
     await open([repo("app"), repo("app@feat", { worktree: true })], "app@feat");
-    expect(sel(t("memo.addrun_repo")).value).toBe("app");
+    expect(sel(t("memo.addrun_repo")).value).toBe("");
   });
 
   it("starts unchosen when nothing resolved, and cannot be pressed", async () => {

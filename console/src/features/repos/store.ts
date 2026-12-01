@@ -160,6 +160,11 @@ export const useRepoReveal = create<RepoRevealStore>((set) => ({
  * StartHost renders the LaunchModal on it. */
 interface LaunchTargetStore {
   target: Repo | null;
+  /** Counts the openings. A dialog's late answer compares the count it was rendered with to the
+   * current one: a different count means another dialog has the target now, and the answer must
+   * neither close it nor drop the seed it reads. clear() keeps the count, so a close of the same
+   * launch stays a harmless repeat. */
+  id: number;
   /** Preselect this EXISTING branch in the launch dialog instead of the usual
    * new-branch flow ("" = new branch). Set by the SCM view's "start work on this branch",
    * which knows the branch before the dialog exists. */
@@ -177,10 +182,11 @@ interface LaunchTargetStore {
 
 export const useLaunchTarget = create<LaunchTargetStore>((set) => ({
   target: null,
+  id: 0,
   existingBranch: "",
   inPlace: false,
   initialKind: "",
-  open: (r, existingBranch = "", inPlace = false, initialKind = "") => set({ target: r, existingBranch, inPlace, initialKind }),
+  open: (r, existingBranch = "", inPlace = false, initialKind = "") => set((s) => ({ target: r, id: s.id + 1, existingBranch, inPlace, initialKind })),
   clear: () => set({ target: null, existingBranch: "", inPlace: false, initialKind: "" }),
 }));
 

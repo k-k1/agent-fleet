@@ -450,3 +450,84 @@
   color: var(--muted);
   font-size: 0.85em;
 }
+
+/* "Archive stopped sessions in worktrees…" (#5354): the heading menu and the dialog. */
+.act-gmenu {
+  max-width: calc(100vw - 16px);
+}
+@media (pointer: coarse) {
+  .act-gmenu [role="menuitem"] {
+    min-height: 44px;
+  }
+}
+.act-arch-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.act-arch-lead,
+.act-arch-keep {
+  margin: 0;
+  color: var(--fg-dim, inherit);
+}
+.act-arch-all,
+.act-arch-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.act-arch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.act-arch-name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.act-arch-folder,
+.act-arch-branch {
+  overflow-wrap: anywhere;
+}
+.act-arch-branch,
+.act-arch-counts,
+.act-arch-why {
+  color: var(--fg-dim, inherit);
+  font-size: 0.9em;
+}
+.act-arch-counts {
+  text-align: right;
+}
+.act-arch-sessions {
+  margin: 2px 0 0 26px;
+}
+.act-arch-sessions ul,
+.act-arch-result ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.act-arch-s {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.act-arch-s--skipped {
+  opacity: 0.8;
+}
+.act-arch-s--failed {
+  color: var(--danger, inherit);
+}
+.act-arch-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}

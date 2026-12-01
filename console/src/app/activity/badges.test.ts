@@ -59,6 +59,19 @@ describe("badges under a working set", () => {
     expect(hasUnreadTerminal(onShell, list, repos, { ...set, repos: ["payments-api"] })).toBe(false);
   });
 
+  it("places an unread session by its listed working copy, as the tree does", () => {
+    // ~/repos/app@topic is a listed worktree without a parent (its main copy is elsewhere); the
+    // session has no stored place, so the folder name alone would read as a worktree of ~/repos/app.
+    const list = [{ name: "a", alive: true, repo: "app@topic", dir: "/home/dev/repos/app@topic" }] as unknown as Session[];
+    const repos = [{ name: "app" }, { name: "app@topic", worktree: true }] as unknown as Parameters<typeof hasUnreadTerminal>[2];
+    const onA = [note({ target: { type: "session", id: "a" } })];
+    const inApp: WorkingSet = { ...set, repos: ["app"] };
+    expect(hasUnreadSession(onA, list, inApp, false, undefined, repos)).toBe(false);
+    expect(hasUnreadSession(onA, list, { ...set, repos: ["app@topic"] }, false, undefined, repos)).toBe(true);
+    // the stopped workspace has no list: the folder name decides, as the history does
+    expect(hasUnreadSession(onA, list, inApp)).toBe(true);
+  });
+
   it("marks unread sessions only when one of them is listed", () => {
     const list = [inRepo("a", "", "webshop"), inRepo("b", "", "payments-api")];
     const onB = [note({ target: { type: "session", id: "b" } })];

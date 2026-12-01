@@ -19,7 +19,7 @@ import { copyText } from "../../lib/clipboard.ts";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { useSettings } from "../../lib/settings.ts";
-import { workingSetList, toggleWorkingSetMember } from "../../lib/workingSetsStore.ts";
+import { workingSetList, toggleWorkingSetMember, repoBaseName } from "../../lib/workingSetsStore.ts";
 import { agentOf, repoLaunchKinds } from "../../agents/registry.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { ordClass } from "../../layout/badges.ts";
@@ -575,8 +575,9 @@ export function RepoRow({ r, kinds = repoLaunchKinds, access = NO_ACCESS, claude
                 </li>
               </>
             )}
-            {/* Working sets (docs/log/52): membership toggles — base rows only. */}
-            {!r.worktree && wsets.length > 0 && (
+            {/* Working sets (docs/log/52): membership toggles — base rows only, and a listed
+                worktree that names no parent (it is filed by its own folder name). */}
+            {(!r.worktree || !r.parent) && wsets.length > 0 && (
               <>
                 <li className="ui-menu-sep" role="separator" />
                 <li className="ui-menu-caption">{tr("wset.menu_caption")}</li>
@@ -587,10 +588,10 @@ export function RepoRow({ r, kinds = repoLaunchKinds, access = NO_ACCESS, claude
                       className="ui-menu-item"
                       onClick={() => {
                         setMenu(null);
-                        toggleWorkingSetMember(w.id, "repos", r.name);
+                        toggleWorkingSetMember(w.id, "repos", repoBaseName(r));
                       }}
                     >
-                      <Icon name="check" className={w.repos.includes(r.name) ? "wset-check" : "wset-check wset-check--off"} /> {w.name}
+                      <Icon name="check" className={w.repos.includes(repoBaseName(r)) ? "wset-check" : "wset-check wset-check--off"} /> {w.name}
                     </button>
                   </li>
                 ))}

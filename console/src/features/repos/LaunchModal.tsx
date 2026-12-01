@@ -14,7 +14,7 @@
 // values the launch will actually use, so nothing is ever launched from a setting the fold
 // hid.
 import { NO_AUTOFILL } from "../../ui/noAutofill.ts";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { KeyboardEvent, ClipboardEvent, DragEvent, MutableRefObject, ReactNode } from "react";
 import { Modal } from "../../ui/Modal.tsx";
@@ -234,6 +234,9 @@ interface LaunchModalProps {
    * item flow picks the working copy first (docs/log/80 §80.8), and re-defaulting to
    * "new worktree" here would silently undo that answer. */
   initialWorktree?: boolean;
+  /** Which opening of the dialog this is. Another opening, even of the same repository, is a form
+   *  of its own: a launch still out from the earlier one cannot then hold or release the new one. */
+  openingId?: number;
   /** The Start hub's draft (ADR 0142 decision 5), edited here in place of this repository's own
    *  stored draft, so going back to the hub keeps what was written in either. */
   shared?: SharedDraft;
@@ -272,13 +275,19 @@ function LaunchSection({ label, summary, warn = false, open, onToggle, children 
 export function LaunchModal(props: LaunchModalProps) {
   const { repo, onClose, workItem } = props;
   const tr = useT();
-  // Held here because the Modal's close lock needs it; the form below sets it.
-  const [busy, setBusy] = useState(false);
   // The form is remounted for each target (working copy, work item, preselected branch or
-  // location, or an agent kind handed over by a quick launch): every field, draft and resolved branch name belongs to the target it was opened
-  // for. The Modal around it is not — remounting it in the same commit costs its back-button
-  // guard (see StartHost).
-  const target = [props.home ? "home" : "", props.newSpace ? "space" : "", repo, workItem?.provider ?? "", workItem?.key ?? "", props.initialExistingBranch ?? "", String(props.initialWorktree ?? ""), props.initialKind ?? ""].join("\u0000");
+  // location, an agent kind handed over by a quick launch, or another opening of the dialog):
+  // every field, draft and resolved branch name belongs to the target it was opened for. The Modal
+  // around it is not — remounting it in the same commit costs its back-button guard (see StartHost).
+  const target = [props.home ? "home" : "", props.newSpace ? "space" : "", repo, workItem?.provider ?? "", workItem?.key ?? "", props.initialExistingBranch ?? "", String(props.initialWorktree ?? ""), props.initialKind ?? "", String(props.openingId ?? "")].join("\u0000");
+  // Held here because the Modal's close lock needs it; the form below sets it. It belongs to the
+  // form that set it: a launch still out from a form since replaced by another target must neither
+  // lock the new form nor, when it answers, unlock it.
+  const [busyOf, setBusyOf] = useState({ target: "", on: false });
+  const busy = busyOf.on && busyOf.target === target;
+  // Only the form that holds the lock releases it: a replaced form's launch that fails late must
+  // not unlock the form that replaced it.
+  const setBusy = useCallback((on: boolean) => setBusyOf((cur) => (on ? { target, on } : cur.target === target ? { target, on } : cur)), [target]);
   return (
     <Modal
       title={

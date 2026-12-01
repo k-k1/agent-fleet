@@ -410,7 +410,7 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	// or the route switched (to "off" above all) since would otherwise start the serve anyway. Nothing else is read again, so a start the
 	// ordinary conditions allowed does not gain a new way to fail. (A policy moving after the view
 	// is caught by the generation comparison below.)
-	if viaCustom && (!view.restricted || view.pref != UsageOwn || allowedCustom(view.p, view.engines, view.custom) == nil) {
+	if viaCustom && !customOnlyHeld(view) {
 		return "", 0, ErrNotConnected
 	}
 	if err := policyConfigErrFrom(globalConfigFiles(), view); err != nil {
@@ -439,7 +439,13 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			// policy accepted meanwhile finds no daemon up (onPolicyChange) and restarts nothing, so
 			// the generation is compared with the current one before the daemon is published: one
 			// that no longer matches is not adopted, and the caller retries on the current policy.
-			if credGen != credentialGen() {
+			//
+			// A custom-only start is also held to "own" until here: the saved route going to "off"
+			// while the daemon came up leaves the pin and the generation as they were (same custom
+			// provider list), so the generation comparison cannot detect it. A usage change can mark a
+			// pending restart but does not stop the daemon.
+			cur := readView()
+			if credGen != credentialGenFrom(cur) || (viaCustom && !customOnlyHeld(cur)) {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
 				tail.Release()
@@ -491,6 +497,13 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 	_ = cmd.Wait() // reap: waitDaemon is only started on success — Kill alone leaves a zombie
 	tail.Release()
 	return "", 0, err
+}
+
+// customOnlyHeld reports whether a workspace connected only through the approved custom endpoint
+// still is under v: a restriction is held, the route is "own" ("off" is a hard lock), and the
+// policy still approves the stored custom connection.
+func customOnlyHeld(v policyView) bool {
+	return v.restricted && v.pref == UsageOwn && allowedCustom(v.p, v.engines, v.custom) != nil
 }
 
 // ErrServePolicyMoved: the credential policy changed while the shared serve was starting, so the

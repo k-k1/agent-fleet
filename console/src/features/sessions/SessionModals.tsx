@@ -18,6 +18,7 @@ import { SessionTitleModal } from "./SessionTitleModal.tsx";
 import { BranchRenameModal } from "./BranchRenameModal.tsx";
 import { SpendBudgetModal } from "./SpendBudgetModal.tsx";
 import { MoveSessionModal } from "./MoveSessionModal.tsx";
+import { ArchiveStoppedHost } from "../active/ArchiveStoppedDialog.tsx";
 
 export function SessionModals() {
   const refreshSessions = useSessionsStore((s) => s.refresh);
@@ -36,6 +37,9 @@ export function SessionModals() {
 
   return (
     <>
+      {/* The bulk-archive dialog (#5354): opened from the Active heading menu and from a session's menu,
+          which also appears in a pop-out, so it lives with the other app-level session dialogs. */}
+      <ArchiveStoppedHost />
       {budget && <SpendBudgetModal s={budget} onClose={close} />}
       {move && <MoveSessionModal key={move.name} session={move} fromLimit={moveFromLimit} onClose={close} />}
       {ssmResume && (

@@ -482,6 +482,20 @@ describe("repository group + button", () => {
     useReposStore.setState({ repos: [] });
   });
 
+  it("offers no repository for a listed worktree that names no parent", async () => {
+    const { useReposStore } = await import("../repos/store.ts");
+    // valid: an unrelated clone; stray@topic: a worktree whose main copy is elsewhere, and no
+    // clone named stray is listed. Its folder prefix must not become a repository to file under.
+    useReposStore.setState({
+      repos: [{ name: "valid" }, { name: "stray@topic", worktree: true }] as never,
+    });
+    servedCats = [aCat({ id: "c3", repo: "app", name: "Bugs" })];
+    await render();
+    const sel = must(document.querySelector<HTMLSelectElement>(".memo-addcat-repo"), "repo select");
+    expect([...sel.options].map((o) => o.value)).toEqual(["", "valid"]);
+    useReposStore.setState({ repos: [] });
+  });
+
   it("offers the repository choice in an empty queue, and forgets a repo that left the list", async () => {
     const { useReposStore } = await import("../repos/store.ts");
     useReposStore.setState({ repos: [{ name: "newrepo" }] as never });

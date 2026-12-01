@@ -32,6 +32,8 @@ import { setLocale } from "../../lib/i18n/index.ts";
 import { useWorkspaceStore } from "../../core/store/workspace.ts";
 import { noteImagegenStatus, _imagegenAvailability } from "../imagegen/available.ts";
 import type { Repo } from "./store.ts";
+import { getSettings, setSettings } from "../../lib/settings.ts";
+import { workingSetList } from "../../lib/workingSetsStore.ts";
 
 const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 let root: Root | null = null;
@@ -273,5 +275,28 @@ describe("RepoRow quick launch that needs a route", () => {
     expect(onLaunch).toHaveBeenCalledWith("codex", false);
     // The run-with strip names the picked agent; Details stays folded.
     expect(document.querySelector('[data-testid="run-strip"]')?.textContent).toContain("Codex");
+  });
+});
+
+describe("RepoRow working-set toggles", () => {
+  const SET = { id: "w1", name: "案件X", repos: [] as string[], convs: [], sessions: [], schedules: [] };
+  const toggles = () => menuItems().filter((b) => b.textContent?.includes("案件X"));
+
+  beforeEach(() => setSettings({ workingSets: [{ ...SET }], workingSetActive: "" }));
+  afterEach(() => setSettings({ workingSets: [], workingSetActive: "" }));
+
+  it("is not offered on a worktree that names its parent: it follows the parent", async () => {
+    await render(WT);
+    await openMenu();
+    expect(toggles()).toHaveLength(0);
+  });
+
+  it("is offered on a listed worktree without a parent, and stores its own folder name", async () => {
+    // main copy outside ~/repos: the list has no parent, so the row is assigned by its own folder
+    await render({ name: "app@topic", path: "/home/dev/repos/app@topic", branch: "topic", worktree: true });
+    await openMenu();
+    expect(toggles()).toHaveLength(1);
+    await act(async () => toggles()[0].click());
+    expect(workingSetList(getSettings())[0].repos).toEqual(["app@topic"]);
   });
 });

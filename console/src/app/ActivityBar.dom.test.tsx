@@ -377,6 +377,25 @@ describe("ActivityBar badges", () => {
     expect(badge("sessions")).toBeNull();
   });
 
+  it("puts the unread dot where the tree places the session: a listed parentless worktree is not its prefix's clone", async () => {
+    // app@topic is listed without a parent; the session has no stored place, so the folder name
+    // alone would read as a worktree of ~/repos/app.
+    setSettings({ workingSets: [{ id: "w", name: "A", repos: ["app"], convs: [], sessions: [], schedules: [] }], workingSetActive: "w" });
+    useReposStore.setState({ repos: [{ name: "app" }, { name: "app@topic", worktree: true }] });
+    useSessionsStore.setState({
+      sessions: [
+        { ...sess("t", ""), repo: "app@topic" } as Session,
+        { ...sess("b", ""), repo: "app" } as Session,
+      ],
+    });
+    useWorkspaceStore.setState({ state: "running" });
+    useNotificationStore.setState({ items: [note({ id: "n1", target: { type: "session", id: "t" } })] });
+    await mount();
+    expect(badge("sessions")).toBeNull();
+    await act(async () => useNotificationStore.setState({ items: [note({ id: "n2", target: { type: "session", id: "b" } })] }));
+    expect(badge("sessions")?.dataset.badge).toBe("unread");
+  });
+
   it("counts them on the Sessions icon when the Active icon is off", async () => {
     setSettings({ railViewsOff: ["active"] });
     useSessionsStore.setState({ sessions: [sess("a", "question"), sess("b", "plan"), sess("c", "working")] });

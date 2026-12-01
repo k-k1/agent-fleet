@@ -72,6 +72,9 @@ export interface AgentCaps {
   // (ADR 0095 P2-13's closing note).
   scheduledRuns: boolean;
   ephemeral: boolean; // archiving deletes it (no keep) — shell / ssm
+  // A Terminal slot's turn can outlive its pane (opencode's shared serve), so a stopped pane does
+  // not prove the work ended and the Agent's bulk archive leaves it to the member (#5354).
+  runsWithoutPane: boolean;
   runsInDir: boolean; // launches in a working dir (clone / dir source) — the agents
   launchableFromRepo: boolean; // offered in a repo row's launch menu (ssm is not)
   fixedAliveChip: boolean; // liveness shown as a fixed "running" chip (no state model) — shell
@@ -211,6 +214,7 @@ function caps(overrides: Partial<AgentCaps>): AgentCaps {
     forkAtManagedOnly: true,
     scheduledRuns: false,
     ephemeral: false,
+    runsWithoutPane: false,
     runsInDir: false,
     launchableFromRepo: false,
     fixedAliveChip: false,
@@ -561,6 +565,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
     tuiMemoryCost: "300MiB",
     assistantRank: 3,
     caps: caps({
+      runsWithoutPane: true,
       questionByIdOnly: true,
       liveModels: true,
       skillsCatalog: true,
