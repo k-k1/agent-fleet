@@ -392,17 +392,23 @@ describe("planClearFinished", () => {
 });
 
 describe("survivingDescendants", () => {
+  const child = (name: string, parent: string) => sess(name, { origin: "session", originSession: parent });
   const tree = [
     sess("x", {}),
-    sess("c", { originSession: "x" }),
-    sess("g", { originSession: "c" }),
-    sess("y", { originSession: "x" }),
-    sess("other", { originSession: "z" }),
+    child("c", "x"),
+    child("g", "c"),
+    child("y", "x"),
+    child("other", "z"),
+    // A member's own handoff from x is not part of the run, so it never holds x back.
+    sess("h", { origin: "user", originSession: "x" }),
   ];
   it("lists what is still listed below a session, except what this batch archived", () => {
     expect(survivingDescendants("x", tree, new Set()).sort()).toEqual(["c", "g", "y"]);
     expect(survivingDescendants("x", tree, new Set(["c", "g", "y"]))).toEqual([]);
     // c is archived but still listed: what it started is still looked at.
     expect(survivingDescendants("x", tree, new Set(["c", "y"]))).toEqual(["g"]);
+  });
+  it("does not follow a member's manual handoff", () => {
+    expect(survivingDescendants("x", tree, new Set(["c", "g", "y"]))).not.toContain("h");
   });
 });

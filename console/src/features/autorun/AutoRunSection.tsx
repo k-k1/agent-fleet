@@ -481,13 +481,17 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
           // The plan is older than the queue ahead of this request: the session may have been
           // resumed, locked or moved meanwhile, and /archive stops a running one. Gone already
           // is as good as archived.
-          const cur = useSessionsStore.getState().sessions.find((x) => x.name === s.name);
+          const list = useSessionsStore.getState().sessions;
+          // An archive answers for the session as it was then. Once the list has shown it gone it is
+          // no longer passed over: a copy restored from the shelf afterwards is a new survivor.
+          for (const n of [...archivedNames]) if (!list.some((x) => x.name === n)) archivedNames.delete(n);
+          const cur = list.find((x) => x.name === s.name);
           if (!cur) continue;
           if (
             cur.alive ||
             cur.locked ||
             sessionFolder(cur) !== sessionFolder(s) ||
-            survivingDescendants(s.name, useSessionsStore.getState().sessions, archivedNames).length > 0
+            survivingDescendants(s.name, list, archivedNames).length > 0
           ) {
             fail("");
             continue;

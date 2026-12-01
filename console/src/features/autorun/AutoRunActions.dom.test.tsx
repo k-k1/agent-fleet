@@ -277,6 +277,32 @@ describe("Clear finished runs", () => {
     expect(rawCall.mock.calls.map((c) => c[0])).toEqual(["api/sessions/c-z/archive"]);
   });
 
+  // R -> C and D in the base clone. C is archived and leaves the list; while D's request waits,
+  // another tab restores C. Passing over C by name alone would archive R and strand C.
+  it("keeps the parent when a child archived in this batch is restored while it ran", async () => {
+    const old = (n: string, extra: Partial<Session>) => sess(n, { alive: false, repo: "base", createdAt: "2026-11-01T00:00:00Z", ...extra });
+    const c = old("c-r", { origin: "session", originSession: "run-r", createdAt: "2026-11-02T00:00:00Z" });
+    useSessionsStore.setState({
+      sessions: [old("run-r", { origin: "queue" }), c, old("d-r", { origin: "session", originSession: "run-r", createdAt: "2026-11-03T00:00:00Z" })],
+    } as never);
+    await flush();
+    const release = new Map<string, () => void>();
+    rawCall.mockImplementation((u: string) => new Promise((r) => release.set(u.split("/")[2], () => r({ ok: true }))));
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    // A run's sessions go one after another: c first. It lands and leaves the list.
+    expect([...release.keys()]).toEqual(["c-r"]);
+    useSessionsStore.setState({ sessions: useSessionsStore.getState().sessions.filter((x) => x.name !== "c-r") } as never);
+    await act(async () => release.get("c-r")!());
+    await flush();
+    // d's request is out; before the run's own turn another tab brings c back.
+    expect([...release.keys()]).toEqual(["c-r", "d-r"]);
+    useSessionsStore.setState({ sessions: [...useSessionsStore.getState().sessions, c] } as never);
+    await act(async () => release.get("d-r")!());
+    await flush();
+    expect([...release.keys()]).not.toContain("run-r");
+  });
+
   it("does not wait for ever on an archive that never answers: Run is released with the copy held", async () => {
     vi.useFakeTimers();
     try {

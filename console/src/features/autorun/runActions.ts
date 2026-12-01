@@ -226,8 +226,9 @@ export function ancestorNames(name: string, sessions: Session[]): string[] {
   return out;
 }
 
-/** Sessions still listed below `name` (what it started, and what those started) that are not in
- *  `archived`. A session archived in this batch can stay listed until the next refresh, so it is
+/** Sessions still listed below `name` (what the run started from it, and what those started: the
+ *  run's own edges, origin=session, as runRootName follows; a member's handoff is not part of the
+ *  run) that are not in `archived`. A session archived in this batch can stay listed until the next refresh, so it is
  *  passed over, but what it started is still looked at. Read from the latest list right before
  *  `name` is archived: a child restored from the shelf meanwhile was not in the plan, and
  *  archiving its parent would leave it outside any run. */
@@ -236,7 +237,7 @@ export function survivingDescendants(name: string, sessions: Session[], archived
   const seen = new Set([name]);
   const walk = (n: string) => {
     for (const c of sessions) {
-      if (c.originSession !== n || seen.has(c.name)) continue;
+      if (c.origin !== "session" || c.originSession !== n || seen.has(c.name)) continue;
       seen.add(c.name);
       if (!archived.has(c.name)) out.push(c.name);
       walk(c.name);
