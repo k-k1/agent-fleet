@@ -199,6 +199,12 @@ func (m *manager) auditSlotWedged(ctx context.Context, ev runtime.SlotWedged) {
 	case "released":
 		action = "pool.slot_wedged_released"
 		detail = fmt.Sprintf("workspace=%s volume=%s release_began=%s", ev.Workspace, ev.Volume, at)
+	case "remounted":
+		action = "pool.home_remounted"
+		detail = fmt.Sprintf("workspace=%s volume=%s remount_at=%s signal=%s", ev.Workspace, ev.Volume, at, ev.Signal)
+	case "remount_failed":
+		action = "pool.home_remount_failed"
+		detail = fmt.Sprintf("workspace=%s volume=%s remount_at=%s signal=%s reason=%s", ev.Workspace, ev.Volume, at, ev.Signal, ev.Reason)
 	case "blocked":
 		action = "pool.slot_wedged_blocked"
 		detail = fmt.Sprintf("workspace=%s volume=%s release_began=%s", ev.Workspace, ev.Volume, at)
