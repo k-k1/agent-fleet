@@ -120,11 +120,14 @@ unattributed and still counts towards the member.
 - **Reservations end.** The relay obtains a usable token before it takes the reservation, because a
   token refresh can wait on another call's lock (`relay.go:373-380`, `oauth_token.go:272-290`).
   A reservation has a deadline from the moment it is taken until its first attempt is written,
-  separate from the stream, which has none (`relay.go:584-614`). At the deadline, a reservation the
-  relay knows was never written is released; one whose fate it cannot establish (the Agent
-  restarted, a write error left it unclear) is closed as **assumed sent**: it keeps its slot, is
-  counted in the sent total, and the day carries the number of assumed calls. The count can be too
-  high, never too low.
+  separate from the stream, which has none (`relay.go:584-614`). Before its first write the relay
+  moves the reservation from *reserved* to *writing* under the metering lock, and writes only if
+  that succeeded. At the deadline, a reservation still *reserved* is released under the same lock,
+  and a relay that finds its reservation released does not send. One whose fate cannot be
+  established (*writing* when the Agent restarted, a write error left it unclear) is closed as
+  **assumed sent**: it keeps its slot, is counted in the sent total, and the day carries the number
+  of assumed calls. Settling a closed reservation again changes nothing, so a late completion cannot
+  count it twice. The count can be too high, never too low.
 - **The date.** The Agent persists an **open date**: the earliest date a new reservation may use.
   It advances at local midnight in the deployment's metering time zone (decision 5), whether or not
   any call was made, and it never moves back. Admission and the closure check also advance it first
@@ -136,7 +139,10 @@ unattributed and still counts towards the member.
 - **One lock.** Taking, settling, releasing and closing reservations, advancing the open date and
   writing the day record all happen under one metering lock per Agent. The day record is read,
   changed and written back whole under that lock, so two definitions' updates cannot overwrite each
-  other. The lock is held only for that bookkeeping, never while a call is forwarded.
+  other. Adopting a new definition set (its revisions, limits and coverage) also happens under it,
+  and a reservation is judged against the set adopted at that moment, not the one the relay read
+  when the request arrived (`relay.go:287-291`). The lock is held only for that bookkeeping, never
+  while a token is prepared or a call is forwarded.
 - **The outcome** is a label beside the count, never a reason to give it back: `ok`, `tool_error`
   (a result with `isError`), `rpc_error`, `upstream_error`, `declined` (a person answered no, or the
   confirmation timed out), `limited` (refused by decision 5; not sent, not counted) and `unknown`
@@ -233,14 +239,19 @@ bucket prices, and only successful ones bill.
 - On a partial day a limited definition refuses new tool calls until the next open date, with a
   message saying why, and the admin view shows it. This covers a limit set mid-day on a definition
   whose day is already partial. An unlimited definition keeps working.
-- **Runs.** Each Agent run writes to the open date's record, when it starts and before any change of
-  policy takes effect, the set of definitions it meters best-effort (every unlimited one, used or
-  not). At a clean stop it records whether any counter write failed during the run; a write failure
-  is also kept in memory from the moment it happens. On start, a previous run that did not record a
-  clean stop with no failed writes makes each of its best-effort definitions partial on every date
-  it touched. A definition moves from unlimited to limited only after the Agent has durably written
-  its current coverage, marking it partial first if this run has had a failed write; if that cannot
-  be written, the new limit takes effect as refusing every call until the next open date.
+- **Runs.** Each Agent run writes a run entry, with the set of definitions it meters best-effort
+  (every unlimited one, used or not), into the open date's record: when it starts, as part of the
+  same write that advances the open date (so a run is tied to every date it admits under before any
+  call on that date is forwarded), and before any change of policy takes effect. Failed counter
+  writes are tracked per date × definition, in memory from the moment they happen and persisted
+  when possible. At a clean stop the run records, in each record it touched, that it ended and which
+  definitions had a failed write on that date. On start, a run entry without that end marks its
+  best-effort definitions partial on that date; a definition with a recorded failed write is
+  partial on that date only. A date whose record cannot be written when the open date advances is
+  lost (see above), so it can never read as complete.
+- A definition moves from unlimited to limited only after the Agent has durably written its current
+  coverage, marking it partial first if it has a failed write today; if that cannot be written, the
+  new limit takes effect as refusing every call until the next open date.
 - At the limit the relay does not forward the call. It answers HTTP 200 with a complete `tools/call`
   result carrying the request's id, `isError: true` and text naming the definition, the limit and when
   it resets, the shape the relay already uses for a failed confirmation (`errorResult`,
