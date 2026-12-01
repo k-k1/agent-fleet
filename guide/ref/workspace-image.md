@@ -44,7 +44,7 @@ The tools a workspace comes with, the version the image fixes, and each tool's l
 | [Jira CLI (`jira`)](https://github.com/ankitpokhrel/jira-cli) | Jira issues, signed in with your issue tracker connection | `1.7.0` | [MIT](https://github.com/ankitpokhrel/jira-cli/blob/v1.7.0/LICENSE) |
 | [Confluence CLI (`confluence`)](https://github.com/pchuri/confluence-cli) | Confluence pages, signed in with the same Atlassian connection as Jira | `2.31.4` | [MIT](https://github.com/pchuri/confluence-cli/blob/v2.31.4/LICENSE) |
 | [Apache Subversion (`svn`)](https://subversion.apache.org/) | Subversion repositories, with the credentials of your connection | Debian 13 (trixie) package | [Apache-2.0](https://github.com/apache/subversion/blob/trunk/LICENSE) |
-| [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | AWS from the command line; run it through `af-aws-exec` | `2.42.7` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.42.7/LICENSE.txt) |
+| [AWS CLI (`aws`)](https://github.com/aws/aws-cli) | AWS from the command line; run it through `af-aws-exec` | `2.43.0` | [Apache-2.0](https://github.com/aws/aws-cli/blob/2.43.0/LICENSE.txt) |
 | [Session Manager plugin](https://github.com/aws/session-manager-plugin) | Opens SSM sessions for the AWS CLI | `1.2.835.0` | [Apache-2.0](https://github.com/aws/session-manager-plugin/blob/1.2.835.0/LICENSE) |
 | [Google Cloud CLI (`gcloud`)](https://cloud.google.com/sdk) | Google Cloud from the command line; run it through `af-gcloud-exec` | `594.0.1` | [Apache-2.0](https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.1-linux-x86_64.tar.gz) |
 
@@ -77,7 +77,7 @@ The tools a workspace comes with, the version the image fixes, and each tool's l
 | [uv](https://github.com/astral-sh/uv) | Python package and tool manager (`uv`, `uvx`) | Latest at image build | [MIT OR Apache-2.0](https://github.com/astral-sh/uv#license) |
 | [npm](https://github.com/npm/cli) | Node.js package manager | `11.21.2` | [Artistic-2.0](https://github.com/npm/cli/blob/v11.21.2/LICENSE) |
 | [gitleaks](https://github.com/gitleaks/gitleaks) | Scans a repository for committed credentials, for a check before you push | `8.30.1` | [MIT](https://github.com/gitleaks/gitleaks/blob/v8.30.1/LICENSE) |
-| [rtk](https://github.com/rtk-ai/rtk) | Shortens command output for agents to save tokens | `1.2.1` | [Apache-2.0](https://github.com/rtk-ai/rtk/blob/v1.2.1/LICENSE) |
+| [rtk](https://github.com/rtk-ai/rtk) | Shortens command output for agents to save tokens | `1.3.0` | [Apache-2.0](https://github.com/rtk-ai/rtk/blob/v1.3.0/LICENSE) |
 
 ## Language runtimes
 

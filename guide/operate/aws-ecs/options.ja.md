@@ -171,6 +171,26 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 
 オフなら何も足しません。予算の決めかたと、登録のリクエスト本文は、[`cfn/PARAMETERS.md` の「Provided routes」](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#provided-routes) にあります。
 
+## 更新をまたいで Claude のテレメトリ関連の変数を保つ
+
+claude の `DISABLE_TELEMETRY` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` を既定で外すリリースから、これらを保ちたい配備は `ClaudeKeepTelemetryGates=1` が必要です。このパラメーターはそのリリースの `30-ingress.yaml` にしかなく、`update.sh` は**空のまま**導入するので、更新の前に設定します。
+
+1. 新しいリリースのチェックアウトで、稼働中の `ImageTag` を読みます: `aws cloudformation describe-stacks --stack-name <ingress スタック> --query "Stacks[0].Parameters[?ParameterKey=='ImageTag'].ParameterValue" --output text`
+2. 新しいテンプレートを同じタグのまま、オプトアウト付きでデプロイします。イメージタグは変わりませんが、新しいテンプレートがほかのリソースを変えることはあるので、先に変更セットを確認します（`--no-execute-changeset` を付けて内容を読み、付けずにもう一度実行します）。
+
+```bash
+aws cloudformation deploy --stack-name <ingress スタック> --template-file cfn/30-ingress.yaml --s3-bucket "$CFN_BUCKET" --s3-prefix cfn \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides ImageTag=<手順 1 のタグ> ClaudeKeepTelemetryGates=1
+```
+
+3. いつもどおり `update.sh` を実行します。`update.sh` はこのパラメーターに触れないので、値は残ります
+4. ワークスペースを停止して開始します。ワークスペースは起動時の環境を保ちます
+
+`describe-stacks` でパラメーターが `1` になっていることを確かめます。
+
+**手順 2 が失敗したら、更新を保留します。** 先に `update.sh` を実行してはいけません。定時実行やキューのものを含め、ワークスペースがオプトアウトなしで起動し、そこから送られた利用状況テレメトリは、再起動しても取り消せません。エラーを読み、リリースが既定値のないパラメーターを追加していたら、同じ `--parameter-overrides` にそれを加えて再実行します。値が `1` になるまでは、ワークスペースを起動させないでください（スケジュールとキューを止め、停止中のワークスペースは停止したままにします）。この通信を許容できる配備は、先に更新してから `ImageTag=<VERSION>` で同じデプロイを適用し、その間に起動したワークスペースをすべて停止して開始する方法も取れます。
+
 ## タイマー・GitHub サインイン・外部のエンジンを設定する
 
 ```bash
@@ -185,6 +205,7 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 |---|---|
 | タイマー | `SessionIdleTimeout`・`InteractionIdleTimeout`・`WsIdleTimeout`・`PresenceIdleTimeout`・`BackgroundHoldMax`・`WorkspaceStartDeadline`・`UsageSampleInterval`・`AgentSilentStopAfter` |
 | GitHub でのサインイン | `GithubLoginClientId`・`GithubLabelJa`・`GithubLabelEn`・`GithubMembershipTtl`・`GithubMembershipGrace` |
+| Claude のテレメトリ関連の変数 | `ClaudeKeepTelemetryGates`（`1` で claude の `DISABLE_TELEMETRY` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` を設定したままにする。[Claude のテレメトリ関連の変数を設定したままにする](../secure/controls.ja.md#claude-のテレメトリ関連の変数を設定したままにする)） |
 | 外部のエンジン | `LlmUrl`・`ComfyUrl`・`RemoteEngineUrl`・`RemoteEngineKeys` |
 | Web Push | `WebPush`・`WebPushSubject`・`WebPushEndpointHosts`・`NotificationDrainInterval`（[Web Push をオンにする](../run/web-push.ja.md#ecs-で使う)） |
 

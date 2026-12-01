@@ -154,6 +154,10 @@ export interface AgentDescriptor {
   launchSuffix: string;
   // An empty launch effort follows Settings and is remembered as that choice.
   launchEffortUsesSettings?: boolean;
+  // A launch left on Default inherits a model and reasoning level the CLI saved in its own user
+  // config, which the Agent reports at GET /api/codex/launch-defaults. The launch dialog
+  // names them before the launch.
+  savedLaunchDefaults?: boolean;
   // the TUI key that cycles permission/collaboration mode (Shift+Tab for claude/codex,
   // Tab for opencode's agent cycle), sent by the chat's plan-mode toggle. "" when none.
   planCycleKey: string;
@@ -287,6 +291,7 @@ const PRESENTATION: Record<SessionKind, Presentation> = {
     launchHintKey: "agent.launch_hint.codex",
     launchSuffix: "-cx",
     launchEffortUsesSettings: true,
+    savedLaunchDefaults: true,
     planCycleKey: "BTab", // Shift+Tab cycles the collaboration mode (used to exit plan)
     planEnterCmd: "/plan", // codex also has /plan ("switch to Plan mode")
     defaultModeLabel: "Default",

@@ -39,6 +39,7 @@ PLAIN = {
     "SessionIdleTimeout": "AF_SESSION_IDLE_TIMEOUT",
     "InteractionIdleTimeout": "AF_INTERACTION_IDLE_TIMEOUT",
     "WsIdleTimeout": "AF_WS_IDLE_TIMEOUT",
+    "ClaudeKeepTelemetryGates": "AF_WS_CLAUDE_KEEP_TELEMETRY_GATES",
     "PresenceIdleTimeout": "AF_PRESENCE_IDLE_TIMEOUT",
     "BackgroundHoldMax": "AF_BACKGROUND_HOLD_MAX",
     "WorkspaceStartDeadline": "AF_WORKSPACE_START_DEADLINE",

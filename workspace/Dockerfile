@@ -275,7 +275,7 @@ RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
 # volume; the Control Plane only resolves non-secret host bookmarks. arch auto-detected.
 # Versions are pinned by ARG through versioned URLs (docs/log/35 §35.9-7(c)); bump the ARGs
 # below and rebuild.
-ARG AWSCLI_VERSION=2.42.7
+ARG AWSCLI_VERSION=2.43.0
 ARG SESSION_MANAGER_PLUGIN_VERSION=1.2.835.0
 RUN if [ "${BAKE_OPTIONAL_TOOLS}" = "1" ]; then set -eux; \
     arch="$(dpkg --print-architecture)"; \
@@ -403,7 +403,7 @@ RUN set -eux; \
 # Bump RTK_VERSION to upgrade (ARG change busts the cache; same idiom as GH_VERSION).
 # The AF_AGENT_SELF_UPDATE opt-in also updates rtk in place at start (entrypoint).
 ARG BAKE_RTK=1
-ARG RTK_VERSION=1.2.1
+ARG RTK_VERSION=1.3.0
 RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -749,39 +749,26 @@ ENV MUSE_NO_AUTO_UPDATE=1
 ENV GIT_TERMINAL_PROMPT=0 \
     GCM_INTERACTIVE=never
 
-# Opt a self-hosted fleet out of Claude Code's optional/background network calls. NOTE:
-# this does NOT fix the input-hang above (that was an early misdiagnosis, commit
-# b1c1c41 / an earlier revision of docs/log/35 §35.9-10 — the real cause is the git
-# credential prompt handled just above; these flags never stop `gh pr view`). Kept only
-# as harmless hardening for restricted/air-gapped networks and privacy, and it aligns
-# with the version-pinned CLI story (DISABLE_AUTOUPDATER above).
+# Claude Code's optional/background network calls, switched off image-wide for every agent kind
+# (restricted or air-gapped networks, privacy; it also lines up with DISABLE_AUTOUPDATER above).
+# This does NOT fix the input-hang the git credential prompt above handles (an early
+# misdiagnosis, docs/log/35 §35.9-10).
 #
-# NOT harmless any more, and NOT free to remove: these also turn OFF cross-session
-# messaging (claude sessions messaging each other directly). Measured on 2.1.226 —
-# NONESSENTIAL_TRAFFIC *and* DISABLE_TELEMETRY each gate it on their own, so BOTH must
-# be unset for the feature to come back, and DISABLE_ERROR_REPORTING is irrelevant to
-# it. (The upstream env-var table says DISABLE_TELEMETRY does not affect feature-flag
-# evaluation; it does. docs/log/58 §58.12 has the 3-runs-per-config matrix.)
+# CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC and DISABLE_TELEMETRY each also turn off claude's
+# feature-flag evaluation, so while either is set claude has no MCP skills (docs/log/139) and
+# Remote Control refuses to start, silently (docs/log/58 §58.18). So the Agent launches claude with
+# BOTH removed (`env -u`, agents/claude/program.go `launchCommand`) unless the deployment opted out
+# with AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1 on the Control Plane (it reaches the Agent as
+# AF_CLAUDE_KEEP_TELEMETRY_GATES). The removal is per claude process: the ENV below stays, so every
+# other agent kind inherits it exactly as before. DISABLE_ERROR_REPORTING stays for claude as well.
+# Removal at launch rather than here keeps the opt-out a runtime switch (no second image) and
+# leaves the image the restricted-network baseline for the other kinds.
 #
-# ⚠️ THAT NO LONGER HOLDS (measured 2026-08-31 on 2.1.251, docs/log/58 §58.16). With BOTH
-# vars set to 1 in the live process, claude still advertises ListAgents / SendMessage and
-# still delivers over /tmp/cc-socks/<pid>.sock — verified end to end on a real pair of
-# sessions. **So do NOT read this block as the cross-session block any more.**
-#
-# The block now lives in the Agent, as launch settings on every claude session it starts:
-# workspace/agent/internal/agents/claude/program.go `nativePeerSettings`
-# (permissions.deny on the two tools + crossSessionInbound:"refuse", docs/log/58 §58.17).
-# It is code, so it takes effect on an Agent restart rather than an image rebuild — which
-# is also why it is no longer here. Keep these vars anyway: they still do what the
-# paragraph above says about optional/background traffic. ADR 0041 decision 1 is unchanged
-# (the native path stays off); only the mechanism moved.
-#
-# NONESSENTIAL_TRAFFIC also turns off feature-flag evaluation, and Remote Control will not
-# start while it is set (silent: the claude session runs, no Remote Control session is created).
-# So while the Console's Remote control toggle is on, the Agent removes this one variable
-# (`env -u`) from the claude processes it starts afterwards (agents/claude/program.go
-# `launchCommand`); the other three stay set, and with the toggle off the environment is
-# exactly this one. docs/log/58 §58.18 has the measurement.
+# The cross-session channel (ListAgents / SendMessage over /tmp/cc-socks) is NOT closed by these
+# variables: with both set, 2.1.251 still delivered (docs/log/58 §58.16). It is closed by the
+# launch settings in program.go `nativePeerSettings` (permissions.deny + crossSessionInbound:
+# "refuse", §58.17), which are passed whether or not the variables are present; ADR 0041
+# decision 1 is unchanged, only the mechanism moved.
 ENV CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
     DISABLE_TELEMETRY=1 \
     DISABLE_ERROR_REPORTING=1

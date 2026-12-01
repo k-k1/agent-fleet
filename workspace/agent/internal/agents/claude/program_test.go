@@ -187,7 +187,7 @@ func TestBuildProgramSwitchesAutoMemoryOffWithAFMemory(t *testing.T) {
 	// The resume shapes must really take the --resume branch, or they would test nothing.
 	for name, id := range map[string]string{"resume": plainSlot, "drifted-resume": testLiveSID} {
 		AutoMemoryOff = nil
-		if got := shapes[name](); !strings.HasPrefix(got, "claude --resume '"+id+"' ") {
+		if got := shapes[name](); !strings.Contains(got, "claude --resume '"+id+"' ") {
 			t.Fatalf("%s: want a resume of %s: %q", name, id, got)
 		}
 	}
@@ -260,7 +260,7 @@ func TestBuildProgramPermissionsOnFreshVersusResume(t *testing.T) {
 	}
 	for _, name := range []string{"ordinary resume", "point fork, first launch"} {
 		for _, c := range cases {
-			if c.name == name && !strings.HasPrefix(c.got, "claude --resume ") {
+			if c.name == name && !strings.Contains(c.got, "claude --resume ") {
 				t.Errorf("%s: expected the resume branch: %q", name, c.got)
 			}
 		}

@@ -58,17 +58,18 @@ Anthropic のアカウントでログインすると、Claude Code をセッシ�
 
 新しいワークスペースでは、リモートコントロールはオフです。オンにすると、それ以降に起動または再開した claude のセッションから使えます。
 
-- ワークスペースのイメージは、ふだん `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` を設定しています。この変数があると、リモートコントロールは始まりません
-- オンの間は、この変数を外してセッションを起動します。そのため、リリースノートの取得、PR/MR の状態の確認、利用できる機能の確認も行われ、`/feedback` も使えます
-- テレメトリ・エラーレポート・自動更新は、別の変数で止めたままです
+- claude セッションは `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` と `DISABLE_TELEMETRY` なしで起動します。リモートコントロールと MCP スキルに、Claude Code の feature flag の取得が必要だからです。Claude Code の利用状況テレメトリ（レイテンシ、信頼性、利用パターンなど）も Anthropic へ送られ、リリースノートの取得、PR/MR の状態の確認、利用できる機能の確認も行われ、`/feedback` も使えます
+- エラーレポート・自動更新は、別の変数で止めたままです
+- 配備がこの 2 つの変数を設定したままにしていることがあります（[Claude のテレメトリ関連の変数を設定したままにする](../../operate/secure/controls.ja.md#claude-のテレメトリ関連の変数を設定したままにする)）。その場合、トグルの設定にかかわらずリモートコントロールは起動せず、トグルの横にそう書かれます。管理者に相談してください
 
 次のときは、オンにしても接続できません。
 
 | 状況 | どうするか |
 |---|---|
-| Claude の `settings.json`（ユーザー・プロジェクト・ローカル・管理）の `env` に同じ変数が書かれている | その行を削除します。このトグルは設定ファイルを書き換えません |
+| Claude の `settings.json`（ユーザー・プロジェクト・ローカル・管理）の `env` に `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` が書かれている | その行を削除します。これだけでリモートコントロールを止めます。このトグルは設定ファイルを書き換えません |
+| そうした `env` に `DISABLE_TELEMETRY` が書かれている | Claude Code 2.1.283 以降では、組織が Trusted Devices を必須にしている場合にだけ止まります。該当するなら、その行を削除します |
 | プロジェクトやローカルの設定ファイルが `remoteControlAtStartup` を上書きしている | その設定ファイルを直します |
-| 組織が Trusted Devices（信頼済みデバイス）を必須にしている | このワークスペースからは接続できません |
+| 組織が Trusted Devices（信頼済みデバイス）を必須にしている | 端末の登録と再認証が済むまで接続できません。管理者に相談してください（[Claude Code の要件](https://code.claude.com/docs/en/remote-control#requirements)） |
 
 ## 知っておくこと
 

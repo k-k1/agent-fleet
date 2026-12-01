@@ -1,6 +1,9 @@
 package codex
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -193,5 +196,88 @@ func TestManagedClearsDefaultsOnlyWhenStartingAThread(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLaunchDefaultsReportsOnlyRootUserKeys(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	previous := RememberLaunchDefaults
+	t.Cleanup(func() { RememberLaunchDefaults = previous })
+	RememberLaunchDefaults = func() bool { return true }
+
+	get := func() (int, launchDefaultsBody) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		HandleLaunchDefaultsGet(rec, httptest.NewRequest(http.MethodGet, "/codex/launch-defaults", nil))
+		var body launchDefaultsBody
+		if rec.Code == http.StatusOK {
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return rec.Code, body
+	}
+
+	// No config at all: nothing is inherited, and that is an answer, not an error.
+	if code, body := get(); code != http.StatusOK || body != (launchDefaultsBody{Remembered: true}) {
+		t.Fatalf("missing config = %d %+v", code, body)
+	}
+
+	path := codexConfigPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const cfg = "\"model\" = \"\"\"\ngpt-5.6-luna\"\"\"\nmodel_reasoning_effort = 'high'\ntext = \"model = 'inside string'\"\n[profiles.work]\nmodel = 'work'\n"
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get(); code != http.StatusOK || body != (launchDefaultsBody{Model: "gpt-5.6-luna", Effort: "high", Remembered: true}) {
+		t.Fatalf("saved defaults = %d %+v", code, body)
+	}
+
+	// TOML 1.1's multiline inline table, which Codex accepts, is not mistaken for a broken file.
+	if err := os.WriteFile(path, []byte("features = {\n  memories = false,\n}\nmodel = 'gpt-6-luna'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get(); code != http.StatusOK || body.Model != "gpt-6-luna" {
+		t.Fatalf("TOML 1.1 config = %d %+v", code, body)
+	}
+
+	// A profile's own pin is not the root key a Terminal picker saves.
+	if err := os.WriteFile(path, []byte("[profiles.work]\nmodel = 'work'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get(); code != http.StatusOK || body.Model != "" || body.Effort != "" {
+		t.Fatalf("profile-only config = %d %+v", code, body)
+	}
+
+	// Remembering off is reported beside the values, which still say what the file holds.
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	RememberLaunchDefaults = func() bool { return false }
+	if code, body := get(); code != http.StatusOK || body != (launchDefaultsBody{Model: "gpt-5.6-luna", Effort: "high"}) {
+		t.Fatalf("remembering off = %d %+v", code, body)
+	}
+
+	// An unreadable config is a failure, not "nothing saved": a syntax error, and a repeated key
+	// the streaming parser lets through but Codex refuses.
+	RememberLaunchDefaults = func() bool { return true }
+	for _, bad := range []string{
+		"model = 'x'\n[unterminated\n",
+		"model = 'a'\nmodel = 'b'\n",
+		"model_reasoning_effort = 'low'\n\"model_reasoning_effort\" = 'high'\n",
+		"model = 'a'\n[model]\nx = 1\n",
+		"model = 'a'\n[features]\nfoo = 1\nfoo = 2\n",
+		"model = 1\n",
+	} {
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, _ := get(); code != http.StatusInternalServerError {
+			t.Fatalf("malformed config %q = %d; want 500", bad, code)
+		}
 	}
 }

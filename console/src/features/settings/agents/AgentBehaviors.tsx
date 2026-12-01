@@ -68,6 +68,13 @@ export function ClaudeBehavior({
               />
             </SettingRow>
             <p className="ps-note">{tr("agents.note_claude_remote_control")}</p>
+            {/* The deployment kept the telemetry gate variables: the toggle is accepted but
+                Remote Control cannot start, so say so instead of failing silently. */}
+            {claude.telemetryGatesKept === true && (
+              <p className="ps-note ps-note-warn" role="note">
+                {tr("agents.note_claude_remote_control_blocked")}
+              </p>
+            )}
             <SettingRow label={tr("agents.notifications")}>
               <OnOff
                 value={claude.agentPushNotifEnabled}

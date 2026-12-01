@@ -195,3 +195,29 @@ func TestWorkspaceEnvCarriesNoBedrockAcceptanceSwitch(t *testing.T) {
 		}
 	}
 }
+
+// The deployment's opt-out of unsetting claude's telemetry gate variables is read by the Agent
+// from AF_CLAUDE_KEEP_TELEMETRY_GATES, and on ECS only workspaceExtraEnv reaches the container.
+// Only the exact value "1" counts, on the CP side as on the Agent's.
+func TestWorkspaceEnvCarriesTheClaudeTelemetryGateOptOut(t *testing.T) {
+	_, mgr, mv := bridgeEnv(t)
+	ws := store.Workspace{ID: "ws1", TenantID: mv.TenantID, MembershipID: mv.MembershipID}
+	has := func() bool {
+		for _, kv := range mgr.workspaceExtraEnv(context.Background(), ws) {
+			if kv == "AF_CLAUDE_KEEP_TELEMETRY_GATES=1" {
+				return true
+			}
+		}
+		return false
+	}
+	for _, off := range []string{"", "0", "true"} {
+		t.Setenv("AF_WS_CLAUDE_KEEP_TELEMETRY_GATES", off)
+		if has() {
+			t.Errorf("opt-out injected for %q", off)
+		}
+	}
+	t.Setenv("AF_WS_CLAUDE_KEEP_TELEMETRY_GATES", "1")
+	if !has() {
+		t.Error("AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1 on the CP does not reach the workspace")
+	}
+}

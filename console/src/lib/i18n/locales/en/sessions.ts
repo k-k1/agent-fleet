@@ -710,6 +710,11 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "launch.strip.model_more": "{n} more models",
   "launch.strip.model_fallback": "{model} is not available for this agent or route and was dropped.",
   "launch.strip.model_required": "This agent has no default model: pick one to launch.",
+  "launch.codex_saved_model": "Codex's user configuration has {model} saved. Left on Default, the session starts with it unless a project or profile sets another model.",
+  "launch.codex_saved_model_effort": "Codex's user configuration has {model} at reasoning level {effort} saved. Left on Default, the session starts with them unless a project or profile sets other values.",
+  "launch.codex_saved_effort": "Codex's user configuration has reasoning level {effort} saved. The session starts with it unless a project or profile sets another level.",
+  "launch.codex_saved_hidden": "This model is in your models to exclude.",
+  "launch.codex_saved_settings": "Open Codex settings",
   "launch.strip.model_default": "default model",
   "launch.start_worktree": "Start in a worktree",
   // Collapsed sections (Location / More) and the summary shown while folded. The
