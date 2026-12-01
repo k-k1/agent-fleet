@@ -155,6 +155,28 @@ func (e *ecsEC2Runtime) umountHome(ctx context.Context, instanceID string) error
 	return e.runOnSlot(ctx, instanceID, homeUmountCommand(e.homeMountPoint(), slotMountInfo, slotSysBlock))
 }
 
+// errSlotCommandNotSent matches a runOnSlot error after which no command can be running on
+// the slot: nothing was accepted, so nothing needs undoing or recording.
+var errSlotCommandNotSent = errors.New("the slot command was not sent")
+
+// slotCommandNotSent keeps the error's own text and adds errSlotCommandNotSent to its chain.
+type slotCommandNotSent struct{ error }
+
+func (e slotCommandNotSent) Unwrap() []error { return []error{e.error, errSlotCommandNotSent} }
+
+type alsoHeldKey struct{}
+
+// withAlsoHeld makes runOnSlot check g before each send, besides the guard of the lock ctx
+// runs under. A command is recorded on the latter only.
+func withAlsoHeld(ctx context.Context, g *homeLockGuard) context.Context {
+	return context.WithValue(ctx, alsoHeldKey{}, g)
+}
+
+func alsoHeldOf(ctx context.Context) *homeLockGuard {
+	g, _ := ctx.Value(alsoHeldKey{}).(*homeLockGuard)
+	return g
+}
+
 // slotCommandLabel is how a command is named in an error or a log line: its first line, and
 // how many more there are. A script sent whole (the EFS mounts) would otherwise put some
 // twenty lines into every line that mentions it; what went wrong is in the command's
@@ -174,13 +196,28 @@ func slotCommandLabel(command string) string {
 //
 // Under a home lock (homeGuardOf) each send is preceded by the lock's check, and the
 // command is recorded on the lock until it is seen ending, so the lock is not let go while
-// it may still run.
+// it may still run. A second lock the caller holds (withAlsoHeld) is checked before each
+// send too.
+//
+// An error that leaves no command possibly accepted on the slot (every send was refused,
+// or none was made) matches errSlotCommandNotSent.
 func (e *ecsEC2Runtime) runOnSlot(ctx context.Context, instanceID, command string) error {
 	g := homeGuardOf(ctx)
+	also := alsoHeldOf(ctx)
 	var cmdID string
+	maybeSent := false
+	notSent := func(err error) error {
+		if maybeSent {
+			return err
+		}
+		return slotCommandNotSent{err}
+	}
 	for attempt := 1; ; attempt++ {
 		if err := g.check(); err != nil {
-			return fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err)
+			return notSent(fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err))
+		}
+		if err := also.check(); err != nil {
+			return notSent(fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err))
 		}
 		out, err := e.ssmc.SendCommand(ctx, &ssm.SendCommandInput{
 			DocumentName: aws.String("AWS-RunShellScript"),
@@ -195,6 +232,7 @@ func (e *ecsEC2Runtime) runOnSlot(ctx context.Context, instanceID, command strin
 		}
 		if err == nil || !ssmSendRefused(err) {
 			g.sendUnknown()
+			maybeSent = true
 		}
 		// SAY SOMETHING. A slot whose SSM agent never came back swallows every mount and
 		// unmount silently, and the workspace just sits at `starting` with no clue why —
@@ -205,7 +243,7 @@ func (e *ecsEC2Runtime) runOnSlot(ctx context.Context, instanceID, command strin
 				instanceID, attempt, slotCommandLabel(command), err)
 		}
 		if err := e.sleep(ctx, 3*time.Second); err != nil {
-			return fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err)
+			return notSent(fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err))
 		}
 	}
 	// Poll on a ramp rather than a flat 2s, and ask EARLY. Measured on the production

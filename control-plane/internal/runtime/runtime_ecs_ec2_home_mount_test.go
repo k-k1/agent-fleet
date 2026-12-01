@@ -62,6 +62,11 @@ drop_top "$2"`,
 			t.Fatal(err)
 		}
 	}
+	// lsblk answers the serial a test wrote for a device name (`lsblk -ndo SERIAL /dev/<n>`).
+	lsblk := "#!/bin/sh\ncat \"$FAKE/serial-$(basename \"$3\")\" 2>/dev/null\n"
+	if err := os.WriteFile(filepath.Join(w.dir, "bin", "lsblk"), []byte(lsblk), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	// The guard's directory operations run for real under $FAKE/root (mountCommand sets the
 	// guard's root there); chattr, which needs root, is a shim that records the flag in a
 	// file beside the directory and logs to its own file, so the tests above that list the
@@ -668,4 +673,51 @@ type deleteTagsHook struct {
 func (d *deleteTagsHook) DeleteTags(ctx context.Context, in *ec2.DeleteTagsInput, opts ...func(*ec2.Options)) (*ec2.DeleteTagsOutput, error) {
 	d.before()
 	return d.ec2API.DeleteTags(ctx, in, opts...)
+}
+
+// The re-mount's check answers "mounted" only for this very volume, live, at the path.
+func TestHomeMountCheckScript(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mounts  []string
+		devices []string
+		serial  string // of 259:2
+		unread  bool
+		exit    int
+	}{
+		"nothing mounted":               {mounts: []string{miRoot}, exit: 0},
+		"this volume, live":             {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, serial: "vol1", exit: 1},
+		"a dead mount":                  {mounts: []string{miRoot, miHomeDead}, exit: 0},
+		"another volume, live":          {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, serial: "vol9", exit: 0},
+		"a tmpfs over the path":         {mounts: []string{miRoot, miHomeTmpfs}, exit: 0},
+		"mountinfo that cannot be read": {unread: true, exit: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newSlotScriptWorld(t)
+			w.device("259:0")
+			for _, d := range tc.devices {
+				w.device(d)
+			}
+			w.mounts(tc.mounts...)
+			if tc.serial != "" {
+				w.write("serial-259:2", tc.serial+"\n")
+			}
+			mi := filepath.Join(w.dir, "mountinfo")
+			if tc.unread {
+				mi = filepath.Join(w.dir, "no-such-mountinfo")
+			}
+			cmd := exec.Command("sh", "-c", homeMountCheckCommand("vol-1", "/af-home/M-1", mi, filepath.Join(w.dir, "sysblock")))
+			cmd.Env = append(os.Environ(), "FAKE="+w.dir, "PATH="+filepath.Join(w.dir, "bin")+":"+os.Getenv("PATH"))
+			out, err := cmd.CombinedOutput()
+			code := 0
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				code = exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if code != tc.exit || (code == 1) != strings.Contains(string(out), homeMountedMarker) {
+				t.Fatalf("exit %d, output %q; want exit %d", code, out, tc.exit)
+			}
+		})
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -23,9 +24,6 @@ const unmountedHomeReason = "CannotStartContainerError: Error response from daem
 func remountHarness(t *testing.T) (*ec2Harness, *ecsEC2Factory, *[]SlotWedged) {
 	t.Helper()
 	h, f, _ := darkHarness(t)
-	// One process here: the failures acted on are remembered in homeRemountSeen.
-	clearRemountSeen()
-	t.Cleanup(clearRemountSeen)
 	h.rt.pool.darkAction = darkActionOff
 	f.pool.darkAction = darkActionOff
 	f.pool.wedgedAction = wedgedActionOff
@@ -46,10 +44,6 @@ func remountHarness(t *testing.T) (*ec2Harness, *ecsEC2Factory, *[]SlotWedged) {
 	var events []SlotWedged
 	f.onSlotWedged = func(_ context.Context, ev SlotWedged) { events = append(events, ev) }
 	return h, f, &events
-}
-
-func clearRemountSeen() {
-	homeRemountSeen.Range(func(k, _ any) bool { homeRemountSeen.Delete(k); return true })
 }
 
 func failedStartTask(arn string, ago time.Duration, reason string) ecstypes.Task {
@@ -288,8 +282,9 @@ func TestSweepRemountLeavesOtherHomesAlone(t *testing.T) {
 			h.ec2.setTag("vol-1", EC2TagClaim, "i-dark")
 			h.ec2.setTag("vol-1", ec2TagClaimAt, time.Now().UTC().Format(time.RFC3339))
 		},
-		"failure already taken by another replica": func(h *ec2Harness) {
-			homeRemountSeen.Store("arn:task/after-boot", struct{}{})
+		"re-mounted after this failure": func(h *ec2Harness) {
+			attach := aws.ToTime(h.ec2.volumes["vol-1"].Attachments[0].AttachTime).Unix()
+			h.ec2.setTag("vol-1", ec2TagHomeRemount, fmt.Sprintf("%s/%s/%d", time.Now().UTC().Format(time.RFC3339Nano), homeRemountOK, attach))
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -325,9 +320,6 @@ func TestRemountHomeRechecksUnderTheLock(t *testing.T) {
 			h.ec2.setTag("vol-1", EC2TagClaim, "i-dark")
 			h.ec2.setTag("vol-1", ec2TagClaimAt, time.Now().UTC().Format(time.RFC3339))
 		},
-		"another replica took this failure": func(h *ec2Harness, want *homeRemountWant) {
-			homeRemountSeen.Store(want.failedTask, struct{}{})
-		},
 		"a re-mount of this attachment just failed": func(h *ec2Harness, want *homeRemountWant) {
 			h.ec2.setTag("vol-1", ec2TagHomeRemount, fmt.Sprintf("%s/%s/%d",
 				time.Now().UTC().Format(time.RFC3339Nano), homeRemountFailed, want.attachedAt.Unix()))
@@ -343,8 +335,7 @@ func TestRemountHomeRechecksUnderTheLock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := homeRemountWant{gen: gen, attachedAt: aws.ToTime(h.ec2.volumes["vol-1"].Attachments[0].AttachTime),
-				failedTask: "arn:task/after-boot"}
+			want := homeRemountWant{gen: gen, attachedAt: aws.ToTime(h.ec2.volumes["vol-1"].Attachments[0].AttachTime)}
 			mutate(h, &want)
 			before := remountTagOf(h)
 			cmds, err := rt.remountCommands(ctx, "arn:td/alice:7", h.ec2.volumes["vol-1"])
@@ -412,13 +403,28 @@ func TestRemountRecordsAFailureWhenItsTimeRunsOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent, err := rt.remountHome(ctx, ec2Placement{volumeID: "vol-1", instanceID: "i-dark"}, cmds, homeRemountWant{
-		gen: gen, attachedAt: aws.ToTime(h.ec2.volumes["vol-1"].Attachments[0].AttachTime), failedTask: "arn:task/after-boot"})
+		gen: gen, attachedAt: aws.ToTime(h.ec2.volumes["vol-1"].Attachments[0].AttachTime)})
 	if !sent || err == nil {
 		t.Fatalf("sent=%v err=%v, want a failed attempt", sent, err)
 	}
 	if remountState(h) != homeRemountFailed {
 		t.Fatalf("the failure was not recorded: %q", remountTagOf(h))
 	}
+	// The af-mount may still run: the mount lock stays until it is seen ending, so a release
+	// cannot umount and detach under it. The claim lock carries no command and goes at once.
+	lctx, lcancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	if _, unlock, err := rt.lockHome(lctx, homeLockMount); err == nil {
+		unlock()
+		t.Error("the mount lock was given up while the home's mount command may still run")
+	}
+	lcancel()
+	lctx, lcancel = context.WithTimeout(context.Background(), 2*time.Second)
+	if _, unlock, err := rt.lockHome(lctx, homeLockClaim); err != nil {
+		t.Errorf("the claim lock was kept past the re-mount: %v", err)
+	} else {
+		unlock()
+	}
+	lcancel()
 	// The real API refuses a call on a context that has ended: the record must carry a
 	// deadline of its own, past the attempt's.
 	attemptEnd, _ := ctx.Deadline()
@@ -429,4 +435,78 @@ func TestRemountRecordsAFailureWhenItsTimeRunsOut(t *testing.T) {
 		t.Fatalf("the record was written on the attempt's context (deadline %v, attempt's %v)", recordEnd, attemptEnd)
 	}
 	_ = events
+}
+
+// Right after the boot the slot's SSM agent may not be registered yet, and SendCommand
+// refuses: nothing reached the slot, so nothing is recorded or reported, and the next pass
+// acts on the same failure.
+func TestSweepRemountRetriesAFailureWhoseCheckWasNeverSent(t *testing.T) {
+	h, f, events := remountHarness(t)
+	refusing := true
+	h.ssmc.refuse = func(string) bool { return refusing }
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	f.sleep = func(c context.Context, _ time.Duration) error {
+		cancel() // one refused send is enough to see it
+		return c.Err()
+	}
+	rt := f.runtimeForVolume(h.ec2.volumes["vol-1"])
+	rt.sleep = f.sleep
+	gen, _ := rt.startGenNow(context.Background())
+	cmds, err := rt.remountCommands(context.Background(), "arn:td/alice:7", h.ec2.volumes["vol-1"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := rt.remountHome(ctx, ec2Placement{volumeID: "vol-1", instanceID: "i-dark"}, cmds, homeRemountWant{
+		gen: gen, attachedAt: aws.ToTime(h.ec2.volumes["vol-1"].Attachments[0].AttachTime)})
+	if sent || !errors.Is(err, errSlotCommandNotSent) {
+		t.Fatalf("sent=%v err=%v, want a check that never reached the slot", sent, err)
+	}
+	if remountTagOf(h) != "" || len(*events) != 0 {
+		t.Fatalf("an attempt that sent nothing was recorded: tag=%q events=%+v", remountTagOf(h), *events)
+	}
+	refusing = false
+	f.sleep = h.rt.sleep
+	_ = f.sweep(context.Background())
+	if home, _, _ := remountScripts(h); home != 1 || len(*events) != 1 {
+		t.Fatalf("the same failure was not acted on once SSM answered: mounts=%d events=%d", home, len(*events))
+	}
+}
+
+// The candidates are taken in this process's own order, whatever order the API answers in.
+func TestSweepUnmountedHomesTakesSlotsInItsOwnOrder(t *testing.T) {
+	for _, first := range []string{"i-b", "i-dark"} {
+		t.Run(first, func(t *testing.T) {
+			h, f, _ := remountHarness(t)
+			h.ec2.addSlot("i-b", "ap-northeast-1a", "m7i.large", true, false).LaunchTime = aws.Time(time.Now().Add(-2 * time.Hour))
+			h.ec2.addHomeVolume("vol-2", "M-2", "af-ws-acme-bob", "ap-northeast-1a")
+			h.ec2.attach("vol-2", "i-b", time.Now().Add(-2*time.Hour))
+			h.ci.registered["i-b"] = true
+			h.ecs.services["af-ws-acme-bob"] = ecstypes.Service{Status: aws.String("ACTIVE"), DesiredCount: 1, TaskDefinition: aws.String("arn:td/bob:3")}
+			h.ecs.taskDefs["arn:td/bob:3"] = &ecstypes.TaskDefinition{}
+			bob := failedStartTask("arn:task/bob", time.Minute, strings.ReplaceAll(unmountedHomeReason, "M-1", "M-2"))
+			bob.Group = aws.String("service:af-ws-acme-bob")
+			bob.ContainerInstanceArn = aws.String("arn:ci/i-b")
+			bob.TaskDefinitionArn = aws.String("arn:td/bob:3")
+			h.ci.stopping = append(h.ci.stopping, bob)
+			old := remountShuffle
+			t.Cleanup(func() { remountShuffle = old })
+			remountShuffle = func(ids []string) {
+				sort.Slice(ids, func(i, j int) bool { return (ids[i] == first) && ids[j] != first })
+			}
+			_ = f.sweep(context.Background())
+			h.ssmc.mu.Lock()
+			defer h.ssmc.mu.Unlock()
+			var mounts []string
+			for _, c := range h.ssmc.commands {
+				if strings.HasPrefix(c, "af-mount ") {
+					mounts = append(mounts, c)
+				}
+			}
+			want := map[string]string{"i-b": "af-mount vol-2 /af-home/M-2 --mkfs", "i-dark": "af-mount vol-1 /af-home/M-1 --mkfs"}[first]
+			if len(mounts) != 2 || mounts[0] != want {
+				t.Fatalf("mounts = %q, want %q first", mounts, want)
+			}
+		})
+	}
 }

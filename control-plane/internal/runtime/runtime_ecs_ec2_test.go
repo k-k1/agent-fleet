@@ -865,6 +865,9 @@ type fakeSSMCmd struct {
 	listCalls int
 	// denied are the commands SendCommand refused because the box was not af-role=slot.
 	denied []string
+	// refuse, when set and true for a command, makes SendCommand answer InvalidInstanceId,
+	// what a slot whose SSM agent has not registered since its boot gets.
+	refuse func(cmd string) bool
 }
 
 func (f *fakeSSMCmd) ListCommands(_ context.Context, in *ssm.ListCommandsInput, _ ...func(*ssm.Options)) (*ssm.ListCommandsOutput, error) {
@@ -963,6 +966,9 @@ func (f *fakeSSMCmd) SendCommand(_ context.Context, in *ssm.SendCommandInput, _ 
 				Fault:   smithy.FaultClient,
 			}
 		}
+	}
+	if f.refuse != nil && f.refuse(cmd) {
+		return nil, &smithy.GenericAPIError{Code: "InvalidInstanceId", Message: "Instances not in a valid state for account", Fault: smithy.FaultClient}
 	}
 	f.scripts = append(f.scripts, script)
 	f.commands = append(f.commands, cmd)
@@ -1094,6 +1100,10 @@ func (f *fakeContainerInstances) ListTasks(_ context.Context, in *ecs.ListTasksI
 	}
 	out := &ecs.ListTasksOutput{}
 	for _, t := range f.stopping[start:end] {
+		// A task that names another service is that service's (two workspaces in one test).
+		if g := aws.ToString(t.Group); g != "" && g != "service:"+aws.ToString(in.ServiceName) {
+			continue
+		}
 		out.TaskArns = append(out.TaskArns, aws.ToString(t.TaskArn))
 	}
 	if end < len(f.stopping) {
