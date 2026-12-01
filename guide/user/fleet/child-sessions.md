@@ -58,6 +58,7 @@ A space is a folder with no git repository, so a worktree cannot be made from it
 - To start the child in a space that already exists, the parent names its folder (the `space` argument). A space that does not exist or is being deleted is refused, as in the Console
 - A space where another session is running is refused, like any other working copy in use
 - Asking for a worktree from a space is refused with a message that names the `space` argument
+- In the **Spaces** section of the Sessions view, the child's new space is shown under the parent's space, joined by the family's colour line, the way a child's worktree hangs under its parent's working copy. Only the display is nested: the folders stay side by side under `~/spaces`, and renaming or deleting the parent's space leaves the child's alone
 
 ### Share the parent's working copy with the child
 

@@ -65,6 +65,8 @@ async function render(): Promise<void> {
 const sess = (name: string, extra: Partial<Session> = {}): Session => ({ name, kind: "claude", alive: true, ...extra });
 const spaceCalls = () => api.mock.calls.filter(([u]) => u === "api/spaces").length;
 const inSpace = (name: string, folder: string) => sess(name, { repo: folder, dir: "/home/dev/spaces/" + folder, space: folder });
+const inSpaceAt = (name: string, folder: string, createdAt: string, extra: Partial<Session> = {}) =>
+  ({ ...inSpace(name, folder), createdAt, ...extra });
 const heads = () => [...host.querySelectorAll(".space-group-name")].map((e) => e.textContent);
 
 beforeEach(() => {
@@ -689,4 +691,31 @@ describe("Spaces section", () => {
       expect(dialog()).toBeNull();
     });
   });
+
+  it("nests a space under the space its maker was spawned from, and Left climbs back to it", async () => {
+    useSessionsStore.setState({
+      sessions: [
+        inSpaceAt("lead", "q3-abcdef", "2026-12-01T00:00:00Z"),
+        inSpaceAt("helper", "kid-aaaaaa", "2026-12-01T01:00:00Z", { originSession: "lead" }),
+        inSpaceAt("loner", "solo-bbbbbb", "2026-12-01T02:00:00Z"),
+      ],
+    });
+    await render();
+    const top = [...host.querySelectorAll(".space-list > .space-group > .proj-node-head .space-group-name")].map((e) => e.textContent);
+    expect(top).toEqual(["solo-bbbbbb", "Q3 report"]);
+    const child = host.querySelector<HTMLElement>(".space-children > .space-group.space-child")!;
+    expect(child.querySelector(".space-group-name")!.textContent).toBe("kid-aaaaaa");
+    // Parent and child share their family's spine colour.
+    expect(child.classList.contains("proj-lineage")).toBe(true);
+    const parentRow = host.querySelector<HTMLElement>(".space-list > .space-group:nth-child(2) .space-group-row")!;
+    expect(parentRow.getAttribute("aria-owns")!.split(" ")).toHaveLength(2);
+    const childRow = child.querySelector<HTMLElement>(".space-group-row")!;
+    expect(childRow.getAttribute("aria-level")).toBe("2");
+    childRow.focus();
+    await act(async () => {
+      childRow.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(document.activeElement).toBe(parentRow);
+  });
+
 });

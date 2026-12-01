@@ -87,8 +87,11 @@ export function useRailRoving() {
           // A collapsed copy steps to the row above.
           move(idx - 1);
         } else {
-          // Session row → its repo row.
-          focusEl(headOf(cur.closest(".proj-node")));
+          // Session row → its repo row. A row that IS its node's head (a nested space) steps to
+          // the node it hangs under.
+          const node = cur.closest(".proj-node");
+          const head = headOf(node);
+          focusEl(head === cur ? headOf(node?.parentElement?.closest(".proj-node")) : head);
         }
         return;
       }

@@ -225,6 +225,7 @@ export const repos = {
   "pj.space_rename_changed": "名前を変えている間にスペースが変わりました。もう一度お試しください。",
   "pj.space_delete": "このスペースを削除する",
   "pj.space_delete_aria": "スペース {name} を削除する",
+  "pj.space_children_aria": "{name} から作られたスペース",
   "pj.space_delete_title": "スペースを削除",
   "pj.space_delete_body": "スペース「{name}」（~/spaces/{folder}）とその中のファイルをすべてごみ箱に移しますか？",
   "pj.space_delete_sessions": "中のセッションも一緒に移ります：AI セッション {ai} 件はアーカイブへ、シェル / SSM セッション {shells} 件はごみ箱へ。",
