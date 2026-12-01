@@ -237,6 +237,14 @@ func TestLaunchDefaultsReportsOnlyRootUserKeys(t *testing.T) {
 		t.Fatalf("saved defaults = %d %+v", code, body)
 	}
 
+	// TOML 1.1's multiline inline table, which Codex accepts, is not mistaken for a broken file.
+	if err := os.WriteFile(path, []byte("features = {\n  memories = false,\n}\nmodel = 'gpt-6-luna'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get(); code != http.StatusOK || body.Model != "gpt-6-luna" {
+		t.Fatalf("TOML 1.1 config = %d %+v", code, body)
+	}
+
 	// A profile's own pin is not the root key a Terminal picker saves.
 	if err := os.WriteFile(path, []byte("[profiles.work]\nmodel = 'work'\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -257,12 +265,108 @@ func TestLaunchDefaultsReportsOnlyRootUserKeys(t *testing.T) {
 	// An unreadable config is a failure, not "nothing saved": a syntax error, and a repeated key
 	// the streaming parser lets through but Codex refuses.
 	RememberLaunchDefaults = func() bool { return true }
-	for _, bad := range []string{"model = 'x'\n[unterminated\n", "model = 'a'\nmodel = 'b'\n", "model_reasoning_effort = 'low'\n\"model_reasoning_effort\" = 'high'\n"} {
+	for _, bad := range []string{
+		"model = 'x'\n[unterminated\n",
+		"model = 'a'\nmodel = 'b'\n",
+		"model_reasoning_effort = 'low'\n\"model_reasoning_effort\" = 'high'\n",
+		"model = 'a'\n[model]\nx = 1\n",
+		"model = 'a'\n[features]\nfoo = 1\nfoo = 2\n",
+		"model = 1\n",
+	} {
 		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if code, _ := get(); code != http.StatusInternalServerError {
 			t.Fatalf("malformed config %q = %d; want 500", bad, code)
 		}
+	}
+}
+
+func TestLaunchDefaultsCatalogCheckOnlyWhenAskedAndKnown(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+	path := codexConfigPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("model = 'gpt-5.6-luna'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := catalogVerdict
+	t.Cleanup(func() { catalogVerdict = previous })
+	calls := 0
+	verdict := struct{ listed, retiring, ok bool }{true, true, true}
+	catalogVerdict = func(id string) (bool, bool, bool) {
+		calls++
+		if id != "gpt-5.6-luna" {
+			t.Errorf("verdict asked for %q", id)
+		}
+		return verdict.listed, verdict.retiring, verdict.ok
+	}
+	get := func(url string) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		HandleLaunchDefaultsGet(rec, httptest.NewRequest(http.MethodGet, url, nil))
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d %s", url, rec.Code, rec.Body)
+		}
+		return body
+	}
+
+	if body := get("/codex/launch-defaults"); body["listed"] != nil || body["retiring"] != nil || calls != 0 {
+		t.Fatalf("no check: body %v, %d catalog reads", body, calls)
+	}
+	if body := get("/codex/launch-defaults?check=1"); body["listed"] != true || body["retiring"] != true {
+		t.Fatalf("check: %v", body)
+	}
+	verdict.ok = false
+	if body := get("/codex/launch-defaults?check=1"); body["listed"] != nil || body["retiring"] != nil {
+		t.Fatalf("unreadable catalog: %v; want no verdict", body)
+	}
+	// No saved model: nothing to check, and the CLI is not spawned.
+	if err := os.WriteFile(path, []byte("model_reasoning_effort = 'high'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	if body := get("/codex/launch-defaults?check=1"); body["listed"] != nil || calls != 0 {
+		t.Fatalf("effort only: body %v, %d catalog reads", body, calls)
+	}
+}
+
+// A verdict must come from a read made now: the minute cache and the stale-if-error copy predate
+// a model a Terminal may have just saved.
+func TestCatalogVerdictReadsNowAndSaysWhenItCannot(t *testing.T) {
+	ResetModelsCacheForTest()
+	t.Cleanup(ResetModelsCacheForTest)
+	fake := func(script string) {
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "codex"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+	fake(`echo '{"models":[{"slug":"gpt-old","visibility":"list","priority":1}]}'`)
+	if len(Models()) != 1 {
+		t.Fatal("priming read failed")
+	}
+	fake(`echo '{"models":[{"slug":"gpt-old","visibility":"list","priority":1,"upgrade":{"model":"gpt-new"}},{"slug":"gpt-new","visibility":"list","priority":0}]}'`)
+	if listed, retiring, ok := CatalogVerdict("gpt-new"); !ok || !listed || retiring {
+		t.Fatalf("gpt-new = %v %v %v; want listed by a read made now despite the fresh cache", listed, retiring, ok)
+	}
+	if listed, retiring, ok := CatalogVerdict("gpt-old"); !ok || !listed || !retiring {
+		t.Fatalf("gpt-old = %v %v %v; want listed and retiring", listed, retiring, ok)
+	}
+	if listed, _, ok := CatalogVerdict("gpt-gone"); !ok || listed {
+		t.Fatalf("gpt-gone = %v %v; want a known absence", listed, ok)
+	}
+	fake("exit 1")
+	if _, _, ok := CatalogVerdict("gpt-new"); ok {
+		t.Fatal("a failed read gave a verdict from the cached copy")
+	}
+	fake(`echo '{"models":[]}'`)
+	if _, _, ok := CatalogVerdict("gpt-new"); ok {
+		t.Fatal("an empty catalog gave a verdict")
 	}
 }

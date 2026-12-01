@@ -290,16 +290,13 @@ function cachedOptions(kind: string): ModelOption[] | undefined {
   return hit && hit.ident === questionKey(questionFor(kind)) ? hit.opts : undefined;
 }
 
-function fetchModels(kind: string, fresh = false): Promise<ModelOption[]> {
+function fetchModels(kind: string): Promise<ModelOption[]> {
   const cacheable = !VOLATILE_MODEL_KINDS.has(kind);
   const ident = questionKey(questionFor(kind));
   const hit = cacheable ? cachedOptions(kind) : undefined;
-  if (hit && !fresh) return Promise.resolve(hit);
+  if (hit) return Promise.resolve(hit);
   const q = questionFor(kind);
   const flight = ident;
-  // A cacheable answer keeps its settled promise in inflight; behind a cache hit that is the old
-  // answer, not a request still on its way, so a fresh read must not reuse it.
-  if (hit) inflight.delete(flight);
   let p = inflight.get(flight);
   if (!p) {
     p = (async () => {
@@ -534,15 +531,6 @@ export function useEffortOptions(kind: string, model: string, emptyLabel?: strin
 // useModelOptions returns the launch model choices for `kind` — null when the kind
 // has no picker (caps.model false). Dynamic kinds resolve asynchronously: Default-only
 // first, the full list once fetched.
-/** refreshModelOptions asks the Agent again even when this Console load already holds the
- *  kind's list, and replaces the cached copy on success. For a check that names one model as
- *  missing or retiring: the codex list is otherwise cached for the whole load, while the CLI's
- *  catalog and the model saved in its config both change under it. A failed read resolves to
- *  the Default entry alone and leaves the cached copy as it was. */
-export function refreshModelOptions(kind: string): Promise<ModelOption[]> {
-  return isDynamic(kind) ? fetchModels(kind, true) : Promise.resolve(defaultOnly(kind));
-}
-
 export function useModelOptions(kind: string): ModelOption[] | null {
   // Held with the identity it was fetched under, so the render right after a tenant / hidden /
   // route change shows no list from before it (#972 review, round 4).

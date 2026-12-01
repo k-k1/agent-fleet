@@ -34,20 +34,47 @@ func Models() []agents.ModelChoice {
 	if modelsList != nil && time.Since(modelsAt) < time.Minute {
 		return modelsList
 	}
+	readModelsLocked() // stale-if-error: an expired cache still beats an empty picker
+	return modelsList
+}
+
+// readModelsLocked asks the CLI for the catalog and replaces the cache on success. Caller holds
+// modelsMu.
+func readModelsLocked() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "codex", "debug", "models").Output()
 	if err != nil {
-		return modelsList // stale-if-error: an expired cache still beats an empty picker
+		return false
 	}
 	list, err := parseCatalog(out)
 	if err != nil {
-		return modelsList
+		return false
 	}
 	modelsList = list
 	modelsRetiring = parseRetiring(out)
 	modelsAt = time.Now()
-	return modelsList
+	return true
+}
+
+// CatalogVerdict is what a catalog read now says about one model id: whether the picker lists it
+// and whether codex marks it retiring. ok is false when the read failed or listed nothing — the
+// cached copy Models serves then is older than a pin a Terminal may have just saved, so it is not
+// evidence either way.
+func CatalogVerdict(id string) (listed, retiring, ok bool) {
+	modelsMu.Lock()
+	defer modelsMu.Unlock()
+	if !readModelsLocked() || len(modelsList) == 0 {
+		return false, false, false
+	}
+	for _, m := range modelsList {
+		if m.ID == id {
+			listed = true
+			break
+		}
+	}
+	_, retiring = modelsRetiring[id]
+	return listed, retiring, true
 }
 
 // ResetModelsCacheForTest empties the cache Models fills, so a test that stands in a fake
