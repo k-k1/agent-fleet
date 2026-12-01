@@ -54,8 +54,10 @@ const (
 	// context of its own: the attempt's may have run out, and the attempt must be recorded.
 	homeRemountRecordBudget = 15 * time.Second
 
-	// homeMountedMarker is what the check command prints when this home is mounted already.
+	// homeMountedMarker is what the check command prints when this home is mounted already,
+	// and homeForeignMarker when something else is mounted at its path.
 	homeMountedMarker = "af-home-already-mounted"
+	homeForeignMarker = "af-home-foreign-mount"
 )
 
 // errRemountNotWanted is a re-mount that the check under the locks called off: a Stop, a
@@ -65,6 +67,11 @@ var errRemountNotWanted = errors.New("the re-mount is no longer wanted")
 // errHomeAlreadyMounted is a slot that answered that the home is mounted: the failure the
 // decision rested on was not (or is no longer) an unmounted home.
 var errHomeAlreadyMounted = errors.New("the home is already mounted on the slot")
+
+// errHomeForeignMount is a slot that answered that something other than this volume is
+// mounted live at the home's path. af-mount would take that mount for the home and write
+// into it, so nothing is mounted and the attempt is reported as failed.
+var errHomeForeignMount = errors.New("something other than the home is mounted at its path")
 
 // sweepUnmountedHomes walks the homes that are attached to a slot with no live claim (a
 // Start in flight mounts the home itself) and re-mounts the ones whose task failed to start
@@ -252,23 +259,32 @@ func (e *ecsEC2Runtime) remountCommands(ctx context.Context, taskDef string, vol
 	return c, nil
 }
 
-// homeMountCheckCommand is the SSM script that answers whether this very volume is mounted,
-// live, at mp: it exits 1 printing homeMountedMarker when the top mount there is XFS on a
-// device that still exists and carries the volume's serial (the volume id without its dash,
-// as af-mount finds it), and 0 otherwise. A dead mount or another device is "not mounted":
-// the mount script clears what it can. A mountinfo it cannot read is an error (exit 2), never
-// "not mounted".
+// homeMountCheckCommand is the SSM script that tells what is mounted at mp, by exit status:
+//
+//	0  nothing, or a dead XFS mount whose device is gone (the mount script clears it)
+//	1  this very volume, live: XFS on a device that exists and carries the volume's serial
+//	   (the volume id without its dash, as af-mount finds it); prints homeMountedMarker
+//	2  it cannot tell: mountinfo, the device link or the serial could not be read
+//	3  anything else that is live (another volume, a tmpfs, a hand's mount); prints
+//	   homeForeignMarker
+//
+// Every read is checked: an error is 2, never "nothing mounted".
 func homeMountCheckCommand(volumeID, mp, mountinfo, sysblock string) string {
 	return homeMountVars(mp, mountinfo, sysblock) + "VID=" + strings.ReplaceAll(volumeID, "-", "") + "\n" +
 		`[ -r "$MOUNTINFO" ] || { echo "cannot read $MOUNTINFO" >&2; exit 2; }
-top=$(awk -v m="$MP" '$5 == m { d = $3; f = ""; for (i = 7; i < NF; i++) if ($i == "-") { f = $(i + 1); break } } END { print d " " f }' "$MOUNTINFO")
+top=$(awk -v m="$MP" '$5 == m { d = $3; f = ""; for (i = 7; i < NF; i++) if ($i == "-") { f = $(i + 1); break } } END { print d " " f }' "$MOUNTINFO") || { echo "cannot read $MOUNTINFO" >&2; exit 2; }
 devt=$(echo "$top" | cut -d ' ' -f 1)
 fstype=$(echo "$top" | cut -d ' ' -f 2)
-[ "$fstype" = xfs ] && [ -e "$SYSBLOCK/$devt" ] || exit 0
-name=$(basename "$(readlink -f "$SYSBLOCK/$devt")")
-[ "$(lsblk -ndo SERIAL "/dev/$name" 2>/dev/null)" = "$VID" ] || exit 0
-echo "` + homeMountedMarker + `" >&2
-exit 1`
+[ -n "$devt" ] || exit 0
+if [ "$fstype" = xfs ]; then
+  [ -e "$SYSBLOCK/$devt" ] || exit 0
+  link=$(readlink -f "$SYSBLOCK/$devt") || { echo "cannot resolve device $devt" >&2; exit 2; }
+  serial=$(lsblk -ndo SERIAL "/dev/$(basename "$link")") || { echo "cannot read the serial of device $devt" >&2; exit 2; }
+  [ -n "$serial" ] || { echo "device $devt reports no serial" >&2; exit 2; }
+  if [ "$serial" = "$VID" ]; then echo "` + homeMountedMarker + `" >&2; exit 1; fi
+fi
+echo "` + homeForeignMarker + `: $MP has $fstype on $devt" >&2
+exit 3`
 }
 
 // homeRemountWant is what the decision to re-mount rested on, re-checked under the locks.
@@ -294,7 +310,9 @@ type homeRemountWant struct {
 // this returns.
 //
 // Another replica that re-mounted first is seen in the check: the slot answers mounted, and
-// nothing is sent, recorded or reported. sent reports whether a command other than the check
+// nothing is sent, recorded or reported. Anything else mounted live at the path is left
+// alone and the attempt reported as failed; after af-mount the check runs again, and only
+// this volume found mounted counts as success. sent reports whether a command other than the check
 // may have reached the slot, or the check failed after it was accepted; only then is the
 // attempt recorded on the volume and reported. A check the slot never accepted (SSM not
 // answering yet after the boot) leaves the failure to the next pass. Nothing is quarantined:
@@ -318,11 +336,18 @@ func (e *ecsEC2Runtime) remountHome(ctx context.Context, p ec2Placement, cmds ho
 	// lock's guard, with the claim lock's checked too.
 	sctx := withAlsoHeld(context.WithValue(cctx, homeLockKey{}, mg), cg)
 	run := func(cmd string) error {
-		err := e.runOnSlot(sctx, p.instanceID, cmd)
-		if err := cg.check(); err != nil {
-			return err
+		err := mg.outcome(e.runOnSlot(sctx, p.instanceID, cmd))
+		if lost := cg.check(); lost != nil {
+			if err == nil {
+				return lost
+			}
+			// Kept as the cause, so a command that was never sent still reads as such.
+			return fmt.Errorf("%w (and the claim lock: %w)", err, lost)
 		}
-		return mg.outcome(err)
+		return err
+	}
+	if remountLockedHook != nil {
+		remountLockedHook(mg, cg)
 	}
 	if err := e.remountStillWanted(cctx, p, want); err != nil {
 		return false, err
@@ -333,6 +358,8 @@ func (e *ecsEC2Runtime) remountHome(ctx context.Context, p ec2Placement, cmds ho
 			return false, errHomeAlreadyMounted
 		case errors.Is(err, errSlotCommandNotSent):
 			return false, fmt.Errorf("check the home's mount: %w", err)
+		case strings.Contains(err.Error(), homeForeignMarker):
+			return e.recordRemount(sctx, p, want, fmt.Errorf("%w: %w", errHomeForeignMount, err))
 		}
 		return e.recordRemount(sctx, p, want, fmt.Errorf("check the home's mount: %w", err))
 	}
@@ -341,12 +368,24 @@ func (e *ecsEC2Runtime) remountHome(ctx context.Context, p ec2Placement, cmds ho
 			return e.recordRemount(sctx, p, want, fmt.Errorf("mount the EFS access points: %w", err))
 		}
 	}
-	err = run(cmds.home)
-	if err != nil {
-		err = fmt.Errorf("mount the home: %w", err)
+	if err := run(cmds.home); err != nil {
+		return e.recordRemount(sctx, p, want, fmt.Errorf("mount the home: %w", err))
+	}
+	// Success is this volume found mounted, not af-mount's word for it.
+	err = run(cmds.check)
+	switch {
+	case err != nil && strings.Contains(err.Error(), homeMountedMarker):
+		err = nil
+	case err == nil:
+		err = errors.New("af-mount reported success but the home is not mounted at its path")
+	default:
+		err = fmt.Errorf("confirm the home's mount: %w", err)
 	}
 	return e.recordRemount(sctx, p, want, err)
 }
+
+// remountLockedHook, when set, runs once remountHome holds both locks; only tests set it.
+var remountLockedHook func(mount, claim *homeLockGuard)
 
 // recordRemount writes the attempt's outcome on the volume, on a short context of its own
 // (the attempt's may have run out) and only while both locks still hold (lctx carries both

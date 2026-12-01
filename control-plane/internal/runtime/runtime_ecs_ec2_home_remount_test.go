@@ -41,9 +41,25 @@ func remountHarness(t *testing.T) (*ec2Harness, *ecsEC2Factory, *[]SlotWedged) {
 	}}
 	h.ci.running = nil
 	h.ci.stopping = []ecstypes.Task{failedStartTask("arn:task/after-boot", time.Minute, unmountedHomeReason)}
+	// The slot as the check sees it: a home reads mounted once its af-mount has been sent
+	// (and was not set up to fail).
+	h.ssmc.onSend = func(cmd string) { mountOnSend(h, cmd) }
 	var events []SlotWedged
 	f.onSlotWedged = func(_ context.Context, ev SlotWedged) { events = append(events, ev) }
 	return h, f, &events
+}
+
+// mountOnSend runs inside the fake's SendCommand, with its lock held.
+func mountOnSend(h *ec2Harness, cmd string) {
+	f := strings.Fields(cmd)
+	if len(f) < 2 || f[0] != "af-mount" || h.ssmc.fail["af-mount"] {
+		return
+	}
+	if h.ssmc.fail == nil {
+		h.ssmc.fail = map[string]bool{}
+	}
+	h.ssmc.fail["VID="+strings.ReplaceAll(f[1], "-", "")+"\n"] = true
+	h.ssmc.statusErr = homeMountedMarker
 }
 
 func failedStartTask(arn string, ago time.Duration, reason string) ecstypes.Task {
@@ -123,7 +139,11 @@ func TestSweepRemountsAHomeLeftUnmountedByAReboot(t *testing.T) {
 		t.Fatalf("the same failure was acted on again: mounts=%d events=%d", home, len(*events))
 	}
 
-	// A start that fails again later (the slot rebooted once more) asks again.
+	// A start that fails again later (the slot rebooted once more, so the home is gone)
+	// asks again.
+	h.ssmc.mu.Lock()
+	delete(h.ssmc.fail, "VID=vol1\n")
+	h.ssmc.mu.Unlock()
 	h.ci.stopping = append(h.ci.stopping, failedStartTask("arn:task/after-second-boot", -2*time.Second, unmountedHomeReason))
 	_ = f.sweep(ctx)
 	if home, _, _ := remountScripts(h); home != 2 || len(*events) != 2 {
@@ -508,5 +528,61 @@ func TestSweepUnmountedHomesTakesSlotsInItsOwnOrder(t *testing.T) {
 				t.Fatalf("mounts = %q, want %q first", mounts, want)
 			}
 		})
+	}
+}
+
+// Something else is mounted live at the home's path (a hand's mount, another volume): it is
+// not touched, and the attempt is reported as failed, never as a recovery.
+func TestSweepRemountLeavesAForeignMountAlone(t *testing.T) {
+	h, f, events := remountHarness(t)
+	h.ssmc.fail = map[string]bool{"VID=vol1\n": true}
+	h.ssmc.statusErr = homeForeignMarker + ": /af-home/M-1 has tmpfs on 0:50"
+	_ = f.sweep(context.Background())
+	if home, efs, _ := remountScripts(h); home != 0 || efs != "" {
+		t.Fatalf("wrote into a foreign mount: home=%d efs=%v", home, efs != "")
+	}
+	if len(*events) != 1 || (*events)[0].Action != homeActionRemountFailed || !strings.Contains((*events)[0].Reason, homeForeignMarker) {
+		t.Fatalf("events = %+v, want one failure naming the foreign mount", *events)
+	}
+	if remountState(h) != homeRemountFailed {
+		t.Fatalf("tag = %q", remountTagOf(h))
+	}
+}
+
+// af-mount's success is not taken on its word: the check runs again, and a home not found
+// mounted is a failure.
+func TestSweepRemountConfirmsTheMount(t *testing.T) {
+	h, f, events := remountHarness(t)
+	h.ssmc.onSend = nil // af-mount "succeeds" and nothing is mounted
+	_ = f.sweep(context.Background())
+	if home, _, _ := remountScripts(h); home != 1 {
+		t.Fatalf("home mounts = %d", home)
+	}
+	if len(*events) != 1 || (*events)[0].Action != homeActionRemountFailed || !strings.Contains((*events)[0].Reason, "not mounted") {
+		t.Fatalf("events = %+v, want a failure: the home was not found mounted", *events)
+	}
+}
+
+// A claim lock that lapsed before the first send stops it, and the attempt reads as never
+// sent: nothing recorded, nothing reported.
+func TestRemountWhoseClaimLapsedBeforeTheCheckIsNotSent(t *testing.T) {
+	h, f, events := remountHarness(t)
+	old := remountLockedHook
+	t.Cleanup(func() { remountLockedHook = old })
+	remountLockedHook = func(_, claim *homeLockGuard) { claim.markLost() }
+	ctx := context.Background()
+	rt := f.runtimeForVolume(h.ec2.volumes["vol-1"])
+	gen, _ := rt.startGenNow(ctx)
+	cmds, err := rt.remountCommands(ctx, "arn:td/alice:7", h.ec2.volumes["vol-1"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, err := rt.remountHome(ctx, ec2Placement{volumeID: "vol-1", instanceID: "i-dark"}, cmds, homeRemountWant{
+		gen: gen, attachedAt: aws.ToTime(h.ec2.volumes["vol-1"].Attachments[0].AttachTime)})
+	if sent || !errors.Is(err, errSlotCommandNotSent) || !errors.Is(err, errHomeLockLost) {
+		t.Fatalf("sent=%v err=%v, want not sent, naming the lost lock", sent, err)
+	}
+	if len(h.ssmc.commands) != 0 || remountTagOf(h) != "" || len(*events) != 0 {
+		t.Fatalf("commands=%q tag=%q events=%+v", h.ssmc.commands, remountTagOf(h), *events)
 	}
 }

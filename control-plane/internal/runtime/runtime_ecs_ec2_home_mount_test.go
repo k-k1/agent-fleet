@@ -63,7 +63,7 @@ drop_top "$2"`,
 		}
 	}
 	// lsblk answers the serial a test wrote for a device name (`lsblk -ndo SERIAL /dev/<n>`).
-	lsblk := "#!/bin/sh\ncat \"$FAKE/serial-$(basename \"$3\")\" 2>/dev/null\n"
+	lsblk := "#!/bin/sh\n[ -e \"$FAKE/lsblk-fails\" ] && exit 1\ncat \"$FAKE/serial-$(basename \"$3\")\" 2>/dev/null\n"
 	if err := os.WriteFile(filepath.Join(w.dir, "bin", "lsblk"), []byte(lsblk), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -682,14 +682,18 @@ func TestHomeMountCheckScript(t *testing.T) {
 		devices []string
 		serial  string // of 259:2
 		unread  bool
+		fails   string // a command made to fail
 		exit    int
 	}{
 		"nothing mounted":               {mounts: []string{miRoot}, exit: 0},
 		"this volume, live":             {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, serial: "vol1", exit: 1},
 		"a dead mount":                  {mounts: []string{miRoot, miHomeDead}, exit: 0},
-		"another volume, live":          {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, serial: "vol9", exit: 0},
-		"a tmpfs over the path":         {mounts: []string{miRoot, miHomeTmpfs}, exit: 0},
+		"another volume, live":          {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, serial: "vol9", exit: 3},
+		"a tmpfs over the path":         {mounts: []string{miRoot, miHomeTmpfs}, exit: 3},
 		"mountinfo that cannot be read": {unread: true, exit: 2},
+		"awk fails reading mountinfo":   {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, serial: "vol1", fails: "awk", exit: 2},
+		"lsblk fails":                   {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, serial: "vol1", fails: "lsblk", exit: 2},
+		"a device with no serial":       {mounts: []string{miRoot, miHomeLive}, devices: []string{"259:2"}, exit: 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newSlotScriptWorld(t)
@@ -700,6 +704,15 @@ func TestHomeMountCheckScript(t *testing.T) {
 			w.mounts(tc.mounts...)
 			if tc.serial != "" {
 				w.write("serial-259:2", tc.serial+"\n")
+			}
+			switch tc.fails {
+			case "awk":
+				w.write(filepath.Join("bin", "awk"), "#!/bin/sh\nexit 2\n")
+				if err := os.Chmod(filepath.Join(w.dir, "bin", "awk"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			case "lsblk":
+				w.write("lsblk-fails", "")
 			}
 			mi := filepath.Join(w.dir, "mountinfo")
 			if tc.unread {
@@ -715,7 +728,8 @@ func TestHomeMountCheckScript(t *testing.T) {
 			} else if err != nil {
 				t.Fatal(err)
 			}
-			if code != tc.exit || (code == 1) != strings.Contains(string(out), homeMountedMarker) {
+			if code != tc.exit || (code == 1) != strings.Contains(string(out), homeMountedMarker) ||
+				(code == 3) != strings.Contains(string(out), homeForeignMarker) {
 				t.Fatalf("exit %d, output %q; want exit %d", code, out, tc.exit)
 			}
 		})
