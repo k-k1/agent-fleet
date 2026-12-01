@@ -78,6 +78,7 @@ func (f *cacheFixture) fresh(t *testing.T, dir string) (RepoStatus, repoIdent) {
 		t.Fatal(err)
 	}
 	id, _ := computeIdent(dir, nil)
+	st.OnRemote = id.worktree && HeadOnRemote(dir)
 	return st, id
 }
 
@@ -781,6 +782,43 @@ func TestComputeIdentKeepsAPlainCopyWithASelfPointingCommondir(t *testing.T) {
 	writeFile(t, filepath.Join(f.copyDir, ".git", "commondir"), ".\n")
 	if id, complete := computeIdent(f.copyDir, nil); !complete || id.worktree {
 		t.Fatalf("complete=%v ident=%+v, want a remembered plain copy", complete, id)
+	}
+}
+
+// The list carries HeadOnRemote for linked worktrees only: a worktree whose commit a remote
+// has reads pushed, one past it does not, and a base clone is never marked.
+func TestRepoListMarksPushedWorktrees(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	app := filepath.Join(ReposRoot(), "app")
+	if err := os.MkdirAll(app, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, app, "init", "-b", "main")
+	writeFile(t, filepath.Join(app, "a.txt"), "a\n")
+	mustGit(t, app, "add", ".")
+	mustGit(t, app, "commit", "-m", "first")
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	mustGit(t, app, "init", "--bare", bare)
+	mustGit(t, app, "remote", "add", "origin", bare)
+	mustGit(t, app, "push", "-u", "origin", "main")
+	pushed := filepath.Join(ReposRoot(), "app@pushed")
+	mustGit(t, app, "worktree", "add", "-b", "temp/pushed", pushed)
+	local := filepath.Join(ReposRoot(), "app@local")
+	mustGit(t, app, "worktree", "add", "-b", "temp/local", local)
+	writeFile(t, filepath.Join(local, "b.txt"), "b\n")
+	mustGit(t, local, "add", ".")
+	mustGit(t, local, "commit", "-m", "local only")
+	repoList := []Repo{{Name: "app", Path: app}, {Name: "app@pushed", Path: pushed}, {Name: "app@local", Path: local}}
+	fillGitFacts(&repoCache{entries: map[string]*copyEntry{}, sem: make(chan struct{}, 2), max: 16}, repoList, []int{0, 1, 2}, globalConfigPaths())
+	for i, want := range []bool{false, true, false} {
+		if repoList[i].Pushed != want {
+			t.Errorf("%s: pushed=%v, want %v", repoList[i].Name, repoList[i].Pushed, want)
+		}
 	}
 }
 

@@ -19,6 +19,9 @@ import (
 //
 //	branch, unborn, ahead, behind  git status --branch: HEAD, the current branch's ref, its
 //	                               upstream ref, packed-refs, config      -> refsFP; maxStatusAge
+//	pushed (linked worktrees)      for-each-ref --contains HEAD over refs/remotes, kept with
+//	                               the status: refsFP covers HEAD; a fetch or prune that moves
+//	                               another remote ref is seen within maxStatusAge
 //	dirty                          git status: the INDEX and the TREE      -> refsFP (index) and
 //	                               maxStatusAge, because a file edited in the tree changes no
 //	                               git metadata at all
@@ -497,6 +500,9 @@ func (c *repoCache) inspect(dir string, global gitGlobals) (RepoStatus, repoIden
 	if !statusOK || !e.status.fresh(statusFP, maxStatusAge) {
 		release := c.gitSlot()
 		st, err := gitStatusEnv(dir, global.statusEnv)
+		if err == nil && e.ident.val.worktree {
+			st.OnRemote = headOnRemoteEnv(dir, global.statusEnv)
+		}
 		release()
 		if statusOK && err == nil && global.snapshotCurrent() {
 			e.status.set(statusFP, st)
@@ -669,6 +675,7 @@ func fillGitFacts(c *repoCache, repos []Repo, idx []int, global gitGlobals) {
 		st, id := c.inspect(dir, global)
 		repos[i].WorkingCopyID = WorkingCopyID(dir)
 		repos[i].Branch, repos[i].Dirty, repos[i].Ahead, repos[i].Behind, repos[i].Unborn = st.Branch, st.Dirty, st.Ahead, st.Behind, st.Unborn
+		repos[i].Pushed = id.worktree && st.OnRemote
 		repos[i].Provider, repos[i].Remote, repos[i].RemotePath = id.provider, id.host, id.remotePath
 		if id.worktree {
 			repos[i].Worktree, repos[i].Parent, repos[i].CreatedAt = true, id.parent, id.createdAt

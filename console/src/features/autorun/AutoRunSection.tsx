@@ -391,9 +391,9 @@ function Category({
   );
 }
 
-/** "Clear finished runs": after one confirmation, offers the worktrees of merged runs to the delete
- *  dialog at once (its own confirmation) and archives, in the background, the stopped sessions of
- *  ended runs that live outside those copies. */
+/** "Clear finished runs": after one confirmation, offers the worktrees the ended runs created to the
+ *  delete dialog at once (its own confirmation) and archives, in the background, the stopped
+ *  sessions of ended runs that live outside those copies. */
 /** Runs archived at the same time by "Clear finished runs" (sessions of one run stay sequential). */
 const CLEAR_PARALLEL = 3;
 
@@ -401,18 +401,22 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
   const tr = useT();
   const sessions = useSessionsStore((s) => s.sessions);
   const repos = useReposStore((s) => s.repos);
+  const reposLoaded = useReposStore((s) => s.loaded);
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
-  const [del, setDel] = useState<RepoTreeNode[] | null>(null);
+  const [del, setDel] = useState<{ nodes: RepoTreeNode[]; holds: Map<string, string[]> } | null>(null);
   const [busy, setBusy] = useState(false);
   const runsRef = useRef(runs);
   runsRef.current = runs;
   // Read at the moment of use: a member can start a session in a candidate copy while the
   // confirmation is open or the archive runs, and that session must not be swept along.
-  const latest = () => planClearFinished(runsRef.current, useSessionsStore.getState().sessions, useReposStore.getState().repos);
+  const latest = () => {
+    const r = useReposStore.getState();
+    return planClearFinished(runsRef.current, useSessionsStore.getState().sessions, r.repos, r.loaded);
+  };
   const nothing = useMemo(() => {
-    const p = planClearFinished(runs, sessions, repos);
+    const p = planClearFinished(runs, sessions, repos, reposLoaded);
     return p.archive.length === 0 && p.nodes.length === 0;
-  }, [runs, sessions, repos]);
+  }, [runs, sessions, repos, reposLoaded]);
   const click = async () => {
     if (busy) return;
     if (latest().archive.length > 0) {
@@ -425,7 +429,7 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
       // The dialog opens at once on the nodes the plan takes; the sessions inside those copies are
       // archived by the dialog per row, the rest here in the background.
       const plan = latest();
-      if (plan.nodes.length > 0) setDel(plan.nodes);
+      if (plan.nodes.length > 0) setDel({ nodes: plan.nodes, holds: plan.holds });
       setBusy(true);
       let archived = 0;
       let failed = 0;
@@ -464,14 +468,14 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
       if (archived > 0 && failed === 0) toast(tr("autorun.cleared", { count: archived }), { kind: "success" });
       return;
     }
-    const nodes = latest().nodes;
-    if (nodes.length > 0) setDel(nodes);
+    const { nodes, holds } = latest();
+    if (nodes.length > 0) setDel({ nodes, holds });
   };
   return (
     <>
       <IconButton icon={busy ? "loading" : "clear-all"} spin={busy} className="autorun-clear" label={tr("autorun.clear")} disabled={nothing || busy} onClick={() => void click()} />
       {del && (
-        <DeleteCopyModal nodes={del} onClose={() => setDel(null)} onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })} />
+        <DeleteCopyModal nodes={del.nodes} holds={del.holds} onClose={() => setDel(null)} onDeleted={(count) => toast(tr("rp.del.done", { count }), { kind: "success" })} />
       )}
     </>
   );

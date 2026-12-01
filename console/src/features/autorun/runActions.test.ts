@@ -87,6 +87,15 @@ describe("runWorktreeNode", () => {
     ];
     expect(runWorktreeNode(buildRuns(sessions, new Map())[0], repos, sessions)).toBeNull();
   });
+
+  it("does not offer a worktree a member's session joined after the run made it", () => {
+    const sessions = [
+      sess("r", { origin: "queue", alive: false, repo: "base@wip-a", createdAt: "2026-11-01T00:00:00Z" }),
+      sess("mine", { origin: "user", alive: false, repo: "base@wip-a", createdAt: "2026-11-02T00:00:00Z" }),
+    ];
+    const rec: Repo[] = [{ name: "base" }, { name: "base@wip-a", worktree: true, parent: "base", createdBy: "r" }];
+    for (const rp of [repos, rec]) expect(runWorktreeNode(buildRuns(sessions, new Map())[0], rp, sessions)).toBeNull();
+  });
 });
 
 describe("a worktree whose creator the Agent recorded", () => {
@@ -138,12 +147,13 @@ describe("planClearFinished", () => {
   ];
   const runs = runsOf(sessions, ["r1", "r2", "r3"]);
 
-  it("offers the merged worktrees only, and archives the rest of the stopped finished sessions", () => {
+  it("offers every finished run's worktree, merged or not, and archives the sessions outside them", () => {
     const p = planClearFinished(runs, sessions, repos);
-    expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+    expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a", "base@wip-b"]);
     expect(p.nodes[0].children).toEqual([]);
-    // r1/k1 go with their worktree; r2 is unmerged; r3's copy holds a session of the member's.
-    expect(p.archive.flat().map((s) => s.name).sort()).toEqual(["r2", "r3"]);
+    // r1/k1 and r2 go with their worktrees, so neither run loses its sessions while its copy
+    // stays; r3's copy holds a session of the member's, so it is not offered.
+    expect(p.archive.flat().map((s) => s.name)).toEqual(["r3"]);
   });
 
   it("never touches a run that has not ended, nor a member's session", () => {
@@ -239,7 +249,9 @@ describe("planClearFinished", () => {
       }
     });
 
-    it("does not offer a dirty tree, unique commits, an unpushed-ahead branch or unknown state", () => {
+    // Archiving the run while its copy stays is what left worktrees no run lists any more: the
+    // copy is offered whatever it holds, and the dialog's grade decides whether it is ticked.
+    it("offers a dirty tree, unique commits, an unpushed-ahead branch or unknown state, and archives nothing of the run", () => {
       for (const extra of [
         { dirty: true, integration: integ("same") },
         { integration: integ("unmerged", 2) },
@@ -248,15 +260,78 @@ describe("planClearFinished", () => {
         { integration: undefined },
       ] as Partial<Repo>[]) {
         const p = plan(wt(extra));
-        expect(p.nodes).toEqual([]);
-        expect(p.archive.flat().map((s) => s.name)).toEqual(["r"]);
+        expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+        expect(p.archive).toEqual([]);
       }
     });
 
-    it("leaves a run whose PR is open or closed to its own rule", () => {
-      for (const state of ["open", "closed"] as const) {
+    it("offers the worktree of a run whose PR is open, closed or merged", () => {
+      for (const state of ["open", "closed", "merged"] as const) {
         const withPr = tree.map((s) => ({ ...s, pr: { number: 3, state, url: "u" } }));
-        expect(planClearFinished(runsOf(withPr, ["r"]), withPr, wt({ integration: integ("same") })).nodes).toEqual([]);
+        const p = planClearFinished(runsOf(withPr, ["r"]), withPr, wt({ integration: integ("unmerged", 5) }));
+        expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+        expect(p.archive).toEqual([]);
+      }
+    });
+
+    // A reviewer the run started in a worktree of its own: archiving it while the root's copy
+    // is offered would leave that worktree with no session and no run.
+    it("offers a worktree a session of the run created for itself, together with the root's", () => {
+      const t = [...tree, sess("rv", { origin: "session", originSession: "r", alive: false, repo: "base@wip-b", createdAt: "2026-11-02T00:00:00Z" })];
+      const rp = [...wt({ integration: integ("unmerged", 4) }), { name: "base@wip-b", worktree: true, parent: "base", createdBy: "rv" }];
+      const p = planClearFinished(runsOf(t, ["r"]), t, rp);
+      expect(p.nodes.map((n) => n.repo.name).sort()).toEqual(["base@wip-a", "base@wip-b"]);
+      expect(p.archive).toEqual([]);
+      // The child's copy without the Agent's record is not guessed at: it stays, with its
+      // session, and so does the root (the root's copy cannot go while its reviewer stays).
+      const guess = planClearFinished(runsOf(t, ["r"]), t, [...wt({}), { name: "base@wip-b", worktree: true, parent: "base" }]);
+      expect(guess.nodes).toEqual([]);
+      expect(guess.archive).toEqual([]);
+    });
+
+    it("makes the root's copy wait for a reviewer's copy that needs review", () => {
+      const t = [...tree, sess("rv", { origin: "session", originSession: "r", alive: false, repo: "base@wip-b", createdAt: "2026-11-02T00:00:00Z" })];
+      const rp = [...wt({ integration: integ("unmerged", 4) }), { name: "base@wip-b", worktree: true, parent: "base", createdBy: "rv", dirty: true }];
+      const p = planClearFinished(runsOf(t, ["r"]), t, rp);
+      expect([...p.holds]).toEqual([["base@wip-a", ["base@wip-b"]]]);
+    });
+
+    // The reviewer's copy can go while the root stays in a base clone or home: archiving a
+    // descendant leaves its ancestor listed, and the next clear takes the root.
+    it("offers a reviewer's copy while the root lives outside any worktree", () => {
+      for (const where of [{ repo: "base" }, { repo: undefined, dir: "/home/dev", place: { kind: "home" as const } }]) {
+        const t = [
+          sess("r", { origin: "queue", alive: false, createdAt: "2026-11-01T00:00:00Z", ...where }),
+          sess("rv", { origin: "session", originSession: "r", alive: false, repo: "base@wip-b", createdAt: "2026-11-02T00:00:00Z" }),
+        ];
+        const rp: Repo[] = [{ name: "base" }, { name: "base@wip-b", worktree: true, parent: "base", createdBy: "rv" }];
+        const p = planClearFinished(runsOf(t, ["r"]), t, rp);
+        expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-b"]);
+        expect(p.archive).toEqual([]);
+        expect(p.holds.size).toBe(0);
+      }
+    });
+
+    // A handoff the member opened records the run's session as its origin, but is no part of the
+    // run: it must not keep the run's copy from being offered.
+    it("offers the copy while a member's handoff from the run goes on elsewhere", () => {
+      const t = [...tree, sess("h", { origin: "user", originSession: "r", alive: false, repo: "base", createdAt: "2026-11-02T00:00:00Z" })];
+      const p = planClearFinished(runsOf(t, ["r"]), t, wt({ integration: integ("unmerged", 2) }));
+      expect(p.nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+    });
+
+    it("plans nothing before the repository list has loaded, place or no place", () => {
+      const p = planClearFinished(runsOf(tree, ["r"]), tree, [], false);
+      expect(p.nodes).toEqual([]);
+      expect(p.archive).toEqual([]);
+    });
+
+    it("archives nothing in a worktree the repository list does not know yet", () => {
+      const inWt = tree.map((s) => ({ ...s, place: { kind: "worktree" as const, id: "base@wip-a", parent: "base" } }));
+      for (const rp of [[], [{ name: "base" }]] as Repo[][]) {
+        const p = planClearFinished(runsOf(inWt, ["r"]), inWt, rp);
+        expect(p.nodes).toEqual([]);
+        expect(p.archive).toEqual([]);
       }
     });
 
@@ -286,9 +361,10 @@ describe("planClearFinished", () => {
     expect(ancestorNames("g", tree)).toEqual(["c", "r"]);
   });
 
-  it("offers several merged worktrees as siblings, none nested under another", () => {
-    const more = [...sessions.filter((s) => s.name !== "mine"), ];
+  it("offers several worktrees as siblings, none nested under another", () => {
+    const more = sessions.filter((s) => s.name !== "mine");
     const p = planClearFinished(runsOf(more, ["r1", "r2", "r3"]), more, repos);
-    expect(p.nodes.map((n) => n.repo.name).sort()).toEqual(["base@wip-a", "base@wip-c"]);
+    expect(p.nodes.map((n) => n.repo.name).sort()).toEqual(["base@wip-a", "base@wip-b", "base@wip-c"]);
+    expect(p.nodes.every((n) => n.children.length === 0)).toBe(true);
   });
 });

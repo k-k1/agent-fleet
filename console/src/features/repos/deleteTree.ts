@@ -18,8 +18,9 @@ import { childNodes, sessionsActedOnInFolder, type RepoTreeNode } from "../../li
 import { agentOf } from "../../agents/registry.ts";
 
 /**
- * safe    — nothing is lost by removing it: merged into the parent, clean, nobody working in it.
- * review  — removable, but something goes with it (uncommitted, unpushed, or not in the parent).
+ * safe    — nothing is lost by removing it: clean, nobody working in it, and its commits are in the
+ *           parent or on a remote.
+ * review  — removable, but something goes with it (uncommitted, unpushed, or kept nowhere else).
  * blocked — the Agent will refuse it (a lock, a live session), and no force flag gets past that.
  */
 export type CopyGrade = "safe" | "review" | "blocked";
@@ -75,14 +76,23 @@ type Graded = Pick<CopyPlan, "grade" | "whyKey" | "whyCount">;
 
 /** What deleting this copy would COST, sessions aside — most immediate first: work never
  *  committed cannot be recovered from anywhere, commits the parent does not have are
- *  recoverable only by reflog, and unpushed commits at least exist in the parent's history. */
+ *  recoverable only by reflog, and unpushed commits at least exist in the parent's history.
+ *
+ *  Commits a remote has (`pushed`) are not lost with the folder either. A squash-merged branch
+ *  never enters the parent's history, so without this every finished run's worktree would ask
+ *  for review, and a hundred of them is a hundred ticks nobody gives. A merged PR alone is no
+ *  evidence: the branch can have moved past the PR's head. */
 function gradeWork(r: Repo): Graded {
   if (r.dirty) return { grade: "review", whyKey: "rp.del.why_dirty", whyCount: 0 };
   const rel = r.integration?.relation;
+  const ahead = r.ahead || 0;
+  if (rel !== "same" && rel !== "contained" && ahead === 0 && r.pushed) {
+    return { grade: "safe", whyKey: "rp.del.why_pushed", whyCount: 0 };
+  }
   if (rel === "unmerged" || rel === "diverged") {
     return { grade: "review", whyKey: "rp.del.why_unmerged", whyCount: r.integration?.worktreeUnique || 0 };
   }
-  if ((r.ahead || 0) > 0) return { grade: "review", whyKey: "rp.del.why_unpushed", whyCount: r.ahead || 0 };
+  if (ahead > 0) return { grade: "review", whyKey: "rp.del.why_unpushed", whyCount: ahead };
   // "unknown" is not "fine": it is the answer when the comparison could not be made at all.
   // A worktree listed without a comparison is one whose parent the Agent could not confirm
   // (a main copy outside ~/repos, a bare or separate git dir): what it holds beyond its own
@@ -265,6 +275,63 @@ export async function runPool<T>(items: T[], limit: number, fn: (item: T) => Pro
     while (next < items.length) await fn(items[next++]);
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+}
+
+/** Rows that must not go because a row they depend on stays: `holds` maps a copy to the copies
+ *  that have to go with it (Clear finished runs: the copies holding sessions a run started from
+ *  this one). Deleting the copy archives its sessions, and a session archived while one it started
+ *  stays in a kept copy leaves that one unreachable from its run. A dependency stays when it is
+ *  not selected, blocked, or itself held, so this runs to a fixpoint. Copies that depend on each
+ *  other (a session started into a copy it was itself started from) have no order that keeps the
+ *  rule, so they are held outright. Depends on the SELECTION. */
+export function heldByDependents(
+  plans: CopyPlan[],
+  selected: ReadonlySet<string>,
+  holds: ReadonlyMap<string, readonly string[]>,
+  withStop = false,
+): Set<string> {
+  const byName = new Map(plans.map((p) => [p.repo.name, p]));
+  const goes = (name: string) => {
+    const p = byName.get(name);
+    return !!p && selected.has(name) && effectiveGrade(p, withStop) !== "blocked";
+  };
+  const held = new Set<string>();
+  const reaches = (from: string, to: string, seen: Set<string>): boolean =>
+    (holds.get(from) ?? []).some((d) => d === to || (!seen.has(d) && (seen.add(d), reaches(d, to, seen))));
+  for (const name of holds.keys()) if (goes(name) && reaches(name, name, new Set())) held.add(name);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const [name, deps] of holds) {
+      if (held.has(name) || !goes(name)) continue;
+      if (deps.some((d) => !goes(d) || held.has(d))) {
+        held.add(name);
+        changed = true;
+      }
+    }
+  }
+  return held;
+}
+
+/** `order` cut into levels by `holds`: a copy comes after every copy it depends on, so its delete
+ *  can check that they went first. Rows outside `holds` are level 0. */
+export function holdLevels(order: CopyPlan[], holds: ReadonlyMap<string, readonly string[]>): CopyPlan[][] {
+  const level = new Map<string, number>();
+  const of = (name: string, seen: Set<string>): number => {
+    const known = level.get(name);
+    if (known !== undefined) return known;
+    if (seen.has(name)) return 0;
+    seen.add(name);
+    const deps = holds.get(name) ?? [];
+    const l = deps.length === 0 ? 0 : 1 + Math.max(...deps.map((d) => of(d, seen)));
+    level.set(name, l);
+    return l;
+  };
+  const out: CopyPlan[][] = [];
+  for (const p of order) {
+    const l = of(p.repo.name, new Set());
+    (out[l] ??= []).push(p);
+  }
+  return out.filter((rows) => rows.length > 0);
 }
 
 /** A base clone cannot go while any linked worktree of it survives — the Agent answers

@@ -70,6 +70,7 @@ type Repo struct {
 	Dirty         bool   `json:"dirty"`
 	Ahead         int    `json:"ahead"`
 	Behind        int    `json:"behind"`
+	Pushed        bool   `json:"pushed,omitempty"`   // linked worktrees: HeadOnRemote
 	Provider      string `json:"provider,omitempty"` // origin host slug: github/bitbucket/gitlab, or the bare host
 	Remote        string `json:"remote,omitempty"`   // origin host (for a tooltip); no path/token
 	// RemotePath is the repository's path on that host ("owner/name"), credentials stripped
@@ -533,6 +534,21 @@ type RepoStatus struct {
 	Staged    int  `json:"staged"`
 	Unstaged  int  `json:"unstaged"`
 	Untracked int  `json:"untracked"`
+	// OnRemote is HeadOnRemote, filled only by the repository list for linked worktrees (the
+	// list caches it with the status); GitStatus leaves it false.
+	OnRemote bool `json:"-"`
+}
+
+// HeadOnRemote reports whether the commit checked out in dir is reachable from a remote-
+// tracking ref, i.e. a fetch saw it on a remote. Ahead 0 cannot say that: a branch with no
+// upstream, one tracking a local branch (branch.<b>.remote = "."), and a detached HEAD all
+// read 0. Any error answers false: this is the evidence that deleting the copy loses no
+// commit, so when in doubt it is absent.
+func HeadOnRemote(dir string) bool { return headOnRemoteEnv(dir, nil) }
+
+func headOnRemoteEnv(dir string, env []string) bool {
+	out, err := runEnv(dir, env, "for-each-ref", "--count=1", "--contains=HEAD", "--format=%(refname)", "refs/remotes/")
+	return err == nil && strings.TrimSpace(out) != ""
 }
 
 // GitStatus parses `git status --porcelain=v2 --branch` into a RepoStatus.

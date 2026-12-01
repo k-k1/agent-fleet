@@ -34,6 +34,8 @@ import {
   defaultSelection,
   deleteOrder,
   deleteWaves,
+  heldByDependents,
+  holdLevels,
   runPool,
   DELETE_CONCURRENCY,
   baseBlockedByWorktrees,
@@ -71,6 +73,8 @@ interface DeleteCopyModalProps {
   /** Unrelated copies offered together (Clear finished runs): each is planned at depth 0, none is
    *  the parent of another. Takes precedence over `node`. */
   nodes?: RepoTreeNode[];
+  /** Copies that must go with a copy, or it stays (heldByDependents). */
+  holds?: ReadonlyMap<string, readonly string[]>;
   onClose: () => void;
   /** Fired only when the run cleared EVERY selected row and the dialog closes itself —
    *  that is the one moment the outcome is not readable on screen, so it is the one that
@@ -78,7 +82,7 @@ interface DeleteCopyModalProps {
   onDeleted?: (count: number) => void;
 }
 
-export function DeleteCopyModal({ node, nodes, onClose, onDeleted }: DeleteCopyModalProps) {
+export function DeleteCopyModal({ node, nodes, holds, onClose, onDeleted }: DeleteCopyModalProps) {
   const tr = useT();
   const sessions = useSessionsStore((s) => s.sessions);
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
@@ -99,12 +103,16 @@ export function DeleteCopyModal({ node, nodes, onClose, onDeleted }: DeleteCopyM
   // The base clone's block depends on what is ticked right now, so it is recomputed here
   // rather than being part of the grade.
   const rootHeld = baseBlockedByWorktrees(plans, selected, withStop);
+  const noHolds = useMemo(() => new Map<string, readonly string[]>(), []);
+  const deps = holds ?? noHolds;
+  const held = useMemo(() => heldByDependents(plans, selected, deps, withStop), [plans, selected, deps, withStop]);
   const effective = useMemo(() => {
-    if (!rootHeld) return selected;
+    if (!rootHeld && held.size === 0) return selected;
     const next = new Set(selected);
-    next.delete(plans[0].repo.name);
+    if (rootHeld) next.delete(plans[0].repo.name);
+    for (const n of held) next.delete(n);
     return next;
-  }, [rootHeld, selected, plans]);
+  }, [rootHeld, held, selected, plans]);
   const sum = summarize(plans, effective, withBranches, withStop);
   // Live sessions this plan could stop, and so whether the tick is worth offering at all.
   // Counted over the whole plan rather than the selection: the tick is what MAKES those rows
@@ -194,6 +202,12 @@ export function DeleteCopyModal({ node, nodes, onClose, onDeleted }: DeleteCopyM
         return r;
       };
       const doRow = async (p: CopyPlan) => {
+        // A copy waits for the ones it depends on (holdLevels runs them first); if one of them
+        // did not go, deleting this one would strand the sessions left in it.
+        if ((deps.get(p.repo.name) ?? []).some((d) => !out.get(d)?.ok)) {
+          out.set(p.repo.name, { ok: false, note: tr("rp.del.why_dependents_kept") });
+          return;
+        }
         const sessErr = await clearSessions(p);
         if (sessErr) {
           out.set(p.repo.name, { ok: false, note: tr("rp.del.kept_sessions_failed", { err: sessErr }) });
@@ -213,7 +227,9 @@ export function DeleteCopyModal({ node, nodes, onClose, onDeleted }: DeleteCopyM
         deleted += 1;
         out.set(p.repo.name, { ok: true, note: tr("rp.del.row_done") + (await branchInTurn(p)) });
       };
-      for (const wave of deleteWaves(order)) await runPool(wave, DELETE_CONCURRENCY, doRow);
+      for (const level of holdLevels(order, deps)) {
+        for (const wave of deleteWaves(level)) await runPool(wave, DELETE_CONCURRENCY, doRow);
+      }
     } finally {
       setBusy(false);
       setResults(out);
@@ -230,9 +246,10 @@ export function DeleteCopyModal({ node, nodes, onClose, onDeleted }: DeleteCopyM
   };
 
   const gradeOf = (p: CopyPlan) =>
-    p.repo.name === plans[0].repo.name && rootHeld ? "blocked" : effectiveGrade(p, withStop);
+    (p.repo.name === plans[0].repo.name && rootHeld) || held.has(p.repo.name) ? "blocked" : effectiveGrade(p, withStop);
   const whyOf = (p: CopyPlan): { key: MsgKey | ""; count: number } => {
     if (p.repo.name === plans[0].repo.name && rootHeld) return { key: "rp.del.why_base_has_wt", count: 0 };
+    if (held.has(p.repo.name)) return { key: "rp.del.why_dependents_kept", count: 0 };
     // With the tick on, a row that was blocked by its sessions says what will happen to them
     // instead — unless it also takes work with it, which outranks the sessions as the thing
     // the user has to weigh (the stop is already counted in the footer either way).
