@@ -3,24 +3,19 @@
 // the member learns it only from the first reply. The line must name what is saved, say nothing
 // once a choice in the dialog or the "remember" setting (this tab's and the Agent's) overrides it,
 // never show an answer to an earlier question while a newer one is pending, and warn about a saved
-// model only from what it is (excluded here) or from the Agent's catalog verdict.
+// model excluded in Settings, which a Default launch still runs.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 let saved: unknown;
-// The Agent's ?check=1 verdict for the saved model; null = it could not read the catalog.
-let verdict: { listed: boolean; retiring: boolean } | null = null;
 // A gate the next launch-defaults read waits on, for the pending-answer cases.
 let gate: Promise<void> | null = null;
-// The model the ?check=1 read finds in the file, when it changed after the first read.
-let checkedModel: string | null = null;
 const api = vi.fn(async (path: string) => {
   if (path.startsWith("api/codex/launch-defaults")) {
     if (gate) await gate;
     if (saved instanceof Error) throw saved;
-    if (!path.includes("check=1") || !verdict || typeof saved !== "object") return saved;
-    return { ...saved, ...(checkedModel ? { model: checkedModel } : {}), ...verdict };
+    return saved;
   }
   return {};
 });
@@ -71,9 +66,7 @@ beforeEach(() => {
   root = createRoot(host);
   setSettings({ codexRememberDefaults: true, hiddenModels: {} });
   saved = { model: "gpt-5.6-luna", effort: "high", remembered: true };
-  verdict = { listed: true, retiring: false };
   gate = null;
-  checkedModel = null;
   prefsSaved = () => Promise.resolve(true);
   api.mockClear();
 });
@@ -91,10 +84,9 @@ describe("CodexSavedDefaultHint", () => {
     expect((await show("", "low")).text).toBe(t("launch.codex_saved_model", { model: "gpt-5.6-luna" }) + " " + settingsLink());
   });
 
-  it("names a saved reasoning level alone, without asking for a catalog verdict", async () => {
+  it("names a saved reasoning level alone when no model is saved", async () => {
     saved = { model: "", effort: "high", remembered: true };
     expect(await show("", "")).toEqual({ text: t("launch.codex_saved_effort", { effort: "high" }) + " " + settingsLink(), warn: false });
-    expect(api.mock.calls.some(([p]) => p.includes("check=1"))).toBe(false);
   });
 
   it.each([
@@ -136,36 +128,6 @@ describe("CodexSavedDefaultHint", () => {
     g.open();
     await flush();
     expect(read().text).toBe(t("launch.codex_saved_model", { model: "gpt-6.2-sol" }) + " " + settingsLink());
-  });
-
-  it("warns when the Agent's catalog read does not list the saved model", async () => {
-    saved = { model: "gpt-0-gone", effort: "", remembered: true };
-    verdict = { listed: false, retiring: false };
-    expect(await show("", "")).toEqual({
-      text: t("launch.codex_saved_model", { model: "gpt-0-gone" }) + " " + t("launch.codex_saved_unlisted") + " " + settingsLink(),
-      warn: true,
-    });
-  });
-
-  it("warns when the Agent's catalog read marks the saved model retiring", async () => {
-    verdict = { listed: true, retiring: true };
-    const r = await show("", "");
-    expect(r.warn).toBe(true);
-    expect(r.text).toContain(t("launch.codex_saved_retiring"));
-  });
-
-  it("does not warn when the Agent could not read its catalog", async () => {
-    saved = { model: "gpt-0-gone", effort: "", remembered: true };
-    verdict = null;
-    expect((await show("", "")).warn).toBe(false);
-  });
-
-  it("ignores a verdict about another model than the one shown", async () => {
-    // The file changed between the two reads: the verdict answers for a model not on screen.
-    checkedModel = "gpt-0-other";
-    verdict = { listed: false, retiring: true };
-    expect(await show("", "")).toEqual({ text: lunaLine(), warn: false });
-    expect(api.mock.calls.some(([p]) => p.includes("check=1"))).toBe(true);
   });
 
   it("warns when the saved model is excluded in Settings, and stops once it is not", async () => {

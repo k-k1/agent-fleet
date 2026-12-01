@@ -12,18 +12,12 @@ export interface SavedLaunchDefaults {
   effort: string;
   /** The Agent's saved "remember" preference, which decides whether a launch clears the values. */
   remembered: boolean;
-  /** With ?check=1 only, from a catalog read made for that request; absent when nothing is known. */
-  listed?: boolean;
-  retiring?: boolean;
 }
 
 function parseSaved(d: unknown): SavedLaunchDefaults | null {
   const r = d as Partial<Record<keyof SavedLaunchDefaults, unknown>> | null;
   if (!r || typeof r.model !== "string" || typeof r.effort !== "string" || typeof r.remembered !== "boolean") return null;
-  const out: SavedLaunchDefaults = { model: r.model, effort: r.effort, remembered: r.remembered };
-  if (typeof r.listed === "boolean") out.listed = r.listed;
-  if (typeof r.retiring === "boolean") out.retiring = r.retiring;
-  return out;
+  return { model: r.model, effort: r.effort, remembered: r.remembered };
 }
 
 // Whose Agent answers: an answer is shown only to the tenant and user it was asked for.
@@ -53,10 +47,9 @@ function useChangeCount(v: unknown): number {
 /** useAnswer runs `ask` for one question and returns its answer only while that question is still
  *  the current one: `key` names everything the answer depends on, so a new key shows nothing until
  *  its own answer lands, and a late answer for an earlier key is never shown. */
-function useAnswer<T>(key: string | null, ask: () => Promise<T>): T | null {
+function useAnswer<T>(key: string, ask: () => Promise<T>): T | null {
   const [held, setHeld] = useState<{ key: string; value: T } | null>(null);
   useEffect(() => {
-    if (key === null) return;
     let alive = true;
     void ask().then((value) => alive && setHeld({ key, value }));
     return () => {
@@ -64,7 +57,7 @@ function useAnswer<T>(key: string | null, ask: () => Promise<T>): T | null {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- key names every input of ask
   }, [key]);
-  return key !== null && held?.key === key ? held.value : null;
+  return held?.key === key ? held.value : null;
 }
 
 interface Props {
@@ -81,11 +74,9 @@ interface Props {
  *  without this line the first reply is where a member learns the session runs an older pin. The
  *  wording stops short of "will run": a trusted project's or a profile's own setting wins over the
  *  user layer, and only the user layer is read. Mount it only for a kind with savedLaunchDefaults.
- *
- *  Two reads: the saved values (a file read, shown at once), then for a saved model a catalog
- *  verdict the Agent makes from a read of its own (?check=1, about 2 s). The Console's own model
- *  list is cached for the whole load and the Agent's for a minute, and a model saved from a
- *  Terminal can be newer than either. */
+ *  It does not judge whether the catalog still lists the model: the Console's list is cached for
+ *  the whole load and the Agent's for a minute, and a pin saved from a Terminal can be newer than
+ *  either. */
 export function CodexSavedDefaultHint({ kind, model, effort }: Props) {
   const tr = useT();
   const { codexRememberDefaults } = useSettings();
@@ -104,11 +95,6 @@ export function CodexSavedDefaultHint({ kind, model, effort }: Props) {
   const pinned = applies ? saved.model : "";
   const pinnedEffort = applies && effort === "" ? saved.effort : "";
   const hidden = useHiddenModel(kind, pinned);
-  const checked = useAnswer(pinned ? `${kind}\n${asker}\n${pinned}\n${tick}` : null, async () =>
-    parseSaved(await api(`api/${kind}/launch-defaults?check=1`).catch(() => null)),
-  );
-  // A verdict about another model (the file changed between the two reads) says nothing here.
-  const verdict = checked?.model === pinned ? checked : null;
   if (!pinned && !pinnedEffort) return null;
 
   const text = pinned
@@ -116,15 +102,8 @@ export function CodexSavedDefaultHint({ kind, model, effort }: Props) {
       ? tr("launch.codex_saved_model_effort", { model: pinned, effort: pinnedEffort })
       : tr("launch.codex_saved_model", { model: pinned })
     : tr("launch.codex_saved_effort", { effort: pinnedEffort });
-  const warning = !pinned
-    ? ""
-    : hidden
-      ? tr("launch.codex_saved_hidden")
-      : verdict?.listed === false
-        ? tr("launch.codex_saved_unlisted")
-        : verdict?.retiring
-          ? tr("launch.codex_saved_retiring")
-          : "";
+  // An excluded model is refused only when named at launch; left on Default it still runs.
+  const warning = pinned && hidden ? tr("launch.codex_saved_hidden") : "";
   return (
     <span className={"ui-field-hint" + (warning ? " ui-field-hint--warn" : "")} role="status">
       {text}

@@ -174,35 +174,19 @@ func SavedLaunchDefaults() (model, effort string, err error) {
 // first reply revealing it. Remembered is the saved preference; when false the next fresh launch
 // clears both keys first (prepareFreshLaunch). The values are reported either way: the Console
 // decides with its own current setting, which its debounced save may not have delivered yet.
-//
-// Listed and Retiring answer ?check=1 for a saved model, from a catalog read made for this
-// request (CatalogVerdict). They are absent without the check, without a model, and when that
-// read could not be made: then nothing is known about the model.
 type launchDefaultsBody struct {
 	Model      string `json:"model"`
 	Effort     string `json:"effort"`
 	Remembered bool   `json:"remembered"`
-	Listed     *bool  `json:"listed,omitempty"`
-	Retiring   *bool  `json:"retiring,omitempty"`
 }
 
-// catalogVerdict is CatalogVerdict, swappable so a handler test needs no codex binary.
-var catalogVerdict = CatalogVerdict
-
 // HandleLaunchDefaultsGet answers GET /codex/launch-defaults. It reads the file on every call: a
-// Terminal model picker can save a new choice at any moment, and the read is a few KB. The
-// catalog check spawns the CLI (about 2 s), so it runs only when asked for.
-func HandleLaunchDefaultsGet(w http.ResponseWriter, r *http.Request) {
+// Terminal model picker can save a new choice at any moment, and the read is a few KB.
+func HandleLaunchDefaultsGet(w http.ResponseWriter, _ *http.Request) {
 	model, effort, err := SavedLaunchDefaults()
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", err.Error())
 		return
 	}
-	body := launchDefaultsBody{Model: model, Effort: effort, Remembered: RememberLaunchDefaults()}
-	if model != "" && r.URL.Query().Get("check") == "1" {
-		if listed, retiring, ok := catalogVerdict(model); ok {
-			body.Listed, body.Retiring = &listed, &retiring
-		}
-	}
-	httpx.WriteJSON(w, http.StatusOK, body)
+	httpx.WriteJSON(w, http.StatusOK, launchDefaultsBody{Model: model, Effort: effort, Remembered: RememberLaunchDefaults()})
 }

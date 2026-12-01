@@ -55,7 +55,7 @@ Press "**Connect with an API key**", paste your OpenAI API key and connect.
 - **Auto-resume** applies to Managed Codex sessions. Archiving the session cancels a booked resume, and restoring it does not book again
 - With the **nudge** on, following it may switch you to a lighter model. Turn it off if you do not want the model to change
 - With **remember** off, the change also affects Terminal launches that share the user configuration. Project and profile settings still apply
-- With **remember** on, a new session left on the default model shows, under the model, the model and reasoning level saved in Codex's user configuration. The session starts with them unless a project or profile sets other values, and a reasoning level chosen at launch replaces the saved one. The line warns when that model is excluded, missing from the model list, or retiring
+- With **remember** on, a new session left on the default model shows, under the model, the model and reasoning level saved in Codex's user configuration. The session starts with them unless a project or profile sets other values, and a reasoning level chosen at launch replaces the saved one. The line warns when that model is one of your models to exclude, which still runs when left on Default
 - **RTK** only asks for rtk through `AGENTS.md`, best effort ([Check prices and usage](usage.md#save-tokens-with-rtk))
 
 ## Good to know

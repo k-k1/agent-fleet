@@ -714,8 +714,6 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "launch.codex_saved_model_effort": "Codex's user configuration has {model} at reasoning level {effort} saved. Left on Default, the session starts with them unless a project or profile sets other values.",
   "launch.codex_saved_effort": "Codex's user configuration has reasoning level {effort} saved. The session starts with it unless a project or profile sets another level.",
   "launch.codex_saved_hidden": "This model is in your models to exclude.",
-  "launch.codex_saved_unlisted": "This model is not in the current model list.",
-  "launch.codex_saved_retiring": "This model is retiring.",
   "launch.codex_saved_settings": "Open Codex settings",
   "launch.strip.model_default": "default model",
   "launch.start_worktree": "Start in a worktree",

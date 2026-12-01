@@ -724,8 +724,6 @@ export const sessions = {
   "launch.codex_saved_model_effort": "Codex のユーザー設定に {model}（推論レベル {effort}）が保存されています。既定のままなら、プロジェクトやプロファイルで別の値を指定していない限り、この値で起動します。",
   "launch.codex_saved_effort": "Codex のユーザー設定に推論レベル {effort} が保存されています。プロジェクトやプロファイルで別の値を指定していない限り、この推論レベルで起動します。",
   "launch.codex_saved_hidden": "このモデルは「使わないモデル」に入っています。",
-  "launch.codex_saved_unlisted": "このモデルは今のモデル一覧にありません。",
-  "launch.codex_saved_retiring": "このモデルは廃止予定です。",
   "launch.codex_saved_settings": "Codex の設定を開く",
   "launch.strip.model_default": "既定のモデル",
   "launch.start_worktree": "worktree で始める",
