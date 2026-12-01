@@ -80,8 +80,8 @@ func (s *SQL) RecordLimitObservations(ctx context.Context, membershipID, kind, e
 		return false, err
 	}
 	defer tx.Rollback()
-	// Lock order, the same on every path: the tenant row (shared), then the (membership, kind)
-	// epoch row. SetLimitBoardEnabled takes the tenant row exclusively, so a switch and a write
+	// Lock order, the same on every path: the tenant row (shared), the membership row (shared),
+	// then the (membership, kind) epoch row. SetLimitBoardEnabled takes the tenant row exclusively, so a switch and a write
 	// never interleave. Every read below runs on tx: on SQLite there is one connection, and a
 	// read on the pool would wait for this very transaction.
 	var tenantID string
@@ -91,6 +91,10 @@ func (s *SQL) RecordLimitObservations(ctx context.Context, membershipID, kind, e
 		}
 		return false, err
 	}
+	// Tenant row (shared), then the membership row (shared), then the epoch row: the order of the
+	// MCP OAuth grant and PAT issue, of a tenant delete, and of the memo transactions that
+	// switch on the tenant (MemoTxSwitch). A delete that committed while this waited leaves no
+	// row, and nothing is written.
 	sw, err := s.lockLimitSwitch(ctx, tx, tenantID, false)
 	if errors.Is(err, errLimitTenantGone) {
 		return false, nil
@@ -98,17 +102,13 @@ func (s *SQL) RecordLimitObservations(ctx context.Context, membershipID, kind, e
 	if err != nil {
 		return false, err
 	}
-	if s.afterLimitTenantLock != nil {
-		s.afterLimitTenantLock()
-	}
-	// The membership is locked shared after the tenant and before the epoch row: the order a
-	// tenant delete (tenant row first) and a membership delete (membership row first) both keep,
-	// so neither meets this write the other way round. A delete that committed while this waited
-	// leaves no row, and nothing is written.
 	if err := s.lockLimitMembership(ctx, tx, membershipID); errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	} else if err != nil {
 		return false, err
+	}
+	if s.afterLimitTenantLock != nil {
+		s.afterLimitTenantLock()
 	}
 	// The switch is read again here, under the lock: a caller's earlier read of "on" can be
 	// overtaken by an "off" that committed since.

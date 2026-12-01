@@ -155,6 +155,11 @@ type MemoQueueStore interface {
 	// takes back the member's stale send reservations, so f never sees one. f's error
 	// rolls the transaction back and is returned as is.
 	MemoTx(ctx context.Context, membershipID string, f func(MemoTxOps) error) error
+	// MemoTxSwitch is MemoTx for a transaction that calls LockTenantSwitch: on Postgres it takes
+	// the tenant row before the membership row, the order of every other path that holds both
+	// (the limit writes, the MCP OAuth grant, a tenant delete). Taking the tenant after the
+	// membership, as MemoTx followed by LockTenantSwitch does, deadlocks with them.
+	MemoTxSwitch(ctx context.Context, membershipID string, f func(MemoTxOps) error) error
 	MemoDeliveryStore
 	MemoPRSnapshotStore
 	MemoAnswerStore
@@ -256,11 +261,25 @@ type memoQuerier interface {
 }
 
 func (s *SQL) MemoTx(ctx context.Context, membershipID string, f func(MemoTxOps) error) error {
+	return s.runMemoTx(ctx, membershipID, false, f)
+}
+
+func (s *SQL) MemoTxSwitch(ctx context.Context, membershipID string, f func(MemoTxOps) error) error {
+	return s.runMemoTx(ctx, membershipID, true, f)
+}
+
+func (s *SQL) runMemoTx(ctx context.Context, membershipID string, tenantFirst bool, f func(MemoTxOps) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if tenantFirst {
+		if _, err := tx.ExecContext(ctx, `UPDATE tenant SET memo_queues=memo_queues
+			WHERE id=(SELECT tenant_id FROM membership WHERE id=?)`, membershipID); err != nil {
+			return err
+		}
+	}
 	if err := lockMemberships(ctx, tx, []string{membershipID}); err != nil {
 		return err
 	}

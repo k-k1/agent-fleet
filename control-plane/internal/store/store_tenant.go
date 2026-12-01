@@ -286,9 +286,10 @@ func (s *SQL) DeleteTenant(ctx context.Context, tenantID string) error {
 	}
 	defer tx.Rollback()
 	if s.dialect == "postgres" {
-		// The tenant row first, before any child row: a limit write holds it shared and then
-		// takes the membership and limit_epoch rows, so deleting children first and the tenant
-		// last meets it the other way round (40P01).
+		// The tenant row first, before any membership or child row: the order of a limit write
+		// (tenant, membership, epoch), of the MCP OAuth grant and of the memo transactions that
+		// switch on the tenant. Children first and the tenant last meets them the other way
+		// round (40P01).
 		var one int
 		if err := tx.QueryRowContext(ctx, `SELECT 1 FROM tenant WHERE id=? FOR UPDATE`, tenantID).Scan(&one); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err

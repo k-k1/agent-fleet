@@ -834,12 +834,11 @@ func TestLimitWriteVersusTenantAndMembershipDelete(t *testing.T) {
 			}
 		})
 	})
-	t.Run("membership delete while a writer is parked", func(t *testing.T) {
+	t.Run("membership delete waits for a parked writer", func(t *testing.T) {
 		lhPostgres(t, func(t *testing.T, st *SQL) {
 			ctx := context.Background()
 			_, ms := limitMembers(t, st, "alice")
 			m := ms[0].ID
-			lhRecord(t, st, m, "A", g1, lhObs("5h", 5, lhReset, 300, "2026-10-01T09:30:00Z"))
 			if err := st.SetMembershipStatus(ctx, m, "inactive"); err != nil {
 				t.Fatal(err)
 			}
@@ -854,12 +853,19 @@ func TestLimitWriteVersusTenantAndMembershipDelete(t *testing.T) {
 				rec <- ok
 			}()
 			<-entered
-			if err := st.DeleteMembership(ctx, m); err != nil {
-				t.Fatalf("delete membership: %v", err)
+			del := make(chan error, 1)
+			go func() { del <- st.DeleteMembership(ctx, m) }()
+			select {
+			case err := <-del:
+				t.Fatalf("the membership delete did not wait for the writer's membership lock: %v", err)
+			case <-time.After(400 * time.Millisecond):
 			}
 			release()
-			if ok := <-rec; ok {
-				t.Fatal("a write was accepted for a membership that was deleted meanwhile")
+			if ok := <-rec; !ok {
+				t.Fatal("the writer that held the membership first was refused")
+			}
+			if err := <-del; err != nil {
+				t.Fatalf("delete membership: %v", err)
 			}
 			for _, table := range []string{"limit_history_run", "limit_observation", "limit_epoch"} {
 				if n := countRows(t, st, table); n != 0 {
@@ -868,6 +874,127 @@ func TestLimitWriteVersusTenantAndMembershipDelete(t *testing.T) {
 			}
 		})
 	})
+	t.Run("writer after the membership delete committed", func(t *testing.T) {
+		lhPostgres(t, func(t *testing.T, st *SQL) {
+			ctx := context.Background()
+			_, ms := limitMembers(t, st, "alice")
+			m := ms[0].ID
+			if err := st.SetMembershipStatus(ctx, m, "inactive"); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.DeleteMembership(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+			ok, err := st.RecordLimitObservations(ctx, m, "claude", "A", g1, lhNow,
+				[]LimitObservation{lhObs("5h", 10, lhReset, 300, "2026-10-01T10:00:00Z")})
+			if err != nil || ok {
+				t.Fatalf("record after delete = %v, %v, want false, nil", ok, err)
+			}
+		})
+	})
+}
+
+// Two orders already exist on Postgres: the memo transactions that switch on the tenant, and the
+// MCP OAuth grant / PAT issue, both end up holding the tenant row and the membership row. The
+// limit write and the tenant delete must be in step with both (tenant first, then membership).
+func TestLimitWriteVersusMemoAndMCPLockOrders(t *testing.T) {
+	g1 := "2026-10-01T09:00:00.000000000Z"
+	// holders park inside a transaction that already holds its first lock, then take the second.
+	holders := map[string]func(st *SQL, m, tenantID string) (entered, proceed chan struct{}, done chan error){
+		"memo transaction with the tenant switch": func(st *SQL, m, _ string) (chan struct{}, chan struct{}, chan error) {
+			entered, proceed, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			go func() {
+				done <- st.MemoTxSwitch(context.Background(), m, func(tx MemoTxOps) error {
+					close(entered)
+					<-proceed
+					_, err := tx.LockTenantSwitch()
+					return err
+				})
+			}()
+			return entered, proceed, done
+		},
+		"MCP grant order (tenant, then membership)": func(st *SQL, m, tenantID string) (chan struct{}, chan struct{}, chan error) {
+			entered, proceed, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			go func() {
+				ctx := context.Background()
+				tx, err := st.db.BeginTx(ctx, nil)
+				if err != nil {
+					done <- err
+					return
+				}
+				defer tx.Rollback()
+				if _, err := tx.ExecContext(ctx, `UPDATE tenant SET status=status WHERE id=?`, tenantID); err != nil {
+					done <- err
+					return
+				}
+				close(entered)
+				<-proceed
+				if _, err := tx.ExecContext(ctx, `UPDATE membership SET status=status WHERE id=?`, m); err != nil {
+					done <- err
+					return
+				}
+				done <- tx.Commit()
+			}()
+			return entered, proceed, done
+		},
+	}
+	for name, hold := range holders {
+		t.Run(name+"/limit write", func(t *testing.T) {
+			lhPostgres(t, func(t *testing.T, st *SQL) {
+				tn, ms := limitMembers(t, st, "alice")
+				m := ms[0].ID
+				entered, proceed, holder := hold(st, m, tn.ID)
+				<-entered
+				rec := make(chan error, 1)
+				go func() {
+					_, err := st.RecordLimitObservations(context.Background(), m, "claude", "A", g1, lhNow,
+						[]LimitObservation{lhObs("5h", 10, lhReset, 300, "2026-10-01T10:00:00Z")})
+					rec <- err
+				}()
+				select {
+				case err := <-rec:
+					t.Fatalf("the writer did not wait for the holder: %v", err)
+				case <-time.After(400 * time.Millisecond):
+				}
+				close(proceed)
+				if err := <-holder; err != nil {
+					t.Fatalf("holder: %v", err)
+				}
+				if err := <-rec; err != nil {
+					t.Fatalf("record: %v", err)
+				}
+				if n := countRows(t, st, "limit_history_run"); n != 1 {
+					t.Fatalf("%d runs, want 1", n)
+				}
+			})
+		})
+		t.Run(name+"/tenant delete", func(t *testing.T) {
+			lhPostgres(t, func(t *testing.T, st *SQL) {
+				ctx := context.Background()
+				tn, ms := limitMembers(t, st, "alice")
+				m := ms[0].ID
+				if err := st.SetMembershipStatus(ctx, m, "inactive"); err != nil {
+					t.Fatal(err)
+				}
+				entered, proceed, holder := hold(st, m, tn.ID)
+				<-entered
+				del := make(chan error, 1)
+				go func() { del <- st.DeleteTenant(ctx, tn.ID) }()
+				select {
+				case err := <-del:
+					t.Fatalf("the tenant delete did not wait for the holder: %v", err)
+				case <-time.After(400 * time.Millisecond):
+				}
+				close(proceed)
+				if err := <-holder; err != nil {
+					t.Fatalf("holder: %v", err)
+				}
+				if err := <-del; err != nil {
+					t.Fatalf("delete tenant: %v", err)
+				}
+			})
+		})
+	}
 }
 
 // The bounds mean the same instant whatever offset or fraction they are written in.
@@ -893,6 +1020,10 @@ func TestLimitHistoryReadBoundsAreNormalised(t *testing.T) {
 			{"from a fraction after the last second rounds up past it", "2026-10-01T10:40:00.500Z", "2026-10-01T11:00:00Z", 0},
 			{"from exactly the last second", "2026-10-01T10:40:00.000Z", "2026-10-01T11:00:00Z", 1},
 			{"from at +01:00 after the last second", "2026-10-01T11:40:01+01:00", "2026-10-01T12:30:00+01:00", 0},
+			{"a positive interval inside one second, inside the run", "2026-10-01T10:30:00.100Z", "2026-10-01T10:30:00.900Z", 1},
+			{"a single instant inside the run", "2026-10-01T10:30:00.500Z", "2026-10-01T10:30:00.500Z", 1},
+			{"a sub-second interval after the run's last second", "2026-10-01T10:40:00.100Z", "2026-10-01T10:40:00.900Z", 0},
+			{"a sub-second interval before the run's first second", "2026-10-01T09:59:59.100Z", "2026-10-01T09:59:59.900Z", 0},
 		}
 		for _, c := range cases {
 			h, err := st.ListLimitHistory(ctx, LimitHistoryQuery{MembershipID: m, Kind: "claude", From: c.from, To: c.to})

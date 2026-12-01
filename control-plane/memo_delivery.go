@@ -356,7 +356,7 @@ func memoFireNow(ctx context.Context, mgr *manager, res *resolved, categoryID, o
 	var out store.MemoDelivery
 	var refusal *apiError
 	var runLimit int
-	err = mgr.store.MemoTx(ctx, res.mv.MembershipID, func(tx store.MemoTxOps) error {
+	err = mgr.store.MemoTxSwitch(ctx, res.mv.MembershipID, func(tx store.MemoTxOps) error {
 		on, err := tx.LockTenantSwitch()
 		if err != nil {
 			return err

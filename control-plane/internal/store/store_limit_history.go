@@ -210,9 +210,8 @@ func (s *SQL) ListLimitHistory(ctx context.Context, q LimitHistoryQuery) (LimitH
 	if f := from.Truncate(time.Second); !f.Equal(from) {
 		from = f.Add(time.Second)
 	}
-	if to.Before(from) {
-		return LimitHistory{}, nil
-	}
+	// The two rounded bounds go to the two inequalities independently: a positive interval inside
+	// one second still overlaps a run that spans it, even though From rounded past To.
 	q.From, q.To = from.Format(time.RFC3339), to.Format(time.RFC3339)
 	// The newest runs of each series win the cap, so the chart's recent end is never the part
 	// that is missing. One more than the cap is read to tell "exactly the cap" from "more".
