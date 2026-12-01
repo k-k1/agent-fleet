@@ -138,14 +138,17 @@ the race between the two paths instead of merging late points (see Phases).
   earlier than it beyond the tolerance (a newer observation of an older window, as codex can pick
   per window from its rollout, push and account cache) is left out of history and counted.
 - An unknown length (0) becoming known for the same reset fills in the window's length; one known
-  length becoming another starts a new window.
+  length becoming another starts a new window, **whatever the reset's direction**: an old window
+  re-reported would carry its old length, so a new length is taken as a confirmed change and wins
+  over the backward-reset rule.
 - A unit sent with no reset (copilot's pools; agy's unstarted buckets are not sent) is kept as a
   window with an unknown reset, drawn but never forecast.
 - Any change of value is a new run, a decrease included (a provider correction), and so is an equal
   value in a new window.
 - Tests: approximate then exact, exact then approximate, a same-second precision improvement, a
   reset that moves forward and back by less and by more than each tolerance, an unknown length
-  filled in, a known length changed, and a decrease.
+  filled in, a known length changed, a known length changed together with an earlier reset, and a
+  decrease.
 
 **Serialisation and the tenant switch.** Every call to `RecordLimitObservations` locks, in this
 order, the tenant's `tenant` row (shared: `FOR SHARE` on PostgreSQL) and the (membership, kind) row
@@ -161,12 +164,15 @@ the first "off" and a later "off".
 generation change deletes the current value as today and **never** the history. An actual off→on
 transition records `resumed_at` in `limit_board_tenant` and starts a new `period`; a `PUT` that does
 not change the state moves neither. `resumed_at` is read from the CP clock **after** the `tenant` row
-lock is held and is committed in that transaction, so no observation can commit between it and the
-switch (the handler's earlier timestamp is not used). History takes an observation only when its
-time is at least `resumed_at + limitClockSkew` (5 minutes). The guarantee holds for Agent clocks
-within that skew of the CP's when the reading was taken: the CP's future-time check bounds a clock
-only at arrival, so a clock further ahead can still slip an off-period reading in. The cost is at
-least the first five minutes after "on", longer for an Agent clock running slow. A run never extends
+lock is held and is committed in that transaction (the handler's earlier timestamp is not used), so
+no observation can be written between it and the switch. History takes an observation only when its
+time is at least `resumed_at + limitClockSkew` (5 minutes). The boundary is `resumed_at`, not the
+commit: a reading taken in the moment between the two, while the board is still off, can be taken.
+The guarantee holds for Agent clocks within that skew of the CP's when the reading was taken: the
+CP's future-time check bounds a clock only at arrival, so a clock further ahead can still slip an
+off-period reading in. The real time lost after "on" is five minutes minus how far the Agent clock
+runs ahead: about one minute for a clock four minutes fast, five for one in step, about nine for one
+four minutes slow. Tests: a reading between `resumed_at` and the commit, and clocks fast and slow. A run never extends
 across a period boundary, and the chart draws the boundary as a gap.
 
 **The board switch, for the owner.** While the board is off, the history, its labels and the
@@ -174,8 +180,11 @@ nickname edits are unavailable to the owner too, as the board's own values are (
 The data is kept, ages out by retention, and reappears when the board is turned on. The Console
 draws history and cached labels only while the newest history response for the current membership
 says the board is on; it asks again when the view opens, when the tab regains focus and every 60
-seconds while the view is shown, and hides both at once on "off", a 403 or a lost membership (UI
-test: shown, then turned off).
+seconds while the view is shown, and hides both at once on "off", a 403 or a lost membership. Each
+request takes a generation number; a response is applied only when it belongs to the newest request
+and the membership is still the current one (as `LimitBoardView.tsx` does), so a slow "on" never
+undoes a later "off". UI test: shown, then turned off, with an earlier "on" response released after
+the "off" one.
 
 **Retention.** A run is pruned when its `last_observed_at` is more than 90 days old, in batches by a
 daily sweep; a run that started earlier but was observed since is kept whole. Nicknames stay until
@@ -296,9 +305,13 @@ The CP computes it so a later MCP read and the memo queue can use the same answe
     pulled by the CP with a cursor (the shape of `control-plane/usage_history.go`) that advances in
     the run-writing transaction. The Agent keeps each series in observation order and drops a point
     older than that series' newest, as muse already does for pushes from another host; that loss is
-    part of the ring's contract. A workspace switches to the ring only after the CP has pulled it
-    once and the ring reaches back to the series' stored tail; from then on history comes from the
-    ring alone and the snapshot and the browser post feed only the current value. The pull must reach
+    part of the ring's contract. The switch is per series of the current generation (series of
+    earlier accounts never hold it back): inside the run-writing transaction, under the same
+    (membership, kind) lock the other paths take, the CP checks that the pulled ring reaches back to
+    the series' stored tail and that the cursor still holds the value the pull started from (as
+    `usage_history.go` does), then marks the series ring-only. From then on, under that lock, history
+    for it comes from the ring alone and the snapshot and the browser post feed only the current
+    value. The pull must reach
     every running workspace, tenants with every tier clock off included, or those keep phase 1's
     path. What ends is the loss from the two CP paths racing each other. Whether points of an earlier
     generation enter history (never the current value) is decided in #5627;
@@ -334,6 +347,6 @@ The CP computes it so a later MCP read and the memo queue can use the same answe
 - Every limit write now takes the tenant row shared and the (membership, kind) row exclusively; a
   board switch waits for the writes in flight. That is a handful of writes a minute per member.
 - The history is as complete as the observations: gaps where no af CLI ran, jumps where the account
-  was used elsewhere, at least the first five minutes after a board is turned back on, and in phase 1 any
+  was used elsewhere, a few minutes after a board is turned back on (decision 1), and in phase 1 any
   observation that reaches the CP after a newer one of the same series, which the chart cannot
   point out.
