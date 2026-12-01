@@ -396,6 +396,30 @@ function Category({
  *  sessions of ended runs that live outside those copies. */
 /** Runs archived at the same time by "Clear finished runs" (sessions of one run stay sequential). */
 const CLEAR_PARALLEL = 3;
+/** Whether `g` is a session this batch archived below `s` in its run's group. */
+function archivedBelow(g: Session, s: Session, group: Session[], archived: ReadonlySet<string>): boolean {
+  if (g.name === s.name || !archived.has(g.name)) return false;
+  const byName = new Map(group.map((x) => [x.name, x]));
+  for (let c: Session | undefined = g, n = 0; c?.originSession && n <= group.length; c = byName.get(c.originSession), n++) {
+    if (c.originSession === s.name) return true;
+  }
+  return false;
+}
+
+/** True only when the Agent's shelf (GET api/sessions/archived, relayed verbatim, so never the
+ *  control plane's mirror that GET api/sessions falls back to) names every one of `sessions`. A
+ *  session that goes to the trash instead of the shelf cannot be checked there, and counts as
+ *  not on it. */
+async function onShelf(sessions: Session[]): Promise<boolean> {
+  if (sessions.some((x) => agentOf(x.kind).caps.ephemeral)) return false;
+  const res = await bounded(raw("api/sessions/archived").catch(() => null));
+  if (!res?.ok) return false;
+  const j = await bounded(res.json().catch(() => null));
+  if (!Array.isArray(j?.sessions)) return false;
+  const shelved = new Set((j.sessions as { name?: string }[]).map((x) => x.name));
+  return sessions.every((x) => shelved.has(x.name));
+}
+
 /** Longest wait for one archive request, its error body, or the list refresh after them. */
 const CLEAR_WAIT_MS = 30000;
 
@@ -478,13 +502,20 @@ function ClearFinished({ runs }: { runs: RunRow[] }) {
             toast(tr("autorun.clear_failed", { name: s.name, err }));
             for (const n of ancestorNames(s.name, useSessionsStore.getState().sessions)) keep.add(n);
           };
+          // The list is polled and a successful archive does not edit it, so a child archived here
+          // and restored in another tab may never show as gone. Before a parent goes, the Agent's
+          // own shelf has to list every child this batch archived under it; anything else
+          // (restored, unreachable, no answer, a child that has no shelf) keeps the parent.
+          const below = group.filter((g) => archivedBelow(g, s, group, archivedNames));
+          if (below.length > 0 && !(await onShelf(below))) {
+            fail("");
+            continue;
+          }
           // The plan is older than the queue ahead of this request: the session may have been
           // resumed, locked or moved meanwhile, and /archive stops a running one. Gone already
-          // is as good as archived.
+          // is as good as archived. A child this batch archived and the shelf confirmed is passed
+          // over even while the list still shows it.
           const list = useSessionsStore.getState().sessions;
-          // An archive answers for the session as it was then. Once the list has shown it gone it is
-          // no longer passed over: a copy restored from the shelf afterwards is a new survivor.
-          for (const n of [...archivedNames]) if (!list.some((x) => x.name === n)) archivedNames.delete(n);
           const cur = list.find((x) => x.name === s.name);
           if (!cur) continue;
           if (
