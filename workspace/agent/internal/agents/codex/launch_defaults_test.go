@@ -254,12 +254,15 @@ func TestLaunchDefaultsReportsOnlyRootUserKeys(t *testing.T) {
 		t.Fatalf("remembering off = %d %+v", code, body)
 	}
 
-	// An unreadable config is a failure, not "nothing saved".
+	// An unreadable config is a failure, not "nothing saved": a syntax error, and a repeated key
+	// the streaming parser lets through but Codex refuses.
 	RememberLaunchDefaults = func() bool { return true }
-	if err := os.WriteFile(path, []byte("model = 'x'\n[unterminated\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code, _ := get(); code != http.StatusInternalServerError {
-		t.Fatalf("malformed config = %d; want 500", code)
+	for _, bad := range []string{"model = 'x'\n[unterminated\n", "model = 'a'\nmodel = 'b'\n", "model_reasoning_effort = 'low'\n\"model_reasoning_effort\" = 'high'\n"} {
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, _ := get(); code != http.StatusInternalServerError {
+			t.Fatalf("malformed config %q = %d; want 500", bad, code)
+		}
 	}
 }

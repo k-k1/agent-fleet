@@ -140,9 +140,13 @@ func SavedLaunchDefaults() (model, effort string, err error) {
 	if err != nil {
 		return "", "", err
 	}
+	// The streaming parser does not reject a repeated key, which Codex refuses as invalid TOML;
+	// naming either copy would describe a launch that cannot happen.
+	seen := map[string]bool{}
+	dup := false
 	err = eachSavedLaunchDefault(b, func(name string, _ uint32, value *unstable.Node) {
-		// A repeated key is invalid TOML that the parser does not reject here; the last one is
-		// reported, and Codex refuses such a file anyway.
+		dup = dup || seen[name]
+		seen[name] = true
 		if name == "model" {
 			model = string(value.Data)
 		} else {
@@ -151,6 +155,9 @@ func SavedLaunchDefaults() (model, effort string, err error) {
 	})
 	if err != nil {
 		return "", "", err
+	}
+	if dup {
+		return "", "", errors.New("Codex の設定に同じキーが重複しています (Codex config repeats a key)")
 	}
 	return model, effort, nil
 }
