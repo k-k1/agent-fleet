@@ -430,6 +430,8 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "rp.del.why_pushed": "Every commit is on a remote (the delete can be restored from the trash)",
   "rp.del.why_base_has_wt": "cannot go while any working copy below it stays",
   "rp.del.why_dependents_kept": "Cannot be deleted while a copy holding sessions this run started from here stays",
+  "rp.del.why_outside_failed": "Cannot be deleted: a session this run started elsewhere could not be archived",
+  "rp.del.pending_outside": "Archiving the run's other sessions first; the delete can start when that is done.",
   "rp.del.sessions_n": "{count} session(s)",
   "rp.del.sessions_n_alive": "{count} session(s), {alive} running",
   "rp.del.no_sessions": "no sessions",

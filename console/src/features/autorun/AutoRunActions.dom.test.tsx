@@ -21,8 +21,12 @@ vi.mock("../repos/StopSessionsModal.tsx", () => ({
   ),
 }));
 vi.mock("../repos/DeleteCopyModal.tsx", () => ({
-  DeleteCopyModal: (p: { node?: { repo: { name: string } }; nodes?: { repo: { name: string } }[] }) => (
-    <div data-delete-modal={(p.nodes ?? (p.node ? [p.node] : [])).map((n) => n.repo.name).join(",")} />
+  DeleteCopyModal: (p: { node?: { repo: { name: string } }; nodes?: { repo: { name: string } }[]; pending?: boolean; keptBack?: ReadonlySet<string> }) => (
+    <div
+      data-delete-modal={(p.nodes ?? (p.node ? [p.node] : [])).map((n) => n.repo.name).join(",")}
+      data-pending={p.pending ? "1" : "0"}
+      data-kept={[...(p.keptBack ?? [])].join(",")}
+    />
   ),
 }));
 const confirm = vi.fn(async (_o: unknown) => true);
@@ -173,6 +177,30 @@ describe("Clear finished runs", () => {
     await act(async () => release({ ok: true }));
     await flush();
     expect(host.querySelector<HTMLButtonElement>(".autorun-clear")!.disabled).toBe(false);
+  });
+
+  it("holds the dialog back while the outside archive runs, and releases it once the archive landed", async () => {
+    let release: (v: { ok: boolean }) => void = () => {};
+    rawCall.mockImplementation(() => new Promise((r) => (release = r)));
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    const modal = () => document.body.querySelector("[data-delete-modal]")!;
+    expect(modal().getAttribute("data-pending")).toBe("1");
+    await act(async () => release({ ok: true }));
+    await flush();
+    expect(modal().getAttribute("data-pending")).toBe("0");
+    expect(modal().getAttribute("data-kept")).toBe("");
+  });
+
+  // rev-old (a session run-old started, in the base clone) is refused. If the dialog then deleted
+  // run-old's copy, run-old would be archived with it and rev-old would stay with no run (#5606).
+  it("takes the copy back when the archive of a session outside it failed", async () => {
+    rawCall.mockImplementation(async () => ({ ok: false, json: async () => ({ error: "locked" }) }) as never);
+    await act(async () => host.querySelector<HTMLButtonElement>(".autorun-clear")!.click());
+    await flush();
+    const modal = document.body.querySelector("[data-delete-modal]")!;
+    expect(modal.getAttribute("data-pending")).toBe("0");
+    expect(modal.getAttribute("data-kept")).toBe("base@wip-o");
   });
 
   it("archives at most three runs at once, each run child-first, and a failure keeps only its own ancestors", async () => {

@@ -107,12 +107,15 @@ function leavesRunSessions(folder: string, sessions: Session[], gone: ReadonlySe
  *  (one created without the Agent's record, say) is not archived either, nor one in a worktree the
  *  repository list does not know yet: either would strand the copy. A worktree another session
  *  also lives in is not offered, and its sessions are archived like any other copy's. Session state is read from `sessions`, so call it with the
- *  latest list. */
+ *  latest list. `failed` names sessions whose background archive was refused: they stay listed
+ *  and are not planned again, so the copies of anything they descend from are not offered (the
+ *  dialog is already open when the archive settles, and holds those rows back with this). */
 export function planClearFinished(
   runs: RunRow[],
   sessions: Session[],
   repos: Repo[],
   reposLoaded = true,
+  failed: ReadonlySet<string> = new Set(),
 ): { archive: Session[][]; nodes: RepoTreeNode[]; holds: Map<string, string[]> } {
   // Before the first repository list nothing can tell a session's copy from a base clone, and a
   // session with no place recorded names its copy only by folder: hold everything.
@@ -174,7 +177,7 @@ export function planClearFinished(
   // from one in the copy, neither planned for archive nor in another offered copy. An ancestor
   // that stays is fine (the next clear takes it). A descendant in another offered copy makes this
   // copy wait for that one in the dialog (`holds`); dropping a copy re-checks the rest.
-  const planned = new Set(archive.flat().map((s) => s.name));
+  const planned = new Set(archive.flat().map((s) => s.name).filter((n) => !failed.has(n)));
   const byName = new Map(sessions.map((s) => [s.name, s]));
   // The run's own edges only (origin=session, as runRootName follows): a member's handoff records
   // where it came from but is not part of the run.

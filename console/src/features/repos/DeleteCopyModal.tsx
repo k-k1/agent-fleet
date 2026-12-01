@@ -40,7 +40,7 @@ import {
   DELETE_CONCURRENCY,
   baseBlockedByWorktrees,
   effectiveGrade,
-  sessionsToClear,
+  sessionsToPreClear,
   stopUnblocks,
   stoppableSessions,
   summarize,
@@ -48,6 +48,7 @@ import {
 } from "./deleteTree.ts";
 
 const enc = encodeURIComponent;
+const EMPTY_SET: ReadonlySet<string> = new Set();
 
 /** Sessions named under a row before the rest collapse into "+N". A spawned copy has one or
  *  two; a long list would push the grades — the dialog's actual argument — off screen. */
@@ -75,6 +76,12 @@ interface DeleteCopyModalProps {
   nodes?: RepoTreeNode[];
   /** Copies that must go with a copy, or it stays (heldByDependents). */
   holds?: ReadonlyMap<string, readonly string[]>;
+  /** Sessions outside the copies are still being archived (Clear finished runs). The rows are
+   *  shown at once but nothing can be started until it settles: its failures decide which copies
+   *  may still go. */
+  pending?: boolean;
+  /** Copies the archive's failures took back once it settled: shown blocked, never deleted. */
+  keptBack?: ReadonlySet<string>;
   onClose: () => void;
   /** Fired only when the run cleared EVERY selected row and the dialog closes itself —
    *  that is the one moment the outcome is not readable on screen, so it is the one that
@@ -82,7 +89,7 @@ interface DeleteCopyModalProps {
   onDeleted?: (count: number) => void;
 }
 
-export function DeleteCopyModal({ node, nodes, holds, onClose, onDeleted }: DeleteCopyModalProps) {
+export function DeleteCopyModal({ node, nodes, holds, pending = false, keptBack, onClose, onDeleted }: DeleteCopyModalProps) {
   const tr = useT();
   const sessions = useSessionsStore((s) => s.sessions);
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
@@ -106,13 +113,15 @@ export function DeleteCopyModal({ node, nodes, holds, onClose, onDeleted }: Dele
   const noHolds = useMemo(() => new Map<string, readonly string[]>(), []);
   const deps = holds ?? noHolds;
   const held = useMemo(() => heldByDependents(plans, selected, deps, withStop), [plans, selected, deps, withStop]);
+  const kept = keptBack ?? EMPTY_SET;
   const effective = useMemo(() => {
-    if (!rootHeld && held.size === 0) return selected;
+    if (!rootHeld && held.size === 0 && kept.size === 0) return selected;
     const next = new Set(selected);
     if (rootHeld) next.delete(plans[0].repo.name);
     for (const n of held) next.delete(n);
+    for (const n of kept) next.delete(n);
     return next;
-  }, [rootHeld, held, selected, plans]);
+  }, [rootHeld, held, kept, selected, plans]);
   const sum = summarize(plans, effective, withBranches, withStop);
   // Live sessions this plan could stop, and so whether the tick is worth offering at all.
   // Counted over the whole plan rather than the selection: the tick is what MAKES those rows
@@ -135,13 +144,13 @@ export function DeleteCopyModal({ node, nodes, holds, onClose, onDeleted }: Dele
       return next;
     });
 
-  /** Archives (or forgets) a row's sessions. Returns the first failure's text, "" when all
-   *  landed — a row whose sessions could not be cleared is NOT deleted: removing the folder
-   *  under a session that still has a meta leaves a row pointing at nothing. */
+  /** Stops (archives or forgets) the row's LIVE sessions, which the Agent's DELETE refuses to
+   *  take along. Stopped ones are left to the DELETE itself (sessionsToPreClear). Returns the
+   *  first failure's text, "" when all landed — a row whose live sessions could not be cleared is
+   *  NOT deleted: removing the folder under a session that still runs leaves a row pointing at
+   *  nothing. */
   const clearSessions = async (p: CopyPlan): Promise<string> => {
-    // AI sessions go to the archive; shell / ssm to the trash (restorable, ADR 0101). The Agent
-    // would do the same for whatever is left when the copy is deleted — doing it here first
-    // gives each row its own progress and error.
+    // AI sessions go to the archive; shell / ssm to the trash (restorable, ADR 0101).
     const call = async (s: Session, op: "archive" | "delete") => {
       const res = await (
         op === "archive"
@@ -155,7 +164,7 @@ export function DeleteCopyModal({ node, nodes, holds, onClose, onDeleted }: Dele
       closeSessionPanes(s.name);
       return "";
     };
-    const { archive, forget } = sessionsToClear(p, withStop);
+    const { archive, forget } = sessionsToPreClear(p, withStop);
     for (const s of archive) {
       const err = await call(s, "archive");
       if (err) return err;
@@ -246,9 +255,10 @@ export function DeleteCopyModal({ node, nodes, holds, onClose, onDeleted }: Dele
   };
 
   const gradeOf = (p: CopyPlan) =>
-    (p.repo.name === plans[0].repo.name && rootHeld) || held.has(p.repo.name) ? "blocked" : effectiveGrade(p, withStop);
+    (p.repo.name === plans[0].repo.name && rootHeld) || held.has(p.repo.name) || kept.has(p.repo.name) ? "blocked" : effectiveGrade(p, withStop);
   const whyOf = (p: CopyPlan): { key: MsgKey | ""; count: number } => {
     if (p.repo.name === plans[0].repo.name && rootHeld) return { key: "rp.del.why_base_has_wt", count: 0 };
+    if (kept.has(p.repo.name)) return { key: "rp.del.why_outside_failed", count: 0 };
     if (held.has(p.repo.name)) return { key: "rp.del.why_dependents_kept", count: 0 };
     // With the tick on, a row that was blocked by its sessions says what will happen to them
     // instead — unless it also takes work with it, which outranks the sessions as the thing
@@ -271,6 +281,8 @@ export function DeleteCopyModal({ node, nodes, holds, onClose, onDeleted }: Dele
             ? tr("rp.del.intro_tree", { name: plans[0].repo.name, count: plans.length - 1 })
             : tr("rp.delete_workcopy_body", { name: plans[0].repo.name })}
         </p>
+
+        {pending && <p className="wcdel-why">{tr("rp.del.pending_outside")}</p>}
 
         <ul className="wcdel-list">
           {plans.map((p) => {
@@ -413,7 +425,7 @@ export function DeleteCopyModal({ node, nodes, holds, onClose, onDeleted }: Dele
             <Button
               variant="danger"
               onClick={() => void run()}
-              disabled={busy || sum.copies === 0}
+              disabled={busy || pending || sum.copies === 0}
               data-autofocus
             >
               {tr("rp.del.run", { count: sum.copies })}

@@ -237,6 +237,19 @@ describe("planClearFinished", () => {
     expect(planClearFinished(runsOf(locked, ["r"]), locked, repos).nodes).toEqual([]);
   });
 
+  it("does not offer the copy again once the archive of a session started from it failed", () => {
+    const tree = [
+      sess("r", { origin: "queue", alive: false, repo: "base@wip-a", pr: { number: 1, state: "merged", url: "u" }, createdAt: "2026-11-01T00:00:00Z" }),
+      sess("c", { origin: "session", originSession: "r", alive: false, repo: "base", createdAt: "2026-11-02T00:00:00Z" }),
+    ];
+    const rs = runsOf(tree, ["r"]);
+    expect(planClearFinished(rs, tree, repos).nodes.map((n) => n.repo.name)).toEqual(["base@wip-a"]);
+    // `c` stayed listed: deleting the copy would archive the root and leave `c` outside any run.
+    const after = planClearFinished(rs, tree, repos, true, new Set(["c"]));
+    expect(after.nodes).toEqual([]);
+    expect(after.holds.size).toBe(0);
+  });
+
   describe("runs that ended without a PR", () => {
     const integ = (relation: "same" | "contained" | "unmerged", worktreeUnique = 0) => ({ targetUnique: 0, worktreeUnique, relation });
     const wt = (extra: Partial<Repo>): Repo[] => [{ name: "base" }, { name: "base@wip-a", worktree: true, parent: "base", createdBy: "r", ...extra }];
