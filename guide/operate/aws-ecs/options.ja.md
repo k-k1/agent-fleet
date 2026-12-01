@@ -185,6 +185,7 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 |---|---|
 | タイマー | `SessionIdleTimeout`・`InteractionIdleTimeout`・`WsIdleTimeout`・`PresenceIdleTimeout`・`BackgroundHoldMax`・`WorkspaceStartDeadline`・`UsageSampleInterval`・`AgentSilentStopAfter` |
 | GitHub でのサインイン | `GithubLoginClientId`・`GithubLabelJa`・`GithubLabelEn`・`GithubMembershipTtl`・`GithubMembershipGrace` |
+| Claude のテレメトリ関連の変数 | `ClaudeKeepTelemetryGates`（`1` で claude の `DISABLE_TELEMETRY` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` を設定したままにする。[Claude のテレメトリ関連の変数を設定したままにする](../secure/controls.ja.md#claude-のテレメトリ関連の変数を設定したままにする)） |
 | 外部のエンジン | `LlmUrl`・`ComfyUrl`・`RemoteEngineUrl`・`RemoteEngineKeys` |
 | Web Push | `WebPush`・`WebPushSubject`・`WebPushEndpointHosts`・`NotificationDrainInterval`（[Web Push をオンにする](../run/web-push.ja.md#ecs-で使う)） |
 

@@ -79,7 +79,7 @@ const KeepTelemetryGatesEnv = "AF_CLAUDE_KEEP_TELEMETRY_GATES"
 func TelemetryGatesKept() bool { return os.Getenv(KeepTelemetryGatesEnv) == "1" }
 
 // launchCommand prefixes cmd so the claude process is exec'd without the two gate variables in
-// its inherited environment, unless the deployment kept them. The variables are presence-based, so
+// its inherited environment, or, when the deployment kept them, with both set to 1. The variables are presence-based, so
 // they are removed rather than set to 0 or empty; `tmux new-session -e` can only add variables,
 // hence `env -u` in the pane program. The unset is per claude process: the image ENV stays, so
 // every other agent kind sees the variables exactly as before. This does not reach claude's own
@@ -89,7 +89,10 @@ func TelemetryGatesKept() bool { return os.Getenv(KeepTelemetryGatesEnv) == "1" 
 // (nativePeerSettings is passed on every launch).
 func launchCommand(cmd string) string {
 	if TelemetryGatesKept() {
-		return cmd
+		// Set them explicitly rather than rely on the inherited environment: a native workspace
+		// without a rootfs builds its process env without the image's ENV, so "leave it alone"
+		// would not keep them there and the Console's "Remote Control does not start" would be false.
+		return "env " + nonessentialTrafficEnv + "=1 " + disableTelemetryEnv + "=1 " + cmd
 	}
 	return "env -u " + nonessentialTrafficEnv + " -u " + disableTelemetryEnv + " " + cmd
 }

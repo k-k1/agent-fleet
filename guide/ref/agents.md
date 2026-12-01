@@ -12,7 +12,7 @@ muse are managed-only and have no Terminal (CLI) route at all; see the footnote 
 `shell` and `ssm` are terminals with no agent behind them, and they are in the table
 because "does this apply to a plain shell session?" is a real question.
 
-✓ = supported, — = not supported or not applicable.
+✓ = supported, — = not supported or not applicable, ? = not measured.
 
 | Capability | claude | codex | opencode | copilot | cursor | kiro | agy | lcpp | muse | shell | ssm |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|:--:|
@@ -29,7 +29,7 @@ because "does this apply to a plain shell session?" is a real question.
 | Fork from a past message | ✓ | ✓²⁰ | ✓²⁰ | ✓ | — | — | — | ✓ | ✓ | — | — |
 | Choosing to skip permission prompts | ✓ | — | — | ✓ | ✓ | ✓ | ✓ | ✓ | —¹³ | — | — |
 | Skill / command picker | ✓ | ✓ | ✓ | —⁴ | ✓ | —⁴ | —⁴ | —⁴ | ✓⁴ | — | — |
-| Skills served by MCP servers | ✓²⁶ | — | —²⁶ | — | — | — | — | — | — | — | — |
+| Skills served by MCP servers | ✓²⁶ | —²⁶ | —²⁶ | ?²⁶ | —²⁶ | —²⁶ | ?²⁶ | —²⁶ | —²⁶ | — | — |
 | Handoff to another session | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | — |
 | Start in a git worktree | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | Scheduled (unattended) runs | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | — | ✓ | — | — |
@@ -540,5 +540,5 @@ claude does, because af starts it without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAF
 which would turn off the feature-flag fetching the feature needs. A deployment that keeps them set
 ([Keep Claude's telemetry gate variables set](../operate/secure/controls.md#keep-claudes-telemetry-gate-variables-set))
 loses it, and so does a claude on a Bedrock route. opencode takes them only with
-`experimental.mcp_skills: true`, which af does not set. codex, cursor, kiro and muse do not take them; copilot
-and agy were not measured.
+`experimental.mcp_skills: true`, which af does not set. codex, cursor, kiro and muse were measured not to take them.
+copilot and agy are not measured (?). lcpp drives no CLI, so there is nothing to load them.

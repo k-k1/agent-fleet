@@ -345,6 +345,10 @@ Parameters:
     Type: String
     Default: ""
     Description: "AF_WS_IDLE_TIMEOUT; empty = default. PARAMETERS.md"
+  ClaudeKeepTelemetryGates:
+    Type: String
+    Default: ""
+    Description: "AF_WS_CLAUDE_KEEP_TELEMETRY_GATES; 1 keeps claude's DISABLE_TELEMETRY and CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC set (no MCP skills, no Remote Control); empty = off. PARAMETERS.md"
   PresenceIdleTimeout:
     Type: String
     Default: ""
@@ -489,6 +493,7 @@ Conditions:
   HasSessionIdleTimeout: !Not [!Equals [!Ref SessionIdleTimeout, ""]]
   HasInteractionIdleTimeout: !Not [!Equals [!Ref InteractionIdleTimeout, ""]]
   HasWsIdleTimeout: !Not [!Equals [!Ref WsIdleTimeout, ""]]
+  HasClaudeKeepTelemetryGates: !Not [!Equals [!Ref ClaudeKeepTelemetryGates, ""]]
   HasPresenceIdleTimeout: !Not [!Equals [!Ref PresenceIdleTimeout, ""]]
   HasBackgroundHoldMax: !Not [!Equals [!Ref BackgroundHoldMax, ""]]
   HasWorkspaceStartDeadline: !Not [!Equals [!Ref WorkspaceStartDeadline, ""]]
@@ -957,6 +962,7 @@ Resources:
             - !If [HasSessionIdleTimeout, {Name: AF_SESSION_IDLE_TIMEOUT, Value: !Ref SessionIdleTimeout}, !Ref "AWS::NoValue"]
             - !If [HasInteractionIdleTimeout, {Name: AF_INTERACTION_IDLE_TIMEOUT, Value: !Ref InteractionIdleTimeout}, !Ref "AWS::NoValue"]
             - !If [HasWsIdleTimeout, {Name: AF_WS_IDLE_TIMEOUT, Value: !Ref WsIdleTimeout}, !Ref "AWS::NoValue"]
+            - !If [HasClaudeKeepTelemetryGates, {Name: AF_WS_CLAUDE_KEEP_TELEMETRY_GATES, Value: !Ref ClaudeKeepTelemetryGates}, !Ref "AWS::NoValue"]
             - !If [HasPresenceIdleTimeout, {Name: AF_PRESENCE_IDLE_TIMEOUT, Value: !Ref PresenceIdleTimeout}, !Ref "AWS::NoValue"]
             - !If [HasBackgroundHoldMax, {Name: AF_BACKGROUND_HOLD_MAX, Value: !Ref BackgroundHoldMax}, !Ref "AWS::NoValue"]
             - !If [HasWorkspaceStartDeadline, {Name: AF_WORKSPACE_START_DEADLINE, Value: !Ref WorkspaceStartDeadline}, !Ref "AWS::NoValue"]

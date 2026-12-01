@@ -58,7 +58,7 @@ As the sign-in nears its expiry, the card shows "**Expires in N day(s)**". The C
 
 Remote control is off in a new workspace. Turn it on, and sessions started or resumed afterwards can use it.
 
-- Claude sessions start without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY`, because Remote control and MCP skills need Claude Code's feature-flag fetching. Release notes, PR/MR status and feature availability are fetched too, and `/feedback` works
+- Claude sessions start without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY`, because Remote control and MCP skills need Claude Code's feature-flag fetching. Claude Code's usage telemetry is on too (latency, reliability and usage patterns go to Anthropic), release notes, PR/MR status and feature availability are fetched, and `/feedback` works
 - Error reporting and auto-update stay off through their own variables
 - A deployment can keep both variables set ([Keep Claude's telemetry gate variables set](../../operate/secure/controls.md#keep-claudes-telemetry-gate-variables-set)). Then Remote control does not start whatever the toggle says, and the toggle shows a note saying so. Ask your administrator
 
@@ -66,9 +66,10 @@ Turning it on is not enough in these cases.
 
 | Situation | What to do |
 |---|---|
-| One of those variables is in the `env` of a Claude `settings.json` (user, project, local or managed) | Delete that line. The toggle does not edit settings files |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is in the `env` of a Claude `settings.json` (user, project, local or managed) | Delete that line: it blocks Remote control on its own. The toggle does not edit settings files |
+| `DISABLE_TELEMETRY` is in such an `env` | On Claude Code 2.1.283 or later it blocks Remote control only where your organisation requires Trusted Devices. Delete the line if it does |
 | A project or local settings file overrides `remoteControlAtStartup` | Fix that settings file |
-| Your organisation requires Trusted Devices | It cannot connect from this workspace |
+| Your organisation requires Trusted Devices | The device has to be registered and signed in again before it connects. Ask your administrator ([Claude Code requirements](https://code.claude.com/docs/en/remote-control#requirements)) |
 
 ## Good to know
 

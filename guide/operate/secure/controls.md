@@ -63,9 +63,9 @@ The allowlist is written in email addresses, so why the address an IdP returns c
 
 ## Keep Claude's telemetry gate variables set
 
-By default claude sessions start without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY`. Those two variables also switch off Claude Code's feature-flag fetching, and without it MCP skills and Remote Control do not work. With them gone, a claude session contacts Anthropic for feature flags, release notes, PR/MR status and availability checks. `DISABLE_ERROR_REPORTING` and `DISABLE_AUTOUPDATER` stay set, and the other agent kinds see the variables exactly as the image sets them.
+By default claude sessions start without `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` and `DISABLE_TELEMETRY`. Those two variables also switch off Claude Code's feature-flag fetching, and without it MCP skills and Remote Control do not work. With them gone, **usage telemetry is on by default for claude sessions that talk to Anthropic directly**: operational metrics such as latency, reliability and usage patterns are sent to Anthropic and to its third-party logging providers ([what Claude Code sends](https://code.claude.com/docs/en/data-usage#operational-telemetry)). A claude session also fetches feature flags, release notes and PR/MR status, and runs availability checks. Bedrock and other third-party routes send none of this by default. `DISABLE_ERROR_REPORTING` and `DISABLE_AUTOUPDATER` stay set, and the other agent kinds see the variables exactly as the image sets them.
 
-`AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` on the Control Plane keeps both variables set for claude. Use it on a restricted or air-gapped network, or where your privacy policy rules out that traffic.
+`AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` on the Control Plane keeps both variables set for claude. Use it on a restricted or air-gapped network, or where your privacy policy rules out that traffic, and set it before you upgrade.
 
 | | Default | `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` |
 |---|---|---|

@@ -185,6 +185,7 @@ Each Control Plane variable the operator guide calls configurable has a paramete
 |---|---|
 | Timers | `SessionIdleTimeout`, `InteractionIdleTimeout`, `WsIdleTimeout`, `PresenceIdleTimeout`, `BackgroundHoldMax`, `WorkspaceStartDeadline`, `UsageSampleInterval`, `AgentSilentStopAfter` |
 | GitHub sign-in | `GithubLoginClientId`, `GithubLabelJa`, `GithubLabelEn`, `GithubMembershipTtl`, `GithubMembershipGrace` |
+| Claude telemetry gates | `ClaudeKeepTelemetryGates` (`1` keeps claude's `DISABLE_TELEMETRY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set; see [Keep Claude's telemetry gate variables set](../secure/controls.md#keep-claudes-telemetry-gate-variables-set)) |
 | Outside engines | `LlmUrl`, `ComfyUrl`, `RemoteEngineUrl`, `RemoteEngineKeys` |
 | Web Push | `WebPush`, `WebPushSubject`, `WebPushEndpointHosts`, `NotificationDrainInterval` (see [Switch on Web Push](../run/web-push.md#on-ecs)) |
 

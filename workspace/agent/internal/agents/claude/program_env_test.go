@@ -36,13 +36,19 @@ func setRemoteControl(t *testing.T, on *bool) {
 // environment as a set of KEY=VALUE lines.
 func claudeEnvOf(t *testing.T, program string) map[string]bool {
 	t.Helper()
+	return claudeEnvFrom(t, program, imageClaudeEnv)
+}
+
+// claudeEnvFrom is claudeEnvOf with the environment the pane program inherits given explicitly.
+func claudeEnvFrom(t *testing.T, program string, base []string) map[string]bool {
+	t.Helper()
 	bin, out := t.TempDir(), filepath.Join(t.TempDir(), "env.txt")
 	script := "#!/bin/sh\nenv > '" + out + "'\n"
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("sh", "-c", program)
-	cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin"}, imageClaudeEnv...)
+	cmd.Env = append([]string{"PATH=" + bin + ":/usr/bin:/bin"}, base...)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("running %q: %v\n%s", program, err, b)
 	}
@@ -147,13 +153,21 @@ func TestLaunchKeepsPeerChannelClosedWithoutGateVariables(t *testing.T) {
 			"resume": buildProgram(resumed, "", "", "", "", "", true),
 			"fork":   buildProgram("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaafrk", "", "", "", "", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbsrc", true),
 		} {
+			// The fixture must reach the branch it names: resume carries --resume, fork --fork-session.
+			if (route == "resume" && !strings.Contains(program, "claude --resume '"+resumed+"'")) ||
+				(route == "fork" && !strings.Contains(program, "--fork-session")) {
+				t.Errorf("%s: fixture took another branch: %q", route, program)
+			}
 			if keep == "" && !strings.Contains(program, "env -u CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC -u DISABLE_TELEMETRY ") {
 				t.Errorf("%s: gate variables are not unset in %q", route, program)
 			}
-			for _, want := range []string{`"deny":["ListAgents","SendMessage"]`, `"crossSessionInbound":"refuse"`} {
-				if !strings.Contains(program, want) {
-					t.Errorf("keep=%q %s: --settings lacks %s in %q", keep, route, want, program)
-				}
+			settings := launchSettingsOf(t, program)
+			deny, _ := settings["permissions"].(map[string]any)["deny"].([]any)
+			if len(deny) != 2 || deny[0] != "ListAgents" || deny[1] != "SendMessage" {
+				t.Errorf("keep=%q %s: permissions.deny = %v", keep, route, deny)
+			}
+			if settings["crossSessionInbound"] != "refuse" {
+				t.Errorf("keep=%q %s: crossSessionInbound = %v", keep, route, settings["crossSessionInbound"])
 			}
 		}
 	}
@@ -169,6 +183,23 @@ func TestSettingsBodyReportsKeptGates(t *testing.T) {
 		t.Setenv(KeepTelemetryGatesEnv, tc.keep)
 		if got := settingsBody(readSettings())["telemetryGatesKept"]; got != tc.want {
 			t.Errorf("keep=%q: telemetryGatesKept = %v, want %v", tc.keep, got, tc.want)
+		}
+	}
+}
+
+// The opt-out has to put the variables into the claude process itself: a native workspace without
+// a rootfs starts the pane with an environment that never had the image's ENV, so keeping them
+// cannot mean "do not touch the environment". Without the opt-out they stay absent from such an
+// environment too.
+func TestOptOutSetsGateVariablesFromAnEmptyEnvironment(t *testing.T) {
+	for _, keep := range []string{"", "1"} {
+		isolateSlot(t)
+		t.Setenv(KeepTelemetryGatesEnv, keep)
+		env := claudeEnvFrom(t, buildProgram("99999999-9999-4999-8999-999999999new", "", "", "", "", "", true), nil)
+		for _, gate := range []string{"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY"} {
+			if got := hasVar(env, gate); got != (keep == "1") {
+				t.Errorf("keep=%q: %s present = %v from an empty environment", keep, gate, got)
+			}
 		}
 	}
 }

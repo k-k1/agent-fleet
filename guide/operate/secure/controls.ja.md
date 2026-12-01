@@ -63,9 +63,9 @@ Control Plane は次の安全策を備えています。
 
 ## Claude のテレメトリ関連の変数を設定したままにする
 
-既定では、claude セッションは `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` と `DISABLE_TELEMETRY` なしで起動します。この 2 つは Claude Code の feature flag の取得も止めるため、設定されたままだと MCP スキルとリモートコントロールが使えません。外すと、claude セッションは feature flag、リリースノート、PR/MR の状態、利用可否の確認のために Anthropic へ接続します。`DISABLE_ERROR_REPORTING` と `DISABLE_AUTOUPDATER` は設定したままで、ほかのエージェントの種類には、イメージが設定したとおりに変数が見えます。
+既定では、claude セッションは `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` と `DISABLE_TELEMETRY` なしで起動します。この 2 つは Claude Code の feature flag の取得も止めるため、設定されたままだと MCP スキルとリモートコントロールが使えません。外すと、**Anthropic に直接つなぐ claude セッションでは、利用状況のテレメトリが既定で有効になります**。レイテンシ、信頼性、利用パターンなどの運用メトリクスが、Anthropic とそのサードパーティーのログ基盤へ送られます（[Claude Code が送るもの](https://code.claude.com/docs/en/data-usage#operational-telemetry)）。さらに feature flag、リリースノート、PR/MR の状態を取得し、利用可否を確認します。Bedrock などサードパーティー経路では、既定ではこれらを送りません。`DISABLE_ERROR_REPORTING` と `DISABLE_AUTOUPDATER` は設定したままで、ほかのエージェントの種類には、イメージが設定したとおりに変数が見えます。
 
-Control Plane に `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` を設定すると、claude でも 2 つの変数を設定したままにします。制限されたネットワークや閉域網、またはプライバシー方針でこの通信を認められない環境で使います。
+Control Plane に `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` を設定すると、claude でも 2 つの変数を設定したままにします。制限されたネットワークや閉域網、またはプライバシー方針でこの通信を認められない環境で使い、アップグレードの前に設定してください。
 
 | | 既定 | `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` |
 |---|---|---|
