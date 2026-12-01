@@ -87,7 +87,7 @@ The claude binary on `PATH` was 2.1.333 (the member's opt-in self-update), one p
 ## What this changes
 
 - ADR 0147's "members can use skill-serving servers in claude today" is wrong for every claude session
-  af starts. Whether af unsets the two variables is an owner decision, recorded in the ADR's note.
+  af starts. The owner decided af unsets both by default, with a deployment opt-out (the ADR's note, #5632).
 - A server that serves skills and no tools is a trap for the `initialize`-era kinds: codex and cursor
   call `tools/list` regardless and drop the server on `-32601`. The connection test (ADR 0147 decision
   1) should say which kinds will not see such a server.
