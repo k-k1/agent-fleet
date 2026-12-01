@@ -2,11 +2,13 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	ec2types "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 )
 
@@ -54,18 +56,28 @@ func failedStartTask(arn string, ago time.Duration, reason string) ecstypes.Task
 	return t
 }
 
-func remountScripts(h *ec2Harness) (home int, efs string) {
+// remountScripts counts the home mounts sent, returns the last EFS mount script, and says
+// whether every EFS mount was sent before the first home mount.
+func remountScripts(h *ec2Harness) (home int, efs string, efsFirst bool) {
 	h.ssmc.mu.Lock()
 	defer h.ssmc.mu.Unlock()
+	efsFirst = true
 	for i, c := range h.ssmc.commands {
 		if c == "af-mount vol-1 /af-home/M-1 --mkfs" {
 			home++
 		}
 		if strings.Contains(h.ssmc.scripts[i], "mount -t efs") {
 			efs = h.ssmc.scripts[i]
+			if home > 0 {
+				efsFirst = false
+			}
 		}
 	}
-	return home, efs
+	return home, efs, efsFirst
+}
+
+func remountTagOf(h *ec2Harness) string {
+	return ec2TagValue(h.ec2.volumes["vol-1"].Tags, ec2TagHomeRemount)
 }
 
 func TestSweepRemountsAHomeLeftUnmountedByAReboot(t *testing.T) {
@@ -73,7 +85,7 @@ func TestSweepRemountsAHomeLeftUnmountedByAReboot(t *testing.T) {
 	h, f, events := remountHarness(t)
 
 	_ = f.sweep(ctx)
-	home, efs := remountScripts(h)
+	home, efs, efsFirst := remountScripts(h)
 	if home != 1 {
 		t.Fatalf("home mounts = %d, want 1; commands %q", home, h.ssmc.commands)
 	}
@@ -81,6 +93,9 @@ func TestSweepRemountsAHomeLeftUnmountedByAReboot(t *testing.T) {
 		if !strings.Contains(efs, want) {
 			t.Fatalf("EFS script lacks %q:\n%s", want, efs)
 		}
+	}
+	if !efsFirst {
+		t.Fatal("the home was mounted before the EFS access points: a task started in between binds the bare EFS directories")
 	}
 	if len(*events) != 1 {
 		t.Fatalf("events = %+v, want one", *events)
@@ -90,22 +105,26 @@ func TestSweepRemountsAHomeLeftUnmountedByAReboot(t *testing.T) {
 		ev.Volume != "vol-1" || ev.Workspace != "af-ws-acme-alice" || ev.MembershipID != "M-1" {
 		t.Fatalf("event = %+v", ev)
 	}
+	if _, state, ok := parseHomeRemount(remountTagOf(h)); !ok || state != homeRemountOK {
+		t.Fatalf("re-mount not recorded on the volume: %q", remountTagOf(h))
+	}
 
-	// The same failure, read again on the next pass, asks for nothing more.
+	// The same failure, read again on the next pass or by another replica, asks for nothing.
 	_ = f.sweep(ctx)
-	if home, _ := remountScripts(h); home != 1 || len(*events) != 1 {
-		t.Fatalf("second pass re-mounted again: mounts=%d events=%d", home, len(*events))
+	_ = h.factory().sweep(ctx)
+	if home, _, _ := remountScripts(h); home != 1 || len(*events) != 1 {
+		t.Fatalf("the same failure was acted on again: mounts=%d events=%d", home, len(*events))
 	}
 
 	// A start that fails again after the re-mount (the slot rebooted once more) asks again.
-	h.ci.stopping = append(h.ci.stopping, failedStartTask("arn:task/after-second-boot", -time.Second, unmountedHomeReason))
+	h.ci.stopping = append(h.ci.stopping, failedStartTask("arn:task/after-second-boot", -2*time.Second, unmountedHomeReason))
 	_ = f.sweep(ctx)
-	if home, _ := remountScripts(h); home != 2 || len(*events) != 2 {
+	if home, _, _ := remountScripts(h); home != 2 || len(*events) != 2 {
 		t.Fatalf("a later failure was not acted on: mounts=%d events=%d", home, len(*events))
 	}
 }
 
-func TestSweepReportsAFailedRemount(t *testing.T) {
+func TestSweepReportsAFailedRemountAndBacksOff(t *testing.T) {
 	ctx := context.Background()
 	h, f, events := remountHarness(t)
 	h.ssmc.fail = map[string]bool{"af-mount": true}
@@ -118,9 +137,32 @@ func TestSweepReportsAFailedRemount(t *testing.T) {
 	if role := ec2TagValue(h.ec2.instances["i-dark"].Tags, EC2TagRole); role != ec2RoleSlot {
 		t.Fatalf("the slot was taken out of the pool (role %q): a re-mount never quarantines", role)
 	}
+	// ECS keeps retrying and failing; within the back-off nothing is sent again.
+	h.ci.stopping = append(h.ci.stopping, failedStartTask("arn:task/retry", -2*time.Second, unmountedHomeReason))
 	_ = f.sweep(ctx)
-	if len(*events) != 1 {
-		t.Fatalf("a failed re-mount was reported again for the same failure: %+v", *events)
+	if home, _, _ := remountScripts(h); home != 1 || len(*events) != 1 {
+		t.Fatalf("re-sent within the back-off: mounts=%d events=%d", home, len(*events))
+	}
+	// Past it, the next failure asks again.
+	h.ec2.setTag("vol-1", ec2TagHomeRemount, time.Now().Add(-homeRemountBackoff-time.Minute).UTC().Format(time.RFC3339)+"/"+homeRemountFailed)
+	_ = f.sweep(ctx)
+	if home, _, _ := remountScripts(h); home != 2 {
+		t.Fatalf("mounts after the back-off = %d, want 2", home)
+	}
+}
+
+// When the EFS mounts fail the home stays unmounted, so the guard keeps every task out.
+func TestSweepRemountLeavesTheHomeUnmountedWhenEFSFails(t *testing.T) {
+	ctx := context.Background()
+	h, f, events := remountHarness(t)
+	h.ssmc.fail = map[string]bool{"mount -t efs": true}
+
+	_ = f.sweep(ctx)
+	if home, efs, _ := remountScripts(h); home != 0 || efs == "" {
+		t.Fatalf("home mounts = %d (efs sent: %v), want the EFS mount tried and the home left alone", home, efs != "")
+	}
+	if len(*events) != 1 || (*events)[0].Action != homeActionRemountFailed {
+		t.Fatalf("events = %+v", *events)
 	}
 }
 
@@ -140,6 +182,18 @@ func TestSweepRemountLeavesOtherHomesAlone(t *testing.T) {
 		"failure from before the home was attached": func(h *ec2Harness) {
 			h.ci.stopping = []ecstypes.Task{failedStartTask("arn:task/old", 3*time.Hour, unmountedHomeReason)}
 		},
+		"failure of another task definition": func(h *ec2Harness) {
+			old := failedStartTask("arn:task/x", time.Minute, unmountedHomeReason)
+			old.TaskDefinitionArn = aws.String("arn:td/alice:6")
+			h.ci.stopping = []ecstypes.Task{old}
+		},
+		"failure on another slot": func(h *ec2Harness) {
+			h.ci.stopping = []ecstypes.Task{failedStartTask("arn:task/x", time.Minute, unmountedHomeReason)}
+			h.ci.stopping[0].ContainerInstanceArn = aws.String("arn:ci/i-other")
+		},
+		"attachment without a time": func(h *ec2Harness) {
+			h.ec2.volumes["vol-1"].Attachments[0].AttachTime = nil
+		},
 		"workspace stopped": func(h *ec2Harness) {
 			s := h.ecs.services["af-ws-acme-alice"]
 			s.DesiredCount = 0
@@ -155,6 +209,9 @@ func TestSweepRemountLeavesOtherHomesAlone(t *testing.T) {
 		"slot quarantined": func(h *ec2Harness) {
 			h.ec2.setInstanceTag("i-dark", EC2TagRole, ec2RoleQuarantined)
 		},
+		"slot carries a rescue marker": func(h *ec2Harness) {
+			h.ec2.setInstanceTag("i-dark", ec2TagRescue, "wedged/begun")
+		},
 		"a Start is in flight": func(h *ec2Harness) {
 			h.ec2.setTag("vol-1", EC2TagClaim, "i-dark")
 			h.ec2.setTag("vol-1", ec2TagClaimAt, time.Now().UTC().Format(time.RFC3339))
@@ -164,12 +221,75 @@ func TestSweepRemountLeavesOtherHomesAlone(t *testing.T) {
 			h, f, events := remountHarness(t)
 			mutate(h)
 			_ = f.sweep(ctx)
-			if home, efs := remountScripts(h); home != 0 || efs != "" {
+			if home, efs, _ := remountScripts(h); home != 0 || efs != "" {
 				t.Fatalf("re-mounted: home=%d efs=%q", home, efs)
 			}
 			if len(*events) != 0 {
 				t.Fatalf("events = %+v", *events)
 			}
 		})
+	}
+}
+
+// The decision is taken outside the mount lock; what changed while the lock was awaited (a
+// Stop or a release, a Start, a move, another replica's re-mount, a rescue) calls it off, and
+// nothing is sent or recorded.
+func TestRemountHomeRechecksUnderTheLock(t *testing.T) {
+	ctx := context.Background()
+	for name, mutate := range map[string]func(h *ec2Harness, want *homeRemountWant){
+		"service scaled to 0": func(h *ec2Harness, _ *homeRemountWant) {
+			s := h.ecs.services["af-ws-acme-alice"]
+			s.DesiredCount = 0
+			h.ecs.services["af-ws-acme-alice"] = s
+		},
+		"a Start or Stop moved the count": func(h *ec2Harness, want *homeRemountWant) { want.gen-- },
+		"re-attached since": func(h *ec2Harness, want *homeRemountWant) {
+			want.attachedAt = want.attachedAt.Add(-time.Hour)
+		},
+		"claimed since": func(h *ec2Harness, _ *homeRemountWant) {
+			h.ec2.setTag("vol-1", EC2TagClaim, "i-dark")
+			h.ec2.setTag("vol-1", ec2TagClaimAt, time.Now().UTC().Format(time.RFC3339))
+		},
+		"another replica re-mounted for this failure": func(h *ec2Harness, _ *homeRemountWant) {
+			h.ec2.setTag("vol-1", ec2TagHomeRemount, time.Now().UTC().Format(time.RFC3339)+"/"+homeRemountOK)
+		},
+		"a rescue took the slot": func(h *ec2Harness, _ *homeRemountWant) {
+			h.ec2.setInstanceTag("i-dark", ec2TagRescue, "wedged/begun")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, f, _ := remountHarness(t)
+			rt := f.runtimeForVolume(h.ec2.volumes["vol-1"])
+			gen, err := rt.startGenNow(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := homeRemountWant{gen: gen, attachedAt: aws.ToTime(h.ec2.volumes["vol-1"].Attachments[0].AttachTime),
+				failedAt: time.Now().Add(-time.Minute)}
+			mutate(h, &want)
+			before := remountTagOf(h)
+			sent, err := rt.remountHome(ctx, ec2Placement{volumeID: "vol-1", instanceID: "i-dark"},
+				ec2Prep{claudeAP: "fsap-claude", keepAP: "fsap-keep"}, want)
+			if sent || !errors.Is(err, errRemountNotWanted) {
+				t.Fatalf("sent=%v err=%v, want it called off", sent, err)
+			}
+			if home, efs, _ := remountScripts(h); home != 0 || efs != "" {
+				t.Fatalf("commands sent: home=%d efs=%q", home, efs)
+			}
+			if remountTagOf(h) != before {
+				t.Fatalf("a call-off was recorded: %q", remountTagOf(h))
+			}
+		})
+	}
+}
+
+// A pass whose time is nearly gone starts no re-mount and records nothing.
+func TestSweepUnmountedHomesStopsWhenThePassIsOutOfTime(t *testing.T) {
+	h, f, events := remountHarness(t)
+	ctx, cancel := context.WithTimeout(context.Background(), homeRemountBudget-time.Second)
+	defer cancel()
+	f.sweepUnmountedHomes(ctx, []ec2types.Volume{*h.ec2.volumes["vol-1"]})
+	if home, efs, _ := remountScripts(h); home != 0 || efs != "" || len(*events) != 0 || remountTagOf(h) != "" {
+		t.Fatalf("acted with too little time left: home=%d efs=%v events=%d tag=%q", home, efs != "", len(*events), remountTagOf(h))
 	}
 }

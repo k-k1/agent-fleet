@@ -169,24 +169,33 @@ func homeMountVars(mp, mountinfo, sysblock string) string {
 // guard Docker creates the bind source $MP/dev on the root disk, root-owned, and the Agent
 // runs against that and exits. With it the task fails to start with an error naming
 // $MP/dev, which is what sweepUnmountedHomes looks for. A filesystem mounted over the
-// directory is not affected. An empty dev/ such a start already left is removed first.
-// Best-effort: a slot that cannot set the flag still mounts.
+// directory is not affected. A dev/ such a start (or a hand) already left there would still
+// be bound, so it goes first: removed when empty, otherwise moved aside under a name no task
+// binds, where the mounted home then hides it. Best-effort: a slot that cannot set the flag
+// still mounts. $GROOT is empty on a slot; a test points it at a directory of its own.
 const unmountedHomeGuardScript = `if ! awk -v m="$MP" '$5 == m { found = 1 } END { exit !found }' "$MOUNTINFO"; then
-  mkdir -p "$MP"
-  chattr -i "$MP" 2>/dev/null
-  rmdir "$MP/dev" 2>/dev/null
-  chattr +i "$MP" || echo "could not make $MP immutable; a task started while the home is not mounted would run on the root disk" >&2
+  G="$GROOT$MP"
+  mkdir -p "$G"
+  chattr -i "$G" 2>/dev/null
+  if [ -e "$G/dev" ]; then rmdir "$G/dev" 2>/dev/null || mv "$G/dev" "$G/dev.unmounted.$$"; fi
+  chattr +i "$G" || echo "could not make $MP immutable; a task started while the home is not mounted would run on the root disk" >&2
 fi
 `
 
 // homeMountCommand is the SSM script for a mount: clear a dead mount at the mountpoint,
 // guard the bare mountpoint, then the slot's af-mount. af-mount's status is the script's.
 func homeMountCommand(volumeID, mp, mountinfo, sysblock string) string {
+	return homeMountCommandAt(volumeID, mp, mountinfo, sysblock, "")
+}
+
+// homeMountCommandAt is homeMountCommand with the guard's filesystem operations under groot,
+// which only a test sets.
+func homeMountCommandAt(volumeID, mp, mountinfo, sysblock, groot string) string {
 	mount := fmt.Sprintf("af-mount %s %s --mkfs", volumeID, mp)
 	if !safeHomeMountPoint.MatchString(mp) {
 		return mount
 	}
-	return homeMountVars(mp, mountinfo, sysblock) + staleHomeMountScript + unmountedHomeGuardScript + mount
+	return homeMountVars(mp, mountinfo, sysblock) + "GROOT='" + groot + "'\n" + staleHomeMountScript + unmountedHomeGuardScript + mount
 }
 
 // homeUmountCommand is the SSM script for an umount, and it succeeds only once nothing at

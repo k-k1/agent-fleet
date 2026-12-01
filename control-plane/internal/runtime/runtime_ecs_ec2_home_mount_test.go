@@ -62,18 +62,22 @@ drop_top "$2"`,
 			t.Fatal(err)
 		}
 	}
-	// The unmounted-home guard's commands go to their own log, so the tests above that list
-	// the mount and umount calls are not about it, and the real /af-home is never touched.
-	for _, name := range []string{"mkdir", "chattr", "rmdir"} {
-		body := "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$FAKE/guard\"\n[ ! -e \"$FAKE/$(basename \"$0\")-fails\" ]\n"
-		if err := os.WriteFile(filepath.Join(w.dir, "bin", name), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	// The guard's directory operations run for real under $FAKE/root (mountCommand sets the
+	// guard's root there); chattr, which needs root, is a shim that records the flag in a
+	// file beside the directory and logs to its own file, so the tests above that list the
+	// mount and umount calls are not about it.
+	chattr := `#!/bin/sh
+echo "chattr $*" >> "$FAKE/guard"
+[ -e "$FAKE/chattr-fails" ] && exit 1
+case "$1" in +i) touch "$2.immutable" ;; -i) rm -f "$2.immutable" ;; esac
+`
+	if err := os.WriteFile(filepath.Join(w.dir, "bin", "chattr"), []byte(chattr), 0o755); err != nil {
+		t.Fatal(err)
 	}
 	return w
 }
 
-// guardCalls is what the unmounted-home guard ran, in order.
+// guardCalls is what chattr was asked to do, in order.
 func (w *slotScriptWorld) guardCalls() []string {
 	w.t.Helper()
 	b, _ := os.ReadFile(filepath.Join(w.dir, "guard"))
@@ -82,6 +86,9 @@ func (w *slotScriptWorld) guardCalls() []string {
 	}
 	return nil
 }
+
+// homeDir is the bare mountpoint under the guard's root.
+func (w *slotScriptWorld) homeDir() string { return filepath.Join(w.dir, "root", "af-home", "M-1") }
 
 func (w *slotScriptWorld) write(name, body string) {
 	w.t.Helper()
@@ -116,7 +123,7 @@ func (w *slotScriptWorld) run(script string) (calls []string, ok bool) {
 }
 
 func (w *slotScriptWorld) mountCommand() string {
-	return homeMountCommand("vol-1", "/af-home/M-1", filepath.Join(w.dir, "mountinfo"), filepath.Join(w.dir, "sysblock"))
+	return homeMountCommandAt("vol-1", "/af-home/M-1", filepath.Join(w.dir, "mountinfo"), filepath.Join(w.dir, "sysblock"), filepath.Join(w.dir, "root"))
 }
 
 func (w *slotScriptWorld) umountCommand() string {
@@ -156,12 +163,47 @@ func TestHomeMountScriptGuardsTheBareMountpoint(t *testing.T) {
 	w := newSlotScriptWorld(t)
 	w.device("259:0")
 	w.mounts(miRoot)
+	if err := os.MkdirAll(filepath.Join(w.homeDir(), "dev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	calls, ok := w.run(w.mountCommand())
 	if !ok || !equalCalls(calls, "af-mount vol-1 /af-home/M-1 --mkfs") {
 		t.Fatalf("ok=%v calls=%q", ok, calls)
 	}
-	if g := w.guardCalls(); !equalCalls(g, "mkdir -p /af-home/M-1", "chattr -i /af-home/M-1", "rmdir /af-home/M-1/dev", "chattr +i /af-home/M-1") {
-		t.Fatalf("guard calls = %q", g)
+	g := w.homeDir()
+	if !equalCalls(w.guardCalls(), "chattr -i "+g, "chattr +i "+g) {
+		t.Fatalf("guard calls = %q", w.guardCalls())
+	}
+	assertGuarded(t, g)
+}
+
+// A dev/ with something in it (a hand, a start that ran as root) cannot be removed, and a
+// bind of it would still succeed: it is moved aside, never deleted.
+func TestHomeMountScriptMovesANonEmptyDevAside(t *testing.T) {
+	w := newSlotScriptWorld(t)
+	w.device("259:0")
+	w.mounts(miRoot)
+	if err := os.MkdirAll(filepath.Join(w.homeDir(), "dev", ".claude"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := w.run(w.mountCommand()); !ok {
+		t.Fatal("mount failed")
+	}
+	assertGuarded(t, w.homeDir())
+	kept, _ := filepath.Glob(filepath.Join(w.homeDir(), "dev.unmounted.*", ".claude"))
+	if len(kept) != 1 {
+		t.Fatalf("the old dev/ was not kept aside: %v", kept)
+	}
+}
+
+// assertGuarded is the guard's postcondition: no dev/ to bind, and the flag set.
+func assertGuarded(t *testing.T, dir string) {
+	t.Helper()
+	if _, err := os.Stat(filepath.Join(dir, "dev")); !os.IsNotExist(err) {
+		t.Fatalf("%s/dev is still there to bind (%v)", dir, err)
+	}
+	if _, err := os.Stat(dir + ".immutable"); err != nil {
+		t.Fatalf("%s was not made immutable", dir)
 	}
 }
 
@@ -173,9 +215,7 @@ func TestHomeMountScriptGuardsAfterClearingADeadMount(t *testing.T) {
 	if _, ok := w.run(w.mountCommand()); !ok {
 		t.Fatal("mount failed")
 	}
-	if g := w.guardCalls(); len(g) == 0 || g[len(g)-1] != "chattr +i /af-home/M-1" {
-		t.Fatalf("guard calls = %q, want the bare path made immutable", g)
-	}
+	assertGuarded(t, w.homeDir())
 }
 
 // A home that is still mounted (a retained slot) is left exactly as it is: the flag would
@@ -191,6 +231,9 @@ func TestHomeMountScriptLeavesAMountedHomeUnguarded(t *testing.T) {
 	}
 	if g := w.guardCalls(); len(g) != 0 {
 		t.Fatalf("guard ran over a mounted home: %q", g)
+	}
+	if _, err := os.Stat(w.homeDir()); !os.IsNotExist(err) {
+		t.Fatalf("the guard touched the path of a mounted home (%v)", err)
 	}
 }
 

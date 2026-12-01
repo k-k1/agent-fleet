@@ -302,10 +302,6 @@ type ecsEC2Factory struct {
 	// rescueSkipLogged remembers, per slot, the dark episode whose "service is up, rescue
 	// skipped" line was already logged. In memory: a restart logs once more.
 	rescueSkipLogged sync.Map
-	// homeRemounted remembers, per home volume, when sweepUnmountedHomes last sent it a
-	// re-mount; only a start that failed after that asks again. In memory: a restart asks
-	// once more, which is harmless because the mounts are idempotent.
-	homeRemounted sync.Map
 	// bg / sleep replace the probe runtime's background runner and sleeper when set; only
 	// tests do, to drive ForceStopSlot's delayed re-stop without waiting for it.
 	bg    func(context.Context, func(context.Context))
