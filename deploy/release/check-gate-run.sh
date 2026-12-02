@@ -62,11 +62,17 @@ fi
 # are checked first: a run without a numeric id or a created_at would otherwise sort below a
 # real one and let an older green run win. @tsv escapes a tab inside a field, so a value can
 # never forge a column.
-if ! row="$(printf '%s' "$raw" | jq -r '
-      (.workflow_runs | if type == "array" then . else error("workflow_runs is not a list") end)
+# The body must be exactly one JSON document: with several, jq would print several rows and the
+# first one would win. Every run is validated (not only those of this sha), so a run whose
+# head_sha or timestamp is unusable cannot fall out of the filter or sort below an older green one.
+if ! row="$(printf '%s' "$raw" | jq -rs '
+      (if length == 1 then .[0] else error("expected exactly one JSON document, got \(length)") end)
+      | (.workflow_runs | if type == "array" then . else error("workflow_runs is not a list") end)
+      | if all(.[]; (.id | type) == "number" and (.head_sha | type) == "string"
+                    and ((.created_at | type) == "string")
+                    and (.created_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")))
+        then . else error("a run lacks a numeric id, a head_sha or an ISO created_at") end
       | map(select(.head_sha == $sha))
-      | if any(.[]; (.id | type) != "number" or (.created_at | type) != "string")
-        then error("a run lacks a numeric id or a created_at") else . end
       | sort_by([.created_at, .id]) | last
       | if . == null then "" else [.id, (.conclusion // "null"), (.html_url // "")] | @tsv end' \
       --arg sha "$SHA" 2>&1)"; then

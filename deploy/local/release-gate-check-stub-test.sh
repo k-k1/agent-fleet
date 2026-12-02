@@ -99,8 +99,15 @@ no_ts='{"id":61,"conclusion":"failure","head_sha":"'$SHA'","html_url":"u"}'
 run "no created_at" 2 STUB_JSON="$(runs "$(r 62 2026-12-01T09:00:00Z success)" "$no_ts")"
 null_c='{"id":63,"created_at":"2026-12-01T11:00:00Z","conclusion":null,"head_sha":"'$SHA'","html_url":"u"}'
 run "null conclusion" 1 STUB_JSON="$(runs "$(r 64 2026-12-01T09:00:00Z success)" "$null_c")"
-# a malformed run on ANOTHER sha is none of our business
-run "other sha malformed" 0 STUB_JSON="$(runs "$(r 65 2026-12-01T09:00:00Z success)" '{"id":"x","head_sha":"'$OTHER'"}')"
+empty_ts='{"id":66,"created_at":"","conclusion":"failure","head_sha":"'$SHA'","html_url":"u"}'
+run "empty created_at" 2 STUB_JSON="$(runs "$(r 67 2026-12-01T09:00:00Z success)" "$empty_ts")"
+no_sha='{"id":68,"created_at":"2026-12-01T11:00:00Z","conclusion":"failure","html_url":"u"}'
+run "no head_sha" 2 STUB_JSON="$(runs "$(r 69 2026-12-01T09:00:00Z success)" "$no_sha")"
+# two JSON documents in one body: the first verdict must not win
+run "two documents" 2 STUB_JSON="$(runs "$(r 70 2026-12-01T09:00:00Z success)") $(runs "$(r 71 2026-12-01T10:00:00Z failure)")"
+run "whitespace body" 2 STUB_JSON='   '
+# every run is validated, other shas included: an unreadable list is "not verified", never a pass
+run "other sha malformed" 2 STUB_JSON="$(runs "$(r 65 2026-12-01T09:00:00Z success)" '{"id":"x","head_sha":"'$OTHER'"}')"
 
 # 7. skip: passes without asking gh, warns, and writes the summary
 run "skip" 0 SKIP_RELEASE_GATE_CHECK=true STUB_FAIL=1

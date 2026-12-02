@@ -144,11 +144,11 @@ that concern this directory:
    --ref <branch>`) and wait for it to pass. `publish-dist` refuses a commit with no green
    `release-gate` run for that exact sha, so run it after the notes, ledger and CHANGELOG
    commits are pushed, and before tagging: a defect the gate finds means a new commit.
-6. Tag the build commit `v<version>` in this repo and push the tag.
-7. Publish with `--seed` so the CHANGELOG reaches the dist repo. The only way past the
+6. Publish with `--seed` so the CHANGELOG reaches the dist repo. The only way past the
    gate check is the explicit `skip_release_gate_check` input, which is logged as a warning.
+7. Once the publish run has succeeded, tag the commit it built `v<version>` in this repo and push the tag.
 
-Steps 3, 4 and 6 exist because the version→commit mapping used to be recoverable only from
+Steps 3, 4 and 7 exist because the version→commit mapping used to be recoverable only from
 the `publish-dist` workflow runs' `head_sha`. Releases 0.1.0-0.2.3 were reconstructed
 that way and tagged retroactively; keep the ledger and the tags current so that never
 has to be repeated.
