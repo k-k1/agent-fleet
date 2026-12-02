@@ -49,11 +49,22 @@ func TestRemoteWireVectors(t *testing.T) {
 // A handle with no parent deployment can mirror but never buy a token; asking must be an error,
 // not a nil dereference.
 func TestSessionTokenWithoutParentIsAnError(t *testing.T) {
-	if _, err := NewRemote("image").SessionToken(t.Context(), "s"); err == nil {
+	if _, err := newRemote("image").SessionToken(t.Context(), "s"); err == nil {
 		t.Fatal("a parentless handle minted a token")
 	}
 	var none *Remote
 	if _, err := none.SessionToken(t.Context(), "s"); err == nil {
 		t.Fatal("a nil handle minted a token")
+	}
+}
+
+// The trailing slash goes: every path the far calls join begins with one, and //engine/... is a
+// different URL to a proxy that normalises.
+func TestNewRemotesTrimsTrailingSlashFromBase(t *testing.T) {
+	t.Setenv("AF_REMOTE_ENGINE_URL", "https://af.example.com/")
+	t.Setenv("AF_REMOTE_ENGINE_TOKEN", "afei_x.y")
+	t.Setenv("AF_REMOTE_ENGINE_KEYS", "")
+	if got := NewRemotes(nil).base; got != "https://af.example.com" {
+		t.Errorf("base = %q, want the trailing slash gone", got)
 	}
 }

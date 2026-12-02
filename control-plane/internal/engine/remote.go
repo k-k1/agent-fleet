@@ -62,10 +62,6 @@ type Remotes struct {
 
 	mu    sync.Mutex
 	byKey map[string]*Remote
-
-	// polling counts the goroutine run starts, so a test can wait for it to be gone before the
-	// next test swaps the log output.
-	polling sync.WaitGroup
 }
 
 // Remote is one borrowed role: its mirrored catalogue, the far side's own base path for it,
@@ -140,33 +136,10 @@ func NewRemotesFor(base, token string, keys []string, client HTTPDoer) *Remotes 
 	return &Remotes{base: base, token: token, keys: keys, client: client, byKey: map[string]*Remote{}}
 }
 
-// NewRemote is a handle with no parent deployment: a mirror that can be read and a token cache
+// newRemote is a handle with no parent deployment: a mirror that can be read and a token cache
 // that can never be filled.
-func NewRemote(key string) *Remote {
+func newRemote(key string) *Remote {
 	return &Remote{key: key, tokens: map[string]remoteToken{}}
-}
-
-// Base is the far fleet's URL, with no path and no trailing slash.
-func (r *Remotes) Base() string {
-	if r == nil {
-		return ""
-	}
-	return r.base
-}
-
-// WaitPolling blocks until every poll goroutine Run started has returned.
-func (r *Remotes) WaitPolling() {
-	if r != nil {
-		r.polling.Wait()
-	}
-}
-
-// Parent is the deployment this handle borrows from; nil for a handle built by NewRemote.
-func (e *Remote) Parent() *Remotes {
-	if e == nil {
-		return nil
-	}
-	return e.parent
 }
 
 // Wants reports whether this role is one the operator asked to borrow.
@@ -259,8 +232,8 @@ func logRemoteMisconfigured(base, token string) {
 	log.Printf("engines: borrowing is declared but %s is unset - no engine is borrowed (both are required; ADR 0079 decision 2)", missing)
 }
 
-// Run starts the poll that both discovers borrowed rows and refreshes their mirrors. Nil-safe, so
-// the registry builder calls it unconditionally.
+// Run polls until ctx ends: it both discovers borrowed rows and refreshes their mirrors. It
+// blocks, so the caller owns the goroutine and can wait for it to be gone. Nil-safe.
 //
 // The FIRST tick happens at once rather than after the interval: a CP that has just started should
 // offer the borrowed models as soon as the far fleet can be reached, and ten minutes of an empty
@@ -269,21 +242,17 @@ func (r *Remotes) Run(ctx context.Context, host RemoteHost) {
 	if r == nil || host == nil {
 		return
 	}
-	r.polling.Add(1)
-	go func() {
-		defer r.polling.Done()
-		t := time.NewTicker(remotePollInterval)
-		defer t.Stop()
-		r.RefreshAll(ctx, host)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				r.RefreshAll(ctx, host)
-			}
+	t := time.NewTicker(remotePollInterval)
+	defer t.Stop()
+	r.RefreshAll(ctx, host)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			r.RefreshAll(ctx, host)
 		}
-	}()
+	}
 }
 
 // RefreshAll reads the far catalogue once and brings the registry up to date with it: rows that

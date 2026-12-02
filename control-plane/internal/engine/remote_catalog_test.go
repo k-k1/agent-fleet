@@ -95,7 +95,7 @@ func TestMirrorSignatureComparesParamsByValue(t *testing.T) {
 // is never a change (the adoption that follows tells), a re-read of the same answer is not one,
 // and neither is the warm model moving: it is not part of the signature.
 func TestSetMirrorReportsOnlyRealMovement(t *testing.T) {
-	r := NewRemote("image")
+	r := newRemote("image")
 	row := remoteCatalogRow{Key: "image", Models: []remoteCatalogModel{{ID: "anima", Warm: true}, {ID: "krea2"}}}
 	if r.setMirror(row) {
 		t.Error("the first mirror reported a change")
@@ -125,7 +125,7 @@ func TestSetMirrorReportsOnlyRealMovement(t *testing.T) {
 // A LoRA that shares the warm model's id must not make a sleeping engine read as warm, and the
 // kind comes from the array the row arrived in.
 func TestSetMirrorKindAndWarmComeFromTheirOwnArrays(t *testing.T) {
-	r := NewRemote("image")
+	r := newRemote("image")
 	r.setMirror(remoteCatalogRow{Key: "image",
 		Models: []remoteCatalogModel{{ID: "anima"}},
 		Loras:  []remoteCatalogModel{{ID: "anima", Warm: true}}})
@@ -144,7 +144,7 @@ func TestSetMirrorKindAndWarmComeFromTheirOwnArrays(t *testing.T) {
 // The mirror reads as an empty list and never nil, before the first fetch and after an empty one:
 // a nil source answer makes hasModels read true for a catalogue that holds nothing.
 func TestCatalogSourceIsAnEmptyListNotNil(t *testing.T) {
-	r := NewRemote("image")
+	r := newRemote("image")
 	rows, err := r.CatalogSource()(t.Context())
 	if err != nil || rows == nil || len(rows) != 0 {
 		t.Fatalf("before the first fetch: %#v, %v", rows, err)
