@@ -152,17 +152,35 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
       // A member or tenant switch while the run goes: the rest of the names belong to the scope
       // the member left, so nothing more is sent, and nothing of the answer is applied.
       if (getFoldScopeRev() !== rev) return;
-      const body = await post(batch);
+      // Names of this batch that were off the list at some moment before the answer. Such a name
+      // may be back by now (restored in another tab), and its absence is the answer's news already:
+      // holding it back would hide the restored session for the rest of the dialog's life.
+      const left = new Set<string>();
+      const noteLeft = (list: { name: string }[]) => {
+        const here = new Set(list.map((x) => x.name));
+        for (const n of batch) if (!here.has(n)) left.add(n);
+      };
+      noteLeft(useSessionsStore.getState().sessions);
+      // The store is read per publish, not per render: a removal and a restore that React batches
+      // into one render would otherwise leave no trace.
+      const unwatch = useSessionsStore.subscribe((st) => noteLeft(st.sessions));
+      let body: unknown;
+      try {
+        body = await post(batch);
+      } finally {
+        unwatch();
+      }
       if (getFoldScopeRev() !== rev) return;
       const results = resultsOf(batch, body);
       // Only a session that is really archived loses its panes; a failed or skipped one is
       // still there to look at.
       const done = results.filter((r) => r.outcome === "archived").map((r) => r.name);
       for (const n of done) closeSessionPanes(n);
-      // Only names the list still holds are held back: a refresh that landed before this answer
-      // already dropped the others, and a later restore of one must show.
+      // Only names the list still holds, and held continuously since the batch was sent, are held
+      // back: a refresh that landed before this answer already dropped the others, and a restore
+      // of one (before or after the answer) must show.
       const listed = new Set(useSessionsStore.getState().sessions.map((x) => x.name));
-      const held = done.filter((n) => listed.has(n));
+      const held = done.filter((n) => listed.has(n) && !left.has(n));
       if (held.length) setGone((g) => new Set([...g, ...held]));
       acc = addResults(acc, results);
       setOutcome(acc);

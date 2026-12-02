@@ -3,7 +3,7 @@
 // never sends `contextmenu` for one). Today it holds one entry, the bulk archive of stopped
 // sessions in the repository's worktrees.
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { KeyboardEvent as RKeyboardEvent, MouseEvent as RMouseEvent } from "react";
+import type { KeyboardEvent as RKeyboardEvent, MouseEvent as RMouseEvent, PointerEvent as RPointerEvent, TouchEvent as RTouchEvent } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "../../ui/Icon.tsx";
 import { useT } from "../../lib/i18n/index.ts";
@@ -27,6 +27,13 @@ interface OpenMenu {
   from: HTMLElement | null;
 }
 
+/** How long after the finger lifts a touch `contextmenu` still belongs to that press. */
+const PRESS_GRACE_MS = 300;
+/** How long a press that never reported its end (the heading's handlers were detached while the
+ *  list of a new scope loaded) still judges a touch `contextmenu`. A native one comes after about
+ *  500 ms, so an older record is another press's. */
+const PRESS_MAX_MS = 3000;
+
 /** What the heading element needs to open the menu. `enabled` is false for a heading that has
  *  none (not a repository, or a stopped workspace, where nothing can be archived). */
 export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label: (g: ActiveGroup) => string, usable: boolean) {
@@ -34,6 +41,17 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   const menuRef = useRef<HTMLUListElement>(null);
   const press = useLongPressMenu();
+  // The scope revision a touch press began in. Both ways a press opens the menu (the timer and the
+  // native `contextmenu` the browser sends for the same press) check it: a switch in between leaves
+  // the same heading on screen for another scope, and the press was not meant for it.
+  // The timer reads `startRev`, which only the next touchstart replaces, so no other event can
+  // cancel it. The native one reads `pressed`, which outlives the lift by PRESS_GRACE_MS (some
+  // browsers deliver `contextmenu` on the lift) and no longer: an older tap must not judge a press
+  // whose own handlers were not attached yet.
+  const startRev = useRef<number | null>(null);
+  const pressed = useRef<{ rev: number; at: number; endedAt: number | null } | null>(null);
+  const pressBegan = () => { pressed.current = { rev: getFoldScopeRev(), at: Date.now(), endedAt: null }; };
+  const pressEnded = () => { if (pressed.current && pressed.current.endedAt === null) pressed.current.endedAt = Date.now(); };
   const openArchive = useArchiveStoppedTarget((s) => s.open);
   const open = (g: ActiveGroup, x: number, y: number, from: HTMLElement | null) => setMenu({ groupKey: g.key, label: label(g), x, y, rev: getFoldScopeRev(), from });
   // The heading's fold button, where focus belongs after the menu: the group is found by key, so a
@@ -65,12 +83,33 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   /** Props for the heading's title row. */
   const bind = (g: ActiveGroup) => {
     if (!usable || !enabled(g)) return {};
+    const touch = press.props((x, y) => {
+      // The timer fires 500 ms after the press began.
+      if (startRev.current === getFoldScopeRev()) open(g, x, y, null);
+    });
     return {
-      ...press.props((x, y) => {
-        // The timer fires 500 ms after the press began: a switch in between leaves the same
-        // heading on screen for another scope, and the press was not meant for it.
-        if (getFoldScopeRev() === revNow) open(g, x, y, null);
-      }),
+      ...touch,
+      onPointerDown: (e: RPointerEvent) => {
+        // A touch press can reach `contextmenu` without a `touchstart` of its own to rely on first.
+        if (e.pointerType === "touch") pressBegan();
+        touch.onPointerDown(e);
+      },
+      onTouchStart: (e: RTouchEvent) => {
+        startRev.current = getFoldScopeRev();
+        pressBegan();
+        touch.onTouchStart(e);
+      },
+      onTouchEnd: (e: RTouchEvent) => {
+        pressEnded();
+        touch.onTouchEnd(e);
+      },
+      onTouchCancel: () => {
+        pressEnded();
+        touch.onTouchCancel();
+      },
+      // Another pointer's end (a mouse button released over the heading) is not the touch's.
+      onPointerUp: (e: RPointerEvent) => { if (e.pointerType === "touch") pressEnded(); },
+      onPointerCancel: (e: RPointerEvent) => { if (e.pointerType === "touch") pressEnded(); },
       // The lift of a long press can still deliver a click: it must not fold the heading or press
       // the launch button under the finger.
       onClickCapture: (e: RMouseEvent<HTMLElement>) => {
@@ -82,6 +121,11 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
       onContextMenu: (e: RMouseEvent<HTMLElement>) => {
         press.onContextMenu(e);
         e.preventDefault();
+        // A touch-derived one belongs to the press that began it; a mouse right click, and a
+        // touch one with no press seen, belong to now.
+        const p = pressed.current;
+        const live = p !== null && (p.endedAt === null ? Date.now() - p.at < PRESS_MAX_MS : Date.now() - p.endedAt < PRESS_GRACE_MS);
+        if ((e.nativeEvent as PointerEvent).pointerType === "touch" && live && p.rev !== getFoldScopeRev()) return;
         open(g, e.clientX, e.clientY, e.currentTarget.querySelector<HTMLElement>(".act-gfold"));
       },
       onKeyDown: (e: RKeyboardEvent<HTMLElement>) => {
