@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
-	"github.com/k-k1/agent-fleet/control-plane/internal/secretpat"
 	"html"
 	"io"
 	"log"
@@ -393,21 +392,25 @@ func logTokenExchangeFailure(provider, tenantID string, status int, body []byte,
 			provider, tenantID, status, len(body))
 		return
 	}
-	known = append(known, others...)
+	// The error code is masked only against what the request sent: an answer that repeats it
+	// in another member (error_code) must not hide the one word this line is for.
 	log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d error=%q error_description=%q",
-		provider, tenantID, status, scrubProviderText(code, 64, known), scrubProviderText(desc, 300, known))
+		provider, tenantID, status, scrubProviderText(code, 64, known),
+		scrubProviderText(desc, 300, slices.Concat(known, others)))
 }
 
 // exchangeLogMaxBody bounds what the log reads of an answer. Real error answers are a few
-// hundred bytes, and masking costs memory per match, so a provider answering megabytes
-// must not make one failed exchange allocate hundreds of them.
-const exchangeLogMaxBody = 64 << 10
+// hundred bytes; masking searches the description once per value the answer holds, so the
+// bound keeps a hostile answer's cost to milliseconds. It sits above the 4 KiB the member's
+// page is clipped to, so a long but ordinary answer still yields its error code.
+const exchangeLogMaxBody = 8 << 10
 
 // exchangeErrorFields reads the top-level members of a JSON object one by one: error and
 // error_description matched without regard to case, the last one winning, as
 // encoding/json's struct decoding in the callback does; others is every other string value,
 // duplicates included, because any of them may be a token the description echoes. A member of
-// another type reads as empty and keeps the rest.
+// another type is skipped and keeps the rest. Anything but exactly one object (cut short, or
+// followed by more data) is not ok, so nothing is taken from it.
 func exchangeErrorFields(body []byte) (code, desc string, others []string, ok bool) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
@@ -423,7 +426,9 @@ func exchangeErrorFields(body []byte) (code, desc string, others []string, ok bo
 			return "", "", nil, false
 		}
 		var v string
-		_ = json.Unmarshal(raw, &v)
+		if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &v) != nil {
+			continue // null decodes into a string without error, and would blank the code
+		}
 		switch k, _ := kt.(string); {
 		case strings.EqualFold(k, "error"):
 			code = v
@@ -432,6 +437,12 @@ func exchangeErrorFields(body []byte) (code, desc string, others []string, ok bo
 		default:
 			others = append(others, v)
 		}
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return "", "", nil, false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return "", "", nil, false
 	}
 	return code, desc, others, true
 }
@@ -463,23 +474,40 @@ var tokenShapedRun = regexp.MustCompile(`[A-Za-z0-9_.~+/=-]{24,}`)
 const minKnownSecret = 6
 
 // scrubProviderText masks the known values and token-shaped runs in s, then cuts it to max
-// runes. Every span is found on s as given and replaced in one pass: masking one value first
+// runes. Every match is marked on s as given and replaced in one pass: masking one value first
 // could split another (a code that is a prefix of the secret) into pieces too short to match.
-// Masking comes before the cut so a cut cannot leave the head of a secret too short to match.
+// The marks are one byte per byte of s, however densely the matches overlap. Masking comes
+// before the cut so a cut cannot leave the head of a secret too short to match.
 func scrubProviderText(s string, max int, known []string) string {
-	var spans [][2]int
+	masked := make([]bool, len(s))
+	mark := func(from, to int) {
+		for i := from; i < to; i++ {
+			masked[i] = true
+		}
+	}
 	for _, k := range knownForms(known) {
 		for off := 0; ; {
 			i := strings.Index(s[off:], k)
 			if i < 0 {
 				break
 			}
-			spans = append(spans, [2]int{off + i, off + i + len(k)})
+			mark(off+i, off+i+len(k))
 			off += i + 1
 		}
 	}
-	spans = append(spans, secretpat.Spans(s, tokenShapedRun)...)
-	s = secretpat.ReplaceSpans(s, "[redacted]", spans)
+	for _, m := range tokenShapedRun.FindAllStringIndex(s, -1) {
+		mark(m[0], m[1])
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		switch {
+		case !masked[i]:
+			b.WriteByte(s[i])
+		case i == 0 || !masked[i-1]:
+			b.WriteString("[redacted]")
+		}
+	}
+	s = b.String()
 	if r := []rune(s); len(r) > max {
 		s = string(r[:max]) + "…"
 	}

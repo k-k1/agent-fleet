@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -211,6 +212,16 @@ func TestLogTokenExchangeFailureScrubs(t *testing.T) {
 		{"a huge answer is only measured", 500,
 			`{"error":"server_error","error_description":"` + strings.Repeat("aaaaaa", 20000) + `"}`, nil,
 			[]string{"status=500", "body too large to read ("}, []string{"aaaaaa"}},
+		// Anything but exactly one object yields nothing from it.
+		{"an object cut short", 500, `{"error":"server_error","error_description":"visible-desc"`, nil,
+			[]string{"body not a JSON object ("}, []string{"visible-desc", "server_error"}},
+		{"an object followed by more data", 500, `{"error":"server_error","error_description":"visible-desc"} {}`, nil,
+			[]string{"body not a JSON object ("}, []string{"visible-desc", "server_error"}},
+		// The code survives an answer that repeats it, or a later member of another type.
+		{"an error code repeated in another member", 400, `{"error":"invalid_grant","error_code":"invalid_grant"}`, nil,
+			[]string{`error="invalid_grant"`}, nil},
+		{"a later error member of another type", 500, `{"error":"server_error","Error":null}`, nil,
+			[]string{`error="server_error"`}, nil},
 		{"tokens in a 200 without access_token stay out", 200,
 			`{"refresh_token":"` + leakRefresh + `","token_type":"bearer"}`, nil,
 			[]string{"status=200", `error=""`, `error_description=""`}, []string{leakRefresh}},
@@ -259,5 +270,30 @@ func TestScrubProviderTextBoundsAndQuotes(t *testing.T) {
 	}
 	if s := scrubProviderText("abc", 64, []string{"abc"}); s != "abc" {
 		t.Errorf("a known value shorter than %d bytes was masked: %q", minKnownSecret, s)
+	}
+}
+
+// Masking a description in which many values overlap densely costs memory in proportion to
+// the text, not to the number of matches.
+func TestScrubProviderTextDenseMatchesStayBounded(t *testing.T) {
+	var body strings.Builder
+	body.WriteString(`{"error":"server_error","error_description":"` + strings.Repeat("a", 6800) + `"`)
+	for n := 6; n <= 40; n++ {
+		body.WriteString(`,"k` + strconv.Itoa(n) + `":"` + strings.Repeat("a", n) + `"`)
+	}
+	body.WriteString("}")
+	if body.Len() > exchangeLogMaxBody {
+		t.Fatalf("the fixture (%d bytes) is past the cap and would test nothing", body.Len())
+	}
+	buf := exchangeLog(t)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	logTokenExchangeFailure("bitbucket", "t1", 500, []byte(body.String()), nil)
+	runtime.ReadMemStats(&after)
+	if !strings.Contains(buf.String(), `error_description="[redacted]"`) {
+		t.Errorf("the description was not masked whole: %q", buf.String())
+	}
+	if d := after.TotalAlloc - before.TotalAlloc; d > 2<<20 {
+		t.Errorf("masking allocated %d bytes for an %d-byte answer", d, body.Len())
 	}
 }
