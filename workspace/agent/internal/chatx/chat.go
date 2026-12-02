@@ -459,7 +459,21 @@ var assistantModelRules = map[string]func(v visibility) string{
 		return recommendedCatalogModel(v.ids(session.KindOpencode, opencode.Models()), modelfallback.ChatOpencodeGo,
 			v.model(session.KindOpencode, defaultOpencodeChatModel))
 	},
-	session.KindAgy: func(v visibility) string { return agyNamedModel(v, defaultAgyChatModel) },
+	session.KindAgy: agyChatDefault,
+}
+
+// agyChatDefault is agy's chat recommendation: defaultAgyChatModel or its family's newest row
+// (agyNamedModel). When agy has retired the whole family — 1.5.21 dropped Gemini 3.8 Flash
+// (#5655) — it is the cheapest priced listed model at the default's effort, the property the
+// pin was chosen for (quota-cheapest), rather than agy's own default, which may be an expensive
+// or quota-exhausted model. Without prices it stays "" (the CLI default), as before.
+func agyChatDefault(v visibility) string {
+	if m := agyNamedModel(v, defaultAgyChatModel); m != "" {
+		return m
+	}
+	effort := effortRank(defaultAgyChatModel)
+	ids := slices.DeleteFunc(agyRecommendIDs(v), func(id string) bool { return effortRank(id) != effort })
+	return cheapestListedModel(session.KindAgy, ids)
 }
 
 // ResolveChatModel applies an agent-specific default only when the assistant did not

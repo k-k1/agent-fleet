@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
 )
 
 // TestDriftAgyModelsCatalog asserts that what agy.Models() hands the launch picker
@@ -76,6 +77,26 @@ func TestDriftAgyModelsCatalog(t *testing.T) {
 		}
 		if m.ID == m.Label {
 			t.Fatalf("two-column output but id == label; the split did not happen: %+v", m)
+		}
+	}
+
+	// Every agy id we pin must still be listed. The product degrades without one (#5663), but
+	// onto a model nobody chose: agy 1.5.21 dropped Gemini 3.8 Flash and the image route's
+	// driver, the chat default and this contract's own turn all broke silently (#5655). A red
+	// contract holds the pin bump back until the pin is moved.
+	for _, e := range modelfallback.Entries {
+		if e.Kind != "agy" {
+			continue
+		}
+		listed := false
+		for _, m := range list {
+			if strings.EqualFold(m.ID, e.ID) || strings.EqualFold(m.Label, e.ID) {
+				listed = true
+				break
+			}
+		}
+		if !listed {
+			t.Errorf("pinned agy model %q (%s) is not in `agy models`: move it in internal/modelfallback", e.ID, e.Owner)
 		}
 	}
 

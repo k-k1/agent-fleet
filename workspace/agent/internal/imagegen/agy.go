@@ -64,6 +64,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/modelfallback"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -72,9 +73,53 @@ import (
 // defaultAgyModel is the DRIVER model, not the image model: the picture is produced by whatever
 // image model the built-in tool is wired to (measured: gemini-3.1-flash-image, recorded in agy's
 // own step store and not on any wire this package reads), so the cheapest capable driver is the
-// right default. Override deployment-wide with AF_IMAGEGEN_AGY_MODEL, because model ids move and
-// nothing here may depend on one staying valid.
+// right default. It is a preference, not a promise: agy retires model ids (1.5.21 dropped the
+// whole Gemini 3.8 Flash line, #5655), so agyDriver checks it against the live catalog.
 const defaultAgyModel = modelfallback.ImagegenAgyDriver
+
+// agyCatalog is agy's live model list; a variable so tests answer for it instead of the CLI.
+var agyCatalog = agy.Models
+
+// AgyFallbackDriver names the driver when the catalog no longer lists defaultAgyModel: the
+// agy short tier's cheap pick (chatx), wired in from the root package because a label and a
+// driver want the same thing — the cheapest model the account lists — and the prices live
+// there. "" leaves the choice to agy's own default.
+var AgyFallbackDriver = func() string { return "" }
+
+// agyDriver is the driver one generation runs on; "" means no --model, agy's own default.
+// AF_IMAGEGEN_AGY_MODEL is the operator's explicit choice and is passed as is, as
+// AF_IMAGEGEN_CODEX_MODEL is: a typo there should fail loudly, not be replaced. The pin is used
+// while the catalog lists it (by id or display name); an unreadable catalog keeps it, which is
+// the behaviour before the catalog was consulted. Never call this on the status path:
+// agy.Models() may spawn the CLI for up to 15 s.
+func agyDriver() string {
+	if m := os.Getenv("AF_IMAGEGEN_AGY_MODEL"); m != "" {
+		return m
+	}
+	list := agyCatalog()
+	if list == nil {
+		return defaultAgyModel
+	}
+	if id := listedAgyModel(list, defaultAgyModel); id != "" {
+		return id
+	}
+	// Re-checked against the list: the fallback is computed elsewhere, and a stale answer would
+	// put back the very failure this function exists to avoid.
+	return listedAgyModel(list, AgyFallbackDriver())
+}
+
+// listedAgyModel is the catalog id of name (an id or a display name), "" when it is not listed.
+func listedAgyModel(list []agents.ModelChoice, name string) string {
+	if name == "" {
+		return ""
+	}
+	for _, c := range list {
+		if strings.EqualFold(c.ID, name) || strings.EqualFold(c.Label, name) {
+			return c.ID
+		}
+	}
+	return ""
+}
 
 // agyGenerateTimeout bounds one turn, for the same reason the Codex one does: it sits below the
 // 600 s tool_timeout_sec stamped on the af server, so a slow run is reported by us with a real
@@ -95,6 +140,7 @@ var agyAspectRatios = []string{"1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9"
 const agyImageName = "af_generated"
 
 type agyProvider struct {
+	// model is the explicit driver (tests); empty means agyDriver() decides per call.
 	model string
 	// exe is the agy binary; a field so a test can point the provider at a stub.
 	exe string
@@ -103,11 +149,7 @@ type agyProvider struct {
 }
 
 func newAgyProvider() *agyProvider {
-	model := os.Getenv("AF_IMAGEGEN_AGY_MODEL")
-	if model == "" {
-		model = defaultAgyModel
-	}
-	return &agyProvider{model: model, exe: "agy", token: agy.TokenPath()}
+	return &agyProvider{exe: "agy", token: agy.TokenPath()}
 }
 
 func (p *agyProvider) ID() string { return ProviderAgy }
@@ -186,11 +228,17 @@ func (p *agyProvider) Generate(ctx context.Context, req Request) (Result, error)
 	if model == "" {
 		model = p.model
 	}
+	if model == "" {
+		model = agyDriver()
+	}
 	args := []string{
 		"--input-format", "stream-json", "--output-format", "stream-json",
-		"--disable-slash-commands", "--model", model,
-		"--print-timeout", agyGenerateTimeout.String(),
+		"--disable-slash-commands",
 	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	args = append(args, "--print-timeout", agyGenerateTimeout.String())
 	runCtx, cancel := context.WithTimeout(ctx, agyGenerateTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, p.exe, args...)
@@ -691,9 +739,10 @@ func isImageExt(name string) bool {
 	return false
 }
 
-// agyDriverModel is what the status endpoint reports as the model a generation would run on, so
-// the answer is not duplicated from the env lookup.
-func agyDriverModel() string { return newAgyProvider().model }
+// agyDriverModel is what the status endpoint reports: the explicit override, or "" when the
+// driver is picked from the catalog at generation time. Status is polled under the MCP
+// tools/list budget (3 s), so it must not read the catalog (a CLI spawn), as codexDriverModel.
+func agyDriverModel() string { return os.Getenv("AF_IMAGEGEN_AGY_MODEL") }
 
 // agyUsageKind is the ledger's kind for this route: a real agy process ran, so the row is filed
 // under the agy kind and the Antigravity plan — not under the session that asked.
