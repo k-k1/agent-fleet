@@ -126,7 +126,8 @@ git push origin release/0.40.1
 gh workflow run release-gate.yml --ref release/0.40.1
 #    wait until the run on that commit is green, then:
 gh workflow run publish-dist.yml --ref release/0.40.1 -f version=0.40.1
-#    Only if the gate cannot run on the branch: add -f skip_release_gate_check=true (logged).
+#    Only if the gate cannot run on the branch AND the branch's publish-dist.yml declares the
+#    input (a dispatch with an undeclared input is rejected): add -f skip_release_gate_check=true (logged).
 
 # 5) record the build commit, tag it, push the tag (the same two steps as any release, in [deploy/release/notes](../../deploy/release/notes/README.md)).
 #    Replace `pending` in index.tsv with the commit the run built.

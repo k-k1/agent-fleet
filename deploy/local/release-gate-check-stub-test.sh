@@ -31,10 +31,9 @@ cat > "$STUB/gh" <<'FAKE'
 #!/usr/bin/env bash
 echo "gh $*" >> "$STUB_CALLS"
 [ "${1:-}" = api ] || { echo "unexpected gh call: $*" >&2; exit 1; }
-path="${2:-}"
-case "$path" in repos/o/r/actions/workflows/release-gate.yml/runs\?*) ;; *) echo "wrong endpoint: $path" >&2; exit 1 ;; esac
-case "$path" in *"head_sha=$WANT_SHA"[\&]*|*"head_sha=$WANT_SHA") ;; *) echo "not asking for the sha: $path" >&2; exit 1 ;; esac
-case "$path" in *"status=completed"*) ;; *) echo "not asking for completed runs: $path" >&2; exit 1 ;; esac
+# The whole argument vector is pinned: endpoint, exact sha, the completed filter and the page size.
+want="repos/o/r/actions/workflows/release-gate.yml/runs?head_sha=$WANT_SHA&status=completed&per_page=100"
+[ "$#" = 2 ] && [ "${2:-}" = "$want" ] || { echo "unexpected query: $*" >&2; exit 1; }
 [ -z "${STUB_FAIL:-}" ] || { printf '%s\n' "${STUB_ERR:-HTTP 403: Resource not accessible by integration}" >&2; exit 1; }
 printf '%s\n' "${STUB_JSON-{\"workflow_runs\":[]\}}"
 FAKE
@@ -87,6 +86,21 @@ run "gh failing" 2 STUB_FAIL=1 STUB_ERR=$'HTTP 403\r\nforbidden 50%'
 grep -qF 'so it is not verified: HTTP 403%0D%0Aforbidden 50%25' "$WORK/out" || fail "gh failing: cause must be escaped onto one line"
 run "garbage body" 2 STUB_JSON='not json'
 grep -qF 'not verified' "$WORK/out" || fail "garbage body: must say not verified"
+run "empty body" 2 STUB_JSON=
+grep -qF 'came back empty' "$WORK/out" || fail "empty body: message"
+run "runs is not a list" 2 STUB_JSON='{"workflow_runs":{"a":1}}'
+run "no workflow_runs key" 2 STUB_JSON='{"message":"Not Found"}'
+
+# 6b. malformed runs never decide: a red run whose id smuggles a tab and the word success, and a red
+# run without created_at (which would sort below an older green one), both refuse as unreadable
+bad_id='{"id":"7\tsuccess","created_at":"2026-12-01T11:00:00Z","conclusion":"failure","head_sha":"'$SHA'","html_url":"u"}'
+run "forged id" 2 STUB_JSON="$(runs "$(r 60 2026-12-01T09:00:00Z success)" "$bad_id")"
+no_ts='{"id":61,"conclusion":"failure","head_sha":"'$SHA'","html_url":"u"}'
+run "no created_at" 2 STUB_JSON="$(runs "$(r 62 2026-12-01T09:00:00Z success)" "$no_ts")"
+null_c='{"id":63,"created_at":"2026-12-01T11:00:00Z","conclusion":null,"head_sha":"'$SHA'","html_url":"u"}'
+run "null conclusion" 1 STUB_JSON="$(runs "$(r 64 2026-12-01T09:00:00Z success)" "$null_c")"
+# a malformed run on ANOTHER sha is none of our business
+run "other sha malformed" 0 STUB_JSON="$(runs "$(r 65 2026-12-01T09:00:00Z success)" '{"id":"x","head_sha":"'$OTHER'"}')"
 
 # 7. skip: passes without asking gh, warns, and writes the summary
 run "skip" 0 SKIP_RELEASE_GATE_CHECK=true STUB_FAIL=1
@@ -97,6 +111,10 @@ run "skip=false still checks" 1 SKIP_RELEASE_GATE_CHECK=false STUB_JSON='{"workf
 run "skip unset still checks" 1 SKIP_RELEASE_GATE_CHECK= STUB_JSON='{"workflow_runs":[]}'
 run "skip typo" 2 SKIP_RELEASE_GATE_CHECK=yes
 [ ! -s "$WORK/calls" ] || fail "skip typo: must not call gh"
+
+# 7b. the remediation command stays one shell command for a ref with a metacharacter
+run "ref quoting" 1 REF_NAME='release/a&b' STUB_JSON='{"workflow_runs":[]}'
+grep -qF -- '--ref release/a\&b' "$WORK/out" || fail "ref quoting: ref must be shell-quoted in the command"
 
 # 8. a malformed sha never reaches the query
 run "bad sha" 2 SHA='abc&per_page=1' WANT_SHA=x

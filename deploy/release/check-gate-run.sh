@@ -42,7 +42,7 @@ case "$SHA" in
   *[!0-9a-f]*|"") echo "::error::SHA is not a hex commit id: $(esc "$SHA")"; exit 2 ;;
 esac
 
-fix="run release-gate on $SHA first: gh workflow run release-gate.yml --ref $REF  (wait for it to pass, then dispatch publish-dist again; or set skip_release_gate_check to publish without it)"
+fix="run release-gate on $SHA first: gh workflow run release-gate.yml --ref $(printf '%q' "$REF")  (wait for it to pass, then dispatch publish-dist again; or set skip_release_gate_check to publish without it)"
 
 if ! raw="$(gh api "repos/$REPO/actions/workflows/release-gate.yml/runs?head_sha=$SHA&status=completed&per_page=100" 2>&1)"; then
   echo "::error::could not look up release-gate runs for $SHA, so it is not verified: $(esc "$raw")"
@@ -51,12 +51,24 @@ if ! raw="$(gh api "repos/$REPO/actions/workflows/release-gate.yml/runs?head_sha
   exit 2
 fi
 
+# An empty body is a lookup that did not answer, not "no runs".
+if [ -z "$raw" ]; then
+  echo "::error::the release-gate run list for $SHA came back empty, so it is not verified."
+  exit 2
+fi
+
 # Latest by creation time; the id breaks a tie. A re-run keeps its run id and reports its
-# newest attempt's conclusion, so it needs no special case.
+# newest attempt's conclusion, so it needs no special case. The fields that decide the order
+# are checked first: a run without a numeric id or a created_at would otherwise sort below a
+# real one and let an older green run win. @tsv escapes a tab inside a field, so a value can
+# never forge a column.
 if ! row="$(printf '%s' "$raw" | jq -r '
-      [.workflow_runs[]? | select(.head_sha == $sha)]
+      (.workflow_runs | if type == "array" then . else error("workflow_runs is not a list") end)
+      | map(select(.head_sha == $sha))
+      | if any(.[]; (.id | type) != "number" or (.created_at | type) != "string")
+        then error("a run lacks a numeric id or a created_at") else . end
       | sort_by([.created_at, .id]) | last
-      | if . == null then "" else [.id, .conclusion, .html_url] | map(tostring) | join("\t") end' \
+      | if . == null then "" else [.id, (.conclusion // "null"), (.html_url // "")] | @tsv end' \
       --arg sha "$SHA" 2>&1)"; then
   echo "::error::could not read the release-gate run list for $SHA, so it is not verified: $(esc "$row")"
   exit 2
