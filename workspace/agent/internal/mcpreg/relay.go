@@ -170,7 +170,7 @@ func StartRelay() (stop func(), err error) {
 	// to this listener: its stop closes this store, not whichever is current then.
 	meter := openMeter()
 	srv := &http.Server{
-		Handler:           relayHandler(cfg.Key),
+		Handler:           relayHandler(cfg.Key, meter),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
 	relay.mu.Lock()
@@ -222,9 +222,9 @@ func relayDef(d ServerDef) (ServerDef, bool) {
 	return d, true
 }
 
-func relayHandler(key string) http.Handler {
+func relayHandler(key string, meter *meterStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveRelay(w, r, key)
+		serveRelay(w, r, key, meter)
 	})
 }
 
@@ -269,7 +269,8 @@ func relayGrantProblem(id string, err error) *relayProblem {
 	}
 }
 
-func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
+// meter is the store of the relay serving r: calls are counted there, never in a later relay's.
+func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meterStore) {
 	// Both gates answer the same bare 403 and look at nothing else first: a page that is
 	// rebinding a name to 127.0.0.1, or a process that guessed the port, learns nothing.
 	if !relayHostOK(r.Host) || !keysEqual(r.Header.Get(RelayKeyHeader), key) {
@@ -310,9 +311,9 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 	if r.Method == http.MethodPost {
 		switch post = classifyPOST(r.Header, body); {
 		case post.toolCall():
-			mc = newMeterCall(def, post.tool, true, false)
+			mc = newMeterCall(meter, def, post.tool, true)
 		case post.kind == postUnclassifiable:
-			mc = newMeterCall(def, "", false, true)
+			mc = newMeterCall(meter, def, "", false)
 		}
 	}
 
@@ -328,9 +329,10 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 			relayRefuse(w, why)
 			return
 		case flaggedElicit:
-			// readFlagged holds it as a tool call, so it is metered as one whatever the sorting said;
-			// what it sends is the rewritten body, unclassifiable when that cannot be sorted either.
-			mc = newMeterCall(def, call.tool, true, classifyPOST(r.Header, call.body).kind == postUnclassifiable)
+			// What is sent is the rewritten body, and it alone decides: a tool call, or an
+			// unclassifiable POST that is never counted as one (ADR 0149 decision 1).
+			sent := classifyPOST(r.Header, call.body)
+			mc = newMeterCall(meter, def, call.tool, sent.toolCall())
 			serveElicitingCall(w, r, def, target, call, mc)
 			return
 		}
@@ -411,7 +413,7 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 	if err != nil {
 		if mc.deadlineHit() && ctx.Err() == nil {
 			log.Printf("mcp relay: %s: the call could not be sent within %s", id, meterWriteDeadline)
-			return nil, &relayProblem{http.StatusGatewayTimeout, "the MCP server could not be reached in time"}
+			return nil, relayTooSlow
 		}
 		return nil, relayUpstreamDown(id, err)
 	}

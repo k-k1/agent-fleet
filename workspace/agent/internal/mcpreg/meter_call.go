@@ -12,20 +12,25 @@ import (
 // The relay's side of the counter (ADR 0149 decision 2): what one POST does to it on its way
 // upstream. Only the first attempt is observed; every later attempt of the same call (the relay's
 // own retry after a 401, the confirmation loop's retries) shares what the first one counted.
+//
+// What the transport reports is coarse: net/http calls WroteRequest once the request is in the
+// connection's buffer, before its last flush, and nothing tells when the bytes reached the wire.
+// So a tool call is settled as sent only on an answer, released only when no connection was had,
+// and assumed sent on any other end. Both errors lean the same way: a call is never counted low.
 
-// The first attempt's write, decided once: written and expired exclude each other, so the deadline
-// can never cut a request that has been written, nor a written request outlive a deadline that
-// already fired.
+// The first attempt's progress, decided once: handed to the connection and expired exclude each
+// other, so the deadline never cuts a request the transport has taken in full.
 const (
 	writePending  int32 = iota
-	writeDone           // the transport wrote the whole request
+	writeHanded         // the transport has the whole request (WroteRequest without an error)
 	writeExpired        // the deadline came first
 	writeFinished       // the attempt ended (an answer or an error) before either
 )
 
-// meterCall is one relayed POST that the counter has to see: a tool call (toolCall), one the relay
-// could not sort (unclassifiable), or a tool call it could not sort (both).
+// meterCall is one relayed POST the counter sees: a tool call (toolCall), or one the relay could
+// not sort (unclassifiable, never a tool call).
 type meterCall struct {
+	m                 *meterStore
 	def, origin, tool string
 	toolCall          bool
 	unclassifiable    bool
@@ -36,30 +41,36 @@ type meterCall struct {
 	counted sync.Once
 }
 
-func newMeterCall(def ServerDef, tool string, toolCall, unclassifiable bool) *meterCall {
-	return &meterCall{def: def.ID, origin: def.Origin, tool: tool, toolCall: toolCall, unclassifiable: unclassifiable}
+// newMeterCall meters into m, the store of the relay that serves the call.
+func newMeterCall(m *meterStore, def ServerDef, tool string, toolCall bool) *meterCall {
+	return &meterCall{m: m, def: def.ID, origin: def.Origin, tool: tool, toolCall: toolCall, unclassifiable: !toolCall}
 }
 
 func (c *meterCall) deadlineHit() bool { return c != nil && c.write.Load() == writeExpired }
 
-var relayStopping = &relayProblem{http.StatusServiceUnavailable, "the relay is stopping; try again"}
+var (
+	relayStopping = &relayProblem{http.StatusServiceUnavailable, "the relay is stopping; try again"}
+	relayTooSlow  = &relayProblem{http.StatusGatewayTimeout, "the MCP server could not be reached in time"}
+)
 
 // firstAttempt prepares the first attempt: for a tool call it takes the reservation, records it as
-// writing, and bounds the time until the request is written. It returns the context to send with
-// and what to call with the attempt's outcome (nil when there is nothing to settle). A call that
-// cannot be metered because the relay is stopping is not sent. Any attempt after the first gets
-// ctx back unchanged.
+// writing, and bounds the time until the transport has the request. It returns the context to
+// send with and what to call with the attempt's outcome (nil when there is nothing to settle). A
+// problem means the call is not sent: the relay is stopping, or the deadline passed while the
+// reservation was being persisted. Any attempt after the first gets ctx back unchanged.
 func (c *meterCall) firstAttempt(ctx context.Context) (context.Context, func(*http.Response, error), *relayProblem) {
 	if c == nil || c.begun {
 		return ctx, nil, nil
 	}
 	c.begun = true
-	m := meterCur.Load()
+	m := c.m
 	if m == nil {
 		return ctx, nil, relayStopping
 	}
 	trace := &httptrace.ClientTrace{
 		// No byte of the request reaches the wire before a connection is had, through a proxy too.
+		// Counting an unclassifiable POST here may count one whose body the server then declined:
+		// that only leans towards partial.
 		GotConn: func(httptrace.GotConnInfo) {
 			c.gotConn.Store(true)
 			if c.unclassifiable {
@@ -70,34 +81,35 @@ func (c *meterCall) firstAttempt(ctx context.Context) (context.Context, func(*ht
 	if !c.toolCall {
 		return httptrace.WithClientTrace(ctx, trace), nil, nil
 	}
-	taken := time.Now()
-	resv, ok := m.reserveWriting(c.def, c.origin)
+	resv, taken, ok := m.reserveWriting(c.def, c.origin)
 	if !ok {
 		return ctx, nil, relayStopping
 	}
+	left := meterWriteDeadline - time.Since(taken)
+	if left <= 0 {
+		// Decided here, before any connection is asked for: nothing was written.
+		c.write.Store(writeExpired)
+		m.settle(resv, false, false)
+		return ctx, nil, relayTooSlow
+	}
 	cctx, cancel := context.WithCancel(ctx)
-	// From the moment the reservation was taken, its persisting included.
-	timer := time.AfterFunc(max(0, meterWriteDeadline-time.Since(taken)), func() {
+	timer := time.AfterFunc(left, func() {
 		if c.write.CompareAndSwap(writePending, writeExpired) {
 			cancel()
 		}
 	})
-	// net/http reports WroteRequest after the request's last flush to the connection. A write that
-	// failed is not one: the transport may still send the request on a new connection.
+	// A write that failed is not handed over: the transport may still send the request on a new
+	// connection, under the same deadline.
 	trace.WroteRequest = func(i httptrace.WroteRequestInfo) {
-		// The timer is left to fire: the state decided here is what makes it a no-op.
-		if i.Err == nil && c.write.CompareAndSwap(writePending, writeDone) {
-			m.settle(resv, true, false)
+		if i.Err == nil {
+			c.write.CompareAndSwap(writePending, writeHanded)
 		}
 	}
 	done := func(_ *http.Response, err error) {
 		timer.Stop()
 		c.write.CompareAndSwap(writePending, writeFinished)
 		switch {
-		case c.write.Load() == writeDone:
-			// Settled as sent when it was written.
 		case err == nil:
-			// An answer came before the request was reported written: it was sent.
 			m.settle(resv, true, false)
 		case !c.gotConn.Load():
 			m.settle(resv, false, false)

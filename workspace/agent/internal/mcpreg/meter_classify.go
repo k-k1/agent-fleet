@@ -111,7 +111,7 @@ func rpcErrorShape(raw json.RawMessage) bool {
 		return false
 	}
 	var code int64
-	if firstByte(vals["code"]) == '"' || json.Unmarshal(vals["code"], &code) != nil {
+	if c := firstByte(vals["code"]); c != '-' && (c < '0' || c > '9') || json.Unmarshal(vals["code"], &code) != nil {
 		return false
 	}
 	_, isStr := jsonString(vals["message"])

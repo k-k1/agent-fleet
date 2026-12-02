@@ -37,7 +37,7 @@ func (e *relayEnv) relayOnce(body string) (int, string) {
 		req.Header.Set(k, v)
 	}
 	rec := httptest.NewRecorder()
-	serveRelay(rec, req, e.key)
+	serveRelay(rec, req, e.key, meterCur.Load())
 	return rec.Code, rec.Body.String()
 }
 

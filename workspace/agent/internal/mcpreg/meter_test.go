@@ -56,6 +56,7 @@ func TestClassifyPOST(t *testing.T) {
 		{"error without a code", plain, `{"jsonrpc":"2.0","id":3,"error":{"message":"x"}}`, postClass{}},
 		{"error with a string code", plain, `{"jsonrpc":"2.0","id":3,"error":{"code":"1","message":"x"}}`, postClass{}},
 		{"error with a fractional code", plain, `{"jsonrpc":"2.0","id":3,"error":{"code":1.5,"message":"x"}}`, postClass{}},
+		{"error with a null code", plain, `{"jsonrpc":"2.0","id":3,"error":{"code":null,"message":"x"}}`, postClass{}},
 		{"error without a message", plain, `{"jsonrpc":"2.0","id":3,"error":{"code":1}}`, postClass{}},
 		{"empty", plain, ``, postClass{}},
 	}
@@ -68,7 +69,7 @@ func TestClassifyPOST(t *testing.T) {
 
 func reserve(t *testing.T, m *meterStore, def, origin string) meterResv {
 	t.Helper()
-	r, ok := m.reserveWriting(def, origin)
+	r, _, ok := m.reserveWriting(def, origin)
 	if !ok {
 		t.Fatal("the store refused a reservation")
 	}
@@ -406,7 +407,7 @@ func TestRelayReleasesACallNeverWritten(t *testing.T) {
 	}
 }
 
-func TestRelayCountsAWrittenCallWhoseAnswerIsLost(t *testing.T) {
+func TestRelayAssumesACallWhoseAnswerIsLost(t *testing.T) {
 	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, _ int) {
 		// The request arrived; the connection breaks before any answer.
 		conn, _, err := http.NewResponseController(w).Hijack()
@@ -417,8 +418,8 @@ func TestRelayCountsAWrittenCallWhoseAnswerIsLost(t *testing.T) {
 	e := newRelayEnv(t, up)
 	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "x")), nil)
 	readAll(t, resp)
-	if dd := relayMeterDef(t); dd.Sent != 1 || dd.Assumed != 0 || len(dd.Open) != 0 {
-		t.Fatalf("a call the transport wrote is sent, whatever became of its answer: %+v", dd)
+	if dd := relayMeterDef(t); dd.Sent != 1 || dd.Assumed != 1 || len(dd.Open) != 0 {
+		t.Fatalf("a call whose answer never came is assumed sent: %+v", dd)
 	}
 }
 
@@ -637,7 +638,7 @@ func TestMeterSealedStoreCannotOverwriteItsSuccessor(t *testing.T) {
 	m2.settle(r2, true, false)
 	m1.settle(r1, true, false) // the old relay's handler finishes late
 	m1.stop()
-	if _, ok := m1.reserveWriting("d1", OriginUser); ok {
+	if _, _, ok := m1.reserveWriting("d1", OriginUser); ok {
 		t.Fatal("a sealed store took a reservation")
 	}
 	d := diskDay(t, "2027-01-10")
@@ -663,15 +664,14 @@ func traced(t *testing.T, ctx context.Context) *httptrace.ClientTrace {
 	return tr
 }
 
-func TestMeterWrittenRequestOutlivesTheDeadline(t *testing.T) {
+func TestMeterHandedRequestOutlivesTheDeadline(t *testing.T) {
 	withMeterHome(t, at("2027-01-10", "08:00"))
-	meterCur.Store(startMeter())
-	t.Cleanup(func() { meterCur.Store(nil) })
+	m := startMeter()
 	old := meterWriteDeadline
 	t.Cleanup(func() { meterWriteDeadline = old })
 	meterWriteDeadline = 50 * time.Millisecond
 
-	c := newMeterCall(ServerDef{ID: "d1", Origin: OriginUser}, "x", true, false)
+	c := newMeterCall(m, ServerDef{ID: "d1", Origin: OriginUser}, "x", true)
 	ctx, done, p := c.firstAttempt(context.Background())
 	if p != nil {
 		t.Fatal(p.msg)
@@ -679,28 +679,27 @@ func TestMeterWrittenRequestOutlivesTheDeadline(t *testing.T) {
 	tr := traced(t, ctx)
 	tr.GotConn(httptrace.GotConnInfo{})
 	tr.WroteRequest(httptrace.WroteRequestInfo{})
-	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 || len(dd.Open) != 0 {
-		t.Fatalf("a written request is sent before any answer: %+v", dd)
+	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 0 || dd.Open == nil {
+		t.Fatalf("a request in the connection's buffer is not proof it was sent: %+v", dd)
 	}
 	time.Sleep(150 * time.Millisecond)
 	if ctx.Err() != nil || c.deadlineHit() {
-		t.Fatal("the deadline cut a request that had been written")
+		t.Fatal("the deadline cut a request the transport had taken")
 	}
 	done(nil, errors.New("the answer was lost"))
-	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 || dd.Assumed != 0 {
-		t.Fatalf("a lost answer does not make a written call assumed or count it twice: %+v", dd)
+	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 || dd.Assumed != 1 || len(dd.Open) != 0 {
+		t.Fatalf("an attempt with a connection and no answer is assumed sent: %+v", dd)
 	}
 }
 
 func TestMeterFailedWriteKeepsTheDeadline(t *testing.T) {
 	withMeterHome(t, at("2027-01-10", "08:00"))
-	meterCur.Store(startMeter())
-	t.Cleanup(func() { meterCur.Store(nil) })
+	m := startMeter()
 	old := meterWriteDeadline
 	t.Cleanup(func() { meterWriteDeadline = old })
 	meterWriteDeadline = 50 * time.Millisecond
 
-	c := newMeterCall(ServerDef{ID: "d1", Origin: OriginUser}, "x", true, false)
+	c := newMeterCall(m, ServerDef{ID: "d1", Origin: OriginUser}, "x", true)
 	ctx, done, _ := c.firstAttempt(context.Background())
 	tr := traced(t, ctx)
 	tr.GotConn(httptrace.GotConnInfo{})
@@ -720,7 +719,7 @@ func TestMeterFailedWriteKeepsTheDeadline(t *testing.T) {
 	}
 }
 
-func TestRelaySettlesSentBeforeTheAnswer(t *testing.T) {
+func TestRelayHoldsTheReservationUntilTheAnswer(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	free := func() { once.Do(func() { close(release) }) }
@@ -735,18 +734,18 @@ func TestRelaySettlesSentBeforeTheAnswer(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		dd := relayMeterDef(t)
-		if dd.Sent == 1 && len(dd.Open) == 0 {
+		if up.count() == 1 && len(dd.Open) == 1 && dd.Sent == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("a call the server has read is not counted as sent: %+v", dd)
+			t.Fatalf("a call the server holds is an open reservation, written ahead: %+v", dd)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	free()
 	waitCall(t, ch)
-	if dd := relayMeterDef(t); dd.Sent != 1 {
-		t.Fatalf("counted twice: %+v", dd)
+	if dd := relayMeterDef(t); dd.Sent != 1 || dd.Assumed != 0 || len(dd.Open) != 0 {
+		t.Fatalf("settled as sent on the answer: %+v", dd)
 	}
 }
 
@@ -789,7 +788,7 @@ func TestRelayCountsAToolCallWithoutAnIDAsUnclassifiable(t *testing.T) {
 	}
 }
 
-func TestRelayHeldCallThatCannotBeSortedIsAlsoUnclassifiable(t *testing.T) {
+func TestRelayHeldCallThatCannotBeSortedIsUnclassifiable(t *testing.T) {
 	resetElicitations(t)
 	up := newUpstream(t, jsonAnswer(func(_ int, id string) string { return completeFor(id) }))
 	e := newRelayEnv(t, up)
@@ -802,7 +801,184 @@ func TestRelayHeldCallThatCannotBeSortedIsAlsoUnclassifiable(t *testing.T) {
 	if up.count() != 1 {
 		t.Fatalf("forwarded %d", up.count())
 	}
-	if dd := relayMeterDef(t); dd.Sent != 1 || dd.Unclassifiable != 1 || !dd.Partial {
-		t.Fatalf("the held path counts what it cannot sort like every other path: %+v", dd)
+	if dd := relayMeterDef(t); dd.Sent != 0 || dd.Unclassifiable != 1 || !dd.Partial {
+		t.Fatalf("what the held path sends unsorted is unclassifiable, never a tool call: %+v", dd)
+	}
+}
+
+// --- review round 2 ----------------------------------------------------------------------------
+
+func TestRelaySendsNothingWhenTheDeadlinePassedWhilePersisting(t *testing.T) {
+	up := newUpstream(t, okFor("tok-initial"))
+	e := newRelayEnv(t, up)
+	// A first call leaves a kept-alive connection, on which a request would go out at once.
+	readAll(t, e.do(http.MethodPost, relayPath(), strings.NewReader(`{"jsonrpc":"2.0","id":0,"method":"tools/list"}`), nil))
+	old := meterWriteDeadline
+	t.Cleanup(func() { meterWriteDeadline = old })
+	meterWriteDeadline = time.Nanosecond // spent before the reservation is persisted
+	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "x")), nil)
+	readAll(t, resp)
+	if resp.StatusCode != http.StatusGatewayTimeout || up.count() != 1 {
+		t.Fatalf("status %d, upstream saw %d", resp.StatusCode, up.count())
+	}
+	if dd := relayMeterDef(t); dd.Sent != 0 || len(dd.Open) != 0 {
+		t.Fatalf("a call never sent is released: %+v", dd)
+	}
+}
+
+// failingConn is a connection whose every write fails, as a socket reset under the final flush.
+type failingConn struct{ net.Conn }
+
+func (failingConn) Write([]byte) (int, error) { return 0, errors.New("connection reset by peer") }
+
+func TestRelayAssumesACallWhoseFinalWriteFails(t *testing.T) {
+	up := newUpstream(t, okFor("tok-initial"))
+	e := newRelayEnv(t, up)
+	old := relayHTTP
+	t.Cleanup(func() { relayHTTP = old })
+	tr := relayTransport()
+	var d net.Dialer
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c, err := d.DialContext(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		return failingConn{c}, nil
+	}
+	relayHTTP = &http.Client{Transport: tr, CheckRedirect: old.CheckRedirect}
+	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "x")), nil)
+	readAll(t, resp)
+	if dd := relayMeterDef(t); dd.Sent != 1 || dd.Assumed != 1 || len(dd.Open) != 0 {
+		t.Fatalf("a call whose write failed on a connection is assumed sent, not sent and not released: %+v", dd)
+	}
+}
+
+func TestMeterWaitsForADirectoryItCannotRead(t *testing.T) {
+	withMeterHome(t, at("2027-01-09", "08:00"))
+	startMeter().stop()
+	m := startMeter()
+	r := reserve(t, m, "d1", OriginUser)
+	m.settle(r, true, false)
+	m.stop()
+	if err := os.Chmod(meterDir(), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	restored := false
+	restore := func() {
+		if !restored {
+			restored = true
+			_ = os.Chmod(meterDir(), 0o700)
+		}
+	}
+	t.Cleanup(restore)
+	m2 := startMeter() // nothing can be listed, read or moved aside
+	r = reserve(t, m2, "d1", OriginUser)
+	m2.settle(r, true, false)
+	restore()
+	r = reserve(t, m2, "d1", OriginUser) // the next call finds the directory back
+	m2.settle(r, true, false)
+	m2.stop()
+	d := diskDay(t, "2027-01-09")
+	if dd := d.Defs["d1"]; dd.Sent != 3 || !d.PartialAll {
+		t.Fatalf("the original's counts were lost or the date reads complete: %+v %+v", d, dd)
+	}
+	if len(d.Runs) != 3 {
+		t.Fatalf("every run's entry is kept: %+v", d.Runs)
+	}
+	if matches, _ := filepath.Glob(filepath.Join(meterDir(), "*.bad-*")); len(matches) != 0 {
+		t.Fatalf("a record that was only unreadable for a while is not moved aside: %v", matches)
+	}
+}
+
+func TestMeterLostClosedRecordIsPartial(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-08", "08:00"))
+	startMeter().stop()
+	clock.set(at("2027-01-09", "08:00"))
+	m := startMeter()
+	r := reserve(t, m, "d1", OriginUser)
+	m.settle(r, true, false)
+	clock.set(at("2027-01-10", "08:00"))
+	r = reserve(t, m, "d1", OriginUser) // the 9th is closed and dropped from memory
+	m.settle(r, true, false)
+	m.stop()
+	if err := os.Remove(filepath.Join(meterDir(), "2027-01-09.json")); err != nil {
+		t.Fatal(err)
+	}
+	startMeter()
+	if !diskDay(t, "2027-01-09").PartialAll {
+		t.Fatal("a closed date whose record was lost must not read complete or vanish")
+	}
+	if diskDay(t, "2027-01-10").PartialAll {
+		t.Fatal("the other dates are not touched")
+	}
+}
+
+func TestMeterUnknownReservationStateIsAssumedAndPartial(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-09", "08:00"))
+	startMeter().stop()
+	clock.set(at("2027-01-10", "08:00"))
+	m := startMeter()
+	reserve(t, m, "d1", OriginUser)
+	m.stop() // a clean stop leaves the reservation open
+	p := filepath.Join(meterDir(), "2027-01-10.json")
+	b, _ := os.ReadFile(p)
+	b = []byte(strings.Replace(string(b), `"writing"`, `"wr1ting"`, 1))
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	startMeter()
+	d := diskDay(t, "2027-01-10")
+	if dd := d.Defs["d1"]; dd.Sent != 1 || dd.Assumed != 1 || len(dd.Open) != 0 || !d.PartialAll {
+		t.Fatalf("%+v %+v", d, dd)
+	}
+}
+
+func TestRelaySupersededRelayRefusesToolCalls(t *testing.T) {
+	up := newUpstream(t, okFor("tok-initial"))
+	a := newRelayEnv(t, up)
+	stopB, err := StartRelay() // a second relay while the first still listens
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stopB)
+	resp := a.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "x")), nil)
+	readAll(t, resp)
+	if resp.StatusCode != http.StatusServiceUnavailable || up.count() != 0 {
+		t.Fatalf("the superseded relay sent a call it cannot meter: status %d, upstream %d", resp.StatusCode, up.count())
+	}
+	baseB, keyB, _ := relayEndpoint()
+	req, _ := http.NewRequest(http.MethodPost, baseB+relayTestID, strings.NewReader(toolCallBody(2, "x")))
+	req.Header.Set(RelayKeyHeader, keyB)
+	respB, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readAll(t, respB)
+	if dd := relayMeterDef(t); dd.Sent != 1 {
+		t.Fatalf("the current relay counts in its own store: %+v", dd)
+	}
+}
+
+func TestMeterOpensOneStoreAtATime(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	var wg sync.WaitGroup
+	stores := make([]*meterStore, 4)
+	for i := range stores {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); stores[i] = openMeter() }(i)
+	}
+	wg.Wait()
+	cur := meterCur.Load()
+	t.Cleanup(func() { closeMeter(cur) })
+	for _, s := range stores {
+		s.mu.Lock()
+		sealed := s.sealed
+		s.mu.Unlock()
+		if (s == cur) == sealed {
+			t.Fatalf("every store but the current one is sealed (current %p, %p sealed=%v)", cur, s, sealed)
+		}
+	}
+	if d := diskDay(t, "2027-01-10"); len(d.Runs) != 4 {
+		t.Fatalf("every store recovered after the one before it closed: %+v", d.Runs)
 	}
 }
