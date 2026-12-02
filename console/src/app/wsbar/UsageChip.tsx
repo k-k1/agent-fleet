@@ -18,7 +18,7 @@ export function UsageChip({ src, tenant }: { src: UsageSource; tenant: string | 
   const tr = useT();
   const fiveLabel = tr(src.fiveLabelKey);
   const weekLabel = tr(src.weekLabelKey);
-  const { usage, refreshing, refresh } = useUsage(tenant, src);
+  const { usage, latest, refreshing, refresh } = useUsage(tenant, src);
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useDismiss(ref, open, () => setOpen(false));
@@ -32,7 +32,7 @@ export function UsageChip({ src, tenant }: { src: UsageSource; tenant: string | 
   });
   // Notify when a constrained limit window resets (5-hour / weekly). Runs whether or
   // not the dropdown is open — the chip stays mounted while the workspace is up.
-  useUsageResetNotify(src, usage, refresh);
+  useUsageResetNotify(src, latest, refresh);
 
   const win = (w: UsageWindow) => ({
     pct: Math.round(w.pct),

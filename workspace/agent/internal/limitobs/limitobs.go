@@ -16,6 +16,9 @@ type Window struct {
 	UsedPct float64
 	// ResetsAt is zero when the provider named no reset.
 	ResetsAt time.Time
+	// ResetApprox says ResetsAt came from a minutes-resolution source (agy's TUI "Refreshes in"
+	// line), not an exact instant.
+	ResetApprox bool
 	// WindowMins is the window's length when the provider states it; 0 = not stated.
 	WindowMins int
 	// ObservedAt is when the provider last really reported this value. A failed refresh, a
@@ -33,5 +36,9 @@ type Window struct {
 type Reading struct {
 	Identity   string
 	NoIdentity bool
-	Windows    []Window
+	// Label is the account's e-mail where the kind can read one from its local credentials, ""
+	// otherwise. It is only ever shown masked (limitepoch.MaskEmail), so a member can tell
+	// apart their own accounts in the history without the CP being told whose they are.
+	Label   string
+	Windows []Window
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitepoch"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/redirectpolicy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagestore"
@@ -56,6 +57,11 @@ type recordedWindow struct {
 	UsedPercent   float64 `json:"used_percent"`
 	WindowMinutes int     `json:"window_minutes"`
 	ResetsAt      int64   `json:"resets_at"` // unix epoch seconds
+	// ObservedAt is when THIS window was last reported, where its source reports windows one at
+	// a time (the app-server push is sparse: a primary-only push leaves the secondary as it
+	// was). Zero means "when the whole reading was": a rollout line or an account view carries
+	// every window at once.
+	ObservedAt time.Time `json:"observedAt,omitempty"`
 }
 
 type resetCredit struct {
@@ -70,10 +76,19 @@ type resetCredits struct {
 // HandleUsage serves GET /codex/usage for the Console's WsBar chip.
 func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	u := readUsageWith(r.Context())
+	// The account is read and recorded once for this response (see claude's HandleUsage).
+	captured, haveLimits := limitwire.Capture("codex", LimitReading, time.Now)
 	// authed = a ChatGPT-subscription login is present. The Console keeps the chip
 	// visible whenever authed even if no rollout reading is available yet, so the chip
 	// never vanishes on a transient miss; a codex the user isn't signed into has none.
-	out := map[string]any{"ok": u.OK, "authed": codexAuthed(), "fiveHour": u.FiveHour, "sevenDay": u.SevenDay}
+	// A window that predates the login is not this account's: it is not sent at all.
+	five, seven := u.FiveHour, u.SevenDay
+	var legacyAt time.Time
+	stamped := false
+	if u.OK && haveLimits {
+		five, seven, legacyAt, stamped = u.legacyWindows(captured.Stamp)
+	}
+	out := map[string]any{"ok": u.OK, "authed": codexAuthed(), "fiveHour": five, "sevenDay": seven}
 	if resets, ok := fetchResetCredits(r.Context()); ok {
 		out["resetCredits"] = resets
 		// Reset credits alone are enough to keep the Codex WS-bar chip visible.
@@ -88,10 +103,41 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	if u.AgeSec >= 0 {
 		out["ageSec"] = u.AgeSec
 	}
-	if u.OK {
-		limitepoch.Annotate(out, "codex", accountIdentity(), u.ObservedAt)
+	if stamped {
+		limitepoch.AnnotateFrom(out, captured.Stamp, legacyAt)
+	}
+	// The per-window envelope (ADR 0148 decision 1), whether or not there is a reading.
+	if haveLimits {
+		out["limits"] = captured.Snapshot("codex")
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// legacyWindows is what the chip response's legacy fields may carry under st: each window is
+// admitted to the login on its own observation time, and the ones that predate it are left out
+// (they belong to the previous login: a sparse push refreshes one window and keeps the other as
+// it was). The response's observation time is then the newest of the windows that stay, so a
+// same-account window observed long ago cannot age out a current one. ok is false when no window
+// stays, and nothing is stamped.
+func (u usage) legacyWindows(st limitepoch.Stamp) (five, seven *usageWindow, at time.Time, ok bool) {
+	keep := func(w *usageWindow) *usageWindow {
+		if w == nil {
+			return nil
+		}
+		t := w.raw.ObservedAt
+		if t.IsZero() {
+			t = u.ObservedAt
+		}
+		if !limitepoch.Admit(st.Since, t) {
+			return nil
+		}
+		if t.After(at) {
+			at = t
+		}
+		return w
+	}
+	five, seven = keep(u.FiveHour), keep(u.SevenDay)
+	return five, seven, at, five != nil || seven != nil
 }
 
 type usage struct {
@@ -137,7 +183,20 @@ type codexAuth struct {
 	Tokens   struct {
 		AccessToken string `json:"access_token"`
 		AccountID   string `json:"account_id"`
+		IDToken     string `json:"id_token"`
 	} `json:"tokens"`
+}
+
+// identity names the login this one parse of auth.json describes: the ChatGPT account id, else
+// the id_token's e-mail (the same rule accountIdentityEmail applies), "" when neither is there.
+// Everything keyed by account (the fetch cache, the published copy, the stored fallback) uses
+// this value taken from the one read the token came from, never a second read.
+func (a codexAuth) identity() string {
+	if a.Tokens.AccountID != "" {
+		return a.Tokens.AccountID
+	}
+	email, _ := idTokenInfo(a.Tokens.IDToken)
+	return email
 }
 
 // readCodexAuth loads the ChatGPT-subscription login codex stores in auth.json. ok is
@@ -201,10 +260,20 @@ func accountUsage(ctx context.Context) (usage, bool) {
 	if !ok {
 		return usage{}, false
 	}
+	return accountUsageFor(ctx, auth)
+}
+
+// accountUsageFor is accountUsage for the login the caller already read. An account with no
+// identity (no id and no e-mail) is not fetched for: nothing could key its result.
+func accountUsageFor(ctx context.Context, auth codexAuth) (usage, bool) {
+	who := auth.identity()
+	if who == "" {
+		return usage{}, false
+	}
 	c := &accountUsageCache
 	c.Lock() // also single-flights concurrent polls
 	defer c.Unlock()
-	if c.ok && c.account != auth.Tokens.AccountID {
+	if c.ok && c.account != who {
 		c.val, c.ok, c.observed, c.fetched = usage{}, false, time.Time{}, time.Time{}
 		accountPublished.Store(nil)
 	}
@@ -213,9 +282,14 @@ func accountUsage(ctx context.Context) (usage, bool) {
 	}
 	val, got := getAccountUsage(ctx, redirectpolicy.Client(0), accountUsageURL, auth.Tokens.AccessToken, auth.Tokens.AccountID)
 	now := time.Now()
+	// A fetch made with one account's token that finishes after another account was signed in
+	// describes the first: it is neither cached nor published, and not served.
+	if again, ok := readCodexAuth(); !ok || again.identity() != who {
+		return usage{}, false
+	}
 	if got {
-		c.val, c.ok, c.observed, c.account = val, true, now, auth.Tokens.AccountID
-		accountPublished.Store(&accountPub{val: val, observed: now, account: auth.Tokens.AccountID})
+		c.val, c.ok, c.observed, c.account = val, true, now, who
+		accountPublished.Store(&accountPub{val: val, observed: now, account: who})
 	}
 	c.fetched = now
 	return c.aged(), c.ok
@@ -478,8 +552,11 @@ type RateLimitWindow struct {
 var observedRateLimits struct {
 	sync.Mutex
 	primary, secondary *RateLimitWindow
-	planType           string
-	at                 time.Time
+	// primaryAt and secondaryAt are when each slot was last carried by a push; at is the latest
+	// push of any slot.
+	primaryAt, secondaryAt time.Time
+	planType               string
+	at                     time.Time
 }
 
 // SetObservedRateLimits records an account/rateLimits/updated push from the
@@ -494,33 +571,35 @@ var observedRateLimits struct {
 func SetObservedRateLimits(primary, secondary *RateLimitWindow, planType string) {
 	observedRateLimits.Lock()
 	defer observedRateLimits.Unlock()
+	now := time.Now()
 	if primary != nil {
-		observedRateLimits.primary = primary
+		observedRateLimits.primary, observedRateLimits.primaryAt = primary, now
 	}
 	if secondary != nil {
-		observedRateLimits.secondary = secondary
+		observedRateLimits.secondary, observedRateLimits.secondaryAt = secondary, now
 	}
 	if planType != "" {
 		observedRateLimits.planType = planType
 	}
-	observedRateLimits.at = time.Now()
+	observedRateLimits.at = now
 }
 
 func observedUsage() (usage, bool) {
 	observedRateLimits.Lock()
 	p, s := observedRateLimits.primary, observedRateLimits.secondary
+	pAt, sAt := observedRateLimits.primaryAt, observedRateLimits.secondaryAt
 	plan, at := observedRateLimits.planType, observedRateLimits.at
 	observedRateLimits.Unlock()
 	if at.IsZero() {
 		return usage{}, false
 	}
-	conv := func(w *RateLimitWindow) *recordedWindow {
+	conv := func(w *RateLimitWindow, at time.Time) *recordedWindow {
 		if w == nil {
 			return nil
 		}
-		return &recordedWindow{UsedPercent: w.UsedPercent, WindowMinutes: w.WindowMinutes, ResetsAt: w.ResetsAt}
+		return &recordedWindow{UsedPercent: w.UsedPercent, WindowMinutes: w.WindowMinutes, ResetsAt: w.ResetsAt, ObservedAt: at}
 	}
-	u, ok := classifyWindows(conv(p), conv(s), plan)
+	u, ok := classifyWindows(conv(p, pAt), conv(s, sAt), plan)
 	if !ok {
 		return usage{}, false
 	}
@@ -543,9 +622,19 @@ const observedFreshSkipSec = 10
 // image generation (`--ephemeral`, no rollout) or any other quiet stretch. When the call
 // fails the chip is exactly what it was before.
 func readUsageWith(ctx context.Context) usage {
+	// The account this read is for is named once, before anything slow: the HTTP call and the
+	// stored copy both belong to it, whoever is signed in by the time they finish.
+	auth, authed := readCodexAuth()
+	id := ""
+	if authed {
+		id = auth.identity()
+	}
 	local := readUsage()
-	acct, ok := accountUsage(ctx)
-	return withStored(pickUsage(local, acct, ok))
+	acct, ok := usage{}, false
+	if authed {
+		acct, ok = accountUsageFor(ctx, auth)
+	}
+	return withStored(id, pickUsage(local, acct, ok))
 }
 
 // storedReading is what usagestore keeps for codex: the windows as recorded, never as
@@ -559,8 +648,7 @@ type storedReading struct {
 // withStored keeps a reading in usagestore, or — when none of the three sources has one, as
 // after the rollouts were cleaned out and the account view is unreachable — answers with the
 // one stored for the account signed in now.
-func withStored(u usage) usage {
-	id := accountIdentity()
+func withStored(id string, u usage) usage {
 	if u.OK {
 		s := storedReading{PlanType: u.PlanType}
 		if u.FiveHour != nil && u.FiveHour.raw.ResetsAt > 0 {
@@ -711,7 +799,9 @@ func classifyWindows(primary, secondary *recordedWindow, planType string) (usage
 		if x == nil {
 			return nil
 		}
-		return adjustWindow(x.UsedPercent, x.WindowMinutes, x.ResetsAt, now)
+		w := adjustWindow(x.UsedPercent, x.WindowMinutes, x.ResetsAt, now)
+		w.raw.ObservedAt = x.ObservedAt
+		return w
 	}
 	// Classify by duration first. primary/secondary are ordering slots, not stable
 	// names: the backend may return a weekly-only limit in primary. Keep a positional
@@ -821,7 +911,7 @@ func LiftedEarly(source string, bookedAt, episodeAt time.Time) bool {
 	if !ok {
 		return false
 	}
-	u, ok := peekAccountUsage(auth.Tokens.AccountID)
+	u, ok := peekAccountUsage(auth.identity())
 	return ok && liftedEarlyFrom(u, source, bookedAt, episodeAt)
 }
 

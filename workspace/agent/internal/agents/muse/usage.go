@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagestore"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagewin"
@@ -41,7 +42,7 @@ func recordQuota(u msp.SubscriptionUsage) {
 	quotaSeen = &cp
 	quotaMu.Unlock()
 	if u.ObservedAtMs > 0 {
-		usagestore.Record("muse", accountIdentity(), time.UnixMilli(u.ObservedAtMs), u)
+		usagestore.RecordRecognising("muse", accountIdentity, time.UnixMilli(u.ObservedAtMs), u)
 	}
 }
 
@@ -103,9 +104,15 @@ func readQuota() {
 // the surface never has to assume it.
 func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	authed := Installed() && readCredential().Present
-	out := map[string]any{"ok": false, "authed": authed}
+	// The per-window envelope (ADR 0148 decision 1) is on every answer: signed out is an account
+	// state of its own, and its epoch alone clears the previous account's values. Each answer adds
+	// it to its own map so the wire map golden keeps seeing the keys of all three.
 	if !authed {
-		httpx.WriteJSON(w, http.StatusOK, out)
+		signedOut := map[string]any{"ok": false, "authed": authed}
+		if l := limitsSnapshot(); l != nil {
+			signedOut["limits"] = l
+		}
+		httpx.WriteJSON(w, http.StatusOK, signedOut)
 		return
 	}
 	// A live host may hold a newer reading than the stored one, so it is asked whenever this
@@ -117,17 +124,36 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	if u == nil {
 		// Signed in, nothing observed yet. The chip stays visible (authed) and says it has no
 		// reading, which is a different fact from 0% used.
-		httpx.WriteJSON(w, http.StatusOK, out)
+		unread := map[string]any{"ok": false, "authed": authed}
+		if l := limitsSnapshot(); l != nil {
+			unread["limits"] = l
+		}
+		httpx.WriteJSON(w, http.StatusOK, unread)
 		return
 	}
-	out["ok"] = true
-	out["plan"] = u.Tier
-	out["windowMins"] = u.Window.WindowDurationMins
 	now := time.Now()
-	out["fiveHour"] = quotaWindow(u.Window.UsedPercent, int(u.Window.WindowDurationMins), u.Window.ResetsAtMs, now)
-	out["sevenDay"] = quotaWindow(u.Weekly.UsedPercent, 7*24*60, u.Weekly.ResetsAtMs, now)
-	out["ageSec"] = int(now.Sub(time.UnixMilli(u.ObservedAtMs)).Seconds())
+	out := map[string]any{
+		"ok":         true,
+		"authed":     authed,
+		"plan":       u.Tier,
+		"windowMins": u.Window.WindowDurationMins,
+		"fiveHour":   quotaWindow(u.Window.UsedPercent, int(u.Window.WindowDurationMins), u.Window.ResetsAtMs, now),
+		"sevenDay":   quotaWindow(u.Weekly.UsedPercent, 7*24*60, u.Weekly.ResetsAtMs, now),
+		"ageSec":     int(now.Sub(time.UnixMilli(u.ObservedAtMs)).Seconds()),
+	}
+	if l := limitsSnapshot(); l != nil {
+		out["limits"] = l
+	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// limitsSnapshot is muse's per-window envelope for a chip response, or nil when its account
+// cannot be named.
+func limitsSnapshot() *limitwire.Snapshot {
+	if c, ok := limitwire.Capture("muse", LimitReading, time.Now); ok {
+		return c.Snapshot("muse")
+	}
+	return nil
 }
 
 // quotaWindow is one chip window. The observation only refreshes when a muse turn completes,

@@ -373,3 +373,68 @@ the choices the text left open.
   first, since admitting today's kind-wide epoch would file an old account's window under the new one.
 - **Read caps.** `ListLimitHistory` refuses a span over 90 days and returns each series' newest 2000
   runs, flagging `Truncated`.
+
+## Note (2026-12-02) — phase 1 part 2 as built (#5626)
+
+Decisions 1 and 5 are built as written: per-window attribution, the `limits` envelope on both
+paths, and agy. This records the choices the text left open.
+
+- **One envelope builder.** `workspace/agent/internal/limitwire` builds the `{"v":1,"kinds":…}`
+  envelope for the reaper's snapshot (`limitsnap`, every kind) and for a chip's response (a
+  `limits` member holding that chip's one kind, built from the same `LimitReading`), so both
+  paths carry the same units. The CP parses either with `parseLimitSnapshotFrom`; only the stored
+  `source` differs (`agent` / `browser`). An envelope with no units is kept: it is an epoch alone.
+- **History is set only here.** `validLimitUnits` sets `History` on every unit that came through
+  an envelope. The legacy `windows` post still feeds the current value and the reset notification,
+  and clears `History`: its windows share one observation time and carry no per-window attribution.
+- **Browser post.** `muse` and `agy` are accepted as `source` for their envelope alone (their
+  `windows` are ignored); any other source is still `400 bad_source`. The post speaks for the kind
+  it names: another kind inside its envelope is ignored.
+- **agy.** The scrape records the account e-mail before and after; a different one discards the
+  scrape whole. The chip's cache is bound to the account and is not served to another. An immutable
+  copy (account, scrape time, origin) is published for `LimitReading`, so a snapshot never waits on
+  `usageMu`. The disk fallback is the account-bound form only: an entry written before this part
+  has no account in it and is not used, which costs one scrape after the upgrade. Windows are the
+  scrape's own values, never `adjustGroups`' rolled ones; a bucket with no reset is not sent.
+- **Label map.** Masked labels are kept in the epoch ledger (`limit-epochs.json`, already a
+  registered state store) as `kind → epoch → label`, written where a reading is attributed to an
+  account, and kept after the account stops being the current one. `internal/limitlabels` serves
+  them.
+- **One recognition per response.** A kind's account is read and recorded as one step under a
+  per-kind lock (`limitepoch.Serialize`, `limitwire.Capture`), and a chip's legacy stamp and its
+  envelope come from that one step. Otherwise a reader that took account A before a sign-in could
+  record it after B and be issued the newer login, and the CP would accept A over B. agy's scrape
+  is checked at both ends by the account and by the token file's generation (modification time and
+  size), so an A → B → A switch during a scrape is discarded too.
+- **Attributing is not recognising.** Only the step that reads the credentials and records the
+  login together (`limitwire.Capture`) can issue a login. Everything that merely files a value
+  under an account the caller read earlier (`usagestore`, agy's fallback, `LiftedEarly`) goes
+  through `limitepoch.Lookup`, which answers only while the ledger already holds that account. The
+  login time that bounds admission is read inside that step, not before waiting for it, and a
+  reading whose account differs before and after it was built is not reported at all. Codex
+  keeps each window's own push time (a sparse push carries one window), and an account fetch made
+  with one account's token is dropped if another is signed in when it finishes.
+- **A write is confirmed under the ledger.** `usagestore.Record` re-checks the account's stamp
+  under the ledger's lock (`limitepoch.While`) at the moment of writing, so a record that stalled
+  while another account signed in is discarded. A push that arrives with nothing else watching
+  (`RecordRecognising`) recognises the account inside the kind's login lock. Codex keys its fetch
+  cache, published copy and stored fallback by one identity (account id, else the id_token
+  e-mail) taken from the single read of `auth.json` the token came from; a login with neither is
+  not fetched for. agy's
+  publish re-checks the token generation under the login lock and the response is built only from
+  what that commit accepted.
+- **Legacy fields follow the stamp, window by window.** The chip response leaves out a window
+  that predates the login it is stamped for and takes its observation time from the newest window
+  it keeps, so another login's window is never sent under the stamp and an older window of the
+  same login cannot age out a current one. A codex reading asks the published account view under
+  the identity named at its start, and agy's failed-scrape answer drops the cache unless the
+  account and token generation still match after the envelope was captured.
+- **Epoch form.** The CP stores an epoch only in the Agent's form (16 lowercase hex characters) on
+  every path, legacy fields included, so a raw account identifier never reaches the database. A
+  notification input is used only when the envelope that came with it has units and the legacy
+  stamp matches its epoch and its login generation (a missing stamp does not match); an envelope that does not parse leaves the legacy input usable.
+- **Console.** The chip keeps showing its last good reading, while the limit history is posted the
+  Agent's newest answer, so a signed-out or not-yet-observed answer reaches the CP.
+- **Left for part 3.** `GET /usage/account-labels` is not registered: it comes with the CP's
+  owner-only route, behind `memberorigin.Require`, with the signed-routes entry, the route-catalog
+  snapshot and the CP's signer.

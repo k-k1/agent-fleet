@@ -2,6 +2,7 @@ package claude
 
 import (
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -327,5 +328,124 @@ func TestHandleUsageFallsBackToTheStoredCapture(t *testing.T) {
 	}
 	if fh, _ := out["fiveHour"].(map[string]any); out["ok"] != true || fh == nil || fh["pct"].(float64) != 40 {
 		t.Fatalf("usage = %+v, want the stored 40%%", out)
+	}
+}
+
+// The chip response carries the per-window envelope (ADR 0148 decision 1) beside the legacy
+// fields: both windows with their own times, the raw values (the expired 5h window is not rolled
+// forward into a made-up 0%), and an epoch alone when there is no capture.
+func TestHandleUsageCarriesTheLimitsEnvelope(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("HOME", t.TempDir())
+	writeCreds(t, dir, "tok-123")
+	get := func() map[string]any {
+		rec := httptest.NewRecorder()
+		HandleUsage(rec, httptest.NewRequest(http.MethodGet, "/claude/usage", nil))
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("bad json: %v", err)
+		}
+		return out
+	}
+	kind := func(out map[string]any) map[string]any {
+		k, _ := out["limits"].(map[string]any)["kinds"].(map[string]any)["claude"].(map[string]any)
+		if k == nil {
+			t.Fatalf("no claude kind in %+v", out["limits"])
+		}
+		return k
+	}
+
+	empty := kind(get())
+	if empty["epoch"] == "" || len(empty["units"].([]any)) != 0 {
+		t.Fatalf("no capture: %+v, want an epoch alone", empty)
+	}
+
+	past := time.Now().Add(-3 * time.Hour).Unix()
+	future := time.Now().Add(12 * time.Hour).Unix()
+	captureFromStatusLine([]byte(`{"rate_limits":{` +
+		`"five_hour":{"used_percentage":17,"resets_at":` + strconv.FormatInt(past, 10) + `},` +
+		`"seven_day":{"used_percentage":65,"resets_at":` + strconv.FormatInt(future, 10) + `}}}`))
+	out := get()
+	k := kind(out)
+	if k["epoch"] != empty["epoch"] {
+		t.Fatalf("the epoch moved without a login: %v -> %v", empty["epoch"], k["epoch"])
+	}
+	byUnit := map[string]map[string]any{}
+	for _, x := range k["units"].([]any) {
+		m := x.(map[string]any)
+		byUnit[m["unit"].(string)] = m
+	}
+	if byUnit["5h"]["usedPct"] != float64(17) || byUnit["7d"]["usedPct"] != float64(65) || byUnit["5h"]["observedAt"] == nil {
+		t.Fatalf("units = %+v, want the raw values with their own times", byUnit)
+	}
+	// The legacy fields are untouched: the reset notification still reads them.
+	if out["limitEpoch"] == nil || out["observedAt"] == nil {
+		t.Fatalf("legacy epoch stamp missing: %+v", out)
+	}
+}
+
+// The identity and the label come from one parse of the account file: the series of one account
+// never carries another account's e-mail.
+func TestAccountInfoIsOneParse(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	write := func(uuid, email string) {
+		if err := os.WriteFile(claudeJSONPath(), []byte(`{"oauthAccount":{"accountUuid":"`+uuid+`","emailAddress":"`+email+`"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := time.Now().Add(time.Duration(len(uuid)+len(email)) * time.Hour)
+		_ = os.Chtimes(claudeJSONPath(), ts, ts)
+	}
+	write("uuid-a", "a-person@example.com")
+	if id, em := accountInfo(); id != "uuid-a" || em != "a-person@example.com" {
+		t.Fatalf("a: %q %q", id, em)
+	}
+	write("uuid-bb", "b-person@example.org")
+	if id, em := accountInfo(); id != "uuid-bb" || em != "b-person@example.org" {
+		t.Fatalf("b: %q %q", id, em)
+	}
+	if r := LimitReading(); r.Identity != "uuid-bb" || r.Label != "b-person@example.org" {
+		t.Fatalf("reading = %+v", r)
+	}
+}
+
+// The account switches while the reading is being built: A's id is read first, B signs in, B's
+// capture is read. Nothing may be reported, and no login may be issued for A again after B was
+// recognised, or the CP would take A over B.
+func TestLimitReadingAcrossASwitchReportsNothingAndIssuesNoLogin(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("HOME", t.TempDir())
+	write := func(uuid string, n int) {
+		if err := os.WriteFile(claudeJSONPath(), []byte(`{"oauthAccount":{"accountUuid":"`+uuid+`","emailAddress":"`+uuid+`@example.com"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := time.Now().Add(time.Duration(n) * time.Hour)
+		_ = os.Chtimes(claudeJSONPath(), ts, ts)
+	}
+	write("uuid-a", 1)
+	if _, ok := limitwire.Capture("claude", LimitReading, time.Now); !ok {
+		t.Fatal("a not recognised")
+	}
+	// B signs in and is recognised by a first reader.
+	write("uuid-bb", 2)
+	cb, ok := limitwire.Capture("claude", LimitReading, time.Now)
+	if !ok {
+		t.Fatal("b not recognised")
+	}
+	// A late reader: it names b, then the file switches to a, then it finishes (the reverse of
+	// the review's order, with the same hazard: the identity it holds is not the file's).
+	afterCaptureRead = func() { write("uuid-a", 3) }
+	t.Cleanup(func() { afterCaptureRead = nil })
+	if c, ok := limitwire.Capture("claude", LimitReading, time.Now); ok {
+		t.Fatalf("a reading that straddled a switch was reported: %+v", c.Kind)
+	}
+	afterCaptureRead = nil
+	// The ledger still says b's login is the one the reader issued; nothing re-issued it.
+	write("uuid-bb", 4)
+	cb2, ok := limitwire.Capture("claude", LimitReading, time.Now)
+	if !ok || cb2.Stamp.Epoch != cb.Stamp.Epoch || !cb2.Stamp.Seen.Equal(cb.Stamp.Seen) {
+		t.Fatalf("b = %+v then %+v", cb.Stamp, cb2.Stamp)
 	}
 }

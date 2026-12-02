@@ -2,8 +2,10 @@ package muse
 
 import (
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -266,5 +268,102 @@ func TestUsageSurvivesARestart(t *testing.T) {
 	writeAuth(t, `{"schema_version":1,"providers":{"meta":{"access_token":"dca:X","mechanism":"oauth","user_email":"other@example.com"}}}`)
 	if out := usageJSON(t); out["ok"] != false {
 		t.Errorf("usage after a re-login = %+v, want no reading", out)
+	}
+}
+
+// limitsOf is the chip response's per-window envelope for muse (ADR 0148 decision 1).
+func limitsOf(t *testing.T, out map[string]any) (epoch string, units []any) {
+	t.Helper()
+	l, _ := out["limits"].(map[string]any)
+	if l == nil || l["v"] != float64(1) {
+		t.Fatalf("limits = %+v, want a v1 envelope", out["limits"])
+	}
+	k, _ := l["kinds"].(map[string]any)["muse"].(map[string]any)
+	if k == nil {
+		t.Fatalf("limits has no muse kind: %+v", l)
+	}
+	u, ok := k["units"].([]any)
+	if !ok {
+		t.Fatalf("units = %+v, want an array (never null)", k["units"])
+	}
+	e, _ := k["epoch"].(string)
+	return e, u
+}
+
+// The envelope rides every answer: with a reading it carries both windows on the host's own
+// observation time, and signed in with nothing observed or signed out it still carries the
+// epoch alone, which is how a re-login clears the previous account on the CP.
+func TestUsageCarriesTheLimitsEnvelope(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resetQuota(t)
+	installedMuse(t)
+
+	// Signed out: an epoch of its own, no units.
+	if e, u := limitsOf(t, usageJSON(t)); e == "" || len(u) != 0 {
+		t.Fatalf("signed out: epoch=%q units=%v", e, u)
+	}
+
+	writeAuth(t, accountJSON)
+	e1, u := limitsOf(t, usageJSON(t))
+	if e1 == "" || len(u) != 0 {
+		t.Fatalf("signed in, nothing observed: epoch=%q units=%v", e1, u)
+	}
+
+	host := newTestHandle(t, &threadHandle{})
+	// The host's observation time is in milliseconds; the login was recognised a moment ago. A
+	// reading made within the same millisecond would be dropped as not later than the login.
+	time.Sleep(10 * time.Millisecond)
+	resetAt := time.Now().Add(2 * time.Hour).UnixMilli()
+	observed := time.Now().UnixMilli()
+	host.Notify(msp.NotificationUsageChanged, map[string]any{
+		"observedAtMs": observed,
+		"tier":         "pro",
+		"window":       map[string]any{"resetsAtMs": resetAt, "usedPercent": 37, "windowDurationMins": 300},
+		"weekly":       map[string]any{"resetsAtMs": resetAt, "usedPercent": 12},
+	})
+	waitFor(t, func() bool { return lastQuota() != nil })
+	e2, u := limitsOf(t, usageJSON(t))
+	if e2 != e1 || len(u) != 2 {
+		t.Fatalf("with a reading: epoch=%q (was %q) units=%v", e2, e1, u)
+	}
+	byUnit := map[string]map[string]any{}
+	for _, x := range u {
+		m := x.(map[string]any)
+		byUnit[m["unit"].(string)] = m
+	}
+	if byUnit["window"]["usedPct"] != float64(37) || byUnit["window"]["windowMins"] != float64(300) ||
+		byUnit["weekly"]["usedPct"] != float64(12) || byUnit["weekly"]["windowMins"] != float64(10080) {
+		t.Fatalf("units = %+v", byUnit)
+	}
+	if got := byUnit["window"]["observedAt"]; got != time.UnixMilli(observed).UTC().Format(time.RFC3339) {
+		t.Fatalf("observedAt = %v, want the host's observation time", got)
+	}
+}
+
+// With no chip open and no reaper tick, the account switches and the host keeps pushing: the
+// push path itself recognises the new account, so the pushes are kept (and survive a restart)
+// under it rather than refused for as long as the ledger still names the previous account.
+func TestPushesAfterASwitchAreKeptWithNothingElseRecognisingIt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resetQuota(t)
+	installedMuse(t)
+	writeAuth(t, accountJSON)
+	limitwire.Capture("muse", LimitReading, time.Now) // a recognised, by the reaper
+	time.Sleep(5 * time.Millisecond)
+	writeAuth(t, strings.Replace(accountJSON, "probe@example.com", "other@example.com", 1))
+
+	push := func(offset time.Duration, pct int64) {
+		recordQuota(msp.SubscriptionUsage{ObservedAtMs: time.Now().Add(offset).UnixMilli(), Tier: "pro",
+			Window: msp.SubscriptionUsageWindow{UsedPercent: pct, WindowDurationMins: 300, ResetsAtMs: time.Now().Add(2 * time.Hour).UnixMilli()},
+			Weekly: msp.SubscriptionUsageWeekly{UsedPercent: 1, ResetsAtMs: time.Now().Add(72 * time.Hour).UnixMilli()}})
+	}
+	push(0, 10)                   // the first one recognises b (and predates its own login)
+	push(50*time.Millisecond, 20) // a legitimate later one
+	quotaMu.Lock()
+	quotaSeen = nil // a restart: only the stored copy is left
+	quotaMu.Unlock()
+	u := lastQuota()
+	if u == nil || u.Window.UsedPercent != 20 {
+		t.Fatalf("stored reading after the restart = %+v, want b's 20%% push", u)
 	}
 }

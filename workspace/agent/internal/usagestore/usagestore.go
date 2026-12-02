@@ -93,11 +93,17 @@ func save() {
 // what is already stored for the same account: two sources can deliver out of order, and an
 // older reading overwriting a newer one is a chip that walks backwards. Nothing is written when
 // nothing changed, so a poll that re-reads the same capture costs no disk write.
+//
+// It only files a value under an account the caller already read: it never recognises one
+// (limitepoch.Lookup), and the write itself is confirmed under the ledger's lock against the
+// same stamp it was admitted by, so a record that stalled while another account signed in is
+// discarded rather than overwriting that account's entry. A caller that reads the account
+// itself and may be the first to see a new one uses RecordRecognising.
 func Record(kind, identity string, observedAt time.Time, data any) {
 	if observedAt.IsZero() || identity == "" {
 		return
 	}
-	st, ok := limitepoch.Current(kind, identity, time.Now())
+	st, ok := limitepoch.Lookup(kind, identity, time.Now())
 	if !ok || !limitepoch.Admit(st.Since, observedAt) {
 		return
 	}
@@ -105,6 +111,42 @@ func Record(kind, identity string, observedAt time.Time, data any) {
 	if err != nil {
 		return
 	}
+	limitepoch.While(kind, identity, time.Now(), func(now limitepoch.Stamp) {
+		if now.Epoch != st.Epoch || !now.Seen.Equal(st.Seen) {
+			return
+		}
+		write(kind, st, observedAt, b)
+	})
+}
+
+// RecordRecognising is Record for a path that receives readings without a chip or the reaper
+// asking (a host's push): it reads the account itself inside the kind's login lock and recognises
+// it there, so the first reading after a sign-in is kept under the new account instead of being
+// refused until something else notices the switch. A late reading of the previous account cannot
+// be told apart from the current one by its data, so this is only for sources that deliver under
+// whichever account is signed in when they arrive.
+func RecordRecognising(kind string, identity func() string, observedAt time.Time, data any) {
+	if observedAt.IsZero() {
+		return
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	limitepoch.Serialize(kind, func() {
+		id := identity()
+		if id == "" {
+			return
+		}
+		st, ok := limitepoch.Current(kind, id, time.Now())
+		if !ok || !limitepoch.Admit(st.Since, observedAt) {
+			return
+		}
+		write(kind, st, observedAt, b)
+	})
+}
+
+func write(kind string, st limitepoch.Stamp, observedAt time.Time, b []byte) {
 	mu.Lock()
 	defer mu.Unlock()
 	load()
@@ -122,7 +164,7 @@ func Load(kind, identity string, v any) (observedAt time.Time, ok bool) {
 	if identity == "" {
 		return time.Time{}, false
 	}
-	st, okE := limitepoch.Current(kind, identity, time.Now())
+	st, okE := limitepoch.Lookup(kind, identity, time.Now())
 	if !okE {
 		return time.Time{}, false
 	}

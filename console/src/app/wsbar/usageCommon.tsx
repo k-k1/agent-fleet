@@ -29,6 +29,9 @@ export interface UsageReading {
   observedAt?: string;
   limitEpoch?: string;
   limitEpochSince?: string;
+  // The Agent's per-window envelope for the limit history (ADR 0148); forwarded verbatim by
+  // usageResetNotify.ts. claude, codex, muse and agy.
+  limits?: unknown;
   user?: string;
   plan?: string;
   planType?: string;
@@ -60,16 +63,23 @@ export interface UsageReading {
 // source to re-read. Kept in WsBar so it doesn't re-render the app.
 export function useUsage(tenant: string | null, src: { kind: string; endpoint: string }) {
   const [usage, setUsage] = useState<UsageReading | null>(null);
+  // The newest answer as the Agent gave it, good or not. `usage` is what the chip DISPLAYS and
+  // keeps the last good value across a failed read; this is what the limit history is told, so an
+  // answer that says "signed out" or "another account, nothing observed yet" reaches the CP even
+  // while the chip still shows the previous values. The two are never merged.
+  const [latest, setLatest] = useState<UsageReading | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const { kind, endpoint } = src;
   useEffect(() => {
     setUsage(null);
+    setLatest(null);
     // Prefer a fresh ok reading. On a failed read keep the last good value (don't blank a
     // working chip), whether it was a background poll or a manual refresh — but if we have
     // nothing yet, still adopt the failed payload so its `authed` flag can render the
     // degraded "unavailable" chip instead of hiding entirely.
     return subscribeUsage(tenant, kind, endpoint, (d) => {
       recordUsageReading(tenant, kind, d);
+      setLatest(d);
       setUsage((u) => (d.ok || !u ? d : u));
     });
   }, [tenant, kind, endpoint]);
@@ -77,7 +87,7 @@ export function useUsage(tenant: string | null, src: { kind: string; endpoint: s
     setRefreshing(true);
     void refreshUsage(tenant, kind).finally(() => setRefreshing(false));
   }, [tenant, kind]);
-  return { usage, refreshing, refresh };
+  return { usage, latest, refreshing, refresh };
 }
 
 // agoText: seconds since the usage was fetched -> "N seconds/minutes/hours ago" (freshness label).

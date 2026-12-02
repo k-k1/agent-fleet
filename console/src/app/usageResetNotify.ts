@@ -16,7 +16,7 @@ const ARM_PCT = 90;
 interface Src {
   endpoint: string;
   // The agent kind, which is also the wire value: the API refuses a `source` that is not
-  // "claude" or "codex" (control-plane/notification.go). This used to be the chip's DISPLAY
+  // "claude", "codex", "muse" or "agy" (control-plane/notification.go). This used to be the chip's DISPLAY
   // name lowercased, which happened to match — a label edit would have turned every
   // observation into a 400 with nothing in the UI to show for it.
   kind: string;
@@ -40,12 +40,20 @@ export interface UsageForNotify {
   // When the Agent first saw this login: it orders epochs, so a post that sat in a sleeping tab
   // across a re-login is refused rather than bringing the previous account back.
   limitEpochSince?: string;
+  // The Agent's per-window envelope for the limit history (ADR 0148 decision 1): this chip's one
+  // kind, with its epoch and each unit admitted to that epoch on its own observation time. It is
+  // forwarded to the CP exactly as received and never read, rebuilt or completed here.
+  limits?: unknown;
 }
 
 // Agent kinds the API accepts as an observation `source` (observeUsage in
-// control-plane/notification.go). Any other kind (muse) keeps its chip but posts nothing:
-// the CP answers it with 400 bad_source. Keep in step with the CP's list.
-const OBSERVABLE_KINDS: ReadonlySet<string> = new Set(["claude", "codex"]);
+// control-plane/notification.go). Any other kind keeps its chip but posts nothing: the CP answers
+// it with 400 bad_source. Keep in step with the CP's list.
+const OBSERVABLE_KINDS: ReadonlySet<string> = new Set(["claude", "codex", "muse", "agy"]);
+
+// Kinds whose windows also drive the reset notification. muse and agy post their `limits` envelope
+// alone: they have no notification, and the CP ignores `windows` from them.
+const NOTIFYING_KINDS: ReadonlySet<string> = new Set(["claude", "codex"]);
 
 // usageObservationBody is the POST /api/notifications/usage-observations body, or null when
 // there is nothing to send.
@@ -58,25 +66,33 @@ const OBSERVABLE_KINDS: ReadonlySet<string> = new Set(["claude", "codex"]);
 // observedAt is passed through as the Agent reported it and never filled in here: the time
 // this tab sends is not the time the provider observed anything, and the CP keeps a window
 // without one off the limit board.
+//
+// `limits` goes first-class: whenever the Agent sent its envelope it is posted verbatim, even
+// with no windows at all, because an epoch alone is how a re-login or sign-out reaches the CP.
+// A reading without one (an older Agent) posts the legacy windows only, which feed the current
+// value and the reset notification but never the history.
 export function usageObservationBody(kind: string, usage: UsageForNotify | null) {
   if (!usage || !OBSERVABLE_KINDS.has(kind)) return null;
-  const windows = [
-    { key: "5h", w: usage.fiveHour },
-    { key: "7d", w: usage.sevenDay },
-  ]
-    .filter((x) => x.w?.resetsAt && !x.w.stale)
-    .map(({ key, w }) => ({
-      windowKey: key,
-      percent: w!.pct,
-      resetsAt: w!.resetsAt,
-      ...(usage.observedAt ? { observedAt: usage.observedAt } : {}),
-      ...(w!.derived ? { derived: true } : {}),
-    }));
-  if (!windows.length) return null;
+  const windows = NOTIFYING_KINDS.has(kind)
+    ? [
+        { key: "5h", w: usage.fiveHour },
+        { key: "7d", w: usage.sevenDay },
+      ]
+        .filter((x) => x.w?.resetsAt && !x.w.stale)
+        .map(({ key, w }) => ({
+          windowKey: key,
+          percent: w!.pct,
+          resetsAt: w!.resetsAt,
+          ...(usage.observedAt ? { observedAt: usage.observedAt } : {}),
+          ...(w!.derived ? { derived: true } : {}),
+        }))
+    : [];
+  if (!windows.length && !usage.limits) return null;
   return {
     source: kind,
-    windows,
-    ...(usage.limitEpoch ? { limitEpoch: usage.limitEpoch, limitEpochSince: usage.limitEpochSince } : {}),
+    ...(windows.length ? { windows } : {}),
+    ...(windows.length && usage.limitEpoch ? { limitEpoch: usage.limitEpoch, limitEpochSince: usage.limitEpochSince } : {}),
+    ...(usage.limits ? { limits: usage.limits } : {}),
   };
 }
 

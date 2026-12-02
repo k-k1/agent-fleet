@@ -5,59 +5,33 @@
 // capture, a rollout, an app-server push, a cache the usage chip filled. Nothing here fetches,
 // execs or asks a host, because the reaper's sweep is serial and waits on this response.
 //
-// Coverage is decision 6's P1 table: claude, codex and muse windows, copilot credit pools.
-// agy is deliberately absent (its refresh scrapes the TUI), and so is every other kind. A kind
-// absent from the snapshot is unknown to the CP, never "available".
+// Coverage is claude, codex and muse windows, copilot credit pools and agy's group windows
+// (ADR 0148 decision 5). Every other kind is absent. A kind absent from the snapshot is unknown
+// to the CP, never "available".
 package limitsnap
 
 import (
-	"sort"
 	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/agy"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/claude"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/copilot"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/muse"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitepoch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitobs"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 )
 
-// Version is the snapshot's wire version. The CP treats any other value as "every kind
-// unknown" and still reads the rest of the envelope.
-const Version = 1
+// Version is the snapshot's wire version (limitwire).
+const Version = limitwire.Version
 
-// Snapshot is the "limits" member of the GET /sessions envelope.
-type Snapshot struct {
-	V     int             `json:"v"`
-	Kinds map[string]Kind `json:"kinds"`
-}
-
-// Kind is one agent kind's quota. Epoch is the opaque login epoch (limitepoch); the CP drops
-// what it holds for the kind when the epoch changes. EpochSince orders epochs (a later value is
-// a later login), so the CP can refuse a late report from before a re-login.
-//
-// Units may be empty: a kind whose account is known but has nothing admitted yet still reports
-// its epoch, which is how a re-login clears the previous account's values on the CP before the
-// new account has been observed at all.
-type Kind struct {
-	Epoch      string `json:"epoch"`
-	EpochSince string `json:"epochSince"`
-	Units      []Unit `json:"units"`
-}
-
-// Unit is one quota unit as last observed.
-type Unit struct {
-	Unit       string  `json:"unit"`
-	UsedPct    float64 `json:"usedPct"`
-	ResetsAt   string  `json:"resetsAt,omitempty"`
-	WindowMins int     `json:"windowMins,omitempty"`
-	ObservedAt string  `json:"observedAt"`
-	// Derived marks a value worked out rather than observed (a past window rolled to 0%).
-	// This Agent never sends one; the field is part of the contract the browser post shares,
-	// and the CP ignores a derived unit from either source.
-	Derived bool `json:"derived,omitempty"`
-}
+// The envelope types live in limitwire, which the usage chips share.
+type (
+	Snapshot = limitwire.Snapshot
+	Kind     = limitwire.Kind
+	Unit     = limitwire.Unit
+)
 
 // sources is decision 6's P1 coverage. A var so a test can stand in for the collectors.
 var sources = map[string]func() limitobs.Reading{
@@ -65,6 +39,7 @@ var sources = map[string]func() limitobs.Reading{
 	"codex":   codex.LimitReading,
 	"muse":    muse.LimitReading,
 	"copilot": copilot.LimitReading,
+	"agy":     agy.LimitReading,
 }
 
 // Build reads every covered kind once.
@@ -75,30 +50,18 @@ var sources = map[string]func() limitobs.Reading{
 // touching its epoch ledger. Units observed before the current account was first seen are
 // dropped (limitepoch).
 func Build(now time.Time) Snapshot {
+	return build(func() time.Time { return now })
+}
+
+// build is Build with the clock a login is stamped by. The production caller passes the real
+// one, read when each account is recognised: a time taken once before the loop would sit earlier
+// than a login recognised while another kind was being read.
+func build(clock func() time.Time) Snapshot {
 	s := Snapshot{V: Version, Kinds: map[string]Kind{}}
 	for kind, read := range sources {
-		r := read()
-		if r.NoIdentity {
-			continue
+		if c, ok := limitwire.Capture(kind, read, clock); ok {
+			s.Kinds[kind] = c.Kind
 		}
-		st, ok := limitepoch.Current(kind, r.Identity, now)
-		if !ok {
-			continue
-		}
-		units := []Unit{}
-		for _, w := range r.Windows {
-			if !limitepoch.Admit(st.Since, w.ObservedAt) {
-				continue
-			}
-			u := Unit{Unit: w.Unit, UsedPct: w.UsedPct, WindowMins: w.WindowMins,
-				ObservedAt: w.ObservedAt.UTC().Format(time.RFC3339)}
-			if !w.ResetsAt.IsZero() {
-				u.ResetsAt = w.ResetsAt.UTC().Format(time.RFC3339)
-			}
-			units = append(units, u)
-		}
-		sort.Slice(units, func(i, j int) bool { return units[i].Unit < units[j].Unit })
-		s.Kinds[kind] = Kind{Epoch: st.Epoch, EpochSince: st.SeenText(), Units: units}
 	}
 	return s
 }
@@ -118,7 +81,7 @@ func Cached(now time.Time) Snapshot {
 	cache.Lock()
 	defer cache.Unlock()
 	if cache.at.IsZero() || now.Sub(cache.at) >= cacheTTL || now.Before(cache.at) {
-		cache.snap, cache.at = Build(now), now
+		cache.snap, cache.at = build(time.Now), now
 	}
 	return cache.snap
 }
