@@ -205,10 +205,17 @@ func TestLogTokenExchangeFailureScrubs(t *testing.T) {
 		{"known values as encoded in the request", 400,
 			`{"error":"invalid_grant","error_description":"got ` + url.QueryEscape(code) + ` and ` + `prefix-abc/+xdef\\u003c123\\u003e"}`, nil,
 			[]string{`"got [redacted] and [redacted]"`}, []string{"2Bx", "def"}},
-		// Every other string is masked, whatever its key's case and however often it repeats.
+		// A token is masked in both fields, whatever its key's case and however often it repeats.
 		{"tokens under any key", 400,
 			`{"Refresh_Token":"rtA-short1","refresh_token":"rtB-short2","Error":"invalid_grant","error_description":"rtA-short1 rtB-short2"}`, nil,
 			[]string{`error="invalid_grant"`, `error_description="[redacted] [redacted]"`}, []string{"rtA", "rtB"}},
+		{"a token echoed as the error code", 200,
+			`{"refresh_token":"rtShort-9xk","accessToken":"atShort-7q","error":"rtShort-9xk atShort-7q"}`, nil,
+			[]string{`error="[redacted] [redacted]"`}, []string{"rtShort", "atShort"}},
+		// A word under an unforeseen name is masked; a sentence repeating the description is not.
+		{"other members", 400,
+			`{"error":"invalid_request","session":"sessShort1","message":"redirect uri mismatch","error_description":"redirect uri mismatch for sessShort1"}`, nil,
+			[]string{`error_description="redirect uri mismatch for [redacted]"`}, []string{"sessShort1"}},
 		{"a huge answer is only measured", 500,
 			`{"error":"server_error","error_description":"` + strings.Repeat("aaaaaa", 20000) + `"}`, nil,
 			[]string{"status=500", "body too large to read ("}, []string{"aaaaaa"}},
@@ -286,14 +293,19 @@ func TestScrubProviderTextDenseMatchesStayBounded(t *testing.T) {
 		t.Fatalf("the fixture (%d bytes) is past the cap and would test nothing", body.Len())
 	}
 	buf := exchangeLog(t)
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	logTokenExchangeFailure("bitbucket", "t1", 500, []byte(body.String()), nil)
-	runtime.ReadMemStats(&after)
+	// TotalAlloc counts every goroutine; the least of a few runs is this call's own.
+	least := ^uint64(0)
+	for range 3 {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		logTokenExchangeFailure("bitbucket", "t1", 500, []byte(body.String()), nil)
+		runtime.ReadMemStats(&after)
+		least = min(least, after.TotalAlloc-before.TotalAlloc)
+	}
 	if !strings.Contains(buf.String(), `error_description="[redacted]"`) {
 		t.Errorf("the description was not masked whole: %q", buf.String())
 	}
-	if d := after.TotalAlloc - before.TotalAlloc; d > 2<<20 {
-		t.Errorf("masking allocated %d bytes for an %d-byte answer", d, body.Len())
+	if least > 2<<20 {
+		t.Errorf("masking allocated %d bytes for an %d-byte answer", least, body.Len())
 	}
 }

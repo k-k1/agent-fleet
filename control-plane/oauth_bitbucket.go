@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // Bitbucket OAuth (Authorization Code Grant). The Control Plane owns the public
@@ -386,14 +387,15 @@ func logTokenExchangeFailure(provider, tenantID string, status int, body []byte,
 			provider, tenantID, status, len(body))
 		return
 	}
-	code, desc, others, ok := exchangeErrorFields(body)
+	code, desc, tokens, others, ok := exchangeErrorFields(body)
 	if !ok {
 		log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d body not a JSON object (%d bytes)",
 			provider, tenantID, status, len(body))
 		return
 	}
-	// The error code is masked only against what the request sent: an answer that repeats it
-	// in another member (error_code) must not hide the one word this line is for.
+	// The error code is masked against credentials only: an answer that repeats it in
+	// another member (error_code) must not hide the one word this line is for.
+	known = slices.Concat(known, tokens)
 	log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d error=%q error_description=%q",
 		provider, tenantID, status, scrubProviderText(code, 64, known),
 		scrubProviderText(desc, 300, slices.Concat(known, others)))
@@ -407,23 +409,25 @@ const exchangeLogMaxBody = 8 << 10
 
 // exchangeErrorFields reads the top-level members of a JSON object one by one: error and
 // error_description matched without regard to case, the last one winning, as
-// encoding/json's struct decoding in the callback does; others is every other string value,
-// duplicates included, because any of them may be a token the description echoes. A member of
-// another type is skipped and keeps the rest. Anything but exactly one object (cut short, or
+// encoding/json's struct decoding in the callback does. tokens is every string under a key
+// naming a token (access_token, Refresh_Token, accessToken, ...), duplicates included. others
+// is every other string without whitespace, which may be a credential under a name not
+// foreseen; a sentence is left out, so a message repeating the description does not blank
+// it. A member of another type is skipped and keeps the rest. Anything but exactly one object (cut short, or
 // followed by more data) is not ok, so nothing is taken from it.
-func exchangeErrorFields(body []byte) (code, desc string, others []string, ok bool) {
+func exchangeErrorFields(body []byte) (code, desc string, tokens, others []string, ok bool) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return "", "", nil, false
+		return "", "", nil, nil, false
 	}
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
-			return "", "", nil, false
+			return "", "", nil, nil, false
 		}
 		var raw json.RawMessage
 		if dec.Decode(&raw) != nil {
-			return "", "", nil, false
+			return "", "", nil, nil, false
 		}
 		var v string
 		if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &v) != nil {
@@ -434,17 +438,19 @@ func exchangeErrorFields(body []byte) (code, desc string, others []string, ok bo
 			code = v
 		case strings.EqualFold(k, "error_description"):
 			desc = v
-		default:
+		case strings.Contains(strings.ToLower(k), "token"):
+			tokens = append(tokens, v)
+		case !strings.ContainsFunc(v, unicode.IsSpace):
 			others = append(others, v)
 		}
 	}
 	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
-		return "", "", nil, false
+		return "", "", nil, nil, false
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return "", "", nil, false
+		return "", "", nil, nil, false
 	}
-	return code, desc, others, true
+	return code, desc, tokens, others, true
 }
 
 // transportErrText keeps a transport error's kind and drops what the provider chose. A
