@@ -29,6 +29,10 @@ interface OpenMenu {
 
 /** How long after the finger lifts a touch `contextmenu` still belongs to that press. */
 const PRESS_GRACE_MS = 300;
+/** How long a press that never reported its end (the heading's handlers were detached while the
+ *  list of a new scope loaded) still judges a touch `contextmenu`. A native one comes after about
+ *  500 ms, so an older record is another press's. */
+const PRESS_MAX_MS = 3000;
 
 /** What the heading element needs to open the menu. `enabled` is false for a heading that has
  *  none (not a repository, or a stopped workspace, where nothing can be archived). */
@@ -45,8 +49,8 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   // browsers deliver `contextmenu` on the lift) and no longer: an older tap must not judge a press
   // whose own handlers were not attached yet.
   const startRev = useRef<number | null>(null);
-  const pressed = useRef<{ rev: number; endedAt: number | null } | null>(null);
-  const pressBegan = () => { pressed.current = { rev: getFoldScopeRev(), endedAt: null }; };
+  const pressed = useRef<{ rev: number; at: number; endedAt: number | null } | null>(null);
+  const pressBegan = () => { pressed.current = { rev: getFoldScopeRev(), at: Date.now(), endedAt: null }; };
   const pressEnded = () => { if (pressed.current && pressed.current.endedAt === null) pressed.current.endedAt = Date.now(); };
   const openArchive = useArchiveStoppedTarget((s) => s.open);
   const open = (g: ActiveGroup, x: number, y: number, from: HTMLElement | null) => setMenu({ groupKey: g.key, label: label(g), x, y, rev: getFoldScopeRev(), from });
@@ -120,7 +124,7 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
         // A touch-derived one belongs to the press that began it; a mouse right click, and a
         // touch one with no press seen, belong to now.
         const p = pressed.current;
-        const live = p !== null && (p.endedAt === null || Date.now() - p.endedAt < PRESS_GRACE_MS);
+        const live = p !== null && (p.endedAt === null ? Date.now() - p.at < PRESS_MAX_MS : Date.now() - p.endedAt < PRESS_GRACE_MS);
         if ((e.nativeEvent as PointerEvent).pointerType === "touch" && live && p.rev !== getFoldScopeRev()) return;
         open(g, e.clientX, e.clientY, e.currentTarget.querySelector<HTMLElement>(".act-gfold"));
       },
