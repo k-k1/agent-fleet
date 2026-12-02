@@ -112,6 +112,22 @@ afterEach(() => {
 });
 
 describe("nesting by spawn lineage", () => {
+  it("exposes repository and session levels to the accessibility tree", async () => {
+    await render();
+    // No wrapper between a tree and its treeitems carries a list role of its own.
+    const wrappers = [...host.querySelectorAll("ul.proj-tree li, ul.proj-tree ul")].filter(
+      (e) => !e.matches("[role=status]"),
+    );
+    expect(wrappers.length).toBeGreaterThan(0);
+    for (const w of wrappers) expect(w.getAttribute("role")).toBe("presentation");
+    const level = (el: Element | null | undefined) => el?.getAttribute("aria-level");
+    expect(level(nodeFor("af")!.querySelector("[data-rail-repo]"))).toBe("1");
+    expect(level(nodeFor("af@p")!.querySelector("[data-rail-repo]"))).toBe("2");
+    expect(level(nodeFor("af@c")!.querySelector("[data-rail-repo]"))).toBe("3");
+    expect(level(sessionRow("loner")!.querySelector("[role=treeitem]"))).toBe("2");
+    expect(level(sessionRow("parent")!.querySelector("[role=treeitem]"))).toBe("3");
+  });
+
   it("hangs a worktree under the copy its owner's parent runs in, recursively", async () => {
     await render();
     expect(forest()).toEqual([

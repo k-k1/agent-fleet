@@ -144,10 +144,13 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
       multi={ctx.multiPane}
       running={ctx.running}
       actions={actions}
+      level={depth + 2}
     />
   );
   return (
     <li
+      // The repo row inside is the treeitem; a listitem around it would hide its level from the tree.
+      role="presentation"
       className={
         "proj-node" +
         (open ? "" : " collapsed") +
@@ -167,9 +170,10 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
         >
           <Icon name={open ? "chevron-down" : "chevron-right"} />
         </button>
-        <ul className="sess-list proj-node-repo">
+        <ul className="sess-list proj-node-repo" role="presentation">
           <RepoRowConnected
             r={r}
+            level={depth + 1}
             ctx={ctx}
             node={n}
             onToggle={openState.toggle}
@@ -191,7 +195,7 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
               accent spine of their own). */}
           {shownSessions.length > 0 && (
             <div className="proj-node-body">
-              <ul className="sess-list proj-sub-list">{shownSessions.map(row)}</ul>
+              <ul className="sess-list proj-sub-list" role="presentation">{shownSessions.map(row)}</ul>
             </div>
           )}
 
@@ -201,7 +205,7 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
               The spine is indented to sit where that guide used to be, and stops
               being indented once the chain is deeper than MAX_INDENT_DEPTH. */}
           {n.children.length > 0 && (
-            <ul className={"proj-children" + (depth >= MAX_INDENT_DEPTH ? " flat" : "")}>
+            <ul className={"proj-children" + (depth >= MAX_INDENT_DEPTH ? " flat" : "")} role="presentation">
               {n.children.map((c) => (
                 <RepoNode key={c.repo.name} node={c} depth={depth + 1} ctx={ctx} actions={actions} />
               ))}

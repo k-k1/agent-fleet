@@ -739,6 +739,10 @@ describe("Spaces section", () => {
     expect(owned[1].querySelector(".space-group-name")!.textContent).toBe("kid-cccccc");
     // The space's list item does not wrap its treeitem in a listitem.
     expect(parentRow.closest("li")!.getAttribute("role")).toBe("presentation");
+    // Sessions sit one level below their space: explicit, since the DOM nesting cannot say it.
+    const lead = owned[0].querySelector<HTMLElement>(".sess-btn")!;
+    expect(lead.closest("li")!.getAttribute("role")).toBe("presentation");
+    expect(lead.getAttribute("aria-level")).toBe("2");
   });
 
 });

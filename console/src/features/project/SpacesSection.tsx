@@ -217,6 +217,7 @@ function SpaceNode({ g, depth, idBase, named, ctx, actions, onRename, onDelete }
               multi={ctx.multiPane}
               running={ctx.running}
               actions={actions}
+              level={depth + 2}
             />
           ))}
         </ul>

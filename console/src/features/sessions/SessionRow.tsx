@@ -42,12 +42,15 @@ interface SessionRowProps {
   actions?: SessionActions;
   /** History-only rail used while the workspace agent is unavailable. */
   readOnly?: boolean;
+  /** aria-level of the treeitem. The wrapper elements carry no role, so the browser cannot derive
+   * the level from the DOM nesting; a caller inside a `role="tree"` passes it. */
+  level?: number;
   /** A muted second half of the title (the Terminal view: an SSM login's profile and run-as
    *  document, which do not make a group of their own). */
   detail?: string;
 }
 
-export function SessionRow({ s, selected, opens, multi, running, actions, readOnly = false, detail }: SessionRowProps) {
+export function SessionRow({ s, selected, opens, multi, running, actions, readOnly = false, detail, level }: SessionRowProps) {
   const setActive = useLayoutStore((st) => st.setActive);
   const { hover, setHover } = usePaneHover();
   const tr = useT();
@@ -105,6 +108,8 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
 
   return (
     <li
+      // The button inside is the treeitem; a listitem around it would hide its level from the tree.
+      role="presentation"
       className={
         "sess-row" +
         (selected ? " sess-row--active" : "") +
@@ -132,6 +137,7 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
         className="sess-btn"
         data-rail-row=""
         role="treeitem"
+        aria-level={level}
         title={
           // Full display name first — the row ellipsizes it in the narrow rail.
           displayName(s) +
