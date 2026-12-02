@@ -1,6 +1,8 @@
 package gitx
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -185,30 +187,66 @@ func TestOwnsCommonDirBareAnswerNeedsTheShortShape(t *testing.T) {
 
 // Git reads commondir twice inside its one process: once to check the repository format (and
 // then reads the named repository's config), again once the working tree is decided. A FIFO as
-// that other repository's config holds git between the two reads while commondir goes away, so
-// the run reports app's top level from the first state and app's own common dir from the second
-// (#5615). The check must see the change and give no answer.
+// that other repository's config holds git between the two reads while one edit is made, so the
+// run reports app's top level from the first state and app's own common dir from the second
+// (#5615). Neither state alone makes app the owner; the check must see the edit and give no
+// answer. Without the before/after comparison both cases answer owns=true.
 func TestOwnsCommonDirRefusesCommondirChangedBetweenGitsOwnReads(t *testing.T) {
 	realGit(t)
-	root := t.TempDir()
+	t.Run("commondir removed", func(t *testing.T) {
+		root, app, other, elsewhere := commondirRaceRepos(t)
+		mustGit(t, app, "config", "core.worktree", elsewhere)
+		commondir := filepath.Join(app, ".git", "commondir")
+		writeFile(t, commondir, filepath.Join(other, ".git")+"\n")
+		raceCommondir(t, root, app, other, func() error { return os.Remove(commondir) })
+	})
+	// commondir's text never changes; the symlink it names moves from the other repository to
+	// app's own git directory, whose config.worktree puts the top level elsewhere.
+	t.Run("link named by commondir swapped", func(t *testing.T) {
+		root, app, other, elsewhere := commondirRaceRepos(t)
+		link := filepath.Join(root, "link")
+		if err := os.Symlink(filepath.Join(other, ".git"), link); err != nil {
+			t.Fatal(err)
+		}
+		mustGit(t, app, "config", "extensions.worktreeConfig", "true")
+		mustGit(t, app, "config", "--worktree", "core.worktree", elsewhere)
+		writeFile(t, filepath.Join(app, ".git", "commondir"), link+"\n")
+		raceCommondir(t, root, app, other, func() error {
+			next := link + ".next"
+			if err := os.Symlink(filepath.Join(app, ".git"), next); err != nil {
+				return err
+			}
+			return os.Rename(next, link)
+		})
+	})
+}
+
+// commondirRaceRepos makes two repositories, app and other, and an empty folder, isolated from
+// the user's git config.
+func commondirRaceRepos(t *testing.T) (root, app, other, elsewhere string) {
+	t.Helper()
+	root = t.TempDir()
 	t.Setenv("HOME", root)
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, ".gitconfig"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	app := filepath.Join(root, "app")
-	other := filepath.Join(root, "other")
-	elsewhere := filepath.Join(root, "elsewhere")
+	app = filepath.Join(root, "app")
+	other = filepath.Join(root, "other")
+	elsewhere = filepath.Join(root, "elsewhere")
 	for _, d := range []string{app, other} {
 		mustInit(t, d, "init", "-b", "main")
 	}
 	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	common := filepath.Join(app, ".git")
-	mustGit(t, app, "config", "core.worktree", elsewhere)
-	commondir := filepath.Join(common, "commondir")
-	if err := os.WriteFile(commondir, []byte(filepath.Join(other, ".git")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	return root, app, other, elsewhere
+}
+
+// raceCommondir replaces other's config with a FIFO, runs ownsCommonDir(app, app/.git), and
+// makes edit once git has opened that config, then hands git the config text. It fails the
+// test unless the edit landed inside the run, git read the whole config, and git finished on
+// its own rather than by the timeout, and expects no answer.
+func raceCommondir(t *testing.T, root, app, other string, edit func() error) {
+	t.Helper()
 	otherConfig := filepath.Join(other, ".git", "config")
 	text, err := os.ReadFile(otherConfig)
 	if err != nil {
@@ -220,10 +258,7 @@ func TestOwnsCommonDirRefusesCommondirChangedBetweenGitsOwnReads(t *testing.T) {
 	if err := syscall.Mkfifo(otherConfig, 0o644); err != nil {
 		t.Skipf("no FIFO here: %v", err)
 	}
-
-	// Once git opens the other repository's config it sits between its two reads of commondir:
-	// remove commondir, then let it read the config.
-	synced := make(chan bool, 1)
+	synced := make(chan error, 1)
 	go func() {
 		deadline := time.Now().Add(mainCopyTimeout)
 		for time.Now().Before(deadline) {
@@ -232,17 +267,29 @@ func TestOwnsCommonDirRefusesCommondirChangedBetweenGitsOwnReads(t *testing.T) {
 				time.Sleep(time.Millisecond) // ENXIO: no reader yet
 				continue
 			}
-			rmErr := os.Remove(commondir)
-			_, _ = syscall.Write(fd, text)
+			editErr := edit()
+			n, werr := syscall.Write(fd, text)
 			_ = syscall.Close(fd)
-			synced <- rmErr == nil
+			switch {
+			case editErr != nil:
+				synced <- fmt.Errorf("edit: %w", editErr)
+			case werr != nil || n != len(text):
+				synced <- fmt.Errorf("wrote %d of %d config bytes: %v", n, len(text), werr)
+			default:
+				synced <- nil
+			}
 			return
 		}
-		synced <- false
+		synced <- errors.New("git never opened the other repository's config")
 	}()
-	owns, answered := ownsCommonDir(app, common)
-	if !<-synced {
-		t.Fatal("git never opened the other repository's config, or commondir was not removed: the test proved nothing")
+	start := time.Now()
+	owns, answered := ownsCommonDir(app, filepath.Join(app, ".git"))
+	elapsed := time.Since(start)
+	if err := <-synced; err != nil {
+		t.Fatalf("the race did not happen (%v): the test proved nothing", err)
+	}
+	if elapsed >= mainCopyTimeout {
+		t.Fatalf("git ran into the timeout (%v): the test proved nothing", elapsed)
 	}
 	if owns || answered {
 		t.Errorf("owns=%v answered=%v, want owns=false answered=false", owns, answered)

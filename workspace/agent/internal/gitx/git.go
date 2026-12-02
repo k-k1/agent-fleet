@@ -1099,26 +1099,36 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 
 // commonDirMeta is what git reads of a candidate's own git directory to decide its common dir,
 // top level and bareness, and what can change under one git run: commondir (its text compared
-// too, since a rewrite of the same length within one mtime tick keeps the signature), config
-// and config.worktree.
+// too, since a rewrite of the same length within one mtime tick keeps the signature, and the
+// physical path that text resolves to, since a symlink on that path can be swapped while the
+// text stays), config and config.worktree.
 type commonDirMeta struct {
 	commondir                      []byte
+	target                         string
+	resolved                       bool
 	commondirSig, config, worktree fileSig
 }
 
-// readCommonDirMeta never blocks: a pipe in commondir's place is compared by signature alone.
+// readCommonDirMeta only stats, and reads commondir only when it is a regular file, so a pipe in
+// its place is never opened. It has no deadline of its own: a hung mount under the git
+// directory stalls it, as it stalls linkedGitDirs' read of the same kind of file.
 func readCommonDirMeta(common string) commonDirMeta {
 	p := filepath.Join(common, "commondir")
 	m := commonDirMeta{commondirSig: sigOf(p)}
-	m.commondir, _ = readSmallRegular(p, smallFileMax)
+	if m.commondirSig.fi != nil && m.commondirSig.fi.Mode().IsRegular() {
+		m.commondir, _ = readSmallRegular(p, smallFileMax)
+		if rest := strings.TrimRight(string(m.commondir), "\r\n"); rest != "" {
+			m.target, m.resolved = physicalFrom(common, rest)
+		}
+	}
 	m.config = sigOf(filepath.Join(common, "config"))
 	m.worktree = sigOf(filepath.Join(common, "config.worktree"))
 	return m
 }
 
 func (a commonDirMeta) equal(b commonDirMeta) bool {
-	return bytes.Equal(a.commondir, b.commondir) && a.commondirSig.equal(b.commondirSig) &&
-		a.config.equal(b.config) && a.worktree.equal(b.worktree)
+	return bytes.Equal(a.commondir, b.commondir) && a.target == b.target && a.resolved == b.resolved &&
+		a.commondirSig.equal(b.commondirSig) && a.config.equal(b.config) && a.worktree.equal(b.worktree)
 }
 
 // newSplitToken returns an unguessable option-shaped argument for rev-parse to echo.
