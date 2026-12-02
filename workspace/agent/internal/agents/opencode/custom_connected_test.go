@@ -218,22 +218,30 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 			t.Cleanup(srv.Close)
 			t.Setenv(serveAddrEnv, srv.URL)
 
-			// A published serve starts one account reading in the background, after it invalidated the
-			// cached one. The cache is made current first, so no reading before the publish (the policy
-			// view asks for it) reaches the stub: the only call it sees is the post-publish one, and the
-			// control waits for it before the shared hooks are put back under that goroutine.
+			// A published serve starts one account reading in the background. This Supervisor's own
+			// hook stands in for it and signals when it ran, so the shared refreshOAuthAsync is not
+			// swapped: a reading from anywhere else (the policy view asks for one when the cached
+			// account is stale) cannot reach the signal, however long the test is paused. The cache
+			// is still made current, so the policy view does not start real readings meanwhile.
 			oauthMu.Lock()
 			oauthAt = time.Now()
 			oauthMu.Unlock()
 			t.Cleanup(invalidateOAuthStatus)
 			refreshed := make(chan struct{}, 1)
-			oldRefresh := refreshOAuthAsync
-			refreshOAuthAsync = func() { refreshed <- struct{}{} }
-			t.Cleanup(func() { refreshOAuthAsync = oldRefresh })
 
-			s := &Supervisor{}
+			s := &Supervisor{firstReading: func() { refreshed <- struct{}{} }}
 			t.Cleanup(s.Shutdown)
 			addr, _, err := s.Ensure()
+			// Whenever Ensure published, the reading goroutine was started before it returned and the
+			// signal below is its completion: nothing of it is still running once the test ends.
+			awaitReading := func() bool {
+				select {
+				case <-refreshed:
+					return true
+				case <-time.After(10 * time.Second):
+					return false
+				}
+			}
 			if tc.off {
 				if !errors.Is(err, ErrServePolicyMoved) {
 					t.Errorf("Ensure = %q, %v; want ErrServePolicyMoved", addr, err)
@@ -241,19 +249,15 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 				if s.Running() {
 					t.Error("a serve pinned to the custom endpoint was published after off was saved")
 				}
-				select {
-				case <-refreshed:
+				if err == nil && awaitReading() {
 					t.Error("the post-publish account reading ran for a serve that was not published")
-				default:
 				}
 				return
 			}
 			if err != nil || !s.Running() {
 				t.Errorf("control: Ensure = %q, %v (running %v); want the start published", addr, err, s.Running())
 			}
-			select {
-			case <-refreshed:
-			case <-time.After(10 * time.Second):
+			if !awaitReading() {
 				t.Error("control: the published serve never started its account reading")
 			}
 		})
