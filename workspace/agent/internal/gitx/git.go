@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -1051,9 +1052,14 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	// One git process answers all three questions, so they come from one reading of the
 	// repository: separate runs can see the metadata at different moments, and a mix of two
 	// states (top level from one, common dir from the other) may match when neither does.
-	// Git itself reads commondir twice inside that process, so a hand-made inconsistent copy
-	// edited within microseconds can still mix (#5615); the window is no wider than main's was.
+	// Git itself reads commondir twice inside that process (once to check the repository
+	// format, again once the working tree is decided), so the metadata it decides from is read
+	// before and after the run: any change means the answer may mix two states and is none.
 	tok, ok := newSplitToken()
+	if !ok {
+		return false, false
+	}
+	before, ok := readCommonDirMeta(common)
 	if !ok {
 		return false, false
 	}
@@ -1064,6 +1070,12 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	// "true" on stdout.
 	out, err := CmdContext(ctx, candidate, "rev-parse", "--path-format=absolute",
 		"--is-bare-repository", tok, "--show-toplevel", tok, "--git-common-dir", tok).Output()
+	if revParseSeen != nil {
+		revParseSeen(out, err)
+	}
+	if after, ok := readCommonDirMeta(common); !ok || !before.equal(after) {
+		return false, false
+	}
 	bare, top, cd, ok := splitRevParse(string(out), tok)
 	if bare == "true" && !ok {
 		// Only git's own die() (exit 128) after the bare answer is "bare repository", and its
@@ -1089,6 +1101,59 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 		return false, false
 	}
 	return realTop == cand && realCD == common, true
+}
+
+// revParseSeen, set only by tests, receives the output and error of ownsCommonDir's git run, so
+// a test can tell a refusal from the snapshot apart from one git itself caused.
+var revParseSeen func(out []byte, err error)
+
+// commonDirMeta is what git reads of a candidate's own git directory to decide its common dir,
+// top level and bareness, and what can change under one git run: commondir (its text compared
+// too, since a rewrite of the same length within one mtime tick keeps the signature, and the
+// physical path that text resolves to, since a symlink on that path can be swapped while the
+// text stays), config and config.worktree.
+type commonDirMeta struct {
+	commondir                      []byte
+	target                         string
+	commondirSig, config, worktree fileSig
+}
+
+// readCommonDirMeta reads commondir only when its stat says it is a regular file, so a pipe found
+// there is never opened (one swapped in after the stat is caught by readSmallRegular's
+// non-blocking open and its check of the opened file). ok is false when commondir exists but
+// cannot be read whole or resolved: git reads it with no size limit, so a text or target this
+// side could not see would hide a swap of the path it names. It has no deadline of its own: a hung mount under
+// the git directory stalls it, as it stalls linkedGitDirs' read of the same kind of file.
+func readCommonDirMeta(common string) (m commonDirMeta, ok bool) {
+	p := filepath.Join(common, "commondir")
+	fi, err := os.Stat(p)
+	switch {
+	case err == nil:
+		if !fi.Mode().IsRegular() {
+			return m, false
+		}
+		m.commondirSig = fileSig{fi: fi}
+		if m.commondir, ok = readSmallRegular(p, smallFileMax); !ok {
+			return m, false
+		}
+		// A text this side cannot resolve may still resolve for git (it stops a path at a NUL
+		// byte), so a swap of what it names would be invisible: no answer either.
+		if rest := strings.TrimRight(string(m.commondir), "\r\n"); rest != "" {
+			if m.target, ok = physicalFrom(common, rest); !ok {
+				return m, false
+			}
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return m, false
+	}
+	m.config = sigOf(filepath.Join(common, "config"))
+	m.worktree = sigOf(filepath.Join(common, "config.worktree"))
+	return m, true
+}
+
+func (a commonDirMeta) equal(b commonDirMeta) bool {
+	return bytes.Equal(a.commondir, b.commondir) && a.target == b.target &&
+		a.commondirSig.equal(b.commondirSig) && a.config.equal(b.config) && a.worktree.equal(b.worktree)
 }
 
 // newSplitToken returns an unguessable option-shaped argument for rev-parse to echo.
