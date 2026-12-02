@@ -473,10 +473,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.5.20
-ARG AGY_RELEASE_BUILD=6722198040346624
-ARG AGY_SHA256_X64=7a29d559fed896471a846e067023eee84e4bed60654f1dd0c9e00f70671565eb
-ARG AGY_SHA256_ARM64=561694715657ff8d3e790fd723de0a5e8be624e95f8b839f171cbafdf334ab9b
+ARG AGY_VERSION=1.5.21
+ARG AGY_RELEASE_BUILD=6662629461196800
+ARG AGY_SHA256_X64=45c992ac7a08475fe895a4fc7cbb865f62d8454027f2f5174a5902c4621b426b
+ARG AGY_SHA256_ARM64=e12d1b26e0da0010b0fe1a83f5934e3a335be287cd909128f81d91ecb0473400
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -522,9 +522,9 @@ ENV AGY_CLI_DISABLE_AUTO_UPDATE=true
 # `disableAutoUpdate || channel==="static"`). The baked CLI is held twice: AF's launch flag
 # `--disable-auto-update` (every path) plus the entrypoint re-pinning `channel:"static"` in
 # cli-config.json (details: docs/log/40 Track B).
-ARG CURSOR_VERSION=2026.10.22-27dcf5f
-ARG CURSOR_SHA256_X64=85296944e4600a83c4b764f578d1502bf9c416db200d33a593e8f3ecabfdc294
-ARG CURSOR_SHA256_ARM64=22a36df9720830668ccd4d707e5190204ab9c8a0efb2f068cc914895f804d3ec
+ARG CURSOR_VERSION=2026.12.01-2cce722
+ARG CURSOR_SHA256_X64=c4eb58806b21affc0e84f52501f3429c5acc3c7d9307282e7924f16975396cb6
+ARG CURSOR_SHA256_ARM64=b0e67e5c4d0c3f21b2d3971be5eec0bb48b8ef8bb1dfd40b88160988c30c4be1
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
@@ -563,9 +563,9 @@ RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
 # `app.disableAutoupdates` in ~/.kiro/settings/cli.json, so it is held at runtime (the
 # entrypoint re-pins it on every start, plus the per-kind ensureSettings). Unlike copilot's
 # COPILOT_AUTO_UPDATE, a build ENV cannot stop it.
-ARG KIRO_VERSION=3.3.0
-ARG KIRO_SHA256_X64=018e7d19124ebf5088bc33b12dcafa5c7e8de745ae491df024afebcd19f36b62
-ARG KIRO_SHA256_ARM64=0218b5440cbdb11418887ad3f7a7cf00054effd47979fd6b0ca37cfc5d8a2d20
+ARG KIRO_VERSION=3.8.1
+ARG KIRO_SHA256_X64=a51a3d823b9afa3a97a53c8949f0a22d20444f6ae651c1357b694951b951f2c1
+ARG KIRO_SHA256_ARM64=9fde187a4a1390f62acb9bd64dc50e0a4db269014abd48a79e75338f62ba3072
 # Muse Code (kind="muse", ADR 0095 decision 8). Proprietary, so it is not in the distributed
 # image (BAKE_AGENT_CLIS=0 by default; the reasons are under "Distribution knobs" above and in
 # NOTICE). The default path is the per-user on-demand install (workspace-agent install-muse),
