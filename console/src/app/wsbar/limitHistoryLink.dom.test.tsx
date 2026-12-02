@@ -1,4 +1,4 @@
-// The usage chips' link to Settings > Usage > Subscription limits (ADR 0148 decision 4): charted
+// The usage chips' link to Settings > Subscription usage (ADR 0148 decision 4): charted
 // kinds get it, naming their own agent as the target, copilot does not.
 import { describe, it, expect, afterEach, beforeEach } from "vitest";
 import { act } from "react";
@@ -29,7 +29,7 @@ afterEach(() => {
 });
 
 describe("LimitHistoryLink", () => {
-  it.each(["claude", "codex", "muse", "agy"])("opens the usage section for %s with its own target", async (kind) => {
+  it.each(["claude", "codex", "muse", "agy"])("opens the subscription usage section for %s with its own target", async (kind) => {
     let closed = 0;
     await mount(kind, () => closed++);
     await act(async () => {
@@ -37,7 +37,7 @@ describe("LimitHistoryLink", () => {
     });
     const s = useSettingsUI.getState();
     expect(s.settingsOpen).toBe(true);
-    expect(s.settingsSection).toBe("usage");
+    expect(s.settingsSection).toBe("subscription");
     expect(s.settingsTarget).toBe("limit-history:" + kind);
     expect(closed).toBe(1);
   });

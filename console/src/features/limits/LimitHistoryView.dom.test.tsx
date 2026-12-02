@@ -19,6 +19,7 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
 import { LimitHistoryView } from "./LimitHistoryView.tsx";
 import { useTenantStore } from "../../core/store/tenant.ts";
+import { useSettingsUI } from "../settings/store.ts";
 import { labelCacheKey, scopeMemberKey } from "./limitHistory.ts";
 
 const MEMBER = "m1m1m1m1m1m1";
@@ -128,6 +129,73 @@ describe("LimitHistoryView", () => {
       await Promise.resolve();
     });
     expect(api).toHaveBeenCalledWith("api/limit-history?kind=codex");
+  });
+
+  it("holds the view's height while another agent loads, and releases it with the answer", async () => {
+    await mount();
+    const view = document.querySelector(".lh-view") as HTMLElement;
+    // jsdom has no layout: give the view the height it would have with both charts drawn.
+    Object.defineProperty(view, "offsetHeight", { configurable: true, value: 900 });
+    let release!: (v: unknown) => void;
+    api.mockImplementation((path: string) =>
+      path.startsWith("api/limit-history")
+        ? new Promise((r) => {
+            release = r;
+          })
+        : Promise.resolve({ member: MEMBER, labels: {} }),
+    );
+    await act(async () => {
+      (Array.from(document.querySelectorAll(".lh-kinds button")).find((b) => b.textContent?.includes("Codex")) as HTMLButtonElement).click();
+    });
+    // Loading: the previous agent's charts are gone, only the space stays.
+    expect(document.querySelector(".lh-chart")).toBeNull();
+    expect(view.style.minHeight).toBe("900px");
+    await act(async () => {
+      release(answer({ kind: "codex" }));
+      await Promise.resolve();
+    });
+    expect(document.querySelector(".lh-chart")).not.toBeNull();
+    expect(view.style.minHeight).toBe("");
+  });
+
+  it("releases the held height when the new agent's answer fails", async () => {
+    await mount();
+    const view = document.querySelector(".lh-view") as HTMLElement;
+    Object.defineProperty(view, "offsetHeight", { configurable: true, value: 900 });
+    let release!: (v: unknown) => void;
+    api.mockImplementation((path: string) =>
+      path.startsWith("api/limit-history")
+        ? new Promise((r) => {
+            release = r;
+          })
+        : Promise.resolve({ member: MEMBER, labels: {} }),
+    );
+    await act(async () => {
+      (Array.from(document.querySelectorAll(".lh-kinds button")).find((b) => b.textContent?.includes("Codex")) as HTMLButtonElement).click();
+    });
+    expect(view.style.minHeight).toBe("900px");
+    await act(async () => {
+      release(err(500, "boom"));
+      await Promise.resolve();
+    });
+    expect(view.style.minHeight).toBe("");
+  });
+
+  it("scrolls to the view and consumes the target when opened from a chip's deep link", async () => {
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+    useSettingsUI.setState({ settingsTarget: "limit-history:codex" });
+    try {
+      await mount();
+      const view = document.querySelector(".lh-view") as HTMLElement;
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView.mock.contexts[0]).toBe(view);
+      expect(useSettingsUI.getState().settingsTarget).toBeNull();
+      expect(api).toHaveBeenCalledWith("api/limit-history?kind=codex");
+    } finally {
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      useSettingsUI.setState({ settingsTarget: null });
+    }
   });
 
   it("hides everything at once on a 403 and forgets the cached account names", async () => {

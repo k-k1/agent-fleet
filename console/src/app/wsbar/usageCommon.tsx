@@ -125,7 +125,7 @@ export function UsageBreakdownLink({ onNavigate }: { onNavigate: () => void }) {
   );
 }
 
-// LimitHistoryLink: from a usage chip to Settings > Usage > Subscription limits for the same agent
+// LimitHistoryLink: from a usage chip to Settings > Subscription usage for the same agent
 // (ADR 0148 decision 4). Only the kinds the history charts get one; the Agent kind picks the panels.
 export function LimitHistoryLink({ kind, onNavigate }: { kind: string; onNavigate: () => void }) {
   const tr = useT();
@@ -136,7 +136,7 @@ export function LimitHistoryLink({ kind, onNavigate }: { kind: string; onNavigat
       className="wu-manage"
       onClick={() => {
         onNavigate();
-        openSettings("usage", { target: "limit-history:" + kind });
+        openSettings("subscription", { target: "limit-history:" + kind });
       }}
     >
       <Icon name="graph" /> {tr("limits.history.link")}

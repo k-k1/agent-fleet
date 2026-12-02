@@ -721,6 +721,7 @@ export const settings = {
   "set.tab_display": "表示",
   "set.tab_keys": "キー操作",
   "set.tab_usage": "エージェント使用量",
+  "set.tab_subscription": "サブスク使用量",
   "set.tab_memory": "エージェントメモリ",
   "set.tab_memory_snapshots": "メモリのスナップショット",
   "set.tab_machine": "マシン",

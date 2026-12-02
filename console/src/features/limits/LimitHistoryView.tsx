@@ -1,4 +1,4 @@
-// LimitHistoryView — "Subscription limits" in Settings → Usage (ADR 0148 decision 4, issue #5626).
+// LimitHistoryView — "Subscription limits" in Settings → Subscription usage (ADR 0148 decision 4, issues #5626, #5662).
 //
 // What it shows is the member's own history, never the board's: the CP answers it only for the
 // membership the session resolves, with the tenant's board on, and with Cache-Control: no-store.
@@ -70,6 +70,11 @@ export function LimitHistoryView() {
   const approvedGen = useRef(0);
   const pendingLabels = useRef<{ member: string; labels: LabelMap } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  // The view's height at the moment another agent was chosen. While that agent's answer is out the
+  // charts are gone and the page would shrink, so the scroll container clamps scrollTop and the
+  // agent buttons just pressed jump off screen; holding the height keeps them where they were.
+  // Only the space is held, never the previous agent's data.
+  const [heldHeight, setHeldHeight] = useState<number | null>(null);
   const activeKind = isHistoryKind(kind) ? kind : "claude";
   const kindRef = useRef(activeKind);
   kindRef.current = activeKind;
@@ -199,6 +204,11 @@ export function LimitHistoryView() {
     void load();
   }, [scope, activeKind, load]);
 
+  // The held height ends with the loading it covered, whichever way the answer came out.
+  useEffect(() => {
+    if (status !== "loading") setHeldHeight(null);
+  }, [status]);
+
   // Leaving the view ends what is in flight: an answer that comes back later paints nothing and
   // writes nothing, a sign-out's cleared cache included.
   useEffect(() => {
@@ -260,7 +270,12 @@ export function LimitHistoryView() {
   };
 
   return (
-    <section className="ds-group lh-view" data-settings-target={TARGET_PREFIX + activeKind} ref={rootRef}>
+    <section
+      className="ds-group lh-view"
+      data-settings-target={TARGET_PREFIX + activeKind}
+      ref={rootRef}
+      style={heldHeight !== null && status === "loading" ? { minHeight: heldHeight } : undefined}
+    >
       <h4 className="ds-title">{tr("limits.history.title")}</h4>
       <p className="muted ds-note">{tr("limits.history.intro")}</p>
       <div className="lh-kinds" role="group" aria-label={tr("limits.history.kind")}>
@@ -270,7 +285,11 @@ export function LimitHistoryView() {
             type="button"
             className={"uc-seg" + (k === activeKind ? " uc-seg--active" : "")}
             aria-pressed={k === activeKind}
-            onClick={() => setKind(k)}
+            onClick={() => {
+              if (k === activeKind) return;
+              setHeldHeight(rootRef.current?.offsetHeight ?? null);
+              setKind(k);
+            }}
           >
             {kindLabel(k)}
           </button>

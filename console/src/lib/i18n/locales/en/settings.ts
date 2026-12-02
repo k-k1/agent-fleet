@@ -726,6 +726,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "set.tab_display": "Display",
   "set.tab_keys": "Keyboard",
   "set.tab_usage": "Agent usage",
+  "set.tab_subscription": "Subscription usage",
   "set.tab_memory": "Agent memory",
   "set.tab_memory_snapshots": "Memory snapshots",
   "set.tab_machine": "Machine",
