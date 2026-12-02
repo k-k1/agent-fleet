@@ -217,6 +217,13 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			failed := map[string]any{"ok": false, "authed": true, "error": err.Error(), "learned": learned}
+			// A failed scrape is checked like a successful one: whoever is signed in now (and the
+			// token generation) decides which cache may stand in. The old cache of another
+			// account, or of another token generation, is dropped here.
+			if now, g := accountEmail(), tokenGen(); now != acct || g != gen {
+				usageCached, usageAt, usageEmail = nil, time.Time{}, ""
+				acct, gen = now, g
+			}
 			// Serve the stale cache alongside the error so a transient scrape
 			// failure doesn't blank an already-shown gauge. Right after an Agent restart there
 			// is no cache yet, so the reading stored before the restart stands in; only one
@@ -226,12 +233,19 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 					usageCached, usageAt, usageEmail = p.Res, p.At, p.Email
 				}
 			}
+			// The envelope is captured first and the account is checked again after it: the
+			// cache is shown only when the account and token the envelope was made under are
+			// still the ones it belongs to, so the two halves of the answer never name two accounts.
+			l := limitsSnapshot()
+			if usageCached != nil && (accountEmail() != usageEmail || tokenGen() != gen) {
+				usageCached, usageAt, usageEmail = nil, time.Time{}, ""
+			}
 			if usageCached != nil {
 				failed["ok"] = true
 				failed["account"], failed["plan"], failed["groups"] = usageCached.Account, usageCached.Plan, adjustGroups(usageCached.Groups, time.Now())
 				failed["ageSec"] = int(time.Since(usageAt).Seconds())
 			}
-			if l := limitsSnapshot(); l != nil {
+			if l != nil {
 				failed["limits"] = l
 			}
 			httpx.WriteJSON(w, http.StatusOK, failed)

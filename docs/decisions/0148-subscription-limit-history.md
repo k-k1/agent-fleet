@@ -423,6 +423,12 @@ paths, and agy. This records the choices the text left open.
   not fetched for. Its legacy stamp is judged by the oldest window the response carries. agy's
   publish re-checks the token generation under the login lock and the response is built only from
   what that commit accepted.
+- **Legacy fields follow the stamp, window by window.** The chip response leaves out a window
+  that predates the login it is stamped for and takes its observation time from the newest window
+  it keeps, so another login's window is never sent under the stamp and an older window of the
+  same login cannot age out a current one. A codex reading asks the published account view under
+  the identity named at its start, and agy's failed-scrape answer drops the cache unless the
+  account and token generation still match after the envelope was captured.
 - **Epoch form.** The CP stores an epoch only in the Agent's form (16 lowercase hex characters) on
   every path, legacy fields included, so a raw account identifier never reaches the database. A
   notification input is used only when the envelope that came with it has units and the legacy

@@ -438,3 +438,34 @@ func TestSwitchBetweenTheCheckAndThePublishIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// A failed forced refresh serves the cached reading, but not when the account switches between the
+// failed scrape and the answer: the cache of a previous account never sits beside the new
+// account's envelope.
+func TestFailedRefreshDoesNotServeTheCacheOfAnAccountThatSwitchedAway(t *testing.T) {
+	resetAgyState(t)
+	writeToken(t, "a@example.com")
+	bump(t, 1)
+	reset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	scrape = func() (*usageResult, error) {
+		return &usageResult{Origin: originPrint, Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 40, ResetsAt: reset}}}, nil
+	}
+	if out := agyUsageJSON(t); out["ok"] != true {
+		t.Fatalf("priming scrape: %+v", out)
+	}
+	scrape = func() (*usageResult, error) { return nil, errString("scrape failed") }
+	beforePublish = func() { writeToken(t, "b@example.com"); bump(t, 2) }
+	t.Cleanup(func() { beforePublish = nil })
+	rec := httptest.NewRecorder()
+	HandleUsage(rec, httptest.NewRequest(http.MethodGet, "/connections/agy/usage?refresh=1", nil))
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["groups"] != nil || out["account"] != nil || out["ok"] != false {
+		t.Fatalf("a's cache was served beside b's envelope: %+v", out)
+	}
+	if out["limits"] == nil {
+		t.Fatal("the answer lost its envelope")
+	}
+}

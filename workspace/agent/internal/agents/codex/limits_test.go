@@ -345,9 +345,9 @@ func TestNoIdentityFetchesNothing(t *testing.T) {
 }
 
 // The chip response's legacy fields carry both windows: after a sparse push that refreshed B's 5h
-// only, the older 7d is A's. The response's stamp is judged by the oldest window it carries, so it
-// goes out unstamped (the CP then refuses to notify on it), while the envelope has B's 5h alone.
-func TestChipResponseIsNotStampedForAWindowAnotherLoginReported(t *testing.T) {
+// only, the older 7d is A's. It is left out of the response, B's 5h is stamped as B's, and the
+// envelope has B's 5h alone.
+func TestChipResponseLeavesOutAWindowThatPredatesTheLogin(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	resetAccountCache(t)
 	resetObservedRateLimits()
@@ -384,11 +384,82 @@ func TestChipResponseIsNotStampedForAWindowAnotherLoginReported(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if _, stamped := out["limitEpoch"]; stamped {
-		t.Fatalf("a response carrying a's 7d was stamped as b's: %v", out["limitEpoch"])
+	if out["sevenDay"] != nil {
+		t.Fatalf("a's 7d was sent under b's stamp: %v", out["sevenDay"])
+	}
+	if out["fiveHour"] == nil || out["limitEpoch"] == nil {
+		t.Fatalf("b's own 5h is not stamped: %+v", out)
 	}
 	k := out["limits"].(map[string]any)["kinds"].(map[string]any)["codex"].(map[string]any)
 	if u, _ := k["units"].([]any); len(u) != 1 {
 		t.Fatalf("envelope units = %+v, want b's 5h alone", k["units"])
+	}
+}
+
+// The same account with an old weekly window (observed 90 minutes ago, not reset) and a fresh 5h:
+// the response is stamped by the newest window it keeps, so the current 5h is not aged out by the
+// old weekly one.
+func TestChipResponseTimeIsNotDraggedBackByAnOlderWindowOfTheSameLogin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resetAccountCache(t)
+	resetObservedRateLimits()
+	t.Cleanup(resetObservedRateLimits)
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no", http.StatusBadGateway) }))
+	defer down.Close()
+	oldA := accountUsageURL
+	accountUsageURL = down.URL
+	resetCreditsCache.Lock()
+	resetCreditsCache.fetched, resetCreditsCache.ok = time.Now(), false
+	resetCreditsCache.Unlock()
+	t.Cleanup(func() {
+		accountUsageURL = oldA
+		resetCreditsCache.Lock()
+		resetCreditsCache.fetched = time.Time{}
+		resetCreditsCache.Unlock()
+	})
+	writeCodexAuth(t, "a")
+	reset5, reset7 := time.Now().Add(2*time.Hour).Unix(), time.Now().Add(72*time.Hour).Unix()
+	SetObservedRateLimits(nil, &RateLimitWindow{UsedPercent: 20, WindowMinutes: 10080, ResetsAt: reset7}, "plus")
+	observedRateLimits.Lock()
+	observedRateLimits.secondaryAt = time.Now().Add(-90 * time.Minute)
+	observedRateLimits.Unlock()
+	SetObservedRateLimits(&RateLimitWindow{UsedPercent: 97, WindowMinutes: 300, ResetsAt: reset5}, nil, "")
+
+	rec := httptest.NewRecorder()
+	HandleUsage(rec, httptest.NewRequest(http.MethodGet, "/codex/usage", nil))
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	at, err := time.Parse(time.RFC3339, out["observedAt"].(string))
+	if err != nil || time.Since(at) > time.Minute {
+		t.Fatalf("observedAt = %v (%v), want the fresh 5h's time", out["observedAt"], err)
+	}
+	if out["fiveHour"] == nil || out["limitEpoch"] == nil {
+		t.Fatalf("the current 5h is not stamped: %+v", out)
+	}
+}
+
+// peek is asked under the id the reading was started with: a file that goes A, B, A during the
+// read (B in between the naming and the peek) cannot hand B's published cache to A.
+func TestPeekIsAskedUnderTheFirstIdentity(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resetAccountCache(t)
+	resetObservedRateLimits()
+	t.Cleanup(resetObservedRateLimits)
+	writeCodexAuth(t, "a")
+	accountPublished.Store(&accountPub{account: "b", observed: time.Now(), val: usage{OK: true,
+		FiveHour: &usageWindow{raw: recordedWindow{UsedPercent: 9, WindowMinutes: 300, ResetsAt: time.Now().Add(time.Hour).Unix()}}}})
+	limitReadHook = func(stage string) {
+		switch stage {
+		case "identity":
+			writeCodexAuth(t, "b")
+		case "peeked":
+			writeCodexAuth(t, "a")
+		}
+	}
+	t.Cleanup(func() { limitReadHook = nil })
+	if r := LimitReading(); len(r.Windows) != 0 {
+		t.Fatalf("b's published cache reached a's reading: %+v", r.Windows)
 	}
 }

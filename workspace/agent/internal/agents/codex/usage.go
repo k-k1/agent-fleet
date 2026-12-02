@@ -81,7 +81,14 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	// authed = a ChatGPT-subscription login is present. The Console keeps the chip
 	// visible whenever authed even if no rollout reading is available yet, so the chip
 	// never vanishes on a transient miss; a codex the user isn't signed into has none.
-	out := map[string]any{"ok": u.OK, "authed": codexAuthed(), "fiveHour": u.FiveHour, "sevenDay": u.SevenDay}
+	// A window that predates the login is not this account's: it is not sent at all.
+	five, seven := u.FiveHour, u.SevenDay
+	var legacyAt time.Time
+	stamped := false
+	if u.OK && haveLimits {
+		five, seven, legacyAt, stamped = u.legacyWindows(captured.Stamp)
+	}
+	out := map[string]any{"ok": u.OK, "authed": codexAuthed(), "fiveHour": five, "sevenDay": seven}
 	if resets, ok := fetchResetCredits(r.Context()); ok {
 		out["resetCredits"] = resets
 		// Reset credits alone are enough to keep the Codex WS-bar chip visible.
@@ -96,8 +103,8 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	if u.AgeSec >= 0 {
 		out["ageSec"] = u.AgeSec
 	}
-	if u.OK && haveLimits {
-		limitepoch.AnnotateFrom(out, captured.Stamp, u.legacyObservedAt())
+	if stamped {
+		limitepoch.AnnotateFrom(out, captured.Stamp, legacyAt)
 	}
 	// The per-window envelope (ADR 0148 decision 1), whether or not there is a reading.
 	if haveLimits {
@@ -106,29 +113,31 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
-// legacyObservedAt is the time the legacy fields' stamp is judged by: the OLDEST observation
-// among the windows the response carries. A sparse push refreshes one window and leaves the
-// other as it was, so the response's newest time would vouch for a window another login
-// reported; the oldest one fails the admission when any window predates the login, and the
-// response then goes out without a stamp (the CP refuses to notify on it).
-func (u usage) legacyObservedAt() time.Time {
-	oldest := time.Time{}
-	for _, w := range []*usageWindow{u.FiveHour, u.SevenDay} {
+// legacyWindows is what the chip response's legacy fields may carry under st: each window is
+// admitted to the login on its own observation time, and the ones that predate it are left out
+// (they belong to the previous login: a sparse push refreshes one window and keeps the other as
+// it was). The response's observation time is then the newest of the windows that stay, so a
+// same-account window observed long ago cannot age out a current one. ok is false when no window
+// stays, and nothing is stamped.
+func (u usage) legacyWindows(st limitepoch.Stamp) (five, seven *usageWindow, at time.Time, ok bool) {
+	keep := func(w *usageWindow) *usageWindow {
 		if w == nil {
-			continue
+			return nil
 		}
-		at := w.raw.ObservedAt
-		if at.IsZero() {
-			at = u.ObservedAt
+		t := w.raw.ObservedAt
+		if t.IsZero() {
+			t = u.ObservedAt
 		}
-		if oldest.IsZero() || at.Before(oldest) {
-			oldest = at
+		if !limitepoch.Admit(st.Since, t) {
+			return nil
 		}
+		if t.After(at) {
+			at = t
+		}
+		return w
 	}
-	if oldest.IsZero() {
-		return u.ObservedAt
-	}
-	return oldest
+	five, seven = keep(u.FiveHour), keep(u.SevenDay)
+	return five, seven, at, five != nil || seven != nil
 }
 
 type usage struct {
