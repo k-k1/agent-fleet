@@ -157,6 +157,18 @@ describe("Terminal view", () => {
     expect(document.activeElement?.getAttribute("data-term-group")).toBe("shell:home");
   });
 
+  it("builds group ids without whitespace so aria-owns reads one idref", async () => {
+    useReposStore.setState({ repos: [{ name: "My Project" }] });
+    useSessionsStore.setState({ sessions: [sess("r", { repo: "My Project", dir: "/home/dev/repos/My Project" })] });
+    await render();
+    const owns = [...host.querySelectorAll("[aria-owns]")].map((e) => e.getAttribute("aria-owns") ?? "");
+    expect(owns.length).toBeGreaterThan(0);
+    for (const o of owns) {
+      expect(/\s/.test(o)).toBe(false);
+      expect(host.querySelector(`[id="${o}"]`)).not.toBeNull();
+    }
+  });
+
   it("tidies the stopped terminals only: not a running one, not a locked one", async () => {
     useSessionsStore.setState({
       sessions: [

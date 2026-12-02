@@ -110,6 +110,8 @@ export const TerminalsSection = memo(function TerminalsSection() {
     };
   }, [revealN]);
 
+  // An id is one idref for aria-owns, which splits on whitespace: a key with a space (a repo named "My Project") must be encoded.
+  const groupDomId = (base: string, key: string) => `${base}-${encodeURIComponent(key)}`;
   const idBase = useRef(Math.random().toString(36).slice(2, 8)).current;
   const unreadSessions = useUnreadSessions();
   const unread = all.some((s) => unreadSessions.has(s.name));
@@ -193,7 +195,7 @@ export const TerminalsSection = memo(function TerminalsSection() {
             )}
             {groups.shells.map((g) => {
               const { label, sub, icon } = shellLabel(g);
-              const id = `${idBase}-${g.key}`;
+              const id = groupDomId(idBase, g.key);
               return (
                 <li key={g.key} role="presentation" className="proj-node space-group">
                   {head(g.key, icon, label, sub, id)}
@@ -208,7 +210,7 @@ export const TerminalsSection = memo(function TerminalsSection() {
             )}
             {groups.ssm.map((g) => {
               const { label, sub } = ssmLabel(g);
-              const id = `${idBase}-${g.key}`;
+              const id = groupDomId(idBase, g.key);
               return (
                 <li key={g.key} role="presentation" className="proj-node space-group">
                   {head(g.key, "vm", label, sub, id)}
