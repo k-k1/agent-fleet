@@ -225,8 +225,8 @@ has two sides, and a kind can be on one without the other.
 
 - **A stopped Managed cursor session cannot be moved.** Its conversation lived only in the
   running agent, so nothing is left to write the handover file from.
-- **cursor is not offered as a target** until reading the handover file through its Managed
-  driver has been verified.
+- **cursor is not offered as a target.** Reading the handover file through its Managed
+  driver is not available.
 - **lcpp is not offered as a target** because its file tools refuse paths outside the working
   folder, and the handover file lives outside it.
 - A move always goes to another kind. To continue in the same kind, fork the session where the

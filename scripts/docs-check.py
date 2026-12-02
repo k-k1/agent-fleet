@@ -179,12 +179,15 @@ UNTESTED_NOTE_BANNED = (
     (re.compile(
         r"\bnot\s+yet\s+(?:been\s+)?(?:verified|confirmed|released)\b"
         r"|\b(?:has|have|had)\s+not\s+been\s+(?:verified|confirmed)\b"
-        r"|\bnot\s+verified\s+(?:that|against)\b", re.I),
+        r"|\bnot\s+verified\s+(?:that|against)\b|\buntested\b"
+        r"|\buntil\b[^.\n]*\b(?:has|have)\s+been\s+verified\b", re.I),
      "release status or an untested hedge"),
-    (re.compile(r"未リリース|リリースされていません|まだ検証"), "release status or an untested hedge"),
+    (re.compile(r"未リリース|リリースされていません|まだ検証|まだ試していません|での確認(?:が|は)まだ|確認は残っています"),
+     "release status or an untested hedge"),
 )
-# TEMPORARY: the agy quota sentences are rewritten by #5666, which owns them. Remove this
-# allowlist when it lands, so the check then covers these pages too.
+# TEMPORARY: the agy quota sentences are rewritten by #5666, which owns them. In these pages a
+# hit is let through only when "agy" appears within four lines of it. Remove this allowlist when
+# #5666 lands, so the check then covers these pages fully.
 UNTESTED_NOTE_UNTIL_5666 = (
     "ref/agents.md", "ref/agents.ja.md", "ref/limits.md", "ref/limits.ja.md",
     "user/agents/agy.md", "user/agents/agy.ja.md",
@@ -724,11 +727,15 @@ def check_vocab(files: list[str], f: Findings, strict: bool) -> None:
         g = os.path.relpath(path, GUIDE).replace(os.sep, "/")
         if g not in OWN_MEMORY_EXEMPT:
             banned += list(OWN_MEMORY_BANNED)
-        if g not in UNTESTED_NOTE_UNTIL_5666:
-            for pattern, label in UNTESTED_NOTE_BANNED:
-                hit = pattern.search(body)
-                if hit:
-                    f.error(f"{src}: {label} ({hit.group(0)}); open work belongs in an issue")
+        lines = body.split("\n")
+        for pattern, label in UNTESTED_NOTE_BANNED:
+            for hit in pattern.finditer(body):
+                if g in UNTESTED_NOTE_UNTIL_5666:
+                    n = body.count("\n", 0, hit.start())
+                    if any("agy" in ln for ln in lines[max(0, n - 4):n + 5]):
+                        continue
+                f.error(f"{src}: {label} ({hit.group(0)}); open work belongs in an issue")
+                break
         # A task page is written to the current rules, so a hit there is an error even
         # without --strict; the old chapters only warn until they are rewritten.
         task = any(g.startswith(t) for t in TASK_PAGES)

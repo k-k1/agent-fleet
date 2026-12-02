@@ -154,9 +154,9 @@ The same rule applies to agents talking to people: say "execution method" and
 - An **icon** is picture-only, a **status display** is a coloured state, and a **badge**
   is a small count or pane number.
 - **The guide describes current behaviour only.** No release status ("fixed in X", "not yet
-  released") and no untested hedge ("not yet verified", "has not been confirmed"). A reader
-  cannot act on either, and the sentence is never removed when the work is done. Open work and
-  pending live checks are issues (section 10); if a cell or a lever is untested, leave it out
+  released") and no untested hedge ("not yet verified", "untested", "has not been confirmed"). A reader
+  cannot act on either, and the sentence is never removed when the work is done. Open work is
+  an issue, and a pending live check follows section 10; if a cell or a lever is untested, leave it out
   or state what is known. `scripts/docs-check.py` (`check_vocab`) rejects the common phrasings;
   product terms such as the self-declared app name "(unverified)" are not covered by this rule.
 

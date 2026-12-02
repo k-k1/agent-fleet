@@ -70,7 +70,7 @@ Above 200 GiB the Control Plane switches the working disk to an ECS-managed EBS 
 
 - It needs an ECS infrastructure role (policy `AmazonECSInfrastructureRolePolicyForVolumes`) passed as `AF_ECS_INFRA_ROLE`
 - The reference stacks do not create that role. Without it a request above 200 GiB silently falls back to the free default
-- This path is untested on real infrastructure. Ephemeral storage covers everything up to 200 GiB
+- Ephemeral storage covers everything up to 200 GiB
 
 ## Related
 

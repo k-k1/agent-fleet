@@ -1069,23 +1069,29 @@ class UntestedNoteTests(unittest.TestCase):
                      "This has not been confirmed for every project.\n",
                      "Not verified that it fits.\n",
                      "The fix is on main but not yet released.\n",
-                     "まだリリースされていません。\n"):
+                     "まだリリースされていません。\n", "This path is untested on real infrastructure.\n",
+                     "Not offered until the read has been verified.\n", "本物の断りでの確認はまだです。\n",
+                     "この経路は、実機ではまだ試していません。\n"):
             with self.subTest(body=body):
                 f = self.run_vocab("operate/a.md", body)
                 self.assertTrue(any("open work belongs in an issue" in e for e in f.errors), f.errors)
 
     def test_product_terms_pass(self):
         for body in ("The app name is marked (unverified).\n", "The chip says reset not confirmed.\n",
-                     "| `unverified` | Something could not be checked |\n", "\u78ba\u304b\u3081\u3066\u3044\u307e\u305b\u3093\n"):
+                     "| `unverified` | Something could not be checked |\n", "プロファイルの印がない、確認がまだ、SSO が必要\n",
+                     "Not yet supported on Managed.\n", "\u78ba\u304b\u3081\u3066\u3044\u307e\u305b\u3093\n"):
             with self.subTest(body=body):
                 f = self.run_vocab("operate/a.md", body)
                 self.assertEqual(f.errors, [])
 
-    def test_agy_pages_are_allowed_until_5666(self):
+    def test_agy_lines_are_allowed_until_5666(self):
         for name in check.UNTESTED_NOTE_UNTIL_5666:
             with self.subTest(name=name):
-                f = self.run_vocab(name, "It is not yet released and has not been confirmed.\n")
+                f = self.run_vocab(name, "agy is not yet released and has not been confirmed.\n")
                 self.assertEqual(f.errors, [])
+                # The allowlist is per line: the same sentence far from "agy" is still an error.
+                f = self.run_vocab(name, "agy\n\n\n\n\nThis is untested.\n")
+                self.assertTrue(f.errors, name)
 
 
 class OwnMemoryVocabTests(unittest.TestCase):
