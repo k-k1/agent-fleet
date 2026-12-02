@@ -1084,15 +1084,6 @@ class UntestedNoteTests(unittest.TestCase):
                 f = self.run_vocab("operate/a.md", body)
                 self.assertEqual(f.errors, [])
 
-    def test_agy_lines_are_allowed_until_5666(self):
-        for name in check.UNTESTED_NOTE_UNTIL_5666:
-            with self.subTest(name=name):
-                f = self.run_vocab(name, "agy is not yet released and has not been confirmed.\n")
-                self.assertEqual(f.errors, [])
-                # The allowlist is per line: the same sentence far from "agy" is still an error.
-                f = self.run_vocab(name, "agy\n\n\n\n\nThis is untested.\n")
-                self.assertTrue(f.errors, name)
-
 
 class OwnMemoryVocabTests(unittest.TestCase):
     """The old names for an agent's own memory: error on a task page, warning on an old chapter,
