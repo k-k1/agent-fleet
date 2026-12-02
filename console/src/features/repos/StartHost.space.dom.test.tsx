@@ -504,6 +504,20 @@ describe("Start hub — seeded by a session that runs in a space", () => {
       expect(localStorage.getItem("af.launch-prompt.app")).toBe("本文B、追記");
     });
 
+    it("still empties the stored draft when the dialog that replaced the launch edits the hub's draft instead", async () => {
+      let answerA!: (v: unknown) => void;
+      await startA((r) => (answerA = r));
+      expect(localStorage.getItem("af.launch-prompt.app")).toBe("本文A");
+      await openHub("repo"); // the hub replaces A's dialog, which is still out
+      await typeInto(hubBox(), "本文H");
+      await click([...document.querySelectorAll<HTMLButtonElement>(".start-row")].find((b) => b.textContent?.includes("app"))!);
+      expect(lastBox().value).toBe("本文H"); // B shows the hub's draft, not the stored one
+      await act(async () => answerA({ name: "space-A" }));
+      await settle();
+      expect(localStorage.getItem("af.launch-prompt.app")).toBeNull();
+      expect(lastBox().value).toBe("本文H");
+    });
+
     it("still empties the stored draft of a repository no newer dialog took", async () => {
       let answerA!: (v: unknown) => void;
       await startA((r) => (answerA = r));

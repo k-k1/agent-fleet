@@ -506,10 +506,12 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   const ownPrompt = useLaunchPrompt(repo, initialPrompt);
   // This opening's claim on the repository's stored draft (see launchDraft.ts): a launch that
   // succeeds after another opening of the same repository took it must not delete that draft.
+  // A form editing the hub's draft leaves the stored one alone, so it takes no claim.
   const draftClaim = useRef(0);
+  const ownsStoredDraft = !shared;
   useLayoutEffect(() => {
-    if (repo) draftClaim.current = claimLaunchDraft(repo);
-  }, [repo]);
+    if (repo && ownsStoredDraft) draftClaim.current = claimLaunchDraft(repo);
+  }, [repo, ownsStoredDraft]);
   // The hub's draft replaces this repository's own one when the hub carried it here. The stored
   // one is left as it is, and comes back the next time this dialog opens without the hub's.
   const [prompt, setPrompt, clearPromptDraft] = shared ? [shared.prompt, shared.setPrompt, () => shared.setPrompt("")] : ownPrompt;
