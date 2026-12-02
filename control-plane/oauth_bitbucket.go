@@ -2,11 +2,14 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/k-k1/agent-fleet/control-plane/internal/auth"
 	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
+	"github.com/k-k1/agent-fleet/control-plane/internal/secretpat"
 	"html"
 	"io"
 	"log"
@@ -212,14 +215,15 @@ func (c config) handleBitbucketOAuthCallback(w http.ResponseWriter, r *http.Requ
 	req, _ := http.NewRequest("POST", bbTokenURL, strings.NewReader(form.Encode()))
 	req.SetBasicAuth(key, secret)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	basic := base64.StdEncoding.EncodeToString([]byte(key + ":" + secret))
 	resp, err := bbHTTPClient.Do(req)
 	if err != nil {
-		logTokenExchangeFailure("bitbucket", st.tenantID, 0, nil, err, code, secret)
+		logTokenExchangeFailure("bitbucket", st.tenantID, 0, nil, err, code, secret, basic)
 		bbCallbackPage(w, t.tokenExchangeFailed+err.Error())
 		return
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, rerr := io.ReadAll(resp.Body)
 	var tok struct {
 		AccessToken  string `json:"access_token"`
 		RefreshToken string `json:"refresh_token"`
@@ -230,7 +234,12 @@ func (c config) handleBitbucketOAuthCallback(w http.ResponseWriter, r *http.Requ
 	}
 	_ = json.Unmarshal(body, &tok)
 	if tok.AccessToken == "" {
-		logTokenExchangeFailure("bitbucket", st.tenantID, resp.StatusCode, body, nil, code, secret)
+		// A reset mid-body is a transport failure, whatever the status line said.
+		if rerr != nil {
+			logTokenExchangeFailure("bitbucket", st.tenantID, 0, nil, rerr, code, secret, basic)
+		} else {
+			logTokenExchangeFailure("bitbucket", st.tenantID, resp.StatusCode, body, nil, code, secret, basic)
+		}
 		bbCallbackPage(w, t.tokenExchangeFailed+tok.Error+" "+tok.ErrorDesc)
 		return
 	}
@@ -359,51 +368,95 @@ func randHex(n int) string {
 // operator cannot tell a provider outage (a 5xx with "server_error") from a misconfigured
 // OAuth client (a 401 with "invalid_client"): the status went nowhere.
 //
-// status is 0 and err is set for a transport failure; otherwise body is the provider's
+// status is 0 and err is set for a transport failure; otherwise body is the provider's whole
 // answer. Only the error code and a bounded error_description are taken from it, never the
 // body as a whole, because a 200 without access_token may still carry a refresh token.
-// known holds the values the request sent (the code, the client secret): they are masked
-// wherever they appear, and so is any long token-shaped run.
+// known holds the credentials the request sent (the code, the client secret, the Basic
+// value); they, any token the answer carries, and any long token-shaped run are masked.
 func logTokenExchangeFailure(provider, tenantID string, status int, body []byte, err error, known ...string) {
 	if err != nil {
 		log.Printf("oauth token exchange failed: provider=%s tenant=%s transport error: %q",
-			provider, tenantID, scrubProviderText(err.Error(), 300, known))
+			provider, tenantID, scrubProviderText(transportErrText(err), 300, known))
 		return
 	}
-	var ans struct {
-		Error     string `json:"error"`
-		ErrorDesc string `json:"error_description"`
-	}
-	if json.Unmarshal(body, &ans) != nil {
-		log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d body not JSON (%d bytes)",
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d body not a JSON object (%d bytes)",
 			provider, tenantID, status, len(body))
 		return
 	}
+	str := func(k string) string {
+		var v string
+		_ = json.Unmarshal(fields[k], &v) // another type reads as empty, keeping the other field
+		return v
+	}
+	for _, k := range []string{"access_token", "refresh_token", "id_token"} {
+		known = append(known, str(k))
+	}
 	log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d error=%q error_description=%q",
-		provider, tenantID, status, scrubProviderText(ans.Error, 64, known),
-		scrubProviderText(ans.ErrorDesc, 300, known))
+		provider, tenantID, status, scrubProviderText(str("error"), 64, known),
+		scrubProviderText(str("error_description"), 300, known))
 }
 
-// tokenShapedRun is a run long enough to be a token, client secret or code. It leaves out
-// '/' and ':' so a URL in a transport error stays readable; a secret split by them still
-// loses every long piece.
-var tokenShapedRun = regexp.MustCompile(`[A-Za-z0-9_.~+=-]{24,}`)
+// transportErrText drops the URL from a *url.Error: on a refused redirect it is the
+// provider's Location, whose query can hold anything, URL-encoded past the masking. The
+// host of the endpoint the request went to is enough to tell which call failed.
+func transportErrText(err error) string {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err.Error()
+	}
+	host := ""
+	if u, perr := url.Parse(ue.URL); perr == nil {
+		host = u.Host
+	}
+	return ue.Op + " " + host + ": " + ue.Err.Error()
+}
+
+// tokenShapedRun is a run long enough to be a token, client secret or code, in base64 or
+// base64url. It catches a credential the request did not send, such as one the provider
+// echoes from another field.
+var tokenShapedRun = regexp.MustCompile(`[A-Za-z0-9_.~+/=-]{24,}`)
 
 // minKnownSecret keeps masking from eating ordinary words when a value is short; anything
 // real is far longer.
 const minKnownSecret = 6
 
 // scrubProviderText masks the known values and token-shaped runs in s, then cuts it to max
-// runes. Masking comes first so a cut cannot leave the head of a secret too short to match.
+// runes. Every span is found on s as given and replaced in one pass: masking one value first
+// could split another (a code that is a prefix of the secret) into pieces too short to match.
+// Masking comes before the cut so a cut cannot leave the head of a secret too short to match.
 func scrubProviderText(s string, max int, known []string) string {
+	var spans [][2]int
 	for _, k := range known {
-		if len(k) >= minKnownSecret {
-			s = strings.ReplaceAll(s, k, "[redacted]")
+		if len(k) < minKnownSecret {
+			continue
+		}
+		for off := 0; ; {
+			i := strings.Index(s[off:], k)
+			if i < 0 {
+				break
+			}
+			spans = append(spans, [2]int{off + i, off + i + len(k)})
+			off += i + 1
 		}
 	}
-	s = tokenShapedRun.ReplaceAllString(s, "[redacted]")
+	spans = append(spans, secretpat.Spans(s, tokenShapedRun)...)
+	s = secretpat.ReplaceSpans(s, "[redacted]", spans)
 	if r := []rune(s); len(r) > max {
 		s = string(r[:max]) + "…"
 	}
 	return s
 }
+
+// tokenExchangeError keeps the provider's whole answer next to the error the member's page
+// shows, which clips the body: a long but well-formed error answer must still yield its
+// error code in the log.
+type tokenExchangeError struct {
+	err    error
+	status int    // 0 for a transport failure
+	body   []byte // the answer as read, unclipped
+}
+
+func (e *tokenExchangeError) Error() string { return e.err.Error() }
+func (e *tokenExchangeError) Unwrap() error { return e.err }

@@ -2,11 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -38,107 +40,182 @@ var (
 	leakRefresh = strings.Repeat("Rt7x", 10)
 )
 
-// A provider outage reaches the member as "server_error" only; the log line has to carry the
-// provider, the status and the error, and none of the token-shaped values the answer held.
-func TestTokenExchangeFailureIsLogged(t *testing.T) {
-	for _, p := range connProviders {
-		t.Run(p.name, func(t *testing.T) {
-			f := newMCPClientFixture(t)
-			connSeedApps(t, f)
-			fastJiraRetry(t)
-			hits := 0
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				hits++
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte(`{"error":"server_error","error_description":"degraded, ref ` + leakDesc +
-					`","refresh_token":"` + leakRefresh + `"}`))
-			}))
-			t.Cleanup(srv.Close)
-			oldJ, oldB := jiraTokenURL, bbTokenURL
-			jiraTokenURL, bbTokenURL = srv.URL, srv.URL
-			t.Cleanup(func() { jiraTokenURL, bbTokenURL = oldJ, oldB })
-			buf := exchangeLog(t)
+// exchangeFixture is a member ready to finish a connection, with both providers' token
+// endpoints pointed at h.
+func exchangeFixture(t *testing.T, h http.HandlerFunc) (*mcpClientFixture, string) {
+	t.Helper()
+	f := newMCPClientFixture(t)
+	connSeedApps(t, f)
+	fastJiraRetry(t)
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	oldJ, oldB := jiraTokenURL, bbTokenURL
+	jiraTokenURL, bbTokenURL = srv.URL, srv.URL
+	t.Cleanup(func() { jiraTokenURL, bbTokenURL = oldJ, oldB })
+	ms, err := f.st.ListMemberships(context.Background(), f.alice.ident.ID)
+	if err != nil || len(ms) == 0 {
+		t.Fatal(err)
+	}
+	return f, ms[0].TenantID
+}
 
-			state := f.connStart(t, p, f.alice, "")
-			w := f.connCallback(p, f.alice.session, "", state)
-			if !strings.Contains(w.Body.String(), "server_error") {
-				t.Errorf("the member's page lost the provider's error: %s", w.Body.String())
-			}
-			lines := exchangeLines(buf)
-			if len(lines) != 1 {
-				t.Fatalf("want one line for one failed exchange (%d attempts), got %q", hits, lines)
-			}
-			for _, want := range []string{"provider=" + p.name, "status=500", `error="server_error"`, `error_description="degraded, ref [redacted]"`} {
-				if !strings.Contains(lines[0], want) {
-					t.Errorf("line %q lacks %s", lines[0], want)
+// Each way the provider can refuse yields exactly one line, after Jira's retries, with the
+// provider, tenant, status and error, and none of the credentials the answer held.
+func TestTokenExchangeFailureIsLogged(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		retried    bool // Jira retries a transient status
+		want       []string
+		pageWanted string
+	}{
+		{"outage", 500,
+			`{"error":"server_error","error_description":"degraded, ref ` + leakDesc + `","refresh_token":"` + leakRefresh + `"}`,
+			true, []string{"status=500", `error="server_error"`, `error_description="degraded, ref [redacted]"`}, "server_error"},
+		{"refused code", 400, `{"error":"invalid_grant","error_description":"code used"}`,
+			false, []string{"status=400", `error="invalid_grant"`, `error_description="code used"`}, ""},
+		// A short token in the answer is masked where the description echoes it.
+		{"200 without access_token", 200, `{"refresh_token":"rtShort-9xk","error_description":"echo rtShort-9xk"}`,
+			false, []string{"status=200", `error=""`, `error_description="echo [redacted]"`}, ""},
+		// Past the 4 KiB the page clips to, the error code still comes from the whole answer.
+		{"long error answer", 503, `{"error":"server_error","pad":"` + strings.Repeat("a ", 3000) + `"}`,
+			true, []string{"status=503", `error="server_error"`}, ""},
+	}
+	for _, p := range connProviders {
+		for _, c := range cases {
+			t.Run(p.name+"/"+c.name, func(t *testing.T) {
+				var hits atomic.Int32
+				f, tenant := exchangeFixture(t, func(w http.ResponseWriter, r *http.Request) {
+					hits.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(c.status)
+					_, _ = w.Write([]byte(c.body))
+				})
+				buf := exchangeLog(t)
+
+				state := f.connStart(t, p, f.alice, "")
+				w := f.connCallback(p, f.alice.session, "", state)
+				if c.pageWanted != "" && !strings.Contains(w.Body.String(), c.pageWanted) {
+					t.Errorf("the member's page lost the provider's error: %s", w.Body.String())
 				}
-			}
-			if strings.Contains(buf.String(), leakDesc) || strings.Contains(buf.String(), leakRefresh) {
-				t.Errorf("a token-shaped value reached the log: %s", buf.String())
-			}
-		})
+				wantHits := 1
+				if c.retried && p.name == "jira" {
+					wantHits = jiraExchangeRetry.attempts
+				}
+				if int(hits.Load()) != wantHits {
+					t.Errorf("token endpoint saw %d requests, want %d", hits.Load(), wantHits)
+				}
+				lines := exchangeLines(buf)
+				if len(lines) != 1 {
+					t.Fatalf("want one line for one failed exchange, got %q", lines)
+				}
+				for _, want := range append([]string{"provider=" + p.name, "tenant=" + tenant}, c.want...) {
+					if !strings.Contains(lines[0], want) {
+						t.Errorf("line %q lacks %s", lines[0], want)
+					}
+				}
+				for _, leak := range []string{leakDesc, leakRefresh, "rtShort-9xk", "a a a"} {
+					if strings.Contains(buf.String(), leak) {
+						t.Errorf("%q reached the log: %s", leak, buf.String())
+					}
+				}
+			})
+		}
 	}
 }
 
-// A transport failure has no status or body; the line says so and keeps the error.
+// A transport failure has no status or body; the line names the endpoint's host and the
+// error. A reset mid-body counts as one too, whatever the status line said.
 func TestTokenExchangeTransportFailureIsLogged(t *testing.T) {
 	for _, p := range connProviders {
-		t.Run(p.name, func(t *testing.T) {
-			f := newMCPClientFixture(t)
-			connSeedApps(t, f)
-			fastJiraRetry(t)
+		t.Run(p.name+"/reset", func(t *testing.T) {
+			f, tenant := exchangeFixture(t, func(http.ResponseWriter, *http.Request) {})
 			_, done := resetThenServe(t, 1000, nil)
 			t.Cleanup(done)
-			oldB := bbTokenURL
 			bbTokenURL = jiraTokenURL
-			t.Cleanup(func() { bbTokenURL = oldB })
 			buf := exchangeLog(t)
 
-			state := f.connStart(t, p, f.alice, "")
-			f.connCallback(p, f.alice.session, "", state)
+			f.connCallback(p, f.alice.session, "", f.connStart(t, p, f.alice, ""))
 			lines := exchangeLines(buf)
 			if len(lines) != 1 {
 				t.Fatalf("want one line, got %q", lines)
 			}
-			if !strings.Contains(lines[0], "provider="+p.name) || !strings.Contains(lines[0], "transport error: ") {
-				t.Errorf("line %q does not name the provider and the transport error", lines[0])
+			if !strings.Contains(lines[0], "provider="+p.name+" tenant="+tenant+` transport error: "Post 127.0.0.1:`) {
+				t.Errorf("line %q does not name the provider, tenant and endpoint host", lines[0])
+			}
+		})
+		t.Run(p.name+"/reset mid-body", func(t *testing.T) {
+			f, _ := exchangeFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Length", "100")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"access_`))
+			})
+			buf := exchangeLog(t)
+
+			f.connCallback(p, f.alice.session, "", f.connStart(t, p, f.alice, ""))
+			lines := exchangeLines(buf)
+			if len(lines) != 1 || !strings.Contains(lines[0], "transport error: ") || strings.Contains(lines[0], "status=") {
+				t.Errorf("want one transport line, got %q", lines)
+			}
+		})
+		// A refused redirect's error carries the provider's Location, query and all.
+		t.Run(p.name+"/refused redirect", func(t *testing.T) {
+			f, _ := exchangeFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", "https://elsewhere.example/cb?leak=ab%2Fc")
+				w.WriteHeader(http.StatusTemporaryRedirect)
+			})
+			buf := exchangeLog(t)
+
+			f.connCallback(p, f.alice.session, "", f.connStart(t, p, f.alice, ""))
+			lines := exchangeLines(buf)
+			if len(lines) != 1 || !strings.Contains(lines[0], "transport error: ") {
+				t.Fatalf("want one transport line, got %q", lines)
+			}
+			if strings.Contains(buf.String(), "leak=") {
+				t.Errorf("the Location's query reached the log: %s", lines[0])
 			}
 		})
 	}
 }
 
 func TestLogTokenExchangeFailureScrubs(t *testing.T) {
-	code, secret := "auth-code-123", "client-secret-456"
+	code, secret, basic := "prefix-abc", "prefix-abcdef-123", "Y2lkOnNl/Y3JldA=="
 	cases := []struct {
 		name   string
 		status int
 		body   string
 		err    error
 		want   []string
+		leaks  []string
 	}{
 		{"known values in the description", 401,
-			`{"error":"invalid_client","error_description":"bad secret ` + secret + ` for code ` + code + `"}`, nil,
-			[]string{"status=401", `error="invalid_client"`, `"bad secret [redacted] for code [redacted]"`}},
+			`{"error":"invalid_client","error_description":"bad secret ` + secret + ` basic ` + basic + `"}`, nil,
+			[]string{"status=401", `error="invalid_client"`, `"bad secret [redacted] basic [redacted]"`},
+			[]string{"def-123", "Y3JldA"}},
 		{"tokens in a 200 without access_token stay out", 200,
 			`{"refresh_token":"` + leakRefresh + `","token_type":"bearer"}`, nil,
-			[]string{"status=200", `error=""`, `error_description=""`}},
+			[]string{"status=200", `error=""`, `error_description=""`}, []string{leakRefresh}},
+		{"a field of another type keeps the error", 500,
+			`{"error":"server_error","error_description":{"message":"unavailable"}}`, nil,
+			[]string{`error="server_error"`, `error_description=""`}, nil},
 		{"a body that is not JSON is only measured", 502, "<html>" + leakDesc + "</html>", nil,
-			[]string{"status=502", "body not JSON (" + strconv.Itoa(len("<html>"+leakDesc+"</html>")) + " bytes)"}},
-		{"a transport error is scrubbed too", 0, "", errors.New(`Post "https://auth.example/oauth/token": code=` + code + " " + leakDesc),
-			[]string{`transport error: "Post \"https://auth.example/oauth/token\": code=[redacted] [redacted]"`}},
+			[]string{"status=502", "body not a JSON object (" + strconv.Itoa(len("<html>"+leakDesc+"</html>")) + " bytes)"},
+			[]string{leakDesc}},
+		{"a transport error is scrubbed too", 0, "", errors.New("dial: code " + code + " " + leakDesc),
+			[]string{`transport error: "dial: code [redacted] [redacted]"`}, []string{leakDesc}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			buf := exchangeLog(t)
-			logTokenExchangeFailure("bitbucket", "t1", c.status, []byte(c.body), c.err, code, secret)
+			logTokenExchangeFailure("bitbucket", "t1", c.status, []byte(c.body), c.err, code, secret, basic)
 			got := buf.String()
 			for _, w := range c.want {
 				if !strings.Contains(got, w) {
 					t.Errorf("%q lacks %s", got, w)
 				}
 			}
-			for _, leak := range []string{code, secret, leakDesc, leakRefresh} {
+			for _, leak := range c.leaks {
 				if strings.Contains(got, leak) {
 					t.Errorf("%q leaks %q", got, leak)
 				}
@@ -147,18 +224,20 @@ func TestLogTokenExchangeFailureScrubs(t *testing.T) {
 	}
 }
 
-// The description is the provider's free text: long or multi-line, it must not flood the log
-// or forge a second line.
+// The description is the provider's free text: control characters are escaped, so it cannot
+// forge a second line, and a long one is cut.
 func TestScrubProviderTextBoundsAndQuotes(t *testing.T) {
 	buf := exchangeLog(t)
-	desc := strings.Repeat("word ", 200) + "\nforged line"
-	logTokenExchangeFailure("jira", "t1", 500, []byte(`{"error":"server_error","error_description":"`+strings.ReplaceAll(desc, "\n", `\n`)+`"}`), nil)
+	logTokenExchangeFailure("jira", "t1", 500, []byte(`{"error":"server_error","error_description":"a\nforged line\u0007"}`), nil)
 	got := buf.String()
-	if strings.Count(got, "\n") != 1 || strings.Contains(got, "forged line") {
-		t.Errorf("the description was not bounded to one line: %q", got)
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, `error_description="a\nforged line\a"`) {
+		t.Errorf("the description was not escaped onto one line: %q", got)
 	}
-	if !strings.Contains(got, "…") {
-		t.Errorf("a long description was not marked as cut: %q", got)
+
+	buf.Reset()
+	logTokenExchangeFailure("jira", "t1", 500, []byte(`{"error":"server_error","error_description":"`+strings.Repeat("word ", 200)+`"}`), nil)
+	if got := buf.String(); !strings.Contains(got, "…") || len(got) > 600 {
+		t.Errorf("a long description was not cut: %d bytes", len(got))
 	}
 	if s := scrubProviderText("abc", 64, []string{"abc"}); s != "abc" {
 		t.Errorf("a known value shorter than %d bytes was masked: %q", minKnownSecret, s)

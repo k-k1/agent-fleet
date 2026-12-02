@@ -173,11 +173,14 @@ func (c config) handleJiraOAuthCallback(w http.ResponseWriter, r *http.Request) 
 	}
 	tok, err := jiraExchangeCode(r.Context(), key, secret, code, c.jiraRedirectURI())
 	if err != nil {
-		var se *httpStatusError
-		if errors.As(err, &se) {
-			logTokenExchangeFailure("jira", st.tenantID, se.code, []byte(se.msg), nil, code, secret)
-		} else {
+		var xe *tokenExchangeError
+		switch {
+		case !errors.As(err, &xe):
 			logTokenExchangeFailure("jira", st.tenantID, 0, nil, err, code, secret)
+		case xe.status == 0:
+			logTokenExchangeFailure("jira", st.tenantID, 0, nil, xe.err, code, secret)
+		default:
+			logTokenExchangeFailure("jira", st.tenantID, xe.status, xe.body, nil, code, secret)
 		}
 		if jiraCodeConsumed(err) {
 			bbCallbackPageLink(w, t.codeConsumed, t.backLink)
@@ -242,12 +245,12 @@ func jiraExchangeCode(ctx context.Context, key, secret, code, redirect string) (
 	})
 	status, raw, err := jiraExchangeRetry.post(ctx, body)
 	if err != nil {
-		return jiraTokenResp{}, err
+		return jiraTokenResp{}, &tokenExchangeError{err: err}
 	}
 	var out jiraTokenResp
 	_ = json.Unmarshal(raw, &out)
 	if out.AccessToken == "" {
-		return jiraTokenResp{}, &httpStatusError{status, clipBody(raw)}
+		return jiraTokenResp{}, &tokenExchangeError{err: &httpStatusError{status, clipBody(raw)}, status: status, body: raw}
 	}
 	if out.ExpiresIn <= 0 {
 		out.ExpiresIn = 3600
