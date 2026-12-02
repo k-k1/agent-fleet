@@ -1,0 +1,54 @@
+# Findings release-gate.yml accepts in the release images (docs/build/94-patch-release.md §94.2).
+#
+# The gate fails on a fixable finding (HIGH/CRITICAL with a fixed version, or a govulncheck
+# finding with a fix) that has no row here, and on a row whose review_by date has passed.
+# Accept one with a one-line PR: a reason a reviewer can check, the tracking issue, and a
+# review_by date no further out than you would look again (weeks, not a year).
+#
+# Columns, tab-separated:
+#   id         the scanner's id: a CVE, or for govulncheck its GO- id or the CVE alias
+#   package    the package or Go module as the scanner names it (stdlib, golang.org/x/crypto, tar)
+#   where      the Trivy target of a language package (usr/local/bin/gitleaks, Node.js), `os` for
+#              a Debian package, or the binary for a govulncheck finding (af-cp, workspace-agent)
+#   reason     why it ships anyway
+#   issue      the tracking issue, #N
+#   review_by  YYYY-MM-DD; the gate fails on this row from the day after
+id	package	where	reason	issue	review_by
+CVE-2025-47913	golang.org/x/crypto	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2025-61726	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2025-68121	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-111943	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-25679	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-27145	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-32280	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-32281	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-32283	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-33811	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-33814	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-33818	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-39820	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-39821	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-39822	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-39828	golang.org/x/crypto	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-39829	golang.org/x/crypto	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-39830	golang.org/x/crypto	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-39831	golang.org/x/crypto	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-39832	golang.org/x/crypto	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-39835	golang.org/x/crypto	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-39836	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-42499	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-42504	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-42508	golang.org/x/crypto	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-46597	golang.org/x/crypto	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-56851	golang.org/x/text	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-56852	golang.org/x/text	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-56853	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-56854	golang.org/x/crypto	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-56858	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-56859	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-56860	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-56862	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-63209	github.com/klauspost/compress	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-78667	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-78669	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15
+CVE-2026-97031	stdlib	usr/local/bin/gitleaks	upstream 8.30.1 binary (Go 1.24.11, old modules); no newer release, source build in #5680	#5680	2027-01-15

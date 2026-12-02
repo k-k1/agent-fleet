@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Turn Trivy / govulncheck JSON into the vulnerability-tracking issue body.
+"""Turn Trivy / govulncheck JSON into the vulnerability-tracking issue body, or into the
+release-gate verdict.
 
     vuln-scan-report.py --release 0.40.0 --out body.md \
         --trivy 'control-plane image=cp.json' --govulncheck 'af-cp=cp-bin.json' ...
+    vuln-scan-report.py --accept deploy/release/vuln-accepted.tsv --out summary.md \
+        --trivy 'workspace image=ws.json' --govulncheck 'af-cp=cp-bin.json' ...
 
 A LABEL may end in `@<arch>` (`'control-plane image@arm64=cp.json'`): the same target scanned
 on several architectures becomes one section, a finding on more than one is one row, and the
@@ -23,8 +26,18 @@ What counts as a finding ("fixable HIGH/CRITICAL"):
 Exit status: 0 = report written (zero or more findings), 2 = an input is missing, empty or
 not the scanner's output. An input that cannot be read is never "clean": a scanner that
 failed to run must not close the tracking issue.
+
+Gate mode (--accept, release-gate.yml): the same findings, judged before publish against a
+reviewed accept list. A finding blocks when it is not on the list, or when its row's
+review-by date has passed; a `rebuild` row that is not on the list does not block (an unpinned
+Debian package: the next build picks up the fix once the archive or the base image carries
+it, and the post-publish scan tracks it). Every row goes
+to --out (the job summary), and stdout gets `fixable=<n>` and `blocking=<n>`. Exit 1 = at least
+one blocking finding, 2 = an input or the accept list is missing or malformed: a gate that could
+not judge has not passed.
 """
 import argparse
+import datetime
 import json
 import re
 import sys
@@ -39,6 +52,7 @@ MAX_ROWS_PER_TARGET = 40
 MAX_CELL = 100
 MAX_FIXED_VERSIONS = 4
 DOC_URL = "https://github.com/k-k1/agent-fleet/blob/main/docs/build/94-patch-release.md"
+ACCEPT_HEADER = ("id", "package", "where", "reason", "issue", "review_by")
 
 
 class InputError(Exception):
@@ -231,30 +245,176 @@ def merge_arches(parsed):
                             for row, seen in rows[b].items()]) for b in order]
 
 
+def load_accept(path):
+    """The accept list: {(id, package, where): (reason, issue, review_by date)}.
+
+    Tab-separated, `#` comment lines and blank lines allowed, then the header row, then one row
+    per accepted finding. Anything else (a missing header, a short row, an empty cell, an issue
+    that is not `#N`, a date that is not YYYY-MM-DD, a repeated key) is an error, never an empty
+    list: a list the gate cannot read must not let every finding through or block on noise.
+    """
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except (OSError, UnicodeDecodeError) as e:
+        raise InputError(f"{path}: {getattr(e, 'strerror', None) or e}")
+    rows, header = {}, False
+    for n, raw in enumerate(lines, 1):
+        line = raw.rstrip("\r")
+        if not line.strip() or line.startswith("#"):
+            continue
+        cells = line.split("\t")
+        if not header:
+            if tuple(cells) != ACCEPT_HEADER:
+                raise InputError(f"{path}:{n}: want the header {'<TAB>'.join(ACCEPT_HEADER)}")
+            header = True
+            continue
+        if len(cells) != len(ACCEPT_HEADER) or any(not c.strip() or c != c.strip() for c in cells):
+            raise InputError(f"{path}:{n}: want {len(ACCEPT_HEADER)} non-empty tab-separated cells")
+        vid, pkg, where, reason, issue, review_by = cells
+        if not re.fullmatch(r"#[0-9]+", issue):
+            raise InputError(f"{path}:{n}: issue {issue!r} is not #N")
+        try:
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", review_by):
+                raise ValueError
+            due = datetime.date.fromisoformat(review_by)
+        except ValueError:
+            raise InputError(f"{path}:{n}: review_by {review_by!r} is not a YYYY-MM-DD date")
+        key = (vid, pkg, where)
+        if key in rows:
+            raise InputError(f"{path}:{n}: {vid} / {pkg} / {where} is listed twice")
+        rows[key] = (reason, issue, due)
+    if not header:
+        raise InputError(f"{path}: no header row")
+    return rows
+
+
+def where_key(kind, label, row):
+    """The accept list's `where` for a row: the Trivy target of a language package (a path such
+    as usr/local/bin/gitleaks, or Node.js), `os` for a Debian package, and the label of the
+    scanned binary for a govulncheck finding (release-gate passes af-cp / workspace-agent)."""
+    if kind == "govulncheck":
+        return label.rpartition("@")[0] or label
+    return row[6] or "os"
+
+
+def row_ids(vid):
+    """`GO-2099-0001 (CVE-2099-1001)` can be accepted by either id."""
+    m = re.fullmatch(r"(\S+) \((\S+)\)", vid)
+    return set(m.groups()) if m else {vid}
+
+
+def judge(parsed, accept, today):
+    """[(kind, label, rows)] -> (verdict rows, accept keys that matched nothing).
+
+    A verdict row is (verdict, note, target, row) with verdict `new`, `expired`, `accepted` or
+    `rebuild`; the first two block. The same finding in two targets is two rows: each target is
+    a separate thing that ships.
+    """
+    out, used = [], set()
+    for kind, label, rows in parsed:
+        target = label.rpartition("@")[0] or label
+        for row in rows:
+            where = where_key(kind, label, row)
+            keys = [k for k in ((i, row[2], where) for i in sorted(row_ids(row[0]))) if k in accept]
+            if keys:
+                used.update(keys)
+                reason, issue, due = accept[keys[0]]
+                if today > due:
+                    out.append(("expired", f"review-by {due.isoformat()} passed ({issue})", target, row))
+                else:
+                    out.append(("accepted", f"{issue} until {due.isoformat()}: {reason}", target, row))
+            elif row[5] == "rebuild":
+                out.append(("rebuild", "unpinned Debian package: a later build picks up the fix", target, row))
+            else:
+                out.append(("new", "not on the accept list", target, row))
+    return out, sorted(k for k in accept if k not in used)
+
+
+BLOCKING = ("new", "expired")
+
+
+def render_gate(verdicts, unused, accept_path):
+    blocking = [v for v in verdicts if v[0] in BLOCKING]
+    out = [f"**{len(verdicts)}** fixable finding(s) (HIGH/CRITICAL with a fixed version; Go findings "
+           f"from `govulncheck`), **{len(blocking)}** blocking.", ""]
+    if blocking:
+        out += [f"A blocking finding is fixed by a pin or dependency bump, or accepted by a one-line PR to "
+                f"`{accept_path}` with a reason, a tracking issue and a review-by date "
+                f"([{DOC_URL.rsplit('/', 1)[1]}]({DOC_URL})).", ""]
+    order = {"new": 0, "expired": 1, "rebuild": 2, "accepted": 3}
+    sev = {"CRITICAL": 0, "HIGH": 1}
+    for title, kinds in (("Blocking", BLOCKING), ("Not blocking", ("rebuild", "accepted"))):
+        rows = sorted((v for v in verdicts if v[0] in kinds),
+                      key=lambda v: (order[v[0]], v[2], sev.get(v[3][1], 2), v[3][0], v[3][2], v[3][6]))
+        out += [f"### {title} ({len(rows)})", ""]
+        if not rows:
+            out += ["None.", ""]
+            continue
+        out += ["| Verdict | ID | Severity | Package | Installed | Fixed in | Remedy | Where | Target | Note |",
+                "|---|---|---|---|---|---|---|---|---|---|"]
+        for verdict, note, target, r in rows:
+            cells = (verdict,) + r[:4] + (fixed_cell(r[4]),) + r[5:] + (target, note)
+            out.append("| " + " | ".join(cell(c) for c in cells) + " |")
+        out.append("")
+    if unused:
+        out += [f"### Accept-list rows that matched nothing ({len(unused)})", "",
+                "Remove them once the finding is gone from every target (the post-publish scan "
+                "covers the native rootfs and arm64, which this gate does not).", "",
+                "| ID | Package | Where |", "|---|---|---|"]
+        out += ["| " + " | ".join(cell(c) for c in k) + " |" for k in unused]
+        out.append("")
+    return "\n".join(out), len(blocking)
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--release", required=True)
+    ap.add_argument("--release", help="the issue body's release (report mode)")
+    ap.add_argument("--accept", metavar="TSV", help="gate mode: judge against this accept list")
+    ap.add_argument("--today", help="gate mode: YYYY-MM-DD for the review-by check (default: today, UTC)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--pinned-dockerfile", help="Dockerfile whose pkg=${ARG} pins are never `rebuild`")
     ap.add_argument("--trivy", action="append", default=[], metavar="LABEL=FILE")
     ap.add_argument("--govulncheck", action="append", default=[], metavar="LABEL=FILE")
     a = ap.parse_args(argv)
-    specs = [(p, parse_trivy) for p in a.trivy] + [(p, parse_govulncheck) for p in a.govulncheck]
+    if bool(a.release) == bool(a.accept):
+        print("give exactly one of --release (issue body) and --accept (gate)", file=sys.stderr)
+        return 2
+    specs = [(p, "trivy") for p in a.trivy] + [(p, "govulncheck") for p in a.govulncheck]
     if not specs:
         print("no inputs", file=sys.stderr)
         return 2
     parsed = []
     try:
         pinned = pinned_packages(a.pinned_dockerfile) if a.pinned_dockerfile else frozenset()
-        for spec, parser in specs:
+        for spec, kind in specs:
             label, sep, path = spec.rpartition("=")
             if not sep or not label:
                 raise InputError(f"bad spec {spec!r}, want LABEL=FILE")
-            parsed.append((label, parser(path, pinned) if parser is parse_trivy else parser(path)))
+            parsed.append((kind, label, parse_trivy(path, pinned) if kind == "trivy" else parse_govulncheck(path)))
+        if a.accept:
+            accept = load_accept(a.accept)
+            try:
+                if a.today is None:
+                    today = datetime.datetime.now(datetime.timezone.utc).date()
+                elif re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", a.today):
+                    today = datetime.date.fromisoformat(a.today)
+                else:
+                    raise ValueError
+            except ValueError:
+                raise InputError(f"--today {a.today!r} is not a YYYY-MM-DD date")
     except InputError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
-    body, total = render(a.release, merge_arches(parsed))
+    if a.accept:
+        verdicts, unused = judge(parsed, accept, today)
+        body, blocking = render_gate(verdicts, unused, a.accept)
+        with open(a.out, "w", encoding="utf-8") as f:
+            f.write(body)
+        print(f"fixable={len(verdicts)}")
+        print(f"blocking={blocking}")
+        return 1 if blocking else 0
+    body, total = render(a.release, merge_arches([(label, rows) for _, label, rows in parsed]))
     with open(a.out, "w", encoding="utf-8") as f:
         f.write(body)
     print(f"fixable={total}")

@@ -7,7 +7,9 @@
 # The scan runs weekly against live registries, so the first feedback on a wrong verdict
 # would be a missing alert or a closed issue that should have stayed open. The cases that
 # matter: an unreadable scanner file is an error, never "clean" (case 5-6), and a re-scan
-# with the same findings changes nothing on the issue (case 9).
+# with the same findings changes nothing on the issue (case 9). Cases G* cover release-gate's
+# verdict against deploy/release/vuln-accepted.tsv: accepted, new and expired findings, and a
+# list it cannot read.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FX="$HERE/testdata/vuln-scan"
@@ -133,6 +135,97 @@ ref arm64; [ "$rc" = 1 ] || fail "7e: path trick accepted"
 mkref "$B/v0.39.0/agent-fleet-rootfs-x-linux-arm64.tar.zst" "nothex"
 ref arm64; [ "$rc" = 1 ] || fail "7e: bad sha accepted"
 echo '{}' > "$WORK/rootfs.json"; ref arm64; [ "$rc" = 1 ] || fail "7e: missing keys accepted"
+
+# G. Gate mode (release-gate.yml): the same findings judged against an accept list. A finding
+# blocks when it is not on the list (new) or its row's review_by has passed (expired); an
+# unpinned Debian package (rebuild) and an accepted row do not. Exit 1 = blocking, 2 = could
+# not judge.
+ACC_ROOT="$(cd "$HERE/../.." && pwd)/deploy/release/vuln-accepted.tsv"
+T=$'\t'
+acc() { { echo "# comment"; echo; printf 'id\tpackage\twhere\treason\tissue\treview_by\n'; printf '%s\n' "$@"; } > "$WORK/acc.tsv"; }
+gate() { rc=0; python3 -I "$REPORT" --accept "$WORK/acc.tsv" --out "$WORK/body.md" --pinned-dockerfile "$FX/Dockerfile.pins" "$@" > "$WORK/out" 2> "$WORK/err" || rc=$?; }
+verdict() { grep -F "| $2 |" "$WORK/body.md" | grep -qF "| $1 |" || fail "$3: $2 should be $1"; }
+OUT2() { [ "$(tr '\n' ' ' < "$WORK/out")" = "$1 " ] || fail "$2: stdout '$(tr '\n' ' ' < "$WORK/out")', want '$1'"; }
+
+acc "CVE-2099-0006${T}stdlib${T}usr/local/libexec/tool${T}upstream tool${T}#1${T}2099-12-31" \
+    "CVE-2099-0005${T}stdlib${T}usr/local/bin/workspace-agent${T}waiting on Go${T}#2${T}2026-01-01" \
+    "CVE-2099-0007${T}chromium${T}usr/lib/chromium${T}wrong where${T}#3${T}2099-12-31" \
+    "CVE-2099-1001${T}golang.org/x/net${T}bin${T}alias of GO-2099-0001${T}#4${T}2099-12-31" \
+    "CVE-2099-9999${T}gone${T}os${T}fixed long ago${T}#5${T}2099-12-31"
+# G1. accepted, expired, new (also: a row whose `where` differs accepts nothing), rebuild, and a
+# govulncheck finding accepted by its CVE alias. The same scanner files as cases 1 and 3.
+gate --today 2026-06-01 --trivy "image=$FX/trivy-findings.json" --govulncheck "bin=$FX/govuln-findings.json"
+[ "$rc" = 1 ] || fail "G1: blocking findings must exit 1, rc=$rc"
+OUT2 "fixable=7 blocking=3" G1
+verdict accepted CVE-2099-0006 G1
+verdict expired CVE-2099-0005 G1
+verdict new CVE-2099-0007 G1
+verdict rebuild CVE-2099-0001 G1; verdict rebuild CVE-2099-0002 G1
+verdict accepted "GO-2099-0001 (CVE-2099-1001)" G1
+verdict new GO-2099-0002 G1
+has "### Blocking (3)"; has "### Not blocking (4)"
+has "review-by 2026-01-01 passed (#2)"
+# Rows that matched nothing are listed for removal; they never block.
+has "| CVE-2099-9999 | gone | os |"; has "| CVE-2099-0007 | chromium | usr/lib/chromium |"
+
+# G2. The review_by day itself is still accepted; the day after is not.
+gate --today 2026-01-01 --trivy "image=$FX/trivy-findings.json"
+OUT2 "fixable=5 blocking=1" G2; verdict accepted CVE-2099-0005 G2
+gate --today 2026-01-02 --trivy "image=$FX/trivy-findings.json"
+OUT2 "fixable=5 blocking=2" G2b; verdict expired CVE-2099-0005 G2b
+
+# G3. Everything accepted or rebuild: exit 0. An accepted govulncheck finding by its GO id too.
+acc "CVE-2099-0006${T}stdlib${T}usr/local/libexec/tool${T}r${T}#1${T}2099-12-31" \
+    "CVE-2099-0005${T}stdlib${T}usr/local/bin/workspace-agent${T}r${T}#2${T}2099-12-31" \
+    "CVE-2099-0007${T}chromium${T}os${T}r${T}#3${T}2099-12-31" \
+    "GO-2099-0001${T}golang.org/x/net${T}bin${T}r${T}#4${T}2099-12-31" \
+    "GO-2099-0002${T}stdlib${T}bin${T}r${T}#4${T}2099-12-31"
+gate --today 2026-06-01 --trivy "image@amd64=$FX/trivy-findings.json" --govulncheck "bin@amd64=$FX/govuln-findings.json"
+[ "$rc" = 0 ] || fail "G3: nothing blocking must exit 0, rc=$rc"
+OUT2 "fixable=7 blocking=0" G3
+has "### Blocking (0)"; hasnt "matched nothing"
+# The same finding in two targets is judged in each (each target ships on its own).
+gate --today 2026-06-01 --trivy "a=$FX/trivy-findings.json" --trivy "b=$FX/trivy-findings.json"
+OUT2 "fixable=10 blocking=0" G3b
+
+# G4. Clean scans pass with an empty list, and with the committed list (which must parse).
+acc
+gate --trivy "image=$FX/trivy-clean.json" --govulncheck "bin=$FX/govuln-clean.json"
+[ "$rc" = 0 ] || fail "G4: clean, rc=$rc"; OUT2 "fixable=0 blocking=0" G4
+cp "$ACC_ROOT" "$WORK/acc.tsv"
+gate --trivy "image=$FX/trivy-clean.json"
+[ "$rc" = 0 ] || fail "G4b: the committed accept list does not parse: $(cat "$WORK/err")"
+gate --trivy "image=$FX/trivy-findings.json"
+[ "$rc" = 1 ] || fail "G4c: findings not on the committed list must block, rc=$rc"
+
+# G5. A list the gate cannot read is an error, never "nothing accepted" or "all accepted".
+bad() { gate --today 2026-06-01 --trivy "image=$FX/trivy-clean.json"; [ "$rc" = 2 ] || fail "G5 $1: rc=$rc"; }
+rm -f "$WORK/acc.tsv"; bad missing
+: > "$WORK/acc.tsv"; bad empty
+printf 'CVE-1\tp\tos\tr\t#1\t2099-01-01\n' > "$WORK/acc.tsv"; bad "no header"
+printf 'id\tpackage\twhere\treason\tissue\n' > "$WORK/acc.tsv"; bad "short header"
+acc "CVE-1${T}p${T}os${T}r${T}#1"; bad "5 cells"
+acc "CVE-1${T}p${T}os${T}r${T}#1${T}2099-01-01${T}x"; bad "7 cells"
+acc "CVE-1${T}p${T}os${T}${T}#1${T}2099-01-01"; bad "empty reason"
+acc "CVE-1${T}p${T}os${T}r ${T}#1${T}2099-01-01"; bad "padded cell"
+acc "CVE-1${T}p${T}os${T}r${T}5680${T}2099-01-01"; bad "issue without #"
+acc "CVE-1${T}p${T}os${T}r${T}#1${T}2099-1-1"; bad "short date"
+acc "CVE-1${T}p${T}os${T}r${T}#1${T}2099-02-30"; bad "impossible date"
+acc "CVE-1${T}p${T}os${T}r${T}#1${T}2099-01-01" "CVE-1${T}p${T}os${T}s${T}#2${T}2099-02-01"; bad duplicate
+acc "CVE-1 p os r #1 2099-01-01"; bad "spaces, not tabs"
+
+# G6. A scanner file that cannot be read fails the gate the same way (exit 2, not 0 or 1).
+acc
+gate --trivy "image=$FX/trivy-clean.json" --govulncheck "bin=$WORK/empty.json"
+[ "$rc" = 2 ] || fail "G6: unreadable scanner file, rc=$rc"
+
+# G7. Exactly one mode, and a well-formed --today.
+rc=0; python3 -I "$REPORT" --out "$WORK/body.md" --trivy "image=$FX/trivy-clean.json" > "$WORK/out" 2> "$WORK/err" || rc=$?
+[ "$rc" = 2 ] || fail "G7: neither --release nor --accept, rc=$rc"
+rc=0; python3 -I "$REPORT" --release 9.9.9 --accept "$WORK/acc.tsv" --out "$WORK/body.md" --trivy "image=$FX/trivy-clean.json" > "$WORK/out" 2> "$WORK/err" || rc=$?
+[ "$rc" = 2 ] || fail "G7: both --release and --accept, rc=$rc"
+gate --today 2026-6-1 --trivy "image=$FX/trivy-clean.json"
+[ "$rc" = 2 ] || fail "G7: malformed --today, rc=$rc"
 
 # 8-11. Issue sync against a fake gh backed by files: $FAKE/issue (body; present = open issue),
 # $FAKE/log (one line per mutating call).

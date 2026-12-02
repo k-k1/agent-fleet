@@ -1,6 +1,6 @@
 ---
 audience: "リリースを切るメンテナと、脆弱性トラッキング issue を読む人"
-source_of_truth: ".github/workflows/image-vuln-scan.yml、deploy/local/vuln-scan-report.py、deploy/local/vuln-scan-issue.sh、.github/workflows/publish-dist.yml"
+source_of_truth: ".github/workflows/image-vuln-scan.yml、.github/workflows/release-gate.yml、deploy/release/vuln-accepted.tsv、deploy/local/vuln-scan-report.py、deploy/local/vuln-scan-issue.sh、.github/workflows/publish-dist.yml"
 ---
 
 # 94. イメージの脆弱性スキャンと、必要なときのパッチリリース
@@ -63,7 +63,52 @@ issue をそのままにする。
 テスト: `deploy/local/vuln-scan-report-test.sh`（fixture と偽 `gh`。`ci.yml` で実行）。スケジュール実行は
 執筆時点で GitHub 上では未観測で、スキャナのコマンドは公開済みの 0.40.0 に対して手元で実行した（arm64 の `af-cp` への `govulncheck` と、arm64 の control-plane イメージへの Trivy を含む）。
 
-## 94.2 必要なときのパッチリリース
+## 94.2 公開前: release-gate のスキャン（gate m）
+
+上の公開後スキャンは、修正の抜けをリリースが出てから見つける。`release-gate.yml`（毎回の publish の前に
+リリース準備ブランチで dispatch する）は同じイメージを先にスキャンする。`compose-gate` ジョブが `publish-dist`
+と同じ作り方（lean の workspace、ガイドだけを載せた control plane）でイメージをビルドし、最後のステップで
+両イメージに Trivy を、そこから取り出した `af-cp` と `workspace-agent` に `govulncheck -mode=binary` をかける。
+スキャナは同じ固定版（両ワークフローが共有する `.github/actions/install-vuln-scanners`）で、
+`vuln-scan-report.py` が同じ数え方と同じ remedy の判定をする。
+
+| finding | 判定 | ゲートを落とすか |
+|---|---|---|
+| 受け入れリストにあり、`review_by` が今日以降 | `accepted` | 落とさない |
+| 受け入れリストにあり、`review_by` を過ぎた | `expired` | **落とす** |
+| リストになく、remedy が `rebuild`（ピンしていない Debian パッケージ） | `rebuild` | 落とさない |
+| リストになく、それ以外の remedy | `new` | **落とす** |
+
+全行をジョブサマリに表で出し（落とす行が先）、続けてどの finding にも当たらなかったリストの行を出す
+（finding が消えたら行を消す。ただしこのゲートは native rootfs と arm64 を見ないので、先に公開後スキャンの
+issue を確かめる）。走らなかったスキャナ、スキャナの出力でないファイル、無いか形の崩れた受け入れリストは
+ゲートを落とす（exit 2）。通すことはない。
+
+対象外にしたものと理由: native rootfs は同じ `workspace/Dockerfile` から `BAKE_OPTIONAL_TOOLS=0` で作り、
+これはツールを抜くだけなので、その finding は workspace イメージの finding の部分集合になる。arm64 側は
+このジョブではビルドしない。どちらも公開後スキャンが見る。`default-image-gate` の焼き込みイメージも
+スキャンしない。その中のエージェント CLI は配布されない。
+
+**受け入れリスト**は [`deploy/release/vuln-accepted.tsv`](../../deploy/release/vuln-accepted.tsv)。
+タブ区切りで `id`・`package`・`where`・`reason`・`issue`・`review_by`。
+
+- `id`: スキャナの ID。`govulncheck` の finding は `GO-` の ID と CVE の別名のどちらでも受け入れられる。
+- `package`: スキャナが出すパッケージ名・Go モジュール（`stdlib`、`golang.org/x/crypto`、`tar`）。
+- `where`: 言語パッケージなら Trivy のターゲット（`usr/local/bin/gitleaks`、`Node.js`）、Debian パッケージなら
+  `os`、`govulncheck` の finding ならバイナリ（`af-cp`、`workspace-agent`）。行はその場所だけを受け入れるので、
+  同じ CVE が別の場所に出たらそれは new になる。
+- `reason`: それでも出荷する理由を、レビューする人が確かめられる言葉で。`issue`: 修正を追う issue（`#N`）。
+- `review_by`: `YYYY-MM-DD`。その翌日から受け入れない。誰かが finding を直すか、見直して PR で日付を
+  動かすまでゲートは落ちる。1 年先ではなく数週間先にする。
+
+**finding を受け入れるには**、リストに 1 行足す PR を出す: サマリに出る 3 列（ID・Package・Where）、理由、
+修正を追う issue、見直し日。それからゲートを再実行する。受け入れるのは、このリリースで直せないもの
+（修正版の出ていない上流バイナリ、ベンダー CLI の中のコピー）だけ。自分たちで直せる `bump` は通常の PR で直す。
+
+テスト: `deploy/local/vuln-scan-report-test.sh` の `G` のケース（accepted・new・expired・`review_by` の境目・
+rebuild・形の崩れたリストの各ケース）。コミット済みのリストもそこで読めることを確かめる。
+
+## 94.3 必要なときのパッチリリース
 
 issue に `rebuild` の行があり、通常のリリースがすぐには出ないときに使う。**最後のリリースタグ**から
 `0.x.y+1` を作るので、`main` の未リリースの作業は入らない。

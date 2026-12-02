@@ -1,0 +1,46 @@
+# Installs the pinned Trivy and govulncheck at $RUNNER_TEMP/bin. Shared by image-vuln-scan.yml
+# (the published release) and release-gate.yml (the release images before publish), so the two
+# verdicts come from the same scanner versions; the pins live only here.
+#
+# Pinned by version AND hash (govulncheck by module version, checked by sum.golang.org): a tool
+# that cannot be fetched or does not match fails the step instead of scanning with something
+# else. A scanner that did not run is a red run, never a clean one.
+name: install-vuln-scanners
+description: Install Trivy (version and checksum pinned) and govulncheck (version pinned) at $RUNNER_TEMP/bin
+
+runs:
+  using: composite
+  steps:
+    - name: install Trivy (pinned, checksum-verified)
+      shell: bash
+      env:
+        TRIVY_VERSION: "0.76.1"
+        TRIVY_SHA256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+      run: |
+        set -euo pipefail
+        # The hash is the Linux x64 build's; on another runner it could only mismatch.
+        [ "$RUNNER_OS-$RUNNER_ARCH" = Linux-X64 ] \
+          || { echo "::error::the Trivy pin is the Linux x64 build, this runner is $RUNNER_OS-$RUNNER_ARCH"; exit 1; }
+        mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/dl"
+        f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/dl/$f" \
+          "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$f"
+        echo "$TRIVY_SHA256  $RUNNER_TEMP/dl/$f" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/dl/$f" -C "$RUNNER_TEMP/bin" trivy
+        "$RUNNER_TEMP/bin/trivy" --version
+
+    - uses: actions/setup-go@v7
+      with:
+        # Same Go as the images. This only builds govulncheck: in binary mode it judges stdlib
+        # findings by the version recorded in the scanned binary, so the runner's Go hides nothing.
+        go-version-file: control-plane/go.mod
+        cache: false # no go.sum in play: govulncheck is installed from a pinned module version
+
+    - name: install govulncheck (pinned)
+      shell: bash
+      env:
+        GOVULNCHECK_VERSION: v1.9.0
+      run: |
+        set -euo pipefail
+        GOBIN="$RUNNER_TEMP/bin" go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+        test -x "$RUNNER_TEMP/bin/govulncheck"
