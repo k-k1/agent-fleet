@@ -218,8 +218,12 @@ func wireSession(m session.Meta, alive bool) session.Session {
 	// memoSessionLimit). Same AtLimit the sweep asks, so the list and the sweep cannot disagree.
 	if alive && s.State == "idle" && m.QueueDelivery != "" && rateLimitWatched(m) {
 		if tr, ok := usageLimitTraits(m); ok && tr.ListProbe && tr.AtLimit != nil {
-			if _, atLimit := tr.AtLimit(m); atLimit {
+			if kind, atLimit := tr.AtLimit(m); atLimit {
+				// The kind decides the state as rateLimitWaiting does: a spend limit is no wait.
 				s.State = agents.StateLimited
+				if kind == agents.LimitSpend {
+					s.State = agents.StateSpendLimit
+				}
 			}
 		}
 	}

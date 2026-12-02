@@ -378,3 +378,26 @@ func TestWireSessionStoppedCodexReadsRolloutLimit(t *testing.T) {
 		t.Errorf("stoppedLimit = %q after a newer turn started, want empty", s.StoppedLimit)
 	}
 }
+
+// TestWireSessionQueueRunProbeKeepsTheLimitKind: an idle claude queue run with no episode yet is
+// probed (ListProbe) so the queue does not close it as finished, and the probe keeps the kind: a
+// spend limit reads spend, not a wait that never ends.
+func TestWireSessionQueueRunProbeKeepsTheLimitKind(t *testing.T) {
+	for _, tc := range []struct {
+		kind agents.LimitKind
+		want string
+	}{
+		{agents.LimitWindow, agents.StateLimited},
+		{agents.LimitSpend, agents.StateSpendLimit},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			isolateAgentState(t)
+			atLimitProbe(t, tc.kind)
+			m := session.Meta{Name: "rlwireq" + string(tc.kind), Dir: t.TempDir(), Kind: session.KindClaude, QueueDelivery: "d1"}
+			session.WriteMeta(m)
+			if s := wireSession(m, true); s.State != tc.want {
+				t.Fatalf("state = %q, want %q", s.State, tc.want)
+			}
+		})
+	}
+}

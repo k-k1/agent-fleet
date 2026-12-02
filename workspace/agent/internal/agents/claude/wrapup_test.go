@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitepoch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -29,6 +30,8 @@ const (
 	// idle (meta, origin peer), a prompt claude consumed from its queue, an image-only prompt.
 	wuPeerMeta  = `{"type":"user","isMeta":true,"origin":{"kind":"peer","name":"sx"},"timestamp":"2026-12-02T14:00:00.000Z","message":{"role":"user","content":"Another Claude session sent a message"}}`
 	wuQueued    = `{"type":"attachment","timestamp":"2026-12-02T14:00:00.000Z","attachment":{"type":"queued_command","prompt":"also this"}}`
+	wuBlockErr  = `{"type":"attachment","timestamp":"2026-12-02T13:25:34.400Z","attachment":{"type":"hook_blocking_error","hookEvent":"Stop"}}`
+	wuBlockFb   = `{"type":"user","isMeta":true,"timestamp":"2026-12-02T13:25:34.500Z","message":{"role":"user","content":"Stop hook feedback: run the tests"}}`
 	wuImageOnly = `{"type":"user","timestamp":"2026-12-02T14:00:00.000Z","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","data":""}}]}}`
 )
 
@@ -55,6 +58,9 @@ func TestWrapUpFrom(t *testing.T) {
 		{"a peer message steered into the wrapped-up turn", []string{wuGrace, wuToolUse, wuPeerMeta, wuNextEnd}, false},
 		{"a queued prompt steered into the wrapped-up turn", []string{wuGrace, wuToolUse, wuToolResult, wuQueued, wuNextEnd}, false},
 		{"an image-only prompt after the note", []string{wuGrace, wuToolUse, wuToolResult, wuImageOnly, wuNextEnd}, false},
+		{"a queued prompt consumed after the stop, no reply yet", []string{wuPrompt, wuGrace, wuEnd, wuQueued}, false},
+		{"a Stop hook blocked the first end and the turn went on", []string{wuPrompt, wuGrace, wuToolUse, wuToolResult, wuNextEnd, wuBlockErr, wuBlockFb, wuSummary, wuToolUse, wuToolResult, wuEnd, wuSummary}, true},
+		{"the final Stop is blocked, the turn goes on", []string{wuPrompt, wuGrace, wuEnd, wuBlockErr, wuBlockFb, wuSummary}, false},
 		{"an earlier turn's end bounds the walk", []string{wuGrace, wuEnd, wuToolUse, wuToolResult, wuNextEnd}, false},
 		{"an earlier Stop's summary bounds the walk", []string{wuGrace, wuToolUse, wuSummary, wuToolUse, wuToolResult, wuNextEnd}, false},
 		{"note beyond the window", []string{wuToolUse, wuToolResult, wuEnd}, false},
@@ -95,7 +101,10 @@ func TestWrapUpResetFrom(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			at, suffix, ok := wrapUpResetFrom(tc.c, WrapUp{At: end}, now)
+			if tc.c != nil {
+				tc.c.CapturedAt = now.Unix() // a real capture always carries its observation time
+			}
+			at, suffix, ok := wrapUpResetFrom(tc.c, WrapUp{At: end}, time.Time{}, now)
 			if tc.want == 0 {
 				if ok {
 					t.Fatalf("booked %v, want nothing", at)
@@ -122,7 +131,6 @@ func wrapUpHome(t *testing.T, name string) (session.Meta, string, func(lines ...
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { wrapUpServed.Delete(sid) })
 	return m, sid, func(lines ...string) {
 		t.Helper()
 		body := ""
@@ -142,8 +150,9 @@ func TestWrapUpThroughTraits(t *testing.T) {
 	signInWrapUp(t)
 	reset := time.Now().Add(3 * time.Hour).Truncate(time.Second)
 	writeCapturedUsage(capturedUsage{
-		FiveHour: &capturedWindow{UsedPercent: 100, ResetsAt: reset.Unix()},
-		SevenDay: &capturedWindow{UsedPercent: 30, ResetsAt: reset.Add(96 * time.Hour).Unix()},
+		FiveHour:   &capturedWindow{UsedPercent: 100, ResetsAt: reset.Unix()},
+		SevenDay:   &capturedWindow{UsedPercent: 30, ResetsAt: reset.Add(96 * time.Hour).Unix()},
+		CapturedAt: time.Now().Unix(),
 	})
 	tr := agentImpl{}.UsageLimitTraits()
 	if !tr.ListProbe {
@@ -165,63 +174,74 @@ func TestWrapUpThroughTraits(t *testing.T) {
 		t.Fatal("RanTurnSince read the wrap-up's own end_turn as a turn after the episode")
 	}
 
+	if got, want := tr.StopID(m), "wrapup:2026-12-02T13:25:34.345Z"; got != want {
+		t.Fatalf("StopID = %q, want %q", got, want)
+	}
+
 	write(wuPrompt, wuGrace, wuEnd, wuNextPrompt, wuRelease, wuNextEnd)
 	if _, ok := tr.AtLimit(m); ok {
 		t.Fatal("AtLimit after a released prompt, want false")
 	}
+	if got := tr.StopID(m); got != "" {
+		t.Fatalf("StopID after a released prompt = %q, want none", got)
+	}
 	if !tr.RanTurnSince(m, episode) {
 		t.Fatal("RanTurnSince false for a clean turn after the episode")
 	}
-}
-
-// TestWrapUpResetAnsweredOnce: a past reset is answered once per stop, so a resume that did not
-// land is not rebooked every few minutes against the same stop; a new stop is answered again.
-func TestWrapUpResetAnsweredOnce(t *testing.T) {
-	_, sid, _ := wrapUpHome(t, "swrapuponce")
-	signInWrapUp(t)
-	now := time.Now()
-	stop := WrapUp{At: now.Add(-3 * time.Hour)}
-	past := now.Add(-time.Hour).Truncate(time.Second)
-	writeCapturedUsage(capturedUsage{FiveHour: &capturedWindow{UsedPercent: 100, ResetsAt: past.Unix()}})
-
-	if at, _, ok := WrapUpResetAt(sid, stop, now); !ok || !at.Equal(past) {
-		t.Fatalf("first detection after the reset = %v %v, want %v once", at, ok, past)
-	}
-	if _, _, ok := WrapUpResetAt(sid, stop, now.Add(5*time.Minute)); ok {
-		t.Fatal("same stop, same past reset answered again")
-	}
-	if _, _, ok := WrapUpResetAt(sid, WrapUp{At: now.Add(-2 * time.Hour)}, now.Add(5*time.Minute)); !ok {
-		t.Fatal("a new stop was refused")
-	}
-
-	// A future reset answered again (a booking that failed at the CP is retried).
-	future := now.Add(time.Hour).Truncate(time.Second)
-	writeCapturedUsage(capturedUsage{FiveHour: &capturedWindow{UsedPercent: 100, ResetsAt: future.Unix()}})
-	for i := 0; i < 2; i++ {
-		if _, _, ok := WrapUpResetAt(sid, stop, now); !ok {
-			t.Fatalf("future reset refused on call %d", i+1)
-		}
+	if tr.RanTurnSince(m, episode.Add(24*time.Hour)) {
+		t.Fatal("RanTurnSince true for a turn that ended before the episode")
 	}
 }
 
 // A capture written after another account signed in describes that account's windows: no
 // booking from it.
 func TestWrapUpResetIgnoresACaptureAfterAnAccountSwitch(t *testing.T) {
-	_, sid, _ := wrapUpHome(t, "swrapupacct")
+	wrapUpHome(t, "swrapupacct")
 	cfg := signInWrapUp(t)
 	now := time.Now()
 	stop := WrapUp{At: now.Add(-10 * time.Minute)}
-	writeCapturedUsage(capturedUsage{FiveHour: &capturedWindow{UsedPercent: 100, ResetsAt: now.Add(time.Hour).Unix()}})
-	if _, _, ok := WrapUpResetAt(sid, stop, now); !ok {
+	writeCapturedUsage(capturedUsage{FiveHour: &capturedWindow{UsedPercent: 100, ResetsAt: now.Add(time.Hour).Unix()}, CapturedAt: now.Unix()})
+	if _, _, ok := WrapUpResetAt(stop, now); !ok {
 		t.Fatal("same account: want a booking")
 	}
 	signIn(t, cfg, "acct-b-longer-id")
-	if _, _, ok := WrapUpResetAt(sid, stop, now); ok {
+	if _, _, ok := WrapUpResetAt(stop, now); ok {
 		t.Fatal("capture after an account switch was used")
 	}
+	// Once the ledger has recognised B, a stop from before B signed in is still A's.
+	if _, ok := limitepoch.Current("claude", accountID(), now); !ok {
+		t.Fatal("premise: B not recognised")
+	}
+	// B's own reading, observed after its sign-in.
+	writeCapturedUsage(capturedUsage{FiveHour: &capturedWindow{UsedPercent: 100, ResetsAt: now.Add(time.Hour).Unix()}, CapturedAt: now.Add(time.Minute).Unix()})
+	if _, _, ok := WrapUpResetAt(stop, now); ok {
+		t.Fatal("a stop from before the sign-in was booked from the new account's capture")
+	}
 	signIn(t, cfg, "")
-	if _, _, ok := WrapUpResetAt(sid, stop, now); ok {
+	if _, _, ok := WrapUpResetAt(stop, now); ok {
 		t.Fatal("capture used with no known account")
+	}
+}
+
+// A stop under the account signed in now, read against a window observed before that sign-in
+// (the previous account's, still in the shared file): that window is not this account's.
+func TestWrapUpResetFromSkipsWindowsObservedBeforeTheSignIn(t *testing.T) {
+	since := time.Unix(1_800_000_000, 0)
+	now := since.Add(time.Hour)
+	stop := WrapUp{At: since.Add(30 * time.Minute)}
+	c := &capturedUsage{
+		FiveHour:           &capturedWindow{UsedPercent: 100, ResetsAt: now.Add(time.Hour).Unix()},
+		SevenDay:           &capturedWindow{UsedPercent: 100, ResetsAt: now.Add(48 * time.Hour).Unix()},
+		FiveHourObservedAt: since.Add(10 * time.Minute).Unix(),
+		SevenDayObservedAt: since.Add(-time.Hour).Unix(),
+	}
+	at, suffix, ok := wrapUpResetFrom(c, stop, since, now)
+	if !ok || suffix != sourceWindow5h || at.Unix() != c.FiveHour.ResetsAt {
+		t.Fatalf("got %v %q %v, want the 5-hour window observed after the sign-in", at, suffix, ok)
+	}
+	c.FiveHourObservedAt = since.Add(-time.Minute).Unix()
+	if at, _, ok := wrapUpResetFrom(c, stop, since, now); ok {
+		t.Fatalf("booked %v from windows observed before the sign-in", at)
 	}
 }
 

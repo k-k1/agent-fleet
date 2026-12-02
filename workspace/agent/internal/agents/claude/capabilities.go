@@ -124,21 +124,21 @@ func (agentImpl) UsageLimitTraits() agents.UsageLimitTraits {
 			if lt.wrapped {
 				// No banner in this shape; the captured windows decide, which is the right material
 				// because the grace window is the account's, not a model's.
-				return WrapUpResetAt(sid, lt.wrap, now)
+				return WrapUpResetAt(lt.wrap, now)
 			}
 			at, source, ok := resetAtFrom(lt.abort, now)
 			return at, source, bannerGated(source, ok, menu)
 		},
 		LiftedEarly: LiftedEarly,
 		RanTurnSince: func(m session.Meta, at time.Time) bool {
-			sid := session.UUID(m.Dir, m.Name)
-			// The end_turn of a wrapped-up turn is the stop itself, not work done after it: an
-			// episode opened in the same second as that record would otherwise read it as a turn
-			// run since, cancel its booking and refuse the resume.
-			if readLimitTail(sid).wrapped {
-				return false
-			}
-			return RanTurnSince(sid, at)
+			// One snapshot: the end_turn of a wrapped-up turn is the stop itself, not work done
+			// after it. An episode opened in the same second as that record would otherwise read it
+			// as a turn run since, cancel its booking and refuse the resume.
+			lt := readLimitTail(session.UUID(m.Dir, m.Name))
+			return !lt.wrapped && lt.cleanEnd.After(at)
+		},
+		StopID: func(m session.Meta) string {
+			return readLimitTail(session.UUID(m.Dir, m.Name)).stopID()
 		},
 	}
 }

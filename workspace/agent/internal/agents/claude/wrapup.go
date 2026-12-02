@@ -16,7 +16,6 @@ package claude
 
 import (
 	"encoding/json"
-	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitepoch"
@@ -33,14 +32,16 @@ type WrapUp struct {
 }
 
 // limitTail is the claude limit verdict over ONE read of the transcript tail: the sweep asks it
-// every minute for every live claude session, so the abort and the wrap-up are decided from the
-// same lines rather than reading the tail once for each.
+// every minute for every live claude session, so the abort, the wrap-up and the clean end are
+// decided from the same lines rather than reading the tail once for each, which also keeps the
+// three from disagreeing about a record appended between two reads.
 type limitTail struct {
-	abort   Abort // the tail's API-error abort, limit or not (zero when the tail is no abort)
-	kind    LimitKind
-	atLimit bool // the abort is a usage limit
-	wrap    WrapUp
-	wrapped bool // the last turn was wrapped up at the limit
+	abort    Abort // the tail's API-error abort, limit or not (zero when the tail is no abort)
+	kind     LimitKind
+	atLimit  bool // the abort is a usage limit
+	wrap     WrapUp
+	wrapped  bool      // the last turn was wrapped up at the limit
+	cleanEnd time.Time // the newest real record is a clean end_turn written then (RanTurnSince); zero otherwise
 }
 
 func readLimitTail(sid string) limitTail {
@@ -52,11 +53,11 @@ func readLimitTail(sid string) limitTail {
 		if !truncated {
 			continue
 		}
-		// No real record in the window: the abort reading widens to the whole file as it always
-		// did. A wrap-up never does, its note would be far outside a turn's reach.
+		// No real record in the window: the abort and clean-end readings widen to the whole file
+		// as they always did. A wrap-up never does, its note would be far outside a turn's reach.
 		if line, ok := lastLineWhere(p, func(l []byte) bool { _, ok := terminalRecord(l); return ok }); ok {
-			r, _ := terminalRecord(line)
-			return limitTailOfAbort(abortFrom(line, r))
+			lt, _ := limitTailFrom([][]byte{line}) // one record carries no note: never a wrap-up
+			return lt
 		}
 	}
 	return limitTail{}
@@ -70,63 +71,74 @@ func limitTailFrom(lines [][]byte) (limitTail, bool) {
 			continue
 		}
 		if a, aborted := abortFrom(lines[i], r); aborted {
-			return limitTailOfAbort(a, true), true
+			lt := limitTail{abort: a}
+			if !a.Retryable {
+				if _, kind, ok := limitKindOf(a.Msg, a); ok {
+					lt.kind, lt.atLimit = kind, true
+				}
+			}
+			return lt, true
 		}
-		w, wrapped, _ := wrapUpFrom(lines)
-		return limitTail{wrap: w, wrapped: wrapped}, true
+		var lt limitTail
+		if r.Type == "assistant" && r.Message.StopReason == "end_turn" {
+			if ts, err := time.Parse(time.RFC3339, r.Timestamp); err == nil {
+				lt.cleanEnd = ts
+			}
+		}
+		lt.wrap, lt.wrapped, _ = wrapUpFrom(lines)
+		return lt, true
 	}
 	return limitTail{}, false
 }
 
-func limitTailOfAbort(a Abort, aborted bool) limitTail {
-	if !aborted {
-		return limitTail{}
+// stopID names a wrap-up's stop for agents.UsageLimitTraits.StopID: the end_turn's instant to
+// the nanosecond the record carries. "" when the tail is no wrap-up or the record has no time.
+func (lt limitTail) stopID() string {
+	if !lt.wrapped || lt.wrap.At.IsZero() {
+		return ""
 	}
-	lt := limitTail{abort: a}
-	if !a.Retryable {
-		if _, kind, ok := limitKindOf(a.Msg, a); ok {
-			lt.kind, lt.atLimit = kind, true
-		}
-	}
-	return lt
+	return "wrapup:" + lt.wrap.At.UTC().Format(time.RFC3339Nano)
 }
 
-// wrapUpRecord is the part of a transcript line the wrap-up verdict reads.
+// wrapUpRecord is the part of a transcript line the wrap-up verdict reads. The attachment is
+// stopRecord's (type and hookEvent), which blocking() reads.
 type wrapUpRecord struct {
 	stopRecord
 	IsAPIError     bool       `json:"isApiErrorMessage"`
 	UsageLimitNote string     `json:"usageLimitNote"`
 	Origin         lineOrigin `json:"origin"`
-	Attachment     struct {
-		Type string `json:"type"`
-	} `json:"attachment"`
-	StopReason string `json:"-"` // message.stop_reason
 }
 
 // wrapUpFrom is the pure verdict over one transcript's lines. found says the lines held a real
 // record to decide on.
 //
 // True only when the newest real record ends a turn cleanly (an assistant end_turn that is not an
-// API error) and, walking back through THAT turn, a wrap_up note comes before anything that marks
-// another turn or someone's input: an earlier turn's end (end_turn, or the Stop's summary), a
+// API error), no input was consumed after it, and, walking back through THAT turn, a wrap_up note
+// comes before anything that marks another turn or someone's input: an earlier turn's end
+// (end_turn, or the Stop's summary) unless a Stop hook blocked that end and the turn went on, a
 // prompt (text or not), a message from another session (origin peer, meta or not), a queued
 // prompt claude consumed (attachment queued_command), or a release note. A false true parks a
 // session as limited, holds its queue run and books a resume onto finished work; a false false
 // only leaves it as before this change.
 func wrapUpFrom(lines [][]byte) (w WrapUp, ok, found bool) {
 	ended := false
+	// continued is set by a Stop summary that a Stop hook blocked: the end_turn just before it
+	// is not a turn boundary, the turn went on after the hook's feedback.
+	continued := false
 	for i := len(lines) - 1; i >= 0; i-- {
 		var r wrapUpRecord
 		if json.Unmarshal(lines[i], &r) != nil || r.IsSidechain {
 			continue
 		}
 		if !ended {
+			if r.Type == "attachment" && r.Attachment.Type == "queued_command" {
+				return WrapUp{}, false, true // a new input is being consumed after the stop
+			}
 			if r.Type != "user" && r.Type != "assistant" {
 				continue
 			}
 			found = true
-			r.StopReason = stopReasonOf(r.Message)
-			if r.Type != "assistant" || r.IsAPIError || r.StopReason != "end_turn" {
+			if r.Type != "assistant" || r.IsAPIError || stopReasonOf(r.Message) != "end_turn" {
 				return WrapUp{}, false, true
 			}
 			ended = true
@@ -137,14 +149,22 @@ func wrapUpFrom(lines [][]byte) (w WrapUp, ok, found bool) {
 		}
 		switch {
 		case r.summary():
-			return WrapUp{}, false, true
+			if !blockedStopBefore(lines, i) {
+				return WrapUp{}, false, true
+			}
+			continued = true
+		case r.blocking():
+			// The blocked Stop's own evidence (the hook's error, its "Stop hook feedback:" line).
 		case r.Type == "attachment":
 			if r.Attachment.Type == "queued_command" {
 				return WrapUp{}, false, true
 			}
 		case r.Type == "assistant":
 			if stopReasonOf(r.Message) == "end_turn" {
-				return WrapUp{}, false, true
+				if !continued {
+					return WrapUp{}, false, true
+				}
+				continued = false
 			}
 		case r.Type == "user":
 			switch {
@@ -156,6 +176,24 @@ func wrapUpFrom(lines [][]byte) (w WrapUp, ok, found bool) {
 		}
 	}
 	return WrapUp{}, false, found
+}
+
+// blockedStopBefore reports whether the Stop summary at i was blocked by a hook: its blocking
+// evidence sits between it and the turn's end, the same reading stopContinuedFrom makes.
+func blockedStopBefore(lines [][]byte, i int) bool {
+	for j := i - 1; j >= 0; j-- {
+		var b stopRecord
+		if json.Unmarshal(lines[j], &b) != nil || b.IsSidechain {
+			continue
+		}
+		if b.blocking() {
+			return true
+		}
+		if b.Type == "assistant" || b.prompt() || b.summary() {
+			return false
+		}
+	}
+	return false
 }
 
 // userInput reports a user record someone typed or sent: not claude's own meta line, and not a
@@ -200,51 +238,40 @@ func stopReasonOf(raw json.RawMessage) string {
 // wrapUpSource labels a booking decided for a wrap-up; the window suffix follows.
 const wrapUpSource = "wrapup+capture"
 
-// wrapUpServed remembers, per session, the stop and reset WrapUpResetAt last answered. A stop
-// whose reset has passed is answered once: after that booking fired, the same stop with the same
-// past reset means the resume did not land, and answering again would book a fresh one every
-// few minutes for as long as the transcript and the capture stay put. A new stop, or a capture
-// that moved to a later reset, is answered again. In memory only: a restart costs at most one
-// more resume.
-var wrapUpServed sync.Map // sid -> wrapUpServedKey
-
-type wrapUpServedKey struct {
-	stop  int64 // WrapUp.At, UnixNano
-	reset int64 // unix seconds
-}
-
 // WrapUpResetAt is when the limit behind a wrap-up lifts. The note names no window, so the
 // statusline capture decides: the earliest reset after the stop among the windows at or above
 // captureFullPct. Earliest rather than latest because the costs are not even: too early runs into
 // the limit once and the API-error path then books from the banner, too late leaves the session
-// asleep for days. ok=false books nothing: no full window, no known account or one signed in
-// after the stop, or a past reset already answered for this stop.
-func WrapUpResetAt(sid string, w WrapUp, now time.Time) (time.Time, string, bool) {
+// asleep for days. ok=false books nothing: no full window, or nothing that ties the capture to
+// the account that stopped.
+//
+// A pure read: whether this stop has already had its resume is the episode's to remember
+// (StopID, sessionx settleSpentStop), because only the episode knows whether a booking was made
+// and fired.
+func WrapUpResetAt(w WrapUp, now time.Time) (time.Time, string, bool) {
 	// The capture is one file for the config dir and names no account (as in LiftedEarly): it
-	// speaks for this stop only while the account signed in now was signed in before the stop.
+	// speaks for this stop only while the account signed in now was signed in before the stop,
+	// and only through windows observed under that account.
 	id := accountID()
 	if id == "" {
 		return time.Time{}, "", false
 	}
-	if st, ok := limitepoch.Lookup("claude", id, now); !ok || st.Since.After(w.At) {
+	st, ok := limitepoch.Lookup("claude", id, now)
+	if !ok || st.Since.After(w.At) {
 		return time.Time{}, "", false
 	}
 	c, _ := readCapturedUsage()
-	at, suffix, ok := wrapUpResetFrom(c, w, now)
+	at, suffix, ok := wrapUpResetFrom(c, w, st.Since, now)
 	if !ok {
 		return time.Time{}, "", false
 	}
-	key := wrapUpServedKey{stop: w.At.UnixNano(), reset: at.Unix()}
-	if prev, seen := wrapUpServed.Load(sid); seen && prev.(wrapUpServedKey) == key && !at.After(now) {
-		return time.Time{}, "", false
-	}
-	wrapUpServed.Store(sid, key)
 	return at, wrapUpSource + suffix, true
 }
 
 // wrapUpResetFrom picks the window from one capture and names it from the same capture, so the
-// label LiftedEarly follows is the window that was chosen.
-func wrapUpResetFrom(c *capturedUsage, w WrapUp, now time.Time) (time.Time, string, bool) {
+// label LiftedEarly follows is the window that was chosen. A window observed no later than since
+// (the current account's sign-in) may be the previous account's and is skipped.
+func wrapUpResetFrom(c *capturedUsage, w WrapUp, since, now time.Time) (time.Time, string, bool) {
 	if c == nil {
 		return time.Time{}, "", false
 	}
@@ -255,10 +282,14 @@ func wrapUpResetFrom(c *capturedUsage, w WrapUp, now time.Time) (time.Time, stri
 	var best time.Time
 	var suffix string
 	for _, win := range []struct {
-		w      *capturedWindow
-		suffix string
-	}{{c.FiveHour, sourceWindow5h}, {c.SevenDay, sourceWindowWeekly}} {
+		w        *capturedWindow
+		fiveHour bool
+		suffix   string
+	}{{c.FiveHour, true, sourceWindow5h}, {c.SevenDay, false, sourceWindowWeekly}} {
 		if win.w == nil || win.w.ResetsAt <= 0 || win.w.UsedPercent < captureFullPct {
+			continue
+		}
+		if !limitepoch.Admit(since, c.windowObservedAt(win.fiveHour)) {
 			continue
 		}
 		at := time.Unix(win.w.ResetsAt, 0)

@@ -905,3 +905,69 @@ func cpSourceHasPrompt(src, p string) bool {
 	}
 	return slices.Contains(all, p)
 }
+
+// TestRateLimitSameStopIsBookedOnce (#5691): a kind that names its stop (claude's wrap-up) is
+// booked again after a failed registration, but once a booking has fired and the session still
+// shows the same stop, the resume did not land and no new booking is made — whatever instant the
+// reset lookup answers next (the shared capture can swap between windows). A new stop books again.
+func TestRateLimitSameStopIsBookedOnce(t *testing.T) {
+	f := newRateLimitFixture(t)
+	stop := "wrapup:1"
+	editUsageLimitTraits(t, session.KindClaude, func(tr *agents.UsageLimitTraits) {
+		tr.StopID = func(session.Meta) string { return stop }
+	})
+	m := rlMeta()
+	now := time.Now()
+	f.resetAt = now.Add(-time.Hour) // the first sweep found the stop after its reset
+
+	f.scheduleErr = errTest{}
+	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
+	if st := stateOf(t, m.Name); f.scheduled != 1 || st.ScheduleID != "" || st.Stop != stop {
+		t.Fatalf("premise: bookings=%d id=%q stop=%q", f.scheduled, st.ScheduleID, st.Stop)
+	}
+	f.scheduleErr = nil
+	rateLimitRecover(m, stateOf(t, m.Name), now.Add(rateLimitWatchInterval), false, agents.LimitWindow)
+	if f.scheduled != 2 || stateOf(t, m.Name).ScheduleID != "sch_test" {
+		t.Fatalf("a failed registration was not retried: bookings=%d", f.scheduled)
+	}
+
+	// The booking fired and the session still shows the same stop.
+	fired, _ := time.Parse(time.RFC3339, stateOf(t, m.Name).ResumeAt)
+	for i, reset := range []time.Time{f.resetAt, now.Add(-50 * time.Minute), f.resetAt} {
+		f.resetAt = reset
+		at := fired.Add(rateLimitRebookSettle + time.Duration(i+1)*rateLimitWatchInterval)
+		rateLimitRecover(m, stateOf(t, m.Name), at, false, agents.LimitWindow)
+	}
+	if f.scheduled != 2 {
+		t.Fatalf("the same stop was booked again (bookings = %d)", f.scheduled)
+	}
+	if st := stateOf(t, m.Name); !st.StopSpent || st.ScheduleID != "" || len(f.deleted) != 1 {
+		t.Fatalf("spent booking not settled: %+v deleted=%v", st, f.deleted)
+	}
+	// Past the episode's cleanup grace it still does not come back.
+	rateLimitRecover(m, stateOf(t, m.Name), fired.Add(rateLimitCleanupGrace+time.Hour), false, agents.LimitWindow)
+	if f.scheduled != 2 {
+		t.Fatalf("the same stop was booked again after the grace (bookings = %d)", f.scheduled)
+	}
+
+	stop = "wrapup:2"
+	rateLimitRecover(m, stateOf(t, m.Name), fired.Add(2*time.Hour), false, agents.LimitWindow)
+	if f.scheduled != 3 {
+		t.Fatalf("a new stop was not booked (bookings = %d)", f.scheduled)
+	}
+}
+
+// TestRateLimitUnnamedStopRebooksAsBefore: without a stop identity (the API-error shapes) a spent
+// episode is followed by a fresh booking, as docs/log/47 §4-13 has it.
+func TestRateLimitUnnamedStopRebooksAsBefore(t *testing.T) {
+	f := newRateLimitFixture(t)
+	m := rlMeta()
+	now := time.Now()
+	f.resetAt = now.Add(time.Hour)
+	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
+	fired, _ := time.Parse(time.RFC3339, stateOf(t, m.Name).ResumeAt)
+	rateLimitRecover(m, stateOf(t, m.Name), fired.Add(rateLimitRebookSettle+time.Minute), false, agents.LimitWindow)
+	if f.scheduled != 2 {
+		t.Fatalf("bookings = %d, want a rebooking", f.scheduled)
+	}
+}
