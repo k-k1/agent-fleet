@@ -238,6 +238,15 @@ has "Copy the key from \`keys.tsv\`"
 cp "$WORK/keys.tsv" "$WORK/keys-raw.tsv"
 { printf 'id\tpackage\twhere\treason\tissue\treview_by\n'; cat "$WORK/keys-raw.tsv"; } > "$WORK/acc.tsv"
 gate --trivy "image=$FX/trivy-findings.json"; [ "$rc" = 2 ] || fail "G3d: unfilled placeholders must be refused, rc=$rc"
+# Each placeholder alone is refused, the reason included.
+for left in REASON '#ISSUE' YYYY-MM-DD; do
+  { printf 'id\tpackage\twhere\treason\tissue\treview_by\n'
+    grep -v '^#' "$WORK/keys-raw.tsv" | head -1 | awk -F'\t' -v OFS='\t' -v k="$left" \
+      '{ $4 = (k == "REASON") ? $4 : "filled in"; $5 = (k == "#ISSUE") ? $5 : "#7"; $6 = (k == "YYYY-MM-DD") ? $6 : "2099-12-31"; print }'
+  } > "$WORK/acc.tsv"
+  grep -qF "$left" "$WORK/acc.tsv" || fail "G3d: fixture lost $left"
+  gate --trivy "image=$FX/trivy-findings.json"; [ "$rc" = 2 ] || fail "G3d: placeholder $left left in must be refused, rc=$rc"
+done
 acc
 gate --trivy "image=$FX/trivy-findings.json" --govulncheck "bin=$FX/govuln-findings.json"
 mapfile -t rows < <(filled)

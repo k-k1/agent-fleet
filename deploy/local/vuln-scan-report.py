@@ -353,6 +353,8 @@ def load_accept(path):
         if len(cells) != len(ACCEPT_HEADER) or any(not c.strip() or c != c.strip() for c in cells):
             raise InputError(f"{path}:{n}: want {len(ACCEPT_HEADER)} non-empty tab-separated cells")
         vid, pkg, where, reason, issue, review_by = cells
+        if reason == "REASON":
+            raise InputError(f"{path}:{n}: the reason is still the accept-rows.tsv placeholder")
         if not re.fullmatch(r"#[0-9]+", issue):
             raise InputError(f"{path}:{n}: issue {issue!r} is not #N")
         try:
