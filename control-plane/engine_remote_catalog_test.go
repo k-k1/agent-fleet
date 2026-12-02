@@ -459,29 +459,30 @@ func waitForBorrowedRow(t *testing.T, reg *engineRegistry, key string) *engineRu
 // for it. newEngineRegistry relies on that to close pollDone; a Run that spawned its own goroutine
 // and returned would close it at once and the cleanup wait in awaitRemotePollExit would pass.
 func TestRemotesRunBlocksUntilItsContextEnds(t *testing.T) {
-	far, srv := newFarFleet(t, farCatalogBody(t, farImageEngine(t)))
+	_, srv := newFarFleet(t, farCatalogBody(t, farImageEngine(t)))
 	rem := newTestRemotes(t, srv.URL, "image")
 	reg := newTestRemoteRegistry(rem)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
 		rem.Run(ctx, newEngineRemoteHost(reg, nil))
 	}()
+	// Registered after the server's own cleanup, so it runs first: Run is gone before the far
+	// fleet is, even when an assertion below fails early.
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-returned:
+		case <-time.After(5 * time.Second):
+			t.Error("Run did not return once its context was cancelled")
+		}
+	})
 
-	// The first fetch happens at once; after it Run must still be inside its loop.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if hits, _, _ := far.seen(); hits >= 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("Run made no first fetch within five seconds")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	// The first fetch has finished once its row is adopted — not merely once the far fleet saw the
+	// request, which would leave Run still inside RefreshAll rather than past it.
+	waitForBorrowedRow(t, reg, "image")
 	select {
 	case <-returned:
 		t.Fatal("Run returned after the first fetch while its context was still live")
