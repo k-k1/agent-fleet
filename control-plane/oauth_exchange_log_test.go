@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -141,8 +142,8 @@ func TestTokenExchangeTransportFailureIsLogged(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("want one line, got %q", lines)
 			}
-			if !strings.Contains(lines[0], "provider="+p.name+" tenant="+tenant+` transport error: "Post 127.0.0.1:`) {
-				t.Errorf("line %q does not name the provider, tenant and endpoint host", lines[0])
+			if !strings.Contains(lines[0], "provider="+p.name+" tenant="+tenant+` transport error: "Post: `) {
+				t.Errorf("line %q does not name the provider, tenant and the failed call", lines[0])
 			}
 		})
 		t.Run(p.name+"/reset mid-body", func(t *testing.T) {
@@ -159,28 +160,34 @@ func TestTokenExchangeTransportFailureIsLogged(t *testing.T) {
 				t.Errorf("want one transport line, got %q", lines)
 			}
 		})
-		// A refused redirect's error carries the provider's Location, query and all.
-		t.Run(p.name+"/refused redirect", func(t *testing.T) {
-			f, _ := exchangeFixture(t, func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Location", "https://elsewhere.example/cb?leak=ab%2Fc")
-				w.WriteHeader(http.StatusTemporaryRedirect)
-			})
-			buf := exchangeLog(t)
+		// A redirect's error carries the provider's Location, query and all: in the URL when
+		// it is refused, inside the inner error when it cannot be parsed.
+		for name, loc := range map[string]string{
+			"refused redirect":     "https://elsewhere.example/cb?leak=ab%2Fc",
+			"unparseable Location": "https://elsewhere.example/%zz?leak=ab%2Fc",
+		} {
+			t.Run(p.name+"/"+name, func(t *testing.T) {
+				f, _ := exchangeFixture(t, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Location", loc)
+					w.WriteHeader(http.StatusTemporaryRedirect)
+				})
+				buf := exchangeLog(t)
 
-			f.connCallback(p, f.alice.session, "", f.connStart(t, p, f.alice, ""))
-			lines := exchangeLines(buf)
-			if len(lines) != 1 || !strings.Contains(lines[0], "transport error: ") {
-				t.Fatalf("want one transport line, got %q", lines)
-			}
-			if strings.Contains(buf.String(), "leak=") {
-				t.Errorf("the Location's query reached the log: %s", lines[0])
-			}
-		})
+				f.connCallback(p, f.alice.session, "", f.connStart(t, p, f.alice, ""))
+				lines := exchangeLines(buf)
+				if len(lines) != 1 || !strings.Contains(lines[0], "transport error: ") {
+					t.Fatalf("want one transport line, got %q", lines)
+				}
+				if strings.Contains(buf.String(), "leak=") || strings.Contains(buf.String(), "elsewhere") {
+					t.Errorf("the Location reached the log: %s", lines[0])
+				}
+			})
+		}
 	}
 }
 
 func TestLogTokenExchangeFailureScrubs(t *testing.T) {
-	code, secret, basic := "prefix-abc", "prefix-abcdef-123", "Y2lkOnNl/Y3JldA=="
+	code, secret, basic := "prefix-abc/+x", "prefix-abc/+xdef<123>", "Y2lkOnNl/Y3JldA=="
 	cases := []struct {
 		name   string
 		status int
@@ -192,7 +199,18 @@ func TestLogTokenExchangeFailureScrubs(t *testing.T) {
 		{"known values in the description", 401,
 			`{"error":"invalid_client","error_description":"bad secret ` + secret + ` basic ` + basic + `"}`, nil,
 			[]string{"status=401", `error="invalid_client"`, `"bad secret [redacted] basic [redacted]"`},
-			[]string{"def-123", "Y3JldA"}},
+			[]string{"def", "Y3JldA"}},
+		// Bitbucket gets the code form-encoded, Jira the secret JSON-escaped; either may come back.
+		{"known values as encoded in the request", 400,
+			`{"error":"invalid_grant","error_description":"got ` + url.QueryEscape(code) + ` and ` + `prefix-abc/+xdef\\u003c123\\u003e"}`, nil,
+			[]string{`"got [redacted] and [redacted]"`}, []string{"2Bx", "def"}},
+		// Every other string is masked, whatever its key's case and however often it repeats.
+		{"tokens under any key", 400,
+			`{"Refresh_Token":"rtA-short1","refresh_token":"rtB-short2","Error":"invalid_grant","error_description":"rtA-short1 rtB-short2"}`, nil,
+			[]string{`error="invalid_grant"`, `error_description="[redacted] [redacted]"`}, []string{"rtA", "rtB"}},
+		{"a huge answer is only measured", 500,
+			`{"error":"server_error","error_description":"` + strings.Repeat("aaaaaa", 20000) + `"}`, nil,
+			[]string{"status=500", "body too large to read ("}, []string{"aaaaaa"}},
 		{"tokens in a 200 without access_token stay out", 200,
 			`{"refresh_token":"` + leakRefresh + `","token_type":"bearer"}`, nil,
 			[]string{"status=200", `error=""`, `error_description=""`}, []string{leakRefresh}},

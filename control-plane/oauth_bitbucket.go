@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -16,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -372,46 +374,84 @@ func randHex(n int) string {
 // answer. Only the error code and a bounded error_description are taken from it, never the
 // body as a whole, because a 200 without access_token may still carry a refresh token.
 // known holds the credentials the request sent (the code, the client secret, the Basic
-// value); they, any token the answer carries, and any long token-shaped run are masked.
+// value); they, every other string the answer holds, and any long token-shaped run are
+// masked.
 func logTokenExchangeFailure(provider, tenantID string, status int, body []byte, err error, known ...string) {
 	if err != nil {
 		log.Printf("oauth token exchange failed: provider=%s tenant=%s transport error: %q",
 			provider, tenantID, scrubProviderText(transportErrText(err), 300, known))
 		return
 	}
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(body, &fields) != nil {
+	if len(body) > exchangeLogMaxBody {
+		log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d body too large to read (%d bytes)",
+			provider, tenantID, status, len(body))
+		return
+	}
+	code, desc, others, ok := exchangeErrorFields(body)
+	if !ok {
 		log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d body not a JSON object (%d bytes)",
 			provider, tenantID, status, len(body))
 		return
 	}
-	str := func(k string) string {
-		var v string
-		_ = json.Unmarshal(fields[k], &v) // another type reads as empty, keeping the other field
-		return v
-	}
-	for _, k := range []string{"access_token", "refresh_token", "id_token"} {
-		known = append(known, str(k))
-	}
+	known = append(known, others...)
 	log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d error=%q error_description=%q",
-		provider, tenantID, status, scrubProviderText(str("error"), 64, known),
-		scrubProviderText(str("error_description"), 300, known))
+		provider, tenantID, status, scrubProviderText(code, 64, known), scrubProviderText(desc, 300, known))
 }
 
-// transportErrText drops the URL from a *url.Error: on a refused redirect it is the
-// provider's Location, whose query can hold anything, URL-encoded past the masking. The
-// host of the endpoint the request went to is enough to tell which call failed.
+// exchangeLogMaxBody bounds what the log reads of an answer. Real error answers are a few
+// hundred bytes, and masking costs memory per match, so a provider answering megabytes
+// must not make one failed exchange allocate hundreds of them.
+const exchangeLogMaxBody = 64 << 10
+
+// exchangeErrorFields reads the top-level members of a JSON object one by one: error and
+// error_description matched without regard to case, the last one winning, as
+// encoding/json's struct decoding in the callback does; others is every other string value,
+// duplicates included, because any of them may be a token the description echoes. A member of
+// another type reads as empty and keeps the rest.
+func exchangeErrorFields(body []byte) (code, desc string, others []string, ok bool) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return "", "", nil, false
+	}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return "", "", nil, false
+		}
+		var raw json.RawMessage
+		if dec.Decode(&raw) != nil {
+			return "", "", nil, false
+		}
+		var v string
+		_ = json.Unmarshal(raw, &v)
+		switch k, _ := kt.(string); {
+		case strings.EqualFold(k, "error"):
+			code = v
+		case strings.EqualFold(k, "error_description"):
+			desc = v
+		default:
+			others = append(others, v)
+		}
+	}
+	return code, desc, others, true
+}
+
+// transportErrText keeps a transport error's kind and drops what the provider chose. A
+// *url.Error's URL is the provider's Location on a refused redirect, query and all, so only
+// its Op is kept; net/http quotes peer-supplied text inside its errors (a Location it cannot
+// parse, a malformed status line), so every quoted part is elided.
 func transportErrText(err error) string {
+	if redirectpolicy.IsRefused(err) {
+		return "redirect refused"
+	}
 	var ue *url.Error
 	if !errors.As(err, &ue) {
-		return err.Error()
+		return quotedPart.ReplaceAllString(err.Error(), `"…"`)
 	}
-	host := ""
-	if u, perr := url.Parse(ue.URL); perr == nil {
-		host = u.Host
-	}
-	return ue.Op + " " + host + ": " + ue.Err.Error()
+	return ue.Op + ": " + quotedPart.ReplaceAllString(ue.Err.Error(), `"…"`)
 }
+
+var quotedPart = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 
 // tokenShapedRun is a run long enough to be a token, client secret or code, in base64 or
 // base64url. It catches a credential the request did not send, such as one the provider
@@ -428,10 +468,7 @@ const minKnownSecret = 6
 // Masking comes before the cut so a cut cannot leave the head of a secret too short to match.
 func scrubProviderText(s string, max int, known []string) string {
 	var spans [][2]int
-	for _, k := range known {
-		if len(k) < minKnownSecret {
-			continue
-		}
+	for _, k := range knownForms(known) {
 		for off := 0; ; {
 			i := strings.Index(s[off:], k)
 			if i < 0 {
@@ -447,6 +484,25 @@ func scrubProviderText(s string, max int, known []string) string {
 		s = string(r[:max]) + "…"
 	}
 	return s
+}
+
+// knownForms lists each known value as sent and as the provider may echo it: form-encoded
+// (Bitbucket's request body) and JSON-escaped (Jira's). A value with '/' or '+' differs in
+// those forms, and the pieces between escapes can be too short to look token-shaped.
+func knownForms(known []string) []string {
+	var out []string
+	for _, k := range known {
+		if len(k) < minKnownSecret {
+			continue
+		}
+		j, _ := json.Marshal(k)
+		for _, f := range []string{k, url.QueryEscape(k), string(j[1 : len(j)-1])} {
+			if !slices.Contains(out, f) {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
 }
 
 // tokenExchangeError keeps the provider's whole answer next to the error the member's page
