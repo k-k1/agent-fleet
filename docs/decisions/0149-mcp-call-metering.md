@@ -123,8 +123,9 @@ unattributed and still counts towards the member.
   token refresh can wait on another call's lock (`relay.go:373-380`, `oauth_token.go:272-290`).
   A reservation has a deadline from the moment it is taken until its first attempt is written,
   separate from the stream, which has none (`relay.go:584-614`). Before its first write the relay
-  moves the reservation from *reserved* to *writing* under the metering lock, persists that state,
-  and writes only if both succeeded. Both *reserved* and *writing* are **unsettled** and hold a
+  moves the reservation from *reserved* to *writing* under the metering lock and persists that
+  state. On a limited definition it writes only if both succeeded; on an unlimited one a failed
+  persist does not stop the write and is tracked as a failed counter write (decision 5, coverage). Both *reserved* and *writing* are **unsettled** and hold a
   slot. At the deadline, a reservation still *reserved* is released under the same lock, and a relay
   that finds its reservation released does not send. A reservation still *writing* at the deadline
   has its upstream write aborted; it is then closed as **assumed sent** unless the relay knows no
@@ -258,8 +259,11 @@ bucket prices, and only successful ones bill.
   lost (see above), so it can never read as complete. On start, if the last run has no end mark and
   the dates between its last record and today have no record, every best-effort definition is
   partial on each of those dates and on today when its record is created, because the earlier run
-  may have forwarded calls on them. If a run cannot write its start entry, it treats today as
-  partial for every definition: limited ones refuse, unlimited ones are reported partial.
+  may have forwarded calls on them. A run forwards a call, of any definition, only under an open
+  date whose record holds its run entry: until that entry is written it answers every relayed
+  `tools/call` with the `isError` result saying metering is unavailable, and retries the write on the
+  next call. A crash after an unwritten entry therefore cannot leave forwarded calls behind a
+  record that reads as a clean run.
 - A definition moves from unlimited to limited only after the Agent has durably written its current
   coverage, marking it partial first if it has a failed write today; if that cannot be written, the
   new limit takes effect as refusing every call until the next open date.
