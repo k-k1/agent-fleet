@@ -230,7 +230,9 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 			oauthMu.Unlock()
 			t.Cleanup(invalidateOAuthStatus)
 			t.Cleanup(func() {
-				for i := 0; i < 500 && oauthRefreshing.Load(); i++ {
+				// The flag is set before the worker starts and cleared when it ends, so it covers a
+				// worker that has not yet taken oauthMu.
+				for end := time.Now().Add(30 * time.Second); oauthRefreshing.Load() && time.Now().Before(end); {
 					time.Sleep(10 * time.Millisecond)
 				}
 			})
@@ -241,7 +243,7 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 			addr, _, err := s.Ensure()
 			// Whenever Ensure published, the reading goroutine was started before it returned. The
 			// signal is sent by the hook itself and the hook touches no shared state, so receiving it
-			// means the goroutine reached the hook; nothing of it outlives the test.
+			// means the goroutine reached the hook.
 			awaitReading := func() bool {
 				select {
 				case <-refreshed:
@@ -260,11 +262,11 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 				// Published (a regression): the reading is on its way, wait for it. Not published: it
 				// must not have fired, and a signal already delivered is caught without waiting.
 				if err == nil && awaitReading() {
-					t.Error("the post-publish account reading ran for a serve that was not published")
+					t.Error("the post-publish account reading ran after off was saved")
 				}
 				select {
 				case <-refreshed:
-					t.Error("the post-publish account reading ran for a serve that was not published")
+					t.Error("the post-publish account reading ran after off was saved")
 				default:
 				}
 				return
