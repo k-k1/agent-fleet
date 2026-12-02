@@ -513,7 +513,9 @@ jobs:
                    deploy/release/notes-body.sh deploy/release/gen-changelog.sh \
                    deploy/release/scan-forbidden.sh \
                    deploy/release/republish-dist.sh deploy/release/cli-drift-warn.sh \
-                   deploy/local/dist-stub-test.sh deploy/local/republish-stub-test.sh; do
+                   deploy/release/check-gate-run.sh \
+                   deploy/local/dist-stub-test.sh deploy/local/republish-stub-test.sh \
+                   deploy/local/release-gate-check-stub-test.sh; do
             bash -n "$f"
           done
           shellcheck deploy/release/publish-dist.sh deploy/release/dist-repo/install.sh \
@@ -522,7 +524,8 @@ jobs:
             deploy/release/scan-forbidden.sh \
             deploy/release/republish-dist.sh deploy/release/cli-drift-warn.sh \
             deploy/local/dist-stub-test.sh deploy/local/republish-stub-test.sh \
-            deploy/local/cli-drift-warn-stub-test.sh
+            deploy/local/cli-drift-warn-stub-test.sh \
+            deploy/release/check-gate-run.sh deploy/local/release-gate-check-stub-test.sh
 
       - name: publish/install stub run (call-sequence + file:// flow)
         run: deploy/local/dist-stub-test.sh
@@ -531,6 +534,11 @@ jobs:
       # pins that it replaces the notice without eating the notes underneath.
       - name: republish stub run (notice rewrite + refusal paths)
         run: deploy/local/republish-stub-test.sh
+
+      # publish-dist's preflight refuses a commit with no green release-gate run; the stub pins
+      # the lookup (latest completed run for the exact sha) and the logged skip.
+      - name: publish preflight release-gate run lookup (stub gh)
+        run: deploy/local/release-gate-check-stub-test.sh
 
       # The seeded CHANGELOGs are generated from notes/index.tsv + the notes files;
       # this catches a ledger row or notes edit that was not regenerated.

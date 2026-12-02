@@ -794,12 +794,18 @@ What matters in both:
 - The first full-history audit (2026-08-01) found **zero real credentials**,
   cross-checked by expanding every reachable blob rather than walking the commit log.
 - **The Workspace image ships the same scanner** (`GITLEAKS_VERSION` in
-  `workspace/Dockerfile`, installed to `/usr/local/bin/gitleaks`, tarball checked against the
-  release's checksums file), so a session can scan before it pushes. Nothing runs it on its own
-  and no hook is installed into a member's repositories. **To bump it**, change `VERSION` and
+  `workspace/Dockerfile`, installed to `/usr/local/bin/gitleaks`), so a session can scan before
+  it pushes. The image builds it from the pinned upstream tag in the `gitleaksbuild` stage
+  (Go from `GO_VERSION`, `GITLEAKS_COMMIT` pins the tag's commit) instead of downloading the
+  release: upstream's 8.30.1 binary carries Go standard library and `x/crypto` findings that only a
+  rebuild removes (#4959). CI keeps installing the upstream release binary (SHA-256 pinned) on its normal path, since it is not shipped. Nothing runs it on
+  its own and no hook is installed into a member's repositories. **To bump it**, change `VERSION` and
   `SHA256` in `.github/actions/install-gitleaks/action.yml` (the install step `ci.yml`'s
-  `secret-scan` and `secret-sweep.yml` share) and `GITLEAKS_VERSION` in the Dockerfile in the same
-  change: `TestGitleaksPinMatchesCI` (`workspace/agent`) fails when the two disagree. It is not
+  `secret-scan` and `secret-sweep.yml` share) and `GITLEAKS_VERSION` and `GITLEAKS_COMMIT` in the
+  Dockerfile in the same change: `TestGitleaksPinMatchesCI` (`workspace/agent`) fails when the two
+  versions disagree, and the stage fails the image build when `GITLEAKS_COMMIT` is not the tag's
+  commit. Then run `govulncheck -mode=binary` on the built binary: the module bumps in the
+  stage are the ones that scan flagged, and a new release may need others. It is not
   in `cli-pin-bump.sh` (that covers the agent CLIs), like `gh` and `bkt`; the image smoke
   (`deploy/local/e2e-smoke.sh`) checks the pinned version, and the guide page is regenerated with
   `python3 scripts/workspace_image.py`.

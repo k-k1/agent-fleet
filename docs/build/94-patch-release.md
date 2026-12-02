@@ -177,8 +177,15 @@ git grep -n -e 'apt-get update' -e 'apt-get upgrade' HEAD -- workspace/Dockerfil
 git commit -m "docs(release): draft 0.40.1 notes, ledger row and SUMMARY"
 git push origin release/0.40.1
 
-# 4) publish through the existing flow, from that branch.
+# 4) run the release gate on the branch head, then publish through the existing flow from that
+#    branch. publish-dist refuses a commit with no green release-gate run, and a branch is not
+#    covered by main's runs. (A branch cut from a tag older than this check has the old
+#    publish-dist.yml and is not asked; run the gate anyway.)
+gh workflow run release-gate.yml --ref release/0.40.1
+#    wait until the run on that commit is green, then:
 gh workflow run publish-dist.yml --ref release/0.40.1 -f version=0.40.1
+#    Only if the gate cannot run on the branch AND the branch's publish-dist.yml declares the
+#    input (a dispatch with an undeclared input is rejected): add -f skip_release_gate_check=true (logged).
 
 # 5) record the build commit, tag it, push the tag (the same two steps as any release, in [deploy/release/notes](../../deploy/release/notes/README.md)).
 #    Replace `pending` in index.tsv with the commit the run built.

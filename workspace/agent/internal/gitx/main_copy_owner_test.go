@@ -163,3 +163,20 @@ func TestOwnsCommonDirBareAnswerNeedsGitsOwnExit(t *testing.T) {
 		})
 	}
 }
+
+// The bare branch takes git's own short shape only: "true" plus one token line. A wrapper that
+// printed all three records and then exited 128 is not a bare repository's run.
+func TestOwnsCommonDirBareAnswerNeedsTheShortShape(t *testing.T) {
+	real := realGit(t)
+	root := t.TempDir()
+	app := filepath.Join(root, "app")
+	mustInit(t, app, "init", "-b", "main")
+	common := filepath.Join(app, ".git")
+	t.Setenv("AF_TEST_REAL_GIT", real)
+	shimGit(t, "tok=\nwhile [ $# -gt 0 ]; do [ \"$1\" = --is-bare-repository ] && tok=$2; shift; done\n"+
+		"printf 'true\\n%s\\n/x\\n%s\\n/y\\n%s\\n' \"$tok\" \"$tok\" \"$tok\"\nexit 128\n")
+	owns, answered := ownsCommonDir(app, common)
+	if owns || answered {
+		t.Errorf("owns=%v answered=%v, want owns=false answered=false", owns, answered)
+	}
+}
