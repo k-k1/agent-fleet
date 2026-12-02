@@ -66,6 +66,7 @@ type UsageLimitTraits struct {
 	RanTurnSince func(m session.Meta, at time.Time) bool
 	// ListProbe lets the session list call AtLimit for an idle queue-run session that has no
 	// episode yet, so the run reads limited (and the queue waits) before the first sweep instead
-	// of closing as a normal finish. Only for a kind whose AtLimit is one cheap pane read.
+	// of closing as a normal finish. Only for a kind whose AtLimit is one cheap read: a pane, or
+	// claude's transcript tail window.
 	ListProbe bool
 }

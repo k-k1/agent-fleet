@@ -171,6 +171,11 @@ func absDur(d time.Duration) time.Duration {
 // material yields a time.
 func ResetAt(sid string, now time.Time) (time.Time, string, bool) {
 	a, _ := AbortInfo(sid)
+	return resetAtFrom(a, now)
+}
+
+// resetAtFrom is ResetAt for an abort already read.
+func resetAtFrom(a Abort, now time.Time) (time.Time, string, bool) {
 	at, source, ok := resolveResetAt(a.Msg, a.At, capturedResets(), now)
 	if ok {
 		source = labelCaptureSource(source, at)
