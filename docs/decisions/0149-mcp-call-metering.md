@@ -261,8 +261,9 @@ bucket prices, and only successful ones bill.
   partial on each of those dates and on today when its record is created, because the earlier run
   may have forwarded calls on them. A run forwards a call, of any definition, only under an open
   date whose record holds its run entry: until that entry is written it answers every relayed
-  `tools/call` with the `isError` result saying metering is unavailable, and retries the write on the
-  next call. A crash after an unwritten entry therefore cannot leave forwarded calls behind a
+  `tools/call` with the `isError` result saying metering is unavailable, refuses every
+  unclassifiable POST (which may hide a tool call) with HTTP 503, and retries the write on the next
+  call. A crash after an unwritten entry therefore cannot leave forwarded calls behind a
   record that reads as a clean run.
 - A definition moves from unlimited to limited only after the Agent has durably written its current
   coverage, marking it partial first if it has a failed write today; if that cannot be written, the
