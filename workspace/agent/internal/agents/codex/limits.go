@@ -33,7 +33,7 @@ func LimitReading() limitobs.Reading {
 	// The account view is the one published for the login signed in as id, and only that one: a
 	// fetch another account's token made is never offered (peekAccountUsage names its account).
 	if auth, ok := readCodexAuth(); ok {
-		if u, ok := peekAccountUsage(auth.Tokens.AccountID); ok && u.OK {
+		if u, ok := peekAccountUsage(auth.identity()); ok && u.OK {
 			readings = append(readings, u)
 		}
 	}

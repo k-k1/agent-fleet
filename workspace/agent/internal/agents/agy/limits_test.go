@@ -59,7 +59,7 @@ func TestLimitReadingGroupTableAndUnits(t *testing.T) {
 	writeToken(t, "a@example.com")
 	at := time.Now().Add(-time.Minute)
 	r5, r7 := at.Add(2*time.Hour).UTC().Format(time.RFC3339), at.Add(72*time.Hour).UTC().Format(time.RFC3339)
-	publish("a@example.com", at, &usageResult{Origin: originPrint, Groups: groupsAt(r5, r7)})
+	publish("a@example.com", tokenGen(), at, &usageResult{Origin: originPrint, Groups: groupsAt(r5, r7)})
 
 	r := LimitReading()
 	if r.Identity != "a@example.com" || r.NoIdentity {
@@ -82,7 +82,7 @@ func TestLimitReadingGroupTableAndUnits(t *testing.T) {
 	}
 
 	// The TUI's TUI-style labels map to the same ids, with approximate resets.
-	publish("a@example.com", at.Add(time.Second), &usageResult{Origin: originTUI, Groups: []UsageGroup{
+	publish("a@example.com", tokenGen(), at.Add(time.Second), &usageResult{Origin: originTUI, Groups: []UsageGroup{
 		{Label: "GEMINI MODELS", RemainingPct: 50, ResetsAt: r7},
 		{Label: "CLAUDE AND GPT MODELS", RemainingPct: 20, ResetsAt: r7},
 		{Label: "GEMINI 4 ARGON MODELS", RemainingPct: 5, ResetsAt: r7},
@@ -102,7 +102,7 @@ func TestLimitReadingKeepsAPastResetAsRead(t *testing.T) {
 	writeToken(t, "a@example.com")
 	at := time.Now().Add(-3 * time.Hour)
 	past := at.Add(time.Hour).UTC().Format(time.RFC3339)
-	publish("a@example.com", at, &usageResult{Origin: originPrint, Groups: []UsageGroup{
+	publish("a@example.com", tokenGen(), at, &usageResult{Origin: originPrint, Groups: []UsageGroup{
 		{Label: "Gemini Models", RemainingPct: 40, ResetsAt: past, FiveHour: &UsageLimit{RemainingPct: 80, ResetsAt: past}}}})
 	w, ok := windowByUnit(LimitReading(), "gemini:5h")
 	if !ok || w.UsedPct != 20 || w.ResetsAt.Format(time.RFC3339) != past {
@@ -119,7 +119,7 @@ func TestPublishedCopyIsIndependent(t *testing.T) {
 	reset := at.Add(time.Hour).UTC().Format(time.RFC3339)
 	res := &usageResult{Origin: originPrint, Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 40, ResetsAt: reset,
 		FiveHour: &UsageLimit{RemainingPct: 80, ResetsAt: reset}}}}
-	publish("a@example.com", at, res)
+	publish("a@example.com", tokenGen(), at, res)
 	res.Groups[0].RemainingPct, res.Groups[0].FiveHour.RemainingPct = 0, 0
 	if w, _ := windowByUnit(LimitReading(), "gemini:5h"); w.UsedPct != 20 {
 		t.Fatalf("a change to the cache reached the published copy: %+v", w)
@@ -132,7 +132,7 @@ func TestLimitReadingDoesNotWaitOnUsageMu(t *testing.T) {
 	resetAgyState(t)
 	writeToken(t, "a@example.com")
 	at := time.Now().Add(-time.Minute)
-	publish("a@example.com", at, &usageResult{Origin: originPrint, Groups: groupsAt(at.Add(time.Hour).UTC().Format(time.RFC3339), at.Add(48*time.Hour).UTC().Format(time.RFC3339))})
+	publish("a@example.com", tokenGen(), at, &usageResult{Origin: originPrint, Groups: groupsAt(at.Add(time.Hour).UTC().Format(time.RFC3339), at.Add(48*time.Hour).UTC().Format(time.RFC3339))})
 	usageMu.Lock()
 	defer usageMu.Unlock()
 	done := make(chan limitobs.Reading, 1)
@@ -262,7 +262,7 @@ func TestFailedScrapeAfterAPublishedOneKeepsThePublishedCopy(t *testing.T) {
 	resetAgyState(t)
 	writeToken(t, "a@example.com")
 	reset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
-	publish("a@example.com", time.Now().Add(-time.Minute), &usageResult{Origin: originPrint, Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 40, ResetsAt: reset}}})
+	publish("a@example.com", tokenGen(), time.Now().Add(-time.Minute), &usageResult{Origin: originPrint, Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 40, ResetsAt: reset}}})
 	scrape = func() (*usageResult, error) { return nil, errors.New("tui did not answer") }
 	agyUsageJSON(t)
 	if _, ok := windowByUnit(LimitReading(), "gemini:7d"); !ok {
@@ -382,7 +382,7 @@ func TestLateStoredReadOfThePreviousAccountIssuesNoLogin(t *testing.T) {
 	if _, ok := limitwire.Capture("agy", LimitReading, time.Now); !ok {
 		t.Fatal("a not recognised")
 	}
-	publish("a@example.com", time.Now().Add(-time.Minute), &usageResult{Origin: originPrint,
+	publish("a@example.com", tokenGen(), time.Now().Add(-time.Minute), &usageResult{Origin: originPrint,
 		Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 40, ResetsAt: reset}}})
 	writeToken(t, "b@example.com")
 	bump(t, 2)
@@ -395,12 +395,46 @@ func TestLateStoredReadOfThePreviousAccountIssuesNoLogin(t *testing.T) {
 		t.Fatalf("a's copy was served after b was recognised: %+v", p)
 	}
 	// And a late publish for a (its scrape finished after the switch) is dropped by the re-check.
-	publish("a@example.com", time.Now(), &usageResult{Origin: originPrint, Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 1, ResetsAt: reset}}})
+	publish("a@example.com", tokenGen(), time.Now(), &usageResult{Origin: originPrint, Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 1, ResetsAt: reset}}})
 	cb2, ok := limitwire.Capture("agy", LimitReading, time.Now) // the chip reports the same b
 	if !ok || cb2.Stamp.Epoch != cb.Stamp.Epoch || !cb2.Stamp.Seen.Equal(cb.Stamp.Seen) {
 		t.Fatalf("b was issued a second login: %+v then %+v", cb.Stamp, cb2.Stamp)
 	}
 	if len(cb2.Kind.Units) != 0 {
 		t.Fatalf("a's windows were reported under b: %+v", cb2.Kind.Units)
+	}
+}
+
+// A sign-in that lands after the post-scrape check and before the commit (A -> B, or A -> B -> A)
+// is caught by publish itself: the answer carries nothing of the scrape, nothing is cached or
+// published, and the envelope is the current account's.
+func TestSwitchBetweenTheCheckAndThePublishIsRefused(t *testing.T) {
+	for name, switchTo := range map[string]func(t *testing.T){
+		"to b": func(t *testing.T) { writeToken(t, "b@example.com"); bump(t, 2) },
+		"to b and back": func(t *testing.T) {
+			writeToken(t, "b@example.com")
+			bump(t, 2)
+			writeToken(t, "a@example.com")
+			bump(t, 3)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetAgyState(t)
+			writeToken(t, "a@example.com")
+			bump(t, 1)
+			reset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+			scrape = func() (*usageResult, error) {
+				return &usageResult{Origin: originPrint, Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 40, ResetsAt: reset}}}, nil
+			}
+			beforePublish = func() { switchTo(t) }
+			t.Cleanup(func() { beforePublish = nil })
+			out := agyUsageJSON(t)
+			if out["ok"] != false || out["groups"] != nil {
+				t.Fatalf("usage = %+v, want the scrape refused with nothing of it", out)
+			}
+			if publishedUsage.Load() != nil || loadStored("a@example.com") != nil || usageCached != nil {
+				t.Fatal("a scrape a sign-in overtook was committed")
+			}
+		})
 	}
 }

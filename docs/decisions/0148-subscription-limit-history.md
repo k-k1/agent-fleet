@@ -414,6 +414,15 @@ paths, and agy. This records the choices the text left open.
   reading whose account differs before and after it was built is not reported at all. Codex
   keeps each window's own push time (a sparse push carries one window), and an account fetch made
   with one account's token is dropped if another is signed in when it finishes.
+- **A write is confirmed under the ledger.** `usagestore.Record` re-checks the account's stamp
+  under the ledger's lock (`limitepoch.While`) at the moment of writing, so a record that stalled
+  while another account signed in is discarded. A push that arrives with nothing else watching
+  (`RecordRecognising`) recognises the account inside the kind's login lock. Codex keys its fetch
+  cache, published copy and stored fallback by one identity (account id, else the id_token
+  e-mail) taken from the single read of `auth.json` the token came from; a login with neither is
+  not fetched for. Its legacy stamp is judged by the oldest window the response carries. agy's
+  publish re-checks the token generation under the login lock and the response is built only from
+  what that commit accepted.
 - **Epoch form.** The CP stores an epoch only in the Agent's form (16 lowercase hex characters) on
   every path, legacy fields included, so a raw account identifier never reaches the database. A
   notification input is used only when the envelope that came with it has units and the legacy

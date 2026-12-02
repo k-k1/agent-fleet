@@ -2,8 +2,10 @@ package muse
 
 import (
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -335,5 +337,33 @@ func TestUsageCarriesTheLimitsEnvelope(t *testing.T) {
 	}
 	if got := byUnit["window"]["observedAt"]; got != time.UnixMilli(observed).UTC().Format(time.RFC3339) {
 		t.Fatalf("observedAt = %v, want the host's observation time", got)
+	}
+}
+
+// With no chip open and no reaper tick, the account switches and the host keeps pushing: the
+// push path itself recognises the new account, so the pushes are kept (and survive a restart)
+// under it rather than refused for as long as the ledger still names the previous account.
+func TestPushesAfterASwitchAreKeptWithNothingElseRecognisingIt(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resetQuota(t)
+	installedMuse(t)
+	writeAuth(t, accountJSON)
+	limitwire.Capture("muse", LimitReading, time.Now) // a recognised, by the reaper
+	time.Sleep(5 * time.Millisecond)
+	writeAuth(t, strings.Replace(accountJSON, "probe@example.com", "other@example.com", 1))
+
+	push := func(offset time.Duration, pct int64) {
+		recordQuota(msp.SubscriptionUsage{ObservedAtMs: time.Now().Add(offset).UnixMilli(), Tier: "pro",
+			Window: msp.SubscriptionUsageWindow{UsedPercent: pct, WindowDurationMins: 300, ResetsAtMs: time.Now().Add(2 * time.Hour).UnixMilli()},
+			Weekly: msp.SubscriptionUsageWeekly{UsedPercent: 1, ResetsAtMs: time.Now().Add(72 * time.Hour).UnixMilli()}})
+	}
+	push(0, 10)                   // the first one recognises b (and predates its own login)
+	push(50*time.Millisecond, 20) // a legitimate later one
+	quotaMu.Lock()
+	quotaSeen = nil // a restart: only the stored copy is left
+	quotaMu.Unlock()
+	u := lastQuota()
+	if u == nil || u.Window.UsedPercent != 20 {
+		t.Fatalf("stored reading after the restart = %+v, want b's 20%% push", u)
 	}
 }

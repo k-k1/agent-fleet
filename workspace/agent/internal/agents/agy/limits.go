@@ -50,25 +50,27 @@ func cloneUsage(r *usageResult) *usageResult {
 }
 
 // publish makes a scrape taken under email at at the one the limit snapshot reads, and keeps it
-// on disk. The caller has already checked that the account did not change during the scrape.
-// An account that cannot be named (no e-mail in the token) publishes nothing: there would be
-// nothing to attribute the windows to.
-//
-// It runs under the kind's login lock and re-reads the account there: recording a reading under
-// an account that is no longer the signed-in one would register that account as a newer login
-// than the one that replaced it.
-func publish(email string, at time.Time, res *usageResult) {
+// on disk, but only if the token it ran under is still the signed-in one: gen is the token
+// generation (tokenGen) read when the scrape started, and both it and the account are re-read
+// under the kind's login lock, so an A, B, A switch cannot publish a scrape of the first A.
+// It reports whether the reading was committed; the caller then answers with what is signed in
+// now instead. An account that cannot be named (no e-mail in the token) publishes nothing: there
+// would be nothing to attribute the windows to.
+func publish(email, gen string, at time.Time, res *usageResult) bool {
 	if email == "" {
-		return
+		return false
 	}
 	cp := cloneUsage(res)
+	done := false
 	limitepoch.Serialize("agy", func() {
-		if accountEmail() != email {
+		if accountEmail() != email || tokenGen() != gen {
 			return
 		}
 		publishedUsage.Store(&published{Email: email, At: at, Res: cp})
 		usagestore.Record("agy", email, at, storedUsage{Email: email, Res: cp})
+		done = true
 	})
+	return done
 }
 
 // loadStored is the reading kept on disk for email, in the account-bound form only.

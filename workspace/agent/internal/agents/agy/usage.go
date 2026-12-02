@@ -192,18 +192,28 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	if usageCached == nil || time.Since(usageAt) > usageCacheTTL || r.URL.Query().Get("refresh") != "" {
 		res, err := scrape()
+		at := time.Now()
 		// The scrape takes seconds to a minute. The token file is read again when it is over, and
 		// both its identity and its generation (modification time and size) must be what they
 		// were at the start: an account that was switched away and back (A, B, A) leaves the same
 		// e-mail but not the same generation, and the TUI also names the account it ran under.
-		// Anything that came back from a changed account is discarded whole, and so is the cache
-		// of the account that was current before.
-		if now := accountEmail(); now != acct || tokenGen() != gen {
+		// The reading is committed (published copy, then the cache) only by publish, which
+		// repeats the check under the login lock; anything that came back from a changed account
+		// is discarded whole, and so is the cache of the account that was current before.
+		changed := accountEmail() != acct || tokenGen() != gen
+		if !changed && err == nil && res.Origin == originTUI && res.Account != "" && !strings.EqualFold(res.Account, acct) {
+			res, err = nil, errString("agy panel named another account than the one signed in")
+		}
+		if beforePublish != nil {
+			beforePublish()
+		}
+		if !changed && err == nil && acct != "" && !publish(acct, gen, at, res) {
+			changed = true
+		}
+		if changed {
 			usageCached, usageAt, usageEmail = nil, time.Time{}, ""
 			res, err = nil, errString("agy account changed during the scrape")
-			acct, gen = now, tokenGen()
-		} else if err == nil && res.Origin == originTUI && res.Account != "" && !strings.EqualFold(res.Account, acct) {
-			res, err = nil, errString("agy panel named another account than the one signed in")
+			acct, gen = accountEmail(), tokenGen()
 		}
 		if err != nil {
 			failed := map[string]any{"ok": false, "authed": true, "error": err.Error(), "learned": learned}
@@ -227,8 +237,7 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteJSON(w, http.StatusOK, failed)
 			return
 		}
-		usageCached, usageAt, usageEmail = res, time.Now(), acct
-		publish(acct, usageAt, res)
+		usageCached, usageAt, usageEmail = res, at, acct
 	}
 	served := map[string]any{
 		"ok":      true,
@@ -329,6 +338,10 @@ var (
 // (our own empty dir — nothing to trust but itself); answering it interactively
 // is only the fallback, same as scrapeContext.
 // scrape is scrapeUsage; a var only so a test can stand in for the TUI.
+// beforePublish is a test seam between the post-scrape check and the commit: the window in which
+// a sign-in would otherwise slip past the check.
+var beforePublish func()
+
 var scrape = scrapeUsage
 
 // scrapeUsage prefers print mode (`agy -p /usage --output-format json`: structured, ~5 s, no

@@ -137,3 +137,56 @@ func TestEmptyIdentityUsesNoStore(t *testing.T) {
 		t.Error("an empty identity wrote the store")
 	}
 }
+
+// parked is a value whose encoding waits for the test: the window between Record's admission by
+// the ledger and its write.
+type parked struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (p parked) MarshalJSON() ([]byte, error) {
+	close(p.started)
+	<-p.release
+	return []byte(`{"pct":99}`), nil
+}
+
+// A Record that passed the ledger's check for account A and then stalled must not overwrite the
+// entry of account B that was recognised and stored meanwhile.
+func TestStalledRecordOfThePreviousAccountIsDiscarded(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	limitepoch.Current("k", "a", time.Now().Add(-time.Hour))
+	p := parked{started: make(chan struct{}), release: make(chan struct{})}
+	done := make(chan struct{})
+	go func() { Record("k", "a", time.Now(), p); close(done) }()
+	<-p.started
+	limitepoch.Current("k", "b", time.Now().Add(-time.Minute)) // b is recognised
+	Record("k", "b", time.Now(), reading{Pct: 5})
+	close(p.release)
+	<-done
+	var r reading
+	if _, ok := Load("k", "b", &r); !ok || r.Pct != 5 {
+		t.Fatalf("b's entry = ok:%v %+v, want b's own 5 (a's stalled record overwrote it)", ok, r)
+	}
+}
+
+// A push that arrives under a newly signed-in account, with nothing else having noticed the
+// switch, is kept under that account; a late reading of the previous account is still refused.
+func TestRecordRecognisingKeepsTheFirstPushOfANewAccount(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	who := "a"
+	id := func() string { return who }
+	limitepoch.Current("k", "a", time.Now().Add(-time.Hour))
+	RecordRecognising("k", id, time.Now(), reading{Pct: 1})
+	who = "b"
+	time.Sleep(5 * time.Millisecond)
+	RecordRecognising("k", id, time.Now(), reading{Pct: 2}) // the ledger still says a
+	RecordRecognising("k", id, time.Now().Add(time.Second), reading{Pct: 3})
+	var r reading
+	if _, ok := Load("k", "b", &r); !ok || r.Pct != 3 {
+		t.Fatalf("b's pushes = ok:%v %+v, want the later one kept after restart", ok, r)
+	}
+	if _, ok := Load("k", "a", &r); ok {
+		t.Fatal("a is still served after b was recognised")
+	}
+}

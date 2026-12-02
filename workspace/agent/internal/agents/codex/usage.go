@@ -97,13 +97,38 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 		out["ageSec"] = u.AgeSec
 	}
 	if u.OK && haveLimits {
-		limitepoch.AnnotateFrom(out, captured.Stamp, u.ObservedAt)
+		limitepoch.AnnotateFrom(out, captured.Stamp, u.legacyObservedAt())
 	}
 	// The per-window envelope (ADR 0148 decision 1), whether or not there is a reading.
 	if haveLimits {
 		out["limits"] = captured.Snapshot("codex")
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
+}
+
+// legacyObservedAt is the time the legacy fields' stamp is judged by: the OLDEST observation
+// among the windows the response carries. A sparse push refreshes one window and leaves the
+// other as it was, so the response's newest time would vouch for a window another login
+// reported; the oldest one fails the admission when any window predates the login, and the
+// response then goes out without a stamp (the CP refuses to notify on it).
+func (u usage) legacyObservedAt() time.Time {
+	oldest := time.Time{}
+	for _, w := range []*usageWindow{u.FiveHour, u.SevenDay} {
+		if w == nil {
+			continue
+		}
+		at := w.raw.ObservedAt
+		if at.IsZero() {
+			at = u.ObservedAt
+		}
+		if oldest.IsZero() || at.Before(oldest) {
+			oldest = at
+		}
+	}
+	if oldest.IsZero() {
+		return u.ObservedAt
+	}
+	return oldest
 }
 
 type usage struct {
@@ -149,7 +174,20 @@ type codexAuth struct {
 	Tokens   struct {
 		AccessToken string `json:"access_token"`
 		AccountID   string `json:"account_id"`
+		IDToken     string `json:"id_token"`
 	} `json:"tokens"`
+}
+
+// identity names the login this one parse of auth.json describes: the ChatGPT account id, else
+// the id_token's e-mail (the same rule accountIdentityEmail applies), "" when neither is there.
+// Everything keyed by account (the fetch cache, the published copy, the stored fallback) uses
+// this value taken from the one read the token came from, never a second read.
+func (a codexAuth) identity() string {
+	if a.Tokens.AccountID != "" {
+		return a.Tokens.AccountID
+	}
+	email, _ := idTokenInfo(a.Tokens.IDToken)
+	return email
 }
 
 // readCodexAuth loads the ChatGPT-subscription login codex stores in auth.json. ok is
@@ -213,10 +251,20 @@ func accountUsage(ctx context.Context) (usage, bool) {
 	if !ok {
 		return usage{}, false
 	}
+	return accountUsageFor(ctx, auth)
+}
+
+// accountUsageFor is accountUsage for the login the caller already read. An account with no
+// identity (no id and no e-mail) is not fetched for: nothing could key its result.
+func accountUsageFor(ctx context.Context, auth codexAuth) (usage, bool) {
+	who := auth.identity()
+	if who == "" {
+		return usage{}, false
+	}
 	c := &accountUsageCache
 	c.Lock() // also single-flights concurrent polls
 	defer c.Unlock()
-	if c.ok && c.account != auth.Tokens.AccountID {
+	if c.ok && c.account != who {
 		c.val, c.ok, c.observed, c.fetched = usage{}, false, time.Time{}, time.Time{}
 		accountPublished.Store(nil)
 	}
@@ -227,12 +275,12 @@ func accountUsage(ctx context.Context) (usage, bool) {
 	now := time.Now()
 	// A fetch made with one account's token that finishes after another account was signed in
 	// describes the first: it is neither cached nor published, and not served.
-	if again, ok := readCodexAuth(); !ok || again.Tokens.AccountID != auth.Tokens.AccountID {
+	if again, ok := readCodexAuth(); !ok || again.identity() != who {
 		return usage{}, false
 	}
 	if got {
-		c.val, c.ok, c.observed, c.account = val, true, now, auth.Tokens.AccountID
-		accountPublished.Store(&accountPub{val: val, observed: now, account: auth.Tokens.AccountID})
+		c.val, c.ok, c.observed, c.account = val, true, now, who
+		accountPublished.Store(&accountPub{val: val, observed: now, account: who})
 	}
 	c.fetched = now
 	return c.aged(), c.ok
@@ -567,9 +615,16 @@ const observedFreshSkipSec = 10
 func readUsageWith(ctx context.Context) usage {
 	// The account this read is for is named once, before anything slow: the HTTP call and the
 	// stored copy both belong to it, whoever is signed in by the time they finish.
-	id := accountIdentity()
+	auth, authed := readCodexAuth()
+	id := ""
+	if authed {
+		id = auth.identity()
+	}
 	local := readUsage()
-	acct, ok := accountUsage(ctx)
+	acct, ok := usage{}, false
+	if authed {
+		acct, ok = accountUsageFor(ctx, auth)
+	}
 	return withStored(id, pickUsage(local, acct, ok))
 }
 
@@ -847,7 +902,7 @@ func LiftedEarly(source string, bookedAt, episodeAt time.Time) bool {
 	if !ok {
 		return false
 	}
-	u, ok := peekAccountUsage(auth.Tokens.AccountID)
+	u, ok := peekAccountUsage(auth.identity())
 	return ok && liftedEarlyFrom(u, source, bookedAt, episodeAt)
 }
 

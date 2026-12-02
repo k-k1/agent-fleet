@@ -42,7 +42,7 @@ func recordQuota(u msp.SubscriptionUsage) {
 	quotaSeen = &cp
 	quotaMu.Unlock()
 	if u.ObservedAtMs > 0 {
-		usagestore.Record("muse", accountIdentity(), time.UnixMilli(u.ObservedAtMs), u)
+		usagestore.RecordRecognising("muse", accountIdentity, time.UnixMilli(u.ObservedAtMs), u)
 	}
 }
 

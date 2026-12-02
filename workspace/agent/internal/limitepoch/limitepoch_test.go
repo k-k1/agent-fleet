@@ -137,3 +137,30 @@ func TestSerializeOrdersReadAndRecordTogether(t *testing.T) {
 		t.Fatalf("B's login moved: %v -> %v", seenB.Seen, cur.Seen)
 	}
 }
+
+// While runs its function only for the account the ledger holds, and holds the ledger while it
+// does: a recognition of another account waits for it, so nothing can be issued in between.
+func TestWhileIsOrderedAgainstRecognition(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	Current("w", "a", time.Now().Add(-time.Hour))
+	inside, release, recognised := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	ranCh := make(chan bool, 1)
+	go func() {
+		ranCh <- While("w", "a", time.Now(), func(Stamp) { close(inside); <-release })
+	}()
+	<-inside
+	go func() { Current("w", "b", time.Now()); close(recognised) }()
+	select {
+	case <-recognised:
+		t.Fatal("another account was recognised while the function held the ledger")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	<-recognised
+	if !<-ranCh {
+		t.Fatal("While did not run for the current account")
+	}
+	if While("w", "a", time.Now(), func(Stamp) { t.Fatal("ran for a replaced account") }) {
+		t.Fatal("While reported success for a replaced account")
+	}
+}

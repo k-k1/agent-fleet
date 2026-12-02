@@ -128,6 +128,11 @@ func save() {
 func Current(kind, identity string, now time.Time) (Stamp, bool) {
 	mu.Lock()
 	defer mu.Unlock()
+	return currentLocked(kind, identity, now)
+}
+
+// currentLocked is Current with mu held.
+func currentLocked(kind, identity string, now time.Time) (Stamp, bool) {
 	load()
 	if len(cur.Key) == 0 {
 		return Stamp{}, false
@@ -166,9 +171,15 @@ func Current(kind, identity string, now time.Time) (Stamp, bool) {
 // together (Serialize, limitwire.Capture); ok is false here for any other account.
 func Lookup(kind, identity string, now time.Time) (Stamp, bool) {
 	mu.Lock()
+	defer mu.Unlock()
+	return lookupLocked(kind, identity, now)
+}
+
+// lookupLocked is Lookup with mu held; recognising an account that is not known yet is part of
+// the same critical section, so no other account can be issued between the check and the issue.
+func lookupLocked(kind, identity string, now time.Time) (Stamp, bool) {
 	load()
 	if len(cur.Key) == 0 {
-		mu.Unlock()
 		return Stamp{}, false
 	}
 	e, known := cur.Kinds[kind]
@@ -177,14 +188,26 @@ func Lookup(kind, identity string, now time.Time) (Stamp, bool) {
 		m.Write([]byte(kind + "\x00" + identity))
 		id := hex.EncodeToString(m.Sum(nil))
 		if e.ID != id {
-			mu.Unlock()
 			return Stamp{}, false
 		}
-		mu.Unlock()
 		return Stamp{Epoch: id[:16], Since: e.Since, Seen: e.Seen}, true
 	}
-	mu.Unlock()
-	return Current(kind, identity, now)
+	return currentLocked(kind, identity, now)
+}
+
+// While is Lookup that also runs fn with the stamp while the ledger is held, so fn's effect is
+// ordered against every recognition: no other account can be issued between the check and fn.
+// fn runs only if identity is still kind's current account, and must not call this package.
+// It reports whether fn ran.
+func While(kind, identity string, now time.Time, fn func(Stamp)) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	st, ok := lookupLocked(kind, identity, now)
+	if !ok {
+		return false
+	}
+	fn(st)
+	return true
 }
 
 // Admit reports whether a reading observed at observedAt may be shown under the account first

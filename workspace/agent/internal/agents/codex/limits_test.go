@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitobs"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
@@ -127,6 +128,7 @@ func TestLimitReadingReportsRawObservations(t *testing.T) {
 	resetAccountCache(t)
 	resetObservedRateLimits()
 	t.Cleanup(resetObservedRateLimits)
+	t.Cleanup(resetObservedRateLimits)
 	writeCodexAuth(t, "a")
 	pastReset := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
 	SetObservedRateLimits(&RateLimitWindow{UsedPercent: 88, WindowMinutes: 300, ResetsAt: pastReset.Unix()}, nil, "plus")
@@ -151,6 +153,7 @@ func TestLimitReadingDoesNotWaitOnAnAccountFetch(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	resetAccountCache(t)
 	resetObservedRateLimits()
+	t.Cleanup(resetObservedRateLimits)
 	t.Cleanup(resetObservedRateLimits)
 	writeCodexAuth(t, "a")
 	release := make(chan struct{})
@@ -196,6 +199,7 @@ func TestSparsePushDoesNotRestampTheWindowItDidNotCarry(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	resetAccountCache(t)
 	resetObservedRateLimits()
+	t.Cleanup(resetObservedRateLimits)
 	writeCodexAuth(t, "a")
 	reset5, reset7 := time.Now().Add(2*time.Hour).Unix(), time.Now().Add(72*time.Hour).Unix()
 	SetObservedRateLimits(&RateLimitWindow{UsedPercent: 10, WindowMinutes: 300, ResetsAt: reset5},
@@ -237,6 +241,7 @@ func TestFetchFinishingAfterASwitchIsNotB(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	resetAccountCache(t)
 	resetObservedRateLimits()
+	t.Cleanup(resetObservedRateLimits)
 	writeCodexAuth(t, "a")
 	hold, release := make(chan struct{}), make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -268,5 +273,122 @@ func TestFetchFinishingAfterASwitchIsNotB(t *testing.T) {
 	var stored storedReading
 	if _, ok := usagestore.Load("codex", "b", &stored); ok {
 		t.Fatal("a's value was stored as b's fallback")
+	}
+}
+
+func writeCodexEmailAuth(t *testing.T, email string) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), ".codex")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"t","id_token":"` + jwt(`{"email":"`+email+`"}`) + `"}}`
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(auth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A login with no account id is told apart by the id_token's e-mail, and the fetch cache, the
+// post-fetch check and the stored fallback all use that one identity. A's response released after
+// B was recognised must not reach B's envelope, and nothing may be stored under B.
+func TestEmailOnlyLoginsAreToldApartAcrossAFetch(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resetAccountCache(t)
+	resetObservedRateLimits()
+	t.Cleanup(resetObservedRateLimits)
+	writeCodexEmailAuth(t, "a@example.com")
+	hold, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(hold)
+		<-release
+		_, _ = w.Write([]byte(`{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":77,"limit_window_seconds":18000,"reset_at":` +
+			strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10) + `}}}`))
+	}))
+	defer srv.Close()
+	old := accountUsageURL
+	accountUsageURL = srv.URL
+	t.Cleanup(func() { accountUsageURL = old })
+
+	limitwire.Capture("codex", LimitReading, time.Now) // a recognised
+	done := make(chan usage, 1)
+	go func() { done <- readUsageWith(context.Background()) }()
+	<-hold
+	writeCodexEmailAuth(t, "b@example.com")
+	cb, _ := limitwire.Capture("codex", LimitReading, time.Now)
+	close(release)
+	if u := <-done; u.OK {
+		t.Fatalf("a's response was served after b signed in: %+v", u)
+	}
+	if _, ok := peekAccountUsage("a@example.com"); ok {
+		t.Fatal("a's response was published")
+	}
+	cb2, _ := limitwire.Capture("codex", LimitReading, time.Now)
+	if len(cb2.Kind.Units) != 0 || cb2.Stamp.Epoch != cb.Stamp.Epoch {
+		t.Fatalf("b's envelope = %+v (stamp %+v then %+v)", cb2.Kind.Units, cb.Stamp, cb2.Stamp)
+	}
+	var stored storedReading
+	if _, ok := usagestore.Load("codex", "b@example.com", &stored); ok {
+		t.Fatal("a's value was stored under b")
+	}
+}
+
+// With no id and no e-mail nothing keys a result, so nothing is fetched.
+func TestNoIdentityFetchesNothing(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resetAccountCache(t)
+	dir := filepath.Join(os.Getenv("HOME"), ".codex")
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "auth.json"), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"t"}}`), 0o600)
+	if _, ok := accountUsage(context.Background()); ok {
+		t.Fatal("an unidentifiable login was fetched for")
+	}
+}
+
+// The chip response's legacy fields carry both windows: after a sparse push that refreshed B's 5h
+// only, the older 7d is A's. The response's stamp is judged by the oldest window it carries, so it
+// goes out unstamped (the CP then refuses to notify on it), while the envelope has B's 5h alone.
+func TestChipResponseIsNotStampedForAWindowAnotherLoginReported(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resetAccountCache(t)
+	resetObservedRateLimits()
+	t.Cleanup(resetObservedRateLimits)
+	down := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no", http.StatusBadGateway) }))
+	defer down.Close()
+	oldA := accountUsageURL
+	accountUsageURL = down.URL
+	// The reset-credits call goes to a fixed address: a fresh (empty) cache entry keeps the test off the network.
+	resetCreditsCache.Lock()
+	resetCreditsCache.fetched, resetCreditsCache.ok = time.Now(), false
+	resetCreditsCache.Unlock()
+	t.Cleanup(func() {
+		accountUsageURL = oldA
+		resetCreditsCache.Lock()
+		resetCreditsCache.fetched = time.Time{}
+		resetCreditsCache.Unlock()
+	})
+
+	writeCodexAuth(t, "a")
+	reset5, reset7 := time.Now().Add(2*time.Hour).Unix(), time.Now().Add(72*time.Hour).Unix()
+	SetObservedRateLimits(&RateLimitWindow{UsedPercent: 10, WindowMinutes: 300, ResetsAt: reset5},
+		&RateLimitWindow{UsedPercent: 20, WindowMinutes: 10080, ResetsAt: reset7}, "plus")
+	limitwire.Capture("codex", LimitReading, time.Now)
+	time.Sleep(20 * time.Millisecond)
+	writeCodexAuth(t, "b")
+	limitwire.Capture("codex", LimitReading, time.Now)
+	time.Sleep(20 * time.Millisecond)
+	SetObservedRateLimits(&RateLimitWindow{UsedPercent: 1, WindowMinutes: 300, ResetsAt: reset5 + 60}, nil, "")
+
+	rec := httptest.NewRecorder()
+	HandleUsage(rec, httptest.NewRequest(http.MethodGet, "/codex/usage", nil))
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, stamped := out["limitEpoch"]; stamped {
+		t.Fatalf("a response carrying a's 7d was stamped as b's: %v", out["limitEpoch"])
+	}
+	k := out["limits"].(map[string]any)["kinds"].(map[string]any)["codex"].(map[string]any)
+	if u, _ := k["units"].([]any); len(u) != 1 {
+		t.Fatalf("envelope units = %+v, want b's 5h alone", k["units"])
 	}
 }
