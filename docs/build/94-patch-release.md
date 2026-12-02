@@ -1,6 +1,6 @@
 ---
 audience: "the maintainer who cuts a release, and anyone who reads the vulnerability tracking issue"
-source_of_truth: ".github/workflows/image-vuln-scan.yml, deploy/local/vuln-scan-report.py, deploy/local/vuln-scan-issue.sh, .github/workflows/publish-dist.yml"
+source_of_truth: ".github/workflows/image-vuln-scan.yml, .github/workflows/release-gate.yml, deploy/release/vuln-accepted.tsv, deploy/local/vuln-scan-report.py, deploy/local/vuln-scan-issue.sh, .github/workflows/publish-dist.yml"
 ---
 
 # 94. Image vulnerability scan and the on-demand patch release
@@ -69,7 +69,65 @@ schedule itself has not been observed on GitHub at the time of writing; the scan
 run by hand against the published 0.40.0, including `govulncheck` on an arm64 `af-cp` and Trivy on
 the arm64 control-plane image.
 
-## 94.2 Patch release on demand
+## 94.2 Before publish: the release-gate scan (gate m)
+
+The post-publish scan above sees a missing fix only after the release ships. `release-gate.yml`
+(dispatched on the release-prep branch before every publish) scans the same images first: its
+`compose-gate` job builds the images the way `publish-dist` does (lean workspace, staged-guide
+control plane), and its last steps run Trivy on both images and `govulncheck -mode=binary` on
+`af-cp` and `workspace-agent` copied out of them. The scanners are the same pinned versions
+(`.github/actions/install-vuln-scanners`, shared by both workflows), and `vuln-scan-report.py`
+counts and assigns the remedy the same way.
+
+| Finding | Verdict | Fails the gate |
+|---|---|---|
+| on the accept list, `review_by` today or later | `accepted` | no |
+| on the accept list, `review_by` has passed | `expired` | **yes** |
+| not on the list, remedy `rebuild` (an unpinned Debian package) | `rebuild` | no |
+| not on the list, any other remedy | `new` | **yes** |
+
+Every row goes to the job summary as a table, blocking ones first (a summary past about 900 kB
+is cut there, since GitHub shows none over 1 MiB; the full one is `summary.md` in the run's
+`release-gate-vuln-scan` artifact), followed by the list rows that matched nothing (remove them once the finding is gone; the gate does not scan the native
+rootfs or arm64, so check the post-publish issue first). A scanner that did not run, a scanner
+file that is not its output, and a missing or malformed accept list fail the gate (exit 2),
+never pass it.
+
+Left out, and why: the native rootfs is built from the same `workspace/Dockerfile` with
+`BAKE_OPTIONAL_TOOLS=0`, which only leaves tools out, so its findings are a subset of the
+workspace image's; the arm64 halves are not built by this job. Both stay with the post-publish
+scan. `default-image-gate`'s baked image is not scanned either: its agent CLIs do not ship.
+
+**The accept list** is [`deploy/release/vuln-accepted.tsv`](../../deploy/release/vuln-accepted.tsv),
+tab-separated: `id`, `package`, `where`, `reason`, `issue`, `review_by`.
+
+- `id`: the scanner's id. A `govulncheck` finding can be accepted by its `GO-` id or any alias
+  (the summary's **Aliases** column), but by one row only: two rows that match the same finding
+  fail the gate (exit 2).
+- `package`: the package or Go module as the scanner names it (`stdlib`, `golang.org/x/crypto`, `tar`).
+- `where`: for a language package, the package's own path when Trivy reports one (an npm copy:
+  `usr/local/lib/node_modules/npm/node_modules/tar/package.json`, since every copy shares the target
+  `Node.js`) and the Trivy target otherwise (`usr/local/bin/gitleaks`); `os` for a Debian package; the
+  binary (`af-cp`, `workspace-agent`) for a `govulncheck` finding. A row accepts only that place, so
+  the same CVE turning up somewhere else is still new.
+- `reason`: why it ships anyway, in words a reviewer can check. `issue`: the tracking issue, `#N`.
+- `review_by`: `YYYY-MM-DD`. The row stops accepting the day after: the gate fails until someone
+  fixes the finding, or looks again and moves the date with a PR. Keep it weeks out, not a year.
+
+**To accept a finding**, open a one-line PR to the list. Take the row from `accept-rows.tsv` in the
+run's `release-gate-vuln-scan` artifact, not from the summary page: it holds each new finding's
+`id`, `package` and `where` exactly as the gate matches them (a rendered page can rewrite
+characters), followed by the placeholders `REASON`, `#ISSUE` and `YYYY-MM-DD`, which the list
+refuses until you replace them with a reason, the issue that tracks the fix and a review date.
+Then re-run the gate.
+Accept only what we cannot fix in this release (an upstream binary with no fixed release, a copy
+inside a vendor CLI); a `bump` we own is fixed through a normal PR instead.
+
+Tests: the `G` cases of `deploy/local/vuln-scan-report-test.sh` (accepted, new, expired, the
+`review_by` boundary, rebuild, two npm copies of one CVE, `accept-rows.tsv` rows round-tripping keys Markdown would rewrite, aliases,
+malformed lists and scanner JSON of the wrong shape), which also parse the committed list.
+
+## 94.3 Patch release on demand
 
 Use it when the issue has `rebuild` rows, and a normal release is not about to happen. It
 produces `0.x.y+1` from the **last release tag**, so unreleased work on `main` stays out.
