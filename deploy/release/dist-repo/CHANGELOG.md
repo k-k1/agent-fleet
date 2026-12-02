@@ -3,6 +3,10 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
+## [0.53.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.53.0) — 2026-12-02
+
+Claude Code sessions can now use skills served by MCP servers and Remote Control, because Agent Fleet no longer switches off Claude Code's feature-flag fetching by default. Settings gets a subscription limit history chart, the Active view can archive the stopped sessions of a worktree in one step, and Antigravity's quota handling and model pins follow its latest release.
+
 ## [0.52.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.52.0) — 2026-11-29
 
 Distributed MCP servers can ask members to confirm a tool call on a card in the Console, and tenant administrators can distribute Google Workspace from one preset. Auto-run gets a per-member limit and per-category headings in the Active view, pull request status stays current across the Console, and Antigravity sessions show what they ran.

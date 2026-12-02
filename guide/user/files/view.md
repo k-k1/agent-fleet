@@ -54,6 +54,7 @@ become links.
 |---|---|
 | An outside URL | Opens it in a new tab |
 | A path to a workspace file or folder (`[text](src/app.ts)` or `` `src/app.ts` ``) | Opens a file in the viewer and a folder in **Files** |
+| A path to an image file (`[figure](docs/flow.png)`) | Opens the image enlarged in the lightbox where the screen has one (a session's replies and the mirror). Ctrl/⌘-click, Shift-click, Alt-click, middle-click or the right-click menu open it as a file instead |
 | `$AF_WORK_DIR/…` in a session's reply | Opens that session's temporary work folder. Only what exists there becomes a link |
 | An issue number (`#956`, `owner/name#956`, a Jira key) | Opens the issue's details ([Start from an issue or a ticket](../sessions/from-issues.md#open-from-an-issue-number-in-the-conversation)) |
 | `http://127.0.0.1:<port>/…`, `http://localhost:…`, `http://0.0.0.0:…` | Opens that port of the workspace in the lightweight preview in a new tab (the subdomain when preview URLs are issued); Ctrl/⌘-click or middle-click opens the browser pane in a new Console tab instead, or the same preview in a browser tab where the pane is unavailable ([See a web app you started](../preview/browser-pane.md)) |

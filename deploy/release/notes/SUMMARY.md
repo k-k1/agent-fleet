@@ -13,6 +13,40 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.53.0](0.53.0.md) — 2026-12-02
+
+**CLI pins** — Claude Code 2.1.334 / OpenCode 2.4.3 / Copilot 1.0.118 / Antigravity 1.5.21 / Cursor 2026.12.01-2cce722 / Kiro 3.8.1 / rtk 1.3.0
+
+**New / Improved**
+
+- **[claude]** Sessions start without the telemetry gate variables, so MCP skills and Remote Control work; usage telemetry is on unless `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` (upgrade note) ([#5632](https://github.com/k-k1/agent-fleet/issues/5632))
+- **[usage]** Settings > Subscription usage charts each account's limit windows over time, with reset marks, nicknames and a forecast ([#5626](https://github.com/k-k1/agent-fleet/issues/5626), [#5662](https://github.com/k-k1/agent-fleet/issues/5662))
+- **[sessions]** Archive stopped sessions in worktrees from a repository heading or a session menu ([#5354](https://github.com/k-k1/agent-fleet/issues/5354))
+- **[spaces]** Delete a space from the Start screen's Place list; a child's space nests under its parent's ([#5120](https://github.com/k-k1/agent-fleet/issues/5120), [#5620](https://github.com/k-k1/agent-fleet/issues/5620))
+- **[aws]** Open console per SSO profile in the workspace bar popover ([#5569](https://github.com/k-k1/agent-fleet/issues/5569))
+- **[sessions]** Muse and Antigravity cards show the last answer, its model and age ([#5355](https://github.com/k-k1/agent-fleet/issues/5355))
+- **[mcp]** Operations MCP `create_session` takes `space` ([#5220](https://github.com/k-k1/agent-fleet/issues/5220))
+- **[agy]** Quota banners with an Error ID line or under a dismissable notice are recognised; pins moved off Gemini 3.8 Flash, with a fallback from retired pinned models ([#5379](https://github.com/k-k1/agent-fleet/issues/5379), [#5528](https://github.com/k-k1/agent-fleet/issues/5528), [#5572](https://github.com/k-k1/agent-fleet/issues/5572), [#5655](https://github.com/k-k1/agent-fleet/issues/5655), [#5663](https://github.com/k-k1/agent-fleet/issues/5663))
+- **[codex]** Default launch names the model and effort it inherits from Codex's configuration ([#4590](https://github.com/k-k1/agent-fleet/issues/4590))
+- **[mirror]** Plain click on a loopback link opens the lightweight preview; on an image path, the lightbox (file pane where there is none) ([#5524](https://github.com/k-k1/agent-fleet/issues/5524), [#5525](https://github.com/k-k1/agent-fleet/issues/5525))
+- **[mcp]** Google Workspace preset rows have confirmation cards on; cards drop argument descriptions and draw bold and code; egress warning hidden from members on distributed rows ([#5552](https://github.com/k-k1/agent-fleet/issues/5552), [#5554](https://github.com/k-k1/agent-fleet/issues/5554), [#5555](https://github.com/k-k1/agent-fleet/issues/5555))
+- **[work items]** Held PR links are read in rotation whether or not PR feedback is on ([#5053](https://github.com/k-k1/agent-fleet/issues/5053))
+- **[audit]** Search covers the whole log ([#5256](https://github.com/k-k1/agent-fleet/issues/5256))
+- **[workspace]** AWS CLI 2.43.1, Confluence CLI 2.31.4; Go 1.27.4 for every module and image ([#5136](https://github.com/k-k1/agent-fleet/issues/5136))
+
+**Fixed**
+
+- **[ecs-ec2]** A home left unmounted by an in-place slot reboot is mounted again ([#5255](https://github.com/k-k1/agent-fleet/issues/5255))
+- **[worktrees]** Delete no longer archives stopped sessions first; Clear finished runs offers every worktree that holds nothing unique and holds back unconfirmed ones; deleting a worktree of a repo without a working copy is refused ([#5606](https://github.com/k-k1/agent-fleet/issues/5606), [#5596](https://github.com/k-k1/agent-fleet/issues/5596), [#5566](https://github.com/k-k1/agent-fleet/issues/5566))
+- **[worktrees]** One parent rule for a worktree in the repository list and on session cards (`@` clones, outside main copies, bare repos) ([#5200](https://github.com/k-k1/agent-fleet/issues/5200), [#5229](https://github.com/k-k1/agent-fleet/issues/5229), [#5239](https://github.com/k-k1/agent-fleet/issues/5239), [#5562](https://github.com/k-k1/agent-fleet/issues/5562), [#5565](https://github.com/k-k1/agent-fleet/issues/5565), [#5568](https://github.com/k-k1/agent-fleet/issues/5568))
+- **[spaces]** Concurrent create guard, start folder confined to the space, rename keeps list position, home usage no longer double counts a linked `~/spaces` ([#5577](https://github.com/k-k1/agent-fleet/issues/5577), [#5108](https://github.com/k-k1/agent-fleet/issues/5108), [#5104](https://github.com/k-k1/agent-fleet/issues/5104), [#5242](https://github.com/k-k1/agent-fleet/issues/5242))
+- **[sessions]** Notices respect the composer; a lost Muse acknowledgement is reported as unconfirmed ([#5488](https://github.com/k-k1/agent-fleet/issues/5488), [#5025](https://github.com/k-k1/agent-fleet/issues/5025))
+- **[start flow]** Late launch no longer clears a newer draft, handoff stops on a scope switch, Start button wrap, touch padding ([#5243](https://github.com/k-k1/agent-fleet/issues/5243), [#5579](https://github.com/k-k1/agent-fleet/issues/5579), [#5254](https://github.com/k-k1/agent-fleet/issues/5254), [#5187](https://github.com/k-k1/agent-fleet/issues/5187), [#5196](https://github.com/k-k1/agent-fleet/issues/5196), [#5409](https://github.com/k-k1/agent-fleet/issues/5409))
+- **[console]** A settings read racing a save no longer overwrites newer settings; the existing-branch retry button is gated like Start ([#5157](https://github.com/k-k1/agent-fleet/issues/5157))
+- **[console]** Active folds ignore a stale list; Chrome autofill popup suppressed ([#5161](https://github.com/k-k1/agent-fleet/issues/5161), [#5123](https://github.com/k-k1/agent-fleet/issues/5123))
+- **[opencode]** A custom-endpoint-only serve respects a late "off" ([#4980](https://github.com/k-k1/agent-fleet/issues/4980))
+- **[security]** Secret names split from `=` by a newline are scrubbed; queue file path quoted ([#4989](https://github.com/k-k1/agent-fleet/issues/4989), [#5014](https://github.com/k-k1/agent-fleet/issues/5014))
+
 ## [0.52.0](0.52.0.md) — 2026-11-29
 
 **CLI pins** — Copilot 1.0.117 / Antigravity 1.5.20
