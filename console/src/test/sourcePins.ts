@@ -131,6 +131,34 @@ const CLIENT = /core\/api\/client(?:\.ts)?$/;
 const RAW_NAMES = new Set(["api", "apiJSON"]);
 
 /**
+ * True when the `typeof` at `t[k]` starts an expression, where `typeof import(…)` still loads the
+ * module. Only positions that are certainly values count (statement start, `return`, `(`, and the
+ * right side of an `=` that is not a `type X =` alias); anything else is read as a type, which
+ * keeps the exemption the pins had before.
+ */
+function typeofIsValue(t: Token[], k: number): boolean {
+  const prev = t[k - 1];
+  if (!prev) return true;
+  if (prev.k === "id") return prev.v === "return";
+  if (prev.k !== "p") return false;
+  if (prev.v === ";" || prev.v === "{" || prev.v === "}" || prev.v === "(") return true;
+  if (prev.v !== "=") return false;
+  // `=>` and `==` / `===` are other tokens ending in `=`/`>`; only a lone `=` is an assignment or alias.
+  const before = t[k - 2];
+  if (before?.k === "p" && "=!<>".includes(before.v)) return false;
+  // Walk back to the start of the statement: a `type` keyword there makes this an alias.
+  for (let j = k - 2; j >= 0; j--) {
+    const x = t[j];
+    if (x.k === "p" && (x.v === ";" || x.v === "{" || x.v === "}")) return true;
+    if (x.k === "id" && x.v === "type") {
+      const b = t[j - 1];
+      if (!b || (b.k === "p" && (b.v === ";" || b.v === "{" || b.v === "}")) || (b.k === "id" && (b.v === "export" || b.v === "declare"))) return false;
+    }
+  }
+  return true;
+}
+
+/**
  * True when the source reaches the raw client's `api` / `apiJSON` by a static import or re-export
  * (named, aliased or namespace) or a dynamic `import()` / `require()`. Type-only imports do not
  * count; module specifiers inside strings, templates and comments are not code.
@@ -145,9 +173,9 @@ export function importsRawClient(src: string): boolean {
     if (head.k !== "id") continue;
 
     if (head.v === "require" || head.v === "import") {
-      // `typeof import("…")` is a type reference (`typeof require(…)` still loads) and `obj.require(…)` is someone else's method:
-      // neither loads the module.
-      const notLoad = isP(t[i - 1], ".") || (head.v === "import" && isId(t[i - 1], "typeof"));
+      // `typeof import("…")` in a type position is a type reference (`typeof require(…)` still loads) and
+      // `obj.require(…)` is someone else's method: neither loads the module.
+      const notLoad = isP(t[i - 1], ".") || (head.v === "import" && isId(t[i - 1], "typeof") && !typeofIsValue(t, i - 1));
       if (!notLoad && isP(t[i + 1], "(") && t[i + 2]?.k === "s" && CLIENT.test(t[i + 2].v)) return true;
     }
     if (head.v !== "import" && head.v !== "export") continue;

@@ -37,6 +37,16 @@ describe("importsRawClient", () => {
     ["const m = await import(`../../../core/api/${x}.ts`);", false],
     // A type reference or someone else's require() loads nothing.
     [`type Client = typeof import(${C});`, false],
+    [`export type Client = typeof import(${C});`, false],
+    [`let c: typeof import(${C});`, false],
+    [`function f(c: typeof import(${C})) {}`, false],
+    [`type M = Partial<typeof import(${C})>;`, false],
+    // In a value position `typeof import()` still loads the module.
+    [`const x = typeof import(${C});`, true],
+    [`const x = 1;\ntypeof import(${C});`, true],
+    [`function f() { return typeof import(${C}); }`, true],
+    [`log(typeof import(${C}));`, true],
+    [`type T = 1; const x = typeof import(${C});`, true],
     [`custom.require(${C});`, false],
     [`const x = typeof require(${C});`, true],
     // A division after a number is not a regex.
