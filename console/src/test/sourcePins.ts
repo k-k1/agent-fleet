@@ -137,13 +137,16 @@ const RAW_NAMES = new Set(["api", "apiJSON"]);
  * True when the parser finds a dynamic `import("…client")` call anywhere, including the operand of
  * `typeof` (`typeof import(…)` in an expression loads the module; in a type position the same text
  * is an import type, a different node, and loads nothing). The lexer cannot tell the two apart.
- * Parsed as both TS and TSX: `<T>x` is an assertion in one and a JSX tag in the other, and either
- * reading may hide a later call.
+ * Parsed as both TS and TSX, because `<T>x` is an assertion in one and a JSX tag in the other;
+ * only an error-free parse is searched.
  */
 function loadsByDynamicImport(src: string): boolean {
   const unwrap = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) ? unwrap(e.expression) : e);
-  for (const kind of [ts.ScriptKind.TS, ts.ScriptKind.TSX]) {
-    const sf = ts.createSourceFile("pin.ts", src, ts.ScriptTarget.Latest, true, kind);
+  const parses = [ts.ScriptKind.TS, ts.ScriptKind.TSX].map((kind) => ts.createSourceFile("pin.ts", src, ts.ScriptTarget.Latest, true, kind));
+  // A parse that hit a syntax error recovers into a misleading tree (JSX text read as code, or the
+  // reverse), so trust the error-free ones; when neither is clean, search both.
+  const clean = parses.filter((sf) => (sf as unknown as { parseDiagnostics: unknown[] }).parseDiagnostics.length === 0);
+  for (const sf of clean.length > 0 ? clean : parses) {
     let found = false;
     const visit = (node: ts.Node): void => {
       if (found) return;

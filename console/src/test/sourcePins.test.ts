@@ -59,6 +59,8 @@ describe("importsRawClient", () => {
     [`const x = typeof import((${C}));`, true],
     [`const n = <number>1;\nconst x = typeof import(${C});`, true],
     [`const n = <number>1;\nconst m = await import(${C});`, true],
+    [`const sample = <code>typeof import(${C})</code>;`, false],
+    [`const el = <div>{typeof import(${C})}</div>;`, true],
     [`type A = (typeof import(${C}))["api"];`, false],
     [`log(typeof import(${C}));`, true],
     [`type T = 1; const x = typeof import(${C});`, true],
