@@ -137,12 +137,15 @@ const RAW_NAMES = new Set(["api", "apiJSON"]);
  * True when the parser finds a dynamic `import("…client")` call anywhere, including the operand of
  * `typeof` (`typeof import(…)` in an expression loads the module; in a type position the same text
  * is an import type, a different node, and loads nothing). The lexer cannot tell the two apart.
- * Parsed as both TS and TSX, because `<T>x` is an assertion in one and a JSX tag in the other;
+ * Parsed per the file name's extension; with no name, as both TS and TSX, because `<T>x` is an assertion in one and a JSX tag in the other;
  * only an error-free parse is searched.
  */
-function loadsByDynamicImport(src: string): boolean {
+function loadsByDynamicImport(src: string, fileName?: string): boolean {
   const unwrap = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) ? unwrap(e.expression) : e);
-  const parses = [ts.ScriptKind.TS, ts.ScriptKind.TSX].map((kind) => ts.createSourceFile("pin.ts", src, ts.ScriptTarget.Latest, true, kind));
+  // The extension, when known, picks the grammar: `.tsx` text such as `<code>…</code>; // note`
+  // parses cleanly as TS too (a regex and a division), so the diagnostics cannot tell them apart.
+  const kinds = fileName && /\.tsx$/.test(fileName) ? [ts.ScriptKind.TSX] : fileName && /\.ts$/.test(fileName) ? [ts.ScriptKind.TS] : [ts.ScriptKind.TS, ts.ScriptKind.TSX];
+  const parses = kinds.map((kind) => ts.createSourceFile("pin.ts", src, ts.ScriptTarget.Latest, true, kind));
   // A parse that hit a syntax error recovers into a misleading tree (JSX text read as code, or the
   // reverse), so trust the error-free ones; when neither is clean, search both.
   const clean = parses.filter((sf) => (sf as unknown as { parseDiagnostics: unknown[] }).parseDiagnostics.length === 0);
@@ -167,8 +170,8 @@ function loadsByDynamicImport(src: string): boolean {
  * (named, aliased or namespace) or a dynamic `import()` / `require()`. Type-only imports do not
  * count; module specifiers inside strings, templates and comments are not code.
  */
-export function importsRawClient(src: string): boolean {
-  if (loadsByDynamicImport(src)) return true;
+export function importsRawClient(src: string, fileName?: string): boolean {
+  if (loadsByDynamicImport(src, fileName)) return true;
   const t = lex(src).tokens;
   const isP = (x: Token | undefined, v: string) => x?.k === "p" && x.v === v;
   const isId = (x: Token | undefined, v: string) => x?.k === "id" && x.v === v;

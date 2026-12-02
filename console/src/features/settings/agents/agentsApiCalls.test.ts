@@ -14,7 +14,7 @@ describe("agents typed API layer", () => {
     const files = readdirSync(dir).filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f) && f !== "agentsApi.ts");
     expect(files.length).toBeGreaterThan(3);
     const offenders = files.filter((f) =>
-      importsRawClient(read(f)),
+      importsRawClient(read(f), f),
     );
     expect(offenders).toEqual([]);
   });

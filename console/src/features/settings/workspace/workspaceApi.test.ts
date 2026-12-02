@@ -14,7 +14,7 @@ describe("workspace typed API layer", () => {
     const files = readdirSync(dir).filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f) && f !== "workspaceApi.ts" && f !== "backupApi.ts" && f !== "ssmApi.ts");
     expect(files.length).toBeGreaterThan(20);
     const offenders = files.filter((f) =>
-      importsRawClient(read(f)),
+      importsRawClient(read(f), f),
     );
     expect(offenders).toEqual([]);
   });

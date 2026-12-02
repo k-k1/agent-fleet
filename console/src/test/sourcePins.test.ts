@@ -95,4 +95,13 @@ describe("codeOnly / hasCodeLiteral", () => {
     expect(codeOnly('const u = "http://x"; // tail')).toContain("http://x");
     expect(codeOnly('const u = "http://x"; // tail')).not.toContain("tail");
   });
+
+  // The extension picks the grammar: the same text is JSX display text in .tsx and code in .ts.
+  it.each([
+    [`const sample = <code>typeof import(${C})</code>; // example`, "a.tsx", false],
+    [`const el = <div>{typeof import(${C})}</div>; // example`, "a.tsx", true],
+    [`const n = <number>1;\nconst x = typeof import(${C});`, "a.ts", true],
+  ])("%s as %s", (src, name, want) => {
+    expect(importsRawClient(src, name)).toBe(want);
+  });
 });
