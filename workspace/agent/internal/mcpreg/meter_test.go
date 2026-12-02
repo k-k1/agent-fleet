@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -284,8 +285,11 @@ func TestMeterFailedWriteMarksTheDefinitionPartial(t *testing.T) {
 func TestMeterUnclassifiableIsCountedAndPartial(t *testing.T) {
 	withMeterHome(t, at("2027-01-10", "08:00"))
 	m := startMeter()
-	m.unclassifiable("d1", OriginTenant)
-	if dd := diskDef(t, "2027-01-10", "d1"); dd.Unclassifiable != 1 || !dd.Partial || dd.Sent != 0 {
+	r, _, _ := m.reserve("d1", OriginTenant, resvUnclassifiable)
+	m.settleUnclassifiable(r, true)
+	r, _, _ = m.reserve("d1", OriginTenant, resvUnclassifiable)
+	m.settleUnclassifiable(r, false) // never had a connection
+	if dd := diskDef(t, "2027-01-10", "d1"); dd.Unclassifiable != 1 || !dd.Partial || dd.Sent != 0 || len(dd.Open) != 0 {
 		t.Fatalf("counters %+v", dd)
 	}
 }
@@ -980,5 +984,194 @@ func TestMeterOpensOneStoreAtATime(t *testing.T) {
 	}
 	if d := diskDay(t, "2027-01-10"); len(d.Runs) != 4 {
 		t.Fatalf("every store recovered after the one before it closed: %+v", d.Runs)
+	}
+}
+
+// --- review round 3 ----------------------------------------------------------------------------
+
+func TestMeterMakesTheDirectoryWhenALaterWriteCan(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	parent := filepath.Dir(meterDir())
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+	m := startMeter() // the directory cannot be made now
+	if _, err := os.Stat(meterDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("precondition: %v", err)
+	}
+	r := reserve(t, m, "d1", OriginUser)
+	m.settle(r, true, false)
+	if err := os.Chmod(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.stop()
+	d := diskDay(t, "2027-01-10")
+	if dd := d.Defs["d1"]; dd == nil || dd.Sent != 1 || len(d.Runs) != 1 || !d.Runs[0].Ended {
+		t.Fatalf("what was metered in memory is written once the directory can be made: %+v", d)
+	}
+	if st, err := m.readState(); err != nil || st.Open != "2027-01-10" {
+		t.Fatalf("state.json is written too: %+v %v", st, err)
+	}
+	if err := os.RemoveAll(meterDir()); err != nil {
+		t.Fatal(err)
+	}
+	m2 := startMeter()
+	if err := os.RemoveAll(meterDir()); err != nil { // gone after state.json was written
+		t.Fatal(err)
+	}
+	r = reserve(t, m2, "d1", OriginUser)
+	m2.settle(r, true, false)
+	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 {
+		t.Fatalf("a record is written into a directory made again: %+v", dd)
+	}
+}
+
+func TestMeterKeepsCompleteDatesItCannotList(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-09", "08:00"))
+	startMeter().stop()
+	clock.set(at("2027-01-10", "08:00"))
+	m := startMeter()
+	r := reserve(t, m, "d1", OriginUser)
+	m.settle(r, true, false)
+	m.stop()
+	if diskDay(t, "2027-01-10").PartialAll {
+		t.Fatal("precondition: the 10th is complete")
+	}
+	if err := os.Chmod(meterDir(), 0o300); err != nil { // writable and searchable, not listable
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(meterDir(), 0o700) })
+	startMeter().stop()
+	if err := os.Chmod(meterDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if d := diskDay(t, "2027-01-10"); d.PartialAll || d.Defs["d1"].Sent != 1 {
+		t.Fatalf("a record that could not be listed but could be read is not lost: %+v", d)
+	}
+}
+
+func TestMeterIgnoresDatesThatAreNotOnTheCalendar(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	startMeter().stop()
+	if err := os.WriteFile(filepath.Join(meterDir(), "state.json"), []byte(`{"open":"2027-13-45","dates":["2027-13-45","2027-01-10"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(meterDir(), "2027-02-30.json"), []byte(`{"date":"2027-02-30"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := startMeter()
+	if m.open != "2027-01-10" {
+		t.Fatalf("the open date moved to %s", m.open)
+	}
+	if d := diskDay(t, "2027-01-10"); len(d.Runs) != 2 {
+		t.Fatalf("the second run meters under the real date: %+v", d.Runs)
+	}
+	if st, err := m.readState(); err != nil || st.Open != "2027-01-10" {
+		t.Fatalf("state.json is rewritten from the records: %+v %v", st, err)
+	}
+}
+
+func TestRelaySupersededRelayRefusesUnclassifiablePOSTs(t *testing.T) {
+	up := newUpstream(t, okFor("tok-initial"))
+	a := newRelayEnv(t, up)
+	stopB, err := StartRelay()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stopB)
+	resp := a.do(http.MethodPost, relayPath(), strings.NewReader(`[`+toolCallBody(1, "x")+`]`), nil)
+	readAll(t, resp)
+	if resp.StatusCode != http.StatusServiceUnavailable || up.count() != 0 {
+		t.Fatalf("the superseded relay sent a POST it cannot meter: status %d, upstream %d", resp.StatusCode, up.count())
+	}
+}
+
+func TestRelaySupersededWhileConnectingLeavesItsCallsToTheNextStore(t *testing.T) {
+	up := newUpstream(t, okFor("tok-initial"))
+	a := newRelayEnv(t, up)
+	old := relayHTTP
+	t.Cleanup(func() { relayHTTP = old })
+	release, dialing := make(chan struct{}), make(chan struct{}, 2)
+	tr := relayTransport()
+	var d net.Dialer
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialing <- struct{}{}
+		<-release
+		return d.DialContext(ctx, network, addr)
+	}
+	relayHTTP = &http.Client{Transport: tr, CheckRedirect: old.CheckRedirect}
+	var wg sync.WaitGroup
+	for _, body := range []string{toolCallBody(1, "x"), `[` + toolCallBody(2, "x") + `]`} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			readAll(t, a.do(http.MethodPost, relayPath(), strings.NewReader(body), nil))
+		}()
+	}
+	<-dialing
+	<-dialing
+	stopB, err := StartRelay() // seals A's store while both wait for their connection
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stopB)
+	close(release)
+	wg.Wait()
+	if dd := relayMeterDef(t); dd.Sent != 1 || dd.Assumed != 1 || dd.Unclassifiable != 1 || !dd.Partial || len(dd.Open) != 0 {
+		t.Fatalf("what A had in flight is counted by B's recovery: %+v", dd)
+	}
+}
+
+func TestRelayPublishesOnlyAMeteringRelay(t *testing.T) {
+	up := newUpstream(t, okFor("tok-initial"))
+	newRelayEnv(t, up)
+	hold, entered := make(chan struct{}), make(chan struct{})
+	var first atomic.Bool // not a sync.Once: its Do would hold B too
+	relayBeforePublish = func() {
+		if first.CompareAndSwap(false, true) {
+			close(entered)
+			<-hold
+		}
+	}
+	t.Cleanup(func() { relayBeforePublish = nil })
+	aDone, bDone := make(chan func()), make(chan func())
+	start := func(done chan func()) {
+		stop, err := StartRelay()
+		if err != nil {
+			t.Error(err)
+		}
+		done <- stop
+	}
+	go start(aDone)
+	<-entered // A has opened its store and not published yet
+	go start(bDone)
+	var stopB func()
+	select {
+	case stopB = <-bDone: // B finished first: only possible if it did not wait for A
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(hold)
+	stopA := <-aDone
+	if stopB == nil {
+		stopB = <-bDone
+	}
+	t.Cleanup(func() { stopA(); stopB() })
+	base, key, ok := relayEndpoint()
+	if !ok {
+		t.Fatal("no endpoint")
+	}
+	req, _ := http.NewRequest(http.MethodPost, base+relayTestID, strings.NewReader(toolCallBody(1, "x")))
+	req.Header.Set(RelayKeyHeader, key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readAll(t, resp)
+	if resp.StatusCode != http.StatusOK || up.count() != 1 {
+		t.Fatalf("the published endpoint refuses tool calls: status %d, upstream %d", resp.StatusCode, up.count())
 	}
 }

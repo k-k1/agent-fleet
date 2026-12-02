@@ -53,8 +53,8 @@ var (
 	relayTooSlow  = &relayProblem{http.StatusGatewayTimeout, "the MCP server could not be reached in time"}
 )
 
-// firstAttempt prepares the first attempt: for a tool call it takes the reservation, records it as
-// writing, and bounds the time until the transport has the request. It returns the context to
+// firstAttempt prepares the first attempt: it takes and persists the reservation, and for a tool
+// call bounds the time until the transport has the request. It returns the context to
 // send with and what to call with the attempt's outcome (nil when there is nothing to settle). A
 // problem means the call is not sent: the relay is stopping, or the deadline passed while the
 // reservation was being persisted. Any attempt after the first gets ctx back unchanged.
@@ -69,17 +69,25 @@ func (c *meterCall) firstAttempt(ctx context.Context) (context.Context, func(*ht
 	}
 	trace := &httptrace.ClientTrace{
 		// No byte of the request reaches the wire before a connection is had, through a proxy too.
-		// Counting an unclassifiable POST here may count one whose body the server then declined:
-		// that only leans towards partial.
-		GotConn: func(httptrace.GotConnInfo) {
-			c.gotConn.Store(true)
-			if c.unclassifiable {
-				c.counted.Do(func() { m.unclassifiable(c.def, c.origin) })
-			}
-		},
+		GotConn: func(httptrace.GotConnInfo) { c.gotConn.Store(true) },
 	}
-	if !c.toolCall {
-		return httptrace.WithClientTrace(ctx, trace), nil, nil
+	if c.unclassifiable {
+		// Reserved before it is sent, like a tool call, so a relay superseded in between leaves it
+		// to the next store's recovery instead of sending it uncounted. Counting it on the
+		// connection may count one whose body the server then declined: that only leans towards
+		// partial.
+		resv, _, ok := m.reserve(c.def, c.origin, resvUnclassifiable)
+		if !ok {
+			return ctx, nil, relayStopping
+		}
+		trace.GotConn = func(httptrace.GotConnInfo) {
+			c.gotConn.Store(true)
+			c.counted.Do(func() { m.settleUnclassifiable(resv, true) })
+		}
+		done := func(*http.Response, error) {
+			c.counted.Do(func() { m.settleUnclassifiable(resv, false) })
+		}
+		return httptrace.WithClientTrace(ctx, trace), done, nil
 	}
 	resv, taken, ok := m.reserveWriting(c.def, c.origin)
 	if !ok {

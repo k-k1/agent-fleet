@@ -162,34 +162,51 @@ func StartRelay() (stop func(), err error) {
 		}
 	}
 	cfg.Port = ln.Addr().(*net.TCPAddr).Port
+	// Saving, opening the counter and publishing are one step: a relay started alongside cannot
+	// supersede this one's store between them, so what is published always meters.
+	meterLife.Lock()
 	if err := saveRelayConfig(cfg); err != nil {
+		meterLife.Unlock()
 		_ = ln.Close()
 		return nil, err
 	}
 	// The counter is open before the first request is served (ADR 0149 decision 2), and belongs
 	// to this listener: its stop closes this store, not whichever is current then.
-	meter := openMeter()
+	meter := openMeterLocked()
 	srv := &http.Server{
 		Handler:           relayHandler(cfg.Key, meter),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
+	if relayBeforePublish != nil {
+		relayBeforePublish()
+	}
 	relay.mu.Lock()
 	relay.key, relay.port = cfg.Key, cfg.Port
 	relay.mu.Unlock()
+	meterLife.Unlock()
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("mcp relay: %v", err)
 		}
 	}()
 	return func() {
+		meterLife.Lock()
+		defer meterLife.Unlock()
 		relay.mu.Lock()
-		relay.key, relay.port = "", 0
+		if relay.port == cfg.Port {
+			// A relay that superseded this one keeps its endpoint.
+			relay.key, relay.port = "", 0
+		}
 		relay.mu.Unlock()
 		_ = srv.Close()
 		_ = ln.Close() // Serve may not have registered it yet; the port is free when stop returns
-		closeMeter(meter)
+		meter.close()
 	}, nil
 }
+
+// relayBeforePublish, when set, runs between opening a relay's counter and publishing it; a test
+// holds a start there.
+var relayBeforePublish func()
 
 // relayDef is how an OAuth definition is spelled in a CLI's config: the relay URL and the key
 // header, nothing of the real server. ok is false when the definition may not be written now:
