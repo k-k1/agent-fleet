@@ -8,6 +8,7 @@ import {
   noteRepoOf,
   repoInSet,
   folderInSet,
+  folderNameOf,
   repoAtTarget,
   sessionInSet,
   convInSet,
@@ -271,5 +272,27 @@ describe("a schedule target's spelling and a same-named directory elsewhere", ()
     expect(scheduleInSet(prefix, { id: "x", repo: "/home/dev/elsewhere/app@topic" }, ctx)).toBe(true);
     // with no list the real worktree's own name still counts
     expect(scheduleInSet(own, { id: "x", repo: "/home/dev/repos/app@topic" }, { repoOfFolder: () => undefined })).toBe(true);
+  });
+});
+
+describe("a launch target without an '@' in its folder name, and a target ending in '/.'", () => {
+  const repos = [{ name: "topic", path: "/home/dev/repos/topic", worktree: true }];
+  const ctx = { repoOfFolder: (f: string, t?: string) => repoAtTarget(repos, f, t) };
+  const own = set({ repos: ["topic"] });
+
+  it("takes the folder name from the cleaned path", () => {
+    expect(folderNameOf("/home/dev/repos/topic/.")).toBe("topic");
+    expect(folderNameOf("/home/dev/repos/topic/./")).toBe("topic");
+    expect(folderNameOf("repos/./topic")).toBe("topic");
+    expect(scheduleInSet(own, { id: "x", repo: "/home/dev/repos/topic/." }, ctx)).toBe(true);
+  });
+
+  it("does not make a same-named directory elsewhere a member through the prefix guess", () => {
+    // folderBase("topic") is "topic", so the guess named the very set entry the row is judged by
+    expect(scheduleInSet(own, { id: "x", repo: "/home/dev/repos/topic" }, ctx)).toBe(true);
+    expect(scheduleInSet(own, { id: "x", repo: "/home/dev/elsewhere/topic" }, ctx)).toBe(false);
+    expect(folderInSet(own, "topic", () => null)).toBe(false);
+    // a folder with a real "<base>@" prefix keeps the guess
+    expect(folderInSet(set({ repos: ["app"] }), "app@topic", () => null)).toBe(true);
   });
 });

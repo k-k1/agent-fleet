@@ -117,15 +117,15 @@ describe("waitingScheduledCount with a schedule shown in the Sessions view", () 
     ];
     expect(waitingScheduledCount(stopped, null, [], new Set(["s1"]))).toBe(1);
   });
-  it("keeps a child on the Schedules icon when the working set places it differently on the Sessions side", () => {
-    // Sessions' badge places by folder name (sessionInSet); the set holds the base repo only, so the
-    // custom-named worktree is not counted there and must stay counted here.
-    const set = { id: "w", name: "w", repos: ["app"], convs: [], sessions: [] } as never;
+  it("counts a custom-named worktree child on the Sessions icon only, as the Activity bar places it", () => {
+    // The Activity bar places a session by the working-copy list (sessionInWorkingSet): "review" is
+    // listed under "app", so the Sessions icon counts the child and this one must not.
+    const set = { id: "w", name: "w", repos: ["app"], convs: [], sessions: [], schedules: [] } as never;
     const repos = [{ name: "app" }, { name: "review", worktree: true, parent: "app" }] as never;
     const custom = [
       sess("cron", { origin: "schedule", scheduleId: "s1", repo: "review", state: "working" }),
       sess("kid", { origin: "session", originSession: "cron", worktree: true, repo: "review", state: "question" }),
     ];
-    expect(waitingScheduledCount(custom, set, repos, new Set(["s1"]))).toBe(1);
+    expect(waitingScheduledCount(custom, set, repos, new Set(["s1"]))).toBe(0);
   });
 });

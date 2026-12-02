@@ -545,6 +545,8 @@ export const mirror: Record<keyof typeof jaMirror, string> = {
   "send.comment_label": "Comment (instructions)",
   "send.ph_file": "e.g. Translate to Japanese and save as <name>.ja.md. It's long, so split it up. (Ctrl+Enter to send)",
   "send.ph_selection": "e.g. Pick up the pace in this scene. / Fix the boundary conditions of this function. (Ctrl+Enter to send)",
+  "send.repo_label": "Repository (when adding to the queue)",
+  "send.repo_hint": "This file's working copy names no base repository, so the note is filed under Common unless you pick one.",
   "send.category_label": "Category (when adding to the queue; optional)",
   "send.category_ph": "e.g. frontend / api (grouping in the memo queue)",
   "send.preview_label": "Preview ({loc})",

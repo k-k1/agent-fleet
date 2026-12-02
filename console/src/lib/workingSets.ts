@@ -88,7 +88,7 @@ export function folderBase(folder: string): string {
  * given, so the two only meet after this reduction — the same tail-segment step
  * sessionFolder does for a session's dir. */
 export function folderNameOf(pathOrName: string): string {
-  return pathOrName.split("/").filter(Boolean).pop() || "";
+  return pathOrName.split("/").filter((x) => x && x !== ".").pop() || "";
 }
 
 /** The folder name a working copy belongs to a set by: a base clone by its own
@@ -119,7 +119,8 @@ export function folderInSet(
   repoOf?: (folder: string) => Pick<Repo, "name" | "worktree" | "parent"> | undefined | null,
 ): boolean {
   const repo = repoOf?.(folder);
-  if (repo === null) return set.repos.includes(folderBase(folder));
+  // The folder's own name is the row's: for a directory that is not the row, it names no member.
+  if (repo === null) return folderBase(folder) !== folder && set.repos.includes(folderBase(folder));
   return repo ? repoInSet(set, repo) : set.repos.includes(folder) || set.repos.includes(folderBase(folder));
 }
 
