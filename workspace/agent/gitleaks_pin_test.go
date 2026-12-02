@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -166,49 +167,95 @@ func gitleaksbuildStage(t *testing.T) string {
 	return stage
 }
 
-// The commit pin is what keeps a moved tag out of the image (the stage builds from source, so
-// there is no release checksum to compare), so the check is run for real: the line is taken from
-// the Dockerfile itself and pointed at a scratch repository. A matching commit passes; any other
-// must fail the build.
-func TestGitleaksCommitPinStep(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skipf("git unavailable: %v", err)
-	}
-	var step string
+// gitleaksbuildRun returns the stage's build `RUN` as the shell receives it: the instruction
+// after `RUN`, with its backslash line continuations joined.
+func gitleaksbuildRun(t *testing.T) string {
+	t.Helper()
+	var cmd []string
+	in := false
 	for _, line := range strings.Split(gitleaksbuildStage(t), "\n") {
-		if strings.Contains(line, "git rev-parse HEAD") && strings.Contains(line, "GITLEAKS_COMMIT") {
-			step = strings.TrimSuffix(strings.TrimSpace(line), "; \\")
+		if !in {
+			rest, ok := strings.CutPrefix(line, "RUN ")
+			if !ok {
+				continue
+			}
+			line, in = rest, true
 		}
-	}
-	if step == "" {
-		t.Fatal("no `git rev-parse HEAD` check against GITLEAKS_COMMIT in the gitleaksbuild stage")
-	}
-	dir := t.TempDir()
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
-		b, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, b)
+		if body, cont := strings.CutSuffix(line, "\\"); cont {
+			cmd = append(cmd, strings.TrimSpace(body))
+			continue
 		}
-		return strings.TrimSpace(string(b))
+		cmd = append(cmd, strings.TrimSpace(line))
+		break
 	}
-	git("init", "-q")
-	git("commit", "-q", "--allow-empty", "-m", "x")
-	head := git("rev-parse", "HEAD")
-	run := func(commit string) error {
-		script := fmt.Sprintf("set -eux; cd %q; GITLEAKS_COMMIT=%q; %s", dir, commit, step)
-		if b, err := exec.Command("bash", "-c", script).CombinedOutput(); err != nil {
-			t.Logf("output: %s", b)
-			return err
-		}
-		return nil
+	if len(cmd) == 0 {
+		t.Fatal("no RUN instruction in the gitleaksbuild stage")
 	}
-	if err := run(head); err != nil {
-		t.Errorf("the commit pin step failed on the pinned commit: %v", err)
+	return strings.Join(cmd, " ")
+}
+
+// The commit pin is what keeps a moved tag out of the image (the stage builds from source, so
+// there is no release checksum to compare), so the build step is run for real: the whole RUN
+// from the Dockerfile, under `sh -c` as Docker runs it, with `git` and `go` replaced by stubs
+// that record what they were asked to do. On the pinned commit it must reach `go build`; on any
+// other commit it must exit non-zero before the first `go` call. A clone that fails twice and
+// then succeeds must still build (the retry), and one that never succeeds must fail.
+func TestGitleaksBuildStepPins(t *testing.T) {
+	run := gitleaksbuildRun(t)
+	const pinned = "83d9cd684c87d95d656c1458ef04895a7f1cbd8e"
+	cases := []struct {
+		name       string
+		head       string
+		cloneFails int
+		wantOK     bool
+		wantBuild  bool
+	}{
+		{"pinned commit builds", pinned, 0, true, true},
+		{"moved tag fails before any go call", strings.Repeat("0", 40), 0, false, false},
+		{"clone retried after transient failures", pinned, 2, true, true},
+		{"clone that never succeeds fails", pinned, 99, false, false},
 	}
-	if err := run(strings.Repeat("0", 40)); err == nil {
-		t.Error("the commit pin step passed on a different commit; it must fail")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			bin := t.TempDir()
+			work := t.TempDir()
+			log := filepath.Join(work, "calls.log")
+			count := filepath.Join(work, "clone.count")
+			write := func(name, body string) {
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("git", `echo "git $*" >> "$LOG"
+case "$1" in
+clone)
+  n=$(cat "$COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$COUNT"
+  [ "$n" -gt "$CLONE_FAILS" ] || exit 128 ;;
+rev-parse) echo "$HEAD_SHA" ;;
+esac
+`)
+			write("go", `echo "go $*" >> "$LOG"
+[ "$1 $2" != "env GOARCH" ] || echo amd64
+`)
+			write("sleep", "exit 0\n")
+			cmd := exec.Command("sh", "-c", run)
+			cmd.Dir = work
+			cmd.Env = append(os.Environ(),
+				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"LOG="+log, "COUNT="+count, "HEAD_SHA="+c.head, fmt.Sprintf("CLONE_FAILS=%d", c.cloneFails),
+				"GITLEAKS_VERSION=1.2.3", "GITLEAKS_COMMIT="+pinned, "TARGETARCH=")
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != c.wantOK {
+				t.Fatalf("exit err = %v, want ok=%v\n%s", err, c.wantOK, out)
+			}
+			calls, _ := os.ReadFile(log)
+			if got := strings.Contains(string(calls), "go build"); got != c.wantBuild {
+				t.Errorf("reached go build = %v, want %v; calls:\n%s", got, c.wantBuild, calls)
+			}
+			if !c.wantOK && strings.Contains(strings.ReplaceAll(string(calls), "go env GOARCH", ""), "go ") {
+				t.Errorf("a failing step still ran go; calls:\n%s", calls)
+			}
+		})
 	}
 }
 
@@ -229,6 +276,7 @@ func TestGitleaksBuildStageShape(t *testing.T) {
 		`-X=github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION}`,
 		"GOTOOLCHAIN=local",
 		"golang.org/x/crypto@",
+		"-tags=gore2regex",
 	} {
 		if !strings.Contains(stage, want) {
 			t.Errorf("gitleaksbuild stage lacks %q", want)

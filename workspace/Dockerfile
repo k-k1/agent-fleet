@@ -70,8 +70,10 @@ RUN set -eux; \
 # Upstream's latest release (gitleaks/gitleaks v8.30.1, 2026-03-21) is built with go1.24.11 and
 # golang.org/x/crypto 0.35.0, which carries 16 Go standard library findings (one CRITICAL) and 7
 # x/crypto findings in the image scan (#4959), and no newer release exists. So the same tag is
-# rebuilt here with our pinned Go and bumped modules, the way jirabuild does it; the version
-# stamp matches upstream's Makefile, so `gitleaks version` still reports the release.
+# rebuilt here with our pinned Go and bumped modules, the way jirabuild does it. The version stamp
+# and `-tags=gore2regex` (the RE2-compatible regex engine the release binaries use; the stdlib
+# engine rejects patterns such as `\C`) are upstream's .goreleaser.yml settings, so `gitleaks version`
+# still reports the release and rules behave as they do in CI.
 # GITLEAKS_COMMIT pins the tag's commit: a moved tag fails the build instead of shipping different
 # source. The bumped modules are the ones `govulncheck -mode=binary` flagged on the upstream
 # build: x/crypto, the archive readers (mholt/archives with brotli, klauspost/compress and
@@ -87,14 +89,18 @@ ARG TARGETARCH
 ENV GOTOOLCHAIN=local GOFLAGS=-mod=mod
 WORKDIR /src
 RUN set -eux; \
-    git clone --quiet --depth 1 --branch "v${GITLEAKS_VERSION}" https://github.com/gitleaks/gitleaks.git .; \
+    n=0; \
+    until git clone --quiet --depth 1 --branch "v${GITLEAKS_VERSION}" https://github.com/gitleaks/gitleaks.git .; do \
+      n=$((n + 1)); [ "$n" -lt 5 ] || exit 1; sleep 2; \
+    done; \
     test "$(git rev-parse HEAD)" = "${GITLEAKS_COMMIT}"; \
     go get golang.org/x/crypto@v0.59.0 github.com/mholt/archives@v0.1.5 \
       github.com/andybalholm/brotli@v1.2.7 github.com/klauspost/compress@v1.20.2 \
       github.com/nwaples/rardecode/v2@v2.2.0; \
     go mod tidy; \
     CGO_ENABLED=0 GOOS=linux GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
-    go build -trimpath -ldflags="-s -w -X=github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION}" \
+    go build -trimpath -tags=gore2regex \
+      -ldflags="-s -w -X=github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION}" \
       -o /out/gitleaks .
 
 # --- runtime ---
@@ -369,10 +375,10 @@ RUN set -eux; \
 # gitleaks (gitleaks/gitleaks): scans a repository's history or working tree for committed
 # credentials, so a session can check before it pushes. Only the binary is installed; nothing
 # runs it and no hook is placed in a member's repositories. It is built from the pinned upstream
-# tag in the gitleaksbuild stage (see there for why), not downloaded. GITLEAKS_VERSION and
-# GITLEAKS_COMMIT (top of file) must match the release CI pins in
-# .github/actions/install-gitleaks/action.yml (TestGitleaksPinMatchesCI fails otherwise); bump
-# them together (docs/build/10 §10.4, credential leak detection).
+# tag in the gitleaksbuild stage (see there for why), not downloaded. GITLEAKS_VERSION (top of
+# file) must equal the version CI pins in .github/actions/install-gitleaks/action.yml
+# (TestGitleaksPinMatchesCI fails otherwise); GITLEAKS_COMMIT is checked against the tag's HEAD
+# when the stage builds. Bump all three together (docs/build/10 §10.4, credential leak detection).
 ARG GITLEAKS_VERSION
 COPY --from=gitleaksbuild /out/gitleaks /usr/local/bin/gitleaks
 RUN gitleaks version
