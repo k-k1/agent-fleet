@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -122,7 +123,7 @@ func TestLimitHistoryRefusesWhenTheBoardIsOffAndForAnotherKind(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := e.get("/api/limit-history?kind=claude", e.mv)
-		if w.Code != 403 || !strings.Contains(w.Body.String(), "limit_board_off") || w.Header().Get("Cache-Control") != "no-store" {
+		if w.Code != 403 || !strings.Contains(w.Body.String(), "limit_board_off") {
 			t.Fatalf("board off = %d %s (%q)", w.Code, w.Body.String(), w.Header().Get("Cache-Control"))
 		}
 	})
@@ -263,7 +264,7 @@ func TestAccountLabelsRelaySignsAsTheMemberAndRekeysTheAnswer(t *testing.T) {
 		defer srv.Close()
 		w := httptest.NewRecorder()
 		e.api.accountLabels(w, httptest.NewRequest("GET", "/api/usage/account-labels", nil), e.relayRes(srv.URL, "running"))
-		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+		if w.Code != 200 {
 			t.Fatalf("got %d %s (%q)", w.Code, w.Body.String(), w.Header().Get("Cache-Control"))
 		}
 		if path != "/usage/account-labels" || query != "" || auth != "Bearer tok" {
@@ -306,7 +307,7 @@ func TestAccountLabelsRelayRefusals(t *testing.T) {
 		if err := st.SetLimitBoardEnabled(context.Background(), e.mv.TenantID, false, "2026-10-12T12:00:00Z"); err != nil {
 			t.Fatal(err)
 		}
-		if w := run(e.relayRes(srv.URL, "running")); w.Code != 403 || reached != 0 || w.Header().Get("Cache-Control") != "no-store" {
+		if w := run(e.relayRes(srv.URL, "running")); w.Code != 403 || reached != 0 {
 			t.Fatalf("board off = %d (reached %d)", w.Code, reached)
 		}
 	})
@@ -339,4 +340,176 @@ func (f *limitFixture) addMember(t *testing.T, key string) store.MembershipView 
 	mv := store.MembershipView{MembershipID: m.ID, TenantID: f.tenant.ID, TenantSlug: f.tenant.Slug, TenantName: f.tenant.Name}
 	f.members[key], f.idents[key] = mv, id
 	return mv
+}
+
+// The store's from-rounds-up rule must see a fractional bound: a run that ended in the second
+// before it is outside the span.
+func TestLimitHistoryKeepsASubSecondFromBound(t *testing.T) {
+	t.Parallel()
+	notifyDialects(t, func(t *testing.T, st *store.SQL) {
+		e := newHistEnv(t, st)
+		e.must(`{"source":"claude","limits":` + envelope("claude", "a", ingGenA, unitJSON("5h", 40, "2026-10-12T14:00:00Z", 300, "2026-10-12T11:10:00Z", "")) + `}`)
+		count := func(from string) int {
+			w := e.get("/api/limit-history?kind=claude&to=2026-10-12T12:00:00Z&from="+from, e.mv)
+			var a limitHistoryAnswer
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &a) != nil {
+				t.Fatalf("history = %d %s", w.Code, w.Body.String())
+			}
+			n := 0
+			for _, u := range a.Units {
+				for _, s := range u.Series {
+					n += len(s.Runs)
+				}
+			}
+			return n
+		}
+		if n := count("2026-10-12T11:10:00Z"); n != 1 {
+			t.Fatalf("a run ending exactly at from: %d runs, want 1", n)
+		}
+		if n := count("2026-10-12T11:10:00.5Z"); n != 0 {
+			t.Fatalf("a run ending 0.5 s before from: %d runs, want 0", n)
+		}
+	})
+}
+
+// A real mux with the real authentication wrapper: the refusals that come before a handler runs
+// (no identity, a member of no such tenant) are no-store too. A removed member who is
+// provisioned afresh is another matter; the stale-read cases are the handler tests.
+func TestLimitHistoryRefusalsAreNoStoreOnTheRealMux(t *testing.T) {
+	t.Parallel()
+	notifyDialects(t, func(t *testing.T, st *store.SQL) {
+		e := newHistEnv(t, st)
+		mgr := &manager{store: st, authMode: "proxy", emailHeader: "X-Email"}
+		bob := e.f.addMember(t, sanitizeUser("bob@example.com"))
+		mux := http.NewServeMux()
+		registerLimitHistoryRoutes(mux, config{mgr: mgr})
+		do := func(method, path, email, tenant, body string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(method, path, strings.NewReader(body))
+			if email != "" {
+				r.Header.Set("X-Email", email)
+			}
+			if tenant != "" {
+				r.Header.Set("X-AF-Tenant", tenant)
+			}
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			return w
+		}
+		for _, c := range []struct{ method, path, email, tenant string }{
+			{"GET", "/api/limit-history?kind=claude", "", ""},
+			{"PUT", "/api/limit-history/labels", "", ""},
+			{"DELETE", "/api/limit-history/labels?kind=claude&seriesKey=" + store.LimitSeriesKey("claude", "x"), "", ""},
+			{"GET", "/api/usage/account-labels", "", ""},
+			{"GET", "/api/limit-history?kind=claude", "bob@example.com", "no-such-tenant"},
+			{"PUT", "/api/limit-history/labels", "bob@example.com", "no-such-tenant"},
+		} {
+			w := do(c.method, c.path, c.email, c.tenant, `{}`)
+			if w.Code != 401 && w.Code != 403 && w.Code != 404 {
+				t.Errorf("%s %s (%q, %q) = %d %s, want a refusal", c.method, c.path, c.email, c.tenant, w.Code, w.Body.String())
+			}
+			if got := w.Header().Get("Cache-Control"); got != "no-store" {
+				t.Errorf("%s %s refusal %d: Cache-Control = %q, want no-store", c.method, c.path, w.Code, got)
+			}
+		}
+		if w := do("GET", "/api/limit-history?kind=claude", "bob@example.com", bob.TenantSlug, ""); w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("an active member = %d (%q), want 200 no-store", w.Code, w.Header().Get("Cache-Control"))
+		}
+	})
+}
+
+// The relay waits for the Agent. A board switched off, or a member removed, in that time wins:
+// the masked names that came back are not sent.
+func TestAccountLabelsRelayRechecksAfterTheAgentAnswers(t *testing.T) {
+	t.Parallel()
+	for _, change := range []string{"board off", "member removed"} {
+		t.Run(change, func(t *testing.T) {
+			notifyDialects(t, func(t *testing.T, st *store.SQL) {
+				e := newHistEnv(t, st)
+				ctx := context.Background()
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var err error
+					if change == "board off" {
+						err = st.SetLimitBoardEnabled(ctx, e.mv.TenantID, false, "2026-10-12T12:00:00Z")
+					} else {
+						err = st.SetMembershipStatus(ctx, e.mv.MembershipID, "inactive")
+					}
+					if err != nil {
+						t.Error(err)
+					}
+					_, _ = w.Write([]byte(`{"labels":{"claude":{"` + ep("a") + `":"k1***@example.com"}}}`))
+				}))
+				defer srv.Close()
+				w := httptest.NewRecorder()
+				e.api.accountLabels(w, httptest.NewRequest("GET", "/api/usage/account-labels", nil), e.relayRes(srv.URL, "running"))
+				if w.Code != 403 || strings.Contains(w.Body.String(), "example.com") {
+					t.Fatalf("after %s: %d %s", change, w.Code, w.Body.String())
+				}
+			})
+		})
+	}
+}
+
+// A member removed after the history was read but before it is sent gets nothing of it.
+func TestLimitHistoryRefusesAMemberRemovedBeforeItIsSent(t *testing.T) {
+	t.Parallel()
+	notifyDialects(t, func(t *testing.T, st *store.SQL) {
+		e := newHistEnv(t, st)
+		e.must(`{"source":"claude","limits":` + envelope("claude", "a", ingGenA, unitJSON("5h", 40, "2026-10-12T14:00:00Z", 300, "2026-10-12T11:10:00Z", "")) + `}`)
+		if err := st.SetMembershipStatus(context.Background(), e.mv.MembershipID, "inactive"); err != nil {
+			t.Fatal(err)
+		}
+		if w := e.get("/api/limit-history?kind=claude&from=2026-10-01T00:00:00Z&to=2026-10-13T00:00:00Z", e.mv); w.Code != 403 || strings.Contains(w.Body.String(), "units") {
+			t.Fatalf("removed member's history = %d %s", w.Code, w.Body.String())
+		}
+	})
+}
+
+// Two new nicknames racing at one below the cap: the cap holds.
+func TestLimitNicknameCapHoldsUnderRace(t *testing.T) {
+	t.Parallel()
+	notifyDialects(t, func(t *testing.T, st *store.SQL) {
+		e := newHistEnv(t, st)
+		ctx := context.Background()
+		for i := 0; i < limitNicknamesPerKind-1; i++ {
+			if ok, err := st.PutLimitSeriesLabel(ctx, e.mv.MembershipID, "claude", store.LimitSeriesKey("claude", fmt.Sprintf("%016x", i)), "n", "2026-10-12T12:00:00Z", limitNicknamesPerKind); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+		}
+		codes := make([]int, 2)
+		var wg sync.WaitGroup
+		for j := range codes {
+			wg.Add(1)
+			go func(j int) {
+				defer wg.Done()
+				codes[j] = e.putLabel(fmt.Sprintf(`{"kind":"claude","seriesKey":%q,"nickname":"race"}`, store.LimitSeriesKey("claude", fmt.Sprintf("%016x", 1000+j))), e.mv).Code
+			}(j)
+		}
+		wg.Wait()
+		m, _ := st.ListLimitSeriesLabels(ctx, e.mv.MembershipID, "claude")
+		if len(m) != limitNicknamesPerKind {
+			t.Fatalf("%d nicknames after the race (codes %v), want exactly %d", len(m), codes, limitNicknamesPerKind)
+		}
+	})
+}
+
+// The member fingerprint keys the Console's name cache: stable for one membership, different for
+// another, and not the membership id.
+func TestLimitHistoryCarriesAnOpaqueMemberKey(t *testing.T) {
+	t.Parallel()
+	notifyDialects(t, func(t *testing.T, st *store.SQL) {
+		e := newHistEnv(t, st)
+		bob := e.f.addMember(t, "bob")
+		get := func(mv store.MembershipView) string {
+			w := e.get("/api/limit-history?kind=claude&from=2026-10-01T00:00:00Z&to=2026-10-13T00:00:00Z", mv)
+			var a limitHistoryAnswer
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &a) != nil {
+				t.Fatalf("history = %d %s", w.Code, w.Body.String())
+			}
+			return a.Member
+		}
+		a1, a2, b := get(e.mv), get(e.mv), get(bob)
+		if len(a1) != 12 || a1 != a2 || a1 == b || strings.Contains(a1, e.mv.MembershipID) {
+			t.Fatalf("member keys = %q %q %q", a1, a2, b)
+		}
+	})
 }

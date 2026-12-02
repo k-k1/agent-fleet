@@ -100,8 +100,8 @@ export const limits: Record<keyof typeof jaLimits, string> = {
   "limits.history.rename_placeholder": "e.g. work",
   "limits.history.nick_reset": "Use the default name",
   "limits.history.nick_failed": "Could not save the nickname.",
-  "limits.history.reset_mark": "Window reset",
-  "limits.history.reset_approx": "Window reset (approximate)",
+  "limits.history.reset_mark": "Window reset ({time})",
+  "limits.history.reset_approx": "Window reset, time approximate ({time})",
   "limits.history.gap": "Board off",
   "limits.history.forecast_note":
     "The dashed lines are a forecast from the newest reading to the reset: the average pace of the window, and the pace of the last hour when there is enough of it. They are an estimate, not a promise.",
@@ -110,6 +110,9 @@ export const limits: Record<keyof typeof jaLimits, string> = {
   "limits.history.runout_from": "May run out from {from}",
   "limits.history.no_runout": "Not expected to run out before the reset",
   "limits.history.link": "Limit history",
+  "limits.history.now": "Now",
+  "limits.history.reading": "{pct}% left, {from} to {to}",
+  "limits.history.latest": "{name}: {pct}% left",
   "limits.history.names_note":
     "Account names come from your workspace and are shown masked. They appear while the workspace is running, and the last ones are remembered on this device.",
 };

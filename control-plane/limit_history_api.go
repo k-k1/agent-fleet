@@ -7,7 +7,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"sort"
@@ -44,10 +47,19 @@ func newLimitHistoryAPI(m *manager) limitHistoryAPI {
 
 func registerLimitHistoryRoutes(mux *http.ServeMux, cfg config) {
 	a := newLimitHistoryAPI(cfg.mgr)
-	mux.HandleFunc("GET /api/limit-history", a.withMembership(a.history))
-	mux.HandleFunc("PUT /api/limit-history/labels", a.withMembership(a.putLabel))
-	mux.HandleFunc("DELETE /api/limit-history/labels", a.withMembership(a.deleteLabel))
-	mux.HandleFunc("GET /api/usage/account-labels", a.withResolved(a.accountLabels))
+	mux.HandleFunc("GET /api/limit-history", limitNoStore(a.withMembership(a.history)))
+	mux.HandleFunc("PUT /api/limit-history/labels", limitNoStore(a.withMembership(a.putLabel)))
+	mux.HandleFunc("DELETE /api/limit-history/labels", limitNoStore(a.withMembership(a.deleteLabel)))
+	mux.HandleFunc("GET /api/usage/account-labels", limitNoStore(a.withResolved(a.accountLabels)))
+}
+
+// limitNoStore sets Cache-Control: no-store before the authentication wrapper runs, so the 401 of
+// an unauthenticated caller and the 403 of a removed member are never cached either.
+func limitNoStore(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		h(w, r)
+	}
 }
 
 // limitHistoryRun is one run on the wire: a level from First to Last observation.
@@ -85,7 +97,10 @@ type limitHistoryUnit struct {
 // limitHistoryAnswer is GET /api/limit-history. Enabled is always true here: a board that is off
 // answers 403 and nothing else.
 type limitHistoryAnswer struct {
-	Enabled   bool                  `json:"enabled"`
+	Enabled bool `json:"enabled"`
+	// Member is an opaque fingerprint of the caller's membership, never its id. The Console keys
+	// its cache of masked account names with it, so a cache is never shared across memberships.
+	Member    string                `json:"member"`
 	Kind      string                `json:"kind"`
 	Now       string                `json:"now"`
 	From      string                `json:"from"`
@@ -93,10 +108,6 @@ type limitHistoryAnswer struct {
 	Accounts  []limitHistoryAccount `json:"accounts"`
 	Units     []limitHistoryUnit    `json:"units"`
 	Truncated bool                  `json:"truncated"`
-}
-
-func limitHistoryNoStore(w http.ResponseWriter) {
-	w.Header().Set("Cache-Control", "no-store")
 }
 
 func (a limitHistoryAPI) requireBoardOn(w http.ResponseWriter, ctx context.Context, tenantID string) bool {
@@ -112,8 +123,23 @@ func (a limitHistoryAPI) requireBoardOn(w http.ResponseWriter, ctx context.Conte
 	return true
 }
 
+// stillEntitled re-reads, immediately before an answer is sent, that the membership is active and
+// the board is on: what was read in between may belong to a member removed or a board switched off
+// while the answer was built, and none of it is sent then.
+func (a limitHistoryAPI) stillEntitled(w http.ResponseWriter, ctx context.Context, mv store.MembershipView) bool {
+	active, aerr := a.mgr.membershipActive(ctx, mv.MembershipID)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return false
+	}
+	if !active {
+		writeAPIErr(w, &apiError{http.StatusForbidden, "membership_removed", "membership was removed"})
+		return false
+	}
+	return a.requireBoardOn(w, ctx, mv.TenantID)
+}
+
 func (a limitHistoryAPI) history(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
-	limitHistoryNoStore(w)
 	ctx := r.Context()
 	kind := r.URL.Query().Get("kind")
 	if !limitHistoryKinds[kind] {
@@ -143,7 +169,7 @@ func (a limitHistoryAPI) history(w http.ResponseWriter, r *http.Request, _ store
 		return
 	}
 	h, err := a.store.ListLimitHistory(ctx, store.LimitHistoryQuery{
-		MembershipID: mv.MembershipID, Kind: kind, From: from.Format(time.RFC3339), To: to.Format(time.RFC3339)})
+		MembershipID: mv.MembershipID, Kind: kind, From: from.Format(time.RFC3339Nano), To: to.Format(time.RFC3339Nano)})
 	if err != nil {
 		if err == store.ErrLimitHistorySpan {
 			writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_span", "the span must be positive and at most 90 days"})
@@ -167,11 +193,19 @@ func (a limitHistoryAPI) history(w http.ResponseWriter, r *http.Request, _ store
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	// A board that went off while the answer was built wins: nothing of it is sent.
-	if !a.requireBoardOn(w, ctx, mv.TenantID) {
+	// A board that went off, or a member removed, while the answer was built wins: nothing of it is sent.
+	if !a.stillEntitled(w, ctx, mv) {
 		return
 	}
-	httpWriteJSONNoStore(w, buildLimitHistory(kind, now, from, to, h, curEpoch, curSince, haveEpoch, period, nick))
+	ans := buildLimitHistory(kind, now, from, to, h, curEpoch, curSince, haveEpoch, period, nick)
+	ans.Member = limitMemberKey(mv.MembershipID)
+	httpWriteJSONNoStore(w, ans)
+}
+
+// limitMemberKey is hex(sha256("af-limit-member:"+membership id))[:12].
+func limitMemberKey(membershipID string) string {
+	sum := sha256.Sum256([]byte("af-limit-member:" + membershipID))
+	return hex.EncodeToString(sum[:])[:12]
 }
 
 func httpWriteJSONNoStore(w http.ResponseWriter, v any) {
@@ -282,7 +316,6 @@ func cleanNickname(s string) (string, bool) {
 }
 
 func (a limitHistoryAPI) putLabel(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
-	limitHistoryNoStore(w)
 	var in limitLabelIn
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limitLabelBodyMax)).Decode(&in); err != nil {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "invalid JSON body"})
@@ -297,16 +330,11 @@ func (a limitHistoryAPI) putLabel(w http.ResponseWriter, r *http.Request, _ stor
 	if !a.requireBoardOn(w, ctx, mv.TenantID) {
 		return
 	}
-	existing, err := a.store.ListLimitSeriesLabels(ctx, mv.MembershipID, in.Kind)
-	if err != nil {
-		writeAPIErr(w, internalErr(err))
-		return
-	}
-	if _, has := existing[in.SeriesKey]; !has && len(existing) >= limitNicknamesPerKind {
+	done, err := a.store.PutLimitSeriesLabel(ctx, mv.MembershipID, in.Kind, in.SeriesKey, nickname, a.now().UTC().Format(time.RFC3339), limitNicknamesPerKind)
+	if errors.Is(err, store.ErrLimitLabelsFull) {
 		writeAPIErr(w, &apiError{http.StatusConflict, "too_many_labels", "too many account nicknames for this kind"})
 		return
 	}
-	done, err := a.store.PutLimitSeriesLabel(ctx, mv.MembershipID, in.Kind, in.SeriesKey, nickname, a.now().UTC().Format(time.RFC3339))
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
@@ -319,7 +347,6 @@ func (a limitHistoryAPI) putLabel(w http.ResponseWriter, r *http.Request, _ stor
 }
 
 func (a limitHistoryAPI) deleteLabel(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
-	limitHistoryNoStore(w)
 	kind, key := r.URL.Query().Get("kind"), r.URL.Query().Get("seriesKey")
 	if !limitHistoryKinds[kind] || !validSeriesKey(key) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "kind and a 12-character seriesKey are required"})
@@ -350,13 +377,12 @@ type limitAccountLabels struct {
 // passed through and never stored or logged: the promise is that the CP holds no account name,
 // not that none passes through it.
 func (a limitHistoryAPI) accountLabels(w http.ResponseWriter, r *http.Request, res *resolved) {
-	limitHistoryNoStore(w)
 	if res.ws.MembershipID == "" || res.ws.MembershipID != res.mv.MembershipID {
 		writeAPIErr(w, &apiError{http.StatusForbidden, "forbidden", "only the workspace's own member can read its account labels"})
 		return
 	}
 	ctx := r.Context()
-	if !a.requireBoardOn(w, ctx, res.mv.TenantID) {
+	if !a.stillEntitled(w, ctx, res.mv) {
 		return
 	}
 	if res.rt.State(ctx) != "running" {
@@ -395,6 +421,10 @@ func (a limitHistoryAPI) accountLabels(w http.ResponseWriter, r *http.Request, r
 	var in limitAccountLabels
 	if json.Unmarshal(body, &in) != nil {
 		writeAPIErr(w, &apiError{http.StatusBadGateway, "agent_error", "the Agent could not give its account labels"})
+		return
+	}
+	// The Agent may have taken long: a board switched off or a member removed meanwhile wins.
+	if !a.stillEntitled(w, ctx, res.mv) {
 		return
 	}
 	httpWriteJSONNoStore(w, rekeyAccountLabels(in))

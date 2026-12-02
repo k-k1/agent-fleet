@@ -277,10 +277,31 @@ func (s *SQL) LimitPeriod(ctx context.Context, tenantID string) (int, error) {
 	return p, err
 }
 
+// ErrLimitLabelsFull is a refused new nickname: the membership already has maxPerKind of them for
+// that kind. Replacing or deleting an existing one is never refused for it.
+var ErrLimitLabelsFull = errors.New("store: too many account nicknames for this kind")
+
 // PutLimitSeriesLabel sets a member's nickname for one account line. Under the tenant lock it
-// writes only while the board is on: ok=false means off (nothing written) or the membership is gone.
-func (s *SQL) PutLimitSeriesLabel(ctx context.Context, membershipID, kind, key, nickname, at string) (bool, error) {
-	return s.limitLabelTx(ctx, membershipID, func(tx *sqlTx) error {
+// writes only while the board is on and the membership is active: ok=false means off (nothing
+// written) or the membership is gone or removed. The count of a kind is checked and the row
+// written under one exclusive membership lock, so two new keys cannot both pass the cap.
+func (s *SQL) PutLimitSeriesLabel(ctx context.Context, membershipID, kind, key, nickname, at string, maxPerKind int) (bool, error) {
+	return s.limitLabelTx(ctx, membershipID, true, func(tx *sqlTx) error {
+		if maxPerKind > 0 {
+			var has int
+			err := tx.QueryRowContext(ctx, `SELECT 1 FROM limit_series_label WHERE membership_id=? AND kind=? AND series_key=?`, membershipID, kind, key).Scan(&has)
+			if errors.Is(err, sql.ErrNoRows) {
+				var n int
+				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM limit_series_label WHERE membership_id=? AND kind=?`, membershipID, kind).Scan(&n); err != nil {
+					return err
+				}
+				if n >= maxPerKind {
+					return ErrLimitLabelsFull
+				}
+			} else if err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, `INSERT INTO limit_series_label(membership_id, kind, series_key, nickname, updated_at) VALUES(?,?,?,?,?)
 			ON CONFLICT(membership_id, kind, series_key) DO UPDATE SET nickname=excluded.nickname, updated_at=excluded.updated_at`,
 			membershipID, kind, key, nickname, at)
@@ -290,13 +311,13 @@ func (s *SQL) PutLimitSeriesLabel(ctx context.Context, membershipID, kind, key, 
 
 // DeleteLimitSeriesLabel removes a nickname, under the same rule as PutLimitSeriesLabel.
 func (s *SQL) DeleteLimitSeriesLabel(ctx context.Context, membershipID, kind, key string) (bool, error) {
-	return s.limitLabelTx(ctx, membershipID, func(tx *sqlTx) error {
+	return s.limitLabelTx(ctx, membershipID, false, func(tx *sqlTx) error {
 		_, err := tx.ExecContext(ctx, `DELETE FROM limit_series_label WHERE membership_id=? AND kind=? AND series_key=?`, membershipID, kind, key)
 		return err
 	})
 }
 
-func (s *SQL) limitLabelTx(ctx context.Context, membershipID string, fn func(*sqlTx) error) (bool, error) {
+func (s *SQL) limitLabelTx(ctx context.Context, membershipID string, exclusive bool, fn func(*sqlTx) error) (bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -316,7 +337,7 @@ func (s *SQL) limitLabelTx(ctx context.Context, membershipID string, fn func(*sq
 	if err != nil {
 		return false, err
 	}
-	if err := s.lockLimitMembership(ctx, tx, membershipID); errors.Is(err, sql.ErrNoRows) {
+	if err := s.lockLimitMembershipAs(ctx, tx, membershipID, exclusive); errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	} else if err != nil {
 		return false, err

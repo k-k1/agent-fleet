@@ -98,8 +98,8 @@ export const limits = {
   "limits.history.rename_placeholder": "例: 仕事",
   "limits.history.nick_reset": "既定の名前に戻す",
   "limits.history.nick_failed": "呼び名を保存できませんでした。",
-  "limits.history.reset_mark": "枠のリセット",
-  "limits.history.reset_approx": "枠のリセット（おおよそ）",
+  "limits.history.reset_mark": "枠のリセット（{time}）",
+  "limits.history.reset_approx": "枠のリセット・時刻は目安（{time}）",
   "limits.history.gap": "ボードがオフだった期間",
   "limits.history.forecast_note":
     "破線は最新の読み取りからリセットまでの予測です。枠全体の平均ペースと、十分なデータがあれば直近 1 時間のペースを引いています。見込みであって約束ではありません。",
@@ -108,6 +108,9 @@ export const limits = {
   "limits.history.runout_from": "{from} 以降に尽きる見込み",
   "limits.history.no_runout": "リセットまでに尽きる見込みはありません",
   "limits.history.link": "利用枠の履歴",
+  "limits.history.now": "いま",
+  "limits.history.reading": "残り {pct}%（{from}〜{to}）",
+  "limits.history.latest": "{name}: 残り {pct}%",
   "limits.history.names_note":
     "アカウント名はワークスペースから取得し、マスクして表示します。ワークスペースの起動中に表示され、直近の名前はこの端末に記憶します。",
 };

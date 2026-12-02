@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -1069,13 +1070,13 @@ func TestLimitSeriesLabelStore(t *testing.T) {
 		tn, ms := limitMembers(t, st, "a", "b")
 		a, b := ms[0].ID, ms[1].ID
 		key := LimitSeriesKey("claude", "0123456789abcdef")
-		if ok, err := st.PutLimitSeriesLabel(ctx, a, "claude", key, "work", "2026-12-02T00:00:00Z"); !ok || err != nil {
+		if ok, err := st.PutLimitSeriesLabel(ctx, a, "claude", key, "work", "2026-12-02T00:00:00Z", 0); !ok || err != nil {
 			t.Fatalf("put = %v, %v", ok, err)
 		}
-		if ok, err := st.PutLimitSeriesLabel(ctx, a, "claude", key, "renamed", "2026-12-02T00:01:00Z"); !ok || err != nil {
+		if ok, err := st.PutLimitSeriesLabel(ctx, a, "claude", key, "renamed", "2026-12-02T00:01:00Z", 0); !ok || err != nil {
 			t.Fatalf("rename = %v, %v", ok, err)
 		}
-		if _, err := st.PutLimitSeriesLabel(ctx, b, "claude", key, "bobs", "2026-12-02T00:02:00Z"); err != nil {
+		if _, err := st.PutLimitSeriesLabel(ctx, b, "claude", key, "bobs", "2026-12-02T00:02:00Z", 0); err != nil {
 			t.Fatal(err)
 		}
 		if m, _ := st.ListLimitSeriesLabels(ctx, a, "claude"); len(m) != 1 || m[key] != "renamed" {
@@ -1088,7 +1089,7 @@ func TestLimitSeriesLabelStore(t *testing.T) {
 		if err := st.SetLimitBoardEnabled(ctx, tn.ID, false, "2026-12-02T00:03:00Z"); err != nil {
 			t.Fatal(err)
 		}
-		if ok, _ := st.PutLimitSeriesLabel(ctx, a, "claude", key, "off", "2026-12-02T00:04:00Z"); ok {
+		if ok, _ := st.PutLimitSeriesLabel(ctx, a, "claude", key, "off", "2026-12-02T00:04:00Z", 0); ok {
 			t.Fatal("a label was written with the board off")
 		}
 		if ok, _ := st.DeleteLimitSeriesLabel(ctx, a, "claude", key); ok {
@@ -1107,7 +1108,7 @@ func TestLimitSeriesLabelStore(t *testing.T) {
 		if err := st.DeleteMembership(ctx, b); err != nil {
 			t.Fatal(err)
 		}
-		if ok, _ := st.PutLimitSeriesLabel(ctx, b, "claude", key, "x", "2026-12-02T00:06:00Z"); ok {
+		if ok, _ := st.PutLimitSeriesLabel(ctx, b, "claude", key, "x", "2026-12-02T00:06:00Z", 0); ok {
 			t.Fatal("a label was written for a deleted membership")
 		}
 		if c := countRows(t, st, "limit_series_label"); c != 0 {
@@ -1128,6 +1129,74 @@ func TestLimitPeriodFollowsTheSwitch(t *testing.T) {
 		_ = st.SetLimitBoardEnabled(ctx, tn.ID, true, "2026-12-02T00:01:00Z")
 		if p1, _ := st.LimitPeriod(ctx, tn.ID); p1 <= p0 {
 			t.Fatalf("period %d then %d, want it to grow after off and on", p0, p1)
+		}
+	})
+}
+
+// A removal keeps the membership row and flips its status: a nickname or an observation that
+// arrives after it must be refused, not just one for a deleted row.
+func TestLimitWritesRefuseARemovedMembership(t *testing.T) {
+	limitBoardStores(t, func(t *testing.T, st *SQL) {
+		ctx := context.Background()
+		_, ms := limitMembers(t, st, "a")
+		a := ms[0].ID
+		key := LimitSeriesKey("claude", "0123456789abcdef")
+		if err := st.SetMembershipStatus(ctx, a, "inactive"); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := st.PutLimitSeriesLabel(ctx, a, "claude", key, "x", "2026-12-02T00:00:00Z", 64); ok || err != nil {
+			t.Fatalf("put on a removed membership = %v, %v", ok, err)
+		}
+		if ok, err := st.DeleteLimitSeriesLabel(ctx, a, "claude", key); ok || err != nil {
+			t.Fatalf("delete on a removed membership = %v, %v", ok, err)
+		}
+		obs := []LimitObservation{{Unit: "5h", UsedPct: 10, ResetsAt: "2026-12-02T05:00:00Z", WindowMins: 300, ObservedAt: "2026-12-02T00:00:00Z"}}
+		if ok, err := st.RecordLimitObservations(ctx, a, "claude", "0123456789abcdef", "2026-12-02T00:00:00Z", "2026-12-02T00:00:00Z", obs); ok || err != nil {
+			t.Fatalf("observation for a removed membership = %v, %v", ok, err)
+		}
+		if c := countRows(t, st, "limit_series_label"); c != 0 {
+			t.Fatalf("%d label rows, want 0", c)
+		}
+	})
+}
+
+// The per-kind cap is checked and the row written under one exclusive section: two new keys that
+// race at cap-1 cannot both get in, a rename at the cap still works.
+func TestLimitSeriesLabelCapIsAtomic(t *testing.T) {
+	limitBoardStores(t, func(t *testing.T, st *SQL) {
+		ctx := context.Background()
+		_, ms := limitMembers(t, st, "a")
+		a := ms[0].ID
+		const capN = 4
+		keyN := func(i int) string { return LimitSeriesKey("claude", fmt.Sprintf("%016x", i)) }
+		for i := 0; i < capN-1; i++ {
+			if ok, err := st.PutLimitSeriesLabel(ctx, a, "claude", keyN(i), "n", "2026-12-02T00:00:00Z", capN); !ok || err != nil {
+				t.Fatalf("put %d = %v, %v", i, ok, err)
+			}
+		}
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for j := 0; j < 2; j++ {
+			wg.Add(1)
+			go func(j int) {
+				defer wg.Done()
+				_, errs[j] = st.PutLimitSeriesLabel(ctx, a, "claude", keyN(100+j), "race", "2026-12-02T00:01:00Z", capN)
+			}(j)
+		}
+		wg.Wait()
+		full := 0
+		for _, e := range errs {
+			if errors.Is(e, ErrLimitLabelsFull) {
+				full++
+			} else if e != nil {
+				t.Fatal(e)
+			}
+		}
+		if m, _ := st.ListLimitSeriesLabels(ctx, a, "claude"); len(m) != capN || full != 1 {
+			t.Fatalf("%d labels, %d refused; want %d and 1", len(m), full, capN)
+		}
+		if ok, err := st.PutLimitSeriesLabel(ctx, a, "claude", keyN(0), "renamed", "2026-12-02T00:02:00Z", capN); !ok || err != nil {
+			t.Fatalf("a rename at the cap = %v, %v", ok, err)
 		}
 	})
 }

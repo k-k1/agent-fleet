@@ -155,3 +155,53 @@
 .lh-view .lh-runout {
   margin: 4px 0 0;
 }
+
+/* The plot: tick labels are HTML beside the stretched SVG so text keeps its shape. */
+.lh-view .lh-plot {
+  position: relative;
+  padding: 4px 0 20px 34px;
+}
+.lh-view .lh-yaxis,
+.lh-view .lh-xaxis {
+  position: absolute;
+  font-size: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.lh-view .lh-yaxis {
+  left: 0;
+  top: 5px;
+  bottom: 21px;
+  width: 30px;
+}
+.lh-view .lh-yaxis span {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+}
+.lh-view .lh-xaxis {
+  left: 34px;
+  right: 0;
+  bottom: 2px;
+  height: 14px;
+}
+.lh-view .lh-xaxis span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.lh-grid--v {
+  opacity: 0.5;
+}
+.lh-now {
+  stroke: var(--fg);
+  stroke-width: 1;
+  opacity: 0.5;
+  vector-effect: non-scaling-stroke;
+}
+.lh-view .lh-latest {
+  margin: 4px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}

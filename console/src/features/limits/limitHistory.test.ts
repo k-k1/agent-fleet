@@ -4,7 +4,11 @@ import {
   forecastModel,
   forecastText,
   isHistoryKind,
+  LABEL_CACHE_PREFIX,
+  clearLabelCaches,
   labelCacheKey,
+  latestOf,
+  timeTicks,
   offGaps,
   readLabelCache,
   remaining,
@@ -91,6 +95,36 @@ describe("seriesModel", () => {
   });
 });
 
+describe("a run that spans its window's reset", () => {
+  const lo = T0 - 60 * 60_000;
+  const hi = T0 + 600 * 60_000;
+  it("is drawn as two levels meeting at the mark, never across it", () => {
+    // agy sends real observations past the reset under the same window id.
+    const m = seriesModel({ key: "k", runs: [run(0, 400, 30, { windowReset: iso(300) })] }, lo, hi);
+    const reset = T0 + 300 * 60_000;
+    expect(m.levels.map((l) => [l.t0, l.t1])).toEqual([
+      [T0, reset],
+      [reset, T0 + 400 * 60_000],
+    ]);
+    expect(m.levels.some((l) => l.t0 < reset && reset < l.t1)).toBe(false);
+  });
+  it("gets no riser across the mark between two runs of that window", () => {
+    const m = seriesModel({ key: "k", runs: [run(0, 250, 30, { windowReset: iso(300) }), run(350, 380, 5, { windowReset: iso(300) })] }, lo, hi);
+    expect(m.risers).toEqual([]);
+    expect(m.levels).toHaveLength(2);
+  });
+});
+
+describe("latestOf and timeTicks", () => {
+  it("gives the newest reading as remaining percent", () => {
+    expect(latestOf({ key: "k", runs: [run(0, 30, 40), run(45, 60, 55)] })).toEqual({ key: "k", t: T0 + 60 * 60_000, rem: 45 });
+    expect(latestOf({ key: "k", runs: [] })).toBeUndefined();
+  });
+  it("ticks at whole multiples of the step", () => {
+    expect(timeTicks(5, 35, 10)).toEqual([10, 20, 30]);
+  });
+});
+
 describe("offGaps", () => {
   it("shades the stretch between two collection periods, across accounts", () => {
     const g = offGaps(
@@ -129,13 +163,38 @@ describe("forecastModel", () => {
       ["average", T0 + 300 * 60_000, 20],
       ["recent", T0 + 200 * 60_000, 0],
     ]);
-    expect(m.band?.remLow).toBe(0);
-    expect(m.band?.remHigh).toBe(20);
+    // The later end gives the upper edge; the line that runs out stays an edge of the region.
+    expect(m.band?.points).toEqual([
+      { t: T0 + 60 * 60_000, rem: 60 },
+      { t: T0 + 300 * 60_000, rem: 20 },
+      { t: T0 + 300 * 60_000, rem: 0 },
+      { t: T0 + 200 * 60_000, rem: 0 },
+    ]);
   });
   it("widens the drawn band for whole-number sources, without moving the lines", () => {
     const m = forecastModel(f({ bandWiden: 1 }), now);
-    expect(m.band).toEqual({ tEnd: T0 + 300 * 60_000, remLow: 19, remHigh: 21 });
+    expect(m.band?.points.map((p) => p.rem)).toEqual([60, 21, 19]);
     expect(m.lines[0].end.rem).toBe(20);
+  });
+  it("keeps both lines inside the region when they run out at different times", () => {
+    const h = 3_600_000;
+    const m = forecastModel(
+      f({ usedPct: 50, observedAt: iso(0), average: { usedAtReset: 100, runOutAt: iso(180) }, recent: { usedAtReset: 100, runOutAt: iso(60) } }),
+      T0 + 10 * 60_000,
+    );
+    const pts = m.band!.points;
+    // start (50% left now), the later end at 0, and the earlier run-out as a corner on the floor.
+    expect(pts).toEqual([
+      { t: T0, rem: 50 },
+      { t: T0 + 3 * h, rem: 0 },
+      { t: T0 + 3 * h, rem: 0 },
+      { t: T0 + h, rem: 0 },
+    ]);
+    // Every line's end is one of the region's corners, so no dashed line leaves the shading.
+    for (const l of m.lines) expect(pts.some((p) => p.t === l.end.t && p.rem === l.end.rem)).toBe(true);
+    // And the region has an area: the corners are not collinear.
+    const [a, b, , d] = pts;
+    expect((b.t - a.t) * (d.rem - a.rem) - (d.t - a.t) * (b.rem - a.rem)).not.toBe(0);
   });
   it("removes the band past the reset or an hour after the observation, on a screen left open", () => {
     expect(forecastModel(f(), T0 + 301 * 60_000).state).toBe("none");
@@ -183,9 +242,17 @@ describe("units", () => {
     const u = (unit: string): HistoryUnit => ({ unit, series: [], forecast: { state: "none" } });
     expect(sortUnits([u("7d"), u("5h"), u("argon:7d"), u("argon:5h")]).map((x) => x.unit)).toEqual(["5h", "argon:5h", "7d", "argon:7d"]);
   });
-  it("builds a model spanning the panel's window ending now", () => {
+  it("builds a model with a fixed room ahead of now, forecast or not", () => {
     const m = unitModel({ unit: "5h", series: [], forecast: { state: "none" } }, T0);
-    expect(m.t1 - m.t0).toBe(48 * 3_600_000);
+    expect(m.t1 - m.t0).toBe(53 * 3_600_000);
+    expect(m.now).toBe(T0);
+    const w = unitModel({ unit: "7d", series: [], forecast: { state: "none" } }, T0);
+    expect(w.t1 - w.t0).toBe(35 * 86_400_000);
+    // The axis does not move when a forecast appears.
+    const withF = unitModel({ unit: "5h", series: [], forecast: { state: "forecast", observedAt: iso(-10), usedPct: 10, resetsAt: iso(200), average: { usedAtReset: 50 } } }, T0);
+    expect([withF.t0, withF.t1]).toEqual([m.t0, m.t1]);
+    expect(m.ticks.every((t) => t % (12 * 3_600_000) === 0 && t >= m.t0 && t <= m.t1)).toBe(true);
+    expect(m.ticks.length).toBeGreaterThan(3);
   });
   it("charts four kinds only", () => {
     expect(["claude", "codex", "muse", "agy"].every(isHistoryKind)).toBe(true);
@@ -198,10 +265,20 @@ describe("label cache", () => {
     const m = new Map<string, string>();
     return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
   };
-  it("is keyed by user and tenant under the af prefix, so logout clears it", () => {
-    expect(labelCacheKey("u1", "t1")).toBe("af-limit-labels:u1|t1");
-    expect(labelCacheKey("u1", "t1")).not.toBe(labelCacheKey("u1", "t2"));
-    expect(labelCacheKey("u1", "t1")).not.toBe(labelCacheKey("u2", "t1"));
+  it("is keyed by the membership fingerprint under the af prefix, so logout clears it", () => {
+    expect(labelCacheKey("abc123")).toBe("af-limit-labels:abc123");
+    expect(labelCacheKey("abc123")).not.toBe(labelCacheKey("def456"));
+    expect(LABEL_CACHE_PREFIX.startsWith("af-")).toBe(true);
+  });
+  it("clears every label cache and nothing else", () => {
+    const m = new Map<string, string>([
+      ["af-limit-labels:a", "{}"],
+      ["af-limit-labels:b", "{}"],
+      ["af-other", "keep"],
+    ]);
+    const s = { get length() { return m.size; }, key: (i: number) => [...m.keys()][i] ?? null, removeItem: (k: string) => void m.delete(k) };
+    clearLabelCaches(s);
+    expect([...m.keys()]).toEqual(["af-other"]);
   });
   it("round-trips and drops what is not a charted kind or a string", () => {
     const s = mem();

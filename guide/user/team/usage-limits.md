@@ -72,7 +72,7 @@ of the board, a share or an export.
 - Sign in with another provider account and it gets its own line. The current account is marked. A line is named by the
   nickname you set ("Rename"), else a masked account name from your workspace (for example `k1***@example.com`), else
   "Account 1", "Account 2" in the order they first appeared. A workspace that has been recreated starts new lines
-- The masked names are read from your workspace while it runs and remembered on this device. Signing out forgets them
+- The masked names are read from your workspace while it runs and remembered on this device for your membership. Signing out forgets them
 - The dashed lines are a forecast for the window that is open now: the average pace, and the pace of the last hour when
   there is enough of it. It says when the quota may run out, or "used up". It is an estimate. It disappears once the
   newest reading is over an hour old or the window has reset

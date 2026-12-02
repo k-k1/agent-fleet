@@ -65,6 +65,9 @@ export interface HistoryUnit {
 
 export interface HistoryAnswer {
   enabled: boolean;
+  /** An opaque fingerprint of the membership the answer is for, never the membership id. It keys
+   *  the label cache, so a cache never outlives (or crosses) the membership it was written for. */
+  member: string;
   kind: string;
   now: string;
   from: string;
@@ -83,6 +86,13 @@ const isWeekly = (unit: string) => unit === "weekly" || unit.endsWith("7d");
 
 /** How far back a panel reaches by default: 48 hours for a 5-hour window, four weeks for a weekly one. */
 export const spanMsOf = (unit: string): number => (isWeekly(unit) ? 28 * DAY : 48 * HOUR);
+
+/** The room kept ahead of "now" for a forecast: one window length. It is always there, forecast or
+ *  not, so the same place on the axis never points at another time because a band appeared. */
+export const aheadMsOf = (unit: string): number => (isWeekly(unit) ? 7 * DAY : 5 * HOUR);
+
+/** The gap between time ticks: twelve hours on a 48-hour panel, a week on a four-week one. */
+export const tickStepMsOf = (unit: string): number => (isWeekly(unit) ? 7 * DAY : 12 * HOUR);
 
 /** The widest span any panel of a kind needs, so one request serves all of them. */
 export const SPAN_MAX_MS = 28 * DAY;
@@ -138,8 +148,9 @@ export interface ForecastModel {
   /** from the newest observation to the end of each line, in time and remaining percent */
   start?: { t: number; rem: number };
   lines: { name: "average" | "recent"; end: { t: number; rem: number } }[];
-  /** the widest and narrowest remaining at each end, for the shaded band */
-  band?: { tEnd: number; remLow: number; remHigh: number };
+  /** The shaded region the lines stay inside, as polygon points. A line that runs out ends early at
+   *  0%, so the region is not a triangle at the later end: it keeps that line as an edge. */
+  band?: { points: { t: number; rem: number }[] };
   runOutFrom?: number;
   runOutTo?: number;
   observedAt?: number;
@@ -148,6 +159,11 @@ export interface UnitModel {
   unit: string;
   t0: number;
   t1: number;
+  /** "now": the boundary between what was observed and the room kept for a forecast */
+  now: number;
+  /** aligned time ticks, and each account's newest remaining value for the labels */
+  ticks: number[];
+  latest: { key: string; t: number; rem: number }[];
   series: SeriesModel[];
   gaps: Gap[];
   forecast: ForecastModel;
@@ -157,12 +173,17 @@ const ms = (iso: string | undefined): number => (iso ? Date.parse(iso) : NaN);
 const clamp = (v: number) => Math.max(0, Math.min(100, v));
 export const remaining = (usedPct: number): number => clamp(100 - usedPct);
 
-/** The levels, dotted risers and reset marks of one account's runs in [t0, t1]. */
+/** The levels, dotted risers and reset marks of one account's runs in [t0, t1]. A run that spans
+ *  its own window's reset (agy sends real observations past it) is drawn as two levels meeting at
+ *  the mark, and a riser never crosses a reset: nothing is drawn through the marker. */
 export function seriesModel(s: HistorySeries, t0: number, t1: number): SeriesModel {
   const runs = [...s.runs].sort((a, b) => ms(a.first) - ms(b.first));
   const out: SeriesModel = { key: s.key, levels: [], risers: [], resets: [] };
   const seenReset = new Set<number>();
   let prev: HistoryRun | undefined;
+  const level = (a: number, b: number, r: HistoryRun) => {
+    if (b >= t0 && a <= t1) out.levels.push({ t0: Math.max(a, t0), t1: Math.min(b, t1), rem: remaining(r.usedPct), windowId: r.windowId, point: a === b });
+  };
   for (const r of runs) {
     const a = ms(r.first);
     const b = ms(r.last);
@@ -172,19 +193,45 @@ export function seriesModel(s: HistorySeries, t0: number, t1: number): SeriesMod
       seenReset.add(reset);
       out.resets.push({ t: reset, approx: r.resetApprox });
     }
-    if (b >= t0 && a <= t1) {
-      out.levels.push({ t0: Math.max(a, t0), t1: Math.min(b, t1), rem: remaining(r.usedPct), windowId: r.windowId, point: a === b });
+    if (!Number.isNaN(reset) && a < reset && reset < b) {
+      level(a, reset, r);
+      level(reset, b, r);
+    } else {
+      level(a, b, r);
     }
     // The step between two runs of one window and period is dotted: nothing was observed between.
-    // A new window or period never gets one (a reset breaks the line, and the board was off).
+    // A new window or period never gets one (a reset breaks the line, and the board was off), and
+    // neither does a step that would cross the window's own reset.
     if (prev && prev.windowId === r.windowId && prev.period === r.period) {
       const p1 = ms(prev.last);
-      if (p1 < a && a >= t0 && p1 <= t1) {
+      const crosses = !Number.isNaN(reset) && p1 < reset && reset < a;
+      if (p1 < a && a >= t0 && p1 <= t1 && !crosses) {
         out.risers.push({ t0: Math.max(p1, t0), t1: Math.min(a, t1), rem0: remaining(prev.usedPct), rem1: remaining(r.usedPct) });
       }
     }
     prev = r;
   }
+  return out;
+}
+
+/** An account's newest reading in the panel: what its line ends at. */
+export function latestOf(s: HistorySeries): { key: string; t: number; rem: number } | undefined {
+  let best: HistoryRun | undefined;
+  let bt = -Infinity;
+  for (const r of s.runs) {
+    const t = ms(r.last);
+    if (!Number.isNaN(t) && t >= bt) {
+      bt = t;
+      best = r;
+    }
+  }
+  return best ? { key: s.key, t: bt, rem: remaining(best.usedPct) } : undefined;
+}
+
+/** Ticks at whole multiples of step within [t0, t1], so they stay put while the panel slides. */
+export function timeTicks(t0: number, t1: number, step: number): number[] {
+  const out: number[] = [];
+  for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) out.push(t);
   return out;
 }
 
@@ -232,11 +279,17 @@ export function forecastModel(f: Forecast, nowMs: number): ForecastModel {
   if (f.recent) lines.push({ name: "recent", end: endOf(f.recent) });
   const m: ForecastModel = { state: "forecast", start, lines, observedAt: obs };
   if (lines.length) {
-    // The band spans the lines' ends: a line that runs out ends earlier at 0, so the band reaches
-    // the later end and is read against that time.
+    // A line that runs out ends early at 0% and stays there, so the lower edge at the later end is
+    // 0% too and the early line is an edge of the region; the lines that reach the reset set the
+    // upper edge, widened by the source's rounding.
     const tEnd = Math.max(...lines.map((l) => l.end.t));
-    const rems = lines.map((l) => l.end.rem);
-    m.band = { tEnd, remLow: clamp(Math.min(...rems) - widen), remHigh: clamp(Math.max(...rems) + widen) };
+    const late = lines.filter((l) => l.end.t === tEnd).map((l) => l.end.rem);
+    const early = lines.filter((l) => l.end.t < tEnd);
+    const hi = clamp(Math.max(...late) + widen);
+    const lo = early.length ? 0 : clamp(Math.min(...late) - widen);
+    const points = [start, { t: tEnd, rem: hi }, { t: tEnd, rem: lo }];
+    for (const e of early) points.push({ t: e.end.t, rem: e.end.rem });
+    m.band = { points };
   }
   if (f.runOutFrom) m.runOutFrom = ms(f.runOutFrom);
   if (f.runOutTo) m.runOutTo = ms(f.runOutTo);
@@ -244,14 +297,17 @@ export function forecastModel(f: Forecast, nowMs: number): ForecastModel {
 }
 
 export function unitModel(u: HistoryUnit, nowMs: number): UnitModel {
-  const t1 = nowMs;
   const t0 = nowMs - spanMsOf(u.unit);
+  const t1 = nowMs + aheadMsOf(u.unit);
   return {
     unit: u.unit,
     t0,
     t1,
-    series: u.series.map((s) => seriesModel(s, t0, t1)),
-    gaps: offGaps(u.series, t0, t1),
+    now: nowMs,
+    ticks: timeTicks(t0, t1, tickStepMsOf(u.unit)),
+    latest: u.series.map((s) => latestOf(s)).filter((x): x is { key: string; t: number; rem: number } => !!x),
+    series: u.series.map((s) => seriesModel(s, t0, nowMs)),
+    gaps: offGaps(u.series, t0, nowMs),
     forecast: forecastModel(u.forecast, nowMs),
   };
 }
@@ -276,10 +332,26 @@ export function forecastText(tr: Tr, f: ForecastModel, fmt: (t: number) => strin
 
 // ---- the label cache -----------------------------------------------------------------------
 
-/** The masked identities are cached per signed-in user and tenant (membership), so a stopped
- *  workspace still names its lines. The key carries the af prefix, which logout's clearLocalState
- *  removes; a 403 clears it too. */
-export const labelCacheKey = (user: string, tenant: string): string => `af-limit-labels:${user}|${tenant}`;
+/** The masked identities are cached per membership, by the opaque fingerprint the history answer
+ *  carries, so a stopped workspace still names its lines and a cache never crosses a membership
+ *  (a removal and a later return is a different one). The key carries the af prefix, which logout's
+ *  clearLocalState removes; a refusal clears every key of this prefix. */
+export const LABEL_CACHE_PREFIX = "af-limit-labels:";
+export const labelCacheKey = (member: string): string => LABEL_CACHE_PREFIX + member;
+
+/** Removes every cached label set: what a 403 (board off, membership gone) must leave behind. */
+export function clearLabelCaches(storage: Pick<Storage, "length" | "key" | "removeItem">): void {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k?.startsWith(LABEL_CACHE_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) storage.removeItem(k);
+  } catch {
+    /* storage unavailable: nothing was cached */
+  }
+}
 
 export function readLabelCache(storage: Pick<Storage, "getItem">, key: string): LabelMap {
   try {

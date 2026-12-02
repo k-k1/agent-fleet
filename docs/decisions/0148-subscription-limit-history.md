@@ -444,14 +444,14 @@ paths, and agy. This records the choices the text left open.
 Decisions 2 to 4 are built as written; this records the choices the text left open.
 
 - **Routes.** `GET /api/limit-history?kind=` answers the caller's own membership, with the board on,
-  `Cache-Control: no-store`; off answers 403 `limit_board_off` and nothing else. The answer holds
+  `Cache-Control: no-store` (set outside the authentication wrapper, so a 401 or 403 is never cached either, on the Agent route too); off answers 403 `limit_board_off` and nothing else. The answer holds
   one entry per account (series key, current marker, order of first sign-in, nickname), never the
   epoch. `PUT` / `DELETE /api/limit-history/labels` write a nickname (1 to 40 characters, no control
   characters, at most 64 per kind) under the tenant lock, only while the board is on.
   `limit_series_label` is migration 0185 (pg 0170).
 - **Label relay.** `GET /api/usage/account-labels` checks that the workspace is the caller's own,
-  the board is on and the workspace is running (it is never started for this), signs a member-origin
-  mark, and re-keys the Agent's epoch-keyed map to series keys. The Agent's error body is not passed
+  the board is on, the membership is active and the workspace is running (it is never started for this), signs a member-origin
+  mark, and re-keys the Agent's epoch-keyed map to series keys, checking the membership and the board again after the Agent answers. The Agent's error body is not passed
   on (it could name an account), and nothing is stored or logged. The Agent registers
   `GET /usage/account-labels` behind `memberorigin.Require`; `signed_routes.txt` lists it as direct.
 - **Forecast.** `internal/limitforecast.Of` is the pure function of decision 3, table-tested. The
@@ -462,4 +462,4 @@ Decisions 2 to 4 are built as written; this records the choices the text left op
   chips link to it with the agent as the target. Panels are 48 hours for a 5-hour window and four
   weeks for a weekly one. Reads are generation-guarded and repeat on open, on focus and every 60
   seconds; a 403 hides everything and drops the cached names, a failed refresh shows nothing stale.
-  The masked names are cached per user and tenant under the `af-` prefix, which sign-out removes.
+  The masked names are cached per membership (an opaque fingerprint the history answer carries) under the `af-` prefix, which sign-out removes; any 403 clears every such key.

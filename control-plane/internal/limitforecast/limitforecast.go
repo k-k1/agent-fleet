@@ -15,6 +15,10 @@ import (
 )
 
 const (
+	// runOutMargin is how far past 100% a projection must land to count as a run-out: float error
+	// on a pace that ends exactly at 100% at the reset is far below it.
+	runOutMargin = 1e-6
+
 	// fresh is how old the newest observation may be, the board's own stale line.
 	fresh = 60 * time.Minute
 	// Recent pace needs this many distinct times spanning at least this long, within this look-back.
@@ -121,12 +125,16 @@ func Of(in In) Forecast {
 		if perHour < 0 || math.IsNaN(perHour) || math.IsInf(perHour, 0) {
 			perHour = 0
 		}
-		l := &Line{UsedAtReset: math.Min(100, math.Max(0, used+perHour*remainH))}
-		if perHour > 0 {
+		projected := used + perHour*remainH
+		l := &Line{UsedAtReset: math.Min(100, math.Max(0, projected))}
+		// A run-out is claimed only when the line clearly crosses 100% before the reset. A pace
+		// that lands on 100% at the reset to within float error is not one, and the time is never
+		// computed from a slope too small to matter (hours beyond what a Duration holds). The
+		// clearly-crossing test is on the projection, not on a rounded time.
+		if projected > 100+runOutMargin {
 			hours := (100 - used) / perHour
 			t := obs.Add(time.Duration(hours * float64(time.Hour)))
-			// Reaching 100 exactly at the reset is not a run-out.
-			if t.Before(reset) {
+			if t.After(obs) && t.Before(reset) {
 				l.RunOutAt = &t
 				l.UsedAtReset = 100
 			}

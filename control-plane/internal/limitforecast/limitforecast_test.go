@@ -171,3 +171,55 @@ func TestLimitForecastIgnoresAnEarlierWindowsPointsForThePace(t *testing.T) {
 		t.Fatalf("an earlier window fed the recent pace: %+v", got.Recent)
 	}
 }
+
+// A pace that lands on exactly 100% at the reset is not a run-out, however float rounding falls:
+// 0.65% after 117 s of a 5-hour window is 20 points an hour.
+func TestLimitForecastAPaceEndingExactlyAtTheResetIsNotARunOut(t *testing.T) {
+	got := Of(fcIn(117*time.Second, fcRun(117*time.Second, 117*time.Second, 0.65)))
+	if got.State != Pace || got.Average == nil {
+		t.Fatalf("state = %s, want a forecast", got.State)
+	}
+	if got.Average.RunOutAt != nil || got.Average.UsedAtReset != 100 || got.RunOutFrom != nil {
+		t.Fatalf("average = %+v from %v: no run-out expected at exactly 100%% on the reset", got.Average, got.RunOutFrom)
+	}
+}
+
+// A positive slope too small to matter never produces a time: the hours it would take overflow a
+// Duration, and the line simply does not run out.
+func TestLimitForecastATinySlopeNeverRunsOut(t *testing.T) {
+	r1 := fcRun(time.Hour, time.Hour, 50)
+	r2 := fcRun(time.Hour+10*time.Minute, time.Hour+10*time.Minute, 50.0000000001)
+	r3 := fcRun(time.Hour+20*time.Minute, time.Hour+20*time.Minute, 50.0000000002)
+	got := Of(fcIn(time.Hour+21*time.Minute, r1, r2, r3))
+	if got.State != Pace || got.Recent == nil {
+		t.Fatalf("state = %s recent = %v, want a forecast with a recent line", got.State, got.Recent)
+	}
+	if got.Recent.RunOutAt != nil {
+		t.Fatalf("recent = %+v: a tiny slope must not claim a run-out", got.Recent)
+	}
+}
+
+// The window start and the reset are open bounds, the freshness limit is inclusive: each boundary
+// is held on both sides by a case of its own, so moving any of them is caught.
+func TestLimitForecastBoundaries(t *testing.T) {
+	cases := []struct {
+		name string
+		now  time.Duration
+		obs  time.Duration
+		want State
+	}{
+		{"observed exactly at the window start", time.Minute, 0, None},
+		{"one second after the window start", time.Minute, time.Second, Pace},
+		{"observed exactly at the reset", 5*time.Hour - time.Second, 5 * time.Hour, None},
+		{"one second before the reset", 5*time.Hour - time.Second, 5*time.Hour - 2*time.Second, Pace},
+		{"now is the reset", 5 * time.Hour, 4*time.Hour + 30*time.Minute, None},
+		{"now is one second before the reset", 5*time.Hour - time.Second, 4*time.Hour + 30*time.Minute, Pace},
+		{"the observation is exactly an hour old", 90 * time.Minute, 30 * time.Minute, Pace},
+		{"the observation is an hour and a second old", 90*time.Minute + time.Second, 30 * time.Minute, None},
+	}
+	for _, c := range cases {
+		if got := Of(fcIn(c.now, fcRun(c.obs, c.obs, 10))); got.State != c.want {
+			t.Errorf("%s: state = %s, want %s", c.name, got.State, c.want)
+		}
+	}
+}
