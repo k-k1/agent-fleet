@@ -309,6 +309,43 @@ func TestLimitHistoryIngestNotificationNeedsTheEnvelopesLogin(t *testing.T) {
 	})
 }
 
+// With the board off nothing moves the notification's floor, so the envelope is the only thing
+// that can say which login a legacy stamp belongs to. A stamp must match the envelope's epoch AND
+// generation: the same account signed in again is a newer login than the one the stamp may still
+// describe, and a response with no stamp (one of its windows predates the login, so the Agent
+// left the stamp off) must not arm the window it does carry.
+func TestLimitHistoryIngestNotificationNeedsTheStampToMatchTheEnvelope(t *testing.T) {
+	t.Parallel()
+	notifyDialects(t, func(t *testing.T, st *store.SQL) {
+		e := newIngestEnv(t, st)
+		if err := st.SetLimitBoardEnabled(context.Background(), e.f.tenant.ID, false, "t"); err != nil {
+			t.Fatal(err)
+		}
+		reset := "2026-10-12T14:00:00Z"
+		envB := envelope("claude", "b", ingGenB, unitJSON("5h", 10, reset, 300, "2026-10-12T11:56:00Z", ""))
+		window := `"windows":[{"windowKey":"7d","percent":95,"resetsAt":"2026-10-15T00:00:00Z","observedAt":"2026-10-12T11:55:00Z"}]`
+		state := func() bool {
+			_, found, _ := st.GetUsageNotificationState(context.Background(), e.mv.MembershipID, "claude", "7d")
+			return found
+		}
+		// B's 5h envelope beside an unstamped A 7d window.
+		e.must(`{"source":"claude",` + window + `,"limits":` + envB + `}`)
+		if state() {
+			t.Fatal("an unstamped window beside a valid envelope reached the notification")
+		}
+		// The same epoch, a different (older) generation: the account signed in again since.
+		e.must(fmt.Sprintf(`{"source":"claude","limitEpoch":%q,"limitEpochSince":%q,%s,"limits":%s}`, ep("b"), ingGenA, window, envB))
+		if state() {
+			t.Fatal("a stamp of an older generation of the same epoch reached the notification")
+		}
+		// The stamp that matches (epoch and generation) goes through.
+		e.must(fmt.Sprintf(`{"source":"claude","limitEpoch":%q,"limitEpochSince":%q,%s,"limits":%s}`, ep("b"), ingGenB, window, envB))
+		if !state() {
+			t.Fatal("a matching stamp was refused")
+		}
+	})
+}
+
 // An epoch that is not the Agent's 16-hex HMAC form is refused on both paths alike, so a raw
 // account identifier never reaches the database: not through the reaper's snapshot, not through a
 // chip's envelope, not through the legacy fields.

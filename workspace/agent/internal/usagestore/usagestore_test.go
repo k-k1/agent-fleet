@@ -1,6 +1,7 @@
 package usagestore
 
 import (
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitepoch"
 	"os"
 	"strings"
 	"testing"
@@ -72,10 +73,31 @@ func TestAnotherAccountIsNotServed(t *testing.T) {
 	if _, ok := Load("agy", "b@example.com", &r); ok {
 		t.Fatal("a reading stored under account a was served to account b")
 	}
-	// Signing back in to a does not bring a's old reading back either: it predates a's new
-	// sighting, which is the same rule the limit board applies.
+	// Asking about b did not make b the current account: a late reader cannot sign anyone in.
+	if _, ok := Load("agy", "a@example.com", &r); !ok {
+		t.Fatal("a lookup for another account moved the ledger")
+	}
+	// The Agent recognising b (a real sign-in) and then a again: a's old reading does not come
+	// back, because it predates a's new sighting, which is the same rule the limit board applies.
+	limitepoch.Current("agy", "b@example.com", time.Now())
+	limitepoch.Current("agy", "a@example.com", time.Now())
 	if _, ok := Load("agy", "a@example.com", &r); ok {
 		t.Fatal("a reading from before the re-login was served")
+	}
+}
+
+// Recording under an account the ledger no longer holds is refused, and issues no login: the
+// ledger still says b afterwards.
+func TestRecordNeverSignsAnAccountIn(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	bStamp, _ := limitepoch.Current("agy", "b@example.com", time.Now().Add(-time.Hour))
+	limitepoch.Current("agy", "a@example.com", time.Now().Add(-time.Hour)) // a first, then b below
+	limitepoch.Current("agy", "b@example.com", time.Now().Add(-time.Minute))
+	before, _ := limitepoch.Lookup("agy", "b@example.com", time.Now())
+	Record("agy", "a@example.com", time.Now(), reading{Pct: 1}) // a late reader of the old account
+	after, ok := limitepoch.Lookup("agy", "b@example.com", time.Now())
+	if !ok || after.Seen != before.Seen || bStamp.Epoch != after.Epoch {
+		t.Fatalf("a late Record changed the ledger: before=%+v after=%+v ok=%v", before, after, ok)
 	}
 }
 

@@ -2,6 +2,7 @@ package claude
 
 import (
 	"encoding/json"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -406,5 +407,45 @@ func TestAccountInfoIsOneParse(t *testing.T) {
 	}
 	if r := LimitReading(); r.Identity != "uuid-bb" || r.Label != "b-person@example.org" {
 		t.Fatalf("reading = %+v", r)
+	}
+}
+
+// The account switches while the reading is being built: A's id is read first, B signs in, B's
+// capture is read. Nothing may be reported, and no login may be issued for A again after B was
+// recognised, or the CP would take A over B.
+func TestLimitReadingAcrossASwitchReportsNothingAndIssuesNoLogin(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("HOME", t.TempDir())
+	write := func(uuid string, n int) {
+		if err := os.WriteFile(claudeJSONPath(), []byte(`{"oauthAccount":{"accountUuid":"`+uuid+`","emailAddress":"`+uuid+`@example.com"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := time.Now().Add(time.Duration(n) * time.Hour)
+		_ = os.Chtimes(claudeJSONPath(), ts, ts)
+	}
+	write("uuid-a", 1)
+	if _, ok := limitwire.Capture("claude", LimitReading, time.Now); !ok {
+		t.Fatal("a not recognised")
+	}
+	// B signs in and is recognised by a first reader.
+	write("uuid-bb", 2)
+	cb, ok := limitwire.Capture("claude", LimitReading, time.Now)
+	if !ok {
+		t.Fatal("b not recognised")
+	}
+	// A late reader: it names b, then the file switches to a, then it finishes (the reverse of
+	// the review's order, with the same hazard: the identity it holds is not the file's).
+	afterCaptureRead = func() { write("uuid-a", 3) }
+	t.Cleanup(func() { afterCaptureRead = nil })
+	if c, ok := limitwire.Capture("claude", LimitReading, time.Now); ok {
+		t.Fatalf("a reading that straddled a switch was reported: %+v", c.Kind)
+	}
+	afterCaptureRead = nil
+	// The ledger still says b's login is the one the reader issued; nothing re-issued it.
+	write("uuid-bb", 4)
+	cb2, ok := limitwire.Capture("claude", LimitReading, time.Now)
+	if !ok || cb2.Stamp.Epoch != cb.Stamp.Epoch || !cb2.Stamp.Seen.Equal(cb.Stamp.Seen) {
+		t.Fatalf("b = %+v then %+v", cb.Stamp, cb2.Stamp)
 	}
 }

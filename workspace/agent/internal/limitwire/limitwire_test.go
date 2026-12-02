@@ -96,12 +96,12 @@ func TestCaptureReadsAndRecordsTheAccountAsOneStep(t *testing.T) {
 			close(aReading)
 			<-release // the reaper stalls after reading account a
 			return limitobs.Reading{Identity: "a"}
-		}, t0)
+		}, func() time.Time { return t0 })
 	}()
 	<-aReading
 	go func() {
 		defer close(bDone)
-		cb, _ = Capture("claude", func() limitobs.Reading { return limitobs.Reading{Identity: "b"} }, t0)
+		cb, _ = Capture("claude", func() limitobs.Reading { return limitobs.Reading{Identity: "b"} }, func() time.Time { return t0 })
 	}()
 	select {
 	case <-bDone:
@@ -113,5 +113,29 @@ func TestCaptureReadsAndRecordsTheAccountAsOneStep(t *testing.T) {
 	<-bDone
 	if ca.Kind.Epoch == cb.Kind.Epoch || cb.Kind.EpochSince <= ca.Kind.EpochSince {
 		t.Fatalf("a=%+v b=%+v: b must carry the later login", ca.Kind, cb.Kind)
+	}
+}
+
+// The admission bound is the time the new account is recognised, read inside the critical
+// section: a snapshot started at T0, a statusline update of account A at T1, B signing in at T2
+// and B being recognised at T3. A's T1 window must not become B's, and a clock read before the
+// recognition (T0) would have admitted it.
+func TestCaptureStampsTheLoginWhenItIsRecognisedNotWhenTheCallStarted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	T0 := t0
+	T1 := t0.Add(1 * time.Minute)
+	T3 := t0.Add(3 * time.Minute)
+	Capture("claude", func() limitobs.Reading { return limitobs.Reading{Identity: "a"} }, func() time.Time { return T0.Add(-time.Hour) })
+	aWindow := limitobs.Window{Unit: "5h", UsedPct: 90, ResetsAt: T0.Add(3 * time.Hour), WindowMins: 300, ObservedAt: T1}
+	c, ok := Capture("claude", func() limitobs.Reading {
+		return limitobs.Reading{Identity: "b", Windows: []limitobs.Window{aWindow}}
+	}, func() time.Time { return T3 })
+	if !ok || len(c.Kind.Units) != 0 {
+		t.Fatalf("units = %+v, want account a's window dropped (observed %v, b recognised %v)", c.Kind.Units, T1, T3)
+	}
+	// The same reading taken with a clock from before the recognition would have kept it: the
+	// bound is what the test pins.
+	if c.Stamp.Since != T3 {
+		t.Fatalf("Since = %v, want the recognition time %v", c.Stamp.Since, T3)
 	}
 }

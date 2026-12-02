@@ -30,6 +30,8 @@ func LimitReading() limitobs.Reading {
 	if u := rolloutUsage(); u.OK {
 		readings = append(readings, u)
 	}
+	// The account view is the one published for the login signed in as id, and only that one: a
+	// fetch another account's token made is never offered (peekAccountUsage names its account).
 	if auth, ok := readCodexAuth(); ok {
 		if u, ok := peekAccountUsage(auth.Tokens.AccountID); ok && u.OK {
 			readings = append(readings, u)
@@ -38,7 +40,7 @@ func LimitReading() limitobs.Reading {
 	if len(readings) == 0 {
 		// Every live source is empty (rollouts cleaned out, nothing pushed or fetched since the
 		// Agent started): the reading usagestore kept for this account.
-		if u := withStored(usage{}); u.OK {
+		if u := withStored(id, usage{}); u.OK {
 			readings = append(readings, u)
 		}
 	}
@@ -52,17 +54,32 @@ func LimitReading() limitobs.Reading {
 		var best limitobs.Window
 		for _, u := range readings {
 			w := slot.pick(u)
-			if w == nil || u.ObservedAt.IsZero() || w.raw.ResetsAt <= 0 || !u.ObservedAt.After(best.ObservedAt) {
+			if w == nil || w.raw.ResetsAt <= 0 {
+				continue
+			}
+			// Each window carries its own observation time where its source reports windows one
+			// at a time (a sparse push); the reading's is the fallback. A window kept from before
+			// the last push of another one is never given that push's time.
+			at := w.raw.ObservedAt
+			if at.IsZero() {
+				at = u.ObservedAt
+			}
+			if at.IsZero() || !at.After(best.ObservedAt) {
 				continue
 			}
 			best = limitobs.Window{
 				Unit: slot.unit, UsedPct: w.raw.UsedPercent, ResetsAt: time.Unix(w.raw.ResetsAt, 0).UTC(),
-				WindowMins: w.raw.WindowMinutes, ObservedAt: u.ObservedAt.UTC(),
+				WindowMins: w.raw.WindowMinutes, ObservedAt: at.UTC(),
 			}
 		}
 		if best.Unit != "" {
 			r.Windows = append(r.Windows, best)
 		}
+	}
+	// The account was named before the sources were read and is named again after: a switch in
+	// between leaves windows that cannot be attributed to either, so nothing is reported.
+	if id2, _ := accountIdentityEmail(); id2 != id {
+		return limitobs.Reading{NoIdentity: true}
 	}
 	return r
 }

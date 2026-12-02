@@ -150,7 +150,7 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 // limitsSnapshot is muse's per-window envelope for a chip response, or nil when its account
 // cannot be named.
 func limitsSnapshot() *limitwire.Snapshot {
-	if c, ok := limitwire.Capture("muse", LimitReading, time.Now()); ok {
+	if c, ok := limitwire.Capture("muse", LimitReading, time.Now); ok {
 		return c.Snapshot("muse")
 	}
 	return nil

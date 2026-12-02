@@ -14,9 +14,26 @@ import (
 // snapshot (ADR 0111 decision 6). It reads two local files and never runs the CLI: building
 // the snapshot must not wait on anything.
 func LimitReading() limitobs.Reading {
+	r := readLimits()
+	// The account was named before the capture was read and is named again after: a switch in
+	// between leaves a reading that cannot be attributed to either, so nothing is reported.
+	if id, _ := accountInfo(); id != r.Identity {
+		return limitobs.Reading{NoIdentity: true}
+	}
+	return r
+}
+
+// afterCaptureRead is a test seam: it runs between the capture read and the account re-check, so
+// a test can sign in to another account at exactly the moment a real switch would be missed.
+var afterCaptureRead func()
+
+func readLimits() limitobs.Reading {
 	id, email := accountInfo()
 	r := limitobs.Reading{Identity: id, Label: email}
 	c, _ := currentCapture()
+	if afterCaptureRead != nil {
+		afterCaptureRead()
+	}
 	if c == nil {
 		return r
 	}

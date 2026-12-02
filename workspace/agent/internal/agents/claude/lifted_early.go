@@ -56,7 +56,7 @@ func LiftedEarly(source string, bookedAt, episodeAt time.Time) bool {
 	if id == "" {
 		return false
 	}
-	st, ok := limitepoch.Current("claude", id, time.Now())
+	st, ok := limitepoch.Lookup("claude", id, time.Now())
 	if !ok || st.Since.After(episodeAt) {
 		return false
 	}

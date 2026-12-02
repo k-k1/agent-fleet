@@ -406,10 +406,18 @@ paths, and agy. This records the choices the text left open.
   record it after B and be issued the newer login, and the CP would accept A over B. agy's scrape
   is checked at both ends by the account and by the token file's generation (modification time and
   size), so an A → B → A switch during a scrape is discarded too.
+- **Attributing is not recognising.** Only the step that reads the credentials and records the
+  login together (`limitwire.Capture`) can issue a login. Everything that merely files a value
+  under an account the caller read earlier (`usagestore`, agy's fallback, `LiftedEarly`) goes
+  through `limitepoch.Lookup`, which answers only while the ledger already holds that account. The
+  login time that bounds admission is read inside that step, not before waiting for it, and a
+  reading whose account differs before and after it was built is not reported at all. Codex
+  keeps each window's own push time (a sparse push carries one window), and an account fetch made
+  with one account's token is dropped if another is signed in when it finishes.
 - **Epoch form.** The CP stores an epoch only in the Agent's form (16 lowercase hex characters) on
   every path, legacy fields included, so a raw account identifier never reaches the database. A
-  notification input is used only when the envelope that came with it names the same login and has
-  units; an envelope that does not parse leaves the legacy input usable.
+  notification input is used only when the envelope that came with it has units and the legacy
+  stamp matches its epoch and its login generation (a missing stamp does not match); an envelope that does not parse leaves the legacy input usable.
 - **Console.** The chip keeps showing its last good reading, while the limit history is posted the
   Agent's newest answer, so a signed-out or not-yet-observed answer reaches the CP.
 - **Left for part 3.** `GET /usage/account-labels` is not registered: it comes with the CP's

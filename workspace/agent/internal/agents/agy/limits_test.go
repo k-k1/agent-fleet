@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitobs"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagestore"
 )
 
@@ -367,5 +368,39 @@ func TestChipResponseKeepsItsKeys(t *testing.T) {
 		if _, ok := out[k]; !ok {
 			t.Errorf("key %q is gone: %+v", k, out)
 		}
+	}
+}
+
+// A late fallback read for the account that was signed in a moment ago must not sign it in
+// again: the reaper has already recognised b, and a's re-registration would make the CP take a
+// over b on the chip's next report.
+func TestLateStoredReadOfThePreviousAccountIssuesNoLogin(t *testing.T) {
+	resetAgyState(t)
+	writeToken(t, "a@example.com")
+	bump(t, 1)
+	reset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	if _, ok := limitwire.Capture("agy", LimitReading, time.Now); !ok {
+		t.Fatal("a not recognised")
+	}
+	publish("a@example.com", time.Now().Add(-time.Minute), &usageResult{Origin: originPrint,
+		Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 40, ResetsAt: reset}}})
+	writeToken(t, "b@example.com")
+	bump(t, 2)
+	cb, ok := limitwire.Capture("agy", LimitReading, time.Now) // the reaper recognises b
+	if !ok {
+		t.Fatal("b not recognised")
+	}
+	// The failure path of a request that confirmed a before the switch now reads a's stored copy.
+	if p := loadStored("a@example.com"); p != nil {
+		t.Fatalf("a's copy was served after b was recognised: %+v", p)
+	}
+	// And a late publish for a (its scrape finished after the switch) is dropped by the re-check.
+	publish("a@example.com", time.Now(), &usageResult{Origin: originPrint, Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 1, ResetsAt: reset}}})
+	cb2, ok := limitwire.Capture("agy", LimitReading, time.Now) // the chip reports the same b
+	if !ok || cb2.Stamp.Epoch != cb.Stamp.Epoch || !cb2.Stamp.Seen.Equal(cb.Stamp.Seen) {
+		t.Fatalf("b was issued a second login: %+v then %+v", cb.Stamp, cb2.Stamp)
+	}
+	if len(cb2.Kind.Units) != 0 {
+		t.Fatalf("a's windows were reported under b: %+v", cb2.Kind.Units)
 	}
 }

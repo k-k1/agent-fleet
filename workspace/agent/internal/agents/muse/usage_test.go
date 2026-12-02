@@ -308,6 +308,9 @@ func TestUsageCarriesTheLimitsEnvelope(t *testing.T) {
 	}
 
 	host := newTestHandle(t, &threadHandle{})
+	// The host's observation time is in milliseconds; the login was recognised a moment ago. A
+	// reading made within the same millisecond would be dropped as not later than the login.
+	time.Sleep(10 * time.Millisecond)
 	resetAt := time.Now().Add(2 * time.Hour).UnixMilli()
 	observed := time.Now().UnixMilli()
 	host.Notify(msp.NotificationUsageChanged, map[string]any{

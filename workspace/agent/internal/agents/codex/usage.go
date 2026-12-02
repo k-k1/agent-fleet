@@ -57,6 +57,11 @@ type recordedWindow struct {
 	UsedPercent   float64 `json:"used_percent"`
 	WindowMinutes int     `json:"window_minutes"`
 	ResetsAt      int64   `json:"resets_at"` // unix epoch seconds
+	// ObservedAt is when THIS window was last reported, where its source reports windows one at
+	// a time (the app-server push is sparse: a primary-only push leaves the secondary as it
+	// was). Zero means "when the whole reading was": a rollout line or an account view carries
+	// every window at once.
+	ObservedAt time.Time `json:"observedAt,omitempty"`
 }
 
 type resetCredit struct {
@@ -72,7 +77,7 @@ type resetCredits struct {
 func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	u := readUsageWith(r.Context())
 	// The account is read and recorded once for this response (see claude's HandleUsage).
-	captured, haveLimits := limitwire.Capture("codex", LimitReading, time.Now())
+	captured, haveLimits := limitwire.Capture("codex", LimitReading, time.Now)
 	// authed = a ChatGPT-subscription login is present. The Console keeps the chip
 	// visible whenever authed even if no rollout reading is available yet, so the chip
 	// never vanishes on a transient miss; a codex the user isn't signed into has none.
@@ -220,6 +225,11 @@ func accountUsage(ctx context.Context) (usage, bool) {
 	}
 	val, got := getAccountUsage(ctx, redirectpolicy.Client(0), accountUsageURL, auth.Tokens.AccessToken, auth.Tokens.AccountID)
 	now := time.Now()
+	// A fetch made with one account's token that finishes after another account was signed in
+	// describes the first: it is neither cached nor published, and not served.
+	if again, ok := readCodexAuth(); !ok || again.Tokens.AccountID != auth.Tokens.AccountID {
+		return usage{}, false
+	}
 	if got {
 		c.val, c.ok, c.observed, c.account = val, true, now, auth.Tokens.AccountID
 		accountPublished.Store(&accountPub{val: val, observed: now, account: auth.Tokens.AccountID})
@@ -485,8 +495,11 @@ type RateLimitWindow struct {
 var observedRateLimits struct {
 	sync.Mutex
 	primary, secondary *RateLimitWindow
-	planType           string
-	at                 time.Time
+	// primaryAt and secondaryAt are when each slot was last carried by a push; at is the latest
+	// push of any slot.
+	primaryAt, secondaryAt time.Time
+	planType               string
+	at                     time.Time
 }
 
 // SetObservedRateLimits records an account/rateLimits/updated push from the
@@ -501,33 +514,35 @@ var observedRateLimits struct {
 func SetObservedRateLimits(primary, secondary *RateLimitWindow, planType string) {
 	observedRateLimits.Lock()
 	defer observedRateLimits.Unlock()
+	now := time.Now()
 	if primary != nil {
-		observedRateLimits.primary = primary
+		observedRateLimits.primary, observedRateLimits.primaryAt = primary, now
 	}
 	if secondary != nil {
-		observedRateLimits.secondary = secondary
+		observedRateLimits.secondary, observedRateLimits.secondaryAt = secondary, now
 	}
 	if planType != "" {
 		observedRateLimits.planType = planType
 	}
-	observedRateLimits.at = time.Now()
+	observedRateLimits.at = now
 }
 
 func observedUsage() (usage, bool) {
 	observedRateLimits.Lock()
 	p, s := observedRateLimits.primary, observedRateLimits.secondary
+	pAt, sAt := observedRateLimits.primaryAt, observedRateLimits.secondaryAt
 	plan, at := observedRateLimits.planType, observedRateLimits.at
 	observedRateLimits.Unlock()
 	if at.IsZero() {
 		return usage{}, false
 	}
-	conv := func(w *RateLimitWindow) *recordedWindow {
+	conv := func(w *RateLimitWindow, at time.Time) *recordedWindow {
 		if w == nil {
 			return nil
 		}
-		return &recordedWindow{UsedPercent: w.UsedPercent, WindowMinutes: w.WindowMinutes, ResetsAt: w.ResetsAt}
+		return &recordedWindow{UsedPercent: w.UsedPercent, WindowMinutes: w.WindowMinutes, ResetsAt: w.ResetsAt, ObservedAt: at}
 	}
-	u, ok := classifyWindows(conv(p), conv(s), plan)
+	u, ok := classifyWindows(conv(p, pAt), conv(s, sAt), plan)
 	if !ok {
 		return usage{}, false
 	}
@@ -550,9 +565,12 @@ const observedFreshSkipSec = 10
 // image generation (`--ephemeral`, no rollout) or any other quiet stretch. When the call
 // fails the chip is exactly what it was before.
 func readUsageWith(ctx context.Context) usage {
+	// The account this read is for is named once, before anything slow: the HTTP call and the
+	// stored copy both belong to it, whoever is signed in by the time they finish.
+	id := accountIdentity()
 	local := readUsage()
 	acct, ok := accountUsage(ctx)
-	return withStored(pickUsage(local, acct, ok))
+	return withStored(id, pickUsage(local, acct, ok))
 }
 
 // storedReading is what usagestore keeps for codex: the windows as recorded, never as
@@ -566,8 +584,7 @@ type storedReading struct {
 // withStored keeps a reading in usagestore, or — when none of the three sources has one, as
 // after the rollouts were cleaned out and the account view is unreachable — answers with the
 // one stored for the account signed in now.
-func withStored(u usage) usage {
-	id := accountIdentity()
+func withStored(id string, u usage) usage {
 	if u.OK {
 		s := storedReading{PlanType: u.PlanType}
 		if u.FiveHour != nil && u.FiveHour.raw.ResetsAt > 0 {
@@ -718,7 +735,9 @@ func classifyWindows(primary, secondary *recordedWindow, planType string) (usage
 		if x == nil {
 			return nil
 		}
-		return adjustWindow(x.UsedPercent, x.WindowMinutes, x.ResetsAt, now)
+		w := adjustWindow(x.UsedPercent, x.WindowMinutes, x.ResetsAt, now)
+		w.raw.ObservedAt = x.ObservedAt
+		return w
 	}
 	// Classify by duration first. primary/secondary are ordering slots, not stable
 	// names: the backend may return a weekly-only limit in primary. Keep a positional

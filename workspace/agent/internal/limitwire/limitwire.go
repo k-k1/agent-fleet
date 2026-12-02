@@ -76,7 +76,12 @@ type Captured struct {
 // is what tells the CP the account changed (or signed out) before anything of the new one was
 // observed. Each window is admitted to the epoch on its own observation time, so one window
 // captured before the login is dropped while its sibling captured after it stays.
-func Capture(kind string, read func() limitobs.Reading, now time.Time) (Captured, bool) {
+//
+// clock is read inside the kind's lock, at the moment the login is recorded, never before the
+// wait for it: the time a new account is first seen is the admission bound for every window, and
+// a bound taken earlier than the recognition would let a window captured under the previous
+// account in between count as the new account's.
+func Capture(kind string, read func() limitobs.Reading, clock func() time.Time) (Captured, bool) {
 	var (
 		r  limitobs.Reading
 		st limitepoch.Stamp
@@ -87,7 +92,7 @@ func Capture(kind string, read func() limitobs.Reading, now time.Time) (Captured
 		if r.NoIdentity {
 			return
 		}
-		st, ok = limitepoch.Current(kind, r.Identity, now)
+		st, ok = limitepoch.Current(kind, r.Identity, clock())
 		if ok {
 			limitepoch.RememberLabel(kind, st.Epoch, r.Label)
 		}
@@ -119,7 +124,7 @@ func (c Captured) Snapshot(kind string) *Snapshot {
 
 // KindOf is Capture for a reading already in hand.
 func KindOf(kind string, r limitobs.Reading, now time.Time) (Kind, bool) {
-	c, ok := Capture(kind, func() limitobs.Reading { return r }, now)
+	c, ok := Capture(kind, func() limitobs.Reading { return r }, func() time.Time { return now })
 	return c.Kind, ok
 }
 

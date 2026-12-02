@@ -97,7 +97,7 @@ func Record(kind, identity string, observedAt time.Time, data any) {
 	if observedAt.IsZero() || identity == "" {
 		return
 	}
-	st, ok := limitepoch.Current(kind, identity, time.Now())
+	st, ok := limitepoch.Lookup(kind, identity, time.Now())
 	if !ok || !limitepoch.Admit(st.Since, observedAt) {
 		return
 	}
@@ -122,7 +122,7 @@ func Load(kind, identity string, v any) (observedAt time.Time, ok bool) {
 	if identity == "" {
 		return time.Time{}, false
 	}
-	st, okE := limitepoch.Current(kind, identity, time.Now())
+	st, okE := limitepoch.Lookup(kind, identity, time.Now())
 	if !okE {
 		return time.Time{}, false
 	}

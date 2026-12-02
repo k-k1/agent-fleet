@@ -4,10 +4,13 @@ import (
 	"context"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitobs"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitwire"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagestore"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -185,3 +188,85 @@ func TestLimitReadingDoesNotWaitOnAnAccountFetch(t *testing.T) {
 }
 
 type limitsReading struct{ r limitobs.Reading }
+
+// A sparse push carries one window; the other keeps the value (and the time) it had. After a
+// sign-in to B, a push of B's 5h alone must not turn A's retained 7d into an observation made
+// when B's push arrived, in the reading, and so neither on the reaper's path nor on the chip's.
+func TestSparsePushDoesNotRestampTheWindowItDidNotCarry(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resetAccountCache(t)
+	resetObservedRateLimits()
+	writeCodexAuth(t, "a")
+	reset5, reset7 := time.Now().Add(2*time.Hour).Unix(), time.Now().Add(72*time.Hour).Unix()
+	SetObservedRateLimits(&RateLimitWindow{UsedPercent: 10, WindowMinutes: 300, ResetsAt: reset5},
+		&RateLimitWindow{UsedPercent: 20, WindowMinutes: 10080, ResetsAt: reset7}, "plus")
+	if c, ok := limitwire.Capture("codex", LimitReading, time.Now); !ok || len(c.Kind.Units) != 2 {
+		t.Fatalf("account a's own two windows: %+v ok=%v", c.Kind.Units, ok)
+	}
+	time.Sleep(20 * time.Millisecond)
+	writeCodexAuth(t, "b")
+	// B is recognised first, then B's push carries the 5h window only.
+	limitwire.Capture("codex", LimitReading, time.Now)
+	time.Sleep(20 * time.Millisecond)
+	SetObservedRateLimits(&RateLimitWindow{UsedPercent: 1, WindowMinutes: 300, ResetsAt: reset5 + 60}, nil, "")
+
+	// The raw reading keeps each window's own time: the 7d is the one a pushed, before b existed.
+	r := LimitReading()
+	var w5, w7 limitobs.Window
+	for _, w := range r.Windows {
+		if w.Unit == "5h" {
+			w5 = w
+		} else if w.Unit == "7d" {
+			w7 = w
+		}
+	}
+	if w5.UsedPct != 1 || w7.Unit == "" || !w7.ObservedAt.Before(w5.ObservedAt.Add(-10*time.Millisecond)) {
+		t.Fatalf("windows = %+v: the 7d must keep its own (older) observation time, not the 5h push's", r.Windows)
+	}
+	c, _ := limitwire.Capture("codex", LimitReading, time.Now)
+	for _, u := range c.Kind.Units {
+		if u.Unit == "7d" {
+			t.Fatalf("a's 7d reached the envelope: %+v", c.Kind.Units)
+		}
+	}
+}
+
+// A quota fetch made with account A's token that completes after B was signed in is neither
+// cached nor served, and nothing of it is stored under B.
+func TestFetchFinishingAfterASwitchIsNotB(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	resetAccountCache(t)
+	resetObservedRateLimits()
+	writeCodexAuth(t, "a")
+	hold, release := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(hold)
+		<-release // account a's response is parked until b is signed in and recognised
+		_, _ = w.Write([]byte(`{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":77,"limit_window_seconds":18000,"reset_at":` +
+			strconv.FormatInt(time.Now().Add(2*time.Hour).Unix(), 10) + `}}}`))
+	}))
+	defer srv.Close()
+	old := accountUsageURL
+	accountUsageURL = srv.URL
+	t.Cleanup(func() { accountUsageURL = old })
+
+	done := make(chan usage, 1)
+	go func() { done <- readUsageWith(context.Background()) }()
+	<-hold
+	writeCodexAuth(t, "b")
+	limitwire.Capture("codex", LimitReading, time.Now) // b recognised
+	close(release)
+	if u := <-done; u.OK {
+		t.Fatalf("a's response was served after b signed in: %+v", u)
+	}
+	if _, ok := peekAccountUsage("a"); ok {
+		t.Fatal("a's response was published")
+	}
+	if r := LimitReading(); len(r.Windows) != 0 {
+		t.Fatalf("b's reading holds a's window: %+v", r.Windows)
+	}
+	var stored storedReading
+	if _, ok := usagestore.Load("codex", "b", &stored); ok {
+		t.Fatal("a's value was stored as b's fallback")
+	}
+}

@@ -251,7 +251,7 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 // reads the published copy, never usageMu. The handler adds it to each map itself so the wire
 // map golden keeps seeing every key the response has.
 func limitsSnapshot() *limitwire.Snapshot {
-	if c, ok := limitwire.Capture("agy", LimitReading, time.Now()); ok {
+	if c, ok := limitwire.Capture("agy", LimitReading, time.Now); ok {
 		return c.Snapshot("agy")
 	}
 	return nil

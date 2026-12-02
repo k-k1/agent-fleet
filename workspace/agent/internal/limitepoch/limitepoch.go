@@ -157,6 +157,36 @@ func Current(kind, identity string, now time.Time) (Stamp, bool) {
 	return Stamp{Epoch: id[:16], Since: e.Since, Seen: e.Seen}, true
 }
 
+// Lookup is Current for a caller that only wants to attribute a value to an account, never to
+// recognise one: it answers for identity only while the ledger already holds that account as
+// kind's current one (or holds none yet), and never issues a login. A reader that took an
+// identity before a sign-in and acts on it after the new account was recorded would otherwise
+// re-register the old account as the newest login, and the CP would accept it over the new one.
+// Recognising an account is the job of the step that reads the credentials and records the login
+// together (Serialize, limitwire.Capture); ok is false here for any other account.
+func Lookup(kind, identity string, now time.Time) (Stamp, bool) {
+	mu.Lock()
+	load()
+	if len(cur.Key) == 0 {
+		mu.Unlock()
+		return Stamp{}, false
+	}
+	e, known := cur.Kinds[kind]
+	if known && !e.Seen.IsZero() {
+		m := hmac.New(sha256.New, cur.Key)
+		m.Write([]byte(kind + "\x00" + identity))
+		id := hex.EncodeToString(m.Sum(nil))
+		if e.ID != id {
+			mu.Unlock()
+			return Stamp{}, false
+		}
+		mu.Unlock()
+		return Stamp{Epoch: id[:16], Since: e.Since, Seen: e.Seen}, true
+	}
+	mu.Unlock()
+	return Current(kind, identity, now)
+}
+
 // Admit reports whether a reading observed at observedAt may be shown under the account first
 // seen at since. A reading with no observation time is never admitted: its age is unknown.
 //

@@ -675,13 +675,19 @@ func (a notificationAPI) observeUsage(w http.ResponseWriter, r *http.Request, _ 
 		return
 	}
 	// A valid envelope speaks for the login the Agent recognised when it built the response. The
-	// notification takes its input only from a response whose legacy windows belong to that same
-	// login, and never from an epoch-only one (nothing was admitted to it): a chip that stamped
-	// account A and was switched to B before posting would otherwise arm or fire A's reset. An
-	// envelope that does not parse (an unknown version) leaves the legacy input usable.
-	if env != nil && (len(env.Obs) == 0 || (in.LimitEpoch != "" && in.LimitEpoch != env.Epoch)) {
-		w.WriteHeader(http.StatusNoContent)
-		return
+	// notification takes its input only from a response whose legacy stamp names that same login
+	// (the epoch AND its generation: an A that was signed in again is a newer login than the A
+	// the stamp may still describe), and never from one with nothing admitted to it, or with no
+	// stamp at all: a chip that stamped account A and was switched to B before posting, or whose
+	// stamp was left off because one of its windows predates the login, would otherwise arm or
+	// fire A's reset. An envelope that does not parse (an unknown version) or is absent leaves
+	// the legacy input as it was.
+	if env != nil {
+		stampGen, _ := limitEpochSince(in.LimitEpochSince, now)
+		if len(env.Obs) == 0 || in.LimitEpoch == "" || in.LimitEpoch != env.Epoch || stampGen != env.EpochSince {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 	}
 	// The reset notification is fenced by the same login generation as the board, but on its
 	// own row per source, so it keeps working with the tenant's board switched off. The whole

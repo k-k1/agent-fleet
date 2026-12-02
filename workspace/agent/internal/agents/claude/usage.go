@@ -36,7 +36,7 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	cap, at := currentCapture()
 	// The account is read and recorded once for this response: the legacy epoch stamp and the
 	// `limits` envelope below describe the same login.
-	captured, haveLimits := limitwire.Capture("claude", LimitReading, time.Now())
+	captured, haveLimits := limitwire.Capture("claude", LimitReading, time.Now)
 
 	out := map[string]any{"ok": false, "authed": authed}
 	// Plan (subscription tier) + account for the chip's popover — the rate_limits capture

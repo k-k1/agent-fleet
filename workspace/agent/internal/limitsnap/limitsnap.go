@@ -50,9 +50,16 @@ var sources = map[string]func() limitobs.Reading{
 // touching its epoch ledger. Units observed before the current account was first seen are
 // dropped (limitepoch).
 func Build(now time.Time) Snapshot {
+	return build(func() time.Time { return now })
+}
+
+// build is Build with the clock a login is stamped by. The production caller passes the real
+// one, read when each account is recognised: a time taken once before the loop would sit earlier
+// than a login recognised while another kind was being read.
+func build(clock func() time.Time) Snapshot {
 	s := Snapshot{V: Version, Kinds: map[string]Kind{}}
 	for kind, read := range sources {
-		if c, ok := limitwire.Capture(kind, read, now); ok {
+		if c, ok := limitwire.Capture(kind, read, clock); ok {
 			s.Kinds[kind] = c.Kind
 		}
 	}
@@ -74,7 +81,7 @@ func Cached(now time.Time) Snapshot {
 	cache.Lock()
 	defer cache.Unlock()
 	if cache.at.IsZero() || now.Sub(cache.at) >= cacheTTL || now.Before(cache.at) {
-		cache.snap, cache.at = Build(now), now
+		cache.snap, cache.at = build(time.Now), now
 	}
 	return cache.snap
 }

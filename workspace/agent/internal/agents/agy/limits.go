@@ -152,6 +152,16 @@ func windowsOf(p *published) []limitobs.Window {
 // A copy taken under another account than the one signed in now is not this account's, so the
 // reading then holds an epoch and no windows.
 func LimitReading() limitobs.Reading {
+	r := readLimits()
+	// Named before the published copy was read and again after: a switch in between leaves a
+	// reading that cannot be attributed to either account, so nothing is reported.
+	if !r.NoIdentity && accountEmail() != r.Identity {
+		return limitobs.Reading{NoIdentity: true}
+	}
+	return r
+}
+
+func readLimits() limitobs.Reading {
 	email := accountEmail()
 	if email == "" && SignedIn() {
 		// Signed in, but the token names no account: nothing to attribute readings to.
