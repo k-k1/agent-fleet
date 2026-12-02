@@ -130,8 +130,6 @@ func relayEndpoint() (base, key string, ok bool) {
 // the background. The returned function closes it. A caller must run it before the first
 // materialization of the boot: until it is up no OAuth definition is written anywhere.
 func StartRelay() (stop func(), err error) {
-	// The counter is open before the first request is served (ADR 0149 decision 2).
-	openMeter()
 	cfg := loadRelayConfig()
 	var ln net.Listener
 	newKey := func() error {
@@ -168,6 +166,9 @@ func StartRelay() (stop func(), err error) {
 		_ = ln.Close()
 		return nil, err
 	}
+	// The counter is open before the first request is served (ADR 0149 decision 2), and belongs
+	// to this listener: its stop closes this store, not whichever is current then.
+	meter := openMeter()
 	srv := &http.Server{
 		Handler:           relayHandler(cfg.Key),
 		ReadHeaderTimeout: 15 * time.Second,
@@ -186,7 +187,7 @@ func StartRelay() (stop func(), err error) {
 		relay.mu.Unlock()
 		_ = srv.Close()
 		_ = ln.Close() // Serve may not have registered it yet; the port is free when stop returns
-		StopMeter()
+		closeMeter(meter)
 	}, nil
 }
 
@@ -307,8 +308,11 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 	var post postClass
 	var mc *meterCall
 	if r.Method == http.MethodPost {
-		if post = classifyPOST(r.Header, body); post.toolCall() {
-			mc = newMeterCall(def, post.tool)
+		switch post = classifyPOST(r.Header, body); {
+		case post.toolCall():
+			mc = newMeterCall(def, post.tool, true, false)
+		case post.kind == postUnclassifiable:
+			mc = newMeterCall(def, "", false, true)
 		}
 	}
 
@@ -324,16 +328,12 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 			relayRefuse(w, why)
 			return
 		case flaggedElicit:
-			if mc == nil {
-				// readFlagged held it as a tool call: it is metered as one whatever the sorting said.
-				mc = newMeterCall(def, call.tool)
-			}
+			// readFlagged holds it as a tool call, so it is metered as one whatever the sorting said;
+			// what it sends is the rewritten body, unclassifiable when that cannot be sorted either.
+			mc = newMeterCall(def, call.tool, true, classifyPOST(r.Header, call.body).kind == postUnclassifiable)
 			serveElicitingCall(w, r, def, target, call, mc)
 			return
 		}
-	}
-	if r.Method == http.MethodPost && post.kind == postUnclassifiable {
-		meterUnclassifiable(def)
 	}
 
 	// A tool call whose confirmation request the relay must read is sent for plain bytes, as the
@@ -377,8 +377,8 @@ func (p *relayProblem) write(w http.ResponseWriter) {
 // grant used; set, a token of any other sign-in is refused (a call confirmed for one account must
 // not be sent as another signed in at the same URL meanwhile).
 //
-// mc, when not nil, is the tool call this exchange carries: its reservation is taken once a usable
-// token is held, before the first attempt, and every later attempt shares it.
+// mc, when not nil, is what the counter sees of this exchange: a tool call's reservation is taken
+// once a usable token is held, before the first attempt, and every later attempt shares it.
 func relayExchange(ctx context.Context, r *http.Request, id string, target *url.URL, body []byte, gen *string, mc *meterCall) (*http.Response, *relayProblem) {
 	bound := func(res, g string) *relayProblem {
 		if !relayBound(res, target) {
@@ -400,13 +400,16 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 	if p := bound(res, g); p != nil {
 		return nil, p
 	}
-	fctx, metered, _ := mc.firstAttempt(ctx)
+	fctx, metered, p := mc.firstAttempt(ctx)
+	if p != nil {
+		return nil, p
+	}
 	resp, err := relayForward(fctx, r, target, body, token)
 	if metered != nil {
 		metered(resp, err)
 	}
 	if err != nil {
-		if mc != nil && mc.deadlineHit.Load() && ctx.Err() == nil {
+		if mc.deadlineHit() && ctx.Err() == nil {
 			log.Printf("mcp relay: %s: the call could not be sent within %s", id, meterWriteDeadline)
 			return nil, &relayProblem{http.StatusGatewayTimeout, "the MCP server could not be reached in time"}
 		}

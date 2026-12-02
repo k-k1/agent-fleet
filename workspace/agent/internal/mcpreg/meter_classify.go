@@ -57,7 +57,13 @@ func classifyPOST(h http.Header, body []byte) postClass {
 		if !isStr || method == "" || hasResult || hasError {
 			return unclassifiable
 		}
+		params, hasParams := vals["params"]
 		if !hasID {
+			// Every MCP notification is named notifications/…; a request method without an id (a
+			// tools/call a lenient server would still run) is not one.
+			if !strings.HasPrefix(method, "notifications/") || hasParams && firstByte(params) != '{' {
+				return unclassifiable
+			}
 			return postClass{kind: postNotification, method: method}
 		}
 		if _, ok := idKey(idRaw); !ok {
@@ -65,12 +71,15 @@ func classifyPOST(h http.Header, body []byte) postClass {
 		}
 		c := postClass{kind: postRequest, method: method}
 		if method == "tools/call" {
-			c.tool = toolCallName(vals["params"])
+			c.tool = toolCallName(params)
 		}
 		return c
 	}
 	// A response: an id and exactly one of result and error, in an era where a client sends one.
 	if !hasID || hasResult == hasError {
+		return unclassifiable
+	}
+	if hasResult && firstByte(vals["result"]) != '{' || hasError && !rpcErrorShape(vals["error"]) {
 		return unclassifiable
 	}
 	if _, ok := idKey(idRaw); !ok {
@@ -93,4 +102,18 @@ func toolCallName(params json.RawMessage) string {
 	}
 	name, _ := jsonString(vals["name"])
 	return name
+}
+
+// rpcErrorShape reports a JSON-RPC error object: an integer code and a string message.
+func rpcErrorShape(raw json.RawMessage) bool {
+	keys, vals, ok := objectMembers(raw)
+	if !ok || vals == nil || foldDuplicate(keys) || !canonical(keys, "code", "message", "data") {
+		return false
+	}
+	var code int64
+	if firstByte(vals["code"]) == '"' || json.Unmarshal(vals["code"], &code) != nil {
+		return false
+	}
+	_, isStr := jsonString(vals["message"])
+	return isStr
 }

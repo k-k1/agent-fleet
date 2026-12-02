@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,6 +15,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/secrets"
 )
 
 func TestClassifyPOST(t *testing.T) {
@@ -46,6 +49,14 @@ func TestClassifyPOST(t *testing.T) {
 		{"method and result", plain, `{"jsonrpc":"2.0","id":1,"method":"tools/call","result":{}}`, postClass{}},
 		{"result and error", plain, `{"jsonrpc":"2.0","id":1,"result":{},"error":{}}`, postClass{}},
 		{"not JSON", plain, `tools/call`, postClass{}},
+		{"tool call without an id", plain, `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"x"}}`, postClass{}},
+		{"notification with array params", plain, `{"jsonrpc":"2.0","method":"notifications/progress","params":[1]}`, postClass{}},
+		{"notification with integer params", plain, `{"jsonrpc":"2.0","method":"notifications/progress","params":1}`, postClass{}},
+		{"response with a non-object result", plain, `{"jsonrpc":"2.0","id":3,"result":1}`, postClass{}},
+		{"error without a code", plain, `{"jsonrpc":"2.0","id":3,"error":{"message":"x"}}`, postClass{}},
+		{"error with a string code", plain, `{"jsonrpc":"2.0","id":3,"error":{"code":"1","message":"x"}}`, postClass{}},
+		{"error with a fractional code", plain, `{"jsonrpc":"2.0","id":3,"error":{"code":1.5,"message":"x"}}`, postClass{}},
+		{"error without a message", plain, `{"jsonrpc":"2.0","id":3,"error":{"code":1}}`, postClass{}},
 		{"empty", plain, ``, postClass{}},
 	}
 	for _, c := range cases {
@@ -53,6 +64,15 @@ func TestClassifyPOST(t *testing.T) {
 			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
 		}
 	}
+}
+
+func reserve(t *testing.T, m *meterStore, def, origin string) meterResv {
+	t.Helper()
+	r, ok := m.reserveWriting(def, origin)
+	if !ok {
+		t.Fatal("the store refused a reservation")
+	}
+	return r
 }
 
 // meterClock is a settable clock for the meter.
@@ -119,15 +139,15 @@ func diskDef(t *testing.T, date, def string) meterDef {
 func TestMeterCountsSentReleasedAndAssumed(t *testing.T) {
 	withMeterHome(t, at("2027-01-10", "12:00"))
 	m := startMeter()
-	r1 := m.reserveWriting("d1", OriginTenant)
+	r1 := reserve(t, m, "d1", OriginTenant)
 	if dd := diskDef(t, "2027-01-10", "d1"); dd.Open[r1.id] != resvWriting {
 		t.Fatalf("the reservation was not persisted as writing before the write: %+v", dd)
 	}
 	m.settle(r1, true, false)
 	m.settle(r1, true, false) // a late second settlement changes nothing
-	r2 := m.reserveWriting("d1", OriginTenant)
+	r2 := reserve(t, m, "d1", OriginTenant)
 	m.settle(r2, false, false) // released: nothing was written
-	r3 := m.reserveWriting("d1", OriginTenant)
+	r3 := reserve(t, m, "d1", OriginTenant)
 	m.settle(r3, false, true)
 	dd := diskDef(t, "2027-01-10", "d1")
 	if dd.Sent != 2 || dd.Assumed != 1 || len(dd.Open) != 0 || dd.Origin != OriginTenant || dd.Partial {
@@ -138,24 +158,24 @@ func TestMeterCountsSentReleasedAndAssumed(t *testing.T) {
 func TestMeterKeepsTheAdmissionDateAndNeverMovesBack(t *testing.T) {
 	clock := withMeterHome(t, at("2027-01-10", "23:59"))
 	m := startMeter()
-	late := m.reserveWriting("d1", OriginUser)
+	late := reserve(t, m, "d1", OriginUser)
 	clock.set(at("2027-01-11", "00:01"))
 	m.settle(late, true, false)
 	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 {
 		t.Fatalf("a call admitted at 23:59 belongs to its day: %+v", dd)
 	}
-	r := m.reserveWriting("d1", OriginUser)
+	r := reserve(t, m, "d1", OriginUser)
 	m.settle(r, true, false)
 	if dd := diskDef(t, "2027-01-11", "d1"); dd.Sent != 1 {
 		t.Fatalf("the next day %+v", dd)
 	}
 	// A clock moved back cannot reopen a closed date, in this run or the next.
 	clock.set(at("2027-01-10", "12:00"))
-	r = m.reserveWriting("d1", OriginUser)
+	r = reserve(t, m, "d1", OriginUser)
 	m.settle(r, true, false)
 	m.stop()
 	m2 := startMeter()
-	r = m2.reserveWriting("d1", OriginUser)
+	r = reserve(t, m2, "d1", OriginUser)
 	m2.settle(r, true, false)
 	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 {
 		t.Fatalf("a closed date was admitted under again: %+v", dd)
@@ -191,7 +211,7 @@ func TestMeterRunsAndCoverage(t *testing.T) {
 
 	// A run that never stops (a crash), with a call still being written.
 	m2 := startMeter()
-	r := m2.reserveWriting("d1", OriginUser)
+	r := reserve(t, m2, "d1", OriginUser)
 	_ = r
 	m3 := startMeter() // the next start
 	d = diskDay(t, "2027-01-11")
@@ -244,12 +264,12 @@ func TestMeterFailedWriteMarksTheDefinitionPartial(t *testing.T) {
 	if err := os.Chmod(meterDir(), 0o500); err != nil {
 		t.Fatal(err)
 	}
-	r := m.reserveWriting("d1", OriginUser)
+	r := reserve(t, m, "d1", OriginUser)
 	m.settle(r, true, false)
 	if err := os.Chmod(meterDir(), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	r = m.reserveWriting("d2", OriginUser)
+	r = reserve(t, m, "d2", OriginUser)
 	m.settle(r, true, false)
 	d := diskDay(t, "2027-01-10")
 	if dd := d.Defs["d1"]; dd == nil || dd.Sent != 1 || !dd.Partial {
@@ -298,7 +318,7 @@ func TestMeterUsesTheDeploymentTimeZone(t *testing.T) {
 	withMeterHome(t, at("2027-01-10", "05:00")) // 21:00 on the 9th in Los Angeles
 	t.Setenv(MeterTZEnv, "")
 	m := startMeter()
-	r := m.reserveWriting("d1", OriginUser)
+	r := reserve(t, m, "d1", OriginUser)
 	m.settle(r, true, false)
 	if dd := diskDef(t, "2027-01-09", "d1"); dd.Sent != 1 {
 		t.Fatalf("the default zone is Pacific: %+v", dd)
@@ -309,7 +329,7 @@ func TestMeterMeteringAfterStopUndoesTheEnd(t *testing.T) {
 	withMeterHome(t, at("2027-01-10", "08:00"))
 	m := startMeter()
 	m.stop()
-	r := m.reserveWriting("d1", OriginUser)
+	r := reserve(t, m, "d1", OriginUser)
 	m.settle(r, true, false)
 	if d := diskDay(t, "2027-01-10"); d.Runs[0].Ended {
 		t.Fatalf("a call after the end mark must leave the run unended: %+v", d)
@@ -386,7 +406,7 @@ func TestRelayReleasesACallNeverWritten(t *testing.T) {
 	}
 }
 
-func TestRelayAssumesACallWhoseFateIsUnknown(t *testing.T) {
+func TestRelayCountsAWrittenCallWhoseAnswerIsLost(t *testing.T) {
 	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, _ int) {
 		// The request arrived; the connection breaks before any answer.
 		conn, _, err := http.NewResponseController(w).Hijack()
@@ -397,8 +417,8 @@ func TestRelayAssumesACallWhoseFateIsUnknown(t *testing.T) {
 	e := newRelayEnv(t, up)
 	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "x")), nil)
 	readAll(t, resp)
-	if dd := relayMeterDef(t); dd.Sent != 1 || dd.Assumed != 1 || len(dd.Open) != 0 {
-		t.Fatalf("a call that may have been written counts as assumed sent: %+v", dd)
+	if dd := relayMeterDef(t); dd.Sent != 1 || dd.Assumed != 0 || len(dd.Open) != 0 {
+		t.Fatalf("a call the transport wrote is sent, whatever became of its answer: %+v", dd)
 	}
 }
 
@@ -475,5 +495,314 @@ func TestRelayDoesNotMeterWhatItRefuses(t *testing.T) {
 	}
 	if dd := relayMeterDef(t); dd.Unclassifiable != 0 || dd.Partial {
 		t.Fatalf("a refused POST is not counted as forwarded: %+v", dd)
+	}
+}
+
+// --- review round 1: faults one at a time ------------------------------------------------------
+
+// unwritable makes the meter's directory refuse new files until the returned func is called.
+func unwritable(t *testing.T) func() {
+	t.Helper()
+	if err := os.Chmod(meterDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	restored := false
+	restore := func() {
+		if !restored {
+			restored = true
+			if err := os.Chmod(meterDir(), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Cleanup(restore)
+	return restore
+}
+
+func TestMeterKeepsAFailedDayAcrossMidnight(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "23:58"))
+	m := startMeter()
+	restore := unwritable(t)
+	r := reserve(t, m, "d1", OriginUser) // fails to persist
+	m.settle(r, true, false)             // fails too
+	clock.set(at("2027-01-11", "00:01"))
+	r = reserve(t, m, "d1", OriginUser) // the date moves on while the disk still fails
+	m.settle(r, true, false)
+	restore()
+	m.stop()
+	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 || !dd.Partial || len(dd.Open) != 0 {
+		t.Fatalf("the day before midnight lost its failed write: %+v", dd)
+	}
+	if dd := diskDef(t, "2027-01-11", "d1"); dd.Sent != 1 || !dd.Partial {
+		t.Fatalf("the day after: %+v", dd)
+	}
+}
+
+func TestMeterSettlesAfterMidnightWithAFailedWrite(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "23:59"))
+	m := startMeter()
+	r := reserve(t, m, "d1", OriginUser)
+	clock.set(at("2027-01-11", "00:01"))
+	reserve(t, m, "d2", OriginUser) // the date moves on with the first call still open
+	restore := unwritable(t)
+	m.settle(r, true, false) // the settlement of the earlier date cannot be written
+	restore()
+	m.stop()
+	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 || !dd.Partial || len(dd.Open) != 0 {
+		t.Fatalf("the earlier date's late settlement was dropped: %+v", dd)
+	}
+}
+
+func TestMeterKeepsARecoveryItCouldNotWrite(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	m := startMeter()
+	reserve(t, m, "d1", OriginUser) // left writing by a crash
+	restore := unwritable(t)
+	m2 := startMeter() // its recovery cannot be written
+	restore()
+	r := reserve(t, m2, "d2", OriginUser)
+	m2.settle(r, true, false)
+	d := diskDay(t, "2027-01-10")
+	if dd := d.Defs["d1"]; dd.Sent != 1 || dd.Assumed != 1 || len(dd.Open) != 0 || !d.PartialAll {
+		t.Fatalf("the recovered state was lost: %+v %+v", d, dd)
+	}
+}
+
+func TestMeterMovesAnUnreadableRecordAside(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	startMeter().stop()
+	orig, err := os.ReadFile(filepath.Join(meterDir(), "2027-01-10.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(meterDir(), "2027-01-10.json"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	startMeter()
+	matches, _ := filepath.Glob(filepath.Join(meterDir(), "2027-01-10.json.bad-*"))
+	if len(matches) != 1 {
+		t.Fatalf("the unreadable original was not kept: %v", matches)
+	}
+	_ = os.Chmod(matches[0], 0o600)
+	if kept, _ := os.ReadFile(matches[0]); string(kept) != string(orig) {
+		t.Fatalf("the original changed: %q", kept)
+	}
+	if !diskDay(t, "2027-01-10").PartialAll {
+		t.Fatal("its date is partial")
+	}
+}
+
+func TestMeterRefusesARecordWithANullDefinition(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	startMeter().stop()
+	bad := `{"date":"2027-01-10","defs":{"d1":null},"runs":[{"id":"r","started":"2027-01-10T08:00:00Z","ended":true}]}`
+	if err := os.WriteFile(filepath.Join(meterDir(), "2027-01-10.json"), []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := startMeter() // must not panic
+	r := reserve(t, m, "d1", OriginUser)
+	m.settle(r, true, false)
+	if d := diskDay(t, "2027-01-10"); !d.PartialAll || d.Defs["d1"].Sent != 1 {
+		t.Fatalf("%+v", d)
+	}
+}
+
+func TestMeterLostOpenRecordIsPartial(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-09", "08:00"))
+	startMeter().stop()
+	clock.set(at("2027-01-10", "08:00"))
+	m := startMeter()
+	r := reserve(t, m, "d1", OriginUser)
+	m.settle(r, true, false)
+	m.stop()
+	if diskDay(t, "2027-01-10").PartialAll {
+		t.Fatal("precondition: the date is complete")
+	}
+	if err := os.Remove(filepath.Join(meterDir(), "2027-01-10.json")); err != nil {
+		t.Fatal(err)
+	}
+	startMeter()
+	if !diskDay(t, "2027-01-10").PartialAll {
+		t.Fatal("a metered date whose record was lost must not come back complete")
+	}
+}
+
+func TestMeterSealedStoreCannotOverwriteItsSuccessor(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	m1 := startMeter()
+	r1 := reserve(t, m1, "d1", OriginUser)
+	closeMeter(m1)
+	m2 := startMeter() // closes r1 as assumed sent
+	r2 := reserve(t, m2, "d1", OriginUser)
+	m2.settle(r2, true, false)
+	m1.settle(r1, true, false) // the old relay's handler finishes late
+	m1.stop()
+	if _, ok := m1.reserveWriting("d1", OriginUser); ok {
+		t.Fatal("a sealed store took a reservation")
+	}
+	d := diskDay(t, "2027-01-10")
+	if dd := d.Defs["d1"]; dd.Sent != 2 || dd.Assumed != 1 {
+		t.Fatalf("counters %+v", dd)
+	}
+	found := false
+	for _, run := range d.Runs {
+		found = found || run.ID == m2.run
+	}
+	if !found {
+		t.Fatalf("the successor's run entry was overwritten: %+v", d.Runs)
+	}
+}
+
+// traced is the trace firstAttempt attached to its context.
+func traced(t *testing.T, ctx context.Context) *httptrace.ClientTrace {
+	t.Helper()
+	tr := httptrace.ContextClientTrace(ctx)
+	if tr == nil || tr.WroteRequest == nil {
+		t.Fatal("no trace")
+	}
+	return tr
+}
+
+func TestMeterWrittenRequestOutlivesTheDeadline(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	meterCur.Store(startMeter())
+	t.Cleanup(func() { meterCur.Store(nil) })
+	old := meterWriteDeadline
+	t.Cleanup(func() { meterWriteDeadline = old })
+	meterWriteDeadline = 50 * time.Millisecond
+
+	c := newMeterCall(ServerDef{ID: "d1", Origin: OriginUser}, "x", true, false)
+	ctx, done, p := c.firstAttempt(context.Background())
+	if p != nil {
+		t.Fatal(p.msg)
+	}
+	tr := traced(t, ctx)
+	tr.GotConn(httptrace.GotConnInfo{})
+	tr.WroteRequest(httptrace.WroteRequestInfo{})
+	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 || len(dd.Open) != 0 {
+		t.Fatalf("a written request is sent before any answer: %+v", dd)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if ctx.Err() != nil || c.deadlineHit() {
+		t.Fatal("the deadline cut a request that had been written")
+	}
+	done(nil, errors.New("the answer was lost"))
+	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 || dd.Assumed != 0 {
+		t.Fatalf("a lost answer does not make a written call assumed or count it twice: %+v", dd)
+	}
+}
+
+func TestMeterFailedWriteKeepsTheDeadline(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	meterCur.Store(startMeter())
+	t.Cleanup(func() { meterCur.Store(nil) })
+	old := meterWriteDeadline
+	t.Cleanup(func() { meterWriteDeadline = old })
+	meterWriteDeadline = 50 * time.Millisecond
+
+	c := newMeterCall(ServerDef{ID: "d1", Origin: OriginUser}, "x", true, false)
+	ctx, done, _ := c.firstAttempt(context.Background())
+	tr := traced(t, ctx)
+	tr.GotConn(httptrace.GotConnInfo{})
+	tr.WroteRequest(httptrace.WroteRequestInfo{Err: errors.New("broken pipe")}) // the transport may retry
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("a failed write stopped the deadline")
+	}
+	if !c.deadlineHit() {
+		t.Fatal("the deadline is reported")
+	}
+	tr.WroteRequest(httptrace.WroteRequestInfo{}) // too late: the deadline decided first
+	done(nil, ctx.Err())
+	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 || dd.Assumed != 1 {
+		t.Fatalf("an attempt that had a connection and hit the deadline is assumed sent: %+v", dd)
+	}
+}
+
+func TestRelaySettlesSentBeforeTheAnswer(t *testing.T) {
+	release := make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		<-release // the request has been read in full; no header yet
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{}}`)
+	})
+	e := newRelayEnv(t, up)
+	t.Cleanup(free) // before the upstream's own cleanup, which waits for this handler
+	ch := e.startCall(toolCallBody(1, "x"), nil)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		dd := relayMeterDef(t)
+		if dd.Sent == 1 && len(dd.Open) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("a call the server has read is not counted as sent: %+v", dd)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	free()
+	waitCall(t, ch)
+	if dd := relayMeterDef(t); dd.Sent != 1 {
+		t.Fatalf("counted twice: %+v", dd)
+	}
+}
+
+func TestRelayDoesNotCountAnUnclassifiablePOSTNeverSent(t *testing.T) {
+	up := newUpstream(t, okFor("tok-initial"))
+	e := newRelayEnv(t, up)
+	batch := `[` + toolCallBody(1, "x") + `]`
+	// No grant: refused before any connection.
+	if err := secrets.Update(func(s *secrets.Data) error { s.MCPOAuth = nil; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(batch), nil)
+	readAll(t, resp)
+	if resp.StatusCode != http.StatusBadGateway || up.count() != 0 {
+		t.Fatalf("status %d, forwarded %d", resp.StatusCode, up.count())
+	}
+	if dd := relayMeterDef(t); dd.Unclassifiable != 0 || dd.Partial {
+		t.Fatalf("a POST refused before the connection changed the counters: %+v", dd)
+	}
+}
+
+func TestRelayDoesNotCountAnUnclassifiablePOSTRefusedByTheServer(t *testing.T) {
+	up := newUpstream(t, okFor("tok-initial"))
+	e := newRelayEnv(t, up)
+	up.srv.Close()
+	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(`[`+toolCallBody(1, "x")+`]`), nil)
+	readAll(t, resp)
+	if dd := relayMeterDef(t); dd.Unclassifiable != 0 || dd.Partial {
+		t.Fatalf("a POST whose connection was refused changed the counters: %+v", dd)
+	}
+}
+
+func TestRelayCountsAToolCallWithoutAnIDAsUnclassifiable(t *testing.T) {
+	up := newUpstream(t, okFor("tok-initial")) // a lenient server that answers anything
+	e := newRelayEnv(t, up)
+	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(`{"jsonrpc":"2.0","method":"tools/call","params":{"name":"x"}}`), nil)
+	readAll(t, resp)
+	if dd := relayMeterDef(t); dd.Sent != 0 || dd.Unclassifiable != 1 || !dd.Partial {
+		t.Fatalf("%+v", dd)
+	}
+}
+
+func TestRelayHeldCallThatCannotBeSortedIsAlsoUnclassifiable(t *testing.T) {
+	resetElicitations(t)
+	up := newUpstream(t, jsonAnswer(func(_ int, id string) string { return completeFor(id) }))
+	e := newRelayEnv(t, up)
+	flagElicitation(t, ElicitationRelay)
+	body := strings.Replace(elicitCallBody, `"jsonrpc":"2.0",`, "", 1)
+	if c := classifyPOST(http.Header{}, []byte(body)); c.kind != postUnclassifiable {
+		t.Fatalf("precondition: %+v", c)
+	}
+	waitCall(t, e.startCall(body, sseHeaders))
+	if up.count() != 1 {
+		t.Fatalf("forwarded %d", up.count())
+	}
+	if dd := relayMeterDef(t); dd.Sent != 1 || dd.Unclassifiable != 1 || !dd.Partial {
+		t.Fatalf("the held path counts what it cannot sort like every other path: %+v", dd)
 	}
 }
