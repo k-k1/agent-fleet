@@ -29,7 +29,7 @@ Open it with **⚙ Settings** in the account menu of the top bar. The left rail 
 | Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots |
 | Connections | Model credentials, Agents, Git hosting, Ops & monitoring, Issue tracker, Chat, MCP servers (used by sessions), AWS profiles/SSM, Google Cloud |
 | Outside access | MCP tokens & apps |
-| Workspace | Agent usage, Cloud cost, Running time, Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
+| Workspace | Agent usage, Subscription usage, Cloud cost, Running time, Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
 
 - It remembers the tab you opened last and reopens there.
 - On a phone it opens as a list, then the tab. Back returns to the list; back again closes it.
@@ -63,6 +63,7 @@ Open it with **⚙ Settings** in the account menu of the top bar. The left rail 
 | Google Cloud | Google Cloud profiles that `af-gcloud-exec` runs commands with | [Use Google Cloud](../user/integrations/gcloud.md) |
 | MCP tokens & apps | tokens for driving your sessions from outside and, with the Agent memory setting, for using your Agent Fleet memory from an outside agent | [Drive your workspace from an external Claude](../user/outside/external-claude.md), [Connect a remote MCP client by signing in](../user/outside/oauth-client.md) |
 | Agent usage | your token spend, by feature, agent and model | [Check prices and usage](../user/agents/usage.md#see-what-your-tokens-went-on) |
+| Subscription usage | how much of each subscription window you had left over time, per agent | [See how your own limits moved over time](../user/team/usage-limits.md#see-how-your-own-limits-moved-over-time) |
 | Cloud cost | your share of the deployment's cloud spend | [See running time and cloud cost](../user/workspace/cost.md#see-the-cloud-cost) |
 | Running time | when your workspace was running (a 24-hour x date heatmap) | [See running time and cloud cost](../user/workspace/cost.md#see-the-running-time) |
 | Machine | the instance your workspace runs on (kind, architecture, vCPU, memory, disk), its usage, and memory pressure (measured only) | [See your machine and its usage](../user/workspace/machine.md) |

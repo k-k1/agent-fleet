@@ -63,7 +63,7 @@ Any agent not in that table reads "Unknown".
 
 ## See how your own limits moved over time
 
-"**Subscription limits**" in Settings → Usage draws, for Claude, Codex, Muse and Antigravity, how much of each window you
+"**Subscription limits**" in Settings → Subscription usage (its own tab, next to Agent usage) draws, for Claude, Codex, Muse and Antigravity, how much of each window you
 had left, with one line per provider account. Open it from the chip's "Limit history" link. Only you see it: it is not part
 of the board, a share or an export.
 

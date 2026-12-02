@@ -458,8 +458,21 @@ Decisions 2 to 4 are built as written; this records the choices the text left op
   current generation and period come from `limit_epoch` and the tenant's switch, so an A, B, A or an
   off and on gives no band until a new observation. claude's whole-number percentages widen the
   drawn band by one point only.
-- **Console.** "Subscription limits" sits below Settings → Usage; the claude, codex, muse and agy
+- **Console.** "Subscription limits" sits below Settings → Usage (moved to its own tab on 2026-12-02, see the note at the end); the claude, codex, muse and agy
   chips link to it with the agent as the target. Panels are 48 hours for a 5-hour window and four
   weeks for a weekly one. Reads are generation-guarded and repeat on open, on focus and every 60
   seconds; a 403 hides everything and drops the cached names, a failed refresh shows nothing stale.
   The masked names are cached per membership (an opaque fingerprint the history answer carries) under the `af-` prefix, which sign-out removes; the labels answer carries the same fingerprint and is applied only to a history approved for it, and a 403 forgets the names of that scope's membership only (the last approved membership of each scope is remembered under the same prefix).
+
+## Note (2026-12-02) — the view moved to its own Settings tab (#5662)
+
+Decision 4 still holds; only where the view sits changed. "Subscription limits" is now Settings →
+Subscription usage (section key `subscription`, right after Agent usage), and Agent usage keeps the
+token tables only. The chips' link opens the new section with the same `limit-history:<kind>` target.
+
+Why: choosing another agent resets the view to loading, the two charts collapse to one line, and the
+settings scroll container clamps its scroll position, so the agent buttons just pressed ended up off
+screen. The view now holds its own measured height as `min-height` from the choice until the new
+answer lands (ready, failed or off); only the space is held, and the previous agent's data is still
+never shown. Tenant and identity switches reset as before. The history API, the chart and the
+forecast are unchanged.

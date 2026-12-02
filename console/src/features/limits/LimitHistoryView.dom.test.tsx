@@ -130,6 +130,56 @@ describe("LimitHistoryView", () => {
     expect(api).toHaveBeenCalledWith("api/limit-history?kind=codex");
   });
 
+  it("holds the view's height while another agent loads, and releases it with the answer", async () => {
+    await mount();
+    const view = document.querySelector(".lh-view") as HTMLElement;
+    // jsdom has no layout: give the view the height it would have with both charts drawn.
+    Object.defineProperty(view, "offsetHeight", { configurable: true, value: 900 });
+    let release!: (v: unknown) => void;
+    api.mockImplementation((path: string) =>
+      path.startsWith("api/limit-history")
+        ? new Promise((r) => {
+            release = r;
+          })
+        : Promise.resolve({ member: MEMBER, labels: {} }),
+    );
+    await act(async () => {
+      (Array.from(document.querySelectorAll(".lh-kinds button")).find((b) => b.textContent?.includes("Codex")) as HTMLButtonElement).click();
+    });
+    // Loading: the previous agent's charts are gone, only the space stays.
+    expect(document.querySelector(".lh-chart")).toBeNull();
+    expect(view.style.minHeight).toBe("900px");
+    await act(async () => {
+      release(answer({ kind: "codex" }));
+      await Promise.resolve();
+    });
+    expect(document.querySelector(".lh-chart")).not.toBeNull();
+    expect(view.style.minHeight).toBe("");
+  });
+
+  it("releases the held height when the new agent's answer fails", async () => {
+    await mount();
+    const view = document.querySelector(".lh-view") as HTMLElement;
+    Object.defineProperty(view, "offsetHeight", { configurable: true, value: 900 });
+    let release!: (v: unknown) => void;
+    api.mockImplementation((path: string) =>
+      path.startsWith("api/limit-history")
+        ? new Promise((r) => {
+            release = r;
+          })
+        : Promise.resolve({ member: MEMBER, labels: {} }),
+    );
+    await act(async () => {
+      (Array.from(document.querySelectorAll(".lh-kinds button")).find((b) => b.textContent?.includes("Codex")) as HTMLButtonElement).click();
+    });
+    expect(view.style.minHeight).toBe("900px");
+    await act(async () => {
+      release(err(500, "boom"));
+      await Promise.resolve();
+    });
+    expect(view.style.minHeight).toBe("");
+  });
+
   it("hides everything at once on a 403 and forgets the cached account names", async () => {
     seedCache();
     route(err(403, "limit_board_off"), { member: MEMBER, labels: {} });

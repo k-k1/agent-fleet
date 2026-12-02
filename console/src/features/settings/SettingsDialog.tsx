@@ -144,6 +144,10 @@ export const GROUPS: { key: string; label: string; items: [string, string][] }[]
     label: "set.group_workspace",
     items: [
       ["usage", "set.tab_usage"],
+      // The subscription window history answers "how much of the plan is left", a different
+      // question from the token tables beside it; its own tab keeps the agent switch (which
+      // reloads the charts) from living at the bottom of a long page.
+      ["subscription", "set.tab_subscription"],
       ["cost", "set.tab_cost"],
       // Uptime (docs/log/83). Usage = tokens, cloud cost = money, this = occupancy; all three
       // are offered because which one a person wants to see differs.
@@ -297,12 +301,8 @@ export function SettingsDialog() {
             {section === "notifications" && <NotificationsTab />}
             {section === "limits" && <LimitBoardView />}
             {section === "git" && <GitTab />}
-            {section === "usage" && (
-              <>
-                <UsageView />
-                <LimitHistoryView />
-              </>
-            )}
+            {section === "usage" && <UsageView />}
+            {section === "subscription" && <LimitHistoryView />}
             {section === "cost" && costProfile?.available && <MyCloudCostView />}
             {/* Unlike cost, this needs no capability check: occupancy is recorded on every
                 runtime, so even a deployment with no AWS bill knows when it was running. */}
