@@ -7,6 +7,9 @@
 // A `/` starts a regex literal when the token before it cannot end an expression (a heuristic,
 // not a full parser): that keeps a quote inside a regex from opening a string.
 
+// `typescript-ast` is the alias of typescript@6 that still ships the compiler API (see siblingKeys.test.ts).
+import ts from "typescript-ast";
+
 interface Token {
   k: "id" | "p" | "s" | "t" | "n";
   v: string;
@@ -131,31 +134,25 @@ const CLIENT = /core\/api\/client(?:\.ts)?$/;
 const RAW_NAMES = new Set(["api", "apiJSON"]);
 
 /**
- * True when the `typeof` at `t[k]` starts an expression, where `typeof import(…)` still loads the
- * module. Only positions that are certainly values count (statement start, `return`, `(`, and the
- * right side of an `=` that is not a `type X =` alias); anything else is read as a type, which
- * keeps the exemption the pins had before.
+ * True when the source evaluates `typeof import("…client")` as an expression, which loads the
+ * module (in a type position the same text is an import type and loads nothing). The lexer cannot
+ * tell the two apart, so this asks the parser.
  */
-function typeofIsValue(t: Token[], k: number): boolean {
-  const prev = t[k - 1];
-  if (!prev) return true;
-  if (prev.k === "id") return prev.v === "return";
-  if (prev.k !== "p") return false;
-  if (prev.v === ";" || prev.v === "{" || prev.v === "}" || prev.v === "(") return true;
-  if (prev.v !== "=") return false;
-  // `=>` and `==` / `===` are other tokens ending in `=`/`>`; only a lone `=` is an assignment or alias.
-  const before = t[k - 2];
-  if (before?.k === "p" && "=!<>".includes(before.v)) return false;
-  // Walk back to the start of the statement: a `type` keyword there makes this an alias.
-  for (let j = k - 2; j >= 0; j--) {
-    const x = t[j];
-    if (x.k === "p" && (x.v === ";" || x.v === "{" || x.v === "}")) return true;
-    if (x.k === "id" && x.v === "type") {
-      const b = t[j - 1];
-      if (!b || (b.k === "p" && (b.v === ";" || b.v === "{" || b.v === "}")) || (b.k === "id" && (b.v === "export" || b.v === "declare"))) return false;
+function loadsByTypeofImport(src: string): boolean {
+  const sf = ts.createSourceFile("pin.tsx", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (found) return;
+    if (ts.isTypeOfExpression(node)) {
+      let e: ts.Expression = node.expression;
+      while (ts.isParenthesizedExpression(e)) e = e.expression;
+      const arg = ts.isCallExpression(e) && e.expression.kind === ts.SyntaxKind.ImportKeyword ? e.arguments[0] : undefined;
+      if (arg && ts.isStringLiteralLike(arg) && CLIENT.test(arg.text)) found = true;
     }
-  }
-  return true;
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
 }
 
 /**
@@ -164,6 +161,7 @@ function typeofIsValue(t: Token[], k: number): boolean {
  * count; module specifiers inside strings, templates and comments are not code.
  */
 export function importsRawClient(src: string): boolean {
+  if (loadsByTypeofImport(src)) return true;
   const t = lex(src).tokens;
   const isP = (x: Token | undefined, v: string) => x?.k === "p" && x.v === v;
   const isId = (x: Token | undefined, v: string) => x?.k === "id" && x.v === v;
@@ -173,9 +171,10 @@ export function importsRawClient(src: string): boolean {
     if (head.k !== "id") continue;
 
     if (head.v === "require" || head.v === "import") {
-      // `typeof import("…")` in a type position is a type reference (`typeof require(…)` still loads) and
-      // `obj.require(…)` is someone else's method: neither loads the module.
-      const notLoad = isP(t[i - 1], ".") || (head.v === "import" && isId(t[i - 1], "typeof") && !typeofIsValue(t, i - 1));
+      // `typeof import("…")` is read as a type reference here (`typeof require(…)` still loads; a
+      // value-position one is caught by loadsByTypeofImport) and `obj.require(…)` is someone
+      // else's method: neither loads the module.
+      const notLoad = isP(t[i - 1], ".") || (head.v === "import" && isId(t[i - 1], "typeof"));
       if (!notLoad && isP(t[i + 1], "(") && t[i + 2]?.k === "s" && CLIENT.test(t[i + 2].v)) return true;
     }
     if (head.v !== "import" && head.v !== "export") continue;
