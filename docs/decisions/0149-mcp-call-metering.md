@@ -96,7 +96,9 @@ method and, for `tools/call`, the tool name), a notification, a response, or unc
 a compressed body, a body that is not one canonical JSON-RPC object). A notification or a response
 is only classified as such when it is a valid message of the protocol era in use; anything else is
 unclassifiable. Only requests whose method is `tools/call` are tool calls. Unclassifiable POSTs are
-counted separately and never as tool calls. Classification adds to the existing guards: the
+counted separately and never as tool calls. Whether an unclassifiable POST may be forwarded is
+decided under the metering lock against the definition set adopted at that moment (decision 5), like
+a reservation. Classification adds to the existing guards: the
 confirmation parser and the compression refusal of `elicitation: relay` definitions still apply.
 
 Attributing every call to a session, and telling the assistant and watch apart from sessions, is new
@@ -121,12 +123,15 @@ unattributed and still counts towards the member.
   token refresh can wait on another call's lock (`relay.go:373-380`, `oauth_token.go:272-290`).
   A reservation has a deadline from the moment it is taken until its first attempt is written,
   separate from the stream, which has none (`relay.go:584-614`). Before its first write the relay
-  moves the reservation from *reserved* to *writing* under the metering lock, and writes only if
-  that succeeded. At the deadline, a reservation still *reserved* is released under the same lock,
-  and a relay that finds its reservation released does not send. One whose fate cannot be
-  established (*writing* when the Agent restarted, a write error left it unclear) is closed as
-  **assumed sent**: it keeps its slot, is counted in the sent total, and the day carries the number
-  of assumed calls. Settling a closed reservation again changes nothing, so a late completion cannot
+  moves the reservation from *reserved* to *writing* under the metering lock, persists that state,
+  and writes only if both succeeded. Both *reserved* and *writing* are **unsettled** and hold a
+  slot. At the deadline, a reservation still *reserved* is released under the same lock, and a relay
+  that finds its reservation released does not send. A reservation still *writing* at the deadline
+  has its upstream write aborted; it is then closed as **assumed sent** unless the relay knows no
+  byte was written. Any reservation whose fate cannot be established (*writing* when the Agent
+  restarted, a write error left it unclear) is closed the same way: it keeps its slot, is counted in
+  the sent total, and the day carries the number of assumed calls. The deadline covers only the
+  first write; the response stream that follows has no deadline. Settling a closed reservation again changes nothing, so a late completion cannot
   count it twice. The count can be too high, never too low.
 - **The date.** The Agent persists an **open date**: the earliest date a new reservation may use.
   It advances at local midnight in the deployment's metering time zone (decision 5), whether or not
@@ -222,7 +227,8 @@ bucket prices, and only successful ones bill.
   be several) and not the project's whole spend. A member who registers their own definition for
   the same server, possibly with the same OAuth client, is not counted against it; tying several
   definitions to one Google project is not part of this ADR.
-- The Agent enforces it under the metering lock (decision 2): read sent + reserved, refuse at the
+- The Agent enforces it under the metering lock (decision 2): read sent (assumed included) plus
+  unsettled reservations (*reserved* and *writing*), refuse at the
   limit, otherwise record a reservation durably, release the lock, then forward. Concurrent calls
   from several sessions therefore cannot both take the last slot.
 - **Coverage.** A limited definition is write-ahead: its reservation is durably written before the
@@ -231,7 +237,8 @@ bucket prices, and only successful ones bill.
   does not stop the call. A date × definition becomes **partial**, and never goes back, when:
   - a counter write failed while calls went on;
   - a run in which the definition was unlimited did not end cleanly (see runs, below);
-  - an unclassifiable POST was forwarded;
+  - an unclassifiable POST was forwarded (marked under the same lock that allowed it; on a limited
+    definition it is refused instead);
   - metering began after the date opened (a first start, an upgrade);
   - the day's record is lost or unreadable;
   - its sent count is below what the CP has already collected for that date (an older copy of the
@@ -248,7 +255,11 @@ bucket prices, and only successful ones bill.
   definitions had a failed write on that date. On start, a run entry without that end marks its
   best-effort definitions partial on that date; a definition with a recorded failed write is
   partial on that date only. A date whose record cannot be written when the open date advances is
-  lost (see above), so it can never read as complete.
+  lost (see above), so it can never read as complete. On start, if the last run has no end mark and
+  the dates between its last record and today have no record, every best-effort definition is
+  partial on each of those dates and on today when its record is created, because the earlier run
+  may have forwarded calls on them. If a run cannot write its start entry, it treats today as
+  partial for every definition: limited ones refuse, unlimited ones are reported partial.
 - A definition moves from unlimited to limited only after the Agent has durably written its current
   coverage, marking it partial first if it has a failed write today; if that cannot be written, the
   new limit takes effect as refusing every call until the next open date.
