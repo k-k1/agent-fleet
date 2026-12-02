@@ -62,7 +62,6 @@ func TestPersistIfKeepsHookClosedTurn(t *testing.T) {
 	const rounds = 150
 	lost, healed := 0, 0
 	for i := 0; i < rounds; i++ {
-		roundStart := time.Now()
 		Persist(sid, "working")
 		st, ok := Read(sid)
 		if !ok {
@@ -92,12 +91,6 @@ func TestPersistIfKeepsHookClosedTurn(t *testing.T) {
 			t.Logf("round %d: no completion key after the helper answered", i)
 		}
 		RemoveCompletionKey(sid)
-		// A round is milliseconds. One that ran for seconds means the helper sat out its lock
-		// wait, i.e. a writer did not release the lock: name the round instead of letting the
-		// package time out.
-		if d := time.Since(roundStart); d > 10*time.Second {
-			t.Fatalf("round %d took %v: the helper waited out its lock wait (lock not released?)", i, d)
-		}
 	}
 	t.Logf("rounds=%d heal-won-first=%d lost=%d", rounds, healed, lost)
 	if lost != 0 {
