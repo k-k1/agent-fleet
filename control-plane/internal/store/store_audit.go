@@ -46,8 +46,8 @@ func (s *SQL) ListAuditByTenant(ctx context.Context, tenantID string, limit int)
 // runs before the limit: filtering the newest N rows afterwards would answer "none" for an
 // action that is older than those N rows.
 //
-// An ASCII query is matched in SQL (LOWER of an ASCII term is the same in every dialect,
-// collation and locale). A query with any other character is matched in Go by auditFold,
+// An ASCII query is matched in SQL, where auditASCIILower pins Postgres to COLLATE "C" so
+// its LOWER folds ASCII only, like SQLite's. A query with any other character is matched in Go by auditFold,
 // because the database's own LOWER cannot be relied on there: SQLite folds only ASCII, and
 // Postgres follows the database's LC_CTYPE (a C-locale database folds only ASCII).
 func (s *SQL) SearchAuditByTenant(ctx context.Context, tenantID, query string, limit int) ([]AuditLog, error) {
@@ -114,12 +114,16 @@ func auditASCII(s string) bool {
 	return true
 }
 
+// auditFoldFixups is shared so auditFold, which runs per field of every scanned row, does not
+// rebuild it on each call.
+var auditFoldFixups = strings.NewReplacer("ς", "σ", "İ", "i\u0307")
+
 // auditFold is the case rule of the non-ASCII search path: Unicode lower-casing as
 // JavaScript's toLowerCase (what the old browser filter used) does it, where Go differs.
 // Capital sigma: Go always writes σ, JavaScript writes ς at a word end, so the two sigmas are
 // made equal. U+0130 (İ): Go writes plain i, JavaScript writes i + U+0307.
 func auditFold(s string) string {
-	return strings.ToLower(strings.NewReplacer("ς", "σ", "İ", "i\u0307").Replace(s))
+	return strings.ToLower(auditFoldFixups.Replace(s))
 }
 
 // searchAuditFolded reads the ledger newest first and keeps the first limit rows that match,

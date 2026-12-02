@@ -157,10 +157,16 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 		// Postgres lower-cases by the column's collation; under a Turkish one "I" becomes "ı".
 		// The ASCII path must not depend on it.
 		if pg {
+			var haveTR bool
+			if err := st.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_collation WHERE collname = 'tr-TR-x-icu' AND pg_collation_is_visible(oid))`).Scan(&haveTR); err != nil {
+				t.Fatalf("looking up the tr-TR-x-icu collation: %v", err)
+			}
+			if !haveTR {
+				t.Skip("tr-TR-x-icu collation unavailable, skipping the Turkish check")
+			}
 			for _, col := range []string{"action", "target", "actor_id"} {
 				if _, err := st.db.ExecContext(ctx, `ALTER TABLE audit_log ALTER COLUMN `+col+` TYPE text COLLATE "tr-TR-x-icu"`); err != nil {
-					t.Logf("tr-TR-x-icu collation unavailable, skipping the Turkish check: %v", err)
-					return
+					t.Fatalf("ALTER %s to tr-TR-x-icu: %v", col, err)
 				}
 			}
 			// The ALTER changes the result type of statements the driver has already cached.
