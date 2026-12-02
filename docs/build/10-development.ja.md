@@ -690,11 +690,16 @@ opencode・copilot・cursor で、kiro（ログインが要る）と agy（ラ�
 - 最初の全履歴監査（2026-08-01）は**本物の資格情報ゼロ**。コミットログを辿るのでなく、到達
   可能な全 blob を展開して走査する方法でも裏を取った。
 - **Workspace イメージにも同じスキャナを入れている**（`workspace/Dockerfile` の
-  `GITLEAKS_VERSION`。`/usr/local/bin/gitleaks` に置き、tarball はリリースのチェックサム
-  ファイルで検証する）。セッションが push 前に走査できるようにするためで、自動では何も走らせず、
-  利用者のリポジトリにフックも入れない。**版を上げるときは** `.github/actions/install-gitleaks/action.yml`
-  （`ci.yml` の `secret-scan` と `secret-sweep.yml` が共有するインストール手順）の `VERSION` と `SHA256`、Dockerfile の `GITLEAKS_VERSION` を同じ変更で直す。2 つがずれると
-  `TestGitleaksPinMatchesCI`（`workspace/agent`）が落ちる。`cli-pin-bump.sh` の対象外
+  `GITLEAKS_VERSION`。`/usr/local/bin/gitleaks` に置く）。セッションが push 前に走査できるようにするためで、
+  イメージでは固定した上流のタグを Dockerfile の `gitleaksbuild` ステージでビルドする（Go は
+  `GO_VERSION`、`GITLEAKS_COMMIT` でタグのコミットを固定）。リリースのバイナリは落とさない：上流の
+  8.30.1 は Go 標準ライブラリと `x/crypto` の指摘を抱えていて、作り直さないと消えない（#4959）。CI は
+  配布しないので上流のバイナリのまま。自動では何も走らせず、利用者のリポジトリにフックも入れない。
+  **版を上げるときは** `.github/actions/install-gitleaks/action.yml`
+  （`ci.yml` の `secret-scan` と `secret-sweep.yml` が共有するインストール手順）の `VERSION` と `SHA256`、Dockerfile の `GITLEAKS_VERSION` と `GITLEAKS_COMMIT` を同じ変更で直す。版が 2 つでずれると
+  `TestGitleaksPinMatchesCI`（`workspace/agent`）が落ちる。ビルドしたバイナリに
+  `govulncheck -mode=binary` をかける：ステージで上げているモジュールは前回その走査が指摘したもので、
+  新しい版では別のものが要ることがある。`cli-pin-bump.sh` の対象外
   （あちらはエージェント CLI）で、`gh`・`bkt` と同じ扱い。イメージのスモーク
   （`deploy/local/e2e-smoke.sh`）が固定した版を確かめ、ガイドのページは
   `python3 scripts/workspace_image.py` で作り直す。
