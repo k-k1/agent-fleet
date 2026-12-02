@@ -111,8 +111,15 @@ git grep -n -e 'apt-get update' -e 'apt-get upgrade' HEAD -- workspace/Dockerfil
 git commit -m "docs(release): draft 0.40.1 notes, ledger row and SUMMARY"
 git push origin release/0.40.1
 
-# 4) 既存の流れでそのブランチから publish する。
+# 4) ブランチの先頭で release-gate を回し、既存の流れでそのブランチから publish する。
+#    publish-dist は green な release-gate の実行が無い commit を拒否する。main の実行はブランチの
+#    commit には効かない。（この確認が入る前のタグから切ったブランチの publish-dist.yml は確認しない。
+#    その場合もゲートは回す。）
+gh workflow run release-gate.yml --ref release/0.40.1
+#    その commit の実行が green になるまで待ってから:
 gh workflow run publish-dist.yml --ref release/0.40.1 -f version=0.40.1
+#    ブランチでゲートを回せず、かつそのブランチの publish-dist.yml がこの入力を宣言している時だけ
+#    -f skip_release_gate_check=true を足す（宣言の無い入力を付けた dispatch は拒否される。警告に残る）。
 
 # 5) ビルド元 commit を記録してタグを打ち push する（通常のリリースと同じ 2 手順。[deploy/release/notes](../../deploy/release/notes/README.md)）。
 #    index.tsv の `pending` を、その実行がビルドした commit に置き換える。
