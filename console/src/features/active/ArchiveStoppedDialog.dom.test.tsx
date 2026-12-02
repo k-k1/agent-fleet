@@ -296,6 +296,38 @@ describe("ArchiveStoppedDialog", () => {
     expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
   });
 
+  it("offers a session again that left the list and was restored before the answer arrived", async () => {
+    let answer: (v: unknown) => void = () => {};
+    raw.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    await render([inWt("s1", "a"), inWt("s2", "a")]);
+    await openDialog();
+    await click(box("app@a"));
+    await click(doBtn());
+    // s1 leaves the list (pushed), another tab restores it, and only then does the POST answer.
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s2", "a")] }); });
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s1", "a"), inWt("s2", "a")] }); });
+    await act(async () => { answer(body(["s1", "s2"])); });
+    await flush();
+    expect(dialog()!.querySelector(".act-arch-result")?.textContent).toContain("Archived 2, skipped 0, failed 0.");
+    expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
+  });
+
+  it("offers a session again when its removal and restore land in one render", async () => {
+    let answer: (v: unknown) => void = () => {};
+    raw.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    await render([inWt("s1", "a")]);
+    await openDialog();
+    await click(box("app@a"));
+    await click(doBtn());
+    await act(async () => {
+      useSessionsStore.setState({ sessions: [LIVE] });
+      useSessionsStore.setState({ sessions: [LIVE, inWt("s1", "a")] });
+    });
+    await act(async () => { answer(body(["s1"])); });
+    await flush();
+    expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
+  });
+
   it("counts a request that never answers as failed once its time is up, without holding the dialog", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -397,6 +429,43 @@ describe("heading menu focus", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("opens from the native contextmenu of a touch press that stayed in its scope", async () => {
+    await render([inWt("s1", "a")]);
+    const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+    await act(async () => {
+      const down = new Event("pointerdown", { bubbles: true });
+      Object.defineProperty(down, "pointerType", { value: "touch" });
+      fold.dispatchEvent(down);
+      const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+      Object.defineProperty(ev, "pointerType", { value: "touch" });
+      fold.dispatchEvent(ev);
+    });
+    expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
+  });
+
+  it("does not open from the native contextmenu of a touch press that began in another scope", async () => {
+    await render([inWt("s1", "a")]);
+    const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+    await act(async () => {
+      const down = new Event("pointerdown", { bubbles: true });
+      Object.defineProperty(down, "pointerType", { value: "touch" });
+      fold.dispatchEvent(down);
+      const start = new Event("touchstart", { bubbles: true, cancelable: true });
+      Object.defineProperty(start, "touches", { value: [{ clientX: 5, clientY: 5 }] });
+      fold.dispatchEvent(start);
+    });
+    await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); });
+    await act(async () => { setFoldScope({ user: "u", tenant: "t1" }); });
+    const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+    Object.defineProperty(ev, "pointerType", { value: "touch" });
+    await act(async () => { fold.dispatchEvent(ev); });
+    expect(ev.defaultPrevented).toBe(true);
+    expect(document.body.querySelector(".act-gmenu")).toBeNull();
+    // A mouse right click is its own act, in the scope now.
+    await rightClick();
+    expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
   });
 
   it("does not open from a press that began in another scope", async () => {
