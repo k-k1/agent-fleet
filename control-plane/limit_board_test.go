@@ -39,9 +39,9 @@ func snapshotAt(now time.Time) string {
 }
 
 const rawSnapshot = `{"v":1,"kinds":{
-	 "claude":{"epoch":"e1","epochSince":"2026-10-12T08:00:00Z","units":[{"unit":"5h","usedPct":42.5,"resetsAt":"2026-10-12T14:00:00Z","windowMins":300,"observedAt":"2026-10-12T11:50:00Z"},
+	 "claude":{"epoch":"8b5cc4df7eec7d32","epochSince":"2026-10-12T08:00:00Z","units":[{"unit":"5h","usedPct":42.5,"resetsAt":"2026-10-12T14:00:00Z","windowMins":300,"observedAt":"2026-10-12T11:50:00Z"},
 	                                  {"unit":"7d","usedPct":12,"resetsAt":"2026-10-15T00:00:00Z","windowMins":10080,"observedAt":"2026-10-12T11:50:00Z"}]},
-	 "codex":{"epoch":"e2","epochSince":"2026-10-12T08:00:00Z","units":[{"unit":"5h","usedPct":97,"resetsAt":"2026-10-12T13:00:00Z","observedAt":"2026-10-12T11:00:00Z"}]}}}`
+	 "codex":{"epoch":"ac0f09c0f8bf5e7a","epochSince":"2026-10-12T08:00:00Z","units":[{"unit":"5h","usedPct":97,"resetsAt":"2026-10-12T13:00:00Z","observedAt":"2026-10-12T11:00:00Z"}]}}}`
 
 // The snapshot is isolated (ADR 0111 decision 6): whatever it holds, sessions, repo jobs and
 // image jobs decode the same, and the busy decision taken from them is the same.
@@ -57,15 +57,16 @@ func TestLimitSnapshotNeverAffectsTheEnvelope(t *testing.T) {
 	}
 	plain := decode(agentEnvelopeBase + `}`)
 	cases := map[string]string{
-		"old agent":       ``,
-		"valid":           `,"limits":` + validSnapshot(),
-		"string":          `,"limits":"garbage"`,
-		"array":           `,"limits":[1,2]`,
-		"null":            `,"limits":null`,
-		"unknown version": `,"limits":{"v":2,"kinds":{"claude":{"epoch":"e","units":[]}}}`,
+		"old agent": ``,
+		"valid":     `,"limits":` + validSnapshot(),
+		"string":    `,"limits":"garbage"`,
+		"array":     `,"limits":[1,2]`,
+		"null":      `,"limits":null`,
+		// The valid snapshot with nothing changed but its version: only the version is refused.
+		"unknown version": `,"limits":` + strings.Replace(validSnapshot(), `"v":1`, `"v":2`, 1),
 		"kind not object": `,"limits":{"v":1,"kinds":{"claude":"x","codex":7}}`,
 		"wrong types":     `,"limits":{"v":"1","kinds":[]}`,
-		"unit garbage":    `,"limits":{"v":1,"kinds":{"claude":{"epoch":"e","units":[{"unit":5,"usedPct":"x"}]}}}`,
+		"unit garbage":    `,"limits":{"v":1,"kinds":{"claude":{"epoch":"3f79bb7b435b0532","units":[{"unit":5,"usedPct":"x"}]}}}`,
 	}
 	for name, extra := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -94,15 +95,15 @@ func TestLimitSnapshotNeverAffectsTheEnvelope(t *testing.T) {
 // One malformed kind costs only that kind.
 func TestLimitSnapshotMalformedKindIsUnknownAlone(t *testing.T) {
 	t.Parallel()
-	raw := json.RawMessage(`{"v":1,"kinds":{"claude":{"epoch":"e","units":"bad"},
-	 "agy":{"epoch":"e","units":[{"unit":"5h","usedPct":1,"observedAt":"2026-10-12T11:00:00Z"}]},
-	 "codex":{"epoch":"e","epochSince":"2026-10-12T08:00:00Z","units":[{"unit":"5h","usedPct":1,"observedAt":"2026-10-12T11:00:00Z"},
+	raw := json.RawMessage(`{"v":1,"kinds":{"claude":{"epoch":"3f79bb7b435b0532","units":"bad"},
+	 "opencode":{"epoch":"3f79bb7b435b0532","epochSince":"2026-10-12T08:00:00Z","units":[{"unit":"5h","usedPct":1,"observedAt":"2026-10-12T11:00:00Z"}]},
+	 "codex":{"epoch":"3f79bb7b435b0532","epochSince":"2026-10-12T08:00:00Z","units":[{"unit":"5h","usedPct":1,"observedAt":"2026-10-12T11:00:00Z"},
 	   {"unit":"7d","usedPct":1,"observedAt":"2026-10-12T11:00:00Z","derived":true},
 	   {"unit":"bogus","usedPct":1,"observedAt":"2026-10-12T11:00:00Z"},
 	   {"unit":"7d","usedPct":1,"observedAt":"2026-10-12T13:00:00Z"}]}}}`)
 	got := parseLimitSnapshot(raw, limitNow)
 	if len(got) != 1 || got[0].Kind != "codex" || len(got[0].Obs) != 1 || got[0].Obs[0].Unit != "5h" {
-		t.Fatalf("got %+v: want codex 5h only (claude malformed, agy not covered, derived/unknown/future units dropped)", got)
+		t.Fatalf("got %+v: want codex 5h only (claude malformed, opencode not covered, derived/unknown/future units dropped)", got)
 	}
 }
 
@@ -457,12 +458,12 @@ func TestUsageObservationFeedsTheBoardOnlyWithAnObservationTime(t *testing.T) {
 		t.Fatalf("a post without observedAt reached the board: %+v", obs)
 	}
 	// An epoch alone is not enough: still no observation time to store.
-	post(`{"source":"claude","limitEpoch":"e","limitEpochSince":"2026-10-12T08:00:00Z","windows":[{"windowKey":"5h","percent":50,"resetsAt":"2026-10-12T14:00:00Z"}]}`)
+	post(`{"source":"claude","limitEpoch":"3f79bb7b435b0532","limitEpochSince":"2026-10-12T08:00:00Z","windows":[{"windowKey":"5h","percent":50,"resetsAt":"2026-10-12T14:00:00Z"}]}`)
 	if obs := list(); len(obs) != 0 {
 		t.Fatalf("the send time stood in for observedAt: %+v", obs)
 	}
 	// Derived: neither the board nor the armed state.
-	post(`{"source":"codex","limitEpoch":"e","limitEpochSince":"2026-10-12T08:00:00Z","windows":[{"windowKey":"5h","percent":95,"resetsAt":"2026-10-12T14:00:00Z","observedAt":"2026-10-12T11:59:00Z","derived":true}]}`)
+	post(`{"source":"codex","limitEpoch":"3f79bb7b435b0532","limitEpochSince":"2026-10-12T08:00:00Z","windows":[{"windowKey":"5h","percent":95,"resetsAt":"2026-10-12T14:00:00Z","observedAt":"2026-10-12T11:59:00Z","derived":true}]}`)
 	if obs := list(); len(obs) != 0 {
 		t.Fatalf("a derived value reached the board: %+v", obs)
 	}
@@ -470,12 +471,12 @@ func TestUsageObservationFeedsTheBoardOnlyWithAnObservationTime(t *testing.T) {
 		t.Fatal("a derived value armed the reset notification")
 	}
 	// Stale by age: no arming either.
-	post(`{"source":"codex","limitEpoch":"e","limitEpochSince":"2026-10-12T08:00:00Z","windows":[{"windowKey":"7d","percent":95,"resetsAt":"2026-10-14T14:00:00Z","observedAt":"2026-10-12T09:00:00Z"}]}`)
+	post(`{"source":"codex","limitEpoch":"3f79bb7b435b0532","limitEpochSince":"2026-10-12T08:00:00Z","windows":[{"windowKey":"7d","percent":95,"resetsAt":"2026-10-14T14:00:00Z","observedAt":"2026-10-12T09:00:00Z"}]}`)
 	if st, found, _ := st.GetUsageNotificationState(context.Background(), mv.MembershipID, "codex", "7d"); found && st.Armed == 1 {
 		t.Fatal("a three-hour-old reading armed the reset notification")
 	}
 	// A real one: stored with its own observation time, received and source apart.
-	post(`{"source":"claude","limitEpoch":"e","limitEpochSince":"2026-10-12T08:00:00Z","windows":[{"windowKey":"5h","percent":61,"resetsAt":"2026-10-12T14:00:00Z","observedAt":"2026-10-12T11:58:00+00:00"}]}`)
+	post(`{"source":"claude","limitEpoch":"3f79bb7b435b0532","limitEpochSince":"2026-10-12T08:00:00Z","windows":[{"windowKey":"5h","percent":61,"resetsAt":"2026-10-12T14:00:00Z","observedAt":"2026-10-12T11:58:00+00:00"}]}`)
 	obs := list()
 	var got *store.LimitObservation
 	for i := range obs {
@@ -487,12 +488,12 @@ func TestUsageObservationFeedsTheBoardOnlyWithAnObservationTime(t *testing.T) {
 		t.Fatalf("browser observation = %+v", obs)
 	}
 	// The reaper's identical observation later is a duplicate; an older one never wins.
-	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"e","epochSince":"2026-10-12T08:00:00Z","units":[{"unit":"5h","usedPct":10,"resetsAt":"2026-10-12T14:00:00Z","observedAt":"2026-10-12T11:00:00Z"}]}}}`)
+	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"3f79bb7b435b0532","epochSince":"2026-10-12T08:00:00Z","units":[{"unit":"5h","usedPct":10,"resetsAt":"2026-10-12T14:00:00Z","observedAt":"2026-10-12T11:00:00Z"}]}}}`)
 	if obs := list(); obs[0].UsedPct != 61 || obs[0].Source != "browser" {
 		t.Fatalf("an older observation overwrote a newer one: %+v", obs)
 	}
 	// Re-login (another epoch) hides the previous account's values at once.
-	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"other","epochSince":"2026-10-12T11:59:30Z","units":[{"unit":"7d","usedPct":1,"resetsAt":"2026-10-14T00:00:00Z","observedAt":"2026-10-12T11:59:00Z"}]}}}`)
+	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"d9298a10d1b07358","epochSince":"2026-10-12T11:59:30Z","units":[{"unit":"7d","usedPct":1,"resetsAt":"2026-10-14T00:00:00Z","observedAt":"2026-10-12T11:59:00Z"}]}}}`)
 	for _, o := range list() {
 		if o.Kind == "claude" && o.Unit == "5h" {
 			t.Fatalf("previous account's 5h survived the re-login: %+v", o)
@@ -599,7 +600,7 @@ func TestLimitBoardEpochOnlyReloginHidesThePreviousAccount(t *testing.T) {
 	if raw := limitJSON(entryOf(t, f.board(t, "bob", ""), "alice")); !strings.Contains(raw, "42.5") {
 		t.Fatalf("before the re-login: %s", raw)
 	}
-	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"b","epochSince":"2026-10-12T11:55:00Z","units":[]}}}`)
+	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"3e23e8160039594a","epochSince":"2026-10-12T11:55:00Z","units":[]}}}`)
 	raw := limitJSON(entryOf(t, f.board(t, "bob", ""), "alice"))
 	if strings.Contains(raw, "42.5") || strings.Contains(raw, `"kind":"claude","units"`) {
 		t.Fatalf("the previous account's claude values survived an epoch-only re-login: %s", raw)
@@ -617,16 +618,16 @@ func TestUsageObservationLatePostFromBeforeAReloginIsRefused(t *testing.T) {
 	f := newLimitFixture(t, st, "alice")
 	mv := f.members["alice"]
 	a := notificationAPI{store: st, limits: st, now: func() time.Time { return limitNow }}
-	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"b","epochSince":"2026-10-12T11:55:00Z","units":[{"unit":"5h","usedPct":3,"resetsAt":"2026-10-12T16:00:00Z","observedAt":"2026-10-12T11:59:00Z"}]}}}`)
+	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"3e23e8160039594a","epochSince":"2026-10-12T11:55:00Z","units":[{"unit":"5h","usedPct":3,"resetsAt":"2026-10-12T16:00:00Z","observedAt":"2026-10-12T11:59:00Z"}]}}}`)
 	w := httptest.NewRecorder()
 	a.observeUsage(w, httptest.NewRequest("POST", "/", bytes.NewBufferString(
-		`{"source":"claude","limitEpoch":"a","limitEpochSince":"2026-10-12T08:00:00Z","windows":[{"windowKey":"5h","percent":90,"resetsAt":"2026-10-12T14:00:00Z","observedAt":"2026-10-12T11:50:00Z"}]}`)),
+		`{"source":"claude","limitEpoch":"ca978112ca1bbdca","limitEpochSince":"2026-10-12T08:00:00Z","windows":[{"windowKey":"5h","percent":90,"resetsAt":"2026-10-12T14:00:00Z","observedAt":"2026-10-12T11:50:00Z"}]}`)),
 		store.Identity{}, mv)
 	if w.Code != 204 {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	obs, _ := st.ListLimitObservations(context.Background(), []string{mv.MembershipID})
-	if len(obs) != 1 || obs[0].Epoch != "b" || obs[0].UsedPct != 3 {
+	if len(obs) != 1 || obs[0].Epoch != "3e23e8160039594a" || obs[0].UsedPct != 3 {
 		t.Fatalf("the late post replaced the new account: %+v", obs)
 	}
 	// Round 2: nor may it arm the reset notification, even with no notification state yet: the
@@ -711,15 +712,15 @@ func TestUsageResetNotificationIsFencedByLogin(t *testing.T) {
 	notifyDialects(t, func(t *testing.T, st *store.SQL) {
 		h := newNotifyHarness(t, st, nil)
 		ctx := context.Background()
-		h.post(ctx, "a", genA, "5h", 95, "2026-10-12T12:30:00Z")
+		h.post(ctx, "ca978112ca1bbdca", genA, "5h", 95, "2026-10-12T12:30:00Z")
 		if h.state("5h").Armed != 1 {
 			t.Fatalf("armed = %+v", h.state("5h"))
 		}
-		h.post(ctx, "b", genB, "5h", 5, "2026-10-12T16:00:00Z")
+		h.post(ctx, "3e23e8160039594a", genB, "5h", 5, "2026-10-12T16:00:00Z")
 		if h.state("5h").Armed != 0 || h.fired() != 0 {
 			t.Fatalf("b inherited a's armed state or fired a reset: %+v fired=%d", h.state("5h"), h.fired())
 		}
-		h.post(ctx, "a", genA, "5h", 99, "2026-10-12T12:30:00Z")
+		h.post(ctx, "ca978112ca1bbdca", genA, "5h", 99, "2026-10-12T12:30:00Z")
 		if h.state("5h").Armed != 0 {
 			t.Fatalf("an older login's post moved the state: %+v", h.state("5h"))
 		}
@@ -733,17 +734,17 @@ func TestUsageResetNotificationNewLoginOnAnotherWindowFencesAll(t *testing.T) {
 	notifyDialects(t, func(t *testing.T, st *store.SQL) {
 		h := newNotifyHarness(t, st, nil)
 		ctx := context.Background()
-		h.post(ctx, "a", genA, "5h", 90, "2026-10-12T12:30:00Z")
-		h.post(ctx, "b", genB, "7d", 3, "2026-10-15T00:00:00Z")
+		h.post(ctx, "ca978112ca1bbdca", genA, "5h", 90, "2026-10-12T12:30:00Z")
+		h.post(ctx, "3e23e8160039594a", genB, "7d", 3, "2026-10-15T00:00:00Z")
 		if h.state("5h").Armed != 0 {
 			t.Fatalf("a's armed 5-hour window survived b's login: %+v", h.state("5h"))
 		}
-		h.post(ctx, "a", genA, "5h", 99, "2026-10-12T12:30:00Z")
+		h.post(ctx, "ca978112ca1bbdca", genA, "5h", 99, "2026-10-12T12:30:00Z")
 		if h.state("5h").Armed != 0 {
 			t.Fatalf("a's late 5-hour post armed it under b: %+v", h.state("5h"))
 		}
 		// b's own later 5-hour reading with a later reset fires nothing: b never armed it.
-		h.post(ctx, "b", genB, "5h", 2, "2026-10-12T17:00:00Z")
+		h.post(ctx, "3e23e8160039594a", genB, "5h", 2, "2026-10-12T17:00:00Z")
 		if h.fired() != 0 {
 			t.Fatalf("a reset fired from the previous login's armed state: %d", h.fired())
 		}
@@ -788,14 +789,14 @@ func TestUsageResetNotificationConcurrentOlderPostCannotRollBack(t *testing.T) {
 		g := &gateStore{SQL: st, reached: make(chan struct{}), release: make(chan struct{})}
 		h := newNotifyHarness(t, st, g)
 		ctx := context.Background()
-		h.post(ctx, "a", genA, "5h", 10, "2026-10-12T12:30:00Z")
+		h.post(ctx, "ca978112ca1bbdca", genA, "5h", 10, "2026-10-12T12:30:00Z")
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			h.post(context.WithValue(ctx, gateKey{}, true), "a", genA, "5h", 95, "2026-10-12T12:30:00Z")
 		}()
 		<-g.reached
-		h.post(ctx, "b", genB, "5h", 4, "2026-10-12T16:00:00Z")
+		h.post(ctx, "3e23e8160039594a", genB, "5h", 4, "2026-10-12T16:00:00Z")
 		close(g.release)
 		<-done
 		if ns := h.state("5h"); ns.Armed != 0 || ns.ResetsAt != "2026-10-12T16:00:00Z" {
@@ -809,8 +810,8 @@ func TestUsageResetNotificationConcurrentOlderPostCannotRollBack(t *testing.T) {
 func TestLimitBoardSameSecondReloginSwitches(t *testing.T) {
 	t.Parallel()
 	f := newLimitFixture(t, openLimitStore(t), "alice", "bob")
-	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"a","epochSince":"2026-10-12T11:58:00.000000000Z","units":[{"unit":"5h","usedPct":90,"resetsAt":"2026-10-12T14:00:00Z","observedAt":"2026-10-12T11:57:00Z"}]}}}`)
-	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"b","epochSince":"2026-10-12T11:58:00.000000001Z","units":[]}}}`)
+	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"ca978112ca1bbdca","epochSince":"2026-10-12T11:58:00.000000000Z","units":[{"unit":"5h","usedPct":90,"resetsAt":"2026-10-12T14:00:00Z","observedAt":"2026-10-12T11:57:00Z"}]}}}`)
+	f.observe(t, "alice", `{"v":1,"kinds":{"claude":{"epoch":"3e23e8160039594a","epochSince":"2026-10-12T11:58:00.000000001Z","units":[]}}}`)
 	if obs, _ := f.st.ListLimitObservations(context.Background(), []string{f.members["alice"].MembershipID}); len(obs) != 0 {
 		t.Fatalf("a's 90%% survived a re-login in the same second: %+v", obs)
 	}

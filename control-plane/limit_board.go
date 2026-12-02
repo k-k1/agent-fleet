@@ -117,7 +117,7 @@ func parseLimitSnapshotFrom(raw json.RawMessage, now time.Time, source string) [
 			continue
 		}
 		var k limitKindWire
-		if json.Unmarshal(kraw, &k) != nil || len(k.Epoch) > 64 {
+		if json.Unmarshal(kraw, &k) != nil || !validLimitEpoch(k.Epoch) {
 			continue
 		}
 		since, ok := limitEpochSince(k.EpochSince, now)
@@ -130,6 +130,14 @@ func parseLimitSnapshotFrom(raw json.RawMessage, now time.Time, source string) [
 	sort.Slice(out, func(i, j int) bool { return out[i].Kind < out[j].Kind })
 	return out
 }
+
+// limitEpochForm is what an Agent's epoch looks like on the wire: the first 16 hex characters of
+// an HMAC (limitepoch.Current). Anything else is not an epoch, and storing it would keep a raw
+// account identifier (an address, an account id) in the database: it is refused on every path
+// that stores one.
+var limitEpochForm = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+func validLimitEpoch(s string) bool { return limitEpochForm.MatchString(s) }
 
 // limitTS normalises an RFC3339 instant to UTC seconds. The store orders observations by
 // string comparison, which is only an ordering in this one format.

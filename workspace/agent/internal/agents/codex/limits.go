@@ -21,7 +21,8 @@ import (
 // Windows are reported as recorded, never rolled past their reset: adjustWindow's 0% is the
 // chip's guess, and the snapshot carries observations only.
 func LimitReading() limitobs.Reading {
-	r := limitobs.Reading{Identity: accountIdentity(), Label: AccountEmail()}
+	id, email := accountIdentityEmail()
+	r := limitobs.Reading{Identity: id, Label: email}
 	var readings []usage
 	if u, ok := observedUsage(); ok {
 		readings = append(readings, u)
@@ -67,24 +68,32 @@ func LimitReading() limitobs.Reading {
 }
 
 var (
-	identityMu   sync.Mutex
-	identityLast string
+	identityMu    sync.Mutex
+	identityLast  string
+	identityEmail string
 )
 
-// accountIdentity names the codex login from auth.json without exec'ing the CLI: the ChatGPT
-// account id, else the id_token's e-mail. "" when signed out or in API-key mode. A file that
-// exists but does not parse keeps the last answer: one torn read must not look like a sign-in
-// to another account, which would drop every reading.
+// accountIdentity names the codex login; see accountIdentityEmail.
 func accountIdentity() string {
+	id, _ := accountIdentityEmail()
+	return id
+}
+
+// accountIdentityEmail names the codex login from auth.json without exec'ing the CLI: the
+// ChatGPT account id, else the id_token's e-mail. The e-mail comes from the same parse of the
+// file, so the identity and the label always describe one account. "" when signed out or in
+// API-key mode. A file that exists but does not parse keeps the last answer: one torn read must
+// not look like a sign-in to another account, which would drop every reading.
+func accountIdentityEmail() (id, email string) {
 	identityMu.Lock()
 	defer identityMu.Unlock()
 	b, err := os.ReadFile(filepath.Join(paths.HomeDir(), ".codex", "auth.json"))
 	if errors.Is(err, fs.ErrNotExist) {
-		identityLast = ""
-		return ""
+		identityLast, identityEmail = "", ""
+		return "", ""
 	}
 	if err != nil {
-		return identityLast
+		return identityLast, identityEmail
 	}
 	var a struct {
 		Tokens struct {
@@ -93,11 +102,12 @@ func accountIdentity() string {
 		} `json:"tokens"`
 	}
 	if json.Unmarshal(b, &a) != nil {
-		return identityLast
+		return identityLast, identityEmail
 	}
+	identityEmail, _ = idTokenInfo(a.Tokens.IDToken)
 	identityLast = a.Tokens.AccountID
 	if identityLast == "" {
-		identityLast, _ = idTokenInfo(a.Tokens.IDToken)
+		identityLast = identityEmail
 	}
-	return identityLast
+	return identityLast, identityEmail
 }

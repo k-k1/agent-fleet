@@ -81,3 +81,37 @@ func TestKindOfCarriesResetApprox(t *testing.T) {
 		t.Fatalf("units = %s\nwant    %s", b, want)
 	}
 }
+
+// A (read) -> B (issued) -> A (resumed): the order the review fixed. A's identity read and its
+// login record are one step under the kind's lock, so B cannot be issued in between, and the
+// ledger ends on B with B's login the later one. The CP therefore never sees A as newer.
+func TestCaptureReadsAndRecordsTheAccountAsOneStep(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	aReading, release := make(chan struct{}), make(chan struct{})
+	var ca, cb Captured
+	aDone, bDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(aDone)
+		ca, _ = Capture("claude", func() limitobs.Reading {
+			close(aReading)
+			<-release // the reaper stalls after reading account a
+			return limitobs.Reading{Identity: "a"}
+		}, t0)
+	}()
+	<-aReading
+	go func() {
+		defer close(bDone)
+		cb, _ = Capture("claude", func() limitobs.Reading { return limitobs.Reading{Identity: "b"} }, t0)
+	}()
+	select {
+	case <-bDone:
+		t.Fatal("account b was issued while a's read-and-record was in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-aDone
+	<-bDone
+	if ca.Kind.Epoch == cb.Kind.Epoch || cb.Kind.EpochSince <= ca.Kind.EpochSince {
+		t.Fatalf("a=%+v b=%+v: b must carry the later login", ca.Kind, cb.Kind)
+	}
+}

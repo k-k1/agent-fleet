@@ -58,23 +58,43 @@ type Unit struct {
 	Derived bool `json:"derived,omitempty"`
 }
 
-// KindOf is one kind's entry for reading r at now. ok is false when the kind cannot be reported
-// at all: its account cannot be named (r.NoIdentity), or no ledger key could be made. Such a kind
-// is left out and its epoch ledger is not touched.
+// Captured is one kind's reading together with the login it was recognised under. Everything a
+// response says about the account (the envelope, the legacy epoch stamp, the label) comes from
+// this one recognition, never from a second read of the credentials.
+type Captured struct {
+	Reading limitobs.Reading
+	Stamp   limitepoch.Stamp
+	Kind    Kind
+}
+
+// Capture reads kind once and records the account it names, both under the kind's lock
+// (limitepoch.Serialize). ok is false when the kind cannot be reported at all: its account cannot
+// be named (NoIdentity), or no ledger key could be made. Such a kind is left out and its epoch
+// ledger is not touched.
 //
 // Every kind whose account can be named is reported, with or without units: an epoch-only entry
 // is what tells the CP the account changed (or signed out) before anything of the new one was
 // observed. Each window is admitted to the epoch on its own observation time, so one window
 // captured before the login is dropped while its sibling captured after it stays.
-func KindOf(kind string, r limitobs.Reading, now time.Time) (Kind, bool) {
-	if r.NoIdentity {
-		return Kind{}, false
-	}
-	st, ok := limitepoch.Current(kind, r.Identity, now)
+func Capture(kind string, read func() limitobs.Reading, now time.Time) (Captured, bool) {
+	var (
+		r  limitobs.Reading
+		st limitepoch.Stamp
+		ok bool
+	)
+	limitepoch.Serialize(kind, func() {
+		r = read()
+		if r.NoIdentity {
+			return
+		}
+		st, ok = limitepoch.Current(kind, r.Identity, now)
+		if ok {
+			limitepoch.RememberLabel(kind, st.Epoch, r.Label)
+		}
+	})
 	if !ok {
-		return Kind{}, false
+		return Captured{}, false
 	}
-	limitepoch.RememberLabel(kind, st.Epoch, r.Label)
 	units := []Unit{}
 	for _, w := range r.Windows {
 		if !limitepoch.Admit(st.Since, w.ObservedAt) {
@@ -89,11 +109,21 @@ func KindOf(kind string, r limitobs.Reading, now time.Time) (Kind, bool) {
 		units = append(units, u)
 	}
 	sort.Slice(units, func(i, j int) bool { return units[i].Unit < units[j].Unit })
-	return Kind{Epoch: st.Epoch, EpochSince: st.SeenText(), Units: units}, true
+	return Captured{Reading: r, Stamp: st, Kind: Kind{Epoch: st.Epoch, EpochSince: st.SeenText(), Units: units}}, true
 }
 
-// Of is the envelope holding the one kind, for a usage chip's response. It returns nil when the
-// kind cannot be reported (KindOf), and the response then simply has no `limits` member.
+// Snapshot is the envelope holding the one kind, for a usage chip's response.
+func (c Captured) Snapshot(kind string) *Snapshot {
+	return &Snapshot{V: Version, Kinds: map[string]Kind{kind: c.Kind}}
+}
+
+// KindOf is Capture for a reading already in hand.
+func KindOf(kind string, r limitobs.Reading, now time.Time) (Kind, bool) {
+	c, ok := Capture(kind, func() limitobs.Reading { return r }, now)
+	return c.Kind, ok
+}
+
+// Of is the envelope holding the one kind, or nil when the kind cannot be reported.
 func Of(kind string, r limitobs.Reading, now time.Time) *Snapshot {
 	k, ok := KindOf(kind, r, now)
 	if !ok {

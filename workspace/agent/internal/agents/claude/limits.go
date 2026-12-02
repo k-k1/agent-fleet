@@ -14,7 +14,8 @@ import (
 // snapshot (ADR 0111 decision 6). It reads two local files and never runs the CLI: building
 // the snapshot must not wait on anything.
 func LimitReading() limitobs.Reading {
-	r := limitobs.Reading{Identity: accountID(), Label: accountEmailLast()}
+	id, email := accountInfo()
+	r := limitobs.Reading{Identity: id, Label: email}
 	c, _ := currentCapture()
 	if c == nil {
 		return r
@@ -43,19 +44,18 @@ var (
 	acctEmail string
 )
 
-// accountEmailLast is the e-mail of the account accountID last named. It is read after accountID,
-// which is what keeps it current, so it always belongs to the same read.
-func accountEmailLast() string {
-	acctMu.Lock()
-	defer acctMu.Unlock()
-	return acctEmail
+// accountID names the signed-in claude account; see accountInfo.
+func accountID() string {
+	id, _ := accountInfo()
+	return id
 }
 
-// accountID names the signed-in claude account from .claude.json's oauthAccount, cached on
-// the file's stat. claude rewrites that file constantly and not always atomically, so a read
-// that fails to parse keeps the last good answer: flipping to "no identity" for one read
-// would look like a sign-in to another account and drop every reading.
-func accountID() string {
+// accountInfo names the signed-in claude account from .claude.json's oauthAccount, cached on
+// the file's stat, and returns its e-mail from the same parse: the identity and the label must
+// describe one account, so they are never read apart. claude rewrites that file constantly and
+// not always atomically, so a read that fails to parse keeps the last good answer: flipping to
+// "no identity" for one read would look like a sign-in to another account and drop every reading.
+func accountInfo() (id, email string) {
 	p := claudeJSONPath()
 	st, err := os.Stat(p)
 	if err != nil {
@@ -63,17 +63,17 @@ func accountID() string {
 		acctMu.Lock()
 		defer acctMu.Unlock()
 		acctKey, acctLast, acctEmail = "", "", ""
-		return ""
+		return "", ""
 	}
 	key := p + "|" + st.ModTime().UTC().Format(time.RFC3339Nano) + "|" + strconv.FormatInt(st.Size(), 10)
 	acctMu.Lock()
 	defer acctMu.Unlock()
 	if key == acctKey {
-		return acctLast
+		return acctLast, acctEmail
 	}
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return acctLast
+		return acctLast, acctEmail
 	}
 	var f struct {
 		OAuthAccount *struct {
@@ -82,7 +82,7 @@ func accountID() string {
 		} `json:"oauthAccount"`
 	}
 	if json.Unmarshal(b, &f) != nil {
-		return acctLast
+		return acctLast, acctEmail
 	}
 	acctKey, acctLast, acctEmail = key, "", ""
 	if a := f.OAuthAccount; a != nil {
@@ -92,5 +92,5 @@ func accountID() string {
 			acctLast = a.EmailAddress
 		}
 	}
-	return acctLast
+	return acctLast, acctEmail
 }

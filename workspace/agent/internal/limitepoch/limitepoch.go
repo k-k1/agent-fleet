@@ -170,6 +170,21 @@ func Admit(since, observedAt time.Time) bool {
 	return since.IsZero() || observedAt.After(since)
 }
 
+var kindLocks sync.Map
+
+// Serialize runs fn holding kind's lock. The caller reads the provider's account identity inside
+// fn and records it with Current before returning, so two readers of one kind are ordered the
+// same way at both steps: a reader that took the identity of an account before a sign-in cannot
+// record it after the sign-in has been recorded, which would issue the old account a newer login
+// than the new one and make the CP accept it over the new one. Do not nest it for one kind.
+func Serialize(kind string, fn func()) {
+	l, _ := kindLocks.LoadOrStore(kind, &sync.Mutex{})
+	m := l.(*sync.Mutex)
+	m.Lock()
+	defer m.Unlock()
+	fn()
+}
+
 // Annotate adds to a usage-chip response what the Console's usage-observation post needs to
 // honour the observation contract: when the reading was really observed, and the opaque
 // epoch of the account it belongs to. Both are left out when the reading predates the account
@@ -177,7 +192,16 @@ func Admit(since, observedAt time.Time) bool {
 // as this one's, and never has to make a time up.
 func Annotate(out map[string]any, kind, identity string, observedAt time.Time) {
 	st, ok := Current(kind, identity, time.Now())
-	if !ok || !Admit(st.Since, observedAt) {
+	if !ok {
+		return
+	}
+	AnnotateFrom(out, st, observedAt)
+}
+
+// AnnotateFrom is Annotate for a stamp the caller already holds, so a response's legacy fields
+// and its `limits` envelope come from one recognition of the account.
+func AnnotateFrom(out map[string]any, st Stamp, observedAt time.Time) {
+	if !Admit(st.Since, observedAt) {
 		return
 	}
 	out["observedAt"] = observedAt.UTC().Format(time.RFC3339)
@@ -189,9 +213,11 @@ func Annotate(out map[string]any, kind, identity string, observedAt time.Time) {
 // is a handful in practice. A kind past it keeps the labels it has and stops adding.
 const maxLabelsPerKind = 64
 
-// MaskEmail is how an account is named to the member: the first two characters of the local part
-// (one when it is that short), "***", and the domain, as in k1***@example.com. "" for anything
-// that is not an e-mail: no label is better than a wrong one.
+// MaskEmail is how an account is named to the member: the first characters of the local part,
+// "***", and the domain, as in k1***@example.com. At most two characters are kept and never more
+// than the local part's length minus two, so a short local part is hidden whole (a***@ would
+// give the address away). "" for anything that is not an e-mail: no label is better than a wrong
+// one.
 func MaskEmail(email string) string {
 	email = strings.TrimSpace(email)
 	local, domain, ok := strings.Cut(email, "@")
@@ -199,9 +225,9 @@ func MaskEmail(email string) string {
 		return ""
 	}
 	keep := []rune(local)
-	n := 2
-	if len(keep) <= 2 {
-		n = 1
+	n := min(2, len(keep)-2)
+	if n < 0 {
+		n = 0
 	}
 	return string(keep[:n]) + "***@" + domain
 }

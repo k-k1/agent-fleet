@@ -36,7 +36,7 @@ func TestHandleServesMaskedLabelsByEpoch(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Labels["claude"][ka.Epoch] != "k1***@example.com" || got.Labels["claude"][kb.Epoch] != "b***@example.org" {
+	if got.Labels["claude"][ka.Epoch] != "k1***@example.com" || got.Labels["claude"][kb.Epoch] != "***@example.org" {
 		t.Fatalf("labels = %+v", got.Labels)
 	}
 	if _, ok := got.Labels["codex"][kc.Epoch]; ok {

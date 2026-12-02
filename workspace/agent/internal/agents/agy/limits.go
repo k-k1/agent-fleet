@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitepoch"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitobs"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagestore"
 )
@@ -52,13 +53,22 @@ func cloneUsage(r *usageResult) *usageResult {
 // on disk. The caller has already checked that the account did not change during the scrape.
 // An account that cannot be named (no e-mail in the token) publishes nothing: there would be
 // nothing to attribute the windows to.
+//
+// It runs under the kind's login lock and re-reads the account there: recording a reading under
+// an account that is no longer the signed-in one would register that account as a newer login
+// than the one that replaced it.
 func publish(email string, at time.Time, res *usageResult) {
 	if email == "" {
 		return
 	}
 	cp := cloneUsage(res)
-	publishedUsage.Store(&published{Email: email, At: at, Res: cp})
-	usagestore.Record("agy", email, at, storedUsage{Email: email, Res: cp})
+	limitepoch.Serialize("agy", func() {
+		if accountEmail() != email {
+			return
+		}
+		publishedUsage.Store(&published{Email: email, At: at, Res: cp})
+		usagestore.Record("agy", email, at, storedUsage{Email: email, Res: cp})
+	})
 }
 
 // loadStored is the reading kept on disk for email, in the account-bound form only.
@@ -93,8 +103,9 @@ func groupID(label string) string {
 	if id, ok := agyGroupIDs[n]; ok {
 		return id
 	}
+	// The label is the provider's own text: it is never logged, only the fact.
 	if _, seen := unknownGroups.LoadOrStore(n, true); !seen {
-		log.Printf("agy usage: group %q is not in the limit history's table; its windows are not recorded", label)
+		log.Printf("agy usage: a quota group is not in the limit history's table; its windows are not recorded")
 	}
 	return ""
 }

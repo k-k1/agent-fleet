@@ -176,45 +176,61 @@ func learnedLimits(now time.Time) []LearnedLimit {
 // Always 200 with {ok, authed, …} so the card can degrade in place.
 func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	if !SignedIn() {
-		httpx.WriteJSON(w, http.StatusOK, withLimits(map[string]any{"ok": false, "authed": false}))
+		signedOut := map[string]any{"ok": false, "authed": false}
+		if l := limitsSnapshot(); l != nil {
+			signedOut["limits"] = l
+		}
+		httpx.WriteJSON(w, http.StatusOK, signedOut)
 		return
 	}
 	learned := learnedLimits(time.Now())
 	usageMu.Lock()
 	defer usageMu.Unlock()
-	acct := accountEmail()
+	gen, acct := tokenGen(), accountEmail()
 	if usageCached != nil && usageEmail != acct {
 		usageCached, usageAt, usageEmail = nil, time.Time{}, ""
 	}
 	if usageCached == nil || time.Since(usageAt) > usageCacheTTL || r.URL.Query().Get("refresh") != "" {
 		res, err := scrape()
-		// The scrape takes seconds to a minute; an account switched meanwhile would put one
-		// account's numbers under the other's name. Nothing of it is kept.
-		if err == nil && accountEmail() != acct {
+		// The scrape takes seconds to a minute. The token file is read again when it is over, and
+		// both its identity and its generation (modification time and size) must be what they
+		// were at the start: an account that was switched away and back (A, B, A) leaves the same
+		// e-mail but not the same generation, and the TUI also names the account it ran under.
+		// Anything that came back from a changed account is discarded whole, and so is the cache
+		// of the account that was current before.
+		if now := accountEmail(); now != acct || tokenGen() != gen {
+			usageCached, usageAt, usageEmail = nil, time.Time{}, ""
 			res, err = nil, errString("agy account changed during the scrape")
+			acct, gen = now, tokenGen()
+		} else if err == nil && res.Origin == originTUI && res.Account != "" && !strings.EqualFold(res.Account, acct) {
+			res, err = nil, errString("agy panel named another account than the one signed in")
 		}
 		if err != nil {
-			out := map[string]any{"ok": false, "authed": true, "error": err.Error(), "learned": learned}
+			failed := map[string]any{"ok": false, "authed": true, "error": err.Error(), "learned": learned}
 			// Serve the stale cache alongside the error so a transient scrape
 			// failure doesn't blank an already-shown gauge. Right after an Agent restart there
-			// is no cache yet, so the reading stored before the restart stands in.
+			// is no cache yet, so the reading stored before the restart stands in; only one
+			// that belongs to the account signed in now is ever used.
 			if usageCached == nil {
 				if p := loadStored(acct); p != nil {
 					usageCached, usageAt, usageEmail = p.Res, p.At, p.Email
 				}
 			}
 			if usageCached != nil {
-				out["ok"] = true
-				out["account"], out["plan"], out["groups"] = usageCached.Account, usageCached.Plan, adjustGroups(usageCached.Groups, time.Now())
-				out["ageSec"] = int(time.Since(usageAt).Seconds())
+				failed["ok"] = true
+				failed["account"], failed["plan"], failed["groups"] = usageCached.Account, usageCached.Plan, adjustGroups(usageCached.Groups, time.Now())
+				failed["ageSec"] = int(time.Since(usageAt).Seconds())
 			}
-			httpx.WriteJSON(w, http.StatusOK, withLimits(out))
+			if l := limitsSnapshot(); l != nil {
+				failed["limits"] = l
+			}
+			httpx.WriteJSON(w, http.StatusOK, failed)
 			return
 		}
 		usageCached, usageAt, usageEmail = res, time.Now(), acct
 		publish(acct, usageAt, res)
 	}
-	httpx.WriteJSON(w, http.StatusOK, withLimits(map[string]any{
+	served := map[string]any{
 		"ok":      true,
 		"authed":  true,
 		"account": usageCached.Account,
@@ -222,17 +238,34 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 		"groups":  adjustGroups(usageCached.Groups, time.Now()),
 		"ageSec":  int(time.Since(usageAt).Seconds()),
 		"learned": learned,
-	}))
+	}
+	if l := limitsSnapshot(); l != nil {
+		served["limits"] = l
+	}
+	httpx.WriteJSON(w, http.StatusOK, served)
 }
 
-// withLimits adds the per-window envelope (ADR 0148 decision 1) to a chip response. It is on
-// every answer, a signed-out one and a failed scrape included: an epoch alone is what clears the
-// previous account's values on the CP. It reads the published copy, never usageMu.
-func withLimits(out map[string]any) map[string]any {
-	if l := limitwire.Of("agy", LimitReading(), time.Now()); l != nil {
-		out["limits"] = l
+// limitsSnapshot is the per-window envelope (ADR 0148 decision 1) for a chip response, or nil
+// when agy's account cannot be named. Every answer carries it, a signed-out one and a failed
+// scrape included: an epoch alone is what clears the previous account's values on the CP. It
+// reads the published copy, never usageMu. The handler adds it to each map itself so the wire
+// map golden keeps seeing every key the response has.
+func limitsSnapshot() *limitwire.Snapshot {
+	if c, ok := limitwire.Capture("agy", LimitReading, time.Now()); ok {
+		return c.Snapshot("agy")
 	}
-	return out
+	return nil
+}
+
+// tokenGen is the token file's generation: its modification time and size. A new sign-in, a
+// refresh or a switch rewrites the file, so a scrape that straddles one sees two values even
+// when the account's e-mail is the same at both ends.
+func tokenGen() string {
+	fi, err := os.Stat(tokenPath())
+	if err != nil {
+		return ""
+	}
+	return fi.ModTime().UTC().Format(time.RFC3339Nano) + "|" + strconv.FormatInt(fi.Size(), 10)
 }
 
 // The windows' lengths, for rolling a stale reset forward (the panel only gives "Refreshes in").

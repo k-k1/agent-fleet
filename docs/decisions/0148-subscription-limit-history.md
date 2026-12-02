@@ -400,6 +400,18 @@ paths, and agy. This records the choices the text left open.
   registered state store) as `kind → epoch → label`, written where a reading is attributed to an
   account, and kept after the account stops being the current one. `internal/limitlabels` serves
   them.
+- **One recognition per response.** A kind's account is read and recorded as one step under a
+  per-kind lock (`limitepoch.Serialize`, `limitwire.Capture`), and a chip's legacy stamp and its
+  envelope come from that one step. Otherwise a reader that took account A before a sign-in could
+  record it after B and be issued the newer login, and the CP would accept A over B. agy's scrape
+  is checked at both ends by the account and by the token file's generation (modification time and
+  size), so an A → B → A switch during a scrape is discarded too.
+- **Epoch form.** The CP stores an epoch only in the Agent's form (16 lowercase hex characters) on
+  every path, legacy fields included, so a raw account identifier never reaches the database. A
+  notification input is used only when the envelope that came with it names the same login and has
+  units; an envelope that does not parse leaves the legacy input usable.
+- **Console.** The chip keeps showing its last good reading, while the limit history is posted the
+  Agent's newest answer, so a signed-out or not-yet-observed answer reaches the CP.
 - **Left for part 3.** `GET /usage/account-labels` is not registered: it comes with the CP's
   owner-only route, behind `memberorigin.Require`, with the signed-routes entry, the route-catalog
   snapshot and the CP's signer.

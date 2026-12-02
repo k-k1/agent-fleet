@@ -1,7 +1,10 @@
 package agy
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -263,5 +266,106 @@ func TestFailedScrapeAfterAPublishedOneKeepsThePublishedCopy(t *testing.T) {
 	agyUsageJSON(t)
 	if _, ok := windowByUnit(LimitReading(), "gemini:7d"); !ok {
 		t.Fatal("a failed scrape dropped the published copy")
+	}
+}
+
+// bump gives the token file a generation of its own: two writes inside one clock tick would
+// otherwise share a modification time.
+func bump(t *testing.T, n int) {
+	t.Helper()
+	ts := time.Now().Add(time.Duration(n) * time.Minute)
+	if err := os.Chtimes(tokenPath(), ts, ts); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// B's scrape runs while the token goes A -> B -> A: both ends of the scrape name A, but the
+// file is not the one the scrape began with. Nothing of it may be published as A's.
+func TestScrapeAcrossASwitchAndBackIsDiscarded(t *testing.T) {
+	resetAgyState(t)
+	writeToken(t, "a@example.com")
+	bump(t, 1)
+	reset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	scrape = func() (*usageResult, error) {
+		writeToken(t, "b@example.com")
+		bump(t, 2)
+		res := &usageResult{Origin: originPrint, Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 5, ResetsAt: reset}}} // b's numbers
+		writeToken(t, "a@example.com")
+		bump(t, 3)
+		return res, nil
+	}
+	out := agyUsageJSON(t)
+	if out["ok"] != false || out["error"] == nil {
+		t.Fatalf("usage = %+v, want the scrape refused", out)
+	}
+	if publishedUsage.Load() != nil || loadStored("a@example.com") != nil {
+		t.Fatal("a scrape that straddled a switch and back was published as the account's")
+	}
+}
+
+// The panel names the account it ran under. A TUI reading of another account than the one signed
+// in is refused even when the token file never changed.
+func TestTUIReadingNamingAnotherAccountIsRefused(t *testing.T) {
+	resetAgyState(t)
+	writeToken(t, "a@example.com")
+	reset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	scrape = func() (*usageResult, error) {
+		return &usageResult{Origin: originTUI, Account: "b@example.com",
+			Groups: []UsageGroup{{Label: "GEMINI MODELS", RemainingPct: 5, ResetsAt: reset}}}, nil
+	}
+	if out := agyUsageJSON(t); out["ok"] != false {
+		t.Fatalf("usage = %+v, want refused", out)
+	}
+	if publishedUsage.Load() != nil {
+		t.Fatal("a reading naming another account was published")
+	}
+}
+
+// A valid cache of A and a forced refresh during which the member signs in to B: the answer holds
+// B's envelope and nothing of A (neither A's cache nor A's disk entry).
+func TestSwitchDuringARefreshServesNothingOfThePreviousAccount(t *testing.T) {
+	resetAgyState(t)
+	writeToken(t, "a@example.com")
+	bump(t, 1)
+	reset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	first := true
+	scrape = func() (*usageResult, error) {
+		if first {
+			first = false
+			return &usageResult{Origin: originPrint, Plan: "A-plan", Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 40, ResetsAt: reset}}}, nil
+		}
+		writeToken(t, "b@example.com")
+		bump(t, 2)
+		return nil, errors.New("tui did not answer")
+	}
+	agyUsageJSON(t) // A's valid cache, also stored on disk
+	rec := httptest.NewRecorder()
+	HandleUsage(rec, httptest.NewRequest(http.MethodGet, "/connections/agy/usage?refresh=1", nil))
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["ok"] != false || out["groups"] != nil || out["plan"] != nil {
+		t.Fatalf("answer = %+v, want nothing of account a", out)
+	}
+	k, _ := out["limits"].(map[string]any)["kinds"].(map[string]any)["agy"].(map[string]any)
+	if k == nil || len(k["units"].([]any)) != 0 {
+		t.Fatalf("limits = %+v, want b's epoch with no units", out["limits"])
+	}
+}
+
+// The chip's response always carries the keys it had, with `limits` added.
+func TestChipResponseKeepsItsKeys(t *testing.T) {
+	resetAgyState(t)
+	writeToken(t, "a@example.com")
+	reset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	scrape = func() (*usageResult, error) {
+		return &usageResult{Origin: originPrint, Groups: []UsageGroup{{Label: "Gemini Models", RemainingPct: 40, ResetsAt: reset}}}, nil
+	}
+	out := agyUsageJSON(t)
+	for _, k := range []string{"ok", "authed", "account", "plan", "groups", "ageSec", "learned", "limits"} {
+		if _, ok := out[k]; !ok {
+			t.Errorf("key %q is gone: %+v", k, out)
+		}
 	}
 }

@@ -7,6 +7,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http/httptest"
 	"testing"
@@ -75,7 +76,11 @@ func (e *ingestEnv) current(kind string) []store.LimitObservation {
 	return out
 }
 
+// ep is the 16-hex epoch the Agent would send for a named account (the CP refuses any other form).
+func ep(name string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(name)))[:16] }
+
 func envelope(kind, epoch, since string, units ...string) string {
+	epoch = ep(epoch)
 	body := ""
 	for i, u := range units {
 		if i > 0 {
@@ -104,7 +109,7 @@ func TestLimitHistoryIngestPaths(t *testing.T) {
 			t.Fatalf("current = %+v", got)
 		}
 		runs := e.runs("claude")
-		if len(runs) != 1 || runs[0].UsedPct != 40 || runs[0].Epoch != "e1" || runs[0].FirstObservedAt != "2026-10-12T11:10:00Z" {
+		if len(runs) != 1 || runs[0].UsedPct != 40 || runs[0].Epoch != ep("e1") || runs[0].FirstObservedAt != "2026-10-12T11:10:00Z" {
 			t.Fatalf("runs = %+v, want one run at 11:10", runs)
 		}
 		// 2. The reaper's read of the same account, a later value: the same series, a new run.
@@ -114,7 +119,7 @@ func TestLimitHistoryIngestPaths(t *testing.T) {
 			t.Fatalf("after the reaper: %+v, want 2 runs in one window", runs)
 		}
 		// 3. An older Console (no block): the current value follows, the history does not.
-		e.must(`{"source":"claude","limitEpoch":"e1","limitEpochSince":"` + ingGenA + `","windows":[{"windowKey":"5h","percent":50,"resetsAt":"` + reset +
+		e.must(`{"source":"claude","limitEpoch":"8b5cc4df7eec7d32","limitEpochSince":"` + ingGenA + `","windows":[{"windowKey":"5h","percent":50,"resetsAt":"` + reset +
 			`","observedAt":"2026-10-12T11:50:00Z"}]}`)
 		if got := e.current("claude"); len(got) != 1 || got[0].UsedPct != 50 {
 			t.Fatalf("an older Console's value did not reach the board: %+v", got)
@@ -198,7 +203,7 @@ func TestLimitHistoryIngestEpochOnly(t *testing.T) {
 	notifyDialects(t, func(t *testing.T, st *store.SQL) {
 		e := newIngestEnv(t, st)
 		reset := "2026-10-12T14:00:00Z"
-		e.must(fmt.Sprintf(`{"source":"claude","limitEpoch":"a","limitEpochSince":%q,"windows":[{"windowKey":"5h","percent":95,"resetsAt":%q,"observedAt":"2026-10-12T11:50:00Z"}],"limits":%s}`,
+		e.must(fmt.Sprintf(`{"source":"claude","limitEpoch":"ca978112ca1bbdca","limitEpochSince":%q,"windows":[{"windowKey":"5h","percent":95,"resetsAt":%q,"observedAt":"2026-10-12T11:50:00Z"}],"limits":%s}`,
 			ingGenA, reset, envelope("claude", "a", ingGenA, unitJSON("5h", 95, reset, 300, "2026-10-12T11:50:00Z", ""))))
 		if len(e.current("claude")) != 1 || len(e.runs("claude")) != 1 {
 			t.Fatal("account a was not recorded")
@@ -224,20 +229,32 @@ func TestLimitHistoryIngestEpochOnly(t *testing.T) {
 	})
 }
 
-// Compatibility: B accepted through `limits` first (the board's floor moves to B's generation),
-// then B's notification through the legacy stamp still arms, and an epoch-only post in between
-// never disarms it.
+// Compatibility: B is accepted through `limits` first (the board's floor moves to B's generation
+// and B's history starts), and only then B's chip posts its legacy stamp together with the
+// envelope; B's reset notification still arms and fires.
 func TestLimitHistoryIngestLegacyNotificationStillArms(t *testing.T) {
 	t.Parallel()
 	notifyDialects(t, func(t *testing.T, st *store.SQL) {
 		e := newIngestEnv(t, st)
 		reset := "2026-10-12T14:00:00Z"
-		// B arrives through the envelope alone (an epoch with one unit).
-		e.must(fmt.Sprintf(`{"source":"claude","limits":%s}`, envelope("claude", "b", ingGenB, unitJSON("5h", 30, reset, 300, "2026-10-12T11:40:00Z", ""))))
-		// B's chip then posts its legacy stamp with a constrained window.
-		e.must(fmt.Sprintf(`{"source":"claude","limitEpoch":"b","limitEpochSince":%q,"windows":[{"windowKey":"5h","percent":95,"resetsAt":%q,"observedAt":"2026-10-12T11:55:00Z"}]}`, ingGenB, reset))
+		unitB := unitJSON("5h", 30, reset, 300, "2026-10-12T11:40:00Z", "")
+		e.must(fmt.Sprintf(`{"source":"claude","limits":%s}`, envelope("claude", "b", ingGenB, unitB)))
+		// The envelope alone has already done the board's and the history's work for B.
+		if got := e.current("claude"); len(got) != 1 || got[0].Epoch != ep("b") || got[0].UsedPct != 30 {
+			t.Fatalf("after the envelope: board = %+v", got)
+		}
+		if runs := e.runs("claude"); len(runs) != 1 || runs[0].Epoch != ep("b") {
+			t.Fatalf("after the envelope: history = %+v", runs)
+		}
+		if _, found, _ := st.GetUsageNotificationState(context.Background(), e.mv.MembershipID, "claude", "5h"); found {
+			t.Fatal("the envelope alone touched the notification state")
+		}
+		// B's chip then posts the legacy stamp with the same envelope.
+		unitB95 := unitJSON("5h", 95, reset, 300, "2026-10-12T11:55:00Z", "")
+		e.must(fmt.Sprintf(`{"source":"claude","limitEpoch":%q,"limitEpochSince":%q,"windows":[{"windowKey":"5h","percent":95,"resetsAt":%q,"observedAt":"2026-10-12T11:55:00Z"}],"limits":%s}`,
+			ep("b"), ingGenB, reset, envelope("claude", "b", ingGenB, unitB95)))
 		if ns, found, _ := st.GetUsageNotificationState(context.Background(), e.mv.MembershipID, "claude", "5h"); !found || ns.Armed != 1 {
-			t.Fatalf("b's notification did not arm after b was accepted through limits: %+v found=%v", ns, found)
+			t.Fatalf("b's notification did not arm: %+v found=%v", ns, found)
 		}
 		// An epoch-only envelope for the same generation changes nothing about it.
 		e.must(fmt.Sprintf(`{"source":"claude","limits":%s}`, envelope("claude", "b", ingGenB)))
@@ -245,9 +262,82 @@ func TestLimitHistoryIngestLegacyNotificationStillArms(t *testing.T) {
 			t.Fatalf("an epoch-only post disarmed the notification: %+v", ns)
 		}
 		// The window then resets: the legacy path fires exactly once.
-		e.must(fmt.Sprintf(`{"source":"claude","limitEpoch":"b","limitEpochSince":%q,"windows":[{"windowKey":"5h","percent":2,"resetsAt":"2026-10-12T19:00:00Z","observedAt":"2026-10-12T11:59:00Z"}]}`, ingGenB))
+		unitReset := unitJSON("5h", 2, "2026-10-12T19:00:00Z", 300, "2026-10-12T11:59:00Z", "")
+		e.must(fmt.Sprintf(`{"source":"claude","limitEpoch":%q,"limitEpochSince":%q,"windows":[{"windowKey":"5h","percent":2,"resetsAt":"2026-10-12T19:00:00Z","observedAt":"2026-10-12T11:59:00Z"}],"limits":%s}`,
+			ep("b"), ingGenB, envelope("claude", "b", ingGenB, unitReset)))
 		if n, _ := st.ListNotifications(context.Background(), e.mv.MembershipID, "", 50); len(n) != 1 || n[0].Kind != "usage-reset" {
 			t.Fatalf("notifications = %+v, want one usage-reset", n)
+		}
+	})
+}
+
+// The notification takes only a response whose legacy windows belong to the envelope's login: a
+// chip that stamped account A and was switched to B before it posted must not arm A's reset, with
+// the board off (where B's envelope moves no floor) or on. An envelope that does not parse (an
+// unknown version) leaves the legacy input usable.
+func TestLimitHistoryIngestNotificationNeedsTheEnvelopesLogin(t *testing.T) {
+	t.Parallel()
+	notifyDialects(t, func(t *testing.T, st *store.SQL) {
+		e := newIngestEnv(t, st)
+		if err := st.SetLimitBoardEnabled(context.Background(), e.f.tenant.ID, false, "t"); err != nil {
+			t.Fatal(err)
+		}
+		reset := "2026-10-12T14:00:00Z"
+		legacyA := func(env string) string {
+			return fmt.Sprintf(`{"source":"claude","limitEpoch":%q,"limitEpochSince":%q,"windows":[{"windowKey":"5h","percent":95,"resetsAt":%q,"observedAt":"2026-10-12T11:55:00Z"}]%s}`,
+				ep("a"), ingGenA, reset, env)
+		}
+		armed := func() bool {
+			ns, found, _ := st.GetUsageNotificationState(context.Background(), e.mv.MembershipID, "claude", "5h")
+			return found && ns.Armed == 1
+		}
+		// A's windows beside B's empty (epoch-only) envelope.
+		e.must(legacyA(`,"limits":` + envelope("claude", "b", ingGenB)))
+		if _, found, _ := st.GetUsageNotificationState(context.Background(), e.mv.MembershipID, "claude", "5h"); found {
+			t.Fatal("A's windows beside B's epoch-only envelope reached the notification")
+		}
+		// A's windows beside an envelope of another login that does carry a unit.
+		e.must(legacyA(`,"limits":` + envelope("claude", "b", ingGenB, unitJSON("5h", 10, reset, 300, "2026-10-12T11:56:00Z", ""))))
+		if _, found, _ := st.GetUsageNotificationState(context.Background(), e.mv.MembershipID, "claude", "5h"); found {
+			t.Fatal("A's windows beside B's envelope reached the notification")
+		}
+		// An unknown version is not an envelope: the legacy input is used as before.
+		e.must(legacyA(`,"limits":{"v":2,"kinds":{}}`))
+		if !armed() {
+			t.Fatal("an unknown-version envelope took the legacy notification input away")
+		}
+	})
+}
+
+// An epoch that is not the Agent's 16-hex HMAC form is refused on both paths alike, so a raw
+// account identifier never reaches the database: not through the reaper's snapshot, not through a
+// chip's envelope, not through the legacy fields.
+func TestLimitHistoryIngestRefusesAnEpochOfAnotherForm(t *testing.T) {
+	t.Parallel()
+	notifyDialects(t, func(t *testing.T, st *store.SQL) {
+		e := newIngestEnv(t, st)
+		reset := "2026-10-12T14:00:00Z"
+		unit := unitJSON("5h", 40, reset, 300, "2026-10-12T11:10:00Z", "")
+		for name, bad := range map[string]string{
+			"empty":        "",
+			"an address":   "k1.kami@example.com",
+			"too short":    "abc123",
+			"upper case":   "ABCDEF0123456789",
+			"too long hex": "0123456789abcdef0",
+		} {
+			raw := fmt.Sprintf(`{"v":1,"kinds":{"claude":{"epoch":%q,"epochSince":%q,"units":[%s]}}}`, bad, ingGenA, unit)
+			e.f.observe(t, "alice", raw)
+			e.must(fmt.Sprintf(`{"source":"claude","limits":%s}`, raw))
+			e.must(fmt.Sprintf(`{"source":"claude","limitEpoch":%q,"limitEpochSince":%q,"windows":[{"windowKey":"5h","percent":95,"resetsAt":%q,"observedAt":"2026-10-12T11:55:00Z"}]}`, bad, ingGenA, reset))
+			if len(e.current("claude")) != 0 || len(e.runs("claude")) != 0 {
+				t.Fatalf("%s: an epoch of the wrong form was stored", name)
+			}
+		}
+		// The same bytes with a proper epoch are stored by both paths.
+		good := fmt.Sprintf(`{"v":1,"kinds":{"claude":{"epoch":%q,"epochSince":%q,"units":[%s]}}}`, ep("a"), ingGenA, unit)
+		e.must(fmt.Sprintf(`{"source":"claude","limits":%s}`, good))
+		if len(e.current("claude")) != 1 {
+			t.Fatal("a proper epoch was refused")
 		}
 	})
 }

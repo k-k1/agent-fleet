@@ -658,13 +658,28 @@ func (a notificationAPI) observeUsage(w http.ResponseWriter, r *http.Request, _ 
 	if a.now != nil {
 		now = a.now()
 	}
+	// The legacy epoch is a value this CP stores (the notification's fence) and must look like
+	// one; a raw identifier there is dropped to "no epoch" rather than kept.
+	if !validLimitEpoch(in.LimitEpoch) {
+		in.LimitEpoch, in.LimitEpochSince = "", ""
+	}
+	var env *limitKindRecord
 	if len(in.Limits) > 0 {
-		a.recordBoardEnvelope(r.Context(), mv, in.Source, in.Limits, now)
+		env = a.recordBoardEnvelope(r.Context(), mv, in.Source, in.Limits, now)
 	} else if notifies {
 		// An older Console: the current value only, never the history.
 		a.recordBoardObservations(r.Context(), mv, in.Source, in.LimitEpoch, in.LimitEpochSince, in.Windows, now)
 	}
 	if !notifies {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// A valid envelope speaks for the login the Agent recognised when it built the response. The
+	// notification takes its input only from a response whose legacy windows belong to that same
+	// login, and never from an epoch-only one (nothing was admitted to it): a chip that stamped
+	// account A and was switched to B before posting would otherwise arm or fire A's reset. An
+	// envelope that does not parse (an unknown version) leaves the legacy input usable.
+	if env != nil && (len(env.Obs) == 0 || (in.LimitEpoch != "" && in.LimitEpoch != env.Epoch)) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -740,7 +755,7 @@ func (a notificationAPI) observeUsage(w http.ResponseWriter, r *http.Request, _ 
 // re-login never brings the previous account back.
 func (a notificationAPI) recordBoardObservations(ctx context.Context, mv store.MembershipView, kind, epoch, epochSince string,
 	windows []usageObservation, now time.Time) {
-	if a.limits == nil || epoch == "" || len(epoch) > 64 {
+	if a.limits == nil || !validLimitEpoch(epoch) {
 		return
 	}
 	since, ok := limitEpochSince(epochSince, now)
@@ -788,22 +803,26 @@ func (a notificationAPI) boardOn(ctx context.Context, mv store.MembershipView) b
 // through the same parser as the reaper's snapshot, so both paths carry the same units, lengths
 // and times (ADR 0148 decision 1). The post speaks for one kind, the one it names as its source:
 // any other kind in the envelope is ignored. An envelope with no units is an epoch alone, which
-// clears the previous account's current values exactly as the snapshot does. An envelope that
-// does not parse yields nothing, and the epoch must be present: the time this post was sent
-// never stands in for either.
-func (a notificationAPI) recordBoardEnvelope(ctx context.Context, mv store.MembershipView, source string, raw json.RawMessage, now time.Time) {
-	if a.limits == nil || !a.boardOn(ctx, mv) {
-		return
-	}
+// clears the previous account's current values exactly as the snapshot does. The time this post
+// was sent never stands in for an epoch or an observation time.
+//
+// It returns the source's record when the envelope is valid (with the board off nothing is
+// stored, but the notification still needs to know what the envelope said), nil otherwise.
+func (a notificationAPI) recordBoardEnvelope(ctx context.Context, mv store.MembershipView, source string, raw json.RawMessage, now time.Time) *limitKindRecord {
 	for _, k := range parseLimitSnapshotFrom(raw, now, "browser") {
-		if k.Kind != source || k.Epoch == "" {
+		if k.Kind != source {
 			continue
 		}
-		if _, err := a.limits.RecordLimitObservations(ctx, mv.MembershipID, k.Kind, k.Epoch, k.EpochSince,
-			now.UTC().Format(time.RFC3339), k.Obs); err != nil {
-			log.Printf("limit board: browser envelope %s/%s: %v", mv.MembershipID, k.Kind, err)
+		k := k
+		if a.limits != nil && a.boardOn(ctx, mv) {
+			if _, err := a.limits.RecordLimitObservations(ctx, mv.MembershipID, k.Kind, k.Epoch, k.EpochSince,
+				now.UTC().Format(time.RFC3339), k.Obs); err != nil {
+				log.Printf("limit board: browser envelope %s/%s: %v", mv.MembershipID, k.Kind, err)
+			}
 		}
+		return &k
 	}
+	return nil
 }
 
 // normalizeOriginRoot keeps the three roots the push preferences know and reads anything else

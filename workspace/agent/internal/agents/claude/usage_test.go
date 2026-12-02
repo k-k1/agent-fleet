@@ -383,3 +383,28 @@ func TestHandleUsageCarriesTheLimitsEnvelope(t *testing.T) {
 		t.Fatalf("legacy epoch stamp missing: %+v", out)
 	}
 }
+
+// The identity and the label come from one parse of the account file: the series of one account
+// never carries another account's e-mail.
+func TestAccountInfoIsOneParse(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	write := func(uuid, email string) {
+		if err := os.WriteFile(claudeJSONPath(), []byte(`{"oauthAccount":{"accountUuid":"`+uuid+`","emailAddress":"`+email+`"}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := time.Now().Add(time.Duration(len(uuid)+len(email)) * time.Hour)
+		_ = os.Chtimes(claudeJSONPath(), ts, ts)
+	}
+	write("uuid-a", "a-person@example.com")
+	if id, em := accountInfo(); id != "uuid-a" || em != "a-person@example.com" {
+		t.Fatalf("a: %q %q", id, em)
+	}
+	write("uuid-bb", "b-person@example.org")
+	if id, em := accountInfo(); id != "uuid-bb" || em != "b-person@example.org" {
+		t.Fatalf("b: %q %q", id, em)
+	}
+	if r := LimitReading(); r.Identity != "uuid-bb" || r.Label != "b-person@example.org" {
+		t.Fatalf("reading = %+v", r)
+	}
+}

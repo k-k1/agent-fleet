@@ -52,8 +52,8 @@ var sources = map[string]func() limitobs.Reading{
 func Build(now time.Time) Snapshot {
 	s := Snapshot{V: Version, Kinds: map[string]Kind{}}
 	for kind, read := range sources {
-		if k, ok := limitwire.KindOf(kind, read(), now); ok {
-			s.Kinds[kind] = k
+		if c, ok := limitwire.Capture(kind, read, now); ok {
+			s.Kinds[kind] = c.Kind
 		}
 	}
 	return s

@@ -71,6 +71,8 @@ type resetCredits struct {
 // HandleUsage serves GET /codex/usage for the Console's WsBar chip.
 func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	u := readUsageWith(r.Context())
+	// The account is read and recorded once for this response (see claude's HandleUsage).
+	captured, haveLimits := limitwire.Capture("codex", LimitReading, time.Now())
 	// authed = a ChatGPT-subscription login is present. The Console keeps the chip
 	// visible whenever authed even if no rollout reading is available yet, so the chip
 	// never vanishes on a transient miss; a codex the user isn't signed into has none.
@@ -89,12 +91,12 @@ func HandleUsage(w http.ResponseWriter, r *http.Request) {
 	if u.AgeSec >= 0 {
 		out["ageSec"] = u.AgeSec
 	}
-	if u.OK {
-		limitepoch.Annotate(out, "codex", accountIdentity(), u.ObservedAt)
+	if u.OK && haveLimits {
+		limitepoch.AnnotateFrom(out, captured.Stamp, u.ObservedAt)
 	}
 	// The per-window envelope (ADR 0148 decision 1), whether or not there is a reading.
-	if l := limitwire.Of("codex", LimitReading(), time.Now()); l != nil {
-		out["limits"] = l
+	if haveLimits {
+		out["limits"] = captured.Snapshot("codex")
 	}
 	httpx.WriteJSON(w, http.StatusOK, out)
 }
