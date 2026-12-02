@@ -1115,15 +1115,14 @@ var revParseSeen func(out []byte, err error)
 type commonDirMeta struct {
 	commondir                      []byte
 	target                         string
-	resolved                       bool
 	commondirSig, config, worktree fileSig
 }
 
 // readCommonDirMeta reads commondir only when its stat says it is a regular file, so a pipe found
 // there is never opened (one swapped in after the stat is caught by readSmallRegular's
 // non-blocking open and its check of the opened file). ok is false when commondir exists but
-// cannot be read whole: git reads it with no size limit, so a text this side could not see
-// would hide a swap of the path it names. It has no deadline of its own: a hung mount under
+// cannot be read whole or resolved: git reads it with no size limit, so a text or target this
+// side could not see would hide a swap of the path it names. It has no deadline of its own: a hung mount under
 // the git directory stalls it, as it stalls linkedGitDirs' read of the same kind of file.
 func readCommonDirMeta(common string) (m commonDirMeta, ok bool) {
 	p := filepath.Join(common, "commondir")
@@ -1137,8 +1136,12 @@ func readCommonDirMeta(common string) (m commonDirMeta, ok bool) {
 		if m.commondir, ok = readSmallRegular(p, smallFileMax); !ok {
 			return m, false
 		}
+		// A text this side cannot resolve may still resolve for git (it stops a path at a NUL
+		// byte), so a swap of what it names would be invisible: no answer either.
 		if rest := strings.TrimRight(string(m.commondir), "\r\n"); rest != "" {
-			m.target, m.resolved = physicalFrom(common, rest)
+			if m.target, ok = physicalFrom(common, rest); !ok {
+				return m, false
+			}
 		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return m, false
@@ -1149,7 +1152,7 @@ func readCommonDirMeta(common string) (m commonDirMeta, ok bool) {
 }
 
 func (a commonDirMeta) equal(b commonDirMeta) bool {
-	return bytes.Equal(a.commondir, b.commondir) && a.target == b.target && a.resolved == b.resolved &&
+	return bytes.Equal(a.commondir, b.commondir) && a.target == b.target &&
 		a.commondirSig.equal(b.commondirSig) && a.config.equal(b.config) && a.worktree.equal(b.worktree)
 }
 

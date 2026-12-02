@@ -189,17 +189,17 @@ func TestOwnsCommonDirBareAnswerNeedsTheShortShape(t *testing.T) {
 // Git reads commondir twice inside its one process: once to check the repository format (and
 // then reads the named repository's config), again once the working tree is decided. A FIFO as
 // that other repository's config holds git between the two reads while one edit is made, so the
-// run reports app's top level from the first state and app's own common dir from the second
-// (#5615). Neither state alone makes app the owner; the check must see the edit and give no
+// run reports app's top level from the first state and app's own common dir from the second.
+// Neither state alone makes app the owner; the check must see the edit and give no
 // answer. Without the before/after comparison both cases answer owns=true.
 func TestOwnsCommonDirRefusesCommondirChangedBetweenGitsOwnReads(t *testing.T) {
 	realGit(t)
 	t.Run("commondir removed", func(t *testing.T) {
-		root, app, other, elsewhere := commondirRaceRepos(t)
+		_, app, other, elsewhere := commondirRaceRepos(t)
 		mustGit(t, app, "config", "core.worktree", elsewhere)
 		commondir := filepath.Join(app, ".git", "commondir")
 		writeFile(t, commondir, filepath.Join(other, ".git")+"\n")
-		raceCommondir(t, root, app, other, func() error { return os.Remove(commondir) })
+		raceCommondir(t, app, other, func() error { return os.Remove(commondir) })
 	})
 	// commondir's text never changes; the symlink it names moves from the other repository to
 	// app's own git directory, whose config.worktree puts the top level elsewhere.
@@ -212,7 +212,7 @@ func TestOwnsCommonDirRefusesCommondirChangedBetweenGitsOwnReads(t *testing.T) {
 		mustGit(t, app, "config", "extensions.worktreeConfig", "true")
 		mustGit(t, app, "config", "--worktree", "core.worktree", elsewhere)
 		writeFile(t, filepath.Join(app, ".git", "commondir"), link+"\n")
-		raceCommondir(t, root, app, other, func() error {
+		raceCommondir(t, app, other, func() error {
 			next := link + ".next"
 			if err := os.Symlink(filepath.Join(app, ".git"), next); err != nil {
 				return err
@@ -226,7 +226,11 @@ func TestOwnsCommonDirRefusesCommondirChangedBetweenGitsOwnReads(t *testing.T) {
 // the user's git config.
 func commondirRaceRepos(t *testing.T) (root, app, other, elsewhere string) {
 	t.Helper()
-	root = t.TempDir()
+	// Physical, so ownsCommonDir's final comparison of real paths cannot be what refuses.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", root)
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, ".gitconfig"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -246,7 +250,7 @@ func commondirRaceRepos(t *testing.T) (root, app, other, elsewhere string) {
 // makes edit once git has opened that config, then hands git the config text. It fails the
 // test unless the edit landed inside the run, git read the whole config, and git finished on
 // its own rather than by the timeout, and expects no answer.
-func raceCommondir(t *testing.T, root, app, other string, edit func() error) {
+func raceCommondir(t *testing.T, app, other string, edit func() error) {
 	t.Helper()
 	otherConfig := filepath.Join(other, ".git", "config")
 	text, err := os.ReadFile(otherConfig)
@@ -304,11 +308,7 @@ func raceCommondir(t *testing.T, root, app, other string, edit func() error) {
 			lines = append(lines, l)
 		}
 	}
-	realApp, err := filepath.EvalSymlinks(app)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"false", realApp, filepath.Join(realApp, ".git")}
+	want := []string{"false", app, filepath.Join(app, ".git")}
 	if runs != 1 || gitErr != nil || !slices.Equal(lines, want) {
 		t.Fatalf("git run %d time(s), err=%v, answered %q; want one clean run answering %q: the test proved nothing",
 			runs, gitErr, lines, want)
@@ -318,24 +318,36 @@ func raceCommondir(t *testing.T, root, app, other string, edit func() error) {
 	}
 }
 
-// git reads commondir whole, dropping only trailing line ends, so a commondir longer than this side
-// reads (a path padded with line ends) still names a repository to git. Its text and target
-// would be invisible to the before/after comparison, so a swap of the path it names would pass:
-// such a copy gets no answer, and git is not run.
-func TestOwnsCommonDirRefusesCommondirTooLongToRead(t *testing.T) {
+// A commondir this side cannot follow, though git can, would hide a swap of the path it names
+// from the before/after comparison: such a copy gets no answer, and git is not run. git reads
+// commondir whole, dropping only trailing line ends (so a path padded past the read limit still
+// names a repository), and resolves it as a C string (so a NUL byte ends the path).
+func TestOwnsCommonDirRefusesCommondirItCannotFollow(t *testing.T) {
 	realGit(t)
-	_, app, other, _ := commondirRaceRepos(t)
-	text := filepath.Join(other, ".git") + strings.Repeat("\n", smallFileMax)
-	writeFile(t, filepath.Join(app, ".git", "commondir"), text)
-	if got, err := exec.Command("git", "-C", app, "rev-parse", "--path-format=absolute", "--git-common-dir").Output(); err != nil ||
-		!strings.HasSuffix(strings.TrimSpace(string(got)), filepath.Join("other", ".git")) {
-		t.Fatalf("control: git reads the padded commondir as %q (%v), want other's git dir", got, err)
-	}
-	runs := 0
-	revParseSeen = func([]byte, error) { runs++ }
-	t.Cleanup(func() { revParseSeen = nil })
-	owns, answered := ownsCommonDir(app, filepath.Join(app, ".git"))
-	if owns || answered || runs != 0 {
-		t.Errorf("owns=%v answered=%v git runs=%d, want owns=false answered=false and no git run", owns, answered, runs)
+	for _, c := range []struct {
+		name, tail string
+	}{
+		{"longer than the read limit", strings.Repeat("\n", smallFileMax)},
+		{"NUL byte after the path", "\x00\n"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, app, other, _ := commondirRaceRepos(t)
+			link := filepath.Join(root, "link")
+			if err := os.Symlink(filepath.Join(other, ".git"), link); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(app, ".git", "commondir"), link+c.tail)
+			got, err := exec.Command("git", "-C", app, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+			if err != nil || strings.TrimSpace(string(got)) != filepath.Join(other, ".git") {
+				t.Fatalf("control: git reads commondir as %q (%v), want other's git dir", got, err)
+			}
+			runs := 0
+			revParseSeen = func([]byte, error) { runs++ }
+			t.Cleanup(func() { revParseSeen = nil })
+			owns, answered := ownsCommonDir(app, filepath.Join(app, ".git"))
+			if owns || answered || runs != 0 {
+				t.Errorf("owns=%v answered=%v git runs=%d, want owns=false answered=false and no git run", owns, answered, runs)
+			}
+		})
 	}
 }
