@@ -57,8 +57,8 @@ func claudeJSONPath() string {
 // dialog reappears with only the worktree trusted and goes away once the main checkout is).
 // So the main checkout is trusted too; an explicit false there is overwritten.
 //
-// It also records the member's identity in lowerAutoWindowAskedOf so the CLI's one-off
-// "Autocompact now defaults to …" picker never opens (autocompact.go).
+// It also lists the member's identity in lowerAutoWindowAskedOf so the CLI's one-off
+// "Autocompact now defaults to …" picker is not opened for it (autocompact.go for the limits).
 //
 // Writes once, only when something changed, atomically (rename), to minimize racing
 // with claude's own writes.
