@@ -158,7 +158,7 @@ func TestSearchAuditReachesPastTheNewestRows(t *testing.T) {
 		// The ASCII path must not depend on it.
 		if pg {
 			var haveTR bool
-			if err := st.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_collation WHERE collname = 'tr-TR-x-icu')`).Scan(&haveTR); err != nil {
+			if err := st.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_collation WHERE collname = 'tr-TR-x-icu' AND pg_collation_is_visible(oid))`).Scan(&haveTR); err != nil {
 				t.Fatalf("looking up the tr-TR-x-icu collation: %v", err)
 			}
 			if !haveTR {
