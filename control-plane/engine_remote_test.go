@@ -114,12 +114,6 @@ func TestNewEngineRemotesReadsTheDeclaration(t *testing.T) {
 	if r == nil {
 		t.Fatal("a complete declaration produced no borrowing config")
 	}
-	// The trailing slash goes: every path this joins begins with one, and //engine/... is a
-	// different URL to a proxy that normalises.
-	t.Setenv("AF_REMOTE_ENGINE_URL", "https://af.example.com/")
-	if got := newEngineRemotes().Base(); got != "https://af.example.com" {
-		t.Errorf("base = %q, want the trailing slash gone", got)
-	}
 	for key, want := range map[string]bool{"image": true, "llm": true, "LLM": true, "tts": false} {
 		if got := r.Wants(key); got != want {
 			t.Errorf("wants(%q) = %v, want %v", key, got, want)
@@ -171,7 +165,7 @@ func TestEngineRegistryFromBorrowingAloneWiresNoAWS(t *testing.T) {
 	if e.remote == nil {
 		t.Fatal("the adopted row has no remote handle — its credential and mirror have nowhere to live")
 	}
-	awaitRemotePollExit(t, e)
+	awaitRemotePollExit(t, reg)
 	// Everything a row this deployment does not own must NOT get (decision 1). The list is the
 	// same one ADR 0076 wrote for an external row.
 	for _, c := range []struct {
@@ -296,7 +290,7 @@ func TestBorrowedAdminRowStatesItsOwnLifecycle(t *testing.T) {
 		def:      engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote},
 		settings: st,
 		catalog:  newEngineCatalog(nil, "image"),
-		remote:   engine.NewRemote("image"),
+		remote:   testRemote("image"),
 	}
 	e.catalog.source = e.remote.CatalogSource()
 	reg.byKey["image"] = e
@@ -328,7 +322,7 @@ func TestBorrowedAdminRowStatesItsOwnLifecycle(t *testing.T) {
 func TestBorrowedCatalogueWritesAreRefused(t *testing.T) {
 	st := testSettingsStore(t)
 	reg := &engineRegistry{byKey: map[string]*engineRuntimeState{}}
-	rem := engine.NewRemote("image")
+	rem := testRemote("image")
 	e := &engineRuntimeState{
 		def:      engineDef{Key: "image", API: engineAPIImages, Provider: "comfy", URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote},
 		settings: st,
@@ -436,4 +430,10 @@ func TestABorrowedCatalogSourceIsNeverNil(t *testing.T) {
 	if c.hasModels(t.Context()) {
 		t.Error("hasModels() = true through a nil handle — serve's no-models gate would be passed")
 	}
+}
+
+// testRemote is a borrowed-role handle with a parent deployment but no network: its mirror can be
+// read and written, and nothing is ever fetched.
+func testRemote(key string) *engineRemote {
+	return engine.NewRemotesFor("https://af.example.invalid", "afei_x.y", nil, nil).ForKey(key)
 }

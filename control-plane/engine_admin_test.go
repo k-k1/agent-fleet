@@ -22,7 +22,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	ecstypes "github.com/aws/aws-sdk-go-v2/service/ecs/types"
 
-	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -1483,7 +1482,7 @@ func TestEngineAdminEditsAModelVram(t *testing.T) {
 func TestEngineAdminRefusesAWindowEditOnABorrowedRow(t *testing.T) {
 	t.Parallel()
 	st := testSettingsStore(t)
-	rem := engine.NewRemote("image")
+	rem := testRemote("image")
 	e := &engineRuntimeState{
 		def: engineDef{Key: "image", API: engineAPIImages, Provider: "comfy",
 			URL: "https://af.example.invalid", Lifecycle: engineLifecycleRemote},

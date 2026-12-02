@@ -174,6 +174,9 @@ type engineRegistry struct {
 	mu      sync.RWMutex
 	byKey   map[string]*engineRuntimeState
 	signKey []byte
+	// pollDone closes when the borrowed-catalogue poll has returned; nil when nothing is borrowed.
+	// A test waits on it so the poll does not log into the next test's captured output.
+	pollDone chan struct{}
 	// build constructs one row's runtime with everything a boot-time engine gets: the clients,
 	// the stores, the cluster, the controller and its goroutine. It is held here so that the
 	// table reloader can adopt a role this process does not serve yet — see adopt().
@@ -674,7 +677,13 @@ func newEngineRegistry(ctx context.Context, mgr *manager) *engineRegistry {
 	// The borrowed rows arrive the same way a rung does, on their own poll: the far catalogue is
 	// what declares which engines exist, so there is nothing to read at boot (ADR 0079 decision 2).
 	// It also refreshes the mirror every row already reads through.
-	rem.Run(ctx, newEngineRemoteHost(reg, mgr))
+	if rem != nil {
+		reg.pollDone = make(chan struct{})
+		go func() {
+			defer close(reg.pollDone)
+			rem.Run(ctx, newEngineRemoteHost(reg, mgr))
+		}()
+	}
 	return reg
 }
 

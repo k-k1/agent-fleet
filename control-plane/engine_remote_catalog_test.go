@@ -431,7 +431,7 @@ func TestBorrowingOnlyCPAdoptsThroughTheRealBuilder(t *testing.T) {
 	if e.remote == nil || e.catalog.source == nil {
 		t.Fatal("the real builder gave the remote row no mirror to read")
 	}
-	awaitRemotePollExit(t, e)
+	awaitRemotePollExit(t, reg)
 	if got := e.modelIDs(ctx); !reflect.DeepEqual(got, []string{"comfy/sdxl-base-1.0"}) {
 		t.Errorf("model ids = %v, want the borrowed checkpoint", got)
 	}
@@ -459,9 +459,12 @@ func waitForBorrowedRow(t *testing.T, reg *engineRegistry, key string) *engineRu
 // t.Context is cancelled before cleanups run. Left running, its next fetch fails once the test
 // server is gone and logs into a later test's captureLog (the package runs past the 2-minute
 // interval).
-func awaitRemotePollExit(t *testing.T, e *engineRuntimeState) {
+func awaitRemotePollExit(t *testing.T, reg *engineRegistry) {
 	t.Helper()
-	t.Cleanup(e.remote.Parent().WaitPolling)
+	if reg.pollDone == nil {
+		t.Fatal("the registry started no borrowed-catalogue poll to wait for")
+	}
+	t.Cleanup(func() { <-reg.pollDone })
 }
 
 // --- decision 7: what a second fetch may and may not change -----------------------
