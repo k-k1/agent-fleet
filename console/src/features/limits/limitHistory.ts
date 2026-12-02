@@ -174,8 +174,9 @@ const clamp = (v: number) => Math.max(0, Math.min(100, v));
 export const remaining = (usedPct: number): number => clamp(100 - usedPct);
 
 /** The levels, dotted risers and reset marks of one account's runs in [t0, t1]. A run that spans
- *  its own window's reset (agy sends real observations past it) is drawn as two levels meeting at
- *  the mark, and a riser never crosses a reset: nothing is drawn through the marker. */
+ *  its own window's reset (agy sends real observations past it) is drawn up to the reset, and the
+ *  part after it only as the point of its last real observation: no invented observation sits at
+ *  the reset, and nothing connects the two sides of the mark. A riser never crosses a reset. */
 export function seriesModel(s: HistorySeries, t0: number, t1: number): SeriesModel {
   const runs = [...s.runs].sort((a, b) => ms(a.first) - ms(b.first));
   const out: SeriesModel = { key: s.key, levels: [], risers: [], resets: [] };
@@ -195,7 +196,7 @@ export function seriesModel(s: HistorySeries, t0: number, t1: number): SeriesMod
     }
     if (!Number.isNaN(reset) && a < reset && reset < b) {
       level(a, reset, r);
-      level(reset, b, r);
+      level(b, b, r);
     } else {
       level(a, b, r);
     }
@@ -334,20 +335,30 @@ export function forecastText(tr: Tr, f: ForecastModel, fmt: (t: number) => strin
 
 /** The masked identities are cached per membership, by the opaque fingerprint the history answer
  *  carries, so a stopped workspace still names its lines and a cache never crosses a membership
- *  (a removal and a later return is a different one). The key carries the af prefix, which logout's
- *  clearLocalState removes; a refusal clears every key of this prefix. */
+ *  (a removal and a later return is a different one). Every key has the af prefix, which logout's
+ *  clearLocalState removes in full. */
 export const LABEL_CACHE_PREFIX = "af-limit-labels:";
 export const labelCacheKey = (member: string): string => LABEL_CACHE_PREFIX + member;
 
-/** Removes every cached label set: what a 403 (board off, membership gone) must leave behind. */
-export function clearLabelCaches(storage: Pick<Storage, "length" | "key" | "removeItem">): void {
+/** Which membership a scope (tenant and identity) last had approved, so a refusal in one scope
+ *  forgets that scope's names and no other's. */
+export const scopeMemberKey = (scope: string): string => "af-limit-labels-scope:" + scope;
+
+export function rememberScopeMember(storage: Pick<Storage, "setItem">, scope: string, member: string): void {
   try {
-    const keys: string[] = [];
-    for (let i = 0; i < storage.length; i++) {
-      const k = storage.key(i);
-      if (k?.startsWith(LABEL_CACHE_PREFIX)) keys.push(k);
-    }
-    for (const k of keys) storage.removeItem(k);
+    storage.setItem(scopeMemberKey(scope), member);
+  } catch {
+    /* storage unavailable: the names are simply not cached */
+  }
+}
+
+/** Removes the cached names of the membership this scope last had approved, and the record of it.
+ *  What a 403 (board off, membership gone) in that scope must leave behind; other scopes keep theirs. */
+export function forgetScopeLabels(storage: Pick<Storage, "getItem" | "removeItem">, scope: string): void {
+  try {
+    const member = storage.getItem(scopeMemberKey(scope));
+    if (member) storage.removeItem(labelCacheKey(member));
+    storage.removeItem(scopeMemberKey(scope));
   } catch {
     /* storage unavailable: nothing was cached */
   }

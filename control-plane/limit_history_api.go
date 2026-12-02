@@ -368,6 +368,10 @@ func (a limitHistoryAPI) deleteLabel(w http.ResponseWriter, r *http.Request, _ s
 // label. The Agent's own map is keyed by epoch; it is re-keyed here so the epoch never reaches the
 // browser.
 type limitAccountLabels struct {
+	// Member is the fingerprint (limitMemberKey) of the membership this answer was approved for. The
+	// Console applies the labels only to a history whose member is the same one: two requests a
+	// membership's removal and re-creation apart can never feed each other's cache.
+	Member string                       `json:"member,omitempty"`
 	Labels map[string]map[string]string `json:"labels"`
 }
 
@@ -427,7 +431,9 @@ func (a limitHistoryAPI) accountLabels(w http.ResponseWriter, r *http.Request, r
 	if !a.stillEntitled(w, ctx, res.mv) {
 		return
 	}
-	httpWriteJSONNoStore(w, rekeyAccountLabels(in))
+	out := rekeyAccountLabels(in)
+	out.Member = limitMemberKey(res.mv.MembershipID)
+	httpWriteJSONNoStore(w, out)
 }
 
 // rekeyAccountLabels turns the Agent's kind -> epoch -> label into kind -> series key -> label,

@@ -19,10 +19,15 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
 import { LimitHistoryView } from "./LimitHistoryView.tsx";
 import { useTenantStore } from "../../core/store/tenant.ts";
-import { labelCacheKey } from "./limitHistory.ts";
+import { labelCacheKey, scopeMemberKey } from "./limitHistory.ts";
 
 const MEMBER = "m1m1m1m1m1m1";
 const cacheKey = () => labelCacheKey(MEMBER);
+const SCOPE = "t1|alice@example.com"; // identityScope of the fixture
+const seedCache = (scope = SCOPE, member = MEMBER) => {
+  localStorage.setItem(labelCacheKey(member), JSON.stringify({ claude: { aaaaaaaaaaaa: "k1***@example.com" } }));
+  localStorage.setItem(scopeMemberKey(scope), member);
+};
 
 const iso = (minAgo: number) => new Date(Date.now() - minAgo * 60_000).toISOString();
 const run = (first: number, last: number, used: number, extra = {}) => ({
@@ -88,7 +93,7 @@ beforeEach(() => {
   toast.mockReset();
   localStorage.clear();
   useTenantStore.setState({ tenant: "t1", whoami: { email: "alice@example.com" } as never });
-  route(answer(), { labels: { claude: { aaaaaaaaaaaa: "k1***@example.com" } } });
+  route(answer(), { member: MEMBER, labels: { claude: { aaaaaaaaaaaa: "k1***@example.com" } } });
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -126,8 +131,8 @@ describe("LimitHistoryView", () => {
   });
 
   it("hides everything at once on a 403 and forgets the cached account names", async () => {
-    localStorage.setItem(cacheKey(), JSON.stringify({ claude: { aaaaaaaaaaaa: "k1***@example.com" } }));
-    route(err(403, "limit_board_off"), { labels: {} });
+    seedCache();
+    route(err(403, "limit_board_off"), { member: MEMBER, labels: {} });
     await mount();
     expect(document.querySelector(".lh-chart")).toBeNull();
     expect(document.querySelector(".lh-legend")).toBeNull();
@@ -144,7 +149,7 @@ describe("LimitHistoryView", () => {
   it("shows nothing stale when a refresh fails", async () => {
     await mount();
     expect(document.querySelector(".lh-chart")).not.toBeNull();
-    route(err(500, "internal"), { labels: {} });
+    route(err(500, "internal"), { member: MEMBER, labels: {} });
     await act(async () => {
       window.dispatchEvent(new Event("focus"));
     });
@@ -160,7 +165,7 @@ describe("LimitHistoryView", () => {
     const first = new Promise((r) => (releaseFirst = r));
     let n = 0;
     api.mockImplementation((path: string) => {
-      if (!path.startsWith("api/limit-history")) return Promise.resolve({ labels: {} });
+      if (!path.startsWith("api/limit-history")) return Promise.resolve({ member: MEMBER, labels: {} });
       n++;
       return n === 1 ? first : Promise.resolve(answer({ accounts: [{ key: "cccccccccccc", current: true, ordinal: 1, nickname: "newer" }], units: [] }));
     });
@@ -185,7 +190,7 @@ describe("LimitHistoryView", () => {
   it("drops an answer for a tenant that is no longer current", async () => {
     const pending: ((v: unknown) => void)[] = [];
     api.mockImplementation((path: string) =>
-      path.startsWith("api/limit-history") ? new Promise((r) => pending.push(r)) : Promise.resolve({ labels: {} }),
+      path.startsWith("api/limit-history") ? new Promise((r) => pending.push(r)) : Promise.resolve({ member: MEMBER, labels: {} }),
     );
     await mount();
     await act(async () => {
@@ -266,7 +271,7 @@ describe("LimitHistoryView", () => {
       recent: { usedAtReset: 100, runOutAt: iso(-60) },
       runOutFrom: iso(-60),
     };
-    route(answer({ units: [{ unit: "5h", series: [{ key: "bbbbbbbbbbbb", runs: [run(100, 5, 12)] }], forecast: f }] }), { labels: {} });
+    route(answer({ units: [{ unit: "5h", series: [{ key: "bbbbbbbbbbbb", runs: [run(100, 5, 12)] }], forecast: f }] }), { member: MEMBER, labels: {} });
     await mount();
     expect(document.querySelector(".lh-band")).not.toBeNull();
     expect(document.querySelectorAll(".lh-fline")).toHaveLength(2);
@@ -281,7 +286,7 @@ describe("LimitHistoryView", () => {
         forecast: { state: "none" },
       },
     ];
-    route(answer({ units }), { labels: {} });
+    route(answer({ units }), { member: MEMBER, labels: {} });
     await mount();
     expect(document.querySelectorAll(".lh-reset").length).toBeGreaterThan(0);
     expect(document.querySelectorAll(".lh-gap").length).toBe(1);
@@ -344,7 +349,7 @@ describe("LimitHistoryView", () => {
     let late!: (v: unknown) => void;
     let n = 0;
     api.mockImplementation((path: string) => {
-      if (!path.startsWith("api/limit-history")) return Promise.resolve({ labels: {} });
+      if (!path.startsWith("api/limit-history")) return Promise.resolve({ member: MEMBER, labels: {} });
       n++;
       return n === 1 ? Promise.resolve(answer()) : new Promise((r) => (late = r));
     });
@@ -375,10 +380,10 @@ describe("LimitHistoryView", () => {
   });
 
   it("clears the cached names on a refusal even when it arrives for a scope that was already left", async () => {
-    localStorage.setItem(cacheKey(), JSON.stringify({ claude: { aaaaaaaaaaaa: "k1***@example.com" } }));
+    seedCache();
     const pending: ((v: unknown) => void)[] = [];
     api.mockImplementation((path: string) =>
-      path.startsWith("api/limit-history") ? new Promise((r) => pending.push(r)) : Promise.resolve({ labels: {} }),
+      path.startsWith("api/limit-history") ? new Promise((r) => pending.push(r)) : Promise.resolve({ member: MEMBER, labels: {} }),
     );
     await mount();
     await act(async () => {
@@ -405,7 +410,7 @@ describe("LimitHistoryView", () => {
     root = null;
     localStorage.clear(); // sign-out's clearLocalState
     await act(async () => {
-      releaseLabels({ labels: { claude: { aaaaaaaaaaaa: "k1***@example.com" } } });
+      releaseLabels({ member: MEMBER, labels: { claude: { aaaaaaaaaaaa: "k1***@example.com" } } });
     });
     await act(async () => {
       await Promise.resolve();
@@ -431,5 +436,127 @@ describe("LimitHistoryView", () => {
     const latest = Array.from(document.querySelectorAll(".lh-latest li")).map((li) => li.textContent);
     expect(latest.length).toBe(2);
     expect(latest.join(" ")).toMatch(/残り 88%/);
+  });
+
+  it("ignores an older labels refusal once a newer history is on screen", async () => {
+    let labelsDone!: (v: unknown) => void;
+    let n = 0;
+    api.mockImplementation((path: string) => {
+      if (path.startsWith("api/limit-history")) return Promise.resolve(answer());
+      n++;
+      return n === 1 ? new Promise((r) => (labelsDone = r)) : Promise.resolve({ member: MEMBER, labels: {} });
+    });
+    await mount(); // history 1 on screen, its labels still pending
+    await act(async () => {
+      window.dispatchEvent(new Event("focus")); // history 2 (the board came back): on screen too
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      labelsDone(err(403, "limit_board_off")); // the old read's labels refusal arrives last
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelector(".lh-chart")).not.toBeNull();
+  });
+
+  it("hides on the labels refusal of the current read without waiting for a slow history", async () => {
+    let n = 0;
+    let labelReads = 0;
+    api.mockImplementation((path: string) => {
+      if (path.startsWith("api/limit-history")) {
+        n++;
+        return n === 1 ? Promise.resolve(answer()) : new Promise(() => {}); // the refresh never answers
+      }
+      labelReads++;
+      return labelReads === 1 ? Promise.resolve({ member: MEMBER, labels: {} }) : Promise.resolve(err(403, "limit_board_off"));
+    });
+    await mount();
+    expect(document.querySelector(".lh-chart")).not.toBeNull();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelector(".lh-chart")).toBeNull();
+  });
+
+  it("applies labels only to the history of the same membership", async () => {
+    let labels!: (v: unknown) => void;
+    api.mockImplementation((path: string) => (path.startsWith("api/limit-history") ? Promise.resolve(answer()) : new Promise((r) => (labels = r))));
+    await mount(); // the history is approved first, then the labels of another membership arrive
+    await act(async () => {
+      labels({ member: "another-member", labels: { claude: { aaaaaaaaaaaa: "intruder***@example.com" } } });
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelector(".lh-legend")?.textContent).not.toContain("intruder");
+    expect(localStorage.getItem(labelCacheKey("another-member"))).toBeNull();
+    expect(localStorage.getItem(cacheKey())).toBeNull();
+  });
+
+  it("keeps labels that answered before the history until the history approves their membership", async () => {
+    let history!: (v: unknown) => void;
+    api.mockImplementation((path: string) =>
+      path.startsWith("api/limit-history") ? new Promise((r) => (history = r)) : Promise.resolve({ member: MEMBER, labels: { claude: { aaaaaaaaaaaa: "early***@example.com" } } }),
+    );
+    await mount();
+    await act(async () => {
+      history(answer());
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelector(".lh-legend")?.textContent).toContain("early***@example.com");
+  });
+
+  it("a refusal in one tenant forgets only that scope's cached names", async () => {
+    seedCache(SCOPE, MEMBER);
+    localStorage.setItem(labelCacheKey("m-b"), JSON.stringify({ claude: { aaaaaaaaaaaa: "b***@example.com" } }));
+    localStorage.setItem(scopeMemberKey("t2|alice@example.com"), "m-b");
+    route(err(403, "limit_board_off"), { member: MEMBER, labels: {} });
+    await mount();
+    expect(localStorage.getItem(cacheKey())).toBeNull();
+    expect(localStorage.getItem(labelCacheKey("m-b"))).not.toBeNull();
+    expect(localStorage.getItem(scopeMemberKey("t2|alice@example.com"))).toBe("m-b");
+  });
+
+  it("does not paint the saved agent's data into another agent's panels when a save finishes late", async () => {
+    let finishSave!: (v: unknown) => void;
+    apiJSON.mockImplementation(() => new Promise((r) => (finishSave = r)));
+    await mount();
+    await act(async () => {
+      (document.querySelector(".lh-legend li button") as HTMLButtonElement).click();
+    });
+    const input = document.querySelector(".lh-legend input") as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "work2");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (document.querySelector(".lh-legend form") as HTMLFormElement).dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await act(async () => {
+      (Array.from(document.querySelectorAll(".lh-kinds button")).find((b) => b.textContent?.includes("Codex")) as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const reads = (k: string) => api.mock.calls.filter((c) => String(c[0]) === "api/limit-history?kind=" + k).length;
+    const claude = reads("claude");
+    const codex = reads("codex");
+    await act(async () => {
+      finishSave({});
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // The chosen agent's own read is already under way; the save asks for no other.
+    expect(reads("claude")).toBe(claude);
+    expect(reads("codex")).toBe(codex);
   });
 });

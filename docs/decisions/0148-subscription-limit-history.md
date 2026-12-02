@@ -462,4 +462,4 @@ Decisions 2 to 4 are built as written; this records the choices the text left op
   chips link to it with the agent as the target. Panels are 48 hours for a 5-hour window and four
   weeks for a weekly one. Reads are generation-guarded and repeat on open, on focus and every 60
   seconds; a 403 hides everything and drops the cached names, a failed refresh shows nothing stale.
-  The masked names are cached per membership (an opaque fingerprint the history answer carries) under the `af-` prefix, which sign-out removes; any 403 clears every such key.
+  The masked names are cached per membership (an opaque fingerprint the history answer carries) under the `af-` prefix, which sign-out removes; the labels answer carries the same fingerprint and is applied only to a history approved for it, and a 403 forgets the names of that scope's membership only (the last approved membership of each scope is remembered under the same prefix).

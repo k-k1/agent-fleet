@@ -278,6 +278,9 @@ func TestAccountLabelsRelaySignsAsTheMemberAndRekeysTheAnswer(t *testing.T) {
 		}
 		var got limitAccountLabels
 		_ = json.Unmarshal(w.Body.Bytes(), &got)
+		if got.Member != limitMemberKey(e.mv.MembershipID) || got.Member == "" {
+			t.Errorf("member = %q, want the caller's fingerprint", got.Member)
+		}
 		if got.Labels["claude"][store.LimitSeriesKey("claude", ep("a"))] != "k1***@example.com" || strings.Contains(w.Body.String(), ep("a")) {
 			t.Fatalf("answer = %s", w.Body.String())
 		}

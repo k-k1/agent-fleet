@@ -5,7 +5,9 @@ import {
   forecastText,
   isHistoryKind,
   LABEL_CACHE_PREFIX,
-  clearLabelCaches,
+  forgetScopeLabels,
+  rememberScopeMember,
+  scopeMemberKey,
   labelCacheKey,
   latestOf,
   timeTicks,
@@ -98,15 +100,18 @@ describe("seriesModel", () => {
 describe("a run that spans its window's reset", () => {
   const lo = T0 - 60 * 60_000;
   const hi = T0 + 600 * 60_000;
-  it("is drawn as two levels meeting at the mark, never across it", () => {
+  it("is drawn up to the reset, then only as the point of its last real observation", () => {
     // agy sends real observations past the reset under the same window id.
     const m = seriesModel({ key: "k", runs: [run(0, 400, 30, { windowReset: iso(300) })] }, lo, hi);
     const reset = T0 + 300 * 60_000;
-    expect(m.levels.map((l) => [l.t0, l.t1])).toEqual([
-      [T0, reset],
-      [reset, T0 + 400 * 60_000],
+    const last = T0 + 400 * 60_000;
+    expect(m.levels.map((l) => [l.t0, l.t1, l.point])).toEqual([
+      [T0, reset, false],
+      [last, last, true],
     ]);
-    expect(m.levels.some((l) => l.t0 < reset && reset < l.t1)).toBe(false);
+    // Nothing is drawn at the reset after it, and nothing crosses it: the two sides do not meet.
+    expect(m.levels.some((l) => l.t0 <= reset && reset < l.t1 && l.t0 !== T0)).toBe(false);
+    expect(m.levels[1].t0).toBeGreaterThan(reset);
   });
   it("gets no riser across the mark between two runs of that window", () => {
     const m = seriesModel({ key: "k", runs: [run(0, 250, 30, { windowReset: iso(300) }), run(350, 380, 5, { windowReset: iso(300) })] }, lo, hi);
@@ -270,15 +275,16 @@ describe("label cache", () => {
     expect(labelCacheKey("abc123")).not.toBe(labelCacheKey("def456"));
     expect(LABEL_CACHE_PREFIX.startsWith("af-")).toBe(true);
   });
-  it("clears every label cache and nothing else", () => {
-    const m = new Map<string, string>([
-      ["af-limit-labels:a", "{}"],
-      ["af-limit-labels:b", "{}"],
-      ["af-other", "keep"],
-    ]);
-    const s = { get length() { return m.size; }, key: (i: number) => [...m.keys()][i] ?? null, removeItem: (k: string) => void m.delete(k) };
-    clearLabelCaches(s);
-    expect([...m.keys()]).toEqual(["af-other"]);
+  it("forgets only the names of the membership a scope last had approved", () => {
+    const m = new Map<string, string>([["af-limit-labels:mA", "{}"], ["af-limit-labels:mB", "{}"], ["af-other", "keep"]]);
+    const st = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+    rememberScopeMember(st, "tenantA|me", "mA");
+    rememberScopeMember(st, "tenantB|me", "mB");
+    forgetScopeLabels(st, "tenantA|me");
+    expect([...m.keys()].sort()).toEqual(["af-limit-labels-scope:tenantB|me", "af-limit-labels:mB", "af-other"]);
+    expect(scopeMemberKey("x").startsWith("af")).toBe(true); // logout's clearLocalState removes it
+    forgetScopeLabels(st, "never-approved"); // nothing to forget, nothing breaks
+    expect(m.has("af-limit-labels:mB")).toBe(true);
   });
   it("round-trips and drops what is not a charted kind or a string", () => {
     const s = mem();

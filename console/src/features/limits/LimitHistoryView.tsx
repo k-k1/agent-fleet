@@ -29,7 +29,8 @@ import {
   accountName,
   forecastText,
   isHistoryKind,
-  clearLabelCaches,
+  forgetScopeLabels,
+  rememberScopeMember,
   labelCacheKey,
   panelTitle,
   readLabelCache,
@@ -64,8 +65,11 @@ export function LimitHistoryView() {
   const aliveRef = useRef(true);
   const labelsBusy = useRef(false);
   const memberRef = useRef<string | null>(null);
+  const pendingLabels = useRef<{ member: string; labels: LabelMap } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const activeKind = isHistoryKind(kind) ? kind : "claude";
+  const kindRef = useRef(activeKind);
+  kindRef.current = activeKind;
 
   // A target such as "limit-history:codex" (the chips' link) selects that agent's panels.
   useEffect(() => {
@@ -77,28 +81,56 @@ export function LimitHistoryView() {
   useSettingsTarget(rootRef, status !== "loading");
 
   // Hiding also ends every read still in flight: an older 200 that arrives after a refusal must not
-  // bring the history back.
+  // bring the history back. Only the names cached for this scope's membership are forgotten.
   const hide = useCallback((to: Status) => {
     genRef.current++;
     memberRef.current = null;
+    pendingLabels.current = null;
     setData(null);
     setLabels({});
     setEditing(null);
-    clearLabelCaches(localStorage);
+    forgetScopeLabels(localStorage, scopeRef.current);
     setStatus(to);
   }, []);
 
-  // What one read of the history needs from this view. Every network failure (a refusal, or the
-  // promise itself rejecting on a dropped connection) comes back as an error object.
-  const read = useCallback(
-    async (path: string) => {
-      try {
-        return await api(path);
-      } catch {
-        return { error: { status: 0, message: "" } };
+  // What one read needs from this view. Every network failure (a refusal, or the promise itself
+  // rejecting on a dropped connection) comes back as an error object.
+  const read = useCallback(async (path: string) => {
+    try {
+      return await api(path);
+    } catch {
+      return { error: { status: 0, message: "" } };
+    }
+  }, []);
+
+  // showLabels paints the names of one approved membership and caches them for it.
+  const showLabels = useCallback((member: string, next: LabelMap) => {
+    setLabels(next);
+    writeLabelCache(localStorage, labelCacheKey(member), next);
+  }, []);
+
+  // The labels answer is judged on its own, when it arrives, against the scope and the generation of
+  // the read that asked and against the membership the history on screen was approved for. A refusal
+  // hides at once without waiting for the history; one older than the history on screen is ignored,
+  // and a success counts only for the same membership's history.
+  const onLabels = useCallback(
+    (l: Awaited<ReturnType<typeof api>>, at: string, gen: number) => {
+      if (!aliveRef.current || scopeRef.current !== at) {
+        if (l?.error?.status === 403) forgetScopeLabels(localStorage, at);
+        return;
       }
+      if (l?.error) {
+        if (l.error.status === 403 && genRef.current === gen) hide("off");
+        return;
+      }
+      const member = String(l?.member ?? "");
+      if (!member || !l?.labels) return;
+      const next: LabelMap = {};
+      for (const k of LIMIT_HISTORY_KINDS) if (l.labels[k]) next[k] = l.labels[k];
+      if (memberRef.current === member) showLabels(member, next);
+      else if (memberRef.current === null) pendingLabels.current = { member, labels: next };
     },
-    [],
+    [hide, showLabels],
   );
 
   const load = useCallback(async () => {
@@ -107,23 +139,23 @@ export function LimitHistoryView() {
     // The two reads are independent: the history is painted (or hidden) as soon as it answers, and
     // a slow Agent behind the labels never holds that back. Only one label read runs at a time, so
     // an Agent that stops answering is not asked again every minute.
-    const hp = read(`api/limit-history?kind=${activeKind}`);
-    const lp = labelsBusy.current ? null : ((labelsBusy.current = true), read("api/usage/account-labels"));
-    const h = await hp;
+    if (!labelsBusy.current) {
+      labelsBusy.current = true;
+      void read("api/usage/account-labels").then((l) => {
+        labelsBusy.current = false;
+        onLabels(l, at, gen);
+      });
+    }
+    const h = await read(`api/limit-history?kind=${activeKind}`);
     if (!aliveRef.current || scopeRef.current !== at) {
-      // The answer belongs to a scope that is gone (another tenant, a sign-out), but a refusal in it
-      // still means the cached names of that membership must not survive.
-      if (h?.error?.status === 403) clearLabelCaches(localStorage);
-      if (lp) void lp.then(() => void (labelsBusy.current = false));
+      // The answer belongs to a scope that is gone (another tenant, a sign-out); a refusal in it
+      // still means that scope's cached names must not survive.
+      if (h?.error?.status === 403) forgetScopeLabels(localStorage, at);
       return;
     }
-    if (genRef.current !== gen) {
-      if (h?.error?.status === 403) clearLabelCaches(localStorage);
-      if (lp) void lp.then(() => void (labelsBusy.current = false));
-      return;
-    }
+    // An answer older than a newer read, or than a hide, is dropped whole.
+    if (genRef.current !== gen) return;
     if (h?.error) {
-      if (lp) void lp.then(() => void (labelsBusy.current = false));
       // The board is off, or this membership is gone: nothing is kept on screen, nor cached.
       if (h.error.status === 403) return hide("off");
       // A failed read must not leave an old reading that looks current.
@@ -135,32 +167,24 @@ export function LimitHistoryView() {
     }
     const member = String(h.member ?? "");
     memberRef.current = member;
+    rememberScopeMember(localStorage, at, member);
     setData(h as HistoryAnswer);
     setStatus("ready");
     setNow(Date.now());
-    // The names cached for this membership show at once; the Agent's own answer replaces them.
-    setLabels(readLabelCache(localStorage, labelCacheKey(member)));
-    if (!lp) return;
-    const l = await lp;
-    labelsBusy.current = false;
-    // The names are shown only for the history that is on screen, for the same membership: a
-    // refusal of the labels still hides everything, but a late ordinary answer paints nothing once
-    // the view has been left, switched or hidden.
-    if (!aliveRef.current || scopeRef.current !== at) {
-      if (l?.error?.status === 403) clearLabelCaches(localStorage);
-      return;
-    }
-    if (l?.error?.status === 403) return hide("off");
-    if (memberRef.current !== member || l?.error || !l?.labels) return;
-    const next: LabelMap = {};
-    for (const k of LIMIT_HISTORY_KINDS) if (l.labels[k]) next[k] = l.labels[k];
-    setLabels(next);
-    writeLabelCache(localStorage, labelCacheKey(member), next);
-  }, [activeKind, hide, read]);
+    // The names cached for this membership show at once; the Agent's own answer replaces them, and
+    // one that came in before the history waits for it here.
+    const pending = pendingLabels.current;
+    pendingLabels.current = null;
+    if (pending && pending.member === member) showLabels(member, pending.labels);
+    else setLabels(readLabelCache(localStorage, labelCacheKey(member)));
+  }, [activeKind, hide, onLabels, read, showLabels]);
+  const loadRef = useRef(load);
+  loadRef.current = load;
 
   // A tenant or identity switch (or another agent) starts over: nothing of the previous one stays.
   useEffect(() => {
     memberRef.current = null;
+    pendingLabels.current = null;
     setData(null);
     setStatus("loading");
     setEditing(null);
@@ -199,6 +223,7 @@ export function LimitHistoryView() {
 
   const saveNick = async (key: string, nickname: string | null) => {
     const at = scopeRef.current;
+    const savedKind = activeKind;
     let res: Awaited<ReturnType<typeof api>>;
     try {
       res =
@@ -210,7 +235,7 @@ export function LimitHistoryView() {
     }
     if (!aliveRef.current) return;
     if (scopeRef.current !== at) {
-      if (res?.error?.status === 403) clearLabelCaches(localStorage);
+      if (res?.error?.status === 403) forgetScopeLabels(localStorage, at);
       return;
     }
     if (res?.error) {
@@ -220,8 +245,11 @@ export function LimitHistoryView() {
       toast(res.error.status === 400 ? tr("limits.history.nick_failed") : errText(res.error));
       return;
     }
+    // Another agent may have been chosen while this saved: its own read is already under way, and
+    // this one would paint the saved agent's data into the new agent's panels.
+    if (kindRef.current !== savedKind) return;
     setEditing(null);
-    void load();
+    void loadRef.current();
   };
 
   return (
