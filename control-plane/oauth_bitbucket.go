@@ -9,8 +9,10 @@ import (
 	"github.com/k-k1/agent-fleet/control-plane/internal/redirectpolicy"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -212,6 +214,7 @@ func (c config) handleBitbucketOAuthCallback(w http.ResponseWriter, r *http.Requ
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := bbHTTPClient.Do(req)
 	if err != nil {
+		logTokenExchangeFailure("bitbucket", st.tenantID, 0, nil, err, code, secret)
 		bbCallbackPage(w, t.tokenExchangeFailed+err.Error())
 		return
 	}
@@ -227,6 +230,7 @@ func (c config) handleBitbucketOAuthCallback(w http.ResponseWriter, r *http.Requ
 	}
 	_ = json.Unmarshal(body, &tok)
 	if tok.AccessToken == "" {
+		logTokenExchangeFailure("bitbucket", st.tenantID, resp.StatusCode, body, nil, code, secret)
 		bbCallbackPage(w, t.tokenExchangeFailed+tok.Error+" "+tok.ErrorDesc)
 		return
 	}
@@ -348,4 +352,58 @@ func randHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// logTokenExchangeFailure writes one line for a failed authorization-code exchange. The
+// member's page shows only the provider's error and error_description, so without this an
+// operator cannot tell a provider outage (a 5xx with "server_error") from a misconfigured
+// OAuth client (a 401 with "invalid_client"): the status went nowhere.
+//
+// status is 0 and err is set for a transport failure; otherwise body is the provider's
+// answer. Only the error code and a bounded error_description are taken from it, never the
+// body as a whole, because a 200 without access_token may still carry a refresh token.
+// known holds the values the request sent (the code, the client secret): they are masked
+// wherever they appear, and so is any long token-shaped run.
+func logTokenExchangeFailure(provider, tenantID string, status int, body []byte, err error, known ...string) {
+	if err != nil {
+		log.Printf("oauth token exchange failed: provider=%s tenant=%s transport error: %q",
+			provider, tenantID, scrubProviderText(err.Error(), 300, known))
+		return
+	}
+	var ans struct {
+		Error     string `json:"error"`
+		ErrorDesc string `json:"error_description"`
+	}
+	if json.Unmarshal(body, &ans) != nil {
+		log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d body not JSON (%d bytes)",
+			provider, tenantID, status, len(body))
+		return
+	}
+	log.Printf("oauth token exchange failed: provider=%s tenant=%s status=%d error=%q error_description=%q",
+		provider, tenantID, status, scrubProviderText(ans.Error, 64, known),
+		scrubProviderText(ans.ErrorDesc, 300, known))
+}
+
+// tokenShapedRun is a run long enough to be a token, client secret or code. It leaves out
+// '/' and ':' so a URL in a transport error stays readable; a secret split by them still
+// loses every long piece.
+var tokenShapedRun = regexp.MustCompile(`[A-Za-z0-9_.~+=-]{24,}`)
+
+// minKnownSecret keeps masking from eating ordinary words when a value is short; anything
+// real is far longer.
+const minKnownSecret = 6
+
+// scrubProviderText masks the known values and token-shaped runs in s, then cuts it to max
+// runes. Masking comes first so a cut cannot leave the head of a secret too short to match.
+func scrubProviderText(s string, max int, known []string) string {
+	for _, k := range known {
+		if len(k) >= minKnownSecret {
+			s = strings.ReplaceAll(s, k, "[redacted]")
+		}
+	}
+	s = tokenShapedRun.ReplaceAllString(s, "[redacted]")
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max]) + "…"
+	}
+	return s
 }

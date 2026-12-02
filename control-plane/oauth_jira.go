@@ -173,6 +173,12 @@ func (c config) handleJiraOAuthCallback(w http.ResponseWriter, r *http.Request) 
 	}
 	tok, err := jiraExchangeCode(r.Context(), key, secret, code, c.jiraRedirectURI())
 	if err != nil {
+		var se *httpStatusError
+		if errors.As(err, &se) {
+			logTokenExchangeFailure("jira", st.tenantID, se.code, []byte(se.msg), nil, code, secret)
+		} else {
+			logTokenExchangeFailure("jira", st.tenantID, 0, nil, err, code, secret)
+		}
 		if jiraCodeConsumed(err) {
 			bbCallbackPageLink(w, t.codeConsumed, t.backLink)
 			return
