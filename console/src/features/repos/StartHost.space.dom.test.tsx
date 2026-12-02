@@ -488,6 +488,67 @@ describe("Start hub — seeded by a session that runs in a space", () => {
       expect(hubBox()).not.toBeNull(); // the hub was not closed by the replaced dialog's launch
     });
 
+    it("keeps the stored draft of the same repository's newer dialog when the older launch succeeds late", async () => {
+      let answerA!: (v: unknown) => void;
+      await startA((r) => (answerA = r));
+      expect(localStorage.getItem("af.launch-prompt.app")).toBe("本文A");
+      await act(async () => {
+        useLaunchSeed.getState().set("本文B", "題B", "", "");
+        useLaunchTarget.getState().open(repoA);
+      });
+      await settle();
+      await typeInto(lastBox(), "本文B、追記");
+      await act(async () => answerA({ name: "space-A" }));
+      await settle();
+      expect(lastBox().value).toBe("本文B、追記");
+      expect(localStorage.getItem("af.launch-prompt.app")).toBe("本文B、追記");
+    });
+
+    it("still empties the stored draft when the dialog that replaced the launch edits the hub's draft instead", async () => {
+      let answerA!: (v: unknown) => void;
+      await startA((r) => (answerA = r));
+      expect(localStorage.getItem("af.launch-prompt.app")).toBe("本文A");
+      await openHub("repo"); // the hub replaces A's dialog, which is still out
+      await typeInto(hubBox(), "本文H");
+      await click([...document.querySelectorAll<HTMLButtonElement>(".start-row")].find((b) => b.textContent?.includes("app"))!);
+      expect(lastBox().value).toBe("本文H"); // B shows the hub's draft, not the stored one
+      await act(async () => answerA({ name: "space-A" }));
+      await settle();
+      expect(localStorage.getItem("af.launch-prompt.app")).toBeNull();
+      expect(lastBox().value).toBe("本文H");
+    });
+
+    it("still empties the stored draft of a repository no newer dialog took", async () => {
+      let answerA!: (v: unknown) => void;
+      await startA((r) => (answerA = r));
+      expect(localStorage.getItem("af.launch-prompt.app")).toBe("本文A");
+      await openB();
+      await act(async () => answerA({ name: "space-A" }));
+      await settle();
+      expect(localStorage.getItem("af.launch-prompt.app")).toBeNull();
+      expect(localStorage.getItem("af.launch-prompt.other")).toBe("本文B");
+    });
+
+    it("keeps the hub's draft of a newer dialog opened over the older one when it succeeds late", async () => {
+      let answerA!: (v: unknown) => void;
+      await openHub("repo");
+      await typeInto(hubBox(), "本文A");
+      await click([...document.querySelectorAll<HTMLButtonElement>(".start-row")].find((b) => b.textContent?.includes("app"))!);
+      apiPost.mockImplementationOnce((...a: unknown[]) => (a[0] === "api/sessions" ? new Promise((r) => (answerA = r)) : Promise.resolve({})));
+      await act(async () => {
+        lastBox().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      });
+      await settle();
+      expect(createCalls()).toHaveLength(1); // A is in flight
+      await act(async () => useLaunchTarget.getState().open(repoB)); // B takes the same hub draft
+      await settle();
+      await typeInto(lastBox(), "本文B");
+      await act(async () => answerA({ name: "space-A" }));
+      await settle();
+      expect(lastBox().value).toBe("本文B");
+      expect(hubBox().value).toBe("本文B");
+    });
+
     it.each([
       ["another repository", repoB],
       ["the same repository", repoA],

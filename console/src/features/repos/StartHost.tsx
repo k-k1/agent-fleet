@@ -114,6 +114,21 @@ export function StartHost() {
       draft.attach.clear();
     },
   };
+  // The repository dialog opening that last took the hub's draft. Two dialogs opened one over the
+  // other share it, so a launch that answers after a newer dialog took it clears nothing: the text
+  // and files there are the newer dialog's. A dialog that carries no draft leaves the owner as it
+  // was, and the launch that did carry it still empties what it sent.
+  const draftOwner = useRef(0);
+  useEffect(() => {
+    if (launch && show && carry) draftOwner.current = launchId;
+  }, [launch, show, carry, launchId]);
+  const dialogDraft: HubDraft = {
+    ...openingDraft,
+    clearAfterLaunch: () => {
+      if (draftOwner.current !== launchId) return;
+      openingDraft.clearAfterLaunch?.();
+    },
+  };
   useEffect(() => {
     if (startTick !== lastTickRef.current) {
       lastTickRef.current = startTick;
@@ -299,7 +314,7 @@ export function StartHost() {
           isUnborn={!!launch.unborn}
           // From the hub the seed is already in the hub's draft (and may have been edited or
           // emptied there), so only a launch opened without the hub reads it.
-          shared={show && carry ? openingDraft : undefined}
+          shared={show && carry ? dialogDraft : undefined}
           initialPrompt={!show && seedPrompt ? seedPrompt : undefined}
           initialAttachments={!show && seedAttachments.length ? seedAttachments : undefined}
           initialTitle={seedTitle || undefined}

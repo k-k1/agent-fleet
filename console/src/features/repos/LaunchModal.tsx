@@ -45,7 +45,7 @@ import { rememberRecentModel } from "../../lib/recentModels.ts";
 import { CopilotFreePlanHint } from "./CopilotFreePlanHint.tsx";
 import { readLaunchOpen, writeLaunchOpen } from "./launchPrefs.ts";
 import type { LaunchSectionKey } from "./launchPrefs.ts";
-import { launchAttachKey, useLaunchPrompt } from "./launchDraft.ts";
+import { claimLaunchDraft, launchAttachKey, launchDraftStillClaimed, useLaunchPrompt } from "./launchDraft.ts";
 import { makeAttachment, useAttachDraft } from "../../lib/attachDraft.ts";
 import { AttachChips } from "../mirror/parts/AttachChips.tsx";
 import { ImageLightbox } from "../viewer/ImageLightbox.tsx";
@@ -504,6 +504,14 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // closing the dialog and is dropped only once a launch succeeded. initialPrompt (the seed
   // from a handoff, a memo send or a work item) outranks the draft.
   const ownPrompt = useLaunchPrompt(repo, initialPrompt);
+  // This opening's claim on the repository's stored draft (see launchDraft.ts): a launch that
+  // succeeds after another opening of the same repository took it must not delete that draft.
+  // A form editing the hub's draft leaves the stored one alone, so it takes no claim.
+  const draftClaim = useRef(0);
+  const ownsStoredDraft = !shared;
+  useLayoutEffect(() => {
+    if (repo && ownsStoredDraft) draftClaim.current = claimLaunchDraft(repo);
+  }, [repo, ownsStoredDraft]);
   // The hub's draft replaces this repository's own one when the hub carried it here. The stored
   // one is left as it is, and comes back the next time this dialog opens without the hub's.
   const [prompt, setPrompt, clearPromptDraft] = shared ? [shared.prompt, shared.setPrompt, () => shared.setPrompt("")] : ownPrompt;
@@ -1113,7 +1121,7 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
       // An unsuccessful launch leaves the fields here for the next attempt.
       if (!r.incomplete || r.incomplete.saved || r.incomplete.held) {
         if (shared?.clearAfterLaunch) shared.clearAfterLaunch();
-        else {
+        else if (!repo || launchDraftStillClaimed(repo, draftClaim.current)) {
           clearPromptDraft();
           attach.clear();
         }
