@@ -50,9 +50,15 @@ interface RepoRowConnectedProps {
    * count and a handler scoped to the sessions directly under this folder. */
   onArchiveStopped?: () => void;
   stoppedCount?: number;
+  /** aria-level of the row's treeitem (see RepoRow.level). */
+  level?: number;
+  /** See RepoRow.owns. */
+  owns?: string;
+  /** See RepoRow.expanded. */
+  expanded?: boolean;
 }
 
-export function RepoRowConnected({ r, ctx, node, onToggle, sess, termChip, unread, peek, alsoRunning, onArchiveStopped, stoppedCount }: RepoRowConnectedProps) {
+export function RepoRowConnected({ r, ctx, node, onToggle, sess, termChip, unread, peek, alsoRunning, onArchiveStopped, stoppedCount, level, owns, expanded }: RepoRowConnectedProps) {
   const tr = useT();
   const toast = useToast();
   const openTarget = useLayoutStore((s) => s.openTarget);
@@ -98,6 +104,9 @@ export function RepoRowConnected({ r, ctx, node, onToggle, sess, termChip, unrea
   return (
     <>
     <RepoRow
+      level={level}
+      owns={owns}
+      expanded={expanded}
       r={r}
       kinds={ctx.launchKinds}
       access={ctx.access}

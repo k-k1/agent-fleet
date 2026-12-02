@@ -711,6 +711,8 @@ describe("Spaces section", () => {
     expect(parentRow.getAttribute("aria-owns")!.split(" ")).toHaveLength(2);
     const childRow = child.querySelector<HTMLElement>(".space-group-row")!;
     expect(childRow.getAttribute("aria-level")).toBe("2");
+    // A session in the child space sits one level below it.
+    expect(child.querySelector(".sess-btn")!.getAttribute("aria-level")).toBe("3");
     childRow.focus();
     await act(async () => {
       childRow.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
@@ -739,6 +741,10 @@ describe("Spaces section", () => {
     expect(owned[1].querySelector(".space-group-name")!.textContent).toBe("kid-cccccc");
     // The space's list item does not wrap its treeitem in a listitem.
     expect(parentRow.closest("li")!.getAttribute("role")).toBe("presentation");
+    // Sessions sit one level below their space: explicit, since the DOM nesting cannot say it.
+    const lead = owned[0].querySelector<HTMLElement>(".sess-btn")!;
+    expect(lead.closest("li")!.getAttribute("role")).toBe("presentation");
+    expect(lead.getAttribute("aria-level")).toBe("2");
   });
 
 });

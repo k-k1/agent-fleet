@@ -10,7 +10,7 @@
 // child's) nest one level further, so a spawn chain reads as a chain. Indentation
 // stops at three levels — a handoff chain has no bound and the rail is narrow — and
 // past that the spine colour alone carries the relation.
-import { useEffect, useMemo } from "react";
+import { useEffect, useId, useMemo } from "react";
 import type { CSSProperties } from "react";
 import { Icon } from "../../ui/Icon.tsx";
 import { useSessionsStore } from "../sessions/store.ts";
@@ -50,6 +50,10 @@ interface RepoNodeProps {
 export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
   const r = n.repo;
   const tr = useT();
+  // Ids of the two groups under this node, named by the row's aria-owns.
+  const gid = useId();
+  const sessId = `${gid}-sessions`;
+  const kidsId = `${gid}-children`;
   const sessions = useSessionsStore((s) => s.sessions);
   const nq = normQuery(useProjectFilter((f) => f.q));
   const refs = useRefIndex();
@@ -135,6 +139,10 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
   // A root's header height sets where its worktrees' headers pin (project.css). Only roots:
   // deeper worktree headers do not pin, and a nested value would shadow the root's.
   const headRef = usePublishedHeight<HTMLDivElement>("--proj-base-head-h", depth === 0);
+  // Only the groups that are rendered: a folded node owns nothing.
+  const owns =
+    [open && shownSessions.length > 0 ? sessId : "", open && n.children.length > 0 ? kidsId : ""].filter(Boolean).join(" ") ||
+    undefined;
   const row = (s: Session) => (
     <SessionRow
       key={s.name}
@@ -144,10 +152,13 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
       multi={ctx.multiPane}
       running={ctx.running}
       actions={actions}
+      level={depth + 2}
     />
   );
   return (
     <li
+      // The repo row inside is the treeitem; a listitem around it would hide its level from the tree.
+      role="presentation"
       className={
         "proj-node" +
         (open ? "" : " collapsed") +
@@ -167,9 +178,12 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
         >
           <Icon name={open ? "chevron-down" : "chevron-right"} />
         </button>
-        <ul className="sess-list proj-node-repo">
+        <ul className="sess-list proj-node-repo" role="presentation">
           <RepoRowConnected
             r={r}
+            level={depth + 1}
+            owns={owns}
+            expanded={shownSessions.length > 0 || n.children.length > 0 ? open : undefined}
             ctx={ctx}
             node={n}
             onToggle={openState.toggle}
@@ -191,7 +205,7 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
               accent spine of their own). */}
           {shownSessions.length > 0 && (
             <div className="proj-node-body">
-              <ul className="sess-list proj-sub-list">{shownSessions.map(row)}</ul>
+              <ul id={sessId} className="sess-list proj-sub-list" role="group" aria-label={r.name}>{shownSessions.map(row)}</ul>
             </div>
           )}
 
@@ -201,7 +215,7 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
               The spine is indented to sit where that guide used to be, and stops
               being indented once the chain is deeper than MAX_INDENT_DEPTH. */}
           {n.children.length > 0 && (
-            <ul className={"proj-children" + (depth >= MAX_INDENT_DEPTH ? " flat" : "")}>
+            <ul id={kidsId} className={"proj-children" + (depth >= MAX_INDENT_DEPTH ? " flat" : "")} role="group" aria-label={r.name}>
               {n.children.map((c) => (
                 <RepoNode key={c.repo.name} node={c} depth={depth + 1} ctx={ctx} actions={actions} />
               ))}

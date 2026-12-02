@@ -68,6 +68,7 @@ export const OtherSessionsSection = memo(function OtherSessionsSection() {
             multi={ctx.multiPane}
             running={ctx.running}
             actions={actions}
+            level={1}
           />
         ))}
       </ul>

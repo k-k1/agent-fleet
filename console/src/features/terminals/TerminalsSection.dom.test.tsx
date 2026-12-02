@@ -134,6 +134,10 @@ describe("Terminal view", () => {
     expect(rows.some((t) => t.includes("audit · AF-Shell"))).toBe(true);
     // No agent session in here.
     expect(host.querySelectorAll(".sess-row").length).toBe(6);
+    // Nothing between the tree and a group head or a session keeps list semantics.
+    for (const li of host.querySelectorAll("[role=tree] li")) expect(li.getAttribute("role")).toBe("presentation");
+    expect(host.querySelector("[data-term-group]")!.getAttribute("aria-level")).toBe("1");
+    expect(host.querySelector(".sess-btn")!.getAttribute("aria-level")).toBe("2");
   });
 
   it("scrolls to and focuses the group a chip asked for, on a view mounted by that very request", async () => {
