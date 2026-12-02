@@ -112,14 +112,14 @@ func TestAgyRecommendationUsesCatalogID(t *testing.T) {
 	prev := agyModels
 	t.Cleanup(func() { agyModels = prev })
 	twoColumn := []agents.ModelChoice{
-		{ID: "gemini-3.7-flash-high", Label: "Gemini 3.7 Flash (High)"},
-		{ID: "gemini-3.5-flash-medium", Label: "Gemini 3.5 Flash (Medium)"},
-		{ID: "gemini-3.5-flash-low", Label: "Gemini 3.5 Flash (Low)"},
+		{ID: "gemini-3.7-hydrogen-high", Label: "Gemini 3.7 Hydrogen (High)"},
+		{ID: "gemini-3.5-hydrogen-medium", Label: "Gemini 3.5 Hydrogen (Medium)"},
+		{ID: "gemini-3.5-hydrogen-low", Label: "Gemini 3.5 Hydrogen (Low)"},
 	}
 	agyModels = func() []agents.ModelChoice { return twoColumn }
 	for _, got := range []string{recommendedAssistantModel(session.KindAgy), recommendedUtilityModel(session.KindAgy)} {
-		if got != "gemini-3.5-flash-medium" {
-			t.Fatalf("agy recommendation = %q, want the catalog id gemini-3.5-flash-medium", got)
+		if got != "gemini-3.5-hydrogen-medium" {
+			t.Fatalf("agy recommendation = %q, want the catalog id gemini-3.5-hydrogen-medium", got)
 		}
 		if agyChatModel(got, twoColumn) != got {
 			t.Fatalf("the run path drops %q", got)
@@ -356,17 +356,17 @@ func TestOneShotEnvOverrideIsValidated(t *testing.T) {
 	t.Cleanup(func() { agyModels = prevAgy })
 	agyModels = func() []agents.ModelChoice {
 		return []agents.ModelChoice{
-			{ID: "gemini-3.5-flash-medium", Label: "Gemini 3.5 Flash (Medium)"},
-			{ID: "gemini-3.7-flash-high", Label: "Gemini 3.7 Flash (High)"},
+			{ID: "gemini-3.5-hydrogen-medium", Label: "Gemini 3.5 Hydrogen (Medium)"},
+			{ID: "gemini-3.7-hydrogen-high", Label: "Gemini 3.7 Hydrogen (High)"},
 		}
 	}
-	t.Setenv("AF_TITLE_MODEL_AGY", "Gemini 3.7 Flash (High)")
-	if got := RecommendedModels(session.KindAgy).Short; got != "gemini-3.7-flash-high" {
+	t.Setenv("AF_TITLE_MODEL_AGY", "Gemini 3.7 Hydrogen (High)")
+	if got := RecommendedModels(session.KindAgy).Short; got != "gemini-3.7-hydrogen-high" {
 		t.Fatalf("agy display-name override = %q, want its id", got)
 	}
 	t.Setenv("AF_TITLE_MODEL_AGY", "Gemini 9 Ultra")
-	if got := RecommendedModels(session.KindAgy).Short; got != "gemini-3.5-flash-medium" {
-		t.Fatalf("unlisted agy override = %q, want the computed Flash Medium", got)
+	if got := RecommendedModels(session.KindAgy).Short; got != "gemini-3.5-hydrogen-medium" {
+		t.Fatalf("unlisted agy override = %q, want the computed Hydrogen Medium", got)
 	}
 }
 

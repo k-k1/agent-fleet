@@ -36,7 +36,7 @@ func agyContractModel() string {
 	if m := strings.TrimSpace(os.Getenv("AF_AGY_CONTRACT_MODEL")); m != "" {
 		return m
 	}
-	return "gemini-3.8-flash-low"
+	return "gemini-4-hydrogen-low"
 }
 
 func TestDriftAgyToolHooks(t *testing.T) {
