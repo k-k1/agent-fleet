@@ -270,7 +270,6 @@ fi
 
 - A failed read (backend error, wrong `-chdir`, output not created yet) is never taken for "archive off": that would delete the key and make the next apply purge events unarchived. The block exits non-zero on a failed read: do not re-apply then
 - Then re-apply the overlay. `kustomize` refuses a `cp.env` that repeats the key, so do not append twice
-- Not yet verified against a real bucket: the first archive, a second run that finds and verifies the objects, and the 403 when the viewer role is missing. The offline tests check the plan only
 
 ## 6. Apply the overlay and create the Secret
 

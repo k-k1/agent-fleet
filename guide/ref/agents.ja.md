@@ -197,7 +197,7 @@ cursor と copilot の Ctrl+C はターンが実行中のときだけ送り、�
 | codex | ✓ | ✓ |
 | opencode | ✓ | ✓ |
 | copilot | ✓ | ✓ |
-| cursor | ✓（停止中のマネージドを除く） | —（未検証） |
+| cursor | ✓（停止中のマネージドを除く） | — |
 | kiro | ✓ | ✓ |
 | agy | ✓ | ✓ |
 | lcpp | ✓ | —（引き継ぎファイルを読めない） |

@@ -216,7 +216,7 @@ has two sides, and a kind can be on one without the other.
 | codex | ✓ | ✓ |
 | opencode | ✓ | ✓ |
 | copilot | ✓ | ✓ |
-| cursor | ✓ (not a stopped Managed session) | — (not yet verified) |
+| cursor | ✓ (not a stopped Managed session) | — |
 | kiro | ✓ | ✓ |
 | agy | ✓ | ✓ |
 | lcpp | ✓ | — (cannot read the handover file) |

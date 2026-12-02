@@ -1050,6 +1050,44 @@ class DecidedTermsVocabTests(unittest.TestCase):
         self.assertEqual(f.errors, [])
 
 
+class UntestedNoteTests(unittest.TestCase):
+    """A planted "not yet verified" or release-status sentence is an error; product terms pass."""
+
+    def run_vocab(self, rel_path, body):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / rel_path
+            path.parent.mkdir(parents=True)
+            path.write_text(body)
+            findings = check.Findings()
+            with patch.object(check, "GUIDE", tmp), patch.object(check, "ROOT", str(Path(tmp).parent)), \
+                    patch.object(check, "rel", lambda p: "guide/" + os.path.relpath(p, tmp)):
+                check.check_vocab([str(path)], findings, strict=False)
+            return findings
+
+    def test_planted_violations_are_caught(self):
+        for body in ("| cursor | ✓ | — (not yet verified) |\n",
+                     "This has not been confirmed for every project.\n",
+                     "Not verified that it fits.\n",
+                     "The fix is on main but not yet released.\n",
+                     "まだリリースされていません。\n"):
+            with self.subTest(body=body):
+                f = self.run_vocab("operate/a.md", body)
+                self.assertTrue(any("open work belongs in an issue" in e for e in f.errors), f.errors)
+
+    def test_product_terms_pass(self):
+        for body in ("The app name is marked (unverified).\n", "The chip says reset not confirmed.\n",
+                     "| `unverified` | Something could not be checked |\n", "\u78ba\u304b\u3081\u3066\u3044\u307e\u305b\u3093\n"):
+            with self.subTest(body=body):
+                f = self.run_vocab("operate/a.md", body)
+                self.assertEqual(f.errors, [])
+
+    def test_agy_pages_are_allowed_until_5666(self):
+        for name in check.UNTESTED_NOTE_UNTIL_5666:
+            with self.subTest(name=name):
+                f = self.run_vocab(name, "It is not yet released and has not been confirmed.\n")
+                self.assertEqual(f.errors, [])
+
+
 class OwnMemoryVocabTests(unittest.TestCase):
     """The old names for an agent's own memory: error on a task page, warning on an old chapter,
     and the glossary, which names them on purpose, is exempt."""
