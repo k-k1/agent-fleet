@@ -116,10 +116,15 @@ def parse_trivy(path, pinned=frozenset(), gate=False):
             raise InputError(f"{path}: Trivy Vulnerabilities of {r.get('Target')!r} is not a list of objects")
         if not isinstance(r.get("Target", ""), str):
             raise InputError(f"{path}: a Trivy Target is not a string")
+        # Trivy omits an empty field (omitempty), so a field that is present is a string, never
+        # null; an absent FixedVersion is "no fix", a null one is not Trivy's output. The id,
+        # package and severity are always there, and the verdict needs every one of them.
         for v in vulns or []:
             for k in ("VulnerabilityID", "PkgName", "Severity", "InstalledVersion", "FixedVersion", "PkgPath"):
-                if v.get(k) is not None and not isinstance(v[k], str):
+                if k in v and not isinstance(v[k], str):
                     raise InputError(f"{path}: Trivy {k} of {v.get('VulnerabilityID')!r} is not a string")
+            if not all(v.get(k) for k in ("VulnerabilityID", "PkgName", "Severity")):
+                raise InputError(f"{path}: a Trivy finding without VulnerabilityID, PkgName or Severity")
     if not any(r.get("Class") == "os-pkgs" for r in results):
         raise InputError(f"{path}: Trivy report has no os-pkgs result")
     rows = []
@@ -181,10 +186,11 @@ def parse_govulncheck(path, gate=False):
     rows, seen = [], set()
     for m in msgs:
         f = m.get("finding") if isinstance(m, dict) else None
-        # `is None`, not `or`: an empty object of the wrong type is falsy and would pass.
-        if f is not None and (not isinstance(f, dict) or not isinstance(f.get("osv"), str)
-                              or (f.get("fixed_version") is not None and not isinstance(f["fixed_version"], str))
-                              or (f.get("trace") is not None and not isinstance(f["trace"], list))
+        # Present means typed (govulncheck omits an empty field, it never writes null), and
+        # `in`, not `or`: an empty object of the wrong type is falsy and would pass.
+        if f is not None and (not isinstance(f, dict) or not isinstance(f.get("osv"), str) or not f["osv"]
+                              or ("fixed_version" in f and not isinstance(f["fixed_version"], str))
+                              or ("trace" in f and not isinstance(f["trace"], list))
                               or not all(isinstance(t, dict) and isinstance(t.get("module", ""), str)
                                          and isinstance(t.get("version", ""), str)
                                          for t in f.get("trace") or [])):
@@ -212,10 +218,19 @@ def parse_govulncheck(path, gate=False):
     return rows
 
 
-def cell(s, cap=True):
+def cell(s):
     """Scanner text lands in a Markdown table on a public issue: no pipes, no newlines."""
     s = str(s).replace("|", "/").replace("\n", " ").replace("\r", " ").strip()
-    return s if not cap or len(s) <= MAX_CELL else s[:MAX_CELL - 1] + "…"
+    return s if len(s) <= MAX_CELL else s[:MAX_CELL - 1] + "…"
+
+
+def key_cell(s):
+    """An accept-list key in the gate summary: whole, with `|` escaped (GitHub renders `\\|` as
+    `|` in a table, and `\\\\` as `\\`). A tab or newline cannot be in a TSV cell at all: it is
+    shown as `\\t` / `\\n`, and such a finding can only be fixed, not accepted."""
+    s = str(s)
+    return (s.replace("\\", "\\\\").replace("|", "\\|").replace("\t", "\\t")
+             .replace("\n", "\\n").replace("\r", "\\r"))
 
 
 def fixed_cell(s):
@@ -390,8 +405,9 @@ def render_gate(verdicts, unused, accept_path):
         out += ["| Verdict | ID | Package | Where | Severity | Installed | Fixed in | Remedy | Aliases | Target | Note |",
                 "|---|---|---|---|---|---|---|---|---|---|---|"]
         for verdict, note, target, r in rows:
-            # The key cells are never shortened: they are copied into the list as they stand.
-            key = tuple(cell(c, cap=False) for c in (r[0], r[2], r[6]))
+            # The key cells are never shortened, and a `|` is escaped rather than replaced, so
+            # the rendered summary shows the key exactly as the list has to name it.
+            key = tuple(key_cell(c) for c in (r[0], r[2], r[6]))
             rest = (r[1], r[3], fixed_cell(r[4]), r[5], ", ".join(r[7]) or "-", target, note)
             out.append("| " + " | ".join((cell(verdict),) + key + tuple(cell(c) for c in rest)) + " |")
         out.append("")
@@ -400,7 +416,7 @@ def render_gate(verdicts, unused, accept_path):
                 "Remove them once the finding is gone from every target (the post-publish scan "
                 "covers the native rootfs and arm64, which this gate does not).", "",
                 "| ID | Package | Where |", "|---|---|---|"]
-        out += ["| " + " | ".join(cell(c, cap=False) for c in k) + " |" for k in unused]
+        out += ["| " + " | ".join(key_cell(c) for c in k) + " |" for k in unused]
         out.append("")
     return "\n".join(out), len(blocking)
 

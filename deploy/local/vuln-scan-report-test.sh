@@ -243,6 +243,20 @@ acc "${rows[@]}"
 gate --trivy "image=$WORK/npm-long.json"
 [ "$rc" = 0 ] || fail "G3f: a long path copied from the summary must accept, rc=$rc"
 
+# G3g. A `|` in a key is escaped, not replaced: the summary as GitHub renders it (`\|` -> `|`)
+# names the real path, so a row copied from it accepts that finding and no other.
+PIPEP='opt/vendor|runtime/node_modules/tar/package.json'
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); vs=d["Results"][1]["Vulnerabilities"]; vs[0]["PkgPath"]=sys.argv[2]; vs[1]["PkgPath"]=sys.argv[2].replace("|","/"); json.dump(d,open(sys.argv[3],"w"))' \
+  "$WORK/npm.json" "$PIPEP" "$WORK/npm-pipe.json"
+acc
+gate --trivy "image=$WORK/npm-pipe.json"; OUT2 "fixable=2 blocking=2" G3g
+grep -qF 'opt/vendor\|runtime/' "$WORK/body.md" || fail "G3g: the | in the key is not escaped"
+acc "$(grep -F 'vendor\|runtime' "$WORK/body.md" | sed 's/\\|/\x01/g' \
+       | awk -F' [|] ' '{gsub("\001", "|"); printf "%s\t%s\t%s\tcopied\t#7\t2099-12-31", $2, $3, $4}')"
+grep -qF "$PIPEP" "$WORK/acc.tsv" || fail "G3g: the copied row lost the real path"
+gate --trivy "image=$WORK/npm-pipe.json"; OUT2 "fixable=2 blocking=1" G3g
+grep -F 'opt/vendor/runtime/' "$WORK/body.md" | grep -qF "| new |" || fail "G3g: the look-alike path must stay new"
+
 # G3e. A govulncheck finding is accepted by any alias, not only the first CVE; two rows that
 # match one finding (its GO- id and an alias) are an error, whatever their dates.
 sed 's/"aliases":\["CVE-2099-1001"\]/"aliases":["GHSA-xxxx-yyyy-zzzz","CVE-2099-1001","CVE-2099-1002"]/' \
@@ -290,10 +304,17 @@ shape 'd["Results"][0]["Vulnerabilities"][0]["Severity"] = False' "Severity is n
 shape 'd["Results"][0]["Vulnerabilities"][0]["FixedVersion"] = {}' "FixedVersion is an object"
 shape 'd["Results"][1]["Vulnerabilities"][0]["PkgPath"] = 5' "PkgPath is a number"
 shape 'd["Results"][1]["Vulnerabilities"][0]["VulnerabilityID"] = 7' "VulnerabilityID is a number"
+shape 'd["Results"][0]["Vulnerabilities"][4]["Severity"] = None' "Severity is null"
+shape 'd["Results"][0]["Vulnerabilities"][4]["FixedVersion"] = None' "FixedVersion is null"
+shape 'del d["Results"][0]["Vulnerabilities"][4]["PkgName"]' "PkgName is missing"
+shape 'del d["Results"][0]["Vulnerabilities"][4]["VulnerabilityID"]' "VulnerabilityID is missing"
 printf '%s\n' "$(head -3 "$FX/govuln-findings.json")" '{"finding":{"osv":5,"fixed_version":"v1"}}' > "$WORK/gv-shape.json"
 gate --govulncheck "bin=$WORK/gv-shape.json"; [ "$rc" = 2 ] || fail "G6: govulncheck finding of the wrong shape, rc=$rc"
 printf '%s\n' "$(head -3 "$FX/govuln-findings.json")" '{"finding":{"osv":"GO-2099-0009","fixed_version":{},"trace":[{"module":"stdlib","version":"go1.26.0"}]}}' > "$WORK/gv-shape.json"
 gate --govulncheck "bin=$WORK/gv-shape.json"; [ "$rc" = 2 ] || fail "G6: govulncheck fixed_version of the wrong type, rc=$rc"
+sed 's/"fixed_version":{}/"fixed_version":null/' "$WORK/gv-shape.json" > "$WORK/gv-null.json"
+grep -qF '"fixed_version":null' "$WORK/gv-null.json" || fail "G6: fixture edit did not apply"
+gate --govulncheck "bin=$WORK/gv-null.json"; [ "$rc" = 2 ] || fail "G6: govulncheck fixed_version null, rc=$rc"
 
 # G7. Exactly one mode, and a well-formed --today.
 rc=0; python3 -I "$REPORT" --out "$WORK/body.md" --trivy "image=$FX/trivy-clean.json" > "$WORK/out" 2> "$WORK/err" || rc=$?
