@@ -86,8 +86,8 @@ counts and assigns the remedy the same way.
 | not on the list, remedy `rebuild` (an unpinned Debian package) | `rebuild` | no |
 | not on the list, any other remedy | `new` | **yes** |
 
-Every row goes to the job summary as a table, blocking ones first, followed by the list rows
-that matched nothing (remove them once the finding is gone; the gate does not scan the native
+Every row goes to the job summary as a table, blocking ones first (the not-blocking table stops
+at 300 rows; the run's artifact has the rest), followed by the list rows that matched nothing (remove them once the finding is gone; the gate does not scan the native
 rootfs or arm64, so check the post-publish issue first). A scanner that did not run, a scanner
 file that is not its output, and a missing or malformed accept list fail the gate (exit 2),
 never pass it.
@@ -100,11 +100,15 @@ scan. `default-image-gate`'s baked image is not scanned either: its agent CLIs d
 **The accept list** is [`deploy/release/vuln-accepted.tsv`](../../deploy/release/vuln-accepted.tsv),
 tab-separated: `id`, `package`, `where`, `reason`, `issue`, `review_by`.
 
-- `id`: the scanner's id. A `govulncheck` finding can be accepted by its `GO-` id or its CVE alias.
+- `id`: the scanner's id. A `govulncheck` finding can be accepted by its `GO-` id or any alias
+  (the summary's **Aliases** column), but by one row only: two rows that match the same finding
+  fail the gate (exit 2).
 - `package`: the package or Go module as the scanner names it (`stdlib`, `golang.org/x/crypto`, `tar`).
-- `where`: the Trivy target of a language package (`usr/local/bin/gitleaks`, `Node.js`), `os` for
-  a Debian package, or the binary (`af-cp`, `workspace-agent`) for a `govulncheck` finding. A row
-  accepts only that place, so the same CVE turning up somewhere else is still new.
+- `where`: for a language package, the package's own path when Trivy reports one (an npm copy:
+  `usr/local/lib/node_modules/npm/node_modules/tar/package.json`, since every copy shares the target
+  `Node.js`) and the Trivy target otherwise (`usr/local/bin/gitleaks`); `os` for a Debian package; the
+  binary (`af-cp`, `workspace-agent`) for a `govulncheck` finding. A row accepts only that place, so
+  the same CVE turning up somewhere else is still new.
 - `reason`: why it ships anyway, in words a reviewer can check. `issue`: the tracking issue, `#N`.
 - `review_by`: `YYYY-MM-DD`. The row stops accepting the day after: the gate fails until someone
   fixes the finding, or looks again and moves the date with a PR. Keep it weeks out, not a year.
@@ -115,7 +119,8 @@ Accept only what we cannot fix in this release (an upstream binary with no fixed
 inside a vendor CLI); a `bump` we own is fixed through a normal PR instead.
 
 Tests: the `G` cases of `deploy/local/vuln-scan-report-test.sh` (accepted, new, expired, the
-`review_by` boundary, rebuild, and every malformed-list case), which also parse the committed list.
+`review_by` boundary, rebuild, two npm copies of one CVE, rows copied from the summary, aliases,
+malformed lists and scanner JSON of the wrong shape), which also parse the committed list.
 
 ## 94.3 Patch release on demand
 

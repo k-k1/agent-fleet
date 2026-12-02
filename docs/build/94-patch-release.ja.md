@@ -79,7 +79,7 @@ issue をそのままにする。
 | リストになく、remedy が `rebuild`（ピンしていない Debian パッケージ） | `rebuild` | 落とさない |
 | リストになく、それ以外の remedy | `new` | **落とす** |
 
-全行をジョブサマリに表で出し（落とす行が先）、続けてどの finding にも当たらなかったリストの行を出す
+全行をジョブサマリに表で出し（落とす行が先。落とさない行の表は 300 行で打ち切り、残りは実行の artifact にある）、続けてどの finding にも当たらなかったリストの行を出す
 （finding が消えたら行を消す。ただしこのゲートは native rootfs と arm64 を見ないので、先に公開後スキャンの
 issue を確かめる）。走らなかったスキャナ、スキャナの出力でないファイル、無いか形の崩れた受け入れリストは
 ゲートを落とす（exit 2）。通すことはない。
@@ -92,11 +92,14 @@ issue を確かめる）。走らなかったスキャナ、スキャナの出�
 **受け入れリスト**は [`deploy/release/vuln-accepted.tsv`](../../deploy/release/vuln-accepted.tsv)。
 タブ区切りで `id`・`package`・`where`・`reason`・`issue`・`review_by`。
 
-- `id`: スキャナの ID。`govulncheck` の finding は `GO-` の ID と CVE の別名のどちらでも受け入れられる。
+- `id`: スキャナの ID。`govulncheck` の finding は `GO-` の ID とどの別名（サマリの **Aliases** 列）でも
+  受け入れられるが、1 行だけで。同じ finding に当たる行が 2 つあるとゲートは落ちる（exit 2）。
 - `package`: スキャナが出すパッケージ名・Go モジュール（`stdlib`、`golang.org/x/crypto`、`tar`）。
-- `where`: 言語パッケージなら Trivy のターゲット（`usr/local/bin/gitleaks`、`Node.js`）、Debian パッケージなら
-  `os`、`govulncheck` の finding ならバイナリ（`af-cp`、`workspace-agent`）。行はその場所だけを受け入れるので、
-  同じ CVE が別の場所に出たらそれは new になる。
+- `where`: 言語パッケージは、Trivy がパッケージ自身のパスを出すときはそれ（npm のコピー:
+  `usr/local/lib/node_modules/npm/node_modules/tar/package.json`。どのコピーもターゲットは `Node.js` で共通なので）、
+  出さないときは Trivy のターゲット（`usr/local/bin/gitleaks`）。Debian パッケージなら `os`、`govulncheck` の
+  finding ならバイナリ（`af-cp`、`workspace-agent`）。行はその場所だけを受け入れるので、同じ CVE が別の場所に
+  出たらそれは new になる。
 - `reason`: それでも出荷する理由を、レビューする人が確かめられる言葉で。`issue`: 修正を追う issue（`#N`）。
 - `review_by`: `YYYY-MM-DD`。その翌日から受け入れない。誰かが finding を直すか、見直して PR で日付を
   動かすまでゲートは落ちる。1 年先ではなく数週間先にする。
@@ -106,7 +109,7 @@ issue を確かめる）。走らなかったスキャナ、スキャナの出�
 （修正版の出ていない上流バイナリ、ベンダー CLI の中のコピー）だけ。自分たちで直せる `bump` は通常の PR で直す。
 
 テスト: `deploy/local/vuln-scan-report-test.sh` の `G` のケース（accepted・new・expired・`review_by` の境目・
-rebuild・形の崩れたリストの各ケース）。コミット済みのリストもそこで読めることを確かめる。
+rebuild・同じ CVE の npm コピー 2 つ・サマリから写した行・別名・形の崩れたリスト・形の違うスキャナ JSON）。コミット済みのリストもそこで読めることを確かめる。
 
 ## 94.3 必要なときのパッチリリース
 

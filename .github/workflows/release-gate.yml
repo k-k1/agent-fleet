@@ -217,8 +217,8 @@ jobs:
       # These are the release-path images (lean, as published), not default-image-gate's baked
       # variant, whose agent CLIs do not ship. The native rootfs is left to the post-publish
       # scan: it is built from the same workspace/Dockerfile with BAKE_OPTIONAL_TOOLS=0, which
-      # only leaves tools out, so its findings are a subset of the workspace image's. So are
-      # the arm64 halves, which this gate does not build.
+      # only leaves tools out, so its findings are a subset of the workspace image's. The arm64
+      # halves are not built here, so an arm64-only advisory is seen only after publish.
       - uses: ./.github/actions/install-vuln-scanners
 
       - name: vulnerability scan of the release images (gate m)
@@ -226,9 +226,10 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/vuln"; mkdir -p "$out"
           # --image-src docker: the images exist only in this runner's daemon, and a fallback
-          # to a registry pull of the same name would scan something else.
-          trivy() { "$RUNNER_TEMP/bin/trivy" image --image-src docker --scanners vuln \
-            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --timeout 20m --format json "$@"; }
+          # to a registry pull of the same name would scan something else. Run from $out, where
+          # no trivy.yaml or .trivyignore can drop a finding before the accept list sees it.
+          trivy() { (cd "$out" && "$RUNNER_TEMP/bin/trivy" image --image-src docker --scanners vuln \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 --timeout 20m --format json "$@"); }
           trivy --output "$out/control-plane.json" "agent-fleet/control-plane:$VERSION"
           trivy --output "$out/workspace.json" "agent-fleet/workspace:$VERSION"
           # govulncheck exits 3 when it finds something; 0 and 3 are both a completed scan.
@@ -252,12 +253,14 @@ jobs:
           [ "$rc" = 0 ] || echo "::error::vulnerability gate failed (exit $rc); the job summary lists the findings"
           exit "$rc"
 
-      # Scanner JSON only (public advisories), for a finding the summary's cells cut short.
+      # Scanner JSON (public advisories) and the summary, for rows the summary cut short.
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: release-gate-vuln-scan
-          path: ${{ runner.temp }}/vuln/*.json
+          path: |
+            ${{ runner.temp }}/vuln/*.json
+            ${{ runner.temp }}/vuln/summary.md
           if-no-files-found: ignore
           retention-days: 14
 

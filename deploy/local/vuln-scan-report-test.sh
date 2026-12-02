@@ -161,7 +161,8 @@ verdict accepted CVE-2099-0006 G1
 verdict expired CVE-2099-0005 G1
 verdict new CVE-2099-0007 G1
 verdict rebuild CVE-2099-0001 G1; verdict rebuild CVE-2099-0002 G1
-verdict accepted "GO-2099-0001 (CVE-2099-1001)" G1
+verdict accepted GO-2099-0001 G1
+grep -F "| GO-2099-0001 |" "$WORK/body.md" | grep -qF "| CVE-2099-1001 |" || fail "G1: the alias column"
 verdict new GO-2099-0002 G1
 has "### Blocking (3)"; has "### Not blocking (4)"
 has "review-by 2026-01-01 passed (#2)"
@@ -198,6 +199,51 @@ gate --trivy "image=$FX/trivy-clean.json"
 gate --trivy "image=$FX/trivy-findings.json"
 [ "$rc" = 1 ] || fail "G4c: findings not on the committed list must block, rc=$rc"
 
+# G3c. Every npm copy has the Trivy target `Node.js`; `where` is the copy's own path, so
+# accepting one copy does not accept another one of the same CVE.
+python3 -I - "$WORK" <<'P'
+import json, sys
+v = lambda p: {"VulnerabilityID": "CVE-2099-0300", "PkgName": "tar", "PkgPath": p,
+               "InstalledVersion": "7.5.22", "FixedVersion": "8.0.0", "Severity": "HIGH"}
+doc = {"SchemaVersion": 2, "Metadata": {"OS": {"Family": "debian"}},
+       "Results": [{"Target": "debian 13", "Class": "os-pkgs"},
+                   {"Target": "Node.js", "Class": "lang-pkgs", "Type": "node-pkg", "Vulnerabilities": [
+                       v("usr/local/lib/node_modules/npm/node_modules/tar/package.json"),
+                       v("usr/local/lib/node_modules/vendor-cli/node_modules/tar/package.json")]}]}
+json.dump(doc, open(sys.argv[1] + "/npm.json", "w"))
+P
+acc "CVE-2099-0300${T}tar${T}usr/local/lib/node_modules/vendor-cli/node_modules/tar/package.json${T}vendor-owned${T}#6${T}2099-12-31"
+gate --trivy "image=$WORK/npm.json"
+[ "$rc" = 1 ] || fail "G3c: the npm-owned copy must still block, rc=$rc"
+OUT2 "fixable=2 blocking=1" G3c
+grep -F "vendor-cli" "$WORK/body.md" | grep -qF "| accepted |" || fail "G3c: vendor copy should be accepted"
+grep -F "node_modules/npm/" "$WORK/body.md" | grep -qF "| new |" || fail "G3c: npm copy should be new"
+
+# G3d. The summary's ID / Package / Where cells, copied into the list as the docs say, accept
+# exactly those findings (Debian `os`, a Trivy path, a govulncheck binary by its GO- id).
+acc
+gate --trivy "image=$FX/trivy-findings.json" --govulncheck "bin=$FX/govuln-findings.json"
+OUT2 "fixable=7 blocking=5" G3d
+rows=()
+while IFS= read -r line; do rows+=("$line"); done < <(awk -F' [|] ' '/^[|] new [|]/ {printf "%s\t%s\t%s\tcopied\t#7\t2099-12-31\n", $2, $3, $4}' "$WORK/body.md")
+[ "${#rows[@]}" = 5 ] || fail "G3d: expected 5 blocking rows in the summary, got ${#rows[@]}"
+acc "${rows[@]}"
+gate --trivy "image=$FX/trivy-findings.json" --govulncheck "bin=$FX/govuln-findings.json"
+[ "$rc" = 0 ] || fail "G3d: rows copied from the summary must accept, rc=$rc"; OUT2 "fixable=7 blocking=0" G3d
+
+# G3e. A govulncheck finding is accepted by any alias, not only the first CVE; two rows that
+# match one finding (its GO- id and an alias) are an error, whatever their dates.
+sed 's/"aliases":\["CVE-2099-1001"\]/"aliases":["GHSA-xxxx-yyyy-zzzz","CVE-2099-1001","CVE-2099-1002"]/' \
+  "$FX/govuln-findings.json" > "$WORK/govuln-aliases.json"
+grep -qF CVE-2099-1002 "$WORK/govuln-aliases.json" || fail "G3e: fixture edit did not apply"
+acc "CVE-2099-1002${T}golang.org/x/net${T}bin${T}second alias${T}#8${T}2099-12-31"
+gate --today 2026-06-01 --govulncheck "bin=$WORK/govuln-aliases.json"
+verdict accepted GO-2099-0001 G3e
+acc "GO-2099-0001${T}golang.org/x/net${T}bin${T}old${T}#8${T}2026-01-01" \
+    "CVE-2099-1001${T}golang.org/x/net${T}bin${T}new${T}#8${T}2099-12-31"
+gate --today 2026-06-01 --govulncheck "bin=$WORK/govuln-aliases.json"
+[ "$rc" = 2 ] || fail "G3e: two rows for one finding must be an error, rc=$rc"
+
 # G5. A list the gate cannot read is an error, never "nothing accepted" or "all accepted".
 bad() { gate --today 2026-06-01 --trivy "image=$FX/trivy-clean.json"; [ "$rc" = 2 ] || fail "G5 $1: rc=$rc"; }
 rm -f "$WORK/acc.tsv"; bad missing
@@ -214,10 +260,22 @@ acc "CVE-1${T}p${T}os${T}r${T}#1${T}2099-02-30"; bad "impossible date"
 acc "CVE-1${T}p${T}os${T}r${T}#1${T}2099-01-01" "CVE-1${T}p${T}os${T}s${T}#2${T}2099-02-01"; bad duplicate
 acc "CVE-1 p os r #1 2099-01-01"; bad "spaces, not tabs"
 
-# G6. A scanner file that cannot be read fails the gate the same way (exit 2, not 0 or 1).
+# G6. A scanner file that cannot be read fails the gate the same way (exit 2, not 0 or 1),
+# including valid JSON of the wrong shape, which must not read as "no findings".
 acc
 gate --trivy "image=$FX/trivy-clean.json" --govulncheck "bin=$WORK/empty.json"
 [ "$rc" = 2 ] || fail "G6: unreadable scanner file, rc=$rc"
+shape() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); exec(sys.argv[2]); json.dump(d, open(sys.argv[3], "w"))' "$FX/trivy-findings.json" "$1" "$WORK/shape.json"
+          for mode in gate report; do
+            if [ "$mode" = gate ]; then gate --trivy "image=$WORK/shape.json"; else report --trivy "image=$WORK/shape.json"; fi
+            [ "$rc" = 2 ] || fail "G6 $mode: $2, rc=$rc"
+          done; }
+shape 'd["Results"][1]["Vulnerabilities"] = {}' "Vulnerabilities is an object"
+shape 'd["Results"][1]["Vulnerabilities"] = ["x"]' "a finding is a string"
+shape 'd["Results"] = {"a": 1}' "Results is an object"
+shape 'd["Results"][1] = "x"' "a result is a string"
+printf '%s\n' "$(head -3 "$FX/govuln-findings.json")" '{"finding":{"osv":5,"fixed_version":"v1"}}' > "$WORK/gv-shape.json"
+gate --govulncheck "bin=$WORK/gv-shape.json"; [ "$rc" = 2 ] || fail "G6: govulncheck finding of the wrong shape, rc=$rc"
 
 # G7. Exactly one mode, and a well-formed --today.
 rc=0; python3 -I "$REPORT" --out "$WORK/body.md" --trivy "image=$FX/trivy-clean.json" > "$WORK/out" 2> "$WORK/err" || rc=$?

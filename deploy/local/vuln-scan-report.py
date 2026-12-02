@@ -53,6 +53,7 @@ MAX_CELL = 100
 MAX_FIXED_VERSIONS = 4
 DOC_URL = "https://github.com/k-k1/agent-fleet/blob/main/docs/build/94-patch-release.md"
 ACCEPT_HEADER = ("id", "package", "where", "reason", "issue", "review_by")
+MAX_GATE_ROWS = 300
 
 
 class InputError(Exception):
@@ -83,8 +84,13 @@ def pinned_packages(dockerfile):
     return pins
 
 
-def parse_trivy(path, pinned=frozenset()):
-    """Rows (id, severity, package, installed, fixed, remedy, where) from a `trivy -f json` file."""
+def parse_trivy(path, pinned=frozenset(), gate=False):
+    """Rows (id, severity, package, installed, fixed, remedy, where) from a `trivy -f json` file.
+
+    With gate=True each row also carries its aliases (none for Trivy), and `where` is the place
+    the accept list names: `os` for a Debian package, else the package's own path when Trivy
+    gives one (every npm copy shares the target `Node.js`) and the target otherwise.
+    """
     try:
         doc = json.loads(load_json(path))
     except json.JSONDecodeError as e:
@@ -98,10 +104,21 @@ def parse_trivy(path, pinned=frozenset()):
     # filesystem, so an os-pkgs result and the detected OS must be there to call it a scan.
     if not (doc.get("Metadata") or {}).get("OS", {}).get("Family"):
         raise InputError(f"{path}: Trivy detected no OS, so no packages were inspected")
-    if not any(r.get("Class") == "os-pkgs" for r in doc.get("Results") or []):
+    # A report of the right shape with a field of the wrong type would otherwise read as "no
+    # findings" (`{} or []`): every list and object the loop reads is checked first.
+    results = doc.get("Results")
+    if results is None:
+        results = []
+    if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
+        raise InputError(f"{path}: Trivy Results is not a list of objects")
+    for r in results:
+        vulns = r.get("Vulnerabilities")
+        if vulns is not None and (not isinstance(vulns, list) or not all(isinstance(v, dict) for v in vulns)):
+            raise InputError(f"{path}: Trivy Vulnerabilities of {r.get('Target')!r} is not a list of objects")
+    if not any(r.get("Class") == "os-pkgs" for r in results):
         raise InputError(f"{path}: Trivy report has no os-pkgs result")
     rows = []
-    for res in doc.get("Results") or []:
+    for res in results:
         # OS packages can be cured by Debian archive fixes or a base image refresh. A language
         # package is a pin to bump: a Go module, an npm package, a third-party tool's own runtime,
         # or the Go standard library of our own binaries (the build stage is pinned by GO_VERSION,
@@ -116,15 +133,24 @@ def parse_trivy(path, pinned=frozenset()):
             # An OS package the Dockerfile pins to an exact version is not moved by a
             # rebuild: it installs the same pinned (vulnerable) build.
             pinned_os = is_os and v.get("PkgName") in pinned
-            rows.append((v.get("VulnerabilityID", "?"), sev, v.get("PkgName", "?"),
-                         v.get("InstalledVersion", "?"), fixed,
-                         "rebuild" if is_os and not pinned_os else "bump",
-                         "" if is_os else target))
+            row = (v.get("VulnerabilityID", "?"), sev, v.get("PkgName", "?"),
+                   v.get("InstalledVersion", "?"), fixed,
+                   "rebuild" if is_os and not pinned_os else "bump",
+                   "" if is_os else target)
+            if gate:
+                if not isinstance(row[0], str) or not row[0] or not isinstance(row[2], str) or not row[2]:
+                    raise InputError(f"{path}: a Trivy finding without a VulnerabilityID or PkgName")
+                row = row[:6] + ("os" if is_os else (v.get("PkgPath") or target), ())
+            rows.append(row)
     return rows
 
 
-def parse_govulncheck(path):
-    """Rows from `govulncheck -mode=binary -format json`, a stream of JSON objects."""
+def parse_govulncheck(path, gate=False):
+    """Rows from `govulncheck -mode=binary -format json`, a stream of JSON objects.
+
+    With gate=True the id is the bare GO- id and the row carries every alias of it, so the
+    accept list can name either; `where` is left empty for the caller (the binary's label).
+    """
     text = load_json(path)
     dec = json.JSONDecoder()
     msgs, i = [], 0
@@ -150,6 +176,10 @@ def parse_govulncheck(path):
     rows, seen = [], set()
     for m in msgs:
         f = m.get("finding") if isinstance(m, dict) else None
+        if f is not None and (not isinstance(f, dict) or not isinstance(f.get("osv"), str)
+                              or not isinstance(f.get("trace") or [], list)
+                              or not all(isinstance(t, dict) for t in f.get("trace") or [])):
+            raise InputError(f"{path}: a govulncheck finding is not shaped as one")
         if not f or not f.get("fixed_version"):
             continue
         trace = f.get("trace") or [{}]
@@ -160,6 +190,11 @@ def parse_govulncheck(path):
             continue
         seen.add(key)
         aliases = osv.get(f["osv"], {}).get("aliases") or []
+        if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+            raise InputError(f"{path}: aliases of {f['osv']} is not a list of strings")
+        if gate:
+            rows.append((f["osv"], "-", mod, ver, f["fixed_version"], "bump", "", tuple(sorted(set(aliases)))))
+            continue
         cve = next((a for a in aliases if a.startswith("CVE-")), "")
         vid = f"{f['osv']} ({cve})" if cve else f["osv"]
         # stdlib is fixed by raising the pinned GO_VERSION; any other module by go.mod.
@@ -289,34 +324,25 @@ def load_accept(path):
     return rows
 
 
-def where_key(kind, label, row):
-    """The accept list's `where` for a row: the Trivy target of a language package (a path such
-    as usr/local/bin/gitleaks, or Node.js), `os` for a Debian package, and the label of the
-    scanned binary for a govulncheck finding (release-gate passes af-cp / workspace-agent)."""
-    if kind == "govulncheck":
-        return label.rpartition("@")[0] or label
-    return row[6] or "os"
-
-
-def row_ids(vid):
-    """`GO-2099-0001 (CVE-2099-1001)` can be accepted by either id."""
-    m = re.fullmatch(r"(\S+) \((\S+)\)", vid)
-    return set(m.groups()) if m else {vid}
-
-
 def judge(parsed, accept, today):
-    """[(kind, label, rows)] -> (verdict rows, accept keys that matched nothing).
+    """[(kind, label, gate rows)] -> (verdict rows, accept keys that matched nothing).
 
     A verdict row is (verdict, note, target, row) with verdict `new`, `expired`, `accepted` or
     `rebuild`; the first two block. The same finding in two targets is two rows: each target is
-    a separate thing that ships.
+    a separate thing that ships. A govulncheck row's `where` becomes its binary's label
+    (release-gate passes af-cp / workspace-agent). Two list rows that match one finding (its
+    GO- id and a CVE alias, say) are an error: which review date applies would be a guess.
     """
     out, used = [], set()
     for kind, label, rows in parsed:
         target = label.rpartition("@")[0] or label
         for row in rows:
-            where = where_key(kind, label, row)
-            keys = [k for k in ((i, row[2], where) for i in sorted(row_ids(row[0]))) if k in accept]
+            if kind == "govulncheck":
+                row = row[:6] + (target,) + row[7:]
+            keys = [k for k in ((i, row[2], row[6]) for i in (row[0],) + row[7]) if k in accept]
+            if len(keys) > 1:
+                raise InputError(f"accept list: {len(keys)} rows match {row[0]} / {row[2]} / {row[6]} "
+                                 f"({', '.join(k[0] for k in keys)}); keep one")
             if keys:
                 used.update(keys)
                 reason, issue, due = accept[keys[0]]
@@ -351,11 +377,17 @@ def render_gate(verdicts, unused, accept_path):
         if not rows:
             out += ["None.", ""]
             continue
-        out += ["| Verdict | ID | Severity | Package | Installed | Fixed in | Remedy | Where | Target | Note |",
-                "|---|---|---|---|---|---|---|---|---|---|"]
-        for verdict, note, target, r in rows:
-            cells = (verdict,) + r[:4] + (fixed_cell(r[4]),) + r[5:] + (target, note)
+        # ID, Package and Where are the accept list's key, written as the list wants them.
+        out += ["| Verdict | ID | Package | Where | Severity | Installed | Fixed in | Remedy | Aliases | Target | Note |",
+                "|---|---|---|---|---|---|---|---|---|---|---|"]
+        # A job summary over 1 MiB is not shown at all; the blocking table is never cut.
+        limit = len(rows) if title == "Blocking" else MAX_GATE_ROWS
+        for verdict, note, target, r in rows[:limit]:
+            cells = (verdict, r[0], r[2], r[6], r[1], r[3], fixed_cell(r[4]), r[5],
+                     ", ".join(r[7]) or "-", target, note)
             out.append("| " + " | ".join(cell(c) for c in cells) + " |")
+        if len(rows) > limit:
+            out += ["", f"…and {len(rows) - limit} more (see the scanner JSON in the run's artifact)."]
         out.append("")
     if unused:
         out += [f"### Accept-list rows that matched nothing ({len(unused)})", "",
@@ -391,7 +423,9 @@ def main(argv):
             label, sep, path = spec.rpartition("=")
             if not sep or not label:
                 raise InputError(f"bad spec {spec!r}, want LABEL=FILE")
-            parsed.append((kind, label, parse_trivy(path, pinned) if kind == "trivy" else parse_govulncheck(path)))
+            gate = bool(a.accept)
+            parsed.append((kind, label, parse_trivy(path, pinned, gate) if kind == "trivy"
+                           else parse_govulncheck(path, gate)))
         if a.accept:
             accept = load_accept(a.accept)
             try:
@@ -403,11 +437,17 @@ def main(argv):
                     raise ValueError
             except ValueError:
                 raise InputError(f"--today {a.today!r} is not a YYYY-MM-DD date")
+        if a.accept:
+            verdicts, unused = judge(parsed, accept, today)
     except InputError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
+    except (AttributeError, KeyError, TypeError, ValueError) as e:
+        # Input of an unexpected shape: exit 2 like any unreadable input, never 1 (which the
+        # gate reads as "findings") or a traceback's 1.
+        print(f"ERROR: unexpected scanner or list content: {e!r}", file=sys.stderr)
+        return 2
     if a.accept:
-        verdicts, unused = judge(parsed, accept, today)
         body, blocking = render_gate(verdicts, unused, a.accept)
         with open(a.out, "w", encoding="utf-8") as f:
             f.write(body)

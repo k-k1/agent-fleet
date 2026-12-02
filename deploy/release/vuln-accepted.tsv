@@ -6,10 +6,11 @@
 # review_by date no further out than you would look again (weeks, not a year).
 #
 # Columns, tab-separated:
-#   id         the scanner's id: a CVE, or for govulncheck its GO- id or the CVE alias
+#   id         the scanner's id: a CVE, or for govulncheck its GO- id or one alias (one row per finding)
 #   package    the package or Go module as the scanner names it (stdlib, golang.org/x/crypto, tar)
-#   where      the Trivy target of a language package (usr/local/bin/gitleaks, Node.js), `os` for
-#              a Debian package, or the binary for a govulncheck finding (af-cp, workspace-agent)
+#   where      a language package's own path when Trivy gives one (an npm copy's package.json),
+#              else its Trivy target (usr/local/bin/gitleaks); `os` for a Debian package; the binary
+#              for a govulncheck finding (af-cp, workspace-agent). Copy it from the job summary.
 #   reason     why it ships anyway
 #   issue      the tracking issue, #N
 #   review_by  YYYY-MM-DD; the gate fails on this row from the day after
