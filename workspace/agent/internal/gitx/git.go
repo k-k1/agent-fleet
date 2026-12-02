@@ -1059,7 +1059,10 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	if !ok {
 		return false, false
 	}
-	before := readCommonDirMeta(common)
+	before, ok := readCommonDirMeta(common)
+	if !ok {
+		return false, false
+	}
 	// A folder name may hold a newline, so the paths cannot be split at line ends. rev-parse
 	// echoes an option it does not know as its own line, which puts a random line between them
 	// that no path can spell (the token is drawn per call). It also prints each answer before
@@ -1067,7 +1070,10 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	// "true" on stdout.
 	out, err := CmdContext(ctx, candidate, "rev-parse", "--path-format=absolute",
 		"--is-bare-repository", tok, "--show-toplevel", tok, "--git-common-dir", tok).Output()
-	if !before.equal(readCommonDirMeta(common)) {
+	if revParseSeen != nil {
+		revParseSeen(out, err)
+	}
+	if after, ok := readCommonDirMeta(common); !ok || !before.equal(after) {
 		return false, false
 	}
 	bare, top, cd, ok := splitRevParse(string(out), tok)
@@ -1097,6 +1103,10 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	return realTop == cand && realCD == common, true
 }
 
+// revParseSeen, set only by tests, receives the output and error of ownsCommonDir's git run, so
+// a test can tell a refusal from the snapshot apart from one git itself caused.
+var revParseSeen func(out []byte, err error)
+
 // commonDirMeta is what git reads of a candidate's own git directory to decide its common dir,
 // top level and bareness, and what can change under one git run: commondir (its text compared
 // too, since a rewrite of the same length within one mtime tick keeps the signature, and the
@@ -1109,21 +1119,33 @@ type commonDirMeta struct {
 	commondirSig, config, worktree fileSig
 }
 
-// readCommonDirMeta only stats, and reads commondir only when it is a regular file, so a pipe in
-// its place is never opened. It has no deadline of its own: a hung mount under the git
-// directory stalls it, as it stalls linkedGitDirs' read of the same kind of file.
-func readCommonDirMeta(common string) commonDirMeta {
+// readCommonDirMeta reads commondir only when its stat says it is a regular file, so a pipe found
+// there is never opened (one swapped in after the stat is caught by readSmallRegular's
+// non-blocking open and its check of the opened file). ok is false when commondir exists but
+// cannot be read whole: git reads it with no size limit, so a text this side could not see
+// would hide a swap of the path it names. It has no deadline of its own: a hung mount under
+// the git directory stalls it, as it stalls linkedGitDirs' read of the same kind of file.
+func readCommonDirMeta(common string) (m commonDirMeta, ok bool) {
 	p := filepath.Join(common, "commondir")
-	m := commonDirMeta{commondirSig: sigOf(p)}
-	if m.commondirSig.fi != nil && m.commondirSig.fi.Mode().IsRegular() {
-		m.commondir, _ = readSmallRegular(p, smallFileMax)
+	fi, err := os.Stat(p)
+	switch {
+	case err == nil:
+		if !fi.Mode().IsRegular() {
+			return m, false
+		}
+		m.commondirSig = fileSig{fi: fi}
+		if m.commondir, ok = readSmallRegular(p, smallFileMax); !ok {
+			return m, false
+		}
 		if rest := strings.TrimRight(string(m.commondir), "\r\n"); rest != "" {
 			m.target, m.resolved = physicalFrom(common, rest)
 		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return m, false
 	}
 	m.config = sigOf(filepath.Join(common, "config"))
 	m.worktree = sigOf(filepath.Join(common, "config.worktree"))
-	return m
+	return m, true
 }
 
 func (a commonDirMeta) equal(b commonDirMeta) bool {

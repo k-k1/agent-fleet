@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -282,6 +283,11 @@ func raceCommondir(t *testing.T, root, app, other string, edit func() error) {
 		}
 		synced <- errors.New("git never opened the other repository's config")
 	}()
+	var gitOut []byte
+	var gitErr error
+	runs := 0
+	revParseSeen = func(out []byte, err error) { gitOut, gitErr, runs = out, err, runs+1 }
+	t.Cleanup(func() { revParseSeen = nil })
 	start := time.Now()
 	owns, answered := ownsCommonDir(app, filepath.Join(app, ".git"))
 	elapsed := time.Since(start)
@@ -291,7 +297,45 @@ func raceCommondir(t *testing.T, root, app, other string, edit func() error) {
 	if elapsed >= mainCopyTimeout {
 		t.Fatalf("git ran into the timeout (%v): the test proved nothing", elapsed)
 	}
+	// git itself must have answered cleanly with the mix, so the refusal is the snapshot's.
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSuffix(string(gitOut), "\n"), "\n") {
+		if !strings.HasPrefix(l, "--af-split-") {
+			lines = append(lines, l)
+		}
+	}
+	realApp, err := filepath.EvalSymlinks(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"false", realApp, filepath.Join(realApp, ".git")}
+	if runs != 1 || gitErr != nil || !slices.Equal(lines, want) {
+		t.Fatalf("git run %d time(s), err=%v, answered %q; want one clean run answering %q: the test proved nothing",
+			runs, gitErr, lines, want)
+	}
 	if owns || answered {
 		t.Errorf("owns=%v answered=%v, want owns=false answered=false", owns, answered)
+	}
+}
+
+// git reads commondir whole, dropping only trailing line ends, so a commondir longer than this side
+// reads (a path padded with line ends) still names a repository to git. Its text and target
+// would be invisible to the before/after comparison, so a swap of the path it names would pass:
+// such a copy gets no answer, and git is not run.
+func TestOwnsCommonDirRefusesCommondirTooLongToRead(t *testing.T) {
+	realGit(t)
+	_, app, other, _ := commondirRaceRepos(t)
+	text := filepath.Join(other, ".git") + strings.Repeat("\n", smallFileMax)
+	writeFile(t, filepath.Join(app, ".git", "commondir"), text)
+	if got, err := exec.Command("git", "-C", app, "rev-parse", "--path-format=absolute", "--git-common-dir").Output(); err != nil ||
+		!strings.HasSuffix(strings.TrimSpace(string(got)), filepath.Join("other", ".git")) {
+		t.Fatalf("control: git reads the padded commondir as %q (%v), want other's git dir", got, err)
+	}
+	runs := 0
+	revParseSeen = func([]byte, error) { runs++ }
+	t.Cleanup(func() { revParseSeen = nil })
+	owns, answered := ownsCommonDir(app, filepath.Join(app, ".git"))
+	if owns || answered || runs != 0 {
+		t.Errorf("owns=%v answered=%v git runs=%d, want owns=false answered=false and no git run", owns, answered, runs)
 	}
 }
