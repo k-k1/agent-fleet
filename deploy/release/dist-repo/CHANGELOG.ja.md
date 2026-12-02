@@ -3,6 +3,10 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
+## [0.53.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.53.0) — 2026-12-02
+
+Agent Fleet が Claude Code の機能フラグの取得を既定で止めなくなったため、Claude Code のセッションで MCP サーバーが配るスキルと Remote Control が使えます。設定にはサブスクリプションの上限の推移グラフが加わり、稼働中のビューでは worktree の停止中のセッションをまとめてアーカイブでき、Antigravity の上限の扱いとモデルの固定は最新の版に追従します。
+
 ## [0.52.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.52.0) — 2026-11-29
 
 配布した MCP サーバーがツール呼び出しの確認を求めたとき、メンバーは Console のカードで答えられます。テナント管理者は Google Workspace を 1 つのプリセットで配布できます。自動実行にはメンバーごとの上限と稼働中のビューのカテゴリ別の見出しが付き、プルリクエストの状態は Console 全体でそろい、Antigravity のセッションは実行した内容を表示します。

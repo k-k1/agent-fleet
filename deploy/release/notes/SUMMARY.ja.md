@@ -12,6 +12,40 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
+## [0.53.0](0.53.0.ja.md) — 2026-12-02
+
+**CLI ピン** — Claude Code 2.1.334 / OpenCode 2.4.3 / Copilot 1.0.118 / Antigravity 1.5.21 / Cursor 2026.12.01-2cce722 / Kiro 3.8.1 / rtk 1.3.0
+
+**New / Improved**
+
+- **[claude]** テレメトリのゲート変数を付けずに起動し、MCP のスキルと Remote Control が使える。利用状況のテレメトリは `AF_WS_CLAUDE_KEEP_TELEMETRY_GATES=1` で止める（アップグレード手順） ([#5632](https://github.com/k-k1/agent-fleet/issues/5632))
+- **[使用量]** 設定 > サブスク使用量が、アカウントごとの上限の枠を時間に沿って描く（リセットの印、呼び名、予測） ([#5626](https://github.com/k-k1/agent-fleet/issues/5626), [#5662](https://github.com/k-k1/agent-fleet/issues/5662))
+- **[セッション]** リポジトリの見出しとセッションのメニューから、ワークツリーの停止中セッションをアーカイブ ([#5354](https://github.com/k-k1/agent-fleet/issues/5354))
+- **[スペース]** 開始画面の「場所」からスペースを削除。子のスペースは親の下に入れ子表示 ([#5120](https://github.com/k-k1/agent-fleet/issues/5120), [#5620](https://github.com/k-k1/agent-fleet/issues/5620))
+- **[aws]** ワークスペースバーのポップオーバーで SSO プロファイルごとに「コンソールを開く」 ([#5569](https://github.com/k-k1/agent-fleet/issues/5569))
+- **[セッション]** Muse と Antigravity のカードに最後の回答、モデル、経過時間 ([#5355](https://github.com/k-k1/agent-fleet/issues/5355))
+- **[mcp]** 運用 MCP の `create_session` に `space` を追加 ([#5220](https://github.com/k-k1/agent-fleet/issues/5220))
+- **[agy]** Error ID 行付き・閉じられる通知の下の上限バナーを認識。固定モデルを Gemini 3.8 Flash から移し、廃止された固定モデルから切り替え ([#5379](https://github.com/k-k1/agent-fleet/issues/5379), [#5528](https://github.com/k-k1/agent-fleet/issues/5528), [#5572](https://github.com/k-k1/agent-fleet/issues/5572), [#5655](https://github.com/k-k1/agent-fleet/issues/5655), [#5663](https://github.com/k-k1/agent-fleet/issues/5663))
+- **[codex]** 「既定」の起動に、Codex の設定から引き継ぐモデルと推論の強さを表示 ([#4590](https://github.com/k-k1/agent-fleet/issues/4590))
+- **[ミラー]** ループバックのリンクの通常クリックで軽量プレビュー、画像のパスはライトボックス ([#5524](https://github.com/k-k1/agent-fleet/issues/5524), [#5525](https://github.com/k-k1/agent-fleet/issues/5525))
+- **[mcp]** Google Workspace プリセットの定義で確認カードをオン。カードは引数の説明をやめ、太字とコードを描く。配布した定義の egress 警告をメンバーに出さない ([#5552](https://github.com/k-k1/agent-fleet/issues/5552), [#5554](https://github.com/k-k1/agent-fleet/issues/5554), [#5555](https://github.com/k-k1/agent-fleet/issues/5555))
+- **[作業項目]** 保持した PR リンクを、PR フィードバックのオン・オフに関係なく順番に読む ([#5053](https://github.com/k-k1/agent-fleet/issues/5053))
+- **[監査]** 検索がログ全体に及ぶ ([#5256](https://github.com/k-k1/agent-fleet/issues/5256))
+- **[ワークスペース]** AWS CLI 2.43.1、Confluence CLI 2.31.4。全モジュールとイメージを Go 1.27.4 に ([#5136](https://github.com/k-k1/agent-fleet/issues/5136))
+
+**Fixed**
+
+- **[claude]** 2.1.334 の autocompact の選択画面が、無人の最初のプロンプトを止めない ([#5659](https://github.com/k-k1/agent-fleet/issues/5659))
+- **[ecs-ec2]** スロットのその場の再起動でマウントされなかったホームを再マウント ([#5255](https://github.com/k-k1/agent-fleet/issues/5255))
+- **[ワークツリー]** 削除で停止中のセッションを先にアーカイブしない。「終わった実行を片付ける」は独自の作業がない worktree を候補に出し、未確認のものは残す。作業コピーのないリポジトリの worktree の削除は拒否 ([#5606](https://github.com/k-k1/agent-fleet/issues/5606), [#5596](https://github.com/k-k1/agent-fleet/issues/5596), [#5566](https://github.com/k-k1/agent-fleet/issues/5566))
+- **[ワークツリー]** リポジトリの一覧とセッションカードで worktree の親を同じ規則に（`@` のクローン、外にあるメインのコピー、bare リポジトリ） ([#5200](https://github.com/k-k1/agent-fleet/issues/5200), [#5229](https://github.com/k-k1/agent-fleet/issues/5229), [#5239](https://github.com/k-k1/agent-fleet/issues/5239), [#5562](https://github.com/k-k1/agent-fleet/issues/5562), [#5565](https://github.com/k-k1/agent-fleet/issues/5565), [#5568](https://github.com/k-k1/agent-fleet/issues/5568))
+- **[スペース]** 作成中の同時開始を防止、開始フォルダをスペース内に限定、名前の変更で一覧の位置が変わらない、リンクした `~/spaces` を二重計上しない ([#5577](https://github.com/k-k1/agent-fleet/issues/5577), [#5108](https://github.com/k-k1/agent-fleet/issues/5108), [#5104](https://github.com/k-k1/agent-fleet/issues/5104), [#5242](https://github.com/k-k1/agent-fleet/issues/5242))
+- **[セッション]** 通知が書きかけの入力を尊重。確認を失った Muse のターンは未確認として報告 ([#5488](https://github.com/k-k1/agent-fleet/issues/5488), [#5025](https://github.com/k-k1/agent-fleet/issues/5025))
+- **[開始画面]** 遅れた起動が新しい下書きを消さない、引き継ぎはスコープ切替で停止、開始ボタンの折り返し、タッチの余白 ([#5243](https://github.com/k-k1/agent-fleet/issues/5243), [#5579](https://github.com/k-k1/agent-fleet/issues/5579), [#5254](https://github.com/k-k1/agent-fleet/issues/5254), [#5187](https://github.com/k-k1/agent-fleet/issues/5187), [#5196](https://github.com/k-k1/agent-fleet/issues/5196), [#5409](https://github.com/k-k1/agent-fleet/issues/5409))
+- **[console]** 古い一覧での折りたたみを無効に。Chrome の自動入力ポップアップを抑止 ([#5161](https://github.com/k-k1/agent-fleet/issues/5161), [#5123](https://github.com/k-k1/agent-fleet/issues/5123))
+- **[opencode]** カスタムエンドポイントのみの serve が遅れた「オフ」に従う ([#4980](https://github.com/k-k1/agent-fleet/issues/4980))
+- **[セキュリティ]** 改行で `=` と離れたシークレット名を隠す。キューのファイルのパスを引用 ([#4989](https://github.com/k-k1/agent-fleet/issues/4989), [#5014](https://github.com/k-k1/agent-fleet/issues/5014))
+
 ## [0.52.0](0.52.0.ja.md) — 2026-11-29
 
 **CLI ピン** — Copilot 1.0.117 / Antigravity 1.5.20
