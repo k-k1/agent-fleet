@@ -212,9 +212,13 @@ func TestLogTokenExchangeFailureScrubs(t *testing.T) {
 		{"a token echoed as the error code", 200,
 			`{"refresh_token":"rtShort-9xk","accessToken":"atShort-7q","error":"rtShort-9xk atShort-7q"}`, nil,
 			[]string{`error="[redacted] [redacted]"`}, []string{"rtShort", "atShort"}},
+		// A credential member is masked whatever it holds, the token after "Bearer " included.
+		{"an authorization member", 400,
+			`{"error":"invalid_client","authorization":"Bearer bShort-42","error_description":"sent bShort-42"}`, nil,
+			[]string{`error="invalid_client"`, `error_description="sent [redacted]"`}, []string{"bShort"}},
 		// A word under an unforeseen name is masked; a sentence repeating the description is not.
 		{"other members", 400,
-			`{"error":"invalid_request","session":"sessShort1","message":"redirect uri mismatch","error_description":"redirect uri mismatch for sessShort1"}`, nil,
+			`{"error":"invalid_request","ref":"sessShort1","message":"redirect uri mismatch","error_description":"redirect uri mismatch for sessShort1"}`, nil,
 			[]string{`error_description="redirect uri mismatch for [redacted]"`}, []string{"sessShort1"}},
 		{"a huge answer is only measured", 500,
 			`{"error":"server_error","error_description":"` + strings.Repeat("aaaaaa", 20000) + `"}`, nil,

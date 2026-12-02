@@ -410,10 +410,10 @@ const exchangeLogMaxBody = 8 << 10
 // exchangeErrorFields reads the top-level members of a JSON object one by one: error and
 // error_description matched without regard to case, the last one winning, as
 // encoding/json's struct decoding in the callback does. tokens is every string under a key
-// naming a token (access_token, Refresh_Token, accessToken, ...), duplicates included. others
-// is every other string without whitespace, which may be a credential under a name not
-// foreseen; a sentence is left out, so a message repeating the description does not blank
-// it. A member of another type is skipped and keeps the rest. Anything but exactly one object (cut short, or
+// naming a credential (credentialKey), duplicates included, whole and split at whitespace so
+// "Bearer <token>" masks the token too. others is every other string without whitespace,
+// which may be a credential under a name not foreseen; a sentence is left out, so a message
+// repeating the description does not blank it. A member of another type is skipped and keeps the rest. Anything but exactly one object (cut short, or
 // followed by more data) is not ok, so nothing is taken from it.
 func exchangeErrorFields(body []byte) (code, desc string, tokens, others []string, ok bool) {
 	dec := json.NewDecoder(bytes.NewReader(body))
@@ -438,8 +438,8 @@ func exchangeErrorFields(body []byte) (code, desc string, tokens, others []strin
 			code = v
 		case strings.EqualFold(k, "error_description"):
 			desc = v
-		case strings.Contains(strings.ToLower(k), "token"):
-			tokens = append(tokens, v)
+		case credentialKey(k):
+			tokens = append(append(tokens, v), strings.Fields(v)...)
 		case !strings.ContainsFunc(v, unicode.IsSpace):
 			others = append(others, v)
 		}
@@ -451,6 +451,18 @@ func exchangeErrorFields(body []byte) (code, desc string, tokens, others []strin
 		return "", "", nil, nil, false
 	}
 	return code, desc, tokens, others, true
+}
+
+// credentialKey reports a member name that holds a credential whatever its value looks like:
+// access_token, Refresh_Token, accessToken, authorization, client_secret, api_key, ...
+func credentialKey(k string) bool {
+	k = strings.ToLower(k)
+	for _, w := range []string{"token", "auth", "secret", "password", "passwd", "credential", "cookie", "session", "key"} {
+		if strings.Contains(k, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // transportErrText keeps a transport error's kind and drops what the provider chose. A
