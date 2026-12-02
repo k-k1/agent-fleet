@@ -57,6 +57,8 @@ export interface RepoRowProps {
   r: Repo;
   /** aria-level of the row's treeitem (the wrapper elements carry no role; see SessionRow.level). */
   level?: number;
+  /** Ids of the groups holding this row's sessions and worktrees (aria-owns), and whether it has any. */
+  owns?: string;
   kinds?: string[];
   /** The credential policy as the member sees it, for the launch dialog (RepoRailContext.access).
    *  Absent: nothing is known, so the dialog launches nothing. */
@@ -147,7 +149,7 @@ function RepoPeek({ s }: { s: Session }) {
 
 const NO_ACCESS: LaunchAccess = { kinds: null, noRoute: false, allOff: false };
 
-export function RepoRow({ r, level, kinds = repoLaunchKinds, access = NO_ACCESS, claudeExpired = false, running = true, active, selected, sess, termChip, unread, peek, alsoRunning, onOpen, onToggle, onOpenFolder, onOpenChanges, onFF, onParentFF, onDelete, onToggleLock, onUpdate, onCleanup, onReauth, onGitflowInit, onLaunch, onStartWork, onBranchChanged, opens, onFocusPane, onArchiveStopped, stoppedCount = 0, onOpenArchived, onStopSessions, aliveCount = 0 }: RepoRowProps) {
+export function RepoRow({ r, level, owns, kinds = repoLaunchKinds, access = NO_ACCESS, claudeExpired = false, running = true, active, selected, sess, termChip, unread, peek, alsoRunning, onOpen, onToggle, onOpenFolder, onOpenChanges, onFF, onParentFF, onDelete, onToggleLock, onUpdate, onCleanup, onReauth, onGitflowInit, onLaunch, onStartWork, onBranchChanged, opens, onFocusPane, onArchiveStopped, stoppedCount = 0, onOpenArchived, onStopSessions, aliveCount = 0 }: RepoRowProps) {
   // SVN working copies (docs/log/41) are flat: no branch/SCM view/worktree, so the card
   // never opens Source Control and the menu shows svn actions (update/cleanup) instead
   // of git ones (branch switch / FF / commit).
@@ -251,6 +253,8 @@ export function RepoRow({ r, level, kinds = repoLaunchKinds, access = NO_ACCESS,
         data-rail-repo={r.name}
         role="treeitem"
         aria-level={level}
+        aria-expanded={owns ? true : undefined}
+        aria-owns={owns}
         tabIndex={-1}
         title={
           (running ? tr("repo.row_title_running") + "\n" : tr("repo.row_title") + "\n") +

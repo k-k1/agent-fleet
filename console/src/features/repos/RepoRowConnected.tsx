@@ -52,9 +52,11 @@ interface RepoRowConnectedProps {
   stoppedCount?: number;
   /** aria-level of the row's treeitem (see RepoRow.level). */
   level?: number;
+  /** See RepoRow.owns. */
+  owns?: string;
 }
 
-export function RepoRowConnected({ r, ctx, node, onToggle, sess, termChip, unread, peek, alsoRunning, onArchiveStopped, stoppedCount, level }: RepoRowConnectedProps) {
+export function RepoRowConnected({ r, ctx, node, onToggle, sess, termChip, unread, peek, alsoRunning, onArchiveStopped, stoppedCount, level, owns }: RepoRowConnectedProps) {
   const tr = useT();
   const toast = useToast();
   const openTarget = useLayoutStore((s) => s.openTarget);
@@ -101,6 +103,7 @@ export function RepoRowConnected({ r, ctx, node, onToggle, sess, termChip, unrea
     <>
     <RepoRow
       level={level}
+      owns={owns}
       r={r}
       kinds={ctx.launchKinds}
       access={ctx.access}

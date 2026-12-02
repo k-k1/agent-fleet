@@ -134,6 +134,7 @@ export const TerminalsSection = memo(function TerminalsSection() {
       <div
         className="space-group-row term-group-row"
         role="treeitem"
+        aria-level={1}
         aria-expanded={true}
         aria-owns={rowsId}
         tabIndex={-1}
@@ -158,6 +159,7 @@ export const TerminalsSection = memo(function TerminalsSection() {
           multi={ctx.multiPane}
           running={ctx.running}
           actions={actions}
+          level={2}
           detail={detailOf?.(s)}
         />
       ))}

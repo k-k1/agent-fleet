@@ -711,6 +711,8 @@ describe("Spaces section", () => {
     expect(parentRow.getAttribute("aria-owns")!.split(" ")).toHaveLength(2);
     const childRow = child.querySelector<HTMLElement>(".space-group-row")!;
     expect(childRow.getAttribute("aria-level")).toBe("2");
+    // A session in the child space sits one level below it.
+    expect(child.querySelector(".sess-btn")!.getAttribute("aria-level")).toBe("3");
     childRow.focus();
     await act(async () => {
       childRow.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));

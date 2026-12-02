@@ -108,8 +108,9 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
 
   return (
     <li
-      // The button inside is the treeitem; a listitem around it would hide its level from the tree.
-      role="presentation"
+      // In a tree (a level was given) a listitem around the treeitem would hide its level; in the
+      // plain history list the item stays a listitem, as it was.
+      role={level !== undefined ? "presentation" : undefined}
       className={
         "sess-row" +
         (selected ? " sess-row--active" : "") +
