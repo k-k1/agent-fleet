@@ -147,9 +147,8 @@ in the table is **unknown**, never "available".
 Session limit states are: hit a limit (with the automatic resume time when one was scheduled),
 spend limit (never with a resume time: waiting does not clear it), blocked, and sign-in needed.
 A session that hit a limit says nothing about other models or agents.
-For agy, 0.52.0 did not detect a quota refusal whose banner carries an `Error ID` line. The fix
-is on main but not yet released, and it has not been confirmed against a real refusal, so an agy session
-may not show a limit state ([#5528](https://github.com/k-k1/agent-fleet/issues/5528)).
+For agy, a turn refused for the account's quota shows **Waiting for limit reset** and resumes after the reset,
+including a refusal whose banner carries an `Error ID` line.
 
 | Rule | Value |
 |---|---|
