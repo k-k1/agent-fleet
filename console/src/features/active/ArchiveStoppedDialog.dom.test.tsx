@@ -484,6 +484,52 @@ describe("heading menu focus", () => {
     expect(document.body.querySelector(".act-gmenu")).toBeNull();
   });
 
+  it("does not open from a touch contextmenu delivered on the lift of a press that began in another scope", async () => {
+    await render([inWt("s1", "a")]);
+    const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+    await act(async () => {
+      const down = new Event("pointerdown", { bubbles: true });
+      Object.defineProperty(down, "pointerType", { value: "touch" });
+      fold.dispatchEvent(down);
+    });
+    await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); });
+    await act(async () => { setFoldScope({ user: "u", tenant: "t1" }); });
+    await act(async () => {
+      const up = new Event("pointerup", { bubbles: true });
+      Object.defineProperty(up, "pointerType", { value: "touch" });
+      fold.dispatchEvent(up);
+      fold.dispatchEvent(new Event("touchend", { bubbles: true, cancelable: true }));
+    });
+    const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+    Object.defineProperty(ev, "pointerType", { value: "touch" });
+    await act(async () => { fold.dispatchEvent(ev); });
+    expect(document.body.querySelector(".act-gmenu")).toBeNull();
+  });
+
+  it("still opens from the long-press timer when a mouse button is released over the heading meanwhile", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await render([inWt("s1", "a")]);
+      const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+      await act(async () => {
+        const down = new Event("pointerdown", { bubbles: true });
+        Object.defineProperty(down, "pointerType", { value: "touch" });
+        fold.dispatchEvent(down);
+        const start = new Event("touchstart", { bubbles: true, cancelable: true });
+        Object.defineProperty(start, "touches", { value: [{ clientX: 5, clientY: 5 }] });
+        fold.dispatchEvent(start);
+        await vi.advanceTimersByTimeAsync(200);
+        const up = new Event("pointerup", { bubbles: true });
+        Object.defineProperty(up, "pointerType", { value: "mouse" });
+        fold.dispatchEvent(up);
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not judge a touch contextmenu by a tap that already ended in an older scope", async () => {
     await render([inWt("s1", "a")]);
     const fold = host.querySelector<HTMLElement>(".act-gfold")!;
@@ -498,6 +544,7 @@ describe("heading menu focus", () => {
       fold.dispatchEvent(new Event("pointerup", { bubbles: true }));
     });
     // The new scope's list arrives, so the heading has its handlers again.
+    await act(async () => { await new Promise((r) => setTimeout(r, 350)); });
     await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); useSessionsStore.setState({ owner: foldScopeKey() }); });
     const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
     Object.defineProperty(ev, "pointerType", { value: "touch" });

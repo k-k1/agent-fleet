@@ -27,6 +27,9 @@ interface OpenMenu {
   from: HTMLElement | null;
 }
 
+/** How long after the finger lifts a touch `contextmenu` still belongs to that press. */
+const PRESS_GRACE_MS = 300;
+
 /** What the heading element needs to open the menu. `enabled` is false for a heading that has
  *  none (not a repository, or a stopped workspace, where nothing can be archived). */
 export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label: (g: ActiveGroup) => string, usable: boolean) {
@@ -35,9 +38,16 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   const menuRef = useRef<HTMLUListElement>(null);
   const press = useLongPressMenu();
   // The scope revision a touch press began in. Both ways a press opens the menu (the timer and the
-  // native `contextmenu` Android sends for the same press) check it: a switch in between leaves the
-  // same heading on screen for another scope, and the press was not meant for it.
-  const pressRev = useRef<number | null>(null);
+  // native `contextmenu` the browser sends for the same press) check it: a switch in between leaves
+  // the same heading on screen for another scope, and the press was not meant for it.
+  // The timer reads `startRev`, which only the next touchstart replaces, so no other event can
+  // cancel it. The native one reads `pressed`, which outlives the lift by PRESS_GRACE_MS (some
+  // browsers deliver `contextmenu` on the lift) and no longer: an older tap must not judge a press
+  // whose own handlers were not attached yet.
+  const startRev = useRef<number | null>(null);
+  const pressed = useRef<{ rev: number; endedAt: number | null } | null>(null);
+  const pressBegan = () => { pressed.current = { rev: getFoldScopeRev(), endedAt: null }; };
+  const pressEnded = () => { if (pressed.current && pressed.current.endedAt === null) pressed.current.endedAt = Date.now(); };
   const openArchive = useArchiveStoppedTarget((s) => s.open);
   const open = (g: ActiveGroup, x: number, y: number, from: HTMLElement | null) => setMenu({ groupKey: g.key, label: label(g), x, y, rev: getFoldScopeRev(), from });
   // The heading's fold button, where focus belongs after the menu: the group is found by key, so a
@@ -71,31 +81,31 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
     if (!usable || !enabled(g)) return {};
     const touch = press.props((x, y) => {
       // The timer fires 500 ms after the press began.
-      if (pressRev.current === getFoldScopeRev()) open(g, x, y, null);
+      if (startRev.current === getFoldScopeRev()) open(g, x, y, null);
     });
     return {
       ...touch,
       onPointerDown: (e: RPointerEvent) => {
         // A touch press can reach `contextmenu` without a `touchstart` of its own to rely on first.
-        if (e.pointerType === "touch") pressRev.current = getFoldScopeRev();
+        if (e.pointerType === "touch") pressBegan();
         touch.onPointerDown(e);
       },
       onTouchStart: (e: RTouchEvent) => {
-        pressRev.current = getFoldScopeRev();
+        startRev.current = getFoldScopeRev();
+        pressBegan();
         touch.onTouchStart(e);
       },
-      // A finished press leaves no record: a later touch `contextmenu` that has no press of its own
-      // (the heading's handlers were not attached when it began) is not judged by an older tap.
       onTouchEnd: (e: RTouchEvent) => {
-        pressRev.current = null;
+        pressEnded();
         touch.onTouchEnd(e);
       },
       onTouchCancel: () => {
-        pressRev.current = null;
+        pressEnded();
         touch.onTouchCancel();
       },
-      onPointerUp: () => { pressRev.current = null; },
-      onPointerCancel: () => { pressRev.current = null; },
+      // Another pointer's end (a mouse button released over the heading) is not the touch's.
+      onPointerUp: (e: RPointerEvent) => { if (e.pointerType === "touch") pressEnded(); },
+      onPointerCancel: (e: RPointerEvent) => { if (e.pointerType === "touch") pressEnded(); },
       // The lift of a long press can still deliver a click: it must not fold the heading or press
       // the launch button under the finger.
       onClickCapture: (e: RMouseEvent<HTMLElement>) => {
@@ -109,7 +119,9 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
         e.preventDefault();
         // A touch-derived one belongs to the press that began it; a mouse right click, and a
         // touch one with no press seen, belong to now.
-        if ((e.nativeEvent as PointerEvent).pointerType === "touch" && pressRev.current !== null && pressRev.current !== getFoldScopeRev()) return;
+        const p = pressed.current;
+        const live = p !== null && (p.endedAt === null || Date.now() - p.endedAt < PRESS_GRACE_MS);
+        if ((e.nativeEvent as PointerEvent).pointerType === "touch" && live && p.rev !== getFoldScopeRev()) return;
         open(g, e.clientX, e.clientY, e.currentTarget.querySelector<HTMLElement>(".act-gfold"));
       },
       onKeyDown: (e: RKeyboardEvent<HTMLElement>) => {
