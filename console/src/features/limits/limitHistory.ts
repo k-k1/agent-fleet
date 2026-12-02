@@ -344,8 +344,13 @@ export const labelCacheKey = (member: string): string => LABEL_CACHE_PREFIX + me
  *  forgets that scope's names and no other's. */
 export const scopeMemberKey = (scope: string): string => "af-limit-labels-scope:" + scope;
 
-export function rememberScopeMember(storage: Pick<Storage, "setItem">, scope: string, member: string): void {
+/** Records the membership a scope has approved now. Another one in its place (the old membership
+ *  was removed and the person came back under the same tenant) takes its cached names with it: they
+ *  would otherwise stay in storage unreachable by any later refusal. */
+export function rememberScopeMember(storage: Pick<Storage, "getItem" | "setItem" | "removeItem">, scope: string, member: string): void {
   try {
+    const old = storage.getItem(scopeMemberKey(scope));
+    if (old && old !== member) storage.removeItem(labelCacheKey(old));
     storage.setItem(scopeMemberKey(scope), member);
   } catch {
     /* storage unavailable: the names are simply not cached */

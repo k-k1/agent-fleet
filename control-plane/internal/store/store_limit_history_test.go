@@ -729,15 +729,33 @@ func TestLimitHistoryAppendWaitsForLockedTailThenExtends(t *testing.T) {
 	})
 }
 
-// A hook that parks RecordLimitObservations right after it took the tenant lock.
-func lhParkRecord(st *SQL) (entered <-chan struct{}, release func()) {
+// A hook that parks RecordLimitObservations right after it took the tenant and membership locks.
+// release is idempotent and also runs at cleanup, so a failed test never leaves the writer parked.
+func lhParkRecord(t *testing.T, st *SQL) (entered <-chan struct{}, release func()) {
+	t.Helper()
 	in, out := make(chan struct{}), make(chan struct{})
-	var once sync.Once
+	var once, rel sync.Once
 	st.afterLimitTenantLock = func() {
 		once.Do(func() { close(in) })
 		<-out
 	}
-	return in, func() { close(out) }
+	release = func() { rel.Do(func() { close(out) }) }
+	t.Cleanup(release)
+	return in, release
+}
+
+// lhAwaitParked waits until the writer is parked in the hook. A writer that returns first (it was
+// refused before the hook, for instance because its membership is not active) fails the test
+// instead of leaving it waiting forever.
+func lhAwaitParked[T any](t *testing.T, entered <-chan struct{}, done <-chan T) {
+	t.Helper()
+	select {
+	case <-entered:
+	case v := <-done:
+		t.Fatalf("the writer returned before it was parked in the lock hook: %v", v)
+	case <-time.After(10 * time.Second):
+		t.Fatal("the writer never reached the lock hook")
+	}
 }
 
 // Deleting a tenant or a membership while a limit write is in flight must neither deadlock nor
@@ -749,17 +767,15 @@ func TestLimitWriteVersusTenantAndMembershipDelete(t *testing.T) {
 			ctx := context.Background()
 			tn, ms := limitMembers(t, st, "alice")
 			m := ms[0].ID
-			if err := st.SetMembershipStatus(ctx, m, "inactive"); err != nil {
-				t.Fatal(err)
-			}
-			entered, release := lhParkRecord(st)
+			// The writer is an active member: a removed one is refused before the hook (its own test).
+			entered, release := lhParkRecord(t, st)
 			rec := make(chan error, 1)
 			go func() {
 				_, err := st.RecordLimitObservations(ctx, m, "claude", "A", g1, lhNow,
 					[]LimitObservation{lhObs("5h", 10, lhReset, 300, "2026-10-01T10:00:00Z")})
 				rec <- err
 			}()
-			<-entered
+			lhAwaitParked(t, entered, rec)
 			del := make(chan error, 1)
 			go func() { del <- st.DeleteTenant(ctx, tn.ID) }()
 			select {
@@ -840,10 +856,7 @@ func TestLimitWriteVersusTenantAndMembershipDelete(t *testing.T) {
 			ctx := context.Background()
 			_, ms := limitMembers(t, st, "alice")
 			m := ms[0].ID
-			if err := st.SetMembershipStatus(ctx, m, "inactive"); err != nil {
-				t.Fatal(err)
-			}
-			entered, release := lhParkRecord(st)
+			entered, release := lhParkRecord(t, st)
 			rec := make(chan bool, 1)
 			go func() {
 				ok, err := st.RecordLimitObservations(ctx, m, "claude", "A", g1, lhNow,
@@ -853,7 +866,7 @@ func TestLimitWriteVersusTenantAndMembershipDelete(t *testing.T) {
 				}
 				rec <- ok
 			}()
-			<-entered
+			lhAwaitParked(t, entered, rec)
 			del := make(chan error, 1)
 			go func() { del <- st.DeleteMembership(ctx, m) }()
 			select {

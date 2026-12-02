@@ -275,6 +275,16 @@ describe("label cache", () => {
     expect(labelCacheKey("abc123")).not.toBe(labelCacheKey("def456"));
     expect(LABEL_CACHE_PREFIX.startsWith("af-")).toBe(true);
   });
+  it("takes the old membership's names away when a scope approves another one", () => {
+    const m = new Map<string, string>([["af-limit-labels:old", "{}"]]);
+    const st = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };
+    rememberScopeMember(st, "s", "old");
+    rememberScopeMember(st, "s", "old"); // the same one again changes nothing
+    expect(m.has("af-limit-labels:old")).toBe(true);
+    rememberScopeMember(st, "s", "new");
+    expect(m.has("af-limit-labels:old")).toBe(false);
+    expect(m.get(scopeMemberKey("s"))).toBe("new");
+  });
   it("forgets only the names of the membership a scope last had approved", () => {
     const m = new Map<string, string>([["af-limit-labels:mA", "{}"], ["af-limit-labels:mB", "{}"], ["af-other", "keep"]]);
     const st = { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) };

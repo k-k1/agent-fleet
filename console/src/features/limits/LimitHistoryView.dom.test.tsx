@@ -559,4 +559,49 @@ describe("LimitHistoryView", () => {
     expect(reads("claude")).toBe(claude);
     expect(reads("codex")).toBe(codex);
   });
+
+  it("hides on the old read's labels refusal while the newer history is still pending", async () => {
+    let labelsDone!: (v: unknown) => void;
+    let n = 0;
+    api.mockImplementation((path: string) => {
+      if (path.startsWith("api/limit-history")) {
+        n++;
+        return n === 1 ? Promise.resolve(answer()) : new Promise(() => {}); // the refresh never answers
+      }
+      return new Promise((r) => (labelsDone = r)); // the only labels read stays on its way
+    });
+    await mount();
+    expect(document.querySelector(".lh-chart")).not.toBeNull();
+    await act(async () => {
+      window.dispatchEvent(new Event("focus")); // the newer read starts; no second labels read (one at a time)
+    });
+    await act(async () => {
+      labelsDone(err(403, "limit_board_off"));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelector(".lh-chart")).toBeNull();
+  });
+
+  it("drops the old membership's cached names when the same scope comes back under a new one", async () => {
+    // The scope last approved "m-old"; the person was removed and re-invited: the answer is for MEMBER.
+    seedCache(SCOPE, "m-old");
+    api.mockImplementation((path: string) => (path.startsWith("api/limit-history") ? Promise.resolve(answer()) : new Promise(() => {})));
+    await mount();
+    expect(localStorage.getItem(labelCacheKey("m-old"))).toBeNull();
+    expect(localStorage.getItem(scopeMemberKey(SCOPE))).toBe(MEMBER);
+    expect(document.querySelector(".lh-legend")?.textContent).not.toContain("k1***@example.com");
+    // A later refusal now forgets the new membership's names too.
+    localStorage.setItem(cacheKey(), JSON.stringify({ claude: { aaaaaaaaaaaa: "new***@example.com" } }));
+    route(err(403, "membership_removed"), { member: MEMBER, labels: {} });
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(localStorage.getItem(cacheKey())).toBeNull();
+    expect(localStorage.getItem(scopeMemberKey(SCOPE))).toBeNull();
+  });
 });

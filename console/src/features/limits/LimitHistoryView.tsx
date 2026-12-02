@@ -65,6 +65,9 @@ export function LimitHistoryView() {
   const aliveRef = useRef(true);
   const labelsBusy = useRef(false);
   const memberRef = useRef<string | null>(null);
+  // The generation of the newest history read that was approved and painted: a labels refusal that
+  // belongs to an older read than this one is stale, one that does not is the newest word.
+  const approvedGen = useRef(0);
   const pendingLabels = useRef<{ member: string; labels: LabelMap } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const activeKind = isHistoryKind(kind) ? kind : "claude";
@@ -85,6 +88,7 @@ export function LimitHistoryView() {
   const hide = useCallback((to: Status) => {
     genRef.current++;
     memberRef.current = null;
+    approvedGen.current = 0;
     pendingLabels.current = null;
     setData(null);
     setLabels({});
@@ -111,8 +115,9 @@ export function LimitHistoryView() {
 
   // The labels answer is judged on its own, when it arrives, against the scope and the generation of
   // the read that asked and against the membership the history on screen was approved for. A refusal
-  // hides at once without waiting for the history; one older than the history on screen is ignored,
-  // and a success counts only for the same membership's history.
+  // hides at once without waiting for the history, unless a history read newer than the one that
+  // asked has been approved since (that one is the later word); a success counts only for the same
+  // membership's history.
   const onLabels = useCallback(
     (l: Awaited<ReturnType<typeof api>>, at: string, gen: number) => {
       if (!aliveRef.current || scopeRef.current !== at) {
@@ -120,7 +125,7 @@ export function LimitHistoryView() {
         return;
       }
       if (l?.error) {
-        if (l.error.status === 403 && genRef.current === gen) hide("off");
+        if (l.error.status === 403 && approvedGen.current <= gen) hide("off");
         return;
       }
       const member = String(l?.member ?? "");
@@ -167,6 +172,7 @@ export function LimitHistoryView() {
     }
     const member = String(h.member ?? "");
     memberRef.current = member;
+    approvedGen.current = gen;
     rememberScopeMember(localStorage, at, member);
     setData(h as HistoryAnswer);
     setStatus("ready");
@@ -184,6 +190,7 @@ export function LimitHistoryView() {
   // A tenant or identity switch (or another agent) starts over: nothing of the previous one stays.
   useEffect(() => {
     memberRef.current = null;
+    approvedGen.current = 0;
     pendingLabels.current = null;
     setData(null);
     setStatus("loading");
