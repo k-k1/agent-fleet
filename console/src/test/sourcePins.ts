@@ -134,25 +134,29 @@ const CLIENT = /core\/api\/client(?:\.ts)?$/;
 const RAW_NAMES = new Set(["api", "apiJSON"]);
 
 /**
- * True when the source evaluates `typeof import("…client")` as an expression, which loads the
- * module (in a type position the same text is an import type and loads nothing). The lexer cannot
- * tell the two apart, so this asks the parser.
+ * True when the parser finds a dynamic `import("…client")` call anywhere, including the operand of
+ * `typeof` (`typeof import(…)` in an expression loads the module; in a type position the same text
+ * is an import type, a different node, and loads nothing). The lexer cannot tell the two apart.
+ * Parsed as both TS and TSX: `<T>x` is an assertion in one and a JSX tag in the other, and either
+ * reading may hide a later call.
  */
-function loadsByTypeofImport(src: string): boolean {
-  const sf = ts.createSourceFile("pin.tsx", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  let found = false;
-  const visit = (node: ts.Node): void => {
-    if (found) return;
-    if (ts.isTypeOfExpression(node)) {
-      let e: ts.Expression = node.expression;
-      while (ts.isParenthesizedExpression(e)) e = e.expression;
-      const arg = ts.isCallExpression(e) && e.expression.kind === ts.SyntaxKind.ImportKeyword ? e.arguments[0] : undefined;
-      if (arg && ts.isStringLiteralLike(arg) && CLIENT.test(arg.text)) found = true;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return found;
+function loadsByDynamicImport(src: string): boolean {
+  const unwrap = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) ? unwrap(e.expression) : e);
+  for (const kind of [ts.ScriptKind.TS, ts.ScriptKind.TSX]) {
+    const sf = ts.createSourceFile("pin.ts", src, ts.ScriptTarget.Latest, true, kind);
+    let found = false;
+    const visit = (node: ts.Node): void => {
+      if (found) return;
+      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0]) {
+        const arg = unwrap(node.arguments[0]);
+        if (ts.isStringLiteralLike(arg) && CLIENT.test(arg.text)) found = true;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    if (found) return true;
+  }
+  return false;
 }
 
 /**
@@ -161,7 +165,7 @@ function loadsByTypeofImport(src: string): boolean {
  * count; module specifiers inside strings, templates and comments are not code.
  */
 export function importsRawClient(src: string): boolean {
-  if (loadsByTypeofImport(src)) return true;
+  if (loadsByDynamicImport(src)) return true;
   const t = lex(src).tokens;
   const isP = (x: Token | undefined, v: string) => x?.k === "p" && x.v === v;
   const isId = (x: Token | undefined, v: string) => x?.k === "id" && x.v === v;
@@ -172,7 +176,7 @@ export function importsRawClient(src: string): boolean {
 
     if (head.v === "require" || head.v === "import") {
       // `typeof import("…")` is read as a type reference here (`typeof require(…)` still loads; a
-      // value-position one is caught by loadsByTypeofImport) and `obj.require(…)` is someone
+      // value-position one is caught by loadsByDynamicImport) and `obj.require(…)` is someone
       // else's method: neither loads the module.
       const notLoad = isP(t[i - 1], ".") || (head.v === "import" && isId(t[i - 1], "typeof"));
       if (!notLoad && isP(t[i + 1], "(") && t[i + 2]?.k === "s" && CLIENT.test(t[i + 2].v)) return true;
