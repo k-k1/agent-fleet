@@ -61,16 +61,17 @@ fi
 # newest attempt's conclusion, so it needs no special case. The fields that decide the order
 # are checked first: a run without a numeric id or a created_at would otherwise sort below a
 # real one and let an older green run win. @tsv escapes a tab inside a field, so a value can
-# never forge a column.
+# never forge a column. TZ=UTC: jq 1.6's todateiso8601 round trip goes through the local zone,
+# so any other TZ would reject a valid timestamp. \A..\z, not ^..$: $ also matches before a trailing newline.
 # The body must be exactly one JSON document: with several, jq would print several rows and the
 # first one would win. A value that parses but cannot be real (id 0, -1 or 1.5, a short head_sha,
 # 2026-02-30 or month 00, which the timestamp round trip rejects) is unreadable too. Every run is validated (not only those of this sha), so a run whose
 # head_sha or timestamp is unusable cannot fall out of the filter or sort below an older green one.
-if ! row="$(printf '%s' "$raw" | jq -rs '
+if ! row="$(printf '%s' "$raw" | TZ=UTC jq -rs '
       (if length == 1 then .[0] else error("expected exactly one JSON document, got \(length)") end)
       | (.workflow_runs | if type == "array" then . else error("workflow_runs is not a list") end)
       | if all(.[]; (.id | type) == "number" and .id >= 1 and .id == (.id | floor)
-                    and (.head_sha | type) == "string" and (.head_sha | test("^[0-9a-f]{40}$"))
+                    and (.head_sha | type) == "string" and (.head_sha | test("\\A[0-9a-f]{40}\\z"))
                     and ((.created_at | type) == "string")
                     and (.created_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
                     and ((.created_at | fromdateiso8601 | todateiso8601) == .created_at))
