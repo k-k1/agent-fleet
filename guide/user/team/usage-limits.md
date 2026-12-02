@@ -61,6 +61,23 @@ Someone who publishes nothing to you cannot be told apart from someone whose val
 Which agents are collected, and what, is in the tab's "**What is collected**" and in [Limits and defaults](../../ref/limits.md#the-limit-board-what-it-collects-and-how-it-reads).
 Any agent not in that table reads "Unknown".
 
+## See how your own limits moved over time
+
+"**Subscription limits**" in Settings → Usage draws, for Claude, Codex, Muse and Antigravity, how much of each window you
+had left, with one line per provider account. Open it from the chip's "Limit history" link. Only you see it: it is not part
+of the board, a share or an export.
+
+- A level is a stretch with one observed value, and a dotted step joins two readings of one window (nothing was observed in
+  between). A line breaks at a window's reset and a mark shows it. A hatched stretch is a time the board was off
+- Sign in with another provider account and it gets its own line. The current account is marked. A line is named by the
+  nickname you set ("Rename"), else a masked account name from your workspace (for example `k1***@example.com`), else
+  "Account 1", "Account 2" in the order they first appeared. A workspace that has been recreated starts new lines
+- The masked names are read from your workspace while it runs and remembered on this device. Signing out forgets them
+- The dashed lines are a forecast for the window that is open now: the average pace, and the pace of the last hour when
+  there is enough of it. It says when the quota may run out, or "used up". It is an estimate. It disappears once the
+  newest reading is over an hour old or the window has reset
+- When a tenant administrator turns the limit board off, the history is hidden and collection stops
+
 ## When it goes wrong
 
 ### The values stay old

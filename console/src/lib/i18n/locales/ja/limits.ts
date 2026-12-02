@@ -81,4 +81,33 @@ export const limits = {
     "オンでも各メンバーは自分で公開を選ぶまで非公開です。オフにすると値を集めるのをやめ、ボードは空になります。この画面から管理者がメンバーの値を見ることはできません。",
   "limits.tenant_pooling":
     "Agent Fleet は上限をまとめて使うことはしません。資格情報を移さず、別のメンバーのアカウントで作業を動かさず、残量で作業を振り分けず、残量でメンバーを並べません。メンバーが持つ契約で何が許されるかはテナントの判断です。",
+  "limits.history.title": "サブスクリプションの利用枠",
+  "limits.history.intro":
+    "各サブスクリプションの枠が時間とともにどれだけ残っていたかを、プロバイダのアカウントごとの線で示します。見られるのはあなただけで、ボード・共有・エクスポートには含まれず、テナントがボードをオフにすると表示は消えます。",
+  "limits.history.kind": "エージェント",
+  "limits.history.loading": "利用枠の履歴を読み込み中…",
+  "limits.history.failed": "利用枠の履歴を読み込めませんでした。",
+  "limits.history.off": "このテナントでは利用枠ボードがオフのため、履歴は表示されません。",
+  "limits.history.empty": "このエージェントの観測はまだありません。利用量の読み取りが届くと線が現れます。",
+  "limits.history.truncated": "長い履歴は新しい部分だけを表示しています。",
+  "limits.history.remaining": "残り",
+  "limits.history.account_n": "アカウント {n}",
+  "limits.history.current": "現在",
+  "limits.history.rename": "名前を付ける",
+  "limits.history.rename_label": "このアカウントの呼び名",
+  "limits.history.rename_placeholder": "例: 仕事",
+  "limits.history.nick_reset": "既定の名前に戻す",
+  "limits.history.nick_failed": "呼び名を保存できませんでした。",
+  "limits.history.reset_mark": "枠のリセット",
+  "limits.history.reset_approx": "枠のリセット（おおよそ）",
+  "limits.history.gap": "ボードがオフだった期間",
+  "limits.history.forecast_note":
+    "破線は最新の読み取りからリセットまでの予測です。枠全体の平均ペースと、十分なデータがあれば直近 1 時間のペースを引いています。見込みであって約束ではありません。",
+  "limits.history.exhausted": "使い切り（{time} に確認）",
+  "limits.history.runout_between": "{from} から {to} の間に尽きる見込み",
+  "limits.history.runout_from": "{from} 以降に尽きる見込み",
+  "limits.history.no_runout": "リセットまでに尽きる見込みはありません",
+  "limits.history.link": "利用枠の履歴",
+  "limits.history.names_note":
+    "アカウント名はワークスペースから取得し、マスクして表示します。ワークスペースの起動中に表示され、直近の名前はこの端末に記憶します。",
 };

@@ -505,6 +505,7 @@ func membershipCascade(membershipID string) []struct {
 		{`DELETE FROM limit_publication WHERE membership_id=?`, id},
 		{`DELETE FROM limit_observation WHERE membership_id=?`, id},
 		{`DELETE FROM limit_epoch WHERE membership_id=?`, id},
+		{`DELETE FROM limit_series_label WHERE membership_id=?`, id},
 		{`DELETE FROM limit_session_state WHERE membership_id=?`, id},
 		// A share has two ends: one of them going away ends the share, however alive
 		// the other one is.

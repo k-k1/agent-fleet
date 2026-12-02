@@ -1062,3 +1062,72 @@ func TestLimitHistoryReadBoundsAreNormalised(t *testing.T) {
 		}
 	})
 }
+
+func TestLimitSeriesLabelStore(t *testing.T) {
+	limitBoardStores(t, func(t *testing.T, st *SQL) {
+		ctx := context.Background()
+		tn, ms := limitMembers(t, st, "a", "b")
+		a, b := ms[0].ID, ms[1].ID
+		key := LimitSeriesKey("claude", "0123456789abcdef")
+		if ok, err := st.PutLimitSeriesLabel(ctx, a, "claude", key, "work", "2026-12-02T00:00:00Z"); !ok || err != nil {
+			t.Fatalf("put = %v, %v", ok, err)
+		}
+		if ok, err := st.PutLimitSeriesLabel(ctx, a, "claude", key, "renamed", "2026-12-02T00:01:00Z"); !ok || err != nil {
+			t.Fatalf("rename = %v, %v", ok, err)
+		}
+		if _, err := st.PutLimitSeriesLabel(ctx, b, "claude", key, "bobs", "2026-12-02T00:02:00Z"); err != nil {
+			t.Fatal(err)
+		}
+		if m, _ := st.ListLimitSeriesLabels(ctx, a, "claude"); len(m) != 1 || m[key] != "renamed" {
+			t.Fatalf("a's labels = %v", m)
+		}
+		if m, _ := st.ListLimitSeriesLabels(ctx, a, "codex"); len(m) != 0 {
+			t.Fatalf("another kind: %v", m)
+		}
+		// With the board off nothing is written or removed.
+		if err := st.SetLimitBoardEnabled(ctx, tn.ID, false, "2026-12-02T00:03:00Z"); err != nil {
+			t.Fatal(err)
+		}
+		if ok, _ := st.PutLimitSeriesLabel(ctx, a, "claude", key, "off", "2026-12-02T00:04:00Z"); ok {
+			t.Fatal("a label was written with the board off")
+		}
+		if ok, _ := st.DeleteLimitSeriesLabel(ctx, a, "claude", key); ok {
+			t.Fatal("a label was removed with the board off")
+		}
+		if m, _ := st.ListLimitSeriesLabels(ctx, a, "claude"); m[key] != "renamed" {
+			t.Fatalf("labels changed with the board off: %v", m)
+		}
+		if err := st.SetLimitBoardEnabled(ctx, tn.ID, true, "2026-12-02T00:05:00Z"); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := st.DeleteLimitSeriesLabel(ctx, a, "claude", key); !ok || err != nil {
+			t.Fatalf("delete = %v, %v", ok, err)
+		}
+		// A membership that is gone writes nothing and leaves no row.
+		if err := st.DeleteMembership(ctx, b); err != nil {
+			t.Fatal(err)
+		}
+		if ok, _ := st.PutLimitSeriesLabel(ctx, b, "claude", key, "x", "2026-12-02T00:06:00Z"); ok {
+			t.Fatal("a label was written for a deleted membership")
+		}
+		if c := countRows(t, st, "limit_series_label"); c != 0 {
+			t.Fatalf("%d label rows left, want 0", c)
+		}
+	})
+}
+
+func TestLimitPeriodFollowsTheSwitch(t *testing.T) {
+	limitBoardStores(t, func(t *testing.T, st *SQL) {
+		ctx := context.Background()
+		tn, _ := limitMembers(t, st, "a")
+		p0, err := st.LimitPeriod(ctx, tn.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = st.SetLimitBoardEnabled(ctx, tn.ID, false, "2026-12-02T00:00:00Z")
+		_ = st.SetLimitBoardEnabled(ctx, tn.ID, true, "2026-12-02T00:01:00Z")
+		if p1, _ := st.LimitPeriod(ctx, tn.ID); p1 <= p0 {
+			t.Fatalf("period %d then %d, want it to grow after off and on", p0, p1)
+		}
+	})
+}

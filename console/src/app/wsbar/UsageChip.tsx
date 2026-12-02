@@ -7,7 +7,7 @@ import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { tCount, useT } from "../../lib/i18n/index.ts";
 import { useUsageResetNotify } from "../usageResetNotify.ts";
 import { pickNearCap } from "../usageNearCap.ts";
-import { agoText, expiryText, resetChipText, untilText, UsageBreakdownLink, UsageRow, type UsageWindow, useUsage, whenText } from "./usageCommon.tsx";
+import { agoText, expiryText, resetChipText, untilText, UsageBreakdownLink, LimitHistoryLink, UsageRow, type UsageWindow, useUsage, whenText } from "./usageCommon.tsx";
 import { placeChip, UsageChipPlace, useChipSlot } from "./usageFold.tsx";
 import { type UsageSource } from "./usageSources.ts";
 
@@ -146,6 +146,7 @@ export function UsageChip({ src, tenant }: { src: UsageSource; tenant: string | 
           {!unavailable && src.noteKey && <div className="wu-note muted">{tr(src.noteKey)}</div>}
           <UsageChipPlace kind={src.kind} />
           <UsageBreakdownLink onNavigate={() => setOpen(false)} />
+          <LimitHistoryLink kind={src.kind} onNavigate={() => setOpen(false)} />
           {src.manageURL && (
             <a className="wu-manage" href={src.manageURL} target="_blank" rel="noopener">
               <Icon name="link-external" /> {tr("wsbar.usage.open_page")}

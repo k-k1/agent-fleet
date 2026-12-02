@@ -69,6 +69,13 @@ type LimitBoardStore interface {
 	// ListLimitHistory returns the runs of one (membership, kind) that overlap [from, to], oldest
 	// first per series. See LimitHistoryQuery for the caps.
 	ListLimitHistory(ctx context.Context, q LimitHistoryQuery) (LimitHistory, error)
+	// LimitPeriod is the tenant's collection period, which grows with every off to on switch.
+	LimitPeriod(ctx context.Context, tenantID string) (int, error)
+	// Put/DeleteLimitSeriesLabel write a member's nickname for one account line, only while the
+	// board is on (ok=false: off, or the membership is gone). The key is LimitSeriesKey.
+	PutLimitSeriesLabel(ctx context.Context, membershipID, kind, key, nickname, at string) (ok bool, err error)
+	DeleteLimitSeriesLabel(ctx context.Context, membershipID, kind, key string) (ok bool, err error)
+	ListLimitSeriesLabels(ctx context.Context, membershipID, kind string) (map[string]string, error)
 	// ListMembersByTenantPage is the board's roster: active members ordered by user key,
 	// starting after the given key, at most limit rows.
 	ListMembersByTenantPage(ctx context.Context, tenantID, afterUserKey string, limit int) ([]MemberInfo, error)

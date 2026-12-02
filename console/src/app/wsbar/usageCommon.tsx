@@ -3,6 +3,7 @@ import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { fmtDateTime, TIME_HM, zonedDayKey } from "../../lib/intl.ts";
 import { t, tCount, useT } from "../../lib/i18n/index.ts";
+import { isHistoryKind } from "../../features/limits/limitHistory.ts";
 import { useSettingsUI } from "../../features/settings/store.ts";
 import { refreshUsage, subscribeUsage } from "./usageAll.ts";
 import { recordUsageReading } from "./usageReadings.ts";
@@ -120,6 +121,25 @@ export function UsageBreakdownLink({ onNavigate }: { onNavigate: () => void }) {
       }}
     >
       <Icon name="graph" /> {tr("wsbar.usage.breakdown")}
+    </Button>
+  );
+}
+
+// LimitHistoryLink: from a usage chip to Settings > Usage > Subscription limits for the same agent
+// (ADR 0148 decision 4). Only the kinds the history charts get one; the Agent kind picks the panels.
+export function LimitHistoryLink({ kind, onNavigate }: { kind: string; onNavigate: () => void }) {
+  const tr = useT();
+  const openSettings = useSettingsUI((s) => s.openSettings);
+  if (!isHistoryKind(kind)) return null;
+  return (
+    <Button
+      className="wu-manage"
+      onClick={() => {
+        onNavigate();
+        openSettings("usage", { target: "limit-history:" + kind });
+      }}
+    >
+      <Icon name="graph" /> {tr("limits.history.link")}
     </Button>
   );
 }

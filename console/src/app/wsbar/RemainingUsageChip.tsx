@@ -7,7 +7,7 @@ import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { pickNearCap } from "../usageNearCap.ts";
 import { useUsageResetNotify } from "../usageResetNotify.ts";
-import { agoText, resetChipText, untilText, UsageBreakdownLink, UsageRow, useUsage, whenText } from "./usageCommon.tsx";
+import { agoText, resetChipText, untilText, UsageBreakdownLink, LimitHistoryLink, UsageRow, useUsage, whenText } from "./usageCommon.tsx";
 import { placeChip, UsageChipPlace, useChipSlot } from "./usageFold.tsx";
 import { AGY_USAGE, COPILOT_USAGE, type RemainingSource } from "./usageSources.ts";
 
@@ -127,6 +127,7 @@ export function RemainingUsageChip({ src, tenant }: { src: RemainingSource; tena
           </div>
           <UsageChipPlace kind={src.kind} />
           <UsageBreakdownLink onNavigate={() => setOpen(false)} />
+          <LimitHistoryLink kind={src.kind} onNavigate={() => setOpen(false)} />
           {/* Manage link on its own row (same as the generic UsageChip) — cramming it into
               wu-foot alongside the fetched-at line and refresh broke the layout. */}
           {src.manageURL && (
