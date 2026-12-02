@@ -57,6 +57,11 @@ func readLimitTail(sid string) limitTail {
 		// as they always did. A wrap-up never does, its note would be far outside a turn's reach.
 		if line, ok := lastLineWhere(p, func(l []byte) bool { _, ok := terminalRecord(l); return ok }); ok {
 			lt, _ := limitTailFrom([][]byte{line}) // one record carries no note: never a wrap-up
+			// The window after that record may still hold the session going on (a consumed input,
+			// a blocked Stop): the end is then no finished turn.
+			if turnGoesOnAfter(lines, -1) {
+				lt.cleanEnd = time.Time{}
+			}
 			return lt
 		}
 	}

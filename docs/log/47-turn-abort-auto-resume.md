@@ -1143,7 +1143,7 @@ claude と違って文章を読み解く必要は無い。codex は rollout に�
   再開を送る。
 - **判定**（`claude/wrapup.go`）: 転写末尾の窓（`tailLines`）を 1 回だけ読み、API エラー・wrap-up・
   「最新の実記録が正常な `end_turn`」を同じ行から決める（`readLimitTail`。窓に実記録が無いときだけ、
-  従来どおりファイル全体へ広げる。wrap-up は広げない）。最新の実記録が API エラーでない `end_turn` の
+  従来どおりファイル全体へ広げる。wrap-up は広げない。広げたときも窓の中の継続の証拠は見る）。最新の実記録が API エラーでない `end_turn` の
   assistant で、その後に消費されたキュー入力（`queued_command`）も Stop のブロック証拠
   （`hook_blocking_error` の attachment か "Stop hook feedback:" の行、どちらか単独でも）も無く、
   そのターンを遡って `wrap_up` が次のどれよりも先に見つかるときだけ true: 前のターンの終わり

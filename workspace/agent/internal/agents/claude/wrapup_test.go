@@ -2,6 +2,7 @@ package claude
 
 import (
 	"os"
+	"strings"
 	"path/filepath"
 	"testing"
 	"time"
@@ -311,5 +312,37 @@ func TestReadLimitTailAbort(t *testing.T) {
 	write(pad...)
 	if lt := readLimitTail(sid); !lt.atLimit {
 		t.Fatalf("abort behind a full window of bookkeeping: %+v", lt)
+	}
+}
+
+// An end_turn pushed out of the tail window by bookkeeping, with the session going on after it
+// inside the window: no finished turn since, so a booking is not cancelled.
+func TestRanTurnSinceKeepsContinuationBehindAFullWindow(t *testing.T) {
+	m, _, write := wrapUpHome(t, "swrapupwide")
+	tr := agentImpl{}.UsageLimitTraits()
+	episode, _ := time.Parse(time.RFC3339, "2026-12-02T13:25:34Z")
+	filler := `{"type":"custom-title","customTitle":"` + strings.Repeat("x", 200) + `"}`
+	for _, tc := range []struct {
+		name string
+		then string
+		want bool
+	}{
+		{"nothing after", "", true},
+		{"queued input", wuQueued, false},
+		{"blocked Stop, attachment only", wuBlockErr, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := []string{wuPrompt, wuEnd}
+			for i := 0; i < 4000; i++ {
+				lines = append(lines, filler)
+			}
+			if tc.then != "" {
+				lines = append(lines, tc.then)
+			}
+			write(lines...)
+			if got := tr.RanTurnSince(m, episode); got != tc.want {
+				t.Fatalf("RanTurnSince = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
