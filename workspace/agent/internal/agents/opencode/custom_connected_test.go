@@ -222,18 +222,26 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 			// hook stands in for it and signals when it ran, so the shared refreshOAuthAsync is not
 			// swapped: a reading from anywhere else (the policy view asks for one when the cached
 			// account is stale) cannot reach the signal, however long the test is paused. The cache
-			// is still made current, so the policy view does not start real readings meanwhile.
+			// is still made current, so the policy view does not start real readings meanwhile; one
+			// that starts anyway (the test was paused past oauthStatusTTL) is waited out at cleanup,
+			// before the fake daemon's hooks are put back under it.
 			oauthMu.Lock()
 			oauthAt = time.Now()
 			oauthMu.Unlock()
 			t.Cleanup(invalidateOAuthStatus)
+			t.Cleanup(func() {
+				for i := 0; i < 500 && oauthRefreshing.Load(); i++ {
+					time.Sleep(10 * time.Millisecond)
+				}
+			})
 			refreshed := make(chan struct{}, 1)
 
 			s := &Supervisor{firstReading: func() { refreshed <- struct{}{} }}
 			t.Cleanup(s.Shutdown)
 			addr, _, err := s.Ensure()
-			// Whenever Ensure published, the reading goroutine was started before it returned and the
-			// signal below is its completion: nothing of it is still running once the test ends.
+			// Whenever Ensure published, the reading goroutine was started before it returned. The
+			// signal is sent by the hook itself and the hook touches no shared state, so receiving it
+			// means the goroutine reached the hook; nothing of it outlives the test.
 			awaitReading := func() bool {
 				select {
 				case <-refreshed:
@@ -249,8 +257,15 @@ func TestCustomOnlyServeStartedBeforeOffIsNotPublished(t *testing.T) {
 				if s.Running() {
 					t.Error("a serve pinned to the custom endpoint was published after off was saved")
 				}
+				// Published (a regression): the reading is on its way, wait for it. Not published: it
+				// must not have fired, and a signal already delivered is caught without waiting.
 				if err == nil && awaitReading() {
 					t.Error("the post-publish account reading ran for a serve that was not published")
+				}
+				select {
+				case <-refreshed:
+					t.Error("the post-publish account reading ran for a serve that was not published")
+				default:
 				}
 				return
 			}
