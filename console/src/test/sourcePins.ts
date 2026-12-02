@@ -7,6 +7,9 @@
 // A `/` starts a regex literal when the token before it cannot end an expression (a heuristic,
 // not a full parser): that keeps a quote inside a regex from opening a string.
 
+// `typescript-ast` is the alias of typescript@6 that still ships the compiler API (see siblingKeys.test.ts).
+import ts from "typescript-ast";
+
 interface Token {
   k: "id" | "p" | "s" | "t" | "n";
   v: string;
@@ -131,11 +134,44 @@ const CLIENT = /core\/api\/client(?:\.ts)?$/;
 const RAW_NAMES = new Set(["api", "apiJSON"]);
 
 /**
+ * True when the parser finds a dynamic `import("…client")` call anywhere, including the operand of
+ * `typeof` (`typeof import(…)` in an expression loads the module; in a type position the same text
+ * is an import type, a different node, and loads nothing). The lexer cannot tell the two apart.
+ * Parsed per the file name's extension; with no name, as both TS and TSX, because `<T>x` is an assertion in one and a JSX tag in the other;
+ * only an error-free parse is searched.
+ */
+function loadsByDynamicImport(src: string, fileName?: string): boolean {
+  const unwrap = (e: ts.Expression): ts.Expression => (ts.isParenthesizedExpression(e) ? unwrap(e.expression) : e);
+  // The extension, when known, picks the grammar: `.tsx` text such as `<code>…</code>; // note`
+  // parses cleanly as TS too (a regex and a division), so the diagnostics cannot tell them apart.
+  const kinds = fileName && /\.tsx$/.test(fileName) ? [ts.ScriptKind.TSX] : fileName && /\.ts$/.test(fileName) ? [ts.ScriptKind.TS] : [ts.ScriptKind.TS, ts.ScriptKind.TSX];
+  const parses = kinds.map((kind) => ts.createSourceFile("pin.ts", src, ts.ScriptTarget.Latest, true, kind));
+  // A parse that hit a syntax error recovers into a misleading tree (JSX text read as code, or the
+  // reverse), so trust the error-free ones; when neither is clean, search both.
+  const clean = parses.filter((sf) => (sf as unknown as { parseDiagnostics: unknown[] }).parseDiagnostics.length === 0);
+  for (const sf of clean.length > 0 ? clean : parses) {
+    let found = false;
+    const visit = (node: ts.Node): void => {
+      if (found) return;
+      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword && node.arguments[0]) {
+        const arg = unwrap(node.arguments[0]);
+        if (ts.isStringLiteralLike(arg) && CLIENT.test(arg.text)) found = true;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    if (found) return true;
+  }
+  return false;
+}
+
+/**
  * True when the source reaches the raw client's `api` / `apiJSON` by a static import or re-export
  * (named, aliased or namespace) or a dynamic `import()` / `require()`. Type-only imports do not
  * count; module specifiers inside strings, templates and comments are not code.
  */
-export function importsRawClient(src: string): boolean {
+export function importsRawClient(src: string, fileName?: string): boolean {
+  if (loadsByDynamicImport(src, fileName)) return true;
   const t = lex(src).tokens;
   const isP = (x: Token | undefined, v: string) => x?.k === "p" && x.v === v;
   const isId = (x: Token | undefined, v: string) => x?.k === "id" && x.v === v;
@@ -145,8 +181,9 @@ export function importsRawClient(src: string): boolean {
     if (head.k !== "id") continue;
 
     if (head.v === "require" || head.v === "import") {
-      // `typeof import("…")` is a type reference (`typeof require(…)` still loads) and `obj.require(…)` is someone else's method:
-      // neither loads the module.
+      // `typeof import("…")` is read as a type reference here (`typeof require(…)` still loads; a
+      // value-position one is caught by loadsByDynamicImport) and `obj.require(…)` is someone
+      // else's method: neither loads the module.
       const notLoad = isP(t[i - 1], ".") || (head.v === "import" && isId(t[i - 1], "typeof"));
       if (!notLoad && isP(t[i + 1], "(") && t[i + 2]?.k === "s" && CLIENT.test(t[i + 2].v)) return true;
     }

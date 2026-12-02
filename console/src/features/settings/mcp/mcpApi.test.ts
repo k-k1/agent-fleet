@@ -76,7 +76,7 @@ describe("mcp typed API layer: source pins", () => {
     const files = readdirSync(dir).filter((f) => /\.tsx?$/.test(f) && !/\.test\./.test(f) && f !== "mcpApi.ts" && f !== "mcpOAuthApi.ts");
     expect(files.length).toBeGreaterThan(8);
     const offenders = files.filter((f) =>
-      importsRawClient(read(f)),
+      importsRawClient(read(f), f),
     );
     expect(offenders).toEqual([]);
   });
