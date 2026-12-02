@@ -87,24 +87,26 @@ func (agentImpl) TerminalTraits() agents.TerminalTraits {
 func (agentImpl) ConnectionStatus(agents.StatusInputs) map[string]any { return Status() }
 
 // UsageLimitTraits is agents.UsageLimiter: the pane's /rate-limit-options menu, the transcript
-// tail's usage-limit abort (UsageLimitAbort) and its reset instant (ResetAt).
+// tail's usage-limit abort or a turn claude wrapped up at the limit (readLimitTail), and the
+// reset instant of either.
+//
+// ListProbe is on because AtLimit is one read of the transcript's tail window: a queue run whose
+// turn claude wrapped up ends with an ordinary Stop, and without the probe it reads idle, and can
+// be closed as finished, until the sweep opens the episode up to a minute later.
 func (agentImpl) UsageLimitTraits() agents.UsageLimitTraits {
 	return agents.UsageLimitTraits{
 		NativeResume: true,
+		ListProbe:    true,
 		PaneMenu:     func(name string) bool { return tmuxx.ReadPane(name).RateLimitMenu },
 		AtLimit: func(m session.Meta) (agents.LimitKind, bool) {
-			sid := session.UUID(m.Dir, m.Name)
-			a, kind, atLimit := UsageLimitAbort(sid)
+			lt := readLimitTail(session.UUID(m.Dir, m.Name))
+			a, kind, atLimit := lt.abort, lt.kind, lt.atLimit
 			if atLimit && apiAccountCredit(m, a.Msg) {
 				return "", false
 			}
-			if !atLimit {
-				// A turn claude wrapped up itself at the limit ends without an API error, so the
-				// abort above cannot see it (wrapup.go). It is the account's 5-hour / weekly
-				// window, which waiting clears.
-				if w, ok := WrapUpStop(sid); ok {
-					a, kind, atLimit = Abort{At: w.At}, LimitWindow, true
-				}
+			if lt.wrapped {
+				// The account's 5-hour or weekly window, which waiting clears.
+				a, kind, atLimit = Abort{At: lt.wrap.At}, LimitWindow, true
 			}
 			// A limit recorded before the session switched routes belongs to the route it left;
 			// until a turn on the new one ends, the transcript tail still shows it, and reading it
@@ -118,19 +120,25 @@ func (agentImpl) UsageLimitTraits() agents.UsageLimitTraits {
 		},
 		ResetAt: func(m session.Meta, menu bool, now time.Time) (time.Time, string, bool) {
 			sid := session.UUID(m.Dir, m.Name)
-			if _, _, aborted := UsageLimitAbort(sid); !aborted {
-				// The wrap-up shape has no banner; its instant comes from the captured windows,
-				// which is the right material here because the grace window is the account's.
-				if w, ok := WrapUpStop(sid); ok {
-					return WrapUpResetAt(w, now)
-				}
+			lt := readLimitTail(sid)
+			if lt.wrapped {
+				// No banner in this shape; the captured windows decide, which is the right material
+				// because the grace window is the account's, not a model's.
+				return WrapUpResetAt(sid, lt.wrap, now)
 			}
-			at, source, ok := ResetAt(sid, now)
+			at, source, ok := resetAtFrom(lt.abort, now)
 			return at, source, bannerGated(source, ok, menu)
 		},
 		LiftedEarly: LiftedEarly,
 		RanTurnSince: func(m session.Meta, at time.Time) bool {
-			return RanTurnSince(session.UUID(m.Dir, m.Name), at)
+			sid := session.UUID(m.Dir, m.Name)
+			// The end_turn of a wrapped-up turn is the stop itself, not work done after it: an
+			// episode opened in the same second as that record would otherwise read it as a turn
+			// run since, cancel its booking and refuse the resume.
+			if readLimitTail(sid).wrapped {
+				return false
+			}
+			return RanTurnSince(sid, at)
 		},
 	}
 }

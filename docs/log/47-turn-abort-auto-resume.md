@@ -1132,22 +1132,32 @@ claude と違って文章を読み解く必要は無い。codex は rollout に�
 ## 4-15 claude 自身が上限で畳んだターン（2026-12-02 追記、#5691）
 
 - **形**: claude 2.1.334 は上限に達しても API エラーで切らず、ターンの途中に meta の user 記録
-  （`isMeta:true`・`usageLimitNote`）を差し込み、モデルに切り上げさせる。`wrap_up` は上限到達後の
-  猶予枠（"[Usage limit reached; a short grace allowance remains …]"）、`near_limit` は 5 時間枠が
-  claude 側のしきい値（Pro 95% / Max 5x 99% / Max 20x 99.75%、サーバのフラグで有効）を越えたとき
-  （"[Usage limit approaching. Checkpoint now: …]"）。ターンは `stop_reason:"end_turn"` で普通に
-  終わり、`isApiErrorMessage` もメニューも出ないので、`UsageLimitAbort` も `PaneMenu` も見えず
-  エピソードが開かなかった（実測: キュー実行 #5682 が "Held" で止まり、予約 0、手で再開）。
-  利用できるようになると次のプロンプトに `usageLimitNote:"release"` が付く。claude 側にこれを
-  止める設定は無い。
-- **判定**（`claude/wrapup.go` `WrapUpStop`）: 転写末尾の窓（`tailLines`、全体は読まない）で、最新の
-  実記録が API エラーでない `end_turn` の assistant、かつそのターンを遡って prompt / `release` より
-  先に `wrap_up` / `near_limit` が見つかるときだけ true。走行中・API エラー終わり・後続の prompt は
-  false。`AtLimit` は `UsageLimitAbort` が偽のときだけこれを見て、窓（`LimitWindow`）として返す。
-- **再開時刻**（`WrapUpResetAt`）: 注記は窓を名指ししないので statusline 捕捉で決める。ターン終了より
-  後にリセットする窓のうち 95% 以上（`captureFullPct`）のものから**いちばん早い**リセット（codex と
-  同じ理由: 早すぎは一度 API エラーで止まってバナーから予約し直す、遅すぎは数日寝かせる）。
-  満杯の窓が無ければ予約しない。Source は `wrapup+capture:5h` / `:weekly` で、§4-14 の早期解除も効く。
-  §4-5-3 の「捕捉で時刻を決めない」はモデル別上限の話で、猶予枠はアカウントの 5h / 週次の窓なので
-  当てはまらない。
+  （`isMeta:true`・`usageLimitNote:"wrap_up"`、"[Usage limit reached; a short grace allowance remains …]"）
+  を差し込み、猶予枠の中でモデルに切り上げさせる。ターンは `stop_reason:"end_turn"` で普通に終わり、
+  `isApiErrorMessage` もメニューも出ないので、エピソードが開かなかった（実測: キュー実行 #5682 が
+  "Held" で止まり、予約 0、手で再開）。利用できるようになると次のプロンプトに
+  `usageLimitNote:"release"` が付く。claude 側にこれを止める設定は無い。
+- **`near_limit` は上限扱いにしない**: 5 時間枠が 95%〜99.75%（プランによる）で出る
+  "[Usage limit approaching. Checkpoint now: …]" は残量があるうちの警告で、その後に仕事を終えたターンと
+  途中で止めたターンを転写から見分けられない。上限扱いにすると、終わったキュー実行を保留し、要らない
+  再開を送る。
+- **判定**（`claude/wrapup.go`）: 転写末尾の窓（`tailLines`）を 1 回だけ読み、API エラーの判定と同じ行から
+  決める（`readLimitTail`。窓に実記録が無いときだけ、従来どおり API エラーの判定はファイル全体へ広げる）。
+  最新の実記録が API エラーでない `end_turn` の assistant で、そのターンを遡って `wrap_up` が、次のどれよりも
+  先に見つかるときだけ true: 前のターンの終わり（`end_turn` / Stop の `stop_hook_summary`）、利用者の入力
+  （文字の無い画像だけの入力も含む）、別セッションからのメッセージ（`origin.kind:"peer"`、meta でも）、
+  消費されたキュー入力（`attachment` の `queued_command`）、`release`。
+- **`RanTurnSince`**: 畳んだターンの `end_turn` は停止そのもので、その後に走ったターンではない。エピソードの
+  `At` は秒に切り詰めるので、同じ秒に検知すると後と読み、予約を取り消して再開を 409 で拒否していた。
+  末尾が wrap-up の間は false。
+- **再開時刻**（`WrapUpResetAt`）: 注記は窓を名指ししないので statusline 捕捉で決める。停止より後に
+  リセットする窓のうち 95% 以上（`captureFullPct`）のものから**いちばん早い**リセット（codex と同じ理由:
+  早すぎた場合は一度 API エラーで止まり、バナーから予約し直す。遅すぎると数日寝かせる）。窓の種別は
+  同じ捕捉から返す（`wrapup+capture:5h` / `:weekly`。§4-14 の早期解除が追える）。今の
+  アカウントが停止より後にサインインしたもの・アカウント不明なら予約しない（捕捉は 1 ファイルで
+  アカウントを名指ししない）。過ぎたリセットは同じ停止に 1 回だけ答える（届かなかった再開を数分ごとに
+  作り直さない。メモリ上だけなので再起動で最大 1 回増える）。§4-5-3 の「捕捉で時刻を決めない」はモデル別
+  上限の話で、猶予枠はアカウントの 5h / 週次の窓なので当てはまらない。
+- **キュー**: claude の `ListProbe` を立てた。畳んだターンは普通の Stop で終わるので、巡回がエピソードを
+  開くまでの最大 1 分、キュー実行が idle と読まれて完了扱いになり得た。
 - 実機の確認は本物の上限が要る。
