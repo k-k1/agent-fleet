@@ -137,9 +137,6 @@ func (agentImpl) UsageLimitTraits() agents.UsageLimitTraits {
 			lt := readLimitTail(session.UUID(m.Dir, m.Name))
 			return !lt.wrapped && lt.cleanEnd.After(at)
 		},
-		StopID: func(m session.Meta) string {
-			return readLimitTail(session.UUID(m.Dir, m.Name)).stopID()
-		},
 	}
 }
 

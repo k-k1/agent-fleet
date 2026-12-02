@@ -119,10 +119,6 @@ type rateLimitState struct {
 	// the SAME file write as the new ScheduleID, so a crash or a failed cancel can never forget
 	// the old booking; settleMovedFrom retires it.
 	MovedFrom string `json:"movedFrom,omitempty"`
-	// Stop is the kind's StopID for the stop that opened this episode ("" when it has none).
-	// StopSpent marks that a booking for it existed and has been spent (settleSpentStop).
-	Stop      string `json:"stop,omitempty"`
-	StopSpent bool   `json:"stopSpent,omitempty"`
 }
 
 var RateLimitStates = fstore.JSON[rateLimitState](paths.AgentStateDir, "session-rate-limit", ".json")
@@ -377,11 +373,6 @@ func usageLimitResetAt(m session.Meta, st rateLimitState, now time.Time) (time.T
 // is: true = the pane is pinned on the /rate-limit-options menu, false = the transcript tail
 // is a turn cut off by the limit (no menu, and the session can accept input).
 func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu bool, kind agents.LimitKind) {
-	stop := usageLimitStopID(m)
-	if stop != "" && st.Stop == stop && (st.ScheduleID != "" || st.StopSpent) && (episodeStale(st, now) || episodeSpent(st, now)) {
-		settleSpentStop(m, st)
-		return
-	}
 	if episodeStale(st, now) || episodeSpent(st, now) {
 		// The previous episode is over - treat this as a new limit. Its once-schedule has
 		// already fired (or is past saving); leaving the row behind would pile dead entries up
@@ -393,7 +384,6 @@ func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu b
 	}
 	if st.At == "" {
 		st.At = now.Format(time.RFC3339)
-		st.Stop = stop
 		switch {
 		case onMenu:
 			log.Printf("rate-limit: %s is stopped on the usage-limit menu", m.Name)
@@ -445,34 +435,6 @@ func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu b
 		}
 	}
 	_ = RateLimitStates.Write(m.Name, st)
-}
-
-// usageLimitStopID is the kind's StopID for the session, "" when it has none.
-func usageLimitStopID(m session.Meta) string {
-	if tr, ok := usageLimitTraits(m); ok && tr.StopID != nil {
-		return tr.StopID(m)
-	}
-	return ""
-}
-
-// settleSpentStop keeps an episode whose booking has fired, or that aged out holding one, while
-// the session still shows the stop that opened it: the resume did not land. Its spent
-// once-schedule is deleted, but no new episode, notice or booking is made for the same stop
-// (StopSpent keeps this branch taking every later sweep). A new stop, or the session moving on,
-// ends it. An episode that never got a booking is not settled here: it opens a new one and books
-// as before, so a CP that refused every try is still retried.
-func settleSpentStop(m session.Meta, st rateLimitState) {
-	if st.ScheduleID != "" {
-		if cancelRateLimitSchedule(m.Name, st.ScheduleID) != nil {
-			return // keep the id so the next sweep tries again
-		}
-		log.Printf("rate-limit: the resume booked for %s did not move it off the same stop; not booking again", m.Name)
-		st.ScheduleID, st.FiredDuringMove = "", ""
-	}
-	if !st.StopSpent {
-		st.StopSpent = true
-		_ = RateLimitStates.Write(m.Name, st)
-	}
 }
 
 // notifyRateLimitReached records the attention event once per episode. PutOnce's marker

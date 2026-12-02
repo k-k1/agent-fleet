@@ -61,6 +61,9 @@ func TestWrapUpFrom(t *testing.T) {
 		{"a queued prompt consumed after the stop, no reply yet", []string{wuPrompt, wuGrace, wuEnd, wuQueued}, false},
 		{"a Stop hook blocked the first end and the turn went on", []string{wuPrompt, wuGrace, wuToolUse, wuToolResult, wuNextEnd, wuBlockErr, wuBlockFb, wuSummary, wuToolUse, wuToolResult, wuEnd, wuSummary}, true},
 		{"the final Stop is blocked, the turn goes on", []string{wuPrompt, wuGrace, wuEnd, wuBlockErr, wuBlockFb, wuSummary}, false},
+		{"the final Stop is blocked, error attachment only", []string{wuPrompt, wuGrace, wuEnd, wuBlockErr, wuSummary}, false},
+		{"the final Stop is blocked, feedback line only", []string{wuPrompt, wuGrace, wuEnd, wuBlockFb, wuSummary}, false},
+		{"an earlier blocked Stop, error attachment only", []string{wuPrompt, wuGrace, wuToolUse, wuToolResult, wuNextEnd, wuBlockErr, wuSummary, wuToolUse, wuToolResult, wuEnd, wuSummary}, true},
 		{"an earlier turn's end bounds the walk", []string{wuGrace, wuEnd, wuToolUse, wuToolResult, wuNextEnd}, false},
 		{"an earlier Stop's summary bounds the walk", []string{wuGrace, wuToolUse, wuSummary, wuToolUse, wuToolResult, wuNextEnd}, false},
 		{"note beyond the window", []string{wuToolUse, wuToolResult, wuEnd}, false},
@@ -174,20 +177,23 @@ func TestWrapUpThroughTraits(t *testing.T) {
 		t.Fatal("RanTurnSince read the wrap-up's own end_turn as a turn after the episode")
 	}
 
-	if got, want := tr.StopID(m), "wrapup:2026-12-02T13:25:34.345Z"; got != want {
-		t.Fatalf("StopID = %q, want %q", got, want)
-	}
-
 	write(wuPrompt, wuGrace, wuEnd, wuNextPrompt, wuRelease, wuNextEnd)
 	if _, ok := tr.AtLimit(m); ok {
 		t.Fatal("AtLimit after a released prompt, want false")
 	}
-	if got := tr.StopID(m); got != "" {
-		t.Fatalf("StopID after a released prompt = %q, want none", got)
-	}
 	if !tr.RanTurnSince(m, episode) {
 		t.Fatal("RanTurnSince false for a clean turn after the episode")
 	}
+	// A queued input consumed after the stop, reply not written yet: neither the stop nor a
+	// finished turn since.
+	write(wuPrompt, wuGrace, wuEnd, wuSummary, wuQueued)
+	if _, ok := tr.AtLimit(m); ok {
+		t.Fatal("AtLimit with a queued input consumed after the stop")
+	}
+	if tr.RanTurnSince(m, episode) {
+		t.Fatal("RanTurnSince true while the next input's reply is not written")
+	}
+	write(wuPrompt, wuGrace, wuEnd, wuNextPrompt, wuRelease, wuNextEnd)
 	if tr.RanTurnSince(m, episode.Add(24*time.Hour)) {
 		t.Fatal("RanTurnSince true for a turn that ended before the episode")
 	}
@@ -220,6 +226,31 @@ func TestWrapUpResetIgnoresACaptureAfterAnAccountSwitch(t *testing.T) {
 	signIn(t, cfg, "")
 	if _, _, ok := WrapUpResetAt(stop, now); ok {
 		t.Fatal("capture used with no known account")
+	}
+}
+
+// The account switches while the capture is read, and the file holds the new account's reading:
+// it is not used for the old account's stop.
+func TestWrapUpResetIgnoresASwitchDuringTheRead(t *testing.T) {
+	wrapUpHome(t, "swrapupmid")
+	cfg := signInWrapUp(t)
+	now := time.Now()
+	stop := WrapUp{At: now.Add(-10 * time.Minute)}
+	full := capturedUsage{FiveHour: &capturedWindow{UsedPercent: 100, ResetsAt: now.Add(time.Hour).Unix()}, CapturedAt: now.Add(time.Minute).Unix()}
+	writeCapturedUsage(full)
+	orig := readWrapUpCapture
+	t.Cleanup(func() { readWrapUpCapture = orig })
+	readWrapUpCapture = func() (*capturedUsage, time.Time) {
+		signIn(t, cfg, "acct-b-longer-id")
+		return orig()
+	}
+	if _, _, ok := WrapUpResetAt(stop, now); ok {
+		t.Fatal("a capture read across an account switch was used")
+	}
+	readWrapUpCapture = orig
+	signIn(t, cfg, "acct-a")
+	if _, _, ok := WrapUpResetAt(stop, now); !ok {
+		t.Fatal("premise: the same account books")
 	}
 }
 

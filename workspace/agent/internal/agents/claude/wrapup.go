@@ -80,7 +80,7 @@ func limitTailFrom(lines [][]byte) (limitTail, bool) {
 			return lt, true
 		}
 		var lt limitTail
-		if r.Type == "assistant" && r.Message.StopReason == "end_turn" {
+		if r.Type == "assistant" && r.Message.StopReason == "end_turn" && !turnGoesOnAfter(lines, i) {
 			if ts, err := time.Parse(time.RFC3339, r.Timestamp); err == nil {
 				lt.cleanEnd = ts
 			}
@@ -91,13 +91,20 @@ func limitTailFrom(lines [][]byte) (limitTail, bool) {
 	return limitTail{}, false
 }
 
-// stopID names a wrap-up's stop for agents.UsageLimitTraits.StopID: the end_turn's instant to
-// the nanosecond the record carries. "" when the tail is no wrap-up or the record has no time.
-func (lt limitTail) stopID() string {
-	if !lt.wrapped || lt.wrap.At.IsZero() {
-		return ""
+// turnGoesOnAfter reports that a record after the end_turn at i says the session did not stop
+// there: an input claude consumed (queued_command) whose reply is not written yet, or a Stop a
+// hook blocked (its error attachment or its "Stop hook feedback:" line, either alone).
+func turnGoesOnAfter(lines [][]byte, i int) bool {
+	for _, l := range lines[i+1:] {
+		var r stopRecord
+		if json.Unmarshal(l, &r) != nil || r.IsSidechain {
+			continue
+		}
+		if (r.Type == "attachment" && r.Attachment.Type == "queued_command") || r.blocking() {
+			return true
+		}
 	}
-	return "wrapup:" + lt.wrap.At.UTC().Format(time.RFC3339Nano)
+	return false
 }
 
 // wrapUpRecord is the part of a transcript line the wrap-up verdict reads. The attachment is
@@ -131,8 +138,10 @@ func wrapUpFrom(lines [][]byte) (w WrapUp, ok, found bool) {
 			continue
 		}
 		if !ended {
-			if r.Type == "attachment" && r.Attachment.Type == "queued_command" {
-				return WrapUp{}, false, true // a new input is being consumed after the stop
+			if (r.Type == "attachment" && r.Attachment.Type == "queued_command") || r.blocking() {
+				// A new input is being consumed after the stop, or a hook blocked the Stop and
+				// the turn goes on.
+				return WrapUp{}, false, true
 			}
 			if r.Type != "user" && r.Type != "assistant" {
 				continue
@@ -245,9 +254,8 @@ const wrapUpSource = "wrapup+capture"
 // asleep for days. ok=false books nothing: no full window, or nothing that ties the capture to
 // the account that stopped.
 //
-// A pure read: whether this stop has already had its resume is the episode's to remember
-// (StopID, sessionx settleSpentStop), because only the episode knows whether a booking was made
-// and fired.
+// A pure read. A resume that did not land is booked again once the episode is spent, the same
+// as for the API-error shapes (docs/log/47 §4-13).
 func WrapUpResetAt(w WrapUp, now time.Time) (time.Time, string, bool) {
 	// The capture is one file for the config dir and names no account (as in LiftedEarly): it
 	// speaks for this stop only while the account signed in now was signed in before the stop,
@@ -260,13 +268,25 @@ func WrapUpResetAt(w WrapUp, now time.Time) (time.Time, string, bool) {
 	if !ok || st.Since.After(w.At) {
 		return time.Time{}, "", false
 	}
-	c, _ := readCapturedUsage()
+	c, _ := readWrapUpCapture()
+	// The account may have switched while the capture was read, and the file may then hold the
+	// new account's reading, observed after the old one's sign-in: use it only when the account
+	// and its epoch are unchanged across the read (the same check limits.go makes).
+	if id2 := accountID(); id2 != id {
+		return time.Time{}, "", false
+	}
+	if st2, ok := limitepoch.Lookup("claude", id, now); !ok || st2.Epoch != st.Epoch || !st2.Since.Equal(st.Since) {
+		return time.Time{}, "", false
+	}
 	at, suffix, ok := wrapUpResetFrom(c, w, st.Since, now)
 	if !ok {
 		return time.Time{}, "", false
 	}
 	return at, wrapUpSource + suffix, true
 }
+
+// readWrapUpCapture is readCapturedUsage, replaceable so a test can switch accounts mid-read.
+var readWrapUpCapture = readCapturedUsage
 
 // wrapUpResetFrom picks the window from one capture and names it from the same capture, so the
 // label LiftedEarly follows is the window that was chosen. A window observed no later than since
