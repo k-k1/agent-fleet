@@ -93,9 +93,18 @@ func (agentImpl) UsageLimitTraits() agents.UsageLimitTraits {
 		NativeResume: true,
 		PaneMenu:     func(name string) bool { return tmuxx.ReadPane(name).RateLimitMenu },
 		AtLimit: func(m session.Meta) (agents.LimitKind, bool) {
-			a, kind, atLimit := UsageLimitAbort(session.UUID(m.Dir, m.Name))
+			sid := session.UUID(m.Dir, m.Name)
+			a, kind, atLimit := UsageLimitAbort(sid)
 			if atLimit && apiAccountCredit(m, a.Msg) {
 				return "", false
+			}
+			if !atLimit {
+				// A turn claude wrapped up itself at the limit ends without an API error, so the
+				// abort above cannot see it (wrapup.go). It is the account's 5-hour / weekly
+				// window, which waiting clears.
+				if w, ok := WrapUpStop(sid); ok {
+					a, kind, atLimit = Abort{At: w.At}, LimitWindow, true
+				}
 			}
 			// A limit recorded before the session switched routes belongs to the route it left;
 			// until a turn on the new one ends, the transcript tail still shows it, and reading it
@@ -108,7 +117,15 @@ func (agentImpl) UsageLimitTraits() agents.UsageLimitTraits {
 			return kind, atLimit
 		},
 		ResetAt: func(m session.Meta, menu bool, now time.Time) (time.Time, string, bool) {
-			at, source, ok := ResetAt(session.UUID(m.Dir, m.Name), now)
+			sid := session.UUID(m.Dir, m.Name)
+			if _, _, aborted := UsageLimitAbort(sid); !aborted {
+				// The wrap-up shape has no banner; its instant comes from the captured windows,
+				// which is the right material here because the grace window is the account's.
+				if w, ok := WrapUpStop(sid); ok {
+					return WrapUpResetAt(w, now)
+				}
+			}
+			at, source, ok := ResetAt(sid, now)
 			return at, source, bannerGated(source, ok, menu)
 		},
 		LiftedEarly: LiftedEarly,

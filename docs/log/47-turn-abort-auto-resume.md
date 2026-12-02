@@ -1128,3 +1128,26 @@ claude と違って文章を読み解く必要は無い。codex は rollout に�
 - **手動で先に進んだ場合**: 成功したターン（codex: rollout 末尾の task_complete がエラー無しで
   At より後 / claude: 転写末尾が At より後の通常の assistant 記録）があれば、予約を取り消して
   エピソードを捨てる。停止中・上限で待機中なだけでは取り消さない。
+
+## 4-15 claude 自身が上限で畳んだターン（2026-12-02 追記、#5691）
+
+- **形**: claude 2.1.334 は上限に達しても API エラーで切らず、ターンの途中に meta の user 記録
+  （`isMeta:true`・`usageLimitNote`）を差し込み、モデルに切り上げさせる。`wrap_up` は上限到達後の
+  猶予枠（"[Usage limit reached; a short grace allowance remains …]"）、`near_limit` は 5 時間枠が
+  claude 側のしきい値（Pro 95% / Max 5x 99% / Max 20x 99.75%、サーバのフラグで有効）を越えたとき
+  （"[Usage limit approaching. Checkpoint now: …]"）。ターンは `stop_reason:"end_turn"` で普通に
+  終わり、`isApiErrorMessage` もメニューも出ないので、`UsageLimitAbort` も `PaneMenu` も見えず
+  エピソードが開かなかった（実測: キュー実行 #5682 が "Held" で止まり、予約 0、手で再開）。
+  利用できるようになると次のプロンプトに `usageLimitNote:"release"` が付く。claude 側にこれを
+  止める設定は無い。
+- **判定**（`claude/wrapup.go` `WrapUpStop`）: 転写末尾の窓（`tailLines`、全体は読まない）で、最新の
+  実記録が API エラーでない `end_turn` の assistant、かつそのターンを遡って prompt / `release` より
+  先に `wrap_up` / `near_limit` が見つかるときだけ true。走行中・API エラー終わり・後続の prompt は
+  false。`AtLimit` は `UsageLimitAbort` が偽のときだけこれを見て、窓（`LimitWindow`）として返す。
+- **再開時刻**（`WrapUpResetAt`）: 注記は窓を名指ししないので statusline 捕捉で決める。ターン終了より
+  後にリセットする窓のうち 95% 以上（`captureFullPct`）のものから**いちばん早い**リセット（codex と
+  同じ理由: 早すぎは一度 API エラーで止まってバナーから予約し直す、遅すぎは数日寝かせる）。
+  満杯の窓が無ければ予約しない。Source は `wrapup+capture:5h` / `:weekly` で、§4-14 の早期解除も効く。
+  §4-5-3 の「捕捉で時刻を決めない」はモデル別上限の話で、猶予枠はアカウントの 5h / 週次の窓なので
+  当てはまらない。
+- 実機の確認は本物の上限が要る。
