@@ -455,6 +455,47 @@ func waitForBorrowedRow(t *testing.T, reg *engineRegistry, key string) *engineRu
 	}
 }
 
+// Run's contract is that it blocks until ctx ends, so the caller owns the goroutine and can wait
+// for it. newEngineRegistry relies on that to close pollDone; a Run that spawned its own goroutine
+// and returned would close it at once and the cleanup wait in awaitRemotePollExit would pass.
+func TestRemotesRunBlocksUntilItsContextEnds(t *testing.T) {
+	far, srv := newFarFleet(t, farCatalogBody(t, farImageEngine(t)))
+	rem := newTestRemotes(t, srv.URL, "image")
+	reg := newTestRemoteRegistry(rem)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		rem.Run(ctx, newEngineRemoteHost(reg, nil))
+	}()
+
+	// The first fetch happens at once; after it Run must still be inside its loop.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if hits, _, _ := far.seen(); hits >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Run made no first fetch within five seconds")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case <-returned:
+		t.Fatal("Run returned after the first fetch while its context was still live")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	cancel()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after its context was cancelled")
+	}
+}
+
 // awaitRemotePollExit makes cleanup wait for the poll a newEngineRegistry(t.Context()) started;
 // t.Context is cancelled before cleanups run. Left running, its next fetch fails once the test
 // server is gone and logs into a later test's captureLog (the package runs past the 2-minute

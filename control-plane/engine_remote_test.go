@@ -95,8 +95,8 @@ func TestEngineTableNeedsNoAWSForARemoteRow(t *testing.T) {
 // --- decision 2: the operator declares where and with what --------------------
 
 func TestNewEngineRemotesReadsTheDeclaration(t *testing.T) {
-	// Nothing declared is the normal case, and it has to stay exactly nil: every call site in
-	// engines.go relies on the nil-safety rather than guarding.
+	// Nothing declared is the normal case, and it has to stay exactly nil: newEngineRegistry
+	// tests `rem != nil` before it starts the poll, and the other call sites lean on nil-safe methods.
 	t.Setenv("AF_REMOTE_ENGINE_URL", "")
 	t.Setenv("AF_REMOTE_ENGINE_TOKEN", "")
 	if newEngineRemotes() != nil {
