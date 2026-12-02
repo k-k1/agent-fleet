@@ -1092,3 +1092,27 @@ func TestAKeyTheProviderCouldNotAnswerWaitsAlone(t *testing.T) {
 		t.Errorf("calls = %d after failBackoff, want the failed key asked again", calls.Load()-n)
 	}
 }
+
+// Fetch leaves a key the provider could not answer out of the call until its own wait is over, and
+// still answers the others (#5658).
+func TestFetchSinceLeavesAKeyWaitingOutItsOwnBackoffOutOfTheCall(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusOK, nil)
+	c := newTestCache(srv.URL, "tok")
+	bad, good := Key{Repo: "o/r", Number: 5}, Key{Repo: "o/r", Number: 6}
+	t.Setenv("BRANCHPR_TEST_BODY", `{"data":{"r0":null},"errors":[{"type":"FORBIDDEN","path":["r0"]}]}`)
+	now := time.Now()
+	c.Lookup([]Key{bad}, now) // the background refresh fails the key
+	n := calls.Load()
+	if _, err := c.Fetch(context.Background(), []Key{bad}); err == nil || calls.Load() != n {
+		t.Fatalf("Fetch of the waiting key: err %v, %d calls, want a refusal and no call", err, calls.Load()-n)
+	}
+	t.Setenv("BRANCHPR_TEST_BODY", `{"data":{"r0":{"owner":{"login":"o"},"pullRequest":`+prNode(6, "OPEN", false, "o", "SUCCESS")+`}}}`)
+	got, err := c.Fetch(context.Background(), []Key{bad, good})
+	if err != nil || calls.Load() != n+1 || got[good] == nil || got[good].Number != 6 {
+		t.Fatalf("Fetch = %v, %v, %d calls, want the other key answered in one call", got, err, calls.Load()-n)
+	}
+	if _, ok := got[bad]; ok {
+		t.Errorf("the waiting key is in the result: %v", got[bad])
+	}
+}

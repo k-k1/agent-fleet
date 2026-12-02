@@ -571,6 +571,23 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 		cached[k] = e.pr
 	}
 	hold := c.holdUntil
+	// A key the provider could not answer waits out its own failBackoff here too, as the cache's
+	// hold made every call wait before a failed key had a wait of its own. It is left out of the
+	// call and, being unanswered, out of the result.
+	if !allFresh {
+		var ask []Key
+		for _, k := range keys {
+			if e := c.entries[k]; e != nil && now.Before(e.retryAt) {
+				continue
+			}
+			ask = append(ask, k)
+		}
+		if len(ask) == 0 {
+			c.mu.Unlock()
+			return nil, fmt.Errorf("the provider could not answer these keys a moment ago; asked again after %s", failBackoff)
+		}
+		keys = ask
+	}
 	c.mu.Unlock()
 	if allFresh {
 		c.mu.Lock()
@@ -620,6 +637,7 @@ func (c *Cache) FetchSince(ctx context.Context, keys []Key, since time.Time) (ma
 			c.entries[k] = e
 		}
 		e.asked = now
+		e.retryAt = time.Time{}
 		c.storeLocked(k, e, got[k], started)
 		out[k] = e.pr // got[k], or a newer answer already held (storeLocked)
 	}

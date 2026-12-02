@@ -56,7 +56,7 @@ func TestPRNoticeTellsAChangeSeenFromOpenAndReadinessPerHead(t *testing.T) {
 		{"mergeability unknown", &branchpr.PR{State: "open", Checks: "success", Mergeable: "UNKNOWN", Head: "h"}, "working", "open", "", ""},
 		{"no head (Bitbucket)", &branchpr.PR{State: "open", Checks: "success", Mergeable: "MERGEABLE"}, "working", "open", "", ""},
 	} {
-		kind, extra := prNotice(c.pr, c.role, session.WorkItemLink{State: c.before}, time.Now())
+		kind, extra := prNotice("github", c.pr, c.role, session.WorkItemLink{State: c.before}, time.Now())
 		if kind != c.kind || extra != c.extra {
 			t.Errorf("%s: prNotice = %q %q, want %q %q", c.name, kind, extra, c.kind, c.extra)
 		}
@@ -383,21 +383,23 @@ func TestPRNoticeTellsAMergeFirstSeenOnALinkMadeBeforeIt(t *testing.T) {
 	at := func(ago time.Duration) string { return now.Add(-ago).Format(time.RFC3339) }
 	merged := func(closed string) *branchpr.PR { return &branchpr.PR{State: "merged", ClosedAt: closed} }
 	for _, c := range []struct {
-		name string
-		pr   *branchpr.PR
-		link session.WorkItemLink
-		kind string
+		name     string
+		provider string
+		pr       *branchpr.PR
+		link     session.WorkItemLink
+		kind     string
 	}{
-		{"merged after the link", merged(at(5 * time.Minute)), session.WorkItemLink{At: at(10 * time.Minute)}, prMergedNotice},
-		{"closed after the link", &branchpr.PR{State: "closed", ClosedAt: at(5 * time.Minute)}, session.WorkItemLink{At: at(10 * time.Minute)}, prClosedNotice},
-		{"merged before the link", merged(at(10 * time.Minute)), session.WorkItemLink{At: at(5 * time.Minute)}, ""},
-		{"link made no time", merged(at(5 * time.Minute)), session.WorkItemLink{}, ""},
-		{"no close time", merged(""), session.WorkItemLink{At: at(10 * time.Minute)}, ""},
-		{"closed long ago", merged(at(3 * 24 * time.Hour)), session.WorkItemLink{At: at(4 * 24 * time.Hour)}, ""},
-		{"state known merged", merged(at(5 * time.Minute)), session.WorkItemLink{At: at(10 * time.Minute), State: "merged"}, ""},
-		{"still open", &branchpr.PR{State: "open"}, session.WorkItemLink{At: at(10 * time.Minute)}, ""},
+		{"merged after the link", "github", merged(at(5 * time.Minute)), session.WorkItemLink{At: at(10 * time.Minute)}, prMergedNotice},
+		{"closed after the link", "github", &branchpr.PR{State: "closed", ClosedAt: at(5 * time.Minute)}, session.WorkItemLink{At: at(10 * time.Minute)}, prClosedNotice},
+		{"merged before the link", "github", merged(at(10 * time.Minute)), session.WorkItemLink{At: at(5 * time.Minute)}, ""},
+		{"link made no time", "github", merged(at(5 * time.Minute)), session.WorkItemLink{}, ""},
+		{"no close time", "github", merged(""), session.WorkItemLink{At: at(10 * time.Minute)}, ""},
+		{"closed long ago", "github", merged(at(3 * 24 * time.Hour)), session.WorkItemLink{At: at(4 * 24 * time.Hour)}, ""},
+		{"bitbucket stands in its last update for a close", "bitbucket", merged(at(5 * time.Minute)), session.WorkItemLink{At: at(10 * time.Minute)}, ""},
+		{"state known merged", "github", merged(at(5 * time.Minute)), session.WorkItemLink{At: at(10 * time.Minute), State: "merged"}, ""},
+		{"still open", "github", &branchpr.PR{State: "open"}, session.WorkItemLink{At: at(10 * time.Minute)}, ""},
 	} {
-		kind, extra := prNotice(c.pr, session.LinkWorking, c.link, now)
+		kind, extra := prNotice(c.provider, c.pr, session.LinkWorking, c.link, now)
 		if kind != c.kind || (kind != "" && extra != c.pr.ClosedAt) {
 			t.Errorf("%s: prNotice = %q %q, want %q", c.name, kind, extra, c.kind)
 		}
@@ -439,5 +441,33 @@ func TestRecordBranchPRsTellsAMergeOnALinksFirstRead(t *testing.T) {
 	f.poll(prRowsOf(merged, "fb1"))
 	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prMergedNotice || (*f.sent)[0].once != "pr-merged|github:o/r#7|"+closed {
 		t.Fatalf("sent %+v, want one pr-merged", *f.sent)
+	}
+}
+
+// A read sent before the link was made says nothing of the PR when the link was made, so it does
+// not give the link its first state (#5658): the link waits for a read sent after it.
+func TestRecordWatchedLinkStatesIgnoresAReadSentBeforeTheLink(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	sent := capturePRNotices(t)
+	now := time.Now().UTC()
+	linkedAt := now.Add(-time.Minute)
+	session.WriteMeta(session.Meta{Name: "br1", Dir: "/wt/br", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: session.LinkWorking, At: linkedAt.Format(time.RFC3339)}}})
+	w := &prWatched{provider: "github", linkKey: "o/r#7", holders: []prHolder{{name: "br1", role: session.LinkWorking}}}
+	// Read two minutes ago, before the link: open then, merged since (before the link was made).
+	w.pr = &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", ObservedAt: linkedAt.Add(-2 * time.Minute)}
+	recordWatchedLinkStates([]*prWatched{w}, now)
+	if m, _ := session.ReadMeta("br1"); m.Links[0].State != "" {
+		t.Fatalf("link = %+v, want no state from a read sent before it", m.Links[0])
+	}
+	// A read sent after the link finds it merged, as it was before the link: history, not news.
+	w.pr = &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7",
+		ClosedAt: linkedAt.Add(-time.Minute).Format(time.RFC3339), ObservedAt: now}
+	recordWatchedLinkStates([]*prWatched{w}, now)
+	if m, _ := session.ReadMeta("br1"); m.Links[0].State != "merged" {
+		t.Fatalf("link = %+v, want merged recorded from the later read", m.Links[0])
+	}
+	if len(*sent) != 0 {
+		t.Fatalf("sent %+v, want a merge from before the link left untold", *sent)
 	}
 }

@@ -89,7 +89,7 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 			continue
 		}
 		var baseline []string
-		if h.link.State != "open" && h.link.State != "draft" && !prClosedSinceLinked(h.pr, h.link, now) {
+		if h.link.State != "open" && h.link.State != "draft" && !prClosedSinceLinked(h.provider, h.pr, h.link, now) {
 			baseline = []string{"pr.merged", "pr.closed"}
 		}
 		specs = append(specs, watch.BuiltinSpec{
@@ -151,11 +151,11 @@ func linkNumber(key string) int {
 // read was too late to see as a change. A link first seen already merged (a branch checked out
 // after its merge) is history, not news; so is any link recorded before states were, unless it
 // was closed within prFirstReadWindow.
-func prNotice(pr *branchpr.PR, role string, link session.WorkItemLink, now time.Time) (kind, onceKey string) {
+func prNotice(provider string, pr *branchpr.PR, role string, link session.WorkItemLink, now time.Time) (kind, onceKey string) {
 	if pr == nil || role != session.LinkWorking {
 		return "", ""
 	}
-	open := link.State == "open" || link.State == "draft" || prClosedSinceLinked(pr, link, now)
+	open := link.State == "open" || link.State == "draft" || prClosedSinceLinked(provider, pr, link, now)
 	switch {
 	case pr.State == "merged" && open:
 		return prMergedNotice, pr.ClosedAt
@@ -180,9 +180,11 @@ const prFirstReadWindow = 24 * time.Hour
 // was merged or closed after the link was made and within prFirstReadWindow of now. Such a link
 // went from no state to a closed one only because its first read came late (#5658), so the close
 // is news, as it would have been had the link been read open first. A PR that gives no close time,
-// or a link that gives no time it was made, is history.
-func prClosedSinceLinked(pr *branchpr.PR, link session.WorkItemLink, now time.Time) bool {
-	if pr == nil || link.State != "" || (pr.State != "merged" && pr.State != "closed") {
+// or a link that gives no time it was made, is history. Only GitHub's close time is the close:
+// Bitbucket has none, and its last update stands in, which a comment on a PR merged long ago moves
+// into the window.
+func prClosedSinceLinked(provider string, pr *branchpr.PR, link session.WorkItemLink, now time.Time) bool {
+	if provider != "github" || pr == nil || link.State != "" || (pr.State != "merged" && pr.State != "closed") {
 		return false
 	}
 	closed, err := time.Parse(time.RFC3339, pr.ClosedAt)
@@ -194,6 +196,19 @@ func prClosedSinceLinked(pr *branchpr.PR, link session.WorkItemLink, now time.Ti
 		return false
 	}
 	return closed.After(linked) && now.Sub(closed) < prFirstReadWindow
+}
+
+// prReadBeforeLink reports whether pr is a read sent before link was made. Such a read is what
+// another key (the session row's branch lookup) held when the link first asked, and it cannot say
+// what the PR was when the link was made: a PR merged in between would be recorded open and told as
+// a merge, or one merged earlier would be told as news. The link takes its state from a later
+// read, at most one TTL on. A read with no time, or a link with none, is not told apart.
+func prReadBeforeLink(pr *branchpr.PR, link session.WorkItemLink) bool {
+	if pr == nil || pr.ObservedAt.IsZero() {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, link.At)
+	return err == nil && pr.ObservedAt.Before(at)
 }
 
 // sendPRNotice puts one notification for the PR provider/key of session s, and reports whether it

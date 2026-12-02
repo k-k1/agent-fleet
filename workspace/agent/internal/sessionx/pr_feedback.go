@@ -372,6 +372,12 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		waiting  bool
 	}
 	var numbers []numberHold
+	// Links with no state that wait on a holding cache, logged once the cache has had its say.
+	type statelessWait struct {
+		name string
+		link session.WorkItemLink
+	}
+	var stateless []statelessWait
 	names := map[string]bool{}
 	metaOf := map[string]session.Meta{}
 	for _, m := range metas {
@@ -391,11 +397,8 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		}
 		for _, l := range waits {
 			waiting[l.Provider+":"+l.Key] = true
-			// A link with no state yet that cannot be asked because its cache is holding is the
-			// first-read delay of #5658: the cache's own log line says why it holds.
-			if id := prLinkReadID(m.Name, l); l.State == "" && !prLinkReads.waitLogged[id] {
-				prLinkReads.waitLogged[id] = true
-				log.Printf("pr-feedback: first read of %s %s for session %s waits: the %s cache is holding off", l.Provider, l.Key, m.Name, l.Provider)
+			if l.State == "" {
+				stateless = append(stateless, statelessWait{m.Name, l})
 			}
 		}
 		for _, l := range held {
@@ -456,6 +459,15 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	waited := map[string]map[branchpr.Key]*branchpr.PR{}
 	for provider, k := range wait {
 		waited[provider] = prFeedbackPeekAsked(provider, k, now)
+	}
+	// A link with no state yet that is still unanswered because its cache is holding is the
+	// first-read delay of #5658; the cache's own log line says why it holds.
+	for _, sw := range stateless {
+		k, _ := prKeyOfLink(sw.link.Key)
+		if id := prLinkReadID(sw.name, sw.link); waited[sw.link.Provider][k] == nil && !prLinkReads.waitLogged[id] {
+			prLinkReads.waitLogged[id] = true
+			log.Printf("pr-feedback: first read of %s %s for session %s waits: the %s cache is holding off", sw.link.Provider, sw.link.Key, sw.name, sw.link.Provider)
+		}
 	}
 	// The links this tick did not ask are read without asking: the cache entry each one made on
 	// an earlier ask, which every other read of the same PR keeps current, and which goes when
@@ -902,6 +914,9 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 			if !held || session.PRReadStale(l.Facts, facts) {
 				continue
 			}
+			if l.State == "" && prReadBeforeLink(w.pr, l) {
+				continue // the link's first state comes from a read sent after it was made
+			}
 			moved := l.State != state
 			observed := facts != nil && session.PRFactsDue(l.Facts, *facts)
 			if !moved && !observed {
@@ -916,7 +931,7 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 			// A notice that could not be queued holds back the whole read, facts included: they are
 			// one observation with the state, and the next tick tries both again.
 			if moved {
-				if kind, extra := prNotice(w.pr, session.LinkWorking, l, now); kind == prMergedNotice || kind == prClosedNotice {
+				if kind, extra := prNotice(w.provider, w.pr, session.LinkWorking, l, now); kind == prMergedNotice || kind == prClosedNotice {
 					s := session.Session{Name: m.Name, Kind: m.Kind, Display: session.Display(m)}
 					if !sendPRNotice(&s, kind, w.provider, w.linkKey, extra, w.pr) {
 						continue
