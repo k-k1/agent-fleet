@@ -84,6 +84,18 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
         pressRev.current = getFoldScopeRev();
         touch.onTouchStart(e);
       },
+      // A finished press leaves no record: a later touch `contextmenu` that has no press of its own
+      // (the heading's handlers were not attached when it began) is not judged by an older tap.
+      onTouchEnd: (e: RTouchEvent) => {
+        pressRev.current = null;
+        touch.onTouchEnd(e);
+      },
+      onTouchCancel: () => {
+        pressRev.current = null;
+        touch.onTouchCancel();
+      },
+      onPointerUp: () => { pressRev.current = null; },
+      onPointerCancel: () => { pressRev.current = null; },
       // The lift of a long press can still deliver a click: it must not fold the heading or press
       // the launch button under the finger.
       onClickCapture: (e: RMouseEvent<HTMLElement>) => {
