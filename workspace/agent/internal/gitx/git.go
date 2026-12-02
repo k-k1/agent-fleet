@@ -1065,9 +1065,11 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	out, err := CmdContext(ctx, candidate, "rev-parse", "--path-format=absolute",
 		"--is-bare-repository", tok, "--show-toplevel", tok, "--git-common-dir", tok).Output()
 	bare, top, cd, ok := splitRevParse(string(out), tok)
-	if bare == "true" {
-		// Only git's own die() (exit 128) after the bare answer is "bare repository". A run that
-		// was killed or timed out after printing it is no answer, as in any other failure.
+	if bare == "true" && !ok {
+		// Only git's own die() (exit 128) after the bare answer is "bare repository", and its
+		// stdout is then exactly "true" plus one token line (splitRevParse's !ok shape). A run
+		// that printed all three records, or was killed or timed out after the answer, is no
+		// answer, as in any other failure.
 		var ee *exec.ExitError
 		return false, errors.As(err, &ee) && ee.ExitCode() == 128 && ctx.Err() == nil
 	}

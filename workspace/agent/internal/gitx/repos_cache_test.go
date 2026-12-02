@@ -21,7 +21,11 @@ func gitShim(t *testing.T) (count func() int) {
 	}
 	dir := t.TempDir()
 	log := filepath.Join(dir, "calls")
-	script := fmt.Sprintf("#!/bin/sh\necho x >> %q\nexec %q \"$@\"\n", log, real)
+	// The paths travel in the environment and are double-quoted in the script: %q would
+	// write a Go literal, and a `$` in TMPDIR would then be expanded by the shell.
+	t.Setenv("AF_TEST_SHIM_LOG", log)
+	t.Setenv("AF_TEST_SHIM_GIT", real)
+	script := "#!/bin/sh\necho x >> \"$AF_TEST_SHIM_LOG\"\nexec \"$AF_TEST_SHIM_GIT\" \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -981,4 +985,23 @@ func TestIdentFingerprintIgnoresTheCommonDirsOwnMtime(t *testing.T) {
 	if !ok || !before.equal(after) {
 		t.Fatalf("a new file in the common dir changed the identity fingerprint (ok=%v)", ok)
 	}
+}
+
+// A `$` in the temp directory must reach the shim literally.
+func TestGitShimSurvivesDollarInTmpdir(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "a$HOME$(echo x)")
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A subtest creates its own temp directory, so it is the one that lands under TMPDIR.
+	t.Run("shim", func(t *testing.T) {
+		t.Setenv("TMPDIR", base)
+		count := gitShim(t)
+		if out, err := exec.Command("git", "--version").CombinedOutput(); err != nil {
+			t.Fatalf("git --version: %v\n%s", err, out)
+		}
+		if n := count(); n != 1 {
+			t.Errorf("shim counted %d git processes, want 1", n)
+		}
+	})
 }
