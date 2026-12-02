@@ -53,7 +53,6 @@ MAX_CELL = 100
 MAX_FIXED_VERSIONS = 4
 DOC_URL = "https://github.com/k-k1/agent-fleet/blob/main/docs/build/94-patch-release.md"
 ACCEPT_HEADER = ("id", "package", "where", "reason", "issue", "review_by")
-MAX_GATE_ROWS = 300
 
 
 class InputError(Exception):
@@ -115,6 +114,12 @@ def parse_trivy(path, pinned=frozenset(), gate=False):
         vulns = r.get("Vulnerabilities")
         if vulns is not None and (not isinstance(vulns, list) or not all(isinstance(v, dict) for v in vulns)):
             raise InputError(f"{path}: Trivy Vulnerabilities of {r.get('Target')!r} is not a list of objects")
+        if not isinstance(r.get("Target", ""), str):
+            raise InputError(f"{path}: a Trivy Target is not a string")
+        for v in vulns or []:
+            for k in ("VulnerabilityID", "PkgName", "Severity", "InstalledVersion", "FixedVersion", "PkgPath"):
+                if v.get(k) is not None and not isinstance(v[k], str):
+                    raise InputError(f"{path}: Trivy {k} of {v.get('VulnerabilityID')!r} is not a string")
     if not any(r.get("Class") == "os-pkgs" for r in results):
         raise InputError(f"{path}: Trivy report has no os-pkgs result")
     rows = []
@@ -176,9 +181,13 @@ def parse_govulncheck(path, gate=False):
     rows, seen = [], set()
     for m in msgs:
         f = m.get("finding") if isinstance(m, dict) else None
+        # `is None`, not `or`: an empty object of the wrong type is falsy and would pass.
         if f is not None and (not isinstance(f, dict) or not isinstance(f.get("osv"), str)
-                              or not isinstance(f.get("trace") or [], list)
-                              or not all(isinstance(t, dict) for t in f.get("trace") or [])):
+                              or (f.get("fixed_version") is not None and not isinstance(f["fixed_version"], str))
+                              or (f.get("trace") is not None and not isinstance(f["trace"], list))
+                              or not all(isinstance(t, dict) and isinstance(t.get("module", ""), str)
+                                         and isinstance(t.get("version", ""), str)
+                                         for t in f.get("trace") or [])):
             raise InputError(f"{path}: a govulncheck finding is not shaped as one")
         if not f or not f.get("fixed_version"):
             continue
@@ -203,10 +212,10 @@ def parse_govulncheck(path, gate=False):
     return rows
 
 
-def cell(s):
+def cell(s, cap=True):
     """Scanner text lands in a Markdown table on a public issue: no pipes, no newlines."""
     s = str(s).replace("|", "/").replace("\n", " ").replace("\r", " ").strip()
-    return s if len(s) <= MAX_CELL else s[:MAX_CELL - 1] + "…"
+    return s if not cap or len(s) <= MAX_CELL else s[:MAX_CELL - 1] + "…"
 
 
 def fixed_cell(s):
@@ -380,21 +389,18 @@ def render_gate(verdicts, unused, accept_path):
         # ID, Package and Where are the accept list's key, written as the list wants them.
         out += ["| Verdict | ID | Package | Where | Severity | Installed | Fixed in | Remedy | Aliases | Target | Note |",
                 "|---|---|---|---|---|---|---|---|---|---|---|"]
-        # A job summary over 1 MiB is not shown at all; the blocking table is never cut.
-        limit = len(rows) if title == "Blocking" else MAX_GATE_ROWS
-        for verdict, note, target, r in rows[:limit]:
-            cells = (verdict, r[0], r[2], r[6], r[1], r[3], fixed_cell(r[4]), r[5],
-                     ", ".join(r[7]) or "-", target, note)
-            out.append("| " + " | ".join(cell(c) for c in cells) + " |")
-        if len(rows) > limit:
-            out += ["", f"…and {len(rows) - limit} more (see the scanner JSON in the run's artifact)."]
+        for verdict, note, target, r in rows:
+            # The key cells are never shortened: they are copied into the list as they stand.
+            key = tuple(cell(c, cap=False) for c in (r[0], r[2], r[6]))
+            rest = (r[1], r[3], fixed_cell(r[4]), r[5], ", ".join(r[7]) or "-", target, note)
+            out.append("| " + " | ".join((cell(verdict),) + key + tuple(cell(c) for c in rest)) + " |")
         out.append("")
     if unused:
         out += [f"### Accept-list rows that matched nothing ({len(unused)})", "",
                 "Remove them once the finding is gone from every target (the post-publish scan "
                 "covers the native rootfs and arm64, which this gate does not).", "",
                 "| ID | Package | Where |", "|---|---|---|"]
-        out += ["| " + " | ".join(cell(c) for c in k) + " |" for k in unused]
+        out += ["| " + " | ".join(cell(c, cap=False) for c in k) + " |" for k in unused]
         out.append("")
     return "\n".join(out), len(blocking)
 

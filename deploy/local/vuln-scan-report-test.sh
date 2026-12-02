@@ -231,6 +231,18 @@ acc "${rows[@]}"
 gate --trivy "image=$FX/trivy-findings.json" --govulncheck "bin=$FX/govuln-findings.json"
 [ "$rc" = 0 ] || fail "G3d: rows copied from the summary must accept, rc=$rc"; OUT2 "fixable=7 blocking=0" G3d
 
+# G3f. Key cells are never shortened in the summary: a long npm path copied from it still matches.
+LONGP="usr/local/lib/node_modules/$(printf 'a%.0s' $(seq 120))/node_modules/tar/package.json"
+python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["Results"][1]["Vulnerabilities"]=d["Results"][1]["Vulnerabilities"][:1]; d["Results"][1]["Vulnerabilities"][0]["PkgPath"]=sys.argv[2]; json.dump(d,open(sys.argv[3],"w"))' \
+  "$WORK/npm.json" "$LONGP" "$WORK/npm-long.json"
+acc
+gate --trivy "image=$WORK/npm-long.json"; OUT2 "fixable=1 blocking=1" G3f
+mapfile -t rows < <(awk -F' [|] ' '/^[|] new [|]/ {printf "%s\t%s\t%s\tcopied\t#7\t2099-12-31\n", $2, $3, $4}' "$WORK/body.md")
+[ "${#rows[@]}" = 1 ] && [ "$(cut -f3 <<<"${rows[0]}")" = "$LONGP" ] || fail "G3f: the summary shortened the Where cell"
+acc "${rows[@]}"
+gate --trivy "image=$WORK/npm-long.json"
+[ "$rc" = 0 ] || fail "G3f: a long path copied from the summary must accept, rc=$rc"
+
 # G3e. A govulncheck finding is accepted by any alias, not only the first CVE; two rows that
 # match one finding (its GO- id and an alias) are an error, whatever their dates.
 sed 's/"aliases":\["CVE-2099-1001"\]/"aliases":["GHSA-xxxx-yyyy-zzzz","CVE-2099-1001","CVE-2099-1002"]/' \
@@ -274,8 +286,14 @@ shape 'd["Results"][1]["Vulnerabilities"] = {}' "Vulnerabilities is an object"
 shape 'd["Results"][1]["Vulnerabilities"] = ["x"]' "a finding is a string"
 shape 'd["Results"] = {"a": 1}' "Results is an object"
 shape 'd["Results"][1] = "x"' "a result is a string"
+shape 'd["Results"][0]["Vulnerabilities"][0]["Severity"] = False' "Severity is not a string"
+shape 'd["Results"][0]["Vulnerabilities"][0]["FixedVersion"] = {}' "FixedVersion is an object"
+shape 'd["Results"][1]["Vulnerabilities"][0]["PkgPath"] = 5' "PkgPath is a number"
+shape 'd["Results"][1]["Vulnerabilities"][0]["VulnerabilityID"] = 7' "VulnerabilityID is a number"
 printf '%s\n' "$(head -3 "$FX/govuln-findings.json")" '{"finding":{"osv":5,"fixed_version":"v1"}}' > "$WORK/gv-shape.json"
 gate --govulncheck "bin=$WORK/gv-shape.json"; [ "$rc" = 2 ] || fail "G6: govulncheck finding of the wrong shape, rc=$rc"
+printf '%s\n' "$(head -3 "$FX/govuln-findings.json")" '{"finding":{"osv":"GO-2099-0009","fixed_version":{},"trace":[{"module":"stdlib","version":"go1.26.0"}]}}' > "$WORK/gv-shape.json"
+gate --govulncheck "bin=$WORK/gv-shape.json"; [ "$rc" = 2 ] || fail "G6: govulncheck fixed_version of the wrong type, rc=$rc"
 
 # G7. Exactly one mode, and a well-formed --today.
 rc=0; python3 -I "$REPORT" --out "$WORK/body.md" --trivy "image=$FX/trivy-clean.json" > "$WORK/out" 2> "$WORK/err" || rc=$?

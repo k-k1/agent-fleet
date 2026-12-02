@@ -247,8 +247,18 @@ jobs:
             --out "$out/summary.md" --pinned-dockerfile workspace/Dockerfile \
             --trivy "control-plane image=$out/control-plane.json" --trivy "workspace image=$out/workspace.json" \
             --govulncheck "af-cp=$out/af-cp.json" --govulncheck "workspace-agent=$out/workspace-agent.json" || rc=$?
+          # GitHub drops a step summary over 1 MiB entirely, so a longer one is cut at a line
+          # boundary (blocking rows come first); the whole table is in the artifact.
           if [ -f "$out/summary.md" ]; then
-            { echo "## Release image vulnerability scan (gate m)"; echo; cat "$out/summary.md"; } >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo "## Release image vulnerability scan (gate m)"; echo
+              if [ "$(wc -c < "$out/summary.md")" -le 900000 ]; then
+                cat "$out/summary.md"
+              else
+                head -c 900000 "$out/summary.md" | sed '$d'
+                echo; echo "…cut here; the full table is summary.md in the release-gate-vuln-scan artifact."
+              fi
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
           [ "$rc" = 0 ] || echo "::error::vulnerability gate failed (exit $rc); the job summary lists the findings"
           exit "$rc"

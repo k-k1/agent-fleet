@@ -86,8 +86,9 @@ counts and assigns the remedy the same way.
 | not on the list, remedy `rebuild` (an unpinned Debian package) | `rebuild` | no |
 | not on the list, any other remedy | `new` | **yes** |
 
-Every row goes to the job summary as a table, blocking ones first (the not-blocking table stops
-at 300 rows; the run's artifact has the rest), followed by the list rows that matched nothing (remove them once the finding is gone; the gate does not scan the native
+Every row goes to the job summary as a table, blocking ones first (a summary past about 900 kB
+is cut there, since GitHub shows none over 1 MiB; the full one is `summary.md` in the run's
+`release-gate-vuln-scan` artifact), followed by the list rows that matched nothing (remove them once the finding is gone; the gate does not scan the native
 rootfs or arm64, so check the post-publish issue first). A scanner that did not run, a scanner
 file that is not its output, and a missing or malformed accept list fail the gate (exit 2),
 never pass it.
