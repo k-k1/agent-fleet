@@ -195,7 +195,7 @@ export const TerminalsSection = memo(function TerminalsSection() {
               const { label, sub, icon } = shellLabel(g);
               const id = `${idBase}-${g.key}`;
               return (
-                <li key={g.key} className="proj-node space-group">
+                <li key={g.key} role="presentation" className="proj-node space-group">
                   {head(g.key, icon, label, sub, id)}
                   {rowsOf(g.sessions, id, label)}
                 </li>
@@ -210,7 +210,7 @@ export const TerminalsSection = memo(function TerminalsSection() {
               const { label, sub } = ssmLabel(g);
               const id = `${idBase}-${g.key}`;
               return (
-                <li key={g.key} className="proj-node space-group">
+                <li key={g.key} role="presentation" className="proj-node space-group">
                   {head(g.key, "vm", label, sub, id)}
                   {rowsOf(g.sessions, id, label, ssmRowDetail)}
                 </li>

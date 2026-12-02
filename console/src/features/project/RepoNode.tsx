@@ -183,6 +183,7 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
             r={r}
             level={depth + 1}
             owns={owns}
+            expanded={shownSessions.length > 0 || n.children.length > 0 ? open : undefined}
             ctx={ctx}
             node={n}
             onToggle={openState.toggle}
