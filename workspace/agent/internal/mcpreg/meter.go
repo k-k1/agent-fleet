@@ -1,0 +1,963 @@
+package mcpreg
+
+// The tool-call counter of the relay (ADR 0149 decisions 2 and 3).
+//
+// One record per date, in the deployment's metering time zone, holds every definition used that
+// day. A tool call is counted when it is sent, not by how it ends: the relay takes a reservation
+// once it holds a usable token and persists it as writing before the first attempt goes out. It
+// is settled as sent once an answer arrives, released only when no connection was had (so no byte
+// of it was written), and closed as assumed sent whenever its fate is unknown (an error after the
+// connection was had, still writing when the Agent restarted). Counts may be too high, never too
+// low (meter_call.go is the relay's side).
+//
+// Invariants:
+//
+//   - The open date never moves back: it is persisted (state.json, and the newest record), and a
+//     clock moved backwards, a restart or a new time zone admit under it rather than an earlier
+//     date. A call keeps the date it was admitted under, however late it settles.
+//   - Every change to a record happens under meterStore.mu and writes the record back whole, so two
+//     definitions' updates cannot overwrite each other. The lock is never held while a token is
+//     prepared or a call is forwarded.
+//   - A record whose write failed stays in memory (dirty), with that definition, or the whole date,
+//     marked partial; it is written again before anything else is metered and is never dropped
+//     from memory while dirty.
+//   - A record that cannot be read is never overwritten: it is moved aside and its date is partial,
+//     or, when it cannot even be moved, the date's new counts wait in memory until the original
+//     can be read and they are added to it.
+//   - state.json lists every date metered within the retention window, so a record lost for any of
+//     them comes back partial, never complete.
+//   - Each Agent run writes a run entry into every date it admits under, and marks it ended at a
+//     clean stop. An entry found without its end at the next start marks the date partial for
+//     every definition metered best-effort (all of them until limits exist, #5631).
+//   - One store per relay, opened and closed one at a time. A closed store is sealed: it writes
+//     nothing more and takes no reservation, so a handler still finishing on it cannot overwrite
+//     what the next store recovered (the next store closes that handler's reservation as assumed).
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+)
+
+// MeterTZEnv names the deployment's metering time zone (an IANA name). The default assumes
+// Google's Workspace MCP quota resets at midnight Pacific time (ADR 0149 open question 1).
+const (
+	MeterTZEnv     = "AF_MCP_METER_TZ"
+	meterDefaultTZ = "America/Los_Angeles"
+)
+
+var (
+	// meterRetention is how long a closed date's record is kept, in days. The open date's record
+	// and any record with an open reservation are kept regardless.
+	meterRetention = 90
+	// meterWriteDeadline bounds a reservation from the moment it is taken until its request has
+	// been handed to the connection. The answer that follows has no deadline. A var so a test can
+	// shorten it.
+	meterWriteDeadline = 60 * time.Second
+	// meterNow is the meter's clock; a test moves it.
+	meterNow = time.Now
+)
+
+// Reservation states. A reserved one was never written and is released at the next start; an
+// unclassifiable one counts as unclassifiable; a writing one, or one in a state this meter does
+// not know, is assumed sent.
+const (
+	resvReserved = "reserved"
+	resvWriting  = "writing"
+	// resvUnclassifiable is a POST the relay could not sort, about to be sent; left open, it
+	// counts as unclassifiable.
+	resvUnclassifiable = "unclassifiable"
+)
+
+// meterDay is one date's record.
+type meterDay struct {
+	Date string `json:"date"`
+	// PartialAll says every definition metered best-effort on this date is partial, including
+	// one absent from Defs: a run that did not end cleanly, metering that began after the date
+	// opened, a record that was lost or unreadable, or a write of it that failed.
+	PartialAll bool                 `json:"partialAll,omitempty"`
+	Defs       map[string]*meterDef `json:"defs,omitempty"`
+	Runs       []meterRun           `json:"runs,omitempty"`
+}
+
+// meterDef is one definition's counters on one date.
+type meterDef struct {
+	Origin string `json:"origin,omitempty"`
+	// Sent counts tool calls sent, Assumed among them; Assumed is never more than Sent.
+	Sent    int64 `json:"sent"`
+	Assumed int64 `json:"assumed,omitempty"`
+	// Unclassifiable counts POSTs the relay could not sort and sent on a connection; any one makes
+	// the day partial, since it may have carried a tool call.
+	Unclassifiable int64 `json:"unclassifiable,omitempty"`
+	// Limited counts calls refused by the daily limit (ADR 0149 decision 5, #5631).
+	Limited int64 `json:"limited,omitempty"`
+	Partial bool  `json:"partial,omitempty"`
+	// Open holds the unsettled reservations by id.
+	Open map[string]string `json:"open,omitempty"`
+}
+
+// meterRun is one Agent run that admitted under a date.
+type meterRun struct {
+	ID      string    `json:"id"`
+	Started time.Time `json:"started"`
+	Ended   bool      `json:"ended,omitempty"`
+	// Unclean: a later start found this entry without its end.
+	Unclean bool `json:"unclean,omitempty"`
+}
+
+// validate refuses a record that decodes but cannot be one this meter wrote.
+func (d *meterDay) validate(date string) error {
+	if d.Date != date {
+		return errors.New("the record names another date")
+	}
+	for id, dd := range d.Defs {
+		if id == "" || dd == nil {
+			return fmt.Errorf("definition %q has no counters", id)
+		}
+		if dd.Sent < 0 || dd.Assumed < 0 || dd.Assumed > dd.Sent || dd.Unclassifiable < 0 || dd.Limited < 0 {
+			return fmt.Errorf("definition %q has impossible counters", id)
+		}
+	}
+	for _, r := range d.Runs {
+		if r.ID == "" {
+			return errors.New("a run entry has no id")
+		}
+	}
+	return nil
+}
+
+// recoverFrom closes what runs other than run left in d: their open reservations (reserved
+// released, unclassifiable counted as such, anything else assumed sent; a state this meter does
+// not know also makes the date partial) and their entries without an end (the date is partial). It reports whether d changed.
+func (d *meterDay) recoverFrom(run string) bool {
+	changed := false
+	for i := range d.Runs {
+		if r := &d.Runs[i]; r.ID != run && !r.Ended && !r.Unclean {
+			r.Unclean, d.PartialAll, changed = true, true, true
+		}
+	}
+	for _, dd := range d.Defs {
+		for id, st := range dd.Open {
+			if strings.HasPrefix(id, run+"-") {
+				continue
+			}
+			switch st {
+			case resvReserved:
+			case resvUnclassifiable:
+				dd.Unclassifiable++
+				dd.Partial = true
+			default:
+				dd.Sent++
+				dd.Assumed++
+				if st != resvWriting {
+					d.PartialAll = true
+				}
+			}
+			delete(dd.Open, id)
+			changed = true
+		}
+		if len(dd.Open) == 0 {
+			dd.Open = nil
+		}
+	}
+	return changed
+}
+
+// absorb adds mem, what this run metered on d's date while the original could not be read, to d.
+func (d *meterDay) absorb(mem *meterDay) {
+	d.PartialAll = d.PartialAll || mem.PartialAll
+	for id, m := range mem.Defs {
+		dd := d.def(id, m.Origin)
+		dd.Sent += m.Sent
+		dd.Assumed += m.Assumed
+		dd.Unclassifiable += m.Unclassifiable
+		dd.Limited += m.Limited
+		dd.Partial = dd.Partial || m.Partial
+		for rid, st := range m.Open {
+			if dd.Open == nil {
+				dd.Open = map[string]string{}
+			}
+			dd.Open[rid] = st
+		}
+	}
+	for _, r := range mem.Runs {
+		known := false
+		for _, o := range d.Runs {
+			known = known || o.ID == r.ID
+		}
+		if !known {
+			d.Runs = append(d.Runs, r)
+		}
+	}
+}
+
+type meterStore struct {
+	mu  sync.Mutex
+	dir string
+	loc *time.Location
+	run string
+	// open is the open date. days holds its record, every record with an open reservation and
+	// every record whose last write failed (dirty).
+	open  string
+	days  map[string]*meterDay
+	dirty map[string]bool
+	// unread are dates whose record exists but could neither be read nor moved aside: the record
+	// in days holds only what this run added, and is written once the original can be read.
+	unread map[string]bool
+	// needRecover: the directory could not be listed at start, so the last run's records were not
+	// recovered yet.
+	needRecover bool
+	// stateDirty: state.json could not be written; it is written again with the next record.
+	stateDirty bool
+	touched    map[string]bool // dates this run wrote its entry into
+	// known are the metered dates state.json listed at start: kept so a state.json written again
+	// (after the directory was lost) still names them.
+	known   map[string]bool
+	seq     uint64
+	stopped bool
+	sealed  bool
+	stopCh  chan struct{}
+	// tickDone is closed when tick returns; nil when no tick runs.
+	tickDone chan struct{}
+	// failedLogged keeps a failing disk from logging every call.
+	failedLogged map[string]bool
+}
+
+var (
+	meterCur atomic.Pointer[meterStore]
+	// meterLife puts opening and closing stores in one line: two stores never recover or write
+	// the same directory at once. A relay publishes and withdraws its endpoint under it too, so
+	// the endpoint configs are written with is always the relay whose store is current.
+	meterLife sync.Mutex
+)
+
+// validDate reports a real calendar date spelled YYYY-MM-DD: a corrupt name or state must not pass
+// for a date after today, or the open date would move to it and never come back.
+func validDate(s string) bool {
+	t, err := time.Parse(time.DateOnly, s)
+	return err == nil && t.Format(time.DateOnly) == s
+}
+
+// meterDir is where the counters live, beside the token ledger (usagex).
+func meterDir() string {
+	return filepath.Join(paths.AgentDataDir(), "usage", "mcp-calls")
+}
+
+func meterLocation() *time.Location {
+	name := strings.TrimSpace(os.Getenv(MeterTZEnv))
+	if name == "" {
+		name = meterDefaultTZ
+	}
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		log.Printf("mcp meter: time zone %q is not usable (%v); metering in %s", name, err, meterDefaultTZ)
+		if loc, err = time.LoadLocation(meterDefaultTZ); err != nil {
+			return time.UTC
+		}
+	}
+	return loc
+}
+
+// startMeter opens this run's meter: it settles what the last run left open, advances the open
+// date and writes this run's entry. A store it cannot read or write still meters in memory; the
+// dates it could not write are partial.
+func startMeter() *meterStore {
+	var rb [8]byte
+	_, _ = rand.Read(rb[:])
+	m := &meterStore{
+		dir: meterDir(), loc: meterLocation(), run: hex.EncodeToString(rb[:]),
+		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
+		touched: map[string]bool{}, failedLogged: map[string]bool{}, stopCh: make(chan struct{}),
+	}
+	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+		log.Printf("mcp meter: %v", err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st, _ := m.readState()
+	m.known = map[string]bool{}
+	for _, date := range st.Dates {
+		m.known[date] = true
+	}
+	found, newest, lastUnclean := m.recoverLocked(append(st.Dates, st.Open))
+	persisted := max(newest, st.Open)
+	m.open = max(persisted, m.today())
+	for date := range m.days {
+		m.evictLocked(date)
+	}
+	// A metered date whose record is gone: what it held, and whether its run ended, is unknown.
+	lost := false
+	for _, date := range st.Dates {
+		if !found[date] && date >= dateAdd(m.open, -meterRetention) {
+			m.markLostLocked(date)
+			lost = lost || date == st.Open
+		}
+	}
+	switch {
+	case persisted == "":
+		// Metering begins after the date opened (a first start, an upgrade), or the directory
+		// could not be read.
+		m.dayLocked(m.open).PartialAll = true
+	case lost || lastUnclean:
+		// The last run may have forwarded calls on dates after its last record.
+		for _, date := range datesBetween(persisted, m.open, meterRetention) {
+			m.markLostLocked(date)
+		}
+		if m.open > persisted {
+			m.dayLocked(m.open).PartialAll = true
+		}
+	}
+	m.enterLocked(m.dayLocked(m.open))
+	m.writeStateLocked()
+	m.pruneLocked()
+	return m
+}
+
+// markLostLocked records date as partial: its record was lost, or calls may have gone unrecorded.
+func (m *meterStore) markLostLocked(date string) {
+	d := m.dayLocked(date)
+	d.PartialAll = true
+	m.writeLocked(d, "")
+	m.evictLocked(date)
+}
+
+// recoverLocked reads every record once, those listed in the directory and those known (from
+// state.json), and closes what the last runs left in them. It returns the dates whose record
+// exists, the newest, and whether the newest one's last run has no end. A known date is looked up
+// by its path, so a directory that cannot be listed still tells a record that is gone from one it
+// merely could not list. A date already held in memory is skipped: it is reconciled when written.
+func (m *meterStore) recoverLocked(known []string) (found map[string]bool, newest string, newestUnclean bool) {
+	found = map[string]bool{}
+	dates := map[string]bool{}
+	for _, date := range known {
+		if validDate(date) {
+			dates[date] = true
+		}
+	}
+	ents, err := os.ReadDir(m.dir)
+	switch {
+	case err == nil:
+		m.needRecover = false
+		for _, e := range ents {
+			if date, ok := strings.CutSuffix(e.Name(), ".json"); ok && validDate(date) && !e.IsDir() {
+				dates[date] = true
+			}
+		}
+	case errors.Is(err, os.ErrNotExist):
+		m.needRecover = false
+	default:
+		m.needRecover = true
+		if !m.failedLogged["list"] {
+			m.failedLogged["list"] = true
+			log.Printf("mcp meter: the counters cannot be listed (%v); recovery of unknown dates waits until they can", err)
+		}
+	}
+	for date := range dates {
+		if m.days[date] != nil {
+			found[date] = true
+			if date > newest {
+				newest, newestUnclean = date, false
+			}
+			continue
+		}
+		d, rerr := m.readDay(date)
+		if errors.Is(rerr, os.ErrNotExist) {
+			continue
+		}
+		found[date] = true
+		if rerr != nil {
+			m.writeLocked(m.unusableLocked(date, rerr), "")
+			continue
+		}
+		unclean := len(d.Runs) > 0 && !d.Runs[len(d.Runs)-1].Ended
+		if d.recoverFrom(m.run) {
+			// A failure keeps the recovered record in memory (dirty) for the writes that follow.
+			m.writeLocked(d, "")
+		}
+		if date > newest {
+			newest, newestUnclean = date, unclean
+		}
+	}
+	return found, newest, newestUnclean
+}
+
+func (m *meterStore) path(date string) string { return filepath.Join(m.dir, date+".json") }
+
+func (m *meterStore) statePath() string { return filepath.Join(m.dir, "state.json") }
+
+// readDay reads date's record; an error that is not os.ErrNotExist means it exists and cannot be
+// used as it is.
+func (m *meterStore) readDay(date string) (*meterDay, error) {
+	b, err := os.ReadFile(m.path(date))
+	if err != nil {
+		return nil, err
+	}
+	var d meterDay
+	if err := json.Unmarshal(b, &d); err != nil {
+		return nil, err
+	}
+	if err := d.validate(date); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+// unusableLocked handles a record that exists and cannot be used: it is moved aside, and its date
+// starts again as partial. When it cannot even be moved, the date is unread: what this run meters
+// on it waits in memory until the original can be read and the two are added up.
+func (m *meterStore) unusableLocked(date string, why error) *meterDay {
+	d := &meterDay{Date: date, PartialAll: true}
+	m.days[date] = d
+	aside := m.path(date) + ".bad-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if err := os.Rename(m.path(date), aside); err != nil {
+		log.Printf("mcp meter: the record for %s is unusable (%v) and could not be moved aside (%v); its counts wait until it can be read", date, why, err)
+		m.unread[date] = true
+		m.dirty[date] = true
+		return d
+	}
+	log.Printf("mcp meter: the record for %s is unusable (%v); kept as %s, the date is partial", date, why, filepath.Base(aside))
+	m.dirty[date] = true
+	return d
+}
+
+// meterState is what is persisted besides the records: the open date, and every date metered
+// within the retention window, so a record lost for any of them is told from a date never metered.
+type meterState struct {
+	Open  string   `json:"open"`
+	Dates []string `json:"dates,omitempty"`
+}
+
+// errMeterState is a state.json that was read and cannot be used; it is written anew.
+var errMeterState = errors.New("state.json is not usable")
+
+// readState reads state.json; an error other than os.ErrNotExist means it exists and cannot be
+// read now.
+func (m *meterStore) readState() (meterState, error) {
+	var st meterState
+	b, err := os.ReadFile(m.statePath())
+	if err != nil {
+		return st, err
+	}
+	if err := json.Unmarshal(b, &st); err != nil || !validDate(st.Open) {
+		return meterState{}, errMeterState
+	}
+	dates := st.Dates[:0]
+	for _, d := range st.Dates {
+		if validDate(d) {
+			dates = append(dates, d)
+		}
+	}
+	st.Dates = dates
+	return st, nil
+}
+
+// writeStateLocked adds the open date and the dates this run touched to what state.json holds.
+// A state.json that exists but cannot be read is left alone, so its list is not lost.
+func (m *meterStore) writeStateLocked() {
+	if m.sealed {
+		return
+	}
+	st, err := m.readState()
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errMeterState) {
+		if !m.stateDirty {
+			log.Printf("mcp meter: the open date cannot be recorded now: %v", err)
+		}
+		m.stateDirty = true
+		return
+	}
+	set := map[string]bool{}
+	cut := dateAdd(m.open, -meterRetention)
+	for _, d := range st.Dates {
+		set[d] = true
+	}
+	for d := range m.touched {
+		set[d] = true
+	}
+	for d := range m.known {
+		set[d] = true
+	}
+	set[m.open] = true
+	st.Open = max(st.Open, m.open)
+	st.Dates = st.Dates[:0]
+	for d := range set {
+		if d >= cut {
+			st.Dates = append(st.Dates, d)
+		}
+	}
+	sort.Strings(st.Dates)
+	b, _ := json.Marshal(st)
+	err = m.ensureDirLocked()
+	if err == nil {
+		err = writeFileAtomic(m.statePath(), b, 0o600)
+	}
+	if err != nil {
+		if !m.stateDirty {
+			log.Printf("mcp meter: the open date could not be written: %v", err)
+		}
+		m.stateDirty = true
+		return
+	}
+	m.stateDirty = false
+}
+
+func (m *meterStore) today() string { return meterNow().In(m.loc).Format(time.DateOnly) }
+
+// dayLocked is date's record: in memory, else read back, else a new one.
+func (m *meterStore) dayLocked(date string) *meterDay {
+	if d := m.days[date]; d != nil {
+		return d
+	}
+	d, err := m.readDay(date)
+	switch {
+	case err == nil:
+	case errors.Is(err, os.ErrNotExist):
+		d = &meterDay{Date: date}
+	default:
+		return m.unusableLocked(date, err)
+	}
+	m.days[date] = d
+	return d
+}
+
+// evictLocked drops date's record from memory once nothing needs it there.
+func (m *meterStore) evictLocked(date string) {
+	d := m.days[date]
+	if date == m.open || m.dirty[date] || (d != nil && d.hasOpen()) {
+		return
+	}
+	delete(m.days, date)
+}
+
+// enterLocked writes this run's entry into d, the record of a date it admits under.
+func (m *meterStore) enterLocked(d *meterDay) {
+	m.touched[d.Date] = true
+	for _, r := range d.Runs {
+		if r.ID == m.run {
+			return
+		}
+	}
+	d.Runs = append(d.Runs, meterRun{ID: m.run, Started: meterNow().UTC()})
+	m.writeLocked(d, "")
+}
+
+// advanceLocked moves the open date forward to the clock's date, never back.
+func (m *meterStore) advanceLocked() {
+	today := m.today()
+	if m.sealed || today <= m.open {
+		return
+	}
+	prev := m.open
+	m.open = today
+	m.enterLocked(m.dayLocked(today))
+	m.writeStateLocked()
+	m.evictLocked(prev)
+	m.pruneLocked()
+}
+
+func (d *meterDay) hasOpen() bool {
+	for _, dd := range d.Defs {
+		if len(dd.Open) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (d *meterDay) def(id, origin string) *meterDef {
+	if d.Defs == nil {
+		d.Defs = map[string]*meterDef{}
+	}
+	dd := d.Defs[id]
+	if dd == nil {
+		dd = &meterDef{}
+		d.Defs[id] = dd
+	}
+	if origin != "" {
+		dd.Origin = origin
+	}
+	return dd
+}
+
+// reconcileLocked makes an unread date writable: the original, once readable, is recovered and
+// takes what this run added; once it is gone or moved aside, this run's record replaces it. It
+// reports whether d may be written now.
+func (m *meterStore) reconcileLocked(d *meterDay) bool {
+	if !m.unread[d.Date] {
+		return true
+	}
+	orig, err := m.readDay(d.Date)
+	switch {
+	case err == nil:
+		orig.recoverFrom(m.run)
+		orig.absorb(d)
+		*d = *orig
+	case errors.Is(err, os.ErrNotExist):
+	default:
+		aside := m.path(d.Date) + ".bad-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		if os.Rename(m.path(d.Date), aside) != nil {
+			return false
+		}
+		d.PartialAll = true
+	}
+	delete(m.unread, d.Date)
+	return true
+}
+
+// persistLocked writes d whole. A failure keeps d in memory as dirty.
+func (m *meterStore) persistLocked(d *meterDay) bool {
+	if m.sealed {
+		return false
+	}
+	var err error
+	if !m.reconcileLocked(d) {
+		err = errors.New("the record on disk cannot be read yet")
+	} else if err = m.ensureDirLocked(); err == nil {
+		var b []byte
+		if b, err = json.Marshal(d); err == nil {
+			err = writeFileAtomic(m.path(d.Date), b, 0o600)
+		}
+	}
+	if err == nil {
+		delete(m.dirty, d.Date)
+		delete(m.failedLogged, d.Date)
+		if m.stateDirty {
+			m.writeStateLocked()
+		}
+		return true
+	}
+	m.days[d.Date] = d
+	m.dirty[d.Date] = true
+	if !m.failedLogged[d.Date] {
+		m.failedLogged[d.Date] = true
+		log.Printf("mcp meter: the counter for %s could not be written (%v); the date is partial", d.Date, err)
+	}
+	return false
+}
+
+// ensureDirLocked makes the directory when it is missing: it could not be made at start, or it was
+// removed. A directory made again has lost state.json, which is written again with every date it
+// knew, so the next start finds their records gone and marks them partial.
+func (m *meterStore) ensureDirLocked() error {
+	if _, err := os.Stat(m.dir); !errors.Is(err, os.ErrNotExist) {
+		return nil // a directory that exists, or cannot be looked at: the write reports it
+	}
+	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+		return err
+	}
+	m.stateDirty = true
+	return nil
+}
+
+// writeLocked writes d whole; on a failure def (when named), else the whole date, is partial.
+func (m *meterStore) writeLocked(d *meterDay, def string) bool {
+	if m.persistLocked(d) {
+		return true
+	}
+	if m.sealed {
+		return false
+	}
+	if def != "" {
+		d.def(def, "").Partial = true
+	} else {
+		d.PartialAll = true
+	}
+	return false
+}
+
+// flushDirtyLocked writes again every record whose last write failed, and finishes a recovery the
+// start could not do.
+func (m *meterStore) flushDirtyLocked() {
+	if m.needRecover {
+		m.recoverLocked(nil)
+	}
+	if m.stateDirty {
+		m.writeStateLocked()
+	}
+	for date := range m.dirty {
+		if d := m.days[date]; d != nil && m.persistLocked(d) {
+			m.evictLocked(date)
+		}
+	}
+}
+
+// pruneLocked deletes the records of closed dates past the retention window, and records moved
+// aside as unusable past it.
+func (m *meterStore) pruneLocked() {
+	cut := dateAdd(m.open, -meterRetention)
+	ents, err := os.ReadDir(m.dir)
+	if err != nil || cut == "" || m.sealed {
+		return
+	}
+	for _, e := range ents {
+		name := e.Name()
+		if len(name) < 10 || !validDate(name[:10]) || name[:10] >= cut || m.days[name[:10]] != nil {
+			continue
+		}
+		if rest := name[10:]; rest == ".json" || strings.HasPrefix(rest, ".json.bad-") {
+			_ = os.Remove(filepath.Join(m.dir, name))
+		}
+	}
+}
+
+func dateAdd(date string, days int) string {
+	t, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return ""
+	}
+	return t.AddDate(0, 0, days).Format(time.DateOnly)
+}
+
+// datesBetween lists the dates strictly between from and to, at most limit of them (the latest).
+func datesBetween(from, to string, limit int) []string {
+	var out []string
+	for d := dateAdd(from, 1); d != "" && d < to; d = dateAdd(d, 1) {
+		out = append(out, d)
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out
+}
+
+// meterResv is one reservation: the date it was admitted under, its definition and its id.
+type meterResv struct {
+	date, def, id string
+}
+
+// reserveWriting takes a reservation for one tool call of def and records it as writing: the
+// caller is about to write the first attempt. taken is when the reservation was taken, before it
+// was persisted. ok is false on a sealed store.
+func (m *meterStore) reserveWriting(def, origin string) (r meterResv, taken time.Time, ok bool) {
+	return m.reserve(def, origin, resvWriting)
+}
+
+// reserve takes a reservation of def in state and persists it.
+func (m *meterStore) reserve(def, origin, state string) (r meterResv, taken time.Time, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sealed {
+		return meterResv{}, time.Time{}, false
+	}
+	m.flushDirtyLocked()
+	m.advanceLocked()
+	taken = time.Now()
+	m.seq++
+	r = meterResv{date: m.open, def: def, id: m.run + "-" + strconv.FormatUint(m.seq, 10)}
+	d := m.dayLocked(r.date)
+	dd := d.def(def, origin)
+	if dd.Open == nil {
+		dd.Open = map[string]string{}
+	}
+	dd.Open[r.id] = state
+	m.unendLocked(d)
+	m.writeLocked(d, def)
+	return r, taken, true
+}
+
+// settle closes r: sent counts it, assumed counts it as assumed sent, neither releases it.
+// Closing a reservation that is already closed changes nothing.
+func (m *meterStore) settle(r meterResv, sent, assumed bool) {
+	m.closeResv(r, func(dd *meterDef) {
+		if sent || assumed {
+			dd.Sent++
+			if assumed {
+				dd.Assumed++
+			}
+		}
+	})
+}
+
+// settleUnclassifiable closes an unclassifiable reservation: sent counts it and makes the
+// definition partial, otherwise it is released.
+func (m *meterStore) settleUnclassifiable(r meterResv, sent bool) {
+	m.closeResv(r, func(dd *meterDef) {
+		if sent {
+			dd.Unclassifiable++
+			dd.Partial = true
+		}
+	})
+}
+
+// closeResv removes r from the open reservations and applies count; a closed r changes nothing.
+func (m *meterStore) closeResv(r meterResv, count func(*meterDef)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sealed {
+		return
+	}
+	m.flushDirtyLocked()
+	d := m.days[r.date]
+	if d == nil {
+		return
+	}
+	dd := d.Defs[r.def]
+	if dd == nil {
+		return
+	}
+	if _, open := dd.Open[r.id]; !open {
+		return
+	}
+	delete(dd.Open, r.id)
+	if len(dd.Open) == 0 {
+		dd.Open = nil
+	}
+	count(dd)
+	m.unendLocked(d)
+	m.writeLocked(d, r.def)
+	m.evictLocked(r.date)
+}
+
+// unendLocked undoes this run's end mark on d when something is metered after a graceful stop,
+// so a later start sees the date as written by a run that did not end.
+func (m *meterStore) unendLocked(d *meterDay) {
+	if !m.stopped {
+		return
+	}
+	for i := range d.Runs {
+		if d.Runs[i].ID == m.run {
+			d.Runs[i].Ended = false
+		}
+	}
+}
+
+// stop marks this run ended in every record it wrote its entry into. Open reservations stay open:
+// the next start closes them.
+func (m *meterStore) stop() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sealed {
+		return
+	}
+	// A second stop (the relay's, after the graceful one) marks again what was metered between.
+	if !m.stopped {
+		m.stopped = true
+		close(m.stopCh)
+	}
+	m.flushDirtyLocked()
+	dates := make([]string, 0, len(m.touched))
+	for date := range m.touched {
+		dates = append(dates, date)
+	}
+	sort.Strings(dates)
+	for _, date := range dates {
+		d := m.days[date]
+		if d == nil {
+			var err error
+			if d, err = m.readDay(date); err != nil {
+				continue // pruned, lost or unreadable: its date is partial at the next start anyway
+			}
+		}
+		for i := range d.Runs {
+			if d.Runs[i].ID == m.run {
+				d.Runs[i].Ended = true
+			}
+		}
+		// A failed write leaves the end unwritten, which reads as a run that did not end.
+		m.persistLocked(d)
+		m.evictLocked(date)
+	}
+}
+
+// seal stops every later write and reservation of this store.
+func (m *meterStore) seal() {
+	m.mu.Lock()
+	m.sealed = true
+	m.mu.Unlock()
+}
+
+// tick advances the open date at local midnight whether or not a call was made, so a date's
+// record carries this run's entry before any call is admitted under it, and retries a failed
+// write. It wakes at least every quarter hour so a clock or zone change is noticed.
+func (m *meterStore) tick() {
+	defer close(m.tickDone)
+	for {
+		now := meterNow().In(m.loc)
+		// At least a second: a wait computed as zero must not spin on the lock.
+		wait := max(min(nextDayStart(now).Sub(now)+time.Second, 15*time.Minute), time.Second)
+		select {
+		case <-m.stopCh:
+			return
+		case <-time.After(wait):
+		}
+		m.mu.Lock()
+		if !m.stopped && !m.sealed {
+			m.flushDirtyLocked()
+			m.advanceLocked()
+		}
+		m.mu.Unlock()
+	}
+}
+
+// nextDayStart is when the local date after now's begins. That is not always midnight: in a zone
+// that enters summer time at midnight (America/Santiago) the day begins at 01:00, and time.Date
+// resolves the missing 00:00 to 23:00 of the day before, which is in the past.
+func nextDayStart(now time.Time) time.Time {
+	loc := now.Location()
+	y, mo, d := now.Date()
+	want := time.Date(y, mo, d+1, 12, 0, 0, 0, loc).Format(time.DateOnly)
+	for h := 0; h < 24; h++ {
+		if t := time.Date(y, mo, d+1, h, 0, 0, 0, loc); t.After(now) && t.Format(time.DateOnly) == want {
+			return t
+		}
+	}
+	return now.Add(time.Hour)
+}
+
+// StopMeter marks this run ended in its records. The Agent's graceful shutdown calls it; a run
+// that never gets here leaves its dates partial. A call metered after it undoes the mark.
+func StopMeter() {
+	if m := meterCur.Load(); m != nil {
+		m.stop()
+	}
+}
+
+// openMeter opens the store a new relay meters into. A store whose relay was not closed is closed
+// first, so it cannot write over what the new one recovers; that relay's handlers then refuse
+// tool calls, since only one relay meters per Agent.
+func openMeter() *meterStore {
+	meterLife.Lock()
+	defer meterLife.Unlock()
+	return openMeterLocked()
+}
+
+// openMeterLocked is openMeter with meterLife held, so a relay can publish itself in the same step.
+func openMeterLocked() *meterStore {
+	if old := meterCur.Load(); old != nil {
+		old.close()
+	}
+	m := startMeter()
+	m.tickDone = make(chan struct{})
+	meterCur.Store(m)
+	go m.tick()
+	return m
+}
+
+// closeMeter ends m with its relay.
+func closeMeter(m *meterStore) {
+	meterLife.Lock()
+	defer meterLife.Unlock()
+	m.close()
+}
+
+// close marks the run ended, seals the store and waits for its ticker. meterLife is held.
+func (m *meterStore) close() {
+	m.stop()
+	m.seal()
+	meterCur.CompareAndSwap(m, nil)
+	if m.tickDone != nil {
+		<-m.tickDone
+	}
+}

@@ -114,6 +114,8 @@ var relay struct {
 	mu   sync.RWMutex
 	key  string
 	port int
+	// meter is the published relay's store: a stop withdraws the endpoint only while it is its own.
+	meter *meterStore
 }
 
 // relayEndpoint is the base URL and key a materialized config names, while the listener is up.
@@ -162,30 +164,53 @@ func StartRelay() (stop func(), err error) {
 		}
 	}
 	cfg.Port = ln.Addr().(*net.TCPAddr).Port
+	// Saving, opening the counter and publishing are one step: a relay started alongside cannot
+	// supersede this one's store between them, so what is published always meters.
+	meterLife.Lock()
 	if err := saveRelayConfig(cfg); err != nil {
+		meterLife.Unlock()
 		_ = ln.Close()
 		return nil, err
 	}
+	// The counter is open before the first request is served (ADR 0149 decision 2), and belongs
+	// to this listener: its stop closes this store, not whichever is current then. The endpoint
+	// is held from the moment the previous relay's store is sealed until this one is published,
+	// so a config written meanwhile waits rather than naming a relay that refuses tool calls.
+	relay.mu.Lock()
+	meter := openMeterLocked()
 	srv := &http.Server{
-		Handler:           relayHandler(cfg.Key),
+		Handler:           relayHandler(cfg.Key, meter),
 		ReadHeaderTimeout: 15 * time.Second,
 	}
-	relay.mu.Lock()
-	relay.key, relay.port = cfg.Key, cfg.Port
+	if relayBeforePublish != nil {
+		relayBeforePublish()
+	}
+	relay.key, relay.port, relay.meter = cfg.Key, cfg.Port, meter
 	relay.mu.Unlock()
+	meterLife.Unlock()
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("mcp relay: %v", err)
 		}
 	}()
 	return func() {
+		meterLife.Lock()
+		defer meterLife.Unlock()
 		relay.mu.Lock()
-		relay.key, relay.port = "", 0
+		if relay.meter == meter {
+			// A relay that superseded this one keeps its endpoint, even on the same port.
+			relay.key, relay.port, relay.meter = "", 0, nil
+		}
 		relay.mu.Unlock()
 		_ = srv.Close()
 		_ = ln.Close() // Serve may not have registered it yet; the port is free when stop returns
+		meter.close()
 	}, nil
 }
+
+// relayBeforePublish, when set, runs between opening a relay's counter and publishing it; a test
+// holds a start there.
+var relayBeforePublish func()
 
 // relayDef is how an OAuth definition is spelled in a CLI's config: the relay URL and the key
 // header, nothing of the real server. ok is false when the definition may not be written now:
@@ -218,9 +243,9 @@ func relayDef(d ServerDef) (ServerDef, bool) {
 	return d, true
 }
 
-func relayHandler(key string) http.Handler {
+func relayHandler(key string, meter *meterStore) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		serveRelay(w, r, key)
+		serveRelay(w, r, key, meter)
 	})
 }
 
@@ -265,7 +290,8 @@ func relayGrantProblem(id string, err error) *relayProblem {
 	}
 }
 
-func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
+// meter is the store of the relay serving r: calls are counted there, never in a later relay's.
+func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meterStore) {
 	// Both gates answer the same bare 403 and look at nothing else first: a page that is
 	// rebinding a name to 127.0.0.1, or a process that guessed the port, learns nothing.
 	if !relayHostOK(r.Host) || !keysEqual(r.Header.Get(RelayKeyHeader), key) {
@@ -299,6 +325,19 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 		}
 	}
 
+	// Sorted before anything is forwarded, for every definition (ADR 0149 decision 1). A POST is
+	// counted only once it is certain to be forwarded: what the checks below refuse never is.
+	var post postClass
+	var mc *meterCall
+	if r.Method == http.MethodPost {
+		switch post = classifyPOST(r.Header, body); {
+		case post.toolCall():
+			mc = newMeterCall(meter, def, post.tool, true)
+		case post.kind == postUnclassifiable:
+			mc = newMeterCall(meter, def, "", false)
+		}
+	}
+
 	if def.Elicitation == ElicitationRelay && r.Method == http.MethodPost {
 		// The relay has to read every tool call of this server: one it cannot read would reach
 		// the server with the CLI's own capabilities, and its confirmation the CLI's own way.
@@ -311,7 +350,11 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 			relayRefuse(w, why)
 			return
 		case flaggedElicit:
-			serveElicitingCall(w, r, def, target, call)
+			// What is sent is the rewritten body, and it alone decides: a tool call, or an
+			// unclassifiable POST that is never counted as one (ADR 0149 decision 1).
+			sent := classifyPOST(r.Header, call.body)
+			mc = newMeterCall(meter, def, call.tool, sent.toolCall())
+			serveElicitingCall(w, r, def, target, call, mc)
 			return
 		}
 	}
@@ -325,7 +368,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 		up.Header.Set("Accept-Encoding", "identity")
 	}
 	var gen string
-	resp, p := relayExchange(r.Context(), up, id, target, body, &gen)
+	resp, p := relayExchange(r.Context(), up, id, target, body, &gen, mc)
 	if p != nil {
 		p.write(w)
 		return
@@ -356,7 +399,10 @@ func (p *relayProblem) write(w http.ResponseWriter) {
 // gen, when not nil, binds the exchange to one sign-in: empty, it is set to the generation of the
 // grant used; set, a token of any other sign-in is refused (a call confirmed for one account must
 // not be sent as another signed in at the same URL meanwhile).
-func relayExchange(ctx context.Context, r *http.Request, id string, target *url.URL, body []byte, gen *string) (*http.Response, *relayProblem) {
+//
+// mc, when not nil, is what the counter sees of this exchange: a tool call's reservation is taken
+// once a usable token is held, before the first attempt, and every later attempt shares it.
+func relayExchange(ctx context.Context, r *http.Request, id string, target *url.URL, body []byte, gen *string, mc *meterCall) (*http.Response, *relayProblem) {
 	bound := func(res, g string) *relayProblem {
 		if !relayBound(res, target) {
 			return relayChanged(id)
@@ -377,8 +423,19 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 	if p := bound(res, g); p != nil {
 		return nil, p
 	}
-	resp, err := relayForward(ctx, r, target, body, token)
+	fctx, metered, p := mc.firstAttempt(ctx)
+	if p != nil {
+		return nil, p
+	}
+	resp, err := relayForward(fctx, r, target, body, token)
+	if metered != nil {
+		metered(resp, err)
+	}
 	if err != nil {
+		if mc.deadlineHit() && ctx.Err() == nil {
+			log.Printf("mcp relay: %s: the call could not be sent within %s", id, meterWriteDeadline)
+			return nil, relayTooSlow
+		}
 		return nil, relayUpstreamDown(id, err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
@@ -394,6 +451,7 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 		if p := bound(res, g); p != nil {
 			return nil, p
 		}
+		// The retry shares the call's reservation: it is already counted.
 		if resp, err = relayForward(ctx, r, target, body, next); err != nil {
 			return nil, relayUpstreamDown(id, err)
 		}
