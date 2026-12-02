@@ -1175,3 +1175,107 @@ func TestRelayPublishesOnlyAMeteringRelay(t *testing.T) {
 		t.Fatalf("the published endpoint refuses tool calls: status %d, upstream %d", resp.StatusCode, up.count())
 	}
 }
+
+// --- review round 4 ----------------------------------------------------------------------------
+
+func TestMeterRemembersEarlierDatesWhenTheDirectoryIsMadeAgain(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-08", "08:00"))
+	startMeter().stop()
+	clock.set(at("2027-01-09", "08:00"))
+	m := startMeter() // a later run; the 8th is closed and known only from state.json
+	if err := os.RemoveAll(meterDir()); err != nil {
+		t.Fatal(err)
+	}
+	r := reserve(t, m, "d1", OriginUser) // makes the directory again
+	m.settle(r, true, false)
+	m.stop()
+	startMeter()
+	if !diskDay(t, "2027-01-08").PartialAll {
+		t.Fatal("a metered date whose record went with the directory must come back partial")
+	}
+	if d := diskDay(t, "2027-01-09"); d.Defs["d1"].Sent != 1 {
+		t.Fatalf("the open date is written from memory: %+v", d)
+	}
+}
+
+func TestNextDayStartIsAlwaysAhead(t *testing.T) {
+	for _, name := range []string{"America/Santiago", "America/Los_Angeles", "UTC"} {
+		loc, err := time.LoadLocation(name)
+		if err != nil {
+			t.Skipf("no zone data for %s: %v", name, err)
+		}
+		for ts := time.Date(2027, 1, 1, 0, 30, 0, 0, loc); ts.Year() == 2027; ts = ts.Add(time.Hour) {
+			next := nextDayStart(ts)
+			if !next.After(ts) || next.Format(time.DateOnly) == ts.Format(time.DateOnly) || next.Sub(ts) > 25*time.Hour {
+				t.Fatalf("%s: after %v comes %v", name, ts, next)
+			}
+			if prev := next.Add(-time.Minute); prev.Format(time.DateOnly) == next.Format(time.DateOnly) {
+				t.Fatalf("%s: %v is not where the day begins", name, next)
+			}
+		}
+	}
+	loc, _ := time.LoadLocation("America/Santiago")
+	late := time.Date(2027, 9, 4, 23, 30, 0, 0, loc)
+	if time.Date(2027, 9, 5, 0, 0, 0, 0, loc).After(late) {
+		t.Skip("this zone data has a midnight on 2027-09-05")
+	}
+	if next := nextDayStart(late); next.Sub(late) != 30*time.Minute {
+		t.Fatalf("the day without a midnight begins at 01:00 summer time: %v", next)
+	}
+}
+
+func TestRelayEndpointIsNeverASealedRelay(t *testing.T) {
+	up := newUpstream(t, okFor("tok-initial"))
+	newRelayEnv(t, up)
+	_, keyA, _ := relayEndpoint()
+	hold, entered := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	relayBeforePublish = func() { close(entered); <-hold }
+	t.Cleanup(func() { relayBeforePublish = nil })
+	t.Cleanup(release) // a failure must not leave B holding the lifecycle that A's stop needs
+	bDone := make(chan func(), 1)
+	go func() {
+		stop, err := StartRelay()
+		if err != nil {
+			t.Error(err)
+		}
+		bDone <- stop
+	}()
+	<-entered // B has sealed A's store and not published yet
+	type ep struct{ base, key string }
+	got := make(chan ep, 1)
+	go func() { b, k, _ := relayEndpoint(); got <- ep{b, k} }()
+	select {
+	case e := <-got:
+		t.Fatalf("the endpoint was read mid-handover: %+v (A's key %v)", e, e.key == keyA)
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	t.Cleanup(<-bDone)
+	e := <-got
+	req, _ := http.NewRequest(http.MethodPost, e.base+relayTestID, strings.NewReader(toolCallBody(1, "x")))
+	req.Header.Set(RelayKeyHeader, e.key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readAll(t, resp)
+	if resp.StatusCode != http.StatusOK || up.count() != 1 {
+		t.Fatalf("the endpoint read during the handover refuses tool calls: status %d", resp.StatusCode)
+	}
+}
+
+func TestRelayStaleStopKeepsTheCurrentEndpoint(t *testing.T) {
+	up := newUpstream(t, okFor("tok-initial"))
+	a := newRelayEnv(t, up)
+	a.stop()
+	stopB, err := StartRelay() // takes A's saved port again
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stopB)
+	a.stop()
+	if _, _, ok := relayEndpoint(); !ok {
+		t.Fatal("a stop run again withdrew the relay that replaced it")
+	}
+}

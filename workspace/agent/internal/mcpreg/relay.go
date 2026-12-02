@@ -114,6 +114,8 @@ var relay struct {
 	mu   sync.RWMutex
 	key  string
 	port int
+	// meter is the published relay's store: a stop withdraws the endpoint only while it is its own.
+	meter *meterStore
 }
 
 // relayEndpoint is the base URL and key a materialized config names, while the listener is up.
@@ -171,7 +173,10 @@ func StartRelay() (stop func(), err error) {
 		return nil, err
 	}
 	// The counter is open before the first request is served (ADR 0149 decision 2), and belongs
-	// to this listener: its stop closes this store, not whichever is current then.
+	// to this listener: its stop closes this store, not whichever is current then. The endpoint
+	// is held from the moment the previous relay's store is sealed until this one is published,
+	// so a config written meanwhile waits rather than naming a relay that refuses tool calls.
+	relay.mu.Lock()
 	meter := openMeterLocked()
 	srv := &http.Server{
 		Handler:           relayHandler(cfg.Key, meter),
@@ -180,8 +185,7 @@ func StartRelay() (stop func(), err error) {
 	if relayBeforePublish != nil {
 		relayBeforePublish()
 	}
-	relay.mu.Lock()
-	relay.key, relay.port = cfg.Key, cfg.Port
+	relay.key, relay.port, relay.meter = cfg.Key, cfg.Port, meter
 	relay.mu.Unlock()
 	meterLife.Unlock()
 	go func() {
@@ -193,9 +197,9 @@ func StartRelay() (stop func(), err error) {
 		meterLife.Lock()
 		defer meterLife.Unlock()
 		relay.mu.Lock()
-		if relay.port == cfg.Port {
-			// A relay that superseded this one keeps its endpoint.
-			relay.key, relay.port = "", 0
+		if relay.meter == meter {
+			// A relay that superseded this one keeps its endpoint, even on the same port.
+			relay.key, relay.port, relay.meter = "", 0, nil
 		}
 		relay.mu.Unlock()
 		_ = srv.Close()

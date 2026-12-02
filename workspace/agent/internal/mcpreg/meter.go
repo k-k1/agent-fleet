@@ -223,10 +223,13 @@ type meterStore struct {
 	// stateDirty: state.json could not be written; it is written again with the next record.
 	stateDirty bool
 	touched    map[string]bool // dates this run wrote its entry into
-	seq        uint64
-	stopped    bool
-	sealed     bool
-	stopCh     chan struct{}
+	// known are the metered dates state.json listed at start: kept so a state.json written again
+	// (after the directory was lost) still names them.
+	known   map[string]bool
+	seq     uint64
+	stopped bool
+	sealed  bool
+	stopCh  chan struct{}
 	// tickDone is closed when tick returns; nil when no tick runs.
 	tickDone chan struct{}
 	// failedLogged keeps a failing disk from logging every call.
@@ -285,6 +288,10 @@ func startMeter() *meterStore {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	st, _ := m.readState()
+	m.known = map[string]bool{}
+	for _, date := range st.Dates {
+		m.known[date] = true
+	}
 	found, newest, lastUnclean := m.recoverLocked(append(st.Dates, st.Open))
 	persisted := max(newest, st.Open)
 	m.open = max(persisted, m.today())
@@ -479,6 +486,9 @@ func (m *meterStore) writeStateLocked() {
 	for d := range m.touched {
 		set[d] = true
 	}
+	for d := range m.known {
+		set[d] = true
+	}
 	set[m.open] = true
 	st.Open = max(st.Open, m.open)
 	st.Dates = st.Dates[:0]
@@ -489,7 +499,7 @@ func (m *meterStore) writeStateLocked() {
 	}
 	sort.Strings(st.Dates)
 	b, _ := json.Marshal(st)
-	err = os.MkdirAll(m.dir, 0o700)
+	err = m.ensureDirLocked()
 	if err == nil {
 		err = writeFileAtomic(m.statePath(), b, 0o600)
 	}
@@ -614,9 +624,7 @@ func (m *meterStore) persistLocked(d *meterDay) bool {
 	var err error
 	if !m.reconcileLocked(d) {
 		err = errors.New("the record on disk cannot be read yet")
-	} else if err = os.MkdirAll(m.dir, 0o700); err == nil {
-		// Created here rather than once at start: a directory that could not be made then is
-		// made by the first write that can.
+	} else if err = m.ensureDirLocked(); err == nil {
 		var b []byte
 		if b, err = json.Marshal(d); err == nil {
 			err = writeFileAtomic(m.path(d.Date), b, 0o600)
@@ -625,6 +633,9 @@ func (m *meterStore) persistLocked(d *meterDay) bool {
 	if err == nil {
 		delete(m.dirty, d.Date)
 		delete(m.failedLogged, d.Date)
+		if m.stateDirty {
+			m.writeStateLocked()
+		}
 		return true
 	}
 	m.days[d.Date] = d
@@ -634,6 +645,20 @@ func (m *meterStore) persistLocked(d *meterDay) bool {
 		log.Printf("mcp meter: the counter for %s could not be written (%v); the date is partial", d.Date, err)
 	}
 	return false
+}
+
+// ensureDirLocked makes the directory when it is missing: it could not be made at start, or it was
+// removed. A directory made again has lost state.json, which is written again with every date it
+// knew, so the next start finds their records gone and marks them partial.
+func (m *meterStore) ensureDirLocked() error {
+	if _, err := os.Stat(m.dir); !errors.Is(err, os.ErrNotExist) {
+		return nil // a directory that exists, or cannot be looked at: the write reports it
+	}
+	if err := os.MkdirAll(m.dir, 0o700); err != nil {
+		return err
+	}
+	m.stateDirty = true
+	return nil
 }
 
 // writeLocked writes d whole; on a failure def (when named), else the whole date, is partial.
@@ -860,8 +885,8 @@ func (m *meterStore) tick() {
 	defer close(m.tickDone)
 	for {
 		now := meterNow().In(m.loc)
-		next := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, m.loc)
-		wait := min(next.Sub(now)+time.Second, 15*time.Minute)
+		// At least a second: a wait computed as zero must not spin on the lock.
+		wait := max(min(nextDayStart(now).Sub(now)+time.Second, 15*time.Minute), time.Second)
 		select {
 		case <-m.stopCh:
 			return
@@ -874,6 +899,21 @@ func (m *meterStore) tick() {
 		}
 		m.mu.Unlock()
 	}
+}
+
+// nextDayStart is when the local date after now's begins. That is not always midnight: in a zone
+// that enters summer time at midnight (America/Santiago) the day begins at 01:00, and time.Date
+// resolves the missing 00:00 to 23:00 of the day before, which is in the past.
+func nextDayStart(now time.Time) time.Time {
+	loc := now.Location()
+	y, mo, d := now.Date()
+	want := time.Date(y, mo, d+1, 12, 0, 0, 0, loc).Format(time.DateOnly)
+	for h := 0; h < 24; h++ {
+		if t := time.Date(y, mo, d+1, h, 0, 0, 0, loc); t.After(now) && t.Format(time.DateOnly) == want {
+			return t
+		}
+	}
+	return now.Add(time.Hour)
 }
 
 // StopMeter marks this run ended in its records. The Agent's graceful shutdown calls it; a run
