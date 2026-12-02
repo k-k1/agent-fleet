@@ -36,6 +36,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitlabels"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mempressure"
@@ -132,6 +133,10 @@ func buildMux() *http.ServeMux {
 	// Per-feature usage time series (docs/log/46 P3 / ADR0029), aggregated server-side.
 	// control-plane/routes.go needs the same path registered: the CP is an explicit allowlist.
 	mux.HandleFunc("GET /usage/series", usagesvc.HandleSeries)
+	// The masked account names of the subscription limit history (ADR 0148 decision 2). They name
+	// accounts, so only the CP's own route may ask, after its owner, membership and board checks.
+	// no-store is set outside the signature check so a refused call is not cacheable either.
+	mux.Handle("GET /usage/account-labels", noStoreHandler(memberorigin.Require(1<<10, http.HandlerFunc(limitlabels.Handle))))
 	mux.HandleFunc("GET /sessions/cleanup", sessionx.HandleSessionsCleanup)
 	mux.HandleFunc("DELETE /sessions/{name}", handleDeleteSession)
 	// Cleanup archive (docs/log/32): the gz safety net for destructive tidy-up.
@@ -891,4 +896,12 @@ func buildMux() *http.ServeMux {
 	mux.HandleFunc("POST /connections/slack/channels", handleSlackChannels)
 
 	return mux
+}
+
+// noStoreHandler marks every answer of h, a refusal included, Cache-Control: no-store.
+func noStoreHandler(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		h.ServeHTTP(w, r)
+	})
 }

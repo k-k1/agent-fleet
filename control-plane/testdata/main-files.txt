@@ -124,6 +124,7 @@ inbox_stream.go
 internal_git.go
 internal_git_browse.go
 limit_board.go
+limit_history_api.go
 limits.go
 login_provider_api.go
 main.go

@@ -56,6 +56,7 @@ func buildMux(cfg config) *http.ServeMux {
 	registerNotificationRoutes(mux, cfg)
 	registerPushRoutes(mux, cfg)
 	registerLimitBoardRoutes(mux, cfg)
+	registerLimitHistoryRoutes(mux, cfg)
 	registerUpdateRoutes(mux, cfg)
 	registerRepoFSRoutes(mux, cfg)
 	registerAgentEnvRoutes(mux, cfg)

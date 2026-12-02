@@ -69,6 +69,13 @@ type LimitBoardStore interface {
 	// ListLimitHistory returns the runs of one (membership, kind) that overlap [from, to], oldest
 	// first per series. See LimitHistoryQuery for the caps.
 	ListLimitHistory(ctx context.Context, q LimitHistoryQuery) (LimitHistory, error)
+	// LimitPeriod is the tenant's collection period, which grows with every off to on switch.
+	LimitPeriod(ctx context.Context, tenantID string) (int, error)
+	// Put/DeleteLimitSeriesLabel write a member's nickname for one account line, only while the
+	// board is on (ok=false: off, or the membership is gone). The key is LimitSeriesKey.
+	PutLimitSeriesLabel(ctx context.Context, membershipID, kind, key, nickname, at string, maxPerKind int) (ok bool, err error)
+	DeleteLimitSeriesLabel(ctx context.Context, membershipID, kind, key string) (ok bool, err error)
+	ListLimitSeriesLabels(ctx context.Context, membershipID, kind string) (map[string]string, error)
 	// ListMembersByTenantPage is the board's roster: active members ordered by user key,
 	// starting after the given key, at most limit rows.
 	ListMembersByTenantPage(ctx context.Context, tenantID, afterUserKey string, limit int) ([]MemberInfo, error)
@@ -216,14 +223,25 @@ func (s *SQL) lockLimitSwitch(ctx context.Context, tx *sqlTx, tenantID string, w
 }
 
 // lockLimitMembership takes the membership row shared on Postgres (it conflicts with the
-// status=status update a membership delete starts with). ErrNoRows: the membership is gone.
+// status=status update a membership delete starts with). ErrNoRows: the membership is gone or no
+// longer active: a removal keeps the row and flips its status, so a write that committed after
+// that must not pass.
 func (s *SQL) lockLimitMembership(ctx context.Context, tx *sqlTx, membershipID string) error {
+	return s.lockLimitMembershipAs(ctx, tx, membershipID, false)
+}
+
+// lockLimitMembershipAs is lockLimitMembership with the lock strength chosen: exclusive also
+// serialises the writers of one membership's own rows against each other (nickname count caps).
+func (s *SQL) lockLimitMembershipAs(ctx context.Context, tx *sqlTx, membershipID string, exclusive bool) error {
 	lock := ""
 	if s.dialect == "postgres" {
 		lock = " FOR SHARE"
+		if exclusive {
+			lock = " FOR NO KEY UPDATE"
+		}
 	}
 	var one int
-	return tx.QueryRowContext(ctx, `SELECT 1 FROM membership WHERE id=?`+lock, membershipID).Scan(&one)
+	return tx.QueryRowContext(ctx, `SELECT 1 FROM membership WHERE id=? AND status='active'`+lock, membershipID).Scan(&one)
 }
 
 // inList renders "?,?,…" for n arguments.

@@ -16,6 +16,7 @@
 #   conditional  the Agent asks for the mark only for part of what the request does
 #                (memberorigin.RequireBody), so no memberorigin.Require wraps the route
 GET /mcp-elicitations relay
+GET /usage/account-labels direct limitHistoryAPI.accountLabels
 POST /agents/memory-consolidation/proposals/approve relay
 POST /agents/memory-consolidation/proposals/reject relay
 POST /agents/memory-consolidation/proposals/retry relay

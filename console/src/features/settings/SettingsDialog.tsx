@@ -57,6 +57,7 @@ import { InternalReposTab } from "./workspace/InternalReposTab.tsx";
 import { BackupTab } from "./workspace/BackupTab.tsx";
 import { NotificationsTab } from "./personal/NotificationsTab.tsx";
 import { LimitBoardView } from "../limits/LimitBoardView.tsx";
+import { LimitHistoryView } from "../limits/LimitHistoryView.tsx";
 import { MemoryTab } from "./memory/MemoryTab.tsx";
 import { MemorySnapshotsTab } from "./memory/MemorySnapshotsTab.tsx";
 // The usage tab is a thin wrapper around the features/usage view, kept independent of the modal
@@ -296,7 +297,12 @@ export function SettingsDialog() {
             {section === "notifications" && <NotificationsTab />}
             {section === "limits" && <LimitBoardView />}
             {section === "git" && <GitTab />}
-            {section === "usage" && <UsageView />}
+            {section === "usage" && (
+              <>
+                <UsageView />
+                <LimitHistoryView />
+              </>
+            )}
             {section === "cost" && costProfile?.available && <MyCloudCostView />}
             {/* Unlike cost, this needs no capability check: occupancy is recorded on every
                 runtime, so even a deployment with no AWS bill knows when it was running. */}

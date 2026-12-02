@@ -51,3 +51,157 @@
   padding: 2px 10px 2px 0;
   text-align: left;
 }
+
+/* The subscription limit history (ADR 0148 decision 4). One colour per account from the chart
+   palette, picked by the account's order of first sign-in. */
+.lh-view .lh-kinds {
+  display: flex;
+  gap: 6px;
+  margin: 8px 0;
+}
+.lh-view .lh-panel {
+  margin: 10px 0 14px;
+}
+.lh-view .lh-panel h5 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+.lh-view .lh-chart {
+  width: 100%;
+  display: block;
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.lh-grid {
+  stroke: var(--viz-grid, #333);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.lh-gap {
+  fill: var(--viz-other, #6e7781);
+  opacity: 0.18;
+}
+.lh-level,
+.lh-riser,
+.lh-reset,
+.lh-fline {
+  vector-effect: non-scaling-stroke;
+  fill: none;
+}
+.lh-level {
+  stroke: currentColor;
+  stroke-width: 2.2;
+}
+.lh-riser {
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-dasharray: 1 3;
+}
+.lh-point {
+  fill: currentColor;
+}
+.lh-reset {
+  stroke: currentColor;
+  stroke-width: 1;
+  opacity: 0.45;
+}
+.lh-reset--approx {
+  stroke-dasharray: 4 3;
+}
+.lh-fline {
+  stroke: var(--fg);
+  stroke-width: 1.6;
+  stroke-dasharray: 5 4;
+}
+.lh-band {
+  fill: var(--fg);
+  opacity: 0.12;
+}
+.lh-exhausted {
+  fill: var(--err);
+}
+.lh-c1 { color: var(--viz-1); }
+.lh-c2 { color: var(--viz-2); }
+.lh-c3 { color: var(--viz-3); }
+.lh-c4 { color: var(--viz-4); }
+.lh-c5 { color: var(--viz-5); }
+.lh-c6 { color: var(--viz-6); }
+.lh-view .lh-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  list-style: none;
+  padding: 0;
+  margin: 6px 0;
+}
+.lh-view .lh-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.lh-view .lh-swatch {
+  width: 14px;
+  height: 3px;
+  background: currentColor;
+  border-radius: 2px;
+}
+.lh-view .lh-cur {
+  font-size: 11px;
+  padding: 0 5px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+}
+.lh-view .lh-runout {
+  margin: 4px 0 0;
+}
+
+/* The plot: tick labels are HTML beside the stretched SVG so text keeps its shape. */
+.lh-view .lh-plot {
+  position: relative;
+  padding: 4px 0 20px 34px;
+}
+.lh-view .lh-yaxis,
+.lh-view .lh-xaxis {
+  position: absolute;
+  font-size: 10px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.lh-view .lh-yaxis {
+  left: 0;
+  top: 5px;
+  bottom: 21px;
+  width: 30px;
+}
+.lh-view .lh-yaxis span {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+}
+.lh-view .lh-xaxis {
+  left: 34px;
+  right: 0;
+  bottom: 2px;
+  height: 14px;
+}
+.lh-view .lh-xaxis span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+.lh-grid--v {
+  opacity: 0.5;
+}
+.lh-now {
+  stroke: var(--fg);
+  stroke-width: 1;
+  opacity: 0.5;
+  vector-effect: non-scaling-stroke;
+}
+.lh-view .lh-latest {
+  margin: 4px 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}

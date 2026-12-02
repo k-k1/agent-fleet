@@ -20,9 +20,9 @@ type Response struct {
 	Labels map[string]map[string]string `json:"labels"`
 }
 
-// Handle serves GET /usage/account-labels. Not registered in routes.go yet: it is registered in
-// the part that adds the CP's owner-only relay, behind memberorigin.Require, because it names
-// accounts and only the CP's member-origin mark may ask for it.
+// Handle serves GET /usage/account-labels. It is registered in routes.go behind
+// memberorigin.Require, because it names accounts and only the CP's member-origin mark (signed
+// after its owner, membership and board-on checks) may ask for it.
 func Handle(w http.ResponseWriter, _ *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, Response{Labels: limitepoch.Labels()})
 }
