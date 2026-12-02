@@ -158,10 +158,35 @@ RUN pip install --no-cache-dir uv \
 # Not covered by cli-drift / cli-pin-bump (those rows are agent CLIs with contract gates); the
 # tracked update path is the image-vuln-scan issue, which reports any fixable npm-bundled
 # finding as remedy "bump". Take the new pin from `npm view npm@next-11 version`.
+#
+# npm bundles its own tar, and npm 11.21.2, 11.21.3 and 12.2.3 (measured) all bundle 7.5.22.
+# A pin cannot reach a fixed copy: 7.5.24 closes one advisory and the other sixteen need
+# tar 8, a rewrite with a different API (promises and web streams, ESM-first) that npm 11
+# and 12 cannot load (`tar.c(...).on is not a function`). So the image overrides the
+# bundled copy with the last 7.x release, a drop-in (same dependency ranges as 7.5.22, all
+# already bundled by npm). The sixteen tar 8-only findings stay as upstream-owned (npm's
+# bundle; #4959, tracked in #5689). When the tar that `npm@next-11` bundles reaches
+# >=7.5.24, drop this override; when npm moves to tar 8, bump NPM_VERSION and drop it too.
+# NPM_TAR_INTEGRITY is the registry's dist.integrity of that tarball
+# (`npm view tar@<ver> dist.integrity`): bump it with the version.
 ARG NPM_VERSION=11.21.2
-RUN npm install -g "npm@${NPM_VERSION}" \
-    && test "$(npm --version)" = "${NPM_VERSION}" \
-    && npm cache clean --force
+ARG NPM_TAR_VERSION=7.5.24
+ARG NPM_TAR_INTEGRITY=sha512-to/OxuCk5DeVONcjjODT7aeoRq5NIPPlfPc0tNML+wLlnf6u5BcJz97Uukv3pT3jzorkFhUevylkAiBr+ZmV2w==
+RUN set -eux; \
+    npm install -g "npm@${NPM_VERSION}"; \
+    test "$(npm --version)" = "${NPM_VERSION}"; \
+    npm_tar=/usr/local/lib/node_modules/npm/node_modules/tar; \
+    tmp="$(mktemp -d)"; \
+    (cd "$tmp" && npm pack "tar@${NPM_TAR_VERSION}" --silent >/dev/null); \
+    test "$(node -p "'sha512-' + require('crypto').createHash('sha512').update(require('fs').readFileSync(process.argv[1])).digest('base64')" "$tmp/tar-${NPM_TAR_VERSION}.tgz")" = "${NPM_TAR_INTEGRITY}"; \
+    rm -rf "$npm_tar"; mkdir "$npm_tar"; \
+    tar -xzf "$tmp/tar-${NPM_TAR_VERSION}.tgz" -C "$npm_tar" --strip-components=1; \
+    rm -rf "$tmp"; \
+    test "$(node -p "require('${npm_tar}/package.json').version")" = "${NPM_TAR_VERSION}"; \
+    tmp="$(mktemp -d)"; \
+    (cd "$tmp" && echo '{"name":"tar-probe","version":"1.0.0"}' > package.json && npm pack --silent >/dev/null && test -s tar-probe-1.0.0.tgz); \
+    rm -rf "$tmp"; \
+    npm cache clean --force
 
 # --- Distribution knobs (docs/log/35 §35.4.1, §35.7.1-5) ---------------------------
 # BAKE_AGENT_CLIS=0 … do not bake the agent CLIs (claude/opencode/codex/copilot/cursor/

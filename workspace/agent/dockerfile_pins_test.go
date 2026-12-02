@@ -12,6 +12,7 @@ import (
 // here fails TestDockerfileVersionArgsAreCovered.
 var pinExemptions = map[string]string{
 	"NPM_VERSION":          "toolchain of the image build (npm for the global installs), not a member-facing tool; not in versions.json",
+	"NPM_TAR_VERSION":      "override of the tar copy inside npm's own bundle (no npm release has a fixed one), not a member-facing tool; not in versions.json",
 	"CHROMIUM_VERSION":     "Debian package version (`…-1~deb13u1`); `chromium --version` prints the upstream part only, so a Pin would read as drift forever",
 	"CHROMIUM_CFT_VERSION": "Chrome for Testing build fetched on demand by install-chromium; no baked binary to probe",
 	"CHROMIUM_DL_VERSION":  "snapshot revision number for the on-demand download, not a version a binary prints",
