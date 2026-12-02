@@ -133,10 +133,8 @@ stays Working. muse asks for no tool approvals (footnote 13), so it never shows 
 permission.
 
 After a usage limit stops a turn, claude, codex under Managed, agy in a Terminal (CLI) session and muse show **Waiting for
-limit reset** with the time, and resume by themselves once the limit resets. For agy, a later turn
-that completes successfully cancels the booked resume, and the behaviour is not yet confirmed
-against a real refusal: 0.52.0 did not detect a refusal whose banner carries an `Error ID` line. The fix
-is on main but not yet released, and the check on an exhausted quota is still open ([#5528](https://github.com/k-k1/agent-fleet/issues/5528)). For claude and codex
+limit reset** with the time, and resume by themselves once the limit resets. For agy, the resume is booked only when automatic resume is on and the banner gives a reset time, and a later turn
+that completes successfully cancels the booked resume. For claude and codex
 the resume moves earlier when the limit lifts before its stated reset, and a turn you complete
 by hand in the meantime cancels it; stopping the session does not. When a turn
 has ended but work it started is still running, claude, codex under Managed, agy and muse
