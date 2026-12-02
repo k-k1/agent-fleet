@@ -19,6 +19,7 @@ vi.mock("../../ui/ToastProvider.tsx", () => ({ useToast: () => toast }));
 
 import { LimitHistoryView } from "./LimitHistoryView.tsx";
 import { useTenantStore } from "../../core/store/tenant.ts";
+import { useSettingsUI } from "../settings/store.ts";
 import { labelCacheKey, scopeMemberKey } from "./limitHistory.ts";
 
 const MEMBER = "m1m1m1m1m1m1";
@@ -178,6 +179,23 @@ describe("LimitHistoryView", () => {
       await Promise.resolve();
     });
     expect(view.style.minHeight).toBe("");
+  });
+
+  it("scrolls to the view and consumes the target when opened from a chip's deep link", async () => {
+    const scrollIntoView = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: scrollIntoView });
+    useSettingsUI.setState({ settingsTarget: "limit-history:codex" });
+    try {
+      await mount();
+      const view = document.querySelector(".lh-view") as HTMLElement;
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView.mock.contexts[0]).toBe(view);
+      expect(useSettingsUI.getState().settingsTarget).toBeNull();
+      expect(api).toHaveBeenCalledWith("api/limit-history?kind=codex");
+    } finally {
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      useSettingsUI.setState({ settingsTarget: null });
+    }
   });
 
   it("hides everything at once on a 403 and forgets the cached account names", async () => {
