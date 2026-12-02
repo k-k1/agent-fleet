@@ -694,7 +694,7 @@ opencode・copilot・cursor で、kiro（ログインが要る）と agy（ラ�
   イメージでは固定した上流のタグを Dockerfile の `gitleaksbuild` ステージでビルドする（Go は
   `GO_VERSION`、`GITLEAKS_COMMIT` でタグのコミットを固定）。リリースのバイナリは落とさない：上流の
   8.30.1 は Go 標準ライブラリと `x/crypto` の指摘を抱えていて、作り直さないと消えない（#4959）。CI は
-  配布しないので上流のリリースバイナリ（SHA-256 固定）のまま。自動では何も走らせず、利用者のリポジトリにフックも入れない。
+  配布しないので上流のリリースバイナリ（SHA-256 固定。通常の経路）のまま。自動では何も走らせず、利用者のリポジトリにフックも入れない。
   **版を上げるときは** `.github/actions/install-gitleaks/action.yml`
   （`ci.yml` の `secret-scan` と `secret-sweep.yml` が共有するインストール手順）の `VERSION` と `SHA256`、Dockerfile の `GITLEAKS_VERSION` と `GITLEAKS_COMMIT` を同じ変更で直す。版が 2 つでずれると
   `TestGitleaksPinMatchesCI`（`workspace/agent`）が落ち、`GITLEAKS_COMMIT` がタグのコミットでなければ

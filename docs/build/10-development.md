@@ -798,7 +798,7 @@ What matters in both:
   it pushes. The image builds it from the pinned upstream tag in the `gitleaksbuild` stage
   (Go from `GO_VERSION`, `GITLEAKS_COMMIT` pins the tag's commit) instead of downloading the
   release: upstream's 8.30.1 binary carries Go standard library and `x/crypto` findings that only a
-  rebuild removes (#4959). CI keeps installing the upstream release binary (SHA-256 pinned), since it is not shipped. Nothing runs it on
+  rebuild removes (#4959). CI keeps installing the upstream release binary (SHA-256 pinned) on its normal path, since it is not shipped. Nothing runs it on
   its own and no hook is installed into a member's repositories. **To bump it**, change `VERSION` and
   `SHA256` in `.github/actions/install-gitleaks/action.yml` (the install step `ci.yml`'s
   `secret-scan` and `secret-sweep.yml` share) and `GITLEAKS_VERSION` and `GITLEAKS_COMMIT` in the

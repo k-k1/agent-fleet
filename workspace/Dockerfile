@@ -73,7 +73,7 @@ RUN set -eux; \
 # rebuilt here with our pinned Go and bumped modules, the way jirabuild does it. The version stamp
 # and `-tags=gore2regex` (the RE2-compatible regex engine the release binaries use; the stdlib
 # engine rejects patterns such as `\C`) are upstream's .goreleaser.yml settings, so `gitleaks version`
-# still reports the release and rules behave as they do in CI.
+# still reports the release and rules behave as they do in the release binary.
 # GITLEAKS_COMMIT pins the tag's commit: a moved tag fails the build instead of shipping different
 # source. The bumped modules are the ones `govulncheck -mode=binary` flagged on the upstream
 # build: x/crypto, the archive readers (mholt/archives with brotli, klauspost/compress and
@@ -91,6 +91,7 @@ WORKDIR /src
 RUN set -eux; \
     n=0; \
     until git clone --quiet --depth 1 --branch "v${GITLEAKS_VERSION}" https://github.com/gitleaks/gitleaks.git .; do \
+      find . -mindepth 1 -delete; \
       n=$((n + 1)); [ "$n" -lt 5 ] || exit 1; sleep 2; \
     done; \
     test "$(git rev-parse HEAD)" = "${GITLEAKS_COMMIT}"; \

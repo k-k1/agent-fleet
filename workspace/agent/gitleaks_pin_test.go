@@ -198,8 +198,9 @@ func gitleaksbuildRun(t *testing.T) string {
 // there is no release checksum to compare), so the build step is run for real: the whole RUN
 // from the Dockerfile, under `sh -c` as Docker runs it, with `git` and `go` replaced by stubs
 // that record what they were asked to do. On the pinned commit it must reach `go build`; on any
-// other commit it must exit non-zero before the first `go` call. A clone that fails twice and
-// then succeeds must still build (the retry), and one that never succeeds must fail.
+// other commit it must exit non-zero before the first `go` call. A clone that fails four times (leaving
+// files behind, as a failed checkout does) and then succeeds must still build, and one that never
+// succeeds must stop after 5 attempts.
 func TestGitleaksBuildStepPins(t *testing.T) {
 	run := gitleaksbuildRun(t)
 	const pinned = "83d9cd684c87d95d656c1458ef04895a7f1cbd8e"
@@ -209,18 +210,20 @@ func TestGitleaksBuildStepPins(t *testing.T) {
 		cloneFails int
 		wantOK     bool
 		wantBuild  bool
+		wantClones int
 	}{
-		{"pinned commit builds", pinned, 0, true, true},
-		{"moved tag fails before any go call", strings.Repeat("0", 40), 0, false, false},
-		{"clone retried after transient failures", pinned, 2, true, true},
-		{"clone that never succeeds fails", pinned, 99, false, false},
+		{"pinned commit builds", pinned, 0, true, true, 1},
+		{"moved tag fails before any go call", strings.Repeat("0", 40), 0, false, false, 1},
+		{"clone retried after failures that leave files behind", pinned, 4, true, true, 5},
+		{"clone that never succeeds stops after 5 attempts", pinned, 99, false, false, 5},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			bin := t.TempDir()
-			work := t.TempDir()
-			log := filepath.Join(work, "calls.log")
-			count := filepath.Join(work, "clone.count")
+			work := t.TempDir() // the stage's empty WORKDIR: the stubs' bookkeeping stays out of it
+			state := t.TempDir()
+			log := filepath.Join(state, "calls.log")
+			count := filepath.Join(state, "clone.count")
 			write := func(name, body string) {
 				if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 					t.Fatal(err)
@@ -230,7 +233,8 @@ func TestGitleaksBuildStepPins(t *testing.T) {
 case "$1" in
 clone)
   n=$(cat "$COUNT" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$COUNT"
-  [ "$n" -gt "$CLONE_FAILS" ] || exit 128 ;;
+  [ -z "$(ls -A)" ] || exit 128
+  if [ "$n" -le "$CLONE_FAILS" ]; then mkdir .git; : > leftover; exit 128; fi ;;
 rev-parse) echo "$HEAD_SHA" ;;
 esac
 `)
@@ -252,7 +256,10 @@ esac
 			if got := strings.Contains(string(calls), "go build"); got != c.wantBuild {
 				t.Errorf("reached go build = %v, want %v; calls:\n%s", got, c.wantBuild, calls)
 			}
-			if !c.wantOK && strings.Contains(strings.ReplaceAll(string(calls), "go env GOARCH", ""), "go ") {
+			if got, _ := os.ReadFile(count); strings.TrimSpace(string(got)) != fmt.Sprint(c.wantClones) {
+				t.Errorf("clone attempts = %q, want %d", got, c.wantClones)
+			}
+			if !c.wantOK && strings.Contains(string(calls), "go ") {
 				t.Errorf("a failing step still ran go; calls:\n%s", calls)
 			}
 		})
