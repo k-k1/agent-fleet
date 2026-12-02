@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# deploy/release/check-gate-run.sh against a stub `gh`.
+#
+#   deploy/local/release-gate-check-stub-test.sh
+#
+# Pinned: a green latest run passes; no run, a failed / cancelled latest run, and a failing
+# lookup all refuse (a lookup that failed is "not verified", never "fine"); an older green
+# run does not rescue a newer red one, and a green run on ANOTHER sha does not count; the
+# skip input passes without calling gh and says so loudly; the stub insists on the
+# release-gate.yml runs endpoint, the exact head_sha and the completed filter, so a wrong
+# query cannot pass.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CHECK="${CHECK:-$HERE/../release/check-gate-run.sh}"
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+STUB="$WORK/bin"; mkdir -p "$STUB"
+
+fail() {
+  echo "NG: $1"
+  for f in out summary calls; do [ -s "$WORK/$f" ] && { echo "--- $f ---"; cat "$WORK/$f"; }; done
+  exit 1
+}
+
+SHA=0123456789abcdef0123456789abcdef01234567
+OTHER=fedcba9876543210fedcba9876543210fedcba98
+
+# `gh api <path>` prints $STUB_JSON (the runs response), or fails when STUB_FAIL is set.
+cat > "$STUB/gh" <<'FAKE'
+#!/usr/bin/env bash
+echo "gh $*" >> "$STUB_CALLS"
+[ "${1:-}" = api ] || { echo "unexpected gh call: $*" >&2; exit 1; }
+path="${2:-}"
+case "$path" in repos/o/r/actions/workflows/release-gate.yml/runs\?*) ;; *) echo "wrong endpoint: $path" >&2; exit 1 ;; esac
+case "$path" in *"head_sha=$WANT_SHA"[\&]*|*"head_sha=$WANT_SHA") ;; *) echo "not asking for the sha: $path" >&2; exit 1 ;; esac
+case "$path" in *"status=completed"*) ;; *) echo "not asking for completed runs: $path" >&2; exit 1 ;; esac
+[ -z "${STUB_FAIL:-}" ] || { printf '%s\n' "${STUB_ERR:-HTTP 403: Resource not accessible by integration}" >&2; exit 1; }
+printf '%s\n' "${STUB_JSON-{\"workflow_runs\":[]\}}"
+FAKE
+chmod +x "$STUB/gh"
+export PATH="$STUB:$PATH" STUB_CALLS="$WORK/calls" WANT_SHA="$SHA"
+
+# run <name> <want exit> [VAR=value ...]; the check's env is the three the workflow sets.
+run() {
+  local name="$1" want="$2"; shift 2
+  : > "$WORK/summary"; : > "$WORK/calls"
+  env GITHUB_REPOSITORY=o/r SHA="$SHA" REF_NAME=main GITHUB_STEP_SUMMARY="$WORK/summary" "$@" \
+    bash "$CHECK" > "$WORK/out" 2>&1 && rc=0 || rc=$?
+  [ "$rc" = "$want" ] || fail "$name: exit $rc, want $want"
+}
+r() { # r <id> <created_at> <conclusion> [sha]
+  printf '{"id":%s,"created_at":"%s","conclusion":"%s","head_sha":"%s","html_url":"https://github.com/o/r/actions/runs/%s"}' \
+    "$1" "$2" "$3" "${4:-$SHA}" "$1"
+}
+runs() { local IFS=,; printf '{"workflow_runs":[%s]}' "$*"; }
+
+# 1. green latest run
+run "green" 0 STUB_JSON="$(runs "$(r 11 2026-12-01T10:00:00Z success)")"
+grep -qF 'release-gate run 11 passed' "$WORK/out" || fail "green: message"
+# shellcheck disable=SC2016  # the backticks are literal expected text
+grep -qF 'passed `release-gate`' "$WORK/summary" || fail "green: summary"
+[ "$(grep -c '^gh api' "$WORK/calls")" = 1 ] || fail "green: want exactly one lookup"
+
+# 2. no run at all: refuse, and say how to run the gate on this ref
+run "no run" 1 REF_NAME=release/0.40.1 STUB_JSON='{"workflow_runs":[]}'
+grep -qF "::error::no completed release-gate run found for $SHA" "$WORK/out" || fail "no run: message"
+grep -qF 'gh workflow run release-gate.yml --ref release/0.40.1' "$WORK/out" || fail "no run: must name the command and ref"
+
+# 3. a failed latest run refuses; so does a cancelled one
+run "failure" 1 STUB_JSON="$(runs "$(r 12 2026-12-01T10:00:00Z failure)")"
+grep -qF 'concluded failure' "$WORK/out" || fail "failure: message"
+run "cancelled" 1 STUB_JSON="$(runs "$(r 13 2026-12-01T10:00:00Z cancelled)")"
+grep -qF 'concluded cancelled' "$WORK/out" || fail "cancelled: message"
+
+# 4. latest wins, whatever order the API lists them in
+run "old green, new red" 1 STUB_JSON="$(runs "$(r 20 2026-12-01T09:00:00Z success)" "$(r 21 2026-12-01T10:00:00Z failure)")"
+run "new red listed first" 1 STUB_JSON="$(runs "$(r 21 2026-12-01T10:00:00Z failure)" "$(r 20 2026-12-01T09:00:00Z success)")"
+run "old red, new green" 0 STUB_JSON="$(runs "$(r 30 2026-12-01T09:00:00Z failure)" "$(r 31 2026-12-01T10:00:00Z success)")"
+run "same time, higher id wins" 0 STUB_JSON="$(runs "$(r 41 2026-12-01T10:00:00Z success)" "$(r 40 2026-12-01T10:00:00Z failure)")"
+
+# 5. a green run on another commit is not this commit's gate
+run "other sha" 1 STUB_JSON="$(runs "$(r 50 2026-12-01T10:00:00Z success "$OTHER")")"
+
+# 6. the lookup failing refuses (exit 2), with the cause and without leaking a second command
+run "gh failing" 2 STUB_FAIL=1 STUB_ERR=$'HTTP 403\r\nforbidden 50%'
+grep -qF 'so it is not verified: HTTP 403%0D%0Aforbidden 50%25' "$WORK/out" || fail "gh failing: cause must be escaped onto one line"
+run "garbage body" 2 STUB_JSON='not json'
+grep -qF 'not verified' "$WORK/out" || fail "garbage body: must say not verified"
+
+# 7. skip: passes without asking gh, warns, and writes the summary
+run "skip" 0 SKIP_RELEASE_GATE_CHECK=true STUB_FAIL=1
+[ ! -s "$WORK/calls" ] || fail "skip: must not call gh"
+grep -qF '::warning::skip_release_gate_check is on' "$WORK/out" || fail "skip: must warn"
+grep -qF 'was **not** checked' "$WORK/summary" || fail "skip: summary must say so"
+run "skip=false still checks" 1 SKIP_RELEASE_GATE_CHECK=false STUB_JSON='{"workflow_runs":[]}'
+run "skip unset still checks" 1 SKIP_RELEASE_GATE_CHECK= STUB_JSON='{"workflow_runs":[]}'
+run "skip typo" 2 SKIP_RELEASE_GATE_CHECK=yes
+[ ! -s "$WORK/calls" ] || fail "skip typo: must not call gh"
+
+# 8. a malformed sha never reaches the query
+run "bad sha" 2 SHA='abc&per_page=1' WANT_SHA=x
+[ ! -s "$WORK/calls" ] || fail "bad sha: must not call gh"
+
+echo "OK: release-gate check"
