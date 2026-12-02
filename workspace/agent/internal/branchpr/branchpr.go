@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -153,7 +154,8 @@ const (
 	// settledTTL covers merged / closed PRs and branches with none. A closed PR can be reopened
 	// and a branch can gain one, so these are re-read too, just less often.
 	settledTTL = 10 * time.Minute
-	// failBackoff is the wait after a call that failed for any reason but the rate limit.
+	// failBackoff is the wait after a call that failed for any reason but the rate limit: the
+	// cache's, when the whole call failed, and a key's own when only its alias did.
 	failBackoff = 5 * time.Minute
 	// rateBackoff is the wait after a rate-limited call that did not say when the limit resets.
 	rateBackoff = 15 * time.Minute
@@ -177,6 +179,10 @@ type entry struct {
 	// branch (FetchSince).
 	direct time.Time
 	asked  time.Time // last time a list wanted this key
+	// retryAt is when a key the provider could not answer (one alias failed in an otherwise good
+	// call) may be asked again. It is the key's own wait: the other keys of the cache go on being
+	// read, so one PR the token cannot read does not delay a new link's first read by minutes.
+	retryAt time.Time
 }
 
 func (e *entry) fresh(now time.Time, open time.Duration) bool {
@@ -212,6 +218,9 @@ type Cache struct {
 	fetch   func(token string, keys []Key) (map[Key]*PR, map[Key]bool, time.Duration, error)
 	batch   int
 	openTTL time.Duration
+
+	// Label names the provider in the log lines of a hold ("github", "bitbucket").
+	Label string
 
 	mu        sync.Mutex
 	entries   map[Key]*entry
@@ -251,13 +260,15 @@ func New(token func() (string, error)) *Cache {
 		openTTL:  openTTL,
 	}
 	c.fetch = c.fetchGitHub
+	c.Label = "github"
 	return c
 }
 
 // Peek returns what is known for keys right now, as Lookup does, but neither counts them as asked
 // nor starts a refresh: a caller that asks about a key only in turn still reads what every other
-// read of the same PR keeps current (storeLocked), at no cost to the provider. A key no Lookup
-// has made, or one forgotten, answers nothing.
+// read of the same PR keeps current (storeLocked), at no cost to the provider. A PR asked by
+// number with no entry of its own is answered by another key's read of that PR (siblingLocked); a
+// key nothing has read, or one forgotten, answers nothing.
 func (c *Cache) Peek(keys []Key) map[Key]*PR {
 	out := map[Key]*PR{}
 	c.mu.Lock()
@@ -265,9 +276,24 @@ func (c *Cache) Peek(keys []Key) map[Key]*PR {
 	for _, k := range keys {
 		if e := c.entries[k]; e != nil && e.pr != nil {
 			out[k] = e.pr
+		} else if e == nil {
+			if pr, _ := c.siblingLocked(k); pr != nil {
+				out[k] = pr
+			}
 		}
 	}
 	return out
+}
+
+// siblingLocked is the newest read of the PR that the number key k names which some other key
+// holds, with when its call was sent. A session row's branch lookup reads the same PR that a held
+// link names by number, so a link made after that read need not wait for a call of its own. nil
+// for a key that is not by number, or when nobody holds the PR.
+func (c *Cache) siblingLocked(k Key) (*PR, time.Time) {
+	if k.Number <= 0 {
+		return nil, time.Time{}
+	}
+	return c.newestLocked(k.Repo, k.Number, time.Time{})
 }
 
 // PeekAsked is Peek that also counts the keys that have an entry as asked now, so a caller whose
@@ -280,6 +306,9 @@ func (c *Cache) PeekAsked(keys []Key, now time.Time) map[Key]*PR {
 	for _, k := range keys {
 		e := c.entries[k]
 		if e == nil {
+			if pr, _ := c.siblingLocked(k); pr != nil {
+				out[k] = pr
+			}
 			continue
 		}
 		e.asked = now
@@ -315,13 +344,19 @@ func (c *Cache) LookupHeld(keys []Key, now time.Time) (out map[Key]*PR, held boo
 		e := c.entries[k]
 		if e == nil {
 			e = &entry{}
+			// A PR asked by number for the first time starts from what another key already read of
+			// it, as storeLocked would have handed it had the entry existed then: its answer is as
+			// fresh as that read, and no call waits behind a hold.
+			if pr, at := c.siblingLocked(k); pr != nil {
+				e.pr, e.fetched = pr, at
+			}
 			c.entries[k] = e
 		}
 		e.asked = now
 		if e.pr != nil {
 			out[k] = e.pr
 		}
-		if !e.fresh(now, c.openTTL) {
+		if !e.fresh(now, c.openTTL) && !now.Before(e.retryAt) {
 			due = append(due, k)
 		}
 	}
@@ -354,6 +389,7 @@ func (c *Cache) Holding(now time.Time) bool {
 // a row keeps the PR it showed rather than blinking out while GitHub is unreachable.
 func (c *Cache) refresh(due []Key) {
 	var hold time.Duration
+	var why string // what put the hold on, for the log
 	defer func() {
 		c.mu.Lock()
 		c.inflight = false
@@ -361,21 +397,26 @@ func (c *Cache) refresh(due []Key) {
 			c.holdUntil = time.Now().Add(hold)
 		}
 		c.mu.Unlock()
+		// Logged, because a hold is what makes a newly asked PR wait for its first read: without
+		// this line a late first read cannot be told from a slow rotation.
+		if hold > 0 {
+			log.Printf("branchpr: %s refresh held off for %s: %s", c.label(), hold.Round(time.Second), why)
+		}
 	}()
 	token, err := c.Token()
 	if err != nil {
-		hold = failBackoff
+		hold, why = failBackoff, "the token could not be read"
 		return
 	}
 	if token == "" {
 		// Not connected: nothing to show, and nothing to ask until a later poll finds a token.
 		// The answers read with the old connection go too — a row must not keep showing a PR
 		// and its CI from a connection the member has removed.
-		hold = failBackoff
+		hold, why = failBackoff, "not connected"
 		c.mu.Lock()
 		for _, e := range c.entries {
 			e.pr = nil
-			e.fetched, e.direct = time.Time{}, time.Time{}
+			e.fetched, e.direct, e.retryAt = time.Time{}, time.Time{}, time.Time{}
 		}
 		c.mu.Unlock()
 		return
@@ -394,23 +435,39 @@ func (c *Cache) refresh(due []Key) {
 			}
 		}
 		if err != nil {
-			hold = wait
+			hold, why = wait, err.Error()
 			return
 		}
-		if len(failed) > 0 {
-			hold = failBackoff
-		}
 		c.mu.Lock()
+		retry := time.Now().Add(failBackoff)
 		for _, k := range batch {
 			if failed[k] {
-				continue // keeps its last answer, and stays due
+				// Keeps its last answer, and is asked again after failBackoff. The wait is the key's
+				// own: holding the whole cache for one PR the provider cannot answer made every
+				// other key, a new link's first read among them, wait out the same minutes.
+				if e := c.entries[k]; e != nil {
+					e.retryAt = retry
+				}
+				continue
 			}
 			if e := c.entries[k]; e != nil {
+				e.retryAt = time.Time{}
 				c.storeLocked(k, e, got[k], started)
 			}
 		}
 		c.mu.Unlock()
+		if len(failed) > 0 {
+			log.Printf("branchpr: %s could not answer %d of %d keys, each is asked again after %s", c.label(), len(failed), len(batch), failBackoff)
+		}
 	}
+}
+
+// label names the provider in log lines.
+func (c *Cache) label() string {
+	if c.Label != "" {
+		return c.Label
+	}
+	return "provider"
 }
 
 // storeLocked records pr as k's answer and hands it to every other entry that holds the same PR,

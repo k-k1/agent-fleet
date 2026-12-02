@@ -247,7 +247,10 @@ var prLinkReads = struct {
 	// that is recorded on it, so one failed write does not cost another prClosedRecheck. Dropped
 	// once the link is no longer closed, so the next close starts from a first sight.
 	closedDone map[string]time.Time // prLinkReadID
-}{asked: map[string]time.Time{}, closedDone: map[string]time.Time{}}
+	// waitLogged are the links never read that have been logged as waiting on a holding cache, so
+	// a long hold says so once per link rather than once per tick.
+	waitLogged map[string]bool // prLinkReadID
+}{asked: map[string]time.Time{}, closedDone: map[string]time.Time{}, waitLogged: map[string]bool{}}
 
 // prLinkReadID keys one session's hold on one link in prLinkReads.
 func prLinkReadID(name string, l session.WorkItemLink) string {
@@ -388,6 +391,12 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		}
 		for _, l := range waits {
 			waiting[l.Provider+":"+l.Key] = true
+			// A link with no state yet that cannot be asked because its cache is holding is the
+			// first-read delay of #5658: the cache's own log line says why it holds.
+			if id := prLinkReadID(m.Name, l); l.State == "" && !prLinkReads.waitLogged[id] {
+				prLinkReads.waitLogged[id] = true
+				log.Printf("pr-feedback: first read of %s %s for session %s waits: the %s cache is holding off", l.Provider, l.Key, m.Name, l.Provider)
+			}
 		}
 		for _, l := range held {
 			k, _ := prKeyOfLink(l.Key)
@@ -409,6 +418,11 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 	for id := range prLinkReads.closedDone {
 		if !seen[id] {
 			delete(prLinkReads.closedDone, id)
+		}
+	}
+	for id := range prLinkReads.waitLogged {
+		if !seen[id] {
+			delete(prLinkReads.waitLogged, id)
 		}
 	}
 	prFeedbackBranch.Range(func(k, _ any) bool {
@@ -762,7 +776,7 @@ func prFeedbackTick(now time.Time) {
 		for _, p := range prFeedbackPurposes {
 			e.SyncBuiltins(p, nil)
 		}
-		recordWatchedLinkStates(collectPRFeedback(session.ListMetas(), now, false))
+		recordWatchedLinkStates(collectPRFeedback(session.ListMetas(), now, false), now)
 		return
 	}
 	watched := collectPRFeedback(session.ListMetas(), now, true)
@@ -785,7 +799,7 @@ func prFeedbackTick(now time.Time) {
 			return watch.PRConditions(subject, pr, cur, now)
 		})
 	}
-	recordWatchedLinkStates(watched)
+	recordWatchedLinkStates(watched, now)
 }
 
 // prFeedbackSettled reports whether pr is merged or closed. Such a PR has no CI, review or
@@ -857,12 +871,22 @@ func startSessionInProcess(name string) error {
 	return nil
 }
 
+// logFirstRead says how long a held link waited for its first read. With the cache's hold lines
+// it tells a late read from a link that was made late.
+func logFirstRead(name string, w *prWatched, l session.WorkItemLink, state string, now time.Time) {
+	after := "an unknown time"
+	if at, err := time.Parse(time.RFC3339, l.At); err == nil {
+		after = now.Sub(at).Round(time.Second).String()
+	}
+	log.Printf("pr-feedback: first read of %s %s for session %s, state %s, %s after it was linked", w.provider, w.linkKey, name, state, after)
+}
+
 // recordWatchedLinkStates writes a held link's PR state when it moved, so a merged PR drops out of
 // the watch and a closed one is only rechecked (heldPRLinks, pickHeldPRLinks) and the row shows the
 // state it has, and its merge conditions with it or when they are due (session.RecordPRRead). Only
 // this tick's answers are written; an answer older than the read the link holds writes and tells
 // nothing. A holder on the PR's branch is left to recordBranchPRs, which reads the same answer.
-func recordWatchedLinkStates(watched []*prWatched) {
+func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 	for _, w := range watched {
 		state := prLinkState(w.pr)
 		facts := prLinkFacts(w.pr)
@@ -892,16 +916,18 @@ func recordWatchedLinkStates(watched []*prWatched) {
 			// A notice that could not be queued holds back the whole read, facts included: they are
 			// one observation with the state, and the next tick tries both again.
 			if moved {
-				if kind, extra := prNotice(w.pr, session.LinkWorking, l.State); kind == prMergedNotice || kind == prClosedNotice {
+				if kind, extra := prNotice(w.pr, session.LinkWorking, l, now); kind == prMergedNotice || kind == prClosedNotice {
 					s := session.Session{Name: m.Name, Kind: m.Kind, Display: session.Display(m)}
 					if !sendPRNotice(&s, kind, w.provider, w.linkKey, extra, w.pr) {
 						continue
 					}
 				}
 			}
-			UpdateSessionMeta(h.name, func(m *session.Meta) bool {
+			if _, wrote := UpdateSessionMeta(h.name, func(m *session.Meta) bool {
 				return session.RecordPRRead(m, w.provider, w.linkKey, state, facts)
-			})
+			}); wrote && l.State == "" {
+				logFirstRead(h.name, w, l, state, now)
+			}
 		}
 	}
 }

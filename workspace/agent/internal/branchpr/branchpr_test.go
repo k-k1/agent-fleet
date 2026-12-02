@@ -1022,3 +1022,73 @@ func TestABranchsOlderReadArrivingLateDoesNotRenameItsPR(t *testing.T) {
 		t.Fatalf("#10 by number answers %+v, want the branch's late read of its merge", oldPR)
 	}
 }
+
+// A PR a session row read by branch is the same PR a held link names by number: the link's first
+// read starts from it, with no call of its own and whatever hold the cache is under (#5658).
+func TestANumberKeyStartsFromAnotherKeysReadOfThatPR(t *testing.T) {
+	branch := []Key{{Repo: "o/r", Branch: "a"}} // the server answers it with PR #100
+	c, calls := seeded(t, branch)
+	n := calls.Load()
+	c.holdUntil = time.Now().Add(time.Hour) // a backoff after some other key's failure
+	byNumber := []Key{{Repo: "O/R", Number: 100}}
+
+	if got := c.Peek(byNumber)[byNumber[0]]; got == nil || got.Number != 100 {
+		t.Errorf("Peek of a number key with no entry = %v, want the branch read of #100", got)
+	}
+	if got := c.PeekAsked(byNumber, time.Now())[byNumber[0]]; got == nil || got.Number != 100 {
+		t.Errorf("PeekAsked of a number key with no entry = %v, want the branch read of #100", got)
+	}
+	if c.entries[byNumber[0]] != nil {
+		t.Error("Peek and PeekAsked made an entry for a key nothing looked up")
+	}
+	got, held := c.LookupHeld(byNumber, time.Now())
+	if got[byNumber[0]] == nil || got[byNumber[0]].Number != 100 || held {
+		t.Errorf("LookupHeld = %v held=%v, want the branch read at once and nothing held", got, held)
+	}
+	if calls.Load() != n {
+		t.Errorf("calls = %d, want none: the answer was already held", calls.Load()-n)
+	}
+	// Another PR's number, and a branch key, get no such start.
+	if got := c.Peek([]Key{{Repo: "o/r", Number: 101}}); len(got) != 0 {
+		t.Errorf("Peek of another PR = %v, want nothing", got)
+	}
+	if got := c.Peek([]Key{{Repo: "o/r", Branch: "b"}}); len(got) != 0 {
+		t.Errorf("Peek of a branch key with no entry = %v, want nothing", got)
+	}
+}
+
+// One alias the provider cannot answer puts that key off for failBackoff, not every key: a link
+// asked for the first time meanwhile is read at once (#5658).
+func TestAKeyTheProviderCouldNotAnswerWaitsAlone(t *testing.T) {
+	var calls atomic.Int32
+	srv := server(t, &calls, http.StatusOK, nil)
+	c := newTestCache(srv.URL, "tok")
+	bad := Key{Repo: "o/r", Number: 5}
+	t.Setenv("BRANCHPR_TEST_BODY", `{"data":{"r0":null},"errors":[{"type":"FORBIDDEN","path":["r0"]}]}`)
+	now := time.Now()
+	c.Lookup([]Key{bad}, now) // fails
+	if c.Holding(now) {
+		t.Fatal("Holding = true after one key failed: the cache must go on serving the others")
+	}
+	n := calls.Load()
+	c.Lookup([]Key{bad}, now.Add(time.Second))
+	if calls.Load() != n {
+		t.Errorf("the failed key was asked again at once, want failBackoff")
+	}
+
+	fresh := Key{Repo: "o/r", Number: 6}
+	t.Setenv("BRANCHPR_TEST_BODY", `{"data":{"r0":{"owner":{"login":"o"},"pullRequest":`+prNode(6, "OPEN", false, "o", "SUCCESS")+`}}}`)
+	c.Lookup([]Key{bad, fresh}, now.Add(2*time.Second))
+	if calls.Load() != n+1 {
+		t.Fatalf("calls = %d, want the new key read at once", calls.Load()-n)
+	}
+	if got := c.Lookup([]Key{fresh}, now.Add(3*time.Second)); got[fresh] == nil {
+		t.Errorf("the new key has no answer after its first read: %v", got)
+	}
+	// The failed key was left out of that call, and comes back after its own wait.
+	n = calls.Load()
+	c.Lookup([]Key{bad}, now.Add(failBackoff+time.Second))
+	if calls.Load() != n+1 {
+		t.Errorf("calls = %d after failBackoff, want the failed key asked again", calls.Load()-n)
+	}
+}

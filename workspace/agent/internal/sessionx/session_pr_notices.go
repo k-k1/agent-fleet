@@ -62,9 +62,10 @@ func prSubject(provider, key string) watch.SubjectID {
 // each its state. A PR several sessions work on is one subscription, for the strongest and
 // newest holder, so it is told once.
 //
-// Merged and closed are news only on a change seen from open or draft: a link first seen
-// already merged (a branch checked out after its merge) is history, and so is any link recorded
-// before states were. A link recorded open or draft is therefore not baselined, so a merge that
+// Merged and closed are news on a change seen from open or draft, and on a first read of a link
+// whose PR was closed after the link was made (prClosedSinceLinked): a link first seen already
+// merged (a branch checked out after its merge) is history, and so is any link recorded before
+// states were. A link recorded open or draft is therefore not baselined, so a merge that
 // happened while the Agent was down is still told.
 func syncPRNotices(holds []prNoticeHold, now time.Time) {
 	sort.SliceStable(holds, func(i, j int) bool {
@@ -88,7 +89,7 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 			continue
 		}
 		var baseline []string
-		if h.link.State != "open" && h.link.State != "draft" {
+		if h.link.State != "open" && h.link.State != "draft" && !prClosedSinceLinked(h.pr, h.link, now) {
 			baseline = []string{"pr.merged", "pr.closed"}
 		}
 		specs = append(specs, watch.BuiltinSpec{
@@ -145,14 +146,16 @@ func linkNumber(key string) int {
 // same once keys. before is the state the link held before this poll. Only the session working on the PR is told, not a child that watches
 // it from a shared working copy: one PR, one notification.
 //
-// Merged and closed are told only on a change seen from open or draft. A link first seen
-// already merged (a branch checked out after its merge) is history, not news; so is any link
-// recorded before states were.
-func prNotice(pr *branchpr.PR, role, before string) (kind, onceKey string) {
+// Merged and closed are told on a change seen from open or draft, and on a first read of a link
+// (link has no state yet) whose PR was closed after the link was made, which is a close the first
+// read was too late to see as a change. A link first seen already merged (a branch checked out
+// after its merge) is history, not news; so is any link recorded before states were, unless it
+// was closed within prFirstReadWindow.
+func prNotice(pr *branchpr.PR, role string, link session.WorkItemLink, now time.Time) (kind, onceKey string) {
 	if pr == nil || role != session.LinkWorking {
 		return "", ""
 	}
-	open := before == "open" || before == "draft"
+	open := link.State == "open" || link.State == "draft" || prClosedSinceLinked(pr, link, now)
 	switch {
 	case pr.State == "merged" && open:
 		return prMergedNotice, pr.ClosedAt
@@ -166,6 +169,31 @@ func prNotice(pr *branchpr.PR, role, before string) (kind, onceKey string) {
 		return prReadyNotice, pr.Head
 	}
 	return "", ""
+}
+
+// prFirstReadWindow bounds how long after a close a first read still tells it. A link recorded
+// before states were has no state either, and the PR it names was most likely closed long ago:
+// that is history, and only a close this recent is taken for news.
+const prFirstReadWindow = 24 * time.Hour
+
+// prClosedSinceLinked reports whether pr, read for the first time on link (no state recorded yet),
+// was merged or closed after the link was made and within prFirstReadWindow of now. Such a link
+// went from no state to a closed one only because its first read came late (#5658), so the close
+// is news, as it would have been had the link been read open first. A PR that gives no close time,
+// or a link that gives no time it was made, is history.
+func prClosedSinceLinked(pr *branchpr.PR, link session.WorkItemLink, now time.Time) bool {
+	if pr == nil || link.State != "" || (pr.State != "merged" && pr.State != "closed") {
+		return false
+	}
+	closed, err := time.Parse(time.RFC3339, pr.ClosedAt)
+	if err != nil {
+		return false
+	}
+	linked, err := time.Parse(time.RFC3339, link.At)
+	if err != nil {
+		return false
+	}
+	return closed.After(linked) && now.Sub(closed) < prFirstReadWindow
 }
 
 // sendPRNotice puts one notification for the PR provider/key of session s, and reports whether it
