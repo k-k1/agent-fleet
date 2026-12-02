@@ -1,6 +1,7 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -1051,12 +1052,14 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	// One git process answers all three questions, so they come from one reading of the
 	// repository: separate runs can see the metadata at different moments, and a mix of two
 	// states (top level from one, common dir from the other) may match when neither does.
-	// Git itself reads commondir twice inside that process, so a hand-made inconsistent copy
-	// edited within microseconds can still mix (#5615); the window is no wider than main's was.
+	// Git itself reads commondir twice inside that process (once to check the repository
+	// format, again once the working tree is decided), so the metadata it decides from is read
+	// before and after the run: any change means the answer may mix two states and is none.
 	tok, ok := newSplitToken()
 	if !ok {
 		return false, false
 	}
+	before := readCommonDirMeta(common)
 	// A folder name may hold a newline, so the paths cannot be split at line ends. rev-parse
 	// echoes an option it does not know as its own line, which puts a random line between them
 	// that no path can spell (the token is drawn per call). It also prints each answer before
@@ -1064,6 +1067,9 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 	// "true" on stdout.
 	out, err := CmdContext(ctx, candidate, "rev-parse", "--path-format=absolute",
 		"--is-bare-repository", tok, "--show-toplevel", tok, "--git-common-dir", tok).Output()
+	if !before.equal(readCommonDirMeta(common)) {
+		return false, false
+	}
 	bare, top, cd, ok := splitRevParse(string(out), tok)
 	if bare == "true" && !ok {
 		// Only git's own die() (exit 128) after the bare answer is "bare repository", and its
@@ -1089,6 +1095,30 @@ func ownsCommonDir(candidate, common string) (owns, answered bool) {
 		return false, false
 	}
 	return realTop == cand && realCD == common, true
+}
+
+// commonDirMeta is what git reads of a candidate's own git directory to decide its common dir,
+// top level and bareness, and what can change under one git run: commondir (its text compared
+// too, since a rewrite of the same length within one mtime tick keeps the signature), config
+// and config.worktree.
+type commonDirMeta struct {
+	commondir                      []byte
+	commondirSig, config, worktree fileSig
+}
+
+// readCommonDirMeta never blocks: a pipe in commondir's place is compared by signature alone.
+func readCommonDirMeta(common string) commonDirMeta {
+	p := filepath.Join(common, "commondir")
+	m := commonDirMeta{commondirSig: sigOf(p)}
+	m.commondir, _ = readSmallRegular(p, smallFileMax)
+	m.config = sigOf(filepath.Join(common, "config"))
+	m.worktree = sigOf(filepath.Join(common, "config.worktree"))
+	return m
+}
+
+func (a commonDirMeta) equal(b commonDirMeta) bool {
+	return bytes.Equal(a.commondir, b.commondir) && a.commondirSig.equal(b.commondirSig) &&
+		a.config.equal(b.config) && a.worktree.equal(b.worktree)
 }
 
 // newSplitToken returns an unguessable option-shaped argument for rev-parse to echo.

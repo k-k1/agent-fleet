@@ -5,7 +5,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestSplitRevParse(t *testing.T) {
@@ -176,6 +178,72 @@ func TestOwnsCommonDirBareAnswerNeedsTheShortShape(t *testing.T) {
 	shimGit(t, "tok=\nwhile [ $# -gt 0 ]; do [ \"$1\" = --is-bare-repository ] && tok=$2; shift; done\n"+
 		"printf 'true\\n%s\\n/x\\n%s\\n/y\\n%s\\n' \"$tok\" \"$tok\" \"$tok\"\nexit 128\n")
 	owns, answered := ownsCommonDir(app, common)
+	if owns || answered {
+		t.Errorf("owns=%v answered=%v, want owns=false answered=false", owns, answered)
+	}
+}
+
+// Git reads commondir twice inside its one process: once to check the repository format (and
+// then reads the named repository's config), again once the working tree is decided. A FIFO as
+// that other repository's config holds git between the two reads while commondir goes away, so
+// the run reports app's top level from the first state and app's own common dir from the second
+// (#5615). The check must see the change and give no answer.
+func TestOwnsCommonDirRefusesCommondirChangedBetweenGitsOwnReads(t *testing.T) {
+	realGit(t)
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, ".gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	app := filepath.Join(root, "app")
+	other := filepath.Join(root, "other")
+	elsewhere := filepath.Join(root, "elsewhere")
+	for _, d := range []string{app, other} {
+		mustInit(t, d, "init", "-b", "main")
+	}
+	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	common := filepath.Join(app, ".git")
+	mustGit(t, app, "config", "core.worktree", elsewhere)
+	commondir := filepath.Join(common, "commondir")
+	if err := os.WriteFile(commondir, []byte(filepath.Join(other, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	otherConfig := filepath.Join(other, ".git", "config")
+	text, err := os.ReadFile(otherConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(otherConfig); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(otherConfig, 0o644); err != nil {
+		t.Skipf("no FIFO here: %v", err)
+	}
+
+	// Once git opens the other repository's config it sits between its two reads of commondir:
+	// remove commondir, then let it read the config.
+	synced := make(chan bool, 1)
+	go func() {
+		deadline := time.Now().Add(mainCopyTimeout)
+		for time.Now().Before(deadline) {
+			fd, err := syscall.Open(otherConfig, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				time.Sleep(time.Millisecond) // ENXIO: no reader yet
+				continue
+			}
+			rmErr := os.Remove(commondir)
+			_, _ = syscall.Write(fd, text)
+			_ = syscall.Close(fd)
+			synced <- rmErr == nil
+			return
+		}
+		synced <- false
+	}()
+	owns, answered := ownsCommonDir(app, common)
+	if !<-synced {
+		t.Fatal("git never opened the other repository's config, or commondir was not removed: the test proved nothing")
+	}
 	if owns || answered {
 		t.Errorf("owns=%v answered=%v, want owns=false answered=false", owns, answered)
 	}
