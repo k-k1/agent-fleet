@@ -80,11 +80,11 @@ const defaultAgyModel = modelfallback.ImagegenAgyDriver
 // agyCatalog is agy's live model list; a variable so tests answer for it instead of the CLI.
 var agyCatalog = agy.Models
 
-// AgyFallbackDriver names the driver when the catalog no longer lists defaultAgyModel: the
-// agy short tier's cheap pick (chatx), wired in from the root package because a label and a
-// driver want the same thing — the cheapest model the account lists — and the prices live
-// there. "" leaves the choice to agy's own default.
-var AgyFallbackDriver = func() string { return "" }
+// AgyFallbackDriver names the driver when list no longer has defaultAgyModel: the cheapest
+// priced model in list (chatx.CheapestAgyModel), wired in from the root package because the
+// prices live there. It is handed the list agyDriver already read, so the catalog is read once
+// per generation (a read may spawn the CLI for 15 s). "" leaves the choice to agy's default.
+var AgyFallbackDriver = func(list []agents.ModelChoice) string { return "" }
 
 // agyDriver is the driver one generation runs on; "" means no --model, agy's own default.
 // AF_IMAGEGEN_AGY_MODEL is the operator's explicit choice and is passed as is, as
@@ -105,7 +105,7 @@ func agyDriver() string {
 	}
 	// Re-checked against the list: the fallback is computed elsewhere, and a stale answer would
 	// put back the very failure this function exists to avoid.
-	return listedAgyModel(list, AgyFallbackDriver())
+	return listedAgyModel(list, AgyFallbackDriver(list))
 }
 
 // listedAgyModel is the catalog id of name (an id or a display name), "" when it is not listed.
@@ -253,7 +253,7 @@ func (p *agyProvider) Generate(ctx context.Context, req Request) (Result, error)
 	ev := parseAgyEvents(stdout.Bytes())
 	res := Result{
 		Provider: ProviderAgy,
-		Model:    model,
+		Model:    firstNonEmpty(model, ev.model),
 		Usage: Usage{
 			// input_tokens EXCLUDES the cached share here (measured: input 26896 + output 75 =
 			// total 26971, with cache_read 16289 outside the total) — the opposite of the codex
@@ -613,6 +613,9 @@ type agyEvents struct {
 	denied   []string
 	usage    agyUsage
 	sawUsage bool
+	// model is what the init event says the turn runs on: the only name for it when no
+	// --model was passed (agyDriver found nothing listed to drive).
+	model string
 }
 
 // agyUsage is the result event's usage block. output_tokens INCLUDES thinking_tokens (measured
@@ -637,6 +640,7 @@ func parseAgyEvents(out []byte) agyEvents {
 			Event string `json:"event"`
 			Init  struct {
 				ConversationID string `json:"conversation_id"`
+				Model          string `json:"model"`
 			} `json:"init"`
 			// conversation_id also rides on the envelope of the init event itself.
 			ConversationID string `json:"conversation_id"`
@@ -665,6 +669,7 @@ func parseAgyEvents(out []byte) agyEvents {
 			if id := firstNonEmpty(e.ConversationID, e.Init.ConversationID); id != "" {
 				ev.conversationID = id
 			}
+			ev.model = e.Init.Model
 		case "step_update":
 			if e.StepUpdate.StepType == "agent_response" && e.StepUpdate.TextDelta != "" {
 				texts = append(texts, e.StepUpdate.TextDelta)

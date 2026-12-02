@@ -15,7 +15,7 @@ func useAgyDriverSeams(t *testing.T, catalog []agents.ModelChoice, fallback stri
 	prevCatalog, prevFallback := agyCatalog, AgyFallbackDriver
 	t.Cleanup(func() { agyCatalog, AgyFallbackDriver = prevCatalog, prevFallback })
 	agyCatalog = func() []agents.ModelChoice { return catalog }
-	AgyFallbackDriver = func() string { return fallback }
+	AgyFallbackDriver = func([]agents.ModelChoice) string { return fallback }
 	t.Setenv("AF_IMAGEGEN_AGY_MODEL", "")
 }
 
@@ -85,7 +85,8 @@ func TestAgyGenerateOmitsModelWhenNothingIsListed(t *testing.T) {
 	exe, argvLog, _ := fakeAgy(t, map[string][]byte{"conv-1/a.png": tinyPNG(t, 16, 9)}, agyHappyStream, 0)
 	p := newAgyTestProvider(t, exe)
 	p.model = ""
-	if _, err := p.Generate(context.Background(), Request{Op: OpGenerate, Prompt: "a leaf"}); err != nil {
+	res, err := p.Generate(context.Background(), Request{Op: OpGenerate, Prompt: "a leaf"})
+	if err != nil {
 		t.Fatal(err)
 	}
 	argv, err := os.ReadFile(argvLog)
@@ -94,6 +95,26 @@ func TestAgyGenerateOmitsModelWhenNothingIsListed(t *testing.T) {
 	}
 	if strings.Contains(string(argv), "--model") {
 		t.Fatalf("argv carries --model with nothing listed to drive:\n%s", argv)
+	}
+	// The job metadata and the usage ledger still name the model: the one agy's init event
+	// says it ran (agyHappyStream's "m").
+	if res.Model != "m" {
+		t.Fatalf("Result.Model = %q, want the init event's model", res.Model)
+	}
+}
+
+// The fallback is handed the list agyDriver read, so a generation reads the catalog once.
+func TestAgyDriverReadsTheCatalogOnce(t *testing.T) {
+	useAgyDriverSeams(t, nil, "")
+	reads := 0
+	agyCatalog = func() []agents.ModelChoice { reads++; return agyCatalogWithoutPin }
+	var handed []agents.ModelChoice
+	AgyFallbackDriver = func(list []agents.ModelChoice) string { handed = list; return "gemini-4-carbon-low" }
+	if got := agyDriver(); got != "gemini-4-carbon-low" {
+		t.Fatalf("agyDriver() = %q", got)
+	}
+	if reads != 1 || len(handed) != len(agyCatalogWithoutPin) {
+		t.Fatalf("catalog reads = %d, fallback handed %d rows; want 1 read and the same list", reads, len(handed))
 	}
 }
 

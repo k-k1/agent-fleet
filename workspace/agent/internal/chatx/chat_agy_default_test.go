@@ -3,6 +3,7 @@ package chatx
 import (
 	"testing"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -52,5 +53,36 @@ func TestAgyChatDefaultKeepsAListedPin(t *testing.T) {
 	useCatalogs(t, nil, nil, nil, nil)
 	if got := recommendedAssistantModel(session.KindAgy); got != defaultAgyChatModel {
 		t.Fatalf("agy chat with no catalog = %q, want the default name", got)
+	}
+}
+
+// A two-column row whose id names no effort is judged by its display name.
+func TestAgyChatDefaultReadsTheEffortFromTheLabel(t *testing.T) {
+	useCatalogs(t, nil, nil, nil, map[string]float64{"agy/gemini-9-neon": 1.0, "agy/gemini-9-carbon": 0.5})
+	agyModels = func() []agents.ModelChoice {
+		return []agents.ModelChoice{
+			{ID: "gemini-9-neon", Label: "Gemini 9 Neon (Medium)"},
+			{ID: "gemini-9-carbon", Label: "Gemini 9 Carbon (Low)"},
+		}
+	}
+	if got := recommendedAssistantModel(session.KindAgy); got != "gemini-9-neon" {
+		t.Fatalf("agy chat = %q, want the medium row named by its label", got)
+	}
+}
+
+// The image driver's fallback: the cheapest priced row, never the chat pin, and never a row
+// "Models to exclude" removed.
+func TestCheapestAgyModel(t *testing.T) {
+	list := []agents.ModelChoice{
+		{ID: "gemini-9-neon-medium", Label: "Gemini 9 Neon (Medium)"},
+		{ID: "gemini-9-neon-low", Label: "Gemini 9 Neon (Low)"},
+	}
+	useCatalogs(t, nil, nil, nil, map[string]float64{})
+	if got := CheapestAgyModel(list); got != "" {
+		t.Fatalf("no prices: %q, want \"\" (agy's own default, not the chat pin)", got)
+	}
+	useCatalogs(t, nil, nil, nil, map[string]float64{"agy/gemini-9-neon-medium": 1.0, "agy/gemini-9-neon-low": 1.0})
+	if got := CheapestAgyModel(list); got != "gemini-9-neon-low" {
+		t.Fatalf("tie: %q, want the low effort", got)
 	}
 }

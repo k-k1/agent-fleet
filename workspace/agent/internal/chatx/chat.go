@@ -472,7 +472,12 @@ func agyChatDefault(v visibility) string {
 		return m
 	}
 	effort := effortRank(defaultAgyChatModel)
-	ids := slices.DeleteFunc(agyRecommendIDs(v), func(id string) bool { return effortRank(id) != effort })
+	var ids []string
+	for _, c := range v.list(session.KindAgy, agyModels()) {
+		if agyEffortRank(c) == effort {
+			ids = append(ids, c.ID)
+		}
+	}
 	return cheapestListedModel(session.KindAgy, ids)
 }
 

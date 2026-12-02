@@ -303,6 +303,23 @@ func cheapestListedModel(kind string, ids []string) string {
 	return best
 }
 
+// CheapestAgyModel is the cheapest priced model in list that "Models to exclude" leaves, ""
+// when none is priced: the agy image route's driver once its pin is no longer listed
+// (imagegen.AgyFallbackDriver). Unlike the short tier it never falls back to the chat pin — a
+// driver with nothing cheap to name leaves the choice to agy's own default.
+func CheapestAgyModel(list []agents.ModelChoice) string {
+	return cheapestListedModel(session.KindAgy, prefsVisibility.ids(session.KindAgy, modelChoiceIDs(list)))
+}
+
+// agyEffortRank is effortRank of an agy row, read from its id and, when the id names no effort,
+// from its display name ("Gemini 4 Neon (Medium)").
+func agyEffortRank(c agents.ModelChoice) int {
+	if e := effortRank(c.ID); e != effortRank("") {
+		return e
+	}
+	return effortRank(c.Label)
+}
+
 // effortRank orders effort variants of one model, lowest first; an id naming no effort sits in
 // the middle.
 func effortRank(id string) int {

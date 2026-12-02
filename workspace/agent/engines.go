@@ -87,10 +87,9 @@ func init() {
 	// Which Agent wrote a graph is provenance the sidecar carries and nothing else can: the
 	// templates change between releases and the record outlives the binary.
 	imagegen.Build = buildVersion
-	// The agy route's driver when its pinned model is no longer listed: the cheap pick the agy
-	// short tier already makes from the live catalog and models.dev prices, which this package
-	// owns and internal/imagegen must not re-derive.
-	imagegen.AgyFallbackDriver = func() string { return chatx.RecommendedUtilityModel(session.KindAgy) }
+	// The agy route's driver when its pinned model is no longer listed: the cheapest priced row,
+	// ranked by the models.dev prices chatx owns and internal/imagegen must not re-derive.
+	imagegen.AgyFallbackDriver = chatx.CheapestAgyModel
 	// ADR 0093 phase 1's LLM client (internal/harness) is the same seam shape again: it must
 	// never learn a Control Plane exists, so it gets the connection, the window and the
 	// availability bit through func-vars rather than reading AF_CP_BASE_URL itself.

@@ -2110,11 +2110,6 @@ func recommendedUtilityModel(kind string) string {
 	return recommendedUtilityModelV(prefsVisibility, kind)
 }
 
-// RecommendedUtilityModel is recommendedUtilityModel for a caller outside chatx that wants the
-// same cheap pick without the one-shot tier's operator override (AF_TITLE_MODEL_*): the agy
-// image route's driver when its pin is no longer listed (imagegen.AgyFallbackDriver).
-func RecommendedUtilityModel(kind string) string { return recommendedUtilityModel(kind) }
-
 func recommendedUtilityModelV(v visibility, kind string) string {
 	// A candidate excluded by the hidden-models setting (model_deny.go) is not auto-selected
 	// either. Each backend's own policy is its recommendedUtility (chat_backends.go).
