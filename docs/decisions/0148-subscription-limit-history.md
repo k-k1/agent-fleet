@@ -420,7 +420,7 @@ paths, and agy. This records the choices the text left open.
   (`RecordRecognising`) recognises the account inside the kind's login lock. Codex keys its fetch
   cache, published copy and stored fallback by one identity (account id, else the id_token
   e-mail) taken from the single read of `auth.json` the token came from; a login with neither is
-  not fetched for. Its legacy stamp is judged by the oldest window the response carries. agy's
+  not fetched for. agy's
   publish re-checks the token generation under the login lock and the response is built only from
   what that commit accepted.
 - **Legacy fields follow the stamp, window by window.** The chip response leaves out a window
