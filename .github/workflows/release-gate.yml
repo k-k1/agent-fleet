@@ -244,7 +244,7 @@ jobs:
           # Exit 1 = a finding not on the list or past its review_by, 2 = it could not judge.
           rc=0
           python3 -I deploy/local/vuln-scan-report.py --accept deploy/release/vuln-accepted.tsv \
-            --out "$out/summary.md" --pinned-dockerfile workspace/Dockerfile \
+            --out "$out/summary.md" --keys "$out/accept-rows.tsv" --pinned-dockerfile workspace/Dockerfile \
             --trivy "control-plane image=$out/control-plane.json" --trivy "workspace image=$out/workspace.json" \
             --govulncheck "af-cp=$out/af-cp.json" --govulncheck "workspace-agent=$out/workspace-agent.json" || rc=$?
           # GitHub drops a step summary over 1 MiB entirely, so a longer one is cut at a line
@@ -263,7 +263,8 @@ jobs:
           [ "$rc" = 0 ] || echo "::error::vulnerability gate failed (exit $rc); the job summary lists the findings"
           exit "$rc"
 
-      # Scanner JSON (public advisories) and the summary, for rows the summary cut short.
+      # Scanner JSON (public advisories), the whole summary, and accept-rows.tsv: each new
+      # finding as an accept-list row, its key exactly as the gate matches it (docs/build/94 §94.2).
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
@@ -271,6 +272,7 @@ jobs:
           path: |
             ${{ runner.temp }}/vuln/*.json
             ${{ runner.temp }}/vuln/summary.md
+            ${{ runner.temp }}/vuln/accept-rows.tsv
           if-no-files-found: ignore
           retention-days: 14
 

@@ -114,13 +114,17 @@ tab-separated: `id`, `package`, `where`, `reason`, `issue`, `review_by`.
 - `review_by`: `YYYY-MM-DD`. The row stops accepting the day after: the gate fails until someone
   fixes the finding, or looks again and moves the date with a PR. Keep it weeks out, not a year.
 
-**To accept a finding**, open a one-line PR to the list: the three columns the summary shows (ID,
-Package, Where), a reason, the issue that tracks the fix, and a review date. Then re-run the gate.
+**To accept a finding**, open a one-line PR to the list. Take the row from `accept-rows.tsv` in the
+run's `release-gate-vuln-scan` artifact, not from the summary page: it holds each new finding's
+`id`, `package` and `where` exactly as the gate matches them (a rendered page can rewrite
+characters), followed by the placeholders `REASON`, `#ISSUE` and `YYYY-MM-DD`, which the list
+refuses until you replace them with a reason, the issue that tracks the fix and a review date.
+Then re-run the gate.
 Accept only what we cannot fix in this release (an upstream binary with no fixed release, a copy
 inside a vendor CLI); a `bump` we own is fixed through a normal PR instead.
 
 Tests: the `G` cases of `deploy/local/vuln-scan-report-test.sh` (accepted, new, expired, the
-`review_by` boundary, rebuild, two npm copies of one CVE, rows copied from the summary, aliases,
+`review_by` boundary, rebuild, two npm copies of one CVE, `accept-rows.tsv` rows round-tripping keys Markdown would rewrite, aliases,
 malformed lists and scanner JSON of the wrong shape), which also parse the committed list.
 
 ## 94.3 Patch release on demand

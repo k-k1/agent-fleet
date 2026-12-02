@@ -105,14 +105,13 @@ def parse_trivy(path, pinned=frozenset(), gate=False):
         raise InputError(f"{path}: Trivy detected no OS, so no packages were inspected")
     # A report of the right shape with a field of the wrong type would otherwise read as "no
     # findings" (`{} or []`): every list and object the loop reads is checked first.
-    results = doc.get("Results")
-    if results is None:
-        results = []
+    # Absent is allowed (Trivy omits an empty list); present must be a list, null included.
+    results = doc.get("Results", [])
     if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
         raise InputError(f"{path}: Trivy Results is not a list of objects")
     for r in results:
-        vulns = r.get("Vulnerabilities")
-        if vulns is not None and (not isinstance(vulns, list) or not all(isinstance(v, dict) for v in vulns)):
+        vulns = r.get("Vulnerabilities", [])
+        if not isinstance(vulns, list) or not all(isinstance(v, dict) for v in vulns):
             raise InputError(f"{path}: Trivy Vulnerabilities of {r.get('Target')!r} is not a list of objects")
         if not isinstance(r.get("Target", ""), str):
             raise InputError(f"{path}: a Trivy Target is not a string")
@@ -186,6 +185,8 @@ def parse_govulncheck(path, gate=False):
     rows, seen = [], set()
     for m in msgs:
         f = m.get("finding") if isinstance(m, dict) else None
+        if isinstance(m, dict) and "finding" in m and not isinstance(f, dict):
+            raise InputError(f"{path}: a govulncheck finding message is not an object")
         # Present means typed (govulncheck omits an empty field, it never writes null), and
         # `in`, not `or`: an empty object of the wrong type is falsy and would pass.
         if f is not None and (not isinstance(f, dict) or not isinstance(f.get("osv"), str) or not f["osv"]
@@ -225,12 +226,33 @@ def cell(s):
 
 
 def key_cell(s):
-    """An accept-list key in the gate summary: whole, with `|` escaped (GitHub renders `\\|` as
-    `|` in a table, and `\\\\` as `\\`). A tab or newline cannot be in a TSV cell at all: it is
-    shown as `\\t` / `\\n`, and such a finding can only be fixed, not accepted."""
-    s = str(s)
-    return (s.replace("\\", "\\\\").replace("|", "\\|").replace("\t", "\\t")
-             .replace("\n", "\\n").replace("\r", "\\r"))
+    """An accept-list key shown in the gate summary, as a code span so Markdown does not
+    rewrite it (`*`, `&amp;`, `\\`); a `|` is escaped for the table. This is for reading: the exact
+    key to copy is in the --keys file, which no renderer touches."""
+    s = str(s).replace("\t", " ").replace("\n", " ").replace("\r", " ").replace("|", "\\|")
+    fence = "`" * (max((len(m) for m in re.findall("`+", s)), default=0) + 1)
+    pad = " " if s.startswith("`") or s.endswith("`") else ""
+    return f"{fence}{pad}{s}{pad}{fence}"
+
+
+def keys_tsv(verdicts):
+    """Accept-list rows to paste, one per new finding (an expired one already has its row): the
+    key exactly as the gate matches it, then placeholders that the list's own check refuses
+    until a person fills them in. A key holding a tab or newline cannot be a TSV cell, so that
+    finding can only be fixed. A finding in two targets is one row, as the list wants it."""
+    out = ["# Rows for deploy/release/vuln-accepted.tsv, one per new finding. Replace the reason,",
+           "# the issue and the review_by date before committing; the list refuses them as they are."]
+    seen = set()
+    for verdict, _, target, r in verdicts:
+        key = (r[0], r[2], r[6])
+        if verdict != "new" or key in seen:
+            continue
+        seen.add(key)
+        if any(c in k for k in key for c in "\t\n\r"):
+            out.append(f"# {verdict} in {target}: a tab or newline in its key, so it cannot be listed; fix it")
+            continue
+        out.append("\t".join(key + ("REASON", "#ISSUE", "YYYY-MM-DD")))
+    return "\n".join(out) + "\n"
 
 
 def fixed_cell(s):
@@ -384,14 +406,16 @@ def judge(parsed, accept, today):
 BLOCKING = ("new", "expired")
 
 
-def render_gate(verdicts, unused, accept_path):
+def render_gate(verdicts, unused, accept_path, keys_name=None):
     blocking = [v for v in verdicts if v[0] in BLOCKING]
     out = [f"**{len(verdicts)}** fixable finding(s) (HIGH/CRITICAL with a fixed version; Go findings "
            f"from `govulncheck`), **{len(blocking)}** blocking.", ""]
     if blocking:
         out += [f"A blocking finding is fixed by a pin or dependency bump, or accepted by a one-line PR to "
                 f"`{accept_path}` with a reason, a tracking issue and a review-by date "
-                f"([{DOC_URL.rsplit('/', 1)[1]}]({DOC_URL})).", ""]
+                f"([{DOC_URL.rsplit('/', 1)[1]}]({DOC_URL}))."
+                + (f" Copy the key from `{keys_name}` in the run's artifact, not from this page: "
+                   "it holds each new finding as a list row, exactly as the gate matches it." if keys_name else ""), ""]
     order = {"new": 0, "expired": 1, "rebuild": 2, "accepted": 3}
     sev = {"CRITICAL": 0, "HIGH": 1}
     for title, kinds in (("Blocking", BLOCKING), ("Not blocking", ("rebuild", "accepted"))):
@@ -401,7 +425,8 @@ def render_gate(verdicts, unused, accept_path):
         if not rows:
             out += ["None.", ""]
             continue
-        # ID, Package and Where are the accept list's key, written as the list wants them.
+        # ID, Package and Where are the accept list's key, shown as code for reading; the exact
+        # key to copy is in the --keys file.
         out += ["| Verdict | ID | Package | Where | Severity | Installed | Fixed in | Remedy | Aliases | Target | Note |",
                 "|---|---|---|---|---|---|---|---|---|---|---|"]
         for verdict, note, target, r in rows:
@@ -427,6 +452,7 @@ def main(argv):
     ap.add_argument("--accept", metavar="TSV", help="gate mode: judge against this accept list")
     ap.add_argument("--today", help="gate mode: YYYY-MM-DD for the review-by check (default: today, UTC)")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--keys", metavar="TSV", help="gate mode: write accept-list rows for the blocking findings here")
     ap.add_argument("--pinned-dockerfile", help="Dockerfile whose pkg=${ARG} pins are never `rebuild`")
     ap.add_argument("--trivy", action="append", default=[], metavar="LABEL=FILE")
     ap.add_argument("--govulncheck", action="append", default=[], metavar="LABEL=FILE")
@@ -470,7 +496,11 @@ def main(argv):
         print(f"ERROR: unexpected scanner or list content: {e!r}", file=sys.stderr)
         return 2
     if a.accept:
-        body, blocking = render_gate(verdicts, unused, a.accept)
+        body, blocking = render_gate(verdicts, unused, a.accept,
+                                     a.keys.rsplit("/", 1)[-1] if a.keys else None)
+        if a.keys:
+            with open(a.keys, "w", encoding="utf-8") as f:
+                f.write(keys_tsv(verdicts))
         with open(a.out, "w", encoding="utf-8") as f:
             f.write(body)
         print(f"fixable={len(verdicts)}")

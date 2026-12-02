@@ -10,7 +10,8 @@
 #   package    the package or Go module as the scanner names it (stdlib, golang.org/x/crypto, tar)
 #   where      a language package's own path when Trivy gives one (an npm copy's package.json),
 #              else its Trivy target (usr/local/bin/gitleaks); `os` for a Debian package; the binary
-#              for a govulncheck finding (af-cp, workspace-agent). Copy it from the job summary.
+#              for a govulncheck finding (af-cp, workspace-agent). Copy the row from accept-rows.tsv
+#              in the release-gate run's artifact, where the key is exactly as the gate matches it.
 #   reason     why it ships anyway
 #   issue      the tracking issue, #N
 #   review_by  YYYY-MM-DD; the gate fails on this row from the day after

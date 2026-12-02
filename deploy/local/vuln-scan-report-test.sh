@@ -143,8 +143,10 @@ echo '{}' > "$WORK/rootfs.json"; ref arm64; [ "$rc" = 1 ] || fail "7e: missing k
 ACC_ROOT="$(cd "$HERE/../.." && pwd)/deploy/release/vuln-accepted.tsv"
 T=$'\t'
 acc() { { echo "# comment"; echo; printf 'id\tpackage\twhere\treason\tissue\treview_by\n'; printf '%s\n' "$@"; } > "$WORK/acc.tsv"; }
-gate() { rc=0; python3 -I "$REPORT" --accept "$WORK/acc.tsv" --out "$WORK/body.md" --pinned-dockerfile "$FX/Dockerfile.pins" "$@" > "$WORK/out" 2> "$WORK/err" || rc=$?; }
-verdict() { grep -F "| $2 |" "$WORK/body.md" | grep -qF "| $1 |" || fail "$3: $2 should be $1"; }
+gate() { rc=0; python3 -I "$REPORT" --accept "$WORK/acc.tsv" --out "$WORK/body.md" --keys "$WORK/keys.tsv" --pinned-dockerfile "$FX/Dockerfile.pins" "$@" > "$WORK/out" 2> "$WORK/err" || rc=$?; }
+verdict() { grep -F "| \`$2\` |" "$WORK/body.md" | grep -qF "| $1 |" || fail "$3: $2 should be $1"; }
+# The --keys rows with the placeholders filled in, as a person would before committing them.
+filled() { grep -v '^#' "$WORK/keys.tsv" | sed $'s/\tREASON\t#ISSUE\tYYYY-MM-DD$/\tfilled in\t#7\t2099-12-31/'; }
 OUT2() { [ "$(tr '\n' ' ' < "$WORK/out")" = "$1 " ] || fail "$2: stdout '$(tr '\n' ' ' < "$WORK/out")', want '$1'"; }
 
 acc "CVE-2099-0006${T}stdlib${T}usr/local/libexec/tool${T}upstream tool${T}#1${T}2099-12-31" \
@@ -162,12 +164,19 @@ verdict expired CVE-2099-0005 G1
 verdict new CVE-2099-0007 G1
 verdict rebuild CVE-2099-0001 G1; verdict rebuild CVE-2099-0002 G1
 verdict accepted GO-2099-0001 G1
-grep -F "| GO-2099-0001 |" "$WORK/body.md" | grep -qF "| CVE-2099-1001 |" || fail "G1: the alias column"
+# shellcheck disable=SC2016 # the backticks are a Markdown code span, not a substitution
+grep -F '| `GO-2099-0001` |' "$WORK/body.md" | grep -qF "| CVE-2099-1001 |" || fail "G1: the alias column"
 verdict new GO-2099-0002 G1
 has "### Blocking (3)"; has "### Not blocking (4)"
 has "review-by 2026-01-01 passed (#2)"
 # Rows that matched nothing are listed for removal; they never block.
-has "| CVE-2099-9999 | gone | os |"; has "| CVE-2099-0007 | chromium | usr/lib/chromium |"
+# shellcheck disable=SC2016 # the backticks are a Markdown code span, not a substitution
+has '| `CVE-2099-9999` | `gone` | `os` |'
+# shellcheck disable=SC2016
+has '| `CVE-2099-0007` | `chromium` | `usr/lib/chromium` |'
+# The keys file holds new findings only (an expired one already has its row).
+[ "$(grep -vc '^#' "$WORK/keys.tsv")" = 2 ] || fail "G1: keys file rows"
+if grep -qF CVE-2099-0005 "$WORK/keys.tsv"; then fail "G1: an expired finding is not a new row"; fi
 
 # G2. The review_by day itself is still accepted; the day after is not.
 gate --today 2026-01-01 --trivy "image=$FX/trivy-findings.json"
@@ -219,43 +228,46 @@ OUT2 "fixable=2 blocking=1" G3c
 grep -F "vendor-cli" "$WORK/body.md" | grep -qF "| accepted |" || fail "G3c: vendor copy should be accepted"
 grep -F "node_modules/npm/" "$WORK/body.md" | grep -qF "| new |" || fail "G3c: npm copy should be new"
 
-# G3d. The summary's ID / Package / Where cells, copied into the list as the docs say, accept
-# exactly those findings (Debian `os`, a Trivy path, a govulncheck binary by its GO- id).
+# G3d. The --keys file holds each new finding as a list row, exactly as the gate matches it
+# (Debian `os`, a Trivy path, a govulncheck binary by its GO- id): filled in and pasted, it
+# accepts exactly those findings. As written, its placeholders are refused (exit 2).
 acc
 gate --trivy "image=$FX/trivy-findings.json" --govulncheck "bin=$FX/govuln-findings.json"
 OUT2 "fixable=7 blocking=5" G3d
-rows=()
-while IFS= read -r line; do rows+=("$line"); done < <(awk -F' [|] ' '/^[|] new [|]/ {printf "%s\t%s\t%s\tcopied\t#7\t2099-12-31\n", $2, $3, $4}' "$WORK/body.md")
-[ "${#rows[@]}" = 5 ] || fail "G3d: expected 5 blocking rows in the summary, got ${#rows[@]}"
+has "Copy the key from \`keys.tsv\`"
+cp "$WORK/keys.tsv" "$WORK/keys-raw.tsv"
+{ printf 'id\tpackage\twhere\treason\tissue\treview_by\n'; cat "$WORK/keys-raw.tsv"; } > "$WORK/acc.tsv"
+gate --trivy "image=$FX/trivy-findings.json"; [ "$rc" = 2 ] || fail "G3d: unfilled placeholders must be refused, rc=$rc"
+acc
+gate --trivy "image=$FX/trivy-findings.json" --govulncheck "bin=$FX/govuln-findings.json"
+mapfile -t rows < <(filled)
+[ "${#rows[@]}" = 5 ] || fail "G3d: expected 5 rows in the keys file, got ${#rows[@]}"
 acc "${rows[@]}"
 gate --trivy "image=$FX/trivy-findings.json" --govulncheck "bin=$FX/govuln-findings.json"
-[ "$rc" = 0 ] || fail "G3d: rows copied from the summary must accept, rc=$rc"; OUT2 "fixable=7 blocking=0" G3d
+[ "$rc" = 0 ] || fail "G3d: rows from the keys file must accept, rc=$rc"; OUT2 "fixable=7 blocking=0" G3d
+# A finding in two targets is one row (the list refuses a repeated key).
+acc; gate --trivy "a=$FX/trivy-findings.json" --trivy "b=$FX/trivy-findings.json"
+[ "$(grep -vc '^#' "$WORK/keys.tsv")" = 3 ] || fail "G3d: one row per key across targets"
 
-# G3f. Key cells are never shortened in the summary: a long npm path copied from it still matches.
-LONGP="usr/local/lib/node_modules/$(printf 'a%.0s' $(seq 120))/node_modules/tar/package.json"
-python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["Results"][1]["Vulnerabilities"]=d["Results"][1]["Vulnerabilities"][:1]; d["Results"][1]["Vulnerabilities"][0]["PkgPath"]=sys.argv[2]; json.dump(d,open(sys.argv[3],"w"))' \
-  "$WORK/npm.json" "$LONGP" "$WORK/npm-long.json"
-acc
-gate --trivy "image=$WORK/npm-long.json"; OUT2 "fixable=1 blocking=1" G3f
-mapfile -t rows < <(awk -F' [|] ' '/^[|] new [|]/ {printf "%s\t%s\t%s\tcopied\t#7\t2099-12-31\n", $2, $3, $4}' "$WORK/body.md")
-[ "${#rows[@]}" = 1 ] && [ "$(cut -f3 <<<"${rows[0]}")" = "$LONGP" ] || fail "G3f: the summary shortened the Where cell"
-acc "${rows[@]}"
-gate --trivy "image=$WORK/npm-long.json"
-[ "$rc" = 0 ] || fail "G3f: a long path copied from the summary must accept, rc=$rc"
-
-# G3g. A `|` in a key is escaped, not replaced: the summary as GitHub renders it (`\|` -> `|`)
-# names the real path, so a row copied from it accepts that finding and no other.
-PIPEP='opt/vendor|runtime/node_modules/tar/package.json'
-python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); vs=d["Results"][1]["Vulnerabilities"]; vs[0]["PkgPath"]=sys.argv[2]; vs[1]["PkgPath"]=sys.argv[2].replace("|","/"); json.dump(d,open(sys.argv[3],"w"))' \
-  "$WORK/npm.json" "$PIPEP" "$WORK/npm-pipe.json"
-acc
-gate --trivy "image=$WORK/npm-pipe.json"; OUT2 "fixable=2 blocking=2" G3g
-grep -qF 'opt/vendor\|runtime/' "$WORK/body.md" || fail "G3g: the | in the key is not escaped"
-acc "$(grep -F 'vendor\|runtime' "$WORK/body.md" | sed 's/\\|/\x01/g' \
-       | awk -F' [|] ' '{gsub("\001", "|"); printf "%s\t%s\t%s\tcopied\t#7\t2099-12-31", $2, $3, $4}')"
-grep -qF "$PIPEP" "$WORK/acc.tsv" || fail "G3g: the copied row lost the real path"
-gate --trivy "image=$WORK/npm-pipe.json"; OUT2 "fixable=2 blocking=1" G3g
-grep -F 'opt/vendor/runtime/' "$WORK/body.md" | grep -qF "| new |" || fail "G3g: the look-alike path must stay new"
+# G3f. Keys the summary's Markdown would rewrite or cut (a long path, `|`, `*`, `&amp;`, a
+# backslash) round-trip exactly through the keys file and accept that finding and no look-alike.
+# The summary shows each as a code span, so the renderer leaves it alone.
+for P in "usr/local/lib/node_modules/$(printf 'a%.0s' $(seq 120))/node_modules/tar/package.json" \
+         'opt/vendor|runtime/node_modules/tar/package.json' 'opt/*vendor*/node_modules/tar/package.json' \
+         'opt/vendor&amp;runtime/node_modules/tar/package.json' 'opt/ven\dor/node_modules/tar/package.json'; do
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); vs=d["Results"][1]["Vulnerabilities"]; vs[0]["PkgPath"]=sys.argv[2]; vs[1]["PkgPath"]="opt/vendor/node_modules/tar/package.json"; json.dump(d,open(sys.argv[3],"w"))' \
+    "$WORK/npm.json" "$P" "$WORK/npm-key.json"
+  acc
+  gate --trivy "image=$WORK/npm-key.json"; OUT2 "fixable=2 blocking=2" "G3f $P"
+  acc "$(filled | grep -vF 'opt/vendor/node_modules')"
+  [ "$(cut -f3 "$WORK/acc.tsv" | grep -cxF -- "$P")" = 1 ] || fail "G3f: the keys file changed $P"
+  gate --trivy "image=$WORK/npm-key.json"; OUT2 "fixable=2 blocking=1" "G3f $P"
+  grep -F 'opt/vendor/node_modules' "$WORK/body.md" | grep -qF "| new |" || fail "G3f: the look-alike of $P must stay new"
+done
+acc; python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["Results"][1]["Vulnerabilities"][0]["PkgPath"]="opt/a|b"; json.dump(d,open(sys.argv[2],"w"))' "$WORK/npm.json" "$WORK/npm-pipe.json"
+gate --trivy "image=$WORK/npm-pipe.json"
+# shellcheck disable=SC2016 # the backticks are a Markdown code span, not a substitution
+grep -qF '| `opt/a\|b` |' "$WORK/body.md" || fail "G3f: a | in a key cell must be escaped inside its code span"
 
 # G3e. A govulncheck finding is accepted by any alias, not only the first CVE; two rows that
 # match one finding (its GO- id and an alias) are an error, whatever their dates.
@@ -304,6 +316,8 @@ shape 'd["Results"][0]["Vulnerabilities"][0]["Severity"] = False' "Severity is n
 shape 'd["Results"][0]["Vulnerabilities"][0]["FixedVersion"] = {}' "FixedVersion is an object"
 shape 'd["Results"][1]["Vulnerabilities"][0]["PkgPath"] = 5' "PkgPath is a number"
 shape 'd["Results"][1]["Vulnerabilities"][0]["VulnerabilityID"] = 7' "VulnerabilityID is a number"
+shape 'd["Results"][0]["Vulnerabilities"] = None' "Vulnerabilities is null"
+shape 'd["Results"] = None' "Results is null"
 shape 'd["Results"][0]["Vulnerabilities"][4]["Severity"] = None' "Severity is null"
 shape 'd["Results"][0]["Vulnerabilities"][4]["FixedVersion"] = None' "FixedVersion is null"
 shape 'del d["Results"][0]["Vulnerabilities"][4]["PkgName"]' "PkgName is missing"
@@ -315,6 +329,8 @@ gate --govulncheck "bin=$WORK/gv-shape.json"; [ "$rc" = 2 ] || fail "G6: govulnc
 sed 's/"fixed_version":{}/"fixed_version":null/' "$WORK/gv-shape.json" > "$WORK/gv-null.json"
 grep -qF '"fixed_version":null' "$WORK/gv-null.json" || fail "G6: fixture edit did not apply"
 gate --govulncheck "bin=$WORK/gv-null.json"; [ "$rc" = 2 ] || fail "G6: govulncheck fixed_version null, rc=$rc"
+printf '%s\n' "$(head -3 "$FX/govuln-findings.json")" '{"finding":null}' > "$WORK/gv-null.json"
+gate --govulncheck "bin=$WORK/gv-null.json"; [ "$rc" = 2 ] || fail "G6: govulncheck finding null, rc=$rc"
 
 # G7. Exactly one mode, and a well-formed --today.
 rc=0; python3 -I "$REPORT" --out "$WORK/body.md" --trivy "image=$FX/trivy-clean.json" > "$WORK/out" 2> "$WORK/err" || rc=$?
