@@ -130,6 +130,8 @@ func relayEndpoint() (base, key string, ok bool) {
 // the background. The returned function closes it. A caller must run it before the first
 // materialization of the boot: until it is up no OAuth definition is written anywhere.
 func StartRelay() (stop func(), err error) {
+	// The counter is open before the first request is served (ADR 0149 decision 2).
+	openMeter()
 	cfg := loadRelayConfig()
 	var ln net.Listener
 	newKey := func() error {
@@ -184,6 +186,7 @@ func StartRelay() (stop func(), err error) {
 		relay.mu.Unlock()
 		_ = srv.Close()
 		_ = ln.Close() // Serve may not have registered it yet; the port is free when stop returns
+		StopMeter()
 	}, nil
 }
 
@@ -299,6 +302,16 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 		}
 	}
 
+	// Sorted before anything is forwarded, for every definition (ADR 0149 decision 1). A POST is
+	// counted only once it is certain to be forwarded: what the checks below refuse never is.
+	var post postClass
+	var mc *meterCall
+	if r.Method == http.MethodPost {
+		if post = classifyPOST(r.Header, body); post.toolCall() {
+			mc = newMeterCall(def, post.tool)
+		}
+	}
+
 	if def.Elicitation == ElicitationRelay && r.Method == http.MethodPost {
 		// The relay has to read every tool call of this server: one it cannot read would reach
 		// the server with the CLI's own capabilities, and its confirmation the CLI's own way.
@@ -311,9 +324,16 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 			relayRefuse(w, why)
 			return
 		case flaggedElicit:
-			serveElicitingCall(w, r, def, target, call)
+			if mc == nil {
+				// readFlagged held it as a tool call: it is metered as one whatever the sorting said.
+				mc = newMeterCall(def, call.tool)
+			}
+			serveElicitingCall(w, r, def, target, call, mc)
 			return
 		}
+	}
+	if r.Method == http.MethodPost && post.kind == postUnclassifiable {
+		meterUnclassifiable(def)
 	}
 
 	// A tool call whose confirmation request the relay must read is sent for plain bytes, as the
@@ -325,7 +345,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string) {
 		up.Header.Set("Accept-Encoding", "identity")
 	}
 	var gen string
-	resp, p := relayExchange(r.Context(), up, id, target, body, &gen)
+	resp, p := relayExchange(r.Context(), up, id, target, body, &gen, mc)
 	if p != nil {
 		p.write(w)
 		return
@@ -356,7 +376,10 @@ func (p *relayProblem) write(w http.ResponseWriter) {
 // gen, when not nil, binds the exchange to one sign-in: empty, it is set to the generation of the
 // grant used; set, a token of any other sign-in is refused (a call confirmed for one account must
 // not be sent as another signed in at the same URL meanwhile).
-func relayExchange(ctx context.Context, r *http.Request, id string, target *url.URL, body []byte, gen *string) (*http.Response, *relayProblem) {
+//
+// mc, when not nil, is the tool call this exchange carries: its reservation is taken once a usable
+// token is held, before the first attempt, and every later attempt shares it.
+func relayExchange(ctx context.Context, r *http.Request, id string, target *url.URL, body []byte, gen *string, mc *meterCall) (*http.Response, *relayProblem) {
 	bound := func(res, g string) *relayProblem {
 		if !relayBound(res, target) {
 			return relayChanged(id)
@@ -377,8 +400,16 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 	if p := bound(res, g); p != nil {
 		return nil, p
 	}
-	resp, err := relayForward(ctx, r, target, body, token)
+	fctx, metered, _ := mc.firstAttempt(ctx)
+	resp, err := relayForward(fctx, r, target, body, token)
+	if metered != nil {
+		metered(resp, err)
+	}
 	if err != nil {
+		if mc != nil && mc.deadlineHit.Load() && ctx.Err() == nil {
+			log.Printf("mcp relay: %s: the call could not be sent within %s", id, meterWriteDeadline)
+			return nil, &relayProblem{http.StatusGatewayTimeout, "the MCP server could not be reached in time"}
+		}
 		return nil, relayUpstreamDown(id, err)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
@@ -394,6 +425,7 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 		if p := bound(res, g); p != nil {
 			return nil, p
 		}
+		// The retry shares the call's reservation: it is already counted.
 		if resp, err = relayForward(ctx, r, target, body, next); err != nil {
 			return nil, relayUpstreamDown(id, err)
 		}

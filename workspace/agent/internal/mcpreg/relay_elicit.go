@@ -392,7 +392,9 @@ func newRelayRPCID() json.RawMessage {
 
 // serveElicitingCall relays one tools/call of a flagged definition, holding it while a person
 // answers each input_required result.
-func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, target *url.URL, call elicitCall) {
+//
+// The whole loop is one metered call (mc): the held call and its retries with the person's answer.
+func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, target *url.URL, call elicitCall, mc *meterCall) {
 	ctx := r.Context()
 	// The answers are read, so they must arrive readable: the transport passes compression
 	// through untouched (relayTransport). The body is rewritten, so a digest of it would lie.
@@ -416,7 +418,7 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 				return
 			}
 		}
-		resp, p := relayExchange(ctx, up, def.ID, target, body, &gen)
+		resp, p := relayExchange(ctx, up, def.ID, target, body, &gen, mc)
 		if p != nil {
 			out.fail(p)
 			return
