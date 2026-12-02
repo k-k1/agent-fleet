@@ -102,6 +102,21 @@ type Supervisor struct {
 	exited chan struct{}
 	// lastExit is the unix-nano time of the last owned daemon's exit (log context only).
 	lastExit atomic.Int64
+	// firstReading replaces the account reading a published daemon starts (readAccountAfterPublish).
+	// A seam for tests: it lets one Supervisor observe that reading without swapping the shared
+	// refreshOAuthAsync, which any other reader of the account cache would also reach.
+	firstReading func()
+}
+
+// readAccountAfterPublish is the first account reading of a published daemon's life: the cached
+// view is dropped, then one reading starts in the background.
+func (s *Supervisor) readAccountAfterPublish() {
+	if s.firstReading != nil {
+		s.firstReading()
+		return
+	}
+	invalidateOAuthStatus()
+	refreshOAuthAsync()
 }
 
 var supervisor = &Supervisor{}
@@ -481,10 +496,7 @@ func (s *Supervisor) ensure(allowUnauthed bool) (string, int, error) {
 			go s.monitorEvents(addr, gen)
 			// The first account reading of this daemon's life: calls bind only after it
 			// (bind_intervals.go), so do not wait for the next Console poll.
-			go func() { // not under s.mu: oauthMu is held across a daemon round trip
-				invalidateOAuthStatus()
-				refreshOAuthAsync()
-			}()
+			go s.readAccountAfterPublish() // not under s.mu: oauthMu is held across a daemon round trip
 			log.Printf("opencode serve: started (gen %d, pid %d, %s) in %v, %s", gen, cmd.Process.Pid, addr,
 				time.Since(began).Round(time.Millisecond), s.sinceOldExit())
 			recordLifecycle("started", gen, fmt.Sprintf("pid %d", cmd.Process.Pid))
