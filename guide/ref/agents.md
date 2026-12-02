@@ -133,7 +133,7 @@ stays Working. muse asks for no tool approvals (footnote 13), so it never shows 
 permission.
 
 After a usage limit stops a turn, claude, codex under Managed, agy in a Terminal (CLI) session and muse show **Waiting for
-limit reset** with the time, and resume by themselves once the limit resets. For agy, a later turn
+limit reset** with the time, and resume by themselves once the limit resets. For agy, the resume is booked only when automatic resume is on and the banner gives a reset time, and a later turn
 that completes successfully cancels the booked resume. For claude and codex
 the resume moves earlier when the limit lifts before its stated reset, and a turn you complete
 by hand in the meantime cancels it; stopping the session does not. When a turn

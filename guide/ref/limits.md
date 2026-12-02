@@ -147,8 +147,8 @@ in the table is **unknown**, never "available".
 Session limit states are: hit a limit (with the automatic resume time when one was scheduled),
 spend limit (never with a resume time: waiting does not clear it), blocked, and sign-in needed.
 A session that hit a limit says nothing about other models or agents.
-For agy, a turn refused for the account's quota shows **Waiting for limit reset** and resumes after the reset,
-including a refusal whose banner carries an `Error ID` line.
+For agy, a recognised quota banner (including one that carries an `Error ID` line) shows **Waiting for limit reset**.
+The session resumes after the reset when automatic resume is on and the banner gives a reset time.
 
 | Rule | Value |
 |---|---|
