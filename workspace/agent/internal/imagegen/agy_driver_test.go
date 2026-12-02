@@ -3,10 +3,12 @@ package imagegen
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
 // useAgyDriverSeams answers the catalog and the fallback for one test, so no real agy runs.
@@ -98,8 +100,8 @@ func TestAgyGenerateOmitsModelWhenNothingIsListed(t *testing.T) {
 	}
 	// The job metadata and the usage ledger still name the model: the one agy's init event
 	// says it ran (agyHappyStream's "m").
-	if res.Model != "m" {
-		t.Fatalf("Result.Model = %q, want the init event's model", res.Model)
+	if res.Model != "m" || !res.ModelDefaulted {
+		t.Fatalf("Result.Model = %q (defaulted %v), want the init event's model, marked defaulted", res.Model, res.ModelDefaulted)
 	}
 }
 
@@ -132,5 +134,33 @@ func TestAgyGeneratePassesThePickedDriver(t *testing.T) {
 	}
 	if !strings.Contains(string(argv), "--model\ngemini-4-carbon-low\n") {
 		t.Fatalf("argv = %s, want --model gemini-4-carbon-low", argv)
+	}
+}
+
+// A run that passed no model files the CLI's reported model as reported, not as a model we
+// asked for: model_req stays empty, so a later reader does not see a request that never went out.
+func TestRunFilesADefaultedDriverAsReported(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AF_USAGE_DIR", filepath.Join(home, "usage"))
+	withStubProvider(t, stubProvider{id: ProviderCodex, res: Result{
+		Provider: ProviderCodex, Model: "gemini-4-neon-high", ModelDefaulted: true,
+		Images: []Image{{Bytes: tinyPNG(t, 10, 20), MIME: "image/png", Width: 10, Height: 20}},
+		Usage:  Usage{In: 100, Out: 5, Measured: true},
+	}})
+	if _, err := Run(context.Background(), Job{Session: "slot01", SID: "sid-1",
+		Request: Request{Op: OpGenerate, Prompt: "a cat"}}); err != nil {
+		t.Fatal(err)
+	}
+	rows := usagex.ReadRows()
+	if len(rows) != 1 {
+		t.Fatalf("ledger rows = %d, want 1", len(rows))
+	}
+	r := rows[0]
+	if r.ModelReq != "" || r.ModelSrc != usagex.ModelReported || r.ModelRaw != "gemini-4-neon-high" {
+		t.Fatalf("row model = req %q src %q raw %q, want reported gemini-4-neon-high with no request", r.ModelReq, r.ModelSrc, r.ModelRaw)
+	}
+	if r.In != 100 || r.Out != 5 || r.Images != 1 {
+		t.Fatalf("row tokens/images = %d/%d/%d", r.In, r.Out, r.Images)
 	}
 }

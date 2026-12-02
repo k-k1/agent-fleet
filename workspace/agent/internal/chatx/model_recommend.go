@@ -211,7 +211,12 @@ func agyRecommendIDs(v visibility) []string {
 // (the CLI default, which is what runs); an unreadable one keeps the name, as before, which older
 // agy builds accept as-is.
 func agyNamedModel(v visibility, name string) string {
-	all := agyModels()
+	return agyNamedModelIn(v, agyModels(), name)
+}
+
+// agyNamedModelIn is agyNamedModel against a catalog the caller already read, so one decision
+// costs one read (agy.Models may spawn the CLI for 15 s when its cache is stale).
+func agyNamedModelIn(v visibility, all []agents.ModelChoice, name string) string {
 	if len(all) == 0 {
 		return v.model(session.KindAgy, name)
 	}

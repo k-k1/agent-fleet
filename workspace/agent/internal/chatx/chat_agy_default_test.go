@@ -86,3 +86,14 @@ func TestCheapestAgyModel(t *testing.T) {
 		t.Fatalf("tie: %q, want the low effort", got)
 	}
 }
+
+// One recommendation reads the catalog once: a stale cache whose refresh times out would
+// otherwise cost two 15 s CLI spawns.
+func TestAgyChatDefaultReadsTheCatalogOnce(t *testing.T) {
+	useCatalogs(t, nil, agyCatalogFamilyGone, nil, map[string]float64{"agy/gemini-9-neon-medium": 1.0})
+	inner, reads := agyModels, 0
+	agyModels = func() []agents.ModelChoice { reads++; return inner() }
+	if got := recommendedAssistantModel(session.KindAgy); got != "gemini-9-neon-medium" || reads != 1 {
+		t.Fatalf("agy chat = %q after %d catalog reads, want gemini-9-neon-medium after 1", got, reads)
+	}
+}

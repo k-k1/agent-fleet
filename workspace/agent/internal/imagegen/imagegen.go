@@ -258,6 +258,10 @@ type Result struct {
 	// that the call was free.
 	CostUSD float64
 	Usage   Usage
+	// ModelDefaulted marks a run that passed the CLI no model, leaving it to the CLI's own
+	// default (the agy route with nothing listed to drive): Model is then what the CLI reported,
+	// and the usage ledger files it as reported rather than as a model we asked for.
+	ModelDefaulted bool
 }
 
 // Caps is what a provider can do for ONE (provider, model) pair — never per provider.
@@ -1267,6 +1271,12 @@ func recordUsage(ctx context.Context, ref string, chosen string, launch routes.L
 		Connection: launch.Binding,
 	}
 	call.SetTotals(res.Usage.In, res.Usage.Out, res.Usage.CacheRead, res.Usage.CacheCreate)
+	if res.ModelDefaulted {
+		call.ModelReq = ""
+		if res.Model != "" {
+			call.Models = []usagex.ModelRow{{ModelRaw: res.Model, Tokens: call.Totals}}
+		}
+	}
 	if !res.Usage.Measured {
 		// Nothing at all came back from the route: say none rather than partial, so a
 		// provider that reports no tokens is not mistaken for one that reports some.

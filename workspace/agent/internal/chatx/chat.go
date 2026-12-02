@@ -468,12 +468,13 @@ var assistantModelRules = map[string]func(v visibility) string{
 // pin was chosen for (quota-cheapest), rather than agy's own default, which may be an expensive
 // or quota-exhausted model. Without prices it stays "" (the CLI default), as before.
 func agyChatDefault(v visibility) string {
-	if m := agyNamedModel(v, defaultAgyChatModel); m != "" {
+	all := agyModels()
+	if m := agyNamedModelIn(v, all, defaultAgyChatModel); m != "" {
 		return m
 	}
 	effort := effortRank(defaultAgyChatModel)
 	var ids []string
-	for _, c := range v.list(session.KindAgy, agyModels()) {
+	for _, c := range v.list(session.KindAgy, all) {
 		if agyEffortRank(c) == effort {
 			ids = append(ids, c.ID)
 		}

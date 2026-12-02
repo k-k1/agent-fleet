@@ -254,6 +254,8 @@ func (p *agyProvider) Generate(ctx context.Context, req Request) (Result, error)
 	res := Result{
 		Provider: ProviderAgy,
 		Model:    firstNonEmpty(model, ev.model),
+		// No --model went out: the name above is the init event's, not a request.
+		ModelDefaulted: model == "",
 		Usage: Usage{
 			// input_tokens EXCLUDES the cached share here (measured: input 26896 + output 75 =
 			// total 26971, with cache_read 16289 outside the total) — the opposite of the codex
