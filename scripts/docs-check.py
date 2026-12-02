@@ -169,6 +169,22 @@ OWN_MEMORY_BANNED = (
     (re.compile(r"\bnative[ -]memory\b", re.I), "\"native memory\" (write the agent's own memory)"),
 )
 OWN_MEMORY_EXEMPT = ("ref/glossary.md", "ref/glossary.ja.md")
+# The guide describes current behaviour only (CONVENTIONS section 4, "Writing conventions"): no release
+# status and no "not yet verified" hedge, because open work and pending live checks live in
+# issues. The phrases are narrow on purpose: "unverified" and "not confirmed" are also product
+# terms (the self-declared app name, the "reset not confirmed" chip, `unverified` in af-memory),
+# and a Japanese "確かめていません" is ordinary prose, so only the phrases that can mean
+# "nobody has tested this" are listed.
+UNTESTED_NOTE_BANNED = (
+    (re.compile(
+        r"\bnot\s+yet\s+(?:been\s+)?(?:verified|confirmed|released)\b"
+        r"|\b(?:has|have|had)\s+not\s+been\s+(?:verified|confirmed)\b"
+        r"|\bnot\s+verified\s+(?:that|against)\b|\buntested\b"
+        r"|\buntil\b[^.\n]*\b(?:has|have)\s+been\s+verified\b", re.I),
+     "release status or an untested hedge"),
+    (re.compile(r"未リリース|リリースされていません|まだ検証|まだ試していません|での確認(?:が|は)まだ|確認は残っています"),
+     "release status or an untested hedge"),
+)
 
 
 @dataclass
@@ -704,6 +720,10 @@ def check_vocab(files: list[str], f: Findings, strict: bool) -> None:
         g = os.path.relpath(path, GUIDE).replace(os.sep, "/")
         if g not in OWN_MEMORY_EXEMPT:
             banned += list(OWN_MEMORY_BANNED)
+        for pattern, label in UNTESTED_NOTE_BANNED:
+            hit = pattern.search(body)
+            if hit:
+                f.error(f"{src}: {label} ({hit.group(0)}); open work belongs in an issue")
         # A task page is written to the current rules, so a hit there is an error even
         # without --strict; the old chapters only warn until they are rewritten.
         task = any(g.startswith(t) for t in TASK_PAGES)

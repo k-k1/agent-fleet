@@ -57,8 +57,8 @@ Agents can do things like these.
   session, or one you named
 - **Attachments are files only.** An image is attached to the issue, not placed inside a comment or the description.
   Agents are told to delete only an attachment they added in that session, or one you named
-- **Check the parent of an issue that was created with one.** Agent Fleet adjusts the call so that the parent is sent,
-  but this has not been confirmed for every kind of project
+- **Check the parent of an issue that was created with one.** Agent Fleet adjusts the call so that the parent is sent where it can. If `jira` prints a warning that it could not
+  do that (for example when you pass `-c`), check the parent of the new issue
 
 ## Use boards, sprints and epics
 
