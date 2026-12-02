@@ -63,15 +63,18 @@ fi
 # real one and let an older green run win. @tsv escapes a tab inside a field, so a value can
 # never forge a column.
 # The body must be exactly one JSON document: with several, jq would print several rows and the
-# first one would win. Every run is validated (not only those of this sha), so a run whose
+# first one would win. A value that parses but cannot be real (id 0, -1 or 1.5, a short head_sha,
+# 2026-02-30 or month 00, which the timestamp round trip rejects) is unreadable too. Every run is validated (not only those of this sha), so a run whose
 # head_sha or timestamp is unusable cannot fall out of the filter or sort below an older green one.
 if ! row="$(printf '%s' "$raw" | jq -rs '
       (if length == 1 then .[0] else error("expected exactly one JSON document, got \(length)") end)
       | (.workflow_runs | if type == "array" then . else error("workflow_runs is not a list") end)
-      | if all(.[]; (.id | type) == "number" and (.head_sha | type) == "string"
+      | if all(.[]; (.id | type) == "number" and .id >= 1 and .id == (.id | floor)
+                    and (.head_sha | type) == "string" and (.head_sha | test("^[0-9a-f]{40}$"))
                     and ((.created_at | type) == "string")
-                    and (.created_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")))
-        then . else error("a run lacks a numeric id, a head_sha or an ISO created_at") end
+                    and (.created_at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"))
+                    and ((.created_at | fromdateiso8601 | todateiso8601) == .created_at))
+        then . else error("a run has an invalid id (positive integer), head_sha (40 hex) or created_at (a real UTC timestamp)") end
       | map(select(.head_sha == $sha))
       | sort_by([.created_at, .id]) | last
       | if . == null then "" else [.id, (.conclusion // "null"), (.html_url // "")] | @tsv end' \

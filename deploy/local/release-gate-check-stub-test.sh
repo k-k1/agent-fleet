@@ -109,6 +109,21 @@ run "whitespace body" 2 STUB_JSON='   '
 # every run is validated, other shas included: an unreadable list is "not verified", never a pass
 run "other sha malformed" 2 STUB_JSON="$(runs "$(r 65 2026-12-01T09:00:00Z success)" '{"id":"x","head_sha":"'$OTHER'"}')"
 
+# 6c. values that are well-typed but impossible: each would sort below an older green run
+bad() { # bad <name> <id> <created_at> <head_sha>
+  run "$1" 2 STUB_JSON="$(runs "$(r 80 2026-12-01T09:00:00Z success)" "$(r "$2" "$3" failure "$4")")"
+}
+bad "id zero" 0 2026-12-01T11:00:00Z "$SHA"
+bad "id negative" -5 2026-12-01T11:00:00Z "$SHA"
+bad "id fractional" 81.5 2026-12-01T11:00:00Z "$SHA"
+bad "month zero" 82 2026-00-01T11:00:00Z "$SHA"
+bad "day 30 of february" 83 2026-02-30T11:00:00Z "$SHA"
+bad "hour 25" 84 2026-12-01T25:00:00Z "$SHA"
+run "empty head_sha" 2 STUB_JSON="$(runs "$(r 80 2026-12-01T09:00:00Z success)" '{"id":85,"created_at":"2026-12-01T11:00:00Z","conclusion":"failure","head_sha":"","html_url":"u"}')"
+bad "short head_sha" 86 2026-12-01T11:00:00Z abc123
+bad "uppercase head_sha" 87 2026-12-01T11:00:00Z "${SHA^^}"
+run "valid newer red still refuses" 1 STUB_JSON="$(runs "$(r 80 2026-12-01T09:00:00Z success)" "$(r 88 2026-12-02T00:00:00Z failure)")"
+
 # 7. skip: passes without asking gh, warns, and writes the summary
 run "skip" 0 SKIP_RELEASE_GATE_CHECK=true STUB_FAIL=1
 [ ! -s "$WORK/calls" ] || fail "skip: must not call gh"
