@@ -639,11 +639,16 @@ refused "number of seconds" AF_INSTALL_HEALTH_TIMEOUT=99999
 refused "root directory" AF_INSTALL_DATA_DIR=/
 mkdir -p "$DATA_BASE/links"; ln -sfn /tmp "$DATA_BASE/links/t"
 refused "not a place for data" AF_INSTALL_DATA_DIR="$DATA_BASE/links/t/af-data"
+refused "not a place for data" AF_INSTALL_DATA_DIR="$DATA_BASE/links/t/not/yet/there"
 [ ! -s "$WORK/net.log" ] || { cat "$WORK/net.log"; fail "the network was touched before the answers were validated"; }
 # no version given and an answer missing: still no network
 rc=0
 NET_LOG="$WORK/net.log" run_compose "$WORK/dest20b" PATH="$NETBIN:$CBIN:$PATH" AF_VERSION= AF_DIST_URL_BASE= AF_INSTALL_DOMAIN=af.example.org || rc=$?
 [ "$rc" = 2 ] && [ ! -s "$WORK/net.log" ] || fail "a missing answer was reported only after going to the network"
+# the wait time is checked on a terminal run too, before anything is asked
+printf 'x\n' > "$WORK/tty20"; rc=0
+run_compose "$WORK/dest20g" AF_TTY="$WORK/tty20" AF_INSTALL_HEALTH_TIMEOUT=soon || rc=$?
+{ [ "$rc" = 2 ] && grep -q "number of seconds" "$WORK/c.err"; } || fail "a bad AF_INSTALL_HEALTH_TIMEOUT passed on a terminal run"
 # addresses compare the way the Control Plane does: case-insensitively; and 08 is eight, not octal
 run_compose "$WORK/dest20f" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none AF_INSTALL_ADMIN=A@EXAMPLE.ORG \
   AF_INSTALL_ALLOWED=@example.org AF_INSTALL_DATA_DIR="$DATA_BASE/data20f" AF_INSTALL_HEALTH_TIMEOUT=08 \
@@ -659,6 +664,18 @@ rc=0
 run_compose "$WORK/dest20d" PATH="$FAILBIN:$CBIN:$PATH" "${BASE20[@]}" AF_INSTALL_DATA_DIR="$DATA_BASE/data20d" || rc=$?
 [ "$rc" = 1 ] || fail "expected exit 1 when the secret cannot be generated, got $rc"
 [ ! -e "$WORK/dest20d/agent-fleet-$V/.env" ] || fail "a .env with an empty secret was written"
+echo "ok"
+
+echo "== case 20e: a failure after the secrets are written leaves no .env and no work files =="
+MVBIN="$WORK/mvbin"; mkdir -p "$MVBIN"
+printf '#!/bin/sh\ncase "$*" in *.new*) exit 1 ;; esac\nexec /bin/mv "$@"\n' > "$MVBIN/mv"; chmod +x "$MVBIN/mv"
+rc=0
+run_compose "$WORK/dest20h" PATH="$MVBIN:$CBIN:$PATH" "${BASE20[@]}" AF_INSTALL_DATA_DIR="$DATA_BASE/data20h" || rc=$?
+[ "$rc" != 0 ] || fail "a failing rewrite was reported as success"
+[ ! -e "$WORK/dest20h/agent-fleet-$V/.env" ] || fail "a .env was published after a failed rewrite"
+for f in "$WORK/dest20h/agent-fleet-$V"/.env.*; do
+  case "$f" in */.env.example) ;; *) [ ! -e "$f" ] || fail "work files were left behind: $f" ;; esac
+done
 echo "ok"
 
 echo "== case 20d: docker may not read the script from stdin under curl | bash =="
@@ -713,6 +730,9 @@ run_compose "$WORK/dest23" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none 
 # with the version pinned, an existing .env is found before any answer is looked at
 run_compose "$WORK/dest23" AF_INSTALL_UP=1 || { cat "$WORK/c.err"; fail "an incomplete answer set stopped a run that keeps .env"; }
 [ "$(cat "$WORK/dest23/agent-fleet-$V/.env")" = "KEEP=me" ] || fail ".env changed on the incomplete re-run"
+# on a Mac the start command carries the overlay even when .env is kept
+run_compose "$WORK/dest23" AF_OS=Darwin || { cat "$WORK/c.err"; fail "kept .env on Darwin failed"; }
+grep -q "docker compose -f docker-compose.yml -f docker-compose.macos.yml up -d" "$WORK/c.out" || fail "no overlay in the Mac start command"
 echo "ok"
 
 echo "== dist stub test OK =="

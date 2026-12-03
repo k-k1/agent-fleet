@@ -222,7 +222,8 @@ valid_data_dir() {
     *) VMSG="must be an absolute path"; return 1 ;;
   esac
   # a symlink on the way must not lead into /tmp or the root either
-  real="$(readlink -f -- "$1" 2>/dev/null)" || real=""
+  # -m resolves through directories that do not exist yet (-f would fail on them)
+  real="$(readlink -m -- "$1" 2>/dev/null)" || real="$(readlink -f -- "$1" 2>/dev/null)" || real=""
   case "$real" in
     /|/tmp|/tmp/*) VMSG="resolves to $real, which is not a place for data"; return 1 ;;
   esac
@@ -474,6 +475,7 @@ elif [ "$OS" = Darwin ]; then
   : # the Mac setup has its own values (overlay, DOCKER_GID, DATA_DIR): macos.md
 else
   if [ -n "${AF_INSTALL_ANSWERS:-}" ]; then load_answers_file "$AF_INSTALL_ANSWERS"; fi
+  [ -z "$(ans HEALTH_TIMEOUT)" ] || check_one HEALTH_TIMEOUT valid_secs
   if any_answer_given; then
     CONFIG='env'
     check_env_answers
@@ -608,11 +610,13 @@ Agent Fleet $VER is running (healthz answers ok).
   Logs:     cd $TARGET && docker compose logs -f cp
 EOF
 elif [ "$CONFIG" = ask ] || [ "$CONFIG" = env ] || [ "$CONFIG" = keep ]; then
+  UP_FILES=""
+  [ "$OS" != Darwin ] || UP_FILES="-f docker-compose.yml -f docker-compose.macos.yml" # see macos.md
   cat <<EOF
 
 .env is in place. Start it:
   cd $TARGET
-  docker compose up -d
+  docker compose $UP_FILES up -d
   docker compose logs -f cp
 Then sign in at https://<PUBLIC_DOMAIN> with an address in SUPER_ADMIN_EMAILS.
 EOF
