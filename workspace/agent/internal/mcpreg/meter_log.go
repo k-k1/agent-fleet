@@ -373,7 +373,11 @@ func (m *meterStore) pruneLogLocked() (cut string, sealed bool) {
 	for date := range m.logDays {
 		if date < cut {
 			delete(m.logDays, date)
-			delete(m.logTakeBack, date)
+		}
+	}
+	for date := range m.logTakeBack {
+		if date < cut {
+			delete(m.logTakeBack, date) // a failed append deleted its logDays entry
 		}
 	}
 	m.logCommitMu.Lock()
@@ -471,7 +475,7 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 		if retry {
 			// Read again as it is, the line left behind would be a row the call's count already
 			// says was left out: the next append takes it back first (retakeLogLocked).
-			m.logTakeBack[row.Date] = logTakeBack{dev: ld.dev, ino: ld.ino, size: ld.size}
+			m.logTakeBack[row.Date] = logTakeBack{dev: ld.dev, ino: ld.ino, size: ld.size, line: line}
 		}
 		// A line that could not be taken back stays hidden from the view until it is.
 		m.commitLog(row.Date, ld, !back, false)
@@ -495,6 +499,7 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 type logTakeBack struct {
 	dev, ino uint64
 	size     int64
+	line     []byte // what the failed append wrote: the file may hold all of it or a prefix
 }
 
 // retakeLogLocked takes back a line an earlier failed append left in date's file, before the file
@@ -508,13 +513,36 @@ func (m *meterStore) retakeLogLocked(date string, f *os.File, st *unix.Stat_t) b
 		return true
 	}
 	if st.Dev == tb.dev && st.Ino == tb.ino && st.Size > tb.size {
-		if err := logTruncate(f, tb.size); err != nil {
+		// Cut only what is the failed line: a file restored over this one (same dev and ino) or
+		// grown by someone else is not ours to cut.
+		held, err := tb.holds(f, st.Size)
+		if err != nil {
 			m.logFailed(err)
 			return false
+		}
+		if held {
+			if err := logTruncate(f, tb.size); err != nil {
+				m.logFailed(err)
+				return false
+			}
 		}
 	}
 	delete(m.logTakeBack, date)
 	return true
+}
+
+// holds reports whether the file, size bytes long, ends in exactly what the failed append wrote
+// from tb.size on, all of it or a prefix.
+func (tb logTakeBack) holds(f *os.File, size int64) (bool, error) {
+	n := size - tb.size
+	if n <= 0 || n > int64(len(tb.line)) {
+		return false, nil
+	}
+	got := make([]byte, n)
+	if _, err := f.ReadAt(got, tb.size); err != nil {
+		return false, err
+	}
+	return bytes.Equal(got, tb.line[:n]), nil
 }
 
 // logCommit is the state of this run's appends to one date's file, for the member's view. While

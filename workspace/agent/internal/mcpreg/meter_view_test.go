@@ -813,3 +813,70 @@ func TestMeterLogCutsALineItCouldNotTakeBackBeforeReadingAgain(t *testing.T) {
 		}
 	}
 }
+
+// leaveALineBehind appends a row to date's file whose close and take-back both fail, so its line
+// stays in the file; the truncate hook is left failing and restored on cleanup.
+func leaveALineBehind(t *testing.T, m *meterStore, row meterLogRow) {
+	t.Helper()
+	oldClose, oldTrunc := logFileClose, logTruncate
+	t.Cleanup(func() { logFileClose, logTruncate = oldClose, oldTrunc })
+	logFileClose = func(f *os.File) error { _ = f.Close(); return errors.New("write-back failed") }
+	logTruncate = func(*os.File, int64) error { return errors.New("truncate failed") }
+	m.logCall(row)
+	logFileClose = oldClose
+}
+
+// A file restored over the one written (same dev and ino, past the size to cut back to) is not cut
+// by the next append: only the line the failed append wrote is taken back.
+func TestMeterLogDoesNotCutAFileRestoredOverTheOneWritten(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	defer m.close()
+	date := "2027-01-10"
+	m.logCall(logRowAt(date, "d1", "kept", "", "", outcomeOK, 0))
+	leaveALineBehind(t, m, logRowAt(date, "d1", "lost", "", "", outcomeOK, 1))
+
+	file := filepath.Join(meterLogDir(), date+".jsonl")
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same length, other content, written in place (the same inode, as a restore over the
+	// file does): the size alone cannot tell it from the line left behind.
+	if err := os.WriteFile(file, bytes.Replace(b, []byte("lost"), []byte("rest"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logTruncate = (*os.File).Truncate
+	m.logCall(logRowAt(date, "d1", "after", "", "", outcomeOK, 5))
+	rows := readLogRows(t, date)
+	if len(rows) != 3 || rows[1].Tool != "rest" || rows[2].Tool != "after" {
+		t.Fatalf("the restored file was cut or not appended to: %+v", rows)
+	}
+}
+
+// What a failed take-back left behind is dropped with the date's log when the date leaves the
+// retention window, even though nothing was appended to that date since.
+func TestMeterLogDropsAFailedTakeBackWithItsDate(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	defer m.close()
+	date := "2027-01-10"
+	leaveALineBehind(t, m, logRowAt(date, "d1", "lost", "", "", outcomeOK, 0))
+	m.logMu.Lock()
+	pending := len(m.logTakeBack)
+	m.logMu.Unlock()
+	if pending != 1 {
+		t.Fatalf("no record of the line left behind: %d", pending)
+	}
+	clock.set(at(dateAdd(date, meterRetention+1), "12:00"))
+	m.mu.Lock()
+	m.advanceLocked()
+	m.mu.Unlock()
+	m.pruneLog()
+	m.logMu.Lock()
+	pending = len(m.logTakeBack)
+	m.logMu.Unlock()
+	if pending != 0 {
+		t.Fatalf("the record outlived its date's log: %d", pending)
+	}
+}
