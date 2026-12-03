@@ -277,6 +277,7 @@ type meterStore struct {
 	logDir        string
 	logMu         sync.Mutex
 	logDays       map[string]*meterLogDay
+	logTakeBack   map[string]logTakeBack // per date, a line a failed append could not take back (under logMu)
 	logFailLogged bool
 	logPrunedTo   string
 	// logCommitted is, per date this run appends to, the state of the append to its file
@@ -346,7 +347,7 @@ func startMeter() *meterStore {
 		dir: meterDir(), loc: meterLocation(), run: hex.EncodeToString(rb[:]),
 		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
 		touched: map[string]bool{}, entered: map[string]bool{}, resend: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
-		logDir: meterLogDir(), logDays: map[string]*meterLogDay{}, pending: map[pendingKey]*pendingRows{},
+		logDir: meterLogDir(), logDays: map[string]*meterLogDay{}, logTakeBack: map[string]logTakeBack{}, pending: map[pendingKey]*pendingRows{},
 		leftOut: map[pendingKey]*pendingRows{}, logCommitted: map[string]logCommit{},
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {

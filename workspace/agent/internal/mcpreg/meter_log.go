@@ -375,6 +375,11 @@ func (m *meterStore) pruneLogLocked() (cut string, sealed bool) {
 			delete(m.logDays, date)
 		}
 	}
+	for date := range m.logTakeBack {
+		if date < cut {
+			delete(m.logTakeBack, date) // a failed append deleted its logDays entry
+		}
+	}
 	m.logCommitMu.Lock()
 	for date := range m.logCommitted {
 		if date < cut {
@@ -420,6 +425,9 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 			_ = f.Close()
 		}
 	}()
+	if !m.retakeLogLocked(row.Date, f, st) {
+		return false
+	}
 	ld := m.logDays[row.Date]
 	reloaded := false
 	if ld == nil || ld.dev != uint64(st.Dev) || ld.ino != st.Ino || ld.size != st.Size {
@@ -462,9 +470,14 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 	if werr != nil {
 		// Whatever reached the file is taken back, so a row counted as left out never reads as
 		// a row; the file is read again before the next row either way.
-		back := m.truncateLog(row.Date+".jsonl", ld.size, st)
+		back, retry := m.truncateLog(row.Date+".jsonl", ld.size, st)
 		delete(m.logDays, row.Date)
-		// A line that could not be taken back stays hidden from the view until the next row.
+		if retry {
+			// Read again as it is, the line left behind would be a row the call's count already
+			// says was left out: the next append takes it back first (retakeLogLocked).
+			m.logTakeBack[row.Date] = logTakeBack{dev: ld.dev, ino: ld.ino, size: ld.size, line: line}
+		}
+		// A line that could not be taken back stays hidden from the view until it is.
 		m.commitLog(row.Date, ld, !back, false)
 		m.logFailed(werr)
 		return false
@@ -479,6 +492,57 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 		ld.tools[row.Def][row.Tool] = true
 	}
 	return true
+}
+
+// logTakeBack is a line a failed append left in a date's file because taking it back failed too:
+// the file (dev, ino) holds a complete line from size on that no row stands for.
+type logTakeBack struct {
+	dev, ino uint64
+	size     int64
+	line     []byte // what the failed append wrote: the file may hold all of it or a prefix
+}
+
+// retakeLogLocked takes back a line an earlier failed append left in date's file, before the file
+// is read again: read as it is, the line would be counted as a row and shown by the view, though its
+// call was counted as left out. It reports whether the append may go on; while the line cannot be
+// taken back it may not, and the row is left out. A file put in the place of the one written holds
+// nothing of ours to take back.
+func (m *meterStore) retakeLogLocked(date string, f *os.File, st *unix.Stat_t) bool {
+	tb, ok := m.logTakeBack[date]
+	if !ok {
+		return true
+	}
+	if st.Dev == tb.dev && st.Ino == tb.ino && st.Size > tb.size {
+		// Cut only what is the failed line: a file restored over this one (same dev and ino) or
+		// grown by someone else is not ours to cut.
+		held, err := tb.holds(f, st.Size)
+		if err != nil {
+			m.logFailed(err)
+			return false
+		}
+		if held {
+			if err := logTruncate(f, tb.size); err != nil {
+				m.logFailed(err)
+				return false
+			}
+		}
+	}
+	delete(m.logTakeBack, date)
+	return true
+}
+
+// holds reports whether the file, size bytes long, ends in exactly what the failed append wrote
+// from tb.size on, all of it or a prefix.
+func (tb logTakeBack) holds(f *os.File, size int64) (bool, error) {
+	n := size - tb.size
+	if n <= 0 || n > int64(len(tb.line)) {
+		return false, nil
+	}
+	got := make([]byte, n)
+	if _, err := f.ReadAt(got, tb.size); err != nil {
+		return false, err
+	}
+	return bytes.Equal(got, tb.line[:n]), nil
 }
 
 // logCommit is the state of this run's appends to one date's file, for the member's view. While
@@ -516,8 +580,11 @@ func (m *meterStore) logCommitOf(date string) (logCommit, bool) {
 	return c, ok
 }
 
-// logFileClose closes a day's file after a row; a test makes it fail.
-var logFileClose = (*os.File).Close
+// logFileClose closes a day's file after a row, logTruncate cuts it back; a test makes either fail.
+var (
+	logFileClose = (*os.File).Close
+	logTruncate  = (*os.File).Truncate
+)
 
 func (m *meterStore) logFailed(err error) {
 	if !m.logFailLogged {
@@ -550,21 +617,24 @@ func (m *meterStore) openLogFile(name string) (*os.File, *unix.Stat_t, error) {
 }
 
 // truncateLog cuts a date's file back to size, when it is still the file written (was) and at
-// least that long: a file put in its place meanwhile is not cut. It reports whether the file
-// written holds nothing past size now.
-func (m *meterStore) truncateLog(name string, size int64, was *unix.Stat_t) bool {
+// least that long: a file put in its place meanwhile is not cut. back says the file written holds
+// nothing past size now; retry says it may still hold a line (the file could not be opened or cut),
+// so it is worth cutting again later.
+func (m *meterStore) truncateLog(name string, size int64, was *unix.Stat_t) (back, retry bool) {
 	f, st, err := m.openLogFile(name)
 	if err != nil {
-		return false
+		return false, true
 	}
 	defer f.Close()
 	if st.Dev != was.Dev || st.Ino != was.Ino {
-		return false // the file written is out of reach: what it holds is not known
+		return false, false // the file written is out of reach: what it holds is not known
 	}
 	if st.Size > size {
-		return f.Truncate(size) == nil
+		if logTruncate(f, size) != nil {
+			return false, true
+		}
 	}
-	return true
+	return true, false
 }
 
 // loadLogDay reads what a date's file holds, so a run that starts mid-day goes on from its rows,

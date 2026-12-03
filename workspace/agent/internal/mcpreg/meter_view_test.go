@@ -752,3 +752,131 @@ func TestMeterViewTellsAnUnsearchableDirectoryFromAnUnreadableRecord(t *testing.
 		t.Fatalf("a date never metered: %v", err)
 	}
 }
+
+// A line whose close and take-back both failed stays hidden from the view and is cut before the
+// file is read again: read as it is, it would come back as a row of a call counted as left out.
+func TestMeterLogCutsALineItCouldNotTakeBackBeforeReadingAgain(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	defer m.close()
+	date := "2027-01-10"
+	m.logCall(logRowAt(date, "d1", "kept", "", "", outcomeOK, 0))
+
+	oldClose, oldTrunc := logFileClose, logTruncate
+	t.Cleanup(func() { logFileClose, logTruncate = oldClose, oldTrunc })
+	logFileClose = func(f *os.File) error { _ = f.Close(); return errors.New("write-back failed") }
+	logTruncate = func(*os.File, int64) error { return errors.New("truncate failed") }
+	m.logCall(logRowAt(date, "d1", "lost", "", "", outcomeOK, 1))
+	logFileClose = oldClose
+
+	file := filepath.Join(meterLogDir(), date+".jsonl")
+	lines := func() int {
+		b, _ := os.ReadFile(file)
+		return bytes.Count(b, []byte("\n"))
+	}
+	if n := lines(); n != 2 {
+		t.Fatalf("the line that could not be taken back is not in the file: %d lines", n)
+	}
+	check := func(when string, rows int, omitted int64) {
+		t.Helper()
+		v, err := m.viewDate(context.Background(), date, 10, -1)
+		if err != nil || len(v.Rows) != rows || v.Day == nil || v.Day.Defs[0].LogOmitted != omitted {
+			t.Fatalf("%s: rows %d want %d, %+v %v", when, len(v.Rows), rows, v.Day, err)
+		}
+		for _, r := range v.Rows {
+			if r.Tool == "lost" {
+				t.Fatalf("%s: a row counted as left out is shown", when)
+			}
+		}
+	}
+	check("after the failed take-back", 1, 1)
+
+	// The take-back fails again: the row is left out and the file is not read, so not appended to.
+	m.logCall(logRowAt(date, "d1", "later", "", "", outcomeOK, 2))
+	if n := lines(); n != 2 {
+		t.Fatalf("a row was appended behind a line not taken back: %d lines", n)
+	}
+	check("while the take-back keeps failing", 1, 2)
+
+	logTruncate = oldTrunc
+	m.logCall(logRowAt(date, "d1", "after", "", "", outcomeOK, 3))
+	if n := lines(); n != 2 {
+		t.Fatalf("after the take-back: %d lines, want the kept row and the new one", n)
+	}
+	v, err := m.viewDate(context.Background(), date, 10, -1)
+	if err != nil || len(v.Rows) != 2 || v.LogRows != 2 || v.Day.Defs[0].LogOmitted != 2 {
+		t.Fatalf("after the take-back: %+v %+v %v", v.Rows, v.Day, err)
+	}
+	for _, r := range v.Rows {
+		if r.Tool != "kept" && r.Tool != "after" {
+			t.Fatalf("a row that was left out is shown: %q", r.Tool)
+		}
+	}
+}
+
+// leaveALineBehind appends a row to date's file whose close and take-back both fail, so its line
+// stays in the file; the truncate hook is left failing and restored on cleanup.
+func leaveALineBehind(t *testing.T, m *meterStore, row meterLogRow) {
+	t.Helper()
+	oldClose, oldTrunc := logFileClose, logTruncate
+	t.Cleanup(func() { logFileClose, logTruncate = oldClose, oldTrunc })
+	logFileClose = func(f *os.File) error { _ = f.Close(); return errors.New("write-back failed") }
+	logTruncate = func(*os.File, int64) error { return errors.New("truncate failed") }
+	m.logCall(row)
+	logFileClose = oldClose
+}
+
+// A file restored over the one written (same dev and ino, past the size to cut back to) is not cut
+// by the next append: only the line the failed append wrote is taken back.
+func TestMeterLogDoesNotCutAFileRestoredOverTheOneWritten(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	defer m.close()
+	date := "2027-01-10"
+	m.logCall(logRowAt(date, "d1", "kept", "", "", outcomeOK, 0))
+	leaveALineBehind(t, m, logRowAt(date, "d1", "lost", "", "", outcomeOK, 1))
+
+	file := filepath.Join(meterLogDir(), date+".jsonl")
+	b, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same length, other content, written in place (the same inode, as a restore over the
+	// file does): the size alone cannot tell it from the line left behind.
+	if err := os.WriteFile(file, bytes.Replace(b, []byte("lost"), []byte("rest"), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logTruncate = (*os.File).Truncate
+	m.logCall(logRowAt(date, "d1", "after", "", "", outcomeOK, 5))
+	rows := readLogRows(t, date)
+	if len(rows) != 3 || rows[1].Tool != "rest" || rows[2].Tool != "after" {
+		t.Fatalf("the restored file was cut or not appended to: %+v", rows)
+	}
+}
+
+// What a failed take-back left behind is dropped with the date's log when the date leaves the
+// retention window, even though nothing was appended to that date since.
+func TestMeterLogDropsAFailedTakeBackWithItsDate(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	defer m.close()
+	date := "2027-01-10"
+	leaveALineBehind(t, m, logRowAt(date, "d1", "lost", "", "", outcomeOK, 0))
+	m.logMu.Lock()
+	pending := len(m.logTakeBack)
+	m.logMu.Unlock()
+	if pending != 1 {
+		t.Fatalf("no record of the line left behind: %d", pending)
+	}
+	clock.set(at(dateAdd(date, meterRetention+1), "12:00"))
+	m.mu.Lock()
+	m.advanceLocked()
+	m.mu.Unlock()
+	m.pruneLog()
+	m.logMu.Lock()
+	pending = len(m.logTakeBack)
+	m.logMu.Unlock()
+	if pending != 0 {
+		t.Fatalf("the record outlived its date's log: %d", pending)
+	}
+}
