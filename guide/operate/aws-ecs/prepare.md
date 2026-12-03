@@ -9,7 +9,7 @@ source_of_truth: "the parameters and defaults in `deploy/aws/ecs/cfn/*.yaml`, an
 English | [日本語](prepare.ja.md)
 
 Before you start building on ECS, check on one page what to ask other people for, what cannot change later, and what to decide.
-When everything is filled in, go on to the steps in [Build on ECS](install.md).
+When everything is filled in, go on to the steps in [Build on ECS](install.md). The quickest is [one command in AWS CloudShell](install.md#build-from-aws-cloudshell), which asks for these values and builds.
 
 ## How it works
 
@@ -91,7 +91,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 ## On the day you build
 
 1. Check that `https://<Console name>/readyz` answers 200, and that a `SuperAdminEmails` account can sign in
-2. Record the parameters passed to each stack with `capture-env.sh` (the values exist only in the deployment, and rebuilding and tearing down need them; [Run `capture-env.sh` first](lifecycle.md#run-capture-envsh-first))
+2. Record the parameters passed to each stack with `capture-env.sh` (the CloudShell installer runs it for you; the values exist only in the deployment, and rebuilding and tearing down need them; [Run `capture-env.sh` first](lifecycle.md#run-capture-envsh-first))
 3. Confirm the subscription in the alarm's SNS confirmation mail ([Set up the alarm for an unreachable database](alarms.md))
 4. If you split spend, start one workspace
 5. Look up the outbound address and hand it to whoever keeps the allowlists ([Look up the address](egress-ip.md#look-up-the-address); with the gateway, [Register two addresses](egress-gateway.md#register-two-addresses))

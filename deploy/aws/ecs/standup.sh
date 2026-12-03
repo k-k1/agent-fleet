@@ -241,6 +241,24 @@ if ! "${AWS[@]}" iam get-role --role-name AWSServiceRoleForEC2Fleet >/dev/null 2
   af_run "${AWS[@]}" iam create-service-linked-role --aws-service-name ec2fleet.amazonaws.com >/dev/null 2>&1 || true
 fi
 
+# IAM names are account-wide while stacks are regional: 20-platform names its roles
+# af-<stack>-cp-task and so on with no region in them. A second deployment in another region
+# under the same stack names gets as far as 20-platform and rolls back on "already exists",
+# with 00 and 10 already built. A role whose stack is not in this region belongs to another
+# deployment of this account.
+for pair in "$AF_STACK_PLATFORM:cp-task exec ws-exec ws-task" "${AF_STACK_POOL:+$AF_STACK_POOL:slot}" \
+            "${AF_STACK_ENGINES:+$AF_STACK_ENGINES:engine engine-task ingest-task}"; do
+  [ -n "$pair" ] || continue
+  st="${pair%%:*}"
+  af_stack_exists "$st" && continue
+  for suffix in ${pair#*:}; do
+    if "${AWS[@]}" iam get-role --role-name "af-$st-$suffix" >/dev/null 2>&1; then
+      say_missing "IAM role af-$st-$suffix already exists, but there is no stack $st in $AF_REGION: another deployment of this account uses the name. IAM names are account-wide; give this one other stack names (env: AF_STACK_NETWORK, AF_STACK_DATA, AF_STACK_PLATFORM, AF_STACK_POOL, and --stack)"
+      break
+    fi
+  done
+done
+
 af_read_params 30-ingress
 p30() { local p; for p in ${AF_PARAMS[@]+"${AF_PARAMS[@]}"}; do case "$p" in "$1"=*) echo "${p#*=}"; return ;; esac; done; }
 SSM_PREFIX="$(p30 SsmPrefix)"; : "${SSM_PREFIX:=/af-cp}"

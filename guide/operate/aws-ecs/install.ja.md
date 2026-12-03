@@ -22,7 +22,30 @@ AWS の ECS に Agent Fleet を構築し、Control Plane を起動して、IdP �
 | `30-ingress` をデプロイする | 証明書・ALB・DNS・Control Plane のサービスができ、Console にサインインできる |
 | 費用を分けるなら、構築した日にワークスペースを 1 つ起動する | Control Plane がタグを書き、AWS がキーを見つけたあと（最大 24 時間）、Control Plane がコスト配分タグを有効にする |
 
-コマンドは、リポジトリの `deploy/aws/ecs/` で実行します。`standup.sh` も同じ順番で構築します。既定では、`capture-env.sh` で取っておいた既存の配備のパラメータ（`params/30-ingress` など）から**再構築します**。そのパラメータがない新しい環境では、すぐに終了します。初めて構築するときは、次の 2 つの方法があります。このページの手順でスタックを 1 つずつ実行するか、[`deploy/aws/ecs/example/` を写して埋めたもの](#パラメータファイルから構築する)を `standup.sh` に渡すかです。
+コマンドは、リポジトリの `deploy/aws/ecs/` で実行します。`standup.sh` も同じ順番で構築します。既定では、`capture-env.sh` で取っておいた既存の配備のパラメータ（`params/30-ingress` など）から**再構築します**。そのパラメータがない新しい環境では、すぐに終了します。初めて構築するときは、次の 3 つの方法があります。値を尋ねる [AWS CloudShell のコマンド 1 つ](#aws-cloudshell-から構築する)で構築するか、[`deploy/aws/ecs/example/` を写して埋めたもの](#パラメータファイルから構築する)を `standup.sh` に渡すか、このページの手順でスタックを 1 つずつ実行するかです。
+
+## AWS CloudShell から構築する
+
+構築するアカウントとリージョンで CloudShell を開き、次を実行します。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash
+```
+
+最新のリリースをダウンロードし（`AF_VERSION=<v>` で固定できます）、リリースの `SHA256SUMS` と照合して、`crane` を取ってきます。続いて、Console の DNS 名、その Route 53 のゾーン（合う公開ゾーンを候補に出します）、管理者、サインインを許す人、IdP のクライアント、`Persistence`、EC2 スロットプールを使うかを尋ねます。答えから `~/agent-fleet-ecs/` の下に[パラメータのディレクトリ](#パラメータファイルから構築する)を書き、`standup.sh` に渡します。`standup.sh` が計画を表示し、あなたが確かめると構築が始まります。30 分ほどかかります。
+
+| すること | 詳しく |
+|---|---|
+| シークレットを SSM に入れる | `cookie-secret` と `master-key` を生成し、IdP のクライアントシークレットを保存します。どれも SSM にないときだけで、あるものは上書きしません。生成したマスターキーは 1 度だけ表示するので、パスワード保管庫に控えます |
+| コンソールのセッションの認証情報を使う | リージョンだけを持つ `agent-fleet-cloudshell` というプロファイルを書きます。CloudShell の外では `AF_PROFILE=<profile>` を指定します |
+| 続きから進める | CloudShell は使っていないセッションを終了しますが、スタックのデプロイは続きます。同じコマンドをもう一度実行すると、進行中のスタックを待ってから、書いたディレクトリの続きから進めます |
+| 更新する | ingress のスタックがもうあるとき、新しい `AF_VERSION` で実行すると、確かめたあとでイメージを ECR にコピーして `update.sh` を実行します。同じバージョンなら Console のアドレスをもう一度表示するだけです |
+| 配備を記録する | 構築のあとで、[手順 4](#パラメータファイルから構築する) と同じく `capture-env.sh` を実行します |
+
+- IdP にリダイレクト URI `https://<fqdn>/oauth2/callback` を登録します（[手順 2](#2-idp-にリダイレクト-uri-を登録する)）。最後にスクリプトが表示します
+- IAM ロールの名前にはスタック名が入り、リージョンは入りません。同じアカウントに 2 つ目の配備を作るときは、リージョンが違っても `AF_INSTALL_STACK_PREFIX=<prefix>`（既定は `af-ecs`）を指定します。スタックは `<prefix>-network` から `<prefix>-ingress` になります。同じ名前のロールがほかの配備のものなら、`standup.sh` は何も構築する前に止まります
+- 質問なしで構築するときは、答えをすべて `AF_INSTALL_*` の変数か、`AF_INSTALL_ANSWERS` で指定したファイルで渡し、`AF_INSTALL_YES=1` を付けます。変数の一覧は[スクリプトの冒頭](https://github.com/k-k1/agent-fleet/blob/main/deploy/release/dist-repo/install-ecs.sh)にあります
+- 質問にないパラメータを設定するときは、`deploy/aws/ecs/example/` の写しを埋めて、`AF_INSTALL_PARAMS_DIR=<dir>` で渡します
 
 ## パラメータファイルから構築する
 
@@ -54,7 +77,7 @@ AWS の ECS に Agent Fleet を構築し、Control Plane を起動して、IdP �
 
 - `--image-tag` は必須です。初めての構築には記録したタグがありません。イメージを公開しているリリースのバージョンと同じ値です
 - このツールはディレクトリを読むだけで、何も書き込みません。あとで `--params-dir` なしに実行した `standup.sh` は、`capture-env.sh` が保存したものを読みます
-- ネットワーク・データ・プラットフォームのスタック名を変えるときは、`env` だけを変えます。`standup.sh` が、それらを取り込むスタックへ名前を渡します。ingress のスタックは `--stack` で名前を付けます
+- ネットワーク・データ・プラットフォームのスタック名を変えるときは、`env` だけを変えます。`standup.sh` が、それらを取り込むスタックへ名前を渡します。ingress のスタックは `--stack` で名前を付けます。同じアカウントの 2 つ目の配備には、リージョンが違っても別の名前が要ります。IAM ロールの名前にはスタック名が入り、リージョンは入りません。ほかの配備のロールがその名前を持っていれば、`standup.sh` は止まります
 - `Persistence` は `params/10-data` のパラメータです。最初の構築の前にそこで決めます
 - 書かなかったパラメータは、テンプレートの既定値になります。パラメータはすべて [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) と各機能のページにあります
 

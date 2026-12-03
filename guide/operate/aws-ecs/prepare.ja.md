@@ -9,7 +9,7 @@ source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` のパラメータと既定値、`
 [English](prepare.md) | 日本語
 
 ECS に構築を始める前に、ほかの人に頼むもの、あとから変えられないこと、決めることを 1 ページで確かめます。
-すべて埋まったら、[ECS に構築する](install.ja.md) の手順に進みます。
+すべて埋まったら、[ECS に構築する](install.ja.md) の手順に進みます。いちばん手早いのは [AWS CloudShell のコマンド 1 つ](install.ja.md#aws-cloudshell-から構築する)で、ここで決めた値を尋ねて構築します。
 
 ## 全体像
 
@@ -91,7 +91,7 @@ ECS に構築を始める前に、ほかの人に頼むもの、あとから変�
 ## 構築した日にやること
 
 1. `https://<Console の名前>/readyz` が 200 を返し、`SuperAdminEmails` のアカウントでサインインできることを確かめる
-2. `capture-env.sh` で、各スタックに渡したパラメータを記録する（値は配備の中にしかなく、再構築と撤去で使います。[最初に `capture-env.sh` を実行する](lifecycle.ja.md#最初に-capture-envsh-を実行する)）
+2. `capture-env.sh` で、各スタックに渡したパラメータを記録する（CloudShell のインストーラは自分で実行します。値は配備の中にしかなく、再構築と撤去で使います。[最初に `capture-env.sh` を実行する](lifecycle.ja.md#最初に-capture-envsh-を実行する)）
 3. アラームの SNS の確認メールで購読を承認する（[データベースに届かないときのアラームを設定する](alarms.ja.md)）
 4. 費用を按分するなら、ワークスペースを 1 つ起動する
 5. 外向きのアドレスを調べ、許可リストの担当者に渡す（[アドレスを調べる](egress-ip.ja.md#アドレスを調べる)、ゲートウェイなら [アドレスを 2 つ登録する](egress-gateway.ja.md#アドレスを-2-つ登録する)）

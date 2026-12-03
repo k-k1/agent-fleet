@@ -217,6 +217,7 @@ Kiro is **not** available as an assistant chat (it has no headless chat mode).
 | Personal use on WSL2 or a single-user Linux machine; no Docker | **Native** (below) | x86_64 or arm64 Linux/WSL2 with unprivileged user namespaces (stock WSL2 works), `curl` or `wget`, ~1.5 GB disk. arm64 is built and started in CI; reports from real arm64 machines are welcome |
 | A Mac with Apple Silicon, single user (checked with colima, OrbStack and Docker Desktop, and natively in Lima and OrbStack VMs) | **Docker Compose** with its macOS overlay, or **Native** inside a Linux VM (Lima, an OrbStack machine) | Docker Desktop, OrbStack or colima; single user on `127.0.0.1:8099`. Steps: [Run on an Apple Silicon Mac](https://github.com/k-k1/agent-fleet/blob/main/guide/operate/compose/macos.md). `install.sh` on macOS explains these routes instead of installing. Reports from other Macs are welcome ([#2961](https://github.com/k-k1/agent-fleet/issues/2961)) |
 | A team on your own Linux server | **Docker Compose** (below) | Docker Engine + `docker compose`, a public domain pointed at the host (auto-TLS; an internal-CA fallback exists), an IdP client for login (a Google OAuth 2.0 client or an OIDC app) |
+| A team on your own AWS account | **AWS ECS** (below) | An AWS account you can create CloudFormation stacks and IAM roles in, a Route 53 public hosted zone for the Console's name, an IdP client for login |
 
 Common to all editions: outbound network is needed once per workspace to
 pin-install the agent CLIs on first start (air-gap alternatives are documented
@@ -328,6 +329,23 @@ Hosts that cannot reach a registry at all can build the images from source and
 The bundled `README.md` is the full runbook: prerequisites, key generation,
 TLS/domain setup, backup/restore, upgrades and troubleshooting. (Git-provider OAuth
 is not in `.env`; it is registered per tenant in the Console.)
+
+## Installing on AWS ECS (team, your AWS account)
+
+Open AWS CloudShell in the account and region to build in, and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash
+```
+
+It fetches and verifies the bundle, asks for the Console's DNS name and Route 53 zone,
+your IdP client, the first administrator, who may sign in, `Persistence` and whether
+to run workspaces on an EC2 slot pool, puts the secrets in SSM (the master key is printed
+once: put it in a vault) and builds the CloudFormation stacks, copying the images from
+GHCR into ECR on the way (about 30 minutes). Run the same command again to continue an
+interrupted build, or with a newer `AF_VERSION=<version>` to upgrade. Register
+`https://<fqdn>/oauth2/callback` with your IdP. The guide's "Build on ECS" has the rest,
+including the `AF_INSTALL_*` answers for a run without questions.
 
 ## Uninstalling / removing data (native edition)
 

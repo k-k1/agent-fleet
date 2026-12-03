@@ -273,6 +273,8 @@ case "$args" in
   # branch cannot be tested — and an engine left at desired 1 is $1.26/hour, ten times the
   # speech engine's.
   *"cloudformation describe-stacks --stack-name af-ecs-engines") [ "${STUB_ENGINES_EXISTS:-0}" = 1 ] || exit 1 ;;
+  # STUB_PLATFORM_ABSENT=1: no 20-platform stack in this region yet (a first build).
+  *"cloudformation describe-stacks --stack-name af-ecs-platform") [ "${STUB_PLATFORM_ABSENT:-0}" = 1 ] && exit 1; echo "STACK" ;;
   # ADR 0083's migration guard (update.sh, before touching 20-platform): whether the LIVE
   # 60-engines stack still imports the export 20-platform's new template drops. Default "no
   # importer" is the state every deployment reaches once its own 60-engines has been updated
@@ -611,6 +613,9 @@ case "$args" in
   *"ssm get-parameter --name /af-cp/master-key --with-decryption"*) echo "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff" ;;
   *"ssm get-parameter --name /af-cp/cookie-secret --with-decryption"*) echo "fake-short-cookie-value" ;;
   *"ssm get-parameter"*) echo "ok" ;;
+  # A deployment's own roles exist only when a test names one (STUB_IAM_ROLE): the first-build
+  # preflight reads an af-<stack>-* role without its stack as another deployment's.
+  *"iam get-role --role-name af-"*) [ -n "${STUB_IAM_ROLE:-}" ] && [[ "$*" == *"--role-name $STUB_IAM_ROLE"* ]] || exit 254; echo ok ;;
   *"iam get-role"*) echo "ok" ;;
   *"route53 get-hosted-zone"*) echo "ok" ;;
   *"route53 list-resource-record-sets"*) printf '_abc.af.example.test.\t300\tval.acm-validations.aws.\n' ;;
@@ -3118,6 +3123,18 @@ hasnt "cloudformation deploy --stack-name af-ecs-engines"
 # Nothing was written into the directory it read, and no captured state was made.
 [ ! -e "$AF_DEPLOY_STATE_DIR/pn.ap-northeast-1" ] || fail "a --params-dir build wrote captured state"
 diff -r "$WORK/first" "$WORK/first.orig" > /dev/null || fail "standup.sh edited the directory it read"
+
+# 8b1: IAM names are account-wide. A role af-<stack>-<suffix> with no such stack in this region
+# is another deployment's (the same stack names in another region): stop before 00 is built,
+# and name the variables that rename the stacks.
+: > "$LOG"
+if STUB_IAM_ROLE=af-af-ecs-platform-ws-task STUB_PLATFORM_ABSENT=1 "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1" 2>&1 </dev/null; then
+  fail "standup built beside an IAM role of the same name from another region"
+fi
+grep -q "IAM role af-af-ecs-platform-ws-task already exists" "$WORK/out8b1" || fail "the IAM collision was not named"
+grep -q "AF_STACK_PLATFORM" "$WORK/out8b1" || fail "the IAM refusal did not say how to rename"
+hasnt "cloudformation deploy"
 
 # 8b2: a key given twice is refused although everything else is filled in: the preflight reads
 # the first value, CloudFormation takes the last (WsRuntime=ecs then ecs-ec2 would pass the pool

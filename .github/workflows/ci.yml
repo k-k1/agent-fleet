@@ -441,6 +441,8 @@ jobs:
       # fake `aws`, so it runs per PR as well.
       - name: teardown / bring-up order (the same check as release-gate)
         run: ./deploy/local/ecs-lifecycle-stub-test.sh
+      - name: CloudShell ECS installer (real script, stub aws, file:// release)
+        run: ./deploy/local/install-ecs-stub-test.sh
       - name: harness teardown only sweeps its own Cloud Map namespace (stub aws)
         run: ./deploy/local/harness-teardown-stub-test.sh
       - name: EFS backup preflight (real script, stub aws)

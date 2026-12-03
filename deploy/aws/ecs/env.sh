@@ -668,7 +668,16 @@ af_cfn_bucket() {
 # is the big one, so S3" — repeats the same incident on the next template that grows.
 af_cfn_deploy() {
   local stack="$1" tpl="$2"; shift 2
-  local size bucket extra=()
+  local size bucket extra=() st i
+  # A run that was cut off (a CloudShell session ending, a closed laptop) leaves the stack
+  # deploying on AWS, and `cloudformation deploy` refuses a stack in progress. Wait for it,
+  # so running the same command again is how to continue.
+  for i in $(seq 1 360); do
+    st="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$stack" --query 'Stacks[0].StackStatus' --output text 2>/dev/null || true)"
+    case "$st" in REVIEW_IN_PROGRESS) break ;; *_IN_PROGRESS) ;; *) break ;; esac
+    [ "$i" != 1 ] || echo "    · $stack is $st (an earlier run is still deploying it); waiting"
+    sleep 10
+  done
   size="$(wc -c < "$tpl" | tr -d ' ')"
   if [ "$size" -gt "$AF_CFN_TEMPLATE_MAX" ]; then
     bucket="$(af_cfn_bucket)"

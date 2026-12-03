@@ -246,7 +246,7 @@ echo "== case 5: --seed (no repo → create; contents absent → PUT ×N) =="
 STUB_REPO_MISSING=1 VERSION=$V "$PUBLISH" --repo "$REPO" --dist-dir "$DISTD" --seed > /dev/null
 grep -q "repo create $REPO --public" "$LOG" || fail "repo create was not called"
 for f in README.md README.ja.md CHANGELOG.md CHANGELOG.ja.md LICENSE NOTICE \
-         install.sh install-compose.sh; do
+         install.sh install-compose.sh install-ecs.sh; do
   grep -qF "api -X PUT repos/$REPO/contents/$f --input - message=seed: $f" "$LOG" \
     || fail "seed PUT($f) missing"
 done
