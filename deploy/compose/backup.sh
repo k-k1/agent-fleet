@@ -46,29 +46,38 @@ mkdir -p "$OUT_DIR"
 # Services to quiesce: cp, plus caddy when it is still in compose. The Caddyfile's
 # "Alternative 2" drops caddy for operators with their own proxy, and `docker compose stop`
 # fails as a whole when one named service is undefined, which left cp running underneath tar.
+# --profile '*' so that a service behind a profile is still seen as defined and listed as
+# running; stop/start stay limited to the names picked here.
+DC=(docker compose --profile '*')
 STOP_SVCS=()
 pick_services() {
   local defined svc
-  defined="$(docker compose config --services)" || return 1
+  defined="$("${DC[@]}" config --services)" || return 1
   for svc in cp caddy; do
     if grep -qx "$svc" <<<"$defined"; then STOP_SVCS+=("$svc"); fi
   done
   case " ${STOP_SVCS[*]:-} " in *" cp "*) ;; *) echo "ERROR: no 'cp' service in docker-compose.yml" >&2; return 1 ;; esac
 }
-# Stopping is only believed once cp is seen not running: a stop that failed must not
-# produce an archive of a database that is still being written.
+# Stopping is only believed once cp is seen neither running nor waiting to restart (a
+# restart policy brings it back mid-tar): a stop that failed must not produce an archive of
+# a database that is still being written.
 stop_stack() {
-  docker compose stop "${STOP_SVCS[@]}" >/dev/null || return 1
-  local running
-  running="$(docker compose ps --status running --services)" || return 1
-  if grep -qx cp <<<"$running"; then echo "ERROR: cp is still running after stop" >&2; return 1; fi
+  "${DC[@]}" stop "${STOP_SVCS[@]}" >/dev/null || return 1
+  local live
+  live="$("${DC[@]}" ps --status running --status restarting --services)" || return 1
+  if grep -qx cp <<<"$live"; then echo "ERROR: cp is still running after stop" >&2; return 1; fi
 }
-start_stack() { docker compose start "${STOP_SVCS[@]}" >/dev/null 2>&1 || true; }
+# A restart that failed leaves the Control Plane down: say so and fail, never exit 0 on it.
+start_stack() {
+  "${DC[@]}" start "${STOP_SVCS[@]}" >/dev/null 2>&1 \
+    || { echo "ERROR: could not start ${STOP_SVCS[*]} again; start it by hand" >&2; return 1; }
+}
+START_FAILED=0
 
 if [ "$NO_STOP" = 0 ]; then
   pick_services || { echo "ERROR: cannot determine the compose services; refusing to archive a live database (use --no-stop if already quiesced)" >&2; exit 1; }
   echo "==> quiescing ${STOP_SVCS[*]} (workspaces stay up)"
-  trap start_stack EXIT   # always restart, even when the stop only half worked
+  trap 'start_stack || true' EXIT   # always restart, even when the stop only half worked
   stop_stack || { echo "ERROR: could not stop the Control Plane; no archive written (use --no-stop if already quiesced)" >&2; exit 1; }
 fi
 
@@ -78,7 +87,10 @@ echo "==> archiving $DATA_DIR -> $ARCHIVE"
 tar --numeric-owner "${EXCLUDES[@]}" \
     -czf "$ARCHIVE" -C "$(dirname "$DATA_DIR")" "$(basename "$DATA_DIR")"
 
-if [ "$NO_STOP" = 0 ]; then start_stack; trap - EXIT; echo "==> ${STOP_SVCS[*]} resumed"; fi
+if [ "$NO_STOP" = 0 ]; then
+  trap - EXIT
+  if start_stack; then echo "==> ${STOP_SVCS[*]} resumed"; else START_FAILED=1; fi
+fi
 
 echo "==> done: $(du -h "$ARCHIVE" | cut -f1)  $ARCHIVE"
 
@@ -92,3 +104,4 @@ if [ "$KEEP" -gt 0 ]; then
 fi
 
 echo "reminder: store AF_MASTER_KEY separately (losing it = crypto-shred)."
+[ "$START_FAILED" = 0 ] || exit 1

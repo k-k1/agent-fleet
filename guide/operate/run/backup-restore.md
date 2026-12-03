@@ -57,12 +57,12 @@ After each run, generations beyond `KEEP` are deleted automatically.
 
 With your own proxy in front, the `caddy` service is dropped from compose. Run `backup.sh` as usual, in cron too: it stops the services that are in compose, so only `cp` here, and starts them again afterwards. Your proxy keeps running and answers with an error while the Control Plane is down.
 
-`backup.sh` exits non-zero without writing an archive when the Control Plane is still running after the stop, and it still tries to start the services again. It never archives a database that is being written, unless you pass `--no-stop`.
+`backup.sh` exits non-zero without writing an archive when the Control Plane is still running after the stop, and it still tries to start the services again; if that start fails, it exits non-zero too. It never archives a database that is being written, unless you pass `--no-stop`.
 
 ### Check a backup
 
 - `backup.sh` exits with 0, and `tar tzf <archive>` lists the files
-- Members can reach the Console again afterwards: `curl -s https://<PUBLIC_DOMAIN>/healthz` prints `ok`. `backup.sh` does not report a failed restart, and a check on `CP_ADDR` alone misses a Caddy that did not come back. Behind an authentication gateway (`AUTH=proxy`) that guards `/healthz` too, sign in the way members do and check that the Console opens
+- Members can reach the Console again afterwards: `curl -s https://<PUBLIC_DOMAIN>/healthz` prints `ok`. `backup.sh` exits non-zero when it could not start the services again, but it does not check that they answer, and a check on `CP_ADDR` alone misses a Caddy that did not come back. Behind an authentication gateway (`AUTH=proxy`) that guards `/healthz` too, sign in the way members do and check that the Console opens
 - Whether it can be restored is shown only by a restore. Rehearse one on another host ([Restore](#restore))
 
 ### Effect on members
