@@ -6,7 +6,10 @@ name_prefix = "af-example"
 
 dns_zone       = "example-zone"
 fqdn           = "agent-fleet.example.com"
-preview_domain = "preview.agent-fleet.example.com"
+# A sibling of fqdn inside dns_zone, never a child of it: a previewed app is the member's own
+# code and could write a cookie for the Console's domain. A separate registrable domain is
+# stronger still (guide/operate/secure/controls.md#put-the-preview-domain-on-a-separate-domain).
+preview_domain = "preview.example.com"
 
 authorized_networks = [
   { cidr_block = "203.0.113.0/24", display_name = "operators" },
