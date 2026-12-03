@@ -2595,14 +2595,17 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	// session's latest turn start, read again after it (GET /status), passes the check the list's
 	// row passed above: that check was made before the first tail, and a person's turn that ended
 	// in between would otherwise be read as the run. A kind whose turns all look alike (agy's
-	// carry no time or id) passes the first test and not the second.
+	// carry no time or id) passes the first test and not the second. A status read that sends no
+	// start keeps nothing either.
 	var indexed *bool
 	restarted := false
 	var tailEnd *memoafter.Turn // the last turn of the read's first tail
 	keep := func(head, class string) {
 		if restarted {
+			// No start is no proof here, unlike the list's empty one: the run's own turn wrote
+			// one, so its absence means an Agent that predates the key (a rollback in between).
 			start, ok := r.askTurnStart(ctx, v.res, d.CurrentSession())
-			if !ok {
+			if !ok || start == "" {
 				return
 			}
 			if turnAfter(start) {

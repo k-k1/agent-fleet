@@ -436,6 +436,7 @@ func TestMemoAnswerRereadsWhenTheBoundaryFormatChanges(t *testing.T) {
 				now := time.Now()
 				agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
 				agent.setSlim(c.slim)
+				agent.setTurnStart(now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano), false) // the run's turn, before the close
 				agent.setAnswer("q-a", func() (int, any) {
 					n := len(agent.answerCalls)
 					reply := map[string]any{"name": "q-a", "status": "idle", "alive": true}
@@ -488,6 +489,7 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 		now := time.Now()
 		agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
 		agent.setSlim(true)
+		agent.setTurnStart(now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano), false)
 		// Read 1 is a count tail, read 2 an index page; reads 3.. are the read again, its last
 		// page (read 2+memoAnswerSlimPages) the only one with an answer.
 		last := 2 + memoAnswerSlimPages
@@ -517,6 +519,7 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 			now := time.Now()
 			agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
 			agent.setSlim(true)
+			agent.setTurnStart(now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano), false)
 			turn := func(role, ts, text string) map[string]any {
 				return map[string]any{"role": role, "ts": ts, "anchorId": "a-" + ts, "parts": []map[string]any{{"kind": "text", "text": text}}}
 			}
@@ -555,7 +558,7 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 		head, cls string
 	}{
 		{"no turn after the close", func(now time.Time) string { return now.Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano) }, false, "Done: before P", store.AnswerDone},
-		{"no start sent", func(time.Time) string { return "" }, false, "Done: before P", store.AnswerDone},
+		{"no start sent (an Agent from before the key)", func(time.Time) string { return "" }, false, "", ""},
 		{"a turn after the close", func(now time.Time) string { return now.Add(time.Hour).UTC().Format(time.RFC3339Nano) }, false, "", store.AnswerUnknown},
 		{"the status read fails", func(time.Time) string { return "" }, true, "", ""},
 	}
@@ -596,6 +599,7 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 		now := time.Now()
 		agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
 		agent.setSlim(true)
+		agent.setTurnStart(now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano), false)
 		agent.setAnswer("q-a", func() (int, any) {
 			n := len(agent.answerCalls)
 			reply := map[string]any{"name": "q-a", "status": "idle", "alive": true, "firstLine": 300, "hasMore": true, "messages": []map[string]any{}}
