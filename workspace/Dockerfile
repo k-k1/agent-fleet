@@ -498,10 +498,10 @@ RUN if [ "${BAKE_RTK}" = "1" ] && [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux;
 # rebuild, then Stop→Start each Workspace. Check latest with `npm view <pkg> version`.
 # Without a pin the unchanged RUN line hits the layer cache and a rebuild keeps the old
 # version; changing the ARG is what reliably busts the cache.
-ARG CLAUDE_CODE_VERSION=2.1.334
-ARG OPENCODE_VERSION=2.4.3
+ARG CLAUDE_CODE_VERSION=2.1.336
+ARG OPENCODE_VERSION=2.4.4
 ARG CODEX_VERSION=0.173.0
-ARG COPILOT_VERSION=1.0.119
+ARG COPILOT_VERSION=1.0.120
 # opencode is the npm package @opencode/cli (it also installs an `opencode2` bin). Only opencode 2
 # is supported (ADR 0127): a rollback is an earlier 2.x pin, never a 1.x one (the opencode 1
 # package, opencode-ai, is another package that entrypoint.sh removes from ~/.local).
@@ -530,10 +530,10 @@ ENV COPILOT_AUTO_UPDATE=false
 # OPENSSL_ia32cap mask the Agent applies to every spawn (0008, decision of 2026-09-07), so
 # only a non-x86 build host skips the --version check (an arm64 cross-build cannot always
 # run the binary).
-ARG AGY_VERSION=1.5.22
-ARG AGY_RELEASE_BUILD=5241614164164608
-ARG AGY_SHA256_X64=20bb40340b92eaa59adac40b4b7afa02da0d10eed87faeac46d89bea009c648b
-ARG AGY_SHA256_ARM64=e30a9c3967d83cbd133db82270f2f594cecf2d69b015d233687c0b9554478df1
+ARG AGY_VERSION=1.5.23
+ARG AGY_RELEASE_BUILD=4790387785728000
+ARG AGY_SHA256_X64=c393f8dbcfc97c1b240b7475500ae18779e84036169b388fabd13f19e29f955c
+ARG AGY_SHA256_ARM64=ddfafac9ff4370d5d47b62ce941c54489c2baa3d9dfce941807abe98102e9bd9
 RUN if [ "${BAKE_AGENT_CLIS}" = "1" ]; then set -eux; \
       arch="$(dpkg --print-architecture)"; \
       case "$arch" in \
