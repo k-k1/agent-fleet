@@ -678,6 +678,31 @@ func TestAGitHubPRClosedAgainBetweenObservationsIsANewClose(t *testing.T) {
 	}
 }
 
+// Bitbucket reports its last update as the close time, and a comment on a closed PR moves it to a
+// later real timestamp: one close is one event whatever the later times are.
+func TestABitbucketClosedPRsLaterRealUpdateTimesAreNotANewClose(t *testing.T) {
+	now := time.Now()
+	var cur json.RawMessage
+	version := func(pr branchpr.PR) string {
+		evs, next, _ := PRConditions("bitbucket:w/r#1", &pr, cur, now)
+		cur = next
+		for _, e := range evs {
+			if e.Type == "pr.merged" || e.Type == "pr.closed" {
+				return e.Version
+			}
+		}
+		return ""
+	}
+	got := []string{
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T10:00:00Z"}),
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T11:00:00Z"}),
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T12:00:00Z"}),
+	}
+	if strings.Join(got, ",") != strings.Repeat("2026-12-03T10:00:00Z,", 2)+"2026-12-03T10:00:00Z" {
+		t.Fatalf("versions = %v", got)
+	}
+}
+
 func TestAMemberBuiltinLeavingTheSetDeliversWhatItOwesFirst(t *testing.T) {
 	sink := &fakeSink{notifyErr: errors.New("outbox down")}
 	e, _, _ := newTestEngine(&fakeSource{}, sink)

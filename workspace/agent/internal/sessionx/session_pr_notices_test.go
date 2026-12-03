@@ -595,6 +595,9 @@ func TestTwoPollsDoNotBaselineAMergeTheOtherIsAboutToTell(t *testing.T) {
 		recordBranchPRs(prRowsOf(merged, "a"), time.Now())
 	}()
 	<-entered // the first poll has recorded the merge on the link
+	if recordBranchPRsMu.TryLock() {
+		t.Fatal("a poll between recording a merge and feeding it does not hold the poll lock")
+	}
 	second := make(chan struct{})
 	go func() {
 		defer wg.Done()

@@ -3,7 +3,6 @@ package sessionx
 import (
 	"bytes"
 	"log"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -482,8 +481,9 @@ func TestPRFeedbackLogsAFirstReadWaitingOnAnswersFromBeforeTheLink(t *testing.T)
 	l.State = ""
 	f.session("a", l)
 	var buf bytes.Buffer
+	prevOut := log.Writer()
 	log.SetOutput(&buf)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	t.Cleanup(func() { log.SetOutput(prevOut) })
 	const line = "only holds answers from before the link was made"
 	pr.ObservedAt = linked.Add(time.Second) // a read of the link's own
 	collectPRFeedback(session.ListMetas(), f.now, true)
@@ -496,6 +496,14 @@ func TestPRFeedbackLogsAFirstReadWaitingOnAnswersFromBeforeTheLink(t *testing.T)
 	}
 	if n := strings.Count(buf.String(), line); n != 1 {
 		t.Fatalf("logged %d times, want once: %q", n, buf.String())
+	}
+	// The link removed and made anew between two sweeps is a link of its own.
+	l.At = linked.Add(30 * time.Second).Format(time.RFC3339)
+	f.session("a", l)
+	pr.ObservedAt = linked.Add(-time.Minute)
+	collectPRFeedback(session.ListMetas(), f.now, true)
+	if n := strings.Count(buf.String(), line); n != 2 {
+		t.Fatalf("a re-made link logged %d times in all, want 2: %q", n, buf.String())
 	}
 }
 
