@@ -230,3 +230,13 @@ the window counted from their creation, are released at CP start by a pass that 
 when past, both conditional on the version read). The pass claims a marker row first and is never run again, even after a
 crash, so a row it did not reach stays held; only wordings an earlier Agent sent and rows that existed at the claim count. Anything else stays held. An older Agent keeps booking through the generic route, and a newer Agent falls back to
 it when the CP lacks the dedicated one, so in both mixes the booking is held as before.
+
+**Note (2026-12-03, #5693):** the token face has one more read, `GET /internal/schedules/{id}/outcome`, so the Agent can
+learn whether its usage-limit resume ran and how it ended instead of guessing from the clock. A booking whose time has
+passed may still be waiting for a tick (a CP that was down or starting) or be inside the retry window. `outcome` is
+`pending` while the row is armed (enabled with a `next_run`, not held), `paused` when it was never run and runs only if a
+person acts (paused, or held for approval), and otherwise the result of the last recorded run: `fired`, `skipped`
+(`skipped_*`, and `fired_noop`, which delivered nothing) or `failed` (`error:*`, and any status this build does not
+know). The run row wins over the schedule's `last_status` for the same fire, because a not-executed report turns a fired
+run into a failure only there. Someone else's row, a missing one and a wake-only row answer 404 `not_found` in JSON; any other
+answer, such as the bare 404 or the Console page of a CP without the route, is to be read as "unknown".

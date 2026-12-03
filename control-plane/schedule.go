@@ -753,6 +753,86 @@ func (a scheduleAPI) runs(w http.ResponseWriter, r *http.Request, mv store.Membe
 	writeJSON(w, http.StatusOK, map[string]any{"schedule_id": id, "runs": out})
 }
 
+// The values of scheduleOutcomeDTO.Outcome. pending and paused mean the slot has not been run;
+// fired, skipped and failed are the result of the last run the CP recorded.
+const (
+	scheduleOutcomePending = "pending" // armed: the scheduler will run it, even when its time has passed
+	scheduleOutcomePaused  = "paused"  // not armed and never run: it runs only if a person acts
+	scheduleOutcomeFired   = "fired"
+	scheduleOutcomeSkipped = "skipped"
+	scheduleOutcomeFailed  = "failed"
+)
+
+// scheduleOutcomeDTO is the answer of GET /internal/schedules/{id}/outcome.
+type scheduleOutcomeDTO struct {
+	ScheduleID string `json:"schedule_id"`
+	Outcome    string `json:"outcome"`
+	Status     string `json:"status,omitempty"`   // the run status the outcome was read from
+	FiredAt    string `json:"fired_at,omitempty"` // when that run was recorded
+	NextRun    string `json:"next_run,omitempty"`
+}
+
+// outcome is GET /internal/schedules/{id}/outcome: whether a once-schedule the caller booked has
+// been run, and how it ended (#5693). The Agent's usage-limit resume needs it: a booking whose time
+// has passed may still be waiting for a tick (a CP that was down or starting), or be inside the
+// retry window, and only the CP knows that. Judged from the clock, the Agent could give up on, and
+// delete, a resume that was still going to fire. 404 not_found = no such schedule of the caller's.
+func (a scheduleAPI) outcome(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	id := r.PathValue("id")
+	sch, aerr := a.getOwned(r, id, mv)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	var last *store.ScheduleRun
+	if sch.LastRun != "" {
+		rows, err := a.store.ListScheduleRuns(r.Context(), id, mv.MembershipID, 1)
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
+		if len(rows) == 1 {
+			last = &rows[0]
+		}
+	}
+	writeJSON(w, http.StatusOK, scheduleOutcomeOf(sch, last))
+}
+
+// scheduleOutcomeOf classifies a schedule for the outcome route. last is its newest run row, if
+// any. A row that is armed is pending whatever its past runs were, so a once a member moved to a
+// new time after it fired reads as waiting again. Of the last run, the run row wins over the
+// schedule's last_status when it is the same fire: the Agent can turn a fired run into a failure
+// after the fact (runNotExecuted), and only the run row records that.
+func scheduleOutcomeOf(sch store.Schedule, last *store.ScheduleRun) scheduleOutcomeDTO {
+	out := scheduleOutcomeDTO{ScheduleID: sch.ID, NextRun: sch.NextRun}
+	switch {
+	case sch.Enabled && sch.NextRun != "" && !sch.ApprovalPending:
+		out.Outcome = scheduleOutcomePending
+		return out
+	case sch.LastRun == "":
+		// Paused before its first run, or held for approval: the due query skips both.
+		out.Outcome = scheduleOutcomePaused
+		return out
+	}
+	out.Status, out.FiredAt = sch.LastStatus, sch.LastRun
+	if last != nil && last.FiredAt == sch.LastRun {
+		out.Status = last.Status
+	}
+	switch {
+	case out.Status == "fired_noop":
+		// The logging firer of a CP with no real firer: nothing was delivered.
+		out.Outcome = scheduleOutcomeSkipped
+	case strings.HasPrefix(out.Status, "fired"):
+		out.Outcome = scheduleOutcomeFired
+	case strings.HasPrefix(out.Status, "skipped"):
+		out.Outcome = scheduleOutcomeSkipped
+	default:
+		// "error:…", and anything this build does not know: it is not a delivery.
+		out.Outcome = scheduleOutcomeFailed
+	}
+	return out
+}
+
 // runNotExecuted records that a run the scheduler recorded as fired never ran (#1257): a
 // Managed session queued its prompt behind a running turn and dropped it before it started
 // (an archive, a discarding stop, a removal). The Agent learns of the drop long after the fire,
