@@ -451,7 +451,7 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 		return false
 	}
 	// Published before the write, so a view never shows a row a failed close takes back.
-	m.commitLog(row.Date, ld.size)
+	m.commitLog(row.Date, ld, true)
 	_, werr := f.Write(line)
 	closed = true
 	if cerr := logFileClose(f); werr == nil {
@@ -460,15 +460,16 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 	if werr != nil {
 		// Whatever reached the file is taken back, so a row counted as left out never reads as
 		// a row; the file is read again before the next row either way.
-		m.truncateLog(row.Date+".jsonl", ld.size, st)
+		back := m.truncateLog(row.Date+".jsonl", ld.size, st)
 		delete(m.logDays, row.Date)
-		m.commitLog(row.Date, ld.size)
+		// A line that could not be taken back stays hidden from the view until the next row.
+		m.commitLog(row.Date, ld, !back)
 		m.logFailed(werr)
 		return false
 	}
 	ld.size += int64(len(line))
 	ld.rows++
-	m.commitLog(row.Date, ld.size)
+	m.commitLog(row.Date, ld, false)
 	if newName {
 		if ld.tools[row.Def] == nil {
 			ld.tools[row.Def] = map[string]bool{}
@@ -478,20 +479,31 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 	return true
 }
 
-// commitLog publishes how far date's file holds rows written for good.
-func (m *meterStore) commitLog(date string, size int64) {
+// logCommit is the state of this run's appends to one date's file, for the member's view. Every
+// byte of that file (dev, ino) before size is a row written for good, and stays: only a line past
+// it is ever taken back. cut: what lies past size is not written for good (an append in flight, or
+// a line a failed close could not take back). gen is logGen when it was published.
+type logCommit struct {
+	gen      uint64
+	dev, ino uint64
+	size     int64
+	cut      bool
+}
+
+// commitLog publishes the state of date's file, ld, as an append moves on.
+func (m *meterStore) commitLog(date string, ld *meterLogDay, cut bool) {
 	m.logCommitMu.Lock()
-	m.logCommitted[date] = size
+	m.logGen++
+	m.logCommitted[date] = logCommit{gen: m.logGen, dev: ld.dev, ino: ld.ino, size: ld.size, cut: cut}
 	m.logCommitMu.Unlock()
 }
 
-// logCommittedSize is how far date's file holds rows written for good, when this run appended to
-// it.
-func (m *meterStore) logCommittedSize(date string) (int64, bool) {
+// logCommitOf is the state of date's file this run published, if any.
+func (m *meterStore) logCommitOf(date string) (logCommit, bool) {
 	m.logCommitMu.Lock()
 	defer m.logCommitMu.Unlock()
-	n, ok := m.logCommitted[date]
-	return n, ok
+	c, ok := m.logCommitted[date]
+	return c, ok
 }
 
 // logFileClose closes a day's file after a row; a test makes it fail.
@@ -528,16 +540,21 @@ func (m *meterStore) openLogFile(name string) (*os.File, *unix.Stat_t, error) {
 }
 
 // truncateLog cuts a date's file back to size, when it is still the file written (was) and at
-// least that long: a file put in its place meanwhile is not cut.
-func (m *meterStore) truncateLog(name string, size int64, was *unix.Stat_t) {
+// least that long: a file put in its place meanwhile is not cut. It reports whether the file
+// written holds nothing past size now.
+func (m *meterStore) truncateLog(name string, size int64, was *unix.Stat_t) bool {
 	f, st, err := m.openLogFile(name)
 	if err != nil {
-		return
+		return false
 	}
 	defer f.Close()
-	if st.Dev == was.Dev && st.Ino == was.Ino && st.Size > size {
-		_ = f.Truncate(size)
+	if st.Dev != was.Dev || st.Ino != was.Ino {
+		return false // the file written is out of reach: what it holds is not known
 	}
+	if st.Size > size {
+		return f.Truncate(size) == nil
+	}
+	return true
 }
 
 // loadLogDay reads what a date's file holds, so a run that starts mid-day goes on from its rows,

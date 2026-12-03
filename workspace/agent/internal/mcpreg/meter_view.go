@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -196,48 +197,59 @@ func (m *meterStore) readDayForView(date string) (*meterDay, error) {
 	return &d, nil
 }
 
+// errViewDir is a directory the view could not open for another reason than its absence: no
+// date in it can be told apart from a date never metered, so the view fails rather than guess.
+var errViewDir = errors.New("the MCP call directory could not be opened")
+
 // readRegularAt reads up to max+1 bytes of name in dir, following no link in either, refusing
 // anything but a regular file and never blocking on a FIFO or making anything. A missing
-// directory or file is os.ErrNotExist. It returns the file's size when opened, too.
-func readRegularAt(dir, name string, max int64) ([]byte, int64, error) {
+// directory or file is os.ErrNotExist, a directory that cannot be opened otherwise errViewDir. It
+// returns the file's stat as opened, too.
+func readRegularAt(dir, name string, max int64) ([]byte, unix.Stat_t, error) {
+	var st unix.Stat_t
 	dfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return nil, st, err
+	}
 	if err != nil {
-		return nil, 0, err
+		return nil, st, fmt.Errorf("%w: %v", errViewDir, err)
 	}
 	defer unix.Close(dfd)
 	fd, err := unix.Openat(dfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, 0, err
+		return nil, st, err
 	}
 	f := os.NewFile(uintptr(fd), filepath.Join(dir, name))
 	defer f.Close()
-	var st unix.Stat_t
 	if err := unix.Fstat(fd, &st); err != nil {
-		return nil, 0, err
+		return nil, st, err
 	}
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, 0, errors.New(name + " is not a regular file")
+		return nil, st, errors.New(name + " is not a regular file")
 	}
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
-	return b, st.Size, err
+	return b, st, err
 }
 
 // viewRecord is date's record as viewed: the copy held in memory, else the file. A date with no
 // record is nil, like a date never metered. A record that exists and cannot be read is shown as
-// unreadable, never left out: the date was metered.
-func (m *meterStore) viewRecord(date, open string, held map[string]MeterViewDay) *MeterViewDay {
+// unreadable, never left out: the date was metered. A directory that cannot be opened fails the
+// view (errViewDir): whether the date has a record is not known.
+func (m *meterStore) viewRecord(date, open string, held map[string]MeterViewDay) (*MeterViewDay, error) {
 	if vd, ok := held[date]; ok {
-		return &vd
+		return &vd, nil
 	}
 	d, err := meterViewRead(m, date)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return &MeterViewDay{Date: date, Unreadable: true, Defs: []MeterViewDef{}}
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, nil
+	case errors.Is(err, errViewDir):
+		return nil, err
+	case err != nil:
+		return &MeterViewDay{Date: date, Unreadable: true, Defs: []MeterViewDef{}}, nil
 	}
 	vd := d.viewDay(date < open)
-	return &vd
+	return &vd, nil
 }
 
 // view is the member's overview: every date the counter holds a record for, newest first.
@@ -259,7 +271,11 @@ func (m *meterStore) view(ctx context.Context) (MeterView, error) {
 			return MeterView{}, err
 		}
 		seen[date] = true
-		if vd := m.viewRecord(date, open, held); vd != nil {
+		vd, err := m.viewRecord(date, open, held)
+		if err != nil {
+			return MeterView{}, err
+		}
+		if vd != nil {
 			v.Days = append(v.Days, *vd)
 		}
 	}
@@ -286,18 +302,15 @@ func (m *meterStore) viewDate(ctx context.Context, date string, limit, before in
 		return MeterViewDate{}, errMeterOff
 	}
 	v := MeterViewDate{Date: date, Open: open, TimeZone: tz, Breakdown: []MeterViewGroup{}, Rows: []meterLogRow{}}
-	v.Day = m.viewRecord(date, open, held)
-	b, size, err := readRegularAt(m.logDir, date+".jsonl", meterLogMaxBytes)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if v.Day, err = m.viewRecord(date, open, held); err != nil {
+		return MeterViewDate{}, err
+	}
+	b, size, err := m.readLogForView(date)
+	if err != nil {
 		return MeterViewDate{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return MeterViewDate{}, err
-	}
-	// Read before the committed size is: a row appended meanwhile is either cut here or was
-	// written for good before the size was published.
-	if c, ok := m.logCommittedSize(date); ok && c < int64(len(b)) {
-		b = b[:c]
 	}
 	if size > meterLogMaxBytes || int64(len(b)) > meterLogMaxBytes {
 		v.LogIncomplete = true
@@ -305,6 +318,43 @@ func (m *meterStore) viewDate(ctx context.Context, date string, limit, before in
 	}
 	scanLog(&v, b, date, limit, before)
 	return v, nil
+}
+
+// viewReadLog reads a log file for the view; a test holds it around the read.
+var viewReadLog = readRegularAt
+
+// meterViewLogTries bounds the reads of one log that appends keep overtaking.
+const meterViewLogTries = 3
+
+// readLogForView reads date's log up to what is written for good, and its size as opened. The
+// state this run published for the file (logCommit) is taken before the read and again after it:
+//   - the same file, and an append in flight or a line not taken back (cut), or any change during
+//     the read: only the bytes before the size taken first are rows for good, and they are kept;
+//   - unchanged and naming another file or none: no append of this run touched the file read, and
+//     it is read whole (a file put in place of the day's log, or one the member wrote to);
+//   - changed and naming another file or none: an append may have begun on the file read, so it is
+//     read again, meterViewLogTries times at most, then the view is busy.
+func (m *meterStore) readLogForView(date string) ([]byte, int64, error) {
+	for range meterViewLogTries {
+		c1, ok1 := m.logCommitOf(date)
+		b, st, err := viewReadLog(m.logDir, date+".jsonl", meterLogMaxBytes)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, 0, nil
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+		c2, ok2 := m.logCommitOf(date)
+		same := ok1 && c1.dev == uint64(st.Dev) && c1.ino == st.Ino
+		changed := ok1 != ok2 || c1 != c2
+		if same && (c1.cut || changed) {
+			return b[:min(int64(len(b)), c1.size)], st.Size, nil
+		}
+		if !changed {
+			return b, st.Size, nil
+		}
+	}
+	return nil, 0, errMeterViewBusy
 }
 
 // scanLog reads the complete lines of a date's log into v in one pass, holding no line and no row
@@ -482,6 +532,6 @@ func writeViewErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, errMeterViewBusy), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "busy", err.Error())
 	default:
-		httpx.WriteErr(w, http.StatusInternalServerError, "log_unreadable", "the detail log could not be read")
+		httpx.WriteErr(w, http.StatusInternalServerError, "unreadable", "the MCP call records could not be read")
 	}
 }

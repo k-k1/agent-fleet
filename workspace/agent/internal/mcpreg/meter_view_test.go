@@ -471,3 +471,192 @@ func TestHandleMeterViewIsBusyWhileEverySlotReads(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }
+
+// holdLogFileClose makes the next close of a log file wait for release, after its line is written,
+// and then fail; later closes are untouched. written is closed once the line is in the file.
+func holdLogFileClose(t *testing.T) (written, release chan struct{}) {
+	t.Helper()
+	written, release = make(chan struct{}), make(chan struct{})
+	old := logFileClose
+	var once bool
+	logFileClose = func(f *os.File) error {
+		if once {
+			return old(f)
+		}
+		once = true
+		close(written)
+		<-release
+		f.Close()
+		return errors.New("write-back failed")
+	}
+	t.Cleanup(func() { logFileClose = old })
+	return written, release
+}
+
+// A view that read a line still in flight never shows it, even when that line is then taken back
+// and another append of the same date succeeds before the view goes on.
+func TestMeterViewDateHidesALineTakenBackWhileItReads(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	date := "2027-01-10"
+	written, releaseClose := holdLogFileClose(t)
+	aDone := make(chan struct{})
+	go func() {
+		m.logCall(logRowAt(date, "d1", "aaaa", "", "", outcomeOK, 0))
+		close(aDone)
+	}()
+	<-written
+
+	read, resume := make(chan struct{}), make(chan struct{})
+	old := viewReadLog
+	viewReadLog = func(dir, name string, max int64) ([]byte, unix.Stat_t, error) {
+		b, st, err := old(dir, name, max)
+		close(read)
+		<-resume
+		return b, st, err
+	}
+	t.Cleanup(func() { viewReadLog = old })
+	got := make(chan MeterViewDate, 1)
+	go func() {
+		v, _ := m.viewDate(context.Background(), date, 10, -1)
+		got <- v
+	}()
+	<-read
+	close(releaseClose) // A fails and is taken back
+	<-aDone
+	m.logCall(logRowAt(date, "d1", "bbbbbbbb", "", "", outcomeOK, 1)) // B succeeds, longer than A
+	close(resume)
+	if v := <-got; len(v.Rows) != 0 || len(v.Breakdown) != 0 {
+		t.Fatalf("a line taken back is shown: %+v", v.Rows)
+	}
+	viewReadLog = old
+	if v, _ := m.viewDate(context.Background(), date, 10, -1); len(v.Rows) != 1 || v.Rows[0].Tool != "bbbbbbbb" {
+		t.Fatalf("%+v", v.Rows)
+	}
+}
+
+// An append that begins while a view reads a file this run had not written yet makes the view
+// read again, and the line in flight is not shown.
+func TestMeterViewDateReadsAgainWhenAnAppendBegins(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	date := "2027-01-10"
+	m.logCall(logRowAt(date, "d1", "kept", "", "", outcomeOK, 0))
+	m.stop()
+	m = startMeter() // this run has published nothing for the date
+
+	written, releaseClose := holdLogFileClose(t)
+	aDone := make(chan struct{})
+	old := viewReadLog
+	reads := 0
+	viewReadLog = func(dir, name string, max int64) ([]byte, unix.Stat_t, error) {
+		if reads++; reads == 1 {
+			go func() {
+				m.logCall(logRowAt(date, "d1", "lost", "", "", outcomeOK, 1))
+				close(aDone)
+			}()
+			<-written
+		}
+		return old(dir, name, max)
+	}
+	t.Cleanup(func() { viewReadLog = old })
+	v, err := m.viewDate(context.Background(), date, 10, -1)
+	if err != nil || reads != 2 || len(v.Rows) != 1 || v.Rows[0].Tool != "kept" {
+		t.Fatalf("%d reads, %+v %v", reads, v.Rows, err)
+	}
+	close(releaseClose)
+	<-aDone
+}
+
+// A day's log put in place of the one this run appends to is read whole, even while an append to
+// the old file is in flight: what this run published applies to its own file only.
+func TestMeterViewDateReadsAReplacedLogWhole(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	date := "2027-01-10"
+	m.logCall(logRowAt(date, "d1", "x", "", "", outcomeOK, 0))
+	written, releaseClose := holdLogFileClose(t)
+	aDone := make(chan struct{})
+	go func() {
+		m.logCall(logRowAt(date, "d1", "in-flight", "", "", outcomeOK, 1))
+		close(aDone)
+	}()
+	<-written
+	defer func() { close(releaseClose); <-aDone }()
+	var restored []byte
+	for i := range 4 {
+		b, _ := json.Marshal(logRowAt(date, "d1", "restored", "", "", outcomeOK, i))
+		restored = append(append(restored, b...), '\n')
+	}
+	tmp := filepath.Join(meterLogDir(), "restore.tmp")
+	os.WriteFile(tmp, restored, 0o600)
+	if err := os.Rename(tmp, filepath.Join(meterLogDir(), date+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	v, err := m.viewDate(context.Background(), date, 10, -1)
+	if err != nil || len(v.Rows) != 4 || v.Rows[0].Tool != "restored" || v.LogIncomplete {
+		t.Fatalf("%+v %v", v.Rows, err)
+	}
+}
+
+// A counter directory that cannot be opened fails the view: no date is shown as unreadable when
+// whether it was metered is not known.
+func TestMeterViewFailsWhenTheDirectoryCannotBeOpened(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := openMeter()
+	t.Cleanup(func() { closeMeter(m) })
+	m.settle(reserve(t, m, "u1", OriginUser), true, false)
+	tickTo(m, clock, at("2027-01-11", "12:00"))
+	if err := os.Rename(meterDir(), meterDir()+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(meterDir(), []byte("not a directory"), 0o600)
+	if _, err := m.view(context.Background()); !errors.Is(err, errViewDir) {
+		t.Fatalf("the view: %v", err)
+	}
+	if _, err := m.viewDate(context.Background(), "2027-01-10", 10, -1); !errors.Is(err, errViewDir) {
+		t.Fatalf("a date: %v", err)
+	}
+	w := httptest.NewRecorder()
+	HandleMeterView(w, httptest.NewRequest(http.MethodGet, "/usage/mcp-calls", nil))
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("%d %s", w.Code, w.Body)
+	}
+	// The open date is held in memory and still answers.
+	if _, err := m.viewDate(context.Background(), "2027-01-11", 10, -1); err != nil {
+		t.Fatalf("the open date: %v", err)
+	}
+}
+
+// A view that began after rows were written for good, and read a line an append began meanwhile,
+// keeps only what was written for good when it began.
+func TestMeterViewDateKeepsWhatWasWrittenWhenItBegan(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	date := "2027-01-10"
+	m.logCall(logRowAt(date, "d1", "kept", "", "", outcomeOK, 0))
+	written, releaseClose := holdLogFileClose(t)
+	aDone := make(chan struct{})
+	old := viewReadLog
+	reads := 0
+	viewReadLog = func(dir, name string, max int64) ([]byte, unix.Stat_t, error) {
+		if reads++; reads > 1 {
+			return old(dir, name, max)
+		}
+		go func() {
+			m.logCall(logRowAt(date, "d1", "aaaa", "", "", outcomeOK, 1))
+			close(aDone)
+		}()
+		<-written
+		b, st, err := old(dir, name, max)
+		close(releaseClose) // A fails and is taken back
+		<-aDone
+		m.logCall(logRowAt(date, "d1", "bbbbbbbb", "", "", outcomeOK, 2))
+		return b, st, err
+	}
+	t.Cleanup(func() { viewReadLog = old })
+	v, err := m.viewDate(context.Background(), date, 10, -1)
+	if err != nil || len(v.Rows) != 1 || v.Rows[0].Tool != "kept" {
+		t.Fatalf("%+v %v", v.Rows, err)
+	}
+}
