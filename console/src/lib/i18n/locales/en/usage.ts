@@ -159,6 +159,7 @@ export const usage: Record<keyof typeof jaUsage, string> = {
   "usage.mcp_calls.intro_tenant": "Tool calls each member's workspace sent to the MCP servers this tenant distributes, as the Control Plane collected them from each Agent. A member with nothing collected in this period is not listed. Counts, not money.",
   "usage.mcp_calls.legend": "Sent includes assumed calls (calls sent without a confirmed answer count as sent). A day marked not collected is not zero calls: the Control Plane never received that day's numbers. A partial day may count fewer calls than were made.",
   "usage.mcp_calls.range_days": "Last {n} days",
+  "usage.mcp_calls.shown_range": "{from} to {to} (metering dates)",
   "usage.mcp_calls.load_error": "Could not load the MCP call counts.",
   "usage.mcp_calls.empty_me": "Nothing has been collected for you in this period yet: either you have not used the MCP servers your tenant distributes, or your workspace was stopped and could not be asked.",
   "usage.mcp_calls.empty_tenant": "No MCP call counts have been collected in this period yet.",

@@ -158,6 +158,7 @@ export const usage = {
   "usage.mcp_calls.intro_tenant": "各メンバーのワークスペースがテナント配布の MCP サーバーへ送ったツール呼び出しの数です（Control Plane が各 Agent から集めたもの）。この期間に一度も集まっていないメンバーは表示されません。金額ではなく回数です。",
   "usage.mcp_calls.legend": "「送信」は推定分を含みます（応答を確かめられないまま送った呼び出しは送ったものとして数えます）。「未収集」の日は 0 回ではなく、Control Plane がその日の数を受け取っていないという意味です。「一部欠け」の日は数が実際より少ないことがあります。",
   "usage.mcp_calls.range_days": "直近 {n} 日",
+  "usage.mcp_calls.shown_range": "{from} 〜 {to}（計測日）",
   "usage.mcp_calls.load_error": "MCP 呼び出し数を読み込めませんでした。",
   "usage.mcp_calls.empty_me": "この期間に集まったあなたの MCP 呼び出し数はまだありません。テナント配布の MCP サーバーを使っていないか、ワークスペースが止まっていて集められていません。",
   "usage.mcp_calls.empty_tenant": "この期間に集まった MCP 呼び出し数はまだありません。",

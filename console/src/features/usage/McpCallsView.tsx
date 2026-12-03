@@ -78,6 +78,11 @@ export function McpCallsView({ endpoint, roll }: { endpoint: string; roll?: bool
           ))}
         </select>
       </label>
+      {/* The range drawn is worked out from what was collected (the metering zone is not known
+          here), so it is named rather than left to "last N days". */}
+      {resp && days.length > 0 && (
+        <span className="muted mcp-calls-shown"> {tr("usage.mcp_calls.shown_range", { from: days[days.length - 1], to: days[0] })}</span>
+      )}
       {body}
       {resp?.servers.some((s) => s.google) && <GoogleBillingNote />}
     </section>

@@ -3,8 +3,10 @@ package mcpcalls
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -108,6 +110,8 @@ func TestIsGoogle(t *testing.T) {
 type pullStore struct {
 	since, run string
 	stored     []store.MCPCallCount
+	listErr    error
+	folded     []store.MCPCallCount
 }
 
 func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, error) {
@@ -117,6 +121,9 @@ func (p *pullStore) ListMCPServers(context.Context, string) ([]store.MCPServerRo
 	return []store.MCPServerRow{{ID: "a"}}, nil
 }
 func (p *pullStore) ListMCPCalls(_ context.Context, _, _, from, to string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
+	if p.listErr != nil {
+		return nil, nil, p.listErr
+	}
 	var out []store.MCPCallCount
 	for _, c := range p.stored {
 		if c.Day >= from && c.Day <= to {
@@ -125,7 +132,8 @@ func (p *pullStore) ListMCPCalls(_ context.Context, _, _, from, to string) ([]st
 	}
 	return nil, out, nil
 }
-func (p *pullStore) FoldMCPCalls(_ context.Context, _, _ string, _ []store.MCPCallDay, _ []store.MCPCallCount, fromSince, fromRun, since, run string) error {
+func (p *pullStore) FoldMCPCalls(_ context.Context, _, _ string, _ []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error {
+	p.folded = append(p.folded, counts...)
 	if p.since == fromSince && p.run == fromRun {
 		p.since, p.run = since, run
 	}
@@ -136,12 +144,15 @@ func (p *pullStore) FoldMCPCalls(_ context.Context, _, _ string, _ []store.MCPCa
 // so a stored date between an old cursor and the window's start is not the Agent's to judge.
 func TestPullComparesOnlyWhatTheAgentReported(t *testing.T) {
 	day := func(n int) string { return time.Now().UTC().AddDate(0, 0, -n).Format(dayFmt) }
+	var mu sync.Mutex
 	var got []Collected
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
 			var c Collected
 			_ = json.NewDecoder(r.Body).Decode(&c)
+			mu.Lock()
 			got = append(got, c)
+			mu.Unlock()
 			return
 		}
 		_, _ = w.Write([]byte(`{"run":"r1","open":"` + day(0) + `","cursor":"` + day(0) + `","days":[]}`))
@@ -154,10 +165,33 @@ func TestPullComparesOnlyWhatTheAgentReported(t *testing.T) {
 	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err != nil {
 		t.Fatal(err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if len(got) != 1 || len(got[0].Days) != 1 || got[0].Days[0].Date != day(10) {
 		t.Fatalf("handed back %+v", got)
 	}
 	if st.since != day(0) {
 		t.Fatalf("the cursor moves once the hand-back is taken: %q", st.since)
+	}
+}
+
+// A failed read of the stored totals does not cost the report: its totals are stored, the cursor
+// stays, and the pull reports the failure so the next one compares again.
+func TestPullStoresTheReportWhenTheComparisonCannotBeRead(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[{"id":"a","sent":3}]}]}`))
+	}))
+	defer agent.Close()
+	st := &pullStore{since: "2026-01-01", run: "r1", listErr: errors.New("database is locked")}
+	err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t")
+	if err == nil {
+		t.Fatal("the failed read is reported")
+	}
+	if len(st.folded) != 1 || st.folded[0].Sent != 3 {
+		t.Fatalf("the report's totals are stored: %+v", st.folded)
+	}
+	if st.since != "2026-01-01" || st.run != "r1" {
+		t.Fatalf("the cursor stays: %q %q", st.since, st.run)
 	}
 }

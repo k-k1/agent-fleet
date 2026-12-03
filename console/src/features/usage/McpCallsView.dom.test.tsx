@@ -65,6 +65,8 @@ describe("MyMcpCallsView", () => {
     expect(api.mock.calls[0][0]).toMatch(/^api\/usage\/me\/mcp-calls\?from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}$/);
     const rows = [...h.querySelectorAll("tbody tr")];
     expect(rows).toHaveLength(30);
+    // the range drawn is named, since it is worked out from what was collected
+    expect(h.querySelector(".mcp-calls-shown")!.textContent).toContain(`${daysAgo(29)} to ${today} (metering dates)`);
     const cells = (r: Element) => [...r.querySelectorAll("td")].map((t) => t.textContent);
     expect(cells(rows[0])).toEqual([today, "No calls", "0", "0", "0", "Open", "Partial"]);
     expect(cells(rows[1])).toEqual([daysAgo(1), "Gmail", "7", "2", "0", "Closed", "Complete"]);

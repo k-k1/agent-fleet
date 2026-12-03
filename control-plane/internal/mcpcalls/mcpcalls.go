@@ -302,7 +302,12 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	// before the report was folded in.
 	_, stored, err := st.ListMCPCalls(ctx, tenantID, membershipID, lo, rep.Open)
 	if err != nil {
-		return err
+		// The report is still stored (it may be the last one before a stop); the cursor stays,
+		// so the next pull compares the same dates.
+		if ferr := st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, since, run); ferr != nil {
+			return errors.Join(err, ferr)
+		}
+		return fmt.Errorf("read the stored totals: %w", err)
 	}
 	c := collectedAbove(rep, from, stored)
 	if len(c.Days) == 0 {
