@@ -29,6 +29,10 @@ func (f *foldStore) ListMCPCalls(context.Context, string, string, string, string
 	return nil, nil, nil
 }
 func (f *foldStore) FoldMCPCalls(_ context.Context, _, _ string, days []store.MCPCallDay, counts []store.MCPCallCount, _, _, _, _ string) error {
+	// The cursor-only fold after the totals carries none.
+	if days == nil && counts == nil {
+		return nil
+	}
 	f.days, f.counts = days, counts
 	return nil
 }
@@ -194,4 +198,45 @@ func TestPullStoresTheReportWhenTheComparisonCannotBeRead(t *testing.T) {
 	if st.since != "2026-01-01" || st.run != "r1" {
 		t.Fatalf("the cursor stays: %q %q", st.since, st.run)
 	}
+}
+
+// A comparison read that runs past the pull's deadline does not cost the report either: its
+// totals were stored before the read, and the cursor has not moved.
+func TestPullStoresTheReportBeforeASlowComparison(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[{"id":"a","sent":3}]}]}`))
+	}))
+	defer agent.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st := &slowListStore{pullStore: pullStore{since: "2026-01-01", run: "r1"}, cancel: cancel}
+	if err := Pull(ctx, st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err == nil {
+		t.Fatal("the deadline is reported")
+	}
+	if len(st.folded) != 1 || st.folded[0].Sent != 3 {
+		t.Fatalf("the report's totals are stored: %+v", st.folded)
+	}
+	if st.since != "2026-01-01" || st.run != "r1" {
+		t.Fatalf("the cursor stays: %q %q", st.since, st.run)
+	}
+}
+
+// slowListStore is a pullStore whose comparison read lasts until the pull's context ends.
+type slowListStore struct {
+	pullStore
+	cancel context.CancelFunc
+}
+
+func (s *slowListStore) ListMCPCalls(ctx context.Context, _, _, _, _ string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
+	s.cancel()
+	<-ctx.Done()
+	return nil, nil, ctx.Err()
+}
+
+func (s *slowListStore) FoldMCPCalls(ctx context.Context, m, tn string, days []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.pullStore.FoldMCPCalls(ctx, m, tn, days, counts, fromSince, fromRun, since, run)
 }

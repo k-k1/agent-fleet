@@ -298,29 +298,24 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	for _, d := range rep.Days {
 		lo = min(lo, d.Date)
 	}
-	// Read before the fold: a stored total is above the report exactly when it was above it
-	// before the report was folded in.
-	_, stored, err := st.ListMCPCalls(ctx, tenantID, membershipID, lo, rep.Open)
-	if err != nil {
-		// The report is still stored (it may be the last one before a stop); the cursor stays,
-		// so the next pull compares the same dates.
-		if ferr := st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, since, run); ferr != nil {
-			return errors.Join(err, ferr)
-		}
-		return fmt.Errorf("read the stored totals: %w", err)
-	}
-	c := collectedAbove(rep, from, stored)
-	if len(c.Days) == 0 {
-		return st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, rep.Cursor, rep.Run)
-	}
-	// Something to hand back: the totals are stored now, but the cursor moves only once the Agent
-	// took them. A failed hand-back leaves the next pull asking from the same place, so the
-	// dates before the new cursor are compared and sent again rather than never.
+	// The report's totals are stored first, with the cursor left where it was, so nothing after
+	// this (a slow read, a hand-back the Agent never answers, the pull's deadline before a stop)
+	// can cost them. Stored totals keep the higher value, so one is still above the report after
+	// the fold exactly when it was before.
 	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, since, run); err != nil {
 		return err
 	}
-	if err := a.SendCollected(ctx, c); err != nil {
-		return fmt.Errorf("agent /workspace/mcp-calls/collected: %w", err)
+	_, stored, err := st.ListMCPCalls(ctx, tenantID, membershipID, lo, rep.Open)
+	if err != nil {
+		return fmt.Errorf("read the stored totals: %w", err)
+	}
+	// The cursor moves only once the Agent took what is above its report: a failed hand-back
+	// leaves the next pull asking from the same place, so the dates before the new cursor are
+	// compared and sent again rather than never.
+	if c := collectedAbove(rep, from, stored); len(c.Days) > 0 {
+		if err := a.SendCollected(ctx, c); err != nil {
+			return fmt.Errorf("agent /workspace/mcp-calls/collected: %w", err)
+		}
 	}
 	return st.FoldMCPCalls(ctx, membershipID, tenantID, nil, nil, since, run, rep.Cursor, rep.Run)
 }
