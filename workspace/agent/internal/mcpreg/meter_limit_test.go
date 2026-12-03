@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -399,7 +401,7 @@ func TestTenantLimitChangeIsAdoptedWithoutAConfigChange(t *testing.T) {
 	d := limitDef("g", 0)
 	d.Name = "gmail"
 	kept, _ := acceptTenant([]ServerDef{d})
-	if _, err := saveTenantCache(kept, 1); err != nil {
+	if _, err := saveTenantCache(kept, 1, false); err != nil {
 		t.Fatal(err)
 	}
 	d.DailyCallLimit = 7
@@ -407,7 +409,7 @@ func TestTenantLimitChangeIsAdoptedWithoutAConfigChange(t *testing.T) {
 	if dropped != 0 {
 		t.Fatal("a limited OAuth definition was dropped")
 	}
-	changed, err := saveTenantCache(kept, 2)
+	changed, err := saveTenantCache(kept, 2, false)
 	if err != nil || changed {
 		t.Fatalf("a limit alone must not re-materialize the CLI configurations: changed=%v err=%v", changed, err)
 	}
@@ -732,6 +734,55 @@ func TestMeterLimitHonoursTheRelaysLimitWhileTheCacheCannotBeRead(t *testing.T) 
 	}
 }
 
+// heldTenantCP stands in for the CP: the first request's answer is held until release, the
+// others answer at once. Each answer is the next of answers, the last repeating.
+func heldTenantCP(t *testing.T, answers ...map[string]any) (firstIn <-chan struct{}, release func()) {
+	t.Helper()
+	var calls atomic.Int32
+	in, held := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(held) }) }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := int(calls.Add(1))
+		if n == 1 {
+			close(in)
+			select {
+			case <-held:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answers[min(n, len(answers))-1])
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(release) // runs before srv.Close, which waits for the held handler
+	t.Setenv("AF_CP_BASE_URL", srv.URL)
+	t.Setenv("AF_MCP_TOKEN", "tok")
+	return in, release
+}
+
+// startHeldFetch starts the fetch whose answer heldTenantCP holds and waits until the CP has it.
+func startHeldFetch(t *testing.T, firstIn <-chan struct{}) <-chan fetchOutcome {
+	t.Helper()
+	out := make(chan fetchOutcome, 1)
+	go func() {
+		res, err := FetchTenant()
+		out <- fetchOutcome{res, err}
+	}()
+	select {
+	case <-firstIn:
+	case o := <-out:
+		t.Fatalf("the first fetch ended before the CP answered: %v", o.err)
+	}
+	return out
+}
+
+type fetchOutcome struct {
+	res TenantFetchResult
+	err error
+}
+
 func TestFetchTenantNeverWritesAnOlderAnswerOverANewerOne(t *testing.T) {
 	withTempCLIHomes(t)
 	resetLimitsRead(t)
@@ -739,47 +790,75 @@ func TestFetchTenantNeverWritesAnOlderAnswerOverANewerOne(t *testing.T) {
 	limited.Name = "gmail"
 	unlimited := limited
 	unlimited.DailyCallLimit = 0
-	var calls atomic.Int32
-	firstIn, releaseFirst := make(chan struct{}), make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := map[string]any{"servers": []ServerDef{limited}}
-		if calls.Add(1) == 1 {
-			// The older answer: read before the limit was set, delivered last.
-			body = map[string]any{"servers": []ServerDef{unlimited}, "watchSources": true}
-			close(firstIn)
-			<-releaseFirst
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(body)
-	}))
-	t.Cleanup(srv.Close)
-	t.Setenv("AF_CP_BASE_URL", srv.URL)
-	t.Setenv("AF_MCP_TOKEN", "tok")
-	firstErr := make(chan error, 1)
-	go func() {
-		_, err := FetchTenant()
-		firstErr <- err
-	}()
-	select {
-	case <-firstIn:
-	case err := <-firstErr:
-		t.Fatalf("the first fetch ended before the CP answered: %v", err)
-	}
+	stdio := ServerDef{ID: "bad", Name: "bad", Transport: TransportStdio, Command: "/bin/sh"}
+	firstIn, release := heldTenantCP(t,
+		// The older answer, read before the limit was set: one definition refused here.
+		map[string]any{"servers": []ServerDef{unlimited, stdio}, "watchSources": true},
+		map[string]any{"servers": []ServerDef{limited}})
+	first := startHeldFetch(t, firstIn)
 	// The later fetch is not held behind the first one's request.
-	if _, err := FetchTenant(); err != nil {
+	newer, err := FetchTenant()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got := currentLimits(); got == nil || got.limits["g"] != 1 {
 		t.Fatalf("the later fetch's answer is written: %+v", got)
 	}
-	close(releaseFirst)
-	if err := <-firstErr; err != nil {
-		t.Fatal(err)
+	release()
+	o := <-first
+	if o.err != nil {
+		t.Fatal(o.err)
 	}
 	if got := currentLimits(); got == nil || got.limits["g"] != 1 {
 		t.Fatalf("the older answer must not replace the newer one: %+v", got)
 	}
 	if WatchSourcesAllowed() {
 		t.Fatal("the older answer's switch must not be written either")
+	}
+	// It reports the answer in force, and nothing for its caller to do again.
+	if o.res.Dropped != 0 || o.res.Servers != 1 || o.res.FetchedAt != newer.FetchedAt || o.res.Changed || o.res.EndedOAuth != nil {
+		t.Fatalf("the older fetch reported its own answer: %+v", o.res)
+	}
+}
+
+func TestFetchTenantWritesTheSetAndTheSwitchTogether(t *testing.T) {
+	withTempCLIHomes(t)
+	resetLimitsRead(t)
+	d := limitDef("g", 0)
+	d.Name = "gmail"
+	kept, _ := acceptTenant([]ServerDef{d})
+	if _, err := saveTenantCache(kept, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	d.DailyCallLimit = 1
+	_, release := heldTenantCP(t, map[string]any{"servers": []ServerDef{d}, "watchSources": true})
+	release() // no answer is held here
+	dir := filepath.Dir(tenantCachePath())
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if _, err := FetchTenant(); err == nil {
+		t.Fatal("a cache that cannot be written must fail the fetch")
+	}
+	if got := currentLimits(); got == nil || got.limits["g"] != 0 || WatchSourcesAllowed() {
+		t.Fatalf("a failed write leaves the whole previous cache: limits=%+v switch=%v", got, WatchSourcesAllowed())
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FetchTenant(); err != nil {
+		t.Fatal(err)
+	}
+	if got := currentLimits(); got == nil || got.limits["g"] != 1 || !WatchSourcesAllowed() {
+		t.Fatalf("the set and the switch arrive together: limits=%+v switch=%v", got, WatchSourcesAllowed())
+	}
+	// The switch alone moving is a write whose failure is reported, not a stamp.
+	kept, _ = acceptTenant([]ServerDef{d})
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveTenantCache(kept, 3, false); err == nil {
+		t.Fatal("a switch that could not be written was reported as written")
 	}
 }
