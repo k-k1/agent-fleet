@@ -120,6 +120,9 @@ func (u *usageSampler) sample(ctx context.Context) {
 	// The usage history pulls after the accounting for the same reason as the disks: slow Agents
 	// delay nothing that matters to the next tick. Registered after recordDisks's defer, so it runs
 	// first (defers run last-in first-out): history is accounting, the disk gauge is cosmetic.
+	// MCP call totals are accounting too, after the usage history and before the disk gauge.
+	var mcpCalls []mcpCallJob
+	defer func() { u.pullMCPCallJobs(ctx, mcpCalls) }()
 	var pulls []usagePullJob
 	defer func() { u.pullUsageJobs(ctx, pulls) }()
 	found := map[string]bool{}
@@ -151,6 +154,7 @@ func (u *usageSampler) sample(ctx context.Context) {
 			if state != "running" {
 				continue
 			}
+			mcpCalls = append(mcpCalls, mcpCallJob{ws: ws, rt: rt})
 			if key := endpointKey(rt.Endpoint()); key != "" {
 				if flagged {
 					silent = append(silent, silentCandidate{rt: rt, ws: ws, key: key})
@@ -368,6 +372,7 @@ func (u *usageSampler) prune(ctx context.Context, now time.Time) {
 	// the rows of an engine nobody runs any more.
 	u.pruneUsageHistory(ctx, now)
 	u.pruneLimitHistory(ctx, now)
+	u.pruneMCPCalls(ctx, now)
 	if err := u.mgr.store.PruneEngineHourly(ctx, cutoff); err != nil {
 		log.Printf("showback: prune hourly engine occupancy: %v", err)
 	}

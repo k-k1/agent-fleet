@@ -37,6 +37,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitlabels"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/memberorigin"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mempressure"
@@ -59,6 +60,9 @@ func buildMux() *http.ServeMux {
 	// The mem-pressure series' one-minute windows after a cursor, for the CP's per-member usage
 	// history (ADR 0139 decision 3). CP-only, like the two above.
 	mux.HandleFunc("GET /workspace/usage-windows", mempressure.HandleWindows)
+	// Tenant definitions' MCP tool-call totals per date, for the CP's collection (ADR 0149
+	// decision 4). CP-only, like the three above.
+	mux.HandleFunc("GET /workspace/mcp-calls", mcpreg.HandleMeterReport)
 	mux.HandleFunc("GET /sessions", sessionx.HandleListSessions)
 	mux.HandleFunc("GET /sessions/catalog", sessionx.HandleSessionCatalog)
 	// Fleet session graph (ADR 0096 decision 7): lanes = sessions, x = time. CP allowlist

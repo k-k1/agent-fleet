@@ -283,6 +283,8 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	// (docs/log/83). Same body as /api/usage/me/hourly, keyed by membership.
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/members/{key}/usage-hourly", adm.memberUsageHourly)
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/members/{key}/usage-history", adm.memberUsageHistory)
+	// Tenant definitions' MCP tool-call totals by member, day and definition (ADR 0149 decision 4).
+	mux.HandleFunc("GET /api/admin/tenants/{slug}/mcp-calls", adm.adminMCPCalls)
 	// One member's monthly running hours for the member-detail view (issue #3609).
 	mux.HandleFunc("GET /api/admin/tenants/{slug}/members/{key}/usage-monthly", adm.memberUsageMonthly)
 	// The third and last cleanup step (docs/log/61 §61.18): only a row already offboarded
