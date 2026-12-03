@@ -675,9 +675,12 @@ var relayHopHeaders = map[string]bool{
 
 // relayRequestDrop are the request headers that must not reach the server: the CLI's own
 // credentials, the relay key, and forwarding metadata that would tell the server about the relay.
+// Expect is the CLI's question to the relay, which has read the whole body already. Passed on, it
+// lets the server refuse before the body is sent, and the call counter sees a request it cannot
+// tell from one sent whole (ADR 0149 decision 2).
 var relayRequestDrop = map[string]bool{
 	"Authorization": true, "Cookie": true, "Host": true, "Content-Length": true,
-	"Origin": true, "Referer": true, "Forwarded": true,
+	"Origin": true, "Referer": true, "Forwarded": true, "Expect": true,
 }
 
 func relayDropRequestHeader(name string) bool {
