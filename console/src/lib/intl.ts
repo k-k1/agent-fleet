@@ -90,14 +90,15 @@ export function effectiveTimeZone(): string {
 }
 
 const rtfCache = new Map<string, Intl.RelativeTimeFormat>();
-function rtf(): Intl.RelativeTimeFormat {
+function rtf(style: Intl.RelativeTimeFormatStyle): Intl.RelativeTimeFormat {
   const loc = getLocale();
-  let f = rtfCache.get(loc);
+  const key = `${loc}:${style}`;
+  let f = rtfCache.get(key);
   if (!f) {
     // numeric:"always" avoids word substitutions like "yesterday"/"tomorrow" and keeps the
     // "N days ago" shape the hand-written version had.
-    f = new Intl.RelativeTimeFormat(loc, { numeric: "always" });
-    rtfCache.set(loc, f);
+    f = new Intl.RelativeTimeFormat(loc, { numeric: "always", style });
+    rtfCache.set(key, f);
   }
   return f;
 }
@@ -148,14 +149,18 @@ const REL_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
 // relTime — relative time, past or future. Under 60 seconds renders common.just_now; beyond that
 // it walks the Intl.RelativeTimeFormat ladder (year down to minute). A negative difference is the
 // past. Invalid values, null and "" all return "".
-export function relTime(when: string | number | Date | null | undefined, now: number = Date.now()): string {
+export function relTime(
+  when: string | number | Date | null | undefined,
+  now: number = Date.now(),
+  style: Intl.RelativeTimeFormatStyle = "long",
+): string {
   if (when == null || when === "") return "";
   const ms = toMs(when);
   if (isNaN(ms)) return "";
   const diffSec = Math.round((ms - now) / 1000);
   if (Math.abs(diffSec) < 60) return t("common.just_now");
   for (const [unit, secs] of REL_UNITS) {
-    if (Math.abs(diffSec) >= secs) return rtf().format(Math.round(diffSec / secs), unit);
+    if (Math.abs(diffSec) >= secs) return rtf(style).format(Math.round(diffSec / secs), unit);
   }
   return t("common.just_now");
 }

@@ -14,7 +14,10 @@ import { useSessionsStore } from "../sessions/store.ts";
 import { useViewShown } from "../../lib/viewShown.ts";
 import { useSettingsUI } from "../settings/store.ts";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
-import { SessionRow } from "../sessions/SessionRow.tsx";
+import { TerminalCard, type TerminalMeta } from "./TerminalCard.tsx";
+import { relativeTerminalPath, shellRoot } from "./terminalPlace.ts";
+import { relTime } from "../../lib/intl.ts";
+import { useNow } from "../../lib/useNow.ts";
 import { useReposStore } from "../repos/store.ts";
 import { useRepoRailContext } from "../repos/useRepoRail.ts";
 import { terminalGroups, workingCopyLabel, worktreeTag } from "../../lib/project.ts";
@@ -83,6 +86,26 @@ export const TerminalsSection = memo(function TerminalsSection() {
   const hosts = names.owner === owner ? names.hosts : NO_HOSTS;
   const profiles = names.owner === owner ? names.profiles : NO_PROFILES;
 
+  const now = useNow(shown && all.length > 0 ? 1000 : null);
+  const places = new Map(groups.shells.flatMap((g) => g.sessions.map((s) => [s.name, g.place] as const)));
+  const meta = new Map(all.map((s) => {
+    const place = places.get(s.name);
+    const current = s.alive ? s.currentPath || "" : "";
+    const relative = place ? relativeTerminalPath(current, shellRoot(s, place, repos, spaces)) : undefined;
+    const path = relative === undefined ? current
+      : place?.kind === "home" ? relative ? `~/${relative}` : "~" : relative || ".";
+    return [s.name, {
+      command: s.alive ? s.currentCommand || "" : "",
+      path,
+      detail: s.kind === "ssm" ? ssmRowDetail(s) : "",
+      time: relTime(s.alive ? s.lastUsedAt : s.stoppedAt, now, "narrow"),
+    }] as const;
+  }));
+  const fields: (keyof TerminalMeta)[] = ["command", "path", "detail", "time"];
+  const hidden = new Set(all.length > 1 ? fields.filter((field) =>
+    all.every((s) => meta.get(s.name)?.[field] === meta.get(all[0].name)?.[field]
+      && (field !== "time" || s.alive === all[0].alive))) : []);
+
   // Reveal request from a count chip: scroll to the group and say which one it is. Read on mount
   // too, because the view mounts on the very request that shows it.
   const rootRef = useRef<HTMLDivElement>(null);
@@ -150,10 +173,10 @@ export const TerminalsSection = memo(function TerminalsSection() {
       </div>
     </div>
   );
-  const rowsOf = (list: typeof all, id: string, label: string, detailOf?: (s: (typeof all)[number]) => string) => (
+  const rowsOf = (list: typeof all, id: string, label: string) => (
     <ul id={id} className="sess-list proj-sub-list" role="group" aria-label={label}>
       {list.map((s) => (
-        <SessionRow
+        <TerminalCard
           key={s.name}
           s={s}
           selected={ctx.activeSession === s.name}
@@ -162,7 +185,9 @@ export const TerminalsSection = memo(function TerminalsSection() {
           running={ctx.running}
           actions={actions}
           level={2}
-          detail={detailOf?.(s)}
+          meta={meta.get(s.name)!}
+          hide={hidden}
+          now={now}
         />
       ))}
     </ul>
@@ -214,7 +239,7 @@ export const TerminalsSection = memo(function TerminalsSection() {
               return (
                 <li key={g.key} role="presentation" className="proj-node space-group">
                   {head(g.key, "vm", label, sub, id)}
-                  {rowsOf(g.sessions, id, label, ssmRowDetail)}
+                  {rowsOf(g.sessions, id, label)}
                 </li>
               );
             })}

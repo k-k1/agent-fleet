@@ -20,14 +20,16 @@ const api = vi.fn(async (url: string): Promise<unknown> => {
   if (url.startsWith("api/ssm/profiles")) return PROFILES;
   return {};
 });
+const create = vi.fn(async (..._args: unknown[]) => ({ error: "test refusal" }));
 const sessionDelete = vi.fn(async (..._a: unknown[]) => ({ ok: true, status: 200 }));
 
 vi.mock("../../core/api/client.ts", () => ({
-  apiJSON: async () => ({}),
+  apiJSON: (...args: unknown[]) => create(...args),
   api: (url: string) => api(url),
   raw: async () => ({ ok: true, status: 200 }),
   sessionDelete: (...a: unknown[]) => sessionDelete(...a),
   errText: () => "",
+  errDetail: () => "",
   sessionSetLock: async () => ({ ok: true }),
   sessionKeepAwake: async () => ({ ok: true }),
   sessionStopAfterTurn: async () => ({ ok: true }),
@@ -46,6 +48,8 @@ const { useTerminalReveal } = await import("./store.ts");
 const { ViewShownContext } = await import("../../lib/viewShown.ts");
 const { setSettings } = await import("../../lib/settings.ts");
 const { useSettingsUI } = await import("../settings/store.ts");
+
+const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
 
 let root: Root | null = null;
 let host: HTMLDivElement;
@@ -79,6 +83,8 @@ const subs = () => [...host.querySelectorAll(".term-group-sub")].map((e) => e.te
 beforeEach(() => {
   localStorage.clear();
   api.mockClear();
+  create.mockClear();
+  useWorkspaceStore.setState({ state: "running" });
   sessionDelete.mockClear();
   tenant = "";
   useSettingsUI.setState({ settingsOpen: false });
@@ -129,7 +135,7 @@ describe("Terminal view", () => {
     expect(subs()).toContain("i-aaa · 111122223333 · ap-northeast-1");
     // Two profiles on one machine are one group; the row says which one it is.
     expect(host.querySelectorAll("[data-term-group^='ssm:']").length).toBe(2);
-    const rows = [...host.querySelectorAll(".sess-l1")].map((e) => e.textContent ?? "");
+    const rows = [...host.querySelectorAll(".term-card-meta")].map((e) => e.textContent ?? "");
     expect(rows.some((t) => t.includes("ops"))).toBe(true);
     expect(rows.some((t) => t.includes("audit · AF-Shell"))).toBe(true);
     // No agent session in here.
@@ -301,5 +307,118 @@ describe("Terminal view", () => {
       await new Promise((r) => requestAnimationFrame(() => r(null)));
     });
     expect(useTerminalReveal.getState().key).toBeNull();
+  });
+});
+
+const rowFor = (name: string) => [...host.querySelectorAll<HTMLButtonElement>(".sess-btn")].find((e) => e.title.endsWith("ID: " + name))!;
+
+async function duplicate(name: string) {
+  await act(async () => {
+    rowFor(name).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  });
+  await flush();
+  const item = [...document.querySelectorAll<HTMLButtonElement>(".ui-menu-item")].find((e) => e.textContent?.trim() === "Duplicate");
+  expect(item).toBeDefined();
+  return item!;
+}
+
+describe("Terminal cards", () => {
+  it("uses member titles before OSC titles, and keeps the original name in the tooltip", async () => {
+    useSessionsStore.setState({ sessions: [
+      sess("user", { title: "My shell", titleSetBy: "user", termTitle: "OSC ignored" }),
+      sess("osc", { title: "Default shell", termTitle: "OSC title" }),
+      sess("fallback", { title: "Fallback shell" }),
+    ] });
+    await render();
+    expect(rowFor("user").textContent).toContain("My shell");
+    expect(rowFor("user").textContent).not.toContain("OSC ignored");
+    expect(rowFor("osc").textContent).toContain("OSC title");
+    expect(rowFor("osc").title).toContain("Default shell");
+    expect(rowFor("fallback").textContent).toContain("Fallback shell");
+  });
+
+  it("hides a uniform command but keeps varying paths and full tooltip metadata", async () => {
+    useSessionsStore.setState({ sessions: [
+      sess("one", { currentCommand: "bash", dir: "/home/dev", currentPath: "/home/dev" }),
+      sess("two", { currentCommand: "bash", dir: "/home/dev", currentPath: "/home/dev/src" }),
+    ] });
+    await render();
+    expect(rowFor("one").querySelector(".term-card-meta")?.textContent).toBe("~");
+    expect(rowFor("two").querySelector(".term-card-meta")?.textContent).toBe("~/src");
+    expect(rowFor("two").title).toContain("bash");
+    await act(async () => useSessionsStore.setState({ sessions: [
+      sess("one", { currentCommand: "bash" }),
+      sess("two", { currentCommand: "bash" }),
+    ] }));
+    expect(host.querySelectorAll(".term-card-meta")).toHaveLength(0);
+  });
+
+  it("ages out recent output while keeping the last-used time", async () => {
+    const now = Date.now();
+    useSessionsStore.setState({ sessions: [sess("live", {
+      lastUsedAt: new Date(now - 4 * 60000).toISOString(),
+      lastOutputAt: new Date(now).toISOString(),
+    })] });
+    await render();
+    expect(rowFor("live").querySelector(".term-card-activity")).not.toBeNull();
+    expect(rowFor("live").title).toContain("Last used 4 minutes ago");
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 11_000);
+    try {
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 1050)));
+      expect(rowFor("live").querySelector(".term-card-activity")).toBeNull();
+      expect(rowFor("live").title).toContain("Last used 4 minutes ago");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("uses stoppedAt for a stopped card and shows no live dot", async () => {
+    useSessionsStore.setState({ sessions: [
+      sess("down", { alive: false, stoppedAt: new Date(Date.now() - 5 * 60000).toISOString() }),
+    ] });
+    await render();
+    expect(rowFor("down").closest(".sess-row--stopped")).not.toBeNull();
+    expect(rowFor("down").querySelector(".term-card-time")?.textContent).toBe("5m ago");
+    expect(rowFor("down").title).toContain("Stopped 5 minutes ago");
+    expect(rowFor("down").querySelector(".term-card-activity")).toBeNull();
+    expect(rowFor("down").querySelector(".term-card-meta")).toBeNull();
+  });
+});
+
+describe("Duplicate terminal", () => {
+  it.each([
+    ["/home/dev/repos/app@topic/ui", "ui"],
+    ["/home/dev/repos/app@topic-other/ui", undefined],
+    ["/home/dev/repos/app@topic/../other", undefined],
+  ])("starts a shell in the same worktree for %s", async (currentPath, subdir) => {
+    const dir = "/home/dev/repos/app@topic";
+    useReposStore.setState({ repos: [{ name: "app@topic", path: dir, worktree: true }] });
+    useSessionsStore.setState({ sessions: [sess("shell", { repo: "app@topic", dir, currentPath })] });
+    await render();
+    const item = await duplicate("shell");
+    await act(async () => item.click());
+    expect(create).toHaveBeenCalledTimes(1);
+    const [url, method, body] = create.mock.calls[0] as [string, string, { subdir?: string }];
+    expect([url, method, body]).toEqual(["api/sessions", "POST", expect.objectContaining({ kind: "shell", dir: "repos/app@topic" })]);
+    expect(body.subdir).toBe(subdir);
+  });
+
+  it("connects to the registered SSM host with its color", async () => {
+    useSessionsStore.setState({ sessions: [ssm("remote", "i-aaa")] });
+    await render();
+    const item = await duplicate("remote");
+    await act(async () => item.click());
+    expect(create).toHaveBeenCalledWith("api/sessions", "POST", expect.objectContaining({
+      kind: "ssm", ssm_host_id: "h1", color: expect.any(String),
+    }));
+  });
+
+  it("disables Duplicate with a reason when the SSM host is unregistered", async () => {
+    useSessionsStore.setState({ sessions: [ssm("remote", "i-zzz")] });
+    await render();
+    const item = await duplicate("remote");
+    expect(item.disabled).toBe(true);
+    expect(item.title).toMatch(/no longer registered/i);
+    expect(create).not.toHaveBeenCalled();
   });
 });

@@ -7,7 +7,7 @@
 // Lifecycle ops come from useSessionActions; the menu items themselves live in
 // SessionMenu, shared with the tabbed grid's tab right-click.
 import { useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { Icon } from "../../ui/Icon.tsx";
 import { placeFixed } from "../../lib/placeFixed.ts";
 import { usePaneHover } from "../../lib/panehover.tsx";
@@ -45,12 +45,11 @@ interface SessionRowProps {
   /** aria-level of the treeitem. The wrapper elements carry no role, so the browser cannot derive
    * the level from the DOM nesting; a caller inside a `role="tree"` passes it. */
   level?: number;
-  /** A muted second half of the title (the Terminal view: an SSM login's profile and run-as
-   *  document, which do not make a group of their own). */
-  detail?: string;
+  /** Custom presentation inside the row button, preserving its selection and menu behavior. */
+  presentation?: { content: ReactNode; tooltip: string };
 }
 
-export function SessionRow({ s, selected, opens, multi, running, actions, readOnly = false, detail, level }: SessionRowProps) {
+export function SessionRow({ s, selected, opens, multi, running, actions, readOnly = false, presentation, level }: SessionRowProps) {
   const setActive = useLayoutStore((st) => st.setActive);
   const { hover, setHover } = usePaneHover();
   const tr = useT();
@@ -113,6 +112,7 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
       role={level !== undefined ? "presentation" : undefined}
       className={
         "sess-row" +
+        (presentation ? " term-card-row" : "") +
         (selected ? " sess-row--active" : "") +
         (hl ? " hover" : "") +
         (s.alive ? "" : " sess-row--stopped") +
@@ -141,8 +141,7 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
         aria-level={level}
         title={
           // Full display name first — the row ellipsizes it in the narrow rail.
-          displayName(s) +
-          (detail ? " · " + detail : "") +
+          (presentation?.tooltip ?? displayName(s)) +
           "\n" +
           (inert
             ? tr("srow.cant_resume")
@@ -179,10 +178,7 @@ export function SessionRow({ s, selected, opens, multi, running, actions, readOn
           </span>
           {unread && <span className="unread-dot" role="img" aria-label={tr("noti.unread_session")} title={tr("noti.unread_session")} />}
         </span>
-        <span className="sess-l1">
-          {displayName(s)}
-          {detail && <span className="sess-detail"> · {detail}</span>}
-        </span>
+        {presentation?.content ?? <span className="sess-l1">{displayName(s)}</span>}
         {/* Branch drift: the working copy left the branch this session started
             on — the agent's tree may be swapped out under it. */}
         {s.branchDrift && (
