@@ -62,6 +62,26 @@ func childCopyEnv(t *testing.T) (env *spawnEnv, wt string, alive map[string]bool
 	return env, wt, alive, prompts, sends
 }
 
+// wantRefusalText fails unless the refusal body contains every fragment.
+func wantRefusalText(t *testing.T, raw []byte, frags ...string) {
+	t.Helper()
+	for _, f := range frags {
+		if !strings.Contains(string(raw), f) {
+			t.Errorf("refusal %s: missing %q", raw, f)
+		}
+	}
+}
+
+// wantNotRefusalText fails when the refusal body contains any fragment.
+func wantNotRefusalText(t *testing.T, raw []byte, frags ...string) {
+	t.Helper()
+	for _, f := range frags {
+		if strings.Contains(string(raw), f) {
+			t.Errorf("refusal %s: must not contain %q", raw, f)
+		}
+	}
+}
+
 func resetNoticeMemory() {
 	sharedCopyNoticeMu.Lock()
 	noticeTold, noticeReadyOnce, noticeBadReads = map[string]bool{}, map[string]bool{}, map[string]int{}
@@ -534,9 +554,12 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 	t.Run("tmux listing fails", func(t *testing.T) {
 		env, wt, _, _, _ := childCopyEnv(t)
 		liveTmuxNamesFn = func() (map[string]bool, error) { return nil, errors.New("tmux timed out") }
-		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "tmuxfail"})); !busy(code, raw) {
+		code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "tmuxfail"}))
+		if !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
+		// A child's stored Dir matched, so the copy is known to be a child's: the old wording stays.
+		wantRefusalText(t, raw, "自分が起こした子の作業コピーですが", "tmux のセッション一覧を読めず", "同じ呼び出しを繰り返さないでください")
 	})
 	t.Run("a stranger live only by the tmux listing", func(t *testing.T) {
 		env, wt, _, _, _ := childCopyEnv(t)
@@ -559,6 +582,9 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		if !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
+		// Whose copy this is was never established: no ownership claim, the reason, and no retry.
+		wantRefusalText(t, raw, "セッションの一覧を読めない", "確かめられません", "同じ呼び出しを繰り返さないでください")
+		wantNotRefusalText(t, raw, "自分が起こした子の作業コピーですが")
 	})
 	t.Run("a child running in a subfolder is no basis", func(t *testing.T) {
 		env, wt, alive, prompts, _ := childCopyEnv(t)
@@ -619,9 +645,8 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
 		// Whose copy this is was never established: the refusal must not say it is a child's.
-		if strings.Contains(string(raw), "自分が起こした子の作業コピーですが") || !strings.Contains(string(raw), "確かめられません") {
-			t.Fatalf("= %s, want the share-could-not-be-confirmed wording without naming an owner", raw)
-		}
+		wantRefusalText(t, raw, "読めないセッション情報がある", "確かめられません", "同じ呼び出しを繰り返さないでください")
+		wantNotRefusalText(t, raw, "自分が起こした子の作業コピーですが")
 	})
 	for _, tc := range []struct {
 		name string
@@ -902,7 +927,7 @@ func TestSharedCopyNoticeUnwrittenRecordExpires(t *testing.T) {
 // is dropped instead of retried until its TTL; a sibling still to be told keeps it, with only that
 // sibling left in it.
 func TestSharedCopyNoticeUnwrittenRecordPrunesSiblings(t *testing.T) {
-	env, wt, _, _, _ := childCopyEnv(t)
+	env, wt, alive, _, sends := childCopyEnv(t)
 	childFixture(env, "rev", wt)
 	dir := sharedCopyNotices.Dir()
 	if err := os.MkdirAll(filepath.Join(dir, ".staging"), 0o700); err != nil {
@@ -924,15 +949,24 @@ func TestSharedCopyNoticeUnwrittenRecordPrunesSiblings(t *testing.T) {
 		t.Fatalf("noticeUnwritten = %d records, want 0", n)
 	}
 
-	// One sibling is still there: the record stays, naming only that sibling.
+	// One sibling is still there, stopped but not archived: the record stays, naming only that
+	// sibling, and the notice is delivered once the store is writable and the sibling resumes.
 	im.Archived = false
 	session.WriteMeta(im)
+	alive["impl"] = false
 	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl", "ghost"})
 	if left := steps(1); left != 1 {
-		t.Fatalf("a live sibling remains: left = %d, want the record kept", left)
+		t.Fatalf("a stopped sibling remains: left = %d, want the record kept", left)
 	}
 	if got := noticeUnwritten["rev"].Siblings; len(got) != 1 || got[0] != "impl" {
 		t.Fatalf("siblings kept = %v, want [impl]", got)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alive["impl"] = true
+	if steps(3); len(*sends) != 1 || (*sends)[0].sibling != "impl" {
+		t.Fatalf("sends = %+v, want impl told once after the write succeeded and it resumed", *sends)
 	}
 }
 
