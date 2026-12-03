@@ -5,8 +5,8 @@
 //      (ADR 0048 decision 4);
 //   2. shared infrastructure amounts, other people's amounts and the deployment total must never
 //      reach a personal screen, or someone else's share follows by subtraction;
-//   3. a period before tag activation is reported as unavailable, not as zero - the poller never
-//      re-reads it, so that 0 would stay 0 for ever and never correct itself.
+//   3. a period before the oldest stored day is reported as unavailable, not as zero - once a day
+//      leaves the poller's window it is never re-read, so that 0 would stay 0 for ever.
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -88,7 +88,7 @@ describe("MyCloudCostView", () => {
     expect(text()).not.toContain("メンバーにひも付く費用");
   });
 
-  it("asked about a period before tag activation, it says the data cannot be fetched, not zero", async () => {
+  it("asked about a period before the oldest stored day, it names that day and says the data is missing, not zero", async () => {
     api.mockResolvedValue({ total_micro: 0, days: [], services: [], meta: meta() });
     await mount(<MyCloudCostView />);
     // The default range (the last 30 days) starts before first_day.
@@ -98,6 +98,7 @@ describe("MyCloudCostView", () => {
       setter.call(from, "2026-08-01");
       from!.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    expect(text()).toContain("現時点では 2026-08-17 より前のデータはありません。");
     expect(text()).toContain("AWS 側でバックフィルしても、あとから埋まりません");
   });
 

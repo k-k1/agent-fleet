@@ -256,14 +256,14 @@ aws ce update-cost-allocation-tags-status --region us-east-1 \
 
 `list-cost-allocation-tags` shows what AWS has found. A key listed as `Inactive` can be made `Active` at once; a key missing from the list is one nothing has written yet. The wait applies only the first time a key appears.
 
-To attribute the days between the first tag and activation, the management account can backfill. **A backfill applies the current status of every cost allocation tag in the account, not only the Control Plane's keys**: a key someone has since switched off loses its past months as well, from the backfill month on. Check `list-cost-allocation-tags` first. `--backfill-from` is the first day of the month that holds the spend, at most twelve months back. AWS accepts one request every 24 hours, and none while one is in progress:
+To attribute the days between the first tag and activation, the management account can backfill. **A backfill applies the current status of every cost allocation tag in the account, not only the Control Plane's keys**: a key someone has since switched off loses its past months as well, from the backfill month on. Check `list-cost-allocation-tags` first. Replace `YYYY-MM` with the earliest month that holds the spend, at most twelve months back (the date is always the first of the month). AWS accepts one request every 24 hours, and none while one is in progress:
 
 ```bash
-aws ce start-cost-allocation-tag-backfill --region us-east-1 --backfill-from <YYYY-MM>-01T00:00:00Z
+aws ce start-cost-allocation-tag-backfill --region us-east-1 --backfill-from "YYYY-MM-01T00:00:00Z"
 aws ce list-cost-allocation-tag-backfill-history --region us-east-1
 ```
 
-Cost Explorer shows the result after its next daily refresh. The Console shows a backfilled day only if the Control Plane re-reads that day after the refresh: each run re-reads the last 7 days, today included (`AF_CLOUD_COST_WINDOW_DAYS`, [Limits](../../ref/limits.md)). A day that has left that window by then keeps what the Control Plane recorded, so backfill as soon as the keys are active.
+Cost Explorer shows the result at its first daily refresh after the backfill reaches `SUCCEEDED` in the history. The Console shows a backfilled day only if the Control Plane re-reads that day after that refresh: each run re-reads the last 7 days by default, today included (`AF_CLOUD_COST_WINDOW_DAYS`, [Limits](../../ref/limits.md)). A day that has left that window by then keeps what the Control Plane recorded, so backfill as soon as the keys are active.
 
 ## Related
 

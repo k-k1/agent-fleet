@@ -256,14 +256,14 @@ aws ce update-cost-allocation-tags-status --region us-east-1 \
 
 AWS が何を見つけたかは `list-cost-allocation-tags` でわかります。`Inactive` で載っているキーはすぐ `Active` にでき、載っていないキーは、まだどのリソースにも書かれていません。待つのは、そのキーが初めて現れるときだけです。
 
-最初にタグが付いてから有効にするまでの分を分けるには、管理アカウントでバックフィルします。**バックフィルは、Control Plane のキーだけでなく、アカウントのすべてのコスト配分タグの今の状態を過去に当てはめます。** あとでオフにしたキーがあれば、バックフィルした月からの過去の分も消えます。先に `list-cost-allocation-tags` で確かめてください。`--backfill-from` は、その費用が入っている月の初日で、さかのぼれるのは 12 か月までです。AWS が受け付けるのは 24 時間に 1 回で、処理中の依頼があるあいだは受け付けません。
+最初にタグが付いてから有効にするまでの分を分けるには、管理アカウントでバックフィルします。**バックフィルは、Control Plane のキーだけでなく、アカウントのすべてのコスト配分タグの今の状態を過去に当てはめます。** あとでオフにしたキーがあれば、バックフィルした月からの過去の分も消えます。先に `list-cost-allocation-tags` で確かめてください。`YYYY-MM` は、その費用が入っているいちばん古い月に置き換えます（日付は必ずその月の 1 日です）。さかのぼれるのは 12 か月までです。AWS が受け付けるのは 24 時間に 1 回で、処理中の依頼があるあいだは受け付けません。
 
 ```bash
-aws ce start-cost-allocation-tag-backfill --region us-east-1 --backfill-from <YYYY-MM>-01T00:00:00Z
+aws ce start-cost-allocation-tag-backfill --region us-east-1 --backfill-from "YYYY-MM-01T00:00:00Z"
 aws ce list-cost-allocation-tag-backfill-history --region us-east-1
 ```
 
-結果が Cost Explorer に出るのは、次の日次の更新のあとです。バックフィルした日が Console に入るのは、その更新のあとで Control Plane がその日を読み直したときだけです。Control Plane が毎回読み直すのは、今日を含む直近の 7 日です（`AF_CLOUD_COST_WINDOW_DAYS`、[上限と既定値](../../ref/limits.ja.md)）。それまでにこの範囲から外れた日は、Control Plane が記録したままです。バックフィルは、キーが有効になったらすぐに行ってください。
+結果が Cost Explorer に出るのは、履歴でバックフィルが `SUCCEEDED` になったあとの、最初の日次の更新です。バックフィルした日が Console に入るのは、その更新のあとで Control Plane がその日を読み直したときだけです。Control Plane が毎回読み直すのは、既定では今日を含む直近の 7 日です（`AF_CLOUD_COST_WINDOW_DAYS`、[上限と既定値](../../ref/limits.ja.md)）。それまでにこの範囲から外れた日は、Control Plane が記録したままです。バックフィルは、キーが有効になったらすぐに行ってください。
 
 ## 関連
 
