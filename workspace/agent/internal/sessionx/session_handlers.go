@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -117,10 +118,7 @@ func removeManagedLedger(m session.Meta, trashed []session.Meta) {
 	cloudruns.Drop(m.Name)
 }
 
-// HandleListSessions returns the live claude_* tmux sessions.
-// We query names and each session's cwd separately rather than packing both
-// into one -F line: a tab/control-char delimiter is mangled by some tmux
-// builds (e.g. Debian bookworm 3.3a), so a single delimited format is fragile.
+// HandleListSessions returns active and resumable sessions.
 func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 	// Taken before anything is read: an act after this point carries a mark at or above it, so
 	// "the act came after this list" is never missed (session_actmark.go).
@@ -135,6 +133,8 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 	queueGraph := session.NewQueueGraph(metas)
 
 	live := tmuxx.LiveSessionNames()
+	paneFacts := terminalPaneFacts(r.Context(), metas, live)
+	hostname, _ := os.Hostname()
 	// A managed session (docs/log/27 P2) has no tmux — the runtime handle decides liveness.
 	// A dead daemon or an Agent restart drops the handle, so the session shows as stopped
 	// and comes back on reconcile or a resume click; the same rule tui states as "a tmux
@@ -173,6 +173,9 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 				fleetgraph.RecordRevive(name)
 			}
 			s := wireSession(m, true)
+			if facts, ok := paneFacts[name]; ok {
+				applyPaneFacts(&s, facts, hostname)
+			}
 			fleetgraph.ObserveState(name, s.State) // write site ⑤: the list already computed it
 			// decision 13's "became resolvable for the first time" case: a birth row's own
 			// conv is usually empty (no conversation exists yet at create time), and for
