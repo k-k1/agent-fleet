@@ -121,6 +121,7 @@ Agent Fleet を自分の基盤で動かす人の「やりたいこと」を、1 
 
 | ページ | できること |
 |---|---|
+| [Docker Compose での配備を準備する](compose/prepare.ja.md) | 構築の前に、ほかの人に頼むもの・あとから変えられないこと・決めることを確かめる（Linux ホスト 1 台か EC2 1 台） |
 | [Docker Compose で構築する](compose/install.ja.md) | `.env` を書き、ソースからか公開リリースのイメージで起動し、最初の管理者としてサインインする |
 | [macOS（Apple Silicon）で動かす](compose/macos.ja.md) | Mac の Docker のエンジンか Linux の VM で、1 人用に動かす |
 | [ワークスペースから CP に届かないとき](compose/workspace-listener.ja.md) | ワークスペース専用のリスナーで、ホストの外に出ない経路を渡す |

@@ -140,7 +140,7 @@ docker push <acct>.dkr.ecr.<region>.amazonaws.com/af-workspace:<tag>
 
 ## Control Plane を起動する（`30-ingress`）
 
-サインインは Control Plane 自身が行います（`AuthMode=oauth`）。Google、または任意の OIDC の IdP（Entra ID・Okta・Keycloak・Auth0・Cognito・GitLab）を使えます。ALB は TLS を終端するだけです。
+サインインは Control Plane 自身が行います（`AuthMode=oauth`）。Google、OIDC の IdP 1 つ（Entra ID・Okta・Keycloak・Auth0・Cognito・GitLab）、GitHub を、単独でも並べても使えます。ALB は TLS を終端するだけです。
 Control Plane の状態は RDS の Postgres に、ワークスペースのホームは EFS に置きます。どちらも `10-data` のエクスポートを参照して設定されるので、先に `10-data` をデプロイしておく必要があります。
 
 ### 1. Control Plane のシークレットを SSM に入れる
@@ -153,13 +153,16 @@ aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
   --name /af-cp/cookie-secret       --value "$(openssl rand -hex 32)"
 aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
   --name /af-cp/master-key          --value "$(openssl rand -hex 32)"
-# 次の 2 つのどちらか、または両方。有効にした IdP の分だけ使われる
+# 有効にした IdP の分だけ使われる
 aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
   --name /af-cp/google-client-secret --value "<GOOGLE_OAUTH_CLIENT_SECRET>"   # 自分のターミナルで。共有しない
 aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
   --name /af-cp/oidc-client-secret   --value "<AF_OIDC_<ID>_CLIENT_SECRET>"
+aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
+  --name /af-cp/github-client-secret --value "<GITHUB_OAUTH_CLIENT_SECRET>"
 ```
 
+- GitHub でのサインインには、`30-ingress` の `GithubAllowedOrgs`（ボタンを出す）と `GithubClientId` も使い、`GithubAllowedDomains` も入れることを勧めます（[`cfn/PARAMETERS.md` の `GithubAllowedOrgs`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)）。上のシークレットは既定の `GithubLoginSecret=off` のときのものです。サインイン専用のアプリを分けるなら、代わりに `github-login-client-secret` を使います（[GitHub sign-in extras](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#github-sign-in-extras)）
 - IdP のシークレットは、使う IdP の分だけ入れます。値は自分のターミナルで入力し、共有の画面には出さないでください
 - `master-key` を `aws/ssm` ではなく自前の KMS キーで暗号化するときは、その `put-parameter` に `--key-id <キーの ARN>` を足します。そのうえで、**先に** `20-platform` の `MasterKeyKmsKeyArn` を同じ ARN にしておきます。Control Plane のタスクが起動する前に、実行ロールに `kms:Decrypt` の権限が要るからです。詳しくは [保存時のキーを AWS KMS にする](../keys/kms.ja.md#afmasterkey-のパラメータを自前のキーで暗号化する) にあります
 

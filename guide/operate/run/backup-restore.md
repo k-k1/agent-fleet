@@ -53,11 +53,32 @@ OUT_DIR=/mnt/backups KEEP=14 deploy/compose/backup.sh
 
 After each run, generations beyond `KEEP` are deleted automatically.
 
+### When your own proxy fronts it
+
+With your own proxy in front, the `caddy` service is dropped from compose, and `backup.sh` cannot stop the Control Plane: the archive would be taken while the database is being written. Stop it yourself, in cron as well:
+
+```bash
+#!/bin/bash
+cd /path/to/deploy/compose || exit 1     # the directory holding docker-compose.yml and .env
+rc=0
+if docker compose stop cp; then ./backup.sh --no-stop || rc=$?; else rc=1; fi
+docker compose start cp || rc=1
+exit $rc
+```
+
+Save it as a script and run that from cron. It takes no archive when the stop fails, always starts the Control Plane again, and exits non-zero when any step failed.
+
+### Check a backup
+
+- `backup.sh` exits with 0, and `tar tzf <archive>` lists the files
+- Members can reach the Console again afterwards: `curl -s https://<PUBLIC_DOMAIN>/healthz` prints `ok`. `backup.sh` does not report a failed restart, and a check on `CP_ADDR` alone misses a Caddy that did not come back. Behind an authentication gateway (`AUTH=proxy`) that guards `/healthz` too, sign in the way members do and check that the Console opens
+- Whether it can be restored is shown only by a restore. Rehearse one on another host ([Restore](#restore))
+
 ### Effect on members
 
-- By default `backup.sh` **stops the Control Plane and Caddy for a few seconds** to take a consistent SQLite snapshot, then starts them again. It then tars `${DATA_DIR}`
-- **Members' workspaces (`af-ws-*`) keep running.** They are not compose services. Sessions stay connected and work carries on
-- For those few seconds, Console sign-in and API relaying do not answer; that is all
+- By default `backup.sh` **stops the Control Plane and Caddy while it tars `${DATA_DIR}`**, so that the SQLite database is consistent, then starts them again. The larger the homes, the longer the stop
+- **Members' workspaces (`af-ws-*`) keep running.** They are not compose services, so the agents' work inside them carries on
+- While they are stopped, Console sign-in, API relaying, and the connections through the Console (terminals, previews) do not answer. An open terminal is cut and has to reconnect
 
 ## Restore
 

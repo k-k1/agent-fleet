@@ -53,11 +53,32 @@ OUT_DIR=/mnt/backups KEEP=14 deploy/compose/backup.sh
 
 取ったあと、`KEEP` を超えた古い世代は自動で消えます。
 
+### 自前のプロキシを前に置いているとき
+
+自前のプロキシを前に置くと、compose から `caddy` サービスを外すため、`backup.sh` は Control Plane を止められません。データベースに書き込んでいる最中のアーカイブになってしまうので、cron でも自分で止めます。
+
+```bash
+#!/bin/bash
+cd /path/to/deploy/compose || exit 1     # the directory holding docker-compose.yml and .env
+rc=0
+if docker compose stop cp; then ./backup.sh --no-stop || rc=$?; else rc=1; fi
+docker compose start cp || rc=1
+exit $rc
+```
+
+スクリプトとして保存し、cron からはそれを動かします。止められなかったときはアーカイブを取らず、Control Plane はいつも起動し直し、どこかで失敗したら 0 以外で終わります。
+
+### バックアップを確かめる
+
+- `backup.sh` の終了ステータスが 0 で、`tar tzf <アーカイブ>` でファイルが一覧できること
+- そのあとメンバーが Console に届くこと（`curl -s https://<PUBLIC_DOMAIN>/healthz` が `ok` を返す）。`backup.sh` は起動し直しの失敗を知らせず、`CP_ADDR` だけを確かめても、戻らなかった Caddy には気づけません。`/healthz` まで認証を求める認証ゲートウェイ（`AUTH=proxy`）の後ろなら、メンバーと同じ経路でサインインし、Console が開くことを確かめます
+- 戻せるかどうかは、戻してみないとわかりません。別のホストで復元を試します（[復元する](#復元する)）
+
 ### メンバーへの影響
 
-- `backup.sh` は既定で **Control Plane と Caddy を数秒だけ止めて** SQLite の整合したスナップショットを取り、すぐに再開します。そのあと `${DATA_DIR}` を tar にまとめます
-- **メンバーのワークスペース（`af-ws-*`）は止まりません。** compose の管理外だからです。セッションは切れず、作業は続きます
-- 止まっている数秒のあいだ、Console のサインインと API の中継が応答しなくなるだけです
+- `backup.sh` は既定で、SQLite を整合した状態で取るために、**`${DATA_DIR}` を tar にまとめるあいだ Control Plane と Caddy を止め**、終わると再開します。ホームが大きいほど、止まる時間は長くなります
+- **メンバーのワークスペース（`af-ws-*`）は止まりません。** compose の管理外なので、中のエージェントの作業は続きます
+- 止まっているあいだ、Console のサインイン、API の中継、Console を通る接続（ターミナル、プレビュー）は応答しません。開いていたターミナルは切れ、つなぎ直しになります
 
 ## 復元する
 

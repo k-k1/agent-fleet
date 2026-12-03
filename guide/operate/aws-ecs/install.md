@@ -140,7 +140,7 @@ After the images are pushed and before `30-ingress`, deploy only what you use, i
 
 ## Start the Control Plane (`30-ingress`)
 
-The Control Plane does the sign-in itself (`AuthMode=oauth`): Google, or any OIDC IdP (Entra ID, Okta, Keycloak, Auth0, Cognito, GitLab). The ALB only terminates TLS.
+The Control Plane does the sign-in itself (`AuthMode=oauth`): Google, one OIDC IdP (Entra ID, Okta, Keycloak, Auth0, Cognito, GitLab) and GitHub, alone or side by side. The ALB only terminates TLS.
 The Control Plane keeps its state in RDS Postgres and workspace homes live on EFS. Both are wired from `10-data`'s exports, so `10-data` must already be up.
 
 ### 1. Put the Control Plane's secrets in SSM
@@ -153,13 +153,16 @@ aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
   --name /af-cp/cookie-secret       --value "$(openssl rand -hex 32)"
 aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
   --name /af-cp/master-key          --value "$(openssl rand -hex 32)"
-# one of these two, or both — only the IdPs you enable are wired in
+# only the IdPs you enable are wired in
 aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
   --name /af-cp/google-client-secret --value "<GOOGLE_OAUTH_CLIENT_SECRET>"   # your terminal, not shared
 aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
   --name /af-cp/oidc-client-secret   --value "<AF_OIDC_<ID>_CLIENT_SECRET>"
+aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
+  --name /af-cp/github-client-secret --value "<GITHUB_OAUTH_CLIENT_SECRET>"
 ```
 
+- GitHub sign-in also takes `30-ingress`'s `GithubAllowedOrgs` (which turns the button on) and `GithubClientId`, and `GithubAllowedDomains` is recommended ([`GithubAllowedOrgs` in `cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)). The secret above is for the default `GithubLoginSecret=off`; a separate sign-in app uses `github-login-client-secret` instead ([GitHub sign-in extras](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#github-sign-in-extras))
 - Put only the secrets of the IdPs you use. Type the values in your own terminal, never on a shared screen
 - To encrypt `master-key` with your own KMS key instead of `aws/ssm`, add `--key-id <key ARN>` to its `put-parameter` and set `20-platform`'s `MasterKeyKmsKeyArn` to the same ARN **first**: the execution role's `kms:Decrypt` must exist before the Control Plane task starts. Details are in [Put the keys at rest on AWS KMS](../keys/kms.md#encrypt-the-afmasterkey-parameter-with-your-own-key)
 

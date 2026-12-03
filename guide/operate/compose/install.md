@@ -8,7 +8,7 @@ source_of_truth: "`docker-compose.yml`, `.env.example` and the scripts in `deplo
 English | [日本語](install.ja.md)
 
 The commands that stand Agent Fleet up with Docker Compose on one Linux host, up to the first administrator signing in.
-What each step decides is in [Install Agent Fleet](../install.md). Open this page when you type the commands.
+What each step decides is in [Install Agent Fleet](../install.md), and what to prepare beforehand in [Prepare a Docker Compose deployment](prepare.md). Open this page when you type the commands.
 
 ## How it works
 
@@ -152,6 +152,7 @@ Other symptoms are in [Find the cause from the symptom](../diagnose/checklist.md
 
 ## Related
 
+- [Prepare a Docker Compose deployment](prepare.md)
 - [Install Agent Fleet](../install.md)
 - [Run on an Apple Silicon Mac](macos.md)
 - [When workspaces cannot reach the CP](workspace-listener.md)

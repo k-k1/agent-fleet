@@ -8,7 +8,7 @@ source_of_truth: "`deploy/compose/` の `docker-compose.yml`・`.env.example`・
 [English](install.md) | 日本語
 
 1 台の Linux ホストに Docker Compose で Agent Fleet を構築し、最初の管理者がサインインできるところまでのコマンドをまとめます。
-各手順で何を決めるかは [インストールする](../install.ja.md) にあります。このページは、その手順を実際に打つときに開きます。
+各手順で何を決めるかは [インストールする](../install.ja.md) に、前もって準備することは [Docker Compose での配備を準備する](prepare.ja.md) にあります。このページは、その手順を実際に打つときに開きます。
 
 ## 全体像
 
@@ -152,6 +152,7 @@ https://<PUBLIC_DOMAIN>/oauth2/callback
 
 ## 関連
 
+- [Docker Compose での配備を準備する](prepare.ja.md)
 - [インストールする](../install.ja.md)
 - [macOS（Apple Silicon）で動かす](macos.ja.md)
 - [ワークスペースから CP に届かないとき](workspace-listener.ja.md)
