@@ -76,7 +76,10 @@ type Schedule struct {
 	HeldByRemoval bool
 	// RearmedAfterRun: a person armed the row again after its last recorded run (resume, run-now,
 	// approval, an arming edit, a moved time, a restore), so LastRun and LastStatus no longer
-	// describe it until the scheduler records the next run, which clears it (#5693).
+	// describe it until the scheduler records the next run, which clears it (#5693). A write that
+	// arms nothing new (an approval or edit that leaves it disabled, an edit or resume that keeps
+	// an armed row's next run) leaves it as it was. In an UPDATE's SET, enabled and next_run are the
+	// values before the write on both dialects.
 	RearmedAfterRun bool
 	// ApprovalPending marks a schedule a session wrote through the schedule token (#4631) that
 	// the member has not approved yet. ListDueSchedules skips it, so it never fires and never
@@ -343,12 +346,12 @@ func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule) error {
 		   overlap_policy=?, enabled=?, next_run=?, updated_at=?, rotation=?, missing_target_policy=?, report=?,
 		   stop_after_run=?, deliver_to=?, silent=?, route=?, route_connection=?, gate_kind=?, gate_spec=?, held_by_removal=0, approval_pending=?, show_in_sessions=?, generation=generation+1,
 		   manual_fire_pending=CASE WHEN ?=1 THEN 0 ELSE manual_fire_pending END,
-		   rearmed_after_run=CASE WHEN ?=1 AND ?<>'' THEN 1 ELSE rearmed_after_run END
+		   rearmed_after_run=CASE WHEN ?=1 AND ?<>'' AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END
 		 WHERE id=? AND membership_id=? AND generation=?`,
 		sc.OwnerConv, sc.SpecKind, sc.Spec, sc.SpecLabel, sc.TZ, sc.WakePolicy,
 		sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
 		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.UpdatedAt, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
-		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, sc.ID, sc.MembershipID, sc.Generation)
+		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, sc.NextRun, sc.ID, sc.MembershipID, sc.Generation)
 	if err != nil {
 		return err
 	}
@@ -373,8 +376,8 @@ func (s *SQL) SetScheduleReuse(ctx context.Context, id, reuseSession, reuseStart
 func (s *SQL) SetScheduleEnabled(ctx context.Context, id, membershipID string, enabled bool, nextRun, updatedAt string) error {
 	_, err := s.db.ExecContext(ctx,
 		`UPDATE schedule SET enabled=?, next_run=?, updated_at=?, held_by_removal=0, generation=generation+1,
-		   rearmed_after_run=CASE WHEN ?=1 THEN 1 ELSE rearmed_after_run END WHERE id=? AND membership_id=?`,
-		b2i(enabled), nextRun, updatedAt, b2i(enabled), id, membershipID)
+		   rearmed_after_run=CASE WHEN ?=1 AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END WHERE id=? AND membership_id=?`,
+		b2i(enabled), nextRun, updatedAt, b2i(enabled), nextRun, id, membershipID)
 	return err
 }
 
@@ -382,9 +385,10 @@ func (s *SQL) SetScheduleEnabled(ctx context.Context, id, membershipID string, e
 // approval (or one racing an edit that put the row back on hold) is a no-op rather than a re-arm.
 func (s *SQL) ApproveSchedule(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET approval_pending=0, next_run=?, updated_at=?, generation=generation+1, rearmed_after_run=1
+		`UPDATE schedule SET approval_pending=0, next_run=?, updated_at=?, generation=generation+1,
+		   rearmed_after_run=CASE WHEN ?<>'' THEN 1 ELSE rearmed_after_run END
 		 WHERE id=? AND membership_id=? AND approval_pending=1 AND generation=?`,
-		nextRun, updatedAt, id, membershipID, generation)
+		nextRun, updatedAt, nextRun, id, membershipID, generation)
 	if err != nil {
 		return false, err
 	}

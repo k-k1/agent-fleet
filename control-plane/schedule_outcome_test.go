@@ -141,8 +141,9 @@ func TestScheduleOutcomeRearmedThenPaused(t *testing.T) {
 	}
 }
 
-// An edit that arms nothing leaves a finished booking's result: an empty token PATCH, and a
-// member's new label, after the timed fire.
+// An edit that arms nothing leaves a finished booking's result: an empty token PATCH, a member's
+// new label, and a token edit the member then approves, all after the fire and in later seconds
+// (updated_at past last_run, which is what a time comparison would have read as paused).
 func TestScheduleOutcomeKeepsTheResultAcrossAnEditThatArmsNothing(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
@@ -154,18 +155,64 @@ func TestScheduleOutcomeKeepsTheResultAcrossAnEditThatArmsNothing(t *testing.T) 
 	var d scheduleDTO
 	_ = json.Unmarshal(rec.Body.Bytes(), &d)
 	row, _, _ := st.GetSchedule(ctx, d.ID)
-	newScheduler(st, &fakeFirer{status: "skipped_overlap"}, time.Minute).fireOne(ctx, row, at)
+	newScheduler(st, &fakeFirer{status: "skipped_overlap"}, time.Minute).fireOne(ctx, row, time.Now().Add(-time.Minute))
+	stillSkipped := func(step string) {
+		t.Helper()
+		got, _, _ := st.GetSchedule(ctx, d.ID)
+		if got.UpdatedAt <= got.LastRun {
+			t.Fatalf("%s: updated_at %s is not past last_run %s", step, got.UpdatedAt, got.LastRun)
+		}
+		if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomeSkipped {
+			t.Fatalf("%s: %+v", step, o)
+		}
+	}
 	if rec := doTokenJSON(api.update, mv, "PATCH", `{}`, d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("empty token PATCH: %d %s", rec.Code, rec.Body.String())
 	}
-	if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomeSkipped {
-		t.Fatalf("after an empty PATCH: %+v", o)
-	}
+	stillSkipped("an empty token PATCH")
 	if rec := doJSON(api.update, mv, "PATCH", `{"spec_label":"mine"}`, d.ID); rec.Code != http.StatusOK {
 		t.Fatalf("label edit: %d %s", rec.Code, rec.Body.String())
 	}
-	if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomeSkipped {
-		t.Fatalf("after a label edit: %+v", o)
+	stillSkipped("a label edit")
+	if rec := doTokenJSON(api.update, mv, "PATCH", `{"spec_label":"theirs"}`, d.ID); rec.Code != http.StatusOK {
+		t.Fatalf("token label edit: %d %s", rec.Code, rec.Body.String())
+	}
+	if got, _, _ := st.GetSchedule(ctx, d.ID); !got.ApprovalPending || got.Enabled {
+		t.Fatalf("the token edit is not held, or armed the row: %+v", got)
+	}
+	stillSkipped("a held token edit")
+	if rec := approveCurrent(api, mv, d.ID); rec.Code != http.StatusOK {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
+	}
+	stillSkipped("its approval")
+}
+
+// The same instant for the fire, the resume and the pause, through the store: a comparison of time
+// stamps cannot order them, the flag does.
+func TestScheduleOutcomeSameSecondRearmAndPause(t *testing.T) {
+	st, ctx := newSchedTestStore(t)
+	const ts = "2026-12-03T10:00:00Z"
+	future := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	sch := store.Schedule{ID: "sch_same", MembershipID: "m1", TenantID: "default", SpecKind: "once", Spec: future,
+		SessionMode: "reuse", ReuseTarget: "s1", Prompt: "p", Enabled: true, NextRun: ts, CreatedAt: ts, UpdatedAt: ts}
+	if err := st.CreateSchedule(ctx, sch); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordScheduleFire(ctx, sch.ID, ts, "skipped_overlap", "", false, ts); err != nil {
+		t.Fatal(err)
+	}
+	got, _, _ := st.GetSchedule(ctx, sch.ID)
+	if o := scheduleOutcomeOf(got); o.Outcome != scheduleOutcomeSkipped {
+		t.Fatalf("after the fire: %+v", o)
+	}
+	_ = st.SetScheduleEnabled(ctx, sch.ID, "m1", true, future, ts)
+	_ = st.SetScheduleEnabled(ctx, sch.ID, "m1", false, "", ts)
+	got, _, _ = st.GetSchedule(ctx, sch.ID)
+	if got.UpdatedAt != got.LastRun {
+		t.Fatalf("stamps differ: %s %s", got.UpdatedAt, got.LastRun)
+	}
+	if o := scheduleOutcomeOf(got); o.Outcome != scheduleOutcomePaused {
+		t.Fatalf("re-armed and paused in the fire's second: %+v", o)
 	}
 }
 
@@ -223,6 +270,28 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 	_ = st.MarkManualFirePending(ctx, sc.ID, mid, now, now)
 	check("run-now", sc.ID, true)
 
+	sc = fresh(func(s *store.Schedule) { s.Enabled, s.NextRun = true, future })
+	_ = st.SetScheduleEnabled(ctx, sc.ID, mid, true, future, now)
+	check("a resume that keeps an armed row's next run", sc.ID, false)
+	armed, _, _ := st.GetSchedule(ctx, sc.ID)
+	armed.UpdatedAt = now
+	if err := st.UpdateSchedule(ctx, armed); err != nil {
+		t.Fatal(err)
+	}
+	check("an edit that keeps an armed row's next run", sc.ID, false)
+	armed, _, _ = st.GetSchedule(ctx, sc.ID)
+	armed.NextRun = time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
+	if err := st.UpdateSchedule(ctx, armed); err != nil {
+		t.Fatal(err)
+	}
+	check("an edit that moves an armed row's next run", sc.ID, true)
+
+	sc = fresh(func(s *store.Schedule) { s.ApprovalPending = true })
+	if ok, err := st.ApproveSchedule(ctx, sc.ID, mid, sc.Generation, "", now); !ok || err != nil {
+		t.Fatalf("approve disabled: %v %v", ok, err)
+	}
+	check("an approval that leaves it disabled", sc.ID, false)
+
 	sc = fresh(func(s *store.Schedule) { s.Enabled, s.NextRun, s.ApprovalPending = true, future, true })
 	if ok, err := st.ApproveSchedule(ctx, sc.ID, mid, sc.Generation, future, now); !ok || err != nil {
 		t.Fatalf("approve: %v %v", ok, err)
@@ -250,7 +319,7 @@ func testScheduleRearmedAfterRunWrites(t *testing.T, st *store.SQL) {
 	}
 	check("an edit that arms it", sc.ID, true)
 
-	sc = fresh(func(s *store.Schedule) { s.Enabled, s.NextRun, s.LastRun, s.LastStatus = true, ran, "", "" })
+	sc = fresh(func(s *store.Schedule) { s.LastRun, s.LastStatus = "", "" })
 	_ = st.SetScheduleEnabled(ctx, sc.ID, mid, true, ran, now)
 	check("armed before any run", sc.ID, true)
 	if held, err := st.HoldScheduleForRemoval(ctx, sc.ID, ran, now, statusMembershipInactive, now); err != nil || !held {

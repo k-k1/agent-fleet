@@ -241,7 +241,8 @@ classified from one read of the schedule row:
 - `paused`: not armed, and either never run or armed again by a person after its last run and then stopped (run-now,
   resume or approval, then pause). A new column, `rearmed_after_run`, records the second case. Only the writes that arm
   a row set it (resume, run-now, approval, an edit that arms it, a moved time, a restore), and the scheduler clears it when
-  it records a run, so an edit that arms nothing (an empty PATCH, a new label) keeps the last run's result. It runs only
+  it records a run. A write that arms nothing new (an empty PATCH, a new label, an approval that leaves the row disabled,
+  an edit or resume that keeps an armed row's `next_run`) keeps the last run's result. It runs only
   if a person acts.
 - Otherwise the result of the last run: `fired`, `skipped` (`skipped_*`, and `fired_noop`, which delivered nothing) or
   `failed` (`error:*`, and any status this build does not know), with `status` and `fired_at`.
