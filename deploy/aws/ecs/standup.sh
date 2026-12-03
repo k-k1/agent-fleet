@@ -127,7 +127,7 @@ if [ -n "$PARAMS_DIR" ]; then
     done < <(grep -v '^[[:space:]]*#' "$f" | grep -F '<fill-in' || true)
     # A key given twice: CloudFormation takes the last, and the preflight reads the first
     # (WsRuntime=ecs then WsRuntime=ecs-ec2 would pass the pool check as ecs and deploy ecs-ec2).
-    [ "$(basename "$(dirname "$f")")" = params ] || continue
+    [ "$f" != "$PARAMS_DIR/env" ] || continue
     while IFS= read -r line; do
       echo "    ✗ $(basename "$f"): $line is given more than once (keep one)" >&2
       unfilled=1

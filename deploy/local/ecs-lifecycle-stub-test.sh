@@ -3085,14 +3085,6 @@ if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --params-dir "$WORK/en
   fail "standup accepted an env with a <fill-in>"
 fi
 grep -q "env: AF_STACK_NETWORK=<fill-in" "$WORK/out8a2" || fail "an unfilled env was not named"
-# A key given twice is refused: the preflight reads the first, CloudFormation takes the last.
-mkdir -p "$WORK/dupkey"; cp -r "$ECS/example/params" "$WORK/dupkey/params"
-printf 'WsRuntime=ecs\nWsRuntime=ecs-ec2\n' >> "$WORK/dupkey/params/30-ingress"
-sed -i -e 's|^Fqdn=.*|Fqdn=af.example.test|' "$WORK/dupkey/params/30-ingress"
-if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --params-dir "$WORK/dupkey" --image-tag 9.9.9-dev-test > "$WORK/out8a4" 2>&1 </dev/null; then
-  fail "standup accepted a key given twice"
-fi
-grep -q "30-ingress: WsRuntime is given more than once" "$WORK/out8a4" || fail "the repeated key was not named"
 # --image-tag is required with --params-dir, whatever the shell holds.
 if AF_IMAGE_TAG=0.0.0-from-the-shell "$ECS/standup.sh" --profile pn --region ap-northeast-1 --params-dir "$ECS/example" > "$WORK/out8a3" 2>&1 </dev/null; then
   fail "a --params-dir build ran on AF_IMAGE_TAG from the shell"
@@ -3126,6 +3118,25 @@ hasnt "cloudformation deploy --stack-name af-ecs-engines"
 # Nothing was written into the directory it read, and no captured state was made.
 [ ! -e "$AF_DEPLOY_STATE_DIR/pn.ap-northeast-1" ] || fail "a --params-dir build wrote captured state"
 diff -r "$WORK/first" "$WORK/first.orig" > /dev/null || fail "standup.sh edited the directory it read"
+
+# 8b2: a key given twice is refused although everything else is filled in: the preflight reads
+# the first value, CloudFormation takes the last (WsRuntime=ecs then ecs-ec2 would pass the pool
+# check as ecs and deploy ecs-ec2 with no launch template). The directory is named params on
+# purpose: env must not be mistaken for a params file.
+mkdir -p "$WORK/dup/params"; cp -r "$WORK/first.orig/." "$WORK/dup/params/"
+printf 'WsRuntime=ecs\nWsRuntime=ecs-ec2\n' >> "$WORK/dup/params/params/30-ingress"
+: > "$LOG"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes --params-dir "$WORK/dup/params" --image-tag 9.9.9-dev-test > "$WORK/out8b2" 2>&1 </dev/null; then
+  fail "standup accepted a key given twice"
+fi
+grep -q "30-ingress: WsRuntime is given more than once" "$WORK/out8b2" || fail "the repeated key was not named"
+! grep -q "<fill-in" "$WORK/out8b2" || fail "the duplicate check ran on a file that was not filled in (it would pass without the check)"
+hasnt "cloudformation deploy"
+# env is shell and may assign twice: a directory called params does not make it a params file.
+printf 'AF_STACK_DATA=af-ecs-data\nAF_STACK_DATA=af-ecs-data\n' >> "$WORK/dup/params/env"
+rm "$WORK/dup/params/params/30-ingress"; cp "$WORK/first.orig/params/30-ingress" "$WORK/dup/params/params/30-ingress"
+"$ECS/standup.sh" --profile pn --region ap-northeast-1 --params-dir "$WORK/dup/params" --image-tag 9.9.9-dev-test > "$WORK/out8b3" 2>&1 </dev/null \
+  || { cat "$WORK/out8b3"; fail "an env assigning a name twice was refused as a params file"; }
 
 # 8c: the pool is turned on by its file, and its launch template reaches 30-ingress. EC2 slots
 # without the file would deploy a Control Plane that cannot start, so that is refused first.
