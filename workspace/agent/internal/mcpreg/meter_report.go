@@ -135,6 +135,16 @@ func (m *meterStore) report(ctx context.Context, run, since string) (MeterReport
 		rep.Cursor = min(rep.Cursor, window)
 	}
 	rep.Days = append(rep.Days, m.owedReportLocked()...)
+	for date := range m.resend {
+		switch {
+		case date < window:
+			delete(m.resend, date)
+		case date >= from:
+			delete(m.resend, date) // this report carries it
+		default:
+			rep.Cursor = min(rep.Cursor, date)
+		}
+	}
 	var onDisk []string
 	for date := from; date != "" && date <= m.open; date = dateAdd(date, 1) {
 		if m.unread[date] {

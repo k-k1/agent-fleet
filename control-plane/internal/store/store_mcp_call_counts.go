@@ -15,6 +15,9 @@ type MCPCallDay struct {
 	MembershipID, TenantID, Day string
 	Closed, Partial             bool
 	CollectedAt                 string
+	// Exact, on a fold only, are the write-ahead definitions of a date stored complete: every
+	// other count row of the date, earlier ones included, is made partial with it.
+	Exact []string
 }
 
 // MCPCallDayLabelled adds the member's identity, which a tenant read joins in.
@@ -126,6 +129,20 @@ func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, d
 			return err
 		}
 	}
+	for _, d := range days {
+		if len(d.Exact) == 0 {
+			continue
+		}
+		args := []any{membershipID, d.Day}
+		for _, id := range d.Exact {
+			args = append(args, id)
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE mcp_call_count SET partial=1 WHERE membership_id=? AND day=? AND partial=0
+			 AND server_id NOT IN (`+strings.TrimSuffix(strings.Repeat("?,", len(d.Exact)), ",")+`)`, args...); err != nil {
+			return err
+		}
+	}
 	// The cursor only moves from where this pull read it: a slower pull that read it earlier
 	// cannot put it back.
 	if fromSince == "" && fromRun == "" {
@@ -198,19 +215,18 @@ func (s *SQL) RecordMCPAdoption(ctx context.Context, membershipID, tenantID stri
 	}
 	defer tx.Rollback()
 	now := NowTS()
-	for i := 0; i < len(adopted); i += mcpCallFoldBatch {
-		batch := adopted[i:min(i+mcpCallFoldBatch, len(adopted))]
-		args := make([]any, 0, 5*len(batch))
-		for _, a := range batch {
-			args = append(args, membershipID, tenantID, a.ServerID, a.Revision, now)
-		}
-		// The time moves only with the revision: it says when the Agent was last seen taking a
-		// newer one, not when it last reported.
+	for _, a := range adopted {
+		// Only a definition of the tenant that exists, at a revision it has reached: a revision
+		// ahead of the CP's (a stale or forged cache) would hide every later correct report, since
+		// the highest wins. The time moves only with the revision: it says when the Agent was last
+		// seen taking a newer one, not when it last reported.
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO mcp_call_adoption(membership_id, tenant_id, server_id, revision, reported_at) VALUES `+valuesRows(len(batch), 5)+`
+			`INSERT INTO mcp_call_adoption(membership_id, tenant_id, server_id, revision, reported_at)
+			 SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM mcp_server WHERE id=? AND tenant_id=? AND revision>=?)
 			 ON CONFLICT(membership_id, server_id) DO UPDATE SET
 			   reported_at = CASE WHEN excluded.revision > mcp_call_adoption.revision THEN excluded.reported_at ELSE mcp_call_adoption.reported_at END,
-			   `+higher("mcp_call_adoption", "revision"), args...); err != nil {
+			   `+higher("mcp_call_adoption", "revision"),
+			membershipID, tenantID, a.ServerID, a.Revision, now, a.ServerID, tenantID, a.Revision); err != nil {
 			return err
 		}
 	}

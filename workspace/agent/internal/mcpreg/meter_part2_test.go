@@ -57,6 +57,43 @@ func TestMeterNoCallWithoutTheRunEntryOnDisk(t *testing.T) {
 	}
 }
 
+// The record that held the run's entry is lost after the entry was written, and the write that
+// would put it back fails: an unlimited call waits for the entry again instead of being forwarded
+// on the earlier success. A failed write that leaves the record in place still admits it.
+func TestMeterNoCallOnceTheRunEntryIsLost(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	m := cleanStart(t, clock)
+	if a := m.reserveWriting("u", OriginTenant); a.verdict != meterAdmitted {
+		t.Fatalf("first call: %+v", a)
+	}
+	fix := breakDisk(t)
+	if a := m.reserveWriting("u", OriginTenant); a.verdict != meterAdmitted {
+		t.Fatalf("a failed write that leaves the entry on disk admits the call: %+v", a)
+	}
+	fix()
+	if err := os.Remove(m.path("2027-01-10")); err != nil {
+		t.Fatal(err)
+	}
+	fix = breakDisk(t)
+	a := m.reserveWriting("u", OriginTenant)
+	if a.verdict != meterNoEntry {
+		t.Fatalf("a call after the record with the entry was lost: %+v", a)
+	}
+	m.mu.Lock()
+	open := len(m.days["2027-01-10"].Defs["u"].Open)
+	m.mu.Unlock()
+	if open != 2 {
+		t.Fatalf("the refused call's reservation is kept: %d open", open)
+	}
+	fix()
+	if a := m.reserveWriting("u", OriginTenant); a.verdict != meterAdmitted {
+		t.Fatalf("the entry is written again at the next call: %+v", a)
+	}
+	if d := diskDay(t, "2027-01-10"); !d.hasRun(m.run) {
+		t.Fatalf("the record holds the entry again: %+v", d.Runs)
+	}
+}
+
 // A limit removed while the disk fails, then a restart whose entry cannot be written either, then
 // a crash: the new run forwarded nothing, so nothing hides behind the old run's write-ahead list.
 func TestMeterLimitRemovedAcrossARestartWithoutAnEntry(t *testing.T) {
@@ -239,6 +276,79 @@ func TestMeterCollectedOnADateWithoutARecordIsLost(t *testing.T) {
 	}
 }
 
+// A hand-back whose mark cannot be written answers an error the CP retries, marks nothing beyond
+// what it names, and is written with the dirty records once the disk is back.
+func TestMeterCollectedUnsavedIsRetriedNotWidened(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 5))
+	m := cleanStart(t, clock)
+	clock.set(at("2027-01-11", "08:00"))
+	a := admit(m, "g")
+	m.settle(a.resv, true, false)
+	fix := breakDisk(t)
+	hand := MeterCollected{Days: []MeterCollectedDay{{Date: "2027-01-11", Defs: []MeterCollectedDef{{ID: "h", Sent: 2}}}}}
+	if _, err := m.applyCollected(hand); err != errCollectedUnsaved {
+		t.Fatalf("an unsaved mark answered %v", err)
+	}
+	m.mu.Lock()
+	d := m.days["2027-01-11"]
+	widened, marked := d.partialFor("g"), d.partialFor("h")
+	m.mu.Unlock()
+	if widened || !marked {
+		t.Fatalf("only h is partial in memory: g %v, h %v", widened, marked)
+	}
+	if _, err := m.applyCollected(hand); err != errCollectedUnsaved {
+		t.Fatalf("the same hand-back while the mark is still unsaved answered %v", err)
+	}
+	fix()
+	if n, err := m.applyCollected(hand); err != nil || n != 0 {
+		t.Fatalf("the retry once the disk is back: %d %v", n, err)
+	}
+	if d := diskDay(t, "2027-01-11"); !d.partialFor("h") || d.partialFor("g") {
+		t.Fatalf("on disk: %+v", d)
+	}
+	if a := admit(m, "g"); a.verdict != meterAdmitted {
+		t.Fatalf("g is not refused for h's mark: %+v", a)
+	}
+}
+
+// A closed date the hand-back changes is reported again even when the CP's cursor is past it, and
+// once a report has carried it the cursor no longer waits for it.
+func TestMeterCollectedClosedDateIsReportedAgain(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	m := cleanStart(t, clock)
+	a := m.reserveWriting("h", OriginTenant)
+	m.settle(a.resv, true, false)
+	clock.set(at("2027-01-12", "08:00"))
+	m.mu.Lock()
+	m.advanceLocked()
+	m.mu.Unlock()
+	report := func(since string) MeterReport {
+		t.Helper()
+		rep, err := m.report(context.Background(), m.run, since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	if rep := report("2027-01-11"); rep.Cursor != "2027-01-12" {
+		t.Fatalf("cursor %s", rep.Cursor)
+	}
+	if _, err := m.applyCollected(MeterCollected{Days: []MeterCollectedDay{{Date: "2027-01-10", Defs: []MeterCollectedDef{{ID: "h", Sent: 3}}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if rep := report("2027-01-12"); rep.Cursor != "2027-01-10" {
+		t.Fatalf("the changed date holds the cursor back: %s", rep.Cursor)
+	}
+	rep := report("2027-01-10")
+	if len(rep.Days) == 0 || rep.Days[0].Date != "2027-01-10" || len(rep.Days[0].Defs) != 1 || !rep.Days[0].Defs[0].Partial {
+		t.Fatalf("the report from the cursor carries the date partial: %+v", rep.Days)
+	}
+	if rep := report("2027-01-12"); rep.Cursor != "2027-01-12" {
+		t.Fatalf("carried once, the date no longer holds the cursor: %s", rep.Cursor)
+	}
+}
+
 func TestHandleMeterCollected(t *testing.T) {
 	clock := withMeterHome(t, at("2027-01-10", "12:00"))
 	put := func(body string) *httptest.ResponseRecorder {
@@ -254,8 +364,17 @@ func TestHandleMeterCollected(t *testing.T) {
 	clock.set(at("2027-01-10", "12:00"))
 	m := openMeter()
 	t.Cleanup(func() { closeMeter(m) })
-	if w := put(`{"days":`); w.Code != http.StatusBadRequest {
-		t.Fatalf("bad JSON: %d", w.Code)
+	many := `{"days":[` + strings.TrimSuffix(strings.Repeat(`{"date":"2027-01-01","defs":[]},`, meterCollectedDays+1), ",") + `]}`
+	for name, body := range map[string]string{
+		"bad JSON":       `{"days":`,
+		"trailing JSON":  `{"days":[]} {"days":[]}`,
+		"a date twice":   `{"days":[{"date":"2027-01-10","defs":[{"id":"a","sent":1}]},{"date":"2027-01-10","defs":[{"id":"b","sent":1}]}]}`,
+		"too many dates": many,
+		"a long id":      `{"days":[{"date":"2027-01-10","defs":[{"id":"` + strings.Repeat("x", meterCollectedID+1) + `","sent":1}]}]}`,
+	} {
+		if w := put(body); w.Code != http.StatusBadRequest {
+			t.Fatalf("%s: %d", name, w.Code)
+		}
 	}
 	w := put(`{"run":"x","days":[{"date":"2027-01-10","defs":[{"id":"g","sent":3}]}]}`)
 	var ans MeterCollectedAnswer

@@ -23,7 +23,9 @@
         "openid"
       ],
       "elicitation": "relay",
-      "groupLabel": "Google Workspace"
+      "groupLabel": "Google Workspace",
+      "dailyCallLimit": 50,
+      "revision": 1
     },
     {
       "id": "t-wiki",
@@ -43,7 +45,8 @@
         "claude",
         "codex"
       ],
-      "timeoutMs": 30000
+      "timeoutMs": 30000,
+      "revision": 1
     }
   ],
   "unreadable": 0,

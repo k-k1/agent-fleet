@@ -142,7 +142,8 @@ func checkLabelMCPServers(t *testing.T, st *SQL) {
 	}
 	got, _, _ := st.GetMCPServer(ctx, tn.ID, "a")
 	want := a
-	want.GroupLabel, want.UpdatedAt = "G", got.UpdatedAt
+	// Created at revision 1; the label write raises it, so Agents re-adopt the definition.
+	want.GroupLabel, want.UpdatedAt, want.Revision = "G", got.UpdatedAt, 2
 	if got != want {
 		t.Fatalf("more than the label changed: %+v", got)
 	}

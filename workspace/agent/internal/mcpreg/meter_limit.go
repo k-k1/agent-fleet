@@ -191,7 +191,9 @@ func (m *meterStore) resetLocked() time.Time {
 
 // adoptLocked makes next the adopted set. A change of value alone takes effect at once; a
 // definition entering or leaving write-ahead first has this run's entry rewritten in the open
-// date's record.
+// date's record. A definition whose entry could not be written is already in m.limits, refusing
+// every call until the next open date (ADR 0149 decision 5), so a later adoption of the same set
+// takes the fast path and reports it adopted: the limit is in force, the stricter way.
 func (m *meterStore) adoptLocked(next *limitSet) {
 	if next == nil || next == m.adopted {
 		return

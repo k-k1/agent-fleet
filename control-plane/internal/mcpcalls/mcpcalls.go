@@ -28,6 +28,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -105,8 +106,6 @@ func (rep *Report) Check(now time.Time) error {
 		return fmt.Errorf("open date %s is ahead of the CP's clock", rep.Open)
 	case len(rep.Days) > maxDays:
 		return errors.New("too many dates")
-	case len(rep.Adopted) > maxDefs:
-		return errors.New("too many adopted definitions")
 	}
 	for _, a := range rep.Adopted {
 		if a.Revision < 0 {
@@ -117,7 +116,7 @@ func (rep *Report) Check(now time.Time) error {
 		if !validDate(d.Date) || d.Date > rep.Open {
 			return fmt.Errorf("date %q is not usable", d.Date)
 		}
-		if len(d.Defs) > maxDefs || len(d.Exact) > maxDefs {
+		if len(d.Defs) > maxDefs {
 			return errors.New("too many definitions")
 		}
 		for _, c := range d.Defs {
@@ -219,7 +218,9 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 			continue
 		}
 		var exact map[string]bool
-		if d.Partial && len(d.Exact) > 0 {
+		// More exceptions than a report may name definitions are not trusted, not refused: the
+		// date then reads partial for every definition, as from an Agent that sends none.
+		if d.Partial && len(d.Exact) > 0 && len(d.Exact) <= maxDefs {
 			exact = map[string]bool{}
 			for _, id := range d.Exact {
 				exact[id] = true
@@ -262,6 +263,12 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 			continue
 		}
 		days[dayAt[date]].Partial = false
+		// The store marks the date's earlier rows outside the exceptions too: a definition deleted
+		// since has a row from an earlier pull and none here.
+		for id := range exact {
+			days[dayAt[date]].Exact = append(days[dayAt[date]].Exact, id)
+		}
+		slices.Sort(days[dayAt[date]].Exact)
 		for _, def := range defs {
 			if exact[def.ID] || createdAfter(def, date) {
 				continue
@@ -312,10 +319,15 @@ func intersect(prev map[string]bool, had bool, next map[string]bool, partial boo
 	return out
 }
 
-// createdAfter reports a definition created after date ended (its UTC creation day after the
-// day following date, so no metering zone can still put it on date).
+// createdAfter reports a definition created after date ended in every metering zone: at or after
+// noon UTC of the following day, when the date has ended even at UTC-12.
 func createdAfter(def store.MCPServerRow, date string) bool {
-	return len(def.CreatedAt) >= 10 && def.CreatedAt[:10] > dateAfter(date)
+	created, err := time.Parse(time.RFC3339, def.CreatedAt)
+	end, derr := time.Parse(dayFmt, dateAfter(date))
+	if err != nil || derr != nil {
+		return len(def.CreatedAt) >= 10 && def.CreatedAt[:10] > dateAfter(date)
+	}
+	return !created.Before(end.Add(12 * time.Hour))
 }
 
 // dateAfter is the date following date, a valid YYYY-MM-DD.

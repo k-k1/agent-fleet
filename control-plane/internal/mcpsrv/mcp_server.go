@@ -810,13 +810,19 @@ func (a ServerAPI) AdminUpsert(w http.ResponseWriter, r *http.Request) {
 		row.ID = store.NewID()
 		row.CreatedBy = ident.Email
 		row.CreatedAt = row.UpdatedAt
+		row.Revision = 1 // the column's default for a new row
 		err = a.store.CreateMCPServer(r.Context(), row)
 	} else {
 		row.CreatedBy = stored.CreatedBy
 		row.CreatedAt = stored.CreatedAt
 		row.KeepGroupLabel = keepGroupLabel(b, stored)
-		row.KeepDailyCallLimit = keepCallLimit(b, stored)
-		err = a.store.UpdateMCPServer(r.Context(), row)
+		row.KeepDailyCallLimit = keepCallLimit(b)
+		var saved store.MCPServerSaved
+		// The store sets the revision, and keeps columns a body left out: answer and audit with
+		// what this write stored.
+		if saved, err = a.store.UpdateMCPServerSaved(r.Context(), row); err == nil && saved.Revision != 0 {
+			row.Revision, row.GroupLabel, row.DailyCallLimit = saved.Revision, saved.GroupLabel, saved.DailyCallLimit
+		}
 	}
 	if err != nil {
 		if errors.Is(err, store.ErrMCPServerNameTaken) {
@@ -825,10 +831,6 @@ func (a ServerAPI) AdminUpsert(w http.ResponseWriter, r *http.Request) {
 		}
 		writeAPIErr(w, mcpServerWriteError(err))
 		return
-	}
-	// The store sets the revision, and keeps columns a body left out: answer with the row as saved.
-	if saved, found, gerr := a.store.GetMCPServer(r.Context(), t.ID, row.ID); gerr == nil && found {
-		row.Revision, row.GroupLabel, row.DailyCallLimit = saved.Revision, saved.GroupLabel, saved.DailyCallLimit
 	}
 	a.recordMCPUpsert(r.Context(), ident, row, stored)
 	writeJSON(w, http.StatusOK, rowToBody(row, maskHeaders(headers)))
@@ -996,9 +998,11 @@ func callLimitFor(b mcpServerBody, stored *store.MCPServerRow) int64 {
 	return 0
 }
 
-// keepCallLimit is keepGroupLabel for the daily call limit.
-func keepCallLimit(b mcpServerBody, stored *store.MCPServerRow) bool {
-	return b.DailyCallLimit == nil && b.Auth == mcpAuthOAuth && stored != nil && stored.Auth == mcpAuthOAuth
+// keepCallLimit asks the UPDATE to keep the stored limit: the body omits it and the row stays
+// OAuth. Whether the row was OAuth is decided by the UPDATE against the row as it is then, not the
+// earlier read: another admin may have made it OAuth with a limit in between.
+func keepCallLimit(b mcpServerBody) bool {
+	return b.DailyCallLimit == nil && b.Auth == mcpAuthOAuth
 }
 
 // distLimitOf hides a limit left on a row whose authentication was changed away from OAuth: the

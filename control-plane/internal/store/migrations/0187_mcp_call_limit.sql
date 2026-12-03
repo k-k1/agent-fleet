@@ -9,12 +9,13 @@ ALTER TABLE mcp_server ADD COLUMN daily_call_limit BIGINT NOT NULL DEFAULT 0;
 -- revision: raised by every change to the row and distributed with it, so the CP can tell
 -- whether an Agent has adopted the current definition.
 ALTER TABLE mcp_server ADD COLUMN revision BIGINT NOT NULL DEFAULT 1;
--- mcp_call_adoption: the highest revision of a tenant definition (server_id = mcp_server.id)
--- the membership's Agent reported adopting, from the MCP call collection.
+-- mcp_call_adoption: the highest revision of a tenant definition the membership's Agent reported
+-- adopting, from the MCP call collection. It goes with the definition, so a pull that read the
+-- definitions before one was deleted cannot leave a row for it behind.
 CREATE TABLE mcp_call_adoption (
     membership_id TEXT NOT NULL REFERENCES membership(id) ON DELETE CASCADE,
     tenant_id     TEXT NOT NULL,
-    server_id     TEXT NOT NULL,
+    server_id     TEXT NOT NULL REFERENCES mcp_server(id) ON DELETE CASCADE,
     revision      BIGINT NOT NULL,
     reported_at   TEXT NOT NULL,
     PRIMARY KEY (membership_id, server_id)

@@ -3,8 +3,11 @@ package mcpcalls
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -53,7 +56,7 @@ func TestPullHandsTheStoreEachKeyOnce(t *testing.T) {
 	if err := Pull(context.Background(), f, Agent{Client: srv.Client(), Endpoint: srv.URL}, "m", "t"); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.days) != 1 || f.days[0] != (store.MCPCallDay{Day: today, Partial: true}) {
+	if len(f.days) != 1 || !reflect.DeepEqual(f.days[0], store.MCPCallDay{Day: today, Partial: true}) {
 		t.Fatalf("days %+v", f.days)
 	}
 	want := []store.MCPCallCount{{Day: today, ServerID: "a", Sent: 4, Assumed: 1, Limited: 2, Partial: true}, {Day: today, ServerID: "b", Sent: 1}}
@@ -101,6 +104,9 @@ func TestPullStoresTheWriteAheadExceptions(t *testing.T) {
 	if days[before].Partial || days[today].Partial || !days[yesterday].Partial {
 		t.Fatalf("days %+v", f.days)
 	}
+	if !slices.Equal(days[before].Exact, []string{"g"}) || !slices.Equal(days[today].Exact, []string{"g"}) || days[yesterday].Exact != nil {
+		t.Fatalf("the exceptions go to the store with the date: %+v", f.days)
+	}
 	for k, want := range map[string]store.MCPCallCount{
 		before + "/g":   {Day: before, ServerID: "g", Sent: 3},
 		before + "/u":   {Day: before, ServerID: "u", Partial: true},
@@ -119,6 +125,53 @@ func TestPullStoresTheWriteAheadExceptions(t *testing.T) {
 	}
 	if _, ok := counts[yesterday+"/u"]; ok {
 		t.Fatal("a date partial for every definition is stored as such, not row by row")
+	}
+}
+
+// A definition counts as created after a date only once the date has ended in every zone: at noon
+// UTC of the following day.
+func TestPullCreatedAfterADateInEveryZone(t *testing.T) {
+	now := time.Now().UTC()
+	date := now.AddDate(0, 0, -3)
+	day, next := date.Format(dayFmt), date.AddDate(0, 0, 1).Format(dayFmt)
+	f := &foldStore{defs: []store.MCPServerRow{
+		{ID: "g", CreatedAt: "2020-01-01T00:00:00Z"},
+		{ID: "morning", CreatedAt: next + "T11:59:59Z"}, // still the date at UTC-12
+		{ID: "noon", CreatedAt: next + "T12:00:00Z"},
+		{ID: "later", CreatedAt: next + "T23:00:00Z"},
+	}}
+	pullReport(t, f, map[string]any{"run": "r", "open": now.Format(dayFmt), "cursor": now.Format(dayFmt), "days": []map[string]any{
+		{"date": day, "closed": true, "partial": true, "exact": []string{"g"}, "defs": []map[string]any{}},
+	}})
+	var got []string
+	for _, c := range f.counts {
+		got = append(got, c.ServerID)
+	}
+	if !slices.Equal(got, []string{"morning"}) {
+		t.Fatalf("rows %v, want only the definition that may have existed on %s", got, day)
+	}
+}
+
+// Metadata past a report's bounds does not cost the counts: more adopted definitions than a date
+// may carry are recorded as far as the tenant has them, and more exceptions than that leave the
+// date partial for every definition.
+func TestPullMetadataPastTheBoundsKeepsTheCounts(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	var adopted []map[string]any
+	exact := []string{}
+	for i := 0; i <= maxDefs; i++ {
+		adopted = append(adopted, map[string]any{"id": fmt.Sprintf("d%d", i), "revision": 1})
+		exact = append(exact, fmt.Sprintf("d%d", i))
+	}
+	f := &foldStore{defs: []store.MCPServerRow{{ID: "d1", CreatedAt: "2020-01-01T00:00:00Z"}}}
+	pullReport(t, f, map[string]any{"run": "r", "open": today, "cursor": today, "adopted": adopted, "days": []map[string]any{
+		{"date": today, "partial": true, "exact": exact, "defs": []map[string]any{{"id": "d1", "sent": 1}}},
+	}})
+	if len(f.counts) != 1 || f.counts[0].Sent != 1 || len(f.days) != 1 || !f.days[0].Partial || f.days[0].Exact != nil {
+		t.Fatalf("days %+v counts %+v", f.days, f.counts)
+	}
+	if len(f.adopted) != 1 || f.adopted[0].ServerID != "d1" {
+		t.Fatalf("adopted %+v", f.adopted)
 	}
 }
 

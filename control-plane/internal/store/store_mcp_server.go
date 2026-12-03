@@ -49,7 +49,8 @@ type MCPServerRow struct {
 	// DailyCallLimit is the tool calls each member may make through the relay a day, 0 = none
 	// (ADR 0149 decision 5). An oauth row only.
 	DailyCallLimit int64
-	// KeepDailyCallLimit is KeepGroupLabel for DailyCallLimit (not stored).
+	// KeepDailyCallLimit is KeepGroupLabel for DailyCallLimit, decided against the row's auth at
+	// the moment of the write: a row that was not oauth then has no limit to keep (not stored).
 	KeepDailyCallLimit bool
 	// Revision is raised by every update of the row and distributed with it, so an Agent's adopted
 	// revision can be compared with it. Set by the store; a write never takes it from the caller.
@@ -69,6 +70,7 @@ type MCPServerStore interface {
 	CreateMCPServer(ctx context.Context, row MCPServerRow) error
 	CreateMCPServers(ctx context.Context, tenantID string, rows []MCPServerRow) (conflict string, err error)
 	UpdateMCPServer(ctx context.Context, row MCPServerRow) error
+	UpdateMCPServerSaved(ctx context.Context, row MCPServerRow) (MCPServerSaved, error)
 	LabelMCPServers(ctx context.Context, tenantID string, targets []MCPGroupLabelTarget) (ok bool, err error)
 	DeleteMCPServer(ctx context.Context, tenantID, id string) error
 }
@@ -283,48 +285,58 @@ func (s *SQL) LabelMCPServers(ctx context.Context, tenantID string, targets []MC
 }
 
 func (s *SQL) UpdateMCPServer(ctx context.Context, m MCPServerRow) error {
+	_, err := s.UpdateMCPServerSaved(ctx, m)
+	return err
+}
+
+// MCPServerSaved are the columns of an updated row the store decides rather than the caller: the
+// label and limit a Keep flag left as they were, and the revision.
+type MCPServerSaved struct {
+	GroupLabel     string
+	DailyCallLimit int64
+	Revision       int64
+}
+
+// UpdateMCPServerSaved is UpdateMCPServer answering with what this write stored, read in the same
+// statement: a re-read after it could return another admin's later save.
+func (s *SQL) UpdateMCPServerSaved(ctx context.Context, m MCPServerRow) (MCPServerSaved, error) {
+	var saved MCPServerSaved
 	tx, err := s.beginMCPServerWrite(ctx, m.TenantID)
 	if err != nil {
-		return err
+		return saved, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`UPDATE mcp_server SET name=?, label=?, transport=?, url=?, headers_enc=?, key_ref=?,
 		   targets=?, kinds=?, timeout_ms=?, enabled=?, user_secret=?, auth=?,
 		   oauth_issuer=?, oauth_client_id=?, oauth_secret_enc=?, oauth_key_ref=?, oauth_scopes=?, elicitation=?, group_label=CASE WHEN ?=1 THEN group_label ELSE ? END,
-		   daily_call_limit=CASE WHEN ?=1 THEN daily_call_limit ELSE ? END, revision=revision+1, updated_at=?
+		   daily_call_limit=CASE WHEN ?=1 THEN (CASE WHEN auth='oauth' THEN daily_call_limit ELSE 0 END) ELSE ? END,
+		   revision=revision+1, updated_at=?
 		 WHERE tenant_id=? AND id=?
-		 AND NOT EXISTS (SELECT 1 FROM mcp_server WHERE tenant_id=? AND id<>? AND `+s.mcpServerNameSQL()+`=?)`,
+		 AND NOT EXISTS (SELECT 1 FROM mcp_server WHERE tenant_id=? AND id<>? AND `+s.mcpServerNameSQL()+`=?)
+		 RETURNING group_label, daily_call_limit, revision`,
 		m.Name, m.Label, m.Transport, m.URL, m.HeadersEnc, m.KeyRef,
 		m.Targets, m.Kinds, m.TimeoutMS, b2i(m.Enabled), b2i(m.UserSecret), m.Auth,
 		m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.OAuthScopes, m.Elicitation, b2i(m.KeepGroupLabel), m.GroupLabel,
 		b2i(m.KeepDailyCallLimit), m.DailyCallLimit, m.UpdatedAt,
-		m.TenantID, m.ID, m.TenantID, m.ID, strings.ToLower(m.Name))
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
+		m.TenantID, m.ID, m.TenantID, m.ID, strings.ToLower(m.Name)).Scan(&saved.GroupLabel, &saved.DailyCallLimit, &saved.Revision)
+	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM mcp_server WHERE tenant_id=? AND id=?)`, m.TenantID, m.ID).Scan(&exists); err != nil {
-			return err
+			return saved, err
 		}
 		if exists {
-			return ErrMCPServerNameTaken
+			return saved, ErrMCPServerNameTaken
 		}
+		return saved, tx.Commit()
 	}
-	return tx.Commit()
+	if err != nil {
+		return saved, err
+	}
+	return saved, tx.Commit()
 }
 
 func (s *SQL) DeleteMCPServer(ctx context.Context, tenantID, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM mcp_server WHERE tenant_id=? AND id=?`, tenantID, id)
-	if err == nil {
-		// What the members' Agents adopted of it means nothing once it is gone. Best-effort: a
-		// row left behind is never read for a definition that no longer exists.
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM mcp_call_adoption WHERE tenant_id=? AND server_id=?`, tenantID, id)
-	}
 	return err
 }

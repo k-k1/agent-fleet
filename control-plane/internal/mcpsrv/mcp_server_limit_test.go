@@ -1,6 +1,7 @@
 package mcpsrv
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -128,5 +129,52 @@ func TestUpdateMCPServerKeepsTheDailyCallLimit(t *testing.T) {
 	}
 	if got, _, _ := a.store.GetMCPServer(ctx, "tenant-a", "s1"); got.DailyCallLimit != 3 || got.Revision != 3 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// racingStore runs before ahead of each update: another admin's save landing between the
+// handler's read of the row and its write.
+type racingStore struct {
+	mcpServerStore
+	before func()
+}
+
+func (s racingStore) UpdateMCPServerSaved(ctx context.Context, row store.MCPServerRow) (store.MCPServerSaved, error) {
+	s.before()
+	return s.mcpServerStore.UpdateMCPServerSaved(ctx, row)
+}
+
+// A client that leaves the limit out saves a row it read as static headers as OAuth, while another
+// admin made it OAuth with a limit: the limit stays, and the answer gives what was stored.
+func TestAdminUpsertKeepsALimitSetMeanwhile(t *testing.T) {
+	a, ctx := newMCPServerAPITest(t, true)
+	tn := store.Tenant{ID: "tenant-a", Slug: "a"}
+	cp := a.cp.(testCP)
+	cp.admin = &tn
+	db := a.store.(*store.SQL).DB()
+	row := store.MCPServerRow{ID: "s1", TenantID: tn.ID, Name: "gmail", Transport: "http", URL: "https://g.example/mcp",
+		Targets: "session", Enabled: true, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS()}
+	if err := a.store.CreateMCPServer(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	a = ServerAPI{cp, racingStore{a.store, func() {
+		if _, err := db.ExecContext(ctx, `UPDATE mcp_server SET auth='oauth', daily_call_limit=7, revision=revision+1 WHERE id='s1'`); err != nil {
+			t.Fatal(err)
+		}
+	}}}
+	r := httptest.NewRequest(http.MethodPut, "/api/admin/mcp-servers/s1", strings.NewReader(
+		`{"tenant_slug":"a","name":"gmail","url":"https://g.example/mcp","auth":"oauth","targets":{"session":true},"enabled":true}`))
+	r.SetPathValue("id", "s1")
+	w := httptest.NewRecorder()
+	a.AdminUpsert(w, r)
+	var b mcpServerBody
+	if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	if b.DailyCallLimit == nil || *b.DailyCallLimit != 7 || b.Revision != 3 {
+		t.Fatalf("answer %s, want the limit set meanwhile and revision 3", w.Body)
+	}
+	if got, _, _ := a.store.GetMCPServer(ctx, tn.ID, "s1"); got.DailyCallLimit != 7 {
+		t.Fatalf("stored %+v", got)
 	}
 }

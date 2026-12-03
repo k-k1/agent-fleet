@@ -7,7 +7,7 @@ ALTER TABLE mcp_server ADD COLUMN revision BIGINT NOT NULL DEFAULT 1;
 CREATE TABLE mcp_call_adoption (
     membership_id TEXT NOT NULL REFERENCES membership(id) ON DELETE CASCADE,
     tenant_id     TEXT NOT NULL,
-    server_id     TEXT NOT NULL,
+    server_id     TEXT NOT NULL REFERENCES mcp_server(id) ON DELETE CASCADE,
     revision      BIGINT NOT NULL,
     reported_at   TEXT NOT NULL,
     PRIMARY KEY (membership_id, server_id)

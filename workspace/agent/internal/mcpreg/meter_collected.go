@@ -13,6 +13,7 @@ package mcpreg
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -45,12 +46,48 @@ type MeterCollectedAnswer struct {
 	Marked int `json:"marked"`
 }
 
-// meterCollectedMax bounds the body: the CP's largest report is 200 dates of 500 definitions.
-const meterCollectedMax = 8 << 20
+// meterCollectedMax bounds the body, and meterCollectedDays / meterCollectedDefs / meterCollectedID
+// what it may name: the CP's largest report is 200 dates of 500 definitions.
+const (
+	meterCollectedMax  = 8 << 20
+	meterCollectedDays = 200
+	meterCollectedDefs = 500
+	meterCollectedID   = 256
+)
+
+// errCollectedUnsaved is a hand-back whose marks could not all be written: they stay in memory,
+// are written again with the dirty records, and the CP sends the hand-back again.
+var errCollectedUnsaved = errors.New("the MCP call counter could not be written; try again")
+
+// check refuses a hand-back this counter cannot take as a whole, before the meter's lock: one
+// date named twice would make it write the same record again for each.
+func (c MeterCollected) check() error {
+	if len(c.Days) > meterCollectedDays {
+		return errors.New("too many dates")
+	}
+	seen := make(map[string]bool, len(c.Days))
+	for _, cd := range c.Days {
+		if seen[cd.Date] {
+			return fmt.Errorf("date %q is named twice", cd.Date)
+		}
+		seen[cd.Date] = true
+		if len(cd.Defs) > meterCollectedDefs {
+			return errors.New("too many definitions")
+		}
+		for _, def := range cd.Defs {
+			if len(def.ID) > meterCollectedID {
+				return errors.New("a definition id is too long")
+			}
+		}
+	}
+	return nil
+}
 
 // applyCollected marks every date x definition of c partial and reports how many dates changed. A
 // date after the open date or before the window is ignored: the counter admits nothing under the
-// first and keeps nothing of the second.
+// first and keeps nothing of the second. A changed date is sent again (resend): the CP's cursor may
+// already be past it. A mark that cannot be written is kept in memory as dirty and answered with
+// errCollectedUnsaved; it never marks more than c names.
 func (m *meterStore) applyCollected(c MeterCollected) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -60,6 +97,7 @@ func (m *meterStore) applyCollected(c MeterCollected) (int, error) {
 	m.flushDirtyLocked()
 	window := dateAdd(m.open, -meterRetention)
 	marked := 0
+	var unsaved bool
 	for _, cd := range c.Days {
 		if !validDate(cd.Date) || cd.Date > m.open || cd.Date < window {
 			continue
@@ -73,16 +111,18 @@ func (m *meterStore) applyCollected(c MeterCollected) (int, error) {
 		if len(ids) == 0 {
 			continue
 		}
+		lost := false
 		if m.days[cd.Date] == nil {
-			if _, err := m.readDay(cd.Date); errors.Is(err, os.ErrNotExist) {
-				// The CP collected calls on a date this counter has no record of.
-				m.markLostLocked(cd.Date)
-				marked++
-				continue
-			}
+			// The CP collected calls on a date this counter has no record of.
+			_, err := m.readDay(cd.Date)
+			lost = errors.Is(err, os.ErrNotExist)
 		}
 		d := m.dayLocked(cd.Date)
 		changed := false
+		if lost {
+			d.markAll()
+			changed = true
+		}
 		for _, id := range ids {
 			if !d.partialFor(id) {
 				dd := d.def(id, "")
@@ -93,12 +133,20 @@ func (m *meterStore) applyCollected(c MeterCollected) (int, error) {
 				changed = true
 			}
 		}
-		if changed {
-			m.unendLocked(d)
-			m.writeLocked(d, "")
-			marked++
+		if changed || m.dirty[cd.Date] {
+			if changed {
+				m.unendLocked(d)
+				m.resend[cd.Date] = true
+				marked++
+			}
+			if !m.persistLocked(d) {
+				unsaved = true
+			}
 		}
 		m.evictLocked(cd.Date)
+	}
+	if unsaved {
+		return marked, errCollectedUnsaved
 	}
 	return marked, nil
 }
@@ -108,8 +156,13 @@ func (m *meterStore) applyCollected(c MeterCollected) (int, error) {
 // holds the Agent token can only make its own counts more conservative with it.
 func HandleMeterCollected(w http.ResponseWriter, r *http.Request) {
 	var c MeterCollected
-	if err := json.NewDecoder(io.LimitReader(r.Body, meterCollectedMax)).Decode(&c); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, meterCollectedMax))
+	if err := dec.Decode(&c); err != nil || dec.Decode(&struct{}{}) != io.EOF {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", "invalid JSON")
+		return
+	}
+	if err := c.check(); err != nil {
+		httpx.WriteErr(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	m := meterCur.Load()

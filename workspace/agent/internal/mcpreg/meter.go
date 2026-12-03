@@ -235,6 +235,10 @@ type meterStore struct {
 	// stateDirty: state.json could not be written; it is written again with the next record.
 	stateDirty bool
 	touched    map[string]bool // dates this run wrote its entry into
+	// resend are dates the CP's hand-back changed (applyCollected): the next report moves its cursor
+	// back to the oldest, which the CP may already be past. A report whose range covers one clears
+	// it: the CP's cursor is then at or before it until it stores the date again.
+	resend map[string]bool
 	// entered are the dates whose record on disk holds this run's entry: a call of any definition
 	// is forwarded only under an open date in it (reserve).
 	entered map[string]bool
@@ -307,7 +311,7 @@ func startMeter() *meterStore {
 	m := &meterStore{
 		dir: meterDir(), loc: meterLocation(), run: hex.EncodeToString(rb[:]),
 		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
-		touched: map[string]bool{}, entered: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
+		touched: map[string]bool{}, entered: map[string]bool{}, resend: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		log.Printf("mcp meter: %v", err)
@@ -893,7 +897,17 @@ func (m *meterStore) reserve(def, origin, state string, hint int64) meterAdmissi
 	dd.Open[r.id] = state
 	m.unendLocked(d)
 	if a.limit == 0 {
-		m.writeLocked(d, def)
+		if !m.writeLocked(d, def) && !m.entryOnDiskLocked(d.Date) {
+			// The record that held this run's entry was lost since it was written: the gate above
+			// no longer holds, so this call waits for the entry like the first one did.
+			delete(dd.Open, r.id)
+			if len(dd.Open) == 0 {
+				dd.Open = nil
+			}
+			delete(m.entered, d.Date)
+			a.verdict = meterNoEntry
+			return a
+		}
 		a.resv = r
 		return a
 	}
@@ -909,6 +923,14 @@ func (m *meterStore) reserve(def, origin, state string, hint int64) meterAdmissi
 	}
 	a.resv = r
 	return a
+}
+
+// entryOnDiskLocked reads date's record from the disk and reports whether it holds this run's
+// entry. Only a failed write asks: a write that fails atomically leaves the earlier record, entry
+// included, in place, so only a record removed or replaced meanwhile answers false.
+func (m *meterStore) entryOnDiskLocked(date string) bool {
+	d, err := m.readDay(date)
+	return err == nil && d.hasRun(m.run)
 }
 
 // enteredLocked reports whether the record of d's date on disk holds this run's entry, writing it

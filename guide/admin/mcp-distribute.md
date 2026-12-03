@@ -87,7 +87,7 @@ result exceeds 4 MiB. See [Answer an MCP confirmation card](../user/integrations
 
 #### Limit each member's daily calls
 
-"**Daily call limit per member**" is optional and only on OAuth servers. It caps how many tool calls each member's agents may make on this server in one day. Agent Fleet counts a call when it sends it, whatever the answer, so a declined or failed call counts too. Leave it empty for no limit.
+"**Daily call limit per member**" is optional and only on OAuth servers. It caps how many tool calls each member's agents may make on this server in one day. Agent Fleet counts a call when it sends it to the server, whatever the server answers, so a call the server declines or fails counts too. A call refused at the limit is not sent and does not count. Leave it empty for no limit.
 
 - The day ends at midnight in the deployment's metering time zone, `America/Los_Angeles` unless the operator set another. That is the time zone Google's daily quota is assumed to reset in
 - Past the limit, the agent gets an error result that names the server, the limit and when the count resets, and the call is not sent. Listing tools and other requests that are not tool calls still pass
