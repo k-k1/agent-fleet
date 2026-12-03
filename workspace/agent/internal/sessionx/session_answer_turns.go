@@ -36,12 +36,18 @@ type answerTurn struct {
 
 // answerTurnsReply is the reply of HandleSessionAnswerTurns; its keys are those of /messages the
 // read uses (control-plane memoAnswerReply).
+//
+// StepIndexed says firstLine (and the before it answers) is a Turn.Idx rather than a turn count,
+// as on /messages. An Agent upgraded between two pages of one read would otherwise take the
+// count the read began with for an index and skip turns; the Control Plane drops a read whose
+// pages disagree on it.
 type answerTurnsReply struct {
-	Name      string       `json:"name"`
-	Messages  []answerTurn `json:"messages"`
-	Status    string       `json:"status"`
-	FirstLine int          `json:"firstLine"`
-	HasMore   bool         `json:"hasMore"`
+	Name        string       `json:"name"`
+	Messages    []answerTurn `json:"messages"`
+	Status      string       `json:"status"`
+	FirstLine   int          `json:"firstLine"`
+	HasMore     bool         `json:"hasMore"`
+	StepIndexed bool         `json:"stepIndexed,omitempty"`
 }
 
 // headOf is what the answer read takes from s: its first line that holds anything, without the
@@ -188,6 +194,7 @@ func HandleSessionAnswerTurns(w http.ResponseWriter, r *http.Request) {
 			}
 			httpx.WriteJSON(w, http.StatusOK, answerTurnsReply{
 				Name: name, Messages: slimTurns(td.Turns[from:to]), Status: state, FirstLine: first, HasMore: from > 0,
+				StepIndexed: true,
 			})
 			return
 		}

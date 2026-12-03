@@ -2060,12 +2060,16 @@ const (
 )
 
 // memoAnswerReply is the part of GET /sessions/{name}/messages the answer is read from.
+//
+// StepIndexed says firstLine is a source index (Turn.Idx) rather than a turn count; an Agent that
+// predates the index format sends neither the index nor the key.
 type memoAnswerReply struct {
-	Name      string            `json:"name"`
-	Messages  *[]memoafter.Turn `json:"messages"`
-	Status    string            `json:"status"`
-	FirstLine *int              `json:"firstLine"`
-	HasMore   bool              `json:"hasMore"`
+	Name        string            `json:"name"`
+	Messages    *[]memoafter.Turn `json:"messages"`
+	Status      string            `json:"status"`
+	FirstLine   *int              `json:"firstLine"`
+	HasMore     bool              `json:"hasMore"`
+	StepIndexed bool              `json:"stepIndexed"`
 }
 
 // collectAnswers reads the answers that are due: first those a pending message waits for, then
@@ -2580,6 +2584,11 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	// The slim route first; an Agent without it (a plain 404 with no error code) is read through
 	// /messages, as before.
 	slim := true
+	// The boundary format of the read's first page. An Agent upgraded or rolled back between two
+	// pages answers a before in the other format: a count read as an index skips the turns
+	// between the two on a sparse transcript, and the read could keep an older answer, or none,
+	// as the run's. Such a read decides nothing and is made again from the tail.
+	var indexed *bool
 	pageSize, maxPages := memoAnswerSlimPage, memoAnswerSlimPages
 	limit := pageSize
 	for page := 0; page < maxPages; page++ {
@@ -2615,6 +2624,11 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 		var reply memoAnswerReply
 		if json.Unmarshal(body, &reply) != nil || reply.Messages == nil || reply.Name != d.CurrentSession() {
 			return // a cut answer, or one about another session, decides nothing
+		}
+		if indexed == nil {
+			indexed = &reply.StepIndexed
+		} else if *indexed != reply.StepIndexed {
+			return
 		}
 		if reply.Status != stateIdle && reply.Status != "stopped" {
 			return // working again: what it says mid-turn is not what the run ended with

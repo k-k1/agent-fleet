@@ -408,6 +408,63 @@ func TestMemoAnswerSlimRoute(t *testing.T) {
 	})
 }
 
+// An Agent upgraded or rolled back between two pages of one read answers the second page's before in
+// the other boundary format (a turn count against a source index), so the second page may skip
+// turns: a read whose pages disagree on stepIndexed keeps nothing and is made again from the tail.
+// Pages that agree are read as before, on either route.
+func TestMemoAnswerDropsAReadWhoseBoundaryFormatChanges(t *testing.T) {
+	cases := []struct {
+		name          string
+		slim          bool
+		first, second bool // stepIndexed of the tail and of the page before it
+		keep          bool
+	}{
+		{"count, then index (upgrade)", true, false, true, false},
+		{"index, then count (rollback)", true, true, false, false},
+		{"count on both", true, false, false, true},
+		{"index on both", true, true, true, true},
+		{"count, then index on the plain route", false, false, true, false},
+		{"index on both on the plain route", false, true, true, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+				agent.setSlim(c.slim)
+				agent.setAnswer("q-a", func() (int, any) {
+					reply := map[string]any{"name": "q-a", "status": "idle", "alive": true}
+					if len(agent.answerCalls) == 1 {
+						reply["firstLine"], reply["hasMore"], reply["messages"] = 300, true, []map[string]any{}
+						if c.first {
+							reply["stepIndexed"] = true
+						}
+						return http.StatusOK, reply
+					}
+					reply["firstLine"], reply["hasMore"] = 0, false
+					reply["messages"] = []map[string]any{{"role": "assistant", "parts": []map[string]any{{"kind": "text", "text": "Done: an older run"}}}}
+					if c.second {
+						reply["stepIndexed"] = true
+					}
+					return http.StatusOK, reply
+				})
+				e.settleNow(now)
+				calls := agent.answerCallsSoFar()
+				if len(calls) != 2 || !strings.Contains(calls[0], "tail=1") || !strings.Contains(calls[1], "before=300") {
+					t.Fatalf("reads %v, want the tail and the page before it", calls)
+				}
+				d := e.delivery(da.ID)
+				if c.keep && (d.AnswerClass != store.AnswerDone || d.AnswerHead != "Done: an older run") {
+					t.Fatalf("kept %q %q, want the second page's answer", d.AnswerHead, d.AnswerClass)
+				}
+				if !c.keep && d.AnswerClass != "" {
+					t.Fatalf("kept %q %q from a page in the other boundary format", d.AnswerHead, d.AnswerClass)
+				}
+			})
+		})
+	}
+}
+
 // A chain A <- B <- C in a stopped workspace: C waits for B, which has not run, and that does not
 // keep the read B waits for (A's answer) from waking the workspace.
 func TestMemoAnswerWakesForAChain(t *testing.T) {
