@@ -182,3 +182,52 @@ func TestMeterLogInexactForADateAnOlderVersionCounted(t *testing.T) {
 		t.Fatalf("the open date of a running Agent: %+v", v)
 	}
 }
+
+// A date past the retention window that a reservation still keeps in memory has had its log
+// deleted: it reads as inexact, and a stop does not vouch for it.
+func TestMeterLogInexactPastTheRetentionWindow(t *testing.T) {
+	date := completeDate(t)
+	m := startMeter()
+	defer m.close()
+	countWithRow(t, m, date)
+	reserve(t, m, "d1", OriginUser) // still open: the record stays
+	meterNow = func() time.Time { return at(dateAdd(date, meterRetention+1), "10:00") }
+	m.adoptNow()
+	m.pruneLog()
+	if rows := readLogRows(t, date); len(rows) != 0 {
+		t.Fatalf("the case under test: the log past the window is deleted, %d rows", len(rows))
+	}
+	if v := viewOf(t, m, date); !v.LogInexact || v.Defs[0].Sent != 1 {
+		t.Fatalf("a date whose log was deleted reads as exact: %+v", v)
+	}
+	m.stop()
+	if r := ownRun(t, date, m.run); !r.Ended || r.Logged {
+		t.Fatalf("a stop vouched for a deleted log: %+v", r)
+	}
+}
+
+// Counts a record held before any run entry stay unvouched once this run adds its own entry, and
+// after it stops cleanly.
+func TestMeterLogInexactForCountsWithoutARunEntry(t *testing.T) {
+	date := completeDate(t)
+	b, err := json.Marshal(meterDay{Date: date, Defs: map[string]*meterDef{"d1": {Origin: OriginUser, Sent: 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(meterDir(), date+".json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := startMeter()
+	if v := viewOf(t, m, date); !v.LogInexact {
+		t.Fatalf("this run's entry hid the counts no run stands for: %+v", v)
+	}
+	m.close()
+	if d := diskDay(t, date); !d.Unlogged || len(d.Runs) != 1 || !d.Runs[0].Logged {
+		t.Fatalf("%+v", d)
+	}
+	m2 := startMeter()
+	defer m2.close()
+	if v := viewOf(t, m2, date); !v.LogInexact {
+		t.Fatalf("after a clean stop: %+v", v)
+	}
+}
