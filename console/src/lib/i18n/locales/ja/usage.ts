@@ -180,4 +180,5 @@ export const usage = {
   "usage.mcp_calls.google_note": "Agent Fleet が数えるのは送ったツール呼び出し（推定分を含む）です。Google が課金するのは成功したリクエストで、1 回のツール呼び出しが複数のリクエストになることもあるため、この数は請求額とは一致しません。費用は Google Cloud コンソールで確認してください。",
   "usage.mcp_calls.google_estimator": "費用見積もりツール（Google）",
   "usage.mcp_calls.google_billing": "プロジェクトの課金対象使用量（Google）",
+  "usage.mcp_calls.limit_pending": "このメンバーのワークスペースは、{servers} の今の設定（1 日の呼び出し上限を含む）をまだ取り込んでいません。動いている間は 5 分ごとに取得します。",
 };

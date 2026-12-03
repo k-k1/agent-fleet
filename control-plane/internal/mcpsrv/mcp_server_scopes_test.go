@@ -231,7 +231,7 @@ func TestAdminUpsertStoresAndDistributesOAuthOptions(t *testing.T) {
 func TestDistributeSendsOAuthOptionsOnlyForOAuth(t *testing.T) {
 	a, ctx := newMCPServerAPITest(t, false)
 	row := store.MCPServerRow{ID: "s1", TenantID: "t", Name: "wiki", Transport: "http", URL: "https://wiki.example/mcp",
-		Targets: "session", Enabled: true, OAuthScopes: "openid", Elicitation: mcpElicitationRelay, GroupLabel: "stale",
+		Targets: "session", Enabled: true, OAuthScopes: "openid", Elicitation: mcpElicitationRelay, GroupLabel: "stale", DailyCallLimit: 9,
 		CreatedAt: store.NowTS(), UpdatedAt: store.NowTS()}
 	if err := a.store.CreateMCPServer(ctx, row); err != nil {
 		t.Fatal(err)
@@ -255,6 +255,9 @@ func TestDistributeSendsOAuthOptionsOnlyForOAuth(t *testing.T) {
 	}
 	if _, ok := out.Servers[0]["elicitation"]; ok {
 		t.Fatalf("a static-header row was sent with an elicitation mode: %s", rec.Body)
+	}
+	if _, ok := out.Servers[0]["dailyCallLimit"]; ok {
+		t.Fatalf("a static-header row was sent with a call limit: %s", rec.Body)
 	}
 	if b := rowToBody(row, nil); b.Scopes != nil || b.Elicitation != "" {
 		t.Fatalf("a static-header row is listed with scopes %q and elicitation %q", b.Scopes, b.Elicitation)
@@ -280,7 +283,7 @@ func TestDistributeMatchesTheAgentFixture(t *testing.T) {
 			URL: "https://gmailmcp.googleapis.com/mcp/v1self", Targets: "assistant,session", Enabled: true,
 			Auth: mcpAuthOAuth, OAuthIssuer: "https://accounts.google.com", OAuthClientID: "corp-agent",
 			OAuthSecretEnc: secretEnc, OAuthScopes: "https://www.googleapis.com/auth/gmail.readonly openid", Elicitation: mcpElicitationRelay,
-			GroupLabel: "Google Workspace"},
+			GroupLabel: "Google Workspace", DailyCallLimit: 50},
 		{ID: "t-wiki", TenantID: "t", Name: "wiki", Transport: "http", URL: "https://wiki.corp.example/mcp",
 			HeadersEnc: headersEnc, Targets: "session", Kinds: "claude,codex", TimeoutMS: 30000, Enabled: true,
 			Elicitation: mcpElicitationRelay},

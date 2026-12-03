@@ -223,7 +223,10 @@ func TestAdminWorkspaceMCPPresetReapplyFillsTheGroupLabel(t *testing.T) {
 		if row.GroupLabel != googleWorkspaceGroupLabel {
 			t.Errorf("%s: group label %q after reapply", row.Name, row.GroupLabel)
 		}
-		row.GroupLabel, row.UpdatedAt = before[i].GroupLabel, before[i].UpdatedAt
+		if row.Revision != before[i].Revision+1 {
+			t.Errorf("%s: revision %d after reapply, want %d", row.Name, row.Revision, before[i].Revision+1)
+		}
+		row.GroupLabel, row.UpdatedAt, row.Revision = before[i].GroupLabel, before[i].UpdatedAt, before[i].Revision
 		if row != before[i] {
 			t.Errorf("%s: reapply changed more than the label", row.Name)
 		}

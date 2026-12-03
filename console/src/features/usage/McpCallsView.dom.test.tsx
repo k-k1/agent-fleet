@@ -141,6 +141,22 @@ describe("TenantMcpCallsView", () => {
     expect(h.querySelector("[data-testid=mcp-calls-google]")).toBeNull();
   });
 
+  it("says which limits a member's workspace has not taken yet", async () => {
+    api.mockResolvedValue(
+      resp(
+        [{ id: "gmail", name: "gmail", label: "Gmail", limit_revision: 4, daily_call_limit: 5 }],
+        [
+          member({ adopted: [{ server_id: "gmail", revision: 3, reported_at: "" }] }),
+          member({ membership_id: "m3", user_key: "u-acme", email: "u@acme.example", adopted: [{ server_id: "gmail", revision: 4, reported_at: "" }] }),
+        ],
+      ),
+    );
+    const h = await mount(<TenantMcpCallsView slug="sales" />);
+    const blocks = [...h.querySelectorAll("details.mcp-calls-member")];
+    expect(blocks[0].querySelector("[data-testid=mcp-calls-pending]")!.textContent).toContain("has not taken the current settings of Gmail yet");
+    expect(blocks[1].querySelector("[data-testid=mcp-calls-pending]")).toBeNull();
+  });
+
   it("says when nothing was collected for anyone", async () => {
     api.mockResolvedValue(resp([], []));
     const h = await mount(<TenantMcpCallsView slug="sales" />);

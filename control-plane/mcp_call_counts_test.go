@@ -63,7 +63,16 @@ func newMeterAgent(t *testing.T) *meterAgent {
 				return
 			}
 			a.collected = append(a.collected, c)
-			w.WriteHeader(http.StatusNoContent)
+			// An Agent keeps every date and definition named.
+			taken := []mcpcalls.CollectedTaken{}
+			for _, d := range c.Days {
+				t := mcpcalls.CollectedTaken{Date: d.Date}
+				for _, def := range d.Defs {
+					t.IDs = append(t.IDs, def.ID)
+				}
+				taken = append(taken, t)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"marked": len(taken), "taken": taken})
 		default:
 			http.NotFound(w, r)
 		}
@@ -335,8 +344,11 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 	om, _ := st.EnsureMembership(ctx, oi.ID, other.ID, "member")
 	if err := st.CreateMCPServer(ctx, store.MCPServerRow{
 		ID: "gmail", TenantID: tn.ID, Name: "gmail", Label: "Gmail", Transport: "http", URL: "https://gmailmcp.example/mcp",
-		Targets: "session", Enabled: true, Auth: "oauth", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+		Targets: "session", Enabled: true, Auth: "oauth", DailyCallLimit: 5, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordMCPAdoption(ctx, wmem.ID, tn.ID, []store.MCPAdoption{{ServerID: "gmail", Revision: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	day := time.Now().UTC().AddDate(0, 0, -1).Format(usageDayFmt)
@@ -368,6 +380,11 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 	m := body.Members[0]
 	if m.UserKey != "w-acme-co-jp" || len(m.Days) != 2 {
 		t.Fatalf("member %+v", m)
+	}
+	// The limit, the revision, and what the member's Agent adopted of it.
+	if s := body.Servers[0]; s.DailyCallLimit != 5 || s.LimitRevision != 1 || len(m.Adopted) != 1 ||
+		m.Adopted[0].ServerID != "gmail" || m.Adopted[0].Revision != 1 || m.Adopted[0].ReportedAt == "" {
+		t.Fatalf("server %+v adopted %+v", s, m.Adopted)
 	}
 	if d := m.Days[0]; d.Day != day || !d.Closed || len(d.Counts) != 1 || d.Counts[0] != (mcpcalls.CountWire{ServerID: "gmail", Sent: 7, Assumed: 2}) {
 		t.Fatalf("day %+v", d)
@@ -409,6 +426,11 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 	if len(body.Members) != 2 || len(google) != 2 || !google["drive"] || google["gmail"] {
 		t.Fatalf("tenant view: %+v", body)
 	}
+	for _, mw := range body.Members {
+		if mw.MembershipID == vm.ID && mw.Adopted != nil {
+			t.Fatalf("a member whose Agent reported nothing has no adoption: %+v", mw)
+		}
+	}
 	mine := func(mv store.MembershipView, query string) (int, mcpcalls.Response) {
 		r := httptest.NewRequest(http.MethodGet, "/api/usage/me/mcp-calls"+query, nil)
 		w := httptest.NewRecorder()
@@ -417,10 +439,51 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &body)
 		return w.Code, body
 	}
+	// A disabled definition never distributed gets a coverage row (zero, partial) from a date
+	// stored complete except for its write-ahead definitions: the member's own view does not show
+	// it, and the date reads partial there instead. A row a report named stays, even once its
+	// definition is disabled.
+	for _, d := range []store.MCPServerRow{
+		{ID: "draft", Name: "draft", Label: "Not yet", URL: "https://draft.example/mcp", Auth: "oauth", DailyCallLimit: 3},
+		{ID: "wiki", Name: "wiki", URL: "https://wiki.example/mcp"},
+	} {
+		d.TenantID, d.Transport, d.Targets, d.CreatedAt, d.UpdatedAt = tn.ID, "http", "session", store.NowTS(), store.NowTS()
+		if err := st.CreateMCPServer(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	early := time.Now().UTC().AddDate(0, 0, -2).Format(usageDayFmt)
+	if err := st.FoldMCPCalls(ctx, wmem.ID, tn.ID, []store.MCPCallDay{{Day: day, Closed: true}, {Day: early, Closed: true}},
+		[]store.MCPCallCount{{Day: day, ServerID: "draft", Partial: true, Coverage: true}, {Day: day, ServerID: "wiki", Partial: true},
+			{Day: early, ServerID: "draft", Partial: true, Coverage: true}}, "", "", day, "r"); err != nil {
+		t.Fatal(err)
+	}
 	code, body = mine(store.MembershipView{MembershipID: wmem.ID, TenantID: tn.ID, TenantSlug: "sales"}, "")
-	if code != 200 || len(body.Members) != 1 || body.Members[0].MembershipID != wmem.ID || len(body.Members[0].Days) != 2 ||
-		len(body.Servers) != 1 || body.Servers[0].ID != "gmail" {
-		t.Fatalf("own view: one member, the definitions they have counts for: %d %+v", code, body)
+	if code != 200 || len(body.Members) != 1 || body.Members[0].MembershipID != wmem.ID || len(body.Members[0].Days) != 3 ||
+		len(body.Servers) != 2 || body.Servers[0].ID != "gmail" || body.Servers[1].ID != "wiki" || body.Members[0].Adopted != nil {
+		t.Fatalf("own view: one member, the definitions they have counts for, no adoption: %d %+v", code, body)
+	}
+	for _, d := range body.Members[0].Days {
+		wiki, gmail := false, false
+		for _, c := range d.Counts {
+			if c.ServerID == "draft" {
+				t.Fatalf("a definition never distributed shows on the member's own view: %+v", d)
+			}
+			wiki = wiki || (c.ServerID == "wiki" && c.Partial && c.Sent == 0)
+			gmail = gmail || (c.ServerID == "gmail" && !c.Partial && c.Sent == 7)
+		}
+		if d.Day == day && (d.Partial || !wiki || !gmail) {
+			t.Fatalf("a hidden row leaves the others as they are (gmail complete), and the reported zero row of a disabled definition stays: %+v", d)
+		}
+		if d.Day == early && (!d.Partial || len(d.Counts) != 0) {
+			t.Fatalf("a date with only hidden rows reads partial: %+v", d)
+		}
+	}
+	_, body = get("sales", "boss@acme.co.jp", "")
+	for _, s := range body.Servers {
+		if s.ID == "draft" && (s.DailyCallLimit != 0 || s.LimitRevision != 0) {
+			t.Fatalf("a disabled definition carries no limit to compare: %+v", s)
+		}
 	}
 	if code, body := mine(store.MembershipView{MembershipID: om.ID, TenantID: other.ID, TenantSlug: "ops"}, ""); code != 200 ||
 		len(body.Members) != 1 || len(body.Servers) != 0 || body.Members[0].Days[0].Counts[0].ServerID != "x" {

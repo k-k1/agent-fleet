@@ -31,6 +31,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -70,6 +71,7 @@ const (
 	codeMCPElicitUnknown  = "mcp_elicitation_unknown"
 	codeMCPElicitOAuth    = "mcp_elicitation_oauth_only"
 	codeMCPGroupLabel     = "mcp_group_label_invalid"
+	codeMCPCallLimit      = "mcp_call_limit_invalid"
 	codeMCPChanged        = "mcp_changed_meanwhile"
 )
 
@@ -167,9 +169,15 @@ type mcpServerBody struct {
 	// only: the Agent groups by client, never by this text.
 	// A body that omits it keeps the stored label; "" clears it.
 	GroupLabel *string `json:"group_label,omitempty"`
-	CreatedBy  string  `json:"created_by,omitempty"`
-	CreatedAt  string  `json:"created_at,omitempty"`
-	UpdatedAt  string  `json:"updated_at,omitempty"`
+	// DailyCallLimit caps each member's tool calls a day on an OAuth server, through the relay
+	// (ADR 0149 decision 5); 0 = no limit. A body that omits it keeps the stored limit.
+	DailyCallLimit *int64 `json:"daily_call_limit,omitempty"`
+	// Revision is the stored row's revision (read-only): raised by every change, distributed with
+	// the definition, and compared with what each member's Agent adopted.
+	Revision  int64  `json:"revision,omitempty"`
+	CreatedBy string `json:"created_by,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
 type mcpOAuthClientBody struct {
@@ -209,6 +217,10 @@ type distDef struct {
 	Elicitation string   `json:"elicitation,omitempty"`
 	// GroupLabel is the agent's ServerDef.GroupLabel; an Agent that predates it ignores the field.
 	GroupLabel string `json:"groupLabel,omitempty"`
+	// DailyCallLimit and Revision are the agent's ServerDef fields of the same names. An Agent
+	// that predates them ignores both: it does not limit, and reports no adopted revision.
+	DailyCallLimit int64 `json:"dailyCallLimit,omitempty"`
+	Revision       int64 `json:"revision,omitempty"`
 }
 
 // distOAuthClient is the agent's secrets.MCPTenantClient.
@@ -334,6 +346,10 @@ func validateMCPBody(b mcpServerBody) *APIError {
 	if aerr := validGroupLabel(b); aerr != nil {
 		return aerr
 	}
+	if n := b.DailyCallLimit; n != nil && *n != 0 && (*n < 0 || *n > maxDailyCallLimit || b.Auth != mcpAuthOAuth) {
+		return &APIError{http.StatusBadRequest, codeMCPCallLimit, fmt.Sprintf(
+			"a daily call limit belongs to an OAuth server and is a whole number from 1 to %d", maxDailyCallLimit)}
+	}
 	for k, v := range b.Headers {
 		if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "\r\n:") {
 			return &APIError{http.StatusBadRequest, codeMCPHeaderName, "invalid header name: " + k}
@@ -373,6 +389,10 @@ func validOAuthClient(c mcpOAuthClientBody) bool {
 	}
 	return true
 }
+
+// maxDailyCallLimit is the Agent's bound on a daily call limit (mcpreg/def.go): a larger one would
+// make the Agent drop the definition, ending every member's sign-in to it.
+const maxDailyCallLimit = 1_000_000_000
 
 // maxScopeLen is the Agent's bound on the scope parameter of an authorization request.
 const maxScopeLen = 1024
@@ -629,7 +649,7 @@ func rowToBody(row store.MCPServerRow, headers map[string]string) mcpServerBody 
 		TimeoutMS: row.TimeoutMS, Enabled: row.Enabled, UserSecret: row.UserSecret, Auth: row.Auth,
 		CreatedBy: row.CreatedBy, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
 		OAuthClient: maskedOAuthClient(row), Scopes: distScopesOf(row), Elicitation: distElicitationOf(row),
-		GroupLabel: labelPtr(distGroupLabelOf(row)),
+		GroupLabel: labelPtr(distGroupLabelOf(row)), DailyCallLimit: limitPtr(distLimitOf(row)), Revision: row.Revision,
 	}
 }
 
@@ -779,7 +799,8 @@ func (a ServerAPI) AdminUpsert(w http.ResponseWriter, r *http.Request) {
 		Transport: "http", URL: strings.TrimSpace(b.URL), HeadersEnc: enc, KeyRef: keyRef,
 		Targets: joinTargets(b.Targets), Kinds: strings.Join(b.Kinds, ","), TimeoutMS: b.TimeoutMS,
 		Enabled: b.Enabled, UserSecret: b.UserSecret, Auth: b.Auth, OAuthScopes: joinScopes(b.Scopes),
-		Elicitation: b.Elicitation, GroupLabel: groupLabelFor(b, stored), UpdatedAt: store.NowTS(),
+		Elicitation: b.Elicitation, GroupLabel: groupLabelFor(b, stored), DailyCallLimit: callLimitFor(b, stored),
+		UpdatedAt: store.NowTS(),
 	}
 	if aerr := a.resolveOAuthClient(r.Context(), t.ID, b, stored, &row); aerr != nil {
 		writeAPIErr(w, aerr)
@@ -789,12 +810,19 @@ func (a ServerAPI) AdminUpsert(w http.ResponseWriter, r *http.Request) {
 		row.ID = store.NewID()
 		row.CreatedBy = ident.Email
 		row.CreatedAt = row.UpdatedAt
+		row.Revision = 1 // the column's default for a new row
 		err = a.store.CreateMCPServer(r.Context(), row)
 	} else {
 		row.CreatedBy = stored.CreatedBy
 		row.CreatedAt = stored.CreatedAt
 		row.KeepGroupLabel = keepGroupLabel(b, stored)
-		err = a.store.UpdateMCPServer(r.Context(), row)
+		row.KeepDailyCallLimit = keepCallLimit(b)
+		var saved store.MCPServerSaved
+		// The store sets the revision, and keeps columns a body left out: answer and audit with
+		// what this write stored.
+		if saved, err = a.store.UpdateMCPServerSaved(r.Context(), row); err == nil && saved.Revision != 0 {
+			row.Revision, row.GroupLabel, row.DailyCallLimit = saved.Revision, saved.GroupLabel, saved.DailyCallLimit
+		}
 	}
 	if err != nil {
 		if errors.Is(err, store.ErrMCPServerNameTaken) {
@@ -828,7 +856,8 @@ func (a ServerAPI) recordMCPUpsert(ctx context.Context, ident store.Identity, ro
 	a.auditMCP(ctx, ident, row.TenantID, "mcp.upsert", row.Name,
 		"url="+row.URL+changed+" targets="+row.Targets+" enabled="+boolStr(row.Enabled)+" user_secret="+boolStr(row.UserSecret)+" auth="+row.Auth+
 			" oauth_client="+row.OAuthClientID+" confidential="+boolStr(row.OAuthSecretEnc != "")+
-			" scopes="+strings.ReplaceAll(row.OAuthScopes, " ", ",")+" elicitation="+row.Elicitation+" group_label="+row.GroupLabel)
+			" scopes="+strings.ReplaceAll(row.OAuthScopes, " ", ",")+" elicitation="+row.Elicitation+" group_label="+row.GroupLabel+
+			" daily_call_limit="+strconv.FormatInt(row.DailyCallLimit, 10))
 }
 
 // AdminDelete (DELETE /api/admin/mcp-servers/{id}?tenant=<slug>).
@@ -953,6 +982,45 @@ func labelPtr(s string) *string {
 	return &s
 }
 
+// callLimitFor is the limit a save stores: the body's when it sent one, otherwise the stored row's
+// (an older Console or API client must not clear it by saving something else). Only an OAuth row
+// keeps one.
+func callLimitFor(b mcpServerBody, stored *store.MCPServerRow) int64 {
+	if b.Auth != mcpAuthOAuth {
+		return 0
+	}
+	if b.DailyCallLimit != nil {
+		return *b.DailyCallLimit
+	}
+	if stored != nil && stored.Auth == mcpAuthOAuth {
+		return stored.DailyCallLimit // the UPDATE keeps the column itself (keepCallLimit)
+	}
+	return 0
+}
+
+// keepCallLimit asks the UPDATE to keep the stored limit: the body omits it and the row stays
+// OAuth. Whether the row was OAuth is decided by the UPDATE against the row as it is then, not the
+// earlier read: another admin may have made it OAuth with a limit in between.
+func keepCallLimit(b mcpServerBody) bool {
+	return b.DailyCallLimit == nil && b.Auth == mcpAuthOAuth
+}
+
+// distLimitOf hides a limit left on a row whose authentication was changed away from OAuth: the
+// Agent would drop the whole definition.
+func distLimitOf(row store.MCPServerRow) int64 {
+	if row.Auth != mcpAuthOAuth || row.DailyCallLimit < 0 || row.DailyCallLimit > maxDailyCallLimit {
+		return 0
+	}
+	return row.DailyCallLimit
+}
+
+func limitPtr(n int64) *int64 {
+	if n == 0 {
+		return nil
+	}
+	return &n
+}
+
 // distGroupLabelOf hides a label left on a row whose authentication was changed away from OAuth.
 func distGroupLabelOf(row store.MCPServerRow) string {
 	if row.Auth != mcpAuthOAuth {
@@ -996,7 +1064,7 @@ func (a ServerAPI) Distribute(w http.ResponseWriter, r *http.Request, mv store.M
 			Targets: splitTargets(row.Targets), Kinds: splitKinds(row.Kinds),
 			TimeoutMS: row.TimeoutMS, UserSecret: row.UserSecret, Auth: row.Auth,
 			OAuthClient: distClientOf(row), Scopes: distScopesOf(row), Elicitation: distElicitationOf(row),
-			GroupLabel: distGroupLabelOf(row),
+			GroupLabel: distGroupLabelOf(row), DailyCallLimit: distLimitOf(row), Revision: row.Revision,
 		})
 	}
 	// The tenant switch for member-added watch sources rides on the same poll. A read that fails

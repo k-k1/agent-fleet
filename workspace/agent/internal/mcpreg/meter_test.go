@@ -532,15 +532,20 @@ func TestMeterKeepsAFailedDayAcrossMidnight(t *testing.T) {
 	r := reserve(t, m, "d1", OriginUser) // fails to persist
 	m.settle(r, true, false)             // fails too
 	clock.set(at("2027-01-11", "00:01"))
-	r = reserve(t, m, "d1", OriginUser) // the date moves on while the disk still fails
-	m.settle(r, true, false)
+	// The date moves on while the disk still fails: the new date's record cannot take this run's
+	// entry, so nothing is forwarded under it.
+	if a := m.reserveWriting("d1", OriginUser); a.verdict != meterNoEntry {
+		t.Fatalf("a call under a date without the run's entry: %+v", a)
+	}
 	restore()
+	r = reserve(t, m, "d1", OriginUser)
+	m.settle(r, true, false)
 	m.stop()
 	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 || !dd.Partial || len(dd.Open) != 0 {
 		t.Fatalf("the day before midnight lost its failed write: %+v", dd)
 	}
-	if dd := diskDef(t, "2027-01-11", "d1"); dd.Sent != 1 || !dd.Partial {
-		t.Fatalf("the day after: %+v", dd)
+	if d := diskDay(t, "2027-01-11"); d.Defs["d1"].Sent != 1 || !d.partialFor("d1") || !d.hasRun(m.run) {
+		t.Fatalf("the day after: %+v", d)
 	}
 }
 
@@ -877,14 +882,16 @@ func TestMeterWaitsForADirectoryItCannotRead(t *testing.T) {
 	}
 	t.Cleanup(restore)
 	m2 := startMeter() // nothing can be listed, read or moved aside
-	r = reserve(t, m2, "d1", OriginUser)
-	m2.settle(r, true, false)
+	// Its entry is not on disk: no call is forwarded until it is.
+	if a := m2.reserveWriting("d1", OriginUser); a.verdict != meterNoEntry {
+		t.Fatalf("a call without the run's entry on disk: %+v", a)
+	}
 	restore()
 	r = reserve(t, m2, "d1", OriginUser) // the next call finds the directory back
 	m2.settle(r, true, false)
 	m2.stop()
 	d := diskDay(t, "2027-01-09")
-	if dd := d.Defs["d1"]; dd.Sent != 3 || !d.PartialAll {
+	if dd := d.Defs["d1"]; dd.Sent != 2 || !d.PartialAll {
 		t.Fatalf("the original's counts were lost or the date reads complete: %+v %+v", d, dd)
 	}
 	if len(d.Runs) != 3 {
@@ -1004,11 +1011,14 @@ func TestMeterMakesTheDirectoryWhenALaterWriteCan(t *testing.T) {
 	if _, err := os.Stat(meterDir()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("precondition: %v", err)
 	}
-	r := reserve(t, m, "d1", OriginUser)
-	m.settle(r, true, false)
+	if a := m.reserveWriting("d1", OriginUser); a.verdict != meterNoEntry {
+		t.Fatalf("a call without the run's entry on disk: %+v", a)
+	}
 	if err := os.Chmod(parent, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	r := reserve(t, m, "d1", OriginUser)
+	m.settle(r, true, false)
 	m.stop()
 	d := diskDay(t, "2027-01-10")
 	if dd := d.Defs["d1"]; dd == nil || dd.Sent != 1 || len(d.Runs) != 1 || !d.Runs[0].Ended {

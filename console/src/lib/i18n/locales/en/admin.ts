@@ -146,6 +146,11 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.mcp_group_label_placeholder": "Google Workspace",
   "admin.mcp_group_label_hint":
     "Optional. Shown as the heading of the card that members see when several servers share one sign-in. It only names the group; which servers share a sign-in does not depend on it.",
+  "admin.mcp_call_limit": "Daily call limit per member",
+  "admin.mcp_call_limit_placeholder": "No limit",
+  "admin.mcp_call_limit_hint":
+    "Optional. How many tool calls each member may make on this server a day, counted by Agent Fleet as they are sent. Past it, the agent gets an error naming the limit and when it resets. The day ends at midnight in the deployment's metering time zone. It stops a runaway agent; it is not a quota a member cannot get around. Leave it empty for no limit.",
+  "admin.mcp_call_limit_bad": "Enter a whole number from 1 to 1,000,000,000, or leave it empty for no limit.",
   "admin.mcp_elicitation": "Tool confirmations",
   "admin.mcp_elicitation_on": "Show confirmation cards in the Console",
   "admin.mcp_elicitation_hint":

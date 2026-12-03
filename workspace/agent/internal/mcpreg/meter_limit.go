@@ -41,15 +41,18 @@ import (
 )
 
 // limitSet is one adopted set of daily limits by definition id; a definition absent has none.
+// revisions are the CP's revisions of every tenant definition the set came with.
 type limitSet struct {
-	limits map[string]int64
+	limits    map[string]int64
+	revisions map[string]int64
 }
 
 // limitsOf is the limits servers carry. Only an OAuth remote definition goes through the relay;
 // acceptTenant has already dropped one whose limit does not validate.
 func limitsOf(servers []ServerDef) *limitSet {
-	s := &limitSet{limits: map[string]int64{}}
+	s := &limitSet{limits: map[string]int64{}, revisions: map[string]int64{}}
 	for _, d := range servers {
+		s.revisions[d.ID] = d.Revision
 		if d.DailyCallLimit > 0 && d.Auth == AuthOAuth && d.Transport == TransportHTTP {
 			s.limits[d.ID] = d.DailyCallLimit
 		}
@@ -115,6 +118,9 @@ const (
 	meterUnrecorded
 	// meterUnsortable: a POST the relay could not sort, on a limited definition.
 	meterUnsortable
+	// meterNoEntry: this run's entry is not on disk in the open date's record yet, so no call of
+	// any definition is forwarded.
+	meterNoEntry
 )
 
 // meterAdmission is one admission: the reservation taken, or why none was.
@@ -185,7 +191,9 @@ func (m *meterStore) resetLocked() time.Time {
 
 // adoptLocked makes next the adopted set. A change of value alone takes effect at once; a
 // definition entering or leaving write-ahead first has this run's entry rewritten in the open
-// date's record.
+// date's record. A definition whose entry could not be written is already in m.limits, refusing
+// every call until the next open date (ADR 0149 decision 5), so a later adoption of the same set
+// takes the fast path and reports it adopted: the limit is in force, the stricter way.
 func (m *meterStore) adoptLocked(next *limitSet) {
 	if next == nil || next == m.adopted {
 		return
@@ -306,6 +314,9 @@ func (d *meterDay) partialFor(def string) bool {
 // limitText is what the agent is told when a limited definition refuses a tool call. It names the
 // server, the limit and when it resets; the reason decides the rest.
 func limitText(name string, a meterAdmission) string {
+	if a.verdict == meterNoEntry {
+		return fmt.Sprintf("Agent Fleet cannot record tool calls on the MCP server %q right now (its call counter cannot be written), so metering is unavailable and the call was not sent. Try again later.", name)
+	}
 	resets := "the next date"
 	if !a.resets.IsZero() {
 		resets = a.resets.Format("2006-01-02 15:04 MST") + " (" + a.resets.Location().String() + ")"

@@ -638,7 +638,14 @@ func (a adminAPI) mcpCallsFor(w http.ResponseWriter, r *http.Request, tenantID, 
 	}
 	resp := mcpcalls.Build(tenantSlug, from, to, defs, days, counts)
 	if membershipID != "" {
-		resp.OnlyCounted()
+		resp.ForMember()
+	} else {
+		adopted, err := a.mgr.store.ListMCPAdoption(r.Context(), tenantID, "")
+		if err != nil {
+			writeAPIErr(w, internalErr(err))
+			return
+		}
+		resp.WithAdoption(adopted)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

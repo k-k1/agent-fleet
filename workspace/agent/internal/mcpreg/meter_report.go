@@ -16,6 +16,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
@@ -30,6 +31,16 @@ type MeterReport struct {
 	// Cursor is the earliest date this run may still change; the next pull starts there.
 	Cursor string           `json:"cursor"`
 	Days   []MeterReportDay `json:"days"`
+	// Adopted are the CP revisions of the tenant definitions in the set the meter has adopted
+	// (ADR 0149 decision 5): a limit applies from the revision that carries it. Absent while the
+	// meter has adopted no set (the tenant cache could not be read since it started).
+	Adopted []MeterAdopted `json:"adopted,omitempty"`
+}
+
+// MeterAdopted is one tenant definition's revision in the adopted set.
+type MeterAdopted struct {
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
 }
 
 // MeterReportDay is one date the counter holds a record for. A date it holds no record for is
@@ -39,10 +50,14 @@ type MeterReportDay struct {
 	// Closed: the open date has passed it and none of its reservations is open. Only moves from
 	// false to true.
 	Closed bool `json:"closed"`
-	// Partial: every tenant definition is partial on this date, those absent from Defs included.
-	// Only moves from false to true.
-	Partial bool             `json:"partial"`
-	Defs    []MeterReportDef `json:"defs"`
+	// Partial: every tenant definition is partial on this date, those absent from Defs included,
+	// except those in Exact. Only moves from false to true.
+	Partial bool `json:"partial"`
+	// Exact are the definitions Partial leaves out: every run that left the date unclean metered
+	// them write-ahead under a daily limit, so their counts are complete. Only shrinks; empty
+	// whenever Partial is false. A CP that predates it reads every definition as partial.
+	Exact []string         `json:"exact,omitempty"`
+	Defs  []MeterReportDef `json:"defs"`
 }
 
 // MeterReportDef is one tenant definition's totals on one date. Sent includes Assumed, and both
@@ -114,12 +129,22 @@ func (m *meterStore) report(ctx context.Context, run, since string) (MeterReport
 	if run == m.run && validDate(since) && since > window {
 		from = since
 	}
-	rep := MeterReport{Run: m.run, Open: m.open, Cursor: m.open, Days: []MeterReportDay{}}
+	rep := MeterReport{Run: m.run, Open: m.open, Cursor: m.open, Days: []MeterReportDay{}, Adopted: m.adoptedLocked()}
 	if m.needRecover {
 		// The last run's records are not all recovered yet: any date may still turn partial.
 		rep.Cursor = min(rep.Cursor, window)
 	}
 	rep.Days = append(rep.Days, m.owedReportLocked()...)
+	for date := range m.resend {
+		switch {
+		case date < window:
+			delete(m.resend, date)
+		case date >= from:
+			delete(m.resend, date) // this report carries it
+		default:
+			rep.Cursor = min(rep.Cursor, date)
+		}
+	}
 	var onDisk []string
 	for date := from; date != "" && date <= m.open; date = dateAdd(date, 1) {
 		if m.unread[date] {
@@ -180,6 +205,9 @@ func (d *meterDay) tenantOpen() bool {
 // reportTenant is d as reported: its tenant definitions only. passed says the open date is after d.
 func (d *meterDay) reportTenant(passed bool) MeterReportDay {
 	rd := MeterReportDay{Date: d.Date, Closed: passed && !d.tenantOpen(), Partial: d.PartialAll, Defs: []MeterReportDef{}}
+	if d.PartialAll && len(d.Exact) > 0 {
+		rd.Exact = slices.Clone(d.Exact)
+	}
 	for id, dd := range d.Defs {
 		if dd.Origin != OriginTenant {
 			continue
@@ -208,6 +236,19 @@ func HandleMeterReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, rep)
+}
+
+// adoptedLocked is the revisions of the adopted set, by id; nil while none is adopted.
+func (m *meterStore) adoptedLocked() []MeterAdopted {
+	if m.adopted == nil {
+		return nil
+	}
+	out := make([]MeterAdopted, 0, len(m.adopted.revisions))
+	for id, rev := range m.adopted.revisions {
+		out = append(out, MeterAdopted{ID: id, Revision: rev})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 // owedReportLocked is the owed dates one report carries: the closed ones first, least reported

@@ -8,7 +8,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../core/api/client.ts";
 import { useT } from "../../lib/i18n/index.ts";
-import { collectedIn, memberRows, memberTotals, queryRange, serverLabel, shownDays } from "./mcpCalls.ts";
+import { collectedIn, memberRows, memberTotals, pendingLimits, queryRange, serverLabel, shownDays } from "./mcpCalls.ts";
 import type { McpCallMember, McpCallsResponse, McpCallServer } from "./mcpCalls.ts";
 import "./uptime.css";
 
@@ -92,6 +92,7 @@ export function McpCallsView({ endpoint, roll }: { endpoint: string; roll?: bool
 function MemberBlock({ member, servers, days, open }: { member: McpCallMember; servers: McpCallServer[]; days: string[]; open: boolean }) {
   const tr = useT();
   const t = memberTotals(member, days);
+  const pending = pendingLimits(member, servers);
   return (
     <details className="mcp-calls-member" open={open}>
       <summary>
@@ -102,6 +103,11 @@ function MemberBlock({ member, servers, days, open }: { member: McpCallMember; s
           {tr("usage.mcp_calls.member_summary", { sent: t.sent, assumed: t.assumed, limited: t.limited, partial: t.partialDays, missing: t.missingDays })}
         </span>
       </summary>
+      {pending.length > 0 && (
+        <p className="muted mcp-calls-pending" data-testid="mcp-calls-pending">
+          {tr("usage.mcp_calls.limit_pending", { servers: pending.map((s) => s.label || s.name || s.id).join(", ") })}
+        </p>
+      )}
       <DayTable member={member} servers={servers} days={days} />
     </details>
   );

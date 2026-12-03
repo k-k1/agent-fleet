@@ -498,6 +498,11 @@ export interface TenantServer {
   elicitation?: "relay";
   // OAuth only: the name the shared sign-in these servers are in is shown under. Display only.
   group_label?: string;
+  // OAuth only: each member's tool calls a day through the relay (ADR 0149 decision 5). Absent
+  // = no limit.
+  daily_call_limit?: number;
+  // Raised by every change; compared with the revision each member's Agent adopted.
+  revision?: number;
   created_by?: string;
   updated_at?: string;
 }
@@ -539,6 +544,8 @@ export interface TenantForm {
   relayElicitation: boolean;
   // OAuth only: the name of the shared sign-in, as typed. Empty = unnamed.
   groupLabel: string;
+  // OAuth only: the per-member daily call limit, as typed. Empty = no limit.
+  dailyCallLimit: string;
 }
 
 export const emptyTenantForm = (): TenantForm => ({
@@ -567,6 +574,7 @@ export const emptyTenantForm = (): TenantForm => ({
   oauthScopes: "",
   relayElicitation: false,
   groupLabel: "",
+  dailyCallLimit: "",
 });
 
 export const tenantFormOf = (s: TenantServer): TenantForm => ({
@@ -595,6 +603,7 @@ export const tenantFormOf = (s: TenantServer): TenantForm => ({
   oauthScopes: (s.scopes || []).join("\n"),
   relayElicitation: s.auth === "oauth" && s.elicitation === "relay",
   groupLabel: s.auth === "oauth" ? s.group_label || "" : "",
+  dailyCallLimit: s.auth === "oauth" && s.daily_call_limit ? String(s.daily_call_limit) : "",
 });
 
 // urlMoved mirrors the control plane's urlHostChanged: another host, another effective port
@@ -712,7 +721,22 @@ export const bodyOfTenant = (f: TenantForm, tenantSlug: string): Record<string, 
   // An OAuth save always says what the name is ("" clears it): the control plane keeps the stored one
   // when the field is absent, which only a client that never heard of it sends.
   ...(f.auth === "oauth" ? { group_label: f.groupLabel.trim() } : {}),
+  // Likewise the limit: an OAuth save always sends it, 0 when the field is empty (no limit).
+  ...(f.auth === "oauth" ? { daily_call_limit: tenantCallLimit(f) ?? 0 } : {}),
 });
+
+// MAX_DAILY_CALL_LIMIT is the Agent's bound on a daily call limit; the control plane refuses more.
+export const MAX_DAILY_CALL_LIMIT = 1_000_000_000;
+
+// tenantCallLimit is the typed daily call limit: 0 for an empty field, undefined for one the
+// control plane would refuse (not a whole number from 1 to MAX_DAILY_CALL_LIMIT).
+export const tenantCallLimit = (f: TenantForm): number | undefined => {
+  const typed = f.dailyCallLimit.trim();
+  if (f.auth !== "oauth" || typed === "") return 0;
+  if (!/^[0-9]+$/.test(typed)) return undefined;
+  const n = Number(typed);
+  return n >= 1 && n <= MAX_DAILY_CALL_LIMIT ? n : undefined;
+};
 
 // A tenant client names the authorization server it was registered at: an https issuer.
 export const tenantOAuthClientValid = (f: TenantForm): boolean =>
@@ -725,7 +749,8 @@ export const tenantFormValid = (f: TenantForm): boolean =>
   /^https?:\/\/.+/.test(f.url.trim()) &&
   (tenantUserSecret(f) || bearerReady(f.auth, f.token, f.headers)) &&
   tenantOAuthClientValid(f) &&
-  tenantScopesValid(f);
+  tenantScopesValid(f) &&
+  tenantCallLimit(f) !== undefined;
 
 // NOTE: this file used to export a codexUnsupported() helper, on the premise that
 // codex could carry nothing but a bearer token on a remote MCP server. That premise

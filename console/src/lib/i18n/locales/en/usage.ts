@@ -181,4 +181,5 @@ export const usage: Record<keyof typeof jaUsage, string> = {
   "usage.mcp_calls.google_note": "Agent Fleet counts the tool calls it sent, assumed ones included. Google bills successful requests, and one tool call can be several requests, so these counts are not your bill. See the cost in the Google Cloud console.",
   "usage.mcp_calls.google_estimator": "Cost estimator (Google)",
   "usage.mcp_calls.google_billing": "Project billing usage (Google)",
+  "usage.mcp_calls.limit_pending": "This member's workspace has not taken the current settings of {servers} yet, daily call limit included. It fetches them every five minutes while it runs.",
 };

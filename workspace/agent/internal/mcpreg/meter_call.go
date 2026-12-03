@@ -174,6 +174,11 @@ func (c *meterCall) refusal(a meterAdmission) *relayProblem {
 	switch a.verdict {
 	case meterSealed:
 		return relayStopping
+	case meterNoEntry:
+		if c.unclassifiable {
+			// It may carry a tool call, and has no result shape to answer one with.
+			return meteringUnavailable
+		}
 	case meterUnsortable:
 		if c.unsortable != nil {
 			return c.unsortable
@@ -187,7 +192,10 @@ func (c *meterCall) deadlineHit() bool { return c != nil && c.write.Load() == wr
 
 var (
 	relayStopping = &relayProblem{status: http.StatusServiceUnavailable, msg: "the relay is stopping; try again"}
-	relayTooSlow  = &relayProblem{status: http.StatusGatewayTimeout, msg: "the MCP server could not be reached in time"}
+	// meteringUnavailable refuses a POST the relay could not sort while this run's entry is not on
+	// disk (meterNoEntry).
+	meteringUnavailable = &relayProblem{status: http.StatusServiceUnavailable, msg: "MCP call metering is unavailable (the call counter cannot be written); try again later"}
+	relayTooSlow        = &relayProblem{status: http.StatusGatewayTimeout, msg: "the MCP server could not be reached in time"}
 )
 
 // firstAttempt prepares the first attempt: it takes and persists the reservation, and for a tool

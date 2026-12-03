@@ -63,6 +63,9 @@ func buildMux() *http.ServeMux {
 	// Tenant definitions' MCP tool-call totals per date, for the CP's collection (ADR 0149
 	// decision 4). CP-only, like the three above.
 	mux.HandleFunc("GET /workspace/mcp-calls", mcpreg.HandleMeterReport)
+	// The CP's stored totals a report came in below: the counter's store went back (ADR 0149
+	// decision 5). CP-only, like the pull above.
+	mux.HandleFunc("PUT /workspace/mcp-calls/collected", mcpreg.HandleMeterCollected)
 	mux.HandleFunc("GET /sessions", sessionx.HandleListSessions)
 	mux.HandleFunc("GET /sessions/catalog", sessionx.HandleSessionCatalog)
 	// Fleet session graph (ADR 0096 decision 7): lanes = sessions, x = time. CP allowlist

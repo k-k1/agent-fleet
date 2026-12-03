@@ -29,6 +29,7 @@ import {
   tenantOAuthClientValid,
   tenantOAuthSecretReentry,
   tenantScopesValid,
+  tenantCallLimit,
 } from "./mcpWire.ts";
 import { deleteTenantMcpServer, listTenantMcpServers, saveTenantMcpServer } from "./mcpApi.ts";
 import type { WorkspaceMcpPreset } from "./mcpApi.ts";
@@ -319,6 +320,38 @@ function TenantClientFields({ form, patch }: { form: TenantForm; patch: (p: Part
   );
 }
 
+// TenantCallLimitField — the per-member daily call limit of an OAuth server (ADR 0149 decision 5),
+// optional. Empty is no limit.
+function TenantCallLimitField({ form, patch }: { form: TenantForm; patch: (p: Partial<TenantForm>) => void }) {
+  const tr = useT();
+  const valid = tenantCallLimit(form) !== undefined;
+  return (
+    <Field
+      label={tr("admin.mcp_call_limit")}
+      wide
+      hint={
+        valid ? (
+          <span id="adm-mcp-call-limit-hint">{tr("admin.mcp_call_limit_hint")}</span>
+        ) : (
+          <span id="adm-mcp-call-limit-hint" className="ps-note-warn">
+            {tr("admin.mcp_call_limit_bad")}
+          </span>
+        )
+      }
+    >
+      <input {...NO_AUTOFILL}
+        className="cinput"
+        inputMode="numeric"
+        aria-describedby="adm-mcp-call-limit-hint"
+        aria-invalid={!valid}
+        placeholder={tr("admin.mcp_call_limit_placeholder")}
+        value={form.dailyCallLimit}
+        onChange={(e) => patch({ dailyCallLimit: e.target.value })}
+      />
+    </Field>
+  );
+}
+
 // TenantScopesField — the scopes the members' sign-in requests (ADR 0146 decision 2), optional.
 // Empty asks for what the server names, which for a server whose tool list is public can be every
 // scope it supports.
@@ -442,6 +475,7 @@ export function McpAdminForm({
               ...switchAuth(form, auth, form.userSecret),
               relayElicitation: auth === "oauth" && form.relayElicitation,
               groupLabel: auth === "oauth" ? form.groupLabel : "",
+              dailyCallLimit: auth === "oauth" ? form.dailyCallLimit : "",
             })}
             token={form.token}
             onToken={(token) => patch({ token })}
@@ -464,6 +498,7 @@ export function McpAdminForm({
                   onChange={(e) => patch({ groupLabel: e.target.value })}
                 />
               </Field>
+              <TenantCallLimitField form={form} patch={patch} />
               <Field label={tr("admin.mcp_elicitation")} wide hint={tr("admin.mcp_elicitation_hint")}>
                 <CheckRow>
                   <Check checked={form.relayElicitation} onChange={(v) => patch({ relayElicitation: v })}>

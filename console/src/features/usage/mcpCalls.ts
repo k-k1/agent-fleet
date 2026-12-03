@@ -11,6 +11,17 @@ export interface McpCallServer {
   name: string;
   label?: string;
   google?: boolean;
+  /** The per-member daily call limit of a distributed definition (absent: none), and the revision
+   * it last changed at, a removal included (absent: never limited, or not distributed). */
+  daily_call_limit?: number;
+  limit_revision?: number;
+}
+
+/** A definition revision the member's Agent reported adopting. */
+export interface McpCallAdopted {
+  server_id: string;
+  revision: number;
+  reported_at: string;
 }
 
 export interface McpCallCount {
@@ -34,6 +45,7 @@ export interface McpCallMember {
   user_key: string;
   email: string;
   days: McpCallDay[];
+  adopted?: McpCallAdopted[];
 }
 
 export interface McpCallsResponse {
@@ -143,4 +155,17 @@ export function serverLabel(servers: McpCallServer[], id: string): { text: strin
   const s = servers.find((x) => x.id === id);
   if (!s) return { text: id, removed: true };
   return { text: s.label || s.name || s.id, removed: false };
+}
+
+/** The distributed definitions whose current limit the member's Agent has not taken: it reported
+ * adopting a revision older than the one the limit last changed at. An Agent that reports no
+ * revision for a definition enforces no limit on it, so it is listed while the definition has one,
+ * and not once the limit is removed (nothing is in force there to lift). */
+export function pendingLimits(member: McpCallMember, servers: McpCallServer[]): McpCallServer[] {
+  const adopted = new Map((member.adopted ?? []).map((a) => [a.server_id, a.revision]));
+  return servers.filter((s) => {
+    const got = adopted.get(s.id);
+    if (got === undefined) return (s.daily_call_limit ?? 0) > 0;
+    return got < (s.limit_revision ?? 0);
+  });
 }

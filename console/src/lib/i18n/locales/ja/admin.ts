@@ -143,6 +143,11 @@ export const admin = {
   "admin.mcp_group_label_placeholder": "Google Workspace",
   "admin.mcp_group_label_hint":
     "任意です。複数のサーバーで 1 回のサインインを共有するとき、メンバーに見えるカードの見出しになります。名前をつけるだけで、どのサーバーがサインインを共有するかには影響しません。",
+  "admin.mcp_call_limit": "メンバーごとの 1 日の呼び出し上限",
+  "admin.mcp_call_limit_placeholder": "上限なし",
+  "admin.mcp_call_limit_hint":
+    "任意です。各メンバーがこのサーバーのツールを 1 日に何回呼び出せるかを決めます。Agent Fleet が送った時点で数えます。超えるとエージェントには、上限と次に数え直す時刻を書いたエラーが返ります。1 日の区切りは、この環境の計測タイムゾーンの午前 0 時です。暴走したエージェントを止めるためのもので、メンバーが回避できない割り当てではありません。空のままなら上限はありません。",
+  "admin.mcp_call_limit_bad": "1 から 1,000,000,000 までの整数を入力してください。上限なしにするなら空にしてください。",
   "admin.mcp_elicitation": "ツール呼び出しの確認",
   "admin.mcp_elicitation_on": "Console に確認カードを表示する",
   "admin.mcp_elicitation_hint":

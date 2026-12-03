@@ -85,6 +85,17 @@ A form that asks for typed text ends the call with an error. With the option on,
 revision (for example from Codex) ends with an error if any stream event up to and including the tool
 result exceeds 4 MiB. See [Answer an MCP confirmation card](../user/integrations/mcp-servers.md#answer-an-mcp-confirmation-card).
 
+#### Limit each member's daily calls
+
+"**Daily call limit per member**" is optional and only on OAuth servers. It caps how many tool calls each member's agents may make on this server in one day. Agent Fleet counts a call when it sends it to the server, whatever the server answers, so a call the server declines or fails counts too. A call refused at the limit is not sent and does not count. Leave it empty for no limit.
+
+- The day ends at midnight in the deployment's metering time zone, `America/Los_Angeles` unless the operator set another. That is the time zone Google's daily quota is assumed to reset in
+- Past the limit, the agent gets an error result that names the server, the limit and when the count resets, and the call is not sent. Listing tools and other requests that are not tool calls still pass
+- A limit set during the day counts the calls already sent that day. It takes effect once each workspace has fetched it, normally within five minutes; a workspace that cannot reach Agent Fleet keeps the limit it had
+- When a member's count for the day may be incomplete (their workspace stopped without shutting down cleanly, a counter write failed, or a request the count could not read was sent earlier that day), the server refuses that member's tool calls until the next day, with an error saying why
+- On a limited server, a request the count cannot read (a batch, a compressed body) is refused
+- It counts calls through this distribution only. A member who registers the same server themselves is not counted against it, and it does not stop a member who sets out to get around it: it stops a runaway agent
+
 #### One sign-in for several servers
 
 Distributions that carry the same client ID at the same authorization server, both public or both confidential, share one sign-in per member. Signing in to any of them requests the URL and scopes of every one the member has switched on, and connects all of them. Each row names the others it shares with, and "**Disconnect**" on any of them ends the sign-in for all.
@@ -154,13 +165,14 @@ Open **Operations** → "**MCP call counts**" in Tenant settings to see how many
 | On screen | What it means |
 |---|---|
 | **Sent** | Tool calls the workspace sent, including **assumed** ones: calls it sent without a confirmed answer count as sent |
-| **Refused by limit** | Calls a daily limit refused (none until a limit can be set) |
+| **Refused by limit** | Calls the daily limit refused ([Limit each member's daily calls](#limit-each-members-daily-calls)) |
 | **Closure** | **Open**: the day can still change. **Closed**: the day is over and nothing is pending |
 | **Coverage** | **Partial**: the count may be lower than what was sent, for example after the workspace stopped without a clean end |
 | **Not collected** | The Control Plane never received that day. It is not zero calls |
 
 - It shows counts, never money. For Google's servers the panel links Google's cost estimator and project billing usage instead. Agent Fleet counts the tool calls it sent, and Google bills successful requests, and one tool call can be several requests, so the two never match exactly.
 - A member with nothing collected in the period is not listed. Servers members registered themselves are never counted here.
+- Under a member's name, "has not taken the current settings of … yet" names the enabled servers whose daily limit was set, changed or removed after the settings that member's workspace last reported taking: the change is not in force there yet. It goes by the newest settings the workspace ever reported, not the ones its current run uses. A stopped workspace takes them when it starts, and a workspace whose Agent is older than the limit (it has never reported taking any) stays listed while the server has a limit, until the Agent is updated.
 - Each member sees their own counts under **Settings** → **Workspace** → "**MCP call counts**" ([See your MCP call counts](../user/integrations/mcp-servers.md#see-your-mcp-call-counts)).
 
 ## When it goes wrong
