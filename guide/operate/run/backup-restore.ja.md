@@ -55,9 +55,9 @@ OUT_DIR=/mnt/backups KEEP=14 deploy/compose/backup.sh
 
 ### メンバーへの影響
 
-- `backup.sh` は既定で **Control Plane と Caddy を数秒だけ止めて** SQLite の整合したスナップショットを取り、すぐに再開します。そのあと `${DATA_DIR}` を tar にまとめます
+- `backup.sh` は既定で、SQLite を整合した状態で取るために、**`${DATA_DIR}` を tar にまとめるあいだ Control Plane と Caddy を止め**、終わると再開します。ホームが大きいほど、止まる時間は長くなります
 - **メンバーのワークスペース（`af-ws-*`）は止まりません。** compose の管理外だからです。セッションは切れず、作業は続きます
-- 止まっている数秒のあいだ、Console のサインインと API の中継が応答しなくなるだけです
+- 止まっているあいだ、Console のサインインと API の中継が応答しなくなるだけです
 
 ## 復元する
 

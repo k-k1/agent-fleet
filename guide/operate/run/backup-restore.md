@@ -55,9 +55,9 @@ After each run, generations beyond `KEEP` are deleted automatically.
 
 ### Effect on members
 
-- By default `backup.sh` **stops the Control Plane and Caddy for a few seconds** to take a consistent SQLite snapshot, then starts them again. It then tars `${DATA_DIR}`
+- By default `backup.sh` **stops the Control Plane and Caddy while it tars `${DATA_DIR}`**, so that the SQLite database is consistent, then starts them again. The larger the homes, the longer the stop
 - **Members' workspaces (`af-ws-*`) keep running.** They are not compose services. Sessions stay connected and work carries on
-- For those few seconds, Console sign-in and API relaying do not answer; that is all
+- While they are stopped, Console sign-in and API relaying do not answer; that is all
 
 ## Restore
 

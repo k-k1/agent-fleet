@@ -28,9 +28,9 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 
 | 頼むもの | 頼む相手 | 伝えること | 使う場所 |
 |---|---|---|---|
-| Docker Engine と `docker compose` が動く Linux ホスト | サーバーの管理者 | 同時に動かすワークスペースの分のメモリ（1 つあたり `WS_MEMORY` が上限で、既定は `5g`）。人数ごとの目安は [AWS の費用で選ぶ](../choose.ja.md#aws-の費用で選ぶ) | 配備全体 |
-| DNS の A / AAAA レコード | DNS の管理者 | Console の名前（D-01）を、ホストのアドレスに向ける | `PUBLIC_DOMAIN` |
-| インターネットから届く 80 番と 443 番 | ネットワークの管理者 | Caddy が Let's Encrypt から証明書を取るため。`tls internal` や自前のプロキシを前に置くなら要らない（D-02） | `Caddyfile` |
+| Docker Engine と `docker compose` が動く Linux ホスト | サーバーの管理者 | 同時に動かすワークスペースの分のメモリ。1 つあたりの上限は `WS_MEMORY`（`.env.example` では `5g`、書かないと `1g`）で、管理者がワークスペースごとに上げることもある。人数ごとの目安は [AWS の費用で選ぶ](../choose.ja.md#aws-の費用で選ぶ) | 配備全体 |
+| DNS の A / AAAA レコード | DNS の管理者 | Console の名前（D-01）を、ホストのアドレスに向ける。自前のプロキシを前に置くなら、そのプロキシに向ける | `PUBLIC_DOMAIN` |
+| メンバーから届く 443 番と、インターネットから届く 80 番・443 番 | ネットワークの管理者 | メンバーはどの場合も HTTPS で Console に来る。同梱の Caddy と Let's Encrypt を使うなら、証明書を取るために、既定の手順では 80 番と 443 番もインターネットに開ける。`tls internal` や自前のプロキシ（D-02）なら、メンバーからの経路だけでよい | `Caddyfile` |
 | サインインに使う IdP のクライアント | IdP の管理者 | リダイレクト URI `https://<Console の名前>/oauth2/callback`。IdP ごとにほかに伝えることは [サインインの方法を設定する](../signin/overview.ja.md) | `.env` の IdP の項目 |
 | ホストから外への通信 | ネットワークの管理者 | イメージのレジストリ（既定は `ghcr.io`、またはミラー）と、エージェントが使うサービス。外へまったく出られないなら [閉じたネットワークにインストールする](../run/air-gapped.ja.md) | `REGISTRY` |
 | ホストのアドレスの許可（相手側に許可リストがあるとき） | 社内のファイアウォールや SaaS の管理者 | ホストの外向きのアドレス（D-13） | 構築の前 |
@@ -56,12 +56,12 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 ### 名前と入口
 
 - [ ] D-01 Console の名前（`PUBLIC_DOMAIN` と、`https://<PUBLIC_DOMAIN>` にする `PUBLIC_BASE_URL`）
-- [ ] D-02 証明書の取り方。Let's Encrypt（既定）、閉じたネットワークなら `tls internal`、または自前のプロキシで終端する（[`tls internal` を使うか](../install-decisions.ja.md#tls-internal-を使うか)）
-- [ ] D-12 プレビュー用サブドメインを使うか（`AF_PREVIEW_DOMAIN`）。ワイルドカードの DNS レコードと証明書は自分で用意する。同梱の Caddy は発行しない（[プレビュー用ドメインを別のドメインに置く](../secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く)）
+- [ ] D-02 証明書の取り方。Let's Encrypt（既定）、閉じたネットワークなら `tls internal`、または自前のプロキシで終端する（[`tls internal` を使うか](../install-decisions.ja.md#tls-internal-を使うか)）。自前のプロキシにすると `caddy` サービスを外すため、`backup.sh` が Control Plane を止められない。バックアップの前後で自分で止める
+- [ ] D-12 プレビュー用サブドメインを使うか（`AF_PREVIEW_DOMAIN`）。ワイルドカードの DNS レコードと証明書に加えて、`*.<AF_PREVIEW_DOMAIN>` を受けて元の `Host` のまま Control Plane に渡す TLS の終端も自分で用意する。同梱の `Caddyfile` は Console の名前しか受けず、ワイルドカードの証明書も発行しない（[プレビュー用ドメインを別のドメインに置く](../secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く)）
 
 ### サインイン
 
-- [ ] D-03 `AUTH`。`oauth`（Control Plane がサインインさせる）か `proxy`（前段の認証ゲートウェイ）。既定はなく、`.env.example` には `oauth` が入っている。SAML しか話さない IdP は、ゲートウェイの後ろに置いて `proxy` にする
+- [ ] D-03 `AUTH`。`oauth`（Control Plane がサインインさせる）か `proxy`（前段の認証ゲートウェイ）。既定はなく、`.env.example` には `oauth` が入っている。SAML しか話さない IdP は、ゲートウェイの後ろに置いて `proxy` にする。`proxy` では Control Plane がメールアドレスのヘッダー（`AUTH_EMAIL_HEADER`）を信じるため、ゲートウェイを唯一の経路にし、そのヘッダーをゲートウェイ自身が設定する。DNS はゲートウェイに向け、同梱の Caddy に外から届くままにしない
 - [ ] D-04 使う IdP。Google（`GOOGLE_OAUTH_CLIENT_ID`・`_SECRET`）、OIDC の IdP（`AF_OIDC_PROVIDERS` と `AF_OIDC_<ID>_*`。いくつでも）、GitHub（`AF_GITHUB_ALLOWED_ORGS`・`GITHUB_OAUTH_CLIENT_ID`・`_SECRET`・`AF_GITHUB_ALLOWED_DOMAINS`）。項目は [インストールする](../install.ja.md#3-サインインの-idp-を設定する) の手順 3 にある
 - [ ] D-05 サインインを許すアドレスとドメイン（`AF_OAUTH_ALLOWED_EMAILS`・`AF_OAUTH_ALLOWED_DOMAINS`・`AF_OAUTH_ALLOWED_EMAILS_FILE`）
 - [ ] D-06 最初の配備管理者（`SUPER_ADMIN_EMAILS`）
@@ -72,7 +72,7 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 
 - [ ] D-09 `AF_MASTER_KEY` と `AF_COOKIE_SECRET` を作り（それぞれ 32 バイト以上の乱数）、`AF_MASTER_KEY` を保管庫に入れる
 - [ ] D-10 `DATA_DIR`（既定は `/srv/agent-fleet/data`）。持ち主は uid 1000。データベース、メンバー全員のホーム、Caddy の証明書が入る
-- [ ] D-11 `backup.sh` をいつ動かすか、どこに書くか（`OUT_DIR`）、何世代残すか（`KEEP`、既定は 7）。数秒だけ Control Plane が止まるが、ワークスペースは動き続ける（[バックアップを取る](../run/backup-restore.ja.md#バックアップを取る)）
+- [ ] D-11 `backup.sh` をいつ動かすか、どこに書くか（`OUT_DIR`）、何世代残すか（`KEEP`、既定は 7）。アーカイブを作るあいだ Control Plane が止まり、ホームが大きいほど長くなる。ワークスペースは動き続ける（[バックアップを取る](../run/backup-restore.ja.md#バックアップを取る)）
 
 ### 外向きの通信
 
@@ -86,8 +86,8 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 
 1. ホストで `curl -s http://127.0.0.1:8099/healthz` が `ok` を返すこと、`https://<PUBLIC_DOMAIN>` に `SUPER_ADMIN_EMAILS` のアカウントでサインインできることを確かめます
 2. ワークスペースを 1 つ起動します。`WS_IMAGE` を先に `docker pull` しておくと、最初の人が数分待たずに済みます
-3. `backup.sh` を cron に入れて一度動かし、`OUT_DIR` にアーカイブができることを確かめます
-4. `.env` の控えを、取り戻せる場所に置きます（バックアップには入りません）。中のシークレットは保管庫に入れます
+3. `backup.sh` を cron に入れて一度動かし、終了ステータスが 0 であること、`OUT_DIR` のアーカイブが `tar tzf` で一覧できることを確かめます
+4. `.env` の控えを、データとバックアップとは別の場所に置きます。ec2-single ではインスタンスの外に置きます（`.env` は、出荷時のように `DATA_DIR` の外にある限りバックアップに入りません）。中のシークレットは保管庫に入れます
 5. ホストの外向きのアドレスを調べ、許可リストを管理する人に渡します
 
 ## EC2 1 台で立てるとき
@@ -96,8 +96,10 @@ ec2-single のスタックは、インスタンス、Elastic IP、Route 53 の A
 
 | もの | 準備すること |
 |---|---|
-| 権限 | AWS CLI と、EC2・Route 53・CloudFormation をデプロイできる IAM の権限 |
-| ゾーン（`HostedZoneName`） | ドメインが委任されている Route 53 のパブリックホストゾーン。ドメインがほかの DNS 事業者にあるなら、A レコードはそちらに足す（[DNS の注意](../aws-ec2-single.ja.md#dns-の注意)） |
+| 権限 | AWS CLI と、EC2・Route 53・CloudFormation をデプロイし、AMI を示す SSM パラメータを読める IAM の権限。取り込んだキーペアを消すときも SSM の権限が要る（[キーペアが消えずに `DELETE_FAILED` になるとき](../aws-ec2-single.ja.md#キーペアが消えずに-deletefailed-になるとき)） |
+| 既定の VPC | テンプレートは VPC を指定しないため、インスタンスはリージョンの既定の VPC に入る |
+| SSH の鍵（`PublicKey`） | 自分のマシンで作る。スタックに入れるのは公開鍵だけ |
+| ゾーン（`HostedZoneName`） | `Fqdn` を含む既存の Route 53 のパブリックホストゾーン。末尾にドットを付ける（`example.com.`）。スタックはいつもここに A レコードを書く。ドメインの公開 DNS がほかに委任されているなら、実際に引かれるレコードもそちらに足す（[DNS の注意](../aws-ec2-single.ja.md#dns-の注意)） |
 | ビルドするマシン | Docker が入った x86_64（amd64）のマシン。インスタンスは amd64 なので、Apple Silicon の Mac でビルドしたイメージは動かない |
 | SSH できる人（`SSHLocation`） | 自分の `<IP>/32`。既定は `0.0.0.0/0` |
 | 大きさ（`InstanceType`・`VolumeSizeGb`） | 既定は `t3.large` と 30 GB。`t3.medium` なら `WS_MEMORY` を下げる（例: `2g`。[メモリの小さいインスタンス](../aws-ec2-single.ja.md#メモリの小さいインスタンス)）。`DATA_DIR` はこのボリュームに置かれる |
@@ -125,7 +127,7 @@ ec2-single では、次もあとから変えられません。
 | D-11 バックアップ | cron | `OUT_DIR` / `KEEP` | `/mnt/backups` / `14` |
 | D-12 プレビュー | `.env` | `AF_PREVIEW_DOMAIN` | 空（使わない） |
 | D-13 柵 | `.env` | `AF_EGRESS_DOCKER_GATEWAY` | 空（無効） |
-| D-14 版 | `.env` | `REGISTRY` / `VERSION` | `ghcr.io/k-k1/agent-fleet` / `<リリースの版>` |
+| D-14 版 | `.env` | `REGISTRY` / `VERSION` / `WS_IMAGE` | `ghcr.io/k-k1/agent-fleet` / `<リリースの版>` / `ghcr.io/k-k1/agent-fleet/workspace:<リリースの版>` |
 | D-09 シークレット | `.env` | `AF_MASTER_KEY` / `AF_COOKIE_SECRET` / `AF_OIDC_ENTRA_CLIENT_SECRET` | 生成した値（このページには書かない）。控えを入れた保管庫: `<保管庫の名前>` |
 
 ## 関連

@@ -28,9 +28,9 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 | What to ask for | From whom | What to tell them | Where it is used |
 |---|---|---|---|
-| A Linux host running Docker Engine and `docker compose` | The server administrator | Memory for the workspaces running at once (each is capped at `WS_MEMORY`, `5g` by default). Sizes for a team are in [Choose on AWS cost](../choose.md#choose-on-aws-cost) | The whole deployment |
-| A DNS A / AAAA record | The DNS administrator | The Console's name (D-01), pointing at the host's address | `PUBLIC_DOMAIN` |
-| Ports 80 and 443 reachable from the internet | The network administrator | Caddy obtains the certificate from Let's Encrypt. Not needed with `tls internal` or a proxy of your own in front (D-02) | The `Caddyfile` |
+| A Linux host running Docker Engine and `docker compose` | The server administrator | Memory for the workspaces running at once. Each is capped at `WS_MEMORY` (`.env.example` sets `5g`; unset, the cap is `1g`), and an administrator can raise it per workspace. Sizes for a team are in [Choose on AWS cost](../choose.md#choose-on-aws-cost) | The whole deployment |
+| A DNS A / AAAA record | The DNS administrator | The Console's name (D-01), pointing at the host's address, or at your own proxy's when one is in front | `PUBLIC_DOMAIN` |
+| Port 443 reachable by members, and 80 and 443 from the internet | The network administrator | Members reach the Console over HTTPS in every case. With the bundled Caddy and Let's Encrypt, the standard steps also open 80 and 443 to the internet for the certificate; with `tls internal` or a proxy of your own (D-02), the members' route is enough | The `Caddyfile` |
 | A client at the sign-in IdP | The IdP administrator | The redirect URI `https://<Console name>/oauth2/callback`. What else to tell each IdP is in [Set up how people sign in](../signin/overview.md) | The IdP keys in `.env` |
 | Outbound access from the host | The network administrator | The image registry (`ghcr.io` by default, or your mirror) and the services the agents use. With no way out at all, see [Install into a closed network](../run/air-gapped.md) | `REGISTRY` |
 | Allowing the host's address (when the other side has an allowlist) | The administrator of the corporate firewall or the SaaS | The host's outbound address (D-13) | Before the build |
@@ -49,19 +49,19 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### The host
 
-- [ ] The host's size, and the default memory cap per workspace (`WS_MEMORY`). To cap what an administrator may set per workspace, `AF_MAX_WORKSPACE_MEM`
+- [ ] The host's size, and the default memory cap per workspace (`WS_MEMORY`). To put a ceiling on what an administrator may set per workspace, `AF_MAX_WORKSPACE_MEM`
 - [ ] `DOCKER_GID`, the host's docker group (`getent group docker | cut -d: -f3`). A wrong value gives permission denied on the docker socket
 - [ ] Who may operate the host. Through the Docker socket the Control Plane is equivalent to root on the host ([Protect the compose host](../secure/controls.md#protect-the-compose-host))
 
 ### Names and the way in
 
 - [ ] D-01 The Console's name (`PUBLIC_DOMAIN`, and `PUBLIC_BASE_URL` = `https://<PUBLIC_DOMAIN>`)
-- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#whether-to-use-tls-internal))
-- [ ] D-12 Whether to use preview subdomains (`AF_PREVIEW_DOMAIN`). You provide the wildcard DNS record and certificate; the bundled Caddy does not issue them ([Put the preview domain on a separate domain](../secure/controls.md#put-the-preview-domain-on-a-separate-domain))
+- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#whether-to-use-tls-internal)). With your own proxy, the `caddy` service is dropped and `backup.sh` cannot stop the Control Plane: stop it yourself around the backup
+- [ ] D-12 Whether to use preview subdomains (`AF_PREVIEW_DOMAIN`). You provide the wildcard DNS record and certificate, and a TLS endpoint that takes `*.<AF_PREVIEW_DOMAIN>` and passes it to the Control Plane with the original `Host`. The bundled `Caddyfile` serves the Console's name only and issues no wildcard certificate ([Put the preview domain on a separate domain](../secure/controls.md#put-the-preview-domain-on-a-separate-domain))
 
 ### Sign-in
 
-- [ ] D-03 `AUTH`: `oauth` (the Control Plane signs people in) or `proxy` (an authentication gateway in front). It has no default; `.env.example` has `oauth`. An IdP that speaks only SAML goes behind a gateway with `proxy`
+- [ ] D-03 `AUTH`: `oauth` (the Control Plane signs people in) or `proxy` (an authentication gateway in front). It has no default; `.env.example` has `oauth`. An IdP that speaks only SAML goes behind a gateway with `proxy`. With `proxy` the Control Plane believes the email header (`AUTH_EMAIL_HEADER`), so the gateway must be the only way to it and must set that header itself: point DNS at the gateway, and do not leave the bundled Caddy reachable
 - [ ] D-04 The IdPs: Google (`GOOGLE_OAUTH_CLIENT_ID`, `_SECRET`), OIDC IdPs (`AF_OIDC_PROVIDERS` and `AF_OIDC_<ID>_*`, any number), GitHub (`AF_GITHUB_ALLOWED_ORGS`, `GITHUB_OAUTH_CLIENT_ID`, `_SECRET`, `AF_GITHUB_ALLOWED_DOMAINS`). The keys are in step 3 of [Install Agent Fleet](../install.md#3-configure-the-sign-in-idp)
 - [ ] D-05 The addresses and domains allowed to sign in (`AF_OAUTH_ALLOWED_EMAILS`, `AF_OAUTH_ALLOWED_DOMAINS`, `AF_OAUTH_ALLOWED_EMAILS_FILE`)
 - [ ] D-06 The first deployment administrator (`SUPER_ADMIN_EMAILS`)
@@ -72,7 +72,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 - [ ] D-09 Generate `AF_MASTER_KEY` and `AF_COOKIE_SECRET` (at least 32 random bytes each), and put `AF_MASTER_KEY` in the vault
 - [ ] D-10 `DATA_DIR` (default `/srv/agent-fleet/data`), owned by uid 1000. It holds the database, every member's home and Caddy's certificates
-- [ ] D-11 When `backup.sh` runs, where it writes (`OUT_DIR`) and how many generations it keeps (`KEEP`, default 7). It stops the Control Plane for a few seconds; workspaces keep running ([Back up and restore](../run/backup-restore.md#take-a-backup))
+- [ ] D-11 When `backup.sh` runs, where it writes (`OUT_DIR`) and how many generations it keeps (`KEEP`, default 7). The Control Plane stays stopped while it archives, longer with large homes; workspaces keep running ([Back up and restore](../run/backup-restore.md#take-a-backup))
 
 ### Outbound traffic
 
@@ -86,8 +86,8 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 1. Check that `curl -s http://127.0.0.1:8099/healthz` on the host prints `ok`, and that a `SUPER_ADMIN_EMAILS` account can sign in at `https://<PUBLIC_DOMAIN>`
 2. Start one workspace. Pulling `WS_IMAGE` beforehand (`docker pull`) spares the first person a wait of several minutes
-3. Put `backup.sh` in cron, run it once, and check that an archive appears in `OUT_DIR`
-4. Keep a copy of `.env` where you can get it back (the backup does not hold it). Its secrets go in the vault
+3. Put `backup.sh` in cron, run it once, and check that it exits with 0 and that the archive in `OUT_DIR` lists with `tar tzf`
+4. Keep a copy of `.env` apart from the data and the backups, and off the instance on ec2-single (the backup does not hold `.env` as long as it sits outside `DATA_DIR`, as shipped). Its secrets go in the vault
 5. Look up the host's outbound address and hand it to whoever keeps the allowlists
 
 ## On a single EC2 instance
@@ -96,8 +96,10 @@ The ec2-single stack creates the instance, an Elastic IP, a Route 53 A record an
 
 | What | What to prepare |
 |---|---|
-| Permissions | The AWS CLI and IAM rights to deploy EC2, Route 53 and CloudFormation |
-| The zone (`HostedZoneName`) | A Route 53 public hosted zone the domain is delegated to. If the domain lives at another DNS provider, add the A record there ([The DNS caveat](../aws-ec2-single.md#the-dns-caveat)) |
+| Permissions | The AWS CLI and IAM rights to deploy EC2, Route 53 and CloudFormation, and to read the SSM parameter that names the AMI. Deleting the imported key pair also needs SSM rights ([When the key pair does not delete](../aws-ec2-single.md#when-the-key-pair-does-not-delete-and-the-stack-goes-deletefailed)) |
+| A default VPC | The template names no VPC, so the instance goes into the region's default VPC |
+| An SSH key (`PublicKey`) | Generated on your machine; only the public key goes into the stack |
+| The zone (`HostedZoneName`) | An existing Route 53 public hosted zone that contains `Fqdn`, with the trailing dot (`example.com.`). The stack always writes the A record there. If public DNS for the domain is delegated elsewhere, add the record people actually look up there as well ([The DNS caveat](../aws-ec2-single.md#the-dns-caveat)) |
 | A build machine | x86_64 (amd64) with Docker. The instance is amd64, and images built on an Apple Silicon Mac do not run on it |
 | Who may SSH in (`SSHLocation`) | Your `<IP>/32`. The default is `0.0.0.0/0` |
 | The size (`InstanceType`, `VolumeSizeGb`) | `t3.large` and 30 GB by default. On `t3.medium` lower `WS_MEMORY` (for example `2g`; [A small instance](../aws-ec2-single.md#a-small-instance)). `DATA_DIR` lives on this volume |
@@ -125,7 +127,7 @@ An example filled in with fictional values. Write down what you decided in this 
 | D-11 Backups | cron | `OUT_DIR` / `KEEP` | `/mnt/backups` / `14` |
 | D-12 Preview | `.env` | `AF_PREVIEW_DOMAIN` | empty (not used) |
 | D-13 Fence | `.env` | `AF_EGRESS_DOCKER_GATEWAY` | empty (off) |
-| D-14 Version | `.env` | `REGISTRY` / `VERSION` | `ghcr.io/k-k1/agent-fleet` / `<release version>` |
+| D-14 Version | `.env` | `REGISTRY` / `VERSION` / `WS_IMAGE` | `ghcr.io/k-k1/agent-fleet` / `<release version>` / `ghcr.io/k-k1/agent-fleet/workspace:<release version>` |
 | D-09 Secrets | `.env` | `AF_MASTER_KEY` / `AF_COOKIE_SECRET` / `AF_OIDC_ENTRA_CLIENT_SECRET` | The generated values (never written on this page). Vault holding the copy: `<vault name>` |
 
 ## Related
