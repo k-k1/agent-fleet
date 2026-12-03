@@ -55,28 +55,19 @@ OUT_DIR=/mnt/backups KEEP=14 deploy/compose/backup.sh
 
 ### 自前のプロキシを前に置いているとき
 
-自前のプロキシを前に置くと、compose から `caddy` サービスを外すため、`backup.sh` は Control Plane を止められません。データベースに書き込んでいる最中のアーカイブになってしまうので、cron でも自分で止めます。
+自前のプロキシを前に置くと、compose から `caddy` サービスを外します。`backup.sh` はそのまま動かせます（cron でも同じです）。compose にあるサービスだけを止め、ここでは `cp` だけを止めて、終わると起動し直します。Control Plane が止まっているあいだ、プロキシは動き続け、エラーを返します。
 
-```bash
-#!/bin/bash
-cd /path/to/deploy/compose || exit 1     # the directory holding docker-compose.yml and .env
-rc=0
-if docker compose stop cp; then ./backup.sh --no-stop || rc=$?; else rc=1; fi
-docker compose start cp || rc=1
-exit $rc
-```
-
-スクリプトとして保存し、cron からはそれを動かします。止められなかったときはアーカイブを取らず、Control Plane はいつも起動し直し、どこかで失敗したら 0 以外で終わります。
+停止のあとも Control Plane が動いているときは、`backup.sh` はアーカイブを書かずに 0 以外で終わります。そのときも起動し直そうとし、起動し直せなかったときも 0 以外で終わります。`--no-stop` を付けないかぎり、書き込み中のデータベースをアーカイブすることはありません。
 
 ### バックアップを確かめる
 
 - `backup.sh` の終了ステータスが 0 で、`tar tzf <アーカイブ>` でファイルが一覧できること
-- そのあとメンバーが Console に届くこと（`curl -s https://<PUBLIC_DOMAIN>/healthz` が `ok` を返す）。`backup.sh` は起動し直しの失敗を知らせず、`CP_ADDR` だけを確かめても、戻らなかった Caddy には気づけません。`/healthz` まで認証を求める認証ゲートウェイ（`AUTH=proxy`）の後ろなら、メンバーと同じ経路でサインインし、Console が開くことを確かめます
+- そのあとメンバーが Console に届くこと（`curl -s https://<PUBLIC_DOMAIN>/healthz` が `ok` を返す）。`backup.sh` は起動し直せなかったときに 0 以外で終わりますが、応答するかまでは確かめません。`CP_ADDR` だけを確かめても、戻らなかった Caddy には気づけません。`/healthz` まで認証を求める認証ゲートウェイ（`AUTH=proxy`）の後ろなら、メンバーと同じ経路でサインインし、Console が開くことを確かめます
 - 戻せるかどうかは、戻してみないとわかりません。別のホストで復元を試します（[復元する](#復元する)）
 
 ### メンバーへの影響
 
-- `backup.sh` は既定で、SQLite を整合した状態で取るために、**`${DATA_DIR}` を tar にまとめるあいだ Control Plane と Caddy を止め**、終わると再開します。ホームが大きいほど、止まる時間は長くなります
+- `backup.sh` は既定で、SQLite を整合した状態で取るために、**`${DATA_DIR}` を tar にまとめるあいだ Control Plane と Caddy（compose にあるとき）を止め**、終わると再開します。ホームが大きいほど、止まる時間は長くなります
 - **メンバーのワークスペース（`af-ws-*`）は止まりません。** compose の管理外なので、中のエージェントの作業は続きます
 - 止まっているあいだ、Console のサインイン、API の中継、Console を通る接続（ターミナル、プレビュー）は応答しません。開いていたターミナルは切れ、つなぎ直しになります
 

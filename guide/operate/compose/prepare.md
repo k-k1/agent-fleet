@@ -56,7 +56,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 ### Names and the way in
 
 - [ ] D-01 The Console's name (`PUBLIC_DOMAIN`, and `PUBLIC_BASE_URL` = `https://<PUBLIC_DOMAIN>`)
-- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#whether-to-use-tls-internal)). With your own proxy, the `caddy` service is dropped and `backup.sh` cannot stop the Control Plane: run the backup as in [When your own proxy fronts it](../run/backup-restore.md#when-your-own-proxy-fronts-it)
+- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#whether-to-use-tls-internal)). With your own proxy, the `caddy` service is dropped and `backup.sh` stops only the Control Plane ([When your own proxy fronts it](../run/backup-restore.md#when-your-own-proxy-fronts-it))
 - [ ] D-12 Whether to use preview subdomains (`AF_PREVIEW_DOMAIN`). You provide the wildcard DNS record and certificate, and a TLS endpoint that takes `*.<AF_PREVIEW_DOMAIN>` and passes it to the Control Plane with the original `Host`. The bundled `Caddyfile` serves the Console's name only and issues no wildcard certificate ([Put the preview domain on a separate domain](../secure/controls.md#put-the-preview-domain-on-a-separate-domain))
 
 ### Sign-in

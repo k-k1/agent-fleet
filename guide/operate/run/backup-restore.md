@@ -55,28 +55,19 @@ After each run, generations beyond `KEEP` are deleted automatically.
 
 ### When your own proxy fronts it
 
-With your own proxy in front, the `caddy` service is dropped from compose, and `backup.sh` cannot stop the Control Plane: the archive would be taken while the database is being written. Stop it yourself, in cron as well:
+With your own proxy in front, the `caddy` service is dropped from compose. Run `backup.sh` as usual, in cron too: it stops the services that are in compose, so only `cp` here, and starts them again afterwards. Your proxy keeps running and answers with an error while the Control Plane is down.
 
-```bash
-#!/bin/bash
-cd /path/to/deploy/compose || exit 1     # the directory holding docker-compose.yml and .env
-rc=0
-if docker compose stop cp; then ./backup.sh --no-stop || rc=$?; else rc=1; fi
-docker compose start cp || rc=1
-exit $rc
-```
-
-Save it as a script and run that from cron. It takes no archive when the stop fails, always starts the Control Plane again, and exits non-zero when any step failed.
+`backup.sh` exits non-zero without writing an archive when the Control Plane is still running after the stop, and it still tries to start the services again; if that start fails, it exits non-zero too. It never archives a database that is being written, unless you pass `--no-stop`.
 
 ### Check a backup
 
 - `backup.sh` exits with 0, and `tar tzf <archive>` lists the files
-- Members can reach the Console again afterwards: `curl -s https://<PUBLIC_DOMAIN>/healthz` prints `ok`. `backup.sh` does not report a failed restart, and a check on `CP_ADDR` alone misses a Caddy that did not come back. Behind an authentication gateway (`AUTH=proxy`) that guards `/healthz` too, sign in the way members do and check that the Console opens
+- Members can reach the Console again afterwards: `curl -s https://<PUBLIC_DOMAIN>/healthz` prints `ok`. `backup.sh` exits non-zero when it could not start the services again, but it does not check that they answer, and a check on `CP_ADDR` alone misses a Caddy that did not come back. Behind an authentication gateway (`AUTH=proxy`) that guards `/healthz` too, sign in the way members do and check that the Console opens
 - Whether it can be restored is shown only by a restore. Rehearse one on another host ([Restore](#restore))
 
 ### Effect on members
 
-- By default `backup.sh` **stops the Control Plane and Caddy while it tars `${DATA_DIR}`**, so that the SQLite database is consistent, then starts them again. The larger the homes, the longer the stop
+- By default `backup.sh` **stops the Control Plane (and Caddy, when it is in compose) while it tars `${DATA_DIR}`**, so that the SQLite database is consistent, then starts them again. The larger the homes, the longer the stop
 - **Members' workspaces (`af-ws-*`) keep running.** They are not compose services, so the agents' work inside them carries on
 - While they are stopped, Console sign-in, API relaying, and the connections through the Console (terminals, previews) do not answer. An open terminal is cut and has to reconnect
 
