@@ -287,8 +287,9 @@ func TestRestoreOnAnEndedRequestWritesNothing(t *testing.T) {
 }
 
 // The working-copy restore runs under the deletion gate and the cleanup lock, so it never waits
-// for the gate of a session it no longer restores, and waits only briefly for one it does.
-func TestShelvedRestoreDoesNotWaitForASessionItSkips(t *testing.T) {
+// for the gate of a session it no longer restores, and its sessions share one short wait: past it,
+// a held gate fails at once and a free one is still taken.
+func TestShelvedRestoreSharesOneShortWait(t *testing.T) {
 	lifegate.ResetForTest()
 	t.Cleanup(lifegate.ResetForTest)
 	home := writebackEnv(t)
@@ -296,37 +297,86 @@ func TestShelvedRestoreDoesNotWaitForASessionItSkips(t *testing.T) {
 	shelfGateWait = time.Minute
 	t.Cleanup(func() { shelfGateWait, shelvedRestoreGateWait = prevLong, prevShort })
 	belongs := func(m session.Meta) bool { return m.ShelfRevision == "rev1" }
-	// Restored by the member and starting: its start holds the gate.
-	session.WriteMeta(session.Meta{Name: "shelfskip1", Dir: home, Kind: session.KindClaude})
-	// Still shelved, but a start or an input holds the gate past the wait.
-	session.WriteMeta(session.Meta{Name: "shelfskip2", Dir: home, Kind: session.KindClaude,
-		Archived: true, ArchivedAt: "2026-12-01T00:00:00Z", ShelfRevision: "rev1"})
-	for _, n := range []string{"shelfskip1", "shelfskip2"} {
-		l, err := lifegate.Enter(context.Background(), n)
+	shelved := func(name string) {
+		session.WriteMeta(session.Meta{Name: name, Dir: home, Kind: session.KindClaude,
+			Archived: true, ArchivedAt: "2026-12-01T00:00:00Z", ShelfRevision: "rev1"})
+	}
+	hold := func(name string) {
+		l, err := lifegate.Enter(context.Background(), name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer l.Release()
+		t.Cleanup(l.Release)
 	}
-	// A wait long enough to tell apart from none: the skip must not wait at all.
+
+	// Restored by the member and starting: its start holds the gate, and the restore skips it
+	// without waiting, however long the budget.
+	session.WriteMeta(session.Meta{Name: "shelfskip0", Dir: home, Kind: session.KindClaude})
+	hold("shelfskip0")
 	shelvedRestoreGateWait = 10 * time.Second
+	budget, cancel := ShelvedRestoreBudget()
 	start := time.Now()
-	if err := RestoreShelvedSession("shelfskip1", belongs); err != nil {
+	if err := RestoreShelvedSession(budget, "shelfskip0", belongs); err != nil {
 		t.Fatalf("skipped session: %v", err)
 	}
+	cancel()
 	if time.Since(start) > 5*time.Second {
 		t.Fatal("the restore waited for the gate of a session it skips")
 	}
-	shelvedRestoreGateWait = 50 * time.Millisecond
+
+	// Six still shelved sessions whose gates stay held, then a free one.
+	const budgetWait = 500 * time.Millisecond
+	shelvedRestoreGateWait = budgetWait
+	var held []string
+	for i := range 6 {
+		n := "shelfheld" + string(rune('a'+i))
+		shelved(n)
+		hold(n)
+		held = append(held, n)
+	}
+	shelved("shelffree1")
+	budget, cancel = ShelvedRestoreBudget()
+	defer cancel()
 	start = time.Now()
-	err := RestoreShelvedSession("shelfskip2", belongs)
-	if err == nil || !errors.Is(err, errRestoreGate) {
-		t.Fatalf("held session: err = %v, want errRestoreGate", err)
+	for _, n := range held {
+		if err := RestoreShelvedSession(budget, n, belongs); !errors.Is(err, errRestoreGate) {
+			t.Fatalf("%s: err = %v, want errRestoreGate", n, err)
+		}
+		if !archivedOnDisk(t, n) {
+			t.Fatalf("%s: a restore that could not take the gate wrote the meta", n)
+		}
 	}
-	if time.Since(start) > 5*time.Second {
-		t.Fatalf("the restore waited %v, want about shelvedRestoreGateWait", time.Since(start))
+	if took := time.Since(start); took > 4*budgetWait {
+		t.Fatalf("six held sessions took %v: the wait grew with the sessions (budget %v)", took, budgetWait)
 	}
-	if !archivedOnDisk(t, "shelfskip2") {
-		t.Fatal("a restore that could not take the gate wrote the meta")
+	if err := RestoreShelvedSession(budget, "shelffree1", belongs); err != nil {
+		t.Fatalf("free session after the budget: %v", err)
+	}
+	if archivedOnDisk(t, "shelffree1") {
+		t.Fatal("a session with a free gate was not restored once the budget ran out")
+	}
+}
+
+// A runtime a start in flight published after the archive dropped the old one leaves a live
+// handle on a shelved session: an input is refused all the same, and an interrupt still reaches it.
+func TestManagedInputToALiveShelvedRuntimeIsRefused(t *testing.T) {
+	home := writebackEnv(t)
+	const name = "shelflive1"
+	session.WriteMeta(session.Meta{Name: name, Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged,
+		Archived: true, ArchivedAt: "2026-12-01T00:00:00Z"})
+	prev := managedAlive
+	t.Cleanup(func() { managedAlive = prev })
+	managedAlive = func(session.Meta) bool { return true }
+	resumed := 0
+	d := &lockingDriver{onResume: func() { resumed++ }}
+	m, _ := session.ReadMeta(name)
+	if _, err := resumeManagedAs(d, m, true, true); !errors.Is(err, errSessionArchived) {
+		t.Fatalf("input: err = %v, want errSessionArchived", err)
+	}
+	if resumed != 0 {
+		t.Fatal("an input reached the runtime of a shelved session")
+	}
+	if _, err := resumeManagedAs(d, m, false, false); err != nil || resumed != 1 {
+		t.Fatalf("interrupt: err = %v, resumed = %d; want it to reach the live runtime", err, resumed)
 	}
 }

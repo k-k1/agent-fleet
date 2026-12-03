@@ -138,13 +138,20 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 	g.RLock()
 	defer g.RUnlock()
 	retired := false
-	if !managedAlive(m) {
-		cur, ok := readMetaStable(m.Name)
-		switch {
-		case ok && cur.Archived:
-			// Whatever the input's origin: a shelved session comes back through a restore,
-			// which waits for an archive's clean-up (shelf_gate.go).
+	alive := managedAlive(m)
+	var cur session.Meta
+	ok := false
+	if input || !alive {
+		// Whatever the input's origin, and even to a runtime that a start in flight published
+		// after the archive dropped the old one: a shelved session comes back through a restore,
+		// which waits for an archive's clean-up (shelf_gate.go). A control that delivers nothing
+		// (an interrupt) still reaches a live runtime.
+		if cur, ok = readMetaStable(m.Name); ok && cur.Archived {
 			return nil, errSessionArchived
+		}
+	}
+	if !alive {
+		switch {
 		case ok && isRetired(cur):
 			retired = true
 		case !ok && metaFileExists(m.Name):

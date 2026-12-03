@@ -27,6 +27,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/imagegen"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/limitsnap"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
@@ -1640,11 +1641,21 @@ func RestoreSession(name string) (session.Meta, bool) {
 	return m, ok
 }
 
-// RestoreShelvedSession rechecks the folder and shelf state under the meta lock. Its caller holds
-// the deletion gate and the cleanup lock, which every other delete and lock waits for, so a
-// session that no longer qualifies is skipped before any wait for its gate, the wait is short
-// (shelvedRestoreGateWait), and a session someone else restored during it is skipped as well.
-func RestoreShelvedSession(name string, belongs func(session.Meta) bool) error {
+// ShelvedRestoreBudget is the one wait a working-copy restore spends on its sessions' gates, shared
+// by all of them (RestoreShelvedSession). Its caller holds the deletion gate and the cleanup lock,
+// which every other delete and lock in the workspace waits for, so the wait must not grow with the
+// number of sessions.
+func ShelvedRestoreBudget() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), shelvedRestoreGateWait)
+}
+
+// RestoreShelvedSession rechecks the folder and shelf state under the meta lock. budget comes from
+// ShelvedRestoreBudget: the session's gate is waited for only while it lasts, and once it has run
+// out only a free gate is taken (lifegate.Lock takes a free gate without looking at its context).
+// A session that no longer qualifies is skipped before any wait, and so is one someone else
+// restored while this one waited; one whose gate stayed held is an error, which the caller reports
+// as an incomplete restore to run again.
+func RestoreShelvedSession(budget context.Context, name string, belongs func(session.Meta) bool) error {
 	gone := func() bool {
 		m, st := session.ReadMetaState(name)
 		return st == session.MetaAbsent || st == session.MetaOK && (!m.Archived || !belongs(m))
@@ -1652,9 +1663,7 @@ func RestoreShelvedSession(name string, belongs func(session.Meta) bool) error {
 	if gone() {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), shelvedRestoreGateWait)
-	defer cancel()
-	_, _, err := restoreSession(ctx, name, belongs)
+	_, _, err := restoreSessionLocked(func() (*lifegate.Exclusive, error) { return lifegate.Lock(budget, name) }, name, belongs)
 	if errors.Is(err, errRestoreGate) && gone() {
 		return nil
 	}
@@ -1667,7 +1676,12 @@ var errRestoreGate = errors.New("the session's lifecycle gate could not be taken
 // restoreSession takes the session off the shelf with its lifecycle gate held exclusively, so an
 // archive's mark and its clean-up are either both before it or both after it (shelf_gate.go).
 func restoreSession(ctx context.Context, name string, belongs func(session.Meta) bool) (session.Meta, bool, error) {
-	x, err := lockForRestore(ctx, name)
+	return restoreSessionLocked(func() (*lifegate.Exclusive, error) { return lockForRestore(ctx, name) }, name, belongs)
+}
+
+// restoreSessionLocked is restoreSession with the way the gate is taken given by the caller.
+func restoreSessionLocked(lock func() (*lifegate.Exclusive, error), name string, belongs func(session.Meta) bool) (session.Meta, bool, error) {
+	x, err := lock()
 	if err != nil {
 		return session.Meta{}, false, fmt.Errorf("%w: %w", errRestoreGate, err)
 	}

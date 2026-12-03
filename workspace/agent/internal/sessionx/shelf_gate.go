@@ -33,8 +33,9 @@ const errCodeSessionArchived = "session_archived"
 // Managed input that would resume a stopped session (resumeManagedAs).
 var errSessionArchived = errors.New("the session is archived; restore it before starting it")
 
-// shelvedRestoreGateWait bounds a restore made under the deletion gate and the cleanup lock
-// (RestoreShelvedSession): every other delete and lock in the workspace waits behind it.
+// shelvedRestoreGateWait is the whole wait of a working-copy restore for its sessions' gates
+// (ShelvedRestoreBudget): it runs under the deletion gate and the cleanup lock, which every other
+// delete and lock in the workspace waits behind.
 var shelvedRestoreGateWait = 2 * time.Second
 
 // enterForShelf takes name's gate shared for ArchiveSession's mark and clean-up. Shared is
