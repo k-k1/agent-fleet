@@ -611,9 +611,12 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		root := workingCopyRootFn
 		workingCopyRootFn = func(string) (bool, error) { return false, errors.New("git timed out") }
 		t.Cleanup(func() { workingCopyRootFn = root })
-		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "gitfail"})); !busy(code, raw) {
+		code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "gitfail"}))
+		if !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy (unknown is not no)", code, raw)
 		}
+		// A child's stored Dir matched, so the copy is known to be a child's; only the root is unknown.
+		wantRefusalText(t, raw, "自分が起こした子の作業コピーですが", "作業コピーのルートかどうかを確かめられない", "同じ呼び出しを繰り返さないでください")
 	})
 	t.Run("the child's own meta does not read", func(t *testing.T) {
 		env, wt, _, _, _ := childCopyEnv(t)
@@ -622,9 +625,13 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.WriteFile(session.MetaPath("impl"), good, 0o600) })
-		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "ownmeta"})); !busy(code, raw) {
+		code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "ownmeta"}))
+		if !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
+		// The child's meta is the unreadable one, so whose copy this is is not established.
+		wantRefusalText(t, raw, "読めないセッション情報がある", "同じ呼び出しを繰り返さないでください")
+		wantNotRefusalText(t, raw, "自分が起こした子の作業コピーですが")
 	})
 	t.Run("an archived stranger still running", func(t *testing.T) {
 		env, wt, alive, _, _ := childCopyEnv(t)
