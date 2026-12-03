@@ -58,15 +58,17 @@ type MCPCallStore interface {
 	// PruneMCPCalls drops the days and counts before beforeDay.
 	PruneMCPCalls(ctx context.Context, beforeDay string) error
 	// RecordMCPAdoption keeps, per tenant definition, the highest revision the membership's
-	// Agent reported adopting (ADR 0149 decision 5).
-	RecordMCPAdoption(ctx context.Context, membershipID, tenantID string, adopted []MCPAdoption) error
+	// Agent reported adopting within its run (ADR 0149 decision 5). A report of another run
+	// replaces what an earlier run stored, and drops every definition it does not name: the
+	// Agent now running has adopted only what it reports, none when it reports nothing.
+	RecordMCPAdoption(ctx context.Context, membershipID, tenantID, run string, adopted []MCPAdoption) error
 	// ListMCPAdoption reads the tenant's adopted revisions, of one membership when membershipID
 	// is not "".
 	ListMCPAdoption(ctx context.Context, tenantID, membershipID string) ([]MCPAdoption, error)
 }
 
 // MCPAdoption is the revision of a tenant definition one member's Agent adopted. ReportedAt is
-// when the CP last stored a higher one.
+// when the CP last stored a different revision.
 type MCPAdoption struct {
 	MembershipID, ServerID string
 	Revision               int64
@@ -219,10 +221,7 @@ func (s *SQL) PruneMCPCalls(ctx context.Context, beforeDay string) error {
 	return err
 }
 
-func (s *SQL) RecordMCPAdoption(ctx context.Context, membershipID, tenantID string, adopted []MCPAdoption) error {
-	if len(adopted) == 0 {
-		return nil
-	}
+func (s *SQL) RecordMCPAdoption(ctx context.Context, membershipID, tenantID, run string, adopted []MCPAdoption) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -232,28 +231,42 @@ func (s *SQL) RecordMCPAdoption(ctx context.Context, membershipID, tenantID stri
 	// Many rows per statement, as in the fold: one round trip per definition would outlast a
 	// pull's budget on Postgres. Only a definition of the tenant that exists, at a revision it
 	// has reached: a revision ahead of the CP's (a stale or forged cache) would hide every later
-	// correct report, since the highest wins. The time moves only with the revision: it says when
-	// the Agent was last seen taking a newer one, not when it last reported.
-	const row = "(?,?,?,CAST(? AS BIGINT),?)"
+	// correct report, since the highest wins within a run. The time moves only with the revision:
+	// it says when the Agent was last seen at a different revision, not when it last reported. A row
+	// of another run is replaced by this report whatever its revision, and keeps its time when
+	// the revision is the same.
+	const row = "(?,?,?,CAST(? AS BIGINT),?,?)"
 	for i := 0; i < len(adopted); i += mcpCallFoldBatch {
 		batch := adopted[i:min(i+mcpCallFoldBatch, len(adopted))]
-		args := make([]any, 0, 5*len(batch))
+		args := make([]any, 0, 6*len(batch))
 		for _, a := range batch {
-			args = append(args, membershipID, tenantID, a.ServerID, a.Revision, now)
+			args = append(args, membershipID, tenantID, a.ServerID, a.Revision, now, run)
 		}
 		// VALUES names its columns column1.. on both dialects. The WHERE keeps SQLite from reading
 		// the upsert's ON as the join's.
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO mcp_call_adoption(membership_id, tenant_id, server_id, revision, reported_at)
-			 SELECT v.column1, v.column2, v.column3, v.column4, v.column5
+			`INSERT INTO mcp_call_adoption(membership_id, tenant_id, server_id, revision, reported_at, run)
+			 SELECT v.column1, v.column2, v.column3, v.column4, v.column5, v.column6
 			 FROM (VALUES `+strings.TrimSuffix(strings.Repeat(row+",", len(batch)), ",")+`) AS v
 			 JOIN mcp_server s ON s.id = v.column3 AND s.tenant_id = v.column2 AND s.revision >= v.column4
 			 WHERE 1=1
 			 ON CONFLICT(membership_id, server_id) DO UPDATE SET
-			   reported_at = CASE WHEN excluded.revision > mcp_call_adoption.revision THEN excluded.reported_at ELSE mcp_call_adoption.reported_at END,
-			   `+higher("mcp_call_adoption", "revision"), args...); err != nil {
+			   reported_at = CASE WHEN excluded.revision > mcp_call_adoption.revision
+			                        OR (excluded.run <> mcp_call_adoption.run AND excluded.revision <> mcp_call_adoption.revision)
+			                      THEN excluded.reported_at ELSE mcp_call_adoption.reported_at END,
+			   revision = CASE WHEN excluded.run <> mcp_call_adoption.run OR excluded.revision > mcp_call_adoption.revision
+			                     THEN excluded.revision ELSE mcp_call_adoption.revision END,
+			   run = excluded.run`, args...); err != nil {
 			return err
 		}
+	}
+	// What an earlier run adopted and this one did not report is not adopted: the rows the upserts
+	// above did not take over. Done even for an empty report, which is how a rollback to an Agent
+	// that reports counts but no revision stops reading as the current limit adopted.
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM mcp_call_adoption WHERE membership_id = ? AND tenant_id = ? AND run <> ?`,
+		membershipID, tenantID, run); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
