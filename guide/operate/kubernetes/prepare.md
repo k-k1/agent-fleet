@@ -34,7 +34,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 | A Google Cloud project for this deployment, with billing enabled, and admin rights on it | The Google Cloud administrator | The APIs to enable are in step 1 of [Build on GKE](gke.md#1-prepare-the-project-once) | `project_id`, `region` |
 | A public Cloud DNS managed zone in that project | The DNS administrator | A zone that contains the Console's name (D-01), delegated from the parent domain, so that the certificate's DNS authorisation resolves publicly. Preview subdomains (D-12) must lie inside it too | `dns_zone` |
 | More Persistent Disk SSD quota in the region | The Google Cloud administrator | A fresh project's 500 GB does not hold a second workspace node with the defaults. The estimate is in [Disk quota (GKE)](overview.md#disk-quota-gke) | Before the first `apply` |
-| A bucket for Terraform's state | The Google Cloud administrator | Versioning on, and read and write on it for whoever runs Terraform | `terraform init` |
+| A bucket for Terraform's state | The Google Cloud administrator | Versioning on, and `roles/storage.objectAdmin` on that bucket for whoever runs Terraform (it creates and deletes the state lock) | `terraform init` |
 | An Artifact Registry repository, with both images pushed (only when you do not pull the public images) | The Google Cloud administrator | `control-plane` and `workspace` at the release version | `artifact_registry_repository` |
 | A client at the sign-in IdP | The IdP administrator | The redirect URI `https://<Console name>/oauth2/callback`. What else to tell each IdP is in [Set up how people sign in](../signin/overview.md) | The IDs in `cp.env`, the secrets in the Secret `af-cp-secrets` |
 | Allowing the outbound address (when the other side has an allowlist) | The administrator of the corporate firewall or the SaaS | The Cloud NAT address Terraform creates (D-13). It is known only after `apply` | Right after `apply`, before you check services that keep the allowlist |
@@ -65,8 +65,8 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 - [ ] D-01 The Console's name (`fqdn` in Terraform, and `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL` in `cp.env`) and the zone that holds it (`dns_zone`). Write `fqdn` without a trailing dot
 - [ ] D-02 Nothing to decide: Certificate Manager issues the certificate with DNS authorisation in `dns_zone`
-- [ ] D-12 Whether to use preview subdomains: `preview_domain` in `terraform.tfvars` and `AF_PREVIEW_DOMAIN` in `cp.env`, both the same value or both empty. Both shipped examples carry a value. The standard Terraform puts it in the same `dns_zone`, so a separate registrable domain (the stronger choice in D-12) needs a change for a second zone
-- [ ] Where `terraform apply` and `kubectl` run from. With a public endpoint, list those addresses in `authorized_networks` (empty by default, so nothing reaches it; never the pod range). With `enable_private_endpoint`, a machine or a route inside the VPC Terraform creates has to exist by the first `apply`
+- [ ] D-12 Whether to use preview subdomains: `preview_domain` in `terraform.tfvars` and `AF_PREVIEW_DOMAIN` in `cp.env`, both the same value without a trailing dot, or both empty. Both shipped examples carry a value. The standard Terraform puts it in the same `dns_zone`, so a separate registrable domain (the stronger choice in D-12) needs a change for a second zone
+- [ ] Where `terraform apply` and `kubectl` run from. The first `apply` creates the VPC and then reaches the cluster's endpoint in the same run, so build with the public endpoint and list your addresses in `authorized_networks` (empty by default, so nothing reaches it; never the pod range). `enable_private_endpoint` from the first build needs the VPC and a route into it before the rest, which the one-pass `apply` does not give
 
 ### Sign-in
 
@@ -74,7 +74,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 - [ ] D-04 The IdPs. The client IDs go in `cp.env`; the client secrets go in the Secret `af-cp-secrets`
 - [ ] D-05 The addresses and domains allowed to sign in (`AF_OAUTH_ALLOWED_*` in `cp.env`). On a new deployment, the first deployment administrator must pass with the method they will use; for GitHub, `AF_GITHUB_ALLOWED_ORGS` is what turns it on ([Set up how people sign in](../signin/overview.md))
 - [ ] D-06 The first deployment administrator (`SUPER_ADMIN_EMAILS` in `cp.env`)
-- [ ] D-07 Whether people on no roster and in no tenant's auto-join domain get in. The shipped `cp.env` has no `AF_PROVISION`, and without it the default is `auto`: add `AF_PROVISION=invite` to admit only the people you add ([`AF_PROVISION`: `invite` or `auto`](../install-decisions.md#afprovision-invite-or-auto))
+- [ ] D-07 Whether people on no roster and in no tenant's auto-join domain get in. The shipped `cp.env` has no `AF_PROVISION`, and without it the default is `auto`: to turn such people away, add `AF_PROVISION=invite` ([`AF_PROVISION`: `invite` or `auto`](../install-decisions.md#afprovision-invite-or-auto))
 - [ ] D-08 Whether to split tenants (after the build, in the Console's **Admin**)
 
 ### Data and keys
@@ -85,26 +85,26 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### Outbound traffic
 
-- [ ] D-13 Workspaces leave from the Cloud NAT's static address. Recording needs a proxy given to the Control Plane as `AF_EGRESS_PROXY_ADDR`, which these manifests do not include, and a restriction cannot be enforced on GKE ([What it can hold](../secure/egress.md#what-it-can-hold)). To keep the records in Cloud Storage, set `egress_archive` and put Terraform's `egress_archive_env` into `cp.env` ([Archive egress events](gke.md#archive-egress-events-optional))
+- [ ] D-13 Workspaces leave from the Cloud NAT's static address. What can be recorded and restricted on GKE is in [What it can hold](../secure/egress.md#what-it-can-hold): a restriction cannot be enforced. Keeping the Control Plane's egress events in Cloud Storage is a separate option (`egress_archive`, and Terraform's `egress_archive_env` in `cp.env`; [Archive egress events](gke.md#archive-egress-events-optional))
 
 ### Images
 
-- [ ] D-14 The version: the Control Plane in `images:` of the overlay's `kustomization.yaml`, workspaces in `workspace_image`. With the public images, delete the `newName` line and set `artifact_registry_repository = null` (the shipped examples point at an Artifact Registry); with your own repository, set `newName` and `artifact_registry_repository` to it
+- [ ] D-14 The version: the Control Plane in `images:` of the overlay's `kustomization.yaml`, workspaces in `workspace_image`. The shipped examples point both at an Artifact Registry: with the public images, delete the `newName` line, set `workspace_image` to `ghcr.io/k-k1/agent-fleet/workspace:<release version>` and `artifact_registry_repository = null`; with your own repository, point `newName`, `workspace_image` and `artifact_registry_repository` at it
 
 ## On the day you build
 
-1. Check that the certificate is `ACTIVE`, that `https://<fqdn>` opens, and that a `SUPER_ADMIN_EMAILS` account can sign in. To start a workspace in step 8 of [Build on GKE](gke.md#8-check-it), add the account to a tenant first
-2. Keep `terraform.tfvars` and the overlay copy in your own repository or vault, not in a clone of this one ([Keep it outside the clone](gke.md#keep-it-outside-the-clone))
-3. Give `af-cp-data` its snapshot schedule ([Schedule snapshots](backup.md#schedule-snapshots))
-4. Read the outbound address (`$TF output -raw nat_address`, with `TF` from [Build on GKE](gke.md#shell-variables)) right after `apply`, and hand it to whoever keeps the allowlists before you check the services behind them
+1. Right after `apply`, read the outbound address (`$TF output -raw nat_address`, with `TF` from [Build on GKE](gke.md#shell-variables)) and hand it to whoever keeps the allowlists. Check the services behind those allowlists (an IdP among them) once it is in
+2. Check that the certificate is `ACTIVE`, that `https://<fqdn>` opens, and that a `SUPER_ADMIN_EMAILS` account can sign in. To start a workspace in step 8 of [Build on GKE](gke.md#8-check-it), add the account to a tenant first
+3. Keep `terraform.tfvars` and the overlay copy in your own repository or vault, not in a clone of this one ([Keep it outside the clone](gke.md#keep-it-outside-the-clone))
+4. Give `af-cp-data` its snapshot schedule ([Schedule snapshots](backup.md#schedule-snapshots))
 
 ## On another cluster
 
 Without Terraform, you meet what it does on GKE yourself ([Build on another cluster](other-clusters.md)).
 
 - Check the preconditions in [Preconditions](overview.md#preconditions) that apply to your cluster yourself (P7 and the state bucket of P13 are GKE's). Some failures keep the Control Plane from starting or working; others leave it running with workspaces that are not isolated, so a running Control Plane proves nothing about isolation
-- Provide the Postgres and its DSN (`AF_DATABASE_URL`, in the Secret `af-cp-secrets`), the DNS zone and the certificate, the ingress in front of the Control Plane, the StorageClass, and the Control Plane namespace's ingress NetworkPolicy before the first apply (the base has none, and whoever reaches port 8099 could act as anyone)
-- The decisions above still apply; their settings go in the overlay's `cp.env`, `deployment.yaml` and `kustomization.yaml` instead of `terraform.tfvars`
+- Provide the Postgres and its DSN (`AF_DATABASE_URL`, in the Secret `af-cp-secrets`), its backups, the DNS zone and the certificate, the ingress in front of the Control Plane, the StorageClass and the outbound route. Restrict the Control Plane's ingress before the first apply, as in step 3 of [Build on another cluster](other-clusters.md#steps) (the base has no policy for it)
+- The decisions above still apply. Sign-in, the keys and admission go in the overlay's `cp.env` and the Secret, the images in `kustomization.yaml` and `deployment.yaml`; the Terraform variables have no counterpart there
 
 ## A filled-in example
 

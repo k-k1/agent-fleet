@@ -34,7 +34,7 @@ GKE に構築する前に、ほかの人に頼むもの、あとから変えら�
 | この配備専用の Google Cloud プロジェクト（請求を有効にしたもの）と、その管理者の権限 | Google Cloud の管理者 | 有効にする API は [GKE に構築する](gke.ja.md#1-プロジェクトを準備する最初の-1-回) の手順 1 | `project_id`、`region` |
 | そのプロジェクトの公開の Cloud DNS マネージドゾーン | DNS の管理者 | Console の名前（D-01）を含むゾーンを、親ドメインから委任してもらう。証明書の DNS 認証が公開 DNS で引けるようにするため。プレビュー用サブドメイン（D-12）もこの中に置く | `dns_zone` |
 | リージョンの Persistent Disk SSD の割り当ての引き上げ | Google Cloud の管理者 | 新しいプロジェクトの 500 GB では、既定のままだと 2 台目のワークスペース用ノードが入らない。見積もりは [ディスクの割り当て（GKE）](overview.ja.md#ディスクの割り当てgke) | 最初の `apply` の前 |
-| Terraform の状態を置くバケット | Google Cloud の管理者 | バージョニングを有効にし、Terraform を動かす人に読み書きの権限を付ける | `terraform init` |
+| Terraform の状態を置くバケット | Google Cloud の管理者 | バージョニングを有効にし、Terraform を動かす人に、そのバケットの `roles/storage.objectAdmin` を付ける（状態のロックを作って消すため） | `terraform init` |
 | Artifact Registry のリポジトリと、そこへの 2 つのイメージの push（公開イメージを使わないときだけ） | Google Cloud の管理者 | リリースの版の `control-plane` と `workspace` | `artifact_registry_repository` |
 | サインインに使う IdP のクライアント | IdP の管理者 | リダイレクト URI `https://<Console の名前>/oauth2/callback`。IdP ごとにほかに伝えることは [サインインの方法を設定する](../signin/overview.ja.md) | `cp.env` の ID と、Secret `af-cp-secrets` のシークレット |
 | 外向きのアドレスの許可（相手側に許可リストがあるとき） | 社内のファイアウォールや SaaS の管理者 | Terraform が作る Cloud NAT のアドレス（D-13）。`apply` のあとでないとわからない | `apply` の直後。許可リストのあるサービスを確かめる前 |
@@ -65,8 +65,8 @@ GKE に構築する前に、ほかの人に頼むもの、あとから変えら�
 
 - [ ] D-01 Console の名前（Terraform の `fqdn`、`cp.env` の `PUBLIC_DOMAIN`・`PUBLIC_BASE_URL`）と、それを置くゾーン（`dns_zone`）。`fqdn` の末尾にドットは付けない
 - [ ] D-02 決めることはない。Certificate Manager が `dns_zone` での DNS 認証で証明書を発行する
-- [ ] D-12 プレビュー用サブドメインを使うか。`terraform.tfvars` の `preview_domain` と `cp.env` の `AF_PREVIEW_DOMAIN` を、同じ値にするか、両方とも空にする。同梱の例にはどちらも値が入っている。標準の Terraform は同じ `dns_zone` に置くため、別の登録ドメイン（D-12 でより強い選択）にするには、2 つ目のゾーンを扱う変更が要る
-- [ ] `terraform apply` と `kubectl` をどこから動かすか。公開のエンドポイントなら、そのアドレスを `authorized_networks` に並べる（既定は空で、どこからも届かない。Pod のレンジは入れない）。`enable_private_endpoint` なら、Terraform が作る VPC の中のマシンか、そこへの経路を最初の `apply` までに用意する
+- [ ] D-12 プレビュー用サブドメインを使うか。`terraform.tfvars` の `preview_domain` と `cp.env` の `AF_PREVIEW_DOMAIN` を、末尾にドットを付けない同じ値にするか、両方とも空にする。同梱の例にはどちらも値が入っている。標準の Terraform は同じ `dns_zone` に置くため、別の登録ドメイン（D-12 でより強い選択）にするには、2 つ目のゾーンを扱う変更が要る
+- [ ] `terraform apply` と `kubectl` をどこから動かすか。最初の `apply` は VPC を作り、同じ実行の中でクラスターのエンドポイントに接続するため、公開のエンドポイントで構築し、自分のアドレスを `authorized_networks` に並べる（既定は空で、どこからも届かない。Pod のレンジは入れない）。最初から `enable_private_endpoint` にするには、VPC とそこへの経路を先に作る必要があり、1 回の `apply` ではそうならない
 
 ### サインイン
 
@@ -74,7 +74,7 @@ GKE に構築する前に、ほかの人に頼むもの、あとから変えら�
 - [ ] D-04 使う IdP。クライアントの ID は `cp.env` に、クライアントシークレットは Secret `af-cp-secrets` に入れる
 - [ ] D-05 サインインを許すアドレスとドメイン（`cp.env` の `AF_OAUTH_ALLOWED_*`）。新しい配備では、最初の配備管理者が、使うサインインの方法で通ること。GitHub は `AF_GITHUB_ALLOWED_ORGS` があって初めて有効になる（[サインインの方法を設定する](../signin/overview.ja.md)）
 - [ ] D-06 最初の配備管理者（`cp.env` の `SUPER_ADMIN_EMAILS`）
-- [ ] D-07 名簿にもテナントの自動参加ドメインにもない人を入れるか。同梱の `cp.env` には `AF_PROVISION` がなく、書かないと既定の `auto` になる。追加した人だけを入れるなら `AF_PROVISION=invite` を足す（[`AF_PROVISION` を `invite` にするか `auto` にするか](../install-decisions.ja.md#afprovision-を-invite-にするか-auto-にするか)）
+- [ ] D-07 名簿にもテナントの自動参加ドメインにもない人を入れるか。同梱の `cp.env` には `AF_PROVISION` がなく、書かないと既定の `auto` になる。そういう人を入れないなら `AF_PROVISION=invite` を足す（[`AF_PROVISION` を `invite` にするか `auto` にするか](../install-decisions.ja.md#afprovision-を-invite-にするか-auto-にするか)）
 - [ ] D-08 テナントを分けるか（構築したあと、Console の **管理** で）
 
 ### データとキー
@@ -85,26 +85,26 @@ GKE に構築する前に、ほかの人に頼むもの、あとから変えら�
 
 ### 外向きの通信
 
-- [ ] D-13 ワークスペースは Cloud NAT の固定アドレスから出る。記録するには、Control Plane に `AF_EGRESS_PROXY_ADDR` として渡すプロキシが要り、このマニフェストには入っていない。GKE では制限を強制できない（[縛れる範囲](../secure/egress.ja.md#縛れる範囲)）。記録を Cloud Storage に残すなら、`egress_archive` を設定し、Terraform の `egress_archive_env` を `cp.env` に入れる（[外向き通信のイベントを保存する](gke.ja.md#外向き通信のイベントを保存する任意)）
+- [ ] D-13 ワークスペースは Cloud NAT の固定アドレスから出る。GKE で何を記録・制限できるかは [縛れる範囲](../secure/egress.ja.md#縛れる範囲) にあり、制限は強制できない。Control Plane の外向き通信のイベントを Cloud Storage に残すのは別の設定（`egress_archive` と、Terraform の `egress_archive_env` を `cp.env` に入れる。[外向き通信のイベントを保存する](gke.ja.md#外向き通信のイベントを保存する任意)）
 
 ### イメージ
 
-- [ ] D-14 版。Control Plane はオーバーレイの `kustomization.yaml` の `images:`、ワークスペースは `workspace_image`。公開イメージなら `newName` の行を消し、`artifact_registry_repository = null` にする（同梱の例は Artifact Registry を指している）。自前のリポジトリなら、`newName` と `artifact_registry_repository` をそこに向ける
+- [ ] D-14 版。Control Plane はオーバーレイの `kustomization.yaml` の `images:`、ワークスペースは `workspace_image`。同梱の例はどちらも Artifact Registry を指している。公開イメージなら、`newName` の行を消し、`workspace_image` を `ghcr.io/k-k1/agent-fleet/workspace:<リリースの版>` に、`artifact_registry_repository` を `null` にする。自前のリポジトリなら、`newName`・`workspace_image`・`artifact_registry_repository` をそこに向ける
 
 ## 構築した日にすること
 
-1. 証明書が `ACTIVE` になり、`https://<fqdn>` が開き、`SUPER_ADMIN_EMAILS` のアカウントでサインインできることを確かめます。[GKE に構築する](gke.ja.md#8-確かめる) の手順 8 でワークスペースを起動するため、先にそのアカウントをテナントに追加します
-2. `terraform.tfvars` とオーバーレイのコピーを、このリポジトリのクローンではなく、自分のリポジトリか保管庫に置きます（[クローンの外に置く](gke.ja.md#クローンの外に置く)）
-3. `af-cp-data` にスナップショットの予定を入れます（[スナップショットの予定を入れる](backup.ja.md#スナップショットの予定を入れる)）
-4. `apply` の直後に外向きのアドレス（`$TF output -raw nat_address`。`TF` は [GKE に構築する](gke.ja.md#シェル変数) のもの）を調べ、許可リストの奥のサービスを確かめる前に、許可リストを管理する人に渡します
+1. `apply` の直後に外向きのアドレス（`$TF output -raw nat_address`。`TF` は [GKE に構築する](gke.ja.md#シェル変数) のもの）を調べ、許可リストを管理する人に渡します。許可リストの奥のサービス（IdP を含む）は、許可が入ってから確かめます
+2. 証明書が `ACTIVE` になり、`https://<fqdn>` が開き、`SUPER_ADMIN_EMAILS` のアカウントでサインインできることを確かめます。[GKE に構築する](gke.ja.md#8-確かめる) の手順 8 でワークスペースを起動するため、先にそのアカウントをテナントに追加します
+3. `terraform.tfvars` とオーバーレイのコピーを、このリポジトリのクローンではなく、自分のリポジトリか保管庫に置きます（[クローンの外に置く](gke.ja.md#クローンの外に置く)）
+4. `af-cp-data` にスナップショットの予定を入れます（[スナップショットの予定を入れる](backup.ja.md#スナップショットの予定を入れる)）
 
 ## ほかのクラスターで立てるとき
 
 Terraform を使わないため、GKE で Terraform がしていることを自分でします（[ほかのクラスターに構築する](other-clusters.ja.md)）。
 
 - [前提条件](overview.ja.md#前提条件) のうち、自分のクラスターに当てはまるものを自分で確かめます（P7 と P13 の状態バケットは GKE のものです）。欠けると Control Plane が起動しない・動かないものもあれば、動いたままワークスペースが隔離されないものもあります。Control Plane が動いていても、隔離されている証拠にはなりません
-- Postgres とその DSN（`AF_DATABASE_URL`、Secret `af-cp-secrets` に入れます）、DNS のゾーンと証明書、Control Plane の前に置く入口、StorageClass を用意します。Control Plane の名前空間の ingress の NetworkPolicy も、最初に適用する前に用意します（base には入っておらず、8099 番に届く人は誰にでもなりすませます）
-- 上の決めることはそのまま当てはまります。設定先は `terraform.tfvars` ではなく、オーバーレイの `cp.env`、`deployment.yaml`、`kustomization.yaml` になります
+- Postgres とその DSN（`AF_DATABASE_URL`、Secret `af-cp-secrets` に入れます）、そのバックアップ、DNS のゾーンと証明書、Control Plane の前に置く入口、StorageClass、外向きの経路を用意します。Control Plane への入口は、最初に適用する前に [ほかのクラスターに構築する](other-clusters.ja.md#手順) の手順 3 のとおりに絞ります（base にはそのためのポリシーがありません）
+- 上の決めることはそのまま当てはまります。サインイン・キー・入れ方はオーバーレイの `cp.env` と Secret に、イメージは `kustomization.yaml` と `deployment.yaml` に入れます。Terraform の変数に当たるものはありません
 
 ## 記入例
 
