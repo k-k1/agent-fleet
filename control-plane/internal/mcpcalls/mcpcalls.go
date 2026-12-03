@@ -493,6 +493,11 @@ type ServerWire struct {
 	// Google: the definition's server is one of Google's (a googleapis.com host), so the Console
 	// links Google's own cost estimator and billing usage beside the counts (ADR 0149 decision 5).
 	Google bool `json:"google,omitempty"`
+	// Revision is the definition's current revision and DailyCallLimit its per-member limit
+	// (OAuth only, 0 = none): with each member's Adopted they tell a limit that has not reached a
+	// member's Agent yet (ADR 0149 decision 5).
+	Revision       int64 `json:"revision,omitempty"`
+	DailyCallLimit int64 `json:"daily_call_limit,omitempty"`
 }
 
 // IsGoogle reports a definition URL on one of Google's API hosts.
@@ -529,6 +534,17 @@ type MemberWire struct {
 	UserKey      string    `json:"user_key"`
 	Email        string    `json:"email"`
 	Days         []DayWire `json:"days"`
+	// Adopted are the definition revisions the member's Agent last reported adopting; absent
+	// when it never reported one (an Agent older than the limit enforces none).
+	Adopted []AdoptedWire `json:"adopted,omitempty"`
+}
+
+// AdoptedWire is one definition's revision a member's Agent adopted, and when it was first seen
+// at that revision.
+type AdoptedWire struct {
+	ServerID   string `json:"server_id"`
+	Revision   int64  `json:"revision"`
+	ReportedAt string `json:"reported_at"`
 }
 
 // Response is GET /api/admin/tenants/{slug}/mcp-calls.
@@ -551,7 +567,11 @@ func Build(tenantSlug, from, to string, defs []store.MCPServerRow, days []store.
 	resp := Response{Tenant: tenantSlug, From: from, To: to, RetentionDays: RetentionDays,
 		Servers: make([]ServerWire, 0, len(defs)), Members: []MemberWire{}}
 	for _, d := range defs {
-		resp.Servers = append(resp.Servers, ServerWire{ID: d.ID, Name: d.Name, Label: d.Label, Google: IsGoogle(d.URL)})
+		sw := ServerWire{ID: d.ID, Name: d.Name, Label: d.Label, Google: IsGoogle(d.URL), Revision: d.Revision}
+		if d.Auth == "oauth" {
+			sw.DailyCallLimit = d.DailyCallLimit // only an OAuth definition is distributed with one
+		}
+		resp.Servers = append(resp.Servers, sw)
 	}
 	type dayKey struct{ membership, day string }
 	byDay := map[dayKey][]CountWire{}
@@ -574,6 +594,19 @@ func Build(tenantSlug, from, to string, defs []store.MCPServerRow, days []store.
 		resp.Members[i].Days = append(resp.Members[i].Days, DayWire{Day: d.Day, Closed: d.Closed, Partial: d.Partial, CollectedAt: d.CollectedAt, Counts: cs})
 	}
 	return resp
+}
+
+// WithAdoption gives each listed member the revisions their Agent reported adopting.
+func (r *Response) WithAdoption(adopted []store.MCPAdoption) {
+	at := make(map[string]int, len(r.Members))
+	for i, m := range r.Members {
+		at[m.MembershipID] = i
+	}
+	for _, a := range adopted {
+		if i, ok := at[a.MembershipID]; ok {
+			r.Members[i].Adopted = append(r.Members[i].Adopted, AdoptedWire{ServerID: a.ServerID, Revision: a.Revision, ReportedAt: a.ReportedAt})
+		}
+	}
 }
 
 // OnlyCounted drops the servers no count names: a member's own view names only the definitions

@@ -11,6 +11,16 @@ export interface McpCallServer {
   name: string;
   label?: string;
   google?: boolean;
+  /** The definition's current revision, and its per-member daily call limit (absent: none). */
+  revision?: number;
+  daily_call_limit?: number;
+}
+
+/** A definition revision the member's Agent reported adopting. */
+export interface McpCallAdopted {
+  server_id: string;
+  revision: number;
+  reported_at: string;
 }
 
 export interface McpCallCount {
@@ -34,6 +44,7 @@ export interface McpCallMember {
   user_key: string;
   email: string;
   days: McpCallDay[];
+  adopted?: McpCallAdopted[];
 }
 
 export interface McpCallsResponse {
@@ -143,4 +154,12 @@ export function serverLabel(servers: McpCallServer[], id: string): { text: strin
   const s = servers.find((x) => x.id === id);
   if (!s) return { text: id, removed: true };
   return { text: s.label || s.name || s.id, removed: false };
+}
+
+/** The limited definitions whose current revision the member's Agent has not reported adopting:
+ * its limit (or a change to it) has not reached that workspace yet. An Agent that reports no
+ * revision at all enforces no limit, so every limited definition is listed for it. */
+export function pendingLimits(member: McpCallMember, servers: McpCallServer[]): McpCallServer[] {
+  const adopted = new Map((member.adopted ?? []).map((a) => [a.server_id, a.revision]));
+  return servers.filter((s) => (s.daily_call_limit ?? 0) > 0 && (adopted.get(s.id) ?? 0) < (s.revision ?? 0));
 }

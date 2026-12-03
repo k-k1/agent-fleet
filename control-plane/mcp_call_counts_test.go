@@ -335,8 +335,11 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 	om, _ := st.EnsureMembership(ctx, oi.ID, other.ID, "member")
 	if err := st.CreateMCPServer(ctx, store.MCPServerRow{
 		ID: "gmail", TenantID: tn.ID, Name: "gmail", Label: "Gmail", Transport: "http", URL: "https://gmailmcp.example/mcp",
-		Targets: "session", Enabled: true, Auth: "oauth", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+		Targets: "session", Enabled: true, Auth: "oauth", DailyCallLimit: 5, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordMCPAdoption(ctx, wmem.ID, tn.ID, []store.MCPAdoption{{ServerID: "gmail", Revision: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	day := time.Now().UTC().AddDate(0, 0, -1).Format(usageDayFmt)
@@ -368,6 +371,11 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 	m := body.Members[0]
 	if m.UserKey != "w-acme-co-jp" || len(m.Days) != 2 {
 		t.Fatalf("member %+v", m)
+	}
+	// The limit, the revision, and what the member's Agent adopted of it.
+	if s := body.Servers[0]; s.DailyCallLimit != 5 || s.Revision != 1 || len(m.Adopted) != 1 ||
+		m.Adopted[0].ServerID != "gmail" || m.Adopted[0].Revision != 1 || m.Adopted[0].ReportedAt == "" {
+		t.Fatalf("server %+v adopted %+v", s, m.Adopted)
 	}
 	if d := m.Days[0]; d.Day != day || !d.Closed || len(d.Counts) != 1 || d.Counts[0] != (mcpcalls.CountWire{ServerID: "gmail", Sent: 7, Assumed: 2}) {
 		t.Fatalf("day %+v", d)
@@ -408,6 +416,11 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 	}
 	if len(body.Members) != 2 || len(google) != 2 || !google["drive"] || google["gmail"] {
 		t.Fatalf("tenant view: %+v", body)
+	}
+	for _, mw := range body.Members {
+		if mw.MembershipID == vm.ID && mw.Adopted != nil {
+			t.Fatalf("a member whose Agent reported nothing has no adoption: %+v", mw)
+		}
 	}
 	mine := func(mv store.MembershipView, query string) (int, mcpcalls.Response) {
 		r := httptest.NewRequest(http.MethodGet, "/api/usage/me/mcp-calls"+query, nil)

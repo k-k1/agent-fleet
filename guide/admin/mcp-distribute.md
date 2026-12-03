@@ -165,13 +165,14 @@ Open **Operations** → "**MCP call counts**" in Tenant settings to see how many
 | On screen | What it means |
 |---|---|
 | **Sent** | Tool calls the workspace sent, including **assumed** ones: calls it sent without a confirmed answer count as sent |
-| **Refused by limit** | Calls a daily limit refused (none until a limit can be set) |
+| **Refused by limit** | Calls the daily limit refused ([Limit each member's daily calls](#limit-each-members-daily-calls)) |
 | **Closure** | **Open**: the day can still change. **Closed**: the day is over and nothing is pending |
 | **Coverage** | **Partial**: the count may be lower than what was sent, for example after the workspace stopped without a clean end |
 | **Not collected** | The Control Plane never received that day. It is not zero calls |
 
 - It shows counts, never money. For Google's servers the panel links Google's cost estimator and project billing usage instead. Agent Fleet counts the tool calls it sent, and Google bills successful requests, and one tool call can be several requests, so the two never match exactly.
 - A member with nothing collected in the period is not listed. Servers members registered themselves are never counted here.
+- Under a member's name, "has not taken the current settings of … yet" names the servers with a daily limit whose latest settings that member's workspace has not fetched: the limit, or a change to it, is not in force there yet. A stopped workspace takes them when it starts, and an Agent older than the limit stays listed until it is updated.
 - Each member sees their own counts under **Settings** → **Workspace** → "**MCP call counts**" ([See your MCP call counts](../user/integrations/mcp-servers.md#see-your-mcp-call-counts)).
 
 ## When it goes wrong

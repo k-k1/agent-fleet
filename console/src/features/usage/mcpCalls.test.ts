@@ -1,7 +1,7 @@
 // A date the Control Plane never collected is drawn as "not collected", never as zero calls
 // (ADR 0149 decision 4), and the shown range follows the metering dates, which run ahead of UTC.
 import { describe, expect, it } from "vitest";
-import { collectedIn, daysDesc, memberRows, memberTotals, queryRange, serverLabel, shiftDay, shownDays } from "./mcpCalls.ts";
+import { collectedIn, daysDesc, memberRows, memberTotals, pendingLimits, queryRange, serverLabel, shiftDay, shownDays } from "./mcpCalls.ts";
 import type { McpCallMember, McpCallsResponse } from "./mcpCalls.ts";
 
 const member: McpCallMember = {
@@ -77,5 +77,16 @@ describe("mcpCalls", () => {
     expect(serverLabel(servers, "a")).toEqual({ text: "Gmail", removed: false });
     expect(serverLabel(servers, "b")).toEqual({ text: "drive", removed: false });
     expect(serverLabel(servers, "gone")).toEqual({ text: "gone", removed: true });
+  });
+  it("lists the limited definitions whose current revision the member's Agent has not adopted", () => {
+    const servers = [
+      { id: "a", name: "a", revision: 3, daily_call_limit: 5 }, // adopted at 3: applied
+      { id: "b", name: "b", revision: 4, daily_call_limit: 5 }, // adopted at 2: pending
+      { id: "c", name: "c", revision: 1, daily_call_limit: 9 }, // never reported: pending
+      { id: "d", name: "d", revision: 7 }, // no limit: never pending
+    ];
+    const m = { ...member, adopted: [{ server_id: "a", revision: 3, reported_at: "" }, { server_id: "b", revision: 2, reported_at: "" }, { server_id: "d", revision: 1, reported_at: "" }] };
+    expect(pendingLimits(m, servers).map((s) => s.id)).toEqual(["b", "c"]);
+    expect(pendingLimits({ ...member, adopted: undefined }, servers).map((s) => s.id)).toEqual(["a", "b", "c"]);
   });
 });
