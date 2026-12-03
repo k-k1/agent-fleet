@@ -2,6 +2,8 @@ package sessionx
 
 import (
 	"fmt"
+	"reflect"
+	"sort"
 	"testing"
 	"time"
 
@@ -156,29 +158,41 @@ func TestWarmOriginsKeepsTheLongerLivedEntry(t *testing.T) {
 // lookups (including displayLinks) run no git.
 func TestAnnotateLinksReadsOriginsInOneBatch(t *testing.T) {
 	resetOriginCache(t)
-	oldPR, oldBB, oldPorts := lookupPRs, lookupBitbucketPRs, lookupPorts
-	t.Cleanup(func() { lookupPRs, lookupBitbucketPRs, lookupPorts = oldPR, oldBB, oldPorts })
-	lookupPRs = func([]branchpr.Key, time.Time) map[branchpr.Key]*branchpr.PR { return nil }
+	oldPR, oldBB, oldPorts, oldDisplay := lookupPRs, lookupBitbucketPRs, lookupPorts, displayPR
+	t.Cleanup(func() { lookupPRs, lookupBitbucketPRs, lookupPorts, displayPR = oldPR, oldBB, oldPorts, oldDisplay })
+	pr := &branchpr.PR{Number: 1, State: "open"}
+	lookupPRs = func(keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
+		m := map[branchpr.Key]*branchpr.PR{}
+		for _, k := range keys {
+			m[k] = pr
+		}
+		return m
+	}
 	lookupBitbucketPRs = lookupPRs
 	lookupPorts = func(time.Time) map[string][]int { return nil }
+	var displayed []string
+	displayPR = func(provider, repo string, p *branchpr.PR) *branchpr.PR {
+		displayed = append(displayed, provider+":"+repo)
+		return p
+	}
 	var calls [][]string
 	originsOf = func(dirs []string) map[string]string {
 		calls = append(calls, append([]string(nil), dirs...))
 		m := map[string]string{}
 		for _, d := range dirs {
-			m[d] = "https://github.com/o" + d + ".git"
+			m[d] = "https://github.com/o" + d + ".git" // /wt-a -> o/wt-a
 		}
 		return m
 	}
 	sessions := []session.Session{
-		{Name: "a", Dir: "/wt/a", Branch: "x"},
-		{Name: "a2", Dir: "/wt/a", Branch: "y"}, // same copy, one read
-		{Name: "b", Dir: "/wt/b"},               // branch unknown, none attached: no question
-		{Name: "c", Dir: "/wt/c", Branch: "x"},  // detached below: no question
+		{Name: "a", Dir: "/wt-a", Branch: "x"},
+		{Name: "a2", Dir: "/wt-a", Branch: "y"}, // same copy, one read
+		{Name: "b", Dir: "/wt-b"},               // branch unknown, none attached: no question
+		{Name: "c", Dir: "/wt-c", Branch: "x"},  // detached below: no question
 		{Name: "d", Branch: "x"},                // no working copy
-		{Name: "e", Dir: "/wt/e", Branch: "z"},  // branch known from the working copy
+		{Name: "e", Dir: "/wt-e", Branch: "z"},  // branch known from the working copy
 	}
-	dirBranch := map[string]string{"/wt/c": "(detached)", "/wt/e": "feat"}
+	dirBranch := map[string]string{"/wt-c": "(detached)", "/wt-e": "feat"}
 	now := time.Now()
 	annotateLinks(sessions, dirBranch, now)
 	displayLinks(sessions, now)
@@ -190,7 +204,12 @@ func TestAnnotateLinksReadsOriginsInOneBatch(t *testing.T) {
 	for _, d := range calls[0] {
 		got[d]++
 	}
-	if len(got) != 2 || got["/wt/a"] != 1 || got["/wt/e"] != 1 {
-		t.Errorf("batch = %v, want /wt/a and /wt/e once each", calls[0])
+	if len(got) != 2 || got["/wt-a"] != 1 || got["/wt-e"] != 1 {
+		t.Errorf("batch = %v, want /wt-a and /wt-e once each", calls[0])
+	}
+	// displayLinks reached every row that has a PR, through the cached origin: a, a2 and e.
+	sort.Strings(displayed)
+	if want := []string{"github:o/wt-a", "github:o/wt-a", "github:o/wt-e"}; !reflect.DeepEqual(displayed, want) {
+		t.Errorf("displayPR calls = %v, want %v", displayed, want)
 	}
 }
