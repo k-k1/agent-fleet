@@ -564,17 +564,19 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 		start, listed func(now time.Time) string
 		top           bool
 		down          bool
+		listDown      bool // the list read again fails
 		head, cls     string
 		lists         int // list reads past the tick's own
 	}{
-		{"no turn after the close", before, nil, false, false, "Done: before P", store.AnswerDone, 0},
-		{"a turn after the close", after, nil, false, false, "", store.AnswerUnknown, 0},
-		{"the status read fails", none, nil, false, true, "", "", 0},
-		{"no start sent, the list has none after the close", none, before, false, false, "Done: before P", store.AnswerDone, 1},
-		{"no start sent, the list has one after the close", none, after, false, false, "", store.AnswerUnknown, 1},
-		{"no start sent, the list row has none", none, none, false, false, "", "", 1},
-		{"no start sent, listed neither now nor at the top (archived)", none, nil, false, false, "Done: before P", store.AnswerDone, 1},
-		{"no start sent, the row left the list since the top", none, nil, true, false, "", "", 1},
+		{"no turn after the close", before, nil, false, false, false, "Done: before P", store.AnswerDone, 0},
+		{"a turn after the close", after, nil, false, false, false, "", store.AnswerUnknown, 0},
+		{"the status read fails", none, nil, false, true, false, "", "", 0},
+		{"no start sent, the list has none after the close", none, before, false, false, false, "Done: before P", store.AnswerDone, 1},
+		{"no start sent, the list has one after the close", none, after, false, false, false, "", store.AnswerUnknown, 1},
+		{"no start sent, the list row has none", none, none, false, false, false, "", "", 1},
+		{"no start sent, listed neither now nor at the top (archived)", none, nil, false, false, false, "Done: before P", store.AnswerDone, 1},
+		{"no start sent, the row left the list since the top", none, nil, true, false, false, "", "", 1},
+		{"no start sent, the list read again fails", none, nil, false, false, true, "", "", 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -598,6 +600,9 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 						// The row lands after the tick's list read (the fake holds its lock here).
 						listsBefore = agent.sessionsCalls
 						agent.rows = slices.DeleteFunc(agent.rows, func(r map[string]any) bool { return r["name"] == "q-a" })
+						if c.listDown {
+							agent.sessionsFailNext = 1
+						}
 						if c.listed != nil {
 							agent.rows = append(agent.rows, map[string]any{"name": "q-a", "kind": "agy", "alive": true, "state": "idle", "lastTurnStartAt": c.listed(now)})
 						}
