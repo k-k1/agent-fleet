@@ -298,16 +298,13 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 			}, callTimeout, &res)
 		}
 		if err == nil {
-			items, ok := h.resumeHistory(cl, prev.ID, res.History)
+			items, full, ok := h.resumeHistory(cl, prev.ID, res.History)
 			h.mu.Lock()
 			h.sid, h.path = prev.ID, prev.Path
 			h.setModelLocked(res.Session.ModelID)
 			h.rebuildBgLocked(items)
 			h.restoreLimitLocked(res.LastTurn)
 			h.mu.Unlock()
-			// An anchored snapshot leaves out what came before its anchor, so only the modes
-			// that carry the whole history can say nothing is missing from the mirror.
-			full := res.History.Mode == msp.HistoryModeInline || res.History.Mode == msp.HistoryModeSnapshot
 			backfilled := ok && h.backfillMirror(items)
 			whole := backfilled && full
 			if err := openStore(h.slotSid).recordLastTurn(res.LastTurn, whole); err != nil {

@@ -252,10 +252,21 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 	var best agents.Answer
 	var cands []answerCandidate
 	ended := map[string]msp.ItemStatus{} // turn id -> how its recorded terminal ended it
-	for _, it := range items {
-		if it.Kind == itemKindTurnEnd && it.TurnID != nil && *it.TurnID != "" {
-			ended[*it.TurnID] = it.Status
+	started := map[string]int{}          // turn id -> position of its first item
+	for i, it := range items {
+		if it.TurnID == nil || *it.TurnID == "" {
+			continue
 		}
+		if it.Kind == itemKindTurnEnd {
+			ended[*it.TurnID] = it.Status
+		} else if _, ok := started[*it.TurnID]; !ok {
+			started[*it.TurnID] = i
+		}
+	}
+	// newer says c's turn began after pick's: an answer that reaches the store late (behind the
+	// next turn's items) does not make its turn the newer one.
+	newer := func(c, pick *answerCandidate) bool {
+		return c.turn != "" && pick.turn != "" && c.turn != pick.turn && started[c.turn] > started[pick.turn]
 	}
 	// invalidate drops the candidates the item says did not end their turn. An item of another
 	// known turn says nothing about a candidate whose own turn is proven completed: the next
@@ -280,7 +291,7 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			case c.final:
 				pick = c
 			case !c.valid:
-			case pick != nil && pick.final && !(c.turn != "" && pick.turn != "" && c.turn != pick.turn && ended[c.turn] == msp.ItemStatusCompleted):
+			case pick != nil && pick.final && !(newer(c, pick) && ended[c.turn] == msp.ItemStatusCompleted):
 				// A declared final answer stands against the rest of its own turn; a later
 				// turn proven completed is newer and replaces it.
 			case c.turn != "" && ended[c.turn] == msp.ItemStatusCompleted:

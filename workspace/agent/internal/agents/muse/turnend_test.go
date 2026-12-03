@@ -165,17 +165,20 @@ func TestResumeRecordsTheLastTurnsTerminal(t *testing.T) {
 		terminal   string
 		historyOK  bool
 		anchored   bool           // the host's history starts at a compaction anchor
+		readInline bool           // resume serves none, then session/read serves the whole history
 		wantStatus msp.ItemStatus // "" = nothing recorded
 	}{
-		{"cancelled, history read", "cancelled", true, false, msp.ItemStatusCancelled},
-		{"cancelled, history unreadable", "cancelled", false, false, msp.ItemStatusCancelled},
-		{"failed, history unreadable", "failed", false, false, msp.ItemStatusFailed},
-		{"completed, history read", "completed", true, false, msp.ItemStatusCompleted},
+		{"cancelled, history read", "cancelled", true, false, false, msp.ItemStatusCancelled},
+		{"cancelled, history unreadable", "cancelled", false, false, false, msp.ItemStatusCancelled},
+		{"failed, history unreadable", "failed", false, false, false, msp.ItemStatusFailed},
+		{"completed, history read", "completed", true, false, false, msp.ItemStatusCompleted},
 		// Whatever the host did after the stored message is unknown, so `completed` is no proof.
-		{"completed, history unreadable", "completed", false, false, ""},
+		{"completed, history unreadable", "completed", false, false, false, ""},
 		// An anchored snapshot omits what came before its anchor, which may be the turn's tail.
-		{"completed, anchored snapshot", "completed", true, true, ""},
-		{"cancelled, anchored snapshot", "cancelled", true, true, msp.ItemStatusCancelled},
+		{"completed, anchored snapshot", "completed", true, true, false, ""},
+		// session/read completes a resume that served no items; its inline history is whole.
+		{"completed, none then inline read", "completed", false, false, true, msp.ItemStatusCompleted},
+		{"cancelled, anchored snapshot", "cancelled", true, true, false, msp.ItemStatusCancelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -192,6 +195,10 @@ func TestResumeRecordsTheLastTurnsTerminal(t *testing.T) {
 			if !tc.historyOK {
 				hist = map[string]any{"mode": "none"}
 				host.Handle(msp.MethodSessionRead, func(msptest.Message) (any, *msp.Error) {
+					if tc.readInline {
+						return map[string]any{"history": map[string]any{"mode": "inline", "items": []any{}},
+							"session": sess, "pendingRequests": []any{}, "viewCursor": "c2"}, nil
+					}
 					return nil, &msp.Error{Code: -32603, Message: "read failed"}
 				})
 			}
@@ -380,5 +387,20 @@ func TestForkSelectsTurnEndsByTurn(t *testing.T) {
 	}
 	if len(got) != 3 {
 		t.Errorf("fork at t1 has %d items, want u1, a1 and the t1 end (plus none of t2's)", len(got))
+	}
+}
+
+// An answer that reaches the store late does not make its turn the newer one: t1's phase-less
+// answer, saved after t2's declared final answer, leaves t2's on the card.
+func TestLateOlderAnswerDoesNotOverrideANewerFinal(t *testing.T) {
+	const t1, t2 = "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z"
+	// t2's user item is missing, so both turns share one run.
+	items := []msp.Item{
+		inTurn(userMsg("u1"), "t1"), ended("t1", msp.TurnTerminalCompleted),
+		inTurn(agentMsg("f2", "newer final", msp.MessagePhaseFinalAnswer, t2), "t2"), ended("t2", msp.TurnTerminalCompleted),
+		inTurn(agentMsg("a1", "late older", "", t1), "t1"), // reached the store last
+	}
+	if got := lastAnswerOf(items, nil, false).Say; got != "newer final" {
+		t.Errorf("answer = %q, want newer final", got)
 	}
 }
