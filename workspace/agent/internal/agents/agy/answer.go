@@ -294,7 +294,17 @@ type answerCandidate struct {
 // calls (it carries created_at, a model or a tool_calls list) is final by itself: measured over
 // 146 real conversations of that kind, such a row is never followed by a tool step before the
 // next prompt. A row of an older build cannot be told from the sentence before a tool call, so
-// it counts when a later prompt or wake-up closed its turn, or when no turn is in flight.
+// it counts when a later prompt or wake-up closed its turn, or when no turn is in flight. That
+// gate stays as it is: no log of a current install is of the older kind, so a persisted
+// completion record (or the list's turn-end observation, which only covers Terminal sessions)
+// would add state for a format nobody runs, and the card keeps the previous answer (or shows
+// none) rather than a wrong one. A wake-up arriving mid-turn after a text row can confirm that row early, and
+// a later failure of the same turn does not take it back. Rows that record their calls never
+// put a tool step after a text row before the next prompt (measured over 146 real
+// conversations), so there it takes a text row, a mid-turn notification and a later failure
+// together; for the older kind no such measurement exists, but no current install writes it.
+// So a wake-up keeps ending a turn (pending_test.go and background_wake.go hold what would
+// tell a notification-only wake apart if that changes).
 //
 // Rows are ordered by step index, and the last copy of an index replaces the earlier ones, as
 // in the mirror: a prompt later overwritten by a tool row must not still close a turn.
