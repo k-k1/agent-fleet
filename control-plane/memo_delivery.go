@@ -2628,6 +2628,11 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 		if json.Unmarshal(body, &reply) != nil || reply.Messages == nil || reply.Name != d.CurrentSession() {
 			return // a cut answer, or one about another session, decides nothing
 		}
+		if reply.Status != stateIdle && reply.Status != "stopped" {
+			// Working again: what it says mid-turn is not what the run ended with. Checked before
+			// the format, so a session working again ends the read rather than having it read again.
+			return
+		}
 		if indexed == nil {
 			indexed = &reply.StepIndexed
 		} else if *indexed != reply.StepIndexed {
@@ -2638,9 +2643,6 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 			before, sawTurn, read, indexed = "", false, nil, nil
 			page = -1 // a full set of pages from the tail; the route falls back again if it must
 			continue
-		}
-		if reply.Status != stateIdle && reply.Status != "stopped" {
-			return // working again: what it says mid-turn is not what the run ended with
 		}
 		atStart := !reply.HasMore || reply.FirstLine == nil || *reply.FirstLine <= 0
 		text, found := memoafter.LastAnswer(*reply.Messages)

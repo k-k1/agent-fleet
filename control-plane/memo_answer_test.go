@@ -476,6 +476,59 @@ func TestMemoAnswerRereadsWhenTheBoundaryFormatChanges(t *testing.T) {
 	}
 }
 
+// The read again after a format change gets the full set of pages (the answer on the last page it
+// may read is kept), and a page in the other format from a session working again ends the read as
+// any working page does: reading again could take the answer of a person's later turn for the run's.
+func TestMemoAnswerReadAgainBounds(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		now := time.Now()
+		agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+		agent.setSlim(true)
+		// Read 1 is a count tail, read 2 an index page; reads 3.. are the read again, its last
+		// page (read 2+memoAnswerSlimPages) the only one with an answer.
+		last := 2 + memoAnswerSlimPages
+		agent.setAnswer("q-a", func() (int, any) {
+			n := len(agent.answerCalls)
+			reply := map[string]any{"name": "q-a", "status": "idle", "alive": true, "stepIndexed": n > 1,
+				"firstLine": 100000 - n, "hasMore": true, "messages": []map[string]any{}}
+			if n == last {
+				reply["firstLine"], reply["hasMore"] = 0, false
+				reply["messages"] = []map[string]any{{"role": "assistant", "parts": []map[string]any{{"kind": "text", "text": "Done: far back"}}}}
+			}
+			return http.StatusOK, reply
+		})
+		e.settleNow(now)
+		calls := agent.answerCallsSoFar()
+		if len(calls) != last || !strings.Contains(calls[2], "tail=1") {
+			t.Fatalf("reads %v, want %d with the read again from the tail", calls, last)
+		}
+		if d := e.delivery(da.ID); d.AnswerHead != "Done: far back" {
+			t.Fatalf("kept %q %q, want the answer on the read again's last page", d.AnswerHead, d.AnswerClass)
+		}
+	})
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		now := time.Now()
+		agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+		agent.setSlim(true)
+		agent.setAnswer("q-a", func() (int, any) {
+			n := len(agent.answerCalls)
+			reply := map[string]any{"name": "q-a", "status": "idle", "alive": true, "firstLine": 300, "hasMore": true, "messages": []map[string]any{}}
+			if n > 1 {
+				reply["status"], reply["stepIndexed"], reply["firstLine"], reply["hasMore"] = "working", true, 0, false
+				reply["messages"] = []map[string]any{{"role": "assistant", "parts": []map[string]any{{"kind": "text", "text": "Done: a person's turn"}}}}
+			}
+			return http.StatusOK, reply
+		})
+		e.settleNow(now)
+		if calls := agent.answerCallsSoFar(); len(calls) != 2 {
+			t.Fatalf("reads %v, want the read to end on the working page", calls)
+		}
+		if d := e.delivery(da.ID); d.AnswerClass != "" {
+			t.Fatalf("kept %q %q from a session working again", d.AnswerHead, d.AnswerClass)
+		}
+	})
+}
+
 // A chain A <- B <- C in a stopped workspace: C waits for B, which has not run, and that does not
 // keep the read B waits for (A's answer) from waking the workspace.
 func TestMemoAnswerWakesForAChain(t *testing.T) {
