@@ -3,6 +3,8 @@ package sessionx
 import (
 	"context"
 	"encoding/json"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -565,5 +567,52 @@ func TestRecordBranchPRsKeepsAReadyNoticeWithTheStrongestHolder(t *testing.T) {
 	f.poll(prRowsOf(ready, "strong", "weak"))
 	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prReadyNotice || (*f.sent)[0].ev.SessionName != "strong" {
 		t.Fatalf("sent %+v, want one pr-ready for the strongest holder", *f.sent)
+	}
+}
+
+// Two list polls must not interleave from recording a merge to feeding it: a poll that read the
+// recorded merge before the first had fed it would baseline it as history, and the merge would
+// never be told.
+func TestTwoPollsDoNotBaselineAMergeTheOtherIsAboutToTell(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open"}}})
+	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", ClosedAt: "t1"}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	inner := prNoticesEngine
+	prNoticesEngine = func() *watch.Engine {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release // the first poll stops before it feeds
+		}
+		return inner()
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		recordBranchPRs(prRowsOf(merged, "a"), time.Now())
+	}()
+	<-entered // the first poll has recorded the merge on the link
+	if recordBranchPRsMu.TryLock() {
+		recordBranchPRsMu.Unlock() // the first poll is still released and collected below
+		t.Error("a poll between recording a merge and feeding it does not hold the poll lock")
+	}
+	second := make(chan struct{})
+	go func() {
+		defer wg.Done()
+		defer close(second)
+		recordBranchPRs(prRowsOf(merged, "a"), time.Now()) // reads the merge the first recorded
+	}()
+	select {
+	case <-second: // it got through before the first fed the merge
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	wg.Wait()
+	f.e.Tick(context.Background())
+	if len(*f.sent) != 1 || (*f.sent)[0].once != "pr-merged|github:o/r#7|t1" {
+		t.Fatalf("sent %+v, want the one pr-merged", *f.sent)
 	}
 }

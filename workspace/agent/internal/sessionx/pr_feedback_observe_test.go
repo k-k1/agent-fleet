@@ -1,6 +1,9 @@
 package sessionx
 
 import (
+	"bytes"
+	"log"
+	"strings"
 	"testing"
 	"time"
 
@@ -466,6 +469,42 @@ func TestPRFeedbackOwnerDoesNotDependOnWhoseTurnAsked(t *testing.T) {
 		return
 	}
 	t.Fatal("#5 not watched on the tick its first answer arrived")
+}
+
+// A link with no state whose only answers were sent before it was made waits for a read of its own,
+// and says so once: without the line it looks as if the cache never answered.
+func TestPRFeedbackLogsAFirstReadWaitingOnAnswersFromBeforeTheLink(t *testing.T) {
+	f := newFeedbackFixture(t)
+	linked := f.now.Add(-time.Minute)
+	pr := f.pr(1, "h1")
+	l := prLink(1, session.LinkWorking, linked.Format(time.RFC3339))
+	l.State = ""
+	f.session("a", l)
+	var buf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prevOut) })
+	const line = "only holds answers from before the link was made"
+	pr.ObservedAt = linked.Add(time.Second) // a read of the link's own
+	collectPRFeedback(session.ListMetas(), f.now, true)
+	if strings.Contains(buf.String(), line) {
+		t.Fatalf("logged for an answer sent after the link: %q", buf.String())
+	}
+	pr.ObservedAt = linked.Add(-time.Minute)
+	for range 3 {
+		collectPRFeedback(session.ListMetas(), f.now, true)
+	}
+	if n := strings.Count(buf.String(), line); n != 1 {
+		t.Fatalf("logged %d times, want once: %q", n, buf.String())
+	}
+	// The link removed and made anew between two sweeps is a link of its own.
+	l.At = linked.Add(30 * time.Second).Format(time.RFC3339)
+	f.session("a", l)
+	pr.ObservedAt = linked.Add(-time.Minute)
+	collectPRFeedback(session.ListMetas(), f.now, true)
+	if n := strings.Count(buf.String(), line); n != 2 {
+		t.Fatalf("a re-made link logged %d times in all, want 2: %q", n, buf.String())
+	}
 }
 
 // A PR the cache stops answering leaves the watch, and a notice it still owed goes with it, as

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
@@ -170,6 +171,9 @@ func inheritLinks(child *session.Meta) {
 	}
 }
 
+// recordBranchPRsMu serializes recordBranchPRs; see there.
+var recordBranchPRsMu sync.Mutex
+
 // recordBranchPRs links each session to the PR of the branch it is on, as working: whoever is
 // on a PR's head branch is the one its CI and review feedback is for, whether they opened it or
 // took it over. Recording it keeps the PR on the row after the session moves to another branch.
@@ -179,7 +183,13 @@ func inheritLinks(child *session.Meta) {
 // and so are its merge conditions (prLinkFacts), so a board can tell its lane after that too. Only
 // metas that lack the link, hold an older state or have facts due (session.PRFactsDue) are
 // written, so a steady list writes nothing between refreshes.
+//
+// One poll at a time, from recording a state to feeding the PR notices (syncPRNotices): a poll that
+// recorded a merge before the other had fed it would otherwise let that one read the recorded merge
+// as history and baseline it, so the merge would never be told.
 func recordBranchPRs(sessions []session.Session, now time.Time) {
+	recordBranchPRsMu.Lock()
+	defer recordBranchPRsMu.Unlock()
 	dirOf := make(map[string]string, len(sessions))
 	for _, s := range sessions {
 		dirOf[s.Name] = s.Dir

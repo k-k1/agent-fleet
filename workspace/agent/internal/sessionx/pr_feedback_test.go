@@ -114,6 +114,8 @@ func resetPRLinkReads() {
 	defer prLinkReads.Unlock()
 	clear(prLinkReads.asked)
 	clear(prLinkReads.closedDone)
+	clear(prLinkReads.waitLogged)
+	clear(prLinkReads.beforeLogged)
 }
 
 // restart is an Agent restart: the engine and its sink start over from what is on disk.

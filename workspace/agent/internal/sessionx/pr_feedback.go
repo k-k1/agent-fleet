@@ -250,7 +250,11 @@ var prLinkReads = struct {
 	// waitLogged are the links never read that have been logged as waiting on a holding cache, so
 	// a long hold says so once per link rather than once per tick.
 	waitLogged map[string]bool // prLinkReadID
-}{asked: map[string]time.Time{}, closedDone: map[string]time.Time{}, waitLogged: map[string]bool{}}
+	// beforeLogged are the links never read whose only answers were sent before the link was made,
+	// logged once for the same reason; the value is the link time logged for, so a link made anew
+	// between two sweeps is logged again.
+	beforeLogged map[string]string // prLinkReadID → link.At
+}{asked: map[string]time.Time{}, closedDone: map[string]time.Time{}, waitLogged: map[string]bool{}, beforeLogged: map[string]string{}}
 
 // prLinkReadID keys one session's hold on one link in prLinkReads.
 func prLinkReadID(name string, l session.WorkItemLink) string {
@@ -428,6 +432,11 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 			delete(prLinkReads.waitLogged, id)
 		}
 	}
+	for id := range prLinkReads.beforeLogged {
+		if !seen[id] {
+			delete(prLinkReads.beforeLogged, id)
+		}
+	}
 	prFeedbackBranch.Range(func(k, _ any) bool {
 		if !names[k.(string)] {
 			prFeedbackBranch.Delete(k)
@@ -579,6 +588,10 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		// for the built-ins' conditions, which that answer could tell as news (a conflict a merge
 		// has since ended): it waits for a read of its own.
 		if pr != nil && n.link.State == "" && prReadBeforeLink(pr, n.link, now) {
+			if id := prLinkReadID(n.name, n.link); prLinkReads.beforeLogged[id] != n.link.At {
+				prLinkReads.beforeLogged[id] = n.link.At
+				log.Printf("pr-feedback: first read of %s %s for session %s waits: the %s cache only holds answers from before the link was made", n.provider, n.link.Key, n.name, n.provider)
+			}
 			continue
 		}
 		if pr != nil {
