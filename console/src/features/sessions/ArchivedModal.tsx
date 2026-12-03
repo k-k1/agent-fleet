@@ -15,6 +15,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { api, raw } from "../../core/api/client.ts";
 import { kindClasses, kindIcon, kindLabel } from "../../lib/sessionkind.ts";
 import { displayName } from "../../lib/sessionview.ts";
+import { restoreFailText } from "./restoreError.ts";
 import { t, useLocale, useT } from "../../lib/i18n/index.ts";
 import { compareText, fmtDateTime } from "../../lib/intl.ts";
 import type { Session } from "../../types/session.ts";
@@ -157,7 +158,7 @@ export function ArchivedModal({ onClose, onRestored, dir: scopeDir, session: sco
     try {
       const res = await raw(`api/sessions/${encodeURIComponent(name)}/restore`, { method: "POST" });
       if (!res.ok) {
-        toast(t("arch.restore_failed"));
+        toast(await restoreFailText(res));
         return;
       }
       await load();
