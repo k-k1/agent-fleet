@@ -127,11 +127,11 @@ const (
 // asked at most once a sweep while a row is held.
 //
 // canHold says whether the session is still waiting on the booking: it is at its window limit
-// (the recover path) or stopped, when the resume is what would wake it (the follow-up path). A live
-// session that is no longer at its limit has moved on (or holds a spend limit, which books nothing),
-// and a pending row the scheduler reaches later would type "the limit has reset, continue" into
-// unrelated work: it goes as main's clock let it go, and a person's paused row is released without
-// being deleted.
+// (the recover path), or stopped with nothing moving it since the stop, when the resume is what
+// would wake it (the follow-up path). A live session that is no longer at its limit has moved on
+// (or holds a spend limit, which books nothing), and a pending row the scheduler reaches later
+// would type "the limit has reset, continue" into unrelated work: it goes as main's clock let it
+// go, and a person's paused row is released without being deleted.
 //
 // The CP's fired is not proof that the resume started a turn: it records that the Agent accepted
 // the prompt, which for a Managed session may mean it was queued and later dropped. Whether the
@@ -197,8 +197,8 @@ func episodeOpened(st rateLimitState) (time.Time, bool) {
 }
 
 // movedOffStop reports whether something moved the session off the stop its episode was opened
-// for: a turn started after the episode opened (status.LastTurnStart, written for every driver), an
-// input was delivered to it through the Agent (noteDeliveredInput), or the kind's own record grew a
+// for: a turn started after the episode opened (status.LastTurnStart, written for every driver), a
+// Managed driver started a turn for an input (noteDeliveredInput), or the kind's own record grew a
 // turn (RecordedSince: claude's transcript, for a prompt typed straight into the pane). Any of them
 // makes the limit seen now a new stop: a resume that landed and was refused again, or any other
 // input. Several records, so one lost start (a missed hook, a driver that reported the end without
@@ -226,10 +226,11 @@ func movedOffStop(m session.Meta, st rateLimitState) bool {
 // the first.
 var deliveredInputs sync.Map
 
-// noteDeliveredInput records an input that started a turn (the same points that tell a resume was
-// delivered: the TUI's delivery confirmation, the managed driver's accepted Send), only for a
-// session with an open episode, which is all movedOffStop reads it for. The callers skip an input
-// held behind a running turn: it may be dropped before it starts.
+// noteDeliveredInput records an input a Managed driver started a turn for (its Send accepted, not
+// queued behind a running turn, where it may be dropped before it starts), only for a session with
+// an open episode, which is all movedOffStop reads it for. A driver may report a turn's end without
+// its start, so the turn-start record alone can miss the input. A TUI session is not recorded here:
+// its hooks write the turn start, and its transcript answers RecordedSince.
 func noteDeliveredInput(name string, now time.Time) {
 	if _, ok := RateLimitStates.Read(name); ok {
 		deliveredInputs.Store(name, now)

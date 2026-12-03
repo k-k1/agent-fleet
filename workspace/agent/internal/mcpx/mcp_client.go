@@ -86,7 +86,7 @@ func (e *cpMemoError) Error() string {
 // live in the CP store (docs/log/38), not the local Agent. Mirrors cpMemoDo; both env vars
 // are injected by the CP only when PUBLIC_BASE_URL is set.
 func CPScheduleDo(method, path string, body []byte) (string, error) {
-	status, b, _, err := cpScheduleRequest(method, path, body, 20*time.Second)
+	status, b, _, err := cpScheduleRequest(method, path, body, 20*time.Second, false)
 	if err != nil {
 		return "", err
 	}
@@ -101,7 +101,7 @@ func CPScheduleDo(method, path string, body []byte) (string, error) {
 // timeout. err is set when no whole answer arrived: no response, or a body cut off or past the
 // 1 MiB cap, which a caller acting on the answer must not read as one.
 func CPScheduleGet(path string, timeout time.Duration) (int, string, error) {
-	status, b, readErr, err := cpScheduleRequest(http.MethodGet, path, nil, timeout)
+	status, b, readErr, err := cpScheduleRequest(http.MethodGet, path, nil, timeout, true)
 	if err == nil {
 		err = readErr
 	}
@@ -109,8 +109,10 @@ func CPScheduleGet(path string, timeout time.Duration) (int, string, error) {
 }
 
 // cpScheduleRequest makes the call. readErr is the body read's failure, kept apart so CPScheduleDo
-// answers as it always has.
-func cpScheduleRequest(method, path string, body []byte, timeout time.Duration) (status int, b string, readErr, err error) {
+// answers as it always has. overCap reads one byte past the cap to tell a body over it: only a
+// caller that refuses such a body asks, because the extra read waits for a byte (or the end) a CP
+// that stopped sending exactly at the cap never sends.
+func cpScheduleRequest(method, path string, body []byte, timeout time.Duration, overCap bool) (status int, b string, readErr, err error) {
 	base := cpurl.Request()
 	if base == "" || os.Getenv("AF_SCHEDULE_TOKEN") == "" {
 		return 0, "", nil, fmt.Errorf("定時実行機能はこの環境では利用できません（CP の公開URL/トークンが未設定）")
@@ -133,7 +135,11 @@ func cpScheduleRequest(method, path string, body []byte, timeout time.Duration) 
 	}
 	defer resp.Body.Close()
 	const limit = 1 << 20
-	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	read := int64(limit)
+	if overCap {
+		read++
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, read))
 	if readErr == nil && len(raw) > limit {
 		raw, readErr = raw[:limit], fmt.Errorf("CP answer over %d bytes", limit)
 	}

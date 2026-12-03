@@ -547,7 +547,9 @@ func rateLimitFollowUp(m session.Meta, st rateLimitState, now time.Time, alive b
 	if !episodeStale(st, now) {
 		return
 	}
-	switch v, _ := rateLimitBookingVerdict(m, st, now, !alive); v {
+	// A stopped session still waits on its resume unless something moved it after the stop (it
+	// was worked by hand, then stopped): the resume would then wake it for work that is done.
+	switch v, _ := rateLimitBookingVerdict(m, st, now, !alive && !movedOffStop(m, st)); v {
 	case bookingHeld:
 		// A stopped session's resume may still wake it: the row is not deleted.
 		if st.Held != st.ScheduleID {

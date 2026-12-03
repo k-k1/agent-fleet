@@ -576,3 +576,21 @@ type queuedFakeDriver struct {
 }
 
 func (d queuedFakeDriver) Resume(session.Meta) (agents.ThreadHandle, error) { return d.h, nil }
+
+// A stopped session that was worked after its stop (and then stopped) no longer waits on its
+// resume: the pending row is deleted at the clock's time as on main, not held to wake it for done
+// work. One with nothing since the stop keeps it (TestRateLimitPendingBookingIsHeldPastItsInstant).
+func TestRateLimitStoppedSessionMovedOnDoesNotHoldARow(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.outcome = outcomePending
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitCleanupGrace - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_pending")
+	noteDeliveredInput(m.Name, due.Add(-time.Hour/2)) // worked by hand after the stop
+
+	rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
+	if _, ok := RateLimitStates.Read(m.Name); ok || len(f.deleted) != 1 || f.deleted[0] != "sch_pending" {
+		t.Errorf("episode kept=%v deleted=%v, want the pending row cancelled", ok, f.deleted)
+	}
+}

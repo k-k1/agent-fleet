@@ -575,9 +575,6 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	// delivery was confirmed — not the scheduled time. Deduplication and matching the
 	// internal prompt are rate_limit_resume.go's job.
 	notifyRateLimitResumeDelivered(name, body.Prompt, body.Source, time.Now())
-	if !held {
-		noteDeliveredInput(name, time.Now()) // a limit episode's stop is no longer the same one (movedOffStop)
-	}
 	// Each delivered instruction ADDS one ledger row (docs/log/51 Phase 2 — one instruction
 	// = one report; it appends rather than overwrites, so a queued injection does not
 	// clobber the instruction before it). Carrying report_to (operator / scheduler) is
