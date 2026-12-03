@@ -37,9 +37,15 @@ function UpgradeGuideLink({ target }: { target: ReleaseNoticeStatus["target"] })
   return <a {...props}>{tr("admin.relnotice_how")}</a>;
 }
 
-// A reply is usable only when it carries the switch. The API client folds an empty 2xx body
-// to {}, which would otherwise read as a confirmed state with the switch off and no version.
-const usable = (d: ReleaseNoticeStatus): boolean => typeof d.enabled === "boolean";
+// A reply is usable only when it has the whole status shape. The API client folds an empty
+// 2xx body to {}, and a partial body would show a switch with no version beside it; either
+// would otherwise read as a confirmed state.
+const usable = (d: ReleaseNoticeStatus): boolean =>
+  typeof d.enabled === "boolean" &&
+  (d.target === "" || d.target === "compose" || d.target === "ecs" || d.target === "kubernetes") &&
+  typeof d.current === "string" &&
+  typeof d.latest === "string" &&
+  typeof d.url === "string";
 
 // ReleaseNoticeBody is what both the toast and the Admin panel say about a newer release:
 // the versions, the release notes, and how THIS deployment upgrades.
@@ -109,8 +115,8 @@ export function ReleaseNoticeAdminView() {
       if (isOk(d) && !usable(d)) {
         // A body that is not the status says nothing about what applied: re-read.
         setData(null);
-        await load();
-        setErr(tr("admin.relnotice_unknown"));
+        // The save's answer is lost either way; what differs is whether the state can be shown.
+        setErr(tr((await load()) ? "admin.relnotice_save_error" : "admin.relnotice_unknown"));
         return;
       }
       if (!isOk(d)) {

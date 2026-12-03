@@ -193,4 +193,34 @@ describe("ReleaseNoticeAdminView", () => {
     expect(text()).toContain(t("admin.load_error"));
     expect(text()).not.toContain(t("admin.relnotice_none"));
   });
+
+  it("says the answer was lost, but shows the state, when a PUT returns an empty body and the re-read works", async () => {
+    api.mockResolvedValueOnce(status()).mockResolvedValue(status({ enabled: false, latest: "", url: "" }));
+    apiJSON.mockResolvedValue({});
+    await mount();
+    await act(async () => {
+      box().click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(box().checked).toBe(false);
+    expect(box().disabled).toBe(false);
+    expect(text()).toContain(t("admin.relnotice_save_error"));
+    expect(text()).not.toContain(t("admin.relnotice_unknown"));
+  });
+
+  it("does not trust a PUT body that carries the switch but not the rest of the status", async () => {
+    api.mockResolvedValueOnce(status()).mockResolvedValue(status({ enabled: false, latest: "", url: "" }));
+    apiJSON.mockResolvedValue({ enabled: false });
+    await mount();
+    await act(async () => {
+      box().click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(api).toHaveBeenCalledTimes(2); // it re-read instead of drawing the partial body
+    expect(text()).toContain(t("admin.relnotice_current", { version: "0.54.0" }));
+  });
 });
