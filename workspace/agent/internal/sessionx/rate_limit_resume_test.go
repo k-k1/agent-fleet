@@ -62,6 +62,7 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	origDismiss, origPut := dismissRateLimitModal, putRateLimitSchedule
 	origDrop, origOutcome := dropRateLimitSchedule, readRateLimitOutcome
 	readRateLimitOutcome = func(string) bookingOutcome { f.outcomeCalls++; return f.outcome }
+	deliveredInputs.Range(func(k, _ any) bool { deliveredInputs.Delete(k); return true })
 	dismissRateLimitModal = func(string) bool { f.dismissed++; return f.dismissOK }
 	putRateLimitSchedule = func(_ session.Meta, at time.Time) (string, error) {
 		f.scheduled++

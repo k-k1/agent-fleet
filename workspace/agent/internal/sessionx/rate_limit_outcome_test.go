@@ -6,53 +6,59 @@ package sessionx
 // clock-based behaviour (covered by the §4-13 tests, which run with the fixture's unknown answer).
 
 import (
+	"encoding/json"
 	"errors"
-	"net/http"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/uiprefs"
 )
 
 func TestFetchRateLimitOutcomeMapsTheAnswers(t *testing.T) {
-	orig := scheduleDo
-	t.Cleanup(func() { scheduleDo = orig })
+	orig := outcomeGet
+	t.Cleanup(func() { outcomeGet = orig })
 	for _, tc := range []struct {
 		name string
-		out  string
+		code int
+		body string
 		err  error
 		want bookingOutcome
 	}{
-		{"pending", `{"schedule_id":"sch_1","outcome":"pending"}`, nil, outcomePending},
-		{"pending, scheduler off", `{"schedule_id":"sch_1","outcome":"pending","scheduler_off":true}`, nil, outcomePending},
-		{"paused", `{"schedule_id":"sch_1","outcome":"paused"}`, nil, outcomePaused},
-		{"fired", `{"schedule_id":"sch_1","outcome":"fired","status":"fired","fired_at":"2026-12-04T10:00:00Z"}`, nil, outcomeFired},
-		{"skipped", `{"schedule_id":"sch_1","outcome":"skipped","status":"skipped_overlap"}`, nil, outcomeSkipped},
-		{"failed", `{"schedule_id":"sch_1","outcome":"failed","status":"error:delivery"}`, nil, outcomeFailed},
-		{"an outcome this build does not know", `{"schedule_id":"sch_1","outcome":"later"}`, nil, outcomeUnknown},
-		{"another row's answer", `{"schedule_id":"sch_2","outcome":"fired"}`, nil, outcomeUnknown},
-		{"the Console page of a CP without the route", `<!DOCTYPE html><html></html>`, nil, outcomeUnknown},
-		{"JSON 404 not_found", "", &mcpx.CPScheduleError{Status: http.StatusNotFound, Body: `{"error":{"code":"not_found","message":"no such schedule"}}`}, outcomeGone},
-		{"bare 404 of a CP without the route", "", &mcpx.CPScheduleError{Status: http.StatusNotFound, Body: "404 page not found\n"}, outcomeUnknown},
-		{"JSON 404 with another code", "", &mcpx.CPScheduleError{Status: http.StatusNotFound, Body: `{"error":{"code":"route_missing"}}`}, outcomeUnknown},
-		{"405", "", &mcpx.CPScheduleError{Status: http.StatusMethodNotAllowed}, outcomeUnknown},
-		{"500", "", &mcpx.CPScheduleError{Status: http.StatusInternalServerError, Body: `{"error":{"code":"not_found"}}`}, outcomeUnknown},
-		{"no answer", "", errors.New("connection refused"), outcomeUnknown},
+		{"pending", 200, `{"schedule_id":"sch_1","outcome":"pending"}`, nil, outcomePending},
+		{"pending, scheduler off", 200, `{"schedule_id":"sch_1","outcome":"pending","scheduler_off":true}`, nil, outcomePending},
+		{"paused", 200, `{"schedule_id":"sch_1","outcome":"paused"}`, nil, outcomePaused},
+		{"fired", 200, `{"schedule_id":"sch_1","outcome":"fired","status":"fired","fired_at":"2026-12-04T10:00:00Z"}`, nil, outcomeFired},
+		{"skipped", 200, `{"schedule_id":"sch_1","outcome":"skipped","status":"skipped_overlap"}`, nil, outcomeSkipped},
+		{"failed", 200, `{"schedule_id":"sch_1","outcome":"failed","status":"error:delivery"}`, nil, outcomeFailed},
+		{"an outcome this build does not know", 200, `{"schedule_id":"sch_1","outcome":"later"}`, nil, outcomeUnknown},
+		{"another row's answer", 200, `{"schedule_id":"sch_2","outcome":"fired"}`, nil, outcomeUnknown},
+		{"the Console page of a CP without the route", 200, `<!DOCTYPE html><html></html>`, nil, outcomeUnknown},
+		{"a 2xx that is not 200", 202, `{"schedule_id":"sch_1","outcome":"fired"}`, nil, outcomeUnknown},
+		{"JSON 404 not_found", 404, `{"error":{"code":"not_found","message":"no such schedule"}}`, nil, outcomeGone},
+		{"bare 404 of a CP without the route", 404, "404 page not found\n", nil, outcomeUnknown},
+		{"JSON 404 with another code", 404, `{"error":{"code":"route_missing"}}`, nil, outcomeUnknown},
+		{"405", 405, "", nil, outcomeUnknown},
+		{"500 with a not_found body", 500, `{"error":{"code":"not_found"}}`, nil, outcomeUnknown},
+		{"500 with a fired body", 500, `{"schedule_id":"sch_1","outcome":"fired"}`, nil, outcomeUnknown},
+		{"no answer", 0, "", errors.New("connection refused"), outcomeUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var method, path string
-			scheduleDo = func(m, p string, _ []byte) (string, error) {
-				method, path = m, p
-				return tc.out, tc.err
+			var path string
+			var timeout time.Duration
+			outcomeGet = func(p string, to time.Duration) (int, string, error) {
+				path, timeout = p, to
+				return tc.code, tc.body, tc.err
 			}
 			if got := fetchRateLimitOutcome("sch_1"); got != tc.want {
 				t.Errorf("outcome = %q, want %q", got, tc.want)
 			}
-			if method != http.MethodGet || path != "/internal/schedules/sch_1/outcome" {
-				t.Errorf("asked %s %s", method, path)
+			if path != "/internal/schedules/sch_1/outcome" || timeout != rateLimitOutcomeTimeout {
+				t.Errorf("asked %s within %s", path, timeout)
 			}
 		})
 	}
@@ -95,7 +101,7 @@ func TestRateLimitPendingBookingIsHeldPastItsInstant(t *testing.T) {
 		t.Fatalf("asked=%d bookings=%d deleted=%v, want 1/0/none while the row is pending",
 			f.outcomeCalls, f.scheduled, f.deleted)
 	}
-	if st := stateOf(t, m.Name); st.ScheduleID != "sch_pending" || st.Unlanded {
+	if st := stateOf(t, m.Name); st.ScheduleID != "sch_pending" || st.Unlanded != "" {
 		t.Fatalf("state = %+v, want the pending booking kept", st)
 	}
 	// The chip still says the session waits on its limit (the clock alone would have dropped it).
@@ -131,7 +137,7 @@ func TestRateLimitResumeThatDidNotLandIsNotRebooked(t *testing.T) {
 
 			rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
 			st := stateOf(t, m.Name)
-			if f.scheduled != 0 || !st.Unlanded || st.ScheduleID != "" {
+			if f.scheduled != 0 || st.Unlanded == "" || st.ScheduleID != "" {
 				t.Fatalf("bookings=%d state=%+v, want none and an unlanded episode", f.scheduled, st)
 			}
 			if len(f.deleted) != 1 || f.deleted[0] != "sch_spent" {
@@ -150,7 +156,7 @@ func TestRateLimitResumeThatDidNotLandIsNotRebooked(t *testing.T) {
 			recordTurnStart(m) // a person typed, and the limit refused it again: a new stop
 			later := now.Add(time.Hour)
 			rateLimitRecover(m, stateOf(t, m.Name), later, false, agents.LimitWindow)
-			if st := stateOf(t, m.Name); f.scheduled != 1 || st.Unlanded || st.ScheduleID != "sch_test" {
+			if st := stateOf(t, m.Name); f.scheduled != 1 || st.Unlanded != "" || st.ScheduleID != "sch_test" {
 				t.Errorf("new stop: bookings=%d state=%+v, want a fresh booking", f.scheduled, st)
 			}
 		})
@@ -172,7 +178,7 @@ func TestRateLimitResumeThatLandedIsRebooked(t *testing.T) {
 
 	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
 	st := stateOf(t, m.Name)
-	if f.scheduled != 1 || st.ScheduleID != "sch_test" || st.Unlanded || !f.scheduleAt.Equal(next) {
+	if f.scheduled != 1 || st.ScheduleID != "sch_test" || st.Unlanded != "" || !f.scheduleAt.Equal(next) {
 		t.Fatalf("bookings=%d state=%+v at=%v, want a new booking at %v", f.scheduled, st, f.scheduleAt, next)
 	}
 	if len(f.deleted) != 1 || f.deleted[0] != "sch_spent" {
@@ -224,7 +230,7 @@ func TestRateLimitStoppedSessionKeepsTheUnlandedStop(t *testing.T) {
 	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_spent")
 
 	rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
-	if st := stateOf(t, m.Name); !st.Unlanded || st.ScheduleID != "" || len(f.deleted) != 1 {
+	if st := stateOf(t, m.Name); st.Unlanded == "" || st.ScheduleID != "" || len(f.deleted) != 1 {
 		t.Fatalf("state=%+v deleted=%v, want an unlanded episode and the row deleted", st, f.deleted)
 	}
 	rateLimitFollowUp(m, stateOf(t, m.Name), now.Add(time.Hour), false)
@@ -276,5 +282,192 @@ func TestRateLimitOutcomeIsAskedOnlyPastTheClock(t *testing.T) {
 	rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
 	if f.outcomeCalls != 0 || stateOf(t, m.Name).ScheduleID != "sch_inflight" {
 		t.Errorf("asked=%d state=%+v, want no call and the booking kept", f.outcomeCalls, stateOf(t, m.Name))
+	}
+}
+
+// A pending row past its instant on a session that has since completed a turn by other means: the
+// scheduler reaching it later would type "the limit has reset, continue" into unrelated work, so it
+// is cancelled as main's clock did, not held.
+func TestRateLimitPendingRowIsCancelledOnceTheSessionMovedOn(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.outcome = outcomePending
+	completed := false
+	editUsageLimitTraits(t, session.KindCodex, func(tr *agents.UsageLimitTraits) {
+		tr.RanTurnSince = func(session.Meta, time.Time) bool { return completed }
+	})
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitCleanupGrace - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_pending")
+
+	rateLimitFollowUp(m, stateOf(t, m.Name), now, true)
+	if len(f.deleted) != 0 {
+		t.Fatalf("premise: deleted %v with no turn since", f.deleted)
+	}
+	completed = true
+	rateLimitFollowUp(m, stateOf(t, m.Name), now, true)
+	if _, ok := RateLimitStates.Read(m.Name); ok || len(f.deleted) != 1 || f.deleted[0] != "sch_pending" {
+		t.Errorf("episode kept=%v deleted=%v, want the pending row cancelled", ok, f.deleted)
+	}
+}
+
+// The session moves from a window limit to a spend limit while its window booking is held: the
+// spend episode books nothing and carries no booking, so the held row is let go as main's clock did
+// (deleted), except a person's paused row, which stays theirs.
+func TestRateLimitSpendLimitDoesNotKeepAHeldWindowBooking(t *testing.T) {
+	for _, tc := range []struct {
+		outcome bookingOutcome
+		deleted int
+	}{{outcomePending, 1}, {outcomePaused, 0}} {
+		t.Run(string(tc.outcome), func(t *testing.T) {
+			f := newRateLimitFixture(t)
+			now := time.Now()
+			f.outcome = tc.outcome
+			m := rlCodexMeta()
+			due := now.Add(-rateLimitRebookSettle - time.Minute)
+			outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_window")
+
+			rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitSpend)
+			st := stateOf(t, m.Name)
+			if !st.Spend || st.ScheduleID != "" || len(f.deleted) != tc.deleted {
+				t.Errorf("state=%+v deleted=%v, want a spend episode without the booking and %d deleted",
+					st, f.deleted, tc.deleted)
+			}
+		})
+	}
+}
+
+// A paused row stays the person's even when the claude side would cancel an Agent booking (the
+// member chose claude's own wait).
+func TestRateLimitPausedRowSurvivesTheNativeWait(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.outcome = outcomePaused
+	b, _ := json.Marshal(map[string]any{"claudeLimitResumeMode": "native"})
+	if err := os.MkdirAll(filepath.Dir(uiprefs.Path()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(uiprefs.Path(), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m := rlMeta()
+	due := now.Add(-rateLimitRebookSettle - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_paused")
+
+	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
+	if len(f.deleted) != 0 || stateOf(t, m.Name).ScheduleID != "sch_paused" {
+		t.Errorf("deleted=%v state=%+v, want the paused row kept", f.deleted, stateOf(t, m.Name))
+	}
+	// Premise: the same sweep does cancel a pending (Agent-owned) row.
+	f.outcome = outcomePending
+	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
+	if len(f.deleted) != 1 {
+		t.Errorf("premise: a pending row under the native wait was not cancelled (deleted=%v)", f.deleted)
+	}
+}
+
+// An input the Agent delivered after the episode opened makes the limit now a new stop even when no
+// turn start was recorded (a driver that reported the turn's end without its start).
+func TestRateLimitDeliveredInputIsANewStop(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.codexLimited, f.codexResetOK, f.codexReset = true, true, now.Add(4*time.Hour)
+	f.outcome = outcomeFired
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitRebookSettle - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_spent")
+	noteDeliveredInput(m.Name, due.Add(-time.Hour/2)) // well after the episode opened
+
+	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
+	if st := stateOf(t, m.Name); f.scheduled != 1 || st.Unlanded != "" {
+		t.Errorf("bookings=%d state=%+v, want a new stop booked", f.scheduled, st)
+	}
+}
+
+// The comparison point is the instant the episode opened, to the nanosecond: an input in the same
+// second, after it, counts. An episode written before OpenedAt existed falls back to At plus a
+// second, so a start in the stop's own second is not taken for a new one.
+func TestRateLimitMovedOffStopComparesWithTheOpeningInstant(t *testing.T) {
+	newRateLimitFixture(t)
+	m := rlCodexMeta()
+	opened := time.Date(2026, 12, 4, 12, 0, 0, 200_000_000, time.UTC)
+	st := rateLimitState{At: opened.Format(time.RFC3339), OpenedAt: opened.Format(time.RFC3339Nano)}
+	noteDeliveredInput(m.Name, opened.Add(450*time.Millisecond))
+	if !movedOffStop(m, st) {
+		t.Error("an input 450 ms after the episode opened, in the same second, was not counted")
+	}
+	noteDeliveredInput(m.Name, opened.Add(-time.Millisecond))
+	if movedOffStop(m, st) {
+		t.Error("an input before the episode opened was counted")
+	}
+	legacy := rateLimitState{At: opened.Format(time.RFC3339)}
+	noteDeliveredInput(m.Name, opened.Add(450*time.Millisecond))
+	if movedOffStop(m, legacy) {
+		t.Error("an episode without OpenedAt counted an input in its own second")
+	}
+	noteDeliveredInput(m.Name, opened.Add(time.Second))
+	if !movedOffStop(m, legacy) {
+		t.Error("an episode without OpenedAt missed an input a second later")
+	}
+	// A new episode records the instant it opened.
+	f := newRateLimitFixture(t)
+	f.codexResetOK, f.codexReset = true, time.Now().Add(time.Hour)
+	session.WriteMeta(m)
+	now := time.Now()
+	rateLimitRecover(m, rateLimitState{}, now, false, agents.LimitWindow)
+	if got := stateOf(t, m.Name).OpenedAt; got != now.Format(time.RFC3339Nano) {
+		t.Errorf("OpenedAt = %q, want %q", got, now.Format(time.RFC3339Nano))
+	}
+}
+
+// An unlanded stop is not held for ever: past rateLimitUnlandedTTL it books once more, the
+// backstop for a move off the stop that neither record saw.
+func TestRateLimitUnlandedStopExpires(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.codexLimited, f.codexResetOK, f.codexReset = true, true, now.Add(time.Hour)
+	f.outcome = outcomeFailed
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitRebookSettle - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_spent")
+	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
+	if stateOf(t, m.Name).Unlanded == "" {
+		t.Fatal("premise: the episode was not retired as unlanded")
+	}
+	rateLimitRecover(m, stateOf(t, m.Name), now.Add(rateLimitUnlandedTTL-time.Minute), false, agents.LimitWindow)
+	if f.scheduled != 0 {
+		t.Fatalf("bookings = %d inside the TTL", f.scheduled)
+	}
+	later := now.Add(rateLimitUnlandedTTL + time.Minute)
+	f.codexReset = later.Add(time.Hour)
+	rateLimitRecover(m, stateOf(t, m.Name), later, false, agents.LimitWindow)
+	if f.scheduled != 1 {
+		t.Errorf("bookings = %d past the TTL, want 1", f.scheduled)
+	}
+}
+
+// Only the CP's own "still held" lets the chip outlive the clock: against a CP that cannot answer,
+// a booking past its cleanup grace drops the chip exactly as main did.
+func TestRateLimitChipOutlivesTheClockOnlyForAHeldBooking(t *testing.T) {
+	newRateLimitFixture(t)
+	now := time.Now()
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitCleanupGrace - time.Minute)
+	for _, tc := range []struct {
+		held string
+		want bool
+	}{{"", false}, {"sch_other", false}, {"sch_x", true}} {
+		f := newRateLimitFixture(t)
+		f.codexLimited = true
+		session.WriteMeta(m)
+		if err := RateLimitStates.Write(m.Name, rateLimitState{
+			At: due.Add(-time.Hour).Format(time.RFC3339), ResumeAt: due.Format(time.RFC3339),
+			ScheduleID: "sch_x", Held: tc.held,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok := rateLimitWaiting(m, now); ok != tc.want {
+			t.Errorf("held=%q: chip shown=%v, want %v", tc.held, ok, tc.want)
+		}
 	}
 }
