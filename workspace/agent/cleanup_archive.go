@@ -585,7 +585,9 @@ func purgeCleanupArchiveIn(root *os.Root, id string) (cleanupManifest, error) {
 // a purge drops them after the tarball, best effort, and one whose unlink failed is listed
 // nowhere and would otherwise stay until the same id is purged again. A record is stray only
 // when no other file of its entry is left, and no trash or restore of that id is under way.
-// Call it under the cleanup lock: a restore writes its record there, with the tarball present.
+// The trash is listed outside the cleanup lock, so a large trash does not stall the survey or a
+// restore; each record found is checked again and removed under the lock, where a restore
+// writes its record with the tarball present. Not for use under the cleanup lock.
 func sweepStrayRestoreRecords(trash *os.Root) {
 	entries, _ := fs.ReadDir(trash.FS(), ".")
 	for _, e := range entries {
@@ -599,13 +601,15 @@ func sweepStrayRestoreRecords(trash *os.Root) {
 		default:
 			continue
 		}
-		if !validArchiveID(id) || trashPending(id) || restoreRunning(trash, id) {
+		if !validArchiveID(id) {
 			continue
 		}
-		if entryHasArchiveFiles(trash, id) {
-			continue
-		}
-		_ = trash.Remove(name)
+		sessionx.WithCleanupLock(func() {
+			if trashPending(id) || restoreRunning(trash, id) || entryHasArchiveFiles(trash, id) {
+				return
+			}
+			_ = trash.Remove(name)
+		})
 	}
 }
 

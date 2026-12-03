@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -299,6 +301,66 @@ func TestWorktreePurgeWaitsForARunningRestore(t *testing.T) {
 	}
 }
 
+// A running restore keeps every purge out until it returns, and a second restore of the same
+// entry is refused meanwhile: the single purge answers 409, and the purge by age keeps the
+// entry, counting it as kept. Once the restore is done, the purge by age takes the entry.
+func TestWorktreeRestoreKeepsAPurgeOutUntilItReturns(t *testing.T) {
+	e := tombstoneSetup(t)
+	savedNow := nowUTC
+	old := time.Now().UTC().Add(-10 * 24 * time.Hour)
+	nowUTC = func() time.Time { return old }
+	t.Cleanup(func() { nowUTC = savedNow })
+	id := worktreeDeletedWithEntry(t, e)
+	nowUTC = savedNow
+	type purgeResult struct {
+		Purged, Kept int
+		Bytes        int64
+	}
+	purgeOld := func() purgeResult {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handlePurgeOldCleanupArchives(rec, httptest.NewRequest("DELETE", "/cleanup/archives?older_than_days=1", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("purge by age = %d (%s)", rec.Code, rec.Body)
+		}
+		var out purgeResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	path := "/cleanup/archives/" + id + "/restore"
+	inProgress := gitx.ErrCodeDeleteInProgress()
+	worktreeRestoreRecreated = func() {
+		if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != inProgress {
+			t.Errorf("second restore: code %q, want %q", code, inProgress)
+		}
+		if code := errCodeOf(t, e.srv, "DELETE", "/cleanup/archives/"+id, http.StatusConflict); code != inProgress {
+			t.Errorf("purge during the restore: code %q, want %q", code, inProgress)
+		}
+		if got := purgeOld(); got.Purged != 0 || got.Kept != 1 || got.Bytes != 0 {
+			t.Errorf("purge by age during the restore = %+v, want 0 purged, 1 kept, 0 bytes", got)
+		}
+	}
+	t.Cleanup(func() { worktreeRestoreRecreated = nil })
+	do(t, e.srv, "POST", path, nil, http.StatusOK, nil)
+	worktreeRestoreRecreated = nil
+	for _, name := range []string{"aiaaaa1", "aisub01"} {
+		if m, ok := session.ReadMeta(name); !ok || m.Archived {
+			t.Errorf("session %s was left on the shelf: %+v", name, m)
+		}
+	}
+	if got := purgeOld(); got.Purged != 1 || got.Kept != 0 {
+		t.Fatalf("purge by age after the restore = %+v, want 1 purged", got)
+	}
+	if _, err := os.Lstat(filepath.Join(cleanupStoreDir(), worktreeRestoreRecordName(id))); !os.IsNotExist(err) {
+		t.Errorf("a restore record outlived the purged entry: %v", err)
+	}
+	if refs := pinnedRefs(t, e.parent); refs != "" {
+		t.Errorf("pins after purge = %q", refs)
+	}
+}
+
 // A purge drops the worktree pin after releasing the cleanup lock: update-ref runs the
 // repository's reference-transaction hook, and a hook that calls back into the Agent must not
 // wait behind the lock the purge holds (a restore holding the deletion gate waits on it too).
@@ -497,33 +559,62 @@ func TestPurgeSweepsRestoreRecordsLeftWithoutTheirEntry(t *testing.T) {
 	assertSwept(left)
 }
 
-// A record whose id a restore is still working on is not swept, though no archive file is left.
-func TestStrayRecordSweepSkipsARunningRestore(t *testing.T) {
+// The sweep keeps a restore record while any other file of its entry is in the trash, or a
+// trash or restore of its id is under way, and takes it once nothing of the entry is left.
+func TestStrayRecordSweepKeepsALiveEntrysRecord(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	store := cleanupStoreDir()
-	id := newCleanupID(nowUTC(), "busy")
-	record := filepath.Join(store, worktreeRestoreRecordName(id))
-	writeAt(t, record, "{}")
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	root, err := os.OpenRoot(store)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	release, ok := markRestoring(root, id)
-	if !ok {
-		t.Fatal("could not mark the entry")
+	cases := []struct {
+		name string
+		keep func(t *testing.T, id string) // makes the entry live; nil leaves nothing
+		want bool
+	}{
+		{"sidecar only", func(t *testing.T, id string) { writeAt(t, filepath.Join(store, id+".json"), "{}") }, true},
+		{"tarball only", func(t *testing.T, id string) { writeAt(t, filepath.Join(store, id+".tar.gz"), "") }, true},
+		{"space folder only", func(t *testing.T, id string) { writeAt(t, filepath.Join(store, spaceTrashName(id), "x"), "") }, true},
+		{"restoring marker only", func(t *testing.T, id string) { writeAt(t, filepath.Join(store, restoringMarkerName(id)), "") }, true},
+		{"trash pending", func(t *testing.T, id string) {
+			pendingTrash.Store(filepath.Join(store, id), true)
+			t.Cleanup(func() { releaseTrash(id) })
+		}, true},
+		{"restore running", func(t *testing.T, id string) {
+			release, ok := markRestoring(root, id)
+			if !ok {
+				t.Fatal("could not mark the entry")
+			}
+			if _, again := markRestoring(root, id); again {
+				t.Fatal("a second restore took the same mark")
+			}
+			t.Cleanup(release)
+		}, true},
+		{"nothing left", nil, false},
 	}
-	if _, again := markRestoring(root, id); again {
-		t.Fatal("a second restore took the same mark")
-	}
-	sweepStrayRestoreRecords(root)
-	if _, err := os.Lstat(record); err != nil {
-		t.Fatalf("the sweep took the record of a running restore: %v", err)
-	}
-	release()
-	sweepStrayRestoreRecords(root)
-	if _, err := os.Lstat(record); !os.IsNotExist(err) {
-		t.Fatalf("the record outlived the restore's mark: %v", err)
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			id := newCleanupID(nowUTC(), fmt.Sprintf("case-%d", i))
+			records := []string{filepath.Join(store, worktreeRestoreRecordName(id)), filepath.Join(store, spaceRestoreRecordName(id))}
+			for _, p := range records {
+				writeAt(t, p, "{}")
+			}
+			if c.keep != nil {
+				c.keep(t, id)
+			}
+			sweepStrayRestoreRecords(root)
+			for _, p := range records {
+				_, err := os.Lstat(p)
+				if kept := err == nil; kept != c.want {
+					t.Errorf("%s kept = %v, want %v (%v)", filepath.Base(p), kept, c.want, err)
+				}
+			}
+		})
 	}
 }
 
