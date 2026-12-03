@@ -123,19 +123,40 @@ func queueSharedCopyNotice(parent, child, dir string, siblings []string) {
 	sharedCopyNoticeKick()
 }
 
+// noticeSessionGone reports whether a session's meta says it is deleted or archived, so there is
+// no one left to tell or to tell for. An unreadable meta is not "gone": it is looked at again on the next pass.
+func noticeSessionGone(m session.Meta, st session.MetaState) bool {
+	return st == session.MetaAbsent || st == session.MetaOK && m.Archived
+}
+
 // writeUnwrittenNotices retries the records a create could not write and reports how many still
-// wait. One that a written record would be dropped for (expired, or its child gone or archived)
-// is dropped here too.
+// wait. One that a written record would be dropped for (expired, its child gone or archived, or
+// every sibling it would tell gone or archived) is dropped here too, and a sibling that is gone
+// is taken off before the write, so a store that stays unwritable does not keep the loop retrying
+// a record nobody is left to receive.
 func writeUnwrittenNotices() int {
 	sharedCopyNoticeMu.Lock()
 	defer sharedCopyNoticeMu.Unlock()
 	for child, rec := range noticeUnwritten {
 		m, st := session.ReadMetaState(child)
-		if sharedCopyNoticeNow().Sub(rec.QueuedAt) > sharedCopyNoticeTTL || st == session.MetaAbsent || st == session.MetaOK && m.Archived {
+		if sharedCopyNoticeNow().Sub(rec.QueuedAt) > sharedCopyNoticeTTL || noticeSessionGone(m, st) {
 			log.Printf("shared-copy notice: %s: dropped the unwritten record for %v", child, rec.Siblings)
 			delete(noticeUnwritten, child)
 			continue
 		}
+		var pending []string
+		for _, sib := range rec.Siblings {
+			if sm, sst := session.ReadMetaState(sib); !noticeSessionGone(sm, sst) {
+				pending = append(pending, sib)
+			}
+		}
+		if len(pending) == 0 {
+			log.Printf("shared-copy notice: %s: dropped the unwritten record (every sibling in %v is gone or archived)", child, rec.Siblings)
+			delete(noticeUnwritten, child)
+			continue
+		}
+		rec.Siblings = pending
+		noticeUnwritten[child] = rec
 		if err := sharedCopyNotices.Write(child, rec); err == nil {
 			delete(noticeUnwritten, child)
 		}
@@ -267,7 +288,7 @@ func sharedCopyNoticeStepOne(child string) bool {
 		return drop("expired")
 	}
 	switch m, st := session.ReadMetaState(child); {
-	case st == session.MetaAbsent || st == session.MetaOK && m.Archived:
+	case noticeSessionGone(m, st):
 		return drop("the session that shares the copy is gone or archived")
 	case st == session.MetaUnreadable:
 		forgetReadyLooks(child)
@@ -277,7 +298,7 @@ func sharedCopyNoticeStepOne(child string) bool {
 	for _, sib := range rec.Siblings {
 		key := child + "|" + sib
 		m, st := session.ReadMetaState(sib)
-		if st == session.MetaAbsent || st == session.MetaOK && m.Archived {
+		if noticeSessionGone(m, st) {
 			continue
 		}
 		sharedCopyNoticeMu.Lock()

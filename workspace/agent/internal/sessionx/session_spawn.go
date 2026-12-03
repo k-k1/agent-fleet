@@ -349,7 +349,13 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 			return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
 				Message: fmt.Sprintf("%s を解決できず、共有できるかを確かめられません。worktree=true（既定）で起こしてください", dir)}, nil
 		}
-		sibs, blocker := spawnChildWorkingCopy(parent, phys)
+		sibs, blocker, unconfirmed := spawnChildWorkingCopy(parent, phys)
+		if unconfirmed {
+			// Nothing is known about who owns phys: the wording must not say it is a child's copy.
+			return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
+				Message: fmt.Sprintf("%s は、%sため、共有できるかを確かめられません。"+
+					"worktree=true（既定）で起こしてください。同じ呼び出しを繰り返さないでください", phys, blocker)}, nil
+		}
 		if blocker != "" {
 			return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
 				Message: fmt.Sprintf("%s は自分が起こした子の作業コピーですが、%s ため共有できません。"+
@@ -473,14 +479,18 @@ var liveTmuxNamesFn = tmuxx.LiveSessionNamesChecked
 //     whose old worktree a different session may be working in now;
 //   - the session list, a meta in it, or the tmux session list could not be read, or git could not
 //     say whether target is a checkout's top level: when in doubt the answer is "busy".
-func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blocker string) {
+//
+// unconfirmed is true when the session list or a meta in it could not be read: whose copy target
+// is was never established, so its blocker is a bare reason and the refusal must not claim target
+// belongs to a child. Every other blocker comes after a child's stored Dir matched target.
+func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blocker string, unconfirmed bool) {
 	metas, unreadable, listErr := session.ListMetasChecked()
 	if listErr != nil {
-		return nil, "セッションの一覧を読めず、共有できるかを確かめられない"
+		return nil, "セッションの一覧を読めない", true
 	}
 	// Ahead of looking for a basis: the unreadable meta may be the child whose copy this is.
 	if len(unreadable) > 0 {
-		return nil, "読めないセッション情報があり、共有できるかを確かめられない"
+		return nil, "読めないセッション情報がある", true
 	}
 	var basis []session.Meta
 	for _, m := range metas {
@@ -490,20 +500,20 @@ func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blo
 		basis = append(basis, m)
 	}
 	if len(basis) == 0 {
-		return nil, ""
+		return nil, "", false
 	}
 	// One answer for the target, which every basis shares: a per-child query that failed once
 	// could drop just that child from the warning and the notice.
 	root, err := workingCopyRootFn(target)
 	if err != nil {
-		return nil, "作業コピーのルートかどうかを確かめられない"
+		return nil, "作業コピーのルートかどうかを確かめられない", false
 	}
 	if !root {
-		return nil, ""
+		return nil, "", false
 	}
 	tmuxLive, err := liveTmuxNamesFn()
 	if err != nil {
-		return nil, "tmux のセッション一覧を読めず、ほかに動いているセッションがないことを確かめられない"
+		return nil, "tmux のセッション一覧を読めず、ほかに動いているセッションがないことを確かめられない", false
 	}
 	// A Terminal session is live by the checked listing alone; a Managed one by its handle.
 	live := func(m session.Meta) bool {
@@ -524,10 +534,10 @@ func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blo
 		if named[m.Name] || m.Name == parent || !in(m) || !live(m) {
 			continue
 		}
-		return nil, fmt.Sprintf("セッション %s もそこで動いている（またはそこで動いていないことを確かめられない）", m.Name)
+		return nil, fmt.Sprintf("セッション %s もそこで動いている（またはそこで動いていないことを確かめられない）", m.Name), false
 	}
 	sort.Slice(siblings, func(i, j int) bool { return siblings[i].Name < siblings[j].Name })
-	return siblings, ""
+	return siblings, "", false
 }
 
 const sharedCopyRules = "Do not checkout, switch, stash, reset or change branches. Stage and commit explicitly by path " +

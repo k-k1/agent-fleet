@@ -62,6 +62,26 @@ func childCopyEnv(t *testing.T) (env *spawnEnv, wt string, alive map[string]bool
 	return env, wt, alive, prompts, sends
 }
 
+// wantRefusalText fails unless the refusal body contains every fragment.
+func wantRefusalText(t *testing.T, raw []byte, frags ...string) {
+	t.Helper()
+	for _, f := range frags {
+		if !strings.Contains(string(raw), f) {
+			t.Errorf("refusal %s: missing %q", raw, f)
+		}
+	}
+}
+
+// wantNotRefusalText fails when the refusal body contains any fragment.
+func wantNotRefusalText(t *testing.T, raw []byte, frags ...string) {
+	t.Helper()
+	for _, f := range frags {
+		if strings.Contains(string(raw), f) {
+			t.Errorf("refusal %s: must not contain %q", raw, f)
+		}
+	}
+}
+
 func resetNoticeMemory() {
 	sharedCopyNoticeMu.Lock()
 	noticeTold, noticeReadyOnce, noticeBadReads = map[string]bool{}, map[string]bool{}, map[string]int{}
@@ -497,7 +517,7 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "deleted"})); code < 400 {
 			t.Fatalf("= %d %s, want a refusal", code, raw)
 		}
-		if sibs, _ := spawnChildWorkingCopy("parent1", wt); sibs != nil {
+		if sibs, _, _ := spawnChildWorkingCopy("parent1", wt); sibs != nil {
 			t.Fatal("a deleted worktree qualified as a child's copy")
 		}
 	})
@@ -534,9 +554,12 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 	t.Run("tmux listing fails", func(t *testing.T) {
 		env, wt, _, _, _ := childCopyEnv(t)
 		liveTmuxNamesFn = func() (map[string]bool, error) { return nil, errors.New("tmux timed out") }
-		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "tmuxfail"})); !busy(code, raw) {
+		code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "tmuxfail"}))
+		if !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
+		// A child's stored Dir matched, so the copy is known to be a child's: the old wording stays.
+		wantRefusalText(t, raw, "自分が起こした子の作業コピーですが", "tmux のセッション一覧を読めず", "同じ呼び出しを繰り返さないでください")
 	})
 	t.Run("a stranger live only by the tmux listing", func(t *testing.T) {
 		env, wt, _, _, _ := childCopyEnv(t)
@@ -559,6 +582,9 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		if !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
+		// Whose copy this is was never established: no ownership claim, the reason, and no retry.
+		wantRefusalText(t, raw, "セッションの一覧を読めない", "確かめられません", "同じ呼び出しを繰り返さないでください")
+		wantNotRefusalText(t, raw, "自分が起こした子の作業コピーですが")
 	})
 	t.Run("a child running in a subfolder is no basis", func(t *testing.T) {
 		env, wt, alive, prompts, _ := childCopyEnv(t)
@@ -585,9 +611,12 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		root := workingCopyRootFn
 		workingCopyRootFn = func(string) (bool, error) { return false, errors.New("git timed out") }
 		t.Cleanup(func() { workingCopyRootFn = root })
-		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "gitfail"})); !busy(code, raw) {
+		code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "gitfail"}))
+		if !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy (unknown is not no)", code, raw)
 		}
+		// A child's stored Dir matched, so the copy is known to be a child's; only the root is unknown.
+		wantRefusalText(t, raw, "自分が起こした子の作業コピーですが", "作業コピーのルートかどうかを確かめられない", "同じ呼び出しを繰り返さないでください")
 	})
 	t.Run("the child's own meta does not read", func(t *testing.T) {
 		env, wt, _, _, _ := childCopyEnv(t)
@@ -596,9 +625,13 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.WriteFile(session.MetaPath("impl"), good, 0o600) })
-		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "ownmeta"})); !busy(code, raw) {
+		code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "ownmeta"}))
+		if !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
+		// The child's meta is the unreadable one, so whose copy this is is not established.
+		wantRefusalText(t, raw, "読めないセッション情報がある", "同じ呼び出しを繰り返さないでください")
+		wantNotRefusalText(t, raw, "自分が起こした子の作業コピーですが")
 	})
 	t.Run("an archived stranger still running", func(t *testing.T) {
 		env, wt, alive, _, _ := childCopyEnv(t)
@@ -614,9 +647,13 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Remove(session.MetaPath("broken")) })
-		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "unreadable"})); !busy(code, raw) {
+		code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "unreadable"}))
+		if !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
+		// Whose copy this is was never established: the refusal must not say it is a child's.
+		wantRefusalText(t, raw, "読めないセッション情報がある", "確かめられません", "同じ呼び出しを繰り返さないでください")
+		wantNotRefusalText(t, raw, "自分が起こした子の作業コピーですが")
 	})
 	for _, tc := range []struct {
 		name string
@@ -694,7 +731,7 @@ func TestSharedChildCopyStoredDirWithSymlinkThenDotDot(t *testing.T) {
 	// Runs in <base>/deep (the target's parent); Clean would say <base>/lex.
 	childFixture(env, "dotkid", link+"/..")
 	alive["dotkid"] = true
-	if sibs, _ := spawnChildWorkingCopy("parent1", lexical); sibs != nil {
+	if sibs, _, _ := spawnChildWorkingCopy("parent1", lexical); sibs != nil {
 		t.Fatalf("siblings = %+v, want none: the stored Dir does not prove the child runs in %s", sibs, lexical)
 	}
 }
@@ -725,7 +762,7 @@ func TestSharedChildCopyBasisIsACheckoutRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	childFixture(env, "innerkid", inner)
-	if sibs, _ := spawnChildWorkingCopy("parent1", inner); sibs != nil {
+	if sibs, _, _ := spawnChildWorkingCopy("parent1", inner); sibs != nil {
 		t.Fatalf("a folder inside a checkout qualified: %+v", sibs)
 	}
 
@@ -890,6 +927,53 @@ func TestSharedCopyNoticeUnwrittenRecordExpires(t *testing.T) {
 	_ = os.Chmod(dir, 0o500)
 	if left := steps(1); left != 0 {
 		t.Fatalf("unwritten record of an archived child: left = %d, want 0", left)
+	}
+}
+
+// With the store unwritable and every sibling the record would tell archived or gone, the record
+// is dropped instead of retried until its TTL; a sibling still to be told keeps it, with only that
+// sibling left in it.
+func TestSharedCopyNoticeUnwrittenRecordPrunesSiblings(t *testing.T) {
+	env, wt, alive, _, sends := childCopyEnv(t)
+	childFixture(env, "rev", wt)
+	dir := sharedCopyNotices.Dir()
+	if err := os.MkdirAll(filepath.Join(dir, ".staging"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	im, _ := session.ReadMeta("impl")
+	im.Archived = true
+	session.WriteMeta(im)
+
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl", "ghost"})
+	if left := steps(1); left != 0 {
+		t.Fatalf("every sibling archived or gone: left = %d, want the unwritten record dropped", left)
+	}
+	if n := len(noticeUnwritten); n != 0 {
+		t.Fatalf("noticeUnwritten = %d records, want 0", n)
+	}
+
+	// One sibling is still there, stopped but not archived: the record stays, naming only that
+	// sibling, and the notice is delivered once the store is writable and the sibling resumes.
+	im.Archived = false
+	session.WriteMeta(im)
+	alive["impl"] = false
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl", "ghost"})
+	if left := steps(1); left != 1 {
+		t.Fatalf("a stopped sibling remains: left = %d, want the record kept", left)
+	}
+	if got := noticeUnwritten["rev"].Siblings; len(got) != 1 || got[0] != "impl" {
+		t.Fatalf("siblings kept = %v, want [impl]", got)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alive["impl"] = true
+	if steps(3); len(*sends) != 1 || (*sends)[0].sibling != "impl" {
+		t.Fatalf("sends = %+v, want impl told once after the write succeeded and it resumed", *sends)
 	}
 }
 
