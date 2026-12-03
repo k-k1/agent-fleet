@@ -53,14 +53,17 @@ AF_VERSION=0.54.0 ./update.sh  # 版を指定して
 
   ```bash
   V=<最新>; B=https://github.com/k-k1/agent-fleet-dist/releases/download/v$V
-  curl -fsSLO "$B/agent-fleet-$V.tar.gz" && curl -fsSLO "$B/SHA256SUMS"
-  grep " agent-fleet-$V.tar.gz\$" SHA256SUMS | sha256sum -c -     # macOS: shasum -a 256 -c -
-  tar xzf "agent-fleet-$V.tar.gz" --strip-components=1 "agent-fleet-$V/update.sh"
+  curl -fsSLO "$B/agent-fleet-$V.tar.gz" && curl -fsSLO "$B/SHA256SUMS" \
+    && grep " agent-fleet-$V.tar.gz\$" SHA256SUMS | sha256sum -c - \
+    && tar xzf "agent-fleet-$V.tar.gz" --strip-components=1 "agent-fleet-$V/update.sh"
+  # macOS: shasum -a 256 -c - in place of sha256sum -c -
   ```
 - **`WS_IMAGE`** を書き換えるのは、今の版の標準のワークスペースイメージ（`<REGISTRY>/workspace:<今の版>`）のときだけです。独自の `WS_IMAGE` は触らず、その旨を表示します。メンバーに使わせたいイメージを指すように、取得やビルドも含めて自分で行います
 - **バンドルが変わっていたとき**は、バックアップの前に止まり、差分（あなた自身の編集ではなく、リリースが変えた分）を表示し、新しいバンドルを `.update/` に残します。変更を手元のファイルに反映してから `AF_VERSION=<版> ./update.sh --bundle-reviewed` を実行します。すでに新しい状態に直してあるファイルと、リリースが変えていないファイルでは止まりません。今の版のバンドルを取得できないときは、あなたの編集とリリースの変更を区別できないので、差があるものをすべて表示し、`.env.example` の新しいキーはスクリプトの隣にある `.env.example` と比べて判断します
 - ワークスペースは止めません。メンバーが再起動するまで古いイメージのままです（[ワークスペースを新しいイメージに移す](#ワークスペースを新しいイメージに移す)）
 - `-f docker-compose.yml -f docker-compose.macos.yml` で起動した環境では、同じファイルで作り直します（`COMPOSE_FILE` を自分で設定していなければ）。そのファイルが 1 つでも無くなっていたら、何も変えずに止まります。Mac に入っている bash 3.2 で動き、`backup.sh` も同じです
+- プロキシも Control Plane と一緒に止めて戻します。`--profile caddy` で起動したものも同じです
+- `.env` は compose と同じ書き方で読みます。行頭の空白、`export`、`=` の前後の空白を受け付けます。複数行にまたがる引用値は断ります
 - シェルの `DATA_DIR` が `.env` のものと違うとき、または Control Plane のデータが `.env` の `DATA_DIR` からマウントされていないときは、何も変えずに止まります。`backup.sh` が動いているものと別のディレクトリを保存してしまうためです
 - `.env` を 1 行ずつ書き換えるので、複数行にまたがる引用値のある `.env` は断ります。そのときは `VERSION` と `WS_IMAGE` を手で書き換えます
 - 対象はリリースの配備だけです。`VERSION=dev`（ソースからのビルド）は断ります。チェックアウトを更新してビルドし直します

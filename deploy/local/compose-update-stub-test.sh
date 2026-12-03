@@ -39,8 +39,6 @@ case "$1 $2" in
                 echo "${STUB_UP_PIN:-$VERSION}" > "$STUB_STATE/tag" ;;
   "compose stop") [ -z "${STUB_STOP_FAIL:-}" ] || exit 1 ;;
   "compose start") ;;
-  "compose config") [ -z "${STUB_CONFIG_FAIL:-}" ] || exit 1; printf '%b' "${STUB_SERVICES:-cp\\ncaddy\\n}" ;;
-  "compose --profile") [ -z "${STUB_PROFILE_FAIL:-}" ] || exit 1; printf '%b' "${STUB_PROFILE_SERVICES:-${STUB_SERVICES:-cp\\ncaddy\\n}}" ;;
   "compose ps")
     t="$(cat "$STUB_STATE/tag" 2>/dev/null || true)"
     case " $* " in
@@ -49,9 +47,11 @@ case "$1 $2" in
     esac ;;
   "inspect -f")
     case "$3" in
-      *Mounts*) printf '%b' "${STUB_MOUNTS:-}" ;;
-      *) echo "${STUB_CONFIG_FILES:-}" ;;
+      *Mounts*) [ -z "${STUB_MOUNTS_FAIL:-}" ] || exit 1; printf '%b' "${STUB_MOUNTS:-/srv/agent-fleet/data\\n/var/run/docker.sock\\n}" ;;
+      *config_files*) [ -z "${STUB_LABEL_FAIL:-}" ] || exit 1; echo "${STUB_CONFIG_FILES:-}" ;;
+      *project*) echo afproj ;;
     esac ;;
+  "ps -q") [ -z "${STUB_PS_FAIL:-}" ] || exit 1; [ "${STUB_CADDY_RUNNING:-1}" != 1 ] || echo cid2 ;;
   "pull "*) [ -z "${STUB_WS_PULL_FAIL:-}" ] || exit 1 ;;
   "ps --filter") printf '%b' "${STUB_WORKSPACES:-}" ;;
   *) echo "UNKNOWN docker call: $*" >> "$STUB_LOG"; exit 99 ;;
@@ -101,7 +101,7 @@ B
   cp "$WORK/mk/agent-fleet-$v/docker-compose.yml" "$WORK/mk/agent-fleet-$v/docker-compose.macos.yml" \
      "$WORK/mk/agent-fleet-$v/Caddyfile" "$WORK/mk/agent-fleet-$v/.env.example" "$DEP/"
   echo "$v" > "$STATE/tag"
-  printf 'REGISTRY=ghcr.io/k-k1/agent-fleet\nVERSION=%s\nWS_IMAGE=%s\nAF_MASTER_KEY=secret\nCP_ADDR=127.0.0.1:8099\n' "$v" "$ws" > "$DEP/.env"
+  printf 'REGISTRY=ghcr.io/k-k1/agent-fleet\nVERSION=%s\nWS_IMAGE=%s\nAF_MASTER_KEY=secret\nCP_ADDR=127.0.0.1:8099\nDATA_DIR=/srv/agent-fleet/data\n' "$v" "$ws" > "$DEP/.env"
 }
 
 run() { # run [args…] -> rc in $RC, output in $WORK/out.txt
@@ -140,7 +140,7 @@ env_has "VERSION=0.54.0" || fail "happy: VERSION"
 env_has "WS_IMAGE=ghcr.io/k-k1/agent-fleet/workspace:0.54.0" || fail "happy: WS_IMAGE"
 env_has "AF_MASTER_KEY=secret" || fail "happy: other .env lines changed"
 order="$(grep -oE '^backup.sh|compose pull|VERSION= pull|compose stop|compose up|^healthz' "$LOG" | tr '\n' ' ')"
-case "$order" in "compose pull VERSION= pull compose stop backup.sh compose up healthz ") ;; *) fail "happy: order is '$order'" ;; esac
+case "$order" in "compose pull VERSION= pull compose stop backup.sh compose up compose up healthz ") ;; *) fail "happy: order is '$order'" ;; esac
 grep -qF "docker VERSION=0.54.0 compose pull" "$LOG" || fail "happy: compose pull did not run on the new version"
 grep -qF "docker VERSION= pull ghcr.io/k-k1/agent-fleet/workspace:0.54.0" "$LOG" || fail "happy: workspace image not pulled"
 ! called 'docker VERSION=[^ ]* (stop|rm|kill|restart|down)( |$)' || fail "happy: a container was stopped"
@@ -248,9 +248,9 @@ called 'compose start cp caddy' || fail "backup failure: cp and caddy not starte
 
 echo "== case 18: a deployment without caddy stops only cp =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
-STUB_SERVICES='cp\n' AF_VERSION=0.54.0 run
+STUB_CADDY_RUNNING=0 AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] && called 'compose stop cp$' || fail "no caddy: rc=$RC"
-! called 'compose stop cp caddy' || fail "no caddy: stopped a service the deployment does not have"
+! called 'compose stop cp caddy|up -d caddy' || fail "no caddy: touched a proxy that is not running"
 
 echo "== case 19: a failed workspace pull leaves .env and the stack alone =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
@@ -373,14 +373,14 @@ STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
 [ "$RC" = 1 ] && grep -q "gone.yml" "$WORK/out.txt" || fail "lost overlay: rc=$RC"
 ! called 'compose (pull|stop|up)|^backup.sh' || fail "lost overlay: touched something"
 
-echo "== case 32: a proxy enabled by a profile is stopped too; an unreadable service list stops the run =="
+echo "== case 32: a running proxy (even one a profile enabled) is stopped and brought back by name; an unlistable project stops the run =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
-STUB_SERVICES='cp\n' STUB_PROFILE_SERVICES='cp\ncaddy\n' AF_VERSION=0.54.0 run
-[ "$RC" = 0 ] && called 'compose stop cp caddy$' || fail "profile caddy: rc=$RC"
+AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && called 'compose stop cp caddy$' && called 'compose up -d caddy$' || fail "running caddy: rc=$RC"
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
-STUB_PROFILE_FAIL=1 STUB_CONFIG_FAIL=1 AF_VERSION=0.54.0 run
-[ "$RC" = 1 ] || fail "service list unreadable: rc=$RC"
-! called 'compose (pull|stop|up)|^backup.sh' || fail "service list unreadable: touched something"
+STUB_PS_FAIL=1 AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] || fail "docker ps failing: rc=$RC"
+! called 'compose (pull|stop|up)|^backup.sh' || fail "docker ps failing: touched something"
 
 echo "== case 33: a CP that comes up on the old tag is a failure, not a success =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
@@ -413,5 +413,34 @@ if command -v setsid >/dev/null 2>&1; then
   ! called 'compose up' || fail "interrupt: went on to up"
   unchanged_env 0.53.0
 fi
+
+echo "== case 37: .env syntax the rewrite must respect: indented export, export DATA_DIR, trailing slash =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+printf "  export USER_CONFIG='line1\nVERSION=0.53.0\nline3'\n" >> "$DEP/.env"
+AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "spans lines" "$WORK/out.txt" || fail "indented multi-line: rc=$RC"
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "export DATA_DIR=/srv/configured" >> "$DEP/.env"
+STUB_MOUNTS='/srv/live\n' AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "not mounted from DATA_DIR=/srv/configured" "$WORK/out.txt" || fail "export DATA_DIR: rc=$RC"
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "DATA_DIR=/srv/configured/" >> "$DEP/.env"
+STUB_MOUNTS='/srv/configured\n' AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] || fail "trailing slash: rc=$RC"
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+sed -i 's/^VERSION=.*/  export VERSION = 0.53.0/' "$DEP/.env"
+AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && env_has "VERSION=0.54.0" || fail "indented export VERSION: rc=$RC"
+
+echo "== case 38: an unreadable label or mount list stops before anything; DATA_DIR must be set =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_LABEL_FAIL=1 AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] || fail "label inspect failing: rc=$RC"
+STUB_MOUNTS_FAIL=1 AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] || fail "mounts inspect failing: rc=$RC"
+sed -i '/^DATA_DIR=/d' "$DEP/.env"
+AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "DATA_DIR is not set" "$WORK/out.txt" || fail "DATA_DIR unset: rc=$RC"
+! called 'compose (pull|stop|up)|^backup.sh' || fail "unreadable inspect: touched something"
 
 echo "OK"

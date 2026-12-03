@@ -53,14 +53,17 @@ AF_VERSION=0.54.0 ./update.sh  # to a named release
 
   ```bash
   V=<latest>; B=https://github.com/k-k1/agent-fleet-dist/releases/download/v$V
-  curl -fsSLO "$B/agent-fleet-$V.tar.gz" && curl -fsSLO "$B/SHA256SUMS"
-  grep " agent-fleet-$V.tar.gz\$" SHA256SUMS | sha256sum -c -     # macOS: shasum -a 256 -c -
-  tar xzf "agent-fleet-$V.tar.gz" --strip-components=1 "agent-fleet-$V/update.sh"
+  curl -fsSLO "$B/agent-fleet-$V.tar.gz" && curl -fsSLO "$B/SHA256SUMS" \
+    && grep " agent-fleet-$V.tar.gz\$" SHA256SUMS | sha256sum -c - \
+    && tar xzf "agent-fleet-$V.tar.gz" --strip-components=1 "agent-fleet-$V/update.sh"
+  # macOS: shasum -a 256 -c - in place of sha256sum -c -
   ```
 - **`WS_IMAGE`** is rewritten only when it is the shipped workspace image of the version you are leaving (`<REGISTRY>/workspace:<old version>`). A custom `WS_IMAGE` is left alone, and `update.sh` says so: point it at the image your members should get, and pull or build it yourself
 - **When the bundle changed**, `update.sh` stops before the backup, prints the differences (what the release changed, not your own edits), and keeps the new bundle under `.update/`. Apply the changes to your files, then run `AF_VERSION=<v> ./update.sh --bundle-reviewed`. A file you have already brought to the new state, and a file the release left alone, are not a stop. If the installed release's bundle cannot be fetched, your own edits cannot be told apart from the release's changes: every difference is listed, and new `.env.example` keys are judged against the `.env.example` next to the script
 - It never stops a workspace. They stay on the old image until their members restart them ([Move workspaces onto the new image](#move-workspaces-onto-the-new-image))
 - If the stack was started with `-f docker-compose.yml -f docker-compose.macos.yml`, it recreates it with the same files (unless you set `COMPOSE_FILE` yourself), and stops before changing anything when one of those files is gone. It runs on the bash 3.2 a Mac ships, `backup.sh` included
+- The proxy is quiesced and brought back with the Control Plane, also when you started it with `--profile caddy`
+- A `.env` is read the way compose reads it: an indent, `export` and blanks around `=` are accepted. A quoted value that spans lines is refused
 - It stops before changing anything when the `DATA_DIR` in your shell differs from `.env`'s, or when the Control Plane's data is not mounted from `.env`'s `DATA_DIR`: `backup.sh` would archive a different directory from the live one
 - It edits `.env` line by line, so it refuses a `.env` with a quoted value that spans lines: set `VERSION` and `WS_IMAGE` by hand then
 - It only moves release installs. With `VERSION=dev` (built from source) it refuses; update the checkout and rebuild instead

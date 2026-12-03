@@ -79,11 +79,13 @@ if command -v curl >/dev/null 2>&1; then HTTP=curl
 elif command -v wget >/dev/null 2>&1; then HTTP=wget
 else die "neither curl nor wget is available"; fi
 
-# Value of KEY in a compose env file (default .env): the last assignment, with a quoted value
-# unquoted and an unquoted one cut at an inline " #" comment.
+# One syntax for reading, checking and rewriting .env: an optional indent, an optional
+# `export`, the key, optional blanks, `=`. Value of KEY in a compose env file (default .env):
+# the last assignment, with a quoted value unquoted and an unquoted one cut at an inline " #".
 envval() {
   local v
-  v="$(sed -n "s/^$1=//p" "${2:-.env}" | tail -n 1)"
+  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=//p" "${2:-.env}" | tail -n 1)"
+  v="${v#"${v%%[![:space:]]*}"}"
   case "$v" in
     \"*\"*) v="${v#\"}"; v="${v%%\"*}" ;;
     \'*\'*) v="${v#\'}"; v="${v%%\'*}" ;;
@@ -94,7 +96,7 @@ envval() {
 
 # The rewrite below is line based. A quoted value that spans lines can hold a line that looks
 # like VERSION=…; refuse such a .env now, before anything is touched, rather than edit it.
-if ! awk -v sq="'" '{ if (match($0, /^(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=/)) { v = substr($0, RLENGTH + 1); c = substr(v, 1, 1);
+if ! awk -v sq="'" '{ if (match($0, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=/)) { v = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", v); c = substr(v, 1, 1);
        t = substr(v, 2); if (c == "\"") gsub(/\\./, "", t)
        if ((c == "\"" || c == sq) && index(t, c) == 0) bad = 1 } } END { exit bad }' .env; then
   die ".env has a quoted value that spans lines. update.sh edits .env line by line and will not touch that file: set VERSION (and WS_IMAGE) by hand as in guide/operate/run/upgrade.md"
@@ -169,7 +171,8 @@ ver_gt() { # ver_gt <a> <b> : a is newer than b
 # records them on the container; reuse them unless the operator set COMPOSE_FILE themselves.
 CP_ID="$(docker compose ps -a -q cp 2>/dev/null | head -n 1 || true)"
 if [ -z "${COMPOSE_FILE:-}" ] && [ -n "$CP_ID" ]; then
-  cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null || true)"
+  cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null)" \
+    || die "cannot read which compose files the Control Plane container was started with (docker inspect failed). Recreating it blind could drop an overlay: try again, or set COMPOSE_FILE=<the files, colon separated> yourself"
   case "$cf" in
     *,*)
       missing=""; joined=""
@@ -184,16 +187,19 @@ fi
 # backup.sh archives the DATA_DIR in .env. Compose lets a DATA_DIR exported in the shell beat
 # it, so the CP can be running on one directory while the backup captures another one.
 ENV_DATA_DIR="$(envval DATA_DIR)"
-if [ -n "$ENV_DATA_DIR" ]; then
-  if [ -n "${DATA_DIR:-}" ] && [ "$DATA_DIR" != "$ENV_DATA_DIR" ]; then
-    die "DATA_DIR in your shell ($DATA_DIR) differs from .env ($ENV_DATA_DIR). backup.sh archives .env's, compose runs the shell's: unset it (or make them equal) and run update.sh again"
-  fi
-  if [ -n "$CP_ID" ]; then
-    mounts="$(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$CP_ID" 2>/dev/null || true)"
-    if [ -n "$mounts" ] && ! printf '%s\n' "$mounts" | grep -qxF "$ENV_DATA_DIR"; then
-      die "the Control Plane's data is not mounted from DATA_DIR=$ENV_DATA_DIR of .env, so backup.sh would archive a different directory from the live one. Settle which DATA_DIR is right before upgrading"
-    fi
-  fi
+[ -n "$ENV_DATA_DIR" ] || die "DATA_DIR is not set in .env, and backup.sh needs it"
+norm_dir() { local d="$1"; while [ "${#d}" -gt 1 ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done; printf '%s' "$d"; }
+if [ -n "${DATA_DIR:-}" ] && [ "$(norm_dir "$DATA_DIR")" != "$(norm_dir "$ENV_DATA_DIR")" ]; then
+  die "DATA_DIR in your shell ($DATA_DIR) differs from .env ($ENV_DATA_DIR). backup.sh archives .env's, compose runs the shell's: unset it (or make them equal) and run update.sh again"
+fi
+if [ -n "$CP_ID" ]; then
+  mounts="$(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$CP_ID" 2>/dev/null)" \
+    || die "cannot read the Control Plane's mounts (docker inspect failed), so the backup's DATA_DIR cannot be checked against the live one: nothing was changed"
+  found=0
+  while IFS= read -r m; do
+    if [ -n "$m" ] && [ "$(norm_dir "$m")" = "$(norm_dir "$ENV_DATA_DIR")" ]; then found=1; fi
+  done <<< "$mounts"
+  [ "$found" = 1 ] || die "the Control Plane's data is not mounted from DATA_DIR=$ENV_DATA_DIR of .env, so backup.sh would archive a different directory from the live one. Settle which DATA_DIR is right before upgrading"
 fi
 running_image() { docker compose ps cp --format '{{.Image}}' 2>/dev/null | head -n 1 || true; }
 
@@ -351,14 +357,21 @@ if [ -n "$REGISTRY_V" ] && [ "$WS_CUR" = "$REGISTRY_V/workspace:$CUR" ]; then
   WS_NEW="$REGISTRY_V/workspace:$NEW"
 fi
 
-# The services this deployment has: the quiesce must stop exactly those.
-# `--profile '*'` also lists a proxy that is only enabled by a profile (the macOS overlay's);
-# a failure to read the list is not the same as "no caddy" and stops here, before any change.
-SVC_LIST="$(docker compose --profile '*' config --services 2>/dev/null)" \
-  || SVC_LIST="$(docker compose config --services)" \
-  || die "cannot read the service list from docker compose config: nothing was changed"
-STOP_SVCS="cp"
-if printf '%s\n' "$SVC_LIST" | grep -qx caddy; then STOP_SVCS="cp caddy"; fi
+# The services to quiesce: the CP, and the proxy when one is running in this project. Asking
+# docker for the running container (rather than reading the compose file) also finds a proxy
+# that a profile enabled on the command line, which `up -d` without that profile would not
+# bring back; it is started again by name below.
+STOP_SVCS="cp"; PROXY_UP=0
+PROJECT=""
+if [ -n "$CP_ID" ]; then
+  PROJECT="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$CP_ID" 2>/dev/null)" \
+    || die "cannot read the compose project of the Control Plane container: nothing was changed"
+fi
+if [ -n "$PROJECT" ]; then
+  PROXY_ID="$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=caddy" 2>/dev/null)" \
+    || die "cannot list the project's running containers: nothing was changed"
+  if [ -n "$PROXY_ID" ]; then STOP_SVCS="cp caddy"; PROXY_UP=1; fi
+fi
 
 echo "==> plan"
 echo "    VERSION   $CUR -> $NEW"
@@ -390,7 +403,7 @@ fi
 # moved over .env in one rename: a failed write can neither leave .env cut short nor leave the
 # Control Plane stopped without its settings.
 set_env() { # set_env <in> <out> <KEY> <value> : replace every KEY= line; the value goes through the environment, not sed
-  AF_SET_VAL="$4" awk -v k="$3" 'index($0, k "=") == 1 { print k "=" ENVIRON["AF_SET_VAL"]; next } { print }' "$1" > "$2"
+  AF_SET_VAL="$4" awk -v k="$3" '{ if (match($0, "^[ \t]*(export[ \t]+)?" k "[ \t]*=")) print k "=" ENVIRON["AF_SET_VAL"]; else print }' "$1" > "$2"
 }
 set_env .env "$WORK/env.1" VERSION "$NEW" || die "could not prepare the new .env: nothing was changed"
 if [ -n "$WS_NEW" ]; then set_env "$WORK/env.1" "$WORK/env.2" WS_IMAGE "$WS_NEW" || die "could not prepare the new .env: nothing was changed"
@@ -413,7 +426,7 @@ if ! bash "$HERE/backup.sh" --no-stop | tee "$WORK/backup.out"; then
 fi
 ARCHIVE="$(sed -n 's/^==> done: [^ ]*  //p' "$WORK/backup.out" | tail -n 1)"
 
-mv "$ENV_CAND" .env || die "could not replace .env (the new one is $ENV_CAND): nothing else was changed"
+mv "$ENV_CAND" .env || die "could not replace .env: the old .env is kept and the candidate is discarded, nothing else was changed"
 ENV_CAND=""
 echo "==> .env: VERSION=$NEW${WS_NEW:+, WS_IMAGE=$WS_NEW}"
 QUIESCED=0
@@ -422,6 +435,11 @@ UP_CMD="${COMPOSE_FILE:+COMPOSE_FILE=$COMPOSE_FILE }docker compose up -d"
 echo "==> docker compose up -d"
 VERSION="$NEW" docker compose up -d \
   || die "docker compose up -d failed. .env already says $NEW; fix the cause and run '$UP_CMD'.${ARCHIVE:+ The backup taken before the upgrade: $ARCHIVE}"
+if [ "$PROXY_UP" = 1 ]; then
+  # Naming the service enables its profile, so a proxy that was started with --profile comes back.
+  VERSION="$NEW" docker compose up -d caddy \
+    || die "docker compose up -d caddy failed: the Control Plane is up but the proxy is not. Fix the cause and run '${COMPOSE_FILE:+COMPOSE_FILE=$COMPOSE_FILE }docker compose up -d caddy'"
+fi
 
 # --- 6. healthz, version, workspaces ------------------------------------------------------
 CP_ADDR="$(envval CP_ADDR)"; CP_ADDR="${CP_ADDR:-127.0.0.1:8099}"
