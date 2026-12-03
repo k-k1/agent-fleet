@@ -6,7 +6,7 @@ guide is [Build on ECS](../../../../guide/operate/aws-ecs/install.md#build-from-
 
 ```
 example/
-  env                 stack names and the runtime (all defaults; no secrets, no addresses)
+  env                 the network, data and platform stack names (defaults; no secrets)
   params/00-network   the four stacks every deployment has
   params/10-data
   params/20-platform
@@ -17,6 +17,7 @@ example/
 ```
 
 ```bash
+# from the repository root
 cp -r deploy/aws/ecs/example ~/af-first-build           # keep your copy outside the repository
 $EDITOR ~/af-first-build/params/30-ingress               # replace every <fill-in: ...>
 deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <tag>          # plan
@@ -31,4 +32,4 @@ deploy/aws/ecs/capture-env.sh --profile <p> --region <r>  # once it is up: recor
 - The three SSM secrets are not parameters and are not here: put them in SSM first
   ([Build on ECS](../../../../guide/operate/aws-ecs/install.md)); the preflight checks they exist.
 - Nothing in the repository is ever read as live state: the files are read only when
-  `--params-dir` names the directory they are in.
+  `--params-dir` names the directory they are in, and `--image-tag` is then required.

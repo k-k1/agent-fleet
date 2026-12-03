@@ -30,31 +30,32 @@ AWS の ECS に Agent Fleet を構築し、Control Plane を起動して、IdP �
 
 | ファイル | 中身 |
 |---|---|
-| `env` | スタック名、ランタイム（`AF_WS_RUNTIME`）、データを残すか（`AF_PERSISTENCE`）。すべて既定値です |
+| `env` | ネットワーク・データ・プラットフォームのスタック名。すべて既定値です。ingress のスタックは `--stack` で名前を付けます |
 | `params/00-network`・`10-data`・`20-platform` | よく変えるパラメータだけです。残りはテンプレートの既定値になります |
 | `params/30-ingress` | Console の名前とゾーン、サインインを許す人、IdP。`<fill-in: …>` はここにあります |
-| `optional/40-ec2-pool`・`50-tts`・`60-engines` | 使う層のファイルを `params/` に写します。ファイルがあることが依頼になります。プールを使うときは、`params/30-ingress` に `WsRuntime=ecs-ec2`、`env` に `AF_WS_RUNTIME=ecs-ec2` も書きます |
+| `optional/40-ec2-pool`・`50-tts`・`60-engines` | 使う層のファイルを `params/` に写します。ファイルがあることが依頼になります。プールを使うときは、`params/30-ingress` に `WsRuntime=ecs-ec2` も書きます |
 
 1. [サービスにリンクされたロール](#はじめる前にアカウントごとに-1-回)を作り、[シークレットを SSM に入れ](#1-control-plane-のシークレットを-ssm-に入れる)ます（事前確認がそれらの有無を調べます）。`crane` も入れておきます。IdP にはリダイレクト URI を登録します（[手順 2](#2-idp-にリダイレクト-uri-を登録する)）
-2. ディレクトリをリポジトリの外へ写して埋めます。あなたのゾーンやアドレスが入るので、写しはリポジトリの外に置きます
+2. リポジトリのルートで、ディレクトリをリポジトリの外へ写して埋めます。あなたのゾーンやアドレスが入るので、写しはリポジトリの外に置きます
 
    ```bash
    cp -r deploy/aws/ecs/example ~/af-first-build
    $EDITOR ~/af-first-build/params/30-ingress
    ```
 
-3. 計画を読んでから構築します
+3. 計画を読んでから構築します（これもリポジトリのルートで実行します）
 
    ```bash
    deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v>
    deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v> --yes
    ```
 
-4. [動いたことを確かめ](#4-動いたことを確かめる)たら、撤去と再構築で使えるように、構築した内容を記録します。`deploy/aws/ecs/capture-env.sh --profile <p> --region <r>`
+4. [動いたことを確かめ](#4-動いたことを確かめる)たら、撤去と再構築で使えるように、構築した内容を記録します。`deploy/aws/ecs/capture-env.sh --profile <p> --region <r>`（ingress のスタックに名前を付けたなら、同じ `--stack <name>` を付けます）
 
 - `--image-tag` は必須です。初めての構築には記録したタグがありません。イメージを公開しているリリースのバージョンと同じ値です
 - このツールはディレクトリを読むだけで、何も書き込みません。あとで `--params-dir` なしに実行した `standup.sh` は、`capture-env.sh` が保存したものを読みます
-- `env` のスタック名と、パラメータの `NetworkStackName`・`PlatformStackName`・`DataStackName` は一致させます。スタックの名前を変えて食い違うと、`standup.sh` が止まります
+- ネットワーク・データ・プラットフォームのスタック名を変えるときは、`env` だけを変えます。`standup.sh` が、それらを取り込むスタックへ名前を渡します。ingress のスタックは `--stack` で名前を付けます
+- `Persistence` は `params/10-data` のパラメータです。最初の構築の前にそこで決めます
 - 書かなかったパラメータは、テンプレートの既定値になります。パラメータはすべて [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) と各機能のページにあります
 
 ## はじめる前に（アカウントごとに 1 回）

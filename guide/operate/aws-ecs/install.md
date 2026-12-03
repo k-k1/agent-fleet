@@ -30,31 +30,32 @@ Run the commands from `deploy/aws/ecs/` in the repository. `standup.sh` builds i
 
 | File | Holds |
 |---|---|
-| `env` | The stack names, the runtime (`AF_WS_RUNTIME`) and whether data is kept (`AF_PERSISTENCE`). All defaults |
+| `env` | The network, data and platform stack names. All defaults. The ingress stack is named with `--stack` |
 | `params/00-network`, `10-data`, `20-platform` | The parameters people change. The rest take the template's default |
 | `params/30-ingress` | The Console's name and zone, who may sign in, the IdP. The `<fill-in: …>` lines are here |
-| `optional/40-ec2-pool`, `50-tts`, `60-engines` | Copy one into `params/` to build that layer. Its presence is the request. For the pool also set `WsRuntime=ecs-ec2` in `params/30-ingress` and `AF_WS_RUNTIME=ecs-ec2` in `env` |
+| `optional/40-ec2-pool`, `50-tts`, `60-engines` | Copy one into `params/` to build that layer. Its presence is the request. For the pool also set `WsRuntime=ecs-ec2` in `params/30-ingress` |
 
 1. Do [the service-linked roles](#before-you-start-once-per-account) and [put the secrets in SSM](#1-put-the-control-planes-secrets-in-ssm) (the preflight checks that they exist), and have `crane` installed. Register the redirect URI with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp))
-2. Copy the directory out of the repository and fill it in. Keep your copy outside the repository, as it holds your zone and addresses
+2. From the repository root, copy the directory out of the repository and fill it in. Keep your copy outside the repository, as it holds your zone and addresses
 
    ```bash
    cp -r deploy/aws/ecs/example ~/af-first-build
    $EDITOR ~/af-first-build/params/30-ingress
    ```
 
-3. Read the plan, then build
+3. Read the plan, then build (also from the repository root)
 
    ```bash
    deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v>
    deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v> --yes
    ```
 
-4. [Check that it works](#4-check-that-it-works), then record what was built so that teardown and rebuild have it: `deploy/aws/ecs/capture-env.sh --profile <p> --region <r>`
+4. [Check that it works](#4-check-that-it-works), then record what was built so that teardown and rebuild have it: `deploy/aws/ecs/capture-env.sh --profile <p> --region <r>` (add the same `--stack <name>` if you named the ingress stack)
 
 - `--image-tag` is required: a first build has no recorded tag. It is the same release version the images are published under
 - The tool reads the directory and writes nothing into it. A later `standup.sh` without `--params-dir` reads what `capture-env.sh` saved
-- The stack names in `env` and the `NetworkStackName`, `PlatformStackName` and `DataStackName` parameters must agree. Rename a stack and `standup.sh` stops when they do not
+- To rename the network, data or platform stack, change its name in `env` only: `standup.sh` passes the names on to the stacks that import from them. Name the ingress stack with `--stack`
+- `Persistence` is a parameter of `params/10-data`; decide it there before the first build
 - A parameter you leave out takes the template's default. Every parameter is in [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) and the pages for each option
 
 ## Before you start (once per account)
