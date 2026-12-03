@@ -808,7 +808,9 @@ func (m *meterStore) persistLocked(d *meterDay) bool { return m.saveLocked(d, sa
 func (m *meterStore) persistDurableLocked(d *meterDay) bool { return m.saveLocked(d, saveSynced) }
 
 // persistEntryLocked writes d, which holds this run's entry, synced: the entry lets calls through
-// (enteredLocked) only once a host reset cannot take it back.
+// (enteredLocked) only once a host reset cannot take it back. On a file system that cannot sync a
+// directory at all, the rename is taken as written (saveEntry), as before the sync, so calls are not
+// refused there; a limited definition's reservation stays strict.
 func (m *meterStore) persistEntryLocked(d *meterDay) bool { return m.saveLocked(d, saveEntry) }
 
 func (m *meterStore) saveLocked(d *meterDay, mode saveMode) bool {

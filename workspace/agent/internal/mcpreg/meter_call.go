@@ -2,9 +2,7 @@ package mcpreg
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
@@ -21,8 +19,6 @@ import (
 // connection's buffer, before its last flush, and nothing tells when the bytes reached the wire.
 // So a tool call is settled as sent only on an answer, released only when no connection was had,
 // and assumed sent on any other end. Both errors lean the same way: a call is never counted low.
-// The deadline also bounds the last flush of an HTTP/1 request: a write still under way on its
-// connection at the deadline is cut (flushBound).
 
 // The first attempt's progress, decided once: handed to the connection and expired exclude each
 // other, so the deadline never cuts a request the transport has taken in full.
@@ -51,7 +47,6 @@ type meterCall struct {
 	gotConn atomic.Bool
 	write   atomic.Int32
 	counted sync.Once
-	flush   flushBound
 
 	// What the detail log needs (meter_log.go). The relay's handler goroutine sets these (done
 	// runs on it, inside relayExchange); the row is made apart from it (finish).
@@ -193,110 +188,7 @@ func (c *meterCall) refusal(a meterAdmission) *relayProblem {
 	return &relayProblem{status: http.StatusOK, id: c.id, result: errorResult(limitText(c.name, a))}
 }
 
-func (c *meterCall) deadlineHit() bool {
-	return c != nil && (c.write.Load() == writeExpired || c.flush.cut.Load())
-}
-
-// flushBound bounds the last flush of an HTTP/1 request, which the transport makes after
-// WroteRequest. At the deadline, a write still under way on the attempt's connection as dialed
-// (meterConn) is that flush hanging: the connection is closed, which ends the write, and the call
-// is assumed sent. A write that ended before leaves nothing to do, so an answer that comes later is
-// never touched, and nothing is set on a connection the transport may give to another request.
-// An HTTP/2 connection is shared by other requests' streams and flushes before WroteRequest: it is
-// left alone.
-type flushBound struct {
-	mu      sync.Mutex
-	conn    *meterConn // the attempt's HTTP/1 connection as dialed; nil before one, on HTTP/2, or undialed by meteredDial
-	expired bool       // the deadline passed after the request was handed over
-	over    bool       // the attempt ended: the connection may serve another request
-	cut     atomic.Bool
-}
-
-// got notes the connection the transport took. One taken after the deadline is a retry of a
-// request whose flush was cut: it is closed before the transport can write to it, and the call
-// cancelled. Cancelling alone would not do, since the transport may hand the request to the
-// connection's writer before it looks at the context.
-func (b *flushBound) got(conn net.Conn, cancel context.CancelFunc) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	raw := rawMeterConn(conn)
-	h2 := isHTTP2(conn)
-	if !b.expired {
-		if !h2 {
-			b.conn = raw
-		}
-		return
-	}
-	b.cut.Store(true)
-	if raw != nil && !h2 {
-		_ = raw.Close()
-	}
-	cancel()
-}
-
-// expire runs at the deadline once the request was handed over: a write still under way is the
-// last flush hanging, and is cut.
-func (b *flushBound) expire(cancel context.CancelFunc) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.expired = true
-	if !b.over && b.conn != nil && b.conn.writing.Load() > 0 {
-		b.cut.Store(true)
-		_ = b.conn.Close()
-		cancel()
-	}
-}
-
-// end notes that the attempt ended, so a deadline that fires meanwhile leaves its connection alone.
-func (b *flushBound) end() {
-	b.mu.Lock()
-	b.over = true
-	b.mu.Unlock()
-}
-
-// meterConn is a dialed connection whose writes the meter can see (flushBound).
-type meterConn struct {
-	net.Conn
-	writing atomic.Int32
-}
-
-func (c *meterConn) Write(b []byte) (int, error) {
-	c.writing.Add(1)
-	defer c.writing.Add(-1)
-	return c.Conn.Write(b)
-}
-
-// meteredDial wraps dial so every connection it makes is a meterConn.
-func meteredDial(dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
-	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := dial(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		return &meterConn{Conn: conn}, nil
-	}
-}
-
-// rawMeterConn is the meterConn under conn: conn itself, or under TLS, a TLS proxy's included.
-func rawMeterConn(conn net.Conn) *meterConn {
-	for range 4 {
-		switch c := conn.(type) {
-		case *meterConn:
-			return c
-		case interface{ NetConn() net.Conn }:
-			conn = c.NetConn()
-		default:
-			return nil
-		}
-	}
-	return nil
-}
-
-// isHTTP2 reports whether conn negotiated HTTP/2 (ALPN "h2").
-func isHTTP2(conn net.Conn) bool {
-	tc, ok := conn.(interface{ ConnectionState() tls.ConnectionState })
-	return ok && tc.ConnectionState().NegotiatedProtocol == "h2"
-}
+func (c *meterCall) deadlineHit() bool { return c != nil && c.write.Load() == writeExpired }
 
 var (
 	relayStopping = &relayProblem{status: http.StatusServiceUnavailable, msg: "the relay is stopping; try again"}
@@ -359,14 +251,8 @@ func (c *meterCall) firstAttempt(ctx context.Context) (context.Context, func(*ht
 	timer := time.AfterFunc(left, func() {
 		if c.write.CompareAndSwap(writePending, writeExpired) {
 			cancel()
-		} else if c.write.Load() == writeHanded {
-			c.flush.expire(cancel)
 		}
 	})
-	trace.GotConn = func(i httptrace.GotConnInfo) {
-		c.gotConn.Store(true)
-		c.flush.got(i.Conn, cancel)
-	}
 	// A write that failed is not handed over: the transport may still send the request on a new
 	// connection, under the same deadline.
 	trace.WroteRequest = func(i httptrace.WroteRequestInfo) {
@@ -377,7 +263,6 @@ func (c *meterCall) firstAttempt(ctx context.Context) (context.Context, func(*ht
 	c.resv = resv
 	done := func(_ *http.Response, err error) {
 		timer.Stop()
-		c.flush.end()
 		c.write.CompareAndSwap(writePending, writeFinished)
 		switch {
 		case err == nil:

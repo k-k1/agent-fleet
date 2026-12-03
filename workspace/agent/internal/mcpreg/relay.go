@@ -694,12 +694,6 @@ func relayDropRequestHeader(name string) bool {
 func relayTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DisableCompression = true
-	// The call counter watches the connection's writes to bound a request's last flush.
-	dial := t.DialContext
-	if dial == nil {
-		dial = (&net.Dialer{}).DialContext
-	}
-	t.DialContext = meteredDial(dial)
 	return t
 }
 
