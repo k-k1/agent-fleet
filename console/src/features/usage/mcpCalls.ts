@@ -112,19 +112,29 @@ export function memberTotals(member: McpCallMember, days: string[]) {
   return t;
 }
 
-/** The range a view shows, `n` dates ending today. Metering dates run in the deployment's metering
- * zone, up to a day ahead of UTC, so the query reaches one day past UTC's today and the shown range
- * ends at the later of UTC's today and the newest date the answer holds. */
+/** The dates a view asks for. Metering dates are in the deployment's metering zone, which the
+ * Console does not know: they run from a day behind UTC's date to a day ahead of it. So the query
+ * reaches from `n` days before UTC's today to the day after it, and shownDays picks the `n` dates
+ * to draw from what came back. */
 export function queryRange(n: number, now = new Date()): { from: string; to: string } {
   const today = now.toISOString().slice(0, 10);
-  return { from: shiftDay(today, -(n - 1)), to: shiftDay(today, 1) };
+  return { from: shiftDay(today, -n), to: shiftDay(today, 1) };
 }
 
+/** The `n` dates drawn, newest first: ending at the newest date collected, but never before the
+ * day before UTC's today (the earliest the metering zone's today can be), so a member who has not
+ * been collected lately still shows recent days as not collected. */
 export function shownDays(n: number, resp: McpCallsResponse | null, now = new Date()): string[] {
-  const today = now.toISOString().slice(0, 10);
-  let to = today;
+  let to = shiftDay(now.toISOString().slice(0, 10), -1);
   for (const m of resp?.members ?? []) for (const d of m.days) if (d.day > to) to = d.day;
   return daysDesc(shiftDay(to, -(n - 1)), to);
+}
+
+/** Whether the member has any date collected among `days`: one who has none is not listed, the
+ * query reaching a day past each end of what is drawn. */
+export function collectedIn(member: McpCallMember, days: string[]): boolean {
+  const inRange = new Set(days);
+  return member.days.some((d) => inRange.has(d.day));
 }
 
 /** The name a definition is shown by; a definition deleted since its counts were collected keeps

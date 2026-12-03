@@ -8,7 +8,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../core/api/client.ts";
 import { useT } from "../../lib/i18n/index.ts";
-import { memberRows, memberTotals, queryRange, serverLabel, shownDays } from "./mcpCalls.ts";
+import { collectedIn, memberRows, memberTotals, queryRange, serverLabel, shownDays } from "./mcpCalls.ts";
 import type { McpCallMember, McpCallsResponse, McpCallServer } from "./mcpCalls.ts";
 import "./uptime.css";
 
@@ -52,20 +52,15 @@ export function McpCallsView({ endpoint, roll }: { endpoint: string; roll?: bool
   }, [endpoint, n]);
 
   const days = shownDays(n, resp);
+  const members = (resp?.members ?? []).filter((m) => collectedIn(m, days));
   let body;
   if (failed) body = <p className="form-err">{tr("usage.mcp_calls.load_error")}</p>;
   else if (resp === null) body = <p className="muted">{tr("common.loading")}</p>;
+  else if (members.length === 0) body = <p className="muted">{tr(roll ? "usage.mcp_calls.empty_tenant" : "usage.mcp_calls.empty_me")}</p>;
   else if (roll) {
-    body =
-      resp.members.length === 0 ? (
-        <p className="muted">{tr("usage.mcp_calls.empty_tenant")}</p>
-      ) : (
-        resp.members.map((m) => <MemberBlock key={m.membership_id} member={m} servers={resp.servers} days={days} open={resp.members.length === 1} />)
-      );
-  } else if (resp.members.length === 0) {
-    body = <p className="muted">{tr("usage.mcp_calls.empty_me")}</p>;
+    body = members.map((m) => <MemberBlock key={m.membership_id} member={m} servers={resp.servers} days={days} open={members.length === 1} />);
   } else {
-    body = <DayTable member={resp.members[0]} servers={resp.servers} days={days} />;
+    body = <DayTable member={members[0]} servers={resp.servers} days={days} />;
   }
 
   return (

@@ -39,7 +39,8 @@ type MCPCallStore interface {
 	MCPCallCursor(ctx context.Context, membershipID string) (since, run string, err error)
 	// FoldMCPCalls merges one pull into the stored totals (each day, and each day x server, at
 	// most once) and moves the cursor from (fromSince,
-	// fromRun), what the pull started from, to (since, run), in one transaction. Counts and the
+	// fromRun), what the pull started from, to (since, run), in one transaction. With from equal
+	// to the new cursor it only merges the totals. Counts and the
 	// collection time keep the higher of the stored and the received value, and closed and
 	// partial stay true once set, so a repeated or out-of-order pull changes nothing. A cursor
 	// another pull moved meanwhile is left where it is; the totals are merged all the same.
@@ -114,12 +115,15 @@ func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, d
 		}
 	}
 	// The cursor only moves from where this pull read it: a slower pull that read it earlier
-	// cannot put it back.
-	if fromSince == "" && fromRun == "" {
+	// cannot put it back. A fold that leaves it where it was writes nothing, so a first pull that
+	// stores its totals before moving the cursor still finds no row to move from.
+	switch {
+	case fromSince == since && fromRun == run:
+	case fromSince == "" && fromRun == "":
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO mcp_call_cursor(membership_id, since, agent_run) VALUES(?,?,?) ON CONFLICT(membership_id) DO NOTHING`,
 			membershipID, since, run)
-	} else {
+	default:
 		_, err = tx.ExecContext(ctx,
 			`UPDATE mcp_call_cursor SET since=?, agent_run=? WHERE membership_id=? AND since=? AND agent_run=?`,
 			since, run, membershipID, fromSince, fromRun)

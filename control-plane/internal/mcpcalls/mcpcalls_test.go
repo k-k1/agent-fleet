@@ -103,3 +103,61 @@ func TestIsGoogle(t *testing.T) {
 		}
 	}
 }
+
+// pullStore holds one membership's cursor and stored counts, and answers ListMCPCalls by range.
+type pullStore struct {
+	since, run string
+	stored     []store.MCPCallCount
+}
+
+func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, error) {
+	return p.since, p.run, nil
+}
+func (p *pullStore) ListMCPServers(context.Context, string) ([]store.MCPServerRow, error) {
+	return []store.MCPServerRow{{ID: "a"}}, nil
+}
+func (p *pullStore) ListMCPCalls(_ context.Context, _, _, from, to string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
+	var out []store.MCPCallCount
+	for _, c := range p.stored {
+		if c.Day >= from && c.Day <= to {
+			out = append(out, c)
+		}
+	}
+	return nil, out, nil
+}
+func (p *pullStore) FoldMCPCalls(_ context.Context, _, _ string, _ []store.MCPCallDay, _ []store.MCPCallCount, fromSince, fromRun, since, run string) error {
+	if p.since == fromSince && p.run == fromRun {
+		p.since, p.run = since, run
+	}
+	return nil
+}
+
+// On a pull of the same run, the Agent reports from its cursor but never before its own window,
+// so a stored date between an old cursor and the window's start is not the Agent's to judge.
+func TestPullComparesOnlyWhatTheAgentReported(t *testing.T) {
+	day := func(n int) string { return time.Now().UTC().AddDate(0, 0, -n).Format(dayFmt) }
+	var got []Collected
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			var c Collected
+			_ = json.NewDecoder(r.Body).Decode(&c)
+			got = append(got, c)
+			return
+		}
+		_, _ = w.Write([]byte(`{"run":"r1","open":"` + day(0) + `","cursor":"` + day(0) + `","days":[]}`))
+	}))
+	defer agent.Close()
+	st := &pullStore{since: day(200), run: "r1", stored: []store.MCPCallCount{
+		{Day: day(150), ServerID: "a", Sent: 5}, // after the old cursor, before the window: skipped
+		{Day: day(10), ServerID: "a", Sent: 4},  // in the window, not reported: zero there
+	}}
+	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || len(got[0].Days) != 1 || got[0].Days[0].Date != day(10) {
+		t.Fatalf("handed back %+v", got)
+	}
+	if st.since != day(0) {
+		t.Fatalf("the cursor moves once the hand-back is taken: %q", st.since)
+	}
+}

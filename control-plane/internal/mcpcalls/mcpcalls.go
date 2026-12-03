@@ -287,30 +287,37 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 			counts = append(counts, store.MCPCallCount{Day: d.Date, ServerID: c.ID, Sent: c.Sent, Assumed: c.Assumed, Limited: c.Limited, Partial: c.Partial})
 		}
 	}
-	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, rep.Cursor, rep.Run); err != nil {
-		return err
-	}
-	// The range the report covers: from the cursor it was asked for, or the Agent's whole window
-	// when it answered for another run (or the first pull). An owed date it reported before that
-	// range is read too.
+	// The range the report covers, as the Agent chose it: from the cursor on a pull of the run
+	// that gave it, but never before the Agent's window, which it reports from otherwise. An owed
+	// date it reported before that range is compared too.
 	from := dateAdd(rep.Open, -agentWindowDays)
 	if since != "" && run == rep.Run {
-		from = since
+		from = max(from, since)
 	}
 	lo := from
 	for _, d := range rep.Days {
 		lo = min(lo, d.Date)
 	}
+	// Read before the fold: a stored total is above the report exactly when it was above it
+	// before the report was folded in.
 	_, stored, err := st.ListMCPCalls(ctx, tenantID, membershipID, lo, rep.Open)
 	if err != nil {
 		return err
 	}
-	if c := collectedAbove(rep, from, stored); len(c.Days) > 0 {
-		if err := a.SendCollected(ctx, c); err != nil {
-			return fmt.Errorf("agent /workspace/mcp-calls/collected: %w", err)
-		}
+	c := collectedAbove(rep, from, stored)
+	if len(c.Days) == 0 {
+		return st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, rep.Cursor, rep.Run)
 	}
-	return nil
+	// Something to hand back: the totals are stored now, but the cursor moves only once the Agent
+	// took them. A failed hand-back leaves the next pull asking from the same place, so the
+	// dates before the new cursor are compared and sent again rather than never.
+	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, since, run); err != nil {
+		return err
+	}
+	if err := a.SendCollected(ctx, c); err != nil {
+		return fmt.Errorf("agent /workspace/mcp-calls/collected: %w", err)
+	}
+	return st.FoldMCPCalls(ctx, membershipID, tenantID, nil, nil, since, run, rep.Cursor, rep.Run)
 }
 
 // collectedAbove is what the CP stored above rep: each stored date x definition whose sent count

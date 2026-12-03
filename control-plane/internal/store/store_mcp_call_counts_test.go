@@ -84,9 +84,20 @@ func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// A fold that keeps the cursor where it was stores the totals and writes no cursor, so
+			// the move after it still starts from "never pulled".
 			if err := st.FoldMCPCalls(ctx, mem2.ID, tn.ID, []MCPCallDay{{Day: "2027-01-10"}},
-				[]MCPCallCount{{Day: "2027-01-10", ServerID: "gmail", Sent: 9}}, "", "", "2027-01-10", "x"); err != nil {
+				[]MCPCallCount{{Day: "2027-01-10", ServerID: "gmail", Sent: 9}}, "", "", "", ""); err != nil {
 				t.Fatal(err)
+			}
+			if since, run, _ := st.MCPCallCursor(ctx, mem2.ID); since != "" || run != "" {
+				t.Fatalf("a totals-only fold moved the cursor: %q %q", since, run)
+			}
+			if err := st.FoldMCPCalls(ctx, mem2.ID, tn.ID, nil, nil, "", "", "2027-01-10", "x"); err != nil {
+				t.Fatal(err)
+			}
+			if since, run, _ := st.MCPCallCursor(ctx, mem2.ID); since != "2027-01-10" || run != "x" {
+				t.Fatalf("the cursor after a totals-only fold: %q %q", since, run)
 			}
 			if days, counts, _ := st.ListMCPCalls(ctx, tn.ID, mem.ID, "2027-01-01", "2027-01-31"); len(days) != 1 || days[0].MembershipID != mem.ID ||
 				len(counts) != 1 || counts[0].Sent != 5 {

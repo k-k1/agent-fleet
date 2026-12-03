@@ -97,7 +97,8 @@ describe("MyMcpCallsView", () => {
     await act(async () => {});
     const q = new URLSearchParams(String(api.mock.calls.at(-1)![0]).split("?")[1]);
     const span = (Date.parse(q.get("to")!) - Date.parse(q.get("from")!)) / 86_400_000;
-    expect(span).toBe(90);
+    // 90 days drawn, the query a day past each end of them
+    expect(span).toBe(91);
   });
 });
 
@@ -109,7 +110,12 @@ describe("TenantMcpCallsView", () => {
           { id: "gmail", name: "gmail", label: "Gmail", google: true },
           { id: "jira", name: "jira" },
         ],
-        [member(), member({ membership_id: "m2", user_key: "v-acme", email: "v@acme.example", days: [] })],
+        [
+          member(),
+          // collected only on a date the query reaches but the range drawn does not: not listed
+          member({ membership_id: "m2", user_key: "v-acme", email: "v@acme.example", days: [{ day: daysAgo(31), closed: true, partial: false, collected_at: "", counts: [] }] }),
+          member({ membership_id: "m3", user_key: "u-acme", email: "u@acme.example", days: [{ day: daysAgo(3), closed: true, partial: false, collected_at: "", counts: [] }] }),
+        ],
       ),
     );
     const h = await mount(<TenantMcpCallsView slug="sa les" />);
@@ -118,7 +124,9 @@ describe("TenantMcpCallsView", () => {
     expect(blocks).toHaveLength(2);
     expect(blocks[0].querySelector("summary")!.textContent).toContain("w@acme.example");
     expect(blocks[0].querySelector("summary")!.textContent).toContain("7 sent (2 assumed) · 0 refused by the limit · 1 partial days · 28 days not collected");
-    expect(blocks[1].querySelector("summary")!.textContent).toContain("30 days not collected");
+    expect(blocks[1].querySelector("summary")!.textContent).toContain("u@acme.example");
+    expect(blocks[1].querySelector("summary")!.textContent).toContain("0 sent (0 assumed) · 0 refused by the limit · 0 partial days · 29 days not collected");
+    expect(h.textContent).not.toContain("v@acme.example");
     const note = h.querySelector("[data-testid=mcp-calls-google]")!;
     expect(note.textContent).toContain("Google bills successful requests");
     expect([...note.querySelectorAll("a")].map((a) => a.getAttribute("href"))).toEqual([GOOGLE_COST_ESTIMATOR, GOOGLE_BILLING_USAGE]);
