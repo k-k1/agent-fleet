@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestParseAndIsNewer(t *testing.T) {
@@ -49,6 +50,8 @@ func TestVersionFromLocation(t *testing.T) {
 		"", "https://github.com/k-k1/agent-fleet-dist/releases",
 		"https://github.com/k-k1/agent-fleet-dist/releases/tag/nightly",
 		"https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.55",
+		"https://github.com/k-k1/agent-fleet-dist/releases/tag/0.55.0",      // no v: the link would be rebuilt with one
+		"https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.55.0-rc1", // latest never names a prerelease
 	} {
 		if got, err := VersionFromLocation(loc); err == nil {
 			t.Errorf("%q = %q, want an error", loc, got)
@@ -178,8 +181,67 @@ func TestRepoFollowsAFDistRepoOnlyWhenWellFormed(t *testing.T) {
 	if got := Repo(); got != "acme/agent-fleet-mirror" {
 		t.Errorf("override = %q", got)
 	}
+	for _, bad := range []string{"../evil", "acme/..", "./x"} {
+		t.Setenv("AF_DIST_REPO", bad)
+		if got := Repo(); got != DefaultRepo {
+			t.Errorf("dot segment %q accepted: %q", bad, got)
+		}
+	}
 	t.Setenv("AF_DIST_REPO", "acme/x/../../y?z")
 	if got := Repo(); got != DefaultRepo {
 		t.Errorf("a malformed value must fall back to the default, got %q", got)
+	}
+}
+
+// A relative Location is valid HTTP and must still be read.
+func TestRelativeLocationIsResolved(t *testing.T) {
+	t.Parallel()
+	f := newFakeDist(t, "tag/v0.55.0")
+	// Relative to /k-k1/agent-fleet-dist/releases/latest this is .../releases/tag/v0.55.0.
+	if got := f.cache().Snapshot(); got != "0.55.0" {
+		t.Fatalf("snapshot = %q, want 0.55.0", got)
+	}
+}
+
+// The first read must answer at once while GitHub is still thinking, and concurrent reads
+// must share one lookup: with the production goroutine Spawn, not the inline one.
+func TestSnapshotNeverWaitsOnGitHubAndSharesOneLookup(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	var hits atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		<-release
+		w.Header().Set("Location", "/k-k1/agent-fleet-dist/releases/tag/v0.55.0")
+		w.WriteHeader(http.StatusFound)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, DefaultRepo) // Spawn is the real goroutine
+	done := make(chan string)
+	go func() {
+		var last string
+		for i := 0; i < 10; i++ {
+			last = c.Snapshot()
+		}
+		done <- last
+	}()
+	select {
+	case got := <-done:
+		if got != "" {
+			t.Fatalf("snapshot = %q before GitHub answered", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Snapshot waited on GitHub")
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for c.Snapshot() == "" {
+		if time.Now().After(deadline) {
+			t.Fatal("the background lookup never landed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if hits.Load() != 1 {
+		t.Errorf("lookups = %d, want 1 shared by every concurrent read", hits.Load())
 	}
 }

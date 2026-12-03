@@ -181,3 +181,36 @@ func TestReleaseNoticePutIsAudited(t *testing.T) {
 	}
 	t.Errorf("no release_notice.set audit row among %+v", rows)
 }
+
+// The routes as buildMux registers them, not as the fixture above re-registers them: a
+// member and a tenant admin are refused on both verbs, and nothing is looked up for them.
+func TestReleaseNoticeRegisteredRoutesAreSuperAdminOnly(t *testing.T) {
+	st, mgr, _, _, _ := networkFixture(t)
+	ctx := context.Background()
+	if _, err := st.UpsertIdentity(ctx, "root@acme.co.jp", "root-acme-co-jp", "super_admin"); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	registerReleaseNoticeRoutes(mux, config{mgr: mgr})
+	call := func(method, email, body string) int {
+		r := httptest.NewRequest(method, "/api/admin/release-notice", strings.NewReader(body))
+		r.Header.Set("X-Forwarded-Email", email)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	for _, email := range []string{"yamada@acme.co.jp", "boss@acme.co.jp"} {
+		if code := call("GET", email, ""); code != http.StatusForbidden {
+			t.Errorf("GET by %s = %d, want 403", email, code)
+		}
+		if code := call("PUT", email, `{"enabled":false}`); code != http.StatusForbidden {
+			t.Errorf("PUT by %s = %d, want 403", email, code)
+		}
+	}
+	if v, _ := st.GetSetting(ctx, releaseNoticeSettingKey); v != "" {
+		t.Fatalf("a refused caller stored %q", v)
+	}
+	if code := call("PUT", "root@acme.co.jp", `{"enabled":false}`); code != http.StatusOK {
+		t.Fatalf("PUT by the super admin = %d - the refusals above prove nothing", code)
+	}
+}

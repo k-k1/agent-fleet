@@ -120,4 +120,39 @@ describe("ReleaseNoticeAdminView", () => {
     expect(box().disabled).toBe(true);
     expect(links()).toHaveLength(0);
   });
+
+  it("does not let a slow refresh put the old switch back over a successful change", async () => {
+    let releaseSlow: (v: unknown) => void = () => {};
+    api
+      .mockResolvedValueOnce(status()) // the first load
+      .mockReturnValueOnce(new Promise((r) => (releaseSlow = r))); // a refresh that is slow to answer
+    apiJSON.mockResolvedValue(status({ enabled: false, latest: "", url: "" }));
+    await mount();
+    await act(async () => {
+      host!.querySelector<HTMLButtonElement>("button.ghost")!.click(); // refresh: the slow read starts
+    });
+    await act(async () => {
+      box().click(); // the user turns it off and the PUT succeeds
+    });
+    expect(box().checked).toBe(false);
+    await act(async () => {
+      releaseSlow(status()); // the old "on" arrives late
+    });
+    expect(box().checked).toBe(false);
+    expect(links()).toHaveLength(0);
+  });
+
+  it("reads the state again when a PUT is refused, instead of keeping the switch as it was", async () => {
+    api.mockResolvedValueOnce(status()).mockResolvedValue(status({ enabled: false, latest: "", url: "" }));
+    apiJSON.mockResolvedValue({ error: { code: "internal", message: "internal error" } });
+    await mount();
+    await act(async () => {
+      box().click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(box().checked).toBe(false);
+  });
 });

@@ -5,7 +5,7 @@
 // which upgrade path this deployment takes, and whether the lookup is on. The Console never
 // compares versions itself. On native the answer carries no target and nothing is drawn but
 // the explanation — the launcher's own flow covers it.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { errText } from "../../../core/api/client.ts";
 import { isOk } from "../api.ts";
 import { getReleaseNotice, putReleaseNotice } from "./adminApi.ts";
@@ -61,11 +61,16 @@ export function ReleaseNoticeAdminView() {
   const [data, setData] = useState<ReleaseNoticeStatus | null>(null);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  // Bumped by every read and every write. A read that began before a later one finished is
+  // dropped, so a slow refresh cannot put an old switch back over a change that succeeded.
+  const gen = useRef(0);
 
   // Resolves true only when the server's current state was read and is now on screen.
   const load = useCallback(async (): Promise<boolean> => {
+    const mine = ++gen.current;
     try {
       const d = await getReleaseNotice();
+      if (mine !== gen.current) return false;
       if (!isOk(d)) {
         if (d) setErr(errText(d.error));
         else {
@@ -78,7 +83,7 @@ export function ReleaseNoticeAdminView() {
       setData(d);
       return true;
     } catch {
-      setErr(tr("admin.load_error"));
+      if (mine === gen.current) setErr(tr("admin.load_error"));
       return false;
     }
   }, [tr]);
@@ -88,11 +93,17 @@ export function ReleaseNoticeAdminView() {
 
   const toggle = async (enabled: boolean) => {
     setBusy(true);
+    const mine = ++gen.current;
     try {
       const d = await putReleaseNotice(enabled);
+      if (mine !== gen.current) return;
       if (!isOk(d)) {
-        if (d) setErr(errText(d.error));
-        else {
+        if (d) {
+          // The write may have gone through before the failure (the answer is composed after
+          // it): show what the server says now rather than the switch as it was.
+          setErr(errText(d.error));
+          void load();
+        } else {
           // A null body says nothing about what applied: drop the old value rather than keep it live.
           setErr("");
           setData(null);

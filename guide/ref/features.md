@@ -185,7 +185,7 @@ Every row is under **Tenant settings**. [admin/](../admin/README.md) is the shel
 | Ingress, TLS and sign-in providers | deployment admin | a shell | [Sign-in](../operate/signin/overview.md) |
 | Audit log and egress control | deployment admin | Admin | [Control outbound traffic](../operate/secure/egress.md) |
 | Which client hosts MCP OAuth trusts | deployment admin (super_admin) | Admin → MCP sign-in hosts | [Operate MCP sign-in](../operate/secure/mcp.md#decide-which-client-hosts-to-trust) |
-| The notice that a newer release is out (Compose, ECS, Kubernetes) | deployment admin (super_admin) | Admin → New releases | [Know when a new release is out](../operate/run/upgrade.md#know-when-a-new-release-is-out) |
+| The notice that a newer release is out (Compose, ECS, Kubernetes) | deployment admin (super_admin) | Admin → Deployment → New releases | [Know when a new release is out](../operate/run/upgrade.md#know-when-a-new-release-is-out) |
 | The development OIDC IdP for preview URLs | deployment admin (super_admin) | Admin → Dev sign-in | [Use development sign-in](../operate/secure/dev-signin.md#turn-the-development-oidc-idp-on-or-off) |
 | Keys at rest on AWS KMS, and a key of its own for each home | deployment admin | a stack parameter, then a shell | [Put the keys at rest on AWS KMS](../operate/keys/kms.md), [Give each home its own key](../operate/keys/home-keys.md) |
 | The deployment's colour and label (Appearance) | deployment admin (super_admin) | Admin → Appearance | [Tell deployments apart](../operate/run/deployment-label.md) |

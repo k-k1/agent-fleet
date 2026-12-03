@@ -57,11 +57,21 @@ const (
 
 var repoRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
+// dotSegment is a path segment that would climb out of the repository in a URL.
+func dotSegment(repo string) bool {
+	for _, seg := range strings.Split(repo, "/") {
+		if seg == "." || seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
 // Repo is the distribution repository to follow: AF_DIST_REPO (the variable update.sh
 // reads) when it is an owner/name pair, otherwise DefaultRepo. The value ends up in a URL
 // and in the notice's link, so anything else is ignored rather than escaped.
 func Repo() string {
-	if v := strings.TrimSpace(os.Getenv("AF_DIST_REPO")); repoRe.MatchString(v) {
+	if v := strings.TrimSpace(os.Getenv("AF_DIST_REPO")); repoRe.MatchString(v) && !dotSegment(v) {
 		return v
 	}
 	return DefaultRepo
@@ -150,14 +160,16 @@ func (c *Cache) refresh() {
 	defer cancel()
 	v, err := c.fetch(ctx)
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.busy = false
 	c.at = time.Now()
+	if err == nil {
+		c.latest = v
+	}
+	c.mu.Unlock()
+	// Logged after the unlock: a log sink that stalls must not hold up every reader.
 	if err != nil {
 		log.Printf("release notice: latest release lookup failed: %v", err)
-		return
 	}
-	c.latest = v
 }
 
 // fetch reads the `releases/latest` redirect and returns the version it names.
@@ -177,11 +189,19 @@ func (c *Cache) fetch(ctx context.Context) (string, error) {
 		// plain failures. None of them names a version.
 		return "", errors.New("releases/latest answered HTTP " + strconv.Itoa(res.StatusCode))
 	}
-	return VersionFromLocation(res.Header.Get("Location"))
+	// A relative Location is valid HTTP; resolve it against the request before reading it.
+	loc, err := req.URL.Parse(res.Header.Get("Location"))
+	if err != nil {
+		return "", err
+	}
+	return VersionFromLocation(loc.String())
 }
 
 // VersionFromLocation extracts "0.55.0" from a Location ending in `/releases/tag/v0.55.0`.
-// A tag that is not a release number is an error, so a stray tag can never become a notice.
+// Release tags are `v`-prefixed (install.sh and update.sh build their URLs that way), and
+// ReleaseURL rebuilds the link from the version, so a tag without the `v` is an error rather
+// than a link to a page that may not exist. So is a tag that is not a release number, or a
+// prerelease: GitHub's `latest` never names one, and a stray tag must never become a notice.
 func VersionFromLocation(loc string) (string, error) {
 	u, err := url.Parse(loc)
 	if err != nil {
@@ -192,8 +212,8 @@ func VersionFromLocation(loc string) (string, error) {
 		return "", errors.New("releases/latest redirected to " + strconv.Quote(u.Path) + ", not a tag")
 	}
 	tag := u.Path[i+len(TagPath):]
-	if _, _, ok := Parse(tag); !ok {
-		return "", errors.New("latest tag " + strconv.Quote(tag) + " is not a release number")
+	if _, pre, ok := Parse(tag); !ok || pre != "" || !strings.HasPrefix(tag, "v") {
+		return "", errors.New("latest tag " + strconv.Quote(tag) + " is not a v-prefixed release number")
 	}
 	return strings.TrimPrefix(tag, "v"), nil
 }

@@ -116,10 +116,10 @@ It starts "This deployment keeps member data on EFS (Persistence=retain) but its
 
 A Docker Compose, ECS or Kubernetes deployment otherwise learns about a release only from the release notes. The Control Plane can look it up for you:
 
-- Now and then (once every six hours at most) it asks `https://github.com/k-k1/agent-fleet-dist/releases/latest` which release is latest. That is the same address `update.sh` and the installers use; it needs no token. `AF_DIST_REPO` changes the repository, as it does for `update.sh`
+- Now and then (once every six hours at most) it asks `https://github.com/k-k1/agent-fleet-dist/releases/latest` which release is latest. That is the same address `update.sh` and the installers use; it needs no token. Setting `AF_DIST_REPO` in the Control Plane's own environment changes the repository it asks (the variable `update.sh` reads when you run it does not reach the running Control Plane)
 - When that release is newer than the version this Control Plane runs, the **deployment administrator**, and nobody else, gets a notice in the Console. It names the release, links its release notes, and links this page's runbook for the deployment's type. On Docker Compose it also says to run `./update.sh`
 - The notice appears once per release in each browser, and **Admin → Deployment → New releases** always shows the current state
-- A failed lookup (no route to GitHub, a rate limit) shows nothing and leaves one line in the Control Plane's log. It is not retried before the next six-hour round
+- A failed lookup (no route to GitHub, a rate limit) changes nothing on screen, keeps the last answer it had, and leaves one line in the Control Plane's log. It is not retried before the next six-hour round. A deployment that has never reached GitHub shows nothing at all
 - The native deployment is left out: its launcher already stages updates, and the Console shows them
 
 To turn it off, clear **Tell deployment administrators when a newer release is out** under **Admin → Deployment → New releases**. With it cleared the Control Plane makes no request at all, which suits a closed network and a deployment that pins its version on purpose. Each change is recorded in the audit log as `release_notice.set`.
