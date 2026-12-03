@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -315,6 +316,7 @@ type pullStore struct {
 	foldedDays []store.MCPCallDay
 	foldErr    error
 	adoptRuns  []string
+	adoptErr   error
 }
 
 func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, error) {
@@ -325,7 +327,7 @@ func (p *pullStore) ListMCPServers(context.Context, string) ([]store.MCPServerRo
 }
 func (p *pullStore) RecordMCPAdoption(_ context.Context, _, _, run string, _ []store.MCPAdoption) error {
 	p.adoptRuns = append(p.adoptRuns, run)
-	return nil
+	return p.adoptErr
 }
 func (p *pullStore) ListMCPCalls(_ context.Context, _, _, from, to string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
 	if p.listErr != nil {
@@ -408,6 +410,31 @@ func TestPullStoresTheReportWhenTheComparisonCannotBeRead(t *testing.T) {
 	}
 	if !slices.Equal(st.adoptRuns, []string{"r2"}) {
 		t.Fatalf("the report's adoption is stored too, even when it reports none: %v", st.adoptRuns)
+	}
+}
+
+// An adoption write that fails does not stop the hand-back or the cursor, which the Agent waits
+// on: they are done, and the pull reports the failure.
+func TestPullHandsBackAndMovesTheCursorWhenTheAdoptionWriteFails(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	var puts int
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			puts++
+			takeAll(w, Collected{})
+			return
+		}
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[]}]}`))
+	}))
+	defer agent.Close()
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(dayFmt)
+	st := &pullStore{since: yesterday, run: "r2", stored: []store.MCPCallCount{{Day: today, ServerID: "a", Sent: 5}}, adoptErr: errors.New("database is locked")}
+	err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t")
+	if err == nil || !strings.Contains(err.Error(), "database is locked") {
+		t.Fatalf("the failed write is reported: %v", err)
+	}
+	if puts != 1 || st.since != today {
+		t.Fatalf("hand-backs %d, cursor %q (want 1 and %s)", puts, st.since, today)
 	}
 }
 

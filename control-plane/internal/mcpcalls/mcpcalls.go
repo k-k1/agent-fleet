@@ -497,18 +497,23 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	}
 	// The report's adoption is stored with its totals, before anything that can fail on the
 	// comparison or the hand-back: it is of the run that reported it, and recorded for every
-	// report, since one with none still ends what an earlier run adopted.
+	// report, since one with none still ends what an earlier run adopted. A write that fails or
+	// runs long does not stop the hand-back and the cursor, which the Agent waits on: it has its
+	// own share of the deadline, and its error is returned after them.
 	var adopted []store.MCPAdoption
 	for _, a := range rep.Adopted {
 		if known[a.ID] {
 			adopted = append(adopted, store.MCPAdoption{ServerID: a.ID, Revision: a.Revision})
 		}
 	}
-	if err := st.RecordMCPAdoption(ctx, membershipID, tenantID, rep.Run, dedupeAdoption(adopted)); err != nil {
-		return err
+	actx, acancel := compareBudget(ctx)
+	adoptErr := st.RecordMCPAdoption(actx, membershipID, tenantID, rep.Run, dedupeAdoption(adopted))
+	acancel()
+	if adoptErr != nil {
+		adoptErr = fmt.Errorf("record the adopted revisions: %w", adoptErr)
 	}
 	if snapErr != nil {
-		return fmt.Errorf("read the stored totals: %w", snapErr)
+		return errors.Join(fmt.Errorf("read the stored totals: %w", snapErr), adoptErr)
 	}
 	// The cursor moves only once the Agent took what is above its report: a failed hand-back
 	// leaves the next pull asking from the same place, so the dates before the new cursor are
@@ -525,15 +530,15 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	for _, c := range bodies {
 		t, err := a.SendCollected(ctx, c)
 		if err != nil {
-			return fmt.Errorf("agent /workspace/mcp-calls/collected: %w", err)
+			return errors.Join(fmt.Errorf("agent /workspace/mcp-calls/collected: %w", err), adoptErr)
 		}
 		answers = append(answers, t)
 	}
 	markDays, marks := takenMarks(bodies, answers)
 	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, markDays, marks, since, run, rep.Cursor, rep.Run); err != nil {
-		return err
+		return errors.Join(err, adoptErr)
 	}
-	return nil
+	return adoptErr
 }
 
 // intersect merges a date's write-ahead exceptions with another copy of it in the same report.

@@ -232,7 +232,7 @@ func (s *SQL) RecordMCPAdoption(ctx context.Context, membershipID, tenantID, run
 	// pull's budget on Postgres. Only a definition of the tenant that exists, at a revision it
 	// has reached: a revision ahead of the CP's (a stale or forged cache) would hide every later
 	// correct report, since the highest wins within a run. The time moves only with the revision:
-	// it says when the Agent was last seen taking a newer one, not when it last reported. A row
+	// it says when the Agent was last seen at a different revision, not when it last reported. A row
 	// of another run is replaced by this report whatever its revision, and keeps its time when
 	// the revision is the same.
 	const row = "(?,?,?,CAST(? AS BIGINT),?,?)"
