@@ -794,7 +794,14 @@ func (s *store) ForkAt(newSID, cutTurnID string) error {
 		}
 	}
 	for i := 0; i < len(items); i++ {
-		if it := items[i]; i > cut && !(it.Kind == itemKindTurnEnd && it.TurnID != nil && kept[*it.TurnID]) {
+		it := items[i]
+		if cutTurnID != "" && it.Kind == itemKindTurnEnd {
+			// Whatever its position (a backfill can order one ahead of its turn's last item):
+			// kept with its turn, dropped with it.
+			if it.TurnID == nil || !kept[*it.TurnID] {
+				continue
+			}
+		} else if i > cut {
 			continue
 		}
 		m := meta[items[i].ItemID]

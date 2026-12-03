@@ -164,14 +164,18 @@ func TestResumeRecordsTheLastTurnsTerminal(t *testing.T) {
 		name       string
 		terminal   string
 		historyOK  bool
+		anchored   bool           // the host's history starts at a compaction anchor
 		wantStatus msp.ItemStatus // "" = nothing recorded
 	}{
-		{"cancelled, history read", "cancelled", true, msp.ItemStatusCancelled},
-		{"cancelled, history unreadable", "cancelled", false, msp.ItemStatusCancelled},
-		{"failed, history unreadable", "failed", false, msp.ItemStatusFailed},
-		{"completed, history read", "completed", true, msp.ItemStatusCompleted},
+		{"cancelled, history read", "cancelled", true, false, msp.ItemStatusCancelled},
+		{"cancelled, history unreadable", "cancelled", false, false, msp.ItemStatusCancelled},
+		{"failed, history unreadable", "failed", false, false, msp.ItemStatusFailed},
+		{"completed, history read", "completed", true, false, msp.ItemStatusCompleted},
 		// Whatever the host did after the stored message is unknown, so `completed` is no proof.
-		{"completed, history unreadable", "completed", false, ""},
+		{"completed, history unreadable", "completed", false, false, ""},
+		// An anchored snapshot omits what came before its anchor, which may be the turn's tail.
+		{"completed, anchored snapshot", "completed", true, true, ""},
+		{"cancelled, anchored snapshot", "cancelled", true, true, msp.ItemStatusCancelled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -181,6 +185,10 @@ func TestResumeRecordsTheLastTurnsTerminal(t *testing.T) {
 			writeSession(h.slotSid, museSession{ID: "01a0c1d6-0000-7000-8000-0000000000d2", Path: "/tmp/old.jsonl"})
 			sess := map[string]any{"sessionId": "01a0c1d6-0000-7000-8000-0000000000d2", "path": "/tmp/s.jsonl", "status": "idle", "createdAt": "", "updatedAt": "", "turnCount": 1}
 			hist := map[string]any{"mode": "inline", "items": []any{}}
+			if tc.anchored {
+				hist = map[string]any{"mode": "anchoredSnapshot", "snapshot": map[string]any{
+					"schemaVersion": 1, "viewCursor": "c1", "state": map[string]any{"items": []any{}}}}
+			}
 			if !tc.historyOK {
 				hist = map[string]any{"mode": "none"}
 				host.Handle(msp.MethodSessionRead, func(msptest.Message) (any, *msp.Error) {
@@ -319,5 +327,58 @@ func TestNextTurnsWorkDoesNotTakeBackACompletedAnswer(t *testing.T) {
 				t.Errorf("answer = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Without a recorded completion a message is ended by the next turn's work as it always was,
+// and a declared final answer yields only to a later turn that is proven completed.
+func TestCrossTurnRules(t *testing.T) {
+	const t1 = "2026-11-30T10:00:00Z"
+	const t2 = "2026-11-30T10:05:00Z"
+	// A store from before terminals were recorded: a phase-less message, then another turn's tool
+	// call with no user message between them. Nothing proves the first was an answer.
+	old := []msp.Item{inTurn(userMsg("u1"), "t1"), inTurn(agentMsg("a1", "checking", "", t1), "t1"), inTurn(answerToolItem("tool2"), "t2")}
+	if got := lastAnswerOf(old, nil, false).Say; got != "" {
+		t.Errorf("no terminal on record: answer = %q, want none (as before)", got)
+	}
+	// t1's declared final answer, then t2 whose user item is missing, answered and completed.
+	items := []msp.Item{
+		inTurn(userMsg("u1"), "t1"), inTurn(agentMsg("f1", "first final", msp.MessagePhaseFinalAnswer, t1), "t1"), ended("t1", msp.TurnTerminalCompleted),
+		inTurn(agentMsg("a2", "second", "", t2), "t2"), ended("t2", msp.TurnTerminalCompleted),
+	}
+	if got := lastAnswerOf(items, nil, true).Say; got != "second" {
+		t.Errorf("a later completed turn: answer = %q, want second", got)
+	}
+	// Not proven completed: the final answer stands.
+	items = items[:4]
+	if got := lastAnswerOf(items, nil, false).Say; got != "first final" {
+		t.Errorf("a later unproven turn: answer = %q, want first final", got)
+	}
+}
+
+// A fork keeps a turnEnd with its turn wherever a backfill ordered it.
+func TestForkSelectsTurnEndsByTurn(t *testing.T) {
+	s := newStore(t)
+	for _, it := range []msp.Item{
+		inTurn(userMsg("u1"), "t1"), ended("t2", msp.TurnTerminalCancelled), // t2 never wrote an item
+		inTurn(agentMsg("a1", "first", "", ""), "t1"), ended("t1", msp.TurnTerminalCompleted),
+		inTurn(userMsg("u2"), "t2"),
+	} {
+		if err := s.Append(it); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fork := "sid-" + t.Name() + "-fork"
+	if err := s.ForkAt(fork, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := openStore(fork).Items()
+	for _, it := range got {
+		if it.ItemID == "turnEnd:t2" || it.ItemID == "u2" {
+			t.Errorf("fork at t1 kept %s", it.ItemID)
+		}
+	}
+	if len(got) != 3 {
+		t.Errorf("fork at t1 has %d items, want u1, a1 and the t1 end (plus none of t2's)", len(got))
 	}
 }

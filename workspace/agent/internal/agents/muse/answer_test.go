@@ -661,3 +661,23 @@ func TestPurgeIsPerSlotAndCoversTheWholeRead(t *testing.T) {
 		t.Errorf("a purge before the open was undone: cached=%v spoke=%v", cached, spoke)
 	}
 }
+
+// A read that starts after a forget is not held back by the reads the forget marked.
+func TestReadAfterAForgetIsNotMarked(t *testing.T) {
+	newStore(t)
+	const sid = "sid-forget-order"
+	first := beginAnswerRead(sid)
+	forgetAnswer(sid)
+	second := beginAnswerRead(sid)
+	if !first.forgotten || second.forgotten || first == second {
+		t.Errorf("first.forgotten=%v second.forgotten=%v same=%v, want true false false", first.forgotten, second.forgotten, first == second)
+	}
+	endAnswerRead(sid, first)
+	endAnswerRead(sid, second)
+	answerCacheMu.Lock()
+	n := len(answerReads)
+	answerCacheMu.Unlock()
+	if n != 0 {
+		t.Errorf("%d read group(s) left registered", n)
+	}
+}

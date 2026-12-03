@@ -165,6 +165,7 @@ func forgetAnswer(sid string) {
 	delete(answerSpoke, sid)
 	if rd := answerReads[sid]; rd != nil {
 		rd.forgotten = true
+		delete(answerReads, sid) // a read that starts after this one is not affected by it
 	}
 	answerCacheMu.Unlock()
 }
@@ -191,8 +192,8 @@ var (
 )
 
 // answerRead is the reads of one slot that are in progress together. forgotten is set by a
-// forget that landed meanwhile; readers that started after it share the flag, which costs them
-// one cache miss and nothing else.
+// forget that landed meanwhile, which also unregisters the group: a read starting afterwards
+// begins a new one and may publish.
 type answerRead struct {
 	refs      int
 	forgotten bool
@@ -257,14 +258,18 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 		}
 	}
 	// invalidate drops the candidates the item says did not end their turn. An item of another
-	// known turn says nothing about them: the next turn's first tool call can reach the store
-	// before its user message does, and must not take back the answer the last turn gave.
+	// known turn says nothing about a candidate whose own turn is proven completed: the next
+	// turn's first tool call can reach the store before its user message does, and must not take
+	// back the answer the last turn gave. Without that proof the item ends the candidate as it
+	// always did, since nothing else says the turn was over.
 	invalidate := func(it msp.Item) {
 		turn := str(it.TurnID)
 		for i := range cands {
-			if turn == "" || cands[i].turn == "" || cands[i].turn == turn {
-				cands[i].valid = false
+			c := &cands[i]
+			if turn != "" && c.turn != "" && c.turn != turn && ended[c.turn] == msp.ItemStatusCompleted {
+				continue
 			}
+			c.valid = false
 		}
 	}
 	closeTurn := func(closed bool) {
@@ -274,7 +279,10 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			switch {
 			case c.final:
 				pick = c
-			case !c.valid || (pick != nil && pick.final):
+			case !c.valid:
+			case pick != nil && pick.final && !(c.turn != "" && pick.turn != "" && c.turn != pick.turn && ended[c.turn] == msp.ItemStatusCompleted):
+				// A declared final answer stands against the rest of its own turn; a later
+				// turn proven completed is newer and replaces it.
 			case c.turn != "" && ended[c.turn] == msp.ItemStatusCompleted:
 				pick = c
 			case c.turn != "" && ended[c.turn] != "":

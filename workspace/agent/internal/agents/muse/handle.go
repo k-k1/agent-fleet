@@ -305,7 +305,11 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 			h.rebuildBgLocked(items)
 			h.restoreLimitLocked(res.LastTurn)
 			h.mu.Unlock()
-			whole := ok && h.backfillMirror(items)
+			// An anchored snapshot leaves out what came before its anchor, so only the modes
+			// that carry the whole history can say nothing is missing from the mirror.
+			full := res.History.Mode == msp.HistoryModeInline || res.History.Mode == msp.HistoryModeSnapshot
+			backfilled := ok && h.backfillMirror(items)
+			whole := backfilled && full
 			if err := openStore(h.slotSid).recordLastTurn(res.LastTurn, whole); err != nil {
 				log.Printf("muse: %s: transcript turn end: %v", h.name, err)
 			}
