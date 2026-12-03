@@ -64,6 +64,12 @@ type UsageLimitTraits struct {
 	// moved on by hand and a booked "the limit has reset, continue" prompt would land on
 	// unrelated work. false when it cannot tell. Nil = never cancelled for this reason.
 	RanTurnSince func(m session.Meta, at time.Time) bool
+	// RecordedSince reports that the session's own record of its turns grew a real turn record
+	// after at: something moved it off the stop an episode opened at, even when the Agent saw
+	// neither the turn's start nor its input (a prompt typed straight into a TUI pane whose hook was
+	// lost). The sweep reads it only for an episode whose resume did not land. Nil = the kind has
+	// no such record the Agent does not already see (its input always passes through the Agent).
+	RecordedSince func(m session.Meta, at time.Time) bool
 	// ListProbe lets the session list call AtLimit for an idle queue-run session that has no
 	// episode yet, so the run reads limited (and the queue waits) before the first sweep instead
 	// of closing as a normal finish. Only for a kind whose AtLimit is one cheap read: a pane, or

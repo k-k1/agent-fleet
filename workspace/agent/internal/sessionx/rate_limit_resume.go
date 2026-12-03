@@ -174,6 +174,7 @@ func StartRateLimitWatch() {
 func rateLimitTick(now time.Time) {
 	retryRateLimitScheduleCleanups()
 	pruneRefusedInMemory(time.Now())
+	pruneDeliveredInputs(time.Now())
 	metas := session.ListMetas()
 	refreshEarlyLiftEvidence(metas, now)
 	for _, m := range metas {
@@ -385,23 +386,16 @@ func usageLimitResetAt(m session.Meta, st rateLimitState, now time.Time) (time.T
 // is: true = the pane is pinned on the /rate-limit-options menu, false = the transcript tail
 // is a turn cut off by the limit (no menu, and the session can accept input).
 func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu bool, kind agents.LimitKind) {
-	heldPaused := false // a person's paused row: never deleted below
+	heldPaused := false // a person's paused row: not deleted below, whatever the claude side wants
 	if st.Unlanded != "" {
 		if !movedOffStop(m, st) && !unlandedExpired(st, now) {
 			return // the same stop its resume already failed to move: not booked again
 		}
 		st = rateLimitState{} // something moved the session since, so this limit is a new stop
 	} else if episodeStale(st, now) || episodeSpent(st, now) {
-		v, o := rateLimitBookingVerdict(m, st, now)
-		if v == bookingHeld && kind == agents.LimitSpend {
-			// A spend limit opens an episode of its own that books nothing (below), so a held
-			// window booking cannot ride along on it: let go of it as the clock did on main, but
-			// leave a person's paused row in place.
-			v = bookingOver
-			if o == outcomePaused {
-				v = bookingReleased
-			}
-		}
+		// A spend limit opens an episode of its own that books nothing (below), so a window
+		// booking cannot be held on it.
+		v, o := rateLimitBookingVerdict(m, st, now, kind != agents.LimitSpend)
 		switch v {
 		case bookingHeld:
 			// The CP may still fire the row, or a person holds it: the episode stays as it is.
@@ -423,7 +417,9 @@ func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu b
 		}
 	}
 	if st.At == "" {
-		st.At, st.OpenedAt = now.Format(time.RFC3339), now.Format(time.RFC3339Nano)
+		// OpenedAt is this session's own instant, not the sweep's: the sweep reaches it after the
+		// sessions before it, and a turn that started (and stopped) in between is the stop itself.
+		st.At, st.OpenedAt = now.Format(time.RFC3339), time.Now().Format(time.RFC3339Nano)
 		switch {
 		case onMenu:
 			log.Printf("rate-limit: %s is stopped on the usage-limit menu", m.Name)
@@ -551,7 +547,7 @@ func rateLimitFollowUp(m session.Meta, st rateLimitState, now time.Time, alive b
 	if !episodeStale(st, now) {
 		return
 	}
-	switch v, _ := rateLimitBookingVerdict(m, st, now); v {
+	switch v, _ := rateLimitBookingVerdict(m, st, now, !alive); v {
 	case bookingHeld:
 		// A stopped session's resume may still wake it: the row is not deleted.
 		if st.Held != st.ScheduleID {

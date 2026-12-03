@@ -52,9 +52,14 @@ const rateLimitOutcomeHold = 2 * time.Hour
 const rateLimitOutcomeTimeout = 5 * time.Second
 
 // rateLimitUnlandedTTL bounds how long an unlanded episode keeps its stop from being booked again.
-// It is the backstop for a turn start that neither record saw (a hook or a driver notification
-// lost): past it the stop books once more, which is what main did every few minutes.
+// It is the backstop for a move off the stop that no record saw: past it the stop books again, and
+// if that resume does not land either the episode is retired again, so a stop nothing moves is
+// booked every rateLimitUnlandedTTL instead of every few minutes as on main.
 const rateLimitUnlandedTTL = rateLimitEpisodeTTL
+
+// deliveredInputsMaxAge prunes deliveredInputs: no episode compares against an input older than its
+// own opening, and none stays open this long without being retired or booked again.
+const deliveredInputsMaxAge = 8 * 24 * time.Hour
 
 // The CP read and the turn check, replaceable in tests.
 var (
@@ -104,7 +109,7 @@ type bookingVerdict int
 const (
 	// bookingOver: the clock's answer stands — delete the row and treat the episode as over. An
 	// older CP, a resume that landed (the limit now is a new stop), a pending row past
-	// rateLimitOutcomeHold, and a pending row the session has moved on from all end here.
+	// rateLimitOutcomeHold, and a pending row the caller cannot hold all end here.
 	bookingOver bookingVerdict = iota
 	// bookingHeld: the row may still fire, or a person holds it: keep the episode and the row.
 	bookingHeld
@@ -119,36 +124,35 @@ const (
 
 // rateLimitBookingVerdict asks the CP about the episode's booking. Called only when the clock
 // already says the booking should be over, so an older CP costs nothing new and a working one is
-// asked at most once a sweep while a row is held. The outcome is returned too: a caller that cannot
-// hold (a spend limit opens an episode without a booking) still has to know a paused row is a
-// person's.
+// asked at most once a sweep while a row is held.
+//
+// canHold says whether the session is still waiting on the booking: it is at its window limit
+// (the recover path) or stopped, when the resume is what would wake it (the follow-up path). A live
+// session that is no longer at its limit has moved on (or holds a spend limit, which books nothing),
+// and a pending row the scheduler reaches later would type "the limit has reset, continue" into
+// unrelated work: it goes as main's clock let it go, and a person's paused row is released without
+// being deleted.
 //
 // The CP's fired is not proof that the resume started a turn: it records that the Agent accepted
 // the prompt, which for a Managed session may mean it was queued and later dropped. Whether the
 // session moved off its stop is read from the Agent's own records instead (movedOffStop), for
-// every terminal answer alike.
-func rateLimitBookingVerdict(m session.Meta, st rateLimitState, now time.Time) (bookingVerdict, bookingOutcome) {
+// every terminal answer alike. The outcome comes back too: a held paused row is a person's, which
+// the caller must not cancel for its own reasons either.
+func rateLimitBookingVerdict(m session.Meta, st rateLimitState, now time.Time, canHold bool) (bookingVerdict, bookingOutcome) {
 	if st.ScheduleID == "" {
 		return bookingOver, outcomeUnknown
 	}
 	o := readRateLimitOutcome(st.ScheduleID)
-	held := withinOutcomeHold(st, now)
+	held := canHold && withinOutcomeHold(st, now)
 	switch o {
 	case outcomePending:
-		// A row the scheduler has not reached yet would type "the limit has reset, continue" into
-		// whatever the session is doing once it does: a completed turn since the stop means the
-		// session has moved on, and the row goes as it did on main. rateLimitMovedOn makes the
-		// same call only while the instant is still ahead.
-		if ranTurnSince(m, st) {
-			log.Printf("rate-limit: %s ran a turn after its limit episode, so the pending auto-resume (schedule=%s) is cancelled",
-				m.Name, st.ScheduleID)
-			return bookingOver, o
-		}
 		if held {
 			return bookingHeld, o
 		}
-		log.Printf("rate-limit: the auto-resume of %s (schedule=%s) is still pending %s after its time; booking it again",
-			m.Name, st.ScheduleID, rateLimitOutcomeHold)
+		if canHold {
+			log.Printf("rate-limit: the auto-resume of %s (schedule=%s) is still pending %s after its time; booking it again",
+				m.Name, st.ScheduleID, rateLimitOutcomeHold)
+		}
 		return bookingOver, o
 	case outcomePaused:
 		if held {
@@ -162,16 +166,6 @@ func rateLimitBookingVerdict(m session.Meta, st rateLimitState, now time.Time) (
 		return bookingNotLanded, o
 	}
 	return bookingOver, o
-}
-
-// ranTurnSince is the kind's evidence of a completed turn after the episode opened (RanTurnSince).
-func ranTurnSince(m session.Meta, st rateLimitState) bool {
-	tr, ok := usageLimitTraits(m)
-	if !ok || tr.RanTurnSince == nil {
-		return false
-	}
-	episode, err := time.Parse(time.RFC3339, st.At)
-	return err == nil && tr.RanTurnSince(m, episode)
 }
 
 // withinOutcomeHold reports whether a held booking is still inside rateLimitOutcomeHold of its
@@ -203,12 +197,12 @@ func episodeOpened(st rateLimitState) (time.Time, bool) {
 }
 
 // movedOffStop reports whether something moved the session off the stop its episode was opened
-// for: a turn started after the episode opened (status.LastTurnStart, written for every driver), or
-// an input was delivered to it through the Agent (noteDeliveredInput). Either makes the limit seen
-// now a new stop: a resume that landed and was refused again, or any other input. Two records, so
-// one lost start (a missed hook, a driver that reported the end without the start) does not hide a
-// new stop; one both miss (a prompt typed straight into a claude pane whose hook was lost) is caught
-// by rateLimitUnlandedTTL.
+// for: a turn started after the episode opened (status.LastTurnStart, written for every driver), an
+// input was delivered to it through the Agent (noteDeliveredInput), or the kind's own record grew a
+// turn (RecordedSince: claude's transcript, for a prompt typed straight into the pane). Any of them
+// makes the limit seen now a new stop: a resume that landed and was refused again, or any other
+// input. Several records, so one lost start (a missed hook, a driver that reported the end without
+// the start) does not hide a new stop; what every record misses is caught by rateLimitUnlandedTTL.
 //
 // A turn started between the episode opening and its booking firing (a person typed, the limit
 // refused it) also counts, which costs at most one extra booking: the new episode opens after it.
@@ -223,7 +217,8 @@ func movedOffStop(m session.Meta, st rateLimitState) bool {
 	if v, ok := deliveredInputs.Load(m.Name); ok && !v.(time.Time).Before(opened) {
 		return true
 	}
-	return false
+	tr, ok := usageLimitTraits(m)
+	return ok && tr.RecordedSince != nil && tr.RecordedSince(m, opened)
 }
 
 // deliveredInputs holds, by session, when the Agent last confirmed delivering an input to it. In
@@ -231,10 +226,25 @@ func movedOffStop(m session.Meta, st rateLimitState) bool {
 // the first.
 var deliveredInputs sync.Map
 
-// noteDeliveredInput records a confirmed delivery (the same points that tell a resume was
-// delivered: the TUI's delivery confirmation, the managed driver's accepted Send).
+// noteDeliveredInput records an input that started a turn (the same points that tell a resume was
+// delivered: the TUI's delivery confirmation, the managed driver's accepted Send), only for a
+// session with an open episode, which is all movedOffStop reads it for. The callers skip an input
+// held behind a running turn: it may be dropped before it starts.
 func noteDeliveredInput(name string, now time.Time) {
-	deliveredInputs.Store(name, now)
+	if _, ok := RateLimitStates.Read(name); ok {
+		deliveredInputs.Store(name, now)
+	}
+}
+
+// pruneDeliveredInputs drops records older than deliveredInputsMaxAge, so the map does not grow with
+// every session the Agent ever delivered to.
+func pruneDeliveredInputs(now time.Time) {
+	deliveredInputs.Range(func(k, v any) bool {
+		if now.Sub(v.(time.Time)) > deliveredInputsMaxAge {
+			deliveredInputs.CompareAndDelete(k, v)
+		}
+		return true
+	})
 }
 
 // unlandedExpired reports whether an unlanded episode has kept its stop for rateLimitUnlandedTTL.

@@ -575,7 +575,9 @@ func HandleSessionInput(w http.ResponseWriter, r *http.Request) {
 	// delivery was confirmed — not the scheduled time. Deduplication and matching the
 	// internal prompt are rate_limit_resume.go's job.
 	notifyRateLimitResumeDelivered(name, body.Prompt, body.Source, time.Now())
-	noteDeliveredInput(name, time.Now()) // a limit episode's stop is no longer the same one (movedOffStop)
+	if !held {
+		noteDeliveredInput(name, time.Now()) // a limit episode's stop is no longer the same one (movedOffStop)
+	}
 	// Each delivered instruction ADDS one ledger row (docs/log/51 Phase 2 — one instruction
 	// = one report; it appends rather than overwrites, so a queued injection does not
 	// clobber the instruction before it). Carrying report_to (operator / scheduler) is
@@ -819,7 +821,9 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	// user turn is already in the store). Without this the codex resume would land silently
 	// and only the TUI kinds would report one (docs/log/47 §4-12).
 	notifyRateLimitResumeDelivered(meta.Name, prompt, source, time.Now())
-	noteDeliveredInput(meta.Name, time.Now()) // a limit episode's stop is no longer the same one (movedOffStop)
+	if !queued {
+		noteDeliveredInput(meta.Name, time.Now()) // a limit episode's stop is no longer the same one (movedOffStop)
+	}
 	// Peer (ADR 0041 decision 4), report_to / schedule (ledger raised above) and MCP input
 	// are not the member's own typing: no Discord mirror, no "user" arrow.
 	if typedByMember(peerFrom, reportTo, source, delivery != nil) {
