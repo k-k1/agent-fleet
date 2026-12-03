@@ -95,8 +95,9 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 		}
 		if n := len(specs); n > 0 && specs[n-1].Subject == subject {
 			// The strongest and newest holder owns the PR, unless its close is history and a
-			// holder further down was linked before it: that one's close is still news.
-			if len(specs[n-1].Baseline) > 0 && len(baseline) == 0 {
+			// holder further down was linked before it: that one's close is still news. Only for
+			// a PR that is closed: an open PR's notices (ready) stay with the strongest holder.
+			if len(specs[n-1].Baseline) > 0 && len(baseline) == 0 && (h.pr.State == "merged" || h.pr.State == "closed") {
 				specs[n-1], fed[n-1] = spec, h
 			}
 			continue

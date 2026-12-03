@@ -551,3 +551,19 @@ func TestRecordBranchPRsTellsAFirstReadMergeToTheHolderLinkedBeforeIt(t *testing
 		t.Fatalf("sent %+v, want one pr-merged, for the session linked before the merge", *f.sent)
 	}
 }
+
+// An open PR's ready notice stays with the strongest holder, whatever state a weaker one has
+// recorded (#5658).
+func TestRecordBranchPRsKeepsAReadyNoticeWithTheStrongestHolder(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	now := time.Now().UTC()
+	session.WriteMeta(session.Meta{Name: "strong", Dir: "/wt/strong", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", At: now.Add(-time.Minute).Format(time.RFC3339)}}})
+	session.WriteMeta(session.Meta{Name: "weak", Dir: "/wt/weak", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open", At: now.Add(-10 * time.Minute).Format(time.RFC3339)}}})
+	ready := &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", Checks: "success", Mergeable: "MERGEABLE", Head: "h1"}
+	f.poll(prRowsOf(ready, "strong", "weak"))
+	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prReadyNotice || (*f.sent)[0].ev.SessionName != "strong" {
+		t.Fatalf("sent %+v, want one pr-ready for the strongest holder", *f.sent)
+	}
+}
