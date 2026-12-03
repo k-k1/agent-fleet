@@ -229,10 +229,15 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 				t.Fatalf("the date reads partial with every row: %+v %d", days, len(rows))
 			}
 
-			// Many definitions at once, as a pull of a large tenant sends them.
+			// Many definitions at once, as a pull of a large tenant sends them: up to the tenant's
+			// bound, several fold batches.
+			have, err := st.ListMCPServers(ctx, tn.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			var many []MCPServerRow
 			var adoptMany []MCPAdoption
-			for i := 0; i < 501; i++ {
+			for i := 0; i < MaxTenantMCPServers-len(have); i++ {
 				id := fmt.Sprintf("m%03d", i)
 				many = append(many, MCPServerRow{ID: id, Name: id, Transport: "http", URL: "https://" + id + ".example/mcp",
 					Targets: "session", Enabled: true, CreatedAt: NowTS(), UpdatedAt: NowTS()})
@@ -244,8 +249,8 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 			if err := st.RecordMCPAdoption(ctx, mem.ID, tn.ID, adoptMany); err != nil {
 				t.Fatal(err)
 			}
-			if got, _ := st.ListMCPAdoption(ctx, tn.ID, mem.ID); len(got) != 502 {
-				t.Fatalf("adopted %d, want 502", len(got))
+			if got, _ := st.ListMCPAdoption(ctx, tn.ID, mem.ID); len(got) != len(many)+1 {
+				t.Fatalf("adopted %d, want %d", len(got), len(many)+1)
 			}
 			if err := st.DeleteMembership(ctx, mem.ID); err != nil {
 				t.Fatal(err)

@@ -187,6 +187,10 @@ type Collected struct {
 	// Run is the Agent run whose report this answers.
 	Run  string         `json:"run"`
 	Days []CollectedDay `json:"days"`
+	// Owed are the dates before the Agent's window that the report carried closed, sent once the
+	// report is stored: the Agent keeps reporting an owed date until the CP names it here. An
+	// Agent that predates it ignores it.
+	Owed []string `json:"owed,omitempty"`
 }
 
 // CollectedDay is one date's stored totals above the report.
@@ -309,12 +313,13 @@ const (
 )
 
 // splitCollected cuts c into bodies the Agent takes. A date with more definitions than one body
-// may name for it is split across bodies, since a body names a date once.
+// may name for it is split across bodies, since a body names a date once. The owed dates go in
+// the first body, which is sent for them alone when nothing is above the report.
 func splitCollected(c Collected) []Collected {
 	var out []Collected
-	cur, pairs := Collected{Run: c.Run, Days: []CollectedDay{}}, 0
+	cur, pairs := Collected{Run: c.Run, Days: []CollectedDay{}, Owed: c.Owed}, 0
 	flush := func() {
-		if len(cur.Days) > 0 {
+		if len(cur.Days) > 0 || len(cur.Owed) > 0 {
 			out = append(out, cur)
 		}
 		cur, pairs = Collected{Run: c.Run, Days: []CollectedDay{}}, 0
@@ -490,6 +495,7 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	// The answers of every body are joined before the marks are made: a date split across bodies
 	// is lost whole in each answer, and one fold may name a date once.
 	hand := collectedAbove(rep, from, before)
+	hand.Owed = storedOwed(rep, keep)
 	var taken []CollectedTaken
 	for _, c := range splitCollected(hand) {
 		t, err := a.SendCollected(ctx, c)
@@ -561,6 +567,22 @@ func collectedAbove(rep Report, from string, stored []store.MCPCallCount) Collec
 		}
 		last := &out.Days[len(out.Days)-1]
 		last.Defs = append(last.Defs, CollectedDef{ID: c.ServerID, Sent: c.Sent})
+	}
+	return out
+}
+
+// storedOwed are the dates before the Agent's window (its owed dates) that rep carried closed and
+// the fold stored: not one before keep, which it skipped. A date reported closed twice is named
+// once.
+func storedOwed(rep Report, keep string) []string {
+	window := dateAdd(rep.Open, -agentWindowDays)
+	var out []string
+	seen := map[string]bool{}
+	for _, d := range rep.Days {
+		if d.Closed && d.Date < window && d.Date >= keep && !seen[d.Date] {
+			seen[d.Date] = true
+			out = append(out, d.Date)
+		}
 	}
 	return out
 }

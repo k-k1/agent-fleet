@@ -25,6 +25,7 @@ It takes effect in sessions started after the fetch. Sessions already running do
 - **Only remote (Streamable HTTP) servers can be distributed.** stdio, which starts a command inside the workspace, cannot: distributing it would let an administrator run any command in everyone's container. Members who need stdio register it in their own settings
 - **Try it in your own workspace first.** Register it for yourself and get a passing connection test before you distribute it ([Add an MCP server to your sessions](../user/integrations/mcp-servers.md))
 - **On a deployment that restricts outbound traffic, the destination host has to be allowed.** See [below](#the-destination-host-is-not-allowed)
+- **A tenant distributes at most 500 servers.** Past that, "**Distribute**" and the **Google Workspace preset** are refused until you delete one
 
 ## Distribute a server
 
