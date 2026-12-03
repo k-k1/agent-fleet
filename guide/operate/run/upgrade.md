@@ -1,6 +1,6 @@
 ---
 audience: "Whoever moves a deployment to a new release"
-source_of_truth: "`deploy/compose/update.sh`, `deploy/compose/docker-compose.yml`, the ECS runbook and `deploy/aws/ecs/update.sh` (where they disagree, the runbook and the script win)"
+source_of_truth: "`deploy/compose/update.sh`, `control-plane/version_info.go` (the new-release notice), `deploy/compose/docker-compose.yml`, the ECS runbook and `deploy/aws/ecs/update.sh` (where they disagree, the runbook and the script win)"
 ---
 
 # Upgrade
@@ -111,6 +111,18 @@ It starts "This deployment keeps member data on EFS (Persistence=retain) but its
 - When `update.sh` cannot read the data stack, it keeps the previous finding, so the notice stays until a run confirms the fix
 - A deployment where nothing has ever been recorded shows no notice
 - The same check runs on its own as `deploy/aws/ecs/efs-backup-check.sh`. It exits with status 0 only when the backup exists or the deployment needs none (`Persistence=delete`)
+
+## Know when a new release is out
+
+A Docker Compose, ECS or Kubernetes deployment otherwise learns about a release only from the release notes. The Control Plane can look it up for you:
+
+- Now and then (once every six hours at most) it asks `https://github.com/k-k1/agent-fleet-dist/releases/latest` which release is latest. That is the same address `update.sh` and the installers use; it needs no token. `AF_DIST_REPO` changes the repository, as it does for `update.sh`
+- When that release is newer than the version this Control Plane runs, the **deployment administrator**, and nobody else, gets a notice in the Console. It names the release, links its release notes, and links this page's runbook for the deployment's type. On Docker Compose it also says to run `./update.sh`
+- The notice appears once per release in each browser, and **Admin → Deployment → New releases** always shows the current state
+- A failed lookup (no route to GitHub, a rate limit) shows nothing and leaves one line in the Control Plane's log. It is not retried before the next six-hour round
+- The native deployment is left out: its launcher already stages updates, and the Console shows them
+
+To turn it off, clear **Tell deployment administrators when a newer release is out** under **Admin → Deployment → New releases**. With it cleared the Control Plane makes no request at all, which suits a closed network and a deployment that pins its version on purpose. Each change is recorded in the audit log as `release_notice.set`.
 
 ## Move workspaces onto the new image
 

@@ -18,7 +18,7 @@
 // profile string — decide by capability (golden_bake.go's style). The Console likewise
 // decides what to draw from the presence of a key alone.
 //
-// Never compare two versions here and report "an update is available". CP and Agent
+// Never compare two versions HERE and report "an update is available". CP and Agent
 // versions drift on purpose, so the comparison would light up permanently (the prohibition
 // in workspace_stale.go). This surface only displays; deciding that a restart is required
 // belongs to the existing stale machinery (runtime_ecs_stale.go). Do not grow a second
@@ -39,6 +39,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/releasenotice"
+	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
 // imageInfo is one image as the Console is allowed to print it: repository name
@@ -196,4 +199,120 @@ func parseImageRef(ref, digest string) *imageInfo {
 		return nil
 	}
 	return info
+}
+
+// --- the newer-release notice for deployment administrators ------------------------------
+//
+// The lookup and the comparison live in internal/releasenotice; this is the route. The
+// switch is read BEFORE the cache is touched, so "off" means no outbound request at all, and
+// native (update.go's launcher flow) and unknown runtimes never look.
+
+const (
+	// releaseNoticeSettingKey holds "on" or "off"; no row means on.
+	releaseNoticeSettingKey = "release_notice"
+)
+
+// releaseNotice is the deployment-wide instance. A var so TestMain can point it at a port
+// that refuses, which keeps every handler test off the public internet.
+var releaseNotice = releasenotice.New(releasenotice.GitHub, releasenotice.Repo())
+
+// releaseNoticeWire is GET/PUT /api/admin/release-notice, mirrored by the Console's
+// `ReleaseNoticeStatus` (console/src/features/settings/admin/adminReleaseNotice.tsx).
+//
+// Every key is unconditional: "no newer release" is the empty string, and an absent key
+// must not read as that.
+type releaseNoticeWire struct {
+	// Enabled is the stored switch; true when nobody turned it off.
+	Enabled bool `json:"enabled"`
+	// Target is how this deployment upgrades (compose | ecs | kubernetes), "" where the
+	// notice does not apply.
+	Target  string `json:"target"`
+	Current string `json:"current"`
+	// Latest is the newer release's version, "" unless one is known, the switch is on and
+	// the target applies. URL is its release notes page, "" with it.
+	Latest string `json:"latest"`
+	URL    string `json:"url"`
+}
+
+type releaseNoticeAPI struct {
+	memberAuth
+	cache *releasenotice.Cache
+}
+
+func registerReleaseNoticeRoutes(mux *http.ServeMux, cfg config) {
+	a := releaseNoticeAPI{memberAuth{cfg.mgr}, releaseNotice}
+	mux.HandleFunc("GET /api/admin/release-notice", a.withSuperAdmin(a.noticeGet))
+	mux.HandleFunc("PUT /api/admin/release-notice", a.withSuperAdmin(a.noticePut))
+}
+
+func (a releaseNoticeAPI) enabled(ctx context.Context) (bool, error) {
+	v, err := a.mgr.store.GetSetting(ctx, releaseNoticeSettingKey)
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(v) != "off", nil
+}
+
+// now composes the answer. The cache is consulted only with the switch on and a target
+// that applies: that is what makes "off" mean no outbound request at all.
+func (a releaseNoticeAPI) noticeNow(ctx context.Context) (releaseNoticeWire, error) {
+	on, err := a.enabled(ctx)
+	if err != nil {
+		return releaseNoticeWire{}, err
+	}
+	out := releaseNoticeWire{Enabled: on, Current: buildVersion}
+	if updateEnabled() {
+		return out, nil // native: the launcher's own timer covers it
+	}
+	out.Target = releasenotice.Target(a.mgr.cloudCostProfile().Runtime)
+	if !on || out.Target == "" {
+		return out, nil
+	}
+	if latest := a.cache.Snapshot(); releasenotice.IsNewer(latest, buildVersion) {
+		out.Latest = latest
+		out.URL = a.cache.ReleaseURL(latest)
+	}
+	return out, nil
+}
+
+func (a releaseNoticeAPI) noticeGet(w http.ResponseWriter, r *http.Request, _ store.Identity) {
+	s, err := a.noticeNow(r.Context())
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, s)
+}
+
+func (a releaseNoticeAPI) noticePut(w http.ResponseWriter, r *http.Request, ident store.Identity) {
+	var body struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil || body.Enabled == nil {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_body", `want {"enabled": true|false}`})
+		return
+	}
+	ctx := r.Context()
+	state := "off"
+	if *body.Enabled {
+		state = "on"
+	}
+	// Audit first and refuse when it cannot be written, like every deployment-wide switch.
+	if err := a.mgr.store.InsertAudit(ctx, store.AuditLog{
+		ID: store.NewID(), TenantID: "", ActorKind: "admin", ActorID: ident.ID,
+		Action: "release_notice.set", Target: state, HTTPStatus: http.StatusOK, At: store.NowTS(),
+	}); err != nil {
+		writeAPIErr(w, &apiError{http.StatusServiceUnavailable, errCodeAuditUnavailable, "nothing was changed: " + err.Error()})
+		return
+	}
+	if err := a.mgr.store.SetSetting(ctx, releaseNoticeSettingKey, state); err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	s, err := a.noticeNow(ctx)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, s)
 }

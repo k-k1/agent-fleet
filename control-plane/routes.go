@@ -68,6 +68,7 @@ func buildMux(cfg config) *http.ServeMux {
 	registerTerminalPreviewRoutes(mux, cfg)
 	registerDevIdPRoutes(mux, cfg)
 	registerDevIdPAdminRoutes(mux, cfg)
+	registerReleaseNoticeRoutes(mux, cfg)
 	registerLegacyRedirect(mux)
 	registerStatic(mux, cfg)
 	return mux
