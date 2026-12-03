@@ -36,6 +36,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
@@ -71,17 +72,22 @@ type TenantFetchResult struct {
 	EndedOAuth []EndedOAuth `json:"-"`
 }
 
-// tenantFetchMu runs one fetch at a time, from the request to the last write of the cache: the
-// poll and the Console's refresh would otherwise write their answers in either order, and the
-// older could replace the newer set (and with it a daily limit the meter reads from the cache).
-var tenantFetchMu sync.Mutex
+// The poll and the Console's refresh fetch concurrently, so their answers can arrive in either
+// order. Each fetch is numbered when it starts, and the cache is written one answer at a time, never
+// by one older than an answer already written: the older would replace the newer set, and with it
+// a daily limit the meter reads from the cache.
+var (
+	tenantFetchSeq atomic.Uint64
+	tenantApplyMu  sync.Mutex
+	// tenantApplied is the number of the newest fetch whose answer was written.
+	tenantApplied uint64
+)
 
 // FetchTenant pulls the tenant set from the CP and updates the cache. It returns an
 // error only for a real failure to talk to the CP; a successful fetch of zero servers is
 // a legitimate result (the tenant distributes nothing) and clears the cache.
 func FetchTenant() (TenantFetchResult, error) {
-	tenantFetchMu.Lock()
-	defer tenantFetchMu.Unlock()
+	seq := tenantFetchSeq.Add(1)
 	base := cpurl.Request()
 	token := os.Getenv("AF_MCP_TOKEN")
 	if base == "" || token == "" {
@@ -111,11 +117,14 @@ func FetchTenant() (TenantFetchResult, error) {
 		return TenantFetchResult{}, fmt.Errorf("CP MCP registry response is not JSON: %w", err)
 	}
 	kept, dropped := acceptTenant(wire.Servers)
-	res := TenantFetchResult{
-		Servers: len(kept), Dropped: dropped, Unreadable: wire.Unreadable,
-		FetchedAt:  time.Now().Unix(),
-		EndedOAuth: endedOAuth(loadTenantCache().Servers, kept),
+	res := TenantFetchResult{Servers: len(kept), Dropped: dropped, Unreadable: wire.Unreadable, FetchedAt: time.Now().Unix()}
+	tenantApplyMu.Lock()
+	defer tenantApplyMu.Unlock()
+	if seq < tenantApplied {
+		// A fetch that started later has already written its answer: this one is older.
+		return res, nil
 	}
+	res.EndedOAuth = endedOAuth(loadTenantCache().Servers, kept)
 	changed, err := saveTenantCache(kept, res.FetchedAt)
 	if err != nil {
 		return res, err
@@ -123,6 +132,7 @@ func FetchTenant() (TenantFetchResult, error) {
 	if err := setWatchSources(wire.WatchSources); err != nil {
 		return res, err
 	}
+	tenantApplied = seq
 	res.Changed = changed
 	return res, nil
 }

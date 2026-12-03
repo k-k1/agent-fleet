@@ -60,7 +60,7 @@ func limitsOf(servers []ServerDef) *limitSet {
 // limitsRead is the tenant cache file the limits were last read from: the cache is read again
 // only once that file was replaced. The file itself is the one source, the relay's included: a
 // copy published beside it could be published out of order by two writers. FetchTenant writes
-// the file one fetch at a time, so an older answer never replaces a newer one.
+// the file one answer at a time and never an older answer over a newer one.
 var limitsRead struct {
 	mu  sync.Mutex
 	fi  os.FileInfo

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -733,7 +732,7 @@ func TestMeterLimitHonoursTheRelaysLimitWhileTheCacheCannotBeRead(t *testing.T) 
 	}
 }
 
-func TestFetchTenantWritesOneAnswerAtATime(t *testing.T) {
+func TestFetchTenantNeverWritesAnOlderAnswerOverANewerOne(t *testing.T) {
 	withTempCLIHomes(t)
 	resetLimitsRead(t)
 	limited := limitDef("g", 1)
@@ -756,15 +755,31 @@ func TestFetchTenantWritesOneAnswerAtATime(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Setenv("AF_CP_BASE_URL", srv.URL)
 	t.Setenv("AF_MCP_TOKEN", "tok")
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); _, _ = FetchTenant() }()
-	<-firstIn
-	go func() { defer wg.Done(); _, _ = FetchTenant() }()
-	time.Sleep(50 * time.Millisecond) // the second fetch, if not held, answers and writes now
-	close(releaseFirst)
-	wg.Wait()
+	firstErr := make(chan error, 1)
+	go func() {
+		_, err := FetchTenant()
+		firstErr <- err
+	}()
+	select {
+	case <-firstIn:
+	case err := <-firstErr:
+		t.Fatalf("the first fetch ended before the CP answered: %v", err)
+	}
+	// The later fetch is not held behind the first one's request.
+	if _, err := FetchTenant(); err != nil {
+		t.Fatal(err)
+	}
 	if got := currentLimits(); got == nil || got.limits["g"] != 1 {
-		t.Fatalf("the fetch that started last must write last: %+v", got)
+		t.Fatalf("the later fetch's answer is written: %+v", got)
+	}
+	close(releaseFirst)
+	if err := <-firstErr; err != nil {
+		t.Fatal(err)
+	}
+	if got := currentLimits(); got == nil || got.limits["g"] != 1 {
+		t.Fatalf("the older answer must not replace the newer one: %+v", got)
+	}
+	if WatchSourcesAllowed() {
+		t.Fatal("the older answer's switch must not be written either")
 	}
 }
