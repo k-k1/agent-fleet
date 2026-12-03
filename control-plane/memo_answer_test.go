@@ -477,8 +477,9 @@ func TestMemoAnswerRereadsWhenTheBoundaryFormatChanges(t *testing.T) {
 }
 
 // The read again after a format change gets the full set of pages (the answer on the last page it
-// may read is kept), and a page in the other format from a session working again ends the read as
-// any working page does: reading again could take the answer of a person's later turn for the run's.
+// may read is kept), keeps nothing when its tail has moved since the first tail, and a page in the
+// other format from a session working again ends the read as any working page does: reading again
+// could take the answer of a person's later turn for the run's.
 func TestMemoAnswerReadAgainBounds(t *testing.T) {
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 		now := time.Now()
@@ -506,6 +507,40 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 			t.Fatalf("kept %q %q, want the answer on the read again's last page", d.AnswerHead, d.AnswerClass)
 		}
 	})
+	// The read again's tail must end where the first tail ended: a person's turn that ended in
+	// between is not the run's.
+	for _, moved := range []bool{false, true} {
+		eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+			now := time.Now()
+			agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+			agent.setSlim(true)
+			turn := func(role, ts, text string) map[string]any {
+				return map[string]any{"role": role, "ts": ts, "anchorId": "a-" + ts, "parts": []map[string]any{{"kind": "text", "text": text}}}
+			}
+			tail := []map[string]any{turn("user", "2026-12-03T00:00:10Z", "the task")}
+			agent.setAnswer("q-a", func() (int, any) {
+				n := len(agent.answerCalls)
+				reply := map[string]any{"name": "q-a", "status": "idle", "alive": true, "stepIndexed": n > 1, "firstLine": 300, "hasMore": true, "messages": tail}
+				switch {
+				case n == 3 && moved:
+					reply["messages"] = append(append([]map[string]any{}, tail...),
+						turn("user", "2026-12-03T00:05:00Z", "something else"), turn("assistant", "2026-12-03T00:05:30Z", "Done: a person's turn"))
+				case n%2 == 0:
+					reply["firstLine"], reply["hasMore"] = 0, false
+					reply["messages"] = []map[string]any{turn("assistant", "2026-12-03T00:00:05Z", "Done: the run")}
+				}
+				return http.StatusOK, reply
+			})
+			e.settleNow(now)
+			calls, d := agent.answerCallsSoFar(), e.delivery(da.ID)
+			if moved && (len(calls) != 3 || d.AnswerClass != "") {
+				t.Fatalf("reads %v, kept %q %q: want nothing kept from a tail that moved", calls, d.AnswerHead, d.AnswerClass)
+			}
+			if !moved && (len(calls) != 4 || d.AnswerHead != "Done: the run") {
+				t.Fatalf("reads %v, kept %q %q: want the run's answer from the read again", calls, d.AnswerHead, d.AnswerClass)
+			}
+		})
+	}
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
 		now := time.Now()
 		agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))

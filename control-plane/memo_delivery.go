@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -2589,9 +2590,13 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	// between the two on a sparse transcript, and the read could keep an older answer, or none,
 	// as the run's. Such a read drops what it has and starts again from the tail, once: the next
 	// read comes memoAnswerEvery later and can fall past the window, so giving up would leave the
-	// answer of a read close to the window's end unkept. A second change decides nothing.
+	// answer of a read close to the window's end unkept. A second change decides nothing. The
+	// read again keeps nothing unless its tail ends on the turn the first tail ended on: the
+	// list's check that no turn started after the close was made before the first tail, and a
+	// person's turn that ended in between would otherwise be read as the run.
 	var indexed *bool
 	restarted := false
+	var tailEnd *memoafter.Turn // the last turn of the read's first tail
 	pageSize, maxPages := memoAnswerSlimPage, memoAnswerSlimPages
 	limit := pageSize
 	for page := 0; page < maxPages; page++ {
@@ -2635,6 +2640,14 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 		}
 		if indexed == nil {
 			indexed = &reply.StepIndexed
+			var end *memoafter.Turn
+			if n := len(*reply.Messages); n > 0 {
+				end = &(*reply.Messages)[n-1]
+			}
+			if restarted && !reflect.DeepEqual(end, tailEnd) {
+				return
+			}
+			tailEnd = end
 		} else if *indexed != reply.StepIndexed {
 			if restarted {
 				return
