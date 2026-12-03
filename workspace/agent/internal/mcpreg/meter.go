@@ -252,9 +252,11 @@ type meterStore struct {
 	logDays       map[string]*meterLogDay
 	logFailLogged bool
 	logPrunedTo   string
-	// pending (under mu) are the calls whose count is written and whose row is not made yet;
-	// closing (under mu) refuses new reservations while a store closes. rowsMu guards the
-	// worker's queue (meter_log.go).
+	// pending are the calls whose count is written and whose row is not made yet. pendMu guards
+	// pending and leftOut only and is held across no I/O; it may be taken under mu. closing
+	// (under mu) refuses new reservations while a store closes. rowsMu guards the worker's queue
+	// (meter_log.go).
+	pendMu      sync.Mutex
 	pending     map[pendingKey]*pendingRows
 	leftOut     map[pendingKey]*pendingRows // left out by a full queue, still to be written
 	closing     bool

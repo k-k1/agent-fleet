@@ -150,6 +150,8 @@ type pendingRows struct {
 
 // rowPendingLocked notes a settled call whose row is still to be made. mu is held.
 func (m *meterStore) rowPendingLocked(date, def, origin string) {
+	m.pendMu.Lock()
+	defer m.pendMu.Unlock()
 	k := pendingKey{date, def}
 	p := m.pending[k]
 	if p == nil {
@@ -163,11 +165,13 @@ func (m *meterStore) rowPendingLocked(date, def, origin string) {
 // written. mu is held.
 func (m *meterStore) rowDoneLocked(date, def, origin string, written bool) {
 	k := pendingKey{date, def}
+	m.pendMu.Lock()
 	if p := m.pending[k]; p != nil {
 		if p.n--; p.n <= 0 {
 			delete(m.pending, k)
 		}
 	}
+	m.pendMu.Unlock()
 	if !written {
 		m.leaveOutLocked(date, def, origin, 1)
 	}
@@ -209,8 +213,9 @@ func (m *meterStore) enqueueRow(j rowJob) {
 	m.rowsMu.Unlock()
 	// Full: the row is left out in memory only, on the handler's way out; the worker or close
 	// writes it. It moves from pending to leftOut, so a close that counted pending already finds
-	// nothing to move, and the call is counted once either way.
-	m.mu.Lock()
+	// nothing to move, and the call is counted once either way. Only pendMu is taken: mu is held
+	// across the counter's writes, and the CLI's answer ends only once this returns.
+	m.pendMu.Lock()
 	k := pendingKey{j.row.Date, j.row.Def}
 	if p := m.pending[k]; p != nil {
 		if p.n--; p.n <= 0 {
@@ -223,7 +228,7 @@ func (m *meterStore) enqueueRow(j rowJob) {
 		}
 		lo.n++
 	}
-	m.mu.Unlock()
+	m.pendMu.Unlock()
 	if kick != nil {
 		select {
 		case kick <- struct{}{}:
@@ -232,11 +237,33 @@ func (m *meterStore) enqueueRow(j rowJob) {
 	}
 }
 
+// takeRows takes, once, the calls a full queue left out and, with all, those still pending too.
+func (m *meterStore) takeRows(all bool) []pendingCount {
+	m.pendMu.Lock()
+	defer m.pendMu.Unlock()
+	var out []pendingCount
+	for k, p := range m.leftOut {
+		out = append(out, pendingCount{k, *p})
+		delete(m.leftOut, k)
+	}
+	if all {
+		for k, p := range m.pending {
+			out = append(out, pendingCount{k, *p})
+			delete(m.pending, k)
+		}
+	}
+	return out
+}
+
+type pendingCount struct {
+	key pendingKey
+	pendingRows
+}
+
 // writeLeftOutLocked writes the rows a full queue left out. mu is held.
 func (m *meterStore) writeLeftOutLocked() {
-	for k, p := range m.leftOut {
-		m.leaveOutLocked(k.date, k.def, p.origin, p.n)
-		delete(m.leftOut, k)
+	for _, c := range m.takeRows(false) {
+		m.leaveOutLocked(c.key.date, c.key.def, c.origin, c.n)
 	}
 }
 
@@ -285,10 +312,8 @@ func (m *meterStore) stopRowsAndDrain() {
 // leaveOutPendingLocked counts the rows of calls still under way as left out: a store that closes
 // does not wait for a stream. mu is held.
 func (m *meterStore) leaveOutPendingLocked() {
-	m.writeLeftOutLocked()
-	for k, p := range m.pending {
-		m.leaveOutLocked(k.date, k.def, p.origin, p.n)
-		delete(m.pending, k)
+	for _, c := range m.takeRows(true) {
+		m.leaveOutLocked(c.key.date, c.key.def, c.origin, c.n)
 	}
 }
 

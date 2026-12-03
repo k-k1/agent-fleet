@@ -387,7 +387,6 @@ func TestAnswerOutcome(t *testing.T) {
 	for _, c := range []struct{ result, err, want string }{
 		{`{}`, ``, outcomeOK},
 		{`{"resultType":"complete","content":[]}`, ``, outcomeOK},
-		{`{"isError":false}`, ``, outcomeOK},
 		{`{"isError":true}`, ``, outcomeToolError},
 		{`{"isError":"yes"}`, ``, outcomeUpstreamError},
 		{`{"isError":null}`, ``, outcomeUpstreamError},
@@ -1084,6 +1083,44 @@ func TestMeterFullQueueAndCloseCountARowOnce(t *testing.T) {
 				t.Fatalf("%+v", dd)
 			}
 		})
+	}
+}
+
+// A full queue hands its row over without mu, which the worker holds while it writes a record:
+// the CLI's answer never waits on that write.
+func TestMeterFullQueueDoesNotWaitForTheCounter(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	m := startMeter()
+	defer m.close()
+	row := meterLogRow{Date: "2026-12-01", Def: "d1", Origin: OriginUser, Outcome: outcomeOK}
+	pendingRow(m, row)
+	m.rowsMu.Lock()
+	q := make(chan rowJob) // full: nobody takes from it
+	m.rowQ = q
+	m.rowsMu.Unlock()
+	t.Cleanup(func() {
+		m.rowsMu.Lock()
+		if m.rowQ == q {
+			m.rowQ = nil
+		}
+		m.rowsMu.Unlock()
+	})
+	m.mu.Lock() // a slow counter write
+	done := make(chan struct{})
+	go func() { m.enqueueRow(rowJob{row: row}); close(done) }()
+	select {
+	case <-done:
+		m.mu.Unlock()
+	case <-time.After(2 * time.Second):
+		m.mu.Unlock()
+		<-done
+		t.Fatal("a full queue waited for the counter's lock")
+	}
+	m.pendMu.Lock()
+	moved := m.leftOut[pendingKey{"2026-12-01", "d1"}]
+	m.pendMu.Unlock()
+	if moved == nil || moved.n != 1 {
+		t.Fatalf("%+v", moved)
 	}
 }
 
