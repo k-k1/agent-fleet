@@ -1,6 +1,6 @@
 ---
 audience: "Whoever moves a deployment to a new release"
-source_of_truth: "`deploy/compose/docker-compose.yml`, the ECS runbook and `deploy/aws/ecs/update.sh` (where they disagree, the runbook and the script win)"
+source_of_truth: "`deploy/compose/update.sh`, `deploy/compose/docker-compose.yml`, the ECS runbook and `deploy/aws/ecs/update.sh` (where they disagree, the runbook and the script win)"
 ---
 
 # Upgrade
@@ -32,9 +32,35 @@ The commands are in each deployment type's runbook. This page covers what happen
 
 ## Upgrade Docker Compose
 
-Set `VERSION` in `.env` to the new tag, fetch (or build) the images, and run `docker compose up -d`.
+`update.sh`, in the same directory as `docker-compose.yml`, does it in one run.
 
 ```bash
+./update.sh                    # to the latest release
+AF_VERSION=0.54.0 ./update.sh  # to a named release
+./update.sh --dry-run          # show what it would do; take no backup, change nothing
+```
+
+| Step | What it does |
+|---|---|
+| 1 | Resolves the target version and **refuses a downgrade**. Going back means restoring a backup |
+| 2 | Fetches the target release's bundle (checked against its `SHA256SUMS`) and compares it with your files. **It stops if the release changed `docker-compose.yml`, `docker-compose.macos.yml` or `Caddyfile`, or added a key to `.env.example`** |
+| 3 | Runs `backup.sh`. **It stops if the backup fails** |
+| 4 | Pulls the control plane, proxy and workspace images, then sets `VERSION` in `.env` (and `WS_IMAGE`, see below) and runs `docker compose up -d`. A failed pull leaves `.env` as it was |
+| 5 | Waits for `/healthz`, prints the running control plane image, and lists the running workspaces |
+
+- **`WS_IMAGE`** is rewritten only when it is the shipped workspace image of the version you are leaving (`<REGISTRY>/workspace:<old version>`). A custom `WS_IMAGE` is left alone, and `update.sh` says so: point it at the image your members should get, and pull or build it yourself
+- **When the bundle changed**, `update.sh` stops before the backup, prints the differences (what the release changed, not your own edits), and keeps the new bundle under `.update/`. Apply the changes to your files, then run `AF_VERSION=<v> ./update.sh --bundle-reviewed`. A file you have already brought to the new state, and a file the release left alone, are not a stop
+- It never stops a workspace. They stay on the old image until their members restart them ([Move workspaces onto the new image](#move-workspaces-onto-the-new-image))
+- It only moves release installs. With `VERSION=dev` (built from source) it refuses; update the checkout and rebuild instead
+- When the new bundle carries newer `update.sh`, `backup.sh`, `restore.sh` or `load-images.sh`, it says so at the end. Copy them from the bundle when convenient
+- To mirror the bundle (a closed network), set `AF_DIST_URL_BASE` with `AF_VERSION`; the layout is `<base>/v<version>/agent-fleet-<version>.tar.gz` and `SHA256SUMS`
+
+### By hand
+
+The same steps, when you cannot run the script: set `VERSION` in `.env` to the new tag, fetch (or build) the images, and run `docker compose up -d`.
+
+```bash
+./backup.sh
 # edit .env: VERSION=<new tag>, and point WS_IMAGE at the matching workspace tag
 # (WS_IMAGE is an independent variable — it is not derived from VERSION)
 docker compose pull            # or rebuild: docker compose build

@@ -1,6 +1,6 @@
 ---
 audience: "配備を新しいバージョンに上げる人"
-source_of_truth: "`deploy/compose/docker-compose.yml`、ECS の手順書と `deploy/aws/ecs/update.sh`（食い違ったら手順書とスクリプトが正）"
+source_of_truth: "`deploy/compose/update.sh`、`deploy/compose/docker-compose.yml`、ECS の手順書と `deploy/aws/ecs/update.sh`（食い違ったら手順書とスクリプトが正）"
 ---
 
 # アップグレードする
@@ -32,9 +32,35 @@ source_of_truth: "`deploy/compose/docker-compose.yml`、ECS の手順書と `dep
 
 ## Docker Compose で上げる
 
-`.env` の `VERSION` を新しいタグに変え、イメージを取得（またはビルド）して `docker compose up -d` します。
+`docker-compose.yml` と同じディレクトリにある `update.sh` が 1 回で行います。
 
 ```bash
+./update.sh                    # 最新のリリースへ
+AF_VERSION=0.54.0 ./update.sh  # 版を指定して
+./update.sh --dry-run          # やることだけを表示する。バックアップも変更もしない
+```
+
+| 手順 | することと止まる条件 |
+|---|---|
+| 1 | 上げ先の版を決め、**下げる向きは断ります**。戻すにはバックアップを復元します |
+| 2 | 上げ先のリリースのバンドルを取得し（`SHA256SUMS` で検証）、手元のファイルと比べます。**リリースが `docker-compose.yml`・`docker-compose.macos.yml`・`Caddyfile` を変えていた、または `.env.example` にキーが増えていたら止まります** |
+| 3 | `backup.sh` を実行します。**バックアップに失敗したら止まります** |
+| 4 | Control Plane・プロキシ・ワークスペースのイメージを取得し、`.env` の `VERSION`（と、下の条件で `WS_IMAGE`）を書き換えて `docker compose up -d` します。取得に失敗したときは `.env` を変えません |
+| 5 | `/healthz` を待ち、動いている Control Plane のイメージと、動いているワークスペースを表示します |
+
+- **`WS_IMAGE`** を書き換えるのは、今の版の標準のワークスペースイメージ（`<REGISTRY>/workspace:<今の版>`）のときだけです。独自の `WS_IMAGE` は触らず、その旨を表示します。メンバーに使わせたいイメージを指すように、取得やビルドも含めて自分で行います
+- **バンドルが変わっていたとき**は、バックアップの前に止まり、差分（あなた自身の編集ではなく、リリースが変えた分）を表示し、新しいバンドルを `.update/` に残します。変更を手元のファイルに反映してから `AF_VERSION=<版> ./update.sh --bundle-reviewed` を実行します。すでに新しい状態に直してあるファイルと、リリースが変えていないファイルでは止まりません
+- ワークスペースは止めません。メンバーが再起動するまで古いイメージのままです（[ワークスペースを新しいイメージに移す](#ワークスペースを新しいイメージに移す)）
+- 対象はリリースの配備だけです。`VERSION=dev`（ソースからのビルド）は断ります。チェックアウトを更新してビルドし直します
+- 新しいバンドルの `update.sh`・`backup.sh`・`restore.sh`・`load-images.sh` が手元と違うときは、最後にそう表示します。都合のよいときにバンドルから差し替えます
+- 閉域網でバンドルをミラーするときは、`AF_VERSION` と一緒に `AF_DIST_URL_BASE` を指定します。置き方は `<base>/v<版>/agent-fleet-<版>.tar.gz` と `SHA256SUMS` です
+
+### 手で行う
+
+スクリプトを使えないときの同じ手順です。`.env` の `VERSION` を新しいタグに変え、イメージを取得（またはビルド）して `docker compose up -d` します。
+
+```bash
+./backup.sh
 # .env を書き換える: VERSION=<新しいタグ>。WS_IMAGE も対応するワークスペースのタグにする
 # （WS_IMAGE は VERSION とは別の変数で、VERSION からは決まらない）
 docker compose pull            # またはビルドし直す: docker compose build

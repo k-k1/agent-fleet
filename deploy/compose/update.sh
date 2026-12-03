@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+# Agent Fleet — upgrade a Docker Compose deployment in one command
+# (guide/operate/run/upgrade.md, "Upgrade Docker Compose", executable).
+#
+#   ./update.sh                    # to the latest release
+#   AF_VERSION=0.54.0 ./update.sh  # to a named release
+#   ./update.sh --dry-run          # resolve, compare the bundle, print the plan; touch nothing
+#
+# What it does, in this order — everything that can refuse does so BEFORE the first thing
+# that disturbs the running stack:
+#   1. resolve the target version; refuse a downgrade (a schema the new release migrated
+#      cannot be read by the old Control Plane, so going back means restoring a backup)
+#   2. fetch the target release's compose bundle and compare its docker-compose.yml,
+#      docker-compose.macos.yml, Caddyfile and .env.example keys with yours; stop on a change
+#   3. run backup.sh; stop if it fails
+#   4. pull the new images, rewrite VERSION (and WS_IMAGE) in .env, `docker compose up -d`
+#   5. wait for /healthz, print the running version and the workspaces still on the old image
+#
+# Never stops a workspace: stopping kills the member's sessions, and choosing the moment
+# belongs to the member (the Console shows "Restart needed").
+#
+# env:
+#   AF_VERSION        target version (default: latest release)
+#   AF_DIST_REPO      distribution repo (default k-k1/agent-fleet-dist)
+#   AF_DIST_URL_BASE  override the download URL base (mirrors, tests; requires AF_VERSION)
+#   AF_UPDATE_HEALTH_TIMEOUT  seconds to wait for /healthz (default 180)
+#   (backup.sh's own OUT_DIR / KEEP apply)
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$HERE"
+
+usage() {
+  cat >&2 <<'EOF'
+usage: [AF_VERSION=<v>] ./update.sh [--dry-run] [--bundle-reviewed]
+  --dry-run          resolve the version and compare the bundle; take no backup, change nothing
+  --bundle-reviewed  go on although the new bundle differs from yours: you have read the
+                     differences and applied (or decided against) them
+EOF
+}
+
+DRY=0; REVIEWED=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run)         DRY=1 ;;
+    --bundle-reviewed) REVIEWED=1 ;;
+    -h|--help)         usage; exit 0 ;;
+    *) echo "unknown arg: $1" >&2; usage; exit 2 ;;
+  esac
+  shift
+done
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+REPO="${AF_DIST_REPO:-k-k1/agent-fleet-dist}"
+DEFAULT_BASE="https://github.com/$REPO/releases/download"
+BASE="${AF_DIST_URL_BASE:-$DEFAULT_BASE}"
+HEALTH_TIMEOUT="${AF_UPDATE_HEALTH_TIMEOUT:-180}"
+
+[ -f docker-compose.yml ] || die "run this from the compose directory (no docker-compose.yml next to update.sh)"
+[ -f .env ] || die "no .env next to update.sh: this is not a configured deployment"
+command -v docker >/dev/null 2>&1 || die "docker is not installed"
+docker compose version >/dev/null 2>&1 || die "'docker compose' (v2 plugin) not found"
+
+# Last assignment of KEY in .env, unquoted. A value this script rewrites never contains
+# spaces, and .env is the compose env-file format (no export, no expansion).
+envval() {
+  local v
+  v="$(sed -n "s/^$1=//p" .env | tail -n 1)"
+  v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+  printf '%s' "$v"
+}
+
+fetch() { # fetch <url> <out>
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$2" "$1"
+  else
+    die "neither curl nor wget is available"
+  fi
+}
+
+sha256_ok() { # sha256_ok <dir> <file> : the file's line in <dir>/SHA256SUMS matches
+  local want got
+  want="$(awk -v f="$2" '$2 == f { print $1 }' "$1/SHA256SUMS")"
+  [ -n "$want" ] || return 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    got="$(sha256sum "$1/$2" | cut -d' ' -f1)"
+  else
+    got="$(shasum -a 256 "$1/$2" | cut -d' ' -f1)"
+  fi
+  [ "$want" = "$got" ]
+}
+
+# fetch_bundle <version> <dest> : download, verify and extract agent-fleet-<v>.tar.gz so that
+# <dest>/docker-compose.yml exists. Returns non-zero (and says why) rather than dying, so the
+# caller decides whether the bundle was essential.
+fetch_bundle() {
+  local v="$1" dest="$2" name tmp
+  name="agent-fleet-$v.tar.gz"
+  tmp="$(mktemp -d)"
+  if ! fetch "$BASE/v$v/$name" "$tmp/$name" || ! fetch "$BASE/v$v/SHA256SUMS" "$tmp/SHA256SUMS"; then
+    rm -rf "$tmp"; echo "cannot download $BASE/v$v/$name" >&2; return 1
+  fi
+  if ! sha256_ok "$tmp" "$name"; then
+    rm -rf "$tmp"; echo "sha256 of $name does not match SHA256SUMS" >&2; return 1
+  fi
+  mkdir -p "$tmp/x"
+  tar xzf "$tmp/$name" -C "$tmp/x"
+  if [ ! -f "$tmp/x/agent-fleet-$v/docker-compose.yml" ]; then
+    rm -rf "$tmp"; echo "unexpected bundle contents in $name" >&2; return 1
+  fi
+  rm -rf "$dest"; mkdir -p "$(dirname "$dest")"
+  mv "$tmp/x/agent-fleet-$v" "$dest"
+  rm -rf "$tmp"
+}
+
+# --- 1. the versions -----------------------------------------------------------------
+CUR="$(envval VERSION)"
+case "$CUR" in
+  [0-9]*.[0-9]*.[0-9]*) ;;
+  *) die "VERSION in .env is '${CUR:-unset}', not a release version. This is a deployment built from source (or hand-edited); update.sh only moves release installs. Update the checkout and rebuild instead (guide/operate/run/upgrade.md)" ;;
+esac
+case "$CUR" in *[!0-9.]*) die "VERSION=$CUR is not a plain release version (x.y.z)";; esac
+
+NEW="${AF_VERSION:-}"
+if [ -z "$NEW" ]; then
+  [ "$BASE" = "$DEFAULT_BASE" ] || die "AF_VERSION is required when AF_DIST_URL_BASE is set"
+  if command -v curl >/dev/null 2>&1; then
+    loc="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" \
+      || die "cannot reach https://github.com/$REPO/releases/latest. Set AF_VERSION=<v> explicitly"
+    tag="${loc##*/}"
+  else
+    tag="$(wget -qO- "https://api.github.com/repos/$REPO/releases/latest" \
+      | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
+  fi
+  case "$tag" in
+    v[0-9]*) NEW="${tag#v}" ;;
+    *) die "cannot resolve the latest release (tag=$tag). Set AF_VERSION=<v> explicitly" ;;
+  esac
+fi
+NEW="${NEW#v}"
+case "$NEW" in
+  [0-9]*.[0-9]*.[0-9]*) ;;
+  *) die "AF_VERSION=$NEW is not a release version (x.y.z)" ;;
+esac
+case "$NEW" in *[!0-9.]*) die "AF_VERSION=$NEW is not a plain release version (x.y.z)";; esac
+
+if [ "$NEW" = "$CUR" ]; then
+  echo "already on $CUR: nothing to do"
+  exit 0
+fi
+top="$(printf '%s\n%s\n' "$CUR" "$NEW" | sort -V | tail -n 1)"
+if [ "$top" = "$CUR" ]; then
+  die "$NEW is older than the installed $CUR. Going back is not an upgrade: a schema the newer release migrated cannot be read by the older Control Plane. Restore a backup taken before the upgrade (guide/operate/run/backup-restore.md)"
+fi
+echo "==> upgrading $CUR -> $NEW"
+
+# --- 2. the bundle ---------------------------------------------------------------------
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+NEWDIR="$WORK/new"; OLDDIR="$WORK/old"
+
+echo "==> fetching the $NEW compose bundle"
+fetch_bundle "$NEW" "$NEWDIR" || die "cannot fetch the $NEW bundle (set AF_DIST_URL_BASE for a mirror)"
+HAVE_OLD=1
+if ! fetch_bundle "$CUR" "$OLDDIR" >/dev/null 2>&1; then
+  HAVE_OLD=0
+  echo "    note: the $CUR bundle is not available, so your own edits cannot be told apart from" >&2
+  echo "          the release's changes: every difference from the new bundle is listed" >&2
+fi
+
+CHANGED=()
+# bundle_file_changed <name> : true when the release changed <name> and yours does not match
+# the new one yet. A file you already brought to the new state, or one the release left
+# alone (whatever you did to it), is not a stop.
+bundle_file_changed() {
+  local f="$1" mine="$HERE/$1" new="$NEWDIR/$1"
+  [ -f "$new" ] || return 1
+  if [ -f "$mine" ] && cmp -s "$mine" "$new"; then return 1; fi
+  if [ "$HAVE_OLD" = 1 ] && [ -f "$OLDDIR/$f" ] && cmp -s "$OLDDIR/$f" "$new"; then return 1; fi
+  if [ "$HAVE_OLD" = 1 ] && [ -f "$OLDDIR/$f" ]; then
+    echo; echo "--- $f: changed in $NEW (diff $CUR -> $NEW)"
+    diff -u --label "$f ($CUR)" --label "$f ($NEW)" "$OLDDIR/$f" "$new" || true
+  elif [ -f "$mine" ]; then
+    echo; echo "--- $f: differs from the $NEW bundle (diff yours -> $NEW)"
+    diff -u --label "$f (yours)" --label "$f ($NEW)" "$mine" "$new" || true
+  else
+    echo; echo "--- $f: new in $NEW bundle"
+  fi
+  return 0
+}
+for f in docker-compose.yml docker-compose.macos.yml Caddyfile; do
+  if bundle_file_changed "$f"; then CHANGED+=("$f"); fi
+done
+
+# .env.example: VERSION / REGISTRY / WS_IMAGE are stamped per release, so they are not a
+# difference. What matters is a key the release added: a setting you have not seen.
+env_keys() { sed -n 's/^#\{0,1\} \{0,1\}\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$1" | grep -vE '^(VERSION|REGISTRY|WS_IMAGE)$' | sort -u || true; }
+BASE_EXAMPLE=""
+if [ "$HAVE_OLD" = 1 ] && [ -f "$OLDDIR/.env.example" ]; then BASE_EXAMPLE="$OLDDIR/.env.example"
+elif [ -f "$HERE/.env.example" ]; then BASE_EXAMPLE="$HERE/.env.example"; fi
+if [ -f "$NEWDIR/.env.example" ] && [ -n "$BASE_EXAMPLE" ]; then
+  # A key you already carry in .env (or in your own .env.example) is not news to you.
+  env_keys "$NEWDIR/.env.example" > "$WORK/keys.new"
+  { env_keys "$BASE_EXAMPLE"; env_keys .env; } | sort -u > "$WORK/keys.have"
+  mapfile -t ADDED < <(comm -23 "$WORK/keys.new" "$WORK/keys.have")
+  if [ "${#ADDED[@]}" -gt 0 ]; then
+    CHANGED+=(".env.example")
+    echo; echo "--- .env.example: ${#ADDED[@]} key(s) new in $NEW (see the comments above each in the new .env.example)"
+    for k in "${ADDED[@]}"; do grep -m1 -E "^#? ?$k=" "$NEWDIR/.env.example" || true; done
+  fi
+fi
+
+# The scripts are yours to replace, not to be reviewed: say which ones moved.
+SCRIPTS_MOVED=()
+for f in update.sh backup.sh restore.sh load-images.sh; do
+  if [ -f "$NEWDIR/$f" ] && [ -f "$HERE/$f" ] && ! cmp -s "$HERE/$f" "$NEWDIR/$f"; then SCRIPTS_MOVED+=("$f"); fi
+done
+
+if [ "${#CHANGED[@]}" -gt 0 ] && [ "$REVIEWED" = 0 ]; then
+  KEPT="$HERE/.update/agent-fleet-$NEW"
+  rm -rf "$KEPT"; mkdir -p "$(dirname "$KEPT")"; cp -R "$NEWDIR" "$KEPT"
+  echo
+  echo "STOP: the $NEW bundle changes ${CHANGED[*]}. Nothing was backed up, pulled or restarted." >&2
+  echo "      The new bundle is in $KEPT" >&2
+  echo "      Apply the changes to your files (your .env and any edits of yours stay yours), then run" >&2
+  echo "      AF_VERSION=$NEW ./update.sh --bundle-reviewed" >&2
+  exit 3
+fi
+[ "${#CHANGED[@]}" -eq 0 ] || echo "==> bundle differences acknowledged (--bundle-reviewed): ${CHANGED[*]}"
+
+# --- the image names --------------------------------------------------------------------
+REGISTRY="$(envval REGISTRY)"
+WS_CUR="$(envval WS_IMAGE)"
+WS_NEW=""
+if [ -n "$REGISTRY" ] && [ "$WS_CUR" = "$REGISTRY/workspace:$CUR" ]; then
+  WS_NEW="$REGISTRY/workspace:$NEW"
+fi
+
+echo "==> plan"
+echo "    VERSION   $CUR -> $NEW"
+if [ -n "$WS_NEW" ]; then
+  echo "    WS_IMAGE  $WS_CUR -> $WS_NEW"
+else
+  echo "    WS_IMAGE  ${WS_CUR:-unset}: not the shipped workspace image of $CUR, left alone."
+  echo "              Point it at the image you want your members to get (and pull or build it) yourself."
+fi
+if [ "$DRY" = 1 ]; then
+  echo "==> --dry-run: nothing was backed up, pulled or changed"
+  exit 0
+fi
+
+# --- 3. backup --------------------------------------------------------------------------
+echo "==> backup (backup.sh)"
+bash "$HERE/backup.sh" | tee "$WORK/backup.out" || die "backup failed: nothing was changed. Fix it and run update.sh again"
+ARCHIVE="$(sed -n 's/^==> done: [^ ]*  //p' "$WORK/backup.out" | tail -n 1)"
+
+# --- 4. pull, rewrite .env, up ------------------------------------------------------------
+# The pulls take the new version from the environment (it beats .env), so a pull that fails
+# leaves .env, and the running stack, exactly as they were.
+echo "==> pulling the control plane and proxy images ($NEW)"
+VERSION="$NEW" docker compose pull || die "docker compose pull failed: .env and the running stack are unchanged"
+if [ -n "$WS_NEW" ]; then
+  echo "==> pulling the workspace image ($WS_NEW)"
+  docker pull "$WS_NEW" || die "docker pull $WS_NEW failed: .env and the running stack are unchanged"
+fi
+
+echo "==> .env: VERSION=$NEW${WS_NEW:+, WS_IMAGE=$WS_NEW}"
+sed -i "s/^VERSION=.*/VERSION=$NEW/" .env
+if [ -n "$WS_NEW" ]; then
+  sed -i "s#^WS_IMAGE=.*#WS_IMAGE=$WS_NEW#" .env
+fi
+[ "$(envval VERSION)" = "$NEW" ] || die "could not rewrite VERSION in .env; set VERSION=$NEW by hand, then docker compose up -d"
+
+echo "==> docker compose up -d"
+docker compose up -d
+
+# --- 5. healthz, version, workspaces ------------------------------------------------------
+CP_ADDR="$(envval CP_ADDR)"; CP_ADDR="${CP_ADDR:-127.0.0.1:8099}"
+echo "==> waiting for http://$CP_ADDR/healthz (up to ${HEALTH_TIMEOUT}s)"
+deadline=$(( $(date +%s) + HEALTH_TIMEOUT )); healthy=0
+while [ "$(date +%s)" -lt "$deadline" ]; do
+  if [ "$(curl -fsS --max-time 5 "http://$CP_ADDR/healthz" 2>/dev/null || true)" = "ok" ]; then healthy=1; break; fi
+  sleep 3
+done
+if [ "$healthy" = 0 ]; then
+  echo "ERROR: the Control Plane did not answer /healthz within ${HEALTH_TIMEOUT}s." >&2
+  echo "       Look: docker compose logs cp" >&2
+  [ -z "$ARCHIVE" ] || echo "       The backup taken before the upgrade: $ARCHIVE (restore.sh)" >&2
+  exit 1
+fi
+RUNNING="$(docker compose ps cp --format '{{.Image}}' 2>/dev/null | head -n 1 || true)"
+echo "==> healthy. control plane image: ${RUNNING:-unknown}"
+[ -z "$ARCHIVE" ] || echo "    backup taken before the upgrade: $ARCHIVE"
+
+mapfile -t WS < <(docker ps --filter 'name=^af-ws-' --format '{{.Names}} {{.Image}}' 2>/dev/null || true)
+if [ "${#WS[@]}" -gt 0 ]; then
+  echo "==> running workspaces (not touched):"
+  printf '    %s\n' "${WS[@]}"
+  echo "    They keep their image until their members stop and start them (the Console shows"
+  echo "    \"Restart needed\"), or until automatic image refresh restarts them when idle."
+else
+  echo "==> no workspace is running"
+fi
+
+if [ "${#SCRIPTS_MOVED[@]}" -gt 0 ]; then
+  echo "==> the $NEW bundle has newer ${SCRIPTS_MOVED[*]}; copy them over yours when convenient:"
+  echo "    (the bundle: $BASE/v$NEW/agent-fleet-$NEW.tar.gz)"
+fi
+rm -rf "$HERE/.update/agent-fleet-$NEW"
+rmdir "$HERE/.update" 2>/dev/null || true
+echo "==> done: $CUR -> $NEW"
