@@ -205,10 +205,11 @@ describe("session menu sections", () => {
     expect(css).toMatch(/\.ui-menu-sep \{[^}]*flex-shrink: 0;/);
   });
 
-  it("a dead shell keeps only the sections that have items", async () => {
+  it("a dead shell can be duplicated from Run without offering Resume", async () => {
     await renderMenu(base({ kind: "shell", alive: false, resumable: false }));
-    expect(sectionIds()).toEqual(["view", "behaviour", "cleanup"]);
-    expect(menuEl().querySelectorAll(".ui-menu-sep")).toHaveLength(2);
+    expect(sectionIds()).toEqual(["run", "view", "behaviour", "cleanup"]);
+    expect(menuEl().querySelector('[data-menu-section="run"]')?.textContent?.trim()).toBe("Duplicate");
+    expect(menuEl().querySelectorAll(".ui-menu-sep")).toHaveLength(3);
   });
 
   it("arrow keys step from section to section without landing on a rule", async () => {

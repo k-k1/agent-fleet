@@ -23,9 +23,7 @@ import { useStartWork } from "../repos/useStartWork.ts";
 import { failuresFor, spaceLabel, spacesFor, spacesOwner, useSpacesStore } from "../spaces/store.ts";
 import { useToast } from "../../ui/ToastProvider.tsx";
 
-// Where each place starts, as the `dir` of the create: relative to home, as "Open shell here" sends it.
-export const shellDirOf = (p: ShellPlace): string =>
-  p.kind === "home" ? "" : p.kind === "repo" ? `repos/${p.folder}` : `spaces/${p.folder}`;
+import { shellDirOf } from "./terminalPlace.ts";
 
 // More places than this are folded behind a header; more than PLACES_FILTER_MIN get a filter box.
 const PLACES_FOLD_MAX = 5;
