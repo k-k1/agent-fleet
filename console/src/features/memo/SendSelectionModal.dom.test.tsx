@@ -73,6 +73,47 @@ describe("SendSelectionModal filing", () => {
     expect(created.map((c) => c.repo)).toEqual([""]);
   });
 
+  it("offers a repository choice for a listed worktree without a parent, and files under the pick", async () => {
+    useReposStore.setState({
+      repos: [{ name: "app@topic", worktree: true } as unknown as Repo, { name: "app" } as unknown as Repo, { name: "web" } as unknown as Repo],
+    });
+    await open("repos/app@topic/src/a.ts");
+    const sel = document.querySelector<HTMLSelectElement>('select[aria-label*="Repository"], select[aria-label*="リポジトリ"]');
+    if (!sel) throw new Error("no repository picker: " + document.body.textContent);
+    expect([...sel.options].map((o) => o.value)).toEqual(["", "app", "web"]);
+    expect(sel.value).toBe("");
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+      set.call(sel, "web");
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await queue();
+    expect(created.map((c) => c.repo)).toEqual(["web"]);
+  });
+
+  it("does not file under a pick that left the list once it returns", async () => {
+    const rows = [{ name: "app@topic", worktree: true } as unknown as Repo, { name: "app" } as unknown as Repo, { name: "web" } as unknown as Repo];
+    useReposStore.setState({ repos: rows });
+    await open("repos/app@topic/src/a.ts");
+    const sel = document.querySelector<HTMLSelectElement>('select[aria-label*="Repository"], select[aria-label*="リポジトリ"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(sel, "web");
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => useReposStore.setState({ repos: rows.filter((r) => r.name !== "web") }));
+    await act(async () => useReposStore.setState({ repos: rows }));
+    await queue();
+    expect(created.map((c) => c.repo)).toEqual([""]);
+  });
+
+  it("shows no repository choice when the working copy names its base", async () => {
+    useReposStore.setState({
+      repos: [{ name: "app@one", worktree: true, parent: "app" } as unknown as Repo, { name: "app" } as unknown as Repo],
+    });
+    await open("repos/app@one/src/a.ts");
+    expect(document.querySelector('select[aria-label*="Repository"], select[aria-label*="リポジトリ"]')).toBeNull();
+  });
+
   it("falls back to the folder name's base when the repo record is gone", async () => {
     await open("repos/app@one/src/a.ts");
     await queue();

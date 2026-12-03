@@ -92,7 +92,19 @@ export function SendSelectionModal({
   // the repository unset); the folder name is the fallback only when there is no record.
   // `fileRepo` stays the working copy for ranking sessions.
   const fileRepoRec = useReposStore((st) => (fileRepo ? st.repos.find((r) => r.name === fileRepo) : undefined));
-  const memoRepo = !fileRepo ? "" : fileRepoRec ? noteRepoOf(fileRepoRec) : folderBase(fileRepo);
+  const recRepo = !fileRepo ? "" : fileRepoRec ? noteRepoOf(fileRepoRec) : folderBase(fileRepo);
+  // A listed worktree that names no parent has no repository to file under: the member picks one
+  // (or leaves it in the shared bucket), since the note cannot be steered to a clone's queue otherwise.
+  const needsRepoChoice = !!fileRepoRec && fileRepoRec.worktree && !fileRepoRec.parent;
+  const allRepos = useReposStore((st) => st.repos);
+  const repoChoices = useMemo(() => [...new Set(allRepos.map(noteRepoOf).filter(Boolean))].sort(), [allRepos]);
+  const [pickedRepo, setPickedRepo] = useState("");
+  // A pick that left the list falls back to Common for good, so the same name reappearing later is
+  // not filed under silently.
+  useEffect(() => {
+    if (pickedRepo && !repoChoices.includes(pickedRepo)) setPickedRepo("");
+  }, [pickedRepo, repoChoices]);
+  const memoRepo = needsRepoChoice ? (repoChoices.includes(pickedRepo) ? pickedRepo : "") : recRepo;
   // "Waiting for input": an alive coding-agent session that's idle (not working/question/…) — the
   // best target since it picks the instruction up immediately (see sessionview stateInfo).
   const isWaiting = (s: Session) =>
@@ -299,6 +311,21 @@ export function SendSelectionModal({
             autoFocus
           />
         </div>
+
+        {needsRepoChoice && (
+          <div className="ui-field">
+            <div className="ui-field-label">{tr("send.repo_label")}</div>
+            <select value={memoRepo} onChange={(e) => setPickedRepo(e.target.value)} aria-label={tr("send.repo_label")}>
+              <option value="">{tr("memo.common")}</option>
+              {repoChoices.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+            <div className="ui-field-hint">{tr("send.repo_hint")}</div>
+          </div>
+        )}
 
         <div className="ui-field">
           <div className="ui-field-label">{tr("send.category_label")}</div>

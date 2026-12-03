@@ -573,6 +573,8 @@ export const mirror = {
   "send.comment_label": "コメント（指示）",
   "send.ph_file": "例: 日本語に翻訳して <名前>.ja.md に保存して。長いので分割しながら進めて。（Ctrl+Enter で送信）",
   "send.ph_selection": "例: この場面、テンポを上げて。/ この関数の境界条件を直して。（Ctrl+Enter で送信）",
+  "send.repo_label": "リポジトリ（キューに追加する場合）",
+  "send.repo_hint": "このファイルの作業コピーは元のリポジトリが分からないため、選ばない限り「共通」に入ります。",
   "send.category_label": "カテゴリ（キューに追加する場合・任意）",
   "send.category_ph": "例: frontend / api（メモキューでのグループ分け）",
   "send.preview_label": "プレビュー（{loc}）",
