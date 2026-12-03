@@ -162,7 +162,7 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
   };
   const release = (names: string[], token: number) => {
     const mine = names.filter((n) => holdOf.current.get(n) === token);
-    if (!mounted.current || mine.length === 0) return;
+    if (!mounted.current || getFoldScopeRev() !== rev || mine.length === 0) return;
     for (const n of mine) holdOf.current.delete(n);
     setGone((g) => new Set([...g].filter((n) => !mine.includes(n))));
   };

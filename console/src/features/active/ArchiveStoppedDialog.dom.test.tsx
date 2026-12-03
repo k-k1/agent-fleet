@@ -447,6 +447,36 @@ describe("ArchiveStoppedDialog", () => {
     expect(sent()).toEqual([["s1"], ["s1"]]);
   });
 
+  it("starts the limit of a doubtful name at its own batch's answer, not after the last batch", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const names = Array.from({ length: 101 }, (_, i) => "n" + String(i + 1).padStart(3, "0"));
+      const list = () => names.map((n) => inWt(n, "a"));
+      raw.mockImplementationOnce(async (_u: string, init?: RequestInit) => {
+        const first = (JSON.parse(String(init?.body)) as { names: string[] }).names;
+        await new Promise((r) => setTimeout(r, 50));
+        return body(first);
+      }).mockReturnValueOnce(new Promise(() => {}));
+      await render(list());
+      await openDialog();
+      await click(box("app@a"));
+      await act(async () => { useSessionsStore.setState({ refresh: () => new Promise(() => {}) }); });
+      await click(doBtn());
+      // A name of batch 1 leaves the list and comes back while that POST is in flight.
+      const doubtful = sent()[0][0];
+      await act(async () => { useSessionsStore.setState({ sessions: [LIVE, ...list().filter((x) => x.name !== doubtful)] }); });
+      await act(async () => { useSessionsStore.setState({ sessions: [LIVE, ...list()] }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      // Batch 1 is answered, batch 2's POST never is: only the 101st name is left on screen.
+      expect(sent().length).toBe(2);
+      expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+      expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("2 to archive");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("releases a name held since an earlier run when it leaves the list and returns in one render", async () => {
     raw.mockResolvedValue(body(["s1"]));
     await render([inWt("s1", "a"), inWt("s3", "b")]);
@@ -718,6 +748,29 @@ describe("heading menu focus", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps the guard of a finger still down when another finger lifts first", async () => {
+    await render([inWt("s1", "a")]);
+    const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+    const touch = (type: string, id: number) => {
+      const e = new Event(type, { bubbles: true });
+      Object.defineProperty(e, "pointerType", { value: "touch" });
+      Object.defineProperty(e, "pointerId", { value: id });
+      return e;
+    };
+    await act(async () => { fold.dispatchEvent(touch("pointerdown", 1)); });
+    await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); });
+    await act(async () => { setFoldScope({ user: "u", tenant: "t1" }); });
+    // A second finger, whose start the heading never saw, lifts first; then the first finger's
+    // contextmenu comes on its lift.
+    await act(async () => {
+      fold.dispatchEvent(touch("pointerup", 2));
+      const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+      Object.defineProperty(ev, "pointerType", { value: "touch" });
+      fold.dispatchEvent(ev);
+    });
+    expect(document.body.querySelector(".act-gmenu")).toBeNull();
   });
 
   it("does not open from the contextmenu on the lift of a press held for over 3 s across a scope switch", async () => {

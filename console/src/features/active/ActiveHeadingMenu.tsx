@@ -58,11 +58,14 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   const pressEnded = (mine?: boolean) => {
     const p = pressed.current;
     if (!p || p.endedAt !== null) return;
-    // An end that is not the record's own must not stamp it: that would revive an old record for the
-    // grace window, and that press's `contextmenu` would be judged by the older scope's revision.
+    const old = Date.now() - p.at >= PRESS_MAX_MS;
+    // The record's own end stamps it. Another press's end must not: stamping an old record would
+    // revive it for the grace window, so that press's `contextmenu` would be judged by the older
+    // scope's revision. An old record is dropped by any end that is not its own proven end; a fresh
+    // one is left alone, since its finger may still be down (a second finger lifting first).
     // Without ids to compare, a record older than PRESS_MAX_MS is taken as no longer anyone's.
-    if (mine === undefined ? Date.now() - p.at >= PRESS_MAX_MS : !mine) pressed.current = null;
-    else p.endedAt = Date.now();
+    if (mine === true || (mine === undefined && !old)) p.endedAt = Date.now();
+    else if (old) pressed.current = null;
   };
   const sameId = (seen: number | undefined, now: number | undefined) => (seen === undefined || now === undefined ? undefined : seen === now);
   const openArchive = useArchiveStoppedTarget((s) => s.open);
