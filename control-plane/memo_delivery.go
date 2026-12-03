@@ -2595,16 +2595,22 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	// session's latest turn start, read again after it (GET /status), passes the check the list's
 	// row passed above: that check was made before the first tail, and a person's turn that ended
 	// in between would otherwise be read as the run. A kind whose turns all look alike (agy's
-	// carry no time or id) passes the first test and not the second. A status read that sends no
-	// start keeps nothing either.
+	// carry no time or id) passes the first test and not the second. A status read with no start
+	// (an Agent that predates the key) is made again on the list, and a read again that finds no
+	// start keeps nothing.
 	var indexed *bool
 	restarted := false
 	var tailEnd *memoafter.Turn // the last turn of the read's first tail
 	keep := func(head, class string) {
 		if restarted {
-			// No start is no proof here, unlike the list's empty one: the run's own turn wrote
-			// one, so its absence means an Agent that predates the key (a rollback in between).
 			start, ok := r.askTurnStart(ctx, v.res, d.CurrentSession())
+			if ok && start == "" {
+				// An Agent from before /status carried the start (a rollback in between): the
+				// session list has carried it longer, so it is read again from there.
+				start, ok = r.listedTurnStart(ctx, v.res, d.CurrentSession())
+			}
+			// No start is no proof here, unlike the list's empty one at the top: the run's own
+			// turn wrote one.
 			if !ok || start == "" {
 				return
 			}
@@ -2786,6 +2792,24 @@ func (r *memoQueueRunner) askTurnStart(ctx context.Context, res *resolved, sessi
 		return "", false
 	}
 	return st.LastTurnStartAt, true
+}
+
+// listedTurnStart is the latest turn start of a session as the Agent's session list gives it, for
+// an Agent whose /status carries none. ok is false when the list did not answer or holds no row
+// for the session.
+func (r *memoQueueRunner) listedTurnStart(ctx context.Context, res *resolved, session string) (string, bool) {
+	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
+	defer cancel()
+	env, err := r.mgr.agentSessionsEnv(cctx, res.rt)
+	if err != nil {
+		return "", false
+	}
+	for _, s := range env.Sessions {
+		if s.Name == session {
+			return s.LastTurnStartAt, true
+		}
+	}
+	return "", false
 }
 
 // keepAnswer records a read's answer, only while the delivery is still inside the window: an

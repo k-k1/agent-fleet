@@ -221,6 +221,8 @@ type fakeQueueAgent struct {
 	turnStart   string
 	statusDown  bool
 	statusCalls int
+	// sessionsCalls counts the reads of GET /sessions.
+	sessionsCalls int
 }
 
 // setAnswer makes the Agent answer the transcript reads of session with reply (nil: no route).
@@ -472,6 +474,7 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 	defer a.mu.Unlock()
 	switch {
 	case r.Method == "GET" && path == "/sessions":
+		a.sessionsCalls++
 		if a.sessionsFailNext > 0 {
 			a.sessionsFailNext--
 			agentErr(w, http.StatusBadGateway, "down")
@@ -659,6 +662,12 @@ func (a *fakeQueueAgent) setTurnStart(start string, down bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.turnStart, a.statusDown = start, down
+}
+
+func (a *fakeQueueAgent) sessionsCallsSoFar() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sessionsCalls
 }
 
 func (a *fakeQueueAgent) statusCallsSoFar() int {

@@ -551,16 +551,25 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 	// read 3, the read again's tail, ends on "P" as the first tail did, and the answer before it
 	// is the run's or a person's later turn's alike. The read keeps it only once the session's
 	// latest turn start, read again, is not after the close.
+	// An Agent rolled back to one from before /status carried the start sends none there; the
+	// session list, read again, still does (listed: the q-a row it holds by then, "-" for none).
+	before := func(now time.Time) string { return now.Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano) }
+	after := func(now time.Time) string { return now.Add(time.Hour).UTC().Format(time.RFC3339Nano) }
+	none := func(time.Time) string { return "" }
 	cases := []struct {
-		name      string
-		start     func(now time.Time) string
-		down      bool
-		head, cls string
+		name          string
+		start, listed func(now time.Time) string
+		down          bool
+		head, cls     string
+		lists         int // list reads past the tick's own
 	}{
-		{"no turn after the close", func(now time.Time) string { return now.Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano) }, false, "Done: before P", store.AnswerDone},
-		{"no start sent (an Agent from before the key)", func(time.Time) string { return "" }, false, "", ""},
-		{"a turn after the close", func(now time.Time) string { return now.Add(time.Hour).UTC().Format(time.RFC3339Nano) }, false, "", store.AnswerUnknown},
-		{"the status read fails", func(time.Time) string { return "" }, true, "", ""},
+		{"no turn after the close", before, nil, false, "Done: before P", store.AnswerDone, 0},
+		{"a turn after the close", after, nil, false, "", store.AnswerUnknown, 0},
+		{"the status read fails", none, nil, true, "", "", 0},
+		{"no start sent, the list has none after the close", none, before, false, "Done: before P", store.AnswerDone, 1},
+		{"no start sent, the list has one after the close", none, after, false, "", store.AnswerUnknown, 1},
+		{"no start sent, the list row has none", none, none, false, "", "", 1},
+		{"no start sent, no row in the list", none, nil, false, "", "", 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -572,11 +581,17 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 				text := func(role, text string) map[string]any {
 					return map[string]any{"role": role, "parts": []map[string]any{{"kind": "text", "text": text}}}
 				}
+				var listsBefore int
 				agent.setAnswer("q-a", func() (int, any) {
 					n := len(agent.answerCalls)
 					reply := map[string]any{"name": "q-a", "status": "idle", "alive": true, "stepIndexed": n > 1, "firstLine": 0, "hasMore": false}
 					switch n {
 					case 1:
+						// The row lands after the tick's list read (the fake holds its lock here).
+						listsBefore = agent.sessionsCalls
+						if c.listed != nil {
+							agent.rows = append(agent.rows, map[string]any{"name": "q-a", "kind": "agy", "alive": true, "state": "idle", "lastTurnStartAt": c.listed(now)})
+						}
 						reply["firstLine"], reply["hasMore"], reply["messages"] = 300, true, []map[string]any{text("user", "P")}
 					case 2:
 						reply["messages"] = []map[string]any{text("assistant", "Done: the second page")}
@@ -591,6 +606,9 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 				}
 				if d := e.delivery(da.ID); d.AnswerHead != c.head || d.AnswerClass != c.cls {
 					t.Fatalf("kept %q %q, want %q %q", d.AnswerHead, d.AnswerClass, c.head, c.cls)
+				}
+				if got := agent.sessionsCallsSoFar() - listsBefore; got < c.lists || (c.lists == 0 && got != 0) {
+					t.Fatalf("listed %d times after the first page, want %d", got, c.lists)
 				}
 			})
 		})
