@@ -1056,6 +1056,11 @@ func TestMeterKeepsCompleteDatesItCannotList(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(meterDir(), 0o700) })
+	// A directory that cannot be read cannot be opened to sync either, which fails the run entry's
+	// write; this test is about listing.
+	oldDir := meterDirSync
+	t.Cleanup(func() { meterDirSync = oldDir })
+	meterDirSync = func(string) error { return nil }
 	startMeter().stop()
 	if err := os.Chmod(meterDir(), 0o700); err != nil {
 		t.Fatal(err)

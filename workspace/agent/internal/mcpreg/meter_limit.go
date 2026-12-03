@@ -28,6 +28,7 @@ package mcpreg
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -37,6 +38,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -342,9 +344,19 @@ var (
 			return err
 		}
 		defer f.Close()
-		return f.Sync()
+		return dirSyncErr(f.Sync())
 	}
 )
+
+// dirSyncErr drops the answer of a file system that cannot sync a directory at all (some network
+// and FUSE ones say EINVAL): it offers nothing stronger, and failing on it would refuse every call
+// the meter gates on a synced write.
+func dirSyncErr(err error) error {
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
+		return nil
+	}
+	return err
+}
 
 // writeFileDurable is writeFileAtomic with the content synced before the rename and the directory
 // after it, so a host reset cannot take back a write it reported.

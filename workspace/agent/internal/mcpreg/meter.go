@@ -621,7 +621,9 @@ func (m *meterStore) writeStateLocked() {
 	b, _ := json.Marshal(st)
 	err = m.ensureDirLocked()
 	if err == nil {
-		err = writeFileAtomic(m.statePath(), b, 0o600)
+		// Synced: an open date taken back by a host reset could reopen a closed date, and a date
+		// missing from the list loses the mark that its record was lost.
+		err = writeFileDurable(m.statePath(), b, 0o600)
 	}
 	if err != nil {
 		if !m.stateDirty {
@@ -670,7 +672,7 @@ func (m *meterStore) enterLocked(d *meterDay) {
 		}
 	}
 	m.ownEntryLocked(d)
-	m.writeLocked(d, "")
+	m.writeAsLocked(d, "", true)
 }
 
 // advanceLocked moves the open date forward to the clock's date, never back.
@@ -785,7 +787,8 @@ func (m *meterStore) reconcileLocked(d *meterDay) bool {
 func (m *meterStore) persistLocked(d *meterDay) bool { return m.saveLocked(d, false) }
 
 // persistDurableLocked writes d whole and syncs it to the disk before it reports success: what a
-// limited definition's admission rests on must survive a host reset, not only the Agent's exit.
+// limited definition's admission rests on, and the run entry every call waits for, must survive a
+// host reset, not only the Agent's exit.
 func (m *meterStore) persistDurableLocked(d *meterDay) bool { return m.saveLocked(d, true) }
 
 func (m *meterStore) saveLocked(d *meterDay, durable bool) bool {
@@ -808,7 +811,9 @@ func (m *meterStore) saveLocked(d *meterDay, durable bool) bool {
 	if err == nil {
 		delete(m.dirty, d.Date)
 		delete(m.failedLogged, d.Date)
-		if d.hasRun(m.run) {
+		// Only a synced entry lets calls through (reserve): one a host reset can take back would
+		// leave what they forwarded behind a record that reads as never metered by this run.
+		if durable && d.hasRun(m.run) {
 			m.entered[d.Date] = true
 		}
 		if m.stateDirty {
@@ -840,8 +845,11 @@ func (m *meterStore) ensureDirLocked() error {
 }
 
 // writeLocked writes d whole; on a failure def (when named), else the whole date, is partial.
-func (m *meterStore) writeLocked(d *meterDay, def string) bool {
-	if m.persistLocked(d) {
+func (m *meterStore) writeLocked(d *meterDay, def string) bool { return m.writeAsLocked(d, def, false) }
+
+// writeAsLocked is writeLocked, synced to the disk when durable.
+func (m *meterStore) writeAsLocked(d *meterDay, def string, durable bool) bool {
+	if m.saveLocked(d, durable) {
 		return true
 	}
 	if m.sealed {
@@ -997,14 +1005,14 @@ func (m *meterStore) entryOnDiskLocked(date string) bool {
 	return err == nil && d.hasRun(m.run)
 }
 
-// enteredLocked reports whether the record of d's date on disk holds this run's entry, writing it
-// again when it does not yet.
+// enteredLocked reports whether the record of d's date on disk holds this run's entry, synced,
+// writing it again when it does not yet.
 func (m *meterStore) enteredLocked(d *meterDay) bool {
 	if m.entered[d.Date] {
 		return true
 	}
 	m.ownEntryLocked(d)
-	m.persistLocked(d)
+	m.persistDurableLocked(d)
 	return m.entered[d.Date]
 }
 
@@ -1134,6 +1142,14 @@ func (m *meterStore) stop() {
 		// A row still waiting for the worker may be lost with the process, and a date past the
 		// retention window has its log deleted: the date's log is claimed whole only when neither.
 		logged := !m.rowsOwed(date) && date >= dateAdd(m.open, -meterRetention)
+		if logged {
+			// The claim must not outlive the rows it vouches for: the record and the log are
+			// separate files, and a host reset may keep one without the other.
+			if err := m.syncLogDay(date); err != nil {
+				log.Printf("mcp meter: the detail log for %s could not be synced (%v); it is not claimed whole", date, err)
+				logged = false
+			}
+		}
 		for i := range d.Runs {
 			if d.Runs[i].ID == m.run {
 				d.Runs[i].Ended, d.Runs[i].Logged = true, logged
