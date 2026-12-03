@@ -15,7 +15,7 @@ SRC="$ROOT/deploy/compose"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-STUB="$WORK/stub"; LOG="$WORK/calls.log"; mkdir -p "$STUB"
+STUB="$WORK/stub"; LOG="$WORK/calls.log"; STATE="$WORK/state"; mkdir -p "$STUB" "$STATE"
 REAL_CURL="$(command -v curl)"
 
 fail() { echo "NG: $1"; echo "--- output ---"; cat "$WORK/out.txt" 2>/dev/null; echo "--- calls ---"; cat "$LOG" 2>/dev/null; exit 1; }
@@ -28,12 +28,23 @@ grep -qE 'update\.sh' "$SRC/release.sh" || fail "release.sh does not copy update
 
 cat > "$STUB/docker" <<'FAKE'
 #!/usr/bin/env bash
+# State: $STUB_STATE/tag is the version the control plane "runs" (empty = not running);
+# `compose up` sets it from VERSION in its environment, like compose would.
 echo "docker VERSION=${VERSION:-} $*" >> "$STUB_LOG"
 case "$1 $2" in
   "compose version") echo "Docker Compose version v2.0.0" ;;
   "compose pull") [ -z "${STUB_PULL_FAIL:-}" ] || exit 1 ;;
-  "compose up") ;;
-  "compose ps") echo "ghcr.io/k-k1/agent-fleet/control-plane:$(sed -n 's/^VERSION=//p' .env)" ;;
+  "compose up") echo "composefile ${COMPOSE_FILE:-}" >> "$STUB_LOG"
+                [ -z "${STUB_UP_FAIL:-}" ] || exit 8
+                echo "$VERSION" > "$STUB_STATE/tag" ;;
+  "compose stop") [ -z "${STUB_STOP_FAIL:-}" ] || exit 1 ;;
+  "compose start") ;;
+  "compose config") printf '%b' "${STUB_SERVICES:-cp\ncaddy\n}" ;;
+  "compose ps")
+    t="$(cat "$STUB_STATE/tag" 2>/dev/null || true)"
+    [ -n "$t" ] || exit 0
+    if [ "$3" = "-q" ]; then echo cid; else echo "ghcr.io/k-k1/agent-fleet/control-plane:$t"; fi ;;
+  "inspect -f") echo "${STUB_CONFIG_FILES:-}" ;;
   "pull "*) [ -z "${STUB_WS_PULL_FAIL:-}" ] || exit 1 ;;
   "ps --filter") printf '%b' "${STUB_WORKSPACES:-}" ;;
   *) echo "UNKNOWN docker call: $*" >> "$STUB_LOG"; exit 99 ;;
@@ -73,7 +84,7 @@ new_deploy() { # new_deploy <installed version> [.env WS_IMAGE value]
   cp "$SRC/update.sh" "$DEP/update.sh"
   cat > "$DEP/backup.sh" <<'B'
 #!/usr/bin/env bash
-echo "backup.sh" >> "$STUB_LOG"
+echo "backup.sh $*" >> "$STUB_LOG"
 [ -z "${STUB_BACKUP_FAIL:-}" ] || { echo "tar: boom" >&2; exit 1; }
 echo "==> done: 1M  /srv/backups/agent-fleet-20261203-000000.tar.gz"
 B
@@ -81,13 +92,14 @@ B
   make_release "$v" >/dev/null
   cp "$WORK/mk/agent-fleet-$v/docker-compose.yml" "$WORK/mk/agent-fleet-$v/docker-compose.macos.yml" \
      "$WORK/mk/agent-fleet-$v/Caddyfile" "$WORK/mk/agent-fleet-$v/.env.example" "$DEP/"
+  echo "$v" > "$STATE/tag"
   printf 'REGISTRY=ghcr.io/k-k1/agent-fleet\nVERSION=%s\nWS_IMAGE=%s\nAF_MASTER_KEY=secret\nCP_ADDR=127.0.0.1:8099\n' "$v" "$ws" > "$DEP/.env"
 }
 
 run() { # run [args…] -> rc in $RC, output in $WORK/out.txt
   : > "$LOG"
   RC=0
-  ( cd "$DEP" && PATH="$STUB:$PATH" STUB_LOG="$LOG" AF_DIST_URL_BASE="file://$LAYOUT" \
+  ( cd "$DEP" && PATH="$STUB:$PATH" STUB_LOG="$LOG" STUB_STATE="$STATE" AF_DIST_URL_BASE="file://$LAYOUT" \
       AF_UPDATE_HEALTH_TIMEOUT=3 bash ./update.sh "$@" ) > "$WORK/out.txt" 2>&1 || RC=$?
 }
 called() { grep -qE "$1" "$LOG"; }
@@ -119,11 +131,15 @@ STUB_WORKSPACES='af-ws-a ghcr.io/k-k1/agent-fleet/workspace:0.53.0\n' AF_VERSION
 env_has "VERSION=0.54.0" || fail "happy: VERSION"
 env_has "WS_IMAGE=ghcr.io/k-k1/agent-fleet/workspace:0.54.0" || fail "happy: WS_IMAGE"
 env_has "AF_MASTER_KEY=secret" || fail "happy: other .env lines changed"
-order="$(grep -oE '^backup.sh|compose pull|VERSION= pull|compose up|^healthz' "$LOG" | tr '\n' ' ')"
-case "$order" in "backup.sh compose pull VERSION= pull compose up healthz ") ;; *) fail "happy: order is '$order'" ;; esac
+order="$(grep -oE '^backup.sh|compose pull|VERSION= pull|compose stop|compose up|^healthz' "$LOG" | tr '\n' ' ')"
+case "$order" in "compose pull VERSION= pull compose stop backup.sh compose up healthz ") ;; *) fail "happy: order is '$order'" ;; esac
 grep -qF "docker VERSION=0.54.0 compose pull" "$LOG" || fail "happy: compose pull did not run on the new version"
 grep -qF "docker VERSION= pull ghcr.io/k-k1/agent-fleet/workspace:0.54.0" "$LOG" || fail "happy: workspace image not pulled"
-! called 'docker VERSION=[^ ]* (compose )?(stop|rm|kill|restart|down)( |$)' || fail "happy: a container was stopped"
+! called 'docker VERSION=[^ ]* (stop|rm|kill|restart|down)( |$)' || fail "happy: a container was stopped"
+grep -qE 'compose stop cp caddy$' "$LOG" || fail "happy: cp and caddy were not stopped for the backup"
+! grep -E 'compose stop' "$LOG" | grep -vqE 'compose stop cp caddy$' || fail "happy: something other than cp and caddy was stopped"
+grep -qF "backup.sh --no-stop" "$LOG" || fail "happy: backup.sh was not told the stack is quiesced"
+grep -qF "docker VERSION=0.54.0 compose up -d" "$LOG" || fail "happy: up -d did not run on the new version"
 grep -q "af-ws-a" "$WORK/out.txt" || fail "happy: running workspaces not listed"
 grep -q "agent-fleet-20261203-000000.tar.gz" "$WORK/out.txt" || fail "happy: archive path not reported"
 grep -q "newer update.sh" "$WORK/out.txt" || fail "happy: moved scripts not reported"
@@ -140,7 +156,7 @@ echo "== case 6: a failing backup stops everything =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 STUB_BACKUP_FAIL=1 AF_VERSION=0.54.0 run
 [ "$RC" != 0 ] || fail "backup failure: rc=0"
-! called 'pull|compose up' || fail "backup failure: went on"
+! called 'compose up' || fail "backup failure: went on"
 unchanged_env 0.53.0
 
 echo "== case 7: a changed docker-compose.yml stops before the backup =="
@@ -208,5 +224,108 @@ echo junk >> "$LAYOUT/v0.54.0/agent-fleet-0.54.0.tar.gz"
 AF_VERSION=0.54.0 run
 [ "$RC" != 0 ] || fail "tampered: rc=0"
 ! called 'backup.sh|pull|compose up' || fail "tampered: touched something"
+
+echo "== case 16: a stop failure means no backup and no change =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_STOP_FAIL=1 AF_VERSION=0.54.0 run
+[ "$RC" != 0 ] || fail "stop failure: rc=0"
+! called '^backup.sh|compose up' || fail "stop failure: went on"
+unchanged_env 0.53.0
+
+echo "== case 17: a failed backup starts the stack again =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_BACKUP_FAIL=1 AF_VERSION=0.54.0 run
+called 'compose start cp caddy' || fail "backup failure: cp and caddy not started again"
+
+echo "== case 18: a deployment without caddy stops only cp =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_SERVICES='cp\n' AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && called 'compose stop cp$' || fail "no caddy: rc=$RC"
+! called 'compose stop cp caddy' || fail "no caddy: stopped a service the deployment does not have"
+
+echo "== case 19: a failed workspace pull leaves .env and the stack alone =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_WS_PULL_FAIL=1 AF_VERSION=0.54.0 run
+[ "$RC" != 0 ] || fail "ws pull failure: rc=0"
+! called 'compose stop|^backup.sh|compose up' || fail "ws pull failure: went on"
+unchanged_env 0.53.0
+
+echo "== case 20: each changed bundle file stops before anything (Caddyfile, macOS overlay) =="
+for f in Caddyfile docker-compose.macos.yml; do
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  printf 'changed\n' >> "$WORK/mk/agent-fleet-0.54.0/$f"
+  tar czf "$LAYOUT/v0.54.0/agent-fleet-0.54.0.tar.gz" -C "$WORK/mk" agent-fleet-0.54.0
+  ( cd "$LAYOUT/v0.54.0" && sha256sum agent-fleet-0.54.0.tar.gz > SHA256SUMS )
+  AF_VERSION=0.54.0 run
+  [ "$RC" = 3 ] || fail "changed $f: rc=$RC"
+  ! called '^backup.sh|compose (pull|stop|up)' || fail "changed $f: touched something"
+done
+
+echo "== case 21: a VERSION exported in the caller's shell does not decide the tag =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+VERSION=0.53.0 AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] || fail "exported VERSION: rc=$RC"
+grep -qF "docker VERSION=0.54.0 compose up -d" "$LOG" || fail "exported VERSION: up ran on the wrong tag"
+[ "$(cat "$STATE/tag")" = 0.54.0 ] || fail "exported VERSION: CP not on 0.54.0"
+
+echo "== case 22: a CP running another tag than .env is refused (no silent downgrade) =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null; echo 0.55.0 > "$STATE/tag"
+AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "running" "$WORK/out.txt" || fail "tag mismatch: rc=$RC"
+! called '^backup.sh|compose (pull|stop|up)' || fail "tag mismatch: touched something"
+
+echo "== case 23: after an up that failed, a re-run says so instead of 'already on' =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_UP_FAIL=1 AF_VERSION=0.54.0 run
+[ "$RC" != 0 ] || fail "up failure: rc=0"
+env_has "VERSION=0.54.0" || fail "up failure: .env should already say 0.54.0"
+AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "docker compose up -d" "$WORK/out.txt" && ! grep -q "already on" "$WORK/out.txt" || fail "up failure re-run: rc=$RC"
+
+echo "== case 23b: .env already on the target but the CP not running: no 'already on' either =="
+new_deploy 0.54.0; : > "$STATE/tag"; make_release 0.54.0 >/dev/null
+AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "docker compose up -d" "$WORK/out.txt" && ! grep -q "already on" "$WORK/out.txt" || fail "cp down: rc=$RC"
+
+echo "== case 24: a .env with a multi-line quoted value is refused before anything =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+printf 'USER_CONFIG="line1\nVERSION=0.53.0\nline3"\n' >> "$DEP/.env"
+AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "spans lines" "$WORK/out.txt" || fail "multi-line: rc=$RC"
+! called '^backup.sh|compose (pull|stop|up)' || fail "multi-line: touched something"
+
+echo "== case 25: a VERSION with an inline comment is rewritten, other lines are not =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+sed -i 's/^VERSION=.*/VERSION=0.53.0 # pinned/' "$DEP/.env"
+echo 'NOTE_VERSION=VERSION=0.53.0' >> "$DEP/.env"
+AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] || fail "inline comment: rc=$RC"
+env_has "VERSION=0.54.0" || fail "inline comment: VERSION"
+env_has "NOTE_VERSION=VERSION=0.53.0" || fail "inline comment: an unrelated line changed"
+
+echo "== case 26: the compose files the stack was started with are reused =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/docker-compose.macos.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] || fail "overlay: rc=$RC"
+grep -qF "composefile $DEP/docker-compose.yml:$DEP/docker-compose.macos.yml" "$LOG" || fail "overlay: up ran without the overlay"
+
+echo "== case 27: a commented-out key in .env is not a setting; a bundle without a required file is refused; a malformed version is refused =="
+new_deploy 0.53.0; make_release 0.54.0 "" "AF_NEW_KNOB=1" >/dev/null
+echo "#AF_NEW_KNOB=2" >> "$DEP/.env"
+AF_VERSION=0.54.0 run
+[ "$RC" = 3 ] || fail "commented key: rc=$RC"
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+rm "$WORK/mk/agent-fleet-0.54.0/Caddyfile"
+tar czf "$LAYOUT/v0.54.0/agent-fleet-0.54.0.tar.gz" -C "$WORK/mk" agent-fleet-0.54.0
+( cd "$LAYOUT/v0.54.0" && sha256sum agent-fleet-0.54.0.tar.gz > SHA256SUMS )
+AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] || fail "incomplete bundle: rc=$RC"
+! called '^backup.sh|compose (pull|stop|up)' || fail "incomplete bundle: touched something"
+new_deploy 0.53.0
+AF_VERSION=0.54..0 run
+[ "$RC" = 1 ] || fail "malformed version: rc=$RC"
+new_deploy 0.9.0; make_release 0.10.0 >/dev/null
+AF_VERSION=v0.10.0 run
+[ "$RC" = 0 ] && env_has "VERSION=0.10.0" || fail "0.9.0 -> v0.10.0 (numeric compare, v prefix): rc=$RC"
 
 echo "OK"

@@ -12,12 +12,21 @@
 #      cannot be read by the old Control Plane, so going back means restoring a backup)
 #   2. fetch the target release's compose bundle and compare its docker-compose.yml,
 #      docker-compose.macos.yml, Caddyfile and .env.example keys with yours; stop on a change
-#   3. run backup.sh; stop if it fails
-#   4. pull the new images, rewrite VERSION (and WS_IMAGE) in .env, `docker compose up -d`
-#   5. wait for /healthz, print the running version and the workspaces still on the old image
+#   3. pull the new images (a failed pull changes nothing)
+#   4. stop the Control Plane and proxy, run backup.sh --no-stop; stop if either fails
+#   5. rewrite VERSION (and WS_IMAGE) in .env, `docker compose up -d`
+#   6. wait for /healthz, print the running image and the workspaces still on the old one
+#
+# The quiesce is done here, not by backup.sh: a failed `docker compose stop` inside backup.sh
+# is ignored there, and an archive of a running SQLite database is not a backup to upgrade on.
+# Only the services this deployment actually has are stopped (a deployment that dropped caddy
+# for its own proxy has none to stop).
 #
 # Never stops a workspace: stopping kills the member's sessions, and choosing the moment
 # belongs to the member (the Console shows "Restart needed").
+#
+# Portable to the bash 3.2 and BSD userland a Mac ships (the macOS overlay is a supported
+# compose setup): no mapfile, no sed -i, no sort -V.
 #
 # env:
 #   AF_VERSION        target version (default: latest release)
@@ -51,6 +60,10 @@ done
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 
+# A VERSION / WS_IMAGE / REGISTRY exported in the caller's shell beats .env in compose, so
+# `pull` and `up` would run on a tag this script never read. .env is what it manages.
+unset VERSION WS_IMAGE REGISTRY
+
 REPO="${AF_DIST_REPO:-k-k1/agent-fleet-dist}"
 DEFAULT_BASE="https://github.com/$REPO/releases/download"
 BASE="${AF_DIST_URL_BASE:-$DEFAULT_BASE}"
@@ -60,24 +73,42 @@ HEALTH_TIMEOUT="${AF_UPDATE_HEALTH_TIMEOUT:-180}"
 [ -f .env ] || die "no .env next to update.sh: this is not a configured deployment"
 command -v docker >/dev/null 2>&1 || die "docker is not installed"
 docker compose version >/dev/null 2>&1 || die "'docker compose' (v2 plugin) not found"
+command -v tar >/dev/null 2>&1 || die "tar is not installed"
+command -v awk >/dev/null 2>&1 || die "awk is not installed"
+if command -v curl >/dev/null 2>&1; then HTTP=curl
+elif command -v wget >/dev/null 2>&1; then HTTP=wget
+else die "neither curl nor wget is available"; fi
 
-# Last assignment of KEY in .env, unquoted. A value this script rewrites never contains
-# spaces, and .env is the compose env-file format (no export, no expansion).
+# Value of KEY in a compose env file (default .env): the last assignment, with a quoted value
+# unquoted and an unquoted one cut at an inline " #" comment.
 envval() {
   local v
-  v="$(sed -n "s/^$1=//p" .env | tail -n 1)"
-  v="${v%\"}"; v="${v#\"}"; v="${v%\'}"; v="${v#\'}"
+  v="$(sed -n "s/^$1=//p" "${2:-.env}" | tail -n 1)"
+  case "$v" in
+    \"*\"*) v="${v#\"}"; v="${v%%\"*}" ;;
+    \'*\'*) v="${v#\'}"; v="${v%%\'*}" ;;
+    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+  esac
   printf '%s' "$v"
 }
 
+# The rewrite below is line based. A quoted value that spans lines can hold a line that looks
+# like VERSION=…; refuse such a .env now, before anything is touched, rather than edit it.
+if ! awk -v sq="'" '{ if (match($0, /^[A-Za-z_][A-Za-z0-9_]*=/)) { v = substr($0, RLENGTH + 1); c = substr(v, 1, 1);
+       if ((c == "\"" || c == sq) && index(substr(v, 2), c) == 0) bad = 1 } } END { exit bad }' .env; then
+  die ".env has a quoted value that spans lines. update.sh edits .env line by line and will not touch that file: set VERSION (and WS_IMAGE) by hand as in guide/operate/run/upgrade.md"
+fi
+
 fetch() { # fetch <url> <out>
-  if command -v curl >/dev/null 2>&1; then
+  if [ "$HTTP" = curl ]; then
     curl -fsSL --retry 3 -o "$2" "$1"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$2" "$1"
   else
-    die "neither curl nor wget is available"
+    wget -qO "$2" "$1"
   fi
+}
+
+probe() { # probe <url> : print the body, fail on anything but 2xx
+  if [ "$HTTP" = curl ]; then curl -fsS --max-time 5 "$1" 2>/dev/null; else wget -qO- -T 5 "$1" 2>/dev/null; fi
 }
 
 sha256_ok() { # sha256_ok <dir> <file> : the file's line in <dir>/SHA256SUMS matches
@@ -93,41 +124,77 @@ sha256_ok() { # sha256_ok <dir> <file> : the file's line in <dir>/SHA256SUMS mat
 }
 
 # fetch_bundle <version> <dest> : download, verify and extract agent-fleet-<v>.tar.gz so that
-# <dest>/docker-compose.yml exists. Returns non-zero (and says why) rather than dying, so the
-# caller decides whether the bundle was essential.
+# <dest> holds a complete bundle. Called from conditions, where `set -e` does not reach into
+# the function, so every step here checks its own status.
 fetch_bundle() {
-  local v="$1" dest="$2" name tmp
+  local v="$1" dest="$2" name tmp f
   name="agent-fleet-$v.tar.gz"
-  tmp="$(mktemp -d)"
+  tmp="$(mktemp -d)" || return 1
   if ! fetch "$BASE/v$v/$name" "$tmp/$name" || ! fetch "$BASE/v$v/SHA256SUMS" "$tmp/SHA256SUMS"; then
     rm -rf "$tmp"; echo "cannot download $BASE/v$v/$name" >&2; return 1
   fi
   if ! sha256_ok "$tmp" "$name"; then
     rm -rf "$tmp"; echo "sha256 of $name does not match SHA256SUMS" >&2; return 1
   fi
-  mkdir -p "$tmp/x"
-  tar xzf "$tmp/$name" -C "$tmp/x"
-  if [ ! -f "$tmp/x/agent-fleet-$v/docker-compose.yml" ]; then
-    rm -rf "$tmp"; echo "unexpected bundle contents in $name" >&2; return 1
+  if ! mkdir -p "$tmp/x" || ! tar xzf "$tmp/$name" -C "$tmp/x"; then
+    rm -rf "$tmp"; echo "cannot extract $name" >&2; return 1
   fi
-  rm -rf "$dest"; mkdir -p "$(dirname "$dest")"
-  mv "$tmp/x/agent-fleet-$v" "$dest"
+  for f in docker-compose.yml Caddyfile .env.example backup.sh; do
+    if [ ! -f "$tmp/x/agent-fleet-$v/$f" ]; then
+      rm -rf "$tmp"; echo "unexpected bundle contents in $name ($f is missing)" >&2; return 1
+    fi
+  done
+  if ! rm -rf "$dest" || ! mkdir -p "$(dirname "$dest")" || ! mv "$tmp/x/agent-fleet-$v" "$dest"; then
+    rm -rf "$tmp"; echo "cannot place the extracted bundle" >&2; return 1
+  fi
   rm -rf "$tmp"
 }
 
+valid_ver() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+
+ver_gt() { # ver_gt <a> <b> : a is newer than b
+  local IFS=. i; local -a a b
+  read -r -a a <<< "$1"; read -r -a b <<< "$2"
+  for i in 0 1 2; do
+    if (( 10#${a[$i]} > 10#${b[$i]} )); then return 0; fi
+    if (( 10#${a[$i]} < 10#${b[$i]} )); then return 1; fi
+  done
+  return 1
+}
+
+# --- what is running now ----------------------------------------------------------------
+# A deployment started with `-f docker-compose.yml -f docker-compose.macos.yml` must be
+# recreated with the same files, or the CP comes back with Linux's network settings. Compose
+# records them on the container; reuse them unless the operator set COMPOSE_FILE themselves.
+CP_ID="$(docker compose ps -q cp 2>/dev/null | head -n 1 || true)"
+if [ -z "${COMPOSE_FILE:-}" ] && [ -n "$CP_ID" ]; then
+  cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null || true)"
+  case "$cf" in
+    *,*)
+      all_there=1; joined=""
+      IFS=, read -r -a cfa <<< "$cf"
+      for f in "${cfa[@]}"; do
+        if [ -f "$f" ]; then joined="${joined:+$joined:}$f"; else all_there=0; fi
+      done
+      if [ "$all_there" = 1 ]; then export COMPOSE_FILE="$joined"; echo "==> using the compose files the stack was started with: $joined"; fi ;;
+  esac
+fi
+running_image() { docker compose ps cp --format '{{.Image}}' 2>/dev/null | head -n 1 || true; }
+
 # --- 1. the versions -----------------------------------------------------------------
 CUR="$(envval VERSION)"
-case "$CUR" in
-  [0-9]*.[0-9]*.[0-9]*) ;;
-  *) die "VERSION in .env is '${CUR:-unset}', not a release version. This is a deployment built from source (or hand-edited); update.sh only moves release installs. Update the checkout and rebuild instead (guide/operate/run/upgrade.md)" ;;
-esac
-case "$CUR" in *[!0-9.]*) die "VERSION=$CUR is not a plain release version (x.y.z)";; esac
+valid_ver "$CUR" || die "VERSION in .env is '${CUR:-unset}', not a release version (x.y.z). This is a deployment built from source (or hand-edited); update.sh only moves release installs. Update the checkout and rebuild instead (guide/operate/run/upgrade.md)"
+
+RUN_IMG="$(running_image)"; RUN_TAG="${RUN_IMG##*:}"
+if valid_ver "$RUN_TAG" && [ "$RUN_TAG" != "$CUR" ]; then
+  die "the Control Plane is running $RUN_IMG but .env says VERSION=$CUR. Settle which one is right before upgrading, since update.sh would otherwise decide an upgrade or a downgrade from the wrong one. If an earlier update.sh run stopped before 'docker compose up -d' finished, run it and look at 'docker compose logs cp'; if the stack was started with another VERSION on purpose, put that VERSION in .env"
+fi
 
 NEW="${AF_VERSION:-}"
 if [ -z "$NEW" ]; then
   [ "$BASE" = "$DEFAULT_BASE" ] || die "AF_VERSION is required when AF_DIST_URL_BASE is set"
-  if command -v curl >/dev/null 2>&1; then
-    loc="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" \
+  if [ "$HTTP" = curl ]; then
+    loc="$(curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest")" \
       || die "cannot reach https://github.com/$REPO/releases/latest. Set AF_VERSION=<v> explicitly"
     tag="${loc##*/}"
   else
@@ -140,18 +207,20 @@ if [ -z "$NEW" ]; then
   esac
 fi
 NEW="${NEW#v}"
-case "$NEW" in
-  [0-9]*.[0-9]*.[0-9]*) ;;
-  *) die "AF_VERSION=$NEW is not a release version (x.y.z)" ;;
-esac
-case "$NEW" in *[!0-9.]*) die "AF_VERSION=$NEW is not a plain release version (x.y.z)";; esac
+valid_ver "$NEW" || die "AF_VERSION=$NEW is not a release version (x.y.z; a leading v is fine)"
 
 if [ "$NEW" = "$CUR" ]; then
+  if [ -z "$RUN_IMG" ] || [ "$RUN_TAG" != "$CUR" ]; then
+    echo "NOTE: .env already says VERSION=$CUR but the Control Plane is not running that image" >&2
+    echo "      (running: ${RUN_IMG:-nothing}). An earlier update.sh run probably stopped before" >&2
+    echo "      'docker compose up -d' finished. Run it, and look at 'docker compose logs cp':" >&2
+    echo "      docker compose up -d" >&2
+    exit 1
+  fi
   echo "already on $CUR: nothing to do"
   exit 0
 fi
-top="$(printf '%s\n%s\n' "$CUR" "$NEW" | sort -V | tail -n 1)"
-if [ "$top" = "$CUR" ]; then
+if ver_gt "$CUR" "$NEW"; then
   die "$NEW is older than the installed $CUR. Going back is not an upgrade: a schema the newer release migrated cannot be read by the older Control Plane. Restore a backup taken before the upgrade (guide/operate/run/backup-restore.md)"
 fi
 echo "==> upgrading $CUR -> $NEW"
@@ -167,7 +236,8 @@ HAVE_OLD=1
 if ! fetch_bundle "$CUR" "$OLDDIR" >/dev/null 2>&1; then
   HAVE_OLD=0
   echo "    note: the $CUR bundle is not available, so your own edits cannot be told apart from" >&2
-  echo "          the release's changes: every difference from the new bundle is listed" >&2
+  echo "          the release's changes: every difference from the new bundle is listed, and new" >&2
+  echo "          .env.example keys are judged against the .env.example next to this script" >&2
 fi
 
 CHANGED=()
@@ -196,15 +266,20 @@ done
 
 # .env.example: VERSION / REGISTRY / WS_IMAGE are stamped per release, so they are not a
 # difference. What matters is a key the release added: a setting you have not seen.
-env_keys() { sed -n 's/^#\{0,1\} \{0,1\}\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$1" | grep -vE '^(VERSION|REGISTRY|WS_IMAGE)$' | sort -u || true; }
+# example_keys lists the keys a template names, commented out or not; env_keys only the keys
+# a .env actually sets (a commented line in .env is a setting you do not have).
+example_keys() { sed -n 's/^#\{0,1\} \{0,1\}\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$1" | grep -vE '^(VERSION|REGISTRY|WS_IMAGE)$' | sort -u || true; }
+env_keys() { sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$1" | sort -u || true; }
 BASE_EXAMPLE=""
 if [ "$HAVE_OLD" = 1 ] && [ -f "$OLDDIR/.env.example" ]; then BASE_EXAMPLE="$OLDDIR/.env.example"
 elif [ -f "$HERE/.env.example" ]; then BASE_EXAMPLE="$HERE/.env.example"; fi
 if [ -f "$NEWDIR/.env.example" ] && [ -n "$BASE_EXAMPLE" ]; then
-  # A key you already carry in .env (or in your own .env.example) is not news to you.
-  env_keys "$NEWDIR/.env.example" > "$WORK/keys.new"
-  { env_keys "$BASE_EXAMPLE"; env_keys .env; } | sort -u > "$WORK/keys.have"
-  mapfile -t ADDED < <(comm -23 "$WORK/keys.new" "$WORK/keys.have")
+  example_keys "$NEWDIR/.env.example" > "$WORK/keys.new"
+  { example_keys "$BASE_EXAMPLE"; env_keys .env; } | sort -u > "$WORK/keys.have"
+  ADDED=()
+  while IFS= read -r k; do
+    if [ -n "$k" ]; then ADDED+=("$k"); fi
+  done < <(comm -23 "$WORK/keys.new" "$WORK/keys.have")
   if [ "${#ADDED[@]}" -gt 0 ]; then
     CHANGED+=(".env.example")
     echo; echo "--- .env.example: ${#ADDED[@]} key(s) new in $NEW (see the comments above each in the new .env.example)"
@@ -233,12 +308,16 @@ fi
 [ "${#CHANGED[@]}" -eq 0 ] || echo "==> bundle differences acknowledged (--bundle-reviewed): ${CHANGED[*]}"
 
 # --- the image names --------------------------------------------------------------------
-REGISTRY="$(envval REGISTRY)"
+REGISTRY_V="$(envval REGISTRY)"
 WS_CUR="$(envval WS_IMAGE)"
 WS_NEW=""
-if [ -n "$REGISTRY" ] && [ "$WS_CUR" = "$REGISTRY/workspace:$CUR" ]; then
-  WS_NEW="$REGISTRY/workspace:$NEW"
+if [ -n "$REGISTRY_V" ] && [ "$WS_CUR" = "$REGISTRY_V/workspace:$CUR" ]; then
+  WS_NEW="$REGISTRY_V/workspace:$NEW"
 fi
+
+# The services this deployment has: the quiesce must stop exactly those.
+STOP_SVCS="cp"
+if docker compose config --services 2>/dev/null | grep -qx caddy; then STOP_SVCS="cp caddy"; fi
 
 echo "==> plan"
 echo "    VERSION   $CUR -> $NEW"
@@ -248,19 +327,16 @@ else
   echo "    WS_IMAGE  ${WS_CUR:-unset}: not the shipped workspace image of $CUR, left alone."
   echo "              Point it at the image you want your members to get (and pull or build it) yourself."
 fi
+echo "    then: pull, stop $STOP_SVCS, backup, rewrite .env, docker compose up -d"
 if [ "$DRY" = 1 ]; then
   echo "==> --dry-run: nothing was backed up, pulled or changed"
   exit 0
 fi
 
-# --- 3. backup --------------------------------------------------------------------------
-echo "==> backup (backup.sh)"
-bash "$HERE/backup.sh" | tee "$WORK/backup.out" || die "backup failed: nothing was changed. Fix it and run update.sh again"
-ARCHIVE="$(sed -n 's/^==> done: [^ ]*  //p' "$WORK/backup.out" | tail -n 1)"
-
-# --- 4. pull, rewrite .env, up ------------------------------------------------------------
-# The pulls take the new version from the environment (it beats .env), so a pull that fails
-# leaves .env, and the running stack, exactly as they were.
+# --- 3. pull ------------------------------------------------------------------------------
+# The new version comes from the environment (it beats .env), so a pull that fails leaves
+# .env, and the running stack, exactly as they were. Pulling before the stop keeps the
+# Control Plane's downtime to the backup and the restart.
 echo "==> pulling the control plane and proxy images ($NEW)"
 VERSION="$NEW" docker compose pull || die "docker compose pull failed: .env and the running stack are unchanged"
 if [ -n "$WS_NEW" ]; then
@@ -268,22 +344,43 @@ if [ -n "$WS_NEW" ]; then
   docker pull "$WS_NEW" || die "docker pull $WS_NEW failed: .env and the running stack are unchanged"
 fi
 
-echo "==> .env: VERSION=$NEW${WS_NEW:+, WS_IMAGE=$WS_NEW}"
-sed -i "s/^VERSION=.*/VERSION=$NEW/" .env
-if [ -n "$WS_NEW" ]; then
-  sed -i "s#^WS_IMAGE=.*#WS_IMAGE=$WS_NEW#" .env
+# --- 4. quiesce + backup ----------------------------------------------------------------
+echo "==> stopping $STOP_SVCS for a consistent backup (workspaces stay up)"
+# shellcheck disable=SC2086 # STOP_SVCS is a list of service names
+docker compose stop $STOP_SVCS || die "could not stop $STOP_SVCS. A backup of a running database is not consistent, so nothing was backed up or changed"
+echo "==> backup (backup.sh --no-stop)"
+if ! bash "$HERE/backup.sh" --no-stop | tee "$WORK/backup.out"; then
+  # shellcheck disable=SC2086
+  docker compose start $STOP_SVCS >/dev/null 2>&1 || true
+  die "backup failed: $STOP_SVCS were started again and nothing else was changed. Fix it and run update.sh again"
 fi
-[ "$(envval VERSION)" = "$NEW" ] || die "could not rewrite VERSION in .env; set VERSION=$NEW by hand, then docker compose up -d"
+ARCHIVE="$(sed -n 's/^==> done: [^ ]*  //p' "$WORK/backup.out" | tail -n 1)"
+
+# --- 5. .env, up ----------------------------------------------------------------------------
+set_env() { # set_env <in> <out> <KEY> <value> : replace every KEY= line; the value goes through the environment, not sed
+  AF_SET_VAL="$4" awk -v k="$3" 'index($0, k "=") == 1 { print k "=" ENVIRON["AF_SET_VAL"]; next } { print }' "$1" > "$2"
+}
+set_env .env "$WORK/env.1" VERSION "$NEW"
+if [ -n "$WS_NEW" ]; then set_env "$WORK/env.1" "$WORK/env.2" WS_IMAGE "$WS_NEW"; else cp "$WORK/env.1" "$WORK/env.2"; fi
+if [ "$(envval VERSION "$WORK/env.2")" != "$NEW" ] || { [ -n "$WS_NEW" ] && [ "$(envval WS_IMAGE "$WORK/env.2")" != "$WS_NEW" ]; }; then
+  # shellcheck disable=SC2086
+  docker compose start $STOP_SVCS >/dev/null 2>&1 || true
+  die "could not rewrite VERSION in .env (the rewritten copy did not read back). .env is unchanged and $STOP_SVCS were started again; set VERSION=$NEW${WS_NEW:+ and WS_IMAGE=$WS_NEW} by hand, then docker compose up -d"
+fi
+echo "==> .env: VERSION=$NEW${WS_NEW:+, WS_IMAGE=$WS_NEW}"
+cat "$WORK/env.2" > .env   # same inode and mode: .env holds the deployment's secrets
 
 echo "==> docker compose up -d"
-docker compose up -d
+VERSION="$NEW" docker compose up -d \
+  || die "docker compose up -d failed. .env already says $NEW; fix the cause and run 'docker compose up -d'.${ARCHIVE:+ The backup taken before the upgrade: $ARCHIVE}"
 
-# --- 5. healthz, version, workspaces ------------------------------------------------------
+# --- 6. healthz, version, workspaces ------------------------------------------------------
 CP_ADDR="$(envval CP_ADDR)"; CP_ADDR="${CP_ADDR:-127.0.0.1:8099}"
+case "$CP_ADDR" in :*|0.0.0.0:*) CP_ADDR="127.0.0.1:${CP_ADDR#*:}" ;; esac
 echo "==> waiting for http://$CP_ADDR/healthz (up to ${HEALTH_TIMEOUT}s)"
 deadline=$(( $(date +%s) + HEALTH_TIMEOUT )); healthy=0
 while [ "$(date +%s)" -lt "$deadline" ]; do
-  if [ "$(curl -fsS --max-time 5 "http://$CP_ADDR/healthz" 2>/dev/null || true)" = "ok" ]; then healthy=1; break; fi
+  if [ "$(probe "http://$CP_ADDR/healthz" || true)" = "ok" ]; then healthy=1; break; fi
   sleep 3
 done
 if [ "$healthy" = 0 ]; then
@@ -292,11 +389,17 @@ if [ "$healthy" = 0 ]; then
   [ -z "$ARCHIVE" ] || echo "       The backup taken before the upgrade: $ARCHIVE (restore.sh)" >&2
   exit 1
 fi
-RUNNING="$(docker compose ps cp --format '{{.Image}}' 2>/dev/null | head -n 1 || true)"
-echo "==> healthy. control plane image: ${RUNNING:-unknown}"
+RUN_IMG="$(running_image)"
+echo "==> healthy. control plane image: ${RUN_IMG:-unknown}"
+if [ -n "$RUN_IMG" ] && [ "${RUN_IMG##*:}" != "$NEW" ]; then
+  echo "WARNING: that is not the $NEW tag. Check 'docker compose ps' and COMPOSE_FILE." >&2
+fi
 [ -z "$ARCHIVE" ] || echo "    backup taken before the upgrade: $ARCHIVE"
 
-mapfile -t WS < <(docker ps --filter 'name=^af-ws-' --format '{{.Names}} {{.Image}}' 2>/dev/null || true)
+WS=()
+while IFS= read -r line; do
+  if [ -n "$line" ]; then WS+=("$line"); fi
+done < <(docker ps --filter 'name=^af-ws-' --format '{{.Names}} {{.Image}}' 2>/dev/null || true)
 if [ "${#WS[@]}" -gt 0 ]; then
   echo "==> running workspaces (not touched):"
   printf '    %s\n' "${WS[@]}"
