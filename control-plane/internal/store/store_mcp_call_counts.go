@@ -166,18 +166,20 @@ func (s *SQL) ListMCPCalls(ctx context.Context, tenantID, fromDay, toDay string)
 	return days, counts, rows.Err()
 }
 
-// PruneMCPCalls deletes the days before their counts, in one transaction: a read never finds a
-// day whose counts are gone, which would read as a day without calls.
+// PruneMCPCalls deletes the counts before their days, in one transaction. A fold that commits
+// between the two statements (a day just inside the cutoff a pull read before midnight) then
+// leaves at worst a count without its day, which no read shows and the next prune removes; the
+// other order could leave a day whose counts are gone, which reads as a day without calls.
 func (s *SQL) PruneMCPCalls(ctx context.Context, beforeDay string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_call_day WHERE day < ?`, beforeDay); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_call_count WHERE day < ?`, beforeDay); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_call_count WHERE day < ?`, beforeDay); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_call_day WHERE day < ?`, beforeDay); err != nil {
 		return err
 	}
 	return tx.Commit()

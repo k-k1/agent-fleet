@@ -365,3 +365,77 @@ func TestMeterReportHoldsTheCursorWhileRecoveryWaits(t *testing.T) {
 		t.Fatal("the report ran the recovery itself")
 	}
 }
+
+// A date that leaves the window with a tenant reservation open is owed whether or not a report saw
+// it so: settled before any pull, its final state is still reported; and with no pull after that,
+// it is dropped, record included, meterOwedDays after it closed.
+func TestMeterReportOwesADateSettledBeforeAnyPull(t *testing.T) {
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	hung := reserve(t, m, "t1", OriginTenant)
+	tickTo(m, clock, at("2027-01-14", "12:00"))
+	m.settle(hung, true, false)
+	tickTo(m, clock, at("2027-01-15", "12:00"))
+	rep, _ := m.report(context.Background(), m.run, "2027-01-15")
+	if d := reportDay(t, rep, "2027-01-10"); !d.Closed || len(d.Defs) != 1 || d.Defs[0].Sent != 1 {
+		t.Fatalf("the final state of a date settled before any pull: %+v", d)
+	}
+	tickTo(m, clock, at("2027-01-22", "12:00"))
+	m.mu.Lock()
+	owed, kept := len(m.owed), m.days["2027-01-10"] != nil
+	m.mu.Unlock()
+	if owed != 0 || kept {
+		t.Fatalf("still owed %d, in memory %v, past meterOwedDays with no pull", owed, kept)
+	}
+	if _, err := os.Stat(filepath.Join(meterDir(), "2027-01-10.json")); !os.IsNotExist(err) {
+		t.Fatalf("the record of a date no longer owed was kept: %v", err)
+	}
+}
+
+// However many dates are owed, a report carries at most meterOwedMax of them, so the window's
+// dates are still collected, and every owed date's final state goes out in turn.
+func TestMeterReportBoundsTheOwedDates(t *testing.T) {
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	start := at("2027-01-01", "12:00")
+	clock := withMeterHome(t, start)
+	m := startMeter()
+	n := meterOwedMax + 10
+	var hung []meterResv
+	for i := 0; i < n; i++ {
+		tickTo(m, clock, start.AddDate(0, 0, i))
+		hung = append(hung, reserve(t, m, "t1", OriginTenant))
+	}
+	tickTo(m, clock, start.AddDate(0, 0, n+3))
+	today := m.open
+	m.settle(reserve(t, m, "t1", OriginTenant), true, false)
+	rep, _ := m.report(context.Background(), m.run, "")
+	if len(rep.Days) > meterOwedMax+meterRetention+1 {
+		t.Fatalf("a report of %d dates", len(rep.Days))
+	}
+	if d := reportDay(t, rep, today); d.Defs[0].Sent != 1 || rep.Cursor != today {
+		t.Fatalf("today under %d owed dates: %+v cursor %s", n, d, rep.Cursor)
+	}
+	for _, r := range hung {
+		m.settle(r, true, false)
+	}
+	final := map[string]bool{}
+	for pull := 0; pull < 2; pull++ {
+		rep, _ = m.report(context.Background(), m.run, today)
+		if len(rep.Days) > meterOwedMax+meterRetention+1 {
+			t.Fatalf("pull %d, a report of %d dates", pull, len(rep.Days))
+		}
+		for _, d := range rep.Days {
+			if d.Date < today && d.Closed && len(d.Defs) == 1 && d.Defs[0].Sent == 1 {
+				final[d.Date] = true
+			}
+		}
+	}
+	if len(final) < n {
+		t.Fatalf("final states reported in two pulls: %d of %d", len(final), n)
+	}
+}

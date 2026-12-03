@@ -80,9 +80,9 @@ var meterReportSlot = make(chan struct{}, 1)
 // errMeterBusy is a report asked while another is still reading.
 var errMeterBusy = errors.New("another MCP call report is still being read")
 
-// meterOwedDays is how long a date older than the retention window is still reported after its
-// last tenant reservation settled, so a pull whose answer was lost gets its final state again.
-const meterOwedDays = 7
+// meterOwedMax bounds the owed dates one report carries, so with the window's 91 dates a report
+// stays within what the CP accepts (200 dates) however many dates are owed.
+const meterOwedMax = 64
 
 // report answers without any file I/O under the meter's lock, so the relay never waits on it: under
 // the lock it takes what can still change (the records held in memory: the open date, dates with
@@ -90,10 +90,10 @@ const meterOwedDays = 7
 // disk are closed dates no write of this run touches again, and are read after the lock is
 // released. It neither flushes, recovers nor advances the open date: the ticker does that.
 //
-// A date older than the window whose tenant reservation is still open (its upstream has not
-// answered for longer than the window) is reported on its own, apart from the window, and kept in
-// memory as owed until meterOwedDays after it closed. It does not hold the cursor, so the window's
-// dates keep being collected however long it stays open.
+// A date that left the window with a tenant reservation still open (its upstream has not answered
+// for longer than the window) is owed (oweLocked): it is reported apart from the window, at most
+// meterOwedMax of them per report, and does not hold the cursor, so the window's dates keep being
+// collected however long it stays open and however many there are.
 func (m *meterStore) report(ctx context.Context, run, since string) (MeterReport, error) {
 	if err := ctx.Err(); err != nil {
 		return MeterReport{}, err
@@ -119,27 +119,7 @@ func (m *meterStore) report(ctx context.Context, run, since string) (MeterReport
 		// The last run's records are not all recovered yet: any date may still turn partial.
 		rep.Cursor = min(rep.Cursor, window)
 	}
-	for date, closedAt := range m.owed {
-		if closedAt != "" && m.open > dateAdd(closedAt, meterOwedDays) {
-			delete(m.owed, date)
-			m.evictLocked(date)
-		}
-	}
-	for date, d := range m.days {
-		if date >= window {
-			continue
-		}
-		_, owed := m.owed[date]
-		switch {
-		case d.tenantOpen():
-			m.owed[date] = ""
-		case !owed:
-			continue
-		case m.owed[date] == "":
-			m.owed[date] = m.open
-		}
-		rep.Days = append(rep.Days, d.reportTenant(true))
-	}
+	rep.Days = append(rep.Days, m.owedReportLocked()...)
 	var onDisk []string
 	for date := from; date != "" && date <= m.open; date = dateAdd(date, 1) {
 		if m.unread[date] {
@@ -228,4 +208,36 @@ func HandleMeterReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, rep)
+}
+
+// owedReportLocked is the owed dates one report carries: the closed ones first, least reported
+// first, so each final state goes out in turn however many are owed, then the open ones, oldest
+// first.
+func (m *meterStore) owedReportLocked() []MeterReportDay {
+	dates := make([]string, 0, len(m.owed))
+	for date := range m.owed {
+		if m.days[date] != nil {
+			dates = append(dates, date)
+		}
+	}
+	sort.Slice(dates, func(i, j int) bool {
+		a, b := m.owed[dates[i]], m.owed[dates[j]]
+		if (a.closed != "") != (b.closed != "") {
+			return a.closed != ""
+		}
+		if a.reported != b.reported {
+			return a.reported < b.reported
+		}
+		return dates[i] < dates[j]
+	})
+	dates = dates[:min(len(dates), meterOwedMax)]
+	out := make([]MeterReportDay, 0, len(dates))
+	for _, date := range dates {
+		rd := m.days[date].reportTenant(true)
+		if rd.Closed {
+			m.owed[date].reported++
+		}
+		out = append(out, rd)
+	}
+	return out
 }

@@ -234,11 +234,10 @@ type meterStore struct {
 	tickDone chan struct{}
 	// failedLogged keeps a failing disk from logging every call.
 	failedLogged map[string]bool
-	// owed are dates older than the retention window that a report found with an open tenant
-	// reservation (meter_report.go), with the open date at which they were first reported
-	// closed ("" while still open). They stay in memory, so pruned or not, and keep being
-	// reported until meterOwedDays after that.
-	owed map[string]string
+	// owed are the dates that left the retention window with an open tenant reservation
+	// (oweLocked). They stay in memory, so their record is not pruned, and are reported apart
+	// from the window (meter_report.go) until meterOwedDays after their last one settled.
+	owed map[string]*meterOwed
 }
 
 var (
@@ -285,7 +284,7 @@ func startMeter() *meterStore {
 	m := &meterStore{
 		dir: meterDir(), loc: meterLocation(), run: hex.EncodeToString(rb[:]),
 		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
-		touched: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]string{}, stopCh: make(chan struct{}),
+		touched: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		log.Printf("mcp meter: %v", err)
@@ -540,7 +539,7 @@ func (m *meterStore) dayLocked(date string) *meterDay {
 // evictLocked drops date's record from memory once nothing needs it there.
 func (m *meterStore) evictLocked(date string) {
 	d := m.days[date]
-	if _, owed := m.owed[date]; owed || date == m.open || m.dirty[date] || (d != nil && d.hasOpen()) {
+	if m.owed[date] != nil || date == m.open || m.dirty[date] || (d != nil && d.hasOpen()) {
 		return
 	}
 	delete(m.days, date)
@@ -569,7 +568,39 @@ func (m *meterStore) advanceLocked() {
 	m.enterLocked(m.dayLocked(today))
 	m.writeStateLocked()
 	m.evictLocked(prev)
+	m.oweLocked()
 	m.pruneLocked()
+}
+
+// meterOwedDays is how long a date older than the retention window is still reported after its
+// last tenant reservation settled, so a pull whose answer was lost gets its final state again.
+const meterOwedDays = 7
+
+// meterOwed is a date older than the retention window whose final state the CP may not have yet.
+type meterOwed struct {
+	// closed is the open date at which its last tenant reservation settled; "" while one is open.
+	closed string
+	// reported counts the reports that carried it closed, so a report too small for every owed
+	// date takes the least reported first.
+	reported int
+}
+
+// oweLocked runs as the open date moves, before the prune: a date that leaves the window with an
+// open tenant reservation is kept as owed, whether or not a report saw it, and an owed date is
+// dropped meterOwedDays after it closed, whether or not a report came since.
+func (m *meterStore) oweLocked() {
+	window := dateAdd(m.open, -meterRetention)
+	for date, d := range m.days {
+		if date < window && m.owed[date] == nil && d.tenantOpen() {
+			m.owed[date] = &meterOwed{}
+		}
+	}
+	for date, o := range m.owed {
+		if o.closed != "" && m.open > dateAdd(o.closed, meterOwedDays) {
+			delete(m.owed, date)
+			m.evictLocked(date)
+		}
+	}
 }
 
 func (d *meterDay) hasOpen() bool {
@@ -822,6 +853,9 @@ func (m *meterStore) closeResv(r meterResv, count func(*meterDef)) {
 	count(dd)
 	m.unendLocked(d)
 	m.writeLocked(d, r.def)
+	if o := m.owed[r.date]; o != nil && o.closed == "" && !d.tenantOpen() {
+		o.closed = m.open
+	}
 	m.evictLocked(r.date)
 }
 
