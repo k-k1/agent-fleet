@@ -119,6 +119,11 @@ type rateLimitState struct {
 	// the SAME file write as the new ScheduleID, so a crash or a failed cancel can never forget
 	// the old booking; settleMovedFrom retires it.
 	MovedFrom string `json:"movedFrom,omitempty"`
+	// Unlanded marks an episode whose booking ended (the CP's terminal answer) while no turn started
+	// since the episode opened: the resume did not land, and the session is at the same stop. Its
+	// row is deleted and nothing is booked for that stop again; a turn starting (a new stop) or the
+	// session leaving its limit ends it (retireUnlandedEpisode, docs/log/47 §4-16).
+	Unlanded bool `json:"unlanded,omitempty"`
 }
 
 var RateLimitStates = fstore.JSON[rateLimitState](paths.AgentStateDir, "session-rate-limit", ".json")
@@ -373,14 +378,29 @@ func usageLimitResetAt(m session.Meta, st rateLimitState, now time.Time) (time.T
 // is: true = the pane is pinned on the /rate-limit-options menu, false = the transcript tail
 // is a turn cut off by the limit (no menu, and the session can accept input).
 func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu bool, kind agents.LimitKind) {
-	if episodeStale(st, now) || episodeSpent(st, now) {
-		// The previous episode is over - treat this as a new limit. Its once-schedule has
-		// already fired (or is past saving); leaving the row behind would pile dead entries up
-		// in the Console's scheduled-execution list, and the id is about to be forgotten.
-		if st.ScheduleID != "" {
-			cancelRateLimitSchedule(m.Name, st.ScheduleID)
+	if st.Unlanded {
+		if !turnStartedSince(m, st) {
+			return // the same stop its resume already failed to move: not booked again
 		}
-		st = rateLimitState{}
+		st = rateLimitState{} // a turn started since, so this limit is a new stop
+	} else if episodeStale(st, now) || episodeSpent(st, now) {
+		switch rateLimitBookingVerdict(m, st, now) {
+		case bookingHeld:
+			// The CP may still fire the row, or a person holds it: the episode stays as it is.
+		case bookingNotLanded:
+			retireUnlandedEpisode(m, st)
+			return
+		case bookingReleased:
+			st = rateLimitState{}
+		default:
+			// The previous episode is over - treat this as a new limit. Its once-schedule has
+			// already fired (or is past saving); leaving the row behind would pile dead entries
+			// up in the Console's scheduled-execution list, and the id is about to be forgotten.
+			if st.ScheduleID != "" {
+				cancelRateLimitSchedule(m.Name, st.ScheduleID)
+			}
+			st = rateLimitState{}
+		}
 	}
 	if st.At == "" {
 		st.At = now.Format(time.RFC3339)
@@ -492,6 +512,14 @@ func rateLimitFollowUp(m session.Meta, st rateLimitState, now time.Time, alive b
 		}
 		return
 	}
+	if st.Unlanded {
+		// A live session that is no longer at its limit has moved on. A stopped one may come back
+		// still at the same stop, which must not be booked again, so the episode is kept.
+		if alive {
+			RateLimitStates.Remove(m.Name)
+		}
+		return
+	}
 	if _, done := rateLimitMovedOn(m, st, now); done {
 		return
 	}
@@ -502,6 +530,19 @@ func rateLimitFollowUp(m session.Meta, st rateLimitState, now time.Time, alive b
 	st = rateLimitMoveEarly(m, st, now)
 	if !episodeStale(st, now) {
 		return
+	}
+	switch rateLimitBookingVerdict(m, st, now) {
+	case bookingHeld:
+		return // a stopped session's resume may still wake it: the row is not deleted
+	case bookingReleased:
+		RateLimitStates.Remove(m.Name) // the paused row is the person's: forgotten, not deleted
+		return
+	case bookingNotLanded:
+		if !alive {
+			retireUnlandedEpisode(m, st)
+			return
+		}
+		// A live session that is not at its limit has nothing left to dedupe: clean up below.
 	}
 	// Do not leave the spent once-schedule behind: dead rows pile up in the Console's list.
 	if st.ScheduleID != "" {
@@ -677,7 +718,10 @@ func rateLimitWaiting(m session.Meta, now time.Time) (state, resumeAt string, ok
 
 func currentRateLimitEpisode(m session.Meta, now time.Time) (rateLimitState, string) {
 	st, has := RateLimitStates.Read(m.Name)
-	if !has || episodeStale(st, now) {
+	if !has || (episodeStale(st, now) && !(st.ScheduleID != "" && withinOutcomeHold(st, now))) {
+		// A booking past its instant may be held while the CP still calls it pending
+		// (rateLimitBookingVerdict): the session is still waiting on it, so the chip stays. The
+		// transcript check below is what keeps this from outliving the limit itself.
 		return rateLimitState{}, ""
 	}
 	kind, atLimit := atUsageLimit(m)
@@ -711,7 +755,7 @@ func episodeStale(st rateLimitState, now time.Time) bool {
 	if st.At == "" {
 		return true
 	}
-	if st.Spend {
+	if st.Spend || st.Unlanded {
 		return false // no instant ends it - retired only when the transcript changes (rateLimitFollowUp)
 	}
 	if st.ResumeAt != "" {
@@ -735,6 +779,9 @@ func episodeStale(st rateLimitState, now time.Time) bool {
 // Deliberately NOT folded into episodeStale: that one also answers "may this file be dropped
 // and its schedule deleted" on the follow-up path, where the session is idle and a booking that
 // has just fired is exactly what must be left alone until the grace is over.
+//
+// Both are now only the point at which the CP is asked: rateLimitBookingVerdict has the last word
+// (docs/log/47 §4-16), and the clock alone decides only against a CP that cannot answer.
 func episodeSpent(st rateLimitState, now time.Time) bool {
 	if st.At == "" || st.Spend || st.ResumeAt == "" {
 		return false

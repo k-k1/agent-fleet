@@ -1,0 +1,280 @@
+package sessionx
+
+// The CP's record of a booked resume decides what the sweep does once the clock says the booking
+// should be over (#5693, docs/log/47 §4-16): a pending row is held, a paused one is a person's, a
+// terminal one with no turn started since retires the stop for good, and an older CP keeps the
+// clock-based behaviour (covered by the §4-13 tests, which run with the fixture's unknown answer).
+
+import (
+	"errors"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/mcpx"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
+)
+
+func TestFetchRateLimitOutcomeMapsTheAnswers(t *testing.T) {
+	orig := scheduleDo
+	t.Cleanup(func() { scheduleDo = orig })
+	for _, tc := range []struct {
+		name string
+		out  string
+		err  error
+		want bookingOutcome
+	}{
+		{"pending", `{"schedule_id":"sch_1","outcome":"pending"}`, nil, outcomePending},
+		{"pending, scheduler off", `{"schedule_id":"sch_1","outcome":"pending","scheduler_off":true}`, nil, outcomePending},
+		{"paused", `{"schedule_id":"sch_1","outcome":"paused"}`, nil, outcomePaused},
+		{"fired", `{"schedule_id":"sch_1","outcome":"fired","status":"fired","fired_at":"2026-12-04T10:00:00Z"}`, nil, outcomeFired},
+		{"skipped", `{"schedule_id":"sch_1","outcome":"skipped","status":"skipped_overlap"}`, nil, outcomeSkipped},
+		{"failed", `{"schedule_id":"sch_1","outcome":"failed","status":"error:delivery"}`, nil, outcomeFailed},
+		{"an outcome this build does not know", `{"schedule_id":"sch_1","outcome":"later"}`, nil, outcomeUnknown},
+		{"another row's answer", `{"schedule_id":"sch_2","outcome":"fired"}`, nil, outcomeUnknown},
+		{"the Console page of a CP without the route", `<!DOCTYPE html><html></html>`, nil, outcomeUnknown},
+		{"JSON 404 not_found", "", &mcpx.CPScheduleError{Status: http.StatusNotFound, Body: `{"error":{"code":"not_found","message":"no such schedule"}}`}, outcomeGone},
+		{"bare 404 of a CP without the route", "", &mcpx.CPScheduleError{Status: http.StatusNotFound, Body: "404 page not found\n"}, outcomeUnknown},
+		{"JSON 404 with another code", "", &mcpx.CPScheduleError{Status: http.StatusNotFound, Body: `{"error":{"code":"route_missing"}}`}, outcomeUnknown},
+		{"405", "", &mcpx.CPScheduleError{Status: http.StatusMethodNotAllowed}, outcomeUnknown},
+		{"500", "", &mcpx.CPScheduleError{Status: http.StatusInternalServerError, Body: `{"error":{"code":"not_found"}}`}, outcomeUnknown},
+		{"no answer", "", errors.New("connection refused"), outcomeUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var method, path string
+			scheduleDo = func(m, p string, _ []byte) (string, error) {
+				method, path = m, p
+				return tc.out, tc.err
+			}
+			if got := fetchRateLimitOutcome("sch_1"); got != tc.want {
+				t.Errorf("outcome = %q, want %q", got, tc.want)
+			}
+			if method != http.MethodGet || path != "/internal/schedules/sch_1/outcome" {
+				t.Errorf("asked %s %s", method, path)
+			}
+		})
+	}
+}
+
+// outcomeEpisode writes a codex managed episode whose booking was due at resumeAt, opened an hour
+// before it.
+func outcomeEpisode(t *testing.T, m session.Meta, at, resumeAt time.Time, id string) {
+	t.Helper()
+	session.WriteMeta(m)
+	if err := RateLimitStates.Write(m.Name, rateLimitState{
+		At: at.Format(time.RFC3339), ResumeAt: resumeAt.Format(time.RFC3339),
+		ScheduleID: id, ScheduleTries: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// recordTurnStart records a turn start for the session now, as a driver's working write does.
+func recordTurnStart(m session.Meta) {
+	sid := session.UUID(m.Dir, m.Name)
+	status.Persist(sid, "idle")
+	status.Persist(sid, "working")
+}
+
+// A row the CP still calls pending past its instant (a CP that was down or starting) keeps the
+// episode and the row: deleting it would drop a resume that is still going to fire. Past the hold
+// the clock decides again, so a CP that never ticks does not swallow every later limit.
+func TestRateLimitPendingBookingIsHeldPastItsInstant(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.codexLimited, f.codexResetOK, f.codexReset = true, true, now.Add(4*time.Hour)
+	f.outcome = outcomePending
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitCleanupGrace - time.Minute) // spent and stale by the clock
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_pending")
+
+	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
+	if f.outcomeCalls != 1 || f.scheduled != 0 || len(f.deleted) != 0 {
+		t.Fatalf("asked=%d bookings=%d deleted=%v, want 1/0/none while the row is pending",
+			f.outcomeCalls, f.scheduled, f.deleted)
+	}
+	if st := stateOf(t, m.Name); st.ScheduleID != "sch_pending" || st.Unlanded {
+		t.Fatalf("state = %+v, want the pending booking kept", st)
+	}
+	// The chip still says the session waits on its limit (the clock alone would have dropped it).
+	if state, _, ok := rateLimitWaiting(m, now); !ok || state != agents.StateLimited {
+		t.Errorf("rateLimitWaiting = %q/%v while the resume is held", state, ok)
+	}
+	// A stopped session's follow-up keeps it too.
+	rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
+	if len(f.deleted) != 0 || stateOf(t, m.Name).ScheduleID != "sch_pending" {
+		t.Fatalf("follow-up deleted %v / state %+v, want the pending row kept", f.deleted, stateOf(t, m.Name))
+	}
+
+	later := due.Add(rateLimitOutcomeHold + time.Minute)
+	rateLimitRecover(m, stateOf(t, m.Name), later, false, agents.LimitWindow)
+	if len(f.deleted) != 1 || f.deleted[0] != "sch_pending" || f.scheduled != 1 {
+		t.Errorf("past the hold: deleted=%v bookings=%d, want [sch_pending]/1", f.deleted, f.scheduled)
+	}
+}
+
+// The resume fired (or was skipped, or failed) and no turn started since the episode opened: the
+// session is at the same stop, so the spent row is deleted and that stop is not booked again,
+// however many sweeps follow. A turn that starts later is a new stop and books again.
+func TestRateLimitResumeThatDidNotLandIsNotRebooked(t *testing.T) {
+	for _, o := range []bookingOutcome{outcomeFired, outcomeSkipped, outcomeFailed, outcomeGone} {
+		t.Run(string(o), func(t *testing.T) {
+			f := newRateLimitFixture(t)
+			now := time.Now()
+			f.codexLimited, f.codexResetOK, f.codexReset = true, true, now.Add(4*time.Hour)
+			f.outcome = o
+			m := rlCodexMeta()
+			due := now.Add(-rateLimitRebookSettle - time.Minute)
+			outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_spent")
+
+			rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
+			st := stateOf(t, m.Name)
+			if f.scheduled != 0 || !st.Unlanded || st.ScheduleID != "" {
+				t.Fatalf("bookings=%d state=%+v, want none and an unlanded episode", f.scheduled, st)
+			}
+			if len(f.deleted) != 1 || f.deleted[0] != "sch_spent" {
+				t.Errorf("deleted = %v, want the spent row", f.deleted)
+			}
+			for i := 1; i <= 3; i++ {
+				rateLimitRecover(m, stateOf(t, m.Name), now.Add(time.Duration(i)*10*time.Minute), false, agents.LimitWindow)
+			}
+			if f.scheduled != 0 || f.outcomeCalls != 1 {
+				t.Errorf("later sweeps: bookings=%d asked=%d, want 0/1 for the same stop", f.scheduled, f.outcomeCalls)
+			}
+			if state, at, ok := rateLimitWaiting(m, now); !ok || state != agents.StateLimited || at != "" {
+				t.Errorf("rateLimitWaiting = %q/%q/%v, want limited with no time", state, at, ok)
+			}
+
+			recordTurnStart(m) // a person typed, and the limit refused it again: a new stop
+			later := now.Add(time.Hour)
+			rateLimitRecover(m, stateOf(t, m.Name), later, false, agents.LimitWindow)
+			if st := stateOf(t, m.Name); f.scheduled != 1 || st.Unlanded || st.ScheduleID != "sch_test" {
+				t.Errorf("new stop: bookings=%d state=%+v, want a fresh booking", f.scheduled, st)
+			}
+		})
+	}
+}
+
+// The resume started a turn (the Agent's own record, not the CP's fired) and the limit refused
+// it again: that is a new stop, booked as before (docs/log/47 §4-13).
+func TestRateLimitResumeThatLandedIsRebooked(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	next := now.Add(4 * time.Hour)
+	f.codexLimited, f.codexResetOK, f.codexReset = true, true, next
+	f.outcome = outcomeFired
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitRebookSettle - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_spent")
+	recordTurnStart(m)
+
+	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
+	st := stateOf(t, m.Name)
+	if f.scheduled != 1 || st.ScheduleID != "sch_test" || st.Unlanded || !f.scheduleAt.Equal(next) {
+		t.Fatalf("bookings=%d state=%+v at=%v, want a new booking at %v", f.scheduled, st, f.scheduleAt, next)
+	}
+	if len(f.deleted) != 1 || f.deleted[0] != "sch_spent" {
+		t.Errorf("deleted = %v, want the spent row", f.deleted)
+	}
+}
+
+// A paused row is a person's: neither deleted nor booked over while held. Past the hold the
+// episode lets go of it without deleting it, and the stop books again.
+func TestRateLimitPausedBookingIsLeftToThePerson(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.codexLimited, f.codexResetOK, f.codexReset = true, true, now.Add(4*time.Hour)
+	f.outcome = outcomePaused
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitRebookSettle - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_paused")
+
+	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
+	if f.scheduled != 0 || len(f.deleted) != 0 || stateOf(t, m.Name).ScheduleID != "sch_paused" {
+		t.Fatalf("bookings=%d deleted=%v state=%+v, want the paused row held", f.scheduled, f.deleted, stateOf(t, m.Name))
+	}
+	later := due.Add(rateLimitOutcomeHold + time.Minute)
+	rateLimitRecover(m, stateOf(t, m.Name), later, false, agents.LimitWindow)
+	if len(f.deleted) != 0 || f.scheduled != 1 || stateOf(t, m.Name).ScheduleID != "sch_test" {
+		t.Errorf("past the hold: deleted=%v bookings=%d, want none deleted and one new booking", f.deleted, f.scheduled)
+	}
+
+	// The follow-up path: a stopped session's paused row past the hold is forgotten, not deleted.
+	f2 := newRateLimitFixture(t)
+	f2.outcome = outcomePaused
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_paused")
+	rateLimitFollowUp(m, stateOf(t, m.Name), later, false)
+	if _, ok := RateLimitStates.Read(m.Name); ok || len(f2.deleted) != 0 {
+		t.Errorf("follow-up past the hold: episode kept=%v deleted=%v, want forgotten, none deleted", ok, f2.deleted)
+	}
+}
+
+// A session that was stopped when its resume fired: the follow-up keeps the episode as unlanded,
+// so the session coming back at the same stop books nothing, and one that comes back off its
+// limit drops it.
+func TestRateLimitStoppedSessionKeepsTheUnlandedStop(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.codexResetOK, f.codexReset = true, now.Add(4*time.Hour)
+	f.outcome = outcomeSkipped
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitCleanupGrace - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_spent")
+
+	rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
+	if st := stateOf(t, m.Name); !st.Unlanded || st.ScheduleID != "" || len(f.deleted) != 1 {
+		t.Fatalf("state=%+v deleted=%v, want an unlanded episode and the row deleted", st, f.deleted)
+	}
+	rateLimitFollowUp(m, stateOf(t, m.Name), now.Add(time.Hour), false)
+	if _, ok := RateLimitStates.Read(m.Name); !ok || f.scheduled != 0 {
+		t.Fatal("a stopped session's unlanded episode was dropped or booked")
+	}
+
+	f.codexLimited = true // back, at the same stop
+	rateLimitRecover(m, stateOf(t, m.Name), now.Add(2*time.Hour), false, agents.LimitWindow)
+	if f.scheduled != 0 {
+		t.Fatalf("bookings = %d, want none for the same stop after a restart", f.scheduled)
+	}
+	// Long past its instant, the chip still says the session waits on its limit, with no time.
+	if state, at, ok := rateLimitWaiting(m, now.Add(2*time.Hour)); !ok || state != agents.StateLimited || at != "" {
+		t.Errorf("rateLimitWaiting = %q/%q/%v, want limited with no time", state, at, ok)
+	}
+	rateLimitFollowUp(m, stateOf(t, m.Name), now.Add(3*time.Hour), true) // live and off its limit
+	if _, ok := RateLimitStates.Read(m.Name); ok {
+		t.Error("the unlanded episode outlived the limit on a live session")
+	}
+}
+
+// A live session that is no longer at its limit when its booking turns out not to have landed has
+// nothing left to dedupe: the row and the episode are cleaned up as before.
+func TestRateLimitFollowUpCleansAnUnlandedBookingOnALiveSession(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.outcome = outcomeFailed
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitCleanupGrace - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_spent")
+
+	rateLimitFollowUp(m, stateOf(t, m.Name), now, true)
+	if _, ok := RateLimitStates.Read(m.Name); ok || len(f.deleted) != 1 {
+		t.Errorf("episode kept=%v deleted=%v, want it removed with its row", ok, f.deleted)
+	}
+}
+
+// The CP is asked only once the clock says the booking should be over: a booking still ahead, or
+// one that fired seconds ago, costs no call.
+func TestRateLimitOutcomeIsAskedOnlyPastTheClock(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.codexLimited = true
+	f.outcome = outcomeFired
+	m := rlCodexMeta()
+	outcomeEpisode(t, m, now.Add(-time.Hour), now.Add(-30*time.Second), "sch_inflight")
+	rateLimitRecover(m, stateOf(t, m.Name), now, false, agents.LimitWindow)
+	rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
+	if f.outcomeCalls != 0 || stateOf(t, m.Name).ScheduleID != "sch_inflight" {
+		t.Errorf("asked=%d state=%+v, want no call and the booking kept", f.outcomeCalls, stateOf(t, m.Name))
+	}
+}
