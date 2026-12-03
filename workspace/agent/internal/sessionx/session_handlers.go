@@ -133,7 +133,7 @@ func HandleListSessions(w http.ResponseWriter, r *http.Request) {
 	queueGraph := session.NewQueueGraph(metas)
 
 	live := tmuxx.LiveSessionNames()
-	paneFacts := terminalPaneFacts(metas, live)
+	paneFacts := terminalPaneFacts(r.Context(), metas, live)
 	hostname, _ := os.Hostname()
 	// A managed session (docs/log/27 P2) has no tmux — the runtime handle decides liveness.
 	// A dead daemon or an Agent restart drops the handle, so the session shows as stopped

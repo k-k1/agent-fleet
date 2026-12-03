@@ -102,11 +102,15 @@ func OneShotCmd(args ...string) (*exec.Cmd, context.CancelFunc) {
 
 func oneShot(args []string) (*exec.Cmd, context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(context.Background(), OneShotTimeout)
+	return commandContext(ctx, args...), ctx, cancel
+}
+
+func commandContext(ctx context.Context, args ...string) *exec.Cmd {
 	c := Cmd(args...)
 	// Rebuild on the same binary and arguments so exec owns the deadline.
 	cc := exec.CommandContext(ctx, c.Path, c.Args[1:]...)
 	cc.Env, cc.WaitDelay = c.Env, killGrace
-	return cc, ctx, cancel
+	return cc
 }
 
 // timedOut turns the "signal: killed" a deadline leaves behind into an error that satisfies

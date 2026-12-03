@@ -1,6 +1,7 @@
 package sessionx
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"time"
@@ -10,14 +11,14 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/tmuxx"
 )
 
-func terminalPaneFacts(metas map[string]session.Meta, live map[string]bool) map[string]tmuxx.PaneFacts {
+func terminalPaneFacts(ctx context.Context, metas map[string]session.Meta, live map[string]bool) map[string]tmuxx.PaneFacts {
 	names := make(map[string]bool)
 	for name, m := range metas {
 		if live[name] && !m.Archived && (m.Kind == session.KindShell || m.Kind == session.KindSSM) {
 			names[name] = true
 		}
 	}
-	return tmuxx.ActivePaneFacts(names)
+	return tmuxx.ActivePaneFacts(ctx, names)
 }
 
 func applyPaneFacts(s *session.Session, p tmuxx.PaneFacts, hostname string) {
@@ -34,8 +35,8 @@ func applyPaneFacts(s *session.Session, p tmuxx.PaneFacts, hostname string) {
 	}
 	s.CurrentCommand = p.Command
 	s.CurrentPath = p.Path
-	// An attached client's input advances session_activity, which survives its detach.
-	// Output alone advances window_activity.
+	// tmux initializes session_activity on creation and updates it on attach and
+	// attached input. The value survives detach. Output alone advances window_activity.
 	s.LastUsedAt = paneActivityTime(p.Activity)
 	s.LastOutputAt = paneActivityTime(p.WindowActivity)
 }

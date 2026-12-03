@@ -1,8 +1,10 @@
 package tmuxx
 
 import (
+	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -16,7 +18,7 @@ type PaneFacts struct {
 
 // ActivePaneFacts reads one pane per requested session. A failed probe leaves the list's
 // independently determined liveness intact.
-func ActivePaneFacts(names map[string]bool) map[string]PaneFacts {
+func ActivePaneFacts(ctx context.Context, names map[string]bool) map[string]PaneFacts {
 	var targets []string
 	for name := range names {
 		// Only slugs can be interpolated into a tmux format expression.
@@ -34,7 +36,11 @@ func ActivePaneFacts(names map[string]bool) map[string]PaneFacts {
 	// directory can contain literal newlines and tabs, and must never start a new row.
 	const format = "#{session_name}\t#{session_activity}\t#{window_activity}\t#{host}\t#{host_short}\t" +
 		"#{s/[\x01-\x1f\x7f]//:pane_current_command}\t#{s/[\x01-\x1f\x7f]//:pane_current_path}\t#{s/[\x01-\x1f\x7f]//:pane_title}"
-	out, err := Output("list-panes", "-a", "-f", filter, "-F", format)
+	// Bound this display-only read below the list poll interval even when the caller
+	// has no deadline. Without -u, tmux replaces tabs and UTF-8 bytes in a C locale.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := commandContext(ctx, "-u", "list-panes", "-a", "-f", filter, "-F", format).Output()
 	if err != nil {
 		return nil
 	}

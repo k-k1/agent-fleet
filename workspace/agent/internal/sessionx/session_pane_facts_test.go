@@ -1,12 +1,14 @@
 package sessionx
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
@@ -17,12 +19,16 @@ func TestListSessionsTerminalPaneFacts(t *testing.T) {
 	calls := filepath.Join(t.TempDir(), "calls")
 	t.Setenv("FACTS_CALLS", calls)
 	script := `#!/bin/sh
+if [ "$1" = -u ]; then shift; fi
 case "$1" in
   list-sessions) printf '%s\n' claude_shell1 claude_ssm1 claude_agent1 ;;
   list-panes)
     if [ "$2" != -a ]; then exit 0; fi
     printf '%s\n' "$*" >> "$FACTS_CALLS"
-    if [ "$FACTS_FAIL" = yes ]; then exit 1; fi
+    case "$FACTS_MODE" in
+      fail) exit 1 ;;
+      hang) exec /bin/sleep 4 ;;
+    esac
     printf '%s' "$FACTS_ROWS"
     ;;
 esac
@@ -37,10 +43,10 @@ esac
 	for name, kind := range map[string]string{"shell1": "shell", "ssm1": "ssm", "agent1": "claude", "stopped1": "shell"} {
 		session.WriteMeta(session.Meta{Name: name, Kind: kind, Title: "Member title", Dir: t.TempDir()})
 	}
-	poll := func() map[string]map[string]any {
+	poll := func(ctx context.Context) map[string]map[string]any {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		HandleListSessions(rec, httptest.NewRequest("GET", "/sessions", nil))
+		HandleListSessions(rec, httptest.NewRequestWithContext(ctx, "GET", "/sessions", nil))
 		var list struct{ Sessions []map[string]any }
 		if rec.Code != 200 {
 			t.Fatalf("list status %d: %s", rec.Code, rec.Body)
@@ -54,7 +60,7 @@ esac
 		}
 		return got
 	}
-	rows := poll()
+	rows := poll(context.Background())
 	check := func(row map[string]any, key string, want any) {
 		t.Helper()
 		if got := row[key]; got != want {
@@ -76,17 +82,36 @@ esac
 			check(rows[name], key, nil)
 		}
 	}
-	t.Setenv("FACTS_FAIL", "yes")
-	rows = poll()
-	for _, name := range []string{"shell1", "ssm1"} {
-		check(rows[name], "alive", true)
-		check(rows[name], "currentCommand", nil)
+	t.Setenv("FACTS_MODE", "fail")
+	checkLiveWithoutFacts := func(ctx context.Context) {
+		t.Helper()
+		rows = poll(ctx)
+		for _, name := range []string{"shell1", "ssm1"} {
+			check(rows[name], "alive", true)
+			check(rows[name], "currentCommand", nil)
+		}
+	}
+	checkLiveWithoutFacts(context.Background())
+
+	t.Setenv("FACTS_MODE", "hang")
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	checkLiveWithoutFacts(ctx)
+	if elapsed := time.Since(start); elapsed >= 1500*time.Millisecond {
+		t.Errorf("list waited %v despite request deadline", elapsed)
+	}
+
+	start = time.Now()
+	checkLiveWithoutFacts(context.Background())
+	if elapsed := time.Since(start); elapsed >= 3500*time.Millisecond {
+		t.Errorf("list waited %v for an optional probe", elapsed)
 	}
 	data, err := os.ReadFile(calls)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := strings.Count(string(data), "\n"); n != 2 {
-		t.Errorf("list-panes ran %d times across two polls", n)
+	if n := strings.Count(string(data), "\n"); n != 4 {
+		t.Errorf("list-panes ran %d times across four polls", n)
 	}
 }
