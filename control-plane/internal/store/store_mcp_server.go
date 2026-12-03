@@ -85,8 +85,8 @@ var ErrMCPServerNameTaken = errors.New("MCP server name already exists")
 var ErrMCPTenantNotFound = errors.New("MCP server tenant not found")
 
 // MaxTenantMCPServers bounds the definitions one tenant distributes. An Agent reports every
-// tenant definition with calls on a date in one entry, and the CP refuses a whole report whose
-// date names more than this (mcpcalls), so a tenant past it would stop every member's collection.
+// tenant definition with calls on a date, and the CP's bound on a report's body (mcpcalls) is
+// sized for a full window of this many: past it, a report could be cut short and refused whole.
 const MaxTenantMCPServers = 500
 
 // ErrMCPServerLimit means the save would take the tenant past MaxTenantMCPServers.

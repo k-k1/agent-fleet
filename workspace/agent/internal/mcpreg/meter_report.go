@@ -109,7 +109,7 @@ const meterOwedMax = 64
 // for longer than the window) is owed (oweLocked): it is reported apart from the window, at most
 // meterOwedMax of them per report, and does not hold the cursor, so the window's dates keep being
 // collected however long it stays open and however many there are. It stays owed, across restarts
-// too (state.json), until the CP confirms it stored the final state (applyCollected).
+// too (meterDay.Owed), until the CP confirms it stored the final state (applyCollected).
 func (m *meterStore) report(ctx context.Context, run, since string) (MeterReport, error) {
 	if err := ctx.Err(); err != nil {
 		return MeterReport{}, err
@@ -260,8 +260,9 @@ func (m *meterStore) owedReportLocked() []MeterReportDay {
 	window := dateAdd(m.open, -meterRetention)
 	dates := make([]string, 0, len(m.owed))
 	for date := range m.owed {
-		// Still in the window: reported there, once, until the tick moves it out.
-		if date < window && m.days[date] != nil {
+		// Still in the window: reported there, once, until the tick moves it out. One whose
+		// original record is not read yet waits for it, as in the window (m.unread).
+		if date < window && m.days[date] != nil && !m.unread[date] {
 			dates = append(dates, date)
 		}
 	}

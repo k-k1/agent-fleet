@@ -179,15 +179,13 @@ func (m *meterStore) applyCollected(c MeterCollected) (MeterCollectedAnswer, err
 // date's final state does not change after it closes within a run, but a restart may change it
 // and owe it again, unconfirmed, after the report the answer is about.
 func (m *meterStore) confirmOwedLocked(dates []string) {
-	moved := false
 	for _, date := range dates {
-		if o := m.owed[date]; o != nil && o.closed != "" && !o.confirmed {
+		// A date whose original record is not read yet was reported from what this run holds
+		// alone (it is not reported at all: owedReportLocked), so no answer is about its state.
+		if o := m.owed[date]; o != nil && o.closed != "" && !o.confirmed && !m.unread[date] {
 			o.confirmed = true
-			moved = true
+			m.syncOwedLocked(date)
 		}
-	}
-	if moved {
-		m.writeStateLocked()
 	}
 }
 

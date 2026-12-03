@@ -184,6 +184,26 @@ func TestPullMetadataPastTheBoundsKeepsTheCounts(t *testing.T) {
 	}
 }
 
+// A date naming more definitions than a tenant may have now (deleted ones, a tenant from before
+// the bound) does not cost the report: every date is stored, the tenant's current definitions
+// counted.
+func TestPullTakesADateWithMoreDefinitionsThanTheBound(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	owed := time.Now().UTC().AddDate(0, 0, -agentWindowDays-5).Format(dayFmt)
+	var many []map[string]any
+	for i := 0; i <= maxDefs; i++ {
+		many = append(many, map[string]any{"id": fmt.Sprintf("d%d", i), "sent": 1})
+	}
+	f := &foldStore{defs: []store.MCPServerRow{{ID: "d1"}, {ID: "d2"}}}
+	pullReport(t, f, map[string]any{"run": "r", "open": today, "cursor": today, "days": []map[string]any{
+		{"date": owed, "closed": true, "defs": many},
+		{"date": today, "defs": []map[string]any{{"id": "d2", "sent": 3}}},
+	}})
+	if len(f.days) != 2 || len(f.counts) != 3 {
+		t.Fatalf("days %+v counts %+v", f.days, f.counts)
+	}
+}
+
 func TestPullRecordsTheAdoptedRevisions(t *testing.T) {
 	today := time.Now().UTC().Format(dayFmt)
 	f := &foldStore{}

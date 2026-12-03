@@ -98,6 +98,16 @@ type meterDay struct {
 	// Unlogged: the record held counts before it held any run entry, so no run vouches for
 	// their rows (meterRun.Logged); kept once a run's entry is added.
 	Unlogged bool `json:"unlogged,omitempty"`
+	// Owed marks a date before the retention window whose final state the CP may not have stored
+	// (meterOwed). It is written with the record, in the same write as what changed that state,
+	// so a restart owes the date again with no second file to keep in step.
+	Owed *meterOwedMark `json:"owed,omitempty"`
+}
+
+// meterOwedMark is meterOwed as a record keeps it.
+type meterOwedMark struct {
+	Closed    string `json:"closed,omitempty"`
+	Confirmed bool   `json:"confirmed,omitempty"`
 }
 
 // meterDef is one definition's counters on one date.
@@ -217,6 +227,9 @@ func (d *meterDay) noteUnlogged() { d.Unlogged = d.unlogged() }
 
 // absorb adds mem, what this run metered on d's date while the original could not be read, to d.
 func (d *meterDay) absorb(mem *meterDay) {
+	if mem.Owed != nil {
+		d.Owed = mem.Owed // this run's mark, made since: the newer word on the date
+	}
 	d.noteUnlogged()
 	d.Unlogged = d.Unlogged || mem.Unlogged
 	if mem.PartialAll {
@@ -296,9 +309,9 @@ type meterStore struct {
 	// limitsUnread: the tenant cache could not be read at this admission (limitLocked).
 	limitsUnread bool
 	// owed are the dates that left the retention window with an open tenant reservation
-	// (oweLocked). They stay in memory, so their record is not pruned, and in state.json, and are
-	// reported apart from the window (meter_report.go) until meterOwedDays after their last one
-	// settled and the CP confirmed it.
+	// (oweLocked). They stay in memory, so their record is not pruned, are marked in their record
+	// (meterDay.Owed), and are reported apart from the window (meter_report.go) until
+	// meterOwedDays after their last one settled and the CP confirmed it.
 	owed map[string]*meterOwed
 
 	// The detail log (meter_log.go), under its own lock: an append never holds mu. logMu may be
@@ -396,14 +409,15 @@ func startMeter() *meterStore {
 	for _, date := range st.Dates {
 		m.known[date] = true
 	}
-	known := append(st.Dates, st.Open)
-	for _, o := range st.Owed {
-		known = append(known, o.Date)
-	}
-	found, newest, last, recovered := m.recoverLocked(known)
+	// The open date is not known before the recovery has read the newest record; this is the
+	// earliest it can be, so a date before its window is before the real one too.
+	owedBefore := dateAdd(max(st.Open, m.today()), -meterRetention)
+	found, newest, last, recovered := m.recoverLocked(append(st.Dates, st.Open), owedBefore)
 	persisted := max(newest, st.Open)
 	m.open = max(persisted, m.today())
-	m.restoreOwedLocked(st.Owed, recovered)
+	m.restoreOwedLocked(recovered)
+	// A date that expired while the Agent was stopped goes before the state and the prune below.
+	m.oweLocked()
 	for date := range m.days {
 		m.evictLocked(date)
 	}
@@ -458,12 +472,15 @@ func (m *meterStore) markLostLocked(date string) {
 
 // recoverLocked reads every record once, those listed in the directory and those known (from
 // state.json), and closes what the last runs left in them. It returns the dates whose record
-// exists, the newest, the newest one's last run when it has no end, and the dates whose record the
-// recovery changed. A known date is looked up by its path, so a directory that cannot be listed
-// still tells a record that is gone from one it merely could not list. A date already held in
-// memory is skipped: it is reconciled when written.
-func (m *meterStore) recoverLocked(known []string) (found map[string]bool, newest string, unclean *meterRun, changed map[string]bool) {
-	found, changed = map[string]bool{}, map[string]bool{}
+// exists, the newest, the newest one's last run when it has no end, and what it found for the owed
+// dates (meterRecovered). A record at or before owedBefore that the recovery changes is marked
+// owed in the same write, so a stop right after cannot lose why it is owed. A known date is looked
+// up by its path, so a directory that cannot be listed still tells a record that is gone from one
+// it merely could not list. A date already held in memory is skipped: it is reconciled when
+// written.
+func (m *meterStore) recoverLocked(known []string, owedBefore string) (found map[string]bool, newest string, unclean *meterRun, rec meterRecovered) {
+	found = map[string]bool{}
+	rec = meterRecovered{marked: map[string]meterOwedMark{}, changed: map[string]bool{}}
 	dates := map[string]bool{}
 	for _, date := range known {
 		if validDate(date) {
@@ -502,8 +519,14 @@ func (m *meterStore) recoverLocked(known []string) (found map[string]bool, newes
 		}
 		found[date] = true
 		if rerr != nil {
-			m.writeLocked(m.unusableLocked(date, rerr), "")
-			changed[date] = true
+			// What it held is unknown: before the window, it is owed as partial.
+			d := m.unusableLocked(date, rerr)
+			if date <= owedBefore {
+				d.Owed = &meterOwedMark{}
+				rec.marked[date] = *d.Owed
+			}
+			m.writeLocked(d, "")
+			rec.changed[date] = true
 			continue
 		}
 		var last *meterRun
@@ -512,15 +535,28 @@ func (m *meterStore) recoverLocked(known []string) (found map[string]bool, newes
 			last = &r
 		}
 		if d.recoverFrom(m.run) {
+			if date <= owedBefore && d.hasTenant() {
+				d.Owed = &meterOwedMark{} // a changed final state, not yet stored by the CP
+			}
 			// A failure keeps the recovered record in memory (dirty) for the writes that follow.
 			m.writeLocked(d, "")
-			changed[date] = true
+			rec.changed[date] = true
+		}
+		if d.Owed != nil {
+			rec.marked[date] = *d.Owed
 		}
 		if date > newest {
 			newest, unclean = date, last
 		}
 	}
-	return found, newest, unclean, changed
+	return found, newest, unclean, rec
+}
+
+// meterRecovered is what a recovery found for the owed dates: the records marked owed, and those
+// it changed.
+type meterRecovered struct {
+	marked  map[string]meterOwedMark
+	changed map[string]bool
 }
 
 func (m *meterStore) path(date string) string { return filepath.Join(m.dir, date+".json") }
@@ -569,16 +605,6 @@ func (m *meterStore) unusableLocked(date string, why error) *meterDay {
 type meterState struct {
 	Open  string   `json:"open"`
 	Dates []string `json:"dates,omitempty"`
-	// Owed are the owed dates (meterOwed), so a restart keeps reporting them until the CP has
-	// stored their final state.
-	Owed []meterOwedState `json:"owed,omitempty"`
-}
-
-// meterOwedState is one owed date as state.json keeps it.
-type meterOwedState struct {
-	Date      string `json:"date"`
-	Closed    string `json:"closed,omitempty"`
-	Confirmed bool   `json:"confirmed,omitempty"`
 }
 
 // errMeterState is a state.json that was read and cannot be used; it is written anew.
@@ -602,19 +628,11 @@ func (m *meterStore) readState() (meterState, error) {
 		}
 	}
 	st.Dates = dates
-	owed := st.Owed[:0]
-	for _, o := range st.Owed {
-		if validDate(o.Date) && (o.Closed == "" || validDate(o.Closed)) {
-			owed = append(owed, o)
-		}
-	}
-	st.Owed = owed
 	return st, nil
 }
 
-// writeStateLocked adds the open date and the dates this run touched to what state.json holds, and
-// writes the owed dates as they are in memory. A state.json that exists but cannot be read is left
-// alone, so its list is not lost.
+// writeStateLocked adds the open date and the dates this run touched to what state.json holds.
+// A state.json that exists but cannot be read is left alone, so its list is not lost.
 func (m *meterStore) writeStateLocked() {
 	if m.sealed {
 		return
@@ -647,11 +665,6 @@ func (m *meterStore) writeStateLocked() {
 		}
 	}
 	sort.Strings(st.Dates)
-	st.Owed = st.Owed[:0]
-	for date, o := range m.owed {
-		st.Owed = append(st.Owed, meterOwedState{Date: date, Closed: o.closed, Confirmed: o.confirmed})
-	}
-	sort.Slice(st.Owed, func(i, j int) bool { return st.Owed[i].Date < st.Owed[j].Date })
 	b, _ := json.Marshal(st)
 	err = m.ensureDirLocked()
 	if err == nil {
@@ -725,9 +738,9 @@ func (m *meterStore) advanceLocked() {
 	// date just closed: nothing was sent best-effort under this run on the new one.
 	m.exactAllLocked()
 	m.enterLocked(m.dayLocked(today))
+	m.writeStateLocked()
 	m.evictLocked(prev)
 	m.oweLocked()
-	m.writeStateLocked()
 	m.pruneLocked()
 }
 
@@ -761,6 +774,7 @@ func (m *meterStore) oweLocked() {
 	for date, d := range m.days {
 		if date < window && m.owed[date] == nil && d.tenantOpen() {
 			m.owed[date] = &meterOwed{}
+			m.syncOwedLocked(date)
 		}
 	}
 	for date, o := range m.owed {
@@ -774,16 +788,14 @@ func (m *meterStore) oweLocked() {
 	}
 }
 
-// restoreOwedLocked keeps as owed every date before the window whose final state the CP may not
-// have stored yet: those state.json listed (saved), and those whose record the recovery changed
-// (a tenant reservation closed as assumed, a run found unclean) that hold a tenant definition. A
-// date the recovery changed is owed again, unconfirmed, and every restored one is closed: the
-// recovery closed every reservation of an earlier run. Without this a restart drops them: their
-// records are read and pruned before any pull collects them. It reports whether the owed dates
-// changed.
-func (m *meterStore) restoreOwedLocked(saved []meterOwedState, changed map[string]bool) bool {
+// restoreOwedLocked keeps as owed, after a recovery, every date at or before the window's first
+// whose final state the CP may not have stored: those whose record is marked owed, and those the
+// recovery changed that hold a tenant definition (marked now). Every restored one is closed: the
+// recovery closed every reservation of an earlier run. A mark on a date the window still holds is
+// dropped: the window reports it. Without this a restart drops owed dates: their records are read
+// and pruned before any pull collects them.
+func (m *meterStore) restoreOwedLocked(rec meterRecovered) {
 	window := dateAdd(m.open, -meterRetention)
-	moved := false
 	held := func(date string) *meterDay {
 		if d := m.days[date]; d != nil {
 			return d
@@ -793,32 +805,57 @@ func (m *meterStore) restoreOwedLocked(saved []meterOwedState, changed map[strin
 		}
 		return m.dayLocked(date)
 	}
-	for _, o := range saved {
-		if o.Date >= window || m.owed[o.Date] != nil || held(o.Date) == nil {
-			continue
-		}
-		m.owed[o.Date] = &meterOwed{closed: o.Closed, confirmed: o.Confirmed}
-		moved = true
-	}
-	for date := range changed {
-		if date >= window {
-			continue
-		}
+	touched := map[string]bool{}
+	for date, mk := range rec.marked {
 		d := held(date)
-		if d == nil || !d.hasTenant() {
+		switch {
+		case d == nil || m.owed[date] != nil:
+		case date > window:
+			d.Owed = nil
+			m.persistLocked(d)
 			m.evictLocked(date)
+		default:
+			m.owed[date] = &meterOwed{closed: mk.Closed, confirmed: mk.Confirmed}
+		}
+	}
+	for date := range rec.changed {
+		if date > window || m.owed[date] != nil {
 			continue
 		}
-		m.owed[date] = &meterOwed{}
-		moved = true
+		if d := held(date); d != nil && d.hasTenant() {
+			m.owed[date] = &meterOwed{}
+			touched[date] = true
+		} else {
+			m.evictLocked(date)
+		}
 	}
 	for date, o := range m.owed {
 		if d := m.days[date]; o.closed == "" && d != nil && !d.tenantOpen() {
 			o.closed = m.open
-			moved = true
+			touched[date] = true
 		}
 	}
-	return moved
+	for date := range touched {
+		m.syncOwedLocked(date)
+	}
+}
+
+// markOwedLocked sets d's owed mark to what m.owed holds for its date, for the next write of d.
+func (m *meterStore) markOwedLocked(d *meterDay) {
+	if o := m.owed[d.Date]; o != nil {
+		d.Owed = &meterOwedMark{Closed: o.closed, Confirmed: o.confirmed}
+	} else {
+		d.Owed = nil
+	}
+}
+
+// syncOwedLocked writes date's owed state into its record. A failed write keeps the record dirty,
+// and it is written again with the dirty records.
+func (m *meterStore) syncOwedLocked(date string) {
+	if d := m.days[date]; d != nil {
+		m.markOwedLocked(d)
+		m.persistLocked(d)
+	}
 }
 
 // hasRun reports whether d holds run's entry.
@@ -992,10 +1029,9 @@ func (m *meterStore) writeLocked(d *meterDay, def string) bool {
 // start could not do.
 func (m *meterStore) flushDirtyLocked() {
 	if m.needRecover {
-		_, _, _, changed := m.recoverLocked(nil)
-		if m.restoreOwedLocked(nil, changed) {
-			m.stateDirty = true
-		}
+		_, _, _, rec := m.recoverLocked(nil, dateAdd(m.open, -meterRetention))
+		m.restoreOwedLocked(rec)
+		m.oweLocked()
 	}
 	if m.stateDirty {
 		m.writeStateLocked()
@@ -1010,6 +1046,10 @@ func (m *meterStore) flushDirtyLocked() {
 // pruneLocked deletes the records of closed dates past the retention window, and records moved
 // aside as unusable past it. The detail log is pruned under its own lock (pruneLogLocked).
 func (m *meterStore) pruneLocked() {
+	// While the last run's records are not all recovered, one may be owed and not known yet.
+	if m.needRecover {
+		return
+	}
 	cut := dateAdd(m.open, -meterRetention)
 	ents, err := os.ReadDir(m.dir)
 	if err != nil || cut == "" || m.sealed {
@@ -1202,6 +1242,17 @@ func (m *meterStore) closeResv(r meterResv, count func(*meterDef), logged bool) 
 		dd.LogOmitted++
 		logged = false
 	}
+	if !d.tenantOpen() {
+		if o := m.owed[r.date]; o != nil && o.closed == "" {
+			o.closed = m.open
+		} else if o == nil && dd.Origin == OriginTenant && r.date <= dateAdd(m.open, -meterRetention) {
+			// The window's oldest date: the next tick moves it out before any pull can collect
+			// this final state, and a date that is no longer open is not owed by the tick.
+			m.owed[r.date] = &meterOwed{closed: m.open}
+		}
+	}
+	// The owed mark goes out in the write of the final state it is about.
+	m.markOwedLocked(d)
 	m.unendLocked(d)
 	logRow = m.writeLocked(d, r.def) && logged
 	switch {
@@ -1211,17 +1262,6 @@ func (m *meterStore) closeResv(r meterResv, count func(*meterDef), logged bool) 
 		// The count is held in memory only: no row, so a restart that loses it cannot leave a
 		// row above it.
 		dd.LogOmitted++
-	}
-	if !d.tenantOpen() {
-		if o := m.owed[r.date]; o != nil && o.closed == "" {
-			o.closed = m.open
-			m.writeStateLocked()
-		} else if o == nil && dd.Origin == OriginTenant && r.date <= dateAdd(m.open, -meterRetention) {
-			// The window's oldest date: the next tick moves it out before any pull can collect
-			// this final state, and a date that is no longer open is not owed by the tick.
-			m.owed[r.date] = &meterOwed{closed: m.open}
-			m.writeStateLocked()
-		}
 	}
 	m.evictLocked(r.date)
 	return logRow

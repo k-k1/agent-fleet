@@ -42,12 +42,16 @@ import (
 )
 
 const (
-	// maxDays / maxDefs bound what one report may carry: the Agent keeps 90 days, and a tenant
-	// distributes at most store.MaxTenantMCPServers definitions.
+	// maxDays bounds the dates one report may carry: the Agent keeps 90 days and reports at most
+	// 64 owed dates. maxDefs is the most write-ahead exceptions a date may name and be trusted: a
+	// tenant distributes at most store.MaxTenantMCPServers definitions. A date's definitions are
+	// not refused past it: a date can name deleted definitions, and a tenant from before the bound
+	// can have more, and refusing the report would stop the collection of every other date. The
+	// body's size bounds them, and only the tenant's current definitions are stored.
 	maxDays = 200
 	maxDefs = store.MaxTenantMCPServers
 	// maxBytes bounds the body read from an Agent, which the member controls. It is above the
-	// largest report the two bounds above allow (measured: 92 days of 500 definitions with
+	// largest report of a tenant within its bound (measured: 92 days of 500 definitions with
 	// 32-character ids and 10-digit counts is about 5.4 MB), so a legitimate full window is never
 	// cut short and refused on every pull.
 	maxBytes = 12 << 20
@@ -126,9 +130,6 @@ func (rep *Report) Check(now time.Time) error {
 	for _, d := range rep.Days {
 		if !validDate(d.Date) || d.Date > rep.Open {
 			return fmt.Errorf("date %q is not usable", d.Date)
-		}
-		if len(d.Defs) > maxDefs {
-			return errors.New("too many definitions")
 		}
 		for _, c := range d.Defs {
 			if c.Sent < 0 || c.Assumed < 0 || c.Assumed > c.Sent || c.Limited < 0 {
