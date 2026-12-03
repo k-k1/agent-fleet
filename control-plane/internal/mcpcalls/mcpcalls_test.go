@@ -317,6 +317,8 @@ type pullStore struct {
 	foldErr    error
 	adoptRuns  []string
 	adoptErr   error
+	// adoptHangs: the adoption write waits for its context to end, as a lock wait does.
+	adoptHangs bool
 }
 
 func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, error) {
@@ -325,8 +327,12 @@ func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, erro
 func (p *pullStore) ListMCPServers(context.Context, string) ([]store.MCPServerRow, error) {
 	return []store.MCPServerRow{{ID: "a"}}, nil
 }
-func (p *pullStore) RecordMCPAdoption(_ context.Context, _, _, run string, _ []store.MCPAdoption) error {
+func (p *pullStore) RecordMCPAdoption(ctx context.Context, _, _, run string, _ []store.MCPAdoption) error {
 	p.adoptRuns = append(p.adoptRuns, run)
+	if p.adoptHangs {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	return p.adoptErr
 }
 func (p *pullStore) ListMCPCalls(_ context.Context, _, _, from, to string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
@@ -435,6 +441,33 @@ func TestPullHandsBackAndMovesTheCursorWhenTheAdoptionWriteFails(t *testing.T) {
 	}
 	if puts != 1 || st.since != today {
 		t.Fatalf("hand-backs %d, cursor %q (want 1 and %s)", puts, st.since, today)
+	}
+}
+
+// An adoption write that waits (a lock) is cut at its own share of the pull's deadline, so the
+// hand-back and the cursor still finish inside it.
+func TestPullCutsAHangingAdoptionWriteBeforeTheDeadline(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(dayFmt)
+	var puts int
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			puts++
+			takeAll(w, Collected{})
+			return
+		}
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[]}]}`))
+	}))
+	defer agent.Close()
+	st := &pullStore{since: yesterday, run: "r2", stored: []store.MCPCallCount{{Day: today, ServerID: "a", Sent: 5}}, adoptHangs: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	err := Pull(ctx, st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the cut write is reported: %v", err)
+	}
+	if puts != 1 || st.since != today || ctx.Err() != nil {
+		t.Fatalf("hand-backs %d, cursor %q, pull deadline passed %v", puts, st.since, ctx.Err())
 	}
 }
 
