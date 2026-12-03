@@ -35,7 +35,8 @@ import { ordClass } from "../../layout/badges.ts";
 import { relTime } from "../../lib/intl.ts";
 import { useSharedNow } from "../../lib/useNow.ts";
 import { stateClass, displayName, stateInfo, exitLabel, remainingShort } from "../../lib/sessionview.ts";
-import { sessionFolder, lineageColorOf, workingCopyLabel, worktreeTag } from "../../lib/project.ts";
+import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
+import { sessionFolder, placeByWorkingCopy, lineageColorOf, workingCopyLabel, worktreeTag } from "../../lib/project.ts";
 import { agentOf } from "../../agents/registry.ts";
 import { isContextMenuKey, menuAnchor } from "../project/contextMenuKey.ts";
 import { useReposStore } from "../repos/store.ts";
@@ -95,7 +96,10 @@ export function SessionCard({ s, opens, beside, running, waitingAt = 0, actions,
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const cardRef = useRef<HTMLElement>(null);
 
-  const folder = sessionFolder(s);
+  // Where the card says it runs is where the overview groups it: a session started through a link is
+  // stored as "other" and placed by its working-copy id (the row itself stays the stored one).
+  const wset = useActiveWorkingSet();
+  const folder = useReposStore((st) => sessionFolder(placeByWorkingCopy([s], st.repos, wset)[0]));
   const repo = useReposStore((st) => st.repos.find((r) => r.name === folder));
   const { project, branch } = workingCopyLabel(folder, repo);
   const wt = worktreeTag(folder, repo);

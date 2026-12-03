@@ -109,9 +109,11 @@ export const ProjectTree = memo(function ProjectTree() {
   // matching session; an ancestor also stays as the anchor of a matching descendant.
   const visible = (r: (typeof repos)[number]) =>
     repoMatches(r, nq) || sessionsInFolder(withoutTerminals(withoutUnattended(placed, shownSchedules)), r.name).some((s) => sessionMatches(s, nq, refs));
-  // What stop / delete reach narrows by every session, an auto-run's included, as it always did.
+  // What stop / delete reach narrows by every session, an auto-run's included, as it always did, by the
+  // stored rows: an unattended run placed by its id into a hidden copy must not bring that copy in. It
+  // also holds every copy that is shown (visible), as the plan walks the tree that is drawn.
   const reaches = (r: (typeof repos)[number]) =>
-    repoMatches(r, nq) || sessionsInFolder(sessions, r.name).some((s) => sessionMatches(s, nq, refs));
+    visible(r) || sessionsInFolder(sessions, r.name).some((s) => sessionMatches(s, nq, refs));
   const roots = nq ? filterRepoTree(scoped, visible, reaches) : scoped;
 
   // The Agent-side job is the source of truth for import progress (docs/log/78). This only

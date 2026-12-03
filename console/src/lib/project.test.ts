@@ -1117,13 +1117,15 @@ describe("placeByWorkingCopy", () => {
     expect(owners.get("app@wip-x")?.name).toBe("linked-wt");
   });
 
+  // The safety is that views hand the stored row on (storedSession); a placed row that keeps `repo`
+  // and `dir` would pass the filter for a link named like its copy (next test).
   it("never lets an action on a copy reach a session that was only placed by its id", () => {
-    const placed = placeByWorkingCopy([linked], repos);
-    expect(sessionsInFolder(placed, "app").map((s) => s.name)).toEqual(["linked"]);
-    expect(sessionsActedOnInFolder(placed, "app")).toEqual([]);
+    const stored = [linked];
+    expect(sessionsInFolder(placeByWorkingCopy(stored, repos), "app").map((s) => storedSession(s).name)).toEqual(["linked"]);
+    expect(sessionsActedOnInFolder(stored, "app")).toEqual([]);
     const node = { repo: repos[0], children: [], spine: "" } as RepoTreeNode;
-    expect(planTree(node, placed)[0].sessions).toEqual([]);
-    expect(planStopTree(node, placed)).toEqual([]);
+    expect(planTree(node, stored)[0].sessions).toEqual([]);
+    expect(planStopTree(node, stored)).toEqual([]);
   });
 
   it("hands the stored row on from every view, so no row, menu or action sees a place it was not stored with", () => {
@@ -1166,5 +1168,18 @@ describe("placeByWorkingCopy", () => {
     expect(orphanSessions(all, repos, true, undefined, set).map((s) => s.name)).toContain("linked");
     expect(railOrder(all, repos, { id: "w", name: "w", repos: [], convs: [], sessions: ["linked"], schedules: [] }).map((s) => s.name)).toContain("linked");
     expect(orphanSessions(all, repos, true).map((s) => s.name)).not.toContain("linked");
+  });
+
+  it("keeps a copy a link-started manual session works in out of the unattended-only detached list", () => {
+    const list = [repo("app", { workingCopyId: "wc_app" }), wt("app@a", "app", { workingCopyId: "wc_a" })];
+    const run = sess("run", { repo: "app@a", place: { kind: "worktree", id: "app@a", parent: "app" }, origin: "queue", createdAt: "2026-11-01T00:00:00Z" });
+    const manual = sess("manual", { repo: "a", place: other, workingCopyId: "wc_a", alive: true, createdAt: "2026-11-02T00:00:00Z" });
+    const [alone] = repoTree(list, [run]);
+    expect(alone.detached?.map((n) => n.repo.name)).toEqual(["app@a"]);
+    const [root] = repoTree(list, [run, manual]);
+    expect(root.detached ?? []).toEqual([]);
+    expect(root.children.map((n) => n.repo.name)).toEqual(["app@a"]);
+    // and the session is listed where it is placed, so it is on neither screen nor nowhere
+    expect(railOrder([run, manual], list, null).map((s) => s.name)).toContain("manual");
   });
 });

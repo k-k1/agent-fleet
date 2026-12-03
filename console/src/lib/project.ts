@@ -86,10 +86,10 @@ export const storedSession = (s: Session): Session => storedRows.get(s) ?? s;
  *  exactly one listed copy takes that copy's place; every other row, and a row whose id matches no
  *  single copy, is returned as it is and stays in Other.
  *
- *  Views only. Only `place` is replaced, so `repo` and `dir` still say what was spelt, and the
- *  actions that go by them (stop, archive, delete a copy: sessionsActedOnInFolder) never reach a
- *  linked session: a link can be re-pointed while the session is stopped, and a queue or a delete
- *  must not follow it. A row the active working set holds by name (`set.sessions`) is not moved: it
+ *  Views only, to group by: a view hands the stored row (storedSession) on to rows, menus and
+ *  actions. The placed row keeps `repo` and `dir`, so it would pass the filters that actions go by
+ *  (sessionsActedOnInFolder) for a link named like its copy; a link can be re-pointed while the
+ *  session is stopped, and a queue or a delete must not follow it. A row the active working set holds by name (`set.sessions`) is not moved: it
  *  was assigned there as a row of Other, and a copy outside the set would hide it. Returns
  *  `sessions` itself when no row moves. */
 export function placeByWorkingCopy(sessions: Session[], repos: readonly ListedCopy[], set?: { sessions: readonly string[] } | null): Session[] {
@@ -519,6 +519,10 @@ export function railNodeSessions(n: RepoTreeNode, sessions: Session[], byName: M
 // Where each worktree hangs, and the cases where that does not resolve, are
 // worktreeParentFolder's business.
 export function repoTree(repos: Repo[], sessions: Session[], shown?: ReadonlySet<string>): RepoTreeNode[] {
+  // Lineage and every walker's reach read the stored rows (a link-started parent must not nest or
+  // widen anything); only "does a member work in this copy" reads the placed ones, or a copy a
+  // linked session works in would be hidden as an unattended-only one and listed nowhere.
+  const placed = placeByWorkingCopy(sessions, repos);
   const ix = lineageIndex(sessions);
   const lineages = sessionLineages(sessions);
   const spineOf = (folder: string): string => {
@@ -545,7 +549,7 @@ export function repoTree(repos: Repo[], sessions: Session[], shown?: ReadonlySet
     for (const w of worktrees) {
       const k = sessionAutoKind(ix.owners.get(w.name), ix.byName, shown);
       // Mixed = any session of a different origin kind, a run of another category included.
-      const mixed = sessionsInFolder(sessions, w.name).some((s) => sessionAutoKind(s, ix.byName, shown) !== k);
+      const mixed = sessionsInFolder(placed, w.name).some((s) => sessionAutoKind(s, ix.byName, shown) !== k);
       kindOf.set(w.name, mixed ? "" : k);
     }
     // A copy whose parent copy is unattended nests under it as a plain child (the run's reviewers
