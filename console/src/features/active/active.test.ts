@@ -98,6 +98,31 @@ describe("activeGroups", () => {
     expect(names(groups[3].sessions).sort()).toEqual(["gone", "home"]);
   });
 
+  it("files a session started through a link under the copy its working-copy id names (#5267)", () => {
+    const listed = [
+      repo("app", { remote: "github.com", remotePath: "acme/app", workingCopyId: "wc_app" }),
+      repo("app@wip-x", { remote: "github.com", remotePath: "acme/app", worktree: true, parent: "app", workingCopyId: "wc_wip" }),
+      repo("twin-a", { workingCopyId: "wc_twin" }),
+      repo("twin-b", { workingCopyId: "wc_twin" }),
+    ];
+    const other = { kind: "other" } as const;
+    const list = [
+      s("link", { repo: "..", place: other, workingCopyId: "wc_app" }),
+      s("link-wt", { repo: "wip-x", place: other, workingCopyId: "wc_wip" }),
+      s("twin", { repo: "x", place: other, workingCopyId: "wc_twin" }),
+      s("gone", { repo: "y", place: other, workingCopyId: "wc_gone" }),
+    ];
+    const groups = activeGroups(list, listed, spaces, null);
+    expect(groups.map((g) => [g.kind, g.label, names(g.sessions).sort()])).toEqual([
+      ["repo", "app", ["link", "link-wt"]],
+      ["other", "", ["gone", "twin"]],
+    ]);
+    // the copy's working set holds it, and the badge counts it there
+    const w = set({ repos: ["app"] });
+    expect(names(activeScope(list, w, undefined, listed))).toEqual(["link", "link-wt"]);
+    expect(names(activeGroups(list, listed, spaces, w).flatMap((g) => g.sessions)).sort()).toEqual(["link", "link-wt"]);
+  });
+
   it("files a worktree whose own row is missing under its base repository", () => {
     const list = [s("late", { repo: "app@wip-late" })];
     const groups = activeGroups(list, repos, spaces, null);

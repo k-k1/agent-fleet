@@ -12,7 +12,7 @@
 // That relation exists nowhere on disk — see worktreeOwners for why it has to be
 // derived, and worktreeParentFolder for the five ways it legitimately fails to resolve.
 import type { Repo } from "../features/repos/store.ts";
-import type { Session } from "../types/session.ts";
+import type { Session, SessionPlace } from "../types/session.ts";
 import { compareText } from "./intl.ts";
 
 // Where a session runs is the place the Agent stored at create (Session.place). Only a row
@@ -53,6 +53,54 @@ export function sessionFolder(s: Session): string {
   if (s.place || s.space || s.repo) return sessionRepo(s);
   const dir = s.dir || "";
   return dir ? dir.split("/").filter(Boolean).pop() || "" : "";
+}
+
+type ListedCopy = Pick<Repo, "name" | "worktree" | "parent" | "workingCopyId">;
+
+/** The listed working copy that alone carries `id`, for a view to place a row by. Two listed copies
+ *  with one id (a file copy of a clone carries its marker) say nothing about which one a row ran in. */
+export function copyByWorkingCopyId<R extends ListedCopy>(repos: Iterable<R>, id: string | undefined): R | undefined {
+  if (!id) return undefined;
+  let found: R | undefined;
+  for (const r of repos) {
+    if (r.workingCopyId !== id) continue;
+    if (found) return undefined;
+    found = r;
+  }
+  return found;
+}
+
+/** Whether a row's stored place is the spelt path's verdict that it runs in no copy ("other"), the
+ *  one place a working-copy id may still lead to a copy (a session started through a link). */
+export const placedOther = (s: Pick<Session, "place">): boolean => s.place?.kind === "other";
+
+const placedRows = new WeakMap<Session, Session>();
+
+/** The sessions as the VIEWS place them: a row the Agent stored as "other" (it was started
+ *  through a symlink, so the spelt path names no copy, #5228) whose working-copy id matches
+ *  exactly one listed copy takes that copy's place; every other row, and a row whose id matches no
+ *  single copy, is returned as it is and stays in Other.
+ *
+ *  Views only. Only `place` is replaced, so `repo` and `dir` still say what was spelt, and the
+ *  actions that go by them (stop, archive, delete a copy: sessionsActedOnInFolder) never reach a
+ *  linked session: a link can be re-pointed while the session is stopped, and a queue or a delete
+ *  must not follow it. Returns `sessions` itself when no row moves. */
+export function placeByWorkingCopy(sessions: Session[], repos: readonly ListedCopy[]): Session[] {
+  if (!repos.length) return sessions;
+  let out: Session[] | undefined;
+  sessions.forEach((s, i) => {
+    if (!placedOther(s) || !s.workingCopyId) return;
+    const c = copyByWorkingCopyId(repos, s.workingCopyId);
+    if (!c) return;
+    const place: SessionPlace = c.worktree ? { kind: "worktree", id: c.name, parent: c.parent || "" } : { kind: "repo", id: c.name };
+    let row = placedRows.get(s);
+    if (!row || row.place?.kind !== place.kind || row.place.id !== place.id || row.place.parent !== place.parent) {
+      row = { ...s, place };
+      placedRows.set(s, row);
+    }
+    (out ??= sessions.slice())[i] = row;
+  });
+  return out ?? sessions;
 }
 
 /** A shell or an SSM login: the Terminal view's (ADR 0142 decision 10), never the Sessions view's. */
@@ -462,7 +510,8 @@ export function railNodeSessions(n: RepoTreeNode, sessions: Session[], byName: M
 //
 // Where each worktree hangs, and the cases where that does not resolve, are
 // worktreeParentFolder's business.
-export function repoTree(repos: Repo[], sessions: Session[], shown?: ReadonlySet<string>): RepoTreeNode[] {
+export function repoTree(repos: Repo[], rawSessions: Session[], shown?: ReadonlySet<string>): RepoTreeNode[] {
+  const sessions = placeByWorkingCopy(rawSessions, repos);
   const ix = lineageIndex(sessions);
   const lineages = sessionLineages(sessions);
   const spineOf = (folder: string): string => {
@@ -601,7 +650,8 @@ function pruneForest(
 // orphanSessions returns sessions that belong to no known working copy — a folder
 // that isn't in the repo list (e.g. a shell in home, or a session whose repo was
 // removed). These land in the rail's "other sessions" catch-all (pj.other_sessions).
-export function orphanSessions(sessions: Session[], repos: Repo[], terminals = false, shown?: ReadonlySet<string>): Session[] {
+export function orphanSessions(rawSessions: Session[], repos: Repo[], terminals = false, shown?: ReadonlySet<string>): Session[] {
+  const sessions = placeByWorkingCopy(rawSessions, repos);
   const names = new Set(repos.map((r) => r.name));
   return withoutUnattended(sessions, shown)
     .filter((s) => {

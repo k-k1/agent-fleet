@@ -6,6 +6,7 @@ import { planStopTree, liveSessionCount } from "../features/repos/stopTree.ts";
 import { planTree } from "../features/repos/deleteTree.ts";
 import {
   sessionFolder,
+  placeByWorkingCopy,
   sessionsActedOnInFolder,
   sessionRepo,
   sessionSpace,
@@ -1058,5 +1059,69 @@ describe("spaceTree", () => {
     walk(tree);
     expect(folders.sort()).toEqual(["one", "two"]);
     expect(tree.length).toBe(1);
+  });
+});
+
+// #5267: a session started through a symlink is stored as "other" (the spelt path names no copy);
+// the views place it by the one listed copy that carries its working-copy id. Actions never do.
+describe("placeByWorkingCopy", () => {
+  const repos = [
+    repo("app", { workingCopyId: "wc_app" }),
+    wt("app@wip-x", "app", { workingCopyId: "wc_wip" }),
+    repo("copy-a", { workingCopyId: "wc_dup" }),
+    repo("copy-b", { workingCopyId: "wc_dup" }),
+  ];
+  const other = { kind: "other" } as const;
+  const linked = sess("linked", { repo: "..", dir: "/home/dev/links/app/..", place: other, workingCopyId: "wc_app", alive: true });
+  const linkedWt = sess("linked-wt", { repo: "wip-x", dir: "/home/dev/links/wip-x", place: other, workingCopyId: "wc_wip", alive: true });
+  const dup = sess("dup", { repo: "x", place: other, workingCopyId: "wc_dup", alive: true });
+  const unknown = sess("unknown", { repo: "y", place: other, workingCopyId: "wc_gone", alive: true });
+  const noId = sess("no-id", { repo: "z", place: other, alive: true });
+  const home = sess("home", { place: { kind: "home" }, workingCopyId: "wc_app" });
+  const all = [linked, linkedWt, dup, unknown, noId, home];
+
+  it("moves a row stored as other to the one listed copy that carries its id", () => {
+    const placed = placeByWorkingCopy(all, repos);
+    expect(placed.map((s) => [s.name, s.place])).toEqual([
+      ["linked", { kind: "repo", id: "app" }],
+      ["linked-wt", { kind: "worktree", id: "app@wip-x", parent: "app" }],
+      ["dup", other],
+      ["unknown", other],
+      ["no-id", other],
+      ["home", { kind: "home" }],
+    ]);
+    // only the place moves: what was spelt still says where the session was started
+    expect(placed[0].repo).toBe("..");
+    expect(placed[0].dir).toBe("/home/dev/links/app/..");
+  });
+
+  it("leaves the list alone while no copy is listed, and returns it itself when nothing moves", () => {
+    expect(placeByWorkingCopy(all, [])).toBe(all);
+    expect(placeByWorkingCopy([dup, unknown, noId, home], repos)).toEqual([dup, unknown, noId, home]);
+    const same = [dup, unknown];
+    expect(placeByWorkingCopy(same, repos)).toBe(same);
+  });
+
+  it("keeps a placed row's identity across calls, so a memoised row is not redrawn", () => {
+    expect(placeByWorkingCopy([linked], repos)[0]).toBe(placeByWorkingCopy([linked], repos)[0]);
+  });
+
+  it("files the row under its copy in the tree, the rotation order and Other, and not by an unmatched id", () => {
+    const placed = placeByWorkingCopy(all, repos);
+    expect(sessionsInFolder(placed, "app").map((s) => s.name)).toEqual(["linked"]);
+    expect(sessionsInFolder(placed, "app@wip-x").map((s) => s.name)).toEqual(["linked-wt"]);
+    expect(orphanSessions(all, repos, true).map((s) => s.name).sort()).toEqual(["dup", "home", "no-id", "unknown"]);
+    expect(railOrder(all, repos, null).map((s) => s.name)).toEqual(["linked", "linked-wt", "dup", "unknown", "no-id", "home"]);
+    const owners = worktreeOwners(placeByWorkingCopy(all, repos));
+    expect(owners.get("app@wip-x")?.name).toBe("linked-wt");
+  });
+
+  it("never lets an action on a copy reach a session that was only placed by its id", () => {
+    const placed = placeByWorkingCopy([linked], repos);
+    expect(sessionsInFolder(placed, "app").map((s) => s.name)).toEqual(["linked"]);
+    expect(sessionsActedOnInFolder(placed, "app")).toEqual([]);
+    const node = { repo: repos[0], children: [], spine: "" } as RepoTreeNode;
+    expect(planTree(node, placed)[0].sessions).toEqual([]);
+    expect(planStopTree(node, placed)).toEqual([]);
   });
 });

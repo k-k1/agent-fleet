@@ -20,7 +20,7 @@ import { childrenIndex, descendantNames } from "../sessions/family.ts";
 import { isWaiting } from "../sessions/waiting.ts";
 import { foldFamilies, orderByFamily, repoGroupId } from "../overview/overview.ts";
 import type { FoldInfo } from "../overview/overview.ts";
-import { sessionAutoKind, sessionAutoRoot, sessionFolder, sessionSpace, withoutTerminals, withoutUnattended } from "../../lib/project.ts";
+import { placeByWorkingCopy, sessionAutoKind, sessionAutoRoot, sessionFolder, sessionSpace, withoutTerminals, withoutUnattended } from "../../lib/project.ts";
 import { sessionInWorkingSet } from "../../lib/workingSets.ts";
 import { compareText } from "../../lib/intl.ts";
 import type { Space } from "../spaces/store.ts";
@@ -283,7 +283,7 @@ const KIND_ORDER: Record<ActiveGroupKind, number> = { repo: 0, space: 1, other: 
 /** The view, grouped. `expanded` holds the parents the member opened; set=null means no
  *  working set narrows the view. */
 export function activeGroups(
-  sessions: Session[],
+  rawSessions: Session[],
   repos: Repo[],
   spaces: Space[],
   set: WorkingSet | null,
@@ -293,6 +293,8 @@ export function activeGroups(
   now: number = Date.now(),
   queues: readonly QueueHeading[] = [],
 ): ActiveGroup[] {
+  // A session started through a link is placed by its working-copy id where the list is known.
+  const sessions = placeByWorkingCopy(rawSessions, repos);
   const byFolder = new Map(repos.map((r) => [r.name, r]));
   const bases = reposKnown ? new Set<string>() : guessedBases(sessions);
   const members = new Map<string, { id: GroupId; sessions: Session[] }>();
