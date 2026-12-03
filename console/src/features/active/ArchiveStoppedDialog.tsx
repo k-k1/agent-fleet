@@ -5,7 +5,7 @@
 // the Agent and skips, never stops, one that was resumed since the list was drawn. The list is
 // recomputed from the live stores: after a run the archived sessions are gone from it and the
 // failed ones are still there, with their panes untouched.
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Modal } from "../../ui/Modal.tsx";
 import { Button } from "../../ui/Button.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -83,6 +83,27 @@ async function post(names: string[]): Promise<unknown> {
   }
 }
 
+/** How long a name whose archive the list cannot confirm stays hidden while the read that decides
+ *  it is on its way. Short on purpose: a restored session that the read never reports must not stay
+ *  out of the list for as long as a whole request may take. */
+const DOUBT_MS = 8_000;
+
+/** The promise's end, however it ends, and never later than `ms`. `cancels` collects what stops the
+ *  timer when the dialog goes away. */
+function settled(p: Promise<unknown>, ms: number, cancels: Set<() => void>): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      window.clearTimeout(timer);
+      cancels.delete(cancel);
+      resolve();
+    };
+    const cancel = () => window.clearTimeout(timer);
+    const timer = window.setTimeout(done, ms);
+    cancels.add(cancel);
+    p.then(done, done);
+  });
+}
+
 function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
   const tr = useT();
   // The scope (member and tenant) the member opened this in. Names mean nothing in another one:
@@ -105,13 +126,46 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
     if (revNow !== rev) close();
   }, [revNow, rev, close]);
   // A name that left the list is no longer held back: the session may come back (restored in
-  // another tab), and a stale exclusion would hide it for as long as the dialog stays open.
+  // another tab), and a stale exclusion would hide it for as long as the dialog stays open. The
+  // store is read per publish, not per render: a removal and a restore that React batches into one
+  // render would otherwise leave the name looking as if it never left.
+  useEffect(
+    () =>
+      useSessionsStore.subscribe((st) => {
+        setGone((g) => {
+          if (g.size === 0) return g;
+          const present = new Set(st.sessions.map((x) => x.name));
+          const still = [...g].filter((n) => present.has(n));
+          return still.length === g.size ? g : new Set(still);
+        });
+      }),
+    [],
+  );
+  // Which hold on a name is the latest: a release that was decided for an earlier hold (a read that
+  // finishes late) must not undo the hold a later run put on the same name.
+  const holdSeq = useRef(0);
+  const holdOf = useRef(new Map<string, number>());
+  const cancels = useRef(new Set<() => void>());
+  const mounted = useRef(true);
   useEffect(() => {
-    if (gone.size === 0) return;
-    const present = new Set(rawSessions.map((x) => x.name));
-    const still = [...gone].filter((n) => present.has(n));
-    if (still.length !== gone.size) setGone(new Set(still));
-  }, [rawSessions]); // eslint-disable-line react-hooks/exhaustive-deps
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      for (const c of cancels.current) c();
+    };
+  }, []);
+  const hold = (names: string[]): number => {
+    const token = ++holdSeq.current;
+    for (const n of names) holdOf.current.set(n, token);
+    setGone((g) => new Set([...g, ...names]));
+    return token;
+  };
+  const release = (names: string[], token: number) => {
+    const mine = names.filter((n) => holdOf.current.get(n) === token);
+    if (!mounted.current || getFoldScopeRev() !== rev || mine.length === 0) return;
+    for (const n of mine) holdOf.current.delete(n);
+    setGone((g) => new Set([...g].filter((n) => !mine.includes(n))));
+  };
   const repos = useReposStore((s) => s.repos);
   const wset = useActiveWorkingSet();
   const closeSessionPanes = useLayoutStore((s) => s.closeSessionPanes);
@@ -152,9 +206,8 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
       // A member or tenant switch while the run goes: the rest of the names belong to the scope
       // the member left, so nothing more is sent, and nothing of the answer is applied.
       if (getFoldScopeRev() !== rev) return;
-      // Names of this batch that were off the list at some moment before the answer. Such a name
-      // may be back by now (restored in another tab), and its absence is the answer's news already:
-      // holding it back would hide the restored session for the rest of the dialog's life.
+      // Names of this batch that were off the list at some moment before the answer: another tab
+      // may have archived and restored them, so the answer alone cannot order them (see `doubtful`).
       const left = new Set<string>();
       const noteLeft = (list: { name: string }[]) => {
         const here = new Set(list.map((x) => x.name));
@@ -176,12 +229,19 @@ function ArchiveStoppedDialog({ target }: { target: ArchiveStoppedTarget }) {
       // still there to look at.
       const done = results.filter((r) => r.outcome === "archived").map((r) => r.name);
       for (const n of done) closeSessionPanes(n);
-      // Only names the list still holds, and held continuously since the batch was sent, are held
-      // back: a refresh that landed before this answer already dropped the others, and a restore
-      // of one (before or after the answer) must show.
+      // Only names the list still holds are held back: a refresh that landed before this answer
+      // already dropped the others, and a restore of one after the answer must show.
       const listed = new Set(useSessionsStore.getState().sessions.map((x) => x.name));
-      const held = done.filter((n) => listed.has(n) && !left.has(n));
-      if (held.length) setGone((g) => new Set([...g, ...held]));
+      const held = done.filter((n) => listed.has(n));
+      if (held.length) {
+        const token = hold(held);
+        // Held names the list showed off at some moment during the request are doubtful: it cannot
+        // say whether they were restored before the archive (still archived, the row is stale) or
+        // after it (really back). A list requested after this answer is ordered after the archive,
+        // so it decides; until it has been read (or DOUBT_MS pass) they stay hidden.
+        const doubtful = held.filter((n) => left.has(n));
+        if (doubtful.length) void settled(refresh(), DOUBT_MS, cancels.current).then(() => release(doubtful, token));
+      }
       acc = addResults(acc, results);
       setOutcome(acc);
       setProgress({ done: acc.results.length, total: sent.length });

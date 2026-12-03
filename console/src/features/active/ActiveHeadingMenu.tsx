@@ -49,9 +49,54 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   // browsers deliver `contextmenu` on the lift) and no longer: an older tap must not judge a press
   // whose own handlers were not attached yet.
   const startRev = useRef<number | null>(null);
-  const pressed = useRef<{ rev: number; at: number; endedAt: number | null } | null>(null);
-  const pressBegan = () => { pressed.current = { rev: getFoldScopeRev(), at: Date.now(), endedAt: null }; };
-  const pressEnded = () => { if (pressed.current && pressed.current.endedAt === null) pressed.current.endedAt = Date.now(); };
+  // The pointer and touch identifiers of the latest press whose start was seen: an end that carries
+  // another one belongs to a press this heading did not see begin.
+  const ids = useRef<{ pointer?: number; touch?: number }>({});
+  // `pointerId` is the press's own; `foreign` marks a record that an end of another press stamped.
+  type Press = { rev: number; at: number; endedAt: number | null; pointerId?: number; foreign: boolean };
+  const pressed = useRef<Press | null>(null);
+  // The presses whose start was seen, by pointer id: with two fingers down the single record above
+  // holds only the later one, and the earlier finger's `contextmenu` must still be judged by the
+  // scope that finger began in.
+  const byPointer = useRef(new Map<number, Press>());
+  const pressBegan = () => {
+    const p: Press = { rev: getFoldScopeRev(), at: Date.now(), endedAt: null, pointerId: ids.current.pointer, foreign: false };
+    pressed.current = p;
+  };
+  const pointerBegan = (id: number | undefined) => {
+    const now = Date.now();
+    for (const [k, v] of byPointer.current) if (now - (v.endedAt ?? v.at) > 2 * PRESS_MAX_MS) byPointer.current.delete(k);
+    pressBegan();
+    if (id !== undefined && pressed.current) byPointer.current.set(id, pressed.current);
+  };
+  // The end of a touch is the end of the pointer it came with, whose own `pointerup` may not have
+  // been seen: the press is looked up by pointer id first, so its record must end too.
+  const touchEnded = (e: RTouchEvent) => {
+    const mine = sameId(ids.current.touch, e.changedTouches?.[0]?.identifier);
+    if (mine !== false) pointerEnded(ids.current.pointer);
+    pressEnded(mine);
+  };
+  const pointerEnded = (id: number | undefined) => {
+    const own = id === undefined ? undefined : byPointer.current.get(id);
+    if (own && own.endedAt === null) own.endedAt = Date.now();
+  };
+  /** `mine`: whether the end is the recorded press's own (undefined when an id is missing). */
+  const pressEnded = (mine?: boolean) => {
+    const p = pressed.current;
+    if (!p || p.endedAt !== null) return;
+    // Without ids to compare, a record older than PRESS_MAX_MS is taken as no longer anyone's.
+    if (mine === undefined && Date.now() - p.at >= PRESS_MAX_MS) {
+      pressed.current = null;
+      return;
+    }
+    // Whose end it was cannot be told from a lone `pointerup`: the recorded finger may still be down
+    // (another one lifting first) or the record may be an old press's that never reported its end.
+    // Both stamp the record, as for any end; one that is not the record's own is marked, and the
+    // `contextmenu` that follows says whose it is by its pointer id.
+    p.endedAt = Date.now();
+    p.foreign = mine === false;
+  };
+  const sameId = (seen: number | undefined, now: number | undefined) => (seen === undefined || now === undefined ? undefined : seen === now);
   const openArchive = useArchiveStoppedTarget((s) => s.open);
   const open = (g: ActiveGroup, x: number, y: number, from: HTMLElement | null) => setMenu({ groupKey: g.key, label: label(g), x, y, rev: getFoldScopeRev(), from });
   // The heading's fold button, where focus belongs after the menu: the group is found by key, so a
@@ -91,25 +136,29 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
       ...touch,
       onPointerDown: (e: RPointerEvent) => {
         // A touch press can reach `contextmenu` without a `touchstart` of its own to rely on first.
-        if (e.pointerType === "touch") pressBegan();
+        if (e.pointerType === "touch") {
+          ids.current.pointer = e.pointerId;
+          pointerBegan(e.pointerId);
+        }
         touch.onPointerDown(e);
       },
       onTouchStart: (e: RTouchEvent) => {
         startRev.current = getFoldScopeRev();
+        ids.current.touch = e.changedTouches?.[0]?.identifier;
         pressBegan();
         touch.onTouchStart(e);
       },
       onTouchEnd: (e: RTouchEvent) => {
-        pressEnded();
+        touchEnded(e);
         touch.onTouchEnd(e);
       },
-      onTouchCancel: () => {
-        pressEnded();
+      onTouchCancel: (e: RTouchEvent) => {
+        touchEnded(e);
         touch.onTouchCancel();
       },
       // Another pointer's end (a mouse button released over the heading) is not the touch's.
-      onPointerUp: (e: RPointerEvent) => { if (e.pointerType === "touch") pressEnded(); },
-      onPointerCancel: (e: RPointerEvent) => { if (e.pointerType === "touch") pressEnded(); },
+      onPointerUp: (e: RPointerEvent) => { if (e.pointerType === "touch") { pointerEnded(e.pointerId); pressEnded(sameId(ids.current.pointer, e.pointerId)); } },
+      onPointerCancel: (e: RPointerEvent) => { if (e.pointerType === "touch") { pointerEnded(e.pointerId); pressEnded(sameId(ids.current.pointer, e.pointerId)); } },
       // The lift of a long press can still deliver a click: it must not fold the heading or press
       // the launch button under the finger.
       onClickCapture: (e: RMouseEvent<HTMLElement>) => {
@@ -123,8 +172,12 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
         e.preventDefault();
         // A touch-derived one belongs to the press that began it; a mouse right click, and a
         // touch one with no press seen, belong to now.
-        const p = pressed.current;
-        const live = p !== null && (p.endedAt === null ? Date.now() - p.at < PRESS_MAX_MS : Date.now() - p.endedAt < PRESS_GRACE_MS);
+        const cid = (e.nativeEvent as PointerEvent).pointerId;
+        // A press whose start was seen is judged by its own record, whichever finger came later.
+        const p = (cid !== undefined ? byPointer.current.get(cid) : undefined) ?? pressed.current;
+        // Another press's end stamped this record: a `contextmenu` of a different pointer is not its.
+        const theirs = p !== null && p.foreign && cid !== undefined && p.pointerId !== undefined && cid !== p.pointerId;
+        const live = p !== null && !theirs && (p.endedAt === null ? Date.now() - p.at < PRESS_MAX_MS : Date.now() - p.endedAt < PRESS_GRACE_MS);
         if ((e.nativeEvent as PointerEvent).pointerType === "touch" && live && p.rev !== getFoldScopeRev()) return;
         open(g, e.clientX, e.clientY, e.currentTarget.querySelector<HTMLElement>(".act-gfold"));
       },
