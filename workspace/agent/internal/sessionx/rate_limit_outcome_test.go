@@ -594,3 +594,22 @@ func TestRateLimitStoppedSessionMovedOnDoesNotHoldARow(t *testing.T) {
 		t.Errorf("episode kept=%v deleted=%v, want the pending row cancelled", ok, f.deleted)
 	}
 }
+
+// A stopped session whose kind record moved (agy's DB checkpoint) without a turn or input the Agent
+// saw still waits on its resume: the pending row is held, not deleted.
+func TestRateLimitStoppedSessionKeepsItsRowOnAKindRecordAlone(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.outcome = outcomePending
+	editUsageLimitTraits(t, session.KindCodex, func(tr *agents.UsageLimitTraits) {
+		tr.RecordedSince = func(session.Meta, time.Time) bool { return true }
+	})
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitCleanupGrace - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_pending")
+
+	rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
+	if _, ok := RateLimitStates.Read(m.Name); !ok || len(f.deleted) != 0 {
+		t.Errorf("episode kept=%v deleted=%v, want the pending row held", ok, f.deleted)
+	}
+}

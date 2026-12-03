@@ -207,6 +207,22 @@ func episodeOpened(st rateLimitState) (time.Time, bool) {
 // A turn started between the episode opening and its booking firing (a person typed, the limit
 // refused it) also counts, which costs at most one extra booking: the new episode opens after it.
 func movedOffStop(m session.Meta, st rateLimitState) bool {
+	if agentSawTurnSince(m, st) {
+		return true
+	}
+	opened, ok := episodeOpened(st)
+	if !ok {
+		return false
+	}
+	tr, ok := usageLimitTraits(m)
+	return ok && tr.RecordedSince != nil && tr.RecordedSince(m, opened)
+}
+
+// agentSawTurnSince is movedOffStop without the kind's record: only a turn start or an input the
+// Agent itself recorded. Releasing a stopped session's pending row reads this one, because there a
+// false "moved" deletes a booking the session still waits on (agy's record is the conversation DB's
+// mtime, which a checkpoint moves), while everywhere else it only books the stop again, as main does.
+func agentSawTurnSince(m session.Meta, st rateLimitState) bool {
 	opened, ok := episodeOpened(st)
 	if !ok {
 		return false
@@ -214,11 +230,8 @@ func movedOffStop(m session.Meta, st rateLimitState) bool {
 	if start, err := time.Parse(time.RFC3339Nano, status.LastTurnStart(session.UUID(m.Dir, m.Name))); err == nil && !start.Before(opened) {
 		return true
 	}
-	if v, ok := deliveredInputs.Load(m.Name); ok && !v.(time.Time).Before(opened) {
-		return true
-	}
-	tr, ok := usageLimitTraits(m)
-	return ok && tr.RecordedSince != nil && tr.RecordedSince(m, opened)
+	v, ok := deliveredInputs.Load(m.Name)
+	return ok && !v.(time.Time).Before(opened)
 }
 
 // deliveredInputs holds, by session, when the Agent last confirmed delivering an input to it. In
