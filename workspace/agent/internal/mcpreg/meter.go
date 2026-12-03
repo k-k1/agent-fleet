@@ -95,6 +95,9 @@ type meterDay struct {
 	Exact []string             `json:"exact,omitempty"`
 	Defs  map[string]*meterDef `json:"defs,omitempty"`
 	Runs  []meterRun           `json:"runs,omitempty"`
+	// Unlogged: the record held counts before it held any run entry, so no run vouches for
+	// their rows (meterRun.Logged); kept once a run's entry is added.
+	Unlogged bool `json:"unlogged,omitempty"`
 }
 
 // meterDef is one definition's counters on one date.
@@ -126,6 +129,11 @@ type meterRun struct {
 	// coverage was written before they were (meter_limit.go). An entry without it metered every
 	// definition best-effort.
 	Exact []string `json:"exact,omitempty"`
+	// Logged: when it ended, this run had made the detail log's row, or counted it in LogOmitted,
+	// for every call it counted on the date (meter_log.go). Only an end mark sets it, and anything
+	// that undoes the end clears it, so a run that died, or an older version that wrote the entry
+	// (or rewrote the record) without knowing it, reads as a run whose rows may fall short.
+	Logged bool `json:"logged,omitempty"`
 }
 
 // validate refuses a record that decodes but cannot be one this meter wrote.
@@ -190,8 +198,27 @@ func (d *meterDay) recoverFrom(run string) bool {
 	return changed
 }
 
+// unlogged reports whether no run vouches for d's rows by its nature: d says so, or holds counts
+// and no run entry.
+func (d *meterDay) unlogged() bool {
+	if d.Unlogged || len(d.Runs) > 0 {
+		return d.Unlogged
+	}
+	for _, dd := range d.Defs {
+		if dd.Sent > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// noteUnlogged keeps unlogged on d before a run entry is added, which would otherwise hide it.
+func (d *meterDay) noteUnlogged() { d.Unlogged = d.unlogged() }
+
 // absorb adds mem, what this run metered on d's date while the original could not be read, to d.
 func (d *meterDay) absorb(mem *meterDay) {
+	d.noteUnlogged()
+	d.Unlogged = d.Unlogged || mem.Unlogged
 	if mem.PartialAll {
 		d.markUnclean(mem.Exact)
 	}
@@ -1070,7 +1097,7 @@ func (m *meterStore) unendLocked(d *meterDay) {
 	}
 	for i := range d.Runs {
 		if d.Runs[i].ID == m.run {
-			d.Runs[i].Ended = false
+			d.Runs[i].Ended, d.Runs[i].Logged = false, false
 		}
 	}
 }
@@ -1089,6 +1116,8 @@ func (m *meterStore) stop() {
 		close(m.stopCh)
 	}
 	m.flushDirtyLocked()
+	// Rows a full queue left out are counted now, so the end marks below can say the log is whole.
+	m.writeLeftOutLocked()
 	dates := make([]string, 0, len(m.touched))
 	for date := range m.touched {
 		dates = append(dates, date)
@@ -1102,9 +1131,12 @@ func (m *meterStore) stop() {
 				continue // pruned, lost or unreadable: its date is partial at the next start anyway
 			}
 		}
+		// A row still waiting for the worker may be lost with the process, and a date past the
+		// retention window has its log deleted: the date's log is claimed whole only when neither.
+		logged := !m.rowsOwed(date) && date >= dateAdd(m.open, -meterRetention)
 		for i := range d.Runs {
 			if d.Runs[i].ID == m.run {
-				d.Runs[i].Ended = true
+				d.Runs[i].Ended, d.Runs[i].Logged = true, logged
 			}
 		}
 		// A failed write leaves the end unwritten, which reads as a run that did not end.

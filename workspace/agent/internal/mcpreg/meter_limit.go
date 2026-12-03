@@ -255,6 +255,7 @@ func (m *meterStore) ownEntryLocked(d *meterDay) *meterRun {
 			return &d.Runs[i]
 		}
 	}
+	d.noteUnlogged()
 	d.Runs = append(d.Runs, meterRun{ID: m.run, Started: meterNow().UTC(), Exact: sortedSet(m.exact)})
 	return &d.Runs[len(d.Runs)-1]
 }

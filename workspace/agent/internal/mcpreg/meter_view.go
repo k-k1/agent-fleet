@@ -49,9 +49,16 @@ type MeterViewDay struct {
 	// Closed: the open date has passed it and none of its reservations is open.
 	Closed bool `json:"closed"`
 	// Partial: a definition absent from Defs is partial on this date too, unless Exact names it.
-	Partial bool           `json:"partial,omitempty"`
-	Exact   []string       `json:"exact,omitempty"`
-	Defs    []MeterViewDef `json:"defs"`
+	Partial bool     `json:"partial,omitempty"`
+	Exact   []string `json:"exact,omitempty"`
+	// LogInexact: for a definition on this date, the detail log's rows plus LogOmitted may not add
+	// up to Sent. A run counted on it without ending with every row made or counted as left out (it
+	// died, stopped with rows still queued, or was an older version), the record held counts before
+	// any run entry, the date is Partial (its record may have been lost while its log was not), or
+	// it is past the retention window (its log is deleted). Rows the running Agent is still writing
+	// do not make a date inexact.
+	LogInexact bool           `json:"logInexact,omitempty"`
+	Defs       []MeterViewDef `json:"defs"`
 }
 
 // MeterViewDef is one definition's counters on one date. Sent includes Assumed. LogOmitted counts
@@ -139,9 +146,10 @@ func viewSlot(ctx context.Context) (func(), error) {
 	}
 }
 
-// viewDay is d as the member sees it. passed says the open date is after d.
-func (d *meterDay) viewDay(passed bool) MeterViewDay {
-	vd := MeterViewDay{Date: d.Date, Closed: passed && !d.hasOpen(), Partial: d.PartialAll, Defs: []MeterViewDef{}}
+// viewDay is d as the member sees it on the open date open; live is the run of the store viewing
+// it.
+func (d *meterDay) viewDay(open, live string) MeterViewDay {
+	vd := MeterViewDay{Date: d.Date, Closed: d.Date < open && !d.hasOpen(), Partial: d.PartialAll, LogInexact: d.logInexact(open, live), Defs: []MeterViewDef{}}
 	if d.PartialAll {
 		vd.Exact = slices.Clone(d.Exact)
 		slices.Sort(vd.Exact)
@@ -167,9 +175,29 @@ func (m *meterStore) viewSnapshot() (open, tz string, held map[string]MeterViewD
 	}
 	held = make(map[string]MeterViewDay, len(m.days))
 	for date, d := range m.days {
-		held[date] = d.viewDay(date < m.open)
+		held[date] = d.viewDay(m.open, m.run)
 	}
 	return m.open, m.loc.String(), held, true
+}
+
+// logInexact reports whether d's detail log may not add up to its counts (MeterViewDay.LogInexact)
+// on the open date open. live is the run still metering: until its end mark it is taken at its
+// word, since every row it owes is under way or counted as left out when it stops.
+func (d *meterDay) logInexact(open, live string) bool {
+	// A date past the retention window has its log deleted while a reservation still keeps its
+	// record (an owed date).
+	if d.PartialAll || d.Date < dateAdd(open, -meterRetention) {
+		return true
+	}
+	if d.unlogged() {
+		return true
+	}
+	for _, r := range d.Runs {
+		if !r.Logged && (r.ID != live || r.Ended) {
+			return true
+		}
+	}
+	return false
 }
 
 // meterViewRead reads a record for the view, outside the meter's lock. A var so a test can hold
@@ -259,7 +287,7 @@ func (m *meterStore) viewRecord(date, open string, held map[string]MeterViewDay)
 	case err != nil:
 		return &MeterViewDay{Date: date, Unreadable: true, Defs: []MeterViewDef{}}, nil
 	}
-	vd := d.viewDay(date < open)
+	vd := d.viewDay(open, m.run)
 	return &vd, nil
 }
 

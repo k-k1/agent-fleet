@@ -8,7 +8,9 @@ package mcpreg
 // The counter is the authority; the log only explains it. For a date and definition counted only
 // by this version and only by runs that stopped cleanly, Sent is the rows plus LogOmitted. A date
 // an older version counted on, or a run that died between writing a count and its row, can fall
-// short of that by what was lost: the counter itself is whole either way.
+// short of that by what was lost: the counter itself is whole either way. A run's end mark says
+// which it was (meterRun.Logged), and the member's view marks a date whose runs do not all say
+// so (MeterViewDay.LogInexact).
 //
 //   - A call gets a row only once its count is written (settle). A count held only in memory
 //     counts its row as left out instead, on the same record.
@@ -253,6 +255,24 @@ func (m *meterStore) takeRows(all bool) []pendingCount {
 		}
 	}
 	return out
+}
+
+// rowsOwed reports whether a call counted on date still has neither its row nor its LogOmitted:
+// pending, or left out by a full queue and not yet added to the record.
+func (m *meterStore) rowsOwed(date string) bool {
+	m.pendMu.Lock()
+	defer m.pendMu.Unlock()
+	for k := range m.pending {
+		if k.date == date {
+			return true
+		}
+	}
+	for k := range m.leftOut {
+		if k.date == date {
+			return true
+		}
+	}
+	return false
 }
 
 type pendingCount struct {
