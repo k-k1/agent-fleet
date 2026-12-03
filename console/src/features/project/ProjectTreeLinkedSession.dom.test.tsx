@@ -36,6 +36,7 @@ const other = { kind: "other" } as const;
 const sess = (name: string, extra: Partial<Session>): Session => ({ name, title: name, kind: "claude", alive: true, ...extra });
 const SESSIONS: Session[] = [
   sess("linked", { repo: "..", place: other, workingCopyId: "wc_w", createdAt: "2026-09-02T00:00:00Z" }),
+  sess("quiet", { repo: "af@w", place: { kind: "worktree", id: "af@w", parent: "af" }, createdAt: "2026-09-04T00:00:00Z" }),
   sess("stray", { repo: "..", place: other, workingCopyId: "wc_gone", createdAt: "2026-09-03T00:00:00Z" }),
 ];
 
@@ -57,7 +58,7 @@ async function render(): Promise<void> {
 const nodeName = (li: Element) => li.querySelector(":scope > .proj-node-head [data-rail-repo]")?.getAttribute("data-rail-repo") ?? "";
 const nodeFor = (name: string) => [...host.querySelectorAll<HTMLLIElement>("li.proj-node")].find((li) => nodeName(li) === name);
 const rowsIn = (li: Element | undefined) =>
-  [...(li?.querySelectorAll<HTMLElement>(":scope > ul.proj-sessions .sess-l1") ?? [])].map((e) => e.textContent);
+  [...(li?.querySelectorAll<HTMLElement>(":scope > .proj-node-body > ul.proj-sub-list .sess-l1") ?? [])].map((e) => e.textContent);
 
 beforeEach(() => {
   localStorage.clear();
@@ -80,14 +81,13 @@ afterEach(() => {
 describe("a session started through a link", () => {
   it("is listed under the copy its working-copy id names; a stray one is in no copy (it stays in Other)", async () => {
     await render();
-    expect(nodeFor("af@w")?.textContent).toContain("linked");
+    expect(rowsIn(nodeFor("af@w")).sort()).toEqual(["linked", "quiet"]);
     expect(host.textContent).not.toContain("stray");
   });
 
   it("keeps that copy in the filtered tree when only the session matches", async () => {
     useProjectFilter.setState({ q: "linked" });
     await render();
-    expect(nodeFor("af@w")?.textContent).toContain("linked");
-    expect(rowsIn(nodeFor("af@w")).length).toBeLessThanOrEqual(1);
+    expect(rowsIn(nodeFor("af@w"))).toEqual(["linked"]);
   });
 });
