@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ func TestMCPServerOAuthClientSQLite(t *testing.T) {
 	t.Run("batch rollback", func(t *testing.T) { checkCreateMCPServersRollsBack(t, st) })
 	t.Run("label only", func(t *testing.T) { checkLabelMCPServers(t, st) })
 	t.Run("concurrent names", func(t *testing.T) { checkMCPServerConcurrentNames(t, st) })
+	t.Run("tenant limit", func(t *testing.T) { checkMCPServerLimit(t, st) })
 }
 
 func TestMCPServerOAuthClientPostgres(t *testing.T) {
@@ -36,6 +38,7 @@ func TestMCPServerOAuthClientPostgres(t *testing.T) {
 	t.Run("batch rollback", func(t *testing.T) { checkCreateMCPServersRollsBack(t, st) })
 	t.Run("label only", func(t *testing.T) { checkLabelMCPServers(t, st) })
 	t.Run("concurrent names", func(t *testing.T) { checkMCPServerConcurrentNames(t, st) })
+	t.Run("tenant limit", func(t *testing.T) { checkMCPServerLimit(t, st) })
 	t.Run("tenant deletion lock order", func(t *testing.T) { checkMCPServerTenantDeleteOrder(t, st) })
 }
 
@@ -103,6 +106,47 @@ func checkCreateMCPServersRollsBack(t *testing.T, st *SQL) {
 	}
 	if rows, err := st.ListMCPServers(ctx, first.TenantID); err != nil || len(rows) != 0 {
 		t.Fatalf("partial batch: %d rows, err=%v", len(rows), err)
+	}
+}
+
+// A tenant holds at most MaxTenantMCPServers definitions: a single save or a batch that would go
+// past it is refused whole, and one that reaches it exactly is taken.
+func checkMCPServerLimit(t *testing.T, st *SQL) {
+	t.Helper()
+	ctx := context.Background()
+	tn, err := st.CreateTenant(ctx, "limit", "Limit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(i int) MCPServerRow {
+		return MCPServerRow{ID: fmt.Sprintf("lim-%d", i), TenantID: tn.ID, Name: fmt.Sprintf("s%d", i)}
+	}
+	var rows []MCPServerRow
+	for i := range MaxTenantMCPServers - 1 {
+		rows = append(rows, mk(i))
+	}
+	if name, err := st.CreateMCPServers(ctx, tn.ID, rows); err != nil || name != "" {
+		t.Fatalf("below the limit: name=%q err=%v", name, err)
+	}
+	if _, err := st.CreateMCPServers(ctx, tn.ID, []MCPServerRow{mk(1000), mk(1001)}); !errors.Is(err, ErrMCPServerLimit) {
+		t.Fatalf("a batch past the limit: %v", err)
+	}
+	if err := st.CreateMCPServer(ctx, mk(1002)); err != nil {
+		t.Fatalf("the last one under the limit: %v", err)
+	}
+	if err := st.CreateMCPServer(ctx, mk(1003)); !errors.Is(err, ErrMCPServerLimit) {
+		t.Fatalf("one past the limit: %v", err)
+	}
+	if got, err := st.ListMCPServers(ctx, tn.ID); err != nil || len(got) != MaxTenantMCPServers {
+		t.Fatalf("rows: %d, err=%v", len(got), err)
+	}
+	// Another tenant has its own count.
+	other, err := st.CreateTenant(ctx, "limit-other", "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateMCPServer(ctx, MCPServerRow{ID: "lim-other", TenantID: other.ID, Name: "s0"}); err != nil {
+		t.Fatalf("another tenant: %v", err)
 	}
 }
 

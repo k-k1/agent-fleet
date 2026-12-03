@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -272,7 +273,8 @@ func TestMeterReportStopsWhenTheCallerGoesAway(t *testing.T) {
 
 // A date whose tenant reservation stays open past the retention window is reported on its own:
 // the window's dates keep being collected meanwhile, and once it closes its final state is
-// reported on every pull for meterOwedDays, so an answer the CP lost is sent again.
+// reported on every pull until the CP confirms it stored it, and for meterOwedDays after it closed,
+// so an answer the CP lost is sent again.
 func TestMeterReportOwesADateOlderThanTheWindow(t *testing.T) {
 	old := meterRetention
 	meterRetention = 2
@@ -298,12 +300,19 @@ func TestMeterReportOwesADateOlderThanTheWindow(t *testing.T) {
 			t.Fatalf("pull %d, the final state of the old date: %+v", i, d)
 		}
 	}
+	// Past meterOwedDays with no confirmation (every pull's fold failed): still reported.
 	tickTo(m, clock, at("2027-01-23", "12:00"))
 	rep, _ = m.report(context.Background(), m.run, rep.Cursor)
-	if got := reportDates(rep); len(got) == 0 || got[0] == "2027-01-10" {
-		t.Fatalf("still reported after meterOwedDays: %v", got)
+	reportDay(t, rep, "2027-01-10")
+	if _, err := m.applyCollected(MeterCollected{Run: m.run, Days: []MeterCollectedDay{}, Owed: []string{"2027-01-10"}}); err != nil {
+		t.Fatal(err)
 	}
 	tickTo(m, clock, at("2027-01-24", "12:00"))
+	rep, _ = m.report(context.Background(), m.run, rep.Cursor)
+	if got := reportDates(rep); len(got) == 0 || got[0] == "2027-01-10" {
+		t.Fatalf("still reported after meterOwedDays and the CP's confirmation: %v", got)
+	}
+	tickTo(m, clock, at("2027-01-25", "12:00"))
 	if _, err := os.Stat(filepath.Join(meterDir(), "2027-01-10.json")); !os.IsNotExist(err) {
 		t.Fatalf("the old record was kept after it stopped being owed: %v", err)
 	}
@@ -367,8 +376,9 @@ func TestMeterReportHoldsTheCursorWhileRecoveryWaits(t *testing.T) {
 }
 
 // A date that leaves the window with a tenant reservation open is owed whether or not a report saw
-// it so: settled before any pull, its final state is still reported; and with no pull after that,
-// it is dropped, record included, meterOwedDays after it closed.
+// it so: settled before any pull, its final state is still reported; and with no confirmation from
+// the CP (a CP that predates it), it is dropped, record included, meterOwedUnconfirmedDays after
+// it closed.
 func TestMeterReportOwesADateSettledBeforeAnyPull(t *testing.T) {
 	old := meterRetention
 	meterRetention = 2
@@ -385,10 +395,17 @@ func TestMeterReportOwesADateSettledBeforeAnyPull(t *testing.T) {
 	}
 	tickTo(m, clock, at("2027-01-22", "12:00"))
 	m.mu.Lock()
+	owed := len(m.owed)
+	m.mu.Unlock()
+	if owed != 1 {
+		t.Fatalf("an unconfirmed date was dropped after meterOwedDays: owed %d", owed)
+	}
+	tickTo(m, clock, at("2027-04-15", "12:00")) // closed 2027-01-14, + meterOwedUnconfirmedDays + 1
+	m.mu.Lock()
 	owed, kept := len(m.owed), m.days["2027-01-10"] != nil
 	m.mu.Unlock()
 	if owed != 0 || kept {
-		t.Fatalf("still owed %d, in memory %v, past meterOwedDays with no pull", owed, kept)
+		t.Fatalf("still owed %d, in memory %v, past meterOwedUnconfirmedDays", owed, kept)
 	}
 	if _, err := os.Stat(filepath.Join(meterDir(), "2027-01-10.json")); !os.IsNotExist(err) {
 		t.Fatalf("the record of a date no longer owed was kept: %v", err)
@@ -474,4 +491,481 @@ func uniq(xs []string) map[string]bool {
 		out[x] = true
 	}
 	return out
+}
+
+// An owed date the CP has not confirmed survives a restart, state.json lost included: its record
+// carries the mark, is neither pruned nor forgotten, and the next run keeps reporting its final
+// state. A confirmation survives a restart too, and a restart past the expiry drops the date.
+func TestMeterOwedDateSurvivesARestart(t *testing.T) {
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	hung := reserve(t, m, "t1", OriginTenant)
+	tickTo(m, clock, at("2027-01-14", "12:00"))
+	m.settle(hung, true, false)
+	tickTo(m, clock, at("2027-01-15", "12:00"))
+	m.stop()
+	m.seal()
+
+	clock.set(at("2027-01-16", "12:00"))
+	if err := os.Remove(filepath.Join(meterDir(), "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	m2 := startMeter()
+	rep, _ := m2.report(context.Background(), m2.run, "")
+	if d := reportDay(t, rep, "2027-01-10"); !d.Closed || len(d.Defs) != 1 || d.Defs[0].Sent != 1 {
+		t.Fatalf("the owed date after a restart: %+v", d)
+	}
+	if _, err := os.Stat(filepath.Join(meterDir(), "2027-01-10.json")); err != nil {
+		t.Fatalf("the owed date's record was pruned at the start: %v", err)
+	}
+	// Confirmed, it expires meterOwedDays after it closed (2027-01-14), and the confirmation
+	// survives a restart too.
+	if _, err := m2.applyCollected(MeterCollected{Run: m2.run, Days: []MeterCollectedDay{}, Owed: []string{"2027-01-10"}}); err != nil {
+		t.Fatal(err)
+	}
+	m2.stop()
+	m2.seal()
+	clock.set(at("2027-01-21", "12:00"))
+	m3 := startMeter()
+	m3.mu.Lock()
+	o := m3.owed["2027-01-10"]
+	m3.mu.Unlock()
+	if o == nil || !o.confirmed || o.closed != "2027-01-14" {
+		t.Fatalf("the owed date after a second restart: %+v", o)
+	}
+	m3.stop()
+	m3.seal()
+	// Stopped across its expiry (closed 2027-01-14 + meterOwedDays): the start drops it, record
+	// included, before any report.
+	clock.set(at("2027-01-25", "12:00"))
+	m4 := startMeter()
+	m4.mu.Lock()
+	n := len(m4.owed)
+	m4.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("a confirmed date was kept past meterOwedDays by a start: %d owed", n)
+	}
+	rep, _ = m4.report(context.Background(), m4.run, "")
+	if got := uniq(reportDates(rep)); got["2027-01-10"] {
+		t.Fatalf("an expired date reported: %v", reportDates(rep))
+	}
+	if _, err := os.Stat(filepath.Join(meterDir(), "2027-01-10.json")); !os.IsNotExist(err) {
+		t.Fatalf("an expired date's record was kept: %v", err)
+	}
+}
+
+// An unconfirmed owed date is dropped by a start past meterOwedUnconfirmedDays too.
+func TestMeterStartDropsAnUnconfirmedDatePastItsBound(t *testing.T) {
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	hung := reserve(t, m, "t1", OriginTenant)
+	tickTo(m, clock, at("2027-01-14", "12:00"))
+	m.settle(hung, true, false)
+	m.stop()
+	m.seal()
+	clock.set(at("2027-04-15", "12:00"))
+	m2 := startMeter()
+	m2.mu.Lock()
+	n := len(m2.owed)
+	m2.mu.Unlock()
+	if _, err := os.Stat(filepath.Join(meterDir(), "2027-01-10.json")); n != 0 || !os.IsNotExist(err) {
+		t.Fatalf("owed %d, record %v, past meterOwedUnconfirmedDays", n, err)
+	}
+}
+
+// The window's oldest date, whose last tenant reservation settles there, is owed across a restart
+// on the same day: the start keeps it although the window still holds it, and once the tick moves
+// it out its final state is still reported.
+func TestMeterOwedOnTheWindowsFirstDateSurvivesARestart(t *testing.T) {
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	settled := reserve(t, m, "t1", OriginTenant)
+	tickTo(m, clock, at("2027-01-12", "12:00"))
+	m.settle(settled, true, false) // 2027-01-10 is the window's first date
+	m.stop()
+	m.seal()
+
+	m2 := startMeter() // same day
+	m2.stop()
+	m2.seal()
+	clock.set(at("2027-01-13", "12:00"))
+	m3 := startMeter()
+	rep, _ := m3.report(context.Background(), m3.run, "2027-01-13")
+	if d := reportDay(t, rep, "2027-01-10"); !d.Closed || len(d.Defs) != 1 || d.Defs[0].Sent != 1 {
+		t.Fatalf("the boundary date settled before the restart: %+v", d)
+	}
+}
+
+// A start whose recovery closes a hung call on the window's first date owes that date: the next
+// day's start, with no pull between, still reports its final state.
+func TestMeterRecoveryOnTheWindowsFirstDateOwesIt(t *testing.T) {
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	reserve(t, m, "t1", OriginTenant) // left open: the recovery closes it
+	tickTo(m, clock, at("2027-01-11", "12:00"))
+	m.stop()
+	m.seal()
+
+	clock.set(at("2027-01-12", "12:00")) // 2027-01-10 is the window's first date
+	m2 := startMeter()
+	if mk := diskDay(t, "2027-01-10").Owed; mk == nil || mk.Closed != "2027-01-12" {
+		t.Fatalf("the recovered record's owed mark: %+v", mk)
+	}
+	m2.stop()
+	m2.seal()
+	clock.set(at("2027-01-13", "12:00"))
+	m3 := startMeter()
+	rep, _ := m3.report(context.Background(), m3.run, "2027-01-13")
+	if d := reportDay(t, rep, "2027-01-10"); !d.Closed || len(d.Defs) != 1 || d.Defs[0].Assumed != 1 {
+		t.Fatalf("the boundary date the recovery closed: %+v", d)
+	}
+}
+
+// A start whose directory cannot be listed recovers only the dates state.json knows. Until the
+// listing works, nothing is pruned: a record past the window it has not read yet may be owed.
+func TestMeterPruneWaitsForTheRecovery(t *testing.T) {
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	reserve(t, m, "t1", OriginTenant) // in the window when the process dies
+	m.seal()
+
+	clock.set(at("2027-01-20", "12:00"))
+	m2 := startMeter()
+	m2.mu.Lock()
+	defer m2.mu.Unlock()
+	// As if the start's listing had failed and the old date were not in state.json.
+	m2.needRecover = true
+	delete(m2.owed, "2027-01-10")
+	delete(m2.days, "2027-01-10")
+	m2.pruneLocked()
+	if _, err := os.Stat(filepath.Join(meterDir(), "2027-01-10.json")); err != nil {
+		t.Fatalf("pruned before the recovery: %v", err)
+	}
+	m2.flushDirtyLocked()
+	if o := m2.owed["2027-01-10"]; o == nil || o.closed == "" {
+		t.Fatalf("the late recovery did not owe the date: %+v", o)
+	}
+}
+
+// An owed record that cannot be read at the start, nor moved aside, is neither reported nor
+// confirmed from what this run holds alone; once it can be read, its own counts are reported and
+// a confirmation is taken.
+func TestMeterOwedDateWaitsForItsUnreadRecord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its mode")
+	}
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	hung := reserve(t, m, "t1", OriginTenant)
+	tickTo(m, clock, at("2027-01-14", "12:00"))
+	m.settle(hung, true, false)
+	m.stop()
+	m.seal()
+
+	rec := filepath.Join(meterDir(), "2027-01-10.json")
+	if err := os.Chmod(rec, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(meterDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(meterDir(), 0o700); _ = os.Chmod(rec, 0o600) })
+	clock.set(at("2027-01-15", "12:00"))
+	m2 := startMeter()
+	m2.mu.Lock()
+	unread := m2.unread["2027-01-10"]
+	m2.mu.Unlock()
+	if !unread {
+		t.Fatal("the record was read or moved aside: the test does not reach the unread case")
+	}
+	rep, _ := m2.report(context.Background(), m2.run, "")
+	if got := uniq(reportDates(rep)); got["2027-01-10"] {
+		t.Fatalf("an unread owed date reported: %+v", reportDay(t, rep, "2027-01-10"))
+	}
+	if _, err := m2.applyCollected(MeterCollected{Run: m2.run, Days: []MeterCollectedDay{}, Owed: []string{"2027-01-10"}}); err == nil {
+		t.Log("written") // the dirty record cannot be written yet either way
+	}
+	m2.mu.Lock()
+	o := m2.owed["2027-01-10"]
+	m2.mu.Unlock()
+	if o == nil || o.confirmed || o.closed != "" {
+		t.Fatalf("an unread owed date (not closed: its expiry waits for the record): %+v", o)
+	}
+
+	_ = os.Chmod(meterDir(), 0o700)
+	_ = os.Chmod(rec, 0o600)
+	if _, err := m2.applyCollected(MeterCollected{Run: m2.run, Days: []MeterCollectedDay{}}); err != nil {
+		t.Fatal(err)
+	}
+	rep, _ = m2.report(context.Background(), m2.run, "")
+	if d := reportDay(t, rep, "2027-01-10"); !d.Closed || len(d.Defs) != 1 || d.Defs[0].Sent != 1 {
+		t.Fatalf("the owed date once read: %+v", d)
+	}
+	if _, err := m2.applyCollected(MeterCollected{Run: m2.run, Days: []MeterCollectedDay{}, Owed: []string{"2027-01-10"}}); err != nil {
+		t.Fatal(err)
+	}
+	m2.mu.Lock()
+	defer m2.mu.Unlock()
+	if o := m2.owed["2027-01-10"]; o == nil || !o.confirmed {
+		t.Fatalf("not confirmed once read: %+v", o)
+	}
+}
+
+// A restart that closes an owed date's hung call as assumed (the process died with it open) owes
+// the changed final state: it is reported closed with the assumed call, not pruned with it. A date
+// that was still in the window when the last run died and is past it now is owed the same way.
+func TestMeterRestartOwesADateItsRecoveryClosed(t *testing.T) {
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-05", "12:00"))
+	m := startMeter()
+	reserve(t, m, "t1", OriginTenant) // owed (still open) when the process dies
+	tickTo(m, clock, at("2027-01-09", "12:00"))
+	reserve(t, m, "t1", OriginTenant) // in the window when the process dies, past it at the start
+	reserve(t, m, "u1", OriginUser)   // a user definition's date alone is never reported
+	tickTo(m, clock, at("2027-01-10", "12:00"))
+	reserve(t, m, "u1", OriginUser)
+	m.seal()
+	m.mu.Lock()
+	saved := len(m.owed)
+	m.mu.Unlock()
+	if saved != 1 {
+		t.Fatalf("owed %d dates before the restart, want 1", saved)
+	}
+
+	clock.set(at("2027-01-20", "12:00"))
+	m2 := startMeter()
+	rep, _ := m2.report(context.Background(), m2.run, "")
+	for _, date := range []string{"2027-01-05", "2027-01-09"} {
+		d := reportDay(t, rep, date)
+		if !d.Closed || len(d.Defs) != 1 || d.Defs[0].Sent != 1 || d.Defs[0].Assumed != 1 {
+			t.Fatalf("%s after the recovery: %+v", date, d)
+		}
+	}
+	m2.mu.Lock()
+	_, user := m2.owed["2027-01-10"]
+	n := len(m2.owed)
+	m2.mu.Unlock()
+	if n != 2 || user {
+		t.Fatalf("owed %d dates (2027-01-10 among them: %v), want the two with a tenant definition", n, user)
+	}
+}
+
+// Owed-date paging follows what the CP stored: a date the CP has not confirmed goes before every
+// confirmed one, so pulls whose folds failed on one page do not let that page expire unstored.
+func TestMeterReportOwedPagingFollowsConfirmation(t *testing.T) {
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	start := at("2027-01-01", "12:00")
+	clock := withMeterHome(t, start)
+	m := startMeter()
+	n := meterOwedMax + 10
+	var hung []meterResv
+	for i := 0; i < n; i++ {
+		tickTo(m, clock, start.AddDate(0, 0, i))
+		hung = append(hung, reserve(t, m, "t1", OriginTenant))
+	}
+	tickTo(m, clock, start.AddDate(0, 0, n+3))
+	for _, r := range hung {
+		m.settle(r, true, false)
+	}
+	today := m.open
+	owedOf := func(rep MeterReport) []string {
+		var out []string
+		for _, d := range rep.Days {
+			if d.Date < dateAdd(today, -meterRetention) {
+				out = append(out, d.Date)
+			}
+		}
+		return out
+	}
+	// The first page's fold fails: nothing is confirmed. The second page is stored and confirmed.
+	first, _ := m.report(context.Background(), m.run, today)
+	second, _ := m.report(context.Background(), m.run, today)
+	if _, err := m.applyCollected(MeterCollected{Run: m.run, Days: []MeterCollectedDay{}, Owed: owedOf(second)}); err != nil {
+		t.Fatal(err)
+	}
+	confirmed := uniq(owedOf(second))
+	third, _ := m.report(context.Background(), m.run, today)
+	got := uniq(owedOf(third))
+	for _, date := range owedOf(first) {
+		if !confirmed[date] && !got[date] {
+			t.Fatalf("%s, never stored, was left out for a confirmed date: %v", date, owedOf(third))
+		}
+	}
+	// Past meterOwedDays, only the confirmed ones expire.
+	tickTo(m, clock, start.AddDate(0, 0, n+3+meterOwedDays+1))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for date := range m.owed {
+		if confirmed[date] {
+			t.Fatalf("confirmed %s kept past meterOwedDays", date)
+		}
+	}
+	if len(m.owed) != n-len(confirmed) {
+		t.Fatalf("owed %d, want the %d unconfirmed", len(m.owed), n-len(confirmed))
+	}
+}
+
+// The hand-back's owed dates are bounded like its dates, and confirm only a closed owed date, in an
+// answer to this run's report.
+func TestMeterCollectedConfirmsOnlyClosedOwedDates(t *testing.T) {
+	c := MeterCollected{Owed: make([]string, meterCollectedDays+1)}
+	if c.check() == nil {
+		t.Fatal("an unbounded owed list was taken")
+	}
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	hung := reserve(t, m, "t1", OriginTenant)
+	tickTo(m, clock, at("2027-01-14", "12:00"))
+	if _, err := m.applyCollected(MeterCollected{Run: m.run, Days: []MeterCollectedDay{}, Owed: []string{"2027-01-10", "2027-01-13"}}); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if o := m.owed["2027-01-10"]; o == nil || o.confirmed {
+		t.Fatalf("an open owed date was confirmed: %+v", o)
+	}
+	if m.owed["2027-01-13"] != nil {
+		t.Fatal("a date that is not owed was made owed")
+	}
+	// Closed, it is confirmed by an answer to this run's report only.
+	m.mu.Unlock()
+	m.settle(hung, true, false)
+	if _, err := m.applyCollected(MeterCollected{Run: "another-run", Days: []MeterCollectedDay{}, Owed: []string{"2027-01-10"}}); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	if o := m.owed["2027-01-10"]; o == nil || o.confirmed {
+		t.Fatalf("another run's answer confirmed %+v", o)
+	}
+	m.mu.Unlock()
+	if _, err := m.applyCollected(MeterCollected{Run: m.run, Days: []MeterCollectedDay{}, Owed: []string{"2027-01-10"}}); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	if o := m.owed["2027-01-10"]; o == nil || !o.confirmed {
+		t.Fatalf("this run's answer did not confirm %+v", o)
+	}
+}
+
+// The recovery marks a record before the window owed in the same write that closes its hung call,
+// so a stop before anything else is written still owes the date at the next start.
+func TestMeterRecoveryMarksOwedInTheSameWrite(t *testing.T) {
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	withMeterHome(t, at("2027-01-20", "12:00"))
+	m := startMeter()
+	d := &meterDay{Date: "2027-01-10", Defs: map[string]*meterDef{
+		"t1": {Origin: OriginTenant, Open: map[string]string{"dead-1": resvWriting}},
+	}, Runs: []meterRun{{ID: "dead", Ended: true}}}
+	b, _ := json.Marshal(d)
+	if err := os.WriteFile(filepath.Join(meterDir(), "2027-01-10.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	m.recoverLocked([]string{"2027-01-10"}, "2027-01-18")
+	m.mu.Unlock()
+	got := diskDay(t, "2027-01-10")
+	if got.Owed == nil || got.Defs["t1"].Assumed != 1 {
+		t.Fatalf("the recovered record: owed %+v, %+v", got.Owed, got.Defs["t1"])
+	}
+}
+
+// A record that cannot be read while its date is in the window, and is read again only after the
+// date left it, is owed once read: the reconciliation that closes its hung call owes the date in
+// the same write, and its final state is reported, not pruned.
+func TestMeterReconcileOwesADateThatLeftTheWindowUnread(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its mode")
+	}
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	reserve(t, m, "t1", OriginTenant) // left open: the reconciliation closes it
+	tickTo(m, clock, at("2027-01-11", "12:00"))
+	m.stop()
+	m.seal()
+
+	rec := filepath.Join(meterDir(), "2027-01-10.json")
+	if err := os.Chmod(rec, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(meterDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(meterDir(), 0o700); _ = os.Chmod(rec, 0o600) })
+	m2 := startMeter() // 2027-01-10 is in the window
+	m2.mu.Lock()
+	unread := m2.unread["2027-01-10"]
+	m2.mu.Unlock()
+	if !unread {
+		t.Fatal("the record was read or moved aside: the test does not reach the unread case")
+	}
+	tickTo(m2, clock, at("2027-01-14", "12:00")) // it leaves the window unread
+	_ = os.Chmod(meterDir(), 0o700)
+	_ = os.Chmod(rec, 0o600)
+	if _, err := m2.applyCollected(MeterCollected{Run: m2.run, Days: []MeterCollectedDay{}}); err != nil {
+		t.Fatal(err)
+	}
+	if mk := diskDay(t, "2027-01-10").Owed; mk == nil || mk.Closed != "2027-01-14" {
+		t.Fatalf("the reconciled record's owed mark: %+v", mk)
+	}
+	tickTo(m2, clock, at("2027-01-15", "12:00"))
+	rep, _ := m2.report(context.Background(), m2.run, "2027-01-15")
+	if d := reportDay(t, rep, "2027-01-10"); !d.Closed || len(d.Defs) != 1 || d.Defs[0].Assumed != 1 {
+		t.Fatalf("the reconciled date: %+v", d)
+	}
+}
+
+// A start reads the clock once: one that crosses midnight takes the open date from the same read
+// that decided which recovered records are marked owed.
+func TestMeterStartReadsTheClockOnce(t *testing.T) {
+	withMeterHome(t, at("2027-01-12", "23:59"))
+	var mu sync.Mutex
+	calls := 0
+	old := meterNow
+	meterNow = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls == 1 {
+			return at("2027-01-12", "23:59")
+		}
+		return at("2027-01-13", "00:01")
+	}
+	t.Cleanup(func() { meterNow = old })
+	m := startMeter()
+	m.mu.Lock()
+	open := m.open
+	m.mu.Unlock()
+	if open != "2027-01-12" {
+		t.Fatalf("open date %s, from a second read of the clock", open)
+	}
 }

@@ -184,6 +184,26 @@ func TestPullMetadataPastTheBoundsKeepsTheCounts(t *testing.T) {
 	}
 }
 
+// A date naming more definitions than a tenant may have now (deleted ones, a tenant from before
+// the bound) does not cost the report: every date is stored, the tenant's current definitions
+// counted.
+func TestPullTakesADateWithMoreDefinitionsThanTheBound(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	owed := time.Now().UTC().AddDate(0, 0, -agentWindowDays-5).Format(dayFmt)
+	var many []map[string]any
+	for i := 0; i <= maxDefs; i++ {
+		many = append(many, map[string]any{"id": fmt.Sprintf("d%d", i), "sent": 1})
+	}
+	f := &foldStore{defs: []store.MCPServerRow{{ID: "d1"}, {ID: "d2"}}}
+	pullReport(t, f, map[string]any{"run": "r", "open": today, "cursor": today, "days": []map[string]any{
+		{"date": owed, "closed": true, "defs": many},
+		{"date": today, "defs": []map[string]any{{"id": "d2", "sent": 3}}},
+	}})
+	if len(f.days) != 2 || len(f.counts) != 3 {
+		t.Fatalf("days %+v counts %+v", f.days, f.counts)
+	}
+}
+
 func TestPullRecordsTheAdoptedRevisions(t *testing.T) {
 	today := time.Now().UTC().Format(dayFmt)
 	f := &foldStore{}
@@ -237,6 +257,39 @@ func TestCollectedAboveOnlyWhatTheReportCameInBelow(t *testing.T) {
 	}
 }
 
+// A report naming many ids the store never saw compares the same as one without them: the stored
+// totals above it, deleted definitions included, are handed back, and nothing else.
+func TestCollectedAboveIgnoresIdsTheStoreNeverSaw(t *testing.T) {
+	stored := []store.MCPCallCount{
+		{Day: "2027-01-10", ServerID: "a", Sent: 5},
+		{Day: "2027-01-10", ServerID: "deleted", Sent: 2},
+		{Day: "2027-01-10", ServerID: "b", Sent: 1},
+	}
+	defs := []map[string]any{{"id": "a", "sent": 3}, {"id": "b", "sent": 4}}
+	var plain, noisy Report
+	mk := func(defs []map[string]any) Report {
+		b, _ := json.Marshal(map[string]any{"run": "r", "open": "2027-01-10", "cursor": "2027-01-10",
+			"days": []map[string]any{{"date": "2027-01-10", "defs": defs}}})
+		var rep Report
+		if err := json.Unmarshal(b, &rep); err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	plain = mk(defs)
+	many := slices.Clone(defs)
+	for i := 0; i <= 2*maxDefs; i++ {
+		many = append(many, map[string]any{"id": fmt.Sprintf("x%d", i), "sent": 9})
+	}
+	noisy = mk(many)
+	want := Collected{Run: "r", Days: []CollectedDay{{Date: "2027-01-10", Defs: []CollectedDef{{ID: "a", Sent: 5}, {ID: "deleted", Sent: 2}}}}}
+	for name, rep := range map[string]Report{"plain": plain, "noisy": noisy} {
+		if got := collectedAbove(rep, "2027-01-01", stored); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: %+v, want %+v", name, got, want)
+		}
+	}
+}
+
 func TestIsGoogle(t *testing.T) {
 	for u, want := range map[string]bool{
 		"https://gmailmcp.googleapis.com/mcp/v1":  true,
@@ -259,6 +312,7 @@ type pullStore struct {
 	listErr    error
 	folded     []store.MCPCallCount
 	foldedDays []store.MCPCallDay
+	foldErr    error
 }
 
 func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, error) {
@@ -283,6 +337,9 @@ func (p *pullStore) ListMCPCalls(_ context.Context, _, _, from, to string) ([]st
 	return nil, out, nil
 }
 func (p *pullStore) FoldMCPCalls(_ context.Context, _, _ string, days []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error {
+	if p.foldErr != nil {
+		return p.foldErr
+	}
 	p.folded = append(p.folded, counts...)
 	p.foldedDays = append(p.foldedDays, days...)
 	if p.since == fromSince && p.run == fromRun {
@@ -518,6 +575,57 @@ func TestSplitCollectedFitsTheAgentsBounds(t *testing.T) {
 	if len(splitCollected(Collected{Run: "r"})) != 0 {
 		t.Fatal("nothing to hand back is no body")
 	}
+	// Owed dates go once, in the first body, and alone they are still a body.
+	c.Owed = []string{"2026-09-01"}
+	bodies := splitCollected(c)
+	for i, b := range bodies {
+		if (i == 0) != (len(b.Owed) == 1) {
+			t.Fatalf("body %d carries owed dates %v", i, b.Owed)
+		}
+	}
+	if b := splitCollected(Collected{Run: "r", Owed: []string{"2026-09-01"}}); len(b) != 1 || len(b[0].Days) != 0 || b[0].Days == nil {
+		t.Fatalf("owed dates alone: %+v", b)
+	}
+}
+
+// The owed dates a pull confirms are those before the Agent's window that the report carried
+// closed, and only once the fold stored them: a failed fold confirms nothing, so the Agent keeps
+// reporting them.
+func TestPullConfirmsOwedDatesOnlyOnceStored(t *testing.T) {
+	now := time.Now().UTC()
+	today := now.Format(dayFmt)
+	closed := now.AddDate(0, 0, -agentWindowDays-10).Format(dayFmt)
+	open := now.AddDate(0, 0, -agentWindowDays-5).Format(dayFmt)
+	inWindow := now.AddDate(0, 0, -3).Format(dayFmt)
+	var puts []Collected
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			var c Collected
+			_ = json.NewDecoder(r.Body).Decode(&c)
+			puts = append(puts, c)
+			takeAll(w, Collected{})
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"run":"r1","open":"%s","cursor":"%s","days":[`+
+			`{"date":"%s","closed":true,"defs":[{"id":"a","sent":1}]},{"date":"%s","closed":true,"defs":[{"id":"a","sent":1}]},`+
+			`{"date":"%s","defs":[{"id":"a","sent":1}]},{"date":"%s","closed":true,"defs":[{"id":"a","sent":1}]}]}`,
+			today, today, closed, closed, open, inWindow)
+	}))
+	defer agent.Close()
+	a := Agent{Client: agent.Client(), Endpoint: agent.URL}
+	failing := &pullStore{since: today, run: "r1", foldErr: errors.New("fold failed")}
+	if err := Pull(context.Background(), failing, a, "m", "t"); err == nil {
+		t.Fatal("a failed fold answered nil")
+	}
+	if len(puts) != 0 {
+		t.Fatalf("a failed fold confirmed %+v", puts)
+	}
+	if err := Pull(context.Background(), &pullStore{since: today, run: "r1"}, a, "m", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if len(puts) != 1 || !slices.Equal(puts[0].Owed, []string{closed}) {
+		t.Fatalf("confirmed %+v, want %s alone (closed, before the window, named once)", puts, closed)
+	}
 }
 
 // takeAll answers a hand-back as an Agent that keeps every date and definition it names.
@@ -581,10 +689,12 @@ func TestPullStoresADateTheAgentLostWhole(t *testing.T) {
 func TestPullDoesNotCompareAnOwedDateBeforeTheRead(t *testing.T) {
 	today := time.Now().UTC().Format(dayFmt)
 	owed := time.Now().UTC().AddDate(0, 0, -agentWindowDays-10).Format(dayFmt)
-	var puts int
+	var puts []Collected
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
-			puts++
+			var c Collected
+			_ = json.NewDecoder(r.Body).Decode(&c)
+			puts = append(puts, c)
 			takeAll(w, Collected{})
 			return
 		}
@@ -595,8 +705,8 @@ func TestPullDoesNotCompareAnOwedDateBeforeTheRead(t *testing.T) {
 	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err != nil {
 		t.Fatal(err)
 	}
-	if puts != 0 {
-		t.Fatalf("%d hand-backs for an owed date before the read", puts)
+	if len(puts) != 1 || len(puts[0].Days) != 0 || !slices.Equal(puts[0].Owed, []string{owed}) {
+		t.Fatalf("hand-backs for an owed date before the read: %+v, want its confirmation alone", puts)
 	}
 	for _, c := range st.folded {
 		if c.Partial {
