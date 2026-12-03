@@ -860,6 +860,9 @@ func handlePurgeOldCleanupArchives(w http.ResponseWriter, r *http.Request) {
 		purged++
 		bytes += m.Bytes
 	}
+	if openErr == nil {
+		sweepStrayRestoreRecords(root)
+	}
 	dropPurgedLedgers(gone)
 	invalidateCleanupUsage()
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"purged": purged, "bytes": bytes, "kept": kept})
@@ -872,6 +875,7 @@ func handlePurgeCleanupArchive(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		defer root.Close()
 		sessionx.WithCleanupLock(func() { man, err = purgeCleanupArchiveIn(root, id) })
+		sweepStrayRestoreRecords(root)
 	}
 	if errors.Is(err, errTrashPending) {
 		httpx.WriteErr(w, http.StatusConflict, gitx.ErrCodeDeleteInProgress(), err.Error())
