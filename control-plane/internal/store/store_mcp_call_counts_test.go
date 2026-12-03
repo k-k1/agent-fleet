@@ -43,6 +43,16 @@ func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// rowsOf counts a table's rows directly: ListMCPCalls starts from mcp_call_day, so a
+			// count row left behind by a lost foreign key would not show through it.
+			rowsOf := func(table string) int {
+				t.Helper()
+				var n int
+				if err := st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE tenant_id=?`, tn.ID).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return n
+			}
 			fold := func(closed, partial bool, sent, assumed, limited int64, cpartial bool, fromSince, fromRun, since, run string) {
 				t.Helper()
 				if err := st.FoldMCPCalls(ctx, mem.ID, tn.ID,
@@ -115,12 +125,18 @@ func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
 			if days, counts, _ := st.ListMCPCalls(ctx, tn.ID, "", "2027-01-01", "2027-01-31"); len(days)+len(counts) != 0 {
 				t.Fatalf("pruned rows remain: %+v %+v", days, counts)
 			}
+			if n := rowsOf("mcp_call_count"); n != 0 {
+				t.Fatalf("the prune left %d count rows", n)
+			}
 			fold(false, false, 1, 0, 0, false, "2027-01-11", "r2", "2027-01-10", "r3")
 			if err := st.DeleteMembership(ctx, mem.ID); err != nil {
 				t.Fatal(err)
 			}
 			if days, counts, _ := st.ListMCPCalls(ctx, tn.ID, "", "2027-01-01", "2027-01-31"); len(days)+len(counts) != 0 {
 				t.Fatalf("a deleted membership's rows remain: %+v %+v", days, counts)
+			}
+			if d, c := rowsOf("mcp_call_day"), rowsOf("mcp_call_count"); d+c != 0 {
+				t.Fatalf("a deleted membership left %d day and %d count rows", d, c)
 			}
 			if since, _, _ := st.MCPCallCursor(ctx, mem.ID); since != "" {
 				t.Fatalf("a deleted membership's cursor remains: %q", since)

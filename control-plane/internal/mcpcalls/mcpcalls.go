@@ -43,9 +43,9 @@ import (
 
 const (
 	// maxDays / maxDefs bound what one report may carry: the Agent keeps 90 days, and a tenant
-	// distributes a handful of definitions.
+	// distributes at most store.MaxTenantMCPServers definitions.
 	maxDays = 200
-	maxDefs = 500
+	maxDefs = store.MaxTenantMCPServers
 	// maxBytes bounds the body read from an Agent, which the member controls. It is above the
 	// largest report the two bounds above allow (measured: 92 days of 500 definitions with
 	// 32-character ids and 10-digit counts is about 5.4 MB), so a legitimate full window is never

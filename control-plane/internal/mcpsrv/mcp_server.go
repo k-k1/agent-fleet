@@ -73,6 +73,7 @@ const (
 	codeMCPGroupLabel     = "mcp_group_label_invalid"
 	codeMCPCallLimit      = "mcp_call_limit_invalid"
 	codeMCPChanged        = "mcp_changed_meanwhile"
+	codeMCPServerLimit    = "mcp_server_limit"
 )
 
 // mcpAuthOAuth marks a definition each member signs in to with OAuth (ADR 0119 decision 9). It
@@ -843,6 +844,9 @@ func mcpNameConflict(name string) *APIError {
 func mcpServerWriteError(err error) *APIError {
 	if errors.Is(err, store.ErrMCPTenantNotFound) {
 		return &APIError{http.StatusNotFound, "no_tenant", "unknown tenant"}
+	}
+	if errors.Is(err, store.ErrMCPServerLimit) {
+		return &APIError{http.StatusConflict, codeMCPServerLimit, fmt.Sprintf("a tenant distributes at most %d MCP servers", store.MaxTenantMCPServers)}
 	}
 	return internalErr(err)
 }
