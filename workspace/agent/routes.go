@@ -137,6 +137,12 @@ func buildMux() *http.ServeMux {
 	// Per-feature usage time series (docs/log/46 P3 / ADR0029), aggregated server-side.
 	// control-plane/routes.go needs the same path registered: the CP is an explicit allowlist.
 	mux.HandleFunc("GET /usage/series", usagesvc.HandleSeries)
+	// The member's own MCP tool-call counts and detail log, every definition (ADR 0149 decision 3).
+	// The CP relays them verbatim to the owner only (relays_sessions.go), never to an admin.
+	// no-store: the CP passes the Agent's headers on, and one /api URL answers each member and
+	// tenant with their own counts.
+	mux.Handle("GET /usage/mcp-calls", noStoreHandler(http.HandlerFunc(mcpreg.HandleMeterView)))
+	mux.Handle("GET /usage/mcp-calls/{date}", noStoreHandler(http.HandlerFunc(mcpreg.HandleMeterViewDate)))
 	// The masked account names of the subscription limit history (ADR 0148 decision 2). They name
 	// accounts, so only the CP's own route may ask, after its owner, membership and board checks.
 	// no-store is set outside the signature check so a refused call is not cacheable either.
