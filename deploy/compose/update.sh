@@ -72,7 +72,7 @@ envval() {
 
 fetch() { # fetch <url> <out>
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL -o "$2" "$1"
+    curl -fsSL --retry 3 -o "$2" "$1"
   elif command -v wget >/dev/null 2>&1; then
     wget -qO "$2" "$1"
   else
@@ -219,11 +219,13 @@ for f in update.sh backup.sh restore.sh load-images.sh; do
 done
 
 if [ "${#CHANGED[@]}" -gt 0 ] && [ "$REVIEWED" = 0 ]; then
-  KEPT="$HERE/.update/agent-fleet-$NEW"
-  rm -rf "$KEPT"; mkdir -p "$(dirname "$KEPT")"; cp -R "$NEWDIR" "$KEPT"
   echo
   echo "STOP: the $NEW bundle changes ${CHANGED[*]}. Nothing was backed up, pulled or restarted." >&2
-  echo "      The new bundle is in $KEPT" >&2
+  if [ "$DRY" = 0 ]; then
+    KEPT="$HERE/.update/agent-fleet-$NEW"
+    rm -rf "$KEPT"; mkdir -p "$(dirname "$KEPT")"; cp -R "$NEWDIR" "$KEPT"
+    echo "      The new bundle is in $KEPT" >&2
+  fi
   echo "      Apply the changes to your files (your .env and any edits of yours stay yours), then run" >&2
   echo "      AF_VERSION=$NEW ./update.sh --bundle-reviewed" >&2
   exit 3
