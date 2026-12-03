@@ -53,8 +53,26 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   // another one belongs to a press this heading did not see begin.
   const ids = useRef<{ pointer?: number; touch?: number }>({});
   // `pointerId` is the press's own; `foreign` marks a record that an end of another press stamped.
-  const pressed = useRef<{ rev: number; at: number; endedAt: number | null; pointerId?: number; foreign: boolean } | null>(null);
-  const pressBegan = () => { pressed.current = { rev: getFoldScopeRev(), at: Date.now(), endedAt: null, pointerId: ids.current.pointer, foreign: false }; };
+  type Press = { rev: number; at: number; endedAt: number | null; pointerId?: number; foreign: boolean };
+  const pressed = useRef<Press | null>(null);
+  // The presses whose start was seen, by pointer id: with two fingers down the single record above
+  // holds only the later one, and the earlier finger's `contextmenu` must still be judged by the
+  // scope that finger began in.
+  const byPointer = useRef(new Map<number, Press>());
+  const pressBegan = () => {
+    const p: Press = { rev: getFoldScopeRev(), at: Date.now(), endedAt: null, pointerId: ids.current.pointer, foreign: false };
+    pressed.current = p;
+  };
+  const pointerBegan = (id: number | undefined) => {
+    const now = Date.now();
+    for (const [k, v] of byPointer.current) if (now - (v.endedAt ?? v.at) > 2 * PRESS_MAX_MS) byPointer.current.delete(k);
+    pressBegan();
+    if (id !== undefined && pressed.current) byPointer.current.set(id, pressed.current);
+  };
+  const pointerEnded = (id: number | undefined) => {
+    const own = id === undefined ? undefined : byPointer.current.get(id);
+    if (own && own.endedAt === null) own.endedAt = Date.now();
+  };
   /** `mine`: whether the end is the recorded press's own (undefined when an id is missing). */
   const pressEnded = (mine?: boolean) => {
     const p = pressed.current;
@@ -113,7 +131,7 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
         // A touch press can reach `contextmenu` without a `touchstart` of its own to rely on first.
         if (e.pointerType === "touch") {
           ids.current.pointer = e.pointerId;
-          pressBegan();
+          pointerBegan(e.pointerId);
         }
         touch.onPointerDown(e);
       },
@@ -132,8 +150,8 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
         touch.onTouchCancel();
       },
       // Another pointer's end (a mouse button released over the heading) is not the touch's.
-      onPointerUp: (e: RPointerEvent) => { if (e.pointerType === "touch") pressEnded(sameId(ids.current.pointer, e.pointerId)); },
-      onPointerCancel: (e: RPointerEvent) => { if (e.pointerType === "touch") pressEnded(sameId(ids.current.pointer, e.pointerId)); },
+      onPointerUp: (e: RPointerEvent) => { if (e.pointerType === "touch") { pointerEnded(e.pointerId); pressEnded(sameId(ids.current.pointer, e.pointerId)); } },
+      onPointerCancel: (e: RPointerEvent) => { if (e.pointerType === "touch") { pointerEnded(e.pointerId); pressEnded(sameId(ids.current.pointer, e.pointerId)); } },
       // The lift of a long press can still deliver a click: it must not fold the heading or press
       // the launch button under the finger.
       onClickCapture: (e: RMouseEvent<HTMLElement>) => {
@@ -147,8 +165,9 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
         e.preventDefault();
         // A touch-derived one belongs to the press that began it; a mouse right click, and a
         // touch one with no press seen, belong to now.
-        const p = pressed.current;
         const cid = (e.nativeEvent as PointerEvent).pointerId;
+        // A press whose start was seen is judged by its own record, whichever finger came later.
+        const p = (cid !== undefined ? byPointer.current.get(cid) : undefined) ?? pressed.current;
         // Another press's end stamped this record: a `contextmenu` of a different pointer is not its.
         const theirs = p !== null && p.foreign && cid !== undefined && p.pointerId !== undefined && cid !== p.pointerId;
         const live = p !== null && !theirs && (p.endedAt === null ? Date.now() - p.at < PRESS_MAX_MS : Date.now() - p.endedAt < PRESS_GRACE_MS);

@@ -811,6 +811,33 @@ describe("heading menu focus", () => {
     }
   });
 
+  it("judges each finger's contextmenu by the scope its own press began in when two were seen to start", async () => {
+    await render([inWt("s1", "a")]);
+    const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+    const touch = (type: string, id: number) => {
+      const e = new Event(type, { bubbles: true });
+      Object.defineProperty(e, "pointerType", { value: "touch" });
+      Object.defineProperty(e, "pointerId", { value: id });
+      return e;
+    };
+    const menu = (id: number) => {
+      const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+      Object.defineProperty(ev, "pointerType", { value: "touch" });
+      Object.defineProperty(ev, "pointerId", { value: id });
+      return ev;
+    };
+    await act(async () => { fold.dispatchEvent(touch("pointerdown", 1)); fold.dispatchEvent(touch("pointerdown", 2)); });
+    // The new scope's list arrives, so the heading has its handlers again.
+    await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); useSessionsStore.setState({ owner: foldScopeKey() }); });
+    // The first finger lifts first; its contextmenu is the first press's, which began in the old scope.
+    await act(async () => { fold.dispatchEvent(touch("pointerup", 1)); fold.dispatchEvent(menu(1)); });
+    expect(document.body.querySelector(".act-gmenu")).toBeNull();
+    // A finger that pressed in the new scope is not held back by the older ones.
+    await act(async () => { fold.dispatchEvent(touch("pointerdown", 3)); });
+    await act(async () => { fold.dispatchEvent(touch("pointerup", 3)); fold.dispatchEvent(menu(3)); });
+    expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
+  });
+
   it("does not open from the contextmenu on the lift of a press held for over 3 s across a scope switch", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
