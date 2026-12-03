@@ -184,7 +184,13 @@ func warmOrigins(dirs []string, now time.Time) {
 				repo = originRepo{"bitbucket", r}
 			}
 		}
-		originCache[d] = originEntry{repo: repo, expires: originExpiry(d, now)}
+		// A batch that stalled on another directory's git can finish after a newer request
+		// refreshed this one: keep the entry that stays fresh longer.
+		exp := originExpiry(d, now)
+		if cur, ok := originCache[d]; ok && cur.expires.After(exp) {
+			continue
+		}
+		originCache[d] = originEntry{repo: repo, expires: exp}
 	}
 }
 

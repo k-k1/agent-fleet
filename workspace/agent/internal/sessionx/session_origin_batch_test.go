@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/branchpr"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
 func resetOriginCache(t *testing.T) {
@@ -99,5 +102,95 @@ func TestCachedOriginRepoMissUsesBatchAndCachesNone(t *testing.T) {
 	cachedOriginRepo("/x", now.Add(time.Second))
 	if n != 1 {
 		t.Errorf("originsOf ran %d times, want 1", n)
+	}
+}
+
+// Two directories whose own expiries differ: after the earlier one's expiry only that one is
+// read again. A fixed TTL would re-read both (or neither).
+func TestWarmOriginsRereadsEachDirAtItsOwnExpiry(t *testing.T) {
+	resetOriginCache(t)
+	now := time.Now()
+	early, late := "/wt/0", ""
+	for i := 1; i < 500 && late == ""; i++ {
+		d := fmt.Sprintf("/wt/%d", i)
+		if originExpiry(d, now).Sub(originExpiry(early, now)) > 30*time.Second {
+			late = d
+		}
+	}
+	if late == "" {
+		t.Fatal("no pair of directories with distinct expiries")
+	}
+	var calls [][]string
+	originsOf = func(dirs []string) map[string]string {
+		calls = append(calls, append([]string(nil), dirs...))
+		return map[string]string{}
+	}
+	warmOrigins([]string{early, late}, now)
+	between := originExpiry(early, now).Add(time.Second)
+	warmOrigins([]string{early, late}, between)
+	if len(calls) != 2 || len(calls[1]) != 1 || calls[1][0] != early {
+		t.Fatalf("calls = %v, want only %s read again", calls, early)
+	}
+}
+
+// A batch that finishes late must not replace an entry a newer request refreshed meanwhile.
+func TestWarmOriginsKeepsTheLongerLivedEntry(t *testing.T) {
+	resetOriginCache(t)
+	now := time.Now()
+	fresh := originRepo{"github", "o/new"}
+	originsOf = func(dirs []string) map[string]string {
+		// While this batch runs, a newer request stores /a.
+		originMu.Lock()
+		originCache["/a"] = originEntry{repo: fresh, expires: originExpiry("/a", now.Add(time.Hour))}
+		originMu.Unlock()
+		return map[string]string{"/a": "https://github.com/o/old.git"}
+	}
+	warmOrigins([]string{"/a"}, now)
+	if e := originCache["/a"]; e.repo != fresh {
+		t.Errorf("/a = %+v, want the newer request's entry kept", e.repo)
+	}
+}
+
+// annotateLinks reads the origins of the list in one batch: only the rows that ask a PR question
+// (a working copy, an attached branch) are in it, each directory once, and the later per-row
+// lookups (including displayLinks) run no git.
+func TestAnnotateLinksReadsOriginsInOneBatch(t *testing.T) {
+	resetOriginCache(t)
+	oldPR, oldBB, oldPorts := lookupPRs, lookupBitbucketPRs, lookupPorts
+	t.Cleanup(func() { lookupPRs, lookupBitbucketPRs, lookupPorts = oldPR, oldBB, oldPorts })
+	lookupPRs = func([]branchpr.Key, time.Time) map[branchpr.Key]*branchpr.PR { return nil }
+	lookupBitbucketPRs = lookupPRs
+	lookupPorts = func(time.Time) map[string][]int { return nil }
+	var calls [][]string
+	originsOf = func(dirs []string) map[string]string {
+		calls = append(calls, append([]string(nil), dirs...))
+		m := map[string]string{}
+		for _, d := range dirs {
+			m[d] = "https://github.com/o" + d + ".git"
+		}
+		return m
+	}
+	sessions := []session.Session{
+		{Name: "a", Dir: "/wt/a", Branch: "x"},
+		{Name: "a2", Dir: "/wt/a", Branch: "y"}, // same copy, one read
+		{Name: "b", Dir: "/wt/b"},               // branch unknown, none attached: no question
+		{Name: "c", Dir: "/wt/c", Branch: "x"},  // detached below: no question
+		{Name: "d", Branch: "x"},                // no working copy
+		{Name: "e", Dir: "/wt/e", Branch: "z"},  // branch known from the working copy
+	}
+	dirBranch := map[string]string{"/wt/c": "(detached)", "/wt/e": "feat"}
+	now := time.Now()
+	annotateLinks(sessions, dirBranch, now)
+	displayLinks(sessions, now)
+
+	if len(calls) != 1 {
+		t.Fatalf("originsOf ran %d times, want 1: %v", len(calls), calls)
+	}
+	got := map[string]int{}
+	for _, d := range calls[0] {
+		got[d]++
+	}
+	if len(got) != 2 || got["/wt/a"] != 1 || got["/wt/e"] != 1 {
+		t.Errorf("batch = %v, want /wt/a and /wt/e once each", calls[0])
 	}
 }

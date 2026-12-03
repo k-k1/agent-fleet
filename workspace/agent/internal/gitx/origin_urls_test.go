@@ -10,7 +10,7 @@ import (
 
 // shimGitLogGlobal puts a git on PATH that appends the GIT_CONFIG_GLOBAL it was started with to the
 // returned log, then runs the real git.
-func shimGitLogGlobal(t *testing.T) (logPath string) {
+func shimGitLogGlobal(t *testing.T) (logPath, arm string) {
 	t.Helper()
 	real, err := exec.LookPath("git")
 	if err != nil {
@@ -18,12 +18,16 @@ func shimGitLogGlobal(t *testing.T) (logPath string) {
 	}
 	bin := t.TempDir()
 	logPath = filepath.Join(bin, "calls.log")
-	script := "#!/bin/sh\nprintf '%s\\n' \"$GIT_CONFIG_GLOBAL\" >> '" + logPath + "'\nexec '" + real + "' \"$@\"\n"
+	// Once <bin>/arm exists, the first call after it empties ~/.gitconfig, so a later git that
+	// read the real file would no longer see its url.insteadOf.
+	script := "#!/bin/sh\nprintf '%s\\n' \"$GIT_CONFIG_GLOBAL\" >> '" + logPath + "'\n" +
+		"if [ -e '" + filepath.Join(bin, "arm") + "' ]; then rm '" + filepath.Join(bin, "arm") + "'; : > \"$HOME/.gitconfig\"; fi\n" +
+		"exec '" + real + "' \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return logPath
+	return logPath, filepath.Join(bin, "arm")
 }
 
 func repoWithOrigin(t *testing.T, origin string) string {
@@ -36,48 +40,55 @@ func repoWithOrigin(t *testing.T, origin string) string {
 	return dir
 }
 
-// Every git of a batch runs on the snapshot of the global config, not on the real files: the
+// Every git of a batch runs on one snapshot of the global config, not on the real files: the
 // real ~/.gitconfig is what an EFS home pays NFS opens for. url.*.insteadOf still applies, so
 // the answer is the one GitOriginURL gives.
 func TestGitOriginURLsRunsOnTheGlobalSnapshot(t *testing.T) {
 	home := isolateGlobalConfig(t)
 	writeFile(t, filepath.Join(home, ".gitconfig"), "[url \"https://github.com/\"]\n\tinsteadOf = gh:\n")
 	a := repoWithOrigin(t, "gh:o/a.git")
-	b := repoWithOrigin(t, "https://bitbucket.org/w/b.git")
+	b := repoWithOrigin(t, "gh:o/b.git")
+	c := repoWithOrigin(t, "https://bitbucket.org/w/c.git")
 	bare := filepath.Join(t.TempDir(), "noremote")
 	gitInit(t, bare)
-	logPath := shimGitLogGlobal(t)
+	logPath, arm := shimGitLogGlobal(t)
 
-	got := GitOriginURLs([]string{a, b, bare})
-
-	if got[a] != "https://github.com/o/a.git" {
-		t.Errorf("a = %q, want the insteadOf-rewritten URL", got[a])
+	want, _ := GitOriginURL(a) // one plain git, on the real files
+	// From now on the first git empties the real ~/.gitconfig. Only a snapshot taken before
+	// it keeps the insteadOf for the gits after it.
+	if err := os.WriteFile(arm, nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if got[b] != "https://bitbucket.org/w/b.git" {
-		t.Errorf("b = %q", got[b])
+	got := GitOriginURLs([]string{a, b, c, bare})
+
+	if want != "https://github.com/o/a.git" || got[a] != want {
+		t.Errorf("a: batch %q, GitOriginURL %q, want the insteadOf-rewritten URL", got[a], want)
+	}
+	if got[b] != "https://github.com/o/b.git" {
+		t.Errorf("b = %q: the batch did not keep one snapshot for every git", got[b])
+	}
+	if got[c] != "https://bitbucket.org/w/c.git" {
+		t.Errorf("c = %q", got[c])
 	}
 	if _, ok := got[bare]; ok {
 		t.Errorf("a copy without origin is in the result: %q", got[bare])
-	}
-	if want, _ := GitOriginURL(a); want != got[a] {
-		t.Errorf("GitOriginURL = %q, batch = %q: the snapshot changed the answer", want, got[a])
 	}
 	raw, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
-	// Three batch gits, then the one GitOriginURL above (no snapshot: empty).
-	if len(lines) != 4 {
-		t.Fatalf("git ran %d times, want 4: %q", len(lines), lines)
+	// The plain GitOriginURL (no snapshot: empty), then four batch gits.
+	if len(lines) != 5 {
+		t.Fatalf("git ran %d times, want 5: %q", len(lines), lines)
 	}
-	for i, l := range lines[:3] {
-		if !strings.Contains(l, "af-git-global-") {
-			t.Errorf("batch git %d ran with GIT_CONFIG_GLOBAL=%q, want the snapshot", i, l)
+	if lines[0] != "" {
+		t.Errorf("GitOriginURL ran with GIT_CONFIG_GLOBAL=%q, want the real files", lines[0])
+	}
+	for i, l := range lines[1:] {
+		if !strings.Contains(l, "af-git-global-") || l != lines[1] {
+			t.Errorf("batch git %d ran with GIT_CONFIG_GLOBAL=%q, want the batch's one snapshot %q", i, l, lines[1])
 		}
-	}
-	if lines[3] != "" {
-		t.Errorf("GitOriginURL ran with GIT_CONFIG_GLOBAL=%q, want the real files", lines[3])
 	}
 }
 
