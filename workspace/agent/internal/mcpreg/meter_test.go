@@ -544,7 +544,9 @@ func TestMeterKeepsAFailedDayAcrossMidnight(t *testing.T) {
 	if dd := diskDef(t, "2027-01-10", "d1"); dd.Sent != 1 || !dd.Partial || len(dd.Open) != 0 {
 		t.Fatalf("the day before midnight lost its failed write: %+v", dd)
 	}
-	if d := diskDay(t, "2027-01-11"); d.Defs["d1"].Sent != 1 || !d.partialFor("d1") || !d.hasRun(m.run) {
+	// Nothing went out under the new date before its entry was written, so the failed entry
+	// write marks nothing there.
+	if d := diskDay(t, "2027-01-11"); d.Defs["d1"].Sent != 1 || d.partialFor("d1") || !d.hasRun(m.run) {
 		t.Fatalf("the day after: %+v", d)
 	}
 }
@@ -1056,11 +1058,6 @@ func TestMeterKeepsCompleteDatesItCannotList(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(meterDir(), 0o700) })
-	// A directory that cannot be read cannot be opened to sync either, which fails the run entry's
-	// write; this test is about listing.
-	oldDir := meterDirSync
-	t.Cleanup(func() { meterDirSync = oldDir })
-	meterDirSync = func(string) error { return nil }
 	startMeter().stop()
 	if err := os.Chmod(meterDir(), 0o700); err != nil {
 		t.Fatal(err)

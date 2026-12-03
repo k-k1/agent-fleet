@@ -381,12 +381,19 @@ func (m *meterStore) openLogDir() (int, error) {
 }
 
 // syncLogDay syncs date's detail log and the directory entry that names it. A log or a file that
-// does not exist has nothing to sync. It takes no lock of the log: a row being appended is still
-// owed (rowsOwed) until its append is over, and stop syncs only a date that owes none.
+// does not exist has nothing to sync, unless this run appended rows to it. It takes no lock of the
+// log: a row being appended is still owed (rowsOwed) until its append is over, and stop syncs only
+// a date that owes none.
 func (m *meterStore) syncLogDay(date string) error {
+	missing := func() error {
+		if c, ok := m.logCommitOf(date); ok && c.size > 0 {
+			return errors.New("the log this run wrote is gone")
+		}
+		return nil
+	}
 	dfd, err := unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
-		return nil
+		return missing()
 	}
 	if err != nil {
 		return err
@@ -394,7 +401,7 @@ func (m *meterStore) syncLogDay(date string) error {
 	defer unix.Close(dfd)
 	fd, err := unix.Openat(dfd, date+".jsonl", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
-		return nil
+		return missing()
 	}
 	if err != nil {
 		return err

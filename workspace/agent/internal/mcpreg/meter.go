@@ -266,7 +266,9 @@ type meterStore struct {
 	needRecover bool
 	// stateDirty: state.json could not be written; it is written again with the next record.
 	stateDirty bool
-	touched    map[string]bool // dates this run wrote its entry into
+	// logUnsynced: dates whose detail log failed to sync at a stop; this run never claims them whole.
+	logUnsynced map[string]bool
+	touched     map[string]bool // dates this run wrote its entry into
 	// resend are dates the CP's hand-back changed (applyCollected): the next report moves its cursor
 	// back to the oldest, which the CP may already be past. A report whose range covers one clears
 	// it: the CP's cursor is then at or before it until it stores the date again.
@@ -375,7 +377,7 @@ func startMeter() *meterStore {
 		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
 		touched: map[string]bool{}, entered: map[string]bool{}, resend: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
 		logDir: meterLogDir(), logDays: map[string]*meterLogDay{}, logTakeBack: map[string]logTakeBack{}, pending: map[pendingKey]*pendingRows{},
-		leftOut: map[pendingKey]*pendingRows{}, logCommitted: map[string]logCommit{},
+		leftOut: map[pendingKey]*pendingRows{}, logCommitted: map[string]logCommit{}, logUnsynced: map[string]bool{},
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		log.Printf("mcp meter: %v", err)
@@ -623,7 +625,9 @@ func (m *meterStore) writeStateLocked() {
 	if err == nil {
 		// Synced: an open date taken back by a host reset could reopen a closed date, and a date
 		// missing from the list loses the mark that its record was lost.
-		err = writeFileDurable(m.statePath(), b, 0o600)
+		if err = writeFileDurable(m.statePath(), b, 0o600); dirSyncUnsupported(err) {
+			err = nil
+		}
 	}
 	if err != nil {
 		if !m.stateDirty {
@@ -672,7 +676,9 @@ func (m *meterStore) enterLocked(d *meterDay) {
 		}
 	}
 	m.ownEntryLocked(d)
-	m.writeAsLocked(d, "", true)
+	// A failure keeps d dirty and marks nothing: no call is let through on d's date until the
+	// entry is written (enteredLocked), so none was sent that the record could miss.
+	m.persistEntryLocked(d)
 }
 
 // advanceLocked moves the open date forward to the clock's date, never back.
@@ -783,15 +789,29 @@ func (m *meterStore) reconcileLocked(d *meterDay) bool {
 	return true
 }
 
+// How saveLocked writes a record.
+type saveMode int
+
+const (
+	saveAtomic saveMode = iota // renamed into place
+	saveSynced                 // synced to the disk, directory included
+	// saveEntry is saveSynced for this run's entry, which every call waits for: on a file system
+	// that cannot sync a directory it takes the rename as written, as main did for every call.
+	saveEntry
+)
+
 // persistLocked writes d whole. A failure keeps d in memory as dirty.
-func (m *meterStore) persistLocked(d *meterDay) bool { return m.saveLocked(d, false) }
+func (m *meterStore) persistLocked(d *meterDay) bool { return m.saveLocked(d, saveAtomic) }
 
 // persistDurableLocked writes d whole and syncs it to the disk before it reports success: what a
-// limited definition's admission rests on, and the run entry every call waits for, must survive a
-// host reset, not only the Agent's exit.
-func (m *meterStore) persistDurableLocked(d *meterDay) bool { return m.saveLocked(d, true) }
+// limited definition's admission rests on must survive a host reset, not only the Agent's exit.
+func (m *meterStore) persistDurableLocked(d *meterDay) bool { return m.saveLocked(d, saveSynced) }
 
-func (m *meterStore) saveLocked(d *meterDay, durable bool) bool {
+// persistEntryLocked writes d, which holds this run's entry, synced: the entry lets calls through
+// (enteredLocked) only once a host reset cannot take it back.
+func (m *meterStore) persistEntryLocked(d *meterDay) bool { return m.saveLocked(d, saveEntry) }
+
+func (m *meterStore) saveLocked(d *meterDay, mode saveMode) bool {
 	if m.sealed {
 		return false
 	}
@@ -801,10 +821,15 @@ func (m *meterStore) saveLocked(d *meterDay, durable bool) bool {
 	} else if err = m.ensureDirLocked(); err == nil {
 		var b []byte
 		if b, err = json.Marshal(d); err == nil {
-			if durable {
-				err = writeFileDurable(m.path(d.Date), b, 0o600)
-			} else {
+			switch mode {
+			case saveAtomic:
 				err = writeFileAtomic(m.path(d.Date), b, 0o600)
+			case saveEntry:
+				if err = writeFileDurable(m.path(d.Date), b, 0o600); dirSyncUnsupported(err) {
+					err = nil
+				}
+			default:
+				err = writeFileDurable(m.path(d.Date), b, 0o600)
 			}
 		}
 	}
@@ -813,7 +838,7 @@ func (m *meterStore) saveLocked(d *meterDay, durable bool) bool {
 		delete(m.failedLogged, d.Date)
 		// Only a synced entry lets calls through (reserve): one a host reset can take back would
 		// leave what they forwarded behind a record that reads as never metered by this run.
-		if durable && d.hasRun(m.run) {
+		if mode != saveAtomic && d.hasRun(m.run) {
 			m.entered[d.Date] = true
 		}
 		if m.stateDirty {
@@ -845,11 +870,8 @@ func (m *meterStore) ensureDirLocked() error {
 }
 
 // writeLocked writes d whole; on a failure def (when named), else the whole date, is partial.
-func (m *meterStore) writeLocked(d *meterDay, def string) bool { return m.writeAsLocked(d, def, false) }
-
-// writeAsLocked is writeLocked, synced to the disk when durable.
-func (m *meterStore) writeAsLocked(d *meterDay, def string, durable bool) bool {
-	if m.saveLocked(d, durable) {
+func (m *meterStore) writeLocked(d *meterDay, def string) bool {
+	if m.persistLocked(d) {
 		return true
 	}
 	if m.sealed {
@@ -1012,7 +1034,7 @@ func (m *meterStore) enteredLocked(d *meterDay) bool {
 		return true
 	}
 	m.ownEntryLocked(d)
-	m.persistDurableLocked(d)
+	m.persistEntryLocked(d)
 	return m.entered[d.Date]
 }
 
@@ -1144,9 +1166,14 @@ func (m *meterStore) stop() {
 		logged := !m.rowsOwed(date) && date >= dateAdd(m.open, -meterRetention)
 		if logged {
 			// The claim must not outlive the rows it vouches for: the record and the log are
-			// separate files, and a host reset may keep one without the other.
-			if err := m.syncLogDay(date); err != nil {
+			// separate files, and a host reset may keep one without the other. A sync that failed
+			// once is not taken back by a later one: the kernel reports a lost write-back once, and
+			// a later sync of the same file can succeed without the rows.
+			if m.logUnsynced[date] {
+				logged = false
+			} else if err := m.syncLogDay(date); err != nil {
 				log.Printf("mcp meter: the detail log for %s could not be synced (%v); it is not claimed whole", date, err)
+				m.logUnsynced[date] = true
 				logged = false
 			}
 		}

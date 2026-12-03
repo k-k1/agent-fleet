@@ -1,6 +1,7 @@
 package mcpreg
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -10,8 +11,10 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -103,19 +106,6 @@ func TestMeterStopClaimsTheLogOnlyOnceSynced(t *testing.T) {
 	}
 }
 
-func TestDirSyncErrIgnoresAFileSystemThatCannotSyncADirectory(t *testing.T) {
-	for _, e := range []error{syscall.EINVAL, syscall.ENOTSUP} {
-		if err := dirSyncErr(&os.PathError{Op: "sync", Path: "/x", Err: e}); err != nil {
-			t.Errorf("%v: %v", e, err)
-		}
-	}
-	if err := dirSyncErr(&os.PathError{Op: "sync", Path: "/x", Err: syscall.EIO}); err == nil {
-		t.Error("an I/O error is an error")
-	}
-}
-
-// The relay has the whole body: the server is never asked whether it wants it, so a refusal it
-// sends before reading the body cannot leave a call counted that was never sent.
 func TestRelayDropsExpect(t *testing.T) {
 	up := newUpstream(t, okFor("tok-initial"))
 	e := newRelayEnv(t, up)
@@ -129,9 +119,140 @@ func TestRelayDropsExpect(t *testing.T) {
 	}
 }
 
-// pipeTransport dials a net.Pipe whose other end reads nothing: the request's last flush blocks
-// until a write deadline cuts it.
-func pipeTransport(t *testing.T) *http.Transport {
+// failDirSyncOnce makes meterDirSync fail its next call only, and reports whether it has.
+func failDirSyncOnce(t *testing.T) *atomic.Bool {
+	t.Helper()
+	old := meterDirSync
+	t.Cleanup(func() { meterDirSync = old })
+	failed := &atomic.Bool{}
+	meterDirSync = func(dir string) error {
+		if failed.CompareAndSwap(false, true) {
+			return errors.New("I/O error")
+		}
+		return old(dir)
+	}
+	return failed
+}
+
+// One failed sync of the run entry at the start marks nothing: no call went through, and the
+// limited definition is admitted once the entry is written.
+func TestMeterEntrySyncFailureAtStartMarksNothing(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 5))
+	clock.set(at("2027-01-09", "08:00"))
+	startMeter().stop()
+	clock.set(at("2027-01-10", "08:00"))
+	failed := failDirSyncOnce(t)
+	m := startMeter()
+	if !failed.Load() || m.entered["2027-01-10"] {
+		t.Fatal("precondition: the entry's sync at the start failed")
+	}
+	if a := admit(m, "g"); a.verdict != meterAdmitted {
+		t.Fatalf("a failed entry sync at the start left the day refusing: %v", a.verdict)
+	}
+	if d := diskDay(t, "2027-01-10"); d.PartialAll || d.Defs["g"].Partial {
+		t.Fatalf("marked partial: %+v", d)
+	}
+}
+
+// The same at the date's advance.
+func TestMeterEntrySyncFailureAtAdvanceMarksNothing(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 5))
+	m := cleanStart(t, clock)
+	if a := admit(m, "g"); a.verdict != meterAdmitted {
+		t.Fatalf("precondition: %v", a.verdict)
+	}
+	clock.set(at("2027-01-11", "08:00"))
+	failed := failDirSyncOnce(t)
+	// The advance's entry write fails; the admission writes it again before it decides.
+	if a := admit(m, "g"); a.verdict != meterAdmitted || !failed.Load() {
+		t.Fatalf("the entry written again admits: %v (sync failed: %v)", a.verdict, failed.Load())
+	}
+	if d := diskDay(t, "2027-01-11"); d.PartialAll || d.Defs["g"].Partial {
+		t.Fatalf("marked partial: %+v", d)
+	}
+}
+
+// A file system that cannot sync a directory: the run entry is taken as written, as the rename
+// was all main did, but a limited definition's reservation is refused, as before.
+func TestMeterDirectorySyncUnsupported(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 5))
+	old := meterDirSync
+	t.Cleanup(func() { meterDirSync = old })
+	meterDirSync = func(string) error { return &os.PathError{Op: "sync", Path: "/x", Err: syscall.EINVAL} }
+	m := cleanStart(t, clock)
+	if a := m.reserveWriting("d1", OriginUser); a.verdict != meterAdmitted {
+		t.Fatalf("an unlimited call: %v", a.verdict)
+	}
+	if a := admit(m, "g"); a.verdict == meterAdmitted {
+		t.Fatal("a limited reservation without a synced directory was admitted")
+	}
+}
+
+func TestDirSyncUnsupported(t *testing.T) {
+	dir := t.TempDir()
+	old, oldFile := meterDirSync, meterFileSync
+	t.Cleanup(func() { meterDirSync, meterFileSync = old, oldFile })
+	for _, e := range []error{syscall.EINVAL, syscall.ENOTSUP} {
+		meterDirSync = func(string) error { return &os.PathError{Op: "sync", Path: dir, Err: e} }
+		err := writeFileDurable(dir+"/f", []byte("x"), 0o600)
+		if err == nil || !dirSyncUnsupported(err) {
+			t.Errorf("%v: %v", e, err)
+		}
+	}
+	meterDirSync = func(string) error { return syscall.EIO }
+	if err := writeFileDurable(dir+"/f", []byte("x"), 0o600); err == nil || dirSyncUnsupported(err) {
+		t.Errorf("an I/O error: %v", err)
+	}
+	meterDirSync = old
+	meterFileSync = func(*os.File) error { return syscall.EINVAL }
+	if err := writeFileDurable(dir+"/g", []byte("x"), 0o600); err == nil || dirSyncUnsupported(err) {
+		t.Errorf("a file that could not be synced is not written: %v", err)
+	}
+}
+
+// A log whose sync failed at the first stop is not claimed whole by a second stop of the same run
+// whose sync succeeds: the kernel reports a lost write-back once.
+func TestMeterLogSyncFailureStaysForTheRun(t *testing.T) {
+	date := completeDate(t)
+	real := meterFileSync
+	syncedNames(t, func(name string) bool { return strings.HasSuffix(name, ".jsonl") })
+	m := startMeter()
+	countWithRow(t, m, date)
+	m.stop()
+	meterFileSync = real
+	m.close()
+	if r := ownRun(t, date, m.run); !r.Ended || r.Logged {
+		t.Fatalf("claimed whole after a failed sync: %+v", r)
+	}
+}
+
+// A log this run wrote rows to and that is gone is not claimed whole; a date without rows is.
+func TestMeterLogMissingFileIsNotClaimed(t *testing.T) {
+	date := completeDate(t)
+	m := startMeter()
+	countWithRow(t, m, date)
+	if err := os.Remove(filepath.Join(meterLogDir(), date+".jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	m.close()
+	if r := ownRun(t, date, m.run); !r.Ended || r.Logged {
+		t.Fatalf("a log gone since its rows were written was claimed whole: %+v", r)
+	}
+
+	date = completeDate(t)
+	m = startMeter()
+	m.close()
+	if r := ownRun(t, date, m.run); !r.Ended || !r.Logged {
+		t.Fatalf("a date without rows: %+v", r)
+	}
+}
+
+// pipeTransport dials net.Pipes, metered as the relay's are. serve runs the far end of the n-th
+// connection (from 0); without it, the far end reads nothing, so the request's last flush blocks.
+func pipeTransport(t *testing.T, serve func(n int, c net.Conn)) *http.Transport {
 	t.Helper()
 	tr := relayTransport()
 	tr.Proxy = nil
@@ -144,24 +265,23 @@ func pipeTransport(t *testing.T) *http.Transport {
 			_ = c.Close()
 		}
 	})
-	tr.DialContext = func(context.Context, string, string) (net.Conn, error) {
+	tr.DialContext = meteredDial(func(context.Context, string, string) (net.Conn, error) {
 		a, b := net.Pipe()
 		mu.Lock()
+		n := len(ends) / 2
 		ends = append(ends, a, b)
 		mu.Unlock()
+		if serve != nil {
+			go serve(n, b)
+		}
 		return a, nil
-	}
+	})
 	return tr
 }
 
-// A request the transport took whole but whose last flush hangs is cut at the write deadline and
-// assumed sent; before, it had no deadline at all.
-func TestMeterDeadlineCutsAHungLastFlush(t *testing.T) {
-	withMeterHome(t, at("2027-01-10", "08:00"))
-	m := startMeter()
-	old := meterWriteDeadline
-	t.Cleanup(func() { meterWriteDeadline = old })
-	meterWriteDeadline = 200 * time.Millisecond
+// meteredAttempt sends a tool call's first attempt through client and waits at most 5 s for it.
+func meteredAttempt(t *testing.T, m *meterStore, client *http.Client) (*meterCall, error) {
+	t.Helper()
 	c := newMeterCall(m, ServerDef{ID: "d1", Origin: OriginUser}, "x", true, nil, nil, nil)
 	ctx, done, p := c.firstAttempt(context.Background())
 	if p != nil {
@@ -171,11 +291,11 @@ func TestMeterDeadlineCutsAHungLastFlush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &http.Client{Transport: pipeTransport(t)}
 	errc := make(chan error, 1)
 	go func() {
 		resp, err := client.Do(req)
 		if resp != nil {
+			_, _ = io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 		}
 		done(resp, err)
@@ -183,11 +303,24 @@ func TestMeterDeadlineCutsAHungLastFlush(t *testing.T) {
 	}()
 	select {
 	case err := <-errc:
-		if err == nil {
-			t.Fatal("a request nobody read was answered")
-		}
+		return c, err
 	case <-time.After(5 * time.Second):
 		t.Fatal("a hung last flush has no deadline")
+		return nil, nil
+	}
+}
+
+func shortDeadline(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := meterWriteDeadline
+	t.Cleanup(func() { meterWriteDeadline = old })
+	meterWriteDeadline = d
+}
+
+func assertCutAndAssumed(t *testing.T, c *meterCall, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("a request nobody read was answered")
 	}
 	if c.write.Load() != writeHanded || !c.deadlineHit() {
 		t.Fatalf("not cut after WroteRequest: write state %d, deadline hit %v", c.write.Load(), c.deadlineHit())
@@ -197,14 +330,76 @@ func TestMeterDeadlineCutsAHungLastFlush(t *testing.T) {
 	}
 }
 
-// The write deadline is lifted at the answer: the kept-alive connection serves the next request
-// after the deadline has passed.
-func TestMeterFlushDeadlineIsLiftedForTheNextRequest(t *testing.T) {
+// A request the transport took whole but whose last flush hangs is cut at the deadline and
+// assumed sent; before, it had no deadline at all.
+func TestMeterDeadlineCutsAHungLastFlush(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	shortDeadline(t, 200*time.Millisecond)
+	c, err := meteredAttempt(t, startMeter(), &http.Client{Transport: pipeTransport(t, nil)})
+	assertCutAndAssumed(t, c, err)
+}
+
+// An early 1xx answer does not stand for the request having been read: the flush that hangs after
+// it is cut all the same.
+func TestMeterDeadlineCutsAFlushHungAfterEarlyHints(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	shortDeadline(t, 200*time.Millisecond)
+	tr := pipeTransport(t, func(_ int, c net.Conn) {
+		_, _ = io.WriteString(c, "HTTP/1.1 103 Early Hints\r\nLink: </x>; rel=preload\r\n\r\n")
+	})
+	c, err := meteredAttempt(t, startMeter(), &http.Client{Transport: tr})
+	assertCutAndAssumed(t, c, err)
+}
+
+// A request whose flush was cut on a kept-alive connection may be retried by the transport on a
+// fresh one: the retry's connection is closed before a byte of the request reaches it.
+func TestMeterRetryAfterACutFlushSendsNothing(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "08:00"))
+	shortDeadline(t, 200*time.Millisecond)
+	var got [8]atomic.Int64
+	tr := pipeTransport(t, func(n int, c net.Conn) {
+		if n == 0 {
+			// The first request is answered; then the connection is kept and read no more.
+			req, err := http.ReadRequest(bufio.NewReader(c))
+			if err != nil {
+				return
+			}
+			_, _ = io.Copy(io.Discard, req.Body)
+			_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+			return
+		}
+		buf := make([]byte, 4096)
+		for {
+			k, err := c.Read(buf)
+			got[min(n, len(got)-1)].Add(int64(k))
+			if err != nil {
+				return
+			}
+		}
+	})
+	client := &http.Client{Transport: tr}
+	resp, err := client.Post("http://upstream.invalid/mcp", "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	c, err := meteredAttempt(t, startMeter(), client)
+	assertCutAndAssumed(t, c, err)
+	time.Sleep(50 * time.Millisecond)
+	for n := 1; n < len(got); n++ {
+		if b := got[n].Load(); b != 0 {
+			t.Fatalf("connection %d got %d bytes after the deadline", n, b)
+		}
+	}
+}
+
+// An answer after the deadline is not cut, and the kept-alive connection serves the next request:
+// nothing is left on it.
+func TestMeterFlushBoundLeavesAnAnsweredConnectionAlone(t *testing.T) {
 	withMeterHome(t, at("2027-01-10", "08:00"))
 	m := startMeter()
-	old := meterWriteDeadline
-	t.Cleanup(func() { meterWriteDeadline = old })
-	meterWriteDeadline = 100 * time.Millisecond
+	shortDeadline(t, 100*time.Millisecond)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.ReadAll(r.Body)
 		if r.URL.Path == "/slow" {
@@ -223,6 +418,8 @@ func TestMeterFlushDeadlineIsLiftedForTheNextRequest(t *testing.T) {
 	if p != nil {
 		t.Fatal(p.msg)
 	}
+	var first net.Conn
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { first = i.Conn }})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/slow", strings.NewReader(toolCallBody(1, "x")))
 	resp, err := client.Do(req)
 	done(resp, err)
@@ -231,6 +428,12 @@ func TestMeterFlushDeadlineIsLiftedForTheNextRequest(t *testing.T) {
 	}
 	_, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
+	if rawMeterConn(first) == nil {
+		t.Fatal("the relay's transport does not dial metered connections")
+	}
+	if c.deadlineHit() {
+		t.Fatal("a flush that ended was cut")
+	}
 
 	var conns []httptrace.GotConnInfo
 	next := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{
@@ -247,74 +450,81 @@ func TestMeterFlushDeadlineIsLiftedForTheNextRequest(t *testing.T) {
 	}
 }
 
-// deadlineConn records the write deadlines set on it.
-type deadlineConn struct {
+// closeConn records whether it was closed.
+type closeConn struct {
 	net.Conn
+	closed atomic.Bool
+}
+
+func (c *closeConn) Close() error { c.closed.Store(true); return nil }
+
+// tlsOver stands for a TLS connection over raw, with the protocol it negotiated.
+type tlsOver struct {
+	net.Conn
+	raw   net.Conn
 	proto string
-	mu    sync.Mutex
-	set   []time.Time
 }
 
-func (c *deadlineConn) SetWriteDeadline(t time.Time) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.set = append(c.set, t)
-	return nil
-}
-
-func (c *deadlineConn) ConnectionState() tls.ConnectionState {
+func (c *tlsOver) NetConn() net.Conn { return c.raw }
+func (c *tlsOver) ConnectionState() tls.ConnectionState {
 	return tls.ConnectionState{NegotiatedProtocol: c.proto}
 }
 
-func TestFlushBoundLeavesHTTP2Alone(t *testing.T) {
-	b := &flushBound{}
-	conn := &deadlineConn{proto: "h2"}
-	b.got(conn, func() {})
-	b.handed(time.Now().Add(time.Minute))
-	b.answer()
-	if len(conn.set) != 0 {
-		t.Fatalf("a shared HTTP/2 connection got write deadlines: %v", conn.set)
+func TestFlushBound(t *testing.T) {
+	writing := func() (*meterConn, *closeConn) {
+		cc := &closeConn{}
+		mc := &meterConn{Conn: cc}
+		mc.writing.Add(1)
+		return mc, cc
 	}
-	h1 := &deadlineConn{proto: "http/1.1"}
-	b = &flushBound{}
-	b.got(h1, func() {})
-	at := time.Now().Add(time.Minute)
-	b.handed(at)
-	b.answer()
-	if len(h1.set) != 2 || !h1.set[0].Equal(at) || !h1.set[1].IsZero() {
-		t.Fatalf("HTTP/1: set and lifted, got %v", h1.set)
-	}
-}
+	nop := func() {}
 
-// An answer that comes before WroteRequest leaves no deadline behind on the connection.
-func TestFlushBoundAnswerBeforeHandedSetsNothing(t *testing.T) {
+	// HTTP/1 over TLS: a write under way at the deadline is cut.
+	mc, cc := writing()
 	b := &flushBound{}
-	conn := &deadlineConn{}
-	b.got(conn, func() {})
-	b.answer()
-	b.handed(time.Now().Add(time.Minute))
-	if len(conn.set) != 0 {
-		t.Fatalf("a deadline was left on a connection that may serve another request: %v", conn.set)
-	}
-}
-
-// A connection taken after the request was handed over is the transport's retry: it gets the same
-// deadline, and the call is cut when that has passed.
-func TestFlushBoundRetryKeepsTheDeadline(t *testing.T) {
-	b := &flushBound{}
-	at := time.Now().Add(time.Minute)
-	b.got(&deadlineConn{}, func() {})
-	b.handed(at)
-	retry := &deadlineConn{}
-	b.got(retry, func() { t.Fatal("cut before the deadline") })
-	if len(retry.set) != 1 || !retry.set[0].Equal(at) {
-		t.Fatalf("the retry's connection: %v", retry.set)
-	}
-	b = &flushBound{}
-	b.handed(time.Now().Add(-time.Second))
+	b.got(&tlsOver{raw: mc, proto: "http/1.1"}, nop)
 	cancelled := false
-	b.got(&deadlineConn{}, func() { cancelled = true })
-	if !cancelled || !b.cut.Load() {
-		t.Fatal("a retry after the deadline was not cut")
+	b.expire(func() { cancelled = true })
+	if !cc.closed.Load() || !cancelled || !b.cut.Load() {
+		t.Fatal("a hung flush under TLS was not cut")
+	}
+
+	// HTTP/2 is shared with other streams: never closed.
+	mc, cc = writing()
+	b = &flushBound{}
+	b.got(&tlsOver{raw: mc, proto: "h2"}, nop)
+	b.expire(nop)
+	if cc.closed.Load() || b.cut.Load() {
+		t.Fatal("a shared HTTP/2 connection was cut")
+	}
+
+	// No write under way: the flush ended, nothing is done.
+	cc = &closeConn{}
+	b = &flushBound{}
+	b.got(&meterConn{Conn: cc}, nop)
+	b.expire(nop)
+	if cc.closed.Load() || b.cut.Load() {
+		t.Fatal("a connection whose flush ended was cut")
+	}
+
+	// The attempt ended: a deadline firing meanwhile leaves the connection to its next request.
+	mc, cc = writing()
+	b = &flushBound{}
+	b.got(mc, nop)
+	b.end()
+	b.expire(nop)
+	if cc.closed.Load() {
+		t.Fatal("a connection was cut after its attempt ended")
+	}
+
+	// A connection taken after the deadline is closed before anything is written to it.
+	b = &flushBound{}
+	b.got(&meterConn{Conn: &closeConn{}}, nop)
+	b.expire(nop)
+	retry := &closeConn{}
+	cancelled = false
+	b.got(&meterConn{Conn: retry}, func() { cancelled = true })
+	if !retry.closed.Load() || !cancelled || !b.cut.Load() {
+		t.Fatal("a retry after the deadline was not stopped")
 	}
 }

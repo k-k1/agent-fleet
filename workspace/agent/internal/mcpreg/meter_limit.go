@@ -344,18 +344,25 @@ var (
 			return err
 		}
 		defer f.Close()
-		return dirSyncErr(f.Sync())
+		return f.Sync()
 	}
 )
 
-// dirSyncErr drops the answer of a file system that cannot sync a directory at all (some network
-// and FUSE ones say EINVAL): it offers nothing stronger, and failing on it would refuse every call
-// the meter gates on a synced write.
-func dirSyncErr(err error) error {
-	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
-		return nil
-	}
-	return err
+// dirSyncError is a writeFileDurable whose file was synced and renamed into place, and whose
+// directory could not be synced.
+type dirSyncError struct{ err error }
+
+func (e dirSyncError) Error() string { return "syncing the directory: " + e.err.Error() }
+func (e dirSyncError) Unwrap() error { return e.err }
+
+// dirSyncUnsupported reports whether err is a writeFileDurable whose only failure is a file system
+// that cannot sync a directory at all (some network and FUSE ones answer EINVAL): the content is
+// on disk and renamed, and nothing stronger can be had there. A limited definition's reservation
+// still counts it as a failure; the run entry and state.json, which main wrote without any sync,
+// take it as written.
+func dirSyncUnsupported(err error) bool {
+	var d dirSyncError
+	return errors.As(err, &d) && (errors.Is(d.err, syscall.EINVAL) || errors.Is(d.err, syscall.ENOTSUP))
 }
 
 // writeFileDurable is writeFileAtomic with the content synced before the rename and the directory
@@ -385,5 +392,8 @@ func writeFileDurable(path string, b []byte, mode os.FileMode) error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	return meterDirSync(filepath.Dir(path))
+	if err := meterDirSync(filepath.Dir(path)); err != nil {
+		return dirSyncError{err}
+	}
+	return nil
 }
