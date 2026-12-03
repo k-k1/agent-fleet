@@ -37,7 +37,7 @@ export const admin = {
   "admin.mode_dev_idp": "開発用ログイン",
   "admin.mode_release_notice": "新リリースの通知",
   "admin.relnotice_title": "新しいリリースのお知らせ",
-  "admin.relnotice_note": "配布リポジトリの最新リリースをときどき調べ（github.com への問い合わせのみで、トークンは使いません）、この Control Plane が動かしているバージョンより新しければ、配備管理者に知らせます。ほかには何も送らず、調べられなかったときは何も表示しません。",
+  "admin.relnotice_note": "配布リポジトリの最新リリースをときどき調べ（github.com への問い合わせのみで、トークンは使いません）、この Control Plane が動かしているバージョンより新しければ、配備管理者に知らせます。ほかには何も送らず、調べられなかったときは画面を変えず、最後に確認できた結果を残します。",
   "admin.relnotice_label": "新しいリリースが出たら配備管理者に知らせる",
   "admin.relnotice_off": "オフです。この配備は何も問い合わせません。新リリースを知りたいときはオンにしてください。",
   "admin.relnotice_native": "この配備タイプでは利用できません。ネイティブはランチャーが自分で更新し、Console にも取得済みの更新が表示されます。",

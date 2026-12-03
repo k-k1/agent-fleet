@@ -155,4 +155,42 @@ describe("ReleaseNoticeAdminView", () => {
     expect(api).toHaveBeenCalledTimes(2);
     expect(box().checked).toBe(false);
   });
+
+  it("keeps refresh off while a change is being saved", async () => {
+    api.mockResolvedValue(status());
+    let finish: (v: unknown) => void = () => {};
+    apiJSON.mockReturnValue(new Promise((r) => (finish = r)));
+    await mount();
+    await act(async () => {
+      box().click();
+    });
+    expect(host!.querySelector<HTMLButtonElement>("button.ghost")!.disabled).toBe(true);
+    await act(async () => {
+      finish(status({ enabled: false, latest: "", url: "" }));
+    });
+    expect(host!.querySelector<HTMLButtonElement>("button.ghost")!.disabled).toBe(false);
+    expect(box().checked).toBe(false);
+  });
+
+  it("does not leave the old switch operable when a refused PUT cannot be re-read either", async () => {
+    api.mockResolvedValueOnce(status()).mockRejectedValue(new Error("down"));
+    apiJSON.mockResolvedValue({ error: { code: "internal", message: "internal error" } });
+    await mount();
+    await act(async () => {
+      box().click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(box().disabled).toBe(true);
+    expect(links()).toHaveLength(0);
+  });
+
+  it("treats an empty 2xx body as unreadable, not as a confirmed state", async () => {
+    api.mockResolvedValue({});
+    await mount();
+    expect(box().disabled).toBe(true);
+    expect(text()).toContain(t("admin.load_error"));
+    expect(text()).not.toContain(t("admin.relnotice_none"));
+  });
 });

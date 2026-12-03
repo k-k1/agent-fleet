@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,6 +51,7 @@ func TestVersionFromLocation(t *testing.T) {
 		"", "https://github.com/k-k1/agent-fleet-dist/releases",
 		"https://github.com/k-k1/agent-fleet-dist/releases/tag/nightly",
 		"https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.55",
+		"https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.55.0%20",  // Parse trims; the returned version must not carry it
 		"https://github.com/k-k1/agent-fleet-dist/releases/tag/0.55.0",      // no v: the link would be rebuilt with one
 		"https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.55.0-rc1", // latest never names a prerelease
 	} {
@@ -204,10 +206,13 @@ func TestRelativeLocationIsResolved(t *testing.T) {
 }
 
 // The first read must answer at once while GitHub is still thinking, and concurrent reads
-// must share one lookup: with the production goroutine Spawn, not the inline one.
+// must share one lookup: with the production goroutine Spawn, not the inline one. The fake
+// is released on every exit path, so a regression fails the test instead of hanging it.
 func TestSnapshotNeverWaitsOnGitHubAndSharesOneLookup(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
 	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -216,24 +221,30 @@ func TestSnapshotNeverWaitsOnGitHubAndSharesOneLookup(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer srv.Close()
+	defer unblock() // runs before srv.Close, which waits for handlers
+
 	c := New(srv.URL, DefaultRepo) // Spawn is the real goroutine
-	done := make(chan string)
-	go func() {
-		var last string
-		for i := 0; i < 10; i++ {
-			last = c.Snapshot()
-		}
-		done <- last
-	}()
-	select {
-	case got := <-done:
-		if got != "" {
-			t.Fatalf("snapshot = %q before GitHub answered", got)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Snapshot waited on GitHub")
+	const readers = 8
+	results := make(chan string, readers)
+	start := make(chan struct{})
+	for i := 0; i < readers; i++ {
+		go func() {
+			<-start
+			results <- c.Snapshot()
+		}()
 	}
-	close(release)
+	close(start)
+	for i := 0; i < readers; i++ {
+		select {
+		case got := <-results:
+			if got != "" {
+				t.Fatalf("snapshot = %q before GitHub answered", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a concurrent Snapshot waited on GitHub")
+		}
+	}
+	unblock()
 	deadline := time.Now().Add(5 * time.Second)
 	for c.Snapshot() == "" {
 		if time.Now().After(deadline) {

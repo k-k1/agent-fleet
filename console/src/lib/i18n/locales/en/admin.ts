@@ -39,7 +39,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "admin.mode_dev_idp": "Dev sign-in",
   "admin.mode_release_notice": "New releases",
   "admin.relnotice_title": "New release notice",
-  "admin.relnotice_note": "Looks up the latest release of the distribution repository now and then (a request to github.com, no token) and tells deployment administrators when it is newer than the version this Control Plane runs. Nothing else is sent, and a failed lookup shows nothing.",
+  "admin.relnotice_note": "Looks up the latest release of the distribution repository now and then (a request to github.com, no token) and tells deployment administrators when it is newer than the version this Control Plane runs. Nothing else is sent, and a failed lookup changes nothing on screen and keeps the last answer.",
   "admin.relnotice_label": "Tell deployment administrators when a newer release is out",
   "admin.relnotice_off": "Switched off: this deployment does not look anything up. Turn it on to be told about new releases.",
   "admin.relnotice_native": "Not available on this deployment type. The native launcher updates itself, and the Console already shows a staged update.",

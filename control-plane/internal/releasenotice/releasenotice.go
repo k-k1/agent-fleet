@@ -212,6 +212,9 @@ func VersionFromLocation(loc string) (string, error) {
 		return "", errors.New("releases/latest redirected to " + strconv.Quote(u.Path) + ", not a tag")
 	}
 	tag := u.Path[i+len(TagPath):]
+	if strings.TrimSpace(tag) != tag || strings.ContainsAny(tag, " \t\r\n") {
+		return "", errors.New("latest tag " + strconv.Quote(tag) + " carries whitespace")
+	}
 	if _, pre, ok := Parse(tag); !ok || pre != "" || !strings.HasPrefix(tag, "v") {
 		return "", errors.New("latest tag " + strconv.Quote(tag) + " is not a v-prefixed release number")
 	}

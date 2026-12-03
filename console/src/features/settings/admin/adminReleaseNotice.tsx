@@ -37,6 +37,10 @@ function UpgradeGuideLink({ target }: { target: ReleaseNoticeStatus["target"] })
   return <a {...props}>{tr("admin.relnotice_how")}</a>;
 }
 
+// A reply is usable only when it carries the switch. The API client folds an empty 2xx body
+// to {}, which would otherwise read as a confirmed state with the switch off and no version.
+const usable = (d: ReleaseNoticeStatus): boolean => typeof d.enabled === "boolean";
+
 // ReleaseNoticeBody is what both the toast and the Admin panel say about a newer release:
 // the versions, the release notes, and how THIS deployment upgrades.
 export function ReleaseNoticeBody({ s }: { s: ReleaseNoticeStatus }) {
@@ -71,6 +75,11 @@ export function ReleaseNoticeAdminView() {
     try {
       const d = await getReleaseNotice();
       if (mine !== gen.current) return false;
+      if (isOk(d) && !usable(d)) {
+        setData(null);
+        setErr(tr("admin.load_error"));
+        return false;
+      }
       if (!isOk(d)) {
         if (d) setErr(errText(d.error));
         else {
@@ -97,12 +106,21 @@ export function ReleaseNoticeAdminView() {
     try {
       const d = await putReleaseNotice(enabled);
       if (mine !== gen.current) return;
+      if (isOk(d) && !usable(d)) {
+        // A body that is not the status says nothing about what applied: re-read.
+        setData(null);
+        await load();
+        setErr(tr("admin.relnotice_unknown"));
+        return;
+      }
       if (!isOk(d)) {
         if (d) {
           // The write may have gone through before the failure (the answer is composed after
-          // it): show what the server says now rather than the switch as it was.
+          // it): the old switch is no longer trustworthy, so it is off the screen and not
+          // operable until a read says what the server holds now.
+          setData(null);
+          await load();
           setErr(errText(d.error));
-          void load();
         } else {
           // A null body says nothing about what applied: drop the old value rather than keep it live.
           setErr("");
@@ -131,7 +149,7 @@ export function ReleaseNoticeAdminView() {
       <section className="admin-panel">
         <div className="usage-toolbar">
           <span>{tr("admin.relnotice_title")}</span>
-          <button type="button" className="ghost" title={tr("admin.refresh")} onClick={load}>
+          <button type="button" className="ghost" title={tr("admin.refresh")} disabled={busy} onClick={load}>
             <Icon name="refresh" />
           </button>
         </div>
