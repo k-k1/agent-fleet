@@ -69,6 +69,13 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
     pressBegan();
     if (id !== undefined && pressed.current) byPointer.current.set(id, pressed.current);
   };
+  // The end of a touch is the end of the pointer it came with, whose own `pointerup` may not have
+  // been seen: the press is looked up by pointer id first, so its record must end too.
+  const touchEnded = (e: RTouchEvent) => {
+    const mine = sameId(ids.current.touch, e.changedTouches?.[0]?.identifier);
+    if (mine !== false) pointerEnded(ids.current.pointer);
+    pressEnded(mine);
+  };
   const pointerEnded = (id: number | undefined) => {
     const own = id === undefined ? undefined : byPointer.current.get(id);
     if (own && own.endedAt === null) own.endedAt = Date.now();
@@ -142,11 +149,11 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
         touch.onTouchStart(e);
       },
       onTouchEnd: (e: RTouchEvent) => {
-        pressEnded(sameId(ids.current.touch, e.changedTouches?.[0]?.identifier));
+        touchEnded(e);
         touch.onTouchEnd(e);
       },
       onTouchCancel: (e: RTouchEvent) => {
-        pressEnded(sameId(ids.current.touch, e.changedTouches?.[0]?.identifier));
+        touchEnded(e);
         touch.onTouchCancel();
       },
       // Another pointer's end (a mouse button released over the heading) is not the touch's.

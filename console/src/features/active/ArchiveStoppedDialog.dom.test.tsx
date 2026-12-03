@@ -838,6 +838,41 @@ describe("heading menu focus", () => {
     expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
   });
 
+  it("ends a seen press by its touchend alone, so a contextmenu on a lift after over 3 s is still refused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await render([inWt("s1", "a")]);
+      const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+      const pointer = (type: string) => {
+        const e = new Event(type, { bubbles: true });
+        Object.defineProperty(e, "pointerType", { value: "touch" });
+        Object.defineProperty(e, "pointerId", { value: 7 });
+        return e;
+      };
+      const touch = (type: string) => {
+        const e = new Event(type, { bubbles: true, cancelable: true });
+        const t = [{ identifier: 0, clientX: 5, clientY: 5 }];
+        Object.defineProperty(e, "touches", { value: type === "touchstart" ? t : [] });
+        Object.defineProperty(e, "changedTouches", { value: t });
+        return e;
+      };
+      await act(async () => { fold.dispatchEvent(pointer("pointerdown")); fold.dispatchEvent(touch("touchstart")); });
+      await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); useSessionsStore.setState({ owner: foldScopeKey() }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
+      // No `pointerup` is seen: the lift is reported by the touch events alone.
+      await act(async () => {
+        fold.dispatchEvent(touch("touchend"));
+        const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+        Object.defineProperty(ev, "pointerType", { value: "touch" });
+        Object.defineProperty(ev, "pointerId", { value: 7 });
+        fold.dispatchEvent(ev);
+      });
+      expect(document.body.querySelector(".act-gmenu")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not open from the contextmenu on the lift of a press held for over 3 s across a scope switch", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
