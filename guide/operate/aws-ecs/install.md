@@ -8,7 +8,7 @@ source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` for the templates, `deploy/aws/ecs
 English | [日本語](install.ja.md)
 
 Build Agent Fleet on AWS ECS, start the Control Plane, and get to the point where you can sign in with your IdP.
-The stacks and their order are in [Understand the ECS layout](overview.md).
+The stacks and their order are in [Understand the ECS layout](overview.md). What to decide and ask others for beforehand is in [Prepare an ECS deployment](prepare.md).
 
 ## How it works
 
@@ -248,6 +248,7 @@ aws ce update-cost-allocation-tags-status --region us-east-1 \
 
 ## Related
 
+- [Prepare an ECS deployment](prepare.md)
 - [Understand the ECS layout](overview.md)
 - [Set up the alarm for an unreachable database](alarms.md): set it right after building
 - [Turn on optional features with stack parameters](options.md)

@@ -130,3 +130,4 @@ ECS のほうが安くなると思われがちですが、実際は逆です。�
 - [セルフホストの全体像](overview.ja.md#コマンドの場所)：形態ごとの手順
 - [インストールする](install.ja.md)
 - [配備形態](../ref/deploy-targets.ja.md)
+- [配備で決めること](../ref/deploy-decisions.ja.md)：形態を選んだあとに決めることと、形態ごとの設定先

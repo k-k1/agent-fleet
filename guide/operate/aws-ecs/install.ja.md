@@ -8,7 +8,7 @@ source_of_truth: "テンプレートは `deploy/aws/ecs/cfn/*.yaml`、スクリ�
 [English](install.md) | 日本語
 
 AWS の ECS に Agent Fleet を構築し、Control Plane を起動して、IdP でサインインできるところまで進めます。
-スタックの構成と順番は [ECS 構成の全体像](overview.ja.md) にあります。
+スタックの構成と順番は [ECS 構成の全体像](overview.ja.md) にあります。前もって決めることと、ほかの人に頼むものは [ECS への配備を準備する](prepare.ja.md) にあります。
 
 ## 全体像
 
@@ -248,6 +248,7 @@ AWS が何を見つけたかは `list-cost-allocation-tags` でわかります�
 
 ## 関連
 
+- [ECS への配備を準備する](prepare.ja.md)
 - [ECS 構成の全体像](overview.ja.md)
 - [データベースに届かないときのアラームを設定する](alarms.ja.md)：構築したら、続けて設定してください
 - [パラメータで任意の機能をオンにする](options.ja.md)

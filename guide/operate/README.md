@@ -80,6 +80,7 @@ What people running Agent Fleet on their own infrastructure want to do, one task
 | Page | What you can do |
 |---|---|
 | [Understand the ECS layout](aws-ecs/overview.md) | Learn which stack builds what, and in which order to build them |
+| [Prepare an ECS deployment](aws-ecs/prepare.md) | Check what to ask others for, what cannot change later and what to decide, before you build |
 | [Build on ECS](aws-ecs/install.md) | Prepare the account, deploy the stacks, push the images and get to the first sign-in |
 | [Turn on optional features with stack parameters](aws-ecs/options.md) | Turn on preview subdomains, KMS, remote MCP, provided routes, timers and outside engines, and WAF |
 | [Set up the alarm for an unreachable database](aws-ecs/alarms.md) | Get an email when the Control Plane can no longer reach its database |

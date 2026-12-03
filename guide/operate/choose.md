@@ -130,3 +130,4 @@ The domain, the sign-in methods, limits and sizing are ordinary settings you can
 - [Self-hosting at a glance](overview.md#where-the-commands-are): the procedure for each target
 - [Install Agent Fleet](install.md)
 - [Deployment targets](../ref/deploy-targets.md)
+- [Deployment decisions](../ref/deploy-decisions.md): what to decide once the target is chosen, and where each target sets it

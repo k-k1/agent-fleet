@@ -16,6 +16,7 @@ fact has one copy, readable from four directions.
 | [agents.md](agents.md) | Can *this agent* do it? |
 | [repos.md](repos.md) | Can it do it against *this repository provider*? |
 | [deploy-targets.md](deploy-targets.md) | Is it there on *this deployment target*? |
+| [deploy-decisions.md](deploy-decisions.md) | What must be decided before standing up a deployment, and where does *this target* set it? |
 | [roles.md](roles.md) | May *this role* do it? |
 | [settings.md](settings.md) | Where is it configured, and what is the variable? |
 | [limits.md](limits.md) | What is the default, and what is the ceiling? |
