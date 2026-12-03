@@ -49,7 +49,7 @@ Docker Compose で最初の配備を構築し、最初の管理者がサイン�
 | `SUPER_ADMIN_EMAILS` | 最初の配備管理者のアドレス |
 | `DATA_DIR` | データを置くディレクトリ。絶対パスはあとから変えにくいので、ここで決めます |
 | `AF_MASTER_KEY`・`AF_COOKIE_SECRET` | 手順 2 |
-| `DOCKER_GID` | ホストの docker グループの GID。求め方は [Docker Compose で構築する](compose/install.ja.md#1-設定を書いてソースから起動する) にあります |
+| `DOCKER_GID` | ホストの docker グループの GID。求め方は [Docker Compose で構築する](compose/install.ja.md#同じ手順を手作業で) にあります |
 
 `DOCKER_GID` を間違えると、起動したあとに docker のソケットで permission denied になります（[症状から原因を探す](diagnose/checklist.ja.md#コンテナから-docker-を動かす-3-つの制約)）。
 

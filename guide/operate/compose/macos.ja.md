@@ -37,7 +37,7 @@ colima・OrbStack・Docker Desktop のそれぞれで、ワークスペースの
 
 ### 1. `.env` を書く
 
-[Docker Compose で構築する](install.ja.md#1-設定を書いてソースから起動する) のシークレットに加えて、次を書きます。
+[Docker Compose で構築する](install.ja.md#同じ手順を手作業で) のシークレットに加えて、次を書きます。
 
 ```bash
 AUTH=dev                                  # one fixed user, no IdP

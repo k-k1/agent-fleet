@@ -49,7 +49,7 @@ Fill in these first:
 | `SUPER_ADMIN_EMAILS` | The first deployment administrator's address |
 | `DATA_DIR` | Where the data goes. Its absolute path is hard to change later, so decide it now |
 | `AF_MASTER_KEY`, `AF_COOKIE_SECRET` | Step 2 |
-| `DOCKER_GID` | The host's docker group GID. How to find it is in [Deploy with Docker Compose](compose/install.md#1-configure-and-start-from-source) |
+| `DOCKER_GID` | The host's docker group GID. How to find it is in [Deploy with Docker Compose](compose/install.md#the-same-steps-by-hand) |
 
 A wrong `DOCKER_GID` gives permission denied on the docker socket after start-up ([Find the cause from the symptom](diagnose/checklist.md#three-constraints-of-driving-docker-from-a-container)).
 

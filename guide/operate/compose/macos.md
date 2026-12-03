@@ -37,7 +37,7 @@ On each of colima, OrbStack and Docker Desktop these were checked: starting a wo
 
 ### 1. Write `.env`
 
-Besides the secrets from [Deploy with Docker Compose](install.md#1-configure-and-start-from-source), write:
+Besides the secrets from [Deploy with Docker Compose](install.md#the-same-steps-by-hand), write:
 
 ```bash
 AUTH=dev                                  # one fixed user, no IdP
