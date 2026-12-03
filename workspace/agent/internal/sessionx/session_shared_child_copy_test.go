@@ -497,7 +497,7 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "deleted"})); code < 400 {
 			t.Fatalf("= %d %s, want a refusal", code, raw)
 		}
-		if sibs, _ := spawnChildWorkingCopy("parent1", wt); sibs != nil {
+		if sibs, _, _ := spawnChildWorkingCopy("parent1", wt); sibs != nil {
 			t.Fatal("a deleted worktree qualified as a child's copy")
 		}
 	})
@@ -614,8 +614,13 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Remove(session.MetaPath("broken")) })
-		if code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "unreadable"})); !busy(code, raw) {
+		code, raw := env.create(sharedBody(wt, map[string]any{"idempotency_key": "unreadable"}))
+		if !busy(code, raw) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
+		}
+		// Whose copy this is was never established: the refusal must not say it is a child's.
+		if strings.Contains(string(raw), "自分が起こした子の作業コピーですが") || !strings.Contains(string(raw), "確かめられません") {
+			t.Fatalf("= %s, want the share-could-not-be-confirmed wording without naming an owner", raw)
 		}
 	})
 	for _, tc := range []struct {
@@ -694,7 +699,7 @@ func TestSharedChildCopyStoredDirWithSymlinkThenDotDot(t *testing.T) {
 	// Runs in <base>/deep (the target's parent); Clean would say <base>/lex.
 	childFixture(env, "dotkid", link+"/..")
 	alive["dotkid"] = true
-	if sibs, _ := spawnChildWorkingCopy("parent1", lexical); sibs != nil {
+	if sibs, _, _ := spawnChildWorkingCopy("parent1", lexical); sibs != nil {
 		t.Fatalf("siblings = %+v, want none: the stored Dir does not prove the child runs in %s", sibs, lexical)
 	}
 }
@@ -725,7 +730,7 @@ func TestSharedChildCopyBasisIsACheckoutRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	childFixture(env, "innerkid", inner)
-	if sibs, _ := spawnChildWorkingCopy("parent1", inner); sibs != nil {
+	if sibs, _, _ := spawnChildWorkingCopy("parent1", inner); sibs != nil {
 		t.Fatalf("a folder inside a checkout qualified: %+v", sibs)
 	}
 
@@ -890,6 +895,44 @@ func TestSharedCopyNoticeUnwrittenRecordExpires(t *testing.T) {
 	_ = os.Chmod(dir, 0o500)
 	if left := steps(1); left != 0 {
 		t.Fatalf("unwritten record of an archived child: left = %d, want 0", left)
+	}
+}
+
+// With the store unwritable and every sibling the record would tell archived or gone, the record
+// is dropped instead of retried until its TTL; a sibling still to be told keeps it, with only that
+// sibling left in it.
+func TestSharedCopyNoticeUnwrittenRecordPrunesSiblings(t *testing.T) {
+	env, wt, _, _, _ := childCopyEnv(t)
+	childFixture(env, "rev", wt)
+	dir := sharedCopyNotices.Dir()
+	if err := os.MkdirAll(filepath.Join(dir, ".staging"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	im, _ := session.ReadMeta("impl")
+	im.Archived = true
+	session.WriteMeta(im)
+
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl", "ghost"})
+	if left := steps(1); left != 0 {
+		t.Fatalf("every sibling archived or gone: left = %d, want the unwritten record dropped", left)
+	}
+	if n := len(noticeUnwritten); n != 0 {
+		t.Fatalf("noticeUnwritten = %d records, want 0", n)
+	}
+
+	// One sibling is still there: the record stays, naming only that sibling.
+	im.Archived = false
+	session.WriteMeta(im)
+	queueSharedCopyNotice("parent1", "rev", wt, []string{"impl", "ghost"})
+	if left := steps(1); left != 1 {
+		t.Fatalf("a live sibling remains: left = %d, want the record kept", left)
+	}
+	if got := noticeUnwritten["rev"].Siblings; len(got) != 1 || got[0] != "impl" {
+		t.Fatalf("siblings kept = %v, want [impl]", got)
 	}
 }
 
