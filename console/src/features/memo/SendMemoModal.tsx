@@ -429,7 +429,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
             </label>
           )}
           {target?.type === "session" && hasSent && <div className="ui-field-hint">{tr("memo.send_keep_sent")}</div>}
-          {plan && done.size > 0 && (
+          {plan && done.size > 0 && !nothingLeft && (
             <div className="ui-field-hint" role="note">
               {tr("memo.send_partial", {
                 count: String(doneIds.size),

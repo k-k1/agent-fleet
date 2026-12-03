@@ -421,7 +421,7 @@ describe("SendMemoModal retry when the selection changed after a lost answer", (
     expect(memoFlush).not.toHaveBeenCalled();
     expect(ta().readOnly).toBe(false);
     expect(ta().value).toContain("alpha body");
-    expect(document.body.textContent).toContain("一覧から無くなりました");
+    expect(document.body.textContent).toContain("メモが変わりました");
     await typeText("beta only, as edited");
     await act(async () => sendBtn().click());
     expect(memoFlush.mock.calls.map((x) => [x[1], x[2]])).toEqual([[["b"], "beta only, as edited"]]);
@@ -578,5 +578,30 @@ describe("SendMemoModal retry when the selection changed after a lost answer", (
     expect(ta().value).toBe("edited for b");
     await act(async () => sendBtn().click());
     expect(memoFlush.mock.calls.map((x) => [x[1], x[2]])).toEqual([[["a", "b"], "edited for b"]]);
+  });
+
+  it("rebuilds the text from the memos listed now, one that came back included", async () => {
+    await render([a, b]);
+    lose();
+    await act(async () => sendBtn().click());
+    await rerender([b]);
+    await act(async () => sendBtn().click());
+    await rerender([a, b]);
+    const rebuild = [...document.querySelectorAll<HTMLButtonElement>(".ui-field-hint button")].at(-1)!;
+    await act(async () => rebuild.click());
+    expect(ta().value).toContain("alpha body");
+    expect(ta().value).toContain("beta body");
+  });
+
+  it("does not offer to send the rest when nothing is listed any more", async () => {
+    const t2 = memo({ id: "t2", origin: { itemId: "i2", sender: "y" } });
+    await render([a, t2]);
+    memoFlush.mockImplementation((async (_s: string, ids: string[]) =>
+      ids.includes("t2") ? { error: { code: "flush_failed", status: 502 } } : went(ids)) as never);
+    await act(async () => sendBtn().click());
+    expect(document.body.textContent).toMatch(/2 件中 1 件は s1\b/);
+    await rerender([]);
+    expect(document.body.textContent).toContain("送るものが残っていません");
+    expect(document.body.textContent).not.toMatch(/2 件中 1 件は s1\b/);
   });
 });
