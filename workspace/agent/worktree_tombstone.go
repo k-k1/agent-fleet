@@ -99,7 +99,8 @@ var worktreeRestoreScanned, worktreeRestoreRecreated, worktreeBeforeRestoreCompl
 // restoreDeletedWorktree puts a deleted worktree back from its tombstone, then takes the
 // sessions its delete shelved off the shelf. A folder already back (recreated since) is left
 // as it is, and only the sessions are restored. trash, id and archive name the entry t came
-// from; its progress record lives there.
+// from; its progress record lives there. The caller holds the entry's restore mark
+// (markRestoring), which keeps a purge out until this returns.
 func restoreDeletedWorktree(trash *os.Root, id string, archive os.FileInfo, t gitx.WorktreeTombstone) error {
 	if _, ok := gitx.ResolveRepoDir(t.Name); !ok || !gitx.IsReposEntryPath(t.Path, t.Name) {
 		return fmt.Errorf("the worktree %s was not under the repositories folder", t.Name)
@@ -130,9 +131,9 @@ func restoreDeletedWorktree(trash *os.Root, id string, archive os.FileInfo, t gi
 			worktreeRestoreRecreated()
 		}
 		sessionx.WithCleanupLock(func() {
-			// A purge that won since the first check has taken the record with the archive. The
-			// folder is back by now, so its sessions still come back as the record read above
-			// says; only the progress has nowhere left to go.
+			// The restore mark keeps a purge out, so the archive is gone here only when something
+			// outside the Agent removed it. The folder is back by now, so its sessions still come
+			// back as the record read above says; only the progress has nowhere left to go.
 			purged := checkRestoreArchive(trash, id, archive) != nil
 			if err = restoreShelvedRevisions(dir, t.Shelved, record.Shelved); err != nil {
 				return

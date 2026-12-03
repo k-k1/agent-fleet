@@ -121,6 +121,30 @@ func trashPending(id string) bool {
 
 func releaseTrash(id string) { pendingTrash.Delete(filepath.Join(cleanupStoreDir(), id)) }
 
+// restoringEntries holds the trash entries a worktree restore is working on, from its first
+// check of the archive until it returns. A purge refuses such an entry: one that won between the
+// folder coming back and its sessions would leave a restore that failed afterwards with nothing
+// to retry, as the tarball and the progress record went with it. It lives in memory only: a
+// restore does not survive the Agent, and a mark on disk could outlive it and refuse purges
+// for good.
+var restoringEntries sync.Map
+
+// markRestoring marks entry id in trash as being restored. It answers false when another
+// restore holds the mark. Call it under the cleanup lock, after the archive check, so a purge
+// sees either the archive gone or the mark.
+func markRestoring(trash *os.Root, id string) (release func(), ok bool) {
+	key := filepath.Join(trash.Name(), id)
+	if _, held := restoringEntries.LoadOrStore(key, true); held {
+		return nil, false
+	}
+	return func() { restoringEntries.Delete(key) }, true
+}
+
+func restoreRunning(trash *os.Root, id string) bool {
+	_, ok := restoringEntries.Load(filepath.Join(trash.Name(), id))
+	return ok
+}
+
 func writeCleanupBundle(m *cleanupManifest, payloads map[string][]byte, pending bool) error {
 	dir := cleanupStoreDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -510,7 +534,7 @@ func purgeCleanupArchiveIn(root *os.Root, id string) (cleanupManifest, error) {
 	if !validArchiveID(id) {
 		return empty, fmt.Errorf("invalid archive id")
 	}
-	if trashPending(id) {
+	if trashPending(id) || restoreRunning(root, id) {
 		return empty, errTrashPending
 	}
 	// Check both identities before removing anything. The embedded manifest is authoritative
@@ -540,7 +564,7 @@ func purgeCleanupArchiveIn(root *os.Root, id string) (cleanupManifest, error) {
 	// before that keeps an entry whose next restore must still find what it already did. A
 	// purge of an id whose tarball is already gone still clears what an earlier purge left.
 	// Left behind, a record blocks its id for a space (entryIDFree) and is ignored by a worktree
-	// entry with another pin.
+	// entry with another pin, until the next purge sweeps it (sweepStrayRestoreRecords).
 	dropProgress := func() {
 		_ = root.Remove(spaceRestoreRecordName(id))
 		_ = root.Remove(worktreeRestoreRecordName(id))
@@ -555,6 +579,45 @@ func purgeCleanupArchiveIn(root *os.Root, id string) (cleanupManifest, error) {
 	}
 	dropProgress()
 	return man, nil
+}
+
+// sweepStrayRestoreRecords removes the space and worktree restore records whose entry is gone:
+// a purge drops them after the tarball, best effort, and one whose unlink failed is listed
+// nowhere and would otherwise stay until the same id is purged again. A record is stray only
+// when no other file of its entry is left, and no trash or restore of that id is under way.
+// Call it under the cleanup lock: a restore writes its record there, with the tarball present.
+func sweepStrayRestoreRecords(trash *os.Root) {
+	entries, _ := fs.ReadDir(trash.FS(), ".")
+	for _, e := range entries {
+		name := e.Name()
+		var id string
+		switch {
+		case strings.HasSuffix(name, ".space-restore"):
+			id = strings.TrimSuffix(name, ".space-restore")
+		case strings.HasSuffix(name, ".worktree-restore"):
+			id = strings.TrimSuffix(name, ".worktree-restore")
+		default:
+			continue
+		}
+		if !validArchiveID(id) || trashPending(id) || restoreRunning(trash, id) {
+			continue
+		}
+		if entryHasArchiveFiles(trash, id) {
+			continue
+		}
+		_ = trash.Remove(name)
+	}
+}
+
+// entryHasArchiveFiles reports whether any file of entry id other than its restore records is
+// in the trash. A file that cannot be checked counts as present.
+func entryHasArchiveFiles(trash *os.Root, id string) bool {
+	for _, name := range []string{id + ".json", id + ".tar.gz", spaceTrashName(id), restoringMarkerName(id)} {
+		if _, err := trash.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
+			return true
+		}
+	}
+	return false
 }
 
 // unpinPurged lets gc have a purged worktree entry's commits. Run it outside the cleanup lock:
@@ -807,10 +870,26 @@ func restoreCleanupArchive(id string) (map[string]any, error) {
 	// a purge that won the race means a cache delete may already have run, and bringing the
 	// conversation back without its files is the one outcome this lock exists to prevent.
 	var handErr error
+	var releaseRestoring func()
+	defer func() {
+		if releaseRestoring != nil {
+			releaseRestoring()
+		}
+	}()
 	sessionx.WithCleanupLock(func() {
 		if err := checkRestoreArchive(root, id, archiveInfo); err != nil {
 			handErr = err
 			return
+		}
+		// A worktree entry is marked from here until the worktree restore returns, so no purge
+		// lands between the sessions, the folder and the shelf work (restoringEntries).
+		if m.Worktree != nil {
+			release, ok := markRestoring(root, id)
+			if !ok {
+				handErr = errTrashPending
+				return
+			}
+			releaseRestoring = release
 		}
 		// Mark the restore as under way before anything is placed. While the mark stands and
 		// something is left half done, the archive cannot be purged, so that half stays
