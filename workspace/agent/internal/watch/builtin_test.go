@@ -647,6 +647,37 @@ func TestAClosedPRsLaterUpdatesAreNotANewClose(t *testing.T) {
 	}
 }
 
+// GitHub's close time is a real one: a PR reopened and closed again between two observations is a
+// new close even though the cursor never saw it open, and an older or missing close time (a lite
+// read, a stale answer) moves nothing.
+func TestAGitHubPRClosedAgainBetweenObservationsIsANewClose(t *testing.T) {
+	now := time.Now()
+	var cur json.RawMessage
+	version := func(pr branchpr.PR) string {
+		evs, next, _ := PRConditions("github:o/r#1", &pr, cur, now)
+		cur = next
+		for _, e := range evs {
+			if e.Type == "pr.merged" || e.Type == "pr.closed" {
+				return e.Type + "@" + e.Version
+			}
+		}
+		return ""
+	}
+	got := []string{
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T10:00:00Z"}),
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T10:00:00Z"}),
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T11:00:00Z"}), // reopened and closed again
+		version(branchpr.PR{State: "closed", ClosedAt: "2026-12-03T10:30:00Z"}), // a stale answer
+		version(branchpr.PR{State: "closed"}),                                   // no close time
+		version(branchpr.PR{State: "merged", ClosedAt: "2026-12-03T12:00:00Z"}),
+	}
+	want := "pr.closed@2026-12-03T10:00:00Z,pr.closed@2026-12-03T10:00:00Z,pr.closed@2026-12-03T11:00:00Z," +
+		"pr.closed@2026-12-03T11:00:00Z,pr.closed@2026-12-03T11:00:00Z,pr.merged@2026-12-03T12:00:00Z"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("versions = %v", got)
+	}
+}
+
 func TestAMemberBuiltinLeavingTheSetDeliversWhatItOwesFirst(t *testing.T) {
 	sink := &fakeSink{notifyErr: errors.New("outbox down")}
 	e, _, _ := newTestEngine(&fakeSource{}, sink)
