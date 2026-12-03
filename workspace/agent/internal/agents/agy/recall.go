@@ -82,9 +82,10 @@ type recalledPrompt struct {
 // appended late for an earlier index therefore sits where the mirror shows it, not where it
 // landed in the file; for a log with no step_index at all this is plain line order.
 //
-// Only rows the mirror shows can replace an earlier copy of their index (a planner with no text,
-// a system row or an error the conversation DB supplies cannot), so a prompt is dropped here
-// exactly when the mirror drops it.
+// Only rows the mirror shows can replace an earlier copy of their index (a planner with no text
+// and a system row cannot). An ERROR_MESSAGE never replaces a prompt here: the mirror drops the
+// ones the conversation DB knows and this read does not open the DB, and an error is written at
+// its own step, not at a prompt's.
 func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings {
 	prompts := map[int]*recalledPrompt{} // index → surviving prompt; nil when a later row replaced it
 	sc := bufio.NewScanner(rd)
@@ -104,7 +105,7 @@ func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings
 		case s.Type == "USER_INPUT":
 			p := &recalledPrompt{}
 			if _, to, ok := modelSwitch(s.Content); ok {
-				p.model = to
+				p.model = strings.Clone(to) // a substring of the row: keeping it would keep the whole prompt
 			}
 			if mm := userRequestRe.FindStringSubmatch(s.Content); mm != nil {
 				p.hasMode = true
@@ -112,7 +113,7 @@ func recallFrom(rd io.Reader, byLabel map[string]string) agents.RecalledSettings
 			}
 			prompts[idx] = p
 		case s.Source == "MODEL" && s.Type == "PLANNER_RESPONSE" && strings.TrimSpace(s.Content) == "":
-		case s.Source == "MODEL", s.Type == "ERROR_MESSAGE":
+		case s.Source == "MODEL" && s.Type != "ERROR_MESSAGE":
 			if _, ok := prompts[idx]; ok {
 				prompts[idx] = nil
 			}

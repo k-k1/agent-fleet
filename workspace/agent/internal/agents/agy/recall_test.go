@@ -172,12 +172,50 @@ func TestRecallFromOrdersByStepIndex(t *testing.T) {
 			turns: "B",
 		},
 		{
+			// Counter after the hidden row at 7 is 8, so the index-less prompt sits at 8 and the
+			// tool row written at 8 afterwards replaces it. A counter that followed line numbers
+			// (or ignored the hidden row) would leave the prompt in place.
 			name: "an index-less row takes the running counter",
+			rows: []string{
+				userInput(switchTo("None", "A"), "one"),
+				`{"source":"SYSTEM","type":"CHECKPOINT","content":"x"}`,
+				toolRow,
+				userInput(switchTo("A", "B"), "/plan two"),
+				toolRow,
+			},
+			idx:   []int{0, 7, 2, -1, 8},
+			want:  agents.RecalledSettings{Model: "id-a", Mode: "normal"},
+			turns: "A",
+		},
+		{
+			// The surviving copy of index 2 carries neither a switch note nor a request, so
+			// nothing of the older copy (B, plan) may remain.
+			name: "a replacing copy without settings drops the older copy's",
+			rows: []string{
+				userInput(switchTo("None", "A"), "one"), planner,
+				userInput(switchTo("A", "B"), "/plan two"),
+				`{"source":"USER_EXPLICIT","type":"USER_INPUT","content":"plain"}`,
+			},
+			idx:  []int{0, 1, 2, 2},
+			want: agents.RecalledSettings{Model: "id-a", Mode: "normal"},
+		},
+		{
+			name: "a switch note alone keeps the earlier mode",
+			rows: []string{
+				userInput("", "/plan one"), planner,
+				"{\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"content\":\"<USER_SETTINGS_CHANGE>\\n" + switchTo("None", "B") + "\\n</USER_SETTINGS_CHANGE>\"}",
+			},
+			idx:  []int{0, 1, 2},
+			want: agents.RecalledSettings{Model: "id-b", Mode: "plan"},
+		},
+		{
+			name: "an error row never replaces a prompt",
 			rows: []string{
 				userInput(switchTo("None", "A"), "one"), planner,
 				userInput(switchTo("A", "B"), "two"),
+				`{"source":"MODEL","type":"ERROR_MESSAGE","content":"boom"}`,
 			},
-			idx:  []int{0, 7, -1},
+			idx:  []int{0, 1, 2, 2},
 			want: agents.RecalledSettings{Model: "id-b", Mode: "normal"},
 		},
 	}
