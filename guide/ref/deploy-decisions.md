@@ -1,5 +1,6 @@
 ---
 audience: "whoever stands up a new deployment (operator, deployment administrator), and the people they ask to prepare parts of it"
+search_keywords: "prepare, preparation, checklist, prerequisites, requirements"
 source_of_truth: "for the knob names, `deploy/compose/.env.example`, `deploy/aws/ecs/cfn/*.yaml`, `deploy/gcp/gke/variables.tf` and `deploy/kubernetes/overlays/gke/cp.env` (a contradiction is a bug in this page)"
 ---
 
@@ -32,8 +33,8 @@ How to choose is on the page in each row's "Details" column; this table does not
 | D-07 | Whether people on no roster and in no tenant's auto-join domain get in | `invite` (they do not), `auto` (whoever passes the allowlist joins the default tenant) | ○ | [`AF_PROVISION`: `invite` or `auto`](../operate/install-decisions.md#afprovision-invite-or-auto) |
 | D-08 | Whether to split tenants | One (default), several | ○ | [One tenant, or several](../operate/install-decisions.md#one-tenant-or-several) |
 | D-09 | Generating `AF_MASTER_KEY`, and where its copy is kept | A vault separate from the data (a password vault or secret manager). The vault can move; the key's value cannot change, and once lost it is gone | × | [Handle the deployment keys](../operate/secure/deployment-keys.md) |
-| D-10 | Where the data lives, and whether it survives removing the deployment | Differs by target (table below) | Depends on the target | The target's preparation page |
-| D-11 | How backups are taken | Differs by target (table below) | ○ | The target's preparation page |
+| D-10 | Where the data lives, and whether it survives removing the deployment | Differs by target (table below) | Depends on the target | Each cell of the table below |
+| D-11 | How backups are taken | Differs by target (table below) | ○ | Each cell of the table below |
 | D-12 | Whether to use preview subdomains, and on which domain | Not used (default), a registrable domain other than the Console's (recommended), a sibling of the Console | △ | [Put the preview domain on a separate domain](../operate/secure/controls.md#put-the-preview-domain-on-a-separate-domain) |
 | D-13 | Which address outbound traffic leaves from, and whether it is recorded and restricted | Differs by target (table below) | △ | [Control outbound traffic](../operate/secure/egress.md) |
 | D-14 | Where images come from, and which version | The public registry, your own registry. Moving to a newer version is an upgrade; going back means restoring the backup taken before it | △ | [Upgrade](../operate/run/upgrade.md) |
@@ -58,7 +59,7 @@ The Kubernetes column is for GKE: Terraform variables, and the overlay's `cp.env
 | D-07 | `AF_PROVISION` | `AfProvision` (default `invite`) | Add `AF_PROVISION` to `cp.env` (the shipped `cp.env` has none, and without it the default is `auto`) |
 | D-08 | **Admin** in the Console | **Admin** in the Console | **Admin** in the Console |
 | D-09 | `AF_MASTER_KEY` in `.env`, with a copy in the vault | SSM `/af-cp/master-key`, with a copy in the vault | The Secret `af-cp-secrets`, with a copy in the vault |
-| D-10 | `DATA_DIR` (moving its absolute path is a procedure) | `10-data`'s `Persistence` | The Cloud SQL instance Terraform creates, and the Control Plane's disk (`af-cp-data`). Per-member volumes are created by the cluster from the StorageClass Terraform creates (`reclaimPolicy: Delete`) |
+| D-10 | `DATA_DIR` (moving its absolute path is a procedure; [What is painful to change later](../operate/choose.md#what-is-painful-to-change-later)) | `10-data`'s `Persistence` ([Decide whether data survives](../operate/aws-ecs/cost.md#decide-whether-data-survives)) | The Cloud SQL instance Terraform creates, and the Control Plane's disk (`af-cp-data`). Per-member volumes are created by the cluster from the StorageClass Terraform creates (`reclaimPolicy: Delete`) |
 | D-11 | Run `backup.sh` on a schedule ([Back up and restore](../operate/run/backup-restore.md)) | EFS and RDS backups under `Persistence=retain` ([Back up and restore EFS](../operate/aws-ecs/backup.md)) | Terraform's `sql_backup_retention_days`; give the Control Plane's disk (`af-cp-data`) a snapshot schedule separately. Homes are not backed up ([Back up and restore](../operate/kubernetes/backup.md#what-has-to-survive)) |
 | D-12 | `AF_PREVIEW_DOMAIN`. You provide the wildcard DNS name and certificate | `PreviewDomain`, `PreviewHostedZoneId` | Terraform's `preview_domain` (inside `dns_zone`), `AF_PREVIEW_DOMAIN` in `cp.env` |
 | D-13 | The host's address. Recording and restricting: [Fence workspaces on Docker Compose](../operate/secure/egress.md#fence-workspaces-on-docker-compose) | `00-network`'s `EgressRoute`, `NatEipAllocationId`, and `GatewayEipAllocationId` with `GatewayEipAddress` for the gateway | The static address of the Cloud NAT Terraform creates. Recording works; restricting cannot be enforced ([What it can hold](../operate/secure/egress.md#what-it-can-hold)) |

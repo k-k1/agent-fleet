@@ -1,5 +1,6 @@
 ---
 audience: "配備を新しく立てる人（運用担当・配備管理者）と、その人から頼まれて準備する人"
+search_keywords: "準備, 事前準備, チェックリスト, チェックシート, 必要なもの, 前提条件"
 source_of_truth: "設定先の名前は `deploy/compose/.env.example`、`deploy/aws/ecs/cfn/*.yaml`、`deploy/gcp/gke/variables.tf` と `deploy/kubernetes/overlays/gke/cp.env`（食い違ったら、このページの誤り）"
 ---
 
@@ -32,8 +33,8 @@ source_of_truth: "設定先の名前は `deploy/compose/.env.example`、`deploy/
 | D-07 | 名簿にもテナントの自動参加ドメインにもない人を入れるか | `invite`（入れない）、`auto`（許可リストを通れば既定のテナントに入る） | ○ | [`AF_PROVISION` を `invite` にするか `auto` にするか](../operate/install-decisions.ja.md#afprovision-を-invite-にするか-auto-にするか) |
 | D-08 | テナントを分けるか | 1 つ（既定）、複数 | ○ | [テナントを 1 つにするか、分けるか](../operate/install-decisions.ja.md#テナントを-1-つにするか分けるか) |
 | D-09 | `AF_MASTER_KEY` を生成し、控えをどこに保管するか | データとは別の保管庫（パスワード保管庫・シークレットマネージャー）。保管庫は移せるが、キーの値は変えられず、失うと戻らない | × | [配備のキーを扱う](../operate/secure/deployment-keys.ja.md) |
-| D-10 | データをどこに置き、配備を消したときに残すか | 形態ごとに違う（下の表） | 形態による | 形態ごとの準備のページ |
-| D-11 | バックアップをどう取るか | 形態ごとに違う（下の表） | ○ | 形態ごとの準備のページ |
+| D-10 | データをどこに置き、配備を消したときに残すか | 形態ごとに違う（下の表） | 形態による | 下の表の各欄 |
+| D-11 | バックアップをどう取るか | 形態ごとに違う（下の表） | ○ | 下の表の各欄 |
 | D-12 | プレビュー用サブドメインを使うか、どのドメインに置くか | 使わない（既定）、Console とは別の登録ドメイン（推奨）、Console の兄弟 | △ | [プレビュー用ドメインを別のドメインに置く](../operate/secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く) |
 | D-13 | 外向きの通信をどのアドレスから出すか、記録・制限するか | 形態ごとに違う（下の表） | △ | [外向きの通信を制御する](../operate/secure/egress.ja.md) |
 | D-14 | イメージをどこから取り、どの版にするか | 公開レジストリ、自前のレジストリ。新しい版へは上げられるが、前の版に戻すには上げる前のバックアップから復元する | △ | [アップグレードする](../operate/run/upgrade.ja.md) |
@@ -58,7 +59,7 @@ Kubernetes の列は GKE のもので、Terraform の変数と、オーバーレ
 | D-07 | `AF_PROVISION` | `AfProvision`（既定 `invite`） | `cp.env` に `AF_PROVISION` を足す（同梱の `cp.env` にはなく、書かないと `auto`） |
 | D-08 | Console の **管理** | Console の **管理** | Console の **管理** |
 | D-09 | `.env` の `AF_MASTER_KEY`。控えを保管庫に | SSM の `/af-cp/master-key`。控えを保管庫に | Secret `af-cp-secrets`。控えを保管庫に |
-| D-10 | `DATA_DIR`（絶対パスを変えるには移す手順が要る） | `10-data` の `Persistence` | Terraform が作る Cloud SQL と、Control Plane のディスク（`af-cp-data`）。メンバーごとのボリュームは、Terraform が作る StorageClass に従ってクラスターが作る（`reclaimPolicy: Delete`） |
+| D-10 | `DATA_DIR`（絶対パスを変えるには移す手順が要る。[あとから変えにくいもの](../operate/choose.ja.md#あとから変えにくいもの)） | `10-data` の `Persistence`（[データを残すかを決める](../operate/aws-ecs/cost.ja.md#データを残すかを決める)） | Terraform が作る Cloud SQL と、Control Plane のディスク（`af-cp-data`）。メンバーごとのボリュームは、Terraform が作る StorageClass に従ってクラスターが作る（`reclaimPolicy: Delete`） |
 | D-11 | `backup.sh` を定期的に動かす（[バックアップして復元する](../operate/run/backup-restore.ja.md)） | `Persistence=retain` で EFS と RDS のバックアップ（[EFS をバックアップ・復元する](../operate/aws-ecs/backup.ja.md)） | Terraform の `sql_backup_retention_days`。Control Plane のディスク（`af-cp-data`）には別にスナップショットの予定を入れる。ホームはバックアップされない（[バックアップ・復元する](../operate/kubernetes/backup.ja.md#残すべきもの)） |
 | D-12 | `AF_PREVIEW_DOMAIN`。ワイルドカードの DNS と証明書は自分で用意する | `PreviewDomain`、`PreviewHostedZoneId` | Terraform の `preview_domain`（`dns_zone` の中に置く）、`cp.env` の `AF_PREVIEW_DOMAIN` |
 | D-13 | ホストのアドレス。記録と制限は [Docker Compose でワークスペースを柵で囲う](../operate/secure/egress.ja.md#docker-compose-でワークスペースを柵で囲う) | `00-network` の `EgressRoute`、`NatEipAllocationId`、ゲートウェイなら `GatewayEipAllocationId` と `GatewayEipAddress` | Terraform が作る Cloud NAT の固定アドレス。記録はできるが、制限は強制できない（[縛れる範囲](../operate/secure/egress.ja.md#縛れる範囲)） |

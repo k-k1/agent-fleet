@@ -21,6 +21,7 @@ What people running Agent Fleet on their own infrastructure want to do, one task
 | Page | What you can do |
 |---|---|
 | [Install Agent Fleet](install.md) | Generate the secrets, configure sign-in, start it, sign in as the first administrator and welcome members |
+| [Deployment decisions](../ref/deploy-decisions.md) | See what to decide before standing up a deployment, whether it can change later, and where each target sets it |
 | [Choose the tenant and provisioning model](install-decisions.md) | Decide how the certificate is obtained, invitation or automatic admission, how tenants are split, and each tenant's sign-in |
 
 ## Day-to-day operations

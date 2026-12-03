@@ -1,5 +1,6 @@
 ---
 audience: "AWS の ECS（`ecs` / `ecs-ec2`）に新しく配備を立てる配備管理者と、その人から準備を頼まれる人（AWS・DNS・IdP の担当者）"
+search_keywords: "事前準備, チェックリスト, チェックシート, 必要なもの, 前提条件, 記入例, パラメータシート"
 source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` のパラメータと既定値、`deploy/aws/ecs/cfn/PARAMETERS.md`（食い違ったら、このページの誤り）"
 ---
 
@@ -42,7 +43,7 @@ ECS に構築を始める前に、ほかの人に頼むもの、あとから変�
 |---|---|
 | AWS アカウントとリージョン | 別の配備になる。データを移すことになる |
 | スタック名 | ほかのスタックが名前で参照している（`NetworkStackName` など）。`30-ingress` は 29 文字まで（ALB の名前 `af-<スタック名>` の上限による）。`Persistence=retain` では、データのスタック名は 37 文字まで（EFS のバックアップボールトの名前の上限による）。`10-data` で `EgressArchive=create` にするなら、さらにバケット名 `af-<スタック名>-egress-archive-<アカウント ID>-<リージョン>` が 63 文字に収まる長さまで（`ap-northeast-1` なら 17 文字）。バケット名に使うため、大文字も使えない |
-| VPC の範囲 | 既定は `VpcCidr` の `10.20.0.0/16`。サブネットは 6 つで、公開・非公開の 4 つはテンプレートの中に、ワークスペース用の 2 つは `WorkspaceSubnet0Cidr`・`WorkspaceSubnet1Cidr` にあり、どれも `10.20.x` で固定されている。社内の範囲や、VPN・ピアリングでつなぐ先と重なるなら、最初の構築の前に `VpcCidr`・テンプレートの 4 つ・パラメータの 2 つをそろえて変える（6 つが重ならずに VPC の中に収まること）。構築したあと、VPC と公開・非公開のサブネットは、ほかのスタックが読み込んでいるため、ふつうのスタックの更新では変えられない。ワークスペース用の 2 つは変えられ、新しいサブネットは `update.sh` が `30-ingress` に渡す |
+| VPC の範囲 | 既定は `VpcCidr` の `10.20.0.0/16`。サブネットは 6 つで、公開・非公開の 4 つは `00-network.yaml` の `Mappings` の `Subnets` に、ワークスペース用の 2 つは `WorkspaceSubnet0Cidr`・`WorkspaceSubnet1Cidr` にあり、どれも `10.20.x` で固定されている。社内の範囲や、VPN・ピアリングでつなぐ先と重なるなら、最初の構築の前に `VpcCidr`・テンプレートの 4 つ・パラメータの 2 つをそろえて変える（6 つが重ならずに VPC の中に収まること）。構築したあと、VPC と公開・非公開のサブネットは、ほかのスタックが読み込んでいるため、ふつうのスタックの更新では変えられない。ワークスペース用の 2 つは変えられ、新しいサブネットは `update.sh` が `30-ingress` に渡す |
 | `10-data` の `DbName`・`DbUsername` | `30-ingress` が既定の `agentfleet`・`afadmin` で接続する。変えない |
 | `AF_MASTER_KEY`（D-09） | 失うと、このキーで暗号化して保存した認証情報が読めなくなる。復元するときも同じキーが要る |
 | 費用の按分を始める日 | タグが付いていなかった期間の費用は、メンバーに割り当てられない。按分するなら、構築した日に始める（[費用をメンバーごとに分ける](install.ja.md#費用をメンバーごとに分ける任意)） |
@@ -65,7 +66,7 @@ ECS に構築を始める前に、ほかの人に頼むもの、あとから変�
 
 ### サインイン
 
-- [ ] D-04 使う IdP。ECS では、Google（`GoogleClientId`）、OIDC の IdP 1 つ（`OidcProviderId`・`OidcIssuer`・`OidcClientId`・`OidcTrust`）、GitHub（`GithubAllowedOrgs`・`GithubClientId`、シークレットは SSM の `<SsmPrefix>/github-client-secret`。[`cfn/PARAMETERS.md` の `GithubAllowedOrgs`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)）を並べて使える。サインインは Control Plane 自身がする（`AuthMode=oauth`）
+- [ ] D-04 使う IdP。ECS では、Google（`GoogleClientId`）、OIDC の IdP 1 つ（`OidcProviderId`・`OidcIssuer`・`OidcClientId`・`OidcTrust`）、GitHub（`GithubAllowedOrgs`・`GithubClientId`・`GithubAllowedDomains`、シークレットは SSM の `<SsmPrefix>/github-client-secret`。[`cfn/PARAMETERS.md` の `GithubAllowedOrgs`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)）を並べて使える。サインインは Control Plane 自身がする（`AuthMode=oauth`）
 - [ ] D-05 サインインを許すアドレスとドメイン（`AllowedEmails`・`AllowedDomains`）
 - [ ] D-06 最初の配備管理者（`SuperAdminEmails`）
 - [ ] D-07 名簿にない人を入れるか（`AfProvision`。既定は `invite`）
