@@ -126,6 +126,11 @@ type meterRun struct {
 	// coverage was written before they were (meter_limit.go). An entry without it metered every
 	// definition best-effort.
 	Exact []string `json:"exact,omitempty"`
+	// Logged: when it ended, this run had made the detail log's row, or counted it in LogOmitted,
+	// for every call it counted on the date (meter_log.go). Only an end mark sets it, and anything
+	// that undoes the end clears it, so a run that died, or an older version that wrote the entry
+	// (or rewrote the record) without knowing it, reads as a run whose rows may fall short.
+	Logged bool `json:"logged,omitempty"`
 }
 
 // validate refuses a record that decodes but cannot be one this meter wrote.
@@ -1070,7 +1075,7 @@ func (m *meterStore) unendLocked(d *meterDay) {
 	}
 	for i := range d.Runs {
 		if d.Runs[i].ID == m.run {
-			d.Runs[i].Ended = false
+			d.Runs[i].Ended, d.Runs[i].Logged = false, false
 		}
 	}
 }
@@ -1089,6 +1094,8 @@ func (m *meterStore) stop() {
 		close(m.stopCh)
 	}
 	m.flushDirtyLocked()
+	// Rows a full queue left out are counted now, so the end marks below can say the log is whole.
+	m.writeLeftOutLocked()
 	dates := make([]string, 0, len(m.touched))
 	for date := range m.touched {
 		dates = append(dates, date)
@@ -1102,9 +1109,12 @@ func (m *meterStore) stop() {
 				continue // pruned, lost or unreadable: its date is partial at the next start anyway
 			}
 		}
+		// A row still waiting for the worker may be lost with the process: the date's log is
+		// claimed whole only when none is.
+		logged := !m.rowsOwed(date)
 		for i := range d.Runs {
 			if d.Runs[i].ID == m.run {
-				d.Runs[i].Ended = true
+				d.Runs[i].Ended, d.Runs[i].Logged = true, logged
 			}
 		}
 		// A failed write leaves the end unwritten, which reads as a run that did not end.
