@@ -331,9 +331,20 @@ func TestWorktreeRestoreKeepsAPurgeOutUntilItReturns(t *testing.T) {
 	}
 	path := "/cleanup/archives/" + id + "/restore"
 	inProgress := gitx.ErrCodeDeleteInProgress()
+	// A second restore that is not refused waits behind the first one's deletion gate, which
+	// this hook holds: its client gives up, so the test fails instead of hanging.
+	bounded := &http.Client{Timeout: 20 * time.Second}
 	worktreeRestoreRecreated = func() {
-		if code := errCodeOf(t, e.srv, "POST", path, http.StatusConflict); code != inProgress {
-			t.Errorf("second restore: code %q, want %q", code, inProgress)
+		res, err := bounded.Post(e.srv.URL+path, "application/json", nil)
+		if err != nil {
+			t.Errorf("second restore did not answer while the first one ran: %v", err)
+		} else {
+			var body struct{ Error struct{ Code string } }
+			_ = json.NewDecoder(res.Body).Decode(&body)
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusConflict || body.Error.Code != inProgress {
+				t.Errorf("second restore = %d %q, want 409 %q", res.StatusCode, body.Error.Code, inProgress)
+			}
 		}
 		if code := errCodeOf(t, e.srv, "DELETE", "/cleanup/archives/"+id, http.StatusConflict); code != inProgress {
 			t.Errorf("purge during the restore: code %q, want %q", code, inProgress)
