@@ -759,7 +759,7 @@ const (
 	// pending: armed, the due query lists it, also once its time has passed. It says nothing about
 	// whether this CP runs a scheduler at all: SchedulerOff does.
 	scheduleOutcomePending = "pending"
-	scheduleOutcomePaused  = "paused" // not armed, and its last run (if any) predates a person's change: it runs only if a person acts
+	scheduleOutcomePaused  = "paused" // not armed, and never run or armed again since its last run: it runs only if a person acts
 	scheduleOutcomeFired   = "fired"
 	scheduleOutcomeSkipped = "skipped"
 	scheduleOutcomeFailed  = "failed"
@@ -772,7 +772,7 @@ type scheduleOutcomeDTO struct {
 	Status     string `json:"status,omitempty"`   // last_status, when the outcome is a run's result
 	FiredAt    string `json:"fired_at,omitempty"` // last_run, likewise
 	NextRun    string `json:"next_run,omitempty"`
-	// SchedulerOff: this CP runs no scheduler (AF_SCHEDULER_INTERVAL unset or 0), so a pending row
+	// SchedulerOff: this CP's scheduler is turned off (AF_SCHEDULER_INTERVAL=0), so a pending row
 	// will not fire here however long the caller waits.
 	SchedulerOff bool `json:"scheduler_off,omitempty"`
 }
@@ -800,18 +800,19 @@ func (a scheduleAPI) outcome(w http.ResponseWriter, r *http.Request, mv store.Me
 // Managed session may mean it was queued behind a running turn.
 //
 // A row that is armed is pending whatever its past runs were (a once a member moved after it
-// fired waits again). A row changed after its last run (updated_at later than last_run: a pause,
-// resume or edit; the scheduler's own write sets both to the same instant) is no longer described
-// by that run, so it reads as paused rather than as the old result.
+// fired waits again). A row a person armed again after its last run and then disarmed (run-now,
+// resume, then pause) is no longer described by that run: RearmedAfterRun, which only the arming
+// writes set and the scheduler's record of a run clears, makes it read as paused rather than as
+// the old result. An edit that arms nothing (an empty PATCH, a new label) leaves the result.
 func scheduleOutcomeOf(sch store.Schedule) scheduleOutcomeDTO {
 	out := scheduleOutcomeDTO{ScheduleID: sch.ID, NextRun: sch.NextRun}
 	switch {
 	case sch.Enabled && sch.NextRun != "" && !sch.ApprovalPending:
 		out.Outcome = scheduleOutcomePending
 		return out
-	case sch.LastRun == "" || sch.UpdatedAt > sch.LastRun:
-		// Paused or held for approval before it ran, or stopped by a person after its last run:
-		// the due query skips it. Both stamps are RFC 3339 UTC, so they compare as strings.
+	case sch.LastRun == "" || sch.RearmedAfterRun:
+		// Paused or held for approval before it ran, or armed again and then stopped by a person:
+		// the due query skips it.
 		out.Outcome = scheduleOutcomePaused
 		return out
 	}

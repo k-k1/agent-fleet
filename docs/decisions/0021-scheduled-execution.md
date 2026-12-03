@@ -237,9 +237,12 @@ passed may still be waiting for a tick (a CP that was down or starting) or be in
 classified from one read of the schedule row:
 
 - `pending`: the row is armed (enabled, with a `next_run`, not held for approval), whatever its time. It does not say
-  that this CP runs a scheduler; `scheduler_off: true` says it runs none.
-- `paused`: not armed, and either never run or changed by a person after its last run (`updated_at` later than
-  `last_run`; the scheduler's own write stamps both with the same instant). It runs only if a person acts.
+  that this CP runs a scheduler; `scheduler_off: true` says its scheduler is turned off (`AF_SCHEDULER_INTERVAL=0`).
+- `paused`: not armed, and either never run or armed again by a person after its last run and then stopped (run-now,
+  resume or approval, then pause). A new column, `rearmed_after_run`, records the second case. Only the writes that arm
+  a row set it (resume, run-now, approval, an edit that arms it, a moved time, a restore), and the scheduler clears it when
+  it records a run, so an edit that arms nothing (an empty PATCH, a new label) keeps the last run's result. It runs only
+  if a person acts.
 - Otherwise the result of the last run: `fired`, `skipped` (`skipped_*`, and `fired_noop`, which delivered nothing) or
   `failed` (`error:*`, and any status this build does not know), with `status` and `fired_at`.
 
