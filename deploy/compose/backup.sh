@@ -46,9 +46,10 @@ mkdir -p "$OUT_DIR"
 # Services to quiesce: cp, plus caddy when it is still in compose. The Caddyfile's
 # "Alternative 2" drops caddy for operators with their own proxy, and `docker compose stop`
 # fails as a whole when one named service is undefined, which left cp running underneath tar.
-# --profile '*' so that a service behind a profile is still seen as defined and listed as
-# running; stop/start stay limited to the names picked here.
-DC=(docker compose --profile '*')
+# --profile '*' only to list which services are defined, so a service behind a profile stays
+# visible; --no-consistency keeps a half-configured unrelated profile from failing the listing.
+# Everything else names cp / caddy without the wildcard, which would also pull in optional
+# depends_on targets and validate profiles that have nothing to do with the backup.
 STOP_SVCS=()
 pick_services() {
   local defined svc
