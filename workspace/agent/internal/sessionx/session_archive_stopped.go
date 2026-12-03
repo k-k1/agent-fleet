@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
-	"github.com/k-k1/agent-fleet/workspace/agent/internal/fleetgraph"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/lifegate"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
@@ -211,11 +210,12 @@ func archiveSkipReason(m session.Meta) string {
 // included), so holding it exclusively means no start is in flight and none can begin: "not
 // running" read inside it stays true through the shelf mark and the local clean-up, which
 // therefore run inside it too. A start that read the meta before the mark is refused by
-// reserveLaunch (settledSince), and the resume paths that run on their own refuse an archived
-// session.
+// reserveLaunch (settledSince), one that reads it after by HandleStartSession, and the resume
+// paths that run on their own refuse an archived session.
 //
-// What follows the mark outside the gate is what ArchiveSession also does after its mark: the
-// held inputs, the graph, and the usage-limit bookings (cancelShelvedBookings).
+// The held inputs and the graph row are dropped inside the gate too, so a restore, which takes
+// the gate exclusively, never has them applied to it (shelf_gate.go). Only the usage-limit
+// bookings are cancelled outside it (cancelShelvedBookings), as ArchiveSession does.
 func archiveIfStopped(ctx context.Context, name string) archiveStoppedResult {
 	skip := func(reason string) archiveStoppedResult {
 		return archiveStoppedResult{Name: name, Outcome: archiveOutcomeSkipped, Reason: reason}
@@ -237,6 +237,9 @@ func archiveIfStopped(ctx context.Context, name string) archiveStoppedResult {
 		return skip(archiveSkipBusy)
 	}
 	reason, err := shelveIfStopped(ctx, name)
+	if err == nil && reason == "" {
+		dropShelvedInputs(name)
+	}
 	x.Unlock()
 	switch {
 	case err != nil:
@@ -244,9 +247,6 @@ func archiveIfStopped(ctx context.Context, name string) archiveStoppedResult {
 	case reason != "":
 		return skip(reason)
 	}
-	agents.DropHeld(name, agents.DropArchived)
-	dropPendingPeers(name, "archived")
-	fleetgraph.RecordArchived(name, true)
 	cancelShelvedBookings(ctx, name)
 	return archiveStoppedResult{Name: name, Outcome: archiveOutcomeArchived}
 }

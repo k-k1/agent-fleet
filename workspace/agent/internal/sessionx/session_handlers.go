@@ -1584,6 +1584,9 @@ func ArchiveSession(m session.Meta) error {
 	if wasAlive {
 		fleetgraph.RecordDeath(name, "", 0, 0) // write site ④, part 1: end the run being folded away
 	}
+	// The mark and the clean-up after it hold the gate, so a restore lands before both or after
+	// both (shelf_gate.go).
+	lease := enterForShelf(name)
 	// Written onto the meta as it is now: m is a snapshot (a working-copy delete passes one from
 	// ListMetas), and writing it back would roll back a lock set meanwhile — or bring back a
 	// session deleted meanwhile.
@@ -1596,15 +1599,13 @@ func ArchiveSession(m session.Meta) error {
 		return true
 	})
 	if !wrote {
+		lease.Release()
 		return err
 	}
-	// Dropping inputs is irreversible. The next start can still consume them if the shelf
-	// write failed and left the session active.
-	agents.DropHeld(name, agents.DropArchived)
-	dropPendingPeers(name, "archived")
-	fleetgraph.RecordArchived(name, true) // write site ④, part 2: AFTER the death above, never before
-	// Last: the Control Plane's delete can take its timeout, and a restore that lands meanwhile
-	// must not have its inputs dropped or its graph row overwritten by this archive.
+	dropShelvedInputs(name)
+	lease.Release()
+	// Last, outside the gate: the Control Plane's delete can take its timeout, and a restore that
+	// lands meanwhile must not have its inputs dropped or its graph row overwritten by this archive.
 	cancelArchivedResume(name)
 	return nil
 }
@@ -1617,7 +1618,11 @@ func HandleRestoreSession(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusBadRequest, "bad_name", "invalid session name")
 		return
 	}
-	m, ok, err := restoreSession(name, nil)
+	m, ok, err := restoreSession(r.Context(), name, nil)
+	if errors.Is(err, errRestoreGate) {
+		writeRestoreBusy(w)
+		return
+	}
 	if err != nil {
 		httpx.WriteErr(w, http.StatusInternalServerError, errCodeMetaWriteFailed, "could not restore the session: "+err.Error())
 		return
@@ -1631,17 +1636,27 @@ func HandleRestoreSession(w http.ResponseWriter, r *http.Request) {
 
 // RestoreSession takes a session off the shelf without the HTTP shell.
 func RestoreSession(name string) (session.Meta, bool) {
-	m, ok, _ := restoreSession(name, nil)
+	m, ok, _ := restoreSession(context.Background(), name, nil)
 	return m, ok
 }
 
 // RestoreShelvedSession rechecks the folder and shelf state under the meta lock.
 func RestoreShelvedSession(name string, belongs func(session.Meta) bool) error {
-	_, _, err := restoreSession(name, belongs)
+	_, _, err := restoreSession(context.Background(), name, belongs)
 	return err
 }
 
-func restoreSession(name string, belongs func(session.Meta) bool) (session.Meta, bool, error) {
+// errRestoreGate is a restore that could not take the session's lifecycle gate in time.
+var errRestoreGate = errors.New("the session's lifecycle gate could not be taken")
+
+// restoreSession takes the session off the shelf with its lifecycle gate held exclusively, so an
+// archive's mark and its clean-up are either both before it or both after it (shelf_gate.go).
+func restoreSession(ctx context.Context, name string, belongs func(session.Meta) bool) (session.Meta, bool, error) {
+	x, err := lockForRestore(ctx, name)
+	if err != nil {
+		return session.Meta{}, false, fmt.Errorf("%w: %w", errRestoreGate, err)
+	}
+	defer x.Unlock()
 	// Under the meta lock, on the meta as it is now: a lock set, or a delete, since the read
 	// above must not be rolled back (ADR 0101).
 	m, ok, err := updateSessionMetaChecked(name, func(m *session.Meta) bool {
