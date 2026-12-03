@@ -95,6 +95,13 @@ envval() {
   printf '%s' "$v"
 }
 
+# backup.sh sources .env with bash, where blanks around `=` do not make an assignment
+# (`VERSION= 1` runs a command, `KEY = v` is a command not found). Refuse such a line in ANY
+# key now: it would fail the backup after the Control Plane has been stopped.
+if awk '{ if ($0 ~ /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*([ \t]+=|=[ \t]+[^ \t#])/) bad = 1 } END { exit !bad }' .env; then
+  die ".env has an assignment with blanks around '=' (for example 'KEY = value'). backup.sh reads .env with bash, where that is not an assignment: write KEY=value, then run update.sh again"
+fi
+
 # The rewrite below is line based. A quoted value that spans lines can hold a line that looks
 # like VERSION=…; refuse such a .env now, before anything is touched, rather than edit it.
 if ! awk -v sq="'" '{ if (match($0, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=/)) { v = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", v); c = substr(v, 1, 1);
@@ -191,6 +198,12 @@ fi
 # it, so the CP can be running on one directory while the backup captures another one.
 ENV_DATA_DIR="$(envval DATA_DIR)"
 [ -n "$ENV_DATA_DIR" ] || die "DATA_DIR is not set in .env, and backup.sh needs it"
+norm_dir_slash() { local d="$1"; while [ "${#d}" -gt 1 ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done; printf '%s' "$d"; }
+# tar in backup.sh is given DATA_DIR itself and does not follow a symlink: the archive would
+# hold the link and none of the data.
+if [ -L "$(norm_dir_slash "$ENV_DATA_DIR")" ]; then
+  die "DATA_DIR=$ENV_DATA_DIR is a symlink: backup.sh would archive the link, not the data behind it. Point DATA_DIR at the real directory (and the same path in the compose bind) before upgrading"
+fi
 # The same directory under two spellings (a trailing slash, /srv/./x, a symlink) compares equal.
 norm_dir() {
   local d="$1" r

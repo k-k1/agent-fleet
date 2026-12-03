@@ -454,7 +454,7 @@ echo "== case 39: syntax backup.sh cannot source is refused up front (blanks aro
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 sed -i 's/^VERSION=.*/export VERSION = 0.53.0/' "$DEP/.env"
 AF_VERSION=0.54.0 run
-[ "$RC" = 1 ] && grep -q "not a release version" "$WORK/out.txt" || fail "blanks around =: rc=$RC"
+[ "$RC" = 1 ] && grep -q "blanks around" "$WORK/out.txt" || fail "blanks around =: rc=$RC"
 ! called 'compose (pull|stop|up)|^backup.sh' || fail "blanks around =: touched something"
 
 echo "== case 40: a failing container listing stops; a WS_DATA elsewhere stops; /srv/./x equals /srv/x =="
@@ -484,5 +484,20 @@ new_deploy 0.53.0; make_release 0.54.0 "" "AF_NEW_KNOB=1" >/dev/null
 echo "  export AF_NEW_KNOB=2" >> "$DEP/.env"
 AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] || fail "export key: rc=$RC"
+
+echo "== case 43: blanks around = in ANY key, and a symlinked DATA_DIR, are refused before the stop =="
+for line in 'VERSION= 0.53.0' 'export CP_ADDR = 127.0.0.1:8099' 'OTHER =x'; do
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  if [ "${line%%=*}" = "VERSION" ]; then sed -i "s/^VERSION=.*/$line/" "$DEP/.env"; else echo "$line" >> "$DEP/.env"; fi
+  AF_VERSION=0.54.0 run
+  [ "$RC" = 1 ] && grep -q "blanks around" "$WORK/out.txt" || fail "blanks ($line): rc=$RC"
+  ! called 'compose (pull|stop|up)|^backup.sh' || fail "blanks ($line): touched something"
+done
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+mkdir -p "$WORK/realdata"; ln -s "$WORK/realdata" "$WORK/linkdata"
+sed -i "s#^DATA_DIR=.*#DATA_DIR=$WORK/linkdata/#" "$DEP/.env"
+AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "is a symlink" "$WORK/out.txt" || fail "symlinked DATA_DIR: rc=$RC"
+! called 'compose (pull|stop|up)|^backup.sh' || fail "symlinked DATA_DIR: touched something"
 
 echo "OK"
