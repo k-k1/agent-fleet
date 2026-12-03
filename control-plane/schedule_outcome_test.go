@@ -76,17 +76,17 @@ func TestScheduleOutcomeFollowsALimitResumeBooking(t *testing.T) {
 	}
 }
 
-// The run history wins over last_status for the same fire: the Agent's not-executed report turns a
-// fired run into a failure after the fact, and only the run row records it.
-func TestScheduleOutcomeReadsANotExecutedRun(t *testing.T) {
+// The run history does not move the outcome: a not-executed report (the Agent's own) rewrites only
+// the run row, and the outcome stays the CP's account of the fire.
+func TestScheduleOutcomeIgnoresTheRunHistory(t *testing.T) {
 	st, ctx := newSchedTestStore(t)
 	mid := realMembership(t, st, ctx)
 	api := newScheduleAPI(&manager{store: st})
 	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
 	slot := time.Now().Add(-time.Minute).UTC().Truncate(time.Second).Format(time.RFC3339)
-	firedAt := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339)
+	firedAt := time.Now().Add(-30 * time.Second).UTC().Truncate(time.Second).Format(time.RFC3339)
 	sch := store.Schedule{ID: "sch_ne", MembershipID: mid, TenantID: "default", SpecKind: "once", Spec: slot,
-		SessionMode: "reuse", ReuseTarget: "s1", Prompt: "p", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+		SessionMode: "reuse", ReuseTarget: "s1", Prompt: "p", CreatedAt: firedAt, UpdatedAt: firedAt,
 		LastRun: firedAt, LastStatus: "fired"}
 	if err := st.CreateSchedule(ctx, sch); err != nil {
 		t.Fatal(err)
@@ -95,15 +95,63 @@ func TestScheduleOutcomeReadsANotExecutedRun(t *testing.T) {
 		FiredAt: firedAt, Slot: slot, Status: "fired", Session: "s1"}, 50); err != nil {
 		t.Fatal(err)
 	}
-	if o := readOutcome(t, api, mv, sch.ID); o.Outcome != scheduleOutcomeFired {
-		t.Fatalf("before the report: %+v", o)
-	}
 	rec := doJSON(api.runNotExecuted, mv, "POST", `{"session":"s1","slot":"`+slot+`","reason":"archived"}`, sch.ID)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("not-executed: %d %s", rec.Code, rec.Body.String())
 	}
-	if o := readOutcome(t, api, mv, sch.ID); o.Outcome != scheduleOutcomeFailed {
+	if o := readOutcome(t, api, mv, sch.ID); o.Outcome != scheduleOutcomeFired || o.Status != "fired" || o.FiredAt != firedAt {
 		t.Fatalf("after the report: %+v", o)
+	}
+}
+
+// A booking a person fired early (run-now), re-armed and then paused is paused, not the early
+// fire's result: the row changed after that run.
+func TestScheduleOutcomeRearmedThenPaused(t *testing.T) {
+	st, ctx := newSchedTestStore(t)
+	mid := realMembership(t, st, ctx)
+	api := newScheduleAPI(&manager{store: st})
+	mv := store.MembershipView{MembershipID: mid, TenantID: "default"}
+	b, _ := json.Marshal(limitResumeIn{Session: "s1", ResumeAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), AgentKind: "claude", Locale: "en"})
+	rec := doTokenJSON(api.createLimitResume, mv, "POST", string(b), "")
+	var d scheduleDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &d)
+	if rec := doJSON(api.runNow, mv, "POST", "", d.ID); rec.Code != http.StatusOK {
+		t.Fatalf("run-now: %d %s", rec.Code, rec.Body.String())
+	}
+	row, _, _ := st.GetSchedule(ctx, d.ID)
+	// Fired a few seconds back, so the person's writes below land in a later second.
+	newScheduler(st, &fakeFirer{status: "skipped_overlap"}, time.Minute).fireOne(ctx, row, time.Now().Add(-5*time.Second))
+	if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomeSkipped {
+		t.Fatalf("after the early fire: %+v", o)
+	}
+	if rec := doJSON(api.resume, mv, "POST", "", d.ID); rec.Code != http.StatusOK {
+		t.Fatalf("resume: %d %s", rec.Code, rec.Body.String())
+	}
+	if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomePending {
+		t.Fatalf("re-armed: %+v", o)
+	}
+	if rec := doJSON(api.pause, mv, "POST", "", d.ID); rec.Code != http.StatusOK {
+		t.Fatalf("pause: %d %s", rec.Code, rec.Body.String())
+	}
+	if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomePaused || o.Status != "" {
+		t.Fatalf("paused after the re-arm: %+v", o)
+	}
+}
+
+// A CP with no scheduler says so next to a pending row, which would otherwise wait forever.
+func TestScheduleOutcomeSchedulerOff(t *testing.T) {
+	api, _, mv := newSchedAPITest(t)
+	old := schedulerRunning
+	t.Cleanup(func() { schedulerRunning = old })
+	b, _ := json.Marshal(limitResumeIn{Session: "s1", ResumeAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), AgentKind: "claude"})
+	rec := doTokenJSON(api.createLimitResume, mv, "POST", string(b), "")
+	var d scheduleDTO
+	_ = json.Unmarshal(rec.Body.Bytes(), &d)
+	for _, on := range []bool{false, true} {
+		schedulerRunning = on
+		if o := readOutcome(t, api, mv, d.ID); o.Outcome != scheduleOutcomePending || o.SchedulerOff == on {
+			t.Fatalf("scheduler running=%v: %+v", on, o)
+		}
 	}
 }
 
@@ -135,31 +183,29 @@ func TestScheduleOutcomeNotFound(t *testing.T) {
 }
 
 func TestScheduleOutcomeOf(t *testing.T) {
-	const ran, earlier = "2026-12-03T10:00:00Z", "2026-12-03T09:00:00Z"
-	run := func(at, status string) *store.ScheduleRun { return &store.ScheduleRun{FiredAt: at, Status: status} }
+	const ran, earlier, later = "2026-12-03T10:00:00Z", "2026-12-03T09:00:00Z", "2026-12-03T10:00:05Z"
+	done := func(status string) store.Schedule {
+		return store.Schedule{LastRun: ran, LastStatus: status, UpdatedAt: ran}
+	}
 	for _, c := range []struct {
 		name string
 		sch  store.Schedule
-		last *store.ScheduleRun
 		want string
 	}{
-		{"armed", store.Schedule{Enabled: true, NextRun: ran}, nil, scheduleOutcomePending},
-		{"armed again after a fire", store.Schedule{Enabled: true, NextRun: ran, LastRun: earlier, LastStatus: "fired"}, run(earlier, "fired"), scheduleOutcomePending},
-		{"paused before its fire", store.Schedule{}, nil, scheduleOutcomePaused},
-		{"held for approval", store.Schedule{Enabled: true, NextRun: ran, ApprovalPending: true}, nil, scheduleOutcomePaused},
-		{"fired", store.Schedule{LastRun: ran, LastStatus: "fired"}, run(ran, "fired"), scheduleOutcomeFired},
-		{"fired, no run row yet", store.Schedule{LastRun: ran, LastStatus: "fired"}, nil, scheduleOutcomeFired},
-		{"fired silent", store.Schedule{LastRun: ran, LastStatus: "fired"}, run(ran, store.ScheduleStatusFiredSilent), scheduleOutcomeFired},
-		{"fired into a recreated session", store.Schedule{LastRun: ran, LastStatus: "fired_recreated"}, nil, scheduleOutcomeFired},
-		{"not executed after the fire", store.Schedule{LastRun: ran, LastStatus: "fired"}, run(ran, "error:not executed: dropped"), scheduleOutcomeFailed},
-		{"an older run row does not speak for the last fire", store.Schedule{LastRun: ran, LastStatus: "skipped_overlap"}, run(earlier, "fired"), scheduleOutcomeSkipped},
-		{"no real firer", store.Schedule{LastRun: ran, LastStatus: "fired_noop"}, nil, scheduleOutcomeSkipped},
-		{"stopped workspace, no wake", store.Schedule{LastRun: ran, LastStatus: "skipped_stopped"}, nil, scheduleOutcomeSkipped},
-		{"held for a removed owner", store.Schedule{LastRun: ran, LastStatus: statusMembershipInactive}, nil, scheduleOutcomeSkipped},
-		{"error", store.Schedule{LastRun: ran, LastStatus: "error:target missing"}, nil, scheduleOutcomeFailed},
-		{"unknown status", store.Schedule{LastRun: ran, LastStatus: "something_new"}, nil, scheduleOutcomeFailed},
+		{"armed", store.Schedule{Enabled: true, NextRun: ran}, scheduleOutcomePending},
+		{"armed again after a fire", store.Schedule{Enabled: true, NextRun: ran, LastRun: earlier, LastStatus: "fired", UpdatedAt: later}, scheduleOutcomePending},
+		{"paused before its fire", store.Schedule{UpdatedAt: later}, scheduleOutcomePaused},
+		{"held for approval", store.Schedule{Enabled: true, NextRun: ran, ApprovalPending: true}, scheduleOutcomePaused},
+		{"changed by a person after its fire", store.Schedule{LastRun: ran, LastStatus: "fired", UpdatedAt: later}, scheduleOutcomePaused},
+		{"fired", done("fired"), scheduleOutcomeFired},
+		{"fired into a recreated session", done("fired_recreated"), scheduleOutcomeFired},
+		{"no real firer", done("fired_noop"), scheduleOutcomeSkipped},
+		{"stopped workspace, no wake", done("skipped_stopped"), scheduleOutcomeSkipped},
+		{"held for a removed owner", done(statusMembershipInactive), scheduleOutcomeSkipped},
+		{"error", done("error:target missing"), scheduleOutcomeFailed},
+		{"unknown status", done("something_new"), scheduleOutcomeFailed},
 	} {
-		if got := scheduleOutcomeOf(c.sch, c.last).Outcome; got != c.want {
+		if got := scheduleOutcomeOf(c.sch).Outcome; got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
 	}

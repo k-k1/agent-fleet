@@ -233,10 +233,18 @@ it when the CP lacks the dedicated one, so in both mixes the booking is held as 
 
 **Note (2026-12-03, #5693):** the token face has one more read, `GET /internal/schedules/{id}/outcome`, so the Agent can
 learn whether its usage-limit resume ran and how it ended instead of guessing from the clock. A booking whose time has
-passed may still be waiting for a tick (a CP that was down or starting) or be inside the retry window. `outcome` is
-`pending` while the row is armed (enabled with a `next_run`, not held), `paused` when it was never run and runs only if a
-person acts (paused, or held for approval), and otherwise the result of the last recorded run: `fired`, `skipped`
-(`skipped_*`, and `fired_noop`, which delivered nothing) or `failed` (`error:*`, and any status this build does not
-know). The run row wins over the schedule's `last_status` for the same fire, because a not-executed report turns a fired
-run into a failure only there. Someone else's row, a missing one and a wake-only row answer 404 `not_found` in JSON; any other
-answer, such as the bare 404 or the Console page of a CP without the route, is to be read as "unknown".
+passed may still be waiting for a tick (a CP that was down or starting) or be inside the retry window. The answer is
+classified from one read of the schedule row:
+
+- `pending`: the row is armed (enabled, with a `next_run`, not held for approval), whatever its time. It does not say
+  that this CP runs a scheduler; `scheduler_off: true` says it runs none.
+- `paused`: not armed, and either never run or changed by a person after its last run (`updated_at` later than
+  `last_run`; the scheduler's own write stamps both with the same instant). It runs only if a person acts.
+- Otherwise the result of the last run: `fired`, `skipped` (`skipped_*`, and `fired_noop`, which delivered nothing) or
+  `failed` (`error:*`, and any status this build does not know), with `status` and `fired_at`.
+
+The run history is not read: its rows are keyed by a one-second fire time two fires can share. The one correction only
+the history holds, a not-executed report, comes from the Agent itself. So `fired` is the CP's account of the fire: the
+Agent accepted the prompt, which for a Managed session may mean it queued it behind a running turn. Someone else's
+row, a missing one and a wake-only row answer 404 `not_found` in JSON. Any other answer, such as the bare 404 or the
+Console page of a CP without the route, is to be read as "unknown".

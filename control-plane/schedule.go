@@ -753,11 +753,13 @@ func (a scheduleAPI) runs(w http.ResponseWriter, r *http.Request, mv store.Membe
 	writeJSON(w, http.StatusOK, map[string]any{"schedule_id": id, "runs": out})
 }
 
-// The values of scheduleOutcomeDTO.Outcome. pending and paused mean the slot has not been run;
-// fired, skipped and failed are the result of the last run the CP recorded.
+// The values of scheduleOutcomeDTO.Outcome. pending and paused mean the row is not (or no
+// longer) described by a recorded run; fired, skipped and failed are the result of its last run.
 const (
-	scheduleOutcomePending = "pending" // armed: the scheduler will run it, even when its time has passed
-	scheduleOutcomePaused  = "paused"  // not armed and never run: it runs only if a person acts
+	// pending: armed, the due query lists it, also once its time has passed. It says nothing about
+	// whether this CP runs a scheduler at all: SchedulerOff does.
+	scheduleOutcomePending = "pending"
+	scheduleOutcomePaused  = "paused" // not armed, and its last run (if any) predates a person's change: it runs only if a person acts
 	scheduleOutcomeFired   = "fired"
 	scheduleOutcomeSkipped = "skipped"
 	scheduleOutcomeFailed  = "failed"
@@ -767,9 +769,12 @@ const (
 type scheduleOutcomeDTO struct {
 	ScheduleID string `json:"schedule_id"`
 	Outcome    string `json:"outcome"`
-	Status     string `json:"status,omitempty"`   // the run status the outcome was read from
-	FiredAt    string `json:"fired_at,omitempty"` // when that run was recorded
+	Status     string `json:"status,omitempty"`   // last_status, when the outcome is a run's result
+	FiredAt    string `json:"fired_at,omitempty"` // last_run, likewise
 	NextRun    string `json:"next_run,omitempty"`
+	// SchedulerOff: this CP runs no scheduler (AF_SCHEDULER_INTERVAL unset or 0), so a pending row
+	// will not fire here however long the caller waits.
+	SchedulerOff bool `json:"scheduler_off,omitempty"`
 }
 
 // outcome is GET /internal/schedules/{id}/outcome: whether a once-schedule the caller booked has
@@ -778,46 +783,39 @@ type scheduleOutcomeDTO struct {
 // retry window, and only the CP knows that. Judged from the clock, the Agent could give up on, and
 // delete, a resume that was still going to fire. 404 not_found = no such schedule of the caller's.
 func (a scheduleAPI) outcome(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
-	id := r.PathValue("id")
-	sch, aerr := a.getOwned(r, id, mv)
+	sch, aerr := a.getOwned(r, r.PathValue("id"), mv)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
 		return
 	}
-	var last *store.ScheduleRun
-	if sch.LastRun != "" {
-		rows, err := a.store.ListScheduleRuns(r.Context(), id, mv.MembershipID, 1)
-		if err != nil {
-			writeAPIErr(w, internalErr(err))
-			return
-		}
-		if len(rows) == 1 {
-			last = &rows[0]
-		}
-	}
-	writeJSON(w, http.StatusOK, scheduleOutcomeOf(sch, last))
+	out := scheduleOutcomeOf(sch)
+	out.SchedulerOff = !schedulerRunning
+	writeJSON(w, http.StatusOK, out)
 }
 
-// scheduleOutcomeOf classifies a schedule for the outcome route. last is its newest run row, if
-// any. A row that is armed is pending whatever its past runs were, so a once a member moved to a
-// new time after it fired reads as waiting again. Of the last run, the run row wins over the
-// schedule's last_status when it is the same fire: the Agent can turn a fired run into a failure
-// after the fact (runNotExecuted), and only the run row records that.
-func scheduleOutcomeOf(sch store.Schedule, last *store.ScheduleRun) scheduleOutcomeDTO {
+// scheduleOutcomeOf classifies one read of a schedule row. The run history is deliberately not
+// read: its rows are keyed by a one-second fire time that two fires can share, and the one
+// correction only it holds (runNotExecuted) is the Agent's own report, which the Agent already
+// knows. So fired is the CP's account of the fire: the Agent accepted the prompt, which for a
+// Managed session may mean it was queued behind a running turn.
+//
+// A row that is armed is pending whatever its past runs were (a once a member moved after it
+// fired waits again). A row changed after its last run (updated_at later than last_run: a pause,
+// resume or edit; the scheduler's own write sets both to the same instant) is no longer described
+// by that run, so it reads as paused rather than as the old result.
+func scheduleOutcomeOf(sch store.Schedule) scheduleOutcomeDTO {
 	out := scheduleOutcomeDTO{ScheduleID: sch.ID, NextRun: sch.NextRun}
 	switch {
 	case sch.Enabled && sch.NextRun != "" && !sch.ApprovalPending:
 		out.Outcome = scheduleOutcomePending
 		return out
-	case sch.LastRun == "":
-		// Paused before its first run, or held for approval: the due query skips both.
+	case sch.LastRun == "" || sch.UpdatedAt > sch.LastRun:
+		// Paused or held for approval before it ran, or stopped by a person after its last run:
+		// the due query skips it. Both stamps are RFC 3339 UTC, so they compare as strings.
 		out.Outcome = scheduleOutcomePaused
 		return out
 	}
 	out.Status, out.FiredAt = sch.LastStatus, sch.LastRun
-	if last != nil && last.FiredAt == sch.LastRun {
-		out.Status = last.Status
-	}
 	switch {
 	case out.Status == "fired_noop":
 		// The logging firer of a CP with no real firer: nothing was delivered.
