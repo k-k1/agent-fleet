@@ -47,6 +47,9 @@ func runtimeFailure(err error) SpawnRefusal {
 	if ref := startFailureRefusal(err); ref != nil {
 		return *ref
 	}
+	if errors.Is(err, errSessionArchived) {
+		return SpawnRefusal{http.StatusConflict, errCodeSessionArchived, err.Error()}
+	}
 	if errors.Is(err, errSessionRetired) {
 		// Permanent until a person starts the session: not a runtime fault to retry.
 		return SpawnRefusal{http.StatusConflict, "session_retired", err.Error()}
@@ -138,6 +141,10 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 	if !managedAlive(m) {
 		cur, ok := readMetaStable(m.Name)
 		switch {
+		case ok && cur.Archived:
+			// Whatever the input's origin: a shelved session comes back through a restore,
+			// which waits for an archive's clean-up (shelf_gate.go).
+			return nil, errSessionArchived
 		case ok && isRetired(cur):
 			retired = true
 		case !ok && metaFileExists(m.Name):

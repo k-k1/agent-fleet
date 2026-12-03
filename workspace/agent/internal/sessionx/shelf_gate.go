@@ -10,6 +10,7 @@ package sessionx
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"time"
@@ -27,6 +28,14 @@ var shelfGateWait = 10 * time.Second
 
 // errCodeSessionArchived refuses a start of a session that is on the shelf: it is restored first.
 const errCodeSessionArchived = "session_archived"
+
+// errSessionArchived is a launch refused because the session is on the shelf: /start, and a
+// Managed input that would resume a stopped session (resumeManagedAs).
+var errSessionArchived = errors.New("the session is archived; restore it before starting it")
+
+// shelvedRestoreGateWait bounds a restore made under the deletion gate and the cleanup lock
+// (RestoreShelvedSession): every other delete and lock in the workspace waits behind it.
+var shelvedRestoreGateWait = 2 * time.Second
 
 // enterForShelf takes name's gate shared for ArchiveSession's mark and clean-up. Shared is
 // enough: a restore waits for every lease, and the archive does not wait for an input or a start
@@ -47,11 +56,21 @@ func enterForShelf(name string) *lifegate.Lease {
 
 // lockForRestore takes name's gate exclusively for a restore, waiting at most shelfGateWait
 // within ctx: an archive's mark and clean-up, or an input or start in flight, finish first.
-// Never call it while holding a lease on name.
+// A gate won after ctx ended is given back, so a restore answered as refused writes nothing
+// (lifegate.Lock does not look at ctx when the gate is free). Never call it while holding a
+// lease on name.
 func lockForRestore(ctx context.Context, name string) (*lifegate.Exclusive, error) {
 	ctx, cancel := context.WithTimeout(ctx, shelfGateWait)
 	defer cancel()
-	return lifegate.Lock(ctx, name)
+	x, err := lifegate.Lock(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		x.Unlock()
+		return nil, err
+	}
+	return x, nil
 }
 
 // beforeShelfCleanUp is a test seam: it runs once an archive's mark is written, before the

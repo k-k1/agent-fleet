@@ -1640,9 +1640,24 @@ func RestoreSession(name string) (session.Meta, bool) {
 	return m, ok
 }
 
-// RestoreShelvedSession rechecks the folder and shelf state under the meta lock.
+// RestoreShelvedSession rechecks the folder and shelf state under the meta lock. Its caller holds
+// the deletion gate and the cleanup lock, which every other delete and lock waits for, so a
+// session that no longer qualifies is skipped before any wait for its gate, the wait is short
+// (shelvedRestoreGateWait), and a session someone else restored during it is skipped as well.
 func RestoreShelvedSession(name string, belongs func(session.Meta) bool) error {
-	_, _, err := restoreSession(context.Background(), name, belongs)
+	gone := func() bool {
+		m, st := session.ReadMetaState(name)
+		return st == session.MetaAbsent || st == session.MetaOK && (!m.Archived || !belongs(m))
+	}
+	if gone() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), shelvedRestoreGateWait)
+	defer cancel()
+	_, _, err := restoreSession(ctx, name, belongs)
+	if errors.Is(err, errRestoreGate) && gone() {
+		return nil
+	}
 	return err
 }
 

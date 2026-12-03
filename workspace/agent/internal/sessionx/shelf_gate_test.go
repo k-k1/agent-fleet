@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -94,7 +95,7 @@ func restoreDuringCleanUp(t *testing.T, name string, archive func()) (waited boo
 			_, _, err := restoreSession(context.Background(), name, nil)
 			done <- err
 		}()
-		deadline := time.Now().Add(2 * time.Second)
+		deadline := time.Now().Add(10 * time.Second) // a bound for a hung goroutine, not a timing assumption
 		for time.Now().Before(deadline) {
 			select {
 			case err := <-done:
@@ -213,5 +214,119 @@ func TestArchiveGoesAheadWhenTheGateRefuses(t *testing.T) {
 	}
 	if !archivedOnDisk(t, name) {
 		t.Fatal("the archive of a moved session was not written")
+	}
+}
+
+// A fresh start (?fresh=1, the answer to transcript_lost) of an archived session is refused before
+// the conversation is set aside.
+func TestFreshStartOfAnArchivedSessionSetsNothingAside(t *testing.T) {
+	home := writebackEnv(t)
+	const name = "shelffresh1"
+	session.WriteMeta(session.Meta{Name: name, Dir: home, Kind: session.KindClaude, Archived: true, ArchivedAt: "2026-12-01T00:00:00Z"})
+	prev := startFreshFn
+	t.Cleanup(func() { startFreshFn = prev })
+	prepared := false
+	startFreshFn = func(string) error { prepared = true; return nil }
+	r := httptest.NewRequest(http.MethodPost, "/sessions/"+name+"/start?fresh=1", nil)
+	r.SetPathValue("name", name)
+	w := httptest.NewRecorder()
+	HandleStartSession(w, r)
+	if w.Code != http.StatusConflict || errCodeOf(t, w.Body.Bytes()) != errCodeSessionArchived {
+		t.Fatalf("fresh start = %d %s, want 409 %s", w.Code, w.Body, errCodeSessionArchived)
+	}
+	if prepared {
+		t.Fatal("the conversation of an archived session was set aside before the refusal")
+	}
+}
+
+// An input to a stopped Managed session resumes it, except on the shelf: a scheduled send that read
+// the session live just before it was archived must not start it again.
+func TestManagedInputDoesNotResumeAnArchivedSession(t *testing.T) {
+	home := writebackEnv(t)
+	const name = "shelfinput1"
+	session.WriteMeta(session.Meta{Name: name, Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged,
+		Archived: true, ArchivedAt: "2026-12-01T00:00:00Z"})
+	launched := false
+	useLockingDriver(t, session.KindCodex, &lockingDriver{onResume: func() { launched = true }})
+	w := callHandler(HandleSessionInput, http.MethodPost, name, `{"prompt":"hello"}`)
+	if w.Code != http.StatusConflict || errCodeOf(t, w.Body.Bytes()) != errCodeSessionArchived {
+		t.Fatalf("input = %d %s, want 409 %s", w.Code, w.Body, errCodeSessionArchived)
+	}
+	if launched {
+		t.Fatal("an input resumed an archived session")
+	}
+}
+
+// A restore whose caller has gone away writes nothing, even when the gate is free: lifegate.Lock
+// alone would take a free gate on an ended context.
+func TestRestoreOnAnEndedRequestWritesNothing(t *testing.T) {
+	lifegate.ResetForTest()
+	t.Cleanup(lifegate.ResetForTest)
+	home := writebackEnv(t)
+	const name = "shelfgone1"
+	session.WriteMeta(session.Meta{Name: name, Dir: home, Kind: session.KindClaude, Archived: true, ArchivedAt: "2026-12-01T00:00:00Z"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest(http.MethodPost, "/sessions/"+name+"/restore", nil).WithContext(ctx)
+	r.SetPathValue("name", name)
+	w := httptest.NewRecorder()
+	HandleRestoreSession(w, r)
+	if w.Code != http.StatusServiceUnavailable || errCodeOf(t, w.Body.Bytes()) != "restore_busy" {
+		t.Fatalf("restore = %d %s, want 503 restore_busy", w.Code, w.Body)
+	}
+	if m, _ := session.ReadMeta(name); !m.Archived {
+		t.Fatal("a restore on an ended request took the session off the shelf")
+	}
+	if lifegate.WritersWaiting(name) != 0 {
+		t.Fatal("the gate was left waiting")
+	}
+	// The gate was given back: a later restore goes through at once.
+	if _, ok := RestoreSession(name); !ok {
+		t.Fatal("restore after the refused one failed")
+	}
+}
+
+// The working-copy restore runs under the deletion gate and the cleanup lock, so it never waits
+// for the gate of a session it no longer restores, and waits only briefly for one it does.
+func TestShelvedRestoreDoesNotWaitForASessionItSkips(t *testing.T) {
+	lifegate.ResetForTest()
+	t.Cleanup(lifegate.ResetForTest)
+	home := writebackEnv(t)
+	prevLong, prevShort := shelfGateWait, shelvedRestoreGateWait
+	shelfGateWait = time.Minute
+	t.Cleanup(func() { shelfGateWait, shelvedRestoreGateWait = prevLong, prevShort })
+	belongs := func(m session.Meta) bool { return m.ShelfRevision == "rev1" }
+	// Restored by the member and starting: its start holds the gate.
+	session.WriteMeta(session.Meta{Name: "shelfskip1", Dir: home, Kind: session.KindClaude})
+	// Still shelved, but a start or an input holds the gate past the wait.
+	session.WriteMeta(session.Meta{Name: "shelfskip2", Dir: home, Kind: session.KindClaude,
+		Archived: true, ArchivedAt: "2026-12-01T00:00:00Z", ShelfRevision: "rev1"})
+	for _, n := range []string{"shelfskip1", "shelfskip2"} {
+		l, err := lifegate.Enter(context.Background(), n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Release()
+	}
+	// A wait long enough to tell apart from none: the skip must not wait at all.
+	shelvedRestoreGateWait = 10 * time.Second
+	start := time.Now()
+	if err := RestoreShelvedSession("shelfskip1", belongs); err != nil {
+		t.Fatalf("skipped session: %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("the restore waited for the gate of a session it skips")
+	}
+	shelvedRestoreGateWait = 50 * time.Millisecond
+	start = time.Now()
+	err := RestoreShelvedSession("shelfskip2", belongs)
+	if err == nil || !errors.Is(err, errRestoreGate) {
+		t.Fatalf("held session: err = %v, want errRestoreGate", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("the restore waited %v, want about shelvedRestoreGateWait", time.Since(start))
+	}
+	if !archivedOnDisk(t, "shelfskip2") {
+		t.Fatal("a restore that could not take the gate wrote the meta")
 	}
 }
