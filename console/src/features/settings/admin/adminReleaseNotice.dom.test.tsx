@@ -223,4 +223,20 @@ describe("ReleaseNoticeAdminView", () => {
     expect(api).toHaveBeenCalledTimes(2); // it re-read instead of drawing the partial body
     expect(text()).toContain(t("admin.relnotice_current", { version: "0.54.0" }));
   });
+
+  it("says the state is unknown, with the switch off and no link, when an empty PUT body is followed by a failed re-read", async () => {
+    api.mockResolvedValueOnce(status()).mockRejectedValue(new Error("down"));
+    apiJSON.mockResolvedValue({});
+    await mount();
+    await act(async () => {
+      box().click();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(text()).toContain(t("admin.relnotice_unknown"));
+    expect(text()).not.toContain(t("admin.relnotice_save_error"));
+    expect(box().disabled).toBe(true);
+    expect(links()).toHaveLength(0);
+  });
 });
