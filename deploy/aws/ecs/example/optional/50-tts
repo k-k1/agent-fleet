@@ -1,0 +1,7 @@
+# 50-tts — Japanese read-aloud (the VOICEVOX engine). Copy this file into params/ to build it.
+# Parameters: guide/operate/aws-ecs/tts.md. Every parameter has a default.
+ServiceConnectNamespace=af.internal
+CpuArchitecture=X86_64
+TaskCpu=2048
+TaskMemory=4096
+# UseSpot=on   # about 70% cheaper; an interruption falls back to Polly

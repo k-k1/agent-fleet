@@ -100,6 +100,8 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 An example filled in with fictional values. Write down what you decided in this shape.
 
+The same decisions go into the parameter files of a first build: copy `deploy/aws/ecs/example/`, fill it in and hand it to `standup.sh` ([Build from a parameter file](install.md#build-from-a-parameter-file)). The table is the worksheet; the files are what the tool reads.
+
 | No. / item | Stack | Parameter | Example value |
 |---|---|---|---|
 | Shape | `30-ingress` | `WsRuntime` | `ecs` |

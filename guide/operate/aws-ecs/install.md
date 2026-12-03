@@ -22,7 +22,41 @@ The stacks and their order are in [Understand the ECS layout](overview.md). What
 | Deploy `30-ingress` | The certificate, ALB, DNS and Control Plane service are built, and you can sign in to the Console |
 | If you split spend, start one workspace on the day you build | The Control Plane writes the tags; once AWS discovers the keys (up to 24 hours), the Control Plane activates the cost allocation tags |
 
-Run the commands from `deploy/aws/ecs/` in the repository. `standup.sh` builds in the same order, but it **rebuilds** from an existing deployment's parameters that `capture-env.sh` saved (`params/30-ingress` and the rest). In a new environment without them it exits at once, so build a first deployment with the steps on this page.
+Run the commands from `deploy/aws/ecs/` in the repository. `standup.sh` builds in the same order. By default it **rebuilds** from the parameters `capture-env.sh` saved from an existing deployment (`params/30-ingress` and the rest), and in a new environment without them it exits at once. For a first build you have two ways: the steps below, typed one stack at a time, or [a filled-in copy of `deploy/aws/ecs/example/`](#build-from-a-parameter-file) handed to `standup.sh`.
+
+## Build from a parameter file
+
+`deploy/aws/ecs/example/` holds the parameters of a first build, one file per stack, in the format `capture-env.sh` writes. Copy it, fill it in and hand it to `standup.sh`, and the stacks are built in the order of this page with the images copied into ECR in between. The values in the repository are fictional. A value only you know is written `<fill-in: …>`, and `standup.sh` refuses to build while one is left.
+
+| File | Holds |
+|---|---|
+| `env` | The network, data and platform stack names. All defaults. The ingress stack is named with `--stack` |
+| `params/00-network`, `10-data`, `20-platform` | The parameters people change. The rest take the template's default |
+| `params/30-ingress` | The Console's name and zone, who may sign in, the IdP. The `<fill-in: …>` lines are here |
+| `optional/40-ec2-pool`, `50-tts`, `60-engines` | Copy one into `params/` to build that layer. Its presence is the request. For the pool also set `WsRuntime=ecs-ec2` in `params/30-ingress` |
+
+1. Do [the service-linked roles](#before-you-start-once-per-account) and [put the secrets in SSM](#1-put-the-control-planes-secrets-in-ssm) (the preflight checks that they exist), and have `crane` installed. Register the redirect URI with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp))
+2. From the repository root, copy the directory out of the repository and fill it in. Keep your copy outside the repository, as it holds your zone and addresses
+
+   ```bash
+   cp -r deploy/aws/ecs/example ~/af-first-build
+   $EDITOR ~/af-first-build/params/30-ingress
+   ```
+
+3. Read the plan, then build (also from the repository root)
+
+   ```bash
+   deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v>
+   deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v> --yes
+   ```
+
+4. [Check that it works](#4-check-that-it-works), then record what was built so that teardown and rebuild have it: `deploy/aws/ecs/capture-env.sh --profile <p> --region <r>` (add the same `--stack <name>` if you named the ingress stack)
+
+- `--image-tag` is required: a first build has no recorded tag. It is the same release version the images are published under
+- The tool reads the directory and writes nothing into it. A later `standup.sh` without `--params-dir` reads what `capture-env.sh` saved
+- To rename the network, data or platform stack, change its name in `env` only: `standup.sh` passes the names on to the stacks that import from them. Name the ingress stack with `--stack`
+- `Persistence` is a parameter of `params/10-data`; decide it there before the first build
+- A parameter you leave out takes the template's default. Every parameter is in [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) and the pages for each option
 
 ## Before you start (once per account)
 

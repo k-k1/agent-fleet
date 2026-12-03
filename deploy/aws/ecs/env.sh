@@ -44,7 +44,12 @@ af_state_dir() {
   echo "$(af_state_root)/$key"
 }
 
-# af_env_init <profile> <region> <ingress-stack> — resolve the deployment.
+# af_env_init <profile> <region> <ingress-stack> [<params-dir>] — resolve the deployment.
+#
+# <params-dir> is standup.sh --params-dir: a first build reads a directory the operator filled
+# in, because nothing has been captured yet. It is an argument and not an environment variable
+# on purpose: one inherited from a parent shell would make teardown.sh take the fill-in file
+# for a capture and capture-env.sh write into it. af_state_dir keeps naming the capture alone.
 #
 # The live deployment is the source of truth: stack names, FQDN and persistence are all
 # read from it (copy them into an alias or a naming convention and you silently touch
@@ -55,7 +60,7 @@ af_env_init() {
   AF_REGION="${2:?--region is required}"
   AF_STACK_INGRESS="${3:-af-ecs-ingress}"
   AWS=(aws --profile "$AF_PROFILE" --region "$AF_REGION")
-  AF_ENV_DIR="$(af_state_dir)"
+  AF_ENV_DIR="${4:-$(af_state_dir)}"
   AF_LIVE=0
 
   if af_stack_exists "$AF_STACK_INGRESS"; then
@@ -929,7 +934,9 @@ af_read_params() {
   AF_PARAMS=()
   [ -r "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in ""|\#*) continue ;; esac
+    # Blank and comment lines, indented ones included: an indented "  # note" would otherwise
+    # reach --parameter-overrides as a parameter.
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
     AF_PARAMS+=("$line")
   done < "$f"
 }
