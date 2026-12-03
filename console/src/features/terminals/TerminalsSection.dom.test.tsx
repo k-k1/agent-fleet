@@ -7,7 +7,9 @@ import type { Session } from "../../types/session.ts";
 
 const LIST = { root: "/home/dev/spaces", spaces: [{ folder: "q3-abcdef", name: "Q3 report", dir: "/home/dev/spaces/q3-abcdef" }] };
 let HOSTS: unknown[] = [{ id: "h1", alias: "build box", profileId: "p", region: "ap-northeast-1", instanceId: "i-aaa", documentName: "" }];
-const PROFILES = [{ id: "p", name: "ops", label: "Operations", accountId: "111122223333", region: "ap-northeast-1" }];
+const PROFILE_OPS = { id: "p", name: "ops", label: "ops", accountId: "111122223333", region: "ap-northeast-1" };
+const PROFILE_AUDIT = { ...PROFILE_OPS, id: "p-audit", name: "audit", label: "audit" };
+let profiles: Array<Omit<typeof PROFILE_OPS, "name"> & { name?: string }>;
 let tenant = "";
 let hostsGate: Promise<void> | null = null;
 const api = vi.fn(async (url: string): Promise<unknown> => {
@@ -17,10 +19,9 @@ const api = vi.fn(async (url: string): Promise<unknown> => {
     if (hostsGate) await hostsGate;
     return answer;
   }
-  if (url.startsWith("api/ssm/profiles")) return [...PROFILES, PROFILE_AUDIT];
+  if (url.startsWith("api/ssm/profiles")) return profiles;
   return {};
 });
-const PROFILE_AUDIT = { ...PROFILES[0], id: "p-audit", name: "audit", label: "Auditing" };
 const HOST_AUDIT = { id: "h-audit", alias: "audit box", profileId: "p-audit", region: "ap-northeast-1", instanceId: "i-aaa", documentName: "AF-Shell" };
 const create = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ error: "test refusal" }));
 const sessionDelete = vi.fn(async (..._a: unknown[]) => ({ ok: true, status: 200 }));
@@ -92,6 +93,7 @@ beforeEach(() => {
   tenant = "";
   useSettingsUI.setState({ settingsOpen: false });
   hostsGate = null;
+  profiles = [PROFILE_OPS, PROFILE_AUDIT];
   HOSTS = [{ id: "h1", alias: "build box", profileId: "p", region: "ap-northeast-1", instanceId: "i-aaa", documentName: "" }];
   setSettings({ workingSets: [], workingSetActive: "" });
   useSpacesStore.getState().clear();
@@ -415,6 +417,28 @@ describe("Terminal cards", () => {
     }
   });
 
+  it("expires the output dot if the timer fires before the wall clock reaches the deadline", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now");
+    try {
+      useSessionsStore.setState({ sessions: [
+        sess("live", { lastOutputAt: new Date(now).toISOString() }),
+      ] });
+      await render(true, false);
+      expect(rowFor("live").querySelector(".term-card-activity")).not.toBeNull();
+      clock.mockReturnValue(now + 9999);
+      await act(async () => vi.advanceTimersByTime(10_000));
+      expect(rowFor("live").querySelector(".term-card-activity")).not.toBeNull();
+      clock.mockReturnValue(now + 10_000);
+      await act(async () => vi.advanceTimersByTime(1));
+      expect(rowFor("live").querySelector(".term-card-activity")).toBeNull();
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("uses stoppedAt for a stopped card and shows no live dot", async () => {
     useSessionsStore.setState({ sessions: [
       sess("down", { alive: false, stoppedAt: new Date(Date.now() - 5 * 60000).toISOString() }),
@@ -486,6 +510,22 @@ describe("Duplicate launch boundaries", () => {
       expect(item.title).toMatch(/no longer registered/i);
       expect(create).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    ["Prod Ops", "Prod-Ops", true],
+    ["Prod Ops", "Prod-Ops", false],
+    ["本番 ReadOnly", "-ReadOnly", false],
+    ["", "ssm", false],
+  ])("matches the AWS profile name for label %j as %j (name supplied: %s)", async (label, profile, explicit) => {
+    profiles = [{ ...PROFILE_OPS, label, name: explicit ? profile : undefined }];
+    const source = ssm("remote", "i-aaa");
+    useSessionsStore.setState({ sessions: [{ ...source, ssm: { ...source.ssm!, profile } }] });
+    await render();
+    const item = await duplicate("remote");
+    expect(item.disabled).toBe(false);
+    await act(async () => item.click());
+    expect(create).toHaveBeenCalledWith("api/sessions", "POST", expect.objectContaining({ ssm_host_id: "h1" }));
   });
 
   it("does not infer the home directory from a legacy shell's directory", async () => {

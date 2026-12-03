@@ -87,14 +87,15 @@ export const TerminalsSection = memo(function TerminalsSection() {
 
   // Age the labels at minute scale and repaint at the next dot's expiry.
   useNow(shown && all.some((s) => s.alive ? s.lastUsedAt : s.stoppedAt) ? 30_000 : null);
-  const [, redrawOutput] = useReducer((tick: number) => tick + 1, 0);
+  const [outputTick, redrawOutput] = useReducer((tick: number) => tick + 1, 0);
   const now = Date.now();
   const nextExpiry = all.reduce((first, s) => Math.min(first, recentOutputExpiry(s, now) ?? Infinity), Infinity);
   useEffect(() => {
     if (!shown || !Number.isFinite(nextExpiry)) return;
-    const id = setTimeout(redrawOutput, Math.max(0, nextExpiry - Date.now()));
+    // A timer can fire while the wall clock still reads before the same deadline.
+    const id = setTimeout(redrawOutput, Math.max(1, nextExpiry - Date.now()));
     return () => clearTimeout(id);
-  }, [shown, nextExpiry]);
+  }, [shown, nextExpiry, outputTick]);
 
   const meta = useMemo(() => {
     const shells = groups.shells.flatMap(({ place, sessions }) => sessions.map((s) => {
