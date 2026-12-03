@@ -257,6 +257,39 @@ func TestCollectedAboveOnlyWhatTheReportCameInBelow(t *testing.T) {
 	}
 }
 
+// A report naming many ids the store never saw compares the same as one without them: the stored
+// totals above it, deleted definitions included, are handed back, and nothing else.
+func TestCollectedAboveIgnoresIdsTheStoreNeverSaw(t *testing.T) {
+	stored := []store.MCPCallCount{
+		{Day: "2027-01-10", ServerID: "a", Sent: 5},
+		{Day: "2027-01-10", ServerID: "deleted", Sent: 2},
+		{Day: "2027-01-10", ServerID: "b", Sent: 1},
+	}
+	defs := []map[string]any{{"id": "a", "sent": 3}, {"id": "b", "sent": 4}}
+	var plain, noisy Report
+	mk := func(defs []map[string]any) Report {
+		b, _ := json.Marshal(map[string]any{"run": "r", "open": "2027-01-10", "cursor": "2027-01-10",
+			"days": []map[string]any{{"date": "2027-01-10", "defs": defs}}})
+		var rep Report
+		if err := json.Unmarshal(b, &rep); err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	plain = mk(defs)
+	many := slices.Clone(defs)
+	for i := 0; i <= 2*maxDefs; i++ {
+		many = append(many, map[string]any{"id": fmt.Sprintf("x%d", i), "sent": 9})
+	}
+	noisy = mk(many)
+	want := Collected{Run: "r", Days: []CollectedDay{{Date: "2027-01-10", Defs: []CollectedDef{{ID: "a", Sent: 5}, {ID: "deleted", Sent: 2}}}}}
+	for name, rep := range map[string]Report{"plain": plain, "noisy": noisy} {
+		if got := collectedAbove(rep, "2027-01-01", stored); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: %+v, want %+v", name, got, want)
+		}
+	}
+}
+
 func TestIsGoogle(t *testing.T) {
 	for u, want := range map[string]bool{
 		"https://gmailmcp.googleapis.com/mcp/v1":  true,

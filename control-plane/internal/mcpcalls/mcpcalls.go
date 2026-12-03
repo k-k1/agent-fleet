@@ -549,13 +549,20 @@ func intersect(prev map[string]bool, had bool, next map[string]bool, partial boo
 // of a date, counts as zero. stored is ordered by date.
 func collectedAbove(rep Report, from string, stored []store.MCPCallCount) Collected {
 	type key struct{ day, id string }
-	reported := map[key]int64{}
+	// Indexed by what the CP stored, not by the report: the report is the member's, and may name
+	// any number of ids the store has never seen, which nothing here compares.
+	reported := make(map[key]int64, len(stored))
+	for _, c := range stored {
+		reported[key{c.Day, c.ServerID}] = 0
+	}
 	reportedDay := map[string]bool{}
 	for _, d := range rep.Days {
 		reportedDay[d.Date] = true
 		for _, c := range d.Defs {
 			k := key{d.Date, c.ID}
-			reported[k] = max(reported[k], c.Sent)
+			if n, ok := reported[k]; ok {
+				reported[k] = max(n, c.Sent)
+			}
 		}
 	}
 	out := Collected{Run: rep.Run, Days: []CollectedDay{}}

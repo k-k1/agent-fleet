@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -705,8 +706,8 @@ func TestMeterOwedDateWaitsForItsUnreadRecord(t *testing.T) {
 	m2.mu.Lock()
 	o := m2.owed["2027-01-10"]
 	m2.mu.Unlock()
-	if o == nil || o.confirmed {
-		t.Fatalf("an unread owed date: %+v", o)
+	if o == nil || o.confirmed || o.closed != "" {
+		t.Fatalf("an unread owed date (not closed: its expiry waits for the record): %+v", o)
 	}
 
 	_ = os.Chmod(meterDir(), 0o700)
@@ -892,5 +893,79 @@ func TestMeterRecoveryMarksOwedInTheSameWrite(t *testing.T) {
 	got := diskDay(t, "2027-01-10")
 	if got.Owed == nil || got.Defs["t1"].Assumed != 1 {
 		t.Fatalf("the recovered record: owed %+v, %+v", got.Owed, got.Defs["t1"])
+	}
+}
+
+// A record that cannot be read while its date is in the window, and is read again only after the
+// date left it, is owed once read: the reconciliation that closes its hung call owes the date in
+// the same write, and its final state is reported, not pruned.
+func TestMeterReconcileOwesADateThatLeftTheWindowUnread(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file whatever its mode")
+	}
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	reserve(t, m, "t1", OriginTenant) // left open: the reconciliation closes it
+	tickTo(m, clock, at("2027-01-11", "12:00"))
+	m.stop()
+	m.seal()
+
+	rec := filepath.Join(meterDir(), "2027-01-10.json")
+	if err := os.Chmod(rec, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(meterDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(meterDir(), 0o700); _ = os.Chmod(rec, 0o600) })
+	m2 := startMeter() // 2027-01-10 is in the window
+	m2.mu.Lock()
+	unread := m2.unread["2027-01-10"]
+	m2.mu.Unlock()
+	if !unread {
+		t.Fatal("the record was read or moved aside: the test does not reach the unread case")
+	}
+	tickTo(m2, clock, at("2027-01-14", "12:00")) // it leaves the window unread
+	_ = os.Chmod(meterDir(), 0o700)
+	_ = os.Chmod(rec, 0o600)
+	if _, err := m2.applyCollected(MeterCollected{Run: m2.run, Days: []MeterCollectedDay{}}); err != nil {
+		t.Fatal(err)
+	}
+	if mk := diskDay(t, "2027-01-10").Owed; mk == nil || mk.Closed != "2027-01-14" {
+		t.Fatalf("the reconciled record's owed mark: %+v", mk)
+	}
+	tickTo(m2, clock, at("2027-01-15", "12:00"))
+	rep, _ := m2.report(context.Background(), m2.run, "2027-01-15")
+	if d := reportDay(t, rep, "2027-01-10"); !d.Closed || len(d.Defs) != 1 || d.Defs[0].Assumed != 1 {
+		t.Fatalf("the reconciled date: %+v", d)
+	}
+}
+
+// A start reads the clock once: one that crosses midnight takes the open date from the same read
+// that decided which recovered records are marked owed.
+func TestMeterStartReadsTheClockOnce(t *testing.T) {
+	withMeterHome(t, at("2027-01-12", "23:59"))
+	var mu sync.Mutex
+	calls := 0
+	old := meterNow
+	meterNow = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls == 1 {
+			return at("2027-01-12", "23:59")
+		}
+		return at("2027-01-13", "00:01")
+	}
+	t.Cleanup(func() { meterNow = old })
+	m := startMeter()
+	m.mu.Lock()
+	open := m.open
+	m.mu.Unlock()
+	if open != "2027-01-12" {
+		t.Fatalf("open date %s, from a second read of the clock", open)
 	}
 }
