@@ -85,7 +85,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### Outbound traffic
 
-- [ ] D-13 Workspaces leave from the Cloud NAT's static address. What can be recorded and restricted on GKE is in [What it can hold](../secure/egress.md#what-it-can-hold): a restriction cannot be enforced. Keeping the Control Plane's egress events in Cloud Storage is a separate option (`egress_archive`, and Terraform's `egress_archive_env` in `cp.env`; [Archive egress events](gke.md#archive-egress-events-optional))
+- [ ] D-13 Workspaces leave from the Cloud NAT's static address. What can be recorded and restricted on GKE is in [What it can hold](../secure/egress.md#what-it-can-hold): a restriction cannot be enforced. Keeping the Control Plane's egress events in Cloud Storage is a separate option (`egress_archive`, and Terraform's `egress_archive_env` in `cp.env`; [Archive egress events](gke.md#archive-egress-events-optional)). It keeps the per-connection events the Control Plane receives, and the standard GKE setup has nothing that sends them, so turning it on alone records no connections
 
 ### Images
 
@@ -104,7 +104,7 @@ Without Terraform, you meet what it does on GKE yourself ([Build on another clus
 
 - Check the preconditions in [Preconditions](overview.md#preconditions) that apply to your cluster yourself (P7 and the state bucket of P13 are GKE's). Some failures keep the Control Plane from starting or working; others leave it running with workspaces that are not isolated, so a running Control Plane proves nothing about isolation
 - Provide the Postgres and its DSN (`AF_DATABASE_URL`, in the Secret `af-cp-secrets`), its backups, the DNS zone and the certificate, the ingress in front of the Control Plane, the StorageClass and the outbound route. Restrict the Control Plane's ingress before the first apply, as in step 3 of [Build on another cluster](other-clusters.md#steps) (the base has no policy for it)
-- The decisions above still apply. Sign-in, the keys and admission go in the overlay's `cp.env` and the Secret, the images in `kustomization.yaml` and `deployment.yaml`; the Terraform variables have no counterpart there
+- The decisions above still apply. There is no `terraform.tfvars`: sign-in, the keys and admission go in the overlay's `cp.env` and the Secret, the Control Plane's image in `kustomization.yaml`, and the workspaces' image in `workspaceImage` of `deployment.yaml`
 
 ## A filled-in example
 

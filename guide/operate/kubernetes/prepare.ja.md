@@ -85,7 +85,7 @@ GKE に構築する前に、ほかの人に頼むもの、あとから変えら�
 
 ### 外向きの通信
 
-- [ ] D-13 ワークスペースは Cloud NAT の固定アドレスから出る。GKE で何を記録・制限できるかは [縛れる範囲](../secure/egress.ja.md#縛れる範囲) にあり、制限は強制できない。Control Plane の外向き通信のイベントを Cloud Storage に残すのは別の設定（`egress_archive` と、Terraform の `egress_archive_env` を `cp.env` に入れる。[外向き通信のイベントを保存する](gke.ja.md#外向き通信のイベントを保存する任意)）
+- [ ] D-13 ワークスペースは Cloud NAT の固定アドレスから出る。GKE で何を記録・制限できるかは [縛れる範囲](../secure/egress.ja.md#縛れる範囲) にあり、制限は強制できない。Control Plane の外向き通信のイベントを Cloud Storage に残すのは別の設定（`egress_archive` と、Terraform の `egress_archive_env` を `cp.env` に入れる。[外向き通信のイベントを保存する](gke.ja.md#外向き通信のイベントを保存する任意)）。残すのは Control Plane が受け取った接続ごとのイベントで、標準の GKE の構成にはそれを送るものがないため、有効にしただけでは接続は記録されない
 
 ### イメージ
 
@@ -104,7 +104,7 @@ Terraform を使わないため、GKE で Terraform がしていることを自�
 
 - [前提条件](overview.ja.md#前提条件) のうち、自分のクラスターに当てはまるものを自分で確かめます（P7 と P13 の状態バケットは GKE のものです）。欠けると Control Plane が起動しない・動かないものもあれば、動いたままワークスペースが隔離されないものもあります。Control Plane が動いていても、隔離されている証拠にはなりません
 - Postgres とその DSN（`AF_DATABASE_URL`、Secret `af-cp-secrets` に入れます）、そのバックアップ、DNS のゾーンと証明書、Control Plane の前に置く入口、StorageClass、外向きの経路を用意します。Control Plane への入口は、最初に適用する前に [ほかのクラスターに構築する](other-clusters.ja.md#手順) の手順 3 のとおりに絞ります（base にはそのためのポリシーがありません）
-- 上の決めることはそのまま当てはまります。サインイン・キー・入れ方はオーバーレイの `cp.env` と Secret に、イメージは `kustomization.yaml` と `deployment.yaml` に入れます。Terraform の変数に当たるものはありません
+- 上の決めることはそのまま当てはまります。`terraform.tfvars` は使いません。サインイン・キー・入れ方はオーバーレイの `cp.env` と Secret に、Control Plane のイメージは `kustomization.yaml` に、ワークスペースのイメージは `deployment.yaml` の `workspaceImage` に入れます
 
 ## 記入例
 
