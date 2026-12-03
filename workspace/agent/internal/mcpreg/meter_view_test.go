@@ -1,8 +1,10 @@
 package mcpreg
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -92,15 +94,15 @@ func TestMeterViewReadsOutsideTheLock(t *testing.T) {
 	m.mu.Unlock()
 
 	reading, release := make(chan struct{}), make(chan struct{})
-	old := meterReportRead
-	meterReportRead = func(m *meterStore, date string) (*meterDay, error) {
+	old := meterViewRead
+	meterViewRead = func(m *meterStore, date string) (*meterDay, error) {
 		if date == "2027-01-10" {
 			close(reading)
 			<-release
 		}
 		return old(m, date)
 	}
-	t.Cleanup(func() { meterReportRead = old })
+	t.Cleanup(func() { meterViewRead = old })
 
 	done := make(chan MeterView)
 	go func() {
@@ -152,6 +154,9 @@ func TestMeterViewDateGroupsAndPagesRows(t *testing.T) {
 	last, _ := json.Marshal(logRowAt(date, "d1", "late", "", "", outcomeOK, 9))
 	f.Write(last[:len(last)/2])
 	f.Close()
+	// A later run reads what an earlier one left: this run only hides what it has in flight.
+	m.stop()
+	m = startMeter()
 
 	v, err := m.viewDate(context.Background(), date, 2, -1)
 	if err != nil {
@@ -286,5 +291,183 @@ func TestHandleMeterView(t *testing.T) {
 	closeMeter(m)
 	if w := get("/usage/mcp-calls"); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("a closed counter: %d", w.Code)
+	}
+}
+
+// A record the view cannot read is shown as unreadable, never left out, and a record turned into
+// a FIFO or a link is not followed or waited on.
+func TestMeterViewShowsAnUnreadableRecordWithoutBlocking(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-07", "12:00"))
+	m := startMeter()
+	for _, day := range []string{"2027-01-08", "2027-01-09", "2027-01-10"} {
+		tickTo(m, clock, at(day, "12:00"))
+		m.settle(reserve(t, m, "u1", OriginUser), true, false)
+	}
+	tickTo(m, clock, at("2027-01-11", "12:00"))
+	m.mu.Lock()
+	for _, day := range []string{"2027-01-07", "2027-01-08", "2027-01-09", "2027-01-10"} {
+		m.evictLocked(day)
+	}
+	m.mu.Unlock()
+	os.WriteFile(filepath.Join(meterDir(), "2027-01-08.json"), []byte("{not a record"), 0o600)
+	os.Remove(filepath.Join(meterDir(), "2027-01-09.json"))
+	if err := unix.Mkfifo(filepath.Join(meterDir(), "2027-01-09.json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(meterDir(), "2027-01-10.json")
+	moved := filepath.Join(t.TempDir(), "elsewhere.json")
+	if err := os.Rename(real, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, real); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan MeterView, 1)
+	go func() {
+		v, _ := m.view(context.Background())
+		done <- v
+	}()
+	var v MeterView
+	select {
+	case v = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the view blocked on a FIFO")
+	}
+	if got := strings.Join(viewDates(v), ","); got != "2027-01-11,2027-01-10,2027-01-09,2027-01-08,2027-01-07" {
+		t.Fatalf("every metered date stays listed: %s", got)
+	}
+	for _, d := range v.Days[1:4] {
+		if !d.Unreadable || len(d.Defs) != 0 {
+			t.Fatalf("%s is shown as unreadable, with no counts: %+v", d.Date, d)
+		}
+	}
+	if v.Days[4].Unreadable {
+		t.Fatalf("a readable record: %+v", v.Days[4])
+	}
+	vd, err := m.viewDate(context.Background(), "2027-01-08", 10, -1)
+	if err != nil || vd.Day == nil || !vd.Day.Unreadable {
+		t.Fatalf("%+v %v", vd.Day, err)
+	}
+}
+
+// A page holds at most meterViewRowsMax rows, whatever limit asks for, and next goes on from it.
+func TestHandleMeterViewDateBoundsThePage(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	old := meterViewRowsMax
+	meterViewRowsMax = 3
+	t.Cleanup(func() { meterViewRowsMax = old })
+	m := openMeter()
+	t.Cleanup(func() { closeMeter(m) })
+	for i := range 5 {
+		m.logCall(logRowAt("2027-01-10", "d1", "x", "", "", outcomeOK, i))
+	}
+	get := func(target string) MeterViewDate {
+		w := httptest.NewRecorder()
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /usage/mcp-calls/{date}", HandleMeterViewDate)
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
+		var v MeterViewDate
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &v) != nil {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return v
+	}
+	v := get("/usage/mcp-calls/2027-01-10?limit=100000")
+	if len(v.Rows) != 3 || v.Next == nil || *v.Next != 2 {
+		t.Fatalf("%d rows, next %v", len(v.Rows), v.Next)
+	}
+	v = get(fmt.Sprintf("/usage/mcp-calls/2027-01-10?limit=100000&before=%d", *v.Next))
+	if len(v.Rows) != 2 || v.Next != nil {
+		t.Fatalf("%d rows, next %v", len(v.Rows), v.Next)
+	}
+}
+
+// A log larger than any writer makes is read only to its bounds, in one pass, and says so; a
+// file of nothing but line breaks costs no row.
+func TestMeterViewDateReadsALogOnlyToItsBounds(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	oldRows, oldBytes := meterLogMaxRows, meterLogMaxBytes
+	t.Cleanup(func() { meterLogMaxRows, meterLogMaxBytes = oldRows, oldBytes })
+	m := startMeter()
+	date := "2027-01-10"
+	for i := range 5 {
+		m.logCall(logRowAt(date, "d1", "x", "", "", outcomeOK, i))
+	}
+	meterLogMaxRows = 3
+	v, err := m.viewDate(context.Background(), date, 10, -1)
+	if err != nil || !v.LogIncomplete || len(v.Rows) != 3 || v.Breakdown[0].Calls != 3 {
+		t.Fatalf("past the row bound: %+v %v", v, err)
+	}
+	meterLogMaxRows = oldRows
+
+	os.WriteFile(filepath.Join(meterLogDir(), "2027-01-09.jsonl"), bytes.Repeat([]byte("\n"), 4096), 0o600)
+	meterLogMaxBytes = 1000
+	v, err = m.viewDate(context.Background(), "2027-01-09", 10, -1)
+	if err != nil || !v.LogIncomplete || v.LogRows != 1000 || len(v.Rows) != 0 || len(v.Breakdown) != 0 {
+		t.Fatalf("past the byte bound: incomplete %v lines %d rows %d %v", v.LogIncomplete, v.LogRows, len(v.Rows), err)
+	}
+}
+
+// A row whose close fails is taken back and counted as left out: the view never shows it, not
+// even while the write is still under way.
+func TestMeterViewDateHidesARowAFailedCloseTakesBack(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	date := "2027-01-10"
+	m.logCall(logRowAt(date, "d1", "kept", "", "", outcomeOK, 0))
+	// The next run has appended nothing yet when its first row goes out.
+	m.stop()
+	m = startMeter()
+
+	written, release := make(chan struct{}), make(chan struct{})
+	old := logFileClose
+	logFileClose = func(f *os.File) error {
+		close(written)
+		<-release
+		f.Close()
+		return errors.New("write-back failed")
+	}
+	t.Cleanup(func() { logFileClose = old })
+	done := make(chan struct{})
+	go func() {
+		m.logCall(logRowAt(date, "d1", "lost", "", "", outcomeOK, 1))
+		close(done)
+	}()
+	<-written
+	if b, _ := os.ReadFile(filepath.Join(meterLogDir(), date+".jsonl")); bytes.Count(b, []byte("\n")) != 2 {
+		t.Fatalf("the second row is in the file while its close is held: %q", b)
+	}
+	v, err := m.viewDate(context.Background(), date, 10, -1)
+	if err != nil || len(v.Rows) != 1 || v.Rows[0].Tool != "kept" || v.LogRows != 1 {
+		t.Fatalf("a row in flight is shown: %+v %v", v.Rows, err)
+	}
+	close(release)
+	<-done
+	v, err = m.viewDate(context.Background(), date, 10, -1)
+	if err != nil || len(v.Rows) != 1 || v.Rows[0].Tool != "kept" || v.Day == nil || v.Day.Defs[0].LogOmitted != 1 {
+		t.Fatalf("a row taken back is shown: %+v %+v %v", v.Rows, v.Day, err)
+	}
+}
+
+// Every slot still reading: a view waits a bounded time and is answered 503.
+func TestHandleMeterViewIsBusyWhileEverySlotReads(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	oldWait := meterViewWait
+	meterViewWait = 50 * time.Millisecond
+	t.Cleanup(func() { meterViewWait = oldWait })
+	m := openMeter()
+	t.Cleanup(func() { closeMeter(m) })
+	for range cap(meterViewSlots) {
+		meterViewSlots <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for range cap(meterViewSlots) {
+			<-meterViewSlots
+		}
+	})
+	w := httptest.NewRecorder()
+	HandleMeterView(w, httptest.NewRequest(http.MethodGet, "/usage/mcp-calls", nil))
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "busy") {
+		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 }

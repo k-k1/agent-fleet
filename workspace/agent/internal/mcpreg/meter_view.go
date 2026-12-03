@@ -2,7 +2,7 @@ package mcpreg
 
 // The member's own view of the tool-call counter and its detail log (ADR 0149 decision 3): every
 // definition, user-registered and tenant alike, by date, and for one date by tool, caller and
-// outcome with the rows themselves, newest first. The Control Plane relays it verbatim to the
+// outcome with the rows themselves, last written first. The Control Plane relays it verbatim to the
 // member who owns the workspace; it never stores it, logs its body or shows it to an admin, which
 // is why tool names and session names may appear here and never in ReportTenantTotals.
 //
@@ -22,6 +22,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -41,6 +42,9 @@ type MeterView struct {
 // is left out: it was not metered, or its record is gone, and the view never shows it as zero.
 type MeterViewDay struct {
 	Date string `json:"date"`
+	// Unreadable: the record exists and the view could not read it (the meter marks such a date
+	// partial once it writes it again); nothing else is known of the date here.
+	Unreadable bool `json:"unreadable,omitempty"`
 	// Closed: the open date has passed it and none of its reservations is open.
 	Closed bool `json:"closed"`
 	// Partial: a definition absent from Defs is partial on this date too, unless Exact names it.
@@ -66,7 +70,9 @@ type MeterViewDef struct {
 }
 
 // MeterViewDate is the answer to GET /usage/mcp-calls/{date}: the date's record, its detail log
-// grouped by definition, tool, caller and outcome, and one page of its rows, newest first.
+// grouped by definition, tool, caller and outcome, and one page of its rows. Rows come in the
+// reverse of the order the log holds them, the last written first; that is close to, and not
+// always the same as, the reverse of their end times, since a row is written apart from the call.
 type MeterViewDate struct {
 	Date     string `json:"date"`
 	Open     string `json:"open"`
@@ -76,10 +82,12 @@ type MeterViewDate struct {
 	Breakdown []MeterViewGroup `json:"breakdown"`
 	// BreakdownOmitted counts the rows of groups left out past meterViewGroupsMax.
 	BreakdownOmitted int `json:"breakdownOmitted,omitempty"`
-	// LogRows is how many lines the date's log holds; a row's place among them is what Next and
-	// the before parameter count.
-	LogRows int           `json:"logRows"`
-	Rows    []meterLogRow `json:"rows"`
+	// LogRows is how many lines of the date's log were read; a row's place among them is what
+	// Next and the before parameter count. LogIncomplete: the log is larger than any writer makes,
+	// and only its beginning was read.
+	LogRows       int           `json:"logRows"`
+	LogIncomplete bool          `json:"logIncomplete,omitempty"`
+	Rows          []meterLogRow `json:"rows"`
 	// Next is the before parameter of the next, older page; absent when there is none.
 	Next *int `json:"next,omitempty"`
 }
@@ -103,16 +111,28 @@ var (
 	meterViewRowsMax     = 500
 	// meterViewGroupsMax bounds the breakdown: the largest groups are kept.
 	meterViewGroupsMax = 2000
+	// meterViewRecordMax bounds a record the view reads; a larger one is shown as unreadable.
+	meterViewRecordMax = int64(8 << 20)
 	// meterViewSlots bounds the views reading at once, so a member's open tabs cannot pile reads
-	// of up to meterLogMaxBytes each on the home volume.
+	// of up to meterLogMaxBytes each on the home volume. A slot is held until its reads end;
+	// meterViewWait bounds how long a view waits for one, so a volume that stopped answering
+	// does not pile waiting requests up behind it.
 	meterViewSlots = make(chan struct{}, 2)
+	meterViewWait  = 5 * time.Second
 )
 
-// viewSlot takes a slot, or gives up when ctx ends first.
+// errMeterViewBusy is a view asked while every slot is still reading.
+var errMeterViewBusy = errors.New("other MCP call views are still being read")
+
+// viewSlot takes a slot, or gives up after meterViewWait or when ctx ends first.
 func viewSlot(ctx context.Context) (func(), error) {
+	t := time.NewTimer(meterViewWait)
+	defer t.Stop()
 	select {
 	case meterViewSlots <- struct{}{}:
 		return func() { <-meterViewSlots }, nil
+	case <-t.C:
+		return nil, errMeterViewBusy
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -151,16 +171,70 @@ func (m *meterStore) viewSnapshot() (open, tz string, held map[string]MeterViewD
 	return m.open, m.loc.String(), held, true
 }
 
-// viewRecord is date's record as viewed: the copy held in memory, else the file. A date whose
-// record exists and cannot be read is shown from what this run holds of it, which the meter has
-// marked partial; with nothing held it is left out (nil), like a date never metered.
+// meterViewRead reads a record for the view, outside the meter's lock. A var so a test can hold
+// it.
+var meterViewRead = func(m *meterStore, date string) (*meterDay, error) { return m.readDayForView(date) }
+
+// readDayForView reads date's record the way the log is read: through the counter's directory
+// without following a link, a regular file only, never blocking on a FIFO, at most
+// meterViewRecordMax bytes. A missing record is os.ErrNotExist.
+func (m *meterStore) readDayForView(date string) (*meterDay, error) {
+	b, _, err := readRegularAt(m.dir, date+".json", meterViewRecordMax)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > meterViewRecordMax {
+		return nil, errors.New("the record is larger than the view reads")
+	}
+	var d meterDay
+	if err := json.Unmarshal(b, &d); err != nil {
+		return nil, err
+	}
+	if err := d.validate(date); err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+// readRegularAt reads up to max+1 bytes of name in dir, following no link in either, refusing
+// anything but a regular file and never blocking on a FIFO or making anything. A missing
+// directory or file is os.ErrNotExist. It returns the file's size when opened, too.
+func readRegularAt(dir, name string, max int64) ([]byte, int64, error) {
+	dfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer unix.Close(dfd)
+	fd, err := unix.Openat(dfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+	f := os.NewFile(uintptr(fd), filepath.Join(dir, name))
+	defer f.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, 0, err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return nil, 0, errors.New(name + " is not a regular file")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	return b, st.Size, err
+}
+
+// viewRecord is date's record as viewed: the copy held in memory, else the file. A date with no
+// record is nil, like a date never metered. A record that exists and cannot be read is shown as
+// unreadable, never left out: the date was metered.
 func (m *meterStore) viewRecord(date, open string, held map[string]MeterViewDay) *MeterViewDay {
 	if vd, ok := held[date]; ok {
 		return &vd
 	}
-	d, err := meterReportRead(m, date)
-	if err != nil {
+	d, err := meterViewRead(m, date)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
+	}
+	if err != nil {
+		return &MeterViewDay{Date: date, Unreadable: true, Defs: []MeterViewDef{}}
 	}
 	vd := d.viewDay(date < open)
 	return &vd
@@ -200,7 +274,7 @@ func (m *meterStore) view(ctx context.Context) (MeterView, error) {
 }
 
 // viewDate is one date in detail: its record, its detail log grouped, and up to limit of its rows
-// before the line before (all of them when before < 0), newest first.
+// on lines before the line before (every line when before < 0), last written first.
 func (m *meterStore) viewDate(ctx context.Context, date string, limit, before int) (MeterViewDate, error) {
 	release, err := viewSlot(ctx)
 	if err != nil {
@@ -213,46 +287,96 @@ func (m *meterStore) viewDate(ctx context.Context, date string, limit, before in
 	}
 	v := MeterViewDate{Date: date, Open: open, TimeZone: tz, Breakdown: []MeterViewGroup{}, Rows: []meterLogRow{}}
 	v.Day = m.viewRecord(date, open, held)
-	lines, err := m.readLogLines(date)
-	if err != nil {
+	b, size, err := readRegularAt(m.logDir, date+".jsonl", meterLogMaxBytes)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return MeterViewDate{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return MeterViewDate{}, err
 	}
-	v.LogRows = len(lines)
-	rows := make([]meterLogRow, len(lines))
-	valid := make([]bool, len(lines))
-	for i, line := range lines {
-		rows[i], valid[i] = viewRow(line, date)
+	// Read before the committed size is: a row appended meanwhile is either cut here or was
+	// written for good before the size was published.
+	if c, ok := m.logCommittedSize(date); ok && c < int64(len(b)) {
+		b = b[:c]
 	}
-	v.Breakdown, v.BreakdownOmitted = groupRows(rows, valid)
-	end := len(lines)
-	if before >= 0 && before < end {
-		end = before
+	if size > meterLogMaxBytes || int64(len(b)) > meterLogMaxBytes {
+		v.LogIncomplete = true
+		b = b[:min(int64(len(b)), meterLogMaxBytes)]
 	}
-	i := end - 1
-	for ; i >= 0 && len(v.Rows) < limit; i-- {
-		if valid[i] {
-			v.Rows = append(v.Rows, rows[i])
+	scanLog(&v, b, date, limit, before)
+	return v, nil
+}
+
+// scanLog reads the complete lines of a date's log into v in one pass, holding no line and no row
+// beyond the page and the groups: a line is a row of that date or skipped, a last line without
+// its line break is a row still being written, and past meterLogMaxRows rows, more than any
+// writer makes, the rest is not read (LogIncomplete).
+func scanLog(v *MeterViewDate, b []byte, date string, limit, before int) {
+	type key struct {
+		def, origin, tool, caller, session, outcome string
+		folded                                      bool
+	}
+	idx := map[key]int{}
+	ring := make([]meterLogRow, limit)
+	head, held := 0, 0
+	evicted := -1 // the line of the last row pushed out of the page
+	ringLine := make([]int, limit)
+	rows, line := 0, 0
+	for ; ; line++ {
+		i := bytes.IndexByte(b, '\n')
+		if i < 0 {
+			break
 		}
+		text := b[:i]
+		b = b[i+1:]
+		r, ok := viewRow(text, date)
+		if !ok {
+			continue
+		}
+		if rows++; rows > meterLogMaxRows {
+			v.LogIncomplete = true
+			break
+		}
+		k := key{r.Def, r.Origin, r.Tool, r.Caller, r.Session, r.Outcome, r.Folded}
+		n, seen := idx[k]
+		if !seen {
+			n = len(v.Breakdown)
+			idx[k] = n
+			v.Breakdown = append(v.Breakdown, MeterViewGroup{Def: r.Def, Origin: r.Origin, Tool: r.Tool, Folded: r.Folded, Caller: r.Caller, Session: r.Session, Outcome: r.Outcome})
+		}
+		v.Breakdown[n].Calls++
+		if r.Assumed {
+			v.Breakdown[n].Assumed++
+		}
+		if before >= 0 && line >= before {
+			continue
+		}
+		slot := (head + held) % limit
+		if held == limit {
+			evicted = ringLine[head]
+			slot = head
+			head = (head + 1) % limit
+		} else {
+			held++
+		}
+		ring[slot], ringLine[slot] = r, line
 	}
-	// Skip what is left that is not a row, so a last page says so rather than pointing at nothing.
-	for i >= 0 && !valid[i] {
-		i--
+	v.LogRows = line
+	for j := held - 1; j >= 0; j-- {
+		v.Rows = append(v.Rows, ring[(head+j)%limit])
 	}
-	if i >= 0 {
-		next := i + 1
+	if evicted >= 0 {
+		next := evicted + 1
 		v.Next = &next
 	}
-	return v, nil
+	v.Breakdown, v.BreakdownOmitted = largestGroups(v.Breakdown)
 }
 
 // viewRow decodes one line of date's log as a row the view may show: a line that is not a row of
 // that date is skipped. Names are bounded again, since the file is the member's own to edit.
 func viewRow(line []byte, date string) (meterLogRow, bool) {
 	var r meterLogRow
-	if json.Unmarshal(line, &r) != nil || r.Date != date || r.Def == "" || r.Outcome == "" {
+	if len(line) == 0 || json.Unmarshal(line, &r) != nil || r.Date != date || r.Def == "" || r.Outcome == "" {
 		return meterLogRow{}, false
 	}
 	r.Def = boundToolName(r.Def)
@@ -264,31 +388,9 @@ func viewRow(line []byte, date string) (meterLogRow, bool) {
 	return r, true
 }
 
-// groupRows counts the valid rows by definition, tool, caller and outcome, largest group first,
-// and keeps at most meterViewGroupsMax groups; it reports how many rows the groups left out held.
-func groupRows(rows []meterLogRow, valid []bool) ([]MeterViewGroup, int) {
-	type key struct {
-		def, origin, tool, caller, session, outcome string
-		folded                                      bool
-	}
-	idx := map[key]int{}
-	groups := []MeterViewGroup{}
-	for i, r := range rows {
-		if !valid[i] {
-			continue
-		}
-		k := key{r.Def, r.Origin, r.Tool, r.Caller, r.Session, r.Outcome, r.Folded}
-		n, ok := idx[k]
-		if !ok {
-			n = len(groups)
-			idx[k] = n
-			groups = append(groups, MeterViewGroup{Def: r.Def, Origin: r.Origin, Tool: r.Tool, Folded: r.Folded, Caller: r.Caller, Session: r.Session, Outcome: r.Outcome})
-		}
-		groups[n].Calls++
-		if r.Assumed {
-			groups[n].Assumed++
-		}
-	}
+// largestGroups keeps the meterViewGroupsMax largest groups, largest first, and reports how many
+// rows the groups left out held.
+func largestGroups(groups []MeterViewGroup) ([]MeterViewGroup, int) {
 	sort.SliceStable(groups, func(i, j int) bool {
 		a, b := groups[i], groups[j]
 		if a.Calls != b.Calls {
@@ -315,51 +417,6 @@ func groupLess(a, b MeterViewGroup) bool {
 	return !a.Folded && b.Folded
 }
 
-// readLogLines reads date's detail log, up to meterLogMaxBytes, as its complete lines: a last line
-// without its line break is a row still being written. A date with no log has no lines. Like the
-// writer, it follows no link and opens nothing but a regular file, without blocking on a FIFO; it
-// never makes the directory or the file.
-func (m *meterStore) readLogLines(date string) ([][]byte, error) {
-	dfd, err := unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENOENT) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer unix.Close(dfd)
-	name := date + ".jsonl"
-	fd, err := unix.Openat(dfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if errors.Is(err, unix.ENOENT) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	f := os.NewFile(uintptr(fd), filepath.Join(m.logDir, name))
-	defer f.Close()
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		return nil, err
-	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG {
-		return nil, errors.New(name + " is not a regular file")
-	}
-	b, err := io.ReadAll(io.LimitReader(f, meterLogMaxBytes))
-	if err != nil {
-		return nil, err
-	}
-	var lines [][]byte
-	for {
-		i := bytes.IndexByte(b, '\n')
-		if i < 0 {
-			return lines, nil
-		}
-		lines = append(lines, b[:i])
-		b = b[i+1:]
-	}
-}
-
 // HandleMeterView (GET /usage/mcp-calls) serves the member's overview. Relayed verbatim by the CP
 // as GET /api/usage/mcp-calls.
 func HandleMeterView(w http.ResponseWriter, r *http.Request) {
@@ -370,7 +427,7 @@ func HandleMeterView(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := m.view(r.Context())
 	if err != nil {
-		httpx.WriteErr(w, http.StatusServiceUnavailable, "meter_off", err.Error())
+		writeViewErr(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, v)
@@ -410,12 +467,21 @@ func HandleMeterViewDate(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := m.viewDate(r.Context(), date, limit, before)
 	if err != nil {
-		if errors.Is(err, errMeterOff) || r.Context().Err() != nil {
-			httpx.WriteErr(w, http.StatusServiceUnavailable, "meter_off", err.Error())
-			return
-		}
-		httpx.WriteErr(w, http.StatusInternalServerError, "log_unreadable", "the detail log of "+date+" could not be read")
+		writeViewErr(w, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, v)
+}
+
+// writeViewErr answers a view that failed: the counter is not running, every slot is still
+// reading, or the caller went away (503, tried again later), else the log could not be read.
+func writeViewErr(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errMeterOff):
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "meter_off", err.Error())
+	case errors.Is(err, errMeterViewBusy), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		httpx.WriteErr(w, http.StatusServiceUnavailable, "busy", err.Error())
+	default:
+		httpx.WriteErr(w, http.StatusInternalServerError, "log_unreadable", "the detail log could not be read")
+	}
 }

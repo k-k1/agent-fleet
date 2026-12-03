@@ -375,6 +375,13 @@ func (m *meterStore) pruneLogLocked() (cut string, sealed bool) {
 			delete(m.logDays, date)
 		}
 	}
+	m.logCommitMu.Lock()
+	for date := range m.logCommitted {
+		if date < cut {
+			delete(m.logCommitted, date)
+		}
+	}
+	m.logCommitMu.Unlock()
 	fd, err := m.openLogDir()
 	if err != nil {
 		return cut, false // tried again next time
@@ -443,6 +450,8 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 	if ld.full || ld.rows >= meterLogMaxRows || ld.size+int64(len(line)) > meterLogMaxBytes {
 		return false
 	}
+	// Published before the write, so a view never shows a row a failed close takes back.
+	m.commitLog(row.Date, ld.size)
 	_, werr := f.Write(line)
 	closed = true
 	if cerr := logFileClose(f); werr == nil {
@@ -453,11 +462,13 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 		// a row; the file is read again before the next row either way.
 		m.truncateLog(row.Date+".jsonl", ld.size, st)
 		delete(m.logDays, row.Date)
+		m.commitLog(row.Date, ld.size)
 		m.logFailed(werr)
 		return false
 	}
 	ld.size += int64(len(line))
 	ld.rows++
+	m.commitLog(row.Date, ld.size)
 	if newName {
 		if ld.tools[row.Def] == nil {
 			ld.tools[row.Def] = map[string]bool{}
@@ -465,6 +476,22 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 		ld.tools[row.Def][row.Tool] = true
 	}
 	return true
+}
+
+// commitLog publishes how far date's file holds rows written for good.
+func (m *meterStore) commitLog(date string, size int64) {
+	m.logCommitMu.Lock()
+	m.logCommitted[date] = size
+	m.logCommitMu.Unlock()
+}
+
+// logCommittedSize is how far date's file holds rows written for good, when this run appended to
+// it.
+func (m *meterStore) logCommittedSize(date string) (int64, bool) {
+	m.logCommitMu.Lock()
+	defer m.logCommitMu.Unlock()
+	n, ok := m.logCommitted[date]
+	return n, ok
 }
 
 // logFileClose closes a day's file after a row; a test makes it fail.
