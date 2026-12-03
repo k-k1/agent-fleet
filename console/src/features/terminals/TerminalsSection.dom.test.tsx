@@ -7,7 +7,7 @@ import type { Session } from "../../types/session.ts";
 
 const LIST = { root: "/home/dev/spaces", spaces: [{ folder: "q3-abcdef", name: "Q3 report", dir: "/home/dev/spaces/q3-abcdef" }] };
 let HOSTS: unknown[] = [{ id: "h1", alias: "build box", profileId: "p", region: "ap-northeast-1", instanceId: "i-aaa", documentName: "" }];
-const PROFILES = [{ id: "p", accountId: "111122223333", region: "ap-northeast-1" }];
+const PROFILES = [{ id: "p", name: "ops", label: "Operations", accountId: "111122223333", region: "ap-northeast-1" }];
 let tenant = "";
 let hostsGate: Promise<void> | null = null;
 const api = vi.fn(async (url: string): Promise<unknown> => {
@@ -17,10 +17,12 @@ const api = vi.fn(async (url: string): Promise<unknown> => {
     if (hostsGate) await hostsGate;
     return answer;
   }
-  if (url.startsWith("api/ssm/profiles")) return PROFILES;
+  if (url.startsWith("api/ssm/profiles")) return [...PROFILES, PROFILE_AUDIT];
   return {};
 });
-const create = vi.fn(async (..._args: unknown[]) => ({ error: "test refusal" }));
+const PROFILE_AUDIT = { ...PROFILES[0], id: "p-audit", name: "audit", label: "Auditing" };
+const HOST_AUDIT = { id: "h-audit", alias: "audit box", profileId: "p-audit", region: "ap-northeast-1", instanceId: "i-aaa", documentName: "AF-Shell" };
+const create = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ error: "test refusal" }));
 const sessionDelete = vi.fn(async (..._a: unknown[]) => ({ ok: true, status: 200 }));
 
 vi.mock("../../core/api/client.ts", () => ({
@@ -46,7 +48,7 @@ const { useReposStore } = await import("../repos/store.ts");
 const { useSpacesStore } = await import("../spaces/store.ts");
 const { useTerminalReveal } = await import("./store.ts");
 const { ViewShownContext } = await import("../../lib/viewShown.ts");
-const { setSettings } = await import("../../lib/settings.ts");
+const { getSettings, setSettings } = await import("../../lib/settings.ts");
 const { useSettingsUI } = await import("../settings/store.ts");
 
 const { useWorkspaceStore } = await import("../../core/store/workspace.ts");
@@ -59,7 +61,7 @@ const flush = () =>
     await new Promise((r) => setTimeout(r, 5));
   });
 
-async function render(shown = true): Promise<void> {
+async function render(shown = true, settle = true): Promise<void> {
   await act(async () => {
     root!.render(
       <ToastProvider>
@@ -71,7 +73,7 @@ async function render(shown = true): Promise<void> {
       </ToastProvider>,
     );
   });
-  await flush();
+  if (settle) await flush();
 }
 
 const sess = (name: string, extra: Partial<Session> = {}): Session => ({ name, kind: "shell", alive: true, createdAt: "2026-11-01T00:00:00Z", ...extra });
@@ -84,6 +86,7 @@ beforeEach(() => {
   localStorage.clear();
   api.mockClear();
   create.mockClear();
+  useSessionsStore.setState({ sessions: [] });
   useWorkspaceStore.setState({ state: "running" });
   sessionDelete.mockClear();
   tenant = "";
@@ -339,8 +342,8 @@ describe("Terminal cards", () => {
 
   it("hides a uniform command but keeps varying paths and full tooltip metadata", async () => {
     useSessionsStore.setState({ sessions: [
-      sess("one", { currentCommand: "bash", dir: "/home/dev", currentPath: "/home/dev" }),
-      sess("two", { currentCommand: "bash", dir: "/home/dev", currentPath: "/home/dev/src" }),
+      sess("one", { currentCommand: "bash", place: { kind: "home" }, dir: "/home/dev", currentPath: "/home/dev" }),
+      sess("two", { currentCommand: "bash", place: { kind: "home" }, dir: "/home/dev", currentPath: "/home/dev/src" }),
     ] });
     await render();
     expect(rowFor("one").querySelector(".term-card-meta")?.textContent).toBe("~");
@@ -353,22 +356,62 @@ describe("Terminal cards", () => {
     expect(host.querySelectorAll(".term-card-meta")).toHaveLength(0);
   });
 
-  it("ages out recent output while keeping the last-used time", async () => {
-    const now = Date.now();
-    useSessionsStore.setState({ sessions: [sess("live", {
-      lastUsedAt: new Date(now - 4 * 60000).toISOString(),
-      lastOutputAt: new Date(now).toISOString(),
-    })] });
+  it("keeps SSM profile details and hides repeated commands only among visible live shells", async () => {
+    const now = new Date().toISOString();
+    setSettings({ workingSets: [{
+      id: "w1", name: "Visible", repos: [], convs: [], schedules: [], sessions: ["one", "two", "down", "remote"],
+    }], workingSetActive: "w1" });
+    useSessionsStore.setState({ sessions: [
+      sess("one", { currentCommand: "bash", currentPath: "/tmp/one", lastUsedAt: now }),
+      sess("two", { currentCommand: "bash", currentPath: "/tmp/two", lastUsedAt: now }),
+      sess("down", { alive: false }),
+      sess("filtered", { currentCommand: "zsh" }),
+      ssm("remote", "i-aaa", { currentCommand: "session-manager-plugin", currentPath: "/home/dev",
+        ssm: { target: "i-aaa", profile: "audit", document: "AF-Shell" } }),
+    ] });
     await render();
-    expect(rowFor("live").querySelector(".term-card-activity")).not.toBeNull();
-    expect(rowFor("live").title).toContain("Last used 4 minutes ago");
-    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 11_000);
+    expect(rowFor("filtered")).toBeUndefined();
+    expect(rowFor("remote").querySelector(".term-card-meta")?.textContent).toBe("audit · AF-Shell");
+    expect(rowFor("one").querySelector(".term-card-meta")?.textContent).toBe("/tmp/one");
+    expect(rowFor("two").querySelector(".term-card-meta")?.textContent).toBe("/tmp/two");
+    expect(rowFor("one").querySelector(".term-card-time")).not.toBeNull();
+    expect(rowFor("two").querySelector(".term-card-time")).not.toBeNull();
+  });
+
+  it("keeps equal relative times on both cards and uses their second line when available", async () => {
+    const now = new Date().toISOString();
+    useSessionsStore.setState({ sessions: [
+      sess("one", { currentCommand: "bash", lastUsedAt: now }),
+      sess("two", { currentCommand: "zsh", lastUsedAt: now }),
+    ] });
+    await render();
+    for (const name of ["one", "two"]) {
+      expect(rowFor(name).querySelector(".term-card-secondary .term-card-time")?.textContent).toBe("just now");
+    }
+  });
+
+  it("accepts a small clock skew, ages output out, and refreshes age when shown again", async () => {
+    vi.useFakeTimers();
     try {
-      await act(async () => new Promise((resolve) => setTimeout(resolve, 1050)));
+      const now = Date.now();
+      useSessionsStore.setState({ sessions: [
+        sess("live", { lastUsedAt: new Date(now + 2000).toISOString(), lastOutputAt: new Date(now + 2000).toISOString() }),
+        sess("old", { lastUsedAt: new Date(now - 4 * 60000).toISOString() }),
+        sess("skewed", { lastOutputAt: new Date(now + 60000).toISOString() }),
+      ] });
+      await render(true, false);
+      expect(rowFor("live").querySelector(".term-card-activity")).not.toBeNull();
+      expect(rowFor("skewed").querySelector(".term-card-activity")).toBeNull();
+      expect(rowFor("old").title).toContain("Last used 4 minutes ago");
+      await act(async () => vi.advanceTimersByTime(12_000));
       expect(rowFor("live").querySelector(".term-card-activity")).toBeNull();
-      expect(rowFor("live").title).toContain("Last used 4 minutes ago");
+      await render(false, false);
+      vi.setSystemTime(now + 10 * 60000);
+      await render(true, false);
+      expect(rowFor("live").title).toContain("Last used 10 minutes ago");
+      expect(rowFor("live").querySelector(".term-card-activity")).toBeNull();
     } finally {
-      clock.mockRestore();
+      vi.useRealTimers();
     }
   });
 
@@ -420,5 +463,84 @@ describe("Duplicate terminal", () => {
     expect(item.disabled).toBe(true);
     expect(item.title).toMatch(/no longer registered/i);
     expect(create).not.toHaveBeenCalled();
+  });
+});
+
+describe("Duplicate launch boundaries", () => {
+  it.each([true, false])("resolves a matching profile and document when the matching host is registered (%s)", async (registered) => {
+    HOSTS.push(
+      { ...HOST_AUDIT, id: "wrong-document", documentName: "" },
+      { ...HOST_AUDIT, id: "wrong-profile", profileId: "p" },
+      ...(registered ? [HOST_AUDIT] : []),
+    );
+    useSessionsStore.setState({ sessions: [ssm("remote", "i-aaa", {
+      ssm: { target: "i-aaa", region: "ap-northeast-1", accountId: "111122223333", profile: "audit", document: "AF-Shell" },
+    })] });
+    await render();
+    const item = await duplicate("remote");
+    expect(item.disabled).toBe(!registered);
+    await act(async () => item.click());
+    if (registered) {
+      expect(create).toHaveBeenCalledWith("api/sessions", "POST", expect.objectContaining({ ssm_host_id: "h-audit" }));
+    } else {
+      expect(item.title).toMatch(/no longer registered/i);
+      expect(create).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not infer the home directory from a legacy shell's directory", async () => {
+    useSessionsStore.setState({ sessions: [sess("legacy", { dir: "/home/dev/notes", currentPath: "/home/dev/notes/sub" })] });
+    await render();
+    expect(rowFor("legacy").querySelector(".term-card-meta")?.textContent).toBe("/home/dev/notes/sub");
+    const item = await duplicate("legacy");
+    await act(async () => item.click());
+    expect(create).toHaveBeenCalledWith("api/sessions", "POST", { kind: "shell", dir: "" });
+  });
+
+  it("retries at the place root when the Agent refuses the subdirectory", async () => {
+    create.mockResolvedValueOnce({ error: { code: "bad_subdir" } });
+    useSessionsStore.setState({ sessions: [sess("shell", { place: { kind: "home" }, dir: "/home/dev", currentPath: "/home/dev/gone" })] });
+    await render();
+    const item = await duplicate("shell");
+    await act(async () => item.click());
+    expect(create.mock.calls).toEqual([
+      ["api/sessions", "POST", { kind: "shell", dir: "", subdir: "gone" }],
+      ["api/sessions", "POST", { kind: "shell", dir: "" }],
+    ]);
+  });
+
+  it.each(["home", "space", "repo", "ssm"])("handles a successful Duplicate in %s and suppresses repeat clicks", async (place) => {
+    setSettings({ workingSets: [{
+      id: "w1", name: "Visible", repos: ["app"], convs: [], schedules: [], sessions: ["source"],
+    }], workingSetActive: "w1" });
+    const source = {
+      home: sess("source", { alive: false, place: { kind: "home" }, dir: "/home/dev" }),
+      space: sess("source", { space: "q3-abcdef", dir: "/home/dev/spaces/q3-abcdef" }),
+      repo: sess("source", { repo: "app", dir: "/home/dev/repos/app" }),
+      ssm: ssm("source", "i-aaa"),
+    }[place]!;
+    useSessionsStore.setState({ sessions: [source] });
+    create.mockResolvedValueOnce({ name: "new-terminal" });
+    await render();
+    const item = await duplicate("source");
+    await act(async () => { item.click(); item.click(); });
+    expect(create).toHaveBeenCalledTimes(1);
+    if (place === "home") expect(create).toHaveBeenCalledWith("api/sessions", "POST", { kind: "shell", dir: "" });
+    expect(getSettings().workingSets[0].sessions.includes("new-terminal")).toBe(place !== "repo");
+  });
+
+  it("discards an SSM login dialog when the workspace changes", async () => {
+    useSessionsStore.setState({ sessions: [ssm("source", "i-aaa")] });
+    create.mockResolvedValueOnce({ name: "new-terminal" });
+    await render();
+    const item = await duplicate("source");
+    await act(async () => item.click());
+    expect(document.querySelector(".ui-modal")?.textContent).toContain("new-terminal");
+    tenant = "other";
+    await render(false);
+    expect(document.querySelector(".ui-modal")).toBeNull();
+    tenant = "";
+    await render(true);
+    expect(document.querySelector(".ui-modal")).toBeNull();
   });
 });

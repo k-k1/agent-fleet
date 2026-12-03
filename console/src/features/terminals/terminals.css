@@ -65,10 +65,6 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.sess-detail {
-  color: var(--muted);
-  font-size: 12px;
-}
 
 /* "Start a terminal": the dialog body scrolls (.ui-modal-body), so its sections must not shrink
    to fit it — a shrunken .start-list (overflow: hidden) clips its rows instead of scrolling. */
@@ -109,7 +105,8 @@
   flex-direction: column;
   gap: 2px;
 }
-.term-card-head {
+.term-card-head,
+.term-card-secondary {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -121,11 +118,13 @@
   white-space: nowrap;
 }
 .term-card-meta {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .term-card-time {
-  flex: 0 1 auto;
+  flex: none;
   min-width: 0;
   max-width: 43%;
   overflow: hidden;

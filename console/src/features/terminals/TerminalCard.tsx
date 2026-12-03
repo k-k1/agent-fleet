@@ -1,35 +1,35 @@
 import type { ComponentProps } from "react";
 import { relTime } from "../../lib/intl.ts";
+import type { Session } from "../../types/session.ts";
 import { useT } from "../../lib/i18n/index.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { SessionRow } from "../sessions/SessionRow.tsx";
 
-export interface TerminalMeta {
-  command: string;
-  path: string;
-  detail: string;
-  time: string;
+export function recentOutputExpiry(s: Session, now: number): number | undefined {
+  const output = Date.parse(s.lastOutputAt || "");
+  const age = now - output;
+  // Allow for a small clock difference between the browser and the workspace.
+  if (s.alive && age >= -5000 && age < 10_000) return output + 10_000;
+  return undefined;
 }
 
 export function TerminalCard({
-  meta, hide, now, ...props
+  meta, now, ...props
 }: Omit<ComponentProps<typeof SessionRow>, "presentation"> & {
-  meta: TerminalMeta;
-  hide: ReadonlySet<keyof TerminalMeta>;
+  meta: { shown: string; full: string };
   now: number;
 }) {
   const { s } = props;
   const tr = useT();
   const original = displayName(s);
   const name = s.alive && s.titleSetBy !== "user" ? s.termTitle || original : original;
-  const details = (keys: (keyof TerminalMeta)[]) => keys.map((key) => meta[key]).filter(Boolean).join(" · ");
-  const secondary: (keyof TerminalMeta)[] = ["command", "path", "detail"];
-  const shown = details(secondary.filter((key) => !hide.has(key)));
-  const full = details(secondary);
-  const timeLabel = meta.time && tr(s.alive ? "terms.last_used" : "terms.stopped_at", { time: relTime(s.alive ? s.lastUsedAt : s.stoppedAt, now) });
-  const outputAge = now - Date.parse(s.lastOutputAt || "");
-  const recentOutput = s.alive && outputAge >= 0 && outputAge < 10_000;
-  const tooltip = [name, name !== original ? original : "", full, timeLabel, recentOutput ? tr("terms.recent_output") : ""]
+  const timestamp = Date.parse((s.alive ? s.lastUsedAt : s.stoppedAt) || "");
+  const ageAt = Math.max(now, timestamp);
+  const relative = relTime(timestamp, ageAt, "narrow");
+  const timeLabel = relative && tr(s.alive ? "terms.last_used" : "terms.stopped_at", { time: relTime(timestamp, ageAt) });
+  const time = relative && <span className="term-card-time" title={timeLabel}>{relative}</span>;
+  const recentOutput = recentOutputExpiry(s, now) !== undefined;
+  const tooltip = [name, name !== original ? original : "", meta.full, timeLabel, recentOutput ? tr("terms.recent_output") : ""]
     .filter(Boolean).join("\n");
 
   return (
@@ -40,9 +40,14 @@ export function TerminalCard({
           <span className="term-card-head">
             <span className="sess-l1">{name}</span>
             {recentOutput && <span className="term-card-activity" role="img" aria-label={tr("terms.recent_output")} />}
-            {meta.time && !hide.has("time") && <span className="term-card-time" title={timeLabel}>{meta.time}</span>}
+            {!meta.shown && time}
           </span>
-          {shown && <span className="term-card-meta">{shown}</span>}
+          {meta.shown && (
+            <span className="term-card-secondary">
+              <span className="term-card-meta">{meta.shown}</span>
+              {time}
+            </span>
+          )}
         </span>
       ),
     }} />

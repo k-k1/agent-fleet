@@ -43,7 +43,7 @@ import type { SessionActions } from "./useSessionActions.tsx";
 import type { Session } from "../../types/session.ts";
 import { api, apiJSON, errDetail } from "../../core/api/client.ts";
 import { hostColorBase } from "../../lib/termcolor.ts";
-import { hostFor } from "../terminals/ssmLabel.ts";
+import { duplicateSsmHost } from "../terminals/ssmLabel.ts";
 import { shellDuplicatePlace } from "../terminals/terminalPlace.ts";
 import { spacesFor, spacesOwner, useSpacesStore } from "../spaces/store.ts";
 import { SsmLoginModal } from "./SsmLoginModal.tsx";
@@ -208,9 +208,12 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
   const target = s.ssm?.target || "";
   const region = s.ssm?.region || "";
   const account = s.ssm?.accountId || "";
+  const profile = s.ssm?.profile;
+  const runAsDocument = s.ssm?.document;
   const [ssmHost, setSsmHost] = useState<{ id: string } | { failed: boolean }>();
   const [ssmLogin, setSsmLogin] = useState<{ name: string; owner: string } | null>(null);
   const duplicating = useRef(false);
+  useEffect(() => setSsmLogin(null), [owner]);
   useEffect(() => {
     if (!open || !running || s.kind !== "ssm" || !target) return;
     let current = true;
@@ -219,7 +222,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
       .then(([hosts, profiles]) => {
         if (!current || owner !== spacesOwner()) return;
         const loaded = Array.isArray(hosts) && Array.isArray(profiles);
-        const match = loaded && hostFor(target, region, account, hosts, profiles);
+        const match = loaded && duplicateSsmHost({ target, region, accountId: account, profile, document: runAsDocument }, hosts, profiles);
         setSsmHost(match ? { id: match.id } : { failed: !loaded });
       })
       .catch(() => {
@@ -229,7 +232,7 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
       current = false;
       setSsmHost(undefined);
     };
-  }, [open, running, s.kind, target, region, account, owner]);
+  }, [open, running, s.kind, target, region, account, profile, runAsDocument, owner]);
 
   const host = ssmHost && "id" in ssmHost ? ssmHost.id : "";
   const duplicateDisabledReason = !running ? tr("terms.duplicate_workspace_stopped")
@@ -254,8 +257,14 @@ export function SessionMenu({ s, actions, running, open, place, keepOpenRefs, on
         ssm_host_id: host,
         color: hostColorBase(getSettings().ssmHostColors?.[host], host),
       };
-      const res = await apiJSON("api/sessions", "POST", body);
+      let res = await apiJSON("api/sessions", "POST", body);
       if (owner !== spacesOwner()) return;
+      // A rejected subdir is validated before the Agent starts anything. The CWD may have
+      // disappeared between the pane update and Duplicate, so retry once at the place root.
+      if (!res?.name && shell?.subdir && res?.error?.code === "bad_subdir") {
+        res = await apiJSON("api/sessions", "POST", { kind: "shell", dir: shell.dir });
+        if (owner !== spacesOwner()) return;
+      }
       if (!res?.name) {
         toast(tr("start.create_failed", { msg: res?.error ? errDetail(res.error) : tr("err.network") }));
         return;

@@ -1,10 +1,12 @@
 // How the Terminal view names a machine: the alias of the registered host that points at it, or
 // the instance id when none does (ADR 0142 decision 10).
-import type { SsmHost } from "../../types/session.ts";
+import type { SessionSSMTarget, SsmHost } from "../../types/session.ts";
 
 /** The part of a registered SSM profile the match needs (GET /api/ssm/profiles). */
 export interface SsmProfileRef {
   id: string;
+  name?: string;
+  label?: string;
   /** The account the profile reaches (for a role-chained profile, the role's). */
   accountId?: string;
   /** The profile's own default region. */
@@ -34,6 +36,18 @@ export function hostFor(
   });
   // An exact region beats a host that only might be there.
   return same.find((h) => !!region && (h.region || profile(h)?.region) === region) ?? same[0];
+}
+
+/** A duplicate must preserve the AWS profile and run-as document used by the session. */
+export function duplicateSsmHost(target: SessionSSMTarget, hosts: readonly SsmHost[], profiles: readonly SsmProfileRef[]): SsmHost | undefined {
+  const candidates = hosts.filter((host) => {
+    if ((host.documentName || "") !== (target.document || "")) return false;
+    const profile = profiles.find((p) => p.id === host.profileId);
+    if (!profile || (target.profile && (profile.name || profile.label) !== target.profile)) return false;
+    return !!hostFor(target.target, target.region || "", target.accountId || "", [host], profiles);
+  });
+  // The wire has no host id, so two matching records can be ambiguous.
+  return candidates.length === 1 ? candidates[0] : undefined;
 }
 
 /** The group's name: the host's alias, else the instance id. */

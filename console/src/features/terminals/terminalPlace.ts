@@ -18,7 +18,7 @@ export function shellRoot(s: Session, place: ShellPlace, repos: readonly Repo[],
     const end = match + marker.length;
     return listed?.dir || (match >= 0 && (dir[end] === "/" || end === dir.length) ? dir.slice(0, end) : "");
   }
-  return s.place && s.place.kind !== "home" ? "" : s.dir || "";
+  return s.place?.kind === "home" ? s.dir || "" : "";
 }
 
 export function relativeTerminalPath(path: string, root: string): string | undefined {
@@ -38,7 +38,7 @@ export function shellDuplicatePlace(s: Session, repos: readonly Repo[], spaces: 
   const place: ShellPlace = grouped.kind === "home" && storedCopy
     ? { kind: "repo", folder: storedCopy }
     : grouped;
-  const relative = relativeTerminalPath(s.currentPath || "", shellRoot(s, place, repos, spaces));
+  const relative = relativeTerminalPath((s.alive && s.currentPath) || "", shellRoot(s, place, repos, spaces));
   // The Agent trims the field, rejects a leading tilde, and treats backslash as a separator.
   const subdir = relative && relative === relative.trim() && !relative.startsWith("~") ? relative : "";
   return { place, dir: shellDirOf(place), subdir };

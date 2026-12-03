@@ -5,7 +5,7 @@
 //
 // A group is never a fold: the view is a list of places, and a group that could hide its rows
 // would hide the very shells the chip promised.
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api } from "../../core/api/client.ts";
 import { Section } from "../../ui/Section.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -14,9 +14,8 @@ import { useSessionsStore } from "../sessions/store.ts";
 import { useViewShown } from "../../lib/viewShown.ts";
 import { useSettingsUI } from "../settings/store.ts";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
-import { TerminalCard, type TerminalMeta } from "./TerminalCard.tsx";
+import { TerminalCard, recentOutputExpiry } from "./TerminalCard.tsx";
 import { relativeTerminalPath, shellRoot } from "./terminalPlace.ts";
-import { relTime } from "../../lib/intl.ts";
 import { useNow } from "../../lib/useNow.ts";
 import { useReposStore } from "../repos/store.ts";
 import { useRepoRailContext } from "../repos/useRepoRail.ts";
@@ -86,25 +85,38 @@ export const TerminalsSection = memo(function TerminalsSection() {
   const hosts = names.owner === owner ? names.hosts : NO_HOSTS;
   const profiles = names.owner === owner ? names.profiles : NO_PROFILES;
 
-  const now = useNow(shown && all.length > 0 ? 1000 : null);
-  const places = new Map(groups.shells.flatMap((g) => g.sessions.map((s) => [s.name, g.place] as const)));
-  const meta = new Map(all.map((s) => {
-    const place = places.get(s.name);
-    const current = s.alive ? s.currentPath || "" : "";
-    const relative = place ? relativeTerminalPath(current, shellRoot(s, place, repos, spaces)) : undefined;
-    const path = relative === undefined ? current
-      : place?.kind === "home" ? relative ? `~/${relative}` : "~" : relative || ".";
-    return [s.name, {
-      command: s.alive ? s.currentCommand || "" : "",
-      path,
-      detail: s.kind === "ssm" ? ssmRowDetail(s) : "",
-      time: relTime(s.alive ? s.lastUsedAt : s.stoppedAt, now, "narrow"),
-    }] as const;
-  }));
-  const fields: (keyof TerminalMeta)[] = ["command", "path", "detail", "time"];
-  const hidden = new Set(all.length > 1 ? fields.filter((field) =>
-    all.every((s) => meta.get(s.name)?.[field] === meta.get(all[0].name)?.[field]
-      && (field !== "time" || s.alive === all[0].alive))) : []);
+  // Age the labels at minute scale and repaint at the next dot's expiry.
+  useNow(shown && all.some((s) => s.alive ? s.lastUsedAt : s.stoppedAt) ? 30_000 : null);
+  const [, redrawOutput] = useReducer((tick: number) => tick + 1, 0);
+  const now = Date.now();
+  const nextExpiry = all.reduce((first, s) => Math.min(first, recentOutputExpiry(s, now) ?? Infinity), Infinity);
+  useEffect(() => {
+    if (!shown || !Number.isFinite(nextExpiry)) return;
+    const id = setTimeout(redrawOutput, Math.max(0, nextExpiry - Date.now()));
+    return () => clearTimeout(id);
+  }, [shown, nextExpiry]);
+
+  const meta = useMemo(() => {
+    const shells = groups.shells.flatMap(({ place, sessions }) => sessions.map((s) => {
+      const current = s.alive ? s.currentPath || "" : "";
+      const relative = relativeTerminalPath(current, shellRoot(s, place, repos, spaces));
+      return [s.name, {
+        command: s.alive ? s.currentCommand || "" : "",
+        path: relative === undefined ? current
+          : place.kind === "home" ? relative ? `~/${relative}` : "~" : relative || ".",
+      }] as const;
+    }));
+    const common = (field: "command" | "path") => {
+      const values = shells.map(([, facts]) => facts[field]).filter(Boolean);
+      return values.length > 1 && values.every((value) => value === values[0]);
+    };
+    const omitCommand = common("command");
+    const omitPath = common("path");
+    return new Map(shells.map(([name, { command, path }]) => [name, {
+      shown: [omitCommand ? "" : command, omitPath ? "" : path].filter(Boolean).join(" · "),
+      full: [command, path].filter(Boolean).join(" · "),
+    }]));
+  }, [groups.shells, repos, spaces]);
 
   // Reveal request from a count chip: scroll to the group and say which one it is. Read on mount
   // too, because the view mounts on the very request that shows it.
@@ -175,21 +187,24 @@ export const TerminalsSection = memo(function TerminalsSection() {
   );
   const rowsOf = (list: typeof all, id: string, label: string) => (
     <ul id={id} className="sess-list proj-sub-list" role="group" aria-label={label}>
-      {list.map((s) => (
-        <TerminalCard
-          key={s.name}
-          s={s}
-          selected={ctx.activeSession === s.name}
-          opens={ctx.sPanes?.get(s.name) || []}
-          multi={ctx.multiPane}
-          running={ctx.running}
-          actions={actions}
-          level={2}
-          meta={meta.get(s.name)!}
-          hide={hidden}
-          now={now}
-        />
-      ))}
+      {list.map((s) => {
+        const detail = s.kind === "ssm" ? ssmRowDetail(s) : "";
+        const facts = meta.get(s.name) ?? { shown: detail, full: detail };
+        return (
+          <TerminalCard
+            key={s.name}
+            s={s}
+            selected={ctx.activeSession === s.name}
+            opens={ctx.sPanes?.get(s.name) || []}
+            multi={ctx.multiPane}
+            running={ctx.running}
+            actions={actions}
+            level={2}
+            meta={facts}
+            now={now}
+          />
+        );
+      })}
     </ul>
   );
 
