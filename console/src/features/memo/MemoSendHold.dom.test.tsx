@@ -123,4 +123,20 @@ describe("send dialog when the whole selection left the list", () => {
     await reload([]);
     expect(document.querySelector(".memo-send-modal")).toBeNull();
   });
+
+  it("stays up when the list empties while the send is still in flight, then holds the lost answer", async () => {
+    let answer!: (r: unknown) => void;
+    memoFlush.mockImplementation((() => new Promise((r) => (answer = r))) as never);
+    await openSend();
+    await act(async () => void foot().at(-1)!.click());
+    await reload([]);
+    expect(document.querySelector(".memo-send-modal")).not.toBeNull();
+    await act(async () => answer({ error: { code: "flush_failed", status: 502 } }));
+    await settle();
+    expect(document.querySelector(".memo-send-modal")).not.toBeNull();
+    expect(document.querySelector(".memo-send-modal")!.textContent).toMatch(/nothing is left to send|送るものが残っていません/);
+    expect(foot().at(-1)!.disabled).toBe(true);
+    await click(foot()[0]);
+    expect(document.querySelector(".memo-send-modal")).toBeNull();
+  });
 });

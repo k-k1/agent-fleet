@@ -562,4 +562,21 @@ describe("SendMemoModal retry when the selection changed after a lost answer", (
     expect(onHolds).toHaveBeenLastCalledWith(true);
     expect(document.body.textContent).toMatch(/届いている可能性/);
   });
+
+  it("asks again when a memo comes back while the text waits for confirmation", async () => {
+    await render([a, b]);
+    lose();
+    await act(async () => sendBtn().click());
+    await rerender([b]);
+    await act(async () => sendBtn().click());
+    await typeText("edited for b");
+    // a is restored elsewhere: the person confirmed the text for b alone.
+    await rerender([a, b]);
+    allGo();
+    await act(async () => sendBtn().click());
+    expect(memoFlush).not.toHaveBeenCalled();
+    expect(ta().value).toBe("edited for b");
+    await act(async () => sendBtn().click());
+    expect(memoFlush.mock.calls.map((x) => [x[1], x[2]])).toEqual([[["a", "b"], "edited for b"]]);
+  });
 });

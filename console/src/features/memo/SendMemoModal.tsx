@@ -256,7 +256,9 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
           let cur: Batch = { ...b, ids: live };
           // An edited text that went, or may have gone, for memos that have left since: it
           // would carry their bodies to the session again. Stop and let the person look first.
-          if (b.text !== "" && live.length < b.ids.length) {
+          // A batch already waiting for confirmation is asked about again whenever its memos
+          // differ from the ones the person saw, memos that came back included.
+          if (b.text !== "" && (live.length < b.ids.length || flags.has(b.key))) {
             if (flags.get(b.key)?.join(",") !== live.join(",")) {
               flags.set(b.key, live);
               setChanged(flags);
@@ -443,8 +445,10 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
                 small
                 variant="ghost"
                 onClick={() => {
-                  const live = new Set([...changed.values()].flat());
-                  setText(composeMemoMessage(memos.filter((m) => live.has(m.id))));
+                  const held = new Set(
+                    (plan?.batches ?? []).filter((b) => changed.has(b.key)).flatMap((b) => b.ids.filter((id) => listedIds.has(id))),
+                  );
+                  setText(composeMemoMessage(memos.filter((m) => held.has(m.id))));
                 }}
               >
                 {tr("memo.send_rebuild")}
