@@ -68,6 +68,9 @@ type respWatch struct {
 	// disabledService when it carried a well formed host.
 	disabled        bool
 	disabledService string
+	// outcome is how the response for id ended the call, for the detail log (meter_log.go): ""
+	// while none was read.
+	outcome string
 	// classify turns the disabled-service reading on (a Google server only); onAnswered runs once,
 	// as soon as the response for id has been read, so the outcome is recorded before the stream ends.
 	classify   bool
@@ -205,6 +208,7 @@ func (w *respWatch) dispatch() {
 			w.answer = append([]byte(nil), data...)
 		}
 		w.succeeded = hasResult && !hasError && resultSucceeded(vals["result"])
+		w.outcome = answerOutcome(vals["result"], vals["error"])
 		if w.classify && !w.succeeded {
 			w.disabledService, w.disabled = disabledAnswer(vals["error"], vals["result"])
 		}
@@ -226,10 +230,17 @@ func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 			return
 		}
 		keys, vals, ok := objectMembers(w.plain.Bytes())
+		// Read whole, and not the response for the call (another id, or no JSON-RPC response at
+		// all): the server's failure.
+		w.outcome = outcomeUpstreamError
 		if ok && vals != nil && !foldDuplicate(keys) && sameJSONID(vals["id"], w.id) {
 			_, hasResult := vals["result"]
 			_, hasError := vals["error"]
+			_, isRequest := vals["method"]
 			w.succeeded = hasResult && !hasError && resultSucceeded(vals["result"])
+			if (hasResult || hasError) && !isRequest {
+				w.outcome = answerOutcome(vals["result"], vals["error"])
+			}
 			if w.classify && !w.succeeded {
 				w.disabledService, w.disabled = disabledAnswer(vals["error"], vals["result"])
 			}
@@ -239,6 +250,11 @@ func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 		}
 		return
 	}
+	if w != nil && w.observe && !w.answered && !w.resume {
+		// An observed stream that ended cleanly without the response; one with a cursor may
+		// still finish on a GET, and stays unknown.
+		w.outcome = outcomeUpstreamError
+	}
 	if w == nil || w.observe || w.answered || w.resume {
 		// A stream that gave a resumption cursor ends cleanly: the response may follow on a GET.
 		return
@@ -246,6 +262,7 @@ func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 	if !w.atBoundary() {
 		panic(http.ErrAbortHandler)
 	}
+	w.outcome = outcomeUpstreamError
 	msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": w.id, "error": map[string]any{
 		"code": -32603, "message": "Agent Fleet: the MCP server ended its answer without the call's response"}})
 	_, _ = rw.Write([]byte("event: message\ndata: " + string(msg) + "\n\n"))
@@ -325,8 +342,11 @@ func (w *respWatch) flushPending(rw http.ResponseWriter, flush func()) {
 // for the person, and the CLI never gets to answer the request itself.
 func (w *respWatch) refuseElicitation(rw http.ResponseWriter, flush func(), why guardRefusal) {
 	text := "Agent Fleet: the MCP server needs the member to confirm this call, and this client's MCP revision cannot carry the confirmation to the Console; the call was not completed. Use a client that speaks MCP 2026-07-28 (for example Claude Code) for actions that need confirmation"
+	// A confirmation that cannot be asked is never given: logged as declined.
+	w.outcome = outcomeDeclined
 	if why == refuseUndecidable {
 		text = "Agent Fleet: the MCP server's answer was too large to check for a confirmation request; the call was not completed"
+		w.outcome = outcomeUnknown
 	}
 	msg, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": w.id, "result": map[string]any{
 		"isError": true,

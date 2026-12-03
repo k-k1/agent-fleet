@@ -57,12 +57,17 @@ var attribSlots = make(chan struct{}, 4)
 // Neither decides whether a call may be answered: that is the member's signed request alone (the
 // answer route requires the member-origin mark).
 func callerSession(r *http.Request, openCodeID string) (name string, verified bool) {
+	return callerSessionIn(r, openCodeID, attribSlots)
+}
+
+// callerSessionIn is callerSession bounded by slots.
+func callerSessionIn(r *http.Request, openCodeID string, slots chan struct{}) (name string, verified bool) {
 	if CallerPID == nil || r == nil {
 		return "", false
 	}
 	select {
-	case attribSlots <- struct{}{}:
-		defer func() { <-attribSlots }()
+	case slots <- struct{}{}:
+		defer func() { <-slots }()
 	default:
 		return "", false
 	}
