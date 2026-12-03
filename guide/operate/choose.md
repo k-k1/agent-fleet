@@ -123,7 +123,7 @@ A home lives in one zone and is not covered by backups.
 | The absolute `DATA_DIR` path | Restores depend on its basename. Moving it is a procedure, not a settings change |
 | Upgrades | They are one-way. There is no downgrade, so back up first every time |
 
-The domain, the sign-in methods, limits and sizing are ordinary settings you can change later.
+The sign-in methods, limits and sizing are ordinary settings you can change later. The domain can change too, but it brings the IdP redirect URI, the certificate and the URLs members were given along with it ([Deployment decisions](../ref/deploy-decisions.md)).
 
 ## Related
 

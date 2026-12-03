@@ -15,7 +15,7 @@ How to choose is on the page in each row's "Details" column; this table does not
 
 | Mark | Meaning |
 |---|---|
-| ○ | Changing the setting is all it takes |
+| ○ | It can change later (sometimes with work on the other side, such as at the IdP) |
 | △ | It can change, but it brings notices to other people or rebuilding along with it |
 | × | It cannot change without rebuilding the deployment. Things that cannot be recovered once lost are here too |
 
@@ -27,11 +27,11 @@ How to choose is on the page in each row's "Details" column; this table does not
 | D-02 | How the certificate is obtained | Automatically from a public CA (default), self-signed (`tls internal`), terminated by a proxy in front | ○ | [Whether to use `tls internal`](../operate/install-decisions.md#whether-to-use-tls-internal) |
 | D-03 | Who does the sign-in | The Control Plane itself (`oauth`, recommended), an authentication gateway in front (`proxy`) | ○ | [Install Agent Fleet](../operate/install.md) |
 | D-04 | Which IdPs, and who creates their clients | Google, OIDC (Entra ID, Okta, Keycloak, Auth0, Cognito, GitLab), GitHub. Any number of them | ○ | [Set up how people sign in](../operate/signin/overview.md) |
-| D-05 | The addresses and domains allowed to sign in | At least one. With all of them empty nobody gets in | ○ | [Install Agent Fleet](../operate/install.md) |
+| D-05 | The addresses and domains allowed to sign in | At least one at first. With all of them empty and nobody invited, not even the first deployment administrator gets in | ○ | [Install Agent Fleet](../operate/install.md) |
 | D-06 | The first deployment administrator | An email address | ○ | [Install Agent Fleet](../operate/install.md) |
 | D-07 | Whether people not on a roster get in | `invite` (only those added), `auto` (whoever passes the allowlist joins the default tenant) | ○ | [`AF_PROVISION`: `invite` or `auto`](../operate/install-decisions.md#afprovision-invite-or-auto) |
 | D-08 | Whether to split tenants | One (default), several | ○ | [One tenant, or several](../operate/install-decisions.md#one-tenant-or-several) |
-| D-09 | Where `AF_MASTER_KEY` is kept | A vault separate from the data (a password vault or secret manager) | × | [Handle the deployment keys](../operate/secure/deployment-keys.md) |
+| D-09 | Where the copy of `AF_MASTER_KEY` is kept, and how it is retrieved for a restore | A vault separate from the data (a password vault or secret manager) | × | [Handle the deployment keys](../operate/secure/deployment-keys.md) |
 | D-10 | Where the data lives, and whether it survives removing the deployment | Differs by target (table below) | Depends on the target | The target's preparation page |
 | D-11 | How backups are taken | Differs by target (table below) | ○ | The target's preparation page |
 | D-12 | Whether to use preview subdomains, and on which domain | Not used (default), a registrable domain other than the Console's (recommended), a sibling of the Console | △ | [Put the preview domain on a separate domain](../operate/secure/controls.md#put-the-preview-domain-on-a-separate-domain) |
@@ -40,7 +40,7 @@ How to choose is on the page in each row's "Details" column; this table does not
 
 - D-01 fixes the redirect URI you register at the IdP (`https://<domain>/oauth2/callback`). Ask the IdP's administrator only after it is decided
 - D-01 is more than a setting. Changing it means redoing the IdP's redirect URI, the certificate and DNS, and the URLs members were given (including each tenant's `/login/<slug>`)
-- Lose D-09 and the stored credentials and every backup become permanently undecryptable
+- Lose the D-09 key and the credentials stored encrypted under it are permanently unreadable. A restore from backup needs the same key
 
 ## Where each target sets it
 
@@ -50,19 +50,19 @@ The Kubernetes column is for GKE: Terraform variables, and the overlay's `cp.env
 | No. | compose | ECS | Kubernetes (GKE) |
 |---|---|---|---|
 | D-01 | `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL`. The A / AAAA records can be managed anywhere | `30-ingress`'s `Fqdn`, `HostedZoneId` (Route 53 in the same account) | Terraform's `fqdn`, `dns_zone` (Cloud DNS in the same project). `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL` in `cp.env` |
-| D-02 | The `Caddyfile`. Let's Encrypt needs ports 80 and 443 reachable from outside | ACM issues it with DNS validation (nothing to decide) | Certificate Manager issues it (nothing to decide) |
+| D-02 | The `Caddyfile`. The standard steps make ports 80 and 443 reachable from outside | ACM issues it with DNS validation (nothing to decide) | Certificate Manager issues it (nothing to decide) |
 | D-03 | `AUTH` | `AuthMode` (`oauth` only) | `AUTH` in `cp.env` |
-| D-04 | `GOOGLE_OAUTH_*`, `AF_OIDC_*`, `AF_GITHUB_*`, `GITHUB_OAUTH_*` | `GoogleClientId`, `Oidc*`, `Github*`. Client secrets in SSM (`/af-cp/…`) | The IDs in `cp.env`, client secrets in the Secret `af-cp-secrets` |
-| D-05 | `AF_OAUTH_ALLOWED_EMAILS`, `AF_OAUTH_ALLOWED_DOMAINS` | `AllowedEmails`, `AllowedDomains` | `AF_OAUTH_ALLOWED_*` in `cp.env` |
+| D-04 | `GOOGLE_OAUTH_*`, `AF_OIDC_*`, `AF_GITHUB_*`, `GITHUB_OAUTH_*` | `GoogleClientId`, `Oidc*` (one OIDC IdP at most), `Github*`. Client secrets in SSM (`/af-cp/…`) | The IDs in `cp.env`, client secrets in the Secret `af-cp-secrets` |
+| D-05 | `AF_OAUTH_ALLOWED_EMAILS`, `AF_OAUTH_ALLOWED_DOMAINS`, `AF_OAUTH_ALLOWED_EMAILS_FILE` | `AllowedEmails`, `AllowedDomains` | `AF_OAUTH_ALLOWED_*` in `cp.env` |
 | D-06 | `SUPER_ADMIN_EMAILS` | `SuperAdminEmails` | `SUPER_ADMIN_EMAILS` in `cp.env` |
-| D-07 | `AF_PROVISION` | `AfProvision` (default `invite`) | `AF_PROVISION` in `cp.env` |
+| D-07 | `AF_PROVISION` | `AfProvision` (default `invite`) | Add `AF_PROVISION` to `cp.env` (the shipped `cp.env` has none, and without it the default is `auto`) |
 | D-08 | **Admin** in the Console | **Admin** in the Console | **Admin** in the Console |
 | D-09 | `AF_MASTER_KEY` in `.env`, with a copy in the vault | SSM `/af-cp/master-key`, with a copy in the vault | The Secret `af-cp-secrets`, with a copy in the vault |
-| D-10 | `DATA_DIR` (its absolute path is hard to change later) | `10-data`'s `Persistence` | The Cloud SQL instance and per-member volumes Terraform creates |
-| D-11 | Run `backup.sh` on a schedule | AWS Backup and RDS backups under `Persistence=retain` | [Back up and restore](../operate/kubernetes/backup.md) |
-| D-12 | `AF_PREVIEW_DOMAIN`. You provide the wildcard DNS name and certificate | `PreviewDomain`, `PreviewHostedZoneId` | Terraform's `preview_domain`, `AF_PREVIEW_DOMAIN` in `cp.env` |
+| D-10 | `DATA_DIR` (moving its absolute path is a procedure) | `10-data`'s `Persistence` | The Cloud SQL instance Terraform creates. Per-member volumes are created by the cluster from the StorageClass Terraform creates (`reclaimPolicy: Delete`) |
+| D-11 | Run `backup.sh` on a schedule ([Back up and restore](../operate/run/backup-restore.md)) | EFS and RDS backups under `Persistence=retain` ([Back up and restore EFS](../operate/aws-ecs/backup.md)) | Terraform's `sql_backup_retention_days`; schedule disk snapshots separately ([Back up and restore](../operate/kubernetes/backup.md)) |
+| D-12 | `AF_PREVIEW_DOMAIN`. You provide the wildcard DNS name and certificate | `PreviewDomain`, `PreviewHostedZoneId` | Terraform's `preview_domain` (inside `dns_zone`), `AF_PREVIEW_DOMAIN` in `cp.env` |
 | D-13 | The host's address | `00-network`'s `NatEipAllocationId`, `EgressRoute` | The static address of the Cloud NAT Terraform creates |
-| D-14 | The release version, or `--build` | `ImageTag`, pushed to ECR | `images:` in `kustomization.yaml`, Terraform's `artifact_registry_repository` |
+| D-14 | `REGISTRY`, `VERSION`, and `WS_IMAGE` for workspaces | `ImageTag` (the same version for the Control Plane and workspaces), pushed to ECR | The Control Plane in `images:` of `kustomization.yaml`, workspaces in Terraform's `workspace_image`; `artifact_registry_repository` for your own registry |
 
 The native package and personal use on WSL or a Mac serve one person on `127.0.0.1`, so most of this table does not apply to them.
 

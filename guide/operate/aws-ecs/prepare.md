@@ -28,12 +28,12 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 | What to ask for | From whom | What to tell them | Where it is used |
 |---|---|---|---|
-| An AWS account for this deployment alone | The AWS administrator | One account per deployment. Separation between companies holds only when the accounts are separate ([Understand the threat model and residual risks](../secure/threat-model.md)) | Every stack |
+| An AWS account for this deployment alone | The AWS administrator | One account per deployment ([Understand the threat model and residual risks](../secure/threat-model.md)) | Every stack |
 | IAM permissions for whoever (or whatever CI) deploys | The AWS administrator | [IAM permissions for deploying](iam.md) | Every stack |
-| A Route 53 public hosted zone | The DNS administrator | Create the zone containing the Console's name (D-01) **in this account**, delegated from the parent domain with `NS` | `30-ingress`'s `HostedZoneId` |
-| A client at the sign-in IdP | The IdP administrator | The redirect URI `https://<Console name>/oauth2/callback`. For Entra ID, pin the issuer to your own tenant GUID ([Set up how people sign in](../signin/overview.md)) | `30-ingress`'s `GoogleClientId` or `Oidc*`, and the client secret in SSM |
-| Billing access (when you split spend per member) | The administrator of the payer account | Turn on "IAM user and role access to Billing information" in the Billing console ([Turn on billing access](install.md#turn-on-billing-access-optional)) | The Control Plane reads spend |
-| Allowing the outbound IP address (when the other side has an allowlist) | The administrator of the corporate firewall or the SaaS | The NAT gateway's address, known once the deployment is built. Two addresses through the gateway (`EgressRoute=gateway`) ([Pin the outbound IP address](egress-ip.md)) | The day you build |
+| A Route 53 public hosted zone | The DNS administrator | Create the zone containing the Console's name (D-01) **in this account**, delegated from the parent domain | `30-ingress`'s `HostedZoneId` |
+| A client at the sign-in IdP | The IdP administrator | The redirect URI `https://<Console name>/oauth2/callback`. What else to tell each IdP is in [Set up how people sign in](../signin/overview.md) | `30-ingress`'s sign-in parameters, and the client secret in SSM |
+| Billing access (when you split spend per member) | The administrator of the payer account | [Turn on billing access](install.md#turn-on-billing-access-optional) | The Control Plane reads spend |
+| Allowing the outbound IP address (when the other side has an allowlist) | The administrator of the corporate firewall or the SaaS | The address, known once the deployment is built. One or two, depending on the route (D-13) | The day you build |
 | Where alarms go | The operations team | The email address that receives them | `30-ingress`'s `CpAlarmEmail` |
 
 ## What cannot change later
@@ -41,19 +41,20 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 | What | What changing it means |
 |---|---|
 | The AWS account and region | A different deployment. The data has to be moved |
-| The stack names | Other stacks refer to them by name (`NetworkStackName` and the like). Under `Persistence=retain` the data stack's name is at most 37 characters (the EFS backup vault's name limit) |
-| `00-network`'s `VpcCidr` and subnet ranges | The VPC is rebuilt. If you will connect a LAN inference engine or the like over VPN or peering, choose ranges that do not overlap your corporate ones |
-| `10-data`'s `DbName` and `DbUsername` | The database is rebuilt. Leave the defaults |
-| `AF_MASTER_KEY` (D-09) | Lose it and the stored credentials and backups are permanently undecryptable. Record it in a vault separate from the data as soon as you generate it |
-| The day cost attribution starts | It cannot be backfilled. If you will split spend, start on the day you build ([Split spend per member](install.md#split-spend-per-member-optional)) |
+| The stack names | Other stacks refer to them by name (`NetworkStackName` and the like). `30-ingress`'s is at most 29 characters (the ALB's name, `af-<stack name>`, has a limit). Under `Persistence=retain` the data stack's is at most 37 characters (the EFS backup vault's name limit) |
+| The VPC range | The public and private subnet ranges are fixed inside the template to match `VpcCidr`'s default `10.20.0.0/16`, so changing `VpcCidr` alone does not build. If that range overlaps your corporate ranges or something you will reach over VPN or peering, change the template before the first build. Changing it later rebuilds the VPC and its subnets |
+| `10-data`'s `DbName` and `DbUsername` | `30-ingress` connects with the defaults `agentfleet` and `afadmin`. Do not change them |
+| `AF_MASTER_KEY` (D-09) | Lose it and the credentials stored encrypted under it are unreadable. A restore needs the same key |
+| The day cost attribution starts | Spend from a period when the resources carried no tags cannot be attributed to a member. If you will split spend, start on the day you build ([Split spend per member](install.md#split-spend-per-member-optional)) |
 
 ## What to decide
 
 ### Shape and size
 
-- [ ] **Fargate or the EC2 slot pool** (`30-ingress`'s `WsRuntime`). Choose on start frequency, disk performance and the image pulls through the NAT ([Choose where to deploy](../choose.md#fargate-starts-are-billed-by-the-nat)). Changing `WsRuntime` back is possible later
-- [ ] The default workspace size (`WsTaskCpu`, `WsTaskMemory`, `WsDiskGiB`; [Set the default workspace size](workspace-size.md))
-- [ ] With `ecs-ec2`, the slot types, their maximum number and the AZs used (`Ec2SlotTypes`, `Ec2MaxSlots`. An EBS home cannot leave its AZ; [Before you use several AZs](slot-pool.md#before-you-use-several-azs))
+- [ ] **Fargate or the EC2 slot pool** (`30-ingress`'s `WsRuntime`; [Choose where to deploy](../choose.md#fargate-starts-are-billed-by-the-nat)). One value switches it back, but the home lives in a different place (on Fargate on EFS, on `ecs-ec2` on EBS)
+- [ ] With Fargate, the default workspace size (`WsTaskCpu`, `WsTaskMemory`, `WsDiskGiB`; [Set the default workspace size](workspace-size.md))
+- [ ] With `ecs-ec2`, pass `40-ec2-pool`'s output `SlotLaunchTemplateId` as `30-ingress`'s `Ec2SlotLaunchTemplate` (empty, the Control Plane does not start). Decide the slot types and their maximum number (`Ec2SlotTypes`, `Ec2MaxSlots`) and the home size (`Ec2HomeGiB`) too ([Start using the EC2 slot pool](slot-pool.md))
+- [ ] With `ecs-ec2`, know that an EBS home cannot leave its AZ ([Before you use several AZs](slot-pool.md#before-you-use-several-azs))
 - [ ] Whether to use read-aloud (`50-tts`) or self-hosted inference engines (`60-engines`) ([Add Japanese read-aloud](tts.md), [Add inference engines](engines.md))
 
 ### Names and the way in
@@ -64,7 +65,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### Sign-in
 
-- [ ] D-04 The IdP (`GoogleClientId`, or `OidcProviderId`, `OidcIssuer`, `OidcClientId`, `OidcTrust`). On ECS the Control Plane does the sign-in itself (`AuthMode=oauth`)
+- [ ] D-04 The IdPs. On ECS, Google (`GoogleClientId`), one OIDC IdP (`OidcProviderId`, `OidcIssuer`, `OidcClientId`, `OidcTrust`) and GitHub ([Set timers, GitHub sign-in and outside engines](options.md#set-timers-github-sign-in-and-outside-engines)) can be used side by side. The Control Plane does the sign-in itself (`AuthMode=oauth`)
 - [ ] D-05 The addresses and domains allowed to sign in (`AllowedEmails`, `AllowedDomains`)
 - [ ] D-06 The first deployment administrator (`SuperAdminEmails`)
 - [ ] D-07 Whether people not on a roster get in (`AfProvision`, default `invite`)
@@ -72,19 +73,19 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### Data and keys
 
-- [ ] D-10 Whether the data survives (`10-data`'s `Persistence`). **`retain` for production**. With the default `delete`, deleting the stack deletes EFS and RDS, and there are no backups ([Decide whether data survives](cost.md#decide-whether-data-survives))
-- [ ] D-11 How many days backups are kept (`EfsBackupRetentionDays`, default 7; [Back up and restore EFS](backup.md))
-- [ ] D-09 Generate `AF_MASTER_KEY` and the cookie secret, and put them in SSM (`/af-cp/master-key`, `/af-cp/cookie-secret`) and in the vault
-- [ ] Whether to keep the keys at rest on KMS (`10-data`'s `CustodianKmsKey`, `30-ingress`'s `CustodianKmsKeyArn`; [Put the keys at rest on AWS KMS](../keys/kms.md)). To encrypt the `AF_MASTER_KEY` parameter with your own key, set `20-platform`'s `MasterKeyKmsKeyArn` **first**
+- [ ] D-10 Whether the data survives (`10-data`'s `Persistence`; `retain` for production; [Decide whether data survives](cost.md#decide-whether-data-survives)). What `retain` keeps and backs up is EFS and RDS; an `ecs-ec2` home on EBS is not included (its spare copies are in [Set up home hibernation and spare copies](slot-homes.md))
+- [ ] D-11 How many days EFS backups are kept (`EfsBackupRetentionDays`, default 7; [Back up and restore EFS](backup.md))
+- [ ] D-09 Generate `AF_MASTER_KEY` and the cookie secret, and put them in SSM (with the default `SsmPrefix`, `/af-cp/master-key` and `/af-cp/cookie-secret`) and in the vault
+- [ ] Whether to keep the keys at rest on KMS ([Put the keys at rest on AWS KMS](../keys/kms.md)). To encrypt the `AF_MASTER_KEY` parameter with your own key, set `20-platform`'s `MasterKeyKmsKeyArn` **first**
 
 ### Outbound traffic
 
-- [ ] D-13 The workspaces' outbound route (`00-network`'s `EgressRoute`: the NAT gateway, or the gateway that records and restricts; [Choose the egress route on AWS](../choose.md#choose-the-egress-route-on-aws))
-- [ ] Whether the outbound IP address must stay the same across a rebuild (`NatEipAllocationId`; [Pin the outbound IP address](egress-ip.md))
+- [ ] D-13 The workspaces' outbound route (`00-network`'s `EgressRoute`; [Choose the egress route on AWS](../choose.md#choose-the-egress-route-on-aws)). Through the gateway (`gateway`) the other side registers two addresses ([Register two addresses](egress-gateway.md#register-two-addresses))
+- [ ] Whether the outbound address must stay the same across a rebuild (`NatEipAllocationId`, and `GatewayEipAllocationId` with the gateway; [Pin the outbound IP address](egress-ip.md))
 
 ### Images
 
-- [ ] D-14 The version (`30-ingress`'s `ImageTag`). Push to ECR after `20-platform`
+- [ ] D-14 The version (`30-ingress`'s `ImageTag`, the same for the Control Plane and the workspaces). Push to ECR after `20-platform`
 
 ## On the day you build
 
@@ -92,7 +93,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 2. Record the parameters passed to each stack with `capture-env.sh` (the values exist only in the deployment, and rebuilding and tearing down need them; [Run `capture-env.sh` first](lifecycle.md#run-capture-envsh-first))
 3. Confirm the subscription in the alarm's SNS confirmation mail ([Set up the alarm for an unreachable database](alarms.md))
 4. If you split spend, start one workspace
-5. Look up the NAT gateway's address and hand it to whoever keeps the allowlists ([Look up the address](egress-ip.md#look-up-the-address))
+5. Look up the outbound address and hand it to whoever keeps the allowlists ([Look up the address](egress-ip.md#look-up-the-address); with the gateway, [Register two addresses](egress-gateway.md#register-two-addresses))
 
 ## A filled-in example
 
@@ -102,12 +103,12 @@ An example filled in with fictional values. Write down what you decided in this 
 |---|---|---|---|
 | Shape | `30-ingress` | `WsRuntime` | `ecs` |
 | Workspace default | `30-ingress` | `WsTaskCpu` / `WsTaskMemory` / `WsDiskGiB` | `1024` / `2048` / `50` |
-| Account and region | all | `--profile` / `--region` | `af-prod` / `ap-northeast-1` |
+| Account and region | all | `--profile` / `--region` | `<AWS CLI profile>` / `ap-northeast-1` |
 | Stack names | all | | `af-ecs-network` / `af-ecs-data` / `af-ecs-platform` / `af-ecs-ingress` |
 | VPC range | `00-network` | `VpcCidr` | `10.20.0.0/16` (default) |
 | D-13 Outbound route | `00-network` | `EgressRoute` | `nat-gateway` (default) |
 | D-10 Keep the data | `10-data` | `Persistence` | `retain` |
-| D-11 Backup days | `10-data` | `EfsBackupRetentionDays` | `7` |
+| D-11 EFS backup days | `10-data` | `EfsBackupRetentionDays` | `7` |
 | D-01 Console name | `30-ingress` | `Fqdn` / `HostedZoneId` | `af.example.com` / `<zone ID for af.example.com>` |
 | D-12 Preview | `30-ingress` | `PreviewDomain` | empty (not used) |
 | D-04 IdP | `30-ingress` | `OidcProviderId` / `OidcIssuer` / `OidcClientId` / `OidcTrust` | `ENTRA` / `https://login.microsoftonline.com/<tenant GUID>/v2.0` / `<application ID>` / `issuer` |
