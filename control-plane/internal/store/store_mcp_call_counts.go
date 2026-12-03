@@ -39,14 +39,16 @@ type MCPCallStore interface {
 	MCPCallCursor(ctx context.Context, membershipID string) (since, run string, err error)
 	// FoldMCPCalls merges one pull into the stored totals (each day, and each day x server, at
 	// most once) and moves the cursor from (fromSince,
-	// fromRun), what the pull started from, to (since, run), in one transaction. Counts and the
+	// fromRun), what the pull started from, to (since, run), in one transaction. With from equal
+	// to the new cursor it only merges the totals. Counts and the
 	// collection time keep the higher of the stored and the received value, and closed and
 	// partial stay true once set, so a repeated or out-of-order pull changes nothing. A cursor
 	// another pull moved meanwhile is left where it is; the totals are merged all the same.
 	FoldMCPCalls(ctx context.Context, membershipID, tenantID string, days []MCPCallDay, counts []MCPCallCount, fromSince, fromRun, since, run string) error
 	// ListMCPCalls reads the tenant's days and counts from fromDay to toDay, both inclusive, in
-	// one statement, so a day and its counts come from the same moment.
-	ListMCPCalls(ctx context.Context, tenantID, fromDay, toDay string) ([]MCPCallDayLabelled, []MCPCallCount, error)
+	// one statement, so a day and its counts come from the same moment. membershipID "" reads
+	// every member of the tenant; otherwise only that membership.
+	ListMCPCalls(ctx context.Context, tenantID, membershipID, fromDay, toDay string) ([]MCPCallDayLabelled, []MCPCallCount, error)
 	// PruneMCPCalls drops the days and counts before beforeDay.
 	PruneMCPCalls(ctx context.Context, beforeDay string) error
 }
@@ -113,12 +115,15 @@ func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, d
 		}
 	}
 	// The cursor only moves from where this pull read it: a slower pull that read it earlier
-	// cannot put it back.
-	if fromSince == "" && fromRun == "" {
+	// cannot put it back. A fold that leaves it where it was writes nothing, so a first pull that
+	// stores its totals before moving the cursor still finds no row to move from.
+	switch {
+	case fromSince == since && fromRun == run:
+	case fromSince == "" && fromRun == "":
 		_, err = tx.ExecContext(ctx,
 			`INSERT INTO mcp_call_cursor(membership_id, since, agent_run) VALUES(?,?,?) ON CONFLICT(membership_id) DO NOTHING`,
 			membershipID, since, run)
-	} else {
+	default:
 		_, err = tx.ExecContext(ctx,
 			`UPDATE mcp_call_cursor SET since=?, agent_run=? WHERE membership_id=? AND since=? AND agent_run=?`,
 			since, run, membershipID, fromSince, fromRun)
@@ -129,7 +134,13 @@ func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, d
 	return tx.Commit()
 }
 
-func (s *SQL) ListMCPCalls(ctx context.Context, tenantID, fromDay, toDay string) ([]MCPCallDayLabelled, []MCPCallCount, error) {
+func (s *SQL) ListMCPCalls(ctx context.Context, tenantID, membershipID, fromDay, toDay string) ([]MCPCallDayLabelled, []MCPCallCount, error) {
+	// The membership filter is spliced as SQL rather than "?=''": Postgres cannot infer a type for a
+	// parameter compared with a literal.
+	where, args := `d.tenant_id=? AND d.day BETWEEN ? AND ?`, []any{tenantID, fromDay, toDay}
+	if membershipID != "" {
+		where, args = where+` AND d.membership_id=?`, append(args, membershipID)
+	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT d.membership_id, d.tenant_id, d.day, d.closed, d.partial, d.collected_at, COALESCE(i.user_key,''), COALESCE(i.email,''),
 		        c.server_id, c.sent, c.assumed, c.limited, c.partial
@@ -137,8 +148,8 @@ func (s *SQL) ListMCPCalls(ctx context.Context, tenantID, fromDay, toDay string)
 		 LEFT JOIN mcp_call_count c ON c.membership_id = d.membership_id AND c.day = d.day
 		 LEFT JOIN membership m ON m.id = d.membership_id
 		 LEFT JOIN identity i ON i.id = m.identity_id
-		 WHERE d.tenant_id=? AND d.day BETWEEN ? AND ?
-		 ORDER BY i.user_key, d.membership_id, d.day, c.server_id`, tenantID, fromDay, toDay)
+		 WHERE `+where+`
+		 ORDER BY i.user_key, d.membership_id, d.day, c.server_id`, args...)
 	if err != nil {
 		return nil, nil, err
 	}

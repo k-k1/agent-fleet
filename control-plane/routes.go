@@ -405,6 +405,8 @@ func registerTenantAdminRoutes(mux *http.ServeMux, cfg config) {
 	// one member's on the member detail.
 	mux.HandleFunc("GET /api/admin/usage/history", adm.adminUsageHistory)
 	mux.HandleFunc("GET /api/usage/me/history", adm.withMembership(adm.myUsageHistory))
+	// The caller's own tenant-definition MCP call totals the CP collected (ADR 0149 decision 5).
+	mux.HandleFunc("GET /api/usage/me/mcp-calls", adm.withMembership(adm.myMCPCalls))
 	mux.HandleFunc("GET /api/usage/me/monthly", adm.withMembership(adm.myUsageMonthly)) // the caller's OWN monthly hours
 	mux.HandleFunc("GET /api/usage/me/hourly", adm.withMembership(adm.myUsageHourly))   // the caller's OWN occupancy
 	// Cloud cost — the AWS invoice (docs/log/67 + ADR 0048). Deliberately NOT folded into

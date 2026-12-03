@@ -820,6 +820,7 @@ export const admin = {
   "tenant.tab_usage": "稼働時間",
   "tenant.tab_audit": "監査",
   "tenant.tab_mcp": "MCP 配布",
+  "tenant.tab_mcp_calls": "MCP 呼び出し数",
   "tenant.tab_branch_rules": "ブランチ命名ルール",
   "tenant.branch_rules_title": "ブランチ命名ルール",
   "tenant.branch_rules_count": "{n} 件",

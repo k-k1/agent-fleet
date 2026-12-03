@@ -22,7 +22,12 @@ type meterAgent struct {
 	report  map[string]any
 	status  int
 	queries []string
-	srv     *httptest.Server
+	// takesCollected makes it serve PUT /workspace/mcp-calls/collected (an Agent from #5631 on);
+	// collected holds what each PUT carried.
+	takesCollected  bool
+	collectedStatus int
+	collected       []mcpcalls.Collected
+	srv             *httptest.Server
 }
 
 func newMeterAgent(t *testing.T) *meterAgent {
@@ -41,6 +46,24 @@ func newMeterAgent(t *testing.T) *meterAgent {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(a.report)
+		case "/workspace/mcp-calls/collected":
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if !a.takesCollected || r.Method != http.MethodPut {
+				http.NotFound(w, r)
+				return
+			}
+			if a.collectedStatus != 0 {
+				w.WriteHeader(a.collectedStatus)
+				return
+			}
+			var c mcpcalls.Collected
+			if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			a.collected = append(a.collected, c)
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			http.NotFound(w, r)
 		}
@@ -92,7 +115,7 @@ func mcpCallsFixture(t *testing.T) (*store.SQL, *manager, store.Workspace, *mete
 
 func storedMCPCalls(t *testing.T, st *store.SQL, tenantID string) (map[string]store.MCPCallDayLabelled, map[string]store.MCPCallCount) {
 	t.Helper()
-	days, counts, err := st.ListMCPCalls(context.Background(), tenantID, "2000-01-01", "2100-01-01")
+	days, counts, err := st.ListMCPCalls(context.Background(), tenantID, "", "2000-01-01", "2100-01-01")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,6 +175,85 @@ func TestMCPCallsPullKeepsTheHigherAndTenantDefinitionsOnly(t *testing.T) {
 	}
 	if q := ag.seen(); len(q) != 2 || q[0] != "" || q[1] != "run=run-1&since="+yesterday {
 		t.Fatalf("the first pull asks for everything, the next one from the cursor of its run: %q", q)
+	}
+}
+
+// A report below what the CP already stored (an older copy of the Agent's store came back) gets
+// the stored totals handed back, so the Agent can mark those dates partial. A report that is not
+// below sends nothing, and an Agent without the route is not a failed pull.
+func TestMCPCallsHandsBackTheTotalsAReportCameInBelow(t *testing.T) {
+	ctx := context.Background()
+	st, mgr, ws, ag, rt := mcpCallsFixture(t)
+	today := time.Now().UTC().Format(usageDayFmt)
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(usageDayFmt)
+	ag.mu.Lock()
+	ag.takesCollected = true
+	ag.mu.Unlock()
+	sent := func() []mcpcalls.Collected {
+		ag.mu.Lock()
+		defer ag.mu.Unlock()
+		return append([]mcpcalls.Collected(nil), ag.collected...)
+	}
+
+	ag.set(meterReport("run-1", today, today,
+		meterDay(yesterday, true, false, meterDef{"id": "gmail", "sent": 5, "assumed": 0, "limited": 0, "partial": false}),
+		meterDay(today, false, false, meterDef{"id": "gmail", "sent": 2, "assumed": 0, "limited": 0, "partial": false})))
+	if err := mgr.pullMCPCalls(ctx, ws, rt); err != nil {
+		t.Fatal(err)
+	}
+	if got := sent(); len(got) != 0 {
+		t.Fatalf("nothing is below what was stored: %+v", got)
+	}
+
+	// The restored store has yesterday lower and today not at all.
+	ag.set(meterReport("run-2", today, today,
+		meterDay(yesterday, true, false, meterDef{"id": "gmail", "sent": 3, "assumed": 0, "limited": 0, "partial": false})))
+	if err := mgr.pullMCPCalls(ctx, ws, rt); err != nil {
+		t.Fatal(err)
+	}
+	got := sent()
+	if len(got) != 1 || got[0].Run != "run-2" || len(got[0].Days) != 2 ||
+		got[0].Days[0].Date != yesterday || got[0].Days[0].Defs[0] != (mcpcalls.CollectedDef{ID: "gmail", Sent: 5}) ||
+		got[0].Days[1].Date != today || got[0].Days[1].Defs[0] != (mcpcalls.CollectedDef{ID: "gmail", Sent: 2}) {
+		t.Fatalf("the stored totals above the report go back: %+v", got)
+	}
+
+	// An Agent that does not serve the route yet: the pull still succeeds.
+	ag.mu.Lock()
+	ag.takesCollected = false
+	ag.mu.Unlock()
+	if err := mgr.pullMCPCalls(ctx, ws, rt); err != nil {
+		t.Fatalf("an Agent without the route: %v", err)
+	}
+	// One that fails it: the pull reports it and the cursor stays, so the next pull asks from the
+	// same place and hands the dates before the new cursor back again rather than never.
+	ag.set(meterReport("run-3", today, today,
+		meterDay(yesterday, true, false, meterDef{"id": "gmail", "sent": 1, "assumed": 0, "limited": 0, "partial": false})))
+	ag.mu.Lock()
+	ag.takesCollected, ag.collectedStatus = true, http.StatusInternalServerError
+	ag.mu.Unlock()
+	before, beforeRun, _ := st.MCPCallCursor(ctx, ws.MembershipID)
+	if err := mgr.pullMCPCalls(ctx, ws, rt); err == nil {
+		t.Fatal("a failed hand-back is reported")
+	}
+	if since, run, _ := st.MCPCallCursor(ctx, ws.MembershipID); since != before || run != beforeRun {
+		t.Fatalf("a failed hand-back moved the cursor: %q %q, was %q %q", since, run, before, beforeRun)
+	}
+	ag.mu.Lock()
+	ag.collectedStatus = 0
+	ag.mu.Unlock()
+	if err := mgr.pullMCPCalls(ctx, ws, rt); err != nil {
+		t.Fatal(err)
+	}
+	if q := ag.seen(); q[len(q)-1] != "run="+beforeRun+"&since="+before {
+		t.Fatalf("the retry asks from the old cursor: %q", q[len(q)-1])
+	}
+	got = sent()
+	if last := got[len(got)-1]; last.Run != "run-3" || last.Days[0].Date != yesterday || last.Days[0].Defs[0].Sent != 5 {
+		t.Fatalf("the retry hands yesterday back: %+v", last)
+	}
+	if since, run, _ := st.MCPCallCursor(ctx, ws.MembershipID); since != today || run != "run-3" {
+		t.Fatalf("the cursor moves once the hand-back is taken: %q %q", since, run)
 	}
 }
 
@@ -285,6 +387,101 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 	if code, body := get("sales", "boss@acme.co.jp", "?from="+quiet+"&to="+quiet); code != 200 || len(body.Members) != 1 || len(body.Members[0].Days) != 1 {
 		t.Fatalf("the range bounds the days: %d %+v", code, body)
 	}
+
+	// A Google definition is marked, and a second member's counts show on the tenant view only.
+	if err := st.CreateMCPServer(ctx, store.MCPServerRow{
+		ID: "drive", TenantID: tn.ID, Name: "drive", Transport: "http", URL: "https://drivemcp.googleapis.com/mcp/v1",
+		Targets: "session", Enabled: true, Auth: "oauth", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	vi, _ := st.UpsertIdentity(ctx, "v@acme.co.jp", "v-acme-co-jp", "")
+	vm, _ := st.EnsureMembership(ctx, vi.ID, tn.ID, "member")
+	if err := st.FoldMCPCalls(ctx, vm.ID, tn.ID, []store.MCPCallDay{{Day: day}},
+		[]store.MCPCallCount{{Day: day, ServerID: "drive", Sent: 4}}, "", "", day, "r"); err != nil {
+		t.Fatal(err)
+	}
+	_, body = get("sales", "boss@acme.co.jp", "")
+	google := map[string]bool{}
+	for _, s := range body.Servers {
+		google[s.ID] = s.Google
+	}
+	if len(body.Members) != 2 || len(google) != 2 || !google["drive"] || google["gmail"] {
+		t.Fatalf("tenant view: %+v", body)
+	}
+	mine := func(mv store.MembershipView, query string) (int, mcpcalls.Response) {
+		r := httptest.NewRequest(http.MethodGet, "/api/usage/me/mcp-calls"+query, nil)
+		w := httptest.NewRecorder()
+		api.myMCPCalls(w, r, store.Identity{}, mv)
+		var body mcpcalls.Response
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		return w.Code, body
+	}
+	code, body = mine(store.MembershipView{MembershipID: wmem.ID, TenantID: tn.ID, TenantSlug: "sales"}, "")
+	if code != 200 || len(body.Members) != 1 || body.Members[0].MembershipID != wmem.ID || len(body.Members[0].Days) != 2 ||
+		len(body.Servers) != 1 || body.Servers[0].ID != "gmail" {
+		t.Fatalf("own view: one member, the definitions they have counts for: %d %+v", code, body)
+	}
+	if code, body := mine(store.MembershipView{MembershipID: om.ID, TenantID: other.ID, TenantSlug: "ops"}, ""); code != 200 ||
+		len(body.Members) != 1 || len(body.Servers) != 0 || body.Members[0].Days[0].Counts[0].ServerID != "x" {
+		t.Fatalf("another tenant's member sees their own only: %d %+v", code, body)
+	}
+	if code, _ := mine(store.MembershipView{MembershipID: wmem.ID, TenantID: tn.ID, TenantSlug: "sales"}, "?from="+quiet+"&to="+day); code != 400 {
+		t.Fatalf("own view, an inverted range: %d", code)
+	}
+}
+
+// The member route goes through the registered mux and its membership gate: no identity is 401,
+// a tenant the caller is not a member of is 403, and a member gets their own counts only.
+func TestMyMCPCallsThroughTheRoute(t *testing.T) {
+	ctx := context.Background()
+	st, mgr, tn, wmem := cloudCostFixture(t)
+	other, _ := st.CreateTenant(ctx, "ops", "ops")
+	if err := st.CreateMCPServer(ctx, store.MCPServerRow{
+		ID: "gmail", TenantID: tn.ID, Name: "gmail", Transport: "http", URL: "https://gmailmcp.googleapis.com/mcp/v1",
+		Targets: "session", Enabled: true, Auth: "oauth", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().UTC().AddDate(0, 0, -1).Format(usageDayFmt)
+	vi, _ := st.UpsertIdentity(ctx, "v@acme.co.jp", "v-acme-co-jp", "")
+	vm, _ := st.EnsureMembership(ctx, vi.ID, tn.ID, "member")
+	for _, f := range []struct {
+		mem  string
+		sent int64
+	}{{wmem.ID, 7}, {vm.ID, 3}} {
+		if err := st.FoldMCPCalls(ctx, f.mem, tn.ID, []store.MCPCallDay{{Day: day}},
+			[]store.MCPCallCount{{Day: day, ServerID: "gmail", Sent: f.sent}}, "", "", day, "r"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mux := buildMux(config{consoleDir: t.TempDir(), mgr: mgr, egressDedup: &egressAuditDedup{}})
+	get := func(email, tenant string) (int, mcpcalls.Response) {
+		r := httptest.NewRequest(http.MethodGet, "/api/usage/me/mcp-calls", nil)
+		if email != "" {
+			r.Header.Set("X-Forwarded-Email", email)
+		}
+		if tenant != "" {
+			r.Header.Set("X-AF-Tenant", tenant)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var body mcpcalls.Response
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		return w.Code, body
+	}
+	if code, _ := get("", ""); code != http.StatusUnauthorized {
+		t.Fatalf("no identity: %d", code)
+	}
+	if code, _ := get("w@acme.co.jp", other.Slug); code != http.StatusForbidden {
+		t.Fatalf("a tenant the caller is not a member of: %d", code)
+	}
+	code, body := get("w@acme.co.jp", "sales")
+	if code != http.StatusOK || len(body.Members) != 1 || body.Members[0].MembershipID != wmem.ID ||
+		len(body.Members[0].Days) != 1 || body.Members[0].Days[0].Counts[0].Sent != 7 ||
+		len(body.Servers) != 1 || !body.Servers[0].Google {
+		t.Fatalf("own counts only: %d %+v", code, body)
+	}
 }
 
 // The pull after a Start retries while the new Agent is not up, and stores the report once it is.
@@ -393,6 +590,55 @@ func TestMCPCallsPullBeforeStopLeavesTheStopItsTime(t *testing.T) {
 	}
 	if q := ag.seen(); len(q) != 0 {
 		t.Fatalf("a Stop with too little time left still called the Agent: %q", q)
+	}
+}
+
+// A hand-back the Agent never answers before a Stop: the report's totals are stored all the
+// same, the cursor stays for the next pull, and the Stop still gets a live context.
+func TestMCPCallsSlowHandBackBeforeAStop(t *testing.T) {
+	ctx := context.Background()
+	st, mgr, ws, _, _ := mcpCallsFixture(t)
+	today := time.Now().UTC().Format(usageDayFmt)
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(usageDayFmt)
+	if err := st.FoldMCPCalls(ctx, ws.MembershipID, ws.TenantID, []store.MCPCallDay{{Day: yesterday, Closed: true}},
+		[]store.MCPCallCount{{Day: yesterday, ServerID: "gmail", Sent: 9}}, "", "", yesterday, "run-1"); err != nil {
+		t.Fatal(err)
+	}
+	block := make(chan struct{})
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/workspace/mcp-calls":
+			_ = json.NewEncoder(w).Encode(meterReport("run-2", today, today,
+				meterDay(yesterday, true, false, meterDef{"id": "gmail", "sent": 2, "assumed": 0, "limited": 0, "partial": false}),
+				meterDay(today, false, false, meterDef{"id": "gmail", "sent": 4, "assumed": 1, "limited": 0, "partial": false})))
+		case r.URL.Path == "/workspace/mcp-calls/collected":
+			select {
+			case <-block:
+			case <-r.Context().Done():
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(agent.Close)
+	// Cleanups run last first: release the held hand-back before Close waits for it.
+	t.Cleanup(func() { close(block) })
+	var stopErr error
+	srt := ctxStopRT{stubRuntime: stubRuntime{endpoint: agent.URL, token: "tok"}, stopErr: &stopErr}
+	sctx, cancel := context.WithTimeout(ctx, usageStopMinRemaining+500*time.Millisecond)
+	defer cancel()
+	if err := mgr.stopRecorded(sctx, ws, srt, true); err != nil {
+		t.Fatal(err)
+	}
+	if stopErr != nil {
+		t.Fatalf("the Stop got a finished context: %v", stopErr)
+	}
+	_, counts := storedMCPCalls(t, st, ws.TenantID)
+	if c := counts[today+"/gmail"]; c.Sent != 4 || c.Assumed != 1 || counts[yesterday+"/gmail"].Sent != 9 {
+		t.Fatalf("the report's totals are stored though the hand-back timed out: %+v", counts)
+	}
+	if since, run, _ := st.MCPCallCursor(ctx, ws.MembershipID); since != yesterday || run != "run-1" {
+		t.Fatalf("the cursor waits for the hand-back: %q %q", since, run)
 	}
 }
 
