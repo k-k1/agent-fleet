@@ -8,6 +8,7 @@ import { useEffect, useMemo } from "react";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { api, errText, raw, sessionUnlinkItem } from "../../core/api/client.ts";
+import { restoreFailText } from "../sessions/restoreError.ts";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { useTenantStore } from "../../core/store/tenant.ts";
 import { useReposStore, useLaunchSeed, useLaunchTarget, type Repo } from "../repos/store.ts";
@@ -61,7 +62,7 @@ export function useOpenWorkItemSession(): (name: string) => Promise<void> {
     if (!ok) return;
     const res = await raw(`api/sessions/${encodeURIComponent(name)}/restore`, { method: "POST" }).catch(() => null);
     if (!res?.ok) {
-      toast(t("arch.restore_failed"));
+      toast(await restoreFailText(res));
       return;
     }
     // Open only once the row is on the list: a chat pane draws nothing for a session the list

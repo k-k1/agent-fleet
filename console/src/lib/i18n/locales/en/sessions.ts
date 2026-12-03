@@ -285,7 +285,7 @@ export const sessions: Record<keyof typeof jaSessions, string> = {
   "arch.bulk_title": "Bulk-delete old archives",
   "arch.bulk_body": "Delete {count} archives older than {days} days and reclaim their space. The conversations are moved to the trash and can be restored.",
   "arch.bulk_confirm": "Delete {count}",
-  "arch.restored_some": "Restored {restored}. {failed} could not be restored.",
+  "arch.restored_some": "Restored {restored}. {failed} could not be restored. Try those again.",
   "arch.restored_n": "Restored {restored}",
   "arch.title": "Archived sessions",
   "arch.empty": "No archives.",

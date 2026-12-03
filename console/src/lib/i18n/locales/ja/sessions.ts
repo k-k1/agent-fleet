@@ -293,7 +293,7 @@ export const sessions = {
   "arch.bulk_title": "古いアーカイブを一括削除",
   "arch.bulk_body": "{days} 日以上前のアーカイブ {count} 件を削除して容量を回収します。会話はごみ箱へ退避され、復元できます。",
   "arch.bulk_confirm": "{count} 件を削除",
-  "arch.restored_some": "{restored} 件を復帰しました。{failed} 件は復帰できませんでした。",
+  "arch.restored_some": "{restored} 件を復帰しました。{failed} 件は復帰できませんでした。もう一度試してください。",
   "arch.restored_n": "{restored} 件を復帰しました",
   "arch.title": "アーカイブ済みセッション",
   "arch.empty": "アーカイブはありません。",
