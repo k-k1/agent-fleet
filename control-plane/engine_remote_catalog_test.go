@@ -22,8 +22,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/engine"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 )
 
@@ -454,6 +456,54 @@ func waitForBorrowedRow(t *testing.T, reg *engineRegistry, key string) *engineRu
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// Run's contract is that it blocks until ctx ends, so the caller owns the goroutine and can wait
+// for it. newEngineRegistry relies on that to close pollDone; a Run that spawned its own goroutine
+// and returned would close it at once and the cleanup wait in awaitRemotePollExit would pass.
+func TestRemotesRunBlocksUntilItsContextEnds(t *testing.T) {
+	// A bubble with an in-memory far fleet: Run's only waits are the poll ticker and ctx, so
+	// synctest.Wait returns exactly when the first fetch is done and Run is parked in its loop.
+	// No wall-clock grace period is involved, which is what a stalled log write would defeat.
+	synctest.Test(t, func(t *testing.T) {
+		doer := remoteDoerFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"engines":[]}`)),
+			}, nil
+		})
+		rem := engine.NewRemotesFor("http://far.invalid", "afei_borrower", nil, doer)
+		reg := newTestRemoteRegistry(rem)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			rem.Run(ctx, newEngineRemoteHost(reg, nil))
+		}()
+
+		synctest.Wait()
+		select {
+		case <-returned:
+			t.Fatal("Run returned after the first fetch while its context was still live")
+		default:
+		}
+
+		cancel()
+		synctest.Wait()
+		select {
+		case <-returned:
+		default:
+			t.Fatal("Run did not return after its context was cancelled")
+		}
+	})
+}
+
+// remoteDoerFunc answers the far fleet's calls from memory.
+type remoteDoerFunc func(*http.Request) (*http.Response, error)
+
+func (f remoteDoerFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
 
 // awaitRemotePollExit makes cleanup wait for the poll a newEngineRegistry(t.Context()) started;
 // t.Context is cancelled before cleanups run. Left running, its next fetch fails once the test
