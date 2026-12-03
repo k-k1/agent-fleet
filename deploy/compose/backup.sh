@@ -97,7 +97,11 @@ echo "==> done: $(du -h "$ARCHIVE" | cut -f1)  $ARCHIVE"
 
 # Generation retention (keep the newest KEEP archives).
 if [ "$KEEP" -gt 0 ]; then
-  mapfile -t OLD < <(ls -1t "$OUT_DIR"/agent-fleet-*.tar.gz 2>/dev/null | tail -n +$((KEEP+1)))
+  # (a while-read loop, not mapfile: the bash 3.2 a Mac ships has no mapfile)
+  OLD=()
+  while IFS= read -r f; do
+    [ -z "$f" ] || OLD+=("$f")
+  done < <(ls -1t "$OUT_DIR"/agent-fleet-*.tar.gz 2>/dev/null | tail -n +$((KEEP+1)))
   if [ "${#OLD[@]}" -gt 0 ]; then
     echo "==> pruning $(( ${#OLD[@]} )) old archive(s) beyond KEEP=$KEEP"
     rm -f "${OLD[@]}"

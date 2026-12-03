@@ -1,6 +1,6 @@
 ---
 audience: "配備を新しいバージョンに上げる人"
-source_of_truth: "`deploy/compose/docker-compose.yml`、ECS の手順書と `deploy/aws/ecs/update.sh`（食い違ったら手順書とスクリプトが正）"
+source_of_truth: "`deploy/compose/update.sh`、`deploy/compose/docker-compose.yml`、ECS の手順書と `deploy/aws/ecs/update.sh`（食い違ったら手順書とスクリプトが正）"
 ---
 
 # アップグレードする
@@ -32,9 +32,51 @@ source_of_truth: "`deploy/compose/docker-compose.yml`、ECS の手順書と `dep
 
 ## Docker Compose で上げる
 
-`.env` の `VERSION` を新しいタグに変え、イメージを取得（またはビルド）して `docker compose up -d` します。
+`docker-compose.yml` と同じディレクトリにある `update.sh` が 1 回で行います。
 
 ```bash
+./update.sh                    # 最新のリリースへ
+AF_VERSION=0.54.0 ./update.sh  # 版を指定して
+./update.sh --dry-run          # やることだけを表示する。バックアップも変更もしない
+```
+
+| 手順 | することと止まる条件 |
+|---|---|
+| 1 | 上げ先の版を決め、**下げる向きは断ります**。戻すにはバックアップを復元します。動いている Control Plane が `.env` の `VERSION` と違う版のときも断ります |
+| 2 | 上げ先のリリースのバンドルを取得し（`SHA256SUMS` で検証）、手元のファイルと比べます。**リリースが `docker-compose.yml`・`docker-compose.macos.yml`・`Caddyfile` を変えていた、または `.env.example` にキーが増えていたら止まります** |
+| 3 | 新しい Control Plane・プロキシ・ワークスペースのイメージを取得し、新しい `.env` を元の隣に用意します。ここでの失敗では何も変わりません |
+| 4 | `cp` と `caddy`（その配備にあるものだけ。プロファイルで有効にしたプロキシも含む）を止め、`backup.sh --no-stop` を実行します。**どちらかに失敗したときも、中断したときも止まり、サービスを起動し直します** |
+| 5 | 新しい `.env`（`VERSION`、と下の条件で `WS_IMAGE`）を所定の場所に移し、`docker compose up -d` します |
+| 6 | `/healthz` を待ち、Control Plane が新しいタグで動いているかを確かめ（違えば失敗にします）、動いているワークスペースを表示します |
+
+- **`update.sh` ができる前のインストールで初めて使うとき：** それ以前のバンドルには `update.sh` が入っていません。最新のバンドルを `SHA256SUMS` と一緒に取得し、検証してから、スクリプトを取り出して実行します:
+
+  ```bash
+  V=<最新>; B=https://github.com/k-k1/agent-fleet-dist/releases/download/v$V
+  curl -fsSLO "$B/agent-fleet-$V.tar.gz" && curl -fsSLO "$B/SHA256SUMS" \
+    && grep " agent-fleet-$V.tar.gz\$" SHA256SUMS | sha256sum -c - \
+    && tar xzf "agent-fleet-$V.tar.gz" --strip-components=1 "agent-fleet-$V/update.sh"
+  # macOS: shasum -a 256 -c - in place of sha256sum -c -
+  ```
+- **`WS_IMAGE`** を書き換えるのは、今の版の標準のワークスペースイメージ（`<REGISTRY>/workspace:<今の版>`）のときだけです。独自の `WS_IMAGE` は触らず、その旨を表示します。メンバーに使わせたいイメージを指すように、取得やビルドも含めて自分で行います
+- **バンドルが変わっていたとき**は、バックアップの前に止まり、差分（あなた自身の編集ではなく、リリースが変えた分）を表示し、新しいバンドルを `.update/` に残します。変更を手元のファイルに反映してから `AF_VERSION=<版> ./update.sh --bundle-reviewed` を実行します。すでに新しい状態に直してあるファイルと、リリースが変えていないファイルでは止まりません。今の版のバンドルを取得できないときは、あなたの編集とリリースの変更を区別できないので、差があるものをすべて表示し、`.env.example` の新しいキーはスクリプトの隣にある `.env.example` と比べて判断します
+- ワークスペースは止めません。メンバーが再起動するまで古いイメージのままです（[ワークスペースを新しいイメージに移す](#ワークスペースを新しいイメージに移す)）
+- `-f docker-compose.yml -f docker-compose.macos.yml` で起動した環境では、同じファイルで作り直します（`COMPOSE_FILE` を自分で設定していなければ）。そのファイルが 1 つでも無くなっていたら、何も変えずに止まります。Mac に入っている bash 3.2 で動き、`backup.sh` も同じです
+- プロキシも Control Plane と一緒に止めて戻します。`--profile caddy` で起動したものも同じです
+- `.env` は compose と同じ書き方で読みます。行頭の空白と `export` を受け付けますが、`=` の前後の空白はどの行でも受け付けません（`backup.sh` が bash で読み込むため）。複数行にまたがる引用値は断ります。`DATA_DIR` 自体がシンボリックリンクのときも断ります（`backup.sh` がリンクだけを保存し、データが入らないため）
+- シェルの `DATA_DIR` が `.env` のものと違うとき、または Control Plane のデータが `.env` の `DATA_DIR` からマウントされていない（`WS_DATA` が別の場所を指している）ときは、何も変えずに止まります。`backup.sh` が動いているものと別のディレクトリを保存してしまうためです
+- `.env` を 1 行ずつ書き換えるので、複数行にまたがる引用値のある `.env` は断ります。そのときは `VERSION` と `WS_IMAGE` を手で書き換えます
+- 対象はリリースの配備だけです。`VERSION=dev`（ソースからのビルド）は断ります。チェックアウトを更新してビルドし直します
+- `.env` を書き換えたあとで `docker compose up -d` が失敗したら、`update.sh` をもう一度実行します。Control Plane が `VERSION` の版で動いていないことを伝え、`docker compose up -d` を実行するよう案内します。取ったバックアップは失敗メッセージに出ます
+- 新しいバンドルの `update.sh`・`backup.sh`・`restore.sh`・`load-images.sh` が手元と違うときは、最後にそう表示します。都合のよいときにバンドルから差し替えます
+- 閉域網でバンドルをミラーするときは、`AF_VERSION` と一緒に `AF_DIST_URL_BASE` を指定します。置き方は `<base>/v<版>/agent-fleet-<版>.tar.gz` と `SHA256SUMS` です
+
+### 手で行う
+
+スクリプトを使えないときの同じ手順です。`.env` の `VERSION` を新しいタグに変え、イメージを取得（またはビルド）して `docker compose up -d` します。
+
+```bash
+./backup.sh
 # .env を書き換える: VERSION=<新しいタグ>。WS_IMAGE も対応するワークスペースのタグにする
 # （WS_IMAGE は VERSION とは別の変数で、VERSION からは決まらない）
 docker compose pull            # またはビルドし直す: docker compose build
