@@ -617,3 +617,47 @@ func TestPurgeDuringAReadIsNotUndone(t *testing.T) {
 		t.Error("a read with no purge in flight was not cached")
 	}
 }
+
+// A purge of one slot never costs another slot's read its "has spoken" mark, and a purge that
+// lands before the read opens the store is caught too.
+func TestPurgeIsPerSlotAndCoversTheWholeRead(t *testing.T) {
+	newStore(t)
+	a, b := metaFor(t, "muse-purge-a"), metaFor(t, "muse-purge-b")
+	sa := openStore(slotSid(a))
+	_ = sa.Append(userMsg("u1"))
+	_ = sa.Append(agentMsg("f1", "one", msp.MessagePhaseFinalAnswer, "2026-11-30T10:00:00Z"))
+	answerAfterRead = func() { (agentImpl{}).PurgeSlot(b, nil) }
+	t.Cleanup(func() { answerAfterRead = func() {}; answerBeforeOpen = func() {} })
+	if _, ok := (agentImpl{}).LastAnswer(a, false); !ok {
+		t.Fatal("read failed")
+	}
+	answerCacheMu.Lock()
+	_, spoke := answerSpoke[sa.sid]
+	_, cached := answerCache[sa.sid]
+	n := len(answerReads)
+	answerCacheMu.Unlock()
+	if !spoke || !cached {
+		t.Errorf("another slot's purge cost this read its registration: spoke=%v cached=%v", spoke, cached)
+	}
+	if n != 0 {
+		t.Errorf("%d read(s) left registered", n)
+	}
+
+	// The purge lands between the stat and the open, ahead of the parse.
+	c := metaFor(t, "muse-purge-c")
+	sc := openStore(slotSid(c))
+	_ = sc.Append(userMsg("u1"))
+	_ = sc.Append(agentMsg("f1", "one", msp.MessagePhaseFinalAnswer, "2026-11-30T10:00:00Z"))
+	answerAfterRead = func() {}
+	answerBeforeOpen = func() { (agentImpl{}).PurgeSlot(c, nil) }
+	if _, ok := (agentImpl{}).LastAnswer(c, false); !ok {
+		t.Fatal("read failed")
+	}
+	answerCacheMu.Lock()
+	_, cached = answerCache[sc.sid]
+	_, spoke = answerSpoke[sc.sid]
+	answerCacheMu.Unlock()
+	if cached || spoke {
+		t.Errorf("a purge before the open was undone: cached=%v spoke=%v", cached, spoke)
+	}
+}

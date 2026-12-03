@@ -36,8 +36,13 @@ func turnEndItem(turnID string, terminal msp.TurnTerminal) msp.Item {
 // recordLastTurn writes the terminal a resume restated (`lastTurn`) when the store lacks it: a
 // turn that ended while AF was not watching (the Agent died mid-turn) left no `turn/completed`
 // here. Nothing is written for a turn the store already has an end for.
-func (s *store) recordLastTurn(lt *msp.LastTurn) error {
-	if lt == nil || lt.TurnID == "" {
+//
+// whole says the mirror holds the host's full history. A `completed` terminal proves that the
+// turn's last stored message is its answer only when nothing after it is missing, so without it
+// that terminal is left unrecorded (the idle-status rule applies, as before); a cancelled or
+// failed one rules a message out whatever else is missing, and is always recorded.
+func (s *store) recordLastTurn(lt *msp.LastTurn, whole bool) error {
+	if lt == nil || lt.TurnID == "" || (lt.Terminal == msp.TurnTerminalCompleted && !whole) {
 		return nil
 	}
 	have, err := s.Items()

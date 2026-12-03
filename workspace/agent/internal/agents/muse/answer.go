@@ -49,16 +49,16 @@ const answerCacheMax = 256
 // message at the end of the store still turn out to be the sentence before a tool call. That
 // is the fallback; a turn whose terminal AF recorded (turnend.go) is judged by it instead.
 //
-// A purge that lands while a read is in progress must not be undone by that read: the Muse log
-// survives the purge, so the validating stat still passes and the read would register the
-// purged sid again. answerForgets counts the forgets, and a read that saw one move does not
-// publish its snapshot to the cache.
+// A purge that lands while a read of the same slot is in progress must not be undone by that
+// read: the Muse log survives the purge, so the validating stat still passes and the read would
+// register the purged sid again. The read is registered before anything else it does
+// (answerReads), a forget marks it, and a marked read answers its caller but publishes nothing.
 func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
-	st := openStore(slotSid(m))
+	sid := slotSid(m)
+	rd := beginAnswerRead(sid)
+	defer endAnswerRead(sid, rd)
+	st := openStore(sid)
 	inFlight := alive && status.LiveState(st.sid) != "idle"
-	answerCacheMu.Lock()
-	forgets := answerForgets
-	answerCacheMu.Unlock()
 	for attempt := 0; attempt < 2; attempt++ {
 		fi, err := os.Stat(st.Path())
 		if err != nil {
@@ -88,7 +88,7 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 			continue // moved under the read: do not publish this snapshot
 		}
 		answerCacheMu.Lock()
-		if answerForgets != forgets {
+		if rd.forgotten {
 			answerCacheMu.Unlock()
 			return ans, true // forgotten meanwhile: answer this call, remember nothing
 		}
@@ -163,7 +163,9 @@ func forgetAnswer(sid string) {
 	answerCacheMu.Lock()
 	delete(answerCache, sid)
 	delete(answerSpoke, sid)
-	answerForgets++
+	if rd := answerReads[sid]; rd != nil {
+		rd.forgotten = true
+	}
 	answerCacheMu.Unlock()
 }
 
@@ -183,11 +185,38 @@ var (
 	// answerSpoke marks the stores that were read with items in them. It outlives the cache's
 	// evictions (an entry is a few bytes) and goes with Remove.
 	answerSpoke = map[string]struct{}{}
-	// answerForgets counts forgetAnswer calls. One counter rather than a generation per sid:
-	// a per-sid map would grow with every purged session, while a forget landing in some other
-	// slot's read only costs that read one cache miss.
-	answerForgets uint64
+	// answerReads holds the reads in progress per sid, and only those: an entry goes with its
+	// last reader, so purged sessions leave nothing behind.
+	answerReads = map[string]*answerRead{}
 )
+
+// answerRead is the reads of one slot that are in progress together. forgotten is set by a
+// forget that landed meanwhile; readers that started after it share the flag, which costs them
+// one cache miss and nothing else.
+type answerRead struct {
+	refs      int
+	forgotten bool
+}
+
+func beginAnswerRead(sid string) *answerRead {
+	answerCacheMu.Lock()
+	defer answerCacheMu.Unlock()
+	rd := answerReads[sid]
+	if rd == nil {
+		rd = &answerRead{}
+		answerReads[sid] = rd
+	}
+	rd.refs++
+	return rd
+}
+
+func endAnswerRead(sid string, rd *answerRead) {
+	answerCacheMu.Lock()
+	defer answerCacheMu.Unlock()
+	if rd.refs--; rd.refs == 0 && answerReads[sid] == rd {
+		delete(answerReads, sid)
+	}
+}
 
 // answerCandidate is one completed agentMessage that may be the turn's answer.
 type answerCandidate struct {
@@ -227,9 +256,15 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			ended[*it.TurnID] = it.Status
 		}
 	}
-	invalidate := func() {
+	// invalidate drops the candidates the item says did not end their turn. An item of another
+	// known turn says nothing about them: the next turn's first tool call can reach the store
+	// before its user message does, and must not take back the answer the last turn gave.
+	invalidate := func(it msp.Item) {
+		turn := str(it.TurnID)
 		for i := range cands {
-			cands[i].valid = false
+			if turn == "" || cands[i].turn == "" || cands[i].turn == turn {
+				cands[i].valid = false
+			}
 		}
 	}
 	closeTurn := func(closed bool) {
@@ -261,7 +296,7 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			// Only the parent's own delegation: a child's delegation to a grandchild is
 			// interleaved into the same stream and says nothing about the parent's turn.
 			if it.ParentSubagentID == nil || *it.ParentSubagentID == "" {
-				invalidate()
+				invalidate(it)
 			}
 			continue
 		}
@@ -271,7 +306,7 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 		switch it.Kind {
 		case msp.ItemKindUserMessage:
 			if it.Steered != nil && *it.Steered {
-				invalidate()
+				invalidate(it)
 				continue
 			}
 			closeTurn(true)
@@ -285,7 +320,7 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			}
 			ok := it.Status == msp.ItemStatusCompleted && text != "" && !(it.CutOff != nil && *it.CutOff) && phase != msp.MessagePhaseCommentary
 			if !ok {
-				invalidate()
+				invalidate(it)
 				continue
 			}
 			cands = append(cands, answerCandidate{
@@ -293,7 +328,7 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 				final: phase == msp.MessagePhaseFinalAnswer, valid: true, turn: str(it.TurnID),
 			})
 		case msp.ItemKindToolCall, msp.ItemKindWebSearch, itemKindTurnError:
-			invalidate()
+			invalidate(it)
 		}
 	}
 	closeTurn(false)

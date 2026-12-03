@@ -305,11 +305,9 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 			h.rebuildBgLocked(items)
 			h.restoreLimitLocked(res.LastTurn)
 			h.mu.Unlock()
-			if ok {
-				h.backfillMirror(items)
-				if err := openStore(h.slotSid).recordLastTurn(res.LastTurn); err != nil {
-					log.Printf("muse: %s: transcript turn end: %v", h.name, err)
-				}
+			whole := ok && h.backfillMirror(items)
+			if err := openStore(h.slotSid).recordLastTurn(res.LastTurn, whole); err != nil {
+				log.Printf("muse: %s: transcript turn end: %v", h.name, err)
 			}
 			return nil
 		}

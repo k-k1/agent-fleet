@@ -56,7 +56,9 @@ func (h *threadHandle) resumeHistory(cl *msp.Client, sid string, hist msp.Sessio
 //
 // Failure is logged and dropped, the rule every mirror write follows: the host owns the
 // conversation, and a gap in AF's copy is no reason to refuse the session.
-func (h *threadHandle) backfillMirror(items []msp.Item) {
+//
+// It reports whether the mirror now holds everything the host listed.
+func (h *threadHandle) backfillMirror(items []msp.Item) bool {
 	n, err := openStore(h.slotSid).backfill(items)
 	if err != nil {
 		log.Printf("muse: %s: transcript backfill: %v", h.name, err)
@@ -64,6 +66,7 @@ func (h *threadHandle) backfillMirror(items []msp.Item) {
 	if n > 0 {
 		log.Printf("muse: %s: transcript backfill: %d item revision(s) the mirror lacked", h.name, n)
 	}
+	return err == nil
 }
 
 // backfill appends the items the store lacks (see backfillMirror) and returns how many. It

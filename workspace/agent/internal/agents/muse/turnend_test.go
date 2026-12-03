@@ -1,6 +1,8 @@
 package muse
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
@@ -154,29 +156,168 @@ func TestFinishTurnRecordsTheTerminal(t *testing.T) {
 	}
 }
 
-// A turn that ended while AF was not watching is restated by session/resume as lastTurn, and
-// that is recorded once.
+// A turn that ended while AF was not watching is restated by session/resume as lastTurn. It is
+// recorded once: a second resume appends nothing, and the record is written even when the
+// host's history could not be read.
 func TestResumeRecordsTheLastTurnsTerminal(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	h := &threadHandle{slotSid: "00000000-0000-5000-8000-0000000000d1"}
-	host := newTestHandle(t, h)
-	registerHandle(t, h.name, h)
-	writeSession(h.slotSid, museSession{ID: "01a0c1d6-0000-7000-8000-0000000000d2", Path: "/tmp/old.jsonl"})
-	sess := map[string]any{"sessionId": "01a0c1d6-0000-7000-8000-0000000000d2", "path": "/tmp/s.jsonl", "status": "idle", "createdAt": "", "updatedAt": "", "turnCount": 1}
-	host.Handle(msp.MethodSessionResume, func(msptest.Message) (any, *msp.Error) {
-		return map[string]any{"session": sess, "history": map[string]any{"mode": "inline", "items": []any{}},
-			"pendingRequests": []any{}, "viewCursor": "c1", "lastTurn": map[string]any{"turnId": "t-9", "terminal": "cancelled"}}, nil
-	})
-	for range 2 { // a second resume adds nothing
-		if err := h.openSession(h.cl, agents.ThreadSettings{Model: "muse-spark-1.3"}); err != nil {
-			t.Fatalf("openSession: %v", err)
+	for _, tc := range []struct {
+		name       string
+		terminal   string
+		historyOK  bool
+		wantStatus msp.ItemStatus // "" = nothing recorded
+	}{
+		{"cancelled, history read", "cancelled", true, msp.ItemStatusCancelled},
+		{"cancelled, history unreadable", "cancelled", false, msp.ItemStatusCancelled},
+		{"failed, history unreadable", "failed", false, msp.ItemStatusFailed},
+		{"completed, history read", "completed", true, msp.ItemStatusCompleted},
+		// Whatever the host did after the stored message is unknown, so `completed` is no proof.
+		{"completed, history unreadable", "completed", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			h := &threadHandle{slotSid: "00000000-0000-5000-8000-0000000000d1"}
+			host := newTestHandle(t, h)
+			registerHandle(t, h.name, h)
+			writeSession(h.slotSid, museSession{ID: "01a0c1d6-0000-7000-8000-0000000000d2", Path: "/tmp/old.jsonl"})
+			sess := map[string]any{"sessionId": "01a0c1d6-0000-7000-8000-0000000000d2", "path": "/tmp/s.jsonl", "status": "idle", "createdAt": "", "updatedAt": "", "turnCount": 1}
+			hist := map[string]any{"mode": "inline", "items": []any{}}
+			if !tc.historyOK {
+				hist = map[string]any{"mode": "none"}
+				host.Handle(msp.MethodSessionRead, func(msptest.Message) (any, *msp.Error) {
+					return nil, &msp.Error{Code: -32603, Message: "read failed"}
+				})
+			}
+			host.Handle(msp.MethodSessionResume, func(msptest.Message) (any, *msp.Error) {
+				return map[string]any{"session": sess, "history": hist, "pendingRequests": []any{}, "viewCursor": "c1",
+					"lastTurn": map[string]any{"turnId": "t-9", "terminal": tc.terminal}}, nil
+			})
+			lines := func() int {
+				b, err := os.ReadFile(openStore(h.slotSid).Path())
+				if err != nil {
+					return 0
+				}
+				return strings.Count(string(b), "\n")
+			}
+			resume := func() {
+				if err := h.openSession(h.cl, agents.ThreadSettings{Model: "muse-spark-1.3"}); err != nil {
+					t.Fatalf("openSession: %v", err)
+				}
+			}
+			resume()
+			first := lines()
+			resume()
+			if got := lines(); got != first {
+				t.Errorf("a second resume wrote %d more line(s) to the store", got-first)
+			}
+			items, err := openStore(h.slotSid).Items()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantStatus == "" {
+				if len(items) != 0 {
+					t.Fatalf("items = %+v, want nothing recorded", items)
+				}
+				return
+			}
+			if len(items) != 1 || items[0].ItemID != "turnEnd:t-9" || items[0].Status != tc.wantStatus || first != 1 {
+				t.Fatalf("items = %+v (lines %d), want one %s turnEnd:t-9 line", items, first, tc.wantStatus)
+			}
+		})
+	}
+}
+
+// A turnEnd that reaches the store late, behind the next turn's items, says nothing about where
+// the conversation is: a fork keeps the turn's own record and none of the next turn's, and an
+// error is placed in its own turn rather than after the record.
+func TestLateTurnEndStaysWithItsTurn(t *testing.T) {
+	s := newStore(t)
+	late := []msp.Item{
+		inTurn(userMsg("u1"), "t1"), inTurn(agentMsg("a1", "first", "", ""), "t1"),
+		inTurn(userMsg("u2"), "t2"), inTurn(agentMsg("a2", "second", "", ""), "t2"),
+		ended("t1", msp.TurnTerminalFailed), // t1's terminal, after t2 began
+		turnErrorItem(msp.TurnCompletedParams{TurnID: "t1", Error: &msp.TurnError{Kind: "modelError", Message: "boom"}}),
+		ended("t2", msp.TurnTerminalCompleted),
+	}
+	for _, it := range late {
+		if err := s.Append(it); err != nil {
+			t.Fatal(err)
 		}
 	}
-	items, err := openStore(h.slotSid).Items()
+	items, err := s.Items()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != 1 || items[0].ItemID != "turnEnd:t-9" || items[0].Status != msp.ItemStatusCancelled {
-		t.Fatalf("items = %+v, want one cancelled turnEnd:t-9", items)
+	ids := make([]string, len(items))
+	for i, it := range items {
+		ids[i] = it.ItemID
+	}
+	// The error follows t1's last ordinary item, ahead of t2.
+	if i, j := indexOf(ids, "turnError:t1"), indexOf(ids, "u2"); i < 0 || j < 0 || i > j {
+		t.Errorf("order = %v, want turnError:t1 before u2", ids)
+	}
+
+	// The card: t2 completed, and t1's late failure does not take its answer back.
+	if got := lastAnswerOf(items, nil, false).Say; got != "second" {
+		t.Errorf("card answer = %q, want second", got)
+	}
+
+	fork := "sid-" + t.Name() + "-fork"
+	if err := s.ForkAt(fork, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := openStore(fork).Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotIDs := make([]string, len(got))
+	for i, it := range got {
+		gotIDs[i] = it.ItemID
+	}
+	for _, id := range []string{"u1", "a1", "turnEnd:t1", "turnError:t1"} {
+		if indexOf(gotIDs, id) < 0 {
+			t.Errorf("fork at t1 lost %s: %v", id, gotIDs)
+		}
+	}
+	for _, id := range []string{"u2", "a2", "turnEnd:t2"} {
+		if indexOf(gotIDs, id) >= 0 {
+			t.Errorf("fork at t1 kept %s of the next turn: %v", id, gotIDs)
+		}
+	}
+}
+
+func indexOf(ids []string, id string) int {
+	for i, v := range ids {
+		if v == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// A recorded completion is judged against the turn's own work only: the next turn's first
+// tool call, steered input or error can reach the store before its user message and must not
+// take back the answer the last turn gave; an item that names no turn keeps the old rule.
+func TestNextTurnsWorkDoesNotTakeBackACompletedAnswer(t *testing.T) {
+	const t1 = "2026-11-30T10:00:00Z"
+	steer := userMsg("steer")
+	steer.Steered = new(bool)
+	*steer.Steered = true
+	base := []msp.Item{inTurn(userMsg("u1"), "t1"), inTurn(agentMsg("a1", "all done", "", t1), "t1"), ended("t1", msp.TurnTerminalCompleted)}
+	for _, tc := range []struct {
+		name string
+		next msp.Item
+		want string
+	}{
+		{"a tool call of the next turn", inTurn(answerToolItem("tool2"), "t2"), "all done"},
+		{"steered input of the next turn", inTurn(steer, "t2"), "all done"},
+		{"a tool call naming no turn", answerToolItem("tool-x"), ""},
+		{"a tool call of the same turn", inTurn(answerToolItem("tool1"), "t1"), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := append(append([]msp.Item(nil), base...), tc.next)
+			if got := lastAnswerOf(items, nil, true).Say; got != tc.want {
+				t.Errorf("answer = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

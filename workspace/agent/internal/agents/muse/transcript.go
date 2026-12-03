@@ -771,7 +771,9 @@ func (s *store) ForkAt(newSID, cutTurnID string) error {
 	if cutTurnID != "" {
 		cut = -1
 		for i, it := range items {
-			if it.TurnID != nil && *it.TurnID == cutTurnID {
+			// A turnEnd can reach the store late, behind the next turn's items; it says
+			// where its turn ended, not where the conversation reaches.
+			if it.Kind != itemKindTurnEnd && it.TurnID != nil && *it.TurnID == cutTurnID {
 				cut = i
 			}
 		}
@@ -783,7 +785,18 @@ func (s *store) ForkAt(newSID, cutTurnID string) error {
 	if _, err := os.Stat(dst.Path()); err == nil {
 		return nil
 	}
+	// A late turnEnd of a kept turn sits beyond the cut and still belongs in the copy; one of a
+	// turn the cut drops does not.
+	kept := map[string]bool{}
 	for i := 0; i <= cut && i < len(items); i++ {
+		if it := items[i]; it.Kind != itemKindTurnEnd && it.TurnID != nil {
+			kept[*it.TurnID] = true
+		}
+	}
+	for i := 0; i < len(items); i++ {
+		if it := items[i]; i > cut && !(it.Kind == itemKindTurnEnd && it.TurnID != nil && kept[*it.TurnID]) {
+			continue
+		}
 		m := meta[items[i].ItemID]
 		// One line per item, as in the source: Model is the mirror's badge model and FirstModel
 		// the first stamp (empty included) an answer's model reads. A second line would write a
