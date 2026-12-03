@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -404,6 +405,248 @@ func TestMemoAnswerSlimRoute(t *testing.T) {
 		}
 		if d := e.delivery(da.ID); d.AnswerClass != "" {
 			t.Fatalf("kept %q", d.AnswerClass)
+		}
+	})
+}
+
+// An Agent upgraded or rolled back between two pages of one read answers the second page's before in
+// the other boundary format (a turn count against a source index), so the second page may skip
+// turns: a read whose pages disagree on stepIndexed drops them and reads again from the tail in
+// the same read, once (the next read may come after the window has ended). Pages that agree are
+// read as before, on either route; a format that changes again decides nothing.
+func TestMemoAnswerRereadsWhenTheBoundaryFormatChanges(t *testing.T) {
+	cases := []struct {
+		name string
+		slim bool
+		// indexed is the stepIndexed of each read in turn; the last one repeats.
+		indexed []bool
+		reads   int
+		keep    string
+	}{
+		{"count, then index (upgrade)", true, []bool{false, true}, 4, "Done: read again"},
+		{"index, then count (rollback)", true, []bool{true, false}, 4, "Done: read again"},
+		{"count on both", true, []bool{false}, 2, "Done: the second page"},
+		{"index on both", true, []bool{true}, 2, "Done: the second page"},
+		{"count, then index on the plain route", false, []bool{false, true}, 4, "Done: read again"},
+		{"index on both on the plain route", false, []bool{true}, 2, "Done: the second page"},
+		{"a change in the read again", true, []bool{false, true, true, false}, 4, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+				agent.setSlim(c.slim)
+				agent.setTurnStart(now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano), false) // the run's turn, before the close
+				agent.setAnswer("q-a", func() (int, any) {
+					n := len(agent.answerCalls)
+					reply := map[string]any{"name": "q-a", "status": "idle", "alive": true}
+					if c.indexed[min(n, len(c.indexed))-1] {
+						reply["stepIndexed"] = true
+					}
+					if n%2 == 1 { // a tail
+						reply["firstLine"], reply["hasMore"], reply["messages"] = 300, true, []map[string]any{}
+						return http.StatusOK, reply
+					}
+					text := "Done: the second page"
+					if n > 2 {
+						text = "Done: read again"
+					}
+					reply["firstLine"], reply["hasMore"] = 0, false
+					reply["messages"] = []map[string]any{{"role": "assistant", "parts": []map[string]any{{"kind": "text", "text": text}}}}
+					return http.StatusOK, reply
+				})
+				e.settleNow(now)
+				calls := agent.answerCallsSoFar()
+				if len(calls) != c.reads {
+					t.Fatalf("reads %v, want %d", calls, c.reads)
+				}
+				if c.reads == 2 && agent.statusCallsSoFar() != 0 {
+					t.Fatal("a read with no read again asked for the status")
+				}
+				for i, q := range calls {
+					want := "tail=1"
+					if i%2 == 1 {
+						want = "before=300"
+					}
+					if !strings.Contains(q, want) {
+						t.Fatalf("read %d was %q, want %s", i+1, q, want)
+					}
+				}
+				if d := e.delivery(da.ID); d.AnswerHead != c.keep || (c.keep == "") != (d.AnswerClass == "") {
+					t.Fatalf("kept %q %q, want %q", d.AnswerHead, d.AnswerClass, c.keep)
+				}
+			})
+		})
+	}
+}
+
+// The read again after a format change gets the full set of pages (the answer on the last page it
+// may read is kept), keeps nothing when its tail has moved since the first tail, and a page in the
+// other format from a session working again ends the read as any working page does: reading again
+// could take the answer of a person's later turn for the run's.
+func TestMemoAnswerReadAgainBounds(t *testing.T) {
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		now := time.Now()
+		agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+		agent.setSlim(true)
+		agent.setTurnStart(now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano), false)
+		// Read 1 is a count tail, read 2 an index page; reads 3.. are the read again, its last
+		// page (read 2+memoAnswerSlimPages) the only one with an answer.
+		last := 2 + memoAnswerSlimPages
+		agent.setAnswer("q-a", func() (int, any) {
+			n := len(agent.answerCalls)
+			reply := map[string]any{"name": "q-a", "status": "idle", "alive": true, "stepIndexed": n > 1,
+				"firstLine": 100000 - n, "hasMore": true, "messages": []map[string]any{}}
+			if n == last {
+				reply["firstLine"], reply["hasMore"] = 0, false
+				reply["messages"] = []map[string]any{{"role": "assistant", "parts": []map[string]any{{"kind": "text", "text": "Done: far back"}}}}
+			}
+			return http.StatusOK, reply
+		})
+		e.settleNow(now)
+		calls := agent.answerCallsSoFar()
+		if len(calls) != last || !strings.Contains(calls[2], "tail=1") {
+			t.Fatalf("reads %v, want %d with the read again from the tail", calls, last)
+		}
+		if d := e.delivery(da.ID); d.AnswerHead != "Done: far back" {
+			t.Fatalf("kept %q %q, want the answer on the read again's last page", d.AnswerHead, d.AnswerClass)
+		}
+	})
+	// The read again's tail must end where the first tail ended: a person's turn that ended in
+	// between is not the run's.
+	for _, moved := range []bool{false, true} {
+		eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+			now := time.Now()
+			agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+			agent.setSlim(true)
+			agent.setTurnStart(now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano), false)
+			turn := func(role, ts, text string) map[string]any {
+				return map[string]any{"role": role, "ts": ts, "anchorId": "a-" + ts, "parts": []map[string]any{{"kind": "text", "text": text}}}
+			}
+			tail := []map[string]any{turn("user", "2026-12-03T00:00:10Z", "the task")}
+			agent.setAnswer("q-a", func() (int, any) {
+				n := len(agent.answerCalls)
+				reply := map[string]any{"name": "q-a", "status": "idle", "alive": true, "stepIndexed": n > 1, "firstLine": 300, "hasMore": true, "messages": tail}
+				switch {
+				case n == 3 && moved:
+					reply["messages"] = append(append([]map[string]any{}, tail...),
+						turn("user", "2026-12-03T00:05:00Z", "something else"), turn("assistant", "2026-12-03T00:05:30Z", "Done: a person's turn"))
+				case n%2 == 0:
+					reply["firstLine"], reply["hasMore"] = 0, false
+					reply["messages"] = []map[string]any{turn("assistant", "2026-12-03T00:00:05Z", "Done: the run")}
+				}
+				return http.StatusOK, reply
+			})
+			e.settleNow(now)
+			calls, d := agent.answerCallsSoFar(), e.delivery(da.ID)
+			if moved && (len(calls) != 3 || d.AnswerClass != "") {
+				t.Fatalf("reads %v, kept %q %q: want nothing kept from a tail that moved", calls, d.AnswerHead, d.AnswerClass)
+			}
+			if !moved && (len(calls) != 4 || d.AnswerHead != "Done: the run") {
+				t.Fatalf("reads %v, kept %q %q: want the run's answer from the read again", calls, d.AnswerHead, d.AnswerClass)
+			}
+		})
+	}
+	// A tail that looks the same (agy's turns carry no time or id) is not proof that no turn ran:
+	// read 3, the read again's tail, ends on "P" as the first tail did, and the answer before it
+	// is the run's or a person's later turn's alike. The read keeps it only once the session's
+	// latest turn start, read again, is not after the close.
+	// An Agent rolled back to one from before /status carried the start sends none there; the
+	// session list, read again, still does (listed: the q-a row it holds by then, "-" for none).
+	before := func(now time.Time) string { return now.Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano) }
+	after := func(now time.Time) string { return now.Add(time.Hour).UTC().Format(time.RFC3339Nano) }
+	none := func(time.Time) string { return "" }
+	// top lists the session at the tick's own list read too (with a start before the close); a
+	// session in neither list is an archived one, read with no turn start to check, as on main.
+	cases := []struct {
+		name          string
+		start, listed func(now time.Time) string
+		top           bool
+		down          bool
+		listDown      bool // the list read again fails
+		head, cls     string
+		lists         int // list reads past the tick's own
+	}{
+		{"no turn after the close", before, nil, false, false, false, "Done: before P", store.AnswerDone, 0},
+		{"a turn after the close", after, nil, false, false, false, "", store.AnswerUnknown, 0},
+		{"the status read fails", none, nil, false, true, false, "", "", 0},
+		{"no start sent, the list has none after the close", none, before, false, false, false, "Done: before P", store.AnswerDone, 1},
+		{"no start sent, the list has one after the close", none, after, false, false, false, "", store.AnswerUnknown, 1},
+		{"no start sent, the list row has none", none, none, false, false, false, "", "", 1},
+		{"no start sent, listed neither now nor at the top (archived)", none, nil, false, false, false, "Done: before P", store.AnswerDone, 1},
+		{"no start sent, the row left the list since the top", none, nil, true, false, false, "", "", 1},
+		{"no start sent, the list read again fails", none, nil, false, false, true, "", "", 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+				agent.setSlim(true)
+				agent.setTurnStart(c.start(now), c.down)
+				if c.top {
+					agent.addSession("q-a", map[string]any{"kind": "agy", "lastTurnStartAt": before(now)})
+				}
+				text := func(role, text string) map[string]any {
+					return map[string]any{"role": role, "parts": []map[string]any{{"kind": "text", "text": text}}}
+				}
+				var listsBefore int
+				agent.setAnswer("q-a", func() (int, any) {
+					n := len(agent.answerCalls)
+					reply := map[string]any{"name": "q-a", "status": "idle", "alive": true, "stepIndexed": n > 1, "firstLine": 0, "hasMore": false}
+					switch n {
+					case 1:
+						// The row lands after the tick's list read (the fake holds its lock here).
+						listsBefore = agent.sessionsCalls
+						agent.rows = slices.DeleteFunc(agent.rows, func(r map[string]any) bool { return r["name"] == "q-a" })
+						if c.listDown {
+							agent.sessionsFailNext = 1
+						}
+						if c.listed != nil {
+							agent.rows = append(agent.rows, map[string]any{"name": "q-a", "kind": "agy", "alive": true, "state": "idle", "lastTurnStartAt": c.listed(now)})
+						}
+						reply["firstLine"], reply["hasMore"], reply["messages"] = 300, true, []map[string]any{text("user", "P")}
+					case 2:
+						reply["messages"] = []map[string]any{text("assistant", "Done: the second page")}
+					default:
+						reply["messages"] = []map[string]any{text("assistant", "Done: before P"), text("user", "P")}
+					}
+					return http.StatusOK, reply
+				})
+				e.settleNow(now)
+				if calls := agent.answerCallsSoFar(); len(calls) != 3 || agent.statusCallsSoFar() != 1 {
+					t.Fatalf("reads %v, status read %d times: want three reads and one status read", calls, agent.statusCallsSoFar())
+				}
+				if d := e.delivery(da.ID); d.AnswerHead != c.head || d.AnswerClass != c.cls {
+					t.Fatalf("kept %q %q, want %q %q", d.AnswerHead, d.AnswerClass, c.head, c.cls)
+				}
+				if got := agent.sessionsCallsSoFar() - listsBefore; got < c.lists || (c.lists == 0 && got != 0) {
+					t.Fatalf("listed %d times after the first page, want %d", got, c.lists)
+				}
+			})
+		})
+	}
+	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+		now := time.Now()
+		agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+		agent.setSlim(true)
+		agent.setTurnStart(now.Add(-24*time.Hour).UTC().Format(time.RFC3339Nano), false)
+		agent.setAnswer("q-a", func() (int, any) {
+			n := len(agent.answerCalls)
+			reply := map[string]any{"name": "q-a", "status": "idle", "alive": true, "firstLine": 300, "hasMore": true, "messages": []map[string]any{}}
+			if n > 1 {
+				reply["status"], reply["stepIndexed"], reply["firstLine"], reply["hasMore"] = "working", true, 0, false
+				reply["messages"] = []map[string]any{{"role": "assistant", "parts": []map[string]any{{"kind": "text", "text": "Done: a person's turn"}}}}
+			}
+			return http.StatusOK, reply
+		})
+		e.settleNow(now)
+		if calls := agent.answerCallsSoFar(); len(calls) != 2 {
+			t.Fatalf("reads %v, want the read to end on the working page", calls)
+		}
+		if d := e.delivery(da.ID); d.AnswerClass != "" {
+			t.Fatalf("kept %q %q from a session working again", d.AnswerHead, d.AnswerClass)
 		}
 	})
 }

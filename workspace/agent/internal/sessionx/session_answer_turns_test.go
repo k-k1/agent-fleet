@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -336,6 +337,11 @@ func TestAnswerTurnsPagesBackOnTheGenericPath(t *testing.T) {
 	if fmt.Sprint(firsts) != "[80 30 0]" {
 		t.Fatalf("firstLine of the pages = %v, want [80 30 0]", firsts)
 	}
+	// A count boundary carries no stepIndexed key, as an Agent from before the index format sends
+	// none: the Control Plane compares the key's presence between the pages of one read.
+	if code, body := getAnswerTurns(t, "answer-turns-generic", "limit=50"); code != http.StatusOK || strings.Contains(string(body), "stepIndexed") {
+		t.Fatalf("status %d, a count page names stepIndexed: %.300s", code, body)
+	}
 }
 
 // A fork that has not written its own log answers with no turns, where /messages previews its
@@ -402,8 +408,8 @@ func TestAnswerTurnsPagesStepIndexedAcrossInsertedTurn(t *testing.T) {
 		return reply
 	}
 	tail := read("limit=50")
-	if !tail.HasMore || len(tail.Messages) != 50 || tail.FirstLine != 30 {
-		t.Fatalf("tail = %+v, want 50 turns from index 30", tail)
+	if !tail.HasMore || len(tail.Messages) != 50 || tail.FirstLine != 30 || !tail.StepIndexed {
+		t.Fatalf("tail = %+v, want 50 turns from index 30, marked as indexed", tail)
 	}
 	// A row lands inside the page already read and one below the next page's boundary.
 	turns = append(turns, text(31), text(7))
@@ -414,7 +420,7 @@ func TestAnswerTurnsPagesStepIndexedAcrossInsertedTurn(t *testing.T) {
 		got = append(got, m.Parts[0].Text)
 	}
 	want := []string{"m0", "m3", "m6", "m7", "m9", "m12", "m15", "m18", "m21", "m24", "m27"}
-	if older.HasMore || older.FirstLine != 0 || !slices.Equal(got, want) {
+	if older.HasMore || older.FirstLine != 0 || !older.StepIndexed || !slices.Equal(got, want) {
 		t.Fatalf("older = %v %+v, want %v ending at the start", got, older, want)
 	}
 }
@@ -453,5 +459,34 @@ func TestSlimPartsHeadIsTheOldestTextsFirstLine(t *testing.T) {
 	got := slimParts(parts)
 	if len(got) != 2 || got[0].Kind != "tool_use" || got[1].Kind != "text" || got[1].Text != "Partial: x" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// GET /status carries the latest turn start the session list carries, and none before a turn: the
+// Control Plane's answer read checks it again after reading a transcript again from the tail.
+func TestStatusCarriesTheLatestTurnStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "status-turn-start", Dir: t.TempDir(), Kind: session.KindMuse, Driver: session.DriverManaged}
+	session.WriteMeta(m)
+	read := func() map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/sessions/"+m.Name+"/status", nil)
+		req.SetPathValue("name", m.Name)
+		rec := httptest.NewRecorder()
+		HandleSessionStatus(rec, req)
+		var r map[string]any
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &r) != nil {
+			t.Fatalf("status %d body %.200s", rec.Code, rec.Body.String())
+		}
+		return r
+	}
+	if r := read(); r["lastTurnStartAt"] != nil {
+		t.Fatalf("a session with no turn has a start: %v", r["lastTurnStartAt"])
+	}
+	sid := session.UUID(m.Dir, m.Name)
+	status.Persist(sid, "working")
+	want := status.LastTurnStart(sid)
+	if r := read(); want == "" || r["lastTurnStartAt"] != want {
+		t.Fatalf("lastTurnStartAt = %v, want %q", r["lastTurnStartAt"], want)
 	}
 }

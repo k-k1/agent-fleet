@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -2060,12 +2061,16 @@ const (
 )
 
 // memoAnswerReply is the part of GET /sessions/{name}/messages the answer is read from.
+//
+// StepIndexed says firstLine is a source index (Turn.Idx) rather than a turn count; an Agent that
+// predates the index format sends neither the index nor the key.
 type memoAnswerReply struct {
-	Name      string            `json:"name"`
-	Messages  *[]memoafter.Turn `json:"messages"`
-	Status    string            `json:"status"`
-	FirstLine *int              `json:"firstLine"`
-	HasMore   bool              `json:"hasMore"`
+	Name        string            `json:"name"`
+	Messages    *[]memoafter.Turn `json:"messages"`
+	Status      string            `json:"status"`
+	FirstLine   *int              `json:"firstLine"`
+	HasMore     bool              `json:"hasMore"`
+	StepIndexed bool              `json:"stepIndexed"`
 }
 
 // collectAnswers reads the answers that are due: first those a pending message waits for, then
@@ -2563,16 +2568,16 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 		}
 	}
 	pin, pinned := memoAnswerPin(d)
-	if row != nil {
-		after := memoTurnAfterClose(row.LastTurnStartAt, d.ClosedAt)
+	turnAfter := func(start string) bool {
 		if pinned {
-			st, err := time.Parse(time.RFC3339Nano, row.LastTurnStartAt)
-			after = err == nil && !st.Before(pin)
+			st, err := time.Parse(time.RFC3339Nano, start)
+			return err == nil && !st.Before(pin)
 		}
-		if after {
-			r.keepAnswer(ctx, d, "", store.AnswerUnknown)
-			return
-		}
+		return memoTurnAfterClose(start, d.ClosedAt)
+	}
+	if row != nil && turnAfter(row.LastTurnStartAt) {
+		r.keepAnswer(ctx, d, "", store.AnswerUnknown)
+		return
 	}
 	before := ""
 	sawTurn := false
@@ -2580,6 +2585,50 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	// The slim route first; an Agent without it (a plain 404 with no error code) is read through
 	// /messages, as before.
 	slim := true
+	// The boundary format of the read's first page. An Agent upgraded or rolled back between two
+	// pages answers a before in the other format: a count read as an index skips the turns
+	// between the two on a sparse transcript, and the read could keep an older answer, or none,
+	// as the run's. Such a read drops what it has and starts again from the tail, once: the next
+	// read comes memoAnswerEvery later and can fall past the window, so giving up would leave the
+	// answer of a read close to the window's end unkept. A second change decides nothing. The
+	// read again keeps nothing unless its tail ends on the turn the first tail ended on, and the
+	// session's latest turn start, read again after it (GET /status), passes the check the list's
+	// row passed above: that check was made before the first tail, and a person's turn that ended
+	// in between would otherwise be read as the run. A kind whose turns all look alike (agy's
+	// carry no time or id) passes the first test and not the second. A status read with no start
+	// (an Agent that predates the key) is made again on the list, and a read again that finds no
+	// start keeps nothing, unless the session is listed neither then nor at the top: an archived
+	// session, whose read has no turn start to check at all.
+	var indexed *bool
+	restarted := false
+	var tailEnd *memoafter.Turn // the last turn of the read's first tail
+	keep := func(head, class string) {
+		if restarted {
+			start, ok := r.askTurnStart(ctx, v.res, d.CurrentSession())
+			if ok && start == "" {
+				// An Agent from before /status carried the start (a rollback in between): the
+				// session list has carried it longer, so it is read again from there.
+				var listed bool
+				start, listed, ok = r.listedTurnStart(ctx, v.res, d.CurrentSession())
+				if ok && !listed && row == nil {
+					// Not listed now nor at the top (an archived session): the read began with no
+					// turn start to check, and keeps the answer as it would have without the
+					// read again.
+					r.keepAnswer(ctx, d, head, class)
+					return
+				}
+			}
+			// No start is no proof here, unlike the list's empty one at the top: the run's own
+			// turn wrote one.
+			if !ok || start == "" {
+				return
+			}
+			if turnAfter(start) {
+				head, class = "", store.AnswerUnknown
+			}
+		}
+		r.keepAnswer(ctx, d, head, class)
+	}
 	pageSize, maxPages := memoAnswerSlimPage, memoAnswerSlimPages
 	limit := pageSize
 	for page := 0; page < maxPages; page++ {
@@ -2617,7 +2666,28 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 			return // a cut answer, or one about another session, decides nothing
 		}
 		if reply.Status != stateIdle && reply.Status != "stopped" {
-			return // working again: what it says mid-turn is not what the run ended with
+			// Working again: what it says mid-turn is not what the run ended with. Checked before
+			// the format, so a session working again ends the read rather than having it read again.
+			return
+		}
+		if indexed == nil {
+			indexed = &reply.StepIndexed
+			var end *memoafter.Turn
+			if n := len(*reply.Messages); n > 0 {
+				end = &(*reply.Messages)[n-1]
+			}
+			if restarted && !reflect.DeepEqual(end, tailEnd) {
+				return
+			}
+			tailEnd = end
+		} else if *indexed != reply.StepIndexed {
+			if restarted {
+				return
+			}
+			restarted = true
+			before, sawTurn, read, indexed = "", false, nil, nil
+			page = -1 // a full set of pages from the tail; the route falls back again if it must
+			continue
 		}
 		atStart := !reply.HasMore || reply.FirstLine == nil || *reply.FirstLine <= 0
 		text, found := memoafter.LastAnswer(*reply.Messages)
@@ -2626,14 +2696,13 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 			text, found = memoafter.PinnedAnswer(read, pin, atStart)
 		}
 		if found {
-			head, class := memoafter.ClassifyAnswer(text)
-			r.keepAnswer(ctx, d, head, class)
+			keep(memoafter.ClassifyAnswer(text))
 			return
 		}
 		sawTurn = sawTurn || len(*reply.Messages) > 0
 		if !reply.HasMore || reply.FirstLine == nil || *reply.FirstLine <= 0 {
 			if sawTurn {
-				r.keepAnswer(ctx, d, "", store.AnswerUnknown)
+				keep("", store.AnswerUnknown)
 			}
 			return
 		}
@@ -2705,6 +2774,51 @@ func (r *memoQueueRunner) askTranscript(ctx context.Context, res *resolved, rout
 		return 0, nil, false
 	}
 	return resp.StatusCode, body, true
+}
+
+// askTurnStart reads the latest turn start of a session off the Agent's GET /sessions/{name}/status,
+// "" when the Agent sends none (one that predates the key, or a session with no turn seen). ok is
+// false when no answer came.
+func (r *memoQueueRunner) askTurnStart(ctx context.Context, res *resolved, session string) (string, bool) {
+	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, res.rt.Endpoint()+"/sessions/"+url.PathEscape(session)+"/status", nil)
+	if err != nil {
+		return "", false
+	}
+	if res.rt.Token() != "" {
+		req.Header.Set("Authorization", "Bearer "+res.rt.Token())
+	}
+	resp, err := agentHTTPClient.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+	var st struct {
+		LastTurnStartAt string `json:"lastTurnStartAt"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&st) != nil {
+		return "", false
+	}
+	return st.LastTurnStartAt, true
+}
+
+// listedTurnStart is the latest turn start of a session as the Agent's session list gives it, for
+// an Agent whose /status carries none. listed is false when the list holds no row for the session
+// (an archived one is not listed); ok is false when the list did not answer.
+func (r *memoQueueRunner) listedTurnStart(ctx context.Context, res *resolved, session string) (start string, listed, ok bool) {
+	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
+	defer cancel()
+	env, err := r.mgr.agentSessionsEnv(cctx, res.rt)
+	if err != nil {
+		return "", false, false
+	}
+	for _, s := range env.Sessions {
+		if s.Name == session {
+			return s.LastTurnStartAt, true, true
+		}
+	}
+	return "", false, true
 }
 
 // keepAnswer records a read's answer, only while the delivery is still inside the window: an

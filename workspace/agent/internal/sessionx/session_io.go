@@ -1610,6 +1610,11 @@ func HandleSessionStatus(w http.ResponseWriter, r *http.Request) {
 		"name": name, "kind": meta.Kind, "alive": alive, "status": state,
 		"ready": sessionInputReady(meta, alive),
 	}
+	// The start of the latest turn, as GET /sessions lists it: the Control Plane's answer read
+	// checks it again for one session without listing them all.
+	if start := status.LastTurnStart(session.UUID(meta.Dir, name)); start != "" {
+		resp["lastTurnStartAt"] = start
+	}
 	// A pending AskUserQuestion / ExitPlanMode plan rides along (claude: the
 	// hook-captured payloads) so the operator can relay them to the user and act via
 	// /answer-question // /plan-respond without scraping the terminal.
