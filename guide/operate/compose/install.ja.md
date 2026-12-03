@@ -94,7 +94,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 
 ### ターミナルなしで実行する
 
-別のスクリプト（たとえば ec2-single のインストーラー）は、答えを変数で、または `AF_INSTALL_ANSWERS` で指す `AF_INSTALL_*=値` の行のファイルで渡せます（1 行ずつ読み、`source` はしません。設定済みの変数はファイルより優先されます）。答えを 1 つでも渡すと、ヘルパーは一切たずねません。答えはネットワークに触れる前に検査します。足りない答えや不正な答えがあると、何もダウンロードせずに終了コード 2 で止まります。空白・引用符・`$`・バックスラッシュを含む値は受け付けないので、そのような値は `.env` に手で書きます。管理者は全員、サインインの許可リストに含まれている必要があります（含まれないとサインインできません）。渡す `AF_MASTER_KEY` と `AF_COOKIE_SECRET` は 32 バイト以上です。ファイルは CRLF 改行でもかまいません。設定されている変数は、空であってもファイルより優先されます。`AF_SKIP_CONFIG=1` と macOS ではファイルを読みません。
+別のスクリプト（たとえば ec2-single のインストーラー）は、答えを変数で、または `AF_INSTALL_ANSWERS` で指す `AF_INSTALL_*=値` の行のファイルで渡せます（1 行ずつ読み、`source` はしません。設定済みの変数はファイルより優先されます）。答えを 1 つでも渡すと、ヘルパーは一切たずねません。答えはネットワークに触れる前に検査します。足りない答えや不正な答えがあると、何もダウンロードせずに終了コード 2 で止まります。空白・引用符・`$`・バックスラッシュを含む値は受け付けないので、そのような値は `.env` に手で書きます。管理者は全員、サインインの許可リストに含まれている必要があります（含まれないとサインインできません）。渡す `AF_MASTER_KEY` と `AF_COOKIE_SECRET` は 32 バイト以上（base64 なら 43 文字以上、16 進なら 64 桁以上）です。`AF_VERSION` を指定し、その展開先にすでに `.env` があるときは、答えを一切見ません。ファイルは CRLF 改行でもかまいません。設定されている変数は、空であってもファイルより優先されます。`AF_SKIP_CONFIG=1` と macOS ではファイルを読みません。
 
 | 変数 | 入るキー | 備考 |
 |---|---|---|
@@ -105,10 +105,10 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | `AF_INSTALL_ADMIN` | `SUPER_ADMIN_EMAILS` | 必須。カンマ区切り |
 | `AF_INSTALL_ALLOWED` | `AF_OAUTH_ALLOWED_EMAILS`、`_DOMAINS` | アドレス、またはドメイン（`example.com` か `@example.com`）。既定は管理者のアドレス |
 | `AF_INSTALL_PROVISION` | `AF_PROVISION` | `invite`（既定）か `auto` |
-| `AF_INSTALL_DATA_DIR` | `DATA_DIR` | 素直な絶対パス（`..`・`:`・空の要素は不可）。`/tmp` の下は不可 |
+| `AF_INSTALL_DATA_DIR` | `DATA_DIR` | 素直な絶対パス（`..`・`:`・空の要素は不可）。`/tmp` の下や、シンボリックリンクで `/tmp` に解決されるパスは不可 |
 | `AF_INSTALL_DOCKER_GID` | `DOCKER_GID` | 既定はホストの `docker` グループ。なければ `/var/run/docker.sock` のグループ |
 | `AF_INSTALL_MASTER_KEY`、`AF_INSTALL_COOKIE_SECRET` | `AF_MASTER_KEY`、`AF_COOKIE_SECRET` | 既定は生成。生成したマスターキーは標準エラーに 1 度だけ表示し、待たずに続行する。渡した値は表示しない |
-| `AF_INSTALL_UP` | | `1` なら `docker compose up -d` を実行し、`/healthz` を待つ（待つ秒数は `AF_INSTALL_HEALTH_TIMEOUT`、既定 120）。既定は `0`。`AF_INSTALL_IDP=none`（まだサインインできない）、`DATA_DIR` を作れなかったとき、`.env` がすでにあるときは実行しません。起動や待機に失敗すると終了コード 1 です |
+| `AF_INSTALL_UP` | | `1` なら `docker compose up -d` を実行し、`/healthz` を待つ（待つ秒数は `AF_INSTALL_HEALTH_TIMEOUT`、1〜3600、既定 120）。既定は `0`。`AF_INSTALL_IDP=none`（まだサインインできない）、`DATA_DIR` を作れなかったとき、`.env` がすでにあるときは実行しません。起動や待機に失敗すると終了コード 1 です |
 
 `AF_VERSION`・`AF_DEST`・`AF_SKIP_PULL=1`・`AF_SKIP_CONFIG=1`（取得だけ行い、`.env` を書かない）はこれまでどおりです。答えもターミナルもないときは、従来どおり取得だけを行い、手作業の手順を表示します。
 

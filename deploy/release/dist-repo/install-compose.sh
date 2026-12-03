@@ -171,8 +171,10 @@ valid_allowed() { # addresses and/or domains (example.com, @example.com)
 }
 # admin_allowed <admins> <allowed>: every administrator is let in by an address or domain
 # of the allow list. Without it the first administrator cannot sign in on a new install.
+lc() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 admin_allowed() {
-  local a rest="$1" allowed=",$2," dom
+  local a rest allowed dom
+  rest="$(lc "$1")"; allowed=",$(lc "$2"),"
   while [ -n "$rest" ]; do
     a="${rest%%,*}"
     case "$rest" in *,*) rest="${rest#*,}" ;; *) rest="" ;; esac
@@ -183,12 +185,20 @@ admin_allowed() {
     esac
   done
 }
-valid_secs() { case "$1" in ""|*[!0-9]*) VMSG="must be a number of seconds"; return 1 ;; esac; }
-# Approximates the Control Plane's refusal of a weak AF_MASTER_KEY (AUTH=oauth): fewer
-# than 43 characters (32 bytes in base64) or fewer than 8 distinct characters.
+valid_secs() { # 1..3600, read as decimal (a leading 0 is not octal)
+  case "$1" in ""|*[!0-9]*) VMSG="must be a number of seconds (1-3600)"; return 1 ;; esac
+  if [ "${#1}" -gt 4 ] || [ $((10#$1)) -lt 1 ] || [ $((10#$1)) -gt 3600 ]; then
+    VMSG="must be a number of seconds (1-3600)"; return 1
+  fi
+}
+# Approximates the Control Plane's refusal of a weak AF_MASTER_KEY (AUTH=oauth): under 32
+# bytes (43 base64 characters, 64 hex digits) or fewer than 8 distinct characters.
 valid_secret_key() {
+  local need=43
   safe_value "$1" || return 1
-  [ "${#1}" -ge 43 ] || { VMSG="must be at least 32 bytes (43+ characters of base64: head -c 32 /dev/urandom | base64)"; return 1; }
+  # An even-length hex string is decoded as hex by the CP: 32 bytes need 64 characters.
+  case "$1" in *[!0-9A-Fa-f]*) ;; *) [ $(( ${#1} % 2 )) -ne 0 ] || need=64 ;; esac
+  [ "${#1}" -ge "$need" ] || { VMSG="must be at least 32 bytes (43+ base64 characters or 64+ hex digits: head -c 32 /dev/urandom | base64)"; return 1; }
   [ "$(printf '%s' "$1" | fold -w1 | sort -u | wc -l)" -ge 8 ] || { VMSG="is a repeated pattern"; return 1; }
 }
 valid_idp() { case "$1" in google|oidc|none) ;; *) VMSG="choose google, oidc or none"; return 1 ;; esac; }
@@ -202,12 +212,19 @@ valid_provision() { case "$1" in invite|auto) ;; *) VMSG="choose invite or auto"
 valid_gid() { case "$1" in ""|*[!0-9]*) VMSG="must be a number"; return 1 ;; esac; }
 valid_flag() { case "$1" in 0|1) ;; *) VMSG="must be 0 or 1"; return 1 ;; esac; }
 valid_data_dir() {
+  local real
   safe_value "$1" || return 1
   case "$1" in
     *..*|*:*|*//*|*/./*|*/.) VMSG="must be a plain absolute path (no .., ':' or empty components)"; return 1 ;;
     /tmp|/tmp/*) VMSG="must not be under /tmp (it is wiped on reboot)"; return 1 ;;
+    /) VMSG="must not be the root directory"; return 1 ;;
     /*) ;;
     *) VMSG="must be an absolute path"; return 1 ;;
+  esac
+  # a symlink on the way must not lead into /tmp or the root either
+  real="$(readlink -f -- "$1" 2>/dev/null)" || real=""
+  case "$real" in
+    /|/tmp|/tmp/*) VMSG="resolves to $real, which is not a place for data"; return 1 ;;
   esac
 }
 
@@ -346,18 +363,19 @@ make_data_dir() {
 
 probe() { # probe <url>: print the body, quietly; a failed or timed-out request fails
   if command -v curl >/dev/null 2>&1; then curl -fsS -m 3 "$1" 2>/dev/null
-  else wget -qO- -T 3 "$1" 2>/dev/null; fi
+  else wget -qO- -T 3 -t 1 "$1" 2>/dev/null; fi
 }
 
 # Write $TARGET/.env from the answers. Never overwrites: the final write is O_EXCL.
 write_env() {
-  local f="$TARGET/.env.new.$$" idp id uid_key dom allowed allowed_dom="" allowed_mail="" e rest
+  local f idp id uid_key dom allowed allowed_dom="" allowed_mail="" e rest
   local provision gid data
   # Built beside its destination (same filesystem, mode 600 from the first byte), then
   # published with a hard link: it fails when .env exists and never leaves a half-written
   # .env behind, whatever interrupts the build.
-  ENV_NEW="$f"
-  trap 'rm -rf "$TMP" "$ENV_NEW"' EXIT
+  ENV_DIR="$(mktemp -d "$TARGET/.env.XXXXXX")" || die "cannot create a work directory in $TARGET"
+  trap 'rm -rf "$TMP" "${ENV_DIR:-}"' EXIT
+  f="$ENV_DIR/env"
   umask 077 # every file below holds secrets: set_kv's rewrites stay mode 600 too
   cp "$TARGET/.env.example" "$f"
   MASTER_GENERATED=0
@@ -406,7 +424,7 @@ write_env() {
   set_kv "$f" AF_PROVISION "$provision"
   ln "$f" "$TARGET/.env" 2>/dev/null \
     || die "could not create $TARGET/.env (it appeared while the installer ran, or the directory is read-only) — nothing was overwritten"
-  rm -f "$f"
+  rm -rf "$ENV_DIR"
   DATA_DIR_VALUE="$data"
 }
 
@@ -432,7 +450,7 @@ start_stack() {
   ( cd "$TARGET" && docker compose up -d < /dev/null ) || { say "ERROR: docker compose up failed"; return 1; }
   addr="$(sed -n 's/^CP_ADDR=//p' "$TARGET/.env" | head -1)"
   url="${AF_HEALTH_URL:-http://${addr:-127.0.0.1:8099}/healthz}"
-  timeout="${AF_INSTALL_HEALTH_TIMEOUT:-120}"
+  timeout="$(ans HEALTH_TIMEOUT)"; timeout=$((10#${timeout:-120}))
   say "==> waiting for $url (up to ${timeout}s)"
   end=$((SECONDS + timeout))
   while [ "$SECONDS" -lt "$end" ]; do
@@ -450,6 +468,8 @@ CONFIG=skip
 INTERACTIVE=0
 if [ "${AF_SKIP_CONFIG:-}" = 1 ]; then
   :
+elif [ -n "$VER" ] && [ -e "$DEST/agent-fleet-$VER/.env" ]; then
+  CONFIG=keep # a pinned version names its directory now: an existing .env needs no answers
 elif [ "$OS" = Darwin ]; then
   : # the Mac setup has its own values (overlay, DOCKER_GID, DATA_DIR): macos.md
 else

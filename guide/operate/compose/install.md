@@ -94,7 +94,7 @@ What it asks, and which `.env` key the answer fills:
 
 ### Without a terminal
 
-Another script (the ec2-single installer, for one) can give the answers as variables, or as a file of `AF_INSTALL_*=value` lines named by `AF_INSTALL_ANSWERS` (read line by line, never sourced; a variable that is set wins over the file). Once any answer is given the helper never prompts. The answers are checked before the helper touches the network: a missing or invalid one exits 2 and nothing is downloaded. Values with a space, a quote, `$` or a backslash are refused (put such a value in `.env` by hand), every administrator must be covered by the sign-in list (or they could not sign in), and `AF_MASTER_KEY` / `AF_COOKIE_SECRET` you supply must be at least 32 bytes. The file may use CRLF line endings; a variable that is set, even empty, wins over the file. `AF_SKIP_CONFIG=1` and macOS never read it.
+Another script (the ec2-single installer, for one) can give the answers as variables, or as a file of `AF_INSTALL_*=value` lines named by `AF_INSTALL_ANSWERS` (read line by line, never sourced; a variable that is set wins over the file). Once any answer is given the helper never prompts. The answers are checked before the helper touches the network: a missing or invalid one exits 2 and nothing is downloaded. Values with a space, a quote, `$` or a backslash are refused (put such a value in `.env` by hand), every administrator must be covered by the sign-in list (or they could not sign in), and `AF_MASTER_KEY` / `AF_COOKIE_SECRET` you supply must be at least 32 bytes (43+ base64 characters or 64+ hex digits). A pinned `AF_VERSION` whose directory already holds a `.env` skips the answers altogether. The file may use CRLF line endings; a variable that is set, even empty, wins over the file. `AF_SKIP_CONFIG=1` and macOS never read it.
 
 | Variable | Fills | Notes |
 |---|---|---|
@@ -105,10 +105,10 @@ Another script (the ec2-single installer, for one) can give the answers as varia
 | `AF_INSTALL_ADMIN` | `SUPER_ADMIN_EMAILS` | Required. Comma-separated |
 | `AF_INSTALL_ALLOWED` | `AF_OAUTH_ALLOWED_EMAILS`, `_DOMAINS` | Addresses, or domains as `example.com` or `@example.com`. Default: the administrator addresses |
 | `AF_INSTALL_PROVISION` | `AF_PROVISION` | `invite` (default) or `auto` |
-| `AF_INSTALL_DATA_DIR` | `DATA_DIR` | A plain absolute path (no `..`, `:` or empty components), not under `/tmp` |
+| `AF_INSTALL_DATA_DIR` | `DATA_DIR` | A plain absolute path (no `..`, `:` or empty components), not under `/tmp` and not resolving into it through a symlink |
 | `AF_INSTALL_DOCKER_GID` | `DOCKER_GID` | Default: the host's `docker` group, else the group of `/var/run/docker.sock` |
 | `AF_INSTALL_MASTER_KEY`, `AF_INSTALL_COOKIE_SECRET` | `AF_MASTER_KEY`, `AF_COOKIE_SECRET` | Default: generated. A generated master key is printed once, to stderr, and the run goes on without waiting; one you supply is not printed |
-| `AF_INSTALL_UP` | | `1` runs `docker compose up -d` and waits for `/healthz` (`AF_INSTALL_HEALTH_TIMEOUT` seconds, default 120). Default `0`. Not honoured with `AF_INSTALL_IDP=none` (there is no way to sign in yet), when `DATA_DIR` could not be created, or when a `.env` already exists. A failed start or wait exits 1 |
+| `AF_INSTALL_UP` | | `1` runs `docker compose up -d` and waits for `/healthz` (`AF_INSTALL_HEALTH_TIMEOUT` seconds, 1–3600, default 120). Default `0`. Not honoured with `AF_INSTALL_IDP=none` (there is no way to sign in yet), when `DATA_DIR` could not be created, or when a `.env` already exists. A failed start or wait exits 1 |
 
 `AF_VERSION`, `AF_DEST`, `AF_SKIP_PULL=1` and `AF_SKIP_CONFIG=1` (fetch only, write no `.env`) work as before. With no answer and no terminal the helper only fetches, as it always did, and prints the manual steps.
 

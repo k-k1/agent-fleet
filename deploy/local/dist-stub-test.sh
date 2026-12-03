@@ -527,7 +527,9 @@ E17="$D17/agent-fleet-$V/.env"
 [ "$(envval "$E17" PUBLIC_BASE_URL)" = https://af.example.org ] || fail "PUBLIC_BASE_URL"
 [ "$(envval "$E17" GOOGLE_OAUTH_CLIENT_ID)" = gid ] || fail "Google client ID"
 [ "$(envval "$E17" GOOGLE_OAUTH_CLIENT_SECRET)" = 'g&s/e=c' ] || fail "Google secret (& / = survive)"
-ls "$D17/agent-fleet-$V"/.env.new.* > /dev/null 2>&1 && fail "a temporary .env was left behind"
+for f in "$D17/agent-fleet-$V"/.env.*; do
+  case "$f" in */.env.example) ;; *) [ ! -e "$f" ] || fail "a temporary .env file or directory was left behind: $f" ;; esac
+done
 [ "$(envval "$E17" SUPER_ADMIN_EMAILS)" = root@example.org ] || fail "SUPER_ADMIN_EMAILS"
 [ "$(envval "$E17" AF_OAUTH_ALLOWED_EMAILS)" = root@example.org ] || fail "allowed defaults to the administrator"
 [ -z "$(envval "$E17" AF_OAUTH_ALLOWED_DOMAINS)" ] || fail "the template's example.com domain was left allowed"
@@ -622,7 +624,9 @@ refused() { # refused <message-fragment> <extra VAR=value ...>
 }
 : > "$WORK/net.log"
 refused "at least 32 bytes" AF_INSTALL_MASTER_KEY=tooshort
-refused "repeated pattern" AF_INSTALL_COOKIE_SECRET=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+# 44 hex digits are 22 bytes to the Control Plane (built at run time: no credential-shaped literal)
+refused "at least 32 bytes" AF_INSTALL_MASTER_KEY="$(printf '%s' 01234567 89abcdef 01234567 89abcdef 01234567 89ab)"
+refused "repeated pattern" AF_INSTALL_COOKIE_SECRET=gggggggggggggggggggggggggggggggggggggggggggggggggggg
 # shellcheck disable=SC2016 # a literal $ is the point
 refused "is not an email address" 'AF_INSTALL_ADMIN=admin$UNSET@example.org'
 refused "not covered" AF_INSTALL_ALLOWED=partner.example.net
@@ -630,11 +634,20 @@ refused "not a domain" AF_INSTALL_ALLOWED=@a@example.org
 refused "plain absolute path" AF_INSTALL_DATA_DIR=/var/../tmp/af
 refused "plain absolute path" AF_INSTALL_DATA_DIR=/srv/af:data
 refused "number of seconds" AF_INSTALL_HEALTH_TIMEOUT=soon
+refused "number of seconds" AF_INSTALL_HEALTH_TIMEOUT=0
+refused "number of seconds" AF_INSTALL_HEALTH_TIMEOUT=99999
+refused "root directory" AF_INSTALL_DATA_DIR=/
+mkdir -p "$DATA_BASE/links"; ln -sfn /tmp "$DATA_BASE/links/t"
+refused "not a place for data" AF_INSTALL_DATA_DIR="$DATA_BASE/links/t/af-data"
 [ ! -s "$WORK/net.log" ] || { cat "$WORK/net.log"; fail "the network was touched before the answers were validated"; }
 # no version given and an answer missing: still no network
 rc=0
 NET_LOG="$WORK/net.log" run_compose "$WORK/dest20b" PATH="$NETBIN:$CBIN:$PATH" AF_VERSION= AF_DIST_URL_BASE= AF_INSTALL_DOMAIN=af.example.org || rc=$?
 [ "$rc" = 2 ] && [ ! -s "$WORK/net.log" ] || fail "a missing answer was reported only after going to the network"
+# addresses compare the way the Control Plane does: case-insensitively; and 08 is eight, not octal
+run_compose "$WORK/dest20f" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none AF_INSTALL_ADMIN=A@EXAMPLE.ORG \
+  AF_INSTALL_ALLOWED=@example.org AF_INSTALL_DATA_DIR="$DATA_BASE/data20f" AF_INSTALL_HEALTH_TIMEOUT=08 \
+  || { cat "$WORK/c.err"; fail "a mixed-case administrator was refused"; }
 # an unreadable answers file does not stop a fetch-only run
 run_compose "$WORK/dest20c" AF_SKIP_CONFIG=1 AF_INSTALL_ANSWERS=/nonexistent || { cat "$WORK/c.err"; fail "AF_SKIP_CONFIG=1 still read the answers file"; }
 echo "ok"
@@ -697,6 +710,9 @@ mkdir -p "$WORK/dest23/agent-fleet-$V"; cp -R "$CB2/." "$WORK/dest23/agent-fleet
 echo "KEEP=me" > "$WORK/dest23/agent-fleet-$V/.env"
 run_compose "$WORK/dest23" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none AF_INSTALL_ADMIN=a@example.org
 [ "$(cat "$WORK/dest23/agent-fleet-$V/.env")" = "KEEP=me" ] || fail "a pre-existing .env was replaced"
+# with the version pinned, an existing .env is found before any answer is looked at
+run_compose "$WORK/dest23" AF_INSTALL_UP=1 || { cat "$WORK/c.err"; fail "an incomplete answer set stopped a run that keeps .env"; }
+[ "$(cat "$WORK/dest23/agent-fleet-$V/.env")" = "KEEP=me" ] || fail ".env changed on the incomplete re-run"
 echo "ok"
 
 echo "== dist stub test OK =="
