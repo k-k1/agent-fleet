@@ -202,6 +202,33 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 				t.Fatal("a row a report named stays reported")
 			}
 
+			// The marks of a hand-back the Agent took whole, as a pull folds them with the cursor: one
+			// date partial and more definitions than one batch, each named once.
+			var lostRows []MCPCallCount
+			for i := 0; i < 2*mcpCallFoldBatch+5; i++ {
+				lostRows = append(lostRows, MCPCallCount{Day: "2027-01-06", ServerID: fmt.Sprintf("x%03d", i), Sent: 1})
+			}
+			if err := st.FoldMCPCalls(ctx, mem.ID, tn.ID, []MCPCallDay{{Day: "2027-01-06", Closed: true}}, lostRows, "", "", "", ""); err != nil {
+				t.Fatal(err)
+			}
+			for i := range lostRows {
+				lostRows[i].Partial = true
+			}
+			curSince, curRun, err := st.MCPCallCursor(ctx, mem.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.FoldMCPCalls(ctx, mem.ID, tn.ID, []MCPCallDay{{Day: "2027-01-06", Partial: true}}, lostRows, curSince, curRun, "2027-01-07", "r9"); err != nil {
+				t.Fatalf("the marks of a date lost whole: %v", err)
+			}
+			if since, run, _ := st.MCPCallCursor(ctx, mem.ID); since != "2027-01-07" || run != "r9" {
+				t.Fatalf("the cursor moves with the marks: %q %q", since, run)
+			}
+			if days, rows, _ := st.ListMCPCalls(ctx, tn.ID, mem.ID, "2027-01-06", "2027-01-06"); len(days) != 1 || !days[0].Partial || !days[0].Closed ||
+				len(rows) != len(lostRows) || !rows[0].Partial {
+				t.Fatalf("the date reads partial with every row: %+v %d", days, len(rows))
+			}
+
 			// Many definitions at once, as a pull of a large tenant sends them.
 			var many []MCPServerRow
 			var adoptMany []MCPAdoption

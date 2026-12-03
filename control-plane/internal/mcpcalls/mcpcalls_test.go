@@ -604,3 +604,71 @@ func TestPullDoesNotCompareAnOwedDateBeforeTheRead(t *testing.T) {
 		}
 	}
 }
+
+// A date lost whole and split across bodies is answered whole by each: the pull folds it once,
+// as one statement may name a key only once (Postgres refuses the second update).
+func TestPullFoldsADateSplitAcrossBodiesOnce(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	var stored []store.MCPCallCount
+	defs := []store.MCPServerRow{}
+	for i := 0; i < collectedDefsMax+20; i++ {
+		id := fmt.Sprintf("d%03d", i)
+		stored = append(stored, store.MCPCallCount{Day: today, ServerID: id, Sent: 1})
+		defs = append(defs, store.MCPServerRow{ID: id})
+	}
+	var puts int
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			var c Collected
+			_ = json.NewDecoder(r.Body).Decode(&c)
+			puts++
+			taken := []CollectedTaken{}
+			for _, d := range c.Days {
+				tk := CollectedTaken{Date: d.Date, All: true}
+				for _, def := range d.Defs {
+					tk.IDs = append(tk.IDs, def.ID)
+				}
+				taken = append(taken, tk)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"taken": taken})
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"run":"r1","open":"%s","cursor":"%s","days":[{"date":"%s","defs":[]}]}`, today, today, today)
+	}))
+	defer agent.Close()
+	st := &defsStore{pullStore: pullStore{since: today, run: "r1", stored: stored}, defs: defs}
+	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if puts < 2 {
+		t.Fatalf("%d bodies", puts)
+	}
+	// The last fold is the one that moves the cursor and carries the marks.
+	if len(st.lastDays) != 1 || !st.lastDays[0].Partial || len(st.lastCounts) != len(stored) {
+		t.Fatalf("the marks: %d days %+v, %d counts", len(st.lastDays), st.lastDays, len(st.lastCounts))
+	}
+	seen := map[string]bool{}
+	for _, c := range st.lastCounts {
+		if seen[c.ServerID] {
+			t.Fatalf("%s named twice", c.ServerID)
+		}
+		seen[c.ServerID] = true
+	}
+}
+
+// defsStore is a pullStore with the tenant's definitions given, that keeps the last fold's rows.
+type defsStore struct {
+	pullStore
+	defs       []store.MCPServerRow
+	lastDays   []store.MCPCallDay
+	lastCounts []store.MCPCallCount
+}
+
+func (s *defsStore) ListMCPServers(context.Context, string) ([]store.MCPServerRow, error) {
+	return s.defs, nil
+}
+
+func (s *defsStore) FoldMCPCalls(ctx context.Context, m, tn string, days []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error {
+	s.lastDays, s.lastCounts = days, counts
+	return s.pullStore.FoldMCPCalls(ctx, m, tn, days, counts, fromSince, fromRun, since, run)
+}

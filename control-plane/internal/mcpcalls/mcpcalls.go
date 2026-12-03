@@ -487,16 +487,18 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	// compared and sent again rather than never. What the Agent says it took is marked partial
 	// here too, in the fold that moves the cursor: a date the Agent drops from its window before
 	// its next report would otherwise never tell the CP.
-	var markDays []store.MCPCallDay
-	var marks []store.MCPCallCount
-	for _, c := range splitCollected(collectedAbove(rep, from, before)) {
-		taken, err := a.SendCollected(ctx, c)
+	// The answers of every body are joined before the marks are made: a date split across bodies
+	// is lost whole in each answer, and one fold may name a date once.
+	hand := collectedAbove(rep, from, before)
+	var taken []CollectedTaken
+	for _, c := range splitCollected(hand) {
+		t, err := a.SendCollected(ctx, c)
 		if err != nil {
 			return fmt.Errorf("agent /workspace/mcp-calls/collected: %w", err)
 		}
-		d, n := takenMarks(c, taken)
-		markDays, marks = append(markDays, d...), append(marks, n...)
+		taken = append(taken, t...)
 	}
+	markDays, marks := takenMarks(hand, taken)
 	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, markDays, marks, since, run, rep.Cursor, rep.Run); err != nil {
 		return err
 	}
@@ -735,23 +737,28 @@ func (r *Response) WithAdoption(adopted []store.MCPAdoption) {
 
 // ForMember trims the view to what a member may see of their own counts: a row no report named
 // is the CP's coverage of the tenant's definitions, which may name one never distributed to the
-// member, so it is left out and its date reads partial instead. The servers are those the
-// remaining counts name. Adoption is the administrator's.
+// member, so it is left out. The rows left keep their own coverage: a date reads partial for the
+// hidden rows only when none is left to carry it, since the Console reads a partial date as
+// partial for every definition. The servers are those the remaining counts name. Adoption is the
+// administrator's.
 func (r *Response) ForMember() {
 	for mi := range r.Members {
 		m := &r.Members[mi]
 		m.Adopted = nil
 		for di := range m.Days {
 			d := &m.Days[di]
-			kept := d.Counts[:0]
+			kept, hidden := d.Counts[:0], false
 			for _, c := range d.Counts {
 				if c.Coverage {
-					d.Partial = true
+					hidden = true
 					continue
 				}
 				kept = append(kept, c)
 			}
 			d.Counts = kept
+			if hidden && len(kept) == 0 {
+				d.Partial = true
+			}
 		}
 	}
 	r.OnlyCounted()

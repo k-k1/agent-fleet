@@ -452,25 +452,31 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := st.FoldMCPCalls(ctx, wmem.ID, tn.ID, []store.MCPCallDay{{Day: day, Closed: true}},
-		[]store.MCPCallCount{{Day: day, ServerID: "draft", Partial: true, Coverage: true}, {Day: day, ServerID: "wiki", Partial: true}}, "", "", day, "r"); err != nil {
+	early := time.Now().UTC().AddDate(0, 0, -2).Format(usageDayFmt)
+	if err := st.FoldMCPCalls(ctx, wmem.ID, tn.ID, []store.MCPCallDay{{Day: day, Closed: true}, {Day: early, Closed: true}},
+		[]store.MCPCallCount{{Day: day, ServerID: "draft", Partial: true, Coverage: true}, {Day: day, ServerID: "wiki", Partial: true},
+			{Day: early, ServerID: "draft", Partial: true, Coverage: true}}, "", "", day, "r"); err != nil {
 		t.Fatal(err)
 	}
 	code, body = mine(store.MembershipView{MembershipID: wmem.ID, TenantID: tn.ID, TenantSlug: "sales"}, "")
-	if code != 200 || len(body.Members) != 1 || body.Members[0].MembershipID != wmem.ID || len(body.Members[0].Days) != 2 ||
+	if code != 200 || len(body.Members) != 1 || body.Members[0].MembershipID != wmem.ID || len(body.Members[0].Days) != 3 ||
 		len(body.Servers) != 2 || body.Servers[0].ID != "gmail" || body.Servers[1].ID != "wiki" || body.Members[0].Adopted != nil {
 		t.Fatalf("own view: one member, the definitions they have counts for, no adoption: %d %+v", code, body)
 	}
 	for _, d := range body.Members[0].Days {
-		wiki := false
+		wiki, gmail := false, false
 		for _, c := range d.Counts {
 			if c.ServerID == "draft" {
 				t.Fatalf("a definition never distributed shows on the member's own view: %+v", d)
 			}
 			wiki = wiki || (c.ServerID == "wiki" && c.Partial && c.Sent == 0)
+			gmail = gmail || (c.ServerID == "gmail" && !c.Partial && c.Sent == 7)
 		}
-		if d.Day == day && (!d.Partial || !wiki) {
-			t.Fatalf("the date reads partial, and the reported zero row of a disabled definition stays: %+v", d)
+		if d.Day == day && (d.Partial || !wiki || !gmail) {
+			t.Fatalf("a hidden row leaves the others as they are (gmail complete), and the reported zero row of a disabled definition stays: %+v", d)
+		}
+		if d.Day == early && (!d.Partial || len(d.Counts) != 0) {
+			t.Fatalf("a date with only hidden rows reads partial: %+v", d)
 		}
 	}
 	_, body = get("sales", "boss@acme.co.jp", "")
