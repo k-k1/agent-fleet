@@ -27,17 +27,17 @@ cat > "$WORK/bin/docker" <<'FAKE'
 echo "$*" >> "$STUB_DOCKER_LOG"   # every call, before any validation
 [ "$1" = compose ] || { echo "UNKNOWN: $*" >> "$STUB_LOG"; exit 99; }
 shift
-# Only detection (config, ps) takes the wildcard; stop/start must name services without it.
+# Only the service listing (config) takes the wildcard; stop/start/ps name services without it.
 if [ "$1 $2" = "--profile *" ]; then
   shift 2
-  case "$1" in config|ps) ;; *) echo "UNKNOWN (wildcard on $1)" >> "$STUB_LOG"; exit 99 ;; esac
+  case "$1" in config) ;; *) echo "UNKNOWN (wildcard on $1)" >> "$STUB_LOG"; exit 99 ;; esac
 else
-  case "$1" in stop|start) ;; *) echo "UNKNOWN (no --profile '*' on $1)" >> "$STUB_LOG"; exit 99 ;; esac
+  case "$1" in stop|start|ps) ;; *) echo "UNKNOWN (no --profile '*' on $1)" >> "$STUB_LOG"; exit 99 ;; esac
 fi
 echo "docker compose $*" >> "$STUB_LOG"
 check() { for s in "$@"; do grep -qxF "$s" <<<"$STUB_SERVICES" || { echo "no such service: $s" >&2; return 1; }; done; }
 case "$1" in
-  config) [ "$2" = --services ] || exit 99; printf '%s\n' $STUB_SERVICES ;;
+  config) [ "$*" = "config --no-consistency --services" ] || exit 99; printf '%s\n' $STUB_SERVICES ;;
   stop)   shift; check "$@" || exit 1
           [ -z "${STUB_STOP_FAILS:-}" ] || exit 1
           if [ -n "${STUB_STOP_RESTARTING:-}" ]; then sed -i 's/^cp .*/cp restarting/' "$STUB_STATE"; exit 0; fi
@@ -46,13 +46,13 @@ case "$1" in
   start)  shift; check "$@" || exit 1
           [ -z "${STUB_START_FAILS:-}" ] || exit 1
           for s in "$@"; do sed -i "/^$s /d" "$STUB_STATE"; echo "$s running" >> "$STUB_STATE"; done ;;
-  ps)     shift; want=" "; svcs=0
+  ps)     shift; want=" "; svcs=0; only=""
           while [ $# -gt 0 ]; do case "$1" in
-            --status) want="$want$2 "; shift ;; --services) svcs=1 ;; *) exit 99 ;; esac; shift; done
-          [ "$svcs" = 1 ] || exit 99
+            --status) want="$want$2 "; shift ;; --services) svcs=1 ;; cp) only=cp ;; *) exit 99 ;; esac; shift; done
+          [ "$svcs" = 1 ] && [ "${only:-}" = cp ] || exit 99
           [ -z "${STUB_PS_FAILS:-}" ] || exit 1
           # Like compose: only the requested statuses are listed.
-          while read -r svc st; do case "$want" in *" $st "*) echo "$svc" ;; esac; done < "$STUB_STATE" ;;
+          while read -r svc st; do [ "$svc" = "$only" ] || continue; case "$want" in *" $st "*) echo "$svc" ;; esac; done < "$STUB_STATE" ;;
   *)      echo "UNKNOWN: $*" >> "$STUB_LOG"; exit 99 ;;
 esac
 FAKE

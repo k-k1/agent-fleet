@@ -52,7 +52,7 @@ DC=(docker compose --profile '*')
 STOP_SVCS=()
 pick_services() {
   local defined svc
-  defined="$("${DC[@]}" config --services)" || return 1
+  defined="$(docker compose --profile '*' config --no-consistency --services)" || return 1
   for svc in cp caddy; do
     if grep -qx "$svc" <<<"$defined"; then STOP_SVCS+=("$svc"); fi
   done
@@ -64,7 +64,7 @@ pick_services() {
 stop_stack() {
   docker compose stop "${STOP_SVCS[@]}" >/dev/null || return 1
   local live
-  live="$("${DC[@]}" ps --status running --status restarting --services)" || return 1
+  live="$(docker compose ps --status running --status restarting --services cp)" || return 1
   if grep -qx cp <<<"$live"; then echo "ERROR: cp is still running after stop" >&2; return 1; fi
 }
 # A restart that failed leaves the Control Plane down: say so and fail, never exit 0 on it.
