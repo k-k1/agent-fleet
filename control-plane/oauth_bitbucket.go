@@ -440,6 +440,9 @@ func exchangeErrorFields(body []byte) (code, desc string, tokens, others []strin
 			code = v
 		case strings.EqualFold(k, "error_description"):
 			desc = v
+		case errorCodeMember(k, v):
+			// A diagnostic repeating the code (error_key: "invalid_grant") masks nothing:
+			// counted as a credential, its value would blank the code this line is for.
 		case credentialKey(k):
 			tokens = append(append(tokens, v), strings.Fields(v)...)
 		case !strings.ContainsFunc(v, unicode.IsSpace):
@@ -457,13 +460,8 @@ func exchangeErrorFields(body []byte) (code, desc string, tokens, others []strin
 
 // credentialKey reports a member name that holds a credential whatever its value looks like:
 // access_token, Refresh_Token, accessToken, authorization, client_secret, api_key, ...
-// A name starting with "error" (error_key, error_token_type, ...) describes the failure, so it
-// is not one: counted as a credential, its value would mask the error code itself.
 func credentialKey(k string) bool {
 	k = strings.ToLower(k)
-	if strings.HasPrefix(k, "error") {
-		return false
-	}
 	for _, w := range []string{"token", "auth", "secret", "password", "passwd", "credential", "cookie", "session", "key"} {
 		if strings.Contains(k, w) {
 			return true
@@ -472,13 +470,22 @@ func credentialKey(k string) bool {
 	return false
 }
 
+// errorCodeMember reports a member named like an error ("error_key", "error_token_type")
+// whose value is shaped like an OAuth error code: lowercase words joined by underscores.
+// A real credential is never that shape (it has digits or mixed case), so one under such a
+// name stays masked.
+func errorCodeMember(k, v string) bool {
+	return strings.HasPrefix(strings.ToLower(k), "error") && errorCodeShape.MatchString(v)
+}
+
+var errorCodeShape = regexp.MustCompile(`^[a-z]+(?:_[a-z]+)*$`)
+
 // transportErrText keeps a transport error's kind and drops what the provider chose. A
 // *url.Error's URL is the provider's Location on a refused redirect, query and all, so only
 // its Op is kept; net/http quotes peer-supplied text inside its errors (a Location it cannot
 // parse, a malformed status line), so every quoted part is elided. An HTTPS proxy's CONNECT
-// refusal reason is unquoted plain text and stays: the proxy and this log are both the
-// operator's, and a fixed classification would lose the TLS detail that tells a bad
-// certificate from an expired one.
+// refusal reason is unquoted plain text and stays: the quoted-part rule cannot see it, and
+// the proxy and this log are both the operator's.
 func transportErrText(err error) string {
 	if redirectpolicy.IsRefused(err) {
 		return "redirect refused"
