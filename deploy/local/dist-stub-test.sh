@@ -663,6 +663,18 @@ grep -q "up to 8s" "$WORK/c.err" || fail "08 was not read as eight seconds"
 run_compose "$WORK/dest20c" AF_SKIP_CONFIG=1 AF_INSTALL_ANSWERS=/nonexistent || { cat "$WORK/c.err"; fail "AF_SKIP_CONFIG=1 still read the answers file"; }
 echo "ok"
 
+# a template default that leads into /tmp is refused too, with nothing published
+CB3="$WORK/cb3/agent-fleet-$V"; mkdir -p "$CB3" "$WORK/compose3/v$V"
+cp "$CB2/docker-compose.yml" "$CB3/"
+sed "s|^DATA_DIR=.*|DATA_DIR=$DATA_BASE/links/t/default|" "$CB2/.env.example" > "$CB3/.env.example"
+tar czf "$WORK/compose3/v$V/agent-fleet-$V.tar.gz" -C "$WORK/cb3" "agent-fleet-$V"
+( cd "$WORK/compose3/v$V" && sha256sum "agent-fleet-$V.tar.gz" > SHA256SUMS )
+rc=0
+run_compose "$WORK/dest20k" AF_DIST_URL_BASE="file://$WORK/compose3" "${BASE20[@]}" || rc=$?
+{ [ "$rc" = 1 ] && grep -q "not a place for data" "$WORK/c.err"; } || { cat "$WORK/c.err"; fail "a template default leading into /tmp was accepted (rc=$rc)"; }
+[ ! -e "$WORK/dest20k/agent-fleet-$V/.env" ] || fail "a .env was published with an unsafe default DATA_DIR"
+echo "ok"
+
 echo "== case 20c: a failing secret generator stops the run with no .env =="
 FAILBIN="$WORK/failbin"; mkdir -p "$FAILBIN"
 printf '#!/bin/sh\nexit 1\n' > "$FAILBIN/head"; chmod +x "$FAILBIN/head"

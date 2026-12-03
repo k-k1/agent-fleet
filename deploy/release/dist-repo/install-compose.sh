@@ -397,6 +397,8 @@ write_env() {
   if [ -n "$gid" ]; then set_kv "$f" DOCKER_GID "$gid"
   else say "WARNING: could not find the docker group — set DOCKER_GID in .env (getent group docker | cut -d: -f3)"; fi
   data="$(ans DATA_DIR)"; [ -n "$data" ] || data="$(sed -n 's/^DATA_DIR=//p' "$f" | head -1)"
+  # the template's own default gets the same checks as an answer (nothing is published yet)
+  valid_data_dir "$data" || die "DATA_DIR $data: $VMSG (set AF_INSTALL_DATA_DIR)"
   set_kv "$f" DATA_DIR "$data"
   idp="$(ans IDP)"
   case "$idp" in
