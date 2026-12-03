@@ -753,6 +753,85 @@ func (a scheduleAPI) runs(w http.ResponseWriter, r *http.Request, mv store.Membe
 	writeJSON(w, http.StatusOK, map[string]any{"schedule_id": id, "runs": out})
 }
 
+// The values of scheduleOutcomeDTO.Outcome. pending and paused mean the row is not (or no
+// longer) described by a recorded run; fired, skipped and failed are the result of its last run.
+const (
+	// pending: armed, the due query lists it, also once its time has passed. It says nothing about
+	// whether this CP runs a scheduler at all: SchedulerOff does.
+	scheduleOutcomePending = "pending"
+	scheduleOutcomePaused  = "paused" // not armed, and never run or armed again since its last run: it runs only if a person acts
+	scheduleOutcomeFired   = "fired"
+	scheduleOutcomeSkipped = "skipped"
+	scheduleOutcomeFailed  = "failed"
+)
+
+// scheduleOutcomeDTO is the answer of GET /internal/schedules/{id}/outcome.
+type scheduleOutcomeDTO struct {
+	ScheduleID string `json:"schedule_id"`
+	Outcome    string `json:"outcome"`
+	Status     string `json:"status,omitempty"`   // last_status, when the outcome is a run's result
+	FiredAt    string `json:"fired_at,omitempty"` // last_run, likewise
+	NextRun    string `json:"next_run,omitempty"`
+	// SchedulerOff: this CP's scheduler is turned off (AF_SCHEDULER_INTERVAL=0), so a pending row
+	// will not fire here however long the caller waits.
+	SchedulerOff bool `json:"scheduler_off,omitempty"`
+}
+
+// outcome is GET /internal/schedules/{id}/outcome: whether a once-schedule the caller booked has
+// been run, and how it ended (#5693). The Agent's usage-limit resume needs it: a booking whose time
+// has passed may still be waiting for a tick (a CP that was down or starting), or be inside the
+// retry window, and only the CP knows that. Judged from the clock, the Agent could give up on, and
+// delete, a resume that was still going to fire. 404 not_found = no such schedule of the caller's.
+func (a scheduleAPI) outcome(w http.ResponseWriter, r *http.Request, mv store.MembershipView) {
+	sch, aerr := a.getOwned(r, r.PathValue("id"), mv)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	out := scheduleOutcomeOf(sch)
+	out.SchedulerOff = !schedulerRunning
+	writeJSON(w, http.StatusOK, out)
+}
+
+// scheduleOutcomeOf classifies one read of a schedule row. The run history is deliberately not
+// read: its rows are keyed by a one-second fire time that two fires can share, and the one
+// correction only it holds (runNotExecuted) is the Agent's own report, which the Agent already
+// knows. So fired is the CP's account of the fire: the Agent accepted the prompt, which for a
+// Managed session may mean it was queued behind a running turn.
+//
+// A row that is armed is pending whatever its past runs were (a once a member moved after it
+// fired waits again). A row a person armed again after its last run and then disarmed (run-now,
+// resume, then pause) is no longer described by that run: RearmedAfterRun, which only the arming
+// writes set and the scheduler's record of a run clears, makes it read as paused rather than as
+// the old result. An edit that arms nothing (an empty PATCH, a new label) leaves the result.
+func scheduleOutcomeOf(sch store.Schedule) scheduleOutcomeDTO {
+	out := scheduleOutcomeDTO{ScheduleID: sch.ID, NextRun: sch.NextRun}
+	switch {
+	case sch.Enabled && sch.NextRun != "" && !sch.ApprovalPending:
+		out.Outcome = scheduleOutcomePending
+		return out
+	case sch.LastRun == "" || sch.RearmedAfterRun:
+		// Paused or held for approval before it ran, or armed again and then stopped by a person:
+		// the due query skips it.
+		out.Outcome = scheduleOutcomePaused
+		return out
+	}
+	out.Status, out.FiredAt = sch.LastStatus, sch.LastRun
+	switch {
+	case out.Status == "fired_noop":
+		// The logging firer of a CP with no real firer: nothing was delivered.
+		out.Outcome = scheduleOutcomeSkipped
+	case strings.HasPrefix(out.Status, "fired"):
+		out.Outcome = scheduleOutcomeFired
+	case strings.HasPrefix(out.Status, "skipped"):
+		out.Outcome = scheduleOutcomeSkipped
+	default:
+		// "error:…", and anything this build does not know: it is not a delivery.
+		out.Outcome = scheduleOutcomeFailed
+	}
+	return out
+}
+
 // runNotExecuted records that a run the scheduler recorded as fired never ran (#1257): a
 // Managed session queued its prompt behind a running turn and dropped it before it started
 // (an archive, a discarding stop, a removal). The Agent learns of the drop long after the fire,

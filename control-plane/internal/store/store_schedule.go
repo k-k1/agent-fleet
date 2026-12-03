@@ -74,6 +74,13 @@ type Schedule struct {
 	// (issue #1087); a re-invite resumes it. Cleared by any change the owner makes. Not
 	// part of the schedule DTO.
 	HeldByRemoval bool
+	// RearmedAfterRun: a person armed the row again after its last recorded run (resume, run-now,
+	// approval, an arming edit, a moved time, a restore), so LastRun and LastStatus no longer
+	// describe it until the scheduler records the next run, which clears it (#5693). A write that
+	// arms nothing new (an approval or edit that leaves it disabled, an edit or resume that keeps
+	// an armed row's next run) leaves it as it was. In an UPDATE's SET, enabled and next_run are the
+	// values before the write on both dialects.
+	RearmedAfterRun bool
 	// ApprovalPending marks a schedule a session wrote through the schedule token (#4631) that
 	// the member has not approved yet. ListDueSchedules skips it, so it never fires and never
 	// wakes a stopped workspace. Only ApproveSchedule clears it.
@@ -223,18 +230,18 @@ const scheduleCols = `SELECT id, membership_id, tenant_id, owner_conv, spec_kind
 	reuse_session, reuse_started_at, reuse_run_count, rotation, missing_target_policy,
 	manual_fire_pending, report, stop_after_run, held_by_removal, deliver_to, silent,
 	route, route_connection, gate_kind, gate_spec, gate_fired_fingerprint, gate_fired_at,
-	gate_window_start, gate_window_count, gate_last_eval_at, gate_last_verdict, approval_pending, generation, show_in_sessions FROM schedule`
+	gate_window_start, gate_window_count, gate_last_eval_at, gate_last_verdict, approval_pending, generation, show_in_sessions, rearmed_after_run FROM schedule`
 
 func scanSchedule(row scanner) (Schedule, error) {
 	var s Schedule
-	var newBranch, enabled, manualFire, report, stopAfterRun, held, silent, pending, showInSessions int
+	var newBranch, enabled, manualFire, report, stopAfterRun, held, silent, pending, showInSessions, rearmed int
 	err := row.Scan(&s.ID, &s.MembershipID, &s.TenantID, &s.OwnerConv, &s.SpecKind, &s.Spec, &s.SpecLabel, &s.TZ,
 		&s.WakePolicy, &s.SessionMode, &s.ReuseTarget, &s.AgentKind, &s.Model, &s.Repo, &s.Worktree, &newBranch, &s.Prompt,
 		&s.OverlapPolicy, &enabled, &s.NextRun, &s.LastRun, &s.LastStatus, &s.CreatedAt, &s.UpdatedAt,
 		&s.ReuseSession, &s.ReuseStartedAt, &s.ReuseRunCount, &s.Rotation, &s.MissingTargetPolicy,
 		&manualFire, &report, &stopAfterRun, &held, &s.DeliverTo, &silent, &s.Route, &s.RouteConnection,
 		&s.GateKind, &s.GateSpec, &s.GateFiredFingerprint, &s.GateFiredAt, &s.GateWindowStart,
-		&s.GateWindowCount, &s.GateLastEvalAt, &s.GateLastVerdict, &pending, &s.Generation, &showInSessions)
+		&s.GateWindowCount, &s.GateLastEvalAt, &s.GateLastVerdict, &pending, &s.Generation, &showInSessions, &rearmed)
 	s.NewBranch = newBranch != 0
 	s.Enabled = enabled != 0
 	s.ManualFirePending = manualFire != 0
@@ -244,6 +251,7 @@ func scanSchedule(row scanner) (Schedule, error) {
 	s.Silent = silent != 0
 	s.ShowInSessions = showInSessions != 0
 	s.ApprovalPending = pending != 0
+	s.RearmedAfterRun = rearmed != 0
 	return s, err
 }
 
@@ -337,12 +345,13 @@ func (s *SQL) UpdateSchedule(ctx context.Context, sc Schedule) error {
 		   session_mode=?, reuse_target=?, agent_kind=?, model=?, repo=?, worktree=?, new_branch=?, prompt=?,
 		   overlap_policy=?, enabled=?, next_run=?, updated_at=?, rotation=?, missing_target_policy=?, report=?,
 		   stop_after_run=?, deliver_to=?, silent=?, route=?, route_connection=?, gate_kind=?, gate_spec=?, held_by_removal=0, approval_pending=?, show_in_sessions=?, generation=generation+1,
-		   manual_fire_pending=CASE WHEN ?=1 THEN 0 ELSE manual_fire_pending END
+		   manual_fire_pending=CASE WHEN ?=1 THEN 0 ELSE manual_fire_pending END,
+		   rearmed_after_run=CASE WHEN ?=1 AND ?<>'' AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END
 		 WHERE id=? AND membership_id=? AND generation=?`,
 		sc.OwnerConv, sc.SpecKind, sc.Spec, sc.SpecLabel, sc.TZ, sc.WakePolicy,
 		sc.SessionMode, sc.ReuseTarget, sc.AgentKind, sc.Model, sc.Repo, sc.Worktree, b2i(sc.NewBranch), sc.Prompt,
 		sc.OverlapPolicy, b2i(sc.Enabled), sc.NextRun, sc.UpdatedAt, sc.Rotation, sc.MissingTargetPolicy, b2i(sc.Report),
-		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), b2i(sc.ApprovalPending), sc.ID, sc.MembershipID, sc.Generation)
+		b2i(sc.StopAfterRun), sc.DeliverTo, b2i(sc.Silent), sc.Route, sc.RouteConnection, sc.GateKind, sc.GateSpec, b2i(sc.ApprovalPending), b2i(sc.ShowInSessions), b2i(sc.ApprovalPending), b2i(sc.Enabled), sc.NextRun, sc.NextRun, sc.ID, sc.MembershipID, sc.Generation)
 	if err != nil {
 		return err
 	}
@@ -366,8 +375,9 @@ func (s *SQL) SetScheduleReuse(ctx context.Context, id, reuseSession, reuseStart
 
 func (s *SQL) SetScheduleEnabled(ctx context.Context, id, membershipID string, enabled bool, nextRun, updatedAt string) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET enabled=?, next_run=?, updated_at=?, held_by_removal=0, generation=generation+1 WHERE id=? AND membership_id=?`,
-		b2i(enabled), nextRun, updatedAt, id, membershipID)
+		`UPDATE schedule SET enabled=?, next_run=?, updated_at=?, held_by_removal=0, generation=generation+1,
+		   rearmed_after_run=CASE WHEN ?=1 AND (enabled=0 OR next_run<>?) THEN 1 ELSE rearmed_after_run END WHERE id=? AND membership_id=?`,
+		b2i(enabled), nextRun, updatedAt, b2i(enabled), nextRun, id, membershipID)
 	return err
 }
 
@@ -375,9 +385,10 @@ func (s *SQL) SetScheduleEnabled(ctx context.Context, id, membershipID string, e
 // approval (or one racing an edit that put the row back on hold) is a no-op rather than a re-arm.
 func (s *SQL) ApproveSchedule(ctx context.Context, id, membershipID string, generation int, nextRun, updatedAt string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET approval_pending=0, next_run=?, updated_at=?, generation=generation+1
+		`UPDATE schedule SET approval_pending=0, next_run=?, updated_at=?, generation=generation+1,
+		   rearmed_after_run=CASE WHEN ?<>'' THEN 1 ELSE rearmed_after_run END
 		 WHERE id=? AND membership_id=? AND approval_pending=1 AND generation=?`,
-		nextRun, updatedAt, id, membershipID, generation)
+		nextRun, updatedAt, nextRun, id, membershipID, generation)
 	if err != nil {
 		return false, err
 	}
@@ -398,7 +409,7 @@ func (s *SQL) DeleteHeldSchedule(ctx context.Context, id, membershipID string, g
 
 func (s *SQL) MoveScheduleTime(ctx context.Context, id, membershipID string, generation int, oldSpec, oldNextRun, spec, nextRun, nowRFC, updatedAt string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET spec=?, next_run=?, updated_at=?, generation=generation+1
+		`UPDATE schedule SET spec=?, next_run=?, updated_at=?, generation=generation+1, rearmed_after_run=1
 		 WHERE id=? AND membership_id=? AND enabled=1 AND approval_pending=0 AND generation=? AND spec=? AND next_run=? AND next_run>?`,
 		spec, nextRun, updatedAt, id, membershipID, generation, oldSpec, oldNextRun, nowRFC)
 	if err != nil {
@@ -426,7 +437,7 @@ func (s *SQL) RecordScheduleFire(ctx context.Context, id, lastRun, lastStatus, n
 	// Clear manual_fire_pending on every fire: the run-now signal is consumed once the
 	// fire it requested has happened (the scheduler already read it to tag the run).
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET last_run=?, last_status=?, next_run=?, enabled=?, updated_at=?, manual_fire_pending=0, held_by_removal=0 WHERE id=?`,
+		`UPDATE schedule SET last_run=?, last_status=?, next_run=?, enabled=?, updated_at=?, manual_fire_pending=0, held_by_removal=0, rearmed_after_run=0 WHERE id=?`,
 		lastRun, lastStatus, nextRun, b2i(enabled), updatedAt, id)
 	return err
 }
@@ -487,7 +498,7 @@ func (s *SQL) ResetScheduleGateLedger(ctx context.Context, id, membershipID stri
 func (s *SQL) HoldScheduleForRemoval(ctx context.Context, id, slot, lastRun, lastStatus, updatedAt string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE schedule SET last_run=?, last_status=?, next_run='', enabled=0, updated_at=?,
-		   manual_fire_pending=0, held_by_removal=1
+		   manual_fire_pending=0, held_by_removal=1, rearmed_after_run=0
 		 WHERE id=? AND enabled=1 AND next_run=?
 		   AND NOT EXISTS (SELECT 1 FROM membership m WHERE m.id=schedule.membership_id AND m.status='active')`,
 		lastRun, lastStatus, updatedAt, id, slot)
@@ -503,7 +514,7 @@ func (s *SQL) HoldScheduleForRemoval(ctx context.Context, id, slot, lastRun, las
 // wins. resumed=false means there was nothing to resume.
 func (s *SQL) ResumeScheduleHeldByRemoval(ctx context.Context, id, membershipID, nextRun, updatedAt string) (bool, error) {
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET enabled=1, next_run=?, updated_at=?, held_by_removal=0
+		`UPDATE schedule SET enabled=1, next_run=?, updated_at=?, held_by_removal=0, rearmed_after_run=1
 		 WHERE id=? AND membership_id=? AND held_by_removal=1`,
 		nextRun, updatedAt, id, membershipID)
 	if err != nil {
@@ -519,7 +530,7 @@ func (s *SQL) ResumeScheduleHeldByRemoval(ctx context.Context, id, membershipID,
 // true (run-now on a paused schedule is rejected earlier). membership_id scopes the write.
 func (s *SQL) MarkManualFirePending(ctx context.Context, id, membershipID, nextRun, updatedAt string) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE schedule SET enabled=1, next_run=?, manual_fire_pending=1, updated_at=?, held_by_removal=0 WHERE id=? AND membership_id=?`,
+		`UPDATE schedule SET enabled=1, next_run=?, manual_fire_pending=1, updated_at=?, held_by_removal=0, rearmed_after_run=1 WHERE id=? AND membership_id=?`,
 		nextRun, updatedAt, id, membershipID)
 	return err
 }
