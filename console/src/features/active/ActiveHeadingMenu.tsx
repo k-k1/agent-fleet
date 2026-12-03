@@ -51,7 +51,15 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   const startRev = useRef<number | null>(null);
   const pressed = useRef<{ rev: number; at: number; endedAt: number | null } | null>(null);
   const pressBegan = () => { pressed.current = { rev: getFoldScopeRev(), at: Date.now(), endedAt: null }; };
-  const pressEnded = () => { if (pressed.current && pressed.current.endedAt === null) pressed.current.endedAt = Date.now(); };
+  const pressEnded = () => {
+    const p = pressed.current;
+    if (!p || p.endedAt !== null) return;
+    // A record older than PRESS_MAX_MS is no longer anyone's: the end seen now belongs to a press
+    // whose start this heading never saw, and stamping the old record would revive it for the grace
+    // window, so that press's `contextmenu` is judged by the older scope's revision and dropped.
+    if (Date.now() - p.at >= PRESS_MAX_MS) pressed.current = null;
+    else p.endedAt = Date.now();
+  };
   const openArchive = useArchiveStoppedTarget((s) => s.open);
   const open = (g: ActiveGroup, x: number, y: number, from: HTMLElement | null) => setMenu({ groupKey: g.key, label: label(g), x, y, rev: getFoldScopeRev(), from });
   // The heading's fold button, where focus belongs after the menu: the group is found by key, so a

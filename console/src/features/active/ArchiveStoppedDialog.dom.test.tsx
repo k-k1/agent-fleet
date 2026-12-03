@@ -328,6 +328,68 @@ describe("ArchiveStoppedDialog", () => {
     expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
   });
 
+  it("keeps a session hidden that another tab archived and restored while the batch was in flight, until the refreshed list says", async () => {
+    let answer: (v: unknown) => void = () => {};
+    raw.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    let land: () => void = () => {};
+    await render([inWt("s1", "a"), inWt("s3", "b")]);
+    await openDialog();
+    await click(box("app@a"));
+    await act(async () => {
+      useSessionsStore.setState({ refresh: () => new Promise<void>((r) => { land = () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s3", "b")] }); r(); }; }) });
+    });
+    await click(doBtn());
+    // Another tab archives and restores s1; this batch's POST then really archives it, and its
+    // answer comes before the removal has reached the list.
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s3", "b")] }); });
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s1", "a"), inWt("s3", "b")] }); });
+    await act(async () => { answer(body(["s1"])); });
+    await flush();
+    expect(dialog()!.querySelector('[data-archive-worktree="app@a"]')).toBeNull();
+    await act(async () => { land(); });
+    await flush();
+    expect(dialog()!.querySelector('[data-archive-worktree="app@a"]')).toBeNull();
+    expect(sent()).toEqual([["s1"]]);
+  });
+
+  it("shows a session again that was restored after the batch archived it, once the refreshed list has it", async () => {
+    let answer: (v: unknown) => void = () => {};
+    raw.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    let land: () => void = () => {};
+    await render([inWt("s1", "a"), inWt("s3", "b")]);
+    await openDialog();
+    await click(box("app@a"));
+    // The refreshed list will still have s1: it was restored after the archive.
+    await act(async () => {
+      useSessionsStore.setState({ refresh: () => new Promise<void>((r) => { land = () => r(); }) });
+    });
+    await click(doBtn());
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s3", "b")] }); });
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s1", "a"), inWt("s3", "b")] }); });
+    await act(async () => { answer(body(["s1"])); });
+    await flush();
+    expect(dialog()!.querySelector('[data-archive-worktree="app@a"]')).toBeNull();
+    await act(async () => { land(); });
+    await flush();
+    expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
+  });
+
+  it("releases a name held since an earlier run when it leaves the list and returns in one render", async () => {
+    raw.mockResolvedValue(body(["s1"]));
+    await render([inWt("s1", "a"), inWt("s3", "b")]);
+    await openDialog();
+    await click(box("app@a"));
+    await click(doBtn());
+    await flush();
+    // The list is stale: it still has s1, which the answer archived, so it stays hidden.
+    expect(dialog()!.querySelector('[data-archive-worktree="app@a"]')).toBeNull();
+    await act(async () => {
+      useSessionsStore.setState({ sessions: [LIVE, inWt("s3", "b")] });
+      useSessionsStore.setState({ sessions: [LIVE, inWt("s1", "a"), inWt("s3", "b")] });
+    });
+    expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
+  });
+
   it("counts a request that never answers as failed once its time is up, without holding the dialog", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -547,6 +609,36 @@ describe("heading menu focus", () => {
       const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
       Object.defineProperty(ev, "pointerType", { value: "touch" });
       await act(async () => { fold.dispatchEvent(ev); });
+      expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not revive an expired press record with the end of a later press", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await render([inWt("s1", "a")]);
+      const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+      await act(async () => {
+        const down = new Event("pointerdown", { bubbles: true });
+        Object.defineProperty(down, "pointerType", { value: "touch" });
+        fold.dispatchEvent(down);
+        // That press never reported its end (the heading had no handlers while a list loaded).
+        await vi.advanceTimersByTimeAsync(3500);
+      });
+      await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); });
+      await act(async () => { setFoldScope({ user: "u", tenant: "t1" }); });
+      // A second press whose start the heading did not see ends here, and its contextmenu comes
+      // on the lift.
+      await act(async () => {
+        const up = new Event("pointerup", { bubbles: true });
+        Object.defineProperty(up, "pointerType", { value: "touch" });
+        fold.dispatchEvent(up);
+        const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+        Object.defineProperty(ev, "pointerType", { value: "touch" });
+        fold.dispatchEvent(ev);
+      });
       expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
     } finally {
       vi.useRealTimers();
