@@ -160,7 +160,11 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
   // The list holds none of the selection any more: what is left is a note about a batch that
   // cannot be sent again, and a Send would only report "0 sent".
   const nothingLeft = !!plan && memos.length === 0;
-  const holdsUnknown = unknownBatches.length > 0;
+  // A text batch waiting for the person's confirmation still has memos in the list; once the
+  // last of them is gone there is nothing to confirm or edit.
+  const holdingText = (plan?.batches ?? []).some((b) => changed.has(b.key) && b.ids.some((id) => listedIds.has(id)));
+  // A send in flight counts too: its answer may turn out lost after the list already emptied.
+  const holdsUnknown = unknownBatches.length > 0 || busy;
   useEffect(() => {
     onHoldsUnknown?.(holdsUnknown);
     return () => onHoldsUnknown?.(false);
@@ -201,7 +205,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
 
   const isNew = target?.type === "new";
   const canSend =
-    !busy && !nothingLeft && (!!plan || (!!target && (text.trim().length > 0 || (mixed && own.length === 0)) && (!mixed || target.type === "session")));
+    !busy && !nothingLeft && !(holdingText && text.trim() === "") && (!!plan || (!!target && (text.trim().length > 0 || (mixed && own.length === 0)) && (!mixed || target.type === "session")));
 
   const targetLabel = (name: string) => {
     const s = sessions.find((x) => x.name === name);
@@ -346,7 +350,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
             className="memo-send-text"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            readOnly={!!plan && changed.size === 0}
+            readOnly={!!plan && !holdingText}
             spellCheck={false}
             rows={9}
           />
@@ -432,7 +436,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
               })}
             </div>
           )}
-          {changed.size > 0 && (
+          {holdingText && (
             <div className="ui-field-hint" role="alert">
               {tr("memo.send_changed_hint", { target: targetLabel(plan!.target) })}{" "}
               <Button
@@ -447,7 +451,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnkno
               </Button>
             </div>
           )}
-          {unknownListed && changed.size === 0 && (
+          {unknownListed && !holdingText && (
             <div className="ui-field-hint" role="alert">
               {tr("memo.send_unknown_hint", { target: targetLabel(plan!.target) })}
             </div>

@@ -473,15 +473,16 @@ describe("SendMemoModal retry when the selection changed after a lost answer", (
     await rerender([b, c]);
     await act(async () => sendBtn().click());
     expect(memoFlush).toHaveBeenCalledTimes(1);
-    // The confirmed send is lost again: it is the plan now, for b and c.
+    // The confirmed send is lost again: it is the plan now, for b and c, with the text confirmed.
+    await typeText("b and c, as confirmed");
     memoFlush.mockClear();
     await act(async () => sendBtn().click());
-    expect(memoFlush.mock.calls.map((x) => x[1])).toEqual([["b", "c"]]);
+    expect(memoFlush.mock.calls.map((x) => [x[1], x[2]])).toEqual([[["b", "c"], "b and c, as confirmed"]]);
     expect(ta().readOnly).toBe(true);
-    // Nothing changed since: a retry goes straight away.
+    // Nothing changed since: a retry goes straight away, with the same ids and text.
     memoFlush.mockClear();
     await act(async () => sendBtn().click());
-    expect(memoFlush.mock.calls.map((x) => x[1])).toEqual([["b", "c"]]);
+    expect(memoFlush.mock.calls.map((x) => [x[1], x[2]])).toEqual([[["b", "c"], "b and c, as confirmed"]]);
     // c leaves too: the text is asked about again.
     await rerender([b]);
     memoFlush.mockClear();
@@ -511,5 +512,54 @@ describe("SendMemoModal retry when the selection changed after a lost answer", (
     act(() => root!.unmount());
     root = null;
     expect(onHolds).toHaveBeenLastCalledWith(false);
+  });
+
+  it("will not confirm an empty text: the server would compose one the person never saw", async () => {
+    await render([a, b]);
+    lose();
+    await act(async () => sendBtn().click());
+    await rerender([b]);
+    await act(async () => sendBtn().click());
+    await typeText("  ");
+    expect(sendBtn().disabled).toBe(true);
+    await typeText("beta");
+    expect(sendBtn().disabled).toBe(false);
+  });
+
+  it("drops the confirmation when the last memo of the batch leaves too", async () => {
+    await render([a, b]);
+    lose();
+    await act(async () => sendBtn().click());
+    await rerender([b]);
+    await act(async () => sendBtn().click());
+    expect(ta().readOnly).toBe(false);
+    await rerender([]);
+    expect(ta().readOnly).toBe(true);
+    expect(document.body.textContent).not.toContain("文面欄の文面を送ります");
+    expect(document.body.textContent).toContain("送るものが残っていません");
+    expect(sendBtn().disabled).toBe(true);
+  });
+
+  it("holds the dialog for a send still in flight when the list empties under it", async () => {
+    const onHolds = vi.fn();
+    let answer!: (r: unknown) => void;
+    memoFlush.mockImplementation((() => new Promise((r) => (answer = r))) as never);
+    await act(async () => {
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      useSessionsStore.setState({ sessions: [{ name: "s1", kind: "claude", alive: true, state: "idle" } as never] });
+      root = createRoot(host);
+      root.render(
+        <ToastProvider>
+          <SendMemoModal memos={[a]} onClose={() => {}} onSent={() => {}} onHoldsUnknown={onHolds} />
+        </ToastProvider>,
+      );
+    });
+    await act(async () => void sendBtn().click());
+    expect(onHolds).toHaveBeenLastCalledWith(true);
+    await act(async () => answer({ error: { code: "flush_failed", status: 502 } }));
+    // The answer was lost: the hold stays (the unknown batch), not just the in-flight one.
+    expect(onHolds).toHaveBeenLastCalledWith(true);
+    expect(document.body.textContent).toMatch(/届いている可能性/);
   });
 });

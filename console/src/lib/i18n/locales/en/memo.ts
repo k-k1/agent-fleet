@@ -91,7 +91,7 @@ export const memo: Record<keyof typeof jaMemo, string> = {
   "memo.send_unknown_hint": "A message may already have reached {target}. Check that session before you press Send: Send sends it again.",
   "memo.send_unknown_gone_hint": "A memo whose last send may have reached {target} is no longer in the list: Send will not send it again. Check that session for it.",
   "memo.send_unknown_left_hint": "A memo whose last send may have reached {target} is no longer in the list, so nothing is left to send. Check that session for it, then close this dialog.",
-  "memo.send_changed_hint": "The message to {target} may already have reached it, and some of its memos have since left the list; the text still holds them. Check that session. Press Send to send the text below for the memos that are left, or rebuild it from them first.",
+  "memo.send_changed_hint": "The message to {target} may already have reached it, and some of its memos have since left the list. Check that session. Send sends the text in the box for the memos that are left; if the text still mentions the memos that left, edit it or rebuild it from the remaining memos first.",
   "memo.send_changed": "Memos of the message to {target} have left the list. Check the text, then press Send again.",
   "memo.send_rebuild": "Rebuild the text from the remaining memos",
   "memo.send_dropped": "{count} memos were no longer in the list and were not sent.",
