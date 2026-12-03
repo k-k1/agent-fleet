@@ -297,8 +297,8 @@ type answerCandidate struct {
 // it counts when a later prompt or wake-up closed its turn, or when no turn is in flight. That
 // gate stays as it is: no log of a current install is of the older kind, so a persisted
 // completion record (or the list's turn-end observation, which only covers Terminal sessions)
-// would add state for a format nobody runs, and the card shows nothing there rather than a
-// wrong answer. A wake-up arriving mid-turn after a text row can confirm that row early, and
+// would add state for a format nobody runs, and the card keeps the previous answer (or shows
+// none) rather than a wrong one. A wake-up arriving mid-turn after a text row can confirm that row early, and
 // a later failure of the same turn does not take it back. Rows that record their calls never
 // put a tool step after a text row before the next prompt (measured over 146 real
 // conversations), so there it takes a text row, a mid-turn notification and a later failure

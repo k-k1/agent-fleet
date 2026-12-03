@@ -162,6 +162,18 @@ func TestRecallFromOrdersByStepIndex(t *testing.T) {
 			want: agents.RecalledSettings{Model: "id-b", Mode: "normal"},
 		},
 		{
+			name: "a system row at the prompt's index does not remove it",
+			rows: []string{
+				userInput(switchTo("None", "A"), "one"), planner,
+				userInput(switchTo("A", "B"), "/plan two"),
+				`{"source":"SYSTEM","type":"CHECKPOINT","content":"x"}`,
+				planner,
+			},
+			idx:   []int{0, 1, 2, 2, 3},
+			want:  agents.RecalledSettings{Model: "id-b", Mode: "plan"},
+			turns: "B",
+		},
+		{
 			name: "rows without an index keep line order",
 			rows: []string{
 				userInput(switchTo("None", "A"), "one"), planner,
