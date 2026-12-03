@@ -234,6 +234,8 @@ func (c config) handleBitbucketOAuthCallback(w http.ResponseWriter, r *http.Requ
 		Error        string `json:"error"`
 		ErrorDesc    string `json:"error_description"`
 	}
+	// rerr is read only when no token came: a body that parsed to an access_token is a
+	// success even if the read failed afterwards. Checking it first would change the success path.
 	_ = json.Unmarshal(body, &tok)
 	if tok.AccessToken == "" {
 		// A reset mid-body is a transport failure, whatever the status line said.
@@ -438,6 +440,9 @@ func exchangeErrorFields(body []byte) (code, desc string, tokens, others []strin
 			code = v
 		case strings.EqualFold(k, "error_description"):
 			desc = v
+		case errorCodeMember(k, v):
+			// A diagnostic repeating the code (error_key: "invalid_grant") masks nothing:
+			// counted as a credential, its value would blank the code this line is for.
 		case credentialKey(k):
 			tokens = append(append(tokens, v), strings.Fields(v)...)
 		case !strings.ContainsFunc(v, unicode.IsSpace):
@@ -465,10 +470,22 @@ func credentialKey(k string) bool {
 	return false
 }
 
+// errorCodeMember reports a member named like an error ("error_key", "error_token_type")
+// whose value is shaped like an OAuth error code: lowercase words joined by underscores.
+// A credential almost always has digits or mixed case, so one under such a name stays
+// masked; a secret of lowercase words only is taken for a code (a heuristic, accepted).
+func errorCodeMember(k, v string) bool {
+	return strings.HasPrefix(strings.ToLower(k), "error") && errorCodeShape.MatchString(v)
+}
+
+var errorCodeShape = regexp.MustCompile(`^[a-z]+(?:_[a-z]+)*$`)
+
 // transportErrText keeps a transport error's kind and drops what the provider chose. A
 // *url.Error's URL is the provider's Location on a refused redirect, query and all, so only
 // its Op is kept; net/http quotes peer-supplied text inside its errors (a Location it cannot
-// parse, a malformed status line), so every quoted part is elided.
+// parse, a malformed status line), so every quoted part is elided. An HTTPS proxy's CONNECT
+// refusal reason is unquoted plain text and stays: the quoted-part rule cannot see it, and
+// the proxy and this log are both the operator's.
 func transportErrText(err error) string {
 	if redirectpolicy.IsRefused(err) {
 		return "redirect refused"
