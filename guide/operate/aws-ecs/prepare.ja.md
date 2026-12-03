@@ -41,8 +41,8 @@ ECS に構築を始める前に、ほかの人に頼むもの、あとから変�
 | 何を | 変えるとどうなるか |
 |---|---|
 | AWS アカウントとリージョン | 別の配備になる。データを移すことになる |
-| スタック名 | ほかのスタックが名前で参照している（`NetworkStackName` など）。`30-ingress` は 29 文字まで（ALB の名前 `af-<スタック名>` の上限による）。`Persistence=retain` では、データのスタック名は 37 文字まで（EFS のバックアップボールトの名前の上限による） |
-| VPC の範囲 | `VpcCidr` の既定 `10.20.0.0/16` に合わせて、公開・非公開サブネットの範囲がテンプレートの中で固定されている。`VpcCidr` だけを変えても構築できない。社内の範囲や、VPN・ピアリングでつなぐ先と重なるなら、最初の構築の前にテンプレートごと変える。あとから変えると VPC とサブネットを作り直すことになる |
+| スタック名 | ほかのスタックが名前で参照している（`NetworkStackName` など）。`30-ingress` は 29 文字まで（ALB の名前 `af-<スタック名>` の上限による）。`Persistence=retain` では、データのスタック名は 37 文字まで（EFS のバックアップボールトの名前の上限による）。`10-data` で `EgressArchive=create` にするなら、さらにバケット名 `af-<スタック名>-egress-archive-<アカウント ID>-<リージョン>` が 63 文字に収まる長さまで（`ap-northeast-1` なら 17 文字） |
+| VPC の範囲 | 既定は `VpcCidr` の `10.20.0.0/16`。サブネットは 6 つで、公開・非公開の 4 つはテンプレートの中に、ワークスペース用の 2 つは `WorkspaceSubnet0Cidr`・`WorkspaceSubnet1Cidr` にあり、どれも `10.20.x` で固定されている。社内の範囲や、VPN・ピアリングでつなぐ先と重なるなら、最初の構築の前に `VpcCidr`・テンプレートの 4 つ・パラメータの 2 つをそろえて変える（6 つが重ならずに VPC の中に収まること）。構築したあとは、ほかのスタックがこれらの値を読み込んでいるため、ふつうのスタックの更新では変えられない |
 | `10-data` の `DbName`・`DbUsername` | `30-ingress` が既定の `agentfleet`・`afadmin` で接続する。変えない |
 | `AF_MASTER_KEY`（D-09） | 失うと、このキーで暗号化して保存した認証情報が読めなくなる。復元するときも同じキーが要る |
 | 費用の按分を始める日 | タグが付いていなかった期間の費用は、メンバーに割り当てられない。按分するなら、構築した日に始める（[費用をメンバーごとに分ける](install.ja.md#費用をメンバーごとに分ける任意)） |
@@ -51,7 +51,7 @@ ECS に構築を始める前に、ほかの人に頼むもの、あとから変�
 
 ### 形と規模
 
-- [ ] **Fargate か EC2 スロットプールか**（`30-ingress` の `WsRuntime`。[デプロイ先を選ぶ](../choose.ja.md#fargate-の起動は-nat-で課金される)）。値は 1 つで戻せるが、ホームの置き場所が違う（Fargate は EFS、`ecs-ec2` は EBS）
+- [ ] **Fargate か EC2 スロットプールか**（`30-ingress` の `WsRuntime`。[デプロイ先を選ぶ](../choose.ja.md#fargate-の起動は-nat-で課金される)）。値は 1 つで戻せるが、ホームの置き場所が違い（Fargate は EFS、`ecs-ec2` は EBS）、中身はどちらの向きにも移らない（[プールを構築する](slot-pool.ja.md#プールを構築する)）
 - [ ] Fargate なら、ワークスペースの既定のサイズ（`WsTaskCpu`・`WsTaskMemory`・`WsDiskGiB`。[ワークスペースのサイズを決める](workspace-size.ja.md)）
 - [ ] `ecs-ec2` なら、`40-ec2-pool` の出力 `SlotLaunchTemplateId` を `30-ingress` の `Ec2SlotLaunchTemplate` に渡す（空だと Control Plane が起動しない）。スロットの種類と上限の数（`Ec2SlotTypes`・`Ec2MaxSlots`）、ホームの大きさ（`Ec2HomeGiB`）も決める（[EC2 スロットプールを使い始める](slot-pool.ja.md)）
 - [ ] `ecs-ec2` なら、ホームの EBS が AZ を出られないことを知っておく（[複数の AZ で使う前に](slot-pool.ja.md#複数の-az-で使う前に)）
@@ -65,7 +65,7 @@ ECS に構築を始める前に、ほかの人に頼むもの、あとから変�
 
 ### サインイン
 
-- [ ] D-04 使う IdP。ECS では、Google（`GoogleClientId`）、OIDC の IdP 1 つ（`OidcProviderId`・`OidcIssuer`・`OidcClientId`・`OidcTrust`）、GitHub（[タイマー・GitHub サインイン・外部のエンジンを設定する](options.ja.md#タイマーgithub-サインイン外部のエンジンを設定する)）を並べて使える。サインインは Control Plane 自身がする（`AuthMode=oauth`）
+- [ ] D-04 使う IdP。ECS では、Google（`GoogleClientId`）、OIDC の IdP 1 つ（`OidcProviderId`・`OidcIssuer`・`OidcClientId`・`OidcTrust`）、GitHub（`GithubAllowedOrgs`・`GithubClientId`、シークレットは SSM の `<SsmPrefix>/github-client-secret`。[`cfn/PARAMETERS.md` の `GithubAllowedOrgs`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)）を並べて使える。サインインは Control Plane 自身がする（`AuthMode=oauth`）
 - [ ] D-05 サインインを許すアドレスとドメイン（`AllowedEmails`・`AllowedDomains`）
 - [ ] D-06 最初の配備管理者（`SuperAdminEmails`）
 - [ ] D-07 名簿にない人を入れるか（`AfProvision`。既定は `invite`）
@@ -73,7 +73,7 @@ ECS に構築を始める前に、ほかの人に頼むもの、あとから変�
 
 ### データとキー
 
-- [ ] D-10 データを残すか（`10-data` の `Persistence`。本番は `retain`。[データを残すかを決める](cost.ja.md#データを残すかを決める)）。`retain` で残りバックアップされるのは EFS と RDS で、`ecs-ec2` の EBS のホームは入らない（予備のコピーは [ホームの休止と予備のコピーを設定する](slot-homes.ja.md)）
+- [ ] D-10 データを残すか（`10-data` の `Persistence`。本番は `retain`。[データを残すかを決める](cost.ja.md#データを残すかを決める)）。`retain` では、スタックを消しても EFS が残り、RDS は最終スナップショットを残す。毎日のバックアップも EFS と RDS で、`ecs-ec2` の EBS のホームは入らない（予備のコピーは [ホームの休止と予備のコピーを設定する](slot-homes.ja.md)）
 - [ ] D-11 EFS のバックアップを残す日数（`EfsBackupRetentionDays`。既定 7。[EFS をバックアップ・復元する](backup.ja.md)）
 - [ ] D-09 `AF_MASTER_KEY` と Cookie のシークレットを生成し、SSM（`SsmPrefix` の既定では `/af-cp/master-key`・`/af-cp/cookie-secret`）と保管庫に入れる
 - [ ] 保存時のキーを KMS にするか（[保存時のキーを AWS KMS にする](../keys/kms.ja.md)）。`AF_MASTER_KEY` のパラメータを自前のキーで暗号化するなら、`20-platform` の `MasterKeyKmsKeyArn` を**先に**設定する
@@ -81,7 +81,7 @@ ECS に構築を始める前に、ほかの人に頼むもの、あとから変�
 ### 外向きの通信
 
 - [ ] D-13 ワークスペースの外向きの経路（`00-network` の `EgressRoute`。[AWS の外向きの経路を選ぶ](../choose.ja.md#aws-の外向きの経路を選ぶ)）。ゲートウェイ（`gateway`）では、相手に登録してもらうアドレスが 2 つになる（[アドレスを 2 つ登録する](egress-gateway.ja.md#アドレスを-2-つ登録する)）
-- [ ] 作り直しても外向き IP アドレスを変えたくないか（`NatEipAllocationId`、ゲートウェイなら `GatewayEipAllocationId` も。[外向きの IP アドレスを固定する](egress-ip.ja.md)）
+- [ ] 作り直しても外向き IP アドレスを変えたくないか（`NatEipAllocationId`、ゲートウェイなら `GatewayEipAllocationId` と `GatewayEipAddress` も。[外向きの IP アドレスを固定する](egress-ip.ja.md)）
 
 ### イメージ
 

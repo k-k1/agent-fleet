@@ -163,7 +163,7 @@ aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
 - Put only the secrets of the IdPs you use. Type the values in your own terminal, never on a shared screen
 - To encrypt `master-key` with your own KMS key instead of `aws/ssm`, add `--key-id <key ARN>` to its `put-parameter` and set `20-platform`'s `MasterKeyKmsKeyArn` to the same ARN **first**: the execution role's `kms:Decrypt` must exist before the Control Plane task starts. Details are in [Put the keys at rest on AWS KMS](../keys/kms.md#encrypt-the-afmasterkey-parameter-with-your-own-key)
 
-The GitHub and Bitbucket OAuth apps are not deployment configuration. There is no CloudFormation parameter and no SSM entry for them; a tenant administrator registers them in the Console ([Choose the OAuth apps for integrations](../../admin/access/oauth-apps.md)).
+The GitHub and Bitbucket OAuth apps for integrations (cloning and pull requests) are not deployment configuration. There is no CloudFormation parameter and no SSM entry for them; a tenant administrator registers them in the Console ([Choose the OAuth apps for integrations](../../admin/access/oauth-apps.md)).
 
 ### 2. Register the redirect URI with your IdP
 

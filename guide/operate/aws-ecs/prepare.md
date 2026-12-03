@@ -41,8 +41,8 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 | What | What changing it means |
 |---|---|
 | The AWS account and region | A different deployment. The data has to be moved |
-| The stack names | Other stacks refer to them by name (`NetworkStackName` and the like). `30-ingress`'s is at most 29 characters (the ALB's name, `af-<stack name>`, has a limit). Under `Persistence=retain` the data stack's is at most 37 characters (the EFS backup vault's name limit) |
-| The VPC range | The public and private subnet ranges are fixed inside the template to match `VpcCidr`'s default `10.20.0.0/16`, so changing `VpcCidr` alone does not build. If that range overlaps your corporate ranges or something you will reach over VPN or peering, change the template before the first build. Changing it later rebuilds the VPC and its subnets |
+| The stack names | Other stacks refer to them by name (`NetworkStackName` and the like). `30-ingress`'s is at most 29 characters (the ALB's name, `af-<stack name>`, has a limit). Under `Persistence=retain` the data stack's is at most 37 characters (the EFS backup vault's name limit). With `10-data`'s `EgressArchive=create`, it must also keep the bucket name `af-<stack name>-egress-archive-<account ID>-<region>` within 63 characters (17 characters in `ap-northeast-1`) |
+| The VPC range | `VpcCidr` defaults to `10.20.0.0/16`. There are six subnets: the four public and private ones are in the template, the two workspace ones are `WorkspaceSubnet0Cidr` and `WorkspaceSubnet1Cidr`, and all are fixed in `10.20.x`. If that range overlaps your corporate ranges or something you will reach over VPN or peering, change `VpcCidr`, the template's four and the two parameters together before the first build (the six must not overlap and must fit inside the VPC). Once built, other stacks import these values, so an ordinary stack update cannot change them |
 | `10-data`'s `DbName` and `DbUsername` | `30-ingress` connects with the defaults `agentfleet` and `afadmin`. Do not change them |
 | `AF_MASTER_KEY` (D-09) | Lose it and the credentials stored encrypted under it are unreadable. A restore needs the same key |
 | The day cost attribution starts | Spend from a period when the resources carried no tags cannot be attributed to a member. If you will split spend, start on the day you build ([Split spend per member](install.md#split-spend-per-member-optional)) |
@@ -51,7 +51,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### Shape and size
 
-- [ ] **Fargate or the EC2 slot pool** (`30-ingress`'s `WsRuntime`; [Choose where to deploy](../choose.md#fargate-starts-are-billed-by-the-nat)). One value switches it back, but the home lives in a different place (on Fargate on EFS, on `ecs-ec2` on EBS)
+- [ ] **Fargate or the EC2 slot pool** (`30-ingress`'s `WsRuntime`; [Choose where to deploy](../choose.md#fargate-starts-are-billed-by-the-nat)). One value switches it back, but the home lives in a different place (on Fargate on EFS, on `ecs-ec2` on EBS) and its contents do not move in either direction ([Build the pool](slot-pool.md#build-the-pool))
 - [ ] With Fargate, the default workspace size (`WsTaskCpu`, `WsTaskMemory`, `WsDiskGiB`; [Set the default workspace size](workspace-size.md))
 - [ ] With `ecs-ec2`, pass `40-ec2-pool`'s output `SlotLaunchTemplateId` as `30-ingress`'s `Ec2SlotLaunchTemplate` (empty, the Control Plane does not start). Decide the slot types and their maximum number (`Ec2SlotTypes`, `Ec2MaxSlots`) and the home size (`Ec2HomeGiB`) too ([Start using the EC2 slot pool](slot-pool.md))
 - [ ] With `ecs-ec2`, know that an EBS home cannot leave its AZ ([Before you use several AZs](slot-pool.md#before-you-use-several-azs))
@@ -65,7 +65,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### Sign-in
 
-- [ ] D-04 The IdPs. On ECS, Google (`GoogleClientId`), one OIDC IdP (`OidcProviderId`, `OidcIssuer`, `OidcClientId`, `OidcTrust`) and GitHub ([Set timers, GitHub sign-in and outside engines](options.md#set-timers-github-sign-in-and-outside-engines)) can be used side by side. The Control Plane does the sign-in itself (`AuthMode=oauth`)
+- [ ] D-04 The IdPs. On ECS, Google (`GoogleClientId`), one OIDC IdP (`OidcProviderId`, `OidcIssuer`, `OidcClientId`, `OidcTrust`) and GitHub (`GithubAllowedOrgs`, `GithubClientId`, with the secret in SSM at `<SsmPrefix>/github-client-secret`; [`GithubAllowedOrgs` in `cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)) can be used side by side. The Control Plane does the sign-in itself (`AuthMode=oauth`)
 - [ ] D-05 The addresses and domains allowed to sign in (`AllowedEmails`, `AllowedDomains`)
 - [ ] D-06 The first deployment administrator (`SuperAdminEmails`)
 - [ ] D-07 Whether people not on a roster get in (`AfProvision`, default `invite`)
@@ -73,7 +73,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### Data and keys
 
-- [ ] D-10 Whether the data survives (`10-data`'s `Persistence`; `retain` for production; [Decide whether data survives](cost.md#decide-whether-data-survives)). What `retain` keeps and backs up is EFS and RDS; an `ecs-ec2` home on EBS is not included (its spare copies are in [Set up home hibernation and spare copies](slot-homes.md))
+- [ ] D-10 Whether the data survives (`10-data`'s `Persistence`; `retain` for production; [Decide whether data survives](cost.md#decide-whether-data-survives)). Under `retain`, deleting the stack leaves EFS in place and a final RDS snapshot. The daily backups are also of EFS and RDS; an `ecs-ec2` home on EBS is not included (its spare copies are in [Set up home hibernation and spare copies](slot-homes.md))
 - [ ] D-11 How many days EFS backups are kept (`EfsBackupRetentionDays`, default 7; [Back up and restore EFS](backup.md))
 - [ ] D-09 Generate `AF_MASTER_KEY` and the cookie secret, and put them in SSM (with the default `SsmPrefix`, `/af-cp/master-key` and `/af-cp/cookie-secret`) and in the vault
 - [ ] Whether to keep the keys at rest on KMS ([Put the keys at rest on AWS KMS](../keys/kms.md)). To encrypt the `AF_MASTER_KEY` parameter with your own key, set `20-platform`'s `MasterKeyKmsKeyArn` **first**
@@ -81,7 +81,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 ### Outbound traffic
 
 - [ ] D-13 The workspaces' outbound route (`00-network`'s `EgressRoute`; [Choose the egress route on AWS](../choose.md#choose-the-egress-route-on-aws)). Through the gateway (`gateway`) the other side registers two addresses ([Register two addresses](egress-gateway.md#register-two-addresses))
-- [ ] Whether the outbound address must stay the same across a rebuild (`NatEipAllocationId`, and `GatewayEipAllocationId` with the gateway; [Pin the outbound IP address](egress-ip.md))
+- [ ] Whether the outbound address must stay the same across a rebuild (`NatEipAllocationId`, and `GatewayEipAllocationId` with `GatewayEipAddress` for the gateway; [Pin the outbound IP address](egress-ip.md))
 
 ### Images
 

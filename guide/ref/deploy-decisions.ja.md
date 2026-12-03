@@ -24,19 +24,19 @@ source_of_truth: "設定先の名前は `deploy/compose/.env.example`、`deploy/
 | 番号 | 決めること | 選択肢と既定 | あとから | 詳しく |
 |---|---|---|:--:|---|
 | D-01 | Console のドメインと、その DNS をどこで管理するか | 公開 DNS で引ける名前 1 つ | △ | [インストールする](../operate/install.ja.md)、[サインインの方法を設定する](../operate/signin/overview.ja.md#リダイレクト-uri-を登録する) |
-| D-02 | 証明書をどう取るか | 公開 CA から自動（既定）、自己署名（`tls internal`）、前段のプロキシで終端 | ○ | [`tls internal` を使うか](../operate/install-decisions.ja.md#tls-internal-を使うか) |
-| D-03 | サインインを誰がするか | Control Plane 自身（`oauth`、推奨）、前段の認証ゲートウェイ（`proxy`） | ○ | [インストールする](../operate/install.ja.md) |
+| D-02 | 証明書をどう取るか | 公開 CA から自動（既定）。compose では自己署名（`tls internal`、公開 DNS は要らない）や前段のプロキシで終端も選べる | ○ | [`tls internal` を使うか](../operate/install-decisions.ja.md#tls-internal-を使うか) |
+| D-03 | サインインを誰がするか | Control Plane 自身（`oauth`、推奨）。ECS 以外では前段の認証ゲートウェイ（`proxy`）も選べる | ○ | [インストールする](../operate/install.ja.md) |
 | D-04 | どの IdP を使うか、そのクライアントを誰が作るか | Google、OIDC（Entra ID・Okta・Keycloak・Auth0・Cognito・GitLab）、GitHub。いくつでも | ○ | [サインインの方法を設定する](../operate/signin/overview.ja.md) |
-| D-05 | サインインを許すメールアドレスとドメイン | 最初は少なくとも 1 つ。全部空で誰も招待されていなければ、最初の配備管理者も入れない | ○ | [インストールする](../operate/install.ja.md) |
+| D-05 | サインインを許すメールアドレスとドメイン | 最初の配備管理者が使うサインインの方法で、その人が通ること。メールの許可リストが全部空で誰も招待されていなければ、Google と OIDC では最初の配備管理者も入れない（GitHub は許可した組織で決まる） | ○ | [インストールする](../operate/install.ja.md) |
 | D-06 | 最初の配備管理者 | メールアドレス | ○ | [インストールする](../operate/install.ja.md) |
-| D-07 | 名簿にない人を入れるか | `invite`（招待した人だけ）、`auto`（許可リストを通れば既定のテナントに入る） | ○ | [`AF_PROVISION` を `invite` にするか `auto` にするか](../operate/install-decisions.ja.md#afprovision-を-invite-にするか-auto-にするか) |
+| D-07 | 名簿にもテナントの自動参加ドメインにもない人を入れるか | `invite`（入れない）、`auto`（許可リストを通れば既定のテナントに入る） | ○ | [`AF_PROVISION` を `invite` にするか `auto` にするか](../operate/install-decisions.ja.md#afprovision-を-invite-にするか-auto-にするか) |
 | D-08 | テナントを分けるか | 1 つ（既定）、複数 | ○ | [テナントを 1 つにするか、分けるか](../operate/install-decisions.ja.md#テナントを-1-つにするか分けるか) |
-| D-09 | `AF_MASTER_KEY` の控えをどこに保管し、復元のときにどう取り出すか | データとは別の保管庫（パスワード保管庫・シークレットマネージャー） | × | [配備のキーを扱う](../operate/secure/deployment-keys.ja.md) |
+| D-09 | `AF_MASTER_KEY` を生成し、控えをどこに保管するか | データとは別の保管庫（パスワード保管庫・シークレットマネージャー）。保管庫は移せるが、キーの値は変えられず、失うと戻らない | × | [配備のキーを扱う](../operate/secure/deployment-keys.ja.md) |
 | D-10 | データをどこに置き、配備を消したときに残すか | 形態ごとに違う（下の表） | 形態による | 形態ごとの準備のページ |
 | D-11 | バックアップをどう取るか | 形態ごとに違う（下の表） | ○ | 形態ごとの準備のページ |
 | D-12 | プレビュー用サブドメインを使うか、どのドメインに置くか | 使わない（既定）、Console とは別の登録ドメイン（推奨）、Console の兄弟 | △ | [プレビュー用ドメインを別のドメインに置く](../operate/secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く) |
 | D-13 | 外向きの通信をどのアドレスから出すか、記録・制限するか | 形態ごとに違う（下の表） | △ | [外向きの通信を制御する](../operate/secure/egress.ja.md) |
-| D-14 | イメージをどこから取り、どの版にするか | 公開レジストリ、自前のレジストリ | ○ | [アップグレードする](../operate/run/upgrade.ja.md) |
+| D-14 | イメージをどこから取り、どの版にするか | 公開レジストリ、自前のレジストリ。新しい版へは上げられるが、前の版に戻すには上げる前のバックアップから復元する | △ | [アップグレードする](../operate/run/upgrade.ja.md) |
 
 - D-01 が決まると、IdP に登録するリダイレクト URI（`https://<ドメイン>/oauth2/callback`）が決まります。IdP の担当者に頼むのは、そのあとです
 - D-01 は設定を変えるだけでは済みません。IdP のリダイレクト URI、証明書と DNS、メンバーに配った URL（テナント専用の `/login/<slug>` を含む）を作り直すことになります
@@ -49,7 +49,7 @@ Kubernetes の列は GKE のもので、Terraform の変数と、オーバーレ
 
 | 番号 | compose | ECS | Kubernetes（GKE） |
 |---|---|---|---|
-| D-01 | `PUBLIC_DOMAIN`、`PUBLIC_BASE_URL`。DNS の A / AAAA はどこで管理してもよい | `30-ingress` の `Fqdn`、`HostedZoneId`（同じアカウントの Route 53） | Terraform の `fqdn`、`dns_zone`（同じプロジェクトの Cloud DNS）。`cp.env` の `PUBLIC_DOMAIN`、`PUBLIC_BASE_URL` |
+| D-01 | `PUBLIC_DOMAIN`、`PUBLIC_BASE_URL`。DNS の A / AAAA はどこで管理してもよい。ec2-single のスタックは `Fqdn` と `HostedZoneName` | `30-ingress` の `Fqdn`、`HostedZoneId`（同じアカウントの Route 53） | Terraform の `fqdn`、`dns_zone`（同じプロジェクトの Cloud DNS）。`cp.env` の `PUBLIC_DOMAIN`、`PUBLIC_BASE_URL` |
 | D-02 | `Caddyfile`。既定の手順では 80 と 443 を外から届くようにする | ACM が DNS 検証で発行する（決めることはない） | Certificate Manager が発行する（決めることはない） |
 | D-03 | `AUTH` | `AuthMode`（`oauth` だけ） | `cp.env` の `AUTH` |
 | D-04 | `GOOGLE_OAUTH_*`、`AF_OIDC_*`、`AF_GITHUB_*`、`GITHUB_OAUTH_*` | `GoogleClientId`、`Oidc*`（OIDC の IdP は 1 つまで）、`Github*`。クライアントシークレットは SSM（`/af-cp/…`） | `cp.env` に ID、Secret `af-cp-secrets` にクライアントシークレット |
@@ -58,10 +58,10 @@ Kubernetes の列は GKE のもので、Terraform の変数と、オーバーレ
 | D-07 | `AF_PROVISION` | `AfProvision`（既定 `invite`） | `cp.env` に `AF_PROVISION` を足す（同梱の `cp.env` にはなく、書かないと `auto`） |
 | D-08 | Console の **管理** | Console の **管理** | Console の **管理** |
 | D-09 | `.env` の `AF_MASTER_KEY`。控えを保管庫に | SSM の `/af-cp/master-key`。控えを保管庫に | Secret `af-cp-secrets`。控えを保管庫に |
-| D-10 | `DATA_DIR`（絶対パスを変えるには移す手順が要る） | `10-data` の `Persistence` | Terraform が作る Cloud SQL。メンバーごとのボリュームは、Terraform が作る StorageClass に従ってクラスターが作る（`reclaimPolicy: Delete`） |
-| D-11 | `backup.sh` を定期的に動かす（[バックアップして復元する](../operate/run/backup-restore.ja.md)） | `Persistence=retain` で EFS と RDS のバックアップ（[EFS をバックアップ・復元する](../operate/aws-ecs/backup.ja.md)） | Terraform の `sql_backup_retention_days`。ディスクは別にスナップショットの予定を入れる（[バックアップ・復元する](../operate/kubernetes/backup.ja.md)） |
+| D-10 | `DATA_DIR`（絶対パスを変えるには移す手順が要る） | `10-data` の `Persistence` | Terraform が作る Cloud SQL と、Control Plane のディスク（`af-cp-data`）。メンバーごとのボリュームは、Terraform が作る StorageClass に従ってクラスターが作る（`reclaimPolicy: Delete`） |
+| D-11 | `backup.sh` を定期的に動かす（[バックアップして復元する](../operate/run/backup-restore.ja.md)） | `Persistence=retain` で EFS と RDS のバックアップ（[EFS をバックアップ・復元する](../operate/aws-ecs/backup.ja.md)） | Terraform の `sql_backup_retention_days`。Control Plane のディスク（`af-cp-data`）には別にスナップショットの予定を入れる。ホームはバックアップされない（[バックアップ・復元する](../operate/kubernetes/backup.ja.md#残すべきもの)） |
 | D-12 | `AF_PREVIEW_DOMAIN`。ワイルドカードの DNS と証明書は自分で用意する | `PreviewDomain`、`PreviewHostedZoneId` | Terraform の `preview_domain`（`dns_zone` の中に置く）、`cp.env` の `AF_PREVIEW_DOMAIN` |
-| D-13 | ホストのアドレス | `00-network` の `NatEipAllocationId`、`EgressRoute` | Terraform が作る Cloud NAT の固定アドレス |
+| D-13 | ホストのアドレス。記録と制限は [Docker Compose でワークスペースを柵で囲う](../operate/secure/egress.ja.md#docker-compose-でワークスペースを柵で囲う) | `00-network` の `EgressRoute`、`NatEipAllocationId`、ゲートウェイなら `GatewayEipAllocationId` と `GatewayEipAddress` | Terraform が作る Cloud NAT の固定アドレス。記録と制限は [外向きの通信を制御する](../operate/secure/egress.ja.md) |
 | D-14 | `REGISTRY`・`VERSION`、ワークスペースは `WS_IMAGE` | `ImageTag`（Control Plane とワークスペースで同じ版）。ECR に push する | Control Plane は `kustomization.yaml` の `images:`、ワークスペースは Terraform の `workspace_image`。自前のレジストリなら `artifact_registry_repository` |
 
 ネイティブパッケージと WSL・Mac での個人用の利用は、1 人で `127.0.0.1` を使うため、この表の多くが当てはまりません。
