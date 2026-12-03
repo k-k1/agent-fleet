@@ -123,6 +123,12 @@ type threadHandle struct {
 	holding bool
 	held    []record
 
+	// lostTurns and withheld keep the answer proof honest after a failed append (turnend.go):
+	// lostTurns is the turns with an item the mirror failed to write ("" for an item that names
+	// no turn), withheld the turns whose `completed` terminal was therefore not recorded.
+	lostTurns map[string]struct{}
+	withheld  []string
+
 	// Live context fill (session/contextUsage). Separate lock from mu so onNotify
 	// can record context without contending with turn plumbing. Read by ManagedContext.
 	ctxMu       sync.Mutex
@@ -307,6 +313,9 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 			h.mu.Unlock()
 			backfilled := ok && h.backfillMirror(items)
 			whole := backfilled && full
+			if whole {
+				h.settleLostTurns()
+			}
 			if err := openStore(h.slotSid).recordLastTurn(res.LastTurn, whole); err != nil {
 				log.Printf("muse: %s: transcript turn end: %v", h.name, err)
 			}
@@ -649,6 +658,7 @@ func (h *threadHandle) onItem(it msp.Item) {
 	h.mu.Unlock()
 	if err := openStore(sid).appendRecord(r); err != nil {
 		log.Printf("muse: %s: transcript append: %v", h.name, err)
+		h.noteLostItem(it)
 	}
 }
 
@@ -673,6 +683,7 @@ func (h *threadHandle) releaseItems() {
 		h.trackBgLocked(r.Item)
 		if err := st.appendRecord(r); err != nil {
 			log.Printf("muse: %s: transcript append: %v", h.name, err)
+			h.noteLostItemLocked(r.Item)
 		}
 	}
 	h.held, h.holding = nil, false
@@ -830,7 +841,7 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 	// before the stale-completion guard: it describes the turn that ended, not the one that
 	// replaced it.
 	if p.TurnID != "" {
-		h.onItem(turnEndItem(p.TurnID, p.Terminal))
+		h.recordTurnEnd(p.TurnID, p.Terminal)
 	}
 	h.mu.Lock()
 	newest := p.TurnID == "" || h.lastTurn == "" || p.TurnID == h.lastTurn || p.TurnID == h.starting

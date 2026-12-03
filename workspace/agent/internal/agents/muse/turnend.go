@@ -1,6 +1,7 @@
 package muse
 
 import (
+	"log"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
@@ -55,4 +56,78 @@ func (s *store) recordLastTurn(lt *msp.LastTurn, whole bool) error {
 		}
 	}
 	return s.AppendFrom(turnEndItem(lt.TurnID, lt.Terminal), "")
+}
+
+// noteLostItem remembers that an item of a turn did not reach the mirror. onItem carries on
+// after a failed append (the host owns the conversation of record), so the turn's stored items
+// may now lack its last message or a steer; a `completed` terminal written afterwards would
+// prove the wrong message was the answer.
+func (h *threadHandle) noteLostItem(it msp.Item) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.noteLostItemLocked(it)
+}
+
+// noteLostItemLocked is noteLostItem under h.mu. An item that names no turn is charged to the
+// turn the handle is running, and when there is none to the next terminal ("").
+func (h *threadHandle) noteLostItemLocked(it msp.Item) {
+	turn := str(it.TurnID)
+	if turn == "" {
+		turn = h.turnID
+	}
+	if turn == "" {
+		turn = h.starting
+	}
+	if h.lostTurns == nil {
+		h.lostTurns = map[string]struct{}{}
+	}
+	h.lostTurns[turn] = struct{}{}
+}
+
+// recordTurnEnd writes the turn's terminal record, except a `completed` one for a turn that
+// lost an item: that terminal would be taken as proof that the turn's last stored message is
+// its answer. Withheld, the reader judges the turn as it does when no terminal was recorded
+// (the fallback rules, no worse than before terminals existed), until a whole backfill
+// restores the items (settleLostTurns). A cancelled or failed terminal rules a message out
+// whatever else is missing and is always recorded.
+func (h *threadHandle) recordTurnEnd(turnID string, terminal msp.TurnTerminal) {
+	if terminal == msp.TurnTerminalCompleted {
+		h.mu.Lock()
+		_, lost := h.lostTurns[turnID]
+		if _, anon := h.lostTurns[""]; anon {
+			lost = true
+			delete(h.lostTurns, "") // charged to this terminal
+			h.lostTurns[turnID] = struct{}{}
+		}
+		if lost {
+			h.withheld = append(h.withheld, turnID)
+		}
+		h.mu.Unlock()
+		if lost {
+			log.Printf("muse: %s: turn %s: not recording its completion, the mirror lost an item of it", h.name, turnID)
+			return
+		}
+	}
+	h.onItem(turnEndItem(turnID, terminal))
+}
+
+// settleLostTurns runs once the resume's backfill wrote the host's whole history: what the
+// mirror lost is back, so the completions withheld for it are recorded now. It writes to the
+// store directly (the live items are still held at that point) and keeps a completion whose
+// write fails for the next whole backfill.
+func (h *threadHandle) settleLostTurns() {
+	h.mu.Lock()
+	pending := h.withheld
+	h.withheld, h.lostTurns = nil, nil
+	h.mu.Unlock()
+	st := openStore(h.slotSid)
+	for i, turnID := range pending {
+		if err := st.appendRecord(record{Item: turnEndItem(turnID, msp.TurnTerminalCompleted)}); err != nil {
+			log.Printf("muse: %s: transcript turn end: %v", h.name, err)
+			h.mu.Lock()
+			h.withheld = append(h.withheld, pending[i:]...)
+			h.mu.Unlock()
+			return
+		}
+	}
 }

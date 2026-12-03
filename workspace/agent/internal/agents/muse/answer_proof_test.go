@@ -1,0 +1,265 @@
+package muse
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp/msptest"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
+)
+
+// An answer that hinges on a state that could not be read is undecided, not idle's answer:
+// only a trailing phase-less message with no terminal of its own (and no later user item)
+// depends on it.
+func TestLastAnswerWithUnknownFlight(t *testing.T) {
+	const t1, t2 = "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z"
+	prior := []msp.Item{userMsg("u0"), agentMsg("f0", "previous answer", msp.MessagePhaseFinalAnswer, t1), userMsg("u1")}
+	progress := agentMsg("p", "looking into it", "", t2)
+	for _, tc := range []struct {
+		name      string
+		tail      []msp.Item
+		fl        flight
+		say       string
+		undecided bool
+	}{
+		{"idle: the trailing message is the answer", []msp.Item{progress}, flightIdle, "looking into it", false},
+		{"running: it is not yet", []msp.Item{progress}, flightRunning, "previous answer", false},
+		{"unknown: neither, the read is undecided", []msp.Item{progress}, flightUnknown, "previous answer", true},
+		{"unknown, but a later user item closed the turn", []msp.Item{progress, userMsg("u2")}, flightUnknown, "looking into it", false},
+		{"unknown, but the turn's own completion proves it", []msp.Item{inTurn(progress, "t1"), ended("t1", msp.TurnTerminalCompleted)}, flightUnknown, "looking into it", false},
+		{"unknown, and the turn's cancellation rules it out", []msp.Item{inTurn(progress, "t1"), ended("t1", msp.TurnTerminalCancelled)}, flightUnknown, "previous answer", false},
+		{"unknown, a declared final answer needs no state", []msp.Item{agentMsg("f1", "final", msp.MessagePhaseFinalAnswer, t2)}, flightUnknown, "final", false},
+		{"unknown, a tool call after the message rules it out anyway", []msp.Item{progress, answerToolItem("t")}, flightUnknown, "previous answer", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := append(append([]msp.Item{}, prior...), tc.tail...)
+			got, undecided := lastAnswerWith(items, nil, tc.fl)
+			if got.Say != tc.say || undecided != tc.undecided {
+				t.Errorf("= %q undecided=%v, want %q undecided=%v", got.Say, undecided, tc.say, tc.undecided)
+			}
+		})
+	}
+}
+
+func statusFilePath(sid string) string {
+	return filepath.Join(paths.AgentStateDir(), "session-status", sid+".json")
+}
+
+// A status file that exists but cannot be read is a failed read of the answer when the answer
+// depends on it (the caller keeps the card it had), not an idle session; a missing file is
+// still the idle default, and a readable one is believed.
+func TestLastAnswerFailsWhenTheStateIsUnreadable(t *testing.T) {
+	newStore(t)
+	m := metaFor(t, "muse-state-unknown")
+	st := openStore(slotSid(m))
+	_ = st.Append(userMsg("u0"))
+	_ = st.Append(agentMsg("f0", "previous answer", msp.MessagePhaseFinalAnswer, "2026-11-30T09:00:00Z"))
+	_ = st.Append(userMsg("u1"))
+	_ = st.Append(agentMsg("p", "looking into it", "", "2026-11-30T10:00:00Z"))
+	sid := slotSid(m)
+	path := statusFilePath(sid)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if a, ok := (agentImpl{}).LastAnswer(m, true); !ok || a.Say != "looking into it" {
+		t.Fatalf("no status file: %q ok=%v, want the idle default", a.Say, ok)
+	}
+	for name, content := range map[string]string{"garbage": "{not json", "empty": ""} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if a, ok := (agentImpl{}).LastAnswer(m, true); ok {
+			t.Errorf("%s status file: ok with %q, want a failed read", name, a.Say)
+		}
+		// Not alive: the status file is not consulted.
+		if a, ok := (agentImpl{}).LastAnswer(m, false); !ok || a.Say != "looking into it" {
+			t.Errorf("%s status file, stopped session: %q ok=%v", name, a.Say, ok)
+		}
+	}
+	// The failed read was not cached: once the file is readable the answer follows it.
+	if err := os.WriteFile(path, []byte(`{"state":"idle"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := (agentImpl{}).LastAnswer(m, true); !ok || a.Say != "looking into it" {
+		t.Errorf("readable idle: %q ok=%v", a.Say, ok)
+	}
+	if err := os.WriteFile(path, []byte(`{"state":"working"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if a, ok := (agentImpl{}).LastAnswer(m, true); !ok || a.Say != "previous answer" {
+		t.Errorf("readable working: %q ok=%v", a.Say, ok)
+	}
+}
+
+// failAppends makes the store's file unwritable (a directory in its place) and returns the
+// function that restores it.
+func failAppends(t *testing.T, sid string) (restore func()) {
+	t.Helper()
+	p := openStore(sid).Path()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saved := p + ".saved"
+	if _, err := os.Stat(p); err == nil {
+		if err := os.Rename(p, saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(saved); err == nil {
+			if err := os.Rename(saved, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func turnEndOf(t *testing.T, sid, turn string) (msp.ItemStatus, bool) {
+	t.Helper()
+	items, err := openStore(sid).Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.ItemID == "turnEnd:"+turn {
+			return it.Status, true
+		}
+	}
+	return "", false
+}
+
+// A live item that failed to append leaves the turn's stored messages incomplete, so the
+// `completed` terminal that follows must not be recorded as proof; a terminal that rules the
+// message out still is.
+func TestFailedLiveAppendWithholdsTheCompletedProof(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		lost     func(turn string) msp.Item
+		terminal msp.TurnTerminal
+		want     msp.ItemStatus // "" = no record
+	}{
+		{"a lost item of the turn", func(turn string) msp.Item { return inTurn(agentMsg("late", "steered reply", "", ""), turn) }, msp.TurnTerminalCompleted, ""},
+		{"a lost item that names no turn, while the turn runs", func(string) msp.Item { return agentMsg("late", "steered reply", "", "") }, msp.TurnTerminalCompleted, ""},
+		{"a lost item of another turn does not taint this one", func(string) msp.Item { return inTurn(agentMsg("late", "x", "", ""), "t-other") }, msp.TurnTerminalCompleted, msp.ItemStatusCompleted},
+		{"cancelled is recorded anyway", func(turn string) msp.Item { return inTurn(agentMsg("late", "x", "", ""), turn) }, msp.TurnTerminalCancelled, msp.ItemStatusCancelled},
+		{"failed is recorded anyway", func(turn string) msp.Item { return inTurn(agentMsg("late", "x", "", ""), turn) }, msp.TurnTerminalFailed, msp.ItemStatusFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			h := &threadHandle{running: true, turnID: "t1"}
+			newTestHandle(t, h)
+			registerHandle(t, h.name, h)
+			h.onItem(inTurn(userMsg("u1"), "t1"))
+			restore := failAppends(t, h.slotSid)
+			h.onItem(tc.lost("t1"))
+			restore()
+			h.finishTurn(msp.TurnCompletedParams{TurnID: "t1", Terminal: tc.terminal})
+			got, ok := turnEndOf(t, h.slotSid, "t1")
+			if tc.want == "" && ok || tc.want != "" && got != tc.want {
+				t.Errorf("turnEnd:t1 = %q (recorded %v), want %q", got, ok, tc.want)
+			}
+		})
+	}
+}
+
+// The same for an item held during a resume and lost when released, and the withheld
+// completion is written once a whole backfill restored what the mirror lost.
+func TestWithheldCompletionIsRecordedAfterAWholeBackfill(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := &threadHandle{running: true, turnID: "t1"}
+	newTestHandle(t, h)
+	registerHandle(t, h.name, h)
+	h.holdItems()
+	h.onItem(inTurn(agentMsg("late", "steered reply", "", ""), "t1"))
+	restore := failAppends(t, h.slotSid)
+	h.releaseItems()
+	restore()
+	h.finishTurn(msp.TurnCompletedParams{TurnID: "t1", Terminal: msp.TurnTerminalCompleted})
+	if _, ok := turnEndOf(t, h.slotSid, "t1"); ok {
+		t.Fatal("the completion of a turn whose item was lost on release was recorded")
+	}
+	h.settleLostTurns()
+	if got, ok := turnEndOf(t, h.slotSid, "t1"); !ok || got != msp.ItemStatusCompleted {
+		t.Errorf("after the whole backfill: turnEnd:t1 = %q (recorded %v), want completed", got, ok)
+	}
+	// Settled: a later turn is not tainted by the old loss.
+	h.finishTurn(msp.TurnCompletedParams{TurnID: "t2", Terminal: msp.TurnTerminalCompleted})
+	if got, ok := turnEndOf(t, h.slotSid, "t2"); !ok || got != msp.ItemStatusCompleted {
+		t.Errorf("turnEnd:t2 = %q (recorded %v), want completed", got, ok)
+	}
+}
+
+// End to end: the withheld proof leaves the answer to the fallback rules, which is what a
+// store from before terminals gave, and not to a stale `completed`.
+func TestAnswerWithoutTheWithheldProofFallsBack(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := &threadHandle{running: true, turnID: "t1"}
+	newTestHandle(t, h)
+	registerHandle(t, h.name, h)
+	h.onItem(inTurn(userMsg("u1"), "t1"))
+	h.onItem(inTurn(agentMsg("a1", "looking into it", "", "2026-11-30T10:00:00Z"), "t1"))
+	restore := failAppends(t, h.slotSid)
+	h.onItem(inTurn(agentMsg("a2", "the real answer", "", "2026-11-30T10:01:00Z"), "t1"))
+	restore()
+	h.finishTurn(msp.TurnCompletedParams{TurnID: "t1", Terminal: msp.TurnTerminalCompleted})
+	items, err := openStore(h.slotSid).Items()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Running: the progress message is not taken as the answer on the strength of a terminal.
+	if got, _ := lastAnswerWith(items, nil, flightRunning); got.Say != "" {
+		t.Errorf("running: %q, want no answer", got.Say)
+	}
+}
+
+// A resume that backfilled the host's whole history records the completions withheld for what
+// the mirror lost; one that could not read the history leaves them withheld.
+func TestResumeSettlesWithheldCompletionsOnlyOnAWholeBackfill(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		historyOK bool
+		want      bool
+	}{
+		{"whole history", true, true},
+		{"history unreadable", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			h := &threadHandle{slotSid: "00000000-0000-5000-8000-0000000000e1"}
+			host := newTestHandle(t, h)
+			registerHandle(t, h.name, h)
+			h.lostTurns = map[string]struct{}{"t1": {}}
+			h.withheld = []string{"t1"}
+			writeSession(h.slotSid, museSession{ID: "01a0c1d6-0000-7000-8000-0000000000e2", Path: "/tmp/old.jsonl"})
+			sess := map[string]any{"sessionId": "01a0c1d6-0000-7000-8000-0000000000e2", "path": "/tmp/s.jsonl", "status": "idle", "createdAt": "", "updatedAt": "", "turnCount": 1}
+			hist := map[string]any{"mode": "inline", "items": []any{}}
+			if !tc.historyOK {
+				hist = map[string]any{"mode": "none"}
+				host.Handle(msp.MethodSessionRead, func(msptest.Message) (any, *msp.Error) {
+					return nil, &msp.Error{Code: -32603, Message: "read failed"}
+				})
+			}
+			host.Handle(msp.MethodSessionResume, func(msptest.Message) (any, *msp.Error) {
+				return map[string]any{"session": sess, "history": hist, "pendingRequests": []any{}, "viewCursor": "c1"}, nil
+			})
+			if err := h.openSession(h.cl, agents.ThreadSettings{Model: "muse-spark-1.3"}); err != nil {
+				t.Fatalf("openSession: %v", err)
+			}
+			got, ok := turnEndOf(t, h.slotSid, "t1")
+			if ok != tc.want || ok && got != msp.ItemStatusCompleted {
+				t.Errorf("turnEnd:t1 = %q (recorded %v), want recorded=%v", got, ok, tc.want)
+			}
+		})
+	}
+}

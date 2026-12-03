@@ -137,3 +137,25 @@ func TestOrphanedStagingIsNotAStoreEntry(t *testing.T) {
 		t.Fatalf("store dir files = %v, want [sid1]", files)
 	}
 }
+
+func TestLoadTellsMissingFromUnreadable(t *testing.T) {
+	root := t.TempDir()
+	js := JSON[struct{ N int }](func() string { return root }, "j", ".json")
+	if _, found, err := js.Load("nope"); found || err != nil {
+		t.Errorf("missing: found=%v err=%v, want neither", found, err)
+	}
+	if err := js.Write("k", struct{ N int }{42}); err != nil {
+		t.Fatal(err)
+	}
+	if v, found, err := js.Load("k"); !found || err != nil || v.N != 42 {
+		t.Errorf("stored: %+v found=%v err=%v", v, found, err)
+	}
+	for name, content := range map[string]string{"empty": "", "garbage": "{nope"} {
+		if err := os.WriteFile(js.Path("k"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := js.Load("k"); found || err == nil {
+			t.Errorf("%s: found=%v err=%v, want an error", name, found, err)
+		}
+	}
+}

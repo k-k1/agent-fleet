@@ -553,6 +553,20 @@ func LiveState(sid string) string {
 	return state
 }
 
+// LiveStateKnown is LiveState for a reader that must not take a failed read for idle: known is
+// false when the status file exists but cannot be read, and the state is then empty. A missing
+// file is still the idle default (a live session nothing has written about yet).
+func LiveStateKnown(sid string) (state string, known bool) {
+	st, found, err := statusFiles.Load(sid)
+	if err != nil {
+		return "", false
+	}
+	if !found {
+		return "idle", true
+	}
+	return st.State, true
+}
+
 // sourceWarmup bounds how long a stored "working" may stand in for a hook-less kind's own
 // state source: long enough to cover launch and a first prompt before that source exists
 // (seconds, measured), short enough that a working nothing will ever clear cannot hold the
