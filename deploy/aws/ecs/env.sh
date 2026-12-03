@@ -934,7 +934,9 @@ af_read_params() {
   AF_PARAMS=()
   [ -r "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in ""|\#*) continue ;; esac
+    # Blank and comment lines, indented ones included: an indented "  # note" would otherwise
+    # reach --parameter-overrides as a parameter.
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
     AF_PARAMS+=("$line")
   done < "$f"
 }

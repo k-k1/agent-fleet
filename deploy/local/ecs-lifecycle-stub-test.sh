@@ -3036,7 +3036,12 @@ ex_check() { # ex_check <dir> — every Key= is a declared parameter, and every 
   for f in "$1"/params/* "$1"/optional/*; do
     [ -f "$f" ] || continue
     slug="$(basename "$f")"
-    keys="$(grep -v '^[[:space:]]*#' "$f" | grep -v '^[[:space:]]*$' | sed 's/=.*//')"
+    keys="$(grep -v '^[[:space:]]*#' "$f" | grep -v '^[[:space:]]*$')"
+    # Every line is Key=Value: a line without the = reaches `deploy` as a malformed override.
+    if printf '%s\n' "$keys" | grep -vq '^[A-Za-z0-9_]*='; then
+      echo "    $slug has a line that is not Key=Value" >&2; bad=1
+    fi
+    keys="$(printf '%s\n' "$keys" | sed 's/=.*//')"
     while IFS= read -r key; do
       [ -n "$key" ] || continue
       tpl_params "$ECS/cfn/$slug.yaml" declared | grep -qx "$key" || { echo "    $slug declares no parameter $key" >&2; bad=1; }
@@ -3055,8 +3060,10 @@ mkdir -p "$WORK/bad/params"
 echo "Cluster=foo" > "$WORK/bad/params/20-platform"
 ! ex_check "$WORK/bad" 2>/dev/null || fail "ex_check passed a key that is a resource and not a parameter (the check is blind)"
 echo "Persistence=delete" > "$WORK/bad/params/30-ingress"
+echo "LlmEnabled" > "$WORK/bad/params/60-engines"
 bad_out="$(ex_check "$WORK/bad" 2>&1 || true)"   # not a pipe into grep -q: SIGPIPE + pipefail would fail it
 case "$bad_out" in *"30-ingress has no required parameter Fqdn"*) ;; *) fail "ex_check missed a required parameter";; esac
+case "$bad_out" in *"60-engines has a line that is not Key=Value"*) ;; *) fail "ex_check missed a line without =";; esac
 
 # 8a: the files as the repository ships them are not buildable: every <fill-in> is named, and
 # nothing is deployed (with --yes too).
@@ -3089,6 +3096,8 @@ cp -r "$ECS/example" "$WORK/first"
 sed -i -e 's|^Fqdn=.*|Fqdn=af.example.test|' -e 's|^HostedZoneId=.*|HostedZoneId=ZTEST|' \
   -e 's|^AllowedEmails=.*|AllowedEmails=a@example.test|' -e 's|^SuperAdminEmails=.*|SuperAdminEmails=a@example.test|' \
   -e 's|^GoogleClientId=.*|GoogleClientId=gid|' "$WORK/first/params/30-ingress"
+# An indented comment is a comment: neither a fill-in nor a parameter handed to CloudFormation.
+printf '  # a note <fill-in: not a value>\n\n' >> "$WORK/first/params/10-data"
 cp -r "$WORK/first" "$WORK/first.orig"
 : > "$LOG"
 AF_IMAGE_TAG=0.0.0-from-the-shell "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
@@ -3102,6 +3111,7 @@ order "crane copy ghcr.io/k-k1/agent-fleet/workspace:9.9.9-dev-test" "cloudforma
 grep -q "deploy --stack-name af-ecs-ingress .*Fqdn=af.example.test" "$LOG" || fail "30-ingress did not get the filled-in Fqdn"
 grep -q "deploy --stack-name af-ecs-ingress .*ImageTag=9.9.9-dev-test" "$LOG" || fail "30-ingress did not get --image-tag"
 hasnt "0.0.0-from-the-shell"
+hasnt "a note"
 hasnt "cloudformation deploy --stack-name af-ecs-ec2-pool"
 hasnt "cloudformation deploy --stack-name af-ecs-tts"
 hasnt "cloudformation deploy --stack-name af-ecs-engines"
@@ -3109,9 +3119,16 @@ hasnt "cloudformation deploy --stack-name af-ecs-engines"
 [ ! -e "$AF_DEPLOY_STATE_DIR/pn.ap-northeast-1" ] || fail "a --params-dir build wrote captured state"
 diff -r "$WORK/first" "$WORK/first.orig" > /dev/null || fail "standup.sh edited the directory it read"
 
-# 8c: the pool is turned on by its file, and its launch template reaches 30-ingress.
-cp "$ECS/example/optional/40-ec2-pool" "$WORK/first/params/40-ec2-pool"
+# 8c: the pool is turned on by its file, and its launch template reaches 30-ingress. EC2 slots
+# without the file would deploy a Control Plane that cannot start, so that is refused first.
 echo "WsRuntime=ecs-ec2" >> "$WORK/first/params/30-ingress"
+: > "$LOG"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8c0" 2>&1 </dev/null; then
+  fail "standup accepted WsRuntime=ecs-ec2 with no pool file"
+fi
+grep -q "WsRuntime=ecs-ec2 but there is no params/40-ec2-pool" "$WORK/out8c0" || fail "the missing pool file was not named"
+hasnt "cloudformation deploy"
+cp "$ECS/example/optional/40-ec2-pool" "$WORK/first/params/40-ec2-pool"
 : > "$LOG"
 "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
   --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8c" 2>&1 </dev/null \
@@ -3157,6 +3174,14 @@ if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes --params-dir "$W
   fail "standup let env replace --stack"
 fi
 grep -q "names the ingress stack some-other-ingress but --stack is af-ecs-ingress" "$WORK/out8f" || fail "the --stack conflict was not named"
+hasnt "cloudformation deploy"
+
+# 8f2: an ingress stack that already exists is not a first build (t-ingress is live in this stub).
+: > "$LOG"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --stack t-ingress --yes --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8f2" 2>&1 </dev/null; then
+  fail "standup applied --params-dir to a live ingress stack"
+fi
+grep -q "already exists" "$WORK/out8f2" || fail "the live ingress was not named"
 hasnt "cloudformation deploy"
 
 # 8g: a CAPTURE with a stale params/40-ec2-pool and an empty AF_STACK_POOL does not get a pool

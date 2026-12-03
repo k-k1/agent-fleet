@@ -133,6 +133,14 @@ if [ -n "$PARAMS_DIR" ]; then
 fi
 export AF_YES AF_DRY
 af_env_init "$PROFILE" "$REGION" "$STACK" "$PARAMS_DIR"
+# A first build is for a deployment that does not exist. With the ingress stack already there,
+# af_env_init takes the live stack names and never reads env, so a hand-written set would be
+# applied to a running deployment (a Persistence=delete over a retained one, for instance).
+if [ -n "$PARAMS_DIR" ] && [ "$AF_LIVE" = 1 ]; then
+  echo "ERROR: the ingress stack $STACK already exists in $AF_PROFILE/$AF_REGION; --params-dir builds a deployment that is not there yet." >&2
+  echo "       To rebuild or move an existing one, run capture-env.sh and standup.sh without --params-dir." >&2
+  exit 1
+fi
 # env is sourced after the argument is read, so a stack name in it can replace --stack, and
 # the deploy would then update another ingress than the one checked above.
 if [ -n "$PARAMS_DIR" ] && [ "$AF_STACK_INGRESS" != "$STACK" ]; then
@@ -232,6 +240,13 @@ SSM_PREFIX="$(p30 SsmPrefix)"; : "${SSM_PREFIX:=/af-cp}"
 HOSTED_ZONE="$(p30 HostedZoneId)"
 CP_ARCH="${CP_ARCH_ARG:-$(p30 CpArch)}"; : "${CP_ARCH:=x86_64}"
 case "$CP_ARCH" in x86_64|arm64) ;; *) echo "--cp-arch takes x86_64|arm64 (got '$CP_ARCH')" >&2; exit 2 ;; esac
+
+# WsRuntime=ecs-ec2 runs workspaces on the slot pool, and 30-ingress refuses to start the Control
+# Plane without a launch template. A first build gets it from the pool stack it builds, so the
+# pool file has to be there (or an explicit Ec2SlotLaunchTemplate for a pool built elsewhere).
+if [ -n "$PARAMS_DIR" ] && [ "$(p30 WsRuntime)" = ecs-ec2 ] && [ -z "$AF_STACK_POOL" ] && [ -z "$(p30 Ec2SlotLaunchTemplate)" ]; then
+  say_missing "WsRuntime=ecs-ec2 but there is no params/40-ec2-pool (copy optional/40-ec2-pool into params/) and no Ec2SlotLaunchTemplate"
+fi
 
 have_ssm() { "${AWS[@]}" ssm get-parameter --name "$1" --query 'Parameter.Name' --output text >/dev/null 2>&1; }
 # have_ssm never reads a value. The two keys are the exception, and only for their length:
@@ -549,7 +564,7 @@ tpl_default() {
   awk -v n="$2" '
     $0 == "  " n ":" { f = 1; next }
     f && /^  [A-Za-z0-9]+:/ { exit }
-    f && /^    Default:/ { sub(/^    Default: */, ""); gsub(/"/, ""); print; exit }
+    f && /^    Default:/ { sub(/^    Default: */, ""); sub(/[[:space:]]+#.*$/, ""); gsub(/["\047]/, ""); print; exit }
   ' "$CFN_DIR/$1.yaml" 2>/dev/null
 }
 
