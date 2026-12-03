@@ -428,6 +428,9 @@ func turnsFromItems(items []msp.Item) []transcript.Turn {
 			t := openAssistant(it)
 			t.Parts = append(t.Parts, turnErrorPart(it))
 
+		case itemKindTurnEnd:
+			// Bookkeeping for the answer reader (turnend.go); nothing to show.
+
 		default:
 			// `hookRun` and any kind a later muse adds: the schema's rule is that an unknown
 			// kind is rendered generically, never skipped — a dropped item is a hook that ran
@@ -800,7 +803,7 @@ func turnOrder(items []msp.Item) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, it := range items {
-		if it.TurnID == nil || *it.TurnID == "" || seen[*it.TurnID] {
+		if it.Kind == itemKindTurnEnd || it.TurnID == nil || *it.TurnID == "" || seen[*it.TurnID] {
 			continue
 		}
 		seen[*it.TurnID] = true

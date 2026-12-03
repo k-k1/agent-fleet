@@ -586,3 +586,34 @@ func TestPurgeSlotForgetsTheAnswer(t *testing.T) {
 		t.Errorf("after PurgeSlot: cached=%v spoke=%v, want both forgotten", cached, spoke)
 	}
 }
+
+// A purge that lands while a read is parsing must not be undone by that read: the Muse log
+// survives the purge, so the validating stat passes and the read would re-register the sid.
+func TestPurgeDuringAReadIsNotUndone(t *testing.T) {
+	newStore(t)
+	m := metaFor(t, "muse-purge-race")
+	st := openStore(slotSid(m))
+	_ = st.Append(userMsg("u1"))
+	_ = st.Append(agentMsg("f1", "one", msp.MessagePhaseFinalAnswer, "2026-11-30T10:00:00Z"))
+	answerAfterRead = func() { (agentImpl{}).PurgeSlot(m, nil) }
+	t.Cleanup(func() { answerAfterRead = func() {} })
+	if a, ok := (agentImpl{}).LastAnswer(m, false); !ok || a.Say != "one" {
+		t.Fatalf("the read that overlapped the purge = %+v %v, want its own answer", a, ok)
+	}
+	answerCacheMu.Lock()
+	_, cached := answerCache[st.sid]
+	_, spoke := answerSpoke[st.sid]
+	answerCacheMu.Unlock()
+	if cached || spoke {
+		t.Errorf("after a purge during the read: cached=%v spoke=%v, want neither", cached, spoke)
+	}
+	// The next read, with no purge in flight, publishes as usual.
+	answerAfterRead = func() {}
+	_, _ = (agentImpl{}).LastAnswer(m, false)
+	answerCacheMu.Lock()
+	_, cached = answerCache[st.sid]
+	answerCacheMu.Unlock()
+	if !cached {
+		t.Error("a read with no purge in flight was not cached")
+	}
+}

@@ -46,10 +46,19 @@ const answerCacheMax = 256
 // eviction cannot turn it back into "never spoke".
 //
 // A running session is "in flight" unless its status says idle: only then can a phase-less
-// message at the end of the store still turn out to be the sentence before a tool call.
+// message at the end of the store still turn out to be the sentence before a tool call. That
+// is the fallback; a turn whose terminal AF recorded (turnend.go) is judged by it instead.
+//
+// A purge that lands while a read is in progress must not be undone by that read: the Muse log
+// survives the purge, so the validating stat still passes and the read would register the
+// purged sid again. answerForgets counts the forgets, and a read that saw one move does not
+// publish its snapshot to the cache.
 func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 	st := openStore(slotSid(m))
 	inFlight := alive && status.LiveState(st.sid) != "idle"
+	answerCacheMu.Lock()
+	forgets := answerForgets
+	answerCacheMu.Unlock()
 	for attempt := 0; attempt < 2; attempt++ {
 		fi, err := os.Stat(st.Path())
 		if err != nil {
@@ -79,6 +88,10 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 			continue // moved under the read: do not publish this snapshot
 		}
 		answerCacheMu.Lock()
+		if answerForgets != forgets {
+			answerCacheMu.Unlock()
+			return ans, true // forgotten meanwhile: answer this call, remember nothing
+		}
 		if len(answerCache) >= answerCacheMax {
 			for k := range answerCache {
 				if k != st.sid {
@@ -150,6 +163,7 @@ func forgetAnswer(sid string) {
 	answerCacheMu.Lock()
 	delete(answerCache, sid)
 	delete(answerSpoke, sid)
+	answerForgets++
 	answerCacheMu.Unlock()
 }
 
@@ -169,13 +183,18 @@ var (
 	// answerSpoke marks the stores that were read with items in them. It outlives the cache's
 	// evictions (an entry is a few bytes) and goes with Remove.
 	answerSpoke = map[string]struct{}{}
+	// answerForgets counts forgetAnswer calls. One counter rather than a generation per sid:
+	// a per-sid map would grow with every purged session, while a forget landing in some other
+	// slot's read only costs that read one cache miss.
+	answerForgets uint64
 )
 
 // answerCandidate is one completed agentMessage that may be the turn's answer.
 type answerCandidate struct {
 	text, at, model string
-	final           bool // the host declared it the final answer
-	valid           bool // a phase-less message is dropped when the turn goes on or fails after it
+	final           bool   // the host declared it the final answer
+	valid           bool   // a phase-less message is dropped when the turn goes on or fails after it
+	turn            string // the host turn the message belongs to, "" when the item names none
 }
 
 // lastAnswerOf folds the ordered items into the newest completed answer.
@@ -186,9 +205,13 @@ type answerCandidate struct {
 //   - `finalAnswer` beats everything, and `commentary` is never an answer.
 //   - A message with no phase (older stores) is an answer only on completion evidence: nothing
 //     that does work (a tool call, a delegation, even a child's, which sits behind the
-//     sidechain filter) and no further message, steer, draft or error follows it, and either a
-//     later typed item closes the turn or no turn is in flight. Otherwise it may be the
-//     sentence before the next tool call.
+//     sidechain filter) and no further message, steer, draft or error follows it, and the
+//     evidence the turn ended with it. That evidence is the turn's own recorded terminal
+//     (turnEnd) when there is one: `completed` proves it, and `cancelled` or `failed` rules the
+//     message out, whatever the session's status says now. A turn with no terminal on record
+//     (a store from before they were written, a turn AF did not watch end) falls back to a later
+//     typed item closing the turn or no turn being in flight. Otherwise it may be the sentence
+//     before the next tool call.
 //   - Only `completed` messages count; a cancelled or failed draft, one the stream cut off, a
 //     blank one and a subagent's own never do — and such a draft after a phase-less message
 //     says the turn did not end with it.
@@ -198,6 +221,12 @@ type answerCandidate struct {
 func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) agents.Answer {
 	var best agents.Answer
 	var cands []answerCandidate
+	ended := map[string]msp.ItemStatus{} // turn id -> how its recorded terminal ended it
+	for _, it := range items {
+		if it.Kind == itemKindTurnEnd && it.TurnID != nil && *it.TurnID != "" {
+			ended[*it.TurnID] = it.Status
+		}
+	}
 	invalidate := func() {
 		for i := range cands {
 			cands[i].valid = false
@@ -210,7 +239,12 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			switch {
 			case c.final:
 				pick = c
-			case c.valid && (closed || !inFlight) && (pick == nil || !pick.final):
+			case !c.valid || (pick != nil && pick.final):
+			case c.turn != "" && ended[c.turn] == msp.ItemStatusCompleted:
+				pick = c
+			case c.turn != "" && ended[c.turn] != "":
+				// The turn ended some other way: this was progress, not its answer.
+			case closed || !inFlight:
 				pick = c
 			}
 		}
@@ -256,7 +290,7 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			}
 			cands = append(cands, answerCandidate{
 				text: text, at: trustedTime(str(it.RecordedAt)), model: meta[it.ItemID].first,
-				final: phase == msp.MessagePhaseFinalAnswer, valid: true,
+				final: phase == msp.MessagePhaseFinalAnswer, valid: true, turn: str(it.TurnID),
 			})
 		case msp.ItemKindToolCall, msp.ItemKindWebSearch, itemKindTurnError:
 			invalidate()
