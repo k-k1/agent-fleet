@@ -71,7 +71,7 @@ exit $rc
 ### バックアップを確かめる
 
 - `backup.sh` の終了ステータスが 0 で、`tar tzf <アーカイブ>` でファイルが一覧できること
-- そのあとメンバーが Console に届くこと（`curl -s https://<PUBLIC_DOMAIN>/healthz` が `ok` を返す）。`backup.sh` は起動し直しの失敗を知らせず、`CP_ADDR` だけを確かめても、戻らなかった Caddy には気づけません
+- そのあとメンバーが Console に届くこと（`curl -s https://<PUBLIC_DOMAIN>/healthz` が `ok` を返す）。`backup.sh` は起動し直しの失敗を知らせず、`CP_ADDR` だけを確かめても、戻らなかった Caddy には気づけません。`/healthz` まで認証を求める認証ゲートウェイ（`AUTH=proxy`）の後ろなら、メンバーと同じ経路でサインインし、Console が開くことを確かめます
 - 戻せるかどうかは、戻してみないとわかりません。別のホストで復元を試します（[復元する](#復元する)）
 
 ### メンバーへの影響

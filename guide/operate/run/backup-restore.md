@@ -71,7 +71,7 @@ Save it as a script and run that from cron. It takes no archive when the stop fa
 ### Check a backup
 
 - `backup.sh` exits with 0, and `tar tzf <archive>` lists the files
-- Members can reach the Console again afterwards: `curl -s https://<PUBLIC_DOMAIN>/healthz` prints `ok`. `backup.sh` does not report a failed restart, and a check on `CP_ADDR` alone misses a Caddy that did not come back
+- Members can reach the Console again afterwards: `curl -s https://<PUBLIC_DOMAIN>/healthz` prints `ok`. `backup.sh` does not report a failed restart, and a check on `CP_ADDR` alone misses a Caddy that did not come back. Behind an authentication gateway (`AUTH=proxy`) that guards `/healthz` too, sign in the way members do and check that the Console opens
 - Whether it can be restored is shown only by a restore. Rehearse one on another host ([Restore](#restore))
 
 ### Effect on members
