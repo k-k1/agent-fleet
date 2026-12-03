@@ -276,8 +276,11 @@ func writeTenantCacheWith(servers []ServerDef, fetchedAt int64, watchSources boo
 	// 0600: the cache holds the tenant's header values in plaintext (docs/log/48 §5.1 —
 	// unavoidable, since the CLIs have to be able to read them; the mitigation is the
 	// mode and staying inside home).
-	return writeFileAtomic(tenantCachePath(), b, 0o600)
+	return tenantCacheWrite(tenantCachePath(), b, 0o600)
 }
+
+// tenantCacheWrite writes the tenant cache file; a var so a test can see each write and fail one.
+var tenantCacheWrite = writeFileAtomic
 
 // runtimeDefs is normalizeDefs without the fields no CLI configuration reads (the Console's label,
 // the relay's daily limit), so a change to them alone does not count as a change of the set (it

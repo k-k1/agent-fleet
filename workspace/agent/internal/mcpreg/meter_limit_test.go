@@ -855,10 +855,54 @@ func TestFetchTenantWritesTheSetAndTheSwitchTogether(t *testing.T) {
 	}
 	// The switch alone moving is a write whose failure is reported, not a stamp.
 	kept, _ = acceptTenant([]ServerDef{d})
+	_ = os.Chmod(dir, 0o700)
+	if _, err := saveTenantCache(kept, 3, true); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := saveTenantCache(kept, 3, false); err == nil {
+	if _, err := saveTenantCache(kept, 4, false); err == nil {
 		t.Fatal("a switch that could not be written was reported as written")
+	}
+}
+
+// One answer that moves both the limit and the switch is written once, with both: were they two
+// writes, a failure of the second would leave the new limit in force with the fetch not counted
+// as written, and an older answer could take the limit back.
+func TestFetchTenantWritesALimitAndASwitchChangeInOneWrite(t *testing.T) {
+	withTempCLIHomes(t)
+	resetLimitsRead(t)
+	d := limitDef("g", 0)
+	d.Name = "gmail"
+	kept, _ := acceptTenant([]ServerDef{d})
+	if _, err := saveTenantCache(kept, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	d.DailyCallLimit = 1
+	_, release := heldTenantCP(t, map[string]any{"servers": []ServerDef{d}, "watchSources": true})
+	release() // no answer is held here
+	old := tenantCacheWrite
+	t.Cleanup(func() { tenantCacheWrite = old })
+	var writes []tenantCache
+	tenantCacheWrite = func(path string, b []byte, mode os.FileMode) error {
+		var c tenantCache
+		if err := json.Unmarshal(b, &c); err != nil {
+			t.Fatal(err)
+		}
+		writes = append(writes, c)
+		if len(writes) > 1 {
+			return errors.New("I/O error") // only a second write fails
+		}
+		return old(path, b, mode)
+	}
+	if _, err := FetchTenant(); err != nil {
+		t.Fatal(err)
+	}
+	if len(writes) != 1 {
+		t.Fatalf("the answer took %d writes", len(writes))
+	}
+	if w := writes[0]; !w.WatchSources || len(w.Servers) != 1 || w.Servers[0].DailyCallLimit != 1 {
+		t.Fatalf("the write lacks part of the answer: %+v", w)
 	}
 }
