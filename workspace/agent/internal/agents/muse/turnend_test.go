@@ -404,3 +404,20 @@ func TestLateOlderAnswerDoesNotOverrideANewerFinal(t *testing.T) {
 		t.Errorf("answer = %q, want newer final", got)
 	}
 }
+
+// The same holds across input runs: A completed, B's declared final answer and C's input are
+// all stored, and A's phase-less answer reaches the store only while C runs. B stays.
+func TestLateOlderAnswerAcrossRunsKeepsTheNewerOne(t *testing.T) {
+	const t1, t2 = "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z"
+	items := []msp.Item{
+		inTurn(userMsg("u1"), "t1"), ended("t1", msp.TurnTerminalCompleted),
+		inTurn(userMsg("u2"), "t2"), inTurn(agentMsg("f2", "newer final", msp.MessagePhaseFinalAnswer, t2), "t2"), ended("t2", msp.TurnTerminalCompleted),
+		inTurn(userMsg("u3"), "t3"),
+		inTurn(agentMsg("a1", "late older", "", t1), "t1"),
+	}
+	for _, inFlight := range []bool{true, false} {
+		if got := lastAnswerOf(items, nil, inFlight).Say; got != "newer final" {
+			t.Errorf("inFlight=%v: answer = %q, want newer final", inFlight, got)
+		}
+	}
+}

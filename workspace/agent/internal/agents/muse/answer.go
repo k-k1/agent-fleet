@@ -263,10 +263,23 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			started[*it.TurnID] = i
 		}
 	}
+	// proven says the candidate's own turn has a recorded `completed` terminal.
+	proven := func(c *answerCandidate) bool { return c.turn != "" && ended[c.turn] == msp.ItemStatusCompleted }
 	// newer says c's turn began after pick's: an answer that reaches the store late (behind the
 	// next turn's items) does not make its turn the newer one.
 	newer := func(c, pick *answerCandidate) bool {
 		return c.turn != "" && pick.turn != "" && c.turn != pick.turn && started[c.turn] > started[pick.turn]
+	}
+	// bestTurn is the turn of the answer already settled by an earlier run of items. The same
+	// reasoning holds across runs: a late answer of an older turn, proven or not, is no newer
+	// than the answer the card already shows.
+	bestTurn := ""
+	older := func(c, pick *answerCandidate) bool {
+		ref := bestTurn
+		if pick != nil && pick.turn != "" {
+			ref = pick.turn
+		}
+		return c.turn != "" && ref != "" && c.turn != ref && started[c.turn] < started[ref]
 	}
 	// invalidate drops the candidates the item says did not end their turn. An item of another
 	// known turn says nothing about a candidate whose own turn is proven completed: the next
@@ -291,10 +304,12 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			case c.final:
 				pick = c
 			case !c.valid:
-			case pick != nil && pick.final && !(newer(c, pick) && ended[c.turn] == msp.ItemStatusCompleted):
+			case proven(c) && older(c, pick):
+				// Reached the store behind a newer turn's answer: not the newer answer.
+			case pick != nil && pick.final && !(newer(c, pick) && proven(c)):
 				// A declared final answer stands against the rest of its own turn; a later
 				// turn proven completed is newer and replaces it.
-			case c.turn != "" && ended[c.turn] == msp.ItemStatusCompleted:
+			case proven(c):
 				pick = c
 			case c.turn != "" && ended[c.turn] != "":
 				// The turn ended some other way: this was progress, not its answer.
@@ -304,6 +319,7 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 		}
 		if pick != nil {
 			best = agents.Answer{Say: agents.SayLine(pick.text), At: pick.at, Model: pick.model}
+			bestTurn = pick.turn
 		}
 		cands = cands[:0]
 	}
