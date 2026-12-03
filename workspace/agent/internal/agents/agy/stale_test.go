@@ -183,3 +183,25 @@ func TestAgentIsBackgroundReporter(t *testing.T) {
 		}
 	}
 }
+
+// RecordedSince reads the conversation DB's last write: a prompt typed into the pane shows there
+// even without its hook.
+func TestRecordedSinceReadsTheConversationDB(t *testing.T) {
+	m, now := staleFixture(t, "slot-recorded", [][3]any{{14, stepStatusDone, []byte("x")}}, nil, 3*time.Hour)
+	if recordedSince(m, now.Add(-2*time.Hour)) {
+		t.Fatal("a DB last written 3 h ago counted as written in the last 2 h")
+	}
+	conv := sids.Read(session.UUID(m.Dir, m.Name))
+	if err := os.Chtimes(conversationDBPath(conv), now, now); err != nil {
+		t.Fatal(err)
+	}
+	if !recordedSince(m, now.Add(-2*time.Hour)) {
+		t.Fatal("a DB written now did not count")
+	}
+	if recordedSince(session.Meta{Name: "no-conv", Dir: "/nowhere", Kind: session.KindAgy}, time.Time{}) {
+		t.Fatal("a session with no conversation counted")
+	}
+	if tr := (agentImpl{}).UsageLimitTraits(); tr.RecordedSince == nil {
+		t.Fatal("agy's traits do not carry RecordedSince")
+	}
+}
