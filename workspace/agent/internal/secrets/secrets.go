@@ -399,6 +399,10 @@ type MCPServer struct {
 	// 0 is no limit. Tenant OAuth rows only: the relay never sees a static-header server, and a
 	// member's own server is not the tenant's to cap.
 	DailyCallLimit int64 `json:"dailyCallLimit,omitempty"`
+	// Revision is the CP's revision of a tenant definition, raised by every change to it; the meter
+	// reports the one it adopted, so a tenant admin can see a limit that has not landed (ADR 0149
+	// decision 5). 0 = from a CP that sends none. Tenant rows only.
+	Revision int64 `json:"revision,omitempty"`
 
 	Enabled   bool       `json:"enabled"`
 	Targets   MCPTargets `json:"targets"`

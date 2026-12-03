@@ -235,6 +235,9 @@ type meterStore struct {
 	// stateDirty: state.json could not be written; it is written again with the next record.
 	stateDirty bool
 	touched    map[string]bool // dates this run wrote its entry into
+	// entered are the dates whose record on disk holds this run's entry: a call of any definition
+	// is forwarded only under an open date in it (reserve).
+	entered map[string]bool
 	// known are the metered dates state.json listed at start: kept so a state.json written again
 	// (after the directory was lost) still names them.
 	known   map[string]bool
@@ -304,7 +307,7 @@ func startMeter() *meterStore {
 	m := &meterStore{
 		dir: meterDir(), loc: meterLocation(), run: hex.EncodeToString(rb[:]),
 		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
-		touched: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
+		touched: map[string]bool{}, entered: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		log.Printf("mcp meter: %v", err)
@@ -469,6 +472,7 @@ func (m *meterStore) unusableLocked(date string, why error) *meterDay {
 	d := &meterDay{Date: date}
 	d.markAll()
 	m.days[date] = d
+	delete(m.entered, date)
 	aside := m.path(date) + ".bad-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	if err := os.Rename(m.path(date), aside); err != nil {
 		log.Printf("mcp meter: the record for %s is unusable (%v) and could not be moved aside (%v); its counts wait until it can be read", date, why, err)
@@ -650,6 +654,16 @@ func (m *meterStore) oweLocked() {
 	}
 }
 
+// hasRun reports whether d holds run's entry.
+func (d *meterDay) hasRun(run string) bool {
+	for _, r := range d.Runs {
+		if r.ID == run {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *meterDay) hasOpen() bool {
 	for _, dd := range d.Defs {
 		if len(dd.Open) > 0 {
@@ -726,6 +740,9 @@ func (m *meterStore) saveLocked(d *meterDay, durable bool) bool {
 	if err == nil {
 		delete(m.dirty, d.Date)
 		delete(m.failedLogged, d.Date)
+		if d.hasRun(m.run) {
+			m.entered[d.Date] = true
+		}
 		if m.stateDirty {
 			m.writeStateLocked()
 		}
@@ -854,7 +871,14 @@ func (m *meterStore) reserve(def, origin, state string, hint int64) meterAdmissi
 	m.adoptLocked(next)
 	a := meterAdmission{taken: time.Now()}
 	d := m.dayLocked(m.open)
-	if a.limit = m.limitLocked(def, origin, hint); a.limit > 0 {
+	a.limit = m.limitLocked(def, origin, hint)
+	if !m.enteredLocked(d) {
+		// Without this run's entry on disk, a crash would leave what it forwards behind a record
+		// that reads as a clean run (ADR 0149 decision 5, runs): nothing is forwarded until it is.
+		a.verdict = meterNoEntry
+		return a
+	}
+	if a.limit > 0 {
 		a.resets = m.resetLocked()
 		if a.verdict = m.limitVerdictLocked(d, def, origin, state, a.limit); a.verdict != meterAdmitted {
 			return a
@@ -885,6 +909,17 @@ func (m *meterStore) reserve(def, origin, state string, hint int64) meterAdmissi
 	}
 	a.resv = r
 	return a
+}
+
+// enteredLocked reports whether the record of d's date on disk holds this run's entry, writing it
+// again when it does not yet.
+func (m *meterStore) enteredLocked(d *meterDay) bool {
+	if m.entered[d.Date] {
+		return true
+	}
+	m.ownEntryLocked(d)
+	m.persistLocked(d)
+	return m.entered[d.Date]
 }
 
 // settle closes r: sent counts it, assumed counts it as assumed sent, neither releases it.
@@ -1009,7 +1044,8 @@ func (m *meterStore) seal() {
 
 // tick advances the open date at local midnight whether or not a call was made, so a date's
 // record carries this run's entry before any call is admitted under it, and retries a failed
-// write. It wakes at least every quarter hour so a clock or zone change is noticed.
+// write. It wakes at least every quarter hour so a clock or zone change is noticed, and adopts the
+// tenant cache's limits, so an Agent that makes no call still adopts (and reports) a new set.
 func (m *meterStore) tick() {
 	defer close(m.tickDone)
 	for {
@@ -1025,6 +1061,7 @@ func (m *meterStore) tick() {
 		if !m.stopped && !m.sealed {
 			m.flushDirtyLocked()
 			m.advanceLocked()
+			m.adoptLocked(currentLimits())
 		}
 		m.mu.Unlock()
 	}
@@ -1043,6 +1080,26 @@ func nextDayStart(now time.Time) time.Time {
 		}
 	}
 	return now.Add(time.Hour)
+}
+
+// AdoptTenantLimits adopts the limits the tenant cache holds now, as an admission would: the tenant
+// poll calls it once it wrote a new set, so the revision the meter reports follows the poll rather
+// than the next call.
+func AdoptTenantLimits() {
+	if m := meterCur.Load(); m != nil {
+		m.adoptNow()
+	}
+}
+
+func (m *meterStore) adoptNow() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopped || m.sealed {
+		return
+	}
+	m.flushDirtyLocked()
+	m.advanceLocked()
+	m.adoptLocked(currentLimits())
 }
 
 // StopMeter marks this run ended in its records. The Agent's graceful shutdown calls it; a run

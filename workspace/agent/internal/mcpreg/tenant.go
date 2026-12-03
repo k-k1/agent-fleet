@@ -89,6 +89,16 @@ var (
 // error only for a real failure to talk to the CP; a successful fetch of zero servers is
 // a legitimate result (the tenant distributes nothing) and clears the cache.
 func FetchTenant() (TenantFetchResult, error) {
+	res, err := fetchTenant()
+	if err == nil {
+		// A new limit or revision alone is no change to the set (runtimeDefs), but the meter
+		// should adopt it now; an unchanged cache file makes this a stat.
+		AdoptTenantLimits()
+	}
+	return res, err
+}
+
+func fetchTenant() (TenantFetchResult, error) {
 	seq := tenantFetchSeq.Add(1)
 	base := cpurl.Request()
 	token := os.Getenv("AF_MCP_TOKEN")
@@ -243,7 +253,7 @@ func saveTenantCache(servers []ServerDef, fetchedAt int64, watchSources bool) (b
 	if same && prev.FetchedAt != 0 {
 		// Still refresh the stamp so the Console does not show a set as stale when it was
 		// just confirmed — but say "unchanged" so no materialize is triggered.
-		// A change no CLI configuration reads (the group label, the daily limit, the switch) is
+		// A change no CLI configuration reads (the group label, the daily limit, the revision, the switch) is
 		// stored but is not a change.
 		if prev.WatchSources != watchSources || !reflect.DeepEqual(normalizeDefs(prev.Servers), normalizeDefs(servers)) {
 			// The label, the limit and the switch are read by the Console, the meter and the
@@ -283,13 +293,14 @@ func writeTenantCacheWith(servers []ServerDef, fetchedAt int64, watchSources boo
 var tenantCacheWrite = writeFileAtomic
 
 // runtimeDefs is normalizeDefs without the fields no CLI configuration reads (the Console's label,
-// the relay's daily limit), so a change to them alone does not count as a change of the set (it
+// the relay's daily limit, the CP's revision), so a change to them alone does not count as a change of the set (it
 // would re-materialize every CLI configuration).
 func runtimeDefs(in []ServerDef) []ServerDef {
 	out := normalizeDefs(in)
 	for i := range out {
 		out[i].GroupLabel = ""
 		out[i].DailyCallLimit = 0
+		out[i].Revision = 0
 	}
 	return out
 }
