@@ -83,12 +83,20 @@ export function buildScheduledRuns(sessions: Session[], set: WorkingSet | null =
  *  (a stopped session that still carries its question counts), and that the working set shows:
  *  the Schedules icon's count. A child the Sessions view lists too (`shown`, see sessionAutoKind)
  *  counts on that icon instead, not on both. */
-export const waitingScheduledCount = (sessions: Session[], set: WorkingSet | null = null, repos: Repo[] = [], shown?: ReadonlySet<string>): number => {
+export const waitingScheduledCount = (
+  sessions: Session[],
+  set: WorkingSet | null = null,
+  repos: Repo[] = [],
+  shown?: ReadonlySet<string>,
+  /** The repo list the Sessions icon places by: empty while the workspace is stopped, where the stopped
+   *  history places a row by its folder name alone. It must match that icon, or a child falls on neither. */
+  countedRepos: Repo[] = repos,
+): number => {
   const byName = new Map(sessions.map((s) => [s.name, s]));
   // Moved to the Sessions icon only when that icon really counts it (waitingSessions: alive and
   // waiting, placed by sessionInWorkingSet as the Activity bar does); a stopped session that still
   // carries its question, or one the set places differently there, stays here so it is never on neither.
-  const byFolder = new Map(repos.map((r) => [r.name, r]));
+  const byFolder = new Map(countedRepos.map((r) => [r.name, r]));
   const countedBySessions = (s: Session) => sessionAutoKind(s, byName, shown) === "" && isWaitingSession(s) && (!set || sessionInWorkingSet(set, s, byFolder));
   return buildScheduledRuns(sessions, set, repos).reduce(
     (n, r) => n + [r.root, ...r.children].filter((s) => waitsForMember(s) && (!set || scheduledSessionInSet(set, s, repos)) && !countedBySessions(s)).length,

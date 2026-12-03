@@ -511,7 +511,7 @@ function useRailBadges(onScreen: RailView | null, activeShown: boolean): Partial
   const waitingRuns = useMemo(() => waitingRunCount(runs), [runs]);
   const failedAutoRuns = useMemo(() => failedRunKeys(runs), [runs]);
   const repos = useReposStore((s) => s.repos);
-  const waitingScheduled = useMemo(() => waitingScheduledCount(sessions, wset, repos, shownSchedules), [sessions, wset, repos, shownSchedules]);
+  const waitingScheduled = useMemo(() => waitingScheduledCount(sessions, wset, repos, shownSchedules, reposForCount), [sessions, wset, repos, shownSchedules, reposForCount]);
   const acked = useRailAck((s) => s.acked);
   const ack = useRailAck((s) => s.ack);
 

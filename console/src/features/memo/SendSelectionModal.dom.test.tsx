@@ -91,6 +91,21 @@ describe("SendSelectionModal filing", () => {
     expect(created.map((c) => c.repo)).toEqual(["web"]);
   });
 
+  it("does not file under a pick that left the list once it returns", async () => {
+    const rows = [{ name: "app@topic", worktree: true } as unknown as Repo, { name: "app" } as unknown as Repo, { name: "web" } as unknown as Repo];
+    useReposStore.setState({ repos: rows });
+    await open("repos/app@topic/src/a.ts");
+    const sel = document.querySelector<HTMLSelectElement>('select[aria-label*="Repository"], select[aria-label*="リポジトリ"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(sel, "web");
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => useReposStore.setState({ repos: rows.filter((r) => r.name !== "web") }));
+    await act(async () => useReposStore.setState({ repos: rows }));
+    await queue();
+    expect(created.map((c) => c.repo)).toEqual([""]);
+  });
+
   it("shows no repository choice when the working copy names its base", async () => {
     useReposStore.setState({
       repos: [{ name: "app@one", worktree: true, parent: "app" } as unknown as Repo, { name: "app" } as unknown as Repo],

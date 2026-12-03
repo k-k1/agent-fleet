@@ -99,6 +99,11 @@ export function SendSelectionModal({
   const allRepos = useReposStore((st) => st.repos);
   const repoChoices = useMemo(() => [...new Set(allRepos.map(noteRepoOf).filter(Boolean))].sort(), [allRepos]);
   const [pickedRepo, setPickedRepo] = useState("");
+  // A pick that left the list falls back to Common for good, so the same name reappearing later is
+  // not filed under silently.
+  useEffect(() => {
+    if (pickedRepo && !repoChoices.includes(pickedRepo)) setPickedRepo("");
+  }, [pickedRepo, repoChoices]);
   const memoRepo = needsRepoChoice ? (repoChoices.includes(pickedRepo) ? pickedRepo : "") : recRepo;
   // "Waiting for input": an alive coding-agent session that's idle (not working/question/…) — the
   // best target since it picks the instruction up immediately (see sessionview stateInfo).

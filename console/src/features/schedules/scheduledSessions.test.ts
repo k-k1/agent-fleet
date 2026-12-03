@@ -128,4 +128,15 @@ describe("waitingScheduledCount with a schedule shown in the Sessions view", () 
     ];
     expect(waitingScheduledCount(custom, set, repos, new Set(["s1"]))).toBe(0);
   });
+  it("keeps the child on the Schedules icon while the Sessions icon places by folder name alone (workspace stopping)", () => {
+    // The Sessions icon is given no repo list then, so it does not count "review" (not named "app"):
+    // the dedupe must use that same list, or the child is on neither icon.
+    const set = { id: "w", name: "w", repos: ["app"], convs: [], sessions: [], schedules: [] } as never;
+    const repos = [{ name: "app" }, { name: "review", worktree: true, parent: "app" }] as never;
+    const custom = [
+      sess("cron", { origin: "schedule", scheduleId: "s1", repo: "review", state: "working" }),
+      sess("kid", { origin: "session", originSession: "cron", worktree: true, repo: "review", state: "question" }),
+    ];
+    expect(waitingScheduledCount(custom, set, repos, new Set(["s1"]), [])).toBe(1);
+  });
 });
