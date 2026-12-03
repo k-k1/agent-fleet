@@ -336,7 +336,9 @@ describe("ArchiveStoppedDialog", () => {
     await openDialog();
     await click(box("app@a"));
     await act(async () => {
-      useSessionsStore.setState({ refresh: () => new Promise<void>((r) => { land = () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s3", "b")] }); r(); }; }) });
+      const waiting: (() => void)[] = [];
+      land = () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s3", "b")] }); waiting.splice(0).forEach((r) => r()); };
+      useSessionsStore.setState({ refresh: () => new Promise<void>((r) => { waiting.push(r); }) });
     });
     await click(doBtn());
     // Another tab archives and restores s1; this batch's POST then really archives it, and its
@@ -361,7 +363,9 @@ describe("ArchiveStoppedDialog", () => {
     await click(box("app@a"));
     // The refreshed list will still have s1: it was restored after the archive.
     await act(async () => {
-      useSessionsStore.setState({ refresh: () => new Promise<void>((r) => { land = () => r(); }) });
+      const waiting: (() => void)[] = [];
+      land = () => waiting.splice(0).forEach((r) => r());
+      useSessionsStore.setState({ refresh: () => new Promise<void>((r) => { waiting.push(r); }) });
     });
     await click(doBtn());
     await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s3", "b")] }); });
@@ -372,6 +376,75 @@ describe("ArchiveStoppedDialog", () => {
     await act(async () => { land(); });
     await flush();
     expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
+  });
+
+  it("shows a restored session again once the short limit passes when the deciding read never answers", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let answer: (v: unknown) => void = () => {};
+      raw.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+      await render([inWt("s1", "a"), inWt("s3", "b")]);
+      await openDialog();
+      await click(box("app@a"));
+      await act(async () => { useSessionsStore.setState({ refresh: () => new Promise(() => {}) }); });
+      await click(doBtn());
+      await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s3", "b")] }); });
+      await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s1", "a"), inWt("s3", "b")] }); });
+      await act(async () => { answer(body(["s1"])); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      // The run is over and Close works while the row is held back.
+      expect(dialog()!.querySelector('[data-archive-worktree="app@a"]')).toBeNull();
+      expect(dialog()!.querySelector(".act-arch-result")).not.toBeNull();
+      expect([...dialog()!.querySelectorAll<HTMLButtonElement>("footer button")].find((b) => b.textContent === "Close")!.disabled).toBe(false);
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+      expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a restored session again when the deciding read leaves the list as it was", async () => {
+    let answer: (v: unknown) => void = () => {};
+    raw.mockReturnValueOnce(new Promise((r) => { answer = r; }));
+    await render([inWt("s1", "a"), inWt("s3", "b")]);
+    await openDialog();
+    await click(box("app@a"));
+    await act(async () => { useSessionsStore.setState({ refresh: async () => {} }); });
+    await click(doBtn());
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s3", "b")] }); });
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s1", "a"), inWt("s3", "b")] }); });
+    await act(async () => { answer(body(["s1"])); });
+    await flush();
+    expect(row("app@a").querySelector(".act-arch-counts")?.textContent).toBe("1 to archive");
+  });
+
+  it("does not let a late read of an earlier run unhide a name a later run archived", async () => {
+    let answer1: (v: unknown) => void = () => {};
+    raw.mockReturnValueOnce(new Promise((r) => { answer1 = r; })).mockResolvedValueOnce(body(["s1"]));
+    await render([inWt("s1", "a"), inWt("s3", "b")]);
+    await openDialog();
+    await click(box("app@a"));
+    const waiting: (() => void)[] = [];
+    await act(async () => { useSessionsStore.setState({ refresh: () => new Promise<void>((r) => { waiting.push(r); }) }); });
+    await click(doBtn());
+    // Run 1: s1 left and came back during the request, so it is doubtful and its read is pending.
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s3", "b")] }); });
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s1", "a"), inWt("s3", "b")] }); });
+    await act(async () => { answer1(body(["s1"])); });
+    await flush();
+    expect(dialog()!.querySelector('[data-archive-worktree="app@a"]')).toBeNull();
+    // Another tab archives and restores s1 again: the subscription shows it, and run 2 archives it.
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s3", "b")] }); });
+    await act(async () => { useSessionsStore.setState({ sessions: [LIVE, inWt("s1", "a"), inWt("s3", "b")] }); });
+    await click(doBtn());
+    await flush();
+    expect(sent()).toEqual([["s1"], ["s1"]]);
+    expect(dialog()!.querySelector('[data-archive-worktree="app@a"]')).toBeNull();
+    // Run 1's read comes back late (a push made it not apply): run 2's hold must stay.
+    await act(async () => { waiting.shift()!(); });
+    await flush();
+    expect(dialog()!.querySelector('[data-archive-worktree="app@a"]')).toBeNull();
+    expect(sent()).toEqual([["s1"], ["s1"]]);
   });
 
   it("releases a name held since an earlier run when it leaves the list and returns in one render", async () => {
@@ -623,6 +696,7 @@ describe("heading menu focus", () => {
       await act(async () => {
         const down = new Event("pointerdown", { bubbles: true });
         Object.defineProperty(down, "pointerType", { value: "touch" });
+        Object.defineProperty(down, "pointerId", { value: 1 });
         fold.dispatchEvent(down);
         // That press never reported its end (the heading had no handlers while a list loaded).
         await vi.advanceTimersByTimeAsync(3500);
@@ -634,12 +708,40 @@ describe("heading menu focus", () => {
       await act(async () => {
         const up = new Event("pointerup", { bubbles: true });
         Object.defineProperty(up, "pointerType", { value: "touch" });
+        Object.defineProperty(up, "pointerId", { value: 2 });
         fold.dispatchEvent(up);
         const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
         Object.defineProperty(ev, "pointerType", { value: "touch" });
         fold.dispatchEvent(ev);
       });
       expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not open from the contextmenu on the lift of a press held for over 3 s across a scope switch", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await render([inWt("s1", "a")]);
+      const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+      const touch = (type: string) => {
+        const e = new Event(type, { bubbles: true });
+        Object.defineProperty(e, "pointerType", { value: "touch" });
+        Object.defineProperty(e, "pointerId", { value: 7 });
+        return e;
+      };
+      await act(async () => { fold.dispatchEvent(touch("pointerdown")); });
+      await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); });
+      await act(async () => { setFoldScope({ user: "u", tenant: "t1" }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
+      await act(async () => {
+        fold.dispatchEvent(touch("pointerup"));
+        const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+        Object.defineProperty(ev, "pointerType", { value: "touch" });
+        fold.dispatchEvent(ev);
+      });
+      expect(document.body.querySelector(".act-gmenu")).toBeNull();
     } finally {
       vi.useRealTimers();
     }
