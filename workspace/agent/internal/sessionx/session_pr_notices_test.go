@@ -450,7 +450,7 @@ func TestRecordWatchedLinkStatesIgnoresAReadSentBeforeTheLink(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	sent := capturePRNotices(t)
 	now := time.Now().UTC()
-	linkedAt := now.Add(-time.Minute)
+	linkedAt := now.Add(-time.Minute).Truncate(time.Second) // as stamped on a link
 	session.WriteMeta(session.Meta{Name: "br1", Dir: "/wt/br", Kind: session.KindClaude,
 		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: session.LinkWorking, At: linkedAt.Format(time.RFC3339)}}})
 	w := &prWatched{provider: "github", linkKey: "o/r#7", holders: []prHolder{{name: "br1", role: session.LinkWorking}}}
@@ -459,6 +459,12 @@ func TestRecordWatchedLinkStatesIgnoresAReadSentBeforeTheLink(t *testing.T) {
 	recordWatchedLinkStates([]*prWatched{w}, now)
 	if m, _ := session.ReadMeta("br1"); m.Links[0].State != "" {
 		t.Fatalf("link = %+v, want no state from a read sent before it", m.Links[0])
+	}
+	// A read in the same second as the link may predate it too (At is stamped down to the second).
+	w.pr = &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", ObservedAt: linkedAt.Add(400 * time.Millisecond)}
+	recordWatchedLinkStates([]*prWatched{w}, now)
+	if m, _ := session.ReadMeta("br1"); m.Links[0].State != "" {
+		t.Fatalf("link = %+v, want no state from a read in the link's own second", m.Links[0])
 	}
 	// A read sent after the link finds it merged, as it was before the link: history, not news.
 	w.pr = &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7",
@@ -469,5 +475,24 @@ func TestRecordWatchedLinkStatesIgnoresAReadSentBeforeTheLink(t *testing.T) {
 	}
 	if len(*sent) != 0 {
 		t.Fatalf("sent %+v, want a merge from before the link left untold", *sent)
+	}
+}
+
+// A link with no state yet is not given an answer sent before it was made, as owner or for the
+// built-ins' conditions: it waits for a read of its own (#5658).
+func TestCollectPRFeedbackSkipsAnAnswerSentBeforeAStatelessLink(t *testing.T) {
+	f := newFeedbackFixture(t)
+	linkedAt := f.now.Add(-time.Minute)
+	link := session.WorkItemLink{Provider: "github", Key: "o/r#5", Role: session.LinkCreated, At: linkedAt.Format(time.RFC3339),
+		URL: "https://github.com/o/r/pull/5"}
+	f.session("a", link)
+	pr := f.pr(5, "h5")
+	pr.ObservedAt = linkedAt.Add(-2 * time.Minute)
+	if got := collectPRFeedback(session.ListMetas(), f.now, true); len(got) != 0 {
+		t.Fatalf("watched %d PRs, want none from an answer sent before the link", len(got))
+	}
+	pr.ObservedAt = linkedAt.Add(30 * time.Second)
+	if got := collectPRFeedback(session.ListMetas(), f.now.Add(time.Minute), true); len(got) != 1 {
+		t.Fatalf("watched %d PRs, want the PR once an answer sent after the link arrives", len(got))
 	}
 }

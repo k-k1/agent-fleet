@@ -1042,11 +1042,17 @@ func TestANumberKeyStartsFromAnotherKeysReadOfThatPR(t *testing.T) {
 		t.Error("Peek and PeekAsked made an entry for a key nothing looked up")
 	}
 	got, held := c.LookupHeld(byNumber, time.Now())
-	if got[byNumber[0]] == nil || got[byNumber[0]].Number != 100 || held {
-		t.Errorf("LookupHeld = %v held=%v, want the branch read at once and nothing held", got, held)
+	if got[byNumber[0]] == nil || got[byNumber[0]].Number != 100 || !held {
+		t.Errorf("LookupHeld = %v held=%v, want the branch read at once, and the key's own read held back by the hold", got, held)
 	}
 	if calls.Load() != n {
-		t.Errorf("calls = %d, want none: the answer was already held", calls.Load()-n)
+		t.Errorf("calls = %d, want none while the cache is held", calls.Load()-n)
+	}
+	// Once the hold is over the key is read on its own: the other read may predate the link that
+	// asks, so it is an answer to show, not a fresh read.
+	c.holdUntil = time.Time{}
+	if got, _ := c.LookupHeld(byNumber, time.Now()); got[byNumber[0]] == nil || calls.Load() != n+1 {
+		t.Errorf("after the hold: %v, %d calls, want the seeded answer kept and one call of the key's own", got, calls.Load()-n)
 	}
 	// Another PR's number, and a branch key, get no such start.
 	if got := c.Peek([]Key{{Repo: "o/r", Number: 101}}); len(got) != 0 {

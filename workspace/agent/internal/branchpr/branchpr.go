@@ -183,10 +183,14 @@ type entry struct {
 	// call) may be asked again. It is the key's own wait: the other keys of the cache go on being
 	// read, so one PR the token cannot read does not delay a new link's first read by minutes.
 	retryAt time.Time
+	// seeded: pr came from another key's read (siblingLocked), not from a call for this key. It is
+	// answered at once but is not fresh, so the key is still read on its own: the other read may
+	// predate the link that asks, and what a link reads first is the state its changes are told from.
+	seeded bool
 }
 
 func (e *entry) fresh(now time.Time, open time.Duration) bool {
-	if e.fetched.IsZero() {
+	if e.fetched.IsZero() || e.seeded {
 		return false
 	}
 	ttl := settledTTL
@@ -344,11 +348,11 @@ func (c *Cache) LookupHeld(keys []Key, now time.Time) (out map[Key]*PR, held boo
 		e := c.entries[k]
 		if e == nil {
 			e = &entry{}
-			// A PR asked by number for the first time starts from what another key already read of
-			// it, as storeLocked would have handed it had the entry existed then: its answer is as
-			// fresh as that read, and no call waits behind a hold.
+			// A PR asked by number for the first time is answered at once from what another key
+			// already read of it, so a hold on the cache does not leave it with nothing. The read
+			// of its own still follows (seeded).
 			if pr, at := c.siblingLocked(k); pr != nil {
-				e.pr, e.fetched = pr, at
+				e.pr, e.fetched, e.seeded = pr, at, true
 			}
 			c.entries[k] = e
 		}
@@ -496,7 +500,7 @@ func (c *Cache) storeLocked(k Key, e *entry, pr *PR, sent time.Time) {
 		}
 	}
 	if !sent.Before(e.direct) {
-		e.pr, e.fetched, e.direct = pr, at, sent
+		e.pr, e.fetched, e.direct, e.seeded = pr, at, sent, false
 	}
 	if pr == nil || pr.Number <= 0 {
 		return

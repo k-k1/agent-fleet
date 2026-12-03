@@ -202,13 +202,14 @@ func prClosedSinceLinked(provider string, pr *branchpr.PR, link session.WorkItem
 // another key (the session row's branch lookup) held when the link first asked, and it cannot say
 // what the PR was when the link was made: a PR merged in between would be recorded open and told as
 // a merge, or one merged earlier would be told as news. The link takes its state from a later
-// read, at most one TTL on. A read with no time, or a link with none, is not told apart.
+// read, which its own key's first call supplies (branchpr's seeded entries are still read). A read with no time, or a link with none, is not told apart.
 func prReadBeforeLink(pr *branchpr.PR, link session.WorkItemLink) bool {
 	if pr == nil || pr.ObservedAt.IsZero() {
 		return false
 	}
 	at, err := time.Parse(time.RFC3339, link.At)
-	return err == nil && pr.ObservedAt.Before(at)
+	// At is stamped to the second, down: a read in the same second may still predate the link.
+	return err == nil && pr.ObservedAt.Before(at.Add(time.Second))
 }
 
 // sendPRNotice puts one notification for the PR provider/key of session s, and reports whether it

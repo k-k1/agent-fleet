@@ -575,6 +575,12 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 				continue
 			}
 		}
+		// A link with no state yet takes no answer sent before it was made, neither as its state nor
+		// for the built-ins' conditions, which that answer could tell as news (a conflict a merge
+		// has since ended): it waits for a read of its own.
+		if pr != nil && n.link.State == "" && prReadBeforeLink(pr, n.link) {
+			continue
+		}
 		if pr != nil {
 			place(n.provider, pr, prHolder{name: n.name, role: n.link.Role, at: n.link.At, archived: n.archived})
 		}

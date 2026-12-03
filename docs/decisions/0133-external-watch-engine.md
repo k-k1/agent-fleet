@@ -155,8 +155,8 @@ something an adapter does on its own.
 - **The first poll after `watch`** evaluates the current state: a condition that already holds (the checks on the
   current head have completed) is delivered at once, so a `watch` made a moment too late does not wait forever.
   Built-in subscriptions instead take the first state they see of a terminal condition (`pr.merged`, `pr.closed`)
-  as the baseline, because a PR first seen already merged is history, not news; the exception is a held link
-  with no state yet that was made before the PR closed (within a day), whose late first read is the close itself
+  as the baseline, because a PR first seen already merged is history, not news; the exception is a GitHub held
+  link with no state yet that was made before the PR closed (within a day), whose late first read is the close itself
   (#5658). Their other conditions (a failed
   CI run, a change request, a conflict, ready to merge) are delivered on first sight, as #3129 and #3131 did; what
   those features already told is carried into the engine's record when they move, so nothing is told again.
