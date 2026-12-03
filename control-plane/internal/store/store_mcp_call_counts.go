@@ -68,7 +68,7 @@ type MCPCallStore interface {
 }
 
 // MCPAdoption is the revision of a tenant definition one member's Agent adopted. ReportedAt is
-// when the CP last stored a higher one.
+// when the CP last stored a different revision.
 type MCPAdoption struct {
 	MembershipID, ServerID string
 	Revision               int64

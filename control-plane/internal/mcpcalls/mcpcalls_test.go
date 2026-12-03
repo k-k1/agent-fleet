@@ -314,6 +314,7 @@ type pullStore struct {
 	folded     []store.MCPCallCount
 	foldedDays []store.MCPCallDay
 	foldErr    error
+	adoptRuns  []string
 }
 
 func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, error) {
@@ -322,7 +323,8 @@ func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, erro
 func (p *pullStore) ListMCPServers(context.Context, string) ([]store.MCPServerRow, error) {
 	return []store.MCPServerRow{{ID: "a"}}, nil
 }
-func (p *pullStore) RecordMCPAdoption(context.Context, string, string, string, []store.MCPAdoption) error {
+func (p *pullStore) RecordMCPAdoption(_ context.Context, _, _, run string, _ []store.MCPAdoption) error {
+	p.adoptRuns = append(p.adoptRuns, run)
 	return nil
 }
 func (p *pullStore) ListMCPCalls(_ context.Context, _, _, from, to string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
@@ -403,6 +405,29 @@ func TestPullStoresTheReportWhenTheComparisonCannotBeRead(t *testing.T) {
 	}
 	if st.since != "2026-01-01" || st.run != "r1" {
 		t.Fatalf("the cursor stays: %q %q", st.since, st.run)
+	}
+	if !slices.Equal(st.adoptRuns, []string{"r2"}) {
+		t.Fatalf("the report's adoption is stored too, even when it reports none: %v", st.adoptRuns)
+	}
+}
+
+// A hand-back the Agent never answers does not cost the run's adoption either.
+func TestPullStoresTheAdoptionWhenTheHandBackFails(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[]}]}`))
+	}))
+	defer agent.Close()
+	st := &pullStore{since: today, run: "r2", stored: []store.MCPCallCount{{Day: today, ServerID: "a", Sent: 5}}}
+	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err == nil {
+		t.Fatal("the failed hand-back is reported")
+	}
+	if !slices.Equal(st.adoptRuns, []string{"r2"}) {
+		t.Fatalf("adoption: %v", st.adoptRuns)
 	}
 }
 

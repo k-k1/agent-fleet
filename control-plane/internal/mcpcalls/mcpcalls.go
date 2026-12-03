@@ -495,6 +495,18 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, since, run); err != nil {
 		return err
 	}
+	// The report's adoption is stored with its totals, before anything that can fail on the
+	// comparison or the hand-back: it is of the run that reported it, and recorded for every
+	// report, since one with none still ends what an earlier run adopted.
+	var adopted []store.MCPAdoption
+	for _, a := range rep.Adopted {
+		if known[a.ID] {
+			adopted = append(adopted, store.MCPAdoption{ServerID: a.ID, Revision: a.Revision})
+		}
+	}
+	if err := st.RecordMCPAdoption(ctx, membershipID, tenantID, rep.Run, dedupeAdoption(adopted)); err != nil {
+		return err
+	}
 	if snapErr != nil {
 		return fmt.Errorf("read the stored totals: %w", snapErr)
 	}
@@ -521,15 +533,7 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, markDays, marks, since, run, rep.Cursor, rep.Run); err != nil {
 		return err
 	}
-	var adopted []store.MCPAdoption
-	for _, a := range rep.Adopted {
-		if known[a.ID] {
-			adopted = append(adopted, store.MCPAdoption{ServerID: a.ID, Revision: a.Revision})
-		}
-	}
-	// Adoption is of the run that reported it, and recorded for every report: one with none
-	// still ends what an earlier run adopted.
-	return st.RecordMCPAdoption(ctx, membershipID, tenantID, rep.Run, dedupeAdoption(adopted))
+	return nil
 }
 
 // intersect merges a date's write-ahead exceptions with another copy of it in the same report.
