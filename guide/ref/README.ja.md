@@ -16,6 +16,7 @@ source_of_truth: "能力の事実についてはこのセクション（軸は�
 | [agents.md](agents.ja.md) | このエージェントでできる？ |
 | [repos.md](repos.ja.md) | このリポジトリ種別に対してできる？ |
 | [deploy-targets.md](deploy-targets.ja.md) | この配備形態にある？ |
+| [deploy-decisions.md](deploy-decisions.ja.md) | 配備を立てる前に何を決める？ この形態ではどこで設定する？ |
 | [roles.md](roles.ja.md) | このロールに許されている？ |
 | [settings.md](settings.ja.md) | どこで設定する？ 変数名は？ |
 | [limits.md](limits.ja.md) | 既定はいくつ？ 上限は？ |

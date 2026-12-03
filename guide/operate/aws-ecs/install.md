@@ -8,7 +8,7 @@ source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` for the templates, `deploy/aws/ecs
 English | [日本語](install.ja.md)
 
 Build Agent Fleet on AWS ECS, start the Control Plane, and get to the point where you can sign in with your IdP.
-The stacks and their order are in [Understand the ECS layout](overview.md).
+The stacks and their order are in [Understand the ECS layout](overview.md). What to decide and ask others for beforehand is in [Prepare an ECS deployment](prepare.md).
 
 ## How it works
 
@@ -163,7 +163,7 @@ aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
 - Put only the secrets of the IdPs you use. Type the values in your own terminal, never on a shared screen
 - To encrypt `master-key` with your own KMS key instead of `aws/ssm`, add `--key-id <key ARN>` to its `put-parameter` and set `20-platform`'s `MasterKeyKmsKeyArn` to the same ARN **first**: the execution role's `kms:Decrypt` must exist before the Control Plane task starts. Details are in [Put the keys at rest on AWS KMS](../keys/kms.md#encrypt-the-afmasterkey-parameter-with-your-own-key)
 
-The GitHub and Bitbucket OAuth apps are not deployment configuration. There is no CloudFormation parameter and no SSM entry for them; a tenant administrator registers them in the Console ([Choose the OAuth apps for integrations](../../admin/access/oauth-apps.md)).
+The GitHub and Bitbucket OAuth apps for integrations (cloning and pull requests) are not deployment configuration. There is no CloudFormation parameter and no SSM entry for them; a tenant administrator registers them in the Console ([Choose the OAuth apps for integrations](../../admin/access/oauth-apps.md)).
 
 ### 2. Register the redirect URI with your IdP
 
@@ -248,6 +248,7 @@ aws ce update-cost-allocation-tags-status --region us-east-1 \
 
 ## Related
 
+- [Prepare an ECS deployment](prepare.md)
 - [Understand the ECS layout](overview.md)
 - [Set up the alarm for an unreachable database](alarms.md): set it right after building
 - [Turn on optional features with stack parameters](options.md)

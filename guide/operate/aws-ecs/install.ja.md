@@ -8,7 +8,7 @@ source_of_truth: "テンプレートは `deploy/aws/ecs/cfn/*.yaml`、スクリ�
 [English](install.md) | 日本語
 
 AWS の ECS に Agent Fleet を構築し、Control Plane を起動して、IdP でサインインできるところまで進めます。
-スタックの構成と順番は [ECS 構成の全体像](overview.ja.md) にあります。
+スタックの構成と順番は [ECS 構成の全体像](overview.ja.md) にあります。前もって決めることと、ほかの人に頼むものは [ECS への配備を準備する](prepare.ja.md) にあります。
 
 ## 全体像
 
@@ -163,7 +163,7 @@ aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
 - IdP のシークレットは、使う IdP の分だけ入れます。値は自分のターミナルで入力し、共有の画面には出さないでください
 - `master-key` を `aws/ssm` ではなく自前の KMS キーで暗号化するときは、その `put-parameter` に `--key-id <キーの ARN>` を足します。そのうえで、**先に** `20-platform` の `MasterKeyKmsKeyArn` を同じ ARN にしておきます。Control Plane のタスクが起動する前に、実行ロールに `kms:Decrypt` の権限が要るからです。詳しくは [保存時のキーを AWS KMS にする](../keys/kms.ja.md#afmasterkey-のパラメータを自前のキーで暗号化する) にあります
 
-GitHub と Bitbucket の OAuth アプリは、配備の設定ではありません。CloudFormation のパラメータも SSM の項目もなく、テナント管理者が Console で登録します（[連携に使う OAuth アプリを選ぶ](../../admin/access/oauth-apps.ja.md)）。
+連携（クローンやプルリクエスト）に使う GitHub と Bitbucket の OAuth アプリは、配備の設定ではありません。CloudFormation のパラメータも SSM の項目もなく、テナント管理者が Console で登録します（[連携に使う OAuth アプリを選ぶ](../../admin/access/oauth-apps.ja.md)）。
 
 ### 2. IdP にリダイレクト URI を登録する
 
@@ -248,6 +248,7 @@ AWS が何を見つけたかは `list-cost-allocation-tags` でわかります�
 
 ## 関連
 
+- [ECS への配備を準備する](prepare.ja.md)
 - [ECS 構成の全体像](overview.ja.md)
 - [データベースに届かないときのアラームを設定する](alarms.ja.md)：構築したら、続けて設定してください
 - [パラメータで任意の機能をオンにする](options.ja.md)
