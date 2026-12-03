@@ -90,7 +90,7 @@ func (h *threadHandle) noteLostItem(turn string, it msp.Item) {
 func (h *threadHandle) noteLostItemLocked(turn string, it msp.Item) {
 	// AF's own terminal record is not a message of the conversation: when its write fails the
 	// host's replay of the completion must be able to write it again.
-	if !answerRelevant(it.Kind) {
+	if !answerRelevant(it) {
 		return
 	}
 	if h.lostTurns == nil {
@@ -99,13 +99,21 @@ func (h *threadHandle) noteLostItemLocked(turn string, it msp.Item) {
 	h.lostTurns[turn] = append(h.lostTurns[turn], itemRef{id: it.ItemID, rev: it.Revision})
 }
 
-// answerRelevant is whether losing an item of this kind can change which message the answer
-// reader takes (answer.go's fold reads exactly these). A feed or notice outside every turn
-// cannot, and holding the next turn's proof for it would only drop a good answer.
-func answerRelevant(k msp.ItemKind) bool {
-	switch k {
+// answerRelevant is whether losing this item can change which message the answer reader takes
+// (answer.go's fold reads exactly these, and mirrors its two filters). A feed or notice outside
+// every turn cannot, and holding the next turn's proof for it would only drop a good answer. A
+// child session's items are skipped by the fold, except the parent's own delegation record.
+func answerRelevant(it msp.Item) bool {
+	switch it.Kind {
+	case msp.ItemKindSubagent, msp.ItemKindWorkflow, msp.ItemKindReminderChild:
+		return it.ParentSubagentID == nil || *it.ParentSubagentID == ""
+	}
+	if isSidechain(it) {
+		return false
+	}
+	switch it.Kind {
 	case msp.ItemKindUserMessage, msp.ItemKindUserShell, msp.ItemKindAgentMessage, msp.ItemKindToolCall,
-		msp.ItemKindWebSearch, msp.ItemKindSubagent, msp.ItemKindWorkflow, msp.ItemKindReminderChild, itemKindTurnError:
+		msp.ItemKindWebSearch, itemKindTurnError:
 		return true
 	}
 	return false

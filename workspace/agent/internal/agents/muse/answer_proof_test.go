@@ -438,3 +438,64 @@ func TestResumeLastTurnDoesNotProveATurnWithMissingItems(t *testing.T) {
 		t.Errorf("turnEnd:t-9 = %q recorded while its lost item is not back", got)
 	}
 }
+
+// A child session's items do not count as a loss, the parent's own delegation record does.
+func TestAnswerRelevantMirrorsTheFoldsFilters(t *testing.T) {
+	child := item(msp.ItemKindToolCall, "child-call", 1)
+	child.SubagentID = sp("child-1")
+	deep := item(msp.ItemKindToolCall, "deep-call", 1)
+	d := int64(1)
+	deep.Depth = &d
+	parentDelegation := item(msp.ItemKindSubagent, "d1", 1)
+	parentDelegation.SubagentID = sp("child-1")
+	grandDelegation := item(msp.ItemKindSubagent, "d2", 1)
+	grandDelegation.ParentSubagentID = sp("child-1")
+	for name, tc := range map[string]struct {
+		it   msp.Item
+		want bool
+	}{
+		"a parent's tool call":            {item(msp.ItemKindToolCall, "c", 1), true},
+		"a child's tool call":             {child, false},
+		"a deeper tool call":              {deep, false},
+		"the parent's delegation record":  {parentDelegation, true},
+		"a child's delegation to a child": {grandDelegation, false},
+		"a monitor feed":                  {item(msp.ItemKindMonitorFeed, "m", 1), false},
+		"AF's own terminal":               {turnEndItem("t1", msp.TurnTerminalCompleted), false},
+		"a user message":                  {userMsg("u"), true},
+		"a turn error":                    {item(itemKindTurnError, "e", 1), true},
+	} {
+		if got := answerRelevant(tc.it); got != tc.want {
+			t.Errorf("%s: answerRelevant = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A lost item whose older revision is still in the store is not back: the completion stays
+// withheld until the revision the mirror lost can be read.
+func TestSettleNeedsTheLostRevision(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := &threadHandle{running: true, turnID: "t1"}
+	newTestHandle(t, h)
+	registerHandle(t, h.name, h)
+	st := openStore(h.slotSid)
+	final := inTurn(agentMsg("late", "answer", msp.MessagePhaseFinalAnswer, ""), "t1")
+	if err := st.appendRecord(record{Item: final}); err != nil { // revision 1
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	h.lostTurns = map[string][]itemRef{"t1": {{id: "late", rev: 2}}}
+	h.withheld = []string{"t1"}
+	h.mu.Unlock()
+	h.settleLostTurns()
+	if _, ok := turnEndOf(t, h.slotSid, "t1"); ok {
+		t.Fatal("the completion was recorded while only revision 1 of the lost item is stored")
+	}
+	final.Revision = 2
+	if err := st.appendRecord(record{Item: final}); err != nil {
+		t.Fatal(err)
+	}
+	h.settleLostTurns()
+	if got, ok := turnEndOf(t, h.slotSid, "t1"); !ok || got != msp.ItemStatusCompleted {
+		t.Errorf("turnEnd:t1 = %q (recorded %v), want completed once revision 2 is stored", got, ok)
+	}
+}
