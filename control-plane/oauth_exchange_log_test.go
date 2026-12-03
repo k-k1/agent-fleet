@@ -231,6 +231,9 @@ func TestLogTokenExchangeFailureScrubs(t *testing.T) {
 		// The code survives an answer that repeats it, or a later member of another type.
 		{"an error code repeated in another member", 400, `{"error":"invalid_grant","error_code":"invalid_grant"}`, nil,
 			[]string{`error="invalid_grant"`}, nil},
+		// A diagnostic member named like a credential must not mask the code it repeats.
+		{"an error_key member repeating the code", 400, `{"error":"invalid_grant","error_key":"invalid_grant","error_token":"invalid_grant"}`, nil,
+			[]string{`error="invalid_grant"`}, nil},
 		{"a later error member of another type", 500, `{"error":"server_error","Error":null}`, nil,
 			[]string{`error="server_error"`}, nil},
 		{"tokens in a 200 without access_token stay out", 200,

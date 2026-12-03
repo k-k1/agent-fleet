@@ -234,6 +234,8 @@ func (c config) handleBitbucketOAuthCallback(w http.ResponseWriter, r *http.Requ
 		Error        string `json:"error"`
 		ErrorDesc    string `json:"error_description"`
 	}
+	// rerr is read only when no token came: a body that parsed to an access_token is a
+	// success even if the read failed afterwards. Checking it first would change the success path.
 	_ = json.Unmarshal(body, &tok)
 	if tok.AccessToken == "" {
 		// A reset mid-body is a transport failure, whatever the status line said.
@@ -455,8 +457,13 @@ func exchangeErrorFields(body []byte) (code, desc string, tokens, others []strin
 
 // credentialKey reports a member name that holds a credential whatever its value looks like:
 // access_token, Refresh_Token, accessToken, authorization, client_secret, api_key, ...
+// A name starting with "error" (error_key, error_token_type, ...) describes the failure, so it
+// is not one: counted as a credential, its value would mask the error code itself.
 func credentialKey(k string) bool {
 	k = strings.ToLower(k)
+	if strings.HasPrefix(k, "error") {
+		return false
+	}
 	for _, w := range []string{"token", "auth", "secret", "password", "passwd", "credential", "cookie", "session", "key"} {
 		if strings.Contains(k, w) {
 			return true
@@ -468,7 +475,10 @@ func credentialKey(k string) bool {
 // transportErrText keeps a transport error's kind and drops what the provider chose. A
 // *url.Error's URL is the provider's Location on a refused redirect, query and all, so only
 // its Op is kept; net/http quotes peer-supplied text inside its errors (a Location it cannot
-// parse, a malformed status line), so every quoted part is elided.
+// parse, a malformed status line), so every quoted part is elided. An HTTPS proxy's CONNECT
+// refusal reason is unquoted plain text and stays: the proxy and this log are both the
+// operator's, and a fixed classification would lose the TLS detail that tells a bad
+// certificate from an expired one.
 func transportErrText(err error) string {
 	if redirectpolicy.IsRefused(err) {
 		return "redirect refused"
