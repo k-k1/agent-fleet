@@ -85,17 +85,23 @@ func syncPRNotices(holds []prNoticeHold, now time.Time) {
 	var fed []prNoticeHold
 	for _, h := range holds {
 		subject := prSubject(h.provider, h.key)
-		if len(specs) > 0 && specs[len(specs)-1].Subject == subject {
-			continue
-		}
 		var baseline []string
 		if h.link.State != "open" && h.link.State != "draft" && !prClosedSinceLinked(h.provider, h.pr, h.link, now) {
 			baseline = []string{"pr.merged", "pr.closed"}
 		}
-		specs = append(specs, watch.BuiltinSpec{
+		spec := watch.BuiltinSpec{
 			Subject: subject, Owner: h.name, Ref: h.key, URL: linkURL(h.pr.URL), Types: prNoticeTypes,
 			Notify: watch.NotifyMember, Baseline: baseline,
-		})
+		}
+		if n := len(specs); n > 0 && specs[n-1].Subject == subject {
+			// The strongest and newest holder owns the PR, unless its close is history and a
+			// holder further down was linked before it: that one's close is still news.
+			if len(specs[n-1].Baseline) > 0 && len(baseline) == 0 {
+				specs[n-1], fed[n-1] = spec, h
+			}
+			continue
+		}
+		specs = append(specs, spec)
 		fed = append(fed, h)
 	}
 	e := prNoticesEngine()
@@ -198,6 +204,11 @@ func prClosedSinceLinked(provider string, pr *branchpr.PR, link session.WorkItem
 	return closed.After(linked) && now.Sub(closed) < prFirstReadWindow
 }
 
+// prLinkClockSlack is how far ahead of the sweep's clock a link time may be before it is taken for
+// a clock that was set back: a link made while a sweep runs is stamped after the time the sweep
+// began, by less than this.
+const prLinkClockSlack = 5 * time.Minute
+
 // prReadBeforeLink reports whether pr is a read sent before link was made. Such a read is what
 // another key (the session row's branch lookup) held when the link first asked, and it cannot say
 // what the PR was when the link was made: a PR merged in between would be recorded open and told as
@@ -208,12 +219,12 @@ func prReadBeforeLink(pr *branchpr.PR, link session.WorkItemLink, now time.Time)
 		return false
 	}
 	at, err := time.Parse(time.RFC3339, link.At)
-	// A link time after now came from a clock that has since been set back (an Agent restart): it
+	// A link time well after now came from a clock that has since been set back (an Agent restart): it
 	// bounds nothing, and holding every read to it would keep the link stateless until the clock
 	// catches up. At is stamped down to the second, so a read inside the link's own second is taken
 	// as after it: the window that leaves is sub-second, and a read of the link's own key is sent
 	// after the link is seen.
-	return err == nil && !at.After(now) && pr.ObservedAt.Before(at)
+	return err == nil && !at.After(now.Add(prLinkClockSlack)) && pr.ObservedAt.Before(at)
 }
 
 // sendPRNotice puts one notification for the PR provider/key of session s, and reports whether it

@@ -516,3 +516,38 @@ func TestRecordWatchedLinkStatesTakesAReadInTheLinksSecondAndIgnoresAFutureLinkT
 		}
 	}
 }
+
+// A link made while the sweep ran is a few seconds after the time the sweep began: that is not a
+// clock set back, and a read sent before it still gives it no state (#5658).
+func TestRecordWatchedLinkStatesStillHoldsOffAReadForALinkMadeDuringTheSweep(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	capturePRNotices(t)
+	now := time.Now().UTC()
+	linkedAt := now.Add(3 * time.Second).Truncate(time.Second)
+	session.WriteMeta(session.Meta{Name: "ds1", Dir: "/wt/ds", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: session.LinkWorking, At: linkedAt.Format(time.RFC3339)}}})
+	w := &prWatched{provider: "github", linkKey: "o/r#7", holders: []prHolder{{name: "ds1", role: session.LinkWorking}},
+		pr: &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", ObservedAt: now.Add(-time.Minute)}}
+	recordWatchedLinkStates([]*prWatched{w}, now)
+	if m, _ := session.ReadMeta("ds1"); m.Links[0].State != "" {
+		t.Fatalf("link = %+v, want no state from a read sent before the link", m.Links[0])
+	}
+}
+
+// Of two sessions holding one PR with no state yet, the one linked before the merge is told even
+// when the strongest and newest holder, linked after it, is not (#5658).
+func TestRecordBranchPRsTellsAFirstReadMergeToTheHolderLinkedBeforeIt(t *testing.T) {
+	f := newPRNoticeFixture(t)
+	now := time.Now().UTC()
+	closed := now.Add(-5 * time.Minute).Format(time.RFC3339)
+	for name, linked := range map[string]time.Duration{"old": -10 * time.Minute, "new": -2 * time.Minute} {
+		session.WriteMeta(session.Meta{Name: name, Dir: "/wt/" + name, Kind: session.KindClaude,
+			Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", At: now.Add(linked).Format(time.RFC3339)}}})
+	}
+	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", ClosedAt: closed}
+	f.poll(prRowsOf(merged, "old", "new"))
+	f.poll(prRowsOf(merged, "old", "new"))
+	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prMergedNotice || (*f.sent)[0].ev.SessionName != "old" {
+		t.Fatalf("sent %+v, want one pr-merged, for the session linked before the merge", *f.sent)
+	}
+}
