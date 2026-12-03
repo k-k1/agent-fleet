@@ -2597,7 +2597,8 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	// in between would otherwise be read as the run. A kind whose turns all look alike (agy's
 	// carry no time or id) passes the first test and not the second. A status read with no start
 	// (an Agent that predates the key) is made again on the list, and a read again that finds no
-	// start keeps nothing.
+	// start keeps nothing, unless the session is listed neither then nor at the top: an archived
+	// session, whose read has no turn start to check at all.
 	var indexed *bool
 	restarted := false
 	var tailEnd *memoafter.Turn // the last turn of the read's first tail
@@ -2607,7 +2608,15 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 			if ok && start == "" {
 				// An Agent from before /status carried the start (a rollback in between): the
 				// session list has carried it longer, so it is read again from there.
-				start, ok = r.listedTurnStart(ctx, v.res, d.CurrentSession())
+				var listed bool
+				start, listed, ok = r.listedTurnStart(ctx, v.res, d.CurrentSession())
+				if ok && !listed && row == nil {
+					// Not listed now nor at the top (an archived session): the read began with no
+					// turn start to check, and keeps the answer as it would have without the
+					// read again.
+					r.keepAnswer(ctx, d, head, class)
+					return
+				}
 			}
 			// No start is no proof here, unlike the list's empty one at the top: the run's own
 			// turn wrote one.
@@ -2795,21 +2804,21 @@ func (r *memoQueueRunner) askTurnStart(ctx context.Context, res *resolved, sessi
 }
 
 // listedTurnStart is the latest turn start of a session as the Agent's session list gives it, for
-// an Agent whose /status carries none. ok is false when the list did not answer or holds no row
-// for the session.
-func (r *memoQueueRunner) listedTurnStart(ctx context.Context, res *resolved, session string) (string, bool) {
+// an Agent whose /status carries none. listed is false when the list holds no row for the session
+// (an archived one is not listed); ok is false when the list did not answer.
+func (r *memoQueueRunner) listedTurnStart(ctx context.Context, res *resolved, session string) (start string, listed, ok bool) {
 	cctx, cancel := context.WithTimeout(ctx, memoAgentCallWait)
 	defer cancel()
 	env, err := r.mgr.agentSessionsEnv(cctx, res.rt)
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	for _, s := range env.Sessions {
 		if s.Name == session {
-			return s.LastTurnStartAt, true
+			return s.LastTurnStartAt, true, true
 		}
 	}
-	return "", false
+	return "", false, true
 }
 
 // keepAnswer records a read's answer, only while the delivery is still inside the window: an

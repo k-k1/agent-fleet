@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -556,20 +557,24 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 	before := func(now time.Time) string { return now.Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano) }
 	after := func(now time.Time) string { return now.Add(time.Hour).UTC().Format(time.RFC3339Nano) }
 	none := func(time.Time) string { return "" }
+	// top lists the session at the tick's own list read too (with a start before the close); a
+	// session in neither list is an archived one, read with no turn start to check, as on main.
 	cases := []struct {
 		name          string
 		start, listed func(now time.Time) string
+		top           bool
 		down          bool
 		head, cls     string
 		lists         int // list reads past the tick's own
 	}{
-		{"no turn after the close", before, nil, false, "Done: before P", store.AnswerDone, 0},
-		{"a turn after the close", after, nil, false, "", store.AnswerUnknown, 0},
-		{"the status read fails", none, nil, true, "", "", 0},
-		{"no start sent, the list has none after the close", none, before, false, "Done: before P", store.AnswerDone, 1},
-		{"no start sent, the list has one after the close", none, after, false, "", store.AnswerUnknown, 1},
-		{"no start sent, the list row has none", none, none, false, "", "", 1},
-		{"no start sent, no row in the list", none, nil, false, "", "", 1},
+		{"no turn after the close", before, nil, false, false, "Done: before P", store.AnswerDone, 0},
+		{"a turn after the close", after, nil, false, false, "", store.AnswerUnknown, 0},
+		{"the status read fails", none, nil, false, true, "", "", 0},
+		{"no start sent, the list has none after the close", none, before, false, false, "Done: before P", store.AnswerDone, 1},
+		{"no start sent, the list has one after the close", none, after, false, false, "", store.AnswerUnknown, 1},
+		{"no start sent, the list row has none", none, none, false, false, "", "", 1},
+		{"no start sent, listed neither now nor at the top (archived)", none, nil, false, false, "Done: before P", store.AnswerDone, 1},
+		{"no start sent, the row left the list since the top", none, nil, true, false, "", "", 1},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -578,6 +583,9 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 				agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
 				agent.setSlim(true)
 				agent.setTurnStart(c.start(now), c.down)
+				if c.top {
+					agent.addSession("q-a", map[string]any{"kind": "agy", "lastTurnStartAt": before(now)})
+				}
 				text := func(role, text string) map[string]any {
 					return map[string]any{"role": role, "parts": []map[string]any{{"kind": "text", "text": text}}}
 				}
@@ -589,6 +597,7 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 					case 1:
 						// The row lands after the tick's list read (the fake holds its lock here).
 						listsBefore = agent.sessionsCalls
+						agent.rows = slices.DeleteFunc(agent.rows, func(r map[string]any) bool { return r["name"] == "q-a" })
 						if c.listed != nil {
 							agent.rows = append(agent.rows, map[string]any{"name": "q-a", "kind": "agy", "alive": true, "state": "idle", "lastTurnStartAt": c.listed(now)})
 						}
