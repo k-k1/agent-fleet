@@ -3036,9 +3036,9 @@ ex_check() { # ex_check <dir> — every Key= is a declared parameter, and every 
   for f in "$1"/params/* "$1"/optional/*; do
     [ -f "$f" ] || continue
     slug="$(basename "$f")"
-    keys="$(grep -v '^[[:space:]]*#' "$f" | grep -v '^[[:space:]]*$')"
+    keys="$(grep -v '^[[:space:]]*#' "$f" | grep -v '^[[:space:]]*$' || true)"
     # Every line is Key=Value: a line without the = reaches `deploy` as a malformed override.
-    if printf '%s\n' "$keys" | grep -vq '^[A-Za-z0-9_]*='; then
+    if [ -n "$keys" ] && printf '%s\n' "$keys" | grep -vq '^[A-Za-z0-9_][A-Za-z0-9_]*='; then
       echo "    $slug has a line that is not Key=Value" >&2; bad=1
     fi
     keys="$(printf '%s\n' "$keys" | sed 's/=.*//')"
@@ -3085,6 +3085,14 @@ if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --params-dir "$WORK/en
   fail "standup accepted an env with a <fill-in>"
 fi
 grep -q "env: AF_STACK_NETWORK=<fill-in" "$WORK/out8a2" || fail "an unfilled env was not named"
+# A key given twice is refused: the preflight reads the first, CloudFormation takes the last.
+mkdir -p "$WORK/dupkey"; cp -r "$ECS/example/params" "$WORK/dupkey/params"
+printf 'WsRuntime=ecs\nWsRuntime=ecs-ec2\n' >> "$WORK/dupkey/params/30-ingress"
+sed -i -e 's|^Fqdn=.*|Fqdn=af.example.test|' "$WORK/dupkey/params/30-ingress"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --params-dir "$WORK/dupkey" --image-tag 9.9.9-dev-test > "$WORK/out8a4" 2>&1 </dev/null; then
+  fail "standup accepted a key given twice"
+fi
+grep -q "30-ingress: WsRuntime is given more than once" "$WORK/out8a4" || fail "the repeated key was not named"
 # --image-tag is required with --params-dir, whatever the shell holds.
 if AF_IMAGE_TAG=0.0.0-from-the-shell "$ECS/standup.sh" --profile pn --region ap-northeast-1 --params-dir "$ECS/example" > "$WORK/out8a3" 2>&1 </dev/null; then
   fail "a --params-dir build ran on AF_IMAGE_TAG from the shell"
@@ -3147,7 +3155,8 @@ cp "$ECS/example/optional/60-engines" "$WORK/first/params/60-engines"
 "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
   --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8d" 2>&1 </dev/null \
   || { cat "$WORK/out8d"; fail "standup could not build a first deployment with speech and engines"; }
-et_want="$(tpl_params "$ECS/cfn/60-engines.yaml" declared | grep -qx EngineToolsImageTag && sed -n '/^  EngineToolsImageTag:/,/^  [A-Za-z]*:$/p' "$ECS/cfn/60-engines.yaml" | sed -n 's/^    Default: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' | head -1)"
+# The Default as a YAML scalar: quotes and a trailing comment are not part of the tag.
+et_want="$(awk '/^  EngineToolsImageTag:$/ { f = 1; next } f && /^  [A-Za-z0-9]+:/ { exit } f && /^    Default:/ { sub(/^    Default: */, ""); sub(/[[:space:]]+#.*$/, ""); gsub(/["\047]/, ""); print; exit }' "$ECS/cfn/60-engines.yaml")"
 [ -n "$et_want" ] || fail "could not read EngineToolsImageTag's Default from 60-engines.yaml"
 order "crane copy ghcr.io/k-k1/agent-fleet/engine-tools:$et_want" "cloudformation deploy --stack-name af-ecs-engines"
 order "crane copy docker.io/voicevox/voicevox_engine:" "cloudformation deploy --stack-name af-ecs-tts"

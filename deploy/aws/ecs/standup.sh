@@ -125,6 +125,13 @@ if [ -n "$PARAMS_DIR" ]; then
       echo "    ✗ $(basename "$f"): $line  (replace the <fill-in: ...> part with your value)" >&2
       unfilled=1
     done < <(grep -v '^[[:space:]]*#' "$f" | grep -F '<fill-in' || true)
+    # A key given twice: CloudFormation takes the last, and the preflight reads the first
+    # (WsRuntime=ecs then WsRuntime=ecs-ec2 would pass the pool check as ecs and deploy ecs-ec2).
+    [ "$(basename "$(dirname "$f")")" = params ] || continue
+    while IFS= read -r line; do
+      echo "    ✗ $(basename "$f"): $line is given more than once (keep one)" >&2
+      unfilled=1
+    done < <(grep -v '^[[:space:]]*#' "$f" | grep '^[A-Za-z0-9_][A-Za-z0-9_]*=' | sed 's/=.*//' | sort | uniq -d || true)
   done
   if [ "$unfilled" = 1 ]; then
     echo "ERROR: $PARAMS_DIR still has values to fill in (above)." >&2
