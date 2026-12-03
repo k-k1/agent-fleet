@@ -33,13 +33,38 @@ Opening a shell opens it in the main area. It does not change what the left pane
 
 Each group lists its shells newest first.
 
+## What a card shows
+
+Each shell and SSM session is a card, so you can tell what it is doing without opening it.
+
+| Part | Shows |
+|---|---|
+| Name | The name you gave it. When you have not renamed it and a program in the terminal sets a window title (for example `printf '\e]2;Build\a'`, or a tool that sets one itself), that title. Otherwise the default name. The title never replaces a name you set, and the original name stays in the tooltip |
+| Second line, shell | The command running in the foreground and the current folder, relative to the place it was opened in |
+| Second line, SSM | The profile and the run-as document |
+| Time | When you last used it (opened it or typed in it); for a stopped one, when it stopped. Output alone does not count as use |
+| Dot | Lit for about 10 seconds after the terminal printed something |
+
+A value that is the same on every card (for example every shell runs `bash`) is left out of the card and kept in the
+tooltip. A stopped card has no command or folder and shows on one line.
+
+## Duplicate a terminal
+
+Right-click a card, or press **⋯**, and choose **Duplicate**.
+
+- A shell opens in the same place. When its current folder is inside that place, the new shell starts in that folder;
+  otherwise at the top of the place. A stopped shell can be duplicated too.
+- An SSM session logs in again to the same registered host, with the same profile and run-as document. When no
+  registered host matches (it was removed in Settings, or two hosts match), **Duplicate** is greyed out and says why.
+- Command history, environment variables and what is on the screen are not copied.
+
 ## SSM sessions: grouped by machine
 
 An SSM group is one machine: the same account, region and instance id. The group is named after the host you registered
 for that instance in **Settings → "AWS profiles/SSM"**; when no registered host points at it, it is named by the instance id.
 
 Two logins to one machine through different profiles, or with a different run-as document, stay in one group. The
-profile and the document are written on the row.
+profile and the document are written on the card.
 
 ## Find a place's shells from the Sessions view
 
@@ -59,6 +84,8 @@ running.
   sessions appear again once it is.
 - A working set narrows the view the same way it narrows Sessions.
 - Only the Sessions view of the left pane leaves shells out. The sessions overview and the command palette still list running shells and SSM sessions.
+- The command, folder, title and last-used time come from a running workspace. While the workspace is stopped, or
+  with an Agent older than these cards, a card shows only its name.
 - A session list read while the workspace was stopped, or from an Agent older than this view, carries no SSM target.
   Those SSM sessions are listed together under **Unknown machine** until the list is read again.
 
