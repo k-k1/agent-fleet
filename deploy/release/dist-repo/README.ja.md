@@ -284,20 +284,24 @@ compose バンドル（`agent-fleet-<版>.tar.gz`）は
 [Releases](https://github.com/k-k1/agent-fleet-dist/releases) に添付しています。
 コンテナイメージは **GHCR**（`ghcr.io/k-k1/agent-fleet/{control-plane,workspace}`）
 から取得します（バンドル同梱の `.env.example` が既にそこを指しています）。
-ヘルパーがバンドルを取得・検証して展開し、イメージを pull します:
+ヘルパーがバンドルを取得・検証して展開し、イメージを pull したあと、`.env` まで書きます:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-compose.sh | bash
-cd agent-fleet-<版>
-cp .env.example .env     # 秘密・ドメイン・IdP クライアントを記入（下記も参照）
-docker compose up -d
 ```
 
-native 版と違い**完全なワンライナーにはなりません**: `docker compose up` の前に
-`.env`（秘密・`PUBLIC_DOMAIN`・IdP クライアント）を
-編集する必要があります。版を固定するなら `AF_VERSION=<版>` を前置し、`AF_SKIP_PULL=1`
-で pull を省けます（`docker compose up` がどのみち pull します）。手動で行う場合は、
-バンドルをダウンロードしてから `sha256sum -c --ignore-missing SHA256SUMS` で検証し、`tar xzf` で展開します。
+たずねるのは、Console の DNS 名、IdP のクライアント（Google、または Entra ID・Okta などの
+OIDC）、最初の管理者、サインインを許す相手、データのディレクトリです。`AF_MASTER_KEY` と
+`AF_COOKIE_SECRET` は生成し（マスターキーは 1 度だけ表示するので保管庫に入れてください）、
+`DOCKER_GID` を埋め、`DATA_DIR` を 1000:1000 の持ち物として作り、`docker compose up -d` の
+実行と `/healthz` の待機まで提案します。すでにある `.env` は上書きしません。ヘルパーが代わりに
+できないのは DNS レコードと IdP クライアントの用意です（ガイドの「Docker Compose での配備を準備する」を参照）。
+
+ターミナルがないときは、答えを `AF_INSTALL_*` 変数（または `AF_INSTALL_ANSWERS` で指すファイル）で渡します。
+一覧は `install-compose.sh` の冒頭と、ガイドの「Docker Compose で構築する」にあります。版を固定するなら
+`AF_VERSION=<版>` を前置します。`AF_SKIP_PULL=1` で pull を省け（`docker compose up` がどのみち pull します）、
+`AF_SKIP_CONFIG=1` は取得だけを行い、`cp .env.example .env` と編集を手作業に残します。
+手動で行う場合は、バンドルをダウンロードしてから `sha256sum -c --ignore-missing SHA256SUMS` で検証し、`tar xzf` で展開します。
 
 レジストリに到達できないホストは、ソースからイメージをビルドして `docker load` して
 ください（バンドル同梱の `load-images.sh` と、ソースリポジトリの

@@ -9,7 +9,8 @@ source_of_truth: "`deploy/compose/.env.example`、`deploy/compose/Caddyfile`、`
 [English](prepare.md) | 日本語
 
 Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの、あとから変えられないもの、決めることを 1 ページで確かめます。
-すべて埋まったら、[インストールする](../install.ja.md) と [Docker Compose で構築する](install.ja.md) のコマンドに進みます。EC2 1 台で立てるときは、下の [EC2 1 台で立てるとき](#ec2-1-台で立てるとき) もあわせて読みます。
+すべて埋まったら、[インストールする](../install.ja.md) と [Docker Compose で構築する](install.ja.md) のコマンドに進みます。構築は `install-compose.sh` ヘルパーから始まります。
+ヘルパーがたずねるのは、Console の名前（D-01）、IdP のクライアント（D-04）、サインインを許す相手（D-05）、最初の管理者（D-06）、受け入れの方針（D-07）、`DATA_DIR`（D-10）です。シークレット（D-09）の生成と `DOCKER_GID` の確認はヘルパーが行います。実行する前に、これらの答えを手元に揃えておきます。EC2 1 台で立てるときは、下の [EC2 1 台で立てるとき](#ec2-1-台で立てるとき) もあわせて読みます。
 
 ## 全体像
 
@@ -50,7 +51,7 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 ### ホスト
 
 - [ ] ホストの大きさと、ワークスペース 1 つあたりのメモリの既定の上限（`WS_MEMORY`）。管理者がワークスペースごとに設定できる量に天井を付けるなら `AF_MAX_WORKSPACE_MEM`
-- [ ] ホストの docker グループの `DOCKER_GID`（`getent group docker | cut -d: -f3`）。違うと、docker ソケットで permission denied になる
+- [ ] ホストの docker グループの `DOCKER_GID`（`getent group docker | cut -d: -f3`。ヘルパーが埋めます）。違うと、docker ソケットで permission denied になる
 - [ ] ホストを操作できる人。Control Plane は Docker ソケットを通じてホストの root と同等になる（[compose のホストを守る](../secure/controls.ja.md#compose-のホストを守る)）
 
 ### 名前と入口
@@ -70,8 +71,8 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 
 ### データとキー
 
-- [ ] D-09 `AF_MASTER_KEY` と `AF_COOKIE_SECRET` を作り（それぞれ 32 バイト以上の乱数）、`AF_MASTER_KEY` を保管庫に入れる
-- [ ] D-10 `DATA_DIR`（既定は `/srv/agent-fleet/data`）。持ち主は uid 1000。データベース、メンバー全員のホーム、Caddy の証明書が入る
+- [ ] D-09 `AF_MASTER_KEY` と `AF_COOKIE_SECRET`（それぞれ 32 バイト以上の乱数。ヘルパーが生成し、マスターキーを 1 度だけ表示します）。`AF_MASTER_KEY` を保管庫に入れる
+- [ ] D-10 `DATA_DIR`（既定は `/srv/agent-fleet/data`）。持ち主は uid 1000（ヘルパーが作ります。`sudo` を使うのはこのディレクトリだけ）。データベース、メンバー全員のホーム、Caddy の証明書が入る
 - [ ] D-11 `backup.sh` をいつ動かすか、どこに書くか（`OUT_DIR`）、何世代残すか（`KEEP`、既定は 7）。アーカイブを作るあいだ Control Plane が止まり、ホームが大きいほど長くなる。ワークスペースは動き続ける（[バックアップを取る](../run/backup-restore.ja.md#バックアップを取る)）
 
 ### 外向きの通信
@@ -80,15 +81,16 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 
 ### イメージ
 
-- [ ] D-14 公開イメージ（`REGISTRY`・`VERSION`・`WS_IMAGE` はリリースのバンドルのまま）か、ソースからビルドするか。レジストリに届かないなら tar で持ち込む（[閉じたネットワークにインストールする](../run/air-gapped.ja.md)）
+- [ ] D-14 公開イメージ（`REGISTRY`・`VERSION`・`WS_IMAGE` はリリースのバンドルのまま。ヘルパーが取得します）か、開発者向けにソースからビルドするか。レジストリに届かないなら tar で持ち込む（[閉じたネットワークにインストールする](../run/air-gapped.ja.md)）
 
 ## 構築した日にすること
 
-1. ホストで `curl -s http://127.0.0.1:8099/healthz` が `ok` を返すこと、`https://<PUBLIC_DOMAIN>` に `SUPER_ADMIN_EMAILS` のアカウントでサインインできることを確かめます
-2. ワークスペースを 1 つ起動します。`WS_IMAGE` を先に `docker pull` しておくと、最初の人が数分待たずに済みます
-3. バックアップを cron に入れて一度動かし（自前のプロキシなら [自前のプロキシを前に置いているとき](../run/backup-restore.ja.md#自前のプロキシを前に置いているとき) のコマンドで）、[バックアップを確かめる](../run/backup-restore.ja.md#バックアップを確かめる) のとおりに確かめます
-4. `.env` の控えを、データとバックアップとは別の場所に置きます。ec2-single ではインスタンスの外に置きます（`.env` は、出荷時のように `DATA_DIR` の外にある限りバックアップに入りません）。中のシークレットは保管庫に入れます
-5. ホストの外向きのアドレスを調べ、許可リストを管理する人に渡します
+1. ヘルパー（[公開リリースから始める](install.ja.md#1-公開リリースから始める)）か、[同じ手順を手作業で](install.ja.md#同じ手順を手作業で)実行します。終わると Control Plane が動いた状態で次に進めます
+2. ホストで `curl -s http://127.0.0.1:8099/healthz` が `ok` を返すこと、`https://<PUBLIC_DOMAIN>` に `SUPER_ADMIN_EMAILS` のアカウントでサインインできることを確かめます
+3. ワークスペースを 1 つ起動します。`WS_IMAGE` を先に `docker pull` しておくと、最初の人が数分待たずに済みます
+4. バックアップを cron に入れて一度動かし（自前のプロキシなら [自前のプロキシを前に置いているとき](../run/backup-restore.ja.md#自前のプロキシを前に置いているとき) のコマンドで）、[バックアップを確かめる](../run/backup-restore.ja.md#バックアップを確かめる) のとおりに確かめます
+5. `.env` の控えを、データとバックアップとは別の場所に置きます。ec2-single ではインスタンスの外に置きます（`.env` は、出荷時のように `DATA_DIR` の外にある限りバックアップに入りません）。中のシークレットは保管庫に入れます
+6. ホストの外向きのアドレスを調べ、許可リストを管理する人に渡します
 
 ## EC2 1 台で立てるとき
 

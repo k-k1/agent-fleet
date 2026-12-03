@@ -8,7 +8,7 @@ The procedures are in the user guide:
 
 | Page | What it covers |
 |---|---|
-| [Deploy with Docker Compose](../../guide/operate/compose/install.md) | Prerequisites, `.env`, starting from source or from the release images, the first administrator |
+| [Deploy with Docker Compose](../../guide/operate/compose/install.md) | The `install-compose.sh` helper, `.env`, starting from the release images or from source, the first administrator |
 | [Run on an Apple Silicon Mac](../../guide/operate/compose/macos.md) | The macOS overlay on colima, OrbStack or Docker Desktop, and the native package in a Linux VM |
 | [When workspaces cannot reach the CP](../../guide/operate/compose/workspace-listener.md) | The workspace listener (`AF_CP_INTERNAL_LISTEN` / `AF_CP_INTERNAL_URL`) |
 | [Back up and restore](../../guide/operate/run/backup-restore.md) | `backup.sh` and `restore.sh` |

@@ -465,4 +465,171 @@ PATH="$MACBIN" AF_OS=FreeBSD AF_SKIP_PULL=1 AF_VERSION=$V AF_DIST_URL_BASE="file
 [ "$rc" = 1 ] || fail "expected exit 1 on FreeBSD, got $rc"
 echo "ok"
 
+# ---- cases 17-23: install-compose.sh writes .env ----------------------------
+# A bundle that carries the real .env.example, so the keys the helper fills are the
+# keys the template has. docker and chown are stubs: nothing starts, and the data
+# directory is not handed to a uid the runner may not be allowed to chown to.
+# DATA_DIR may not sit under /tmp (the helper refuses it), and mktemp -d does.
+DATA_BASE="$(mktemp -d /var/tmp/af-dist-test.XXXXXX)"
+trap 'rm -rf "$WORK" "$DATA_BASE"' EXIT
+CB2="$WORK/cb2/agent-fleet-$V"; mkdir -p "$CB2"
+echo "services: {}" > "$CB2/docker-compose.yml"
+cp "$ROOT/deploy/compose/.env.example" "$CB2/.env.example"
+CL2="$WORK/compose2/v$V"; mkdir -p "$CL2"
+tar czf "$CL2/agent-fleet-$V.tar.gz" -C "$WORK/cb2" "agent-fleet-$V"
+( cd "$CL2" && sha256sum "agent-fleet-$V.tar.gz" > SHA256SUMS )
+CBIN="$WORK/cbin"; mkdir -p "$CBIN"; DOCKER_LOG="$WORK/docker.log"
+cat > "$CBIN/docker" <<'FAKE'
+#!/bin/sh
+echo "docker $*" >> "$DOCKER_LOG"
+exit 0
+FAKE
+cat > "$CBIN/chown" <<'FAKE'
+#!/bin/sh
+echo "chown $*" >> "$DOCKER_LOG"
+exit 0
+FAKE
+chmod +x "$CBIN/docker" "$CBIN/chown"
+echo ok > "$WORK/healthz"
+run_compose() { # run_compose <dest> [VAR=value ...]; output in $WORK/c.out and c.err
+  local dest="$1"; shift
+  env PATH="$CBIN:$PATH" DOCKER_LOG="$DOCKER_LOG" AF_SKIP_PULL=1 AF_VERSION="$V" \
+    AF_DIST_URL_BASE="file://$WORK/compose2" AF_DEST="$dest" AF_TTY=/nonexistent \
+    AF_HEALTH_URL="file://$WORK/healthz" AF_INSTALL_HEALTH_TIMEOUT=3 "$@" \
+    bash "$ICOMPOSE" > "$WORK/c.out" 2> "$WORK/c.err" < /dev/null
+}
+envval() { sed -n "s/^$2=//p" "$1" | head -1; }
+
+echo "== case 17: install-compose.sh, answers from variables: .env written, secrets generated, data dir made =="
+: > "$DOCKER_LOG"
+D17="$WORK/dest17"
+run_compose "$D17" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=google \
+  AF_INSTALL_GOOGLE_CLIENT_ID=gid AF_INSTALL_GOOGLE_CLIENT_SECRET=gsecret \
+  AF_INSTALL_ADMIN=root@example.org AF_INSTALL_DATA_DIR="$DATA_BASE/data17" AF_INSTALL_DOCKER_GID=998 \
+  || { cat "$WORK/c.err"; fail "install-compose.sh failed with answers"; }
+E17="$D17/agent-fleet-$V/.env"
+[ -f "$E17" ] || fail ".env not written"
+[ "$(envval "$E17" PUBLIC_DOMAIN)" = af.example.org ] || fail "PUBLIC_DOMAIN"
+[ "$(envval "$E17" PUBLIC_BASE_URL)" = https://af.example.org ] || fail "PUBLIC_BASE_URL"
+[ "$(envval "$E17" GOOGLE_OAUTH_CLIENT_SECRET)" = gsecret ] || fail "Google secret"
+[ "$(envval "$E17" SUPER_ADMIN_EMAILS)" = root@example.org ] || fail "SUPER_ADMIN_EMAILS"
+[ "$(envval "$E17" AF_OAUTH_ALLOWED_EMAILS)" = root@example.org ] || fail "allowed defaults to the administrator"
+[ -z "$(envval "$E17" AF_OAUTH_ALLOWED_DOMAINS)" ] || fail "the template's example.com domain was left allowed"
+[ "$(envval "$E17" DOCKER_GID)" = 998 ] || fail "DOCKER_GID"
+[ "$(envval "$E17" DATA_DIR)" = "$DATA_BASE/data17" ] || fail "DATA_DIR"
+[ "$(envval "$E17" AF_PROVISION)" = invite ] || fail "AF_PROVISION default"
+mk="$(envval "$E17" AF_MASTER_KEY)"; ck="$(envval "$E17" AF_COOKIE_SECRET)"
+{ [ "${#mk}" -ge 40 ] && [ "${#ck}" -ge 40 ] && [ "$mk" != "$ck" ]; } || fail "secrets not generated"
+grep -qF "$mk" "$WORK/c.err" || fail "generated AF_MASTER_KEY was not shown"
+if grep -qF "$ck" "$WORK/c.err" "$WORK/c.out"; then fail "AF_COOKIE_SECRET was printed"; fi
+[ "$(stat -c %a "$E17")" = 600 ] || fail ".env is not mode 600"
+[ -d "$DATA_BASE/data17" ] || fail "DATA_DIR not created"
+grep -qF "chown 1000:1000 $DATA_BASE/data17" "$DOCKER_LOG" || fail "DATA_DIR not handed to 1000:1000"
+if grep -q "compose up" "$DOCKER_LOG"; then fail "started without being asked"; fi
+# only the keys the answers cover differ from the template
+[ "$(diff "$ROOT/deploy/compose/.env.example" "$E17" | grep -c '^>')" -le 14 ] || fail ".env differs from the template in too many lines"
+echo "ok"
+
+echo "== case 18: re-running on a configured directory changes nothing =="
+cp -p "$E17" "$WORK/env17.before"; : > "$DOCKER_LOG"
+run_compose "$D17" AF_INSTALL_DOMAIN=other.example.org AF_INSTALL_IDP=none AF_INSTALL_ADMIN=x@example.org \
+  || { cat "$WORK/c.err"; fail "re-run failed"; }
+cmp -s "$E17" "$WORK/env17.before" || fail "an existing .env was modified"
+grep -q "not touched" "$WORK/c.out" || fail "no note that .env was kept"
+echo "ok"
+
+echo "== case 19: answers file + AF_INSTALL_UP=1 starts and waits for healthz; OIDC keys =="
+: > "$DOCKER_LOG"
+cat > "$WORK/answers19" <<ANS
+# comments and blank lines are fine
+
+AF_INSTALL_DOMAIN=console.example.net
+AF_INSTALL_IDP=oidc
+AF_INSTALL_OIDC_ID=entra
+AF_INSTALL_OIDC_ISSUER=https://login.example.net/tenant/v2.0
+AF_INSTALL_OIDC_CLIENT_ID="cid"
+AF_INSTALL_OIDC_CLIENT_SECRET=csecret
+AF_INSTALL_OIDC_TRUST=issuer
+AF_INSTALL_ADMIN=a@example.net,b@example.net
+AF_INSTALL_ALLOWED=@example.net,partner@example.com
+AF_INSTALL_PROVISION=auto
+AF_INSTALL_MASTER_KEY=bXlrZXk=
+AF_INSTALL_UP=1
+ANS
+D19="$WORK/dest19"
+run_compose "$D19" AF_INSTALL_ANSWERS="$WORK/answers19" AF_INSTALL_DATA_DIR="$DATA_BASE/data19" AF_INSTALL_DOCKER_GID=1 \
+  || { cat "$WORK/c.err"; fail "install-compose.sh failed with an answers file"; }
+E19="$D19/agent-fleet-$V/.env"
+[ "$(envval "$E19" AF_OIDC_PROVIDERS)" = entra ] || fail "AF_OIDC_PROVIDERS"
+[ "$(envval "$E19" AF_OIDC_ENTRA_ISSUER)" = https://login.example.net/tenant/v2.0 ] || fail "issuer"
+[ "$(envval "$E19" AF_OIDC_ENTRA_CLIENT_ID)" = cid ] || fail "quotes in the answers file were kept"
+[ "$(envval "$E19" AF_OIDC_ENTRA_TRUST)" = issuer ] || fail "trust"
+[ "$(envval "$E19" AF_OAUTH_ALLOWED_DOMAINS)" = example.net ] || fail "allowed domain"
+[ "$(envval "$E19" AF_OAUTH_ALLOWED_EMAILS)" = partner@example.com ] || fail "allowed address"
+[ "$(envval "$E19" AF_PROVISION)" = auto ] || fail "AF_PROVISION"
+[ "$(envval "$E19" AF_MASTER_KEY)" = bXlrZXk= ] || fail "supplied master key was replaced"
+if grep -qF "bXlrZXk=" "$WORK/c.err"; then fail "a master key the caller supplied was printed"; fi
+grep -q "^docker compose up -d" "$DOCKER_LOG" || fail "compose up not run"
+grep -q "is running" "$WORK/c.out" || fail "no running message"
+echo notok > "$WORK/healthz"; rc=0
+run_compose "$WORK/dest19b" AF_INSTALL_ANSWERS="$WORK/answers19" AF_INSTALL_DATA_DIR="$DATA_BASE/data19" || rc=$?
+echo ok > "$WORK/healthz"
+[ "$rc" = 1 ] || fail "expected exit 1 when healthz never says ok, got $rc"
+echo "ok"
+
+echo "== case 20: answers are validated before anything is downloaded =="
+rc=0
+run_compose "$WORK/dest20" AF_INSTALL_DOMAIN=af.example.org || rc=$?
+[ "$rc" = 2 ] || fail "expected exit 2 for a missing answer, got $rc"
+grep -q "AF_INSTALL_IDP is required" "$WORK/c.err" || { cat "$WORK/c.err"; fail "no message naming the missing answer"; }
+[ ! -e "$WORK/dest20" ] || fail "downloaded before validating"
+rc=0
+run_compose "$WORK/dest20" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=google AF_INSTALL_GOOGLE_CLIENT_ID=g \
+  AF_INSTALL_GOOGLE_CLIENT_SECRET='has space' AF_INSTALL_ADMIN=a@example.org || rc=$?
+{ [ "$rc" = 2 ] && grep -q "must not contain" "$WORK/c.err"; } || fail "an unsafe secret was accepted"
+rc=0
+run_compose "$WORK/dest20" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none AF_INSTALL_ADMIN=a@example.org \
+  AF_INSTALL_DATA_DIR=/tmp/af || rc=$?
+{ [ "$rc" = 2 ] && grep -q "under /tmp" "$WORK/c.err"; } || fail "DATA_DIR under /tmp was accepted"
+echo "ok"
+
+echo "== case 21: no answers and no terminal: only the bundle is fetched (as before) =="
+run_compose "$WORK/dest21" || { cat "$WORK/c.err"; fail "fetch-only run failed"; }
+[ -f "$WORK/dest21/agent-fleet-$V/docker-compose.yml" ] || fail "bundle not extracted"
+[ ! -e "$WORK/dest21/agent-fleet-$V/.env" ] || fail ".env written without answers"
+grep -q "cp .env.example .env" "$WORK/c.out" || fail "manual steps missing"
+run_compose "$WORK/dest21b" AF_INSTALL_DOMAIN=af.example.org AF_SKIP_CONFIG=1 \
+  || { cat "$WORK/c.err"; fail "AF_SKIP_CONFIG run failed"; }
+[ ! -e "$WORK/dest21b/agent-fleet-$V/.env" ] || fail "AF_SKIP_CONFIG=1 still wrote .env"
+echo "ok"
+
+echo "== case 22: interactive run on a terminal (AF_TTY): prompts, hidden secrets, start =="
+: > "$DOCKER_LOG"
+# answers, in the order asked: domain, IdP, client ID, client secret, administrator,
+# allowed (Enter = default), provision (Enter), data dir, "press Enter" after the
+# master key, start now?
+printf '%s\n' af.example.org google gid gsecret admin@example.org '' '' "$DATA_BASE/data22" '' y > "$WORK/tty22"
+run_compose "$WORK/dest22" AF_TTY="$WORK/tty22" || { cat "$WORK/c.err"; fail "interactive run failed"; }
+E22="$WORK/dest22/agent-fleet-$V/.env"
+[ "$(envval "$E22" PUBLIC_DOMAIN)" = af.example.org ] || fail "interactive domain"
+[ "$(envval "$E22" AF_OAUTH_ALLOWED_EMAILS)" = admin@example.org ] || fail "interactive allowed default"
+[ "$(envval "$E22" AF_PROVISION)" = invite ] || fail "interactive provision default"
+grep -q "^docker compose up -d" "$DOCKER_LOG" || fail "interactive start not run"
+if grep -qF gsecret "$WORK/c.err" "$WORK/c.out"; then fail "the client secret was echoed"; fi
+# an invalid answer is asked again; IdP none never offers to start
+printf '%s\n' not-a-domain af.example.org none a@example.org '' '' "$DATA_BASE/data22b" '' > "$WORK/tty22b"
+: > "$DOCKER_LOG"
+run_compose "$WORK/dest22b" AF_TTY="$WORK/tty22b" || { cat "$WORK/c.err"; fail "re-ask run failed"; }
+grep -q "must be a DNS name" "$WORK/c.err" || fail "an invalid domain was not rejected"
+[ "$(envval "$WORK/dest22b/agent-fleet-$V/.env" PUBLIC_DOMAIN)" = af.example.org ] || fail "re-asked domain"
+if grep -q "compose up" "$DOCKER_LOG"; then fail "started with no sign-in provider"; fi
+echo "ok"
+
+echo "== case 23: an existing .env is kept whatever the answers say =="
+mkdir -p "$WORK/dest23/agent-fleet-$V"; cp -R "$CB2/." "$WORK/dest23/agent-fleet-$V/"
+echo "KEEP=me" > "$WORK/dest23/agent-fleet-$V/.env"
+run_compose "$WORK/dest23" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none AF_INSTALL_ADMIN=a@example.org
+[ "$(cat "$WORK/dest23/agent-fleet-$V/.env")" = "KEEP=me" ] || fail "a pre-existing .env was replaced"
+echo "ok"
+
 echo "== dist stub test OK =="

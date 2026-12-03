@@ -299,19 +299,26 @@ The compose bundle (`agent-fleet-<version>.tar.gz`) ships on
 [Releases](https://github.com/k-k1/agent-fleet-dist/releases); the container
 images come from **GHCR** (`ghcr.io/k-k1/agent-fleet/{control-plane,workspace}`),
 which the bundled `.env.example` already points at. A helper fetches and verifies
-the bundle, extracts it and pulls the images:
+the bundle, extracts it, pulls the images and then writes `.env` for you:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-compose.sh | bash
-cd agent-fleet-<version>
-cp .env.example .env     # fill in secrets, domain, your IdP client (see below)
-docker compose up -d
 ```
 
-Unlike the native edition this is **not** a full one-liner: you must edit `.env`
-(secrets, `PUBLIC_DOMAIN`, your IdP client) before `docker compose up`. To pin a version, prefix
-`AF_VERSION=<version>`; `AF_SKIP_PULL=1` skips the pull (`docker compose up`
-pulls anyway). Prefer the manual path? Download the bundle, then
+It asks for the Console's DNS name, your IdP client (Google, or an OIDC provider
+such as Entra ID or Okta), the first administrator, who may sign in and the data
+directory. It generates `AF_MASTER_KEY` and `AF_COOKIE_SECRET` (the master key is
+printed once: put it in a vault), fills `DOCKER_GID`, creates `DATA_DIR` owned by
+1000:1000, and offers to run `docker compose up -d` and wait for `/healthz`. It never
+overwrites an existing `.env`. The one thing it cannot do for you is the DNS record and
+the IdP client: have them ready (see the guide's "Prepare a Docker Compose deployment").
+
+Without a terminal, give the answers as `AF_INSTALL_*` variables (or a file named by
+`AF_INSTALL_ANSWERS`); the list is in the header of `install-compose.sh` and in the
+guide's "Deploy with Docker Compose". To pin a version, prefix `AF_VERSION=<version>`;
+`AF_SKIP_PULL=1` skips the pull (`docker compose up` pulls anyway) and
+`AF_SKIP_CONFIG=1` only fetches, leaving `cp .env.example .env` and the editing to you.
+Prefer the manual path? Download the bundle, then
 `sha256sum -c --ignore-missing SHA256SUMS` and `tar xzf`.
 
 Hosts that cannot reach a registry at all can build the images from source and

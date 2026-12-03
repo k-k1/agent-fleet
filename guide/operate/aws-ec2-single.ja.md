@@ -110,7 +110,7 @@ docker compose up -d
 docker compose logs -f caddy cp
 ```
 
-- `.env` の各値の意味とシークレットの作り方は [Docker Compose で構築する](compose/install.ja.md#1-設定を書いてソースから起動する) と同じです
+- `.env` の各値の意味とシークレットの作り方は [Docker Compose で構築する](compose/install.ja.md#同じ手順を手作業で) と同じです
 - 80 番と 443 番が開いているので、Caddy が `<Fqdn>` の本物の Let's Encrypt の証明書を取ります
 - IdP のクライアントに `https://<Fqdn>/oauth2/callback` を登録します。有効にするどの IdP でも、この 1 つで足ります
 - `https://<Fqdn>` を開いてサインインします
