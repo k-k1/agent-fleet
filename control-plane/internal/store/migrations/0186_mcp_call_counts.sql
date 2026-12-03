@@ -19,9 +19,12 @@ CREATE INDEX idx_mcp_call_day_tenant ON mcp_call_day(tenant_id, day);
 CREATE INDEX idx_mcp_call_day_day ON mcp_call_day(day);
 -- mcp_call_count: one tenant definition (server_id = mcp_server.id) on one such date. sent
 -- includes assumed. Every count is the highest the Agent ever reported, so a repeated or late
--- pull never adds twice or moves a total back. partial only moves from 0 to 1.
+-- pull never adds twice or moves a total back. partial only moves from 0 to 1. Its date row is
+-- its parent: deleting a date, by the prune or with its membership, deletes its counts in the
+-- same statement, so a count never outlives its date and a prune locks rows in the order a
+-- fold does (date, then counts).
 CREATE TABLE mcp_call_count (
-    membership_id TEXT NOT NULL REFERENCES membership(id) ON DELETE CASCADE,
+    membership_id TEXT NOT NULL,
     tenant_id     TEXT NOT NULL,
     day           TEXT NOT NULL,
     server_id     TEXT NOT NULL,
@@ -29,7 +32,8 @@ CREATE TABLE mcp_call_count (
     assumed       BIGINT NOT NULL DEFAULT 0,
     limited       BIGINT NOT NULL DEFAULT 0,
     partial       INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (membership_id, day, server_id)
+    PRIMARY KEY (membership_id, day, server_id),
+    FOREIGN KEY (membership_id, day) REFERENCES mcp_call_day(membership_id, day) ON DELETE CASCADE
 );
 CREATE INDEX idx_mcp_call_count_tenant ON mcp_call_count(tenant_id, day);
 CREATE INDEX idx_mcp_call_count_day ON mcp_call_count(day);

@@ -439,3 +439,39 @@ func TestMeterReportBoundsTheOwedDates(t *testing.T) {
 		t.Fatalf("final states reported in two pulls: %d of %d", len(final), n)
 	}
 }
+
+// The last tenant reservation of the window's oldest date settling between the last pull and the
+// tick that moves the date out: its final state is still reported after the tick, and the date
+// is reported once, not twice, while it is in the window.
+func TestMeterReportOwesTheOldestDateSettledBeforeItLeaves(t *testing.T) {
+	old := meterRetention
+	meterRetention = 2
+	t.Cleanup(func() { meterRetention = old })
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	hung := reserve(t, m, "t1", OriginTenant)
+	tickTo(m, clock, at("2027-01-12", "23:55"))
+	rep, _ := m.report(context.Background(), m.run, "")
+	if d := reportDay(t, rep, "2027-01-10"); d.Closed || rep.Cursor != "2027-01-10" {
+		t.Fatalf("the oldest date while open: %+v cursor %s", d, rep.Cursor)
+	}
+	m.settle(hung, true, false)
+	rep, _ = m.report(context.Background(), m.run, rep.Cursor)
+	if n := len(reportDates(rep)); n != len(uniq(reportDates(rep))) {
+		t.Fatalf("a date reported twice: %v", reportDates(rep))
+	}
+	since := "2027-01-10" // the CP lost that answer: its cursor stays here
+	tickTo(m, clock, at("2027-01-13", "00:01"))
+	rep, _ = m.report(context.Background(), m.run, since)
+	if d := reportDay(t, rep, "2027-01-10"); !d.Closed || len(d.Defs) != 1 || d.Defs[0].Sent != 1 {
+		t.Fatalf("the final state of the date that left the window: %+v", d)
+	}
+}
+
+func uniq(xs []string) map[string]bool {
+	out := map[string]bool{}
+	for _, x := range xs {
+		out[x] = true
+	}
+	return out
+}

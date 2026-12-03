@@ -214,9 +214,11 @@ func HandleMeterReport(w http.ResponseWriter, r *http.Request) {
 // first, so each final state goes out in turn however many are owed, then the open ones, oldest
 // first.
 func (m *meterStore) owedReportLocked() []MeterReportDay {
+	window := dateAdd(m.open, -meterRetention)
 	dates := make([]string, 0, len(m.owed))
 	for date := range m.owed {
-		if m.days[date] != nil {
+		// Still in the window: reported there, once, until the tick moves it out.
+		if date < window && m.days[date] != nil {
 			dates = append(dates, date)
 		}
 	}

@@ -853,8 +853,14 @@ func (m *meterStore) closeResv(r meterResv, count func(*meterDef)) {
 	count(dd)
 	m.unendLocked(d)
 	m.writeLocked(d, r.def)
-	if o := m.owed[r.date]; o != nil && o.closed == "" && !d.tenantOpen() {
-		o.closed = m.open
+	if !d.tenantOpen() {
+		if o := m.owed[r.date]; o != nil && o.closed == "" {
+			o.closed = m.open
+		} else if o == nil && dd.Origin == OriginTenant && r.date <= dateAdd(m.open, -meterRetention) {
+			// The window's oldest date: the next tick moves it out before any pull can collect
+			// this final state, and a date that is no longer open is not owed by the tick.
+			m.owed[r.date] = &meterOwed{closed: m.open}
+		}
 	}
 	m.evictLocked(r.date)
 }
