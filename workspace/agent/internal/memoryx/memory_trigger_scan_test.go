@@ -3,6 +3,7 @@ package memoryx
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,6 +75,34 @@ func TestMemoryCollectPruningKeepsEveryAllowedFile(t *testing.T) {
 			if !want[rel] {
 				t.Errorf("%s: pruned walk gained %s", r.Kind, rel)
 			}
+		}
+	}
+}
+
+// The walk itself must stay out of directories that cannot hold an allowed file; the parity test
+// above cannot see that, since the file-level allowlist rejects those files anyway.
+func TestMemoryCollectDoesNotEnterSessionDirs(t *testing.T) {
+	_, cfg, slug := memoryTestEnv(t)
+	memoryWrite(t, filepath.Join(cfg, "projects", slug, "0f1e2d3c", "tool-results", "x.txt"), "no\n")
+	var entered []string
+	memoryCollectEntered = func(rel string) { entered = append(entered, rel) }
+	t.Cleanup(func() { memoryCollectEntered = nil })
+	r, _ := memoryTestClaudeRoot(t)
+	if len(memoryCollect(r)) == 0 {
+		t.Fatal("nothing collected")
+	}
+	seen := map[string]bool{}
+	for _, rel := range entered {
+		seen[rel] = true
+	}
+	for _, want := range []string{slug, slug + "/memory", slug + "/memory/nested"} {
+		if !seen[want] {
+			t.Errorf("the walk did not enter %s (entered %v)", want, entered)
+		}
+	}
+	for _, rel := range entered {
+		if rel != slug && !strings.HasPrefix(rel, slug+"/memory") {
+			t.Errorf("the walk entered %s, which cannot hold a memory file", rel)
 		}
 	}
 }
@@ -198,5 +227,103 @@ func TestMemoryRootNewestIgnoresSymlinks(t *testing.T) {
 	}
 	if got := memoryRootNewest(r, time.Now()); !got.IsZero() {
 		t.Fatalf("a symlinked root was walked: %v", got)
+	}
+}
+
+// `*/memory/**` also matches a plain file named memory (the `**` takes zero segments), so the
+// full walk versions its mtime and the poll must see it, on the first listing and after a
+// re-listing.
+func TestMemoryRootNewestSeesAPlainFileNamedMemory(t *testing.T) {
+	memoryTestEnv(t)
+	r, projects := memoryTestClaudeRoot(t)
+	old := time.Now().Add(-time.Hour)
+	for _, f := range memoryCollect(r) {
+		memorySetMTime(t, f.Abs, old)
+	}
+	odd := filepath.Join(projects, "-odd", "memory")
+	memoryWrite(t, odd, "file, not dir\n")
+	fresh := time.Now().Add(-time.Minute)
+	memorySetMTime(t, odd, fresh)
+	memorySetMTime(t, projects, old)
+	want := time.Unix(fresh.Unix(), 0)
+	full := time.Time{}
+	for _, f := range memoryCollect(r) {
+		if tt := time.Unix(f.MTime, 0); tt.After(full) {
+			full = tt
+		}
+	}
+	if !full.Equal(want) {
+		t.Fatalf("premise: the full walk should see the file, got %v want %v", full, want)
+	}
+	now := time.Now()
+	if got := memoryRootNewest(r, now); !got.Equal(want) {
+		t.Fatalf("first listing = %v, want %v", got, want)
+	}
+	if got := memoryRootNewest(r, now.Add(memoryTriggerRescanEvery+time.Minute)); !got.Equal(want) {
+		t.Fatalf("after the re-listing = %v, want %v", got, want)
+	}
+}
+
+// A project directory replaced by a symlink while projects/'s mtime stays put (a restore that
+// preserves times) must not be followed from the cached path.
+func TestMemoryRootNewestDoesNotFollowASlugSwappedForASymlink(t *testing.T) {
+	home, cfg, slug := memoryTestEnv(t)
+	r, projects := memoryTestClaudeRoot(t)
+	old := time.Now().Add(-time.Hour)
+	for _, f := range memoryCollect(r) {
+		memorySetMTime(t, f.Abs, old)
+	}
+	memorySetMTime(t, projects, old)
+	now := time.Now()
+	if got := memoryRootNewest(r, now); !got.Equal(time.Unix(old.Unix(), 0)) {
+		t.Fatalf("warm-up = %v", got)
+	}
+	outside := filepath.Join(home, "outside")
+	memoryWrite(t, filepath.Join(outside, "memory", "o.md"), "o\n")
+	future := now.Add(time.Hour)
+	memorySetMTime(t, filepath.Join(outside, "memory", "o.md"), future)
+	if err := os.RemoveAll(filepath.Join(cfg, "projects", slug)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(cfg, "projects", slug)); err != nil {
+		t.Fatal(err)
+	}
+	memorySetMTime(t, projects, old)
+	if got := memoryRootNewest(r, now.Add(time.Minute)); got.After(now) {
+		t.Fatalf("followed a swapped-in symlink to %v", got)
+	}
+}
+
+// One failed Lstat must not be remembered as "this project has no memory/": the next poll lists
+// again instead of waiting for the periodic re-listing.
+func TestMemoryRootNewestRetriesAfterATransientLstatError(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("directory permissions do not bind root")
+	}
+	memoryTestEnv(t)
+	r, projects := memoryTestClaudeRoot(t)
+	old := time.Now().Add(-time.Hour)
+	for _, f := range memoryCollect(r) {
+		memorySetMTime(t, f.Abs, old)
+	}
+	locked := filepath.Join(projects, "-locked")
+	fresh := time.Now().Add(-time.Minute)
+	memoryWrite(t, filepath.Join(locked, "memory", "m.md"), "m\n")
+	memorySetMTime(t, filepath.Join(locked, "memory", "m.md"), fresh)
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	memorySetMTime(t, projects, old)
+	now := time.Now()
+	if got := memoryRootNewest(r, now); !got.Equal(time.Unix(old.Unix(), 0)) {
+		t.Fatalf("premise: the locked project is unreadable, got %v", got)
+	}
+	if err := os.Chmod(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	memorySetMTime(t, projects, old)
+	if got := memoryRootNewest(r, now.Add(time.Minute)); !got.Equal(time.Unix(fresh.Unix(), 0)) {
+		t.Fatalf("a failed Lstat was cached as absent: %v", got)
 	}
 }

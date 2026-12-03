@@ -11,11 +11,13 @@ package memoryx
 // just the memory/ directories it already knows.
 //
 // What this gives up: a memory/ directory created inside an already-listed project directory
-// does not move projects/'s mtime, so the trigger notices it at the next full re-listing
-// (memoryTriggerRescanEvery) instead of within a minute. Snapshots themselves always use
+// does not move projects/'s mtime, so the trigger notices it at the first poll after
+// memoryTriggerRescanEvery has passed since the listing, instead of within a minute. Snapshots themselves always use
 // memoryCollect and see everything; only the "something changed" poll is lazy.
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -23,8 +25,9 @@ import (
 )
 
 const (
-	// memoryTriggerRescanEvery bounds how long a memory/ directory that appeared inside a known
-	// project directory can go unnoticed.
+	// memoryTriggerRescanEvery is how old a listing may get before it is redone, which bounds
+	// (together with one poll interval) how long a memory/ directory that appeared inside a
+	// known project directory can go unnoticed.
 	memoryTriggerRescanEvery = 10 * time.Minute
 	// memoryTriggerTrustAge is how old projects/'s mtime must be, at listing time, for the
 	// listing to be trusted until the mtime moves. A change within the same timestamp tick as
@@ -99,7 +102,7 @@ func (l *memoryScopedListing) valid(mtime, now time.Time) bool {
 }
 
 // memoryListScopedDirs lists r.Dir once and Lstats <slug>/memory for each real directory. A
-// symlinked project or memory directory is skipped, as memoryCollect skips it.
+// symlinked project or memory entry is skipped, as memoryCollect skips it.
 func memoryListScopedDirs(r memoryRoot, rootMTime, now time.Time) *memoryScopedListing {
 	entries, err := os.ReadDir(r.Dir)
 	l := &memoryScopedListing{
@@ -112,8 +115,17 @@ func memoryListScopedDirs(r memoryRoot, rootMTime, now time.Time) *memoryScopedL
 			continue
 		}
 		dir := filepath.Join(r.Dir, e.Name(), "memory")
-		if st, err := os.Lstat(dir); err == nil && st.IsDir() {
-			l.memDirs = append(l.memDirs, dir)
+		st, err := os.Lstat(dir)
+		switch {
+		case err == nil:
+			// A plain file named memory also matches `*/memory/**` (the `**` takes zero segments),
+			// so it is a start like a directory is. Only a symlink is not.
+			if st.Mode()&os.ModeSymlink == 0 {
+				l.memDirs = append(l.memDirs, dir)
+			}
+		case !errors.Is(err, fs.ErrNotExist):
+			// A transient failure must not be remembered as "no memory/ here".
+			l.trusted = false
 		}
 	}
 	return l

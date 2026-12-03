@@ -353,11 +353,38 @@ func memoryGlobPrefix(pat, dir []string) bool {
 	return len(pat) > 0
 }
 
+// memoryCollectEntered, when set by a test, sees the root-relative path of every directory the
+// walk enters (a pruned directory is never reported).
+var memoryCollectEntered func(rel string)
+
+// memoryPathBelowRootIsPlain reports whether no component strictly between root and start is a
+// symlink. WalkDir Lstats only start itself, so a start remembered from an earlier listing could
+// otherwise reach outside the root through a directory since replaced by a link, which a
+// whole-root walk skips.
+func memoryPathBelowRootIsPlain(root, start string) bool {
+	rel, err := filepath.Rel(root, start)
+	if err != nil || rel == "." {
+		return err == nil
+	}
+	segs := strings.Split(rel, string(filepath.Separator))
+	p := root
+	for _, seg := range segs[:len(segs)-1] {
+		p = filepath.Join(p, seg)
+		if st, err := os.Lstat(p); err != nil || st.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // memoryCollectFrom is memoryCollect started at start, a directory at or beneath r.Dir. Rel
 // stays relative to r.Dir, so the allowlist decides exactly as it does for a whole-root walk.
 func memoryCollectFrom(r memoryRoot, start string) []memoryFile {
 	var out []memoryFile
 	root := r.Dir
+	if !memoryPathBelowRootIsPlain(root, start) {
+		return nil
+	}
 	_ = filepath.WalkDir(start, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// Skip an unreadable branch silently (other processes keep rewriting live).
@@ -388,6 +415,12 @@ func memoryCollectFrom(r memoryRoot, start string) []memoryFile {
 				if base, ok := strings.CutSuffix(ex, "/**"); ok && memoryGlobMatch(base, rel) {
 					return fs.SkipDir
 				}
+			}
+			if !memoryDirCanHold(r, rel) {
+				return fs.SkipDir
+			}
+			if memoryCollectEntered != nil {
+				memoryCollectEntered(rel)
 			}
 			return nil
 		}
