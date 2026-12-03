@@ -271,6 +271,9 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
   const [shownTick, setShownTick] = useState(0);
   const [resuming, setResuming] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
+  // The send dialog holds a batch that may already have reached the session. It stays up with
+  // every selected memo gone from the list, because its note is the only place that says so.
+  const [sendHoldsUnknown, setSendHoldsUnknown] = useState(false);
   // Section open/closed, owned here (controlled) so the leader command can force it open.
   const [openStored, setSectionOpen] = useFold(SECTION_KEY);
   const open = openStored !== false;
@@ -1850,9 +1853,10 @@ export const MemoQueueSection = memo(function MemoQueueSection() {
           }}
         />
       )}
-      {sendOpen && sendableMemos.length > 0 && (
+      {sendOpen && (sendableMemos.length > 0 || sendHoldsUnknown) && (
         <SendMemoModal
           memos={sendableMemos}
+          onHoldsUnknown={setSendHoldsUnknown}
           onClose={() => setSendOpen(false)}
           onSent={() => {
             setSel({});
