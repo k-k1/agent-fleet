@@ -56,6 +56,29 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 			if got, _, _ := st.GetMCPServer(ctx, tn.ID, "s1"); got.DailyCallLimit != 9 || got.Revision != 3 || got.LimitRevision != 2 {
 				t.Fatalf("an update and a label each raise the revision, the limit's only the first: %+v", got)
 			}
+			// Disabling a limited row takes its limit out of force, and enabling it again with the
+			// same value puts it back: each is a change an Agent has to take.
+			row.Enabled = false
+			if err := st.UpdateMCPServer(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if got, _, _ := st.GetMCPServer(ctx, tn.ID, "s1"); got.Revision != 4 || got.LimitRevision != 4 {
+				t.Fatalf("disabled: %+v", got)
+			}
+			row.Enabled = true
+			if err := st.UpdateMCPServer(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			if got, _, _ := st.GetMCPServer(ctx, tn.ID, "s1"); got.Revision != 5 || got.LimitRevision != 5 || got.DailyCallLimit != 9 {
+				t.Fatalf("enabled again with the same limit: %+v", got)
+			}
+			if err := st.CreateMCPServer(ctx, MCPServerRow{ID: "s0", TenantID: tn.ID, Name: "off", Transport: "http", URL: "https://o.example/mcp",
+				Auth: "oauth", Targets: "session", DailyCallLimit: 5, CreatedAt: NowTS(), UpdatedAt: NowTS()}); err != nil {
+				t.Fatal(err)
+			}
+			if got, _, _ := st.GetMCPServer(ctx, tn.ID, "s0"); got.LimitRevision != 0 {
+				t.Fatalf("created disabled, no limit is in force: %+v", got)
+			}
 
 			// A save that omits the limit keeps it only when the row is OAuth at the moment of the
 			// write: a client that read the row while it was static, saving it as OAuth after another
@@ -90,8 +113,9 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 			if err != nil || saved.DailyCallLimit != 0 || saved.Revision != 5 {
 				t.Fatalf("a row that was static has no limit to keep: %+v %v", saved, err)
 			}
-			// The limit set at revision 2 and removed at 5 (the leftover 7 of revision 4 included).
-			if got, _, _ := st.GetMCPServer(ctx, tn.ID, "s2"); got.LimitRevision != 5 {
+			// The limit set at revision 2 went out of force at 4, when the row became static (the
+			// leftover 7 is not distributed), and saving it as OAuth without one changes nothing.
+			if got, _, _ := st.GetMCPServer(ctx, tn.ID, "s2"); got.LimitRevision != 4 {
 				t.Fatalf("a removed limit is a change of the limit: %+v", got)
 			}
 
@@ -158,6 +182,26 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 			if err != nil || len(days) != 1 || days[0].Partial || len(counts) != 2 || counts[0].Partial || !counts[1].Partial || counts[1].Sent != 3 {
 				t.Fatalf("days %+v counts %+v %v", days, counts, err)
 			}
+			// A coverage row stays one until a report names it, and is a reported row for good then.
+			coverage := func(rows ...MCPCallCount) bool {
+				t.Helper()
+				if err := st.FoldMCPCalls(ctx, mem.ID, tn.ID, []MCPCallDay{{Day: "2027-01-05"}}, rows, "", "", "", ""); err != nil {
+					t.Fatal(err)
+				}
+				_, got, err := st.ListMCPCalls(ctx, tn.ID, mem.ID, "2027-01-05", "2027-01-05")
+				if err != nil || len(got) != 1 {
+					t.Fatalf("%+v %v", got, err)
+				}
+				return got[0].Coverage
+			}
+			cov := MCPCallCount{Day: "2027-01-05", ServerID: "s1", Partial: true, Coverage: true}
+			if !coverage(cov) {
+				t.Fatal("a coverage row reads as one")
+			}
+			if coverage(MCPCallCount{Day: "2027-01-05", ServerID: "s1"}) || coverage(cov) {
+				t.Fatal("a row a report named stays reported")
+			}
+
 			// Many definitions at once, as a pull of a large tenant sends them.
 			var many []MCPServerRow
 			var adoptMany []MCPAdoption

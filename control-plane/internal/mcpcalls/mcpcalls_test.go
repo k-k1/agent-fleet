@@ -118,9 +118,9 @@ func TestPullStoresTheWriteAheadExceptions(t *testing.T) {
 	}
 	for k, want := range map[string]store.MCPCallCount{
 		before + "/g":   {Day: before, ServerID: "g", Sent: 3},
-		before + "/u":   {Day: before, ServerID: "u", Partial: true},
+		before + "/u":   {Day: before, ServerID: "u", Partial: true, Coverage: true}, // no report named it
 		today + "/u":    {Day: today, ServerID: "u", Sent: 2, Partial: true},
-		today + "/late": {Day: today, ServerID: "late", Partial: true},
+		today + "/late": {Day: today, ServerID: "late", Partial: true, Coverage: true},
 	} {
 		if counts[k] != want {
 			t.Fatalf("%s: %+v, want %+v", k, counts[k], want)
@@ -258,6 +258,7 @@ type pullStore struct {
 	stored     []store.MCPCallCount
 	listErr    error
 	folded     []store.MCPCallCount
+	foldedDays []store.MCPCallDay
 }
 
 func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, error) {
@@ -281,8 +282,9 @@ func (p *pullStore) ListMCPCalls(_ context.Context, _, _, from, to string) ([]st
 	}
 	return nil, out, nil
 }
-func (p *pullStore) FoldMCPCalls(_ context.Context, _, _ string, _ []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error {
+func (p *pullStore) FoldMCPCalls(_ context.Context, _, _ string, days []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error {
 	p.folded = append(p.folded, counts...)
+	p.foldedDays = append(p.foldedDays, days...)
 	if p.since == fromSince && p.run == fromRun {
 		p.since, p.run = since, run
 	}
@@ -302,6 +304,7 @@ func TestPullComparesOnlyWhatTheAgentReported(t *testing.T) {
 			mu.Lock()
 			got = append(got, c)
 			mu.Unlock()
+			takeAll(w, c)
 			return
 		}
 		_, _ = w.Write([]byte(`{"run":"r1","open":"` + day(0) + `","cursor":"` + day(0) + `","days":[]}`))
@@ -345,22 +348,23 @@ func TestPullStoresTheReportWhenTheComparisonCannotBeRead(t *testing.T) {
 	}
 }
 
-// A comparison read that runs past the pull's deadline does not cost the report either: its
-// totals were stored before the read, and the cursor has not moved. The read that runs late is
-// the one after the fold, for an owed date older than the read made before the report.
+// A comparison read that runs long does not cost the report: it has its own share of the pull's
+// deadline, so the report is still asked for and stored before the deadline, and the cursor stays
+// for a pull that can compare.
 func TestPullStoresTheReportBeforeASlowComparison(t *testing.T) {
 	today := time.Now().UTC().Format(dayFmt)
-	owed := time.Now().UTC().AddDate(0, 0, -120).Format(dayFmt)
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + owed + `","closed":true,"defs":[]},` +
-			`{"date":"` + today + `","defs":[{"id":"a","sent":3}]}]}`))
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[{"id":"a","sent":3}]}]}`))
 	}))
 	defer agent.Close()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	st := &slowListStore{pullStore: pullStore{since: "2026-01-01", run: "r1"}, cancel: cancel}
+	st := &slowListStore{pullStore: pullStore{since: "2026-01-01", run: "r1"}}
 	if err := Pull(ctx, st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err == nil {
-		t.Fatal("the deadline is reported")
+		t.Fatal("the comparison that did not finish is reported")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("the comparison used the whole deadline")
 	}
 	if len(st.folded) != 1 || st.folded[0].Sent != 3 {
 		t.Fatalf("the report's totals are stored: %+v", st.folded)
@@ -370,19 +374,12 @@ func TestPullStoresTheReportBeforeASlowComparison(t *testing.T) {
 	}
 }
 
-// slowListStore is a pullStore whose comparison read after the fold lasts until the pull's
-// context ends.
+// slowListStore is a pullStore whose comparison read lasts until its context ends.
 type slowListStore struct {
 	pullStore
-	cancel context.CancelFunc
-	reads  int
 }
 
-func (s *slowListStore) ListMCPCalls(ctx context.Context, tn, m, from, to string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
-	if s.reads++; s.reads == 1 {
-		return s.pullStore.ListMCPCalls(ctx, tn, m, from, to)
-	}
-	s.cancel()
+func (s *slowListStore) ListMCPCalls(ctx context.Context, _, _, _, _ string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
 	<-ctx.Done()
 	return nil, nil, ctx.Err()
 }
@@ -410,6 +407,7 @@ func TestPullComparesWithTheTotalsStoredBeforeTheReport(t *testing.T) {
 			var c Collected
 			_ = json.NewDecoder(r.Body).Decode(&c)
 			got = append(got, c)
+			takeAll(w, c)
 			return
 		}
 		// The other pull asked a moment later, after a call settled, and stored first.
@@ -438,6 +436,7 @@ func TestPullComparesWithTheTotalsStoredBeforeTheReport(t *testing.T) {
 			var c Collected
 			_ = json.NewDecoder(r.Body).Decode(&c)
 			got = append(got, c)
+			takeAll(w, c)
 			return
 		}
 		_, _ = fmt.Fprintf(w, `{"run":"r1","open":"%s","cursor":"%s","days":[{"date":"%s","defs":[{"id":"a","sent":4}]}]}`, today, today, today)
@@ -518,5 +517,90 @@ func TestSplitCollectedFitsTheAgentsBounds(t *testing.T) {
 	}
 	if len(splitCollected(Collected{Run: "r"})) != 0 {
 		t.Fatal("nothing to hand back is no body")
+	}
+}
+
+// takeAll answers a hand-back as an Agent that keeps every date and definition it names.
+func takeAll(w http.ResponseWriter, c Collected) {
+	taken := []CollectedTaken{}
+	for _, d := range c.Days {
+		t := CollectedTaken{Date: d.Date}
+		for _, def := range d.Defs {
+			t.IDs = append(t.IDs, def.ID)
+		}
+		taken = append(taken, t)
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"taken": taken})
+}
+
+// The CP marks what the Agent says it took, no more: a date it did not keep (outside its window)
+// is not marked, a date it lost whole is partial for every definition, and a date or definition
+// the hand-back did not name is ignored whatever the Agent claims.
+func TestTakenMarks(t *testing.T) {
+	c := Collected{Days: []CollectedDay{
+		{Date: "2027-01-01", Defs: []CollectedDef{{ID: "a", Sent: 5}, {ID: "b", Sent: 2}}},
+		{Date: "2027-01-02", Defs: []CollectedDef{{ID: "a", Sent: 7}}},
+		{Date: "2027-01-03", Defs: []CollectedDef{{ID: "a", Sent: 1}}}, // not kept
+	}}
+	days, counts := takenMarks(c, []CollectedTaken{
+		{Date: "2027-01-01", IDs: []string{"a", "x", "a"}},
+		{Date: "2027-01-02", IDs: []string{"a"}, All: true},
+		{Date: "2027-01-09", IDs: []string{"a"}, All: true},
+	})
+	if !reflect.DeepEqual(days, []store.MCPCallDay{{Day: "2027-01-02", Partial: true}}) {
+		t.Fatalf("days %+v", days)
+	}
+	want := []store.MCPCallCount{{Day: "2027-01-01", ServerID: "a", Sent: 5, Partial: true}, {Day: "2027-01-02", ServerID: "a", Sent: 7, Partial: true}}
+	if !reflect.DeepEqual(counts, want) {
+		t.Fatalf("counts %+v", counts)
+	}
+}
+
+// A pull stores the whole-date mark the Agent answers with the fold that moves the cursor.
+func TestPullStoresADateTheAgentLostWhole(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			_, _ = fmt.Fprintf(w, `{"marked":1,"taken":[{"date":"%s","ids":["a"],"all":true}]}`, today)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"run":"r1","open":"%s","cursor":"%s","days":[{"date":"%s","defs":[]}]}`, today, today, today)
+	}))
+	defer agent.Close()
+	st := &pullStore{since: today, run: "r1", stored: []store.MCPCallCount{{Day: today, ServerID: "a", Sent: 5}}}
+	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(st.foldedDays); n == 0 || !reflect.DeepEqual(st.foldedDays[n-1], store.MCPCallDay{Day: today, Partial: true}) {
+		t.Fatalf("the date is stored partial: %+v", st.foldedDays)
+	}
+}
+
+// An owed date older than the comparison read is not compared: a later report another pull stored
+// there is not handed back, and nothing is marked.
+func TestPullDoesNotCompareAnOwedDateBeforeTheRead(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	owed := time.Now().UTC().AddDate(0, 0, -agentWindowDays-10).Format(dayFmt)
+	var puts int
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			puts++
+			takeAll(w, Collected{})
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"run":"r1","open":"%s","cursor":"%s","days":[{"date":"%s","closed":true,"defs":[{"id":"a","sent":4}]}]}`, today, owed, owed)
+	}))
+	defer agent.Close()
+	st := &pullStore{since: owed, run: "r1", stored: []store.MCPCallCount{{Day: owed, ServerID: "a", Sent: 5}}}
+	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if puts != 0 {
+		t.Fatalf("%d hand-backs for an owed date before the read", puts)
+	}
+	for _, c := range st.folded {
+		if c.Partial {
+			t.Fatalf("marked partial: %+v", st.folded)
+		}
 	}
 }

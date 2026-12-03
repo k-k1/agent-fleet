@@ -31,6 +31,9 @@ type MCPCallCount struct {
 	MembershipID, TenantID, Day, ServerID string
 	Sent, Assumed, Limited                int64
 	Partial                               bool
+	// Coverage marks a row no report named, only the CP's coverage of a date partial except for
+	// some definitions. A report naming it later makes it reported for good.
+	Coverage bool
 }
 
 // MCPCallStore keeps the tenant definitions' MCP tool-call totals the CP collects from each
@@ -120,14 +123,14 @@ func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, d
 	}
 	for i := 0; i < len(counts); i += mcpCallFoldBatch {
 		batch := counts[i:min(i+mcpCallFoldBatch, len(counts))]
-		args := make([]any, 0, 8*len(batch))
+		args := make([]any, 0, 9*len(batch))
 		for _, c := range batch {
-			args = append(args, membershipID, tenantID, c.Day, c.ServerID, c.Sent, c.Assumed, c.Limited, b2i(c.Partial))
+			args = append(args, membershipID, tenantID, c.Day, c.ServerID, c.Sent, c.Assumed, c.Limited, b2i(c.Partial), b2i(!c.Coverage))
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO mcp_call_count(membership_id, tenant_id, day, server_id, sent, assumed, limited, partial) VALUES `+valuesRows(len(batch), 8)+`
+			`INSERT INTO mcp_call_count(membership_id, tenant_id, day, server_id, sent, assumed, limited, partial, reported) VALUES `+valuesRows(len(batch), 9)+`
 			 ON CONFLICT(membership_id, day, server_id) DO UPDATE SET `+higher("mcp_call_count", "sent")+`, `+higher("mcp_call_count", "assumed")+`, `+
-				higher("mcp_call_count", "limited")+`, `+higher("mcp_call_count", "partial"), args...); err != nil {
+				higher("mcp_call_count", "limited")+`, `+higher("mcp_call_count", "partial")+`, `+higher("mcp_call_count", "reported"), args...); err != nil {
 			return err
 		}
 	}
@@ -174,7 +177,7 @@ func (s *SQL) ListMCPCalls(ctx context.Context, tenantID, membershipID, fromDay,
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT d.membership_id, d.tenant_id, d.day, d.closed, d.partial, d.collected_at, COALESCE(i.user_key,''), COALESCE(i.email,''),
-		        c.server_id, c.sent, c.assumed, c.limited, c.partial
+		        c.server_id, c.sent, c.assumed, c.limited, c.partial, c.reported
 		 FROM mcp_call_day d
 		 LEFT JOIN mcp_call_count c ON c.membership_id = d.membership_id AND c.day = d.day
 		 LEFT JOIN membership m ON m.id = d.membership_id
@@ -191,9 +194,9 @@ func (s *SQL) ListMCPCalls(ctx context.Context, tenantID, membershipID, fromDay,
 		var d MCPCallDayLabelled
 		var closed, partial int
 		var server sql.NullString
-		var sent, assumed, limited, cpartial sql.NullInt64
+		var sent, assumed, limited, cpartial, reported sql.NullInt64
 		if err := rows.Scan(&d.MembershipID, &d.TenantID, &d.Day, &closed, &partial, &d.CollectedAt, &d.UserKey, &d.Email,
-			&server, &sent, &assumed, &limited, &cpartial); err != nil {
+			&server, &sent, &assumed, &limited, &cpartial, &reported); err != nil {
 			return nil, nil, err
 		}
 		d.Closed, d.Partial = closed != 0, partial != 0
@@ -202,7 +205,7 @@ func (s *SQL) ListMCPCalls(ctx context.Context, tenantID, membershipID, fromDay,
 		}
 		if server.Valid {
 			counts = append(counts, MCPCallCount{MembershipID: d.MembershipID, TenantID: d.TenantID, Day: d.Day, ServerID: server.String,
-				Sent: sent.Int64, Assumed: assumed.Int64, Limited: limited.Int64, Partial: cpartial.Int64 != 0})
+				Sent: sent.Int64, Assumed: assumed.Int64, Limited: limited.Int64, Partial: cpartial.Int64 != 0, Coverage: reported.Int64 == 0})
 		}
 	}
 	return days, counts, rows.Err()

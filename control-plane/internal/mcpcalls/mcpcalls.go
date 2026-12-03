@@ -201,20 +201,28 @@ type CollectedDef struct {
 	Sent int64  `json:"sent"`
 }
 
-// SendCollected hands the Agent the stored totals its report came in below, and reports whether
-// it took them. An Agent without the route (it cannot act on them yet) is not an error: there is
-// nothing it could do with them. The caller names the route in the error.
-func (a Agent) SendCollected(ctx context.Context, c Collected) (taken bool, err error) {
+// CollectedTaken is one date of a hand-back the Agent kept: the definitions it holds partial
+// there, and All when the whole date is (its record was lost).
+type CollectedTaken struct {
+	Date string   `json:"date"`
+	IDs  []string `json:"ids"`
+	All  bool     `json:"all"`
+}
+
+// SendCollected hands the Agent the stored totals its report came in below, and returns what it
+// took. An Agent without the route (it cannot act on them yet) is not an error: it took nothing.
+// The caller names the route in the error.
+func (a Agent) SendCollected(ctx context.Context, c Collected) ([]CollectedTaken, error) {
 	if a.Endpoint == "" {
-		return false, errors.New("no endpoint")
+		return nil, errors.New("no endpoint")
 	}
 	body, err := json.Marshal(c)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, a.Endpoint+"/workspace/mcp-calls/collected", bytes.NewReader(body))
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if a.Token != "" {
@@ -222,17 +230,74 @@ func (a Agent) SendCollected(ctx context.Context, c Collected) (taken bool, err 
 	}
 	resp, err := a.Client.Do(req)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
-		return false, nil
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, nil
 	}
 	if resp.StatusCode >= 300 {
-		return false, errors.New(resp.Status)
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, errors.New(resp.Status)
 	}
-	return true, nil
+	var ans struct {
+		Taken []CollectedTaken `json:"taken"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, collectedAnswerMax)).Decode(&ans); err != nil {
+		return nil, fmt.Errorf("answer: %w", err)
+	}
+	return ans.Taken, nil
+}
+
+// collectedAnswerMax bounds the Agent's answer to a hand-back: it names at most what the body did.
+const collectedAnswerMax = 16 << 20
+
+// takenMarks are the marks the CP stores for what the Agent took of c: only dates and definitions
+// c named (the Agent is the member's, and may claim anything), each partial at the total c sent,
+// and a date the Agent lost whole partial for every definition.
+func takenMarks(c Collected, taken []CollectedTaken) ([]store.MCPCallDay, []store.MCPCallCount) {
+	sent := map[string]map[string]int64{}
+	for _, d := range c.Days {
+		sent[d.Date] = make(map[string]int64, len(d.Defs))
+		for _, def := range d.Defs {
+			sent[d.Date][def.ID] = def.Sent
+		}
+	}
+	var days []store.MCPCallDay
+	var counts []store.MCPCallCount
+	seenDay := map[string]bool{}
+	seen := map[[2]string]bool{}
+	for _, t := range taken {
+		defs, ok := sent[t.Date]
+		if !ok {
+			continue
+		}
+		if t.All && !seenDay[t.Date] {
+			seenDay[t.Date] = true
+			days = append(days, store.MCPCallDay{Day: t.Date, Partial: true})
+		}
+		for _, id := range t.IDs {
+			n, ok := defs[id]
+			if !ok || seen[[2]string{t.Date, id}] {
+				continue
+			}
+			seen[[2]string{t.Date, id}] = true
+			counts = append(counts, store.MCPCallCount{Day: t.Date, ServerID: id, Sent: n, Partial: true})
+		}
+	}
+	return days, counts
+}
+
+// compareBudget bounds the read of the stored totals made before the report is asked for: a slow
+// read must leave the pull's deadline to the report and its fold, which a stop cannot wait for
+// a second time.
+func compareBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	d := 5 * time.Second
+	if dl, ok := ctx.Deadline(); ok {
+		d = min(d, time.Until(dl)/4)
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 // What one hand-back body may carry: the Agent's bounds (mcpreg meter_collected.go), and a total
@@ -294,11 +359,15 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	// of the same membership (the sweep, a start, a stop) can store a later report in between, and
 	// a count that grew as it should would then read as a store gone back, making the Agent mark
 	// a sound date partial. A count stored before this read was reported before this report was
-	// made, so it is never above it unless the store went back. A failed read does not cost the
-	// report: it is stored, and the cursor waits for a pull that can compare.
+	// made, so it is never above it unless the store went back. A failed or slow read does not cost
+	// the report: it has its own share of the deadline, the report is stored, and the cursor waits
+	// for a pull that can compare. An owed date older than the read is not compared: the Agent keeps
+	// nothing there to mark.
 	now := time.Now().UTC()
 	snapLo, snapHi := now.AddDate(0, 0, -agentWindowDays-2).Format(dayFmt), now.AddDate(0, 0, futureSlack).Format(dayFmt)
-	_, before, snapErr := st.ListMCPCalls(ctx, tenantID, membershipID, snapLo, snapHi)
+	sctx, cancel := compareBudget(ctx)
+	_, before, snapErr := st.ListMCPCalls(sctx, tenantID, membershipID, snapLo, snapHi)
+	cancel()
 	rep, err := a.Fetch(ctx, since, run)
 	if err != nil {
 		return err
@@ -393,7 +462,7 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 				continue
 			}
 			countAt[k] = len(counts)
-			counts = append(counts, store.MCPCallCount{Day: date, ServerID: def.ID, Partial: true})
+			counts = append(counts, store.MCPCallCount{Day: date, ServerID: def.ID, Partial: true, Coverage: true})
 		}
 	}
 	// The range the report covers, as the Agent chose it: from the cursor on a pull of the run
@@ -402,10 +471,6 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	from := dateAdd(rep.Open, -agentWindowDays)
 	if since != "" && run == rep.Run {
 		from = max(from, since)
-	}
-	lo := from
-	for _, d := range rep.Days {
-		lo = min(lo, d.Date)
 	}
 	// The report's totals are stored first, with the cursor left where it was, so nothing after
 	// this (a slow read, a hand-back the Agent never answers, the pull's deadline before a stop)
@@ -417,38 +482,22 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	if snapErr != nil {
 		return fmt.Errorf("read the stored totals: %w", snapErr)
 	}
-	stored := before
-	if lo < snapLo {
-		// An owed date older than the read above: read now, after the fold. Only a settled
-		// reservation moves such a date, and the worst a concurrent pull does to it is a partial
-		// mark on a closed date.
-		_, older, err := st.ListMCPCalls(ctx, tenantID, membershipID, lo, dateAdd(snapLo, -1))
-		if err != nil {
-			return fmt.Errorf("read the stored totals: %w", err)
-		}
-		stored = append(older, before...)
-	}
 	// The cursor moves only once the Agent took what is above its report: a failed hand-back
 	// leaves the next pull asking from the same place, so the dates before the new cursor are
-	// compared and sent again rather than never. What an Agent took is marked partial here too,
-	// in the fold that moves the cursor: a date the Agent drops from its window before its next
-	// report would otherwise never tell the CP.
+	// compared and sent again rather than never. What the Agent says it took is marked partial
+	// here too, in the fold that moves the cursor: a date the Agent drops from its window before
+	// its next report would otherwise never tell the CP.
+	var markDays []store.MCPCallDay
 	var marks []store.MCPCallCount
-	for _, c := range splitCollected(collectedAbove(rep, from, stored)) {
+	for _, c := range splitCollected(collectedAbove(rep, from, before)) {
 		taken, err := a.SendCollected(ctx, c)
 		if err != nil {
 			return fmt.Errorf("agent /workspace/mcp-calls/collected: %w", err)
 		}
-		for _, d := range c.Days {
-			for _, def := range d.Defs {
-				if !taken {
-					break
-				}
-				marks = append(marks, store.MCPCallCount{Day: d.Date, ServerID: def.ID, Sent: def.Sent, Partial: true})
-			}
-		}
+		d, n := takenMarks(c, taken)
+		markDays, marks = append(markDays, d...), append(marks, n...)
 	}
-	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, nil, marks, since, run, rep.Cursor, rep.Run); err != nil {
+	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, markDays, marks, since, run, rep.Cursor, rep.Run); err != nil {
 		return err
 	}
 	var adopted []store.MCPAdoption
@@ -587,6 +636,8 @@ type CountWire struct {
 	Assumed  int64  `json:"assumed"`
 	Limited  int64  `json:"limited"`
 	Partial  bool   `json:"partial"`
+	// Coverage: no report named the row (store.MCPCallCount.Coverage). Not sent: ForMember uses it.
+	Coverage bool `json:"-"`
 }
 
 // DayWire is one collected day of one member.
@@ -650,7 +701,7 @@ func Build(tenantSlug, from, to string, defs []store.MCPServerRow, days []store.
 	byDay := map[dayKey][]CountWire{}
 	for _, c := range counts {
 		k := dayKey{c.MembershipID, c.Day}
-		byDay[k] = append(byDay[k], CountWire{ServerID: c.ServerID, Sent: c.Sent, Assumed: c.Assumed, Limited: c.Limited, Partial: c.Partial})
+		byDay[k] = append(byDay[k], CountWire{ServerID: c.ServerID, Sent: c.Sent, Assumed: c.Assumed, Limited: c.Limited, Partial: c.Partial, Coverage: c.Coverage})
 	}
 	member := map[string]int{}
 	for _, d := range days {
@@ -682,25 +733,25 @@ func (r *Response) WithAdoption(adopted []store.MCPAdoption) {
 	}
 }
 
-// ForMember trims the view to what a member may see of their own counts: a zero row of a
-// definition not distributed now (disabled, or deleted) is coverage the collection added, not a
-// call, and the servers are those their counts name. Adoption is the administrator's.
-func (r *Response) ForMember(defs []store.MCPServerRow) {
-	enabled := make(map[string]bool, len(defs))
-	for _, d := range defs {
-		enabled[d.ID] = d.Enabled
-	}
+// ForMember trims the view to what a member may see of their own counts: a row no report named
+// is the CP's coverage of the tenant's definitions, which may name one never distributed to the
+// member, so it is left out and its date reads partial instead. The servers are those the
+// remaining counts name. Adoption is the administrator's.
+func (r *Response) ForMember() {
 	for mi := range r.Members {
 		m := &r.Members[mi]
 		m.Adopted = nil
 		for di := range m.Days {
-			kept := m.Days[di].Counts[:0]
-			for _, c := range m.Days[di].Counts {
-				if c.Sent != 0 || c.Assumed != 0 || c.Limited != 0 || enabled[c.ServerID] {
-					kept = append(kept, c)
+			d := &m.Days[di]
+			kept := d.Counts[:0]
+			for _, c := range d.Counts {
+				if c.Coverage {
+					d.Partial = true
+					continue
 				}
+				kept = append(kept, c)
 			}
-			m.Days[di].Counts = kept
+			d.Counts = kept
 		}
 	}
 	r.OnlyCounted()

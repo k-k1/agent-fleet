@@ -41,9 +41,21 @@ type MeterCollectedDef struct {
 	Sent int64  `json:"sent"`
 }
 
-// MeterCollectedAnswer says how many dates the hand-back changed.
+// MeterCollectedAnswer says how many dates the hand-back changed, and what this counter holds
+// partial for each date it took: the CP stores the same, since a date this counter drops from its
+// window before its next report would otherwise never reach it.
 type MeterCollectedAnswer struct {
-	Marked int `json:"marked"`
+	Marked int                   `json:"marked"`
+	Taken  []MeterCollectedTaken `json:"taken"`
+}
+
+// MeterCollectedTaken is one date the hand-back named that this counter keeps: the definitions it
+// holds partial there, and All when the whole date is (its record was lost). A date outside the
+// window or after the open date is not taken, and a retry answers the same as the first try.
+type MeterCollectedTaken struct {
+	Date string   `json:"date"`
+	IDs  []string `json:"ids"`
+	All  bool     `json:"all,omitempty"`
 }
 
 // meterCollectedMax bounds the body, and meterCollectedDays / meterCollectedDefs / meterCollectedID
@@ -83,16 +95,18 @@ func (c MeterCollected) check() error {
 	return nil
 }
 
-// applyCollected marks every date x definition of c partial and reports how many dates changed. A
+// applyCollected marks every date x definition of c partial and answers how many dates changed and
+// what it took. A
 // date after the open date or before the window is ignored: the counter admits nothing under the
 // first and keeps nothing of the second. A changed date is sent again (resend): the CP's cursor may
 // already be past it. A mark that cannot be written is kept in memory as dirty and answered with
 // errCollectedUnsaved; it never marks more than c names.
-func (m *meterStore) applyCollected(c MeterCollected) (int, error) {
+func (m *meterStore) applyCollected(c MeterCollected) (MeterCollectedAnswer, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	ans := MeterCollectedAnswer{Taken: []MeterCollectedTaken{}}
 	if m.sealed {
-		return 0, errMeterOff
+		return ans, errMeterOff
 	}
 	m.flushDirtyLocked()
 	window := dateAdd(m.open, -meterRetention)
@@ -143,12 +157,14 @@ func (m *meterStore) applyCollected(c MeterCollected) (int, error) {
 				unsaved = true
 			}
 		}
+		ans.Taken = append(ans.Taken, MeterCollectedTaken{Date: cd.Date, IDs: ids, All: d.PartialAll && len(d.Exact) == 0})
 		m.evictLocked(cd.Date)
 	}
+	ans.Marked = marked
 	if unsaved {
-		return marked, errCollectedUnsaved
+		return ans, errCollectedUnsaved
 	}
-	return marked, nil
+	return ans, nil
 }
 
 // HandleMeterCollected (PUT /workspace/mcp-calls/collected) takes the CP's stored totals that a
@@ -170,10 +186,10 @@ func HandleMeterCollected(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "meter_off", errMeterOff.Error())
 		return
 	}
-	n, err := m.applyCollected(c)
+	ans, err := m.applyCollected(c)
 	if err != nil {
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "meter_off", err.Error())
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, MeterCollectedAnswer{Marked: n})
+	httpx.WriteJSON(w, http.StatusOK, ans)
 }

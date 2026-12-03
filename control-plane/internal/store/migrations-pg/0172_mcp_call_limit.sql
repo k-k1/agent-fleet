@@ -5,6 +5,7 @@
 ALTER TABLE mcp_server ADD COLUMN daily_call_limit BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE mcp_server ADD COLUMN revision BIGINT NOT NULL DEFAULT 1;
 ALTER TABLE mcp_server ADD COLUMN limit_revision BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE mcp_call_count ADD COLUMN reported INTEGER NOT NULL DEFAULT 1;
 CREATE TABLE mcp_call_adoption (
     membership_id TEXT NOT NULL REFERENCES membership(id) ON DELETE CASCADE,
     tenant_id     TEXT NOT NULL,

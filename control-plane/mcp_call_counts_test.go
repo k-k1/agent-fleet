@@ -63,7 +63,16 @@ func newMeterAgent(t *testing.T) *meterAgent {
 				return
 			}
 			a.collected = append(a.collected, c)
-			w.WriteHeader(http.StatusNoContent)
+			// An Agent keeps every date and definition named.
+			taken := []mcpcalls.CollectedTaken{}
+			for _, d := range c.Days {
+				t := mcpcalls.CollectedTaken{Date: d.Date}
+				for _, def := range d.Defs {
+					t.IDs = append(t.IDs, def.ID)
+				}
+				taken = append(taken, t)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"marked": len(taken), "taken": taken})
 		default:
 			http.NotFound(w, r)
 		}
@@ -430,28 +439,38 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &body)
 		return w.Code, body
 	}
-	// A disabled definition never distributed gets a zero partial row from a date stored complete
-	// except for its write-ahead definitions: the member's own view does not show it.
-	if err := st.CreateMCPServer(ctx, store.MCPServerRow{
-		ID: "draft", TenantID: tn.ID, Name: "draft", Label: "Not yet", Transport: "http", URL: "https://draft.example/mcp",
-		Targets: "session", Enabled: false, Auth: "oauth", DailyCallLimit: 3, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
-	}); err != nil {
-		t.Fatal(err)
+	// A disabled definition never distributed gets a coverage row (zero, partial) from a date
+	// stored complete except for its write-ahead definitions: the member's own view does not show
+	// it, and the date reads partial there instead. A row a report named stays, even once its
+	// definition is disabled.
+	for _, d := range []store.MCPServerRow{
+		{ID: "draft", Name: "draft", Label: "Not yet", URL: "https://draft.example/mcp", Auth: "oauth", DailyCallLimit: 3},
+		{ID: "wiki", Name: "wiki", URL: "https://wiki.example/mcp"},
+	} {
+		d.TenantID, d.Transport, d.Targets, d.CreatedAt, d.UpdatedAt = tn.ID, "http", "session", store.NowTS(), store.NowTS()
+		if err := st.CreateMCPServer(ctx, d); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := st.FoldMCPCalls(ctx, wmem.ID, tn.ID, []store.MCPCallDay{{Day: day, Closed: true}},
-		[]store.MCPCallCount{{Day: day, ServerID: "draft", Partial: true}}, "", "", day, "r"); err != nil {
+		[]store.MCPCallCount{{Day: day, ServerID: "draft", Partial: true, Coverage: true}, {Day: day, ServerID: "wiki", Partial: true}}, "", "", day, "r"); err != nil {
 		t.Fatal(err)
 	}
 	code, body = mine(store.MembershipView{MembershipID: wmem.ID, TenantID: tn.ID, TenantSlug: "sales"}, "")
 	if code != 200 || len(body.Members) != 1 || body.Members[0].MembershipID != wmem.ID || len(body.Members[0].Days) != 2 ||
-		len(body.Servers) != 1 || body.Servers[0].ID != "gmail" || body.Members[0].Adopted != nil {
+		len(body.Servers) != 2 || body.Servers[0].ID != "gmail" || body.Servers[1].ID != "wiki" || body.Members[0].Adopted != nil {
 		t.Fatalf("own view: one member, the definitions they have counts for, no adoption: %d %+v", code, body)
 	}
 	for _, d := range body.Members[0].Days {
+		wiki := false
 		for _, c := range d.Counts {
 			if c.ServerID == "draft" {
 				t.Fatalf("a definition never distributed shows on the member's own view: %+v", d)
 			}
+			wiki = wiki || (c.ServerID == "wiki" && c.Partial && c.Sent == 0)
+		}
+		if d.Day == day && (!d.Partial || !wiki) {
+			t.Fatalf("the date reads partial, and the reported zero row of a disabled definition stays: %+v", d)
 		}
 	}
 	_, body = get("sales", "boss@acme.co.jp", "")

@@ -227,12 +227,12 @@ func TestMeterCollectedMarksTheDefinitionPartial(t *testing.T) {
 	clock.set(at("2027-01-11", "08:00"))
 	a := admit(m, "g")
 	m.settle(a.resv, true, false)
-	n, err := m.applyCollected(MeterCollected{Run: m.run, Days: []MeterCollectedDay{
+	ans, err := m.applyCollected(MeterCollected{Run: m.run, Days: []MeterCollectedDay{
 		{Date: "2027-01-11", Defs: []MeterCollectedDef{{ID: "g", Sent: 4}}},
 		{Date: "2027-01-10", Defs: []MeterCollectedDef{{ID: "h", Sent: 2}}},
 	}})
-	if err != nil || n != 2 {
-		t.Fatalf("marked %d, %v", n, err)
+	if err != nil || ans.Marked != 2 || len(ans.Taken) != 2 || ans.Taken[0].All || ans.Taken[1].IDs[0] != "h" {
+		t.Fatalf("marked %+v, %v", ans, err)
 	}
 	if d := diskDay(t, "2027-01-11"); !d.partialFor("g") || d.Defs["g"].Sent != 1 || d.PartialAll {
 		t.Fatalf("g is partial on the open date, nothing else: %+v", d)
@@ -244,8 +244,8 @@ func TestMeterCollectedMarksTheDefinitionPartial(t *testing.T) {
 		t.Fatalf("a limited definition refuses on a day marked partial: %+v", a)
 	}
 	// Applied again: nothing changes.
-	if n, _ := m.applyCollected(MeterCollected{Days: []MeterCollectedDay{{Date: "2027-01-11", Defs: []MeterCollectedDef{{ID: "g", Sent: 4}}}}}); n != 0 {
-		t.Fatalf("a second hand-back changed %d dates", n)
+	if ans, _ := m.applyCollected(MeterCollected{Days: []MeterCollectedDay{{Date: "2027-01-11", Defs: []MeterCollectedDef{{ID: "g", Sent: 4}}}}}); ans.Marked != 0 || len(ans.Taken) != 1 {
+		t.Fatalf("a second hand-back: %+v (changes nothing, takes the same)", ans)
 	}
 	clock.set(at("2027-01-12", "00:01"))
 	if a := admit(m, "g"); a.verdict != meterAdmitted {
@@ -256,15 +256,20 @@ func TestMeterCollectedMarksTheDefinitionPartial(t *testing.T) {
 func TestMeterCollectedOnADateWithoutARecordIsLost(t *testing.T) {
 	clock := withMeterHome(t, at("2027-01-10", "08:00"))
 	m := cleanStart(t, clock)
-	n, err := m.applyCollected(MeterCollected{Days: []MeterCollectedDay{
+	ans, err := m.applyCollected(MeterCollected{Days: []MeterCollectedDay{
 		{Date: "2027-01-05", Defs: []MeterCollectedDef{{ID: "g", Sent: 1}}},
 		{Date: "2026-09-01", Defs: []MeterCollectedDef{{ID: "g", Sent: 1}}}, // before the window
 		{Date: "2027-01-11", Defs: []MeterCollectedDef{{ID: "g", Sent: 1}}}, // after the open date
 		{Date: "2027-1-6", Defs: []MeterCollectedDef{{ID: "g", Sent: 1}}},
 		{Date: "2027-01-07", Defs: []MeterCollectedDef{{ID: "", Sent: 1}, {ID: "g", Sent: 0}}},
 	}})
-	if err != nil || n != 1 {
-		t.Fatalf("marked %d, %v", n, err)
+	if err != nil || ans.Marked != 1 || len(ans.Taken) != 1 || ans.Taken[0].Date != "2027-01-05" || !ans.Taken[0].All {
+		t.Fatalf("marked %+v, %v (only the lost date is taken, whole)", ans, err)
+	}
+	// A retry answers the same: the CP stores what the first answer said even when it was lost.
+	if again, err := m.applyCollected(MeterCollected{Days: []MeterCollectedDay{{Date: "2027-01-05", Defs: []MeterCollectedDef{{ID: "g", Sent: 1}}}}}); err != nil ||
+		again.Marked != 0 || len(again.Taken) != 1 || !again.Taken[0].All {
+		t.Fatalf("the retry: %+v %v", again, err)
 	}
 	if d := diskDay(t, "2027-01-05"); !d.PartialAll || len(d.Exact) != 0 {
 		t.Fatalf("a date the CP collected and this counter has no record of is lost: %+v", d)
@@ -301,8 +306,8 @@ func TestMeterCollectedUnsavedIsRetriedNotWidened(t *testing.T) {
 		t.Fatalf("the same hand-back while the mark is still unsaved answered %v", err)
 	}
 	fix()
-	if n, err := m.applyCollected(hand); err != nil || n != 0 {
-		t.Fatalf("the retry once the disk is back: %d %v", n, err)
+	if ans, err := m.applyCollected(hand); err != nil || ans.Marked != 0 {
+		t.Fatalf("the retry once the disk is back: %+v %v", ans, err)
 	}
 	if d := diskDay(t, "2027-01-11"); !d.partialFor("h") || d.partialFor("g") {
 		t.Fatalf("on disk: %+v", d)
@@ -378,7 +383,7 @@ func TestHandleMeterCollected(t *testing.T) {
 	}
 	w := put(`{"run":"x","days":[{"date":"2027-01-10","defs":[{"id":"g","sent":3}]}]}`)
 	var ans MeterCollectedAnswer
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &ans) != nil || ans.Marked != 1 {
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &ans) != nil || ans.Marked != 1 || len(ans.Taken) != 1 || ans.Taken[0].IDs[0] != "g" {
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	if d := diskDay(t, "2027-01-10"); !d.partialFor("g") {

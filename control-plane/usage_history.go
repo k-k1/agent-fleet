@@ -638,7 +638,7 @@ func (a adminAPI) mcpCallsFor(w http.ResponseWriter, r *http.Request, tenantID, 
 	}
 	resp := mcpcalls.Build(tenantSlug, from, to, defs, days, counts)
 	if membershipID != "" {
-		resp.ForMember(defs)
+		resp.ForMember()
 	} else {
 		adopted, err := a.mgr.store.ListMCPAdoption(r.Context(), tenantID, "")
 		if err != nil {

@@ -55,8 +55,8 @@ type MCPServerRow struct {
 	// Revision is raised by every update of the row and distributed with it, so an Agent's adopted
 	// revision can be compared with it. Set by the store; a write never takes it from the caller.
 	Revision int64
-	// LimitRevision is the revision at which DailyCallLimit last changed, 0 = never limited. Set
-	// by the store.
+	// LimitRevision is the revision at which the limit in force (DailyCallLimit of an enabled OAuth
+	// row, 0 otherwise) last changed, 0 = never limited. Set by the store.
 	LimitRevision        int64
 	CreatedBy            string
 	CreatedAt, UpdatedAt string
@@ -221,7 +221,7 @@ func (s *SQL) insertMCPServer(ctx context.Context, tx *sqlTx, tenantID string, m
 		 ON CONFLICT(tenant_id, name) DO NOTHING`,
 		m.ID, tenantID, m.Name, m.Label, m.Transport, m.URL, m.HeadersEnc, m.KeyRef,
 		m.Targets, m.Kinds, m.TimeoutMS, b2i(m.Enabled), b2i(m.UserSecret), m.Auth, m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.OAuthScopes,
-		m.Elicitation, m.GroupLabel, m.DailyCallLimit, limitRevisionAtCreate(m.DailyCallLimit), m.CreatedBy, m.CreatedAt, m.UpdatedAt,
+		m.Elicitation, m.GroupLabel, m.DailyCallLimit, limitRevisionAtCreate(m), m.CreatedBy, m.CreatedAt, m.UpdatedAt,
 		tenantID, strings.ToLower(m.Name))
 }
 
@@ -293,9 +293,11 @@ func (s *SQL) UpdateMCPServer(ctx context.Context, m MCPServerRow) error {
 	return err
 }
 
-// limitRevisionAtCreate is a new row's limit_revision: its first revision when it starts limited.
-func limitRevisionAtCreate(limit int64) int64 {
-	if limit != 0 {
+// limitRevisionAtCreate is a new row's limit_revision: its first revision when it starts with a
+// limit in force. A limit is in force only on an enabled OAuth row, the only one distributed with
+// it, so enabling or disabling a limited row changes it as much as a new value does.
+func limitRevisionAtCreate(m MCPServerRow) int64 {
+	if m.Enabled && m.Auth == "oauth" && m.DailyCallLimit != 0 {
 		return 1
 	}
 	return 0
@@ -323,7 +325,8 @@ func (s *SQL) UpdateMCPServerSaved(ctx context.Context, m MCPServerRow) (MCPServ
 		   targets=?, kinds=?, timeout_ms=?, enabled=?, user_secret=?, auth=?,
 		   oauth_issuer=?, oauth_client_id=?, oauth_secret_enc=?, oauth_key_ref=?, oauth_scopes=?, elicitation=?, group_label=CASE WHEN ?=1 THEN group_label ELSE ? END,
 		   daily_call_limit=CASE WHEN ?=1 THEN (CASE WHEN auth='oauth' THEN daily_call_limit ELSE 0 END) ELSE ? END,
-		   limit_revision=CASE WHEN (CASE WHEN ?=1 THEN (CASE WHEN auth='oauth' THEN daily_call_limit ELSE 0 END) ELSE ? END) <> daily_call_limit
+		   limit_revision=CASE WHEN (CASE WHEN ?=1 AND ?='oauth' THEN (CASE WHEN ?=1 THEN (CASE WHEN auth='oauth' THEN daily_call_limit ELSE 0 END) ELSE ? END) ELSE 0 END)
+		     <> (CASE WHEN enabled<>0 AND auth='oauth' THEN daily_call_limit ELSE 0 END)
 		     THEN revision+1 ELSE limit_revision END,
 		   revision=revision+1, updated_at=?
 		 WHERE tenant_id=? AND id=?
@@ -332,7 +335,7 @@ func (s *SQL) UpdateMCPServerSaved(ctx context.Context, m MCPServerRow) (MCPServ
 		m.Name, m.Label, m.Transport, m.URL, m.HeadersEnc, m.KeyRef,
 		m.Targets, m.Kinds, m.TimeoutMS, b2i(m.Enabled), b2i(m.UserSecret), m.Auth,
 		m.OAuthIssuer, m.OAuthClientID, m.OAuthSecretEnc, m.OAuthKeyRef, m.OAuthScopes, m.Elicitation, b2i(m.KeepGroupLabel), m.GroupLabel,
-		b2i(m.KeepDailyCallLimit), m.DailyCallLimit, b2i(m.KeepDailyCallLimit), m.DailyCallLimit, m.UpdatedAt,
+		b2i(m.KeepDailyCallLimit), m.DailyCallLimit, b2i(m.Enabled), m.Auth, b2i(m.KeepDailyCallLimit), m.DailyCallLimit, m.UpdatedAt,
 		m.TenantID, m.ID, m.TenantID, m.ID, strings.ToLower(m.Name)).Scan(&saved.GroupLabel, &saved.DailyCallLimit, &saved.Revision)
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists bool
