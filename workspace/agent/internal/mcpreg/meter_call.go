@@ -41,17 +41,16 @@ type meterCall struct {
 	counted sync.Once
 
 	// What the detail log needs (meter_log.go). The relay's handler goroutine sets these (done
-	// runs on it, inside relayExchange); the row is made after it is over (finish).
+	// runs on it, inside relayExchange); the row is made apart from it (finish).
 	resv            meterResv
 	logRow, assumed bool // counted with its record written (settle), assumed sent
 	outcome         string
 	declined        bool
 	via, openCodeID string
 	r               *http.Request // the CLI's request, on a context that outlives the handler
-	attributing     bool
-	callerName      string
+	lookup          *callerLookup
+	callerName      string // from the held path's lookup
 	callerVerified  bool
-	callerFound     chan struct{} // closed when the lookup has ended; nil when none was started
 	// flagged: the call may be held for a confirmation, whose own lookup comes after its slot in
 	// the held list (a full list refuses before anything is scanned). Such a call is attributed by
 	// that lookup once it reached a hold (held), and otherwise looked up when it is over.
@@ -99,51 +98,19 @@ func (c *meterCall) decline() {
 // open while the call is, and the call does not wait for the lookup. A URL that names the
 // assistant or the watch engine needs none.
 func (c *meterCall) attribute() {
-	if c == nil || !c.toolCall || c.r == nil || c.attributing || c.via != "" || c.flagged {
+	if c == nil || !c.toolCall || c.m == nil || c.r == nil || c.lookup != nil || c.via != "" || c.flagged {
 		return
 	}
-	c.attributing = true
-	c.callerFound = make(chan struct{})
-	go func() {
-		defer close(c.callerFound)
-		c.callerName, c.callerVerified = callerSessionIn(c.r, c.openCodeID, meterAttribSlots)
-	}()
+	c.lookup = c.m.startCallerLookup(c.r, c.openCodeID)
 }
 
-// finish makes the call's detail row once it is over, apart from the CLI's answer: net/http ends
-// an answer without a declared length only when the handler returns, so nothing here may hold
-// the handler. The relay defers it so it runs on every way out, an aborted stream's panic
-// included. A store that is closing takes no new row (close waits for the ones under way).
+// finish hands the call's row to the store's worker once the call is over, when its count was
+// written. Nothing here waits: net/http ends an answer without a declared length only when the
+// handler returns. The relay defers it so it runs on every way out, an aborted stream's panic
+// included.
 func (c *meterCall) finish() {
-	if c == nil || !c.toolCall || c.m == nil {
+	if c == nil || !c.toolCall || c.m == nil || !c.logRow {
 		return
-	}
-	m := c.m
-	m.rowsMu.Lock()
-	if m.rowsClosing {
-		m.rowsMu.Unlock()
-		return
-	}
-	m.rows.Add(1)
-	m.rowsMu.Unlock()
-	go func() {
-		defer m.rows.Done()
-		c.logEnd()
-	}()
-}
-
-// logEnd writes the call's detail row, when the call was counted and its count written.
-func (c *meterCall) logEnd() {
-	if c.callerFound != nil {
-		<-c.callerFound
-	}
-	if !c.logRow {
-		return
-	}
-	if c.flagged && !c.held && c.via == "" && c.r != nil {
-		// The CLI's socket normally outlives its answer (a kept-alive connection); when it does
-		// not, the call is logged unattributed.
-		c.callerName, c.callerVerified = callerSessionIn(c.r, c.openCodeID, meterAttribSlots)
 	}
 	row := meterLogRow{
 		Time: meterNow().UTC(), Date: c.resv.date, Def: c.def, Origin: c.origin, Tool: c.tool,
@@ -155,13 +122,18 @@ func (c *meterCall) logEnd() {
 	case row.Outcome == "":
 		row.Outcome = outcomeUnknown
 	}
+	lookup := c.lookup
 	switch {
 	case c.via != "":
-		row.Caller = c.via
+		row.Caller, lookup = c.via, nil
 	case c.callerName != "":
 		row.Caller, row.Session, row.Unverified = callerSessionKind, c.callerName, !c.callerVerified
+	case c.flagged && !c.held && c.r != nil:
+		// The CLI's socket normally outlives its answer (a kept-alive connection); when it does
+		// not, the call is logged unattributed.
+		lookup = c.m.startCallerLookup(c.r, c.openCodeID)
 	}
-	c.m.logCall(row)
+	c.m.enqueueRow(rowJob{row: row, lookup: lookup})
 }
 
 // newMeterCall meters into m, the store of the relay that serves the call.

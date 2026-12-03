@@ -236,8 +236,9 @@ func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 		if ok && vals != nil && !foldDuplicate(keys) && sameJSONID(vals["id"], w.id) {
 			_, hasResult := vals["result"]
 			_, hasError := vals["error"]
+			_, isRequest := vals["method"]
 			w.succeeded = hasResult && !hasError && resultSucceeded(vals["result"])
-			if hasResult || hasError {
+			if (hasResult || hasError) && !isRequest {
 				w.outcome = answerOutcome(vals["result"], vals["error"])
 			}
 			if w.classify && !w.succeeded {

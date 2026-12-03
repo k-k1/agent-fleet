@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -384,11 +387,14 @@ func TestAnswerOutcome(t *testing.T) {
 		{`{"resultType":"complete","content":[]}`, ``, outcomeOK},
 		{`{"isError":false}`, ``, outcomeOK},
 		{`{"isError":true}`, ``, outcomeToolError},
-		{`{"isError":"yes"}`, ``, outcomeUnknown},
+		{`{"isError":"yes"}`, ``, outcomeUpstreamError},
 		{`{"resultType":"input_required"}`, ``, outcomeUnknown},
-		{`{"isError":true,"IsError":false}`, ``, outcomeUnknown},
+		{`{"isError":true,"IsError":false}`, ``, outcomeUpstreamError},
 		{``, `{"code":1,"message":"x"}`, outcomeRPCError},
-		{`1`, ``, outcomeUnknown},
+		{``, `null`, outcomeUpstreamError},
+		{``, `{"code":"1","message":"x"}`, outcomeUpstreamError},
+		{`{}`, `{"code":1,"message":"x"}`, outcomeUpstreamError},
+		{`1`, ``, outcomeUpstreamError},
 	} {
 		if got := answerOutcome(json.RawMessage(c.result), json.RawMessage(c.err)); got != c.want {
 			t.Errorf("result %s error %s: %s, want %s", c.result, c.err, got, c.want)
@@ -492,7 +498,9 @@ func TestMeterCloseWaitsForARowLeftOut(t *testing.T) {
 		m.logMu.Unlock()
 		t.Fatal("the store was sealed with an append under way")
 	}
-	m.noteLogOmitted("2026-12-01", "d1", OriginUser) // the append's failure, under logMu
+	m.mu.Lock() // the append's failure, under logMu
+	m.rowDoneLocked("2026-12-01", "d1", OriginUser, false)
+	m.mu.Unlock()
 	m.logMu.Unlock()
 	<-closed
 	if dd := diskDef(t, "2026-12-01", "d1"); dd.LogOmitted != 1 {
@@ -630,6 +638,9 @@ func TestRelayLogsTheStatusBeforeTheBody(t *testing.T) {
 		case "500_rpc_error":
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+id+`,"error":{"code":-32602,"message":"no"}}`)
+		case "500_null_error":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+id+`,"error":null}`)
 		case "other_id":
 			_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":"someone-else","result":{}}`)
 		case "broken":
@@ -642,7 +653,7 @@ func TestRelayLogsTheStatusBeforeTheBody(t *testing.T) {
 		}
 	})
 	e := newRelayEnv(t, up)
-	want := map[string]string{"500_result": outcomeUpstreamError, "500_rpc_error": outcomeRPCError, "other_id": outcomeUpstreamError, "broken": outcomeUnknown}
+	want := map[string]string{"500_result": outcomeUpstreamError, "500_rpc_error": outcomeRPCError, "500_null_error": outcomeUpstreamError, "other_id": outcomeUpstreamError, "broken": outcomeUnknown}
 	i := 0
 	for tool := range want {
 		i++
@@ -745,5 +756,291 @@ func TestRelayKeepsTheFirstHoldsAttribution(t *testing.T) {
 	r := waitLogRows(t, openDate(t), 1)[0]
 	if r.Outcome != outcomeDeclined || r.Session != "fix-mail" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// A relay stopped while a counted call still streams: the row it will never get is counted as
+// left out before the store seals, so the next start reads Sent = rows + LogOmitted.
+func TestRelayStopWithACallUnderWayKeepsRowsAndCountTogether(t *testing.T) {
+	hold := make(chan struct{})
+	var holdOnce sync.Once
+	release := func() { holdOnce.Do(func() { close(hold) }) }
+	t.Cleanup(release)
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, _ int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		http.NewResponseController(w).Flush()
+		<-hold
+	})
+	e := newRelayEnv(t, up)
+	date := openDate(t)
+	go func() {
+		req, _ := http.NewRequest(http.MethodPost, e.base+relayPath(), strings.NewReader(toolCallBody(1, "x")))
+		req.Header.Set(RelayKeyHeader, e.key)
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for relayMeterDef(t).Sent != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the call was never counted")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	e.stop()
+	release()
+	m := startMeter() // the next start
+	defer m.close()
+	dd := diskDef(t, date, relayTestID)
+	// The handler may end (its CLI cut off by the stop) and queue its row before the store closes,
+	// or not: either way the row or its count of left out is there.
+	if rows := len(readLogRows(t, date)); dd.Sent != 1 || dd.Sent != int64(rows)+dd.LogOmitted {
+		t.Fatalf("sent %d, rows %d, left out %d", dd.Sent, rows, dd.LogOmitted)
+	}
+}
+
+// A call whose count is written and whose row is still to come when the store closes is counted as
+// left out before the seal; its row, made later, is never written.
+func TestMeterCloseCountsARowStillToComeAsLeftOut(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	m := startMeter()
+	r := reserve(t, m, "d1", OriginUser)
+	if !m.settle(r, true, false) {
+		t.Fatal("the count was not written")
+	}
+	m.close()
+	m.finishRowForTest(meterLogRow{Date: "2026-12-01", Def: "d1", Origin: OriginUser, Outcome: outcomeOK})
+	if dd := diskDef(t, "2026-12-01", "d1"); dd.Sent != 1 || dd.LogOmitted != 1 {
+		t.Fatalf("%+v", dd)
+	}
+	if rows := readLogRows(t, "2026-12-01"); len(rows) != 0 {
+		t.Fatalf("%+v", rows)
+	}
+}
+
+// finishRowForTest is what meterCall.finish hands over, for a call over after the close.
+func (m *meterStore) finishRowForTest(row meterLogRow) { m.enqueueRow(rowJob{row: row}) }
+
+// A reservation the next start recovers as assumed sent never had a row: it is counted as left out.
+func TestMeterRecoveredCallIsCountedAsLeftOut(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	m := startMeter()
+	reserve(t, m, "d1", OriginUser) // writing when the run ends
+	m.seal()
+	m2 := startMeter()
+	defer m2.close()
+	if dd := diskDef(t, "2026-12-01", "d1"); dd.Sent != 1 || dd.Assumed != 1 || dd.LogOmitted != 1 {
+		t.Fatalf("%+v", dd)
+	}
+}
+
+// pendingRow is a settled call waiting for its row, as settle leaves it.
+func pendingRow(m *meterStore, row meterLogRow) {
+	m.mu.Lock()
+	m.rowPendingLocked(row.Date, row.Def, row.Origin)
+	m.mu.Unlock()
+}
+
+// The rows waiting for the worker are bounded: past the queue a row is left out at once.
+func TestMeterLogQueueIsBounded(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	old := meterLogQueue
+	t.Cleanup(func() { meterLogQueue = old })
+	meterLogQueue = 1
+	m := startMeter()
+	row := meterLogRow{Date: "2026-12-01", Def: "d1", Origin: OriginUser, Outcome: outcomeOK}
+	m.logMu.Lock() // a slow append: the worker waits here with the first row
+	enqueue := func() { pendingRow(m, row); m.enqueueRow(rowJob{row: row}) }
+	enqueue()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		m.rowsMu.Lock()
+		taken := len(m.rowQ) == 0
+		m.rowsMu.Unlock()
+		if taken || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	enqueue() // queued
+	enqueue() // past the queue
+	if dd := diskDef(t, "2026-12-01", "d1"); dd.LogOmitted != 1 {
+		m.logMu.Unlock()
+		t.Fatalf("a row past the queue: %+v", dd)
+	}
+	m.logMu.Unlock()
+	m.close()
+	if rows := readLogRows(t, "2026-12-01"); len(rows) != 2 {
+		t.Fatalf("%d rows, want the two queued", len(rows))
+	}
+}
+
+// The log's directory is not followed when it is a link: nothing is written or deleted there.
+func TestMeterLogDoesNotFollowALinkedDirectory(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	m := startMeter()
+	defer m.close()
+	elsewhere := t.TempDir()
+	old := filepath.Join(elsewhere, "2025-01-01.jsonl")
+	if err := os.WriteFile(old, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(meterLogDir()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, meterLogDir()); err != nil {
+		t.Fatal(err)
+	}
+	m.logCall(meterLogRow{Date: "2026-12-01", Def: "d1", Outcome: outcomeOK})
+	ents, _ := os.ReadDir(elsewhere)
+	if len(ents) != 1 {
+		t.Fatalf("the linked directory was written to or pruned: %v", ents)
+	}
+	if dd := diskDef(t, "2026-12-01", "d1"); dd.LogOmitted != 1 {
+		t.Fatalf("%+v", dd)
+	}
+}
+
+// A file replaced or grown meanwhile is read again before the next row, so its caps hold.
+func TestMeterLogReadsAReplacedFileAgain(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	old := meterLogMaxRows
+	t.Cleanup(func() { meterLogMaxRows = old })
+	meterLogMaxRows = 2
+	m := startMeter()
+	defer m.close()
+	row := meterLogRow{Date: "2026-12-01", Def: "d1", Outcome: outcomeOK}
+	m.logCall(row)
+	f := filepath.Join(meterLogDir(), "2026-12-01.jsonl")
+	full := `{"def":"d1","outcome":"ok"}` + "\n" + `{"def":"d1","outcome":"ok"}` + "\n"
+	tmp := f + ".tmp"
+	if err := os.WriteFile(tmp, []byte(full), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, f); err != nil {
+		t.Fatal(err)
+	}
+	m.logCall(row)
+	if b, _ := os.ReadFile(f); string(b) != full {
+		t.Fatalf("a row went past the replaced file's cap: %q", b)
+	}
+	if dd := diskDef(t, "2026-12-01", "d1"); dd.LogOmitted != 1 {
+		t.Fatalf("%+v", dd)
+	}
+}
+
+// A name whose row was not written does not take one of the day's names.
+func TestMeterLogNameCountsOnlyOnceWritten(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	oldPer, oldBytes, oldMax := meterLogToolsPerDef, meterLogMaxBytes, meterLogToolMax
+	t.Cleanup(func() { meterLogToolsPerDef, meterLogMaxBytes, meterLogToolMax = oldPer, oldBytes, oldMax })
+	meterLogToolsPerDef, meterLogToolMax = 1, 1000
+	short := meterLogRow{Date: "2026-12-01", Def: "d1", Tool: "s", Outcome: outcomeOK}
+	line, _ := json.Marshal(short)
+	meterLogMaxBytes = int64(len(line)) + 1
+	m := startMeter()
+	defer m.close()
+	long := short
+	long.Tool = strings.Repeat("l", 200) // does not fit
+	m.logCall(long)
+	m.logCall(short)
+	rows := readLogRows(t, "2026-12-01")
+	if len(rows) != 1 || rows[0].Tool != "s" || rows[0].Folded {
+		t.Fatalf("%+v", rows)
+	}
+}
+
+// A write-back error reported only at close is a row not written: taken back and counted.
+func TestMeterLogLateWriteErrorIsTakenBack(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	m := startMeter()
+	defer m.close()
+	row := meterLogRow{Date: "2026-12-01", Def: "d1", Outcome: outcomeOK}
+	t.Cleanup(func() { logFileClose = (*os.File).Close })
+	logFileClose = func(f *os.File) error { _ = f.Close(); return errors.New("write-back failed") }
+	m.logCall(row)
+	logFileClose = (*os.File).Close
+	if rows := readLogRows(t, "2026-12-01"); len(rows) != 0 {
+		t.Fatalf("a row whose write-back failed is still there: %+v", rows)
+	}
+	m.logCall(row)
+	if rows := readLogRows(t, "2026-12-01"); len(rows) != 1 {
+		t.Fatalf("%d rows", len(rows))
+	}
+	if dd := diskDef(t, "2026-12-01", "d1"); dd.LogOmitted != 1 {
+		t.Fatalf("%+v", dd)
+	}
+}
+
+// A failure to write only the count of rows left out keeps it to be written again, and never
+// makes the date partial: Sent is whole.
+func TestMeterLeftOutWriteFailureIsNotPartial(t *testing.T) {
+	clock := withMeterHome(t, at("2026-11-30", "10:00"))
+	old := meterLogMaxRows
+	t.Cleanup(func() { meterLogMaxRows = old })
+	meterLogMaxRows = 0  // every row is left out
+	startMeter().close() // a first start makes its own date partial; the next date is clean
+	clock.set(at("2026-12-01", "10:00"))
+	m := startMeter()
+	defer m.close()
+	r := reserve(t, m, "d1", OriginUser)
+	if !m.settle(r, true, false) {
+		t.Fatal("the count was not written")
+	}
+	if err := os.Chmod(meterDir(), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(meterDir(), 0o700) })
+	m.logCall(meterLogRow{Date: "2026-12-01", Def: "d1", Origin: OriginUser, Outcome: outcomeOK})
+	if err := os.Chmod(meterDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.stop() // writes what is dirty
+	d := diskDay(t, "2026-12-01")
+	if dd := d.Defs["d1"]; dd == nil || dd.Sent != 1 || dd.LogOmitted != 1 || dd.Partial || d.PartialAll {
+		t.Fatalf("%+v %+v", d, dd)
+	}
+}
+
+// A store that is closing admits nothing: a reservation behind the end marks would be reopened by
+// nobody and never get its row.
+func TestMeterClosingRefusesReservations(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	m := startMeter()
+	defer m.close()
+	m.mu.Lock()
+	m.closing = true
+	m.mu.Unlock()
+	if _, _, ok := m.reserveWriting("d1", OriginUser); ok {
+		t.Fatal("a closing store took a reservation")
+	}
+}
+
+// close waits for every caller lookup it started, those of calls that get no row included, and
+// starts none once it is closing.
+func TestMeterCloseWaitsForItsLookups(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	started, release := blockedLookup(t)
+	m := startMeter()
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}))
+	if m.startCallerLookup(r, "") == nil {
+		t.Fatal("no lookup started")
+	}
+	<-started
+	closed := make(chan struct{})
+	go func() { m.close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("close returned with a lookup under way")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	<-closed
+	if m.startCallerLookup(r, "") != nil {
+		t.Fatal("a closed store started a lookup")
 	}
 }

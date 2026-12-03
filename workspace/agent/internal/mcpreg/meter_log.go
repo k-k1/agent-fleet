@@ -5,16 +5,24 @@ package mcpreg
 // definition, a bounded tool name, who called it and how it ended. Arguments, results and bodies
 // are never written.
 //
-// The counter is the authority; the log only explains it. A call is logged only once it is
-// counted (sent or assumed), and a row that is not written (past the day's cap, a failed append,
-// a store already sealed) is never retried: the first two are added to the definition's
-// LogOmitted on that date's record, so the log can fall short of the count by a known amount
-// only, the third by what the next store's recovery assumes. The log is never above the count.
+// The counter is the authority; the log only explains it. For every date and definition, Sent is
+// the rows plus LogOmitted:
 //
-// The day's file is capped in rows and bytes, and a definition keeps at most
-// meterLogToolsPerDef distinct tool names a day, each at most meterLogToolMax bytes: a tool
-// name comes from the client, and past those bounds the row carries no name (folded). Files are
-// kept as long as the counter's records (meterRetention).
+//   - A call gets a row only once its count is written (settle). A count held only in memory
+//     counts its row as left out instead, on the same record.
+//   - A row that is not written (the day's cap, a full queue, a file that cannot be used, a store
+//     that is closing) is added to LogOmitted on its date's record. A failure to write that
+//     addition never makes the date partial: Sent is not short.
+//   - Closing a store refuses new reservations first, makes the rows of calls already over, and
+//     counts the rows of calls still under way as left out before it seals.
+//   - A reservation the next start recovers as assumed sent is counted as left out too.
+//
+// The rows are made apart from the CLI's answer, by one worker per store behind a bounded queue.
+// The day's file is capped in rows and bytes, and a definition keeps at most meterLogToolsPerDef
+// distinct tool names a day, each at most meterLogToolMax bytes: a tool name comes from the
+// client, and past those bounds the row carries no name (folded). Files are kept as long as the
+// counter's records (meterRetention). The log's directory and files are opened without following
+// a link, and only regular files are written.
 
 import (
 	"bufio"
@@ -27,9 +35,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/paths"
 )
@@ -67,6 +76,8 @@ var (
 	// a definition keeps a day.
 	meterLogToolMax     = 128
 	meterLogToolsPerDef = 100
+	// meterLogQueue bounds the rows waiting for the worker; past it a row is left out.
+	meterLogQueue = 256
 	// meterAttribSlots bounds the attribution lookups the log runs, apart from the held calls'
 	// own (attribSlots), so a burst of logged calls never takes a held call's name from the
 	// Console. Past the bound a call is logged unattributed.
@@ -93,32 +104,191 @@ type meterLogRow struct {
 	Assumed bool `json:"assumed,omitempty"`
 }
 
-// meterLogDay is what the log knows about one date's file.
+// callerLookup is one attribution lookup under way; done is closed when it has ended. It holds the
+// CLI's request only until then.
+type callerLookup struct {
+	done     chan struct{}
+	name     string
+	verified bool
+}
+
+// startCallerLookup starts a lookup that close waits for; a store that is closing starts none (the
+// call is logged unattributed, or not at all).
+func (m *meterStore) startCallerLookup(r *http.Request, openCodeID string) *callerLookup {
+	m.rowsMu.Lock()
+	defer m.rowsMu.Unlock()
+	if m.rowsClosing {
+		return nil
+	}
+	l := &callerLookup{done: make(chan struct{})}
+	m.lookups.Add(1)
+	go func() {
+		defer m.lookups.Done()
+		defer close(l.done)
+		l.name, l.verified = callerSessionIn(r, openCodeID, meterAttribSlots)
+	}()
+	return l
+}
+
+// rowJob is a row waiting for the worker: everything but a caller still being looked up.
+type rowJob struct {
+	row    meterLogRow
+	lookup *callerLookup
+}
+
+// pendingKey names the calls of one definition on one date whose count is written and whose row
+// is not made yet.
+type pendingKey struct{ date, def string }
+
+type pendingRows struct {
+	origin string
+	n      int64
+}
+
+// rowPendingLocked notes a settled call whose row is still to be made. mu is held.
+func (m *meterStore) rowPendingLocked(date, def, origin string) {
+	k := pendingKey{date, def}
+	p := m.pending[k]
+	if p == nil {
+		p = &pendingRows{origin: origin}
+		m.pending[k] = p
+	}
+	p.n++
+}
+
+// rowDoneLocked takes a call off the pending ones, and counts its row as left out unless it was
+// written. mu is held.
+func (m *meterStore) rowDoneLocked(date, def, origin string, written bool) {
+	k := pendingKey{date, def}
+	if p := m.pending[k]; p != nil {
+		if p.n--; p.n <= 0 {
+			delete(m.pending, k)
+		}
+	}
+	if !written {
+		m.leaveOutLocked(date, def, origin, 1)
+	}
+}
+
+// leaveOutLocked adds n to the rows def left out on date. A failed write keeps the record dirty
+// and retried; it does not make the date partial, since the count itself is whole. mu is held.
+func (m *meterStore) leaveOutLocked(date, def, origin string, n int64) {
+	if m.sealed || date < dateAdd(m.open, -meterRetention) {
+		return
+	}
+	m.flushDirtyLocked()
+	d := m.dayLocked(date)
+	d.def(def, origin).LogOmitted += n
+	if m.persistLocked(d) {
+		m.evictLocked(date)
+	}
+}
+
+// enqueueRow hands a row to the worker, starting it on the first row. A store that is closing
+// takes no row (close counts it as left out), and a full queue leaves it out at once.
+func (m *meterStore) enqueueRow(j rowJob) {
+	m.rowsMu.Lock()
+	if m.rowsClosing {
+		m.rowsMu.Unlock()
+		return
+	}
+	if m.rowQ == nil {
+		m.rowQ, m.rowWorker = make(chan rowJob, meterLogQueue), make(chan struct{})
+		go m.writeRows(m.rowQ, m.rowWorker)
+	}
+	select {
+	case m.rowQ <- j:
+		m.rowsMu.Unlock()
+		return
+	default:
+	}
+	m.rowsMu.Unlock()
+	m.mu.Lock()
+	m.rowDoneLocked(j.row.Date, j.row.Def, j.row.Origin, false)
+	m.mu.Unlock()
+}
+
+// writeRows is the worker: it writes each row once its caller is known.
+func (m *meterStore) writeRows(q <-chan rowJob, done chan<- struct{}) {
+	defer close(done)
+	for j := range q {
+		if l := j.lookup; l != nil {
+			<-l.done
+			if l.name != "" {
+				j.row.Caller, j.row.Session, j.row.Unverified = callerSessionKind, l.name, !l.verified
+			}
+		}
+		m.logCall(j.row)
+	}
+}
+
+// stopRowsAndDrain refuses new rows and lookups, and waits for the worker to write the rows queued
+// and for every lookup, those of calls that get no row included.
+func (m *meterStore) stopRowsAndDrain() {
+	m.rowsMu.Lock()
+	m.rowsClosing = true
+	q, done := m.rowQ, m.rowWorker
+	if q != nil {
+		close(q) // once: a store may be closed twice (a superseded relay's own stop)
+		m.rowQ = nil
+	}
+	m.rowsMu.Unlock()
+	if done != nil {
+		<-done
+	}
+	m.lookups.Wait()
+}
+
+// leaveOutPendingLocked counts the rows of calls still under way as left out: a store that closes
+// does not wait for a stream. mu is held.
+func (m *meterStore) leaveOutPendingLocked() {
+	for k, p := range m.pending {
+		m.leaveOutLocked(k.date, k.def, p.origin, p.n)
+		delete(m.pending, k)
+	}
+}
+
+// meterLogDay is what the log knows about one date's file, as long as it is that file (dev, ino)
+// with that size; anything else is read again.
 type meterLogDay struct {
-	rows  int
-	bytes int64
-	tools map[string]map[string]bool
+	rows     int
+	size     int64
+	full     bool // past the byte cap when it was read: takes no more rows
+	dev, ino uint64
+	tools    map[string]map[string]bool
 }
 
 func meterLogDir() string {
 	return filepath.Join(paths.AgentDataDir(), "usage", "mcp-call-log")
 }
 
-func (m *meterStore) logPath(date string) string { return filepath.Join(m.logDir, date+".jsonl") }
-
 // logCall appends row to its date's file, within the caps; a row left out is counted on the
-// date's record instead. The append and that count are one step under logMu, which close takes
-// before sealing, so a stop never falls between them.
+// date's record instead. Both happen under logMu, which close takes before sealing.
 func (m *meterStore) logCall(row meterLogRow) {
 	m.logMu.Lock()
 	defer m.logMu.Unlock()
 	cut, sealed := m.pruneLogLocked()
-	if sealed || !validDate(row.Date) || row.Date < cut {
+	if sealed {
 		return
 	}
-	if !m.appendLogLocked(row) {
-		m.noteLogOmitted(row.Date, row.Def, row.Origin)
+	written := validDate(row.Date) && row.Date >= cut && m.appendLogLocked(row)
+	m.mu.Lock()
+	m.rowDoneLocked(row.Date, row.Def, row.Origin, written)
+	m.mu.Unlock()
+}
+
+// openLogDir opens the log's directory, making it when it is missing, without following a link
+// in its last element: every file operation of the log is made relative to it.
+func (m *meterStore) openLogDir() (int, error) {
+	fd, err := unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		if err = os.MkdirAll(filepath.Dir(m.logDir), 0o700); err == nil {
+			if err = unix.Mkdir(m.logDir, 0o700); err == nil || errors.Is(err, unix.EEXIST) {
+				fd, err = unix.Open(m.logDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+			}
+		}
 	}
+	return fd, err
 }
 
 // pruneLogLocked deletes the detail log of dates past the retention window, once each time the
@@ -136,14 +306,19 @@ func (m *meterStore) pruneLogLocked() (cut string, sealed bool) {
 			delete(m.logDays, date)
 		}
 	}
-	ents, err := os.ReadDir(m.logDir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	fd, err := m.openLogDir()
+	if err != nil {
 		return cut, false // tried again next time
 	}
-	for _, e := range ents {
-		name := e.Name()
+	dir := os.NewFile(uintptr(fd), m.logDir)
+	defer dir.Close()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return cut, false
+	}
+	for _, name := range names {
 		if date, ok := strings.CutSuffix(name, ".jsonl"); ok && validDate(date) && date < cut {
-			_ = os.Remove(filepath.Join(m.logDir, name))
+			_ = unix.Unlinkat(fd, name, 0)
 		}
 	}
 	m.logPrunedTo = cut
@@ -158,35 +333,37 @@ func (m *meterStore) pruneLog() {
 }
 
 func (m *meterStore) appendLogLocked(row meterLogRow) bool {
-	f, err := openLogFile(m.logPath(row.Date))
+	f, st, err := m.openLogFile(row.Date + ".jsonl")
 	if err != nil {
 		m.logFailed(err)
 		return false
 	}
-	defer f.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = f.Close()
+		}
+	}()
 	ld := m.logDays[row.Date]
-	if ld == nil {
-		// Cached only once read whole: a file that cannot be read now is read again next time,
-		// and nothing is appended to it meanwhile.
+	if ld == nil || ld.dev != uint64(st.Dev) || ld.ino != st.Ino || ld.size != st.Size {
+		// Read again whenever it is not the file as this run left it (replaced, grown or cut
+		// meanwhile); cached only once read whole, so a file that cannot be read now is read
+		// again next time, and nothing is appended to it meanwhile.
+		delete(m.logDays, row.Date)
 		if ld, err = loadLogDay(f); err != nil {
 			m.logFailed(err)
 			return false
 		}
+		ld.dev, ld.ino = uint64(st.Dev), st.Ino
 		m.logDays[row.Date] = ld
 	}
 	row.Tool = boundToolName(row.Tool)
-	if row.Tool != "" {
-		names := ld.tools[row.Def]
-		if names == nil {
-			names = map[string]bool{}
-			ld.tools[row.Def] = names
-		}
-		if !names[row.Tool] {
-			if len(names) >= meterLogToolsPerDef {
-				row.Tool, row.Folded = "", true
-			} else {
-				names[row.Tool] = true
-			}
+	newName := false
+	if row.Tool != "" && !ld.tools[row.Def][row.Tool] {
+		if len(ld.tools[row.Def]) >= meterLogToolsPerDef {
+			row.Tool, row.Folded = "", true
+		} else {
+			newName = true
 		}
 	}
 	line, err := json.Marshal(row)
@@ -194,22 +371,35 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 		return false
 	}
 	line = append(line, '\n')
-	if ld.rows >= meterLogMaxRows || ld.bytes+int64(len(line)) > meterLogMaxBytes {
+	if ld.full || ld.rows >= meterLogMaxRows || ld.size+int64(len(line)) > meterLogMaxBytes {
 		return false
 	}
-	if _, err := f.Write(line); err != nil {
-		// Whatever part reached the file is taken back, so a row counted as left out never reads
-		// as a row; when that fails too, the file is read again (and its cut tail dropped) first.
-		if terr := f.Truncate(ld.bytes); terr != nil {
-			delete(m.logDays, row.Date)
-		}
-		m.logFailed(err)
+	_, werr := f.Write(line)
+	closed = true
+	if cerr := logFileClose(f); werr == nil {
+		werr = cerr // a write-back error reported only at close
+	}
+	if werr != nil {
+		// Whatever reached the file is taken back, so a row counted as left out never reads as
+		// a row; the file is read again before the next row either way.
+		m.truncateLog(row.Date+".jsonl", ld.size)
+		delete(m.logDays, row.Date)
+		m.logFailed(werr)
 		return false
 	}
-	ld.bytes += int64(len(line))
+	ld.size += int64(len(line))
 	ld.rows++
+	if newName {
+		if ld.tools[row.Def] == nil {
+			ld.tools[row.Def] = map[string]bool{}
+		}
+		ld.tools[row.Def][row.Tool] = true
+	}
 	return true
 }
+
+// logFileClose closes a day's file after a row; a test makes it fail.
+var logFileClose = (*os.File).Close
 
 func (m *meterStore) logFailed(err error) {
 	if !m.logFailLogged {
@@ -218,33 +408,45 @@ func (m *meterStore) logFailed(err error) {
 	}
 }
 
-// openLogFile opens a date's file to read and append, making the directory when it is missing.
-// It follows no link and refuses anything but a regular file without blocking on it (a FIFO).
-func openLogFile(path string) (*os.File, error) {
-	const flags = os.O_RDWR | os.O_APPEND | os.O_CREATE | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
-	f, err := os.OpenFile(path, flags, 0o600)
-	if errors.Is(err, os.ErrNotExist) {
-		if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
-			f, err = os.OpenFile(path, flags, 0o600)
-		}
-	}
+// openLogFile opens a date's file in the log's directory to read and append. It follows no link
+// and refuses anything but a regular file without blocking on it (a FIFO).
+func (m *meterStore) openLogFile(name string) (*os.File, *unix.Stat_t, error) {
+	dfd, err := m.openLogDir()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
-		_ = f.Close()
+	defer unix.Close(dfd)
+	fd, err := unix.Openat(dfd, name, unix.O_RDWR|unix.O_APPEND|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil || st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = unix.Close(fd)
 		if err == nil {
-			err = errors.New(filepath.Base(path) + " is not a regular file")
+			err = errors.New(name + " is not a regular file")
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	return f, nil
+	return os.NewFile(uintptr(fd), filepath.Join(m.logDir, name)), &st, nil
+}
+
+// truncateLog cuts a date's file back to size, when it is still at least that long.
+func (m *meterStore) truncateLog(name string, size int64) {
+	f, st, err := m.openLogFile(name)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if st.Size > size {
+		_ = f.Truncate(size)
+	}
 }
 
 // loadLogDay reads what a date's file holds, so a run that starts mid-day goes on from its rows,
-// bytes and names. A last line without its line break (a write cut short by a crash) is not a row:
-// it is cut off, so the next row cannot complete it. A file past the byte cap is not read further
-// and takes no more rows.
+// bytes and names. A last line without its line break (a write cut short) is not a row: it is cut
+// off, so the next row cannot complete it. A file past the byte cap is not read further and takes
+// no more rows.
 func loadLogDay(f *os.File) (*meterLogDay, error) {
 	ld := &meterLogDay{tools: map[string]map[string]bool{}}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -257,7 +459,7 @@ func loadLogDay(f *os.File) (*meterLogDay, error) {
 			return nil, err
 		}
 		if len(line) > 0 && line[len(line)-1] == '\n' {
-			ld.bytes += int64(len(line))
+			ld.size += int64(len(line))
 			ld.rows++
 			var r struct {
 				Def  string `json:"def"`
@@ -272,11 +474,15 @@ func loadLogDay(f *os.File) (*meterLogDay, error) {
 				names[r.Tool] = true
 			}
 		} else if len(line) > 0 {
-			if ld.bytes+int64(len(line)) > meterLogMaxBytes {
-				ld.bytes = meterLogMaxBytes + 1 // past the cap: full, left as it is
+			if ld.size+int64(len(line)) > meterLogMaxBytes {
+				st, serr := f.Stat()
+				if serr != nil {
+					return nil, serr
+				}
+				ld.size, ld.full = st.Size(), true
 				return ld, nil
 			}
-			if err := f.Truncate(ld.bytes); err != nil {
+			if err := f.Truncate(ld.size); err != nil {
 				return nil, err
 			}
 		}
@@ -298,30 +504,20 @@ func boundToolName(s string) string {
 	return s
 }
 
-// noteLogOmitted counts one row of def that the log left out on date's record. logMu is held.
-func (m *meterStore) noteLogOmitted(date, def, origin string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.sealed || date < dateAdd(m.open, -meterRetention) {
-		return
-	}
-	m.flushDirtyLocked()
-	d := m.dayLocked(date)
-	d.def(def, origin).LogOmitted++
-	m.writeLocked(d, def)
-	m.evictLocked(date)
-}
-
 // answerOutcome is the outcome a JSON-RPC response for the call says: an error, a result with
 // isError, or a complete result. A result asking for input (MRTR) ends in a later call the relay
-// cannot tie to this one, and a result that cannot be read says nothing: both are unknown.
+// cannot tie to this one: unknown. A response that is not well formed (both members, an error that
+// is not a JSON-RPC error object, a result that is not an object) is the server's failure.
 func answerOutcome(result, rpcErr json.RawMessage) string {
 	if len(rpcErr) > 0 {
-		return outcomeRPCError
+		if len(result) == 0 && rpcErrorShape(rpcErr) {
+			return outcomeRPCError
+		}
+		return outcomeUpstreamError
 	}
 	keys, vals, ok := objectMembers(result)
 	if !ok || vals == nil || foldDuplicate(keys) {
-		return outcomeUnknown
+		return outcomeUpstreamError
 	}
 	if raw, has := vals["resultType"]; has {
 		if t, isStr := jsonString(raw); !isStr || (t != "complete" && t != "") {
@@ -331,7 +527,7 @@ func answerOutcome(result, rpcErr json.RawMessage) string {
 	if raw, has := vals["isError"]; has {
 		var failed bool
 		if json.Unmarshal(raw, &failed) != nil {
-			return outcomeUnknown
+			return outcomeUpstreamError
 		}
 		if failed {
 			return outcomeToolError

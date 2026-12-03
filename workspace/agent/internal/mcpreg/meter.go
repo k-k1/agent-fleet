@@ -162,8 +162,10 @@ func (d *meterDay) recoverFrom(run string) bool {
 				dd.Unclassifiable++
 				dd.Partial = true
 			default:
+				// Assumed sent: no run made a row for it.
 				dd.Sent++
 				dd.Assumed++
+				dd.LogOmitted++
 				if st != resvWriting {
 					d.PartialAll = true
 				}
@@ -250,11 +252,16 @@ type meterStore struct {
 	logDays       map[string]*meterLogDay
 	logFailLogged bool
 	logPrunedTo   string
-	// rowsMu guards rowsClosing; rows counts the calls whose row is still being made, which close
-	// waits for (meterCall.finish).
+	// pending (under mu) are the calls whose count is written and whose row is not made yet;
+	// closing (under mu) refuses new reservations while a store closes. rowsMu guards the
+	// worker's queue (meter_log.go).
+	pending     map[pendingKey]*pendingRows
+	closing     bool
 	rowsMu      sync.Mutex
 	rowsClosing bool
-	rows        sync.WaitGroup
+	rowQ        chan rowJob
+	rowWorker   chan struct{}
+	lookups     sync.WaitGroup
 }
 
 var (
@@ -302,7 +309,7 @@ func startMeter() *meterStore {
 		dir: meterDir(), loc: meterLocation(), run: hex.EncodeToString(rb[:]),
 		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
 		touched: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
-		logDir: meterLogDir(), logDays: map[string]*meterLogDay{},
+		logDir: meterLogDir(), logDays: map[string]*meterLogDay{}, pending: map[pendingKey]*pendingRows{},
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		log.Printf("mcp meter: %v", err)
@@ -802,7 +809,7 @@ func (m *meterStore) reserveWriting(def, origin string) (r meterResv, taken time
 func (m *meterStore) reserve(def, origin, state string) (r meterResv, taken time.Time, ok bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.sealed {
+	if m.sealed || m.closing {
 		return meterResv{}, time.Time{}, false
 	}
 	m.flushDirtyLocked()
@@ -874,8 +881,19 @@ func (m *meterStore) closeResv(r meterResv, count func(*meterDef), logged bool) 
 		dd.Open = nil
 	}
 	count(dd)
+	if logged && m.closing {
+		// A store that is closing makes no more rows.
+		dd.LogOmitted++
+		logged = false
+	}
 	m.unendLocked(d)
-	if logRow = m.writeLocked(d, r.def); !logRow && logged {
+	logRow = m.writeLocked(d, r.def) && logged
+	switch {
+	case logRow:
+		m.rowPendingLocked(r.date, r.def, dd.Origin)
+	case logged:
+		// The count is held in memory only: no row, so a restart that loses it cannot leave a
+		// row above it.
 		dd.LogOmitted++
 	}
 	if !d.tenantOpen() {
@@ -1027,15 +1045,19 @@ func closeMeter(m *meterStore) {
 
 // close marks the run ended, seals the store and waits for its ticker. meterLife is held.
 func (m *meterStore) close() {
-	m.stop()
-	// The rows of calls already over are written first (a lookup is bounded, an append short),
-	// and sealing waits for an append under way and its count of a row left out: a closed store
-	// writes nothing more.
-	m.rowsMu.Lock()
-	m.rowsClosing = true
-	m.rowsMu.Unlock()
-	m.rows.Wait()
+	// New reservations are refused first, so nothing is admitted behind the end marks. The rows
+	// of calls already over are written (the worker drains its bounded queue), and the rows of
+	// calls still under way are counted as left out, before the end marks and the seal: a closed
+	// store writes nothing more, and every count it wrote has its row or its LogOmitted.
+	m.mu.Lock()
+	m.closing = true
+	m.mu.Unlock()
+	m.stopRowsAndDrain()
 	m.logMu.Lock()
+	m.mu.Lock()
+	m.leaveOutPendingLocked()
+	m.mu.Unlock()
+	m.stop()
 	m.seal()
 	m.logMu.Unlock()
 	meterCur.CompareAndSwap(m, nil)
