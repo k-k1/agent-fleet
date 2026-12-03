@@ -14,10 +14,11 @@
 //     writes days into cloud_cost_daily and every API reads the table (decision 7).
 //   - Recent days are `Estimated` and keep moving for about a day. So the poller
 //     re-fetches a trailing window and REPLACES those days rather than accumulating.
-//   - Days before the tags were activated are not "zero", they are unknowable here:
-//     the poller never re-reads them, so even a backfill the management account runs in
-//     AWS does not reach the store beyond the trailing window. The API has to be able to
-//     say which is which, because a confident zero here is a lie that never corrects itself.
+//   - Days before the first stored row are not "zero", they are unknowable here. Once a
+//     day has left the trailing window the poller never re-reads it, so a backfill the
+//     management account runs in AWS after that does not reach the store. The API has to
+//     be able to say which is which, because a confident zero here is a lie that never
+//     corrects itself.
 package main
 
 import (
@@ -74,9 +75,10 @@ type cloudCostPoller struct {
 	window int
 	now    func() time.Time
 	// lastErr is what the API reports when the poller cannot reach CE at all — an
-	// AccessDenied here means Cost Explorer is not enabled, member accounts are not
-	// allowed to use it, or an SCP denies it, and the Console must say that instead of
-	// drawing an empty chart.
+	// AccessDenied here means the role's effective permissions or the account's Cost
+	// Explorer settings keep it out (not launched, member accounts not allowed, an SCP
+	// or permissions boundary), and the Console must say that instead of drawing an
+	// empty chart.
 	lastErr atomic.Value // string
 	lastRun atomic.Value // string
 	// tagState is the last cost-allocation-tag activation result (costTagState).

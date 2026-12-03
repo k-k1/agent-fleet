@@ -49,9 +49,9 @@ If you will split spend per member, the Control Plane reads it through the Cost 
 
 | What | Who sets it | Notes |
 |---|---|---|
-| Cost Explorer is enabled | The management (payer) account, once: open Cost Explorer in the console | The API cannot enable it. Enabling it in the management account enables it for the member accounts too |
-| Member accounts may use Cost Explorer | The management account, in the Cost Management preferences ("Linked account access") | Only when the deployment runs in a member account. It applies to all member accounts or none. A member account sees only its own spend |
-| No service control policy denies `ce:` actions | The organization's administrator | Only in a member account. A deny there wins over `CpTaskRole`'s policy |
+| Cost Explorer is enabled | The management (payer) account, once: in the Billing and Cost Management console, open Cost Explorer and choose **Launch Cost Explorer**. AWS documents this step for the management account's root user | The API cannot enable it. Enabling it in the management account enables it for the member accounts too |
+| Member accounts may use Cost Explorer | The management account, in the Cost Management preferences ("Linked account access") | Only when the deployment runs in a member account. It applies to all member accounts or none, and not to a member account in an AWS Billing Conductor billing group. A member account sees only its own spend |
+| No service control policy or permissions boundary keeps `ce:` actions out | The organization's administrator, or whoever set a boundary on the role | A deny, or an allow-list that leaves `ce:` out, wins over `CpTaskRole`'s policy. Service control policies apply only in member accounts |
 
 "IAM user and role access to Billing information" in the Billing console is not one of these. It decides whether IAM users and roles (SSO roles included) can open the Billing and Cost Management console pages; it does not apply to the Cost Explorer API. Turn it on only if people need those pages.
 
@@ -256,14 +256,14 @@ aws ce update-cost-allocation-tags-status --region us-east-1 \
 
 `list-cost-allocation-tags` shows what AWS has found. A key listed as `Inactive` can be made `Active` at once; a key missing from the list is one nothing has written yet. The wait applies only the first time a key appears.
 
-To attribute the days between the first tag and activation, the management account can backfill the activation. `--backfill-from` is the first day of a month, at most twelve months back, and one request is allowed every 24 hours:
+To attribute the days between the first tag and activation, the management account can backfill. **A backfill applies the current status of every cost allocation tag in the account, not only the Control Plane's keys**: a key someone has since switched off loses its past months as well, from the backfill month on. Check `list-cost-allocation-tags` first. `--backfill-from` is the first day of the month that holds the spend, at most twelve months back. AWS accepts one request every 24 hours, and none while one is in progress:
 
 ```bash
-aws ce start-cost-allocation-tag-backfill --region us-east-1 --backfill-from 2026-11-01T00:00:00Z
+aws ce start-cost-allocation-tag-backfill --region us-east-1 --backfill-from <YYYY-MM>-01T00:00:00Z
 aws ce list-cost-allocation-tag-backfill-history --region us-east-1
 ```
 
-Cost Explorer shows the result after its next daily refresh. The Control Plane re-reads only the last 7 days on each run, so the Console picks up backfilled days only within that window; older days keep what the Control Plane recorded at the time. Backfill within a few days of activation.
+Cost Explorer shows the result after its next daily refresh. The Console shows a backfilled day only if the Control Plane re-reads that day after the refresh: each run re-reads the last 7 days, today included (`AF_CLOUD_COST_WINDOW_DAYS`, [Limits](../../ref/limits.md)). A day that has left that window by then keeps what the Control Plane recorded, so backfill as soon as the keys are active.
 
 ## Related
 

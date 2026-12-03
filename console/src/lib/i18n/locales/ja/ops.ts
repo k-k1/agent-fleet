@@ -299,14 +299,14 @@ export const ops = {
   "cost.load_error": "クラウド費用を取得できませんでした。",
   "cost.lag": "Cost Explorer は約 {h} 時間遅れです。",
   "cost.estimated_note": "直近の日はまだ確定しておらず、あとから変わります。",
-  // The poller re-reads only a trailing window, so this gap is permanent, not a loading state.
+  // A day that has left the poller's re-read window never changes, so an old gap is permanent.
   "cost.no_backfill":
-    "{day} より前は取得できません。Control Plane が読み直すのは直近の数日だけなので、費用を分け始める前の日は、AWS 側でバックフィルしても埋まりません。",
+    "現時点では {day} より前のデータはありません。Control Plane が読み直す範囲（既定では直近 7 日）から外れた日は、AWS 側でバックフィルしても、あとから埋まりません。",
   "cost.unverified_runtime":
     "このランタイムでのタグ付けは実環境でまだ確認できていないため、数字が欠けている可能性があります。",
   "cost.poll_error": "Cost Explorer を読めていないため、この数字は古いか空です:",
   "cost.tags_pending":
-    "{keys} はまだ集計されていません。AWS 側の登録が終わっていないためで、この間の費用は誰の分にも振り分けられていません。通常は 1 日以内に解消します。この間の分は、数日のうちに管理アカウントが AWS でタグの有効化をバックフィルしない限り、振り分けられないままです。",
+    "{keys} はまだ集計されていません。AWS 側の登録が終わっていないためで、この間の費用は誰の分にも振り分けられていません。通常は 1 日以内に解消します。この間の分があとから振り分けられるのは、管理アカウントが AWS でタグの有効化をバックフィルし、その日がまだ Control Plane の読み直す範囲（既定では直近 7 日）にあるうちに読み直されたときだけです。",
   "cost.tags_error":
     "コスト配分タグを自動で有効化できませんでした。費用が誰にも割り当てられておらず、この欠測は取り戻せません:",
   "cost.tags_declined": "請求コンソールで無効にされているため、そのままにしています: {keys}",

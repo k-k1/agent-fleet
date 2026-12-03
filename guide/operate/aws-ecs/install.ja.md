@@ -49,9 +49,9 @@ aws iam create-service-linked-role --aws-service-name spot.amazonaws.com || true
 
 | 設定 | 設定する人 | 補足 |
 |---|---|---|
-| Cost Explorer が有効になっている | 管理（支払い）アカウントで 1 回、コンソールで Cost Explorer を開く | API では有効にできません。管理アカウントで有効にすると、メンバーアカウントでも有効になります |
-| メンバーアカウントが Cost Explorer を使える | 管理アカウントの Cost Management の設定（「Linked account access」） | 配備がメンバーアカウントにあるときだけ。すべてのメンバーアカウントに効くか、どれにも効かないかのどちらかです。メンバーアカウントから見えるのは、そのアカウントの費用だけです |
-| サービスコントロールポリシーが `ce:` のアクションを拒否していない | 組織の管理者 | メンバーアカウントのときだけ。そこでの拒否は `CpTaskRole` のポリシーより優先されます |
+| Cost Explorer が有効になっている | 管理（支払い）アカウントで 1 回、Billing and Cost Management のコンソールで Cost Explorer を開き、**Launch Cost Explorer** を選ぶ。AWS はこの手順を管理アカウントのルートユーザーの操作として説明しています | API では有効にできません。管理アカウントで有効にすると、メンバーアカウントでも有効になります |
+| メンバーアカウントが Cost Explorer を使える | 管理アカウントの Cost Management の設定（「Linked account access」） | 配備がメンバーアカウントにあるときだけ。すべてのメンバーアカウントに効くか、どれにも効かないかのどちらかで、AWS Billing Conductor の請求グループに入っているメンバーアカウントには効きません。メンバーアカウントから見えるのは、そのアカウントの費用だけです |
+| サービスコントロールポリシーや権限の境界が `ce:` のアクションを締め出していない | 組織の管理者、またはロールに境界を付けた人 | 拒否や、`ce:` を含まない許可リストは、`CpTaskRole` のポリシーより優先されます。サービスコントロールポリシーが効くのはメンバーアカウントだけです |
 
 Billing のコンソールの「IAM ユーザーとロールによる請求情報へのアクセス」は、このどれでもありません。IAM ユーザーやロール（SSO のロールも含む）が Billing and Cost Management のコンソールのページを開けるかどうかを決める設定で、Cost Explorer の API には効きません。オンにするのは、人がそのページを見る必要があるときだけです。
 
@@ -256,14 +256,14 @@ aws ce update-cost-allocation-tags-status --region us-east-1 \
 
 AWS が何を見つけたかは `list-cost-allocation-tags` でわかります。`Inactive` で載っているキーはすぐ `Active` にでき、載っていないキーは、まだどのリソースにも書かれていません。待つのは、そのキーが初めて現れるときだけです。
 
-最初にタグが付いてから有効にするまでの分を分けるには、管理アカウントで有効化をバックフィルします。`--backfill-from` は月の初日で、さかのぼれるのは 12 か月までです。依頼できるのは 24 時間に 1 回です。
+最初にタグが付いてから有効にするまでの分を分けるには、管理アカウントでバックフィルします。**バックフィルは、Control Plane のキーだけでなく、アカウントのすべてのコスト配分タグの今の状態を過去に当てはめます。** あとでオフにしたキーがあれば、バックフィルした月からの過去の分も消えます。先に `list-cost-allocation-tags` で確かめてください。`--backfill-from` は、その費用が入っている月の初日で、さかのぼれるのは 12 か月までです。AWS が受け付けるのは 24 時間に 1 回で、処理中の依頼があるあいだは受け付けません。
 
 ```bash
-aws ce start-cost-allocation-tag-backfill --region us-east-1 --backfill-from 2026-11-01T00:00:00Z
+aws ce start-cost-allocation-tag-backfill --region us-east-1 --backfill-from <YYYY-MM>-01T00:00:00Z
 aws ce list-cost-allocation-tag-backfill-history --region us-east-1
 ```
 
-結果が Cost Explorer に出るのは、次の日次の更新のあとです。Control Plane が毎回読み直すのは直近の 7 日だけなので、Console に入るのはその範囲の日だけです。それより前の日は、Control Plane がそのときに記録したままです。バックフィルは、有効にしてから数日のうちに行ってください。
+結果が Cost Explorer に出るのは、次の日次の更新のあとです。バックフィルした日が Console に入るのは、その更新のあとで Control Plane がその日を読み直したときだけです。Control Plane が毎回読み直すのは、今日を含む直近の 7 日です（`AF_CLOUD_COST_WINDOW_DAYS`、[上限と既定値](../../ref/limits.ja.md)）。それまでにこの範囲から外れた日は、Control Plane が記録したままです。バックフィルは、キーが有効になったらすぐに行ってください。
 
 ## 関連
 

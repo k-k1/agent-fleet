@@ -98,7 +98,7 @@ describe("MyCloudCostView", () => {
       setter.call(from, "2026-08-01");
       from!.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(text()).toContain("AWS 側でバックフィルしても埋まりません");
+    expect(text()).toContain("AWS 側でバックフィルしても、あとから埋まりません");
   });
 
   it("puts the lag and the not-final note beside the numbers, not in a footnote", async () => {
@@ -325,7 +325,7 @@ describe("cost allocation tag state", () => {
     await mount(<MyCloudCostView />);
     const warn = host?.querySelector(".cc-notes .form-err");
     expect(warn?.textContent).toContain("af-tenant");
-    expect(warn?.textContent).toContain("振り分けられないままです");
+    expect(warn?.textContent).toContain("読み直されたときだけです");
   });
 
   it("shows the reason when automatic activation failed", async () => {
@@ -372,7 +372,7 @@ describe("cost allocation tag state", () => {
     });
     await mount(<MyCloudCostView />);
     expect(text()).not.toContain("自動で有効化できませんでした");
-    expect(text()).not.toContain("振り分けられないまま");
+    expect(text()).not.toContain("読み直されたときだけ");
     // The CP's raw English explanation is not put on screen either.
     expect(text()).not.toContain("payer");
     expect(host?.querySelector(".cc-notes .form-err")).toBeNull();
@@ -386,7 +386,7 @@ describe("cost allocation tag state", () => {
       meta: meta({ tags: { active: ["af-membership", "af-tenant"] } }),
     });
     await mount(<MyCloudCostView />);
-    expect(text()).not.toContain("振り分けられないまま");
+    expect(text()).not.toContain("読み直されたときだけ");
     expect(text()).not.toContain("そのままにしています");
   });
 });

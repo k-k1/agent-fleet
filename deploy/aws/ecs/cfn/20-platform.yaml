@@ -725,8 +725,9 @@ Resources:
               # Resource must be "*" - but what comes back is aggregated amounts, not
               # access to any resource or secret.
               #
-              # Account prerequisites, not expressible here: Cost Explorer enabled by the
-              # management account, member accounts allowed to use it, and no SCP deny.
+              # Account prerequisites, not expressible here: Cost Explorer launched by the
+              # management account, member accounts allowed to use it, and no SCP or
+              # permissions boundary that keeps ce: actions out.
               # Without them this policy is present and every call still fails - see
               # guide/operate/aws-ecs/install.md. The Billing console's "IAM user and role
               # access" switch governs console pages only, not this API.
