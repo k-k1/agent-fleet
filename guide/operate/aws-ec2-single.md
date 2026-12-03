@@ -110,7 +110,7 @@ docker compose up -d
 docker compose logs -f caddy cp
 ```
 
-- What each `.env` value means, and how to generate the secrets, is the same as in [Deploy with Docker Compose](compose/install.md#1-configure-and-start-from-source)
+- What each `.env` value means, and how to generate the secrets, is the same as in [Deploy with Docker Compose](compose/install.md#the-same-steps-by-hand)
 - Ports 80 and 443 are open, so Caddy obtains a real Let's Encrypt certificate for `<Fqdn>`
 - Register `https://<Fqdn>/oauth2/callback` in the IdP's client. That one URI serves every IdP you enable
 - Open `https://<Fqdn>` and sign in
