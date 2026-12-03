@@ -306,6 +306,12 @@ type Session struct {
 	Place         *Place `json:"place,omitempty"`
 	WorkingCopyID string `json:"workingCopyId,omitempty"`
 	Title         string `json:"title"` // user-supplied display title (optional, any kind)
+	// Terminal display facts are sampled live for shell and SSM sessions.
+	TermTitle      string `json:"termTitle,omitempty"`
+	CurrentCommand string `json:"currentCommand,omitempty"`
+	CurrentPath    string `json:"currentPath,omitempty"`
+	LastUsedAt     string `json:"lastUsedAt,omitempty"`
+	LastOutputAt   string `json:"lastOutputAt,omitempty"`
 	// SSM is the non-secret target of an SSM session (ADR 0142 decision 10, open question 4): the
 	// Console groups the Terminal view by machine from it, and a title is no key because it can be
 	// renamed. nil for every other kind. The Control Plane's sessionWire has to carry it too.

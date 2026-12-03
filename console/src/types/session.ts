@@ -79,6 +79,12 @@ export interface Session {
    *  other kind, and for a list the Control Plane served from its stopped-workspace mirror. The
    *  Terminal view groups SSM sessions by machine from it (ADR 0142 decision 10). */
   ssm?: SessionSSMTarget;
+  // Active-pane facts reported for live shell and SSM sessions.
+  termTitle?: string;
+  currentCommand?: string;
+  currentPath?: string;
+  lastUsedAt?: string; // RFC3339: tmux session activity
+  lastOutputAt?: string; // RFC3339: tmux window activity
   workingCopyId?: string;
   path?: string; // absolute working dir
   dir?: string; // working dir shown in the row tooltip

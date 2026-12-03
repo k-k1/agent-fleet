@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console reads. Generated - do not edit by hand.
 # Update: cd control-plane && go test -run TestWireShapeGolden -update-wire-golden ./...
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 728
+# count: 738
 adminSessionRow.alive bool
 adminSessionRow.dir string
 adminSessionRow.email string
@@ -36,6 +36,8 @@ agentCatalogWire.sessions[].color string,omitempty
 agentCatalogWire.sessions[].context raw,omitempty
 agentCatalogWire.sessions[].createdAt string
 agentCatalogWire.sessions[].currentBranch string,omitempty
+agentCatalogWire.sessions[].currentCommand string,omitempty
+agentCatalogWire.sessions[].currentPath string,omitempty
 agentCatalogWire.sessions[].dir string
 agentCatalogWire.sessions[].display string
 agentCatalogWire.sessions[].driver string,omitempty
@@ -55,10 +57,12 @@ agentCatalogWire.sessions[].kind string
 agentCatalogWire.sessions[].label string
 agentCatalogWire.sessions[].lastAnswerAt string,omitempty
 agentCatalogWire.sessions[].lastAnswerModel string,omitempty
+agentCatalogWire.sessions[].lastOutputAt string,omitempty
 agentCatalogWire.sessions[].lastSay string,omitempty
 agentCatalogWire.sessions[].lastTurnEndAt string,omitempty
 agentCatalogWire.sessions[].lastTurnEndReason string,omitempty
 agentCatalogWire.sessions[].lastTurnStartAt string,omitempty
+agentCatalogWire.sessions[].lastUsedAt string,omitempty
 agentCatalogWire.sessions[].launchRoute.binding string,omitempty
 agentCatalogWire.sessions[].launchRoute.route string,omitempty
 agentCatalogWire.sessions[].links raw,omitempty
@@ -121,6 +125,7 @@ agentCatalogWire.sessions[].stoppedAt string,omitempty
 agentCatalogWire.sessions[].stoppedLimit string,omitempty
 agentCatalogWire.sessions[].studio string,omitempty
 agentCatalogWire.sessions[].subdir string,omitempty
+agentCatalogWire.sessions[].termTitle string,omitempty
 agentCatalogWire.sessions[].title string,omitempty
 agentCatalogWire.sessions[].titleSetBy string,omitempty
 agentCatalogWire.sessions[].tokenSpends [number],omitempty
@@ -548,6 +553,8 @@ sessionWire.color string,omitempty
 sessionWire.context raw,omitempty
 sessionWire.createdAt string
 sessionWire.currentBranch string,omitempty
+sessionWire.currentCommand string,omitempty
+sessionWire.currentPath string,omitempty
 sessionWire.dir string
 sessionWire.display string
 sessionWire.driver string,omitempty
@@ -567,10 +574,12 @@ sessionWire.kind string
 sessionWire.label string
 sessionWire.lastAnswerAt string,omitempty
 sessionWire.lastAnswerModel string,omitempty
+sessionWire.lastOutputAt string,omitempty
 sessionWire.lastSay string,omitempty
 sessionWire.lastTurnEndAt string,omitempty
 sessionWire.lastTurnEndReason string,omitempty
 sessionWire.lastTurnStartAt string,omitempty
+sessionWire.lastUsedAt string,omitempty
 sessionWire.launchRoute.binding string,omitempty
 sessionWire.launchRoute.route string,omitempty
 sessionWire.links raw,omitempty
@@ -633,6 +642,7 @@ sessionWire.stoppedAt string,omitempty
 sessionWire.stoppedLimit string,omitempty
 sessionWire.studio string,omitempty
 sessionWire.subdir string,omitempty
+sessionWire.termTitle string,omitempty
 sessionWire.title string,omitempty
 sessionWire.titleSetBy string,omitempty
 sessionWire.tokenSpends [number],omitempty

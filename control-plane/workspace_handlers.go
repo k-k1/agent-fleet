@@ -894,6 +894,12 @@ type sessionWire struct {
 	// baked into label too) — only shell/ssm, which use no label, fall back to a wrong
 	// display name. The DB mirror (re-serving while stopped) has no column for it.
 	Title string `json:"title,omitempty"`
+	// Terminal display facts are live-only and have no DB mirror columns.
+	TermTitle      string `json:"termTitle,omitempty"`
+	CurrentCommand string `json:"currentCommand,omitempty"`
+	CurrentPath    string `json:"currentPath,omitempty"`
+	LastUsedAt     string `json:"lastUsedAt,omitempty"`
+	LastOutputAt   string `json:"lastOutputAt,omitempty"`
 	// TitleSetBy: who last set Title — "user" (the Console's rename dialog), "parent" (the
 	// session that spawned this one, rename_child_session) or absent for the title a create
 	// carried (ADR 0073 decision 4). Same relay caveat as its neighbours: absent here it is
