@@ -60,7 +60,9 @@ func placeTurnErrors(order []string, byID map[string]msp.Item) []string {
 	isErr := func(id string) bool { return byID[id].Kind == itemKindTurnError }
 	lastOf := map[string]string{} // turn id -> id of its last ordinary item
 	for _, id := range order {
-		if it := byID[id]; !isErr(id) && it.TurnID != nil {
+		// A turnEnd is not a place in the conversation: it may arrive behind the next turn's
+		// items, and anchoring an error to it would put the error in that turn.
+		if it := byID[id]; !isErr(id) && it.Kind != itemKindTurnEnd && it.TurnID != nil {
 			lastOf[*it.TurnID] = id
 		}
 	}

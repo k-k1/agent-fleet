@@ -428,6 +428,9 @@ func turnsFromItems(items []msp.Item) []transcript.Turn {
 			t := openAssistant(it)
 			t.Parts = append(t.Parts, turnErrorPart(it))
 
+		case itemKindTurnEnd:
+			// Bookkeeping for the answer reader (turnend.go); nothing to show.
+
 		default:
 			// `hookRun` and any kind a later muse adds: the schema's rule is that an unknown
 			// kind is rendered generically, never skipped — a dropped item is a hook that ran
@@ -768,7 +771,9 @@ func (s *store) ForkAt(newSID, cutTurnID string) error {
 	if cutTurnID != "" {
 		cut = -1
 		for i, it := range items {
-			if it.TurnID != nil && *it.TurnID == cutTurnID {
+			// A turnEnd can reach the store late, behind the next turn's items; it says
+			// where its turn ended, not where the conversation reaches.
+			if it.Kind != itemKindTurnEnd && it.TurnID != nil && *it.TurnID == cutTurnID {
 				cut = i
 			}
 		}
@@ -780,7 +785,25 @@ func (s *store) ForkAt(newSID, cutTurnID string) error {
 	if _, err := os.Stat(dst.Path()); err == nil {
 		return nil
 	}
+	// A late turnEnd of a kept turn sits beyond the cut and still belongs in the copy; one of a
+	// turn the cut drops does not.
+	kept := map[string]bool{}
 	for i := 0; i <= cut && i < len(items); i++ {
+		if it := items[i]; it.Kind != itemKindTurnEnd && it.TurnID != nil {
+			kept[*it.TurnID] = true
+		}
+	}
+	for i := 0; i < len(items); i++ {
+		it := items[i]
+		if cutTurnID != "" && it.Kind == itemKindTurnEnd {
+			// Whatever its position (a backfill can order one ahead of its turn's last item):
+			// kept with its turn, dropped with it.
+			if it.TurnID == nil || !kept[*it.TurnID] {
+				continue
+			}
+		} else if i > cut {
+			continue
+		}
 		m := meta[items[i].ItemID]
 		// One line per item, as in the source: Model is the mirror's badge model and FirstModel
 		// the first stamp (empty included) an answer's model reads. A second line would write a
@@ -800,7 +823,7 @@ func turnOrder(items []msp.Item) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, it := range items {
-		if it.TurnID == nil || *it.TurnID == "" || seen[*it.TurnID] {
+		if it.Kind == itemKindTurnEnd || it.TurnID == nil || *it.TurnID == "" || seen[*it.TurnID] {
 			continue
 		}
 		seen[*it.TurnID] = true

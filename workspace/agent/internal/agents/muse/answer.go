@@ -46,9 +46,18 @@ const answerCacheMax = 256
 // eviction cannot turn it back into "never spoke".
 //
 // A running session is "in flight" unless its status says idle: only then can a phase-less
-// message at the end of the store still turn out to be the sentence before a tool call.
+// message at the end of the store still turn out to be the sentence before a tool call. That
+// is the fallback; a turn whose terminal AF recorded (turnend.go) is judged by it instead.
+//
+// A purge that lands while a read of the same slot is in progress must not be undone by that
+// read: the Muse log survives the purge, so the validating stat still passes and the read would
+// register the purged sid again. The read is registered before anything else it does
+// (answerReads), a forget marks it, and a marked read answers its caller but publishes nothing.
 func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
-	st := openStore(slotSid(m))
+	sid := slotSid(m)
+	rd := beginAnswerRead(sid)
+	defer endAnswerRead(sid, rd)
+	st := openStore(sid)
 	inFlight := alive && status.LiveState(st.sid) != "idle"
 	for attempt := 0; attempt < 2; attempt++ {
 		fi, err := os.Stat(st.Path())
@@ -79,6 +88,10 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 			continue // moved under the read: do not publish this snapshot
 		}
 		answerCacheMu.Lock()
+		if rd.forgotten {
+			answerCacheMu.Unlock()
+			return ans, true // forgotten meanwhile: answer this call, remember nothing
+		}
 		if len(answerCache) >= answerCacheMax {
 			for k := range answerCache {
 				if k != st.sid {
@@ -150,6 +163,10 @@ func forgetAnswer(sid string) {
 	answerCacheMu.Lock()
 	delete(answerCache, sid)
 	delete(answerSpoke, sid)
+	if rd := answerReads[sid]; rd != nil {
+		rd.forgotten = true
+		delete(answerReads, sid) // a read that starts after this one is not affected by it
+	}
 	answerCacheMu.Unlock()
 }
 
@@ -169,13 +186,45 @@ var (
 	// answerSpoke marks the stores that were read with items in them. It outlives the cache's
 	// evictions (an entry is a few bytes) and goes with Remove.
 	answerSpoke = map[string]struct{}{}
+	// answerReads holds the reads in progress per sid, and only those: an entry goes with its
+	// last reader, so purged sessions leave nothing behind.
+	answerReads = map[string]*answerRead{}
 )
+
+// answerRead is the reads of one slot that are in progress together. forgotten is set by a
+// forget that landed meanwhile, which also unregisters the group: a read starting afterwards
+// begins a new one and may publish.
+type answerRead struct {
+	refs      int
+	forgotten bool
+}
+
+func beginAnswerRead(sid string) *answerRead {
+	answerCacheMu.Lock()
+	defer answerCacheMu.Unlock()
+	rd := answerReads[sid]
+	if rd == nil {
+		rd = &answerRead{}
+		answerReads[sid] = rd
+	}
+	rd.refs++
+	return rd
+}
+
+func endAnswerRead(sid string, rd *answerRead) {
+	answerCacheMu.Lock()
+	defer answerCacheMu.Unlock()
+	if rd.refs--; rd.refs == 0 && answerReads[sid] == rd {
+		delete(answerReads, sid)
+	}
+}
 
 // answerCandidate is one completed agentMessage that may be the turn's answer.
 type answerCandidate struct {
 	text, at, model string
-	final           bool // the host declared it the final answer
-	valid           bool // a phase-less message is dropped when the turn goes on or fails after it
+	final           bool   // the host declared it the final answer
+	valid           bool   // a phase-less message is dropped when the turn goes on or fails after it
+	turn            string // the host turn the message belongs to, "" when the item names none
 }
 
 // lastAnswerOf folds the ordered items into the newest completed answer.
@@ -186,9 +235,13 @@ type answerCandidate struct {
 //   - `finalAnswer` beats everything, and `commentary` is never an answer.
 //   - A message with no phase (older stores) is an answer only on completion evidence: nothing
 //     that does work (a tool call, a delegation, even a child's, which sits behind the
-//     sidechain filter) and no further message, steer, draft or error follows it, and either a
-//     later typed item closes the turn or no turn is in flight. Otherwise it may be the
-//     sentence before the next tool call.
+//     sidechain filter) and no further message, steer, draft or error follows it, and the
+//     evidence the turn ended with it. That evidence is the turn's own recorded terminal
+//     (turnEnd) when there is one: `completed` proves it, and `cancelled` or `failed` rules the
+//     message out, whatever the session's status says now. A turn with no terminal on record
+//     (a store from before they were written, a turn AF did not watch end) falls back to a later
+//     typed item closing the turn or no turn being in flight. Otherwise it may be the sentence
+//     before the next tool call.
 //   - Only `completed` messages count; a cancelled or failed draft, one the stream cut off, a
 //     blank one and a subagent's own never do — and such a draft after a phase-less message
 //     says the turn did not end with it.
@@ -198,9 +251,49 @@ type answerCandidate struct {
 func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) agents.Answer {
 	var best agents.Answer
 	var cands []answerCandidate
-	invalidate := func() {
+	ended := map[string]msp.ItemStatus{} // turn id -> how its recorded terminal ended it
+	started := map[string]int{}          // turn id -> position of its first item
+	for i, it := range items {
+		if it.TurnID == nil || *it.TurnID == "" {
+			continue
+		}
+		if it.Kind == itemKindTurnEnd {
+			ended[*it.TurnID] = it.Status
+		} else if _, ok := started[*it.TurnID]; !ok {
+			started[*it.TurnID] = i
+		}
+	}
+	// proven says the candidate's own turn has a recorded `completed` terminal.
+	proven := func(c *answerCandidate) bool { return c.turn != "" && ended[c.turn] == msp.ItemStatusCompleted }
+	// newer says c's turn began after pick's: an answer that reaches the store late (behind the
+	// next turn's items) does not make its turn the newer one.
+	newer := func(c, pick *answerCandidate) bool {
+		return c.turn != "" && pick.turn != "" && c.turn != pick.turn && started[c.turn] > started[pick.turn]
+	}
+	// bestTurn is the turn of the answer already settled by an earlier run of items. The same
+	// reasoning holds across runs: a late answer of an older turn, proven or not, is no newer
+	// than the answer the card already shows.
+	bestTurn := ""
+	older := func(c, pick *answerCandidate) bool {
+		ref := bestTurn
+		if pick != nil && pick.turn != "" {
+			ref = pick.turn
+		}
+		return c.turn != "" && ref != "" && c.turn != ref && started[c.turn] < started[ref]
+	}
+	// invalidate drops the candidates the item says did not end their turn. An item of another
+	// known turn says nothing about a candidate whose own turn is proven completed: the next
+	// turn's first tool call can reach the store before its user message does, and must not take
+	// back the answer the last turn gave. Without that proof the item ends the candidate as it
+	// always did, since nothing else says the turn was over.
+	invalidate := func(it msp.Item) {
+		turn := str(it.TurnID)
 		for i := range cands {
-			cands[i].valid = false
+			c := &cands[i]
+			if turn != "" && c.turn != "" && c.turn != turn && ended[c.turn] == msp.ItemStatusCompleted {
+				continue
+			}
+			c.valid = false
 		}
 	}
 	closeTurn := func(closed bool) {
@@ -210,12 +303,23 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			switch {
 			case c.final:
 				pick = c
-			case c.valid && (closed || !inFlight) && (pick == nil || !pick.final):
+			case !c.valid:
+			case proven(c) && older(c, pick):
+				// Reached the store behind a newer turn's answer: not the newer answer.
+			case pick != nil && pick.final && !(newer(c, pick) && proven(c)):
+				// A declared final answer stands against the rest of its own turn; a later
+				// turn proven completed is newer and replaces it.
+			case proven(c):
+				pick = c
+			case c.turn != "" && ended[c.turn] != "":
+				// The turn ended some other way: this was progress, not its answer.
+			case closed || !inFlight:
 				pick = c
 			}
 		}
 		if pick != nil {
 			best = agents.Answer{Say: agents.SayLine(pick.text), At: pick.at, Model: pick.model}
+			bestTurn = pick.turn
 		}
 		cands = cands[:0]
 	}
@@ -227,7 +331,7 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			// Only the parent's own delegation: a child's delegation to a grandchild is
 			// interleaved into the same stream and says nothing about the parent's turn.
 			if it.ParentSubagentID == nil || *it.ParentSubagentID == "" {
-				invalidate()
+				invalidate(it)
 			}
 			continue
 		}
@@ -237,7 +341,7 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 		switch it.Kind {
 		case msp.ItemKindUserMessage:
 			if it.Steered != nil && *it.Steered {
-				invalidate()
+				invalidate(it)
 				continue
 			}
 			closeTurn(true)
@@ -251,15 +355,15 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 			}
 			ok := it.Status == msp.ItemStatusCompleted && text != "" && !(it.CutOff != nil && *it.CutOff) && phase != msp.MessagePhaseCommentary
 			if !ok {
-				invalidate()
+				invalidate(it)
 				continue
 			}
 			cands = append(cands, answerCandidate{
 				text: text, at: trustedTime(str(it.RecordedAt)), model: meta[it.ItemID].first,
-				final: phase == msp.MessagePhaseFinalAnswer, valid: true,
+				final: phase == msp.MessagePhaseFinalAnswer, valid: true, turn: str(it.TurnID),
 			})
 		case msp.ItemKindToolCall, msp.ItemKindWebSearch, itemKindTurnError:
-			invalidate()
+			invalidate(it)
 		}
 	}
 	closeTurn(false)

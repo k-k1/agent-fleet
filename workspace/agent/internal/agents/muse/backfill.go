@@ -33,17 +33,25 @@ func historyItems(hist msp.SessionHistory) ([]msp.Item, bool) {
 // resume that served no items asks session/read, the protocol's point-in-time read of the same
 // fold. ok=false means neither answered: the caller then knows nothing about the history, which
 // is not the same as an empty one. Never fatal — the session is resumed either way.
-func (h *threadHandle) resumeHistory(cl *msp.Client, sid string, hist msp.SessionHistory) ([]msp.Item, bool) {
+//
+// whole says the history that answered carries everything: an anchored snapshot leaves out what
+// came before its compaction anchor, so only inline and snapshot can say nothing is missing.
+func (h *threadHandle) resumeHistory(cl *msp.Client, sid string, hist msp.SessionHistory) (items []msp.Item, whole, ok bool) {
 	if items, ok := historyItems(hist); ok {
-		return items, true
+		return items, wholeHistory(hist), true
 	}
 	exclude := false
 	var res msp.SessionReadResult
 	if err := cl.CallInto(msp.MethodSessionRead, msp.SessionReadParams{SessionID: sid, ExcludeItems: &exclude}, callTimeout, &res); err != nil {
 		log.Printf("muse: %s: session/read for the resume backfill: %v", h.name, err)
-		return nil, false
+		return nil, false, false
 	}
-	return historyItems(res.History)
+	items, ok = historyItems(res.History)
+	return items, ok && wholeHistory(res.History), ok
+}
+
+func wholeHistory(hist msp.SessionHistory) bool {
+	return hist.Mode == msp.HistoryModeInline || hist.Mode == msp.HistoryModeSnapshot
 }
 
 // backfillMirror appends every item of the host's history the mirror lacks: an item it never
@@ -56,7 +64,9 @@ func (h *threadHandle) resumeHistory(cl *msp.Client, sid string, hist msp.Sessio
 //
 // Failure is logged and dropped, the rule every mirror write follows: the host owns the
 // conversation, and a gap in AF's copy is no reason to refuse the session.
-func (h *threadHandle) backfillMirror(items []msp.Item) {
+//
+// It reports whether the mirror now holds everything the host listed.
+func (h *threadHandle) backfillMirror(items []msp.Item) bool {
 	n, err := openStore(h.slotSid).backfill(items)
 	if err != nil {
 		log.Printf("muse: %s: transcript backfill: %v", h.name, err)
@@ -64,6 +74,7 @@ func (h *threadHandle) backfillMirror(items []msp.Item) {
 	if n > 0 {
 		log.Printf("muse: %s: transcript backfill: %d item revision(s) the mirror lacked", h.name, n)
 	}
+	return err == nil
 }
 
 // backfill appends the items the store lacks (see backfillMirror) and returns how many. It

@@ -298,15 +298,17 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 			}, callTimeout, &res)
 		}
 		if err == nil {
-			items, ok := h.resumeHistory(cl, prev.ID, res.History)
+			items, full, ok := h.resumeHistory(cl, prev.ID, res.History)
 			h.mu.Lock()
 			h.sid, h.path = prev.ID, prev.Path
 			h.setModelLocked(res.Session.ModelID)
 			h.rebuildBgLocked(items)
 			h.restoreLimitLocked(res.LastTurn)
 			h.mu.Unlock()
-			if ok {
-				h.backfillMirror(items)
+			backfilled := ok && h.backfillMirror(items)
+			whole := backfilled && full
+			if err := openStore(h.slotSid).recordLastTurn(res.LastTurn, whole); err != nil {
+				log.Printf("muse: %s: transcript turn end: %v", h.name, err)
 			}
 			return nil
 		}
@@ -823,6 +825,12 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 	// (the host writes no item for it, so nothing could restore it).
 	if p.Error != nil && p.Terminal != msp.TurnTerminalCancelled {
 		h.onItem(turnErrorItem(p))
+	}
+	// The per-turn proof the answer reader needs (turnend.go), recorded for every terminal and
+	// before the stale-completion guard: it describes the turn that ended, not the one that
+	// replaced it.
+	if p.TurnID != "" {
+		h.onItem(turnEndItem(p.TurnID, p.Terminal))
 	}
 	h.mu.Lock()
 	newest := p.TurnID == "" || h.lastTurn == "" || p.TurnID == h.lastTurn || p.TurnID == h.starting
