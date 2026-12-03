@@ -316,6 +316,8 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 			whole := backfilled && full
 			if whole {
 				h.settleLostTurns()
+				// A turn whose items are still missing is not proven by the host's lastTurn either.
+				whole = !h.completionWithheld(res.LastTurn)
 			}
 			if err := openStore(h.slotSid).recordLastTurn(res.LastTurn, whole); err != nil {
 				log.Printf("muse: %s: transcript turn end: %v", h.name, err)

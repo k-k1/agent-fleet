@@ -88,10 +88,37 @@ func (h *threadHandle) noteLostItem(turn string, it msp.Item) {
 }
 
 func (h *threadHandle) noteLostItemLocked(turn string, it msp.Item) {
+	// AF's own terminal record is not a message of the conversation: when its write fails the
+	// host's replay of the completion must be able to write it again.
+	if !answerRelevant(it.Kind) {
+		return
+	}
 	if h.lostTurns == nil {
 		h.lostTurns = map[string][]itemRef{}
 	}
 	h.lostTurns[turn] = append(h.lostTurns[turn], itemRef{id: it.ItemID, rev: it.Revision})
+}
+
+// answerRelevant is whether losing an item of this kind can change which message the answer
+// reader takes (answer.go's fold reads exactly these). A feed or notice outside every turn
+// cannot, and holding the next turn's proof for it would only drop a good answer.
+func answerRelevant(k msp.ItemKind) bool {
+	switch k {
+	case msp.ItemKindUserMessage, msp.ItemKindUserShell, msp.ItemKindAgentMessage, msp.ItemKindToolCall,
+		msp.ItemKindWebSearch, msp.ItemKindSubagent, msp.ItemKindWorkflow, msp.ItemKindReminderChild, itemKindTurnError:
+		return true
+	}
+	return false
+}
+
+// completionWithheld says the turn's `completed` terminal is still withheld.
+func (h *threadHandle) completionWithheld(lt *msp.LastTurn) bool {
+	if lt == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Contains(h.withheld, lt.TurnID)
 }
 
 // withholdCompletionLocked reports whether the record is the `completed` terminal of a turn

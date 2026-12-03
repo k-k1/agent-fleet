@@ -277,7 +277,8 @@ func TestHeldCompletionSeesALossAtRelease(t *testing.T) {
 	newTestHandle(t, h)
 	registerHandle(t, h.name, h)
 	h.holdItems()
-	h.onItem(inTurn(agentMsg("late", "the real answer", "", ""), "t1"))
+	// The item names no turn: it belongs to the one running when it is received.
+	h.onItem(agentMsg("late", "the real answer", "", ""))
 	h.finishTurn(msp.TurnCompletedParams{TurnID: "t1", Terminal: msp.TurnTerminalCompleted})
 	// Only the message's own write fails; the terminal's would succeed.
 	appendFault = func(r record) error {
@@ -360,5 +361,80 @@ func TestUnknownFlightIsUndecidedOnlyWhenTheStatesDisagree(t *testing.T) {
 	}
 	if got, undecided := lastAnswerWith(same, nil, flightUnknown); undecided || got.Say != "same text" {
 		t.Errorf("equal answers: %q undecided=%v, want decided", got.Say, undecided)
+	}
+}
+
+// The record of a completion is AF's own: when only its write fails, the host's replay of the
+// completion writes it again, and a loss outside every turn that no answer depends on does not
+// hold the next turn's proof.
+func TestTerminalWriteFailureAndIrrelevantLossDoNotWithholdTheProof(t *testing.T) {
+	t.Run("the terminal's own write fails once", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		h := &threadHandle{running: true, turnID: "t1"}
+		newTestHandle(t, h)
+		registerHandle(t, h.name, h)
+		h.onItem(inTurn(agentMsg("a1", "answer", "", ""), "t1"))
+		fail := true
+		appendFault = func(r record) error {
+			if fail && r.Item.Kind == itemKindTurnEnd {
+				fail = false
+				return errors.New("injected")
+			}
+			return nil
+		}
+		t.Cleanup(func() { appendFault = func(record) error { return nil } })
+		h.finishTurn(msp.TurnCompletedParams{TurnID: "t1", Terminal: msp.TurnTerminalCompleted})
+		if _, ok := turnEndOf(t, h.slotSid, "t1"); ok {
+			t.Fatal("setup: the first write was meant to fail")
+		}
+		h.finishTurn(msp.TurnCompletedParams{TurnID: "t1", Terminal: msp.TurnTerminalCompleted}) // replay
+		if got, ok := turnEndOf(t, h.slotSid, "t1"); !ok || got != msp.ItemStatusCompleted {
+			t.Errorf("after the replay: turnEnd:t1 = %q (recorded %v), want completed", got, ok)
+		}
+	})
+	t.Run("a lost monitor feed outside any turn", func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		h := &threadHandle{}
+		newTestHandle(t, h)
+		registerHandle(t, h.name, h)
+		appendFault = func(r record) error {
+			if r.Item.Kind == msp.ItemKindMonitorFeed {
+				return errors.New("injected")
+			}
+			return nil
+		}
+		t.Cleanup(func() { appendFault = func(record) error { return nil } })
+		h.onItem(item(msp.ItemKindMonitorFeed, "feed", 1))
+		h.mu.Lock()
+		h.running, h.turnID = true, "t2"
+		h.mu.Unlock()
+		h.finishTurn(msp.TurnCompletedParams{TurnID: "t2", Terminal: msp.TurnTerminalCompleted})
+		if got, ok := turnEndOf(t, h.slotSid, "t2"); !ok || got != msp.ItemStatusCompleted {
+			t.Errorf("turnEnd:t2 = %q (recorded %v), want completed", got, ok)
+		}
+	})
+}
+
+// A resume whose lastTurn is a turn with items still missing must not record its completion
+// through recordLastTurn: the whole backfill's success is not proof they came back.
+func TestResumeLastTurnDoesNotProveATurnWithMissingItems(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := &threadHandle{slotSid: "00000000-0000-5000-8000-0000000000f1"}
+	host := newTestHandle(t, h)
+	registerHandle(t, h.name, h)
+	h.lostTurns = map[string][]itemRef{"t-9": {{id: "ghost", rev: 1}}}
+	h.withheld = []string{"t-9"}
+	writeSession(h.slotSid, museSession{ID: "01a0c1d6-0000-7000-8000-0000000000f2", Path: "/tmp/old.jsonl"})
+	sess := map[string]any{"sessionId": "01a0c1d6-0000-7000-8000-0000000000f2", "path": "/tmp/s.jsonl", "status": "idle", "createdAt": "", "updatedAt": "", "turnCount": 1}
+	host.Handle(msp.MethodSessionResume, func(msptest.Message) (any, *msp.Error) {
+		return map[string]any{"session": sess, "history": map[string]any{"mode": "inline", "items": []any{}},
+			"pendingRequests": []any{}, "viewCursor": "c1",
+			"lastTurn": map[string]any{"turnId": "t-9", "terminal": "completed"}}, nil
+	})
+	if err := h.openSession(h.cl, agents.ThreadSettings{Model: "muse-spark-1.3"}); err != nil {
+		t.Fatalf("openSession: %v", err)
+	}
+	if got, ok := turnEndOf(t, h.slotSid, "t-9"); ok {
+		t.Errorf("turnEnd:t-9 = %q recorded while its lost item is not back", got)
 	}
 }
