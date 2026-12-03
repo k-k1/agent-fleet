@@ -348,7 +348,7 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RecordMCPAdoption(ctx, wmem.ID, tn.ID, []store.MCPAdoption{{ServerID: "gmail", Revision: 1}}); err != nil {
+	if err := st.RecordMCPAdoption(ctx, wmem.ID, tn.ID, "r", []store.MCPAdoption{{ServerID: "gmail", Revision: 1}}); err != nil {
 		t.Fatal(err)
 	}
 	day := time.Now().UTC().AddDate(0, 0, -1).Format(usageDayFmt)

@@ -284,7 +284,10 @@ bucket prices, and only successful ones bill.
   limit, as the distribution cache already does. Each definition carries a revision; the Agent
   reports the revision it has actually adopted for each definition (not the time of its last poll,
   which advances even when a definition was dropped), and the admin view compares it with the CP's
-  current one, so a limit that has not landed is visible.
+  current one, so a limit that has not landed is visible. The CP keeps what the Agent's current
+  run reported: a report of another run replaces the earlier run's revisions and drops the
+  definitions it does not name, so a workspace rolled back to an Agent that reports none reads as
+  not having adopted the limit (#5738).
 - User-registered definitions get no limit: the tenant did not distribute them. Who Google bills for
   them depends on whose OAuth client they use, which can be the tenant's.
 
