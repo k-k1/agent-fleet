@@ -548,6 +548,7 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   // figure could only be an estimate — which ADR 0048 決定 2 refused. The heatmap
   // explains a day's bill by showing what the workspace was doing; it never prices it.
   "set.tab_uptime": "Running time",
+  "set.tab_mcp_calls": "MCP call counts",
 
   // --- keyboard system (features/keys · docs/log/29). Command/group names drive both the
   // display and the command palette's bilingual match. {n} is the pane ordinal. ---

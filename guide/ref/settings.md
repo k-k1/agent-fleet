@@ -29,7 +29,7 @@ Open it with **⚙ Settings** in the account menu of the top bar. The left rail 
 | Personal | Display, Account, Keyboard, Read aloud, Notifications, Limit board, Sessions, Assistant, AI assistance, Image generation, Agent instructions, Skills, Agent memory, Memory snapshots |
 | Connections | Model credentials, Agents, Git hosting, Ops & monitoring, Issue tracker, Chat, MCP servers (used by sessions), AWS profiles/SSM, Google Cloud |
 | Outside access | MCP tokens & apps |
-| Workspace | Agent usage, Subscription usage, Cloud cost, Running time, Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
+| Workspace | Agent usage, Subscription usage, Cloud cost, Running time, MCP call counts, Machine, Toolchains, Databases, Preview subdomains, Internal repos, Export / import, Danger zone |
 
 - It remembers the tab you opened last and reopens there.
 - On a phone it opens as a list, then the tab. Back returns to the list; back again closes it.
@@ -66,6 +66,7 @@ Open it with **⚙ Settings** in the account menu of the top bar. The left rail 
 | Subscription usage | how much of each subscription window you had left over time, per agent | [See how your own limits moved over time](../user/team/usage-limits.md#see-how-your-own-limits-moved-over-time) |
 | Cloud cost | your share of the deployment's cloud spend | [See running time and cloud cost](../user/workspace/cost.md#see-the-cloud-cost) |
 | Running time | when your workspace was running (a 24-hour x date heatmap) | [See running time and cloud cost](../user/workspace/cost.md#see-the-running-time) |
+| MCP call counts | how many tool calls your workspace sent to the MCP servers your tenant distributes, by day (counts, not money) | [Add an MCP server to your sessions](../user/integrations/mcp-servers.md#see-your-mcp-call-counts) |
 | Machine | the instance your workspace runs on (kind, architecture, vCPU, memory, disk), its usage, and memory pressure (measured only) | [See your machine and its usage](../user/workspace/machine.md) |
 | Toolchains | JDK and other per-workspace toolchains; agent CLI updates; start at sign-in (only where your tenant has it on); automatic image refresh | [Choose your toolchains](../user/workspace/toolchains.md), [Start your workspace when you sign in](../user/workspace/toolchains.md#start-your-workspace-when-you-sign-in), [Restart onto a new image automatically](../user/workspace/toolchains.md#restart-onto-a-new-image-automatically) |
 | Databases | this workspace's PostgreSQL / MySQL for database-backed tests (install, start, stop, create, reset) | [Run database-backed tests](../user/workspace/databases.md#manage-them-from-the-console) |
@@ -143,6 +144,7 @@ Getting this wrong is what makes a setting look like it "didn't work".
 | Allowed networks | where members may connect from; the same screen carries the **MCP OAuth** panel, which decides whether outside apps may connect to the tenant through OAuth ([Distribute an MCP server to everyone](../admin/mcp-distribute.md#stop-outside-apps-from-connecting-with-oauth)) |
 | Integration OAuth apps | your tenant's own OAuth apps for GitHub / Bitbucket |
 | MCP distribution | integration servers handed to every member |
+| MCP call counts | tool calls each member sent to the distributed servers, by day and server, with closure and coverage ([Read the MCP call counts](../admin/mcp-distribute.md#read-the-mcp-call-counts)) |
 | Branch naming rules | the tenant's default for naming new branches and choosing their base, per repository pattern (a JSON list); members' workspaces pick it up within five minutes. Advice only: a name that does not follow it gets a warning, never a refusal |
 | Watch sources | whether members may mark their own MCP servers as watch sources. Block (default) refuses the setting and stops every source in the tenant ([Allow MCP servers as watch sources](../admin/watch-sources.md)) |
 | Memo auto-run | whether members may give a memo category auto-run settings. Block (default) refuses new settings; settings that already exist stay and can still be read and removed. Turn it on only after every Control Plane of the deployment runs the version that has this tab, and the Console is updated. Workspaces need the updated Agent, so members restart them before runs start by themselves ([Allow memo auto-run](../admin/defaults/memo-auto-run.md)) |

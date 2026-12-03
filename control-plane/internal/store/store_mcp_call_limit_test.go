@@ -146,7 +146,7 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 			}
 			fold([]MCPCallDay{{Day: "2027-01-10"}}, []MCPCallCount{{Day: "2027-01-10", ServerID: "a", Sent: 2}, {Day: "2027-01-10", ServerID: "gone", Sent: 3}})
 			fold([]MCPCallDay{{Day: "2027-01-10", Exact: []string{"a"}}}, []MCPCallCount{{Day: "2027-01-10", ServerID: "a", Sent: 2}})
-			days, counts, err := st.ListMCPCalls(ctx, tn.ID, "2027-01-10", "2027-01-10")
+			days, counts, err := st.ListMCPCalls(ctx, tn.ID, mem.ID, "2027-01-10", "2027-01-10")
 			if err != nil || len(days) != 1 || days[0].Partial || len(counts) != 2 || counts[0].Partial || !counts[1].Partial || counts[1].Sent != 3 {
 				t.Fatalf("days %+v counts %+v %v", days, counts, err)
 			}

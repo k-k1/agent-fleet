@@ -829,6 +829,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "tenant.tab_usage": "Running time",
   "tenant.tab_audit": "Audit",
   "tenant.tab_mcp": "MCP distribution",
+  "tenant.tab_mcp_calls": "MCP call counts",
   "tenant.tab_branch_rules": "Branch naming rules",
   "tenant.branch_rules_title": "Branch naming rules",
   "tenant.branch_rules_count": "{n} rule(s)",

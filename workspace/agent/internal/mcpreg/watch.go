@@ -54,7 +54,7 @@ func WatchDefs() ([]ServerDef, error) {
 		}
 		if d.Auth == AuthOAuth {
 			var ok bool
-			if d, ok = relayDef(d); !ok {
+			if d, ok = relayDefFor(d, callerWatch); !ok {
 				continue
 			}
 		}

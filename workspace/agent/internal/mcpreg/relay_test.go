@@ -767,7 +767,7 @@ func TestForSessionWritesAnOAuthServerOnlyWhileAGrantIsLive(t *testing.T) {
 			t.Errorf("%s: a static-header server was touched: %+v", kind, p)
 		}
 	}
-	if m, _ := ForAssistant(""); m[relayTestID].URL != e.base+relayPath() || m["mcp-static"].URL != "https://mcp.example.com/mcp" {
+	if m, _ := ForAssistant(""); m[relayTestID].URL != e.base+relayPath()+"?via=assistant" || m["mcp-static"].URL != "https://mcp.example.com/mcp" {
 		t.Errorf("assistant chat: %+v", m)
 	}
 

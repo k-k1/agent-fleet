@@ -215,7 +215,11 @@ var relayBeforePublish func()
 // relayDef is how an OAuth definition is spelled in a CLI's config: the relay URL and the key
 // header, nothing of the real server. ok is false when the definition may not be written now:
 // no listener, a server id that is not path-safe, or no live grant.
-func relayDef(d ServerDef) (ServerDef, bool) {
+func relayDef(d ServerDef) (ServerDef, bool) { return relayDefFor(d, "") }
+
+// relayDefFor is relayDef for one of the Agent's own consumers (callerAssistant, callerWatch),
+// named in the URL so the detail log can attribute its calls; "" names none (a session).
+func relayDefFor(d ServerDef, via string) (ServerDef, bool) {
 	if d.Auth != AuthOAuth || !relayIDRe.MatchString(d.ID) {
 		return ServerDef{}, false
 	}
@@ -238,6 +242,9 @@ func relayDef(d ServerDef) (ServerDef, bool) {
 		return ServerDef{}, false
 	}
 	d.URL = base + d.ID
+	if via != "" {
+		d.URL += "?" + RelayViaParam + "=" + via
+	}
 	d.Headers = map[string]string{RelayKeyHeader: key}
 	d.Auth = ""
 	return d, true
@@ -329,11 +336,13 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 	// counted only once it is certain to be forwarded: what the checks below refuse never is.
 	var post postClass
 	var mc *meterCall
+	// The detail row is made on every way out once the call is over (meter_log.go).
+	defer func() { mc.finish() }()
 	if r.Method == http.MethodPost {
 		switch post = classifyPOST(r.Header, body); {
 		case post.toolCall():
 			id, _ := watchedCallID(body)
-			mc = newMeterCall(meter, def, post.tool, true, id, r.Header, body)
+			mc = newMeterCall(meter, def, post.tool, true, id, r.Header, body).from(r, body, false)
 		case post.kind == postUnclassifiable:
 			mc = newMeterCall(meter, def, "", false, nil, r.Header, body)
 		}
@@ -354,7 +363,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 			// What is sent is the rewritten body, and it alone decides: a tool call, or an
 			// unclassifiable POST that is never counted as one (ADR 0149 decision 1).
 			sent := classifyPOST(r.Header, call.body)
-			mc = newMeterCall(meter, def, call.tool, sent.toolCall(), call.id, r.Header, call.body)
+			mc = newMeterCall(meter, def, call.tool, sent.toolCall(), call.id, r.Header, call.body).from(r, call.body, true)
 			serveElicitingCall(w, r, def, target, call, mc)
 			return
 		}
@@ -371,6 +380,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 	var gen string
 	resp, p := relayExchange(r.Context(), up, id, target, body, &gen, mc)
 	if p != nil {
+		mc.end(problemOutcome(mc, p))
 		p.write(w)
 		return
 	}
@@ -378,7 +388,16 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 	if r.Method == http.MethodPost {
 		callID, _ = watchedCallID(body)
 	}
-	relayFinish(w, r, id, resp, callID, callKey(body), gen, target.String(), guard)
+	relayFinish(w, r, id, resp, callID, callKey(body), gen, target.String(), guard, mc)
+}
+
+// problemOutcome is how a counted call that ended on a relay problem is logged: unknown when the
+// CLI left or the deadline cut the write, so whether the server ran it cannot be told.
+func problemOutcome(mc *meterCall, p *relayProblem) string {
+	if p.status == 0 || mc.deadlineHit() {
+		return outcomeUnknown
+	}
+	return outcomeUpstreamError
 }
 
 // relayProblem is a request the relay could not complete: the status and text the CLI is told.
@@ -438,6 +457,7 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 	if p != nil {
 		return nil, p
 	}
+	mc.attribute()
 	resp, err := relayForward(fctx, r, target, body, token)
 	if metered != nil {
 		metered(resp, err)
@@ -481,9 +501,12 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 //
 // callID, when set, is the id of the JSON-RPC request this answers: a 2xx that is not a 200 carries
 // no response for it, and a stream must end with one (relay_watch.go).
-func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage, key, gen, resource string, guardElicit bool) {
+//
+// mc, when it is a tool call, is told how the call ended, for the detail log.
+func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.Response, callID json.RawMessage, key, gen, resource string, guardElicit bool, mc *meterCall) {
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		mc.end(outcomeUpstreamError)
 		relayFail(w, http.StatusBadGateway, relayRedirectMsg)
 		return
 	}
@@ -498,6 +521,7 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 		// body-based judgement.
 		watched := google && mt == "text/event-stream" && key != "" && len(callID) > 0 && !contentEncoded(resp.Header)
 		if p := refusalOf(id, resp, key, gen, resource, watched); p != nil {
+			mc.end(outcomeUpstreamError)
 			p.write(w)
 			return
 		}
@@ -509,12 +533,14 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 	var watch *respWatch
 	if len(callID) > 0 {
 		if resp.StatusCode/100 == 2 && resp.StatusCode != http.StatusOK {
+			mc.end(outcomeUpstreamError)
 			relayFail(w, http.StatusBadGateway, "the MCP server answered HTTP "+strconv.Itoa(resp.StatusCode)+" to a request, which carries no response")
 			return
 		}
 		// A server that compresses a stream it was asked not to compress cannot be guarded: an error
 		// now, before any header, rather than a confirmation request that reaches the CLI unread.
 		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); guardElicit && resp.StatusCode == http.StatusOK && mt == "text/event-stream" && contentEncoded(resp.Header) {
+			mc.end(outcomeUnknown)
 			relayFail(w, http.StatusBadGateway, "the MCP server compressed an answer the relay has to read for confirmation requests")
 			return
 		}
@@ -557,7 +583,25 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 			}
 		}
 	}
+	// A tool call's answer is read for its outcome even when nothing else reads it. Added after
+	// the watches above are set up, so it never resolves or records a refusal.
+	if watch == nil && mc.isToolCall() && len(callID) > 0 && !contentEncoded(resp.Header) {
+		mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		watch = newObserveWatch(callID, mt == "text/event-stream")
+	}
 	relayCopyResponse(w, r, resp, watch)
+	switch {
+	case resp.StatusCode != http.StatusOK:
+		// An HTTP error is the server's failure whatever its body holds, except a JSON-RPC error
+		// for the call, which says more and is kept.
+		if watch != nil && watch.outcome == outcomeRPCError {
+			mc.end(outcomeRPCError)
+		} else {
+			mc.end(outcomeUpstreamError)
+		}
+	case watch != nil && watch.outcome != "":
+		mc.end(watch.outcome)
+	}
 }
 
 // relayHasRefusalFor reports whether server id shows a refusal of the request key.

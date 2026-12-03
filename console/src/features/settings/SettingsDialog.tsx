@@ -68,6 +68,7 @@ import { UsageView } from "../usage/UsageView.tsx";
 // measured and the other is billed (ADR 0048 decision 5).
 import { MyCloudCostView, useCostProfile } from "../cost/CloudCostView.tsx";
 import { MyUptimeView } from "../usage/UptimeHeatmap.tsx";
+import { MyMcpCallsView } from "../usage/McpCallsView.tsx";
 
 // Rail groups. Each item = [section key, i18n label key]. Order here IS the rail order.
 // Exported for settingsRail.dom.test.tsx: which group a section sits in is a decision, not an
@@ -152,6 +153,9 @@ export const GROUPS: { key: string; label: string; items: [string, string][] }[]
       // Uptime (docs/log/83). Usage = tokens, cloud cost = money, this = occupancy; all three
       // are offered because which one a person wants to see differs.
       ["uptime", "set.tab_uptime"],
+      // MCP tool calls (ADR 0149 decision 5): the tenant-distributed servers' counts the CP
+      // collected. Counts, beside the three views above, never money.
+      ["mcpcalls", "set.tab_mcp_calls"],
       // What the workspace runs on, above the toolchains it runs: the architecture here
       // is what decides which of those are even installable.
       ["machine", "set.tab_machine"],
@@ -307,6 +311,7 @@ export function SettingsDialog() {
             {/* Unlike cost, this needs no capability check: occupancy is recorded on every
                 runtime, so even a deployment with no AWS bill knows when it was running. */}
             {section === "uptime" && <MyUptimeView />}
+            {section === "mcpcalls" && <MyMcpCallsView />}
             {section === "memory" && <MemoryTab />}
             {section === "memorysnapshots" && <MemorySnapshotsTab />}
             {section === "machine" && <MachineTab />}
