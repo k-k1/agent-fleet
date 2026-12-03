@@ -49,23 +49,27 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
   // browsers deliver `contextmenu` on the lift) and no longer: an older tap must not judge a press
   // whose own handlers were not attached yet.
   const startRev = useRef<number | null>(null);
-  const pressed = useRef<{ rev: number; at: number; endedAt: number | null } | null>(null);
-  const pressBegan = () => { pressed.current = { rev: getFoldScopeRev(), at: Date.now(), endedAt: null }; };
   // The pointer and touch identifiers of the latest press whose start was seen: an end that carries
   // another one belongs to a press this heading did not see begin.
   const ids = useRef<{ pointer?: number; touch?: number }>({});
+  // `pointerId` is the press's own; `foreign` marks a record that an end of another press stamped.
+  const pressed = useRef<{ rev: number; at: number; endedAt: number | null; pointerId?: number; foreign: boolean } | null>(null);
+  const pressBegan = () => { pressed.current = { rev: getFoldScopeRev(), at: Date.now(), endedAt: null, pointerId: ids.current.pointer, foreign: false }; };
   /** `mine`: whether the end is the recorded press's own (undefined when an id is missing). */
   const pressEnded = (mine?: boolean) => {
     const p = pressed.current;
     if (!p || p.endedAt !== null) return;
-    const old = Date.now() - p.at >= PRESS_MAX_MS;
-    // The record's own end stamps it. Another press's end must not: stamping an old record would
-    // revive it for the grace window, so that press's `contextmenu` would be judged by the older
-    // scope's revision. An old record is dropped by any end that is not its own proven end; a fresh
-    // one is left alone, since its finger may still be down (a second finger lifting first).
     // Without ids to compare, a record older than PRESS_MAX_MS is taken as no longer anyone's.
-    if (mine === true || (mine === undefined && !old)) p.endedAt = Date.now();
-    else if (old) pressed.current = null;
+    if (mine === undefined && Date.now() - p.at >= PRESS_MAX_MS) {
+      pressed.current = null;
+      return;
+    }
+    // Whose end it was cannot be told from a lone `pointerup`: the recorded finger may still be down
+    // (another one lifting first) or the record may be an old press's that never reported its end.
+    // Both stamp the record, as for any end; one that is not the record's own is marked, and the
+    // `contextmenu` that follows says whose it is by its pointer id.
+    p.endedAt = Date.now();
+    p.foreign = mine === false;
   };
   const sameId = (seen: number | undefined, now: number | undefined) => (seen === undefined || now === undefined ? undefined : seen === now);
   const openArchive = useArchiveStoppedTarget((s) => s.open);
@@ -144,7 +148,10 @@ export function useActiveHeadingMenu(enabled: (g: ActiveGroup) => boolean, label
         // A touch-derived one belongs to the press that began it; a mouse right click, and a
         // touch one with no press seen, belong to now.
         const p = pressed.current;
-        const live = p !== null && (p.endedAt === null ? Date.now() - p.at < PRESS_MAX_MS : Date.now() - p.endedAt < PRESS_GRACE_MS);
+        const cid = (e.nativeEvent as PointerEvent).pointerId;
+        // Another press's end stamped this record: a `contextmenu` of a different pointer is not its.
+        const theirs = p !== null && p.foreign && cid !== undefined && p.pointerId !== undefined && cid !== p.pointerId;
+        const live = p !== null && !theirs && (p.endedAt === null ? Date.now() - p.at < PRESS_MAX_MS : Date.now() - p.endedAt < PRESS_GRACE_MS);
         if ((e.nativeEvent as PointerEvent).pointerType === "touch" && live && p.rev !== getFoldScopeRev()) return;
         open(g, e.clientX, e.clientY, e.currentTarget.querySelector<HTMLElement>(".act-gfold"));
       },

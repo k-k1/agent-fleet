@@ -452,11 +452,8 @@ describe("ArchiveStoppedDialog", () => {
     try {
       const names = Array.from({ length: 101 }, (_, i) => "n" + String(i + 1).padStart(3, "0"));
       const list = () => names.map((n) => inWt(n, "a"));
-      raw.mockImplementationOnce(async (_u: string, init?: RequestInit) => {
-        const first = (JSON.parse(String(init?.body)) as { names: string[] }).names;
-        await new Promise((r) => setTimeout(r, 50));
-        return body(first);
-      }).mockReturnValueOnce(new Promise(() => {}));
+      let answer1: (v: unknown) => void = () => {};
+      raw.mockReturnValueOnce(new Promise((r) => { answer1 = r; })).mockReturnValueOnce(new Promise(() => {}));
       await render(list());
       await openDialog();
       await click(box("app@a"));
@@ -466,6 +463,7 @@ describe("ArchiveStoppedDialog", () => {
       const doubtful = sent()[0][0];
       await act(async () => { useSessionsStore.setState({ sessions: [LIVE, ...list().filter((x) => x.name !== doubtful)] }); });
       await act(async () => { useSessionsStore.setState({ sessions: [LIVE, ...list()] }); });
+      await act(async () => { answer1(body(sent()[0])); });
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
       // Batch 1 is answered, batch 2's POST never is: only the 101st name is left on screen.
       expect(sent().length).toBe(2);
@@ -742,6 +740,7 @@ describe("heading menu focus", () => {
         fold.dispatchEvent(up);
         const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
         Object.defineProperty(ev, "pointerType", { value: "touch" });
+        Object.defineProperty(ev, "pointerId", { value: 2 });
         fold.dispatchEvent(ev);
       });
       expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
@@ -768,9 +767,48 @@ describe("heading menu focus", () => {
       fold.dispatchEvent(touch("pointerup", 2));
       const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
       Object.defineProperty(ev, "pointerType", { value: "touch" });
+      Object.defineProperty(ev, "pointerId", { value: 1 });
       fold.dispatchEvent(ev);
     });
     expect(document.body.querySelector(".act-gmenu")).toBeNull();
+  });
+
+  it("keeps the guard of a finger held for over 3 s when another finger lifts first, and opens for the other finger's own contextmenu", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await render([inWt("s1", "a")]);
+      const fold = host.querySelector<HTMLElement>(".act-gfold")!;
+      const touch = (type: string, id: number) => {
+        const e = new Event(type, { bubbles: true });
+        Object.defineProperty(e, "pointerType", { value: "touch" });
+        Object.defineProperty(e, "pointerId", { value: id });
+        return e;
+      };
+      const menu = (id: number) => {
+        const ev = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 });
+        Object.defineProperty(ev, "pointerType", { value: "touch" });
+        Object.defineProperty(ev, "pointerId", { value: id });
+        return ev;
+      };
+      await act(async () => { fold.dispatchEvent(touch("pointerdown", 1)); });
+      await act(async () => { setFoldScope({ user: "u", tenant: "t2" }); });
+      await act(async () => { setFoldScope({ user: "u", tenant: "t1" }); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(3500); });
+      await act(async () => {
+        fold.dispatchEvent(touch("pointerup", 2));
+        fold.dispatchEvent(touch("pointerup", 1));
+        fold.dispatchEvent(menu(1));
+      });
+      expect(document.body.querySelector(".act-gmenu")).toBeNull();
+      // The second finger's own contextmenu is not that press's: it opens.
+      await act(async () => {
+        fold.dispatchEvent(touch("pointerup", 2));
+        fold.dispatchEvent(menu(2));
+      });
+      expect(document.body.querySelector(".act-gmenu")).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not open from the contextmenu on the lift of a press held for over 3 s across a scope switch", async () => {
