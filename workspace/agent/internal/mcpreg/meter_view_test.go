@@ -476,6 +476,12 @@ func TestHandleMeterViewIsBusyWhileEverySlotReads(t *testing.T) {
 // and then fail; later closes are untouched. written is closed once the line is in the file.
 func holdLogFileClose(t *testing.T) (written, release chan struct{}) {
 	t.Helper()
+	return holdLogFileCloseThen(t, errors.New("write-back failed"))
+}
+
+// holdLogFileCloseThen is holdLogFileClose whose held close answers fail (nil: it succeeds).
+func holdLogFileCloseThen(t *testing.T, fail error) (written, release chan struct{}) {
+	t.Helper()
 	written, release = make(chan struct{}), make(chan struct{})
 	old := logFileClose
 	var once bool
@@ -486,8 +492,11 @@ func holdLogFileClose(t *testing.T) (written, release chan struct{}) {
 		once = true
 		close(written)
 		<-release
+		if fail == nil {
+			return old(f)
+		}
 		f.Close()
-		return errors.New("write-back failed")
+		return fail
 	}
 	t.Cleanup(func() { logFileClose = old })
 	return written, release
@@ -509,8 +518,12 @@ func TestMeterViewDateHidesALineTakenBackWhileItReads(t *testing.T) {
 
 	read, resume := make(chan struct{}), make(chan struct{})
 	old := viewReadLog
+	reads := 0
 	viewReadLog = func(dir, name string, max int64) ([]byte, unix.Stat_t, error) {
 		b, st, err := old(dir, name, max)
+		if reads++; reads > 1 {
+			return b, st, err
+		}
 		close(read)
 		<-resume
 		return b, st, err
@@ -526,7 +539,7 @@ func TestMeterViewDateHidesALineTakenBackWhileItReads(t *testing.T) {
 	<-aDone
 	m.logCall(logRowAt(date, "d1", "bbbbbbbb", "", "", outcomeOK, 1)) // B succeeds, longer than A
 	close(resume)
-	if v := <-got; len(v.Rows) != 0 || len(v.Breakdown) != 0 {
+	if v := <-got; len(v.Rows) != 1 || v.Rows[0].Tool != "bbbbbbbb" || len(v.Breakdown) != 1 {
 		t.Fatalf("a line taken back is shown: %+v", v.Rows)
 	}
 	viewReadLog = old
@@ -629,7 +642,8 @@ func TestMeterViewFailsWhenTheDirectoryCannotBeOpened(t *testing.T) {
 }
 
 // A view that began after rows were written for good, and read a line an append began meanwhile,
-// keeps only what was written for good when it began.
+// never shows that line once it is taken back: the next append reads the file again (a new
+// epoch), and the view reads again too.
 func TestMeterViewDateKeepsWhatWasWrittenWhenItBegan(t *testing.T) {
 	withMeterHome(t, at("2027-01-10", "12:00"))
 	m := startMeter()
@@ -656,7 +670,85 @@ func TestMeterViewDateKeepsWhatWasWrittenWhenItBegan(t *testing.T) {
 	}
 	t.Cleanup(func() { viewReadLog = old })
 	v, err := m.viewDate(context.Background(), date, 10, -1)
-	if err != nil || len(v.Rows) != 1 || v.Rows[0].Tool != "kept" {
-		t.Fatalf("%+v %v", v.Rows, err)
+	if err != nil || reads != 2 || len(v.Rows) != 2 || v.Rows[0].Tool != "bbbbbbbb" || v.Rows[1].Tool != "kept" {
+		t.Fatalf("%d reads: %+v %v", reads, v.Rows, err)
+	}
+}
+
+// A log cut short in place, the same file, is no longer bounded by the size published before: the
+// writer reads it again (a new epoch), and a view that straddles it reads again rather than show a
+// line still in flight.
+func TestMeterViewDateReadsAgainWhenTheLogIsCutInPlace(t *testing.T) {
+	withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	date := "2027-01-10"
+	for i := range 3 {
+		m.logCall(logRowAt(date, "d1", "before", "", "", outcomeOK, i))
+	}
+	path := filepath.Join(meterLogDir(), date+".jsonl")
+	written, releaseClose := holdLogFileCloseThen(t, nil)
+	aDone := make(chan struct{})
+	old := viewReadLog
+	reads := 0
+	viewReadLog = func(dir, name string, max int64) ([]byte, unix.Stat_t, error) {
+		if reads++; reads == 1 {
+			if err := os.Truncate(path, 0); err != nil {
+				t.Error(err)
+			}
+			go func() {
+				m.logCall(logRowAt(date, "d1", "in-flight", "", "", outcomeOK, 3))
+				close(aDone)
+			}()
+			<-written
+		}
+		return old(dir, name, max)
+	}
+	t.Cleanup(func() { viewReadLog = old })
+	v, err := m.viewDate(context.Background(), date, 10, -1)
+	if err != nil || reads != 2 || len(v.Rows) != 0 {
+		t.Fatalf("%d reads: %+v %v", reads, v.Rows, err)
+	}
+	close(releaseClose)
+	<-aDone
+	viewReadLog = old
+	if v, _ := m.viewDate(context.Background(), date, 10, -1); len(v.Rows) != 1 || v.Rows[0].Tool != "in-flight" {
+		t.Fatalf("written for good: %+v", v.Rows)
+	}
+}
+
+// A counter directory whose names cannot be looked up fails the view; a record that is there and
+// cannot be read is listed as unreadable.
+func TestMeterViewTellsAnUnsearchableDirectoryFromAnUnreadableRecord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads whatever the permissions say")
+	}
+	clock := withMeterHome(t, at("2027-01-09", "12:00"))
+	m := startMeter()
+	m.settle(reserve(t, m, "u1", OriginUser), true, false)
+	tickTo(m, clock, at("2027-01-10", "12:00"))
+	m.settle(reserve(t, m, "u1", OriginUser), true, false)
+	tickTo(m, clock, at("2027-01-11", "12:00"))
+	m.mu.Lock()
+	m.evictLocked("2027-01-09")
+	m.evictLocked("2027-01-10")
+	m.mu.Unlock()
+	t.Cleanup(func() { os.Chmod(meterDir(), 0o700) })
+
+	if err := os.Chmod(filepath.Join(meterDir(), "2027-01-10.json"), 0); err != nil {
+		t.Fatal(err)
+	}
+	v, err := m.view(context.Background())
+	if err != nil || strings.Join(viewDates(v), ",") != "2027-01-11,2027-01-10,2027-01-09" || !v.Days[1].Unreadable || v.Days[2].Unreadable {
+		t.Fatalf("%+v %v", v.Days, err)
+	}
+
+	if err := os.Chmod(meterDir(), 0o600); err != nil { // listable, not searchable
+		t.Fatal(err)
+	}
+	if _, err := m.view(context.Background()); !errors.Is(err, errViewDir) {
+		t.Fatalf("the view: %v", err)
+	}
+	if _, err := m.viewDate(context.Background(), "2027-01-05", 10, -1); !errors.Is(err, errViewDir) {
+		t.Fatalf("a date never metered: %v", err)
 	}
 }

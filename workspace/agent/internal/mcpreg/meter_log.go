@@ -421,7 +421,9 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 		}
 	}()
 	ld := m.logDays[row.Date]
+	reloaded := false
 	if ld == nil || ld.dev != uint64(st.Dev) || ld.ino != st.Ino || ld.size != st.Size {
+		reloaded = true
 		// Read again whenever it is not the file as this run left it (replaced, grown or cut
 		// meanwhile); cached only once read whole, so a file that cannot be read now is read
 		// again next time, and nothing is appended to it meanwhile.
@@ -451,7 +453,7 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 		return false
 	}
 	// Published before the write, so a view never shows a row a failed close takes back.
-	m.commitLog(row.Date, ld, true)
+	m.commitLog(row.Date, ld, true, reloaded)
 	_, werr := f.Write(line)
 	closed = true
 	if cerr := logFileClose(f); werr == nil {
@@ -463,13 +465,13 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 		back := m.truncateLog(row.Date+".jsonl", ld.size, st)
 		delete(m.logDays, row.Date)
 		// A line that could not be taken back stays hidden from the view until the next row.
-		m.commitLog(row.Date, ld, !back)
+		m.commitLog(row.Date, ld, !back, false)
 		m.logFailed(werr)
 		return false
 	}
 	ld.size += int64(len(line))
 	ld.rows++
-	m.commitLog(row.Date, ld, false)
+	m.commitLog(row.Date, ld, false, false)
 	if newName {
 		if ld.tools[row.Def] == nil {
 			ld.tools[row.Def] = map[string]bool{}
@@ -479,22 +481,30 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 	return true
 }
 
-// logCommit is the state of this run's appends to one date's file, for the member's view. Every
-// byte of that file (dev, ino) before size is a row written for good, and stays: only a line past
-// it is ever taken back. cut: what lies past size is not written for good (an append in flight, or
-// a line a failed close could not take back). gen is logGen when it was published.
+// logCommit is the state of this run's appends to one date's file, for the member's view. While
+// epoch stays the same, every byte of that file (dev, ino) before size is a row written for good,
+// and stays: only a line past it is ever taken back. epoch moves whenever the writer read the
+// file again (it was not as this run left it: replaced, grown, cut short in place, or after a
+// failed append), since what it had published may no longer hold. cut: what lies past size is not
+// written for good (an append in flight, or a line a failed close could not take back). gen is
+// logGen when it was published.
 type logCommit struct {
-	gen      uint64
-	dev, ino uint64
-	size     int64
-	cut      bool
+	gen, epoch uint64
+	dev, ino   uint64
+	size       int64
+	cut        bool
 }
 
-// commitLog publishes the state of date's file, ld, as an append moves on.
-func (m *meterStore) commitLog(date string, ld *meterLogDay, cut bool) {
+// commitLog publishes the state of date's file, ld, as an append moves on; reloaded says the
+// writer has just read the file again.
+func (m *meterStore) commitLog(date string, ld *meterLogDay, cut, reloaded bool) {
 	m.logCommitMu.Lock()
 	m.logGen++
-	m.logCommitted[date] = logCommit{gen: m.logGen, dev: ld.dev, ino: ld.ino, size: ld.size, cut: cut}
+	epoch := m.logCommitted[date].epoch
+	if reloaded {
+		epoch++
+	}
+	m.logCommitted[date] = logCommit{gen: m.logGen, epoch: epoch, dev: ld.dev, ino: ld.ino, size: ld.size, cut: cut}
 	m.logCommitMu.Unlock()
 }
 

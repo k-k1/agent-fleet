@@ -216,6 +216,17 @@ func readRegularAt(dir, name string, max int64) ([]byte, unix.Stat_t, error) {
 	}
 	defer unix.Close(dfd)
 	fd, err := unix.Openat(dfd, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil && !errors.Is(err, unix.ENOENT) {
+		// The file is unreadable only once it is known to be there: a directory whose names
+		// cannot be looked up (no search permission) cannot tell a date from one never metered.
+		var lst unix.Stat_t
+		switch serr := unix.Fstatat(dfd, name, &lst, unix.AT_SYMLINK_NOFOLLOW); {
+		case errors.Is(serr, unix.ENOENT):
+			err = serr
+		case serr != nil:
+			err = fmt.Errorf("%w: %v", errViewDir, serr)
+		}
+	}
 	if err != nil {
 		return nil, st, err
 	}
@@ -323,17 +334,20 @@ func (m *meterStore) viewDate(ctx context.Context, date string, limit, before in
 // viewReadLog reads a log file for the view; a test holds it around the read.
 var viewReadLog = readRegularAt
 
-// meterViewLogTries bounds the reads of one log that appends keep overtaking.
+// meterViewLogTries bounds the reads of one log that appends keep overtaking. Each read is bounded
+// by meterLogMaxBytes, so one view reads at most meterViewLogTries times that.
 const meterViewLogTries = 3
 
 // readLogForView reads date's log up to what is written for good, and its size as opened. The
 // state this run published for the file (logCommit) is taken before the read and again after it:
-//   - the same file, and an append in flight or a line not taken back (cut), or any change during
-//     the read: only the bytes before the size taken first are rows for good, and they are kept;
+//   - the same file in the same epoch, and an append in flight or a line not taken back (cut), or
+//     any change during the read: only the bytes before the size taken first are rows for good,
+//     and they are kept;
 //   - unchanged and naming another file or none: no append of this run touched the file read, and
 //     it is read whole (a file put in place of the day's log, or one the member wrote to);
-//   - changed and naming another file or none: an append may have begun on the file read, so it is
-//     read again, meterViewLogTries times at most, then the view is busy.
+//   - changed otherwise (another file, none, or a new epoch: the writer found the file not as it
+//     left it, so the size taken first no longer bounds rows for good): read again,
+//     meterViewLogTries times at most, then the view is busy.
 func (m *meterStore) readLogForView(date string) ([]byte, int64, error) {
 	for range meterViewLogTries {
 		c1, ok1 := m.logCommitOf(date)
@@ -345,7 +359,7 @@ func (m *meterStore) readLogForView(date string) ([]byte, int64, error) {
 			return nil, 0, err
 		}
 		c2, ok2 := m.logCommitOf(date)
-		same := ok1 && c1.dev == uint64(st.Dev) && c1.ino == st.Ino
+		same := ok1 && ok2 && c1.dev == uint64(st.Dev) && c1.ino == st.Ino && c1.epoch == c2.epoch
 		changed := ok1 != ok2 || c1 != c2
 		if same && (c1.cut || changed) {
 			return b[:min(int64(len(b)), c1.size)], st.Size, nil
