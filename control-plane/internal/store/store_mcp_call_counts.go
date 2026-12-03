@@ -226,18 +226,29 @@ func (s *SQL) RecordMCPAdoption(ctx context.Context, membershipID, tenantID stri
 	}
 	defer tx.Rollback()
 	now := NowTS()
-	for _, a := range adopted {
-		// Only a definition of the tenant that exists, at a revision it has reached: a revision
-		// ahead of the CP's (a stale or forged cache) would hide every later correct report, since
-		// the highest wins. The time moves only with the revision: it says when the Agent was last
-		// seen taking a newer one, not when it last reported.
+	// Many rows per statement, as in the fold: one round trip per definition would outlast a
+	// pull's budget on Postgres. Only a definition of the tenant that exists, at a revision it
+	// has reached: a revision ahead of the CP's (a stale or forged cache) would hide every later
+	// correct report, since the highest wins. The time moves only with the revision: it says when
+	// the Agent was last seen taking a newer one, not when it last reported.
+	const row = "(?,?,?,CAST(? AS BIGINT),?)"
+	for i := 0; i < len(adopted); i += mcpCallFoldBatch {
+		batch := adopted[i:min(i+mcpCallFoldBatch, len(adopted))]
+		args := make([]any, 0, 5*len(batch))
+		for _, a := range batch {
+			args = append(args, membershipID, tenantID, a.ServerID, a.Revision, now)
+		}
+		// VALUES names its columns column1.. on both dialects. The WHERE keeps SQLite from reading
+		// the upsert's ON as the join's.
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO mcp_call_adoption(membership_id, tenant_id, server_id, revision, reported_at)
-			 SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM mcp_server WHERE id=? AND tenant_id=? AND revision>=?)
+			 SELECT v.column1, v.column2, v.column3, v.column4, v.column5
+			 FROM (VALUES `+strings.TrimSuffix(strings.Repeat(row+",", len(batch)), ",")+`) AS v
+			 JOIN mcp_server s ON s.id = v.column3 AND s.tenant_id = v.column2 AND s.revision >= v.column4
+			 WHERE 1=1
 			 ON CONFLICT(membership_id, server_id) DO UPDATE SET
 			   reported_at = CASE WHEN excluded.revision > mcp_call_adoption.revision THEN excluded.reported_at ELSE mcp_call_adoption.reported_at END,
-			   `+higher("mcp_call_adoption", "revision"),
-			membershipID, tenantID, a.ServerID, a.Revision, now, a.ServerID, tenantID, a.Revision); err != nil {
+			   `+higher("mcp_call_adoption", "revision"), args...); err != nil {
 			return err
 		}
 	}

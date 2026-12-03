@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -42,7 +43,7 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, _, err := st.GetMCPServer(ctx, tn.ID, "s1")
-			if err != nil || got.DailyCallLimit != 5 || got.Revision != 1 {
+			if err != nil || got.DailyCallLimit != 5 || got.Revision != 1 || got.LimitRevision != 1 {
 				t.Fatalf("created %+v %v", got, err)
 			}
 			row.DailyCallLimit = 9
@@ -52,8 +53,8 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 			if ok, err := st.LabelMCPServers(ctx, tn.ID, []MCPGroupLabelTarget{{ID: "s1", Name: "gmail", URL: row.URL, Label: "G"}}); err != nil || !ok {
 				t.Fatalf("label: %v %v", ok, err)
 			}
-			if got, _, _ := st.GetMCPServer(ctx, tn.ID, "s1"); got.DailyCallLimit != 9 || got.Revision != 3 {
-				t.Fatalf("an update and a label each raise the revision: %+v", got)
+			if got, _, _ := st.GetMCPServer(ctx, tn.ID, "s1"); got.DailyCallLimit != 9 || got.Revision != 3 || got.LimitRevision != 2 {
+				t.Fatalf("an update and a label each raise the revision, the limit's only the first: %+v", got)
 			}
 
 			// A save that omits the limit keeps it only when the row is OAuth at the moment of the
@@ -75,6 +76,9 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 			if err != nil || saved.DailyCallLimit != 7 || saved.Revision != 3 {
 				t.Fatalf("a save that omits the limit after another admin set one: %+v %v", saved, err)
 			}
+			if got, _, _ := st.GetMCPServer(ctx, tn.ID, "s2"); got.LimitRevision != 2 {
+				t.Fatalf("a save that keeps the limit does not change it: %+v", got)
+			}
 			// A static row may still hold a limit (left in the table, never distributed): it is not
 			// kept when the row is saved as OAuth with the field left out.
 			toStatic := st2
@@ -85,6 +89,10 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 			saved, err = st.UpdateMCPServerSaved(ctx, stale)
 			if err != nil || saved.DailyCallLimit != 0 || saved.Revision != 5 {
 				t.Fatalf("a row that was static has no limit to keep: %+v %v", saved, err)
+			}
+			// The limit set at revision 2 and removed at 5 (the leftover 7 of revision 4 included).
+			if got, _, _ := st.GetMCPServer(ctx, tn.ID, "s2"); got.LimitRevision != 5 {
+				t.Fatalf("a removed limit is a change of the limit: %+v", got)
 			}
 
 			id, _ := st.UpsertIdentity(ctx, "w@acme.example", "w-acme-example", "")
@@ -149,6 +157,24 @@ func TestMCPCallLimitRevisionAndAdoption(t *testing.T) {
 			days, counts, err := st.ListMCPCalls(ctx, tn.ID, mem.ID, "2027-01-10", "2027-01-10")
 			if err != nil || len(days) != 1 || days[0].Partial || len(counts) != 2 || counts[0].Partial || !counts[1].Partial || counts[1].Sent != 3 {
 				t.Fatalf("days %+v counts %+v %v", days, counts, err)
+			}
+			// Many definitions at once, as a pull of a large tenant sends them.
+			var many []MCPServerRow
+			var adoptMany []MCPAdoption
+			for i := 0; i < 501; i++ {
+				id := fmt.Sprintf("m%03d", i)
+				many = append(many, MCPServerRow{ID: id, Name: id, Transport: "http", URL: "https://" + id + ".example/mcp",
+					Targets: "session", Enabled: true, CreatedAt: NowTS(), UpdatedAt: NowTS()})
+				adoptMany = append(adoptMany, MCPAdoption{ServerID: id, Revision: 1})
+			}
+			if name, err := st.CreateMCPServers(ctx, tn.ID, many); err != nil || name != "" {
+				t.Fatalf("create: %q %v", name, err)
+			}
+			if err := st.RecordMCPAdoption(ctx, mem.ID, tn.ID, adoptMany); err != nil {
+				t.Fatal(err)
+			}
+			if got, _ := st.ListMCPAdoption(ctx, tn.ID, mem.ID); len(got) != 502 {
+				t.Fatalf("adopted %d, want 502", len(got))
 			}
 			if err := st.DeleteMembership(ctx, mem.ID); err != nil {
 				t.Fatal(err)

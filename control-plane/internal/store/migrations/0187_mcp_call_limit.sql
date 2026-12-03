@@ -9,6 +9,9 @@ ALTER TABLE mcp_server ADD COLUMN daily_call_limit BIGINT NOT NULL DEFAULT 0;
 -- revision: raised by every change to the row and distributed with it, so the CP can tell
 -- whether an Agent has adopted the current definition.
 ALTER TABLE mcp_server ADD COLUMN revision BIGINT NOT NULL DEFAULT 1;
+-- limit_revision: the revision at which daily_call_limit last changed, 0 = never limited. An
+-- Agent that adopted it or later has the current limit, a removal included.
+ALTER TABLE mcp_server ADD COLUMN limit_revision BIGINT NOT NULL DEFAULT 0;
 -- mcp_call_adoption: the highest revision of a tenant definition the membership's Agent reported
 -- adopting, from the MCP call collection. It goes with the definition, so a pull that read the
 -- definitions before one was deleted cannot leave a row for it behind.

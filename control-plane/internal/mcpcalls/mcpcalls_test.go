@@ -346,11 +346,14 @@ func TestPullStoresTheReportWhenTheComparisonCannotBeRead(t *testing.T) {
 }
 
 // A comparison read that runs past the pull's deadline does not cost the report either: its
-// totals were stored before the read, and the cursor has not moved.
+// totals were stored before the read, and the cursor has not moved. The read that runs late is
+// the one after the fold, for an owed date older than the read made before the report.
 func TestPullStoresTheReportBeforeASlowComparison(t *testing.T) {
 	today := time.Now().UTC().Format(dayFmt)
+	owed := time.Now().UTC().AddDate(0, 0, -120).Format(dayFmt)
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[{"id":"a","sent":3}]}]}`))
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + owed + `","closed":true,"defs":[]},` +
+			`{"date":"` + today + `","defs":[{"id":"a","sent":3}]}]}`))
 	}))
 	defer agent.Close()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -367,13 +370,18 @@ func TestPullStoresTheReportBeforeASlowComparison(t *testing.T) {
 	}
 }
 
-// slowListStore is a pullStore whose comparison read lasts until the pull's context ends.
+// slowListStore is a pullStore whose comparison read after the fold lasts until the pull's
+// context ends.
 type slowListStore struct {
 	pullStore
 	cancel context.CancelFunc
+	reads  int
 }
 
-func (s *slowListStore) ListMCPCalls(ctx context.Context, _, _, _, _ string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
+func (s *slowListStore) ListMCPCalls(ctx context.Context, tn, m, from, to string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
+	if s.reads++; s.reads == 1 {
+		return s.pullStore.ListMCPCalls(ctx, tn, m, from, to)
+	}
 	s.cancel()
 	<-ctx.Done()
 	return nil, nil, ctx.Err()
@@ -384,4 +392,131 @@ func (s *slowListStore) FoldMCPCalls(ctx context.Context, m, tn string, days []s
 		return err
 	}
 	return s.pullStore.FoldMCPCalls(ctx, m, tn, days, counts, fromSince, fromRun, since, run)
+}
+
+// Another pull of the same membership stores a later report between this pull's read of the
+// stored totals and its report: a count that grew as it should is not handed back. One stored
+// before the read and above the report is, and the CP marks what the Agent took partial itself.
+func TestPullComparesWithTheTotalsStoredBeforeTheReport(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	var mu sync.Mutex
+	var got []Collected
+	st := &pullStore{since: today, run: "r1"}
+	sent := 4
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPut {
+			var c Collected
+			_ = json.NewDecoder(r.Body).Decode(&c)
+			got = append(got, c)
+			return
+		}
+		// The other pull asked a moment later, after a call settled, and stored first.
+		st.stored = []store.MCPCallCount{{Day: today, ServerID: "a", Sent: int64(sent + 1)}}
+		_, _ = fmt.Fprintf(w, `{"run":"r1","open":"%s","cursor":"%s","days":[{"date":"%s","defs":[{"id":"a","sent":%d}]}]}`, today, today, today, sent)
+	}))
+	defer agent.Close()
+	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("a count stored by a later report was handed back: %+v", got)
+	}
+	for _, c := range st.folded {
+		if c.Partial {
+			t.Fatalf("nothing is marked partial: %+v", st.folded)
+		}
+	}
+
+	// A store gone back: 9 stored before the read, the report says 4.
+	st = &pullStore{since: today, run: "r1", stored: []store.MCPCallCount{{Day: today, ServerID: "a", Sent: 9}}}
+	agent2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPut {
+			var c Collected
+			_ = json.NewDecoder(r.Body).Decode(&c)
+			got = append(got, c)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"run":"r1","open":"%s","cursor":"%s","days":[{"date":"%s","defs":[{"id":"a","sent":4}]}]}`, today, today, today)
+	}))
+	defer agent2.Close()
+	if err := Pull(context.Background(), st, Agent{Client: agent2.Client(), Endpoint: agent2.URL}, "m", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Days[0].Defs[0] != (CollectedDef{ID: "a", Sent: 9}) {
+		t.Fatalf("handed back %+v", got)
+	}
+	if last := st.folded[len(st.folded)-1]; last != (store.MCPCallCount{Day: today, ServerID: "a", Sent: 9, Partial: true}) {
+		t.Fatalf("what the Agent took is marked partial on the CP: %+v", st.folded)
+	}
+}
+
+// An Agent without the route takes nothing, so nothing is marked.
+func TestPullMarksNothingAnAgentDidNotTake(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"run":"r1","open":"%s","cursor":"%s","days":[{"date":"%s","defs":[{"id":"a","sent":4}]}]}`, today, today, today)
+	}))
+	defer agent.Close()
+	st := &pullStore{since: today, run: "r1", stored: []store.MCPCallCount{{Day: today, ServerID: "a", Sent: 9}}}
+	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range st.folded {
+		if c.Partial {
+			t.Fatalf("marked partial for an Agent that took nothing: %+v", st.folded)
+		}
+	}
+	if st.since != today || st.run != "r1" {
+		t.Fatalf("the cursor still moves: %q %q", st.since, st.run)
+	}
+}
+
+// A hand-back larger than one body is cut into bodies the Agent takes, every pair kept once.
+func TestSplitCollectedFitsTheAgentsBounds(t *testing.T) {
+	c := Collected{Run: "r"}
+	want := 0
+	for d := 0; d < 230; d++ {
+		n := 3
+		if d == 5 {
+			n = 1201 // one date above a body's bound for one date
+		}
+		day := CollectedDay{Date: fmt.Sprintf("2027-%02d-%02d", 1+d/28, 1+d%28)}
+		for i := 0; i < n; i++ {
+			day.Defs = append(day.Defs, CollectedDef{ID: fmt.Sprintf("d%d", i), Sent: 1})
+		}
+		want += n
+		c.Days = append(c.Days, day)
+	}
+	got := 0
+	for _, b := range splitCollected(c) {
+		if len(b.Days) > collectedDaysMax || b.Run != "r" {
+			t.Fatalf("a body of %d dates", len(b.Days))
+		}
+		seen, pairs := map[string]bool{}, 0
+		for _, d := range b.Days {
+			if seen[d.Date] || len(d.Defs) > collectedDefsMax || len(d.Defs) == 0 {
+				t.Fatalf("date %s twice or with %d definitions", d.Date, len(d.Defs))
+			}
+			seen[d.Date] = true
+			pairs += len(d.Defs)
+		}
+		if pairs > collectedPairsMax {
+			t.Fatalf("a body of %d pairs", pairs)
+		}
+		got += pairs
+	}
+	if got != want {
+		t.Fatalf("%d pairs sent, want %d", got, want)
+	}
+	if len(splitCollected(Collected{Run: "r"})) != 0 {
+		t.Fatal("nothing to hand back is no body")
+	}
 }

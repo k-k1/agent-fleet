@@ -373,7 +373,7 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 		t.Fatalf("member %+v", m)
 	}
 	// The limit, the revision, and what the member's Agent adopted of it.
-	if s := body.Servers[0]; s.DailyCallLimit != 5 || s.Revision != 1 || len(m.Adopted) != 1 ||
+	if s := body.Servers[0]; s.DailyCallLimit != 5 || s.LimitRevision != 1 || len(m.Adopted) != 1 ||
 		m.Adopted[0].ServerID != "gmail" || m.Adopted[0].Revision != 1 || m.Adopted[0].ReportedAt == "" {
 		t.Fatalf("server %+v adopted %+v", s, m.Adopted)
 	}
@@ -430,10 +430,35 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 		_ = json.Unmarshal(w.Body.Bytes(), &body)
 		return w.Code, body
 	}
+	// A disabled definition never distributed gets a zero partial row from a date stored complete
+	// except for its write-ahead definitions: the member's own view does not show it.
+	if err := st.CreateMCPServer(ctx, store.MCPServerRow{
+		ID: "draft", TenantID: tn.ID, Name: "draft", Label: "Not yet", Transport: "http", URL: "https://draft.example/mcp",
+		Targets: "session", Enabled: false, Auth: "oauth", DailyCallLimit: 3, CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.FoldMCPCalls(ctx, wmem.ID, tn.ID, []store.MCPCallDay{{Day: day, Closed: true}},
+		[]store.MCPCallCount{{Day: day, ServerID: "draft", Partial: true}}, "", "", day, "r"); err != nil {
+		t.Fatal(err)
+	}
 	code, body = mine(store.MembershipView{MembershipID: wmem.ID, TenantID: tn.ID, TenantSlug: "sales"}, "")
 	if code != 200 || len(body.Members) != 1 || body.Members[0].MembershipID != wmem.ID || len(body.Members[0].Days) != 2 ||
-		len(body.Servers) != 1 || body.Servers[0].ID != "gmail" {
-		t.Fatalf("own view: one member, the definitions they have counts for: %d %+v", code, body)
+		len(body.Servers) != 1 || body.Servers[0].ID != "gmail" || body.Members[0].Adopted != nil {
+		t.Fatalf("own view: one member, the definitions they have counts for, no adoption: %d %+v", code, body)
+	}
+	for _, d := range body.Members[0].Days {
+		for _, c := range d.Counts {
+			if c.ServerID == "draft" {
+				t.Fatalf("a definition never distributed shows on the member's own view: %+v", d)
+			}
+		}
+	}
+	_, body = get("sales", "boss@acme.co.jp", "")
+	for _, s := range body.Servers {
+		if s.ID == "draft" && (s.DailyCallLimit != 0 || s.LimitRevision != 0) {
+			t.Fatalf("a disabled definition carries no limit to compare: %+v", s)
+		}
 	}
 	if code, body := mine(store.MembershipView{MembershipID: om.ID, TenantID: other.ID, TenantSlug: "ops"}, ""); code != 200 ||
 		len(body.Members) != 1 || len(body.Servers) != 0 || body.Members[0].Days[0].Counts[0].ServerID != "x" {

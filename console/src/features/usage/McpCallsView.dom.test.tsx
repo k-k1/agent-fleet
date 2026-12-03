@@ -144,7 +144,7 @@ describe("TenantMcpCallsView", () => {
   it("says which limits a member's workspace has not taken yet", async () => {
     api.mockResolvedValue(
       resp(
-        [{ id: "gmail", name: "gmail", label: "Gmail", revision: 4, daily_call_limit: 5 }],
+        [{ id: "gmail", name: "gmail", label: "Gmail", limit_revision: 4, daily_call_limit: 5 }],
         [
           member({ adopted: [{ server_id: "gmail", revision: 3, reported_at: "" }] }),
           member({ membership_id: "m3", user_key: "u-acme", email: "u@acme.example", adopted: [{ server_id: "gmail", revision: 4, reported_at: "" }] }),
