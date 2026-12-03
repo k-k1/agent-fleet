@@ -212,7 +212,7 @@ valid_provision() { case "$1" in invite|auto) ;; *) VMSG="choose invite or auto"
 valid_gid() { case "$1" in ""|*[!0-9]*) VMSG="must be a number"; return 1 ;; esac; }
 valid_flag() { case "$1" in 0|1) ;; *) VMSG="must be 0 or 1"; return 1 ;; esac; }
 valid_data_dir() {
-  local real
+  local real d tail
   safe_value "$1" || return 1
   case "$1" in
     *..*|*:*|*//*|*/./*|*/.) VMSG="must be a plain absolute path (no .., ':' or empty components)"; return 1 ;;
@@ -222,10 +222,16 @@ valid_data_dir() {
     *) VMSG="must be an absolute path"; return 1 ;;
   esac
   # a symlink on the way must not lead into /tmp or the root either
-  # -m resolves through directories that do not exist yet (-f would fail on them)
-  real="$(readlink -m -- "$1" 2>/dev/null)" || real="$(readlink -f -- "$1" 2>/dev/null)" || real=""
+  # Resolve the deepest directory that exists (the part still to be created holds no
+  # symlinks), then add the rest back. A failure to resolve is a refusal.
+  d="$1"; tail=""
+  while [ ! -d "$d" ]; do tail="/$(basename "$d")$tail"; d="$(dirname "$d")"; done
+  real="$(cd -P "$d" 2>/dev/null && pwd -P)" || real=""
+  [ -n "$real" ] || { VMSG="cannot be resolved"; return 1; }
+  [ "$real" != / ] || real=""
+  real="$real$tail"
   case "$real" in
-    /|/tmp|/tmp/*) VMSG="resolves to $real, which is not a place for data"; return 1 ;;
+    ""|/tmp|/tmp/*) VMSG="resolves to ${real:-/}, which is not a place for data"; return 1 ;;
   esac
 }
 
@@ -475,13 +481,14 @@ elif [ "$OS" = Darwin ]; then
   : # the Mac setup has its own values (overlay, DOCKER_GID, DATA_DIR): macos.md
 else
   if [ -n "${AF_INSTALL_ANSWERS:-}" ]; then load_answers_file "$AF_INSTALL_ANSWERS"; fi
-  [ -z "$(ans HEALTH_TIMEOUT)" ] || check_one HEALTH_TIMEOUT valid_secs
   if any_answer_given; then
     CONFIG='env'
     check_env_answers
   elif have_tty; then
     CONFIG=ask
   fi
+  # the wait time matters only to a run that writes .env and may start it
+  [ "$CONFIG" = skip ] || [ -z "$(ans HEALTH_TIMEOUT)" ] || check_one HEALTH_TIMEOUT valid_secs
 fi
 
 # Resolve the latest version from the releases/latest redirect target tag

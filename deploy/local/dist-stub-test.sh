@@ -653,6 +653,12 @@ run_compose "$WORK/dest20g" AF_TTY="$WORK/tty20" AF_INSTALL_HEALTH_TIMEOUT=soon 
 run_compose "$WORK/dest20f" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none AF_INSTALL_ADMIN=A@EXAMPLE.ORG \
   AF_INSTALL_ALLOWED=@example.org AF_INSTALL_DATA_DIR="$DATA_BASE/data20f" AF_INSTALL_HEALTH_TIMEOUT=08 \
   || { cat "$WORK/c.err"; fail "a mixed-case administrator was refused"; }
+# a stray wait time does not stop a fetch-only run; on a configuring run 08 is eight seconds
+run_compose "$WORK/dest20i" AF_INSTALL_HEALTH_TIMEOUT=soon || { cat "$WORK/c.err"; fail "a stray AF_INSTALL_HEALTH_TIMEOUT stopped a fetch-only run"; }
+run_compose "$WORK/dest20j" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=google AF_INSTALL_GOOGLE_CLIENT_ID=g \
+  AF_INSTALL_GOOGLE_CLIENT_SECRET=s AF_INSTALL_ADMIN=a@example.org AF_INSTALL_DATA_DIR="$DATA_BASE/data20j" \
+  AF_INSTALL_UP=1 AF_INSTALL_HEALTH_TIMEOUT=08 || { cat "$WORK/c.err"; fail "start with a 08 second wait failed"; }
+grep -q "up to 8s" "$WORK/c.err" || fail "08 was not read as eight seconds"
 # an unreadable answers file does not stop a fetch-only run
 run_compose "$WORK/dest20c" AF_SKIP_CONFIG=1 AF_INSTALL_ANSWERS=/nonexistent || { cat "$WORK/c.err"; fail "AF_SKIP_CONFIG=1 still read the answers file"; }
 echo "ok"
@@ -668,10 +674,18 @@ echo "ok"
 
 echo "== case 20e: a failure after the secrets are written leaves no .env and no work files =="
 MVBIN="$WORK/mvbin"; mkdir -p "$MVBIN"
-printf '#!/bin/sh\ncase "$*" in *.new*) exit 1 ;; esac\nexec /bin/mv "$@"\n' > "$MVBIN/mv"; chmod +x "$MVBIN/mv"
+# fails only once the work file holds the master key (the secrets are already written)
+cat > "$MVBIN/mv" <<'FAKE'
+#!/bin/sh
+if grep -q '^AF_MASTER_KEY=.' "$1" 2>/dev/null; then echo "injected" >> "$DOCKER_LOG"; exit 1; fi
+exec /bin/mv "$@"
+FAKE
+chmod +x "$MVBIN/mv"
+: > "$DOCKER_LOG"
 rc=0
 run_compose "$WORK/dest20h" PATH="$MVBIN:$CBIN:$PATH" "${BASE20[@]}" AF_INSTALL_DATA_DIR="$DATA_BASE/data20h" || rc=$?
 [ "$rc" != 0 ] || fail "a failing rewrite was reported as success"
+grep -q injected "$DOCKER_LOG" || fail "the failure was not injected after the secrets were written"
 [ ! -e "$WORK/dest20h/agent-fleet-$V/.env" ] || fail "a .env was published after a failed rewrite"
 for f in "$WORK/dest20h/agent-fleet-$V"/.env.*; do
   case "$f" in */.env.example) ;; *) [ ! -e "$f" ] || fail "work files were left behind: $f" ;; esac
