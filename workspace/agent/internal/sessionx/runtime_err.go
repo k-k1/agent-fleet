@@ -138,20 +138,24 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 	g.RLock()
 	defer g.RUnlock()
 	retired := false
+	// A shelved session comes back through a restore, which waits for an archive's clean-up
+	// (shelf_gate.go), whatever the input's origin. That holds for input to a live runtime too,
+	// which a start in flight can publish after the archive dropped the old one; a control that
+	// delivers nothing (an interrupt) still reaches it.
 	alive := managedAlive(m)
-	var cur session.Meta
-	ok := false
-	if input || !alive {
-		// Whatever the input's origin, and even to a runtime that a start in flight published
-		// after the archive dropped the old one: a shelved session comes back through a restore,
-		// which waits for an archive's clean-up (shelf_gate.go). A control that delivers nothing
-		// (an interrupt) still reaches a live runtime.
-		if cur, ok = readMetaStable(m.Name); ok && cur.Archived {
+	if alive && input {
+		// Read without the meta lock: every input to a live runtime passes here, and that lock is
+		// held across tmux calls by unrelated sessions' deletes. A meta that cannot be read now is
+		// let through, as it always was.
+		if cur, st := session.ReadMetaState(m.Name); st == session.MetaOK && cur.Archived {
 			return nil, errSessionArchived
 		}
 	}
 	if !alive {
+		cur, ok := readMetaStable(m.Name)
 		switch {
+		case ok && cur.Archived:
+			return nil, errSessionArchived
 		case ok && isRetired(cur):
 			retired = true
 		case !ok && metaFileExists(m.Name):

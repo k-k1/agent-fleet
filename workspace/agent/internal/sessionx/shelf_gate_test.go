@@ -380,3 +380,38 @@ func TestManagedInputToALiveShelvedRuntimeIsRefused(t *testing.T) {
 		t.Fatalf("interrupt: err = %v, resumed = %d; want it to reach the live runtime", err, resumed)
 	}
 }
+
+// The shelf check on input to a live runtime does not take the meta lock, which an unrelated
+// session's delete holds across tmux calls.
+func TestManagedInputToALiveRuntimeDoesNotWaitForTheMetaLock(t *testing.T) {
+	home := writebackEnv(t)
+	const name = "shelflive2"
+	session.WriteMeta(session.Meta{Name: name, Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged})
+	prev := managedAlive
+	t.Cleanup(func() { managedAlive = prev })
+	managedAlive = func(session.Meta) bool { return true }
+	m, _ := session.ReadMeta(name)
+	sessionLockMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			sessionLockMu.Unlock()
+		}
+	}()
+	done := make(chan error, 1)
+	go func() {
+		_, err := resumeManagedAs(&lockingDriver{}, m, true, true)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("input: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		sessionLockMu.Unlock()
+		locked = false
+		<-done
+		t.Fatal("an input to a live runtime waited for the meta lock")
+	}
+}
