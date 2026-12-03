@@ -121,7 +121,14 @@ type threadHandle struct {
 	// holding and held keep live items out of the mirror while a resume backfills it
 	// (holdItems).
 	holding bool
-	held    []record
+	held    []heldItem
+
+	// lostTurns and withheld keep the answer proof honest after a failed append (turnend.go):
+	// lostTurns is the items the mirror failed to write, by the turn they belong to ("" for an
+	// item that belongs to none), withheld the turns whose `completed` terminal was therefore
+	// not recorded.
+	lostTurns map[string][]itemRef
+	withheld  []string
 
 	// Live context fill (session/contextUsage). Separate lock from mu so onNotify
 	// can record context without contending with turn plumbing. Read by ManagedContext.
@@ -307,6 +314,11 @@ func (h *threadHandle) openSession(cl *msp.Client, st agents.ThreadSettings) err
 			h.mu.Unlock()
 			backfilled := ok && h.backfillMirror(items)
 			whole := backfilled && full
+			if whole {
+				h.settleLostTurns()
+				// A turn whose items are still missing is not proven by the host's lastTurn either.
+				whole = !h.completionWithheld(res.LastTurn)
+			}
 			if err := openStore(h.slotSid).recordLastTurn(res.LastTurn, whole); err != nil {
 				log.Printf("muse: %s: transcript turn end: %v", h.name, err)
 			}
@@ -640,16 +652,30 @@ func (h *threadHandle) onItem(it msp.Item) {
 		delete(h.sentImages, *it.CommandID)
 	}
 	r := record{Item: it, Model: model, Images: images}
+	// The turn is settled on arrival: a held item is written later, when the handle may be
+	// running another one.
+	turn := h.turnOfLocked(it)
 	if h.holding {
-		h.held = append(h.held, r)
+		h.held = append(h.held, heldItem{record: r, turn: turn})
 		h.mu.Unlock()
 		return
 	}
 	h.trackBgLocked(it)
+	if h.withholdCompletionLocked(it) {
+		h.mu.Unlock()
+		return
+	}
 	h.mu.Unlock()
 	if err := openStore(sid).appendRecord(r); err != nil {
 		log.Printf("muse: %s: transcript append: %v", h.name, err)
+		h.noteLostItem(turn, it)
 	}
+}
+
+// heldItem is a record held back during a resume, with the turn it was received in.
+type heldItem struct {
+	record
+	turn string
 }
 
 // holdItems makes onItem keep live items in memory instead of writing them, from before
@@ -671,8 +697,14 @@ func (h *threadHandle) releaseItems() {
 	st := openStore(h.slotSid)
 	for _, r := range h.held {
 		h.trackBgLocked(r.Item)
-		if err := st.appendRecord(r); err != nil {
+		// Decided here, in write order: the items before it in the queue have been written or
+		// have failed by now, which the terminal's arrival could not know.
+		if h.withholdCompletionLocked(r.Item) {
+			continue
+		}
+		if err := st.appendRecord(r.record); err != nil {
 			log.Printf("muse: %s: transcript append: %v", h.name, err)
+			h.noteLostItemLocked(r.turn, r.Item)
 		}
 	}
 	h.held, h.holding = nil, false

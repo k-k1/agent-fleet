@@ -47,7 +47,9 @@ const answerCacheMax = 256
 //
 // A running session is "in flight" unless its status says idle: only then can a phase-less
 // message at the end of the store still turn out to be the sentence before a tool call. That
-// is the fallback; a turn whose terminal AF recorded (turnend.go) is judged by it instead.
+// is the fallback; a turn whose terminal AF recorded (turnend.go) is judged by it instead. A
+// status file that exists but cannot be read says nothing, and is not idle: when the answer
+// would hinge on it the read fails (the caller keeps the previous card and retries).
 //
 // A purge that lands while a read of the same slot is in progress must not be undone by that
 // read: the Muse log survives the purge, so the validating stat still passes and the read would
@@ -58,7 +60,7 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 	rd := beginAnswerRead(sid)
 	defer endAnswerRead(sid, rd)
 	st := openStore(sid)
-	inFlight := alive && status.LiveState(st.sid) != "idle"
+	fl := flightOf(st.sid, alive)
 	for attempt := 0; attempt < 2; attempt++ {
 		fi, err := os.Stat(st.Path())
 		if err != nil {
@@ -73,14 +75,17 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 		answerCacheMu.Lock()
 		c, hit := answerCache[st.sid]
 		answerCacheMu.Unlock()
-		if hit && c.inFlight == inFlight && sameStoreFile(c.fi, fi) {
+		if hit && c.flight == fl && sameStoreFile(c.fi, fi) {
 			return c.ans, true
 		}
 		items, meta, err := st.readItems()
 		if err != nil {
 			return agents.Answer{}, false
 		}
-		ans := lastAnswerOf(items, meta, inFlight)
+		ans, undecided := lastAnswerWith(items, meta, fl)
+		if undecided {
+			return agents.Answer{}, false
+		}
 		ans.Ctx, ans.Spends = usageOf(items, meta)
 		answerAfterRead()
 		after, err := os.Stat(st.Path())
@@ -100,7 +105,7 @@ func (agentImpl) LastAnswer(m session.Meta, alive bool) (agents.Answer, bool) {
 				}
 			}
 		}
-		answerCache[st.sid] = answerCacheEntry{fi: fi, inFlight: inFlight, ans: ans}
+		answerCache[st.sid] = answerCacheEntry{fi: fi, flight: fl, ans: ans}
 		if len(items) > 0 {
 			answerSpoke[st.sid] = struct{}{}
 		}
@@ -175,9 +180,34 @@ func forgetAnswer(sid string) {
 func (agentImpl) PurgeSlot(m session.Meta, _ []session.Meta) { forgetAnswer(slotSid(m)) }
 
 type answerCacheEntry struct {
-	fi       os.FileInfo
-	inFlight bool
-	ans      agents.Answer
+	fi     os.FileInfo
+	flight flight
+	ans    agents.Answer
+}
+
+// flight is what the session's status says about a turn being in flight.
+type flight int
+
+const (
+	flightIdle    flight = iota // no turn can be running
+	flightRunning               // a turn may be running
+	flightUnknown               // the status could not be read: neither of the above
+)
+
+// flightOf is the session's flight from its status file. A session that is not alive has no
+// turn in flight whatever the file says.
+func flightOf(sid string, alive bool) flight {
+	if !alive {
+		return flightIdle
+	}
+	state, known := status.LiveStateKnown(sid)
+	switch {
+	case !known:
+		return flightUnknown
+	case state == "idle":
+		return flightIdle
+	}
+	return flightRunning
 }
 
 var (
@@ -271,8 +301,9 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 		return c.turn != "" && pick.turn != "" && c.turn != pick.turn && started[c.turn] > started[pick.turn]
 	}
 	// bestTurn is the turn of the answer already settled by an earlier run of items. The same
-	// reasoning holds across runs: a late answer of an older turn, proven or not, is no newer
-	// than the answer the card already shows.
+	// reasoning holds across runs for a late answer of an older turn, but only one with a
+	// recorded `completed` terminal (the closeTurn case that uses older): without that proof a
+	// message may be an answer the turn never gave, and it is judged by the fallback rules.
 	bestTurn := ""
 	older := func(c, pick *answerCandidate) bool {
 		ref := bestTurn
@@ -368,6 +399,22 @@ func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) age
 	}
 	closeTurn(false)
 	return best
+}
+
+// lastAnswerWith is lastAnswerOf for a flight state that may be unknown. When the state is
+// unknown the fold runs for both idle and running, and the answer is undecided only when the
+// two differ: a candidate that only an idle session would take over the answer before it is
+// the one thing the state decides, and where it makes no difference there is nothing to
+// retry.
+func lastAnswerWith(items []msp.Item, meta map[string]itemMeta, fl flight) (best agents.Answer, undecided bool) {
+	if fl != flightUnknown {
+		return lastAnswerOf(items, meta, fl == flightRunning), false
+	}
+	idle, running := lastAnswerOf(items, meta, false), lastAnswerOf(items, meta, true)
+	if idle.Say != running.Say || idle.At != running.At || idle.Model != running.Model {
+		return agents.Answer{}, true
+	}
+	return idle, false
 }
 
 // trustedTime is s when it is an RFC 3339 instant, "" otherwise: the card prints an age from
