@@ -2587,8 +2587,11 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 	// The boundary format of the read's first page. An Agent upgraded or rolled back between two
 	// pages answers a before in the other format: a count read as an index skips the turns
 	// between the two on a sparse transcript, and the read could keep an older answer, or none,
-	// as the run's. Such a read decides nothing and is made again from the tail.
+	// as the run's. Such a read drops what it has and starts again from the tail, once: the next
+	// read comes memoAnswerEvery later and can fall past the window, so giving up would leave the
+	// answer of a read close to the window's end unkept. A second change decides nothing.
 	var indexed *bool
+	restarted := false
 	pageSize, maxPages := memoAnswerSlimPage, memoAnswerSlimPages
 	limit := pageSize
 	for page := 0; page < maxPages; page++ {
@@ -2628,7 +2631,13 @@ func (r *memoQueueRunner) readAnswer(ctx context.Context, v *memoMemberView, d s
 		if indexed == nil {
 			indexed = &reply.StepIndexed
 		} else if *indexed != reply.StepIndexed {
-			return
+			if restarted {
+				return
+			}
+			restarted = true
+			before, sawTurn, read, indexed = "", false, nil, nil
+			page = -1 // a full set of pages from the tail; the route falls back again if it must
+			continue
 		}
 		if reply.Status != stateIdle && reply.Status != "stopped" {
 			return // working again: what it says mid-turn is not what the run ended with
