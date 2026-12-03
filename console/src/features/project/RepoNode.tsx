@@ -17,12 +17,13 @@ import { useSessionsStore } from "../sessions/store.ts";
 import { SessionRow } from "../sessions/SessionRow.tsx";
 import type { SessionActions } from "../sessions/useSessionActions.tsx";
 import { RepoRowConnected } from "../repos/RepoRowConnected.tsx";
-import { useRepoReveal } from "../repos/store.ts";
+import { useRepoReveal, useReposStore } from "../repos/store.ts";
+import { useActiveWorkingSet } from "../../lib/workingSetsStore.ts";
 import type { RepoRailContext } from "../repos/useRepoRail.ts";
 import type { Session } from "../../types/session.ts";
 import { displayName } from "../../lib/sessionview.ts";
 import { useShownSchedules } from "..//schedules/store.ts";
-import { childNodes, sessionsActedOnInFolder, sessionsInFolder, shellPlaceKey, withoutTerminals, withoutUnattended } from "../../lib/project.ts";
+import { childNodes, placeByWorkingCopy, storedSession, sessionsActedOnInFolder, sessionsInFolder, shellPlaceKey, withoutTerminals, withoutUnattended } from "../../lib/project.ts";
 import type { RepoTreeNode } from "../../lib/project.ts";
 import { usePersistedOpen } from "../../lib/usePersistedOpen.ts";
 import { useProjectFilter, normQuery, sessionMatches } from "./filter.ts";
@@ -61,8 +62,12 @@ export function RepoNode({ node: n, depth, ctx, actions }: RepoNodeProps) {
   // SSM login the Terminal view's, so neither is in any count, preview or match here (stop /
   // delete read the full list through `detached`). The shells of this copy show as a count chip.
   const shownSchedules = useShownSchedules();
-  const shown = useMemo(() => withoutTerminals(withoutUnattended(sessions, shownSchedules)), [sessions, shownSchedules]);
-  const mine = sessionsInFolder(shown, r.name);
+  const repos = useReposStore((s) => s.repos);
+  // A session started through a link sits under the copy its working-copy id names.
+  const wset = useActiveWorkingSet();
+  const placed = useMemo(() => placeByWorkingCopy(sessions, repos, wset), [sessions, repos, wset]);
+  const shown = useMemo(() => withoutTerminals(withoutUnattended(placed, shownSchedules)), [placed, shownSchedules]);
+  const mine = sessionsInFolder(shown, r.name).map(storedSession);
   const below = descendantFolders(n);
   // Empty repos (no sessions anywhere under them, worktrees included) default
   // folded — an unused clone shouldn't take up rail space. The default is live

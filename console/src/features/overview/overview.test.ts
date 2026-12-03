@@ -60,6 +60,20 @@ describe("overviewGroups", () => {
     ]);
   });
 
+  it("groups a session started through a link under the copy its working-copy id names (#5267)", () => {
+    const repos = [repo("app", { workingCopyId: "wc_a" }), repo("app2", { workingCopyId: "wc_b" })];
+    const other = { kind: "other" } as const;
+    const list = [
+      s("link", { repo: "..", place: other, workingCopyId: "wc_a" }),
+      s("stray", { repo: "..", place: other, workingCopyId: "wc_none" }),
+    ];
+    const groups = overviewGroups(list, repos, null, false);
+    expect(groups.map((g) => [g.label, g.sessions.map((x) => x.name)])).toEqual([["app", ["link"]], ["", ["stray"]]]);
+    expect(groups[0].sessions[0]).toBe(list[0]);
+    // and into the working set of that copy
+    expect(names(overviewGroups(list, repos, set({ repos: ["app"] }), false))).toEqual([["link"]]);
+  });
+
   it("groups a worktree the list has not caught up with under the parent its place names (#5219)", () => {
     const repos = [repo("app", { remote: "github.com", remotePath: "acme/app" })];
     const list = [s("a", { repo: "app" }), s("qa", { repo: "qa-copy", place: { kind: "worktree", id: "qa-copy", parent: "app" } })];

@@ -18,7 +18,7 @@
 //
 // This module is PURE (unit-testable under the node vitest project) — the
 // settings-backed selection/mutations live in workingSetsStore.ts.
-import { sessionFolder } from "./project.ts";
+import { copyByWorkingCopyId, placedOther, sessionFolder } from "./project.ts";
 import type { Session } from "../types/session.ts";
 import type { Repo } from "../features/repos/store.ts";
 
@@ -173,9 +173,15 @@ export function sessionInSet(set: WorkingSet, s: Session): boolean {
 export function sessionInWorkingSet(
   set: WorkingSet,
   s: Session,
-  byFolder: ReadonlyMap<string, Pick<Repo, "name" | "worktree" | "parent">>,
+  byFolder: ReadonlyMap<string, Pick<Repo, "name" | "worktree" | "parent" | "workingCopyId">>,
 ): boolean {
   if (set.sessions.includes(s.name)) return true;
+  // A session started through a link is stored as "other"; where the list is known, the one copy
+  // that carries its working-copy id is the copy it is placed in (placeByWorkingCopy).
+  if (placedOther(s)) {
+    const linked = copyByWorkingCopyId(byFolder.values(), s.workingCopyId);
+    if (linked) return repoInSet(set, linked);
+  }
   // A stored place names its own parent, which the list's row may leave empty (a worktree whose
   // parent copy the Agent could not name), so it decides before and after the row arrives alike.
   if (s.place) return sessionInSet(set, s);

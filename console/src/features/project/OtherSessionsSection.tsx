@@ -32,7 +32,7 @@ export const OtherSessionsSection = memo(function OtherSessionsSection() {
   // folder-name inheritance (covers a session whose repo was deleted) — then the
   // rail filter (the ProjectTree search box) narrows it further.
   const wset = useActiveWorkingSet();
-  const orphans = orphanSessions(sessions, repos, false, useShownSchedules())
+  const orphans = orphanSessions(sessions, repos, false, useShownSchedules(), wset)
     .filter((s) => !wset || sessionInSet(wset, s))
     .filter((s) => sessionMatches(s, nq, refs));
 

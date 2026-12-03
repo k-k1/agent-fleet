@@ -75,6 +75,21 @@ describe("SessionCard", () => {
     expect(host.querySelector(".session-state")?.classList.contains("session-state--working")).toBe(true);
   });
 
+  // #5267: the grid groups a session started through a link under its copy (by working-copy id), so
+  // the card names that copy, not "other sessions".
+  it("names the copy a link-started session is placed in", async () => {
+    useReposStore.setState({ repos: [{ name: "app@wip-x", workingCopyId: "wc_x", worktree: true, parent: "app", branch: "feature/x" }] });
+    try {
+      await render({ repo: "..", place: { kind: "other" }, workingCopyId: "wc_x" });
+      expect(host.querySelector(".ovw-project")?.textContent).toBe("app");
+      expect(host.querySelector(".ovw-wt")?.textContent).toContain("wip-x");
+      await render({ repo: "..", place: { kind: "other" }, workingCopyId: "wc_unlisted" });
+      expect(host.querySelector(".ovw-project")?.textContent).toBe(t("pj.other_sessions"));
+    } finally {
+      useReposStore.setState({ repos: [] });
+    }
+  });
+
   // ADR 0078 decision 13. The kind is the coloured square, not a word repeated down the grid;
   // the model that ANSWERED is what varies and what the meta row now leads with.
   it("names the model that last answered, and does not spell out the kind", async () => {
