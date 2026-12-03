@@ -31,7 +31,7 @@ ECS の配備で、構築・アップグレード・ワークスペースの起�
 | Entra ID で Control Plane が起動しない | `OidcIssuer` が `/common/` や `/organizations/` です。テナントの GUID で固定します |
 | `AuthMode=dev` で構築したスタックが更新できない | `AuthMode=dev` はもうありません。https の URL の裏では、Control Plane が開発用のサインインを拒否します。`AuthMode=oauth` に切り替えます（[開発用サインインを使う](../secure/dev-signin.ja.md)） |
 | コスト配分タグの有効化が `ValidationException: Tag keys not found` で拒否される | AWS がまだそのタグキーを検出していません。ワークスペースを 1 つ起動し、最大 24 時間待ちます（[費用をメンバーごとに分ける](install.ja.md#費用をメンバーごとに分ける任意)） |
-| ポリシーがあるのに、`CpTaskRole` の `ce:GetCostAndUsage` がすべて失敗する | Billing の「IAM ユーザーとロールによる請求情報へのアクセス」がオフです |
+| ポリシーがあるのに、`CpTaskRole` の `ce:GetCostAndUsage` がすべて失敗する | ロールの実際の権限と、アカウントの Cost Explorer の設定を確かめます。管理アカウントで Cost Explorer を有効にしたか、メンバーアカウントに使わせているか（「Linked account access」）、サービスコントロールポリシーや権限の境界が `ce:` のアクションを締め出していないか（[Cost Explorer を使えるようにする](install.ja.md#cost-explorer-を使えるようにする任意)）。「IAM ユーザーとロールによる請求情報へのアクセス」の設定は API には効きません |
 
 ## パラメータを変えるとき
 

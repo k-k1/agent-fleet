@@ -47,6 +47,7 @@ With every workspace stopped and nobody logged in:
 |---|---|---|
 | Replace the NAT gateway with a **NAT instance** (t4g.nano $3.9 + 8 GB gp3 $0.8 + its public IPv4 $3.7 ≈ **$8 a month**) | about $37 a month (the managed gateway is **$45**) | You run it yourself: source/dest check off, iptables MASQUERADE, an ASG for replacement plus a route rewrite |
 | Pause for a period of no use | The NAT, Control Plane, RDS compute, slots and GPUs | The ALB, EFS and RDS storage stay ([Stand up, pause and tear down with the scripts](lifecycle.md)) |
+| Shrink the Control Plane task to 0.25 vCPU + 0.5 GB (`30-ingress`: `CpCpu=256`, `CpMemory=512`) | about $11 a month | Sized for a small deployment. Measured on one with three members: memory peaked at 127 MiB over 60 days. Over the last 7 days, CPU stayed under 0.12 vCPU in normal use and peaked at 0.2 vCPU in the 15 minutes after a Control Plane start; the highest minute in 60 days was 0.31 vCPU. Anything above 0.25 vCPU is throttled, so starts and upgrades can take longer |
 | For a trial, deploy → E2E → `delete-stack` and keep stacks short-lived | Nearly everything | You rebuild each time |
 
 The ALB and RDS are effectively the floor. Aurora Serverless v2 costs more at its 0.5-ACU minimum.
