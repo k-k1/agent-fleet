@@ -578,7 +578,7 @@ func collectPRFeedback(metas []session.Meta, now time.Time, branches bool) []*pr
 		// A link with no state yet takes no answer sent before it was made, neither as its state nor
 		// for the built-ins' conditions, which that answer could tell as news (a conflict a merge
 		// has since ended): it waits for a read of its own.
-		if pr != nil && n.link.State == "" && prReadBeforeLink(pr, n.link) {
+		if pr != nil && n.link.State == "" && prReadBeforeLink(pr, n.link, now) {
 			continue
 		}
 		if pr != nil {
@@ -920,7 +920,7 @@ func recordWatchedLinkStates(watched []*prWatched, now time.Time) {
 			if !held || session.PRReadStale(l.Facts, facts) {
 				continue
 			}
-			if l.State == "" && prReadBeforeLink(w.pr, l) {
+			if l.State == "" && prReadBeforeLink(w.pr, l, now) {
 				continue // the link's first state comes from a read sent after it was made
 			}
 			moved := l.State != state

@@ -460,12 +460,6 @@ func TestRecordWatchedLinkStatesIgnoresAReadSentBeforeTheLink(t *testing.T) {
 	if m, _ := session.ReadMeta("br1"); m.Links[0].State != "" {
 		t.Fatalf("link = %+v, want no state from a read sent before it", m.Links[0])
 	}
-	// A read in the same second as the link may predate it too (At is stamped down to the second).
-	w.pr = &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", ObservedAt: linkedAt.Add(400 * time.Millisecond)}
-	recordWatchedLinkStates([]*prWatched{w}, now)
-	if m, _ := session.ReadMeta("br1"); m.Links[0].State != "" {
-		t.Fatalf("link = %+v, want no state from a read in the link's own second", m.Links[0])
-	}
 	// A read sent after the link finds it merged, as it was before the link: history, not news.
 	w.pr = &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7",
 		ClosedAt: linkedAt.Add(-time.Minute).Format(time.RFC3339), ObservedAt: now}
@@ -494,5 +488,31 @@ func TestCollectPRFeedbackSkipsAnAnswerSentBeforeAStatelessLink(t *testing.T) {
 	pr.ObservedAt = linkedAt.Add(30 * time.Second)
 	if got := collectPRFeedback(session.ListMetas(), f.now.Add(time.Minute), true); len(got) != 1 {
 		t.Fatalf("watched %d PRs, want the PR once an answer sent after the link arrives", len(got))
+	}
+}
+
+// A read sent inside the link's own second (At is stamped down) is the link's own first read, and
+// a link time ahead of the clock (set back since) holds no read off: neither leaves the link
+// stateless (#5658).
+func TestRecordWatchedLinkStatesTakesAReadInTheLinksSecondAndIgnoresAFutureLinkTime(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	capturePRNotices(t)
+	now := time.Now().UTC()
+	for i, c := range []struct {
+		name     string
+		at, read time.Time
+	}{
+		{"same second", now.Add(-time.Minute).Truncate(time.Second), now.Add(-time.Minute).Truncate(time.Second).Add(200 * time.Millisecond)},
+		{"link time in the future", now.Add(time.Hour).Truncate(time.Second), now},
+	} {
+		name := "ts" + string(rune('a'+i))
+		session.WriteMeta(session.Meta{Name: name, Dir: "/wt/" + name, Kind: session.KindClaude,
+			Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: session.LinkWorking, At: c.at.Format(time.RFC3339)}}})
+		w := &prWatched{provider: "github", linkKey: "o/r#7", holders: []prHolder{{name: name, role: session.LinkWorking}},
+			pr: &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", ObservedAt: c.read}}
+		recordWatchedLinkStates([]*prWatched{w}, now)
+		if m, _ := session.ReadMeta(name); m.Links[0].State != "open" {
+			t.Errorf("%s: link = %+v, want the read recorded", c.name, m.Links[0])
+		}
 	}
 }
