@@ -489,7 +489,21 @@ cat > "$CBIN/chown" <<'FAKE'
 echo "chown $*" >> "$DOCKER_LOG"
 exit 0
 FAKE
-chmod +x "$CBIN/docker" "$CBIN/chown"
+cat > "$CBIN/getent" <<'FAKE'
+#!/bin/sh
+[ "$1 $2" = "group docker" ] && echo "docker:x:4242:"
+exit 0
+FAKE
+chmod +x "$CBIN/docker" "$CBIN/chown" "$CBIN/getent"
+# docker as a program that reads stdin when told to: under `curl | bash` that would eat the script
+# shellcheck disable=SC2016 # the stub's own variables, expanded when it runs
+sed -i 's|^echo "docker \$\*" >> "\$DOCKER_LOG"|[ -z "${DOCKER_READ_STDIN:-}" ] \|\| cat > /dev/null\n&|' "$CBIN/docker"
+# a network that must not be touched (curl/wget logging, failing)
+NETBIN="$WORK/netbin"; mkdir -p "$NETBIN"
+for t in curl wget; do
+  # shellcheck disable=SC2016 # the stub's own variables, expanded when it runs
+  printf '#!/bin/sh\necho "%s $*" >> "$NET_LOG"\nexit 7\n' "$t" > "$NETBIN/$t"; chmod +x "$NETBIN/$t"
+done
 echo ok > "$WORK/healthz"
 run_compose() { # run_compose <dest> [VAR=value ...]; output in $WORK/c.out and c.err
   local dest="$1"; shift
@@ -504,23 +518,25 @@ echo "== case 17: install-compose.sh, answers from variables: .env written, secr
 : > "$DOCKER_LOG"
 D17="$WORK/dest17"
 run_compose "$D17" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=google \
-  AF_INSTALL_GOOGLE_CLIENT_ID=gid AF_INSTALL_GOOGLE_CLIENT_SECRET=gsecret \
-  AF_INSTALL_ADMIN=root@example.org AF_INSTALL_DATA_DIR="$DATA_BASE/data17" AF_INSTALL_DOCKER_GID=998 \
+  AF_INSTALL_GOOGLE_CLIENT_ID=gid AF_INSTALL_GOOGLE_CLIENT_SECRET='g&s/e=c' \
+  AF_INSTALL_ADMIN=root@example.org AF_INSTALL_DATA_DIR="$DATA_BASE/data17" \
   || { cat "$WORK/c.err"; fail "install-compose.sh failed with answers"; }
 E17="$D17/agent-fleet-$V/.env"
 [ -f "$E17" ] || fail ".env not written"
 [ "$(envval "$E17" PUBLIC_DOMAIN)" = af.example.org ] || fail "PUBLIC_DOMAIN"
 [ "$(envval "$E17" PUBLIC_BASE_URL)" = https://af.example.org ] || fail "PUBLIC_BASE_URL"
-[ "$(envval "$E17" GOOGLE_OAUTH_CLIENT_SECRET)" = gsecret ] || fail "Google secret"
+[ "$(envval "$E17" GOOGLE_OAUTH_CLIENT_ID)" = gid ] || fail "Google client ID"
+[ "$(envval "$E17" GOOGLE_OAUTH_CLIENT_SECRET)" = 'g&s/e=c' ] || fail "Google secret (& / = survive)"
+ls "$D17/agent-fleet-$V"/.env.new.* > /dev/null 2>&1 && fail "a temporary .env was left behind"
 [ "$(envval "$E17" SUPER_ADMIN_EMAILS)" = root@example.org ] || fail "SUPER_ADMIN_EMAILS"
 [ "$(envval "$E17" AF_OAUTH_ALLOWED_EMAILS)" = root@example.org ] || fail "allowed defaults to the administrator"
 [ -z "$(envval "$E17" AF_OAUTH_ALLOWED_DOMAINS)" ] || fail "the template's example.com domain was left allowed"
-[ "$(envval "$E17" DOCKER_GID)" = 998 ] || fail "DOCKER_GID"
+[ "$(envval "$E17" DOCKER_GID)" = 4242 ] || fail "DOCKER_GID not taken from the docker group"
 [ "$(envval "$E17" DATA_DIR)" = "$DATA_BASE/data17" ] || fail "DATA_DIR"
 [ "$(envval "$E17" AF_PROVISION)" = invite ] || fail "AF_PROVISION default"
 mk="$(envval "$E17" AF_MASTER_KEY)"; ck="$(envval "$E17" AF_COOKIE_SECRET)"
 { [ "${#mk}" -ge 40 ] && [ "${#ck}" -ge 40 ] && [ "$mk" != "$ck" ]; } || fail "secrets not generated"
-grep -qF "$mk" "$WORK/c.err" || fail "generated AF_MASTER_KEY was not shown"
+[ "$(cat "$WORK/c.err" "$WORK/c.out" | grep -cF "$mk")" = 1 ] || fail "generated AF_MASTER_KEY was not shown exactly once"
 if grep -qF "$ck" "$WORK/c.err" "$WORK/c.out"; then fail "AF_COOKIE_SECRET was printed"; fi
 [ "$(stat -c %a "$E17")" = 600 ] || fail ".env is not mode 600"
 [ -d "$DATA_BASE/data17" ] || fail "DATA_DIR not created"
@@ -540,6 +556,7 @@ echo "ok"
 
 echo "== case 19: answers file + AF_INSTALL_UP=1 starts and waits for healthz; OIDC keys =="
 : > "$DOCKER_LOG"
+MK19="$(head -c 32 /dev/urandom | base64 | tr -d '\n')" # built at run time: no credential-shaped literal
 cat > "$WORK/answers19" <<ANS
 # comments and blank lines are fine
 
@@ -553,9 +570,11 @@ AF_INSTALL_OIDC_TRUST=issuer
 AF_INSTALL_ADMIN=a@example.net,b@example.net
 AF_INSTALL_ALLOWED=@example.net,partner@example.com
 AF_INSTALL_PROVISION=auto
-AF_INSTALL_MASTER_KEY=bXlrZXk=
+AF_INSTALL_MASTER_KEY=$MK19
 AF_INSTALL_UP=1
+AF_INSTALL_HEALTH_TIMEOUT=3
 ANS
+sed -i 's/$/\r/' "$WORK/answers19" # a file saved on Windows
 D19="$WORK/dest19"
 run_compose "$D19" AF_INSTALL_ANSWERS="$WORK/answers19" AF_INSTALL_DATA_DIR="$DATA_BASE/data19" AF_INSTALL_DOCKER_GID=1 \
   || { cat "$WORK/c.err"; fail "install-compose.sh failed with an answers file"; }
@@ -567,8 +586,8 @@ E19="$D19/agent-fleet-$V/.env"
 [ "$(envval "$E19" AF_OAUTH_ALLOWED_DOMAINS)" = example.net ] || fail "allowed domain"
 [ "$(envval "$E19" AF_OAUTH_ALLOWED_EMAILS)" = partner@example.com ] || fail "allowed address"
 [ "$(envval "$E19" AF_PROVISION)" = auto ] || fail "AF_PROVISION"
-[ "$(envval "$E19" AF_MASTER_KEY)" = bXlrZXk= ] || fail "supplied master key was replaced"
-if grep -qF "bXlrZXk=" "$WORK/c.err"; then fail "a master key the caller supplied was printed"; fi
+[ "$(envval "$E19" AF_MASTER_KEY)" = "$MK19" ] || fail "supplied master key was replaced"
+if grep -qF "$MK19" "$WORK/c.err"; then fail "a master key the caller supplied was printed"; fi
 grep -q "^docker compose up -d" "$DOCKER_LOG" || fail "compose up not run"
 grep -q "is running" "$WORK/c.out" || fail "no running message"
 echo notok > "$WORK/healthz"; rc=0
@@ -591,6 +610,54 @@ rc=0
 run_compose "$WORK/dest20" AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none AF_INSTALL_ADMIN=a@example.org \
   AF_INSTALL_DATA_DIR=/tmp/af || rc=$?
 { [ "$rc" = 2 ] && grep -q "under /tmp" "$WORK/c.err"; } || fail "DATA_DIR under /tmp was accepted"
+echo "ok"
+
+echo "== case 20b: more answers refused before any network or download =="
+BASE20=(AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=none AF_INSTALL_ADMIN=a@example.org)
+refused() { # refused <message-fragment> <extra VAR=value ...>
+  local frag="$1" rc=0; shift
+  NET_LOG="$WORK/net.log" run_compose "$WORK/dest20b" PATH="$NETBIN:$CBIN:$PATH" AF_VERSION= AF_DIST_URL_BASE= "${BASE20[@]}" "$@" || rc=$?
+  [ "$rc" = 2 ] || { cat "$WORK/c.err"; fail "expected exit 2 for: $*, got $rc"; }
+  grep -qF -- "$frag" "$WORK/c.err" || { cat "$WORK/c.err"; fail "no '$frag' for: $*"; }
+}
+: > "$WORK/net.log"
+refused "at least 32 bytes" AF_INSTALL_MASTER_KEY=tooshort
+refused "repeated pattern" AF_INSTALL_COOKIE_SECRET=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+# shellcheck disable=SC2016 # a literal $ is the point
+refused "is not an email address" 'AF_INSTALL_ADMIN=admin$UNSET@example.org'
+refused "not covered" AF_INSTALL_ALLOWED=partner.example.net
+refused "not a domain" AF_INSTALL_ALLOWED=@a@example.org
+refused "plain absolute path" AF_INSTALL_DATA_DIR=/var/../tmp/af
+refused "plain absolute path" AF_INSTALL_DATA_DIR=/srv/af:data
+refused "number of seconds" AF_INSTALL_HEALTH_TIMEOUT=soon
+[ ! -s "$WORK/net.log" ] || { cat "$WORK/net.log"; fail "the network was touched before the answers were validated"; }
+# no version given and an answer missing: still no network
+rc=0
+NET_LOG="$WORK/net.log" run_compose "$WORK/dest20b" PATH="$NETBIN:$CBIN:$PATH" AF_VERSION= AF_DIST_URL_BASE= AF_INSTALL_DOMAIN=af.example.org || rc=$?
+[ "$rc" = 2 ] && [ ! -s "$WORK/net.log" ] || fail "a missing answer was reported only after going to the network"
+# an unreadable answers file does not stop a fetch-only run
+run_compose "$WORK/dest20c" AF_SKIP_CONFIG=1 AF_INSTALL_ANSWERS=/nonexistent || { cat "$WORK/c.err"; fail "AF_SKIP_CONFIG=1 still read the answers file"; }
+echo "ok"
+
+echo "== case 20c: a failing secret generator stops the run with no .env =="
+FAILBIN="$WORK/failbin"; mkdir -p "$FAILBIN"
+printf '#!/bin/sh\nexit 1\n' > "$FAILBIN/head"; chmod +x "$FAILBIN/head"
+rc=0
+run_compose "$WORK/dest20d" PATH="$FAILBIN:$CBIN:$PATH" "${BASE20[@]}" AF_INSTALL_DATA_DIR="$DATA_BASE/data20d" || rc=$?
+[ "$rc" = 1 ] || fail "expected exit 1 when the secret cannot be generated, got $rc"
+[ ! -e "$WORK/dest20d/agent-fleet-$V/.env" ] || fail "a .env with an empty secret was written"
+echo "ok"
+
+echo "== case 20d: docker may not read the script from stdin under curl | bash =="
+: > "$DOCKER_LOG"
+rc=0
+cat "$ICOMPOSE" | env PATH="$CBIN:$PATH" DOCKER_LOG="$DOCKER_LOG" DOCKER_READ_STDIN=1 AF_VERSION="$V" \
+  AF_DIST_URL_BASE="file://$WORK/compose2" AF_DEST="$WORK/dest20e" AF_TTY=/nonexistent \
+  AF_HEALTH_URL="file://$WORK/healthz" AF_INSTALL_HEALTH_TIMEOUT=3 AF_INSTALL_UP=1 \
+  AF_INSTALL_DOMAIN=af.example.org AF_INSTALL_IDP=google AF_INSTALL_GOOGLE_CLIENT_ID=g \
+  AF_INSTALL_GOOGLE_CLIENT_SECRET=s AF_INSTALL_ADMIN=a@example.org AF_INSTALL_DATA_DIR="$DATA_BASE/data20e" \
+  bash > "$WORK/c.out" 2> "$WORK/c.err" || rc=$?
+{ [ "$rc" = 0 ] && grep -q "is running" "$WORK/c.out"; } || { cat "$WORK/c.err"; fail "the script was cut short while docker ran (rc=$rc)"; }
 echo "ok"
 
 echo "== case 21: no answers and no terminal: only the bundle is fetched (as before) =="

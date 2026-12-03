@@ -13,8 +13,8 @@
 # Answers come from the terminal (/dev/tty, so `curl | bash` can ask), or from the
 # AF_INSTALL_* variables below, or from a file of AF_INSTALL_*=value lines
 # (AF_INSTALL_ANSWERS). As soon as one answer is given by variable or file the run
-# never prompts: a missing required answer is an error (exit 2) raised before the
-# download. With no answer and no terminal only the bundle is fetched, as before.
+# never prompts: a missing or invalid answer is an error (exit 2) raised before any
+# network access. With no answer and no terminal only the bundle is fetched, as before.
 #
 # env, fetch:
 #   AF_VERSION        version to install (default: latest release)
@@ -42,13 +42,15 @@
 #                             written example.com or @example.com (default: the
 #                             administrator addresses) [AF_OAUTH_ALLOWED_EMAILS / _DOMAINS]
 #   AF_INSTALL_PROVISION      invite (default) | auto [AF_PROVISION]
-#   AF_INSTALL_DATA_DIR       absolute path (default: the .env.example value) [DATA_DIR]
+#   AF_INSTALL_DATA_DIR       plain absolute path, not under /tmp (default: the .env.example
+#                             value) [DATA_DIR]
 #   AF_INSTALL_DOCKER_GID     default: the host docker group, else the socket's group [DOCKER_GID]
 #   AF_INSTALL_MASTER_KEY, AF_INSTALL_COOKIE_SECRET
 #                             default: generated (32 random bytes, base64). The generated
 #                             master key is printed once. [AF_MASTER_KEY, AF_COOKIE_SECRET]
 #   AF_INSTALL_UP             1: run `docker compose up -d` and wait for /healthz
-#                             (default 0 when not asked on a terminal)
+#                             (default 0; ignored with IDP=none, when DATA_DIR could not be
+#                             created, and when .env already exists)
 #   AF_INSTALL_HEALTH_TIMEOUT seconds to wait for /healthz (default 120)
 #   AF_TTY, AF_HEALTH_URL     read prompts from this path / probe this URL (for testing)
 # shellcheck disable=SC2329 # the valid_* checks are called through a variable (ask, check_one)
@@ -72,7 +74,7 @@ case "$OS" in
 esac
 command -v docker >/dev/null 2>&1 \
   || die "docker is not installed (need Docker Engine + the compose plugin)"
-docker compose version >/dev/null 2>&1 \
+docker compose version >/dev/null 2>&1 </dev/null \
   || echo "WARNING: 'docker compose' (v2 plugin) not found — install it before 'docker compose up'" >&2
 
 fetch() { # fetch <url> <out>
@@ -87,7 +89,7 @@ fetch() { # fetch <url> <out>
 
 # ---- answers -> .env ---------------------------------------------------------
 # bash 3.2 (macOS) compatible: no associative arrays, no ${v,,}.
-INSTALL_KEYS="DOMAIN IDP GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OIDC_ID OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_TRUST ADMIN ALLOWED PROVISION DATA_DIR DOCKER_GID MASTER_KEY COOKIE_SECRET UP"
+INSTALL_KEYS="DOMAIN IDP GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OIDC_ID OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_TRUST ADMIN ALLOWED PROVISION DATA_DIR DOCKER_GID MASTER_KEY COOKIE_SECRET UP HEALTH_TIMEOUT"
 TTY="${AF_TTY:-/dev/tty}"
 VMSG=""
 
@@ -102,6 +104,7 @@ load_answers_file() {
   local f="$1" line k v
   [ -r "$f" ] || die_usage "AF_INSTALL_ANSWERS: cannot read $f"
   while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
     case "$line" in
       AF_INSTALL_[A-Z_]*=*) k="${line%%=*}"; v="${line#*=}" ;;
       *) continue ;;
@@ -114,13 +117,16 @@ load_answers_file() {
       *" ${k#AF_INSTALL_} "*) ;;
       *) die_usage "$f: unknown answer $k" ;;
     esac
-    [ -n "$(ans "${k#AF_INSTALL_}")" ] || set_ans "${k#AF_INSTALL_}" "$v"
+    # a variable that is set (even empty) wins over the file
+    [ -n "${!k+x}" ] || set_ans "${k#AF_INSTALL_}" "$v"
   done < "$f"
 }
 
 any_answer_given() {
   local k
-  for k in $INSTALL_KEYS; do [ -z "$(ans "$k")" ] || return 0; done
+  for k in $INSTALL_KEYS; do # the wait time is a tuning knob, not an answer
+    [ "$k" = HEALTH_TIMEOUT ] || [ -z "$(ans "$k")" ] || return 0
+  done
   return 1
 }
 
@@ -139,7 +145,7 @@ valid_domain() {
 }
 valid_email() {
   local re='^[^@[:space:],]+@[^@[:space:],]+\.[^@[:space:],]+$'
-  [[ "$1" =~ $re ]]
+  [[ "$1" =~ $re ]] && safe_value "$1"
 }
 valid_emails() { # comma-separated addresses
   local e rest="$1"
@@ -156,11 +162,34 @@ valid_allowed() { # addresses and/or domains (example.com, @example.com)
   while [ -n "$rest" ]; do
     e="${rest%%,*}"
     case "$rest" in *,*) rest="${rest#*,}" ;; *) rest="" ;; esac
-    e="${e#@}"
-    if ! valid_email "$e" && ! [[ "$e" =~ $dre ]]; then
-      VMSG="'$e' is neither an email address nor a domain"; return 1
-    fi
+    case "$e" in
+      @*) [[ "${e#@}" =~ $dre ]] || { VMSG="'$e' is not a domain"; return 1; } ;;
+      *@*) valid_email "$e" || { VMSG="'$e' is not an email address"; return 1; } ;;
+      *) [[ "$e" =~ $dre ]] || { VMSG="'$e' is neither an email address nor a domain"; return 1; } ;;
+    esac
   done
+}
+# admin_allowed <admins> <allowed>: every administrator is let in by an address or domain
+# of the allow list. Without it the first administrator cannot sign in on a new install.
+admin_allowed() {
+  local a rest="$1" allowed=",$2," dom
+  while [ -n "$rest" ]; do
+    a="${rest%%,*}"
+    case "$rest" in *,*) rest="${rest#*,}" ;; *) rest="" ;; esac
+    dom="${a#*@}"
+    case "$allowed" in
+      *",$a,"*|*",@$dom,"*|*",$dom,"*) ;;
+      *) VMSG="the administrator $a is not covered by the sign-in list (add the address or @${dom})"; return 1 ;;
+    esac
+  done
+}
+valid_secs() { case "$1" in ""|*[!0-9]*) VMSG="must be a number of seconds"; return 1 ;; esac; }
+# Approximates the Control Plane's refusal of a weak AF_MASTER_KEY (AUTH=oauth): fewer
+# than 43 characters (32 bytes in base64) or fewer than 8 distinct characters.
+valid_secret_key() {
+  safe_value "$1" || return 1
+  [ "${#1}" -ge 43 ] || { VMSG="must be at least 32 bytes (43+ characters of base64: head -c 32 /dev/urandom | base64)"; return 1; }
+  [ "$(printf '%s' "$1" | fold -w1 | sort -u | wc -l)" -ge 8 ] || { VMSG="is a repeated pattern"; return 1; }
 }
 valid_idp() { case "$1" in google|oidc|none) ;; *) VMSG="choose google, oidc or none"; return 1 ;; esac; }
 valid_oidc_id() {
@@ -175,6 +204,7 @@ valid_flag() { case "$1" in 0|1) ;; *) VMSG="must be 0 or 1"; return 1 ;; esac; 
 valid_data_dir() {
   safe_value "$1" || return 1
   case "$1" in
+    *..*|*:*|*//*|*/./*|*/.) VMSG="must be a plain absolute path (no .., ':' or empty components)"; return 1 ;;
     /tmp|/tmp/*) VMSG="must not be under /tmp (it is wiped on reboot)"; return 1 ;;
     /*) ;;
     *) VMSG="must be an absolute path"; return 1 ;;
@@ -186,7 +216,7 @@ check_one() { # check_one <KEY> <validator>: validate a given answer
   "$2" "$v" || die_usage "AF_INSTALL_$1: $VMSG"
 }
 check_env_answers() {
-  local idp k
+  local idp k allowed
   [ -n "$(ans DOMAIN)" ] || die_usage "AF_INSTALL_DOMAIN is required (the Console's DNS name)"
   check_one DOMAIN valid_domain
   idp="$(ans IDP)"
@@ -211,11 +241,14 @@ check_env_answers() {
   [ -n "$(ans ADMIN)" ] || die_usage "AF_INSTALL_ADMIN is required (the first administrator's address)"
   check_one ADMIN valid_emails
   [ -z "$(ans ALLOWED)" ] || check_one ALLOWED valid_allowed
+  allowed="$(ans ALLOWED)"; [ -n "$allowed" ] || allowed="$(ans ADMIN)"
+  admin_allowed "$(ans ADMIN)" "$allowed" || die_usage "AF_INSTALL_ALLOWED: $VMSG"
   [ -z "$(ans PROVISION)" ] || check_one PROVISION valid_provision
   [ -z "$(ans DATA_DIR)" ] || check_one DATA_DIR valid_data_dir
   [ -z "$(ans DOCKER_GID)" ] || check_one DOCKER_GID valid_gid
-  [ -z "$(ans MASTER_KEY)" ] || check_one MASTER_KEY safe_value
-  [ -z "$(ans COOKIE_SECRET)" ] || check_one COOKIE_SECRET safe_value
+  [ -z "$(ans MASTER_KEY)" ] || check_one MASTER_KEY valid_secret_key
+  [ -z "$(ans COOKIE_SECRET)" ] || check_one COOKIE_SECRET valid_secret_key
+  [ -z "$(ans HEALTH_TIMEOUT)" ] || check_one HEALTH_TIMEOUT valid_secs
   [ -z "$(ans UP)" ] || check_one UP valid_flag
   return 0
 }
@@ -263,7 +296,11 @@ ask_answers() {
   esac
   ask ADMIN "First administrator's email (comma-separated for more)" "" valid_emails
   def="$(ans ADMIN)"
-  ask ALLOWED "Who may sign in: addresses or domains, comma-separated" "$def" valid_allowed
+  while :; do
+    ask ALLOWED "Who may sign in: addresses or domains, comma-separated" "$def" valid_allowed
+    admin_allowed "$(ans ADMIN)" "$(ans ALLOWED)" && break
+    say "  $VMSG"
+  done
   ask PROVISION "Anyone else: invite (admin adds them) or auto" invite valid_provision
   def="$(sed -n 's/^DATA_DIR=//p' "$TARGET/.env.example" | head -1)"
   ask DATA_DIR "Data directory (absolute path; hard to change later)" "$def" valid_data_dir
@@ -280,7 +317,13 @@ set_kv() {
   ' "$1" > "$1.new" && mv "$1.new" "$1"
 }
 
-gen_secret() { head -c 32 /dev/urandom | base64 | tr -d '\n'; }
+# A secret is only ever stored after it was generated successfully and is long enough.
+gen_secret() { # gen_secret <KEY>
+  local v
+  v="$(head -c 32 /dev/urandom | base64 | tr -d '\n')" || v=""
+  valid_secret_key "$v" || die "could not generate $1 (head/base64 failed): $VMSG"
+  set_ans "$1" "$v"
+}
 
 default_docker_gid() {
   local g=""
@@ -301,19 +344,25 @@ make_data_dir() {
   $sudo_cmd mkdir -p "$d" && $sudo_cmd chown 1000:1000 "$d"
 }
 
-probe() { # probe <url>: print the body, quietly, or fail
+probe() { # probe <url>: print the body, quietly; a failed or timed-out request fails
   if command -v curl >/dev/null 2>&1; then curl -fsS -m 3 "$1" 2>/dev/null
   else wget -qO- -T 3 "$1" 2>/dev/null; fi
 }
 
 # Write $TARGET/.env from the answers. Never overwrites: the final write is O_EXCL.
 write_env() {
-  local f="$TMP/env.new" idp id uid_key dom allowed allowed_dom="" allowed_mail="" e rest
+  local f="$TARGET/.env.new.$$" idp id uid_key dom allowed allowed_dom="" allowed_mail="" e rest
   local provision gid data
-  ( umask 077; cp "$TARGET/.env.example" "$f" )
+  # Built beside its destination (same filesystem, mode 600 from the first byte), then
+  # published with a hard link: it fails when .env exists and never leaves a half-written
+  # .env behind, whatever interrupts the build.
+  ENV_NEW="$f"
+  trap 'rm -rf "$TMP" "$ENV_NEW"' EXIT
+  umask 077 # every file below holds secrets: set_kv's rewrites stay mode 600 too
+  cp "$TARGET/.env.example" "$f"
   MASTER_GENERATED=0
-  [ -n "$(ans MASTER_KEY)" ] || { set_ans MASTER_KEY "$(gen_secret)"; MASTER_GENERATED=1; }
-  [ -n "$(ans COOKIE_SECRET)" ] || set_ans COOKIE_SECRET "$(gen_secret)"
+  [ -n "$(ans MASTER_KEY)" ] || { gen_secret MASTER_KEY; MASTER_GENERATED=1; }
+  [ -n "$(ans COOKIE_SECRET)" ] || gen_secret COOKIE_SECRET
   dom="$(ans DOMAIN)"
   set_kv "$f" PUBLIC_DOMAIN "$dom"
   set_kv "$f" PUBLIC_BASE_URL "https://$dom"
@@ -355,8 +404,9 @@ write_env() {
   [ -z "$allowed_mail" ] || set_kv "$f" AF_OAUTH_ALLOWED_EMAILS "$allowed_mail"
   provision="$(ans PROVISION)"; [ -n "$provision" ] || provision=invite
   set_kv "$f" AF_PROVISION "$provision"
-  ( umask 077; set -C; cat "$f" > "$TARGET/.env" ) 2>/dev/null \
-    || die "$TARGET/.env appeared while the installer ran — left untouched"
+  ln "$f" "$TARGET/.env" 2>/dev/null \
+    || die "could not create $TARGET/.env (it appeared while the installer ran, or the directory is read-only) — nothing was overwritten"
+  rm -f "$f"
   DATA_DIR_VALUE="$data"
 }
 
@@ -377,20 +427,40 @@ EOF
 }
 
 start_stack() {
-  local addr url timeout waited=0
+  local addr url timeout end body
   say "==> docker compose up -d"
-  ( cd "$TARGET" && docker compose up -d ) || { say "ERROR: docker compose up failed"; return 1; }
+  ( cd "$TARGET" && docker compose up -d < /dev/null ) || { say "ERROR: docker compose up failed"; return 1; }
   addr="$(sed -n 's/^CP_ADDR=//p' "$TARGET/.env" | head -1)"
   url="${AF_HEALTH_URL:-http://${addr:-127.0.0.1:8099}/healthz}"
   timeout="${AF_INSTALL_HEALTH_TIMEOUT:-120}"
   say "==> waiting for $url (up to ${timeout}s)"
-  while [ "$waited" -lt "$timeout" ]; do
-    [ "$(probe "$url")" = ok ] && return 0
-    sleep 3; waited=$((waited + 3))
+  end=$((SECONDS + timeout))
+  while [ "$SECONDS" -lt "$end" ]; do
+    if body="$(probe "$url")" && [ "$body" = ok ]; then return 0; fi
+    sleep 2
   done
   say "ERROR: the Control Plane did not answer ok at $url — see: cd $TARGET && docker compose logs cp"
   return 1
 }
+
+# What to do about .env, decided before anything touches the network so a missing or
+# bad answer fails fast:  env (answers given) | ask (a terminal) | skip (fetch only);
+# once the target directory is known an existing .env turns it into keep.
+CONFIG=skip
+INTERACTIVE=0
+if [ "${AF_SKIP_CONFIG:-}" = 1 ]; then
+  :
+elif [ "$OS" = Darwin ]; then
+  : # the Mac setup has its own values (overlay, DOCKER_GID, DATA_DIR): macos.md
+else
+  if [ -n "${AF_INSTALL_ANSWERS:-}" ]; then load_answers_file "$AF_INSTALL_ANSWERS"; fi
+  if any_answer_given; then
+    CONFIG='env'
+    check_env_answers
+  elif have_tty; then
+    CONFIG=ask
+  fi
+fi
 
 # Resolve the latest version from the releases/latest redirect target tag
 # (does not depend on the API rate limit).
@@ -414,24 +484,13 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 TARGET="$DEST/agent-fleet-$VER"
 
-# What to do about .env, decided before anything is downloaded so a missing answer
-# fails fast:  keep (one exists) | env (answers given) | ask (a terminal) | skip.
-CONFIG=skip
-INTERACTIVE=0
-if [ -n "${AF_INSTALL_ANSWERS:-}" ]; then load_answers_file "$AF_INSTALL_ANSWERS"; fi
-if [ "${AF_SKIP_CONFIG:-}" = 1 ]; then
-  CONFIG=skip
-elif [ "$OS" = Darwin ]; then
-  CONFIG=skip # the Mac setup has its own values (overlay, DOCKER_GID, DATA_DIR): macos.md
-elif [ -e "$TARGET/.env" ]; then
+# An existing .env wins over every answer; a terminal is read through one descriptor
+# (the script itself may be the pipe on stdin).
+if [ "$CONFIG" != skip ] && [ -e "$TARGET/.env" ]; then
   CONFIG=keep
-elif any_answer_given; then
-  CONFIG='env'
-  check_env_answers
-elif have_tty; then
-  CONFIG=ask
+elif [ "$CONFIG" = ask ]; then
   INTERACTIVE=1
-  exec 3< "$TTY" # one descriptor for every answer (the script itself may be the pipe on stdin)
+  exec 3< "$TTY"
 fi
 
 echo "==> downloading agent-fleet $VER (compose bundle): $BASE/v$VER/$BUNDLE"
@@ -472,14 +531,14 @@ fi
 if [ "$PULL_IMAGES" = 1 ]; then
   ok=1
   echo "==> pulling images (docker compose pull)"
-  ( cd "$TARGET" && docker compose --env-file .env.example pull ) || ok=0
+  ( cd "$TARGET" && docker compose --env-file .env.example pull < /dev/null ) || ok=0
   # The workspace image is not a compose service (the CP launches it per user with
   # `docker run`), so `compose pull` skips it. Fetch it here too, otherwise the
   # first person to press Start pays for the whole download.
   ws="$(sed -n 's/^WS_IMAGE=//p' "$TARGET/.env.example" | head -1)"
   if [ -n "$ws" ]; then
     echo "==> pulling the workspace image ($ws)"
-    docker pull "$ws" || ok=0
+    docker pull "$ws" < /dev/null || ok=0
   fi
   if [ "$ok" = 0 ]; then
     echo "    note: a pull failed — check registry access, or set REGISTRY in .env to a" >&2
