@@ -186,14 +186,37 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	for _, d := range defs {
 		known[d.ID] = true
 	}
-	days := make([]store.MCPCallDay, 0, len(rep.Days))
+	// A date past the CP's own retention is not stored: a prune would only race with it.
+	// Each day, and each day x definition, is stored once, at its highest.
+	keep := PruneBefore(time.Now())
+	type key struct{ day, id string }
+	dayAt := map[string]int{}
+	countAt := map[key]int{}
+	var days []store.MCPCallDay
 	var counts []store.MCPCallCount
 	for _, d := range rep.Days {
-		days = append(days, store.MCPCallDay{Day: d.Date, Closed: d.Closed, Partial: d.Partial})
+		if d.Date < keep {
+			continue
+		}
+		if i, seen := dayAt[d.Date]; seen {
+			days[i].Closed = days[i].Closed || d.Closed
+			days[i].Partial = days[i].Partial || d.Partial
+		} else {
+			dayAt[d.Date] = len(days)
+			days = append(days, store.MCPCallDay{Day: d.Date, Closed: d.Closed, Partial: d.Partial})
+		}
 		for _, c := range d.Defs {
 			if !known[c.ID] {
 				continue
 			}
+			k := key{d.Date, c.ID}
+			if i, seen := countAt[k]; seen {
+				cc := &counts[i]
+				cc.Sent, cc.Assumed, cc.Limited = max(cc.Sent, c.Sent), max(cc.Assumed, c.Assumed), max(cc.Limited, c.Limited)
+				cc.Partial = cc.Partial || c.Partial
+				continue
+			}
+			countAt[k] = len(counts)
 			counts = append(counts, store.MCPCallCount{Day: d.Date, ServerID: c.ID, Sent: c.Sent, Assumed: c.Assumed, Limited: c.Limited, Partial: c.Partial})
 		}
 	}

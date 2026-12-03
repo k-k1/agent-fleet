@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 // MCPCallDay is one date a member's Agent reported MCP tool-call totals for (ADR 0149
@@ -36,7 +37,8 @@ type MCPCallStore interface {
 	// MCPCallCursor is where the next pull of the membership's Agent starts: since and the Agent
 	// run that gave it ("" "" = never pulled).
 	MCPCallCursor(ctx context.Context, membershipID string) (since, run string, err error)
-	// FoldMCPCalls merges one pull into the stored totals and moves the cursor from (fromSince,
+	// FoldMCPCalls merges one pull into the stored totals (each day, and each day x server, at
+	// most once) and moves the cursor from (fromSince,
 	// fromRun), what the pull started from, to (since, run), in one transaction. Counts and the
 	// collection time keep the higher of the stored and the received value, and closed and
 	// partial stay true once set, so a repeated or out-of-order pull changes nothing. A cursor
@@ -64,6 +66,17 @@ func higher(table, col string) string {
 	return col + ` = CASE WHEN excluded.` + col + ` > ` + table + `.` + col + ` THEN excluded.` + col + ` ELSE ` + table + `.` + col + ` END`
 }
 
+// mcpCallFoldBatch is how many rows one INSERT carries: 8 columns x 100 rows stays under SQLite's
+// oldest limit of 999 parameters. A batch must not name one key twice (Postgres refuses to
+// update a row twice in one statement); the caller passes each day and day x server once.
+const mcpCallFoldBatch = 100
+
+// valuesRows is "(?,?),(?,?)" for rows rows of cols placeholders.
+func valuesRows(rows, cols int) string {
+	row := "(" + strings.TrimSuffix(strings.Repeat("?,", cols), ",") + ")"
+	return strings.TrimSuffix(strings.Repeat(row+",", rows), ",")
+}
+
 func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, days []MCPCallDay, counts []MCPCallCount, fromSince, fromRun, since, run string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -71,21 +84,31 @@ func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, d
 	}
 	defer tx.Rollback()
 	now := NowTS()
-	for _, d := range days {
+	// Many rows per statement: a first pull can carry 90 days of every definition, and one round
+	// trip per row would outlast the pull's budget on Postgres.
+	for i := 0; i < len(days); i += mcpCallFoldBatch {
+		batch := days[i:min(i+mcpCallFoldBatch, len(days))]
+		args := make([]any, 0, 6*len(batch))
+		for _, d := range batch {
+			args = append(args, membershipID, tenantID, d.Day, b2i(d.Closed), b2i(d.Partial), now)
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO mcp_call_day(membership_id, tenant_id, day, closed, partial, collected_at) VALUES(?,?,?,?,?,?)
+			`INSERT INTO mcp_call_day(membership_id, tenant_id, day, closed, partial, collected_at) VALUES `+valuesRows(len(batch), 6)+`
 			 ON CONFLICT(membership_id, day) DO UPDATE SET `+higher("mcp_call_day", "closed")+`, `+higher("mcp_call_day", "partial")+`, `+
-				higher("mcp_call_day", "collected_at"),
-			membershipID, tenantID, d.Day, b2i(d.Closed), b2i(d.Partial), now); err != nil {
+				higher("mcp_call_day", "collected_at"), args...); err != nil {
 			return err
 		}
 	}
-	for _, c := range counts {
+	for i := 0; i < len(counts); i += mcpCallFoldBatch {
+		batch := counts[i:min(i+mcpCallFoldBatch, len(counts))]
+		args := make([]any, 0, 8*len(batch))
+		for _, c := range batch {
+			args = append(args, membershipID, tenantID, c.Day, c.ServerID, c.Sent, c.Assumed, c.Limited, b2i(c.Partial))
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO mcp_call_count(membership_id, tenant_id, day, server_id, sent, assumed, limited, partial) VALUES(?,?,?,?,?,?,?,?)
+			`INSERT INTO mcp_call_count(membership_id, tenant_id, day, server_id, sent, assumed, limited, partial) VALUES `+valuesRows(len(batch), 8)+`
 			 ON CONFLICT(membership_id, day, server_id) DO UPDATE SET `+higher("mcp_call_count", "sent")+`, `+higher("mcp_call_count", "assumed")+`, `+
-				higher("mcp_call_count", "limited")+`, `+higher("mcp_call_count", "partial"),
-			membershipID, tenantID, c.Day, c.ServerID, c.Sent, c.Assumed, c.Limited, b2i(c.Partial)); err != nil {
+				higher("mcp_call_count", "limited")+`, `+higher("mcp_call_count", "partial"), args...); err != nil {
 			return err
 		}
 	}

@@ -60,9 +60,7 @@ type MeterReportDef struct {
 var errMeterOff = errors.New("the MCP call counter is not running")
 
 // ReportTenantTotals reports the tenant definitions' totals for the dates from since to the open
-// date. since "" or given by another run than this one means the whole retention window. A since
-// this run handed out is honoured even when it has fallen behind the window: that date waited for
-// a reservation, and its final state is still owed.
+// date. since "" or given by another run than this one means the whole retention window.
 func ReportTenantTotals(ctx context.Context, run, since string) (MeterReport, error) {
 	m := meterCur.Load()
 	if m == nil {
@@ -75,24 +73,45 @@ func ReportTenantTotals(ctx context.Context, run, since string) (MeterReport, er
 // test can hold it.
 var meterReportRead = func(m *meterStore, date string) (*meterDay, error) { return m.readDay(date) }
 
-// report answers in two steps so the relay never waits on it: under the lock it takes what can
-// still change (the records held in memory: the open date, dates with open reservations, dates
-// whose write failed) and the list of dates to read; the records only on disk are closed dates no
-// write of this run touches again, and are read after the lock is released.
+// meterReportSlot lets one report run at a time: a read stuck on the home volume must not have
+// every later pull start another one behind it.
+var meterReportSlot = make(chan struct{}, 1)
+
+// errMeterBusy is a report asked while another is still reading.
+var errMeterBusy = errors.New("another MCP call report is still being read")
+
+// meterOwedDays is how long a date older than the retention window is still reported after its
+// last tenant reservation settled, so a pull whose answer was lost gets its final state again.
+const meterOwedDays = 7
+
+// report answers without any file I/O under the meter's lock, so the relay never waits on it: under
+// the lock it takes what can still change (the records held in memory: the open date, dates with
+// open reservations, dates whose write failed) and the list of dates to read. The records only on
+// disk are closed dates no write of this run touches again, and are read after the lock is
+// released. It neither flushes, recovers nor advances the open date: the ticker does that.
+//
+// A date older than the window whose tenant reservation is still open (its upstream has not
+// answered for longer than the window) is reported on its own, apart from the window, and kept in
+// memory as owed until meterOwedDays after it closed. It does not hold the cursor, so the window's
+// dates keep being collected however long it stays open.
 func (m *meterStore) report(ctx context.Context, run, since string) (MeterReport, error) {
+	if err := ctx.Err(); err != nil {
+		return MeterReport{}, err
+	}
+	select {
+	case meterReportSlot <- struct{}{}:
+		defer func() { <-meterReportSlot }()
+	default:
+		return MeterReport{}, errMeterBusy
+	}
 	m.mu.Lock()
 	if m.sealed {
 		m.mu.Unlock()
 		return MeterReport{}, errMeterOff
 	}
-	if !m.stopped {
-		// As the ticker does: the closure of yesterday must not wait for its next wake.
-		m.flushDirtyLocked()
-		m.advanceLocked()
-	}
 	window := dateAdd(m.open, -meterRetention)
 	from := window
-	if run == m.run && validDate(since) && (since >= window || (m.floor != "" && since >= m.floor)) {
+	if run == m.run && validDate(since) && since > window {
 		from = since
 	}
 	rep := MeterReport{Run: m.run, Open: m.open, Cursor: m.open, Days: []MeterReportDay{}}
@@ -100,13 +119,26 @@ func (m *meterStore) report(ctx context.Context, run, since string) (MeterReport
 		// The last run's records are not all recovered yet: any date may still turn partial.
 		rep.Cursor = min(rep.Cursor, window)
 	}
-	// A date before from with an open reservation of a tenant definition (one older than the
-	// window) is still reported, so it is never dropped while it can change.
-	for date, d := range m.days {
-		if date < from && d.tenantOpen() {
-			rep.Days = append(rep.Days, d.reportTenant(false))
-			rep.Cursor = min(rep.Cursor, date)
+	for date, closedAt := range m.owed {
+		if closedAt != "" && m.open > dateAdd(closedAt, meterOwedDays) {
+			delete(m.owed, date)
+			m.evictLocked(date)
 		}
+	}
+	for date, d := range m.days {
+		if date >= window {
+			continue
+		}
+		_, owed := m.owed[date]
+		switch {
+		case d.tenantOpen():
+			m.owed[date] = ""
+		case !owed:
+			continue
+		case m.owed[date] == "":
+			m.owed[date] = m.open
+		}
+		rep.Days = append(rep.Days, d.reportTenant(true))
 	}
 	var onDisk []string
 	for date := from; date != "" && date <= m.open; date = dateAdd(date, 1) {
@@ -146,13 +178,10 @@ func (m *meterStore) report(ctx context.Context, run, since string) (MeterReport
 		}
 		rep.Days = append(rep.Days, rd)
 	}
+	if err := ctx.Err(); err != nil {
+		return MeterReport{}, err
+	}
 	sort.Slice(rep.Days, func(i, j int) bool { return rep.Days[i].Date < rep.Days[j].Date })
-
-	m.mu.Lock()
-	// Records from the cursor on are kept past the retention window until a later report moves
-	// it, so a final state the CP has not collected yet is not pruned first.
-	m.floor = rep.Cursor
-	m.mu.Unlock()
 	return rep, nil
 }
 
@@ -193,6 +222,8 @@ func HandleMeterReport(w http.ResponseWriter, r *http.Request) {
 	}
 	rep, err := ReportTenantTotals(r.Context(), q.Get("run"), since)
 	if err != nil {
+		// The CP tries again on its next pull: the counter is not running, another report is
+		// still reading, or the caller went away.
 		httpx.WriteErr(w, http.StatusServiceUnavailable, "meter_off", err.Error())
 		return
 	}

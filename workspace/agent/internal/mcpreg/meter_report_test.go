@@ -11,6 +11,14 @@ import (
 	"time"
 )
 
+// tickTo moves the clock and advances the open date, as the meter's ticker does.
+func tickTo(m *meterStore, clock *meterClock, ts time.Time) {
+	clock.set(ts)
+	m.mu.Lock()
+	m.advanceLocked()
+	m.mu.Unlock()
+}
+
 func reportDates(rep MeterReport) []string {
 	out := []string{}
 	for _, d := range rep.Days {
@@ -46,7 +54,7 @@ func TestMeterReportTenantTotalsAndClosure(t *testing.T) {
 
 	clock.set(at("2027-01-11", "23:59"))
 	late := reserve(t, m, "t1", OriginTenant)
-	clock.set(at("2027-01-12", "00:05"))
+	tickTo(m, clock, at("2027-01-12", "00:05"))
 
 	rep, err := m.report(context.Background(), m.run, "")
 	if err != nil {
@@ -166,7 +174,7 @@ func TestMeterReportIgnoresUserReservations(t *testing.T) {
 	r := reserve(t, m, "t1", OriginTenant)
 	m.settle(r, true, false)
 	late := reserve(t, m, "u1", OriginUser)
-	clock.set(at("2027-01-11", "00:05"))
+	tickTo(m, clock, at("2027-01-11", "00:05"))
 	before, _ := m.report(context.Background(), m.run, "")
 	m.settle(late, true, false)
 	after, _ := m.report(context.Background(), m.run, "")
@@ -191,7 +199,7 @@ func TestMeterReportAfterAnUncleanRunMarksPastDatesPartial(t *testing.T) {
 	clock.set(at("2027-01-11", "12:00"))
 	r := reserve(t, m, "t1", OriginTenant)
 	m.settle(r, true, false)
-	clock.set(at("2027-01-12", "12:00"))
+	tickTo(m, clock, at("2027-01-12", "12:00"))
 	rep, _ := m.report(context.Background(), m.run, "")
 	if d := reportDay(t, rep, "2027-01-11"); !d.Closed || d.Partial || rep.Cursor != "2027-01-12" {
 		t.Fatalf("before the crash: %+v cursor %s", d, rep.Cursor)
@@ -262,57 +270,98 @@ func TestMeterReportStopsWhenTheCallerGoesAway(t *testing.T) {
 	}
 }
 
-// A date that waited past the retention window for its reservation is still reported, and its
-// record is not pruned before the report that hands out a later cursor.
-func TestMeterReportKeepsADateOlderThanTheWindowUntilCollected(t *testing.T) {
+// A date whose tenant reservation stays open past the retention window is reported on its own:
+// the window's dates keep being collected meanwhile, and once it closes its final state is
+// reported on every pull for meterOwedDays, so an answer the CP lost is sent again.
+func TestMeterReportOwesADateOlderThanTheWindow(t *testing.T) {
 	old := meterRetention
 	meterRetention = 2
 	t.Cleanup(func() { meterRetention = old })
 	clock := withMeterHome(t, at("2027-01-10", "12:00"))
 	m := startMeter()
 	hung := reserve(t, m, "t1", OriginTenant)
-	advance := func(date string) {
-		clock.set(at(date, "12:00"))
-		m.mu.Lock()
-		m.advanceLocked()
-		m.mu.Unlock()
-	}
-	advance("2027-01-14")
+	tickTo(m, clock, at("2027-01-14", "12:00"))
+	r := reserve(t, m, "t1", OriginTenant)
+	m.settle(r, true, false)
 	rep, _ := m.report(context.Background(), m.run, "")
-	if d := reportDay(t, rep, "2027-01-10"); d.Closed || rep.Cursor != "2027-01-10" {
-		t.Fatalf("an open date older than the window: %+v cursor %s", d, rep.Cursor)
+	if d := reportDay(t, rep, "2027-01-10"); d.Closed {
+		t.Fatalf("the old date is still open: %+v", d)
+	}
+	if d := reportDay(t, rep, "2027-01-14"); d.Defs[0].Sent != 1 || rep.Cursor != "2027-01-14" {
+		t.Fatalf("the old open date must not hold today's collection: %+v cursor %s", d, rep.Cursor)
 	}
 	m.settle(hung, true, false)
-	advance("2027-01-15") // prunes what is past the window, except from the cursor on
+	tickTo(m, clock, at("2027-01-15", "12:00")) // prunes what is past the window
+	for i := 0; i < 2; i++ {                    // the first answer is lost; the same pull again gets the same state
+		rep, _ = m.report(context.Background(), m.run, "2027-01-14")
+		if d := reportDay(t, rep, "2027-01-10"); !d.Closed || len(d.Defs) != 1 || d.Defs[0].Sent != 1 {
+			t.Fatalf("pull %d, the final state of the old date: %+v", i, d)
+		}
+	}
+	tickTo(m, clock, at("2027-01-23", "12:00"))
 	rep, _ = m.report(context.Background(), m.run, rep.Cursor)
-	d := reportDay(t, rep, "2027-01-10")
-	if !d.Closed || len(d.Defs) != 1 || d.Defs[0].Sent != 1 {
-		t.Fatalf("the final state of the old date: %+v", d)
+	if got := reportDates(rep); len(got) == 0 || got[0] == "2027-01-10" {
+		t.Fatalf("still reported after meterOwedDays: %v", got)
 	}
-	if rep.Cursor != "2027-01-15" {
-		t.Fatalf("cursor %s", rep.Cursor)
-	}
-	// Collected: the next advance prunes it.
-	advance("2027-01-16")
+	tickTo(m, clock, at("2027-01-24", "12:00"))
 	if _, err := os.Stat(filepath.Join(meterDir(), "2027-01-10.json")); !os.IsNotExist(err) {
-		t.Fatalf("the collected old record was kept: %v", err)
+		t.Fatalf("the old record was kept after it stopped being owed: %v", err)
 	}
 }
 
+// One report at a time: a read stuck on disk does not have later pulls pile up behind it, and a
+// caller that goes away during the read gets no answer built from half of it.
+func TestMeterReportOneAtATimeAndCancelled(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "12:00"))
+	m := startMeter()
+	tickTo(m, clock, at("2027-01-11", "12:00"))
+	entered, release := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(context.Background())
+	old := meterReportRead
+	meterReportRead = func(m *meterStore, date string) (*meterDay, error) {
+		if date == "2027-01-10" {
+			close(entered)
+			<-release
+			cancel()
+		}
+		return old(m, date)
+	}
+	t.Cleanup(func() { meterReportRead = old })
+	done := make(chan error)
+	go func() {
+		_, err := m.report(ctx, m.run, "")
+		done <- err
+	}()
+	<-entered
+	if _, err := m.report(context.Background(), m.run, ""); err != errMeterBusy {
+		t.Fatalf("a second report while one reads: %v", err)
+	}
+	close(release)
+	if err := <-done; err == nil {
+		t.Fatal("a report whose caller went away answered")
+	}
+	meterReportRead = old
+	if _, err := m.report(context.Background(), m.run, ""); err != nil {
+		t.Fatalf("the slot was not given back: %v", err)
+	}
+}
+
+// While the last run's records wait for their recovery the cursor stays at the window's start, and
+// the report leaves the recovery (file I/O under the meter's lock) to the relay and the ticker.
 func TestMeterReportHoldsTheCursorWhileRecoveryWaits(t *testing.T) {
 	clock := withMeterHome(t, at("2027-01-10", "12:00"))
 	m := startMeter()
-	clock.set(at("2027-01-11", "12:00"))
-	// A directory that can be written by name but not listed: the recovery cannot finish.
-	if err := os.Chmod(meterDir(), 0o300); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(meterDir(), 0o700) })
+	tickTo(m, clock, at("2027-01-11", "12:00"))
 	m.mu.Lock()
 	m.needRecover = true
 	m.mu.Unlock()
 	rep, _ := m.report(context.Background(), m.run, "")
 	if rep.Cursor != dateAdd("2027-01-11", -meterRetention) {
 		t.Fatalf("cursor %s", rep.Cursor)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.needRecover {
+		t.Fatal("the report ran the recovery itself")
 	}
 }

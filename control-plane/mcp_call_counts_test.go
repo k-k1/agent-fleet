@@ -426,3 +426,60 @@ func TestMCPCallsSweepDoesNotStarveTheTail(t *testing.T) {
 		t.Fatalf("the workspace behind the wedged one was not collected: %+v", counts)
 	}
 }
+
+// A first pull of a full window with every definition known goes through the normal pull, within
+// the sweep's per-Agent budget.
+func TestMCPCallsStoresAFullWindowWithinThePullBudget(t *testing.T) {
+	st, mgr, ws, ag, rt := mcpCallsFixture(t)
+	ctx := context.Background()
+	var rows []store.MCPServerRow
+	for j := 0; j < 129; j++ {
+		rows = append(rows, store.MCPServerRow{
+			ID: fmt.Sprintf("%032d", j), Name: fmt.Sprintf("def-%d", j), Transport: "http", URL: "https://mcp.example/" + fmt.Sprint(j),
+			Targets: "session", Enabled: true, Auth: "oauth", CreatedAt: store.NowTS(), UpdatedAt: store.NowTS(),
+		})
+	}
+	if _, err := st.CreateMCPServers(ctx, ws.TenantID, rows); err != nil {
+		t.Fatal(err)
+	}
+	open := time.Now().UTC()
+	days := []map[string]any{}
+	for i := 90; i >= 0; i-- {
+		defs := []meterDef{{"id": "gmail", "sent": 1}}
+		for _, r := range rows {
+			defs = append(defs, meterDef{"id": r.ID, "sent": 2})
+		}
+		days = append(days, meterDay(open.AddDate(0, 0, -i).Format(usageDayFmt), i > 0, false, defs...))
+	}
+	ag.set(meterReport("r", open.Format(usageDayFmt), open.Format(usageDayFmt), days...))
+	pctx, cancel := context.WithTimeout(ctx, usageSessionTimeout)
+	defer cancel()
+	if err := mgr.pullMCPCalls(pctx, ws, rt); err != nil {
+		t.Fatal(err)
+	}
+	if d, c := storedMCPCalls(t, st, ws.TenantID); len(d) != 91 || len(c) != 91*130 {
+		t.Fatalf("stored %d days, %d counts", len(d), len(c))
+	}
+}
+
+// A report naming a day or a definition twice is stored once, at its highest; a day past the
+// CP's retention is not stored at all.
+func TestMCPCallsDuplicatesAndExpiredDays(t *testing.T) {
+	st, mgr, ws, ag, rt := mcpCallsFixture(t)
+	today := time.Now().UTC().Format(usageDayFmt)
+	expired := time.Now().UTC().AddDate(0, 0, -mcpcalls.RetentionDays-1).Format(usageDayFmt)
+	ag.set(meterReport("r", today, today,
+		meterDay(expired, true, false, meterDef{"id": "gmail", "sent": 1}),
+		meterDay(today, false, false, meterDef{"id": "gmail", "sent": 2}, meterDef{"id": "gmail", "sent": 5, "assumed": 1}),
+		meterDay(today, false, true, meterDef{"id": "gmail", "sent": 3, "partial": true})))
+	if err := mgr.pullMCPCalls(context.Background(), ws, rt); err != nil {
+		t.Fatal(err)
+	}
+	days, counts := storedMCPCalls(t, st, ws.TenantID)
+	if len(days) != 1 || !days[today].Partial {
+		t.Fatalf("days %+v", days)
+	}
+	if c := counts[today+"/gmail"]; len(counts) != 1 || c.Sent != 5 || c.Assumed != 1 || !c.Partial {
+		t.Fatalf("counts %+v", counts)
+	}
+}

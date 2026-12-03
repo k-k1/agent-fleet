@@ -234,9 +234,11 @@ type meterStore struct {
 	tickDone chan struct{}
 	// failedLogged keeps a failing disk from logging every call.
 	failedLogged map[string]bool
-	// floor is the cursor last handed to the CP (meter_report.go): records from it on are not
-	// pruned, so a date whose final state the CP still owes is kept until it is collected.
-	floor string
+	// owed are dates older than the retention window that a report found with an open tenant
+	// reservation (meter_report.go), with the open date at which they were first reported
+	// closed ("" while still open). They stay in memory, so pruned or not, and keep being
+	// reported until meterOwedDays after that.
+	owed map[string]string
 }
 
 var (
@@ -283,7 +285,7 @@ func startMeter() *meterStore {
 	m := &meterStore{
 		dir: meterDir(), loc: meterLocation(), run: hex.EncodeToString(rb[:]),
 		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
-		touched: map[string]bool{}, failedLogged: map[string]bool{}, stopCh: make(chan struct{}),
+		touched: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]string{}, stopCh: make(chan struct{}),
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		log.Printf("mcp meter: %v", err)
@@ -538,7 +540,7 @@ func (m *meterStore) dayLocked(date string) *meterDay {
 // evictLocked drops date's record from memory once nothing needs it there.
 func (m *meterStore) evictLocked(date string) {
 	d := m.days[date]
-	if date == m.open || m.dirty[date] || (d != nil && d.hasOpen()) {
+	if _, owed := m.owed[date]; owed || date == m.open || m.dirty[date] || (d != nil && d.hasOpen()) {
 		return
 	}
 	delete(m.days, date)
@@ -706,7 +708,7 @@ func (m *meterStore) pruneLocked() {
 	}
 	for _, e := range ents {
 		name := e.Name()
-		if len(name) < 10 || !validDate(name[:10]) || name[:10] >= cut || m.days[name[:10]] != nil || (m.floor != "" && name[:10] >= m.floor) {
+		if len(name) < 10 || !validDate(name[:10]) || name[:10] >= cut || m.days[name[:10]] != nil {
 			continue
 		}
 		if rest := name[10:]; rest == ".json" || strings.HasPrefix(rest, ".json.bad-") {

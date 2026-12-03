@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/pgtest"
 )
@@ -91,6 +93,61 @@ func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
 			}
 			if since, _, _ := st.MCPCallCursor(ctx, mem.ID); since != "" {
 				t.Fatalf("a deleted membership's cursor remains: %q", since)
+			}
+		})
+	}
+}
+
+// A full first pull (91 days x 130 definitions) folds in one call well within a pull's budget, on
+// both dialects.
+func TestMCPCallFoldOfAFullWindow(t *testing.T) {
+	sqlite, err := OpenSQLite(filepath.Join(t.TempDir(), "cp.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sqlite.Close() })
+	stores := map[string]*SQL{"sqlite": sqlite}
+	if url, ok := pgtest.Schema(t); ok {
+		pg, err := OpenPostgres(url)
+		if err != nil {
+			t.Fatalf("open postgres: %v", err)
+		}
+		t.Cleanup(func() { pg.Close() })
+		stores["postgres"] = pg
+	}
+	for name, st := range stores {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			if err := st.Migrate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			tn, _ := st.CreateTenant(ctx, "sales", "Sales")
+			id, _ := st.UpsertIdentity(ctx, "w@acme.example", "w-acme-example", "")
+			mem, err := st.EnsureMembership(ctx, id.ID, tn.ID, "member")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var days []MCPCallDay
+			var counts []MCPCallCount
+			for d := 1; d <= 91; d++ {
+				day := fmt.Sprintf("2027-%02d-%02d", 1+(d-1)/28, 1+(d-1)%28)
+				days = append(days, MCPCallDay{Day: day, Closed: true})
+				for j := 0; j < 130; j++ {
+					counts = append(counts, MCPCallCount{Day: day, ServerID: fmt.Sprintf("%032d", j), Sent: int64(j)})
+				}
+			}
+			fctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			begin := time.Now()
+			for pass := 0; pass < 2; pass++ { // a first pull, then the same again as updates
+				if err := st.FoldMCPCalls(fctx, mem.ID, tn.ID, days, counts, "", "", "2027-04-07", "r"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Logf("two folds of %d counts: %v", len(counts), time.Since(begin))
+			_, got, err := st.ListMCPCalls(ctx, tn.ID, "2027-01-01", "2027-12-31")
+			if err != nil || len(got) != len(counts) {
+				t.Fatalf("read %d counts: %v", len(got), err)
 			}
 		})
 	}
