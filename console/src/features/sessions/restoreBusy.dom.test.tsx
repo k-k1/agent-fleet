@@ -60,8 +60,7 @@ describe("restore_busy", () => {
     await act(async () => {
       btn.click();
     });
-    expect(toasts().join("|")).toContain(t("err.restore_busy"));
-    expect(toasts().join("|")).not.toBe(t("arch.restore_failed"));
+    expect(toasts()).toEqual([t("err.restore_busy")]);
   });
 
   it("is shown when a work item's archived session is restored", async () => {
@@ -78,10 +77,22 @@ describe("restore_busy", () => {
       p = open("old");
     });
     await act(async () => {
-      (document.querySelector(".ui-confirm-actions .ui-btn-primary, .ui-confirm-actions button:last-child") as HTMLElement).click();
+      const ok = [...document.querySelectorAll(".ui-confirm-actions button")].find((b) => b.textContent === t("arch.restore"));
+      (ok as HTMLElement).click();
       await p;
     });
-    expect(toasts().join("|")).toContain(t("err.restore_busy"));
+    expect(toasts()).toEqual([t("err.restore_busy")]);
+  });
+
+  it("keeps the generic line for a body errDetail cannot render", async () => {
+    api.mockResolvedValue({ sessions: [{ name: "old", kind: "claude", title: "old" }] });
+    raw.mockResolvedValue(new Response(JSON.stringify({ error: { message: 42 } }), { status: 502 }));
+    await mount(<ArchivedModal />);
+    const btn = [...document.querySelectorAll("button")].find((b) => b.textContent === t("arch.restore"))!;
+    await act(async () => {
+      btn.click();
+    });
+    expect(toasts()).toEqual([t("arch.restore_failed")]);
   });
 
   it("keeps the generic line for an answer without a code", async () => {
