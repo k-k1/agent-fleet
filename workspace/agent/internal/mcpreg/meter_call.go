@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptrace"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -113,7 +114,8 @@ func (c *meterCall) finish() {
 		return
 	}
 	row := meterLogRow{
-		Time: meterNow().UTC(), Date: c.resv.date, Def: c.def, Origin: c.origin, Tool: c.tool,
+		// A copy of the bounded name: a slice of the client's would keep its whole body queued.
+		Time: meterNow().UTC(), Date: c.resv.date, Def: c.def, Origin: c.origin, Tool: strings.Clone(boundToolName(c.tool)),
 		Outcome: c.outcome, Assumed: c.assumed,
 	}
 	switch {

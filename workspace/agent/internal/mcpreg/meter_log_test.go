@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 // openDate is the current store's open date.
@@ -388,6 +390,8 @@ func TestAnswerOutcome(t *testing.T) {
 		{`{"isError":false}`, ``, outcomeOK},
 		{`{"isError":true}`, ``, outcomeToolError},
 		{`{"isError":"yes"}`, ``, outcomeUpstreamError},
+		{`{"isError":null}`, ``, outcomeUpstreamError},
+		{`{"isError":false}`, ``, outcomeOK},
 		{`{"resultType":"input_required"}`, ``, outcomeUnknown},
 		{`{"isError":true,"IsError":false}`, ``, outcomeUpstreamError},
 		{``, `{"code":1,"message":"x"}`, outcomeRPCError},
@@ -765,13 +769,13 @@ func TestRelayStopWithACallUnderWayKeepsRowsAndCountTogether(t *testing.T) {
 	hold := make(chan struct{})
 	var holdOnce sync.Once
 	release := func() { holdOnce.Do(func() { close(hold) }) }
-	t.Cleanup(release)
 	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request, _ int) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		http.NewResponseController(w).Flush()
 		<-hold
 	})
+	t.Cleanup(release) // before the upstream's Close (cleanups run last first)
 	e := newRelayEnv(t, up)
 	date := openDate(t)
 	go func() {
@@ -866,13 +870,22 @@ func TestMeterLogQueueIsBounded(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	enqueue() // queued
-	enqueue() // past the queue
-	if dd := diskDef(t, "2026-12-01", "d1"); dd.LogOmitted != 1 {
+	enqueue() // past the queue: left out in memory, nothing written on the caller's way out
+	if dd := diskDef(t, "2026-12-01", "d1"); dd.LogOmitted != 0 {
 		m.logMu.Unlock()
-		t.Fatalf("a row past the queue: %+v", dd)
+		t.Fatalf("a full queue wrote the record on the caller's way: %+v", dd)
 	}
 	m.logMu.Unlock()
+	for diskDef(t, "2026-12-01", "d1").LogOmitted != 1 { // the worker writes it
+		if time.Now().After(deadline) {
+			t.Fatal("the row left out was never written")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	m.close()
+	if dd := diskDef(t, "2026-12-01", "d1"); dd.LogOmitted != 1 {
+		t.Fatalf("%+v", dd)
+	}
 	if rows := readLogRows(t, "2026-12-01"); len(rows) != 2 {
 		t.Fatalf("%d rows, want the two queued", len(rows))
 	}
@@ -1042,5 +1055,84 @@ func TestMeterCloseWaitsForItsLookups(t *testing.T) {
 	<-closed
 	if m.startCallerLookup(r, "") != nil {
 		t.Fatal("a closed store started a lookup")
+	}
+}
+
+// A row past a full queue while the store closes is counted once, whichever comes first: close
+// counting the calls still to come, or the full queue handing the row over.
+func TestMeterFullQueueAndCloseCountARowOnce(t *testing.T) {
+	for _, closeFirst := range []bool{true, false} {
+		t.Run(fmt.Sprint("closeFirst=", closeFirst), func(t *testing.T) {
+			withMeterHome(t, at("2026-12-01", "10:00"))
+			m := startMeter()
+			r := reserve(t, m, "d1", OriginUser)
+			if !m.settle(r, true, false) {
+				t.Fatal("the count was not written")
+			}
+			m.rowsMu.Lock()
+			m.rowQ = make(chan rowJob) // full: nobody takes from it
+			m.rowsMu.Unlock()
+			if closeFirst {
+				m.mu.Lock()
+				m.closing = true
+				m.leaveOutPendingLocked()
+				m.mu.Unlock()
+			}
+			m.enqueueRow(rowJob{row: meterLogRow{Date: "2026-12-01", Def: "d1", Origin: OriginUser, Outcome: outcomeOK}})
+			m.close()
+			if dd := diskDef(t, "2026-12-01", "d1"); dd.Sent != 1 || dd.LogOmitted != 1 {
+				t.Fatalf("%+v", dd)
+			}
+		})
+	}
+}
+
+// A queued row holds a bounded copy of the tool name, not a slice of the client's body.
+func TestMeterQueuedRowHoldsABoundedCopy(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	m := startMeter()
+	defer m.close()
+	m.rowsMu.Lock()
+	q := make(chan rowJob, 1)
+	m.rowQ = q
+	m.rowsMu.Unlock()
+	body := strings.Repeat("t", 1<<16)
+	c := &meterCall{m: m, def: "d1", origin: OriginUser, tool: body, toolCall: true, logRow: true, via: callerWatch}
+	c.resv.date = "2026-12-01"
+	c.finish()
+	j := <-q
+	m.rowsMu.Lock()
+	m.rowQ = nil
+	m.rowsMu.Unlock()
+	if len(j.row.Tool) != meterLogToolMax || unsafe.StringData(j.row.Tool) == unsafe.StringData(body) {
+		t.Fatalf("a %d-byte name sharing the body: %v", len(j.row.Tool), unsafe.StringData(j.row.Tool) == unsafe.StringData(body))
+	}
+}
+
+// Taking back a failed row never cuts a file put in its place meanwhile.
+func TestMeterLogTakesBackOnlyTheFileItWrote(t *testing.T) {
+	withMeterHome(t, at("2026-12-01", "10:00"))
+	m := startMeter()
+	defer m.close()
+	row := meterLogRow{Date: "2026-12-01", Def: "d1", Outcome: outcomeOK}
+	m.logCall(row)
+	f := filepath.Join(meterLogDir(), "2026-12-01.jsonl")
+	other := strings.Repeat(`{"def":"x","outcome":"ok"}`+"\n", 4)
+	t.Cleanup(func() { logFileClose = (*os.File).Close })
+	logFileClose = func(fl *os.File) error {
+		_ = fl.Close()
+		tmp := f + ".tmp"
+		if err := os.WriteFile(tmp, []byte(other), 0o600); err != nil {
+			t.Error(err)
+		}
+		if err := os.Rename(tmp, f); err != nil {
+			t.Error(err)
+		}
+		return errors.New("write-back failed")
+	}
+	m.logCall(row)
+	logFileClose = (*os.File).Close
+	if b, _ := os.ReadFile(f); string(b) != other {
+		t.Fatalf("the file put in its place was cut: %q", b)
 	}
 }

@@ -5,14 +5,17 @@ package mcpreg
 // definition, a bounded tool name, who called it and how it ended. Arguments, results and bodies
 // are never written.
 //
-// The counter is the authority; the log only explains it. For every date and definition, Sent is
-// the rows plus LogOmitted:
+// The counter is the authority; the log only explains it. For a date and definition counted only
+// by this version and only by runs that stopped cleanly, Sent is the rows plus LogOmitted. A date
+// an older version counted on, or a run that died between writing a count and its row, can fall
+// short of that by what was lost: the counter itself is whole either way.
 //
 //   - A call gets a row only once its count is written (settle). A count held only in memory
 //     counts its row as left out instead, on the same record.
 //   - A row that is not written (the day's cap, a full queue, a file that cannot be used, a store
 //     that is closing) is added to LogOmitted on its date's record. A failure to write that
-//     addition never makes the date partial: Sent is not short.
+//     addition never makes the date partial: Sent is not short. A row left out by a full queue is
+//     handed over in memory and written by the worker or by close, never on the CLI's answer.
 //   - Closing a store refuses new reservations first, makes the rows of calls already over, and
 //     counts the rows of calls still under way as left out before it seals.
 //   - A reservation the next start recovers as assumed sent is counted as left out too.
@@ -193,8 +196,8 @@ func (m *meterStore) enqueueRow(j rowJob) {
 		return
 	}
 	if m.rowQ == nil {
-		m.rowQ, m.rowWorker = make(chan rowJob, meterLogQueue), make(chan struct{})
-		go m.writeRows(m.rowQ, m.rowWorker)
+		m.rowQ, m.rowWorker, m.rowKick = make(chan rowJob, meterLogQueue), make(chan struct{}), make(chan struct{}, 1)
+		go m.writeRows(m.rowQ, m.rowKick, m.rowWorker)
 	}
 	select {
 	case m.rowQ <- j:
@@ -202,23 +205,63 @@ func (m *meterStore) enqueueRow(j rowJob) {
 		return
 	default:
 	}
+	kick := m.rowKick
 	m.rowsMu.Unlock()
+	// Full: the row is left out in memory only, on the handler's way out; the worker or close
+	// writes it. It moves from pending to leftOut, so a close that counted pending already finds
+	// nothing to move, and the call is counted once either way.
 	m.mu.Lock()
-	m.rowDoneLocked(j.row.Date, j.row.Def, j.row.Origin, false)
+	k := pendingKey{j.row.Date, j.row.Def}
+	if p := m.pending[k]; p != nil {
+		if p.n--; p.n <= 0 {
+			delete(m.pending, k)
+		}
+		lo := m.leftOut[k]
+		if lo == nil {
+			lo = &pendingRows{origin: j.row.Origin}
+			m.leftOut[k] = lo
+		}
+		lo.n++
+	}
 	m.mu.Unlock()
+	if kick != nil {
+		select {
+		case kick <- struct{}{}:
+		default:
+		}
+	}
 }
 
-// writeRows is the worker: it writes each row once its caller is known.
-func (m *meterStore) writeRows(q <-chan rowJob, done chan<- struct{}) {
+// writeLeftOutLocked writes the rows a full queue left out. mu is held.
+func (m *meterStore) writeLeftOutLocked() {
+	for k, p := range m.leftOut {
+		m.leaveOutLocked(k.date, k.def, p.origin, p.n)
+		delete(m.leftOut, k)
+	}
+}
+
+// writeRows is the worker: it writes each row once its caller is known, and the rows a full queue
+// left out.
+func (m *meterStore) writeRows(q <-chan rowJob, kick <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
-	for j := range q {
-		if l := j.lookup; l != nil {
-			<-l.done
-			if l.name != "" {
-				j.row.Caller, j.row.Session, j.row.Unverified = callerSessionKind, l.name, !l.verified
+	for {
+		select {
+		case j, ok := <-q:
+			if !ok {
+				return // close writes what is left out
 			}
+			if l := j.lookup; l != nil {
+				<-l.done
+				if l.name != "" {
+					j.row.Caller, j.row.Session, j.row.Unverified = callerSessionKind, l.name, !l.verified
+				}
+			}
+			m.logCall(j.row)
+		case <-kick:
 		}
-		m.logCall(j.row)
+		m.mu.Lock()
+		m.writeLeftOutLocked()
+		m.mu.Unlock()
 	}
 }
 
@@ -242,6 +285,7 @@ func (m *meterStore) stopRowsAndDrain() {
 // leaveOutPendingLocked counts the rows of calls still under way as left out: a store that closes
 // does not wait for a stream. mu is held.
 func (m *meterStore) leaveOutPendingLocked() {
+	m.writeLeftOutLocked()
 	for k, p := range m.pending {
 		m.leaveOutLocked(k.date, k.def, p.origin, p.n)
 		delete(m.pending, k)
@@ -382,7 +426,7 @@ func (m *meterStore) appendLogLocked(row meterLogRow) bool {
 	if werr != nil {
 		// Whatever reached the file is taken back, so a row counted as left out never reads as
 		// a row; the file is read again before the next row either way.
-		m.truncateLog(row.Date+".jsonl", ld.size)
+		m.truncateLog(row.Date+".jsonl", ld.size, st)
 		delete(m.logDays, row.Date)
 		m.logFailed(werr)
 		return false
@@ -431,14 +475,15 @@ func (m *meterStore) openLogFile(name string) (*os.File, *unix.Stat_t, error) {
 	return os.NewFile(uintptr(fd), filepath.Join(m.logDir, name)), &st, nil
 }
 
-// truncateLog cuts a date's file back to size, when it is still at least that long.
-func (m *meterStore) truncateLog(name string, size int64) {
+// truncateLog cuts a date's file back to size, when it is still the file written (was) and at
+// least that long: a file put in its place meanwhile is not cut.
+func (m *meterStore) truncateLog(name string, size int64, was *unix.Stat_t) {
 	f, st, err := m.openLogFile(name)
 	if err != nil {
 		return
 	}
 	defer f.Close()
-	if st.Size > size {
+	if st.Dev == was.Dev && st.Ino == was.Ino && st.Size > size {
 		_ = f.Truncate(size)
 	}
 }
@@ -525,12 +570,13 @@ func answerOutcome(result, rpcErr json.RawMessage) string {
 		}
 	}
 	if raw, has := vals["isError"]; has {
-		var failed bool
-		if json.Unmarshal(raw, &failed) != nil {
-			return outcomeUpstreamError
-		}
-		if failed {
+		// Only true or false: Unmarshal takes null as false.
+		switch string(bytes.TrimSpace(raw)) {
+		case "true":
 			return outcomeToolError
+		case "false":
+		default:
+			return outcomeUpstreamError
 		}
 	}
 	return outcomeOK

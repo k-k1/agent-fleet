@@ -256,11 +256,13 @@ type meterStore struct {
 	// closing (under mu) refuses new reservations while a store closes. rowsMu guards the
 	// worker's queue (meter_log.go).
 	pending     map[pendingKey]*pendingRows
+	leftOut     map[pendingKey]*pendingRows // left out by a full queue, still to be written
 	closing     bool
 	rowsMu      sync.Mutex
 	rowsClosing bool
 	rowQ        chan rowJob
 	rowWorker   chan struct{}
+	rowKick     chan struct{}
 	lookups     sync.WaitGroup
 }
 
@@ -310,6 +312,7 @@ func startMeter() *meterStore {
 		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
 		touched: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
 		logDir: meterLogDir(), logDays: map[string]*meterLogDay{}, pending: map[pendingKey]*pendingRows{},
+		leftOut: map[pendingKey]*pendingRows{},
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		log.Printf("mcp meter: %v", err)
