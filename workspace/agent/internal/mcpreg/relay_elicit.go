@@ -404,7 +404,7 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 		up.Header.Del(h)
 	}
 	var gen string
-	out := &elicitOut{w: w, r: r, cliID: call.id, upID: call.id, token: call.progressToken, serverID: def.ID, key: "tools/call:" + call.tool, gen: &gen, resource: target.String(),
+	out := &elicitOut{mc: mc, w: w, r: r, cliID: call.id, upID: call.id, token: call.progressToken, serverID: def.ID, key: "tools/call:" + call.tool, gen: &gen, resource: target.String(),
 		acceptsSSE: acceptsEventStream(r.Header.Values("Accept"))}
 	paramsRead := false
 	body := call.body
@@ -420,6 +420,7 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 		}
 		resp, p := relayExchange(ctx, up, def.ID, target, body, &gen, mc)
 		if p != nil {
+			mc.end(problemOutcome(mc, p))
 			out.fail(p)
 			return
 		}
@@ -429,12 +430,14 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 		}
 		if round == elicitMaxRounds {
 			log.Printf("mcp relay: %s: %s asked for input %d times; ending the call", def.ID, call.tool, round+1)
+			mc.end(outcomeUpstreamError)
 			out.result(errorResult("the MCP server kept asking for confirmation; the call was not completed"))
 			return
 		}
 		ir, err := parseInputRequired(held)
 		if err != nil {
 			log.Printf("mcp relay: %s: %s asked for input the relay cannot ask a person for: %v", def.ID, call.tool, err)
+			mc.end(outcomeUpstreamError)
 			out.result(errorResult("the MCP server asked for input that Agent Fleet cannot ask a person for (" + err.Error() + "); the call was not completed"))
 			return
 		}
@@ -492,6 +495,8 @@ func errorResult(msg string) json.RawMessage {
 // stream once a stream is needed (the server streams, or a call is held for a CLI that accepts
 // one), and otherwise is one JSON body written at the end.
 type elicitOut struct {
+	// mc is the call as the counter sees it, told how the call ended for the detail log.
+	mc         *meterCall
 	w          http.ResponseWriter
 	r          *http.Request
 	acceptsSSE bool
@@ -586,8 +591,10 @@ func (o *elicitOut) result(result json.RawMessage) {
 // error on a stream already under way.
 func (o *elicitOut) fail(p *relayProblem) {
 	if p.status == 0 {
+		o.mc.end(outcomeUnknown)
 		return
 	}
+	o.mc.end(outcomeUpstreamError)
 	if !o.streaming {
 		p.write(o.w)
 		return
@@ -767,6 +774,7 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 		return nil, false
 	case resp.StatusCode != http.StatusOK && !o.streaming && firstAttempt && mt != "application/json" && mt != "text/event-stream":
 		// No MCP message can be in it: passed on as any other definition's answer is.
+		o.mc.end(outcomeUpstreamError)
 		relayCopyResponse(o.w, o.r, resp, nil)
 		return nil, false
 	case mt == "text/event-stream":
@@ -792,6 +800,7 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 		case msgHeld:
 			return m.Result, true
 		case msgResponse:
+			o.mc.end(answerOutcome(m.Result, m.Error))
 			o.resolved(m)
 		default:
 			o.fail(&relayProblem{http.StatusBadGateway, fmt.Sprintf("the MCP server answered HTTP %d without the call's response", resp.StatusCode)})
@@ -865,6 +874,7 @@ func (o *elicitOut) passStream(body io.Reader) (json.RawMessage, bool) {
 						return nil, false
 					}
 					if kind == msgResponse {
+						o.mc.end(answerOutcome(m.Result, m.Error))
 						o.resolved(m)
 						return nil, false
 					}
@@ -1359,6 +1369,10 @@ func holdForAnswer(ctx context.Context, out *elicitOut, def ServerDef, target *u
 	call.session, call.sessionVerified = out.session, out.sessionVerified
 	p, err := elicitations.reserve(ctx, def, originOf(target), call, ir)
 	if err != nil {
+		// No person could be asked: the confirmation is never given. Nothing was scanned, and the
+		// log does not scan for it either.
+		out.mc.heldWith("", false)
+		out.mc.end(outcomeDeclined)
 		out.result(errorResult(err.Error()))
 		return nil, false
 	}
@@ -1369,6 +1383,7 @@ func holdForAnswer(ctx context.Context, out *elicitOut, def ServerDef, target *u
 		out.session, out.sessionVerified = callerSession(out.r, call.openCodeID)
 		out.attributed = true
 	}
+	out.mc.heldWith(out.session, out.sessionVerified)
 	// Listed, answerable and announced only now, with its session settled: an answer given
 	// before the lookup ended would lose the name the audit could have had, and a CLI that left
 	// meanwhile must not leave a notification behind.
@@ -1419,6 +1434,7 @@ func holdForAnswer(ctx context.Context, out *elicitOut, def ServerDef, target *u
 	action := "accept"
 	if ans.Decline {
 		action = "decline"
+		out.mc.decline()
 	}
 	log.Printf("mcp relay: %s: confirmation of %s answered: %s", def.ID, call.tool, action)
 	return rawObject(responses), true

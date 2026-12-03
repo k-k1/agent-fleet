@@ -104,7 +104,9 @@ type meterDef struct {
 	Unclassifiable int64 `json:"unclassifiable,omitempty"`
 	// Limited counts calls refused by the daily limit (ADR 0149 decision 5, #5631).
 	Limited int64 `json:"limited,omitempty"`
-	Partial bool  `json:"partial,omitempty"`
+	// LogOmitted counts counted calls the detail log has no row for (meter_log.go).
+	LogOmitted int64 `json:"logOmitted,omitempty"`
+	Partial    bool  `json:"partial,omitempty"`
 	// Open holds the unsettled reservations by id.
 	Open map[string]string `json:"open,omitempty"`
 }
@@ -127,7 +129,7 @@ func (d *meterDay) validate(date string) error {
 		if id == "" || dd == nil {
 			return fmt.Errorf("definition %q has no counters", id)
 		}
-		if dd.Sent < 0 || dd.Assumed < 0 || dd.Assumed > dd.Sent || dd.Unclassifiable < 0 || dd.Limited < 0 {
+		if dd.Sent < 0 || dd.Assumed < 0 || dd.Assumed > dd.Sent || dd.Unclassifiable < 0 || dd.Limited < 0 || dd.LogOmitted < 0 {
 			return fmt.Errorf("definition %q has impossible counters", id)
 		}
 	}
@@ -185,6 +187,7 @@ func (d *meterDay) absorb(mem *meterDay) {
 		dd.Assumed += m.Assumed
 		dd.Unclassifiable += m.Unclassifiable
 		dd.Limited += m.Limited
+		dd.LogOmitted += m.LogOmitted
 		dd.Partial = dd.Partial || m.Partial
 		for rid, st := range m.Open {
 			if dd.Open == nil {
@@ -238,6 +241,13 @@ type meterStore struct {
 	// (oweLocked). They stay in memory, so their record is not pruned, and are reported apart
 	// from the window (meter_report.go) until meterOwedDays after their last one settled.
 	owed map[string]*meterOwed
+
+	// The detail log (meter_log.go), under its own lock: an append never holds mu. logMu may be
+	// held while mu is taken, never the other way round.
+	logDir        string
+	logMu         sync.Mutex
+	logDays       map[string]*meterLogDay
+	logFailLogged bool
 }
 
 var (
@@ -285,6 +295,7 @@ func startMeter() *meterStore {
 		dir: meterDir(), loc: meterLocation(), run: hex.EncodeToString(rb[:]),
 		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
 		touched: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
+		logDir: meterLogDir(), logDays: map[string]*meterLogDay{},
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		log.Printf("mcp meter: %v", err)
@@ -729,10 +740,13 @@ func (m *meterStore) flushDirtyLocked() {
 	}
 }
 
-// pruneLocked deletes the records of closed dates past the retention window, and records moved
-// aside as unusable past it.
+// pruneLocked deletes the records of closed dates past the retention window, records moved
+// aside as unusable past it, and the detail log past it.
 func (m *meterStore) pruneLocked() {
 	cut := dateAdd(m.open, -meterRetention)
+	if cut != "" && !m.sealed {
+		m.pruneLogLocked(cut)
+	}
 	ents, err := os.ReadDir(m.dir)
 	if err != nil || cut == "" || m.sealed {
 		return
@@ -1001,6 +1015,10 @@ func closeMeter(m *meterStore) {
 func (m *meterStore) close() {
 	m.stop()
 	m.seal()
+	// An empty critical section: it waits for an append under way, so a closed store leaves the
+	// log as it is.
+	m.logMu.Lock()
+	m.logMu.Unlock()
 	meterCur.CompareAndSwap(m, nil)
 	if m.tickDone != nil {
 		<-m.tickDone

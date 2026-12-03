@@ -260,7 +260,7 @@ func ForAssistant(kind string) (map[string]ServerDef, error) {
 		if d.Auth == AuthOAuth {
 			// Through the relay, and only while a grant is live (see ForSession).
 			var ok bool
-			if d, ok = relayDef(d); !ok {
+			if d, ok = relayDefFor(d, callerAssistant); !ok {
 				continue
 			}
 		}

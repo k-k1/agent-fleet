@@ -39,6 +39,106 @@ type meterCall struct {
 	gotConn atomic.Bool
 	write   atomic.Int32
 	counted sync.Once
+
+	// What the detail log needs (meter_log.go). The relay's handler goroutine alone touches
+	// these: done runs on it, inside relayExchange.
+	resv            meterResv
+	sent, assumed   bool // the tool call was counted, assumed among them
+	outcome         string
+	declined        bool
+	via, openCodeID string
+	r               *http.Request
+	attributing     bool
+	callerName      string
+	callerVerified  bool
+	callerFound     chan struct{} // closed when the lookup has ended; nil when none was started
+	// flagged: the call may be held for a confirmation, whose own lookup comes after its slot in
+	// the held list (a full list refuses before anything is scanned). Such a call is attributed by
+	// that lookup once it reached a hold (held), and otherwise looked up when it is over.
+	flagged, held bool
+}
+
+// from takes what the detail log reads from the CLI's request: the consumer its URL names and an
+// OpenCode session id.
+func (c *meterCall) from(r *http.Request, body []byte, flagged bool) *meterCall {
+	c.r, c.via, c.openCodeID, c.flagged = r, relayVia(r), openCodeIDOf(body), flagged
+	return c
+}
+
+// heldWith records that the call reached a hold, attributed as the held path found it ("" when
+// it did not look, or found nothing).
+func (c *meterCall) heldWith(name string, verified bool) {
+	if c != nil {
+		c.held, c.callerName, c.callerVerified = true, name, verified
+	}
+}
+
+func (c *meterCall) isToolCall() bool { return c != nil && c.toolCall }
+
+// end records how the call ended; the first outcome recorded is the one kept.
+func (c *meterCall) end(outcome string) {
+	if c != nil && c.outcome == "" {
+		c.outcome = outcome
+	}
+}
+
+// decline records that a person declined the call (or its confirmation timed out): whatever the
+// server answers to the decline, the call is logged as declined.
+func (c *meterCall) decline() {
+	if c != nil {
+		c.declined = true
+	}
+}
+
+// attribute starts looking up the caller's session, once, beside the forward: the CLI's socket is
+// open while the call is, and the call does not wait for the lookup. A URL that names the
+// assistant or the watch engine needs none.
+func (c *meterCall) attribute(r *http.Request) {
+	if c == nil || !c.toolCall || c.attributing || c.via != "" || c.flagged {
+		return
+	}
+	c.attributing = true
+	c.callerFound = make(chan struct{})
+	go func() {
+		defer close(c.callerFound)
+		c.callerName, c.callerVerified = callerSessionIn(r, c.openCodeID, meterAttribSlots)
+	}()
+}
+
+// logEnd writes the call's detail row once it is over, when it was counted. The relay defers it
+// so it runs on every way out, an aborted stream's panic included.
+func (c *meterCall) logEnd() {
+	if c == nil {
+		return
+	}
+	if c.callerFound != nil {
+		<-c.callerFound
+	}
+	if !c.toolCall || !c.sent || c.m == nil {
+		return
+	}
+	if c.flagged && !c.held && c.via == "" {
+		// The CLI's socket normally outlives its answer (a kept-alive connection); when it does
+		// not, the call is logged unattributed.
+		c.callerName, c.callerVerified = callerSessionIn(c.r, c.openCodeID, meterAttribSlots)
+	}
+	row := meterLogRow{
+		Time: meterNow().UTC(), Date: c.resv.date, Def: c.def, Origin: c.origin, Tool: c.tool,
+		Outcome: c.outcome, Assumed: c.assumed,
+	}
+	switch {
+	case c.declined:
+		row.Outcome = outcomeDeclined
+	case row.Outcome == "":
+		row.Outcome = outcomeUnknown
+	}
+	switch {
+	case c.via != "":
+		row.Caller = c.via
+	case c.callerName != "":
+		row.Caller, row.Session, row.Unverified = callerSessionKind, c.callerName, !c.callerVerified
+	}
+	c.m.logCall(row)
 }
 
 // newMeterCall meters into m, the store of the relay that serves the call.
@@ -113,16 +213,19 @@ func (c *meterCall) firstAttempt(ctx context.Context) (context.Context, func(*ht
 			c.write.CompareAndSwap(writePending, writeHanded)
 		}
 	}
+	c.resv = resv
 	done := func(_ *http.Response, err error) {
 		timer.Stop()
 		c.write.CompareAndSwap(writePending, writeFinished)
 		switch {
 		case err == nil:
 			m.settle(resv, true, false)
+			c.sent = true
 		case !c.gotConn.Load():
 			m.settle(resv, false, false)
 		default:
 			m.settle(resv, false, true)
+			c.sent, c.assumed = true, true
 		}
 		if err != nil {
 			cancel()
