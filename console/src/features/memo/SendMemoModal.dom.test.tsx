@@ -382,3 +382,226 @@ describe("SendMemoModal retry keeps the first attempt's plan", () => {
     expect(document.body.textContent).not.toContain("件のメモは一覧から無くなっていたため送信しませんでした");
   });
 });
+
+describe("SendMemoModal retry when the selection changed after a lost answer", () => {
+  const sendBtn = () => [...document.querySelectorAll("footer button")].at(-1) as HTMLButtonElement;
+  const ta = () => document.querySelector<HTMLTextAreaElement>(".memo-send-text")!;
+  const a = memo({ id: "a", body: "alpha body" });
+  const b = memo({ id: "b", body: "beta body" });
+  const c = memo({ id: "c", body: "gamma body" });
+  const t1 = memo({ id: "t1", origin: { itemId: "i1", sender: "x" } });
+  const lose = () => memoFlush.mockImplementation((async () => ({ error: { code: "flush_failed", status: 502 } })) as never);
+  const allGo = () => {
+    memoFlush.mockClear();
+    memoFlush.mockImplementation(async (_s: string, ids: string[]) => went(ids));
+  };
+  const rerender = (memos: Memo[]) =>
+    act(async () =>
+      root!.render(
+        <ToastProvider>
+          <SendMemoModal memos={memos} onClose={() => {}} onSent={() => {}} />
+        </ToastProvider>,
+      ),
+    );
+  const typeText = (v: string) =>
+    act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(ta(), v);
+      ta().dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+  it("does not resend the old text for the memos left, until the person confirms it", async () => {
+    await render([a, b]);
+    lose();
+    await act(async () => sendBtn().click());
+    expect(ta().readOnly).toBe(true);
+    await rerender([b]);
+    allGo();
+    await act(async () => sendBtn().click());
+    // A's body is in the text of the send that may have gone: it is not sent for B alone.
+    expect(memoFlush).not.toHaveBeenCalled();
+    expect(ta().readOnly).toBe(false);
+    expect(ta().value).toContain("alpha body");
+    expect(document.body.textContent).toContain("メモが変わりました");
+    await typeText("beta only, as edited");
+    await act(async () => sendBtn().click());
+    expect(memoFlush.mock.calls.map((x) => [x[1], x[2]])).toEqual([[["b"], "beta only, as edited"]]);
+  });
+
+  it("rebuilds the text from the memos that are left", async () => {
+    await render([a, b]);
+    lose();
+    await act(async () => sendBtn().click());
+    await rerender([b]);
+    await act(async () => sendBtn().click());
+    const rebuild = [...document.querySelectorAll<HTMLButtonElement>(".ui-field-hint button")].at(-1)!;
+    await act(async () => rebuild.click());
+    expect(ta().value).toContain("beta body");
+    expect(ta().value).not.toContain("alpha body");
+    allGo();
+    await act(async () => sendBtn().click());
+    expect(memoFlush).toHaveBeenCalledTimes(1);
+    expect(memoFlush.mock.calls[0][1]).toEqual(["b"]);
+    expect(memoFlush.mock.calls[0][2]).not.toContain("alpha body");
+  });
+
+  it("holds the own batch of a mixed selection and then sends the taken-in memo too", async () => {
+    await render([a, b, t1]);
+    memoFlush.mockImplementation((async (_s: string, ids: string[]) =>
+      ids.includes("a") ? { error: { code: "flush_failed", status: 502 } } : went(ids)) as never);
+    await act(async () => sendBtn().click());
+    await rerender([b, t1]);
+    allGo();
+    await act(async () => sendBtn().click());
+    expect(memoFlush).not.toHaveBeenCalled();
+    await act(async () => sendBtn().click());
+    expect(memoFlush.mock.calls.map((x) => x[1])).toEqual([["b"], ["t1"]]);
+  });
+
+  it("retries a batch whose memos are all still listed without asking", async () => {
+    await render([a, b]);
+    lose();
+    await act(async () => sendBtn().click());
+    allGo();
+    await act(async () => sendBtn().click());
+    expect(memoFlush.mock.calls.map((x) => x[1])).toEqual([["a", "b"]]);
+  });
+
+  it("asks once per change: a confirmed text is not asked about again, a further change is", async () => {
+    await render([a, b, c]);
+    lose();
+    await act(async () => sendBtn().click());
+    await rerender([b, c]);
+    await act(async () => sendBtn().click());
+    expect(memoFlush).toHaveBeenCalledTimes(1);
+    // The confirmed send is lost again: it is the plan now, for b and c, with the text confirmed.
+    await typeText("b and c, as confirmed");
+    memoFlush.mockClear();
+    await act(async () => sendBtn().click());
+    expect(memoFlush.mock.calls.map((x) => [x[1], x[2]])).toEqual([[["b", "c"], "b and c, as confirmed"]]);
+    expect(ta().readOnly).toBe(true);
+    // Nothing changed since: a retry goes straight away, with the same ids and text.
+    memoFlush.mockClear();
+    await act(async () => sendBtn().click());
+    expect(memoFlush.mock.calls.map((x) => [x[1], x[2]])).toEqual([[["b", "c"], "b and c, as confirmed"]]);
+    // c leaves too: the text is asked about again.
+    await rerender([b]);
+    memoFlush.mockClear();
+    await act(async () => sendBtn().click());
+    expect(memoFlush).not.toHaveBeenCalled();
+    expect(ta().readOnly).toBe(false);
+  });
+
+  it("tells the parent while it holds an unknown batch", async () => {
+    const onHolds = vi.fn();
+    await act(async () => {
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      useSessionsStore.setState({ sessions: [{ name: "s1", kind: "claude", alive: true, state: "idle" } as never] });
+      root = createRoot(host);
+      root.render(
+        <ToastProvider>
+          <SendMemoModal memos={[a]} onClose={() => {}} onSent={() => {}} onHoldsUnknown={onHolds} />
+        </ToastProvider>,
+      );
+    });
+    expect(onHolds).toHaveBeenLastCalledWith(false);
+    lose();
+    await act(async () => sendBtn().click());
+    expect(onHolds).toHaveBeenLastCalledWith(true);
+    // The dialog going away (closed, or the send finished) lets the parent let go of it.
+    act(() => root!.unmount());
+    root = null;
+    expect(onHolds).toHaveBeenLastCalledWith(false);
+  });
+
+  it("will not confirm an empty text: the server would compose one the person never saw", async () => {
+    await render([a, b]);
+    lose();
+    await act(async () => sendBtn().click());
+    await rerender([b]);
+    await act(async () => sendBtn().click());
+    await typeText("  ");
+    expect(sendBtn().disabled).toBe(true);
+    await typeText("beta");
+    expect(sendBtn().disabled).toBe(false);
+  });
+
+  it("drops the confirmation when the last memo of the batch leaves too", async () => {
+    await render([a, b]);
+    lose();
+    await act(async () => sendBtn().click());
+    await rerender([b]);
+    await act(async () => sendBtn().click());
+    expect(ta().readOnly).toBe(false);
+    await rerender([]);
+    expect(ta().readOnly).toBe(true);
+    expect(document.body.textContent).not.toContain("文面欄の文面を送ります");
+    expect(document.body.textContent).toContain("送るものが残っていません");
+    expect(sendBtn().disabled).toBe(true);
+  });
+
+  it("holds the dialog for a send still in flight when the list empties under it", async () => {
+    const onHolds = vi.fn();
+    let answer!: (r: unknown) => void;
+    memoFlush.mockImplementation((() => new Promise((r) => (answer = r))) as never);
+    await act(async () => {
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      useSessionsStore.setState({ sessions: [{ name: "s1", kind: "claude", alive: true, state: "idle" } as never] });
+      root = createRoot(host);
+      root.render(
+        <ToastProvider>
+          <SendMemoModal memos={[a]} onClose={() => {}} onSent={() => {}} onHoldsUnknown={onHolds} />
+        </ToastProvider>,
+      );
+    });
+    await act(async () => void sendBtn().click());
+    expect(onHolds).toHaveBeenLastCalledWith(true);
+    await act(async () => answer({ error: { code: "flush_failed", status: 502 } }));
+    // The answer was lost: the hold stays (the unknown batch), not just the in-flight one.
+    expect(onHolds).toHaveBeenLastCalledWith(true);
+    expect(document.body.textContent).toMatch(/届いている可能性/);
+  });
+
+  it("asks again when a memo comes back while the text waits for confirmation", async () => {
+    await render([a, b]);
+    lose();
+    await act(async () => sendBtn().click());
+    await rerender([b]);
+    await act(async () => sendBtn().click());
+    await typeText("edited for b");
+    // a is restored elsewhere: the person confirmed the text for b alone.
+    await rerender([a, b]);
+    allGo();
+    await act(async () => sendBtn().click());
+    expect(memoFlush).not.toHaveBeenCalled();
+    expect(ta().value).toBe("edited for b");
+    await act(async () => sendBtn().click());
+    expect(memoFlush.mock.calls.map((x) => [x[1], x[2]])).toEqual([[["a", "b"], "edited for b"]]);
+  });
+
+  it("rebuilds the text from the memos listed now, one that came back included", async () => {
+    await render([a, b]);
+    lose();
+    await act(async () => sendBtn().click());
+    await rerender([b]);
+    await act(async () => sendBtn().click());
+    await rerender([a, b]);
+    const rebuild = [...document.querySelectorAll<HTMLButtonElement>(".ui-field-hint button")].at(-1)!;
+    await act(async () => rebuild.click());
+    expect(ta().value).toContain("alpha body");
+    expect(ta().value).toContain("beta body");
+  });
+
+  it("does not offer to send the rest when nothing is listed any more", async () => {
+    const t2 = memo({ id: "t2", origin: { itemId: "i2", sender: "y" } });
+    await render([a, t2]);
+    memoFlush.mockImplementation((async (_s: string, ids: string[]) =>
+      ids.includes("t2") ? { error: { code: "flush_failed", status: 502 } } : went(ids)) as never);
+    await act(async () => sendBtn().click());
+    expect(document.body.textContent).toMatch(/2 件中 1 件は s1\b/);
+    await rerender([]);
+    expect(document.body.textContent).toContain("送るものが残っていません");
+    expect(document.body.textContent).not.toMatch(/2 件中 1 件は s1\b/);
+  });
+});

@@ -113,9 +113,13 @@ interface SendMemoModalProps {
   onSent: () => void; // bump the store after a session flush stamps them sent
   /** A send that stopped part way: some batches went, the dialog stays open for the rest. */
   onProgress?: () => void;
+  /** Whether the dialog holds a batch whose outcome is unknown. The parent keeps it mounted
+   *  while true, even with every selected memo gone from the list: closing it would drop the
+   *  only note saying the memo may already have reached the session. */
+  onHoldsUnknown?: (holds: boolean) => void;
 }
 
-export function SendMemoModal({ memos, onClose, onSent, onProgress }: SendMemoModalProps) {
+export function SendMemoModal({ memos, onClose, onSent, onProgress, onHoldsUnknown }: SendMemoModalProps) {
   const sessions = useSessionsStore((s) => s.sessions);
   const layout = useLayoutStore((s) => s.layout);
   const openStart = useSessionsStore((s) => s.openStart);
@@ -140,6 +144,11 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress }: SendMemoMo
   const [plan, setPlan] = useState<Plan | null>(null);
   const [done, setDone] = useState<ReadonlyMap<string, string[]>>(() => new Map());
   const [unknown, setUnknown] = useState<ReadonlySet<string>>(() => new Set());
+  // A text batch (the edited text) whose memos partly left the list after its outcome became
+  // unknown: its text still carries the gone memos' bodies, so the retry waits for the person to
+  // confirm or rebuild the text. Keyed by batch, valued by the memos left at that moment; a
+  // further change asks again.
+  const [changed, setChanged] = useState<ReadonlyMap<string, string[]>>(() => new Map());
   const doneIds = useMemo(() => new Set([...done.values()].flat()), [done]);
   const pending = memos.filter((m) => !doneIds.has(m.id));
   // An unknown batch still in the list is sent again by the next Send; one that left the list
@@ -148,6 +157,18 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress }: SendMemoMo
   const unknownBatches = (plan?.batches ?? []).filter((b) => unknown.has(b.key));
   const unknownListed = unknownBatches.some((b) => b.ids.some((id) => listedIds.has(id)));
   const unknownGone = unknownBatches.some((b) => !b.ids.some((id) => listedIds.has(id)));
+  // The list holds none of the selection any more: what is left is a note about a batch that
+  // cannot be sent again, and a Send would only report "0 sent".
+  const nothingLeft = !!plan && memos.length === 0;
+  // A text batch waiting for the person's confirmation still has memos in the list; once the
+  // last of them is gone there is nothing to confirm or edit.
+  const holdingText = (plan?.batches ?? []).some((b) => changed.has(b.key) && b.ids.some((id) => listedIds.has(id)));
+  // A send in flight counts too: its answer may turn out lost after the list already emptied.
+  const holdsUnknown = unknownBatches.length > 0 || busy;
+  useEffect(() => {
+    onHoldsUnknown?.(holdsUnknown);
+    return () => onHoldsUnknown?.(false);
+  }, [holdsUnknown, onHoldsUnknown]);
   // A memo that was already sent keeps its old sent_at when kept and would be swept on that
   // date, so keep is offered for unsent selections only (the server refuses it too). A batch
   // that already went is not sent again, so its stamp does not count.
@@ -184,7 +205,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress }: SendMemoMo
 
   const isNew = target?.type === "new";
   const canSend =
-    !busy && (!!plan || (!!target && (text.trim().length > 0 || (mixed && own.length === 0)) && (!mixed || target.type === "session")));
+    !busy && !nothingLeft && !(holdingText && text.trim() === "") && (!!plan || (!!target && (text.trim().length > 0 || (mixed && own.length === 0)) && (!mixed || target.type === "session")));
 
   const targetLabel = (name: string) => {
     const s = sessions.find((x) => x.name === name);
@@ -217,9 +238,14 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress }: SendMemoMo
         const listed = new Set(memos.map((m) => m.id));
         const went = new Map(done);
         const unsure = new Set(unknown);
+        const flags = new Map(changed);
+        // The plan as it stands after this send: a text batch the person confirmed for fewer
+        // memos is kept with those memos and that text, so a further retry is not asked again.
+        const batches = [...run.batches];
         let dropped = 0;
         let droppedUnsure = false;
-        for (const b of run.batches) {
+        for (let i = 0; i < batches.length; i++) {
+          const b = batches[i];
           if (went.has(b.key)) continue;
           const live = b.ids.filter((id) => listed.has(id));
           if (live.length === 0) {
@@ -227,16 +253,36 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress }: SendMemoMo
             droppedUnsure ||= unsure.has(b.key);
             continue;
           }
-          const r = await flushBatch(run.target, { ...b, ids: live }, keep);
+          let cur: Batch = { ...b, ids: live };
+          // An edited text that went, or may have gone, for memos that have left since: it
+          // would carry their bodies to the session again. Stop and let the person look first.
+          // A batch already waiting for confirmation is asked about again whenever its memos
+          // differ from the ones the person saw, memos that came back included.
+          if (b.text !== "" && (live.length < b.ids.length || flags.has(b.key))) {
+            if (flags.get(b.key)?.join(",") !== live.join(",")) {
+              flags.set(b.key, live);
+              setChanged(flags);
+              setDone(went);
+              setUnknown(unsure);
+              setPlan({ ...run, batches });
+              toast(t("memo.send_changed", { target: targetLabel(run.target) }));
+              return;
+            }
+            flags.delete(b.key);
+            cur = { ...cur, text: appendImagePaths(text, memos.filter((m) => live.includes(m.id))) };
+            batches[i] = cur;
+          }
+          const r = await flushBatch(run.target, cur, keep);
           if ("sent" in r) {
             went.set(b.key, r.sent);
             unsure.delete(b.key);
             continue;
           }
           if (r.unknown) unsure.add(b.key);
+          setChanged(flags);
           setDone(went);
           setUnknown(unsure);
-          if (went.size > 0 || unsure.size > 0) setPlan(run);
+          if (went.size > 0 || unsure.size > 0) setPlan({ ...run, batches });
           toast(
             r.unknown
               ? t("memo.send_unknown", { target: targetLabel(run.target) })
@@ -306,7 +352,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress }: SendMemoMo
             className="memo-send-text"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            readOnly={!!plan}
+            readOnly={!!plan && !holdingText}
             spellCheck={false}
             rows={9}
           />
@@ -383,7 +429,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress }: SendMemoMo
             </label>
           )}
           {target?.type === "session" && hasSent && <div className="ui-field-hint">{tr("memo.send_keep_sent")}</div>}
-          {plan && done.size > 0 && (
+          {plan && done.size > 0 && !nothingLeft && (
             <div className="ui-field-hint" role="note">
               {tr("memo.send_partial", {
                 count: String(doneIds.size),
@@ -392,14 +438,31 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress }: SendMemoMo
               })}
             </div>
           )}
-          {unknownListed && (
+          {holdingText && (
+            <div className="ui-field-hint" role="alert">
+              {tr("memo.send_changed_hint", { target: targetLabel(plan!.target) })}{" "}
+              <Button
+                small
+                variant="ghost"
+                onClick={() => {
+                  const held = new Set(
+                    (plan?.batches ?? []).filter((b) => changed.has(b.key)).flatMap((b) => b.ids.filter((id) => listedIds.has(id))),
+                  );
+                  setText(composeMemoMessage(memos.filter((m) => held.has(m.id))));
+                }}
+              >
+                {tr("memo.send_rebuild")}
+              </Button>
+            </div>
+          )}
+          {unknownListed && !holdingText && (
             <div className="ui-field-hint" role="alert">
               {tr("memo.send_unknown_hint", { target: targetLabel(plan!.target) })}
             </div>
           )}
           {unknownGone && (
             <div className="ui-field-hint" role="alert">
-              {tr("memo.send_unknown_gone_hint", { target: targetLabel(plan!.target) })}
+              {tr(nothingLeft ? "memo.send_unknown_left_hint" : "memo.send_unknown_gone_hint", { target: targetLabel(plan!.target) })}
             </div>
           )}
           {target?.type === "session" && keep && memos.some((m) => m.state) && (
@@ -413,7 +476,7 @@ export function SendMemoModal({ memos, onClose, onSent, onProgress }: SendMemoMo
 
       <footer className="ui-modal-foot">
         <Button variant="ghost" onClick={onClose}>
-          {tr("common.cancel")}
+          {nothingLeft ? tr("common.close") : tr("common.cancel")}
         </Button>
         <Button variant="primary" disabled={!canSend} onClick={() => void send()}>
           {isNew ? tr("memo.launch_send") : tr("common.send")}
