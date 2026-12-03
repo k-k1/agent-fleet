@@ -35,6 +35,8 @@ type meterCall struct {
 	def, origin, name, tool string
 	toolCall                bool
 	unclassifiable          bool
+	// hint is the daily limit of the definition the relay resolved (meterStore.limitLocked).
+	hint int64
 	// id is the tool call's JSON-RPC id, for the result a daily limit answers it with.
 	id json.RawMessage
 	// unsortable is how an unclassifiable POST is refused on a limited definition.
@@ -49,7 +51,7 @@ type meterCall struct {
 // newMeterCall meters into m, the store of the relay that serves the call. id is the tool call's
 // JSON-RPC id; body and h are what is sent, which tell how an unclassifiable one is refused.
 func newMeterCall(m *meterStore, def ServerDef, tool string, toolCall bool, id json.RawMessage, h http.Header, body []byte) *meterCall {
-	c := &meterCall{m: m, def: def.ID, origin: def.Origin, name: def.Name, tool: tool, toolCall: toolCall, unclassifiable: !toolCall, id: id}
+	c := &meterCall{m: m, def: def.ID, origin: def.Origin, name: def.Name, tool: tool, toolCall: toolCall, unclassifiable: !toolCall, id: id, hint: def.DailyCallLimit}
 	if c.unclassifiable {
 		c.unsortable = unsortableProblem(h, body)
 	}
@@ -114,7 +116,7 @@ func (c *meterCall) firstAttempt(ctx context.Context) (context.Context, func(*ht
 		// to the next store's recovery instead of sending it uncounted. Counting it on the
 		// connection may count one whose body the server then declined: that only leans towards
 		// partial.
-		a := m.reserve(c.def, c.origin, resvUnclassifiable)
+		a := m.reserve(c.def, c.origin, resvUnclassifiable, c.hint)
 		if a.verdict != meterAdmitted {
 			return ctx, nil, c.refusal(a)
 		}
@@ -128,7 +130,7 @@ func (c *meterCall) firstAttempt(ctx context.Context) (context.Context, func(*ht
 		}
 		return httptrace.WithClientTrace(ctx, trace), done, nil
 	}
-	a := m.reserveWriting(c.def, c.origin)
+	a := m.reserve(c.def, c.origin, resvWriting, c.hint)
 	if a.verdict != meterAdmitted {
 		return ctx, nil, c.refusal(a)
 	}

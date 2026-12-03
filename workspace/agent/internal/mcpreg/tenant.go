@@ -250,12 +250,7 @@ func writeTenantCache(servers []ServerDef, fetchedAt int64) error {
 	// 0600: the cache holds the tenant's header values in plaintext (docs/log/48 §5.1 —
 	// unavoidable, since the CLIs have to be able to read them; the mitigation is the
 	// mode and staying inside home).
-	if err := writeFileAtomic(tenantCachePath(), b, 0o600); err != nil {
-		return err
-	}
-	// The meter adopts the new limits at its next admission (meter_limit.go).
-	publishLimits(servers)
-	return nil
+	return writeFileAtomic(tenantCachePath(), b, 0o600)
 }
 
 // runtimeDefs is normalizeDefs without the fields no CLI configuration reads (the Console's label,

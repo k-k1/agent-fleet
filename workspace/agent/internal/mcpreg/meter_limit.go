@@ -18,13 +18,25 @@ package mcpreg
 //     with any failed write already marked partial) is written; when that fails it refuses every
 //     call until the next open date, since calls it sent best-effort may be missing from the disk.
 //   - The run entry of the open date never names a definition outside exact as exact.
+//   - What a limited definition's admission rests on (its reservation, the entry that makes it
+//     write-ahead) is synced to the disk before the call is sent, not only renamed into place.
+//   - The limits are read from the tenant cache file itself, the file the relay resolves the
+//     definition from; a read that fails keeps what was adopted and is tried again.
+//   - A limited definition admits no call while a POST the relay could not sort, admitted before
+//     the limit was, is still open on the date: it may carry tool calls.
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
+	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"sort"
-	"sync/atomic"
+	"sync"
 	"time"
 )
 
@@ -32,9 +44,6 @@ import (
 type limitSet struct {
 	limits map[string]int64
 }
-
-// tenantLimits is the newest set the tenant cache holds; nil until first read.
-var tenantLimits atomic.Pointer[limitSet]
 
 // limitsOf is the limits servers carry. Only an OAuth remote definition goes through the relay;
 // acceptTenant has already dropped one whose limit does not validate.
@@ -48,17 +57,50 @@ func limitsOf(servers []ServerDef) *limitSet {
 	return s
 }
 
-// publishLimits makes servers' limits the newest set, once they are in the tenant cache. While the
-// CP cannot be reached nothing is published, so the cached limits stay in force.
-func publishLimits(servers []ServerDef) { tenantLimits.Store(limitsOf(servers)) }
+// limitsRead is the tenant cache file the limits were last read from: the cache is read again
+// only once that file was replaced. The file itself is the one source, the relay's included: a
+// copy published beside it could be published out of order by two writers.
+var limitsRead struct {
+	mu  sync.Mutex
+	fi  os.FileInfo
+	set *limitSet
+}
 
-// currentLimits is the newest set, read from the tenant cache the first time.
+// noLimits is the set of a deployment without a tenant cache.
+var noLimits = &limitSet{limits: map[string]int64{}}
+
+// currentLimits is the set the tenant cache holds now, or nil when it cannot be read: the caller
+// keeps what it adopted, and a read that failed is tried again at the next admission.
 func currentLimits() *limitSet {
-	if s := tenantLimits.Load(); s != nil {
-		return s
+	limitsRead.mu.Lock()
+	defer limitsRead.mu.Unlock()
+	f, err := os.Open(tenantCachePath())
+	if errors.Is(err, os.ErrNotExist) {
+		limitsRead.fi, limitsRead.set = nil, noLimits
+		return noLimits
 	}
-	tenantLimits.CompareAndSwap(nil, limitsOf(loadTenantCache().Servers))
-	return tenantLimits.Load()
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	// The identity is the open file's, so what is read below is exactly that version.
+	fi, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	if p := limitsRead.fi; p != nil && os.SameFile(p, fi) && p.ModTime().Equal(fi.ModTime()) && p.Size() == fi.Size() {
+		return limitsRead.set
+	}
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil
+	}
+	var c tenantCache
+	if err := json.Unmarshal(b, &c); err != nil {
+		return nil
+	}
+	limitsRead.fi, limitsRead.set = fi, limitsOf(c.Servers)
+	return limitsRead.set
 }
 
 // meterVerdict is what admission decided for one POST.
@@ -90,9 +132,15 @@ type meterAdmission struct {
 }
 
 // limitLocked is def's adopted limit, 0 when it has none. A member's own definition never has one.
-func (m *meterStore) limitLocked(def, origin string) int64 {
+// hint is the limit of the definition the relay resolved: it counts only while no set could be
+// adopted yet (the tenant cache could not be read since this store opened), and such a limit
+// refuses, since nothing adopted makes it write-ahead.
+func (m *meterStore) limitLocked(def, origin string, hint int64) int64 {
 	if origin != OriginTenant {
 		return 0
+	}
+	if m.adopted == nil {
+		return max(hint, 0)
 	}
 	return m.limits[def]
 }
@@ -105,6 +153,11 @@ func (m *meterStore) limitVerdictLocked(d *meterDay, def, origin, state string, 
 		return meterUnsortable
 	}
 	if !m.exact[def] {
+		return meterUnrecorded
+	}
+	if old := d.Defs[def]; old != nil && slices.Contains(slices.Collect(maps.Values(old.Open)), resvUnclassifiable) {
+		// A POST the relay could not sort, admitted before the limit was, is still on its way:
+		// it may carry tool calls, and once sent it makes the day partial.
 		return meterUnrecorded
 	}
 	v := meterAdmitted
@@ -168,7 +221,7 @@ func (m *meterStore) adoptLocked(next *limitSet) {
 	d := m.dayLocked(m.open)
 	e := m.ownEntryLocked(d)
 	e.Exact = sortedSet(exact)
-	if m.persistLocked(d) {
+	if m.persistDurableLocked(d) {
 		m.limits, m.exact, m.adopted = next.limits, exact, next
 		return
 	}
@@ -269,4 +322,48 @@ func limitText(name string, a meterAdmission) string {
 	default:
 		return fmt.Sprintf("this tool call on the MCP server %q could not be counted against its daily limit of %d calls per member, so it was not sent. Try again later; the limit resets at %s.", name, a.limit, resets)
 	}
+}
+
+// meterFileSync and meterDirSync flush a written record and the directory entry that names it; vars
+// so a test can make them fail.
+var (
+	meterFileSync = func(f *os.File) error { return f.Sync() }
+	meterDirSync  = func(dir string) error {
+		f, err := os.Open(dir)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		return f.Sync()
+	}
+)
+
+// writeFileDurable is writeFileAtomic with the content synced before the rename and the directory
+// after it, so a host reset cannot take back a write it reported.
+func writeFileDurable(path string, b []byte, mode os.FileMode) error {
+	tmp := path + ".af-tmp"
+	_ = os.Remove(tmp)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(b)
+	if werr == nil {
+		werr = f.Chmod(mode)
+	}
+	if werr == nil {
+		werr = meterFileSync(f)
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+		return werr
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return meterDirSync(filepath.Dir(path))
 }

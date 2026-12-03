@@ -2,7 +2,9 @@ package mcpreg
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"slices"
 	"strconv"
@@ -19,11 +21,25 @@ func limitDef(id string, n int64) ServerDef {
 		URL: "https://" + id + ".example/mcp", Auth: AuthOAuth, Enabled: true, DailyCallLimit: n}
 }
 
-// setLimits publishes defs as the tenant set the meter adopts at its next admission.
+// setLimits writes defs as the tenant cache, which the meter adopts at its next admission.
 func setLimits(t *testing.T, defs ...ServerDef) {
 	t.Helper()
-	publishLimits(defs)
-	t.Cleanup(func() { tenantLimits.Store(nil) })
+	if err := writeTenantCache(defs, time.Now().UnixNano()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// resetLimitsRead forgets the tenant cache the limits were last read from: a test's own home may
+// reuse a file identity of an earlier one's.
+func resetLimitsRead(t *testing.T) {
+	t.Helper()
+	clear := func() {
+		limitsRead.mu.Lock()
+		limitsRead.fi, limitsRead.set = nil, nil
+		limitsRead.mu.Unlock()
+	}
+	clear()
+	t.Cleanup(clear)
 }
 
 // cleanStart starts a run after a clean run of the day before, so the date is complete.
@@ -137,10 +153,10 @@ func TestMeterLimitRefusesAnUnclassifiablePOST(t *testing.T) {
 	clock := withMeterHome(t, at("2027-01-10", "08:00"))
 	setLimits(t, limitDef("g", 5))
 	m := cleanStart(t, clock)
-	if a := m.reserve("g", OriginTenant, resvUnclassifiable); a.verdict != meterUnsortable {
+	if a := m.reserve("g", OriginTenant, resvUnclassifiable, 0); a.verdict != meterUnsortable {
 		t.Fatalf("got %+v", a)
 	}
-	if a := m.reserve("u", OriginTenant, resvUnclassifiable); a.verdict != meterAdmitted {
+	if a := m.reserve("u", OriginTenant, resvUnclassifiable, 0); a.verdict != meterAdmitted {
 		t.Fatalf("an unlimited definition still forwards it: %+v", a)
 	}
 }
@@ -377,7 +393,7 @@ func TestValidateDailyCallLimit(t *testing.T) {
 
 func TestTenantLimitChangeIsAdoptedWithoutAConfigChange(t *testing.T) {
 	withTempCLIHomes(t)
-	t.Cleanup(func() { tenantLimits.Store(nil) })
+	resetLimitsRead(t)
 	d := limitDef("g", 0)
 	d.Name = "gmail"
 	kept, _ := acceptTenant([]ServerDef{d})
@@ -396,10 +412,6 @@ func TestTenantLimitChangeIsAdoptedWithoutAConfigChange(t *testing.T) {
 	if got := currentLimits().limits["g"]; got != 7 {
 		t.Fatalf("the meter's next set has %d", got)
 	}
-	tenantLimits.Store(nil)
-	if got := currentLimits().limits["g"]; got != 7 {
-		t.Fatalf("read back from the cache: %d", got)
-	}
 }
 
 // limitRelayEnv is a relay whose server is a tenant definition limited to n calls a day, on a
@@ -408,7 +420,7 @@ func limitRelayEnv(t *testing.T, n int64, elicitation string) *relayEnv {
 	t.Helper()
 	up := newUpstream(t, okFor("tok-initial"))
 	e := newRelayEnv(t, up)
-	t.Cleanup(func() { tenantLimits.Store(nil) })
+	resetLimitsRead(t)
 	if err := secrets.Update(func(s *secrets.Data) error {
 		s.MCP = nil
 		return nil
@@ -508,5 +520,174 @@ func TestRelayLimitAnswersAHeldCallWithAToolResult(t *testing.T) {
 	}
 	if e.up.count() != 1 {
 		t.Fatalf("the refused call reached the server: %d", e.up.count())
+	}
+}
+
+func TestMeterLimitReadsTheCacheAgainAfterAFailedRead(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 5))
+	if err := os.Chmod(tenantCachePath(), 0); err != nil {
+		t.Fatal(err)
+	}
+	m := cleanStart(t, clock)
+	// Nothing adopted: the limit the relay resolved refuses, an unlimited definition passes.
+	if a := m.reserve("g", OriginTenant, resvWriting, 5); a.verdict != meterUnrecorded {
+		t.Fatalf("a limit that could not be adopted must refuse: %+v", a)
+	}
+	if a := m.reserve("u", OriginTenant, resvWriting, 0); a.verdict != meterAdmitted || a.limit != 0 {
+		t.Fatalf("an unlimited definition: %+v", a)
+	}
+	if err := os.Chmod(tenantCachePath(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Readable again: adopted with its entry written, whatever the relay's copy says.
+	if a := m.reserve("g", OriginTenant, resvWriting, 0); a.verdict != meterAdmitted || a.limit != 5 {
+		t.Fatalf("got %+v", a)
+	}
+	// A later failed read keeps what was adopted.
+	if err := os.Chmod(tenantCachePath(), 0); err != nil {
+		t.Fatal(err)
+	}
+	resetLimitsRead(t)
+	if a := m.reserve("g", OriginTenant, resvWriting, 0); a.verdict != meterAdmitted || a.limit != 5 {
+		t.Fatalf("the adopted limit stays while the cache cannot be read: %+v", a)
+	}
+}
+
+func TestMeterLimitWaitsForAnUnsortedPOSTAdmittedBeforeIt(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	m := cleanStart(t, clock)
+	// Admitted while g had no limit, and not yet sent.
+	u := m.reserve("g", OriginTenant, resvUnclassifiable, 0)
+	if u.verdict != meterAdmitted {
+		t.Fatal(u)
+	}
+	setLimits(t, limitDef("g", 2))
+	if a := admit(m, "g"); a.verdict != meterUnrecorded {
+		t.Fatalf("a tool call must wait while the unsorted POST may still carry calls: %+v", a)
+	}
+	m.settleUnclassifiable(u.resv, false) // never had a connection
+	if a := admit(m, "g"); a.verdict != meterAdmitted {
+		t.Fatalf("released, it carried nothing: %+v", a)
+	}
+	u = m.reserve("u", OriginTenant, resvUnclassifiable, 0)
+	m.settleUnclassifiable(u.resv, true)
+	setLimits(t, limitDef("g", 2), limitDef("u", 2))
+	if a := admit(m, "u"); a.verdict != meterPartialDay {
+		t.Fatalf("sent, it leaves the day partial: %+v", a)
+	}
+}
+
+func TestMeterLimitRefusesWhenTheWriteCannotBeSynced(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 5))
+	m := cleanStart(t, clock)
+	old := meterDirSync
+	t.Cleanup(func() { meterDirSync = old })
+	meterDirSync = func(string) error { return errors.New("I/O error") }
+	if a := admit(m, "g"); a.verdict != meterUnrecorded {
+		t.Fatalf("a reservation not synced must refuse the call: %+v", a)
+	}
+	if a := m.reserveWriting("u", OriginTenant); a.verdict != meterAdmitted {
+		t.Fatalf("an unlimited definition does not sync: %+v", a)
+	}
+	meterDirSync = old
+	oldFile := meterFileSync
+	t.Cleanup(func() { meterFileSync = oldFile })
+	meterFileSync = func(*os.File) error { return errors.New("I/O error") }
+	if a := admit(m, "g"); a.verdict != meterUnrecorded {
+		t.Fatalf("content not synced: %+v", a)
+	}
+	meterFileSync = oldFile
+	if a := admit(m, "g"); a.verdict != meterAdmitted {
+		t.Fatalf("synced: %+v", a)
+	}
+}
+
+func TestMeterLimitDeadlineWhileWritingKeepsTheSlot(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 1))
+	m := cleanStart(t, clock)
+	old := meterWriteDeadline
+	t.Cleanup(func() { meterWriteDeadline = old })
+	meterWriteDeadline = 50 * time.Millisecond
+	c := newMeterCall(m, limitDef("g", 1), "x", true, json.RawMessage(`1`), nil, nil)
+	ctx, done, p := c.firstAttempt(t.Context())
+	if p != nil {
+		t.Fatal(p)
+	}
+	// The transport has a connection and is writing the request when the deadline comes.
+	httptrace.ContextClientTrace(ctx).GotConn(httptrace.GotConnInfo{})
+	<-ctx.Done()
+	done(nil, ctx.Err())
+	if !c.deadlineHit() {
+		t.Fatal("the deadline did not cut the write")
+	}
+	if dd := diskDef(t, "2027-01-10", "g"); dd.Sent != 1 || dd.Assumed != 1 || len(dd.Open) != 0 {
+		t.Fatalf("a call cut while being written is assumed sent: %+v", dd)
+	}
+	if a := admit(m, "g"); a.verdict != meterAtLimit {
+		t.Fatalf("the assumed call holds the only slot: %+v", a)
+	}
+}
+
+func TestRelayLimitPassesAClientResponse(t *testing.T) {
+	e := limitRelayEnv(t, 1, "")
+	readAll(t, e.do(http.MethodPost, relayPath(), strings.NewReader(toolCallBody(1, "x")), nil))
+	resp := e.do(http.MethodPost, relayPath(), strings.NewReader(`{"jsonrpc":"2.0","id":7,"result":{}}`),
+		map[string]string{"Content-Type": "application/json", "Mcp-Protocol-Version": "2025-06-18"})
+	if body := readAll(t, resp); resp.StatusCode >= 300 {
+		t.Fatalf("a client response at the limit: %d %s", resp.StatusCode, body)
+	}
+	if e.up.count() != 2 {
+		t.Fatalf("the response did not reach the server: %d", e.up.count())
+	}
+	if dd := relayMeterDef(t); dd.Sent != 1 || dd.Limited != 0 || dd.Unclassifiable != 0 {
+		t.Fatalf("a response changes no counter: %+v", dd)
+	}
+}
+
+// A limit adopted while its write failed refuses until the next date in that run. A clean stop
+// writes every record whole, so a run started after it finds the definition's full count, with a
+// failed best-effort write already marked partial, and can meter it write-ahead at once.
+func TestMeterLimitBlockedThenCleanRestartUsesTheWrittenCount(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	m := cleanStart(t, clock)
+	for range 2 {
+		a := admit(m, "g")
+		m.settle(a.resv, true, false)
+	}
+	fix := breakDisk(t)
+	setLimits(t, limitDef("g", 3))
+	if a := admit(m, "g"); a.verdict != meterUnrecorded {
+		t.Fatalf("got %+v", a)
+	}
+	fix()
+	m.stop()
+	m2 := startMeter()
+	if dd := diskDef(t, "2027-01-10", "g"); dd.Sent != 2 || dd.Partial {
+		t.Fatalf("the count on disk is whole: %+v", dd)
+	}
+	if a := admit(m2, "g"); a.verdict != meterAdmitted {
+		t.Fatalf("third call: %+v", a)
+	}
+	if a := admit(m2, "g"); a.verdict != meterAtLimit {
+		t.Fatalf("the restarted run counts what was sent before: %+v", a)
+	}
+
+	// The same with a best-effort write that failed before the limit came: partial, refused.
+	clock.set(at("2027-01-11", "08:00"))
+	setLimits(t)
+	m2.stop()
+	m3 := startMeter()
+	fix = breakDisk(t)
+	a := admit(m3, "g")
+	m3.settle(a.resv, true, false)
+	fix()
+	setLimits(t, limitDef("g", 3))
+	m3.stop()
+	m4 := startMeter()
+	if a := admit(m4, "g"); a.verdict != meterPartialDay {
+		t.Fatalf("a failed best-effort write leaves the day partial for the limit: %+v", a)
 	}
 }

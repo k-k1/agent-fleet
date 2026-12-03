@@ -309,8 +309,10 @@ func startMeter() *meterStore {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.adopted = currentLimits()
-	m.limits = m.adopted.limits
+	// Unread (nil), no limit is adopted yet; each admission tries again (limitLocked).
+	if m.adopted = currentLimits(); m.adopted != nil {
+		m.limits = m.adopted.limits
+	}
 	m.exactAllLocked()
 	st, _ := m.readState()
 	m.known = map[string]bool{}
@@ -695,7 +697,13 @@ func (m *meterStore) reconcileLocked(d *meterDay) bool {
 }
 
 // persistLocked writes d whole. A failure keeps d in memory as dirty.
-func (m *meterStore) persistLocked(d *meterDay) bool {
+func (m *meterStore) persistLocked(d *meterDay) bool { return m.saveLocked(d, false) }
+
+// persistDurableLocked writes d whole and syncs it to the disk before it reports success: what a
+// limited definition's admission rests on must survive a host reset, not only the Agent's exit.
+func (m *meterStore) persistDurableLocked(d *meterDay) bool { return m.saveLocked(d, true) }
+
+func (m *meterStore) saveLocked(d *meterDay, durable bool) bool {
 	if m.sealed {
 		return false
 	}
@@ -705,7 +713,11 @@ func (m *meterStore) persistLocked(d *meterDay) bool {
 	} else if err = m.ensureDirLocked(); err == nil {
 		var b []byte
 		if b, err = json.Marshal(d); err == nil {
-			err = writeFileAtomic(m.path(d.Date), b, 0o600)
+			if durable {
+				err = writeFileDurable(m.path(d.Date), b, 0o600)
+			} else {
+				err = writeFileAtomic(m.path(d.Date), b, 0o600)
+			}
 		}
 	}
 	if err == nil {
@@ -720,7 +732,7 @@ func (m *meterStore) persistLocked(d *meterDay) bool {
 	m.dirty[d.Date] = true
 	if !m.failedLogged[d.Date] {
 		m.failedLogged[d.Date] = true
-		log.Printf("mcp meter: the counter for %s could not be written (%v); the date is partial", d.Date, err)
+		log.Printf("mcp meter: the counter for %s could not be written (%v); it is kept in memory and written again", d.Date, err)
 	}
 	return false
 }
@@ -819,13 +831,14 @@ type meterResv struct {
 // caller is about to write the first attempt. The admission's taken is when the reservation was
 // taken, before it was persisted.
 func (m *meterStore) reserveWriting(def, origin string) meterAdmission {
-	return m.reserve(def, origin, resvWriting)
+	return m.reserve(def, origin, resvWriting, 0)
 }
 
 // reserve takes a reservation of def in state and persists it, judged against the limits adopted
 // now. A limited definition's reservation is written before it is admitted (write-ahead); an
-// unlimited one's write that fails leaves the definition partial and admits the call.
-func (m *meterStore) reserve(def, origin, state string) meterAdmission {
+// unlimited one's write that fails leaves the definition partial and admits the call. hint is the
+// limit of the definition the relay resolved (limitLocked).
+func (m *meterStore) reserve(def, origin, state string, hint int64) meterAdmission {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.sealed {
@@ -836,7 +849,7 @@ func (m *meterStore) reserve(def, origin, state string) meterAdmission {
 	m.adoptLocked(currentLimits())
 	a := meterAdmission{taken: time.Now()}
 	d := m.dayLocked(m.open)
-	if a.limit = m.limitLocked(def, origin); a.limit > 0 {
+	if a.limit = m.limitLocked(def, origin, hint); a.limit > 0 {
 		a.resets = m.resetLocked()
 		if a.verdict = m.limitVerdictLocked(d, def, origin, state, a.limit); a.verdict != meterAdmitted {
 			return a
@@ -855,7 +868,7 @@ func (m *meterStore) reserve(def, origin, state string) meterAdmission {
 		a.resv = r
 		return a
 	}
-	if !m.persistLocked(d) {
+	if !m.persistDurableLocked(d) {
 		// Write-ahead: what is not on disk is not sent. The record stays dirty for its other
 		// changes, without this reservation.
 		delete(dd.Open, r.id)

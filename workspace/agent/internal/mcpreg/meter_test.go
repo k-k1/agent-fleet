@@ -103,8 +103,8 @@ func withMeterHome(t *testing.T, start time.Time) *meterClock {
 	c := &meterClock{now: start}
 	old := meterNow
 	meterNow = c.get
-	tenantLimits.Store(nil)
-	t.Cleanup(func() { meterNow = old; tenantLimits.Store(nil) })
+	resetLimitsRead(t)
+	t.Cleanup(func() { meterNow = old })
 	return c
 }
 
@@ -286,9 +286,9 @@ func TestMeterFailedWriteMarksTheDefinitionPartial(t *testing.T) {
 func TestMeterUnclassifiableIsCountedAndPartial(t *testing.T) {
 	withMeterHome(t, at("2027-01-10", "08:00"))
 	m := startMeter()
-	r := m.reserve("d1", OriginTenant, resvUnclassifiable).resv
+	r := m.reserve("d1", OriginTenant, resvUnclassifiable, 0).resv
 	m.settleUnclassifiable(r, true)
-	r = m.reserve("d1", OriginTenant, resvUnclassifiable).resv
+	r = m.reserve("d1", OriginTenant, resvUnclassifiable, 0).resv
 	m.settleUnclassifiable(r, false) // never had a connection
 	if dd := diskDef(t, "2027-01-10", "d1"); dd.Unclassifiable != 1 || !dd.Partial || dd.Sent != 0 || len(dd.Open) != 0 {
 		t.Fatalf("counters %+v", dd)
