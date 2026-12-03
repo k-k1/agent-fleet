@@ -36,15 +36,22 @@ case "$1 $2" in
   "compose pull") [ -z "${STUB_PULL_FAIL:-}" ] || exit 1 ;;
   "compose up") echo "composefile ${COMPOSE_FILE:-}" >> "$STUB_LOG"
                 [ -z "${STUB_UP_FAIL:-}" ] || exit 8
-                echo "$VERSION" > "$STUB_STATE/tag" ;;
+                echo "${STUB_UP_PIN:-$VERSION}" > "$STUB_STATE/tag" ;;
   "compose stop") [ -z "${STUB_STOP_FAIL:-}" ] || exit 1 ;;
   "compose start") ;;
-  "compose config") printf '%b' "${STUB_SERVICES:-cp\ncaddy\n}" ;;
+  "compose config") [ -z "${STUB_CONFIG_FAIL:-}" ] || exit 1; printf '%b' "${STUB_SERVICES:-cp\\ncaddy\\n}" ;;
+  "compose --profile") [ -z "${STUB_PROFILE_FAIL:-}" ] || exit 1; printf '%b' "${STUB_PROFILE_SERVICES:-${STUB_SERVICES:-cp\\ncaddy\\n}}" ;;
   "compose ps")
     t="$(cat "$STUB_STATE/tag" 2>/dev/null || true)"
-    [ -n "$t" ] || exit 0
-    if [ "$3" = "-q" ]; then echo cid; else echo "ghcr.io/k-k1/agent-fleet/control-plane:$t"; fi ;;
-  "inspect -f") echo "${STUB_CONFIG_FILES:-}" ;;
+    case " $* " in
+      *" -q "*) if [ -n "$t" ] || { case " $* " in *" -a "*) true ;; *) false ;; esac; }; then echo cid; fi ;;
+      *) [ -z "$t" ] || echo "ghcr.io/k-k1/agent-fleet/control-plane:$t" ;;
+    esac ;;
+  "inspect -f")
+    case "$3" in
+      *Mounts*) printf '%b' "${STUB_MOUNTS:-}" ;;
+      *) echo "${STUB_CONFIG_FILES:-}" ;;
+    esac ;;
   "pull "*) [ -z "${STUB_WS_PULL_FAIL:-}" ] || exit 1 ;;
   "ps --filter") printf '%b' "${STUB_WORKSPACES:-}" ;;
   *) echo "UNKNOWN docker call: $*" >> "$STUB_LOG"; exit 99 ;;
@@ -86,6 +93,7 @@ new_deploy() { # new_deploy <installed version> [.env WS_IMAGE value]
 #!/usr/bin/env bash
 echo "backup.sh $*" >> "$STUB_LOG"
 [ -z "${STUB_BACKUP_FAIL:-}" ] || { echo "tar: boom" >&2; exit 1; }
+[ -z "${STUB_BACKUP_HANG:-}" ] || sleep 30
 echo "==> done: 1M  /srv/backups/agent-fleet-20261203-000000.tar.gz"
 B
   chmod +x "$DEP/backup.sh"
@@ -230,6 +238,7 @@ new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 STUB_STOP_FAIL=1 AF_VERSION=0.54.0 run
 [ "$RC" != 0 ] || fail "stop failure: rc=0"
 ! called '^backup.sh|compose up' || fail "stop failure: went on"
+called 'compose start cp caddy' || fail "stop failure: a partly stopped stack was not started again"
 unchanged_env 0.53.0
 
 echo "== case 17: a failed backup starts the stack again =="
@@ -327,5 +336,82 @@ AF_VERSION=0.54..0 run
 new_deploy 0.9.0; make_release 0.10.0 >/dev/null
 AF_VERSION=v0.10.0 run
 [ "$RC" = 0 ] && env_has "VERSION=0.10.0" || fail "0.9.0 -> v0.10.0 (numeric compare, v prefix): rc=$RC"
+
+echo "== case 28: an unwritable candidate .env stops before anything is stopped =="
+if [ "$(id -u)" != 0 ]; then
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  chmod a-w "$DEP"
+  AF_VERSION=0.54.0 run
+  chmod u+w "$DEP"
+  [ "$RC" != 0 ] || fail "unwritable dir: rc=0"
+  ! called 'compose stop|^backup.sh|compose up' || fail "unwritable dir: stopped or backed up first"
+  unchanged_env 0.53.0
+fi
+
+echo "== case 29: a multi-line value written as export KEY='…' is refused too =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+printf "export USER_CONFIG='line1\nVERSION=0.53.0\nline3'\n" >> "$DEP/.env"
+AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "spans lines" "$WORK/out.txt" || fail "export multi-line: rc=$RC"
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null; printf 'X="a \\" b"\n' >> "$DEP/.env"
+AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] || fail "escaped quote: rc=$RC"
+
+echo "== case 30: DATA_DIR in the shell or in the CP's mounts differing from .env is refused =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null; echo "DATA_DIR=/srv/configured" >> "$DEP/.env"
+DATA_DIR=/srv/live AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "DATA_DIR" "$WORK/out.txt" || fail "shell DATA_DIR: rc=$RC"
+STUB_MOUNTS='/srv/live\n/var/run/docker.sock\n' AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "not mounted from DATA_DIR" "$WORK/out.txt" || fail "mounts: rc=$RC"
+! called 'compose (pull|stop|up)|^backup.sh' || fail "DATA_DIR mismatch: touched something"
+STUB_MOUNTS='/srv/configured\n' AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] || fail "DATA_DIR matching: rc=$RC"
+
+echo "== case 31: an overlay that cannot be restored stops before anything =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "gone.yml" "$WORK/out.txt" || fail "lost overlay: rc=$RC"
+! called 'compose (pull|stop|up)|^backup.sh' || fail "lost overlay: touched something"
+
+echo "== case 32: a proxy enabled by a profile is stopped too; an unreadable service list stops the run =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_SERVICES='cp\n' STUB_PROFILE_SERVICES='cp\ncaddy\n' AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && called 'compose stop cp caddy$' || fail "profile caddy: rc=$RC"
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_PROFILE_FAIL=1 STUB_CONFIG_FAIL=1 AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] || fail "service list unreadable: rc=$RC"
+! called 'compose (pull|stop|up)|^backup.sh' || fail "service list unreadable: touched something"
+
+echo "== case 33: a CP that comes up on the old tag is a failure, not a success =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_UP_PIN=0.53.0 AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "not on 0.54.0" "$WORK/out.txt" || fail "pinned tag: rc=$RC"
+
+echo "== case 34: an overlay missing from the new bundle stops =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+rm "$WORK/mk/agent-fleet-0.54.0/docker-compose.macos.yml"
+tar czf "$LAYOUT/v0.54.0/agent-fleet-0.54.0.tar.gz" -C "$WORK/mk" agent-fleet-0.54.0
+( cd "$LAYOUT/v0.54.0" && sha256sum agent-fleet-0.54.0.tar.gz > SHA256SUMS )
+AF_VERSION=0.54.0 run
+[ "$RC" = 3 ] && grep -q "docker-compose.macos.yml: not in the 0.54.0 bundle" "$WORK/out.txt" || fail "overlay missing in bundle: rc=$RC"
+
+echo "== case 35: backup.sh runs on bash without mapfile (the bash 3.2 a Mac ships) =="
+! grep -vE '^[[:space:]]*#' "$SRC/backup.sh" | grep -q 'mapfile' || fail "backup.sh uses mapfile, which bash 3.2 lacks"
+
+echo "== case 36: an interrupt during the backup starts the stopped services again =="
+if command -v setsid >/dev/null 2>&1; then
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null; : > "$LOG"
+  ( cd "$DEP" || exit 1
+    PATH="$STUB:$PATH" STUB_LOG="$LOG" STUB_STATE="$STATE" STUB_BACKUP_HANG=1 AF_DIST_URL_BASE="file://$LAYOUT" \
+      AF_VERSION=0.54.0 setsid bash ./update.sh > "$WORK/out.txt" 2>&1 &
+    echo $! > "$WORK/pid" )
+  for _ in $(seq 1 100); do called '^backup.sh' && break; sleep 0.1; done
+  called '^backup.sh' || fail "interrupt: the backup never started"
+  kill -TERM -- "-$(cat "$WORK/pid")"
+  for _ in $(seq 1 100); do called 'compose start cp caddy' && break; sleep 0.1; done
+  called 'compose start cp caddy' || fail "interrupt: services were not started again"
+  ! called 'compose up' || fail "interrupt: went on to up"
+  unchanged_env 0.53.0
+fi
 
 echo "OK"

@@ -44,16 +44,24 @@ AF_VERSION=0.54.0 ./update.sh  # to a named release
 |---|---|
 | 1 | Resolves the target version and **refuses a downgrade**. Going back means restoring a backup. It also refuses when the running Control Plane is not on the `VERSION` in `.env` |
 | 2 | Fetches the target release's bundle (checked against its `SHA256SUMS`) and compares it with your files. **It stops if the release changed `docker-compose.yml`, `docker-compose.macos.yml` or `Caddyfile`, or added a key to `.env.example`** |
-| 3 | Pulls the new control plane, proxy and workspace images. A failed pull changes nothing |
-| 4 | Stops `cp` and `caddy` (only the ones your deployment has) and runs `backup.sh --no-stop`. **It stops if either fails**, starting the services again |
-| 5 | Sets `VERSION` in `.env` (and `WS_IMAGE`, see below) and runs `docker compose up -d` |
-| 6 | Waits for `/healthz`, prints the running control plane image, and lists the running workspaces |
+| 3 | Pulls the new control plane, proxy and workspace images, and prepares the new `.env` next to the old one. A failure here changes nothing |
+| 4 | Stops `cp` and `caddy` (only the ones your deployment has, including a proxy enabled by a profile) and runs `backup.sh --no-stop`. **It stops if either fails, or if you interrupt it, and starts the services again** |
+| 5 | Moves the new `.env` into place (`VERSION`, and `WS_IMAGE`, see below) and runs `docker compose up -d` |
+| 6 | Waits for `/healthz`, checks that the Control Plane runs the new tag (it fails otherwise), and lists the running workspaces |
 
-- **A first run from an older install:** a bundle from before `update.sh` existed does not contain it. Take it from the latest bundle, then run it: `curl -fsSL https://github.com/k-k1/agent-fleet-dist/releases/download/v<latest>/agent-fleet-<latest>.tar.gz | tar xz --strip-components=1 agent-fleet-<latest>/update.sh`
+- **A first run from an older install:** a bundle from before `update.sh` existed does not contain it. Download the latest bundle with its `SHA256SUMS`, check it, and take the script out of it before running it:
+
+  ```bash
+  V=<latest>; B=https://github.com/k-k1/agent-fleet-dist/releases/download/v$V
+  curl -fsSLO "$B/agent-fleet-$V.tar.gz" && curl -fsSLO "$B/SHA256SUMS"
+  grep " agent-fleet-$V.tar.gz\$" SHA256SUMS | sha256sum -c -     # macOS: shasum -a 256 -c -
+  tar xzf "agent-fleet-$V.tar.gz" --strip-components=1 "agent-fleet-$V/update.sh"
+  ```
 - **`WS_IMAGE`** is rewritten only when it is the shipped workspace image of the version you are leaving (`<REGISTRY>/workspace:<old version>`). A custom `WS_IMAGE` is left alone, and `update.sh` says so: point it at the image your members should get, and pull or build it yourself
 - **When the bundle changed**, `update.sh` stops before the backup, prints the differences (what the release changed, not your own edits), and keeps the new bundle under `.update/`. Apply the changes to your files, then run `AF_VERSION=<v> ./update.sh --bundle-reviewed`. A file you have already brought to the new state, and a file the release left alone, are not a stop. If the installed release's bundle cannot be fetched, your own edits cannot be told apart from the release's changes: every difference is listed, and new `.env.example` keys are judged against the `.env.example` next to the script
 - It never stops a workspace. They stay on the old image until their members restart them ([Move workspaces onto the new image](#move-workspaces-onto-the-new-image))
-- If the stack was started with `-f docker-compose.yml -f docker-compose.macos.yml`, it recreates it with the same files (unless you set `COMPOSE_FILE` yourself). It runs on the bash 3.2 a Mac ships
+- If the stack was started with `-f docker-compose.yml -f docker-compose.macos.yml`, it recreates it with the same files (unless you set `COMPOSE_FILE` yourself), and stops before changing anything when one of those files is gone. It runs on the bash 3.2 a Mac ships, `backup.sh` included
+- It stops before changing anything when the `DATA_DIR` in your shell differs from `.env`'s, or when the Control Plane's data is not mounted from `.env`'s `DATA_DIR`: `backup.sh` would archive a different directory from the live one
 - It edits `.env` line by line, so it refuses a `.env` with a quoted value that spans lines: set `VERSION` and `WS_IMAGE` by hand then
 - It only moves release installs. With `VERSION=dev` (built from source) it refuses; update the checkout and rebuild instead
 - If `docker compose up -d` fails after `.env` was rewritten, run `update.sh` again: it says the Control Plane is not on `VERSION` and tells you to run `docker compose up -d`; the backup it took is named in the failure message

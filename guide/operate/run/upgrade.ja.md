@@ -44,16 +44,24 @@ AF_VERSION=0.54.0 ./update.sh  # 版を指定して
 |---|---|
 | 1 | 上げ先の版を決め、**下げる向きは断ります**。戻すにはバックアップを復元します。動いている Control Plane が `.env` の `VERSION` と違う版のときも断ります |
 | 2 | 上げ先のリリースのバンドルを取得し（`SHA256SUMS` で検証）、手元のファイルと比べます。**リリースが `docker-compose.yml`・`docker-compose.macos.yml`・`Caddyfile` を変えていた、または `.env.example` にキーが増えていたら止まります** |
-| 3 | 新しい Control Plane・プロキシ・ワークスペースのイメージを取得します。取得に失敗しても何も変わりません |
-| 4 | `cp` と `caddy`（その配備にあるものだけ）を止め、`backup.sh --no-stop` を実行します。**どちらかに失敗したら止まり**、サービスを起動し直します |
-| 5 | `.env` の `VERSION`（と、下の条件で `WS_IMAGE`）を書き換え、`docker compose up -d` します |
-| 6 | `/healthz` を待ち、動いている Control Plane のイメージと、動いているワークスペースを表示します |
+| 3 | 新しい Control Plane・プロキシ・ワークスペースのイメージを取得し、新しい `.env` を元の隣に用意します。ここでの失敗では何も変わりません |
+| 4 | `cp` と `caddy`（その配備にあるものだけ。プロファイルで有効にしたプロキシも含む）を止め、`backup.sh --no-stop` を実行します。**どちらかに失敗したときも、中断したときも止まり、サービスを起動し直します** |
+| 5 | 新しい `.env`（`VERSION`、と下の条件で `WS_IMAGE`）を所定の場所に移し、`docker compose up -d` します |
+| 6 | `/healthz` を待ち、Control Plane が新しいタグで動いているかを確かめ（違えば失敗にします）、動いているワークスペースを表示します |
 
-- **`update.sh` ができる前のインストールで初めて使うとき：** それ以前のバンドルには `update.sh` が入っていません。最新のバンドルから取り出して実行します: `curl -fsSL https://github.com/k-k1/agent-fleet-dist/releases/download/v<最新>/agent-fleet-<最新>.tar.gz | tar xz --strip-components=1 agent-fleet-<最新>/update.sh`
+- **`update.sh` ができる前のインストールで初めて使うとき：** それ以前のバンドルには `update.sh` が入っていません。最新のバンドルを `SHA256SUMS` と一緒に取得し、検証してから、スクリプトを取り出して実行します:
+
+  ```bash
+  V=<最新>; B=https://github.com/k-k1/agent-fleet-dist/releases/download/v$V
+  curl -fsSLO "$B/agent-fleet-$V.tar.gz" && curl -fsSLO "$B/SHA256SUMS"
+  grep " agent-fleet-$V.tar.gz\$" SHA256SUMS | sha256sum -c -     # macOS: shasum -a 256 -c -
+  tar xzf "agent-fleet-$V.tar.gz" --strip-components=1 "agent-fleet-$V/update.sh"
+  ```
 - **`WS_IMAGE`** を書き換えるのは、今の版の標準のワークスペースイメージ（`<REGISTRY>/workspace:<今の版>`）のときだけです。独自の `WS_IMAGE` は触らず、その旨を表示します。メンバーに使わせたいイメージを指すように、取得やビルドも含めて自分で行います
 - **バンドルが変わっていたとき**は、バックアップの前に止まり、差分（あなた自身の編集ではなく、リリースが変えた分）を表示し、新しいバンドルを `.update/` に残します。変更を手元のファイルに反映してから `AF_VERSION=<版> ./update.sh --bundle-reviewed` を実行します。すでに新しい状態に直してあるファイルと、リリースが変えていないファイルでは止まりません。今の版のバンドルを取得できないときは、あなたの編集とリリースの変更を区別できないので、差があるものをすべて表示し、`.env.example` の新しいキーはスクリプトの隣にある `.env.example` と比べて判断します
 - ワークスペースは止めません。メンバーが再起動するまで古いイメージのままです（[ワークスペースを新しいイメージに移す](#ワークスペースを新しいイメージに移す)）
-- `-f docker-compose.yml -f docker-compose.macos.yml` で起動した環境では、同じファイルで作り直します（`COMPOSE_FILE` を自分で設定していなければ）。Mac に入っている bash 3.2 で動きます
+- `-f docker-compose.yml -f docker-compose.macos.yml` で起動した環境では、同じファイルで作り直します（`COMPOSE_FILE` を自分で設定していなければ）。そのファイルが 1 つでも無くなっていたら、何も変えずに止まります。Mac に入っている bash 3.2 で動き、`backup.sh` も同じです
+- シェルの `DATA_DIR` が `.env` のものと違うとき、または Control Plane のデータが `.env` の `DATA_DIR` からマウントされていないときは、何も変えずに止まります。`backup.sh` が動いているものと別のディレクトリを保存してしまうためです
 - `.env` を 1 行ずつ書き換えるので、複数行にまたがる引用値のある `.env` は断ります。そのときは `VERSION` と `WS_IMAGE` を手で書き換えます
 - 対象はリリースの配備だけです。`VERSION=dev`（ソースからのビルド）は断ります。チェックアウトを更新してビルドし直します
 - `.env` を書き換えたあとで `docker compose up -d` が失敗したら、`update.sh` をもう一度実行します。Control Plane が `VERSION` の版で動いていないことを伝え、`docker compose up -d` を実行するよう案内します。取ったバックアップは失敗メッセージに出ます

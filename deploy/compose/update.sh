@@ -94,8 +94,9 @@ envval() {
 
 # The rewrite below is line based. A quoted value that spans lines can hold a line that looks
 # like VERSION=…; refuse such a .env now, before anything is touched, rather than edit it.
-if ! awk -v sq="'" '{ if (match($0, /^[A-Za-z_][A-Za-z0-9_]*=/)) { v = substr($0, RLENGTH + 1); c = substr(v, 1, 1);
-       if ((c == "\"" || c == sq) && index(substr(v, 2), c) == 0) bad = 1 } } END { exit bad }' .env; then
+if ! awk -v sq="'" '{ if (match($0, /^(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=/)) { v = substr($0, RLENGTH + 1); c = substr(v, 1, 1);
+       t = substr(v, 2); if (c == "\"") gsub(/\\./, "", t)
+       if ((c == "\"" || c == sq) && index(t, c) == 0) bad = 1 } } END { exit bad }' .env; then
   die ".env has a quoted value that spans lines. update.sh edits .env line by line and will not touch that file: set VERSION (and WS_IMAGE) by hand as in guide/operate/run/upgrade.md"
 fi
 
@@ -166,18 +167,33 @@ ver_gt() { # ver_gt <a> <b> : a is newer than b
 # A deployment started with `-f docker-compose.yml -f docker-compose.macos.yml` must be
 # recreated with the same files, or the CP comes back with Linux's network settings. Compose
 # records them on the container; reuse them unless the operator set COMPOSE_FILE themselves.
-CP_ID="$(docker compose ps -q cp 2>/dev/null | head -n 1 || true)"
+CP_ID="$(docker compose ps -a -q cp 2>/dev/null | head -n 1 || true)"
 if [ -z "${COMPOSE_FILE:-}" ] && [ -n "$CP_ID" ]; then
   cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null || true)"
   case "$cf" in
     *,*)
-      all_there=1; joined=""
+      missing=""; joined=""
       IFS=, read -r -a cfa <<< "$cf"
       for f in "${cfa[@]}"; do
-        if [ -f "$f" ]; then joined="${joined:+$joined:}$f"; else all_there=0; fi
+        if [ -f "$f" ]; then joined="${joined:+$joined:}$f"; else missing="$missing $f"; fi
       done
-      if [ "$all_there" = 1 ]; then export COMPOSE_FILE="$joined"; echo "==> using the compose files the stack was started with: $joined"; fi ;;
+      [ -z "$missing" ] || die "the stack was started with the compose files $cf, but${missing} no longer exists. Recreating it from the base file alone would drop the overlay (on a Mac, its network settings). Put the file(s) back, or set COMPOSE_FILE=<the files, colon separated> yourself and run update.sh again"
+      export COMPOSE_FILE="$joined"; echo "==> using the compose files the stack was started with: $joined" ;;
   esac
+fi
+# backup.sh archives the DATA_DIR in .env. Compose lets a DATA_DIR exported in the shell beat
+# it, so the CP can be running on one directory while the backup captures another one.
+ENV_DATA_DIR="$(envval DATA_DIR)"
+if [ -n "$ENV_DATA_DIR" ]; then
+  if [ -n "${DATA_DIR:-}" ] && [ "$DATA_DIR" != "$ENV_DATA_DIR" ]; then
+    die "DATA_DIR in your shell ($DATA_DIR) differs from .env ($ENV_DATA_DIR). backup.sh archives .env's, compose runs the shell's: unset it (or make them equal) and run update.sh again"
+  fi
+  if [ -n "$CP_ID" ]; then
+    mounts="$(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$CP_ID" 2>/dev/null || true)"
+    if [ -n "$mounts" ] && ! printf '%s\n' "$mounts" | grep -qxF "$ENV_DATA_DIR"; then
+      die "the Control Plane's data is not mounted from DATA_DIR=$ENV_DATA_DIR of .env, so backup.sh would archive a different directory from the live one. Settle which DATA_DIR is right before upgrading"
+    fi
+  fi
 fi
 running_image() { docker compose ps cp --format '{{.Image}}' 2>/dev/null | head -n 1 || true; }
 
@@ -214,7 +230,7 @@ if [ "$NEW" = "$CUR" ]; then
     echo "NOTE: .env already says VERSION=$CUR but the Control Plane is not running that image" >&2
     echo "      (running: ${RUN_IMG:-nothing}). An earlier update.sh run probably stopped before" >&2
     echo "      'docker compose up -d' finished. Run it, and look at 'docker compose logs cp':" >&2
-    echo "      docker compose up -d" >&2
+    echo "      ${COMPOSE_FILE:+COMPOSE_FILE=$COMPOSE_FILE }docker compose up -d" >&2
     exit 1
   fi
   echo "already on $CUR: nothing to do"
@@ -227,7 +243,24 @@ echo "==> upgrading $CUR -> $NEW"
 
 # --- 2. the bundle ---------------------------------------------------------------------
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+# Whatever ends the run while the services are stopped for the backup (a failure, Ctrl-C),
+# starts them again. QUIESCED is cleared just before `up -d` takes over.
+QUIESCED=0; ENV_CAND=""; STOP_SVCS="cp"
+cleanup() {
+  local rc=$?
+  if [ "$QUIESCED" = 1 ]; then
+    echo "==> starting the stopped services again ($STOP_SVCS)" >&2
+    # shellcheck disable=SC2086
+    docker compose start $STOP_SVCS >/dev/null 2>&1 || echo "WARNING: could not start $STOP_SVCS: run 'docker compose up -d'" >&2
+  fi
+  rm -rf "$WORK"
+  [ -z "$ENV_CAND" ] || rm -f "$ENV_CAND"
+  exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 NEWDIR="$WORK/new"; OLDDIR="$WORK/old"
 
 echo "==> fetching the $NEW compose bundle"
@@ -246,7 +279,10 @@ CHANGED=()
 # alone (whatever you did to it), is not a stop.
 bundle_file_changed() {
   local f="$1" mine="$HERE/$1" new="$NEWDIR/$1"
-  [ -f "$new" ] || return 1
+  if [ ! -f "$new" ]; then
+    if [ -f "$mine" ]; then echo; echo "--- $f: not in the $NEW bundle (yours would stay as it is)"; return 0; fi
+    return 1
+  fi
   if [ -f "$mine" ] && cmp -s "$mine" "$new"; then return 1; fi
   if [ "$HAVE_OLD" = 1 ] && [ -f "$OLDDIR/$f" ] && cmp -s "$OLDDIR/$f" "$new"; then return 1; fi
   if [ "$HAVE_OLD" = 1 ] && [ -f "$OLDDIR/$f" ]; then
@@ -316,8 +352,13 @@ if [ -n "$REGISTRY_V" ] && [ "$WS_CUR" = "$REGISTRY_V/workspace:$CUR" ]; then
 fi
 
 # The services this deployment has: the quiesce must stop exactly those.
+# `--profile '*'` also lists a proxy that is only enabled by a profile (the macOS overlay's);
+# a failure to read the list is not the same as "no caddy" and stops here, before any change.
+SVC_LIST="$(docker compose --profile '*' config --services 2>/dev/null)" \
+  || SVC_LIST="$(docker compose config --services)" \
+  || die "cannot read the service list from docker compose config: nothing was changed"
 STOP_SVCS="cp"
-if docker compose config --services 2>/dev/null | grep -qx caddy; then STOP_SVCS="cp caddy"; fi
+if printf '%s\n' "$SVC_LIST" | grep -qx caddy; then STOP_SVCS="cp caddy"; fi
 
 echo "==> plan"
 echo "    VERSION   $CUR -> $NEW"
@@ -344,35 +385,43 @@ if [ -n "$WS_NEW" ]; then
   docker pull "$WS_NEW" || die "docker pull $WS_NEW failed: .env and the running stack are unchanged"
 fi
 
-# --- 4. quiesce + backup ----------------------------------------------------------------
+# --- 4. the new .env, prepared while nothing is stopped ------------------------------------
+# A candidate next to .env (same mode, so the secrets stay private) that is read back and then
+# moved over .env in one rename: a failed write can neither leave .env cut short nor leave the
+# Control Plane stopped without its settings.
+set_env() { # set_env <in> <out> <KEY> <value> : replace every KEY= line; the value goes through the environment, not sed
+  AF_SET_VAL="$4" awk -v k="$3" 'index($0, k "=") == 1 { print k "=" ENVIRON["AF_SET_VAL"]; next } { print }' "$1" > "$2"
+}
+set_env .env "$WORK/env.1" VERSION "$NEW" || die "could not prepare the new .env: nothing was changed"
+if [ -n "$WS_NEW" ]; then set_env "$WORK/env.1" "$WORK/env.2" WS_IMAGE "$WS_NEW" || die "could not prepare the new .env: nothing was changed"
+else cp "$WORK/env.1" "$WORK/env.2"; fi
+ENV_CAND="$HERE/.env.update.$$"
+cp -p .env "$ENV_CAND" && cat "$WORK/env.2" > "$ENV_CAND" || die "could not write $ENV_CAND (disk full?): nothing was changed"
+if [ "$(envval VERSION "$ENV_CAND")" != "$NEW" ] || { [ -n "$WS_NEW" ] && [ "$(envval WS_IMAGE "$ENV_CAND")" != "$WS_NEW" ]; } \
+   || [ "$(wc -l < "$ENV_CAND")" -ne "$(wc -l < .env)" ]; then
+  die "the rewritten .env did not read back as expected: nothing was changed. Set VERSION=$NEW${WS_NEW:+ and WS_IMAGE=$WS_NEW} by hand, then docker compose up -d"
+fi
+
+# --- 5. quiesce, backup, swap .env, up ------------------------------------------------------
 echo "==> stopping $STOP_SVCS for a consistent backup (workspaces stay up)"
+QUIESCED=1
 # shellcheck disable=SC2086 # STOP_SVCS is a list of service names
 docker compose stop $STOP_SVCS || die "could not stop $STOP_SVCS. A backup of a running database is not consistent, so nothing was backed up or changed"
 echo "==> backup (backup.sh --no-stop)"
 if ! bash "$HERE/backup.sh" --no-stop | tee "$WORK/backup.out"; then
-  # shellcheck disable=SC2086
-  docker compose start $STOP_SVCS >/dev/null 2>&1 || true
-  die "backup failed: $STOP_SVCS were started again and nothing else was changed. Fix it and run update.sh again"
+  die "backup failed: nothing else was changed. Fix it and run update.sh again"
 fi
 ARCHIVE="$(sed -n 's/^==> done: [^ ]*  //p' "$WORK/backup.out" | tail -n 1)"
 
-# --- 5. .env, up ----------------------------------------------------------------------------
-set_env() { # set_env <in> <out> <KEY> <value> : replace every KEY= line; the value goes through the environment, not sed
-  AF_SET_VAL="$4" awk -v k="$3" 'index($0, k "=") == 1 { print k "=" ENVIRON["AF_SET_VAL"]; next } { print }' "$1" > "$2"
-}
-set_env .env "$WORK/env.1" VERSION "$NEW"
-if [ -n "$WS_NEW" ]; then set_env "$WORK/env.1" "$WORK/env.2" WS_IMAGE "$WS_NEW"; else cp "$WORK/env.1" "$WORK/env.2"; fi
-if [ "$(envval VERSION "$WORK/env.2")" != "$NEW" ] || { [ -n "$WS_NEW" ] && [ "$(envval WS_IMAGE "$WORK/env.2")" != "$WS_NEW" ]; }; then
-  # shellcheck disable=SC2086
-  docker compose start $STOP_SVCS >/dev/null 2>&1 || true
-  die "could not rewrite VERSION in .env (the rewritten copy did not read back). .env is unchanged and $STOP_SVCS were started again; set VERSION=$NEW${WS_NEW:+ and WS_IMAGE=$WS_NEW} by hand, then docker compose up -d"
-fi
+mv "$ENV_CAND" .env || die "could not replace .env (the new one is $ENV_CAND): nothing else was changed"
+ENV_CAND=""
 echo "==> .env: VERSION=$NEW${WS_NEW:+, WS_IMAGE=$WS_NEW}"
-cat "$WORK/env.2" > .env   # same inode and mode: .env holds the deployment's secrets
+QUIESCED=0
+UP_CMD="${COMPOSE_FILE:+COMPOSE_FILE=$COMPOSE_FILE }docker compose up -d"
 
 echo "==> docker compose up -d"
 VERSION="$NEW" docker compose up -d \
-  || die "docker compose up -d failed. .env already says $NEW; fix the cause and run 'docker compose up -d'.${ARCHIVE:+ The backup taken before the upgrade: $ARCHIVE}"
+  || die "docker compose up -d failed. .env already says $NEW; fix the cause and run '$UP_CMD'.${ARCHIVE:+ The backup taken before the upgrade: $ARCHIVE}"
 
 # --- 6. healthz, version, workspaces ------------------------------------------------------
 CP_ADDR="$(envval CP_ADDR)"; CP_ADDR="${CP_ADDR:-127.0.0.1:8099}"
@@ -391,8 +440,10 @@ if [ "$healthy" = 0 ]; then
 fi
 RUN_IMG="$(running_image)"
 echo "==> healthy. control plane image: ${RUN_IMG:-unknown}"
-if [ -n "$RUN_IMG" ] && [ "${RUN_IMG##*:}" != "$NEW" ]; then
-  echo "WARNING: that is not the $NEW tag. Check 'docker compose ps' and COMPOSE_FILE." >&2
+if [ "${RUN_IMG##*:}" != "$NEW" ]; then
+  echo "ERROR: the Control Plane is up but not on $NEW (a compose override or an exported VERSION may pin the old tag)." >&2
+  echo "       .env says $NEW. Look at 'docker compose config' and 'docker compose ps'.${ARCHIVE:+ The backup: $ARCHIVE}" >&2
+  exit 1
 fi
 [ -z "$ARCHIVE" ] || echo "    backup taken before the upgrade: $ARCHIVE"
 
