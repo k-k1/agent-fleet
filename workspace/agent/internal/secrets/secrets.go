@@ -395,6 +395,10 @@ type MCPServer struct {
 	// GroupLabel is the tenant's name for the shared sign-in this definition is in, e.g. "Google
 	// Workspace". Display only: grouping is grantGroup, never this text. Tenant rows only.
 	GroupLabel string `json:"groupLabel,omitempty"`
+	// DailyCallLimit caps each member's tool calls a day through the relay (ADR 0149 decision 5);
+	// 0 is no limit. Tenant OAuth rows only: the relay never sees a static-header server, and a
+	// member's own server is not the tenant's to cap.
+	DailyCallLimit int64 `json:"dailyCallLimit,omitempty"`
 
 	Enabled   bool       `json:"enabled"`
 	Targets   MCPTargets `json:"targets"`

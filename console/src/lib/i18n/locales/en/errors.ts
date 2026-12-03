@@ -246,6 +246,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.mcp_oauth_client_tenant_only": "Only a tenant-distributed server carries a client registered by the tenant.",
   "err.mcp_oauth_scopes_invalid": "Scopes belong only to an OAuth server, each one a single scope without spaces, commas or quotes, and together short enough to fit in 1024 bytes with offline_access added.",
   "err.mcp_oauth_scopes_tenant_only": "Only a tenant-distributed server carries scopes of its own.",
+  "err.mcp_call_limit_invalid": "A daily call limit belongs to an OAuth server and is a whole number from 1 to 1,000,000,000.",
+  "err.mcp_call_limit_tenant_only": "Only a tenant-distributed server carries a daily call limit.",
   "err.mcp_elicitation_unknown": "That way of answering the server's confirmations is not known.",
   "err.mcp_elicitation_oauth_only": "Agent Fleet can answer a server's confirmations only for a server signed in to with OAuth.",
   "err.mcp_group_label_invalid": "A sign-in group name belongs to an OAuth server and can be 64 characters at most, with no control characters.",

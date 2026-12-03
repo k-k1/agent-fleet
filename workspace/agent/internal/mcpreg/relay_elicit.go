@@ -414,7 +414,7 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 			// as relayTarget refuses a new request then.
 			d, t, err := relayTarget(def.ID)
 			if err != nil || d.Elicitation != ElicitationRelay || t.String() != target.String() {
-				out.fail(&relayProblem{http.StatusBadGateway, "this MCP server was switched off or changed while the call waited for confirmation"})
+				out.fail(&relayProblem{status: http.StatusBadGateway, msg: "this MCP server was switched off or changed while the call waited for confirmation"})
 				return
 			}
 		}
@@ -596,7 +596,7 @@ func (o *elicitOut) fail(p *relayProblem) {
 		"error": mustJSON(map[string]any{"code": -32603, "message": "Agent Fleet: " + p.msg})}))
 }
 
-var errStray = &relayProblem{http.StatusBadGateway, "the MCP server sent a message that does not belong to this call"}
+var errStray = &relayProblem{status: http.StatusBadGateway, msg: "the MCP server sent a message that does not belong to this call"}
 
 // nextProgress is a progress value above last that JSON can carry: +1 while that still moves a
 // float64, the next float64 up past 2^53, and false once there is none.
@@ -755,15 +755,15 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 	firstAttempt := bytes.Equal(o.upID, o.cliID)
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		o.fail(&relayProblem{http.StatusBadGateway, relayRedirectMsg})
+		o.fail(&relayProblem{status: http.StatusBadGateway, msg: relayRedirectMsg})
 		return nil, false
 	case encoded:
-		o.fail(&relayProblem{http.StatusBadGateway, "the MCP server answered compressed although the relay asked it not to"})
+		o.fail(&relayProblem{status: http.StatusBadGateway, msg: "the MCP server answered compressed although the relay asked it not to"})
 		return nil, false
 	case resp.StatusCode/100 == 2 && resp.StatusCode != http.StatusOK:
 		// A request is answered by a message; an HTTP 202 is for a notification, and a client
 		// that gets one waits for ever.
-		o.fail(&relayProblem{http.StatusBadGateway, fmt.Sprintf("the MCP server answered HTTP %d to a request, which carries no response", resp.StatusCode)})
+		o.fail(&relayProblem{status: http.StatusBadGateway, msg: fmt.Sprintf("the MCP server answered HTTP %d to a request, which carries no response", resp.StatusCode)})
 		return nil, false
 	case resp.StatusCode != http.StatusOK && !o.streaming && firstAttempt && mt != "application/json" && mt != "text/event-stream":
 		// No MCP message can be in it: passed on as any other definition's answer is.
@@ -771,7 +771,7 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 		return nil, false
 	case mt == "text/event-stream":
 		if resp.StatusCode != http.StatusOK {
-			o.fail(&relayProblem{http.StatusBadGateway, fmt.Sprintf("the MCP server answered HTTP %d with an event stream", resp.StatusCode)})
+			o.fail(&relayProblem{status: http.StatusBadGateway, msg: fmt.Sprintf("the MCP server answered HTTP %d with an event stream", resp.StatusCode)})
 			return nil, false
 		}
 		if o.acceptsSSE {
@@ -784,7 +784,7 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 			if err != nil && o.r.Context().Err() != nil {
 				return nil, false
 			}
-			o.fail(&relayProblem{http.StatusBadGateway, "the MCP server's answer could not be read"})
+			o.fail(&relayProblem{status: http.StatusBadGateway, msg: "the MCP server's answer could not be read"})
 			return nil, false
 		}
 		m, kind := o.classify(b, resp.StatusCode)
@@ -794,7 +794,7 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 		case msgResponse:
 			o.resolved(m)
 		default:
-			o.fail(&relayProblem{http.StatusBadGateway, fmt.Sprintf("the MCP server answered HTTP %d without the call's response", resp.StatusCode)})
+			o.fail(&relayProblem{status: http.StatusBadGateway, msg: fmt.Sprintf("the MCP server answered HTTP %d without the call's response", resp.StatusCode)})
 			return nil, false
 		}
 		b, _ = o.rewrite(b, m, kind)
@@ -815,7 +815,7 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 		_, _ = o.w.Write(b)
 		return nil, false
 	default:
-		o.fail(&relayProblem{http.StatusBadGateway, fmt.Sprintf("the MCP server answered HTTP %d with an unexpected content type", resp.StatusCode)})
+		o.fail(&relayProblem{status: http.StatusBadGateway, msg: fmt.Sprintf("the MCP server answered HTTP %d with an unexpected content type", resp.StatusCode)})
 		return nil, false
 	}
 }
@@ -875,7 +875,7 @@ func (o *elicitOut) passStream(body io.Reader) (json.RawMessage, bool) {
 				data, hasData = nil, false
 			default:
 				if int64(ev.Len()+len(raw)) > relayMaxBody {
-					o.fail(&relayProblem{http.StatusBadGateway, "the MCP server's answer could not be read"})
+					o.fail(&relayProblem{status: http.StatusBadGateway, msg: "the MCP server's answer could not be read"})
 					return nil, false
 				}
 				ev.Write(raw)
@@ -887,12 +887,12 @@ func (o *elicitOut) passStream(body io.Reader) (json.RawMessage, bool) {
 		}
 		if err == io.EOF {
 			// The stream ended without the call's response.
-			o.fail(&relayProblem{http.StatusBadGateway, "the MCP server ended its answer without the call's response"})
+			o.fail(&relayProblem{status: http.StatusBadGateway, msg: "the MCP server ended its answer without the call's response"})
 			return nil, false
 		}
 		if err != nil {
 			if errors.Is(err, errSSELineTooLong) {
-				o.fail(&relayProblem{http.StatusBadGateway, "the MCP server's answer could not be read"})
+				o.fail(&relayProblem{status: http.StatusBadGateway, msg: "the MCP server's answer could not be read"})
 				return nil, false
 			}
 			if o.r.Context().Err() == nil {

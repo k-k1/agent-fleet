@@ -244,6 +244,8 @@ export const errors = {
   "err.mcp_oauth_client_tenant_only": "テナントが登録したクライアントは、テナント配布のサーバーにだけ設定できます",
   "err.mcp_oauth_scopes_invalid": "スコープは OAuth のサーバーにだけ設定できます。1 つずつ空白・カンマ・引用符を含めずに書き、offline_access を足しても合計 1024 バイトに収まる長さにしてください",
   "err.mcp_oauth_scopes_tenant_only": "独自のスコープは、テナント配布のサーバーにだけ設定できます",
+  "err.mcp_call_limit_invalid": "1 日の呼び出し上限は OAuth のサーバーにだけ設定でき、1 から 1,000,000,000 までの整数です",
+  "err.mcp_call_limit_tenant_only": "1 日の呼び出し上限は、テナント配布のサーバーにだけ設定できます",
   "err.mcp_elicitation_unknown": "サーバーの確認への答え方が不明です",
   "err.mcp_group_label_invalid": "サインイングループの名前は OAuth のサーバーにだけ付けられ、64 文字まで、制御文字は使えません",
   "err.mcp_elicitation_oauth_only": "サーバーの確認に Agent Fleet が答えられるのは、OAuth でサインインするサーバーだけです",

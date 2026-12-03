@@ -222,11 +222,11 @@ func saveTenantCache(servers []ServerDef, fetchedAt int64) (bool, error) {
 	if same && prev.FetchedAt != 0 {
 		// Still refresh the stamp so the Console does not show a set as stale when it was
 		// just confirmed — but say "unchanged" so no materialize is triggered.
-		// A display-only change (the group label) is stored but is not a change: no CLI
-		// configuration reads it.
+		// A change no CLI configuration reads (the group label, the daily limit) is stored but
+		// is not a change.
 		if !reflect.DeepEqual(normalizeDefs(prev.Servers), normalizeDefs(servers)) {
-			// The label is data the Console reads: a write that fails is reported, unlike the
-			// stamp below, which only keeps the set from looking stale.
+			// The label and the limit are read by the Console and the meter: a write that fails
+			// is reported, unlike the stamp below, which only keeps the set from looking stale.
 			return false, writeTenantCache(servers, fetchedAt)
 		}
 		_ = writeTenantCache(prev.Servers, fetchedAt)
@@ -250,15 +250,22 @@ func writeTenantCache(servers []ServerDef, fetchedAt int64) error {
 	// 0600: the cache holds the tenant's header values in plaintext (docs/log/48 §5.1 —
 	// unavoidable, since the CLIs have to be able to read them; the mitigation is the
 	// mode and staying inside home).
-	return writeFileAtomic(tenantCachePath(), b, 0o600)
+	if err := writeFileAtomic(tenantCachePath(), b, 0o600); err != nil {
+		return err
+	}
+	// The meter adopts the new limits at its next admission (meter_limit.go).
+	publishLimits(servers)
+	return nil
 }
 
-// runtimeDefs is normalizeDefs without the fields that only the Console reads, so a change to them
-// alone does not count as a change of the set (it would re-materialize every CLI configuration).
+// runtimeDefs is normalizeDefs without the fields no CLI configuration reads (the Console's label,
+// the relay's daily limit), so a change to them alone does not count as a change of the set (it
+// would re-materialize every CLI configuration).
 func runtimeDefs(in []ServerDef) []ServerDef {
 	out := normalizeDefs(in)
 	for i := range out {
 		out[i].GroupLabel = ""
+		out[i].DailyCallLimit = 0
 	}
 	return out
 }

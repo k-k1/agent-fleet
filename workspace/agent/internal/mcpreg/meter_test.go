@@ -70,11 +70,11 @@ func TestClassifyPOST(t *testing.T) {
 
 func reserve(t *testing.T, m *meterStore, def, origin string) meterResv {
 	t.Helper()
-	r, _, ok := m.reserveWriting(def, origin)
-	if !ok {
-		t.Fatal("the store refused a reservation")
+	a := m.reserveWriting(def, origin)
+	if a.verdict != meterAdmitted {
+		t.Fatalf("the store refused a reservation: %v", a.verdict)
 	}
-	return r
+	return a.resv
 }
 
 // meterClock is a settable clock for the meter.
@@ -103,7 +103,8 @@ func withMeterHome(t *testing.T, start time.Time) *meterClock {
 	c := &meterClock{now: start}
 	old := meterNow
 	meterNow = c.get
-	t.Cleanup(func() { meterNow = old })
+	tenantLimits.Store(nil)
+	t.Cleanup(func() { meterNow = old; tenantLimits.Store(nil) })
 	return c
 }
 
@@ -285,9 +286,9 @@ func TestMeterFailedWriteMarksTheDefinitionPartial(t *testing.T) {
 func TestMeterUnclassifiableIsCountedAndPartial(t *testing.T) {
 	withMeterHome(t, at("2027-01-10", "08:00"))
 	m := startMeter()
-	r, _, _ := m.reserve("d1", OriginTenant, resvUnclassifiable)
+	r := m.reserve("d1", OriginTenant, resvUnclassifiable).resv
 	m.settleUnclassifiable(r, true)
-	r, _, _ = m.reserve("d1", OriginTenant, resvUnclassifiable)
+	r = m.reserve("d1", OriginTenant, resvUnclassifiable).resv
 	m.settleUnclassifiable(r, false) // never had a connection
 	if dd := diskDef(t, "2027-01-10", "d1"); dd.Unclassifiable != 1 || !dd.Partial || dd.Sent != 0 || len(dd.Open) != 0 {
 		t.Fatalf("counters %+v", dd)
@@ -642,7 +643,7 @@ func TestMeterSealedStoreCannotOverwriteItsSuccessor(t *testing.T) {
 	m2.settle(r2, true, false)
 	m1.settle(r1, true, false) // the old relay's handler finishes late
 	m1.stop()
-	if _, _, ok := m1.reserveWriting("d1", OriginUser); ok {
+	if m1.reserveWriting("d1", OriginUser).verdict != meterSealed {
 		t.Fatal("a sealed store took a reservation")
 	}
 	d := diskDay(t, "2027-01-10")
@@ -675,7 +676,7 @@ func TestMeterHandedRequestOutlivesTheDeadline(t *testing.T) {
 	t.Cleanup(func() { meterWriteDeadline = old })
 	meterWriteDeadline = 50 * time.Millisecond
 
-	c := newMeterCall(m, ServerDef{ID: "d1", Origin: OriginUser}, "x", true)
+	c := newMeterCall(m, ServerDef{ID: "d1", Origin: OriginUser}, "x", true, nil, nil, nil)
 	ctx, done, p := c.firstAttempt(context.Background())
 	if p != nil {
 		t.Fatal(p.msg)
@@ -703,7 +704,7 @@ func TestMeterFailedWriteKeepsTheDeadline(t *testing.T) {
 	t.Cleanup(func() { meterWriteDeadline = old })
 	meterWriteDeadline = 50 * time.Millisecond
 
-	c := newMeterCall(m, ServerDef{ID: "d1", Origin: OriginUser}, "x", true)
+	c := newMeterCall(m, ServerDef{ID: "d1", Origin: OriginUser}, "x", true, nil, nil, nil)
 	ctx, done, _ := c.firstAttempt(context.Background())
 	tr := traced(t, ctx)
 	tr.GotConn(httptrace.GotConnInfo{})
