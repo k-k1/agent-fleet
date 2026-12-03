@@ -18,9 +18,15 @@
 // Totals only grow and flags only move one way, so the store keeps the higher count and the set
 // flag: a repeated, concurrent or out-of-order pull is harmless, and a date the Agent no longer
 // holds keeps what was collected. A date never collected has no row, never a zero.
+//
+// After a pull the CP hands back every stored total the Agent's report came in below (Collected):
+// sent counts only grow, so the Agent's counter below what was already collected means an older
+// copy of its store was restored, and the Agent marks that date partial (ADR 0149 decision 5,
+// issue #5631).
 package mcpcalls
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +34,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
@@ -55,6 +62,10 @@ const (
 	AfterStartBudget = 6 * time.Minute
 	AfterStartEvery  = 15 * time.Second
 	dayFmt           = "2006-01-02"
+	// agentWindowDays is how far back from its open date an Agent reports when it is asked for
+	// its whole window (the Agent's meterRetention). The CP compares its stored totals with a
+	// report over that range only: an older stored date is outside what the Agent holds.
+	agentWindowDays = 90
 )
 
 // ErrUnsupported is an Agent without the route (older than #5630): nothing to collect.
@@ -154,11 +165,67 @@ func (a Agent) Fetch(ctx context.Context, since, run string) (Report, error) {
 	return rep, nil
 }
 
+// Collected is the body of PUT /workspace/mcp-calls/collected: the CP's stored totals that a
+// report came in below, one entry per date and tenant definition. A definition the report left
+// out of a date it covers counts as zero there. Sent includes assumed calls, as in the report.
+type Collected struct {
+	// Run is the Agent run whose report this answers.
+	Run  string         `json:"run"`
+	Days []CollectedDay `json:"days"`
+}
+
+// CollectedDay is one date's stored totals above the report.
+type CollectedDay struct {
+	Date string         `json:"date"`
+	Defs []CollectedDef `json:"defs"`
+}
+
+// CollectedDef is one tenant definition's stored sent count on one date.
+type CollectedDef struct {
+	ID   string `json:"id"`
+	Sent int64  `json:"sent"`
+}
+
+// SendCollected hands the Agent the stored totals its report came in below. An Agent without the
+// route (it cannot act on them yet) is not an error: there is nothing it could do with them. The
+// caller names the route in the error.
+func (a Agent) SendCollected(ctx context.Context, c Collected) error {
+	if a.Endpoint == "" {
+		return errors.New("no endpoint")
+	}
+	body, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, a.Endpoint+"/workspace/mcp-calls/collected", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if a.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+a.Token)
+	}
+	resp, err := a.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		return nil
+	}
+	if resp.StatusCode >= 300 {
+		return errors.New(resp.Status)
+	}
+	return nil
+}
+
 // Store is what a pull reads and writes.
 type Store interface {
 	MCPCallCursor(ctx context.Context, membershipID string) (since, run string, err error)
 	FoldMCPCalls(ctx context.Context, membershipID, tenantID string, days []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error
 	ListMCPServers(ctx context.Context, tenantID string) ([]store.MCPServerRow, error)
+	ListMCPCalls(ctx context.Context, tenantID, membershipID, fromDay, toDay string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error)
 }
 
 // Pull collects the membership's tenant totals from its Agent and stores them. An Agent that
@@ -220,7 +287,75 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 			counts = append(counts, store.MCPCallCount{Day: d.Date, ServerID: c.ID, Sent: c.Sent, Assumed: c.Assumed, Limited: c.Limited, Partial: c.Partial})
 		}
 	}
-	return st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, rep.Cursor, rep.Run)
+	// The range the report covers, as the Agent chose it: from the cursor on a pull of the run
+	// that gave it, but never before the Agent's window, which it reports from otherwise. An owed
+	// date it reported before that range is compared too.
+	from := dateAdd(rep.Open, -agentWindowDays)
+	if since != "" && run == rep.Run {
+		from = max(from, since)
+	}
+	lo := from
+	for _, d := range rep.Days {
+		lo = min(lo, d.Date)
+	}
+	// The report's totals are stored first, with the cursor left where it was, so nothing after
+	// this (a slow read, a hand-back the Agent never answers, the pull's deadline before a stop)
+	// can cost them. Stored totals keep the higher value, so one is still above the report after
+	// the fold exactly when it was before.
+	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, since, run); err != nil {
+		return err
+	}
+	_, stored, err := st.ListMCPCalls(ctx, tenantID, membershipID, lo, rep.Open)
+	if err != nil {
+		return fmt.Errorf("read the stored totals: %w", err)
+	}
+	// The cursor moves only once the Agent took what is above its report: a failed hand-back
+	// leaves the next pull asking from the same place, so the dates before the new cursor are
+	// compared and sent again rather than never.
+	if c := collectedAbove(rep, from, stored); len(c.Days) > 0 {
+		if err := a.SendCollected(ctx, c); err != nil {
+			return fmt.Errorf("agent /workspace/mcp-calls/collected: %w", err)
+		}
+	}
+	return st.FoldMCPCalls(ctx, membershipID, tenantID, nil, nil, since, run, rep.Cursor, rep.Run)
+}
+
+// collectedAbove is what the CP stored above rep: each stored date x definition whose sent count
+// is higher than the report's, on a date the report covers (from to rep.Open, or a date it
+// reported outside that range). A covered date the report left out, or a definition it left out
+// of a date, counts as zero. stored is ordered by date.
+func collectedAbove(rep Report, from string, stored []store.MCPCallCount) Collected {
+	type key struct{ day, id string }
+	reported := map[key]int64{}
+	reportedDay := map[string]bool{}
+	for _, d := range rep.Days {
+		reportedDay[d.Date] = true
+		for _, c := range d.Defs {
+			k := key{d.Date, c.ID}
+			reported[k] = max(reported[k], c.Sent)
+		}
+	}
+	out := Collected{Run: rep.Run, Days: []CollectedDay{}}
+	for _, c := range stored {
+		if c.Day > rep.Open || (c.Day < from && !reportedDay[c.Day]) || c.Sent <= reported[key{c.Day, c.ServerID}] {
+			continue
+		}
+		if n := len(out.Days); n == 0 || out.Days[n-1].Date != c.Day {
+			out.Days = append(out.Days, CollectedDay{Date: c.Day, Defs: []CollectedDef{}})
+		}
+		last := &out.Days[len(out.Days)-1]
+		last.Defs = append(last.Defs, CollectedDef{ID: c.ServerID, Sent: c.Sent})
+	}
+	return out
+}
+
+// dateAdd is date moved by days; date is a valid YYYY-MM-DD.
+func dateAdd(date string, days int) string {
+	t, err := time.Parse(dayFmt, date)
+	if err != nil {
+		return date
+	}
+	return t.AddDate(0, 0, days).Format(dayFmt)
 }
 
 // PruneBefore is the first day kept on a prune at now.
@@ -233,6 +368,19 @@ type ServerWire struct {
 	ID    string `json:"id"`
 	Name  string `json:"name"`
 	Label string `json:"label,omitempty"`
+	// Google: the definition's server is one of Google's (a googleapis.com host), so the Console
+	// links Google's own cost estimator and billing usage beside the counts (ADR 0149 decision 5).
+	Google bool `json:"google,omitempty"`
+}
+
+// IsGoogle reports a definition URL on one of Google's API hosts.
+func IsGoogle(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "googleapis.com" || strings.HasSuffix(h, ".googleapis.com")
 }
 
 // CountWire is one definition's totals on one day. Sent includes Assumed.
@@ -281,7 +429,7 @@ func Build(tenantSlug, from, to string, defs []store.MCPServerRow, days []store.
 	resp := Response{Tenant: tenantSlug, From: from, To: to, RetentionDays: RetentionDays,
 		Servers: make([]ServerWire, 0, len(defs)), Members: []MemberWire{}}
 	for _, d := range defs {
-		resp.Servers = append(resp.Servers, ServerWire{ID: d.ID, Name: d.Name, Label: d.Label})
+		resp.Servers = append(resp.Servers, ServerWire{ID: d.ID, Name: d.Name, Label: d.Label, Google: IsGoogle(d.URL)})
 	}
 	type dayKey struct{ membership, day string }
 	byDay := map[dayKey][]CountWire{}
@@ -304,4 +452,24 @@ func Build(tenantSlug, from, to string, defs []store.MCPServerRow, days []store.
 		resp.Members[i].Days = append(resp.Members[i].Days, DayWire{Day: d.Day, Closed: d.Closed, Partial: d.Partial, CollectedAt: d.CollectedAt, Counts: cs})
 	}
 	return resp
+}
+
+// OnlyCounted drops the servers no count names: a member's own view names only the definitions
+// they have counts for, not every definition of the tenant.
+func (r *Response) OnlyCounted() {
+	named := map[string]bool{}
+	for _, m := range r.Members {
+		for _, d := range m.Days {
+			for _, c := range d.Counts {
+				named[c.ServerID] = true
+			}
+		}
+	}
+	kept := r.Servers[:0]
+	for _, s := range r.Servers {
+		if named[s.ID] {
+			kept = append(kept, s)
+		}
+	}
+	r.Servers = kept
 }

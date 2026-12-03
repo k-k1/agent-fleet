@@ -3,8 +3,10 @@ package mcpcalls
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,7 +25,14 @@ func (f *foldStore) MCPCallCursor(context.Context, string) (string, string, erro
 func (f *foldStore) ListMCPServers(context.Context, string) ([]store.MCPServerRow, error) {
 	return []store.MCPServerRow{{ID: "a"}, {ID: "b"}}, nil
 }
+func (f *foldStore) ListMCPCalls(context.Context, string, string, string, string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
+	return nil, nil, nil
+}
 func (f *foldStore) FoldMCPCalls(_ context.Context, _, _ string, days []store.MCPCallDay, counts []store.MCPCallCount, _, _, _, _ string) error {
+	// The cursor-only fold after the totals carries none.
+	if days == nil && counts == nil {
+		return nil
+	}
 	f.days, f.counts = days, counts
 	return nil
 }
@@ -51,4 +60,183 @@ func TestPullHandsTheStoreEachKeyOnce(t *testing.T) {
 	if len(f.counts) != 2 || f.counts[0] != want[0] || f.counts[1] != want[1] {
 		t.Fatalf("counts %+v", f.counts)
 	}
+}
+
+// The stored totals go back only where the report came in below them, on the dates the report
+// covers: a covered date or definition it left out counts as zero, and a stored date before the
+// covered range is not the Agent's to judge unless it reported that date.
+func TestCollectedAboveOnlyWhatTheReportCameInBelow(t *testing.T) {
+	var rep Report
+	if err := json.Unmarshal([]byte(`{"run":"r2","open":"2027-01-20","cursor":"2027-01-20","days":[
+		{"date":"2027-01-02","closed":true,"defs":[{"id":"a","sent":1}]},
+		{"date":"2027-01-18","closed":true,"defs":[{"id":"a","sent":5},{"id":"b","sent":9}]},
+		{"date":"2027-01-20","defs":[]}]}`), &rep); err != nil {
+		t.Fatal(err)
+	}
+	stored := []store.MCPCallCount{
+		{Day: "2027-01-02", ServerID: "a", Sent: 3},  // owed date it reported: compared
+		{Day: "2027-01-05", ServerID: "a", Sent: 4},  // before the range, not reported: skipped
+		{Day: "2027-01-17", ServerID: "a", Sent: 2},  // covered, left out: zero
+		{Day: "2027-01-18", ServerID: "a", Sent: 5},  // equal: nothing
+		{Day: "2027-01-18", ServerID: "b", Sent: 10}, // above
+		{Day: "2027-01-18", ServerID: "c", Sent: 0},  // zero is never above
+		{Day: "2027-01-21", ServerID: "a", Sent: 6},  // past the open date: skipped
+	}
+	got := collectedAbove(rep, "2027-01-10", stored)
+	want := Collected{Run: "r2", Days: []CollectedDay{
+		{Date: "2027-01-02", Defs: []CollectedDef{{ID: "a", Sent: 3}}},
+		{Date: "2027-01-17", Defs: []CollectedDef{{ID: "a", Sent: 2}}},
+		{Date: "2027-01-18", Defs: []CollectedDef{{ID: "b", Sent: 10}}},
+	}}
+	gj, _ := json.Marshal(got)
+	wj, _ := json.Marshal(want)
+	if string(gj) != string(wj) {
+		t.Fatalf("got  %s\nwant %s", gj, wj)
+	}
+}
+
+func TestIsGoogle(t *testing.T) {
+	for u, want := range map[string]bool{
+		"https://gmailmcp.googleapis.com/mcp/v1":  true,
+		"https://GoogleAPIs.com/x":                true,
+		"https://evil-googleapis.com/mcp":         false,
+		"https://googleapis.com.evil.example/mcp": false,
+		"https://mcp.example/googleapis.com":      false,
+		"::not a url":                             false,
+	} {
+		if got := IsGoogle(u); got != want {
+			t.Errorf("IsGoogle(%q) = %v", u, got)
+		}
+	}
+}
+
+// pullStore holds one membership's cursor and stored counts, and answers ListMCPCalls by range.
+type pullStore struct {
+	since, run string
+	stored     []store.MCPCallCount
+	listErr    error
+	folded     []store.MCPCallCount
+}
+
+func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, error) {
+	return p.since, p.run, nil
+}
+func (p *pullStore) ListMCPServers(context.Context, string) ([]store.MCPServerRow, error) {
+	return []store.MCPServerRow{{ID: "a"}}, nil
+}
+func (p *pullStore) ListMCPCalls(_ context.Context, _, _, from, to string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
+	if p.listErr != nil {
+		return nil, nil, p.listErr
+	}
+	var out []store.MCPCallCount
+	for _, c := range p.stored {
+		if c.Day >= from && c.Day <= to {
+			out = append(out, c)
+		}
+	}
+	return nil, out, nil
+}
+func (p *pullStore) FoldMCPCalls(_ context.Context, _, _ string, _ []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error {
+	p.folded = append(p.folded, counts...)
+	if p.since == fromSince && p.run == fromRun {
+		p.since, p.run = since, run
+	}
+	return nil
+}
+
+// On a pull of the same run, the Agent reports from its cursor but never before its own window,
+// so a stored date between an old cursor and the window's start is not the Agent's to judge.
+func TestPullComparesOnlyWhatTheAgentReported(t *testing.T) {
+	day := func(n int) string { return time.Now().UTC().AddDate(0, 0, -n).Format(dayFmt) }
+	var mu sync.Mutex
+	var got []Collected
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			var c Collected
+			_ = json.NewDecoder(r.Body).Decode(&c)
+			mu.Lock()
+			got = append(got, c)
+			mu.Unlock()
+			return
+		}
+		_, _ = w.Write([]byte(`{"run":"r1","open":"` + day(0) + `","cursor":"` + day(0) + `","days":[]}`))
+	}))
+	defer agent.Close()
+	st := &pullStore{since: day(200), run: "r1", stored: []store.MCPCallCount{
+		{Day: day(150), ServerID: "a", Sent: 5}, // after the old cursor, before the window: skipped
+		{Day: day(10), ServerID: "a", Sent: 4},  // in the window, not reported: zero there
+	}}
+	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || len(got[0].Days) != 1 || got[0].Days[0].Date != day(10) {
+		t.Fatalf("handed back %+v", got)
+	}
+	if st.since != day(0) {
+		t.Fatalf("the cursor moves once the hand-back is taken: %q", st.since)
+	}
+}
+
+// A failed read of the stored totals does not cost the report: its totals are stored, the cursor
+// stays, and the pull reports the failure so the next one compares again.
+func TestPullStoresTheReportWhenTheComparisonCannotBeRead(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[{"id":"a","sent":3}]}]}`))
+	}))
+	defer agent.Close()
+	st := &pullStore{since: "2026-01-01", run: "r1", listErr: errors.New("database is locked")}
+	err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t")
+	if err == nil {
+		t.Fatal("the failed read is reported")
+	}
+	if len(st.folded) != 1 || st.folded[0].Sent != 3 {
+		t.Fatalf("the report's totals are stored: %+v", st.folded)
+	}
+	if st.since != "2026-01-01" || st.run != "r1" {
+		t.Fatalf("the cursor stays: %q %q", st.since, st.run)
+	}
+}
+
+// A comparison read that runs past the pull's deadline does not cost the report either: its
+// totals were stored before the read, and the cursor has not moved.
+func TestPullStoresTheReportBeforeASlowComparison(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[{"id":"a","sent":3}]}]}`))
+	}))
+	defer agent.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st := &slowListStore{pullStore: pullStore{since: "2026-01-01", run: "r1"}, cancel: cancel}
+	if err := Pull(ctx, st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err == nil {
+		t.Fatal("the deadline is reported")
+	}
+	if len(st.folded) != 1 || st.folded[0].Sent != 3 {
+		t.Fatalf("the report's totals are stored: %+v", st.folded)
+	}
+	if st.since != "2026-01-01" || st.run != "r1" {
+		t.Fatalf("the cursor stays: %q %q", st.since, st.run)
+	}
+}
+
+// slowListStore is a pullStore whose comparison read lasts until the pull's context ends.
+type slowListStore struct {
+	pullStore
+	cancel context.CancelFunc
+}
+
+func (s *slowListStore) ListMCPCalls(ctx context.Context, _, _, _, _ string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
+	s.cancel()
+	<-ctx.Done()
+	return nil, nil, ctx.Err()
+}
+
+func (s *slowListStore) FoldMCPCalls(ctx context.Context, m, tn string, days []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.pullStore.FoldMCPCalls(ctx, m, tn, days, counts, fromSince, fromRun, since, run)
 }
