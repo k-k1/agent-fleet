@@ -460,7 +460,7 @@ func TestRecordWatchedLinkStatesKeepsTheFactsOfAHeldPR(t *testing.T) {
 	w := &prWatched{provider: "github", linkKey: "o/r#7",
 		holders: []prHolder{{name: "wf1", role: session.LinkCreated}, {name: "wf2", role: session.LinkWorking, viaBranch: true}},
 		pr:      &branchpr.PR{Number: 7, State: "open", URL: "https://github.com/o/r/pull/7", Checks: "pending", ObservedAt: at}}
-	recordWatchedLinkStates([]*prWatched{w})
+	recordWatchedLinkStates([]*prWatched{w}, time.Now())
 	m, _ := session.ReadMeta("wf1")
 	if f := m.Links[0].Facts; f == nil || f.Checks != "pending" || f.ObservedAt != at.Format(time.RFC3339) || m.Links[0].State != "open" {
 		t.Fatalf("link=%+v facts=%+v, want pending as of the read, state unchanged", m.Links[0], f)
@@ -474,7 +474,7 @@ func TestRecordWatchedLinkStatesKeepsTheFactsOfAHeldPR(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.pr = &branchpr.PR{Number: 7, State: "open", URL: w.pr.URL, Checks: "pending", ObservedAt: at.Add(time.Minute)}
-	recordWatchedLinkStates([]*prWatched{w})
+	recordWatchedLinkStates([]*prWatched{w}, time.Now())
 	if after, _ := os.Stat(session.MetaPath("wf1")); !after.ModTime().Equal(old) {
 		t.Fatal("steady facts rewrote the meta")
 	}
@@ -500,15 +500,15 @@ func TestRecordWatchedLinkStatesHoldsTheReadWhileItsNoticeFails(t *testing.T) {
 	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", Checks: "success", ObservedAt: t0.Add(time.Minute)}
 	w := &prWatched{provider: "github", linkKey: "o/r#7", holders: []prHolder{{name: "nf1", role: session.LinkCreated}}, pr: merged}
 
-	recordWatchedLinkStates([]*prWatched{w})
+	recordWatchedLinkStates([]*prWatched{w}, time.Now())
 	m, _ := session.ReadMeta("nf1")
 	if l := m.Links[0]; l.State != "open" || l.Facts == nil || *l.Facts != *before || len(*sent) != 0 {
 		t.Fatalf("link=%+v facts=%+v notices=%d, want the read held back whole while the notice fails", l, l.Facts, len(*sent))
 	}
 
 	failing = false
-	recordWatchedLinkStates([]*prWatched{w})
-	recordWatchedLinkStates([]*prWatched{w})
+	recordWatchedLinkStates([]*prWatched{w}, time.Now())
+	recordWatchedLinkStates([]*prWatched{w}, time.Now())
 	m, _ = session.ReadMeta("nf1")
 	if l := m.Links[0]; l.State != "merged" || l.Facts == nil || l.Facts.Checks != "success" || l.Facts.ObservedAt != t0.Add(time.Minute).Format(time.RFC3339) {
 		t.Fatalf("link=%+v facts=%+v, want merged with the merge read's facts", l, l.Facts)
