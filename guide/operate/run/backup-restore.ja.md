@@ -58,16 +58,20 @@ OUT_DIR=/mnt/backups KEEP=14 deploy/compose/backup.sh
 自前のプロキシを前に置くと、compose から `caddy` サービスを外すため、`backup.sh` は Control Plane を止められません。データベースに書き込んでいる最中のアーカイブになってしまうので、cron でも自分で止めます。
 
 ```bash
-cd deploy/compose
-docker compose stop cp && ./backup.sh --no-stop; rc=$?; docker compose start cp; exit $rc
+#!/bin/bash
+cd /path/to/deploy/compose || exit 1     # the directory holding docker-compose.yml and .env
+rc=0
+if docker compose stop cp; then ./backup.sh --no-stop || rc=$?; else rc=1; fi
+docker compose start cp || rc=1
+exit $rc
 ```
 
-`&&` で、止められなかったときはアーカイブを取りません。何があっても Control Plane は起動し直します。
+スクリプトとして保存し、cron からはそれを動かします。止められなかったときはアーカイブを取らず、Control Plane はいつも起動し直し、どこかで失敗したら 0 以外で終わります。
 
 ### バックアップを確かめる
 
 - `backup.sh` の終了ステータスが 0 で、`tar tzf <アーカイブ>` でファイルが一覧できること
-- そのあと Console が応答すること（`curl -s http://127.0.0.1:8099/healthz` が `ok` を返す）。`backup.sh` は起動し直しの失敗を知らせません
+- そのあとメンバーが Console に届くこと（`curl -s https://<PUBLIC_DOMAIN>/healthz` が `ok` を返す）。`backup.sh` は起動し直しの失敗を知らせず、`CP_ADDR` だけを確かめても、戻らなかった Caddy には気づけません
 - 戻せるかどうかは、戻してみないとわかりません。別のホストで復元を試します（[復元する](#復元する)）
 
 ### メンバーへの影響

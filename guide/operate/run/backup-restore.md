@@ -58,16 +58,20 @@ After each run, generations beyond `KEEP` are deleted automatically.
 With your own proxy in front, the `caddy` service is dropped from compose, and `backup.sh` cannot stop the Control Plane: the archive would be taken while the database is being written. Stop it yourself, in cron as well:
 
 ```bash
-cd deploy/compose
-docker compose stop cp && ./backup.sh --no-stop; rc=$?; docker compose start cp; exit $rc
+#!/bin/bash
+cd /path/to/deploy/compose || exit 1     # the directory holding docker-compose.yml and .env
+rc=0
+if docker compose stop cp; then ./backup.sh --no-stop || rc=$?; else rc=1; fi
+docker compose start cp || rc=1
+exit $rc
 ```
 
-`&&` keeps the archive from being taken when the stop fails, and the Control Plane is started again whatever happened.
+Save it as a script and run that from cron. It takes no archive when the stop fails, always starts the Control Plane again, and exits non-zero when any step failed.
 
 ### Check a backup
 
 - `backup.sh` exits with 0, and `tar tzf <archive>` lists the files
-- The Console answers again afterwards (`curl -s http://127.0.0.1:8099/healthz` prints `ok`). `backup.sh` does not report a failed restart
+- Members can reach the Console again afterwards: `curl -s https://<PUBLIC_DOMAIN>/healthz` prints `ok`. `backup.sh` does not report a failed restart, and a check on `CP_ADDR` alone misses a Caddy that did not come back
 - Whether it can be restored is shown only by a restore. Rehearse one on another host ([Restore](#restore))
 
 ### Effect on members
