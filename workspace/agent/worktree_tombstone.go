@@ -255,12 +255,14 @@ func shelfRevisionsOf(id string, names []string) (shelved map[string]string, unr
 // revision and stays; one already back or now in another folder is left alone.
 func restoreShelvedRevisions(dir string, names []string, revisions map[string]string) error {
 	var restoreErr error
+	budget, cancel := sessionx.ShelvedRestoreBudget()
+	defer cancel()
 	for _, name := range names {
 		revision, tracked := revisions[name]
 		if !tracked {
 			continue
 		}
-		if err := sessionx.RestoreShelvedSession(name, func(m session.Meta) bool {
+		if err := sessionx.RestoreShelvedSession(budget, name, func(m session.Meta) bool {
 			return m.ShelfRevision == revision && gitx.SessionLivesIn(m, dir)
 		}); err != nil {
 			restoreErr = errors.Join(restoreErr, fmt.Errorf("could not restore session %s: %w", name, err))

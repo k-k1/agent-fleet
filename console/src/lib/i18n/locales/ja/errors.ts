@@ -528,6 +528,8 @@ export const errors = {
   "err.memo_recipe_invalid": "このメモのエージェント・モデル・effort・ルートは使えません。値と、メモが自動実行カテゴリにあることを確かめてください。",
   "err.memo_run_next_invalid": "「次に実行」は自動実行のカテゴリに入れるメモにだけ付けられます。",
   "err.session_retired": "このセッションは自動実行によって停止されています。先にセッションを開始してから、もう一度送ってください。",
+  "err.session_archived": "このセッションはアーカイブされています。開始する前に元に戻してください。",
+  "err.restore_busy": "このセッションはアーカイブ・移動・開始の途中のため、元に戻せませんでした。もう一度試してください。",
   // ADR 0138 M2 P8: the credential policy's refusals on the Model access pages.
   "err.invalid_route_policy": "制限に Control Plane が受け付けない値があります。",
   "err.route_policy_exceeds_ceiling": "運用者の設定が禁じているものを許す内容になっています。その下の制限は狭めることしかできません。",

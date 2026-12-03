@@ -100,6 +100,11 @@ func HandleStartSession(w http.ResponseWriter, r *http.Request) {
 	case st == session.MetaAbsent:
 		httpx.WriteErr(w, http.StatusNotFound, "not_found", "no such session: "+name)
 		return
+	case cur.Archived:
+		// A shelved session comes back only through a restore, which waits for an archive's
+		// clean-up; a start here would launch it on the shelf, under inputs that clean-up drops.
+		httpx.WriteErr(w, http.StatusConflict, errCodeSessionArchived, errSessionArchived.Error())
+		return
 	case auto && isRetired(cur):
 		httpx.WriteErr(w, http.StatusConflict, "session_retired", errSessionRetired.Error())
 		return

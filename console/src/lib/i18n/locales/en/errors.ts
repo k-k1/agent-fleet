@@ -532,6 +532,8 @@ export const errors: Record<keyof typeof jaErrors, string> = {
   "err.memo_recipe_invalid": "This agent, model, effort or route cannot be used for a memo. Check the value, and that the memo is in an auto-run category.",
   "err.memo_run_next_invalid": "“Run next” is only for a memo added to an auto-run category.",
   "err.session_retired": "Auto-run stopped this session. Start the session first, then send again.",
+  "err.session_archived": "This session is archived. Restore it before starting it.",
+  "err.restore_busy": "This session is being archived, moved or started, so it was not restored. Try again.",
   // ADR 0138 M2 P8: the credential policy's refusals on the Model access pages.
   "err.invalid_route_policy": "The restriction has a value the Control Plane does not accept.",
   "err.route_policy_exceeds_ceiling": "The restriction would allow something the operator setting forbids. A restriction below it can only narrow it.",
