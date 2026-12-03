@@ -472,8 +472,8 @@ func credentialKey(k string) bool {
 
 // errorCodeMember reports a member named like an error ("error_key", "error_token_type")
 // whose value is shaped like an OAuth error code: lowercase words joined by underscores.
-// A real credential is never that shape (it has digits or mixed case), so one under such a
-// name stays masked.
+// A credential almost always has digits or mixed case, so one under such a name stays
+// masked; a secret of lowercase words only is taken for a code (a heuristic, accepted).
 func errorCodeMember(k, v string) bool {
 	return strings.HasPrefix(strings.ToLower(k), "error") && errorCodeShape.MatchString(v)
 }
