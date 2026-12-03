@@ -1,6 +1,7 @@
 package muse
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,7 +28,7 @@ func TestLastAnswerWithUnknownFlight(t *testing.T) {
 	}{
 		{"idle: the trailing message is the answer", []msp.Item{progress}, flightIdle, "looking into it", false},
 		{"running: it is not yet", []msp.Item{progress}, flightRunning, "previous answer", false},
-		{"unknown: neither, the read is undecided", []msp.Item{progress}, flightUnknown, "previous answer", true},
+		{"unknown: neither, the read is undecided", []msp.Item{progress}, flightUnknown, "", true},
 		{"unknown, but a later user item closed the turn", []msp.Item{progress, userMsg("u2")}, flightUnknown, "looking into it", false},
 		{"unknown, but the turn's own completion proves it", []msp.Item{inTurn(progress, "t1"), ended("t1", msp.TurnTerminalCompleted)}, flightUnknown, "looking into it", false},
 		{"unknown, and the turn's cancellation rules it out", []msp.Item{inTurn(progress, "t1"), ended("t1", msp.TurnTerminalCancelled)}, flightUnknown, "previous answer", false},
@@ -189,6 +190,10 @@ func TestWithheldCompletionIsRecordedAfterAWholeBackfill(t *testing.T) {
 	if _, ok := turnEndOf(t, h.slotSid, "t1"); ok {
 		t.Fatal("the completion of a turn whose item was lost on release was recorded")
 	}
+	// The backfill brings the lost item back.
+	if err := openStore(h.slotSid).appendRecord(record{Item: inTurn(agentMsg("late", "steered reply", "", ""), "t1")}); err != nil {
+		t.Fatal(err)
+	}
 	h.settleLostTurns()
 	if got, ok := turnEndOf(t, h.slotSid, "t1"); !ok || got != msp.ItemStatusCompleted {
 		t.Errorf("after the whole backfill: turnEnd:t1 = %q (recorded %v), want completed", got, ok)
@@ -239,7 +244,7 @@ func TestResumeSettlesWithheldCompletionsOnlyOnAWholeBackfill(t *testing.T) {
 			h := &threadHandle{slotSid: "00000000-0000-5000-8000-0000000000e1"}
 			host := newTestHandle(t, h)
 			registerHandle(t, h.name, h)
-			h.lostTurns = map[string]struct{}{"t1": {}}
+			h.lostTurns = map[string][]itemRef{"t1": nil}
 			h.withheld = []string{"t1"}
 			writeSession(h.slotSid, museSession{ID: "01a0c1d6-0000-7000-8000-0000000000e2", Path: "/tmp/old.jsonl"})
 			sess := map[string]any{"sessionId": "01a0c1d6-0000-7000-8000-0000000000e2", "path": "/tmp/s.jsonl", "status": "idle", "createdAt": "", "updatedAt": "", "turnCount": 1}
@@ -261,5 +266,99 @@ func TestResumeSettlesWithheldCompletionsOnlyOnAWholeBackfill(t *testing.T) {
 				t.Errorf("turnEnd:t1 = %q (recorded %v), want recorded=%v", got, ok, tc.want)
 			}
 		})
+	}
+}
+
+// The completion that is held together with the lost item is judged when it is written, after
+// the item failed, not when it arrived.
+func TestHeldCompletionSeesALossAtRelease(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := &threadHandle{running: true, turnID: "t1"}
+	newTestHandle(t, h)
+	registerHandle(t, h.name, h)
+	h.holdItems()
+	h.onItem(inTurn(agentMsg("late", "the real answer", "", ""), "t1"))
+	h.finishTurn(msp.TurnCompletedParams{TurnID: "t1", Terminal: msp.TurnTerminalCompleted})
+	// Only the message's own write fails; the terminal's would succeed.
+	appendFault = func(r record) error {
+		if r.Item.ItemID == "late" {
+			return errors.New("injected")
+		}
+		return nil
+	}
+	t.Cleanup(func() { appendFault = func(record) error { return nil } })
+	// The next turn has begun by the time the queue is released.
+	h.mu.Lock()
+	h.turnID = "t2"
+	h.mu.Unlock()
+	h.releaseItems()
+	if got, ok := turnEndOf(t, h.slotSid, "t1"); ok {
+		t.Fatalf("turnEnd:t1 = %q recorded after the turn's last message failed to write", got)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.lostTurns["t2"]) != 0 {
+		t.Errorf("the lost item was charged to the turn that was running at release: %+v", h.lostTurns)
+	}
+}
+
+// What the backfill claims to have restored is checked in the folded store: a turn whose lost
+// item is still unreadable stays withheld, and the other lost items of a settled turn go.
+func TestSettleChecksTheLostItemsAreBack(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	h := &threadHandle{running: true, turnID: "t1"}
+	newTestHandle(t, h)
+	registerHandle(t, h.name, h)
+	lost := inTurn(agentMsg("late", "steered reply", "", ""), "t1")
+	h.mu.Lock()
+	h.lostTurns = map[string][]itemRef{"t1": {{id: "late", rev: 1}}}
+	h.withheld = []string{"t1"}
+	h.mu.Unlock()
+	h.settleLostTurns()
+	if _, ok := turnEndOf(t, h.slotSid, "t1"); ok {
+		t.Fatal("the completion was recorded while the lost item is not in the store")
+	}
+	if err := openStore(h.slotSid).appendRecord(record{Item: lost}); err != nil {
+		t.Fatal(err)
+	}
+	h.settleLostTurns()
+	if got, ok := turnEndOf(t, h.slotSid, "t1"); !ok || got != msp.ItemStatusCompleted {
+		t.Errorf("turnEnd:t1 = %q (recorded %v), want completed once the item is back", got, ok)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.lostTurns) != 0 || len(h.withheld) != 0 {
+		t.Errorf("settled turn left state behind: %+v %v", h.lostTurns, h.withheld)
+	}
+}
+
+// Which answer a state-dependent store gives is undecided only when idle and running disagree:
+// a late answer of an older turn is the case where a candidate dropped by `older` in one state
+// is the pick in the other.
+func TestUnknownFlightIsUndecidedOnlyWhenTheStatesDisagree(t *testing.T) {
+	const t1, t2 = "2026-11-30T10:00:00Z", "2026-11-30T10:05:00Z"
+	// user A, user B, phase-less B (no terminal), phase-less A that reached the store late
+	// (A completed): idle takes B and the older A is ignored, running takes A.
+	items := []msp.Item{
+		inTurn(userMsg("uA"), "A"), inTurn(userMsg("uB"), "B"),
+		inTurn(agentMsg("b", "B's message", "", t2), "B"),
+		inTurn(agentMsg("a", "A's late message", "", t1), "A"),
+		ended("A", msp.TurnTerminalCompleted),
+	}
+	idle := lastAnswerOf(items, nil, false).Say
+	running := lastAnswerOf(items, nil, true).Say
+	if idle == running {
+		t.Fatalf("setup: idle and running agree (%q); the case no longer separates them", idle)
+	}
+	if got, undecided := lastAnswerWith(items, nil, flightUnknown); !undecided {
+		t.Errorf("unknown = %q undecided=false, want undecided while idle=%q and running=%q differ", got.Say, idle, running)
+	}
+	// A trailing candidate that equals the answer before it changes nothing, whatever the state.
+	same := []msp.Item{
+		userMsg("u0"), agentMsg("f0", "same text", msp.MessagePhaseFinalAnswer, t1),
+		userMsg("u1"), agentMsg("p", "same text", "", t1),
+	}
+	if got, undecided := lastAnswerWith(same, nil, flightUnknown); undecided || got.Say != "same text" {
+		t.Errorf("equal answers: %q undecided=%v, want decided", got.Say, undecided)
 	}
 }

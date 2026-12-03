@@ -100,8 +100,14 @@ func (s *store) AppendFrom(it msp.Item, model string) error {
 	return s.appendRecord(record{Item: it, Model: model})
 }
 
+// appendFault runs before every append; tests use it to fail one write and let the next succeed.
+var appendFault = func(record) error { return nil }
+
 // appendRecord writes one record, stamping when AF saw it.
 func (s *store) appendRecord(r record) error {
+	if err := appendFault(r); err != nil {
+		return err
+	}
 	r.Seen = time.Now().UTC().Format(time.RFC3339Nano)
 	line, err := json.Marshal(r)
 	if err != nil {

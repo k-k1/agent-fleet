@@ -2,6 +2,7 @@ package muse
 
 import (
 	"log"
+	"slices"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/msp"
@@ -58,76 +59,120 @@ func (s *store) recordLastTurn(lt *msp.LastTurn, whole bool) error {
 	return s.AppendFrom(turnEndItem(lt.TurnID, lt.Terminal), "")
 }
 
+// itemRef names one revision of a stored item.
+type itemRef struct {
+	id  string
+	rev int64
+}
+
+// turnOfLocked is the turn an item belongs to: the one it names, else the one the handle is
+// running or starting, else none.
+func (h *threadHandle) turnOfLocked(it msp.Item) string {
+	if t := str(it.TurnID); t != "" {
+		return t
+	}
+	if h.turnID != "" {
+		return h.turnID
+	}
+	return h.starting
+}
+
 // noteLostItem remembers that an item of a turn did not reach the mirror. onItem carries on
 // after a failed append (the host owns the conversation of record), so the turn's stored items
 // may now lack its last message or a steer; a `completed` terminal written afterwards would
 // prove the wrong message was the answer.
-func (h *threadHandle) noteLostItem(it msp.Item) {
+func (h *threadHandle) noteLostItem(turn string, it msp.Item) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.noteLostItemLocked(it)
+	h.noteLostItemLocked(turn, it)
 }
 
-// noteLostItemLocked is noteLostItem under h.mu. An item that names no turn is charged to the
-// turn the handle is running, and when there is none to the next terminal ("").
-func (h *threadHandle) noteLostItemLocked(it msp.Item) {
-	turn := str(it.TurnID)
-	if turn == "" {
-		turn = h.turnID
-	}
-	if turn == "" {
-		turn = h.starting
-	}
+func (h *threadHandle) noteLostItemLocked(turn string, it msp.Item) {
 	if h.lostTurns == nil {
-		h.lostTurns = map[string]struct{}{}
+		h.lostTurns = map[string][]itemRef{}
 	}
-	h.lostTurns[turn] = struct{}{}
+	h.lostTurns[turn] = append(h.lostTurns[turn], itemRef{id: it.ItemID, rev: it.Revision})
 }
 
-// recordTurnEnd writes the turn's terminal record, except a `completed` one for a turn that
-// lost an item: that terminal would be taken as proof that the turn's last stored message is
-// its answer. Withheld, the reader judges the turn as it does when no terminal was recorded
-// (the fallback rules, no worse than before terminals existed), until a whole backfill
-// restores the items (settleLostTurns). A cancelled or failed terminal rules a message out
-// whatever else is missing and is always recorded.
-func (h *threadHandle) recordTurnEnd(turnID string, terminal msp.TurnTerminal) {
-	if terminal == msp.TurnTerminalCompleted {
-		h.mu.Lock()
-		_, lost := h.lostTurns[turnID]
-		if _, anon := h.lostTurns[""]; anon {
-			lost = true
-			delete(h.lostTurns, "") // charged to this terminal
-			h.lostTurns[turnID] = struct{}{}
-		}
-		if lost {
-			h.withheld = append(h.withheld, turnID)
-		}
-		h.mu.Unlock()
-		if lost {
-			log.Printf("muse: %s: turn %s: not recording its completion, the mirror lost an item of it", h.name, turnID)
-			return
-		}
+// withholdCompletionLocked reports whether the record is the `completed` terminal of a turn
+// that lost an item, and if so keeps it from being written: that terminal would be taken as
+// proof that the turn's last stored message is its answer. Withheld, the reader judges the turn
+// as it does when no terminal was recorded (the fallback rules, no worse than before terminals
+// existed), until a whole backfill restores the items (settleLostTurns). A cancelled or failed
+// terminal rules a message out whatever else is missing and is always recorded. An item that
+// belonged to no turn is charged to the first completion after it.
+func (h *threadHandle) withholdCompletionLocked(it msp.Item) bool {
+	if it.Kind != itemKindTurnEnd || it.Status != msp.ItemStatusCompleted || it.TurnID == nil {
+		return false
 	}
-	h.onItem(turnEndItem(turnID, terminal))
+	turn := *it.TurnID
+	if anon := h.lostTurns[""]; len(anon) > 0 {
+		h.lostTurns[turn] = append(h.lostTurns[turn], anon...)
+		delete(h.lostTurns, "")
+	}
+	if len(h.lostTurns[turn]) == 0 {
+		return false
+	}
+	h.withheld = append(h.withheld, turn)
+	log.Printf("muse: %s: turn %s: not recording its completion, the mirror lost an item of it", h.name, turn)
+	return true
 }
 
-// settleLostTurns runs once the resume's backfill wrote the host's whole history: what the
-// mirror lost is back, so the completions withheld for it are recorded now. It writes to the
-// store directly (the live items are still held at that point) and keeps a completion whose
-// write fails for the next whole backfill.
+// settleLostTurns runs once the resume's backfill wrote the host's whole history: the items
+// the mirror lost are back, so the completions withheld for them are recorded now. "Back" is
+// checked in the folded store, not assumed from the backfill's success: a write that failed
+// halfway can leave a line the reader drops. A turn whose items are still missing stays
+// withheld for the next whole backfill, as does one whose write fails. It writes to the store
+// directly, the live items being held at that point.
 func (h *threadHandle) settleLostTurns() {
+	st := openStore(h.slotSid)
+	have, _, err := st.itemsWithMeta()
+	if err != nil {
+		log.Printf("muse: %s: transcript turn end: %v", h.name, err)
+		return
+	}
+	rev := make(map[string]int64, len(have))
+	for _, it := range have {
+		rev[it.ItemID] = it.Revision
+	}
 	h.mu.Lock()
 	pending := h.withheld
-	h.withheld, h.lostTurns = nil, nil
+	h.withheld = nil
 	h.mu.Unlock()
-	st := openStore(h.slotSid)
-	for i, turnID := range pending {
-		if err := st.appendRecord(record{Item: turnEndItem(turnID, msp.TurnTerminalCompleted)}); err != nil {
+	restored := func(turn string) bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		for _, ref := range h.lostTurns[turn] {
+			if r, ok := rev[ref.id]; !ok || r < ref.rev {
+				return false
+			}
+		}
+		return true
+	}
+	for _, turn := range pending {
+		if !restored(turn) {
+			h.mu.Lock()
+			h.withheld = append(h.withheld, turn)
+			h.mu.Unlock()
+			continue
+		}
+		if err := st.appendRecord(record{Item: turnEndItem(turn, msp.TurnTerminalCompleted)}); err != nil {
 			log.Printf("muse: %s: transcript turn end: %v", h.name, err)
 			h.mu.Lock()
-			h.withheld = append(h.withheld, pending[i:]...)
+			h.withheld = append(h.withheld, turn)
 			h.mu.Unlock()
-			return
+			continue
+		}
+		h.mu.Lock()
+		delete(h.lostTurns, turn)
+		h.mu.Unlock()
+	}
+	// A resume has no turn in flight: what is not waiting for a completion is settled.
+	h.mu.Lock()
+	for turn := range h.lostTurns {
+		if !slices.Contains(h.withheld, turn) {
+			delete(h.lostTurns, turn)
 		}
 	}
+	h.mu.Unlock()
 }

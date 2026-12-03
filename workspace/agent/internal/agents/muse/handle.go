@@ -121,12 +121,13 @@ type threadHandle struct {
 	// holding and held keep live items out of the mirror while a resume backfills it
 	// (holdItems).
 	holding bool
-	held    []record
+	held    []heldItem
 
 	// lostTurns and withheld keep the answer proof honest after a failed append (turnend.go):
-	// lostTurns is the turns with an item the mirror failed to write ("" for an item that names
-	// no turn), withheld the turns whose `completed` terminal was therefore not recorded.
-	lostTurns map[string]struct{}
+	// lostTurns is the items the mirror failed to write, by the turn they belong to ("" for an
+	// item that belongs to none), withheld the turns whose `completed` terminal was therefore
+	// not recorded.
+	lostTurns map[string][]itemRef
 	withheld  []string
 
 	// Live context fill (session/contextUsage). Separate lock from mu so onNotify
@@ -649,17 +650,30 @@ func (h *threadHandle) onItem(it msp.Item) {
 		delete(h.sentImages, *it.CommandID)
 	}
 	r := record{Item: it, Model: model, Images: images}
+	// The turn is settled on arrival: a held item is written later, when the handle may be
+	// running another one.
+	turn := h.turnOfLocked(it)
 	if h.holding {
-		h.held = append(h.held, r)
+		h.held = append(h.held, heldItem{record: r, turn: turn})
 		h.mu.Unlock()
 		return
 	}
 	h.trackBgLocked(it)
+	if h.withholdCompletionLocked(it) {
+		h.mu.Unlock()
+		return
+	}
 	h.mu.Unlock()
 	if err := openStore(sid).appendRecord(r); err != nil {
 		log.Printf("muse: %s: transcript append: %v", h.name, err)
-		h.noteLostItem(it)
+		h.noteLostItem(turn, it)
 	}
+}
+
+// heldItem is a record held back during a resume, with the turn it was received in.
+type heldItem struct {
+	record
+	turn string
 }
 
 // holdItems makes onItem keep live items in memory instead of writing them, from before
@@ -681,9 +695,14 @@ func (h *threadHandle) releaseItems() {
 	st := openStore(h.slotSid)
 	for _, r := range h.held {
 		h.trackBgLocked(r.Item)
-		if err := st.appendRecord(r); err != nil {
+		// Decided here, in write order: the items before it in the queue have been written or
+		// have failed by now, which the terminal's arrival could not know.
+		if h.withholdCompletionLocked(r.Item) {
+			continue
+		}
+		if err := st.appendRecord(r.record); err != nil {
 			log.Printf("muse: %s: transcript append: %v", h.name, err)
-			h.noteLostItemLocked(r.Item)
+			h.noteLostItemLocked(r.turn, r.Item)
 		}
 	}
 	h.held, h.holding = nil, false
@@ -841,7 +860,7 @@ func (h *threadHandle) finishTurn(p msp.TurnCompletedParams) {
 	// before the stale-completion guard: it describes the turn that ended, not the one that
 	// replaced it.
 	if p.TurnID != "" {
-		h.recordTurnEnd(p.TurnID, p.Terminal)
+		h.onItem(turnEndItem(p.TurnID, p.Terminal))
 	}
 	h.mu.Lock()
 	newest := p.TurnID == "" || h.lastTurn == "" || p.TurnID == h.lastTurn || p.TurnID == h.starting

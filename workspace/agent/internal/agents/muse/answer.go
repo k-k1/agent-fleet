@@ -279,18 +279,7 @@ type answerCandidate struct {
 // A newer turn without such an answer (in flight, failed, cancelled) leaves the previous
 // answer in place.
 func lastAnswerOf(items []msp.Item, meta map[string]itemMeta, inFlight bool) agents.Answer {
-	fl := flightIdle
-	if inFlight {
-		fl = flightRunning
-	}
-	ans, _ := lastAnswerWith(items, meta, fl)
-	return ans
-}
-
-// lastAnswerWith is lastAnswerOf with the flight state spelled out. undecided says the answer
-// hinges on a state that could not be read: a candidate that only an idle session would make
-// the answer is the newest one, so the card could show either it or the answer before it.
-func lastAnswerWith(items []msp.Item, meta map[string]itemMeta, fl flight) (best agents.Answer, undecided bool) {
+	var best agents.Answer
 	var cands []answerCandidate
 	ended := map[string]msp.ItemStatus{} // turn id -> how its recorded terminal ended it
 	started := map[string]int{}          // turn id -> position of its first item
@@ -340,12 +329,11 @@ func lastAnswerWith(items []msp.Item, meta map[string]itemMeta, fl flight) (best
 	}
 	closeTurn := func(closed bool) {
 		var pick *answerCandidate
-		unsure := false
 		for i := range cands {
 			c := &cands[i]
 			switch {
 			case c.final:
-				pick, unsure = c, false
+				pick = c
 			case !c.valid:
 			case proven(c) && older(c, pick):
 				// Reached the store behind a newer turn's answer: not the newer answer.
@@ -353,17 +341,12 @@ func lastAnswerWith(items []msp.Item, meta map[string]itemMeta, fl flight) (best
 				// A declared final answer stands against the rest of its own turn; a later
 				// turn proven completed is newer and replaces it.
 			case proven(c):
-				pick, unsure = c, false
+				pick = c
 			case c.turn != "" && ended[c.turn] != "":
 				// The turn ended some other way: this was progress, not its answer.
-			case closed || fl == flightIdle:
-				pick, unsure = c, false
-			case fl == flightUnknown:
-				unsure = true
+			case closed || !inFlight:
+				pick = c
 			}
-		}
-		if unsure {
-			undecided = true
 		}
 		if pick != nil {
 			best = agents.Answer{Say: agents.SayLine(pick.text), At: pick.at, Model: pick.model}
@@ -415,7 +398,23 @@ func lastAnswerWith(items []msp.Item, meta map[string]itemMeta, fl flight) (best
 		}
 	}
 	closeTurn(false)
-	return best, undecided
+	return best
+}
+
+// lastAnswerWith is lastAnswerOf for a flight state that may be unknown. When the state is
+// unknown the fold runs for both idle and running, and the answer is undecided only when the
+// two differ: a candidate that only an idle session would take over the answer before it is
+// the one thing the state decides, and where it makes no difference there is nothing to
+// retry.
+func lastAnswerWith(items []msp.Item, meta map[string]itemMeta, fl flight) (best agents.Answer, undecided bool) {
+	if fl != flightUnknown {
+		return lastAnswerOf(items, meta, fl == flightRunning), false
+	}
+	idle, running := lastAnswerOf(items, meta, false), lastAnswerOf(items, meta, true)
+	if idle.Say != running.Say || idle.At != running.At || idle.Model != running.Model {
+		return agents.Answer{}, true
+	}
+	return idle, false
 }
 
 // trustedTime is s when it is an RFC 3339 instant, "" otherwise: the card prints an age from
