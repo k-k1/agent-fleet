@@ -9,6 +9,7 @@ source_of_truth: "`deploy/gcp/gke/` の Terraform と `deploy/kubernetes/` の�
 
 Terraform でクラスターとそのまわりを作り、マニフェストを適用して、Console が `https://<fqdn>` で応答するところまで進めます。
 クラスターが満たすべき前提条件（P1〜P15）は [Kubernetes 構成の全体像](overview.ja.md#前提条件) にあり、GKE ではすべて Terraform が満たします。
+前もって準備し、決めておくことは [Kubernetes への配備を準備する](prepare.ja.md) にあります。
 
 ## 全体像
 
@@ -413,6 +414,7 @@ stat -c '%U:%G %A' /home/dev    # dev:dev drwxr-sr-x。グループとその他�
 
 ## 関連
 
+- [Kubernetes への配備を準備する](prepare.ja.md)
 - [Kubernetes 構成の全体像](overview.ja.md)
 - [バックアップ・復元する](backup.ja.md)：最初の起動のあとに、CP のディスクにスナップショットの予定を入れます
 - [アラートを設定する](alerts.ja.md)

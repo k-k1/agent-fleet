@@ -9,6 +9,7 @@ source_of_truth: "`deploy/kubernetes/` のマニフェスト（食い違った�
 
 GKE 以外のクラスターに、汎用のオーバーレイ `deploy/kubernetes/overlays/generic` から Agent Fleet を建てます。
 このオーバーレイは、プロバイダー固有のものを何も足さない base そのものです。GKE なら Terraform が用意するものは、すべて自分で用意します。
+前もって決めておくことは [Kubernetes への配備を準備する](prepare.ja.md#ほかのクラスターで立てるとき) にあります。
 
 ## 全体像
 

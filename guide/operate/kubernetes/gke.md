@@ -9,6 +9,7 @@ English | [日本語](gke.ja.md)
 
 Build the cluster and everything around it with Terraform, apply the manifests, and get to the point where the Console answers on `https://<fqdn>`.
 The preconditions the cluster must meet (P1–P15) are in [The Kubernetes deployment at a glance](overview.md#preconditions); on GKE, Terraform meets all of them.
+What to prepare and decide beforehand is in [Prepare a Kubernetes deployment](prepare.md).
 
 ## How it works
 
@@ -413,6 +414,7 @@ stat -c '%U:%G %A' /home/dev    # dev:dev drwxr-sr-x — no w for group or other
 
 ## Related
 
+- [Prepare a Kubernetes deployment](prepare.md)
 - [The Kubernetes deployment at a glance](overview.md)
 - [Back up and restore](backup.md): give the CP's disk a snapshot schedule after the first start
 - [Set up alerts](alerts.md)

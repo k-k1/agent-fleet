@@ -9,7 +9,7 @@ source_of_truth: "for the knob names, `deploy/compose/.env.example`, `deploy/aws
 English | [日本語](deploy-decisions.ja.md)
 
 What to decide before standing up a deployment, numbered the same way for every target (D-01 and so on).
-The per-target preparation pages, such as [Prepare a Docker Compose deployment](../operate/compose/prepare.md) and [Prepare an ECS deployment](../operate/aws-ecs/prepare.md), refer to items by these numbers.
+The per-target preparation pages, [Prepare a Docker Compose deployment](../operate/compose/prepare.md), [Prepare an ECS deployment](../operate/aws-ecs/prepare.md) and [Prepare a Kubernetes deployment](../operate/kubernetes/prepare.md), refer to items by these numbers.
 How to choose is on the page in each row's "Details" column; this table does not repeat it.
 
 ## Can it change later
