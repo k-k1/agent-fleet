@@ -336,8 +336,8 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 	// counted only once it is certain to be forwarded: what the checks below refuse never is.
 	var post postClass
 	var mc *meterCall
-	// The detail row is written on every way out once the call is over (meter_log.go).
-	defer func() { mc.logEnd() }()
+	// The detail row is made on every way out once the call is over (meter_log.go).
+	defer func() { mc.finish() }()
 	if r.Method == http.MethodPost {
 		switch post = classifyPOST(r.Header, body); {
 		case post.toolCall():
@@ -446,7 +446,7 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 	if p != nil {
 		return nil, p
 	}
-	mc.attribute(r)
+	mc.attribute()
 	resp, err := relayForward(fctx, r, target, body, token)
 	if metered != nil {
 		metered(resp, err)
@@ -580,10 +580,16 @@ func relayFinish(w http.ResponseWriter, r *http.Request, id string, resp *http.R
 	}
 	relayCopyResponse(w, r, resp, watch)
 	switch {
+	case resp.StatusCode != http.StatusOK:
+		// An HTTP error is the server's failure whatever its body holds, except a JSON-RPC error
+		// for the call, which says more and is kept.
+		if watch != nil && watch.outcome == outcomeRPCError {
+			mc.end(outcomeRPCError)
+		} else {
+			mc.end(outcomeUpstreamError)
+		}
 	case watch != nil && watch.outcome != "":
 		mc.end(watch.outcome)
-	case resp.StatusCode != http.StatusOK:
-		mc.end(outcomeUpstreamError)
 	}
 }
 

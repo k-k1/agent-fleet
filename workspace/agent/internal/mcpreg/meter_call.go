@@ -40,14 +40,14 @@ type meterCall struct {
 	write   atomic.Int32
 	counted sync.Once
 
-	// What the detail log needs (meter_log.go). The relay's handler goroutine alone touches
-	// these: done runs on it, inside relayExchange.
+	// What the detail log needs (meter_log.go). The relay's handler goroutine sets these (done
+	// runs on it, inside relayExchange); the row is made after it is over (finish).
 	resv            meterResv
-	sent, assumed   bool // the tool call was counted, assumed among them
+	logRow, assumed bool // counted with its record written (settle), assumed sent
 	outcome         string
 	declined        bool
 	via, openCodeID string
-	r               *http.Request
+	r               *http.Request // the CLI's request, on a context that outlives the handler
 	attributing     bool
 	callerName      string
 	callerVerified  bool
@@ -61,15 +61,20 @@ type meterCall struct {
 // from takes what the detail log reads from the CLI's request: the consumer its URL names and an
 // OpenCode session id.
 func (c *meterCall) from(r *http.Request, body []byte, flagged bool) *meterCall {
-	c.r, c.via, c.openCodeID, c.flagged = r, relayVia(r), openCodeIDOf(body), flagged
+	c.r = r.WithContext(context.WithoutCancel(r.Context()))
+	c.via, c.openCodeID, c.flagged = relayVia(r), openCodeIDOf(body), flagged
 	return c
 }
 
-// heldWith records that the call reached a hold, attributed as the held path found it ("" when
-// it did not look, or found nothing).
+// heldWith records that the call reached a hold, attributed as the held path found it. An empty
+// name (a hold that did not look) leaves an earlier round's attribution as it is.
 func (c *meterCall) heldWith(name string, verified bool) {
-	if c != nil {
-		c.held, c.callerName, c.callerVerified = true, name, verified
+	if c == nil {
+		return
+	}
+	c.held = true
+	if name != "" {
+		c.callerName, c.callerVerified = name, verified
 	}
 }
 
@@ -93,31 +98,49 @@ func (c *meterCall) decline() {
 // attribute starts looking up the caller's session, once, beside the forward: the CLI's socket is
 // open while the call is, and the call does not wait for the lookup. A URL that names the
 // assistant or the watch engine needs none.
-func (c *meterCall) attribute(r *http.Request) {
-	if c == nil || !c.toolCall || c.attributing || c.via != "" || c.flagged {
+func (c *meterCall) attribute() {
+	if c == nil || !c.toolCall || c.r == nil || c.attributing || c.via != "" || c.flagged {
 		return
 	}
 	c.attributing = true
 	c.callerFound = make(chan struct{})
 	go func() {
 		defer close(c.callerFound)
-		c.callerName, c.callerVerified = callerSessionIn(r, c.openCodeID, meterAttribSlots)
+		c.callerName, c.callerVerified = callerSessionIn(c.r, c.openCodeID, meterAttribSlots)
 	}()
 }
 
-// logEnd writes the call's detail row once it is over, when it was counted. The relay defers it
-// so it runs on every way out, an aborted stream's panic included.
-func (c *meterCall) logEnd() {
-	if c == nil {
+// finish makes the call's detail row once it is over, apart from the CLI's answer: net/http ends
+// an answer without a declared length only when the handler returns, so nothing here may hold
+// the handler. The relay defers it so it runs on every way out, an aborted stream's panic
+// included. A store that is closing takes no new row (close waits for the ones under way).
+func (c *meterCall) finish() {
+	if c == nil || !c.toolCall || c.m == nil {
 		return
 	}
+	m := c.m
+	m.rowsMu.Lock()
+	if m.rowsClosing {
+		m.rowsMu.Unlock()
+		return
+	}
+	m.rows.Add(1)
+	m.rowsMu.Unlock()
+	go func() {
+		defer m.rows.Done()
+		c.logEnd()
+	}()
+}
+
+// logEnd writes the call's detail row, when the call was counted and its count written.
+func (c *meterCall) logEnd() {
 	if c.callerFound != nil {
 		<-c.callerFound
 	}
-	if !c.toolCall || !c.sent || c.m == nil {
+	if !c.logRow {
 		return
 	}
-	if c.flagged && !c.held && c.via == "" {
+	if c.flagged && !c.held && c.via == "" && c.r != nil {
 		// The CLI's socket normally outlives its answer (a kept-alive connection); when it does
 		// not, the call is logged unattributed.
 		c.callerName, c.callerVerified = callerSessionIn(c.r, c.openCodeID, meterAttribSlots)
@@ -219,13 +242,11 @@ func (c *meterCall) firstAttempt(ctx context.Context) (context.Context, func(*ht
 		c.write.CompareAndSwap(writePending, writeFinished)
 		switch {
 		case err == nil:
-			m.settle(resv, true, false)
-			c.sent = true
+			c.logRow = m.settle(resv, true, false)
 		case !c.gotConn.Load():
 			m.settle(resv, false, false)
 		default:
-			m.settle(resv, false, true)
-			c.sent, c.assumed = true, true
+			c.logRow, c.assumed = m.settle(resv, false, true), true
 		}
 		if err != nil {
 			cancel()

@@ -243,11 +243,18 @@ type meterStore struct {
 	owed map[string]*meterOwed
 
 	// The detail log (meter_log.go), under its own lock: an append never holds mu. logMu may be
-	// held while mu is taken, never the other way round.
+	// held while mu is taken, never the other way round. logPrunedTo is the window's first date
+	// the log was last pruned to.
 	logDir        string
 	logMu         sync.Mutex
 	logDays       map[string]*meterLogDay
 	logFailLogged bool
+	logPrunedTo   string
+	// rowsMu guards rowsClosing; rows counts the calls whose row is still being made, which close
+	// waits for (meterCall.finish).
+	rowsMu      sync.Mutex
+	rowsClosing bool
+	rows        sync.WaitGroup
 }
 
 var (
@@ -740,13 +747,10 @@ func (m *meterStore) flushDirtyLocked() {
 	}
 }
 
-// pruneLocked deletes the records of closed dates past the retention window, records moved
-// aside as unusable past it, and the detail log past it.
+// pruneLocked deletes the records of closed dates past the retention window, and records moved
+// aside as unusable past it. The detail log is pruned under its own lock (pruneLogLocked).
 func (m *meterStore) pruneLocked() {
 	cut := dateAdd(m.open, -meterRetention)
-	if cut != "" && !m.sealed {
-		m.pruneLogLocked(cut)
-	}
 	ents, err := os.ReadDir(m.dir)
 	if err != nil || cut == "" || m.sealed {
 		return
@@ -818,16 +822,19 @@ func (m *meterStore) reserve(def, origin, state string) (r meterResv, taken time
 }
 
 // settle closes r: sent counts it, assumed counts it as assumed sent, neither releases it.
-// Closing a reservation that is already closed changes nothing.
-func (m *meterStore) settle(r meterResv, sent, assumed bool) {
-	m.closeResv(r, func(dd *meterDef) {
+// Closing a reservation that is already closed changes nothing. It reports whether r was counted
+// and the record holding the count was written; a count held only in memory also counts its
+// detail row as left out (LogOmitted), so a row is never written for a count that a restart can
+// lose, and the record says why it has none once it is written.
+func (m *meterStore) settle(r meterResv, sent, assumed bool) (logRow bool) {
+	return m.closeResv(r, func(dd *meterDef) {
 		if sent || assumed {
 			dd.Sent++
 			if assumed {
 				dd.Assumed++
 			}
 		}
-	})
+	}, sent || assumed)
 }
 
 // settleUnclassifiable closes an unclassifiable reservation: sent counts it and makes the
@@ -838,27 +845,29 @@ func (m *meterStore) settleUnclassifiable(r meterResv, sent bool) {
 			dd.Unclassifiable++
 			dd.Partial = true
 		}
-	})
+	}, false)
 }
 
 // closeResv removes r from the open reservations and applies count; a closed r changes nothing.
-func (m *meterStore) closeResv(r meterResv, count func(*meterDef)) {
+// logged: the count is a tool call the detail log is to have a row for. It reports whether it
+// may (see settle).
+func (m *meterStore) closeResv(r meterResv, count func(*meterDef), logged bool) (logRow bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.sealed {
-		return
+		return false
 	}
 	m.flushDirtyLocked()
 	d := m.days[r.date]
 	if d == nil {
-		return
+		return false
 	}
 	dd := d.Defs[r.def]
 	if dd == nil {
-		return
+		return false
 	}
 	if _, open := dd.Open[r.id]; !open {
-		return
+		return false
 	}
 	delete(dd.Open, r.id)
 	if len(dd.Open) == 0 {
@@ -866,7 +875,9 @@ func (m *meterStore) closeResv(r meterResv, count func(*meterDef)) {
 	}
 	count(dd)
 	m.unendLocked(d)
-	m.writeLocked(d, r.def)
+	if logRow = m.writeLocked(d, r.def); !logRow && logged {
+		dd.LogOmitted++
+	}
 	if !d.tenantOpen() {
 		if o := m.owed[r.date]; o != nil && o.closed == "" {
 			o.closed = m.open
@@ -877,6 +888,7 @@ func (m *meterStore) closeResv(r meterResv, count func(*meterDef)) {
 		}
 	}
 	m.evictLocked(r.date)
+	return logRow
 }
 
 // unendLocked undoes this run's end mark on d when something is metered after a graceful stop,
@@ -957,6 +969,7 @@ func (m *meterStore) tick() {
 			m.advanceLocked()
 		}
 		m.mu.Unlock()
+		m.pruneLog()
 	}
 }
 
@@ -998,6 +1011,7 @@ func openMeterLocked() *meterStore {
 		old.close()
 	}
 	m := startMeter()
+	m.pruneLog()
 	m.tickDone = make(chan struct{})
 	meterCur.Store(m)
 	go m.tick()
@@ -1014,10 +1028,15 @@ func closeMeter(m *meterStore) {
 // close marks the run ended, seals the store and waits for its ticker. meterLife is held.
 func (m *meterStore) close() {
 	m.stop()
-	m.seal()
-	// An empty critical section: it waits for an append under way, so a closed store leaves the
-	// log as it is.
+	// The rows of calls already over are written first (a lookup is bounded, an append short),
+	// and sealing waits for an append under way and its count of a row left out: a closed store
+	// writes nothing more.
+	m.rowsMu.Lock()
+	m.rowsClosing = true
+	m.rowsMu.Unlock()
+	m.rows.Wait()
 	m.logMu.Lock()
+	m.seal()
 	m.logMu.Unlock()
 	meterCur.CompareAndSwap(m, nil)
 	if m.tickDone != nil {

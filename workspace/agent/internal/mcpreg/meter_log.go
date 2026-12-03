@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -97,9 +98,6 @@ type meterLogDay struct {
 	rows  int
 	bytes int64
 	tools map[string]map[string]bool
-	// cut: the file does not end with a line break (a write cut short); the next row starts
-	// on a new line.
-	cut bool
 }
 
 func meterLogDir() string {
@@ -109,32 +107,73 @@ func meterLogDir() string {
 func (m *meterStore) logPath(date string) string { return filepath.Join(m.logDir, date+".jsonl") }
 
 // logCall appends row to its date's file, within the caps; a row left out is counted on the
-// date's record instead.
+// date's record instead. The append and that count are one step under logMu, which close takes
+// before sealing, so a stop never falls between them.
 func (m *meterStore) logCall(row meterLogRow) {
-	// Sealed is read under logMu, which close takes after sealing: no row is appended once the
-	// store is closed.
 	m.logMu.Lock()
-	m.mu.Lock()
-	sealed, cut := m.sealed, dateAdd(m.open, -meterRetention)
-	m.mu.Unlock()
+	defer m.logMu.Unlock()
+	cut, sealed := m.pruneLogLocked()
 	if sealed || !validDate(row.Date) || row.Date < cut {
-		m.logMu.Unlock()
 		return
 	}
-	written := m.appendLogLocked(row, cut)
-	m.logMu.Unlock()
-	if !written {
+	if !m.appendLogLocked(row) {
 		m.noteLogOmitted(row.Date, row.Def, row.Origin)
 	}
 }
 
-func (m *meterStore) appendLogLocked(row meterLogRow, cut string) bool {
+// pruneLogLocked deletes the detail log of dates past the retention window, once each time the
+// window moves; it runs under logMu, so no append can make a file again behind it. It returns the
+// window's first date and whether the store is sealed.
+func (m *meterStore) pruneLogLocked() (cut string, sealed bool) {
+	m.mu.Lock()
+	cut, sealed = dateAdd(m.open, -meterRetention), m.sealed
+	m.mu.Unlock()
+	if sealed || cut == "" || cut <= m.logPrunedTo {
+		return cut, sealed
+	}
 	for date := range m.logDays {
 		if date < cut {
 			delete(m.logDays, date)
 		}
 	}
-	ld := m.logDayLocked(row.Date)
+	ents, err := os.ReadDir(m.logDir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return cut, false // tried again next time
+	}
+	for _, e := range ents {
+		name := e.Name()
+		if date, ok := strings.CutSuffix(name, ".jsonl"); ok && validDate(date) && date < cut {
+			_ = os.Remove(filepath.Join(m.logDir, name))
+		}
+	}
+	m.logPrunedTo = cut
+	return cut, false
+}
+
+// pruneLog is pruneLogLocked for the ticker, as the open date moves.
+func (m *meterStore) pruneLog() {
+	m.logMu.Lock()
+	defer m.logMu.Unlock()
+	m.pruneLogLocked()
+}
+
+func (m *meterStore) appendLogLocked(row meterLogRow) bool {
+	f, err := openLogFile(m.logPath(row.Date))
+	if err != nil {
+		m.logFailed(err)
+		return false
+	}
+	defer f.Close()
+	ld := m.logDays[row.Date]
+	if ld == nil {
+		// Cached only once read whole: a file that cannot be read now is read again next time,
+		// and nothing is appended to it meanwhile.
+		if ld, err = loadLogDay(f); err != nil {
+			m.logFailed(err)
+			return false
+		}
+		m.logDays[row.Date] = ld
+	}
 	row.Tool = boundToolName(row.Tool)
 	if row.Tool != "" {
 		names := ld.tools[row.Def]
@@ -155,67 +194,71 @@ func (m *meterStore) appendLogLocked(row meterLogRow, cut string) bool {
 		return false
 	}
 	line = append(line, '\n')
-	if ld.cut {
-		line = append([]byte{'\n'}, line...)
-	}
 	if ld.rows >= meterLogMaxRows || ld.bytes+int64(len(line)) > meterLogMaxBytes {
 		return false
 	}
-	n, err := appendFile(m.logPath(row.Date), line)
-	ld.bytes += int64(n)
-	if err != nil {
-		// Whatever part reached the file is a line cut short.
-		ld.cut = ld.cut || n > 0
-		if !m.logFailLogged {
-			m.logFailLogged = true
-			log.Printf("mcp meter: a detail log row could not be written (%v); it is counted as left out", err)
+	if _, err := f.Write(line); err != nil {
+		// Whatever part reached the file is taken back, so a row counted as left out never reads
+		// as a row; when that fails too, the file is read again (and its cut tail dropped) first.
+		if terr := f.Truncate(ld.bytes); terr != nil {
+			delete(m.logDays, row.Date)
 		}
+		m.logFailed(err)
 		return false
 	}
+	ld.bytes += int64(len(line))
 	ld.rows++
-	ld.cut = false
 	return true
 }
 
-// appendFile appends b to path, making the directory when it is missing.
-func appendFile(path string, b []byte) (int, error) {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+func (m *meterStore) logFailed(err error) {
+	if !m.logFailLogged {
+		m.logFailLogged = true
+		log.Printf("mcp meter: a detail log row could not be written (%v); it is counted as left out", err)
+	}
+}
+
+// openLogFile opens a date's file to read and append, making the directory when it is missing.
+// It follows no link and refuses anything but a regular file without blocking on it (a FIFO).
+func openLogFile(path string) (*os.File, error) {
+	const flags = os.O_RDWR | os.O_APPEND | os.O_CREATE | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	f, err := os.OpenFile(path, flags, 0o600)
 	if errors.Is(err, os.ErrNotExist) {
 		if err = os.MkdirAll(filepath.Dir(path), 0o700); err == nil {
-			f, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+			f, err = os.OpenFile(path, flags, 0o600)
 		}
 	}
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	n, err := f.Write(b)
-	if cerr := f.Close(); err == nil {
-		err = cerr
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		if err == nil {
+			err = errors.New(filepath.Base(path) + " is not a regular file")
+		}
+		return nil, err
 	}
-	return n, err
+	return f, nil
 }
 
-// logDayLocked is what the date's file holds, read once per run: a run that starts mid-day goes
-// on from the rows, bytes and names already there.
-func (m *meterStore) logDayLocked(date string) *meterLogDay {
-	if ld := m.logDays[date]; ld != nil {
-		return ld
-	}
+// loadLogDay reads what a date's file holds, so a run that starts mid-day goes on from its rows,
+// bytes and names. A last line without its line break (a write cut short by a crash) is not a row:
+// it is cut off, so the next row cannot complete it. A file past the byte cap is not read further
+// and takes no more rows.
+func loadLogDay(f *os.File) (*meterLogDay, error) {
 	ld := &meterLogDay{tools: map[string]map[string]bool{}}
-	m.logDays[date] = ld
-	f, err := os.Open(m.logPath(date))
-	if err != nil {
-		return ld
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, err
 	}
-	defer f.Close()
-	// Read no further than the cap: a file at it takes no more rows anyway.
 	rd := bufio.NewReader(io.LimitReader(f, meterLogMaxBytes+1))
 	for {
 		line, err := rd.ReadBytes('\n')
-		ld.bytes += int64(len(line))
-		if len(line) > 0 {
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if len(line) > 0 && line[len(line)-1] == '\n' {
+			ld.bytes += int64(len(line))
 			ld.rows++
-			ld.cut = line[len(line)-1] != '\n'
 			var r struct {
 				Def  string `json:"def"`
 				Tool string `json:"tool"`
@@ -228,12 +271,19 @@ func (m *meterStore) logDayLocked(date string) *meterLogDay {
 				}
 				names[r.Tool] = true
 			}
+		} else if len(line) > 0 {
+			if ld.bytes+int64(len(line)) > meterLogMaxBytes {
+				ld.bytes = meterLogMaxBytes + 1 // past the cap: full, left as it is
+				return ld, nil
+			}
+			if err := f.Truncate(ld.bytes); err != nil {
+				return nil, err
+			}
 		}
 		if err != nil {
-			break
+			return ld, nil
 		}
 	}
-	return ld
 }
 
 // boundToolName cuts a client's tool name to meterLogToolMax bytes on a rune boundary.
@@ -248,7 +298,7 @@ func boundToolName(s string) string {
 	return s
 }
 
-// noteLogOmitted counts one row of def that the log left out on date's record.
+// noteLogOmitted counts one row of def that the log left out on date's record. logMu is held.
 func (m *meterStore) noteLogOmitted(date, def, origin string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -260,20 +310,6 @@ func (m *meterStore) noteLogOmitted(date, def, origin string) {
 	d.def(def, origin).LogOmitted++
 	m.writeLocked(d, def)
 	m.evictLocked(date)
-}
-
-// pruneLogLocked deletes the detail log of dates past cut.
-func (m *meterStore) pruneLogLocked(cut string) {
-	ents, err := os.ReadDir(m.logDir)
-	if err != nil {
-		return
-	}
-	for _, e := range ents {
-		name := e.Name()
-		if date, ok := strings.CutSuffix(name, ".jsonl"); ok && validDate(date) && date < cut {
-			_ = os.Remove(filepath.Join(m.logDir, name))
-		}
-	}
 }
 
 // answerOutcome is the outcome a JSON-RPC response for the call says: an error, a result with

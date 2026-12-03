@@ -437,7 +437,8 @@ func serveElicitingCall(w http.ResponseWriter, r *http.Request, def ServerDef, t
 		ir, err := parseInputRequired(held)
 		if err != nil {
 			log.Printf("mcp relay: %s: %s asked for input the relay cannot ask a person for: %v", def.ID, call.tool, err)
-			mc.end(outcomeUpstreamError)
+			// A confirmation that cannot be asked is never given, as when the held list is full.
+			mc.end(outcomeDeclined)
 			out.result(errorResult("the MCP server asked for input that Agent Fleet cannot ask a person for (" + err.Error() + "); the call was not completed"))
 			return
 		}
@@ -765,6 +766,7 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 		o.fail(&relayProblem{http.StatusBadGateway, relayRedirectMsg})
 		return nil, false
 	case encoded:
+		o.mc.end(outcomeUnknown) // unread: what it says is not known
 		o.fail(&relayProblem{http.StatusBadGateway, "the MCP server answered compressed although the relay asked it not to"})
 		return nil, false
 	case resp.StatusCode/100 == 2 && resp.StatusCode != http.StatusOK:
@@ -789,6 +791,7 @@ func (o *elicitOut) pass(serverID string, resp *http.Response) (held json.RawMes
 	case mt == "application/json":
 		b, err := io.ReadAll(io.LimitReader(resp.Body, relayMaxBody+1))
 		if err != nil || int64(len(b)) > relayMaxBody {
+			o.mc.end(outcomeUnknown)
 			if err != nil && o.r.Context().Err() != nil {
 				return nil, false
 			}
@@ -885,6 +888,7 @@ func (o *elicitOut) passStream(body io.Reader) (json.RawMessage, bool) {
 				data, hasData = nil, false
 			default:
 				if int64(ev.Len()+len(raw)) > relayMaxBody {
+					o.mc.end(outcomeUnknown)
 					o.fail(&relayProblem{http.StatusBadGateway, "the MCP server's answer could not be read"})
 					return nil, false
 				}
@@ -902,6 +906,7 @@ func (o *elicitOut) passStream(body io.Reader) (json.RawMessage, bool) {
 		}
 		if err != nil {
 			if errors.Is(err, errSSELineTooLong) {
+				o.mc.end(outcomeUnknown)
 				o.fail(&relayProblem{http.StatusBadGateway, "the MCP server's answer could not be read"})
 				return nil, false
 			}
@@ -1371,7 +1376,7 @@ func holdForAnswer(ctx context.Context, out *elicitOut, def ServerDef, target *u
 	if err != nil {
 		// No person could be asked: the confirmation is never given. Nothing was scanned, and the
 		// log does not scan for it either.
-		out.mc.heldWith("", false)
+		out.mc.heldWith(out.session, out.sessionVerified)
 		out.mc.end(outcomeDeclined)
 		out.result(errorResult(err.Error()))
 		return nil, false

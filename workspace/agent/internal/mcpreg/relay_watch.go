@@ -230,6 +230,9 @@ func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 			return
 		}
 		keys, vals, ok := objectMembers(w.plain.Bytes())
+		// Read whole, and not the response for the call (another id, or no JSON-RPC response at
+		// all): the server's failure.
+		w.outcome = outcomeUpstreamError
 		if ok && vals != nil && !foldDuplicate(keys) && sameJSONID(vals["id"], w.id) {
 			_, hasResult := vals["result"]
 			_, hasError := vals["error"]
@@ -245,6 +248,11 @@ func (w *respWatch) finish(rw http.ResponseWriter, flush func()) {
 			}
 		}
 		return
+	}
+	if w != nil && w.observe && !w.answered && !w.resume {
+		// An observed stream that ended cleanly without the response; one with a cursor may
+		// still finish on a GET, and stays unknown.
+		w.outcome = outcomeUpstreamError
 	}
 	if w == nil || w.observe || w.answered || w.resume {
 		// A stream that gave a resumption cursor ends cleanly: the response may follow on a GET.
