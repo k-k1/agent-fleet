@@ -217,3 +217,42 @@ func TestIdleCompactionSetting(t *testing.T) {
 		t.Fatalf("after PUT true: %v", m)
 	}
 }
+
+// TestAutoCompactAutoSetting pins that absent and "auto" read as on, and that the switch writes
+// the full window when off and removes the key when on, so the CLI's own default applies again.
+func TestAutoCompactAutoSetting(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	put := func(body string) map[string]any {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		HandleSettingsPut(rec, httptest.NewRequest(http.MethodPut, "/claude/settings", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT %s: %d %s", body, rec.Code, rec.Body.String())
+		}
+		var got map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &got)
+		return got
+	}
+	if !autoCompactAuto(readSettings()) {
+		t.Fatal("no settings.json: autoCompactAuto must be on (the CLI default)")
+	}
+	if !autoCompactAuto(map[string]any{autoCompactWindowKey: "auto"}) {
+		t.Fatal(`"auto" must read as on`)
+	}
+	if got := put(`{"autoCompactAuto":false}`); got["autoCompactAuto"] != false {
+		t.Fatalf("PUT false answered %v", got["autoCompactAuto"])
+	}
+	if v, _ := readSettings()[autoCompactWindowKey].(float64); v != autoCompactFullWindow {
+		t.Fatalf("after PUT false: %s = %v, want %d", autoCompactWindowKey, readSettings()[autoCompactWindowKey], autoCompactFullWindow)
+	}
+	put(`{"idleCompaction":false}`)
+	if autoCompactAuto(readSettings()) {
+		t.Fatal("an unrelated PUT turned the lowered window back on")
+	}
+	if got := put(`{"autoCompactAuto":true}`); got["autoCompactAuto"] != true {
+		t.Fatalf("PUT true answered %v", got["autoCompactAuto"])
+	}
+	if _, ok := readSettings()[autoCompactWindowKey]; ok {
+		t.Fatal("after PUT true the key must be gone, leaving the CLI's auto")
+	}
+}

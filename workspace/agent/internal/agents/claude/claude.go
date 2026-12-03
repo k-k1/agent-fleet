@@ -218,7 +218,7 @@ func (agentImpl) WireLive(m session.Meta, alive bool) agents.LiveInfo {
 	// remembered miss stands in for three sweeps (display_miss.go).
 	if displayHasTranscript(sid, alive) {
 		li.RemoteURL = RemoteSessionURL(sid)
-		li.Context = latestContext(sid)
+		li.Context = withGaugeWindow(latestContext(sid))
 		// Read for a stopped session too: on a card the last thing it said is the only clue
 		// to what it was doing, and that is most needed for the ones nobody has reopened.
 		// Both facts come out of one memoized read of the transcript's tail.

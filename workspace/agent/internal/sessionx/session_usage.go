@@ -111,7 +111,25 @@ func completeUsage(m session.Meta, u sessionUsage) sessionUsage {
 	addSubagentUsage(&u, m)
 	u.Name, u.Display, u.Kind = m.Name, session.Display(m), string(m.Kind)
 	overlayLiveUsage(m, &u)
+	claudeGaugeWindow(m, &u)
 	return u
+}
+
+// claudeGaugeWindow puts a claude session's estimated window on the auto-compact point its
+// settings give (claude.GaugeWindow), the same one its card shows. Only for the claude kind:
+// another kind running a Claude model compacts by its own rules. u.Context is a copy
+// (cloneUsage), so the cached fold is untouched.
+func claudeGaugeWindow(m session.Meta, u *sessionUsage) {
+	c := u.Context
+	if m.Kind != session.KindClaude || c == nil || c.WindowSource != "estimated" {
+		return
+	}
+	w, ok := claude.GaugeWindow(c.Model, c.Tokens)
+	if !ok {
+		return
+	}
+	c.Window = w
+	c.Pct = float64(c.Tokens) / float64(w) * 100
 }
 
 // usagePass is one walk over every transcript-capable session that folds each session's usage

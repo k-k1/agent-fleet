@@ -470,6 +470,7 @@ func settingsBody(m map[string]any) map[string]any {
 		"agentPushNotifEnabled":             settingBool(m, "agentPushNotifEnabled"),
 		"skipDangerousModePermissionPrompt": settingBool(m, "skipDangerousModePermissionPrompt"),
 		idleCompactionKey:                   idleCompactionEnabled(m),
+		"autoCompactAuto":                   autoCompactAuto(m),
 		"rtk_enabled":                       rtkEnabled(m),
 		"rtk_available":                     RTKAvailable(),
 		// The deployment kept the telemetry gate variables, so Remote Control cannot start
@@ -487,6 +488,7 @@ type settingsReq struct {
 	RemoteControlAtStartup *bool `json:"remoteControlAtStartup"`
 	AgentPushNotifEnabled  *bool `json:"agentPushNotifEnabled"`
 	IdleCompaction         *bool `json:"idleCompaction"`
+	AutoCompactAuto        *bool `json:"autoCompactAuto"`
 	RTK                    *bool `json:"rtk"`
 }
 
@@ -507,6 +509,13 @@ func HandleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.IdleCompaction != nil {
 		m[idleCompactionKey] = *req.IdleCompaction
+	}
+	if req.AutoCompactAuto != nil {
+		if *req.AutoCompactAuto {
+			delete(m, autoCompactWindowKey)
+		} else {
+			m[autoCompactWindowKey] = autoCompactFullWindow
+		}
 	}
 	if req.RTK != nil {
 		setRTK(m, *req.RTK)

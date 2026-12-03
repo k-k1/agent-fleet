@@ -418,6 +418,9 @@ export const settings: Record<keyof typeof jaSettings, string> = {
   "agents.idle_compaction": "Idle compaction",
   "agents.note_claude_idle_compaction":
     "Claude Code compacts a long conversation (200k tokens or more) on its own while the session is idle, about 54 minutes after the last activity, just before the 1-hour prompt cache expires. That makes the next turn cheaper, since the whole conversation no longer has to be written to the cache again, but you come back to a summarized conversation. Default ON (Claude Code's default). Writes idleCompaction in the workspace's user-level Claude settings.json; a project or local Claude settings file can still override it. Sessions started or resumed afterwards are certain to follow it.",
+  "agents.auto_compact_window": "Auto-compact at about 400K",
+  "agents.note_claude_auto_compact_window":
+    "Since v2.1.334 Claude Code auto-compacts a conversation on a 1M-context model at about 400k tokens instead of near 1M. That keeps turns cheaper, but the conversation is summarized sooner. Default ON (Claude Code's default, autoCompactWindow \"auto\"). OFF writes autoCompactWindow: 1000000 in the workspace's user-level Claude settings.json, so a session compacts only near 1M; a project or local Claude settings file, CLAUDE_CODE_AUTO_COMPACT_WINDOW or /autocompact can still override it. The context gauge of a Claude session follows this setting: with it on, the gauge fills toward 400k and widens to 1M once a session goes past that. Sessions started or resumed afterwards are certain to follow it.",
   "agents.codex_auth_failed": "Failed to start Codex auth: {msg}",
   "agents.codex_device_disabled": "device-code login may be disabled",
   "agents.codex_apikey_label": "API key",

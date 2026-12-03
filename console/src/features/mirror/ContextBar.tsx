@@ -17,6 +17,9 @@ import { fmtNum } from "../../lib/intl.ts";
 // unknowns assume 200k but grow to fit once observed usage exceeds it.
 // Mirrored in Go as usagex.WindowGuess() (workspace/agent/internal/usagex/usage.go, the MCP
 // get_session_usage aggregation) — keep the two in sync.
+// A claude session's reading carries its own window from the Agent (claude.GaugeWindow): the CLI
+// auto-compacts a 1M model at about 400K unless the member turned that off, which this guess
+// cannot know.
 const SMALL_WINDOW_CLAUDE = /haiku-[1-4](?:\D|$)|claude-[123]|opus-4-[0125]|sonnet-4-[025]/;
 
 export function contextWindow(model: string | null | undefined, used: number): number {

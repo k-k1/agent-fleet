@@ -165,6 +165,8 @@ export type ClaudeSettings = {
   agentPushNotifEnabled: boolean;
   skipDangerousModePermissionPrompt: boolean;
   idleCompaction: boolean;
+  /** autoCompactWindow left at "auto" (about 400K for a 1M model since claude 2.1.334). Absent on an older Agent. */
+  autoCompactAuto?: boolean;
   rtk_enabled: boolean;
   rtk_available: boolean;
   /** The deployment kept claude's telemetry gate variables: Remote Control and MCP skills cannot work. Absent on an older Agent. */
@@ -172,7 +174,7 @@ export type ClaudeSettings = {
 };
 /** The PUT body: every key optional, only those present are applied (settingsReq). */
 export type ClaudeSettingsPatch = Partial<
-  Pick<ClaudeSettings, "remoteControlAtStartup" | "agentPushNotifEnabled" | "idleCompaction"> & { rtk: boolean }
+  Pick<ClaudeSettings, "remoteControlAtStartup" | "agentPushNotifEnabled" | "idleCompaction" | "autoCompactAuto"> & { rtk: boolean }
 >;
 
 /** GET/PUT /api/codex/settings (agents/codex/settings.go settingsBody). */

@@ -94,6 +94,17 @@ export function ClaudeBehavior({
                 <p className="ps-note">{tr("agents.note_claude_idle_compaction")}</p>
               </>
             )}
+            {typeof claude.autoCompactAuto === "boolean" && (
+              <>
+                <SettingRow label={tr("agents.auto_compact_window")}>
+                  <OnOff
+                    value={claude.autoCompactAuto}
+                    onChange={(v) => updateClaude({ autoCompactAuto: v })}
+                  />
+                </SettingRow>
+                <p className="ps-note">{tr("agents.note_claude_auto_compact_window")}</p>
+              </>
+            )}
             <RtkRow
               available={claude.rtk_available}
               value={claude.rtk_enabled}
