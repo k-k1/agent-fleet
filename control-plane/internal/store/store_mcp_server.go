@@ -321,5 +321,10 @@ func (s *SQL) UpdateMCPServer(ctx context.Context, m MCPServerRow) error {
 
 func (s *SQL) DeleteMCPServer(ctx context.Context, tenantID, id string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM mcp_server WHERE tenant_id=? AND id=?`, tenantID, id)
+	if err == nil {
+		// What the members' Agents adopted of it means nothing once it is gone. Best-effort: a
+		// row left behind is never read for a definition that no longer exists.
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM mcp_call_adoption WHERE tenant_id=? AND server_id=?`, tenantID, id)
+	}
 	return err
 }

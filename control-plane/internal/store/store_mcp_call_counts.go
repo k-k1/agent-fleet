@@ -49,6 +49,20 @@ type MCPCallStore interface {
 	ListMCPCalls(ctx context.Context, tenantID, fromDay, toDay string) ([]MCPCallDayLabelled, []MCPCallCount, error)
 	// PruneMCPCalls drops the days and counts before beforeDay.
 	PruneMCPCalls(ctx context.Context, beforeDay string) error
+	// RecordMCPAdoption keeps, per tenant definition, the highest revision the membership's
+	// Agent reported adopting (ADR 0149 decision 5).
+	RecordMCPAdoption(ctx context.Context, membershipID, tenantID string, adopted []MCPAdoption) error
+	// ListMCPAdoption reads the tenant's adopted revisions, of one membership when membershipID
+	// is not "".
+	ListMCPAdoption(ctx context.Context, tenantID, membershipID string) ([]MCPAdoption, error)
+}
+
+// MCPAdoption is the revision of a tenant definition one member's Agent adopted. ReportedAt is
+// when the CP last stored a higher one.
+type MCPAdoption struct {
+	MembershipID, ServerID string
+	Revision               int64
+	ReportedAt             string
 }
 
 func (s *SQL) MCPCallCursor(ctx context.Context, membershipID string) (string, string, error) {
@@ -172,4 +186,56 @@ func (s *SQL) ListMCPCalls(ctx context.Context, tenantID, fromDay, toDay string)
 func (s *SQL) PruneMCPCalls(ctx context.Context, beforeDay string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM mcp_call_day WHERE day < ?`, beforeDay)
 	return err
+}
+
+func (s *SQL) RecordMCPAdoption(ctx context.Context, membershipID, tenantID string, adopted []MCPAdoption) error {
+	if len(adopted) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := NowTS()
+	for i := 0; i < len(adopted); i += mcpCallFoldBatch {
+		batch := adopted[i:min(i+mcpCallFoldBatch, len(adopted))]
+		args := make([]any, 0, 5*len(batch))
+		for _, a := range batch {
+			args = append(args, membershipID, tenantID, a.ServerID, a.Revision, now)
+		}
+		// The time moves only with the revision: it says when the Agent was last seen taking a
+		// newer one, not when it last reported.
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO mcp_call_adoption(membership_id, tenant_id, server_id, revision, reported_at) VALUES `+valuesRows(len(batch), 5)+`
+			 ON CONFLICT(membership_id, server_id) DO UPDATE SET
+			   reported_at = CASE WHEN excluded.revision > mcp_call_adoption.revision THEN excluded.reported_at ELSE mcp_call_adoption.reported_at END,
+			   `+higher("mcp_call_adoption", "revision"), args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *SQL) ListMCPAdoption(ctx context.Context, tenantID, membershipID string) ([]MCPAdoption, error) {
+	q := `SELECT membership_id, server_id, revision, reported_at FROM mcp_call_adoption WHERE tenant_id=?`
+	args := []any{tenantID}
+	if membershipID != "" {
+		q += ` AND membership_id=?`
+		args = append(args, membershipID)
+	}
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY membership_id, server_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MCPAdoption
+	for rows.Next() {
+		var a MCPAdoption
+		if err := rows.Scan(&a.MembershipID, &a.ServerID, &a.Revision, &a.ReportedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
 }
