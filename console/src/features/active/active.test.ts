@@ -117,6 +117,8 @@ describe("activeGroups", () => {
       ["repo", "app", ["link", "link-wt"]],
       ["other", "", ["gone", "twin"]],
     ]);
+    // the view hands the stored row on, not the placed one
+    expect(groups[0].sessions.find((x) => x.name === "link")).toBe(list[0]);
     // the copy's working set holds it, and the badge counts it there
     const w = set({ repos: ["app"] });
     expect(names(activeScope(list, w, undefined, listed))).toEqual(["link", "link-wt"]);

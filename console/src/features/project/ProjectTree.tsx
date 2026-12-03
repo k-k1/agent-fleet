@@ -103,7 +103,7 @@ export const ProjectTree = memo(function ProjectTree() {
   // (base + everything nested under it) is in or out by the base's membership.
   const wset = useActiveWorkingSet();
   const shownSchedules = useShownSchedules();
-  const placed = placeByWorkingCopy(sessions, repos);
+  const placed = placeByWorkingCopy(sessions, repos, wset);
   const scoped = repoTree(repos, sessions, shownSchedules).filter((t) => !wset || repoInSet(wset, t.repo));
   // Filtering: a working copy is visible when it matches itself or hosts a
   // matching session; an ancestor also stays as the anchor of a matching descendant.
@@ -111,7 +111,7 @@ export const ProjectTree = memo(function ProjectTree() {
     repoMatches(r, nq) || sessionsInFolder(withoutTerminals(withoutUnattended(placed, shownSchedules)), r.name).some((s) => sessionMatches(s, nq, refs));
   // What stop / delete reach narrows by every session, an auto-run's included, as it always did.
   const reaches = (r: (typeof repos)[number]) =>
-    repoMatches(r, nq) || sessionsInFolder(placed, r.name).some((s) => sessionMatches(s, nq, refs));
+    repoMatches(r, nq) || sessionsInFolder(sessions, r.name).some((s) => sessionMatches(s, nq, refs));
   const roots = nq ? filterRepoTree(scoped, visible, reaches) : scoped;
 
   // The Agent-side job is the source of truth for import progress (docs/log/78). This only

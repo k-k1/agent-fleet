@@ -7,6 +7,7 @@ import { planTree } from "../features/repos/deleteTree.ts";
 import {
   sessionFolder,
   placeByWorkingCopy,
+  storedSession,
   sessionsActedOnInFolder,
   sessionRepo,
   sessionSpace,
@@ -1123,5 +1124,47 @@ describe("placeByWorkingCopy", () => {
     const node = { repo: repos[0], children: [], spine: "" } as RepoTreeNode;
     expect(planTree(node, placed)[0].sessions).toEqual([]);
     expect(planStopTree(node, placed)).toEqual([]);
+  });
+
+  it("hands the stored row on from every view, so no row, menu or action sees a place it was not stored with", () => {
+    const order = railOrder(all, repos, null);
+    expect(order.find((s) => s.name === "linked")).toBe(linked);
+    expect(order.find((s) => s.name === "linked-wt")).toBe(linkedWt);
+    expect(order.some((s) => s.place?.kind === "repo")).toBe(false);
+    expect(storedSession(placeByWorkingCopy([linked], repos)[0])).toBe(linked);
+    expect(storedSession(dup)).toBe(dup);
+  });
+
+  // The Agent can store repo "app" and place other for /home/dev/links/app → /home/dev/repos/app
+  // (the link's name equals the copy's folder). Placed, that row passes the recorded-folder filter,
+  // so an action must never be fed a placed row; every view hands the stored row on.
+  it("keeps a link named like its copy out of what an action on the copy touches", () => {
+    const same = sess("same", { repo: "app", dir: "/home/dev/links/app", place: other, workingCopyId: "wc_app", alive: true });
+    const placed = placeByWorkingCopy([same], repos);
+    expect(sessionsActedOnInFolder(placed, "app").map((s) => s.name)).toEqual(["same"]); // why views never hand placed rows on
+    const shown = railOrder([same], repos, null);
+    expect(shown).toEqual([same]);
+    expect(sessionsActedOnInFolder(shown, "app")).toEqual([]);
+    expect(sessionsInFolder(shown, "app")).toEqual([]);
+  });
+
+  it("does not nest a copy under a link-started session that was only placed by its id", () => {
+    const a = wt("app@a", "app", { workingCopyId: "wc_a" });
+    const b = wt("app@b", "app", { workingCopyId: "wc_b" });
+    const list = [repo("app", { workingCopyId: "wc_app" }), a, b];
+    const parent = sess("p", { repo: "a", place: other, workingCopyId: "wc_a", alive: true, createdAt: "2026-11-01T00:00:00Z" });
+    const child = sess("c", { repo: "app@b", place: { kind: "worktree", id: "app@b", parent: "app" }, originSession: "p", createdAt: "2026-11-02T00:00:00Z" });
+    const [root] = repoTree(list, [parent, child]);
+    // as on main: the spelt parent names no copy, so b stays a direct child of the base
+    expect(root.children.map((n) => n.repo.name).sort()).toEqual(["app@a", "app@b"]);
+    expect(root.children.find((n) => n.repo.name === "app@a")?.children).toEqual([]);
+  });
+
+  it("leaves a row the active working set holds by name where it was (Other), and lists it there", () => {
+    const set = { sessions: ["linked"] };
+    expect(placeByWorkingCopy(all, repos, set)[0]).toBe(linked);
+    expect(orphanSessions(all, repos, true, undefined, set).map((s) => s.name)).toContain("linked");
+    expect(railOrder(all, repos, { id: "w", name: "w", repos: [], convs: [], sessions: ["linked"], schedules: [] }).map((s) => s.name)).toContain("linked");
+    expect(orphanSessions(all, repos, true).map((s) => s.name)).not.toContain("linked");
   });
 });

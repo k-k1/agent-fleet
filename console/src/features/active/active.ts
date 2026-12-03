@@ -20,7 +20,7 @@ import { childrenIndex, descendantNames } from "../sessions/family.ts";
 import { isWaiting } from "../sessions/waiting.ts";
 import { foldFamilies, orderByFamily, repoGroupId } from "../overview/overview.ts";
 import type { FoldInfo } from "../overview/overview.ts";
-import { placeByWorkingCopy, sessionAutoKind, sessionAutoRoot, sessionFolder, sessionSpace, withoutTerminals, withoutUnattended } from "../../lib/project.ts";
+import { placeByWorkingCopy, storedSession, sessionAutoKind, sessionAutoRoot, sessionFolder, sessionSpace, withoutTerminals, withoutUnattended } from "../../lib/project.ts";
 import { sessionInWorkingSet } from "../../lib/workingSets.ts";
 import { compareText } from "../../lib/intl.ts";
 import type { Space } from "../spaces/store.ts";
@@ -294,7 +294,7 @@ export function activeGroups(
   queues: readonly QueueHeading[] = [],
 ): ActiveGroup[] {
   // A session started through a link is placed by its working-copy id where the list is known.
-  const sessions = placeByWorkingCopy(rawSessions, repos);
+  const sessions = placeByWorkingCopy(rawSessions, repos, set);
   const byFolder = new Map(repos.map((r) => [r.name, r]));
   const bases = reposKnown ? new Set<string>() : guessedBases(sessions);
   const members = new Map<string, { id: GroupId; sessions: Session[] }>();
@@ -365,7 +365,7 @@ export function activeGroups(
     }
     out.push({
       ...id,
-      sessions: folded.sessions.map((s) => real.get(s.name) ?? s),
+      sessions: folded.sessions.map((s) => storedSession(real.get(s.name) ?? s)),
       alive: ordered.filter((s) => !!s.alive).length,
       total: ordered.length,
       waiting: ordered.filter((s) => isWaiting(s)).length,

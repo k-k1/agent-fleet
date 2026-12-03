@@ -75,7 +75,12 @@ export function copyByWorkingCopyId<R extends ListedCopy>(repos: Iterable<R>, id
 export const placedOther = (s: Pick<Session, "place">): boolean => s.place?.kind === "other";
 
 const placedRows = new WeakMap<Session, Session>();
+const storedRows = new WeakMap<Session, Session>();
 
+/** The row the Agent stored, for a row placeByWorkingCopy handed out: any other row is itself. A view
+ *  groups by the placed row and hands the stored one on, so a row, a menu or an action never sees a
+ *  place its session was not stored with (the move dialog's default model, the copy actions). */
+export const storedSession = (s: Session): Session => storedRows.get(s) ?? s;
 /** The sessions as the VIEWS place them: a row the Agent stored as "other" (it was started
  *  through a symlink, so the spelt path names no copy, #5228) whose working-copy id matches
  *  exactly one listed copy takes that copy's place; every other row, and a row whose id matches no
@@ -84,12 +89,14 @@ const placedRows = new WeakMap<Session, Session>();
  *  Views only. Only `place` is replaced, so `repo` and `dir` still say what was spelt, and the
  *  actions that go by them (stop, archive, delete a copy: sessionsActedOnInFolder) never reach a
  *  linked session: a link can be re-pointed while the session is stopped, and a queue or a delete
- *  must not follow it. Returns `sessions` itself when no row moves. */
-export function placeByWorkingCopy(sessions: Session[], repos: readonly ListedCopy[]): Session[] {
+ *  must not follow it. A row the active working set holds by name (`set.sessions`) is not moved: it
+ *  was assigned there as a row of Other, and a copy outside the set would hide it. Returns
+ *  `sessions` itself when no row moves. */
+export function placeByWorkingCopy(sessions: Session[], repos: readonly ListedCopy[], set?: { sessions: readonly string[] } | null): Session[] {
   if (!repos.length) return sessions;
   let out: Session[] | undefined;
   sessions.forEach((s, i) => {
-    if (!placedOther(s) || !s.workingCopyId) return;
+    if (!placedOther(s) || !s.workingCopyId || set?.sessions.includes(s.name)) return;
     const c = copyByWorkingCopyId(repos, s.workingCopyId);
     if (!c) return;
     const place: SessionPlace = c.worktree ? { kind: "worktree", id: c.name, parent: c.parent || "" } : { kind: "repo", id: c.name };
@@ -97,6 +104,7 @@ export function placeByWorkingCopy(sessions: Session[], repos: readonly ListedCo
     if (!row || row.place?.kind !== place.kind || row.place.id !== place.id || row.place.parent !== place.parent) {
       row = { ...s, place };
       placedRows.set(s, row);
+      storedRows.set(row, s);
     }
     (out ??= sessions.slice())[i] = row;
   });
@@ -510,8 +518,7 @@ export function railNodeSessions(n: RepoTreeNode, sessions: Session[], byName: M
 //
 // Where each worktree hangs, and the cases where that does not resolve, are
 // worktreeParentFolder's business.
-export function repoTree(repos: Repo[], rawSessions: Session[], shown?: ReadonlySet<string>): RepoTreeNode[] {
-  const sessions = placeByWorkingCopy(rawSessions, repos);
+export function repoTree(repos: Repo[], sessions: Session[], shown?: ReadonlySet<string>): RepoTreeNode[] {
   const ix = lineageIndex(sessions);
   const lineages = sessionLineages(sessions);
   const spineOf = (folder: string): string => {
@@ -650,8 +657,8 @@ function pruneForest(
 // orphanSessions returns sessions that belong to no known working copy — a folder
 // that isn't in the repo list (e.g. a shell in home, or a session whose repo was
 // removed). These land in the rail's "other sessions" catch-all (pj.other_sessions).
-export function orphanSessions(rawSessions: Session[], repos: Repo[], terminals = false, shown?: ReadonlySet<string>): Session[] {
-  const sessions = placeByWorkingCopy(rawSessions, repos);
+export function orphanSessions(rawSessions: Session[], repos: Repo[], terminals = false, shown?: ReadonlySet<string>, set?: { sessions: readonly string[] } | null): Session[] {
+  const sessions = placeByWorkingCopy(rawSessions, repos, set);
   const names = new Set(repos.map((r) => r.name));
   return withoutUnattended(sessions, shown)
     .filter((s) => {

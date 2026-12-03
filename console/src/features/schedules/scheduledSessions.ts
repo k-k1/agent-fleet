@@ -7,7 +7,7 @@ import type { Session } from "../../types/session.ts";
 import { waitsForMember } from "../autorun/runs.ts";
 import { isWaitingSession } from "../../app/activity/badges.ts";
 import { repoInSet, sessionInSet, sessionInWorkingSet, type WorkingSet } from "../../lib/workingSets.ts";
-import { sessionAutoKind, sessionFolder } from "../../lib/project.ts";
+import { copyByWorkingCopyId, placedOther, sessionAutoKind, sessionFolder } from "../../lib/project.ts";
 import type { Repo } from "../repos/store.ts";
 
 export interface ScheduledRun {
@@ -48,6 +48,12 @@ function scheduleRootName(s: Session, byName: Map<string, Session>): string {
  *  its `parent`). Without the repo list the folder name decides. */
 export function scheduledSessionInSet(set: WorkingSet, s: Session, repos: Repo[]): boolean {
   if (set.sessions.includes(s.name)) return true;
+  // A run started through a link is stored as "other"; its working-copy id places it in a listed copy
+  // here as everywhere else (placeByWorkingCopy), or this view and the Active view disagree.
+  if (placedOther(s)) {
+    const linked = copyByWorkingCopyId(repos, s.workingCopyId);
+    if (linked) return repoInSet(set, linked);
+  }
   const folder = sessionFolder(s);
   const repo = folder ? repos.find((r) => r.name === folder) : undefined;
   return repo ? repoInSet(set, repo) : sessionInSet(set, s);

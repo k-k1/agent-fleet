@@ -69,6 +69,7 @@ describe("overviewGroups", () => {
     ];
     const groups = overviewGroups(list, repos, null, false);
     expect(groups.map((g) => [g.label, g.sessions.map((x) => x.name)])).toEqual([["app", ["link"]], ["", ["stray"]]]);
+    expect(groups[0].sessions[0]).toBe(list[0]);
     // and into the working set of that copy
     expect(names(overviewGroups(list, repos, set({ repos: ["app"] }), false))).toEqual([["link"]]);
   });

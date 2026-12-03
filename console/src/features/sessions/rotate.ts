@@ -15,7 +15,7 @@
 //   folder) stopped matching the rail once worktrees nested by lineage.
 import { repoInSet, sessionInSet } from "../../lib/workingSets.ts";
 import type { WorkingSet } from "../../lib/workingSets.ts";
-import { orphanSessions, placeByWorkingCopy, railNodeSessions, repoTree, spaceGroups } from "../../lib/project.ts";
+import { orphanSessions, placeByWorkingCopy, railNodeSessions, repoTree, spaceGroups, storedSession } from "../../lib/project.ts";
 import type { Repo } from "../repos/store.ts";
 import type { Session } from "../../types/session.ts";
 
@@ -33,15 +33,16 @@ import type { Session } from "../../types/session.ts";
  *  rail both ways: a directly assigned session in an out-of-set repo, and a worktree whose
  *  folder carries no "@<base>". set=null means no scope. */
 export function railOrder(rawSessions: Session[], repos: Repo[], set: WorkingSet | null, shown?: ReadonlySet<string>): Session[] {
-  const sessions = placeByWorkingCopy(rawSessions, repos);
+  // Grouped by the placed rows (a session started through a link sits in its copy), listed as stored.
+  const sessions = placeByWorkingCopy(rawSessions, repos, set);
   const out: Session[] = [];
   const byName = new Map(sessions.map((s) => [s.name, s]));
-  repoTree(repos, sessions, shown)
+  repoTree(repos, rawSessions, shown)
     .filter((t) => !set || repoInSet(set, t.repo))
     .forEach((t) => out.push(...railNodeSessions(t, sessions, byName, true, shown)));
   for (const g of spaceGroups(sessions, true, shown)) out.push(...g.sessions.filter((s) => !set || sessionInSet(set, s)));
-  out.push(...orphanSessions(sessions, repos, true, shown).filter((s) => !set || sessionInSet(set, s)));
-  return out;
+  out.push(...orphanSessions(rawSessions, repos, true, shown, set).filter((s) => !set || sessionInSet(set, s)));
+  return out.map(storedSession);
 }
 
 const terminalKind = (s: Session) => s.kind === "shell" || s.kind === "ssm";

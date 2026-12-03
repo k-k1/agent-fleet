@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "../../types/session.ts";
-import { buildScheduledRuns, groupRunsBySchedule, waitingScheduledCount } from "./scheduledSessions.ts";
+import { buildScheduledRuns, groupRunsBySchedule, scheduledSessionInSet, waitingScheduledCount } from "./scheduledSessions.ts";
+import type { Repo } from "../repos/store.ts";
+import type { WorkingSet } from "../../lib/workingSets.ts";
 
 const sess = (name: string, extra: Partial<Session>): Session => ({ name, kind: "claude", alive: true, ...extra });
 
@@ -138,5 +140,22 @@ describe("waitingScheduledCount with a schedule shown in the Sessions view", () 
       sess("kid", { origin: "session", originSession: "cron", worktree: true, repo: "review", state: "question" }),
     ];
     expect(waitingScheduledCount(custom, set, repos, new Set(["s1"]), [])).toBe(1);
+  });
+});
+
+describe("a run started through a link (#5267)", () => {
+  const repos: Repo[] = [{ name: "app", workingCopyId: "wc_a" }, { name: "twin1", workingCopyId: "wc_t" }, { name: "twin2", workingCopyId: "wc_t" }];
+  const set = (r: string[]): WorkingSet => ({ id: "w1", name: "A", repos: r, convs: [], sessions: [], schedules: [] });
+  const linked = sess("l", { repo: "..", place: { kind: "other" }, workingCopyId: "wc_a" });
+
+  it("is in the set of the one copy that carries its working-copy id", () => {
+    expect(scheduledSessionInSet(set(["app"]), linked, repos)).toBe(true);
+    expect(scheduledSessionInSet(set(["other"]), linked, repos)).toBe(false);
+  });
+
+  it("stays out of every set when its id names no single listed copy", () => {
+    const twin = sess("t", { repo: "x", place: { kind: "other" }, workingCopyId: "wc_t" });
+    expect(scheduledSessionInSet(set(["twin1", "twin2"]), twin, repos)).toBe(false);
+    expect(scheduledSessionInSet(set(["app"]), sess("n", { repo: "x", place: { kind: "other" }, workingCopyId: "wc_none" }), repos)).toBe(false);
   });
 });
