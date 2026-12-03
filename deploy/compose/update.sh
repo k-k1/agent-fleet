@@ -80,11 +80,12 @@ elif command -v wget >/dev/null 2>&1; then HTTP=wget
 else die "neither curl nor wget is available"; fi
 
 # One syntax for reading, checking and rewriting .env: an optional indent, an optional
-# `export`, the key, optional blanks, `=`. Value of KEY in a compose env file (default .env):
+# `export`, the key, `=` (no blanks around it: backup.sh sources this file with bash, and
+# `KEY = value` is not an assignment there). Value of KEY in a compose env file (default .env):
 # the last assignment, with a quoted value unquoted and an unquoted one cut at an inline " #".
 envval() {
   local v
-  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=//p" "${2:-.env}" | tail -n 1)"
+  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" "${2:-.env}" | tail -n 1)"
   v="${v#"${v%%[![:space:]]*}"}"
   case "$v" in
     \"*\"*) v="${v#\"}"; v="${v%%\"*}" ;;
@@ -96,7 +97,7 @@ envval() {
 
 # The rewrite below is line based. A quoted value that spans lines can hold a line that looks
 # like VERSION=…; refuse such a .env now, before anything is touched, rather than edit it.
-if ! awk -v sq="'" '{ if (match($0, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*[ \t]*=/)) { v = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", v); c = substr(v, 1, 1);
+if ! awk -v sq="'" '{ if (match($0, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*=/)) { v = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", v); c = substr(v, 1, 1);
        t = substr(v, 2); if (c == "\"") gsub(/\\./, "", t)
        if ((c == "\"" || c == sq) && index(t, c) == 0) bad = 1 } } END { exit bad }' .env; then
   die ".env has a quoted value that spans lines. update.sh edits .env line by line and will not touch that file: set VERSION (and WS_IMAGE) by hand as in guide/operate/run/upgrade.md"
@@ -169,7 +170,9 @@ ver_gt() { # ver_gt <a> <b> : a is newer than b
 # A deployment started with `-f docker-compose.yml -f docker-compose.macos.yml` must be
 # recreated with the same files, or the CP comes back with Linux's network settings. Compose
 # records them on the container; reuse them unless the operator set COMPOSE_FILE themselves.
-CP_ID="$(docker compose ps -a -q cp 2>/dev/null | head -n 1 || true)"
+CP_ID="$(docker compose ps -a -q cp 2>/dev/null)" \
+  || die "cannot list the Control Plane container (docker compose ps failed): nothing was changed"
+CP_ID="${CP_ID%%$'\n'*}"
 if [ -z "${COMPOSE_FILE:-}" ] && [ -n "$CP_ID" ]; then
   cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null)" \
     || die "cannot read which compose files the Control Plane container was started with (docker inspect failed). Recreating it blind could drop an overlay: try again, or set COMPOSE_FILE=<the files, colon separated> yourself"
@@ -188,7 +191,13 @@ fi
 # it, so the CP can be running on one directory while the backup captures another one.
 ENV_DATA_DIR="$(envval DATA_DIR)"
 [ -n "$ENV_DATA_DIR" ] || die "DATA_DIR is not set in .env, and backup.sh needs it"
-norm_dir() { local d="$1"; while [ "${#d}" -gt 1 ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done; printf '%s' "$d"; }
+# The same directory under two spellings (a trailing slash, /srv/./x, a symlink) compares equal.
+norm_dir() {
+  local d="$1" r
+  if r="$(cd "$d" 2>/dev/null && pwd -P)"; then printf '%s' "$r"; return; fi
+  while [ "${#d}" -gt 1 ] && [ "${d%/}" != "$d" ]; do d="${d%/}"; done
+  printf '%s' "$d"
+}
 if [ -n "${DATA_DIR:-}" ] && [ "$(norm_dir "$DATA_DIR")" != "$(norm_dir "$ENV_DATA_DIR")" ]; then
   die "DATA_DIR in your shell ($DATA_DIR) differs from .env ($ENV_DATA_DIR). backup.sh archives .env's, compose runs the shell's: unset it (or make them equal) and run update.sh again"
 fi
@@ -200,6 +209,14 @@ if [ -n "$CP_ID" ]; then
     if [ -n "$m" ] && [ "$(norm_dir "$m")" = "$(norm_dir "$ENV_DATA_DIR")" ]; then found=1; fi
   done <<< "$mounts"
   [ "$found" = 1 ] || die "the Control Plane's data is not mounted from DATA_DIR=$ENV_DATA_DIR of .env, so backup.sh would archive a different directory from the live one. Settle which DATA_DIR is right before upgrading"
+  # The directory the CP actually writes to is its WS_DATA (compose sets it from DATA_DIR; an
+  # overlay can point it elsewhere while the DATA_DIR bind stays).
+  cpenv="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$CP_ID" 2>/dev/null)" \
+    || die "cannot read the Control Plane's environment (docker inspect failed): nothing was changed"
+  ws_data="$(printf '%s\n' "$cpenv" | sed -n 's/^WS_DATA=//p' | tail -n 1)"
+  if [ -n "$ws_data" ] && [ "$(norm_dir "$ws_data")" != "$(norm_dir "$ENV_DATA_DIR")" ]; then
+    die "the Control Plane writes its data to WS_DATA=$ws_data but .env's DATA_DIR is $ENV_DATA_DIR, so backup.sh would archive a different directory from the live one. Settle which is right before upgrading"
+  fi
 fi
 running_image() { docker compose ps cp --format '{{.Image}}' 2>/dev/null | head -n 1 || true; }
 
@@ -311,7 +328,7 @@ done
 # example_keys lists the keys a template names, commented out or not; env_keys only the keys
 # a .env actually sets (a commented line in .env is a setting you do not have).
 example_keys() { sed -n 's/^#\{0,1\} \{0,1\}\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$1" | grep -vE '^(VERSION|REGISTRY|WS_IMAGE)$' | sort -u || true; }
-env_keys() { sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/\1/p' "$1" | sort -u || true; }
+env_keys() { sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p' "$1" | sort -u || true; }
 BASE_EXAMPLE=""
 if [ "$HAVE_OLD" = 1 ] && [ -f "$OLDDIR/.env.example" ]; then BASE_EXAMPLE="$OLDDIR/.env.example"
 elif [ -f "$HERE/.env.example" ]; then BASE_EXAMPLE="$HERE/.env.example"; fi
@@ -393,6 +410,11 @@ fi
 # Control Plane's downtime to the backup and the restart.
 echo "==> pulling the control plane and proxy images ($NEW)"
 VERSION="$NEW" docker compose pull || die "docker compose pull failed: .env and the running stack are unchanged"
+if [ "$PROXY_UP" = 1 ]; then
+  # A proxy enabled by a profile is not in the pull above; fetch it now, before anything is
+  # stopped, so a registry failure cannot leave the proxy down.
+  VERSION="$NEW" docker compose pull caddy || die "docker compose pull caddy failed: .env and the running stack are unchanged"
+fi
 if [ -n "$WS_NEW" ]; then
   echo "==> pulling the workspace image ($WS_NEW)"
   docker pull "$WS_NEW" || die "docker pull $WS_NEW failed: .env and the running stack are unchanged"
@@ -403,7 +425,7 @@ fi
 # moved over .env in one rename: a failed write can neither leave .env cut short nor leave the
 # Control Plane stopped without its settings.
 set_env() { # set_env <in> <out> <KEY> <value> : replace every KEY= line; the value goes through the environment, not sed
-  AF_SET_VAL="$4" awk -v k="$3" '{ if (match($0, "^[ \t]*(export[ \t]+)?" k "[ \t]*=")) print k "=" ENVIRON["AF_SET_VAL"]; else print }' "$1" > "$2"
+  AF_SET_VAL="$4" awk -v k="$3" '{ if (match($0, "^[ \t]*(export[ \t]+)?" k "=")) print k "=" ENVIRON["AF_SET_VAL"]; else print }' "$1" > "$2"
 }
 set_env .env "$WORK/env.1" VERSION "$NEW" || die "could not prepare the new .env: nothing was changed"
 if [ -n "$WS_NEW" ]; then set_env "$WORK/env.1" "$WORK/env.2" WS_IMAGE "$WS_NEW" || die "could not prepare the new .env: nothing was changed"

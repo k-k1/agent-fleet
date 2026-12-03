@@ -63,8 +63,8 @@ AF_VERSION=0.54.0 ./update.sh  # to a named release
 - It never stops a workspace. They stay on the old image until their members restart them ([Move workspaces onto the new image](#move-workspaces-onto-the-new-image))
 - If the stack was started with `-f docker-compose.yml -f docker-compose.macos.yml`, it recreates it with the same files (unless you set `COMPOSE_FILE` yourself), and stops before changing anything when one of those files is gone. It runs on the bash 3.2 a Mac ships, `backup.sh` included
 - The proxy is quiesced and brought back with the Control Plane, also when you started it with `--profile caddy`
-- A `.env` is read the way compose reads it: an indent, `export` and blanks around `=` are accepted. A quoted value that spans lines is refused
-- It stops before changing anything when the `DATA_DIR` in your shell differs from `.env`'s, or when the Control Plane's data is not mounted from `.env`'s `DATA_DIR`: `backup.sh` would archive a different directory from the live one
+- A `.env` is read the way compose reads it: an indent and `export` are accepted, but not blanks around `=` (`backup.sh` sources the file with bash). A quoted value that spans lines is refused
+- It stops before changing anything when the `DATA_DIR` in your shell differs from `.env`'s, or when the Control Plane's data is not mounted from `.env`'s `DATA_DIR` (or its `WS_DATA` points elsewhere): `backup.sh` would archive a different directory from the live one
 - It edits `.env` line by line, so it refuses a `.env` with a quoted value that spans lines: set `VERSION` and `WS_IMAGE` by hand then
 - It only moves release installs. With `VERSION=dev` (built from source) it refuses; update the checkout and rebuild instead
 - If `docker compose up -d` fails after `.env` was rewritten, run `update.sh` again: it says the Control Plane is not on `VERSION` and tells you to run `docker compose up -d`; the backup it took is named in the failure message

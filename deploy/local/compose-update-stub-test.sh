@@ -33,13 +33,15 @@ cat > "$STUB/docker" <<'FAKE'
 echo "docker VERSION=${VERSION:-} $*" >> "$STUB_LOG"
 case "$1 $2" in
   "compose version") echo "Docker Compose version v2.0.0" ;;
-  "compose pull") [ -z "${STUB_PULL_FAIL:-}" ] || exit 1 ;;
+  "compose pull") [ -z "${STUB_PULL_FAIL:-}" ] || exit 1
+                  case " $* " in *" caddy "*) [ -z "${STUB_CADDY_PULL_FAIL:-}" ] || exit 1 ;; esac ;;
   "compose up") echo "composefile ${COMPOSE_FILE:-}" >> "$STUB_LOG"
                 [ -z "${STUB_UP_FAIL:-}" ] || exit 8
                 echo "${STUB_UP_PIN:-$VERSION}" > "$STUB_STATE/tag" ;;
   "compose stop") [ -z "${STUB_STOP_FAIL:-}" ] || exit 1 ;;
   "compose start") ;;
   "compose ps")
+    [ -z "${STUB_PSQ_FAIL:-}" ] || case " $* " in *" -q "*) exit 1 ;; esac
     t="$(cat "$STUB_STATE/tag" 2>/dev/null || true)"
     case " $* " in
       *" -q "*) if [ -n "$t" ] || { case " $* " in *" -a "*) true ;; *) false ;; esac; }; then echo cid; fi ;;
@@ -48,10 +50,15 @@ case "$1 $2" in
   "inspect -f")
     case "$3" in
       *Mounts*) [ -z "${STUB_MOUNTS_FAIL:-}" ] || exit 1; printf '%b' "${STUB_MOUNTS:-/srv/agent-fleet/data\\n/var/run/docker.sock\\n}" ;;
+      *Config.Env*) printf '%b' "${STUB_CP_ENV:-WS_DATA=/srv/agent-fleet/data\\nCP_ADDR=x\\n}" ;;
       *config_files*) [ -z "${STUB_LABEL_FAIL:-}" ] || exit 1; echo "${STUB_CONFIG_FILES:-}" ;;
       *project*) echo afproj ;;
     esac ;;
-  "ps -q") [ -z "${STUB_PS_FAIL:-}" ] || exit 1; [ "${STUB_CADDY_RUNNING:-1}" != 1 ] || echo cid2 ;;
+  "ps -q") [ -z "${STUB_PS_FAIL:-}" ] || exit 1
+           # a proxy is only found through BOTH label filters, and only in the CP's project
+           case " $* " in *" label=com.docker.compose.project=${STUB_CADDY_PROJECT:-afproj} "*) ;; *) exit 0 ;; esac
+           case " $* " in *" label=com.docker.compose.service=caddy "*) ;; *) exit 0 ;; esac
+           [ "${STUB_CADDY_RUNNING:-1}" != 1 ] || echo cid2 ;;
   "pull "*) [ -z "${STUB_WS_PULL_FAIL:-}" ] || exit 1 ;;
   "ps --filter") printf '%b' "${STUB_WORKSPACES:-}" ;;
   *) echo "UNKNOWN docker call: $*" >> "$STUB_LOG"; exit 99 ;;
@@ -140,7 +147,7 @@ env_has "VERSION=0.54.0" || fail "happy: VERSION"
 env_has "WS_IMAGE=ghcr.io/k-k1/agent-fleet/workspace:0.54.0" || fail "happy: WS_IMAGE"
 env_has "AF_MASTER_KEY=secret" || fail "happy: other .env lines changed"
 order="$(grep -oE '^backup.sh|compose pull|VERSION= pull|compose stop|compose up|^healthz' "$LOG" | tr '\n' ' ')"
-case "$order" in "compose pull VERSION= pull compose stop backup.sh compose up compose up healthz ") ;; *) fail "happy: order is '$order'" ;; esac
+case "$order" in "compose pull compose pull VERSION= pull compose stop backup.sh compose up compose up healthz ") ;; *) fail "happy: order is '$order'" ;; esac
 grep -qF "docker VERSION=0.54.0 compose pull" "$LOG" || fail "happy: compose pull did not run on the new version"
 grep -qF "docker VERSION= pull ghcr.io/k-k1/agent-fleet/workspace:0.54.0" "$LOG" || fail "happy: workspace image not pulled"
 ! called 'docker VERSION=[^ ]* (stop|rm|kill|restart|down)( |$)' || fail "happy: a container was stopped"
@@ -364,7 +371,7 @@ DATA_DIR=/srv/live AF_VERSION=0.54.0 run
 STUB_MOUNTS='/srv/live\n/var/run/docker.sock\n' AF_VERSION=0.54.0 run
 [ "$RC" = 1 ] && grep -q "not mounted from DATA_DIR" "$WORK/out.txt" || fail "mounts: rc=$RC"
 ! called 'compose (pull|stop|up)|^backup.sh' || fail "DATA_DIR mismatch: touched something"
-STUB_MOUNTS='/srv/configured\n' AF_VERSION=0.54.0 run
+STUB_MOUNTS='/srv/configured\n' STUB_CP_ENV='WS_DATA=/srv/configured\n' AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] || fail "DATA_DIR matching: rc=$RC"
 
 echo "== case 31: an overlay that cannot be restored stops before anything =="
@@ -425,10 +432,10 @@ STUB_MOUNTS='/srv/live\n' AF_VERSION=0.54.0 run
 [ "$RC" = 1 ] && grep -q "not mounted from DATA_DIR=/srv/configured" "$WORK/out.txt" || fail "export DATA_DIR: rc=$RC"
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 echo "DATA_DIR=/srv/configured/" >> "$DEP/.env"
-STUB_MOUNTS='/srv/configured\n' AF_VERSION=0.54.0 run
+STUB_MOUNTS='/srv/configured\n' STUB_CP_ENV='WS_DATA=/srv/configured\n' AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] || fail "trailing slash: rc=$RC"
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
-sed -i 's/^VERSION=.*/  export VERSION = 0.53.0/' "$DEP/.env"
+sed -i 's/^VERSION=.*/  export VERSION=0.53.0/' "$DEP/.env"
 AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] && env_has "VERSION=0.54.0" || fail "indented export VERSION: rc=$RC"
 
@@ -442,5 +449,40 @@ sed -i '/^DATA_DIR=/d' "$DEP/.env"
 AF_VERSION=0.54.0 run
 [ "$RC" = 1 ] && grep -q "DATA_DIR is not set" "$WORK/out.txt" || fail "DATA_DIR unset: rc=$RC"
 ! called 'compose (pull|stop|up)|^backup.sh' || fail "unreadable inspect: touched something"
+
+echo "== case 39: syntax backup.sh cannot source is refused up front (blanks around =) =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+sed -i 's/^VERSION=.*/export VERSION = 0.53.0/' "$DEP/.env"
+AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "not a release version" "$WORK/out.txt" || fail "blanks around =: rc=$RC"
+! called 'compose (pull|stop|up)|^backup.sh' || fail "blanks around =: touched something"
+
+echo "== case 40: a failing container listing stops; a WS_DATA elsewhere stops; /srv/./x equals /srv/x =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_PSQ_FAIL=1 AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] || fail "ps -q failing: rc=$RC"
+STUB_CP_ENV='WS_DATA=/srv/live\n' AF_VERSION=0.54.0 run
+[ "$RC" = 1 ] && grep -q "WS_DATA=/srv/live" "$WORK/out.txt" || fail "WS_DATA elsewhere: rc=$RC"
+! called 'compose (pull|stop|up)|^backup.sh' || fail "ps/WS_DATA: touched something"
+mkdir -p "$WORK/srvx/configured"
+sed -i "s#^DATA_DIR=.*#DATA_DIR=$WORK/srvx/./configured#" "$DEP/.env"
+STUB_MOUNTS="$WORK/srvx/configured\\n" STUB_CP_ENV="WS_DATA=$WORK/srvx/configured\\n" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] || fail "dot path: rc=$RC"
+
+echo "== case 41: a running proxy is pulled before the stop; another project's proxy is not ours =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_CADDY_PULL_FAIL=1 AF_VERSION=0.54.0 run
+[ "$RC" != 0 ] || fail "caddy pull failure: rc=0"
+! called 'compose stop|^backup.sh|compose up' || fail "caddy pull failure: stopped first"
+unchanged_env 0.53.0
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+STUB_CADDY_PROJECT=other AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && called 'compose stop cp$' && ! called 'up -d caddy' || fail "other project's caddy: rc=$RC"
+
+echo "== case 42: a new .env.example key set with export/indent in .env is not news =="
+new_deploy 0.53.0; make_release 0.54.0 "" "AF_NEW_KNOB=1" >/dev/null
+echo "  export AF_NEW_KNOB=2" >> "$DEP/.env"
+AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] || fail "export key: rc=$RC"
 
 echo "OK"
