@@ -247,6 +247,7 @@ var adminWriteRouteAudits = map[string]adminWriteRouteAudit{
 	"PUT /api/admin/mcp-servers/{id}":                             {marker: `mcp.upsert`},
 	"DELETE /api/admin/mcp-servers/{id}":                          {marker: `mcp.delete`},
 	"PUT /api/admin/dev-idp":                                      {marker: `dev_idp.set`},
+	"PUT /api/admin/release-notice":                               {marker: `release_notice.set`},
 	"PUT /api/admin/brand":                                        {marker: `brand.set`},
 	"DELETE /api/admin/brand":                                     {marker: `brand.reset`},
 	"PUT /api/admin/tts":                                          {marker: `tts.engine`},

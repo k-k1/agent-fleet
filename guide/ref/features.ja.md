@@ -184,6 +184,7 @@ source_of_truth: "「在るか・誰が使えるか」はこの表、「どう�
 | 入口・TLS・サインイン方法 | 配備管理者 | シェル | [サインイン](../operate/signin/overview.ja.md) |
 | 監査ログと egress 統制 | 配備管理者 | 管理 | [外向きの通信を制御する](../operate/secure/egress.ja.md) |
 | MCP OAuth が信頼するクライアントのホスト | 配備管理者（super_admin）| 管理 → MCP ログイン許可ホスト | [MCP のサインインを運用する](../operate/secure/mcp.ja.md#信頼するクライアントのホストを決める) |
+| 新しいリリースが出たことのお知らせ（Compose・ECS・Kubernetes） | 配備管理者（super_admin）| 管理 → 配備全体 → 新リリースの通知 | [新しいリリースに気づく](../operate/run/upgrade.ja.md#新しいリリースに気づく) |
 | プレビュー URL 用の開発用 OIDC IdP | 配備管理者（super_admin）| 管理 → 開発用ログイン | [開発用サインインを使う](../operate/secure/dev-signin.ja.md#開発用-oidc-idp-をオンオフする) |
 | AWS KMS による保存時のキーと、ホームごとの専用キー | 配備管理者 | スタックのパラメータ、それからシェル | [保存時のキーを AWS KMS にする](../operate/keys/kms.ja.md)・[ホームごとにキーを分ける](../operate/keys/home-keys.ja.md) |
 | この配備の色とラベル（見た目）| 配備管理者（super_admin）| 管理 → 見た目 | [複数の配備を見分ける](../operate/run/deployment-label.ja.md) |

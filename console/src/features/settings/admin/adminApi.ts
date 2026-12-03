@@ -10,6 +10,7 @@ import type { Reply } from "../api.ts";
 import type { Tenant } from "../parts/adminShared.ts";
 import type { BrandStatus } from "./adminBrand.tsx";
 import type { DevIdpStatus } from "./adminDevIdp.tsx";
+import type { ReleaseNoticeStatus } from "./adminReleaseNotice.tsx";
 import type { ComfyLanStatus } from "./adminEngineLan.tsx";
 import type { IssuedEngineToken } from "./adminEngineIssueToken.tsx";
 import type { CivitaiRedStatus, CivitaiTokenStatus, HfTokenStatus } from "./adminEngineTokens.tsx";
@@ -68,6 +69,10 @@ export const putTtsDict = (dict: string): Promise<Reply<TtsStatus> | null> =>
 export const getDevIdp = (): Promise<Reply<DevIdpStatus> | null> => rawApi("api/admin/dev-idp");
 export const putDevIdp = (enabled: boolean): Promise<Reply<DevIdpStatus> | null> =>
   rawApiJSON("api/admin/dev-idp", "PUT", { enabled });
+
+export const getReleaseNotice = (): Promise<Reply<ReleaseNoticeStatus> | null> => rawApi("api/admin/release-notice");
+export const putReleaseNotice = (enabled: boolean): Promise<Reply<ReleaseNoticeStatus> | null> =>
+  rawApiJSON("api/admin/release-notice", "PUT", { enabled });
 
 const MCP_TRUSTED = "api/admin/mcp-oauth/trusted-hosts";
 export const getMcpTrusted = (): Promise<Reply<TrustedView> | null> => rawApi(MCP_TRUSTED);

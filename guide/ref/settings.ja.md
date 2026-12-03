@@ -170,6 +170,7 @@ source_of_truth: "個人/テナント設定は Console、配備の変数は `dep
 | 読み上げ | 音声エンジンのモードと、共通の読み仮名辞書 | [読み上げエンジンを動かす](../operate/engines/read-aloud.ja.md) |
 | 見た目 | この配備の色とラベル。ほかの配備と見分けるため | [複数の配備を見分ける](../operate/run/deployment-label.ja.md) |
 | 開発用ログイン | プレビュー用サブドメイン上のアプリ向けの、開発用 OIDC IdP のスイッチ | [開発用サインインを使う](../operate/secure/dev-signin.ja.md#開発用-oidc-idp-をオンオフする) |
+| 新リリースの通知 | 新しいリリースが出たことを知らせるお知らせのスイッチ（配備管理者だけ。オフにすると問い合わせない） | [新しいリリースに気づく](../operate/run/upgrade.ja.md#新しいリリースに気づく) |
 | モデルの利用 | だれが決めているか（運用者の設定は読むだけ）、全テナント共通の制限、テナントの一覧（各テナントのページでそのテナントへの制限と提供モデルの許可を変える）、提供モデルの接続元 | [メンバーが使えるモデルを決める](../admin/access/model-access.ja.md#配備の管理者へ) |
 | 推論エンジン | 自前エンジンのモード・GPU クラス・モデルカタログ・状態と稼働実績 | [自前の GPU で推論エンジンを動かす](../operate/engines/gpu.ja.md) |
 | API トークン | モデル取り込み用の Hugging Face と Civitai のトークン、Civitai Red のスイッチ | [推論エンジンにモデルを取り込む](../operate/engines/models.ja.md#トークンを登録する) |
