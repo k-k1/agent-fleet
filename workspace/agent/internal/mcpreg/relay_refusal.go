@@ -416,7 +416,7 @@ func refusalOf(serverID string, resp *http.Response, key, gen, resource string, 
 	// the call was made with (both check it when they write).
 	noteInsufficientScope(serverID, resp.Header.Values("Www-Authenticate"), gen, resource)
 	noteRefusal(serverID, r, key, gen, resource)
-	return &relayProblem{http.StatusBadGateway, r.text()}
+	return &relayProblem{status: http.StatusBadGateway, msg: r.text()}
 }
 
 // A disabled Google service also arrives as an HTTP 200 JSON-RPC answer (measured 2026-11-29: a

@@ -117,7 +117,12 @@ const (
 	CodeOAuthScopesUser = "mcp_oauth_scopes_tenant_only"
 	CodeElicitUnknown   = "mcp_elicitation_unknown"
 	CodeElicitOAuth     = "mcp_elicitation_oauth_only"
+	CodeCallLimit       = "mcp_call_limit_invalid"
+	CodeCallLimitUser   = "mcp_call_limit_tenant_only"
 )
+
+// maxDailyCallLimit bounds a daily call limit to a number a day of calls can reach.
+const maxDailyCallLimit = 1_000_000_000
 
 // AuthOAuth marks a definition whose server is signed in to with OAuth.
 const AuthOAuth = "oauth"
@@ -219,6 +224,14 @@ func Validate(d ServerDef) error {
 		}
 		if d.Origin != OriginTenant {
 			return invalid(CodeOAuthScopesUser, "only a tenant-distributed definition carries its own scopes")
+		}
+	}
+	if d.DailyCallLimit != 0 {
+		if d.DailyCallLimit < 0 || d.DailyCallLimit > maxDailyCallLimit || d.Auth != AuthOAuth {
+			return invalid(CodeCallLimit, "a daily call limit belongs to an OAuth server and is a whole number from 1 to %d", maxDailyCallLimit)
+		}
+		if d.Origin != OriginTenant {
+			return invalid(CodeCallLimitUser, "only a tenant-distributed definition carries a daily call limit")
 		}
 	}
 	switch d.Elicitation {
