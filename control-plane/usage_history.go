@@ -608,14 +608,15 @@ func (u *usageSampler) pruneMCPCalls(ctx context.Context, now time.Time) {
 	}
 }
 
-// adminMCPCalls (GET /api/admin/tenants/{slug}/mcp-calls?from=&to=) — the tenant definitions'
-// MCP tool-call totals by member, day and definition, for that tenant's administrator (a super
-// admin for any tenant). Counts only, never money (ADR 0048 decision 2).
-func (a adminAPI) adminMCPCalls(w http.ResponseWriter, r *http.Request) {
-	_, t, ok := a.tenantAdminFor(w, r, r.PathValue("slug"))
-	if !ok {
-		return
-	}
+// myMCPCalls (GET /api/usage/me/mcp-calls?from=&to=) — the caller's own tenant-definition MCP
+// call totals, the same shape as the tenant view with the caller as its only member. Servers
+// name only the definitions the caller has counts for.
+func (a adminAPI) myMCPCalls(w http.ResponseWriter, r *http.Request, _ store.Identity, mv store.MembershipView) {
+	a.mcpCallsFor(w, r, mv.TenantID, mv.TenantSlug, mv.MembershipID)
+}
+
+// mcpCallsFor answers the MCP call totals of the tenant, or of one membership of it.
+func (a adminAPI) mcpCallsFor(w http.ResponseWriter, r *http.Request, tenantID, tenantSlug, membershipID string) {
 	from, to, aerr := usageRange(r)
 	if aerr != nil {
 		writeAPIErr(w, aerr)
@@ -625,15 +626,30 @@ func (a adminAPI) adminMCPCalls(w http.ResponseWriter, r *http.Request) {
 		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "from must not be after to"})
 		return
 	}
-	defs, err := a.mgr.store.ListMCPServers(r.Context(), t.ID)
+	defs, err := a.mgr.store.ListMCPServers(r.Context(), tenantID)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	days, counts, err := a.mgr.store.ListMCPCalls(r.Context(), t.ID, from, to)
+	days, counts, err := a.mgr.store.ListMCPCalls(r.Context(), tenantID, membershipID, from, to)
 	if err != nil {
 		writeAPIErr(w, internalErr(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, mcpcalls.Build(t.Slug, from, to, defs, days, counts))
+	resp := mcpcalls.Build(tenantSlug, from, to, defs, days, counts)
+	if membershipID != "" {
+		resp.OnlyCounted()
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// adminMCPCalls (GET /api/admin/tenants/{slug}/mcp-calls?from=&to=) — the tenant definitions'
+// MCP tool-call totals by member, day and definition, for that tenant's administrator (a super
+// admin for any tenant). Counts only, never money (ADR 0048 decision 2).
+func (a adminAPI) adminMCPCalls(w http.ResponseWriter, r *http.Request) {
+	_, t, ok := a.tenantAdminFor(w, r, r.PathValue("slug"))
+	if !ok {
+		return
+	}
+	a.mcpCallsFor(w, r, t.ID, t.Slug, "")
 }

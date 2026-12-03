@@ -23,6 +23,9 @@ func (f *foldStore) MCPCallCursor(context.Context, string) (string, string, erro
 func (f *foldStore) ListMCPServers(context.Context, string) ([]store.MCPServerRow, error) {
 	return []store.MCPServerRow{{ID: "a"}, {ID: "b"}}, nil
 }
+func (f *foldStore) ListMCPCalls(context.Context, string, string, string, string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
+	return nil, nil, nil
+}
 func (f *foldStore) FoldMCPCalls(_ context.Context, _, _ string, days []store.MCPCallDay, counts []store.MCPCallCount, _, _, _, _ string) error {
 	f.days, f.counts = days, counts
 	return nil
@@ -50,5 +53,53 @@ func TestPullHandsTheStoreEachKeyOnce(t *testing.T) {
 	want := []store.MCPCallCount{{Day: today, ServerID: "a", Sent: 4, Assumed: 1, Limited: 2, Partial: true}, {Day: today, ServerID: "b", Sent: 1}}
 	if len(f.counts) != 2 || f.counts[0] != want[0] || f.counts[1] != want[1] {
 		t.Fatalf("counts %+v", f.counts)
+	}
+}
+
+// The stored totals go back only where the report came in below them, on the dates the report
+// covers: a covered date or definition it left out counts as zero, and a stored date before the
+// covered range is not the Agent's to judge unless it reported that date.
+func TestCollectedAboveOnlyWhatTheReportCameInBelow(t *testing.T) {
+	var rep Report
+	if err := json.Unmarshal([]byte(`{"run":"r2","open":"2027-01-20","cursor":"2027-01-20","days":[
+		{"date":"2027-01-02","closed":true,"defs":[{"id":"a","sent":1}]},
+		{"date":"2027-01-18","closed":true,"defs":[{"id":"a","sent":5},{"id":"b","sent":9}]},
+		{"date":"2027-01-20","defs":[]}]}`), &rep); err != nil {
+		t.Fatal(err)
+	}
+	stored := []store.MCPCallCount{
+		{Day: "2027-01-02", ServerID: "a", Sent: 3},  // owed date it reported: compared
+		{Day: "2027-01-05", ServerID: "a", Sent: 4},  // before the range, not reported: skipped
+		{Day: "2027-01-17", ServerID: "a", Sent: 2},  // covered, left out: zero
+		{Day: "2027-01-18", ServerID: "a", Sent: 5},  // equal: nothing
+		{Day: "2027-01-18", ServerID: "b", Sent: 10}, // above
+		{Day: "2027-01-18", ServerID: "c", Sent: 0},  // zero is never above
+		{Day: "2027-01-21", ServerID: "a", Sent: 6},  // past the open date: skipped
+	}
+	got := collectedAbove(rep, "2027-01-10", stored)
+	want := Collected{Run: "r2", Days: []CollectedDay{
+		{Date: "2027-01-02", Defs: []CollectedDef{{ID: "a", Sent: 3}}},
+		{Date: "2027-01-17", Defs: []CollectedDef{{ID: "a", Sent: 2}}},
+		{Date: "2027-01-18", Defs: []CollectedDef{{ID: "b", Sent: 10}}},
+	}}
+	gj, _ := json.Marshal(got)
+	wj, _ := json.Marshal(want)
+	if string(gj) != string(wj) {
+		t.Fatalf("got  %s\nwant %s", gj, wj)
+	}
+}
+
+func TestIsGoogle(t *testing.T) {
+	for u, want := range map[string]bool{
+		"https://gmailmcp.googleapis.com/mcp/v1":  true,
+		"https://GoogleAPIs.com/x":                true,
+		"https://evil-googleapis.com/mcp":         false,
+		"https://googleapis.com.evil.example/mcp": false,
+		"https://mcp.example/googleapis.com":      false,
+		"::not a url":                             false,
+	} {
+		if got := IsGoogle(u); got != want {
+			t.Errorf("IsGoogle(%q) = %v", u, got)
+		}
 	}
 }

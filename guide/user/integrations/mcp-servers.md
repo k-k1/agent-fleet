@@ -188,6 +188,15 @@ Turn on "**Watch source**" under **Advanced → Used by**. It is independent of 
 MCP definitions committed in a repository (`.mcp.json` and the like) are not handled on this tab. "**Project settings…**" in the
 repository's right-click menu shows how each agent picks them up, with warnings.
 
+## See your MCP call counts
+
+Open **Settings** → **Workspace** → "**MCP call counts**" to see how many tool calls your workspace sent to the servers your tenant distributes, by day and server. Your tenant administrator sees the same numbers for every member.
+
+- **Sent** includes **assumed** calls: a call sent without a confirmed answer counts as sent.
+- **Not collected** means the Control Plane never received that day (for example, your workspace was stopped), not zero calls. A **Partial** day may count fewer calls than you made.
+- Servers you registered yourself are not counted here.
+- It shows counts, never money. For Google's servers it links Google's cost estimator and project billing usage; Google bills successful requests, and one tool call can be several requests, so the numbers do not match a bill. What each column means is in [Read the MCP call counts](../../admin/mcp-distribute.md#read-the-mcp-call-counts).
+
 ## When it goes wrong
 
 ### A registered server does not show up in a session

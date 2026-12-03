@@ -43,6 +43,7 @@ import { MemberView } from "./tenantMemberDetail.tsx";
 import { AllSessionsView, AuditView, UsageView } from "./tenantOps.tsx";
 import { CloudCostAdminView } from "../../cost/CloudCostView.tsx";
 import { McpAdminView } from "../mcp/mcpAdmin.tsx";
+import { TenantMcpCallsView } from "../../usage/McpCallsView.tsx";
 import { EngineCatalogLauncher } from "../admin/adminEngineCatalogLauncher.tsx";
 
 export interface ScopeGroup {
@@ -69,6 +70,9 @@ export function tenantScopeGroups(opts: { cost: boolean; engines?: boolean }): S
     // Cloud cost only exists on a deployment with AWS billing: the item is not created at all
     // rather than being created and then hidden from the rail (docs/log/67 §67.8).
     ...(opts.cost ? ([["cost", "tenant.tab_cost"]] as [string, string][]) : []),
+    // The distributed MCP servers' tool-call counts by member (ADR 0149 decision 5): beside running
+    // time and cost, as counts, never money.
+    ["mcp-calls", "tenant.tab_mcp_calls"],
     ["audit", "tenant.tab_audit"],
     ["mcp", "tenant.tab_mcp"],
     // Branch naming rules (ADR 0103 decision 10): like the MCP distribution above, a list the
@@ -649,6 +653,7 @@ export function TenantScopeBody({
   if (section === "cost") return <CloudCostAdminView key={slug} tenants={one} isSuper={false} />;
   if (section === "audit") return <AuditView key={slug} tenants={one} isSuper={false} />;
   if (section === "mcp") return <McpAdminView key={slug} tenants={one} />;
+  if (section === "mcp-calls") return <TenantMcpCallsView key={slug} slug={slug} />;
   if (section === "branch-rules") return <TenantBranchRulesView key={slug} slug={slug} />;
   if (section === "member-defaults") return <TenantMemberDefaultsPanel key={slug} slug={slug} />;
   if (section === "external-memory") return <TenantExternalMemoryView key={slug} slug={slug} />;

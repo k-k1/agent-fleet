@@ -53,13 +53,13 @@ func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
 				}
 			}
 			fold(false, true, 5, 1, 0, false, "", "", "2027-01-10", "r1")
-			first, _, _ := st.ListMCPCalls(ctx, tn.ID, "2027-01-01", "2027-01-31")
+			first, _, _ := st.ListMCPCalls(ctx, tn.ID, "", "2027-01-01", "2027-01-31")
 			fold(true, false, 3, 2, 4, true, "2027-01-10", "r1", "2027-01-11", "r2")
 			// A slower pull that read the cursor before the one above: its totals merge, its
 			// cursor does not replace the newer one.
 			fold(false, false, 4, 0, 0, false, "2027-01-10", "r1", "2027-01-10", "r1")
 			fold(false, false, 0, 0, 0, false, "", "", "2027-01-09", "r0")
-			days, counts, err := st.ListMCPCalls(ctx, tn.ID, "2027-01-01", "2027-01-31")
+			days, counts, err := st.ListMCPCalls(ctx, tn.ID, "", "2027-01-01", "2027-01-31")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -75,20 +75,40 @@ func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
 			if days[0].CollectedAt < first[0].CollectedAt {
 				t.Fatalf("the collection time went back: %s then %s", first[0].CollectedAt, days[0].CollectedAt)
 			}
-			if days, _, _ := st.ListMCPCalls(ctx, tn.ID, "2027-01-11", "2027-01-31"); len(days) != 0 {
+			if days, _, _ := st.ListMCPCalls(ctx, tn.ID, "", "2027-01-11", "2027-01-31"); len(days) != 0 {
 				t.Fatalf("the range bounds the read: %+v", days)
+			}
+			// A membership filter reads that member alone; "" reads the whole tenant.
+			id2, _ := st.UpsertIdentity(ctx, "v@acme.example", "v-acme-example", "")
+			mem2, err := st.EnsureMembership(ctx, id2.ID, tn.ID, "member")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.FoldMCPCalls(ctx, mem2.ID, tn.ID, []MCPCallDay{{Day: "2027-01-10"}},
+				[]MCPCallCount{{Day: "2027-01-10", ServerID: "gmail", Sent: 9}}, "", "", "2027-01-10", "x"); err != nil {
+				t.Fatal(err)
+			}
+			if days, counts, _ := st.ListMCPCalls(ctx, tn.ID, mem.ID, "2027-01-01", "2027-01-31"); len(days) != 1 || days[0].MembershipID != mem.ID ||
+				len(counts) != 1 || counts[0].Sent != 5 {
+				t.Fatalf("one member: %+v %+v", days, counts)
+			}
+			if days, _, _ := st.ListMCPCalls(ctx, tn.ID, "", "2027-01-01", "2027-01-31"); len(days) != 2 {
+				t.Fatalf("the whole tenant: %+v", days)
+			}
+			if err := st.DeleteMembership(ctx, mem2.ID); err != nil {
+				t.Fatal(err)
 			}
 			if err := st.PruneMCPCalls(ctx, "2027-01-11"); err != nil {
 				t.Fatal(err)
 			}
-			if days, counts, _ := st.ListMCPCalls(ctx, tn.ID, "2027-01-01", "2027-01-31"); len(days)+len(counts) != 0 {
+			if days, counts, _ := st.ListMCPCalls(ctx, tn.ID, "", "2027-01-01", "2027-01-31"); len(days)+len(counts) != 0 {
 				t.Fatalf("pruned rows remain: %+v %+v", days, counts)
 			}
 			fold(false, false, 1, 0, 0, false, "2027-01-11", "r2", "2027-01-10", "r3")
 			if err := st.DeleteMembership(ctx, mem.ID); err != nil {
 				t.Fatal(err)
 			}
-			if days, counts, _ := st.ListMCPCalls(ctx, tn.ID, "2027-01-01", "2027-01-31"); len(days)+len(counts) != 0 {
+			if days, counts, _ := st.ListMCPCalls(ctx, tn.ID, "", "2027-01-01", "2027-01-31"); len(days)+len(counts) != 0 {
 				t.Fatalf("a deleted membership's rows remain: %+v %+v", days, counts)
 			}
 			if since, _, _ := st.MCPCallCursor(ctx, mem.ID); since != "" {
@@ -145,7 +165,7 @@ func TestMCPCallFoldOfAFullWindow(t *testing.T) {
 				}
 			}
 			t.Logf("two folds of %d counts: %v", len(counts), time.Since(begin))
-			_, got, err := st.ListMCPCalls(ctx, tn.ID, "2027-01-01", "2027-12-31")
+			_, got, err := st.ListMCPCalls(ctx, tn.ID, "", "2027-01-01", "2027-12-31")
 			if err != nil || len(got) != len(counts) {
 				t.Fatalf("read %d counts: %v", len(got), err)
 			}

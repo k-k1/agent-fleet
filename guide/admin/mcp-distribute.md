@@ -147,6 +147,22 @@ Once it is off:
 Allowing it again does not restore the revoked connections. Members reconnect from their apps.
 To revoke one connection only, the member revokes it under "Connected apps" in **⚙ Settings → Outside access → "MCP tokens & apps"**.
 
+## Read the MCP call counts
+
+Open **Operations** → "**MCP call counts**" in Tenant settings to see how many tool calls each member's workspace sent to the servers you distribute, by day and server. The Control Plane collects them from each member's workspace about every five minutes, and once before and after a stop and start. It keeps them for 400 days.
+
+| On screen | What it means |
+|---|---|
+| **Sent** | Tool calls the workspace sent, including **assumed** ones: calls it sent without a confirmed answer count as sent |
+| **Refused by limit** | Calls a daily limit refused (none until a limit can be set) |
+| **Closure** | **Open**: the day can still change. **Closed**: the day is over and nothing is pending |
+| **Coverage** | **Partial**: the count may be lower than what was sent, for example after the workspace stopped without a clean end |
+| **Not collected** | The Control Plane never received that day. It is not zero calls |
+
+- It shows counts, never money. For Google's servers the panel links Google's cost estimator and project billing usage instead. Agent Fleet counts the tool calls it sent, and Google bills successful requests, and one tool call can be several requests, so the two never match exactly.
+- A member with nothing collected in the period is not listed. Servers members registered themselves are never counted here.
+- Each member sees their own counts under **Settings** → **Workspace** → "**MCP call counts**" ([See your MCP call counts](../user/integrations/mcp-servers.md#see-your-mcp-call-counts)).
+
 ## When it goes wrong
 
 ### The destination host is not allowed
