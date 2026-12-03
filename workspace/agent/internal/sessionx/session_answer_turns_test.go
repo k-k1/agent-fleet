@@ -15,6 +15,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/transcript"
 )
 
@@ -458,5 +459,34 @@ func TestSlimPartsHeadIsTheOldestTextsFirstLine(t *testing.T) {
 	got := slimParts(parts)
 	if len(got) != 2 || got[0].Kind != "tool_use" || got[1].Kind != "text" || got[1].Text != "Partial: x" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// GET /status carries the latest turn start the session list carries, and none before a turn: the
+// Control Plane's answer read checks it again after reading a transcript again from the tail.
+func TestStatusCarriesTheLatestTurnStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	m := session.Meta{Name: "status-turn-start", Dir: t.TempDir(), Kind: session.KindMuse, Driver: session.DriverManaged}
+	session.WriteMeta(m)
+	read := func() map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/sessions/"+m.Name+"/status", nil)
+		req.SetPathValue("name", m.Name)
+		rec := httptest.NewRecorder()
+		HandleSessionStatus(rec, req)
+		var r map[string]any
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &r) != nil {
+			t.Fatalf("status %d body %.200s", rec.Code, rec.Body.String())
+		}
+		return r
+	}
+	if r := read(); r["lastTurnStartAt"] != nil {
+		t.Fatalf("a session with no turn has a start: %v", r["lastTurnStartAt"])
+	}
+	sid := session.UUID(m.Dir, m.Name)
+	status.Persist(sid, "working")
+	want := status.LastTurnStart(sid)
+	if r := read(); want == "" || r["lastTurnStartAt"] != want {
+		t.Fatalf("lastTurnStartAt = %v, want %q", r["lastTurnStartAt"], want)
 	}
 }

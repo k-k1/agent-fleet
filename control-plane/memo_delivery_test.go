@@ -216,6 +216,11 @@ type fakeQueueAgent struct {
 	// 404); answerRoutes is the route of each read in answerCalls.
 	slim         bool
 	answerRoutes []string
+	// turnStart is the lastTurnStartAt GET /sessions/{name}/status sends ("" sends none), and
+	// statusDown makes that route answer 503; statusCalls counts its reads.
+	turnStart   string
+	statusDown  bool
+	statusCalls int
 }
 
 // setAnswer makes the Agent answer the transcript reads of session with reply (nil: no route).
@@ -632,9 +637,34 @@ func (a *fakeQueueAgent) serve(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(createOutcomeHeader, "created")
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, a.bodies[key])
+	case r.Method == "GET" && strings.HasPrefix(path, "/sessions/") && strings.HasSuffix(path, "/status"):
+		a.statusCalls++
+		if a.statusDown {
+			agentErr(w, http.StatusServiceUnavailable, "down")
+			return
+		}
+		body := map[string]any{"name": strings.TrimSuffix(strings.TrimPrefix(path, "/sessions/"), "/status"), "status": "idle"}
+		if a.turnStart != "" {
+			body["lastTurnStartAt"] = a.turnStart
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+// setTurnStart sets what GET /sessions/{name}/status answers: the latest turn start, or 503.
+func (a *fakeQueueAgent) setTurnStart(start string, down bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.turnStart, a.statusDown = start, down
+}
+
+func (a *fakeQueueAgent) statusCallsSoFar() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.statusCalls
 }
 
 // serveRetire answers POST /sessions/{name}/retire the way the Agent does: the session and every

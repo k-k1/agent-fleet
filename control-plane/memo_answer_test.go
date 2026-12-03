@@ -459,6 +459,9 @@ func TestMemoAnswerRereadsWhenTheBoundaryFormatChanges(t *testing.T) {
 				if len(calls) != c.reads {
 					t.Fatalf("reads %v, want %d", calls, c.reads)
 				}
+				if c.reads == 2 && agent.statusCallsSoFar() != 0 {
+					t.Fatal("a read with no read again asked for the status")
+				}
 				for i, q := range calls {
 					want := "tail=1"
 					if i%2 == 1 {
@@ -539,6 +542,54 @@ func TestMemoAnswerReadAgainBounds(t *testing.T) {
 			if !moved && (len(calls) != 4 || d.AnswerHead != "Done: the run") {
 				t.Fatalf("reads %v, kept %q %q: want the run's answer from the read again", calls, d.AnswerHead, d.AnswerClass)
 			}
+		})
+	}
+	// A tail that looks the same (agy's turns carry no time or id) is not proof that no turn ran:
+	// read 3, the read again's tail, ends on "P" as the first tail did, and the answer before it
+	// is the run's or a person's later turn's alike. The read keeps it only once the session's
+	// latest turn start, read again, is not after the close.
+	cases := []struct {
+		name      string
+		start     func(now time.Time) string
+		down      bool
+		head, cls string
+	}{
+		{"no turn after the close", func(now time.Time) string { return now.Add(-24 * time.Hour).UTC().Format(time.RFC3339Nano) }, false, "Done: before P", store.AnswerDone},
+		{"no start sent", func(time.Time) string { return "" }, false, "Done: before P", store.AnswerDone},
+		{"a turn after the close", func(now time.Time) string { return now.Add(time.Hour).UTC().Format(time.RFC3339Nano) }, false, "", store.AnswerUnknown},
+		{"the status read fails", func(time.Time) string { return "" }, true, "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
+				now := time.Now()
+				agent, _, da, _ := e.noPRChain(now.Add(-time.Minute))
+				agent.setSlim(true)
+				agent.setTurnStart(c.start(now), c.down)
+				text := func(role, text string) map[string]any {
+					return map[string]any{"role": role, "parts": []map[string]any{{"kind": "text", "text": text}}}
+				}
+				agent.setAnswer("q-a", func() (int, any) {
+					n := len(agent.answerCalls)
+					reply := map[string]any{"name": "q-a", "status": "idle", "alive": true, "stepIndexed": n > 1, "firstLine": 0, "hasMore": false}
+					switch n {
+					case 1:
+						reply["firstLine"], reply["hasMore"], reply["messages"] = 300, true, []map[string]any{text("user", "P")}
+					case 2:
+						reply["messages"] = []map[string]any{text("assistant", "Done: the second page")}
+					default:
+						reply["messages"] = []map[string]any{text("assistant", "Done: before P"), text("user", "P")}
+					}
+					return http.StatusOK, reply
+				})
+				e.settleNow(now)
+				if calls := agent.answerCallsSoFar(); len(calls) != 3 || agent.statusCallsSoFar() != 1 {
+					t.Fatalf("reads %v, status read %d times: want three reads and one status read", calls, agent.statusCallsSoFar())
+				}
+				if d := e.delivery(da.ID); d.AnswerHead != c.head || d.AnswerClass != c.cls {
+					t.Fatalf("kept %q %q, want %q %q", d.AnswerHead, d.AnswerClass, c.head, c.cls)
+				}
+			})
 		})
 	}
 	eachDeliveryDialect(t, func(t *testing.T, e *deliveryEnv) {
