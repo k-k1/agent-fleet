@@ -8,7 +8,7 @@ source_of_truth: "deploy/compose/.env.example for what each variable means (a co
 English | [日本語](install.ja.md)
 
 Stand up your first deployment with Docker Compose, up to the point where the first administrator signs in and can welcome members.
-The commands to type are in [Deploy with Docker Compose](compose/install.md). This page says what each step decides and what to watch for.
+The commands to type are in [Deploy with Docker Compose](compose/install.md), and what to prepare beforehand is in [Prepare a Docker Compose deployment](compose/prepare.md). This page says what each step decides and what to watch for.
 
 ## How it works
 

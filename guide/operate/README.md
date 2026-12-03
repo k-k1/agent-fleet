@@ -121,6 +121,7 @@ What people running Agent Fleet on their own infrastructure want to do, one task
 
 | Page | What you can do |
 |---|---|
+| [Prepare a Docker Compose deployment](compose/prepare.md) | Check what to ask others for, what cannot change later and what to decide, before you build (one Linux host or one EC2 instance) |
 | [Deploy with Docker Compose](compose/install.md) | Write `.env`, start from source or from the published release images, and sign in as the first administrator |
 | [Run on an Apple Silicon Mac](compose/macos.md) | Run it for one person on a Mac's Docker engine or in a Linux VM |
 | [When workspaces cannot reach the CP](compose/workspace-listener.md) | Give workspaces a way to the CP that does not leave the host, through the workspace listener |

@@ -9,6 +9,7 @@ source_of_truth: "`deploy/aws/ec2-single/cfn.yaml` と `deploy/compose/release.s
 
 CloudFormation で EC2 インスタンスを 1 台構築し、その上で Docker Compose の配備を動かします。
 要るのは AWS CLI だけで、Terraform は使いません。片付けもコマンド 1 つです。
+前もって準備し、決めておくことは [Docker Compose での配備を準備する](compose/prepare.ja.md#ec2-1-台で立てるとき) にあります。
 
 ## 全体像
 

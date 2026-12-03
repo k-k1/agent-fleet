@@ -8,7 +8,7 @@ source_of_truth: "各変数の意味は deploy/compose/.env.example（食い違�
 [English](install.md) | 日本語
 
 Docker Compose で最初の配備を構築し、最初の管理者がサインインしてメンバーを迎えられるところまで進めます。
-打つコマンドは [Docker Compose で構築する](compose/install.ja.md) にあります。このページには、各手順で何を決め、何に気をつけるかを書きます。
+打つコマンドは [Docker Compose で構築する](compose/install.ja.md) に、前もって準備することは [Docker Compose での配備を準備する](compose/prepare.ja.md) にあります。このページには、各手順で何を決め、何に気をつけるかを書きます。
 
 ## 全体像
 

@@ -9,6 +9,7 @@ English | [日本語](aws-ec2-single.ja.md)
 
 Stand up one EC2 instance with CloudFormation and run the Docker Compose deployment on it.
 Only the AWS CLI is required (no Terraform), and one command tears it all down.
+What to prepare and decide beforehand is in [Prepare a Docker Compose deployment](compose/prepare.md#on-a-single-ec2-instance).
 
 ## How it works
 
@@ -180,6 +181,7 @@ Granting the deploying user `ssm:PutParameter` and `ssm:DeleteParameter` on `/ec
 
 ## Related
 
+- [Prepare a Docker Compose deployment](compose/prepare.md)
 - [Deploy with Docker Compose](compose/install.md)
 - [Install Agent Fleet](install.md)
 - [Back up and restore](run/backup-restore.md), [Upgrade](run/upgrade.md)
