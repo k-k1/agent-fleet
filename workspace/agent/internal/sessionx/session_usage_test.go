@@ -158,26 +158,26 @@ func TestAggregateUsageOverCapTranscript(t *testing.T) {
 	}
 }
 
-// TestClaudeGaugeWindow pins that only a claude session's estimated window follows Claude Code's
+// TestKindGaugeWindow pins that only a claude session's estimated window follows Claude Code's
 // auto-compact point; another kind running the same model, and a recorded window, are untouched.
-func TestClaudeGaugeWindow(t *testing.T) {
+func TestKindGaugeWindow(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "")
 	mk := func(source string, window int) *sessionUsage {
 		return &sessionUsage{Context: &usagex.ContextUsage{Tokens: 200_000, Read: 200_000, Window: window, WindowSource: source, Model: "claude-opus-5-5", Pct: 20}}
 	}
 	u := mk("estimated", 1_000_000)
-	claudeGaugeWindow(session.Meta{Kind: session.KindClaude}, u)
+	kindGaugeWindow(session.Meta{Kind: session.KindClaude}, u)
 	if u.Context.Window != 400_000 || u.Context.Pct != 50 {
 		t.Fatalf("claude: window %d pct %v, want 400000 / 50", u.Context.Window, u.Context.Pct)
 	}
 	u = mk("estimated", 1_000_000)
-	claudeGaugeWindow(session.Meta{Kind: session.KindOpencode}, u)
+	kindGaugeWindow(session.Meta{Kind: session.KindOpencode}, u)
 	if u.Context.Window != 1_000_000 {
 		t.Fatalf("opencode: window %d, want the untouched 1000000", u.Context.Window)
 	}
 	u = mk("recorded", 1_000_000)
-	claudeGaugeWindow(session.Meta{Kind: session.KindClaude}, u)
+	kindGaugeWindow(session.Meta{Kind: session.KindClaude}, u)
 	if u.Context.Window != 1_000_000 {
 		t.Fatalf("recorded: window %d, want the untouched 1000000", u.Context.Window)
 	}

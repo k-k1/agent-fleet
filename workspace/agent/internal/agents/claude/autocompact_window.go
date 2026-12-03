@@ -114,6 +114,9 @@ func GaugeWindow(model string, used int) (window int, ok bool) {
 	return usagex.CompactAwareWindow(native, autoCompactAt(), used), true
 }
 
+// GaugeWindow implements agents.GaugeWindower.
+func (agentImpl) GaugeWindow(model string, used int) (int, bool) { return GaugeWindow(model, used) }
+
 // withGaugeWindow returns a copy of c carrying the estimated window, so the Console stops guessing
 // 1M for a session that compacts at 400K. c itself may be the cached parse and is never written.
 func withGaugeWindow(c *session.ContextUsage) *session.ContextUsage {

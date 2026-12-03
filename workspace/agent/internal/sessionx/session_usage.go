@@ -111,20 +111,24 @@ func completeUsage(m session.Meta, u sessionUsage) sessionUsage {
 	addSubagentUsage(&u, m)
 	u.Name, u.Display, u.Kind = m.Name, session.Display(m), string(m.Kind)
 	overlayLiveUsage(m, &u)
-	claudeGaugeWindow(m, &u)
+	kindGaugeWindow(m, &u)
 	return u
 }
 
-// claudeGaugeWindow puts a claude session's estimated window on the auto-compact point its
-// settings give (claude.GaugeWindow), the same one its card shows. Only for the claude kind:
-// another kind running a Claude model compacts by its own rules. u.Context is a copy
-// (cloneUsage), so the cached fold is untouched.
-func claudeGaugeWindow(m session.Meta, u *sessionUsage) {
+// kindGaugeWindow puts an estimated window on the point the kind's CLI compacts at
+// (agents.GaugeWindower), the same one its card shows. Only kinds that declare it: another kind
+// running the same model compacts by its own rules. u.Context is a copy (cloneUsage), so the
+// cached fold is untouched.
+func kindGaugeWindow(m session.Meta, u *sessionUsage) {
 	c := u.Context
-	if m.Kind != session.KindClaude || c == nil || c.WindowSource != "estimated" {
+	if c == nil || c.WindowSource != "estimated" {
 		return
 	}
-	w, ok := claude.GaugeWindow(c.Model, c.Tokens)
+	g, ok := AgentOf(m.Kind).(agents.GaugeWindower)
+	if !ok {
+		return
+	}
+	w, ok := g.GaugeWindow(c.Model, c.Tokens)
 	if !ok {
 		return
 	}

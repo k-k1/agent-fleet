@@ -96,6 +96,13 @@ type LiveContextReader interface {
 	LiveContext(name string) (LiveContext, bool)
 }
 
+// GaugeWindower: the kind's CLI compacts before the model's native window, so an estimated
+// context window is shown against the point it compacts at. ok is false when the kind's settings
+// change nothing for that model. Default: the model-name guess stands.
+type GaugeWindower interface {
+	GaugeWindow(model string, used int) (window int, ok bool)
+}
+
 // AttentionHooker: the kind's attention events (answer-ready, question, permission) already
 // reach the outbox through structured hooks, so a terminal OSC notification from it reports
 // the same moment a second time and is dropped. Default: the OSC notification is the only
