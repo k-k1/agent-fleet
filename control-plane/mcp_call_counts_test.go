@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -216,7 +217,9 @@ func TestMCPCallsCollectedOnTheSweep(t *testing.T) {
 	st, mgr, ws, ag, _ := mcpCallsFixture(t)
 	today := time.Now().UTC().Format(usageDayFmt)
 	ag.set(meterReport("r", today, today, meterDay(today, false, false, meterDef{"id": "gmail", "sent": 4})))
-	newUsageSampler(mgr, 5*time.Minute).sample(context.Background())
+	u := newUsageSampler(mgr, 5*time.Minute)
+	u.sample(context.Background())
+	u.mcpWG.Wait()
 	if _, counts := storedMCPCalls(t, st, ws.TenantID); counts[today+"/gmail"].Sent != 4 {
 		t.Fatalf("counts %+v", counts)
 	}
@@ -238,11 +241,11 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 	quiet := time.Now().UTC().Format(usageDayFmt)
 	if err := st.FoldMCPCalls(ctx, wmem.ID, tn.ID,
 		[]store.MCPCallDay{{Day: day, Closed: true}, {Day: quiet, Partial: true}},
-		[]store.MCPCallCount{{Day: day, ServerID: "gmail", Sent: 7, Assumed: 2}}, quiet, "r"); err != nil {
+		[]store.MCPCallCount{{Day: day, ServerID: "gmail", Sent: 7, Assumed: 2}}, "", "", quiet, "r"); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.FoldMCPCalls(ctx, om.ID, other.ID, []store.MCPCallDay{{Day: day}},
-		[]store.MCPCallCount{{Day: day, ServerID: "x", Sent: 1}}, day, "r"); err != nil {
+		[]store.MCPCallCount{{Day: day, ServerID: "x", Sent: 1}}, "", "", day, "r"); err != nil {
 		t.Fatal(err)
 	}
 	api := newAdminAPI(mgr)
@@ -281,5 +284,145 @@ func TestAdminMCPCallsScopeAndShape(t *testing.T) {
 	}
 	if code, body := get("sales", "boss@acme.co.jp", "?from="+quiet+"&to="+quiet); code != 200 || len(body.Members) != 1 || len(body.Members[0].Days) != 1 {
 		t.Fatalf("the range bounds the days: %d %+v", code, body)
+	}
+}
+
+// The pull after a Start retries while the new Agent is not up, and stores the report once it is.
+func TestMCPCallsPulledAfterStartOnceTheAgentAnswers(t *testing.T) {
+	old := mcpCallsAfterStartEvery
+	mcpCallsAfterStartEvery = 20 * time.Millisecond
+	t.Cleanup(func() { mcpCallsAfterStartEvery = old })
+	st, mgr, ws, ag, rt := mcpCallsFixture(t)
+	today := time.Now().UTC().Format(usageDayFmt)
+	ag.mu.Lock()
+	ag.status = http.StatusServiceUnavailable
+	ag.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		mgr.pullMCPCallsAfterStart(ws, rt)
+		close(done)
+	}()
+	for deadline := time.Now().Add(5 * time.Second); len(ag.seen()) < 2; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the pull after Start did not retry")
+		}
+	}
+	ag.mu.Lock()
+	ag.status = 0
+	ag.report = meterReport("new-run", today, today, meterDay(today, false, false, meterDef{"id": "gmail", "sent": 3}))
+	ag.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pull after Start did not end once the Agent answered")
+	}
+	if _, counts := storedMCPCalls(t, st, ws.TenantID); counts[today+"/gmail"].Sent != 3 {
+		t.Fatalf("counts %+v", counts)
+	}
+	if _, run, _ := st.MCPCallCursor(context.Background(), ws.MembershipID); run != "new-run" {
+		t.Fatalf("run %q", run)
+	}
+}
+
+// The largest report the CP accepts (92 days of 500 definitions) is read whole, not cut short.
+func TestMCPCallsAcceptsTheLargestLegitimateReport(t *testing.T) {
+	st, mgr, ws, ag, rt := mcpCallsFixture(t)
+	open := time.Now().UTC()
+	days := []map[string]any{}
+	for i := 91; i >= 0; i-- {
+		defs := []meterDef{}
+		for j := 0; j < 500; j++ {
+			id := fmt.Sprintf("%032d", j)
+			if j == 0 {
+				id = "gmail"
+			}
+			defs = append(defs, meterDef{"id": id, "sent": 9999999999, "assumed": 9999999999, "limited": 9999999999, "partial": false})
+		}
+		days = append(days, meterDay(open.AddDate(0, 0, -i).Format(usageDayFmt), i > 0, false, defs...))
+	}
+	rep := meterReport("r", open.Format(usageDayFmt), open.Format(usageDayFmt), days...)
+	b, _ := json.Marshal(rep)
+	if len(b) < 4<<20 {
+		t.Fatalf("the report is only %d bytes: not the size this test is about", len(b))
+	}
+	ag.set(rep)
+	if err := mgr.pullMCPCalls(context.Background(), ws, rt); err != nil {
+		t.Fatalf("a %d-byte report: %v", len(b), err)
+	}
+	if d, _ := storedMCPCalls(t, st, ws.TenantID); len(d) != 92 {
+		t.Fatalf("days stored: %d", len(d))
+	}
+}
+
+// ctxStopRT records the context its Stop was handed.
+type ctxStopRT struct {
+	stubRuntime
+	stopErr *error
+}
+
+func (r ctxStopRT) Stop(ctx context.Context) error { *r.stopErr = ctx.Err(); return nil }
+
+// The pulls before a Stop leave the Stop a live context, however slow the Agent, and none is
+// made when the caller's deadline is too close.
+func TestMCPCallsPullBeforeStopLeavesTheStopItsTime(t *testing.T) {
+	_, mgr, ws, ag, rt := mcpCallsFixture(t)
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-block:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(slow.Close)
+	var stopErr error
+	srt := ctxStopRT{stubRuntime: stubRuntime{endpoint: slow.URL, token: "tok"}, stopErr: &stopErr}
+	ctx, cancel := context.WithTimeout(context.Background(), usageStopMinRemaining+500*time.Millisecond)
+	defer cancel()
+	if err := mgr.stopRecorded(ctx, ws, srt, true); err != nil {
+		t.Fatal(err)
+	}
+	if stopErr != nil {
+		t.Fatalf("the Stop got a finished context: %v", stopErr)
+	}
+
+	short, cancel2 := context.WithTimeout(context.Background(), usageStopMinRemaining/2)
+	defer cancel2()
+	if err := mgr.stopRecorded(short, ws, rt, true); err != nil {
+		t.Fatal(err)
+	}
+	if q := ag.seen(); len(q) != 0 {
+		t.Fatalf("a Stop with too little time left still called the Agent: %q", q)
+	}
+}
+
+// A collector that runs out of time on a slow Agent leaves the next one to start after it, so
+// the workspaces behind a wedged one are still collected.
+func TestMCPCallsSweepDoesNotStarveTheTail(t *testing.T) {
+	st, mgr, ws, ag, rt := mcpCallsFixture(t)
+	today := time.Now().UTC().Format(usageDayFmt)
+	ag.set(meterReport("r", today, today, meterDay(today, false, false, meterDef{"id": "gmail", "sent": 6})))
+	block := make(chan struct{})
+	t.Cleanup(func() { close(block) })
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-block:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(slow.Close)
+	wedged := ws
+	wedged.ID = "W-wedged"
+	jobs := []mcpCallJob{{ws: wedged, rt: stubRuntime{endpoint: slow.URL}}, {ws: ws, rt: rt}}
+	u := newUsageSampler(mgr, 200*time.Millisecond)
+	u.pullMCPCallJobs(context.Background(), jobs)
+	u.mcpWG.Wait()
+	if q := ag.seen(); len(q) != 0 {
+		t.Fatalf("the budget was spent on the wedged Agent, yet the next was asked: %q", q)
+	}
+	u.pullMCPCallJobs(context.Background(), jobs)
+	u.mcpWG.Wait()
+	if _, counts := storedMCPCalls(t, st, ws.TenantID); counts[today+"/gmail"].Sent != 6 {
+		t.Fatalf("the workspace behind the wedged one was not collected: %+v", counts)
 	}
 }

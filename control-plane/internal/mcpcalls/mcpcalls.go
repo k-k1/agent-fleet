@@ -34,12 +34,15 @@ import (
 )
 
 const (
-	// maxBytes bounds the body read from an Agent, which the member controls.
-	maxBytes = 1 << 20
 	// maxDays / maxDefs bound what one report may carry: the Agent keeps 90 days, and a tenant
 	// distributes a handful of definitions.
 	maxDays = 200
 	maxDefs = 500
+	// maxBytes bounds the body read from an Agent, which the member controls. It is above the
+	// largest report the two bounds above allow (measured: 92 days of 500 definitions with
+	// 32-character ids and 10-digit counts is about 5.4 MB), so a legitimate full window is never
+	// cut short and refused on every pull.
+	maxBytes = 12 << 20
 	// RetentionDays is how long the CP keeps what it collected, whatever the Agent keeps.
 	RetentionDays = 400
 	// futureSlack is how far ahead of the CP's UTC date a reported date may be: metering zones
@@ -154,7 +157,7 @@ func (a Agent) Fetch(ctx context.Context, since, run string) (Report, error) {
 // Store is what a pull reads and writes.
 type Store interface {
 	MCPCallCursor(ctx context.Context, membershipID string) (since, run string, err error)
-	FoldMCPCalls(ctx context.Context, membershipID, tenantID string, days []store.MCPCallDay, counts []store.MCPCallCount, since, run string) error
+	FoldMCPCalls(ctx context.Context, membershipID, tenantID string, days []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error
 	ListMCPServers(ctx context.Context, tenantID string) ([]store.MCPServerRow, error)
 }
 
@@ -194,7 +197,7 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 			counts = append(counts, store.MCPCallCount{Day: d.Date, ServerID: c.ID, Sent: c.Sent, Assumed: c.Assumed, Limited: c.Limited, Partial: c.Partial})
 		}
 	}
-	return st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, rep.Cursor, rep.Run)
+	return st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, rep.Cursor, rep.Run)
 }
 
 // PruneBefore is the first day kept on a prune at now.

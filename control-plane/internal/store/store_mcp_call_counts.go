@@ -36,11 +36,14 @@ type MCPCallStore interface {
 	// MCPCallCursor is where the next pull of the membership's Agent starts: since and the Agent
 	// run that gave it ("" "" = never pulled).
 	MCPCallCursor(ctx context.Context, membershipID string) (since, run string, err error)
-	// FoldMCPCalls merges one pull into the stored totals and sets the cursor, in one
-	// transaction. Counts keep the higher of the stored and the received value, and closed and
-	// partial stay true once set, so a repeated or out-of-order pull changes nothing.
-	FoldMCPCalls(ctx context.Context, membershipID, tenantID string, days []MCPCallDay, counts []MCPCallCount, since, run string) error
-	// ListMCPCalls reads the tenant's days and counts from fromDay to toDay, both inclusive.
+	// FoldMCPCalls merges one pull into the stored totals and moves the cursor from (fromSince,
+	// fromRun), what the pull started from, to (since, run), in one transaction. Counts and the
+	// collection time keep the higher of the stored and the received value, and closed and
+	// partial stay true once set, so a repeated or out-of-order pull changes nothing. A cursor
+	// another pull moved meanwhile is left where it is; the totals are merged all the same.
+	FoldMCPCalls(ctx context.Context, membershipID, tenantID string, days []MCPCallDay, counts []MCPCallCount, fromSince, fromRun, since, run string) error
+	// ListMCPCalls reads the tenant's days and counts from fromDay to toDay, both inclusive, in
+	// one statement, so a day and its counts come from the same moment.
 	ListMCPCalls(ctx context.Context, tenantID, fromDay, toDay string) ([]MCPCallDayLabelled, []MCPCallCount, error)
 	// PruneMCPCalls drops the days and counts before beforeDay.
 	PruneMCPCalls(ctx context.Context, beforeDay string) error
@@ -61,7 +64,7 @@ func higher(table, col string) string {
 	return col + ` = CASE WHEN excluded.` + col + ` > ` + table + `.` + col + ` THEN excluded.` + col + ` ELSE ` + table + `.` + col + ` END`
 }
 
-func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, days []MCPCallDay, counts []MCPCallCount, since, run string) error {
+func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, days []MCPCallDay, counts []MCPCallCount, fromSince, fromRun, since, run string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -71,8 +74,8 @@ func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, d
 	for _, d := range days {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO mcp_call_day(membership_id, tenant_id, day, closed, partial, collected_at) VALUES(?,?,?,?,?,?)
-			 ON CONFLICT(membership_id, day) DO UPDATE SET `+higher("mcp_call_day", "closed")+`, `+higher("mcp_call_day", "partial")+`,
-			 collected_at = excluded.collected_at`,
+			 ON CONFLICT(membership_id, day) DO UPDATE SET `+higher("mcp_call_day", "closed")+`, `+higher("mcp_call_day", "partial")+`, `+
+				higher("mcp_call_day", "collected_at"),
 			membershipID, tenantID, d.Day, b2i(d.Closed), b2i(d.Partial), now); err != nil {
 			return err
 		}
@@ -86,10 +89,18 @@ func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, d
 			return err
 		}
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO mcp_call_cursor(membership_id, since, agent_run) VALUES(?,?,?)
-		 ON CONFLICT(membership_id) DO UPDATE SET since = excluded.since, agent_run = excluded.agent_run`,
-		membershipID, since, run); err != nil {
+	// The cursor only moves from where this pull read it: a slower pull that read it earlier
+	// cannot put it back.
+	if fromSince == "" && fromRun == "" {
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO mcp_call_cursor(membership_id, since, agent_run) VALUES(?,?,?) ON CONFLICT(membership_id) DO NOTHING`,
+			membershipID, since, run)
+	} else {
+		_, err = tx.ExecContext(ctx,
+			`UPDATE mcp_call_cursor SET since=?, agent_run=? WHERE membership_id=? AND since=? AND agent_run=?`,
+			since, run, membershipID, fromSince, fromRun)
+	}
+	if err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -97,55 +108,54 @@ func (s *SQL) FoldMCPCalls(ctx context.Context, membershipID, tenantID string, d
 
 func (s *SQL) ListMCPCalls(ctx context.Context, tenantID, fromDay, toDay string) ([]MCPCallDayLabelled, []MCPCallCount, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT d.membership_id, d.tenant_id, d.day, d.closed, d.partial, d.collected_at, COALESCE(i.user_key,''), COALESCE(i.email,'')
+		`SELECT d.membership_id, d.tenant_id, d.day, d.closed, d.partial, d.collected_at, COALESCE(i.user_key,''), COALESCE(i.email,''),
+		        c.server_id, c.sent, c.assumed, c.limited, c.partial
 		 FROM mcp_call_day d
+		 LEFT JOIN mcp_call_count c ON c.membership_id = d.membership_id AND c.day = d.day
 		 LEFT JOIN membership m ON m.id = d.membership_id
 		 LEFT JOIN identity i ON i.id = m.identity_id
 		 WHERE d.tenant_id=? AND d.day BETWEEN ? AND ?
-		 ORDER BY i.user_key, d.membership_id, d.day`, tenantID, fromDay, toDay)
-	if err != nil {
-		return nil, nil, err
-	}
-	var days []MCPCallDayLabelled
-	for rows.Next() {
-		var d MCPCallDayLabelled
-		var closed, partial int
-		if err := rows.Scan(&d.MembershipID, &d.TenantID, &d.Day, &closed, &partial, &d.CollectedAt, &d.UserKey, &d.Email); err != nil {
-			rows.Close()
-			return nil, nil, err
-		}
-		d.Closed, d.Partial = closed != 0, partial != 0
-		days = append(days, d)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	rows, err = s.db.QueryContext(ctx,
-		`SELECT membership_id, tenant_id, day, server_id, sent, assumed, limited, partial
-		 FROM mcp_call_count WHERE tenant_id=? AND day BETWEEN ? AND ?
-		 ORDER BY membership_id, day, server_id`, tenantID, fromDay, toDay)
+		 ORDER BY i.user_key, d.membership_id, d.day, c.server_id`, tenantID, fromDay, toDay)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
+	var days []MCPCallDayLabelled
 	var counts []MCPCallCount
 	for rows.Next() {
-		var c MCPCallCount
-		var partial int
-		if err := rows.Scan(&c.MembershipID, &c.TenantID, &c.Day, &c.ServerID, &c.Sent, &c.Assumed, &c.Limited, &partial); err != nil {
+		var d MCPCallDayLabelled
+		var closed, partial int
+		var server sql.NullString
+		var sent, assumed, limited, cpartial sql.NullInt64
+		if err := rows.Scan(&d.MembershipID, &d.TenantID, &d.Day, &closed, &partial, &d.CollectedAt, &d.UserKey, &d.Email,
+			&server, &sent, &assumed, &limited, &cpartial); err != nil {
 			return nil, nil, err
 		}
-		c.Partial = partial != 0
-		counts = append(counts, c)
+		d.Closed, d.Partial = closed != 0, partial != 0
+		if n := len(days); n == 0 || days[n-1].MembershipID != d.MembershipID || days[n-1].Day != d.Day {
+			days = append(days, d)
+		}
+		if server.Valid {
+			counts = append(counts, MCPCallCount{MembershipID: d.MembershipID, TenantID: d.TenantID, Day: d.Day, ServerID: server.String,
+				Sent: sent.Int64, Assumed: assumed.Int64, Limited: limited.Int64, Partial: cpartial.Int64 != 0})
+		}
 	}
 	return days, counts, rows.Err()
 }
 
+// PruneMCPCalls deletes the days before their counts, in one transaction: a read never finds a
+// day whose counts are gone, which would read as a day without calls.
 func (s *SQL) PruneMCPCalls(ctx context.Context, beforeDay string) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM mcp_call_count WHERE day < ?`, beforeDay); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM mcp_call_day WHERE day < ?`, beforeDay)
-	return err
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_call_day WHERE day < ?`, beforeDay); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM mcp_call_count WHERE day < ?`, beforeDay); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

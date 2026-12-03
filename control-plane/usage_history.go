@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcalls"
@@ -163,19 +164,12 @@ func (m *manager) stopAtLastSighting(ctx context.Context, ws store.Workspace, rt
 }
 
 func (m *manager) stopRecordedAt(ctx context.Context, ws store.Workspace, rt runtime.Runtime, pull, atLastSeen bool) error {
+	_, history := usageHistoryRuntime(rt)
 	if pull {
-		// On every runtime, unlike the history below.
-		m.pullMCPCallsBeforeStop(ctx, ws, rt)
+		m.pullBeforeStop(ctx, ws, rt, history)
 	}
-	if _, ok := usageHistoryRuntime(rt); !ok {
+	if !history {
 		return rt.Stop(ctx)
-	}
-	if pull {
-		pctx, cancel := context.WithTimeout(ctx, usageStopPullTimeout)
-		if err := m.pullUsageHistory(pctx, ws.MembershipID, rt); err != nil {
-			log.Printf("usage history: pull before stop (ws=%s): %v", ws.ID, err)
-		}
-		cancel()
 	}
 	if !atLastSeen {
 		atLastSeen = noTaskUp(ctx, rt)
@@ -189,6 +183,36 @@ func (m *manager) stopRecordedAt(ctx context.Context, ws store.Workspace, rt run
 		m.closeLaunch(ctx, ws.MembershipID, at)
 	}
 	return err
+}
+
+// pullBeforeStop makes the pulls before a Stop the CP issues: the MCP call totals on every
+// runtime, and the usage history where the runtime keeps one. They run at once, in one budget:
+// usageStopPullTimeout, or half of what is left of the caller's deadline, and none at all below
+// usageStopMinRemaining, so the Stop after them always keeps a live context and at least half
+// its time.
+func (m *manager) pullBeforeStop(ctx context.Context, ws store.Workspace, rt runtime.Runtime, history bool) {
+	budget := usageStopPullTimeout
+	if dl, ok := ctx.Deadline(); ok {
+		left := time.Until(dl)
+		if left < usageStopMinRemaining {
+			return
+		}
+		budget = min(budget, left/2)
+	}
+	pctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	var wg sync.WaitGroup
+	if history {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := m.pullUsageHistory(pctx, ws.MembershipID, rt); err != nil {
+				log.Printf("usage history: pull before stop (ws=%s): %v", ws.ID, err)
+			}
+		}()
+	}
+	logMCPCallsPull("before stop", ws, m.pullMCPCalls(pctx, ws, rt))
+	wg.Wait()
 }
 
 // usageStopProbeTimeout bounds the reads noTaskUp makes before a Stop. They are accounting: when
@@ -506,8 +530,8 @@ func (a adminAPI) memberUsageHistory(w http.ResponseWriter, r *http.Request) {
 
 // --- MCP call totals (ADR 0149 decision 4): the manager's half of internal/mcpcalls ---
 
-// mcpCallsStopPullTimeout bounds the pull before a Stop. A variable so a test can shrink it.
-var mcpCallsStopPullTimeout = 3 * time.Second
+// mcpCallsAfterStartEvery is mcpcalls.AfterStartEvery; a variable so a test can shrink it.
+var mcpCallsAfterStartEvery = mcpcalls.AfterStartEvery
 
 func (m *manager) pullMCPCalls(ctx context.Context, ws store.Workspace, rt runtime.Runtime) error {
 	a := mcpcalls.Agent{Client: agentStatsClient, Endpoint: rt.Endpoint(), Token: rt.Token()}
@@ -521,20 +545,12 @@ func logMCPCallsPull(when string, ws store.Workspace, err error) {
 	}
 }
 
-// pullMCPCallsBeforeStop is the bounded pull a Stop the CP issues makes first, on every runtime:
-// a Stop never waits longer than mcpCallsStopPullTimeout for it.
-func (m *manager) pullMCPCallsBeforeStop(ctx context.Context, ws store.Workspace, rt runtime.Runtime) {
-	pctx, cancel := context.WithTimeout(ctx, mcpCallsStopPullTimeout)
-	defer cancel()
-	logMCPCallsPull("before stop", ws, m.pullMCPCalls(pctx, ws, rt))
-}
-
 // pullMCPCallsAfterStart is the pull after a Start: the new Agent is not up yet, so it retries on
 // a slow beat until it answers or the budget ends (the sampler picks up anything missed).
 func (m *manager) pullMCPCallsAfterStart(ws store.Workspace, rt runtime.Runtime) {
 	ctx, cancel := context.WithTimeout(context.Background(), mcpcalls.AfterStartBudget)
 	defer cancel()
-	t := time.NewTicker(mcpcalls.AfterStartEvery)
+	t := time.NewTicker(mcpCallsAfterStartEvery)
 	defer t.Stop()
 	for {
 		select {
@@ -555,22 +571,34 @@ type mcpCallJob struct {
 	rt runtime.Runtime
 }
 
-// pullMCPCallJobs collects from each job within a quarter of the sampling interval. A job the
-// budget leaves out is collected by the next sweep from the same cursor.
+// pullMCPCallJobs hands the sweep's running workspaces to one collector of their own, so the
+// MCP pulls never delay the accounting, the history pulls or the disk readings behind them. A
+// sweep that finds the last collector still working skips its turn. The collector has half the
+// sampling interval, each Agent at most usageSessionTimeout, and starts where the last one stopped,
+// so a slow head of the list cannot starve the tail for good.
 func (u *usageSampler) pullMCPCallJobs(ctx context.Context, jobs []mcpCallJob) {
-	if len(jobs) == 0 {
+	if len(jobs) == 0 || !u.mcpBusy.CompareAndSwap(false, true) {
 		return
 	}
-	bctx, cancel := context.WithTimeout(ctx, u.interval/4)
-	defer cancel()
-	for _, j := range jobs {
-		if bctx.Err() != nil {
-			return
+	u.mcpWG.Add(1)
+	go func() {
+		defer u.mcpWG.Done()
+		defer u.mcpBusy.Store(false)
+		bctx, cancel := context.WithTimeout(ctx, u.interval/2)
+		defer cancel()
+		start := u.mcpNext % len(jobs)
+		for i := 0; i < len(jobs); i++ {
+			if bctx.Err() != nil {
+				return
+			}
+			j := jobs[(start+i)%len(jobs)]
+			// The next collector starts after this one, whether or not it answers in time.
+			u.mcpNext = start + i + 1
+			pctx, pcancel := context.WithTimeout(bctx, usageSessionTimeout)
+			logMCPCallsPull("on the sweep", j.ws, u.mgr.pullMCPCalls(pctx, j.ws, j.rt))
+			pcancel()
 		}
-		pctx, pcancel := context.WithTimeout(bctx, usageSessionTimeout)
-		logMCPCallsPull("on the sweep", j.ws, u.mgr.pullMCPCalls(pctx, j.ws, j.rt))
-		pcancel()
-	}
+	}()
 }
 
 // pruneMCPCalls drops what is past the CP's retention.

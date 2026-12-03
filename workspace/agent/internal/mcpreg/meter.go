@@ -234,6 +234,9 @@ type meterStore struct {
 	tickDone chan struct{}
 	// failedLogged keeps a failing disk from logging every call.
 	failedLogged map[string]bool
+	// floor is the cursor last handed to the CP (meter_report.go): records from it on are not
+	// pruned, so a date whose final state the CP still owes is kept until it is collected.
+	floor string
 }
 
 var (
@@ -703,7 +706,7 @@ func (m *meterStore) pruneLocked() {
 	}
 	for _, e := range ents {
 		name := e.Name()
-		if len(name) < 10 || !validDate(name[:10]) || name[:10] >= cut || m.days[name[:10]] != nil {
+		if len(name) < 10 || !validDate(name[:10]) || name[:10] >= cut || m.days[name[:10]] != nil || (m.floor != "" && name[:10] >= m.floor) {
 			continue
 		}
 		if rest := name[10:]; rest == ".json" || strings.HasPrefix(rest, ".json.bad-") {

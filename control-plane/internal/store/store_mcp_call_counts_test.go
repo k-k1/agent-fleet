@@ -41,17 +41,22 @@ func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			fold := func(closed, partial bool, sent, assumed, limited int64, cpartial bool, since, run string) {
+			fold := func(closed, partial bool, sent, assumed, limited int64, cpartial bool, fromSince, fromRun, since, run string) {
 				t.Helper()
 				if err := st.FoldMCPCalls(ctx, mem.ID, tn.ID,
 					[]MCPCallDay{{Day: "2027-01-10", Closed: closed, Partial: partial}},
 					[]MCPCallCount{{Day: "2027-01-10", ServerID: "gmail", Sent: sent, Assumed: assumed, Limited: limited, Partial: cpartial}},
-					since, run); err != nil {
+					fromSince, fromRun, since, run); err != nil {
 					t.Fatal(err)
 				}
 			}
-			fold(false, true, 5, 1, 0, false, "2027-01-10", "r1")
-			fold(true, false, 3, 2, 4, true, "2027-01-11", "r2")
+			fold(false, true, 5, 1, 0, false, "", "", "2027-01-10", "r1")
+			first, _, _ := st.ListMCPCalls(ctx, tn.ID, "2027-01-01", "2027-01-31")
+			fold(true, false, 3, 2, 4, true, "2027-01-10", "r1", "2027-01-11", "r2")
+			// A slower pull that read the cursor before the one above: its totals merge, its
+			// cursor does not replace the newer one.
+			fold(false, false, 4, 0, 0, false, "2027-01-10", "r1", "2027-01-10", "r1")
+			fold(false, false, 0, 0, 0, false, "", "", "2027-01-09", "r0")
 			days, counts, err := st.ListMCPCalls(ctx, tn.ID, "2027-01-01", "2027-01-31")
 			if err != nil {
 				t.Fatal(err)
@@ -65,6 +70,9 @@ func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
 			if since, run, _ := st.MCPCallCursor(ctx, mem.ID); since != "2027-01-11" || run != "r2" {
 				t.Fatalf("cursor %q %q", since, run)
 			}
+			if days[0].CollectedAt < first[0].CollectedAt {
+				t.Fatalf("the collection time went back: %s then %s", first[0].CollectedAt, days[0].CollectedAt)
+			}
 			if days, _, _ := st.ListMCPCalls(ctx, tn.ID, "2027-01-11", "2027-01-31"); len(days) != 0 {
 				t.Fatalf("the range bounds the read: %+v", days)
 			}
@@ -74,7 +82,7 @@ func TestMCPCallFoldKeepsTheHigher(t *testing.T) {
 			if days, counts, _ := st.ListMCPCalls(ctx, tn.ID, "2027-01-01", "2027-01-31"); len(days)+len(counts) != 0 {
 				t.Fatalf("pruned rows remain: %+v %+v", days, counts)
 			}
-			fold(false, false, 1, 0, 0, false, "2027-01-10", "r3")
+			fold(false, false, 1, 0, 0, false, "2027-01-11", "r2", "2027-01-10", "r3")
 			if err := st.DeleteMembership(ctx, mem.ID); err != nil {
 				t.Fatal(err)
 			}

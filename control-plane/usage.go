@@ -8,6 +8,8 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
@@ -65,6 +67,12 @@ type usageSampler struct {
 	diskBudget time.Duration
 	// diskNext is where the next sweep starts reading disks (see recordDisks).
 	diskNext int
+	// mcpBusy, mcpNext and mcpWG belong to the MCP call collector (pullMCPCallJobs): whether one
+	// is running, where the next starts (read and written only by the running one), and a way for
+	// a test to wait for it.
+	mcpBusy atomic.Bool
+	mcpNext int
+	mcpWG   sync.WaitGroup
 }
 
 func newUsageSampler(mgr *manager, interval time.Duration) *usageSampler {
@@ -120,11 +128,12 @@ func (u *usageSampler) sample(ctx context.Context) {
 	// The usage history pulls after the accounting for the same reason as the disks: slow Agents
 	// delay nothing that matters to the next tick. Registered after recordDisks's defer, so it runs
 	// first (defers run last-in first-out): history is accounting, the disk gauge is cosmetic.
-	// MCP call totals are accounting too, after the usage history and before the disk gauge.
-	var mcpCalls []mcpCallJob
-	defer func() { u.pullMCPCallJobs(ctx, mcpCalls) }()
 	var pulls []usagePullJob
 	defer func() { u.pullUsageJobs(ctx, pulls) }()
+	// MCP call totals are collected by a worker of their own, handed the list first after the
+	// walk (registered last, so it runs first): it waits for nothing above.
+	var mcpCalls []mcpCallJob
+	defer func() { u.pullMCPCallJobs(ctx, mcpCalls) }()
 	found := map[string]bool{}
 	var overdue []overdueStart
 	var silent []silentCandidate
