@@ -85,6 +85,17 @@ A form that asks for typed text ends the call with an error. With the option on,
 revision (for example from Codex) ends with an error if any stream event up to and including the tool
 result exceeds 4 MiB. See [Answer an MCP confirmation card](../user/integrations/mcp-servers.md#answer-an-mcp-confirmation-card).
 
+#### Limit each member's daily calls
+
+"**Daily call limit per member**" is optional and only on OAuth servers. It caps how many tool calls each member's agents may make on this server in one day. Agent Fleet counts a call when it sends it, whatever the answer, so a declined or failed call counts too. Leave it empty for no limit.
+
+- The day ends at midnight in the deployment's metering time zone, `America/Los_Angeles` unless the operator set another. That is the time zone Google's daily quota is assumed to reset in
+- Past the limit, the agent gets an error result that names the server, the limit and when the count resets, and the call is not sent. Listing tools and other requests that are not tool calls still pass
+- A limit set during the day counts the calls already sent that day. It takes effect once each workspace has fetched it, normally within five minutes; a workspace that cannot reach Agent Fleet keeps the limit it had
+- When a member's count for the day may be incomplete (their workspace stopped without shutting down cleanly, a counter write failed, or a request the count could not read was sent earlier that day), the server refuses that member's tool calls until the next day, with an error saying why
+- On a limited server, a request the count cannot read (a batch, a compressed body) is refused
+- It counts calls through this distribution only. A member who registers the same server themselves is not counted against it, and it does not stop a member who sets out to get around it: it stops a runaway agent
+
 #### One sign-in for several servers
 
 Distributions that carry the same client ID at the same authorization server, both public or both confidential, share one sign-in per member. Signing in to any of them requests the URL and scopes of every one the member has switched on, and connects all of them. Each row names the others it shares with, and "**Disconnect**" on any of them ends the sign-in for all.
