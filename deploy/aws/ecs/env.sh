@@ -39,6 +39,10 @@ af_state_root() { echo "${AF_DEPLOY_STATE_DIR:-$HOME/.config/agent-fleet/deploy}
 # human (derived from profile and region, plus the ingress stack name when it is not the
 # default).
 af_state_dir() {
+  # standup.sh --params-dir: a first build reads a directory the operator filled in, because
+  # nothing has been captured yet. Only standup.sh sets this; every other script keeps the
+  # captured state.
+  if [ -n "${AF_STANDUP_PARAMS_DIR:-}" ]; then echo "$AF_STANDUP_PARAMS_DIR"; return; fi
   local key="$AF_PROFILE.$AF_REGION"
   [ "$AF_STACK_INGRESS" = "af-ecs-ingress" ] || key="$key.$AF_STACK_INGRESS"
   echo "$(af_state_root)/$key"

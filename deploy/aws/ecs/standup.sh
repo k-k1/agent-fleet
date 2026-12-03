@@ -43,12 +43,16 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage() {
   cat >&2 <<'EOF'
 usage: standup.sh --profile <p> --region <r> [--yes] [--image-tag <tag>] [--cp-arch <a>]
-                  [--from <prefix>] [--dry-run]
+                  [--from <prefix>] [--params-dir <dir>] [--dry-run]
   --profile    aws cli profile (this is how a deployment is addressed)
   --region     region to build it in
   --stack      ingress stack name (default af-ecs-ingress)
   --yes        actually deploy (without it: preflight + plan only)
-  --image-tag  image tag to run (default: the captured AF_IMAGE_TAG)
+  --image-tag  image tag to run (default: the captured AF_IMAGE_TAG; a first build has none,
+               so it is required there)
+  --params-dir read env and params/<stack> from this directory instead of the captured state:
+               a first build, from a filled-in copy of deploy/aws/ecs/example/. Nothing is
+               written there. Run capture-env.sh once the deployment is up
   --cp-arch    x86_64 | arm64 — which architecture the Control Plane's own task runs on
                (default: the captured CpArch). ⚠️ arm64 needs a CP image that is a
                two-architecture index at this tag; the check below refuses the pair
@@ -69,6 +73,7 @@ EOF
 }
 
 PROFILE=""; REGION=""; STACK="af-ecs-ingress"; AF_YES=0; AF_DRY=0; TAG=""; CP_ARCH_ARG=""
+PARAMS_DIR=""
 FROM="ghcr.io/k-k1/agent-fleet"
 TTS_ENGINE_FROM="docker.io/voicevox/voicevox_engine"
 LLM_ENGINE_FROM="ghcr.io/ggml-org/llama.cpp"
@@ -81,6 +86,7 @@ while [ $# -gt 0 ]; do
     --stack)     STACK="${2:?--stack needs a value}"; shift ;;
     --yes)       AF_YES=1 ;;
     --image-tag) TAG="${2:?--image-tag needs a value}"; shift ;;
+    --params-dir) PARAMS_DIR="${2:?--params-dir needs a directory}"; shift ;;
     --cp-arch)   CP_ARCH_ARG="${2:?--cp-arch needs x86_64|arm64}"; shift ;;
     --from)      FROM="${2:?--from needs a value}"; shift ;;
     --tts-from)  TTS_ENGINE_FROM="${2:?--tts-from needs a value}"; shift ;;
@@ -102,14 +108,26 @@ if [ -n "$COMFY_DIGEST" ] && ! [[ "$COMFY_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; t
   echo "--comfy-digest wants sha256:<64 lowercase hex characters> (got '$COMFY_DIGEST')" >&2
   exit 2
 fi
+if [ -n "$PARAMS_DIR" ]; then
+  [ -d "$PARAMS_DIR" ] || { echo "ERROR: --params-dir $PARAMS_DIR is not a directory" >&2; exit 2; }
+  PARAMS_DIR="$(cd "$PARAMS_DIR" && pwd)"
+fi
 export AF_YES AF_DRY
+export AF_STANDUP_PARAMS_DIR="$PARAMS_DIR"
 af_env_init "$PROFILE" "$REGION" "$STACK"
 if [ ! -r "$AF_ENV_DIR/params/30-ingress" ]; then
+  if [ -n "$PARAMS_DIR" ]; then
+    echo "ERROR: no $AF_ENV_DIR/params/30-ingress — --params-dir wants a directory laid out like deploy/aws/ecs/example/" >&2
+    exit 1
+  fi
   echo "ERROR: nothing captured in $AF_ENV_DIR — building needs to know what to pass:" >&2
   echo "         deploy/aws/ecs/capture-env.sh --profile $PROFILE --region $REGION   # while the deployment is still alive" >&2
   echo "       the templates are in the repo, but the parameters passed to them exist only inside the deployment." >&2
+  echo "       a first build, with nothing captured yet: copy deploy/aws/ecs/example/, fill it in, and pass it with --params-dir" >&2
   exit 1
 fi
+# A first build has no env file, so the Console's name comes from the parameters.
+: "${AF_FQDN:=$(af_read_one_param 30-ingress Fqdn)}"
 : "${TAG:=${AF_IMAGE_TAG:-}}"
 [ -n "$TAG" ] || { echo "ERROR: no image tag (env has no AF_IMAGE_TAG; pass --image-tag)" >&2; exit 2; }
 # CFN_DIR is overridable so the test (deploy/local/ecs-lifecycle-stub-test.sh) can swap in
@@ -133,6 +151,12 @@ if [ -z "${AF_STACK_ENGINES:-}" ] && [ -r "$(af_params_file 60-engines)" ]; then
   AF_STACK_ENGINES=af-ecs-engines
 fi
 
+# The slot pool is the same: a first build has no env file to name it, and a params/40-ec2-pool
+# only exists where a pool was asked for (capture-env.sh writes it only for a live pool stack).
+if [ -z "${AF_STACK_POOL:-}" ] && [ -r "$(af_params_file 40-ec2-pool)" ]; then
+  AF_STACK_POOL=af-ecs-ec2-pool
+fi
+
 echo "==> standup plan: ${AF_FQDN:-<from the captured parameters>} (profile=$AF_PROFILE region=$AF_REGION)"
 echo "    order : $AF_STACK_NETWORK → $AF_STACK_DATA → $AF_STACK_PLATFORM → images:$TAG${AF_STACK_POOL:+ → $AF_STACK_POOL}${AF_STACK_TTS:+ → $AF_STACK_TTS}${AF_STACK_ENGINES:+ → $AF_STACK_ENGINES} → $AF_STACK_INGRESS"
 
@@ -146,6 +170,24 @@ done
 [ -z "$AF_STACK_POOL" ] || [ -r "$(af_params_file 40-ec2-pool)" ] || say_missing "AF_STACK_POOL=$AF_STACK_POOL but there is no params/40-ec2-pool"
 [ -z "$AF_STACK_TTS" ] || [ -r "$(af_params_file 50-tts)" ] || say_missing "AF_STACK_TTS=$AF_STACK_TTS but there is no params/50-tts"
 [ -z "${AF_STACK_ENGINES:-}" ] || [ -r "$(af_params_file 60-engines)" ] || say_missing "AF_STACK_ENGINES=$AF_STACK_ENGINES but there is no params/60-engines"
+# A fill-in file (deploy/aws/ecs/example/) still carries <fill-in: ...> where only the operator
+# knows the value. Deploying one is a CloudFormation failure after 00-20 are already built.
+# Comment lines are not read by anything, so they are not counted.
+for f in "$AF_ENV_DIR/env" "$AF_ENV_DIR"/params/*; do
+  [ -f "$f" ] || continue
+  while IFS= read -r line; do
+    say_missing "$(basename "$f"): $line  (replace the <fill-in: ...> part with your value)"
+  done < <(grep -v '^[[:space:]]*#' "$f" | grep -F '<fill-in' || true)
+done
+# The stack names in env and the *StackName parameters the stacks import each other through
+# must agree. A capture is consistent by construction; a hand-written set is where a rename of
+# one and not the other would build a stack that imports nothing.
+for pair in "NetworkStackName:$AF_STACK_NETWORK" "PlatformStackName:$AF_STACK_PLATFORM" "DataStackName:$AF_STACK_DATA"; do
+  for slug in 10-data 20-platform 30-ingress; do
+    v="$(af_read_one_param "$slug" "${pair%%:*}")"
+    [ -z "$v" ] || [ "$v" = "${pair#*:}" ] || say_missing "params/$slug has ${pair%%:*}=$v but env names ${pair#*:} (the stacks would import from each other under different names)"
+  done
+done
 # 10-data's EFS backup vault is "<stack>-efs-<8 hex>" and AWS stops vault names at 50, so a
 # longer data stack name rolls 10-data back — and only under retain, so a delete trial run
 # passes with the same name. params/10-data is what the deploy passes, so it counts even

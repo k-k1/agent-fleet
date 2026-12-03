@@ -1,0 +1,9 @@
+# 00-network — the VPC, subnets and the way out to the internet. Every parameter has a default;
+# the lines below are the ones people change. cfn/00-network.yaml has the rest.
+#
+# If this overlaps a corporate range or one you will reach over VPN or peering, change it (and the
+# template's subnet mappings and the two workspace subnets) before the first build: other stacks
+# import the VPC, so it cannot change afterwards. Prepare an ECS deployment, "The VPC range".
+VpcCidr=10.20.0.0/16
+# Who may reach the ALB on 80/443. Tighten it for a private deployment.
+AlbIngressCidr=0.0.0.0/0

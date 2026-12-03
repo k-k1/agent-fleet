@@ -1,0 +1,7 @@
+# 60-engines — the fleet's own inference engines (GPU instances: about $1.26 an hour while one
+# is up). Copy this file into params/ to build it. Parameters: guide/operate/aws-ecs/engines.md.
+ServiceConnectNamespace=af.internal
+LlmEnabled=true
+LlmInstanceClasses=l4|L4 24GB|22000|g6.xlarge,g5.xlarge|4-8|15000-65536|1.17
+LlmStorageGiB=120
+# ImageEnabled=true   # the ComfyUI image role

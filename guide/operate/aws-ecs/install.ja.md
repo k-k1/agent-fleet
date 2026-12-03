@@ -22,7 +22,40 @@ AWS の ECS に Agent Fleet を構築し、Control Plane を起動して、IdP �
 | `30-ingress` をデプロイする | 証明書・ALB・DNS・Control Plane のサービスができ、Console にサインインできる |
 | 費用を分けるなら、構築した日にワークスペースを 1 つ起動する | Control Plane がタグを書き、AWS がキーを見つけたあと（最大 24 時間）、Control Plane がコスト配分タグを有効にする |
 
-コマンドは、リポジトリの `deploy/aws/ecs/` で実行します。`standup.sh` も同じ順番で構築しますが、`capture-env.sh` で取っておいた既存の配備のパラメータ（`params/30-ingress` など）から**再構築する**ためのスクリプトです。そのパラメータがない新しい環境では、すぐに終了します。初めて構築するときは、このページの手順で構築してください。
+コマンドは、リポジトリの `deploy/aws/ecs/` で実行します。`standup.sh` も同じ順番で構築します。既定では、`capture-env.sh` で取っておいた既存の配備のパラメータ（`params/30-ingress` など）から**再構築します**。そのパラメータがない新しい環境では、すぐに終了します。初めて構築するときは、次の 2 つの方法があります。このページの手順でスタックを 1 つずつ実行するか、[`deploy/aws/ecs/example/` を写して埋めたもの](#パラメータファイルから構築する)を `standup.sh` に渡すかです。
+
+## パラメータファイルから構築する
+
+`deploy/aws/ecs/example/` に、初めて構築するときのパラメータがスタックごとに 1 ファイルずつあります。形式は `capture-env.sh` が書くものと同じです。これを写して埋め、`standup.sh` に渡すと、このページの順番でスタックを構築し、途中でイメージを ECR にコピーします。リポジトリにある値は架空のものです。あなたしか知らない値は `<fill-in: …>` と書いてあり、1 つでも残っていると `standup.sh` は構築を拒みます。
+
+| ファイル | 中身 |
+|---|---|
+| `env` | スタック名、ランタイム（`AF_WS_RUNTIME`）、データを残すか（`AF_PERSISTENCE`）。すべて既定値です |
+| `params/00-network`・`10-data`・`20-platform` | よく変えるパラメータだけです。残りはテンプレートの既定値になります |
+| `params/30-ingress` | Console の名前とゾーン、サインインを許す人、IdP。`<fill-in: …>` はここにあります |
+| `optional/40-ec2-pool`・`50-tts`・`60-engines` | 使う層のファイルを `params/` に写します。ファイルがあることが依頼になります。プールを使うときは、`params/30-ingress` に `WsRuntime=ecs-ec2`、`env` に `AF_WS_RUNTIME=ecs-ec2` も書きます |
+
+1. [サービスにリンクされたロール](#はじめる前にアカウントごとに-1-回)を作り、[シークレットを SSM に入れ](#1-control-plane-のシークレットを-ssm-に入れる)ます（事前確認がそれらの有無を調べます）。`crane` も入れておきます。IdP にはリダイレクト URI を登録します（[手順 2](#2-idp-にリダイレクト-uri-を登録する)）
+2. ディレクトリをリポジトリの外へ写して埋めます。あなたのゾーンやアドレスが入るので、写しはリポジトリの外に置きます
+
+   ```bash
+   cp -r deploy/aws/ecs/example ~/af-first-build
+   $EDITOR ~/af-first-build/params/30-ingress
+   ```
+
+3. 計画を読んでから構築します
+
+   ```bash
+   deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v>
+   deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v> --yes
+   ```
+
+4. [動いたことを確かめ](#4-動いたことを確かめる)たら、撤去と再構築で使えるように、構築した内容を記録します。`deploy/aws/ecs/capture-env.sh --profile <p> --region <r>`
+
+- `--image-tag` は必須です。初めての構築には記録したタグがありません。イメージを公開しているリリースのバージョンと同じ値です
+- このツールはディレクトリを読むだけで、何も書き込みません。あとで `--params-dir` なしに実行した `standup.sh` は、`capture-env.sh` が保存したものを読みます
+- `env` のスタック名と、パラメータの `NetworkStackName`・`PlatformStackName`・`DataStackName` は一致させます。スタックの名前を変えて食い違うと、`standup.sh` が止まります
+- 書かなかったパラメータは、テンプレートの既定値になります。パラメータはすべて [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) と各機能のページにあります
 
 ## はじめる前に（アカウントごとに 1 回）
 

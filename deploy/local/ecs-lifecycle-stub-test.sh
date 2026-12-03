@@ -172,6 +172,12 @@ extra_params() { # extra_params live|cs
 }
 case "$args" in
   *"sts get-caller-identity"*) echo "123456789012" ;;
+  # case 8 (a first build): the default ingress stack does not exist yet, so nothing is live and
+  # standup.sh reads its parameters from --params-dir. Every other stack answers "exists", as it
+  # does everywhere else in this file.
+  # It exists from the moment its deploy was issued (standup.sh reads parameters back after it).
+  *"cloudformation describe-stacks --stack-name af-ecs-ingress"*)
+    grep -q "cloudformation deploy --stack-name af-ecs-ingress" "$STUB_LOG" || exit 1 ;;
   # The Default of the template the stack runs, before the ParameterKey branches below match its query (JSON: null = no Default). STUB_LIVE_DEFAULT unset
   # is "", none is no Default, anything else that value.
   *"cloudformation get-template-summary"*)
@@ -3006,5 +3012,92 @@ echo "== case 7d: a recovery point that will not go is reported, not waited on f
 STUB_RP_STUCK=1 AF_VAULT_WAIT_TRIES=2 AF_VAULT_WAIT_SEC=0 \
   "$ECS/teardown.sh" --profile p2 --region ap-northeast-1 --stack t-ingress --yes --purge-retained > "$WORK/out7d" </dev/null
 grep -q "1 recovery points still in t-data-efs-1a2b3c4d" "$WORK/out7d" || fail "a stuck recovery point went unreported"
+
+echo "== case 8: a first build from deploy/aws/ecs/example/ (#5743) =="
+# The examples are the only parameter set a first build has, so they are held to what the
+# templates declare: a key CloudFormation does not know is refused by `deploy` after 00-20 are
+# already built, and a template that gains a required parameter must gain it here too.
+ex_check() { # ex_check <dir> — every Key= in <dir>/params/<slug> and <dir>/optional/<slug> is a template parameter
+  local f slug key bad=0
+  for f in "$1"/params/* "$1"/optional/*; do
+    [ -f "$f" ] || continue
+    slug="$(basename "$f")"
+    while IFS= read -r key; do
+      grep -q "^  $key:\$" "$ECS/cfn/$slug.yaml" || { echo "    $slug declares no parameter $key" >&2; bad=1; }
+    done < <(grep -v '^[[:space:]]*#' "$f" | grep -v '^[[:space:]]*$' | sed 's/=.*//')
+  done
+  return $bad
+}
+ex_check "$ECS/example" || fail "an example file names a parameter its template does not declare"
+# Positive control: the check has to catch what it exists for.
+mkdir -p "$WORK/bad/params"; echo "NoSuchParameter=1" > "$WORK/bad/params/20-platform"
+! ex_check "$WORK/bad" 2>/dev/null || fail "ex_check passed a parameter no template declares (the check is blind)"
+# Every template parameter without a Default must be in the example set (30-ingress: Fqdn, HostedZoneId).
+for k in Fqdn HostedZoneId; do grep -q "^$k=" "$ECS/example/params/30-ingress" || fail "example 30-ingress lacks the required $k"; done
+
+# 8a: the files as the repository ships them are not buildable: every <fill-in> is named, and
+# nothing is deployed (with --yes too).
+: > "$LOG"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+     --params-dir "$ECS/example" --image-tag 9.9.9-dev-test > "$WORK/out8a" 2>&1 </dev/null; then
+  fail "standup built from the example as shipped, <fill-in> and all"
+fi
+for k in Fqdn HostedZoneId AllowedEmails SuperAdminEmails GoogleClientId; do
+  grep -q "30-ingress: $k=<fill-in" "$WORK/out8a" || fail "the refusal did not name $k"
+done
+hasnt "cloudformation deploy"
+# A comment line is never read, so an <fill-in> inside one does not stop the build.
+! grep -q "30-ingress: # " "$WORK/out8a" || fail "a comment line was counted as an unfilled value"
+
+# 8b: filled in, it builds in order, with the names from the parameters, the tag from the command line.
+cp -r "$ECS/example" "$WORK/first"
+sed -i -e 's|^Fqdn=.*|Fqdn=af.example.test|' -e 's|^HostedZoneId=.*|HostedZoneId=ZTEST|' \
+  -e 's|^AllowedEmails=.*|AllowedEmails=a@example.test|' -e 's|^SuperAdminEmails=.*|SuperAdminEmails=a@example.test|' \
+  -e 's|^GoogleClientId=.*|GoogleClientId=gid|' "$WORK/first/params/30-ingress"
+: > "$LOG"
+"$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+  --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8b" 2>&1 </dev/null \
+  || { cat "$WORK/out8b"; fail "standup could not build from the filled-in example"; }
+grep -q "standup plan: af.example.test" "$WORK/out8b" || fail "the plan did not name the Console from params/30-ingress (a first build has no env AF_FQDN)"
+order "cloudformation deploy --stack-name af-ecs-network" "cloudformation deploy --stack-name af-ecs-data"
+order "cloudformation deploy --stack-name af-ecs-data" "cloudformation deploy --stack-name af-ecs-platform"
+order "cloudformation deploy --stack-name af-ecs-platform" "crane copy ghcr.io/k-k1/agent-fleet/control-plane:9.9.9-dev-test"
+order "crane copy ghcr.io/k-k1/agent-fleet/workspace:9.9.9-dev-test" "cloudformation deploy --stack-name af-ecs-ingress"
+grep -q "deploy --stack-name af-ecs-ingress .*Fqdn=af.example.test" "$LOG" || fail "30-ingress did not get the filled-in Fqdn"
+grep -q "deploy --stack-name af-ecs-ingress .*ImageTag=9.9.9-dev-test" "$LOG" || fail "30-ingress did not get --image-tag"
+hasnt "cloudformation deploy --stack-name af-ecs-ec2-pool"
+hasnt "cloudformation deploy --stack-name af-ecs-tts"
+hasnt "cloudformation deploy --stack-name af-ecs-engines"
+# Nothing was written into the directory it read, and the captured state of the other profiles is untouched.
+[ ! -e "$AF_DEPLOY_STATE_DIR/pn.ap-northeast-1" ] || fail "a --params-dir build wrote captured state"
+cmp -s "$ECS/example/params/10-data" "$WORK/first/params/10-data" || fail "standup.sh edited the directory it read"
+
+# 8c: the pool is turned on by its file, as speech and the engines are.
+cp "$ECS/example/optional/40-ec2-pool" "$WORK/first/params/40-ec2-pool"
+: > "$LOG"
+"$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+  --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8c" 2>&1 </dev/null \
+  || { cat "$WORK/out8c"; fail "standup could not build a first deployment with the pool file"; }
+order "crane copy ghcr.io/k-k1/agent-fleet/workspace:9.9.9-dev-test" "cloudformation deploy --stack-name af-ecs-ec2-pool"
+order "cloudformation deploy --stack-name af-ecs-ec2-pool" "cloudformation deploy --stack-name af-ecs-ingress"
+rm "$WORK/first/params/40-ec2-pool"
+
+# 8d: stack names that disagree between env and the parameters are refused up front.
+sed -i 's|^AF_STACK_NETWORK=.*|AF_STACK_NETWORK=renamed-network|' "$WORK/first/env"
+sed -i 's|^ServiceConnectNamespace=.*|NetworkStackName=af-ecs-network\n&|' "$WORK/first/params/20-platform"
+: > "$LOG"
+if "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+     --params-dir "$WORK/first" --image-tag 9.9.9-dev-test > "$WORK/out8d" 2>&1 </dev/null; then
+  fail "standup accepted a NetworkStackName that disagrees with env"
+fi
+grep -q "params/20-platform has NetworkStackName=af-ecs-network but env names renamed-network" "$WORK/out8d" || fail "the disagreement was not named"
+hasnt "cloudformation deploy"
+
+# 8e: no --params-dir and nothing captured still stops at once, and now says where a first build starts.
+: > "$LOG"
+if "$ECS/standup.sh" --profile pnone --region ap-northeast-1 > "$WORK/out8e" 2>&1 </dev/null; then
+  fail "standup ran with nothing captured and no --params-dir"
+fi
+grep -q "copy deploy/aws/ecs/example/" "$WORK/out8e" || fail "the refusal did not point at the example"
 
 echo "OK: deployment lifecycle stub test passed"
