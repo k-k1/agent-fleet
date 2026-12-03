@@ -279,6 +279,12 @@ type meterStore struct {
 	logDays       map[string]*meterLogDay
 	logFailLogged bool
 	logPrunedTo   string
+	// logCommitted is, per date this run appends to, the state of the append to its file
+	// (logCommit); logGen counts every change to it. Guarded by logCommitMu alone, held across no
+	// I/O, so the member's view reads it without waiting on an append (meter_view.go).
+	logCommitMu  sync.Mutex
+	logCommitted map[string]logCommit
+	logGen       uint64
 	// pending are the calls whose count is written and whose row is not made yet. pendMu guards
 	// pending and leftOut only and is held across no I/O; it may be taken under mu. closing
 	// (under mu) refuses new reservations while a store closes. rowsMu guards the worker's queue
@@ -341,7 +347,7 @@ func startMeter() *meterStore {
 		days: map[string]*meterDay{}, dirty: map[string]bool{}, unread: map[string]bool{},
 		touched: map[string]bool{}, entered: map[string]bool{}, resend: map[string]bool{}, failedLogged: map[string]bool{}, owed: map[string]*meterOwed{}, stopCh: make(chan struct{}),
 		logDir: meterLogDir(), logDays: map[string]*meterLogDay{}, pending: map[pendingKey]*pendingRows{},
-		leftOut: map[pendingKey]*pendingRows{},
+		leftOut: map[pendingKey]*pendingRows{}, logCommitted: map[string]logCommit{},
 	}
 	if err := os.MkdirAll(m.dir, 0o700); err != nil {
 		log.Printf("mcp meter: %v", err)
