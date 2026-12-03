@@ -21,13 +21,13 @@ package mcpreg
 //   - What a limited definition's admission rests on (its reservation, the entry that makes it
 //     write-ahead) is synced to the disk before the call is sent, not only renamed into place.
 //   - The limits are read from the tenant cache file itself, the file the relay resolves the
-//     definition from; a read that fails keeps what was adopted and is tried again.
+//     definition from; a read that fails (a missing file included) keeps what was adopted, is
+//     tried again, and meanwhile the limit of the definition the relay resolved refuses.
 //   - A limited definition admits no call while a POST the relay could not sort, admitted before
 //     the limit was, is still open on the date: it may carry tool calls.
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -59,26 +59,22 @@ func limitsOf(servers []ServerDef) *limitSet {
 
 // limitsRead is the tenant cache file the limits were last read from: the cache is read again
 // only once that file was replaced. The file itself is the one source, the relay's included: a
-// copy published beside it could be published out of order by two writers.
+// copy published beside it could be published out of order by two writers. FetchTenant writes
+// the file one fetch at a time, so an older answer never replaces a newer one.
 var limitsRead struct {
 	mu  sync.Mutex
 	fi  os.FileInfo
 	set *limitSet
 }
 
-// noLimits is the set of a deployment without a tenant cache.
-var noLimits = &limitSet{limits: map[string]int64{}}
-
 // currentLimits is the set the tenant cache holds now, or nil when it cannot be read: the caller
-// keeps what it adopted, and a read that failed is tried again at the next admission.
+// keeps what it adopted, and a read that failed is tried again at the next admission. A missing
+// file is such a read: a tenant that stops distributing writes an empty set, so a cache that is
+// gone says nothing about the limits.
 func currentLimits() *limitSet {
 	limitsRead.mu.Lock()
 	defer limitsRead.mu.Unlock()
 	f, err := os.Open(tenantCachePath())
-	if errors.Is(err, os.ErrNotExist) {
-		limitsRead.fi, limitsRead.set = nil, noLimits
-		return noLimits
-	}
 	if err != nil {
 		return nil
 	}
@@ -132,17 +128,17 @@ type meterAdmission struct {
 }
 
 // limitLocked is def's adopted limit, 0 when it has none. A member's own definition never has one.
-// hint is the limit of the definition the relay resolved: it counts only while no set could be
-// adopted yet (the tenant cache could not be read since this store opened), and such a limit
+// hint is the limit of the definition the relay resolved: it counts for a definition the adopted
+// set does not limit while this admission could not read the tenant cache, and such a limit
 // refuses, since nothing adopted makes it write-ahead.
 func (m *meterStore) limitLocked(def, origin string, hint int64) int64 {
 	if origin != OriginTenant {
 		return 0
 	}
-	if m.adopted == nil {
-		return max(hint, 0)
+	if n := m.limits[def]; n > 0 || !m.limitsUnread {
+		return n
 	}
-	return m.limits[def]
+	return max(hint, 0)
 }
 
 // limitVerdictLocked decides a POST of a limited definition before its reservation is taken. A

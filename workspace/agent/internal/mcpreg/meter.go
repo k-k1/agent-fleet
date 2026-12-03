@@ -252,6 +252,8 @@ type meterStore struct {
 	limits  map[string]int64
 	adopted *limitSet
 	exact   map[string]bool
+	// limitsUnread: the tenant cache could not be read at this admission (limitLocked).
+	limitsUnread bool
 	// owed are the dates that left the retention window with an open tenant reservation
 	// (oweLocked). They stay in memory, so their record is not pruned, and are reported apart
 	// from the window (meter_report.go) until meterOwedDays after their last one settled.
@@ -313,6 +315,7 @@ func startMeter() *meterStore {
 	if m.adopted = currentLimits(); m.adopted != nil {
 		m.limits = m.adopted.limits
 	}
+	m.limitsUnread = m.adopted == nil
 	m.exactAllLocked()
 	st, _ := m.readState()
 	m.known = map[string]bool{}
@@ -846,7 +849,9 @@ func (m *meterStore) reserve(def, origin, state string, hint int64) meterAdmissi
 	}
 	m.flushDirtyLocked()
 	m.advanceLocked()
-	m.adoptLocked(currentLimits())
+	next := currentLimits()
+	m.limitsUnread = next == nil
+	m.adoptLocked(next)
 	a := meterAdmission{taken: time.Now()}
 	d := m.dayLocked(m.open)
 	if a.limit = m.limitLocked(def, origin, hint); a.limit > 0 {

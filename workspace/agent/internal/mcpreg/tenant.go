@@ -35,6 +35,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/cpurl"
@@ -70,10 +71,17 @@ type TenantFetchResult struct {
 	EndedOAuth []EndedOAuth `json:"-"`
 }
 
+// tenantFetchMu runs one fetch at a time, from the request to the last write of the cache: the
+// poll and the Console's refresh would otherwise write their answers in either order, and the
+// older could replace the newer set (and with it a daily limit the meter reads from the cache).
+var tenantFetchMu sync.Mutex
+
 // FetchTenant pulls the tenant set from the CP and updates the cache. It returns an
 // error only for a real failure to talk to the CP; a successful fetch of zero servers is
 // a legitimate result (the tenant distributes nothing) and clears the cache.
 func FetchTenant() (TenantFetchResult, error) {
+	tenantFetchMu.Lock()
+	defer tenantFetchMu.Unlock()
 	base := cpurl.Request()
 	token := os.Getenv("AF_MCP_TOKEN")
 	if base == "" || token == "" {

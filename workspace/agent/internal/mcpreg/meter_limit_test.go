@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -608,9 +611,13 @@ func TestMeterLimitDeadlineWhileWritingKeepsTheSlot(t *testing.T) {
 	clock := withMeterHome(t, at("2027-01-10", "08:00"))
 	setLimits(t, limitDef("g", 1))
 	m := cleanStart(t, clock)
-	old := meterWriteDeadline
-	t.Cleanup(func() { meterWriteDeadline = old })
-	meterWriteDeadline = 50 * time.Millisecond
+	old, oldFile, oldDir := meterWriteDeadline, meterFileSync, meterDirSync
+	t.Cleanup(func() { meterWriteDeadline, meterFileSync, meterDirSync = old, oldFile, oldDir })
+	// The deadline must come after GotConn, so the reservation's write must not spend it: the
+	// syncs are skipped, and the deadline leaves the write a generous margin.
+	meterFileSync = func(*os.File) error { return nil }
+	meterDirSync = func(string) error { return nil }
+	meterWriteDeadline = time.Second
 	c := newMeterCall(m, limitDef("g", 1), "x", true, json.RawMessage(`1`), nil, nil)
 	ctx, done, p := c.firstAttempt(t.Context())
 	if p != nil {
@@ -689,5 +696,75 @@ func TestMeterLimitBlockedThenCleanRestartUsesTheWrittenCount(t *testing.T) {
 	m4 := startMeter()
 	if a := admit(m4, "g"); a.verdict != meterPartialDay {
 		t.Fatalf("a failed best-effort write leaves the day partial for the limit: %+v", a)
+	}
+}
+
+func TestMeterLimitKeepsWhatWasAdoptedWhenTheCacheIsGone(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 1))
+	m := cleanStart(t, clock)
+	a := admit(m, "g")
+	m.settle(a.resv, true, false)
+	if err := os.Remove(tenantCachePath()); err != nil {
+		t.Fatal(err)
+	}
+	if a := m.reserve("g", OriginTenant, resvWriting, 1); a.verdict != meterAtLimit {
+		t.Fatalf("a cache that is gone must not lift an adopted limit: %+v", a)
+	}
+}
+
+func TestMeterLimitHonoursTheRelaysLimitWhileTheCacheCannotBeRead(t *testing.T) {
+	clock := withMeterHome(t, at("2027-01-10", "08:00"))
+	setLimits(t, limitDef("g", 0))
+	m := cleanStart(t, clock)
+	if a := m.reserve("g", OriginTenant, resvWriting, 0); a.verdict != meterAdmitted || a.limit != 0 {
+		t.Fatalf("unlimited: %+v", a)
+	}
+	// The relay already resolved a limit the admission cannot read yet.
+	if err := os.Chmod(tenantCachePath(), 0); err != nil {
+		t.Fatal(err)
+	}
+	resetLimitsRead(t)
+	if a := m.reserve("g", OriginTenant, resvWriting, 1); a.verdict != meterUnrecorded {
+		t.Fatalf("a limit the relay resolved must refuse until it is adopted: %+v", a)
+	}
+	if a := m.reserve("u", OriginTenant, resvWriting, 0); a.verdict != meterAdmitted {
+		t.Fatalf("without a limit anywhere the call passes: %+v", a)
+	}
+}
+
+func TestFetchTenantWritesOneAnswerAtATime(t *testing.T) {
+	withTempCLIHomes(t)
+	resetLimitsRead(t)
+	limited := limitDef("g", 1)
+	limited.Name = "gmail"
+	unlimited := limited
+	unlimited.DailyCallLimit = 0
+	var calls atomic.Int32
+	firstIn, releaseFirst := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := map[string]any{"servers": []ServerDef{limited}}
+		if calls.Add(1) == 1 {
+			// The older answer: read before the limit was set, delivered last.
+			body = map[string]any{"servers": []ServerDef{unlimited}, "watchSources": true}
+			close(firstIn)
+			<-releaseFirst
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AF_CP_BASE_URL", srv.URL)
+	t.Setenv("AF_MCP_TOKEN", "tok")
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); _, _ = FetchTenant() }()
+	<-firstIn
+	go func() { defer wg.Done(); _, _ = FetchTenant() }()
+	time.Sleep(50 * time.Millisecond) // the second fetch, if not held, answers and writes now
+	close(releaseFirst)
+	wg.Wait()
+	if got := currentLimits(); got == nil || got.limits["g"] != 1 {
+		t.Fatalf("the fetch that started last must write last: %+v", got)
 	}
 }
