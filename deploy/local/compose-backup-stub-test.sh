@@ -24,10 +24,16 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<'FAKE'
 #!/usr/bin/env bash
+echo "$*" >> "$STUB_DOCKER_LOG"   # every call, before any validation
 [ "$1" = compose ] || { echo "UNKNOWN: $*" >> "$STUB_LOG"; exit 99; }
 shift
-[ "$1 $2" = "--profile *" ] || { echo "UNKNOWN (no --profile '*'): $*" >> "$STUB_LOG"; exit 99; }
-shift 2
+# Only detection (config, ps) takes the wildcard; stop/start must name services without it.
+if [ "$1 $2" = "--profile *" ]; then
+  shift 2
+  case "$1" in config|ps) ;; *) echo "UNKNOWN (wildcard on $1)" >> "$STUB_LOG"; exit 99 ;; esac
+else
+  case "$1" in stop|start) ;; *) echo "UNKNOWN (no --profile '*' on $1)" >> "$STUB_LOG"; exit 99 ;; esac
+fi
 echo "docker compose $*" >> "$STUB_LOG"
 check() { for s in "$@"; do grep -qxF "$s" <<<"$STUB_SERVICES" || { echo "no such service: $s" >&2; return 1; }; done; }
 case "$1" in
@@ -68,10 +74,10 @@ run() { # <name> <services> <env assignments...>; sets RC, OUT, and the case's d
   cp "$ROOT/deploy/compose/backup.sh" "$C/deploy/backup.sh"
   echo "DATA_DIR=$C/data" > "$C/deploy/.env"
   echo db > "$C/data/control-plane.db"
-  STUB_LOG="$C/calls.log"; STUB_STATE="$C/state"; : > "$STUB_LOG"
+  STUB_LOG="$C/calls.log"; STUB_DOCKER_LOG="$C/docker.log"; STUB_STATE="$C/state"; : > "$STUB_LOG"; : > "$STUB_DOCKER_LOG"
   printf 'cp running\ncaddy running\n' > "$STUB_STATE"
   RC=0
-  OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$STUB_LOG" STUB_STATE="$STUB_STATE" \
+  OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$STUB_LOG" STUB_DOCKER_LOG="$STUB_DOCKER_LOG" STUB_STATE="$STUB_STATE" \
          STUB_SERVICES="$services" OUT_DIR="$C/out" KEEP=0 "$@" \
          "$C/deploy/backup.sh" ${ARGS:-} 2>&1)" || RC=$?
 }
@@ -124,7 +130,8 @@ ARGS="" run partial $'cp\negress' STUB_STOP_PARTIAL=1
 [ "$(archives)" = 0 ] || fail "4d: an archive was written"
 grep -qx 'cp running' "$STUB_STATE" || fail "4d: cp was not started again"
 
-# 4e. services behind a compose profile are still found (--profile '*' is enforced by the stub).
+# 4e. the profile wildcard is for detection only: the stub refuses it on stop/start (and refuses
+# detection without it), so this run passing pins both.
 ARGS="" run profiles $'cp\ncaddy'
 [ "$RC" = 0 ] || fail "4e: rc=$RC: $OUT"
 
@@ -141,7 +148,7 @@ ARGS="" run nocp $'egress'
 # 6. --no-stop never touches compose.
 ARGS="--no-stop" run nostop $'cp\negress'
 [ "$RC" = 0 ] || fail "6: rc=$RC: $OUT"
-! grep -q "docker" "$STUB_LOG" || fail "6: compose was called under --no-stop"
+[ ! -s "$STUB_DOCKER_LOG" ] || fail "6: docker was called under --no-stop"
 [ "$(archives)" = 1 ] || fail "6: expected one archive"
 
 echo "compose backup.sh stub test: ok"

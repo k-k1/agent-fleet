@@ -62,14 +62,14 @@ pick_services() {
 # restart policy brings it back mid-tar): a stop that failed must not produce an archive of
 # a database that is still being written.
 stop_stack() {
-  "${DC[@]}" stop "${STOP_SVCS[@]}" >/dev/null || return 1
+  docker compose stop "${STOP_SVCS[@]}" >/dev/null || return 1
   local live
   live="$("${DC[@]}" ps --status running --status restarting --services)" || return 1
   if grep -qx cp <<<"$live"; then echo "ERROR: cp is still running after stop" >&2; return 1; fi
 }
 # A restart that failed leaves the Control Plane down: say so and fail, never exit 0 on it.
 start_stack() {
-  "${DC[@]}" start "${STOP_SVCS[@]}" >/dev/null 2>&1 \
+  docker compose start "${STOP_SVCS[@]}" >/dev/null 2>&1 \
     || { echo "ERROR: could not start ${STOP_SVCS[*]} again; start it by hand" >&2; return 1; }
 }
 START_FAILED=0
