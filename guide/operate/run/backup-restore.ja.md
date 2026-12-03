@@ -53,11 +53,28 @@ OUT_DIR=/mnt/backups KEEP=14 deploy/compose/backup.sh
 
 取ったあと、`KEEP` を超えた古い世代は自動で消えます。
 
+### 自前のプロキシを前に置いているとき
+
+自前のプロキシを前に置くと、compose から `caddy` サービスを外すため、`backup.sh` は Control Plane を止められません。データベースに書き込んでいる最中のアーカイブになってしまうので、cron でも自分で止めます。
+
+```bash
+cd deploy/compose
+docker compose stop cp && ./backup.sh --no-stop; rc=$?; docker compose start cp; exit $rc
+```
+
+`&&` で、止められなかったときはアーカイブを取りません。何があっても Control Plane は起動し直します。
+
+### バックアップを確かめる
+
+- `backup.sh` の終了ステータスが 0 で、`tar tzf <アーカイブ>` でファイルが一覧できること
+- そのあと Console が応答すること（`curl -s http://127.0.0.1:8099/healthz` が `ok` を返す）。`backup.sh` は起動し直しの失敗を知らせません
+- 戻せるかどうかは、戻してみないとわかりません。別のホストで復元を試します（[復元する](#復元する)）
+
 ### メンバーへの影響
 
 - `backup.sh` は既定で、SQLite を整合した状態で取るために、**`${DATA_DIR}` を tar にまとめるあいだ Control Plane と Caddy を止め**、終わると再開します。ホームが大きいほど、止まる時間は長くなります
-- **メンバーのワークスペース（`af-ws-*`）は止まりません。** compose の管理外だからです。セッションは切れず、作業は続きます
-- 止まっているあいだ、Console のサインインと API の中継が応答しなくなるだけです
+- **メンバーのワークスペース（`af-ws-*`）は止まりません。** compose の管理外なので、中のエージェントの作業は続きます
+- 止まっているあいだ、Console のサインイン、API の中継、Console を通る接続（ターミナル、プレビュー）は応答しません。開いていたターミナルは切れ、つなぎ直しになります
 
 ## 復元する
 

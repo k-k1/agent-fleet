@@ -53,11 +53,28 @@ OUT_DIR=/mnt/backups KEEP=14 deploy/compose/backup.sh
 
 After each run, generations beyond `KEEP` are deleted automatically.
 
+### When your own proxy fronts it
+
+With your own proxy in front, the `caddy` service is dropped from compose, and `backup.sh` cannot stop the Control Plane: the archive would be taken while the database is being written. Stop it yourself, in cron as well:
+
+```bash
+cd deploy/compose
+docker compose stop cp && ./backup.sh --no-stop; rc=$?; docker compose start cp; exit $rc
+```
+
+`&&` keeps the archive from being taken when the stop fails, and the Control Plane is started again whatever happened.
+
+### Check a backup
+
+- `backup.sh` exits with 0, and `tar tzf <archive>` lists the files
+- The Console answers again afterwards (`curl -s http://127.0.0.1:8099/healthz` prints `ok`). `backup.sh` does not report a failed restart
+- Whether it can be restored is shown only by a restore. Rehearse one on another host ([Restore](#restore))
+
 ### Effect on members
 
 - By default `backup.sh` **stops the Control Plane and Caddy while it tars `${DATA_DIR}`**, so that the SQLite database is consistent, then starts them again. The larger the homes, the longer the stop
-- **Members' workspaces (`af-ws-*`) keep running.** They are not compose services. Sessions stay connected and work carries on
-- While they are stopped, Console sign-in and API relaying do not answer; that is all
+- **Members' workspaces (`af-ws-*`) keep running.** They are not compose services, so the agents' work inside them carries on
+- While they are stopped, Console sign-in, API relaying, and the connections through the Console (terminals, previews) do not answer. An open terminal is cut and has to reconnect
 
 ## Restore
 

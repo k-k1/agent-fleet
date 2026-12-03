@@ -56,7 +56,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 ### Names and the way in
 
 - [ ] D-01 The Console's name (`PUBLIC_DOMAIN`, and `PUBLIC_BASE_URL` = `https://<PUBLIC_DOMAIN>`)
-- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#whether-to-use-tls-internal)). With your own proxy, the `caddy` service is dropped and `backup.sh` cannot stop the Control Plane: stop it yourself around the backup
+- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#whether-to-use-tls-internal)). With your own proxy, the `caddy` service is dropped and `backup.sh` cannot stop the Control Plane: run the backup as in [When your own proxy fronts it](../run/backup-restore.md#when-your-own-proxy-fronts-it)
 - [ ] D-12 Whether to use preview subdomains (`AF_PREVIEW_DOMAIN`). You provide the wildcard DNS record and certificate, and a TLS endpoint that takes `*.<AF_PREVIEW_DOMAIN>` and passes it to the Control Plane with the original `Host`. The bundled `Caddyfile` serves the Console's name only and issues no wildcard certificate ([Put the preview domain on a separate domain](../secure/controls.md#put-the-preview-domain-on-a-separate-domain))
 
 ### Sign-in
@@ -86,7 +86,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 1. Check that `curl -s http://127.0.0.1:8099/healthz` on the host prints `ok`, and that a `SUPER_ADMIN_EMAILS` account can sign in at `https://<PUBLIC_DOMAIN>`
 2. Start one workspace. Pulling `WS_IMAGE` beforehand (`docker pull`) spares the first person a wait of several minutes
-3. Put `backup.sh` in cron, run it once, and check that it exits with 0 and that the archive in `OUT_DIR` lists with `tar tzf`
+3. Put the backup in cron (with your own proxy, the command in [When your own proxy fronts it](../run/backup-restore.md#when-your-own-proxy-fronts-it)), run it once, and check it as in [Check a backup](../run/backup-restore.md#check-a-backup)
 4. Keep a copy of `.env` apart from the data and the backups, and off the instance on ec2-single (the backup does not hold `.env` as long as it sits outside `DATA_DIR`, as shipped). Its secrets go in the vault
 5. Look up the host's outbound address and hand it to whoever keeps the allowlists
 
