@@ -31,7 +31,7 @@ Diagnosis common to every deployment form is in [Find the cause from the symptom
 | With Entra ID the Control Plane does not start | `OidcIssuer` is `/common/` or `/organizations/`. Pin it to your tenant GUID |
 | A stack built with `AuthMode=dev` cannot be updated | `AuthMode=dev` no longer exists: behind an https URL the Control Plane refuses development sign-in. Switch to `AuthMode=oauth` ([Use development sign-in](../secure/dev-signin.md)) |
 | Activating a cost allocation tag is refused with `ValidationException: Tag keys not found` | AWS has not seen the key yet. Start one workspace and wait up to 24 hours ([Split spend per member](install.md#split-spend-per-member-optional)) |
-| Every `ce:GetCostAndUsage` call by `CpTaskRole` fails although the policy is attached | "IAM user and role access to Billing information" is off in Billing |
+| Every `ce:GetCostAndUsage` call by `CpTaskRole` fails although the policy is attached | Check the role's effective permissions and the account's Cost Explorer settings: Cost Explorer launched in the management account, member-account access ("Linked account access"), and no service control policy or permissions boundary that keeps `ce:` actions out ([Make Cost Explorer available](install.md#make-cost-explorer-available-optional)). The "IAM user and role access to Billing information" switch does not affect the API |
 
 ## When changing parameters
 

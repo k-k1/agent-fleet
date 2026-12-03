@@ -84,6 +84,14 @@ var ErrMCPServerNameTaken = errors.New("MCP server name already exists")
 // ErrMCPTenantNotFound means the tenant disappeared before the definition could be saved.
 var ErrMCPTenantNotFound = errors.New("MCP server tenant not found")
 
+// MaxTenantMCPServers bounds the definitions one tenant distributes. An Agent reports every
+// tenant definition with calls on a date, and the CP's bound on a report's body (mcpcalls) is
+// sized for a full window of this many: past it, a report could be cut short and refused whole.
+const MaxTenantMCPServers = 500
+
+// ErrMCPServerLimit means the save would take the tenant past MaxTenantMCPServers.
+var ErrMCPServerLimit = errors.New("too many MCP server definitions in the tenant")
+
 // --- Tenant-distributed MCP servers (docs/log/48 P4 + ADR0031) ----------------------
 //
 // Every statement carries tenant_id, including the ones that already have the primary
@@ -146,6 +154,15 @@ func (s *SQL) CreateMCPServers(ctx context.Context, tenantID string, rows []MCPS
 		return "", err
 	}
 	defer tx.Rollback()
+	// Counted under the tenant's definition lock (beginMCPServerWrite), so two saves cannot both
+	// pass it.
+	var have int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mcp_server WHERE tenant_id=?`, tenantID).Scan(&have); err != nil {
+		return "", err
+	}
+	if have+len(rows) > MaxTenantMCPServers {
+		return "", ErrMCPServerLimit
+	}
 	for _, row := range rows {
 		res, err := s.insertMCPServer(ctx, tx, tenantID, row)
 		if err != nil {

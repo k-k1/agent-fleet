@@ -9,7 +9,8 @@ source_of_truth: "`deploy/compose/.env.example`, `deploy/compose/Caddyfile` and 
 English | [日本語](prepare.ja.md)
 
 Before you stand up Agent Fleet with Docker Compose, check on one page what to ask other people for, what cannot change later, and what to decide.
-When everything is filled in, go on to [Install Agent Fleet](../install.md) and the commands in [Deploy with Docker Compose](install.md). On a single EC2 instance, read [On a single EC2 instance](#on-a-single-ec2-instance) below as well.
+When everything is filled in, go on to [Install Agent Fleet](../install.md) and the commands in [Deploy with Docker Compose](install.md), which start with the `install-compose.sh` helper.
+The helper asks for the Console's name (D-01), the IdP client (D-04), who may sign in (D-05), the first administrator (D-06), the admission policy (D-07) and `DATA_DIR` (D-10), and it generates the secrets (D-09) and looks up `DOCKER_GID` itself. Have those answers in hand before you run it. On a single EC2 instance, read [On a single EC2 instance](#on-a-single-ec2-instance) below as well.
 
 ## How it works
 
@@ -50,13 +51,13 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 ### The host
 
 - [ ] The host's size, and the default memory cap per workspace (`WS_MEMORY`). To put a ceiling on what an administrator may set per workspace, `AF_MAX_WORKSPACE_MEM`
-- [ ] `DOCKER_GID`, the host's docker group (`getent group docker | cut -d: -f3`). A wrong value gives permission denied on the docker socket
+- [ ] `DOCKER_GID`, the host's docker group (`getent group docker | cut -d: -f3`; the helper fills it in). A wrong value gives permission denied on the docker socket
 - [ ] Who may operate the host. Through the Docker socket the Control Plane is equivalent to root on the host ([Protect the compose host](../secure/controls.md#protect-the-compose-host))
 
 ### Names and the way in
 
 - [ ] D-01 The Console's name (`PUBLIC_DOMAIN`, and `PUBLIC_BASE_URL` = `https://<PUBLIC_DOMAIN>`)
-- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#whether-to-use-tls-internal)). With your own proxy, the `caddy` service is dropped and `backup.sh` cannot stop the Control Plane: run the backup as in [When your own proxy fronts it](../run/backup-restore.md#when-your-own-proxy-fronts-it)
+- [ ] D-02 How the certificate is obtained: Let's Encrypt (default), `tls internal` for a closed network, or terminated by a proxy of your own ([Whether to use `tls internal`](../install-decisions.md#whether-to-use-tls-internal)). With your own proxy, the `caddy` service is dropped and `backup.sh` stops only the Control Plane ([When your own proxy fronts it](../run/backup-restore.md#when-your-own-proxy-fronts-it))
 - [ ] D-12 Whether to use preview subdomains (`AF_PREVIEW_DOMAIN`). You provide the wildcard DNS record and certificate, and a TLS endpoint that takes `*.<AF_PREVIEW_DOMAIN>` and passes it to the Control Plane with the original `Host`. The bundled `Caddyfile` serves the Console's name only and issues no wildcard certificate ([Put the preview domain on a separate domain](../secure/controls.md#put-the-preview-domain-on-a-separate-domain))
 
 ### Sign-in
@@ -70,8 +71,8 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### Data and keys
 
-- [ ] D-09 Generate `AF_MASTER_KEY` and `AF_COOKIE_SECRET` (at least 32 random bytes each), and put `AF_MASTER_KEY` in the vault
-- [ ] D-10 `DATA_DIR` (default `/srv/agent-fleet/data`), owned by uid 1000. It holds the database, every member's home and Caddy's certificates
+- [ ] D-09 `AF_MASTER_KEY` and `AF_COOKIE_SECRET` (at least 32 random bytes each; the helper generates them and prints the master key once). Put `AF_MASTER_KEY` in the vault
+- [ ] D-10 `DATA_DIR` (default `/srv/agent-fleet/data`), owned by uid 1000 (the helper creates it, using `sudo` for that directory only). It holds the database, every member's home and Caddy's certificates
 - [ ] D-11 When `backup.sh` runs, where it writes (`OUT_DIR`) and how many generations it keeps (`KEEP`, default 7). The Control Plane stays stopped while it archives, longer with large homes; workspaces keep running ([Back up and restore](../run/backup-restore.md#take-a-backup))
 
 ### Outbound traffic
@@ -80,15 +81,16 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ### Images
 
-- [ ] D-14 Published images (`REGISTRY`, `VERSION`, `WS_IMAGE` as the release bundle ships them) or built from source. With no route to a registry, carry them in as a tar ([Install into a closed network](../run/air-gapped.md))
+- [ ] D-14 Published images (`REGISTRY`, `VERSION`, `WS_IMAGE` as the release bundle ships them; the helper pulls them) or, for contributors, built from source. With no route to a registry, carry them in as a tar ([Install into a closed network](../run/air-gapped.md))
 
 ## On the day you build
 
-1. Check that `curl -s http://127.0.0.1:8099/healthz` on the host prints `ok`, and that a `SUPER_ADMIN_EMAILS` account can sign in at `https://<PUBLIC_DOMAIN>`
-2. Start one workspace. Pulling `WS_IMAGE` beforehand (`docker pull`) spares the first person a wait of several minutes
-3. Put the backup in cron (with your own proxy, the command in [When your own proxy fronts it](../run/backup-restore.md#when-your-own-proxy-fronts-it)), run it once, and check it as in [Check a backup](../run/backup-restore.md#check-a-backup)
-4. Keep a copy of `.env` apart from the data and the backups, and off the instance on ec2-single (the backup does not hold `.env` as long as it sits outside `DATA_DIR`, as shipped). Its secrets go in the vault
-5. Look up the host's outbound address and hand it to whoever keeps the allowlists
+1. Run the helper ([Start from a published release](install.md#1-start-from-a-published-release)), or the [same steps by hand](install.md#the-same-steps-by-hand). It leaves you at the next step with a running Control Plane
+2. Check that `curl -s http://127.0.0.1:8099/healthz` on the host prints `ok`, and that a `SUPER_ADMIN_EMAILS` account can sign in at `https://<PUBLIC_DOMAIN>`
+3. Start one workspace. Pulling `WS_IMAGE` beforehand (`docker pull`) spares the first person a wait of several minutes
+4. Put the backup in cron (with your own proxy, the command in [When your own proxy fronts it](../run/backup-restore.md#when-your-own-proxy-fronts-it)), run it once, and check it as in [Check a backup](../run/backup-restore.md#check-a-backup)
+5. Keep a copy of `.env` apart from the data and the backups, and off the instance on ec2-single (the backup does not hold `.env` as long as it sits outside `DATA_DIR`, as shipped). Its secrets go in the vault
+6. Look up the host's outbound address and hand it to whoever keeps the allowlists
 
 ## On a single EC2 instance
 

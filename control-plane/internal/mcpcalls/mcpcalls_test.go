@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,10 +19,11 @@ import (
 
 // foldStore records what Pull hands the store.
 type foldStore struct {
-	days    []store.MCPCallDay
-	counts  []store.MCPCallCount
-	adopted []store.MCPAdoption
-	defs    []store.MCPServerRow
+	days     []store.MCPCallDay
+	counts   []store.MCPCallCount
+	adopted  []store.MCPAdoption
+	adoptRun string
+	defs     []store.MCPServerRow
 }
 
 func (f *foldStore) MCPCallCursor(context.Context, string) (string, string, error) {
@@ -33,8 +35,8 @@ func (f *foldStore) ListMCPServers(context.Context, string) ([]store.MCPServerRo
 	}
 	return []store.MCPServerRow{{ID: "a"}, {ID: "b"}}, nil
 }
-func (f *foldStore) RecordMCPAdoption(_ context.Context, _, _ string, adopted []store.MCPAdoption) error {
-	f.adopted = adopted
+func (f *foldStore) RecordMCPAdoption(_ context.Context, _, _, run string, adopted []store.MCPAdoption) error {
+	f.adopted, f.adoptRun = adopted, run
 	return nil
 }
 func (f *foldStore) ListMCPCalls(context.Context, string, string, string, string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
@@ -184,18 +186,38 @@ func TestPullMetadataPastTheBoundsKeepsTheCounts(t *testing.T) {
 	}
 }
 
+// A date naming more definitions than a tenant may have now (deleted ones, a tenant from before
+// the bound) does not cost the report: every date is stored, the tenant's current definitions
+// counted.
+func TestPullTakesADateWithMoreDefinitionsThanTheBound(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	owed := time.Now().UTC().AddDate(0, 0, -agentWindowDays-5).Format(dayFmt)
+	var many []map[string]any
+	for i := 0; i <= maxDefs; i++ {
+		many = append(many, map[string]any{"id": fmt.Sprintf("d%d", i), "sent": 1})
+	}
+	f := &foldStore{defs: []store.MCPServerRow{{ID: "d1"}, {ID: "d2"}}}
+	pullReport(t, f, map[string]any{"run": "r", "open": today, "cursor": today, "days": []map[string]any{
+		{"date": owed, "closed": true, "defs": many},
+		{"date": today, "defs": []map[string]any{{"id": "d2", "sent": 3}}},
+	}})
+	if len(f.days) != 2 || len(f.counts) != 3 {
+		t.Fatalf("days %+v counts %+v", f.days, f.counts)
+	}
+}
+
 func TestPullRecordsTheAdoptedRevisions(t *testing.T) {
 	today := time.Now().UTC().Format(dayFmt)
 	f := &foldStore{}
 	pullReport(t, f, map[string]any{"run": "r", "open": today, "cursor": today, "days": []map[string]any{},
 		"adopted": []map[string]any{{"id": "a", "revision": 3}, {"id": "x", "revision": 9}, {"id": "a", "revision": 4}}})
-	if len(f.adopted) != 1 || f.adopted[0] != (store.MCPAdoption{ServerID: "a", Revision: 4}) {
-		t.Fatalf("only the tenant's definitions, each once at its highest: %+v", f.adopted)
+	if len(f.adopted) != 1 || f.adopted[0] != (store.MCPAdoption{ServerID: "a", Revision: 4}) || f.adoptRun != "r" {
+		t.Fatalf("only the tenant's definitions, each once at its highest, of the report's run: %+v run %q", f.adopted, f.adoptRun)
 	}
 	f = &foldStore{}
 	pullReport(t, f, map[string]any{"run": "r", "open": today, "cursor": today, "days": []map[string]any{}})
-	if f.adopted != nil {
-		t.Fatalf("an Agent that reports none records none: %+v", f.adopted)
+	if f.adopted != nil || f.adoptRun != "r" {
+		t.Fatalf("an Agent that reports none records none, still for its run (it ends an earlier run's): %+v run %q", f.adopted, f.adoptRun)
 	}
 	var rep Report
 	_ = json.Unmarshal([]byte(`{"run":"r","open":"`+today+`","cursor":"`+today+`","adopted":[{"id":"a","revision":-1}]}`), &rep)
@@ -237,6 +259,39 @@ func TestCollectedAboveOnlyWhatTheReportCameInBelow(t *testing.T) {
 	}
 }
 
+// A report naming many ids the store never saw compares the same as one without them: the stored
+// totals above it, deleted definitions included, are handed back, and nothing else.
+func TestCollectedAboveIgnoresIdsTheStoreNeverSaw(t *testing.T) {
+	stored := []store.MCPCallCount{
+		{Day: "2027-01-10", ServerID: "a", Sent: 5},
+		{Day: "2027-01-10", ServerID: "deleted", Sent: 2},
+		{Day: "2027-01-10", ServerID: "b", Sent: 1},
+	}
+	defs := []map[string]any{{"id": "a", "sent": 3}, {"id": "b", "sent": 4}}
+	var plain, noisy Report
+	mk := func(defs []map[string]any) Report {
+		b, _ := json.Marshal(map[string]any{"run": "r", "open": "2027-01-10", "cursor": "2027-01-10",
+			"days": []map[string]any{{"date": "2027-01-10", "defs": defs}}})
+		var rep Report
+		if err := json.Unmarshal(b, &rep); err != nil {
+			t.Fatal(err)
+		}
+		return rep
+	}
+	plain = mk(defs)
+	many := slices.Clone(defs)
+	for i := 0; i <= 2*maxDefs; i++ {
+		many = append(many, map[string]any{"id": fmt.Sprintf("x%d", i), "sent": 9})
+	}
+	noisy = mk(many)
+	want := Collected{Run: "r", Days: []CollectedDay{{Date: "2027-01-10", Defs: []CollectedDef{{ID: "a", Sent: 5}, {ID: "deleted", Sent: 2}}}}}
+	for name, rep := range map[string]Report{"plain": plain, "noisy": noisy} {
+		if got := collectedAbove(rep, "2027-01-01", stored); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: %+v, want %+v", name, got, want)
+		}
+	}
+}
+
 func TestIsGoogle(t *testing.T) {
 	for u, want := range map[string]bool{
 		"https://gmailmcp.googleapis.com/mcp/v1":  true,
@@ -259,6 +314,11 @@ type pullStore struct {
 	listErr    error
 	folded     []store.MCPCallCount
 	foldedDays []store.MCPCallDay
+	foldErr    error
+	adoptRuns  []string
+	adoptErr   error
+	// adoptHangs: the adoption write waits for its context to end, as a lock wait does.
+	adoptHangs bool
 }
 
 func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, error) {
@@ -267,8 +327,13 @@ func (p *pullStore) MCPCallCursor(context.Context, string) (string, string, erro
 func (p *pullStore) ListMCPServers(context.Context, string) ([]store.MCPServerRow, error) {
 	return []store.MCPServerRow{{ID: "a"}}, nil
 }
-func (p *pullStore) RecordMCPAdoption(context.Context, string, string, []store.MCPAdoption) error {
-	return nil
+func (p *pullStore) RecordMCPAdoption(ctx context.Context, _, _, run string, _ []store.MCPAdoption) error {
+	p.adoptRuns = append(p.adoptRuns, run)
+	if p.adoptHangs {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return p.adoptErr
 }
 func (p *pullStore) ListMCPCalls(_ context.Context, _, _, from, to string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error) {
 	if p.listErr != nil {
@@ -283,6 +348,9 @@ func (p *pullStore) ListMCPCalls(_ context.Context, _, _, from, to string) ([]st
 	return nil, out, nil
 }
 func (p *pullStore) FoldMCPCalls(_ context.Context, _, _ string, days []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error {
+	if p.foldErr != nil {
+		return p.foldErr
+	}
 	p.folded = append(p.folded, counts...)
 	p.foldedDays = append(p.foldedDays, days...)
 	if p.since == fromSince && p.run == fromRun {
@@ -345,6 +413,81 @@ func TestPullStoresTheReportWhenTheComparisonCannotBeRead(t *testing.T) {
 	}
 	if st.since != "2026-01-01" || st.run != "r1" {
 		t.Fatalf("the cursor stays: %q %q", st.since, st.run)
+	}
+	if !slices.Equal(st.adoptRuns, []string{"r2"}) {
+		t.Fatalf("the report's adoption is stored too, even when it reports none: %v", st.adoptRuns)
+	}
+}
+
+// An adoption write that fails does not stop the hand-back or the cursor, which the Agent waits
+// on: they are done, and the pull reports the failure.
+func TestPullHandsBackAndMovesTheCursorWhenTheAdoptionWriteFails(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	var puts int
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			puts++
+			takeAll(w, Collected{})
+			return
+		}
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[]}]}`))
+	}))
+	defer agent.Close()
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(dayFmt)
+	st := &pullStore{since: yesterday, run: "r2", stored: []store.MCPCallCount{{Day: today, ServerID: "a", Sent: 5}}, adoptErr: errors.New("database is locked")}
+	err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t")
+	if err == nil || !strings.Contains(err.Error(), "database is locked") {
+		t.Fatalf("the failed write is reported: %v", err)
+	}
+	if puts != 1 || st.since != today {
+		t.Fatalf("hand-backs %d, cursor %q (want 1 and %s)", puts, st.since, today)
+	}
+}
+
+// An adoption write that waits (a lock) is cut at its own share of the pull's deadline, so the
+// hand-back and the cursor still finish inside it.
+func TestPullCutsAHangingAdoptionWriteBeforeTheDeadline(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(dayFmt)
+	var puts int
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			puts++
+			takeAll(w, Collected{})
+			return
+		}
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[]}]}`))
+	}))
+	defer agent.Close()
+	st := &pullStore{since: yesterday, run: "r2", stored: []store.MCPCallCount{{Day: today, ServerID: "a", Sent: 5}}, adoptHangs: true}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	err := Pull(ctx, st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the cut write is reported: %v", err)
+	}
+	if puts != 1 || st.since != today || ctx.Err() != nil {
+		t.Fatalf("hand-backs %d, cursor %q, pull deadline passed %v", puts, st.since, ctx.Err())
+	}
+}
+
+// A hand-back the Agent never answers does not cost the run's adoption either.
+func TestPullStoresTheAdoptionWhenTheHandBackFails(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(`{"run":"r2","open":"` + today + `","cursor":"` + today + `","days":[{"date":"` + today + `","defs":[]}]}`))
+	}))
+	defer agent.Close()
+	st := &pullStore{since: today, run: "r2", stored: []store.MCPCallCount{{Day: today, ServerID: "a", Sent: 5}}}
+	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err == nil {
+		t.Fatal("the failed hand-back is reported")
+	}
+	if !slices.Equal(st.adoptRuns, []string{"r2"}) {
+		t.Fatalf("adoption: %v", st.adoptRuns)
 	}
 }
 
@@ -518,6 +661,57 @@ func TestSplitCollectedFitsTheAgentsBounds(t *testing.T) {
 	if len(splitCollected(Collected{Run: "r"})) != 0 {
 		t.Fatal("nothing to hand back is no body")
 	}
+	// Owed dates go once, in the first body, and alone they are still a body.
+	c.Owed = []string{"2026-09-01"}
+	bodies := splitCollected(c)
+	for i, b := range bodies {
+		if (i == 0) != (len(b.Owed) == 1) {
+			t.Fatalf("body %d carries owed dates %v", i, b.Owed)
+		}
+	}
+	if b := splitCollected(Collected{Run: "r", Owed: []string{"2026-09-01"}}); len(b) != 1 || len(b[0].Days) != 0 || b[0].Days == nil {
+		t.Fatalf("owed dates alone: %+v", b)
+	}
+}
+
+// The owed dates a pull confirms are those before the Agent's window that the report carried
+// closed, and only once the fold stored them: a failed fold confirms nothing, so the Agent keeps
+// reporting them.
+func TestPullConfirmsOwedDatesOnlyOnceStored(t *testing.T) {
+	now := time.Now().UTC()
+	today := now.Format(dayFmt)
+	closed := now.AddDate(0, 0, -agentWindowDays-10).Format(dayFmt)
+	open := now.AddDate(0, 0, -agentWindowDays-5).Format(dayFmt)
+	inWindow := now.AddDate(0, 0, -3).Format(dayFmt)
+	var puts []Collected
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			var c Collected
+			_ = json.NewDecoder(r.Body).Decode(&c)
+			puts = append(puts, c)
+			takeAll(w, Collected{})
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"run":"r1","open":"%s","cursor":"%s","days":[`+
+			`{"date":"%s","closed":true,"defs":[{"id":"a","sent":1}]},{"date":"%s","closed":true,"defs":[{"id":"a","sent":1}]},`+
+			`{"date":"%s","defs":[{"id":"a","sent":1}]},{"date":"%s","closed":true,"defs":[{"id":"a","sent":1}]}]}`,
+			today, today, closed, closed, open, inWindow)
+	}))
+	defer agent.Close()
+	a := Agent{Client: agent.Client(), Endpoint: agent.URL}
+	failing := &pullStore{since: today, run: "r1", foldErr: errors.New("fold failed")}
+	if err := Pull(context.Background(), failing, a, "m", "t"); err == nil {
+		t.Fatal("a failed fold answered nil")
+	}
+	if len(puts) != 0 {
+		t.Fatalf("a failed fold confirmed %+v", puts)
+	}
+	if err := Pull(context.Background(), &pullStore{since: today, run: "r1"}, a, "m", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if len(puts) != 1 || !slices.Equal(puts[0].Owed, []string{closed}) {
+		t.Fatalf("confirmed %+v, want %s alone (closed, before the window, named once)", puts, closed)
+	}
 }
 
 // takeAll answers a hand-back as an Agent that keeps every date and definition it names.
@@ -542,17 +736,86 @@ func TestTakenMarks(t *testing.T) {
 		{Date: "2027-01-02", Defs: []CollectedDef{{ID: "a", Sent: 7}}},
 		{Date: "2027-01-03", Defs: []CollectedDef{{ID: "a", Sent: 1}}}, // not kept
 	}}
-	days, counts := takenMarks(c, []CollectedTaken{
+	days, counts := takenMarks([]Collected{c}, [][]CollectedTaken{{
 		{Date: "2027-01-01", IDs: []string{"a", "x", "a"}},
 		{Date: "2027-01-02", IDs: []string{"a"}, All: true},
 		{Date: "2027-01-09", IDs: []string{"a"}, All: true},
-	})
+	}})
 	if !reflect.DeepEqual(days, []store.MCPCallDay{{Day: "2027-01-02", Partial: true}}) {
 		t.Fatalf("days %+v", days)
 	}
 	want := []store.MCPCallCount{{Day: "2027-01-01", ServerID: "a", Sent: 5, Partial: true}, {Day: "2027-01-02", ServerID: "a", Sent: 7, Partial: true}}
 	if !reflect.DeepEqual(counts, want) {
 		t.Fatalf("counts %+v", counts)
+	}
+}
+
+// An answer is read against the body it answered: a date or definition another body named is not
+// stored, even when the whole hand-back names it, and a date split across bodies is named once
+// however many answers keep it.
+func TestTakenMarksReadsEachAnswerAgainstItsOwnBody(t *testing.T) {
+	bodies := []Collected{
+		{Days: []CollectedDay{{Date: "2027-01-01", Defs: []CollectedDef{{ID: "a", Sent: 5}}}, {Date: "2027-01-02", Defs: []CollectedDef{{ID: "a", Sent: 6}}}}},
+		{Days: []CollectedDay{{Date: "2027-01-01", Defs: []CollectedDef{{ID: "b", Sent: 2}}}, {Date: "2027-01-03", Defs: []CollectedDef{{ID: "c", Sent: 9}}}}},
+	}
+	days, counts := takenMarks(bodies, [][]CollectedTaken{
+		{{Date: "2027-01-01", IDs: []string{"a", "b"}, All: true}},
+		// The second body's answer names the first body's definition on its date, the first
+		// body's date, and its own, and the date it shares with the first whole.
+		{{Date: "2027-01-01", IDs: []string{"a", "b"}, All: true}, {Date: "2027-01-02", IDs: []string{"a"}, All: true}, {Date: "2027-01-03", IDs: []string{"c", "a"}}},
+	})
+	if !reflect.DeepEqual(days, []store.MCPCallDay{{Day: "2027-01-01", Partial: true}}) {
+		t.Fatalf("days %+v: a date the answering body did not name is not marked", days)
+	}
+	want := []store.MCPCallCount{
+		{Day: "2027-01-01", ServerID: "a", Sent: 5, Partial: true},
+		{Day: "2027-01-01", ServerID: "b", Sent: 2, Partial: true},
+		{Day: "2027-01-03", ServerID: "c", Sent: 9, Partial: true},
+	}
+	if !reflect.DeepEqual(counts, want) {
+		t.Fatalf("counts %+v, want %+v", counts, want)
+	}
+}
+
+// A pull whose Agent answers one body with an entry only another body named does not store it.
+func TestPullDoesNotStoreAnEntryAnotherBodyNamed(t *testing.T) {
+	today := time.Now().UTC().Format(dayFmt)
+	var stored []store.MCPCallCount
+	defs := []store.MCPServerRow{}
+	// Enough definitions on one date to split it across two bodies, and one more date after it.
+	for i := 0; i < collectedDefsMax+5; i++ {
+		id := fmt.Sprintf("d%03d", i)
+		stored = append(stored, store.MCPCallCount{Day: today, ServerID: id, Sent: 1})
+		defs = append(defs, store.MCPServerRow{ID: id})
+	}
+	var bodies []Collected
+	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			var c Collected
+			_ = json.NewDecoder(r.Body).Decode(&c)
+			bodies = append(bodies, c)
+			// The first body is answered with nothing kept, the second with a definition only the
+			// first named.
+			taken := []CollectedTaken{}
+			if len(bodies) > 1 {
+				taken = append(taken, CollectedTaken{Date: today, IDs: []string{"d000"}})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"taken": taken})
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"run":"r1","open":"%s","cursor":"%s","days":[{"date":"%s","defs":[]}]}`, today, today, today)
+	}))
+	defer agent.Close()
+	st := &defsStore{pullStore: pullStore{since: today, run: "r1", stored: stored}, defs: defs}
+	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 2 {
+		t.Fatalf("%d bodies", len(bodies))
+	}
+	// d000 is in the first body only: the second body's answer names it, which that body never sent.
+	if len(st.lastCounts) != 0 || len(st.lastDays) != 0 {
+		t.Fatalf("marks from an answer to another body: %+v %+v", st.lastDays, st.lastCounts)
 	}
 }
 
@@ -581,10 +844,12 @@ func TestPullStoresADateTheAgentLostWhole(t *testing.T) {
 func TestPullDoesNotCompareAnOwedDateBeforeTheRead(t *testing.T) {
 	today := time.Now().UTC().Format(dayFmt)
 	owed := time.Now().UTC().AddDate(0, 0, -agentWindowDays-10).Format(dayFmt)
-	var puts int
+	var puts []Collected
 	agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut {
-			puts++
+			var c Collected
+			_ = json.NewDecoder(r.Body).Decode(&c)
+			puts = append(puts, c)
 			takeAll(w, Collected{})
 			return
 		}
@@ -595,8 +860,8 @@ func TestPullDoesNotCompareAnOwedDateBeforeTheRead(t *testing.T) {
 	if err := Pull(context.Background(), st, Agent{Client: agent.Client(), Endpoint: agent.URL}, "m", "t"); err != nil {
 		t.Fatal(err)
 	}
-	if puts != 0 {
-		t.Fatalf("%d hand-backs for an owed date before the read", puts)
+	if len(puts) != 1 || len(puts[0].Days) != 0 || !slices.Equal(puts[0].Owed, []string{owed}) {
+		t.Fatalf("hand-backs for an owed date before the read: %+v, want its confirmation alone", puts)
 	}
 	for _, c := range st.folded {
 		if c.Partial {

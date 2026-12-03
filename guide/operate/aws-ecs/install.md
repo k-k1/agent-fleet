@@ -14,7 +14,7 @@ The stacks and their order are in [Understand the ECS layout](overview.md). What
 
 | What you do | What happens |
 |---|---|
-| Once per account, create the service-linked roles. If you will split spend, also turn on billing access in Billing | ECS clusters can be created. The Control Plane can read spend |
+| Once per account, create the service-linked roles. If you will split spend, also make sure Cost Explorer is available to the account | ECS clusters can be created. The Control Plane can read spend |
 | Deploy `00-network`, `10-data` and `20-platform` | The network, EFS and RDS, ECR, the cluster and the IAM roles are built |
 | Push the images to ECR | ECS can pull them |
 | If you use them, deploy `40-ec2-pool`, `50-tts` and `60-engines` | The slot pool, speech and your own inference engines are built |
@@ -43,10 +43,17 @@ aws iam create-service-linked-role --aws-service-name spot.amazonaws.com || true
 
 For a deployment that declares a `spot` offer, run the third line too.
 
-### Turn on billing access (optional)
+### Make Cost Explorer available (optional)
 
-If you will split spend per member, turn on "IAM user and role access to Billing information" in the Billing console of the payer account. The templates cannot set it.
-While it is off, every `ce:GetCostAndUsage` call by `CpTaskRole` fails even though the policy is attached.
+If you will split spend per member, the Control Plane reads it through the Cost Explorer API (`ce:GetCostAndUsage`) as `CpTaskRole`. The templates grant that permission. Whether the call succeeds also depends on these, which the templates cannot set:
+
+| What | Who sets it | Notes |
+|---|---|---|
+| Cost Explorer is enabled | The management (payer) account, once: in the Billing and Cost Management console, open Cost Explorer and choose **Launch Cost Explorer**. AWS documents this step for the management account's root user | The API cannot enable it. Enabling it in the management account enables it for the member accounts too |
+| Member accounts may use Cost Explorer | The management account, in the Cost Management preferences ("Linked account access") | Only when the deployment runs in a member account. It applies to all member accounts or none, and not to a member account in an AWS Billing Conductor billing group. A member account sees only its own spend |
+| No service control policy or permissions boundary keeps `ce:` actions out | The organization's administrator, or whoever set a boundary on the role | A deny, or an allow-list that leaves `ce:` out, wins over `CpTaskRole`'s policy. Service control policies apply only in member accounts |
+
+"IAM user and role access to Billing information" in the Billing console is not one of these. It decides whether IAM users and roles (SSO roles included) can open the Billing and Cost Management console pages; it does not apply to the Cost Explorer API. Turn it on only if people need those pages.
 
 Activating the cost allocation tags comes after the build ([Split spend per member](#split-spend-per-member-optional)).
 
@@ -218,11 +225,11 @@ ACM's DNS validation and the Route 53 alias are automated. Certificate issuance 
 
 ## Split spend per member (optional)
 
-Optional, but it cannot be backfilled: if you want it, start on the day you build.
+Optional. If you want it, start on the day you build: spend can be split only for days when the resources already carried the tags.
 
 **Deploying the stacks does none of this.** The templates carry only the IAM permission (`ce:GetCostAndUsage` on `CpTaskRole`). The tags are written by the running Control Plane, and there is no CloudFormation resource that activates a cost allocation tag. The order is:
 
-1. Before the build, turn on billing access ([Turn on billing access](#turn-on-billing-access-optional))
+1. Before the build, make sure Cost Explorer is available ([Make Cost Explorer available](#make-cost-explorer-available-optional))
 2. Deploy the stacks and start the Control Plane (the steps above on this page)
 3. **Start one workspace.** The Control Plane writes the tags onto resources. Start it on the day you build, even if nobody uses it yet
 4. Wait for AWS to discover the tag keys (up to 24 hours)
@@ -230,7 +237,7 @@ Optional, but it cannot be backfilled: if you want it, start on the day you buil
 
 | Point | Details |
 |---|---|
-| Not retroactive | Spend from before activation can never be attributed to anyone. Neither can the spend during the wait |
+| Only tagged days | Spend from days before the Control Plane wrote the tags can never be attributed to anyone. Activation counts from the moment it is made; the days between the first tag and activation, the wait included, come back only with a backfill (below) |
 | Once per key per account | Activation is keyed on the tag key alone, with no value dimension. New tenants and members need nothing |
 | Payer account only | Under AWS Organizations only the management (payer) account can activate |
 | An unseen key cannot be activated | A key AWS has never seen on a real resource is refused with `ValidationException: Tag keys not found` |
@@ -248,6 +255,15 @@ aws ce update-cost-allocation-tags-status --region us-east-1 \
 ```
 
 `list-cost-allocation-tags` shows what AWS has found. A key listed as `Inactive` can be made `Active` at once; a key missing from the list is one nothing has written yet. The wait applies only the first time a key appears.
+
+To attribute the days between the first tag and activation, the management account can backfill. **A backfill applies the current status of every cost allocation tag in the account, not only the Control Plane's keys**: a key someone has since switched off loses its past months as well, from the backfill month on. Check `list-cost-allocation-tags` first. Replace `YYYY-MM` with the earliest month that holds the spend, at most twelve months back (the date is always the first of the month). AWS accepts one request every 24 hours, and none while one is in progress:
+
+```bash
+aws ce start-cost-allocation-tag-backfill --region us-east-1 --backfill-from "YYYY-MM-01T00:00:00Z"
+aws ce list-cost-allocation-tag-backfill-history --region us-east-1
+```
+
+Cost Explorer shows the result at its first daily refresh after the backfill reaches `SUCCEEDED` in the history. The Console shows a backfilled day only if the Control Plane re-reads that day after that refresh: each run re-reads the last 7 days by default, today included (`AF_CLOUD_COST_WINDOW_DAYS`, [Limits](../../ref/limits.md)). A day that has left that window by then keeps what the Control Plane recorded, so backfill as soon as the keys are active.
 
 ## Related
 
