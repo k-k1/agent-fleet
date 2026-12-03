@@ -234,8 +234,8 @@ func TestCloudCostPollerFollowsPagination(t *testing.T) {
 	}
 }
 
-// A poller failure must be REPORTED, not swallowed. AccessDenied here (the account
-// never enabled IAM access to billing) produces exactly the same empty screen as "this
+// A poller failure must be REPORTED, not swallowed. AccessDenied here (Cost Explorer
+// unavailable to this account) produces exactly the same empty screen as "this
 // deployment spent nothing", and only one of those is true.
 func TestCloudCostPollerSurfacesTheError(t *testing.T) {
 	ce := &fakeCE{err: fmt.Errorf("AccessDeniedException: not authorized to perform ce:GetCostAndUsage")}

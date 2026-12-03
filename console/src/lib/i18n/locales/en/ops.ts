@@ -302,14 +302,14 @@ export const ops: Record<keyof typeof jaOps, string> = {
   "cost.load_error": "Could not load cloud cost.",
   "cost.lag": "Cost Explorer runs about {h} hours behind.",
   "cost.estimated_note": "The most recent days are not final yet and will still change.",
-  // ⚠️ Activation is not retroactive, so this is permanent, not a loading state.
+  // The poller re-reads only a trailing window, so this gap is permanent, not a loading state.
   "cost.no_backfill":
-    "Nothing is available before {day}: cost allocation tags only apply from the moment they are switched on, and cannot be backfilled.",
+    "Nothing is available before {day}: the Control Plane re-reads only the last few days, so days before it started splitting spend are never filled in, even by a backfill in AWS.",
   "cost.unverified_runtime":
     "Tagging for this runtime has not yet been confirmed against a live deployment, so figures may be incomplete.",
   "cost.poll_error": "Cost Explorer could not be read, so these figures are stale or empty:",
   "cost.tags_pending":
-    "Not yet counting {keys}: AWS has not finished registering the tag, so spend on that axis is being lost right now and cannot be recovered later. This usually clears within a day.",
+    "Not yet counting {keys}: AWS has not finished registering the tag, so spend on that axis is not being attributed. This usually clears within a day. The days in between stay unattributed unless the management account backfills the tag activation in AWS within a few days.",
   "cost.tags_error":
     "The cost allocation tags could not be switched on automatically, so spend is not being attributed and that gap is permanent:",
   "cost.tags_declined": "Switched off in the billing console, so it is left alone: {keys}",

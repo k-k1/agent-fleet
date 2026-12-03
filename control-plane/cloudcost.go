@@ -14,9 +14,10 @@
 //     writes days into cloud_cost_daily and every API reads the table (decision 7).
 //   - Recent days are `Estimated` and keep moving for about a day. So the poller
 //     re-fetches a trailing window and REPLACES those days rather than accumulating.
-//   - Cost allocation has NO BACKFILL. Days before the tags were activated are not
-//     "zero", they are unknowable — and the API has to be able to say which is which,
-//     because a confident zero here is a lie that never corrects itself.
+//   - Days before the tags were activated are not "zero", they are unknowable here:
+//     the poller never re-reads them, so even a backfill the management account runs in
+//     AWS does not reach the store beyond the trailing window. The API has to be able to
+//     say which is which, because a confident zero here is a lie that never corrects itself.
 package main
 
 import (
@@ -73,8 +74,9 @@ type cloudCostPoller struct {
 	window int
 	now    func() time.Time
 	// lastErr is what the API reports when the poller cannot reach CE at all — an
-	// AccessDenied here means the deployment never enabled billing access for IAM
-	// roles, and the Console must say that instead of drawing an empty chart.
+	// AccessDenied here means Cost Explorer is not enabled, member accounts are not
+	// allowed to use it, or an SCP denies it, and the Console must say that instead of
+	// drawing an empty chart.
 	lastErr atomic.Value // string
 	lastRun atomic.Value // string
 	// tagState is the last cost-allocation-tag activation result (costTagState).
@@ -84,7 +86,7 @@ type cloudCostPoller struct {
 }
 
 // lastError is the poller's most recent failure, or "". Read by the API so an
-// AccessDenied (the account never enabled IAM access to billing) reaches the screen
+// AccessDenied (Cost Explorer unavailable to this account) reaches the screen
 // instead of looking like "nothing was spent".
 func (p *cloudCostPoller) lastError() string {
 	v, _ := p.lastErr.Load().(string)
@@ -517,9 +519,9 @@ type cloudCostMeta struct {
 	Estimated bool `json:"estimated"`
 	// LagHours is the delay to state next to the numbers rather than in a footnote.
 	LagHours int `json:"lag_hours"`
-	// Error is a poller failure surfaced to the reader — an AccessDenied means the
-	// account never enabled billing access for IAM roles, which looks exactly like
-	// "we spent nothing" if it is swallowed.
+	// Error is a poller failure surfaced to the reader — an AccessDenied means Cost
+	// Explorer is unavailable to this account, which looks exactly like "we spent
+	// nothing" if it is swallowed.
 	Error string `json:"error,omitempty"`
 	// Profile lets one response answer "should this screen exist" too.
 	Profile runtime.CostProfile `json:"profile"`
