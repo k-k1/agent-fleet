@@ -9,6 +9,7 @@ English | [日本語](install.ja.md)
 
 Stand up your first deployment with Docker Compose, up to the point where the first administrator signs in and can welcome members.
 The commands to type are in [Deploy with Docker Compose](compose/install.md), and what to prepare beforehand is in [Prepare a Docker Compose deployment](compose/prepare.md). This page says what each step decides and what to watch for.
+The variable names here are those of Docker Compose's `.env`. On ECS or Kubernetes, the same decisions have other names: see [Prepare an ECS deployment](aws-ecs/prepare.md), [Prepare a Kubernetes deployment](kubernetes/prepare.md), and the list every target shares, [Deployment decisions](../ref/deploy-decisions.md).
 
 ## How it works
 

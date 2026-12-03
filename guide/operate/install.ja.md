@@ -9,6 +9,7 @@ source_of_truth: "各変数の意味は deploy/compose/.env.example（食い違�
 
 Docker Compose で最初の配備を構築し、最初の管理者がサインインしてメンバーを迎えられるところまで進めます。
 打つコマンドは [Docker Compose で構築する](compose/install.ja.md) に、前もって準備することは [Docker Compose での配備を準備する](compose/prepare.ja.md) にあります。このページには、各手順で何を決め、何に気をつけるかを書きます。
+ここでの変数名は Docker Compose の `.env` のものです。ECS や Kubernetes では、同じことを別の名前で決めます。[ECS への配備を準備する](aws-ecs/prepare.ja.md)、[Kubernetes への配備を準備する](kubernetes/prepare.ja.md)、どの形態にも共通の一覧の [配備で決めること](../ref/deploy-decisions.ja.md) を見てください。
 
 ## 全体像
 
