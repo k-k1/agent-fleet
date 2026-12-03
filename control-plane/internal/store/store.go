@@ -38,6 +38,7 @@ type Store interface {
 	SettingsStore
 	UsageStore
 	UsageHistoryStore
+	MCPCallStore
 	EngineModelStore
 	EngineIngestStore
 	EngineUsageAttributionStore

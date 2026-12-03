@@ -8,6 +8,8 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/k-k1/agent-fleet/control-plane/internal/adminnotice"
@@ -65,6 +67,12 @@ type usageSampler struct {
 	diskBudget time.Duration
 	// diskNext is where the next sweep starts reading disks (see recordDisks).
 	diskNext int
+	// mcpBusy, mcpNext and mcpWG belong to the MCP call collector (pullMCPCallJobs): whether one
+	// is running, where the next starts (read and written only by the running one), and a way for
+	// a test to wait for it.
+	mcpBusy atomic.Bool
+	mcpNext int
+	mcpWG   sync.WaitGroup
 }
 
 func newUsageSampler(mgr *manager, interval time.Duration) *usageSampler {
@@ -122,6 +130,10 @@ func (u *usageSampler) sample(ctx context.Context) {
 	// first (defers run last-in first-out): history is accounting, the disk gauge is cosmetic.
 	var pulls []usagePullJob
 	defer func() { u.pullUsageJobs(ctx, pulls) }()
+	// MCP call totals are collected by a worker of their own, handed the list first after the
+	// walk (registered last, so it runs first): it waits for nothing above.
+	var mcpCalls []mcpCallJob
+	defer func() { u.pullMCPCallJobs(ctx, mcpCalls) }()
 	found := map[string]bool{}
 	var overdue []overdueStart
 	var silent []silentCandidate
@@ -151,6 +163,7 @@ func (u *usageSampler) sample(ctx context.Context) {
 			if state != "running" {
 				continue
 			}
+			mcpCalls = append(mcpCalls, mcpCallJob{ws: ws, rt: rt})
 			if key := endpointKey(rt.Endpoint()); key != "" {
 				if flagged {
 					silent = append(silent, silentCandidate{rt: rt, ws: ws, key: key})
@@ -368,6 +381,7 @@ func (u *usageSampler) prune(ctx context.Context, now time.Time) {
 	// the rows of an engine nobody runs any more.
 	u.pruneUsageHistory(ctx, now)
 	u.pruneLimitHistory(ctx, now)
+	u.pruneMCPCalls(ctx, now)
 	if err := u.mgr.store.PruneEngineHourly(ctx, cutoff); err != nil {
 		log.Printf("showback: prune hourly engine occupancy: %v", err)
 	}

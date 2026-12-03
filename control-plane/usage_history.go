@@ -11,8 +11,10 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
+	"github.com/k-k1/agent-fleet/control-plane/internal/mcpcalls"
 	"github.com/k-k1/agent-fleet/control-plane/internal/runtime"
 	"github.com/k-k1/agent-fleet/control-plane/internal/store"
 	"github.com/k-k1/agent-fleet/control-plane/internal/usagehistory"
@@ -162,15 +164,12 @@ func (m *manager) stopAtLastSighting(ctx context.Context, ws store.Workspace, rt
 }
 
 func (m *manager) stopRecordedAt(ctx context.Context, ws store.Workspace, rt runtime.Runtime, pull, atLastSeen bool) error {
-	if _, ok := usageHistoryRuntime(rt); !ok {
-		return rt.Stop(ctx)
-	}
+	_, history := usageHistoryRuntime(rt)
 	if pull {
-		pctx, cancel := context.WithTimeout(ctx, usageStopPullTimeout)
-		if err := m.pullUsageHistory(pctx, ws.MembershipID, rt); err != nil {
-			log.Printf("usage history: pull before stop (ws=%s): %v", ws.ID, err)
-		}
-		cancel()
+		m.pullBeforeStop(ctx, ws, rt, history)
+	}
+	if !history {
+		return rt.Stop(ctx)
 	}
 	if !atLastSeen {
 		atLastSeen = noTaskUp(ctx, rt)
@@ -184,6 +183,36 @@ func (m *manager) stopRecordedAt(ctx context.Context, ws store.Workspace, rt run
 		m.closeLaunch(ctx, ws.MembershipID, at)
 	}
 	return err
+}
+
+// pullBeforeStop makes the pulls before a Stop the CP issues: the MCP call totals on every
+// runtime, and the usage history where the runtime keeps one. They run at once, in one budget:
+// usageStopPullTimeout, or half of what is left of the caller's deadline, and none at all below
+// usageStopMinRemaining, so the Stop after them always keeps a live context and at least half
+// its time.
+func (m *manager) pullBeforeStop(ctx context.Context, ws store.Workspace, rt runtime.Runtime, history bool) {
+	budget := usageStopPullTimeout
+	if dl, ok := ctx.Deadline(); ok {
+		left := time.Until(dl)
+		if left < usageStopMinRemaining {
+			return
+		}
+		budget = min(budget, left/2)
+	}
+	pctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	var wg sync.WaitGroup
+	if history {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := m.pullUsageHistory(pctx, ws.MembershipID, rt); err != nil {
+				log.Printf("usage history: pull before stop (ws=%s): %v", ws.ID, err)
+			}
+		}()
+	}
+	logMCPCallsPull("before stop", ws, m.pullMCPCalls(pctx, ws, rt))
+	wg.Wait()
 }
 
 // usageStopProbeTimeout bounds the reads noTaskUp makes before a Stop. They are accounting: when
@@ -497,4 +526,114 @@ func (a adminAPI) memberUsageHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.usageHistoryFor(w, r, "", mem.ID, true)
+}
+
+// --- MCP call totals (ADR 0149 decision 4): the manager's half of internal/mcpcalls ---
+
+// mcpCallsAfterStartEvery is mcpcalls.AfterStartEvery; a variable so a test can shrink it.
+var mcpCallsAfterStartEvery = mcpcalls.AfterStartEvery
+
+func (m *manager) pullMCPCalls(ctx context.Context, ws store.Workspace, rt runtime.Runtime) error {
+	a := mcpcalls.Agent{Client: agentStatsClient, Endpoint: rt.Endpoint(), Token: rt.Token()}
+	return mcpcalls.Pull(ctx, m.store, a, ws.MembershipID, ws.TenantID)
+}
+
+// logMCPCallsPull logs a failed pull, except an Agent that does not serve the route.
+func logMCPCallsPull(when string, ws store.Workspace, err error) {
+	if err != nil && !errors.Is(err, mcpcalls.ErrUnsupported) {
+		log.Printf("mcp calls: pull %s (ws=%s): %v", when, ws.ID, err)
+	}
+}
+
+// pullMCPCallsAfterStart is the pull after a Start: the new Agent is not up yet, so it retries on
+// a slow beat until it answers or the budget ends (the sampler picks up anything missed).
+func (m *manager) pullMCPCallsAfterStart(ws store.Workspace, rt runtime.Runtime) {
+	ctx, cancel := context.WithTimeout(context.Background(), mcpcalls.AfterStartBudget)
+	defer cancel()
+	t := time.NewTicker(mcpCallsAfterStartEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			err := m.pullMCPCalls(ctx, ws, rt)
+			if err == nil || errors.Is(err, mcpcalls.ErrUnsupported) {
+				return
+			}
+		}
+	}
+}
+
+// mcpCallJob is one running workspace the sweep collects from.
+type mcpCallJob struct {
+	ws store.Workspace
+	rt runtime.Runtime
+}
+
+// pullMCPCallJobs hands the sweep's running workspaces to one collector of their own, so the
+// MCP pulls never delay the accounting, the history pulls or the disk readings behind them. A
+// sweep that finds the last collector still working skips its turn. The collector has half the
+// sampling interval, each Agent at most usageSessionTimeout, and starts where the last one stopped,
+// so a slow head of the list cannot starve the tail for good.
+func (u *usageSampler) pullMCPCallJobs(ctx context.Context, jobs []mcpCallJob) {
+	if len(jobs) == 0 || !u.mcpBusy.CompareAndSwap(false, true) {
+		return
+	}
+	u.mcpWG.Add(1)
+	go func() {
+		defer u.mcpWG.Done()
+		defer u.mcpBusy.Store(false)
+		bctx, cancel := context.WithTimeout(ctx, u.interval/2)
+		defer cancel()
+		start := u.mcpNext % len(jobs)
+		for i := 0; i < len(jobs); i++ {
+			if bctx.Err() != nil {
+				return
+			}
+			j := jobs[(start+i)%len(jobs)]
+			// The next collector starts after this one, whether or not it answers in time.
+			u.mcpNext = start + i + 1
+			pctx, pcancel := context.WithTimeout(bctx, usageSessionTimeout)
+			logMCPCallsPull("on the sweep", j.ws, u.mgr.pullMCPCalls(pctx, j.ws, j.rt))
+			pcancel()
+		}
+	}()
+}
+
+// pruneMCPCalls drops what is past the CP's retention.
+func (u *usageSampler) pruneMCPCalls(ctx context.Context, now time.Time) {
+	if err := u.mgr.store.PruneMCPCalls(ctx, mcpcalls.PruneBefore(now)); err != nil {
+		log.Printf("mcp calls: prune: %v", err)
+	}
+}
+
+// adminMCPCalls (GET /api/admin/tenants/{slug}/mcp-calls?from=&to=) — the tenant definitions'
+// MCP tool-call totals by member, day and definition, for that tenant's administrator (a super
+// admin for any tenant). Counts only, never money (ADR 0048 decision 2).
+func (a adminAPI) adminMCPCalls(w http.ResponseWriter, r *http.Request) {
+	_, t, ok := a.tenantAdminFor(w, r, r.PathValue("slug"))
+	if !ok {
+		return
+	}
+	from, to, aerr := usageRange(r)
+	if aerr != nil {
+		writeAPIErr(w, aerr)
+		return
+	}
+	if from > to {
+		writeAPIErr(w, &apiError{http.StatusBadRequest, "bad_request", "from must not be after to"})
+		return
+	}
+	defs, err := a.mgr.store.ListMCPServers(r.Context(), t.ID)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	days, counts, err := a.mgr.store.ListMCPCalls(r.Context(), t.ID, from, to)
+	if err != nil {
+		writeAPIErr(w, internalErr(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, mcpcalls.Build(t.Slug, from, to, defs, days, counts))
 }

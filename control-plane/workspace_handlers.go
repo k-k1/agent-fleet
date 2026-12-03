@@ -724,6 +724,8 @@ func (a workspaceAPI) ensureWorkspaceStartedRTLocked(ctx context.Context, res *r
 	if f, ok := rt.(runtime.StartFencer); ok {
 		f.CommitStart()
 	}
+	// The MCP call counters are on home too, on every runtime.
+	go a.mgr.pullMCPCallsAfterStart(res.ws, rt)
 	if launchID != "" {
 		// The previous launches' minutes are still on home: fetch them once this container's
 		// Agent answers, filed under their own launch ids.
