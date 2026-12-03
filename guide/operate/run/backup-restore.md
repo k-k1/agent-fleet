@@ -55,18 +55,9 @@ After each run, generations beyond `KEEP` are deleted automatically.
 
 ### When your own proxy fronts it
 
-With your own proxy in front, the `caddy` service is dropped from compose, and `backup.sh` cannot stop the Control Plane: the archive would be taken while the database is being written. Stop it yourself, in cron as well:
+With your own proxy in front, the `caddy` service is dropped from compose. Run `backup.sh` as usual, in cron too: it stops the services that are in compose, so only `cp` here, and starts them again afterwards. Your proxy keeps running and answers with an error while the Control Plane is down.
 
-```bash
-#!/bin/bash
-cd /path/to/deploy/compose || exit 1     # the directory holding docker-compose.yml and .env
-rc=0
-if docker compose stop cp; then ./backup.sh --no-stop || rc=$?; else rc=1; fi
-docker compose start cp || rc=1
-exit $rc
-```
-
-Save it as a script and run that from cron. It takes no archive when the stop fails, always starts the Control Plane again, and exits non-zero when any step failed.
+`backup.sh` exits non-zero without writing an archive when the Control Plane is still running after the stop, and it still tries to start the services again. It never archives a database that is being written, unless you pass `--no-stop`.
 
 ### Check a backup
 
@@ -76,7 +67,7 @@ Save it as a script and run that from cron. It takes no archive when the stop fa
 
 ### Effect on members
 
-- By default `backup.sh` **stops the Control Plane and Caddy while it tars `${DATA_DIR}`**, so that the SQLite database is consistent, then starts them again. The larger the homes, the longer the stop
+- By default `backup.sh` **stops the Control Plane (and Caddy, when it is in compose) while it tars `${DATA_DIR}`**, so that the SQLite database is consistent, then starts them again. The larger the homes, the longer the stop
 - **Members' workspaces (`af-ws-*`) keep running.** They are not compose services, so the agents' work inside them carries on
 - While they are stopped, Console sign-in, API relaying, and the connections through the Console (terminals, previews) do not answer. An open terminal is cut and has to reconnect
 

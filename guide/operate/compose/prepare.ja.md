@@ -56,7 +56,7 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 ### 名前と入口
 
 - [ ] D-01 Console の名前（`PUBLIC_DOMAIN` と、`https://<PUBLIC_DOMAIN>` にする `PUBLIC_BASE_URL`）
-- [ ] D-02 証明書の取り方。Let's Encrypt（既定）、閉じたネットワークなら `tls internal`、または自前のプロキシで終端する（[`tls internal` を使うか](../install-decisions.ja.md#tls-internal-を使うか)）。自前のプロキシにすると `caddy` サービスを外すため、`backup.sh` が Control Plane を止められない。バックアップは [自前のプロキシを前に置いているとき](../run/backup-restore.ja.md#自前のプロキシを前に置いているとき) のとおりに取る
+- [ ] D-02 証明書の取り方。Let's Encrypt（既定）、閉じたネットワークなら `tls internal`、または自前のプロキシで終端する（[`tls internal` を使うか](../install-decisions.ja.md#tls-internal-を使うか)）。自前のプロキシにすると `caddy` サービスを外すため、`backup.sh` は Control Plane だけを止める（[自前のプロキシを前に置いているとき](../run/backup-restore.ja.md#自前のプロキシを前に置いているとき)）
 - [ ] D-12 プレビュー用サブドメインを使うか（`AF_PREVIEW_DOMAIN`）。ワイルドカードの DNS レコードと証明書に加えて、`*.<AF_PREVIEW_DOMAIN>` を受けて元の `Host` のまま Control Plane に渡す TLS の終端も自分で用意する。同梱の `Caddyfile` は Console の名前しか受けず、ワイルドカードの証明書も発行しない（[プレビュー用ドメインを別のドメインに置く](../secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く)）
 
 ### サインイン
