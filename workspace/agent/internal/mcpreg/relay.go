@@ -287,13 +287,13 @@ const consoleHint = "open the Agent Fleet Console, Settings > Connections > MCP 
 func relayGrantProblem(id string, err error) *relayProblem {
 	switch {
 	case errors.Is(err, ErrNotSignedIn), errors.Is(err, ErrSignInAgain):
-		return &relayProblem{http.StatusBadGateway, "this MCP server is not signed in (or its sign-in expired); " + consoleHint}
+		return &relayProblem{status: http.StatusBadGateway, msg: "this MCP server is not signed in (or its sign-in expired); " + consoleHint}
 	case errors.Is(err, ErrMorePermission):
-		return &relayProblem{http.StatusBadGateway, "this MCP server's sign-in does not cover it as it is now (more permission needed); " + consoleHint}
+		return &relayProblem{status: http.StatusBadGateway, msg: "this MCP server's sign-in does not cover it as it is now (more permission needed); " + consoleHint}
 	default:
 		// The authorization server could not be reached or refused for another reason.
 		log.Printf("mcp relay: %s: the grant could not be renewed", id)
-		return &relayProblem{http.StatusBadGateway, "the sign-in for this MCP server could not be renewed right now; try again, and if it persists " + consoleHint}
+		return &relayProblem{status: http.StatusBadGateway, msg: "the sign-in for this MCP server could not be renewed right now; try again, and if it persists " + consoleHint}
 	}
 }
 
@@ -341,9 +341,10 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 	if r.Method == http.MethodPost {
 		switch post = classifyPOST(r.Header, body); {
 		case post.toolCall():
-			mc = newMeterCall(meter, def, post.tool, true).from(r, body, false)
+			id, _ := watchedCallID(body)
+			mc = newMeterCall(meter, def, post.tool, true, id, r.Header, body).from(r, body, false)
 		case post.kind == postUnclassifiable:
-			mc = newMeterCall(meter, def, "", false)
+			mc = newMeterCall(meter, def, "", false, nil, r.Header, body)
 		}
 	}
 
@@ -362,7 +363,7 @@ func serveRelay(w http.ResponseWriter, r *http.Request, key string, meter *meter
 			// What is sent is the rewritten body, and it alone decides: a tool call, or an
 			// unclassifiable POST that is never counted as one (ADR 0149 decision 1).
 			sent := classifyPOST(r.Header, call.body)
-			mc = newMeterCall(meter, def, call.tool, sent.toolCall()).from(r, call.body, true)
+			mc = newMeterCall(meter, def, call.tool, sent.toolCall(), call.id, r.Header, call.body).from(r, call.body, true)
 			serveElicitingCall(w, r, def, target, call, mc)
 			return
 		}
@@ -400,14 +401,24 @@ func problemOutcome(mc *meterCall, p *relayProblem) string {
 }
 
 // relayProblem is a request the relay could not complete: the status and text the CLI is told.
-// A zero status means the CLI went away and is told nothing.
+// A zero status means the CLI went away and is told nothing. With result set, the CLI is told a
+// complete JSON-RPC result for the request id instead, with 200 (a tool call a daily limit
+// refused: a CLI may retry a 429 or read it as a broken transport, ADR 0149 decision 5).
 type relayProblem struct {
 	status int
 	msg    string
+	id     json.RawMessage
+	result json.RawMessage
 }
 
 func (p *relayProblem) write(w http.ResponseWriter) {
-	if p.status != 0 {
+	switch {
+	case p.result != nil:
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rawObject(map[string]json.RawMessage{"jsonrpc": json.RawMessage(`"2.0"`), "id": p.id, "result": p.result}))
+	case p.status != 0:
 		relayFail(w, p.status, p.msg)
 	}
 }
@@ -477,7 +488,7 @@ func relayExchange(ctx context.Context, r *http.Request, id string, target *url.
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
 			_ = resp.Body.Close()
-			return nil, &relayProblem{http.StatusBadGateway, "the MCP server refused the renewed sign-in; " + consoleHint}
+			return nil, &relayProblem{status: http.StatusBadGateway, msg: "the MCP server refused the renewed sign-in; " + consoleHint}
 		}
 	}
 	return resp, nil
@@ -613,7 +624,7 @@ func relayBound(resource string, target *url.URL) bool {
 
 func relayChanged(id string) *relayProblem {
 	log.Printf("mcp relay: %s: the registered URL and the sign-in no longer match", id)
-	return &relayProblem{http.StatusBadGateway, "this MCP server's address or sign-in changed while the request was in flight; " + consoleHint}
+	return &relayProblem{status: http.StatusBadGateway, msg: "this MCP server's address or sign-in changed while the request was in flight; " + consoleHint}
 }
 
 // noteInsufficientScope records a 403 whose challenge says insufficient_scope, with the scope it
@@ -726,7 +737,7 @@ func relayUpstreamDown(id string, err error) *relayProblem {
 		err = ue.Err
 	}
 	log.Printf("mcp relay: %s: upstream: %v", id, err)
-	return &relayProblem{http.StatusBadGateway, "the MCP server could not be reached"}
+	return &relayProblem{status: http.StatusBadGateway, msg: "the MCP server could not be reached"}
 }
 
 func relayCopyResponse(w http.ResponseWriter, r *http.Request, resp *http.Response, watch *respWatch) {

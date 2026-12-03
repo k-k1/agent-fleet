@@ -18,7 +18,7 @@
 //            scatter a family across the group every time one member answered.
 import { sessionTier } from "../sessions/order.ts";
 import { childrenIndex, familyRows } from "../sessions/family.ts";
-import { sessionFolder } from "../../lib/project.ts";
+import { placeByWorkingCopy, sessionFolder, storedSession } from "../../lib/project.ts";
 import { sessionInWorkingSet } from "../../lib/workingSets.ts";
 import { compareText } from "../../lib/intl.ts";
 import type { Repo } from "../repos/store.ts";
@@ -166,12 +166,14 @@ export function foldFamilies(
 
 /** The grid, grouped by repository. set=null means every session (no filter). */
 export function overviewGroups(
-  sessions: Session[],
+  rawSessions: Session[],
   repos: Repo[],
   set: WorkingSet | null,
   showStopped: boolean,
   collapsed: ReadonlySet<string> = new Set(),
 ): OverviewGroup[] {
+  // A session started through a link is placed by its working-copy id, as the tree places it.
+  const sessions = placeByWorkingCopy(rawSessions, repos, set);
   const byFolder = new Map(repos.map((r) => [r.name, r]));
   const scoped = sessions.filter((s) => (showStopped || !!s.alive) && (!set || sessionInWorkingSet(set, s, byFolder)));
   const groups = new Map<string, OverviewGroup>();
@@ -191,7 +193,7 @@ export function overviewGroups(
     g.alive = aliveCount(ordered);
     g.total = ordered.length;
     const folded = foldFamilies(ordered, collapsed);
-    g.sessions = folded.sessions;
+    g.sessions = folded.sessions.map(storedSession);
     g.fold = folded.fold;
   }
   // Headings in name order, stable while sessions come and go: a grid that is watched must

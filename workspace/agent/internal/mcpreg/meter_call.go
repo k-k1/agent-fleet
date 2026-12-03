@@ -2,6 +2,7 @@ package mcpreg
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
@@ -31,10 +32,16 @@ const (
 // meterCall is one relayed POST the counter sees: a tool call (toolCall), or one the relay could
 // not sort (unclassifiable, never a tool call).
 type meterCall struct {
-	m                 *meterStore
-	def, origin, tool string
-	toolCall          bool
-	unclassifiable    bool
+	m                       *meterStore
+	def, origin, name, tool string
+	toolCall                bool
+	unclassifiable          bool
+	// hint is the daily limit of the definition the relay resolved (meterStore.limitLocked).
+	hint int64
+	// id is the tool call's JSON-RPC id, for the result a daily limit answers it with.
+	id json.RawMessage
+	// unsortable is how an unclassifiable POST is refused on a limited definition.
+	unsortable *relayProblem
 
 	begun   bool
 	gotConn atomic.Bool
@@ -138,16 +145,49 @@ func (c *meterCall) finish() {
 	c.m.enqueueRow(rowJob{row: row, lookup: lookup})
 }
 
-// newMeterCall meters into m, the store of the relay that serves the call.
-func newMeterCall(m *meterStore, def ServerDef, tool string, toolCall bool) *meterCall {
-	return &meterCall{m: m, def: def.ID, origin: def.Origin, tool: tool, toolCall: toolCall, unclassifiable: !toolCall}
+// newMeterCall meters into m, the store of the relay that serves the call. id is the tool call's
+// JSON-RPC id; body and h are what is sent, which tell how an unclassifiable one is refused.
+func newMeterCall(m *meterStore, def ServerDef, tool string, toolCall bool, id json.RawMessage, h http.Header, body []byte) *meterCall {
+	c := &meterCall{m: m, def: def.ID, origin: def.Origin, name: def.Name, tool: tool, toolCall: toolCall, unclassifiable: !toolCall, id: id, hint: def.DailyCallLimit}
+	if c.unclassifiable {
+		c.unsortable = unsortableProblem(h, body)
+	}
+	return c
+}
+
+// unsortableProblem is how a limited definition refuses a POST the relay could not sort (ADR 0149
+// decision 5): it may carry a tool call the limit would not see.
+func unsortableProblem(h http.Header, body []byte) *relayProblem {
+	switch {
+	case contentEncoded(h):
+		return &relayProblem{status: http.StatusUnsupportedMediaType, msg: "this MCP server has a daily call limit, and the relay cannot count a compressed request; send it uncompressed"}
+	case firstByte(body) == '[':
+		return &relayProblem{status: http.StatusBadRequest, msg: "this MCP server has a daily call limit, and the relay cannot count a batch; send one message per request"}
+	default:
+		return &relayProblem{status: http.StatusBadRequest, msg: "this MCP server has a daily call limit, and the relay cannot tell whether this request is a tool call; send one plain JSON-RPC message"}
+	}
+}
+
+// refusal is the problem a refused admission answers with: a tool call is answered with a complete
+// tool result saying why (the agent shows it to the model), anything else with an HTTP status.
+func (c *meterCall) refusal(a meterAdmission) *relayProblem {
+	switch a.verdict {
+	case meterSealed:
+		return relayStopping
+	case meterUnsortable:
+		if c.unsortable != nil {
+			return c.unsortable
+		}
+		return unsortableProblem(nil, nil)
+	}
+	return &relayProblem{status: http.StatusOK, id: c.id, result: errorResult(limitText(c.name, a))}
 }
 
 func (c *meterCall) deadlineHit() bool { return c != nil && c.write.Load() == writeExpired }
 
 var (
-	relayStopping = &relayProblem{http.StatusServiceUnavailable, "the relay is stopping; try again"}
-	relayTooSlow  = &relayProblem{http.StatusGatewayTimeout, "the MCP server could not be reached in time"}
+	relayStopping = &relayProblem{status: http.StatusServiceUnavailable, msg: "the relay is stopping; try again"}
+	relayTooSlow  = &relayProblem{status: http.StatusGatewayTimeout, msg: "the MCP server could not be reached in time"}
 )
 
 // firstAttempt prepares the first attempt: it takes and persists the reservation, and for a tool
@@ -173,10 +213,11 @@ func (c *meterCall) firstAttempt(ctx context.Context) (context.Context, func(*ht
 		// to the next store's recovery instead of sending it uncounted. Counting it on the
 		// connection may count one whose body the server then declined: that only leans towards
 		// partial.
-		resv, _, ok := m.reserve(c.def, c.origin, resvUnclassifiable)
-		if !ok {
-			return ctx, nil, relayStopping
+		a := m.reserve(c.def, c.origin, resvUnclassifiable, c.hint)
+		if a.verdict != meterAdmitted {
+			return ctx, nil, c.refusal(a)
 		}
+		resv := a.resv
 		trace.GotConn = func(httptrace.GotConnInfo) {
 			c.gotConn.Store(true)
 			c.counted.Do(func() { m.settleUnclassifiable(resv, true) })
@@ -186,10 +227,11 @@ func (c *meterCall) firstAttempt(ctx context.Context) (context.Context, func(*ht
 		}
 		return httptrace.WithClientTrace(ctx, trace), done, nil
 	}
-	resv, taken, ok := m.reserveWriting(c.def, c.origin)
-	if !ok {
-		return ctx, nil, relayStopping
+	a := m.reserve(c.def, c.origin, resvWriting, c.hint)
+	if a.verdict != meterAdmitted {
+		return ctx, nil, c.refusal(a)
 	}
+	resv, taken := a.resv, a.taken
 	left := meterWriteDeadline - time.Since(taken)
 	if left <= 0 {
 		// Decided here, before any connection is asked for: nothing was written.

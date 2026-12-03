@@ -1026,7 +1026,7 @@ func TestMeterClosingRefusesReservations(t *testing.T) {
 	m.mu.Lock()
 	m.closing = true
 	m.mu.Unlock()
-	if _, _, ok := m.reserveWriting("d1", OriginUser); ok {
+	if a := m.reserveWriting("d1", OriginUser); a.verdict == meterAdmitted {
 		t.Fatal("a closing store took a reservation")
 	}
 }
