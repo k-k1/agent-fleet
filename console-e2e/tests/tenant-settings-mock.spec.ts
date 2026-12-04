@@ -132,7 +132,7 @@ test("tenant admin: sign-in methods are editable but approval is not offered, an
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0).locator(".as-name")).toHaveText("Google でサインイン");
   await expect(rows.nth(0).locator("code")).toHaveText("google");
-  await expect(rows.nth(0).locator(".idp-state")).toHaveText("配備共通");
+  await expect(rows.nth(0).locator(".idp-state")).toHaveText("デプロイメント共通");
   // The tenant's own row is present: a tenant admin can manage their own IdP.
   await expect(rows.nth(1).locator(".as-name")).toHaveText("entra");
   await expect(rows.nth(1).locator(".idp-state")).toHaveText("承認待ち");
@@ -195,7 +195,7 @@ test("tenant admin: Admin disappears, and members and operations are reachable f
   await expect(modal.locator(".member-detail")).toBeVisible();
   // The whole offboarding set belongs to tenant_admin (docs/log/61 §61.10.6, decision 26).
   await expect(modal.locator(".member-detail button", { hasText: "メンバーを外す" })).toHaveCount(1);
-  await expect(modal.locator(".member-detail button", { hasText: "home を掃除" })).toHaveCount(1);
+  await expect(modal.locator(".member-detail button", { hasText: "ホームのクリーンアップ" })).toHaveCount(1);
   // Granting tenant_admin belongs to the deployment admin, so it is not offered here.
   await expect(modal.locator(".member-detail button", { hasText: "テナント管理者にする" })).toHaveCount(0);
   await modal.locator(".tenant-drill .admin-back").click();
@@ -303,7 +303,7 @@ test("tenant admin: a GitHub row asks for the org and shows no issuer / tid / tr
   // reach existing accounts.
   const linkClaim = form.locator(".ssm-fld", { hasText: "同一アカウントの見分け方" }).locator("select");
   await expect(linkClaim).toHaveCount(1);
-  await expect(linkClaim.locator("option")).toHaveText(["既定（sub で見分ける）", "oid"]);
+  await expect(linkClaim.locator("option")).toHaveText(["デフォルト（sub で見分ける）", "oid"]);
   const issuer = form.locator(".ssm-fld", { hasText: "issuer（発行者 URL）" }).locator("input");
   await expect(issuer).toHaveValue("");
 });
@@ -343,7 +343,7 @@ test("deployment admin: deployment-wide methods appear in the tenant's list with
   await page.locator(".acct-menu .acct-item", { hasText: "管理" }).click();
   await page.locator(".tc-name", { hasText: "Acme" }).first().click();
   // Opening a tenant replaces the whole rail, landing on limits; methods sit in the login group.
-  await page.locator(".settings-rail-item", { hasText: "サインイン方式" }).click();
+  await page.locator(".settings-rail-item", { hasText: "サインイン方法" }).click();
 
   // The answer sits on the same row as the toggle being flipped; on another screen, someone who
   // was refused would never reach it.
@@ -355,7 +355,7 @@ test("deployment admin: deployment-wide methods appear in the tenant's list with
   await expect(rows.nth(1).locator("code")).toHaveText("entra");
   // issuer is returned only to super_admin (§61.17.9 (1)); when it is, show it on the row.
   await expect(rows.nth(1).locator(".as-repo")).toHaveText(IDP.issuer);
-  await expect(rows.nth(1).locator(".idp-state")).toHaveText("配備共通");
+  await expect(rows.nth(1).locator(".idp-state")).toHaveText("デプロイメント共通");
   // The tenant's own row comes last (off, since it is not yet approved). Deployment-wide
   // methods offer neither edit nor delete.
   await expect(rows.nth(2).locator(".as-name")).toHaveText("entra");
@@ -407,7 +407,7 @@ test("deployment admin: turning off the button still reads, right there, that si
   await page.locator(".acct-btn").click();
   await page.locator(".acct-menu .acct-item", { hasText: "管理" }).click();
   await page.locator(".tc-name", { hasText: "Acme" }).first().click();
-  await page.locator(".settings-rail-item", { hasText: "サインイン方式" }).click();
+  await page.locator(".settings-rail-item", { hasText: "サインイン方法" }).click();
 
   const methods = page.locator(".admin-panel", { hasText: "このテナントで使えるサインイン方法" });
   const note = methods.locator(".admin-hint", { hasText: "受け入れは続きます" });

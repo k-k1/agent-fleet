@@ -202,7 +202,7 @@ describe("workspace store recreate / cleanHome failures", () => {
       serve(answer(501, { error: { code: "home_wipe_unsupported", message: "not available here" } }));
       const fail = await useWorkspaceStore.getState()[op](true);
       expect(fail?.untouched).toBe(true);
-      expect(fail?.message).toContain("この配備では使えない操作です");
+      expect(fail?.message).toContain("このデプロイメントでは使えない操作です");
     });
 
     it(`${op}: a failure after the stop is not untouched`, async () => {
