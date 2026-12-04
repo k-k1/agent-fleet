@@ -212,6 +212,7 @@ Kiro はアシスタントチャットとしては**利用できません**（he
 | WSL2 や単一ユーザー Linux で個人利用・Docker なし | **Native**（下記） | unprivileged user namespaces が使える x86_64 または arm64 の Linux/WSL2（素の WSL2 は可）、`curl` か `wget`、ディスク ~1.5 GB。arm64 は CI でビルド・起動を確認しています。実機での報告を歓迎します |
 | Apple Silicon の Mac で単独利用（colima・OrbStack・Docker Desktop、および Lima と OrbStack の VM での native で確認済み） | macOS 用 overlay を重ねた **Docker Compose**、または Linux VM（Lima、OrbStack のマシン）の中の **Native** | Docker Desktop・OrbStack・colima のどれか。`127.0.0.1:8099` で単独利用。手順は [macOS（Apple Silicon）で動かす](https://github.com/k-k1/agent-fleet/blob/main/guide/operate/compose/macos.ja.md)。macOS で `install.sh` を実行するとインストールせずにこの 2 つを案内します。ほかの Mac での報告を歓迎します（[#2961](https://github.com/k-k1/agent-fleet/issues/2961)） |
 | 自社の Linux サーバでチーム利用 | **Docker Compose**（下記） | Docker Engine + `docker compose`、ホストに向けた公開ドメイン（自動 TLS。内部 CA フォールバックあり）、ログイン用の IdP クライアント（Google OAuth 2.0 クライアントまたは OIDC アプリ） |
+| 自分の AWS アカウントでチーム利用 | **AWS ECS**（下記） | CloudFormation のスタックと IAM ロールを作れる AWS アカウント、Console の名前を置く Route 53 の公開ホストゾーン、ログイン用の IdP クライアント |
 
 全版共通: 各ワークスペースの初回起動時にエージェント CLI のピン版導入で一度だけ
 外向きネットワークが必要です（air-gap の代替手順は各同梱 README に記載）。また
@@ -310,6 +311,22 @@ OIDC）、最初の管理者、サインインを許す相手、データのデ�
 同梱の `README.md` が完全な runbook です: 前提条件・鍵生成・TLS / ドメイン設定・
 バックアップ / リストア・アップグレード・トラブルシュート。（git プロバイダ OAuth は
 `.env` ではなく、Console でテナント毎に登録します。）
+
+## AWS ECS への導入（チーム・自分の AWS アカウント）
+
+構築するアカウントとリージョンで AWS CloudShell を開き、次を実行します:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash
+```
+
+バンドルを取得・検証し、Console の DNS 名と Route 53 のゾーン、IdP のクライアント、最初の管理者、
+サインインを許す相手、`Persistence`、ワークスペースを EC2 スロットプールで動かすかをたずねます。
+シークレットを SSM に入れ（マスターキーは 1 度だけ端末に表示するので保管庫に入れてください。質問なしで
+実行したときは、読み出すコマンドを代わりに表示します）、途中でイメージを GHCR から ECR にコピーしながら CloudFormation のスタックを構築します（30 分ほど）。
+中断した構築は同じコマンドで続きから進み、新しい `AF_VERSION=<版>` を付ければ更新します。
+IdP には `https://<fqdn>/oauth2/callback` を登録します。残りと、質問なしで実行するための
+`AF_INSTALL_*` の答えは、ガイドの「ECS に構築する」にあります。
 
 ## アンインストール / データの消去（native 版）
 

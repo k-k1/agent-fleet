@@ -241,6 +241,82 @@ if ! "${AWS[@]}" iam get-role --role-name AWSServiceRoleForEC2Fleet >/dev/null 2
   af_run "${AWS[@]}" iam create-service-linked-role --aws-service-name ec2fleet.amazonaws.com >/dev/null 2>&1 || true
 fi
 
+# IAM names are account-wide while stacks are regional: 20-platform names its roles
+# af-<stack>-cp-task and so on with no region in them. A second deployment in another region
+# under the same stack names gets as far as 20-platform and rolls back on "already exists",
+# with 00 and 10 already built. A role that exists is this deployment's only when the stack of
+# that name in this region lists it among its resources: the name alone also fits a stack of the
+# same name built from another template, or one in another region. A read that fails is a stop,
+# never "no role".
+inlist() { local w; for w in $2; do [ "$w" = "$1" ] && return 0; done; return 1; } # inlist <word> <words>
+iam_taken() { # iam_taken <role|instance-profile> <name>: 0 taken, 1 free, 2 unreadable
+  local out
+  if out="$("${AWS[@]}" iam "get-$1" "--$1-name" "$2" --query 'Arn' --output text 2>&1)"; then return 0; fi
+  case "$out" in *NoSuchEntity*) return 1 ;; esac
+  say_missing "cannot read IAM $1 $2: $out"
+  return 2
+}
+for pair in "$AF_STACK_PLATFORM:role/cp-task role/exec role/ws-exec role/ws-task" "${AF_STACK_POOL:+$AF_STACK_POOL:role/slot}" \
+            "${AF_STACK_ENGINES:+$AF_STACK_ENGINES:role/engine role/engine-task role/ingest-task instance-profile/engine}"; do
+  [ -n "$pair" ] || continue
+  st="${pair%%:*}"
+  if ! st_status="$(af_stack_status "$st")"; then
+    say_missing "cannot tell whether stack $st exists in $AF_REGION (above)"; continue
+  fi
+  owned=""
+  if [ -n "$st_status" ] && [ "$st_status" != REVIEW_IN_PROGRESS ]; then
+    if ! owned="$("${AWS[@]}" cloudformation list-stack-resources --stack-name "$st" \
+          --query "StackResourceSummaries[?(ResourceType=='AWS::IAM::Role' || ResourceType=='AWS::IAM::InstanceProfile') && PhysicalResourceId].join('=',[ResourceType,PhysicalResourceId])" \
+          --output text 2>&1)"; then
+      say_missing "cannot list the resources of stack $st: $owned"; continue
+    fi
+  fi
+  for item in ${pair#*:}; do
+    name="af-$st-${item#*/}"
+    rc=0; iam_taken "${item%%/*}" "$name" || rc=$?
+    [ "$rc" != 2 ] || break
+    [ "$rc" = 0 ] || continue
+    # Type and name together: 60-engines gives a role and an instance profile the same name.
+    case "${item%%/*}" in role) type=AWS::IAM::Role ;; *) type=AWS::IAM::InstanceProfile ;; esac
+    ! inlist "$type=$name" "$owned" || continue
+    say_missing "IAM ${item%%/*} $name already exists, but stack $st in $AF_REGION does not own it: another deployment of this account uses the name. IAM names are account-wide; give this one other stack names (env: AF_STACK_NETWORK, AF_STACK_DATA, AF_STACK_PLATFORM, AF_STACK_POOL, and --stack)"
+    break
+  done
+done
+# ECR repository names are fixed (20-platform's RepositoryName lines) and regional: one
+# deployment per region. Another one's repositories make 20-platform roll back on "already
+# exists" after 00 and 10. Any one of them left over counts, not only af-control-plane.
+if [ "$AF_LIVE" != 1 ]; then
+  if ! st_status="$(af_stack_status "$AF_STACK_PLATFORM")"; then
+    say_missing "cannot tell whether stack $AF_STACK_PLATFORM exists in $AF_REGION (above)"
+  elif [ -z "$st_status" ] || [ "$st_status" = REVIEW_IN_PROGRESS ]; then
+    fixed="$(sed -n 's/^ *RepositoryName: *//p' "$HERE/cfn/20-platform.yaml")"
+    if ! repos="$("${AWS[@]}" ecr describe-repositories --query 'repositories[].repositoryName' --output text 2>&1)"; then
+      say_missing "cannot read ECR in $AF_REGION: $repos"
+    else
+      for r in $repos; do
+        inlist "$r" "$fixed" || continue
+        say_missing "ECR repository $r already exists in $AF_REGION, but stack $AF_STACK_PLATFORM is not built: another deployment uses this region. The repositories have fixed names, so build this one in another region"
+        break
+      done
+    fi
+  else
+    # A built platform serves one ingress stack; a second one would run a second Control Plane
+    # on the same database. Its exports say which ingress imports it.
+    if ! imp="$("${AWS[@]}" cloudformation list-imports --export-name "$AF_STACK_PLATFORM-ExecRoleArn" --query Imports --output text 2>&1)"; then
+      case "$imp" in
+        *"(ValidationError) when calling the ListImports operation"*"is not imported by any stack"*) imp="" ;;
+        *) say_missing "cannot read the imports of $AF_STACK_PLATFORM-ExecRoleArn: $imp"; imp="" ;;
+      esac
+    fi
+    for i in $imp; do
+      [ "$i" = "$AF_STACK_INGRESS" ] && continue
+      say_missing "stack $AF_STACK_PLATFORM already serves the ingress stack $i in $AF_REGION: one platform serves one deployment"
+      break
+    done
+  fi
+fi
+
 af_read_params 30-ingress
 p30() { local p; for p in ${AF_PARAMS[@]+"${AF_PARAMS[@]}"}; do case "$p" in "$1"=*) echo "${p#*=}"; return ;; esac; done; }
 SSM_PREFIX="$(p30 SsmPrefix)"; : "${SSM_PREFIX:=/af-cp}"

@@ -509,7 +509,8 @@ jobs:
         run: |
           set -eux
           for f in deploy/release/publish-dist.sh deploy/release/dist-repo/install.sh \
-                   deploy/release/dist-repo/install-compose.sh \
+                   deploy/release/dist-repo/install-compose.sh deploy/release/dist-repo/install-ecs.sh \
+                   deploy/local/install-ecs-stub-test.sh \
                    deploy/release/notes-body.sh deploy/release/gen-changelog.sh \
                    deploy/release/scan-forbidden.sh \
                    deploy/release/republish-dist.sh deploy/release/cli-drift-warn.sh \
@@ -519,7 +520,8 @@ jobs:
             bash -n "$f"
           done
           shellcheck deploy/release/publish-dist.sh deploy/release/dist-repo/install.sh \
-            deploy/release/dist-repo/install-compose.sh \
+            deploy/release/dist-repo/install-compose.sh deploy/release/dist-repo/install-ecs.sh \
+            deploy/local/install-ecs-stub-test.sh \
             deploy/release/notes-body.sh deploy/release/gen-changelog.sh \
             deploy/release/scan-forbidden.sh \
             deploy/release/republish-dist.sh deploy/release/cli-drift-warn.sh \
@@ -529,6 +531,11 @@ jobs:
 
       - name: publish/install stub run (call-sequence + file:// flow)
         run: deploy/local/dist-stub-test.sh
+
+      # The ECS installer ships in the same dist repository; the release commit has to pass its
+      # stub run too, not only the PR that last touched it.
+      - name: CloudShell ECS installer stub run (stub aws, file:// release)
+        run: deploy/local/install-ecs-stub-test.sh
 
       # republish-dist.sh rewrites a published release body in place; the stub
       # pins that it replaces the notice without eating the notes underneath.
