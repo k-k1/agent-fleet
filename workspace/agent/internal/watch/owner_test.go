@@ -115,43 +115,86 @@ func TestWakersUnknownWhenTheStateCannotBeRead(t *testing.T) {
 	}
 }
 
-// flakyStore is a stored state that could not be read for a while (an I/O error) and then can.
+// flakyStore is a stored state that cannot be read for a while (an I/O error), then can, or is
+// gone. It answers from one read (StateLoader) and counts the reads.
 type flakyStore struct {
 	memStore
-	broken bool
+	broken, gone bool
+	reads        int
 }
 
-func (f *flakyStore) Load() (State, bool) {
-	if f.broken {
-		return State{}, false
+func (f *flakyStore) LoadState() (State, bool, error) {
+	f.reads++
+	switch {
+	case f.broken:
+		return State{}, false, errors.New("input/output error")
+	case f.gone:
+		return State{}, false, nil
 	}
-	return f.memStore.Load()
+	st, ok := f.memStore.Load()
+	return st, ok, nil
 }
 
-func (f *flakyStore) Unreadable() bool { return f.broken }
-
-func TestWakersKnownAgainOnceTheStateCanBeRead(t *testing.T) {
-	// What a healthy run stored: one watch of a's.
+// flakyEngine is an engine over a stored state holding one watch of a's that cannot be read yet.
+func flakyEngine(t *testing.T) (*Engine, *flakyStore, *clock) {
+	t.Helper()
 	prev, saved, c := newTestEngine(&fakeSource{}, &fakeSink{answer: Wait})
 	subscribe(t, prev, "a", "o/r#1", "pr.merged")
 	st := &flakyStore{memStore: *saved, broken: true}
-	e := New(st, &fakeSink{}, &fakeSource{})
+	e := New(st, &fakeSink{answer: Wait}, &fakeSource{})
 	e.now = c.now
+	return e, st, c
+}
+
+func TestWakersKnownAgainOnceTheStateCanBeRead(t *testing.T) {
+	e, st, c := flakyEngine(t)
+	ctx := context.Background()
 	if _, _, ok := e.Wakers("a"); ok {
 		t.Fatal("an unreadable state answered as if it knew")
 	}
 	st.broken = false
-	if _, _, ok := e.Wakers("a"); ok {
-		t.Fatal("read again before loadRetryEvery passed")
+	e.Tick(ctx)
+	if _, _, ok := e.Wakers("a"); ok || st.reads != 1 {
+		t.Fatalf("read again before loadRetryEvery passed: ok=%v reads=%d", ok, st.reads)
 	}
 	c.add(loadRetryEvery)
+	if _, _, ok := e.Wakers("a"); ok || st.reads != 1 {
+		t.Fatalf("a read outside Tick retried the load: ok=%v reads=%d", ok, st.reads)
+	}
+	e.Tick(ctx)
 	w, _, ok := e.Wakers("a")
 	if !ok || w != 1 {
 		t.Fatalf("after the state became readable: watches=%d ok=%v, want the stored watch and ok", w, ok)
 	}
-	// Still readable: a later failure is a new one, and an owner with nothing reads as known.
 	if _, _, ok := e.Wakers("nobody"); !ok {
 		t.Fatal("a readable state answered unknown")
+	}
+}
+
+func TestWakersStayUnknownWhileTheStateStillCannotBeRead(t *testing.T) {
+	e, st, c := flakyEngine(t)
+	e.Wakers("a") // the first read, which fails
+	ctx := context.Background()
+	c.add(loadRetryEvery)
+	e.Tick(ctx)
+	if _, _, ok := e.Wakers("a"); ok || st.reads != 2 {
+		t.Fatalf("a second failure: ok=%v reads=%d, want unknown after two reads", ok, st.reads)
+	}
+	c.add(loadRetryEvery / 2)
+	e.Tick(ctx)
+	if st.reads != 2 {
+		t.Fatalf("read again %d times within loadRetryEvery of the last failure", st.reads-2)
+	}
+}
+
+func TestWakersKnownWhenTheUnreadableStateIsGone(t *testing.T) {
+	e, st, c := flakyEngine(t)
+	e.Wakers("a") // the first read, which fails
+	st.broken, st.gone = false, true
+	c.add(loadRetryEvery)
+	e.Tick(context.Background())
+	if w, _, ok := e.Wakers("a"); !ok || w != 0 {
+		t.Fatalf("a state gone since: watches=%d ok=%v, want none and ok", w, ok)
 	}
 }
 

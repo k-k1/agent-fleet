@@ -120,9 +120,8 @@ type Engine struct {
 	// bars nobody; it must be cheap and must not call back into the engine.
 	Barred func(owner string) bool
 	// loadFailed: the stored state exists and could not be read, so the empty state in use is
-	// a fallback and not a fact (Wakers). load reads again while it is set, at most every
-	// loadRetryEvery (loadTriedAt): kept for the process's life, one passing I/O error held
-	// every queue delivery on the workspace open as "unknown" until the Agent restarted.
+	// a fallback and not a fact (Wakers). retryLoadLocked reads again while it is set
+	// (loadTriedAt: when the last read was).
 	loadFailed  bool
 	loadTriedAt time.Time
 	// inflight counts, per subscription ID, the claimed notices being delivered: a capped
@@ -156,34 +155,86 @@ func (e *Engine) Source(kind string) (Source, bool) {
 	return nil, false
 }
 
-// loadRetryEvery bounds how often a state that could not be read is read again: every engine
-// call loads first, and the session list asks once per row.
+// loadRetryEvery bounds how often a state that could not be read is read again.
 const loadRetryEvery = 30 * time.Second
 
+// stateRead is what one read of the store found.
+type stateRead int
+
+const (
+	stateFound stateRead = iota
+	stateAbsent
+	stateFailed
+)
+
+// readState reads the store once. A StateLoader answers found, absent or failed from that one
+// read; otherwise a failed Load is told apart by a second look (Unreadable), which can see a file
+// the first one could not and call it absent.
+func (e *Engine) readState() (State, stateRead) {
+	if l, ok := e.store.(StateLoader); ok {
+		st, found, err := l.LoadState()
+		switch {
+		case err != nil:
+			return State{}, stateFailed
+		case !found:
+			return State{}, stateAbsent
+		}
+		return st, stateFound
+	}
+	if st, ok := e.store.Load(); ok {
+		return st, stateFound
+	}
+	if u, can := e.store.(StateUnreadable); can && u.Unreadable() {
+		return State{}, stateFailed
+	}
+	return State{}, stateAbsent
+}
+
 func (e *Engine) load() {
-	if e.loaded && (!e.loadFailed || e.now().Sub(e.loadTriedAt) < loadRetryEvery) {
+	if e.loaded {
 		return
 	}
-	retry := e.loaded
 	e.loaded, e.loadTriedAt = true, e.now()
-	if st, ok := e.store.Load(); ok {
-		if retry {
-			log.Printf("watch: the stored state can be read again")
-		}
-		e.state, e.loadFailed = st, false
-	} else if u, can := e.store.(StateUnreadable); can && u.Unreadable() {
-		if !e.loadFailed {
-			log.Printf("watch: the stored state could not be read; reading it again every %s", loadRetryEvery)
-		}
+	st, got := e.readState()
+	switch got {
+	case stateFound:
+		e.state = st
+	case stateFailed:
+		log.Printf("watch: the stored state could not be read; reading it again every %s", loadRetryEvery)
 		e.loadFailed = true
-		if retry {
-			return // still the fallback already in use
-		}
-	} else if retry {
+	}
+	e.normalizeLocked()
+}
+
+// retryLoadLocked reads the state again while the last read failed, at most every
+// loadRetryEvery: kept failed for the process's life, one passing I/O error held every queue
+// delivery on the workspace open as "unknown" until the Agent restarted. Only Tick calls it, at
+// its start: Tick is the only deliverer, so no notice is being injected (a claimed Done
+// subscription would be dropped by the normalisation), and the subscriptions it adopts reach
+// the tick's authorization check before anything is polled or delivered.
+func (e *Engine) retryLoadLocked() {
+	e.load()
+	if !e.loadFailed || e.now().Sub(e.loadTriedAt) < loadRetryEvery {
+		return
+	}
+	e.loadTriedAt = e.now()
+	st, got := e.readState()
+	switch got {
+	case stateFailed:
+		return // still the fallback already in use
+	case stateAbsent:
 		// Gone since: nothing is stored, so the state in use is all there is.
+		log.Printf("watch: the stored state is gone; keeping the state in use")
 		e.loadFailed = false
 		return
 	}
+	log.Printf("watch: the stored state can be read again")
+	e.state, e.loadFailed = st, false
+	e.normalizeLocked()
+}
+
+// normalizeLocked prepares a state just read for use.
+func (e *Engine) normalizeLocked() {
 	if e.state.Subjects == nil {
 		e.state.Subjects = map[SubjectID]SubjectState{}
 	}
@@ -760,7 +811,7 @@ func endedPending(s Subscription) bool {
 // lock (the answer can read the disk) and before anything is matched or delivered this tick.
 func (e *Engine) refusedSubscriptions() map[string]bool {
 	e.mu.Lock()
-	e.load()
+	e.retryLoadLocked()
 	var subs []Subscription
 	for _, s := range e.state.Subs {
 		if s.Done || s.Builtin != "" || endedPending(s) {
