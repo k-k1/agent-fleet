@@ -31,7 +31,26 @@ FORCE=0
 [ "${2:-}" = "--force" ] && FORCE=1
 [ -f "$ARCHIVE" ] || { echo "ERROR: archive not found: $ARCHIVE" >&2; exit 1; }
 
-if [ -f .env ]; then set -a; . ./.env; set +a; fi
+# Read DATA_DIR from .env as data, never by sourcing the file: bash would run `;` and `&` in
+# an unquoted value as commands and fail on `(` (the installers accept secrets with those
+# characters; compose reads them as plain text). Same reading rules as update.sh's envval:
+# the last assignment, a quoted value unquoted, an unquoted one cut at an inline " #". A
+# DATA_DIR in .env beats the one in the environment.
+envval() {
+  local v
+  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" "${2:-.env}" | tail -n 1)"
+  v="${v#"${v%%[![:space:]]*}"}"
+  case "$v" in
+    \"*\"*) v="${v#\"}"; v="${v%%\"*}" ;;
+    \'*\'*) v="${v#\'}"; v="${v%%\'*}" ;;
+    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+  esac
+  printf '%s' "$v"
+}
+if [ -f .env ]; then
+  ENV_DATA_DIR="$(envval DATA_DIR)"
+  [ -z "$ENV_DATA_DIR" ] || DATA_DIR="$ENV_DATA_DIR"
+fi
 DATA_DIR="${DATA_DIR:?DATA_DIR must be set (deploy/compose/.env)}"
 
 # Verify the archive's top-level directory name (basename of DATA_DIR).

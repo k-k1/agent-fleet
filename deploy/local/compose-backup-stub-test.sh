@@ -5,7 +5,9 @@
 #
 # Pinned: the stack is quiesced before tar reads the database, including when the `caddy`
 # service has been dropped from compose (the Caddyfile's "Alternative 2"), and a stop that did
-# not take effect fails the backup before any archive is written (#5767).
+# not take effect fails the backup before any archive is written (#5767). .env is read as data,
+# so a secret the installers accept (`;`, `&`, `(`) neither runs nor breaks backup.sh or
+# restore.sh (#5815).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
@@ -72,7 +74,7 @@ run() { # <name> <services> <env assignments...>; sets RC, OUT, and the case's d
   local name="$1" services="$2"; shift 2
   C="$WORK/$name"; mkdir -p "$C/deploy" "$C/data/shared"
   cp "$ROOT/deploy/compose/backup.sh" "$C/deploy/backup.sh"
-  echo "DATA_DIR=$C/data" > "$C/deploy/.env"
+  printf '%s\n' "DATA_DIR=$C/data" ${ENV_EXTRA:+"$ENV_EXTRA"} > "$C/deploy/.env"
   echo db > "$C/data/control-plane.db"
   STUB_LOG="$C/calls.log"; STUB_DOCKER_LOG="$C/docker.log"; STUB_STATE="$C/state"; : > "$STUB_LOG"; : > "$STUB_DOCKER_LOG"
   printf 'cp running\ncaddy running\n' > "$STUB_STATE"
@@ -150,5 +152,44 @@ ARGS="--no-stop" run nostop $'cp\negress'
 [ "$RC" = 0 ] || fail "6: rc=$RC: $OUT"
 [ ! -s "$STUB_DOCKER_LOG" ] || fail "6: docker was called under --no-stop"
 [ "$(archives)" = 1 ] || fail "6: expected one archive"
+
+# 7. .env holds secrets the installers accept: `;` would run a command under `. .env`, `(` is a
+# syntax error, `&` backgrounds one. backup.sh reads DATA_DIR as data, so none of it matters.
+# The extra lines come after DATA_DIR, so a sourcing backup.sh would have run them.
+HOSTILE='GOOGLE_OAUTH_CLIENT_SECRET=ab;touch PWNED;cd
+AF_COOKIE_SECRET=a(b)c
+AF_OTHER=x&touch PWNED2
+AF_PIPE=a|b<c>d'
+ENV_EXTRA="$HOSTILE" ARGS="" run hostile $'cp\negress'
+[ "$RC" = 0 ] || fail "7: rc=$RC: $OUT"
+[ "$(archives)" = 1 ] || fail "7: expected one archive"
+[ ! -e "$C/deploy/PWNED" ] && [ ! -e "$C/deploy/PWNED2" ] || fail "7: .env was executed"
+# 7b. the same file under --no-stop, which is how update.sh calls it.
+ENV_EXTRA="$HOSTILE" ARGS="--no-stop" run hostile2 $'cp\negress'
+[ "$RC" = 0 ] || fail "7b: rc=$RC: $OUT"
+[ "$(archives)" = 1 ] || fail "7b: expected one archive"
+
+# 8. DATA_DIR itself is read like update.sh's envval: last assignment wins, quotes come off,
+# an inline " #" comment is cut, and one in .env beats the environment's.
+ENV_EXTRA="DATA_DIR=\"$WORK/nowhere/data\" # moved" ARGS="--no-stop" run quoted $'cp\negress'
+[ "$RC" != 0 ] || fail "8: expected DATA_DIR not found: $OUT; $(cat "$C"/deploy/.env)"
+grep -qF "DATA_DIR not found: $WORK/nowhere/data" <<<"$OUT" || fail "8: wrong DATA_DIR: $OUT"
+ARGS="--no-stop" run envwins $'cp\negress' DATA_DIR=/nonexistent
+[ "$RC" = 0 ] || fail "8b: rc=$RC: $OUT"
+grep -qF "$C/data" <<<"$OUT" || fail "8b: .env's DATA_DIR should win: $OUT"
+
+# 9. restore.sh reads .env the same way: restore into an empty DATA_DIR with the hostile file
+# next to it. The archive holds one entry, because restore.sh's `tar -t | head -1` under
+# pipefail dies of SIGPIPE on a longer listing (#5828, unrelated to .env).
+R="$WORK/restore"; mkdir -p "$R/deploy" "$R/src/data" "$R/parent/data"
+"$REAL_TAR" -czf "$R/one.tar.gz" -C "$R/src" data
+cp "$ROOT/deploy/compose/restore.sh" "$R/deploy/restore.sh"
+{ echo "DATA_DIR=$R/parent/data"; echo "$HOSTILE"; } > "$R/deploy/.env"
+printf 'cp running\n' > "$R/state"
+RC=0; OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$R/calls.log" STUB_DOCKER_LOG="$R/docker.log" STUB_STATE="$R/state" \
+       STUB_SERVICES=$'cp\negress' "$R/deploy/restore.sh" "$R/one.tar.gz" 2>&1)" || RC=$?
+[ "$RC" = 0 ] || fail "9: restore rc=$RC: $OUT"
+grep -qF "restoring $R/one.tar.gz -> $R/parent/data" <<<"$OUT" || fail "9: wrong DATA_DIR: $OUT"
+[ ! -e "$R/deploy/PWNED" ] && [ ! -e "$R/deploy/PWNED2" ] || fail "9: .env was executed by restore.sh"
 
 echo "compose backup.sh stub test: ok"

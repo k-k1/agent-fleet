@@ -80,8 +80,8 @@ elif command -v wget >/dev/null 2>&1; then HTTP=wget
 else die "neither curl nor wget is available"; fi
 
 # One syntax for reading, checking and rewriting .env: an optional indent, an optional
-# `export`, the key, `=` (no blanks around it: backup.sh sources this file with bash, and
-# `KEY = value` is not an assignment there). Value of KEY in a compose env file (default .env):
+# `export`, the key, `=` (no blanks around it: the scripts read only the `KEY=value` form,
+# and backup.sh reads DATA_DIR with this same rule). Value of KEY in a compose env file (default .env):
 # the last assignment, with a quoted value unquoted and an unquoted one cut at an inline " #".
 envval() {
   local v
@@ -95,11 +95,11 @@ envval() {
   printf '%s' "$v"
 }
 
-# backup.sh sources .env with bash, where blanks around `=` do not make an assignment
-# (`VERSION= 1` runs a command, `KEY = v` is a command not found). Refuse such a line in ANY
-# key now: it would fail the backup after the Control Plane has been stopped.
+# Blanks around `=` are not the `KEY=value` form the scripts read (`KEY = v` is not seen by
+# envval or the rewrite below). Refuse such a line in ANY key now, before the Control Plane
+# is stopped.
 if awk '{ if ($0 ~ /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_]*([ \t]+=|=[ \t]+[^ \t#])/) bad = 1 } END { exit !bad }' .env; then
-  die ".env has an assignment with blanks around '=' (for example 'KEY = value'). backup.sh reads .env with bash, where that is not an assignment: write KEY=value, then run update.sh again"
+  die ".env has an assignment with blanks around '=' (for example 'KEY = value'). The scripts read only the KEY=value form: write KEY=value, then run update.sh again"
 fi
 
 # The rewrite below is line based. A quoted value that spans lines can hold a line that looks
