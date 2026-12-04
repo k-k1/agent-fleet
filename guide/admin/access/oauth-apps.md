@@ -58,7 +58,7 @@ On the GitHub card under **Tenant settings → Integrations → Integration OAut
 
 - The client_secret is encrypted on save and never shown again. When you edit later, leave it empty to keep the stored one; enter it only to change it
 - **Remove registration** takes "Connect with OAuth" away. Members connected with a token are unaffected
-- When a member's connect fails after they approve at the provider, the Control Plane logs one line per failure: `oauth token exchange failed: provider=… tenant=… status=… error=… error_description=…`. Ask the deployment administrator for it; `error` usually names the cause, such as a wrong client_secret or callback URL
+- When a Bitbucket or Jira token exchange fails, the Control Plane logs one line per failure starting `oauth token exchange failed: provider=… tenant=…`, followed by the status with the provider's `error` and `error_description`, or the transport error. Ask the deployment administrator for it; `error` usually names the cause, such as a wrong client_secret or callback URL
 - If the card says the deployment's public address is not set, there is no callback URL to register. Ask the deployment administrator to set it; the card names the setting
 
 ### Bitbucket's Permissions

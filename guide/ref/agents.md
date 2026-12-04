@@ -138,7 +138,7 @@ that completes successfully cancels the booked resume. For claude and codex
 the resume moves earlier when the limit lifts before its stated reset, and a turn you complete
 by hand in the meantime cancels it; stopping the session does not. A claude turn that Claude Code
 winds down by itself at the limit (it ends normally, with no error) is treated the same way: it shows
-**Waiting for limit reset** and books the resume. When a turn
+**Waiting for limit reset**, and the resume is booked when automatic resume is on and the account's reset time is known. When a turn
 has ended but work it started is still running, claude, codex under Managed, agy and muse
 show **Ready · running in background**.
 

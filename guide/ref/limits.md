@@ -150,7 +150,7 @@ A session that hit a limit says nothing about other models or agents.
 For agy, a recognised quota banner (including one that carries an `Error ID` line) shows **Waiting for limit reset**.
 The session resumes after the reset when automatic resume is on and the banner gives a reset time.
 
-A booked resume that has not run yet (the Control Plane was down at the time) is kept, and the session keeps showing the limit, for up to 2 hours after the reset time; after that it is booked again. A resume someone paused in the schedule list is left alone. A resume that ran but did not reach the session (the session was stopped or moving, or the input was refused) is not booked again for the same stop: the session waits for you. Once you send it something, or it hits a new limit, the next limit is booked as usual. A stop that never moves is booked again at most once every 12 hours.
+A booked resume that has not run yet (the Control Plane was down at the time) is kept, and the session keeps showing the limit, for up to 2 hours after the reset time; after that it is booked again. A resume someone paused in the schedule list is left alone. A resume that ran but did not reach the session (the session was stopped or moving, or the input was refused) is not booked again right away for the same stop: the session waits for you. Once you send it something, or it hits a new limit, the next limit is booked as usual. A stop that never moves becomes eligible to be booked again after 12 hours.
 
 | Rule | Value |
 |---|---|

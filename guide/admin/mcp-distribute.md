@@ -94,7 +94,7 @@ result exceeds 4 MiB. See [Answer an MCP confirmation card](../user/integrations
 - Past the limit, the agent gets an error result that names the server, the limit and when the count resets, and the call is not sent. Listing tools and other requests that are not tool calls still pass
 - A limit set during the day counts the calls already sent that day. It takes effect once each workspace has fetched it, normally within five minutes; a workspace that cannot reach Agent Fleet keeps the limit it had
 - When a member's count for the day may be incomplete (their workspace stopped without shutting down cleanly, or a request the count could not read was sent earlier that day), the server refuses that member's tool calls until the next day, with an error saying why
-- When writing the count fails, that member's tool calls on the server wait until the next write succeeds, which is retried at the next call; the day is not refused for it. On a file system that cannot sync a directory, the server refuses them instead
+- When writing the count fails, the call is not sent and the agent gets an error. The write is tried again at the next call, and once it succeeds the member's calls go on that day: one failed write does not refuse the rest of the day. On a file system that cannot sync a directory, calls to a limited server are refused
 - On a limited server, a request the count cannot read (a batch, a compressed body) is refused
 - It counts calls through this distribution only. A member who registers the same server themselves is not counted against it, and it does not stop a member who sets out to get around it: it stops a runaway agent
 
