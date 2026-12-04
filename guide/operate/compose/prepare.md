@@ -110,7 +110,7 @@ The ec2-single stack creates the instance, a data volume, an Elastic IP, a Route
 On ec2-single these cannot change later either:
 
 - **Deleting the stack deletes the instance.** With `Persistence=delete` the data volume goes too; with `retain` it stays, detached. Keep the backups off the instance either way (D-11), and expect a new outbound address after a rebuild: the Elastic IP goes with the stack
-- **An update of the stack can replace the instance.** The AMI is looked up again on every update, and a newer one replaces the instance; the new one gets a new data volume. Upgrade by re-running the installer, which does not update the stack, and take a backup before any stack update ([Protect the instance metadata](../aws-ec2-single.md#protect-the-instance-metadata))
+- **An update of the stack can replace the instance.** The AMI is looked up again on every update, and a newer one would replace the instance: the stack policy refuses such an update. Upgrade by re-running the installer, which does not update the stack, and take a backup before any stack update ([Protect the instance metadata](../aws-ec2-single.md#protect-the-instance-metadata))
 
 ## A filled-in example
 

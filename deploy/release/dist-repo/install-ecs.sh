@@ -69,6 +69,8 @@
 #   AF_INSTALL_PERSISTENCE   retain (default: the data outlives the stacks) | delete
 #   AF_INSTALL_POOL          1: run workspaces on the EC2 slot pool (ecs-ec2); default 0
 #   AF_INSTALL_INSTANCE_TYPE ec2-single: t3.medium | t3.large (default) | t3.xlarge | t3.2xlarge
+#   AF_INSTALL_DATA_SNAPSHOT ec2-single: build the data volume from this snapshot (snap-...); its
+#                            deployment starts with its own .env, and no secrets are written
 #   AF_INSTALL_BUNDLE_REVIEWED  ec2-single: 1 lets an upgrade go on when the release changes the
 #                            compose files (update.sh --bundle-reviewed); otherwise it stops
 #                            before anything is changed and lists the differences
@@ -80,7 +82,8 @@
 #                            often and how many times to poll (testing)
 #   AF_EC2_INSTALLER_URL, AF_EC2_UPDATE_URL  ec2-single: install-compose.sh for the first boot
 #                            and update.sh for an upgrade from elsewhere than the release (testing
-#                            an unreleased change)
+#                            an unreleased change). Public URLs only: they are readable in the
+#                            stack's parameters and the Run Command's
 # The valid_* checks are called by name, through need/check_one/ask.
 # shellcheck disable=SC2329
 # A trace (bash -x, or SHELLOPTS=xtrace inherited) would print the client secret and the master
@@ -114,7 +117,7 @@ crane_sha256() {
   esac
 }
 
-INSTALL_KEYS="TARGET INSTANCE_TYPE BUNDLE_REVIEWED REGION STACK_PREFIX PARAMS_DIR FQDN ZONE ADMIN ALLOWED IDP GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OIDC_ID OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_TRUST PERSISTENCE POOL YES REPLACE_SECRET"
+INSTALL_KEYS="TARGET INSTANCE_TYPE BUNDLE_REVIEWED DATA_SNAPSHOT REGION STACK_PREFIX PARAMS_DIR FQDN ZONE ADMIN ALLOWED IDP GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OIDC_ID OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_TRUST PERSISTENCE POOL YES REPLACE_SECRET"
 VMSG=""
 INTERACTIVE=0
 
@@ -203,6 +206,30 @@ valid_allowed() {
 valid_idp() { case "$1" in google|oidc) ;; *) VMSG="choose google or oidc"; return 1 ;; esac; }
 valid_oidc_id() { [[ "$1" =~ ^[A-Z][A-Z0-9_]*$ ]] || { VMSG="upper case letters, digits and _ (ENTRA, OKTA)"; return 1; }; }
 valid_issuer() { safe_value "$1" || return 1; case "$1" in https://*) ;; *) VMSG="must start with https://"; return 1 ;; esac; }
+# install-compose.sh's own checks, for the answers ec2-single hands to it on the instance.
+valid_compose_secret() {
+  case "$1" in
+    "") VMSG="must not be empty"; return 1 ;;
+    *[[:space:]]*|*\$*|*\"*|*\'*|*\\*|*\`*) VMSG="must not contain spaces, quotes, \$, backquotes or backslashes (install-compose.sh refuses them)"; return 1 ;;
+  esac
+}
+# admin_covered <admins> <allowed>: every administrator is let in by an address or domain of the
+# allow list; without it the first administrator cannot sign in.
+admin_covered() {
+  local a dom allowed rest
+  rest="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  allowed=",$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]'),"
+  while [ -n "$rest" ]; do
+    a="${rest%%,*}"
+    case "$rest" in *,*) rest="${rest#*,}" ;; *) rest="" ;; esac
+    dom="${a#*@}"
+    case "$allowed" in
+      *",$a,"*|*",@$dom,"*|*",$dom,"*) ;;
+      *) VMSG="the administrator $a is not covered by the sign-in list (add the address or @$dom)"; return 1 ;;
+    esac
+  done
+}
+valid_snapshot() { [[ "$1" =~ ^snap-[0-9a-f]+$ ]] || { VMSG="is not a snapshot ID (snap-...)"; return 1; }; }
 valid_compose_oidc_id() { [[ "$1" =~ ^[a-z][a-z0-9]*$ ]] || { VMSG="lower case letters and digits, starting with a letter (entra)"; return 1; }; }
 valid_trust() { case "$1" in issuer|email_verified) ;; *) VMSG="choose issuer or email_verified"; return 1 ;; esac; }
 valid_persistence() { case "$1" in retain|delete) ;; *) VMSG="choose retain or delete"; return 1 ;; esac; }
@@ -294,8 +321,11 @@ REGION="$(ans REGION)"; PREFIX="$(ans STACK_PREFIX)"; STACK="$PREFIX-ingress"
 mkdir -p "$HOME_DIR/bin"
 if [ -n "${AF_ECS_SOURCE:-}" ]; then
   [ -n "$VER" ] || die_usage "AF_ECS_SOURCE needs AF_VERSION (the image tag to run)"
-  [ -x "$AF_ECS_SOURCE/ecs/standup.sh" ] && [ -f "$AF_ECS_SOURCE/ec2-single/cfn.yaml" ] \
-    || die_usage "AF_ECS_SOURCE: no ecs/standup.sh or ec2-single/cfn.yaml under $AF_ECS_SOURCE (point it at a deploy/aws directory)"
+  if [ "$TARGET" = ec2-single ]; then
+    [ -f "$AF_ECS_SOURCE/ec2-single/cfn.yaml" ] || die_usage "AF_ECS_SOURCE: no ec2-single/cfn.yaml under $AF_ECS_SOURCE (point it at a deploy/aws directory)"
+  else
+    [ -x "$AF_ECS_SOURCE/ecs/standup.sh" ] || die_usage "AF_ECS_SOURCE: no ecs/standup.sh under $AF_ECS_SOURCE (point it at a deploy/aws directory)"
+  fi
   AWS_DIR="$(cd "$AF_ECS_SOURCE" && pwd)"
   say "==> using the deploy files in $AWS_DIR (AF_ECS_SOURCE), images $VER"
 else
@@ -524,14 +554,14 @@ KEY
     v=""
   done
 }
-# put_client_secret <ssm name> <answer key> <fresh 0|1> <whose>: the IdP client secret. A given one
-# is stored when SSM has none, and compared with SSM when it has one.
+# put_client_secret <ssm name> <answer key> <fresh 0|1> <whose> [validator]: the IdP client
+# secret. A given one is stored when SSM has none, and compared with SSM when it has one.
 put_client_secret() {
-  local name="$1" key="$2" fresh="$3" where="$4" given t rc stored
+  local name="$1" key="$2" fresh="$3" where="$4" check="${5:-valid_secret}" given t rc stored
   given="$(ans "$key")"
   t="$(ssm_type "$name")"
   if [ -z "$t" ]; then
-    need "$key" "the IdP client secret (not shown)" "" valid_secret secret
+    need "$key" "the IdP client secret (not shown)" "" "$check" secret
     given="$(ans "$key")"
     rc=0; ssm_put "$name" "$given" false || rc=$?
     if [ "$rc" = 0 ]; then say "==> stored $name"; else say "==> SSM $name was written by another run meanwhile"; fi
@@ -550,7 +580,7 @@ put_client_secret() {
     stored=""
   elif [ "$fresh" = 1 ] && [ "$INTERACTIVE" = 1 ]; then
     if ! ask_yes "SSM $name already holds a client secret. Is it the secret of this client?" y; then
-      ask "$key" "the IdP client secret (not shown)" "" valid_secret secret
+      ask "$key" "the IdP client secret (not shown)" "" "$check" secret
       ssm_put "$name" "$(ans "$key")" true; say "==> replaced $name"
     fi
   else
@@ -561,13 +591,16 @@ put_client_secret() {
 # need_zone <fqdn>: the ZONE answer; offered: the public zone of this account whose name is the
 # longest suffix of the FQDN.
 need_zone() {
-  local fqdn="$1" zone="" zname="" zid zn priv
+  local fqdn="$1" zone="" zname="" zid zn priv zones
   if [ -n "$(ans ZONE)" ]; then check_one ZONE valid_zone; return 0; fi
+  # Read first: a failed listing is an error, not "no zone to offer".
+  zones="$("${AWS[@]}" route53 list-hosted-zones --query 'HostedZones[].[Id,Name,Config.PrivateZone]' --output text 2>&1)" \
+    || die "cannot list the Route 53 hosted zones: $zones"
   while read -r zid zn priv; do
     [ "$priv" = False ] || continue
     zn="${zn%.}"
     case ".$fqdn" in *".$zn") [ "${#zn}" -le "${#zname}" ] || { zone="${zid##*/}"; zname="$zn"; } ;; esac
-  done < <("${AWS[@]}" route53 list-hosted-zones --query 'HostedZones[].[Id,Name,Config.PrivateZone]' --output text)
+  done <<< "$zones"
   need ZONE "the Route 53 hosted zone ID for $fqdn${zname:+ (found: $zname)}" "$zone" valid_zone
 }
 STATE_DIR="$HOME_DIR/state"; mkdir -p "$STATE_DIR"
@@ -576,47 +609,112 @@ STATE_DIR="$HOME_DIR/state"; mkdir -p "$STATE_DIR"
 UPGRADING="$STATE_DIR/$ACCOUNT-$REGION-$STACK.upgrading"
 CAPTURE_PENDING="$STATE_DIR/$ACCOUNT-$REGION-$STACK.capture-pending"
 
-# The upgrade helper run_on sends: it runs as root on the instance, after a line of assignments
-# (MODE VER BASE DEFAULT_BASE UPDATE_URL FLAGS). Exit 4: no compose directory yet; 5: the bundle
-# does not match its SHA256SUMS; 6: the release has no update.sh.
+# The helper run_on sends: it runs as root on the instance, after a line of assignments
+# (MODE VER BASE UPDATE_URL FLAGS). It prints AF-<KEY>=<value> facts and ends with AF-END, so a
+# reader can tell a whole answer from one Run Command cut short. Modes:
+#   status  the installed version, the Control Plane's image tag and its /healthz on the host
+#   boot    run agent-fleet-boot.service again (a first boot that did not finish), then status
+#   start   docker compose up -d and wait for /healthz (an upgrade or start that stopped part way)
+#   run     the target release's update.sh with FLAGS; its whole output stays in a root-only log
+#           on the host, and only the steps, the verdict and the differences between the two
+#           release bundles come back: a diff against the host's own files may hold secrets.
+# Exit 4: no deployment on the data volume yet; 5: the bundle does not match its SHA256SUMS;
+# 6: the release has no update.sh; 7: another command of this script holds the host's lock.
 # shellcheck disable=SC2016 # the helper's variables expand on the instance
-EC2_HELPER='set -eu
-DIR=/srv/agent-fleet/current
-[ -f "$DIR/.env" ] || { echo "no $DIR/.env: the first boot has not finished (/var/log/cloud-init-output.log)"; exit 4; }
-# -P: compose names the project after the directory; through the link it would be "current",
-# and update.sh would not find the running stack.
-cd -P "$DIR"
-echo "AF-CURRENT-VERSION=$(sed -n "s/^VERSION=//p" .env | tail -1)"
-[ "$MODE" = run ] || exit 0
-t="$(mktemp -d)"; trap "rm -rf \"$t\"" EXIT
+EC2_HELPER='set -u
+trap "echo AF-END rc=\$?" EXIT
+exec 9>/run/agent-fleet-installer.lock
+flock -n 9 || { echo "another agent-fleet command is running on this instance"; exit 7; }
+LOGS=/var/lib/agent-fleet/logs; mkdir -p "$LOGS"; chmod 700 /var/lib/agent-fleet "$LOGS"
+health() {
+  local a
+  a="$(sed -n "s/^CP_ADDR=//p" .env | tail -1)"; a="${a:-127.0.0.1:8099}"
+  case "$a" in :*|0.0.0.0:*) a="127.0.0.1:${a#*:}" ;; esac
+  [ "$(curl -s --max-time 5 "http://$a/healthz" 2>/dev/null)" = ok ]
+}
+facts() {
+  local tag
+  echo "AF-CURRENT-VERSION=$(sed -n "s/^VERSION=//p" .env | tail -1)"
+  tag="$(docker compose ps cp --format "{{.Image}}" 2>/dev/null | head -1)"; echo "AF-CP-TAG=${tag##*:}"
+  if health; then echo AF-HEALTH=ok; else echo AF-HEALTH=down; fi
+}
+enter() {
+  [ -f /srv/agent-fleet/current/.env ] || { echo "AF-BOOT=$(systemctl is-active agent-fleet-boot 2>/dev/null)"; return 4; }
+  # -P: compose names the project after the directory; through the link it would be "current".
+  cd -P /srv/agent-fleet/current
+}
+case "$MODE" in
+  status) enter || exit; facts; exit 0 ;;
+  boot)
+    if [ "$(systemctl is-active agent-fleet-boot 2>/dev/null)" = activating ]; then
+      echo "==> the first boot is still installing; waiting for it"
+      while [ "$(systemctl is-active agent-fleet-boot 2>/dev/null)" = activating ]; do sleep 10; done
+    else
+      echo "==> running agent-fleet-boot.service again"
+      systemctl restart agent-fleet-boot || { journalctl -u agent-fleet-boot -n 30 --no-pager | grep -F "[agent-fleet]"; }
+    fi
+    enter || exit; facts; exit 0 ;;
+  start)
+    enter || exit
+    echo "==> docker compose up -d"
+    docker compose up -d </dev/null > "$LOGS/start-$(date +%Y%m%d-%H%M%S).log" 2>&1 || { echo "ERROR: docker compose up -d failed"; exit 1; }
+    for _ in $(seq 1 60); do health && break; sleep 5; done
+    facts; exit 0 ;;
+esac
+enter || exit
+facts
+t="$(mktemp -d)"; trap "r=\$?; rm -rf \"$t\"; echo AF-END rc=\$r" EXIT
 if [ -n "$UPDATE_URL" ]; then
-  curl -fsSL --retry 3 -o "$t/update.sh" "$UPDATE_URL"
+  curl -fsSL --retry 3 -o "$t/update.sh" "$UPDATE_URL" || { echo "ERROR: cannot fetch update.sh"; exit 1; }
 else
   b="agent-fleet-$VER.tar.gz"
-  curl -fsSL --retry 3 -o "$t/$b" "$BASE/v$VER/$b"
-  curl -fsSL --retry 3 -o "$t/SHA256SUMS" "$BASE/v$VER/SHA256SUMS"
-  ( cd "$t" && grep -E "  $b\$" SHA256SUMS | sha256sum -c - >/dev/null ) || { echo "sha256 mismatch on $b"; exit 5; }
+  curl -fsSL --retry 3 -o "$t/$b" "$BASE/v$VER/$b" && curl -fsSL --retry 3 -o "$t/SHA256SUMS" "$BASE/v$VER/SHA256SUMS" \
+    || { echo "ERROR: cannot fetch the $VER bundle from $BASE"; exit 1; }
+  ( cd "$t" && grep -E "  $b\$" SHA256SUMS | sha256sum -c - >/dev/null ) || { echo "ERROR: sha256 mismatch on $b"; exit 5; }
   tar xzf "$t/$b" -C "$t" "agent-fleet-$VER/update.sh" 2>/dev/null || { echo "the $VER bundle has no update.sh"; exit 6; }
   mv "$t/agent-fleet-$VER/update.sh" "$t/update.sh"
 fi
+# A dry run leaves the host as it was, its update.sh included.
+[ ! -f update.sh ] || cp -p update.sh "$t/update.sh.mine"
 install -m 0755 "$t/update.sh" ./update.sh
-if [ "$BASE" != "$DEFAULT_BASE" ]; then export AF_DIST_URL_BASE="$BASE"; fi
-AF_VERSION="$VER" ./update.sh $FLAGS </dev/null'
+log="$LOGS/update-$VER-$(date +%Y%m%d-%H%M%S).log"
+rc=0; AF_VERSION="$VER" AF_DIST_URL_BASE="$BASE" ./update.sh $FLAGS </dev/null > "$log" 2>&1 || rc=$?
+case " $FLAGS " in *" --dry-run "*) if [ -f "$t/update.sh.mine" ]; then cp -p "$t/update.sh.mine" update.sh; else rm -f update.sh; fi ;; esac
+awk "
+  /^(==>|STOP:|ERROR:|    note:|already on)/ { print; show = 0; next }
+  /^--- [^ ]+: / { print; show = (\$0 ~ /\\(diff [0-9][0-9.]* -> / || \$0 ~ /key\\(s\\) new in/); next }
+  show { print }
+" "$log"
+echo "AF-LOG=$log"
+exit "$rc"'
+
 # ---- ec2-single: one instance running the Docker Compose edition -------------
 # One stack (deploy/aws/ec2-single/cfn.yaml). Its first boot installs the release with
 # install-compose.sh, reading the secrets from SSM under /agent-fleet/<stack>; a re-run upgrades
-# it with the release's compose update.sh, through Run Command (no SSH).
+# it with the release's compose update.sh, through Run Command (no SSH). The stack is never
+# updated: an update can replace the instance (stack-policy.json refuses that).
 if [ "$TARGET" = ec2-single ]; then
-  CFN="$AWS_DIR/ec2-single/cfn.yaml"
-  [ -f "$CFN" ] || die "agent-fleet $VER has no ec2-single/cfn.yaml"
+  CFN="$AWS_DIR/ec2-single/cfn.yaml"; POLICY="$AWS_DIR/ec2-single/stack-policy.json"
+  [ -f "$CFN" ] && [ -f "$POLICY" ] \
+    || die "agent-fleet $VER predates building ec2-single with this script (no ec2-single/stack-policy.json in its bundle); choose a newer AF_VERSION"
+  # update.sh moves release versions (x.y.z) only: an rc could be built and never upgraded.
+  [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "ec2-single installs release versions (x.y.z), not $VER"
   SSM_PREFIX="/agent-fleet/$STACK"
   POLL="${AF_EC2_POLL_SEC:-10}"
+  # Both host-side scripts take the release from where this run took it (AF_DIST_REPO and
+  # AF_DIST_URL_BASE included), not from their own defaults.
+  INSTALLER_URL="${AF_EC2_INSTALLER_URL:-https://raw.githubusercontent.com/$REPO/main/install-compose.sh}"
+  CMD_LOG="$STATE_DIR/ec2-single.$REGION.$STACK.commands"
 
-  # ec2_health <fqdn>: wait until the Console answers on its public name, TLS included.
+  # ec2_health <fqdn>: wait until the Console answers ok on its public name, TLS included.
+  # A redirect or an error page is not an answer.
   ec2_health() {
-    local url="${AF_HEALTH_URL:-https://$1/healthz}" i
+    local url="${AF_HEALTH_URL:-https://$1/healthz}" i code body
     for i in $(seq 1 "${AF_EC2_HEALTH_TRIES:-90}"); do
-      curl -fsS -o /dev/null --max-time 10 "$url" 2>/dev/null && return 0
+      body="$(curl -sS --max-time 10 -w '\n%{http_code}' "$url" 2>/dev/null)" || body=""
+      code="${body##*$'\n'}"; body="$(printf '%s' "${body%$'\n'*}")"   # $( ) drops a trailing newline
+      case "$url" in file://*) code=200 ;; esac   # testing: a file has no status
+      [ "$code" = 200 ] && [ "$body" = ok ] && return 0
       [ "$i" != 1 ] || say "==> waiting for $url (a first boot installs Docker, pulls the images and gets a certificate: 5-15 minutes)"
       sleep "$POLL"
     done
@@ -640,37 +738,58 @@ if [ "$TARGET" = ec2-single ]; then
     done
     die "the SSM agent on $1 is not online (is the instance running, with the stack's instance profile?)"
   }
-  # run_on <instance> <mode> [flags]: run the upgrade helper on the instance as root and print its
-  # output. mode: version (print the installed version) | run (put the target release's update.sh
-  # in the compose directory and run it with the flags). Returns the helper's exit code.
+  # run_on <instance> <mode> [flags]: run the helper and wait for it. Sets RUN_RC (its exit
+  # code), RUN_OUT (its output) and RUN_WHOLE (1 when the output ends with AF-END, so it was
+  # read whole). The command ID is printed and recorded when it is sent: a command whose end
+  # this run does not see is still running on the instance.
   run_on() {
-    local id="$1" script b64 d cid st i rc
-    script="$(printf 'MODE=%q VER=%q BASE=%q DEFAULT_BASE=%q UPDATE_URL=%q FLAGS=%q\n' \
-      "$2" "$VER" "$BASE" "$DEFAULT_BASE" "${AF_EC2_UPDATE_URL:-}" "${3:-}")
-$EC2_HELPER"
-    b64="$(printf '%s' "$script" | base64 -w0)"
+    local id="$1" b64 d cid st="" code="" i res
+    b64="$(printf 'MODE=%q VER=%q BASE=%q UPDATE_URL=%q FLAGS=%q\n%s' \
+      "$2" "$VER" "$BASE" "${AF_EC2_UPDATE_URL:-}" "${3:-}" "$EC2_HELPER" | base64 -w0)"
     d="$(mktemp -d)"; CLEANUP+=("$d")
-    printf '{"commands":["echo %s | base64 -d > /root/af-upgrade.sh && bash /root/af-upgrade.sh"],"executionTimeout":["3600"]}' "$b64" > "$d/p.json"
+    # One file per command: two commands never run each other's script. Its $ expand on the instance.
+    # shellcheck disable=SC2016
+    printf '{"commands":["f=$(mktemp /root/af-installer.XXXXXX) && echo %s | base64 -d > $f && bash $f; rc=$?; rm -f $f; exit $rc"],"executionTimeout":["3600"]}' "$b64" > "$d/p.json"
     cid="$("${AWS[@]}" ssm send-command --instance-ids "$id" --document-name AWS-RunShellScript \
       --comment "agent-fleet $2 $VER" --parameters "file://$d/p.json" --query Command.CommandId --output text 2>&1)" \
       || die "cannot send the command to $id: $cid"
-    st=Pending
+    printf '%s %s %s %s %s\n' "$(date -u +%FT%TZ)" "$id" "$cid" "$2" "${3:-}" >> "$CMD_LOG"
+    say "==> Run Command $cid on $id ($2${3:+ $3})"
     for i in $(seq 1 400); do
       sleep "$POLL"
-      if ! st="$("${AWS[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query Status --output text 2>&1)"; then
-        case "$st" in *InvocationDoesNotExist*) st=Pending; continue ;; esac
-        die "cannot read command $cid: $st"
+      # Status and exit code from one answer, so they belong to the same moment.
+      if ! res="$("${AWS[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" \
+            --query '[Status,ResponseCode]' --output text 2>&1)"; then
+        case "$res" in *InvocationDoesNotExist*) continue ;; esac
+        die "cannot read command $cid: $res"
       fi
+      read -r st code <<< "$res"
       case "$st" in Pending|InProgress|Delayed) ;; *) break ;; esac
     done
-    "${AWS[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query StandardOutputContent --output text
-    "${AWS[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query StandardErrorContent --output text >&2
     case "$st" in
-      Success) return 0 ;;
-      Failed) rc="$("${AWS[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query ResponseCode --output text)"
-              [ "$rc" != 0 ] || rc=1; return "$rc" ;;
-      *) die "command $cid on $id ended $st (the full output is in the Systems Manager console, Run Command)" ;;
+      Success|Failed) ;;
+      Pending|InProgress|Delayed|"")
+        die "command $cid on $id has not ended. It may still be changing the instance: follow it in the Systems Manager console (Run Command), and run this script again once it has ended" ;;
+      *) die "command $cid on $id ended $st (the Systems Manager console, Run Command, has its output)" ;;
     esac
+    RUN_OUT="$("${AWS[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" \
+      --query StandardOutputContent --output text 2>&1)" || die "cannot read the output of command $cid: $RUN_OUT"
+    RUN_RC="$code"; [ "$st" = Success ] || [ "$RUN_RC" != 0 ] || RUN_RC=1
+    RUN_WHOLE=0
+    [ "$(printf '%s\n' "$RUN_OUT" | grep '^AF-END rc=' | tail -1)" != "AF-END rc=$RUN_RC" ] || RUN_WHOLE=1
+    printf '%s\n' "$RUN_OUT" | grep -v '^AF-' >&2 || true
+  }
+  fact() { printf '%s\n' "$RUN_OUT" | sed -n "s/^AF-$1=//p" | tail -1; }
+  # ensure_installed <instance>: status, running the first boot again when it never finished.
+  ensure_installed() {
+    run_on "$1" status
+    if [ "$RUN_RC" = 4 ]; then
+      say "==> $1 has no deployment on its data volume yet (agent-fleet-boot: $(fact BOOT))"
+      run_on "$1" boot
+      [ "$RUN_RC" = 0 ] || die "the first boot of $1 did not finish (exit $RUN_RC). Read its log: $AWS_SHOWN ssm start-session --target $1, then sudo journalctl -u agent-fleet-boot"
+    fi
+    [ "$RUN_RC" != 7 ] || die "another command of this script is running on $1 (an earlier run that lost its session?). Wait for it to end; $CMD_LOG lists the commands sent"
+    [ "$RUN_RC" = 0 ] || die "cannot read the state of $1 (exit $RUN_RC)"
   }
   ec2_summary() {
     cat <<SUMMARY
@@ -686,22 +805,32 @@ SUMMARY
   case "$status" in
     ""|REVIEW_IN_PROGRESS) ;;
     CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE)
-      fqdn="$(stack_param "$STACK" Fqdn)"; id="$(ec2_instance)"
+      fqdn="$(stack_param "$STACK" Fqdn)"
+      # The stack name alone does not say which deployment this is: a default name given with
+      # another FQDN means a new deployment, never an upgrade of this one.
+      [ -z "$(ans FQDN)" ] || [ "$(ans FQDN)" = "$fqdn" ] \
+        || die "stack $STACK in $REGION serves $fqdn, not $(ans FQDN). Give another stack name (AF_INSTALL_STACK_PREFIX) for a new deployment"
+      id="$(ec2_instance)"
       ec2_agent "$id"
-      rc=0; out="$(run_on "$id" version)" || rc=$?
-      if [ "$rc" = 4 ]; then
-        # The first boot is still installing (or failed): /srv/agent-fleet/current is made last.
-        ec2_health "$fqdn" || die "the first boot of $id has not finished. Read /var/log/cloud-init-output.log on it ($AWS_SHOWN ssm start-session --target $id)"
-        rc=0; out="$(run_on "$id" version)" || rc=$?
-      fi
-      [ "$rc" = 0 ] || die "cannot read the installed version on $id (exit $rc)"
-      cur="$(printf '%s\n' "$out" | sed -n 's/^AF-CURRENT-VERSION=//p' | tail -1)"
+      ensure_installed "$id"
+      cur="$(fact CURRENT-VERSION)"; tag="$(fact CP-TAG)"; health="$(fact HEALTH)"
       [ -n "$cur" ] || die "cannot read the installed version on $id"
-      ! ver_gt "$cur" "$VER" || die "$STACK runs $cur, which is newer than $VER; going back means restoring a backup (guide/operate/run/backup-restore.md)"
       if [ "$cur" = "$VER" ]; then
-        say "==> $STACK already runs $VER"
+        if [ "$tag" = "$VER" ] && [ "$health" = ok ]; then
+          say "==> $STACK already runs $VER"
+          ec2_summary "$fqdn" "$id"; exit 0
+        fi
+        # .env names VERSION but the Control Plane is not up on it: an upgrade or a start that
+        # stopped part way. Start it; the backup taken before is kept as it is.
+        say "==> $STACK has $VER in .env, but its Control Plane is ${tag:+on $tag, }${health:-down}; starting it again"
+        run_on "$id" start
+        [ "$RUN_RC" = 0 ] && [ "$(fact CP-TAG)" = "$VER" ] && [ "$(fact HEALTH)" = ok ] \
+          || die "the Control Plane on $id did not come up on $VER. Look: $AWS_SHOWN ssm start-session --target $id, then cd /srv/agent-fleet/current && sudo docker compose logs cp"
+        ec2_health "$fqdn" || die "https://$fqdn/healthz does not answer ok"
+        say "==> $STACK runs $VER"
         ec2_summary "$fqdn" "$id"; exit 0
       fi
+      ! ver_gt "$cur" "$VER" || die "$STACK runs $cur, which is newer than $VER; going back means restoring a backup (guide/operate/run/backup-restore.md)"
       say "==> $STACK runs $cur; upgrading to $VER with the release's update.sh (it backs up first)"
       if [ "$(ans YES)" != 1 ]; then
         [ "$INTERACTIVE" = 1 ] || die_usage "AF_INSTALL_YES=1 is required to upgrade without a terminal"
@@ -710,20 +839,26 @@ SUMMARY
       # The dry run says whether the release changes the compose files; update.sh stops on that
       # (exit 3) until someone has read the differences.
       flags=""
-      rc=0; run_on "$id" run --dry-run || rc=$?
-      case "$rc" in
+      run_on "$id" run --dry-run
+      [ "$RUN_WHOLE" = 1 ] || die "the dry run's answer was not read whole; nothing was changed. Its log is on the instance: $(fact LOG)"
+      case "$RUN_RC" in
         0) ;;
-        3) if [ "$(ans BUNDLE_REVIEWED)" != 1 ]; then
+        3) say "    the whole output, differences against this host's own files included: sudo cat $(fact LOG) on $id"
+           if [ "$(ans BUNDLE_REVIEWED)" != 1 ]; then
              [ "$INTERACTIVE" = 1 ] || die "the $VER bundle changes the files listed above. Read the differences, then run again with AF_INSTALL_BUNDLE_REVIEWED=1"
              ask_yes "The $VER bundle changes the files above. Have you read the differences, and go on?" n || { say "(nothing was changed)"; exit 0; }
            fi
            flags=--bundle-reviewed ;;
         6) die "the $VER release has no update.sh to upgrade with; follow guide/operate/run/upgrade.md on the instance" ;;
-        *) die "the dry run on $id failed (exit $rc); its output is above" ;;
+        7) die "another command of this script is running on $id; wait for it to end ($CMD_LOG lists the commands sent)" ;;
+        *) die "the dry run on $id failed (exit $RUN_RC); its summary is above, the whole log is $(fact LOG) on the instance" ;;
       esac
-      rc=0; run_on "$id" run "$flags" || rc=$?
-      [ "$rc" = 0 ] || die "update.sh on $id stopped (exit $rc); its output is above. It never leaves the stack stopped; run this script again once the cause is fixed"
-      ec2_health "$fqdn" || die "the upgrade finished but https://$fqdn/healthz does not answer"
+      run_on "$id" run "$flags"
+      [ "$RUN_RC" = 0 ] || die "update.sh on $id stopped (exit $RUN_RC); its summary is above, the whole log is $(fact LOG) on the instance. Fix the cause and run this script again: it starts the Control Plane again when update.sh had already moved .env to $VER"
+      run_on "$id" status
+      [ "$RUN_RC" = 0 ] && [ "$(fact CP-TAG)" = "$VER" ] && [ "$(fact HEALTH)" = ok ] \
+        || die "update.sh finished, but the Control Plane on $id is not up on $VER; run this script again"
+      ec2_health "$fqdn" || die "the upgrade finished but https://$fqdn/healthz does not answer ok"
       say "==> $STACK runs $VER"
       ec2_summary "$fqdn" "$id"; exit 0 ;;
     ROLLBACK_COMPLETE)
@@ -735,24 +870,31 @@ SUMMARY
   esac
 
   # A first build. The answers become the stack's parameters, so a re-run reads them back
-  # from the stack, never from a file.
+  # from the stack, never from a file. Every answer is checked as install-compose.sh will
+  # check it on the instance, before anything is written: a refusal there comes after the
+  # stack exists.
   need FQDN "the Console's DNS name, e.g. af.example.com" "" valid_fqdn
   FQDN="$(ans FQDN)"
   need_zone "$FQDN"
-  zname="$("${AWS[@]}" route53 get-hosted-zone --id "$(ans ZONE)" --query HostedZone.Name --output text 2>&1)" \
-    || die "cannot read hosted zone $(ans ZONE): $zname"
+  ZONE="$(ans ZONE)"
+  zinfo="$("${AWS[@]}" route53 get-hosted-zone --id "$ZONE" --query '[HostedZone.Name,HostedZone.Config.PrivateZone]' --output text 2>&1)" \
+    || die "cannot read hosted zone $ZONE: $zinfo"
+  read -r zname zpriv <<< "$zinfo"
+  [ "$zpriv" = False ] || die "hosted zone $ZONE ($zname) is private; the Console's name has to be in a public zone"
   case ".$FQDN." in *".$zname") ;; *) die "$FQDN is not in the zone $zname" ;; esac
   # A record of that name belongs to something else: the stack would roll back on it.
-  rec="$("${AWS[@]}" route53 list-resource-record-sets --hosted-zone-id "$(ans ZONE)" --start-record-name "$FQDN" \
+  rec="$("${AWS[@]}" route53 list-resource-record-sets --hosted-zone-id "$ZONE" --start-record-name "$FQDN" \
     --max-items 1 --query 'ResourceRecordSets[0].[Name,Type]' --output text 2>&1)" || die "cannot read the records of $zname: $rec"
   case "$rec" in "$FQDN."[[:space:]]*) die "$FQDN already has a DNS record ($rec) in $zname; choose another name" ;; esac
   need ADMIN "first administrator's address(es), comma-separated" "" valid_emails
   need ALLOWED "who may sign in: addresses and/or domains, comma-separated" "$(ans ADMIN)" valid_allowed
+  admin_covered "$(ans ADMIN)" "$(ans ALLOWED)" || die_usage "AF_INSTALL_ALLOWED: $VMSG"
   need IDP "sign-in provider (google or oidc)" google valid_idp
   idp_params=(IdP="$(ans IDP)")
   if [ "$(ans IDP)" = google ]; then
     need GOOGLE_CLIENT_ID "Google OAuth client ID" "" safe_value
     idp_params+=(GoogleClientId="$(ans GOOGLE_CLIENT_ID)")
+    secret_name=google-client-secret secret_key=GOOGLE_CLIENT_SECRET whose="Google client $(ans GOOGLE_CLIENT_ID)"
   else
     # The compose edition names a provider in lower case (AF_OIDC_PROVIDERS=entra).
     need OIDC_ID "OIDC provider id, lower case (entra, okta)" "" valid_compose_oidc_id
@@ -761,36 +903,69 @@ SUMMARY
     need OIDC_TRUST "trust the issuer's addresses (issuer) or only verified ones (email_verified)" issuer valid_trust
     idp_params+=(OidcId="$(ans OIDC_ID)" OidcIssuer="$(ans OIDC_ISSUER)"
                  OidcClientId="$(ans OIDC_CLIENT_ID)" OidcTrust="$(ans OIDC_TRUST)")
+    secret_name=oidc-client-secret secret_key=OIDC_CLIENT_SECRET whose="OIDC client $(ans OIDC_CLIENT_ID)"
   fi
+  [ -z "$(ans "$secret_key")" ] || check_one "$secret_key" valid_compose_secret
   need PERSISTENCE "keep the data volume when the stack is deleted (retain) or not (delete)" retain valid_persistence
   need INSTANCE_TYPE "instance type" t3.large valid_instance_type
-
-  put_keys
-  if [ "$(ans IDP)" = google ]; then
-    put_client_secret "$SSM_PREFIX/google-client-secret" GOOGLE_CLIENT_SECRET 1 "Google client $(ans GOOGLE_CLIENT_ID)"
-  else
-    put_client_secret "$SSM_PREFIX/oidc-client-secret" OIDC_CLIENT_SECRET 1 "OIDC client $(ans OIDC_CLIENT_ID)"
+  data_size=50 snap="$(ans DATA_SNAPSHOT)"
+  if [ -n "$snap" ]; then
+    check_one DATA_SNAPSHOT valid_snapshot
+    ssize="$("${AWS[@]}" ec2 describe-snapshots --snapshot-ids "$snap" --query 'Snapshots[0].VolumeSize' --output text 2>&1)" \
+      || die "cannot read snapshot $snap: $ssize"
+    [ "$ssize" -le "$data_size" ] || data_size="$ssize"
   fi
 
-  params=(HostedZoneName="$zname" Fqdn="$FQDN" Version="$VER" SsmPrefix="$SSM_PREFIX"
+  if [ -n "$snap" ]; then
+    # The deployment on the snapshot keeps its own .env and secrets; the first boot starts it.
+    say "==> the data volume comes from $snap: its deployment starts with its own .env (no secrets are written)"
+  else
+    put_keys
+    put_client_secret "$SSM_PREFIX/$secret_name" "$secret_key" 1 "$whose" valid_compose_secret
+    # A secret SSM already held was not typed here: check it as the instance will, unprinted.
+    stored="$("${AWS[@]}" ssm get-parameter --name "$SSM_PREFIX/$secret_name" --with-decryption --query Parameter.Value --output text 2>&1)" \
+      || die "cannot read SSM $SSM_PREFIX/$secret_name"
+    valid_compose_secret "$stored" || { stored=""; die "SSM $SSM_PREFIX/$secret_name $VMSG; replace it with AF_INSTALL_$secret_key and AF_INSTALL_REPLACE_SECRET=1"; }
+    stored=""
+  fi
+
+  params=(HostedZoneId="$ZONE" Fqdn="$FQDN" Version="$VER" SsmPrefix="$SSM_PREFIX"
           AdminEmails="$(ans ADMIN)" AllowedSignIn="$(ans ALLOWED)" "${idp_params[@]}"
-          Persistence="$(ans PERSISTENCE)" InstanceType="$(ans INSTANCE_TYPE)")
-  [ "$BASE" = "$DEFAULT_BASE" ] || params+=(DistUrlBase="$BASE")
-  # Testing only: install-compose.sh from elsewhere than the dist repository's main.
-  [ -z "${AF_EC2_INSTALLER_URL:-}" ] || params+=(InstallerUrl="$AF_EC2_INSTALLER_URL")
+          Persistence="$(ans PERSISTENCE)" InstanceType="$(ans INSTANCE_TYPE)" DataVolumeSizeGb="$data_size"
+          DistUrlBase="$BASE" InstallerUrl="$INSTALLER_URL")
+  [ -z "$snap" ] || params+=(DataSnapshotId="$snap")
   say "==> plan: stack $STACK in $REGION, $(ans INSTANCE_TYPE), agent-fleet $VER at https://$FQDN"
-  say "    data volume: Persistence=$(ans PERSISTENCE); secrets: SSM $SSM_PREFIX/*"
+  say "    data volume: ${data_size} GB${snap:+ from $snap}, Persistence=$(ans PERSISTENCE); secrets: SSM $SSM_PREFIX/*"
   if [ "$(ans YES)" != 1 ]; then
     [ "$INTERACTIVE" = 1 ] || { say "(plan only: set AF_INSTALL_YES=1 to build)"; exit 0; }
     ask_yes "Build $FQDN with agent-fleet $VER now (about 15 minutes)?" n || { say "(nothing was built; run again to continue)"; exit 0; }
   fi
-  say "==> deploying $STACK"
-  "${AWS[@]}" cloudformation deploy --stack-name "$STACK" --template-file "$CFN" --capabilities CAPABILITY_IAM \
-    --no-fail-on-empty-changeset --parameter-overrides "${params[@]}" </dev/null >&2 \
-    || die "the deploy of $STACK failed; read its events in the CloudFormation console"
+  # create-stack, not deploy: a stack another run made meanwhile is refused, never updated.
+  d="$(mktemp -d)"; CLEANUP+=("$d")
+  {
+    printf '['; sep=""
+    for kv in "${params[@]}"; do
+      v="${kv#*=}"; v="${v//\\/\\\\}"; v="${v//\"/\\\"}"
+      printf '%s{"ParameterKey":"%s","ParameterValue":"%s"}' "$sep" "${kv%%=*}" "$v"; sep=,
+    done
+    printf ']'
+  } > "$d/params.json"
+  say "==> creating $STACK"
+  out="$("${AWS[@]}" cloudformation create-stack --stack-name "$STACK" --template-body "file://$CFN" \
+    --parameters "file://$d/params.json" --stack-policy-body "file://$POLICY" \
+    --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND --query StackId --output text 2>&1)" || {
+    case "$out" in *AlreadyExistsException*) die "another run created $STACK meanwhile; run this script again to follow that one" ;; esac
+    die "cannot create $STACK: $out"
+  }
+  "${AWS[@]}" cloudformation wait stack-create-complete --stack-name "$STACK" \
+    || die "$STACK did not create; read its events in the CloudFormation console"
   id="$(ec2_instance)"
-  ec2_health "$FQDN" || die "https://$FQDN/healthz does not answer yet. Run this script again to keep waiting, or read /var/log/cloud-init-output.log on $id ($AWS_SHOWN ssm start-session --target $id)"
-  say "==> up: https://$FQDN ($VER)"
+  ec2_health "$FQDN" || die "https://$FQDN/healthz does not answer ok yet. Run this script again to keep waiting (it finishes a first boot that stopped), or read the log on $id: $AWS_SHOWN ssm start-session --target $id, then sudo journalctl -u agent-fleet-boot"
+  ec2_agent "$id"
+  ensure_installed "$id"
+  cur="$(fact CURRENT-VERSION)"
+  say "==> up: https://$FQDN (${cur:-$VER})"
+  [ -z "$cur" ] || [ "$cur" = "$VER" ] || say "    the data volume's deployment runs $cur: run this script again to upgrade it to $VER"
   ec2_summary "$FQDN" "$id"
   exit 0
 fi

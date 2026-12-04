@@ -1,18 +1,28 @@
 AWSTemplateFormatVersion: "2010-09-09"
+# LanguageExtensions: lets DeletionPolicy/UpdateReplacePolicy take Fn::If, so Persistence flips
+# them on the one data volume (as 10-data.yaml does). Deploy with CAPABILITY_AUTO_EXPAND.
+Transform: AWS::LanguageExtensions
 Description: >-
   Agent Fleet - single EC2 VM running the Docker Compose deployment (deploy/compose).
-  An Ubuntu 24.04 instance with Docker, a data volume for the compose directory and
-  DATA_DIR, a security group (80/443, and SSH only with a key), a stable Elastic IP,
+  An Ubuntu 24.04 instance with Docker, a separate data volume for the compose directory
+  and DATA_DIR, a security group (80/443, and SSH only with a key), a stable Elastic IP,
   a Route53 A record and an instance role for SSM (Run Command, and the secrets under
-  SsmPrefix). With Version set, the first boot installs the release with
+  SsmPrefix only). With Version set, the first boot installs the release with
   install-compose.sh and starts it (the CloudShell installer, install-ecs.sh, sets it);
-  without, the box is only made compose-ready, for the manual path. This is a
-  single-VM host for the compose stack, not the ECS adapter.
+  without, the box is only made compose-ready, for the manual path. Apply
+  stack-policy.json: an update that replaces the instance or the data volume is refused.
 
 Parameters:
   HostedZoneName:
     Type: String
-    Description: Existing Route53 public hosted zone, WITH trailing dot (e.g. example.com.)
+    Default: ""
+    Description: Existing Route53 public hosted zone, WITH trailing dot (e.g. example.com.). Or give HostedZoneId.
+  HostedZoneId:
+    Type: String
+    Default: ""
+    AllowedPattern: ^(Z[A-Z0-9]+)?$
+    Description: >-
+      The zone's ID. Wins over HostedZoneName; needed when a private zone has the same name.
   Fqdn:
     Type: String
     Description: Fully-qualified host for the Console (e.g. af.example.com) - used for TLS + OAuth redirect.
@@ -27,6 +37,12 @@ Parameters:
     Default: t3.large
     AllowedValues: [t3.medium, t3.large, t3.xlarge, t3.2xlarge]
     Description: t3.large (8GB) recommended; t3.medium (4GB) works if WS_MEMORY is lowered.
+  AvailabilityZone:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional. The zone of the instance and the data volume (default: the region's first).
+      Fixed so that the volume never has to move.
   VolumeSizeGb:
     Type: Number
     Default: 30
@@ -38,19 +54,21 @@ Parameters:
     Description: >-
       The data volume, mounted at /srv/agent-fleet: the compose directory with its .env,
       and DATA_DIR (/srv/agent-fleet/data) with the members' homes and the database.
+      At least the snapshot's size when DataSnapshotId is given.
   Persistence:
     Type: String
     Default: retain
     AllowedValues: [retain, delete]
     Description: >-
-      retain: the data volume outlives the instance and the stack (DeleteOnTermination
-      false); build again from a snapshot of it with DataSnapshotId. delete: it goes
-      with the stack.
+      retain: the data volume outlives the stack (DeletionPolicy Retain); build again from a
+      snapshot of it with DataSnapshotId. delete: it goes with the stack.
   DataSnapshotId:
     Type: String
     Default: ""
     AllowedPattern: ^(snap-[0-9a-f]+)?$
-    Description: Optional. Create the data volume from this snapshot (a kept deployment's data).
+    Description: >-
+      Optional. Create the data volume from this snapshot. A deployment on it
+      (/srv/agent-fleet/current/.env) is started as it is, whatever Version says.
   LatestUbuntuAmi:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
@@ -66,7 +84,9 @@ Parameters:
   Version:
     Type: String
     Default: ""
-    AllowedPattern: ^([0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?)?$
+    # x.y.z only: the compose update.sh moves release versions and nothing else, so a build it
+    # could never upgrade is refused here.
+    AllowedPattern: ^([0-9]+\.[0-9]+\.[0-9]+)?$
     Description: Optional. The release to install on first boot. Empty = Docker and the data volume only.
   SsmPrefix:
     Type: String
@@ -119,13 +139,16 @@ Parameters:
     Type: String
     Default: ""
     AllowedPattern: ^(https://[^'\s]+)?$
-    Description: Optional. A mirror of the release downloads (install-compose.sh's AF_DIST_URL_BASE).
+    Description: Optional. Where the release downloads are (install-compose.sh's and update.sh's AF_DIST_URL_BASE).
 
 Conditions:
   HasKey: !Not [!Equals [!Ref PublicKey, ""]]
   HasSnapshot: !Not [!Equals [!Ref DataSnapshotId, ""]]
   Retain: !Equals [!Ref Persistence, retain]
   HasSsmPrefix: !Not [!Equals [!Ref SsmPrefix, ""]]
+  HasZoneId: !Not [!Equals [!Ref HostedZoneId, ""]]
+  NoZoneId: !Equals [!Ref HostedZoneId, ""]
+  HasAz: !Not [!Equals [!Ref AvailabilityZone, ""]]
 
 Resources:
   KeyPair:
@@ -149,8 +172,9 @@ Resources:
         - { IpProtocol: tcp, FromPort: 80,  ToPort: 80,  CidrIp: 0.0.0.0/0, Description: HTTP (ACME challenge + redirect) }
         - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS (Console) }
 
-  # Run Command and Session Manager reach the instance through the SSM agent the Ubuntu AMI
-  # ships, which needs AmazonSSMManagedInstanceCore. The secrets are read once, on first boot.
+  # What the SSM agent needs for Run Command and Session Manager, spelled out instead of
+  # AmazonSSMManagedInstanceCore: that policy also allows ssm:GetParameter(s) on every
+  # parameter, which would let this host decrypt another deployment's secrets in the account.
   InstanceRole:
     Type: AWS::IAM::Role
     Properties:
@@ -160,9 +184,37 @@ Resources:
           - Effect: Allow
             Principal: { Service: ec2.amazonaws.com }
             Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
       Policies:
+        - PolicyName: ssm-agent
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:DescribeAssociation
+                  - ssm:DescribeDocument
+                  - ssm:GetDeployablePatchSnapshotForInstance
+                  - ssm:GetDocument
+                  - ssm:GetManifest
+                  - ssm:ListAssociations
+                  - ssm:ListInstanceAssociations
+                  - ssm:PutComplianceItems
+                  - ssm:PutConfigurePackageResult
+                  - ssm:PutInventory
+                  - ssm:UpdateAssociationStatus
+                  - ssm:UpdateInstanceAssociationStatus
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                  - ec2messages:AcknowledgeMessage
+                  - ec2messages:DeleteMessage
+                  - ec2messages:FailMessage
+                  - ec2messages:GetEndpoint
+                  - ec2messages:GetMessages
+                  - ec2messages:SendReply
+                Resource: "*"
         - !If
           - HasSsmPrefix
           - PolicyName: read-secrets
@@ -180,11 +232,36 @@ Resources:
     Properties:
       Roles: [!Ref InstanceRole]
 
+  # The data lives on its own volume, not in the instance's block device mappings: an
+  # embedded volume is created anew with a replaced instance, and the deployment would come
+  # back empty. stack-policy.json refuses replacing either; Persistence decides what a
+  # stack delete does to it.
+  DataVolume:
+    Type: AWS::EC2::Volume
+    DeletionPolicy: !If [Retain, Retain, Delete]
+    UpdateReplacePolicy: !If [Retain, Retain, Delete]
+    Properties:
+      AvailabilityZone: !If [HasAz, !Ref AvailabilityZone, !Select [0, !GetAZs ""]]
+      Size: !Ref DataVolumeSizeGb
+      VolumeType: gp3
+      Encrypted: true
+      SnapshotId: !If [HasSnapshot, !Ref DataSnapshotId, !Ref AWS::NoValue]
+      Tags:
+        - { Key: Name, Value: !Sub "agent-fleet-${AWS::StackName}-data" }
+
+  DataAttachment:
+    Type: AWS::EC2::VolumeAttachment
+    Properties:
+      Device: /dev/sdf
+      InstanceId: !Ref Instance
+      VolumeId: !Ref DataVolume
+
   Instance:
     Type: AWS::EC2::Instance
     Properties:
       InstanceType: !Ref InstanceType
       ImageId: !Ref LatestUbuntuAmi
+      AvailabilityZone: !If [HasAz, !Ref AvailabilityZone, !Select [0, !GetAZs ""]]
       KeyName: !If [HasKey, !Ref KeyPair, !Ref AWS::NoValue]
       IamInstanceProfile: !Ref InstanceProfile
       # IMDSv2 with hop limit 1: the host-network Control Plane is one hop and can still
@@ -192,20 +269,9 @@ Resources:
       # decision 5). Stricter than 40-ec2-pool on purpose.
       MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
       SecurityGroupIds: [!Ref SecurityGroup]
-      # The Name tag reaches both volumes, so a kept data volume can be found by it.
-      PropagateTagsToVolumeOnCreation: true
       BlockDeviceMappings:
         - DeviceName: /dev/sda1
           Ebs: { VolumeSize: !Ref VolumeSizeGb, VolumeType: gp3, DeleteOnTermination: true }
-        # The first boot formats it only when it is blank, so a volume made from a snapshot
-        # keeps its data.
-        - DeviceName: /dev/sdf
-          Ebs:
-            VolumeSize: !Ref DataVolumeSizeGb
-            VolumeType: gp3
-            Encrypted: true
-            DeleteOnTermination: !If [Retain, false, true]
-            SnapshotId: !If [HasSnapshot, !Ref DataSnapshotId, !Ref AWS::NoValue]
       Tags:
         - { Key: Name, Value: !Sub "agent-fleet-${AWS::StackName}" }
       # The first two lines are the stack's answers; the rest is taken as it is (no Fn::Sub),
@@ -219,11 +285,44 @@ Resources:
               - !Sub "AF_VERSION='${Version}' AF_FQDN='${Fqdn}' AF_SSM_PREFIX='${SsmPrefix}' AF_REGION='${AWS::Region}' AF_INSTALLER_URL='${InstallerUrl}' AF_DIST_URL_BASE='${DistUrlBase}'\n"
               - !Sub "AF_ADMIN='${AdminEmails}' AF_ALLOWED='${AllowedSignIn}' AF_IDP='${IdP}' AF_GOOGLE_CLIENT_ID='${GoogleClientId}' AF_OIDC_ID='${OidcId}' AF_OIDC_ISSUER='${OidcIssuer}' AF_OIDC_CLIENT_ID='${OidcClientId}' AF_OIDC_TRUST='${OidcTrust}'\n"
               - |
-                # Never traced: the secrets below pass through variables, and cloud-init keeps
-                # this script's output in /var/log/cloud-init-output.log.
+                # The work is done by agent-fleet-boot.service, which this writes: it runs on
+                # every boot, so a first boot that failed half way (an SSM read, a pull) is
+                # finished by a reboot or by the installer's re-run, and a deployment on the
+                # data volume is started again after a reboot or a restore.
                 set -eu
                 export DEBIAN_FRONTEND=noninteractive
                 log() { echo "[agent-fleet] $*"; }
+                mkdir -p /etc/agent-fleet
+                for k in AF_VERSION AF_FQDN AF_SSM_PREFIX AF_REGION AF_INSTALLER_URL AF_DIST_URL_BASE \
+                         AF_ADMIN AF_ALLOWED AF_IDP AF_GOOGLE_CLIENT_ID AF_OIDC_ID AF_OIDC_ISSUER AF_OIDC_CLIENT_ID AF_OIDC_TRUST; do
+                  printf "%s=%q\n" "$k" "${!k}"
+                done > /etc/agent-fleet/boot.env
+                chmod 600 /etc/agent-fleet/boot.env
+
+                # The data volume: the one disk that is not the root disk (on Nitro it is an
+                # NVMe device whatever the attachment's name). It is attached after the instance
+                # starts, so wait for it. Formatted only when blank: a volume made from a
+                # snapshot keeps its data.
+                root_disk="$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")"
+                data_disk=""
+                for _ in $(seq 1 300); do
+                  data_disk="$(lsblk -dno NAME,TYPE | awk -v r="$root_disk" '$2 == "disk" && $1 != r { print $1; exit }')"
+                  [ -z "$data_disk" ] || break
+                  sleep 2
+                done
+                [ -n "$data_disk" ] || { log "no data volume attached"; exit 1; }
+                blkid "/dev/$data_disk" >/dev/null 2>&1 || mkfs.ext4 -q -L afdata "/dev/$data_disk"
+                mkdir -p /srv/agent-fleet
+                # nofail keeps the OS (and the SSM agent) booting without the volume; Docker and
+                # the deployment wait for it instead (RequiresMountsFor below).
+                grep -q '^LABEL=afdata ' /etc/fstab || echo 'LABEL=afdata /srv/agent-fleet ext4 defaults,nofail 0 2' >> /etc/fstab
+                mountpoint -q /srv/agent-fleet || mount /srv/agent-fleet
+
+                # Docker never starts without the data volume: its restart policy would bring the
+                # containers up on the root disk's empty /srv/agent-fleet.
+                mkdir -p /etc/systemd/system/docker.service.d
+                printf '[Unit]\nRequiresMountsFor=/srv/agent-fleet\n' > /etc/systemd/system/docker.service.d/agent-fleet.conf
+                systemctl daemon-reload
 
                 # Docker (the prerequisite in guide/operate/compose/install.md).
                 if ! command -v docker >/dev/null 2>&1; then
@@ -239,40 +338,42 @@ Resources:
                   apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
                 fi
                 usermod -aG docker ubuntu
+                [ -z "$AF_VERSION" ] || command -v aws >/dev/null 2>&1 || snap install aws-cli --classic
 
-                # The data volume: the one disk that is not the root disk (on Nitro it is an
-                # NVMe device whatever the mapping's name). Formatted only when blank.
-                root_disk="$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")"
-                data_disk=""
-                for _ in $(seq 1 60); do
-                  data_disk="$(lsblk -dno NAME,TYPE | awk -v r="$root_disk" '$2 == "disk" && $1 != r { print $1; exit }')"
-                  [ -z "$data_disk" ] || break
-                  sleep 2
-                done
-                [ -n "$data_disk" ] || { log "no data volume attached"; exit 1; }
-                blkid "/dev/$data_disk" >/dev/null 2>&1 || mkfs.ext4 -q -L afdata "/dev/$data_disk"
-                mkdir -p /srv/agent-fleet
-                grep -q '^LABEL=afdata ' /etc/fstab || echo 'LABEL=afdata /srv/agent-fleet ext4 defaults,nofail 0 2' >> /etc/fstab
-                mountpoint -q /srv/agent-fleet || mount /srv/agent-fleet
-                touch /var/lib/cloud/agent-fleet-bootstrapped
-
-                # The manual path stops here: the box is compose-ready.
-                [ -n "$AF_VERSION" ] || exit 0
-
-                # /srv/agent-fleet/current links to the compose directory. A data volume made from
-                # a snapshot already has one, with its .env: start it as it is. cd -P: compose
-                # names the project after the directory, and through the link it would be
-                # "current", a second project beside the running one.
+                cat > /usr/local/sbin/agent-fleet-boot <<'BOOT'
+                #!/bin/bash
+                # Start the deployment on the data volume, or install AF_VERSION when there is none.
+                # Never traced: the secrets pass through variables, and the journal keeps the output.
+                set -eu
+                log() { echo "[agent-fleet] $*"; }
+                . /etc/agent-fleet/boot.env
+                mountpoint -q /srv/agent-fleet || { log "/srv/agent-fleet is not mounted"; exit 1; }
+                # up <dir>: link it as current and start it there. cd -P: compose names the project
+                # after the directory, and through the link it would be "current", a second project.
+                up() {
+                  ln -sfn "$1" /srv/agent-fleet/current
+                  cd -P /srv/agent-fleet/current
+                  docker compose up -d </dev/null
+                }
                 if [ -f /srv/agent-fleet/current/.env ]; then
-                  log "the data volume holds a deployment; starting it"
-                  ( cd -P /srv/agent-fleet/current && docker compose up -d </dev/null )
-                  exit 0
+                  log "starting $(readlink /srv/agent-fleet/current)"
+                  up "$(readlink /srv/agent-fleet/current)"; exit 0
                 fi
-
-                command -v aws >/dev/null 2>&1 || snap install aws-cli --classic
+                if [ -z "$AF_VERSION" ]; then log "no deployment on the data volume; nothing to install"; exit 0; fi
+                dir="/srv/agent-fleet/agent-fleet-$AF_VERSION"
+                # An earlier attempt wrote .env and stopped before the start: install-compose.sh keeps
+                # an existing .env and would not start it.
+                if [ -f "$dir/.env" ]; then log "starting $dir (installed by an earlier boot)"; up "$dir"; exit 0; fi
                 param() {
-                  aws ssm get-parameter --region "$AF_REGION" --name "$AF_SSM_PREFIX/$1" \
-                    --with-decryption --query Parameter.Value --output text
+                  local v
+                  for _ in 1 2 3 4 5 6; do
+                    if v="$(aws ssm get-parameter --region "$AF_REGION" --name "$AF_SSM_PREFIX/$1" \
+                          --with-decryption --query Parameter.Value --output text 2>/dev/null)"; then
+                      printf '%s' "$v"; return 0
+                    fi
+                    sleep 10
+                  done
+                  log "cannot read SSM $AF_SSM_PREFIX/$1"; return 1
                 }
                 export AF_VERSION AF_DEST=/srv/agent-fleet AF_INSTALL_DATA_DIR=/srv/agent-fleet/data
                 export AF_INSTALL_DOMAIN="$AF_FQDN" AF_INSTALL_IDP="$AF_IDP"
@@ -290,12 +391,38 @@ Resources:
                 esac
                 AF_INSTALL_MASTER_KEY="$(param master-key)"; export AF_INSTALL_MASTER_KEY
                 AF_INSTALL_COOKIE_SECRET="$(param cookie-secret)"; export AF_INSTALL_COOKIE_SECRET
-                t="$(mktemp -d)"
+                t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
                 curl -fsSL --retry 5 -o "$t/install-compose.sh" "$AF_INSTALLER_URL"
                 bash "$t/install-compose.sh" </dev/null
-                rm -rf "$t"
-                ln -sfn "/srv/agent-fleet/agent-fleet-$AF_VERSION" /srv/agent-fleet/current
+                # current is made last: its .env is the sign that the install finished.
+                ln -sfn "$dir" /srv/agent-fleet/current
                 log "installed $AF_VERSION"
+                BOOT
+                chmod 700 /usr/local/sbin/agent-fleet-boot
+
+                cat > /etc/systemd/system/agent-fleet-boot.service <<'UNIT'
+                [Unit]
+                Description=Agent Fleet: start (or first install) the deployment on the data volume
+                RequiresMountsFor=/srv/agent-fleet
+                Requires=docker.service
+                After=docker.service network-online.target
+                Wants=network-online.target
+
+                [Service]
+                Type=oneshot
+                RemainAfterExit=yes
+                ExecStart=/usr/local/sbin/agent-fleet-boot
+                TimeoutStartSec=45min
+
+                [Install]
+                WantedBy=multi-user.target
+                UNIT
+                systemctl daemon-reload
+                systemctl enable agent-fleet-boot.service
+                touch /var/lib/cloud/agent-fleet-bootstrapped
+                # --no-block: cloud-final is itself a unit of this boot; the installer follows the
+                # service through Run Command.
+                systemctl start --no-block agent-fleet-boot.service
 
   EIP:
     Type: AWS::EC2::EIP
@@ -304,10 +431,23 @@ Resources:
       Tags:
         - { Key: Name, Value: !Sub "agent-fleet-${AWS::StackName}" }
 
+  # One record either way; two resources because the record takes the zone's ID or its name,
+  # never both. DnsRecord keeps its name from the earlier template.
   DnsRecord:
     Type: AWS::Route53::RecordSet
+    Condition: NoZoneId
     Properties:
       HostedZoneName: !Ref HostedZoneName
+      Name: !Ref Fqdn
+      Type: A
+      TTL: "60"
+      ResourceRecords: [!Ref EIP]
+
+  DnsRecordInZone:
+    Type: AWS::Route53::RecordSet
+    Condition: HasZoneId
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
       Name: !Ref Fqdn
       Type: A
       TTL: "60"
@@ -318,6 +458,8 @@ Outputs:
     Value: !Ref EIP
   InstanceId:
     Value: !Ref Instance
+  DataVolumeId:
+    Value: !Ref DataVolume
   Fqdn:
     Value: !Ref Fqdn
   ConsoleUrl:
