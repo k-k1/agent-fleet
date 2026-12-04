@@ -25,6 +25,7 @@ type fakeGitHub struct {
 	n304    int
 	tokens  []string
 	reqs    []string // every request, whatever the answer
+	errBody string   // written with a status from status
 }
 
 func newFakeGitHub() *fakeGitHub {
@@ -42,6 +43,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if st, ok := f.status[key]; ok {
 		w.WriteHeader(st)
+		_, _ = w.Write([]byte(f.errBody))
 		return
 	}
 	body, ok := f.bodies[key]

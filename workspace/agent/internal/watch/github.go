@@ -42,6 +42,10 @@ const (
 	ghSettledAfter = 30 * time.Minute // merged or closed: only a reopen can change it
 )
 
+// ghLimitWait is the wait after a rate-limit answer that names no time; GitHub asks for at least a
+// minute after a secondary limit.
+const ghLimitWait = 2 * time.Minute
+
 // ghBudgetShare is the share of the token's hourly limit this source may spend (ADR 0133 rule
 // 6.2). A 304 is not counted by GitHub and is not counted here.
 const ghBudgetShare = 10
@@ -62,8 +66,9 @@ type GitHub struct {
 
 	mu          sync.Mutex
 	windowStart time.Time
-	spent       int // counted requests in the current hour
-	limit       int // the token's hourly limit as GitHub last stated it
+	spent       int       // counted requests in the current hour
+	limit       int       // the token's hourly limit as GitHub last stated it
+	gqlUntil    time.Time // a GraphQL rate limit holds every GraphQL read until then
 	now         func() time.Time
 }
 
@@ -149,7 +154,7 @@ func (g *GitHub) Resolve(ctx context.Context, ref, defaultRepo string) (Resolved
 	case err != nil:
 		return Resolved{}, err
 	case status == http.StatusNotFound:
-		return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is not a pull request your GitHub connection can read", repo, n)}
+		return Resolved{}, &ErrRefused{fmt.Sprintf("%s#%d is not a pull request your GitHub connection can read; for an issue, watch issue.closed, issue.reopened or issue.labeled", repo, n)}
 	case status != http.StatusOK:
 		return Resolved{}, fmt.Errorf("GitHub answered %d", status)
 	}
@@ -687,6 +692,12 @@ func (g *GitHub) getHdr(ctx context.Context, path, etag string, v any) (int, str
 	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
 		if until, ok := rateLimitUntil(resp, g.clock()); ok {
 			return 0, "", nil, &ErrRateLimited{Until: until}
+		}
+		// A secondary limit can come without a wait header; a 429 always is a limit, and a 403
+		// is one when its body says so. Taken for a refusal, it would end a watch as gone.
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		if resp.StatusCode == http.StatusTooManyRequests || strings.Contains(strings.ToLower(string(b)), "rate limit") {
+			return 0, "", nil, &ErrRateLimited{Until: g.clock().Add(ghLimitWait)}
 		}
 		return resp.StatusCode, "", resp.Header, nil
 	case resp.StatusCode == http.StatusUnauthorized:

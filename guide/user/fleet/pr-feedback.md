@@ -117,6 +117,23 @@ A session that waits for an upstream release (a fixed dependency, a new CLI vers
 - A repository your GitHub connection cannot read (a private one without access) is refused when the agent asks. A repository that is deleted or that you lose access to later ends the watch with a notice saying so
 - Reads use your own GitHub connection, are conditional (an unchanged list costs no request quota), about every 5 minutes, and count in the same limits as pull request watches. A public repository needs no extra permission
 
+### GitHub issues
+
+A session that waits for an issue to be done (a prerequisite another session is working on, a bug upstream) can watch the issue instead of re-reading it on a timer. The types are `issue.closed`, `issue.reopened` and `issue.labeled`, or `issue.*`. `ref` is `owner/repo#N` or `#N` (as for a pull request; the `issue.*` type is what sends it to the issue source) or the issue's URL `https://github.com/o/r/issues/N`. A number that is a pull request is refused (watch it with `pr.merged` / `pr.closed`), and pull request types are refused on an issue.
+
+| Type | Fires when |
+|---|---|
+| `issue.closed` | the issue is closed. An issue that is already closed when the watch is made fires at the first check (later if what closed it cannot be read yet, see below). The notice says the reason (`completed`, `not_planned`, `duplicate`) and the pull request or commit that GitHub records as having closed it; merged pull requests that are only linked as closing it are listed separately as data, since a repository can turn auto-closing off. Closed again after a reopen is a new close |
+| `issue.reopened` | the issue is reopened after the watch was made, also when it is closed again before the next check |
+| `issue.labeled` | a label is added after the watch was made and is still on the issue at the next check (if the newest one was taken off again, the newest one that stayed counts, among the last ten labels added). A label older than one already told is not told again. The label added and the labels now on the issue are quoted data |
+
+- The issue is checked about every minute with your own GitHub connection, open or closed; an unchanged issue costs no request quota (GitHub answers "not modified"). When it changed and a watch needs it, one more request reads what closed it and when it was reopened or labelled (also on the first check, again after that request failed, and once more for the second read below); that request always counts, and both count in the same limits as pull request watches
+- GitHub gives these events whole seconds, so an event in the same second as the watch was made counts as after it. A close in the same second as one already told is not told again, whatever its reason; the reason is only used to make sure the pull request or commit named belongs to the close told
+- While a watch waits for `issue.reopened` or `issue.labeled`, a changed issue's events are read twice, at least a minute apart, because GitHub's event list can trail the issue by a moment. An answer that lacks an event already read is taken as trailing and not used
+- If what closed the issue cannot be read three times in a row, `issue.closed` is told without it rather than held back. A watch on the same issue that waits for `issue.reopened` or `issue.labeled` cannot do without those reads: then the error shows in the watch list instead, and this holds back the close for every watch on that issue, also another session's that waits only for `issue.closed`
+- When GitHub rate-limits these extra reads, every issue watch on the connection waits until GitHub's stated time (two minutes when it names none); this is a wait, not a failed read
+- An issue that is deleted, or that you lose access to, ends the watch with a notice saying so
+
 ### Waiting for a hosted service to recover (status pages)
 
 When GitHub or an Atlassian cloud service has an outage, an agent can wait for the recovery instead of setting timers and reading the status page by hand (`watch` with `source: status`). It reads the service's public status page (Statuspage API), so no credentials are needed. This is for the hosted services only: Bitbucket Data Center and self-hosted Jira have no public status page.
