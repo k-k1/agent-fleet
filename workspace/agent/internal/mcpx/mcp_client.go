@@ -86,9 +86,36 @@ func (e *cpMemoError) Error() string {
 // live in the CP store (docs/log/38), not the local Agent. Mirrors cpMemoDo; both env vars
 // are injected by the CP only when PUBLIC_BASE_URL is set.
 func CPScheduleDo(method, path string, body []byte) (string, error) {
+	status, b, _, err := cpScheduleRequest(method, path, body, 20*time.Second, false)
+	if err != nil {
+		return "", err
+	}
+	if status >= 400 {
+		return "", &CPScheduleError{Status: status, Body: b}
+	}
+	return b, nil
+}
+
+// CPScheduleGet is a GET on the same bridge that hands back the status code itself, for a caller
+// whose contract admits only some answers (a 2xx other than 200 is not one of them), bounded by
+// timeout. err is set when no whole answer arrived: no response, or a body cut off or past the
+// 1 MiB cap, which a caller acting on the answer must not read as one.
+func CPScheduleGet(path string, timeout time.Duration) (int, string, error) {
+	status, b, readErr, err := cpScheduleRequest(http.MethodGet, path, nil, timeout, true)
+	if err == nil {
+		err = readErr
+	}
+	return status, b, err
+}
+
+// cpScheduleRequest makes the call. readErr is the body read's failure, kept apart so CPScheduleDo
+// answers as it always has. overCap reads one byte past the cap to tell a body over it: only a
+// caller that refuses such a body asks, because the extra read waits for a byte (or the end) a CP
+// that stopped sending exactly at the cap never sends.
+func cpScheduleRequest(method, path string, body []byte, timeout time.Duration, overCap bool) (status int, b string, readErr, err error) {
 	base := cpurl.Request()
 	if base == "" || os.Getenv("AF_SCHEDULE_TOKEN") == "" {
-		return "", fmt.Errorf("定時実行機能はこの環境では利用できません（CP の公開URL/トークンが未設定）")
+		return 0, "", nil, fmt.Errorf("定時実行機能はこの環境では利用できません（CP の公開URL/トークンが未設定）")
 	}
 	var rdr io.Reader
 	if body != nil {
@@ -96,22 +123,27 @@ func CPScheduleDo(method, path string, body []byte) (string, error) {
 	}
 	req, err := http.NewRequest(method, base+path, rdr)
 	if err != nil {
-		return "", err
+		return 0, "", nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+os.Getenv("AF_SCHEDULE_TOKEN"))
-	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: timeout}).Do(req)
 	if err != nil {
-		return "", err
+		return 0, "", nil, err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode >= 400 {
-		return "", &CPScheduleError{Status: resp.StatusCode, Body: string(b)}
+	const limit = 1 << 20
+	read := int64(limit)
+	if overCap {
+		read++
 	}
-	return string(b), nil
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, read))
+	if readErr == nil && len(raw) > limit {
+		raw, readErr = raw[:limit], fmt.Errorf("CP answer over %d bytes", limit)
+	}
+	return resp.StatusCode, string(raw), readErr, nil
 }
 
 // CPScheduleError is a CP schedule API answer of 4xx/5xx. It is typed so a caller can tell

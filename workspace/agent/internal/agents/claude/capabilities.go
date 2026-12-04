@@ -137,6 +137,10 @@ func (agentImpl) UsageLimitTraits() agents.UsageLimitTraits {
 			lt := readLimitTail(session.UUID(m.Dir, m.Name))
 			return !lt.wrapped && lt.cleanEnd.After(at)
 		},
+		RecordedSince: func(m session.Meta, at time.Time) bool {
+			newest, ok := TranscriptTouched(session.UUID(m.Dir, m.Name))
+			return ok && newest.After(at)
+		},
 	}
 }
 

@@ -54,5 +54,19 @@ func (agentImpl) ProgressSignals() agents.ProgressTraits {
 // UsageLimitTraits is agents.UsageLimiter: the quota refusal the TUI draws as the last line of a
 // refused turn (quota_pane.go). A quota is a window that waiting clears.
 func (agentImpl) UsageLimitTraits() agents.UsageLimitTraits {
-	return agents.UsageLimitTraits{AtLimit: atQuotaLimit, ResetAt: quotaResetAt, RanTurnSince: ranTurnSince, ListProbe: true}
+	return agents.UsageLimitTraits{AtLimit: atQuotaLimit, ResetAt: quotaResetAt, RanTurnSince: ranTurnSince,
+		RecordedSince: recordedSince, ListProbe: true}
+}
+
+// recordedSince is agents.UsageLimitTraits.RecordedSince: the conversation DB was written after at.
+// A prompt typed into the pane lands there even when its PreInvocation hook was lost. A write that
+// is not a turn (the refusal's own step landing late, a checkpoint) reads as one, which only books
+// the stop again, as the sweep did before it could tell a stop apart.
+func recordedSince(m session.Meta, at time.Time) bool {
+	conv := sids.Read(session.UUID(m.Dir, m.Name))
+	if conv == "" {
+		return false
+	}
+	mt, ok := dbModTime(conv)
+	return ok && mt.After(at)
 }

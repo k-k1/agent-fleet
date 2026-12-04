@@ -48,6 +48,10 @@ type rateLimitFixture struct {
 	museLimited bool
 	museReset   time.Time
 	museResetOK bool
+	// The CP's answer for a booking whose time has passed (rate_limit_outcome.go); the zero value
+	// is an older CP that cannot say, which keeps the clock-based behaviour.
+	outcome      bookingOutcome
+	outcomeCalls int
 }
 
 func newRateLimitFixture(t *testing.T) *rateLimitFixture {
@@ -56,7 +60,9 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	t.Setenv("AF_SESSIONS_DIR", t.TempDir())
 	f := &rateLimitFixture{dismissOK: true, resetOK: true, resetSource: "banner"}
 	origDismiss, origPut := dismissRateLimitModal, putRateLimitSchedule
-	origDrop := dropRateLimitSchedule
+	origDrop, origOutcome := dropRateLimitSchedule, readRateLimitOutcome
+	readRateLimitOutcome = func(string) bookingOutcome { f.outcomeCalls++; return f.outcome }
+	deliveredInputs.Range(func(k, _ any) bool { deliveredInputs.Delete(k); return true })
 	dismissRateLimitModal = func(string) bool { f.dismissed++; return f.dismissOK }
 	putRateLimitSchedule = func(_ session.Meta, at time.Time) (string, error) {
 		f.scheduled++
@@ -90,7 +96,7 @@ func newRateLimitFixture(t *testing.T) *rateLimitFixture {
 	})
 	t.Cleanup(func() {
 		dismissRateLimitModal, putRateLimitSchedule = origDismiss, origPut
-		dropRateLimitSchedule = origDrop
+		dropRateLimitSchedule, readRateLimitOutcome = origDrop, origOutcome
 	})
 	return f
 }

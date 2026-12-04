@@ -818,6 +818,9 @@ func handleManagedInputPrompt(lease *lifegate.Lease, w http.ResponseWriter, meta
 	// user turn is already in the store). Without this the codex resume would land silently
 	// and only the TUI kinds would report one (docs/log/47 §4-12).
 	notifyRateLimitResumeDelivered(meta.Name, prompt, source, time.Now())
+	if !queued {
+		noteDeliveredInput(meta.Name, time.Now()) // a limit episode's stop is no longer the same one (movedOffStop)
+	}
 	// Peer (ADR 0041 decision 4), report_to / schedule (ledger raised above) and MCP input
 	// are not the member's own typing: no Discord mirror, no "user" arrow.
 	if typedByMember(peerFrom, reportTo, source, delivery != nil) {
