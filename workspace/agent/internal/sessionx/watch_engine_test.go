@@ -432,6 +432,52 @@ func TestWatchRoutesAnIssueReferenceToItsSource(t *testing.T) {
 	}
 }
 
+// A watch that asks for Jira types goes to the Jira source even when its source was left at the
+// github default; an explicit source jira works too.
+func TestWatchRoutesJiraTypesToTheJiraSource(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{},
+		stubJira{stubReleases{kind: watch.JiraKind, subject: "jira:acme.atlassian.net/PROJ-7"}}))
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /sessions/{name}/watches", HandleWatchCreate)
+	do := func(body string) (int, watch.Subscription) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/sessions/a/watches", strings.NewReader(body)))
+		var c struct{ Watch watch.Subscription }
+		_ = json.Unmarshal(rec.Body.Bytes(), &c)
+		return rec.Code, c.Watch
+	}
+	if code, w := do(`{"ref":"PROJ-7:done","types":["jira.status.changed"]}`); code != 200 || w.Source != watch.JiraKind {
+		t.Fatalf("default source: %d %+v", code, w)
+	}
+	if code, w := do(`{"source":"jira","ref":"PROJ-7","types":["jira.resolved"]}`); code != 200 || w.Source != watch.JiraKind {
+		t.Fatalf("source jira: %d %+v", code, w)
+	}
+	if code, _ := do(`{"source":"jira","ref":"PROJ-7","types":["pr.merged"]}`); code == 200 {
+		t.Fatal("a Jira watch accepted a pull request type")
+	}
+}
+
+type stubJira struct{ stubReleases }
+
+func (s stubJira) Types() []string { return (&watch.Jira{}).Types() }
+
+func TestJiraSiteHost(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://Acme.atlassian.net":  "acme.atlassian.net",
+		"https://acme.atlassian.net/": "acme.atlassian.net",
+		"https://jira.corp:8443":      "jira.corp:8443",
+		"":                            "",
+		"acme.atlassian.net":          "",
+		"ftp://acme.atlassian.net":    "",
+	} {
+		if got := jiraSiteHost(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
 type stubIssues struct{ stubReleases }
 
 func (s stubIssues) Types() []string { return watch.NewGitHubIssues(nil).Types() }
