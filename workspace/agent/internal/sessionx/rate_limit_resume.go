@@ -122,6 +122,10 @@ type rateLimitState struct {
 	// OpenedAt is when the episode opened, to the nanosecond: At is cut to the second, and a turn
 	// that starts within that second must still count as after it (movedOffStop).
 	OpenedAt string `json:"openedAt,omitempty"`
+	// OpenedMark is where the kind's polled turn identity stood when the episode opened
+	// (LiveStateTraits.TurnMark; agy's newest step), so a turn whose start hook was lost still
+	// shows as one that ended after the stop (agentSawTurnSince).
+	OpenedMark string `json:"openedMark,omitempty"`
 	// Held is the ScheduleID the CP last answered pending or paused for past its instant
 	// (rateLimitBookingVerdict). Only that answer lets the chip outlive the clock.
 	Held string `json:"held,omitempty"`
@@ -420,6 +424,9 @@ func rateLimitRecover(m session.Meta, st rateLimitState, now time.Time, onMenu b
 		// OpenedAt is this session's own instant, not the sweep's: the sweep reaches it after the
 		// sessions before it, and a turn that started (and stopped) in between is the stop itself.
 		st.At, st.OpenedAt = now.Format(time.RFC3339), time.Now().Format(time.RFC3339Nano)
+		if t := liveStateTraits(m.Kind); t.TurnMark != nil {
+			st.OpenedMark, _ = t.TurnMark(m)
+		}
 		switch {
 		case onMenu:
 			log.Printf("rate-limit: %s is stopped on the usage-limit menu", m.Name)

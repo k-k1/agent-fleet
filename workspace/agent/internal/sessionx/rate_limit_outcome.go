@@ -218,10 +218,11 @@ func movedOffStop(m session.Meta, st rateLimitState) bool {
 	return ok && tr.RecordedSince != nil && tr.RecordedSince(m, opened)
 }
 
-// agentSawTurnSince is movedOffStop without the kind's record: only a turn start or an input the
-// Agent itself recorded. Releasing a stopped session's pending row reads this one, because there a
-// false "moved" deletes a booking the session still waits on (agy's record is the conversation DB's
-// mtime, which a checkpoint moves), while everywhere else it only books the stop again, as main does.
+// agentSawTurnSince is movedOffStop without the kind's coarse record: a turn start or an input the
+// Agent itself recorded, or a polled kind's turn that ended after the stop. Releasing a stopped
+// session's pending row reads this one, because there a false "moved" deletes a booking the session
+// still waits on (agy's coarse record is the conversation DB's mtime, which a checkpoint moves),
+// while everywhere else it only books the stop again, as main does.
 func agentSawTurnSince(m session.Meta, st rateLimitState) bool {
 	opened, ok := episodeOpened(st)
 	if !ok {
@@ -230,8 +231,24 @@ func agentSawTurnSince(m session.Meta, st rateLimitState) bool {
 	if start, err := time.Parse(time.RFC3339Nano, status.LastTurnStart(session.UUID(m.Dir, m.Name))); err == nil && !start.Before(opened) {
 		return true
 	}
-	v, ok := deliveredInputs.Load(m.Name)
-	return ok && !v.(time.Time).Before(opened)
+	if v, ok := deliveredInputs.Load(m.Name); ok && !v.(time.Time).Before(opened) {
+		return true
+	}
+	return polledTurnEndedSince(m, st)
+}
+
+// polledTurnEndedSince: a polled kind (agy) has a run that answered an input given after the
+// episode opened and ended without a failure. Its start hook may be lost, so no turn start was
+// recorded; a checkpoint adds no user step, so it does not count.
+func polledTurnEndedSince(m session.Meta, st rateLimitState) bool {
+	t := liveStateTraits(m.Kind)
+	if st.OpenedMark == "" || t.EndedAfter == nil {
+		return false
+	}
+	if after, known := t.EndedAfter(m, st.OpenedMark); !after || !known {
+		return false
+	}
+	return t.TurnFailure == nil || t.TurnFailure(m, st.OpenedMark) == ""
 }
 
 // deliveredInputs holds, by session, when the Agent last confirmed delivering an input to it. In

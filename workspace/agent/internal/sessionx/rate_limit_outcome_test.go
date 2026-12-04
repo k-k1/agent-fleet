@@ -613,3 +613,69 @@ func TestRateLimitStoppedSessionKeepsItsRowOnAKindRecordAlone(t *testing.T) {
 		t.Errorf("episode kept=%v deleted=%v, want the pending row held", ok, f.deleted)
 	}
 }
+
+// A polled kind's turn that ended after the stop, with no start hook recorded, releases a stopped
+// session's pending row; one that failed, or a mark with no new input, does not. The episode records
+// the kind's mark when it opens.
+func TestRateLimitStoppedSessionReleasesOnAHooklessPolledTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		ended, known bool
+		failure      string
+		wantReleased bool
+	}{
+		{"completed", true, true, "", true},
+		{"failed", true, true, "quota", false},
+		{"no new input", false, true, "", false},
+		{"unknown", true, false, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRateLimitFixture(t)
+			now := time.Now()
+			f.outcome = outcomePending
+			var asked string
+			editLiveStateTraits(t, session.KindCodex, func(tr *agents.LiveStateTraits) {
+				tr.TurnMark = func(session.Meta) (string, bool) { return "7", true }
+				tr.EndedAfter = func(_ session.Meta, mark string) (bool, bool) { asked = mark; return tc.ended, tc.known }
+				tr.TurnFailure = func(session.Meta, string) string { return tc.failure }
+			})
+			m := rlCodexMeta()
+			f.codexLimited, f.codexResetOK, f.codexReset = true, true, now.Add(time.Hour)
+			rateLimitRecover(m, rateLimitState{}, now, false, agents.LimitWindow)
+			st := stateOf(t, m.Name)
+			if st.OpenedMark != "7" || st.ScheduleID == "" {
+				t.Fatalf("premise: episode %+v, want the mark recorded and a booking", st)
+			}
+			due := now.Add(-rateLimitCleanupGrace - time.Minute)
+			st.ResumeAt = due.Format(time.RFC3339)
+			if err := RateLimitStates.Write(m.Name, st); err != nil {
+				t.Fatal(err)
+			}
+
+			rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
+			if released := len(f.deleted) == 1; released != tc.wantReleased || asked != "7" {
+				t.Errorf("deleted=%v asked=%q, want released=%v against mark 7", f.deleted, asked, tc.wantReleased)
+			}
+		})
+	}
+}
+
+// An episode opened before the mark was recorded (or by a kind whose mark could not be read) has
+// nothing to compare a polled turn with: the stopped session keeps its row.
+func TestRateLimitStoppedSessionWithoutAMarkKeepsItsRow(t *testing.T) {
+	f := newRateLimitFixture(t)
+	now := time.Now()
+	f.outcome = outcomePending
+	editLiveStateTraits(t, session.KindCodex, func(tr *agents.LiveStateTraits) {
+		tr.EndedAfter = func(session.Meta, string) (bool, bool) { return true, true }
+		tr.TurnFailure = func(session.Meta, string) string { return "" }
+	})
+	m := rlCodexMeta()
+	due := now.Add(-rateLimitCleanupGrace - time.Minute)
+	outcomeEpisode(t, m, due.Add(-time.Hour), due, "sch_pending")
+
+	rateLimitFollowUp(m, stateOf(t, m.Name), now, false)
+	if _, ok := RateLimitStates.Read(m.Name); !ok || len(f.deleted) != 0 {
+		t.Errorf("episode kept=%v deleted=%v, want the pending row held", ok, f.deleted)
+	}
+}
