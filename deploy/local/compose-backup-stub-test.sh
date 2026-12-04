@@ -173,10 +173,40 @@ ENV_EXTRA="$HOSTILE" ARGS="--no-stop" run hostile2 $'cp\negress'
 # an inline " #" comment is cut, and one in .env beats the environment's.
 ENV_EXTRA="DATA_DIR=\"$WORK/nowhere/data\" # moved" ARGS="--no-stop" run quoted $'cp\negress'
 [ "$RC" != 0 ] || fail "8: expected DATA_DIR not found: $OUT; $(cat "$C"/deploy/.env)"
-grep -qF "DATA_DIR not found: $WORK/nowhere/data" <<<"$OUT" || fail "8: wrong DATA_DIR: $OUT"
+grep -qxF "ERROR: DATA_DIR not found: $WORK/nowhere/data" <<<"$OUT" || fail "8: wrong DATA_DIR: $OUT"
 ARGS="--no-stop" run envwins $'cp\negress' DATA_DIR=/nonexistent
 [ "$RC" = 0 ] || fail "8b: rc=$RC: $OUT"
 grep -qF "$C/data" <<<"$OUT" || fail "8b: .env's DATA_DIR should win: $OUT"
+
+# 8c. `export DATA_DIR=... # comment` (unquoted, so the " #" cut is what finds the path).
+ENV_EXTRA="export DATA_DIR=$WORK/nowhere/data # moved" ARGS="--no-stop" run exportcomment $'cp\negress'
+[ "$RC" != 0 ] || fail "8c: expected DATA_DIR not found"
+grep -qxF "ERROR: DATA_DIR not found: $WORK/nowhere/data" <<<"$OUT" || fail "8c: wrong DATA_DIR: $OUT"
+# 8d. an empty DATA_DIR= in .env still beats the environment's and is refused, as it was
+# when the file was sourced: it must not fall back to the shell's value.
+ENV_EXTRA="DATA_DIR=" ARGS="--no-stop" run emptydir $'cp\negress' DATA_DIR="$WORK/emptydir/data"
+[ "$RC" != 0 ] || fail "8d: an empty DATA_DIR in .env fell back to the environment"
+[ "$(archives)" = 0 ] || fail "8d: an archive was written"
+# 8e. an unreadable .env stops the run instead of falling back to the environment.
+ARGS="--no-stop" run unreadable $'cp\negress' DATA_DIR="$WORK/unreadable/data"
+rm -rf "$C/out"; chmod 000 "$C/deploy/.env"
+RC=0; OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$STUB_LOG" STUB_DOCKER_LOG="$STUB_DOCKER_LOG" STUB_STATE="$STUB_STATE" \
+       STUB_SERVICES=$'cp\negress' OUT_DIR="$C/out" DATA_DIR="$C/data" "$C/deploy/backup.sh" --no-stop 2>&1)" || RC=$?
+chmod 600 "$C/deploy/.env"
+if [ "$(id -u)" != 0 ]; then
+  [ "$RC" != 0 ] || fail "8e: backup.sh went on with an unreadable .env"
+  [ "$(archives)" = 0 ] || fail "8e: an archive was written"
+fi
+# 8f. KEEP and OUT_DIR in .env are honoured (they were, when the file was sourced), and beat
+# the environment's: KEEP=1 prunes down to one archive, into the .env's OUT_DIR.
+C="$WORK/keep"; mkdir -p "$C/deploy" "$C/data" "$C/envout"
+cp "$ROOT/deploy/compose/backup.sh" "$C/deploy/backup.sh"
+printf '%s\n' "DATA_DIR=$C/data" "OUT_DIR=$C/envout" "KEEP=1" > "$C/deploy/.env"; echo db > "$C/data/control-plane.db"
+for stamp in 20200101-000000 20200102-000000; do : > "$C/envout/agent-fleet-$stamp.tar.gz"; done
+RC=0; OUT="$(env PATH="$WORK/bin:$PATH" OUT_DIR="$C/ignored" KEEP=0 "$C/deploy/backup.sh" --no-stop 2>&1)" || RC=$?
+[ "$RC" = 0 ] || fail "8f: rc=$RC: $OUT"
+[ "$(ls "$C/envout"/agent-fleet-*.tar.gz | wc -l)" = 1 ] || fail "8f: KEEP=1 from .env was not applied: $(ls "$C/envout")"
+[ ! -e "$C/ignored" ] || fail "8f: the environment's OUT_DIR beat .env's"
 
 # 9. restore.sh reads .env the same way: restore into an empty DATA_DIR with the hostile file
 # next to it. The archive holds one entry, because restore.sh's `tar -t | head -1` under

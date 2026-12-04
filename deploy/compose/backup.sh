@@ -31,14 +31,15 @@ cd "$HERE"
 NO_STOP=0
 [ "${1:-}" = "--no-stop" ] && NO_STOP=1
 
-# Read DATA_DIR from .env as data, never by sourcing the file: bash would run `;` and `&` in
-# an unquoted value as commands and fail on `(` (the installers accept secrets with those
+# Read DATA_DIR, OUT_DIR and KEEP from .env as data, never by sourcing it: bash would run `;` and `&` in an
+# unquoted value as commands and fail on `(` (the installers accept secrets with those
 # characters; compose reads them as plain text). Same reading rules as update.sh's envval:
-# the last assignment, a quoted value unquoted, an unquoted one cut at an inline " #". A
-# DATA_DIR in .env beats the one in the environment.
+# the last assignment, a quoted value unquoted, an unquoted one cut at an inline " #". No
+# expansion and no multi-line values (update.sh refuses a .env with one). A key that is set in
+# .env, even empty, beats the environment's, as it did when the file was sourced.
 envval() {
   local v
-  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" "${2:-.env}" | tail -n 1)"
+  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" "${2:-.env}" | tail -n 1)" || return 1
   v="${v#"${v%%[![:space:]]*}"}"
   case "$v" in
     \"*\"*) v="${v#\"}"; v="${v%%\"*}" ;;
@@ -47,9 +48,20 @@ envval() {
   esac
   printf '%s' "$v"
 }
+# An unreadable .env stops here, as the source did: falling back to the environment could
+# archive or restore another directory than the deployment's.
+load_env() { # <KEY>...
+  local k rc v
+  for k in "$@"; do
+    rc=0; grep -Eq "^[[:space:]]*(export[[:space:]]+)?$k=" .env || rc=$?
+    [ "$rc" != 1 ] || continue
+    [ "$rc" = 0 ] || return 1
+    v="$(envval "$k")" || return 1
+    printf -v "$k" '%s' "$v"
+  done
+}
 if [ -f .env ]; then
-  ENV_DATA_DIR="$(envval DATA_DIR)"
-  [ -z "$ENV_DATA_DIR" ] || DATA_DIR="$ENV_DATA_DIR"
+  load_env DATA_DIR OUT_DIR KEEP || { echo "ERROR: cannot read .env" >&2; exit 1; }
 fi
 DATA_DIR="${DATA_DIR:?DATA_DIR must be set (deploy/compose/.env)}"
 [ -d "$DATA_DIR" ] || { echo "ERROR: DATA_DIR not found: $DATA_DIR" >&2; exit 1; }
