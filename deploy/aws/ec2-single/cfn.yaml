@@ -1,11 +1,13 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
-  Agent Fleet - single EC2 VM to run the on-prem Docker Compose deployment
-  (deploy/compose). Provisions an Ubuntu 24.04 instance with Docker, a security
-  group (SSH + 80/443), a stable Elastic IP, an auto-generated SSH key pair (the
-  private key is stored in SSM Parameter Store), and a Route53 A record. This is
-  a single-VM host for the compose stack - NOT the ECS adapter (P3-7). Tear down
-  with a single `aws cloudformation delete-stack`.
+  Agent Fleet - single EC2 VM running the Docker Compose deployment (deploy/compose).
+  An Ubuntu 24.04 instance with Docker, a data volume for the compose directory and
+  DATA_DIR, a security group (80/443, and SSH only with a key), a stable Elastic IP,
+  a Route53 A record and an instance role for SSM (Run Command, and the secrets under
+  SsmPrefix). With Version set, the first boot installs the release with
+  install-compose.sh and starts it (the CloudShell installer, install-ecs.sh, sets it);
+  without, the box is only made compose-ready, for the manual path. This is a
+  single-VM host for the compose stack, not the ECS adapter.
 
 Parameters:
   HostedZoneName:
@@ -14,33 +16,121 @@ Parameters:
   Fqdn:
     Type: String
     Description: Fully-qualified host for the Console (e.g. af.example.com) - used for TLS + OAuth redirect.
+    AllowedPattern: ^[a-z0-9.-]+$
   SSHLocation:
     Type: String
     Default: 0.0.0.0/0
-    Description: CIDR allowed to SSH (tighten to your IP/32).
+    Description: CIDR allowed to SSH when PublicKey is given (tighten to your IP/32).
     AllowedPattern: ^(\d{1,3}\.){3}\d{1,3}/\d{1,2}$
   InstanceType:
     Type: String
     Default: t3.large
-    AllowedValues: [t3.medium, t3.large, t3.xlarge]
+    AllowedValues: [t3.medium, t3.large, t3.xlarge, t3.2xlarge]
     Description: t3.large (8GB) recommended; t3.medium (4GB) works if WS_MEMORY is lowered.
   VolumeSizeGb:
     Type: Number
     Default: 30
+    Description: Root volume (the OS, Docker and its images). Deleted with the instance.
+  DataVolumeSizeGb:
+    Type: Number
+    Default: 50
+    MinValue: 8
+    Description: >-
+      The data volume, mounted at /srv/agent-fleet: the compose directory with its .env,
+      and DATA_DIR (/srv/agent-fleet/data) with the members' homes and the database.
+  Persistence:
+    Type: String
+    Default: retain
+    AllowedValues: [retain, delete]
+    Description: >-
+      retain: the data volume outlives the instance and the stack (DeleteOnTermination
+      false); build again from a snapshot of it with DataSnapshotId. delete: it goes
+      with the stack.
+  DataSnapshotId:
+    Type: String
+    Default: ""
+    AllowedPattern: ^(snap-[0-9a-f]+)?$
+    Description: Optional. Create the data volume from this snapshot (a kept deployment's data).
   LatestUbuntuAmi:
     Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
     Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
     Description: Canonical-published SSM parameter resolving the latest Ubuntu 24.04 AMI (leave as-is).
   PublicKey:
     Type: String
+    Default: ""
     Description: >-
-      SSH public key to import (contents of your *.pub). The private key stays on
-      your machine - nothing is stored in AWS/SSM, so only ec2:ImportKeyPair is
-      needed. Generate with: ssh-keygen -t ed25519 -f agent-fleet-test-key
+      Optional. SSH public key to import (contents of your *.pub); with it, port 22 opens to
+      SSHLocation. Leave empty to reach the instance only through SSM (Session Manager, Run
+      Command). Generate with: ssh-keygen -t ed25519 -f agent-fleet-test-key
+  # --- the first-boot install (set by the CloudShell installer; empty for the manual path) ---
+  Version:
+    Type: String
+    Default: ""
+    AllowedPattern: ^([0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?)?$
+    Description: Optional. The release to install on first boot. Empty = Docker and the data volume only.
+  SsmPrefix:
+    Type: String
+    Default: ""
+    AllowedPattern: ^(/[A-Za-z0-9_.-]+)*$
+    Description: >-
+      Where the secrets are (<prefix>/master-key, cookie-secret, google-client-secret or
+      oidc-client-secret, all SecureString). The instance role may read this prefix only.
+  AdminEmails:
+    Type: String
+    Default: ""
+    AllowedPattern: ^[^'\s]*$
+    Description: First administrator(s), comma-separated.
+  AllowedSignIn:
+    Type: String
+    Default: ""
+    AllowedPattern: ^[^'\s]*$
+    Description: Who may sign in, comma-separated addresses and/or domains.
+  IdP:
+    Type: String
+    Default: google
+    AllowedValues: [google, oidc]
+  GoogleClientId:
+    Type: String
+    Default: ""
+    AllowedPattern: ^[^'\s]*$
+  OidcId:
+    Type: String
+    Default: ""
+    AllowedPattern: ^([a-z][a-z0-9]*)?$
+    Description: oidc only. A short lower-case name, e.g. entra.
+  OidcIssuer:
+    Type: String
+    Default: ""
+    AllowedPattern: ^[^'\s]*$
+  OidcClientId:
+    Type: String
+    Default: ""
+    AllowedPattern: ^[^'\s]*$
+  OidcTrust:
+    Type: String
+    Default: issuer
+    AllowedValues: [issuer, email_verified]
+  InstallerUrl:
+    Type: String
+    Default: https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-compose.sh
+    AllowedPattern: ^https://[^'\s]+$
+    Description: Where the first boot fetches install-compose.sh.
+  DistUrlBase:
+    Type: String
+    Default: ""
+    AllowedPattern: ^(https://[^'\s]+)?$
+    Description: Optional. A mirror of the release downloads (install-compose.sh's AF_DIST_URL_BASE).
+
+Conditions:
+  HasKey: !Not [!Equals [!Ref PublicKey, ""]]
+  HasSnapshot: !Not [!Equals [!Ref DataSnapshotId, ""]]
+  Retain: !Equals [!Ref Persistence, retain]
+  HasSsmPrefix: !Not [!Equals [!Ref SsmPrefix, ""]]
 
 Resources:
   KeyPair:
     Type: AWS::EC2::KeyPair
+    Condition: HasKey
     Properties:
       KeyName: !Sub "${AWS::StackName}-key"
       # Import a public key you generated locally. No private key is stored in AWS
@@ -50,47 +140,160 @@ Resources:
   SecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: !Sub "agent-fleet ${AWS::StackName}: ssh + http(s)"
+      GroupDescription: !Sub "agent-fleet ${AWS::StackName}: http(s), and ssh with a key"
       SecurityGroupIngress:
-        - { IpProtocol: tcp, FromPort: 22,  ToPort: 22,  CidrIp: !Ref SSHLocation, Description: SSH }
+        - !If
+          - HasKey
+          - { IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref SSHLocation, Description: SSH }
+          - !Ref AWS::NoValue
         - { IpProtocol: tcp, FromPort: 80,  ToPort: 80,  CidrIp: 0.0.0.0/0, Description: HTTP (ACME challenge + redirect) }
         - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS (Console) }
+
+  # Run Command and Session Manager reach the instance through the SSM agent the Ubuntu AMI
+  # ships, which needs AmazonSSMManagedInstanceCore. The secrets are read once, on first boot.
+  InstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ec2.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - !If
+          - HasSsmPrefix
+          - PolicyName: read-secrets
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                # SecureStrings under the AWS-managed aws/ssm key need no kms permission here.
+                - Effect: Allow
+                  Action: ssm:GetParameter
+                  Resource: !Sub "arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${SsmPrefix}/*"
+          - !Ref AWS::NoValue
+
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref InstanceRole]
 
   Instance:
     Type: AWS::EC2::Instance
     Properties:
       InstanceType: !Ref InstanceType
       ImageId: !Ref LatestUbuntuAmi
-      KeyName: !Ref KeyPair
+      KeyName: !If [HasKey, !Ref KeyPair, !Ref AWS::NoValue]
+      IamInstanceProfile: !Ref InstanceProfile
       # IMDSv2 with hop limit 1: the host-network Control Plane is one hop and can still
-      # read an instance profile attached later; a workspace on a docker bridge is two and
-      # cannot (ADR 0099 decision 5). Stricter than 40-ec2-pool on purpose.
+      # read the instance profile; a workspace on a docker bridge is two and cannot (ADR 0099
+      # decision 5). Stricter than 40-ec2-pool on purpose.
       MetadataOptions: { HttpTokens: required, HttpPutResponseHopLimit: 1 }
       SecurityGroupIds: [!Ref SecurityGroup]
+      # The Name tag reaches both volumes, so a kept data volume can be found by it.
+      PropagateTagsToVolumeOnCreation: true
       BlockDeviceMappings:
         - DeviceName: /dev/sda1
           Ebs: { VolumeSize: !Ref VolumeSizeGb, VolumeType: gp3, DeleteOnTermination: true }
+        # The first boot formats it only when it is blank, so a volume made from a snapshot
+        # keeps its data.
+        - DeviceName: /dev/sdf
+          Ebs:
+            VolumeSize: !Ref DataVolumeSizeGb
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: !If [Retain, false, true]
+            SnapshotId: !If [HasSnapshot, !Ref DataSnapshotId, !Ref AWS::NoValue]
       Tags:
         - { Key: Name, Value: !Sub "agent-fleet-${AWS::StackName}" }
-      # cloud-init: install Docker (matches the prerequisite in guide/operate/compose/install.md)
-      # so the box is compose-ready on first boot.
+      # The first two lines are the stack's answers; the rest is taken as it is (no Fn::Sub),
+      # so its shell variables need no escaping. Nothing here is secret: user data can be read
+      # back through the EC2 API, and the secrets are fetched from SSM at boot.
       UserData:
-        Fn::Base64: |
-          #!/bin/bash
-          set -eux
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update
-          apt-get install -y ca-certificates curl
-          install -m 0755 -d /etc/apt/keyrings
-          curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-          chmod a+r /etc/apt/keyrings/docker.asc
-          . /etc/os-release
-          echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
-            > /etc/apt/sources.list.d/docker.list
-          apt-get update
-          apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
-          usermod -aG docker ubuntu
-          touch /var/lib/cloud/agent-fleet-bootstrapped
+        Fn::Base64:
+          Fn::Join:
+            - ""
+            - - "#!/bin/bash\n"
+              - !Sub "AF_VERSION='${Version}' AF_FQDN='${Fqdn}' AF_SSM_PREFIX='${SsmPrefix}' AF_REGION='${AWS::Region}' AF_INSTALLER_URL='${InstallerUrl}' AF_DIST_URL_BASE='${DistUrlBase}'\n"
+              - !Sub "AF_ADMIN='${AdminEmails}' AF_ALLOWED='${AllowedSignIn}' AF_IDP='${IdP}' AF_GOOGLE_CLIENT_ID='${GoogleClientId}' AF_OIDC_ID='${OidcId}' AF_OIDC_ISSUER='${OidcIssuer}' AF_OIDC_CLIENT_ID='${OidcClientId}' AF_OIDC_TRUST='${OidcTrust}'\n"
+              - |
+                # Never traced: the secrets below pass through variables, and cloud-init keeps
+                # this script's output in /var/log/cloud-init-output.log.
+                set -eu
+                export DEBIAN_FRONTEND=noninteractive
+                log() { echo "[agent-fleet] $*"; }
+
+                # Docker (the prerequisite in guide/operate/compose/install.md).
+                if ! command -v docker >/dev/null 2>&1; then
+                  apt-get update
+                  apt-get install -y ca-certificates curl
+                  install -m 0755 -d /etc/apt/keyrings
+                  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+                  chmod a+r /etc/apt/keyrings/docker.asc
+                  . /etc/os-release
+                  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
+                    > /etc/apt/sources.list.d/docker.list
+                  apt-get update
+                  apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+                fi
+                usermod -aG docker ubuntu
+
+                # The data volume: the one disk that is not the root disk (on Nitro it is an
+                # NVMe device whatever the mapping's name). Formatted only when blank.
+                root_disk="$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")"
+                data_disk=""
+                for _ in $(seq 1 60); do
+                  data_disk="$(lsblk -dno NAME,TYPE | awk -v r="$root_disk" '$2 == "disk" && $1 != r { print $1; exit }')"
+                  [ -z "$data_disk" ] || break
+                  sleep 2
+                done
+                [ -n "$data_disk" ] || { log "no data volume attached"; exit 1; }
+                blkid "/dev/$data_disk" >/dev/null 2>&1 || mkfs.ext4 -q -L afdata "/dev/$data_disk"
+                mkdir -p /srv/agent-fleet
+                grep -q '^LABEL=afdata ' /etc/fstab || echo 'LABEL=afdata /srv/agent-fleet ext4 defaults,nofail 0 2' >> /etc/fstab
+                mountpoint -q /srv/agent-fleet || mount /srv/agent-fleet
+                touch /var/lib/cloud/agent-fleet-bootstrapped
+
+                # The manual path stops here: the box is compose-ready.
+                [ -n "$AF_VERSION" ] || exit 0
+
+                # /srv/agent-fleet/current is the compose directory. A data volume made from a
+                # snapshot already has one, with its .env: start it as it is.
+                if [ -f /srv/agent-fleet/current/.env ]; then
+                  log "the data volume holds a deployment; starting it"
+                  ( cd /srv/agent-fleet/current && docker compose up -d </dev/null )
+                  exit 0
+                fi
+
+                command -v aws >/dev/null 2>&1 || snap install aws-cli --classic
+                param() {
+                  aws ssm get-parameter --region "$AF_REGION" --name "$AF_SSM_PREFIX/$1" \
+                    --with-decryption --query Parameter.Value --output text
+                }
+                export AF_VERSION AF_DEST=/srv/agent-fleet AF_INSTALL_DATA_DIR=/srv/agent-fleet/data
+                export AF_INSTALL_DOMAIN="$AF_FQDN" AF_INSTALL_IDP="$AF_IDP"
+                export AF_INSTALL_ADMIN="$AF_ADMIN" AF_INSTALL_ALLOWED="$AF_ALLOWED"
+                export AF_INSTALL_UP=1 AF_INSTALL_HEALTH_TIMEOUT=600
+                [ -z "$AF_DIST_URL_BASE" ] || export AF_DIST_URL_BASE
+                case "$AF_IDP" in
+                  google)
+                    export AF_INSTALL_GOOGLE_CLIENT_ID="$AF_GOOGLE_CLIENT_ID"
+                    AF_INSTALL_GOOGLE_CLIENT_SECRET="$(param google-client-secret)"; export AF_INSTALL_GOOGLE_CLIENT_SECRET ;;
+                  oidc)
+                    export AF_INSTALL_OIDC_ID="$AF_OIDC_ID" AF_INSTALL_OIDC_ISSUER="$AF_OIDC_ISSUER"
+                    export AF_INSTALL_OIDC_CLIENT_ID="$AF_OIDC_CLIENT_ID" AF_INSTALL_OIDC_TRUST="$AF_OIDC_TRUST"
+                    AF_INSTALL_OIDC_CLIENT_SECRET="$(param oidc-client-secret)"; export AF_INSTALL_OIDC_CLIENT_SECRET ;;
+                esac
+                AF_INSTALL_MASTER_KEY="$(param master-key)"; export AF_INSTALL_MASTER_KEY
+                AF_INSTALL_COOKIE_SECRET="$(param cookie-secret)"; export AF_INSTALL_COOKIE_SECRET
+                t="$(mktemp -d)"
+                curl -fsSL --retry 5 -o "$t/install-compose.sh" "$AF_INSTALLER_URL"
+                bash "$t/install-compose.sh" </dev/null
+                rm -rf "$t"
+                ln -sfn "/srv/agent-fleet/agent-fleet-$AF_VERSION" /srv/agent-fleet/current
+                log "installed $AF_VERSION"
 
   EIP:
     Type: AWS::EC2::EIP
@@ -111,6 +314,8 @@ Resources:
 Outputs:
   PublicIp:
     Value: !Ref EIP
+  InstanceId:
+    Value: !Ref Instance
   Fqdn:
     Value: !Ref Fqdn
   ConsoleUrl:
@@ -119,5 +324,9 @@ Outputs:
     Description: Register this in the Google OAuth client's Authorized redirect URIs.
     Value: !Sub "https://${Fqdn}/oauth2/callback"
   SshCommand:
+    Condition: HasKey
     Description: Use the private key you generated locally (the imported public key's pair).
     Value: !Sub "ssh -i ${AWS::StackName}-key ubuntu@${EIP}"
+  SessionCommand:
+    Description: A shell on the instance without SSH.
+    Value: !Sub "aws ssm start-session --target ${Instance} --region ${AWS::Region}"

@@ -22,7 +22,7 @@ ACCT=123456789012
 GHCR_DIGEST=sha256:1111111111111111111111111111111111111111111111111111111111111111
 
 # ---- the fake release -------------------------------------------------------
-mk_release() { # mk_release <dir> <version>
+mk_release() { # mk_release <dir> <version> [noupdate]: noupdate leaves the compose update.sh out
   local d="$1" v="$2" b="$1/stage/agent-fleet-$2/aws/ecs"
   mkdir -p "$b" "$d/v$v"
   cp -R "$ROOT/deploy/aws/ecs/example" "$b/example"
@@ -66,6 +66,20 @@ EOF
   done
   # The real template: the installer reads the fixed ECR repository names from it.
   mkdir -p "$b/cfn"; cp "$ROOT/deploy/aws/ecs/cfn/20-platform.yaml" "$b/cfn/"
+  mkdir -p "$b/../ec2-single"; cp "$ROOT/deploy/aws/ec2-single/cfn.yaml" "$b/../ec2-single/"
+  # The compose update.sh the ec2-single upgrade runs on the instance: it records its run and
+  # moves VERSION in .env. STUB_UPD_DRY_RC=3: the release changes the compose files.
+  if [ "${3:-}" != noupdate ]; then
+    cat > "$1/stage/agent-fleet-$2/update.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "update.sh AF_VERSION=$AF_VERSION args=$* base=${AF_DIST_URL_BASE:-}" >> "$STUB_LOG"
+case " $* " in *" --dry-run "*) exit "${STUB_UPD_DRY_RC:-0}" ;; esac
+if [ "${STUB_UPD_DRY_RC:-0}" = 3 ]; then case " $* " in *" --bundle-reviewed "*) ;; *) exit 3 ;; esac; fi
+[ "${STUB_UPD_RC:-0}" = 0 ] || exit "$STUB_UPD_RC"
+sed -i "s/^VERSION=.*/VERSION=$AF_VERSION/" .env
+EOF
+    chmod +x "$1/stage/agent-fleet-$2/update.sh"
+  fi
   ( cd "$d/stage" && tar czf "$d/v$v/agent-fleet-$v.tar.gz" "agent-fleet-$v" )
   ( cd "$d/v$v" && sha256sum "agent-fleet-$v.tar.gz" > SHA256SUMS )
 }
@@ -88,6 +102,39 @@ case "$args" in
   *"configure set"*) exit 0 ;;
   *"sts get-caller-identity"*) echo "cfg=${AWS_CONFIG_FILE:-} creds=${AWS_SHARED_CREDENTIALS_FILE:-}" >> "$STUB_LOG"
     printf '123456789012\tarn:aws:sts::123456789012:assumed-role/x/y\n' ;;
+  # ec2-single, stack afs: it exists when $STUB_STATE/ec2 holds its status. Its instance's compose
+  # directory is $STUB_STATE/srv/current.
+  *"cloudformation describe-stacks --stack-name afs "*)
+    [ -s "$STUB_STATE/ec2" ] || { echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id afs does not exist" >&2; exit 254; }
+    case "$args" in
+      *StackStatus*) cat "$STUB_STATE/ec2" ;;
+      *StackId*) echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1" ;;
+      *"'Fqdn'"*) echo afs.example.test ;;
+    esac ;;
+  *"cloudformation deploy --stack-name afs "*)
+    echo "$args" > "$STUB_STATE/ec2-deploy"
+    [ "${STUB_EC2_DEPLOY_FAIL:-0}" != 1 ] || exit 255
+    echo CREATE_COMPLETE > "$STUB_STATE/ec2"
+    v="${args#*Version=}"; mkdir -p "$STUB_STATE/srv/current"; echo "VERSION=${v%% *}" > "$STUB_STATE/srv/current/.env" ;;
+  *"cloudformation describe-stack-resource --stack-name afs "*) echo i-0abc ;;
+  *"route53 get-hosted-zone"*) echo example.test. ;;
+  # STUB_RECORD: the first record at or after the FQDN, as name<TAB>type.
+  *"route53 list-resource-record-sets"*) printf '%s\n' "${STUB_RECORD:-zz.example.test.	A}" ;;
+  *"ssm describe-instance-information"*) echo "${STUB_PING:-Online}" ;;
+  # Run Command runs the helper here, its compose directory moved under $STUB_STATE.
+  *"ssm send-command"*)
+    p="${args#*file://}"; p="${p%% *}"
+    b64="$(sed -n 's/.*"echo \([A-Za-z0-9+\/=]*\) | base64.*/\1/p' "$p")"
+    printf '%s' "$b64" | base64 -d | sed "s|/srv/agent-fleet/current|$STUB_STATE/srv/current|" > "$STUB_STATE/helper.sh"
+    rc=0; bash "$STUB_STATE/helper.sh" > "$STUB_STATE/cmd.out" 2> "$STUB_STATE/cmd.err" || rc=$?
+    echo "$rc" > "$STUB_STATE/cmd.rc"; echo "helper rc=$rc" >> "$STUB_LOG"; echo cmd-1 ;;
+  *"ssm get-command-invocation"*)
+    case "$args" in
+      *"--query Status "*) if [ "$(cat "$STUB_STATE/cmd.rc")" = 0 ]; then echo Success; else echo Failed; fi ;;
+      *StandardOutputContent*) cat "$STUB_STATE/cmd.out" ;;
+      *StandardErrorContent*) cat "$STUB_STATE/cmd.err" ;;
+      *ResponseCode*) cat "$STUB_STATE/cmd.rc" ;;
+    esac ;;
   *"cloudformation describe-stacks"*)
     [ -z "${STUB_CFN_ERROR:-}" ] || { echo "$STUB_CFN_ERROR" >&2; exit 254; }
     [[ "$args" != *"--stack-name afb-platform "* ]] || [ -z "${STUB_PLATFORM_ERROR:-}" ] || { echo "$STUB_PLATFORM_ERROR" >&2; exit 254; }
@@ -517,8 +564,8 @@ rc=0; run inject AF_INSTALL_ANSWERS="$W/answers2" || rc=$?
 
 echo "== 12: curl | bash with the questions answered on the terminal =="
 S2="$W/aws-state2"; mkdir -p "$S2"; rm -f "$W/home/.aws/config"
-# region, prefix, FQDN, zone, admin, allowed, IdP, client ID, Persistence, pool, client secret, build?
-printf '%s\n' "" afi afi.example.test "" a@example.test "" "" gid.tty "" "" tty-secret n > "$W/tty"
+# target, region, prefix, FQDN, zone, admin, allowed, IdP, client ID, Persistence, pool, client secret, build?
+printf '%s\n' "" "" afi afi.example.test "" a@example.test "" "" gid.tty "" "" tty-secret n > "$W/tty"
 : > "$LOG"
 cat "$INSTALL" | env -i "${run_env[@]}" STUB_STATE="$S2" AF_TTY="$W/tty" bash > "$W/out.tty" 2>&1 \
   || { cat "$W/out.tty"; fail "the interactive run failed"; }
@@ -560,7 +607,7 @@ sys.exit(os.waitstatus_to_exitcode(status))
 PY
 : > "$LOG"
 # shellcheck disable=SC2016 # $1 is the inner shell's
-python3 -I "$W/pty.py" "|afy|afy.example.test||a@example.test|||gid.pty|||pty-typed-secret|n" \
+python3 -I "$W/pty.py" "||afy|afy.example.test||a@example.test|||gid.pty|||pty-typed-secret|n" \
   env -i "${run_env[@]}" STUB_STATE="$S3" AF_TTY=/dev/tty bash -c 'cat "$1" | bash' _ "$INSTALL" > "$W/out.pty" 2>&1 \
   || { cat "$W/out.pty"; fail "the run on a pseudo-terminal failed"; }
 grep -qF '"Value":"pty-typed-secret"' "$S3/ssm_af-cp_google-client-secret" || { cat "$W/out.pty"; fail "the typed client secret was not stored"; }
@@ -569,5 +616,96 @@ mk="$(sed -n 's/.*"Value":"\([0-9a-f]*\)".*/\1/p' "$S3/ssm_af-cp_master-key")"
 grep -q "$mk" "$W/out.pty" || fail "the master key was not shown on the terminal"
 # The typed prefix on its prompt's line: the terminal echoes what is typed (proof it is one).
 grep -q "stack name prefix .*\]: afy" "$W/out.pty" || fail "the typed prefix was not echoed (no terminal?)"
+
+# ---- ec2-single ----------------------------------------------------------------
+# One stack (afs); the instance's compose directory is $S4/srv/current, and Run Command runs the
+# upgrade helper on it in place.
+S4="$W/aws-state-ec2"; mkdir -p "$S4"
+: > "$W/healthz"
+EC2_ANS=(AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_INSTALL_FQDN=afs.example.test
+         AF_INSTALL_ADMIN=a@example.test AF_INSTALL_GOOGLE_CLIENT_ID=gid.apps
+         AF_INSTALL_GOOGLE_CLIENT_SECRET=ec2-secret AF_EC2_POLL_SEC=0 AF_EC2_HEALTH_TRIES=2
+         AF_HEALTH_URL="file://$W/healthz")
+run4() { # run4 <name> [VAR=value ...]: as run, against the ec2-single state
+  local name="$1"; shift
+  : > "$LOG"
+  env -i "${run_env[@]}" STUB_STATE="$S4" "$@" bash "$INSTALL" > "$W/out.$name" 2>&1
+}
+
+echo "== 13: ec2-single without AF_INSTALL_YES: secrets under /agent-fleet/afs, the plan, no stack =="
+run4 e13 "${EC2_ANS[@]}" || { cat "$W/out.e13"; fail "the ec2-single plan run failed"; }
+for x in cookie-secret master-key google-client-secret; do
+  grep -q '"Type":"SecureString"' "$S4/ssm_agent-fleet_afs_$x" 2>/dev/null || fail "SSM /agent-fleet/afs/$x was not written"
+done
+[ ! -e "$S4/ssm_af-cp_master-key" ] || fail "ec2-single wrote under /af-cp"
+hasnt "cloudformation deploy"
+hasnt "crane"
+grep -q "plan only" "$W/out.e13" || fail "the ec2-single plan run did not say how to build"
+
+echo "== 14: ec2-single builds: one stack, its parameters, then /healthz =="
+run4 e14 "${EC2_ANS[@]}" AF_INSTALL_YES=1 || { cat "$W/out.e14"; fail "the ec2-single build failed"; }
+d="$(cat "$S4/ec2-deploy")"
+for kv in "--template-file $W/home/agent-fleet-ecs/agent-fleet-$VER/aws/ec2-single/cfn.yaml" "--capabilities CAPABILITY_IAM" \
+          HostedZoneName=example.test. Fqdn=afs.example.test "Version=$VER" SsmPrefix=/agent-fleet/afs \
+          AdminEmails=a@example.test AllowedSignIn=a@example.test IdP=google GoogleClientId=gid.apps \
+          Persistence=retain InstanceType=t3.large "DistUrlBase=file://$W/rel"; do
+  case " $d " in *" $kv "*) ;; *) fail "the deploy lacks $kv: $d" ;; esac
+done
+! grep -q ec2-secret "$LOG" || fail "the client secret reached a command line"
+grep -q "up: https://afs.example.test" "$W/out.e14" || fail "the build did not report the Console"
+grep -q "oauth2/callback" "$W/out.e14" || fail "the build did not name the redirect URI"
+
+echo "== 15: the same version again: nothing to do =="
+run4 e15 AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_EC2_POLL_SEC=0 || { cat "$W/out.e15"; fail "the re-run failed"; }
+grep -q "already runs $VER" "$W/out.e15" || fail "the re-run did not see $VER installed"
+hasnt "cloudformation deploy"; hasnt "update.sh AF_VERSION"
+
+echo "== 16: an older install upgrades through Run Command: dry run, then update.sh =="
+echo VERSION=9.9.8 > "$S4/srv/current/.env"
+rc=0; run4 e16a AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_EC2_POLL_SEC=0 || rc=$?
+{ [ "$rc" = 2 ] && grep -q "AF_INSTALL_YES=1" "$W/out.e16a"; } || { cat "$W/out.e16a"; fail "an unattended upgrade went ahead without AF_INSTALL_YES ($rc)"; }
+hasnt "ssm send-command --instance-ids i-0abc --document-name AWS-RunShellScript --comment agent-fleet run"
+run4 e16 AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_INSTALL_YES=1 AF_EC2_POLL_SEC=0 \
+  AF_HEALTH_URL="file://$W/healthz" || { cat "$W/out.e16"; fail "the upgrade failed"; }
+has "update.sh AF_VERSION=$VER args=--dry-run base=file://$W/rel"
+has "update.sh AF_VERSION=$VER args= base=file://$W/rel"
+grep -qx "VERSION=$VER" "$S4/srv/current/.env" || fail "the upgrade did not move VERSION"
+hasnt "cloudformation deploy"
+grep -q "afs runs $VER" "$W/out.e16" || fail "the upgrade did not report the new version"
+
+echo "== 17: a bundle that changes the compose files stops until it is reviewed =="
+echo VERSION=9.9.8 > "$S4/srv/current/.env"
+rc=0; run4 e17 AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_INSTALL_YES=1 AF_EC2_POLL_SEC=0 STUB_UPD_DRY_RC=3 || rc=$?
+{ [ "$rc" = 1 ] && grep -q "AF_INSTALL_BUNDLE_REVIEWED=1" "$W/out.e17"; } || { cat "$W/out.e17"; fail "an unreviewed bundle change went ahead ($rc)"; }
+hasnt "update.sh AF_VERSION=$VER args= "
+grep -qx "VERSION=9.9.8" "$S4/srv/current/.env" || fail "VERSION moved without a review"
+run4 e17b AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_INSTALL_YES=1 AF_INSTALL_BUNDLE_REVIEWED=1 \
+  AF_EC2_POLL_SEC=0 STUB_UPD_DRY_RC=3 AF_HEALTH_URL="file://$W/healthz" || { cat "$W/out.e17b"; fail "the reviewed upgrade failed"; }
+has "update.sh AF_VERSION=$VER args=--bundle-reviewed"
+grep -qx "VERSION=$VER" "$S4/srv/current/.env" || fail "the reviewed upgrade did not move VERSION"
+
+echo "== 18: a newer install is not downgraded; a failing update.sh is an error =="
+echo VERSION=10.0.0 > "$S4/srv/current/.env"
+rc=0; run4 e18 AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_INSTALL_YES=1 AF_EC2_POLL_SEC=0 || rc=$?
+{ [ "$rc" = 1 ] && grep -q "newer than $VER" "$W/out.e18"; } || { cat "$W/out.e18"; fail "a downgrade was not refused ($rc)"; }
+hasnt "ssm send-command --instance-ids i-0abc --document-name AWS-RunShellScript --comment agent-fleet run"
+echo VERSION=9.9.8 > "$S4/srv/current/.env"
+rc=0; run4 e18b AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_INSTALL_YES=1 AF_EC2_POLL_SEC=0 STUB_UPD_RC=7 || rc=$?
+{ [ "$rc" = 1 ] && grep -q "update.sh on i-0abc stopped (exit 7)" "$W/out.e18b"; } || { cat "$W/out.e18b"; fail "a failing update.sh was not reported ($rc)"; }
+
+echo "== 19: a bundle that does not match SHA256SUMS is not installed =="
+cp "$W/rel/v$VER/SHA256SUMS" "$W/sums.saved"
+sed -i 's/^[0-9a-f]/0/' "$W/rel/v$VER/SHA256SUMS"
+rc=0; run4 e19 AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_INSTALL_YES=1 AF_EC2_POLL_SEC=0 || rc=$?
+cp "$W/sums.saved" "$W/rel/v$VER/SHA256SUMS"
+# The installer itself checks the bundle it downloads first, so either check may stop it.
+{ [ "$rc" != 0 ] && grep -qi "sha256\|checksum" "$W/out.e19"; } || { cat "$W/out.e19"; fail "a bad bundle was not refused ($rc)"; }
+hasnt "update.sh AF_VERSION"
+
+echo "== 20: an existing DNS record of the name stops a first build =="
+rm -f "$S4/ec2"
+rc=0; run4 e20 "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_RECORD="afs.example.test.	CNAME" || rc=$?
+{ [ "$rc" = 1 ] && grep -q "already has a DNS record" "$W/out.e20"; } || { cat "$W/out.e20"; fail "a record of the name was not seen ($rc)"; }
+hasnt "cloudformation deploy"
 
 echo "OK: install-ecs stub test passed"

@@ -96,7 +96,7 @@ crane_sha256() {
   esac
 }
 
-INSTALL_KEYS="REGION STACK_PREFIX PARAMS_DIR FQDN ZONE ADMIN ALLOWED IDP GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OIDC_ID OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_TRUST PERSISTENCE POOL YES REPLACE_SECRET"
+INSTALL_KEYS="TARGET INSTANCE_TYPE BUNDLE_REVIEWED REGION STACK_PREFIX PARAMS_DIR FQDN ZONE ADMIN ALLOWED IDP GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET OIDC_ID OIDC_ISSUER OIDC_CLIENT_ID OIDC_CLIENT_SECRET OIDC_TRUST PERSISTENCE POOL YES REPLACE_SECRET"
 VMSG=""
 INTERACTIVE=0
 
@@ -185,9 +185,12 @@ valid_allowed() {
 valid_idp() { case "$1" in google|oidc) ;; *) VMSG="choose google or oidc"; return 1 ;; esac; }
 valid_oidc_id() { [[ "$1" =~ ^[A-Z][A-Z0-9_]*$ ]] || { VMSG="upper case letters, digits and _ (ENTRA, OKTA)"; return 1; }; }
 valid_issuer() { safe_value "$1" || return 1; case "$1" in https://*) ;; *) VMSG="must start with https://"; return 1 ;; esac; }
+valid_compose_oidc_id() { [[ "$1" =~ ^[a-z][a-z0-9]*$ ]] || { VMSG="lower case letters and digits, starting with a letter (entra)"; return 1; }; }
 valid_trust() { case "$1" in issuer|email_verified) ;; *) VMSG="choose issuer or email_verified"; return 1 ;; esac; }
 valid_persistence() { case "$1" in retain|delete) ;; *) VMSG="choose retain or delete"; return 1 ;; esac; }
 valid_flag() { case "$1" in 0|1) ;; *) VMSG="must be 0 or 1"; return 1 ;; esac; }
+valid_target() { case "$1" in ecs|ec2-single) ;; *) VMSG="choose ecs or ec2-single"; return 1 ;; esac; }
+valid_instance_type() { case "$1" in t3.medium|t3.large|t3.xlarge|t3.2xlarge) ;; *) VMSG="choose t3.medium, t3.large, t3.xlarge or t3.2xlarge"; return 1 ;; esac; }
 valid_dir() { [ -d "$1" ] && [ -r "$1/params/30-ingress" ] || { VMSG="'$1' is not a directory laid out like deploy/aws/ecs/example/ (no params/30-ingress)"; return 1; }; }
 
 check_one() { # check_one <KEY> <validator>: validate a given answer
@@ -257,16 +260,24 @@ if [ -z "$PROFILE" ]; then
   OWN_CONFIG=1
 fi
 profile_region="$(aws configure get region --profile "$PROFILE" 2>/dev/null || true)"
+need TARGET "what to build: ecs (ECS, several stacks) or ec2-single (one instance running Docker Compose)" ecs valid_target
+TARGET="$(ans TARGET)"
 need REGION "the region to build in" "${AWS_REGION:-${AWS_DEFAULT_REGION:-$profile_region}}" valid_region
-need STACK_PREFIX "stack name prefix (another one for a second deployment in this account)" af-ecs valid_prefix
+if [ "$TARGET" = ec2-single ]; then
+  need STACK_PREFIX "stack name (one stack; another one for a second instance)" af-single valid_prefix
+else
+  need STACK_PREFIX "stack name prefix (another one for a second deployment in this account)" af-ecs valid_prefix
+fi
 REGION="$(ans REGION)"; PREFIX="$(ans STACK_PREFIX)"; STACK="$PREFIX-ingress"
+[ "$TARGET" != ec2-single ] || STACK="$PREFIX"
 [ -z "$(ans PARAMS_DIR)" ] || check_one PARAMS_DIR valid_dir
 
 # ---- release files ----------------------------------------------------------
 mkdir -p "$HOME_DIR/bin"
 if [ -n "${AF_ECS_SOURCE:-}" ]; then
   [ -n "$VER" ] || die_usage "AF_ECS_SOURCE needs AF_VERSION (the image tag to run)"
-  [ -x "$AF_ECS_SOURCE/ecs/standup.sh" ] || die_usage "AF_ECS_SOURCE: no ecs/standup.sh under $AF_ECS_SOURCE (point it at a deploy/aws directory)"
+  [ -x "$AF_ECS_SOURCE/ecs/standup.sh" ] && [ -f "$AF_ECS_SOURCE/ec2-single/cfn.yaml" ] \
+    || die_usage "AF_ECS_SOURCE: no ecs/standup.sh or ec2-single/cfn.yaml under $AF_ECS_SOURCE (point it at a deploy/aws directory)"
   AWS_DIR="$(cd "$AF_ECS_SOURCE" && pwd)"
   say "==> using the deploy files in $AWS_DIR (AF_ECS_SOURCE), images $VER"
 else
@@ -297,7 +308,8 @@ else
 fi
 ECS="$AWS_DIR/ecs"
 
-if ! command -v crane >/dev/null 2>&1; then
+# crane is for the ECS image copy; ec2-single pulls its images on the instance.
+if [ "$TARGET" = ecs ] && ! command -v crane >/dev/null 2>&1; then
   if [ ! -x "$HOME_DIR/bin/crane" ]; then
     arch="$(uname -m)"; case "$arch" in aarch64) arch=arm64 ;; esac
     want="$(crane_sha256 "$arch")"
@@ -460,11 +472,308 @@ summary() {
     Run this script again to continue an interrupted build or, with a newer AF_VERSION, to upgrade.
 SUMMARY
 }
+# put_keys: cookie-secret and master-key under $SSM_PREFIX, generated only when SSM has none.
+put_keys() {
+  local s t v rc
+  for s in cookie-secret master-key; do
+    t="$(ssm_type "$SSM_PREFIX/$s")"   # assigned first: a failure inside a [ ] test would be lost
+    if [ -n "$t" ]; then
+      ssm_secure "$SSM_PREFIX/$s"
+      say "==> SSM $SSM_PREFIX/$s exists; left as it is"
+      continue
+    fi
+    command -v openssl >/dev/null 2>&1 || die "openssl is needed to generate $SSM_PREFIX/$s"
+    v="$(openssl rand -hex 32)"
+    rc=0; ssm_put "$SSM_PREFIX/$s" "$v" false || rc=$?
+    if [ "$rc" = 3 ]; then ssm_secure "$SSM_PREFIX/$s"; say "==> SSM $SSM_PREFIX/$s was written by another run meanwhile; left as it is"; v=""; continue; fi
+    if [ "$s" = master-key ]; then
+      if [ "$INTERACTIVE" = 1 ] && [ -w "$TTY" ]; then
+        # Shown on the terminal only: an unattended run's output is a log someone keeps.
+        cat >> "$TTY" <<KEY
+==> generated $SSM_PREFIX/master-key. It is shown this once: keep a copy in your password vault.
+    Losing it makes every secret the Control Plane stores unreadable (guide/ref/deploy-decisions.md, D-09).
+
+    $v
+
+KEY
+      else
+        say "==> generated $SSM_PREFIX/master-key. Keep a copy in your password vault; read it once with"
+        say "    $AWS_SHOWN ssm get-parameter --name $(printf %q "$SSM_PREFIX/master-key") --with-decryption --query Parameter.Value --output text"
+      fi
+    else
+      say "==> generated $SSM_PREFIX/$s"
+    fi
+    v=""
+  done
+}
+# put_client_secret <ssm name> <answer key> <fresh 0|1> <whose>: the IdP client secret. A given one
+# is stored when SSM has none, and compared with SSM when it has one.
+put_client_secret() {
+  local name="$1" key="$2" fresh="$3" where="$4" given t rc stored
+  given="$(ans "$key")"
+  t="$(ssm_type "$name")"
+  if [ -z "$t" ]; then
+    need "$key" "the IdP client secret (not shown)" "" valid_secret secret
+    given="$(ans "$key")"
+    rc=0; ssm_put "$name" "$given" false || rc=$?
+    if [ "$rc" = 0 ]; then say "==> stored $name"; else say "==> SSM $name was written by another run meanwhile"; fi
+  fi
+  ssm_secure "$name"
+  if [ -n "$given" ]; then
+    # A given secret is always compared, whether the answers are new or continued: the stored
+    # one may be another client's (an earlier attempt, or another run that won the race), and
+    # the build would go ahead with a pair that cannot sign in.
+    stored="$("${AWS[@]}" ssm get-parameter --name "$name" --with-decryption --query Parameter.Value --output text 2>&1)" \
+      || die "cannot read SSM $name: $stored"
+    if [ "$stored" != "$given" ]; then
+      [ "$(ans REPLACE_SECRET)" = 1 ] || die "SSM $name holds a different client secret than the one given. Set AF_INSTALL_REPLACE_SECRET=1 to replace it"
+      ssm_put "$name" "$given" true; say "==> replaced $name"
+    fi
+    stored=""
+  elif [ "$fresh" = 1 ] && [ "$INTERACTIVE" = 1 ]; then
+    if ! ask_yes "SSM $name already holds a client secret. Is it the secret of this client?" y; then
+      ask "$key" "the IdP client secret (not shown)" "" valid_secret secret
+      ssm_put "$name" "$(ans "$key")" true; say "==> replaced $name"
+    fi
+  else
+    say "==> SSM $name exists; used as it is (it has to be the secret of $where)"
+  fi
+  given=""; set_ans "$key" ""
+}
+# need_zone <fqdn>: the ZONE answer; offered: the public zone of this account whose name is the
+# longest suffix of the FQDN.
+need_zone() {
+  local fqdn="$1" zone="" zname="" zid zn priv
+  if [ -n "$(ans ZONE)" ]; then check_one ZONE valid_zone; return 0; fi
+  while read -r zid zn priv; do
+    [ "$priv" = False ] || continue
+    zn="${zn%.}"
+    case ".$fqdn" in *".$zn") [ "${#zn}" -le "${#zname}" ] || { zone="${zid##*/}"; zname="$zn"; } ;; esac
+  done < <("${AWS[@]}" route53 list-hosted-zones --query 'HostedZones[].[Id,Name,Config.PrivateZone]' --output text)
+  need ZONE "the Route 53 hosted zone ID for $fqdn${zname:+ (found: $zname)}" "$zone" valid_zone
+}
 STATE_DIR="$HOME_DIR/state"; mkdir -p "$STATE_DIR"
 # An upgrade is finished when update.sh exits 0. It moves the ingress stack's ImageTag before
 # its last steps, so ImageTag alone would call a half-done upgrade finished on the next run.
 UPGRADING="$STATE_DIR/$ACCOUNT-$REGION-$STACK.upgrading"
 CAPTURE_PENDING="$STATE_DIR/$ACCOUNT-$REGION-$STACK.capture-pending"
+
+# The upgrade helper run_on sends: it runs as root on the instance, after a line of assignments
+# (MODE VER BASE DEFAULT_BASE UPDATE_URL FLAGS). Exit 4: no compose directory yet; 5: the bundle
+# does not match its SHA256SUMS; 6: the release has no update.sh.
+# shellcheck disable=SC2016 # the helper's variables expand on the instance
+EC2_HELPER='set -eu
+DIR=/srv/agent-fleet/current
+[ -f "$DIR/.env" ] || { echo "no $DIR/.env: the first boot has not finished (/var/log/cloud-init-output.log)"; exit 4; }
+cd "$DIR"
+echo "AF-CURRENT-VERSION=$(sed -n "s/^VERSION=//p" .env | tail -1)"
+[ "$MODE" = run ] || exit 0
+t="$(mktemp -d)"; trap "rm -rf \"$t\"" EXIT
+if [ -n "$UPDATE_URL" ]; then
+  curl -fsSL --retry 3 -o "$t/update.sh" "$UPDATE_URL"
+else
+  b="agent-fleet-$VER.tar.gz"
+  curl -fsSL --retry 3 -o "$t/$b" "$BASE/v$VER/$b"
+  curl -fsSL --retry 3 -o "$t/SHA256SUMS" "$BASE/v$VER/SHA256SUMS"
+  ( cd "$t" && grep -E "  $b\$" SHA256SUMS | sha256sum -c - >/dev/null ) || { echo "sha256 mismatch on $b"; exit 5; }
+  tar xzf "$t/$b" -C "$t" "agent-fleet-$VER/update.sh" 2>/dev/null || { echo "the $VER bundle has no update.sh"; exit 6; }
+  mv "$t/agent-fleet-$VER/update.sh" "$t/update.sh"
+fi
+install -m 0755 "$t/update.sh" ./update.sh
+if [ "$BASE" != "$DEFAULT_BASE" ]; then export AF_DIST_URL_BASE="$BASE"; fi
+AF_VERSION="$VER" ./update.sh $FLAGS </dev/null'
+# ---- ec2-single: one instance running the Docker Compose edition -------------
+# One stack (deploy/aws/ec2-single/cfn.yaml). Its first boot installs the release with
+# install-compose.sh, reading the secrets from SSM under /agent-fleet/<stack>; a re-run upgrades
+# it with the release's compose update.sh, through Run Command (no SSH).
+if [ "$TARGET" = ec2-single ]; then
+  CFN="$AWS_DIR/ec2-single/cfn.yaml"
+  [ -f "$CFN" ] || die "agent-fleet $VER has no ec2-single/cfn.yaml"
+  SSM_PREFIX="/agent-fleet/$STACK"
+  POLL="${AF_EC2_POLL_SEC:-10}"
+
+  # ec2_health <fqdn>: wait until the Console answers on its public name, TLS included.
+  ec2_health() {
+    local url="${AF_HEALTH_URL:-https://$1/healthz}" i
+    for i in $(seq 1 "${AF_EC2_HEALTH_TRIES:-90}"); do
+      curl -fsS -o /dev/null --max-time 10 "$url" 2>/dev/null && return 0
+      [ "$i" != 1 ] || say "==> waiting for $url (a first boot installs Docker, pulls the images and gets a certificate: 5-15 minutes)"
+      sleep "$POLL"
+    done
+    return 1
+  }
+  ec2_instance() {
+    local id
+    id="$("${AWS[@]}" cloudformation describe-stack-resource --stack-name "$STACK" --logical-resource-id Instance \
+      --query StackResourceDetail.PhysicalResourceId --output text 2>&1)" || die "cannot read the instance of $STACK: $id"
+    case "$id" in i-*) printf '%s' "$id" ;; *) die "$STACK has no instance ($id)" ;; esac
+  }
+  # ec2_agent <instance>: wait for its SSM agent to be online (Run Command goes through it).
+  ec2_agent() {
+    local i ping
+    for i in $(seq 1 60); do
+      ping="$("${AWS[@]}" ssm describe-instance-information --filters "Key=InstanceIds,Values=$1" \
+        --query 'InstanceInformationList[0].PingStatus' --output text 2>&1)" || die "cannot read the SSM state of $1: $ping"
+      [ "$ping" != Online ] || return 0
+      [ "$i" != 1 ] || say "==> waiting for the SSM agent on $1"
+      sleep "$POLL"
+    done
+    die "the SSM agent on $1 is not online (is the instance running, with the stack's instance profile?)"
+  }
+  # run_on <instance> <mode> [flags]: run the upgrade helper on the instance as root and print its
+  # output. mode: version (print the installed version) | run (put the target release's update.sh
+  # in the compose directory and run it with the flags). Returns the helper's exit code.
+  run_on() {
+    local id="$1" script b64 d cid st i rc
+    script="$(printf 'MODE=%q VER=%q BASE=%q DEFAULT_BASE=%q UPDATE_URL=%q FLAGS=%q\n' \
+      "$2" "$VER" "$BASE" "$DEFAULT_BASE" "${AF_EC2_UPDATE_URL:-}" "${3:-}")
+$EC2_HELPER"
+    b64="$(printf '%s' "$script" | base64 -w0)"
+    d="$(mktemp -d)"; CLEANUP+=("$d")
+    printf '{"commands":["echo %s | base64 -d > /root/af-upgrade.sh && bash /root/af-upgrade.sh"],"executionTimeout":["3600"]}' "$b64" > "$d/p.json"
+    cid="$("${AWS[@]}" ssm send-command --instance-ids "$id" --document-name AWS-RunShellScript \
+      --comment "agent-fleet $2 $VER" --parameters "file://$d/p.json" --query Command.CommandId --output text 2>&1)" \
+      || die "cannot send the command to $id: $cid"
+    st=Pending
+    for i in $(seq 1 400); do
+      sleep "$POLL"
+      if ! st="$("${AWS[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query Status --output text 2>&1)"; then
+        case "$st" in *InvocationDoesNotExist*) st=Pending; continue ;; esac
+        die "cannot read command $cid: $st"
+      fi
+      case "$st" in Pending|InProgress|Delayed) ;; *) break ;; esac
+    done
+    "${AWS[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query StandardOutputContent --output text
+    "${AWS[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query StandardErrorContent --output text >&2
+    case "$st" in
+      Success) return 0 ;;
+      Failed) rc="$("${AWS[@]}" ssm get-command-invocation --command-id "$cid" --instance-id "$id" --query ResponseCode --output text)"
+              [ "$rc" != 0 ] || rc=1; return "$rc" ;;
+      *) die "command $cid on $id ended $st (the full output is in the Systems Manager console, Run Command)" ;;
+    esac
+  }
+  ec2_summary() {
+    cat <<SUMMARY
+
+==> Console:      https://$1
+    Redirect URI: https://$1/oauth2/callback   (register it with your IdP client if you have not)
+    A shell on the instance: $AWS_SHOWN ssm start-session --target $2
+    Run this script again with a newer AF_VERSION to upgrade.
+SUMMARY
+  }
+
+  status="$(wait_settled "$STACK")"
+  case "$status" in
+    ""|REVIEW_IN_PROGRESS) ;;
+    CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE)
+      fqdn="$(stack_param "$STACK" Fqdn)"; id="$(ec2_instance)"
+      ec2_agent "$id"
+      rc=0; out="$(run_on "$id" version)" || rc=$?
+      if [ "$rc" = 4 ]; then
+        # The first boot is still installing (or failed): /srv/agent-fleet/current is made last.
+        ec2_health "$fqdn" || die "the first boot of $id has not finished. Read /var/log/cloud-init-output.log on it ($AWS_SHOWN ssm start-session --target $id)"
+        rc=0; out="$(run_on "$id" version)" || rc=$?
+      fi
+      [ "$rc" = 0 ] || die "cannot read the installed version on $id (exit $rc)"
+      cur="$(printf '%s\n' "$out" | sed -n 's/^AF-CURRENT-VERSION=//p' | tail -1)"
+      [ -n "$cur" ] || die "cannot read the installed version on $id"
+      ! ver_gt "$cur" "$VER" || die "$STACK runs $cur, which is newer than $VER; going back means restoring a backup (guide/operate/run/backup-restore.md)"
+      if [ "$cur" = "$VER" ]; then
+        say "==> $STACK already runs $VER"
+        ec2_summary "$fqdn" "$id"; exit 0
+      fi
+      say "==> $STACK runs $cur; upgrading to $VER with the release's update.sh (it backs up first)"
+      if [ "$(ans YES)" != 1 ]; then
+        [ "$INTERACTIVE" = 1 ] || die_usage "AF_INSTALL_YES=1 is required to upgrade without a terminal"
+        ask_yes "Upgrade $fqdn from $cur to $VER now?" n || { say "(nothing was changed)"; exit 0; }
+      fi
+      # The dry run says whether the release changes the compose files; update.sh stops on that
+      # (exit 3) until someone has read the differences.
+      flags=""
+      rc=0; run_on "$id" run --dry-run || rc=$?
+      case "$rc" in
+        0) ;;
+        3) if [ "$(ans BUNDLE_REVIEWED)" != 1 ]; then
+             [ "$INTERACTIVE" = 1 ] || die "the $VER bundle changes the files listed above. Read the differences, then run again with AF_INSTALL_BUNDLE_REVIEWED=1"
+             ask_yes "The $VER bundle changes the files above. Have you read the differences, and go on?" n || { say "(nothing was changed)"; exit 0; }
+           fi
+           flags=--bundle-reviewed ;;
+        6) die "the $VER release has no update.sh to upgrade with; follow guide/operate/run/upgrade.md on the instance" ;;
+        *) die "the dry run on $id failed (exit $rc); its output is above" ;;
+      esac
+      rc=0; run_on "$id" run "$flags" || rc=$?
+      [ "$rc" = 0 ] || die "update.sh on $id stopped (exit $rc); its output is above. It never leaves the stack stopped; run this script again once the cause is fixed"
+      ec2_health "$fqdn" || die "the upgrade finished but https://$fqdn/healthz does not answer"
+      say "==> $STACK runs $VER"
+      ec2_summary "$fqdn" "$id"; exit 0 ;;
+    ROLLBACK_COMPLETE)
+      sid="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackId' --output text 2>&1)" \
+        || die "cannot read stack $STACK: $sid"
+      die "$STACK failed to create and was rolled back. Read its events, delete it ($AWS_SHOWN cloudformation delete-stack --stack-name $(printf %q "$sid")) and run this script again" ;;
+    *)
+      die "$STACK is $status; settle it in the CloudFormation console and run this script again" ;;
+  esac
+
+  # A first build. The answers become the stack's parameters, so a re-run reads them back
+  # from the stack, never from a file.
+  need FQDN "the Console's DNS name, e.g. af.example.com" "" valid_fqdn
+  FQDN="$(ans FQDN)"
+  need_zone "$FQDN"
+  zname="$("${AWS[@]}" route53 get-hosted-zone --id "$(ans ZONE)" --query HostedZone.Name --output text 2>&1)" \
+    || die "cannot read hosted zone $(ans ZONE): $zname"
+  case ".$FQDN." in *".$zname") ;; *) die "$FQDN is not in the zone $zname" ;; esac
+  # A record of that name belongs to something else: the stack would roll back on it.
+  rec="$("${AWS[@]}" route53 list-resource-record-sets --hosted-zone-id "$(ans ZONE)" --start-record-name "$FQDN" \
+    --max-items 1 --query 'ResourceRecordSets[0].[Name,Type]' --output text 2>&1)" || die "cannot read the records of $zname: $rec"
+  case "$rec" in "$FQDN."[[:space:]]*) die "$FQDN already has a DNS record ($rec) in $zname; choose another name" ;; esac
+  need ADMIN "first administrator's address(es), comma-separated" "" valid_emails
+  need ALLOWED "who may sign in: addresses and/or domains, comma-separated" "$(ans ADMIN)" valid_allowed
+  need IDP "sign-in provider (google or oidc)" google valid_idp
+  idp_params=(IdP="$(ans IDP)")
+  if [ "$(ans IDP)" = google ]; then
+    need GOOGLE_CLIENT_ID "Google OAuth client ID" "" safe_value
+    idp_params+=(GoogleClientId="$(ans GOOGLE_CLIENT_ID)")
+  else
+    # The compose edition names a provider in lower case (AF_OIDC_PROVIDERS=entra).
+    need OIDC_ID "OIDC provider id, lower case (entra, okta)" "" valid_compose_oidc_id
+    need OIDC_ISSUER "OIDC issuer URL" "" valid_issuer
+    need OIDC_CLIENT_ID "OIDC client ID" "" safe_value
+    need OIDC_TRUST "trust the issuer's addresses (issuer) or only verified ones (email_verified)" issuer valid_trust
+    idp_params+=(OidcId="$(ans OIDC_ID)" OidcIssuer="$(ans OIDC_ISSUER)"
+                 OidcClientId="$(ans OIDC_CLIENT_ID)" OidcTrust="$(ans OIDC_TRUST)")
+  fi
+  need PERSISTENCE "keep the data volume when the stack is deleted (retain) or not (delete)" retain valid_persistence
+  need INSTANCE_TYPE "instance type" t3.large valid_instance_type
+
+  put_keys
+  if [ "$(ans IDP)" = google ]; then
+    put_client_secret "$SSM_PREFIX/google-client-secret" GOOGLE_CLIENT_SECRET 1 "Google client $(ans GOOGLE_CLIENT_ID)"
+  else
+    put_client_secret "$SSM_PREFIX/oidc-client-secret" OIDC_CLIENT_SECRET 1 "OIDC client $(ans OIDC_CLIENT_ID)"
+  fi
+
+  params=(HostedZoneName="$zname" Fqdn="$FQDN" Version="$VER" SsmPrefix="$SSM_PREFIX"
+          AdminEmails="$(ans ADMIN)" AllowedSignIn="$(ans ALLOWED)" "${idp_params[@]}"
+          Persistence="$(ans PERSISTENCE)" InstanceType="$(ans INSTANCE_TYPE)")
+  [ "$BASE" = "$DEFAULT_BASE" ] || params+=(DistUrlBase="$BASE")
+  # Testing only: install-compose.sh from elsewhere than the dist repository's main.
+  [ -z "${AF_EC2_INSTALLER_URL:-}" ] || params+=(InstallerUrl="$AF_EC2_INSTALLER_URL")
+  say "==> plan: stack $STACK in $REGION, $(ans INSTANCE_TYPE), agent-fleet $VER at https://$FQDN"
+  say "    data volume: Persistence=$(ans PERSISTENCE); secrets: SSM $SSM_PREFIX/*"
+  if [ "$(ans YES)" != 1 ]; then
+    [ "$INTERACTIVE" = 1 ] || { say "(plan only: set AF_INSTALL_YES=1 to build)"; exit 0; }
+    ask_yes "Build $FQDN with agent-fleet $VER now (about 15 minutes)?" n || { say "(nothing was built; run again to continue)"; exit 0; }
+  fi
+  say "==> deploying $STACK"
+  "${AWS[@]}" cloudformation deploy --stack-name "$STACK" --template-file "$CFN" --capabilities CAPABILITY_IAM \
+    --no-fail-on-empty-changeset --parameter-overrides "${params[@]}" </dev/null >&2 \
+    || die "the deploy of $STACK failed; read its events in the CloudFormation console"
+  id="$(ec2_instance)"
+  ec2_health "$FQDN" || die "https://$FQDN/healthz does not answer yet. Run this script again to keep waiting, or read /var/log/cloud-init-output.log on $id ($AWS_SHOWN ssm start-session --target $id)"
+  say "==> up: https://$FQDN ($VER)"
+  ec2_summary "$FQDN" "$id"
+  exit 0
+fi
 
 # ---- an existing deployment: wait, upgrade or report ------------------------
 status="$(wait_settled "$STACK")"
@@ -549,17 +858,7 @@ else
   else
     need FQDN "the Console's DNS name, e.g. af.example.com" "" valid_fqdn
     fqdn="$(ans FQDN)"
-    if [ -z "$(ans ZONE)" ]; then
-      zone="" zname=""
-      while read -r zid zn priv; do
-        [ "$priv" = False ] || continue
-        zn="${zn%.}"
-        case ".$fqdn" in *".$zn") [ "${#zn}" -le "${#zname}" ] || { zone="${zid##*/}"; zname="$zn"; } ;; esac
-      done < <("${AWS[@]}" route53 list-hosted-zones --query 'HostedZones[].[Id,Name,Config.PrivateZone]' --output text)
-      need ZONE "the Route 53 hosted zone ID for $fqdn${zname:+ (found: $zname)}" "$zone" valid_zone
-    else
-      check_one ZONE valid_zone
-    fi
+    need_zone "$fqdn"
     need ADMIN "first administrator's address(es), comma-separated" "" valid_emails
     need ALLOWED "who may sign in: addresses and/or domains, comma-separated" "$(ans ADMIN)" valid_allowed
     need IDP "sign-in provider (google or oidc)" google valid_idp
@@ -669,73 +968,11 @@ FQDN="$(pval 30-ingress Fqdn)"
 SSM_PREFIX="$(pval 30-ingress SsmPrefix)"; : "${SSM_PREFIX:=/af-cp}"
 
 # ---- the secrets SSM has to hold before the build ---------------------------
-for s in cookie-secret master-key; do
-  t="$(ssm_type "$SSM_PREFIX/$s")"   # assigned first: a failure inside a [ ] test would be lost
-  if [ -n "$t" ]; then
-    ssm_secure "$SSM_PREFIX/$s"
-    say "==> SSM $SSM_PREFIX/$s exists; left as it is"
-    continue
-  fi
-  command -v openssl >/dev/null 2>&1 || die "openssl is needed to generate $SSM_PREFIX/$s"
-  v="$(openssl rand -hex 32)"
-  rc=0; ssm_put "$SSM_PREFIX/$s" "$v" false || rc=$?
-  if [ "$rc" = 3 ]; then ssm_secure "$SSM_PREFIX/$s"; say "==> SSM $SSM_PREFIX/$s was written by another run meanwhile; left as it is"; v=""; continue; fi
-  if [ "$s" = master-key ]; then
-    if [ "$INTERACTIVE" = 1 ] && [ -w "$TTY" ]; then
-      # Shown on the terminal only: an unattended run's output is a log someone keeps.
-      cat >> "$TTY" <<KEY
-==> generated $SSM_PREFIX/master-key. It is shown this once: keep a copy in your password vault.
-    Losing it makes every secret the Control Plane stores unreadable (guide/ref/deploy-decisions.md, D-09).
-
-    $v
-
-KEY
-    else
-      say "==> generated $SSM_PREFIX/master-key. Keep a copy in your password vault; read it once with"
-      say "    $AWS_SHOWN ssm get-parameter --name $(printf %q "$SSM_PREFIX/master-key") --with-decryption --query Parameter.Value --output text"
-    fi
-  else
-    say "==> generated $SSM_PREFIX/$s"
-  fi
-  v=""
-done
-client_secret_name="" client_secret_key=""
+put_keys
 if grep -q '^GoogleClientId=.' "$PDIR/params/30-ingress"; then
-  client_secret_name=google-client-secret; client_secret_key=GOOGLE_CLIENT_SECRET
+  put_client_secret "$SSM_PREFIX/google-client-secret" GOOGLE_CLIENT_SECRET "$FRESH" "the client in $PDIR"
 elif grep -q '^OidcClientId=.' "$PDIR/params/30-ingress"; then
-  client_secret_name=oidc-client-secret; client_secret_key=OIDC_CLIENT_SECRET
-fi
-if [ -n "$client_secret_name" ]; then
-  name="$SSM_PREFIX/$client_secret_name"
-  given="$(ans "$client_secret_key")"
-  t="$(ssm_type "$name")"
-  if [ -z "$t" ]; then
-    need "$client_secret_key" "the IdP client secret (not shown)" "" valid_secret secret
-    given="$(ans "$client_secret_key")"
-    rc=0; ssm_put "$name" "$given" false || rc=$?
-    if [ "$rc" = 0 ]; then say "==> stored $name"; else say "==> SSM $name was written by another run meanwhile"; fi
-  fi
-  ssm_secure "$name"
-  if [ -n "$given" ]; then
-    # A given secret is always compared, whether the answers are new or continued: the stored
-    # one may be another client's (an earlier attempt, or another run that won the race), and
-    # the build would go ahead with a pair that cannot sign in.
-    stored="$("${AWS[@]}" ssm get-parameter --name "$name" --with-decryption --query Parameter.Value --output text 2>&1)" \
-      || die "cannot read SSM $name: $stored"
-    if [ "$stored" != "$given" ]; then
-      [ "$(ans REPLACE_SECRET)" = 1 ] || die "SSM $name holds a different client secret than the one given. Set AF_INSTALL_REPLACE_SECRET=1 to replace it"
-      ssm_put "$name" "$given" true; say "==> replaced $name"
-    fi
-    stored=""
-  elif [ "$FRESH" = 1 ] && [ "$INTERACTIVE" = 1 ]; then
-    if ! ask_yes "SSM $name already holds a client secret. Is it the secret of this client?" y; then
-      ask "$client_secret_key" "the IdP client secret (not shown)" "" valid_secret secret
-      ssm_put "$name" "$(ans "$client_secret_key")" true; say "==> replaced $name"
-    fi
-  else
-    say "==> SSM $name exists; used as it is (it has to be the secret of the client in $PDIR)"
-  fi
-  given=""; set_ans "$client_secret_key" ""
+  put_client_secret "$SSM_PREFIX/oidc-client-secret" OIDC_CLIENT_SECRET "$FRESH" "the client in $PDIR"
 fi
 
 # ---- build ------------------------------------------------------------------
