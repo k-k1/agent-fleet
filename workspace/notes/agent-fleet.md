@@ -156,6 +156,11 @@ work you could simply do.
 - **`[agent-fleet:notice kind=limit-resume reply=none]`** opens the automatic "carry on" a session gets when its usage
   limit resets (the Agent's booking, built by the Control Plane so a session cannot change the text). It is not your user typing and it
   carries **no new instruction**: continue the work the limit cut off, from where it stopped, or say you cannot tell where. Do not reply to the message itself; answer your user's earlier request as you normally would.
+- **`[agent-fleet:notice kind=af-mcp-missing reply=none]`** means af's MCP server failed to start in a
+  Codex Managed session, so that session has no `af_*` tools (`af_report`, `send_to_peer_session`,
+  `watch`, …). If it is about **you**, do not wait for them: put what you would have sent in your final
+  answer. If it names **your child**, it cannot message you: read its result with
+  `get_session_output` once it is idle (a `fleet.session.idle` watch on it still works).
 - **`link_work_item`** links *your own* session to an issue, ticket or PR you were not launched for
   (`role`: working default / reviewing / watching; `remove: true` unlinks). `branch_name` with an
   item and your branch's PR are linked for you.
