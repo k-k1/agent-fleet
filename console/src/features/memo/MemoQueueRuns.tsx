@@ -13,7 +13,7 @@ import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import type { MemoDelivery } from "../../types/memo.ts";
 import { memoQueueDeliveries } from "./api.ts";
-import { canEndRun, confirmEndRun } from "./runEnd.ts";
+import { canEndRun, confirmEndRun, refocusAfterEnd } from "./runEnd.ts";
 import { answerWords, deferWords, deliveryStateKey, firstTurnWords, heldNames, heldWords, readDeliveries } from "./queues.ts";
 
 const POLL_MS = 30000;
@@ -26,6 +26,9 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
   // A press while one end is in flight does nothing. A ref, not a disabled button: the confirm
   // dialog returns focus to the button that opened it, which a disabled one cannot take.
   const ending = useRef(false);
+  // The run just ended, whose End button the next read takes away with focus on it.
+  const refocus = useRef("");
+  const box = useRef<HTMLDivElement>(null);
   const [rows, setRows] = useState<MemoDelivery[] | null>(null);
   const [failed, setFailed] = useState(false);
   const alive = useRef(true);
@@ -62,12 +65,18 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
     if (ending.current) return;
     ending.current = true;
     try {
-      await confirmEndRun({ categoryId, d, askConfirm, toast, tr });
+      if (await confirmEndRun({ categoryId, d, askConfirm, toast, tr })) refocus.current = d.id;
     } finally {
       ending.current = false;
       void load();
     }
   };
+
+  useEffect(() => {
+    if (!refocus.current) return;
+    refocusAfterEnd(box.current, refocus.current, ".memo-run.is-openable", ".memo-runs-all");
+    refocus.current = "";
+  }, [rows]);
 
   if (rows === null) {
     return (
@@ -80,7 +89,7 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
   }
   const shown = rows.slice(0, SHOWN);
   return (
-    <div className="memo-runs">
+    <div className="memo-runs" ref={box}>
       {failed && (
         <div className="memo-runs-err" role="alert">
           {tr("memo.d_load_failed")}
@@ -107,6 +116,7 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
         return (
           <div
             key={d.id}
+            data-run-id={d.id}
             className={"memo-run" + (openable ? " is-openable" : "")}
             role={openable ? "button" : undefined}
             tabIndex={openable ? 0 : undefined}

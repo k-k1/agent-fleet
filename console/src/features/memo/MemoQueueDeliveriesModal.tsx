@@ -13,7 +13,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useSessionsStore } from "../sessions/store.ts";
 import { confirmReturnRun } from "./runReturn.ts";
-import { canEndRun, confirmEndRun } from "./runEnd.ts";
+import { canEndRun, confirmEndRun, refocusAfterEnd } from "./runEnd.ts";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
@@ -79,8 +79,12 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
   const [returning, setReturning] = useState("");
   // A press while one end is in flight does nothing (a ref: see MemoQueueRuns).
   const ending = useRef(false);
-  // A run was ended here since the dialog opened: a slot is free, whatever else still holds one.
-  const [freed, setFreed] = useState(false);
+  // How many runs held a slot when one was ended here: while fewer hold one, a slot is free (a
+  // waiting run that takes it puts the count back, and the holders are listed again).
+  const [freedBelow, setFreedBelow] = useState(0);
+  // The run just ended, whose End button the next read may take away with focus on it.
+  const refocus = useRef("");
+  const body = useRef<HTMLDivElement>(null);
   const [rows, setRows] = useState<MemoDelivery[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -196,12 +200,22 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
     }
   };
 
+  useEffect(() => {
+    if (!refocus.current) return;
+    refocusAfterEnd(body.current, refocus.current, ".memo-d-session", ".memo-d-bar button");
+    refocus.current = "";
+  }, [rows]);
+
   // Ends an open run: the way to free a slot a run keeps (say an unknown hold) without aborting it.
   const endRun = async (d: MemoDelivery) => {
     if (ending.current) return;
     ending.current = true;
     try {
-      if ((await confirmEndRun({ categoryId, d, askConfirm, toast, tr })) && alive.current) setFreed(true);
+      const held = holders.length;
+      if ((await confirmEndRun({ categoryId, d, askConfirm, toast, tr })) && alive.current) {
+        setFreedBelow(held);
+        refocus.current = d.id;
+      }
     } finally {
       ending.current = false;
       void load();
@@ -220,7 +234,7 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
 
   return (
     <Modal title={tr("memo.autorun_deliveries_title", { name: categoryName })} onClose={onClose} className="memo-q-modal" lockClose={busy}>
-      <div className="ui-modal-body">
+      <div className="ui-modal-body" ref={body}>
         {queue && <MemoQueueNotices queue={queue} busy={busy} onResume={() => void resume()} />}
         <div className="memo-d-bar">
           <span className="memo-d-waiting">{tr("memo.d_waiting", { count: waiting })}</span>
@@ -236,7 +250,7 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
               <p role="alert">{tr("memo.d_load_failed")}</p>
             ) : holders.length === 0 ? (
               <p role="alert">{tr("memo.d_slots_cleared")}</p>
-            ) : freed ? (
+            ) : holders.length < freedBelow ? (
               <p role="alert">{tr("memo.d_slots_freed")}</p>
             ) : (
               <>
@@ -282,7 +296,7 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
                 onClose();
               };
               return (
-                <li key={d.id} className="memo-d-row">
+                <li key={d.id} className="memo-d-row" data-run-id={d.id}>
                   <span className={"memo-d-state s-" + (d.state === "closed" ? d.outcome || "closed" : d.state)}>
                     {k ? tr(k) : tr("memo.d_unknown_state", { state: d.state })}
                   </span>

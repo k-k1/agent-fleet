@@ -862,6 +862,19 @@ describe("deliveries and Run now", () => {
       expect(openSessionChat).not.toHaveBeenCalled();
     });
 
+    it("moves focus to the row's session link when the refreshed row no longer has End", async () => {
+      servedDeliveries = [{ ...base, id: "d1", state: "open", session: "run-1" }];
+      await render();
+      await openDeliveries();
+      const btn = must(endBtn(must(dialog().querySelector(".memo-d-row"), "row")), "end");
+      btn.focus();
+      await click(btn);
+      servedDeliveries = [{ ...base, id: "d1", state: "closed", outcome: "ended", session: "run-1" }];
+      await click(must(confirmBtns().find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
+      expect(endBtn(must(dialog().querySelector(".memo-d-row"), "row"))).toBeUndefined();
+      expect(document.activeElement).toBe(dialog().querySelector(".memo-d-row .memo-d-session"));
+    });
+
     it("keeps End focusable while the end is in flight, and a second press does nothing", async () => {
       servedDeliveries = [{ ...base, id: "d1", state: "open", session: "run-1" }];
       let finish = (_v: unknown) => {};
@@ -967,6 +980,24 @@ describe("deliveries and Run now", () => {
       await click(must([...document.querySelectorAll<HTMLElement>(".ui-confirm-actions button")].find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
       const note = must(dialog().querySelector<HTMLElement>(".memo-d-slots-full"), "notice");
       expect(note.textContent).toBe(t("memo.d_slots_freed"));
+    });
+
+    it("lists the holders again when a waiting run takes the freed slot", async () => {
+      servedMemos = [aMemo({ id: "a", state: "pending", provenance: "member" })];
+      servedDeliveries = [run("d1", "open", "run-1"), run("d2", "open", "run-2")];
+      memoQueueFire.mockResolvedValueOnce(noSlot);
+      await render();
+      await pressFire();
+      const row = must([...dialog().querySelectorAll(".memo-d-row")].find((r) => r.textContent?.includes("run-1")), "row");
+      await click(must([...row.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === t("memo.d_end")), "end"));
+      servedDeliveries = [run("d1", "closed", "run-1"), run("d2", "open", "run-2")];
+      await click(must([...document.querySelectorAll<HTMLElement>(".ui-confirm-actions button")].find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
+      expect(must(dialog().querySelector<HTMLElement>(".memo-d-slots-full"), "notice").textContent).toBe(t("memo.d_slots_freed"));
+      servedDeliveries = [run("d3", "open", "run-3"), run("d1", "closed", "run-1"), run("d2", "open", "run-2")];
+      await click(must([...dialog().querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === t("memo.d_refresh")), "refresh"));
+      const note = must(dialog().querySelector<HTMLElement>(".memo-d-slots-full"), "notice");
+      expect(note.textContent).toContain(t("memo.d_slots_full"));
+      expect(note.textContent).toContain("run-3");
     });
 
     it("says the history could not be read instead of an empty list", async () => {
@@ -1786,6 +1817,19 @@ describe("inline run list under a category", () => {
       expect(document.querySelector(".ui-confirm")?.textContent).toContain(t("memo.d_end_body", { name: "s-d2" }));
       await click(confirmBtns()[0]); // cancel
       expect(memoQueueDeliveryEnd).not.toHaveBeenCalled();
+    });
+
+    it("moves focus to the run's row when the refreshed row no longer has End", async () => {
+      servedDeliveries = [openRun()];
+      await render();
+      await click(toggle());
+      const btn = must(endBtn(), "end button");
+      btn.focus();
+      await click(btn);
+      servedDeliveries = [run("d2", { session: "s-d2", outcome: "ended" })];
+      await click(must(confirmBtns().find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
+      expect(endBtn()).toBeNull();
+      expect(document.activeElement).toBe(document.querySelector('.memo-run[data-run-id="d2"]'));
     });
 
     it("ends the run on confirm, then re-reads the list", async () => {

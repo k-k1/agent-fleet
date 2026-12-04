@@ -44,3 +44,14 @@ export async function confirmEndRun(opts: {
     return false;
   }
 }
+
+/** Where focus goes after a run was ended, when it was on the End button that the refreshed row
+ *  no longer has (the run closed, or left the list): the row's first focusable left, else
+ *  `fallback`. Focus the person moved elsewhere meanwhile is left alone. */
+export function refocusAfterEnd(root: HTMLElement | null, runId: string, rowFocus: string, fallback: string): void {
+  const at = document.activeElement;
+  if (!root || (at && at !== document.body && at.isConnected)) return;
+  const row = root.querySelector<HTMLElement>(`[data-run-id="${CSS.escape(runId)}"]`);
+  const target = (row && (row.matches(rowFocus) ? row : row.querySelector<HTMLElement>(rowFocus))) ?? root.querySelector<HTMLElement>(fallback);
+  target?.focus();
+}
