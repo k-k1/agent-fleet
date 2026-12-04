@@ -62,8 +62,9 @@ type GitHub struct {
 
 	mu          sync.Mutex
 	windowStart time.Time
-	spent       int // counted requests in the current hour
-	limit       int // the token's hourly limit as GitHub last stated it
+	spent       int       // counted requests in the current hour
+	limit       int       // the token's hourly limit as GitHub last stated it
+	gqlUntil    time.Time // a GraphQL rate limit holds every GraphQL read until then
 	now         func() time.Time
 }
 

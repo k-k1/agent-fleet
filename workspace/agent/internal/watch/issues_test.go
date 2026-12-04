@@ -31,6 +31,7 @@ func issueBody(state, reason, closedAt string, labels ...string) map[string]any 
 
 // gqlFix is a GraphQL answer for the detail read.
 type gqlFix struct {
+	updated  string // the issue's updatedAt; "" leaves it out
 	closedAt string
 	closer   any // nil, a PR number (merged), or a commit oid
 	reopened string
@@ -71,7 +72,7 @@ func (g gqlFix) body() map[string]any {
 		by = append(by, pr(n, true))
 	}
 	return map[string]any{"data": map[string]any{"repository": map[string]any{"issue": map[string]any{
-		"closed": map[string]any{"nodes": closed}, "reopened": map[string]any{"nodes": reopened},
+		"updatedAt": g.updated, "closed": map[string]any{"nodes": closed}, "reopened": map[string]any{"nodes": reopened},
 		"labeled": map[string]any{"nodes": labeled}, "closedByPullRequestsReferences": map[string]any{"nodes": by},
 	}}}}
 }
@@ -453,5 +454,125 @@ func TestGitHubGraphQLRequest(t *testing.T) {
 	g.API = partial.URL
 	if _, err := g.issueDetail(context.Background(), "o/r", 3); err == nil || !strings.Contains(err.Error(), "FORBIDDEN") || strings.Contains(err.Error(), "ignore") {
 		t.Fatalf("a partial answer: %v", err)
+	}
+}
+
+// updated sets a REST issue's updated_at.
+func updated(body map[string]any, at string) map[string]any {
+	body["updated_at"] = at
+	return body
+}
+
+// A GraphQL answer older than the REST one may lack the change REST shows: it is not kept, and the
+// detail is read again although REST then answers 304.
+func TestIssueTimelineBehindRESTIsReadAgain(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[issuePath3] = updated(issueBody("open", "", "", "a", "b"), "2026-11-08T12:02:00Z")
+	f.bodies[gqlPath] = gqlFix{updated: "2026-11-08T12:01:00Z", labeled: [][2]string{{"2026-11-08T12:01:00Z", "a"}}}.body()
+	a := NewGitHubIssues(newTestGitHub(t, f))
+	subj := issueSubject("o/r", 3)
+	evs, cur, _, err := a.Poll(context.Background(), subj, nil, []string{EventIssueLabeled})
+	if err != nil || len(evs) != 0 {
+		t.Fatalf("a lagging timeline was used: %+v %v", evs, err)
+	}
+	f.set(gqlPath, gqlFix{updated: "2026-11-08T12:02:00Z", labeled: [][2]string{{"2026-11-08T12:01:00Z", "a"}, {"2026-11-08T12:02:00Z", "b"}}}.body())
+	evs, _, _, err = a.Poll(context.Background(), subj, cur, []string{EventIssueLabeled})
+	if err != nil || len(evs) != 1 || evs[0].Data[0].Text != "added: b" || f.count(gqlPath) != 2 || f.n304 != 1 {
+		t.Fatalf("after catching up: %+v %v (graphql %d, 304s %d)", evs, err, f.count(gqlPath), f.n304)
+	}
+}
+
+// A then B told to a deadline watch; taking B off does not bring A back.
+func TestIssueLabelRemovalDoesNotRetellAnOlderLabel(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[issuePath3] = issueBody("open", "", "")
+	f.bodies[gqlPath] = gqlFix{}.body()
+	a := NewGitHubIssues(newTestGitHub(t, f))
+	sink := &fakeSink{answer: Ready}
+	e, _, c := newTestEngine(a, sink)
+	if _, err := e.Subscribe(context.Background(), Request{Owner: "s", Source: IssuesKind, Ref: "o/r#3", Types: []string{EventIssueLabeled}, Until: UntilDeadline}); err != nil {
+		t.Fatal(err)
+	}
+	e.Tick(context.Background())
+	steps := []struct {
+		labels []string
+		adds   [][2]string
+	}{
+		{[]string{"a"}, [][2]string{{"2026-11-08T12:01:00Z", "a"}}},
+		{[]string{"a", "b"}, [][2]string{{"2026-11-08T12:01:00Z", "a"}, {"2026-11-08T12:03:00Z", "b"}}},
+		{[]string{"a"}, [][2]string{{"2026-11-08T12:01:00Z", "a"}, {"2026-11-08T12:03:00Z", "b"}}},
+	}
+	for _, st := range steps {
+		f.set(issuePath3, issueBody("open", "", "", st.labels...))
+		f.set(gqlPath, gqlFix{labeled: st.adds}.body())
+		c.add(2 * time.Minute)
+		e.Tick(context.Background())
+	}
+	if len(sink.told) != 2 || !strings.HasSuffix(sink.told[0], "12:01:00Za") || !strings.HasSuffix(sink.told[1], "12:03:00Zb") {
+		t.Fatalf("told = %v", sink.told)
+	}
+}
+
+// A timeline whose newest close is not REST's withholds only the closer: a reopen in the same
+// answer is told.
+func TestIssueCloseMismatchKeepsTheReopen(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[issuePath3] = issueBody("closed", "completed", "2026-11-08T12:00:40Z")
+	f.bodies[gqlPath] = gqlFix{closedAt: "2026-11-08T11:00:00Z", reopened: "2026-11-08T12:00:20Z"}.body()
+	a := NewGitHubIssues(newTestGitHub(t, f))
+	evs, _, _, err := a.Poll(context.Background(), issueSubject("o/r", 3), nil, []string{EventIssueReopened, EventIssueClosed})
+	if err != nil || types(evs) != EventIssueReopened {
+		t.Fatalf("events = %s %v", types(evs), err)
+	}
+}
+
+// GraphQL's limits without a wait header: a 429, and a 403 whose body says it is a rate limit, wait
+// gqlLimitWait; a plain 403 is a failed read. A limit holds every issue's GraphQL read.
+func TestGitHubGraphQLLimitsWithoutHeadersAndSharedWait(t *testing.T) {
+	var status atomic.Int32
+	var body atomic.Value
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(int(status.Load()))
+		_, _ = io.WriteString(w, body.Load().(string))
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)
+	newG := func() *GitHub {
+		g := NewGitHub(func() (string, error) { return "t", nil }, nil)
+		g.API, g.now = srv.URL, func() time.Time { return now }
+		return g
+	}
+	for _, c := range []struct {
+		code    int
+		body    string
+		limited bool
+	}{
+		{http.StatusTooManyRequests, "", true},
+		{http.StatusForbidden, `{"message":"You have exceeded a secondary rate limit."}`, true},
+		{http.StatusForbidden, `{"message":"Resource not accessible by integration"}`, false},
+	} {
+		status.Store(int32(c.code))
+		body.Store(c.body)
+		_, err := newG().issueDetail(context.Background(), "o/r", 3)
+		var rl *ErrRateLimited
+		if errors.As(err, &rl) != c.limited || c.limited && !rl.Until.Equal(now.Add(gqlLimitWait)) {
+			t.Errorf("%d %s: %v", c.code, c.body, err)
+		}
+	}
+	g := newG()
+	status.Store(http.StatusTooManyRequests)
+	body.Store("")
+	_, _ = g.issueDetail(context.Background(), "o/r", 3)
+	before := calls.Load()
+	status.Store(http.StatusOK)
+	body.Store(`{"data":{"repository":{"issue":{}}}}`)
+	if _, err := g.issueDetail(context.Background(), "o/r", 4); err == nil || calls.Load() != before {
+		t.Fatalf("another issue read GraphQL during the wait: %v, %d requests", err, calls.Load()-before)
+	}
+	now = now.Add(gqlLimitWait)
+	if _, err := g.issueDetail(context.Background(), "o/r", 4); err != nil || calls.Load() != before+1 {
+		t.Fatalf("after the wait: %v", err)
 	}
 }
