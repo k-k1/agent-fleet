@@ -151,6 +151,7 @@ var errJiraBusy = errors.New("the previous Jira read has not finished yet")
 func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, error) {
 	const reserve = 2
 	var done chan struct{}
+	var window time.Time
 	for done == nil {
 		now := j.clock()
 		j.mu.Lock()
@@ -180,6 +181,7 @@ func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, er
 			}
 		}
 		j.spent += reserve
+		window = j.windowStart
 		done = make(chan struct{})
 		j.running = done
 		j.mu.Unlock()
@@ -195,7 +197,10 @@ func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, er
 		j.mu.Lock()
 		j.running = nil
 		close(done)
-		j.spent -= reserve - min(max(a.Sent, 0), reserve)
+		if j.windowStart.Equal(window) {
+			// Only to the minute it was reserved in: another minute's count owes it nothing.
+			j.spent -= reserve - min(max(a.Sent, 0), reserve)
+		}
 		if err == nil && a.Status == http.StatusTooManyRequests {
 			wait := a.RetryAfter
 			if wait <= 0 {
@@ -549,10 +554,12 @@ func (cur *jiraCursor) observe(t jiraTicket, now time.Time) {
 		if !first && (cur.Category != t.Category || moved(cur.CategoryChanged, t.CategoryChanged)) {
 			cur.CategoryEntries++
 		}
-		cur.Category = t.Category
-		if t.CategoryChanged != "" {
+		if cur.Category != t.Category || t.CategoryChanged != "" {
+			// A new category's entry time is its own, even when this answer lacks it: the old
+			// one compared with the next answer's would look like a re-entry.
 			cur.CategoryChanged = t.CategoryChanged
 		}
+		cur.Category = t.Category
 	}
 	cur.Last = &t
 	if cur.Floor == "" || jiraBefore(cur.Floor, t.Updated) {

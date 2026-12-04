@@ -805,3 +805,66 @@ func TestJiraResolveWaitsForARunningRead(t *testing.T) {
 		t.Fatalf("poll: %v", err)
 	}
 }
+
+// A category entered in an answer without its entry time takes the next answer's as the start, not
+// the previous category's: a move within done is no re-entry.
+func TestJiraNewCategoryWithoutItsDate(t *testing.T) {
+	ctx := context.Background()
+	f := newJiraFake()
+	f.set("2", "In Progress", "indeterminate", jiraAt(-30))
+	e, sink, clk := jiraEngine(t, f)
+	jiraSub(t, e, "a", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
+	e.Tick(ctx)
+	step := func() { clk.add(3 * time.Minute); e.Tick(ctx) }
+	f.set("4", "Done", "done", "")
+	f.catChanged, f.updated = "", jiraAt(1)
+	step()
+	f.set("5", "Closed", "done", jiraAt(1))
+	f.updated = jiraAt(4)
+	step()
+	if len(sink.told) != 1 {
+		t.Fatalf("told = %v", sink.told)
+	}
+}
+
+// A read that ends in the next minute gives nothing back to that minute's count.
+func TestJiraRefundStaysInItsMinute(t *testing.T) {
+	ctx := context.Background()
+	f := newJiraFake()
+	f.block = make(chan struct{})
+	clk := &clock{t: jiraT0}
+	j := &Jira{Get: f.get, Now: clk.now}
+	polled := make(chan struct{})
+	go func() {
+		_, _, _, _ = j.Poll(ctx, "jira:acme.atlassian.net/PROJ-7", nil, nil)
+		close(polled)
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		j.mu.Lock()
+		running := j.running != nil
+		j.mu.Unlock()
+		if running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the poll never started")
+		}
+	}
+	clk.add(time.Minute)
+	wait, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resolved := make(chan error, 1)
+	go func() { _, err := j.Resolve(wait, "PROJ-7", ""); resolved <- err }()
+	time.Sleep(20 * time.Millisecond)
+	close(f.block)
+	<-polled
+	if err := <-resolved; err != nil {
+		t.Fatal(err)
+	}
+	j.mu.Lock()
+	spent := j.spent
+	j.mu.Unlock()
+	if spent < 1 {
+		t.Fatalf("spent %d after a read in the new minute", spent)
+	}
+}

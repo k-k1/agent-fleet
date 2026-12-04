@@ -34,6 +34,7 @@ func TestGetOnceNeverResends(t *testing.T) {
 			conn.Close()
 		}, 429, time.Minute, false},
 		{"200 cut mid-body", cutMidBody, 0, 0, true},
+		{"redirect", func(w http.ResponseWriter) { w.Header().Set("Location", "/elsewhere"); w.WriteHeader(http.StatusFound) }, 302, 0, false},
 		{"ok", func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"key":"PROJ-7"}`)) }, 200, 0, false},
 	} {
 		var hits atomic.Int32

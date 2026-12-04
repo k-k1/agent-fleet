@@ -19,6 +19,13 @@ type OnceAnswer struct {
 	Sent int
 }
 
+// jiraOnceClient follows no redirect: a hop is a request the caller's budget never reserved, and
+// no Jira Cloud call needs one (see jiraHTTPClient). The 3xx comes back as the answer.
+var jiraOnceClient = &http.Client{
+	Timeout:       jiraHTTPClient.Timeout,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 // GetOnce is Get for a caller that keeps its own request budget and retries on its own schedule
 // (the watch engine's Jira source): one attempt, no re-send on a 429, a 5xx or a transport error,
 // and ctx cuts the request. An expired OAuth token is renewed first, and a 401 renews it and asks
@@ -35,11 +42,11 @@ func GetOnce(ctx context.Context, c *secrets.JiraCreds, u string) (OnceAnswer, e
 	if err := ctx.Err(); err != nil {
 		return a, err
 	}
-	body, status, hdr, err := onceStatus(jiraOnceCtx(ctx, c, http.MethodGet, u, nil, true))
+	body, status, hdr, err := onceStatus(jiraOnceCtx(ctx, jiraOnceClient, c, http.MethodGet, u, nil, true))
 	a.Sent = 1
 	if err == nil && status == http.StatusUnauthorized && c.AuthKind == "oauth" && ctx.Err() == nil {
 		if RefreshNow(c) == nil && ctx.Err() == nil {
-			body, status, hdr, err = onceStatus(jiraOnceCtx(ctx, c, http.MethodGet, u, nil, true))
+			body, status, hdr, err = onceStatus(jiraOnceCtx(ctx, jiraOnceClient, c, http.MethodGet, u, nil, true))
 			a.Sent = 2
 		}
 	}
