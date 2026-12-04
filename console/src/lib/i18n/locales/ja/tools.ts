@@ -438,7 +438,7 @@ export const tools = {
   "env.db_state_error": "エラー",
   "env.db_rss": "{n} MB",
   "env.db_port": "ポート {n}",
-  "env.db_none_yet": "データベースはまだありません。下で作成するか、作業ディレクトリで `af-db url` を実行すると、そのコピー用のデータベースがここに並びます。",
+  "env.db_none_yet": "データベースはまだありません。下で作成するか、作業ディレクトリで `af-db url` を実行すると、その作業ディレクトリ用のデータベースがここに並びます。",
   "env.db_url_socket": "Socket",
   "env.db_url_tcp": "TCP",
   "env.db_copy": "コピー",
@@ -667,7 +667,7 @@ export const tools = {
   "machine.home_approximate": "ハードリンクが多すぎて追いきれず、一部のファイルを重複して数えている可能性があります。",
   "machine.home_unreadable": "{count} 個のフォルダを読めませんでした。その中身はどの数字にも入っていません。",
   "machine.home_note_own": "du -sx ~ と同じ数え方です。実際に確保されている容量で、ハードリンクは 1 回だけ数え、symlink はたどらず、/scratch などほかのディスクは含みません。",
-  "machine.home_note_shared": "du -sx ~ と同じ数え方で、ホームディレクトリ の中のファイルだけです。上の「home のディスク」はほかの人と共有のファイルシステム全体の数字なので、ここを空けてもそちらはあまり動きません。",
+  "machine.home_note_shared": "du -sx ~ と同じ数え方で、ホームディレクトリの中のファイルだけです。上の「home のディスク」はほかの人と共有のファイルシステム全体の数字なので、ここを空けてもそちらはあまり動きません。",
   "machine.note_who_changes":
     "サイズとマシンの種類はテナント管理者が決めます。変更は次にワークスペースを起動したときに反映されます。",
 

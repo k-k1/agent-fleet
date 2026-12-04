@@ -34,7 +34,7 @@ export const sharing = {
   "share.proposal_session": "対象セッション",
   "share.proposal_action": "操作",
   "share.proposal_scope": "返信の適用範囲",
-  "share.proposal_attachments": "添付（ワークスペース 上のファイル）",
+  "share.proposal_attachments": "添付（ワークスペース上のファイル）",
   "share.proposal_other": "その他の項目",
   "share.proposal_interaction": "対象の確認 ID",
   "share.proposal_message_id": "メッセージ ID",

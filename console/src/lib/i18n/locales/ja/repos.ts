@@ -47,7 +47,7 @@ export const repos = {
   "repo.sess_running": "稼働中のセッション {n} 件",
   "repo.sess_stopped": "停止中のセッション {n} 件",
   "repo.archive_stopped": "停止中のセッションを全てアーカイブ",
-  "repo.open_archived": "このリポジトリのアーカイブ済みセッション",
+  "repo.open_archived": "この作業ディレクトリのアーカイブ済みセッション",
   "repo.launch_title": "作業を始める（デフォルトは隔離ワークツリー・エージェント/モデル/最初の指示）",
   "repo.no_agents": "利用可能なエージェントがありません",
   "repo.quick_launch": "種別を選んで即起動（プロンプトなし）",

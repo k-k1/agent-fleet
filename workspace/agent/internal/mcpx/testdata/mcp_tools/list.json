@@ -1773,7 +1773,7 @@
       "name": "list_cleanup_archives"
     },
     "list_cleanup_candidates#1": {
-      "description": "溜まったセッションとワークツリーのクリーンアップ候補を点検して返す。各候補は type（session|worktree）・action（archive_session|delete_worktree|空=手動のみ）・safety（safe=マージ済みクリーン等で安全／review=停止中セッションや未マージのワークツリー で要確認／keep=稼働中や未コミット・未pushで触らない）・reason を持つ。『リポジトリが散らかってきた・不要なものを片付けたい』時にまず呼び、safe/review の候補を利用者に提示してから archive_session / delete_ワークツリーで実行する。keep はクリーンアップせず、必要なら利用者が Console で対応する。",
+      "description": "溜まったセッションとワークツリーのクリーンアップ候補を点検して返す。各候補は type（session|worktree）・action（archive_session|delete_worktree|空=手動のみ）・safety（safe=マージ済みクリーン等で安全／review=停止中セッションや未マージのワークツリーで要確認／keep=稼働中や未コミット・未pushで触らない）・reason を持つ。『リポジトリが散らかってきた・不要なものを片付けたい』時にまず呼び、safe/review の候補を利用者に提示してから archive_session / delete_worktreeで実行する。keep はクリーンアップせず、必要なら利用者が Console で対応する。",
       "inputSchema": {
         "properties": {},
         "type": "object"

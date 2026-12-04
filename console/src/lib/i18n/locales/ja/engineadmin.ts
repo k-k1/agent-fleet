@@ -174,7 +174,7 @@ export const engineadmin = {
   "admin.engines_ingest_browse_go": "人気を見る",
   "admin.engines_browse_kind_gguf": "LLM（GGUF）",
   "admin.engines_browse_kind_checkpoint": "画像（checkpoint）",
-  "admin.engines_browse_note": "閲覧だけです。取り込むには 60-engines をデプロイメントしてエンジンを作る必要があります。ここで見ているのは Hugging Face の公開情報で、Control Plane はトークンもバケットも使っていません。",
+  "admin.engines_browse_note": "閲覧だけです。取り込むには 60-engines をデプロイしてエンジンを作る必要があります。ここで見ているのは Hugging Face の公開情報で、Control Plane はトークンもバケットも使っていません。",
   "admin.engines_ingest_sort_downloads": "DL数",
   "admin.engines_ingest_sort_trending": "話題",
   "admin.engines_ingest_sort_likes": "いいね",

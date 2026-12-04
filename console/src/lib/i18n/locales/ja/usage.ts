@@ -160,7 +160,7 @@ export const usage = {
   "usage.mcp_calls.range_days": "直近 {n} 日",
   "usage.mcp_calls.shown_range": "{from} 〜 {to}（計測日）",
   "usage.mcp_calls.load_error": "MCP 呼び出し数を読み込めませんでした。",
-  "usage.mcp_calls.empty_me": "この期間に集まったMCP 呼び出し数はまだありません。テナント配布の MCP サーバーを使っていないか、ワークスペースが止まっていて集められていません。",
+  "usage.mcp_calls.empty_me": "この期間に集まった MCP 呼び出し数はまだありません。テナント配布の MCP サーバーを使っていないか、ワークスペースが止まっていて集められていません。",
   "usage.mcp_calls.empty_tenant": "この期間に集まった MCP 呼び出し数はまだありません。",
   "usage.mcp_calls.member_summary": "送信 {sent}（推定 {assumed}）・上限で拒否 {limited}・一部欠け {partial} 日・未収集 {missing} 日",
   "usage.mcp_calls.col_day": "日付",

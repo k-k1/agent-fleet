@@ -78,7 +78,7 @@ describe("member detail: Clean home", () => {
     whoami = { home_erase: false };
     await mount();
     expect(inDangerZone("ホームのクリーンアップ")).toBe(false);
-    expect(document.querySelector(".danger-zone")!.textContent).toContain("このデプロイメントでは ホームをクリーンアップできません");
+    expect(document.querySelector(".danger-zone")!.textContent).toContain("このデプロイメントではホームをクリーンアップできません");
   });
 
   it("keeps the dialog open and says so when the CP refuses", async () => {

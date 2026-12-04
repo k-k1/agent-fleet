@@ -352,7 +352,7 @@ export const memo = {
   "memo.d_answer_unknown": "最後の答え: 読めませんでした",
   "memo.d_answer_plain": "最後の答え",
   "memo.d_answer_title": "プルリクエストを作らなかった実行は、最後の答えが Done: で始まるときだけ、それを待つメモにとって完了と数えます。",
-  "memo.d_taken_over": "このセッションは引き継ぎました",
+  "memo.d_taken_over": "このセッションはユーザーが引き継ぎました",
   "memo.release_edited": "このカードに最初に表示されたあとで内容が変わりました。承認する前に、もう一度読んでください。",
   "memo.release_confirm": "変更を確認",
   "memo.release_confirmed": "変更を確認しました。承認すると、いま表示している内容が実行されます。",

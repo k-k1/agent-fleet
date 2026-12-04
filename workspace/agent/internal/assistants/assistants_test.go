@@ -88,6 +88,13 @@ func TestNewDepsRejectsNil(t *testing.T) {
 	}
 }
 
+func TestOperatorPersonaKeepsWorktreeCleanupToolName(t *testing.T) {
+	want := strings.Count(OperatorPersonaEN, "delete_worktree")
+	if got := strings.Count(OperatorPersona, "delete_worktree"); got != want {
+		t.Errorf("Japanese operator prompt has %d delete_worktree references, want %d", got, want)
+	}
+}
+
 // TestSREPersonaDoesNotPromiseCallAWS: the SRE assistant connects AWS read-only, and the
 // read-only proxy drops call_aws / run_script (secrets.AWSConn). The persona may name them
 // only to forbid them, never as a read tool.
