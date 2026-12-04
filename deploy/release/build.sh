@@ -123,6 +123,7 @@ if [ "$DO_NATIVE" = 1 ]; then
   # (ii) console dist (node container).
   echo "==> [native] build console dist"
   docker build -f "$NATIVE_DIR/Dockerfile.console" \
+    --build-arg "AF_BUILD_SHA=${AF_BUILD_SHA:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)}" \
     --output "type=local,dest=$WORK/console" "$ROOT"
   cp -R "$WORK/console/console" "$OUT/console"
 

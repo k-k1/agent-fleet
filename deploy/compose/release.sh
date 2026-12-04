@@ -48,6 +48,9 @@ VERSION="${VERSION:?set VERSION=<tag> (e.g. VERSION=1.0.0)}"
 # Image refs match docker-compose.yml (${REGISTRY}/control-plane) and the
 # WS_IMAGE the CP launches (${REGISTRY}/workspace).
 REGISTRY="${REGISTRY:-agent-fleet}"
+# The commit the CP image's Console stamp shows (Dockerfile ARG AF_BUILD_SHA). Empty when
+# not in a git checkout: the stamp then carries the build time alone, as it did before.
+AF_BUILD_SHA="${AF_BUILD_SHA:-$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)}"
 CP_IMAGE="$REGISTRY/control-plane:$VERSION"
 WS_IMAGE="$REGISTRY/workspace:$VERSION"
 # Distribution default is lean (no baked CLIs). BAKE_AGENT_CLIS=1 restores the
@@ -146,6 +149,7 @@ if [ "$DO_BUILD" = 1 ]; then
     docker buildx build --platform "$CP_PLATFORMS" --push \
       -f "$ROOT/control-plane/Dockerfile" -t "$CP_IMAGE" \
       --build-arg "VERSION=$VERSION" \
+      --build-arg "AF_BUILD_SHA=$AF_BUILD_SHA" \
       --provenance=false \
       ${cp_cache[@]+"${cp_cache[@]}"} \
       "$ROOT"
@@ -153,6 +157,7 @@ if [ "$DO_BUILD" = 1 ]; then
     echo "==> build $CP_IMAGE (context=repo root)"
     docker build -f "$ROOT/control-plane/Dockerfile" -t "$CP_IMAGE" \
       --build-arg "VERSION=$VERSION" \
+      --build-arg "AF_BUILD_SHA=$AF_BUILD_SHA" \
       "$ROOT"
   fi
   # The workspace image needs a second CPU architecture for its own reason: on the

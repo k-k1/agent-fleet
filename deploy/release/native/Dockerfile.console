@@ -8,6 +8,9 @@ WORKDIR /src/console
 COPY console/package.json console/package-lock.json ./
 RUN npm ci
 COPY console/ ./
+# The commit the Console stamp shows (console/vite.config.js reads AF_BUILD_SHA); the build
+# context has no .git, so without it the stamp carries the build time alone.
+ARG AF_BUILD_SHA=
 # mermaid/marp are heavy; raise the Node heap so the prod build doesn't OOM.
 RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build
 

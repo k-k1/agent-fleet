@@ -449,6 +449,8 @@ jobs:
         run: ./deploy/local/efs-backup-check-stub-test.sh
       - name: compose backup.sh quiesces cp, with or without caddy (real script, stub docker)
         run: ./deploy/local/compose-backup-stub-test.sh
+      - name: release builds pass the commit to the Console build (real scripts, stub docker)
+        run: ./deploy/local/release-build-sha-stub-test.sh
       # The engine fetch sidecar lives inside a CloudFormation Mappings entry, where nothing
       # type-checks it and the only feedback is a GPU box that comes up idle ten minutes
       # later. This pulls it out of the template and runs it (ADR 0072 P0).
