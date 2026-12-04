@@ -79,8 +79,11 @@ case "$args" in
   *"Parameters[].join"*)
     printf 'Fqdn=af.example.test\tImageTag=%s\tSsmPrefix=/af-cp\n' "${AF_TEST_LIVE_TAG:-0.0.9-dev-abcd1234}" ;;
   *"Outputs[].join"*) echo "" ;;
+  # A stack that is not there fails the way the real CLI does: absence is read from the message.
+  *"StackStatus"*)
+    case "$stack" in af-ecs-*) echo CREATE_COMPLETE ;; *) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id $stack does not exist" >&2; exit 254 ;; esac ;;
   *"cloudformation describe-stacks"*)
-    case "$stack" in af-ecs-*) exit 0 ;; *) exit 254 ;; esac ;;
+    case "$stack" in af-ecs-*) exit 0 ;; *) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id $stack does not exist" >&2; exit 254 ;; esac ;;
   *"list-exports"*) echo "" ;;
   *"sts get-caller-identity"*) echo "111122223333" ;;
   *) echo "" ;;

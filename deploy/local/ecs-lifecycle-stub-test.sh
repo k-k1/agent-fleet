@@ -102,8 +102,22 @@ export AF_GATEWAY_POLL_SEC=0
 # --- fake aws. Answers queries in the same shape the real one does ----------
 cat > "$STUB/aws" <<'FAKE'
 #!/usr/bin/env bash
-echo "aws $*" >> "$STUB_LOG"
+[ -n "${STUB_INNER:-}" ] || echo "aws $*" >> "$STUB_LOG"
 args="$*"
+# A stack's status (af_stack_status) follows the stack's existence as the plain describe-stacks
+# below answers it, and a stack that is not there fails the way the real CLI does: absence is
+# only ever read from that message. STUB_STACK_STATUS=<stack>=<status> sets one stack's status.
+if [ -z "${STUB_INNER:-}" ] && [[ "$args" == *"cloudformation describe-stacks --stack-name "*" --query Stacks[0].StackStatus --output text" ]]; then
+  sfx=" --query Stacks[0].StackStatus --output text"; base="${args%"$sfx"}"
+  # shellcheck disable=SC2086 # the arguments are words without spaces
+  if STUB_INNER=1 "$0" $base > /dev/null 2>&1; then
+    name="${base##* }"
+    case "${STUB_STACK_STATUS:-}" in "$name="*) echo "${STUB_STACK_STATUS#*=}" ;; *) echo CREATE_COMPLETE ;; esac
+    exit 0
+  fi
+  echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id ${base##* } does not exist" >&2
+  exit 254
+fi
 # The CP is gone for the stub once its desired 0 was written and, with STUB_CP_TASK=stopping,
 # its task has been read as STOPPED: late resources appear only then.
 cp_gone() {
@@ -177,7 +191,7 @@ case "$args" in
   # does everywhere else in this file.
   # It exists from the moment its deploy was issued (standup.sh reads parameters back after it).
   *"cloudformation describe-stacks --stack-name af-ecs-ingress")
-    grep -q "cloudformation deploy --stack-name af-ecs-ingress" "$STUB_LOG" || exit 1 ;;
+    [ "${STUB_INGRESS_EXISTS:-0}" = 1 ] || grep -q "cloudformation deploy --stack-name af-ecs-ingress" "$STUB_LOG" || exit 1 ;;
   # The Default of the template the stack runs, before the ParameterKey branches below match its query (JSON: null = no Default). STUB_LIVE_DEFAULT unset
   # is "", none is no Default, anything else that value.
   *"cloudformation get-template-summary"*)
@@ -615,7 +629,15 @@ case "$args" in
   *"ssm get-parameter"*) echo "ok" ;;
   # A deployment's own roles exist only when a test names one (STUB_IAM_ROLE): the first-build
   # preflight reads an af-<stack>-* role without its stack as another deployment's.
-  *"iam get-role --role-name af-"*) [ -n "${STUB_IAM_ROLE:-}" ] && [[ "$*" == *"--role-name $STUB_IAM_ROLE"* ]] || exit 254; echo ok ;;
+  # STUB_IAM_DENIED=1: IAM reads are refused, which must stop the build rather than pass as "no role".
+  *"iam get-role --role-name af-"*|*"iam get-instance-profile --instance-profile-name af-"*)
+    [ "${STUB_IAM_DENIED:-0}" != 1 ] || { echo "An error occurred (AccessDenied) when calling the GetRole operation" >&2; exit 254; }
+    if [ -n "${STUB_IAM_ROLE:-}" ] && [[ "$*" == *"-name $STUB_IAM_ROLE "* ]]; then echo "arn:aws:iam::1:role/$STUB_IAM_ROLE"; exit 0; fi
+    echo "An error occurred (NoSuchEntity) when calling the GetRole operation: not found" >&2; exit 254 ;;
+  # STUB_ECR_TAKEN=1: another deployment's repositories are in this region.
+  *"ecr describe-repositories --repository-names af-control-plane"*)
+    [ "${STUB_ECR_TAKEN:-0}" = 1 ] && { echo af-control-plane; exit 0; }
+    echo "An error occurred (RepositoryNotFoundException) when calling the DescribeRepositories operation" >&2; exit 254 ;;
   *"iam get-role"*) echo "ok" ;;
   *"route53 get-hosted-zone"*) echo "ok" ;;
   *"route53 list-resource-record-sets"*) printf '_abc.af.example.test.\t300\tval.acm-validations.aws.\n' ;;
@@ -3135,6 +3157,38 @@ fi
 grep -q "IAM role af-af-ecs-platform-ws-task already exists" "$WORK/out8b1" || fail "the IAM collision was not named"
 grep -q "AF_STACK_PLATFORM" "$WORK/out8b1" || fail "the IAM refusal did not say how to rename"
 hasnt "cloudformation deploy"
+
+# 8b1b: an IAM read that is refused stops the build: it is not "no such role".
+: > "$LOG"
+if STUB_IAM_DENIED=1 STUB_PLATFORM_ABSENT=1 "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1b" 2>&1 </dev/null; then
+  fail "standup built although IAM could not be read"
+fi
+grep -q "cannot read IAM role af-af-ecs-platform-cp-task" "$WORK/out8b1b" || fail "the refused IAM read was not named"
+hasnt "cloudformation deploy"
+# 8b1c: ECR repository names are fixed, so a second deployment in one region stops before 00.
+: > "$LOG"
+if STUB_ECR_TAKEN=1 STUB_PLATFORM_ABSENT=1 "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1c" 2>&1 </dev/null; then
+  fail "standup built beside another deployment's ECR repositories"
+fi
+grep -q "ECR repository af-control-plane already exists" "$WORK/out8b1c" || fail "the ECR collision was not named"
+hasnt "cloudformation deploy"
+# 8b1d: an ingress stack in REVIEW_IN_PROGRESS (its first change set never ran: the run was cut
+# off) is not a live deployment, so the first build can start again.
+: > "$LOG"
+STUB_INGRESS_EXISTS=1 STUB_STACK_STATUS=af-ecs-ingress=REVIEW_IN_PROGRESS "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
+  --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1d" 2>&1 </dev/null \
+  || { cat "$WORK/out8b1d"; fail "a REVIEW_IN_PROGRESS ingress stack was taken for a live deployment"; }
+grep -q "standup plan: af.example.test" "$WORK/out8b1d" || fail "the plan of a resumed first build did not come from the parameters"
+# 8b1e: a stack still deploying after the wait stops the run instead of deploying over it.
+: > "$LOG"
+if AF_CFN_WAIT_TRIES=2 AF_CFN_WAIT_SEC=0 STUB_STACK_STATUS=af-ecs-network=UPDATE_IN_PROGRESS "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1e" 2>&1 </dev/null; then
+  fail "standup deployed over a stack still in progress"
+fi
+grep -q "af-ecs-network is still UPDATE_IN_PROGRESS" "$WORK/out8b1e" || { cat "$WORK/out8b1e"; fail "the stack still in progress was not named"; }
+hasnt "cloudformation deploy --stack-name af-ecs-network"
 
 # 8b2: a key given twice is refused although everything else is filled in: the preflight reads
 # the first value, CloudFormation takes the last (WsRuntime=ecs then ecs-ec2 would pass the pool

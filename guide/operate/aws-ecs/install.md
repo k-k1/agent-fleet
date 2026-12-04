@@ -32,18 +32,18 @@ Open CloudShell in the account and region to build in, and run:
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash
 ```
 
-It downloads the latest release (pin one with `AF_VERSION=<v>`), checks it against the release's `SHA256SUMS`, and fetches `crane`. It then asks for the Console's DNS name, its Route 53 zone (it offers the public zone that matches), the administrator, who may sign in, the IdP client, `Persistence` and whether to use the EC2 slot pool. From the answers it writes a [parameter directory](#build-from-a-parameter-file) under `~/agent-fleet-ecs/` and hands it to `standup.sh`, which shows its plan; the build starts after you confirm. It takes about 30 minutes.
+It downloads the latest release (pin one with `AF_VERSION=<v>`), checks it against the release's `SHA256SUMS`, and fetches `crane`. It then asks for a stack name prefix, the Console's DNS name, its Route 53 zone (it offers the public zone that matches), the administrator, who may sign in, the IdP client, `Persistence` and whether to use the EC2 slot pool. From the answers it writes a [parameter directory](#build-from-a-parameter-file) under `~/agent-fleet-ecs/` and hands it to `standup.sh`, which shows its plan; the build starts after you confirm. It takes about 30 minutes.
 
 | It does | Detail |
 |---|---|
-| Puts the secrets in SSM | It generates `cookie-secret` and `master-key` and stores the IdP client secret, each only when SSM does not have it. It never overwrites one. It shows the generated master key once: keep it in your password vault |
+| Puts the secrets in SSM | It generates `cookie-secret` and `master-key` and stores the IdP client secret, each only when SSM does not have it. It never overwrites the keys. It shows the generated master key once, on the terminal: keep it in your password vault. An unattended run prints the command that reads it instead |
 | Uses the console session's credentials | It writes a profile named `agent-fleet-cloudshell` that holds only the region. Outside CloudShell, set `AF_PROFILE=<profile>` |
 | Continues | CloudShell ends idle sessions, but the stacks keep deploying. Run the same command again: it waits for a stack still in progress and continues from the directory it wrote |
-| Upgrades | With the ingress stack already built, a run with a newer `AF_VERSION` copies the images into ECR and runs `update.sh` after you confirm. The same version only prints the Console's address again |
+| Upgrades | With the ingress stack already built, a run with a newer `AF_VERSION` copies the images into ECR and runs `update.sh` after you confirm. An upgrade that stopped part way is finished by running the same command again. Otherwise the same version only prints the Console's address again |
 | Records the deployment | It runs `capture-env.sh` after the build, as in [step 4](#build-from-a-parameter-file) |
 
 - Register the redirect URI `https://<fqdn>/oauth2/callback` with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp)). The script prints it at the end
-- IAM role names carry the stack name and no region. For a second deployment in the same account, in any region, set `AF_INSTALL_STACK_PREFIX=<prefix>` (default `af-ecs`): the stacks become `<prefix>-network` … `<prefix>-ingress`. `standup.sh` stops before building anything when a role of the same name belongs to another deployment
+- A region holds one deployment: the ECR repositories have fixed names. Build a second deployment of the same account in another region, under another stack name prefix (`af-ecs` by default; the stacks become `<prefix>-network` … `<prefix>-ingress`), because IAM role names carry the stack name and no region. `standup.sh` stops before building anything when the repositories or a role of the same name belong to another deployment
 - To build without questions, give every answer as an `AF_INSTALL_*` variable, or in a file named by `AF_INSTALL_ANSWERS`, and add `AF_INSTALL_YES=1`. [The script's header](https://github.com/k-k1/agent-fleet/blob/main/deploy/release/dist-repo/install-ecs.sh) lists them
 - To set a parameter the questions do not cover, fill in a copy of `deploy/aws/ecs/example/` and pass it with `AF_INSTALL_PARAMS_DIR=<dir>`
 
@@ -77,7 +77,7 @@ It downloads the latest release (pin one with `AF_VERSION=<v>`), checks it again
 
 - `--image-tag` is required: a first build has no recorded tag. It is the same release version the images are published under
 - The tool reads the directory and writes nothing into it. A later `standup.sh` without `--params-dir` reads what `capture-env.sh` saved
-- To rename the network, data or platform stack, change its name in `env` only: `standup.sh` passes the names on to the stacks that import from them. Name the ingress stack with `--stack`. A second deployment in the same account needs names of its own, in any region: IAM role names carry the stack name and no region, and `standup.sh` stops when another deployment's role has the name
+- To rename the network, data or platform stack, change its name in `env` only: `standup.sh` passes the names on to the stacks that import from them. Name the ingress stack with `--stack`. A second deployment in the same account goes in another region (the ECR repositories have fixed names) and needs stack names of its own (IAM role names carry the stack name and no region); `standup.sh` stops when another deployment holds either
 - `Persistence` is a parameter of `params/10-data`; decide it there before the first build
 - A parameter you leave out takes the template's default. Every parameter is in [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) and the pages for each option
 
