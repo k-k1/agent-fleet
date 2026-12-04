@@ -75,9 +75,12 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
   const askConfirm = useConfirm();
   const recipesOf = (d: MemoDelivery): Memo[] => runRecipes(messages ?? [], d);
   const sessions = useSessionsStore((s) => s.sessions);
-  // The run whose notes are being returned to the queue, and the run being ended.
+  // The run whose notes are being returned to the queue.
   const [returning, setReturning] = useState("");
-  const [ending, setEnding] = useState("");
+  // A press while one end is in flight does nothing (a ref: see MemoQueueRuns).
+  const ending = useRef(false);
+  // A run was ended here since the dialog opened: a slot is free, whatever else still holds one.
+  const [freed, setFreed] = useState(false);
   const [rows, setRows] = useState<MemoDelivery[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -103,7 +106,9 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
   const load = useCallback(async () => {
     const mine = ++seq.current;
     try {
-      const got = readDeliveries(await memoQueueDeliveries(categoryId));
+      // include=open: a run older than the newest fifty that still holds a slot must be listed, or
+      // nothing here could end it.
+      const got = readDeliveries(await memoQueueDeliveries(categoryId, true));
       if (!alive.current || mine < applied.current) return;
       applied.current = mine;
       if (got) {
@@ -193,12 +198,12 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
 
   // Ends an open run: the way to free a slot a run keeps (say an unknown hold) without aborting it.
   const endRun = async (d: MemoDelivery) => {
-    if (ending) return;
-    setEnding(d.id);
+    if (ending.current) return;
+    ending.current = true;
     try {
-      await confirmEndRun({ categoryId, d, askConfirm, toast, tr });
+      if ((await confirmEndRun({ categoryId, d, askConfirm, toast, tr })) && alive.current) setFreed(true);
     } finally {
-      if (alive.current) setEnding("");
+      ending.current = false;
       void load();
     }
   };
@@ -231,6 +236,8 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
               <p role="alert">{tr("memo.d_load_failed")}</p>
             ) : holders.length === 0 ? (
               <p role="alert">{tr("memo.d_slots_cleared")}</p>
+            ) : freed ? (
+              <p role="alert">{tr("memo.d_slots_freed")}</p>
             ) : (
               <>
                 <p role="alert">{tr("memo.d_slots_full")}</p>
@@ -304,7 +311,7 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
                     <span className="muted">{tr("memo.d_no_session")}</span>
                   )}
                   {canEndRun(d) && (
-                    <Button small variant="ghost" className="memo-d-end" title={tr("memo.d_end_title")} disabled={ending !== ""} onClick={() => void endRun(d)}>
+                    <Button small variant="ghost" className="memo-d-end" title={tr("memo.d_end_title")} onClick={() => void endRun(d)}>
                       {tr("memo.d_end")}
                     </Button>
                   )}

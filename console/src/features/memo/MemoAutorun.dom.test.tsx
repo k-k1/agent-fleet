@@ -692,7 +692,7 @@ describe("deliveries and Run now", () => {
     ];
     await render();
     await openDeliveries();
-    expect(memoQueueDeliveries).toHaveBeenCalledWith("c1");
+    expect(memoQueueDeliveries).toHaveBeenCalledWith("c1", true, undefined);
     const rows = dialog().querySelectorAll(".memo-d-row");
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain(t("memo.d_state_running"));
@@ -858,8 +858,24 @@ describe("deliveries and Run now", () => {
       memoQueueDeliveries.mockClear();
       await click(must(confirmBtns().find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
       expect(memoQueueDeliveryEnd).toHaveBeenCalledWith("c1", "d1");
-      expect(memoQueueDeliveries).toHaveBeenCalledWith("c1");
+      expect(memoQueueDeliveries).toHaveBeenCalledWith("c1", true, undefined);
       expect(openSessionChat).not.toHaveBeenCalled();
+    });
+
+    it("keeps End focusable while the end is in flight, and a second press does nothing", async () => {
+      servedDeliveries = [{ ...base, id: "d1", state: "open", session: "run-1" }];
+      let finish = (_v: unknown) => {};
+      memoQueueDeliveryEnd.mockImplementationOnce(() => new Promise((r) => (finish = r)) as never);
+      await render();
+      await openDeliveries();
+      const btn = must(endBtn(must(dialog().querySelector(".memo-d-row"), "row")), "end") as HTMLButtonElement;
+      await click(btn);
+      await click(must(confirmBtns().find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
+      expect(btn.disabled).toBe(false);
+      await click(btn);
+      expect(document.querySelector(".ui-confirm")).toBeNull();
+      expect(memoQueueDeliveryEnd).toHaveBeenCalledTimes(1);
+      await act(async () => finish({}));
     });
 
     it("says so when the Control Plane refuses", async () => {
@@ -937,6 +953,20 @@ describe("deliveries and Run now", () => {
       await pressFire();
       const note = must(dialog().querySelector<HTMLElement>(".memo-d-slots-full"), "notice");
       expect(note.textContent).toBe(t("memo.d_slots_cleared"));
+    });
+
+    it("says a slot is free once a holder is ended from the history (#5816)", async () => {
+      servedMemos = [aMemo({ id: "a", state: "pending", provenance: "member" })];
+      servedDeliveries = [run("d1", "open", "run-1", "unknown"), run("d2", "open", "run-2")];
+      memoQueueFire.mockResolvedValueOnce(noSlot);
+      await render();
+      await pressFire();
+      const row = must([...dialog().querySelectorAll(".memo-d-row")].find((r) => r.textContent?.includes("run-1")), "row");
+      await click(must([...row.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === t("memo.d_end")), "end"));
+      servedDeliveries = [run("d1", "closed", "run-1"), run("d2", "open", "run-2")];
+      await click(must([...document.querySelectorAll<HTMLElement>(".ui-confirm-actions button")].find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
+      const note = must(dialog().querySelector<HTMLElement>(".memo-d-slots-full"), "notice");
+      expect(note.textContent).toBe(t("memo.d_slots_freed"));
     });
 
     it("says the history could not be read instead of an empty list", async () => {
@@ -1644,7 +1674,7 @@ describe("a notification asks to show a category", () => {
     const { useMemoStore } = await import("./store.ts");
     await act(async () => useMemoStore.getState().revealCategory("c1", true));
     await settle();
-    expect(memoQueueDeliveries).toHaveBeenCalledWith("c1");
+    expect(memoQueueDeliveries).toHaveBeenCalledWith("c1", true, undefined);
     expect(dialog().textContent).toContain(t("memo.autorun_deliveries_title", { name: "inbox-q" }));
     localStorage.removeItem("af-section-memos");
   });

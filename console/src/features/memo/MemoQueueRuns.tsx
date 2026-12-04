@@ -23,7 +23,9 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
   const tr = useT();
   const askConfirm = useConfirm();
   const toast = useToast();
-  const [ending, setEnding] = useState<string | null>(null);
+  // A press while one end is in flight does nothing. A ref, not a disabled button: the confirm
+  // dialog returns focus to the button that opened it, which a disabled one cannot take.
+  const ending = useRef(false);
   const [rows, setRows] = useState<MemoDelivery[] | null>(null);
   const [failed, setFailed] = useState(false);
   const alive = useRef(true);
@@ -57,12 +59,12 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
 
   // Ends an open run after a confirmation (it stops the run's session); the list is re-read after.
   const end = async (d: MemoDelivery) => {
-    if (ending) return;
-    setEnding(d.id);
+    if (ending.current) return;
+    ending.current = true;
     try {
       await confirmEndRun({ categoryId, d, askConfirm, toast, tr });
     } finally {
-      if (alive.current) setEnding(null);
+      ending.current = false;
       void load();
     }
   };
@@ -132,7 +134,6 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
               <button
                 type="button"
                 className="linkish memo-run-end"
-                disabled={ending === d.id}
                 onClick={(e) => {
                   e.stopPropagation();
                   void end(d);
