@@ -836,6 +836,43 @@ describe("deliveries and Run now", () => {
     });
   });
 
+  describe("ending an open run from the run history (#5816)", () => {
+    const base = { outcome: "", messageIds: ["a"], createdAt: "t1", sentAt: "", closedAt: "" };
+    const endBtn = (row: Element) => [...row.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === t("memo.d_end"));
+    const confirmBtns = () => [...document.querySelectorAll<HTMLElement>(".ui-confirm-actions button")];
+
+    it("offers End on an open run with a session only, and ends it on confirm", async () => {
+      servedDeliveries = [
+        { ...base, id: "d1", state: "open", session: "run-1", heldBy: "unknown" },
+        { ...base, id: "d2", state: "sending", session: "" },
+        { ...base, id: "d3", state: "closed", outcome: "clean", session: "run-3" },
+      ];
+      await render();
+      await openDeliveries();
+      const rows = dialog().querySelectorAll(".memo-d-row");
+      expect(endBtn(rows[1])).toBeUndefined();
+      expect(endBtn(rows[2])).toBeUndefined();
+      await click(must(endBtn(rows[0]), "end"));
+      expect(memoQueueDeliveryEnd).not.toHaveBeenCalled();
+      expect(document.querySelector(".ui-confirm")?.textContent).toContain(t("memo.d_end_body", { name: "run-1" }));
+      memoQueueDeliveries.mockClear();
+      await click(must(confirmBtns().find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
+      expect(memoQueueDeliveryEnd).toHaveBeenCalledWith("c1", "d1");
+      expect(memoQueueDeliveries).toHaveBeenCalledWith("c1");
+      expect(openSessionChat).not.toHaveBeenCalled();
+    });
+
+    it("says so when the Control Plane refuses", async () => {
+      servedDeliveries = [{ ...base, id: "d1", state: "open", session: "run-1" }];
+      memoQueueDeliveryEnd.mockResolvedValueOnce({ error: { code: "delivery_not_open", message: "nope" } });
+      await render();
+      await openDeliveries();
+      await click(must(endBtn(must(dialog().querySelector(".memo-d-row"), "row")), "end"));
+      await click(must(confirmBtns().find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
+      expect(document.body.textContent).toContain("nope");
+    });
+  });
+
   describe("run history names its work item (#4877)", () => {
     it("shows the work item keys and the start of the note on the row, with the return button before them", async () => {
       servedMemos = [

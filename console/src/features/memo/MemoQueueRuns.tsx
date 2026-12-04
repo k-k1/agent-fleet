@@ -11,9 +11,9 @@ import { fmtDateTime } from "../../lib/intl.ts";
 import { openSessionChat } from "../sessions/open.ts";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
-import { errText } from "../../core/api/client.ts";
 import type { MemoDelivery } from "../../types/memo.ts";
-import { memoQueueDeliveries, memoQueueDeliveryEnd } from "./api.ts";
+import { memoQueueDeliveries } from "./api.ts";
+import { canEndRun, confirmEndRun } from "./runEnd.ts";
 import { answerWords, deferWords, deliveryStateKey, firstTurnWords, heldNames, heldWords, readDeliveries } from "./queues.ts";
 
 const POLL_MS = 30000;
@@ -55,24 +55,12 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
     if (!document.hidden) void load();
   }, POLL_MS);
 
-  // Ends an open run after a confirmation (it stops the run's session). The server is idempotent,
-  // so a second press or a run the tick already closed answers the same; the list is re-read after.
+  // Ends an open run after a confirmation (it stops the run's session); the list is re-read after.
   const end = async (d: MemoDelivery) => {
     if (ending) return;
-    const ok = await askConfirm({
-      title: tr("memo.d_end_title"),
-      body: tr("memo.d_end_body", { name: d.session }),
-      confirmLabel: tr("memo.d_end_confirm"),
-      danger: true,
-    });
-    if (!ok) return;
     setEnding(d.id);
     try {
-      const res = await memoQueueDeliveryEnd(categoryId, d.id);
-      if (res?.error) toast(errText(res.error) || tr("memo.d_end_failed"), { kind: "warn" });
-      else toast(tr("memo.d_end_done"), { kind: "success" });
-    } catch {
-      toast(tr("memo.d_end_failed"), { kind: "warn" });
+      await confirmEndRun({ categoryId, d, askConfirm, toast, tr });
     } finally {
       if (alive.current) setEnding(null);
       void load();
@@ -140,7 +128,7 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
             <span className="memo-run-time">{fmtDateTime(d.createdAt)}</span>
             <span className="memo-d-tag">{tr(d.auto ? "memo.d_auto_short" : "memo.d_manual_short")}</span>
             {why && <span className="memo-run-held" title={heldText}>{heldText}</span>}
-            {d.state === "open" && openable && (
+            {canEndRun(d) && (
               <button
                 type="button"
                 className="linkish memo-run-end"

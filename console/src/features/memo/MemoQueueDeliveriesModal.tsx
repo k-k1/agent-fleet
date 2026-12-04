@@ -13,6 +13,7 @@ import { useToast } from "../../ui/ToastProvider.tsx";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useSessionsStore } from "../sessions/store.ts";
 import { confirmReturnRun } from "./runReturn.ts";
+import { canEndRun, confirmEndRun } from "./runEnd.ts";
 import { t, useT } from "../../lib/i18n/index.ts";
 import { errText } from "../../core/api/client.ts";
 import { fmtDateTime } from "../../lib/intl.ts";
@@ -74,8 +75,9 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
   const askConfirm = useConfirm();
   const recipesOf = (d: MemoDelivery): Memo[] => runRecipes(messages ?? [], d);
   const sessions = useSessionsStore((s) => s.sessions);
-  // The run whose notes are being returned to the queue.
+  // The run whose notes are being returned to the queue, and the run being ended.
   const [returning, setReturning] = useState("");
+  const [ending, setEnding] = useState("");
   const [rows, setRows] = useState<MemoDelivery[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -189,6 +191,18 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
     }
   };
 
+  // Ends an open run: the way to free a slot a run keeps (say an unknown hold) without aborting it.
+  const endRun = async (d: MemoDelivery) => {
+    if (ending) return;
+    setEnding(d.id);
+    try {
+      await confirmEndRun({ categoryId, d, askConfirm, toast, tr });
+    } finally {
+      if (alive.current) setEnding("");
+      void load();
+    }
+  };
+
   const resume = async () => {
     if (busy) return;
     setBusy(true);
@@ -288,6 +302,11 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
                     </button>
                   ) : (
                     <span className="muted">{tr("memo.d_no_session")}</span>
+                  )}
+                  {canEndRun(d) && (
+                    <Button small variant="ghost" className="memo-d-end" title={tr("memo.d_end_title")} disabled={ending !== ""} onClick={() => void endRun(d)}>
+                      {tr("memo.d_end")}
+                    </Button>
                   )}
                   {d.overdue && (
                     <span
