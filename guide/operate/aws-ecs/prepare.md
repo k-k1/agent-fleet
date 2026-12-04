@@ -9,14 +9,14 @@ source_of_truth: "the parameters and defaults in `deploy/aws/ecs/cfn/*.yaml`, an
 English | [日本語](prepare.ja.md)
 
 Before you start building on ECS, check on one page what to ask other people for, what cannot change later, and what to decide.
-When everything is filled in, go on to the steps in [Build on ECS](install.md).
+When everything is filled in, go on to the steps in [Build on ECS](install.md). The quickest is [one command in AWS CloudShell](install.md#build-from-aws-cloudshell), which asks for these values and builds.
 
 ## How it works
 
 | What you do | What happens |
 |---|---|
 | Choose Fargate (`ecs`) or the EC2 slot pool (`ecs-ec2`) | The stacks you need, and the scope of what to decide, are settled |
-| Decide the domain and ask other people to prepare their parts | The IdP client, the DNS zone and billing access are ready by the day you build |
+| Decide the domain and ask other people to prepare their parts | The IdP client, the DNS zone and Cost Explorer access are ready by the day you build |
 | Decide first what cannot change later | Nothing has to be rebuilt |
 | Fill in the checklist | The parameters for each stack are ready |
 | On the day you build, do what can only be done that day | Cost attribution and the alarm work from the start |
@@ -33,7 +33,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 | IAM permissions for whoever (or whatever CI) deploys | The AWS administrator | [IAM permissions for deploying](iam.md) | Every stack |
 | A Route 53 public hosted zone | The DNS administrator | Create the zone containing the Console's name (D-01) **in this account**, delegated from the parent domain | `30-ingress`'s `HostedZoneId` |
 | A client at the sign-in IdP | The IdP administrator | The redirect URI `https://<Console name>/oauth2/callback`. What else to tell each IdP is in [Set up how people sign in](../signin/overview.md) | `30-ingress`'s sign-in parameters, and the client secret in SSM |
-| Billing access (when you split spend per member) | The administrator of the payer account | [Turn on billing access](install.md#turn-on-billing-access-optional) | The Control Plane reads spend |
+| Cost Explorer access (when you split spend per member) | The administrator of the management (payer) account | [Make Cost Explorer available](install.md#make-cost-explorer-available-optional) | The Control Plane reads spend |
 | Allowing the outbound IP address (when the other side has an allowlist) | The administrator of the corporate firewall or the SaaS | One or two addresses, depending on the route (D-13). Allocate them beforehand and you can ask before the build ([Pin the outbound IP address](egress-ip.md)) | Before the build, or the day you build |
 | Where alarms go | The operations team | The email address that receives them | `30-ingress`'s `CpAlarmEmail` |
 
@@ -91,7 +91,7 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 ## On the day you build
 
 1. Check that `https://<Console name>/readyz` answers 200, and that a `SuperAdminEmails` account can sign in
-2. Record the parameters passed to each stack with `capture-env.sh` (the values exist only in the deployment, and rebuilding and tearing down need them; [Run `capture-env.sh` first](lifecycle.md#run-capture-envsh-first))
+2. Record the parameters passed to each stack with `capture-env.sh` (the CloudShell installer runs it for you; the values exist only in the deployment, and rebuilding and tearing down need them; [Run `capture-env.sh` first](lifecycle.md#run-capture-envsh-first))
 3. Confirm the subscription in the alarm's SNS confirmation mail ([Set up the alarm for an unreachable database](alarms.md))
 4. If you split spend, start one workspace
 5. Look up the outbound address and hand it to whoever keeps the allowlists ([Look up the address](egress-ip.md#look-up-the-address); with the gateway, [Register two addresses](egress-gateway.md#register-two-addresses))
@@ -99,6 +99,8 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 ## A filled-in example
 
 An example filled in with fictional values. Write down what you decided in this shape.
+
+The same decisions go into the parameter files of a first build: copy `deploy/aws/ecs/example/`, fill it in and hand it to `standup.sh` ([Build from a parameter file](install.md#build-from-a-parameter-file)). The table is the worksheet; the files are what the tool reads.
 
 | No. / item | Stack | Parameter | Example value |
 |---|---|---|---|

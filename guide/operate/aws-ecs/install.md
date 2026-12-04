@@ -14,7 +14,7 @@ The stacks and their order are in [Understand the ECS layout](overview.md). What
 
 | What you do | What happens |
 |---|---|
-| Once per account, create the service-linked roles. If you will split spend, also turn on billing access in Billing | ECS clusters can be created. The Control Plane can read spend |
+| Once per account, create the service-linked roles. If you will split spend, also make sure Cost Explorer is available to the account | ECS clusters can be created. The Control Plane can read spend |
 | Deploy `00-network`, `10-data` and `20-platform` | The network, EFS and RDS, ECR, the cluster and the IAM roles are built |
 | Push the images to ECR | ECS can pull them |
 | If you use them, deploy `40-ec2-pool`, `50-tts` and `60-engines` | The slot pool, speech and your own inference engines are built |
@@ -22,7 +22,64 @@ The stacks and their order are in [Understand the ECS layout](overview.md). What
 | Deploy `30-ingress` | The certificate, ALB, DNS and Control Plane service are built, and you can sign in to the Console |
 | If you split spend, start one workspace on the day you build | The Control Plane writes the tags; once AWS discovers the keys (up to 24 hours), the Control Plane activates the cost allocation tags |
 
-Run the commands from `deploy/aws/ecs/` in the repository. `standup.sh` builds in the same order, but it **rebuilds** from an existing deployment's parameters that `capture-env.sh` saved (`params/30-ingress` and the rest). In a new environment without them it exits at once, so build a first deployment with the steps on this page.
+Run the commands from `deploy/aws/ecs/` in the repository. `standup.sh` builds in the same order. By default it **rebuilds** from the parameters `capture-env.sh` saved from an existing deployment (`params/30-ingress` and the rest), and in a new environment without them it exits at once. For a first build you have three ways: [one command in AWS CloudShell](#build-from-aws-cloudshell) that asks for the values, [a filled-in copy of `deploy/aws/ecs/example/`](#build-from-a-parameter-file) handed to `standup.sh`, or the steps below, typed one stack at a time.
+
+## Build from AWS CloudShell
+
+Open CloudShell in the account and region to build in, and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash
+```
+
+It downloads the latest release (pin one with `AF_VERSION=<v>`), checks it against the release's `SHA256SUMS`, and fetches `crane`. It then asks for a stack name prefix, the Console's DNS name, its Route 53 zone (it offers the public zone that matches), the administrator, who may sign in, the IdP client, `Persistence` and whether to use the EC2 slot pool. From the answers it writes a [parameter directory](#build-from-a-parameter-file) under `~/agent-fleet-ecs/` and hands it to `standup.sh`, which shows its plan; the build starts after you confirm. It takes about 30 minutes.
+
+| It does | Detail |
+|---|---|
+| Puts the secrets in SSM | It generates `cookie-secret` and `master-key` and stores the IdP client secret, each only when SSM does not have it. It never overwrites the keys. It shows the generated master key once, on the terminal: keep it in your password vault. An unattended run prints the command that reads it instead. An IdP client secret already in SSM is kept. When you give one that differs, the run stops; `AF_INSTALL_REPLACE_SECRET=1` replaces it (an interactive run asks instead) |
+| Uses the console session's credentials | It writes a profile named `agent-fleet-cloudshell` that holds only the region, in a config file of its own under `~/agent-fleet-ecs/aws/`: a profile of yours in `~/.aws` is not read. Outside CloudShell, set `AF_PROFILE=<profile>` |
+| Continues | CloudShell ends idle sessions, but the stacks keep deploying. Run the same command again: it waits for a stack still in progress and continues from the directory it wrote |
+| Upgrades | With the ingress stack already built, a run with a newer `AF_VERSION` copies the images into ECR and runs `update.sh` after you confirm. An upgrade that stopped part way is finished by running the same command again. Otherwise the same version only prints the Console's address again |
+| Records the deployment | It runs `capture-env.sh` after the build, as in [step 4](#build-from-a-parameter-file) |
+
+- Register the redirect URI `https://<fqdn>/oauth2/callback` with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp)). The script prints it at the end
+- A region holds one deployment: the ECR repositories have fixed names. Build a second deployment of the same account in another region, under another stack name prefix (`af-ecs` by default; the stacks become `<prefix>-network` … `<prefix>-ingress`), because IAM role names carry the stack name and no region. `standup.sh` stops before building anything when the repositories or a role of the same name belong to another deployment
+- To build without questions, give every answer as an `AF_INSTALL_*` variable, or in a file named by `AF_INSTALL_ANSWERS`, and add `AF_INSTALL_YES=1`. [The script's header](https://github.com/k-k1/agent-fleet/blob/main/deploy/release/dist-repo/install-ecs.sh) lists them
+- To set a parameter the questions do not cover, fill in a copy of `deploy/aws/ecs/example/` and pass it with `AF_INSTALL_PARAMS_DIR=<dir>`
+
+## Build from a parameter file
+
+`deploy/aws/ecs/example/` holds the parameters of a first build, one file per stack, in the format `capture-env.sh` writes. Copy it, fill it in and hand it to `standup.sh`, and the stacks are built in the order of this page with the images copied into ECR in between. The values in the repository are fictional. A value only you know is written `<fill-in: …>`, and `standup.sh` refuses to build while one is left.
+
+| File | Holds |
+|---|---|
+| `env` | The network, data and platform stack names. All defaults. The ingress stack is named with `--stack` |
+| `params/00-network`, `10-data`, `20-platform` | The parameters people change. The rest take the template's default |
+| `params/30-ingress` | The Console's name and zone, who may sign in, the IdP. The `<fill-in: …>` lines are here |
+| `optional/40-ec2-pool`, `50-tts`, `60-engines` | Copy one into `params/` to build that layer. Its presence is the request. For the pool also set `WsRuntime=ecs-ec2` in `params/30-ingress` |
+
+1. Do [the service-linked roles](#before-you-start-once-per-account) and [put the secrets in SSM](#1-put-the-control-planes-secrets-in-ssm) (the preflight checks that they exist), and have `crane` installed. Register the redirect URI with your IdP ([step 2](#2-register-the-redirect-uri-with-your-idp))
+2. From the repository root, copy the directory out of the repository and fill it in. Keep your copy outside the repository, as it holds your zone and addresses
+
+   ```bash
+   cp -r deploy/aws/ecs/example ~/af-first-build
+   $EDITOR ~/af-first-build/params/30-ingress
+   ```
+
+3. Read the plan, then build (also from the repository root)
+
+   ```bash
+   deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v>
+   deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v> --yes
+   ```
+
+4. [Check that it works](#4-check-that-it-works), then record what was built so that teardown and rebuild have it: `deploy/aws/ecs/capture-env.sh --profile <p> --region <r>` (add the same `--stack <name>` if you named the ingress stack)
+
+- `--image-tag` is required: a first build has no recorded tag. It is the same release version the images are published under
+- The tool reads the directory and writes nothing into it. A later `standup.sh` without `--params-dir` reads what `capture-env.sh` saved
+- To rename the network, data or platform stack, change its name in `env` only: `standup.sh` passes the names on to the stacks that import from them. Name the ingress stack with `--stack`. A second deployment in the same account goes in another region (the ECR repositories have fixed names) and needs stack names of its own (IAM role names carry the stack name and no region); `standup.sh` stops when another deployment holds either
+- `Persistence` is a parameter of `params/10-data`; decide it there before the first build
+- A parameter you leave out takes the template's default. Every parameter is in [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) and the pages for each option
 
 ## Before you start (once per account)
 
@@ -43,10 +100,17 @@ aws iam create-service-linked-role --aws-service-name spot.amazonaws.com || true
 
 For a deployment that declares a `spot` offer, run the third line too.
 
-### Turn on billing access (optional)
+### Make Cost Explorer available (optional)
 
-If you will split spend per member, turn on "IAM user and role access to Billing information" in the Billing console of the payer account. The templates cannot set it.
-While it is off, every `ce:GetCostAndUsage` call by `CpTaskRole` fails even though the policy is attached.
+If you will split spend per member, the Control Plane reads it through the Cost Explorer API (`ce:GetCostAndUsage`) as `CpTaskRole`. The templates grant that permission. Whether the call succeeds also depends on these, which the templates cannot set:
+
+| What | Who sets it | Notes |
+|---|---|---|
+| Cost Explorer is enabled | The management (payer) account, once: in the Billing and Cost Management console, open Cost Explorer and choose **Launch Cost Explorer**. AWS documents this step for the management account's root user | The API cannot enable it. Enabling it in the management account enables it for the member accounts too |
+| Member accounts may use Cost Explorer | The management account, in the Cost Management preferences ("Linked account access") | Only when the deployment runs in a member account. It applies to all member accounts or none, and not to a member account in an AWS Billing Conductor billing group. A member account sees only its own spend |
+| No service control policy or permissions boundary keeps `ce:` actions out | The organization's administrator, or whoever set a boundary on the role | A deny, or an allow-list that leaves `ce:` out, wins over `CpTaskRole`'s policy. Service control policies apply only in member accounts |
+
+"IAM user and role access to Billing information" in the Billing console is not one of these. It decides whether IAM users and roles (SSO roles included) can open the Billing and Cost Management console pages; it does not apply to the Cost Explorer API. Turn it on only if people need those pages.
 
 Activating the cost allocation tags comes after the build ([Split spend per member](#split-spend-per-member-optional)).
 
@@ -218,11 +282,11 @@ ACM's DNS validation and the Route 53 alias are automated. Certificate issuance 
 
 ## Split spend per member (optional)
 
-Optional, but it cannot be backfilled: if you want it, start on the day you build.
+Optional. If you want it, start on the day you build: spend can be split only for days when the resources already carried the tags.
 
 **Deploying the stacks does none of this.** The templates carry only the IAM permission (`ce:GetCostAndUsage` on `CpTaskRole`). The tags are written by the running Control Plane, and there is no CloudFormation resource that activates a cost allocation tag. The order is:
 
-1. Before the build, turn on billing access ([Turn on billing access](#turn-on-billing-access-optional))
+1. Before the build, make sure Cost Explorer is available ([Make Cost Explorer available](#make-cost-explorer-available-optional))
 2. Deploy the stacks and start the Control Plane (the steps above on this page)
 3. **Start one workspace.** The Control Plane writes the tags onto resources. Start it on the day you build, even if nobody uses it yet
 4. Wait for AWS to discover the tag keys (up to 24 hours)
@@ -230,7 +294,7 @@ Optional, but it cannot be backfilled: if you want it, start on the day you buil
 
 | Point | Details |
 |---|---|
-| Not retroactive | Spend from before activation can never be attributed to anyone. Neither can the spend during the wait |
+| Only tagged days | Spend from days before the Control Plane wrote the tags can never be attributed to anyone. Activation counts from the moment it is made; the days between the first tag and activation, the wait included, come back only with a backfill (below) |
 | Once per key per account | Activation is keyed on the tag key alone, with no value dimension. New tenants and members need nothing |
 | Payer account only | Under AWS Organizations only the management (payer) account can activate |
 | An unseen key cannot be activated | A key AWS has never seen on a real resource is refused with `ValidationException: Tag keys not found` |
@@ -248,6 +312,15 @@ aws ce update-cost-allocation-tags-status --region us-east-1 \
 ```
 
 `list-cost-allocation-tags` shows what AWS has found. A key listed as `Inactive` can be made `Active` at once; a key missing from the list is one nothing has written yet. The wait applies only the first time a key appears.
+
+To attribute the days between the first tag and activation, the management account can backfill. **A backfill applies the current status of every cost allocation tag in the account, not only the Control Plane's keys**: a key someone has since switched off loses its past months as well, from the backfill month on. Check `list-cost-allocation-tags` first. Replace `YYYY-MM` with the earliest month that holds the spend, at most twelve months back (the date is always the first of the month). AWS accepts one request every 24 hours, and none while one is in progress:
+
+```bash
+aws ce start-cost-allocation-tag-backfill --region us-east-1 --backfill-from "YYYY-MM-01T00:00:00Z"
+aws ce list-cost-allocation-tag-backfill-history --region us-east-1
+```
+
+Cost Explorer shows the result at its first daily refresh after the backfill reaches `SUCCEEDED` in the history. The Console shows a backfilled day only if the Control Plane re-reads that day after that refresh: each run re-reads the last 7 days by default, today included (`AF_CLOUD_COST_WINDOW_DAYS`, [Limits](../../ref/limits.md)). A day that has left that window by then keeps what the Control Plane recorded, so backfill as soon as the keys are active.
 
 ## Related
 

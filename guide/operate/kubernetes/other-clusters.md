@@ -9,6 +9,7 @@ English | [日本語](other-clusters.ja.md)
 
 Stand Agent Fleet up on a cluster other than GKE from the generic overlay, `deploy/kubernetes/overlays/generic`.
 That overlay is the base with nothing provider-specific. Everything Terraform does on GKE is yours to provide.
+What to decide beforehand is in [Prepare a Kubernetes deployment](prepare.md#on-another-cluster).
 
 ## How it works
 

@@ -43,12 +43,16 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage() {
   cat >&2 <<'EOF'
 usage: standup.sh --profile <p> --region <r> [--yes] [--image-tag <tag>] [--cp-arch <a>]
-                  [--from <prefix>] [--dry-run]
+                  [--from <prefix>] [--params-dir <dir>] [--dry-run]
   --profile    aws cli profile (this is how a deployment is addressed)
   --region     region to build it in
   --stack      ingress stack name (default af-ecs-ingress)
   --yes        actually deploy (without it: preflight + plan only)
-  --image-tag  image tag to run (default: the captured AF_IMAGE_TAG)
+  --image-tag  image tag to run (default: the captured AF_IMAGE_TAG; a first build has none,
+               so it is required there)
+  --params-dir read env and params/<stack> from this directory instead of the captured state:
+               a first build, from a filled-in copy of deploy/aws/ecs/example/. Nothing is
+               written there. Run capture-env.sh once the deployment is up
   --cp-arch    x86_64 | arm64 — which architecture the Control Plane's own task runs on
                (default: the captured CpArch). ⚠️ arm64 needs a CP image that is a
                two-architecture index at this tag; the check below refuses the pair
@@ -69,6 +73,7 @@ EOF
 }
 
 PROFILE=""; REGION=""; STACK="af-ecs-ingress"; AF_YES=0; AF_DRY=0; TAG=""; CP_ARCH_ARG=""
+PARAMS_DIR=""
 FROM="ghcr.io/k-k1/agent-fleet"
 TTS_ENGINE_FROM="docker.io/voicevox/voicevox_engine"
 LLM_ENGINE_FROM="ghcr.io/ggml-org/llama.cpp"
@@ -81,6 +86,7 @@ while [ $# -gt 0 ]; do
     --stack)     STACK="${2:?--stack needs a value}"; shift ;;
     --yes)       AF_YES=1 ;;
     --image-tag) TAG="${2:?--image-tag needs a value}"; shift ;;
+    --params-dir) PARAMS_DIR="${2:?--params-dir needs a directory}"; shift ;;
     --cp-arch)   CP_ARCH_ARG="${2:?--cp-arch needs x86_64|arm64}"; shift ;;
     --from)      FROM="${2:?--from needs a value}"; shift ;;
     --tts-from)  TTS_ENGINE_FROM="${2:?--tts-from needs a value}"; shift ;;
@@ -102,14 +108,65 @@ if [ -n "$COMFY_DIGEST" ] && ! [[ "$COMFY_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; t
   echo "--comfy-digest wants sha256:<64 lowercase hex characters> (got '$COMFY_DIGEST')" >&2
   exit 2
 fi
+if [ -n "$PARAMS_DIR" ]; then
+  [ -d "$PARAMS_DIR" ] || { echo "ERROR: --params-dir $PARAMS_DIR is not a directory" >&2; exit 2; }
+  PARAMS_DIR="$(CDPATH='' cd -- "$PARAMS_DIR" && pwd)"
+  # A first build has no recorded tag, and an AF_IMAGE_TAG left in the shell must not stand in
+  # for the one the operator means.
+  [ -n "$TAG" ] || { echo "ERROR: a build from --params-dir needs --image-tag <release version>" >&2; exit 2; }
+  # A fill-in file (deploy/aws/ecs/example/) carries <fill-in: ...> where only the operator
+  # knows the value. Deploying one fails in CloudFormation after 00-20 are already built, and
+  # env is sourced as shell by af_env_init, so this reads the files first. Comment lines are
+  # not read by anything, so they are not counted.
+  unfilled=0
+  for f in "$PARAMS_DIR/env" "$PARAMS_DIR"/params/*; do
+    [ -f "$f" ] || continue
+    while IFS= read -r line; do
+      echo "    ✗ $(basename "$f"): $line  (replace the <fill-in: ...> part with your value)" >&2
+      unfilled=1
+    done < <(grep -v '^[[:space:]]*#' "$f" | grep -F '<fill-in' || true)
+    # A key given twice: CloudFormation takes the last, and the preflight reads the first
+    # (WsRuntime=ecs then WsRuntime=ecs-ec2 would pass the pool check as ecs and deploy ecs-ec2).
+    [ "$f" != "$PARAMS_DIR/env" ] || continue
+    while IFS= read -r line; do
+      echo "    ✗ $(basename "$f"): $line is given more than once (keep one)" >&2
+      unfilled=1
+    done < <(grep -v '^[[:space:]]*#' "$f" | grep '^[A-Za-z0-9_][A-Za-z0-9_]*=' | sed 's/=.*//' | sort | uniq -d || true)
+  done
+  if [ "$unfilled" = 1 ]; then
+    echo "ERROR: $PARAMS_DIR still has values to fill in (above)." >&2
+    exit 1
+  fi
+fi
 export AF_YES AF_DRY
-af_env_init "$PROFILE" "$REGION" "$STACK"
+af_env_init "$PROFILE" "$REGION" "$STACK" "$PARAMS_DIR"
+# A first build is for a deployment that does not exist. With the ingress stack already there,
+# af_env_init takes the live stack names and never reads env, so a hand-written set would be
+# applied to a running deployment (a Persistence=delete over a retained one, for instance).
+if [ -n "$PARAMS_DIR" ] && [ "$AF_LIVE" = 1 ]; then
+  echo "ERROR: the ingress stack $STACK already exists in $AF_PROFILE/$AF_REGION; --params-dir builds a deployment that is not there yet." >&2
+  echo "       To rebuild or move an existing one, run capture-env.sh and standup.sh without --params-dir." >&2
+  exit 1
+fi
+# env is sourced after the argument is read, so a stack name in it can replace --stack, and
+# the deploy would then update another ingress than the one checked above.
+if [ -n "$PARAMS_DIR" ] && [ "$AF_STACK_INGRESS" != "$STACK" ]; then
+  echo "ERROR: $PARAMS_DIR/env names the ingress stack $AF_STACK_INGRESS but --stack is $STACK; leave AF_STACK_INGRESS out of env and name it with --stack" >&2
+  exit 1
+fi
 if [ ! -r "$AF_ENV_DIR/params/30-ingress" ]; then
+  if [ -n "$PARAMS_DIR" ]; then
+    echo "ERROR: no $AF_ENV_DIR/params/30-ingress — --params-dir wants a directory laid out like deploy/aws/ecs/example/" >&2
+    exit 1
+  fi
   echo "ERROR: nothing captured in $AF_ENV_DIR — building needs to know what to pass:" >&2
   echo "         deploy/aws/ecs/capture-env.sh --profile $PROFILE --region $REGION   # while the deployment is still alive" >&2
   echo "       the templates are in the repo, but the parameters passed to them exist only inside the deployment." >&2
+  echo "       a first build, with nothing captured yet: copy deploy/aws/ecs/example/, fill it in, and pass it with --params-dir" >&2
   exit 1
 fi
+# A first build has no env file, so the Console's name comes from the parameters.
+: "${AF_FQDN:=$(af_read_one_param 30-ingress Fqdn)}"
 : "${TAG:=${AF_IMAGE_TAG:-}}"
 [ -n "$TAG" ] || { echo "ERROR: no image tag (env has no AF_IMAGE_TAG; pass --image-tag)" >&2; exit 2; }
 # CFN_DIR is overridable so the test (deploy/local/ecs-lifecycle-stub-test.sh) can swap in
@@ -131,6 +188,13 @@ fi
 # stack happens because a template exists in the repo.
 if [ -z "${AF_STACK_ENGINES:-}" ] && [ -r "$(af_params_file 60-engines)" ]; then
   AF_STACK_ENGINES=af-ecs-engines
+fi
+
+# The slot pool is the same for a first build (--params-dir): its file is the request. A capture
+# is not read that way: capture-env.sh leaves an old params/40-ec2-pool behind when a pool was
+# removed and the deployment re-captured, and env's empty AF_STACK_POOL is what says "no pool".
+if [ -n "$PARAMS_DIR" ] && [ -z "${AF_STACK_POOL:-}" ] && [ -r "$(af_params_file 40-ec2-pool)" ]; then
+  AF_STACK_POOL=af-ecs-ec2-pool
 fi
 
 echo "==> standup plan: ${AF_FQDN:-<from the captured parameters>} (profile=$AF_PROFILE region=$AF_REGION)"
@@ -177,12 +241,95 @@ if ! "${AWS[@]}" iam get-role --role-name AWSServiceRoleForEC2Fleet >/dev/null 2
   af_run "${AWS[@]}" iam create-service-linked-role --aws-service-name ec2fleet.amazonaws.com >/dev/null 2>&1 || true
 fi
 
+# IAM names are account-wide while stacks are regional: 20-platform names its roles
+# af-<stack>-cp-task and so on with no region in them. A second deployment in another region
+# under the same stack names gets as far as 20-platform and rolls back on "already exists",
+# with 00 and 10 already built. A role that exists is this deployment's only when the stack of
+# that name in this region lists it among its resources: the name alone also fits a stack of the
+# same name built from another template, or one in another region. A read that fails is a stop,
+# never "no role".
+inlist() { local w; for w in $2; do [ "$w" = "$1" ] && return 0; done; return 1; } # inlist <word> <words>
+iam_taken() { # iam_taken <role|instance-profile> <name>: 0 taken, 1 free, 2 unreadable
+  local out
+  if out="$("${AWS[@]}" iam "get-$1" "--$1-name" "$2" --query 'Arn' --output text 2>&1)"; then return 0; fi
+  case "$out" in *NoSuchEntity*) return 1 ;; esac
+  say_missing "cannot read IAM $1 $2: $out"
+  return 2
+}
+for pair in "$AF_STACK_PLATFORM:role/cp-task role/exec role/ws-exec role/ws-task" "${AF_STACK_POOL:+$AF_STACK_POOL:role/slot}" \
+            "${AF_STACK_ENGINES:+$AF_STACK_ENGINES:role/engine role/engine-task role/ingest-task instance-profile/engine}"; do
+  [ -n "$pair" ] || continue
+  st="${pair%%:*}"
+  if ! st_status="$(af_stack_status "$st")"; then
+    say_missing "cannot tell whether stack $st exists in $AF_REGION (above)"; continue
+  fi
+  owned=""
+  if [ -n "$st_status" ] && [ "$st_status" != REVIEW_IN_PROGRESS ]; then
+    if ! owned="$("${AWS[@]}" cloudformation list-stack-resources --stack-name "$st" \
+          --query "StackResourceSummaries[?(ResourceType=='AWS::IAM::Role' || ResourceType=='AWS::IAM::InstanceProfile') && PhysicalResourceId].join('=',[ResourceType,PhysicalResourceId])" \
+          --output text 2>&1)"; then
+      say_missing "cannot list the resources of stack $st: $owned"; continue
+    fi
+  fi
+  for item in ${pair#*:}; do
+    name="af-$st-${item#*/}"
+    rc=0; iam_taken "${item%%/*}" "$name" || rc=$?
+    [ "$rc" != 2 ] || break
+    [ "$rc" = 0 ] || continue
+    # Type and name together: 60-engines gives a role and an instance profile the same name.
+    case "${item%%/*}" in role) type=AWS::IAM::Role ;; *) type=AWS::IAM::InstanceProfile ;; esac
+    ! inlist "$type=$name" "$owned" || continue
+    say_missing "IAM ${item%%/*} $name already exists, but stack $st in $AF_REGION does not own it: another deployment of this account uses the name. IAM names are account-wide; give this one other stack names (env: AF_STACK_NETWORK, AF_STACK_DATA, AF_STACK_PLATFORM, AF_STACK_POOL, and --stack)"
+    break
+  done
+done
+# ECR repository names are fixed (20-platform's RepositoryName lines) and regional: one
+# deployment per region. Another one's repositories make 20-platform roll back on "already
+# exists" after 00 and 10. Any one of them left over counts, not only af-control-plane.
+if [ "$AF_LIVE" != 1 ]; then
+  if ! st_status="$(af_stack_status "$AF_STACK_PLATFORM")"; then
+    say_missing "cannot tell whether stack $AF_STACK_PLATFORM exists in $AF_REGION (above)"
+  elif [ -z "$st_status" ] || [ "$st_status" = REVIEW_IN_PROGRESS ]; then
+    fixed="$(sed -n 's/^ *RepositoryName: *//p' "$HERE/cfn/20-platform.yaml")"
+    if ! repos="$("${AWS[@]}" ecr describe-repositories --query 'repositories[].repositoryName' --output text 2>&1)"; then
+      say_missing "cannot read ECR in $AF_REGION: $repos"
+    else
+      for r in $repos; do
+        inlist "$r" "$fixed" || continue
+        say_missing "ECR repository $r already exists in $AF_REGION, but stack $AF_STACK_PLATFORM is not built: another deployment uses this region. The repositories have fixed names, so build this one in another region"
+        break
+      done
+    fi
+  else
+    # A built platform serves one ingress stack; a second one would run a second Control Plane
+    # on the same database. Its exports say which ingress imports it.
+    if ! imp="$("${AWS[@]}" cloudformation list-imports --export-name "$AF_STACK_PLATFORM-ExecRoleArn" --query Imports --output text 2>&1)"; then
+      case "$imp" in
+        *"(ValidationError) when calling the ListImports operation"*"is not imported by any stack"*) imp="" ;;
+        *) say_missing "cannot read the imports of $AF_STACK_PLATFORM-ExecRoleArn: $imp"; imp="" ;;
+      esac
+    fi
+    for i in $imp; do
+      [ "$i" = "$AF_STACK_INGRESS" ] && continue
+      say_missing "stack $AF_STACK_PLATFORM already serves the ingress stack $i in $AF_REGION: one platform serves one deployment"
+      break
+    done
+  fi
+fi
+
 af_read_params 30-ingress
 p30() { local p; for p in ${AF_PARAMS[@]+"${AF_PARAMS[@]}"}; do case "$p" in "$1"=*) echo "${p#*=}"; return ;; esac; done; }
 SSM_PREFIX="$(p30 SsmPrefix)"; : "${SSM_PREFIX:=/af-cp}"
 HOSTED_ZONE="$(p30 HostedZoneId)"
 CP_ARCH="${CP_ARCH_ARG:-$(p30 CpArch)}"; : "${CP_ARCH:=x86_64}"
 case "$CP_ARCH" in x86_64|arm64) ;; *) echo "--cp-arch takes x86_64|arm64 (got '$CP_ARCH')" >&2; exit 2 ;; esac
+
+# WsRuntime=ecs-ec2 runs workspaces on the slot pool, and 30-ingress refuses to start the Control
+# Plane without a launch template. A first build gets it from the pool stack it builds, so the
+# pool file has to be there (or an explicit Ec2SlotLaunchTemplate for a pool built elsewhere).
+if [ -n "$PARAMS_DIR" ] && [ "$(p30 WsRuntime)" = ecs-ec2 ] && [ -z "$AF_STACK_POOL" ] && [ -z "$(p30 Ec2SlotLaunchTemplate)" ]; then
+  say_missing "WsRuntime=ecs-ec2 but there is no params/40-ec2-pool (copy optional/40-ec2-pool into params/) and no Ec2SlotLaunchTemplate"
+fi
 
 have_ssm() { "${AWS[@]}" ssm get-parameter --name "$1" --query 'Parameter.Name' --output text >/dev/null 2>&1; }
 # have_ssm never reads a value. The two keys are the exception, and only for their length:
@@ -394,9 +541,24 @@ if ! af_confirm "stand this deployment up (${AF_FQDN:-?}, image $TAG)"; then
 fi
 
 # --- 1-3) the static foundation ----------------------------------------------
+# wire_stack_names <template> — a first build (--params-dir) is hand-written, so the stacks it
+# imports from are named by env and not by a *StackName parameter that has to be repeated in
+# every file: a rename in env alone would otherwise build 10-data against the template's
+# default network. A capture carries the names it was deployed with and is left alone.
+wire_stack_names() {
+  [ -n "$PARAMS_DIR" ] || return 0
+  local pair key
+  for pair in "NetworkStackName:$AF_STACK_NETWORK" "PlatformStackName:$AF_STACK_PLATFORM" "DataStackName:$AF_STACK_DATA"; do
+    key="${pair%%:*}"
+    grep -q "^  $key:" "$CFN_DIR/$1" || continue
+    af_param_override "$key" "${pair#*:}"
+  done
+}
+
 deploy_stack() {  # deploy_stack <stack> <template> <slug> [capability...]
   local stack="$1" tpl="$2" slug="$3"; shift 3
   af_read_params "$slug"
+  wire_stack_names "$tpl"
   # A capture taken while pause.sh had the NAT gateway deleted records NatEnabled=false. A
   # stand-up builds the deployment for use, so the gateway is always on (the template of a
   # release that predates the parameter does not declare it, hence the grep).
@@ -477,6 +639,18 @@ if [ "$AF_DRY" != 1 ]; then
 fi
 deploy_stack "$AF_STACK_PLATFORM" 20-platform.yaml 20-platform CAPABILITY_NAMED_IAM
 
+# tpl_default <slug> <Parameter> — the Default a template declares for a parameter (empty when
+# it has none). An image tag a params file leaves out is the template's, and the template is
+# what the deployed task definitions will ask ECR for: a copy of a tag written here by hand goes
+# stale the day the template moves (engine-tools did: 2026-09-11 here, 2026-09-18 there).
+tpl_default() {
+  awk -v n="$2" '
+    $0 == "  " n ":" { f = 1; next }
+    f && /^  [A-Za-z0-9]+:/ { exit }
+    f && /^    Default:/ { sub(/^    Default: */, ""); sub(/[[:space:]]+#.*$/, ""); gsub(/["\047]/, ""); print; exit }
+  ' "$CFN_DIR/$1.yaml" 2>/dev/null
+}
+
 # --- 4) images (ECR starts out empty) ----------------------------------------
 ACCOUNT="$("${AWS[@]}" sts get-caller-identity --query Account --output text)"
 ECR_HOST="$ACCOUNT.dkr.ecr.$AF_REGION.amazonaws.com"
@@ -502,7 +676,7 @@ done
 # 20-platform resource for exactly that reason.
 if [ -n "$AF_STACK_TTS" ]; then
   tts_tag="$(af_read_one_param 50-tts EngineImageTag)"
-  : "${tts_tag:=cpu-ubuntu24.04-0.25.2}"
+  : "${tts_tag:=$(tpl_default 50-tts EngineImageTag)}"; : "${tts_tag:=cpu-ubuntu24.04-0.25.2}"
   if "${AWS[@]}" ecr describe-images --repository-name af-voicevox \
       --image-ids "imageTag=$tts_tag" >/dev/null 2>&1; then
     echo "    · af-voicevox:$tts_tag is already in ECR"
@@ -526,7 +700,7 @@ if [ -n "${AF_STACK_ENGINES:-}" ]; then
   # that speaks a different one exits 78 and says so, rather than running the previous release's
   # script under a service that reports a steady state.
   tools_tag="$(af_read_one_param 60-engines EngineToolsImageTag)"
-  : "${tools_tag:=2026-09-11}"
+  : "${tools_tag:=$(tpl_default 60-engines EngineToolsImageTag)}"; : "${tools_tag:=2026-09-11}"
   if "${AWS[@]}" ecr describe-images --repository-name af-engine-tools \
       --image-ids "imageTag=$tools_tag" >/dev/null 2>&1; then
     echo "    · af-engine-tools:$tools_tag is already in ECR"
@@ -535,7 +709,7 @@ if [ -n "${AF_STACK_ENGINES:-}" ]; then
     af_run crane copy "$FROM/engine-tools:$tools_tag" "$ECR_HOST/af-engine-tools:$tools_tag"
   fi
   llm_tag="$(af_read_one_param 60-engines LlmImageTag)"
-  : "${llm_tag:=server-cuda}"
+  : "${llm_tag:=$(tpl_default 60-engines LlmImageTag)}"; : "${llm_tag:=server-cuda}"
   if "${AWS[@]}" ecr describe-images --repository-name af-llamacpp \
       --image-ids "imageTag=$llm_tag" >/dev/null 2>&1; then
     echo "    · af-llamacpp:$llm_tag is already in ECR"
@@ -578,7 +752,7 @@ if [ -n "${AF_STACK_ENGINES:-}" ]; then
     # follows the Dockerfile's COMFYUI_REF: a capture written before this parameter existed
     # gets the tag the template would have given it, and never a tag nobody baked.
     comfy_tag="$(af_read_one_param 60-engines ImageComfyImageTag)"
-    : "${comfy_tag:=v0.37.0}"
+    : "${comfy_tag:=$(tpl_default 60-engines ImageComfyImageTag)}"; : "${comfy_tag:=v0.37.0}"
     if "${AWS[@]}" ecr describe-images --repository-name af-comfyui \
         --image-ids "imageTag=$comfy_tag" >/dev/null 2>&1; then
       echo "    · af-comfyui:$comfy_tag is already in ECR"
@@ -816,6 +990,7 @@ fi
 
 # --- 6) ingress (parameters holding physical IDs get the new outputs) --------
 af_read_params 30-ingress
+wire_stack_names 30-ingress.yaml
 af_param_override ImageTag "$TAG"
 # EFS backup state for the Console's warning: the same verdict update.sh reaches (vault AND a
 # plan selecting the file system), read from the data stack this run just deployed. A failed

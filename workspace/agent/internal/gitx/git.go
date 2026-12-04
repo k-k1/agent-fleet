@@ -1632,6 +1632,26 @@ func GitOriginURL(dir string) (string, bool) {
 	return out, true
 }
 
+// GitOriginURLs is GitOriginURL for several working copies at once, for a caller that asks
+// about a whole list (the session list's origin lookup). Each git runs on a snapshot of the
+// global config taken once for the batch, so the real ~/.gitconfig (on EFS: NFS opens, three
+// per git) is read once instead of once per working copy. The snapshot keeps url.*.insteadOf,
+// so the answers equal GitOriginURL's. Directories without an origin are absent from the result.
+func GitOriginURLs(dirs []string) map[string]string {
+	out := make(map[string]string, len(dirs))
+	if len(dirs) == 0 {
+		return out
+	}
+	g := globalConfigPaths()
+	defer g.done()
+	for _, dir := range dirs {
+		if origin, err := runEnv(dir, g.statusEnv, "remote", "get-url", "origin"); err == nil {
+			out[dir] = origin
+		}
+	}
+	return out
+}
+
 // normalizeRemote canonicalizes a clone URL for equality comparison: SSH→HTTPS,
 // drop a trailing ".git"/slash, lowercase (hosts and GitHub/Bitbucket owner/repo
 // are case-insensitive). Good enough to tell "same repo" from "different repo".

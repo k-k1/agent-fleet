@@ -68,6 +68,7 @@ func buildMux(cfg config) *http.ServeMux {
 	registerTerminalPreviewRoutes(mux, cfg)
 	registerDevIdPRoutes(mux, cfg)
 	registerDevIdPAdminRoutes(mux, cfg)
+	registerReleaseNoticeRoutes(mux, cfg)
 	registerLegacyRedirect(mux)
 	registerStatic(mux, cfg)
 	return mux
@@ -760,6 +761,8 @@ func registerScheduleRoutes(mux *http.ServeMux, cfg config) {
 	mux.HandleFunc("POST /internal/schedules/{id}/resume", s.withScheduleToken(s.resume))
 	mux.HandleFunc("POST /internal/schedules/{id}/run-now", s.withScheduleToken(s.runNow))
 	mux.HandleFunc("GET /internal/schedules/{id}/runs", s.withScheduleToken(s.runs))
+	// Whether a booking has run and how it ended, read by the Agent's usage-limit resume (#5693).
+	mux.HandleFunc("GET /internal/schedules/{id}/outcome", s.withScheduleToken(s.outcome))
 	// The Agent's report that a fired run's prompt was dropped before it ran (#1257).
 	mux.HandleFunc("POST /internal/schedules/{id}/runs/not-executed", s.withScheduleToken(s.runNotExecuted))
 	// The Agent's report that a run answered with the silent sentinel (#1560).

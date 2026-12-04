@@ -147,6 +147,7 @@ Agent Fleet を自分の基盤で動かす人の「やりたいこと」を、1 
 | ページ | できること |
 |---|---|
 | [Kubernetes 構成の全体像](kubernetes/overview.ja.md) | 何がどこに作られるか、クラスターが満たすべき前提条件、GKE のディスクの割り当てを知る |
+| [Kubernetes への配備を準備する](kubernetes/prepare.ja.md) | 構築の前に、ほかの人に頼むもの・あとから変えられないこと・決めることを確かめる |
 | [GKE に構築する](kubernetes/gke.ja.md) | Terraform とマニフェストで、プロジェクトの準備からロードバランサーの確認まで進める |
 | [ほかのクラスターに構築する](kubernetes/other-clusters.ja.md) | GKE 以外のクラスターに、汎用のオーバーレイから構築する |
 | [CP をアップグレードする](kubernetes/upgrade.ja.md) | バックアップを取って新しいバージョンに上げ、必要なら戻す |

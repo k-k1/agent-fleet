@@ -9,6 +9,7 @@ source_of_truth: "各変数の意味は deploy/compose/.env.example（食い違�
 
 Docker Compose で最初の配備を構築し、最初の管理者がサインインしてメンバーを迎えられるところまで進めます。
 打つコマンドは [Docker Compose で構築する](compose/install.ja.md) に、前もって準備することは [Docker Compose での配備を準備する](compose/prepare.ja.md) にあります。このページには、各手順で何を決め、何に気をつけるかを書きます。
+ここでの変数名は Docker Compose の `.env` のものです。ECS や Kubernetes では、同じことを別の名前で決めます。[ECS への配備を準備する](aws-ecs/prepare.ja.md)、[Kubernetes への配備を準備する](kubernetes/prepare.ja.md)、どの形態にも共通の一覧の [配備で決めること](../ref/deploy-decisions.ja.md) を見てください。
 
 ## 全体像
 
@@ -48,7 +49,7 @@ Docker Compose で最初の配備を構築し、最初の管理者がサイン�
 | `SUPER_ADMIN_EMAILS` | 最初の配備管理者のアドレス |
 | `DATA_DIR` | データを置くディレクトリ。絶対パスはあとから変えにくいので、ここで決めます |
 | `AF_MASTER_KEY`・`AF_COOKIE_SECRET` | 手順 2 |
-| `DOCKER_GID` | ホストの docker グループの GID。求め方は [Docker Compose で構築する](compose/install.ja.md#1-設定を書いてソースから起動する) にあります |
+| `DOCKER_GID` | ホストの docker グループの GID。求め方は [Docker Compose で構築する](compose/install.ja.md#同じ手順を手作業で) にあります |
 
 `DOCKER_GID` を間違えると、起動したあとに docker のソケットで permission denied になります（[症状から原因を探す](diagnose/checklist.ja.md#コンテナから-docker-を動かす-3-つの制約)）。
 

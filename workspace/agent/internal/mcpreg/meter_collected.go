@@ -24,9 +24,12 @@ import (
 // MeterCollected is the body of PUT /workspace/mcp-calls/collected (the CP's mcpcalls.Collected).
 type MeterCollected struct {
 	// Run is the Agent run whose report the CP answers. The store is the same across runs, so
-	// another run's answer is applied all the same.
+	// another run's answer is applied all the same, except for Owed.
 	Run  string              `json:"run"`
 	Days []MeterCollectedDay `json:"days"`
+	// Owed are dates before the report's window that the report carried closed and the CP has
+	// stored (meterOwed.confirmed). A CP that predates it sends none.
+	Owed []string `json:"owed,omitempty"`
 }
 
 // MeterCollectedDay is one date's stored totals above the report.
@@ -74,7 +77,7 @@ var errCollectedUnsaved = errors.New("the MCP call counter could not be written;
 // check refuses a hand-back this counter cannot take as a whole, before the meter's lock: one
 // date named twice would make it write the same record again for each.
 func (c MeterCollected) check() error {
-	if len(c.Days) > meterCollectedDays {
+	if len(c.Days) > meterCollectedDays || len(c.Owed) > meterCollectedDays {
 		return errors.New("too many dates")
 	}
 	seen := make(map[string]bool, len(c.Days))
@@ -109,6 +112,9 @@ func (m *meterStore) applyCollected(c MeterCollected) (MeterCollectedAnswer, err
 		return ans, errMeterOff
 	}
 	m.flushDirtyLocked()
+	if c.Run == m.run {
+		m.confirmOwedLocked(c.Owed)
+	}
 	window := dateAdd(m.open, -meterRetention)
 	marked := 0
 	var unsaved bool
@@ -165,6 +171,22 @@ func (m *meterStore) applyCollected(c MeterCollected) (MeterCollectedAnswer, err
 		return ans, errCollectedUnsaved
 	}
 	return ans, nil
+}
+
+// confirmOwedLocked takes the CP's word that it stored the final state of the owed dates it names:
+// each is then dropped meterOwedDays after it closed. Only a closed one is taken, since the CP
+// names only dates a report carried closed, and only from an answer to this run's report: an owed
+// date's final state does not change after it closes within a run, but a restart may change it
+// and owe it again, unconfirmed, after the report the answer is about.
+func (m *meterStore) confirmOwedLocked(dates []string) {
+	for _, date := range dates {
+		// A date whose original record is not read yet was reported from what this run holds
+		// alone (it is not reported at all: owedReportLocked), so no answer is about its state.
+		if o := m.owed[date]; o != nil && o.closed != "" && !o.confirmed && !m.unread[date] {
+			o.confirmed = true
+			m.syncOwedLocked(date)
+		}
+	}
 }
 
 // HandleMeterCollected (PUT /workspace/mcp-calls/collected) takes the CP's stored totals that a

@@ -53,6 +53,9 @@ const agentSessionsPayload = `{"sessions":[{
 	"moving":"s2","movedTo":"s3","retired":true,"queueDelivery":"d-77","inputNotDelivered":true,
 	"place":{"kind":"worktree","id":"x@wip","parent":"x"},
 	"ssm":{"target":"i-0abc123","region":"ap-northeast-1","accountId":"111122223333","profile":"ops","document":"AF-Shell"}
+},{
+	"name":"terminal","kind":"shell","alive":true,"title":"Member title","termTitle":"Build | smoke",
+	"currentCommand":"sleep","currentPath":"/work","lastUsedAt":"2026-11-30T10:00:00Z","lastOutputAt":"2026-11-30T10:00:02Z"
 }]}`
 
 // TestAgentSessionsRelayKeepsFields pins that the CP's decode→re-emit round trip drops none
@@ -75,8 +78,25 @@ func TestAgentSessionsRelayKeepsFields(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agentSessions: %v", err)
 	}
-	if len(list) != 1 {
-		t.Fatalf("len = %d, want 1", len(list))
+	if len(list) != 2 {
+		t.Fatalf("len = %d, want 2", len(list))
+	}
+
+	outTerminal, err := json.Marshal(list[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var terminal map[string]any
+	if err := json.Unmarshal(outTerminal, &terminal); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"title": "Member title", "termTitle": "Build | smoke", "currentCommand": "sleep",
+		"currentPath": "/work", "lastUsedAt": "2026-11-30T10:00:00Z", "lastOutputAt": "2026-11-30T10:00:02Z",
+	} {
+		if terminal[key] != want {
+			t.Errorf("terminal %s = %v, want %q", key, terminal[key], want)
+		}
 	}
 
 	// Turn the re-emitted form (what sessionsList writes as JSON) back into JSON and check

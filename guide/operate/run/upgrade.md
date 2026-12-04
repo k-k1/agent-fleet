@@ -1,6 +1,6 @@
 ---
 audience: "Whoever moves a deployment to a new release"
-source_of_truth: "`deploy/compose/docker-compose.yml`, the ECS runbook and `deploy/aws/ecs/update.sh` (where they disagree, the runbook and the script win)"
+source_of_truth: "`deploy/compose/update.sh`, `control-plane/version_info.go` (the new-release notice), `deploy/compose/docker-compose.yml`, the ECS runbook and `deploy/aws/ecs/update.sh` (where they disagree, the runbook and the script win)"
 ---
 
 # Upgrade
@@ -32,9 +32,51 @@ The commands are in each deployment type's runbook. This page covers what happen
 
 ## Upgrade Docker Compose
 
-Set `VERSION` in `.env` to the new tag, fetch (or build) the images, and run `docker compose up -d`.
+`update.sh`, in the same directory as `docker-compose.yml`, does it in one run.
 
 ```bash
+./update.sh                    # to the latest release
+AF_VERSION=0.54.0 ./update.sh  # to a named release
+./update.sh --dry-run          # show what it would do; take no backup, change nothing
+```
+
+| Step | What it does |
+|---|---|
+| 1 | Resolves the target version and **refuses a downgrade**. Going back means restoring a backup. It also refuses when the running Control Plane is not on the `VERSION` in `.env` |
+| 2 | Fetches the target release's bundle (checked against its `SHA256SUMS`) and compares it with your files. **It stops if the release changed `docker-compose.yml`, `docker-compose.macos.yml` or `Caddyfile`, or added a key to `.env.example`** |
+| 3 | Pulls the new control plane, proxy and workspace images, and prepares the new `.env` next to the old one. A failure here changes nothing |
+| 4 | Stops `cp` and `caddy` (only the ones your deployment has, including a proxy enabled by a profile) and runs `backup.sh --no-stop`. **It stops if either fails, or if you interrupt it, and starts the services again** |
+| 5 | Moves the new `.env` into place (`VERSION`, and `WS_IMAGE`, see below) and runs `docker compose up -d` |
+| 6 | Waits for `/healthz`, checks that the Control Plane runs the new tag (it fails otherwise), and lists the running workspaces |
+
+- **A first run from an older install:** a bundle from before `update.sh` existed does not contain it. Download the latest bundle with its `SHA256SUMS`, check it, and take the script out of it before running it:
+
+  ```bash
+  V=<latest>; B=https://github.com/k-k1/agent-fleet-dist/releases/download/v$V
+  curl -fsSLO "$B/agent-fleet-$V.tar.gz" && curl -fsSLO "$B/SHA256SUMS" \
+    && grep " agent-fleet-$V.tar.gz\$" SHA256SUMS | sha256sum -c - \
+    && tar xzf "agent-fleet-$V.tar.gz" --strip-components=1 "agent-fleet-$V/update.sh"
+  # macOS: shasum -a 256 -c - in place of sha256sum -c -
+  ```
+- **`WS_IMAGE`** is rewritten only when it is the shipped workspace image of the version you are leaving (`<REGISTRY>/workspace:<old version>`). A custom `WS_IMAGE` is left alone, and `update.sh` says so: point it at the image your members should get, and pull or build it yourself
+- **When the bundle changed**, `update.sh` stops before the backup, prints the differences (what the release changed, not your own edits), and keeps the new bundle under `.update/`. Apply the changes to your files, then run `AF_VERSION=<v> ./update.sh --bundle-reviewed`. A file you have already brought to the new state, and a file the release left alone, are not a stop. If the installed release's bundle cannot be fetched, your own edits cannot be told apart from the release's changes: every difference is listed, and new `.env.example` keys are judged against the `.env.example` next to the script
+- It never stops a workspace. They stay on the old image until their members restart them ([Move workspaces onto the new image](#move-workspaces-onto-the-new-image))
+- If the stack was started with `-f docker-compose.yml -f docker-compose.macos.yml`, it recreates it with the same files (unless you set `COMPOSE_FILE` yourself), and stops before changing anything when one of those files is gone. It runs on the bash 3.2 a Mac ships, `backup.sh` included
+- The proxy is quiesced and brought back with the Control Plane, also when you started it with `--profile caddy`
+- A `.env` is read the way compose reads it: an indent and `export` are accepted, but not blanks around `=` in any line (`backup.sh` sources the file with bash). A quoted value that spans lines is refused. A `DATA_DIR` that is itself a symlink is refused too: `backup.sh` would archive the link and none of the data
+- It stops before changing anything when the `DATA_DIR` in your shell differs from `.env`'s, or when the Control Plane's data is not mounted from `.env`'s `DATA_DIR` (or its `WS_DATA` points elsewhere): `backup.sh` would archive a different directory from the live one
+- It edits `.env` line by line, so it refuses a `.env` with a quoted value that spans lines: set `VERSION` and `WS_IMAGE` by hand then
+- It only moves release installs. With `VERSION=dev` (built from source) it refuses; update the checkout and rebuild instead
+- If `docker compose up -d` fails after `.env` was rewritten, run `update.sh` again: it says the Control Plane is not on `VERSION` and tells you to run `docker compose up -d`; the backup it took is named in the failure message
+- When the new bundle carries newer `update.sh`, `backup.sh`, `restore.sh` or `load-images.sh`, it says so at the end. Copy them from the bundle when convenient
+- To mirror the bundle (a closed network), set `AF_DIST_URL_BASE` with `AF_VERSION`; the layout is `<base>/v<version>/agent-fleet-<version>.tar.gz` and `SHA256SUMS`
+
+### By hand
+
+The same steps, when you cannot run the script: set `VERSION` in `.env` to the new tag, fetch (or build) the images, and run `docker compose up -d`.
+
+```bash
+./backup.sh
 # edit .env: VERSION=<new tag>, and point WS_IMAGE at the matching workspace tag
 # (WS_IMAGE is an independent variable — it is not derived from VERSION)
 docker compose pull            # or rebuild: docker compose build
@@ -69,6 +111,18 @@ It starts "This deployment keeps member data on EFS (Persistence=retain) but its
 - When `update.sh` cannot read the data stack, it keeps the previous finding, so the notice stays until a run confirms the fix
 - A deployment where nothing has ever been recorded shows no notice
 - The same check runs on its own as `deploy/aws/ecs/efs-backup-check.sh`. It exits with status 0 only when the backup exists or the deployment needs none (`Persistence=delete`)
+
+## Know when a new release is out
+
+A Docker Compose, ECS or Kubernetes deployment otherwise learns about a release only from the release notes. The Control Plane can look it up for you:
+
+- Now and then (once every six hours at most) it asks `https://github.com/k-k1/agent-fleet-dist/releases/latest` which release is latest. That is the same address `update.sh` and the installers use; it needs no token. Setting `AF_DIST_REPO` in the Control Plane's own environment changes the repository it asks (the variable `update.sh` reads when you run it does not reach the running Control Plane)
+- When that release is newer than the version this Control Plane runs, the **deployment administrator**, and nobody else, gets a notice in the Console. It names the release, links its release notes, and links this page's runbook for the deployment's type. On Docker Compose it also says to run `./update.sh`
+- The notice appears once per release in each browser, and **Admin → Deployment → New releases** always shows the current state
+- A failed lookup (no route to GitHub, a rate limit) changes nothing on screen, keeps the last answer it had, and leaves one line in the Control Plane's log. It is not retried before the next six-hour round. A deployment that has never reached GitHub shows nothing at all
+- The native deployment is left out: its launcher already stages updates, and the Console shows them
+
+To turn it off, clear **Tell deployment administrators when a newer release is out** under **Admin → Deployment → New releases**. With it cleared the Control Plane makes no request at all, which suits a closed network and a deployment that pins its version on purpose. Each change is recorded in the audit log as `release_notice.set`.
 
 ## Move workspaces onto the new image
 

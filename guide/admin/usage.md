@@ -64,7 +64,7 @@ Keep these in mind when you read the numbers.
 |---|---|
 | "**Attributable to members**" | Slot hours, the persistent home volume and its snapshots only. Shared infrastructure (NAT, DNS, load balancer, database, idle slots) is not split per head, so this is not the full cost of running the team, and it is not an invoice |
 | "Cost Explorer runs about 24 hours behind." | The most recent days are not final yet and will still change |
-| "Nothing is available before …" | The time before cost allocation was switched on. It cannot be backfilled |
+| "Nothing is available before …" | Days the Control Plane has no record of. A day that has left its re-read window (the last 7 days by default) is not filled in later |
 | "no data" on a month | Not a zero cost: the month is before cost allocation, so it is unknown |
 | "est." on a month | A month that is not final yet |
 

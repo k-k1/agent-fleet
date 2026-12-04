@@ -18,6 +18,7 @@ import { BrandAdminView } from "./adminBrand.tsx";
 import { EgressView } from "./adminEgress.tsx";
 import { McpTrustedHostsView } from "./adminMcpTrusted.tsx";
 import { DevIdpAdminView } from "./adminDevIdp.tsx";
+import { ReleaseNoticeAdminView } from "./adminReleaseNotice.tsx";
 import { AdminModelAccessView } from "./adminModelAccess.tsx";
 import { TtsAdminView } from "./adminTts.tsx";
 import { EnginesAdminView } from "./adminEngines.tsx";
@@ -72,6 +73,10 @@ function rootGroups(opts: { pool: boolean; cost: boolean; engines: boolean; isSu
         // Whether members can use the development OIDC IdP (ADR 0116): deployment-wide, on by
         // default, so it is listed unconditionally like the appearance item.
         ["dev-idp", "admin.mode_dev_idp"],
+        // Whether the Console tells deployment administrators that a newer release is out
+        // (control-plane/version_info.go). The item is super_admin-only on the CP, and this
+        // rail is the operator's, so it is listed unconditionally like the appearance item.
+        ["release-notice", "admin.mode_release_notice"],
         // The deployment's credential policy (ADR 0138 D16): the ceiling, the deployment rule and
         // the tenant caps. Every write there is super_admin-only on the CP, so the item exists
         // for a super_admin alone.
@@ -260,6 +265,7 @@ export function AdminTab() {
     if (shownRootSection === "tts") return <TtsAdminView />;
     if (shownRootSection === "brand") return <BrandAdminView />;
     if (shownRootSection === "dev-idp") return <DevIdpAdminView />;
+    if (shownRootSection === "release-notice") return <ReleaseNoticeAdminView />;
     // A tenant's row opens Admin › Tenants › [tenant] › Model access, where its cap and grant are
     // edited (ADR 0138 D16, note of 2026-11-17).
     if (shownRootSection === "model-access" && isSuper)

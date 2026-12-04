@@ -13,6 +13,9 @@ deploy/compose/.env
 # Local backup archives (backup.sh default OUT_DIR). Sensitive — never commit.
 deploy/compose/backups/
 
+# update.sh keeps a new release's bundle here while it waits for you to review a change.
+deploy/compose/.update/
+
 # Release bundles built by release.sh / deploy/release/build.sh.
 deploy/compose/dist/
 deploy/release/dist/

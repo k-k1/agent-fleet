@@ -8,7 +8,7 @@ source_of_truth: "`deploy/compose/.env.example` と Console の「管理」（�
 [English](install-decisions.md) | 日本語
 
 起動する前に決めておくこと（証明書の取り方、まだ名簿にない人の受け入れ方、テナントを分けるか）と、テナントごとのサインインの決め方をまとめます。
-どれも、あとから変えられます。
+どれも、あとから変えられます。変数名は Docker Compose の `.env` のものです。形態ごとの設定先は [配備で決めること](../ref/deploy-decisions.ja.md#形態ごとの設定先) にあります。
 
 ## 全体像
 
@@ -21,7 +21,7 @@ source_of_truth: "`deploy/compose/.env.example` と Console の「管理」（�
 
 ## `tls internal` を使うか
 
-Caddy は、公開ドメインの証明書を Let's Encrypt から自動で取ります。これには公開 DNS と、80・443 番ポートに外から届くことが必要です。
+これは Docker Compose で決めることで、ECS と GKE は証明書を自分で取ります。Caddy は、公開ドメインの証明書を Let's Encrypt から自動で取ります。これには公開 DNS と、80・443 番ポートに外から届くことが必要です。
 
 | 状況 | 選ぶもの |
 |---|---|
@@ -44,7 +44,7 @@ Caddy は、公開ドメインの証明書を Let's Encrypt から自動で取�
 
 - **最初から `invite` で始めてかまいません。** `SUPER_ADMIN_EMAILS` のアカウントは、どのテナントのメンバーでなくても **管理** に入れます
 - 招待される前の人には「まだ招待されていません」の画面が出て、サインインしているアドレスが表示されます。そのアドレスを管理者に伝えてもらえば、そのまま名簿に足せます
-- `invite` を既定にしているのは、`.env.example`（と ECS の `AfProvision` パラメータ）だけです。Control Plane の既定は `auto` なので、`AF_PROVISION` を書いていない既存の `.env` は動きが変わりません
+- `invite` を既定にしているのは、`.env.example`（と ECS の `AfProvision` パラメータ）だけです。Control Plane の既定は `auto` なので、`AF_PROVISION` を書いていない既存の `.env` は動きが変わりません。GKE 向けに同梱の `cp.env` にも `AF_PROVISION` はないので、そこに足します
 - 動いている配備を `invite` に切り替えても、いまのメンバーには影響しません。どこかに所属している人は、その名簿が先に読まれます。止まるのは、新しい人の自動の受け入れだけです
 
 ## テナントを 1 つにするか、分けるか

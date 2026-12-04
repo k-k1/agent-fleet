@@ -5,7 +5,7 @@
 //
 // A group is never a fold: the view is a list of places, and a group that could hide its rows
 // would hide the very shells the chip promised.
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { api } from "../../core/api/client.ts";
 import { Section } from "../../ui/Section.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -14,7 +14,9 @@ import { useSessionsStore } from "../sessions/store.ts";
 import { useViewShown } from "../../lib/viewShown.ts";
 import { useSettingsUI } from "../settings/store.ts";
 import { useSessionActions } from "../sessions/useSessionActions.tsx";
-import { SessionRow } from "../sessions/SessionRow.tsx";
+import { TerminalCard, recentOutputExpiry } from "./TerminalCard.tsx";
+import { relativeTerminalPath, shellRoot } from "./terminalPlace.ts";
+import { useNow } from "../../lib/useNow.ts";
 import { useReposStore } from "../repos/store.ts";
 import { useRepoRailContext } from "../repos/useRepoRail.ts";
 import { terminalGroups, workingCopyLabel, worktreeTag } from "../../lib/project.ts";
@@ -83,6 +85,40 @@ export const TerminalsSection = memo(function TerminalsSection() {
   const hosts = names.owner === owner ? names.hosts : NO_HOSTS;
   const profiles = names.owner === owner ? names.profiles : NO_PROFILES;
 
+  // Age the labels at minute scale and repaint at the next dot's expiry.
+  useNow(shown && all.some((s) => s.alive ? s.lastUsedAt : s.stoppedAt) ? 30_000 : null);
+  const [outputTick, redrawOutput] = useReducer((tick: number) => tick + 1, 0);
+  const now = Date.now();
+  const nextExpiry = all.reduce((first, s) => Math.min(first, recentOutputExpiry(s, now) ?? Infinity), Infinity);
+  useEffect(() => {
+    if (!shown || !Number.isFinite(nextExpiry)) return;
+    // A timer can fire while the wall clock still reads before the same deadline.
+    const id = setTimeout(redrawOutput, Math.max(1, nextExpiry - Date.now()));
+    return () => clearTimeout(id);
+  }, [shown, nextExpiry, outputTick]);
+
+  const meta = useMemo(() => {
+    const shells = groups.shells.flatMap(({ place, sessions }) => sessions.map((s) => {
+      const current = s.alive ? s.currentPath || "" : "";
+      const relative = relativeTerminalPath(current, shellRoot(s, place, repos, spaces));
+      return [s.name, {
+        command: s.alive ? s.currentCommand || "" : "",
+        path: relative === undefined ? current
+          : place.kind === "home" ? relative ? `~/${relative}` : "~" : relative || ".",
+      }] as const;
+    }));
+    const common = (field: "command" | "path") => {
+      const values = shells.map(([, facts]) => facts[field]).filter(Boolean);
+      return values.length > 1 && values.every((value) => value === values[0]);
+    };
+    const omitCommand = common("command");
+    const omitPath = common("path");
+    return new Map(shells.map(([name, { command, path }]) => [name, {
+      shown: [omitCommand ? "" : command, omitPath ? "" : path].filter(Boolean).join(" · "),
+      full: [command, path].filter(Boolean).join(" · "),
+    }]));
+  }, [groups.shells, repos, spaces]);
+
   // Reveal request from a count chip: scroll to the group and say which one it is. Read on mount
   // too, because the view mounts on the very request that shows it.
   const rootRef = useRef<HTMLDivElement>(null);
@@ -150,21 +186,26 @@ export const TerminalsSection = memo(function TerminalsSection() {
       </div>
     </div>
   );
-  const rowsOf = (list: typeof all, id: string, label: string, detailOf?: (s: (typeof all)[number]) => string) => (
+  const rowsOf = (list: typeof all, id: string, label: string) => (
     <ul id={id} className="sess-list proj-sub-list" role="group" aria-label={label}>
-      {list.map((s) => (
-        <SessionRow
-          key={s.name}
-          s={s}
-          selected={ctx.activeSession === s.name}
-          opens={ctx.sPanes?.get(s.name) || []}
-          multi={ctx.multiPane}
-          running={ctx.running}
-          actions={actions}
-          level={2}
-          detail={detailOf?.(s)}
-        />
-      ))}
+      {list.map((s) => {
+        const detail = s.kind === "ssm" ? ssmRowDetail(s) : "";
+        const facts = meta.get(s.name) ?? { shown: detail, full: detail };
+        return (
+          <TerminalCard
+            key={s.name}
+            s={s}
+            selected={ctx.activeSession === s.name}
+            opens={ctx.sPanes?.get(s.name) || []}
+            multi={ctx.multiPane}
+            running={ctx.running}
+            actions={actions}
+            level={2}
+            meta={facts}
+            now={now}
+          />
+        );
+      })}
     </ul>
   );
 
@@ -214,7 +255,7 @@ export const TerminalsSection = memo(function TerminalsSection() {
               return (
                 <li key={g.key} role="presentation" className="proj-node space-group">
                   {head(g.key, "vm", label, sub, id)}
-                  {rowsOf(g.sessions, id, label, ssmRowDetail)}
+                  {rowsOf(g.sessions, id, label)}
                 </li>
               );
             })}

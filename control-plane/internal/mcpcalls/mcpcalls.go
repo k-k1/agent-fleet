@@ -42,12 +42,16 @@ import (
 )
 
 const (
-	// maxDays / maxDefs bound what one report may carry: the Agent keeps 90 days, and a tenant
-	// distributes a handful of definitions.
+	// maxDays bounds the dates one report may carry: the Agent keeps 90 days and reports at most
+	// 64 owed dates. maxDefs is the most write-ahead exceptions a date may name and be trusted: a
+	// tenant distributes at most store.MaxTenantMCPServers definitions. A date's definitions are
+	// not refused past it: a date can name deleted definitions, and a tenant from before the bound
+	// can have more, and refusing the report would stop the collection of every other date. The
+	// body's size bounds them, and only the tenant's current definitions are stored.
 	maxDays = 200
-	maxDefs = 500
+	maxDefs = store.MaxTenantMCPServers
 	// maxBytes bounds the body read from an Agent, which the member controls. It is above the
-	// largest report the two bounds above allow (measured: 92 days of 500 definitions with
+	// largest report of a tenant within its bound (measured: 92 days of 500 definitions with
 	// 32-character ids and 10-digit counts is about 5.4 MB), so a legitimate full window is never
 	// cut short and refused on every pull.
 	maxBytes = 12 << 20
@@ -127,9 +131,6 @@ func (rep *Report) Check(now time.Time) error {
 		if !validDate(d.Date) || d.Date > rep.Open {
 			return fmt.Errorf("date %q is not usable", d.Date)
 		}
-		if len(d.Defs) > maxDefs {
-			return errors.New("too many definitions")
-		}
 		for _, c := range d.Defs {
 			if c.Sent < 0 || c.Assumed < 0 || c.Assumed > c.Sent || c.Limited < 0 {
 				return fmt.Errorf("impossible counts on %s", d.Date)
@@ -187,6 +188,10 @@ type Collected struct {
 	// Run is the Agent run whose report this answers.
 	Run  string         `json:"run"`
 	Days []CollectedDay `json:"days"`
+	// Owed are the dates before the Agent's window that the report carried closed, sent once the
+	// report is stored: the Agent keeps reporting an owed date until the CP names it here. An
+	// Agent that predates it ignores it.
+	Owed []string `json:"owed,omitempty"`
 }
 
 // CollectedDay is one date's stored totals above the report.
@@ -253,37 +258,47 @@ func (a Agent) SendCollected(ctx context.Context, c Collected) ([]CollectedTaken
 // collectedAnswerMax bounds the Agent's answer to a hand-back: it names at most what the body did.
 const collectedAnswerMax = 16 << 20
 
-// takenMarks are the marks the CP stores for what the Agent took of c: only dates and definitions
-// c named (the Agent is the member's, and may claim anything), each partial at the total c sent,
-// and a date the Agent lost whole partial for every definition.
-func takenMarks(c Collected, taken []CollectedTaken) ([]store.MCPCallDay, []store.MCPCallCount) {
-	sent := map[string]map[string]int64{}
-	for _, d := range c.Days {
-		sent[d.Date] = make(map[string]int64, len(d.Defs))
-		for _, def := range d.Defs {
-			sent[d.Date][def.ID] = def.Sent
-		}
-	}
+// takenMarks are the marks the CP stores for what the Agent took of the bodies sent: only dates
+// and definitions the body an answer is to named (the Agent is the member's, and may claim
+// anything, so an answer is read against its own body, not the whole hand-back), each partial at
+// the total that body sent, and a date the Agent lost whole partial for every definition. Each
+// date and each date x definition is named once across the answers, since one fold may name a key
+// only once (a date split across bodies is answered by each). answers[i] answers bodies[i].
+func takenMarks(bodies []Collected, answers [][]CollectedTaken) ([]store.MCPCallDay, []store.MCPCallCount) {
 	var days []store.MCPCallDay
 	var counts []store.MCPCallCount
 	seenDay := map[string]bool{}
 	seen := map[[2]string]bool{}
-	for _, t := range taken {
-		defs, ok := sent[t.Date]
-		if !ok {
-			continue
+	for i, c := range bodies {
+		if i >= len(answers) {
+			break
 		}
-		if t.All && !seenDay[t.Date] {
-			seenDay[t.Date] = true
-			days = append(days, store.MCPCallDay{Day: t.Date, Partial: true})
+		sent := map[string]map[string]int64{}
+		for _, d := range c.Days {
+			if sent[d.Date] == nil {
+				sent[d.Date] = make(map[string]int64, len(d.Defs))
+			}
+			for _, def := range d.Defs {
+				sent[d.Date][def.ID] = def.Sent
+			}
 		}
-		for _, id := range t.IDs {
-			n, ok := defs[id]
-			if !ok || seen[[2]string{t.Date, id}] {
+		for _, t := range answers[i] {
+			defs, ok := sent[t.Date]
+			if !ok {
 				continue
 			}
-			seen[[2]string{t.Date, id}] = true
-			counts = append(counts, store.MCPCallCount{Day: t.Date, ServerID: id, Sent: n, Partial: true})
+			if t.All && !seenDay[t.Date] {
+				seenDay[t.Date] = true
+				days = append(days, store.MCPCallDay{Day: t.Date, Partial: true})
+			}
+			for _, id := range t.IDs {
+				n, ok := defs[id]
+				if !ok || seen[[2]string{t.Date, id}] {
+					continue
+				}
+				seen[[2]string{t.Date, id}] = true
+				counts = append(counts, store.MCPCallCount{Day: t.Date, ServerID: id, Sent: n, Partial: true})
+			}
 		}
 	}
 	return days, counts
@@ -309,12 +324,13 @@ const (
 )
 
 // splitCollected cuts c into bodies the Agent takes. A date with more definitions than one body
-// may name for it is split across bodies, since a body names a date once.
+// may name for it is split across bodies, since a body names a date once. The owed dates go in
+// the first body, which is sent for them alone when nothing is above the report.
 func splitCollected(c Collected) []Collected {
 	var out []Collected
-	cur, pairs := Collected{Run: c.Run, Days: []CollectedDay{}}, 0
+	cur, pairs := Collected{Run: c.Run, Days: []CollectedDay{}, Owed: c.Owed}, 0
 	flush := func() {
-		if len(cur.Days) > 0 {
+		if len(cur.Days) > 0 || len(cur.Owed) > 0 {
 			out = append(out, cur)
 		}
 		cur, pairs = Collected{Run: c.Run, Days: []CollectedDay{}}, 0
@@ -343,7 +359,7 @@ type Store interface {
 	MCPCallCursor(ctx context.Context, membershipID string) (since, run string, err error)
 	FoldMCPCalls(ctx context.Context, membershipID, tenantID string, days []store.MCPCallDay, counts []store.MCPCallCount, fromSince, fromRun, since, run string) error
 	ListMCPServers(ctx context.Context, tenantID string) ([]store.MCPServerRow, error)
-	RecordMCPAdoption(ctx context.Context, membershipID, tenantID string, adopted []store.MCPAdoption) error
+	RecordMCPAdoption(ctx context.Context, membershipID, tenantID, run string, adopted []store.MCPAdoption) error
 	ListMCPCalls(ctx context.Context, tenantID, membershipID, fromDay, toDay string) ([]store.MCPCallDayLabelled, []store.MCPCallCount, error)
 }
 
@@ -479,36 +495,50 @@ func Pull(ctx context.Context, st Store, a Agent, membershipID, tenantID string)
 	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, days, counts, since, run, since, run); err != nil {
 		return err
 	}
-	if snapErr != nil {
-		return fmt.Errorf("read the stored totals: %w", snapErr)
-	}
-	// The cursor moves only once the Agent took what is above its report: a failed hand-back
-	// leaves the next pull asking from the same place, so the dates before the new cursor are
-	// compared and sent again rather than never. What the Agent says it took is marked partial
-	// here too, in the fold that moves the cursor: a date the Agent drops from its window before
-	// its next report would otherwise never tell the CP.
-	// The answers of every body are joined before the marks are made: a date split across bodies
-	// is lost whole in each answer, and one fold may name a date once.
-	hand := collectedAbove(rep, from, before)
-	var taken []CollectedTaken
-	for _, c := range splitCollected(hand) {
-		t, err := a.SendCollected(ctx, c)
-		if err != nil {
-			return fmt.Errorf("agent /workspace/mcp-calls/collected: %w", err)
-		}
-		taken = append(taken, t...)
-	}
-	markDays, marks := takenMarks(hand, taken)
-	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, markDays, marks, since, run, rep.Cursor, rep.Run); err != nil {
-		return err
-	}
+	// The report's adoption is stored with its totals, before anything that can fail on the
+	// comparison or the hand-back: it is of the run that reported it, and recorded for every
+	// report, since one with none still ends what an earlier run adopted. A write that fails or
+	// runs long does not stop the hand-back and the cursor, which the Agent waits on: it has its
+	// own share of the deadline, and its error is returned after them.
 	var adopted []store.MCPAdoption
 	for _, a := range rep.Adopted {
 		if known[a.ID] {
 			adopted = append(adopted, store.MCPAdoption{ServerID: a.ID, Revision: a.Revision})
 		}
 	}
-	return st.RecordMCPAdoption(ctx, membershipID, tenantID, dedupeAdoption(adopted))
+	actx, acancel := compareBudget(ctx)
+	adoptErr := st.RecordMCPAdoption(actx, membershipID, tenantID, rep.Run, dedupeAdoption(adopted))
+	acancel()
+	if adoptErr != nil {
+		adoptErr = fmt.Errorf("record the adopted revisions: %w", adoptErr)
+	}
+	if snapErr != nil {
+		return errors.Join(fmt.Errorf("read the stored totals: %w", snapErr), adoptErr)
+	}
+	// The cursor moves only once the Agent took what is above its report: a failed hand-back
+	// leaves the next pull asking from the same place, so the dates before the new cursor are
+	// compared and sent again rather than never. What the Agent says it took is marked partial
+	// here too, in the fold that moves the cursor: a date the Agent drops from its window before
+	// its next report would otherwise never tell the CP.
+	// Each answer is read against the body it answered, and the marks of all of them are made
+	// together: a date split across bodies is lost whole in each answer, and one fold may name a
+	// date once.
+	hand := collectedAbove(rep, from, before)
+	hand.Owed = storedOwed(rep, keep)
+	bodies := splitCollected(hand)
+	answers := make([][]CollectedTaken, 0, len(bodies))
+	for _, c := range bodies {
+		t, err := a.SendCollected(ctx, c)
+		if err != nil {
+			return errors.Join(fmt.Errorf("agent /workspace/mcp-calls/collected: %w", err), adoptErr)
+		}
+		answers = append(answers, t)
+	}
+	markDays, marks := takenMarks(bodies, answers)
+	if err := st.FoldMCPCalls(ctx, membershipID, tenantID, markDays, marks, since, run, rep.Cursor, rep.Run); err != nil {
+		return errors.Join(err, adoptErr)
+	}
+	return adoptErr
 }
 
 // intersect merges a date's write-ahead exceptions with another copy of it in the same report.
@@ -542,13 +572,20 @@ func intersect(prev map[string]bool, had bool, next map[string]bool, partial boo
 // of a date, counts as zero. stored is ordered by date.
 func collectedAbove(rep Report, from string, stored []store.MCPCallCount) Collected {
 	type key struct{ day, id string }
-	reported := map[key]int64{}
+	// Indexed by what the CP stored, not by the report: the report is the member's, and may name
+	// any number of ids the store has never seen, which nothing here compares.
+	reported := make(map[key]int64, len(stored))
+	for _, c := range stored {
+		reported[key{c.Day, c.ServerID}] = 0
+	}
 	reportedDay := map[string]bool{}
 	for _, d := range rep.Days {
 		reportedDay[d.Date] = true
 		for _, c := range d.Defs {
 			k := key{d.Date, c.ID}
-			reported[k] = max(reported[k], c.Sent)
+			if n, ok := reported[k]; ok {
+				reported[k] = max(n, c.Sent)
+			}
 		}
 	}
 	out := Collected{Run: rep.Run, Days: []CollectedDay{}}
@@ -561,6 +598,22 @@ func collectedAbove(rep Report, from string, stored []store.MCPCallCount) Collec
 		}
 		last := &out.Days[len(out.Days)-1]
 		last.Defs = append(last.Defs, CollectedDef{ID: c.ServerID, Sent: c.Sent})
+	}
+	return out
+}
+
+// storedOwed are the dates before the Agent's window (its owed dates) that rep carried closed and
+// the fold stored: not one before keep, which it skipped. A date reported closed twice is named
+// once.
+func storedOwed(rep Report, keep string) []string {
+	window := dateAdd(rep.Open, -agentWindowDays)
+	var out []string
+	seen := map[string]bool{}
+	for _, d := range rep.Days {
+		if d.Closed && d.Date < window && d.Date >= keep && !seen[d.Date] {
+			seen[d.Date] = true
+			out = append(out, d.Date)
+		}
 	}
 	return out
 }

@@ -62,6 +62,11 @@ type memoryRoot struct {
 	QuietWhenAbsent bool
 }
 
+// memoryClaudeInclude is the claude root's allowlist: projects/<slug>/memory/**. The trigger's
+// cached scan (memory_trigger_scan.go) relies on exactly this layout and falls back to a plain
+// walk for any root that declares something else.
+const memoryClaudeInclude = "*/memory/**"
+
 // memoryRootDecls is the declaration table itself, before existence detection. Kept separate
 // from memoryRoots() so tests can see every entry.
 func memoryRootDecls() []memoryRoot {
@@ -74,7 +79,7 @@ func memoryRootDecls() []memoryRoot {
 			// projects/<slug>/memory/** only. The <sid>.jsonl transcripts sitting at the
 			// same level, and .credentials.json / settings.json in the parent, are
 			// structurally out of scope.
-			Include: []string{"*/memory/**"},
+			Include: []string{memoryClaudeInclude},
 			Scopes:  true,
 		},
 		{
@@ -313,10 +318,74 @@ type memoryFile struct {
 // memoryCollect enumerates the allowlist-matching files under root. Symlinks are not
 // followed: to close every route out of the allowlist (transcripts, credentials), a link is
 // ignored whether it points at a file or a directory (★1).
-func memoryCollect(r memoryRoot) []memoryFile {
+func memoryCollect(r memoryRoot) []memoryFile { return memoryCollectFrom(r, r.Dir) }
+
+// memoryDirCanHold reports whether any file beneath the directory rel (slash-separated,
+// relative to the root) could match an Include glob. A directory that cannot is never
+// descended into: on the claude root that keeps the walk out of every per-session directory,
+// whose listing costs one network round trip each on the shared mount. Exclude is ignored, so
+// the answer is only ever too generous, never too strict.
+func memoryDirCanHold(r memoryRoot, rel string) bool {
+	dir := strings.Split(rel, "/")
+	for _, p := range r.Include {
+		if memoryGlobPrefix(strings.Split(p, "/"), dir) {
+			return true
+		}
+	}
+	return false
+}
+
+// memoryGlobPrefix reports whether the segments dir are a proper prefix of some path the
+// pattern pat can match, i.e. whether something beneath dir could still match.
+func memoryGlobPrefix(pat, dir []string) bool {
+	for len(dir) > 0 {
+		if len(pat) == 0 {
+			return false // the pattern ends at or above dir: nothing beneath it can match
+		}
+		if pat[0] == "**" {
+			return true
+		}
+		if ok, err := path.Match(pat[0], dir[0]); err != nil || !ok {
+			return false
+		}
+		pat, dir = pat[1:], dir[1:]
+	}
+	return len(pat) > 0
+}
+
+// memoryCollectEntered, when set by a test, sees the root-relative path of every directory the
+// walk enters (a pruned directory is never reported).
+var memoryCollectEntered func(rel string)
+
+// memoryPathBelowRootIsPlain reports whether no component strictly between root and start is a
+// symlink. WalkDir Lstats only start itself, so a start remembered from an earlier listing could
+// otherwise reach outside the root through a directory since replaced by a link, which a
+// whole-root walk skips.
+func memoryPathBelowRootIsPlain(root, start string) bool {
+	rel, err := filepath.Rel(root, start)
+	if err != nil || rel == "." {
+		return err == nil
+	}
+	segs := strings.Split(rel, string(filepath.Separator))
+	p := root
+	for _, seg := range segs[:len(segs)-1] {
+		p = filepath.Join(p, seg)
+		if st, err := os.Lstat(p); err != nil || st.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// memoryCollectFrom is memoryCollect started at start, a directory at or beneath r.Dir. Rel
+// stays relative to r.Dir, so the allowlist decides exactly as it does for a whole-root walk.
+func memoryCollectFrom(r memoryRoot, start string) []memoryFile {
 	var out []memoryFile
 	root := r.Dir
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	if !memoryPathBelowRootIsPlain(root, start) {
+		return nil
+	}
+	_ = filepath.WalkDir(start, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// Skip an unreadable branch silently (other processes keep rewriting live).
 			if d != nil && d.IsDir() {
@@ -346,6 +415,12 @@ func memoryCollect(r memoryRoot) []memoryFile {
 				if base, ok := strings.CutSuffix(ex, "/**"); ok && memoryGlobMatch(base, rel) {
 					return fs.SkipDir
 				}
+			}
+			if !memoryDirCanHold(r, rel) {
+				return fs.SkipDir
+			}
+			if memoryCollectEntered != nil {
+				memoryCollectEntered(rel)
 			}
 			return nil
 		}

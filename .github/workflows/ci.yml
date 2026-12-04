@@ -441,10 +441,14 @@ jobs:
       # fake `aws`, so it runs per PR as well.
       - name: teardown / bring-up order (the same check as release-gate)
         run: ./deploy/local/ecs-lifecycle-stub-test.sh
+      - name: CloudShell ECS installer (real script, stub aws, file:// release)
+        run: ./deploy/local/install-ecs-stub-test.sh
       - name: harness teardown only sweeps its own Cloud Map namespace (stub aws)
         run: ./deploy/local/harness-teardown-stub-test.sh
       - name: EFS backup preflight (real script, stub aws)
         run: ./deploy/local/efs-backup-check-stub-test.sh
+      - name: compose backup.sh quiesces cp, with or without caddy (real script, stub docker)
+        run: ./deploy/local/compose-backup-stub-test.sh
       # The engine fetch sidecar lives inside a CloudFormation Mappings entry, where nothing
       # type-checks it and the only feedback is a GPU box that comes up idle ten minutes
       # later. This pulls it out of the template and runs it (ADR 0072 P0).

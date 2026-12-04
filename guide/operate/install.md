@@ -9,6 +9,7 @@ English | [日本語](install.ja.md)
 
 Stand up your first deployment with Docker Compose, up to the point where the first administrator signs in and can welcome members.
 The commands to type are in [Deploy with Docker Compose](compose/install.md), and what to prepare beforehand is in [Prepare a Docker Compose deployment](compose/prepare.md). This page says what each step decides and what to watch for.
+The variable names here are those of Docker Compose's `.env`. On ECS or Kubernetes, the same decisions have other names: see [Prepare an ECS deployment](aws-ecs/prepare.md), [Prepare a Kubernetes deployment](kubernetes/prepare.md), and the list every target shares, [Deployment decisions](../ref/deploy-decisions.md).
 
 ## How it works
 
@@ -48,7 +49,7 @@ Fill in these first:
 | `SUPER_ADMIN_EMAILS` | The first deployment administrator's address |
 | `DATA_DIR` | Where the data goes. Its absolute path is hard to change later, so decide it now |
 | `AF_MASTER_KEY`, `AF_COOKIE_SECRET` | Step 2 |
-| `DOCKER_GID` | The host's docker group GID. How to find it is in [Deploy with Docker Compose](compose/install.md#1-configure-and-start-from-source) |
+| `DOCKER_GID` | The host's docker group GID. How to find it is in [Deploy with Docker Compose](compose/install.md#the-same-steps-by-hand) |
 
 A wrong `DOCKER_GID` gives permission denied on the docker socket after start-up ([Find the cause from the symptom](diagnose/checklist.md#three-constraints-of-driving-docker-from-a-container)).
 

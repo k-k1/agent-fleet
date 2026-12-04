@@ -89,6 +89,7 @@ import { WhichKey } from "../features/keys/WhichKey.tsx";
 import { CommandPalette } from "../features/keys/CommandPalette.tsx";
 import { CheatSheet } from "../features/keys/CheatSheet.tsx";
 import { useUpdateCheck } from "../lib/useUpdateCheck.tsx";
+import { useReleaseNotice } from "../features/settings/admin/useReleaseNotice.tsx";
 import { consumeSessionDeepLink } from "../lib/sessionDeepLink.ts";
 import { layoutModeFor, popoutMode, usePopoutMode } from "../lib/popoutMode.ts";
 import { installSwipeGestures } from "./swipeGestures.ts";
@@ -174,6 +175,8 @@ export function App() {
 
   // Detect a newer deployed build and offer a one-tap, cache-busting reload.
   useUpdateCheck();
+  // Tell a deployment administrator (only) that a newer release is out.
+  useReleaseNotice();
 
   // Left rail visibility. Desktop: leftOpen (persisted) + leftMode "push" (docks,
   // main reflows) / "overlay" (floats above main). Mobile (≤760px): the rail is an

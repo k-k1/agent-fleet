@@ -145,6 +145,7 @@ gcloud beta quotas preferences describe <prefix>-ssd-total-gb --project <project
 
 | ページ | できること |
 |---|---|
+| [Kubernetes への配備を準備する](prepare.ja.md) | 構築の前に、ほかの人に頼むもの・あとから変えられないこと・決めることを確かめる |
 | [GKE に構築する](gke.ja.md) | Terraform からロードバランサーの確認まで、GKE に構築する |
 | [ほかのクラスターに構築する](other-clusters.ja.md) | GKE 以外のクラスターで、汎用のオーバーレイから構築する |
 | [CP をアップグレードする](upgrade.ja.md) | バックアップを取って新しいバージョンに上げ、必要なら戻す |

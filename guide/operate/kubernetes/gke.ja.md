@@ -9,6 +9,7 @@ source_of_truth: "`deploy/gcp/gke/` の Terraform と `deploy/kubernetes/` の�
 
 Terraform でクラスターとそのまわりを作り、マニフェストを適用して、Console が `https://<fqdn>` で応答するところまで進めます。
 クラスターが満たすべき前提条件（P1〜P15）は [Kubernetes 構成の全体像](overview.ja.md#前提条件) にあり、GKE ではすべて Terraform が満たします。
+前もって準備し、決めておくことは [Kubernetes への配備を準備する](prepare.ja.md) にあります。
 
 ## 全体像
 
@@ -81,6 +82,7 @@ $TF apply
 | 変数 | 気をつけること |
 |---|---|
 | `name_prefix` | すべてのリソースと 2 つの Namespace（`<prefix>-cp`、`<prefix>-ws`）の名前になる。1 つのプロジェクトに 2 つ配備するなら、接頭辞も 2 つ要る（P8） |
+| `preview_domain` | `dns_zone` の中に置く。`fqdn` の子ではなく**兄弟**にする（`agent-fleet.example.com` の隣に `preview.example.com`）。プレビューされるアプリはメンバー自身のコードで、子だと Console のドメイン向けの Cookie を書けてしまうため。別の登録ドメインにすればさらに強いが、同梱の Terraform はプレビュー用のレコードを `dns_zone` にしか作らないため、2 つ目の DNS ゾーンを扱う Terraform の変更が要る（[そのほかの運用上の制御](../secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く)）。`cp.env` の `AF_PREVIEW_DOMAIN` はこれと同じ値にする |
 | `authorized_networks` | コントロールプレーンのエンドポイントへのアクセスを許可する範囲。StorageClass を作るプロバイダーがそのエンドポイントと通信するので、`apply` は承認済みネットワークから実行する。`enable_private_endpoint = true` なら VPC の中から実行する |
 | `node_cidr`・`pod_cidr`・`service_cidr`・`control_plane_cidr`・`private_service_access_cidr` | クラスターを作ったあとは変えられない。最初の 4 つは RFC 1918 か `100.64.0.0/10` の中に置き、外れると plan が失敗する（P15）。Private Service Access の範囲も同じ範囲の中に置く。ワークスペースの外向きのポリシーは、これらの範囲とリンクローカルの `169.254.0.0/16`（メタデータサーバーを含む）の外をすべて許可するので、この範囲を拒否できるのは範囲がその中にあるときだけで、plan はこの範囲を確かめない |
 | `min_master_version` | 作るときのバージョンではなく下限。クラスターはリリースチャンネルの既定のバージョンで始まり、コントロールプレーンがこの下限を下回ると plan のたびに失敗する（P1） |
@@ -413,6 +415,7 @@ stat -c '%U:%G %A' /home/dev    # dev:dev drwxr-sr-x。グループとその他�
 
 ## 関連
 
+- [Kubernetes への配備を準備する](prepare.ja.md)
 - [Kubernetes 構成の全体像](overview.ja.md)
 - [バックアップ・復元する](backup.ja.md)：最初の起動のあとに、CP のディスクにスナップショットの予定を入れます
 - [アラートを設定する](alerts.ja.md)

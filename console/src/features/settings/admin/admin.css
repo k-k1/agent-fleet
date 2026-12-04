@@ -1812,3 +1812,10 @@ a.engines-model-source:hover {
   flex-basis: 100%;
   margin: 0;
 }
+
+/* The new-release notice body, in the toast and in the panel: one fact per line. */
+.release-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

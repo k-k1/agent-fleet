@@ -16,7 +16,7 @@
 #     The body is rendered from deploy/release/notes/<v>.md (+ .ja.md) by
 #     notes-body.sh; a missing notes file is a hard error.
 # --seed pushes the dist repo contents (README.md / README.ja.md / CHANGELOG.md /
-# CHANGELOG.ja.md / LICENSE / NOTICE / install.sh / install-compose.sh + the README
+# CHANGELOG.ja.md / LICENSE / NOTICE / install.sh / install-compose.sh / install-ecs.sh + the README
 # screenshots under docs/img/) via the contents API (skipped when identical =
 # idempotent). Creates the repo if it does not exist.
 # Sources are deploy/release/dist-repo/, except LICENSE / NOTICE / docs/img which come
@@ -114,7 +114,7 @@ for arch in amd64 arm64; do
   esac
 done
 
-# ---- --seed: dist repo contents (README.md / install.sh / install-compose.sh) -----
+# ---- --seed: dist repo contents (README.md / install*.sh) ---------------------------
 if [ "$SEED" = 1 ]; then
   echo "==> [publish] seed dist repo contents ($REPO)"
   if ! gh repo view "$REPO" --json name >/dev/null 2>&1; then
@@ -138,7 +138,7 @@ if [ "$SEED" = 1 ]; then
     [ -f "$p" ] && shots+=("docs/img/$(basename "$p")")
   done
   for f in README.md README.ja.md CHANGELOG.md CHANGELOG.ja.md LICENSE NOTICE \
-           install.sh install-compose.sh ${shots[@]+"${shots[@]}"}; do
+           install.sh install-compose.sh install-ecs.sh ${shots[@]+"${shots[@]}"}; do
     case "$f" in
       LICENSE|NOTICE|docs/img/*) src="$ROOT/$f" ;;
       *)                         src="$HERE/dist-repo/$f" ;;

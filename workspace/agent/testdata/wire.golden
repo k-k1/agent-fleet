@@ -1,7 +1,7 @@
 # JSON key sets of the DTOs the Console and CP read. Generated - do not edit by hand.
 # Update: cd workspace/agent && go test -run TestWireShapeGolden -update-wire-golden .
 # Format: <type>.<key path> <JSON type>[,omitempty] ([]=array / raw=passed-through JSON)
-# count: 263
+# count: 268
 Repo.ahead number
 Repo.behind number
 Repo.branch string
@@ -132,6 +132,8 @@ session.Session.context.window number,omitempty
 session.Session.context.windowSource string,omitempty
 session.Session.createdAt string
 session.Session.currentBranch string,omitempty
+session.Session.currentCommand string,omitempty
+session.Session.currentPath string,omitempty
 session.Session.dir string
 session.Session.display string
 session.Session.driver string,omitempty
@@ -150,10 +152,12 @@ session.Session.kind string
 session.Session.label string
 session.Session.lastAnswerAt string,omitempty
 session.Session.lastAnswerModel string,omitempty
+session.Session.lastOutputAt string,omitempty
 session.Session.lastSay string,omitempty
 session.Session.lastTurnEndAt string,omitempty
 session.Session.lastTurnEndReason string,omitempty
 session.Session.lastTurnStartAt string,omitempty
+session.Session.lastUsedAt string,omitempty
 session.Session.launchRoute.binding string,omitempty
 session.Session.launchRoute.route string,omitempty
 session.Session.links[].at string,omitempty
@@ -233,6 +237,7 @@ session.Session.stoppedAt string,omitempty
 session.Session.stoppedLimit string,omitempty
 session.Session.studio string,omitempty
 session.Session.subdir string,omitempty
+session.Session.termTitle string,omitempty
 session.Session.title string
 session.Session.titleSetBy string,omitempty
 session.Session.tmux string

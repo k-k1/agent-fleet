@@ -1,0 +1,28 @@
+# 30-ingress — the certificate, ALB, DNS and the Control Plane. Replace every <fill-in: ...>.
+# Parameters left out take the template's default; cfn/PARAMETERS.md describes each.
+#
+# standup.sh sets ImageTag from --image-tag, and the network, data and platform stack names,
+# the workspace subnets and the egress address from the stacks it has just built. Do not put
+# them here.
+
+# The Console's name and the Route 53 hosted zone that contains it (the zone is in this account).
+Fqdn=<fill-in: the Console's name, for example af.your-domain.example>
+HostedZoneId=<fill-in: the hosted zone's ID, Z followed by letters and digits>
+
+# Who may sign in, and who becomes a deployment administrator.
+AllowedEmails=<fill-in: addresses allowed to sign in, comma separated>
+SuperAdminEmails=<fill-in: the deployment administrator's address>
+
+# Sign-in. Google is shown; its client secret goes in SSM (<SsmPrefix>/google-client-secret).
+# For another IdP delete the GoogleClientId line and use the Oidc* ones below.
+GoogleClientId=<fill-in: the Google OAuth client ID>
+# OidcProviderId=ENTRA
+# OidcIssuer=https://login.microsoftonline.com/<fill-in: tenant GUID>/v2.0
+# OidcClientId=<fill-in: the application's client ID>
+# OidcTrust=issuer
+# OidcLabelJa=Microsoft でサインイン
+# OidcLabelEn=Sign in with Microsoft
+
+# The slot pool (optional/40-ec2-pool) also needs: WsRuntime=ecs-ec2
+# Where the three secrets live in SSM. Put them there before the build.
+SsmPrefix=/af-cp

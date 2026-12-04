@@ -9,6 +9,7 @@ English | [日本語](gke.ja.md)
 
 Build the cluster and everything around it with Terraform, apply the manifests, and get to the point where the Console answers on `https://<fqdn>`.
 The preconditions the cluster must meet (P1–P15) are in [The Kubernetes deployment at a glance](overview.md#preconditions); on GKE, Terraform meets all of them.
+What to prepare and decide beforehand is in [Prepare a Kubernetes deployment](prepare.md).
 
 ## How it works
 
@@ -81,6 +82,7 @@ The variables in `terraform.tfvars` to watch:
 | Variable | What to watch |
 |---|---|
 | `name_prefix` | Names every resource and the two namespaces (`<prefix>-cp`, `<prefix>-ws`). Two deployments in one project need two prefixes (P8) |
+| `preview_domain` | Must lie inside `dns_zone`. Make it a **sibling** of `fqdn` (`preview.example.com` next to `agent-fleet.example.com`), not a child: a previewed app is the member's own code, and as a child it could write a cookie for the Console's domain. A separate registered domain is stronger still, but the bundled Terraform creates the preview records in `dns_zone` only, so it needs Terraform changes for a second DNS zone ([Other operational controls](../secure/controls.md#put-the-preview-domain-on-a-separate-domain)). Keep `AF_PREVIEW_DOMAIN` in `cp.env` equal to it |
 | `authorized_networks` | Who may reach the control-plane endpoint. The provider that creates the StorageClass talks to that endpoint, so `apply` must run from an authorised network — or, with `enable_private_endpoint = true`, from inside the VPC |
 | `node_cidr`, `pod_cidr`, `service_cidr`, `control_plane_cidr`, `private_service_access_cidr` | Cannot change after the cluster exists. The first four must lie inside RFC 1918 or `100.64.0.0/10`, and a plan fails otherwise (P15). Keep the Private Service Access range there too: the workspace egress policy allows every address outside those ranges and link-local `169.254.0.0/16` (the metadata server included), so it blocks this range only when the range lies inside them, and the plan does not check this one |
 | `min_master_version` | A floor, not the version the cluster is created at: the cluster starts at the release channel's default, and every plan fails if the control plane runs below the floor (P1) |
@@ -413,6 +415,7 @@ stat -c '%U:%G %A' /home/dev    # dev:dev drwxr-sr-x — no w for group or other
 
 ## Related
 
+- [Prepare a Kubernetes deployment](prepare.md)
 - [The Kubernetes deployment at a glance](overview.md)
 - [Back up and restore](backup.md): give the CP's disk a snapshot schedule after the first start
 - [Set up alerts](alerts.md)

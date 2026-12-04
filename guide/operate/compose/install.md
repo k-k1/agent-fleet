@@ -15,7 +15,7 @@ What each step decides is in [Install Agent Fleet](../install.md), and what to p
 | What you do | What happens |
 |---|---|
 | Create `.env` and write the secrets, `DOCKER_GID`, the public URL and the IdP | The Control Plane starts with these values |
-| Provide the workspace image (build or pull it) | The Control Plane can start a workspace per member with `docker run` |
+| Provide the workspace image (pull it, or build it from source) | The Control Plane can start a workspace per member with `docker run` |
 | Start it with `docker compose up -d` | The Control Plane (`cp`) and Caddy run, and Caddy obtains the TLS certificate |
 | Sign in with a `SUPER_ADMIN_EMAILS` account | That account becomes the deployment administrator and can launch a workspace |
 
@@ -58,17 +58,73 @@ An IdP that only speaks SAML (HENNGE One, TrustLogin, CloudGate …) goes behind
 - Where the kernel has withdrawn the instruction (seen on AMD Ryzen Embedded, whose RDRAND returns a constant), the Agent masks it out of OpenSSL's CPU detection and runs agy anyway. Its randomness then comes from the kernel rather than the CPU, and the Console's agy card says so
 - A deployment that requires the FIPS module's own entropy path sets `AF_AGY_RDRAND_MASK=0`. `agy` is then hidden from the agent selector
 
-## Starting from a published release
+## 1. Start from a published release
 
-The `install-compose.sh` helper in the [distribution repo](https://github.com/k-k1/agent-fleet-dist) fetches, verifies and extracts the bundle and pulls the images from GHCR.
-It leaves you at the `cp .env.example .env` step of step 1 below. The steps on this page are the manual (or from-source) path.
+A published release needs no build: the Control Plane, Caddy and workspace images come from GHCR, and the release bundle carries the compose files.
+The `install-compose.sh` helper in the [distribution repo](https://github.com/k-k1/agent-fleet-dist) takes you from nothing to a running Console. Run it on the host:
 
-## 1. Configure and start from source
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-compose.sh | bash
+```
+
+| Step | What it does |
+|---|---|
+| Fetch | Downloads the latest bundle (or the one named in `AF_VERSION`), checks it against the release's `SHA256SUMS`, and extracts it into `./agent-fleet-<version>/` |
+| Pull | Pulls the `cp` and `caddy` images and the workspace image (`docker compose pull` does not fetch the latter, so it does that one itself) |
+| Ask | Asks the questions below on the terminal, then writes `.env` from `.env.example` (mode 600, comments kept) |
+| Prepare | Generates `AF_MASTER_KEY` and `AF_COOKIE_SECRET`, fills `DOCKER_GID` from the host, and creates `DATA_DIR` owned by 1000:1000. It asks for `sudo` only for that directory |
+| Start | Offers `docker compose up -d` and waits for `/healthz` to answer `ok` |
+
+What it asks, and which `.env` key the answer fills:
+
+| Question | Key |
+|---|---|
+| The Console's DNS name | `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL` |
+| The sign-in provider: `google`, `oidc` (Entra ID, Okta, Keycloak …) or `none`, then its client ID and secret (read without echo) | `GOOGLE_OAUTH_*`, or `AF_OIDC_PROVIDERS` and `AF_OIDC_<ID>_*` |
+| The first administrator | `SUPER_ADMIN_EMAILS` |
+| Who may sign in: addresses or domains (default: the administrator) | `AF_OAUTH_ALLOWED_EMAILS`, `AF_OAUTH_ALLOWED_DOMAINS` |
+| Whether others are admitted by invitation or automatically (default `invite`) | `AF_PROVISION` |
+| The data directory (default from `.env.example`) | `DATA_DIR` |
+
+- The helper prints `AF_MASTER_KEY` **once**, when it generates it, and waits for you to put it in a password vault. It is in neither `DATA_DIR` nor the backups ([Handle the deployment keys](../secure/deployment-keys.md))
+- **It never overwrites an existing `.env`.** Run it again on a configured directory and nothing in `.env` changes
+- GitHub as a sign-in provider, and any other key, are not asked: choose `none` or edit `.env` afterwards. `.env.example` explains each variable
+- Register `https://<PUBLIC_DOMAIN>/oauth2/callback` at the IdP ([step 3](#3-write-the-sign-in-idp)); the helper prints it when it asks for the provider
+- On a Mac the helper only fetches, because the Mac setup has its own values ([Run on an Apple Silicon Mac](macos.md))
+
+### Without a terminal
+
+Another script (the ec2-single installer, for one) can give the answers as variables, or as a file of `AF_INSTALL_*=value` lines named by `AF_INSTALL_ANSWERS` (read line by line, never sourced; a variable that is set wins over the file). Once any answer is given the helper never prompts. The answers are checked before the helper touches the network: a missing or invalid one exits 2 and nothing is downloaded. Values with a space, a quote, `$` or a backslash are refused (put such a value in `.env` by hand), every administrator must be covered by the sign-in list (or they could not sign in), and `AF_MASTER_KEY` / `AF_COOKIE_SECRET` you supply must be at least 32 bytes (43+ base64 characters or 64+ hex digits). A pinned `AF_VERSION` whose directory already holds a `.env` skips the answers altogether. The file may use CRLF line endings; a variable that is set, even empty, wins over the file. `AF_SKIP_CONFIG=1` and macOS never read it.
+
+| Variable | Fills | Notes |
+|---|---|---|
+| `AF_INSTALL_DOMAIN` | `PUBLIC_DOMAIN`, `PUBLIC_BASE_URL` | Required |
+| `AF_INSTALL_IDP` | | Required: `google`, `oidc` or `none` |
+| `AF_INSTALL_GOOGLE_CLIENT_ID`, `AF_INSTALL_GOOGLE_CLIENT_SECRET` | `GOOGLE_OAUTH_CLIENT_ID`, `_SECRET` | Required with `google` |
+| `AF_INSTALL_OIDC_ID`, `_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_TRUST` | `AF_OIDC_PROVIDERS`, `AF_OIDC_<ID>_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_TRUST` | Required with `oidc`. `_ID` is a short lowercase name such as `entra`; `_TRUST` is `email_verified` or `issuer` |
+| `AF_INSTALL_ADMIN` | `SUPER_ADMIN_EMAILS` | Required. Comma-separated |
+| `AF_INSTALL_ALLOWED` | `AF_OAUTH_ALLOWED_EMAILS`, `_DOMAINS` | Addresses, or domains as `example.com` or `@example.com`. Default: the administrator addresses |
+| `AF_INSTALL_PROVISION` | `AF_PROVISION` | `invite` (default) or `auto` |
+| `AF_INSTALL_DATA_DIR` | `DATA_DIR` | A plain absolute path (no `..`, `:` or empty components), not under `/tmp` and not resolving into it through a symlink |
+| `AF_INSTALL_DOCKER_GID` | `DOCKER_GID` | Default: the host's `docker` group, else the group of `/var/run/docker.sock` |
+| `AF_INSTALL_MASTER_KEY`, `AF_INSTALL_COOKIE_SECRET` | `AF_MASTER_KEY`, `AF_COOKIE_SECRET` | Default: generated. A generated master key is printed once, to stderr, and the run goes on without waiting; one you supply is not printed |
+| `AF_INSTALL_UP` | | `1` runs `docker compose up -d` and waits for `/healthz` (`AF_INSTALL_HEALTH_TIMEOUT` seconds, 1–3600, default 120). Default `0`. Not honoured with `AF_INSTALL_IDP=none` (there is no way to sign in yet), when `DATA_DIR` could not be created, or when a `.env` already exists. A failed start or wait exits 1 |
+
+`AF_VERSION`, `AF_DEST`, `AF_SKIP_PULL=1` and `AF_SKIP_CONFIG=1` (fetch only, write no `.env`) work as before. With no answer and no terminal the helper only fetches, as it always did, and prints the manual steps.
+
+```bash
+AF_INSTALL_ANSWERS=./answers.env AF_INSTALL_UP=1 \
+  bash <(curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-compose.sh)
+```
+
+### The same steps by hand
+
+Do these in the extracted directory when you prefer not to use the helper, or to change something it wrote.
 
 Create `DATA_DIR` so that the user the Control Plane runs as (uid 1000, `user: "1000:1000"` in `docker-compose.yml`) can write it. An ordinary user cannot create the default `/srv/agent-fleet/data`, so 4) below creates it with `sudo` and hands it to 1000:1000.
 
 ```bash
-cd deploy/compose
+cd agent-fleet-<version>
 cp .env.example .env
 # 1) generate secrets and put them in .env:
 head -c 32 /dev/urandom | base64   # -> AF_MASTER_KEY   (store a copy in a vault!)
@@ -82,11 +138,11 @@ getent group docker | cut -d: -f3  # -> DOCKER_GID
 DATA_DIR="$(grep -E '^DATA_DIR=' .env | cut -d= -f2)"
 sudo mkdir -p "$DATA_DIR" && sudo chown 1000:1000 "$DATA_DIR"
 
-# 5) build the per-user workspace image (compose builds only the CP; the CP
-#    launches workspaces from WS_IMAGE, agent-fleet/workspace:dev by default):
-docker build -t agent-fleet/workspace:dev ../../workspace
+# 5) pull the images (leave REGISTRY, VERSION and WS_IMAGE at the values the bundle ships with):
+docker compose pull                                        # cp + caddy
+docker pull "$(grep -E '^WS_IMAGE=' .env | cut -d= -f2)"   # workspace (see below)
 
-docker compose up -d --build     # from source
+docker compose up -d
 docker compose logs -f cp
 ```
 
@@ -94,20 +150,22 @@ docker compose logs -f cp
 - A wrong `DOCKER_GID` gives "permission denied" on the docker socket
 - `.env.example` itself explains each variable. What to choose is in steps 1–4 of [Install Agent Fleet](../install.md)
 
-## 2. Start from the published release images
-
-To run a published release instead of building, leave `REGISTRY`, `VERSION` and `WS_IMAGE` at the values the bundle ships with, skip 5) of step 1 (the image build), and pull.
-
-```bash
-docker compose pull                                  # cp + caddy
-docker pull "$(grep -E '^WS_IMAGE=' .env | cut -d= -f2)"   # workspace (see below)
-docker compose up -d
-```
-
 The workspace image is **not a compose service**. The Control Plane starts it per member with `docker run`, so `docker compose pull` does not fetch it.
 
 - You need not pull it up front: the first workspace start pulls it on demand
 - Pulling it up front spares whoever presses Start first a wait of several minutes
+
+## 2. Build from source (for contributors)
+
+From a checkout of the repository, build the images instead of pulling them. Work in `deploy/compose/`, do 1) to 4) of [the steps by hand](#the-same-steps-by-hand) (`cp .env.example .env`, secrets, `DOCKER_GID`, the values, `DATA_DIR`), and keep the template's `VERSION=dev` and `WS_IMAGE=agent-fleet/workspace:dev`. Then:
+
+```bash
+# Compose builds only the CP; the CP launches workspaces from WS_IMAGE.
+docker build -t agent-fleet/workspace:dev ../../workspace
+
+docker compose up -d --build
+docker compose logs -f cp
+```
 
 ## 3. Write the sign-in IdP
 

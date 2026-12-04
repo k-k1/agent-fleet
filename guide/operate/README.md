@@ -147,6 +147,7 @@ What people running Agent Fleet on their own infrastructure want to do, one task
 | Page | What you can do |
 |---|---|
 | [The Kubernetes deployment at a glance](kubernetes/overview.md) | Learn what gets built where, the preconditions the cluster must meet, and the GKE disk quota |
+| [Prepare a Kubernetes deployment](kubernetes/prepare.md) | Check what to ask others for, what cannot change later and what to decide, before you build |
 | [Build on GKE](kubernetes/gke.md) | Stand it up with Terraform and the manifests, from the project to checking the load balancer |
 | [Build on another cluster](kubernetes/other-clusters.md) | Stand it up on a cluster other than GKE from the generic overlay |
 | [Upgrade the CP](kubernetes/upgrade.md) | Back up, move to a new version, and go back if you must |

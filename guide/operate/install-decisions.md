@@ -8,7 +8,7 @@ source_of_truth: "`deploy/compose/.env.example` and the Console's Admin screen (
 English | [日本語](install-decisions.ja.md)
 
 What to decide before you start (how the certificate is obtained, how people not yet on a roster are let in, whether to split tenants), and how to decide each tenant's sign-in.
-All of it can be changed later.
+All of it can be changed later. The variable names are those of Docker Compose's `.env`; where each target sets them is in [Deployment decisions](../ref/deploy-decisions.md#where-each-target-sets-it).
 
 ## How it works
 
@@ -21,7 +21,7 @@ All of it can be changed later.
 
 ## Whether to use `tls internal`
 
-Caddy obtains the public domain's certificate from Let's Encrypt automatically. That needs public DNS, and ports 80 and 443 reachable from outside.
+This is a Docker Compose decision; ECS and GKE obtain the certificate themselves. Caddy obtains the public domain's certificate from Let's Encrypt automatically. That needs public DNS, and ports 80 and 443 reachable from outside.
 
 | Situation | Choose |
 |---|---|
@@ -44,7 +44,7 @@ Decide what happens when somebody not yet on a roster signs in.
 
 - **You can start with `invite` from the first boot.** A `SUPER_ADMIN_EMAILS` account reaches **Admin** without being a member of any tenant
 - Somebody not invited yet sees a "You haven't been invited yet" page showing the address they signed in with. Have them pass that address on, and you can add it to the roster as it is
-- Only `.env.example` (and the ECS `AfProvision` parameter) default to `invite`. The Control Plane's own default is `auto`, so an existing `.env` that never set `AF_PROVISION` behaves as before
+- Only `.env.example` (and the ECS `AfProvision` parameter) default to `invite`. The Control Plane's own default is `auto`, so an existing `.env` that never set `AF_PROVISION` behaves as before. The `cp.env` shipped for GKE has no `AF_PROVISION` either: add it there
 - Switching a running deployment to `invite` does not affect current members. Anyone who belongs somewhere has that roster read first. Only automatic admission of new people stops
 
 ## One tenant, or several

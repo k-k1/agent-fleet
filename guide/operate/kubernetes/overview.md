@@ -145,6 +145,7 @@ The commands on the operating pages assume the shell variables of the GKE page (
 
 | Page | What you can do |
 |---|---|
+| [Prepare a Kubernetes deployment](prepare.md) | Check what to ask others for, what cannot change later and what to decide, before you build |
 | [Build on GKE](gke.md) | Stand it up on GKE, from Terraform to checking the load balancer |
 | [Build on another cluster](other-clusters.md) | Stand it up on a cluster other than GKE from the generic overlay |
 | [Upgrade the CP](upgrade.md) | Take backups, move to a new version, and go back if you must |

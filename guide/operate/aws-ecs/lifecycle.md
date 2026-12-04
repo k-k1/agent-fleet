@@ -45,7 +45,7 @@ A deployment is addressed the way `update.sh` addresses one, by **AWS profile**,
 It writes the parameters each stack was deployed with to `~/.config/agent-fleet/deploy/<profile>.<region>/`. The values are account-specific, so they live outside the repository.
 
 - The templates live in the repository, but **what was passed to them lives only inside the deployment**, and `delete-stack` takes it away
-- `teardown.sh` refuses to run without the capture, and `standup.sh` has nothing to deploy with
+- `teardown.sh` refuses to run without the capture, and `standup.sh` has nothing to deploy with. A first build has no capture yet: it reads a filled-in copy of `deploy/aws/ecs/example/` through `--params-dir` ([Build from a parameter file](install.md#build-from-a-parameter-file))
 - **Secrets are neither captured nor restored.** The SSM SecureStrings are not CloudFormation parameters; `standup.sh` only checks that they exist. A teardown keeps `/af-cp/*` by default, so the same account can be built into again
 - A parameter captured **empty** takes its value from the stack output of the same name, if there is one. An empty parameter often means "the stack made this itself", and the id of what it made then exists only as an output (`NatEipAllocationId`, for example: [Pin the outbound IP address](egress-ip.md))
 

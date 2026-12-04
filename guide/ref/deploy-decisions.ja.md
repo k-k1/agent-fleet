@@ -9,7 +9,7 @@ source_of_truth: "設定先の名前は `deploy/compose/.env.example`、`deploy/
 [English](deploy-decisions.md) | 日本語
 
 配備を立てる前に決めることを、どの形態にも共通の番号（D-01 など）で並べた表です。
-形態ごとの準備のページ（[Docker Compose での配備を準備する](../operate/compose/prepare.ja.md)、[ECS への配備を準備する](../operate/aws-ecs/prepare.ja.md) など）は、この番号で項目を指します。
+形態ごとの準備のページ（[Docker Compose での配備を準備する](../operate/compose/prepare.ja.md)、[ECS への配備を準備する](../operate/aws-ecs/prepare.ja.md)、[Kubernetes への配備を準備する](../operate/kubernetes/prepare.ja.md)）は、この番号で項目を指します。
 選び方の理由は各行の「詳しく」のページにあり、この表には書きません。
 
 ## あとから変えられるか

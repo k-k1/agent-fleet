@@ -71,9 +71,12 @@ mkdir -p "$OUT/params"
 chmod 700 "$OUT" "$OUT/params" 2>/dev/null || true
 
 save_params() {  # save_params <stack> <slug>
-  local stack="$1" slug="$2" f
+  local stack="$1" slug="$2" f st
   f="$OUT/params/$slug"
-  if ! af_stack_exists "$stack"; then
+  # A read that fails is a failed capture, never "not found": a record missing a file cannot
+  # build the deployment back.
+  st="$(af_stack_status "$stack")" || exit 1
+  if [ -z "$st" ]; then
     echo "  - $slug: stack '$stack' not found — skipped"
     return 0
   fi
@@ -98,8 +101,9 @@ save_params() {  # save_params <stack> <slug>
   # not know, and most Outputs (VpcId and friends) are not parameters at all.
   local outs key val
   outs="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$stack" \
-    --query "Stacks[0].Outputs[].join('=',[OutputKey,OutputValue])" \
-    --output text 2>/dev/null | tr '\t' '\n' | grep -v '^$' || true)"
+    --query "Stacks[0].Outputs[].join('=',[OutputKey,OutputValue])" --output text)" \
+    || { echo "ERROR: cannot read the outputs of $stack" >&2; exit 1; }
+  outs="$(printf '%s' "$outs" | tr '\t' '\n' | grep -v -e '^$' -e '^None$' || true)"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     key="${line%%=*}"; val="${line#*=}"

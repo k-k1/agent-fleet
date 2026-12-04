@@ -44,7 +44,12 @@ af_state_dir() {
   echo "$(af_state_root)/$key"
 }
 
-# af_env_init <profile> <region> <ingress-stack> — resolve the deployment.
+# af_env_init <profile> <region> <ingress-stack> [<params-dir>] — resolve the deployment.
+#
+# <params-dir> is standup.sh --params-dir: a first build reads a directory the operator filled
+# in, because nothing has been captured yet. It is an argument and not an environment variable
+# on purpose: one inherited from a parent shell would make teardown.sh take the fill-in file
+# for a capture and capture-env.sh write into it. af_state_dir keeps naming the capture alone.
 #
 # The live deployment is the source of truth: stack names, FQDN and persistence are all
 # read from it (copy them into an alias or a naming convention and you silently touch
@@ -55,10 +60,14 @@ af_env_init() {
   AF_REGION="${2:?--region is required}"
   AF_STACK_INGRESS="${3:-af-ecs-ingress}"
   AWS=(aws --profile "$AF_PROFILE" --region "$AF_REGION")
-  AF_ENV_DIR="$(af_state_dir)"
+  AF_ENV_DIR="${4:-$(af_state_dir)}"
   AF_LIVE=0
 
-  if af_stack_exists "$AF_STACK_INGRESS"; then
+  # REVIEW_IN_PROGRESS is a stack whose first change set never ran: it holds nothing yet, and
+  # a first build cut off at that point has to be able to start again.
+  local ingress_status
+  ingress_status="$(af_stack_status "$AF_STACK_INGRESS")" || exit 1
+  if [ -n "$ingress_status" ] && [ "$ingress_status" != REVIEW_IN_PROGRESS ]; then
     AF_LIVE=1
     AF_FQDN="$(af_stack_param "$AF_STACK_INGRESS" Fqdn)"
     AF_STACK_NETWORK="$(af_stack_param "$AF_STACK_INGRESS" NetworkStackName)"
@@ -224,6 +233,20 @@ af_confirm() {
 # af_stack_exists <stack>
 af_stack_exists() {
   "${AWS[@]}" cloudformation describe-stacks --stack-name "$1" >/dev/null 2>&1
+}
+
+# af_stack_status <stack> — prints the stack's status, nothing when it does not exist; returns 1
+# (and says why) on any other failure. Only the ValidationError "does not exist" means absent: a
+# throttled or denied read taken for "no stack" would start a first build beside a live one.
+af_stack_status() {
+  local out
+  if out="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$1" --query 'Stacks[0].StackStatus' --output text 2>&1)"; then
+    printf '%s' "$out"
+  else
+    case "$out" in *ValidationError*"does not exist"*) return 0 ;; esac
+    echo "ERROR: cannot read stack $1: $out" >&2
+    return 1
+  fi
 }
 
 # af_stack_param <stack> <key> — read one parameter off a live stack (empty when absent).
@@ -663,7 +686,20 @@ af_cfn_bucket() {
 # is the big one, so S3" — repeats the same incident on the next template that grows.
 af_cfn_deploy() {
   local stack="$1" tpl="$2"; shift 2
-  local size bucket extra=()
+  local size bucket extra=() st i
+  # A run that was cut off (a CloudShell session ending, a closed laptop) leaves the stack
+  # deploying on AWS, and `cloudformation deploy` refuses a stack in progress. Wait for it,
+  # so running the same command again is how to continue.
+  for i in $(seq 1 "${AF_CFN_WAIT_TRIES:-360}"); do
+    st="$(af_stack_status "$stack")" || return 1
+    case "$st" in REVIEW_IN_PROGRESS) break ;; *_IN_PROGRESS) ;; *) break ;; esac
+    [ "$i" != 1 ] || echo "    · $stack is $st (an earlier run is still deploying it); waiting"
+    sleep "${AF_CFN_WAIT_SEC:-10}"
+  done
+  case "$st" in
+    REVIEW_IN_PROGRESS) ;;
+    *_IN_PROGRESS) echo "ERROR: $stack is still $st after the wait; run again once it settles" >&2; return 1 ;;
+  esac
   size="$(wc -c < "$tpl" | tr -d ' ')"
   if [ "$size" -gt "$AF_CFN_TEMPLATE_MAX" ]; then
     bucket="$(af_cfn_bucket)"
@@ -929,7 +965,9 @@ af_read_params() {
   AF_PARAMS=()
   [ -r "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in ""|\#*) continue ;; esac
+    # Blank and comment lines, indented ones included: an indented "  # note" would otherwise
+    # reach --parameter-overrides as a parameter.
+    [[ "$line" =~ ^[[:space:]]*(#.*)?$ ]] && continue
     AF_PARAMS+=("$line")
   done < "$f"
 }

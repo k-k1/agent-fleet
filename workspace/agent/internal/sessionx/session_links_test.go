@@ -21,8 +21,11 @@ func stubLinks(t *testing.T, origins map[string]string, prs map[branchpr.Key]*br
 func stubLinksBB(t *testing.T, origins map[string]string, prs, bbPRs map[branchpr.Key]*branchpr.PR,
 	ports map[string][]int, bbAsked *[][]branchpr.Key) *[][]branchpr.Key {
 	t.Helper()
-	oldPR, oldBB, oldPorts, oldOrigin := lookupPRs, lookupBitbucketPRs, lookupPorts, originOf
-	t.Cleanup(func() { lookupPRs, lookupBitbucketPRs, lookupPorts, originOf = oldPR, oldBB, oldPorts, oldOrigin })
+	oldPR, oldBB, oldPorts, oldOrigin, oldWarm := lookupPRs, lookupBitbucketPRs, lookupPorts, originOf, warmOriginsFn
+	t.Cleanup(func() {
+		lookupPRs, lookupBitbucketPRs, lookupPorts, originOf, warmOriginsFn = oldPR, oldBB, oldPorts, oldOrigin, oldWarm
+	})
+	warmOriginsFn = func([]string, time.Time) {}
 	var asked [][]branchpr.Key
 	lookupPRs = func(keys []branchpr.Key, _ time.Time) map[branchpr.Key]*branchpr.PR {
 		asked = append(asked, keys)

@@ -108,7 +108,8 @@ const meterOwedMax = 64
 // A date that left the window with a tenant reservation still open (its upstream has not answered
 // for longer than the window) is owed (oweLocked): it is reported apart from the window, at most
 // meterOwedMax of them per report, and does not hold the cursor, so the window's dates keep being
-// collected however long it stays open and however many there are.
+// collected however long it stays open and however many there are. It stays owed, across restarts
+// too (meterDay.Owed), until the CP confirms it stored the final state (applyCollected).
 func (m *meterStore) report(ctx context.Context, run, since string) (MeterReport, error) {
 	if err := ctx.Err(); err != nil {
 		return MeterReport{}, err
@@ -251,15 +252,17 @@ func (m *meterStore) adoptedLocked() []MeterAdopted {
 	return out
 }
 
-// owedReportLocked is the owed dates one report carries: the closed ones first, least reported
-// first, so each final state goes out in turn however many are owed, then the open ones, oldest
-// first.
+// owedReportLocked is the owed dates one report carries: the closed ones first, those the CP has
+// not confirmed before those it has, then least reported first, so each final state goes out in
+// turn however many are owed and one whose pulls failed keeps its place; then the open ones,
+// oldest first.
 func (m *meterStore) owedReportLocked() []MeterReportDay {
 	window := dateAdd(m.open, -meterRetention)
 	dates := make([]string, 0, len(m.owed))
 	for date := range m.owed {
-		// Still in the window: reported there, once, until the tick moves it out.
-		if date < window && m.days[date] != nil {
+		// Still in the window: reported there, once, until the tick moves it out. One whose
+		// original record is not read yet waits for it, as in the window (m.unread).
+		if date < window && m.days[date] != nil && !m.unread[date] {
 			dates = append(dates, date)
 		}
 	}
@@ -267,6 +270,9 @@ func (m *meterStore) owedReportLocked() []MeterReportDay {
 		a, b := m.owed[dates[i]], m.owed[dates[j]]
 		if (a.closed != "") != (b.closed != "") {
 			return a.closed != ""
+		}
+		if a.confirmed != b.confirmed {
+			return !a.confirmed
 		}
 		if a.reported != b.reported {
 			return a.reported < b.reported

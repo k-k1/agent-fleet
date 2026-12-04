@@ -15,8 +15,9 @@ package memoryx
 //	  → no session of the target kind is working
 //	then snapshot.
 //
-// The walk is limited by glob to projects/*/memory, so the 883MB of transcripts on the same
-// mount are never stat'ed. Being a poll, a dropped hook cannot leave a hole in the history,
+// The walk is limited to projects/*/memory (memoryDirCanHold prunes the rest, and the claude
+// root's listing is cached, see memory_trigger_scan.go), so the 883MB of transcripts on the
+// same mount are never stat'ed. Being a poll, a dropped hook cannot leave a hole in the history,
 // and it doubles as docs/log/39's "15-minute tick as insurance".
 //
 // Deferring on busy has a cap (MaxDefer, 30 minutes by default). As the false-idle work
@@ -154,12 +155,11 @@ func memoryShouldSnapshot(in memoryTriggerInput) bool {
 
 // memoryNewestChange returns the newest mtime among the allowlisted files of every root.
 func memoryNewestChange() time.Time {
+	now := time.Now()
 	var newest time.Time
 	for _, r := range memoryRoots() {
-		for _, f := range memoryCollect(r) {
-			if t := time.Unix(f.MTime, 0); t.After(newest) {
-				newest = t
-			}
+		if t := memoryRootNewest(r, now); t.After(newest) {
+			newest = t
 		}
 	}
 	return newest

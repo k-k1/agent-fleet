@@ -1,0 +1,3 @@
+# 20-platform — the ECS cluster, ECR repositories and IAM roles. Every parameter has a default,
+# so this file may hold nothing but the namespace name.
+ServiceConnectNamespace=af.internal
