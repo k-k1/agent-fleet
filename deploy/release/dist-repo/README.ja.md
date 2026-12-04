@@ -328,6 +328,11 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 IdP には `https://<fqdn>/oauth2/callback` を登録します。残りと、質問なしで実行するための
 `AF_INSTALL_*` の答えは、ガイドの「ECS に構築する」にあります。
 
+同じコマンドで、Docker Compose 版を EC2 1 台に構築することもできます。最初の質問に `ec2-single` と
+答えます（答えを変数で渡す実行では、その中に `AF_INSTALL_TARGET=ec2-single` を入れます）。インスタンスは初回の起動で、SSM から
+シークレットを読んでリリースを入れます。新しい `AF_VERSION` での再実行は、Systems Manager の Run Command で
+更新します（SSH は要りません）。残りはガイドの「EC2 1 台に構築する」にあります。
+
 ## アンインストール / データの消去（native 版）
 
 ```bash

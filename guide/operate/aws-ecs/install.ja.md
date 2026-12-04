@@ -32,7 +32,7 @@ AWS の ECS に Agent Fleet を構築し、Control Plane を起動して、IdP �
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash
 ```
 
-最新のリリースをダウンロードし（`AF_VERSION=<v>` で固定できます）、リリースの `SHA256SUMS` と照合して、`crane` を取ってきます。続いて、スタック名の接頭辞、Console の DNS 名、その Route 53 のゾーン（合う公開ゾーンを候補に出します）、管理者、サインインを許す人、IdP のクライアント、`Persistence`、EC2 スロットプールを使うかを尋ねます。答えから `~/agent-fleet-ecs/` の下に[パラメータのディレクトリ](#パラメータファイルから構築する)を書き、`standup.sh` に渡します。`standup.sh` が計画を表示し、あなたが確かめると構築が始まります。30 分ほどかかります。
+最初の質問は何を構築するかで、`ecs`（このページ。既定）か、Docker Compose を動かす EC2 1 台の `ec2-single`（[EC2 1 台に構築する](../aws-ec2-single.ja.md#aws-cloudshell-から構築する)）です。最新のリリースをダウンロードし（`AF_VERSION=<v>` で固定できます）、リリースの `SHA256SUMS` と照合して、`crane` を取ってきます。続いて、スタック名の接頭辞、Console の DNS 名、その Route 53 のゾーン（合う公開ゾーンを候補に出します）、管理者、サインインを許す人、IdP のクライアント、`Persistence`、EC2 スロットプールを使うかを尋ねます。答えから `~/agent-fleet-ecs/` の下に[パラメータのディレクトリ](#パラメータファイルから構築する)を書き、`standup.sh` に渡します。`standup.sh` が計画を表示し、あなたが確かめると構築が始まります。30 分ほどかかります。
 
 | すること | 詳しく |
 |---|---|

@@ -348,6 +348,13 @@ interrupted build, or with a newer `AF_VERSION=<version>` to upgrade. Register
 `https://<fqdn>/oauth2/callback` with your IdP. The guide's "Build on ECS" has the rest,
 including the `AF_INSTALL_*` answers for a run without questions.
 
+The same command builds the Docker Compose edition on one EC2 instance instead: answer
+`ec2-single` to its first question (a run given its answers as variables needs
+`AF_INSTALL_TARGET=ec2-single` among them). The
+instance installs the release on its first boot, with the secrets read from SSM, and a re-run
+with a newer `AF_VERSION` upgrades it through Systems Manager Run Command, no SSH needed. The
+guide's "Deploy on a single EC2 instance" has the rest.
+
 ## Uninstalling / removing data (native edition)
 
 ```bash
