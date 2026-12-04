@@ -18,12 +18,16 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/k-k1/agent-fleet/control-plane/internal/releasenotice"
 )
 
 func TestMain(m *testing.M) {
 	// Port 1 refuses instantly, so the background refresh a handler test kicks off dies
 	// without waiting and without leaving the host.
 	cliRelease = newCLIReleaseCache("http://127.0.0.1:1")
+	// Same for the release notice: no test may look up the real distribution repository.
+	releaseNotice = releasenotice.New("http://127.0.0.1:1", releasenotice.DefaultRepo)
 	code := m.Run()
 	// Not this file's own cleanup: engine_gateway_props_test.go's shared fixture needs a
 	// directory that outlives every individual test (t.TempDir() would be removed by the

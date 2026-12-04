@@ -171,6 +171,7 @@ wherever the Control Plane serves the engine panel, **Cloud cost** on AWS.
 | Read aloud | the speech engine's mode, and the shared pronunciation dictionary | [Run the read-aloud engine](../operate/engines/read-aloud.md) |
 | Appearance | the deployment's colour and label, to tell one deployment from the next | [Tell deployments apart](../operate/run/deployment-label.md) |
 | Dev sign-in | the development OIDC IdP switch, for apps on preview subdomains | [Use development sign-in](../operate/secure/dev-signin.md#turn-the-development-oidc-idp-on-or-off) |
+| New releases | the switch for the notice that a newer release is out (deployment administrators only; off means no lookup) | [Know when a new release is out](../operate/run/upgrade.md#know-when-a-new-release-is-out) |
 | Model access | who decides what (the operator setting, read-only); the restriction for all tenants; the tenants, each opened on its own page to change the restriction on it and its provided-model grant; the provided-model source | [Choose which models members may use](../admin/access/model-access.md#for-the-deployment-administrator) |
 | Inference engines | the self-hosted engines: mode, GPU class, model catalogue, state and history | [Run inference engines on your own GPUs](../operate/engines/gpu.md) |
 | API tokens | the Hugging Face and Civitai tokens, and the Civitai Red switch, for taking models in | [Take models into the inference engines](../operate/engines/models.md#register-the-tokens) |

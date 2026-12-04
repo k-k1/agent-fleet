@@ -30,7 +30,7 @@ If a feature ships and does not appear here, it is not done
 | Live terminal attached to a session | member | main area | [Use the terminal](../user/files/terminal.md) |
 | Terminal round-trip time (keystroke lag) | member | terminal pane header | [Use the terminal](../user/files/terminal.md) |
 | Ctrl+C / Ctrl+V copy and paste in the terminal | member | terminal | [Use the terminal](../user/files/terminal.md#copy-and-paste) |
-| Terminals view — every shell by the place it was opened in, every SSM session by machine, with the shell / SSM start and tidy | member | activity bar → Terminals; the terminal count chip on a repository or space row of Sessions | [Find your shells and SSM sessions](../user/sessions/terminals.md) |
+| Terminals view — every shell by the place it was opened in, every SSM session by machine, as cards with the window title, command, folder and last use; Duplicate; the shell / SSM start and tidy | member | activity bar → Terminals; the terminal count chip on a repository or space row of Sessions | [Find your shells and SSM sessions](../user/sessions/terminals.md) |
 | Resume a stopped session | member | left pane → the session | [Stop and resume a session](../user/sessions/stop-resume.md) |
 | Home — what waits for you, where you left off, at a glance, and the first-run setup | member | the empty main area, activity bar → Home, or leader `g h` | [Find your way around the screen](../user/start/console-tour.md#home) |
 | Sessions overview — every running session as a card | member | activity bar → Sessions overview, or leader `g s` | [View sessions as cards](../user/fleet/overview.md) |
@@ -185,6 +185,7 @@ Every row is under **Tenant settings**. [admin/](../admin/README.md) is the shel
 | Ingress, TLS and sign-in providers | deployment admin | a shell | [Sign-in](../operate/signin/overview.md) |
 | Audit log and egress control | deployment admin | Admin | [Control outbound traffic](../operate/secure/egress.md) |
 | Which client hosts MCP OAuth trusts | deployment admin (super_admin) | Admin → MCP sign-in hosts | [Operate MCP sign-in](../operate/secure/mcp.md#decide-which-client-hosts-to-trust) |
+| The notice that a newer release is out (Compose, ECS, Kubernetes) | deployment admin (super_admin) | Admin → Deployment → New releases | [Know when a new release is out](../operate/run/upgrade.md#know-when-a-new-release-is-out) |
 | The development OIDC IdP for preview URLs | deployment admin (super_admin) | Admin → Dev sign-in | [Use development sign-in](../operate/secure/dev-signin.md#turn-the-development-oidc-idp-on-or-off) |
 | Keys at rest on AWS KMS, and a key of its own for each home | deployment admin | a stack parameter, then a shell | [Put the keys at rest on AWS KMS](../operate/keys/kms.md), [Give each home its own key](../operate/keys/home-keys.md) |
 | The deployment's colour and label (Appearance) | deployment admin (super_admin) | Admin → Appearance | [Tell deployments apart](../operate/run/deployment-label.md) |
