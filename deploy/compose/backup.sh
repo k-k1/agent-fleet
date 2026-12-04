@@ -38,9 +38,11 @@ NO_STOP=0
 # expansion and no multi-line values (update.sh refuses a .env with one). A key that is set in
 # .env, even empty, beats the environment's, as it did when the file was sourced.
 envval() {
-  local v
+  local v t
   v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" "${2:-.env}" | tail -n 1)" || return 1
-  v="${v#"${v%%[![:space:]]*}"}"
+  t="${v#"${v%%[![:space:]]*}"}"
+  case "$t" in \#*) [ "$t" = "$v" ] || t="" ;; esac   # `KEY= # note` is empty, as bash read it
+  v="$t"
   case "$v" in
     \"*\"*) v="${v#\"}"; v="${v%%\"*}" ;;
     \'*\'*) v="${v#\'}"; v="${v%%\'*}" ;;

@@ -84,9 +84,11 @@ else die "neither curl nor wget is available"; fi
 # and backup.sh reads DATA_DIR with this same rule). Value of KEY in a compose env file (default .env):
 # the last assignment, with a quoted value unquoted and an unquoted one cut at an inline " #".
 envval() {
-  local v
+  local v t
   v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" "${2:-.env}" | tail -n 1)"
-  v="${v#"${v%%[![:space:]]*}"}"
+  t="${v#"${v%%[![:space:]]*}"}"
+  case "$t" in \#*) [ "$t" = "$v" ] || t="" ;; esac   # `KEY= # note` is empty, as bash read it
+  v="$t"
   case "$v" in
     \"*\"*) v="${v#\"}"; v="${v%%\"*}" ;;
     \'*\'*) v="${v#\'}"; v="${v%%\'*}" ;;

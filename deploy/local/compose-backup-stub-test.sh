@@ -69,6 +69,16 @@ exec "$REAL_TAR" "\$@"
 FAKE
 chmod +x "$WORK/bin/tar"
 
+# sed wrapper: with STUB_SED_FAILS=<KEY> it fails for the .env read of that key only, so the
+# read-failure path after grep matched is reachable; otherwise it is the real sed.
+REAL_SED="$(command -v sed)"
+cat > "$WORK/bin/sed" <<FAKE
+#!/usr/bin/env bash
+if [ -n "\${STUB_SED_FAILS:-}" ]; then case "\$*" in *"\$STUB_SED_FAILS="*) exit 2 ;; esac; fi
+exec "$REAL_SED" "\$@"
+FAKE
+chmod +x "$WORK/bin/sed"
+
 # Run backup.sh from a copy next to a throwaway .env, so it cannot see this checkout's.
 run() { # <name> <services> <env assignments...>; sets RC, OUT, and the case's dirs
   local name="$1" services="$2"; shift 2
@@ -198,15 +208,28 @@ if [ "$(id -u)" != 0 ]; then
   [ "$(archives)" = 0 ] || fail "8e: an archive was written"
 fi
 # 8f. KEEP and OUT_DIR in .env are honoured (they were, when the file was sourced), and beat
-# the environment's: KEEP=1 prunes down to one archive, into the .env's OUT_DIR.
+# the environment's: KEEP=1 prunes down to one archive, into the .env's OUT_DIR. The newest
+# archive is the one kept, and an empty `OUT_DIR= # note` still means the default.
 C="$WORK/keep"; mkdir -p "$C/deploy" "$C/data" "$C/envout"
 cp "$ROOT/deploy/compose/backup.sh" "$C/deploy/backup.sh"
 printf '%s\n' "DATA_DIR=$C/data" "OUT_DIR=$C/envout" "KEEP=1" > "$C/deploy/.env"; echo db > "$C/data/control-plane.db"
 for stamp in 20200101-000000 20200102-000000; do : > "$C/envout/agent-fleet-$stamp.tar.gz"; done
-RC=0; OUT="$(env PATH="$WORK/bin:$PATH" OUT_DIR="$C/ignored" KEEP=0 "$C/deploy/backup.sh" --no-stop 2>&1)" || RC=$?
+printf 'cp running\n' > "$C/state"; : > "$C/calls.log"
+RC=0; OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_STATE="$C/state" OUT_DIR="$C/ignored" KEEP=0 "$C/deploy/backup.sh" --no-stop 2>&1)" || RC=$?
 [ "$RC" = 0 ] || fail "8f: rc=$RC: $OUT"
-[ "$(ls "$C/envout"/agent-fleet-*.tar.gz | wc -l)" = 1 ] || fail "8f: KEEP=1 from .env was not applied: $(ls "$C/envout")"
+kept=("$C/envout"/agent-fleet-*.tar.gz)
+[ "${#kept[@]}" = 1 ] || fail "8f: KEEP=1 from .env was not applied: ${kept[*]}"
+case "${kept[0]}" in *agent-fleet-2020*) fail "8f: the old archive was kept, not the new one" ;; esac
+[ -s "${kept[0]}" ] || fail "8f: the new archive is empty"
 [ ! -e "$C/ignored" ] || fail "8f: the environment's OUT_DIR beat .env's"
+# 8g. `OUT_DIR= # note` and `KEEP= # note` are empty, so the defaults apply (backups/, 7).
+ENV_EXTRA=$'OUT_DIR= # use default\nKEEP= # use default' ARGS="--no-stop" run emptynote $'cp\negress'
+[ "$RC" = 0 ] || fail "8g: rc=$RC: $OUT"
+[ -n "$(find "$C/deploy/backups" -name 'agent-fleet-*.tar.gz' 2>/dev/null)" ] || fail "8g: the default OUT_DIR was not used: $OUT"
+# 8h. the sed read of one key fails after grep found it: the run stops, no archive.
+ENV_EXTRA="OUT_DIR=$WORK/elsewhere" ARGS="--no-stop" run sedfails $'cp\negress' STUB_SED_FAILS=OUT_DIR
+[ "$RC" != 0 ] || fail "8h: backup.sh went on after a failed .env read"
+[ "$(archives)" = 0 ] || fail "8h: an archive was written"
 
 # 9. restore.sh reads .env the same way: restore into an empty DATA_DIR with the hostile file
 # next to it. The archive holds one entry, because restore.sh's `tar -t | head -1` under
@@ -221,5 +244,14 @@ RC=0; OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$R/calls.log" STUB_DOCKER_LOG=
 [ "$RC" = 0 ] || fail "9: restore rc=$RC: $OUT"
 grep -qF "restoring $R/one.tar.gz -> $R/parent/data" <<<"$OUT" || fail "9: wrong DATA_DIR: $OUT"
 [ ! -e "$R/deploy/PWNED" ] && [ ! -e "$R/deploy/PWNED2" ] || fail "9: .env was executed by restore.sh"
+
+# 9b. an empty DATA_DIR= in .env beats the environment's and is refused, nothing is extracted.
+R2="$WORK/restore2"; mkdir -p "$R2/deploy" "$R2/parent/data"
+cp "$ROOT/deploy/compose/restore.sh" "$R2/deploy/restore.sh"
+echo "DATA_DIR=" > "$R2/deploy/.env"
+RC=0; OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$R2/calls.log" STUB_DOCKER_LOG="$R2/docker.log" STUB_STATE="$R/state" \
+       STUB_SERVICES=$'cp\negress' DATA_DIR="$R2/parent/data" "$R2/deploy/restore.sh" "$R/one.tar.gz" 2>&1)" || RC=$?
+[ "$RC" != 0 ] || fail "9b: restore.sh fell back to the environment's DATA_DIR"
+[ -z "$(ls -A "$R2/parent/data")" ] || fail "9b: something was extracted"
 
 echo "compose backup.sh stub test: ok"
