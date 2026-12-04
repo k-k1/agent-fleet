@@ -827,11 +827,13 @@ func TestJiraNewCategoryWithoutItsDate(t *testing.T) {
 	}
 }
 
-// A read that ends in the next minute gives nothing back to that minute's count.
-func TestJiraRefundStaysInItsMinute(t *testing.T) {
+// A read that runs into the next minute counts in it too: what it sends there plus that minute's
+// own reads stay within the budget, and its refund never takes the count below zero.
+func TestJiraReadAcrossTheMinuteCountsInBoth(t *testing.T) {
 	ctx := context.Background()
 	f := newJiraFake()
 	f.block = make(chan struct{})
+	f.sent = 2
 	clk := &clock{t: jiraT0}
 	j := &Jira{Get: f.get, Now: clk.now}
 	polled := make(chan struct{})
@@ -866,5 +868,17 @@ func TestJiraRefundStaysInItsMinute(t *testing.T) {
 	j.mu.Unlock()
 	if spent < 1 {
 		t.Fatalf("spent %d after a read in the new minute", spent)
+	}
+	// Both reads renewed their token (two requests each), all sent in the new minute.
+	sent := 2 + 2
+	f.sent = 1
+	for {
+		if _, _, _, err := j.Poll(ctx, "jira:acme.atlassian.net/PROJ-7", nil, nil); err != nil {
+			break
+		}
+		sent++
+	}
+	if sent > jiraPerMinute {
+		t.Fatalf("%d requests in the new minute", sent)
 	}
 }

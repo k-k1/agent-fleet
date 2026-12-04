@@ -3,6 +3,7 @@ package jirax
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -63,5 +64,28 @@ func TestGetOnceStopsAtTheDeadline(t *testing.T) {
 	_, err := GetOnce(ctx, c, srv.URL+"/x")
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 5*time.Second {
 		t.Fatalf("%v after %v", err, time.Since(start))
+	}
+}
+
+// Every GetOnce opens its own connection: a GET on a reused one that drops before the answer is
+// re-sent by net/http without the caller knowing, past the budget.
+func TestGetOnceReusesNoConnection(t *testing.T) {
+	var conns atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{}`)) }))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			conns.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	c := &secrets.JiraCreds{Site: srv.URL, Email: "me@example.com", Token: "fake-api-tok"}
+	for range 3 {
+		if _, err := GetOnce(context.Background(), c, srv.URL+"/x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if conns.Load() != 3 {
+		t.Fatalf("%d connections for 3 reads", conns.Load())
 	}
 }

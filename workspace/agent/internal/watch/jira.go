@@ -112,6 +112,7 @@ type Jira struct {
 	limitUntil  time.Time // a 429 holds every read of the connection until then
 	windowStart time.Time
 	spent       int           // requests in the current minute, a read's possible renewal included
+	inflight    int           // requests the running read reserved and has not given back
 	running     chan struct{} // set while a Get runs, perhaps detached from a caller that gave up on it; closed when it ends
 }
 
@@ -151,7 +152,6 @@ var errJiraBusy = errors.New("the previous Jira read has not finished yet")
 func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, error) {
 	const reserve = 2
 	var done chan struct{}
-	var window time.Time
 	for done == nil {
 		now := j.clock()
 		j.mu.Lock()
@@ -161,7 +161,9 @@ func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, er
 			return JiraAnswer{}, &ErrRateLimited{Until: until}
 		}
 		if now.Sub(j.windowStart) >= time.Minute {
-			j.windowStart, j.spent = now, 0
+			// A running read may send in the new minute what it reserved in the old one: it counts
+			// in both, so no minute ever sends more than the budget.
+			j.windowStart, j.spent = now, j.inflight
 		}
 		if j.spent+reserve > jiraPerMinute {
 			until := j.windowStart.Add(time.Minute)
@@ -181,7 +183,7 @@ func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, er
 			}
 		}
 		j.spent += reserve
-		window = j.windowStart
+		j.inflight = reserve
 		done = make(chan struct{})
 		j.running = done
 		j.mu.Unlock()
@@ -197,10 +199,8 @@ func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, er
 		j.mu.Lock()
 		j.running = nil
 		close(done)
-		if j.windowStart.Equal(window) {
-			// Only to the minute it was reserved in: another minute's count owes it nothing.
-			j.spent -= reserve - min(max(a.Sent, 0), reserve)
-		}
+		j.spent = max(j.spent-(reserve-min(max(a.Sent, 0), reserve)), 0)
+		j.inflight = 0
 		if err == nil && a.Status == http.StatusTooManyRequests {
 			wait := a.RetryAfter
 			if wait <= 0 {

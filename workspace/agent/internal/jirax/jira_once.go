@@ -19,11 +19,24 @@ type OnceAnswer struct {
 	Sent int
 }
 
-// jiraOnceClient follows no redirect: a hop is a request the caller's budget never reserved, and
-// no Jira Cloud call needs one (see jiraHTTPClient). The 3xx comes back as the answer.
+// jiraOnceClient sends exactly the requests the caller's budget reserved. It follows no redirect
+// (no Jira Cloud call needs one, see jiraHTTPClient; the 3xx comes back as the answer), and it
+// keeps no idle connection, because net/http silently re-sends a GET whose reused connection
+// dropped before the response.
 var jiraOnceClient = &http.Client{
 	Timeout:       jiraHTTPClient.Timeout,
+	Transport:     jiraOnceTransport(),
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func jiraOnceTransport() http.RoundTripper {
+	t, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return http.DefaultTransport
+	}
+	t = t.Clone()
+	t.DisableKeepAlives = true
+	return t
 }
 
 // GetOnce is Get for a caller that keeps its own request budget and retries on its own schedule
