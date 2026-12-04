@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -49,6 +50,9 @@ const (
 	jiraMaxSubscriptions = 20
 	// jiraTargetMax bounds a status name given as a target.
 	jiraTargetMax = 60
+	// jiraPerMinute is ADR 0133 rule 6.2's budget for a provider without a stated hourly limit,
+	// per connection: reads and Resolves together.
+	jiraPerMinute = 30
 )
 
 // ErrJiraNotConnected is what Jira.Get answers when the member has no Jira connection.
@@ -88,6 +92,11 @@ type Jira struct {
 	// no connection); its text must carry no credential or internal address.
 	Get func(ctx context.Context, path string) (host string, body []byte, status int, err error)
 	Now func() time.Time
+
+	mu          sync.Mutex
+	limitUntil  time.Time // a 429 holds every read of the connection until then
+	windowStart time.Time
+	spent       int // reads in the current minute
 }
 
 func (j *Jira) Kind() string    { return JiraKind }
@@ -104,6 +113,60 @@ func (j *Jira) clock() time.Time {
 		return j.Now()
 	}
 	return time.Now()
+}
+
+// errJiraBudget is what a Resolve meets when the connection's reads are held back.
+var errJiraBudget = errors.New("jira reads are held back by a rate limit or the watch budget; try again in a few minutes")
+
+// read is one Get within the connection's budget. A 429 holds every read until jiraLimitWait has
+// passed (the connection's client has already obeyed a short Retry-After and retried), and
+// jiraPerMinute bounds the reads a minute; both answer ErrRateLimited, which the engine waits out.
+// The call is cut when ctx ends, so a slow Jira cannot hold up the engine's tick or a watch call
+// past its deadline; the Get itself finishes in the background, so a token it renewed is kept.
+func (j *Jira) read(ctx context.Context, path string) (string, []byte, int, error) {
+	now := j.clock()
+	j.mu.Lock()
+	if now.Before(j.limitUntil) {
+		until := j.limitUntil
+		j.mu.Unlock()
+		return "", nil, 0, &ErrRateLimited{Until: until}
+	}
+	if now.Sub(j.windowStart) >= time.Minute {
+		j.windowStart, j.spent = now, 0
+	}
+	if j.spent >= jiraPerMinute {
+		until := j.windowStart.Add(time.Minute)
+		j.mu.Unlock()
+		return "", nil, 0, &ErrRateLimited{Until: until}
+	}
+	j.spent++
+	j.mu.Unlock()
+
+	type answer struct {
+		host   string
+		body   []byte
+		status int
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		h, b, st, err := j.Get(ctx, path)
+		done <- answer{h, b, st, err}
+	}()
+	var a answer
+	select {
+	case a = <-done:
+	case <-ctx.Done():
+		return "", nil, 0, ctx.Err()
+	}
+	if a.err == nil && a.status == http.StatusTooManyRequests {
+		j.mu.Lock()
+		if u := j.clock().Add(jiraLimitWait); u.After(j.limitUntil) {
+			j.limitUntil = u
+		}
+		j.mu.Unlock()
+	}
+	return a.host, a.body, a.status, a.err
 }
 
 // jiraRef is a parsed reference.
@@ -207,19 +270,24 @@ func (is jiraIssue) ticket() (jiraTicket, error) {
 	return t, nil
 }
 
-// anyChangeVersion names the status a ticket is in for a watch on any change. It is computed the
-// same way at Resolve (the subscription's Told) and at each read, so only a status other than the
-// one at watch time is told. A move away and back within one category between two reads is missed.
-func (t jiraTicket) anyChangeVersion() string { return t.StatusID + "/" + t.CategoryChanged }
+// anyChangeVersion names the status a ticket is in for a watch on any change. It depends on the
+// answer alone, so Resolve can seed the subscription's Told with it and a read computes the same
+// value: only a status other than the one at watch time is told. A move away and back between two
+// reads is missed.
+func (t jiraTicket) anyChangeVersion() string { return t.StatusID }
 
 func (j *Jira) Resolve(ctx context.Context, ref, _ string) (Resolved, error) {
 	r, err := parseJiraRef(ref)
 	if err != nil {
 		return Resolved{}, err
 	}
-	host, body, status, err := j.Get(ctx, jiraIssuePath(r.key))
+	host, body, status, err := j.read(ctx, jiraIssuePath(r.key))
 	if errors.Is(err, ErrJiraNotConnected) {
 		return Resolved{}, &ErrRefused{"Jira is not connected: connect it under Settings > Connections first"}
+	}
+	var rl *ErrRateLimited
+	if errors.As(err, &rl) {
+		return Resolved{}, errJiraBudget
 	}
 	if err != nil {
 		return Resolved{}, err
@@ -259,7 +327,7 @@ func (j *Jira) Resolve(ctx context.Context, ref, _ string) (Resolved, error) {
 	case jiraCategories[r.target]:
 		subject += "/category/" + r.target
 	default:
-		id, err := j.statusID(ctx, is, r.target)
+		id, err := j.statusID(ctx, host, is, r.target)
 		if err != nil {
 			return Resolved{}, err
 		}
@@ -270,18 +338,26 @@ func (j *Jira) Resolve(ctx context.Context, ref, _ string) (Resolved, error) {
 	return res, nil
 }
 
-// statusID finds the status a target names among the statuses of the ticket's workflow: first its
-// own issue type's, then the project's other types'. Names are compared without case; a status id
-// is accepted too.
-func (j *Jira) statusID(ctx context.Context, is jiraIssue, target string) (string, error) {
+// statusID finds the status a target names among the statuses of the ticket's workflow (its issue
+// type's list in the project). Names are compared without case; a status id is accepted too. host
+// is the site the ticket was read from: an answer from another site (the connection switched
+// between the two reads) is refused, or the watch would pair one site's ticket with another's id.
+func (j *Jira) statusID(ctx context.Context, host string, is jiraIssue, target string) (string, error) {
 	notFound := &ErrRefused{"the ticket's workflow has no status of that name; give its exact name, or a status category: new, indeterminate or done"}
 	proj := is.Fields.Project.Key
 	if !jiraProjRE.MatchString(proj) {
 		return "", notFound
 	}
-	_, body, status, err := j.Get(ctx, "/rest/api/3/project/"+url.PathEscape(proj)+"/statuses")
+	h, body, status, err := j.read(ctx, "/rest/api/3/project/"+url.PathEscape(proj)+"/statuses")
+	var rl *ErrRateLimited
+	if errors.As(err, &rl) {
+		return "", errJiraBudget
+	}
 	if err != nil {
 		return "", err
+	}
+	if h != host {
+		return "", errors.New("the Jira connection changed sites while the watch was being made; try again")
 	}
 	if status != http.StatusOK {
 		return "", fmt.Errorf("jira answered %d for the project's statuses", status)
@@ -293,38 +369,34 @@ func (j *Jira) statusID(ctx context.Context, is jiraIssue, target string) (strin
 	if err := json.Unmarshal(body, &types); err != nil {
 		return "", errors.New("jira answered the project's statuses in an unexpected shape")
 	}
-	match := func(own bool) string {
-		for _, ty := range types {
-			if (ty.ID == is.Fields.IssueType.ID) != own {
-				continue
-			}
-			for _, s := range ty.Statuses {
-				if jiraStatusIDRE.MatchString(s.ID) && (strings.EqualFold(strings.TrimSpace(s.Name), target) || s.ID == target) {
-					return s.ID
-				}
+	for _, ty := range types {
+		if ty.ID != is.Fields.IssueType.ID {
+			continue
+		}
+		for _, s := range ty.Statuses {
+			if jiraStatusIDRE.MatchString(s.ID) && (strings.EqualFold(strings.TrimSpace(s.Name), target) || s.ID == target) {
+				return s.ID, nil
 			}
 		}
-		return ""
-	}
-	if id := match(true); id != "" {
-		return id, nil
-	}
-	if id := match(false); id != "" {
-		return id, nil
 	}
 	return "", notFound
 }
 
-// jiraCursor keeps the last answer and the counters that tell one entry into a status from the next
-// when Jira's own times cannot.
+// jiraCursor keeps the last answer and the counts of entries the reads have seen. A target's version
+// is such a count, never one of Jira's dates alone: a date missing from one answer must not make
+// the same state look new, and a state entered again must look new even when its date is missing.
 type jiraCursor struct {
 	// Floor is the newest `updated` seen, at Resolve or in a read: an answer older than it lags and
 	// is not used (the subscription's Told was taken from the newer one).
 	Floor string      `json:"floor,omitempty"`
 	Last  *jiraTicket `json:"last,omitempty"`
-	// Changes counts the status changes reads have seen, CategoryChanges the category changes.
-	Changes         int `json:"changes,omitempty"`
-	CategoryChanges int `json:"category_changes,omitempty"`
+	// StatusSince is the `updated` of the first answer that showed the current status: the latest
+	// the status can have been entered. A watch on any change made after it is told nothing of it.
+	StatusSince string `json:"status_since,omitempty"`
+	// Entries count the entries read into a status, a category and the resolved state.
+	StatusEntries   int `json:"status_entries,omitempty"`
+	CategoryEntries int `json:"category_entries,omitempty"`
+	ResolveEntries  int `json:"resolve_entries,omitempty"`
 }
 
 // SeedCursor implements CursorSeeder: a later watch's newer floor wins.
@@ -343,7 +415,31 @@ func (j *Jira) SeedCursor(raw, seed json.RawMessage) json.RawMessage {
 	return out
 }
 
-// errJiraBehind: the answer is older than one already seen and no earlier answer is kept.
+// observe moves the cursor to answer t. A date that changed between two answers that both carry
+// it means the state was left and entered again between the reads.
+func (cur *jiraCursor) observe(t jiraTicket) {
+	moved := func(a, b string) bool { return a != "" && b != "" && !jiraSame(a, b) }
+	if p := cur.Last; p == nil {
+		cur.StatusSince = t.Updated
+	} else {
+		if p.StatusID != t.StatusID || moved(p.CategoryChanged, t.CategoryChanged) {
+			cur.StatusEntries++
+			cur.StatusSince = t.Updated
+		}
+		if p.Category != t.Category || moved(p.CategoryChanged, t.CategoryChanged) {
+			cur.CategoryEntries++
+		}
+		if t.Resolved && (!p.Resolved || moved(p.ResolutionDate, t.ResolutionDate)) {
+			cur.ResolveEntries++
+		}
+	}
+	cur.Last = &t
+	if cur.Floor == "" || jiraBefore(cur.Floor, t.Updated) {
+		cur.Floor = t.Updated
+	}
+}
+
+// errJiraBehind: the answer is older than one already seen and no answer as new is kept.
 var errJiraBehind = errors.New("jira answered with an older state of the ticket than it already gave")
 
 const goneJira = "the ticket was deleted, or it can no longer be read with your Jira connection"
@@ -358,7 +454,7 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 	if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &cur)
 	}
-	host, body, status, err := j.Get(ctx, jiraIssuePath(key))
+	host, body, status, err := j.read(ctx, jiraIssuePath(key))
 	if errors.Is(err, ErrJiraNotConnected) {
 		return nil, raw, Hint{}, errors.New("jira is not connected; connect it under Settings > Connections")
 	}
@@ -387,23 +483,14 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 		return nil, raw, Hint{}, err
 	}
 	if cur.Floor != "" && jiraBefore(t.Updated, cur.Floor) {
-		if cur.Last == nil {
+		// A lagging answer changes nothing. The last answer stands only when it is not older than
+		// the floor either: a later watch's Resolve may have moved the floor past it.
+		if cur.Last == nil || jiraBefore(cur.Last.Updated, cur.Floor) {
 			return nil, raw, Hint{}, errJiraBehind
 		}
-		t = *cur.Last // a lagging answer changes nothing; the last one stands
+		t = *cur.Last
 	} else {
-		if cur.Last != nil {
-			if cur.Last.StatusID != t.StatusID {
-				cur.Changes++
-			}
-			if cur.Last.Category != t.Category {
-				cur.CategoryChanges++
-			}
-		}
-		cur.Last = &t
-		if cur.Floor == "" || jiraBefore(cur.Floor, t.Updated) {
-			cur.Floor = t.Updated
-		}
+		cur.observe(t)
 	}
 
 	at := j.clock().UTC()
@@ -421,19 +508,19 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 		case "":
 			ev = &Event{Version: t.anyChangeVersion(),
 				Summary: fmt.Sprintf("%s changed status (now in the %s category).", ref, category)}
+			// A status first read before a watch was made is history for it, even when that
+			// watch's own Resolve read an older answer.
+			if since, ok := jiraTime(cur.StatusSince); ok {
+				ev.Occurred = since
+			}
 		case "category":
 			if jiraCategories[target] && t.Category == target {
-				// The category's entry time names the episode; without it, the count of category
-				// changes read does.
-				v := t.CategoryChanged
-				if v == "" {
-					v = "c" + strconv.Itoa(cur.CategoryChanges)
-				}
-				ev = &Event{Version: v, Summary: fmt.Sprintf("%s reached the %s status category.", ref, target)}
+				ev = &Event{Version: "e" + strconv.Itoa(cur.CategoryEntries),
+					Summary: fmt.Sprintf("%s reached the %s status category.", ref, target)}
 			}
 		case "status":
 			if t.StatusID == target {
-				ev = &Event{Version: t.StatusID + "/" + t.CategoryChanged + "/" + strconv.Itoa(cur.Changes),
+				ev = &Event{Version: "e" + strconv.Itoa(cur.StatusEntries),
 					Summary: fmt.Sprintf("%s reached the watched status (%s category).", ref, category)}
 			}
 		}
@@ -443,11 +530,7 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 		}
 	}
 	if wants(EventJiraResolved) && t.Resolved {
-		v := t.ResolutionDate
-		if v == "" {
-			v = "resolved"
-		}
-		events = append(events, Event{Source: JiraKind, Subject: subject, Type: EventJiraResolved, Version: v,
+		events = append(events, Event{Source: JiraKind, Subject: subject, Type: EventJiraResolved, Version: "e" + strconv.Itoa(cur.ResolveEntries),
 			Summary: ref + " was resolved.", Data: []DataItem{{Text: "resolution: " + t.Resolution}, statusData}, At: at})
 	}
 	out, _ := json.Marshal(cur)
@@ -462,6 +545,16 @@ func jiraTime(s string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// jiraSame reports whether a and b are the same instant; a string compare when either does not parse.
+func jiraSame(a, b string) bool {
+	ta, ok1 := jiraTime(a)
+	tb, ok2 := jiraTime(b)
+	if !ok1 || !ok2 {
+		return a == b
+	}
+	return ta.Equal(tb)
 }
 
 // jiraBefore reports whether a is before b; false when either does not parse.

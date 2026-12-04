@@ -32,15 +32,21 @@ func watchJiraGet(ctx context.Context, path string) (string, []byte, int, error)
 	if host == "" {
 		return "", nil, 0, watch.ErrJiraNotConnected
 	}
-	body, err := jirax.Get(c, jirax.APIBase(c)+path)
+	body, status, err := jiraWatchAnswer(jirax.Get(c, jirax.APIBase(c)+path))
+	return host, body, status, err
+}
+
+// jiraWatchAnswer keeps only the status of a refused read and only a fixed text of a failed one:
+// neither Jira's error body nor the renewal path's text may reach a watch error.
+func jiraWatchAnswer(body []byte, err error) ([]byte, int, error) {
 	var he *jirax.HTTPError
 	if errors.As(err, &he) {
-		return host, nil, he.Code, nil
+		return nil, he.Code, nil
 	}
 	if err != nil {
-		return host, nil, 0, errors.New("could not reach Jira or renew its authorization (re-connect Jira if this persists)")
+		return nil, 0, errors.New("could not reach Jira or renew its authorization (re-connect Jira if this persists)")
 	}
-	return host, body, http.StatusOK, nil
+	return body, http.StatusOK, nil
 }
 
 // jiraSiteHost is the lower-case host of the connection's site URL, "" when it has none.

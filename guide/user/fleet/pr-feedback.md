@@ -136,17 +136,17 @@ A session that waits for an issue to be done (a prerequisite another session is 
 
 ### Jira tickets
 
-A session that waits for a Jira ticket (a fix another team is making, a ticket a release depends on) can watch it instead of re-reading it with `jira issue view` on a timer. The source is `jira`; a watch that asks for a `jira.*` type goes there by itself. `ref` is the ticket's key `PROJ-12` or its URL `https://<site>/browse/PROJ-12`. To wait for one status, add it after a colon: `PROJ-12:done` or `PROJ-12:In Review`.
+A session that waits for a Jira ticket (a fix another team is making, a ticket a release depends on) can watch it instead of re-reading it with `jira issue view` on a timer. The source is `jira`; a watch that asks for a `jira.*` type goes there by itself. `ref` is the ticket's key `PROJ-12` or its URL `https://<site>/browse/PROJ-12`. To wait for one status, add it after a colon to the key (not to the URL): `PROJ-12:done` or `PROJ-12:In Review`.
 
 | Type | Fires when |
 |---|---|
-| `jira.status.changed` | Without a target: the ticket is in another status than when the watch was made. With a status category as the target (`new`, `indeterminate` or `done`): the ticket enters any status of that category; moves between statuses of the category do not count, and a ticket already in it fires at the first check. With a status name as the target: the ticket enters that status of its workflow (at the first check if it is in it already) |
+| `jira.status.changed` | Without a target: the ticket moves to another status than the one it was in when the watch was made (with `until: deadline`, every later move is told, back to the first status included). With a status category as the target (`new`, `indeterminate` or `done`): the ticket enters any status of that category; moves between statuses of the category do not count, and a ticket already in it fires at the first check. With a status name as the target: the ticket enters that status (at the first check if it is in it already); leaving it and coming back is a new entry |
 | `jira.resolved` | the ticket has a resolution. A ticket that is already resolved fires at the first check; resolved again after it was reopened is told again |
 
-- `done`, `new` and `indeterminate` always mean the category (`Done` too, whatever the case). Any other target is a status name, looked up in the ticket's workflow when the watch is made; a name the workflow does not have is refused
+- `done`, `new` and `indeterminate` always mean the category (`Done` too, whatever the case). Any other target is a status name (or a status id), looked up among the statuses of the ticket's issue type in its project when the watch is made; a name that is not there is refused
 - The status name and the resolution arrive as quoted data
-- The ticket is read with your own Jira connection (the one the `jira` command uses, renewed the same way) about every 2 minutes. Each read counts toward your Jira site's request limits
-- Without a target, a move to another status and back within the same category between two reads is not seen
+- The ticket is read with your own Jira connection (the one the `jira` command uses, renewed the same way) about every 2 minutes. Each read counts toward your Jira site's request limits; Jira watches make at most 30 requests a minute together, and when Jira answers "too many requests", every Jira watch waits 2 minutes
+- Without a target, a move to another status and back between two reads is not seen. A status the ticket entered before the watch was made is not told, judged by Jira's update time against the Workspace's clock
 - A ticket that is deleted or that you can no longer read, or a Jira connection that now points to another site, ends the watch with a notice saying so. A disconnected or rejected connection keeps the watch and shows the error in the watch list until you reconnect
 
 ### Waiting for a hosted service to recover (status pages)

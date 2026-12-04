@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
@@ -456,6 +458,23 @@ func TestWatchRoutesJiraTypesToTheJiraSource(t *testing.T) {
 	}
 	if code, _ := do(`{"source":"jira","ref":"PROJ-7","types":["pr.merged"]}`); code == 200 {
 		t.Fatal("a Jira watch accepted a pull request type")
+	}
+}
+
+// A refused read keeps its status only, and a failed one a fixed text: Jira's error body and the
+// renewal path's text (which can name the bridge) never reach a watch error.
+func TestJiraWatchAnswerHidesProviderText(t *testing.T) {
+	body, status, err := jiraWatchAnswer([]byte("Jira could not parse: SECRET-BODY"), &jirax.HTTPError{Code: http.StatusBadRequest})
+	if status != http.StatusBadRequest || err != nil || body != nil {
+		t.Fatalf("http error: %q %d %v", body, status, err)
+	}
+	_, status, err = jiraWatchAnswer(nil, errors.New("POST https://cp.internal/bridge/refresh?t=SECRET-TOKEN: 502"))
+	if status != 0 || err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "internal") {
+		t.Fatalf("plain error: %d %v", status, err)
+	}
+	body, status, err = jiraWatchAnswer([]byte(`{"key":"PROJ-7"}`), nil)
+	if status != http.StatusOK || err != nil || string(body) != `{"key":"PROJ-7"}` {
+		t.Fatalf("ok: %q %d %v", body, status, err)
 	}
 }
 
