@@ -162,7 +162,10 @@ func TestAggregateUsageOverCapTranscript(t *testing.T) {
 // auto-compact point; another kind running the same model, and a recorded window, are untouched.
 func TestKindGaugeWindow(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
-	t.Setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "")
+	// Pin every variable the gauge reads, so the launching shell cannot move it.
+	for _, k := range []string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT", "CLAUDE_CODE_DISABLE_1M_CONTEXT"} {
+		t.Setenv(k, "")
+	}
 	mk := func(source string, window int) *sessionUsage {
 		return &sessionUsage{Context: &usagex.ContextUsage{Tokens: 200_000, Read: 200_000, Window: window, WindowSource: source, Model: "claude-opus-5-5", Pct: 20}}
 	}

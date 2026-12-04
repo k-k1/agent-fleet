@@ -24,6 +24,8 @@ func TestParseWindow(t *testing.T) {
 		" 600000": 600_000,
 		"50000":   autoCompactMinWindow, // the CLI raises a small value to its floor
 		"200":     autoCompactMinWindow, // no suffix means tokens, unlike /autocompact 200
+		"500,000": 500_000,
+		"1e20":    0, // beyond any window: ignored, not wrapped into a small int
 	}
 	for in, want := range cases {
 		if got := parseWindow(in); got != want {
@@ -78,6 +80,14 @@ func TestCompactAtFrom(t *testing.T) {
 		{"auto-compact off", map[string]any{"autoCompactEnabled": false}, nil, 0},
 		{"DISABLE_AUTO_COMPACT", nil, env("DISABLE_AUTO_COMPACT", "1"), 0},
 		{"DISABLE_AUTO_COMPACT in settings env", map[string]any{"env": map[string]any{"DISABLE_AUTO_COMPACT": "true"}}, nil, 0},
+		{"DISABLE_COMPACT", nil, env("DISABLE_COMPACT", "1"), 0},
+		{"JSON number in settings env", map[string]any{"env": map[string]any{autoCompactWindowEnv: float64(500_000)}}, nil, 500_000},
+		{"per-model suffix string is ignored", func() map[string]any {
+			m := perModel("200k")
+			m[autoCompactWindowKey] = float64(1_000_000)
+			return m
+		}(), nil, 1_000_000},
+		{"fractional count is ignored", map[string]any{autoCompactWindowKey: 500_000.5}, nil, autoCompactAutoWindow},
 	}
 	for _, c := range cases {
 		if got := compactAtFrom(c.m, model, c.lookup); got != c.want {
@@ -93,6 +103,7 @@ func TestGaugeWindowFollowsSetting(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", dir)
 	t.Setenv(autoCompactWindowEnv, "")
 	t.Setenv("DISABLE_AUTO_COMPACT", "")
+	t.Setenv("DISABLE_COMPACT", "")
 	t.Setenv("CLAUDE_CODE_DISABLE_1M_CONTEXT", "")
 	const model = "claude-opus-5-5"
 
@@ -128,8 +139,12 @@ func TestGaugeWindowFollowsSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.Chtimes(p, future.Add(30*time.Second), future.Add(30*time.Second))
-	if w, _ := GaugeWindow(model, 100_000); w != smallContextWindow {
+	if w, _ := GaugeWindow(model, 150_000); w != smallContextWindow {
 		t.Fatalf("1M context off: GaugeWindow = %d, want %d", w, smallContextWindow)
+	}
+	// A reading taken before the switch, already past 200K, keeps the full window.
+	if w, _ := GaugeWindow(model, 250_000); w != 1_000_000 {
+		t.Fatalf("1M context off, older 250K reading: GaugeWindow = %d, want 1000000", w)
 	}
 
 	c := &session.ContextUsage{Read: 50_000, Model: model}
@@ -138,8 +153,11 @@ func TestGaugeWindowFollowsSetting(t *testing.T) {
 	}
 	_ = os.Chtimes(p, future.Add(time.Minute), future.Add(time.Minute))
 	got := withGaugeWindow(c)
-	if got.Window != 400_000 || got.WindowSource != "estimated" {
-		t.Fatalf("withGaugeWindow = %+v, want window 400000 estimated", got)
+	if got.Window != 400_000 || got.WindowSource != "estimated" || got.CompactAt != 400_000 {
+		t.Fatalf("withGaugeWindow = %+v, want window 400000 estimated, compactAt 400000", got)
+	}
+	if past := withGaugeWindow(&session.ContextUsage{Read: 450_000, Model: model}); past.Window != 1_000_000 || past.CompactAt != 400_000 {
+		t.Fatalf("withGaugeWindow past the point = %+v, want window 1000000, compactAt 400000", past)
 	}
 	if c.Window != 0 {
 		t.Fatal("withGaugeWindow wrote through to the cached reading")
@@ -160,6 +178,7 @@ func TestSettingsCacheRetriesFailures(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", dir)
 	t.Setenv(autoCompactWindowEnv, "")
 	t.Setenv("DISABLE_AUTO_COMPACT", "")
+	t.Setenv("DISABLE_COMPACT", "")
 	t.Setenv("CLAUDE_CODE_DISABLE_1M_CONTEXT", "")
 	p := filepath.Join(dir, "settings.json")
 	if err := os.WriteFile(p, []byte(`{"autoCompactWindow":1000000}`), 0o000); err != nil {

@@ -639,6 +639,11 @@ type ContextUsage struct {
 	// means "let the Console guess" — never a fabricated window.
 	Window       int    `json:"window,omitempty"`
 	WindowSource string `json:"windowSource,omitempty"`
+	// CompactAt is where the fill tops out below the model's window (claude's auto-compact
+	// point), the value an estimated Window drops back to. The chat mirror reads a newer fill
+	// from the transcript than this snapshot, and after a compaction Window alone would leave it
+	// against the full window. Zero when nothing lowers the window.
+	CompactAt int `json:"compactAt,omitempty"`
 }
 
 func TmuxName(name string) string { return TmuxPrefix + name }

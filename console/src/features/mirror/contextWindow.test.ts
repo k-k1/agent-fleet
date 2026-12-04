@@ -70,6 +70,14 @@ describe("agentWindow", () => {
   const log = { read: 150000, create: 40000, fresh: 10000, model: "claude-opus-5-5" };
   it("borrows the Agent's window for a transcript reading without one", () => {
     expect(agentWindow(log, { model: "claude-opus-5-5", window: 400000 })).toBe(400000);
+    expect(agentWindow(log, { model: "claude-opus-5-5", window: 400000, compactAt: 400000 })).toBe(400000);
+  });
+  it("drops back to the point after a compaction the Agent has not read yet", () => {
+    // The sessions list last saw 450K against 1M; the transcript already has the 200K turn.
+    expect(agentWindow(log, { model: "claude-opus-5-5", window: 1000000, compactAt: 400000 })).toBe(400000);
+  });
+  it("grows past the point like the Agent does", () => {
+    expect(agentWindow({ ...log, read: 420000 }, { model: "claude-opus-5-5", window: 400000, compactAt: 400000 })).toBeUndefined();
   });
   it("keeps a window the transcript recorded", () => {
     expect(agentWindow({ ...log, window: 258000 }, { window: 400000 })).toBe(258000);

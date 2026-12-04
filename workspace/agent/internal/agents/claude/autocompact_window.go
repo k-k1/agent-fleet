@@ -49,12 +49,20 @@ func autoCompactAuto(m map[string]any) bool {
 
 // claudeEnv resolves a variable the way the CLI sees it: a settings.json env entry overwrites
 // the value inherited from the launching process, and an empty string there cancels it. The
-// Desktop app and self-hosted runners invert that, but Fleet launches the CLI itself.
+// CLI stringifies a JSON number or boolean there. The Desktop app and self-hosted runners invert
+// the precedence, but Fleet launches the CLI itself.
 func claudeEnv(m map[string]any, name string, lookup func(string) (string, bool)) string {
 	if e, _ := m["env"].(map[string]any); e != nil {
 		if v, ok := e[name]; ok {
-			s, _ := v.(string)
-			return s
+			switch x := v.(type) {
+			case string:
+				return x
+			case float64:
+				return strconv.FormatFloat(x, 'f', -1, 64)
+			case bool:
+				return strconv.FormatBool(x)
+			}
+			return ""
 		}
 	}
 	if lookup == nil {
@@ -73,10 +81,15 @@ func envTruthy(s string) bool {
 	return false
 }
 
-// parseWindow reads a window size the way the CLI does: a token count, optionally with a k or M
-// suffix. Empty, "auto", zero, negative and garbage are 0 (the CLI ignores them).
+// maxWindow bounds a parsed size so the conversion to int can never wrap around; anything above
+// it is no usable window and is ignored like garbage.
+const maxWindow = 1 << 40
+
+// parseWindow reads CLAUDE_CODE_AUTO_COMPACT_WINDOW the way the CLI does: a token count, with
+// optional thousands separators and a k or M suffix, raised to the 100K floor. Empty, "auto",
+// zero, negative, huge and garbage are 0 (the CLI ignores them).
 func parseWindow(s string) int {
-	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(strings.TrimSpace(s), ",", "")
 	mult := 1.0
 	switch {
 	case strings.HasSuffix(s, "k"), strings.HasSuffix(s, "K"):
@@ -85,7 +98,7 @@ func parseWindow(s string) int {
 		mult, s = 1_000_000, s[:len(s)-1]
 	}
 	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil || f <= 0 || math.IsInf(f, 0) || math.IsNaN(f) {
+	if err != nil || f <= 0 || math.IsInf(f, 0) || math.IsNaN(f) || f*mult > maxWindow {
 		return 0
 	}
 	n := int(f * mult)
@@ -95,20 +108,19 @@ func parseWindow(s string) int {
 	return n
 }
 
-// settingWindow reads an autoCompactWindow value from a settings file. ok is false when the
-// value is absent or unusable, so the next source applies; "auto" is ok with the default.
+// settingWindow reads an autoCompactWindow value from a settings file, whose schema is stricter
+// than the variable's: an integer of at least 100K, or "auto" for the default. ok is false for
+// anything else ("200k", a fraction, a small count), which the CLI ignores so the next source
+// applies.
 func settingWindow(v any) (int, bool) {
 	switch x := v.(type) {
 	case float64:
-		if x >= autoCompactMinWindow {
+		if x >= autoCompactMinWindow && x <= maxWindow && x == math.Trunc(x) {
 			return int(x), true
 		}
 	case string:
 		if x == "auto" {
 			return autoCompactAutoWindow, true
-		}
-		if n := parseWindow(x); n > 0 {
-			return n, true
 		}
 	}
 	return 0, false
@@ -123,7 +135,8 @@ func compactAtFrom(m map[string]any, model string, lookup func(string) (string, 
 	if off, ok := m["autoCompactEnabled"].(bool); ok && !off {
 		return 0
 	}
-	if envTruthy(claudeEnv(m, "DISABLE_AUTO_COMPACT", lookup)) {
+	// DISABLE_COMPACT turns off /compact as well, and auto-compaction with it.
+	if envTruthy(claudeEnv(m, "DISABLE_AUTO_COMPACT", lookup)) || envTruthy(claudeEnv(m, "DISABLE_COMPACT", lookup)) {
 		return 0
 	}
 	if n := parseWindow(claudeEnv(m, autoCompactWindowEnv, lookup)); n > 0 {
@@ -179,12 +192,11 @@ func cachedSettings() map[string]any {
 	return m
 }
 
-// GaugeWindow is the window a claude session's context fill is shown against: the model's native
-// window, lowered to the auto-compact point while the fill is below it. ok is false when the model
-// is not a 1M-context one, where the setting changes nothing and the caller keeps its own guess.
-// A running session keeps the settings it started with, so after a change its gauge can be off
-// until it is resumed; the grow-past-the-point rule keeps that from ever showing more than 100 %.
-func GaugeWindow(model string, used int) (window int, ok bool) {
+// gaugePoint is where a claude session of model fills up under the current settings, below its
+// 1M window: the auto-compact point, or the 200K window CLAUDE_CODE_DISABLE_1M_CONTEXT gives it.
+// ok is false when the model is not a 1M-context one, where the settings change nothing; point
+// is 0 when nothing lowers the window.
+func gaugePoint(model string) (point int, ok bool) {
 	// The guess with no usage: its grow-to-fit fallback must not make an unknown id look 1M.
 	if model == "" || usagex.WindowGuess(model, 0) != autoCompactFullWindow {
 		return 0, false
@@ -193,7 +205,20 @@ func GaugeWindow(model string, used int) (window int, ok bool) {
 	if envTruthy(claudeEnv(m, "CLAUDE_CODE_DISABLE_1M_CONTEXT", os.LookupEnv)) {
 		return smallContextWindow, true
 	}
-	return usagex.CompactAwareWindow(autoCompactFullWindow, compactAtFrom(m, model, os.LookupEnv), used), true
+	return compactAtFrom(m, model, os.LookupEnv), true
+}
+
+// GaugeWindow is the window a claude session's context fill is shown against: the model's native
+// window, lowered to gaugePoint while the fill is below it. ok is false when the model is not a
+// 1M-context one and the caller keeps its own guess. A running session keeps the settings it
+// started with, so after a change its gauge can be off until it is resumed; the grow-past-the-point
+// rule keeps that from ever showing more than 100 %.
+func GaugeWindow(model string, used int) (window int, ok bool) {
+	point, ok := gaugePoint(model)
+	if !ok {
+		return 0, false
+	}
+	return usagex.CompactAwareWindow(autoCompactFullWindow, point, used), true
 }
 
 // GaugeWindow implements agents.GaugeWindower.
@@ -205,11 +230,14 @@ func withGaugeWindow(c *session.ContextUsage) *session.ContextUsage {
 	if c == nil || c.Window > 0 {
 		return c
 	}
-	w, ok := GaugeWindow(c.Model, c.Read+c.Create+c.Fresh)
+	point, ok := gaugePoint(c.Model)
 	if !ok {
 		return c
 	}
 	out := *c
-	out.Window, out.WindowSource = w, "estimated"
+	out.Window, out.WindowSource = usagex.CompactAwareWindow(autoCompactFullWindow, point, c.Read+c.Create+c.Fresh), "estimated"
+	if point > 0 && point < autoCompactFullWindow {
+		out.CompactAt = point
+	}
 	return &out
 }
