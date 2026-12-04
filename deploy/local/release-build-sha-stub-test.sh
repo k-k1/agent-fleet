@@ -34,7 +34,8 @@ HEAD_SHA="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)"
 
 run_release() { # extra env as KEY=VAL args, then release.sh args
   : > "$LOG"
-  env PATH="$STUB:$PATH" STUB_LOG="$LOG" VERSION=0.0.0-test DIST_DIR="$WORK/dist" "$@" > "$WORK/out.txt" 2>&1 \
+  # AF_BUILD_SHA / CP_PLATFORMS are cleared first: a caller's own values must not pick the path.
+  env -u AF_BUILD_SHA -u CP_PLATFORMS PATH="$STUB:$PATH" STUB_LOG="$LOG" VERSION=0.0.0-test DIST_DIR="$WORK/dist" "$@" > "$WORK/out.txt" 2>&1 \
     || { cat "$WORK/out.txt"; fail "release.sh failed"; }
 }
 cp_build_line() { grep -E '^docker (build|buildx build) .*control-plane/Dockerfile' "$LOG" || true; }
@@ -59,9 +60,12 @@ run_release AF_BUILD_SHA=abc1234 CP_PLATFORMS=linux/amd64,linux/arm64 REGISTRY=e
 cp_build_line | grep -qF -- "--build-arg AF_BUILD_SHA=abc1234" \
   || fail "buildx CP build did not pass AF_BUILD_SHA"
 
-# 4. The native Console build is made by build.sh; it must pass the arg too.
-grep -qE 'Dockerfile\.console" \\$' "$ROOT/deploy/release/build.sh" \
-  && sed -n '/Dockerfile\.console" \\$/,/--output/p' "$ROOT/deploy/release/build.sh" | grep -qF 'AF_BUILD_SHA=' \
-  || fail "deploy/release/build.sh does not pass AF_BUILD_SHA to the native Console build"
+# 4. The native Console build is made by build.sh, which needs a real Docker and a full
+#    toolchain to run, so its argument is pinned by form: the value must come from the
+#    caller's AF_BUILD_SHA, else from git. A bare `AF_BUILD_SHA=` would build fine and
+#    stamp nothing.
+native_call="$(sed -n '/Dockerfile\.console" \\$/,/--output/p' "$ROOT/deploy/release/build.sh")"
+printf '%s\n' "$native_call" | grep -qF -- '--build-arg "AF_BUILD_SHA=${AF_BUILD_SHA:-$(git -C "$ROOT" rev-parse --short HEAD' \
+  || fail "deploy/release/build.sh does not pass AF_BUILD_SHA=<caller's value or the short commit> to the native Console build"
 
 echo "OK: release builds stamp the commit into the Console build"
