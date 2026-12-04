@@ -120,8 +120,11 @@ type Engine struct {
 	// bars nobody; it must be cheap and must not call back into the engine.
 	Barred func(owner string) bool
 	// loadFailed: the stored state exists and could not be read, so the empty state in use is
-	// a fallback and not a fact (Wakers).
-	loadFailed bool
+	// a fallback and not a fact (Wakers). load reads again while it is set, at most every
+	// loadRetryEvery (loadTriedAt): kept for the process's life, one passing I/O error held
+	// every queue delivery on the workspace open as "unknown" until the Agent restarted.
+	loadFailed  bool
+	loadTriedAt time.Time
 	// inflight counts, per subscription ID, the claimed notices being delivered: a capped
 	// built-in has nothing pending then and a deadline watch may cross its deadline, yet the
 	// notice is still going into the owner (Wakers, EndOwner).
@@ -153,15 +156,33 @@ func (e *Engine) Source(kind string) (Source, bool) {
 	return nil, false
 }
 
+// loadRetryEvery bounds how often a state that could not be read is read again: every engine
+// call loads first, and the session list asks once per row.
+const loadRetryEvery = 30 * time.Second
+
 func (e *Engine) load() {
-	if e.loaded {
+	if e.loaded && (!e.loadFailed || e.now().Sub(e.loadTriedAt) < loadRetryEvery) {
 		return
 	}
-	e.loaded = true
+	retry := e.loaded
+	e.loaded, e.loadTriedAt = true, e.now()
 	if st, ok := e.store.Load(); ok {
-		e.state = st
+		if retry {
+			log.Printf("watch: the stored state can be read again")
+		}
+		e.state, e.loadFailed = st, false
 	} else if u, can := e.store.(StateUnreadable); can && u.Unreadable() {
+		if !e.loadFailed {
+			log.Printf("watch: the stored state could not be read; reading it again every %s", loadRetryEvery)
+		}
 		e.loadFailed = true
+		if retry {
+			return // still the fallback already in use
+		}
+	} else if retry {
+		// Gone since: nothing is stored, so the state in use is all there is.
+		e.loadFailed = false
+		return
 	}
 	if e.state.Subjects == nil {
 		e.state.Subjects = map[SubjectID]SubjectState{}

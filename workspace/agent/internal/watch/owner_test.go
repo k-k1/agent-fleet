@@ -115,6 +115,46 @@ func TestWakersUnknownWhenTheStateCannotBeRead(t *testing.T) {
 	}
 }
 
+// flakyStore is a stored state that could not be read for a while (an I/O error) and then can.
+type flakyStore struct {
+	memStore
+	broken bool
+}
+
+func (f *flakyStore) Load() (State, bool) {
+	if f.broken {
+		return State{}, false
+	}
+	return f.memStore.Load()
+}
+
+func (f *flakyStore) Unreadable() bool { return f.broken }
+
+func TestWakersKnownAgainOnceTheStateCanBeRead(t *testing.T) {
+	// What a healthy run stored: one watch of a's.
+	prev, saved, c := newTestEngine(&fakeSource{}, &fakeSink{answer: Wait})
+	subscribe(t, prev, "a", "o/r#1", "pr.merged")
+	st := &flakyStore{memStore: *saved, broken: true}
+	e := New(st, &fakeSink{}, &fakeSource{})
+	e.now = c.now
+	if _, _, ok := e.Wakers("a"); ok {
+		t.Fatal("an unreadable state answered as if it knew")
+	}
+	st.broken = false
+	if _, _, ok := e.Wakers("a"); ok {
+		t.Fatal("read again before loadRetryEvery passed")
+	}
+	c.add(loadRetryEvery)
+	w, _, ok := e.Wakers("a")
+	if !ok || w != 1 {
+		t.Fatalf("after the state became readable: watches=%d ok=%v, want the stored watch and ok", w, ok)
+	}
+	// Still readable: a later failure is a new one, and an owner with nothing reads as known.
+	if _, _, ok := e.Wakers("nobody"); !ok {
+		t.Fatal("a readable state answered unknown")
+	}
+}
+
 func TestEndOwnerEndsEverythingTheOwnerHoldsAndItsBookings(t *testing.T) {
 	sink := &fakeSink{answer: Wait}
 	e, st, c, w := newTimeEngine(sink)
