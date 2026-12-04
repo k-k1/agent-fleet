@@ -35,6 +35,7 @@ type gqlFix struct {
 	closedAt string
 	closer   any // nil, a PR number (merged), or a commit oid
 	reopened string
+	reopens  [][2]string // (time, id), oldest first; replaces reopened when set
 	labeled  [][2]string // (time, label name), oldest first
 	linked   []int       // linked PRs; the first is merged, the rest are not
 	merged   []int       // more linked PRs that are merged
@@ -59,6 +60,12 @@ func (g gqlFix) body() map[string]any {
 	reopened := []any{}
 	if g.reopened != "" {
 		reopened = append(reopened, map[string]any{"id": "RE_" + g.reopened, "createdAt": g.reopened})
+	}
+	if g.reopens != nil {
+		reopened = []any{}
+		for _, r := range g.reopens {
+			reopened = append(reopened, map[string]any{"id": r[1], "createdAt": r[0]})
+		}
 	}
 	labeled := []any{}
 	for _, l := range g.labeled {
@@ -300,6 +307,7 @@ func TestIssueReopenedAndLabeledAreToldOnlyAfterTheWatch(t *testing.T) {
 	a := NewGitHubIssues(newTestGitHub(t, f))
 	sink := &fakeSink{answer: Ready}
 	e, _, c := newTestEngine(a, sink)
+	a.GH.now = c.now
 	if _, err := e.Subscribe(context.Background(), Request{Owner: "s", Source: IssuesKind, Ref: "o/r#3",
 		Types: []string{EventIssueReopened, EventIssueLabeled}, Until: UntilDeadline}); err != nil {
 		t.Fatal(err)
@@ -609,22 +617,67 @@ func TestIssueLabelsInOneSecondFollowTheTimelineOrder(t *testing.T) {
 	}
 }
 
-// A timeline that lags inside the same second as REST's updated_at looks current; the
-// confirmation read a poll later, across a REST 304, picks up what it lacked.
+// A timeline that lags inside the same second as REST's updated_at looks current. A second watch
+// joining makes the engine poll at once; that poll uses the answer in hand, and the confirmation
+// read comes issueConfirmAfter after the first, across REST 304s, and picks up what was missing.
 func TestIssueConfirmationReadCatchesASameSecondLag(t *testing.T) {
 	f := newFakeGitHub()
-	f.bodies[issuePath3] = updated(issueBody("open", "", "", "a", "b"), "2026-11-08T12:01:00Z")
-	f.bodies[gqlPath] = gqlFix{updated: "2026-11-08T12:01:00Z", labeled: [][2]string{{"2026-11-08T12:01:00Z", "a"}}}.body()
+	f.bodies[issuePath3] = updated(issueBody("open", "", "", "a", "b"), "2026-11-08T12:00:00Z")
+	f.bodies[gqlPath] = gqlFix{updated: "2026-11-08T12:00:00Z", labeled: [][2]string{{"2026-11-08T12:00:00Z", "a"}}}.body()
 	a := NewGitHubIssues(newTestGitHub(t, f))
-	subj := issueSubject("o/r", 3)
-	evs, cur, _, err := a.Poll(context.Background(), subj, nil, []string{EventIssueLabeled})
-	if err != nil || len(evs) != 1 || evs[0].Data[0].Text != "added: a" {
-		t.Fatalf("first: %+v %v", evs, err)
+	sink := &fakeSink{answer: Ready}
+	e, _, c := newTestEngine(a, sink)
+	a.GH.now = c.now
+	sub := func(owner string) {
+		if _, err := e.Subscribe(context.Background(), Request{Owner: owner, Source: IssuesKind, Ref: "o/r#3", Types: []string{EventIssueLabeled}, Until: UntilDeadline}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	f.set(gqlPath, gqlFix{updated: "2026-11-08T12:01:00Z", labeled: [][2]string{{"2026-11-08T12:01:00Z", "a"}, {"2026-11-08T12:01:00Z", "b"}}}.body())
-	evs, _, _, err = a.Poll(context.Background(), subj, cur, []string{EventIssueLabeled})
-	if err != nil || len(evs) != 1 || evs[0].Data[0].Text != "added: b" || f.n304 != 1 {
-		t.Fatalf("after the confirmation read: %+v %v (304s %d)", evs, err, f.n304)
+	sub("s")
+	e.Tick(context.Background())
+	sub("t")
+	c.add(time.Second)
+	e.Tick(context.Background())
+	if f.count(gqlPath) != 1 {
+		t.Fatalf("a joining watch brought the confirmation read forward: %d GraphQL reads", f.count(gqlPath))
+	}
+	f.set(gqlPath, gqlFix{updated: "2026-11-08T12:00:00Z", labeled: [][2]string{{"2026-11-08T12:00:00Z", "a"}, {"2026-11-08T12:00:00Z", "b"}}}.body())
+	c.add(2 * time.Minute)
+	e.Tick(context.Background())
+	got := strings.Join(sink.told, " ")
+	if f.count(gqlPath) != 2 || !strings.Contains(got, "s:issue.labeled:LE_2026-11-08T12:00:00Zb") || f.n304 < 2 {
+		t.Fatalf("after the confirmation read: told %v (graphql %d, 304s %d)", sink.told, f.count(gqlPath), f.n304)
+	}
+}
+
+// The timeline only grows: an answer that lacks a reopen or a label addition already read is
+// behind, and does not bring back an older event that was told.
+func TestIssueLaggingAnswerDoesNotRewindToldEvents(t *testing.T) {
+	const at = "2026-11-08T12:00:30Z"
+	for _, typ := range []string{EventIssueReopened, EventIssueLabeled} {
+		f := newFakeGitHub()
+		one := gqlFix{reopens: [][2]string{{at, "RE_z"}}, labeled: [][2]string{{at, "z"}}}
+		two := gqlFix{reopens: [][2]string{{at, "RE_z"}, {at, "RE_a"}}, labeled: [][2]string{{at, "z"}, {at, "a"}}}
+		f.bodies[issuePath3] = issueBody("open", "reopened", "", "z")
+		f.bodies[gqlPath] = one.body()
+		a := NewGitHubIssues(newTestGitHub(t, f))
+		sink := &fakeSink{answer: Ready}
+		e, _, c := newTestEngine(a, sink)
+		a.GH.now = c.now
+		if _, err := e.Subscribe(context.Background(), Request{Owner: "s", Source: IssuesKind, Ref: "o/r#3", Types: []string{typ}, Until: UntilDeadline}); err != nil {
+			t.Fatal(err)
+		}
+		e.Tick(context.Background())
+		f.set(issuePath3, issueBody("open", "reopened", "", "z", "a"))
+		f.set(gqlPath, two.body())
+		for _, ans := range []gqlFix{two, one, one, two} {
+			c.add(2 * time.Minute)
+			f.set(gqlPath, ans.body())
+			e.Tick(context.Background())
+		}
+		if len(sink.told) != 2 {
+			t.Errorf("%s: told %v, want the first and the second once each", typ, sink.told)
+		}
 	}
 }
 
