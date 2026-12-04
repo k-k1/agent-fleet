@@ -91,11 +91,13 @@ const maxWindow = 1 << 40
 var groupingRe = regexp.MustCompile(`^\d{1,3}(?:[, \x{00A0}\x{202F}]\d{3})+$`)
 
 // stripGrouping removes thousands separators from s. ok is false when s has a separator but not
-// in groups of three ("5,00000"), which the CLI does not read as a number either.
+// in groups of three ("5,00000"), which the CLI does not read as a number either. One leading
+// "+" is allowed, as ParseFloat allows it on an ungrouped value.
 func stripGrouping(s string) (string, bool) {
 	if !strings.ContainsAny(s, ", \u00a0\u202f") {
 		return s, true
 	}
+	s = strings.TrimPrefix(s, "+")
 	if !groupingRe.MatchString(s) {
 		return "", false
 	}

@@ -29,7 +29,8 @@ func TestParseWindow(t *testing.T) {
 		"500 000":      500_000,
 		"500\u00a0000": 500_000, // no-break space
 		"500\u202f000": 500_000, // narrow no-break space
-		"5,00000":      0,       // not grouped in threes
+		"+500,000":     500_000,
+		"5,00000":      0, // not grouped in threes
 		"500 000k":     0,
 		"1e20":         0, // beyond any window: ignored, not wrapped into a small int
 	}
