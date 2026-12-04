@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/agentreg"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/routes"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
@@ -42,7 +44,7 @@ func stageAFMissing(t *testing.T, fail error) *afMissingStage {
 	}
 	afMissingAlive = func(m session.Meta) bool { return st.alive[m.Name] }
 	afMissingTurnStarted = func(m session.Meta) bool { return st.started[m.Name] }
-	afMissingPoll, afMissingWait = time.Second, 20*time.Second
+	afMissingPoll, afMissingWait = time.Second, 60*time.Second
 	afMissingSleep = func(time.Duration) {
 		st.polls++
 		if st.step != nil {
@@ -139,25 +141,31 @@ func TestAFMissingSkipsAMissingOrStoppedParent(t *testing.T) {
 	}
 }
 
-// One look that finds the session down is not proof (a resume holds the handle short of alive
-// until it finishes); a session that stays down was stopped and is left alone.
-func TestAFMissingToleratesABriefDownButNotAStop(t *testing.T) {
+// A session found down is not proof: the codex resume reports the failure before it marks the
+// handle alive, and may still wait up to 10 s on thread/settings/update. A session that comes up
+// within that is told; one that stays down for afMissingDownFor was stopped and is left alone.
+func TestAFMissingToleratesAResumeButNotAStop(t *testing.T) {
 	st := stageAFMissing(t, nil)
 	st.started["blip01"], st.started["gone01"] = true, true
 	writeAFMissingMeta("blip01", "")
 	writeAFMissingMeta("gone01", "")
-	st.step = func(poll int) { st.alive["blip01"] = true }
+	upAt := 11 // a resume whose settings RPC took its full 10 s and a bit
+	st.step = func(poll int) {
+		if poll == upAt {
+			st.alive["blip01"] = true
+		}
+	}
 
 	tellAFServerMissing("blip01", "af_0123abcd", "x")
-	if st.targets() != "blip01" {
-		t.Fatalf("told %q after a session came up on the second look, want blip01", st.targets())
+	if st.targets() != "blip01" || st.sent[0].poll != upAt {
+		t.Fatalf("told %q (look %v) after the session came up %d s in, want blip01 on look %d",
+			st.targets(), st.sent, upAt, upAt)
 	}
 
 	st.sent, st.polls, st.step = nil, 0, nil
 	tellAFServerMissing("gone01", "af_0123abcd", "x")
-	if len(st.sent) != 0 || st.polls >= afMissingDownPolls {
-		t.Fatalf("a stopped session: told %q after %d looks, want nothing and fewer than %d waits",
-			st.targets(), st.polls, afMissingDownPolls)
+	if want := int(afMissingDownFor / afMissingPoll); len(st.sent) != 0 || st.polls != want {
+		t.Fatalf("a stopped session: told %q after %d looks, want nothing after %d", st.targets(), st.polls, want)
 	}
 }
 
@@ -197,5 +205,46 @@ func TestInjectLiveSessionPromptDoesNotResume(t *testing.T) {
 	}
 	if got := h.next(t).Prompt; got != "a watch fired" {
 		t.Fatalf("ordinary inject sent %q", got)
+	}
+}
+
+// liveOnlyDriver hands out a live handle without starting anything, and counts starts.
+type liveOnlyDriver struct{ *lockingDriver }
+
+func (liveOnlyDriver) LiveHandle(session.Meta) (agents.ThreadHandle, bool) {
+	return &lockingHandle{}, true
+}
+
+// The live-only delivery is input to a live runtime like any other: refused on a route the policy
+// forbids (with the policy's code) and for an archived session, handed the live handle on an
+// allowed route, and never a start.
+func TestLiveOnlyInputIsJudgedLikeAnyLiveInput(t *testing.T) {
+	home := writebackEnv(t)
+	usePolicy(t, noSubscriptions)
+	m := session.Meta{Name: "liveonly1", Dir: home, Kind: session.KindCodex, Driver: session.DriverManaged,
+		LaunchRoute: &routes.Launch{Route: routes.RouteChatGPTSubscription, Binding: "chatgpt-subscription@a"}}
+	session.WriteMeta(m)
+	resumed := 0
+	d := liveOnlyDriver{&lockingDriver{onResume: func() { resumed++ }}}
+	launch := &routes.Launch{Route: routes.RouteOpenAIAPI, Binding: "OPENAI_API_KEY@k"}
+	t.Cleanup(agentreg.SwapForTest(session.KindCodex, liveAgent{oneRouteAgent{Agent: AgentOf(session.KindCodex), launch: launch}}))
+
+	_, err := liveManagedHandle(d, m)
+	var re *StartRefusalError
+	if !errors.As(err, &re) || re.Ref.Code != routes.CodePolicyForbidden {
+		t.Fatalf("live-only input on a forbidden route: %v, want %s", err, routes.CodePolicyForbidden)
+	}
+	m.LaunchRoute = launch
+	session.WriteMeta(m)
+	if h, err := liveManagedHandle(d, m); err != nil || h == nil {
+		t.Fatalf("live-only input on an allowed route: %v", err)
+	}
+	m.Archived = true
+	session.WriteMeta(m)
+	if _, err := liveManagedHandle(d, m); !errors.Is(err, errSessionArchived) {
+		t.Fatalf("live-only input to an archived session: %v, want errSessionArchived", err)
+	}
+	if resumed != 0 {
+		t.Fatalf("the live-only path started the runtime %d times", resumed)
 	}
 }

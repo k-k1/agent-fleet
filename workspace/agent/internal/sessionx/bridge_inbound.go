@@ -229,13 +229,7 @@ func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string
 	var h agents.ThreadHandle
 	var err error
 	if liveOnly {
-		lh, ok := d.(agents.LiveHandles)
-		if !ok {
-			return errInjectNotRunning
-		}
-		if h, ok = lh.LiveHandle(meta); !ok || h == nil || !managedAlive(meta) {
-			return errInjectNotRunning
-		}
+		h, err = liveManagedHandle(d, meta)
 	} else if deliberateOrigin(origin) {
 		h, err = resumeManagedDeliberate(d, meta)
 	} else {

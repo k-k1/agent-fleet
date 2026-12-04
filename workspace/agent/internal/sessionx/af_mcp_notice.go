@@ -39,9 +39,11 @@ var (
 	// afMissingWait bounds the wait for the meta and the first turn. A session nobody gives a
 	// first prompt for this long keeps the failure in the Agent log only.
 	afMissingWait = 30 * time.Minute
-	// afMissingDownPolls is how many looks in a row may find the session not running before the
-	// notice is dropped.
-	afMissingDownPolls = 3
+	// afMissingDownFor is how long the session may look not running before the notice is
+	// dropped. The codex driver reports the failure before its resume has marked the handle
+	// alive, and the rest of that resume waits up to 10 s on thread/settings/update; this covers
+	// it three times over, so only a session that stays down is taken as stopped.
+	afMissingDownFor = 30 * time.Second
 )
 
 func init() { codex.AFServerFailed = tellAFServerMissing }
@@ -49,17 +51,20 @@ func init() { codex.AFServerFailed = tellAFServerMissing }
 // tellAFServerMissing runs on a goroutine of its own (codex.reportAFFailure), so it may wait.
 func tellAFServerMissing(name, server, reason string) {
 	parentDone, selfDone := false, false
-	down := 0
+	downSince := time.Duration(-1)
 	for waited := time.Duration(0); ; waited += afMissingPoll {
 		if m, ok := session.ReadMeta(name); ok && !afMissingAlive(m) {
 			// The failure can arrive while resumeThread still holds the handle short of alive,
-			// so one look is not proof; a session that stays down was stopped.
-			if down++; down >= afMissingDownPolls {
+			// so a look is not proof; a session that stays down was stopped.
+			if downSince < 0 {
+				downSince = waited
+			}
+			if waited-downSince >= afMissingDownFor {
 				log.Printf("af-mcp-missing notice: %s: not running, not told", name)
 				return
 			}
 		} else if ok {
-			down = 0
+			downSince = -1
 			if !parentDone {
 				parentDone = true
 				if parent := stalledTreeParent(m); parent != "" {

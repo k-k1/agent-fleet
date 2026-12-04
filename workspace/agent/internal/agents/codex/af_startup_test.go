@@ -47,7 +47,7 @@ func captureAFFailures(t *testing.T) func() []afFailure {
 func resetAFStartup() {
 	afStartup.mu.Lock()
 	afStartup.watch = map[string]*afStartupWatch{}
-	afStartup.early = map[string][]mcpStartupUpdate{}
+	afStartup.early = map[string]mcpStartupUpdate{}
 	afStartup.earlyOrder = nil
 	afStartup.mu.Unlock()
 }
@@ -236,17 +236,22 @@ func TestAFStartupFailureBeforeTheWatchIsKept(t *testing.T) {
 // is loaded again is a new chance to fail and be told.
 func TestAFStartupEarlyFailuresAreBoundedAndForgetReArms(t *testing.T) {
 	got := captureAFFailures(t)
-	// A repeated failure of one thread takes one slot, not two.
-	noteMCPStartup(startupNote("thr-dup", testAFName(), "failed", "x"))
-	noteMCPStartup(startupNote("thr-dup", testAFName(), "failed", "x"))
-	for i := 0; i < afStartupEarlyPerThread+5; i++ {
+	// Other servers failing first, however many, do not crowd out af's failure, and a repeated
+	// af failure takes one slot.
+	for i := 0; i < 20; i++ {
 		noteMCPStartup(startupNote("thr-dup", "other", "failed", "x"))
 	}
+	noteMCPStartup(startupNote("thr-dup", testAFName(), "failed", "af's"))
+	noteMCPStartup(startupNote("thr-dup", testAFName(), "failed", "again"))
 	afStartup.mu.Lock()
-	dup, kept := len(afStartup.earlyOrder), len(afStartup.early["thr-dup"])
+	dup, kept := len(afStartup.earlyOrder), afStartup.early["thr-dup"]
 	afStartup.mu.Unlock()
-	if dup != 1 || kept != afStartupEarlyPerThread {
-		t.Fatalf("one thread holds %d order entries and %d failures, want 1 and %d", dup, kept, afStartupEarlyPerThread)
+	if dup != 1 || kept.Name != testAFName() || kept.Error != "af's" {
+		t.Fatalf("one thread holds %d order entries and keeps %+v, want 1 and af's first failure", dup, kept)
+	}
+	watchAFStartup("thr-dup", "afdup01")
+	if g := waitAFFailures(t, got, 1); g[0].session != "afdup01" || g[0].reason != "af's" {
+		t.Fatalf("reported %+v", g[0])
 	}
 	for i := 0; i < afStartupEarlyCap+10; i++ {
 		noteMCPStartup(startupNote("thr-other-"+string(rune('a'+i%26))+strings.Repeat("x", i), testAFName(), "failed", "x"))
@@ -260,12 +265,12 @@ func TestAFStartupEarlyFailuresAreBoundedAndForgetReArms(t *testing.T) {
 
 	watchAFStartup("thr-again", "afagain01")
 	noteMCPStartup(startupNote("thr-again", testAFName(), "failed", "first"))
-	waitAFFailures(t, got, 1)
+	waitAFFailures(t, got, 2)
 	forgetAFStartup("thr-again")
 	watchAFStartup("thr-again", "afagain01")
 	noteMCPStartup(startupNote("thr-again", testAFName(), "failed", "second"))
-	g := waitAFFailures(t, got, 2)
-	if g[1].reason != "second" {
-		t.Fatalf("second report = %+v", g[1])
+	g := waitAFFailures(t, got, 3)
+	if g[2].reason != "second" {
+		t.Fatalf("second report = %+v", g[2])
 	}
 }

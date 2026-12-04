@@ -51,21 +51,19 @@ type afStartupWatch struct {
 	told   bool
 }
 
-// afStartupEarlyCap bounds the failures kept for threads nobody watches yet. A failure can
-// arrive before resumeThread has the thread id in hand (a server that exits at once fails
-// within the thread/start round trip), so it waits here for watchAFStartup; the threads of other
-// connections' sessions never get a watch, and the caps keep them from piling up.
-const (
-	afStartupEarlyCap       = 64
-	afStartupEarlyPerThread = 8
-)
+// afStartupEarlyCap bounds the threads whose af failure is kept before anyone watches them. A
+// failure can arrive before resumeThread has the thread id in hand (a server that exits at once
+// fails within the thread/start round trip), so it waits here for watchAFStartup; the threads of
+// other connections' sessions never get a watch, and the cap keeps them from piling up. Only af's
+// own failure is kept, one per thread, so other servers failing cannot crowd it out.
+const afStartupEarlyCap = 64
 
 var afStartup = struct {
 	mu         sync.Mutex
 	watch      map[string]*afStartupWatch // thread id -> its session
-	early      map[string][]mcpStartupUpdate
+	early      map[string]mcpStartupUpdate
 	earlyOrder []string
-}{watch: map[string]*afStartupWatch{}, early: map[string][]mcpStartupUpdate{}}
+}{watch: map[string]*afStartupWatch{}, early: map[string]mcpStartupUpdate{}}
 
 // noteMCPStartup reads one mcpServer/startupStatus/updated, on the connection's readLoop: it only
 // compares and records under the mutex, and everything slower happens in reportAFFailure's
@@ -80,10 +78,13 @@ func noteMCPStartup(raw json.RawMessage) {
 	if json.Unmarshal(raw, &u) != nil || u.ThreadID == "" || u.Name == "" || u.Status != "failed" {
 		return
 	}
+	af := mcpreg.AFServerName() // the name watchAFStartup will capture for this boot
 	afStartup.mu.Lock()
 	w := afStartup.watch[u.ThreadID]
 	if w == nil {
-		keepEarlyLocked(u)
+		if u.Name == af {
+			keepEarlyLocked(u)
+		}
 		afStartup.mu.Unlock()
 		return
 	}
@@ -99,18 +100,15 @@ func noteMCPStartup(raw json.RawMessage) {
 }
 
 func keepEarlyLocked(u mcpStartupUpdate) {
-	list, seen := afStartup.early[u.ThreadID]
-	if !seen {
-		afStartup.earlyOrder = append(afStartup.earlyOrder, u.ThreadID)
-		if len(afStartup.earlyOrder) > afStartupEarlyCap {
-			delete(afStartup.early, afStartup.earlyOrder[0])
-			afStartup.earlyOrder = afStartup.earlyOrder[1:]
-		}
+	if _, seen := afStartup.early[u.ThreadID]; seen {
+		return
 	}
-	if len(list) < afStartupEarlyPerThread {
-		list = append(list, u)
+	afStartup.earlyOrder = append(afStartup.earlyOrder, u.ThreadID)
+	if len(afStartup.earlyOrder) > afStartupEarlyCap {
+		delete(afStartup.early, afStartup.earlyOrder[0])
+		afStartup.earlyOrder = afStartup.earlyOrder[1:]
 	}
-	afStartup.early[u.ThreadID] = list
+	afStartup.early[u.ThreadID] = u
 }
 
 // watchAFStartup ties a thread to its session once resumeThread knows the thread id, and reports
@@ -127,14 +125,11 @@ func watchAFStartup(tid, session string) {
 		afStartup.watch[tid] = w
 	}
 	var hit *mcpStartupUpdate
-	if list, ok := afStartup.early[tid]; ok {
+	if u, ok := afStartup.early[tid]; ok {
 		delete(afStartup.early, tid)
 		afStartup.earlyOrder = slices.DeleteFunc(afStartup.earlyOrder, func(v string) bool { return v == tid })
-		for i := range list {
-			if list[i].Name == server {
-				hit = &list[i]
-				break
-			}
+		if u.Name == server {
+			hit = &u
 		}
 	}
 	tell := hit != nil && !w.told
