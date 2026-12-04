@@ -213,7 +213,7 @@ fi
 C="$WORK/keep"; mkdir -p "$C/deploy" "$C/data" "$C/envout"
 cp "$ROOT/deploy/compose/backup.sh" "$C/deploy/backup.sh"
 printf '%s\n' "DATA_DIR=$C/data" "OUT_DIR=$C/envout" "KEEP=1" > "$C/deploy/.env"; echo db > "$C/data/control-plane.db"
-for stamp in 20200101-000000 20200102-000000; do : > "$C/envout/agent-fleet-$stamp.tar.gz"; done
+for stamp in 20200101-000000 20200102-000000; do : > "$C/envout/agent-fleet-$stamp.tar.gz"; touch -t "${stamp:0:8}0000" "$C/envout/agent-fleet-$stamp.tar.gz"; done
 printf 'cp running\n' > "$C/state"; : > "$C/calls.log"
 RC=0; OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_STATE="$C/state" OUT_DIR="$C/ignored" KEEP=0 "$C/deploy/backup.sh" --no-stop 2>&1)" || RC=$?
 [ "$RC" = 0 ] || fail "8f: rc=$RC: $OUT"
@@ -222,10 +222,22 @@ kept=("$C/envout"/agent-fleet-*.tar.gz)
 case "${kept[0]}" in *agent-fleet-2020*) fail "8f: the old archive was kept, not the new one" ;; esac
 [ -s "${kept[0]}" ] || fail "8f: the new archive is empty"
 [ ! -e "$C/ignored" ] || fail "8f: the environment's OUT_DIR beat .env's"
-# 8g. `OUT_DIR= # note` and `KEEP= # note` are empty, so the defaults apply (backups/, 7).
-ENV_EXTRA=$'OUT_DIR= # use default\nKEEP= # use default' ARGS="--no-stop" run emptynote $'cp\negress'
+# 8g. `OUT_DIR= # note` and `KEEP= # note` are empty, so the defaults apply: backups/ and KEEP=7.
+# Seven older archives are in backups/ already; after the run the oldest one is gone and the
+# newest and the other six are kept. KEEP is not in the environment of this run.
+C="$WORK/emptynote"; mkdir -p "$C/deploy/backups" "$C/data/shared"
+cp "$ROOT/deploy/compose/backup.sh" "$C/deploy/backup.sh"
+printf '%s\n' "DATA_DIR=$C/data" "OUT_DIR= # use default" "KEEP= # use default" > "$C/deploy/.env"; echo db > "$C/data/control-plane.db"
+for d in 01 02 03 04 05 06 07; do
+  : > "$C/deploy/backups/agent-fleet-202001$d-000000.tar.gz"; touch -t "202001${d}0000" "$C/deploy/backups/agent-fleet-202001$d-000000.tar.gz"
+done
+printf 'cp running\n' > "$C/state"; : > "$C/calls.log"
+RC=0; OUT="$(env -u OUT_DIR -u KEEP PATH="$WORK/bin:$PATH" STUB_LOG="$C/calls.log" STUB_STATE="$C/state" "$C/deploy/backup.sh" --no-stop 2>&1)" || RC=$?
 [ "$RC" = 0 ] || fail "8g: rc=$RC: $OUT"
-[ -n "$(find "$C/deploy/backups" -name 'agent-fleet-*.tar.gz' 2>/dev/null)" ] || fail "8g: the default OUT_DIR was not used: $OUT"
+kept=("$C/deploy/backups"/agent-fleet-*.tar.gz)
+[ "${#kept[@]}" = 7 ] || fail "8g: expected 7 archives (default KEEP=7), got ${#kept[@]}: $OUT"
+[ ! -e "$C/deploy/backups/agent-fleet-20200101-000000.tar.gz" ] || fail "8g: the oldest archive was not pruned"
+[ -n "$(find "$C/deploy/backups" -newer "$C/deploy/backups/agent-fleet-20200107-000000.tar.gz" -name 'agent-fleet-*.tar.gz' -size +0)" ] || fail "8g: the new archive is missing"
 # 8h. the sed read of one key fails after grep found it: the run stops, no archive.
 ENV_EXTRA="OUT_DIR=$WORK/elsewhere" ARGS="--no-stop" run sedfails $'cp\negress' STUB_SED_FAILS=OUT_DIR
 [ "$RC" != 0 ] || fail "8h: backup.sh went on after a failed .env read"
