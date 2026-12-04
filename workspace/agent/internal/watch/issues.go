@@ -197,7 +197,8 @@ type issueDetail struct {
 	ReopenedAt string        `json:"reopened_at,omitempty"`
 	// ReopenPrev is the reopen before ReopenID, to tell a newer reopen in the same second from an
 	// answer that lacks the one already read.
-	ReopenPrev string `json:"reopen_prev,omitempty"`
+	ReopenPrev   string `json:"reopen_prev,omitempty"`
+	ReopenPrevAt string `json:"reopen_prev_at,omitempty"`
 	// Labeled are the newest label additions, oldest first.
 	Labeled []issueLabeled `json:"labeled,omitempty"`
 }
@@ -280,13 +281,15 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 			if cur.DetailFails >= issueDetailFailLimit && needOther && !detailOK {
 				return nil, raw, Hint{}, fmt.Errorf("the issue's events could not be read %d times: %w", cur.DetailFails, err)
 			}
-			if cur.DetailFails >= issueDetailFailLimit && detailOK {
+			if cur.DetailFails >= issueDetailFailLimit && detailOK && confirmDue {
 				cur.Confirmed = true // the answer in hand stands; no endless confirmation reads
 			}
 		default:
 			// A newest close other than REST's belongs to another close: the reopens and labels
 			// of this answer stand, its closer does not, and the close is read again.
-			cur.Confirmed = detailOK // a second read for the same REST answer
+			// A second read for the same REST answer confirms it only once it is due: a read made
+			// early for the closer may still lag on reopens and labels.
+			cur.Confirmed = detailOK && confirmDue
 			if !detailOK {
 				cur.DetailAt = a.GH.clock()
 			}
@@ -359,11 +362,13 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 	return events, out, Hint{After: issueOpenAfter, PokeUnserved: unserved}, nil
 }
 
-// lacks reports whether answer d misses an event that the earlier answer held had: the newest
-// reopen (unless d has a later one, or holds it as the one before its newest) or a label addition
-// that d's window of the last issueLabeledWindow additions should still show.
+// lacks reports whether answer d misses an event that the earlier answer held had (a reopen only
+// when d has none later) and that d's window (the last two reopens, the last issueLabeledWindow label additions) should still show: the
+// window is not full, or the event is newer than the window's oldest. An event as old as the
+// window's oldest may have been pushed out by events of the same second, and is taken as such.
 func lacks(d, held issueDetail) bool {
-	if held.ReopenID != "" && d.ReopenID != held.ReopenID && d.ReopenPrev != held.ReopenID && !olderThan(held.ReopenedAt, d.ReopenedAt) {
+	if held.ReopenID != "" && d.ReopenID != held.ReopenID && d.ReopenPrev != held.ReopenID &&
+		!olderThan(held.ReopenedAt, d.ReopenedAt) && (d.ReopenPrev == "" || olderThan(d.ReopenPrevAt, held.ReopenedAt)) {
 		return true
 	}
 	for _, h := range held.Labeled {
@@ -371,7 +376,7 @@ func lacks(d, held issueDetail) bool {
 		for _, x := range d.Labeled {
 			found = found || x.ID == h.ID
 		}
-		if !found && (len(d.Labeled) < issueLabeledWindow || !olderThan(h.At, d.Labeled[0].At)) {
+		if !found && (len(d.Labeled) < issueLabeledWindow || olderThan(d.Labeled[0].At, h.At)) {
 			return true
 		}
 	}
@@ -403,8 +408,9 @@ func eventSecond(s string) (time.Time, bool) {
 }
 
 // labelBefore reports whether addition a came before b. Their places in the timeline read (adds,
-// oldest first) decide; node ids carry no order. A b that is no longer in the read left the window,
-// so only a strictly later time puts a after it: when in doubt, nothing is told again.
+// oldest first) decide; node ids carry no order. A b that is not in the read was pushed out of the
+// window, since an answer that lacks it otherwise is refused (lacks), so every addition read is
+// after it.
 func labelBefore(a, b issueLabeled, adds []issueLabeled) bool {
 	ia, ib := -1, -1
 	for i, x := range adds {
@@ -415,12 +421,7 @@ func labelBefore(a, b issueLabeled, adds []issueLabeled) bool {
 			ib = i
 		}
 	}
-	if ia >= 0 && ib >= 0 {
-		return ia < ib
-	}
-	ta, _ := time.Parse(time.RFC3339, a.At)
-	tb, _ := time.Parse(time.RFC3339, b.At)
-	return !ta.After(tb)
+	return ia >= 0 && ib >= 0 && ia < ib
 }
 
 // sameReason compares REST's state_reason with the close event's stateReason (GraphQL's enum, upper
@@ -561,7 +562,7 @@ func (g *GitHub) issueDetail(ctx context.Context, repo string, n int) (issueDeta
 		e := is.Reopened.Nodes[len(is.Reopened.Nodes)-1]
 		d.ReopenID, d.ReopenedAt = e.ID, e.CreatedAt
 		if k := len(is.Reopened.Nodes); k > 1 {
-			d.ReopenPrev = is.Reopened.Nodes[k-2].ID
+			d.ReopenPrev, d.ReopenPrevAt = is.Reopened.Nodes[k-2].ID, is.Reopened.Nodes[k-2].CreatedAt
 		}
 	}
 	for _, e := range is.Labeled.Nodes {

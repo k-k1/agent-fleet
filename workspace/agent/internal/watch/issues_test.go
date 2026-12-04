@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -766,5 +767,82 @@ func TestIssueCloseInTheSameSecondWithAnotherReasonLendsNoCloser(t *testing.T) {
 	evs, _, _, err = a.Poll(context.Background(), issueSubject("o/r", 3), nil, []string{EventIssueClosed})
 	if err != nil || len(evs) != 1 || !strings.Contains(evs[0].Summary, "(not_planned) by PR o/r#9") {
 		t.Fatalf("matching reason: %+v %v", evs, err)
+	}
+}
+
+// A watch on closes and one on labels: an early re-read made for the closer must not count as the
+// labels' confirmation, which still comes a minute later and picks up the lagging label.
+func TestIssueEarlyCloserReadDoesNotConfirmLabels(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[issuePath3] = issueBody("closed", "completed", "2026-11-08T12:00:00Z", "a", "b")
+	f.bodies[gqlPath] = gqlFix{closedAt: "2026-11-08T11:00:00Z", labeled: [][2]string{{"2026-11-08T12:00:00Z", "a"}}}.body()
+	a := NewGitHubIssues(newTestGitHub(t, f))
+	sink := &fakeSink{answer: Ready}
+	e, _, c := newTestEngine(a, sink)
+	a.GH.now = c.now
+	sub := func(owner, typ string) {
+		if _, err := e.Subscribe(context.Background(), Request{Owner: owner, Source: IssuesKind, Ref: "o/r#3", Types: []string{typ}, Until: UntilDeadline}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sub("s", EventIssueLabeled)
+	sub("u", EventIssueClosed)
+	e.Tick(context.Background())
+	// The close catches up, the label b not yet; a joining watch polls at once.
+	f.set(gqlPath, gqlFix{closedAt: "2026-11-08T12:00:00Z", closer: 9, labeled: [][2]string{{"2026-11-08T12:00:00Z", "a"}}}.body())
+	sub("t", EventIssueLabeled)
+	c.add(time.Second)
+	e.Tick(context.Background())
+	if f.count(gqlPath) != 2 || !strings.Contains(strings.Join(sink.told, " "), "u:issue.closed:") {
+		t.Fatalf("the closer re-read: told %v, graphql %d", sink.told, f.count(gqlPath))
+	}
+	f.set(gqlPath, gqlFix{closedAt: "2026-11-08T12:00:00Z", closer: 9, labeled: [][2]string{{"2026-11-08T12:00:00Z", "a"}, {"2026-11-08T12:00:00Z", "b"}}}.body())
+	c.add(2 * time.Minute)
+	e.Tick(context.Background())
+	if !strings.Contains(strings.Join(sink.told, " "), "s:issue.labeled:LE_2026-11-08T12:00:00Zb") {
+		t.Fatalf("the confirmation read was used up early: told %v, graphql %d", sink.told, f.count(gqlPath))
+	}
+}
+
+// Events of one second can push what was read out of the window: ten labels after a in its second,
+// and two reopens after RE_a in its second. The answer is not taken as lagging, its newest event is
+// told, and a lagging answer afterwards does not bring a back.
+func TestIssueWindowFullOfOneSecondIsNotALag(t *testing.T) {
+	const at = "2026-11-08T12:00:30Z"
+	tenLabels := [][2]string{}
+	names := []string{"a"}
+	for i := 0; i < issueLabeledWindow; i++ {
+		n := fmt.Sprintf("x%d", i)
+		tenLabels = append(tenLabels, [2]string{at, n})
+		names = append(names, n)
+	}
+	for _, c := range []struct {
+		typ       string
+		one, full gqlFix
+		newest    string
+	}{
+		{EventIssueLabeled, gqlFix{labeled: [][2]string{{at, "a"}}}, gqlFix{labeled: tenLabels}, "LE_" + at + "x9"},
+		{EventIssueReopened, gqlFix{reopens: [][2]string{{at, "RE_a"}}}, gqlFix{reopens: [][2]string{{at, "RE_b"}, {at, "RE_c"}}}, "RE_c"},
+	} {
+		f := newFakeGitHub()
+		f.bodies[issuePath3] = issueBody("open", "reopened", "", "a")
+		f.bodies[gqlPath] = c.one.body()
+		a := NewGitHubIssues(newTestGitHub(t, f))
+		sink := &fakeSink{answer: Ready}
+		e, _, clk := newTestEngine(a, sink)
+		a.GH.now = clk.now
+		if _, err := e.Subscribe(context.Background(), Request{Owner: "s", Source: IssuesKind, Ref: "o/r#3", Types: []string{c.typ}, Until: UntilDeadline}); err != nil {
+			t.Fatal(err)
+		}
+		e.Tick(context.Background())
+		f.set(issuePath3, issueBody("open", "reopened", "", names...))
+		for _, ans := range []gqlFix{c.full, c.one, c.full} {
+			clk.add(2 * time.Minute)
+			f.set(gqlPath, ans.body())
+			e.Tick(context.Background())
+		}
+		if len(sink.told) != 2 || !strings.HasSuffix(sink.told[1], c.newest) {
+			t.Errorf("%s: told %v, want a then %s once each", c.typ, sink.told, c.newest)
+		}
 	}
 }
