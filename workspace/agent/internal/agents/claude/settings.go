@@ -3,7 +3,9 @@ package claude
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -306,6 +308,27 @@ func readSettings() map[string]any {
 	return m
 }
 
+// readSettingsForWrite is readSettings for a read-modify-write: only a file that does not exist yet
+// reads as empty. A file that cannot be read or decoded is an error, because writing the toggles
+// over an empty map would replace the member's env, hooks and permissions with nothing.
+func readSettingsForWrite() (map[string]any, error) {
+	b, err := os.ReadFile(settingsPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return map[string]any{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, err
+	}
+	if m == nil {
+		return nil, errors.New("settings.json is not a JSON object")
+	}
+	return m, nil
+}
+
 func writeSettings(m map[string]any) error {
 	p := settingsPath()
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
@@ -500,7 +523,11 @@ func HandleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	}
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
-	m := readSettings()
+	m, err := readSettingsForWrite()
+	if err != nil {
+		httpx.WriteErr(w, http.StatusInternalServerError, "read_failed", err.Error())
+		return
+	}
 	if req.RemoteControlAtStartup != nil {
 		m["remoteControlAtStartup"] = *req.RemoteControlAtStartup
 	}

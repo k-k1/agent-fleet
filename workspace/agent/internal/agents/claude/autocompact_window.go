@@ -2,6 +2,7 @@ package claude
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -12,12 +13,12 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/usagex"
 )
 
-// autoCompactWindowKey is the user-level settings.json key that sets where the CLI auto-compacts:
-// "auto" or a token count (`/autocompact` writes it). Absent reads as "auto".
+// autoCompactWindowKey is the user-level settings.json key that sets where the CLI auto-compacts
+// every model: "auto" or a token count. Absent reads as "auto". `/autocompact` writes the per-model
+// entry under modelSettings instead, which wins over this key for its model.
 const autoCompactWindowKey = "autoCompactWindow"
 
-// autoCompactWindowEnv overrides autoCompactWindowKey in the CLI, whether it comes from the
-// process environment or the settings file's env block.
+// autoCompactWindowEnv overrides both settings keys in the CLI, unless its value is unusable.
 const autoCompactWindowEnv = "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
 
 // autoCompactAutoWindow is where "auto" compacts a current 1M-context model since claude 2.1.334.
@@ -27,6 +28,12 @@ const autoCompactAutoWindow = 400_000
 
 // autoCompactFullWindow is what the Console's off switch writes: compact only near the full 1M.
 const autoCompactFullWindow = 1_000_000
+
+// autoCompactMinWindow is the CLI's floor: an environment value below it is raised to it.
+const autoCompactMinWindow = 100_000
+
+// smallContextWindow is the window CLAUDE_CODE_DISABLE_1M_CONTEXT gives a 1M-by-default model.
+const smallContextWindow = 200_000
 
 // autoCompactAuto reports whether the settings leave the window at the CLI's "auto", the state
 // the Console shows as on.
@@ -40,78 +47,153 @@ func autoCompactAuto(m map[string]any) bool {
 	return false
 }
 
-// compactAtFrom is the token count the CLI compacts a 1M-context session at under these settings.
-// Per-model entries (modelSettings.<model>.autoCompactWindow) are not read: matching their keys to
-// a transcript's model id is the CLI's own alias logic, and a miss only leaves the gauge on the
-// "auto" estimate, which grows to the full window once the fill passes it.
-func compactAtFrom(m map[string]any, env string) int {
-	if n := positiveTokens(env); n > 0 {
-		return n
-	}
+// claudeEnv resolves a variable the way the CLI sees it: a settings.json env entry overwrites
+// the value inherited from the launching process, and an empty string there cancels it. The
+// Desktop app and self-hosted runners invert that, but Fleet launches the CLI itself.
+func claudeEnv(m map[string]any, name string, lookup func(string) (string, bool)) string {
 	if e, _ := m["env"].(map[string]any); e != nil {
-		if s, _ := e[autoCompactWindowEnv].(string); positiveTokens(s) > 0 {
-			return positiveTokens(s)
+		if v, ok := e[name]; ok {
+			s, _ := v.(string)
+			return s
 		}
 	}
-	if f, ok := m[autoCompactWindowKey].(float64); ok && f > 0 {
-		return int(f)
+	if lookup == nil {
+		return ""
 	}
-	return autoCompactAutoWindow
+	v, _ := lookup(name)
+	return v
 }
 
-// positiveTokens reads an environment value as a token count; "auto", empty and garbage are 0.
-func positiveTokens(s string) int {
-	n, err := strconv.Atoi(strings.TrimSpace(s))
-	if err != nil || n <= 0 {
+// envTruthy matches the spellings the CLI accepts for a boolean variable.
+func envTruthy(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// parseWindow reads a window size the way the CLI does: a token count, optionally with a k or M
+// suffix. Empty, "auto", zero, negative and garbage are 0 (the CLI ignores them).
+func parseWindow(s string) int {
+	s = strings.TrimSpace(s)
+	mult := 1.0
+	switch {
+	case strings.HasSuffix(s, "k"), strings.HasSuffix(s, "K"):
+		mult, s = 1_000, s[:len(s)-1]
+	case strings.HasSuffix(s, "m"), strings.HasSuffix(s, "M"):
+		mult, s = 1_000_000, s[:len(s)-1]
+	}
+	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || f <= 0 || math.IsInf(f, 0) || math.IsNaN(f) {
 		return 0
+	}
+	n := int(f * mult)
+	if n < autoCompactMinWindow {
+		return autoCompactMinWindow
 	}
 	return n
 }
 
-// compactAtCache keeps the parsed setting per settings.json mtime: the sessions list asks for every
-// claude card on every poll, and a stat is all an unchanged file should cost.
-var compactAtCache struct {
-	sync.Mutex
-	mtime time.Time
-	size  int64
-	ok    bool
-	val   int
+// settingWindow reads an autoCompactWindow value from a settings file. ok is false when the
+// value is absent or unusable, so the next source applies; "auto" is ok with the default.
+func settingWindow(v any) (int, bool) {
+	switch x := v.(type) {
+	case float64:
+		if x >= autoCompactMinWindow {
+			return int(x), true
+		}
+	case string:
+		if x == "auto" {
+			return autoCompactAutoWindow, true
+		}
+		if n := parseWindow(x); n > 0 {
+			return n, true
+		}
+	}
+	return 0, false
 }
 
-// autoCompactAt is the compaction point of a claude session launched now. A running session keeps
-// the value it started with, so after the setting changes its gauge can be off until it is
-// resumed; the grow-past-the-point rule keeps that from ever showing more than 100 %.
-func autoCompactAt() int {
-	env := os.Getenv(autoCompactWindowEnv)
-	st, err := os.Stat(settingsPath())
-	if err != nil {
-		return compactAtFrom(nil, env)
+// compactAtFrom is the token count the CLI compacts a 1M-context session of model at, under the
+// user settings m and the launching process's environment; 0 when auto-compact is off. The
+// per-model entry is matched by the transcript's model id exactly: the CLI's own alias logic is
+// not reproduced, and a miss only leaves the gauge on the top-level value, which grows to the
+// full window once the fill passes it.
+func compactAtFrom(m map[string]any, model string, lookup func(string) (string, bool)) int {
+	if off, ok := m["autoCompactEnabled"].(bool); ok && !off {
+		return 0
 	}
-	compactAtCache.Lock()
-	defer compactAtCache.Unlock()
-	if !compactAtCache.ok || !st.ModTime().Equal(compactAtCache.mtime) || st.Size() != compactAtCache.size {
-		m := map[string]any{}
-		if b, err := os.ReadFile(settingsPath()); err == nil {
-			_ = json.Unmarshal(b, &m)
-		}
-		compactAtCache.mtime, compactAtCache.size, compactAtCache.ok = st.ModTime(), st.Size(), true
-		compactAtCache.val = compactAtFrom(m, "")
+	if envTruthy(claudeEnv(m, "DISABLE_AUTO_COMPACT", lookup)) {
+		return 0
 	}
-	if n := positiveTokens(env); n > 0 {
+	if n := parseWindow(claudeEnv(m, autoCompactWindowEnv, lookup)); n > 0 {
 		return n
 	}
-	return compactAtCache.val
+	if ms, _ := m["modelSettings"].(map[string]any); ms != nil && model != "" {
+		if e, _ := ms[model].(map[string]any); e != nil {
+			if n, ok := settingWindow(e[autoCompactWindowKey]); ok {
+				return n
+			}
+		}
+	}
+	if n, ok := settingWindow(m[autoCompactWindowKey]); ok {
+		return n
+	}
+	return autoCompactAutoWindow
+}
+
+// settingsCache keeps the parsed user settings per file identity, mtime and size: the sessions
+// list asks for every claude card on every poll, and a stat is all an unchanged file should cost.
+// Only a file that read and decoded cleanly is cached, so a transient failure is retried.
+var settingsCache struct {
+	sync.Mutex
+	st    os.FileInfo
+	mtime time.Time
+	size  int64
+	m     map[string]any
+}
+
+// cachedSettings returns the user settings for reading only; nil when there are none or they
+// cannot be read. Callers must not modify the map.
+func cachedSettings() map[string]any {
+	p := settingsPath()
+	st, err := os.Stat(p)
+	if err != nil {
+		return nil
+	}
+	settingsCache.Lock()
+	defer settingsCache.Unlock()
+	c := &settingsCache
+	if c.st != nil && os.SameFile(c.st, st) && st.ModTime().Equal(c.mtime) && st.Size() == c.size {
+		return c.m
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil
+	}
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil || m == nil {
+		return nil
+	}
+	c.st, c.mtime, c.size, c.m = st, st.ModTime(), st.Size(), m
+	return m
 }
 
 // GaugeWindow is the window a claude session's context fill is shown against: the model's native
 // window, lowered to the auto-compact point while the fill is below it. ok is false when the model
 // is not a 1M-context one, where the setting changes nothing and the caller keeps its own guess.
+// A running session keeps the settings it started with, so after a change its gauge can be off
+// until it is resumed; the grow-past-the-point rule keeps that from ever showing more than 100 %.
 func GaugeWindow(model string, used int) (window int, ok bool) {
-	native := usagex.WindowGuess(model, used)
-	if model == "" || native != autoCompactFullWindow {
+	// The guess with no usage: its grow-to-fit fallback must not make an unknown id look 1M.
+	if model == "" || usagex.WindowGuess(model, 0) != autoCompactFullWindow {
 		return 0, false
 	}
-	return usagex.CompactAwareWindow(native, autoCompactAt(), used), true
+	m := cachedSettings()
+	if envTruthy(claudeEnv(m, "CLAUDE_CODE_DISABLE_1M_CONTEXT", os.LookupEnv)) {
+		return smallContextWindow, true
+	}
+	return usagex.CompactAwareWindow(autoCompactFullWindow, compactAtFrom(m, model, os.LookupEnv), used), true
 }
 
 // GaugeWindow implements agents.GaugeWindower.

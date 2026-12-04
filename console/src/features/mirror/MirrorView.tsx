@@ -33,7 +33,7 @@ import {
   TerminalUpdateNotice,
   WsStoppedNotice,
 } from "./parts/ComposerNotices.tsx";
-import { ContextBar } from "./ContextBar.tsx";
+import { agentWindow, ContextBar } from "./ContextBar.tsx";
 import { SpendChip } from "./SpendChip.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
 import { t as tr, useLocale, useT } from "../../lib/i18n/index.ts";
@@ -456,9 +456,12 @@ function MirrorViewBody({
   // claude and isn't in the transcript, but the cache breakdown is real usage data.
   // Fallback: an agent-reported session-level fill (agy — no per-turn usage exists),
   // rendered as a single un-broken-down segment against the agent's own window.
-  const ctxUsage =
-    latestContext(groups) ??
-    (agentCtx && agentCtx.tokens > 0
+  // The transcript's reading borrows the window from the sessions list (agentWindow), where the
+  // Agent puts claude's auto-compact point.
+  const logCtx = latestContext(groups);
+  const ctxUsage = logCtx
+    ? { ...logCtx, window: agentWindow(logCtx, sessionRow?.context) }
+    : (agentCtx && agentCtx.tokens > 0
       ? { read: 0, create: 0, fresh: agentCtx.tokens, model: undefined, window: agentCtx.window }
       : null);
 

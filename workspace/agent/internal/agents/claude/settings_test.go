@@ -256,3 +256,37 @@ func TestAutoCompactAutoSetting(t *testing.T) {
 		t.Fatal("after PUT true the key must be gone, leaving the CLI's auto")
 	}
 }
+
+// TestSettingsPutKeepsUnreadableFile pins that a toggle never replaces a settings.json it could
+// not parse: the member's env, hooks and permissions would be lost with it.
+func TestSettingsPutKeepsUnreadableFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	p := filepath.Join(dir, "settings.json")
+	for _, body := range []string{`{"env":{"A":"1"},`, `null`} {
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		HandleSettingsPut(rec, httptest.NewRequest(http.MethodPut, "/claude/settings", strings.NewReader(`{"autoCompactAuto":false}`)))
+		if rec.Code == http.StatusOK {
+			t.Fatalf("PUT over %q answered 200", body)
+		}
+		if b, _ := os.ReadFile(p); string(b) != body {
+			t.Fatalf("PUT over %q rewrote the file to %q", body, b)
+		}
+	}
+	// A well-formed file keeps every key it had.
+	if err := os.WriteFile(p, []byte(`{"env":{"A":"1"},"permissions":{"allow":["Bash"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	HandleSettingsPut(rec, httptest.NewRequest(http.MethodPut, "/claude/settings", strings.NewReader(`{"autoCompactAuto":false}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT: %d %s", rec.Code, rec.Body.String())
+	}
+	m := readSettings()
+	if e, _ := m["env"].(map[string]any); e["A"] != "1" || m["permissions"] == nil {
+		t.Fatalf("PUT dropped keys: %v", m)
+	}
+}

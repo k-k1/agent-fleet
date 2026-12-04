@@ -9,22 +9,78 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
+func TestParseWindow(t *testing.T) {
+	cases := map[string]int{
+		"":        0,
+		"auto":    0,
+		"garbage": 0,
+		"0":       0,
+		"-5":      0,
+		"200000":  200_000,
+		"200k":    200_000,
+		"200K":    200_000,
+		"1M":      1_000_000,
+		"1.5m":    1_500_000,
+		" 600000": 600_000,
+		"50000":   autoCompactMinWindow, // the CLI raises a small value to its floor
+		"200":     autoCompactMinWindow, // no suffix means tokens, unlike /autocompact 200
+	}
+	for in, want := range cases {
+		if got := parseWindow(in); got != want {
+			t.Errorf("parseWindow(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
 func TestCompactAtFrom(t *testing.T) {
+	const model = "claude-opus-5-5"
+	env := func(kv ...string) func(string) (string, bool) {
+		return func(k string) (string, bool) {
+			for i := 0; i+1 < len(kv); i += 2 {
+				if kv[i] == k {
+					return kv[i+1], true
+				}
+			}
+			return "", false
+		}
+	}
+	perModel := func(v any) map[string]any {
+		return map[string]any{"modelSettings": map[string]any{model: map[string]any{autoCompactWindowKey: v}}}
+	}
 	cases := []struct {
-		name string
-		m    map[string]any
-		env  string
-		want int
+		name   string
+		m      map[string]any
+		lookup func(string) (string, bool)
+		want   int
 	}{
-		{"absent is auto", nil, "", autoCompactAutoWindow},
-		{"auto", map[string]any{autoCompactWindowKey: "auto"}, "", autoCompactAutoWindow},
-		{"count", map[string]any{autoCompactWindowKey: float64(1_000_000)}, "", 1_000_000},
-		{"settings env wins over the key", map[string]any{autoCompactWindowKey: float64(1_000_000), "env": map[string]any{autoCompactWindowEnv: "600000"}}, "", 600_000},
-		{"process env wins over both", map[string]any{"env": map[string]any{autoCompactWindowEnv: "600000"}}, "700000", 700_000},
-		{"garbage env is ignored", map[string]any{autoCompactWindowKey: float64(1_000_000)}, "auto", 1_000_000},
+		{"absent is auto", nil, nil, autoCompactAutoWindow},
+		{"auto", map[string]any{autoCompactWindowKey: "auto"}, nil, autoCompactAutoWindow},
+		{"count", map[string]any{autoCompactWindowKey: float64(1_000_000)}, nil, 1_000_000},
+		{"count below the floor is ignored", map[string]any{autoCompactWindowKey: float64(5)}, nil, autoCompactAutoWindow},
+		{"settings env wins over the key", map[string]any{autoCompactWindowKey: float64(1_000_000), "env": map[string]any{autoCompactWindowEnv: "600000"}}, nil, 600_000},
+		{"settings env overwrites the process env", map[string]any{"env": map[string]any{autoCompactWindowEnv: "600000"}}, env(autoCompactWindowEnv, "700000"), 600_000},
+		{"empty settings env cancels the process env", map[string]any{autoCompactWindowKey: float64(1_000_000), "env": map[string]any{autoCompactWindowEnv: ""}}, env(autoCompactWindowEnv, "700000"), 1_000_000},
+		{"process env wins over the key", map[string]any{autoCompactWindowKey: float64(1_000_000)}, env(autoCompactWindowEnv, "200k"), 200_000},
+		{"small env is raised to the floor", nil, env(autoCompactWindowEnv, "50000"), autoCompactMinWindow},
+		{"unusable env is ignored", map[string]any{autoCompactWindowKey: float64(1_000_000)}, env(autoCompactWindowEnv, "auto"), 1_000_000},
+		{"per-model entry wins over the key", func() map[string]any {
+			m := perModel(float64(1_000_000))
+			m[autoCompactWindowKey] = "auto"
+			return m
+		}(), nil, 1_000_000},
+		{"per-model auto wins over the key", func() map[string]any {
+			m := perModel("auto")
+			m[autoCompactWindowKey] = float64(1_000_000)
+			return m
+		}(), nil, autoCompactAutoWindow},
+		{"another model's entry is not used", map[string]any{"modelSettings": map[string]any{"claude-sonnet-5": map[string]any{autoCompactWindowKey: float64(1_000_000)}}}, nil, autoCompactAutoWindow},
+		{"env wins over the per-model entry", perModel(float64(1_000_000)), env(autoCompactWindowEnv, "300000"), 300_000},
+		{"auto-compact off", map[string]any{"autoCompactEnabled": false}, nil, 0},
+		{"DISABLE_AUTO_COMPACT", nil, env("DISABLE_AUTO_COMPACT", "1"), 0},
+		{"DISABLE_AUTO_COMPACT in settings env", map[string]any{"env": map[string]any{"DISABLE_AUTO_COMPACT": "true"}}, nil, 0},
 	}
 	for _, c := range cases {
-		if got := compactAtFrom(c.m, c.env); got != c.want {
+		if got := compactAtFrom(c.m, model, c.lookup); got != c.want {
 			t.Errorf("%s: compactAtFrom = %d, want %d", c.name, got, c.want)
 		}
 	}
@@ -36,6 +92,8 @@ func TestGaugeWindowFollowsSetting(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", dir)
 	t.Setenv(autoCompactWindowEnv, "")
+	t.Setenv("DISABLE_AUTO_COMPACT", "")
+	t.Setenv("CLAUDE_CODE_DISABLE_1M_CONTEXT", "")
 	const model = "claude-opus-5-5"
 
 	if w, ok := GaugeWindow(model, 100_000); !ok || w != 400_000 {
@@ -50,6 +108,9 @@ func TestGaugeWindowFollowsSetting(t *testing.T) {
 	if _, ok := GaugeWindow("", 10); ok {
 		t.Fatal("an unknown model must keep the caller's guess")
 	}
+	if _, ok := GaugeWindow("gateway-model", 250_000); ok {
+		t.Fatal("an id that reads as 1M only through grow-to-fit must keep the caller's guess")
+	}
 
 	p := filepath.Join(dir, "settings.json")
 	if err := os.WriteFile(p, []byte(`{"autoCompactWindow":1000000}`), 0o600); err != nil {
@@ -60,6 +121,15 @@ func TestGaugeWindowFollowsSetting(t *testing.T) {
 	_ = os.Chtimes(p, future, future)
 	if w, _ := GaugeWindow(model, 100_000); w != 1_000_000 {
 		t.Fatalf("switched off: GaugeWindow = %d, want 1000000", w)
+	}
+
+	// The file's own env turns the 1M window off: the model is shown against 200K.
+	if err := os.WriteFile(p, []byte(`{"env":{"CLAUDE_CODE_DISABLE_1M_CONTEXT":"1"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(p, future.Add(30*time.Second), future.Add(30*time.Second))
+	if w, _ := GaugeWindow(model, 100_000); w != smallContextWindow {
+		t.Fatalf("1M context off: GaugeWindow = %d, want %d", w, smallContextWindow)
 	}
 
 	c := &session.ContextUsage{Read: 50_000, Model: model}
@@ -77,5 +147,31 @@ func TestGaugeWindowFollowsSetting(t *testing.T) {
 	recorded := &session.ContextUsage{Read: 50_000, Model: model, Window: 200_000, WindowSource: "recorded"}
 	if withGaugeWindow(recorded) != recorded {
 		t.Fatal("a reading that already carries a window must be left alone")
+	}
+}
+
+// TestSettingsCacheRetriesFailures pins that a read that failed is not cached: the file below keeps
+// its mtime and size while it becomes readable, and the value must still be picked up.
+func TestSettingsCacheRetriesFailures(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads a mode-000 file")
+	}
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv(autoCompactWindowEnv, "")
+	t.Setenv("DISABLE_AUTO_COMPACT", "")
+	t.Setenv("CLAUDE_CODE_DISABLE_1M_CONTEXT", "")
+	p := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(p, []byte(`{"autoCompactWindow":1000000}`), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := GaugeWindow("claude-opus-5-5", 100_000); w != 400_000 {
+		t.Fatalf("unreadable: GaugeWindow = %d, want the 400000 default", w)
+	}
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := GaugeWindow("claude-opus-5-5", 100_000); w != 1_000_000 {
+		t.Fatalf("readable again: GaugeWindow = %d, want 1000000", w)
 	}
 }

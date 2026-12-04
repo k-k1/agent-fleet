@@ -30,6 +30,22 @@ export function contextWindow(model: string | null | undefined, used: number): n
   return used > 200000 ? 1000000 : 200000;
 }
 
+// agentWindow is the window for a reading the Console parsed from the transcript itself, which
+// carries none unless the agent recorded one. The Agent's own reading of the same session does:
+// for claude it knows the CLI's auto-compact point (about 400K unless turned off), which the name
+// guess cannot. That window was computed for the fill the Agent saw; once the newer fill here
+// passes it, it is stale and the guess applies again, so the gauge never reads over 100 %.
+export function agentWindow(
+  log: { read: number; create: number; fresh: number; model?: string; window?: number },
+  agent: { model?: string; window?: number } | null | undefined,
+): number | undefined {
+  if (log.window && log.window > 0) return log.window;
+  const w = agent?.window;
+  if (!w || w <= 0) return undefined;
+  if (agent?.model && log.model && agent.model !== log.model) return undefined;
+  return log.read + log.create + log.fresh <= w ? w : undefined;
+}
+
 interface ContextBarProps {
   read: number;
   create: number;
