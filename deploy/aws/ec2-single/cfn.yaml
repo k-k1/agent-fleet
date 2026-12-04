@@ -130,6 +130,11 @@ Parameters:
     Type: String
     Default: issuer
     AllowedValues: [issuer, email_verified]
+  ClientSecretName:
+    Type: String
+    Default: ""
+    AllowedPattern: ^[A-Za-z0-9_.-]*$
+    Description: The SSM parameter under SsmPrefix holding the IdP client secret (empty, google-client-secret or oidc-client-secret).
   InstallerUrl:
     Type: String
     Default: https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-compose.sh
@@ -283,7 +288,7 @@ Resources:
             - ""
             - - "#!/bin/bash\n"
               - !Sub "AF_VERSION='${Version}' AF_FQDN='${Fqdn}' AF_SSM_PREFIX='${SsmPrefix}' AF_REGION='${AWS::Region}' AF_INSTALLER_URL='${InstallerUrl}' AF_DIST_URL_BASE='${DistUrlBase}'\n"
-              - !Sub "AF_ADMIN='${AdminEmails}' AF_ALLOWED='${AllowedSignIn}' AF_IDP='${IdP}' AF_GOOGLE_CLIENT_ID='${GoogleClientId}' AF_OIDC_ID='${OidcId}' AF_OIDC_ISSUER='${OidcIssuer}' AF_OIDC_CLIENT_ID='${OidcClientId}' AF_OIDC_TRUST='${OidcTrust}'\n"
+              - !Sub "AF_ADMIN='${AdminEmails}' AF_ALLOWED='${AllowedSignIn}' AF_IDP='${IdP}' AF_GOOGLE_CLIENT_ID='${GoogleClientId}' AF_OIDC_ID='${OidcId}' AF_OIDC_ISSUER='${OidcIssuer}' AF_OIDC_CLIENT_ID='${OidcClientId}' AF_OIDC_TRUST='${OidcTrust}' AF_CLIENT_SECRET_NAME='${ClientSecretName}'\n"
               - |
                 # User data only writes files and starts agent-fleet-boot.service, which does everything that
                 # can fail (the data volume, apt, the release). The service runs on every boot and is
@@ -293,7 +298,8 @@ Resources:
                 set -eu
                 mkdir -p /etc/agent-fleet
                 for k in AF_VERSION AF_FQDN AF_SSM_PREFIX AF_REGION AF_INSTALLER_URL AF_DIST_URL_BASE \
-                         AF_ADMIN AF_ALLOWED AF_IDP AF_GOOGLE_CLIENT_ID AF_OIDC_ID AF_OIDC_ISSUER AF_OIDC_CLIENT_ID AF_OIDC_TRUST; do
+                         AF_ADMIN AF_ALLOWED AF_IDP AF_GOOGLE_CLIENT_ID AF_OIDC_ID AF_OIDC_ISSUER AF_OIDC_CLIENT_ID AF_OIDC_TRUST \
+                         AF_CLIENT_SECRET_NAME; do
                   printf "%s=%q\n" "$k" "${!k}"
                 done > /etc/agent-fleet/boot.env
                 chmod 600 /etc/agent-fleet/boot.env
@@ -337,11 +343,19 @@ Resources:
                   systemctl daemon-reload
                 fi
 
-                # Docker (the prerequisite in guide/operate/compose/install.md).
-                if ! command -v docker >/dev/null 2>&1; then
+                # Docker (the prerequisite in guide/operate/compose/install.md). Installed means every package
+                # configured and the compose plugin answering: an install cut short (a reboot, a timeout) can
+                # leave the docker CLI without its daemon or plugin, and is finished here.
+                docker_ok() {
+                  command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 \
+                    && [ "$(dpkg-query -W -f='${db:Status-Abbrev}\n' docker-ce docker-ce-cli containerd.io docker-compose-plugin 2>/dev/null | grep -c '^ii')" = 4 ]
+                }
+                if ! docker_ok; then
                   log "installing Docker"
+                  # A package unpacked but not configured (the cut-short install) is finished first.
+                  ! dpkg-query -W docker-ce >/dev/null 2>&1 || retry dpkg --configure -a
                   retry apt-get update
-                  retry apt-get install -y ca-certificates curl
+                  retry apt-get -o DPkg::Lock::Timeout=300 install -y ca-certificates curl
                   install -m 0755 -d /etc/apt/keyrings
                   retry curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
                   chmod a+r /etc/apt/keyrings/docker.asc
@@ -349,20 +363,23 @@ Resources:
                   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
                     > /etc/apt/sources.list.d/docker.list
                   retry apt-get update
-                  retry apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+                  retry apt-get -o DPkg::Lock::Timeout=300 install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+                  docker_ok || { log "Docker is not complete after its install"; exit 1; }
                 fi
                 id -nG ubuntu | grep -qw docker || usermod -aG docker ubuntu
                 systemctl start docker
 
                 # up <dir>: link it as current and start it there, with the compose files it was started
-                # with (a bare up -d would drop an overlay; COMPOSE_FILE in .env is read by compose itself).
+                # with (a bare up -d would drop an overlay). A COMPOSE_FILE in .env wins: compose reads it
+                # there, and an exported list from the container would override it.
                 # cd -P: compose names the project after the directory, and through the link it would be
                 # "current", a second project.
                 up() {
                   local id cf
                   ln -sfn "$1" /srv/agent-fleet/current
                   cd -P /srv/agent-fleet/current
-                  id="$(docker compose ps -a -q cp 2>/dev/null | head -1)"
+                  id=""
+                  grep -qE '^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE=' .env || id="$(docker compose ps -a -q cp 2>/dev/null | head -1)"
                   if [ -n "$id" ]; then
                     cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$id")"
                     case "$cf" in *,*) export COMPOSE_FILE="${cf//,/:}"; log "using the compose files $COMPOSE_FILE" ;; esac
@@ -400,11 +417,11 @@ Resources:
                 case "$AF_IDP" in
                   google)
                     export AF_INSTALL_GOOGLE_CLIENT_ID="$AF_GOOGLE_CLIENT_ID"
-                    AF_INSTALL_GOOGLE_CLIENT_SECRET="$(param google-client-secret)"; export AF_INSTALL_GOOGLE_CLIENT_SECRET ;;
+                    AF_INSTALL_GOOGLE_CLIENT_SECRET="$(param "${AF_CLIENT_SECRET_NAME:-google-client-secret}")"; export AF_INSTALL_GOOGLE_CLIENT_SECRET ;;
                   oidc)
                     export AF_INSTALL_OIDC_ID="$AF_OIDC_ID" AF_INSTALL_OIDC_ISSUER="$AF_OIDC_ISSUER"
                     export AF_INSTALL_OIDC_CLIENT_ID="$AF_OIDC_CLIENT_ID" AF_INSTALL_OIDC_TRUST="$AF_OIDC_TRUST"
-                    AF_INSTALL_OIDC_CLIENT_SECRET="$(param oidc-client-secret)"; export AF_INSTALL_OIDC_CLIENT_SECRET ;;
+                    AF_INSTALL_OIDC_CLIENT_SECRET="$(param "${AF_CLIENT_SECRET_NAME:-oidc-client-secret}")"; export AF_INSTALL_OIDC_CLIENT_SECRET ;;
                 esac
                 AF_INSTALL_MASTER_KEY="$(param master-key)"; export AF_INSTALL_MASTER_KEY
                 AF_INSTALL_COOKIE_SECRET="$(param cookie-secret)"; export AF_INSTALL_COOKIE_SECRET

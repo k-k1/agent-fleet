@@ -308,6 +308,15 @@ fi
 profile_region="$(aws configure get region --profile "$PROFILE" 2>/dev/null || true)"
 need TARGET "what to build: ecs (ECS, several stacks) or ec2-single (one instance running Docker Compose)" ecs valid_target
 TARGET="$(ans TARGET)"
+# ec2-single hands these URLs to the instance, where they are readable in the stack's parameters
+# and the Run Command's. Checked before anything prints them, and never echoed back: the URL
+# may hold the credential.
+if [ "$TARGET" = ec2-single ]; then
+  for u in AF_EC2_INSTALLER_URL AF_EC2_UPDATE_URL AF_DIST_URL_BASE; do
+    [[ ! "${!u:-}" =~ ^[a-z]+://[^/]*@ ]] && [[ "${!u:-}" != *"?"* ]] \
+      || die_usage "$u carries credentials (user:password@ or a query string); it would be readable in the stack's parameters and the Run Command's. Use a public URL"
+  done
+fi
 need REGION "the region to build in" "${AWS_REGION:-${AWS_DEFAULT_REGION:-$profile_region}}" valid_region
 if [ "$TARGET" = ec2-single ]; then
   need STACK_PREFIX "stack name (one stack; another one for a second instance)" af-single valid_prefix
@@ -561,14 +570,16 @@ KEY
 }
 # put_client_secret <ssm name> <answer key> <fresh 0|1> <whose> [validator]: the IdP client
 # secret. A given one is stored when SSM has none, and compared with SSM when it has one.
-# DEFER_REPLACE=1: a replacement is not written here but left in PENDING_NAME/PENDING_VALUE for
-# the caller to write once it owns the deployment; a run that loses the name to another must
-# not replace the winner's secret.
-DEFER_REPLACE=0 PENDING_NAME="" PENDING_VALUE=""
+# SECRET_PER_BUILD=1 (ec2-single): a replacement goes to a parameter of this build's own,
+# <name>.b<time><random> in REPLACED_NAME, written whole before the stack exists and named in its
+# parameters. The shared one is never written over: a run that loses the stack name to another,
+# or is cut off after the create, cannot leave a deployment with a secret it was not built for.
+SECRET_PER_BUILD=0 REPLACED_NAME=""
 replace_secret() { # replace_secret <name> <value>
-  if [ "$DEFER_REPLACE" = 1 ]; then
-    PENDING_NAME="$1" PENDING_VALUE="$2"
-    say "==> $1 is replaced once the stack is created (a run that loses the name to another changes nothing)"
+  if [ "$SECRET_PER_BUILD" = 1 ]; then
+    REPLACED_NAME="$1.b$(date -u +%Y%m%d%H%M%S)$RANDOM"
+    ssm_put "$REPLACED_NAME" "$2" false || die "SSM $REPLACED_NAME exists already; run this script again"
+    say "==> stored the new client secret as $REPLACED_NAME (this build reads it from there; $1 is left as it is)"
   else
     ssm_put "$1" "$2" true; say "==> replaced $1"
   fi
@@ -647,7 +658,20 @@ exec 9>/run/agent-fleet-installer.lock
 flock -n 9 || { echo "another agent-fleet command is running on this instance"; exit 7; }
 LOGS=/var/lib/agent-fleet/logs
 { mkdir -p "$LOGS" && chmod 700 /var/lib/agent-fleet "$LOGS"; } || { echo "ERROR: cannot make $LOGS"; exit 1; }
-envv() { sed -n "s/^$1=//p" .env | tail -1; }
+# envv KEY: as update.sh reads .env (its envval): an optional indent and export, the last
+# assignment, a quoted value unquoted, an unquoted one cut at an inline " #".
+q="$(printf "\047")"
+envv() {
+  local v
+  v="$(sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$1=//p" .env | tail -n 1)"
+  v="${v#"${v%%[![:space:]]*}"}"
+  case "$v" in
+    \"*\"*) v="${v#\"}"; v="${v%%\"*}" ;;
+    "$q"*"$q"*) v="${v#"$q"}"; v="${v%%"$q"*}" ;;
+    *) v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}" ;;
+  esac
+  printf "%s" "$v"
+}
 health() {
   local a
   a="$(envv CP_ADDR)"; a="${a:-127.0.0.1:8099}"
@@ -662,10 +686,11 @@ facts() {
   if health; then echo AF-HEALTH=ok; else echo AF-HEALTH=down; fi
 }
 # Recreate with the compose files the stack was started with, as update.sh does: a bare up -d
-# would drop an overlay. COMPOSE_FILE in .env is read by compose itself.
+# would drop an overlay. A COMPOSE_FILE set in .env wins (compose reads it there, and an
+# exported one would override it with the older list on the container).
 cfiles() {
   local id cf
-  [ -z "${COMPOSE_FILE:-}" ] || return 0
+  [ -z "${COMPOSE_FILE:-}" ] && [ -z "$(envv COMPOSE_FILE)" ] || return 0
   id="$(docker compose ps -a -q cp 2>/dev/null | head -1)"; [ -n "$id" ] || return 0
   cf="$(docker inspect -f "{{ index .Config.Labels \"com.docker.compose.project.config_files\" }}" "$id")" || return 1
   case "$cf" in *,*) COMPOSE_FILE="${cf//,/:}"; export COMPOSE_FILE; echo "==> using the compose files the stack was started with: $COMPOSE_FILE" ;; esac
@@ -678,7 +703,14 @@ enter() {
 case "$MODE" in
   status) enter || exit; facts; exit 0 ;;
   boot)
-    systemctl cat agent-fleet-boot >/dev/null 2>&1 || { echo "AF-BOOT=missing"; exit 8; }
+    # The unit is written by cloud-init: it may still be on its way. Missing once cloud-init is
+    # done means the user data failed.
+    if ! systemctl cat agent-fleet-boot >/dev/null 2>&1; then
+      echo "==> no agent-fleet-boot.service yet; waiting for cloud-init (up to 20 minutes)"
+      timeout 1200 cloud-init status --wait >/dev/null 2>&1 || true
+      systemctl cat agent-fleet-boot >/dev/null 2>&1 \
+        || { echo "AF-BOOT=missing"; echo "AF-CLOUD-INIT=$(cloud-init status 2>/dev/null | sed -n "s/^status: //p")"; exit 8; }
+    fi
     if [ "$(systemctl is-active agent-fleet-boot 2>/dev/null)" = activating ]; then
       echo "==> the first boot is still installing; waiting for it"
       while [ "$(systemctl is-active agent-fleet-boot 2>/dev/null)" = activating ]; do sleep 10; done
@@ -710,7 +742,10 @@ else
   mv "$t/agent-fleet-$VER/update.sh" "$t/update.sh" || { echo "ERROR: cannot unpack update.sh"; exit 1; }
   sum="$(sha256sum < "$t/$b")"
 fi
-plan="$(envv VERSION):$(cat docker-compose.yml Caddyfile .env.example 2>/dev/null | sha256sum | cut -c1-16):${sum:0:16}"
+# What update.sh reviews: the compose files and .env.example against the bundle, and the keys
+# .env sets (their names only; the values are secrets).
+plan="$(envv VERSION):$( { cat docker-compose.yml docker-compose.macos.yml Caddyfile .env.example 2>/dev/null
+  sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=.*/\2/p" .env | sort -u; } | sha256sum | cut -c1-16):${sum:0:16}"
 echo "AF-PLAN=$plan"
 if [ -n "$EXPECT" ] && [ "$EXPECT" != "$plan" ]; then
   echo "STOP: the installed version, the compose files or the $VER bundle changed since the dry run"; exit 9
@@ -746,10 +781,6 @@ if [ "$TARGET" = ec2-single ]; then
   # Both host-side scripts take the release from where this run took it (AF_DIST_REPO and
   # AF_DIST_URL_BASE included), not from their own defaults.
   INSTALLER_URL="${AF_EC2_INSTALLER_URL:-https://raw.githubusercontent.com/$REPO/main/install-compose.sh}"
-  for u in "$INSTALLER_URL" "${AF_EC2_UPDATE_URL:-}"; do
-    [[ ! "$u" =~ ^[a-z]+://[^/]*@ ]] && [[ "$u" != *"?"* ]] \
-      || die_usage "$u carries credentials (user:password@ or a query string); it would be readable in the stack's parameters and the Run Command's. Use a public URL"
-  done
   CMD_LOG="$STATE_DIR/ec2-single.$REGION.$STACK.commands"
 
   # ec2_health <fqdn> [tries]: wait until the Console answers ok on its public name, TLS
@@ -834,7 +865,7 @@ if [ "$TARGET" = ec2-single ]; then
     if [ "$RUN_RC" = 4 ]; then
       say "==> $1 has no deployment on its data volume yet (agent-fleet-boot: $(fact BOOT))"
       run_on "$1" boot
-      [ "$RUN_RC" != 8 ] || die "$1 has no agent-fleet-boot.service: its user data did not run to the end. Read /var/log/cloud-init-output.log there ($AWS_SHOWN ssm start-session --target $1), then delete the stack and build it again"
+      [ "$RUN_RC" != 8 ] || die "$1 has no agent-fleet-boot.service, and cloud-init is $(fact CLOUD-INIT): its user data did not run to the end. Read /var/log/cloud-init-output.log there ($AWS_SHOWN ssm start-session --target $1), then delete the stack and build it again"
       if [ "$RUN_RC" = 4 ]; then
         snap="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$STACK" \
           --query "Stacks[0].Parameters[?ParameterKey=='DataSnapshotId'].ParameterValue" --output text 2>&1)" \
@@ -990,12 +1021,13 @@ SUMMARY
     say "==> the data volume comes from $snap: its deployment starts with its own .env (no secrets are written)"
     boot_ver="" boot_ssm=""
   else
-    # Generated keys are never overwritten, so writing them before the name is ours is safe;
-    # replacing a client secret waits until create-stack has made the name ours.
+    # Generated keys are never overwritten, and a replaced client secret goes to a name of this
+    # build's own, so everything is written before the stack exists: a run that loses the name
+    # changes nothing of the winner's.
     put_keys
-    DEFER_REPLACE=1
+    SECRET_PER_BUILD=1
     put_client_secret "$SSM_PREFIX/$secret_name" "$secret_key" 1 "$whose" valid_compose_secret
-    if [ -z "$PENDING_NAME" ]; then
+    if [ -z "$REPLACED_NAME" ]; then
       # A secret SSM already held was not typed here: check it as the instance will, unprinted.
       stored="$("${AWS[@]}" ssm get-parameter --name "$SSM_PREFIX/$secret_name" --with-decryption --query Parameter.Value --output text 2>&1)" \
         || die "cannot read SSM $SSM_PREFIX/$secret_name"
@@ -1003,6 +1035,7 @@ SUMMARY
       stored=""
     fi
     boot_ver="$VER" boot_ssm="$SSM_PREFIX"
+    idp_params+=(ClientSecretName="$(basename "${REPLACED_NAME:-$secret_name}")")
   fi
 
   params=(HostedZoneId="$ZONE" Fqdn="$FQDN" Version="$boot_ver" SsmPrefix="$boot_ssm"
@@ -1030,14 +1063,11 @@ SUMMARY
   out="$("${AWS[@]}" cloudformation create-stack --stack-name "$STACK" --template-body "file://$CFN" \
     --parameters "file://$d/params.json" --stack-policy-body "file://$POLICY" \
     --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND --query StackId --output text 2>&1)" || {
-    case "$out" in *AlreadyExistsException*) PENDING_VALUE=""; die "another run created $STACK meanwhile; nothing of yours was written over it. Run this script again to follow that one" ;; esac
+    # This build's own secret is of no use to anyone else.
+    [ -z "$REPLACED_NAME" ] || "${AWS[@]}" ssm delete-parameter --name "$REPLACED_NAME" >/dev/null 2>&1 || true
+    case "$out" in *AlreadyExistsException*) die "another run created $STACK meanwhile; nothing of yours was written over it. Run this script again to follow that one" ;; esac
     die "cannot create $STACK: $out"
   }
-  # The name is ours now; the first boot reads the secret minutes from now, after Docker.
-  if [ -n "$PENDING_NAME" ]; then
-    ( ssm_put "$PENDING_NAME" "$PENDING_VALUE" true ) || { PENDING_VALUE=""; die "$STACK is being created, but $PENDING_NAME still holds the earlier client secret. Delete the stack and run this script again, or replace it yourself in the Systems Manager console (Parameter Store) before the first boot installs, within minutes"; }
-    PENDING_VALUE=""; say "==> replaced $PENDING_NAME"
-  fi
   "${AWS[@]}" cloudformation wait stack-create-complete --stack-name "$STACK" \
     || die "$STACK did not create; read its events in the CloudFormation console"
   id="$(ec2_instance)"

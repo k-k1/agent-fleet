@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 
 | すること | 中身 |
 |---|---|
-| シークレットを SSM に置く | `/agent-fleet/<stack>/master-key` と `cookie-secret` を、SSM に無いときだけ生成します。IdP のクライアントシークレット（`google-client-secret` か `oidc-client-secret`）も置きます。生成したマスターキーは端末に 1 度だけ表示します。パスワード保管庫に控えてください。インスタンスロールが読めるのはこの接頭辞の下だけです（すべてのパラメータを読める `AmazonSSMManagedInstanceCore` は付けません）。スタックのパラメータにもユーザーデータにも、秘密は入りません |
+| シークレットを SSM に置く | `/agent-fleet/<stack>/master-key` と `cookie-secret` を、SSM に無いときだけ生成します。IdP のクライアントシークレット（`google-client-secret` か `oidc-client-secret`）も置きます。保存済みのものと置き換えるシークレットは、スタックを作る前に、このビルド専用の名前（`google-client-secret.b<時刻>`）に書き、スタックはその名前を読みます。作成の直後に実行が切れても、そのシークレットで構築され、スタック名の取り合いに負けた実行は何も変えません。生成したマスターキーは端末に 1 度だけ表示します。パスワード保管庫に控えてください。インスタンスロールが読めるのはこの接頭辞の下だけです（すべてのパラメータを読める `AmazonSSMManagedInstanceCore` は付けません）。スタックのパラメータにもユーザーデータにも、秘密は入りません |
 | 初回の起動でリリースを入れる | ユーザーデータは `agent-fleet-boot.service` を書いて起動するだけです。このサービスが、データボリュームが空なら初期化して `/srv/agent-fleet` にマウントし、Docker を入れ、シークレットを読み、`install-compose.sh` を質問なしで実行します。compose のディレクトリは `/srv/agent-fleet/agent-fleet-<version>`（`/srv/agent-fleet/current` からリンク）、`DATA_DIR` は `/srv/agent-fleet/data` です。ログは `sudo journalctl -u agent-fleet-boot` で読めます。サービスは起動のたびに動くので、失敗した手順（パッケージの取得や SSM の読み取り）は再起動かインストーラの再実行でやり直されます。ボリューム上の配備は、Control Plane を起動したときの compose ファイルで起動します（自分のオーバーレイを常に使うなら `.env` に `COMPOSE_FILE` を書きます）。Docker はボリュームがマウントされるまで起動しません |
 | 使われている名前を断る | ゾーンにその名前のレコードがもうあるとき、別の実行がその間にスタックを作ったときは止まります（スタックは作るだけで、更新はしません） |
 | データを守る | データボリュームは独立したリソースで、スタックには [`stack-policy.json`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ec2-single/stack-policy.json) を付けます。インスタンスやボリュームを置き換える更新は断られます |
@@ -213,7 +213,7 @@ aws cloudformation wait stack-delete-complete --stack-name agent-fleet-test
 Elastic IP・セキュリティグループ・インスタンス・インスタンスロール・Route 53 のレコード・キーペアが、スタックと一緒に消えます。
 
 - `Persistence=retain`（既定）なら、データボリュームは外れた状態で残り、費用もかかり続けます。`Name` タグ `agent-fleet-<stack>-data` で探し、データが要るならスナップショットを取ってから消します: `aws ec2 delete-volume --volume-id <id>`
-- インストーラのシークレットはスタックの外にあります。そのスタックをもう作らないなら消します: `aws ssm delete-parameters --names /agent-fleet/<stack>/master-key /agent-fleet/<stack>/cookie-secret /agent-fleet/<stack>/google-client-secret`（または `oidc-client-secret`）。ボリュームから復元した配備は、シークレットを自分の `.env` に持っています。それでもマスターキーは保管庫に控えておきます
+- インストーラのシークレットはスタックの外にあります。そのスタックをもう作らないなら消します: `aws ssm delete-parameters --names $(aws ssm get-parameters-by-path --path /agent-fleet/<stack> --query 'Parameters[].Name' --output text)`。ボリュームから復元した配備は、シークレットを自分の `.env` に持っています。それでもマスターキーは保管庫に控えておきます
 試験に使った **サインインの IdP のクライアント**（Google Cloud Console の OAuth クライアントや、Entra・Okta などのアプリの登録）も消します。そのシークレットは試験のあいだ使われていました。
 
 ### キーペアが消えずに `DELETE_FAILED` になるとき

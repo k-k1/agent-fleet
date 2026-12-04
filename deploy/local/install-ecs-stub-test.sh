@@ -81,8 +81,10 @@ if [ "${STUB_UPD_DRY_RC:-0}" = 3 ]; then
   echo "--- Caddyfile: differs from the $AF_VERSION bundle (diff yours -> $AF_VERSION)"; echo "+host-secret-header"
   echo "STOP: the $AF_VERSION bundle changes docker-compose.yml Caddyfile."
 fi
-# STUB_CHANGE_AFTER_DRY=1: the host's compose files change after the dry run (an edit, another upgrade).
+# STUB_CHANGE_AFTER_DRY=1: the host's compose files change after the dry run (an edit, another
+# upgrade); =2: .env gains a key.
 case " $* " in *" --dry-run "*) [ "${STUB_CHANGE_AFTER_DRY:-0}" != 1 ] || echo "# edited" >> .env.example
+                                  [ "${STUB_CHANGE_AFTER_DRY:-0}" != 2 ] || echo "NEWKEY=1" >> .env
                                   exit "${STUB_UPD_DRY_RC:-0}" ;; esac
 if [ "${STUB_UPD_DRY_RC:-0}" = 3 ]; then case " $* " in *" --bundle-reviewed "*) ;; *) exit 3 ;; esac; fi
 [ "${STUB_UPD_RC:-0}" = 0 ] || exit "$STUB_UPD_RC"
@@ -215,6 +217,7 @@ case "$args" in
       *Parameter.Type*) sed -n 's/.*"Type":"\([^"]*\)".*/\1/p' "$f" ;;
       *--with-decryption*) sed -n 's/.*"Value":"\(.*\)","Overwrite".*/\1/p' "$f" | sed 's/\\"/"/g; s/\\\\/\\/g' ;;
     esac ;;
+  *"ssm delete-parameter --name "*) rm -f "$(ssm_file)" ;;
   *"ssm put-parameter --cli-input-json file://"*)
     # The real CLI reads the JSON from a file (a pipe through file:///dev/stdin is refused).
     p="${args#*file://}"; p="${p%% *}"
@@ -258,8 +261,9 @@ cat > "$W/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "$STUB_LOG"
 case "$1" in
-  # STUB_NO_BOOT_UNIT=1: the user data never wrote agent-fleet-boot.service.
-  cat) [ "${STUB_NO_BOOT_UNIT:-0}" != 1 ] || exit 1 ;;
+  # STUB_NO_BOOT_UNIT=1: the user data never wrote agent-fleet-boot.service (unless cloud-init,
+  # still running, writes it: STUB_CLOUDINIT_LATE=1).
+  cat) [ "${STUB_NO_BOOT_UNIT:-0}" != 1 ] || [ -e "$STUB_STATE/unit-written" ] || exit 1 ;;
   is-active) cat "$STUB_STATE/boot-state" 2>/dev/null || echo active ;;
   restart) # agent-fleet-boot.service, run again: it installs what the stack's Version names.
     [ "${STUB_BOOT_FAIL:-0}" != 1 ] || exit 1
@@ -272,7 +276,15 @@ case "$1" in
 esac
 EOF
 printf '#!/usr/bin/env bash\necho "[agent-fleet] cannot read SSM"\n' > "$W/bin/journalctl"
-chmod +x "$W/bin/aws" "$W/bin/crane" "$W/bin/docker" "$W/bin/systemctl" "$W/bin/journalctl"
+cat > "$W/bin/cloud-init" <<'EOF'
+#!/usr/bin/env bash
+echo "cloud-init $*" >> "$STUB_LOG"
+case "$*" in
+  "status --wait") [ "${STUB_CLOUDINIT_LATE:-0}" != 1 ] || touch "$STUB_STATE/unit-written" ;;
+  status) echo "status: done" ;;
+esac
+EOF
+chmod +x "$W/bin/aws" "$W/bin/crane" "$W/bin/docker" "$W/bin/systemctl" "$W/bin/journalctl" "$W/bin/cloud-init"
 export PATH="$W/bin:$PATH"
 
 # Every run starts from a clean environment: only what a case names is set.
@@ -733,8 +745,11 @@ hasnt "ssm put-parameter"
 expect 1 e13e "cannot list the Route 53 hosted zones" "${EC2_ANS[@]}" STUB_ZONES_ERROR="An error occurred (AccessDenied)"
 expect 1 e13f "release versions (x.y.z)" "${EC2_ANS[@]}" AF_VERSION=9.9.9-rc.1 AF_ECS_SOURCE="$ROOT/deploy/aws"
 # A URL the host fetches is readable in the stack and the command: no credentials in it.
-expect 2 e13g "carries credentials" "${EC2_ANS[@]}" AF_EC2_UPDATE_URL=https://u:p@example.test/update.sh
-expect 2 e13h "carries credentials" "${EC2_ANS[@]}" "AF_EC2_INSTALLER_URL=https://example.test/i.sh?X-Amz-Signature=1"
+# Refused by the variable's name: the URL, credential included, is never printed.
+expect 2 e13g "AF_EC2_UPDATE_URL carries credentials" "${EC2_ANS[@]}" AF_EC2_UPDATE_URL=https://u:pw-leak@example.test/update.sh
+expect 2 e13h "AF_EC2_INSTALLER_URL carries credentials" "${EC2_ANS[@]}" "AF_EC2_INSTALLER_URL=https://example.test/i.sh?X-Amz-Signature=sig-leak"
+expect 2 e13i "AF_DIST_URL_BASE carries credentials" "${EC2_ANS[@]}" "AF_DIST_URL_BASE=https://example.test/rel?token=tok-leak"
+! grep -q -- '-leak' "$W/out.e13g" "$W/out.e13h" "$W/out.e13i" || fail "a credential in a URL was printed"
 hasnt "ssm put-parameter"
 # A source directory with the ECS files only still serves ECS.
 mkdir -p "$W/ecs-only"; cp -R "$W/rel/stage/agent-fleet-$VER/aws/ecs" "$W/ecs-only/ecs"
@@ -752,6 +767,7 @@ done
 for kv in HostedZoneId:ZEXAMPLE1 Fqdn:afs.example.test "Version:$VER" SsmPrefix:/agent-fleet/afs \
           AdminEmails:a@example.test AllowedSignIn:a@example.test IdP:google GoogleClientId:gid.apps \
           Persistence:retain InstanceType:t3.large DataVolumeSizeGb:50 "DistUrlBase:file://$W/rel" \
+          ClientSecretName:google-client-secret \
           InstallerUrl:https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-compose.sh; do
   grep -qF "{\"ParameterKey\":\"${kv%%:*}\",\"ParameterValue\":\"${kv#*:}\"}" "$S4/ec2-params.json" || fail "the stack lacks ${kv%%:*}=${kv#*:}: $(cat "$S4/ec2-params.json")"
 done
@@ -806,6 +822,10 @@ hasnt "args=--bundle-reviewed"
 expect 1 e17d "changed since the dry run" "${RERUN[@]}" AF_INSTALL_YES=1 AF_INSTALL_BUNDLE_REVIEWED=1 STUB_UPD_DRY_RC=3 STUB_CHANGE_AFTER_DRY=1
 hasnt "args=--bundle-reviewed"
 grep -qx "VERSION=9.9.8" "$S4/srv/current/.env" || fail "VERSION moved after the plan changed"
+# A key set in .env is part of what update.sh reviews.
+expect 1 e17e "changed since the dry run" "${RERUN[@]}" AF_INSTALL_YES=1 AF_INSTALL_BUNDLE_REVIEWED=1 STUB_UPD_DRY_RC=3 STUB_CHANGE_AFTER_DRY=2
+hasnt "args=--bundle-reviewed"
+sed -i '/^NEWKEY=/d' "$S4/srv/current/.env"
 run4 e17b "${RERUN[@]}" AF_INSTALL_YES=1 AF_INSTALL_BUNDLE_REVIEWED=1 STUB_UPD_DRY_RC=3 || { cat "$W/out.e17b"; fail "the reviewed upgrade failed"; }
 has "update.sh AF_VERSION=$VER args=--bundle-reviewed"
 grep -qx "VERSION=$VER" "$S4/srv/current/.env" || fail "the reviewed upgrade did not move VERSION"
@@ -823,6 +843,11 @@ grep -qx "VERSION=$VER" "$S4/srv/current/.env" || fail "the partial upgrade stan
 run4 e18d "${RERUN[@]}" STUB_OVERLAY=/x/docker-compose.yml,/x/over.yml || { cat "$W/out.e18d"; fail "the re-run did not resume the start"; }
 grep -q "starting it again" "$W/out.e18d" || fail "the re-run took a stopped Control Plane for done"
 has "docker compose up -d in=agent-fleet-$VER files=/x/docker-compose.yml:/x/over.yml"; hasnt "update.sh AF_VERSION"
+# A COMPOSE_FILE in .env wins over the list on the container: compose reads it there itself.
+echo down > "$S4/cp-health"; echo "COMPOSE_FILE=docker-compose.yml:new.yml" >> "$S4/srv/current/.env"
+run4 e18e "${RERUN[@]}" STUB_OVERLAY=/x/docker-compose.yml,/x/over.yml || { cat "$W/out.e18e"; fail "the start with COMPOSE_FILE in .env failed"; }
+has "docker compose up -d in=agent-fleet-$VER files="; hasnt "files=/x/docker-compose.yml"
+sed -i '/^COMPOSE_FILE=/d' "$S4/srv/current/.env"
 grep -q "afs runs $VER" "$W/out.e18d" || fail "the resumed start was not reported"
 
 echo "== 19: a bad bundle, a busy host and a command that does not end =="
@@ -848,16 +873,22 @@ expect 1 e20 "already has a DNS record" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_RE
 hasnt "cloudformation create-stack"
 expect 1 e20b "another run created afs meanwhile" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_EC2_RACE=1
 [ ! -s "$S4/ec2" ] || fail "the race stand-in made a stack"
-# A run that would replace the stored client secret and loses the name replaces nothing.
+# A replaced client secret goes to a parameter of the build's own, written before the stack:
+# a run that loses the name leaves the shared one alone and removes its own.
 expect 1 e20c "another run created afs meanwhile" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_EC2_RACE=1 \
   AF_INSTALL_GOOGLE_CLIENT_SECRET=loser-secret AF_INSTALL_REPLACE_SECRET=1
 grep -q '"Value":"ec2-secret"' "$S4/ssm_agent-fleet_afs_google-client-secret" || fail "the losing run replaced the client secret"
-# The winner replaces it after create-stack made the name its own.
+! ls "$S4"/ssm_agent-fleet_afs_google-client-secret.b* >/dev/null 2>&1 || fail "the losing run left its own secret"
+# The winner's stack names its own parameter; nothing is written after create-stack, so a run
+# cut off right after it leaves a stack that reads the right secret.
 run4 e20d "${EC2_ANS[@]}" AF_INSTALL_YES=1 AF_INSTALL_GOOGLE_CLIENT_SECRET=winner-secret AF_INSTALL_REPLACE_SECRET=1 \
   || { cat "$W/out.e20d"; fail "the build that replaces the client secret failed"; }
-grep -q '"Value":"winner-secret"' "$S4/ssm_agent-fleet_afs_google-client-secret" || fail "the client secret was not replaced"
-c="$(grep -n 'cloudformation create-stack' "$LOG" | cut -d: -f1)"; w="$(grep -n 'ssm put-parameter' "$LOG" | tail -1 | cut -d: -f1)"
-[ "$c" -lt "$w" ] || fail "the client secret was replaced before create-stack"
+own="$(sed -n 's/.*"ParameterKey":"ClientSecretName","ParameterValue":"\(google-client-secret\.b[0-9]*\)".*/\1/p' "$S4/ec2-params.json")"
+[ -n "$own" ] || fail "the stack does not name the build's own secret: $(cat "$S4/ec2-params.json")"
+grep -q '"Value":"winner-secret"' "$S4/ssm_agent-fleet_afs_$own" || fail "the build's own secret does not hold the new value"
+grep -q '"Value":"ec2-secret"' "$S4/ssm_agent-fleet_afs_google-client-secret" || fail "the shared secret was written over"
+c="$(grep -n 'cloudformation create-stack' "$LOG" | cut -d: -f1)"
+! tail -n +"$c" "$LOG" | grep -q 'ssm put-parameter' || fail "a secret was written after create-stack"
 
 echo "== 21: a first boot that did not finish is finished by the re-run =="
 fresh4
@@ -869,8 +900,11 @@ rm -f "$S4/boot-state" "$S4/srv/current"
 expect 1 e21c "did not finish" "${RERUN[@]}" STUB_BOOT_FAIL=1
 grep -q "cannot read SSM" "$W/out.e21c" || fail "the failed boot's log lines did not come back"
 # The user data stopped before it wrote the service: say so, not "restart failed".
-expect 1 e21d "has no agent-fleet-boot.service" "${RERUN[@]}" STUB_NO_BOOT_UNIT=1
+expect 1 e21d "has no agent-fleet-boot.service, and cloud-init is done" "${RERUN[@]}" STUB_NO_BOOT_UNIT=1
 hasnt "systemctl restart"
+# cloud-init is still writing it: wait for cloud-init, then run the service.
+run4 e21e "${RERUN[@]}" STUB_NO_BOOT_UNIT=1 STUB_CLOUDINIT_LATE=1 || { cat "$W/out.e21e"; fail "a unit cloud-init wrote late was taken for missing"; }
+has "cloud-init status --wait"; has "systemctl restart agent-fleet-boot"
 
 echo "== 22: a data volume from a snapshot: its size, no new secrets =="
 fresh4
@@ -890,6 +924,10 @@ fresh4
 expect 1 e22c "has no deployment at /srv/agent-fleet/current" "${EC2_ANS[@]}" AF_INSTALL_YES=1 \
   AF_INSTALL_DATA_SNAPSHOT=snap-0abc STUB_SNAP_NOCURRENT=1
 [ ! -e "$S4/srv/current" ] || fail "a restore without a deployment installed one"
+# A quoted PUBLIC_DOMAIN is read as compose reads it.
+fresh4
+run4 e22d "${EC2_ANS[@]}" AF_INSTALL_YES=1 AF_INSTALL_DATA_SNAPSHOT=snap-0abc 'STUB_SNAP_DOMAIN="afs.example.test"' \
+  || { cat "$W/out.e22d"; fail "a quoted PUBLIC_DOMAIN stopped the restore"; }
 
 echo "== 23: the extracted release is reused for its own source only =="
 fresh4
