@@ -89,3 +89,24 @@ func TestGetOnceReusesNoConnection(t *testing.T) {
 		t.Fatalf("%d connections for 3 reads", conns.Load())
 	}
 }
+
+// GetOnce never speaks HTTP/2, even to a server that offers it: that transport re-sends a GET on
+// another connection after REFUSED_STREAM, past the budget.
+func TestGetOnceSpeaksHTTP1Only(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(r.Proto))
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	tr := jiraOnceTransport().(*http.Transport)
+	tr.TLSClientConfig = srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	old := jiraOnceClient.Transport
+	jiraOnceClient.Transport = tr
+	t.Cleanup(func() { jiraOnceClient.Transport = old })
+	c := &secrets.JiraCreds{Site: srv.URL, Email: "me@example.com", Token: "fake-api-tok"}
+	a, err := GetOnce(context.Background(), c, srv.URL+"/x")
+	if err != nil || string(a.Body) != "HTTP/1.1" {
+		t.Fatalf("%q %v", a.Body, err)
+	}
+}

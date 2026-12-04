@@ -20,9 +20,10 @@ type OnceAnswer struct {
 }
 
 // jiraOnceClient sends exactly the requests the caller's budget reserved. It follows no redirect
-// (no Jira Cloud call needs one, see jiraHTTPClient; the 3xx comes back as the answer), and it
-// keeps no idle connection, because net/http silently re-sends a GET whose reused connection
-// dropped before the response.
+// (no Jira Cloud call needs one, see jiraHTTPClient; the 3xx comes back as the answer), keeps no
+// idle connection, because net/http silently re-sends a GET whose reused connection dropped
+// before the response, and speaks HTTP/1.1 only, because the HTTP/2 transport re-sends a GET on
+// another connection after REFUSED_STREAM.
 var jiraOnceClient = &http.Client{
 	Timeout:       jiraHTTPClient.Timeout,
 	Transport:     jiraOnceTransport(),
@@ -36,6 +37,9 @@ func jiraOnceTransport() http.RoundTripper {
 	}
 	t = t.Clone()
 	t.DisableKeepAlives = true
+	t.ForceAttemptHTTP2 = false
+	t.Protocols = new(http.Protocols)
+	t.Protocols.SetHTTP1(true)
 	return t
 }
 

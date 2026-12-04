@@ -160,11 +160,7 @@ func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, er
 			j.mu.Unlock()
 			return JiraAnswer{}, &ErrRateLimited{Until: until}
 		}
-		if now.Sub(j.windowStart) >= time.Minute {
-			// A running read may send in the new minute what it reserved in the old one: it counts
-			// in both, so no minute ever sends more than the budget.
-			j.windowStart, j.spent = now, j.inflight
-		}
+		j.rollLocked(now)
 		if j.spent+reserve > jiraPerMinute {
 			until := j.windowStart.Add(time.Minute)
 			j.mu.Unlock()
@@ -197,6 +193,9 @@ func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, er
 	go func() {
 		a, err := j.Get(ctx, path)
 		j.mu.Lock()
+		// Its requests may have left in a minute no call has opened yet: open it now, while they
+		// are still in inflight, so that minute counts them.
+		j.rollLocked(j.clock())
 		j.running = nil
 		close(done)
 		j.spent = max(j.spent-(reserve-min(max(a.Sent, 0), reserve)), 0)
@@ -219,6 +218,15 @@ func (j *Jira) read(ctx context.Context, path string, wait bool) (JiraAnswer, er
 		return r.a, r.err
 	case <-ctx.Done():
 		return JiraAnswer{}, ctx.Err()
+	}
+}
+
+// rollLocked starts a new minute when the current one is over. A running read may send in the new
+// minute what it reserved in the old one: it counts in both, so no minute sends more than the
+// budget.
+func (j *Jira) rollLocked(now time.Time) {
+	if now.Sub(j.windowStart) >= time.Minute {
+		j.windowStart, j.spent = now, j.inflight
 	}
 }
 

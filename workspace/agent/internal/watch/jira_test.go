@@ -882,3 +882,43 @@ func TestJiraReadAcrossTheMinuteCountsInBoth(t *testing.T) {
 		t.Fatalf("%d requests in the new minute", sent)
 	}
 }
+
+// A read that runs into the next minute and ends before any other call opens it still counts there.
+func TestJiraReadEndingInTheNextMinuteCountsThere(t *testing.T) {
+	ctx := context.Background()
+	f := newJiraFake()
+	f.block = make(chan struct{})
+	f.sent = 2
+	clk := &clock{t: jiraT0}
+	j := &Jira{Get: f.get, Now: clk.now}
+	polled := make(chan struct{})
+	go func() {
+		_, _, _, _ = j.Poll(ctx, "jira:acme.atlassian.net/PROJ-7", nil, nil)
+		close(polled)
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		j.mu.Lock()
+		running := j.running != nil
+		j.mu.Unlock()
+		if running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the poll never started")
+		}
+	}
+	clk.add(time.Minute) // its two requests leave in the new minute
+	close(f.block)
+	<-polled
+	f.block, f.sent = nil, 1
+	sent := 2
+	for {
+		if _, _, _, err := j.Poll(ctx, "jira:acme.atlassian.net/PROJ-7", nil, nil); err != nil {
+			break
+		}
+		sent++
+	}
+	if sent > jiraPerMinute {
+		t.Fatalf("%d requests in the new minute", sent)
+	}
+}
