@@ -3,6 +3,10 @@
 Release notes index for [Agent Fleet](https://github.com/k-k1/agent-fleet-dist). Each entry links
 to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGELOG.ja.md)。
 
+## [0.54.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.54.0) — 2026-12-04
+
+A single command in AWS CloudShell now builds or upgrades an ECS or ec2-single deployment, and Docker Compose deployments get an installer that writes `.env` and a one-command `update.sh`. Deployment administrators are told when a newer release is out, MCP tool calls are counted with an optional daily limit per member, and the Terminals view shows cards you can duplicate.
+
 ## [0.53.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.53.0) — 2026-12-02
 
 Claude Code sessions can now use skills served by MCP servers and Remote Control, because Agent Fleet no longer switches off Claude Code's feature-flag fetching by default. Settings gets a subscription limit history chart, the Active view can archive the stopped sessions of a worktree in one step, and Antigravity's quota handling and model pins follow its latest release.
