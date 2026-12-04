@@ -252,6 +252,7 @@ func (managedDriver) resumeThread(m session.Meta, cl *appClient, gen int) (agent
 	// A stop had the observer stay off this thread (release.go); the managed session owns it
 	// again now.
 	RestoreObservedThread(tid)
+	watchAFStartup(tid, m.Name)
 	// After resume the policies can have fallen back to the config defaults (measured), so
 	// re-assert them. A failure is not fatal: the turn still runs, only on the readOnly side.
 	if _, err := cl.call("thread/settings/update", mergeMaps(map[string]any{"threadId": tid}, bypassPolicies()), 10*time.Second); err != nil {
@@ -537,6 +538,7 @@ func DropHandle(name string) {
 	}
 	h.mu.Unlock()
 	if tid != "" {
+		forgetAFStartup(tid)
 		ReleaseObservedThread(tid)
 		// The observer's turn/completed is what clears a compaction cut off without its
 		// item/completed; released, it never sees the interrupted turn end, and the thread would
@@ -1425,7 +1427,7 @@ func deliverUserInputRequest(c *appClient, reqID json.RawMessage, p userInputReq
 // pump receives the terminal state through turnEnd.
 func dispatchNotification(msg rpcMsg) {
 	// Any notification naming a thread is a sign of life for its handle. The account-wide ones
-	// (rate limits, MCP startup) name none and must not keep every session looking alive.
+	// (rate limits) name none and must not keep every session looking alive.
 	var named struct {
 		ThreadID string `json:"threadId"`
 		Item     struct {
@@ -1448,6 +1450,8 @@ func dispatchNotification(msg rpcMsg) {
 		}
 	}
 	switch msg.Method {
+	case "mcpServer/startupStatus/updated":
+		noteMCPStartup(msg.Params)
 	case "turn/started":
 		var p struct {
 			ThreadID string `json:"threadId"`

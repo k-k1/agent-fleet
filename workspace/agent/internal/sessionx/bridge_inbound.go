@@ -69,6 +69,17 @@ func agentNotice(origin agents.Origin) bool {
 // each caller retries an error and would type it twice. The Terminal guards never erase text from
 // the input box here: nobody at the Console would see what they took (lateRestoredBlocks).
 func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
+	return injectPrompt(name, prompt, origin, false)
+}
+
+// injectLiveSessionPrompt is injectSessionPrompt for a session that must already be running: a
+// Managed one is reached through its live handle only and is never resumed for this, so a stop
+// that lands after the caller looked is not undone by the delivery (errInjectNotRunning).
+func injectLiveSessionPrompt(name, prompt string, origin agents.Origin) error {
+	return injectPrompt(name, prompt, origin, true)
+}
+
+func injectPrompt(name, prompt string, origin agents.Origin, liveOnly bool) error {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return ErrInjectEmpty
@@ -98,7 +109,7 @@ func injectSessionPrompt(name, prompt string, origin agents.Origin) error {
 		return err
 	}
 	if meta.DriverKind() == session.DriverManaged {
-		return injectManagedPrompt(lease, meta, prompt, origin)
+		return injectManagedPrompt(lease, meta, prompt, origin, liveOnly)
 	}
 	tn := session.TmuxName(name)
 	if !tmuxx.HasSession(tn) {
@@ -207,7 +218,7 @@ func rearmAfterNotice(name string) {
 
 // injectManagedPrompt is the managed-session (no tmux pane) counterpart — the non-HTTP core
 // of handleManagedInputPrompt (session_io.go).
-func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string, origin agents.Origin) error {
+func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string, origin agents.Origin, liveOnly bool) error {
 	if err := lease.Check(meta.Name); err != nil {
 		return err
 	}
@@ -217,7 +228,9 @@ func injectManagedPrompt(lease *lifegate.Lease, meta session.Meta, prompt string
 	}
 	var h agents.ThreadHandle
 	var err error
-	if deliberateOrigin(origin) {
+	if liveOnly {
+		h, err = liveManagedHandle(d, meta)
+	} else if deliberateOrigin(origin) {
 		h, err = resumeManagedDeliberate(d, meta)
 	} else {
 		h, err = resumeManaged(d, meta)

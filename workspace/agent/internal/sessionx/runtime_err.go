@@ -144,11 +144,8 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 	// delivers nothing (an interrupt) still reaches it.
 	alive := managedAlive(m)
 	if alive && input {
-		// Read without the meta lock: every input to a live runtime passes here, and that lock is
-		// held across tmux calls by unrelated sessions' deletes. A meta that cannot be read now is
-		// let through, as it always was.
-		if cur, st := session.ReadMetaState(m.Name); st == session.MetaOK && cur.Archived {
-			return nil, errSessionArchived
+		if err := liveInputRefusal(m); err != nil {
+			return nil, err
 		}
 	}
 	if !alive {
@@ -166,10 +163,6 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 		}
 		if ref := startRefusalOf(m); ref != nil {
 			return nil, &StartRefusalError{ref}
-		}
-	} else if input {
-		if ref := storedLaunchPolicyRefusal(m); ref != nil {
-			return nil, &StartRefusalError{&SpawnRefusal{Status: ref.Status, Code: ref.Code, Message: ref.Message}}
 		}
 	}
 	if retired {
@@ -194,6 +187,45 @@ func resumeManagedAs(d agents.Driver, m session.Meta, input, deliberate bool) (a
 		if err := clearRetired(m.Name); err != nil {
 			return nil, fmt.Errorf("%w: %v", errRetireClearFailed, err)
 		}
+	}
+	return h, nil
+}
+
+// liveInputRefusal is what input to a live Managed runtime is refused on: an archived session,
+// and the credential policy on the session's evidence (ADR 0138 D12), judged at every delivery.
+func liveInputRefusal(m session.Meta) error {
+	// Read without the meta lock: every input to a live runtime passes here, and that lock is
+	// held across tmux calls by unrelated sessions' deletes. A meta that cannot be read now is
+	// let through, as it always was.
+	if cur, st := session.ReadMetaState(m.Name); st == session.MetaOK && cur.Archived {
+		return errSessionArchived
+	}
+	if ref := storedLaunchPolicyRefusal(m); ref != nil {
+		return &StartRefusalError{&SpawnRefusal{Status: ref.Status, Code: ref.Code, Message: ref.Message}}
+	}
+	return nil
+}
+
+// liveManagedHandle is resumeManagedFor(input) for input that must only reach a runtime already
+// running: the same refusals a live runtime's input gets, and errInjectNotRunning instead of a
+// start. The read side of the retire gate is taken here, as resumeManagedAs does.
+func liveManagedHandle(d agents.Driver, m session.Meta) (agents.ThreadHandle, error) {
+	lh, ok := d.(agents.LiveHandles)
+	if !ok {
+		return nil, errInjectNotRunning
+	}
+	g := retireGate(m.Name)
+	g.RLock()
+	defer g.RUnlock()
+	if !managedAlive(m) {
+		return nil, errInjectNotRunning
+	}
+	if err := liveInputRefusal(m); err != nil {
+		return nil, err
+	}
+	h, ok := lh.LiveHandle(m)
+	if !ok || h == nil {
+		return nil, errInjectNotRunning
 	}
 	return h, nil
 }
