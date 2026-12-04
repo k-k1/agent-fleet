@@ -117,6 +117,20 @@ A session that waits for an upstream release (a fixed dependency, a new CLI vers
 - A repository your GitHub connection cannot read (a private one without access) is refused when the agent asks. A repository that is deleted or that you lose access to later ends the watch with a notice saying so
 - Reads use your own GitHub connection, are conditional (an unchanged list costs no request quota), about every 5 minutes, and count in the same limits as pull request watches. A public repository needs no extra permission
 
+### GitHub issues
+
+A session that waits for an issue to be done (a prerequisite another session is working on, a bug upstream) can watch the issue instead of re-reading it on a timer. The types are `issue.closed`, `issue.reopened` and `issue.labeled`, or `issue.*`. `ref` is `owner/repo#N` or `#N` (as for a pull request; the `issue.*` type is what sends it to the issue source) or the issue's URL `https://github.com/o/r/issues/N`. A number that is a pull request is refused (watch it with `pr.merged` / `pr.closed`), and pull request types are refused on an issue.
+
+| Type | Fires when |
+|---|---|
+| `issue.closed` | the issue is closed. An issue that is already closed when the watch is made fires at once. The notice says the reason (`completed`, `not_planned`, `duplicate`) and what closed it: the pull request or commit, and the merged pull requests linked as closing it. Closed again after a reopen is a new close |
+| `issue.reopened` | the issue is reopened after the watch was made |
+| `issue.labeled` | a label is added after the watch was made and is still on the issue at the next check. The label added and the labels now on the issue are quoted data |
+
+- The issue is checked about every minute with your own GitHub connection; an unchanged issue costs no request quota. When it changed, one more request reads what closed it and when it was reopened or labelled; both count in the same limits as pull request watches
+- If what closed the issue cannot be read three times in a row, `issue.closed` is told without it rather than held back
+- An issue that is deleted, or that you lose access to, ends the watch with a notice saying so
+
 ### Waiting for a hosted service to recover (status pages)
 
 When GitHub or an Atlassian cloud service has an outage, an agent can wait for the recovery instead of setting timers and reading the status page by hand (`watch` with `source: status`). It reads the service's public status page (Statuspage API), so no credentials are needed. This is for the hosted services only: Bitbucket Data Center and self-hosted Jira have no public status page.

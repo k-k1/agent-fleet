@@ -91,7 +91,7 @@ func watchEngine() *watch.Engine {
 		gh.Threads = watchThreads
 		bb := &watch.Bitbucket{Read: watchBitbucketPR}
 		watchEngineInst = watch.New(watchDiskStore{}, newWatchSink(), gh, bb, &watch.Time{}, watch.NewGitHubActions(gh),
-			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewStatus(),
+			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewGitHubIssues(gh), watch.NewStatus(),
 			watch.NewBitbucketPipelines(bitbucketAuth, renewBitbucketAuth), &watch.FleetSource{Fleet: watchFleet{}})
 		watchEngineInst.SetWaker(cpWaker{})
 		watchEngineInst.Barred = watchBarred
@@ -410,6 +410,13 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 			src = k
 		}
 	}
+	// An issue is its own source too: an issue URL names it, and the pull request shapes
+	// (owner/repo#N, #N) name it when the watch asks for issue types.
+	if src == "github" {
+		if k := watch.IssuesKindFor(req.Ref, req.Types); k != "" {
+			src = k
+		}
+	}
 	// A Bitbucket Pipelines run is likewise its own source. A bitbucket.org pipelines URL names
 	// it whatever the caller left the source at; the bare forms (w/r:run/<n>, w/r:pipelines) are
 	// the Actions shapes, so they mean Pipelines only with source bitbucket.
@@ -418,7 +425,7 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 		src = watch.PipelinesKind
 	}
 	switch src {
-	case watch.ActionsKind, watch.ReleasesKind, watch.TagsKind:
+	case watch.ActionsKind, watch.ReleasesKind, watch.TagsKind, watch.IssuesKind:
 		repoProvider = "github"
 	case watch.PipelinesKind:
 		repoProvider = "bitbucket"

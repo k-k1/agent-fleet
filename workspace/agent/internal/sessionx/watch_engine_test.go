@@ -397,6 +397,41 @@ func TestWatchRoutesAnActionsReferenceToItsSource(t *testing.T) {
 	}
 }
 
+// An issue reference goes to the issues source: an issue URL always, the pull request shapes
+// only when the watch asks for an issue type. A pull request type on an issue is refused by the
+// issues source's own type list.
+func TestWatchRoutesAnIssueReferenceToItsSource(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{},
+		stubIssues{stubReleases{kind: watch.IssuesKind, subject: "github:o/r/issues/3"}}))
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /sessions/{name}/watches", HandleWatchCreate)
+	do := func(body string) (int, watch.Subscription) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/sessions/a/watches", strings.NewReader(body)))
+		var c struct{ Watch watch.Subscription }
+		_ = json.Unmarshal(rec.Body.Bytes(), &c)
+		return rec.Code, c.Watch
+	}
+	if code, w := do(`{"ref":"o/r#3","types":["issue.closed"]}`); code != 200 || w.Source != watch.IssuesKind {
+		t.Fatalf("issue ref: %d %+v", code, w)
+	}
+	if code, w := do(`{"ref":"https://github.com/o/r/issues/3","types":["issue.*"]}`); code != 200 || w.Source != watch.IssuesKind {
+		t.Fatalf("issue url: %d %+v", code, w)
+	}
+	if code, _ := do(`{"ref":"https://github.com/o/r/issues/3","types":["pr.merged"]}`); code == 200 {
+		t.Fatal("an issue watch accepted a pull request type")
+	}
+	if code, w := do(`{"ref":"o/r#1","types":["pr.merged"]}`); code != 200 || w.Source != "github" {
+		t.Fatalf("pr ref: %d %+v", code, w)
+	}
+}
+
+type stubIssues struct{ stubReleases }
+
+func (s stubIssues) Types() []string { return watch.NewGitHubIssues(nil).Types() }
+
 type stubReleases struct {
 	stubSource
 	kind, subject, typ string
