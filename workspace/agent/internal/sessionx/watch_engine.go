@@ -47,6 +47,12 @@ type watchDiskStore struct{}
 func (watchDiskStore) Load() (watch.State, bool) { return watchStateStore.Read(watchStateKey) }
 func (watchDiskStore) Save(s watch.State) error  { return watchStateStore.Write(watchStateKey, s) }
 
+// LoadState reads the state once: found, absent (never written), or an error for one that is
+// there and cannot be read (watch.StateLoader).
+func (watchDiskStore) LoadState() (watch.State, bool, error) {
+	return watchStateStore.Load(watchStateKey)
+}
+
 // Unreadable is true for a state that is there and cannot be read: an empty or cut-off file, one
 // that does not decode, or one whose stat failed for any reason but absence. Only a state that
 // was never written (not-exist) is a session that holds nothing (watch.StateUnreadable).

@@ -20,6 +20,13 @@ type StateUnreadable interface {
 	Unreadable() bool
 }
 
+// StateLoader is a Store that tells found, absent and unreadable apart from one read, so a read
+// that fails and a second look that succeeds cannot be taken for "nothing is stored". The engine
+// prefers it to Load and StateUnreadable.
+type StateLoader interface {
+	LoadState() (st State, found bool, err error)
+}
+
 // wakesOwner reports whether s can still start owner's session or put input into it. A
 // built-in delivered to the member puts nothing into the session. One whose deliveries are
 // spent and that holds nothing pending cannot fire again; everything else counts, a claimed

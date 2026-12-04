@@ -11,9 +11,9 @@ import { fmtDateTime } from "../../lib/intl.ts";
 import { openSessionChat } from "../sessions/open.ts";
 import { useConfirm } from "../../ui/ConfirmProvider.tsx";
 import { useToast } from "../../ui/ToastProvider.tsx";
-import { errText } from "../../core/api/client.ts";
 import type { MemoDelivery } from "../../types/memo.ts";
-import { memoQueueDeliveries, memoQueueDeliveryEnd } from "./api.ts";
+import { memoQueueDeliveries } from "./api.ts";
+import { canEndRun, confirmEndRun, refocusAfterEnd } from "./runEnd.ts";
 import { answerWords, deferWords, deliveryStateKey, firstTurnWords, heldNames, heldWords, readDeliveries } from "./queues.ts";
 
 const POLL_MS = 30000;
@@ -23,7 +23,12 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
   const tr = useT();
   const askConfirm = useConfirm();
   const toast = useToast();
-  const [ending, setEnding] = useState<string | null>(null);
+  // A press while one end is in flight does nothing. A ref, not a disabled button: the confirm
+  // dialog returns focus to the button that opened it, which a disabled one cannot take.
+  const ending = useRef(false);
+  // The run just ended, whose End button the next read takes away with focus on it.
+  const refocus = useRef("");
+  const box = useRef<HTMLDivElement>(null);
   const [rows, setRows] = useState<MemoDelivery[] | null>(null);
   const [failed, setFailed] = useState(false);
   const alive = useRef(true);
@@ -55,29 +60,26 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
     if (!document.hidden) void load();
   }, POLL_MS);
 
-  // Ends an open run after a confirmation (it stops the run's session). The server is idempotent,
-  // so a second press or a run the tick already closed answers the same; the list is re-read after.
+  // Ends an open run after a confirmation (it stops the run's session); the list is re-read after.
   const end = async (d: MemoDelivery) => {
-    if (ending) return;
-    const ok = await askConfirm({
-      title: tr("memo.d_end_title"),
-      body: tr("memo.d_end_body", { name: d.session }),
-      confirmLabel: tr("memo.d_end_confirm"),
-      danger: true,
-    });
-    if (!ok) return;
-    setEnding(d.id);
+    if (ending.current) return;
+    ending.current = true;
     try {
-      const res = await memoQueueDeliveryEnd(categoryId, d.id);
-      if (res?.error) toast(errText(res.error) || tr("memo.d_end_failed"), { kind: "warn" });
-      else toast(tr("memo.d_end_done"), { kind: "success" });
-    } catch {
-      toast(tr("memo.d_end_failed"), { kind: "warn" });
+      if (await confirmEndRun({ categoryId, d, askConfirm, toast, tr })) refocus.current = d.id;
     } finally {
-      if (alive.current) setEnding(null);
+      ending.current = false;
       void load();
     }
   };
+
+  useEffect(() => {
+    if (!refocus.current) return;
+    // A read that still shows the run endable (one that began before the end landed) keeps it
+    // tracked: only the read that takes the End button away moves focus.
+    if ((rows ?? []).some((d) => d.id === refocus.current && canEndRun(d))) return;
+    refocusAfterEnd(box.current, refocus.current, ".memo-run.is-openable", ".memo-runs-all");
+    refocus.current = "";
+  }, [rows]);
 
   if (rows === null) {
     return (
@@ -90,7 +92,7 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
   }
   const shown = rows.slice(0, SHOWN);
   return (
-    <div className="memo-runs">
+    <div className="memo-runs" ref={box}>
       {failed && (
         <div className="memo-runs-err" role="alert">
           {tr("memo.d_load_failed")}
@@ -117,6 +119,7 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
         return (
           <div
             key={d.id}
+            data-run-id={d.id}
             className={"memo-run" + (openable ? " is-openable" : "")}
             role={openable ? "button" : undefined}
             tabIndex={openable ? 0 : undefined}
@@ -140,11 +143,10 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
             <span className="memo-run-time">{fmtDateTime(d.createdAt)}</span>
             <span className="memo-d-tag">{tr(d.auto ? "memo.d_auto_short" : "memo.d_manual_short")}</span>
             {why && <span className="memo-run-held" title={heldText}>{heldText}</span>}
-            {d.state === "open" && openable && (
+            {canEndRun(d) && (
               <button
                 type="button"
                 className="linkish memo-run-end"
-                disabled={ending === d.id}
                 onClick={(e) => {
                   e.stopPropagation();
                   void end(d);

@@ -366,7 +366,7 @@ The activity-bar icon shows the same open count, in the usual neutral tone. A ru
 
 ### Read the run history
 
-"**Run history**" lists the category's latest runs, newest first, at most 50. It refreshes every 10 seconds, and "**Refresh**" reads it at once.
+"**Run history**" lists the category's latest runs, newest first, at most 50, and every run that is still open, however old. It refreshes every 10 seconds, and "**Refresh**" reads it at once.
 
 ![The "Run history" screen: "2 waiting to run" and "Refresh" on top, with the runs below. A running row shows "Started by itself" and "Not finished: working", and a finished row shows "First turn: finished"](../../assets/chatpages-autorun-history-en-light.webp)
 
@@ -455,7 +455,7 @@ In the conversation, the turn auto-run handed over carries an "**Auto-run**" mar
 
 A run that is still open (a child that keeps working, a watch you no longer need, a hold with no reason shown) keeps using one of the "Sessions at the same time". Archiving or deleting its session frees the place, but records the run as "Stopped". To free it without that, end the run.
 
-1. Open the category's run list and find the open run (state "Running")
+1. Open the category's runs and find the open run (state "Running"): either "**Run history**" under the category's header in the memo queue, which lists the newest 5, or the "**Run history**" dialog, from the category's "**...**" menu here or in the "**Auto-run**" view. The dialog also lists the open runs older than the newest 50, so it shows every run that holds a place when the category is full
 2. Press "**End**" on its row and confirm "**End run**"
 
 - The run becomes "**Ended by you**", the place is freed, and the session and everything it started are stopped. The session is not archived: it stays in the list and you can resume it

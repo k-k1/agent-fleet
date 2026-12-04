@@ -218,6 +218,7 @@ export const memo: Record<keyof typeof jaMemo, string> = {
   "memo.d_slots_full": "Run now did nothing: every slot of this category is taken. These runs hold them:",
   "memo.d_slots_holder": "{name}: {why}",
   "memo.d_slots_cleared": "Those runs have finished. Try Run now again.",
+  "memo.d_slots_freed": "A slot is free now. Try Run now again.",
   "memo.d_slots_no_reason": "no reason reported yet",
   "memo.d_waiting": "{count} waiting to run",
   "memo.d_refresh": "Refresh",

@@ -216,6 +216,7 @@ export const memo = {
   "memo.d_slots_full": "「今すぐ実行」は実行されませんでした。このカテゴリの枠がすべて埋まっています。枠を使っている実行:",
   "memo.d_slots_holder": "{name}: {why}",
   "memo.d_slots_cleared": "枠を使っていた実行は終わりました。もう一度「今すぐ実行」を押してください。",
+  "memo.d_slots_freed": "枠が空きました。もう一度「今すぐ実行」を押してください。",
   "memo.d_slots_no_reason": "理由はまだ報告されていません",
   "memo.d_waiting": "実行待ち {count} 件",
   "memo.d_refresh": "更新",
