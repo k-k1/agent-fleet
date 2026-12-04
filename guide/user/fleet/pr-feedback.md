@@ -123,12 +123,13 @@ A session that waits for an issue to be done (a prerequisite another session is 
 
 | Type | Fires when |
 |---|---|
-| `issue.closed` | the issue is closed. An issue that is already closed when the watch is made fires at once. The notice says the reason (`completed`, `not_planned`, `duplicate`) and what closed it: the pull request or commit, and the merged pull requests linked as closing it. Closed again after a reopen is a new close |
-| `issue.reopened` | the issue is reopened after the watch was made |
-| `issue.labeled` | a label is added after the watch was made and is still on the issue at the next check. The label added and the labels now on the issue are quoted data |
+| `issue.closed` | the issue is closed. An issue that is already closed when the watch is made fires at once. The notice says the reason (`completed`, `not_planned`, `duplicate`) and the pull request or commit that GitHub records as having closed it; merged pull requests that are only linked as closing it are listed separately as data, since a repository can turn auto-closing off. Closed again after a reopen is a new close |
+| `issue.reopened` | the issue is reopened after the watch was made, also when it is closed again before the next check |
+| `issue.labeled` | a label is added after the watch was made and is still on the issue at the next check (if the newest one was taken off again, the newest one that stayed counts). The label added and the labels now on the issue are quoted data |
 
-- The issue is checked about every minute with your own GitHub connection; an unchanged issue costs no request quota. When it changed, one more request reads what closed it and when it was reopened or labelled; both count in the same limits as pull request watches
-- If what closed the issue cannot be read three times in a row, `issue.closed` is told without it rather than held back
+- The issue is checked about every minute with your own GitHub connection, open or closed; an unchanged issue costs no request quota. When it changed and a watch needs it, one more request reads what closed it and when it was reopened or labelled (also on the first check, and again after that request failed); both count in the same limits as pull request watches
+- GitHub gives these events whole seconds, so an event in the same second as the watch was made counts as after it
+- If what closed the issue cannot be read three times in a row, `issue.closed` is told without it rather than held back. A watch that also waits for `issue.reopened` or `issue.labeled` cannot do without those reads: it shows the error in the watch list instead
 - An issue that is deleted, or that you lose access to, ends the watch with a notice saying so
 
 ### Waiting for a hosted service to recover (status pages)

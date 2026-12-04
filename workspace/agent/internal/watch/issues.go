@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -49,8 +49,11 @@ const (
 	// issueDetailFailLimit is how many GraphQL reads in a row may fail before issue.closed is told
 	// without its closing pull request, and before the read as a whole fails for the other types.
 	issueDetailFailLimit = 3
-	// issueClosersMax bounds the pull requests named on one close.
+	// issueClosersMax bounds the linked pull requests named on one close.
 	issueClosersMax = 5
+	// gqlLimitWait is the wait after a GraphQL rate limit that names no time; GitHub asks for at
+	// least a minute after a secondary limit.
+	gqlLimitWait = 2 * time.Minute
 )
 
 var (
@@ -109,7 +112,8 @@ type ghIssue struct {
 	HTMLURL     string          `json:"html_url"`
 	PullRequest json.RawMessage `json:"pull_request,omitempty"`
 	Labels      []struct {
-		Name string `json:"name"`
+		NodeID string `json:"node_id"`
+		Name   string `json:"name"`
 	} `json:"labels"`
 }
 
@@ -160,18 +164,29 @@ type issueCursor struct {
 	DetailFails int         `json:"detail_fails,omitempty"`
 }
 
-// issueDetail is what GraphQL adds: when the newest close, reopen and label happened, and what
-// closed the issue.
+// issueDetail is what GraphQL adds: the newest close and what it names as the closer, the merged
+// pull requests linked as closing the issue, the newest reopen and the newest label additions.
 type issueDetail struct {
-	ClosedAt   string        `json:"closed_at,omitempty"`
-	Closers    []issueCloser `json:"closers,omitempty"`
+	ClosedAt string       `json:"closed_at,omitempty"`
+	Closer   *issueCloser `json:"closer,omitempty"`
+	// Linked are merged pull requests linked as closing the issue. They are not claimed to have
+	// closed it: a repository can turn auto-closing off, and a link outlives the close it served.
+	Linked     []issueCloser `json:"linked,omitempty"`
+	ReopenID   string        `json:"reopen_id,omitempty"`
 	ReopenedAt string        `json:"reopened_at,omitempty"`
-	LabeledAt  string        `json:"labeled_at,omitempty"`
-	Label      string        `json:"label,omitempty"`
+	// Labeled are the newest label additions, oldest first.
+	Labeled []issueLabeled `json:"labeled,omitempty"`
 }
 
-// issueCloser is a pull request or a commit that closed the issue. Repo and Number are checked
-// before they are kept, so they may be written into a summary.
+type issueLabeled struct {
+	ID      string `json:"id"`
+	At      string `json:"at"`
+	LabelID string `json:"label_id,omitempty"`
+	Name    string `json:"name"`
+}
+
+// issueCloser is a pull request or a commit. Repo, Number and Commit are checked before they are
+// kept, so they may be written into a summary.
 type issueCloser struct {
 	Repo   string `json:"repo,omitempty"`
 	Number int    `json:"number,omitempty"`
@@ -184,6 +199,10 @@ const goneIssue = "the issue was deleted, its repository is gone, or it can no l
 
 // issueReasons are GitHub's close reasons; anything else is told as unspecified.
 var issueReasons = map[string]bool{"completed": true, "not_planned": true, "duplicate": true}
+
+// errCloseNotInTimeline: the REST answer shows a close the timeline does not (yet) show. The
+// closer read with it would belong to another close, so the detail is read again.
+var errCloseNotInTimeline = errors.New("the issue's timeline does not show its latest close yet")
 
 func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
 	m := issueSubjRE.FindStringSubmatch(string(subject))
@@ -203,30 +222,37 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 		return nil, raw, Hint{}, &ErrGone{"the issue number now names a pull request"}
 	}
 	closed := is.State == "closed"
-	reopened := !closed && is.StateReason == "reopened"
 	wants := func(typ string) bool { return want == nil || selects(want, typ) }
 
-	// The detail is read only when a watch needs it for the state the issue is in.
-	need := closed && wants(EventIssueClosed) ||
-		reopened && wants(EventIssueReopened) ||
-		len(is.Labels) > 0 && wants(EventIssueLabeled)
+	// The detail is read only when a watch needs it. A reopen is looked for in any state: one
+	// followed by a new close between two reads is still a reopen.
+	needClosed := closed && wants(EventIssueClosed)
+	needOther := wants(EventIssueReopened) || len(is.Labels) > 0 && wants(EventIssueLabeled)
 	detailOK := cur.DetailETag != "" && cur.DetailETag == cur.Issue.ETag
 	unserved := false
-	if need && !detailOK {
+	if (needClosed || needOther) && !detailOK {
 		d, err := a.GH.issueDetail(ctx, repo, n)
-		if err != nil {
+		if err == nil && closed && !sameInstant(d.ClosedAt, is.ClosedAt) {
+			err = errCloseNotInTimeline
+		}
+		var rl *ErrRateLimited
+		switch {
+		case errors.As(err, &rl):
+			// Waiting out a limit is no failed read: the engine holds the subject until then.
+			return nil, raw, Hint{}, err
+		case err != nil:
 			cur.DetailFails++
 			unserved = !PokedSince(ctx).IsZero()
 			if cur.DetailFails == 1 {
 				log.Printf("watch: detail of issue %s#%d: %v", repo, n, err)
 			}
-			// issue.closed can still be told from REST alone once the failures persist; the
-			// other types have nothing to tell without the event times, so the read fails and
-			// shows in list_watches.
-			if cur.DetailFails >= issueDetailFailLimit && !closed {
+			// issue.closed can be told from REST alone once the failures persist. A reopen or a
+			// label has nothing to tell without the event, so a watch that needs one fails the
+			// read and shows it in list_watches.
+			if cur.DetailFails >= issueDetailFailLimit && needOther {
 				return nil, raw, Hint{}, fmt.Errorf("the issue's events could not be read %d times: %w", cur.DetailFails, err)
 			}
-		} else {
+		default:
 			cur.Detail, cur.DetailETag, cur.DetailFails, detailOK = d, cur.Issue.ETag, 0, true
 		}
 	}
@@ -239,21 +265,19 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 		if issueReasons[is.StateReason] {
 			reason = is.StateReason
 		}
-		var closers []issueCloser
-		if detailOK {
-			closers = cur.Detail.Closers
-		}
 		sum := fmt.Sprintf("%s was closed (%s)", ref, reason)
 		var data []DataItem
-		if len(closers) > 0 {
-			names := make([]string, 0, len(closers))
-			for _, c := range closers {
-				names = append(names, c.name())
-				data = append(data, DataItem{Text: c.name(), URL: c.URL})
-			}
-			sum += " by " + strings.Join(names, ", ")
-		} else if !detailOK {
+		switch {
+		case !detailOK:
 			sum += "; what closed it could not be read"
+		case cur.Detail.Closer != nil:
+			sum += " by " + cur.Detail.Closer.name()
+			data = append(data, DataItem{Text: "closed by " + cur.Detail.Closer.name(), URL: cur.Detail.Closer.URL})
+		}
+		if detailOK {
+			for _, l := range cur.Detail.Linked {
+				data = append(data, DataItem{Text: "linked merged " + l.name(), URL: l.URL})
+			}
 		}
 		// The close time names the episode: closed, reopened and closed again is a new close.
 		version := is.ClosedAt
@@ -263,34 +287,62 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 		events = append(events, Event{Source: IssuesKind, Subject: subject, Type: EventIssueClosed, Version: version,
 			Summary: sum + ".", Data: data, At: at})
 	}
-	if reopened && detailOK && cur.Detail.ReopenedAt != "" {
-		if t, err := time.Parse(time.RFC3339, cur.Detail.ReopenedAt); err == nil {
-			// A reopen that happened before the watch was made is history (Occurred).
-			events = append(events, Event{Source: IssuesKind, Subject: subject, Type: EventIssueReopened, Version: cur.Detail.ReopenedAt,
-				Summary: ref + " was reopened.", At: at, Occurred: t.UTC()})
+	if detailOK && cur.Detail.ReopenedAt != "" {
+		if t, ok := eventSecond(cur.Detail.ReopenedAt); ok {
+			// A reopen from before the watch was made is history (Occurred).
+			events = append(events, Event{Source: IssuesKind, Subject: subject, Type: EventIssueReopened,
+				Version: orDefault(cur.Detail.ReopenID, cur.Detail.ReopenedAt), Summary: ref + " was reopened.", At: at, Occurred: t})
 		}
 	}
-	labels := make([]string, 0, len(is.Labels))
-	for _, l := range is.Labels {
-		labels = append(labels, l.Name)
-	}
-	sort.Strings(labels)
-	// The newest label added counts while it is still on the issue: one added and taken off again
-	// between two reads is not told.
-	if detailOK && cur.Detail.LabeledAt != "" && slices.Contains(labels, cur.Detail.Label) {
-		if t, err := time.Parse(time.RFC3339, cur.Detail.LabeledAt); err == nil {
-			data := []DataItem{{Text: "added: " + cur.Detail.Label}, {Text: "labels now: " + strings.Join(labels, ", ")}}
-			events = append(events, Event{Source: IssuesKind, Subject: subject, Type: EventIssueLabeled, Version: cur.Detail.LabeledAt,
-				Summary: ref + " was labelled.", Data: data, At: at, Occurred: t.UTC()})
+	if detailOK {
+		if l, ok := newestPresentLabel(cur.Detail.Labeled, is); ok {
+			if t, ok := eventSecond(l.At); ok {
+				names := make([]string, 0, len(is.Labels))
+				for _, x := range is.Labels {
+					names = append(names, x.Name)
+				}
+				sort.Strings(names)
+				data := []DataItem{{Text: "added: " + l.Name}, {Text: "labels now: " + strings.Join(names, ", ")}}
+				events = append(events, Event{Source: IssuesKind, Subject: subject, Type: EventIssueLabeled,
+					Version: orDefault(l.ID, l.At+":"+l.Name), Summary: ref + " was labelled.", Data: data, At: at, Occurred: t})
+			}
 		}
 	}
 	out, _ := json.Marshal(cur)
-	hint := Hint{After: issueOpenAfter, PokeUnserved: unserved}
-	if closed && (detailOK || !need) && !wants(EventIssueReopened) && !wants(EventIssueLabeled) {
-		// Only a reopen changes a closed issue for an issue.closed watch; it is still read, rarely.
-		hint.After, hint.Settled = ghSettledAfter, true
+	// No settled interval for a closed issue: an unchanged issue is a free 304, and a long hint
+	// written back by a read that was running when a new watch joined would hold that watch back.
+	return events, out, Hint{After: issueOpenAfter, PokeUnserved: unserved}, nil
+}
+
+// newestPresentLabel is the newest label addition whose label is still on the issue: a label
+// added and taken off again does not hide an earlier addition that stayed.
+func newestPresentLabel(adds []issueLabeled, is ghIssue) (issueLabeled, bool) {
+	for i := len(adds) - 1; i >= 0; i-- {
+		for _, l := range is.Labels {
+			if adds[i].LabelID != "" && l.NodeID != "" && adds[i].LabelID == l.NodeID ||
+				(adds[i].LabelID == "" || l.NodeID == "") && adds[i].Name == l.Name {
+				return adds[i], true
+			}
+		}
 	}
-	return events, out, hint, nil
+	return issueLabeled{}, false
+}
+
+// eventSecond turns GitHub's event time, which has whole seconds, into an Occurred that ends the
+// second: a watch made within the same second as the event is told rather than missing it.
+func eventSecond(s string) (time.Time, bool) {
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t.UTC().Truncate(time.Second).Add(time.Second - time.Nanosecond), true
+}
+
+// sameInstant compares two RFC 3339 times, false when either does not parse.
+func sameInstant(a, b string) bool {
+	ta, err1 := time.Parse(time.RFC3339, a)
+	tb, err2 := time.Parse(time.RFC3339, b)
+	return err1 == nil && err2 == nil && ta.Equal(tb)
 }
 
 func (c issueCloser) name() string {
@@ -304,12 +356,13 @@ func (c issueCloser) name() string {
 	return s
 }
 
-// issueDetailQuery reads the newest close, reopen and label events and the pull requests linked
-// as closing the issue. last:1 is the newest of each kind.
+// issueDetailQuery reads the newest close and reopen, the newest label additions and the pull
+// requests linked as closing the issue. last:N is the newest N, oldest first; ten label additions
+// cover a burst of labels between two reads.
 const issueDetailQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){` +
 	`closed:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{...on ClosedEvent{createdAt closer{__typename ...on PullRequest{number url merged repository{nameWithOwner}} ...on Commit{abbreviatedOid url}}}}}` +
-	`reopened:timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{...on ReopenedEvent{createdAt}}}` +
-	`labeled:timelineItems(last:1,itemTypes:[LABELED_EVENT]){nodes{...on LabeledEvent{createdAt label{name}}}}` +
+	`reopened:timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{...on ReopenedEvent{id createdAt}}}` +
+	`labeled:timelineItems(last:10,itemTypes:[LABELED_EVENT]){nodes{...on LabeledEvent{id createdAt label{id name}}}}` +
 	`closedByPullRequestsReferences(first:5,includeClosedPrs:true){nodes{number url merged repository{nameWithOwner}}}` +
 	`}}}`
 
@@ -337,13 +390,16 @@ type issueDetailAnswer struct {
 			} `json:"closed"`
 			Reopened struct {
 				Nodes []struct {
+					ID        string `json:"id"`
 					CreatedAt string `json:"createdAt"`
 				} `json:"nodes"`
 			} `json:"reopened"`
 			Labeled struct {
 				Nodes []struct {
+					ID        string `json:"id"`
 					CreatedAt string `json:"createdAt"`
 					Label     *struct {
+						ID   string `json:"id"`
 						Name string `json:"name"`
 					} `json:"label"`
 				} `json:"nodes"`
@@ -357,8 +413,7 @@ type issueDetailAnswer struct {
 
 var shortOidRE = regexp.MustCompile(`^[0-9a-f]{4,40}$`)
 
-// issueDetail makes the GraphQL read. The closers are the pull request (or commit) the newest close
-// event names, then the merged pull requests linked as closing the issue, without repeats.
+// issueDetail makes the GraphQL read.
 func (g *GitHub) issueDetail(ctx context.Context, repo string, n int) (issueDetail, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var ans issueDetailAnswer
@@ -370,15 +425,12 @@ func (g *GitHub) issueDetail(ctx context.Context, repo string, n int) (issueDeta
 	}
 	is := ans.Repository.Issue
 	var d issueDetail
-	seen := map[string]bool{}
-	addPR := func(p gqlPR, closedIt bool) {
+	pr := func(p gqlPR) (issueCloser, bool) {
 		r := strings.ToLower(p.Repository.NameWithOwner)
-		key := fmt.Sprintf("%s#%d", r, p.Number)
-		if !validRepo(r) || p.Number <= 0 || seen[key] || len(d.Closers) >= issueClosersMax || !closedIt && !p.Merged {
-			return
+		if !validRepo(r) || p.Number <= 0 {
+			return issueCloser{}, false
 		}
-		seen[key] = true
-		d.Closers = append(d.Closers, issueCloser{Repo: r, Number: p.Number, Merged: p.Merged, URL: SafeURL(p.URL)})
+		return issueCloser{Repo: r, Number: p.Number, Merged: p.Merged, URL: SafeURL(p.URL)}, true
 	}
 	if len(is.Closed.Nodes) > 0 {
 		e := is.Closed.Nodes[len(is.Closed.Nodes)-1]
@@ -386,26 +438,33 @@ func (g *GitHub) issueDetail(ctx context.Context, repo string, n int) (issueDeta
 		if c := e.Closer; c != nil {
 			switch c.Typename {
 			case "PullRequest":
-				addPR(c.gqlPR, true)
+				if p, ok := pr(c.gqlPR); ok {
+					d.Closer = &p
+				}
 			case "Commit":
 				if shortOidRE.MatchString(c.AbbreviatedOid) {
-					d.Closers = append(d.Closers, issueCloser{Commit: c.AbbreviatedOid, URL: SafeURL(c.gqlPR.URL)})
+					d.Closer = &issueCloser{Commit: c.AbbreviatedOid, URL: SafeURL(c.gqlPR.URL)}
 				}
 			}
 		}
 	}
-	for _, p := range is.ClosedBy.Nodes {
-		addPR(p, false)
+	for _, x := range is.ClosedBy.Nodes {
+		p, ok := pr(x)
+		if !ok || !p.Merged || len(d.Linked) >= issueClosersMax ||
+			d.Closer != nil && d.Closer.Repo == p.Repo && d.Closer.Number == p.Number {
+			continue
+		}
+		d.Linked = append(d.Linked, p)
 	}
 	if len(is.Reopened.Nodes) > 0 {
-		d.ReopenedAt = is.Reopened.Nodes[len(is.Reopened.Nodes)-1].CreatedAt
+		e := is.Reopened.Nodes[len(is.Reopened.Nodes)-1]
+		d.ReopenID, d.ReopenedAt = e.ID, e.CreatedAt
 	}
-	if len(is.Labeled.Nodes) > 0 {
-		e := is.Labeled.Nodes[len(is.Labeled.Nodes)-1]
-		d.LabeledAt = e.CreatedAt
-		if e.Label != nil {
-			d.Label = e.Label.Name
+	for _, e := range is.Labeled.Nodes {
+		if e.Label == nil || e.CreatedAt == "" {
+			continue
 		}
+		d.Labeled = append(d.Labeled, issueLabeled{ID: e.ID, At: e.CreatedAt, LabelID: e.Label.ID, Name: e.Label.Name})
 	}
 	return d, nil
 }
@@ -440,7 +499,9 @@ func (g *GitHub) graphQL(ctx context.Context, query string, vars map[string]any,
 		return err
 	}
 	defer resp.Body.Close()
-	g.account(resp)
+	// Counted as one request of the source's share. account is REST's: it would take GraphQL's
+	// own hourly limit for the REST one.
+	g.charge()
 	switch {
 	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
 		if until, ok := rateLimitUntil(resp, g.clock()); ok {
@@ -463,7 +524,18 @@ func (g *GitHub) graphQL(ctx context.Context, query string, vars map[string]any,
 		return fmt.Errorf("GitHub's GraphQL answer could not be read: %w", err)
 	}
 	if len(env.Errors) > 0 {
-		// The message is GitHub's text; only the type, a fixed vocabulary, is passed on.
+		// GraphQL answers a primary or secondary rate limit with a 200 and an error of this type.
+		for _, e := range env.Errors {
+			if e.Type == "RATE_LIMITED" {
+				until, ok := rateLimitUntil(resp, g.clock())
+				if !ok {
+					until = g.clock().Add(gqlLimitWait)
+				}
+				return &ErrRateLimited{Until: until}
+			}
+		}
+		// The message is GitHub's text; only the type, a fixed vocabulary, is passed on. Data
+		// beside errors is partial and is not used.
 		return fmt.Errorf("GitHub's GraphQL answer has errors (%s)", CleanText(env.Errors[0].Type, 40))
 	}
 	if len(env.Data) == 0 || string(env.Data) == "null" {

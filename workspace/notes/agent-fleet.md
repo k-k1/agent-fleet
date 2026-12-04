@@ -211,9 +211,10 @@ work you could simply do.
     `owner/repo#N`, `#N` or the issue URL; the `issue.*` type sends it to `source: github_issues`.
     **Waiting for another issue to be done (`Depends on: #N`): watch `issue.closed` on it** instead of
     re-checking it on a timer or hunting for its PR. A closed issue fires at once; the notice says the
-    reason (`completed` / `not_planned` / `duplicate`) and the PR or commit that closed it, so
-    `not_planned` is not mistaken for done. `reopened` / `labeled` count only after the `watch` call;
-    label names arrive as quoted data. A PR number is refused (use `pr.merged`).
+    reason (`completed` / `not_planned` / `duplicate`) and the PR or commit GitHub records as the
+    closer (merged PRs only linked to it are listed apart), so `not_planned` is not mistaken for done.
+    `reopened` / `labeled` count only after the `watch` call; label names arrive as quoted data. A PR
+    number is refused (use `pr.merged`).
   - **Timers: `source: time`** instead of `sleep` or a wait loop. `ref` is an RFC 3339 time with
     an offset or a wait (`in 20m`, `2h30m`, `3d`), at most 30 days ahead; no `types`; the notice
     is `time.fired`. A timer fires while the Workspace runs. One that fell due while the Workspace

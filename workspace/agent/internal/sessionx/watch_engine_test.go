@@ -423,6 +423,10 @@ func TestWatchRoutesAnIssueReferenceToItsSource(t *testing.T) {
 	if code, _ := do(`{"ref":"https://github.com/o/r/issues/3","types":["pr.merged"]}`); code == 200 {
 		t.Fatal("an issue watch accepted a pull request type")
 	}
+	// A mixed list goes to the issues source, whose type check refuses the pull request part.
+	if code, _ := do(`{"ref":"o/r#3","types":["pr.merged","issue.closed"]}`); code != 400 {
+		t.Fatalf("mixed pull request and issue types: %d", code)
+	}
 	if code, w := do(`{"ref":"o/r#1","types":["pr.merged"]}`); code != 200 || w.Source != "github" {
 		t.Fatalf("pr ref: %d %+v", code, w)
 	}
