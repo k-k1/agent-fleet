@@ -33,6 +33,10 @@ type jiraFake struct {
 	statuses     any
 	gets         []string
 	block        chan struct{} // when set, a read waits for it
+	omitCategory bool          // the status comes without its statusCategory
+	omitResolved bool          // the answer has no resolution field
+	sent         int           // requests a read cost; 0 = 1
+	retryAfter   time.Duration
 }
 
 func newJiraFake() *jiraFake {
@@ -51,7 +55,7 @@ func (f *jiraFake) set(id, name, cat, changed string) {
 	}
 }
 
-func (f *jiraFake) get(_ context.Context, path string) (string, []byte, int, error) {
+func (f *jiraFake) raw(path string) (string, []byte, int, error) {
 	f.gets = append(f.gets, path)
 	if f.block != nil {
 		<-f.block
@@ -71,14 +75,26 @@ func (f *jiraFake) get(_ context.Context, path string) (string, []byte, int, err
 	if f.catChanged != "" {
 		fields["statuscategorychangedate"] = f.catChanged
 	}
+	if f.omitCategory {
+		fields["status"] = map[string]any{"id": f.status.ID, "name": f.status.Name}
+	}
 	if f.resolution != "" {
 		fields["resolution"] = map[string]any{"name": f.resolution}
 		if f.resolvedAt != "" {
 			fields["resolutiondate"] = f.resolvedAt
 		}
 	}
+	if f.omitResolved {
+		delete(fields, "resolution")
+		delete(fields, "resolutiondate")
+	}
 	b, _ := json.Marshal(map[string]any{"key": f.key, "fields": fields})
 	return f.host, b, http.StatusOK, nil
+}
+
+func (f *jiraFake) get(_ context.Context, path string) (JiraAnswer, error) {
+	host, body, status, err := f.raw(path)
+	return JiraAnswer{Host: host, Body: body, Status: status, Sent: max(f.sent, 1), RetryAfter: f.retryAfter}, err
 }
 
 func newJira(f *jiraFake) *Jira { return &Jira{Get: f.get} }
@@ -119,9 +135,9 @@ func TestJiraResolve(t *testing.T) {
 	if res.Subject != "jira:acme.atlassian.net/PROJ-7" || !TokenOK(string(res.Subject)) || res.URL != "https://acme.atlassian.net/browse/PROJ-7" {
 		t.Fatalf("%+v", res)
 	}
-	// A watch on any change takes the status at watch time as told.
-	if res.Told[EventJiraStatusChanged] != "1" {
-		t.Fatalf("told %v", res.Told)
+	// The answer is handed to the cursor, not taken as told: a lagging one must not hide a later move.
+	if len(res.Told) != 0 || len(res.Seed) == 0 {
+		t.Fatalf("told %v seed %s", res.Told, res.Seed)
 	}
 	if res, err = j.Resolve(ctx, "PROJ-7:done", ""); err != nil || res.Subject != "jira:acme.atlassian.net/PROJ-7/category/done" || len(res.Told) != 0 {
 		t.Fatalf("%+v %v", res, err)
@@ -320,7 +336,7 @@ func TestJiraAnyChangeIsToldOnlyAfterTheWatch(t *testing.T) {
 	jiraSub(t, e, "b", "PROJ-7", UntilDeadline, EventJiraStatusChanged)
 	clk.add(2 * time.Minute)
 	e.Tick(ctx)
-	if strings.Join(sink.told, ",") != "a:jira.status.changed:2" {
+	if strings.Join(sink.told, ",") != "a:jira.status.changed:2#1" {
 		t.Fatalf("told = %v", sink.told)
 	}
 	// An edit that is no status change is not told to either.
@@ -332,7 +348,7 @@ func TestJiraAnyChangeIsToldOnlyAfterTheWatch(t *testing.T) {
 	f.updated = jiraAt(9)
 	clk.add(3 * time.Minute)
 	e.Tick(ctx)
-	if strings.Join(sink.told, ",") != "a:jira.status.changed:2,a:jira.status.changed:3,b:jira.status.changed:3" {
+	if strings.Join(sink.told, ",") != "a:jira.status.changed:2#1,a:jira.status.changed:3#2,b:jira.status.changed:3#2" {
 		t.Fatalf("told = %v", sink.told)
 	}
 }
@@ -526,5 +542,134 @@ func TestJiraReadIsCutAtTheDeadline(t *testing.T) {
 	defer cancel()
 	if _, err := j.Resolve(ctx, "PROJ-7", ""); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// A watch whose Resolve lagged behind the reads (it saw To Do while they knew In Progress) is
+// still told a real move back to To Do after it was made.
+func TestJiraLaggingResolveDoesNotHideALaterMove(t *testing.T) {
+	ctx := context.Background()
+	f := newJiraFake()
+	e, sink, clk := jiraEngine(t, f)
+	jiraSub(t, e, "a", "PROJ-7", UntilDeadline, EventJiraStatusChanged)
+	e.Tick(ctx)
+	f.set("2", "In Progress", "indeterminate", jiraAt(1))
+	clk.add(2 * time.Minute)
+	e.Tick(ctx)
+	f.set("1", "To Do", "new", jiraAt(-60)) // b's Resolve lags
+	f.updated = jiraAt(-60)
+	clk.add(time.Minute)
+	jiraSub(t, e, "b", "PROJ-7", UntilDeadline, EventJiraStatusChanged)
+	f.set("1", "To Do", "new", jiraAt(5)) // the real move back, after b was made
+	clk.add(3 * time.Minute)
+	e.Tick(ctx)
+	if got := strings.Join(sink.told, ","); got != "a:jira.status.changed:2#1,a:jira.status.changed:1#2,b:jira.status.changed:1#2" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// An answer without the status category or the resolution field is no change of either.
+func TestJiraMissingFieldsAreNoChange(t *testing.T) {
+	ctx := context.Background()
+	f := newJiraFake()
+	f.set("4", "Done", "done", jiraAt(-30))
+	f.resolution, f.resolvedAt = "Fixed", jiraAt(-30)
+	e, sink, clk := jiraEngine(t, f)
+	jiraSub(t, e, "a", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
+	jiraSub(t, e, "b", "PROJ-7", UntilDeadline, EventJiraResolved)
+	e.Tick(ctx)
+	if len(sink.told) != 2 {
+		t.Fatalf("told = %v", sink.told)
+	}
+	for _, omit := range [][2]bool{{true, false}, {false, true}, {true, true}, {false, false}} {
+		f.omitCategory, f.omitResolved = omit[0], omit[1]
+		clk.add(3 * time.Minute)
+		e.Tick(ctx)
+		if len(sink.told) != 2 {
+			t.Fatalf("omitted %v: told = %v", omit, sink.told)
+		}
+	}
+}
+
+// A read cut at its caller's deadline still holds the connection: no second read starts while it
+// runs, and the 429 it ends with stops the next reads.
+func TestJiraCutReadStillCounts(t *testing.T) {
+	f := newJiraFake()
+	f.block = make(chan struct{})
+	clk := &clock{t: jiraT0}
+	j := &Jira{Get: f.get, Now: clk.now}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := j.Resolve(ctx, "PROJ-7", ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("%v", err)
+	}
+	if _, _, _, err := j.Poll(context.Background(), "jira:acme.atlassian.net/PROJ-7", nil, nil); !errors.Is(err, errJiraBusy) {
+		t.Fatalf("a second read while the first runs: %v", err)
+	}
+	f.issueCode = http.StatusTooManyRequests
+	close(f.block)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		j.mu.Lock()
+		busy := j.busy
+		j.mu.Unlock()
+		if !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the cut read never finished")
+		}
+	}
+	f.issueCode = 0
+	var rl *ErrRateLimited
+	if _, _, _, err := j.Poll(context.Background(), "jira:acme.atlassian.net/PROJ-7", nil, nil); !errors.As(err, &rl) {
+		t.Fatalf("after a late 429: %v", err)
+	}
+	if len(f.gets) != 1 {
+		t.Fatalf("reads: %v", f.gets)
+	}
+}
+
+// Every request a read cost is charged, a renewal's second one too, and a 429's Retry-After is the
+// wait, never under jiraLimitMin.
+func TestJiraBudgetCountsRequestsAndRetryAfter(t *testing.T) {
+	ctx := context.Background()
+	f := newJiraFake()
+	f.sent = 2
+	clk := &clock{t: jiraT0}
+	j := &Jira{Get: f.get, Now: clk.now}
+	for i := 0; i < jiraPerMinute/2; i++ {
+		if _, _, _, err := j.Poll(ctx, "jira:acme.atlassian.net/PROJ-7", nil, nil); err != nil {
+			t.Fatalf("read %d: %v", i, err)
+		}
+	}
+	var rl *ErrRateLimited
+	if _, _, _, err := j.Poll(ctx, "jira:acme.atlassian.net/PROJ-7", nil, nil); !errors.As(err, &rl) {
+		t.Fatalf("over budget: %v", err)
+	}
+	for _, tc := range []struct{ named, want time.Duration }{{5 * time.Minute, 5 * time.Minute}, {time.Second, jiraLimitMin}, {0, jiraLimitWait}} {
+		clk.add(time.Hour)
+		f.sent, f.retryAfter, f.issueCode = 1, tc.named, http.StatusTooManyRequests
+		if _, _, _, err := j.Poll(ctx, "jira:acme.atlassian.net/PROJ-7", nil, nil); !errors.As(err, &rl) || rl.Until.Sub(clk.now()) != tc.want {
+			t.Fatalf("Retry-After %v: %v", tc.named, err)
+		}
+	}
+}
+
+// A move a watch's Resolve already saw is history for it, even when the next read shows the
+// ticket edited after the watch was made.
+func TestJiraResolveAnswerMovesTheCursor(t *testing.T) {
+	ctx := context.Background()
+	f := newJiraFake()
+	e, sink, clk := jiraEngine(t, f)
+	jiraSub(t, e, "a", "PROJ-7", UntilDeadline, EventJiraStatusChanged)
+	e.Tick(ctx)
+	f.set("2", "In Progress", "indeterminate", jiraAt(1))
+	clk.add(2 * time.Minute)
+	jiraSub(t, e, "b", "PROJ-7", UntilDeadline, EventJiraStatusChanged) // Resolve reads In Progress
+	f.updated = jiraAt(4)                                               // an edit after b was made
+	clk.add(3 * time.Minute)
+	e.Tick(ctx)
+	if got := strings.Join(sink.told, ","); got != "a:jira.status.changed:2#1" {
+		t.Fatalf("told = %s", got)
 	}
 }

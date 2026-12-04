@@ -217,8 +217,8 @@ work you could simply do.
     after it); label names arrive as quoted data. A PR
     number is refused (use `pr.merged`).
   - **Jira tickets** (`source: jira`; a `jira.*` type sends it there): `ref` `PROJ-12` or its
-    `https://<site>/browse/PROJ-12` URL. `jira.status.changed` without a target is a move to a status
-    other than the one at watch time; with a target after a colon on the key it is entering it:
+    `https://<site>/browse/PROJ-12` URL. `jira.status.changed` without a target is a move to another
+    status after the watch was made; with a target after a colon on the key it is entering it:
     `PROJ-12:done` (a category, `new` / `indeterminate` / `done`, at once if already in it, not on
     moves within it) or `PROJ-12:In Review` (a status of its issue type, checked when the watch is made).
     `jira.resolved`: a resolution is set (at once if it already is). Read with the member's Jira

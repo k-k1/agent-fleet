@@ -8,6 +8,7 @@ package jirax
 // from a plain 404 (comment delete) read jiraCallResult.afterTransport.
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -171,11 +172,16 @@ func jiraDo(c *secrets.JiraCreds, method, u string, payload []byte) jiraCallResu
 // mid-response); for an idempotent method that is a transport error to retry, for a POST the
 // status is all the caller can act on, so the truncated body is passed on as it always was.
 func jiraOnce(c *secrets.JiraCreds, method, u string, payload []byte, idem bool) ([]byte, int, http.Header, error) {
+	return jiraOnceCtx(context.Background(), c, method, u, payload, idem)
+}
+
+// jiraOnceCtx is jiraOnce cut by ctx.
+func jiraOnceCtx(ctx context.Context, c *secrets.JiraCreds, method, u string, payload []byte, idem bool) ([]byte, int, http.Header, error) {
 	var rdr io.Reader
 	if payload != nil {
 		rdr = strings.NewReader(string(payload))
 	}
-	req, err := http.NewRequest(method, u, rdr)
+	req, err := http.NewRequestWithContext(ctx, method, u, rdr)
 	if err != nil {
 		return nil, 0, nil, err
 	}

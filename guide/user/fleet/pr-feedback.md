@@ -145,8 +145,8 @@ A session that waits for a Jira ticket (a fix another team is making, a ticket a
 
 - `done`, `new` and `indeterminate` always mean the category (`Done` too, whatever the case). Any other target is a status name (or a status id), looked up among the statuses of the ticket's issue type in its project when the watch is made; a name that is not there is refused
 - The status name and the resolution arrive as quoted data
-- The ticket is read with your own Jira connection (the one the `jira` command uses, renewed the same way) about every 2 minutes. Each read counts toward your Jira site's request limits; Jira watches make at most 30 requests a minute together, and when Jira answers "too many requests", every Jira watch waits 2 minutes
-- Without a target, a move to another status and back between two reads is not seen. A status the ticket entered before the watch was made is not told, judged by Jira's update time against the Workspace's clock
+- The ticket is read with your own Jira connection (the one the `jira` command uses, renewed the same way) about every 2 minutes. Each read counts toward your Jira site's request limits; Jira watches make at most 30 requests a minute together, one at a time, and are never re-sent. When Jira answers "too many requests", every Jira watch waits as long as Jira asks (at least 30 seconds), or 2 minutes when it names no time
+- Only what each read shows is compared: a move to another status and back between two reads is not seen. A status the ticket entered before the watch was made is not told. That is judged by the ticket's update time in the first answer that showed the status, against the Workspace's clock, so a skewed clock or an edit right after the move can shift it by that much
 - A ticket that is deleted or that you can no longer read, or a Jira connection that now points to another site, ends the watch with a notice saying so. A disconnected or rejected connection keeps the watch and shows the error in the watch list until you reconnect
 
 ### Waiting for a hosted service to recover (status pages)

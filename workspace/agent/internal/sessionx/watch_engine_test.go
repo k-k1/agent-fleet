@@ -464,17 +464,27 @@ func TestWatchRoutesJiraTypesToTheJiraSource(t *testing.T) {
 // A refused read keeps its status only, and a failed one a fixed text: Jira's error body and the
 // renewal path's text (which can name the bridge) never reach a watch error.
 func TestJiraWatchAnswerHidesProviderText(t *testing.T) {
-	body, status, err := jiraWatchAnswer([]byte("Jira could not parse: SECRET-BODY"), &jirax.HTTPError{Code: http.StatusBadRequest})
-	if status != http.StatusBadRequest || err != nil || body != nil {
-		t.Fatalf("http error: %q %d %v", body, status, err)
+	ctx := context.Background()
+	a, err := jiraWatchAnswer(ctx, jirax.OnceAnswer{Body: []byte("Jira could not parse: SECRET-BODY"), Status: http.StatusBadRequest, Sent: 1}, nil)
+	if a.Status != http.StatusBadRequest || err != nil || a.Body != nil || a.Sent != 1 {
+		t.Fatalf("http error: %+v %v", a, err)
 	}
-	_, status, err = jiraWatchAnswer(nil, errors.New("POST https://cp.internal/bridge/refresh?t=SECRET-TOKEN: 502"))
-	if status != 0 || err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "internal") {
-		t.Fatalf("plain error: %d %v", status, err)
+	a, err = jiraWatchAnswer(ctx, jirax.OnceAnswer{Status: http.StatusTooManyRequests, RetryAfter: time.Minute, Sent: 2}, nil)
+	if a.Status != http.StatusTooManyRequests || a.RetryAfter != time.Minute || a.Sent != 2 || err != nil {
+		t.Fatalf("429: %+v %v", a, err)
 	}
-	body, status, err = jiraWatchAnswer([]byte(`{"key":"PROJ-7"}`), nil)
-	if status != http.StatusOK || err != nil || string(body) != `{"key":"PROJ-7"}` {
-		t.Fatalf("ok: %q %d %v", body, status, err)
+	a, err = jiraWatchAnswer(ctx, jirax.OnceAnswer{Sent: 1}, errors.New("POST https://cp.internal/bridge/refresh?t=SECRET-TOKEN: 502"))
+	if a.Status != 0 || a.Sent != 1 || err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "internal") {
+		t.Fatalf("plain error: %+v %v", a, err)
+	}
+	done, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err = jiraWatchAnswer(done, jirax.OnceAnswer{}, errors.New("x")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cut read: %v", err)
+	}
+	a, err = jiraWatchAnswer(ctx, jirax.OnceAnswer{Body: []byte(`{"key":"PROJ-7"}`), Status: http.StatusOK, Sent: 1}, nil)
+	if a.Status != http.StatusOK || err != nil || string(a.Body) != `{"key":"PROJ-7"}` {
+		t.Fatalf("ok: %+v %v", a, err)
 	}
 }
 
