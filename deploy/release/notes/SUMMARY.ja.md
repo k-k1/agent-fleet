@@ -19,11 +19,11 @@
 **New / Improved**
 
 - **[配備]** `install-ecs.sh` が AWS CloudShell から ECS と ec2-single を作成・アップグレード。`standup.sh --params-dir` で ECS の初回構築を例のファイルから始められる ([#5782](https://github.com/k-k1/agent-fleet/issues/5782), [#5787](https://github.com/k-k1/agent-fleet/issues/5787), [#5743](https://github.com/k-k1/agent-fleet/issues/5743))
-- **[compose]** `install-compose.sh` が `.env` を書く。`./update.sh` で 1 コマンドのアップグレード（バックアップ、`--dry-run`） ([#5786](https://github.com/k-k1/agent-fleet/issues/5786), [#5785](https://github.com/k-k1/agent-fleet/issues/5785))
+- **[compose]** Linux では `install-compose.sh` が `.env` を書く。`./update.sh` で 1 コマンドのアップグレード（バックアップ、`--dry-run`） ([#5786](https://github.com/k-k1/agent-fleet/issues/5786), [#5785](https://github.com/k-k1/agent-fleet/issues/5785))
 - **[配備]** 新しいリリースが出ると配備管理者に Console で通知（管理 → 配備全体 → 新リリースの通知） ([#5784](https://github.com/k-k1/agent-fleet/issues/5784))
-- **[mcp]** 設定 → ワークスペースに日ごと・サーバーごとの MCP 呼び出し数。OAuth のサーバーにメンバーごとの 1 日の呼び出し上限 ([#5629](https://github.com/k-k1/agent-fleet/issues/5629), [#5630](https://github.com/k-k1/agent-fleet/issues/5630), [#5631](https://github.com/k-k1/agent-fleet/issues/5631))
+- **[mcp]** 設定 → ワークスペースに日ごと・サーバーごとの MCP 呼び出し数、テナント設定 → 運用に全メンバー分。OAuth のサーバーにメンバーごとの 1 日の呼び出し上限 ([#5629](https://github.com/k-k1/agent-fleet/issues/5629), [#5630](https://github.com/k-k1/agent-fleet/issues/5630), [#5631](https://github.com/k-k1/agent-fleet/issues/5631))
 - **[ターミナル]** カードにコマンド・フォルダまたは SSM のプロファイルと最終使用。シェルと SSM ログインを複製 ([#5773](https://github.com/k-k1/agent-fleet/issues/5773), [#5772](https://github.com/k-k1/agent-fleet/issues/5772))
-- **[claude]** コンテキストのゲージが約 40 万トークンの自動圧縮に追従。設定で止められる ([#5770](https://github.com/k-k1/agent-fleet/issues/5770))
+- **[claude]** コンテキストのゲージが約 40 万トークンの自動圧縮に追従。設定をオフにすると圧縮点は約 100 万トークンに戻る ([#5770](https://github.com/k-k1/agent-fleet/issues/5770))
 - **[セッション]** 上限で締めくくった Claude のターンも再開を予約。届かなかった再開はすぐには予約し直さない ([#5691](https://github.com/k-k1/agent-fleet/issues/5691), [#5693](https://github.com/k-k1/agent-fleet/issues/5693), [#5806](https://github.com/k-k1/agent-fleet/issues/5806))
 - **[PR フィードバック]** 新しいリンクを最初に読む前に閉じた PR、再オープン後にまた閉じた PR を通知 ([#5658](https://github.com/k-k1/agent-fleet/issues/5658), [#5713](https://github.com/k-k1/agent-fleet/issues/5713))
 - **[oauth]** Bitbucket・Jira のトークン交換の失敗を、プロバイダーのエラーとともにログに記録 ([#4976](https://github.com/k-k1/agent-fleet/issues/4976), [#5704](https://github.com/k-k1/agent-fleet/issues/5704))

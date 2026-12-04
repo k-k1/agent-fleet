@@ -5,7 +5,7 @@
 
 ## [0.54.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.54.0) — 2026-12-04
 
-AWS CloudShell で 1 つのコマンドを実行すれば、ECS または ec2-single の配備を作り、アップグレードできるようになりました。Docker Compose の配備には、`.env` を書くインストーラと、1 コマンドでアップグレードする `update.sh` が加わります。新しいリリースが出たことを配備管理者に知らせ、MCP のツールの呼び出しを数えてメンバーごとに 1 日の上限を設けられ、ターミナルのビューは複製できるカードで表示します。
+AWS CloudShell で 1 つのコマンドを実行すれば、ECS または ec2-single の配備を作り、アップグレードできるようになりました。Docker Compose では、Linux のインストーラが `.env` まで書き、1 コマンドでアップグレードする `update.sh` が加わります。新しいリリースが出たことを配備管理者に知らせ、MCP のツールの呼び出しを数えてメンバーごとに 1 日の上限を設けられ、ターミナルのビューは複製できるカードで表示します。
 
 ## [0.53.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.53.0) — 2026-12-02
 

@@ -5,7 +5,7 @@ to the release, where the full notes are. 日本語は [CHANGELOG.ja.md](CHANGEL
 
 ## [0.54.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.54.0) — 2026-12-04
 
-A single command in AWS CloudShell now builds or upgrades an ECS or ec2-single deployment, and Docker Compose deployments get an installer that writes `.env` and a one-command `update.sh`. Deployment administrators are told when a newer release is out, MCP tool calls are counted with an optional daily limit per member, and the Terminals view shows cards you can duplicate.
+A single command in AWS CloudShell now builds or upgrades an ECS or ec2-single deployment, and on Linux the Docker Compose installer now writes `.env`; Compose also gets a one-command `update.sh`. Deployment administrators are told when a newer release is out, MCP tool calls are counted with an optional daily limit per member, and the Terminals view shows cards you can duplicate.
 
 ## [0.53.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.53.0) — 2026-12-02
 
