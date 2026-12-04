@@ -47,6 +47,7 @@ if [ "$(basename "$0")" = capture-env.sh ]; then
   while [ $# -gt 0 ]; do case "$1" in --profile) prof="$2"; shift ;; --region) reg="$2"; shift ;; --stack) st="$2"; shift ;; esac; shift; done
   key="$prof.$reg"; [ "$st" = af-ecs-ingress ] || key="$key.$st"
   d="$AF_DEPLOY_STATE_DIR/$key"; mkdir -p "$d/params"
+  echo "capture-into $AF_DEPLOY_STATE_DIR" >> "$STUB_LOG"
   : > "$d/params/10-data"
   [ "${STUB_CAPTURE_FAIL:-0}" != 1 ] || exit 1
   # STUB_CAPTURE_SKIP=<file>: a throttled read taken for "no such stack" skips that file, exit 0.
@@ -54,6 +55,9 @@ if [ "$(basename "$0")" = capture-env.sh ]; then
     [ "$f" = "${STUB_CAPTURE_SKIP:-}" ] && { rm -f "$d/params/$f"; continue; }
     echo "Key=$f" > "$d/params/$f"
   done
+  # STUB_LT: the ingress stack's Ec2SlotLaunchTemplate; STUB_CAPTURE_POOL=1 also records a pool stack.
+  [ -z "${STUB_LT:-}" ] || echo "Ec2SlotLaunchTemplate=$STUB_LT" >> "$d/params/30-ingress"
+  [ "${STUB_CAPTURE_POOL:-0}" != 1 ] || echo "Key=pool" > "$d/params/40-ec2-pool"
   dev=0; ! grep -q '^AF_DEV_DEPLOY=1' "$d/env" 2>/dev/null || dev=1
   printf 'AF_IMAGE_TAG=%s\nAF_DEV_DEPLOY=%s\n' "$(cat "$STUB_STATE/stack" 2>/dev/null)" "$dev" > "$d/env"
 fi
@@ -99,7 +103,10 @@ case "$args" in
       *StackId*) echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/x/${STUB_STACK_ID:-id1}" ;;
       *"'ImageTag'"*) [ -z "${STUB_PARAM_ERROR:-}" ] || { echo "$STUB_PARAM_ERROR" >&2; exit 254; }; cat "$STUB_STATE/stack" ;;
       *"'Fqdn'"*) echo af.example.test ;;
+      *"'Ec2SlotLaunchTemplate'"*) echo "${STUB_LT:-}" ;;
     esac ;;
+  # STUB_EXPORTS: the export names that match the query (a stack of this account made the value).
+  *"cloudformation list-exports"*) echo "${STUB_EXPORTS:-}" ;;
   *"cloudformation list-imports"*)
     [ -n "${STUB_PLATFORM_IMPORTERS:-}" ] && { echo "$STUB_PLATFORM_IMPORTERS"; exit 0; }
     echo "An error occurred (ValidationError) when calling the ListImports operation: Export 'x' is not imported by any stack." >&2; exit 254 ;;
@@ -216,6 +223,8 @@ hasnt "ssm put-parameter"
 grep -q "continuing the build" "$W/out.build" || fail "the re-run did not say it continues"
 cmp -s "$PDIR/params/30-ingress" "$W/30-ingress.saved" || fail "the re-run rewrote the answers"
 [ -s "$REC/env" ] || fail "the build was not recorded"
+# Staged beside the record, so that it is published with a rename, not a copy across file systems.
+grep -q "^capture-into $W/deploy-state/\.capture\." "$LOG" || fail "the capture was not staged beside the record"
 grep -q "cfg=$W/home/agent-fleet-ecs/aws/config creds=$W/home/agent-fleet-ecs/aws/credentials" "$LOG" \
   || fail "the CloudShell run did not use a config of its own"
 
@@ -387,6 +396,16 @@ run swap AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.swap"; fail "the run after
 { [ -s "$REC/env" ] && [ ! -e "$REC.old" ]; } || fail "the record was not put back from .old"
 hasnt "capture-env.sh"
 rm -rf "$W/rec.saved"
+# A launch template made elsewhere (exported by no stack) needs no pool file, only its value in
+# params/30-ingress; one a pool stack of this account exports needs the pool file.
+rm -rf "$REC"
+run extlt AF_INSTALL_STACK_PREFIX=afb STUB_LT=lt-ext || { cat "$W/out.extlt"; fail "the run with an external launch template failed"; }
+[ -s "$REC/env" ] || { cat "$W/out.extlt"; fail "a deployment with an external launch template was not recorded"; }
+rm -rf "$REC"
+run mgdlt AF_INSTALL_STACK_PREFIX=afb STUB_LT=lt-1 STUB_EXPORTS=afb-ec2-pool-SlotLaunchTemplateId || { cat "$W/out.mgdlt"; fail "the managed-pool run failed"; }
+{ [ ! -e "$REC/env" ] && grep -q "not recorded (no params/40-ec2-pool)" "$W/out.mgdlt"; } || fail "a record without its pool stack was used"
+run mgdlt2 AF_INSTALL_STACK_PREFIX=afb STUB_LT=lt-1 STUB_EXPORTS=afb-ec2-pool-SlotLaunchTemplateId STUB_CAPTURE_POOL=1 || fail "the managed-pool retry failed"
+[ -s "$REC/params/40-ec2-pool" ] || fail "the pool stack was not recorded"
 
 echo "== 6b3: an old upgrade marker neither overrides the version order nor another stack =="
 mk="$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afb-ingress.upgrading"
@@ -451,6 +470,15 @@ rc=0; run sum AF_INSTALL_STACK_PREFIX=afb || rc=$?
 cp "$W/sums.saved" "$W/rel/v$VER/SHA256SUMS"
 
 echo "== 10: profiles =="
+# A profile the user names is the user's, whatever its name: its config is not written.
+run ownname AWS_CONTAINER_CREDENTIALS_FULL_URI= AF_PROFILE=agent-fleet-cloudshell AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.ownname"; fail "AF_PROFILE=agent-fleet-cloudshell failed"; }
+hasnt "configure set"
+# A printed command survives a space in the install home: each word is shell-quoted.
+S4="$W/aws-state4"; mkdir -p "$S4"
+run spaced "${ANSWERS[@]}" AF_INSTALL_STACK_PREFIX=afs AF_INSTALL_HOME="$W/my home" STUB_STATE="$S4" || { cat "$W/out.spaced"; fail "the run with a space in its home failed"; }
+line="$(grep 'ssm get-parameter --name' "$W/out.spaced" | sed 's/^ *//')"
+python3 -I -c 'import shlex,sys; w=shlex.split(sys.argv[1]); sys.exit(0 if w[0]=="AWS_CONFIG_FILE="+sys.argv[2]+"/aws/config" and w[1]=="AWS_SHARED_CREDENTIALS_FILE="+sys.argv[2]+"/aws/credentials" and w[2]=="aws" else 1)' \
+  "$line" "$W/my home" || fail "the printed command does not keep the home path in one word: $line"
 rc=0; run noprof AWS_CONTAINER_CREDENTIALS_FULL_URI= AF_INSTALL_STACK_PREFIX=afb || rc=$?
 { [ "$rc" = 2 ] && grep -q "set AF_PROFILE" "$W/out.noprof"; } || fail "outside CloudShell with no AF_PROFILE was not refused"
 run prof AWS_CONTAINER_CREDENTIALS_FULL_URI= AF_PROFILE=mine AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.prof"; fail "AF_PROFILE run failed"; }

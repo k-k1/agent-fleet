@@ -266,7 +266,7 @@ for pair in "$AF_STACK_PLATFORM:role/cp-task role/exec role/ws-exec role/ws-task
   owned=""
   if [ -n "$st_status" ] && [ "$st_status" != REVIEW_IN_PROGRESS ]; then
     if ! owned="$("${AWS[@]}" cloudformation list-stack-resources --stack-name "$st" \
-          --query "StackResourceSummaries[?ResourceType=='AWS::IAM::Role' || ResourceType=='AWS::IAM::InstanceProfile'].join('=',[ResourceType,PhysicalResourceId])" \
+          --query "StackResourceSummaries[?(ResourceType=='AWS::IAM::Role' || ResourceType=='AWS::IAM::InstanceProfile') && PhysicalResourceId].join('=',[ResourceType,PhysicalResourceId])" \
           --output text 2>&1)"; then
       say_missing "cannot list the resources of stack $st: $owned"; continue
     fi

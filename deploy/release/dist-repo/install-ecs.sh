@@ -239,8 +239,10 @@ for t in aws tar; do command -v "$t" >/dev/null 2>&1 || die "$t is not installed
 # The deploy scripts address a deployment by profile. CloudShell has no profile: its
 # credentials come from the container endpoint, which the AWS CLI still reaches when a named
 # profile carries no credentials of its own (only an environment-variable credential is
-# dropped once --profile is given). So the profile written here holds the region alone, and a
-# profile of that name with anything else in it is refused rather than used.
+# dropped once --profile is given). So the profile written here holds the region alone, in
+# config files of this script's own. OWN_CONFIG says this run made them: a profile the user
+# names, whatever its name, is the user's, and its files are never written.
+OWN_CONFIG=0
 PROFILE="${AF_PROFILE:-${AWS_PROFILE:-}}"
 if [ -z "$PROFILE" ]; then
   [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}${AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:-}" ] \
@@ -252,6 +254,7 @@ if [ -z "$PROFILE" ]; then
   : > "$HOME_DIR/aws/credentials"
   [ -e "$HOME_DIR/aws/config" ] || printf '[profile %s]\n' "$PROFILE" > "$HOME_DIR/aws/config"
   export AWS_CONFIG_FILE="$HOME_DIR/aws/config" AWS_SHARED_CREDENTIALS_FILE="$HOME_DIR/aws/credentials"
+  OWN_CONFIG=1
 fi
 profile_region="$(aws configure get region --profile "$PROFILE" 2>/dev/null || true)"
 need REGION "the region to build in" "${AWS_REGION:-${AWS_DEFAULT_REGION:-$profile_region}}" valid_region
@@ -310,7 +313,7 @@ if ! command -v crane >/dev/null 2>&1; then
 fi
 
 # ---- who are we -------------------------------------------------------------
-[ "$PROFILE" != "$CLOUDSHELL_PROFILE" ] || aws configure set region "$REGION" --profile "$PROFILE"
+[ "$OWN_CONFIG" = 0 ] || aws configure set region "$REGION" --profile "$PROFILE"
 # The CLI's history (cli_history = enabled) keeps every request, PutParameter's value included.
 [ "$(aws configure get cli_history --profile "$PROFILE" 2>/dev/null || true)" != enabled ] \
   || die "profile $PROFILE has cli_history enabled, which would record the secrets this script puts in SSM. Turn it off (aws configure set cli_history disabled --profile $PROFILE) and run again"
@@ -318,9 +321,10 @@ AWS=(aws --profile "$PROFILE" --region "$REGION")
 # The start of an aws command to print for the user's own shell. The CloudShell profile is in
 # this script's own config files, which the user's shell does not have: without them the same
 # profile name there would fail, or name another account.
-AWS_SHOWN="aws --profile $PROFILE --region $REGION"
-[ "$PROFILE" != "$CLOUDSHELL_PROFILE" ] \
-  || AWS_SHOWN="AWS_CONFIG_FILE=$AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE=$AWS_SHARED_CREDENTIALS_FILE $AWS_SHOWN"
+# Every word is quoted for the shell (%q): AF_INSTALL_HOME may hold a space.
+AWS_SHOWN="$(printf 'aws --profile %q --region %q' "$PROFILE" "$REGION")"
+[ "$OWN_CONFIG" = 0 ] \
+  || AWS_SHOWN="$(printf 'AWS_CONFIG_FILE=%q AWS_SHARED_CREDENTIALS_FILE=%q ' "$AWS_CONFIG_FILE" "$AWS_SHARED_CREDENTIALS_FILE")$AWS_SHOWN"
 WHO="$("${AWS[@]}" sts get-caller-identity --query '[Account,Arn]' --output text)" \
   || die "the AWS credentials of profile $PROFILE do not work"
 ACCOUNT="${WHO%%[[:space:]]*}"
@@ -400,7 +404,10 @@ capture() {
   [ -e "$real" ] || [ ! -e "$real.old" ] || mv "$real.old" "$real"
   if [ "$1" != force ] && [ -e "$real/env" ] && [ ! -e "$CAPTURE_PENDING" ]; then return 0; fi
   : > "$CAPTURE_PENDING"
-  tmp="$(mktemp -d)"; CLEANUP+=("$tmp")
+  # Staged beside the record, so that publishing it is a rename: a move across file systems is
+  # a copy, and one cut off part way would leave a half record under the real name.
+  mkdir -p "$root"
+  tmp="$(mktemp -d "$root/.capture.XXXXXX")"; CLEANUP+=("$tmp")
   # The old record goes in first: capture-env.sh carries its AF_DEV_DEPLOY mark over (--force).
   mkdir -p "$tmp/$key"; [ ! -r "$real/env" ] || cp "$real/env" "$tmp/$key/env"
   if ! AF_DEPLOY_STATE_DIR="$tmp" "$ECS/capture-env.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" --force </dev/null >&2; then
@@ -409,7 +416,7 @@ capture() {
     why="$(capture_incomplete "$tmp/$key")" || why="the stack could not be read to check the record"
   fi
   if [ -z "$why" ]; then
-    mkdir -p "$root"; rm -rf "$real.old"
+    rm -rf "$real.old"
     [ ! -e "$real" ] || mv "$real" "$real.old"
     mv "$tmp/$key" "$real"; rm -rf "$real.old" "$CAPTURE_PENDING"
   else
@@ -426,12 +433,22 @@ capture_incomplete() {
   done
   v="$(sed -n 's/^AF_IMAGE_TAG=//p' "$d/env" | tail -1)"
   [ "$v" = "$(stack_param "$STACK" ImageTag)" ] || { echo "AF_IMAGE_TAG=$v"; return 0; }
-  # An optional stack the ingress stack points at has to be in the record as well.
-  for opt in Ec2SlotLaunchTemplate=40-ec2-pool VoicevoxUrl=50-tts EnginesSsmParam=60-engines; do
-    k="${opt%%=*}"; f="${opt#*=}"
+  # An optional stack the ingress stack points at has to be in the record as well. A value no
+  # stack of this account exports (a launch template or a speech engine made elsewhere) is not
+  # one: it only has to be in params/30-ingress.
+  local x n
+  for opt in Ec2SlotLaunchTemplate=40-ec2-pool=SlotLaunchTemplateId VoicevoxUrl=50-tts=VoicevoxUrl EnginesSsmParam=60-engines=EnginesSsmParam; do
+    k="${opt%%=*}"; x="${opt##*=}"; f="${opt#*=}"; f="${f%=*}"
     v="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Parameters[?ParameterKey=='$k'].ParameterValue" --output text 2>&1)" \
       || { echo "cannot read $k: $v"; return 0; }
-    case "$v" in ""|None) ;; *) [ -s "$d/params/$f" ] || { echo "no params/$f"; return 0; } ;; esac
+    case "$v" in ""|None) continue ;; esac
+    n="$("${AWS[@]}" cloudformation list-exports --query "Exports[?Value=='$v' && ends_with(Name,'-$x')].Name" --output text 2>&1)" \
+      || { echo "cannot read the exports: $n"; return 0; }
+    if [ -n "$n" ] && [ "$n" != None ]; then
+      [ -s "$d/params/$f" ] || { echo "no params/$f"; return 0; }
+    else
+      grep -qxF "$k=$v" "$d/params/30-ingress" || { echo "$k is not in params/30-ingress"; return 0; }
+    fi
   done
 }
 summary() {
@@ -512,7 +529,7 @@ case "$status" in
     # The stack ID, not the name: the printed command deletes this stack and no other.
     sid="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackId' --output text 2>&1)" \
       || die "cannot read stack $STACK: $sid"
-    die "$STACK failed to create and was rolled back. Read its events, delete it ($AWS_SHOWN cloudformation delete-stack --stack-name $sid) and run this script again" ;;
+    die "$STACK failed to create and was rolled back. Read its events, delete it ($AWS_SHOWN cloudformation delete-stack --stack-name $(printf %q "$sid")) and run this script again" ;;
   *)
     die "$STACK is $status; settle it in the CloudFormation console and run this script again" ;;
 esac
@@ -675,7 +692,7 @@ for s in cookie-secret master-key; do
 KEY
     else
       say "==> generated $SSM_PREFIX/master-key. Keep a copy in your password vault; read it once with"
-      say "    $AWS_SHOWN ssm get-parameter --name $SSM_PREFIX/master-key --with-decryption --query Parameter.Value --output text"
+      say "    $AWS_SHOWN ssm get-parameter --name $(printf %q "$SSM_PREFIX/master-key") --with-decryption --query Parameter.Value --output text"
     fi
   else
     say "==> generated $SSM_PREFIX/$s"
