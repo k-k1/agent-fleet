@@ -107,7 +107,7 @@ The parent can also ask for a child to start in the working copy of a child it s
 
 - **One result message**: the child is asked to send its parent one message when it is done, and no progress reports. With "Messages between sessions" off it does not arrive, so the parent checks the child's state and output itself
 - **Stalled-tree notice**: when a running parent and all its live children have been idle for 15 minutes, with no background work and no message still on its way, the parent gets one notice. It names the idle children, so the parent can check whether someone is stuck waiting on someone else. In the conversation it carries the **Stalled-tree notice** badge
-- **Missing-tools notice** (a Codex child that runs Managed): if the child's Agent Fleet tools fail to start, the child cannot message its parent at all. The child and its parent each get one notice saying so, and the parent reads the child's result from its output instead. In the conversation it carries the **Notice** badge
+- **Missing-tools notice** (a Codex child that runs Managed): if the child's Agent Fleet tools fail to start, the child cannot message its parent at all. The Agent then tries once to tell each of them: the parent right away, the child once its first turn has started. A session that is stopped, or waiting on a question or a booked stop, is not told. The parent reads the child's result from its output instead. In the conversation the notice carries the **Notice** badge
 
 About the stalled-tree notice:
 

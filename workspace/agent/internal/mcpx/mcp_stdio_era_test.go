@@ -69,6 +69,14 @@ func TestStdioDiscoverAdvertisesBothEras(t *testing.T) {
 	if res["resultType"] != "complete" {
 		t.Fatalf("resultType = %v", res["resultType"])
 	}
+	// Required by a new-era client's DiscoverResult: codex 0.173 fails the whole server
+	// without them (#5803).
+	if ms, ok := res["ttlMs"].(float64); !ok || ms < 0 {
+		t.Fatalf("ttlMs = %v, want a non-negative number: codex 0.173 cannot read the answer and fails af (#5803)", res["ttlMs"])
+	}
+	if res["cacheScope"] != "private" {
+		t.Fatalf("cacheScope = %v, want private: codex 0.173 cannot read the answer and fails af (#5803)", res["cacheScope"])
+	}
 	vers, _ := res["supportedVersions"].([]any)
 	if len(vers) == 0 || vers[0] != mcpStdioProtocol {
 		t.Fatalf("supportedVersions = %v, want newest-first starting %q", vers, mcpStdioProtocol)

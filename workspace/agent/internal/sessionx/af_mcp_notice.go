@@ -8,38 +8,80 @@ package sessionx
 // The codex driver reports the failure once per thread (codex.AFServerFailed). This tells the
 // session itself, so the missing tools show on the session and its model stops reaching for
 // them, and the parent that started it with create_session, which is the one left waiting.
-// Both are Agent notices (origin notice), sent once and not retried: a session that refuses a
-// notice right now (a question open, a stop booked) still has the failure in the Agent log.
+// Both are Agent notices (origin notice), and each is tried once.
+//
+// The failure usually arrives while the session is still being created: the driver opens the
+// thread before the create writes the meta and before it sends the first prompt. So the parent
+// is told once the meta can be read (it names the parent), and the session itself only once its
+// first turn has started. A notice queued ahead of the launch task would run first and could end
+// the turn a parent's idle watch is waiting for. A session that is not running then is not
+// started for this: delivery goes to a live runtime only (injectLiveSessionPrompt).
 
 import (
 	"log"
+	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents/codex"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/status"
 )
 
-// Seams: tests capture the sends and stage liveness.
+// Seams: tests capture the sends, stage liveness and turn starts, and step the clock.
 var (
-	afMissingInject = injectSessionPrompt
-	afMissingAlive  = SessionAlive
+	afMissingInject      = injectLiveSessionPrompt
+	afMissingAlive       = SessionAlive
+	afMissingTurnStarted = func(m session.Meta) bool {
+		return status.LastTurnStart(session.UUID(m.Dir, m.Name)) != ""
+	}
+	afMissingSleep = time.Sleep
+	afMissingPoll  = 3 * time.Second
+	// afMissingWait bounds the wait for the meta and the first turn. A session nobody gives a
+	// first prompt for this long keeps the failure in the Agent log only.
+	afMissingWait = 30 * time.Minute
+	// afMissingDownPolls is how many looks in a row may find the session not running before the
+	// notice is dropped.
+	afMissingDownPolls = 3
 )
 
 func init() { codex.AFServerFailed = tellAFServerMissing }
 
+// tellAFServerMissing runs on a goroutine of its own (codex.reportAFFailure), so it may wait.
 func tellAFServerMissing(name, server, reason string) {
-	m, ok := session.ReadMeta(name)
-	if !ok {
-		return
-	}
-	sendAFMissingNotice(name, afMissingSelfNotice(server, reason))
-	if parent := stalledTreeParent(m); parent != "" {
-		sendAFMissingNotice(parent, afMissingParentNotice(name, server, reason))
+	parentDone, selfDone := false, false
+	down := 0
+	for waited := time.Duration(0); ; waited += afMissingPoll {
+		if m, ok := session.ReadMeta(name); ok && !afMissingAlive(m) {
+			// The failure can arrive while resumeThread still holds the handle short of alive,
+			// so one look is not proof; a session that stays down was stopped.
+			if down++; down >= afMissingDownPolls {
+				log.Printf("af-mcp-missing notice: %s: not running, not told", name)
+				return
+			}
+		} else if ok {
+			down = 0
+			if !parentDone {
+				parentDone = true
+				if parent := stalledTreeParent(m); parent != "" {
+					sendAFMissingNotice(parent, afMissingParentNotice(name, server, reason))
+				}
+			}
+			if !selfDone && afMissingTurnStarted(m) {
+				selfDone = true
+				sendAFMissingNotice(name, afMissingSelfNotice(server, reason))
+			}
+		}
+		if parentDone && selfDone {
+			return
+		}
+		if waited >= afMissingWait {
+			log.Printf("af-mcp-missing notice: %s: gave up waiting (meta read: %v, told itself: %v)", name, parentDone, selfDone)
+			return
+		}
+		afMissingSleep(afMissingPoll)
 	}
 }
 
-// sendAFMissingNotice tells a live session only: a Managed injection resumes a stopped one, and
-// a parent someone stopped is not woken for this.
 func sendAFMissingNotice(to, text string) {
 	m, ok := session.ReadMeta(to)
 	if !ok || !afMissingAlive(m) {

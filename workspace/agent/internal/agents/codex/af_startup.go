@@ -15,6 +15,10 @@ package codex
 // session and the session that started it. The thread is not repaired here:
 // `config/mcpServer/reload` is daemon-wide (every session's servers restart) and a replacement
 // thread would have to race the first turn that is already running.
+//
+// The failure #5803 hit was af's own answer to server/discover, which codex 0.173 could not
+// read (mcpx's mcpStdioDiscoverResult, pinned by TestDriftCodexConnectsToAFsOwnServer). This
+// watch is what makes the next break of that kind visible instead of silent.
 
 import (
 	"encoding/json"
@@ -28,8 +32,7 @@ import (
 
 // AFServerFailed is the seam package sessionx fills: session runs a thread on which af's MCP
 // server, named server, failed to start for reason. It is called at most once per thread and
-// watch (watchAFStartup), on a goroutine of its own, because the notice it sends resumes the
-// session through the same handle whose readLoop delivered the notification.
+// watch (watchAFStartup), on a goroutine of its own (reportAFFailure).
 var AFServerFailed func(session, server, reason string)
 
 // mcpStartupUpdate is the part of mcpServer/startupStatus/updated read here.
@@ -42,51 +45,52 @@ type mcpStartupUpdate struct {
 
 type afStartupWatch struct {
 	session string
-	told    bool
+	// server is af's name for this thread: the one the thread config sends, which is also the
+	// one config.toml holds this boot. Read when the watch is made, never on the readLoop.
+	server string
+	told   bool
 }
 
 // afStartupEarlyCap bounds the failures kept for threads nobody watches yet. A failure can
 // arrive before resumeThread has the thread id in hand (a server that exits at once fails
 // within the thread/start round trip), so it waits here for watchAFStartup; the threads of other
-// connections' sessions never get a watch, and the cap keeps them from piling up.
-const afStartupEarlyCap = 64
+// connections' sessions never get a watch, and the caps keep them from piling up.
+const (
+	afStartupEarlyCap       = 64
+	afStartupEarlyPerThread = 8
+)
 
 var afStartup = struct {
 	mu         sync.Mutex
 	watch      map[string]*afStartupWatch // thread id -> its session
-	early      map[string]mcpStartupUpdate
+	early      map[string][]mcpStartupUpdate
 	earlyOrder []string
-}{watch: map[string]*afStartupWatch{}, early: map[string]mcpStartupUpdate{}}
+}{watch: map[string]*afStartupWatch{}, early: map[string][]mcpStartupUpdate{}}
 
-// isAFServer reports whether a thread's MCP server name is af's own: this boot's name, or an
-// earlier boot's rotated one, which a thread started before an Agent restart still runs under.
-func isAFServer(name string) bool {
-	return name != "" && (name == mcpreg.AFServerName() || mcpreg.IsAFServerName(name))
-}
-
-// noteMCPStartup reads one mcpServer/startupStatus/updated. Only a failure of af's own server
-// matters; `cancelled` is what a thread shut down mid-startup reports, not a broken one.
+// noteMCPStartup reads one mcpServer/startupStatus/updated, on the connection's readLoop: it only
+// compares and records under the mutex, and everything slower happens in reportAFFailure's
+// goroutine. Only a failure counts; `cancelled` is what a thread shut down mid-startup reports.
+//
+// The name must be exactly af's for that thread. A server merely shaped like af's (a trusted
+// project's own `af_xxxxxxxx` entry, which sits beside af's under a different name) failing is
+// not af failing. A thread that outlived an Agent restart runs af under the previous boot's name,
+// but its servers started long ago and send no startup notification any more.
 func noteMCPStartup(raw json.RawMessage) {
 	var u mcpStartupUpdate
-	if json.Unmarshal(raw, &u) != nil || u.ThreadID == "" || u.Status != "failed" || !isAFServer(u.Name) {
+	if json.Unmarshal(raw, &u) != nil || u.ThreadID == "" || u.Name == "" || u.Status != "failed" {
 		return
 	}
 	afStartup.mu.Lock()
 	w := afStartup.watch[u.ThreadID]
 	if w == nil {
-		if _, seen := afStartup.early[u.ThreadID]; !seen {
-			afStartup.earlyOrder = append(afStartup.earlyOrder, u.ThreadID)
-			if len(afStartup.earlyOrder) > afStartupEarlyCap {
-				delete(afStartup.early, afStartup.earlyOrder[0])
-				afStartup.earlyOrder = afStartup.earlyOrder[1:]
-			}
-		}
-		afStartup.early[u.ThreadID] = u
+		keepEarlyLocked(u)
 		afStartup.mu.Unlock()
 		return
 	}
-	tell := !w.told
-	w.told = true
+	tell := u.Name == w.server && !w.told
+	if tell {
+		w.told = true
+	}
 	session := w.session
 	afStartup.mu.Unlock()
 	if tell {
@@ -94,30 +98,52 @@ func noteMCPStartup(raw json.RawMessage) {
 	}
 }
 
+func keepEarlyLocked(u mcpStartupUpdate) {
+	list, seen := afStartup.early[u.ThreadID]
+	if !seen {
+		afStartup.earlyOrder = append(afStartup.earlyOrder, u.ThreadID)
+		if len(afStartup.earlyOrder) > afStartupEarlyCap {
+			delete(afStartup.early, afStartup.earlyOrder[0])
+			afStartup.earlyOrder = afStartup.earlyOrder[1:]
+		}
+	}
+	if len(list) < afStartupEarlyPerThread {
+		list = append(list, u)
+	}
+	afStartup.early[u.ThreadID] = list
+}
+
 // watchAFStartup ties a thread to its session once resumeThread knows the thread id, and reports
-// a failure that arrived before it.
+// a failure of af's server that arrived before it.
 func watchAFStartup(tid, session string) {
 	if tid == "" {
 		return
 	}
+	server := mcpreg.AFServerName()
 	afStartup.mu.Lock()
 	w := afStartup.watch[tid]
-	if w == nil || w.session != session {
-		w = &afStartupWatch{session: session}
+	if w == nil || w.session != session || w.server != server {
+		w = &afStartupWatch{session: session, server: server}
 		afStartup.watch[tid] = w
 	}
-	u, early := afStartup.early[tid]
-	if early {
+	var hit *mcpStartupUpdate
+	if list, ok := afStartup.early[tid]; ok {
 		delete(afStartup.early, tid)
 		afStartup.earlyOrder = slices.DeleteFunc(afStartup.earlyOrder, func(v string) bool { return v == tid })
+		for i := range list {
+			if list[i].Name == server {
+				hit = &list[i]
+				break
+			}
+		}
 	}
-	tell := early && !w.told
+	tell := hit != nil && !w.told
 	if tell {
 		w.told = true
 	}
 	afStartup.mu.Unlock()
 	if tell {
-		reportAFFailure(session, u)
+		reportAFFailure(session, *hit)
 	}
 }
 
@@ -129,13 +155,19 @@ func forgetAFStartup(tid string) {
 	afStartup.mu.Unlock()
 }
 
+// reportAFFailure logs and hands the failure on, off the caller's goroutine: the caller may be
+// the readLoop, which must not wait on a log write, and the hook's notice resumes the session
+// through the handle that readLoop serves.
 func reportAFFailure(session string, u mcpStartupUpdate) {
-	reason := afFailureReason(u.Error)
-	log.Printf("codex managed: %s: af MCP server %s failed to start on thread %s; the session has no af_* tools: %s",
-		session, u.Name, u.ThreadID, reason)
-	if hook := AFServerFailed; hook != nil {
-		go hook(session, u.Name, reason)
-	}
+	hook := AFServerFailed
+	go func() {
+		reason := afFailureReason(u.Error)
+		log.Printf("codex managed: %s: af MCP server %s failed to start on thread %s; the session has no af_* tools: %s",
+			session, u.Name, u.ThreadID, reason)
+		if hook != nil {
+			hook(session, u.Name, reason)
+		}
+	}()
 }
 
 // afFailureReason makes codex's error one short line: it is multi-line (the timeout one ends in

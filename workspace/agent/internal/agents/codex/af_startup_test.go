@@ -15,7 +15,9 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 )
 
-const testAFName = "af_0123abcd" // the shape mcpreg.RotateAFServerName mints
+// testAFName is af's server name as the tracker reads it: this process's, whatever earlier tests
+// left it as. The tracker matches it exactly, so the tests must use the same one.
+func testAFName() string { return mcpreg.AFServerName() }
 
 type afFailure struct{ session, server, reason string }
 
@@ -45,7 +47,7 @@ func captureAFFailures(t *testing.T) func() []afFailure {
 func resetAFStartup() {
 	afStartup.mu.Lock()
 	afStartup.watch = map[string]*afStartupWatch{}
-	afStartup.early = map[string]mcpStartupUpdate{}
+	afStartup.early = map[string][]mcpStartupUpdate{}
 	afStartup.earlyOrder = nil
 	afStartup.mu.Unlock()
 }
@@ -78,7 +80,7 @@ func stageManagedLaunch(t *testing.T) (*mockCodexServer, *appClient) {
 	RememberLaunchDefaults = func() bool { return true }
 	t.Cleanup(func() { RememberLaunchDefaults = prev })
 	d := afDef()
-	d.Name = testAFName
+	d.Name = testAFName()
 	stubSessionMCPDefs(t, []mcpreg.ServerDef{d}, nil)
 	return newMockCodexServer(t)
 }
@@ -126,10 +128,10 @@ func TestManagedThreadStartsWithTheAFServer(t *testing.T) {
 			if err := json.Unmarshal(raw, &p); err != nil {
 				t.Fatal(err)
 			}
-			af, ok := p.Config.MCPServers[testAFName]
+			af, ok := p.Config.MCPServers[testAFName()]
 			if !ok {
 				t.Fatalf("%s config.mcp_servers = %v, want the af entry %s: the thread would start without "+
-					"af's per-session server (#5803)", tc.method, p.Config.MCPServers, testAFName)
+					"af's per-session server (#5803)", tc.method, p.Config.MCPServers, testAFName())
 			}
 			if af.Command == "" || af.Env["AF_SESSION_NAME"] != m.Name {
 				t.Fatalf("af entry = %+v, want a full entry with AF_SESSION_NAME=%s", af, m.Name)
@@ -156,33 +158,63 @@ func TestAFStartupFailureIsReportedOnce(t *testing.T) {
 
 	// Through the real connection: the notification is read by readLoop and dispatched.
 	mock.notify("mcpServer/startupStatus/updated", map[string]any{
-		"threadId": "thr-fail", "name": testAFName, "status": "failed",
-		"error": "MCP client for `" + testAFName + "` timed out after 30 seconds.\nAdd or adjust `startup_timeout_sec`",
+		"threadId": "thr-fail", "name": testAFName(), "status": "failed",
+		"error": "MCP client for `" + testAFName() + "` timed out after 30 seconds.\nAdd or adjust `startup_timeout_sec`",
 	})
 	g := waitAFFailures(t, got, 1)
-	if g[0].session != m.Name || g[0].server != testAFName {
-		t.Fatalf("reported %+v, want session %s server %s", g[0], m.Name, testAFName)
+	if g[0].session != m.Name || g[0].server != testAFName() {
+		t.Fatalf("reported %+v, want session %s server %s", g[0], m.Name, testAFName())
 	}
 	if strings.Contains(g[0].reason, "\n") || !strings.Contains(g[0].reason, "timed out after 30 seconds") {
 		t.Fatalf("reason = %q, want codex's error on one line", g[0].reason)
 	}
 
-	// The same thread again, and things that are not af failing, tell nobody.
-	noteMCPStartup(startupNote("thr-fail", testAFName, "failed", "again"))
-	noteMCPStartup(startupNote("thr-fail", "github", "failed", "a user's server"))
-	noteMCPStartup(startupNote("thr-fail", testAFName, "cancelled", "thread shut down"))
-	noteMCPStartup(startupNote("thr-fail", testAFName, "ready", ""))
+	// The same thread again tells nobody.
+	noteMCPStartup(startupNote("thr-fail", testAFName(), "failed", "again"))
 	time.Sleep(50 * time.Millisecond)
 	if n := len(got()); n != 1 {
-		t.Fatalf("AFServerFailed called %d times, want once per thread for af's own failure only", n)
+		t.Fatalf("AFServerFailed called %d times, want once per thread", n)
 	}
+}
+
+// Only af's own server failing counts, checked on a thread that has not been told yet (a told
+// thread would hide a broken filter behind the once-per-thread rule).
+func TestAFStartupIgnoresWhatIsNotAFFailing(t *testing.T) {
+	got := captureAFFailures(t)
+	shaped := "af_00000000" // af's shape, not af's name: a trusted project's own entry
+	if shaped == testAFName() {
+		shaped = "af_11111111"
+	}
+	for _, watched := range []bool{true, false} {
+		tid := "thr-quiet-watched"
+		if !watched {
+			tid = "thr-quiet-early"
+		} else {
+			watchAFStartup(tid, "afquiet01")
+		}
+		noteMCPStartup(startupNote(tid, "github", "failed", "a user's server"))
+		noteMCPStartup(startupNote(tid, shaped, "failed", "a look-alike"))
+		noteMCPStartup(startupNote(tid, testAFName(), "cancelled", "thread shut down"))
+		noteMCPStartup(startupNote(tid, testAFName(), "ready", ""))
+		noteMCPStartup(startupNote(tid, testAFName(), "starting", ""))
+		if !watched {
+			watchAFStartup(tid, "afquiet02")
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
+	if g := got(); len(g) != 0 {
+		t.Fatalf("reported %+v; nothing here is af failing", g)
+	}
+	// The control: the same thread does report af's own failure.
+	noteMCPStartup(startupNote("thr-quiet-watched", testAFName(), "failed", "real"))
+	waitAFFailures(t, got, 1)
 }
 
 // A server that exits at once can fail before resumeThread has the thread id; the failure waits
 // for the watch instead of being lost.
 func TestAFStartupFailureBeforeTheWatchIsKept(t *testing.T) {
 	got := captureAFFailures(t)
-	noteMCPStartup(startupNote("thr-early", testAFName, "failed", "Broken pipe"))
+	noteMCPStartup(startupNote("thr-early", testAFName(), "failed", "Broken pipe"))
 	if n := len(got()); n != 0 {
 		t.Fatalf("told %d times before any session owned the thread", n)
 	}
@@ -193,7 +225,7 @@ func TestAFStartupFailureBeforeTheWatchIsKept(t *testing.T) {
 	}
 	// Watching the same thread again (another Resume) does not repeat it.
 	watchAFStartup("thr-early", "afearly01")
-	noteMCPStartup(startupNote("thr-early", testAFName, "failed", "Broken pipe"))
+	noteMCPStartup(startupNote("thr-early", testAFName(), "failed", "Broken pipe"))
 	time.Sleep(50 * time.Millisecond)
 	if n := len(got()); n != 1 {
 		t.Fatalf("told %d times, want 1", n)
@@ -205,16 +237,19 @@ func TestAFStartupFailureBeforeTheWatchIsKept(t *testing.T) {
 func TestAFStartupEarlyFailuresAreBoundedAndForgetReArms(t *testing.T) {
 	got := captureAFFailures(t)
 	// A repeated failure of one thread takes one slot, not two.
-	noteMCPStartup(startupNote("thr-dup", testAFName, "failed", "x"))
-	noteMCPStartup(startupNote("thr-dup", testAFName, "failed", "x"))
+	noteMCPStartup(startupNote("thr-dup", testAFName(), "failed", "x"))
+	noteMCPStartup(startupNote("thr-dup", testAFName(), "failed", "x"))
+	for i := 0; i < afStartupEarlyPerThread+5; i++ {
+		noteMCPStartup(startupNote("thr-dup", "other", "failed", "x"))
+	}
 	afStartup.mu.Lock()
-	dup := len(afStartup.earlyOrder)
+	dup, kept := len(afStartup.earlyOrder), len(afStartup.early["thr-dup"])
 	afStartup.mu.Unlock()
-	if dup != 1 {
-		t.Fatalf("earlyOrder holds %d entries for one thread, want 1", dup)
+	if dup != 1 || kept != afStartupEarlyPerThread {
+		t.Fatalf("one thread holds %d order entries and %d failures, want 1 and %d", dup, kept, afStartupEarlyPerThread)
 	}
 	for i := 0; i < afStartupEarlyCap+10; i++ {
-		noteMCPStartup(startupNote("thr-other-"+string(rune('a'+i%26))+strings.Repeat("x", i), testAFName, "failed", "x"))
+		noteMCPStartup(startupNote("thr-other-"+string(rune('a'+i%26))+strings.Repeat("x", i), testAFName(), "failed", "x"))
 	}
 	afStartup.mu.Lock()
 	early, order := len(afStartup.early), len(afStartup.earlyOrder)
@@ -224,11 +259,11 @@ func TestAFStartupEarlyFailuresAreBoundedAndForgetReArms(t *testing.T) {
 	}
 
 	watchAFStartup("thr-again", "afagain01")
-	noteMCPStartup(startupNote("thr-again", "af_89abcdef", "failed", "first")) // an earlier boot's name
+	noteMCPStartup(startupNote("thr-again", testAFName(), "failed", "first"))
 	waitAFFailures(t, got, 1)
 	forgetAFStartup("thr-again")
 	watchAFStartup("thr-again", "afagain01")
-	noteMCPStartup(startupNote("thr-again", testAFName, "failed", "second"))
+	noteMCPStartup(startupNote("thr-again", testAFName(), "failed", "second"))
 	g := waitAFFailures(t, got, 2)
 	if g[1].reason != "second" {
 		t.Fatalf("second report = %+v", g[1])

@@ -107,11 +107,6 @@ func StaleAFServerName(name string, keep map[string]bool) bool {
 	return !keep[name] && afNameRE.MatchString(name)
 }
 
-// IsAFServerName reports whether name has the shape of one of af's own rotated names, this
-// boot's or an earlier one's. A codex thread keeps the name it started with, so a thread that
-// outlived an Agent restart still runs af under the previous boot's name.
-func IsAFServerName(name string) bool { return afNameRE.MatchString(name) }
-
 // StaleLegacyAFEntry reports whether an entry registered under the bare name `af` is af's
 // own leftover from before names rotated, so a materializer may remove it. command and args
 // are the entry's launch line, flattened by the caller from whatever shape its CLI uses.
