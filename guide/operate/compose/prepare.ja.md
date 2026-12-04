@@ -94,22 +94,23 @@ Docker Compose で Agent Fleet を立てる前に、ほかの人に頼むもの�
 
 ## EC2 1 台で立てるとき
 
-ec2-single のスタックは、インスタンス、Elastic IP、Route 53 の A レコード、キーペアを作ります。その上で同じ Docker Compose を動かします（[EC2 1 台に構築する](../aws-ec2-single.ja.md)）。上の compose の項目に加えて、次を準備します。
+ec2-single のスタックは、インスタンス、データボリューム、Elastic IP、Route 53 の A レコード、インスタンスロールを作ります。その上で同じ Docker Compose を動かします（[EC2 1 台に構築する](../aws-ec2-single.ja.md)）。CloudShell のインストーラは compose の質問を自分で尋ね、シークレットを生成して SSM に置きます。手で使うときは `.env` を自分で書きます。上の compose の項目に加えて、次を準備します。
 
 | もの | 準備すること |
 |---|---|
-| 権限 | AWS CLI と、EC2・Route 53・CloudFormation をデプロイし、AMI を示す SSM パラメータを読める IAM の権限。取り込んだキーペアを消すときも SSM の権限が要る（[キーペアが消えずに `DELETE_FAILED` になるとき](../aws-ec2-single.ja.md#キーペアが消えずに-deletefailed-になるとき)） |
+| 権限 | AWS CLI と、EC2・Route 53・IAM（インスタンスロール）・CloudFormation をデプロイし、AMI を示す SSM パラメータを読める IAM の権限。インストーラは SSM パラメータを書き、Run Command も送る。取り込んだキーペアを消すときも SSM の権限が要る（[キーペアが消えずに `DELETE_FAILED` になるとき](../aws-ec2-single.ja.md#キーペアが消えずに-deletefailed-になるとき)） |
 | 既定の VPC | テンプレートは VPC を指定しないため、インスタンスはリージョンの既定の VPC に入る |
-| SSH の鍵（`PublicKey`） | 自分のマシンで作る。スタックに入れるのは公開鍵だけ |
+| SSH の鍵（`PublicKey`）、任意 | 自分のマシンで作る。スタックに入れるのは公開鍵だけ。無ければ Session Manager で入る |
 | ゾーン（`HostedZoneName`） | `Fqdn` を含む既存の Route 53 のパブリックホストゾーン。末尾にドットを付ける（`example.com.`）。スタックはいつもここに A レコードを書く。ドメインの公開 DNS がほかに委任されているなら、実際に引かれるレコードもそちらに足す（[DNS の注意](../aws-ec2-single.ja.md#dns-の注意)） |
-| ビルドするマシン | Docker が入った x86_64（amd64）のマシン。インスタンスは amd64 なので、Apple Silicon の Mac でビルドしたイメージは動かない |
+| ビルドするマシン（手で使うときだけ） | Docker が入った x86_64（amd64）のマシン。インスタンスは amd64 なので、Apple Silicon の Mac でビルドしたイメージは動かない |
 | SSH できる人（`SSHLocation`） | 自分の `<IP>/32`。既定は `0.0.0.0/0` |
-| 大きさ（`InstanceType`・`VolumeSizeGb`） | 既定は `t3.large` と 30 GB。`t3.medium` なら `WS_MEMORY` を下げる（例: `2g`。[メモリの小さいインスタンス](../aws-ec2-single.ja.md#メモリの小さいインスタンス)）。`DATA_DIR` はこのボリュームに置かれる |
+| 大きさ（`InstanceType`・`VolumeSizeGb`・`DataVolumeSizeGb`） | 既定は `t3.large`、30 GB のルートボリューム、50 GB のデータボリューム。`t3.medium` なら `WS_MEMORY` を下げる（例: `2g`。[メモリの小さいインスタンス](../aws-ec2-single.ja.md#メモリの小さいインスタンス)）。`DATA_DIR` はデータボリュームに置かれる |
+| `Persistence` | `retain`（既定）ならインスタンスやスタックが消えてもデータボリュームを残す。`delete` なら一緒に消す |
 
 ec2-single では、次もあとから変えられません。
 
-- **スタックを消すとデータも消えます。** `DATA_DIR` のボリュームと Elastic IP はインスタンスと一緒に消えるため、バックアップはインスタンスの外に置きます（D-11）。作り直すと外向きのアドレスも変わります
-- **スタックを更新すると、インスタンスが置き換わることがあります。** 更新のたびに AMI を引き直し、新しい AMI ならボリュームごとインスタンスが置き換わります。スタックを更新する前にバックアップを取ります（[インスタンスのメタデータを守る](../aws-ec2-single.ja.md#インスタンスのメタデータを守る)）
+- **スタックを消すとインスタンスも消えます。** `Persistence=delete` ならデータボリュームも消え、`retain` なら外れた状態で残ります。どちらでもバックアップはインスタンスの外に置きます（D-11）。Elastic IP もスタックと一緒に消えるため、作り直すと外向きのアドレスが変わります
+- **スタックを更新すると、インスタンスが置き換わることがあります。** 更新のたびに AMI を引き直し、新しい AMI ならインスタンスが置き換わり、新しいインスタンスには新しいデータボリュームが付きます。アップグレードはスタックを更新しないインストーラの再実行で行い、スタックを更新する前にはバックアップを取ります（[インスタンスのメタデータを守る](../aws-ec2-single.ja.md#インスタンスのメタデータを守る)）
 
 ## 記入例
 

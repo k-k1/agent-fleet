@@ -94,22 +94,23 @@ These need someone else's work and take time. Ask **after the domain (D-01) is d
 
 ## On a single EC2 instance
 
-The ec2-single stack creates the instance, an Elastic IP, a Route 53 A record and the key pair, and you run the same Docker Compose on it ([Deploy on a single EC2 instance](../aws-ec2-single.md)). Prepare this on top of the compose items above.
+The ec2-single stack creates the instance, a data volume, an Elastic IP, a Route 53 A record and an instance role, and the same Docker Compose runs on it ([Deploy on a single EC2 instance](../aws-ec2-single.md)). The CloudShell installer asks the compose questions itself and generates the secrets into SSM; by hand you write `.env`. Prepare this on top of the compose items above.
 
 | What | What to prepare |
 |---|---|
-| Permissions | The AWS CLI and IAM rights to deploy EC2, Route 53 and CloudFormation, and to read the SSM parameter that names the AMI. Deleting the imported key pair also needs SSM rights ([When the key pair does not delete](../aws-ec2-single.md#when-the-key-pair-does-not-delete-and-the-stack-goes-deletefailed)) |
+| Permissions | The AWS CLI and IAM rights to deploy EC2, Route 53, IAM (the instance role) and CloudFormation, and to read the SSM parameter that names the AMI. The installer also writes SSM parameters and sends Run Command. Deleting an imported key pair also needs SSM rights ([When the key pair does not delete](../aws-ec2-single.md#when-the-key-pair-does-not-delete-and-the-stack-goes-deletefailed)) |
 | A default VPC | The template names no VPC, so the instance goes into the region's default VPC |
-| An SSH key (`PublicKey`) | Generated on your machine; only the public key goes into the stack |
+| An SSH key (`PublicKey`), optional | Generated on your machine; only the public key goes into the stack. Without one, reach the instance with Session Manager |
 | The zone (`HostedZoneName`) | An existing Route 53 public hosted zone that contains `Fqdn`, with the trailing dot (`example.com.`). The stack always writes the A record there. If public DNS for the domain is delegated elsewhere, add the record people actually look up there as well ([The DNS caveat](../aws-ec2-single.md#the-dns-caveat)) |
-| A build machine | x86_64 (amd64) with Docker. The instance is amd64, and images built on an Apple Silicon Mac do not run on it |
+| A build machine (by hand only) | x86_64 (amd64) with Docker. The instance is amd64, and images built on an Apple Silicon Mac do not run on it |
 | Who may SSH in (`SSHLocation`) | Your `<IP>/32`. The default is `0.0.0.0/0` |
-| The size (`InstanceType`, `VolumeSizeGb`) | `t3.large` and 30 GB by default. On `t3.medium` lower `WS_MEMORY` (for example `2g`; [A small instance](../aws-ec2-single.md#a-small-instance)). `DATA_DIR` lives on this volume |
+| The size (`InstanceType`, `VolumeSizeGb`, `DataVolumeSizeGb`) | `t3.large`, a 30 GB root volume and a 50 GB data volume by default. On `t3.medium` lower `WS_MEMORY` (for example `2g`; [A small instance](../aws-ec2-single.md#a-small-instance)). `DATA_DIR` lives on the data volume |
+| `Persistence` | `retain` (the default) keeps the data volume when the instance or the stack goes; `delete` deletes it with them |
 
 On ec2-single these cannot change later either:
 
-- **Deleting the stack deletes the data.** The volume holding `DATA_DIR` and the Elastic IP go with the instance, so keep the backups off the instance (D-11), and expect a new outbound address after a rebuild
-- **An update of the stack can replace the instance.** The AMI is looked up again on every update, and a newer one replaces the instance with its volume. Take a backup before any stack update ([Protect the instance metadata](../aws-ec2-single.md#protect-the-instance-metadata))
+- **Deleting the stack deletes the instance.** With `Persistence=delete` the data volume goes too; with `retain` it stays, detached. Keep the backups off the instance either way (D-11), and expect a new outbound address after a rebuild: the Elastic IP goes with the stack
+- **An update of the stack can replace the instance.** The AMI is looked up again on every update, and a newer one replaces the instance; the new one gets a new data volume. Upgrade by re-running the installer, which does not update the stack, and take a backup before any stack update ([Protect the instance metadata](../aws-ec2-single.md#protect-the-instance-metadata))
 
 ## A filled-in example
 

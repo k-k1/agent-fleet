@@ -1,6 +1,6 @@
 ---
 audience: "someone standing up the Docker Compose deployment on a single AWS EC2 instance"
-source_of_truth: "`deploy/aws/ec2-single/cfn.yaml` and `deploy/compose/release.sh` (a contradiction is a bug in this page)"
+source_of_truth: "`deploy/aws/ec2-single/cfn.yaml`, `deploy/release/dist-repo/install-ecs.sh` and `deploy/compose/release.sh` (a contradiction is a bug in this page)"
 ---
 
 # Deploy on a single EC2 instance
@@ -9,15 +9,16 @@ English | [日本語](aws-ec2-single.ja.md)
 
 Stand up one EC2 instance with CloudFormation and run the Docker Compose deployment on it.
 Only the AWS CLI is required (no Terraform), and one command tears it all down.
+There are two ways: [one command in AWS CloudShell](#build-from-aws-cloudshell) that asks for the values, installs a release and upgrades it later, or [the template by hand](#1-create-the-stack), with a bundle you build and ship yourself.
 What to prepare and decide beforehand is in [Prepare a Docker Compose deployment](compose/prepare.md#on-a-single-ec2-instance).
 
 ## How it works
 
 | What you do | What happens |
 |---|---|
-| Generate an SSH key locally and deploy the stack | An Ubuntu 24.04 instance (Docker installed by cloud-init), an Elastic IP, a Route 53 A record and the imported key pair are created |
-| Build the release bundle and images locally and copy them to the instance | The deployment stands up from the bundle alone, with no git clone on the instance |
-| Write `.env` on the instance and run `docker compose up -d` | Caddy obtains a Let's Encrypt certificate and the Console opens at `https://<Fqdn>` |
+| Run the installer in CloudShell, or deploy the stack yourself | An Ubuntu 24.04 instance (Docker installed by cloud-init), a data volume at `/srv/agent-fleet`, an Elastic IP, a Route 53 A record and an instance role for Systems Manager are created. The installer also has the first boot install the release |
+| By hand: build the release bundle and images locally, copy them over, write `.env` and run `docker compose up -d` | The deployment stands up from the bundle alone, with no git clone on the instance |
+| Wait for the first start | Caddy obtains a Let's Encrypt certificate and the Console opens at `https://<Fqdn>` |
 | Delete the stack when you no longer need it | Everything in the stack is removed |
 
 This is Docker Compose on one VM, not the ECS deployment. Compare it with ECS in [Choose where to deploy](choose.md).
@@ -26,14 +27,39 @@ This is Docker Compose on one VM, not the ECS deployment. Compare it with ECS in
 
 | What you need | Notes |
 |---|---|
-| The AWS CLI and IAM rights to deploy | EC2, Route 53 and CloudFormation. No SSM write and no IAM capabilities are needed |
+| The AWS CLI and IAM rights to deploy | EC2, Route 53, CloudFormation and IAM (the stack creates the instance role, so it needs `CAPABILITY_IAM`). The installer also writes the secrets to SSM Parameter Store and sends Run Command. CloudShell already has the AWS CLI |
 | A Route 53 public hosted zone | If the domain is not delegated to that zone, see [The DNS caveat](#the-dns-caveat) below |
-| Docker on an x86_64 (amd64) machine | Builds the release bundle and images. The instance is amd64, so images built on an arm64 machine such as an Apple Silicon Mac do not run on it |
+| By hand only: Docker on an x86_64 (amd64) machine | Builds the release bundle and images. The instance is amd64, so images built on an arm64 machine such as an Apple Silicon Mac do not run on it. The installer downloads a release instead |
 | An IdP client for sign-in | [Set up how people sign in](signin/overview.md) |
+
+## Build from AWS CloudShell
+
+Open CloudShell in the account and region to build in, and run the ECS installer; its first question is what to build. Answer `ec2-single`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | AF_INSTALL_TARGET=ec2-single bash
+```
+
+Without `AF_INSTALL_TARGET` it asks. It downloads the latest release (pin one with `AF_VERSION=<v>`) and checks it against the release's `SHA256SUMS`. It then asks for the stack name (`af-single` by default), the Console's DNS name, its Route 53 zone (it offers the public zone that matches), the administrator, who may sign in, the IdP client, `Persistence` and the instance type, shows the plan and builds after you confirm. The stack takes a few minutes; the first boot then installs Docker, pulls the images and gets a certificate, and the script waits until `https://<fqdn>/healthz` answers, 5 to 15 minutes in all.
+
+| It does | Detail |
+|---|---|
+| Puts the secrets in SSM | `/agent-fleet/<stack>/master-key` and `cookie-secret`, generated only when SSM does not have them, and the IdP client secret (`google-client-secret` or `oidc-client-secret`). It shows the generated master key once, on the terminal: keep it in your password vault. The instance role may read that prefix only. Nothing secret goes into the stack's parameters or user data |
+| Has the first boot install the release | The instance formats the data volume when it is blank, mounts it at `/srv/agent-fleet`, reads the secrets and runs `install-compose.sh` without questions: the compose directory is `/srv/agent-fleet/agent-fleet-<version>` (linked as `/srv/agent-fleet/current`) and `DATA_DIR` is `/srv/agent-fleet/data`. Its output is in `/var/log/cloud-init-output.log` |
+| Refuses a name in use | It stops when the zone already has a record of that name |
+| Upgrades | With the stack already built, a run with a newer `AF_VERSION` reads the version installed on the instance and, after you confirm, runs that release's `update.sh` there through Systems Manager Run Command (no SSH): a dry run first, then the upgrade, which takes a backup before it changes anything ([Upgrade](run/upgrade.md)). When the release changes `docker-compose.yml`, `Caddyfile` or adds a key to `.env.example`, the run stops before anything is changed and prints the differences; once you have read them, run again with `AF_INSTALL_BUNDLE_REVIEWED=1` (an interactive run asks). It never goes back to an older version. The stack itself is not updated |
+| Continues | The same version only prints the Console's address again. When CloudShell ended the session during the first boot, run the same command again to keep waiting |
+
+- Register the redirect URI `https://<fqdn>/oauth2/callback` with your IdP. The script prints it at the end
+- A shell on the instance needs no SSH key: `aws ssm start-session --target <instance-id>` (the `SessionCommand` output). Leave `PublicKey` empty and port 22 stays closed
+- To build without questions, give every answer as an `AF_INSTALL_*` variable, or in a file named by `AF_INSTALL_ANSWERS`, and add `AF_INSTALL_YES=1`. [The script's header](https://github.com/k-k1/agent-fleet/blob/main/deploy/release/dist-repo/install-ecs.sh) lists them
+- **Do not update the stack to upgrade.** Re-run the installer instead. A stack update looks the AMI up again and can replace the instance ([below](#protect-the-instance-metadata)); with `Persistence=retain` the old data volume is kept but not attached to the new instance
 
 ## 1. Create the stack
 
-Generate the SSH key locally. The private key never leaves your machine; only the public key is imported, so no `ssm:PutParameter` permission is needed.
+The steps from here to [3. Start it on the instance](#3-start-it-on-the-instance) are the manual way. Leave `Version` empty, and the first boot only installs Docker and mounts the data volume.
+
+Generate the SSH key locally. The private key never leaves your machine; only the public key is imported.
 
 ```bash
 ssh-keygen -t ed25519 -N '' -f agent-fleet-test-key      # -> agent-fleet-test-key(.pub)
@@ -41,6 +67,7 @@ ssh-keygen -t ed25519 -N '' -f agent-fleet-test-key      # -> agent-fleet-test-k
 aws cloudformation deploy \
   --stack-name agent-fleet-test \
   --template-file cfn.yaml \
+  --capabilities CAPABILITY_IAM \
   --parameter-overrides \
       HostedZoneName=example.com. \
       Fqdn=af.example.com \
@@ -59,12 +86,16 @@ Run the commands in `deploy/aws/ec2-single/`.
 | `HostedZoneName` | (required) | An existing Route 53 public hosted zone, with the trailing dot (`example.com.`) |
 | `Fqdn` | (required) | The Console's host name. Used for TLS and the OAuth redirect |
 | `SSHLocation` | `0.0.0.0/0` | The CIDR allowed to SSH. Pass your `<ip>/32` to lock it down |
-| `PublicKey` | (required) | The SSH public key to import (the contents of your `*.pub`) |
-| `InstanceType` | `t3.large` | `t3.medium`, `t3.large` or `t3.xlarge`. For `t3.medium` (4 GB), see [A small instance](#a-small-instance) below |
-| `VolumeSizeGb` | `30` | The size of the root volume |
+| `PublicKey` | empty | The SSH public key to import (the contents of your `*.pub`). Empty: no key pair and no port 22; reach the instance with Session Manager |
+| `InstanceType` | `t3.large` | `t3.medium`, `t3.large`, `t3.xlarge` or `t3.2xlarge`. For `t3.medium` (4 GB), see [A small instance](#a-small-instance) below |
+| `VolumeSizeGb` | `30` | The size of the root volume (the OS, Docker and its images). Deleted with the instance |
+| `DataVolumeSizeGb` | `50` | The encrypted data volume mounted at `/srv/agent-fleet`. Put `DATA_DIR` and the compose directory there |
+| `Persistence` | `retain` | `retain`: the data volume outlives the instance and the stack. `delete`: it goes with them |
+| `DataSnapshotId` | empty | Create the data volume from this snapshot. The first boot formats the volume only when it is blank, and starts a compose directory it finds at `/srv/agent-fleet/current` |
+| `Version`, `SsmPrefix`, `AdminEmails`, … | empty | What the installer sets for the first-boot install. Leave them empty by hand |
 | `LatestUbuntuAmi` | Canonical's SSM parameter | The latest Ubuntu 24.04 AMI. Leave it as is; it works in any region |
 
-The outputs are `PublicIp`, `Fqdn`, `ConsoleUrl`, `OAuthRedirectUri` and `SshCommand`. The security group opens port 22 to `SSHLocation` and ports 80 and 443 to everyone.
+The outputs are `PublicIp`, `InstanceId`, `Fqdn`, `ConsoleUrl`, `OAuthRedirectUri`, `SessionCommand` and, with a key, `SshCommand`. The security group opens ports 80 and 443 to everyone, and port 22 to `SSHLocation` when `PublicKey` is given.
 
 ### The DNS caveat
 
@@ -96,8 +127,9 @@ scp -i deploy/aws/ec2-single/agent-fleet-test-key \
 
 ```bash
 ssh -i deploy/aws/ec2-single/agent-fleet-test-key ubuntu@<public-ip>
-# on the VM:
-tar xzf agent-fleet-0.1.0.tar.gz && cd agent-fleet-0.1.0
+# on the VM: the compose directory goes on the data volume, beside DATA_DIR
+sudo chown ubuntu: /srv/agent-fleet
+tar xzf ~/agent-fleet-0.1.0.tar.gz -C /srv/agent-fleet && cd /srv/agent-fleet/agent-fleet-0.1.0
 ./load-images.sh ~/agent-fleet-images-0.1.0.tar.gz    # or: gunzip|docker load
 cp .env.example .env
 #   set DATA_DIR=/srv/agent-fleet/data, DOCKER_GID=$(getent group docker|cut -d: -f3),
@@ -129,7 +161,7 @@ On `t3.medium` (4 GB), lower `WS_MEMORY` in `.env` (e.g. `2g`) before starting a
 
 The instance requires IMDSv2 with a hop limit of 1 (`MetadataOptions` in `cfn.yaml`).
 
-- The template attaches no instance profile. The setting is there so that one attached later reaches the host-network Control Plane (one hop) and not the workspaces on docker bridges (two hops)
+- The instance profile (Systems Manager, and reading the stack's secrets in SSM) is reachable from the host and the host-network Control Plane (one hop), not from the workspaces on docker bridges (two hops)
 - Workspaces are started with `AWS_EC2_METADATA_DISABLED=true`. With `AF_WS_WORKLOAD_AWS=1` on the Control Plane they are not, but the hop limit stays, so the instance profile is out of reach either way
 - This template does not offer the Bedrock routes the deployment pays for (provided routes): the Control Plane would need an AWS identity of its own to assume the route role. Use the ECS stack's `ProvidedRoutes=on`
 
@@ -163,7 +195,10 @@ aws cloudformation delete-stack --stack-name agent-fleet-test
 aws cloudformation wait stack-delete-complete --stack-name agent-fleet-test
 ```
 
-The Elastic IP, security group, instance, Route 53 record and key pair are all deleted with the stack.
+The Elastic IP, security group, instance, instance role, Route 53 record and key pair are all deleted with the stack.
+
+- With `Persistence=retain` (the default) the data volume stays, detached, and keeps costing. Find it by the `Name` tag `agent-fleet-<stack>`, snapshot it if you want the data, then delete it: `aws ec2 delete-volume --volume-id <id>`
+- The installer's secrets are not in the stack. Delete them when you will not build that stack again: `aws ssm delete-parameters --names /agent-fleet/<stack>/master-key /agent-fleet/<stack>/cookie-secret /agent-fleet/<stack>/google-client-secret` (or `oidc-client-secret`). A rebuild with the same stack name and the kept volume needs the same `master-key`
 Also delete the **sign-in IdP client** you used for testing (the Google Cloud Console OAuth client, or the Entra / Okta / … app registration): its secret was in use during the test.
 
 ### When the key pair does not delete and the stack goes `DELETE_FAILED`
@@ -182,6 +217,7 @@ Granting the deploying user `ssm:PutParameter` and `ssm:DeleteParameter` on `/ec
 ## Related
 
 - [Prepare a Docker Compose deployment](compose/prepare.md)
+- [Build on ECS](aws-ecs/install.md) (the same installer, `AF_INSTALL_TARGET=ecs`)
 - [Deploy with Docker Compose](compose/install.md)
 - [Install Agent Fleet](install.md)
 - [Back up and restore](run/backup-restore.md), [Upgrade](run/upgrade.md)

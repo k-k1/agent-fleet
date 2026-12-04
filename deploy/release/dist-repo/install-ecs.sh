@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Agent Fleet — build an ECS / ecs-ec2 deployment, or upgrade it, from AWS CloudShell.
+# Agent Fleet — build an ECS / ecs-ec2 deployment, or a single EC2 instance running Docker
+# Compose (ec2-single), or upgrade it, from AWS CloudShell.
 #
 #   curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash
 #
@@ -9,6 +10,11 @@
 # deploy/aws/ecs/standup.sh with the answers written as a first-build parameter directory
 # (deploy/aws/ecs/example/). The order of the stacks and every check live in standup.sh; this
 # script only collects answers and fetches files, so there is one implementation of the build.
+#
+# ec2-single deploys the bundle's deploy/aws/ec2-single/cfn.yaml as one stack; the instance's
+# first boot reads the secrets from SSM under /agent-fleet/<stack>/ and runs install-compose.sh.
+# A re-run with a newer AF_VERSION runs the release's compose update.sh on the instance through
+# SSM Run Command (no SSH): a dry run first, then the upgrade, which backs up before it starts.
 #
 # Re-running is the way to continue and the way to upgrade:
 #   - CloudShell ends idle sessions, but the stacks keep deploying on AWS. A re-run waits for a
@@ -37,13 +43,15 @@
 # env, answers:
 #   AF_INSTALL_ANSWERS       file of AF_INSTALL_*=value lines (read, never sourced; a variable
 #                            already set wins over the file)
+#   AF_INSTALL_TARGET        ecs (default) | ec2-single
 #   AF_INSTALL_REGION        region to build in (default: AWS_REGION, which CloudShell sets, or
 #                            the profile's region)
 #   AF_INSTALL_STACK_PREFIX  the stacks are <prefix>-network, -data, -platform, -ec2-pool and
 #                            -ingress (default af-ecs). IAM role names carry the stack name and
 #                            no region, so a second deployment in the same account needs a
 #                            prefix of its own, and another region: the ECR repositories have
-#                            fixed names, one deployment per region
+#                            fixed names, one deployment per region. ec2-single: the stack
+#                            name itself (default af-single)
 #   AF_INSTALL_PARAMS_DIR    a filled-in copy of deploy/aws/ecs/example/; replaces the answers
 #                            below except the client secret
 #   AF_INSTALL_FQDN          the Console's DNS name
@@ -54,15 +62,25 @@
 #                            @example.com); default: the administrator addresses
 #   AF_INSTALL_IDP           google | oidc
 #   AF_INSTALL_GOOGLE_CLIENT_ID, AF_INSTALL_GOOGLE_CLIENT_SECRET
-#   AF_INSTALL_OIDC_ID       oidc: provider id, upper case (ENTRA, OKTA, ...)
+#   AF_INSTALL_OIDC_ID       oidc: provider id, upper case (ENTRA, OKTA, ...); lower case on
+#                            ec2-single (entra)
 #   AF_INSTALL_OIDC_ISSUER, AF_INSTALL_OIDC_CLIENT_ID, AF_INSTALL_OIDC_CLIENT_SECRET
 #   AF_INSTALL_OIDC_TRUST    oidc: issuer (default) | email_verified
 #   AF_INSTALL_PERSISTENCE   retain (default: the data outlives the stacks) | delete
 #   AF_INSTALL_POOL          1: run workspaces on the EC2 slot pool (ecs-ec2); default 0
+#   AF_INSTALL_INSTANCE_TYPE ec2-single: t3.medium | t3.large (default) | t3.xlarge | t3.2xlarge
+#   AF_INSTALL_BUNDLE_REVIEWED  ec2-single: 1 lets an upgrade go on when the release changes the
+#                            compose files (update.sh --bundle-reviewed); otherwise it stops
+#                            before anything is changed and lists the differences
 #   AF_INSTALL_YES           1: build or upgrade without the last confirmation
 #   AF_INSTALL_REPLACE_SECRET  1: with fresh answers, replace an IdP client secret SSM already
 #                            holds (by default it is kept, and a different given value stops)
 #   AF_TTY                   read prompts from this path (testing)
+#   AF_HEALTH_URL, AF_EC2_POLL_SEC, AF_EC2_HEALTH_TRIES  ec2-single: the URL to wait for, and how
+#                            often and how many times to poll (testing)
+#   AF_EC2_INSTALLER_URL, AF_EC2_UPDATE_URL  ec2-single: install-compose.sh for the first boot
+#                            and update.sh for an upgrade from elsewhere than the release (testing
+#                            an unreleased change)
 # The valid_* checks are called by name, through need/check_one/ask.
 # shellcheck disable=SC2329
 # A trace (bash -x, or SHELLOPTS=xtrace inherited) would print the client secret and the master

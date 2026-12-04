@@ -32,7 +32,7 @@ Open CloudShell in the account and region to build in, and run:
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash
 ```
 
-It downloads the latest release (pin one with `AF_VERSION=<v>`), checks it against the release's `SHA256SUMS`, and fetches `crane`. It then asks for a stack name prefix, the Console's DNS name, its Route 53 zone (it offers the public zone that matches), the administrator, who may sign in, the IdP client, `Persistence` and whether to use the EC2 slot pool. From the answers it writes a [parameter directory](#build-from-a-parameter-file) under `~/agent-fleet-ecs/` and hands it to `standup.sh`, which shows its plan; the build starts after you confirm. It takes about 30 minutes.
+Its first question is what to build: `ecs` (this page, the default) or `ec2-single`, one EC2 instance running Docker Compose ([Deploy on a single EC2 instance](../aws-ec2-single.md#build-from-aws-cloudshell)). It downloads the latest release (pin one with `AF_VERSION=<v>`), checks it against the release's `SHA256SUMS`, and fetches `crane`. It then asks for a stack name prefix, the Console's DNS name, its Route 53 zone (it offers the public zone that matches), the administrator, who may sign in, the IdP client, `Persistence` and whether to use the EC2 slot pool. From the answers it writes a [parameter directory](#build-from-a-parameter-file) under `~/agent-fleet-ecs/` and hands it to `standup.sh`, which shows its plan; the build starts after you confirm. It takes about 30 minutes.
 
 | It does | Detail |
 |---|---|
