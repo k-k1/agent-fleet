@@ -44,11 +44,13 @@ As the sign-in nears its expiry, the card shows "**Expires in N day(s)**". The C
 | Remote control | Whether the Claude app on your own device and the like can drive a running session ([below](#use-remote-control)) |
 | Notifications | Whether a change of session state notifies you |
 | Idle compaction | Whether Claude Code may compact a long conversation by itself while it sits idle. On by default |
+| Auto-compact at about 400K | Whether Claude Code compacts a conversation on a 1M-context model at about 400,000 tokens. On by default |
 
 - A tier name such as Opus, Sonnet or Haiku as the **default model** follows that tier's newest release. A full ID added under additional models stays pinned to that release
 - Whether an **additional model** is usable is checked by Claude Code when the session starts. Removing one does not change sessions that already have it
 - **Streaming** is display only. What reaches the screen is finished lines, so a long paragraph arrives at once
 - **Idle compaction** applies to conversations of 200,000 tokens or more, about 54 minutes after the last action. The next turn costs less, but you come back to a summarised conversation
+- **Auto-compact at about 400K** follows Claude Code's own default since v2.1.334. Turned off, it sets the user-level default for every model, and a session compacts only near 1,000,000 tokens; a window that `/autocompact` saved for one model still wins for that model. The context gauge of a Claude session estimates the window from the user settings and the environment: with it on, the gauge fills toward 400,000 and widens to 1,000,000 once a session goes past that. With auto-compact itself turned off, the gauge keeps the full window. Sessions started or resumed afterwards follow it
 - **Resume with AF** books one continuation when the reset time is known. The workspace can stop while it waits and wake for delivery. Archiving the session cancels the booking, and restoring it does not book again; the next usage limit books anew
   The message the session receives opens with `[agent-fleet:notice kind=limit-resume reply=none]`, which marks it as automatic. It carries no new instruction, only "continue where you stopped"
 - **Continue with Claude** uses Claude Code's own wait. Keep the session and workspace running until it continues. Claude may leave longer waits for you to handle

@@ -280,6 +280,12 @@ export interface SessionContextUsage {
   // otherwise, and then a 32k self-hosted engine renders against 200k.
   window?: number;
   windowSource?: "recorded" | "estimated";
+  // Where the fill tops out below the model's window (claude's auto-compact point): what an
+  // estimated window drops back to once a newer, smaller fill is read (agentWindow).
+  compactAt?: number;
+  // The window the model runs with when it is smaller than the name suggests (claude's
+  // CLAUDE_CODE_DISABLE_1M_CONTEXT): the step after compactAt.
+  modelWindow?: number;
 }
 
 // isManagedSession: a managed (paneless) session has no tmux pane — the chat

@@ -418,6 +418,9 @@ export const settings = {
   "agents.idle_compaction": "アイドル中の自動圧縮",
   "agents.note_claude_idle_compaction":
     "長い会話（20 万トークン以上）のセッションが放置されていると、最後の操作からおよそ 54 分後、1 時間のプロンプトキャッシュが切れる直前に、Claude Code が自分で会話を圧縮します。次のターンで会話全体をキャッシュに書き直さずに済むので安くなりますが、戻ってきたときには会話が要約されています。既定ではオンです（Claude Code の既定どおり）。ワークスペースのユーザー設定の Claude settings.json に idleCompaction を書きます。プロジェクトやローカルの Claude 設定ファイルで上書きされることもあります。確実に反映されるのは、変更後に起動または再開したセッションからです。",
+  "agents.auto_compact_window": "約 40 万トークンでの自動圧縮",
+  "agents.note_claude_auto_compact_window":
+    "v2.1.334 から Claude Code は、1M コンテキストのモデルの会話を 100 万トークン近くではなく約 40 万トークンで自動圧縮します。ターンは安くなりますが、会話が早めに要約されます。既定ではオンです（Claude Code の既定どおり。autoCompactWindow は \"auto\"）。オフにすると、ワークスペースのユーザー設定の Claude settings.json に、全モデル共通の既定値として autoCompactWindow: 1000000 を書き、100 万トークン近くまで圧縮しません。/autocompact でモデルごとに保存した値（modelSettings）があれば、そのモデルではそちらが優先されます。プロジェクトやローカルの Claude 設定ファイル、CLAUDE_CODE_AUTO_COMPACT_WINDOW で上書きされることもあります。Claude セッションのコンテキストゲージは、ユーザー設定と環境変数から分かる範囲で圧縮点を推定して合わせます。オンのときは 40 万トークンを満杯として表示し、それを超えたセッションは 100 万トークンに広げます。自動圧縮そのものがオフ（autoCompactEnabled が false、DISABLE_AUTO_COMPACT か DISABLE_COMPACT）なら、ゲージは本来の窓のままです。確実に反映されるのは、変更後に起動または再開したセッションからです。",
   "agents.codex_auth_failed": "Codex の認証を開始できませんでした: {msg}",
   "agents.codex_device_disabled": "device code ログインが無効かもしれません",
   "agents.codex_apikey_label": "API キー",

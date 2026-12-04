@@ -111,7 +111,29 @@ func completeUsage(m session.Meta, u sessionUsage) sessionUsage {
 	addSubagentUsage(&u, m)
 	u.Name, u.Display, u.Kind = m.Name, session.Display(m), string(m.Kind)
 	overlayLiveUsage(m, &u)
+	kindGaugeWindow(m, &u)
 	return u
+}
+
+// kindGaugeWindow puts an estimated window on the point the kind's CLI compacts at
+// (agents.GaugeWindower), the same one its card shows. Only kinds that declare it: another kind
+// running the same model compacts by its own rules. u.Context is a copy (cloneUsage), so the
+// cached fold is untouched.
+func kindGaugeWindow(m session.Meta, u *sessionUsage) {
+	c := u.Context
+	if c == nil || c.WindowSource != "estimated" {
+		return
+	}
+	g, ok := AgentOf(m.Kind).(agents.GaugeWindower)
+	if !ok {
+		return
+	}
+	w, ok := g.GaugeWindow(c.Model, c.Tokens)
+	if !ok {
+		return
+	}
+	c.Window = w
+	c.Pct = float64(c.Tokens) / float64(w) * 100
 }
 
 // usagePass is one walk over every transcript-capable session that folds each session's usage

@@ -98,3 +98,37 @@ describe("ClaudeBehavior remote control under the deployment opt-out", () => {
     expect(host!.textContent).not.toContain(tr("agents.note_claude_remote_control_blocked"));
   });
 });
+
+// The OnOff buttons of the auto-compact window row, or null.
+function windowRow(): HTMLButtonElement[] | null {
+  const label = tr("agents.auto_compact_window");
+  const rows = Array.from(host!.querySelectorAll<HTMLElement>(".ps-body *")).filter(
+    (el) => el.children.length > 0 && el.textContent?.startsWith(label) && el.querySelector(".choice-seg"),
+  );
+  if (rows.length === 0) return null;
+  return Array.from(rows[rows.length - 1].querySelectorAll<HTMLButtonElement>(".choice-seg button"));
+}
+
+describe("ClaudeBehavior auto-compact window", () => {
+  it("shows the current state and sends the toggle", async () => {
+    const update = vi.fn();
+    await mount({ ...base, autoCompactAuto: true }, update);
+    const [on, off] = windowRow()!;
+    expect(on.classList.contains("seg-btn--active")).toBe(true);
+    await act(async () => off.click());
+    expect(update).toHaveBeenCalledWith({ autoCompactAuto: false });
+  });
+
+  it("reflects off", async () => {
+    await mount({ ...base, autoCompactAuto: false });
+    const [on, off] = windowRow()!;
+    expect(on.classList.contains("seg-btn--active")).toBe(false);
+    expect(off.classList.contains("seg-btn--active")).toBe(true);
+  });
+
+  it("hides the row when the Agent does not report the field", async () => {
+    await mount(base);
+    expect(windowRow()).toBeNull();
+    expect(host!.textContent).not.toContain(tr("agents.note_claude_auto_compact_window"));
+  });
+});
