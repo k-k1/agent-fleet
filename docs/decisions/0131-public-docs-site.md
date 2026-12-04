@@ -6,7 +6,7 @@ English | [日本語](0131-public-docs-site.ja.md)
   site is not deployed yet. The pilot's code, draft pages and the page map are in `k-k1/agent-fleet-site` pull
   request #14 (branch `docs/3463-page-map`). Everything below marked *(pilot)* was built and
   looked at there: the site was rendered from `v0.41.0` and checked with headless Chromium.
-  Follow-ups: #3463 (shots stub fix: #3464).
+  Follow-ups: #3463 (shots stub fix: #3464), #5839 (OSS prose, terminology, and flexible page structure overhaul).
   Amended by [0132](0132-site-only-guide.md) (accepted): the guide is read on the site; the shipped copy stays until the user drops it.
 - Related: [0064](0064-docs-three-audiences.md) (the three reader shelves, `guide/` is what ships) /
   [0063](0063-document-preview.md) (the Console's document viewer)
@@ -160,4 +160,12 @@ settled the points the record had left open.
   `docs/` when the runbooks are split. This is ADR 0064's split, applied to the runbooks: someone using Agent Fleet,
   including whoever deploys it, against someone changing it.
 - **The writing and screenshot rules of §4, §5 and §7 now live in `docs/CONVENTIONS.md` §12.**
+
+## Addendum (2026-12-05) — standard OSS prose and flexible page structure
+
+The site architecture, single-source `guide/` tree, one-feature-per-page split, and screenshot harness above remain unchanged. Experience across the 260 task pages showed two structural side effects of applying §4 uniformly: forcing the two-column *How it works* (`全体像`) table onto pages where user-vs-agent responsibility split is not central, and letting literary/colloquial phrasing and monolithic bullet lists accumulate across both languages.
+
+- **Two-column role-split tables become opt-in by page type.** Keep the two-column table (`User action` / `Agent action`, 「ユーザーの操作」 / 「エージェントの動作」) only on pages where the user-vs-agent split is central to understanding the feature (such as AWS SSO, child sessions, or memo auto-run). Use standard OSS technical-documentation sections (overview, prerequisites, setup/configuration, usage, security/best practices, troubleshooting, related) everywhere else.
+- **Standard neutral OSS style in both Japanese and English, aligned with Console UI terminology.** Both languages target neutral, concise OSS technical documentation (eliminating conversational/essayist tone, second-wave archaic Japanese phrasing, periodless polite bullets, mixed table styles, and unnecessary bold-trailing spaces) and synchronize structural splits across `.md` and `.ja.md`.
+- **The authoritative rules and terminology map live in `docs/CONVENTIONS.md` §11–§12** (tracked under #5839).
 

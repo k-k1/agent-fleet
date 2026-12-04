@@ -1024,7 +1024,7 @@ for notation in `console/src/lib/i18n/locales/ja/<domain>.ts`. It is not wired i
 CI and does not evaluate TypeScript or call a service. This tool's introduction
 changes no catalogue values. Terminology choices (sign-in/login, deployment,
 terminal, limits, collapse) belong to B2; spelling decisions involving button
-behaviour remain manual. The rules follow [Japanese notation conventions](../CONVENTIONS.md#11-japanese-notation-in-ui-text-and-the-guide)
+behaviour remain manual. The rules follow [style, terminology, and notation conventions](../CONVENTIONS.md#11-style-terminology-and-notation-ui-text-and-the-guide)
 and the [glossary](../../guide/ref/glossary.md).
 
 - **R1:** insert a half-width space at Latin/Japanese and digit/Japanese boundaries,
