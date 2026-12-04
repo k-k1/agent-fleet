@@ -352,8 +352,10 @@ Resources:
                 }
                 if ! docker_ok; then
                   log "installing Docker"
-                  # A package unpacked but not configured (the cut-short install) is finished first.
-                  ! dpkg-query -W docker-ce >/dev/null 2>&1 || retry dpkg --configure -a
+                  # An install cut short (at any package) left dpkg unfinished: finish it before installing.
+                  # Its lock can be held for minutes by a first boot's unattended-upgrades; dpkg itself does
+                  # not wait for it, so this does (up to 10 minutes).
+                  for i in $(seq 1 60); do dpkg --configure -a && break; [ "$i" != 60 ] || exit 1; sleep 10; done
                   retry apt-get update
                   retry apt-get -o DPkg::Lock::Timeout=300 install -y ca-certificates curl
                   install -m 0755 -d /etc/apt/keyrings

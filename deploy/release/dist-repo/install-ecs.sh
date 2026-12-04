@@ -312,10 +312,16 @@ TARGET="$(ans TARGET)"
 # and the Run Command's. Checked before anything prints them, and never echoed back: the URL
 # may hold the credential.
 if [ "$TARGET" = ec2-single ]; then
+  # The scheme in any case (curl takes HTTPS://), then no userinfo in the authority and no query.
   for u in AF_EC2_INSTALLER_URL AF_EC2_UPDATE_URL AF_DIST_URL_BASE; do
-    [[ ! "${!u:-}" =~ ^[a-z]+://[^/]*@ ]] && [[ "${!u:-}" != *"?"* ]] \
+    lv="${!u:-}"; lv="${lv,,}"
+    [ -n "$lv" ] || continue
+    case "$lv" in https://*|http://*|file://*) ;; *) die_usage "$u is not an https, http or file URL" ;; esac
+    auth="${lv#*://}"; auth="${auth%%/*}"
+    [[ "$auth" != *@* ]] && [[ "$lv" != *"?"* ]] \
       || die_usage "$u carries credentials (user:password@ or a query string); it would be readable in the stack's parameters and the Run Command's. Use a public URL"
   done
+  lv="" auth=""
 fi
 need REGION "the region to build in" "${AWS_REGION:-${AWS_DEFAULT_REGION:-$profile_region}}" valid_region
 if [ "$TARGET" = ec2-single ]; then
@@ -650,7 +656,8 @@ CAPTURE_PENDING="$STATE_DIR/$ACCOUNT-$REGION-$STACK.capture-pending"
 #           run stops when that changed since, as the approval was for the dry run's diff.
 # Exit 4: no deployment on the data volume yet; 5: the bundle does not match its SHA256SUMS;
 # 6: the release has no update.sh; 7: another command of this script holds the host's lock;
-# 8: there is no agent-fleet-boot.service (the user data did not run); 9: the plan changed.
+# 8: there is no agent-fleet-boot.service (the user data did not run); 9: the plan changed;
+# 10: cloud-init is still running, so the service may not be written yet.
 # shellcheck disable=SC2016 # the helper's variables expand on the instance
 EC2_HELPER='set -u
 trap "echo AF-END rc=\$?" EXIT
@@ -708,8 +715,11 @@ case "$MODE" in
     if ! systemctl cat agent-fleet-boot >/dev/null 2>&1; then
       echo "==> no agent-fleet-boot.service yet; waiting for cloud-init (up to 20 minutes)"
       timeout 1200 cloud-init status --wait >/dev/null 2>&1 || true
-      systemctl cat agent-fleet-boot >/dev/null 2>&1 \
-        || { echo "AF-BOOT=missing"; echo "AF-CLOUD-INIT=$(cloud-init status 2>/dev/null | sed -n "s/^status: //p")"; exit 8; }
+      if ! systemctl cat agent-fleet-boot >/dev/null 2>&1; then
+        ci="$(cloud-init status 2>/dev/null | sed -n "s/^status: //p")"; echo "AF-CLOUD-INIT=$ci"
+        case "$ci" in running|not[[:space:]]started|"") exit 10 ;; esac
+        echo "AF-BOOT=missing"; exit 8
+      fi
     fi
     if [ "$(systemctl is-active agent-fleet-boot 2>/dev/null)" = activating ]; then
       echo "==> the first boot is still installing; waiting for it"
@@ -865,6 +875,7 @@ if [ "$TARGET" = ec2-single ]; then
     if [ "$RUN_RC" = 4 ]; then
       say "==> $1 has no deployment on its data volume yet (agent-fleet-boot: $(fact BOOT))"
       run_on "$1" boot
+      [ "$RUN_RC" != 10 ] || die "cloud-init on $1 is still $(fact CLOUD-INIT) after 20 minutes, so its agent-fleet-boot.service is not written yet. Run this script again later"
       [ "$RUN_RC" != 8 ] || die "$1 has no agent-fleet-boot.service, and cloud-init is $(fact CLOUD-INIT): its user data did not run to the end. Read /var/log/cloud-init-output.log there ($AWS_SHOWN ssm start-session --target $1), then delete the stack and build it again"
       if [ "$RUN_RC" = 4 ]; then
         snap="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$STACK" \
@@ -1060,13 +1071,33 @@ SUMMARY
     printf ']'
   } > "$d/params.json"
   say "==> creating $STACK"
+  # A token per build: a create that AWS accepted is the same create if the CLI sends it again.
   out="$("${AWS[@]}" cloudformation create-stack --stack-name "$STACK" --template-body "file://$CFN" \
     --parameters "file://$d/params.json" --stack-policy-body "file://$POLICY" \
+    --client-request-token "agent-fleet-$(date -u +%Y%m%d%H%M%S)-$RANDOM" \
     --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND --query StackId --output text 2>&1)" || {
-    # This build's own secret is of no use to anyone else.
-    [ -z "$REPLACED_NAME" ] || "${AWS[@]}" ssm delete-parameter --name "$REPLACED_NAME" >/dev/null 2>&1 || true
-    case "$out" in *AlreadyExistsException*) die "another run created $STACK meanwhile; nothing of yours was written over it. Run this script again to follow that one" ;; esac
-    die "cannot create $STACK: $out"
+    # The answer may be lost after AWS accepted the create (a read timeout): the stack is then
+    # ours and reads this build's own secret. That secret is deleted only when the stack is
+    # known not to name it; when that cannot be told, it is kept.
+    created=0
+    if [ -n "$REPLACED_NAME" ]; then
+      if owner="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$STACK" \
+            --query "Stacks[0].Parameters[?ParameterKey=='ClientSecretName'].ParameterValue" --output text 2>&1)"; then
+        if [ "$owner" = "${REPLACED_NAME##*/}" ]; then created=1
+        else "${AWS[@]}" ssm delete-parameter --name "$REPLACED_NAME" >/dev/null 2>&1 || true; fi
+      else
+        case "$owner" in
+          *"does not exist"*) "${AWS[@]}" ssm delete-parameter --name "$REPLACED_NAME" >/dev/null 2>&1 || true ;;
+          *) die "cannot tell whether $STACK was created ($out); $REPLACED_NAME is kept, as the stack may read it. Run this script again" ;;
+        esac
+      fi
+    fi
+    if [ "$created" = 1 ]; then
+      say "==> the answer to create-stack was lost, but $STACK was created by this run; following it"
+    else
+      case "$out" in *AlreadyExistsException*) die "another run created $STACK meanwhile; nothing of yours was written over it. Run this script again to follow that one" ;; esac
+      die "cannot create $STACK: $out. If AWS accepted it all the same, a re-run follows the stack"
+    fi
   }
   "${AWS[@]}" cloudformation wait stack-create-complete --stack-name "$STACK" \
     || die "$STACK did not create; read its events in the CloudFormation console"

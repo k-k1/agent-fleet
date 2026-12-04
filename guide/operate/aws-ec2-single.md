@@ -213,7 +213,7 @@ aws cloudformation wait stack-delete-complete --stack-name agent-fleet-test
 The Elastic IP, security group, instance, instance role, Route 53 record and key pair are all deleted with the stack.
 
 - With `Persistence=retain` (the default) the data volume stays, detached, and keeps costing. Find it by the `Name` tag `agent-fleet-<stack>-data`, snapshot it if you want the data, then delete it: `aws ec2 delete-volume --volume-id <id>`
-- The installer's secrets are not in the stack. Delete them when you will not build that stack again: `aws ssm delete-parameters --names $(aws ssm get-parameters-by-path --path /agent-fleet/<stack> --query 'Parameters[].Name' --output text)`. A deployment restored from the volume keeps the secrets in its own `.env`; keep the master key in your vault all the same
+- The installer's secrets are not in the stack. Delete them when you will not build that stack again (this needs `ssm:GetParametersByPath` and `ssm:DeleteParameters`; one call deletes at most 10 names): `aws ssm get-parameters-by-path --path /agent-fleet/<stack> --query 'Parameters[].Name' --output text | tr '\t' '\n' | xargs -n 10 aws ssm delete-parameters --names`. A deployment restored from the volume keeps the secrets in its own `.env`; keep the master key in your vault all the same
 Also delete the **sign-in IdP client** you used for testing (the Google Cloud Console OAuth client, or the Entra / Okta / … app registration): its secret was in use during the test.
 
 ### When the key pair does not delete and the stack goes `DELETE_FAILED`

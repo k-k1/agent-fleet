@@ -127,6 +127,7 @@ case "$args" in
       *StackId*) echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1" ;;
       *"'Fqdn'"*) echo afs.example.test ;;
       *"'DataSnapshotId'"*) cat "$STUB_STATE/snap" 2>/dev/null || true ;;
+      *"'ClientSecretName'"*) sed -n 's/.*"ParameterKey":"ClientSecretName","ParameterValue":"\([^"]*\)".*/\1/p' "$STUB_STATE/ec2-params.json" ;;
     esac ;;
   *"cloudformation create-stack --stack-name afs "*)
     echo "$args" > "$STUB_STATE/ec2-create"
@@ -150,6 +151,8 @@ case "$args" in
       mkdir -p "$STUB_STATE/srv/agent-fleet-$v"; ln -sfn "agent-fleet-$v" "$STUB_STATE/srv/current"
       echo "VERSION=$v" > "$STUB_STATE/srv/current/.env"; echo "$v" > "$STUB_STATE/cp-tag"; echo ok > "$STUB_STATE/cp-health"; [ "${STUB_PUBLIC_DOWN:-0}" = 1 ] || echo ok > "$STUB_STATE/public-health"
     fi
+    # STUB_CREATE_LOST=1: AWS accepted the create, and its answer was lost.
+    [ "${STUB_CREATE_LOST:-0}" != 1 ] || { echo "Read timeout on endpoint URL" >&2; exit 255; }
     echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1" ;;
   *"cloudformation wait stack-create-complete --stack-name afs"*) ;;
   *"cloudformation describe-stack-resource --stack-name afs "*) echo i-0abc ;;
@@ -281,7 +284,7 @@ cat > "$W/bin/cloud-init" <<'EOF'
 echo "cloud-init $*" >> "$STUB_LOG"
 case "$*" in
   "status --wait") [ "${STUB_CLOUDINIT_LATE:-0}" != 1 ] || touch "$STUB_STATE/unit-written" ;;
-  status) echo "status: done" ;;
+  status) if [ "${STUB_CLOUDINIT_RUNNING:-0}" = 1 ]; then echo "status: running"; else echo "status: done"; fi ;;
 esac
 EOF
 chmod +x "$W/bin/aws" "$W/bin/crane" "$W/bin/docker" "$W/bin/systemctl" "$W/bin/journalctl" "$W/bin/cloud-init"
@@ -749,7 +752,10 @@ expect 1 e13f "release versions (x.y.z)" "${EC2_ANS[@]}" AF_VERSION=9.9.9-rc.1 A
 expect 2 e13g "AF_EC2_UPDATE_URL carries credentials" "${EC2_ANS[@]}" AF_EC2_UPDATE_URL=https://u:pw-leak@example.test/update.sh
 expect 2 e13h "AF_EC2_INSTALLER_URL carries credentials" "${EC2_ANS[@]}" "AF_EC2_INSTALLER_URL=https://example.test/i.sh?X-Amz-Signature=sig-leak"
 expect 2 e13i "AF_DIST_URL_BASE carries credentials" "${EC2_ANS[@]}" "AF_DIST_URL_BASE=https://example.test/rel?token=tok-leak"
-! grep -q -- '-leak' "$W/out.e13g" "$W/out.e13h" "$W/out.e13i" || fail "a credential in a URL was printed"
+expect 2 e13j "AF_EC2_UPDATE_URL carries credentials" "${EC2_ANS[@]}" AF_EC2_UPDATE_URL=HTTPS://u:pw-leak@example.test/update.sh
+expect 2 e13k "AF_EC2_INSTALLER_URL is not an https" "${EC2_ANS[@]}" AF_EC2_INSTALLER_URL=ftp://example.test/i.sh
+! grep -q -- '-leak' "$W/out.e13g" "$W/out.e13h" "$W/out.e13i" "$W/out.e13j" || fail "a credential in a URL was printed"
+hasnt "ssm send-command"
 hasnt "ssm put-parameter"
 # A source directory with the ECS files only still serves ECS.
 mkdir -p "$W/ecs-only"; cp -R "$W/rel/stage/agent-fleet-$VER/aws/ecs" "$W/ecs-only/ecs"
@@ -889,6 +895,19 @@ grep -q '"Value":"winner-secret"' "$S4/ssm_agent-fleet_afs_$own" || fail "the bu
 grep -q '"Value":"ec2-secret"' "$S4/ssm_agent-fleet_afs_google-client-secret" || fail "the shared secret was written over"
 c="$(grep -n 'cloudformation create-stack' "$LOG" | cut -d: -f1)"
 ! tail -n +"$c" "$LOG" | grep -q 'ssm put-parameter' || fail "a secret was written after create-stack"
+grep -q -- '--client-request-token agent-fleet-' "$LOG" || fail "create-stack was sent without a request token"
+# The answer to an accepted create is lost. Without a secret of its own the run stops and a
+# re-run follows the stack; with one, the stack names it: the run follows it, the secret stays.
+fresh4
+expect 1 e20e "a re-run follows the stack" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_CREATE_LOST=1
+run4 e20e2 "${RERUN[@]}" || { cat "$W/out.e20e2"; fail "the re-run did not follow the accepted create"; }
+fresh4
+printf '{"Name":"/agent-fleet/afs/google-client-secret","Type":"SecureString","Value":"ec2-secret","Overwrite":false}' > "$S4/ssm_agent-fleet_afs_google-client-secret"
+run4 e20f "${EC2_ANS[@]}" AF_INSTALL_YES=1 AF_INSTALL_GOOGLE_CLIENT_SECRET=winner-secret AF_INSTALL_REPLACE_SECRET=1 STUB_CREATE_LOST=1 \
+  || { cat "$W/out.e20f"; fail "a lost answer to an accepted create was taken for a failure"; }
+grep -q "was created by this run" "$W/out.e20f" || fail "the lost answer was not recognised"
+own="$(sed -n 's/.*"ParameterKey":"ClientSecretName","ParameterValue":"\(google-client-secret\.b[0-9]*\)".*/\1/p' "$S4/ec2-params.json")"
+[ -e "$S4/ssm_agent-fleet_afs_$own" ] || fail "the created stack's own secret was deleted"
 
 echo "== 21: a first boot that did not finish is finished by the re-run =="
 fresh4
@@ -902,6 +921,9 @@ grep -q "cannot read SSM" "$W/out.e21c" || fail "the failed boot's log lines did
 # The user data stopped before it wrote the service: say so, not "restart failed".
 expect 1 e21d "has no agent-fleet-boot.service, and cloud-init is done" "${RERUN[@]}" STUB_NO_BOOT_UNIT=1
 hasnt "systemctl restart"
+# cloud-init is still running after the wait: run again later, not "delete the stack".
+expect 1 e21f "is still running after 20 minutes" "${RERUN[@]}" STUB_NO_BOOT_UNIT=1 STUB_CLOUDINIT_RUNNING=1
+! grep -q "delete the stack" "$W/out.e21f" || fail "a stack still initialising was given up"
 # cloud-init is still writing it: wait for cloud-init, then run the service.
 run4 e21e "${RERUN[@]}" STUB_NO_BOOT_UNIT=1 STUB_CLOUDINIT_LATE=1 || { cat "$W/out.e21e"; fail "a unit cloud-init wrote late was taken for missing"; }
 has "cloud-init status --wait"; has "systemctl restart agent-fleet-boot"
