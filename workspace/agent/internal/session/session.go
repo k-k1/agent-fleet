@@ -644,6 +644,9 @@ type ContextUsage struct {
 	// from the transcript than this snapshot, and after a compaction Window alone would leave it
 	// against the full window. Zero when nothing lowers the window.
 	CompactAt int `json:"compactAt,omitempty"`
+	// ModelWindow is the window the model runs with when the Agent knows it is smaller than the
+	// name suggests (claude's CLAUDE_CODE_DISABLE_1M_CONTEXT): the next step past CompactAt.
+	ModelWindow int `json:"modelWindow,omitempty"`
 }
 
 func TmuxName(name string) string { return TmuxPrefix + name }

@@ -11,21 +11,27 @@ import (
 
 func TestParseWindow(t *testing.T) {
 	cases := map[string]int{
-		"":        0,
-		"auto":    0,
-		"garbage": 0,
-		"0":       0,
-		"-5":      0,
-		"200000":  200_000,
-		"200k":    200_000,
-		"200K":    200_000,
-		"1M":      1_000_000,
-		"1.5m":    1_500_000,
-		" 600000": 600_000,
-		"50000":   autoCompactMinWindow, // the CLI raises a small value to its floor
-		"200":     autoCompactMinWindow, // no suffix means tokens, unlike /autocompact 200
-		"500,000": 500_000,
-		"1e20":    0, // beyond any window: ignored, not wrapped into a small int
+		"":             0,
+		"auto":         0,
+		"garbage":      0,
+		"0":            0,
+		"-5":           0,
+		"200000":       200_000,
+		"200k":         200_000,
+		"200K":         200_000,
+		"1M":           1_000_000,
+		"1.5m":         1_500_000,
+		" 600000":      600_000,
+		"50000":        autoCompactMinWindow, // the CLI raises a small value to its floor
+		"200":          autoCompactMinWindow, // no suffix means tokens, unlike /autocompact 200
+		"500,000":      500_000,
+		"1,000,000":    1_000_000,
+		"500 000":      500_000,
+		"500\u00a0000": 500_000, // no-break space
+		"500\u202f000": 500_000, // narrow no-break space
+		"5,00000":      0,       // not grouped in threes
+		"500 000k":     0,
+		"1e20":         0, // beyond any window: ignored, not wrapped into a small int
 	}
 	for in, want := range cases {
 		if got := parseWindow(in); got != want {
@@ -142,9 +148,26 @@ func TestGaugeWindowFollowsSetting(t *testing.T) {
 	if w, _ := GaugeWindow(model, 150_000); w != smallContextWindow {
 		t.Fatalf("1M context off: GaugeWindow = %d, want %d", w, smallContextWindow)
 	}
+	// The 400K default lies beyond the 200K window, so it is no step the Console may use.
+	if got := withGaugeWindow(&session.ContextUsage{Read: 150_000, Model: model}); got.CompactAt != 0 || got.ModelWindow != smallContextWindow || got.Window != smallContextWindow {
+		t.Fatalf("1M context off: withGaugeWindow = %+v, want compactAt 0, modelWindow and window 200000", got)
+	}
 	// A reading taken before the switch, already past 200K, keeps the full window.
 	if w, _ := GaugeWindow(model, 250_000); w != 1_000_000 {
 		t.Fatalf("1M context off, older 250K reading: GaugeWindow = %d, want 1000000", w)
+	}
+	// A compaction point inside the 200K window is a step of its own.
+	if err := os.WriteFile(p, []byte(`{"env":{"CLAUDE_CODE_DISABLE_1M_CONTEXT":"1","CLAUDE_CODE_AUTO_COMPACT_WINDOW":"100000"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(p, future.Add(40*time.Second), future.Add(40*time.Second))
+	for used, want := range map[int]int{80_000: 100_000, 150_000: 200_000, 250_000: 1_000_000} {
+		if w, _ := GaugeWindow(model, used); w != want {
+			t.Fatalf("1M context off, compact at 100K, fill %d: GaugeWindow = %d, want %d", used, w, want)
+		}
+	}
+	if got := withGaugeWindow(&session.ContextUsage{Read: 80_000, Model: model}); got.CompactAt != 100_000 || got.ModelWindow != smallContextWindow {
+		t.Fatalf("withGaugeWindow = %+v, want compactAt 100000, modelWindow 200000", got)
 	}
 
 	c := &session.ContextUsage{Read: 50_000, Model: model}

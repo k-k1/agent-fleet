@@ -34,16 +34,19 @@ export function contextWindow(model: string | null | undefined, used: number): n
 // carries none unless the agent recorded one. The Agent's own reading of the same session does:
 // for claude it knows the CLI's auto-compact point (about 400K unless turned off), which the name
 // guess cannot. That reading can be older than the transcript's, so the window is recomputed for
-// the fill shown here from the point (compactAt): below it the point, past it the name guess, the
-// same rule as the Agent's. Without a point, the Agent's window is used only while the fill fits.
+// the fill shown here from its steps, the same rule as the Agent's (claude.gaugeWindowFor): the
+// compaction point (compactAt) while the fill is below it, then the model's window when it is
+// smaller than the name suggests (modelWindow), then the name guess. Without either step, the
+// Agent's window is used only while the fill fits.
 export function agentWindow(
   log: { read: number; create: number; fresh: number; model?: string; window?: number },
-  agent: { model?: string; window?: number; compactAt?: number } | null | undefined,
+  agent: { model?: string; window?: number; compactAt?: number; modelWindow?: number } | null | undefined,
 ): number | undefined {
   if (log.window && log.window > 0) return log.window;
   if (!agent || (agent.model && log.model && agent.model !== log.model)) return undefined;
   const used = log.read + log.create + log.fresh;
-  if (agent.compactAt && agent.compactAt > 0) return used <= agent.compactAt ? agent.compactAt : undefined;
+  const steps = [agent.compactAt, agent.modelWindow].filter((n): n is number => !!n && n > 0);
+  if (steps.length) return steps.find((n) => used <= n);
   const w = agent.window;
   return w && w > 0 && used <= w ? w : undefined;
 }

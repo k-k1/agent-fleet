@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,11 +86,30 @@ func envTruthy(s string) bool {
 // it is no usable window and is ignored like garbage.
 const maxWindow = 1 << 40
 
+// groupingRe is a plain token count written with thousands separators the CLI recognizes: a
+// comma, a space, a no-break space or a narrow no-break space, between groups of three digits.
+var groupingRe = regexp.MustCompile(`^\d{1,3}(?:[, \x{00A0}\x{202F}]\d{3})+$`)
+
+// stripGrouping removes thousands separators from s. ok is false when s has a separator but not
+// in groups of three ("5,00000"), which the CLI does not read as a number either.
+func stripGrouping(s string) (string, bool) {
+	if !strings.ContainsAny(s, ", \u00a0\u202f") {
+		return s, true
+	}
+	if !groupingRe.MatchString(s) {
+		return "", false
+	}
+	return strings.NewReplacer(",", "", " ", "", "\u00a0", "", "\u202f", "").Replace(s), true
+}
+
 // parseWindow reads CLAUDE_CODE_AUTO_COMPACT_WINDOW the way the CLI does: a token count, with
 // optional thousands separators and a k or M suffix, raised to the 100K floor. Empty, "auto",
 // zero, negative, huge and garbage are 0 (the CLI ignores them).
 func parseWindow(s string) int {
-	s = strings.ReplaceAll(strings.TrimSpace(s), ",", "")
+	s, ok := stripGrouping(strings.TrimSpace(s))
+	if !ok {
+		return 0
+	}
 	mult := 1.0
 	switch {
 	case strings.HasSuffix(s, "k"), strings.HasSuffix(s, "K"):
@@ -192,33 +212,49 @@ func cachedSettings() map[string]any {
 	return m
 }
 
-// gaugePoint is where a claude session of model fills up under the current settings, below its
-// 1M window: the auto-compact point, or the 200K window CLAUDE_CODE_DISABLE_1M_CONTEXT gives it.
-// ok is false when the model is not a 1M-context one, where the settings change nothing; point
-// is 0 when nothing lowers the window.
-func gaugePoint(model string) (point int, ok bool) {
+// gaugeLimits are the two points a claude session of model fills up to below its 1M window under
+// the current settings: the window the model runs with (1M, or the 200K that
+// CLAUDE_CODE_DISABLE_1M_CONTEXT gives it) and the auto-compact point inside that window (0 when
+// nothing compacts below it). ok is false when the model is not a 1M-context one, where the
+// settings change nothing.
+func gaugeLimits(model string) (modelWindow, compactAt int, ok bool) {
 	// The guess with no usage: its grow-to-fit fallback must not make an unknown id look 1M.
 	if model == "" || usagex.WindowGuess(model, 0) != autoCompactFullWindow {
-		return 0, false
+		return 0, 0, false
 	}
 	m := cachedSettings()
+	modelWindow = autoCompactFullWindow
 	if envTruthy(claudeEnv(m, "CLAUDE_CODE_DISABLE_1M_CONTEXT", os.LookupEnv)) {
-		return smallContextWindow, true
+		modelWindow = smallContextWindow
 	}
-	return compactAtFrom(m, model, os.LookupEnv), true
+	compactAt = compactAtFrom(m, model, os.LookupEnv)
+	if compactAt >= modelWindow {
+		compactAt = 0
+	}
+	return modelWindow, compactAt, true
 }
 
-// GaugeWindow is the window a claude session's context fill is shown against: the model's native
-// window, lowered to gaugePoint while the fill is below it. ok is false when the model is not a
-// 1M-context one and the caller keeps its own guess. A running session keeps the settings it
-// started with, so after a change its gauge can be off until it is resumed; the grow-past-the-point
-// rule keeps that from ever showing more than 100 %.
+// gaugeWindowFor applies the limits to a fill: the compaction point while the fill is below it,
+// then the model's window, and the full 1M past that. A fill beyond a limit evidently was not
+// held to it (the session started under other settings, or the CLI's default does not lower its
+// model), so the gauge never reads over 100 %. The Console's agentWindow applies the same rule.
+func gaugeWindowFor(modelWindow, compactAt, used int) int {
+	if used > modelWindow {
+		return autoCompactFullWindow
+	}
+	return usagex.CompactAwareWindow(modelWindow, compactAt, used)
+}
+
+// GaugeWindow is the window a claude session's context fill is shown against (gaugeWindowFor).
+// ok is false when the model is not a 1M-context one and the caller keeps its own guess. A
+// running session keeps the settings it started with, so after a change its gauge can be off
+// until it is resumed.
 func GaugeWindow(model string, used int) (window int, ok bool) {
-	point, ok := gaugePoint(model)
+	mw, at, ok := gaugeLimits(model)
 	if !ok {
 		return 0, false
 	}
-	return usagex.CompactAwareWindow(autoCompactFullWindow, point, used), true
+	return gaugeWindowFor(mw, at, used), true
 }
 
 // GaugeWindow implements agents.GaugeWindower.
@@ -230,14 +266,15 @@ func withGaugeWindow(c *session.ContextUsage) *session.ContextUsage {
 	if c == nil || c.Window > 0 {
 		return c
 	}
-	point, ok := gaugePoint(c.Model)
+	mw, at, ok := gaugeLimits(c.Model)
 	if !ok {
 		return c
 	}
 	out := *c
-	out.Window, out.WindowSource = usagex.CompactAwareWindow(autoCompactFullWindow, point, c.Read+c.Create+c.Fresh), "estimated"
-	if point > 0 && point < autoCompactFullWindow {
-		out.CompactAt = point
+	out.Window, out.WindowSource = gaugeWindowFor(mw, at, c.Read+c.Create+c.Fresh), "estimated"
+	out.CompactAt = at
+	if mw < autoCompactFullWindow {
+		out.ModelWindow = mw
 	}
 	return &out
 }

@@ -76,6 +76,14 @@ describe("agentWindow", () => {
     // The sessions list last saw 450K against 1M; the transcript already has the 200K turn.
     expect(agentWindow(log, { model: "claude-opus-5-5", window: 1000000, compactAt: 400000 })).toBe(400000);
   });
+  it("steps through the point and a smaller model window, then the guess", () => {
+    // CLAUDE_CODE_DISABLE_1M_CONTEXT with a 100K compaction point.
+    const agent = { model: "claude-opus-5-5", window: 200000, compactAt: 100000, modelWindow: 200000 };
+    const at = (used: number) => agentWindow({ read: used, create: 0, fresh: 0, model: "claude-opus-5-5" }, agent);
+    expect(at(80000)).toBe(100000);
+    expect(at(150000)).toBe(200000);
+    expect(at(250000)).toBeUndefined();
+  });
   it("grows past the point like the Agent does", () => {
     expect(agentWindow({ ...log, read: 420000 }, { model: "claude-opus-5-5", window: 400000, compactAt: 400000 })).toBeUndefined();
   });
