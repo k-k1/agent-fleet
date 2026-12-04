@@ -35,11 +35,11 @@ func GetOnce(ctx context.Context, c *secrets.JiraCreds, u string) (OnceAnswer, e
 	if err := ctx.Err(); err != nil {
 		return a, err
 	}
-	body, status, hdr, err := jiraOnceCtx(ctx, c, http.MethodGet, u, nil, true)
+	body, status, hdr, err := onceStatus(jiraOnceCtx(ctx, c, http.MethodGet, u, nil, true))
 	a.Sent = 1
 	if err == nil && status == http.StatusUnauthorized && c.AuthKind == "oauth" && ctx.Err() == nil {
 		if RefreshNow(c) == nil && ctx.Err() == nil {
-			body, status, hdr, err = jiraOnceCtx(ctx, c, http.MethodGet, u, nil, true)
+			body, status, hdr, err = onceStatus(jiraOnceCtx(ctx, c, http.MethodGet, u, nil, true))
 			a.Sent = 2
 		}
 	}
@@ -54,4 +54,13 @@ func GetOnce(ctx context.Context, c *secrets.JiraCreds, u string) (OnceAnswer, e
 		a.RetryAfter = jiraRetryAfter(hdr)
 	}
 	return a, nil
+}
+
+// onceStatus keeps a refusal whose body was cut: the status and headers are what the caller acts
+// on (a 429's Retry-After above all), and only a 200's body is ever read.
+func onceStatus(body []byte, status int, hdr http.Header, err error) ([]byte, int, http.Header, error) {
+	if err != nil && status != 0 && status != http.StatusOK {
+		return nil, status, hdr, nil
+	}
+	return body, status, hdr, err
 }

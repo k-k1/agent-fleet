@@ -27,6 +27,13 @@ func TestGetOnceNeverResends(t *testing.T) {
 		{"429", func(w http.ResponseWriter) { w.Header().Set("Retry-After", "90"); w.WriteHeader(429) }, 429, 90 * time.Second, false},
 		{"503", func(w http.ResponseWriter) { w.WriteHeader(503) }, 503, 0, false},
 		{"reset", resetConn, 0, 0, true},
+		{"429 cut mid-body", func(w http.ResponseWriter) {
+			conn, buf, _ := w.(http.Hijacker).Hijack()
+			buf.WriteString("HTTP/1.1 429 Too Many Requests\r\nRetry-After: 60\r\nContent-Length: 100\r\n\r\n{")
+			buf.Flush()
+			conn.Close()
+		}, 429, time.Minute, false},
+		{"200 cut mid-body", cutMidBody, 0, 0, true},
 		{"ok", func(w http.ResponseWriter) { _, _ = w.Write([]byte(`{"key":"PROJ-7"}`)) }, 200, 0, false},
 	} {
 		var hits atomic.Int32

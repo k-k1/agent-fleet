@@ -518,7 +518,8 @@ func TestJiraRateLimitIsSharedAndBudgeted(t *testing.T) {
 		t.Fatalf("read during the wait: %v", f.gets[n:])
 	}
 	clk.add(jiraLimitWait)
-	for i := 0; i < jiraPerMinute; i++ {
+	// A read reserves room for a renewal's second request, so the last one of a minute waits.
+	for i := 0; i < jiraPerMinute-1; i++ {
 		if _, _, _, err := j.Poll(ctx, "jira:acme.atlassian.net/PROJ-7", nil, nil); err != nil {
 			t.Fatalf("read %d: %v", i, err)
 		}
@@ -610,7 +611,7 @@ func TestJiraCutReadStillCounts(t *testing.T) {
 	close(f.block)
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
 		j.mu.Lock()
-		busy := j.busy
+		busy := j.running != nil
 		j.mu.Unlock()
 		if !busy {
 			break
@@ -671,5 +672,136 @@ func TestJiraResolveAnswerMovesTheCursor(t *testing.T) {
 	e.Tick(ctx)
 	if got := strings.Join(sink.told, ","); got != "a:jira.status.changed:2#1" {
 		t.Fatalf("told = %s", got)
+	}
+}
+
+// A move read from an answer without `updated` is stamped with the read's time once, so a watch
+// made later is not told it.
+func TestJiraMoveWithoutUpdatedIsHistoryForALaterWatch(t *testing.T) {
+	ctx := context.Background()
+	f := newJiraFake()
+	e, sink, clk := jiraEngine(t, f)
+	jiraSub(t, e, "a", "PROJ-7", UntilDeadline, EventJiraStatusChanged)
+	e.Tick(ctx)
+	f.set("2", "In Progress", "indeterminate", jiraAt(1))
+	f.updated = ""
+	clk.add(2 * time.Minute)
+	e.Tick(ctx)
+	clk.add(2 * time.Minute)
+	jiraSub(t, e, "b", "PROJ-7", UntilFirst, EventJiraStatusChanged)
+	f.updated = jiraAt(5)
+	for range 2 {
+		clk.add(3 * time.Minute)
+		e.Tick(ctx)
+	}
+	if got := strings.Join(sink.told, ","); got != "a:jira.status.changed:2#1" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// Leaving done in an answer that lacks the category is no entry into done.
+func TestJiraLeavingACategoryWithoutItIsNoEntry(t *testing.T) {
+	ctx := context.Background()
+	f := newJiraFake()
+	f.set("4", "Done", "done", jiraAt(-30))
+	e, sink, clk := jiraEngine(t, f)
+	jiraSub(t, e, "a", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
+	e.Tick(ctx)
+	step := func() { clk.add(3 * time.Minute); e.Tick(ctx) }
+	f.set("2", "In Progress", "indeterminate", jiraAt(1))
+	f.omitCategory = true
+	step()
+	f.omitCategory = false
+	step()
+	if len(sink.told) != 1 {
+		t.Fatalf("told = %v", sink.told)
+	}
+	// Nor is a move within done whose answer lacks the category.
+	f.set("4", "Done", "done", jiraAt(4))
+	step()
+	f.set("5", "Closed", "done", "")
+	f.omitCategory = true
+	step()
+	f.omitCategory = false
+	step()
+	if len(sink.told) != 2 {
+		t.Fatalf("within done: %v", sink.told)
+	}
+	f.set("2", "In Progress", "indeterminate", jiraAt(7))
+	step()
+	f.set("4", "Done", "done", jiraAt(10))
+	step()
+	if len(sink.told) != 3 {
+		t.Fatalf("back in done: %v", sink.told)
+	}
+}
+
+// Without a target, a move away and back between two reads is not told (the guide says so), even
+// when the category's entry time shows it.
+func TestJiraAnyChangeIgnoresAMoveAndBack(t *testing.T) {
+	ctx := context.Background()
+	f := newJiraFake()
+	e, sink, clk := jiraEngine(t, f)
+	jiraSub(t, e, "a", "PROJ-7", UntilDeadline, EventJiraStatusChanged)
+	e.Tick(ctx)
+	f.set("2", "In Progress", "indeterminate", jiraAt(1))
+	clk.add(3 * time.Minute)
+	e.Tick(ctx)
+	f.set("2", "In Progress", "indeterminate", jiraAt(4)) // to done and back between the reads
+	clk.add(3 * time.Minute)
+	e.Tick(ctx)
+	if got := strings.Join(sink.told, ","); got != "a:jira.status.changed:2#1" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// The budget holds whatever a read cost: a renewal's second request never takes the minute past it.
+func TestJiraRenewalNeverOverrunsTheBudget(t *testing.T) {
+	ctx := context.Background()
+	f := newJiraFake()
+	clk := &clock{t: jiraT0}
+	j := &Jira{Get: f.get, Now: clk.now}
+	sent := 0
+	for i := 0; ; i++ {
+		f.sent = 1 + i%3/2 // 1, 1, 2, 1, 1, 2, ...
+		if _, _, _, err := j.Poll(ctx, "jira:acme.atlassian.net/PROJ-7", nil, nil); err != nil {
+			break
+		}
+		sent += f.sent
+	}
+	if sent > jiraPerMinute || sent < jiraPerMinute-1 {
+		t.Fatalf("%d requests in the minute", sent)
+	}
+}
+
+// A Resolve waits for a running read within its own deadline instead of failing.
+func TestJiraResolveWaitsForARunningRead(t *testing.T) {
+	f := newJiraFake()
+	f.block = make(chan struct{})
+	j := newJira(f)
+	polled := make(chan error, 1)
+	go func() {
+		_, _, _, err := j.Poll(context.Background(), "jira:acme.atlassian.net/PROJ-7", nil, nil)
+		polled <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		j.mu.Lock()
+		running := j.running != nil
+		j.mu.Unlock()
+		if running {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the poll never started")
+		}
+	}
+	time.AfterFunc(20*time.Millisecond, func() { close(f.block) })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := j.Resolve(ctx, "PROJ-7", ""); err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if err := <-polled; err != nil {
+		t.Fatalf("poll: %v", err)
 	}
 }
