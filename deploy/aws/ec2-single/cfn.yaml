@@ -259,11 +259,13 @@ Resources:
                 # The manual path stops here: the box is compose-ready.
                 [ -n "$AF_VERSION" ] || exit 0
 
-                # /srv/agent-fleet/current is the compose directory. A data volume made from a
-                # snapshot already has one, with its .env: start it as it is.
+                # /srv/agent-fleet/current links to the compose directory. A data volume made from
+                # a snapshot already has one, with its .env: start it as it is. cd -P: compose
+                # names the project after the directory, and through the link it would be
+                # "current", a second project beside the running one.
                 if [ -f /srv/agent-fleet/current/.env ]; then
                   log "the data volume holds a deployment; starting it"
-                  ( cd /srv/agent-fleet/current && docker compose up -d </dev/null )
+                  ( cd -P /srv/agent-fleet/current && docker compose up -d </dev/null )
                   exit 0
                 fi
 

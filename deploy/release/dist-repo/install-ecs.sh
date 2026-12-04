@@ -583,7 +583,9 @@ CAPTURE_PENDING="$STATE_DIR/$ACCOUNT-$REGION-$STACK.capture-pending"
 EC2_HELPER='set -eu
 DIR=/srv/agent-fleet/current
 [ -f "$DIR/.env" ] || { echo "no $DIR/.env: the first boot has not finished (/var/log/cloud-init-output.log)"; exit 4; }
-cd "$DIR"
+# -P: compose names the project after the directory; through the link it would be "current",
+# and update.sh would not find the running stack.
+cd -P "$DIR"
 echo "AF-CURRENT-VERSION=$(sed -n "s/^VERSION=//p" .env | tail -1)"
 [ "$MODE" = run ] || exit 0
 t="$(mktemp -d)"; trap "rm -rf \"$t\"" EXIT

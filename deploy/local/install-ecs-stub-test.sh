@@ -72,7 +72,7 @@ EOF
   if [ "${3:-}" != noupdate ]; then
     cat > "$1/stage/agent-fleet-$2/update.sh" <<'EOF'
 #!/usr/bin/env bash
-echo "update.sh AF_VERSION=$AF_VERSION args=$* base=${AF_DIST_URL_BASE:-}" >> "$STUB_LOG"
+echo "update.sh AF_VERSION=$AF_VERSION args=$* base=${AF_DIST_URL_BASE:-} in=${PWD##*/}" >> "$STUB_LOG"
 case " $* " in *" --dry-run "*) exit "${STUB_UPD_DRY_RC:-0}" ;; esac
 if [ "${STUB_UPD_DRY_RC:-0}" = 3 ]; then case " $* " in *" --bundle-reviewed "*) ;; *) exit 3 ;; esac; fi
 [ "${STUB_UPD_RC:-0}" = 0 ] || exit "$STUB_UPD_RC"
@@ -115,7 +115,9 @@ case "$args" in
     echo "$args" > "$STUB_STATE/ec2-deploy"
     [ "${STUB_EC2_DEPLOY_FAIL:-0}" != 1 ] || exit 255
     echo CREATE_COMPLETE > "$STUB_STATE/ec2"
-    v="${args#*Version=}"; mkdir -p "$STUB_STATE/srv/current"; echo "VERSION=${v%% *}" > "$STUB_STATE/srv/current/.env" ;;
+    # As on the instance: current is a link to the directory the release was installed in.
+    v="${args#*Version=}"; v="${v%% *}"; mkdir -p "$STUB_STATE/srv/agent-fleet-$v"; ln -sfn "agent-fleet-$v" "$STUB_STATE/srv/current"
+    echo "VERSION=$v" > "$STUB_STATE/srv/current/.env" ;;
   *"cloudformation describe-stack-resource --stack-name afs "*) echo i-0abc ;;
   *"route53 get-hosted-zone"*) echo example.test. ;;
   # STUB_RECORD: the first record at or after the FQDN, as name<TAB>type.
@@ -667,8 +669,9 @@ rc=0; run4 e16a AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_EC2_
 hasnt "ssm send-command --instance-ids i-0abc --document-name AWS-RunShellScript --comment agent-fleet run"
 run4 e16 AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_INSTALL_YES=1 AF_EC2_POLL_SEC=0 \
   AF_HEALTH_URL="file://$W/healthz" || { cat "$W/out.e16"; fail "the upgrade failed"; }
-has "update.sh AF_VERSION=$VER args=--dry-run base=file://$W/rel"
-has "update.sh AF_VERSION=$VER args= base=file://$W/rel"
+# In the directory itself, not through the link: compose names the project after it.
+has "update.sh AF_VERSION=$VER args=--dry-run base=file://$W/rel in=agent-fleet-$VER"
+has "update.sh AF_VERSION=$VER args= base=file://$W/rel in=agent-fleet-$VER"
 grep -qx "VERSION=$VER" "$S4/srv/current/.env" || fail "the upgrade did not move VERSION"
 hasnt "cloudformation deploy"
 grep -q "afs runs $VER" "$W/out.e16" || fail "the upgrade did not report the new version"
