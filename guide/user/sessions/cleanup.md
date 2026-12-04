@@ -57,6 +57,8 @@ Archived sessions are listed behind the **"Open archive (restore)"** icon in the
 | **"Delete old ones"** | Moves everything archived 30 or more days ago to the trash |
 
 - A session left stopped for 7 days moves to the archive on its own ([Stop and resume a session](stop-resume.md#leave-a-session-stopped))
+- An archived session cannot be started or sent input ("This session is archived. Restore it before starting it."). Restore it first
+- A restore made while the session is being archived, moved or started is refused ("…so it was not restored. Try again."). Try again a moment later
 - Nothing leaves the archive on its own, except the session's work folder (where its agent keeps throwaway files), which is removed 7 days after archiving
 - Restore within 7 days and the work folder is kept. One already removed is created afresh at the next launch
 - While a session is locked, its work folder is kept. To free the space sooner, delete it from [See your machine and its usage](../workspace/machine.md#leftover-files)
