@@ -74,6 +74,9 @@ export function MemoQueueRuns({ categoryId, onShowAll }: { categoryId: string; o
 
   useEffect(() => {
     if (!refocus.current) return;
+    // A read that still shows the run endable (one that began before the end landed) keeps it
+    // tracked: only the read that takes the End button away moves focus.
+    if ((rows ?? []).some((d) => d.id === refocus.current && canEndRun(d))) return;
     refocusAfterEnd(box.current, refocus.current, ".memo-run.is-openable", ".memo-runs-all");
     refocus.current = "";
   }, [rows]);

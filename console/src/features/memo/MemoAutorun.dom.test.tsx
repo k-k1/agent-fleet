@@ -875,6 +875,20 @@ describe("deliveries and Run now", () => {
       expect(document.activeElement).toBe(dialog().querySelector(".memo-d-row .memo-d-session"));
     });
 
+    it("keeps tracking the ended run through a read that still shows it open", async () => {
+      servedDeliveries = [{ ...base, id: "d1", state: "open", session: "run-1" }];
+      await render();
+      await openDeliveries();
+      const btn = must(endBtn(must(dialog().querySelector(".memo-d-row"), "row")), "end");
+      btn.focus();
+      await click(btn);
+      await click(must(confirmBtns().find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
+      expect(document.activeElement).toBe(btn); // the read after the end still shows it open
+      servedDeliveries = [{ ...base, id: "d1", state: "closed", outcome: "ended", session: "run-1" }];
+      await click(must([...dialog().querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === t("memo.d_refresh")), "refresh"));
+      expect(document.activeElement).toBe(dialog().querySelector(".memo-d-row .memo-d-session"));
+    });
+
     it("keeps End focusable while the end is in flight, and a second press does nothing", async () => {
       servedDeliveries = [{ ...base, id: "d1", state: "open", session: "run-1" }];
       let finish = (_v: unknown) => {};
@@ -998,6 +1012,20 @@ describe("deliveries and Run now", () => {
       const note = must(dialog().querySelector<HTMLElement>(".memo-d-slots-full"), "notice");
       expect(note.textContent).toContain(t("memo.d_slots_full"));
       expect(note.textContent).toContain("run-3");
+    });
+
+    it("judges a freed slot against the category's limit, not the count at the end", async () => {
+      servedQueues = { tenantEnabled: true, queues: [aQueue({ maxActive: 3 })] };
+      servedMemos = [aMemo({ id: "a", state: "pending", provenance: "member" })];
+      servedDeliveries = [run("d1", "open", "run-1"), run("d2", "open", "run-2")]; // a third closed by itself
+      memoQueueFire.mockResolvedValueOnce(noSlot);
+      await render();
+      await pressFire();
+      const row = must([...dialog().querySelectorAll(".memo-d-row")].find((r) => r.textContent?.includes("run-1")), "row");
+      await click(must([...row.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === t("memo.d_end")), "end"));
+      servedDeliveries = [run("d4", "open", "run-4"), run("d1", "closed", "run-1"), run("d2", "open", "run-2")];
+      await click(must([...document.querySelectorAll<HTMLElement>(".ui-confirm-actions button")].find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
+      expect(must(dialog().querySelector<HTMLElement>(".memo-d-slots-full"), "notice").textContent).toBe(t("memo.d_slots_freed"));
     });
 
     it("says the history could not be read instead of an empty list", async () => {

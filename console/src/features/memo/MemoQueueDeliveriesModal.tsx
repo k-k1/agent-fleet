@@ -79,8 +79,9 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
   const [returning, setReturning] = useState("");
   // A press while one end is in flight does nothing (a ref: see MemoQueueRuns).
   const ending = useRef(false);
-  // How many runs held a slot when one was ended here: while fewer hold one, a slot is free (a
-  // waiting run that takes it puts the count back, and the holders are listed again).
+  // How many runs held a slot when one was ended here (0: none was). After an end, a slot is free
+  // while fewer runs than the category's limit hold one, or, with no limit known, fewer than then;
+  // a waiting run that takes the slot lists the holders again.
   const [freedBelow, setFreedBelow] = useState(0);
   // The run just ended, whose End button the next read may take away with focus on it.
   const refocus = useRef("");
@@ -202,6 +203,9 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
 
   useEffect(() => {
     if (!refocus.current) return;
+    // A read that still shows the run endable (one that began before the end landed) keeps it
+    // tracked: only the read that takes the End button away moves focus.
+    if ((rows ?? []).some((d) => d.id === refocus.current && canEndRun(d))) return;
     refocusAfterEnd(body.current, refocus.current, ".memo-d-session", ".memo-d-bar button");
     refocus.current = "";
   }, [rows]);
@@ -250,7 +254,7 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
               <p role="alert">{tr("memo.d_load_failed")}</p>
             ) : holders.length === 0 ? (
               <p role="alert">{tr("memo.d_slots_cleared")}</p>
-            ) : holders.length < freedBelow ? (
+            ) : freedBelow > 0 && holders.length < (queue?.maxActive || freedBelow) ? (
               <p role="alert">{tr("memo.d_slots_freed")}</p>
             ) : (
               <>
