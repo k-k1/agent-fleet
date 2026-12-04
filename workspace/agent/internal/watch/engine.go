@@ -97,7 +97,11 @@ const maxPollsPerTick = 20
 
 // Engine is the watch engine. All methods are safe for concurrent use.
 type Engine struct {
-	mu      sync.Mutex
+	mu sync.Mutex
+	// tickMu runs one Tick at a time: the state a tick's authorization check saw (read before it
+	// takes mu for the sweep) must be the one it sweeps, and only Tick replaces it
+	// (retryLoadLocked). Other calls take mu alone and are not held up by a tick.
+	tickMu  sync.Mutex
 	sources map[string]Source
 	sink    Sink
 	store   Store
@@ -620,6 +624,8 @@ func (e *Engine) List(owner string) []Listed {
 // Tick runs one sweep: end expired and orphaned subscriptions, read the subjects that are due,
 // and deliver what is pending. ctx bounds the reads.
 func (e *Engine) Tick(ctx context.Context) {
+	e.tickMu.Lock()
+	defer e.tickMu.Unlock()
 	revoked := e.refusedSubscriptions()
 	e.mu.Lock()
 	e.load()
