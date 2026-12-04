@@ -638,6 +638,10 @@ case "$args" in
   *"ecr describe-repositories"*) echo "${STUB_ECR_REPOS:-}" ;;
   # STUB_STACK_OWNS: the IAM names a built stack lists among its resources.
   *"cloudformation list-stack-resources"*) echo "${STUB_STACK_OWNS:-}" ;;
+  # STUB_PLATFORM_IMPORTERS: the ingress stacks that import the platform's exports.
+  *"cloudformation list-imports"*)
+    [ -n "${STUB_PLATFORM_IMPORTERS:-}" ] && { echo "$STUB_PLATFORM_IMPORTERS"; exit 0; }
+    echo "An error occurred (ValidationError) when calling the ListImports operation: Export 'x' is not imported by any stack." >&2; exit 254 ;;
   *"iam get-role"*) echo "ok" ;;
   *"route53 get-hosted-zone"*) echo "ok" ;;
   *"route53 list-resource-record-sets"*) printf '_abc.af.example.test.\t300\tval.acm-validations.aws.\n' ;;
@@ -3175,20 +3179,28 @@ fi
 grep -q "ECR repository af-workspace already exists" "$WORK/out8b1c" || fail "the ECR collision was not named"
 hasnt "cloudformation deploy"
 # 8b1f: a role of the name exists and the platform stack of that name is built here: it is this
-# deployment's only when that stack lists it. A stack of the same name that does not (another
-# template, or the role is another region's) is no proof of ownership.
+# deployment's only when that stack lists it, as a role. A stack of the same name that does not
+# (another template, the role is another region's, or what it holds under the name is an
+# instance profile) is no proof of ownership.
 : > "$LOG"
-if STUB_IAM_ROLE=af-af-ecs-platform-ws-task STUB_STACK_OWNS="af-af-ecs-platform-exec" "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
+if STUB_IAM_ROLE=af-af-ecs-platform-ws-task STUB_STACK_OWNS="AWS::IAM::Role=af-af-ecs-platform-exec AWS::IAM::InstanceProfile=af-af-ecs-platform-ws-task" "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
     --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1f" 2>&1 </dev/null; then
   fail "standup passed a role its built stack does not own"
 fi
 grep -q "IAM role af-af-ecs-platform-ws-task already exists, but stack af-ecs-platform in ap-northeast-1 does not own it" "$WORK/out8b1f" \
   || { cat "$WORK/out8b1f"; fail "the foreign role was not named"; }
 : > "$LOG"
-STUB_IAM_ROLE=af-af-ecs-platform-ws-task STUB_STACK_OWNS="af-af-ecs-platform-exec	af-af-ecs-platform-ws-task" "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
+STUB_IAM_ROLE=af-af-ecs-platform-ws-task STUB_STACK_OWNS="AWS::IAM::Role=af-af-ecs-platform-exec	AWS::IAM::Role=af-af-ecs-platform-ws-task" "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
     --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1g" 2>&1 </dev/null || true
 ! grep -q "IAM role" "$WORK/out8b1g" || { cat "$WORK/out8b1g"; fail "a role its own stack lists was refused"; }
 grep -q "list-stack-resources --stack-name af-ecs-platform" "$LOG" || fail "ownership was not read from the stack"
+# 8b1h: a built platform that already serves another ingress stack is not built beside.
+: > "$LOG"
+if STUB_PLATFORM_IMPORTERS="other-ingress" "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1h" 2>&1 </dev/null; then
+  fail "standup planned a second ingress on a platform that serves one"
+fi
+grep -q "already serves the ingress stack other-ingress" "$WORK/out8b1h" || { cat "$WORK/out8b1h"; fail "the shared platform was not named"; }
 # 8b1d: an ingress stack in REVIEW_IN_PROGRESS (its first change set never ran: the run was cut
 # off) is not a live deployment, so the first build can start again.
 : > "$LOG"

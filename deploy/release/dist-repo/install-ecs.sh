@@ -315,6 +315,12 @@ fi
 [ "$(aws configure get cli_history --profile "$PROFILE" 2>/dev/null || true)" != enabled ] \
   || die "profile $PROFILE has cli_history enabled, which would record the secrets this script puts in SSM. Turn it off (aws configure set cli_history disabled --profile $PROFILE) and run again"
 AWS=(aws --profile "$PROFILE" --region "$REGION")
+# The start of an aws command to print for the user's own shell. The CloudShell profile is in
+# this script's own config files, which the user's shell does not have: without them the same
+# profile name there would fail, or name another account.
+AWS_SHOWN="aws --profile $PROFILE --region $REGION"
+[ "$PROFILE" != "$CLOUDSHELL_PROFILE" ] \
+  || AWS_SHOWN="AWS_CONFIG_FILE=$AWS_CONFIG_FILE AWS_SHARED_CREDENTIALS_FILE=$AWS_SHARED_CREDENTIALS_FILE $AWS_SHOWN"
 WHO="$("${AWS[@]}" sts get-caller-identity --query '[Account,Arn]' --output text)" \
   || die "the AWS credentials of profile $PROFILE do not work"
 ACCOUNT="${WHO%%[[:space:]]*}"
@@ -387,20 +393,46 @@ ssm_secure() {
 # in place, and a read that fails part way would leave a record with a file emptied. Until it
 # succeeds, a marker makes the next run try again.
 capture() {
-  local key="$PROFILE.$REGION" root real tmp
+  local key="$PROFILE.$REGION" root real tmp why=""
   [ "$STACK" = af-ecs-ingress ] || key="$key.$STACK"
   root="${AF_DEPLOY_STATE_DIR:-$HOME/.config/agent-fleet/deploy}"; real="$root/$key"
+  # A swap cut off between its two moves leaves only the old record, under .old.
+  [ -e "$real" ] || [ ! -e "$real.old" ] || mv "$real.old" "$real"
   if [ "$1" != force ] && [ -e "$real/env" ] && [ ! -e "$CAPTURE_PENDING" ]; then return 0; fi
   : > "$CAPTURE_PENDING"
   tmp="$(mktemp -d)"; CLEANUP+=("$tmp")
-  if AF_DEPLOY_STATE_DIR="$tmp" "$ECS/capture-env.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" </dev/null >&2 \
-     && [ -s "$tmp/$key/env" ]; then
+  # The old record goes in first: capture-env.sh carries its AF_DEV_DEPLOY mark over (--force).
+  mkdir -p "$tmp/$key"; [ ! -r "$real/env" ] || cp "$real/env" "$tmp/$key/env"
+  if ! AF_DEPLOY_STATE_DIR="$tmp" "$ECS/capture-env.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" --force </dev/null >&2; then
+    why="capture-env.sh failed"
+  else
+    why="$(capture_incomplete "$tmp/$key")" || why="the stack could not be read to check the record"
+  fi
+  if [ -z "$why" ]; then
     mkdir -p "$root"; rm -rf "$real.old"
     [ ! -e "$real" ] || mv "$real" "$real.old"
     mv "$tmp/$key" "$real"; rm -rf "$real.old" "$CAPTURE_PENDING"
   else
-    say "WARNING: capture-env.sh did not record the deployment; run this script again to retry (the record in $real is unchanged)"
+    say "WARNING: the deployment was not recorded ($why); run this script again to retry (the record in $real is unchanged)"
   fi
+}
+# capture_incomplete <dir>: why a capture cannot rebuild this deployment, or nothing. capture-env.sh
+# reads some stacks leniently (a throttled read can look like "no such stack" and skip a file),
+# so its exit status alone is not proof.
+capture_incomplete() {
+  local d="$1" f v k opt
+  for f in 00-network 10-data 20-platform 30-ingress; do
+    [ -s "$d/params/$f" ] || { echo "no params/$f"; return 0; }
+  done
+  v="$(sed -n 's/^AF_IMAGE_TAG=//p' "$d/env" | tail -1)"
+  [ "$v" = "$(stack_param "$STACK" ImageTag)" ] || { echo "AF_IMAGE_TAG=$v"; return 0; }
+  # An optional stack the ingress stack points at has to be in the record as well.
+  for opt in Ec2SlotLaunchTemplate=40-ec2-pool VoicevoxUrl=50-tts EnginesSsmParam=60-engines; do
+    k="${opt%%=*}"; f="${opt#*=}"
+    v="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Parameters[?ParameterKey=='$k'].ParameterValue" --output text 2>&1)" \
+      || { echo "cannot read $k: $v"; return 0; }
+    case "$v" in ""|None) ;; *) [ -s "$d/params/$f" ] || { echo "no params/$f"; return 0; } ;; esac
+  done
 }
 summary() {
   local fqdn="$1"
@@ -477,7 +509,10 @@ case "$status" in
     capture force
     summary "$fqdn"; exit 0 ;;
   ROLLBACK_COMPLETE)
-    die "$STACK failed to create and was rolled back. Read its events, delete it (aws cloudformation delete-stack --stack-name $STACK --region $REGION --profile $PROFILE) and run this script again" ;;
+    # The stack ID, not the name: the printed command deletes this stack and no other.
+    sid="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackId' --output text 2>&1)" \
+      || die "cannot read stack $STACK: $sid"
+    die "$STACK failed to create and was rolled back. Read its events, delete it ($AWS_SHOWN cloudformation delete-stack --stack-name $sid) and run this script again" ;;
   *)
     die "$STACK is $status; settle it in the CloudFormation console and run this script again" ;;
 esac
@@ -572,7 +607,25 @@ pval() { sed -n "s/^$2=//p" "$PDIR/params/$1" | tail -1; }
 # The ECR repositories have fixed names, so a region holds one deployment. Checked before any
 # secret is written (standup.sh checks it too, but after the secrets are in SSM), against the
 # platform stack the parameter directory names.
-platform="$(sed -n 's/^AF_STACK_PLATFORM=//p' "$PDIR/env" 2>/dev/null | tail -1)"; : "${platform:=af-ecs-platform}"
+# The env file is sourced by standup.sh: strip quotes the same way.
+platform=""
+[ ! -r "$PDIR/env" ] || platform="$(sed -n 's/^AF_STACK_PLATFORM=//p' "$PDIR/env" | tail -1)"
+platform="${platform%\"}"; platform="${platform#\"}"; platform="${platform%\'}"; platform="${platform#\'}"
+: "${platform:=af-ecs-platform}"
+# Answers given for a build that continues saved ones have to be the saved ones: the build uses
+# the directory, and a secret stored for another client would never sign in.
+if [ "$FRESH" = 0 ]; then
+  for pair in IDP= GOOGLE_CLIENT_ID=GoogleClientId OIDC_ID=OidcProviderId OIDC_ISSUER=OidcIssuer OIDC_CLIENT_ID=OidcClientId; do
+    k="${pair%%=*}"; v="$(ans "$k")"
+    [ -n "$v" ] || continue
+    if [ "$k" = IDP ]; then
+      saved=oidc; [ -z "$(pval 30-ingress GoogleClientId)" ] || saved=google
+    else
+      saved="$(pval 30-ingress "${pair#*=}")"
+    fi
+    [ "$v" = "$saved" ] || die "AF_INSTALL_$k is $v, but $PDIR has ${saved:-none}. Delete $PDIR to answer again, or give the saved value"
+  done
+fi
 pst="$(stack_status "$platform")"
 if [ -z "$pst" ] || [ "$pst" = REVIEW_IN_PROGRESS ]; then
   repos="$("${AWS[@]}" ecr describe-repositories --query 'repositories[].repositoryName' --output text 2>&1)" \
@@ -584,6 +637,15 @@ if [ -z "$pst" ] || [ "$pst" = REVIEW_IN_PROGRESS ]; then
     for f in $fixed; do
       [ "$r" != "$f" ] || die "another deployment uses $REGION (ECR repository $r exists, stack $platform is not built). The repositories have fixed names: build this one in another region"
     done
+  done
+else
+  # A built platform serves one ingress stack. A second one beside it would run a second
+  # Control Plane on the same database; the platform's exports say which ingress imports it.
+  imp="$("${AWS[@]}" cloudformation list-imports --export-name "$platform-ExecRoleArn" --query Imports --output text 2>&1)" \
+    || case "$imp" in *"(ValidationError) when calling the ListImports operation"*"is not imported by any stack"*) imp="" ;;
+                      *) die "cannot read the imports of $platform-ExecRoleArn: $imp" ;; esac
+  for i in $imp; do
+    [ "$i" = "$STACK" ] || die "stack $platform already serves the ingress stack $i in $REGION. One platform serves one deployment: build this one in another region"
   done
 fi
 FQDN="$(pval 30-ingress Fqdn)"
@@ -613,7 +675,7 @@ for s in cookie-secret master-key; do
 KEY
     else
       say "==> generated $SSM_PREFIX/master-key. Keep a copy in your password vault; read it once with"
-      say "    aws ssm get-parameter --name $SSM_PREFIX/master-key --with-decryption --query Parameter.Value --output text --profile $PROFILE --region $REGION"
+      say "    $AWS_SHOWN ssm get-parameter --name $SSM_PREFIX/master-key --with-decryption --query Parameter.Value --output text"
     fi
   else
     say "==> generated $SSM_PREFIX/$s"

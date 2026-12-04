@@ -266,7 +266,7 @@ for pair in "$AF_STACK_PLATFORM:role/cp-task role/exec role/ws-exec role/ws-task
   owned=""
   if [ -n "$st_status" ] && [ "$st_status" != REVIEW_IN_PROGRESS ]; then
     if ! owned="$("${AWS[@]}" cloudformation list-stack-resources --stack-name "$st" \
-          --query "StackResourceSummaries[?ResourceType=='AWS::IAM::Role' || ResourceType=='AWS::IAM::InstanceProfile'].PhysicalResourceId" \
+          --query "StackResourceSummaries[?ResourceType=='AWS::IAM::Role' || ResourceType=='AWS::IAM::InstanceProfile'].join('=',[ResourceType,PhysicalResourceId])" \
           --output text 2>&1)"; then
       say_missing "cannot list the resources of stack $st: $owned"; continue
     fi
@@ -276,7 +276,9 @@ for pair in "$AF_STACK_PLATFORM:role/cp-task role/exec role/ws-exec role/ws-task
     rc=0; iam_taken "${item%%/*}" "$name" || rc=$?
     [ "$rc" != 2 ] || break
     [ "$rc" = 0 ] || continue
-    ! inlist "$name" "$owned" || continue
+    # Type and name together: 60-engines gives a role and an instance profile the same name.
+    case "${item%%/*}" in role) type=AWS::IAM::Role ;; *) type=AWS::IAM::InstanceProfile ;; esac
+    ! inlist "$type=$name" "$owned" || continue
     say_missing "IAM ${item%%/*} $name already exists, but stack $st in $AF_REGION does not own it: another deployment of this account uses the name. IAM names are account-wide; give this one other stack names (env: AF_STACK_NETWORK, AF_STACK_DATA, AF_STACK_PLATFORM, AF_STACK_POOL, and --stack)"
     break
   done
@@ -298,6 +300,20 @@ if [ "$AF_LIVE" != 1 ]; then
         break
       done
     fi
+  else
+    # A built platform serves one ingress stack; a second one would run a second Control Plane
+    # on the same database. Its exports say which ingress imports it.
+    if ! imp="$("${AWS[@]}" cloudformation list-imports --export-name "$AF_STACK_PLATFORM-ExecRoleArn" --query Imports --output text 2>&1)"; then
+      case "$imp" in
+        *"(ValidationError) when calling the ListImports operation"*"is not imported by any stack"*) imp="" ;;
+        *) say_missing "cannot read the imports of $AF_STACK_PLATFORM-ExecRoleArn: $imp"; imp="" ;;
+      esac
+    fi
+    for i in $imp; do
+      [ "$i" = "$AF_STACK_INGRESS" ] && continue
+      say_missing "stack $AF_STACK_PLATFORM already serves the ingress stack $i in $AF_REGION: one platform serves one deployment"
+      break
+    done
   fi
 fi
 

@@ -36,6 +36,10 @@ if [ "$(basename "$0")" = update.sh ]; then
   echo "$VERSION" > "$STUB_STATE/stack"
   [ "${STUB_UPDATE_FAIL:-0}" != 1 ] || exit 1
 fi
+# A build (--yes) leaves the ingress stack behind, at the image tag it was given.
+if [ "$(basename "$0")" = standup.sh ] && [[ " $* " == *" --yes "* ]]; then
+  a="$*"; t="${a#*--image-tag }"; echo "${t%% *}" > "$STUB_STATE/stack"
+fi
 # capture-env.sh writes its record in place, file by file; STUB_CAPTURE_FAIL=1 fails after
 # emptying one, the way a throttled read part way does.
 if [ "$(basename "$0")" = capture-env.sh ]; then
@@ -45,8 +49,13 @@ if [ "$(basename "$0")" = capture-env.sh ]; then
   d="$AF_DEPLOY_STATE_DIR/$key"; mkdir -p "$d/params"
   : > "$d/params/10-data"
   [ "${STUB_CAPTURE_FAIL:-0}" != 1 ] || exit 1
-  echo "Persistence=retain" > "$d/params/10-data"
-  echo "AF_IMAGE_TAG=$(cat "$STUB_STATE/stack" 2>/dev/null)" > "$d/env"
+  # STUB_CAPTURE_SKIP=<file>: a throttled read taken for "no such stack" skips that file, exit 0.
+  for f in 00-network 10-data 20-platform 30-ingress; do
+    [ "$f" = "${STUB_CAPTURE_SKIP:-}" ] && { rm -f "$d/params/$f"; continue; }
+    echo "Key=$f" > "$d/params/$f"
+  done
+  dev=0; ! grep -q '^AF_DEV_DEPLOY=1' "$d/env" 2>/dev/null || dev=1
+  printf 'AF_IMAGE_TAG=%s\nAF_DEV_DEPLOY=%s\n' "$(cat "$STUB_STATE/stack" 2>/dev/null)" "$dev" > "$d/env"
 fi
 EOF
     chmod +x "$b/$s"
@@ -78,6 +87,8 @@ case "$args" in
   *"cloudformation describe-stacks"*)
     [ -z "${STUB_CFN_ERROR:-}" ] || { echo "$STUB_CFN_ERROR" >&2; exit 254; }
     [[ "$args" != *"--stack-name afb-platform "* ]] || [ -z "${STUB_PLATFORM_ERROR:-}" ] || { echo "$STUB_PLATFORM_ERROR" >&2; exit 254; }
+    # STUB_PLATFORM_BUILT=1: afb-platform is built (and STUB_PLATFORM_IMPORTERS import it).
+    [[ "$args" != *"--stack-name afb-platform "* ]] || [ "${STUB_PLATFORM_BUILT:-0}" != 1 ] || { echo CREATE_COMPLETE; exit 0; }
     case "$args" in *"--stack-name afb-ingress "*|*"--stack-name af-ecs-ingress "*|*"--stack-name afi-ingress "*) ;;
       *) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id x does not exist" >&2; exit 254 ;; esac
     if [ ! -s "$STUB_STATE/stack" ]; then
@@ -89,6 +100,9 @@ case "$args" in
       *"'ImageTag'"*) [ -z "${STUB_PARAM_ERROR:-}" ] || { echo "$STUB_PARAM_ERROR" >&2; exit 254; }; cat "$STUB_STATE/stack" ;;
       *"'Fqdn'"*) echo af.example.test ;;
     esac ;;
+  *"cloudformation list-imports"*)
+    [ -n "${STUB_PLATFORM_IMPORTERS:-}" ] && { echo "$STUB_PLATFORM_IMPORTERS"; exit 0; }
+    echo "An error occurred (ValidationError) when calling the ListImports operation: Export 'x' is not imported by any stack." >&2; exit 254 ;;
   # STUB_ECR_REPOS: the repositories in this region (another deployment's, for the test).
   *"ecr describe-repositories"*) echo "${STUB_ECR_REPOS:-}" ;;
   # An ECR tag holds what was copied there ($STUB_STATE/ecr_<repo>).
@@ -176,7 +190,9 @@ grep -qF '"Value":"s3cr\"et\\x"' "$STATE/ssm_af-cp_google-client-secret" || fail
 mk="$(sed -n 's/.*"Value":"\([0-9a-f]*\)".*/\1/p' "$STATE/ssm_af-cp_master-key")"
 [ "${#mk}" = 64 ] || fail "master-key is not 32 random bytes in hex"
 ! grep -q "$mk" "$W/out.plan" || fail "an unattended run printed the master key into its output"
-grep -q "ssm get-parameter --name /af-cp/master-key --with-decryption" "$W/out.plan" || fail "an unattended run did not say how to read the master key"
+# The command is pasted into the user's own shell, which does not have this run's config files.
+grep -qF "AWS_CONFIG_FILE=$W/home/agent-fleet-ecs/aws/config AWS_SHARED_CREDENTIALS_FILE=$W/home/agent-fleet-ecs/aws/credentials aws --profile agent-fleet-cloudshell --region ap-northeast-3 ssm get-parameter --name /af-cp/master-key --with-decryption" "$W/out.plan" \
+  || fail "an unattended run did not say how to read the master key, with this run's config"
 # The parameter directory: every <fill-in> answered (a new one in example/ fails here), names
 # from the prefix, the allow-list split into addresses and domains.
 ! grep -rn '^[^#]*<fill-in' "$PDIR" || fail "the parameter directory still has a <fill-in>"
@@ -202,6 +218,9 @@ cmp -s "$PDIR/params/30-ingress" "$W/30-ingress.saved" || fail "the re-run rewro
 [ -s "$REC/env" ] || fail "the build was not recorded"
 grep -q "cfg=$W/home/agent-fleet-ecs/aws/config creds=$W/home/agent-fleet-ecs/aws/credentials" "$LOG" \
   || fail "the CloudShell run did not use a config of its own"
+
+# The first-build cases below start from no ingress stack again.
+rm -f "$STATE/stack"
 
 echo "== 3b: a traced run (bash -x) prints no secret =="
 rm -rf "$PDIR" "$STATE/ssm_af-cp_master-key"
@@ -244,6 +263,13 @@ kill -HUP -- "-$pid"; rc=0; wait "$pid" || rc=$?
 [ "$rc" = 129 ] || fail "the interrupted run did not stop on the hangup ($rc)"
 [ -z "$(find "$W/tmp" -name p.json)" ] || fail "an interrupted run left a secret on disk"
 
+echo "== 3c2: continued answers and another client ID stop before SSM =="
+rc=0; run otherclient "${ANSWERS[@]}" AF_INSTALL_GOOGLE_CLIENT_ID=other.apps AF_INSTALL_REPLACE_SECRET=1 || rc=$?
+{ [ "$rc" = 1 ] && grep -q "AF_INSTALL_GOOGLE_CLIENT_ID is other.apps, but .* has gid.apps" "$W/out.otherclient"; } || fail "a client ID other than the saved one was accepted ($rc)"
+hasnt "ssm put-parameter"
+rc=0; run otheridp "${ANSWERS[@]}" AF_INSTALL_IDP=oidc || rc=$?
+[ "$rc" = 1 ] || fail "an IdP other than the saved one was accepted ($rc)"
+
 echo "== 3d: an SSM read that fails is not 'absent' =="
 rm -rf "$PDIR"
 rc=0; run ssmdenied "${ANSWERS[@]}" STUB_SSM_ERROR="An error occurred (AccessDeniedException) when calling the GetParameter operation" || rc=$?
@@ -280,6 +306,15 @@ hasnt "ssm put-parameter"
 rc=0; run platerr "${ANSWERS[@]}" STUB_PLATFORM_ERROR="An error occurred (Throttling) when calling the DescribeStacks operation" || rc=$?
 { [ "$rc" = 1 ] && grep -q "cannot read stack afb-platform" "$W/out.platerr"; } || fail "an unreadable platform stack was taken for an empty region"
 hasnt "ssm put-parameter"
+
+echo "== 4c: a built platform that serves another ingress is not built beside =="
+rm -rf "$STATE"/ssm_*
+rc=0; run platimp AF_INSTALL_PARAMS_DIR="$PDIR" AF_INSTALL_STACK_PREFIX=afb2 STUB_PLATFORM_BUILT=1 STUB_PLATFORM_IMPORTERS=afb-ingress || rc=$?
+{ [ "$rc" = 1 ] && grep -q "stack afb-platform already serves the ingress stack afb-ingress" "$W/out.platimp"; } || fail "a second ingress on a used platform was not stopped ($rc)"
+hasnt "ssm put-parameter"
+# Its own ingress (a first build continued) is not "another".
+rc=0; run platown AF_INSTALL_PARAMS_DIR="$PDIR" AF_INSTALL_STACK_PREFIX=afb STUB_PLATFORM_BUILT=1 STUB_PLATFORM_IMPORTERS=afb-ingress || rc=$?
+! grep -q "already serves" "$W/out.platown" || fail "the platform's own ingress was taken for another"
 
 echo "== 5: the stack runs this version: report, build nothing =="
 echo "$VER" > "$STATE/stack"
@@ -337,6 +372,22 @@ hasnt "update.sh"
 grep -qx "AF_IMAGE_TAG=$VER" "$REC/env" || fail "the next run did not retry the capture"
 rm -rf "$W/rec.saved"
 
+echo "== 6b2b: a capture that exits 0 without a file is not used; the dev mark survives a capture =="
+sed -i 's/^AF_DEV_DEPLOY=.*/AF_DEV_DEPLOY=1/' "$REC/env"
+echo 9.9.8 > "$STATE/stack"; rm -f "$STATE"/ecr_*; cp -r "$REC" "$W/rec.saved"
+rc=0; run capskip AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 STUB_CAPTURE_SKIP=10-data || rc=$?
+diff -r "$REC" "$W/rec.saved" > /dev/null || fail "a capture missing params/10-data replaced the record"
+grep -q "not recorded (no params/10-data)" "$W/out.capskip" || fail "the incomplete capture was not reported"
+run capskip2 AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.capskip2"; fail "the retry run failed"; }
+grep -qx "AF_IMAGE_TAG=$VER" "$REC/env" || fail "the retry did not record the new tag"
+grep -qx "AF_DEV_DEPLOY=1" "$REC/env" || fail "the capture dropped the dev-deployment mark"
+# A swap cut off between its two moves: only the old record is there, under .old.
+mv "$REC" "$REC.old"
+run swap AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.swap"; fail "the run after a cut-off swap failed"; }
+{ [ -s "$REC/env" ] && [ ! -e "$REC.old" ]; } || fail "the record was not put back from .old"
+hasnt "capture-env.sh"
+rm -rf "$W/rec.saved"
+
 echo "== 6b3: an old upgrade marker neither overrides the version order nor another stack =="
 mk="$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afb-ingress.upgrading"
 echo "9.9.9 arn:aws:cloudformation:ap-northeast-3:123456789012:stack/x/id1" > "$mk"
@@ -375,7 +426,8 @@ rm -f "$STATE/stack" "$STATE"/ecr_*
 echo "== 8: ROLLBACK_COMPLETE, an unreadable stack or parameter stop the run =="
 echo "$VER" > "$STATE/stack"
 rc=0; run rb AF_INSTALL_STACK_PREFIX=afb STUB_STATUS=ROLLBACK_COMPLETE || rc=$?
-{ [ "$rc" = 1 ] && grep -q "delete-stack --stack-name afb-ingress --region ap-northeast-3 --profile agent-fleet-cloudshell" "$W/out.rb"; } || fail "ROLLBACK_COMPLETE was not stopped with the way out"
+{ [ "$rc" = 1 ] && grep -qF "AWS_CONFIG_FILE=$W/home/agent-fleet-ecs/aws/config AWS_SHARED_CREDENTIALS_FILE=$W/home/agent-fleet-ecs/aws/credentials aws --profile agent-fleet-cloudshell --region ap-northeast-3 cloudformation delete-stack --stack-name arn:aws:cloudformation:ap-northeast-3:123456789012:stack/x/id1)" "$W/out.rb"; } \
+  || fail "ROLLBACK_COMPLETE was not stopped with the way out (by stack ID, with this run's config)"
 echo 9.9.8 > "$STATE/stack"
 rc=0; run paramerr AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 STUB_PARAM_ERROR="An error occurred (Throttling) when calling the DescribeStacks operation" || rc=$?
 { [ "$rc" = 1 ] && grep -q "cannot read ImageTag of stack afb-ingress" "$W/out.paramerr"; } || fail "an unreadable ImageTag was taken for empty"
@@ -487,6 +539,7 @@ grep -qF '"Value":"pty-typed-secret"' "$S3/ssm_af-cp_google-client-secret" || { 
 ! grep -q pty-typed-secret "$W/out.pty" || fail "the client secret was echoed on the terminal"
 mk="$(sed -n 's/.*"Value":"\([0-9a-f]*\)".*/\1/p' "$S3/ssm_af-cp_master-key")"
 grep -q "$mk" "$W/out.pty" || fail "the master key was not shown on the terminal"
-grep -q "afy.example.test" "$W/out.pty" || fail "the typed FQDN was not echoed (no terminal?)"
+# The typed prefix on its prompt's line: the terminal echoes what is typed (proof it is one).
+grep -q "stack name prefix .*\]: afy" "$W/out.pty" || fail "the typed prefix was not echoed (no terminal?)"
 
 echo "OK: install-ecs stub test passed"
