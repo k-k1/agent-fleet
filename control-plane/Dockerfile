@@ -39,6 +39,11 @@ WORKDIR /src/console
 COPY console/package.json console/package-lock.json ./
 RUN npm ci
 COPY console/ ./
+# The commit the Console stamp shows as `<time> (<sha>)` (console/vite.config.js reads
+# AF_BUILD_SHA). Without it the stamp has no SHA: the build context has no .git
+# (.dockerignore) for vite's `git rev-parse` fallback. Declared after `npm ci` so a new
+# commit does not invalidate the dependency layer.
+ARG AF_BUILD_SHA=
 # mermaid/marp are heavy; raise the Node heap so the prod build doesn't OOM.
 RUN NODE_OPTIONS=--max-old-space-size=4096 npm run build   # -> /src/console/dist
 
