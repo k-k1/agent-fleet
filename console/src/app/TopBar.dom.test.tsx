@@ -168,6 +168,17 @@ describe("TopBar version zone", () => {
     expect(versionRows().filter((r) => r.includes("9.9.9"))).toHaveLength(1);
   });
 
+  // The host-update status is fetched on its own and may be slow or fail (the route is native
+  // only): until it is known, the server row is the only version on screen.
+  it("shows the version on native while the host-update status is unknown", async () => {
+    hostUpdateStatus = null;
+    api.mockResolvedValue({ version: "9.9.9", runtime: "native" });
+    await mount();
+    await openMenu();
+
+    expect(versionRows().filter((r) => r.includes("9.9.9"))).toHaveLength(1);
+  });
+
   it("shows the running version beside the native update CTA", async () => {
     hostUpdateStatus = { current: "9.9.9", installed: "9.9.10", restartRequired: true };
     api.mockResolvedValue({ version: "9.9.9", runtime: "native" });

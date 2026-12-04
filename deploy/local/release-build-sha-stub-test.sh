@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# The commit stamped into the release Console build (#5812). No Docker, no network.
+#
+#   deploy/local/release-build-sha-stub-test.sh
+#
+# Pinned: every release path that builds the Console hands the Dockerfile an AF_BUILD_SHA
+# build arg (the short commit of the checkout, or the caller's own value), and each of those
+# Dockerfiles declares the ARG. Without either half vite stamps the build time alone and a
+# release image reports no commit; the build still succeeds, so nothing else notices.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+STUB="$WORK/stub"; LOG="$WORK/docker.log"; mkdir -p "$STUB"
+fail() { echo "NG: $1"; echo "--- docker calls ---"; cat "$LOG" 2>/dev/null; exit 1; }
+
+# Each Dockerfile that runs the Console build must take the arg before that build.
+for df in control-plane/Dockerfile deploy/release/native/Dockerfile.console; do
+  awk '/^ARG AF_BUILD_SHA=/ {seen=1} /npm run build/ {if (!seen) bad=1; ran=1} END {exit !(ran && !bad)}' "$ROOT/$df" \
+    || fail "$df does not declare ARG AF_BUILD_SHA before 'npm run build'"
+done
+
+# A stub docker records its arguments and succeeds; nothing is built.
+cat > "$STUB/docker" <<'FAKE'
+#!/usr/bin/env bash
+echo "docker $*" >> "$STUB_LOG"
+FAKE
+chmod +x "$STUB/docker"
+
+# git's own answer: the one a real build run from this checkout would stamp.
+HEAD_SHA="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || true)"
+
+run_release() { # extra env as KEY=VAL args, then release.sh args
+  : > "$LOG"
+  env PATH="$STUB:$PATH" STUB_LOG="$LOG" VERSION=0.0.0-test DIST_DIR="$WORK/dist" "$@" > "$WORK/out.txt" 2>&1 \
+    || { cat "$WORK/out.txt"; fail "release.sh failed"; }
+}
+cp_build_line() { grep -E '^docker (build|buildx build) .*control-plane/Dockerfile' "$LOG" || true; }
+
+# 1. Plain build, default: the short commit of this checkout.
+if [ -n "$HEAD_SHA" ]; then
+  run_release "$ROOT/deploy/compose/release.sh" --only cp
+  cp_build_line | grep -qF -- "--build-arg AF_BUILD_SHA=$HEAD_SHA" \
+    || fail "plain CP build did not pass AF_BUILD_SHA=$HEAD_SHA"
+else
+  echo "skip: not a git checkout, so no default commit to compare"
+fi
+
+# 2. The caller's own value wins (a pipeline that already knows the commit).
+run_release AF_BUILD_SHA=abc1234 "$ROOT/deploy/compose/release.sh" --only cp
+cp_build_line | grep -qF -- "--build-arg AF_BUILD_SHA=abc1234" \
+  || fail "plain CP build ignored a caller-supplied AF_BUILD_SHA"
+
+# 3. The multi-platform buildx path is a separate command line in release.sh.
+run_release AF_BUILD_SHA=abc1234 CP_PLATFORMS=linux/amd64,linux/arm64 REGISTRY=example.invalid/af \
+  "$ROOT/deploy/compose/release.sh" --only cp --push
+cp_build_line | grep -qF -- "--build-arg AF_BUILD_SHA=abc1234" \
+  || fail "buildx CP build did not pass AF_BUILD_SHA"
+
+# 4. The native Console build is made by build.sh; it must pass the arg too.
+grep -qE 'Dockerfile\.console" \\$' "$ROOT/deploy/release/build.sh" \
+  && sed -n '/Dockerfile\.console" \\$/,/--output/p' "$ROOT/deploy/release/build.sh" | grep -qF 'AF_BUILD_SHA=' \
+  || fail "deploy/release/build.sh does not pass AF_BUILD_SHA to the native Console build"
+
+echo "OK: release builds stamp the commit into the Console build"
