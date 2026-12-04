@@ -139,7 +139,7 @@ describe("WorktreeOutputSection", () => {
   it("says each refusal as its own reason, behind a toggle", async () => {
     await openSurvey();
     expect(text()).not.toContain("未コミット・未追跡");
-    await click(btn("対象外の作業コピー 1 件"));
+    await click(btn("対象外のワークツリー 1 件"));
     const row = host.querySelector('[data-name="web@b"]')!;
     expect(row.textContent).toContain("未コミット・未追跡の変更があります");
     expect(row.textContent).not.toContain("再生成可");
@@ -153,7 +153,7 @@ describe("WorktreeOutputSection", () => {
       measured_at: "t",
     };
     await openSurvey();
-    await click(btn("対象外の作業コピー 2 件"));
+    await click(btn("対象外のワークツリー 2 件"));
     expect(host.querySelector('[data-name="web@c"]')!.textContent).toContain("セッションが動いています。 (sess-1, sess-2)");
     expect(host.querySelector('[data-name="web@d"]')!.textContent).toContain("この Console が知らない理由");
   });

@@ -248,9 +248,9 @@ describe("GitHub app source", () => {
     apiJSON.mockResolvedValue({ provider: "github", source: "builtin_app" });
     await mount();
     expect(radios().length).toBe(4);
-    expect(groupFor("GitHub").textContent).toContain("（既定）");
+    expect(groupFor("GitHub").textContent).toContain("（デフォルト）");
     // The default is not a row, so there is nothing to reset.
-    expect(buttonIn(groupFor("GitHub"), "既定に戻す")).toBeUndefined();
+    expect(buttonIn(groupFor("GitHub"), "デフォルトに戻す")).toBeUndefined();
     // No client_id field unless the tenant's own app is chosen.
     expect(groupFor("GitHub").querySelector('input[type="text"]')).toBeNull();
     await act(async () => radioLabel("組み込みの GitHub App").querySelector("input")!.click());
@@ -313,7 +313,7 @@ describe("GitHub app source", () => {
     await act(async () => radioLabel("使わない").querySelector("input")!.click());
     // After the reset only is_default differs from what the card held.
     api.mockResolvedValueOnce(github({ source: "builtin_oauth", is_default: true, builtin }));
-    await act(async () => buttonIn(groupFor("GitHub"), "既定に戻す").click());
+    await act(async () => buttonIn(groupFor("GitHub"), "デフォルトに戻す").click());
     await act(async () => {
       await Promise.resolve();
     });

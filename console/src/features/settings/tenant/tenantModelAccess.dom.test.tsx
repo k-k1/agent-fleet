@@ -145,7 +145,7 @@ describe("tenant model access", () => {
     // tenant's own is edited on the Restrictions tab.
     expect(who.querySelectorAll("input, textarea, button").length).toBe(0);
     expect(lines[0].textContent).toBe(
-      "運用者（配備の設定・ここでは変更不可） 認証情報の種類 5 のうち 4（サブスクリプション・ログイン 以外）",
+      "運用者（デプロイメントの設定・ここでは変更不可） 認証情報の種類 5 のうち 4（サブスクリプション・ログイン 以外）",
     );
     expect(lines[1].textContent).toContain("制限なし");
     expect(lines[2].textContent).toContain("個別に禁止: OpenRouter");
@@ -477,13 +477,13 @@ describe("what members can use, from hidden alone", () => {
     const agy = section().querySelector('[data-hidden="agy"]')!;
     // Hidden by two layers: both are named.
     expect(agy.textContent).toContain("止めているのは: 運用者・このテナント");
-    expect(section().querySelector('[data-hidden="comfy"]')!.textContent).toContain("この配備のエンジン（ComfyUI）");
-    expect(section().querySelector('[data-hidden="comfy"]')!.textContent).toContain("配備の管理者（全テナント共通）");
+    expect(section().querySelector('[data-hidden="comfy"]')!.textContent).toContain("このデプロイメントのエンジン（ComfyUI）");
+    expect(section().querySelector('[data-hidden="comfy"]')!.textContent).toContain("デプロイメント管理者（全テナント共通）");
     // Each route carries its own layers, not only the item's union.
     const codex = section().querySelector('[data-hidden="codex"]')!;
     expect(codex.querySelector('[data-route="chatgpt-subscription"]')!.textContent).toContain("止めているのは: 運用者");
     expect(codex.querySelector('[data-route="chatgpt-subscription"]')!.textContent).not.toContain("このテナント向け");
-    expect(codex.querySelector('[data-route="openai-api"]')!.textContent).toContain("配備の管理者（このテナント向け）");
+    expect(codex.querySelector('[data-route="openai-api"]')!.textContent).toContain("デプロイメント管理者（このテナント向け）");
     expect(section().querySelector('[data-testid="hidden-none"]')).toBeNull();
     // codex is hidden as a chat backend here, so its row sits in the chat list.
     expect(section().querySelector('[data-group="chat"] [data-hidden="codex"]')).not.toBeNull();
@@ -553,7 +553,7 @@ describe("what members can use", () => {
     const cursor = row("kinds", "cursor");
     expect(cursor.dataset.usable).toBe("false");
     expect(cursor.querySelector("summary")!.textContent).toContain(
-      "メンバーには見えません ― 止めているのは: 配備の管理者（このテナント向け）・このテナント",
+      "メンバーには見えません ― 止めているのは: デプロイメント管理者（このテナント向け）・このテナント",
     );
     // The same owner is judged per list: Claude Code's chat backend has only the subscription.
     expect(row("chat", "claude").dataset.usable).toBe("false");

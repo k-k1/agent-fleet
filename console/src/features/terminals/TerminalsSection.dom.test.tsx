@@ -117,7 +117,7 @@ describe("Terminal view", () => {
     useSessionsStore.setState({ sessions: [] });
     await render();
     expect(host.textContent).toContain("No shell or SSM session");
-    expect(host.querySelector<HTMLButtonElement>('button[aria-label^="Tidy"]')!.disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="Delete stopped shell and SSM sessions"]')!.disabled).toBe(true);
   });
 
   it("lists shells by place and SSM logins by machine, named from the registered hosts", async () => {
@@ -190,7 +190,7 @@ describe("Terminal view", () => {
       ],
     });
     await render();
-    const tidy = host.querySelector<HTMLButtonElement>('button[aria-label^="Tidy"]')!;
+    const tidy = host.querySelector<HTMLButtonElement>('button[aria-label="Delete stopped shell and SSM sessions"]')!;
     expect(tidy.disabled).toBe(false);
     await act(async () => tidy.click());
     // The confirmation names what it will delete: the two stopped, unlocked ones.

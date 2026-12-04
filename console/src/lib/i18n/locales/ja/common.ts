@@ -32,7 +32,7 @@ export const common = {
   "iconset.seti": "Seti（単色・タイプ別着色）",
 
   // --- サーフェス色（lib/settings.ts SURFACE_COLORS）---
-  "surface_color.default": "既定",
+  "surface_color.default": "デフォルト",
   "surface_color.slate": "スレート",
   "surface_color.blue": "ブルー",
   "surface_color.green": "グリーン",
@@ -86,7 +86,7 @@ export const common = {
   "color.gray": "グレー",
 
   // --- 共通（既定）---
-  "common.default": "既定",
+  "common.default": "デフォルト",
 
   // --- 共通（保存/戻る）---
   "common.save": "保存",
@@ -162,7 +162,7 @@ export const common = {
   "wsstart.installing_clis": "エージェント CLI を導入中…（初回だけです。数分かかることがあります）",
   "wsstart.fetching_tool": "追加ツールを取得中…",
   "wsstart.toolchain": "ツールチェーンを導入中…",
-  "wsstart.slot_making_room": "空いているマシンを片付けて、あなたに合う大きさのものを用意しています…（この経路がいちばん時間がかかります）",
+  "wsstart.slot_making_room": "空いているマシンを片付けて、設定に合う大きさのものを用意しています…（この経路がいちばん時間がかかります）",
   "wsstart.slot_creating": "実行するマシンを用意しています…（新しく起動するので数分かかります）",
   "wsstart.slot_renewing": "新しいマシンへ移っています…（以前のマシンは管理者が入れ替え対象にしました。ファイルはそのまま引き継がれます）",
   "wsstart.slot_waking": "マシンを起こしています…",
@@ -170,7 +170,7 @@ export const common = {
   "wsstart.home_creating": "home のディスクを作成しています…（初回のみ）",
   "wsstart.home_restoring": "退避してあった home を復元しています…",
   "wsstart.home_attaching": "home のディスクを接続しています…",
-  "wsstart.home_clearing": "作り直し・ホームの掃除で消す分を home から削除しています…",
+  "wsstart.home_clearing": "作り直し・ホームのクリーンアップで消す分を home から削除しています…",
   "pushpause.note": "ライブ更新を一時停止中 — クリックで再開",
   "wsstart.hint": "進捗は agent.log にも記録されます。このダイアログは閉じても起動は続きます。",
 
@@ -243,7 +243,7 @@ export const common = {
   "pane.open_home": "ホームを開く",
   "home.autostart_starting": "ワークスペースを起動しています…（ホームはそのまま使えます）",
   "home.autostart_quota": "組織のワークスペース上限に達しているため、自動では起動しませんでした。ほかのワークスペースが止まってから、自分で起動してください。",
-  "home.waiting": "あなたの返事を待っています",
+  "home.waiting": "返事を待っています",
   "home.waiting_hint": "質問・許可・プランの承認を待っているセッションです",
   "home.continue": "続きから",
   "home.start": "新しく始める",
@@ -290,12 +290,12 @@ export const common = {
   // === P5 オンボーディング/ターミナル（OnboardingCard/TerminalView/term） ===
   "onb.ws_first": "先にワークスペースを起動してください",
   "onb.start_ws": "ワークスペースを起動",
-  "onb.start_ws_hint": "あなた専用のコンテナを立ち上げます",
+  "onb.start_ws_hint": "専用コンテナを起動します",
   "onb.starting": "起動中…",
   "onb.start": "起動",
   "onb.connect_agent": "エージェントを接続",
   "onb.connect_agent_hint": "Claude / Codex / opencode のいずれかにログイン",
-  "onb.connect_agent_hint_default": "このチームの既定は {agent} です（ほかのエージェントでも構いません）",
+  "onb.connect_agent_hint_default": "このチームのデフォルトは {agent} です（ほかのエージェントでも構いません）",
   "onb.connect": "接続",
   "onb.connect_git": "git プロバイダを接続",
   "onb.optional": "任意",
@@ -382,13 +382,13 @@ export const common = {
   "active.empty_in_set": "作業グループ「{set}」に稼働中のセッションはありません。",
   "active.launch_repo": "{repo} で起動する",
   "active.launch_quick_repo": "{repo} でクイック起動する",
-  "active.launch_choose": "ローカルの作業コピーを選択",
+  "active.launch_choose": "ローカルの作業ディレクトリを選択",
   "active.launch_stopped": "セッションを起動するにはワークスペースを起動してください。",
-  "active.launch_missing": "このリポジトリで使えるローカルの作業コピーがありません。",
-  "active.hidden_waiting_hint_one": "畳んだ子セッションのうち {count} 本があなたの回答を待っています",
-  "active.hidden_waiting_hint_other": "畳んだ子セッションのうち {count} 本があなたの回答を待っています",
-  "active.group_waiting_hint_one": "このグループの {count} 本があなたの回答を待っています",
-  "active.group_waiting_hint_other": "このグループの {count} 本があなたの回答を待っています",
+  "active.launch_missing": "このリポジトリで使えるローカルの作業ディレクトリがありません。",
+  "active.hidden_waiting_hint_one": "折りたたんだ子セッションのうち {count} 本が回答を待っています",
+  "active.hidden_waiting_hint_other": "折りたたんだ子セッションのうち {count} 本が回答を待っています",
+  "active.group_waiting_hint_one": "このグループの {count} 本が回答を待っています",
+  "active.group_waiting_hint_other": "このグループの {count} 本が回答を待っています",
   "active.older_stopped_one": "ほかに停止中のセッション {count} 本（24 時間より前、または停止時刻が不明）",
   "active.older_stopped_other": "ほかに停止中のセッション {count} 本（24 時間より前、または停止時刻が不明）",
   "active.empty_stopped": "ワークスペースは停止中で、最近停止したセッションもありません。起動するか、履歴は「セッション」で探せます。",
@@ -412,7 +412,7 @@ export const common = {
   "active.arch_reason_live": "再び動いています",
   "active.arch_reason_locked": "削除ロック中",
   "active.arch_reason_terminal": "ターミナルのログイン",
-  "active.arch_reason_needs_member": "あなたの回答またはハンドオフを待っています",
+  "active.arch_reason_needs_member": "回答またはハンドオフを待っています",
   "active.arch_reason_moving": "移動中または退役中",
   "active.arch_reason_unverified": "停止を確認できません。セッション自身のメニューの「アーカイブする（一覧から消す）」からアーカイブしてください",
   "active.arch_reason_archived": "アーカイブ済み",
@@ -452,8 +452,8 @@ export const common = {
   // **原因は断定しない**: このピッカーは「まだログインしていない」「認証はあるが
   // プロバイダへ到達できない」「プランが既定のみ（Copilot Free は Auto だけ＝空が正常）」
   // を区別できない。**どの場合にも真である一文**にしてあるので、断定形へ書き換えないこと。
-  "ui.model_none_concrete": "このエージェントには既定のモデルがなく、カタログも空です。起動していてモデルが読み込まれているかご確認ください。",
-  "ui.model_default_only": "既定のモデルのみ利用できます（接続とプランをご確認ください）",
+  "ui.model_none_concrete": "このエージェントにはデフォルトのモデルがなく、カタログも空です。起動していてモデルが読み込まれているかご確認ください。",
+  "ui.model_default_only": "デフォルトのモデルのみ利用できます（接続とプランをご確認ください）",
   // 原因が分かっている 2 つ。どちらもこのワークスペース自身の設定なので、接続やプランを
   // 見に行かせるのは誤誘導になる——名指してよい。
   "ui.model_none_hidden": "選べるモデルを設定ですべて除外しています（設定 > エージェント > 使わないモデル）",
@@ -510,9 +510,9 @@ export const common = {
     "バックエンドも更新されています。反映には任意のタイミングでワークスペースの停止→起動が必要です（実行中のセッションは停止し、あとで再開できます）。",
   "ui.update": "更新",
   "ui.recreate_failed": "作り直しに失敗しました",
-  "ws.home_wipe_failed": "作り直し・ホームの掃除が完了しなかったため、ワークスペースは停止したままです: {reason}",
-  "ui.cleanup_failed": "掃除に失敗しました",
-  "ui.default": "既定",
-  "ui.default_with": "既定（{effort}）",
-  "ui.default_claude_xhigh": "既定（Claude Code = xhigh）",
+  "ws.home_wipe_failed": "作り直し・ホームのクリーンアップが完了しなかったため、ワークスペースは停止したままです: {reason}",
+  "ui.cleanup_failed": "クリーンアップに失敗しました",
+  "ui.default": "デフォルト",
+  "ui.default_with": "デフォルト（{effort}）",
+  "ui.default_claude_xhigh": "デフォルト（Claude Code = xhigh）",
 };

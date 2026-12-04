@@ -42,7 +42,7 @@ func memoQueueTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "get_memo_queue_runs",
-					"description": "指定したキューの実行履歴（新しい順）を返す。各行は run の id・状態・結果・開始したセッション・対象のメモなど。自動実行がちゃんと動いているか／失敗や一時停止していないかを確認する時に呼ぶ（読み取り専用）。再開が要るなら、止まった原因（失敗した run の結果）を伝えて Console の「再開」を案内する。実行を終えたい時は、対象の run とそのセッションを示して Console の実行の行の「終了」を案内する。他の session の hand-back の理由はここには含まれない（Console だけ）。categoryId は list_memo_queues で取得する。",
+					"description": "指定したキューの実行履歴（新しい順）を返す。各行は run の id・状態・結果・開始したセッション・対象のメモなど。自動実行がちゃんと動いているか／失敗や一時停止していないかを確認する時に呼ぶ（読み取り専用）。再開が必要なら、止まった原因（失敗した run の結果）を伝えて Console の「再開」を案内する。実行を終えたい時は、対象の run とそのセッションを示して Console の実行の行の「終了」を案内する。他の session の hand-back の理由はここには含まれない（Console だけ）。categoryId は list_memo_queues で取得する。",
 					"inputSchema": map[string]any{
 						"type":       "object",
 						"properties": map[string]any{"categoryId": map[string]any{"type": "string", "description": "キューのカテゴリ id（list_memo_queues で取得）"}},

@@ -96,8 +96,8 @@ describe("McpTrustedHostsView", () => {
     await mount();
     expect(api).toHaveBeenCalledWith("api/admin/mcp-oauth/trusted-hosts");
     expect(area().value).toBe("chatgpt.com\nclaude.ai\nclaude.com");
-    expect(host!.textContent).toContain("組み込みの既定値");
-    expect(button("既定に戻す")!.disabled).toBe(true);
+    expect(host!.textContent).toContain("組み込みのデフォルト値");
+    expect(button("デフォルトに戻す")!.disabled).toBe(true);
   });
 
   it("saves the edited list, a removed default vendor included, and sends commas and blanks cleanly", async () => {
@@ -110,7 +110,7 @@ describe("McpTrustedHostsView", () => {
       hosts: ["claude.ai", "af.peer.example"],
     });
     expect(host!.textContent).toContain("ここで保存した一覧");
-    expect(button("既定に戻す")!.disabled).toBe(false);
+    expect(button("デフォルトに戻す")!.disabled).toBe(false);
   });
 
   it("saves an empty list as none and says only loopback clients remain", async () => {
@@ -129,7 +129,7 @@ describe("McpTrustedHostsView", () => {
     await mount();
     expect(host!.textContent).toContain("mcp.corp.example");
     expect(host!.textContent).toContain("環境変数");
-    await click(button("既定に戻す"));
+    await click(button("デフォルトに戻す"));
     expect(apiJSON).toHaveBeenCalledWith("api/admin/mcp-oauth/trusted-hosts", "DELETE");
     expect(host!.textContent).toContain("AF_MCP_OAUTH_TRUSTED_HOSTS");
     expect(area().value).toBe("mcp.corp.example");

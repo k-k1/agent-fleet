@@ -290,7 +290,7 @@ describe("tenant provided routes, status and month", () => {
       await mountWith({ ...VIEW(), source_registered: registered, source_active: false });
       const banner = summary().querySelector(`[data-state="${state}"]`)!;
       expect(banner.textContent).toContain(text);
-      expect(banner.textContent).toContain("配備の管理者がソースを有効にする必要があります");
+      expect(banner.textContent).toContain("デプロイメント管理者がソースを有効にする必要があります");
       expect(summary().querySelector('[data-state="granted"]')).toBeNull();
       expect(summary().querySelector(".prov-tenant-use")).toBeNull();
       expect(summary().querySelector(".prov-reservations")).toBeNull();
@@ -334,7 +334,7 @@ describe("tenant provided routes, status and month", () => {
     expect(row("alice").textContent).toContain("予算が 0 のため使えません");
     // Everyone may use it (not "granted members only"), so bob's zero default is said too.
     expect(row("bob").textContent).toContain("予算が 0 のため使えません");
-    expect(policy().textContent).toContain("既定の予算が 0 なので");
+    expect(policy().textContent).toContain("デフォルトの予算が 0 なので");
   });
 
   it("shows no budget for a member who is not granted under granted members only", async () => {

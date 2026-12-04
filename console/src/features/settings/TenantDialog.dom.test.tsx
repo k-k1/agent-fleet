@@ -261,7 +261,7 @@ describe("TenantDialog", () => {
     localStorage.setItem("af-tenant-section", "engines");
     respond(false);
     await mount("");
-    expect(document.querySelector(".settings-rail-item.settings-rail-item--active")?.textContent).toBe("サインイン方式");
+    expect(document.querySelector(".settings-rail-item.settings-rail-item--active")?.textContent).toBe("サインイン方法");
     expect(api).toHaveBeenCalledWith("api/admin/tenants/acme/idp");
   });
 });

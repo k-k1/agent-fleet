@@ -347,19 +347,19 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 			// A share is only ever granted on the directory as it resolves on disk: falling back
 			// to a lexical clean here could name another child's copy.
 			return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
-				Message: fmt.Sprintf("%s を解決できず、共有できるかを確かめられません。worktree=true（既定）で起こしてください", dir)}, nil
+				Message: fmt.Sprintf("%s を解決できず、共有できるかを確かめられません。worktree=true（デフォルト）で起動してください", dir)}, nil
 		}
 		sibs, blocker, unconfirmed := spawnChildWorkingCopy(parent, phys)
 		if unconfirmed {
 			// Nothing is known about who owns phys: the wording must not say it is a child's copy.
 			return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
 				Message: fmt.Sprintf("%s は、%sため、共有できるかを確かめられません。"+
-					"worktree=true（既定）で起こしてください。同じ呼び出しを繰り返さないでください", phys, blocker)}, nil
+					"worktree=true（デフォルト）で起動してください。同じ呼び出しを繰り返さないでください", phys, blocker)}, nil
 		}
 		if blocker != "" {
 			return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
-				Message: fmt.Sprintf("%s は自分が起こした子の作業コピーですが、%s ため共有できません。"+
-					"worktree=true（既定）で起こしてください。同じ呼び出しを繰り返さないでください", phys, blocker)}, nil
+				Message: fmt.Sprintf("%s は自分が起動した子の作業ディレクトリですが、%s ため共有できません。"+
+					"worktree=true（デフォルト）で起動してください。同じ呼び出しを繰り返さないでください", phys, blocker)}, nil
 		}
 		if len(sibs) > 0 {
 			return nil, &sharedCopyGrant{Dir: phys, Siblings: sibs}
@@ -374,11 +374,11 @@ func spawnWorkingCopyCheck(dir, parent string, allowShared bool) (ref *SpawnRefu
 		}
 		return &SpawnRefusal{Status: 409, Code: "spawn_working_copy_busy",
 			Message: fmt.Sprintf("%s では既にセッション %s が動いています。"+
-				"worktree=true（既定）で起こすか、別の作業コピーを指定してください。"+
-				"自分自身の作業コピー、または自分が起こした子の作業コピーを意図して共有するなら worktree=false と "+
-				"allow_shared_working_copy=true を併せて指定します（自分の作業コピーは自分が symlink を含まない正規のパスで"+
-				"起動している場合、子の作業コピーはその子が正規のパスで起動し、アーカイブされておらず、"+
-				"自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業コピーは共有できません）。"+
+				"worktree=true（デフォルト）で起動するか、別の作業ディレクトリを指定してください。"+
+				"自分自身の作業ディレクトリ、または自分が起動した子の作業ディレクトリを意図して共有するなら worktree=false と "+
+				"allow_shared_working_copy=true を併せて指定します（自分の作業ディレクトリは自分が symlink を含まない正規のパスで"+
+				"起動している場合、子の作業ディレクトリはその子が正規のパスで起動し、アーカイブされておらず、"+
+				"自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業ディレクトリは共有できません）。"+
 				"フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください",
 				m.Dir, m.Name)}, nil
 	}
@@ -506,7 +506,7 @@ func spawnChildWorkingCopy(parent, target string) (siblings []sharedSibling, blo
 	// could drop just that child from the warning and the notice.
 	root, err := workingCopyRootFn(target)
 	if err != nil {
-		return nil, "作業コピーのルートかどうかを確かめられない", false
+		return nil, "Git ワークツリーのルートかどうかを確かめられない", false
 	}
 	if !root {
 		return nil, "", false

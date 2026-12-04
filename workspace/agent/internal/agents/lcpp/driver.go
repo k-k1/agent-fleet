@@ -636,7 +636,7 @@ func (h *threadHandle) runTurn(t *agents.Taken, lease *lifegate.Lease) {
 		return
 	}
 	if harness.EngineToken == nil {
-		h.failTurn(st, "この配備には自己ホスト型エンジンが設定されていません。")
+		h.failTurn(st, "このデプロイメントには自己ホスト型エンジンが設定されていません。")
 		return
 	}
 	conn, ok := harness.EngineToken(ctx, engineKey, h.sid)

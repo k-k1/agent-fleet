@@ -5,7 +5,7 @@
 // 1 ファイルで、フロントの並列セッションが全員ここへ追記＝毎回確実に衝突していた。
 // ja が正本。新しいキーはここに足し、同じキーを ../en/ の同名ファイルにも足す。
 export const sharing = {
-  "share.none": "あなたに共有されているものはまだありません。",
+  "share.none": "共有されているものはまだありません。",
   "share.shared_sessions": "共有セッション",
   "share.list_title": "共有一覧",
   "share.reload": "最新に更新",
@@ -34,7 +34,7 @@ export const sharing = {
   "share.proposal_session": "対象セッション",
   "share.proposal_action": "操作",
   "share.proposal_scope": "返信の適用範囲",
-  "share.proposal_attachments": "添付（あなたの Workspace 上のファイル）",
+  "share.proposal_attachments": "添付（ワークスペース上のファイル）",
   "share.proposal_other": "その他の項目",
   "share.proposal_interaction": "対象の確認 ID",
   "share.proposal_message_id": "メッセージ ID",
@@ -43,7 +43,7 @@ export const sharing = {
   "share.proposal_refused": "この提案は送信できません（許可されていない内容を含んでいます）。却下してください。",
   "share.session_scope": "セッション",
   "share.repo_scope": "プロジェクト",
-  "share.repo_scope_hint": "ベース作業コピー直下に加えて、その配下 worktree のセッションも共有されます。",
+  "share.repo_scope_hint": "ベースリポジトリ直下に加えて、その配下ワークツリーのセッションも共有されます。",
   "share.worktree_scope": "WT",
   "share.target": "共有対象",
   "share.recipient": "共有先",
@@ -63,5 +63,5 @@ export const sharing = {
   "share.permission_failed": "権限を変更できませんでした",
   "share.request_timeout": "応答がありません。一覧を更新して現在の状態を確認してください。",
   "share.exposure_warning": "会話全文（プロンプト、Agent の回答、ツール出力）を共有します。会話内の秘密情報は自動検出できません。共有先は表示内容を保存でき、共有解除後も相手側のコピーは回収できません。RW の入力は所有者承認後にだけ Agent へ送信されます。",
-  "share.marks_warning": "会話に引いたマーカーも共有されます。RW の共有先は自分でもマーカーを引けます（Agent には届かないため、承認を経ずに反映されます）。作成者のサインイン ID は、あなたにも他の共有先にも表示されます。",
+  "share.marks_warning": "会話に引いたマーカーも共有されます。RW の共有先は自分でもマーカーを引けます（Agent には届かないため、承認を経ずに反映されます）。作成者のサインイン ID は、すべての共有先に表示されます。",
 };

@@ -161,7 +161,7 @@ describe("start a studio from a working-copy row", () => {
     await click(document.querySelector<HTMLButtonElement>('[data-kind="codex"]')!);
     expect(wtBox()?.checked).toBe(true);
     expect(wtBox()?.disabled).toBe(true);
-    expect(document.body.textContent).toContain("新しい worktree が必要");
+    expect(document.body.textContent).toContain("新しいワークツリーが必要");
     await pickImage("sdxl");
     await click(startBtn());
     await settle();
@@ -185,7 +185,7 @@ describe("start a studio from a working-copy row", () => {
     );
     await render(BASE);
     await settle();
-    expect(summary()).toBe("Codex · ターミナル（CLI） · gpt-x · app（新しい worktree · main から）");
+    expect(summary()).toBe("Codex · ターミナル（CLI） · gpt-x · app（新しいワークツリー · main から）");
     // Folded: the agent controls are not on screen.
     expect(document.querySelector('[data-kind="codex"]')).toBeNull();
     expect(startBtn().disabled).toBe(false);

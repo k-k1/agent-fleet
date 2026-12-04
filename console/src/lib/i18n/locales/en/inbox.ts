@@ -18,7 +18,7 @@ export const inbox: Record<keyof typeof jaInbox, string> = {
   "inbox.others": "Everything else",
   "inbox.empty_received": "Nothing received yet.",
   "inbox.empty_sent": "Nothing sent yet.",
-  "inbox.load_failed": "The inbox cannot be loaded. It will retry on its own shortly.",
+  "inbox.load_failed": "Could not load the inbox. The Console will retry shortly.",
   "inbox.kind_dm": "Message",
   "inbox.kind_request": "Request",
   "inbox.kind_handoff": "Handoff",

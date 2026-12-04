@@ -22,7 +22,7 @@ export const fleetgraph = {
   "fgraph.switch_to_sessions_hint": "セッション一覧に切り替え（Ctrl/⌘ で別ペイン）",
 
   // 家系の折り畳み。件数は「隠れている子孫の本数」で、畳んだことが分かるように親の行に出す。
-  "fgraph.collapse": "子セッションを畳む",
+  "fgraph.collapse": "子セッションを折りたたむ",
   "fgraph.expand": "子セッションを開く",
   "fgraph.hidden_children": "＋{n}",
   "fgraph.hidden_children_hint": "子セッション {n} 本を隠しています",

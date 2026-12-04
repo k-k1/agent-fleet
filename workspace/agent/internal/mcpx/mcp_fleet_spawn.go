@@ -166,7 +166,7 @@ func fleetSpawnTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "list_models",
-					"description": "指定エージェントで現在選べるモデル一覧を返す。model 指定で create_session する前には必ず呼び、返った id を使うこと（一覧は利用者が「使わないモデル」で除外したものを除いてある — 記憶や過去の会話にあるモデル名を推測で渡さないこと。除外モデルを渡した create_session は拒否される）。claude は固定の最新ティア別名と、利用者がエージェント設定で登録した完全モデル ID を返す。Claude Code OAuth にはアカウント連動カタログがないため、登録モデルの可否は起動時に判定される。codex／opencode／agy／copilot／cursor／kiro は接続状態を反映したライブカタログ（copilot はプラン反映 — Free は Auto のみで空になる。cursor は effort をモデル id に畳んだアカウント連動カタログ。kiro は Free でも named 指定可・既定は auto。未指定は auto ルーティング）。lcpp はログイン不要で、自前エンジンの目録に載っているモデルをそのまま返す（エンジンが無い配備では空になる）。muse はログイン済みのアカウント連動カタログを返す（既定は「製品改善に使われうる」条項の付かない最新モデル）。利用者が terra のような略称で指定した場合も、一覧から対応する完全な id（例: gpt-5.6-terra）を選ぶ。opencode は同じモデルが 2 つの課金経路で並ぶことがある（opencode-go/… = Go サブスクの範囲内、opencode/… = Zen の従量課金）。同名が両方にある場合は先に並んでいる opencode-go/… を選ぶこと（一覧の並びは利用者の設定で整形済み）。利用者が Zen を明示した場合だけ opencode/… を使う。", // model-id-lint:allow an example id; it names no default.
+					"description": "指定エージェントで現在選べるモデル一覧を返す。model 指定で create_session する前には必ず呼び、返った id を使うこと（一覧は利用者が「使わないモデル」で除外したものを除いてある — 記憶や過去の会話にあるモデル名を推測で渡さないこと。除外モデルを渡した create_session は拒否される）。claude は固定の最新ティア別名と、利用者がエージェント設定で登録した完全モデル ID を返す。Claude Code OAuth にはアカウント連動カタログがないため、登録モデルの可否は起動時に判定される。codex／opencode／agy／copilot／cursor／kiro は接続状態を反映したライブカタログ（copilot はプラン反映 — Free は Auto のみで空になる。cursor は effort をモデル id に畳んだアカウント連動カタログ。kiro は Free でも named 指定可・デフォルトは auto。未指定は auto ルーティング）。lcpp はログイン不要で、自前エンジンの目録に載っているモデルをそのまま返す（エンジンが無いデプロイメントでは空になる）。muse はログイン済みのアカウント連動カタログを返す（デフォルトは「製品改善に使われうる」条項の付かない最新モデル）。利用者が terra のような略称で指定した場合も、一覧から対応する完全な id（例: gpt-5.6-terra）を選ぶ。opencode は同じモデルが 2 つの課金経路で並ぶことがある（opencode-go/… = Go サブスクの範囲内、opencode/… = Zen の従量課金）。同名が両方にある場合は先に並んでいる opencode-go/… を選ぶこと（一覧の並びは利用者の設定で整形済み）。利用者が Zen を明示した場合だけ opencode/… を使う。", // model-id-lint:allow an example id; it names no default.
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
@@ -220,7 +220,7 @@ func fleetSpawnTools() []toolSpec {
 				return map[string]any{
 					"name": "create_session",
 					"description": "新しいコーディングセッションを起こす。dir（作業ディレクトリ）で指定したリポジトリで claude 等を起動する。" +
-						"worktree=true なら dir のリポジトリから新しい独立 worktree を作って起動する（branch は基点、省略時は現在の HEAD。new_branch は新規ブランチ名、省略時は仮ブランチを自動生成）。" +
+						"worktree=true なら dir のリポジトリから新しい独立したワークツリーを作って起動する（branch は基点、省略時は現在の HEAD。new_branch は新規ブランチ名、省略時は仮ブランチを自動生成）。" +
 						"initial_prompt を渡すと、起動後に最初のタスクとして自動で送信される（別コールの send_to_session は不要）。" +
 						"用途例：あるセッションの内容を引き継いで別セッションで続ける（先に get_session_output で文脈を読み、要約を initial_prompt に入れる）／壁打ちで固めた作業を新規セッションで開始する。" +
 						"dir は list_my_sessions の dir（走っているセッションと同じ場所）か list_repos の path から選ぶ。新規セッションはリソースを消費するので、起こす前に利用者へ一言確認すること。" +
@@ -228,18 +228,18 @@ func fleetSpawnTools() []toolSpec {
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"dir":              map[string]any{"type": "string", "description": "作業ディレクトリ（リポジトリの作業コピー等）。省略時はホーム。list_my_sessions の dir か list_repos の path を渡す。"},
+							"dir":              map[string]any{"type": "string", "description": "作業ディレクトリ（リポジトリのフォルダなど）。省略時はホーム。list_my_sessions の dir か list_repos の path を渡す。"},
 							"title":            map[string]any{"type": "string", "description": "セッションの表示名（任意）。何のタスクかが分かる短い名前。"},
-							"kind":             map[string]any{"type": "string", "description": "エージェント種別（任意）。" + joinKinds(operatorCreateKinds(), " | ", "（既定）") + "。agy は Antigravity CLI（接続済みのときのみ起動可）。copilot は GitHub Copilot CLI（GitHub 連携＋Copilot サブスクが前提）。cursor は Cursor CLI（接続済みのときのみ起動可）。kiro は Kiro CLI（接続済みのときのみ起動可・既定は managed ドライバ）。lcpp は自前の llama.cpp ハーネス（ログイン不要・常に managed・Terminal (CLI) 経路は無い）で、model は list_models(kind=\"lcpp\") が返す自前エンジンの目録から選ぶ。muse は Meta の Muse Code（オンデマンド導入＋ログイン済みのときのみ起動可・常に managed・Terminal (CLI) 経路は無い）。shell は生のシェルで initial_prompt/送信文字列がそのままコマンド実行される（エージェントのガードレール無し）ため、起動前に実行内容を利用者へ確認すること。"},
+							"kind":             map[string]any{"type": "string", "description": "エージェント種別（任意）。" + joinKinds(operatorCreateKinds(), " | ", "（デフォルト）") + "。agy は Antigravity CLI（接続済みのときのみ起動可）。copilot は GitHub Copilot CLI（GitHub 連携＋Copilot サブスクが前提）。cursor は Cursor CLI（接続済みのときのみ起動可）。kiro は Kiro CLI（接続済みのときのみ起動可・デフォルトは managed ドライバ）。lcpp は自前の llama.cpp ハーネス（ログイン不要・常に managed・Terminal (CLI) 経路は無い）で、model は list_models(kind=\"lcpp\") が返す自前エンジンの目録から選ぶ。muse は Meta の Muse Code（オンデマンド導入＋ログイン済みのときのみ起動可・常に managed・Terminal (CLI) 経路は無い）。shell は生のシェルで initial_prompt/送信文字列がそのままコマンド実行される（エージェントのガードレール無し）ため、起動前に実行内容を利用者へ確認すること。"},
 							"model":            map[string]any{"type": "string", "description": "モデル上書き（任意）。"},
 							"effort":           map[string]any{"type": "string", "description": "推論 effort（任意）。model と一緒に指定し、list_models が返すそのモデルの efforts から選ぶ（それ以外や model 省略は拒否される）。省略時はモデルの defaultEffort。opencode と kiro は一覧に efforts が無く、ここでは値を確かめない（誤った値は子の最初のターンで失敗する）。agy と cursor は effort がモデル id に含まれるので指定しない。"},
 							"initial_prompt":   map[string]any{"type": "string", "description": "起動後に自動送信する最初のタスク/引き継ぎ文（任意）。"},
-							"worktree":         map[string]any{"type": "boolean", "description": "dir から新しい独立 worktree を作成して起動する（任意、既定 false）。"},
+							"worktree":         map[string]any{"type": "boolean", "description": "dir から新しい独立したワークツリーを作成して起動する（任意、デフォルト false）。"},
 							"branch":           map[string]any{"type": "string", "description": "worktree の基点ブランチ（任意、省略時は現在の HEAD）。"},
 							"new_branch":       map[string]any{"type": "string", "description": "worktree に作る新規ブランチ名（任意、省略時は仮ブランチを自動生成）。"},
-							"subdir":           map[string]any{"type": "string", "description": "作業ディレクトリ内の相対パス（任意）。エージェントをその配下で起動する（例: console／apps/web）。worktree=true のときは新しく作られた worktree 内の相対パスとして解釈される。存在しないパスは拒否される。"},
-							"route":            map[string]any{"type": "string", "description": "モデルの経路 id（任意。省略時はその種別の既定の解決のまま）。経路を受け付ける種別は claude（anthropic-subscription | anthropic-api | bedrock）と opencode（bedrock）だけで、それ以外の種別や宣言していない経路は理由つきで拒否される。bedrock には route_connection と、その経路専用のモデル（claude は Bedrock のモデル ID、opencode は amazon-bedrock/<id>）が要る。既定の経路へ黙って戻ることはない。"},
-							"route_connection": map[string]any{"type": "string", "description": "経路が使う接続の安定した参照（任意・route と一緒に指定）。anthropic-api は空か ANTHROPIC_API_KEY（設定 > 接続 > モデルの認証情報 > Anthropic API キー に保存した自分のキー）だけ。bedrock は <プロファイル id>@<リージョン>（モデルのルートの印を付けた自分の AWS プロファイル。リージョンは空ならプロファイル自身のもの）。"},
+							"subdir":           map[string]any{"type": "string", "description": "作業ディレクトリ内の相対パス（任意）。エージェントをその配下で起動する（例: console／apps/web）。worktree=true のときは新しく作られたワークツリー内の相対パスとして解釈される。存在しないパスは拒否される。"},
+							"route":            map[string]any{"type": "string", "description": "モデル経路 ID（任意。省略時はその種類のデフォルト経路を使用）。経路を受け付ける種別は claude（anthropic-subscription | anthropic-api | bedrock）と opencode（bedrock）だけで、それ以外の種別や宣言していない経路は理由つきで拒否される。bedrock には route_connection と、その経路専用のモデル（claude は Bedrock のモデル ID、opencode は amazon-bedrock/<id>）が必要です。デフォルトの経路へ黙って戻ることはない。"},
+							"route_connection": map[string]any{"type": "string", "description": "経路が使う接続の安定した参照（任意・route と一緒に指定）。anthropic-api は空か ANTHROPIC_API_KEY（設定 > 接続 > モデルの認証情報 > Anthropic API キー に保存した自分のキー）だけ。bedrock は <プロファイル id>@<リージョン>（「モデル経路」のチェックを付けた自分の AWS プロファイル。リージョンは空ならプロファイル自身のもの）。"},
 						},
 					},
 				}
@@ -375,7 +375,7 @@ func fleetSpawnTools() []toolSpec {
 				// the default worktree it would be silently ignored, so say so instead.
 				shared := parent != "" && a.AllowSharedWorkingCopy
 				if shared && worktree {
-					return mcpToolErr(req.ID, "allow_shared_working_copy は worktree=false と一緒に指定してください（既定の worktree=true では作業コピーは共有されません）")
+					return mcpToolErr(req.ID, "allow_shared_working_copy は worktree=false と一緒に指定してください（デフォルトの worktree=true では作業ディレクトリは共有されません）")
 				}
 				initialPrompt := a.InitialPrompt
 				if parent != "" {
@@ -668,6 +668,6 @@ func operatorCreateKinds() []KindInfo {
 func managedKindsSentence() string {
 	byDefault := kindNames(toolKinds(func(k KindInfo) bool { return k.ManagedDefault && !k.ManagedOnly }))
 	only := kindNames(toolKinds(func(k KindInfo) bool { return k.ManagedOnly }))
-	return strings.Join(byDefault, "／") + " は既定で managed で開始し（TUI は使わない）、" +
+	return strings.Join(byDefault, "／") + " はデフォルトで managed で開始し（TUI は使わない）、" +
 		strings.Join(only, " と ") + " は常に managed で開始する。"
 }

@@ -47,7 +47,7 @@ func mcpBranchName(id json.RawMessage, raw json.RawMessage) []byte {
 	}
 	if a.Repo == "" {
 		if ownerErr != nil {
-			return mcpToolErr(id, "作業コピーを特定できません。repo（~/repos 直下のフォルダ名）を指定してください: "+ownerErr.Error())
+			return mcpToolErr(id, "作業ディレクトリを特定できません。repo（~/repos 直下のフォルダ名）を指定してください: "+ownerErr.Error())
 		}
 		repo, err := sessionWorkingCopy(owner)
 		if err != nil {
@@ -87,11 +87,11 @@ func mcpBranchName(id json.RawMessage, raw json.RawMessage) []byte {
 func sessionWorkingCopy(name string) (string, error) {
 	m, ok := session.ReadMeta(name)
 	if !ok {
-		return "", fmt.Errorf("セッション %s の記録が見つからないため作業コピーを特定できません。repo を指定してください", name)
+		return "", fmt.Errorf("セッション %s の記録が見つからないため作業ディレクトリを特定できません。repo を指定してください", name)
 	}
 	rel, err := filepath.Rel(gitx.ReposRoot(), m.Dir)
 	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || strings.ContainsRune(rel, filepath.Separator) {
-		return "", fmt.Errorf("このセッションの作業フォルダ %s は ~/repos 直下の作業コピーではありません。repo を指定してください", m.Dir)
+		return "", fmt.Errorf("このセッションの作業フォルダ %s は ~/repos 直下の作業ディレクトリではありません。repo を指定してください", m.Dir)
 	}
 	return rel, nil
 }
@@ -107,7 +107,7 @@ func branchNameErr(a branchNameArgs, err error) string {
 	case code == "bad_repo":
 		return badRepoMsg(a.Repo)
 	case code == "not_git":
-		return fmt.Sprintf("~/repos に git の作業コピー %q がありません", a.Repo)
+		return fmt.Sprintf("~/repos に git の作業ディレクトリ %q がありません", a.Repo)
 	case code == "session_not_found":
 		return fmt.Sprintf("セッション %q がありません", a.Session)
 	case code == "" && he.StatusCode == http.StatusNotFound:
@@ -118,7 +118,7 @@ func branchNameErr(a branchNameArgs, err error) string {
 }
 
 func badRepoMsg(repo string) string {
-	return fmt.Sprintf("作業コピー %q は ~/repos 直下のフォルダ名として使えません", repo)
+	return fmt.Sprintf("作業ディレクトリ %q は ~/repos 直下のフォルダ名として使えません", repo)
 }
 
 // branchNameSchema is branch_name as every session is offered it.

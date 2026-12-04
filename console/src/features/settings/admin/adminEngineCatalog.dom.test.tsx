@@ -214,7 +214,7 @@ describe("model catalogue pane", () => {
     // size, because a number beside bytes nobody will spend is what makes a total untrustworthy.
     const plan = document.querySelector(".engine-plan-files")!;
     expect(plan.textContent).toContain("--clip_l");
-    expect(plan.textContent).toContain("取得なし（配備が持っています）");
+    expect(plan.textContent).toContain("取得なし（デプロイメントが持っています）");
     expect(document.querySelector(".engine-plan-total")?.textContent).toContain("5.4 GB");
     // 🔴 `source` carries two different things and the action is what says which: the upstream
     // for a download, the key the bytes sit at today for a reuse or a move.

@@ -377,6 +377,20 @@ func TestMCPGetAgentUsageMergesEndpoints(t *testing.T) {
 	}
 }
 
+func TestMCPCleanupDescriptionNamesWorktreeTool(t *testing.T) {
+	for _, tool := range operatorTools(false) {
+		if tool["name"] != "list_cleanup_candidates" {
+			continue
+		}
+		description, _ := tool["description"].(string)
+		if !strings.Contains(description, "archive_session / delete_worktree") {
+			t.Error("cleanup instructions must refer to the registered delete_worktree tool")
+		}
+		return
+	}
+	t.Fatal("list_cleanup_candidates is missing")
+}
+
 // TestMCPCleanupToolsRelay covers the cleanup tools: list_cleanup_candidates is a
 // READ tool → GET /sessions/cleanup; archive_session (write) → POST .../archive;
 // delete_worktree (write) → DELETE /repos/{name} with no flags, and NEVER force.

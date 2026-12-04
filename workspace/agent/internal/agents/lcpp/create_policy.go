@@ -14,6 +14,6 @@ func (agentImpl) CreateTraits() agents.CreateTraits {
 		DisabledCode:         "lcpp_disabled",
 		DisabledMessage:      "llama.cpp は設定でオフになっています。設定 > エージェント > llama.cpp でオンにしてください。",
 		RequiresModel:        true,
-		ModelRequiredMessage: "llama.cpp セッションにはモデルの指定が必須です（CLI 自身の既定は存在しません）",
+		ModelRequiredMessage: "llama.cpp セッションにはモデルの指定が必須です（CLI 自身のデフォルトは存在しません）",
 	}
 }

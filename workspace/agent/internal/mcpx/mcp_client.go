@@ -291,7 +291,7 @@ func checkCreateEffort(kind, model, effort string) error {
 		// The default is the CLI's own choice (the user's Claude Code settings, codex's
 		// config), which no catalog row identifies and which may be a hidden or no-effort
 		// model, so no value is known to hold for it.
-		return fmt.Errorf("effort を指定するときは model も list_models から指定してください（既定モデルは CLI 側の設定で決まり、その effort を確かめられないため）")
+		return fmt.Errorf("effort を指定するときは model も list_models から指定してください（デフォルトモデルは CLI 側の設定で決まり、その effort を確かめられないため）")
 	}
 	out, err := agentGET("/agents/" + url.PathEscape(kind) + "/models")
 	if err != nil {
@@ -314,7 +314,7 @@ func checkCreateEffort(kind, model, effort string) error {
 	if len(m.Efforts) == 0 {
 		return fmt.Errorf("%s は effort を指定できません（effort を省略してください）", m.ID)
 	}
-	return fmt.Errorf("effort %q は %s では使えません。使える値: %s（省略するとモデルの既定）", effort, m.ID, strings.Join(m.Efforts, ", "))
+	return fmt.Errorf("effort %q は %s では使えません。使える値: %s（省略するとモデルのデフォルト）", effort, m.ID, strings.Join(m.Efforts, ", "))
 }
 
 // agentCreateSession POSTs /sessions and, crucially, does NOT let a client-side timeout

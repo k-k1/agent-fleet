@@ -102,8 +102,8 @@ var handoverLabelsJa = handoverLabels{
 	Peers:    "元のセッション宛てに待っているピアのメッセージ:",
 	PeerFrom: "送信元 %s（意図: %s）",
 
-	WorkingCopy:  "作業コピー",
-	NotGit:       "（git の作業コピーではないか、git を読めませんでした）",
+	WorkingCopy:  "作業ディレクトリ",
+	NotGit:       "（Git ワークツリーがないか、読み取れませんでした）",
 	CommitsAhead: "upstream より先のコミット",
 	None:         "（なし）",
 

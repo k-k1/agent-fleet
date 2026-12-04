@@ -317,7 +317,7 @@ describe("MachineView", () => {
     expect(text).toContain("うち削除済みの分");
     expect(text).toContain("486 MB（1082 件）・最古 2026-07-26");
 
-    const btn = [...host!.querySelectorAll("button")].find((b) => b.textContent?.includes("掃除を開く"))!;
+    const btn = [...host!.querySelectorAll("button")].find((b) => b.textContent?.includes("クリーンアップを開く"))!;
     await act(async () => {
       btn.click();
     });
