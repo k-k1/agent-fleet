@@ -1024,7 +1024,13 @@ describe("deliveries and Run now", () => {
       const row = must([...dialog().querySelectorAll(".memo-d-row")].find((r) => r.textContent?.includes("run-1")), "row");
       await click(must([...row.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent === t("memo.d_end")), "end"));
       servedDeliveries = [run("d4", "open", "run-4"), run("d1", "closed", "run-1"), run("d2", "open", "run-2")];
+      // The re-read after the end is held back: until it lands, the notice claims nothing.
+      let release = () => {};
+      memoQueueDeliveries.mockImplementationOnce(() => new Promise((r) => (release = () => r(servedDeliveries))));
       await click(must([...document.querySelectorAll<HTMLElement>(".ui-confirm-actions button")].find((b) => b.textContent === t("memo.d_end_confirm")), "confirm"));
+      expect(must(dialog().querySelector<HTMLElement>(".memo-d-slots-full"), "notice").textContent).toBe(t("common.loading"));
+      await act(async () => release());
+      await settle();
       expect(must(dialog().querySelector<HTMLElement>(".memo-d-slots-full"), "notice").textContent).toBe(t("memo.d_slots_freed"));
     });
 

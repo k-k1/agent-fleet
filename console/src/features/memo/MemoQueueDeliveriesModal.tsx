@@ -219,6 +219,9 @@ export function MemoQueueDeliveriesModal({ categoryId, categoryName, queue, wait
       if ((await confirmEndRun({ categoryId, d, askConfirm, toast, tr })) && alive.current) {
         setFreedBelow(held);
         refocus.current = d.id;
+        // The notice waits for a read begun after the end (the load below), as after a refusal:
+        // the rows on screen predate it and may not show a slot taken back meanwhile.
+        if (slotsFull) setWanted(seq.current + 1);
       }
     } finally {
       ending.current = false;
