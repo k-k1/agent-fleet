@@ -120,20 +120,76 @@ aws backup list-recovery-points-by-backup-vault --backup-vault-name "$VAULT" \
 
 AWS Backup は、動いているデータの上には復元しません。同じファイルシステムに復元すると、元のディレクトリと並ぶ新しい最上位ディレクトリ `/aws-backup-restore_<timestamp>/` の下に、元のパスのまま置かれます。1 つのジョブで指定できるパスは 5 つまでです。
 
+戻すパスはランタイムで違います（[何を守るのか](#何を守るのか)）。`ecs-ec2` では `/claude-config/<membership>` と `/home-keep/<membership>`、`ecs` では `/claude-config/<membership>` と `/home/<membership>` です。
+
 ```bash
 aws backup start-restore-job --recovery-point-arn <rp-arn> \
   --iam-role-arn "arn:aws:iam::$ACCT:role/$ROLE" --resource-type EFS \
   --metadata '{"file-system-id":"<efs-id>","newFileSystem":"false","Encrypted":"true",
     "PerformanceMode":"generalPurpose",
-    "ItemsToRestore":"[\"/home/<membership>\",\"/claude-config/<membership>\"]"}'
+    "ItemsToRestore":"[\"/claude-config/<membership>\",\"/home-keep/<membership>\"]"}'
 aws backup describe-restore-job --restore-job-id <id>    # COMPLETED になるまで待つ
 ```
 
-復元したコピーはどのアクセスポイントの範囲にも入らないので、どのワークスペースからも見えません。元の場所に戻すには、ファイルシステムのルートをマウントする必要があります。そのために、root で動く使い捨ての Fargate タスクを使います。タスクはプライベートサブネットで動かし、Home タスクのセキュリティグループ（`10-data` の出力 `HomeOpsSgId`）を付けます。`EfsWorkspaceIngress=deny` にしたあとは、ワークスペースのセキュリティグループからはファイルシステムに届きません。EFS ボリュームには `$EFS` のルートディレクトリ `/` を指定し、転送中の暗号化をオンにします。
+復元したコピーはどのアクセスポイントの範囲にも入らないので、どのワークスペースからも見えません。元の場所に戻すにはファイルシステムのルートをマウントする必要がありますが、ファイルシステムポリシーがそれを許すのは 1 つのロールだけです。Home タスクのロール（`10-data` の出力 `HomeOpsEfsRoleArn`）で、IAM 認可と TLS を使うときに限ります。ほかのロールのタスクはマウントに失敗します。
+
+そこで、Home タスクのタスク定義 `af-<ingress スタック>-home-ops` をもとにした使い捨ての Fargate タスクで戻します。この定義には、そのロールとボリューム（ルート `/` を `/mnt/efs` に、転送中の暗号化と IAM 認可をオン）がすでにあります。ただしタスク定義は別に作る必要があります。イメージのエントリポイントは Control Plane で、`--overrides` はコマンドを置き換えられてもエントリポイントは置き換えられないからです。イメージの `sh` は dash なので、スクリプトは POSIX の `sh` で書きます（`<(…)` や配列は使えません）。
+
+```bash
+INGRESS=<ingress スタック>
+aws ecs describe-task-definition --task-definition "af-$INGRESS-home-ops" --query taskDefinition \
+  | jq '{family: "af-restore-oneoff", taskRoleArn, executionRoleArn, networkMode,
+         requiresCompatibilities, cpu, memory, runtimePlatform, volumes,
+         containerDefinitions: [.containerDefinitions[0]
+           | {name: "ops", image, essential, user, mountPoints, logConfiguration,
+              entryPoint: ["sh", "-c"]}]}' > restore-td.json
+aws ecs register-task-definition --cli-input-json file://restore-td.json \
+  --query 'taskDefinition.taskDefinitionArn' --output text
+```
+
+`runops` は、スクリプトファイルをこのタスクの中で root として実行します。サブネットはプライベートサブネット（`00-network` の出力 `PrivateSubnets`）、セキュリティグループは Home タスクのもの（`10-data` の出力 `HomeOpsSgId`）です。`EfsWorkspaceIngress=deny` にしたあとは、ワークスペースのセキュリティグループからはファイルシステムに届きません。クラスターは `20-platform` の出力 `ClusterName` です。タスクの出力は、ロググループ `/af/<ingress スタック>/ws` のストリーム `home-ops/ops/<タスク ID>` に出ます。
+
+```bash
+runops() {
+  aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition af-restore-oneoff \
+    --network-configuration 'awsvpcConfiguration={subnets=[<subnet-a>,<subnet-b>],securityGroups=[<home-ops sg>],assignPublicIp=DISABLED}' \
+    --overrides "$(jq -n --rawfile s "$1" '{containerOverrides: [{name: "ops", command: [$s]}]}')" \
+    --query 'tasks[0].taskArn' --output text
+}
+```
 
 1. そのメンバーのワークスペースを止め、起動しないよう頼みます。置き換えるあいだに、だれもディレクトリに書かないようにします
-2. タスクの中で、`mv /mnt/home/<membership> /mnt/home/<membership>.before-restore` を実行し、次に `cp -a /mnt/aws-backup-restore_<ts>/home/<membership> /mnt/home/` を実行します（`claude-config` / `home-keep` も同じ）。所有者はバックアップしたときのまま、つまりアクセスポイントの uid/gid で戻ります
-3. ワークスペースを起動し、メンバーに確かめてもらってから、`.before-restore` と `aws-backup-restore_*` のディレクトリを消します。消すまでは、両方のディレクトリに EFS の料金がかかります
+2. ディレクトリを入れ替えます。所有者はバックアップしたときのまま、つまりアクセスポイントの uid/gid で戻ります。`ecs` では、ループの対象を `claude-config home` にします
+
+   ```bash
+   cat > swap.sh <<'EOF'
+   set -eu
+   M=<membership>; R=/mnt/efs/aws-backup-restore_<ts>
+   cd /mnt/efs
+   for d in claude-config home-keep; do
+     mv "$d/$M" "$d/$M.before-restore"
+     cp -a "$R/$d/$M" "$d/"
+   done
+   ls -lnd claude-config/"$M"* home-keep/"$M"*
+   EOF
+   runops swap.sh
+   ```
+
+3. ワークスペースを起動し、メンバーに確かめてもらいます。おかしければ、同じやりかたで `<membership>.before-restore` から戻します
+4. 片付けます。退避したディレクトリと復元したコピーには、消すまで EFS の料金がかかります
+
+   ```bash
+   cat > clean.sh <<'EOF'
+   set -eu
+   M=<membership>; cd /mnt/efs
+   rm -rf claude-config/"$M".before-restore home-keep/"$M".before-restore aws-backup-restore_<ts>
+   EOF
+   runops clean.sh
+   aws ecs deregister-task-definition --task-definition af-restore-oneoff:<revision>
+   aws ecs delete-task-definitions --task-definitions af-restore-oneoff:<revision>
+   ```
+
+`ecs-ec2` の配備で測った結果: 1 人分の復元ジョブは約 90 秒で終わり、入れ替えたディレクトリは種類・所有者・権限・サイズ・パスのすべてが元と一致しました。
 
 ## ファイルシステム全体を戻す
 
@@ -174,9 +230,6 @@ aws backup describe-restore-job --restore-job-id <id>    # COMPLETED になる�
 
 - 変更の少ないファイルシステムなら、7 日分の復旧ポイントの費用は、全体のコピー 1 つと 1 週間分の変更の分ほどです。20 GB のファイルシステムで月 $1.2〜2 ほどです
 - スタックを消したあとも、すでに取ったポイントはそれぞれの予定で期限切れになります。`teardown.sh --purge-retained` は、ポイントとボールトをまとめて消します
-
-> [!NOTE]
-> 上の復元の手順は AWS Backup のドキュメントをもとに書いたもので、実際の配備ではまだ最初から最後まで試していません。
 
 ## 関連
 

@@ -120,20 +120,76 @@ This section and the next are for the members' file system (`EfsId`). The Contro
 
 AWS Backup never restores over live data. A restore into the same file system lands under a new top-level directory, `/aws-backup-restore_<timestamp>/`, beside the originals, keeping the paths below it. Up to five paths per job.
 
+The paths depend on the runtime ([What it protects](#what-it-protects)): `/claude-config/<membership>` and `/home-keep/<membership>` on `ecs-ec2`, `/claude-config/<membership>` and `/home/<membership>` on `ecs`.
+
 ```bash
 aws backup start-restore-job --recovery-point-arn <rp-arn> \
   --iam-role-arn "arn:aws:iam::$ACCT:role/$ROLE" --resource-type EFS \
   --metadata '{"file-system-id":"<efs-id>","newFileSystem":"false","Encrypted":"true",
     "PerformanceMode":"generalPurpose",
-    "ItemsToRestore":"[\"/home/<membership>\",\"/claude-config/<membership>\"]"}'
+    "ItemsToRestore":"[\"/claude-config/<membership>\",\"/home-keep/<membership>\"]"}'
 aws backup describe-restore-job --restore-job-id <id>    # wait for COMPLETED
 ```
 
-The restored copy is outside every access point, so no workspace can see it. Putting it back needs a mount of the file system root: a one-off Fargate task in the private subnets with the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`), an EFS volume on `$EFS` with root directory `/` and transit encryption on, running as root.
+The restored copy is outside every access point, so no workspace can see it. Putting it back needs a mount of the file system root, and the file system policy allows that to one role only: the home task's (`HomeOpsEfsRoleArn`, an output of `10-data`), with IAM authorization and TLS. A task with any other role fails to mount.
+
+So the copy-back runs as a one-off Fargate task built from the home task's definition, `af-<ingress stack>-home-ops`, which already has that role and the volume (the root `/` at `/mnt/efs`, transit encryption and IAM authorization on). It needs a definition of its own: the image's entrypoint is the Control Plane, and `--overrides` replaces the command but never the entrypoint. The image's `sh` is dash, so the script must be plain POSIX `sh` (no `<(…)`, no arrays).
+
+```bash
+INGRESS=<ingress stack>
+aws ecs describe-task-definition --task-definition "af-$INGRESS-home-ops" --query taskDefinition \
+  | jq '{family: "af-restore-oneoff", taskRoleArn, executionRoleArn, networkMode,
+         requiresCompatibilities, cpu, memory, runtimePlatform, volumes,
+         containerDefinitions: [.containerDefinitions[0]
+           | {name: "ops", image, essential, user, mountPoints, logConfiguration,
+              entryPoint: ["sh", "-c"]}]}' > restore-td.json
+aws ecs register-task-definition --cli-input-json file://restore-td.json \
+  --query 'taskDefinition.taskDefinitionArn' --output text
+```
+
+`runops` runs a script file in it, as root, with the private subnets (the `PrivateSubnets` output of `00-network`) and the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`). The cluster is the `ClusterName` output of `20-platform`. The task's output goes to the log group `/af/<ingress stack>/ws`, stream `home-ops/ops/<task id>`.
+
+```bash
+runops() {
+  aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition af-restore-oneoff \
+    --network-configuration 'awsvpcConfiguration={subnets=[<subnet-a>,<subnet-b>],securityGroups=[<home-ops sg>],assignPublicIp=DISABLED}' \
+    --overrides "$(jq -n --rawfile s "$1" '{containerOverrides: [{name: "ops", command: [$s]}]}')" \
+    --query 'tasks[0].taskArn' --output text
+}
+```
 
 1. Stop that member's workspace and ask them not to start it, so nothing writes to the directory while it is replaced
-2. In the task, run `mv /mnt/home/<membership> /mnt/home/<membership>.before-restore`, then `cp -a /mnt/aws-backup-restore_<ts>/home/<membership> /mnt/home/` (the same for `claude-config` / `home-keep`). Ownership comes back as it was backed up, which is the access point's uid/gid
-3. Start the workspace, have the member confirm, then delete `.before-restore` and the `aws-backup-restore_*` directory. EFS bills both until then
+2. Swap the directories. Ownership comes back as it was backed up, which is the access point's uid/gid. On `ecs`, the loop reads `claude-config home`
+
+   ```bash
+   cat > swap.sh <<'EOF'
+   set -eu
+   M=<membership>; R=/mnt/efs/aws-backup-restore_<ts>
+   cd /mnt/efs
+   for d in claude-config home-keep; do
+     mv "$d/$M" "$d/$M.before-restore"
+     cp -a "$R/$d/$M" "$d/"
+   done
+   ls -lnd claude-config/"$M"* home-keep/"$M"*
+   EOF
+   runops swap.sh
+   ```
+
+3. Start the workspace and have the member confirm. If something is wrong, swap back from `<membership>.before-restore` the same way
+4. Clean up. EFS bills the moved-aside directories and the restored copy until they are deleted
+
+   ```bash
+   cat > clean.sh <<'EOF'
+   set -eu
+   M=<membership>; cd /mnt/efs
+   rm -rf claude-config/"$M".before-restore home-keep/"$M".before-restore aws-backup-restore_<ts>
+   EOF
+   runops clean.sh
+   aws ecs deregister-task-definition --task-definition af-restore-oneoff:<revision>
+   aws ecs delete-task-definitions --task-definitions af-restore-oneoff:<revision>
+   ```
+
+Measured on an `ecs-ec2` deployment: the restore job for one member took about 90 seconds, and the swapped-in directories matched the originals in type, owner, mode, size and path.
 
 ## Restore the whole file system
 
@@ -174,9 +230,6 @@ The internal git repositories are on `CpDataFileSystem`, under `/cp-data/git/<te
 
 - Seven daily points of a file system that changes little cost roughly one full copy plus the week's changes: about $1.2–2 a month for 20 GB
 - After the stack is deleted, the points already taken keep expiring on their own schedule. `teardown.sh --purge-retained` deletes them and the vault at once
-
-> [!NOTE]
-> The restore steps above are written from the AWS Backup documentation and have not yet been run end to end on a real deployment.
 
 ## Related
 
