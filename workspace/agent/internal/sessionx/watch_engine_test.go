@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/agents"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/jirax"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
@@ -429,6 +431,79 @@ func TestWatchRoutesAnIssueReferenceToItsSource(t *testing.T) {
 	}
 	if code, w := do(`{"ref":"o/r#1","types":["pr.merged"]}`); code != 200 || w.Source != "github" {
 		t.Fatalf("pr ref: %d %+v", code, w)
+	}
+}
+
+// A watch that asks for Jira types goes to the Jira source even when its source was left at the
+// github default; an explicit source jira works too.
+func TestWatchRoutesJiraTypesToTheJiraSource(t *testing.T) {
+	newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	useWatchEngine(t, watch.New(watchDiskStore{}, newWatchSink(), stubSource{},
+		stubJira{stubReleases{kind: watch.JiraKind, subject: "jira:acme.atlassian.net/PROJ-7"}}))
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /sessions/{name}/watches", HandleWatchCreate)
+	do := func(body string) (int, watch.Subscription) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/sessions/a/watches", strings.NewReader(body)))
+		var c struct{ Watch watch.Subscription }
+		_ = json.Unmarshal(rec.Body.Bytes(), &c)
+		return rec.Code, c.Watch
+	}
+	if code, w := do(`{"ref":"PROJ-7:done","types":["jira.status.changed"]}`); code != 200 || w.Source != watch.JiraKind {
+		t.Fatalf("default source: %d %+v", code, w)
+	}
+	if code, w := do(`{"source":"jira","ref":"PROJ-7","types":["jira.resolved"]}`); code != 200 || w.Source != watch.JiraKind {
+		t.Fatalf("source jira: %d %+v", code, w)
+	}
+	if code, _ := do(`{"source":"jira","ref":"PROJ-7","types":["pr.merged"]}`); code == 200 {
+		t.Fatal("a Jira watch accepted a pull request type")
+	}
+}
+
+// A refused read keeps its status only, and a failed one a fixed text: Jira's error body and the
+// renewal path's text (which can name the bridge) never reach a watch error.
+func TestJiraWatchAnswerHidesProviderText(t *testing.T) {
+	ctx := context.Background()
+	a, err := jiraWatchAnswer(ctx, jirax.OnceAnswer{Body: []byte("Jira could not parse: SECRET-BODY"), Status: http.StatusBadRequest, Sent: 1}, nil)
+	if a.Status != http.StatusBadRequest || err != nil || a.Body != nil || a.Sent != 1 {
+		t.Fatalf("http error: %+v %v", a, err)
+	}
+	a, err = jiraWatchAnswer(ctx, jirax.OnceAnswer{Status: http.StatusTooManyRequests, RetryAfter: time.Minute, Sent: 2}, nil)
+	if a.Status != http.StatusTooManyRequests || a.RetryAfter != time.Minute || a.Sent != 2 || err != nil {
+		t.Fatalf("429: %+v %v", a, err)
+	}
+	a, err = jiraWatchAnswer(ctx, jirax.OnceAnswer{Sent: 1}, errors.New("POST https://cp.internal/bridge/refresh?t=SECRET-TOKEN: 502"))
+	if a.Status != 0 || a.Sent != 1 || err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), "internal") {
+		t.Fatalf("plain error: %+v %v", a, err)
+	}
+	done, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err = jiraWatchAnswer(done, jirax.OnceAnswer{}, errors.New("x")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cut read: %v", err)
+	}
+	a, err = jiraWatchAnswer(ctx, jirax.OnceAnswer{Body: []byte(`{"key":"PROJ-7"}`), Status: http.StatusOK, Sent: 1}, nil)
+	if a.Status != http.StatusOK || err != nil || string(a.Body) != `{"key":"PROJ-7"}` {
+		t.Fatalf("ok: %+v %v", a, err)
+	}
+}
+
+type stubJira struct{ stubReleases }
+
+func (s stubJira) Types() []string { return (&watch.Jira{}).Types() }
+
+func TestJiraSiteHost(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://Acme.atlassian.net":  "acme.atlassian.net",
+		"https://acme.atlassian.net/": "acme.atlassian.net",
+		"https://jira.corp:8443":      "jira.corp:8443",
+		"":                            "",
+		"acme.atlassian.net":          "",
+		"ftp://acme.atlassian.net":    "",
+	} {
+		if got := jiraSiteHost(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
 	}
 }
 

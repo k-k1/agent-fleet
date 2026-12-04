@@ -91,7 +91,7 @@ func watchEngine() *watch.Engine {
 		gh.Threads = watchThreads
 		bb := &watch.Bitbucket{Read: watchBitbucketPR}
 		watchEngineInst = watch.New(watchDiskStore{}, newWatchSink(), gh, bb, &watch.Time{}, watch.NewGitHubActions(gh),
-			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewGitHubIssues(gh), watch.NewStatus(),
+			watch.NewGitHubReleases(gh), watch.NewGitHubTags(gh), watch.NewGitHubIssues(gh), watch.NewStatus(), &watch.Jira{Get: watchJiraGet},
 			watch.NewBitbucketPipelines(bitbucketAuth, renewBitbucketAuth), &watch.FleetSource{Fleet: watchFleet{}})
 		watchEngineInst.SetWaker(cpWaker{})
 		watchEngineInst.Barred = watchBarred
@@ -414,6 +414,13 @@ func HandleWatchCreate(w http.ResponseWriter, r *http.Request) {
 	// (owner/repo#N, #N) name it when the watch asks for issue types.
 	if src == "github" {
 		if k := watch.IssuesKindFor(req.Ref, req.Types); k != "" {
+			src = k
+		}
+	}
+	// A Jira key never names a pull request: a watch left at the github default that asks for
+	// Jira types means the Jira source.
+	if src == "github" {
+		if k := watch.JiraKindFor(req.Types); k != "" {
 			src = k
 		}
 	}

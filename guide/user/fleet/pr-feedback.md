@@ -134,6 +134,21 @@ A session that waits for an issue to be done (a prerequisite another session is 
 - When GitHub rate-limits these extra reads, every issue watch on the connection waits until GitHub's stated time (two minutes when it names none); this is a wait, not a failed read
 - An issue that is deleted, or that you lose access to, ends the watch with a notice saying so
 
+### Jira tickets
+
+A session that waits for a Jira ticket (a fix another team is making, a ticket a release depends on) can watch it instead of re-reading it with `jira issue view` on a timer. The source is `jira`; a watch that asks for a `jira.*` type goes there by itself. `ref` is the ticket's key `PROJ-12` or its URL `https://<site>/browse/PROJ-12`. To wait for one status, add it after a colon to the key (not to the URL): `PROJ-12:done` or `PROJ-12:In Review`.
+
+| Type | Fires when |
+|---|---|
+| `jira.status.changed` | Without a target: the ticket moves to another status than the one it was in when the watch was made (with `until: deadline`, every later move is told, back to the first status included). With a status category as the target (`new`, `indeterminate` or `done`): the ticket enters any status of that category; moves between statuses of the category do not count, and a ticket already in it fires at the first check. With a status name as the target: the ticket enters that status (at the first check if it is in it already); leaving it and coming back is a new entry |
+| `jira.resolved` | the ticket has a resolution. A ticket that is already resolved fires at the first check; resolved again after it was reopened is told again |
+
+- `done`, `new` and `indeterminate` always mean the category (`Done` too, whatever the case). Any other target is a status name (or a status id), looked up among the statuses of the ticket's issue type in its project when the watch is made; a name that is not there is refused
+- The status name and the resolution arrive as quoted data
+- The ticket is read with your own Jira connection (the one the `jira` command uses, renewed the same way) about every 2 minutes. Each read counts toward your Jira site's request limits; Jira watches make at most 30 requests a minute together, one at a time, and are never re-sent. When Jira answers "too many requests", every Jira watch waits as long as Jira asks (at least 30 seconds), or 2 minutes when it names no time
+- Only what each read shows is compared: a move to another status and back between two reads is not seen. A status the ticket entered before the watch was made is not told. That is judged by the ticket's update time in the first answer that showed the status, against the Workspace's clock, so a skewed clock or an edit right after the move can shift it by that much
+- A ticket that is deleted or that you can no longer read, or a Jira connection that now points to another site, ends the watch with a notice saying so. A disconnected or rejected connection keeps the watch and shows the error in the watch list until you reconnect
+
 ### Waiting for a hosted service to recover (status pages)
 
 When GitHub or an Atlassian cloud service has an outage, an agent can wait for the recovery instead of setting timers and reading the status page by hand (`watch` with `source: status`). It reads the service's public status page (Statuspage API), so no credentials are needed. This is for the hosted services only: Bitbucket Data Center and self-hosted Jira have no public status page.
@@ -210,6 +225,7 @@ A session waiting on a watch looks idle, so the session's chat view lists its li
 | Timers with `wake` | 250 outstanding wake bookings per member, shared by all that member's workspaces |
 | Bitbucket watches | 10 per workspace, read about every 5 minutes (to stay within Bitbucket's hourly request limit) |
 | Bitbucket Pipelines watches | 5 per workspace, counted separately from the pull request watches above |
+| Jira watches | 20 per workspace, read about every 2 minutes |
 
 - On Bitbucket, new unresolved review threads cannot be watched: Bitbucket does not report which threads are resolved
 - On Bitbucket, a pull request counts as ready to merge once someone approved it and nobody asks for changes
