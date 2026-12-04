@@ -13,6 +13,35 @@ From 0.24.0, a line that came from a GitHub issue ends with its number, linked t
 <https://github.com/k-k1/agent-fleet/issues>, where bugs and requests are tracked.
 
 ---
+## [0.54.0](0.54.0.md) — 2026-12-04
+
+**CLI pins** — Claude Code 2.1.336 / OpenCode 2.4.4 / Codex 0.173.0 / Copilot 1.0.120 / Antigravity 1.5.23
+
+**New / Improved**
+
+- **[deploy]** `install-ecs.sh` builds or upgrades ECS and ec2-single from AWS CloudShell; `standup.sh --params-dir` starts a first ECS build from example files ([#5782](https://github.com/k-k1/agent-fleet/issues/5782), [#5787](https://github.com/k-k1/agent-fleet/issues/5787), [#5743](https://github.com/k-k1/agent-fleet/issues/5743))
+- **[compose]** `install-compose.sh` writes `.env` on Linux; `./update.sh` upgrades in one command, with a backup and `--dry-run` ([#5786](https://github.com/k-k1/agent-fleet/issues/5786), [#5785](https://github.com/k-k1/agent-fleet/issues/5785))
+- **[deploy]** Deployment administrators get a Console notice when a newer release is out (Admin → Deployment → New releases) ([#5784](https://github.com/k-k1/agent-fleet/issues/5784))
+- **[mcp]** MCP call counts per day and server in Settings → Workspace, every member's in Tenant settings → Operations; a daily call limit per member on OAuth servers ([#5629](https://github.com/k-k1/agent-fleet/issues/5629), [#5630](https://github.com/k-k1/agent-fleet/issues/5630), [#5631](https://github.com/k-k1/agent-fleet/issues/5631))
+- **[terminals]** Terminal cards show command, folder or SSM profile and last use; Duplicate a shell or SSM login ([#5773](https://github.com/k-k1/agent-fleet/issues/5773), [#5772](https://github.com/k-k1/agent-fleet/issues/5772))
+- **[claude]** The context gauge follows the 400K auto-compact; turning the setting off moves compaction back to about 1M ([#5770](https://github.com/k-k1/agent-fleet/issues/5770))
+- **[sessions]** A Claude turn wound down at the limit books the resume; a resume that did not land is not rebooked at once ([#5691](https://github.com/k-k1/agent-fleet/issues/5691), [#5693](https://github.com/k-k1/agent-fleet/issues/5693), [#5806](https://github.com/k-k1/agent-fleet/issues/5806))
+- **[pr-feedback]** A PR closed before its new link was first read, or reopened and closed again, is told ([#5658](https://github.com/k-k1/agent-fleet/issues/5658), [#5713](https://github.com/k-k1/agent-fleet/issues/5713))
+- **[oauth]** A failed Bitbucket or Jira token exchange is logged with the provider's error ([#4976](https://github.com/k-k1/agent-fleet/issues/4976), [#5704](https://github.com/k-k1/agent-fleet/issues/5704))
+- **[workspace]** Fewer file reads on shared homes from the session list and memory snapshots ([#5751](https://github.com/k-k1/agent-fleet/issues/5751), [#5752](https://github.com/k-k1/agent-fleet/issues/5752))
+- **[image]** AWS CLI 2.43.2, GitHub CLI 2.106.1, mcp-grafana 2.5.0, Chromium 156.0.8078.129; gitleaks and npm's tar patched; DOMPurify 3.5.1 ([#5680](https://github.com/k-k1/agent-fleet/issues/5680), [#5681](https://github.com/k-k1/agent-fleet/issues/5681))
+
+**Fixed**
+
+- **[memo-auto-run]** Stopped runs no longer stay Unknown holding slots; End in the run history ([#5816](https://github.com/k-k1/agent-fleet/issues/5816))
+- **[sessions]** Archived sessions cannot be started; a restore that meets an archive, move or start says so; purge no longer races a restore ([#5590](https://github.com/k-k1/agent-fleet/issues/5590), [#5718](https://github.com/k-k1/agent-fleet/issues/5718), [#5414](https://github.com/k-k1/agent-fleet/issues/5414))
+- **[active]** The bulk archive dialog keeps a session restored in another tab visible ([#5607](https://github.com/k-k1/agent-fleet/issues/5607), [#5702](https://github.com/k-k1/agent-fleet/issues/5702))
+- **[muse]** Cards show the turn's real answer; **[agy]** resume uses the model the chat shows ([#5535](https://github.com/k-k1/agent-fleet/issues/5535), [#5722](https://github.com/k-k1/agent-fleet/issues/5722), [#5538](https://github.com/k-k1/agent-fleet/issues/5538))
+- **[memo]** A lost-answer retry skips memos deleted meanwhile; a run's answer read survives a workspace upgrade ([#5024](https://github.com/k-k1/agent-fleet/issues/5024), [#5415](https://github.com/k-k1/agent-fleet/issues/5415), [#5728](https://github.com/k-k1/agent-fleet/issues/5728))
+- **[sessions]** Symlink-started sessions sit under their copy; parentless worktree files can be queued to a repository; a late launch keeps a newer draft; tree levels for screen readers ([#5267](https://github.com/k-k1/agent-fleet/issues/5267), [#5612](https://github.com/k-k1/agent-fleet/issues/5612), [#5604](https://github.com/k-k1/agent-fleet/issues/5604), [#5622](https://github.com/k-k1/agent-fleet/issues/5622), [#5679](https://github.com/k-k1/agent-fleet/issues/5679))
+- **[compose]** `backup.sh` with your own proxy no longer archives a running database ([#5767](https://github.com/k-k1/agent-fleet/issues/5767))
+- **[worktrees]** A copy whose git metadata changes mid-read is not misfiled; a refused share says it could not be confirmed ([#5615](https://github.com/k-k1/agent-fleet/issues/5615), [#5616](https://github.com/k-k1/agent-fleet/issues/5616), [#5489](https://github.com/k-k1/agent-fleet/issues/5489))
+
 ## [0.53.0](0.53.0.md) — 2026-12-02
 
 **CLI pins** — Claude Code 2.1.334 / OpenCode 2.4.3 / Copilot 1.0.118 / Antigravity 1.5.21 / Cursor 2026.12.01-2cce722 / Kiro 3.8.1 / rtk 1.3.0

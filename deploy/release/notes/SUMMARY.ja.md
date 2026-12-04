@@ -12,6 +12,35 @@
 <https://github.com/k-k1/agent-fleet/issues>（不具合と要望の管理先）へリンクしています。
 
 ---
+## [0.54.0](0.54.0.ja.md) — 2026-12-04
+
+**CLI ピン** — Claude Code 2.1.336 / OpenCode 2.4.4 / Codex 0.173.0 / Copilot 1.0.120 / Antigravity 1.5.23
+
+**New / Improved**
+
+- **[配備]** `install-ecs.sh` が AWS CloudShell から ECS と ec2-single を作成・アップグレード。`standup.sh --params-dir` で ECS の初回構築を例のファイルから始められる ([#5782](https://github.com/k-k1/agent-fleet/issues/5782), [#5787](https://github.com/k-k1/agent-fleet/issues/5787), [#5743](https://github.com/k-k1/agent-fleet/issues/5743))
+- **[compose]** Linux では `install-compose.sh` が `.env` を書く。`./update.sh` で 1 コマンドのアップグレード（バックアップ、`--dry-run`） ([#5786](https://github.com/k-k1/agent-fleet/issues/5786), [#5785](https://github.com/k-k1/agent-fleet/issues/5785))
+- **[配備]** 新しいリリースが出ると配備管理者に Console で通知（管理 → 配備全体 → 新リリースの通知） ([#5784](https://github.com/k-k1/agent-fleet/issues/5784))
+- **[mcp]** 設定 → ワークスペースに日ごと・サーバーごとの MCP 呼び出し数、テナント設定 → 運用に全メンバー分。OAuth のサーバーにメンバーごとの 1 日の呼び出し上限 ([#5629](https://github.com/k-k1/agent-fleet/issues/5629), [#5630](https://github.com/k-k1/agent-fleet/issues/5630), [#5631](https://github.com/k-k1/agent-fleet/issues/5631))
+- **[ターミナル]** カードにコマンド・フォルダまたは SSM のプロファイルと最終使用。シェルと SSM ログインを複製 ([#5773](https://github.com/k-k1/agent-fleet/issues/5773), [#5772](https://github.com/k-k1/agent-fleet/issues/5772))
+- **[claude]** コンテキストのゲージが約 40 万トークンの自動圧縮に追従。設定をオフにすると圧縮点は約 100 万トークンに戻る ([#5770](https://github.com/k-k1/agent-fleet/issues/5770))
+- **[セッション]** 上限で締めくくった Claude のターンも再開を予約。届かなかった再開はすぐには予約し直さない ([#5691](https://github.com/k-k1/agent-fleet/issues/5691), [#5693](https://github.com/k-k1/agent-fleet/issues/5693), [#5806](https://github.com/k-k1/agent-fleet/issues/5806))
+- **[PR フィードバック]** 新しいリンクを最初に読む前に閉じた PR、再オープン後にまた閉じた PR を通知 ([#5658](https://github.com/k-k1/agent-fleet/issues/5658), [#5713](https://github.com/k-k1/agent-fleet/issues/5713))
+- **[oauth]** Bitbucket・Jira のトークン交換の失敗を、プロバイダーのエラーとともにログに記録 ([#4976](https://github.com/k-k1/agent-fleet/issues/4976), [#5704](https://github.com/k-k1/agent-fleet/issues/5704))
+- **[ワークスペース]** 共有のホームで、セッション一覧と記憶のスナップショットが読むファイルを削減 ([#5751](https://github.com/k-k1/agent-fleet/issues/5751), [#5752](https://github.com/k-k1/agent-fleet/issues/5752))
+- **[イメージ]** AWS CLI 2.43.2、GitHub CLI 2.106.1、mcp-grafana 2.5.0、Chromium 156.0.8078.129。gitleaks と npm の tar を修正。DOMPurify 3.5.1 ([#5680](https://github.com/k-k1/agent-fleet/issues/5680), [#5681](https://github.com/k-k1/agent-fleet/issues/5681))
+
+**Fixed**
+
+- **[メモの自動実行]** 止まった実行が「不明」のまま枠を占めない。実行履歴で「終了」 ([#5816](https://github.com/k-k1/agent-fleet/issues/5816))
+- **[セッション]** アーカイブしたセッションは開始できない。アーカイブ・移動・開始と重なった復元はその旨を伝える。ごみ箱の削除が復元と競合しない ([#5590](https://github.com/k-k1/agent-fleet/issues/5590), [#5718](https://github.com/k-k1/agent-fleet/issues/5718), [#5414](https://github.com/k-k1/agent-fleet/issues/5414))
+- **[稼働中]** 一括アーカイブのダイアログで、別のタブで復元したセッションを表示し続ける ([#5607](https://github.com/k-k1/agent-fleet/issues/5607), [#5702](https://github.com/k-k1/agent-fleet/issues/5702))
+- **[muse]** カードにそのターンの本当の回答。**[agy]** 再開はチャットに出ているモデルを使う ([#5535](https://github.com/k-k1/agent-fleet/issues/5535), [#5722](https://github.com/k-k1/agent-fleet/issues/5722), [#5538](https://github.com/k-k1/agent-fleet/issues/5538))
+- **[メモ]** 答えが失われた送信の再送は、その間に消したメモを除く。実行の回答の読み取りがワークスペースのアップグレードで壊れない ([#5024](https://github.com/k-k1/agent-fleet/issues/5024), [#5415](https://github.com/k-k1/agent-fleet/issues/5415), [#5728](https://github.com/k-k1/agent-fleet/issues/5728))
+- **[セッション]** シンボリックリンク経由のセッションは作業コピーの下に。親の分からない worktree のファイルもリポジトリを選んでキューへ。遅れた起動が新しい下書きを消さない。スクリーンリーダーにツリーの階層 ([#5267](https://github.com/k-k1/agent-fleet/issues/5267), [#5612](https://github.com/k-k1/agent-fleet/issues/5612), [#5604](https://github.com/k-k1/agent-fleet/issues/5604), [#5622](https://github.com/k-k1/agent-fleet/issues/5622), [#5679](https://github.com/k-k1/agent-fleet/issues/5679))
+- **[compose]** 自前のプロキシの配備で `backup.sh` が動いているデータベースをアーカイブしない ([#5767](https://github.com/k-k1/agent-fleet/issues/5767))
+- **[worktree]** 読み取り中に git のメタデータが変わった作業コピーを誤って置かない。断った共有は確認できなかったと伝える ([#5615](https://github.com/k-k1/agent-fleet/issues/5615), [#5616](https://github.com/k-k1/agent-fleet/issues/5616), [#5489](https://github.com/k-k1/agent-fleet/issues/5489))
+
 ## [0.53.0](0.53.0.ja.md) — 2026-12-02
 
 **CLI ピン** — Claude Code 2.1.334 / OpenCode 2.4.3 / Copilot 1.0.118 / Antigravity 1.5.21 / Cursor 2026.12.01-2cce722 / Kiro 3.8.1 / rtk 1.3.0

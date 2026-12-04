@@ -3,6 +3,10 @@
 [Agent Fleet](https://github.com/k-k1/agent-fleet-dist) のリリースノート索引です。各項目はリリース
 ページへのリンクで、完全なノートはそちらにあります。English: [CHANGELOG.md](CHANGELOG.md).
 
+## [0.54.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.54.0) — 2026-12-04
+
+AWS CloudShell で 1 つのコマンドを実行すれば、ECS または ec2-single の配備を作り、アップグレードできるようになりました。Docker Compose では、Linux のインストーラが `.env` まで書き、1 コマンドでアップグレードする `update.sh` が加わります。新しいリリースが出たことを配備管理者に知らせ、MCP のツールの呼び出しを数えてメンバーごとに 1 日の上限を設けられ、ターミナルのビューは複製できるカードで表示します。
+
 ## [0.53.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.53.0) — 2026-12-02
 
 Agent Fleet が Claude Code の機能フラグの取得を既定で止めなくなったため、Claude Code のセッションで MCP サーバーが配るスキルと Remote Control が使えます。設定にはサブスクリプションの上限の推移グラフが加わり、稼働中のビューでは worktree の停止中のセッションをまとめてアーカイブでき、Antigravity の上限の扱いとモデルの固定は最新の版に追従します。
