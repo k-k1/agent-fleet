@@ -36,9 +36,23 @@ if [ "$(basename "$0")" = update.sh ]; then
   echo "$VERSION" > "$STUB_STATE/stack"
   [ "${STUB_UPDATE_FAIL:-0}" != 1 ] || exit 1
 fi
+# capture-env.sh writes its record in place, file by file; STUB_CAPTURE_FAIL=1 fails after
+# emptying one, the way a throttled read part way does.
+if [ "$(basename "$0")" = capture-env.sh ]; then
+  set -- "$@"; prof="" reg="" st=af-ecs-ingress
+  while [ $# -gt 0 ]; do case "$1" in --profile) prof="$2"; shift ;; --region) reg="$2"; shift ;; --stack) st="$2"; shift ;; esac; shift; done
+  key="$prof.$reg"; [ "$st" = af-ecs-ingress ] || key="$key.$st"
+  d="$AF_DEPLOY_STATE_DIR/$key"; mkdir -p "$d/params"
+  : > "$d/params/10-data"
+  [ "${STUB_CAPTURE_FAIL:-0}" != 1 ] || exit 1
+  echo "Persistence=retain" > "$d/params/10-data"
+  echo "AF_IMAGE_TAG=$(cat "$STUB_STATE/stack" 2>/dev/null)" > "$d/env"
+fi
 EOF
     chmod +x "$b/$s"
   done
+  # The real template: the installer reads the fixed ECR repository names from it.
+  mkdir -p "$b/cfn"; cp "$ROOT/deploy/aws/ecs/cfn/20-platform.yaml" "$b/cfn/"
   ( cd "$d/stage" && tar czf "$d/v$v/agent-fleet-$v.tar.gz" "agent-fleet-$v" )
   ( cd "$d/v$v" && sha256sum "agent-fleet-$v.tar.gz" > SHA256SUMS )
 }
@@ -59,9 +73,11 @@ case "$args" in
   *"configure get cli_history"*) [ "${STUB_CLI_HISTORY:-0}" = 1 ] && echo enabled; exit 0 ;;
   *"configure get region"*) [ -z "${STUB_PROFILE_REGION:-}" ] || echo "$STUB_PROFILE_REGION"; exit 0 ;;
   *"configure set"*) exit 0 ;;
-  *"sts get-caller-identity"*) printf '123456789012\tarn:aws:sts::123456789012:assumed-role/x/y\n' ;;
+  *"sts get-caller-identity"*) echo "cfg=${AWS_CONFIG_FILE:-} creds=${AWS_SHARED_CREDENTIALS_FILE:-}" >> "$STUB_LOG"
+    printf '123456789012\tarn:aws:sts::123456789012:assumed-role/x/y\n' ;;
   *"cloudformation describe-stacks"*)
     [ -z "${STUB_CFN_ERROR:-}" ] || { echo "$STUB_CFN_ERROR" >&2; exit 254; }
+    [[ "$args" != *"--stack-name afb-platform "* ]] || [ -z "${STUB_PLATFORM_ERROR:-}" ] || { echo "$STUB_PLATFORM_ERROR" >&2; exit 254; }
     case "$args" in *"--stack-name afb-ingress "*|*"--stack-name af-ecs-ingress "*|*"--stack-name afi-ingress "*) ;;
       *) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id x does not exist" >&2; exit 254 ;; esac
     if [ ! -s "$STUB_STATE/stack" ]; then
@@ -69,12 +85,18 @@ case "$args" in
     fi
     case "$args" in
       *StackStatus*) echo "${STUB_STATUS:-UPDATE_COMPLETE}" ;;
+      *StackId*) echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/x/${STUB_STACK_ID:-id1}" ;;
       *"'ImageTag'"*) [ -z "${STUB_PARAM_ERROR:-}" ] || { echo "$STUB_PARAM_ERROR" >&2; exit 254; }; cat "$STUB_STATE/stack" ;;
       *"'Fqdn'"*) echo af.example.test ;;
     esac ;;
-  *"ecr describe-repositories --repository-names af-control-plane"*)
-    [ "${STUB_ECR_TAKEN:-0}" = 1 ] && { echo af-control-plane; exit 0; }
-    echo "An error occurred (RepositoryNotFoundException) when calling the DescribeRepositories operation" >&2; exit 254 ;;
+  # STUB_ECR_REPOS: the repositories in this region (another deployment's, for the test).
+  *"ecr describe-repositories"*) echo "${STUB_ECR_REPOS:-}" ;;
+  # An ECR tag holds what was copied there ($STUB_STATE/ecr_<repo>).
+  *"ecr describe-images"*)
+    [ -z "${STUB_ECR_IMG_ERROR:-}" ] || { echo "$STUB_ECR_IMG_ERROR" >&2; exit 254; }
+    r="${args#*--repository-name }"; r="${r%% *}"
+    [ -e "$STUB_STATE/ecr_$r" ] || { echo "An error occurred (ImageNotFoundException) when calling the DescribeImages operation: not found" >&2; exit 254; }
+    cat "$STUB_STATE/ecr_$r" ;;
   *"route53 list-hosted-zones"*)
     printf '/hostedzone/ZPRIV1\texample.test.\tTrue\n/hostedzone/ZOTHER1\tother.test.\tFalse\n/hostedzone/ZEXAMPLE1\texample.test.\tFalse\n' ;;
   *"ssm get-parameter --name "*)
@@ -90,6 +112,8 @@ case "$args" in
     p="${args#*file://}"; p="${p%% *}"
     [ "$p" != /dev/stdin ] || { echo "Error parsing parameter 'cli-input-json': Invalid JSON received." >&2; exit 252; }
     echo "mode $(stat -c %a "$p")" >> "$STUB_LOG"
+    # STUB_PUT_HANG=1: the call is still waiting when the run is interrupted.
+    [ "${STUB_PUT_HANG:-0}" != 1 ] || { echo put-hang >> "$STUB_LOG"; sleep 30; }
     n="$(sed -n 's/.*"Name":"\([^"]*\)".*/\1/p' "$p")"; f="$STUB_STATE/ssm${n//\//_}"
     if [ -e "$f" ] && grep -q '"Overwrite":false' "$p"; then
       echo "An error occurred (ParameterAlreadyExists) when calling the PutParameter operation" >&2; exit 254
@@ -105,13 +129,7 @@ cat > "$W/bin/crane" <<'EOF'
 [ "$1" != auth ] || cat >/dev/null
 echo "crane $*" >> "$STUB_LOG"
 case "$1" in
-  digest)
-    case "$2" in
-      ghcr.io/*) echo "$GHCR_DIGEST" ;;
-      *) r="${2#*/}"; r="${r%%:*}"
-         [ -e "$STUB_STATE/ecr_$r" ] || { echo "Error: MANIFEST_UNKNOWN: manifest unknown" >&2; exit 1; }
-         cat "$STUB_STATE/ecr_$r" ;;
-    esac ;;
+  digest) case "$2" in ghcr.io/*) echo "$GHCR_DIGEST" ;; *) echo "unexpected: crane digest $2" >&2; exit 1 ;; esac ;;
   copy) r="${3#*/}"; r="${r%%:*}"; echo "${2#*@}" > "$STUB_STATE/ecr_$r" ;;
 esac
 EOF
@@ -121,7 +139,9 @@ export PATH="$W/bin:$PATH"
 # Every run starts from a clean environment: only what a case names is set.
 run_env=(HOME="$W/home" PATH="$PATH" STUB_LOG="$LOG" GHCR_DIGEST="$GHCR_DIGEST"
          AF_VERSION="$VER" AF_DIST_URL_BASE="file://$W/rel" AF_TTY="$W/no-tty"
-         AWS_CONTAINER_CREDENTIALS_FULL_URI=http://127.0.0.1:1/creds AWS_REGION=ap-northeast-3)
+         AWS_CONTAINER_CREDENTIALS_FULL_URI=http://127.0.0.1:1/creds AWS_REGION=ap-northeast-3
+         AF_DEPLOY_STATE_DIR="$W/deploy-state" TMPDIR="$W/tmp")
+REC="$W/deploy-state/agent-fleet-cloudshell.ap-northeast-3.afb-ingress"
 run() { # run <name> [VAR=value ...]: run the installer, output in $W/out.<name>
   local name="$1"; shift
   : > "$LOG"
@@ -133,7 +153,7 @@ ANSWERS=(AF_INSTALL_FQDN=af.example.test AF_INSTALL_ADMIN=a@example.test
          AF_INSTALL_GOOGLE_CLIENT_ID=gid.apps AF_INSTALL_GOOGLE_CLIENT_SECRET='s3cr"et\x'
          AF_INSTALL_STACK_PREFIX=afb)
 PDIR="$W/home/agent-fleet-ecs/$ACCT-ap-northeast-3-afb-ingress"
-mkdir -p "$W/home"
+mkdir -p "$W/home" "$W/tmp"
 
 echo "== 1: no terminal and no answers: refuse, change nothing =="
 rc=0; run none || rc=$?
@@ -179,6 +199,9 @@ hasnt "ssm put-parameter"
 [ "$(cat "$STATE/ssm_af-cp_master-key")" = "$mk_before" ] || fail "master-key was overwritten"
 grep -q "continuing the build" "$W/out.build" || fail "the re-run did not say it continues"
 cmp -s "$PDIR/params/30-ingress" "$W/30-ingress.saved" || fail "the re-run rewrote the answers"
+[ -s "$REC/env" ] || fail "the build was not recorded"
+grep -q "cfg=$W/home/agent-fleet-ecs/aws/config creds=$W/home/agent-fleet-ecs/aws/credentials" "$LOG" \
+  || fail "the CloudShell run did not use a config of its own"
 
 echo "== 3b: a traced run (bash -x) prints no secret =="
 rm -rf "$PDIR" "$STATE/ssm_af-cp_master-key"
@@ -194,6 +217,32 @@ rm -rf "$PDIR"
 rc=0; run mismatch "${ANSWERS[@]}" AF_INSTALL_GOOGLE_CLIENT_SECRET=another || rc=$?
 { [ "$rc" = 1 ] && grep -q "AF_INSTALL_REPLACE_SECRET=1" "$W/out.mismatch"; } || fail "a different client secret was used silently ($rc)"
 hasnt "standup.sh"
+# The same answers again: the directory the first attempt saved is continued, and the given
+# secret is still compared.
+rc=0; run mismatch2 "${ANSWERS[@]}" AF_INSTALL_GOOGLE_CLIENT_SECRET=another || rc=$?
+{ [ "$rc" = 1 ] && grep -q "continuing the build" "$W/out.mismatch2" && grep -q "AF_INSTALL_REPLACE_SECRET=1" "$W/out.mismatch2"; } \
+  || fail "a re-run skipped the client secret check ($rc)"
+hasnt "standup.sh"
+
+echo "== 3e: an IdP secret stored as a plain String is not used =="
+cp "$STATE/ssm_af-cp_google-client-secret" "$W/gcs.saved"
+sed -i 's/"Type":"SecureString"/"Type":"String"/' "$STATE/ssm_af-cp_google-client-secret"
+rc=0; run plainstr AF_INSTALL_STACK_PREFIX=afb || rc=$?
+{ [ "$rc" = 1 ] && grep -q "google-client-secret is String, not a SecureString" "$W/out.plainstr"; } || fail "a String client secret was used ($rc)"
+cp "$W/gcs.saved" "$STATE/ssm_af-cp_google-client-secret"
+
+echo "== 3f: a run interrupted while a secret is on its way to SSM leaves no file behind =="
+rm -rf "$PDIR" "$STATE/ssm_af-cp_master-key" "$STATE/ssm_af-cp_cookie-secret"; rm -rf "${W:?}/tmp/"*
+: > "$LOG"
+setsid env -i "${run_env[@]}" STUB_STATE="$STATE" STUB_PUT_HANG=1 "${ANSWERS[@]}" bash "$INSTALL" > "$W/out.intr" 2>&1 &
+pid=$!
+for _ in $(seq 1 100); do grep -q put-hang "$LOG" && break; sleep 0.1; done
+grep -q put-hang "$LOG" || fail "the interrupted run never reached put-parameter"
+[ -n "$(find "$W/tmp" -name p.json)" ] || fail "the test did not catch the parameter file in place"
+# HUP, a closed CloudShell tab: a background job here ignores INT, so INT would test nothing.
+kill -HUP -- "-$pid"; rc=0; wait "$pid" || rc=$?
+[ "$rc" = 129 ] || fail "the interrupted run did not stop on the hangup ($rc)"
+[ -z "$(find "$W/tmp" -name p.json)" ] || fail "an interrupted run left a secret on disk"
 
 echo "== 3d: an SSM read that fails is not 'absent' =="
 rm -rf "$PDIR"
@@ -220,16 +269,28 @@ grep -qx 'Persistence=delete' "$P2/params/10-data" || fail "Persistence=delete"
 
 echo "== 4b: another deployment's ECR repositories in this region stop the run before SSM =="
 rm -rf "$STATE"/ssm_*
-rc=0; run ecrtaken "${ANSWERS[@]}" AF_INSTALL_STACK_PREFIX=afz STUB_ECR_TAKEN=1 || rc=$?
-{ [ "$rc" = 1 ] && grep -q "another deployment uses ap-northeast-3" "$W/out.ecrtaken"; } || fail "a second deployment in one region was not stopped"
+rc=0; run ecrtaken "${ANSWERS[@]}" AF_INSTALL_STACK_PREFIX=afz STUB_ECR_REPOS="other af-workspace" || rc=$?
+{ [ "$rc" = 1 ] && grep -q "another deployment uses ap-northeast-3 (ECR repository af-workspace" "$W/out.ecrtaken"; } || fail "a second deployment in one region was not stopped"
 hasnt "ssm put-parameter"; hasnt "standup.sh"
+# A parameter directory of one's own goes through the same check, against the stacks it names.
+rc=0; run ecrtaken2 AF_INSTALL_PARAMS_DIR="$PDIR" AF_INSTALL_STACK_PREFIX=afb STUB_ECR_REPOS=af-control-plane || rc=$?
+{ [ "$rc" = 1 ] && grep -q "stack afb-platform is not built" "$W/out.ecrtaken2"; } || fail "AF_INSTALL_PARAMS_DIR skipped the region check"
+hasnt "ssm put-parameter"
+# An unreadable platform stack stops the run; it is not "not built".
+rc=0; run platerr "${ANSWERS[@]}" STUB_PLATFORM_ERROR="An error occurred (Throttling) when calling the DescribeStacks operation" || rc=$?
+{ [ "$rc" = 1 ] && grep -q "cannot read stack afb-platform" "$W/out.platerr"; } || fail "an unreadable platform stack was taken for an empty region"
+hasnt "ssm put-parameter"
 
 echo "== 5: the stack runs this version: report, build nothing =="
 echo "$VER" > "$STATE/stack"
 run same AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.same"; fail "the same-version run failed"; }
 hasnt "standup.sh"; hasnt "update.sh"
-has "capture-env.sh"
+hasnt "capture-env.sh"   # recorded by the build already
 grep -q "already runs $VER" "$W/out.same" || fail "the same version was not reported"
+# A build cut off after the ingress stack was created has no record yet: the re-run makes one.
+rm -rf "$REC"
+run same2 AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.same2"; fail "the same-version run without a record failed"; }
+[ -s "$REC/env" ] || fail "a missing record was not made"
 
 echo "== 5b: read from a real pipe (curl | bash): a command that reads stdin cannot eat the script =="
 : > "$LOG"
@@ -250,7 +311,7 @@ run upg AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 || { cat "$W/out.upg"; fail
 has "crane copy ghcr.io/k-k1/agent-fleet/control-plane@$GHCR_DIGEST $ACCT.dkr.ecr.ap-northeast-3.amazonaws.com/af-control-plane:$VER"
 has "crane copy ghcr.io/k-k1/agent-fleet/workspace@$GHCR_DIGEST $ACCT.dkr.ecr.ap-northeast-3.amazonaws.com/af-workspace:$VER"
 has "update.sh VERSION=$VER stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress"
-has "capture-env.sh VERSION= stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --force"
+grep -qx "AF_IMAGE_TAG=$VER" "$REC/env" || fail "the record does not name the new tag after the upgrade"
 hasnt "standup.sh"
 [ "$(grep -n "crane copy" "$LOG" | head -1 | cut -d: -f1)" -lt "$(grep -n "update.sh" "$LOG" | cut -d: -f1)" ] \
   || fail "update.sh ran before the images were in ECR"
@@ -266,11 +327,37 @@ grep -q "did not finish last time" "$W/out.upg-again" || fail "the unfinished up
 run upg-done AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 || fail "the run after a finished upgrade failed"
 hasnt "update.sh"
 
+echo "== 6b2: a capture that fails after the upgrade leaves the old record whole, and is retried =="
+echo 9.9.8 > "$STATE/stack"; rm -f "$STATE"/ecr_*; cp -r "$REC" "$W/rec.saved"
+rc=0; run capfail AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 STUB_CAPTURE_FAIL=1 || rc=$?
+diff -r "$REC" "$W/rec.saved" > /dev/null || fail "a failed capture changed the record"
+grep -q "record in .* is unchanged" "$W/out.capfail" || fail "the failed capture was not reported"
+run capretry AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.capretry"; fail "the retry run failed"; }
+hasnt "update.sh"
+grep -qx "AF_IMAGE_TAG=$VER" "$REC/env" || fail "the next run did not retry the capture"
+rm -rf "$W/rec.saved"
+
+echo "== 6b3: an old upgrade marker neither overrides the version order nor another stack =="
+mk="$W/home/agent-fleet-ecs/state/$ACCT-ap-northeast-3-afb-ingress.upgrading"
+echo "9.9.9 arn:aws:cloudformation:ap-northeast-3:123456789012:stack/x/id1" > "$mk"
+echo 9.9.10 > "$STATE/stack"
+rc=0; run stale AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 || rc=$?
+[ "$rc" = 1 ] || fail "a stale marker let 9.9.9 go over 9.9.10 ($rc)"
+hasnt "update.sh"
+echo "$VER" > "$STATE/stack"
+run otherstack AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 STUB_STACK_ID=id2 || fail "the other-stack run failed"
+hasnt "update.sh"
+grep -q "already runs $VER" "$W/out.otherstack" || fail "a marker of another stack was followed"
+rm -f "$mk"
+
 echo "== 6c: an ECR tag that holds something else than the release is refused, not deployed =="
 echo 9.9.8 > "$STATE/stack"; echo sha256:2222 > "$STATE/ecr_af-control-plane"
 rc=0; run ecrdiff AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 || rc=$?
 { [ "$rc" = 1 ] && grep -q "pushed some other way" "$W/out.ecrdiff"; } || fail "a foreign ECR tag was used"
 hasnt "update.sh"; rm -f "$STATE"/ecr_*
+rc=0; run ecrerr AF_INSTALL_STACK_PREFIX=afb AF_INSTALL_YES=1 STUB_ECR_IMG_ERROR="An error occurred (AccessDeniedException) when calling the DescribeImages operation" || rc=$?
+{ [ "$rc" = 1 ] && grep -q "cannot read ECR af-control-plane" "$W/out.ecrerr"; } || fail "a refused ECR read was taken for a missing tag"
+hasnt "crane copy"
 
 echo "== 7: versions: a downgrade is refused, a release after its pre-release is not =="
 echo 10.0.0 > "$STATE/stack"
@@ -323,12 +410,10 @@ hasnt "agent-fleet-cloudshell"
 # A new region has no saved answers, so this run stops at the first question; the region is the point.
 run profregion AWS_REGION= AF_PROFILE=mine STUB_PROFILE_REGION=eu-west-1 AF_INSTALL_STACK_PREFIX=afb || true
 has "aws --profile mine --region eu-west-1 sts get-caller-identity"
-mkdir -p "$W/home/.aws"; printf '[profile agent-fleet-cloudshell]\nregion = ap-northeast-3\nlogin_session = arn:aws:iam::1:user/x\n' > "$W/home/.aws/config"
-rc=0; run clash AF_INSTALL_STACK_PREFIX=afb || rc=$?
-{ [ "$rc" = 1 ] && grep -q "sets login_session" "$W/out.clash"; } || fail "a user's own agent-fleet-cloudshell profile was used"
-hasnt "sts get-caller-identity"
-printf '[profile agent-fleet-cloudshell]\nregion = ap-northeast-3\n' > "$W/home/.aws/config"
-run region-only AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.region-only"; fail "the script's own region-only profile was refused"; }
+# A profile of the same name in the user's config, in any header spelling, is never read.
+mkdir -p "$W/home/.aws"; printf '[profile "agent-fleet-cloudshell"]\nregion = ap-northeast-3\nlogin_session = arn:aws:iam::1:user/x\n' > "$W/home/.aws/config"
+run clash AF_INSTALL_STACK_PREFIX=afb || { cat "$W/out.clash"; fail "the CloudShell run failed beside a user profile of the same name"; }
+has "cfg=$W/home/agent-fleet-ecs/aws/config"
 rc=0; run history AF_INSTALL_STACK_PREFIX=afb STUB_CLI_HISTORY=1 || rc=$?
 { [ "$rc" = 1 ] && grep -q "cli_history enabled" "$W/out.history"; } || fail "a profile with cli_history enabled was used"
 hasnt "sts get-caller-identity"
@@ -366,5 +451,42 @@ grep -q "$mk" "$W/tty" || fail "the master key was not shown on the terminal"
 ! grep -q -e "$mk" -e tty-secret "$W/out.tty" || fail "a secret reached the run's output"
 grep -q "nothing was built" "$W/out.tty" || fail "answering n to the build did not stop it"
 hasnt "--yes"
+
+echo "== 12b: the same on a real terminal: the client secret is not echoed, the master key is shown =="
+# A file as AF_TTY cannot tell `read -s` from `read`: only a pseudo-terminal echoes what is typed.
+S3="$W/aws-state3"; mkdir -p "$S3"
+cat > "$W/pty.py" <<'PY'
+import os, pty, select, sys, time
+answers = sys.argv[1].split("|"); cmd = sys.argv[2:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+out = b""; pending = b""; deadline = time.time() + 60
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if r:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        out += chunk; pending += chunk
+        if pending.rstrip(b" ").endswith(b":") and answers:
+            os.write(fd, answers.pop(0).encode() + b"\n"); pending = b""
+_, status = os.waitpid(pid, 0)
+sys.stdout.buffer.write(out)
+sys.exit(os.waitstatus_to_exitcode(status))
+PY
+: > "$LOG"
+# shellcheck disable=SC2016 # $1 is the inner shell's
+python3 -I "$W/pty.py" "|afy|afy.example.test||a@example.test|||gid.pty|||pty-typed-secret|n" \
+  env -i "${run_env[@]}" STUB_STATE="$S3" AF_TTY=/dev/tty bash -c 'cat "$1" | bash' _ "$INSTALL" > "$W/out.pty" 2>&1 \
+  || { cat "$W/out.pty"; fail "the run on a pseudo-terminal failed"; }
+grep -qF '"Value":"pty-typed-secret"' "$S3/ssm_af-cp_google-client-secret" || { cat "$W/out.pty"; fail "the typed client secret was not stored"; }
+! grep -q pty-typed-secret "$W/out.pty" || fail "the client secret was echoed on the terminal"
+mk="$(sed -n 's/.*"Value":"\([0-9a-f]*\)".*/\1/p' "$S3/ssm_af-cp_master-key")"
+grep -q "$mk" "$W/out.pty" || fail "the master key was not shown on the terminal"
+grep -q "afy.example.test" "$W/out.pty" || fail "the typed FQDN was not echoed (no terminal?)"
 
 echo "OK: install-ecs stub test passed"

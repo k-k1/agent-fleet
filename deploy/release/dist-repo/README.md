@@ -341,7 +341,8 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 It fetches and verifies the bundle, asks for the Console's DNS name and Route 53 zone,
 your IdP client, the first administrator, who may sign in, `Persistence` and whether
 to run workspaces on an EC2 slot pool, puts the secrets in SSM (the master key is printed
-once: put it in a vault) and builds the CloudFormation stacks, copying the images from
+once on the terminal: put it in a vault; a run without questions prints the command that
+reads it instead) and builds the CloudFormation stacks, copying the images from
 GHCR into ECR on the way (about 30 minutes). Run the same command again to continue an
 interrupted build, or with a newer `AF_VERSION=<version>` to upgrade. Register
 `https://<fqdn>/oauth2/callback` with your IdP. The guide's "Build on ECS" has the rest,

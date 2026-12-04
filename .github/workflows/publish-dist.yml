@@ -81,8 +81,10 @@ jobs:
             echo "::error::secret DIST_PUBLISH_TOKEN is not set. First follow docs/log/35 §35.8.2 (create the PAT, then gh secret set DIST_PUBLISH_TOKEN)."
             exit 1
           fi
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.-]+)?$' \
-            || { echo "::error::version is not semver: $VERSION"; exit 1; }
+          # A pre-release is -rc.N and nothing else: install-ecs.sh orders versions with sort -V,
+          # which puts rc10 before rc2 but rc.10 after rc.2.
+          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' \
+            || { echo "::error::version is not X.Y.Z or X.Y.Z-rc.N: $VERSION"; exit 1; }
       - uses: actions/checkout@v7
         with:
           persist-credentials: false

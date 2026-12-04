@@ -322,8 +322,8 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 
 バンドルを取得・検証し、Console の DNS 名と Route 53 のゾーン、IdP のクライアント、最初の管理者、
 サインインを許す相手、`Persistence`、ワークスペースを EC2 スロットプールで動かすかをたずねます。
-シークレットを SSM に入れ（マスターキーは 1 度だけ表示するので保管庫に入れてください）、
-途中でイメージを GHCR から ECR にコピーしながら CloudFormation のスタックを構築します（30 分ほど）。
+シークレットを SSM に入れ（マスターキーは 1 度だけ端末に表示するので保管庫に入れてください。質問なしで
+実行したときは、読み出すコマンドを代わりに表示します）、途中でイメージを GHCR から ECR にコピーしながら CloudFormation のスタックを構築します（30 分ほど）。
 中断した構築は同じコマンドで続きから進み、新しい `AF_VERSION=<版>` を付ければ更新します。
 IdP には `https://<fqdn>/oauth2/callback` を登録します。残りと、質問なしで実行するための
 `AF_INSTALL_*` の答えは、ガイドの「ECS に構築する」にあります。

@@ -244,8 +244,11 @@ fi
 # IAM names are account-wide while stacks are regional: 20-platform names its roles
 # af-<stack>-cp-task and so on with no region in them. A second deployment in another region
 # under the same stack names gets as far as 20-platform and rolls back on "already exists",
-# with 00 and 10 already built. A role whose stack has not been built in this region belongs to
-# another deployment of this account. A read that fails is a stop, never "no role".
+# with 00 and 10 already built. A role that exists is this deployment's only when the stack of
+# that name in this region lists it among its resources: the name alone also fits a stack of the
+# same name built from another template, or one in another region. A read that fails is a stop,
+# never "no role".
+inlist() { local w; for w in $2; do [ "$w" = "$1" ] && return 0; done; return 1; } # inlist <word> <words>
 iam_taken() { # iam_taken <role|instance-profile> <name>: 0 taken, 1 free, 2 unreadable
   local out
   if out="$("${AWS[@]}" iam "get-$1" "--$1-name" "$2" --query 'Arn' --output text 2>&1)"; then return 0; fi
@@ -260,26 +263,40 @@ for pair in "$AF_STACK_PLATFORM:role/cp-task role/exec role/ws-exec role/ws-task
   if ! st_status="$(af_stack_status "$st")"; then
     say_missing "cannot tell whether stack $st exists in $AF_REGION (above)"; continue
   fi
-  [ -z "$st_status" ] || [ "$st_status" = REVIEW_IN_PROGRESS ] || continue
-  for item in ${pair#*:}; do
-    rc=0; iam_taken "${item%%/*}" "af-$st-${item#*/}" || rc=$?
-    if [ "$rc" = 0 ]; then
-      say_missing "IAM ${item%%/*} af-$st-${item#*/} already exists, but stack $st is not built in $AF_REGION: another deployment of this account uses the name. IAM names are account-wide; give this one other stack names (env: AF_STACK_NETWORK, AF_STACK_DATA, AF_STACK_PLATFORM, AF_STACK_POOL, and --stack)"
-      break
+  owned=""
+  if [ -n "$st_status" ] && [ "$st_status" != REVIEW_IN_PROGRESS ]; then
+    if ! owned="$("${AWS[@]}" cloudformation list-stack-resources --stack-name "$st" \
+          --query "StackResourceSummaries[?ResourceType=='AWS::IAM::Role' || ResourceType=='AWS::IAM::InstanceProfile'].PhysicalResourceId" \
+          --output text 2>&1)"; then
+      say_missing "cannot list the resources of stack $st: $owned"; continue
     fi
-    [ "$rc" = 1 ] || break
+  fi
+  for item in ${pair#*:}; do
+    name="af-$st-${item#*/}"
+    rc=0; iam_taken "${item%%/*}" "$name" || rc=$?
+    [ "$rc" != 2 ] || break
+    [ "$rc" = 0 ] || continue
+    ! inlist "$name" "$owned" || continue
+    say_missing "IAM ${item%%/*} $name already exists, but stack $st in $AF_REGION does not own it: another deployment of this account uses the name. IAM names are account-wide; give this one other stack names (env: AF_STACK_NETWORK, AF_STACK_DATA, AF_STACK_PLATFORM, AF_STACK_POOL, and --stack)"
+    break
   done
 done
-# ECR repository names are fixed (af-control-plane, ...) and regional: one deployment per region.
-# Another one's repositories make 20-platform roll back on "already exists" after 00 and 10.
+# ECR repository names are fixed (20-platform's RepositoryName lines) and regional: one
+# deployment per region. Another one's repositories make 20-platform roll back on "already
+# exists" after 00 and 10. Any one of them left over counts, not only af-control-plane.
 if [ "$AF_LIVE" != 1 ]; then
   if ! st_status="$(af_stack_status "$AF_STACK_PLATFORM")"; then
     say_missing "cannot tell whether stack $AF_STACK_PLATFORM exists in $AF_REGION (above)"
   elif [ -z "$st_status" ] || [ "$st_status" = REVIEW_IN_PROGRESS ]; then
-    if out="$("${AWS[@]}" ecr describe-repositories --repository-names af-control-plane --query 'repositories[0].repositoryName' --output text 2>&1)"; then
-      say_missing "ECR repository af-control-plane already exists in $AF_REGION, but stack $AF_STACK_PLATFORM is not built: another deployment uses this region. The repositories have fixed names, so build this one in another region"
+    fixed="$(sed -n 's/^ *RepositoryName: *//p' "$HERE/cfn/20-platform.yaml")"
+    if ! repos="$("${AWS[@]}" ecr describe-repositories --query 'repositories[].repositoryName' --output text 2>&1)"; then
+      say_missing "cannot read ECR in $AF_REGION: $repos"
     else
-      case "$out" in *RepositoryNotFoundException*) ;; *) say_missing "cannot read ECR in $AF_REGION: $out" ;; esac
+      for r in $repos; do
+        inlist "$r" "$fixed" || continue
+        say_missing "ECR repository $r already exists in $AF_REGION, but stack $AF_STACK_PLATFORM is not built: another deployment uses this region. The repositories have fixed names, so build this one in another region"
+        break
+      done
     fi
   fi
 fi

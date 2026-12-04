@@ -100,6 +100,12 @@ INSTALL_KEYS="REGION STACK_PREFIX PARAMS_DIR FQDN ZONE ADMIN ALLOWED IDP GOOGLE_
 VMSG=""
 INTERACTIVE=0
 
+# Every temporary directory is removed on any exit, a Ctrl-C or a closed session included: one of
+# them holds a secret on its way to SSM.
+CLEANUP=()
+cleanup() { [ "${#CLEANUP[@]}" = 0 ] || rm -rf "${CLEANUP[@]}"; }
+trap cleanup EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 die() { echo "ERROR: $*" >&2; exit 1; }
 die_usage() { echo "ERROR: $*" >&2; exit 2; }
 say() { printf '%s\n' "$*" >&2; }
@@ -240,13 +246,12 @@ if [ -z "$PROFILE" ]; then
   [ -n "${AWS_CONTAINER_CREDENTIALS_FULL_URI:-}${AWS_CONTAINER_CREDENTIALS_RELATIVE_URI:-}" ] \
     || die_usage "set AF_PROFILE to the AWS CLI profile of the account to build in (outside CloudShell there is no default)"
   PROFILE="$CLOUDSHELL_PROFILE"
-  for f in "${AWS_CONFIG_FILE:-$HOME/.aws/config}" "${AWS_SHARED_CREDENTIALS_FILE:-$HOME/.aws/credentials}"; do
-    [ -r "$f" ] || continue
-    extra="$(awk -v a="[profile$PROFILE]" -v b="[$PROFILE]" '
-      /^[[:space:]]*\[/ { gsub(/[[:space:]]/, ""); on = ($0 == a || $0 == b); next }
-      on && /=/ { k = $0; sub(/[[:space:]]*=.*/, "", k); gsub(/[[:space:]]/, "", k); if (k != "region") print k }' "$f")"
-    [ -z "$extra" ] || die "the profile $PROFILE in $f sets $(echo "$extra" | tr '\n' ' ')- this script keeps that name for the CloudShell credentials, with the region alone. Rename yours, or set AF_PROFILE"
-  done
+  # A config of this script's own, with this one profile in it: whatever ~/.aws/config holds
+  # (a profile of the same name with keys or a login, in whatever header spelling) is not read.
+  mkdir -p "$HOME_DIR/aws"
+  : > "$HOME_DIR/aws/credentials"
+  [ -e "$HOME_DIR/aws/config" ] || printf '[profile %s]\n' "$PROFILE" > "$HOME_DIR/aws/config"
+  export AWS_CONFIG_FILE="$HOME_DIR/aws/config" AWS_SHARED_CREDENTIALS_FILE="$HOME_DIR/aws/credentials"
 fi
 profile_region="$(aws configure get region --profile "$PROFILE" 2>/dev/null || true)"
 need REGION "the region to build in" "${AWS_REGION:-${AWS_DEFAULT_REGION:-$profile_region}}" valid_region
@@ -272,7 +277,7 @@ else
   if [ -x "$AWS_DIR/ecs/standup.sh" ]; then
     say "==> agent-fleet $VER is already in $HOME_DIR/agent-fleet-$VER"
   else
-    TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+    TMP="$(mktemp -d)"; CLEANUP+=("$TMP")
     say "==> downloading agent-fleet $VER: $BASE/v$VER/$BUNDLE"
     fetch "$BASE/v$VER/$BUNDLE" "$TMP/$BUNDLE"
     fetch "$BASE/v$VER/SHA256SUMS" "$TMP/SHA256SUMS"
@@ -353,7 +358,7 @@ ssm_type() {
   if out="$("${AWS[@]}" ssm get-parameter --name "$1" --query Parameter.Type --output text 2>&1)"; then
     printf '%s' "$out"
   else
-    case "$out" in *ParameterNotFound*) ;; *) die "cannot read SSM $1: $out" ;; esac
+    case "$out" in *"(ParameterNotFound) when calling the GetParameter operation"*) ;; *) die "cannot read SSM $1: $out" ;; esac
   fi
 }
 # ssm_put <name> <value> <true|false>: the value goes in a file only this user can read (the AWS
@@ -362,15 +367,40 @@ ssm_type() {
 ssm_put() {
   local d v="$2" out
   v="${v//\\/\\\\}"; v="${v//\"/\\\"}"
-  d="$(mktemp -d)"   # mode 700
+  d="$(mktemp -d)"; CLEANUP+=("$d")   # mode 700
   ( umask 077; printf '{"Name":"%s","Type":"SecureString","Value":"%s","Overwrite":%s}' "$1" "$v" "$3" > "$d/p.json" )
   v=""
   if out="$("${AWS[@]}" ssm put-parameter --cli-input-json "file://$d/p.json" --query Version --output text 2>&1)"; then
     rm -rf "$d"; return 0
   fi
   rm -rf "$d"
-  case "$out" in *ParameterAlreadyExists*) return 3 ;; esac
+  case "$out" in *"(ParameterAlreadyExists) when calling the PutParameter operation"*) return 3 ;; esac
   die "cannot write SSM $1: $out"
+}
+# ssm_secure <name>: stop unless the parameter exists as a SecureString.
+ssm_secure() {
+  local t; t="$(ssm_type "$1")"
+  [ "$t" = SecureString ] || die "SSM $1 is ${t:-missing}, not a SecureString; fix it by hand (guide/operate/aws-ecs/install.md)"
+}
+# capture <force>: record the deployment for teardown and rebuild (capture-env.sh). It is written
+# to a directory of its own and moved over the record only when complete: capture-env.sh writes
+# in place, and a read that fails part way would leave a record with a file emptied. Until it
+# succeeds, a marker makes the next run try again.
+capture() {
+  local key="$PROFILE.$REGION" root real tmp
+  [ "$STACK" = af-ecs-ingress ] || key="$key.$STACK"
+  root="${AF_DEPLOY_STATE_DIR:-$HOME/.config/agent-fleet/deploy}"; real="$root/$key"
+  if [ "$1" != force ] && [ -e "$real/env" ] && [ ! -e "$CAPTURE_PENDING" ]; then return 0; fi
+  : > "$CAPTURE_PENDING"
+  tmp="$(mktemp -d)"; CLEANUP+=("$tmp")
+  if AF_DEPLOY_STATE_DIR="$tmp" "$ECS/capture-env.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" </dev/null >&2 \
+     && [ -s "$tmp/$key/env" ]; then
+    mkdir -p "$root"; rm -rf "$real.old"
+    [ ! -e "$real" ] || mv "$real" "$real.old"
+    mv "$tmp/$key" "$real"; rm -rf "$real.old" "$CAPTURE_PENDING"
+  else
+    say "WARNING: capture-env.sh did not record the deployment; run this script again to retry (the record in $real is unchanged)"
+  fi
 }
 summary() {
   local fqdn="$1"
@@ -385,6 +415,7 @@ STATE_DIR="$HOME_DIR/state"; mkdir -p "$STATE_DIR"
 # An upgrade is finished when update.sh exits 0. It moves the ingress stack's ImageTag before
 # its last steps, so ImageTag alone would call a half-done upgrade finished on the next run.
 UPGRADING="$STATE_DIR/$ACCOUNT-$REGION-$STACK.upgrading"
+CAPTURE_PENDING="$STATE_DIR/$ACCOUNT-$REGION-$STACK.capture-pending"
 
 # ---- an existing deployment: wait, upgrade or report ------------------------
 status="$(wait_settled "$STACK")"
@@ -392,18 +423,23 @@ case "$status" in
   ""|REVIEW_IN_PROGRESS) ;;
   CREATE_COMPLETE|UPDATE_COMPLETE|UPDATE_ROLLBACK_COMPLETE|IMPORT_COMPLETE)
     cur="$(stack_param "$STACK" ImageTag)"; fqdn="$(stack_param "$STACK" Fqdn)"
-    pending="$(cat "$UPGRADING" 2>/dev/null || true)"
+    stack_id="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackId' --output text 2>&1)" \
+      || die "cannot read stack $STACK: $stack_id"
+    # The marker counts only for the stack it was written for (a stack deleted and built again
+    # under the same name is another deployment), and never overrides the version order.
+    pending=""
+    if read -r pv pid < "$UPGRADING" 2>/dev/null && [ "$pid" = "$stack_id" ]; then pending="$pv"; fi
+    ! ver_gt "$cur" "$VER" || die "$STACK runs $cur, which is newer than $VER; going back means restoring a backup (guide/operate/run/upgrade.md)"
     if [ "$cur" = "$VER" ] && [ "$pending" != "$VER" ]; then
       say "==> $STACK already runs $VER"
-      # A first build cut off after the ingress stack was created never reached its capture; an
-      # existing capture is left alone (capture-env.sh refuses without --force).
-      "$ECS/capture-env.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" </dev/null >/dev/null 2>&1 || true
+      # A first build cut off after the ingress stack was created, or an upgrade whose capture
+      # failed, has no current record yet.
+      capture missing
       summary "$fqdn"; exit 0
     fi
     if [ "$pending" = "$VER" ]; then
       say "==> the upgrade of $STACK to $VER did not finish last time; running update.sh again"
     else
-      ver_gt "$VER" "$cur" || die "$STACK runs $cur, which is newer than $VER; going back means restoring a backup (guide/operate/run/upgrade.md)"
       say "==> $STACK runs $cur; upgrading to $VER with update.sh"
     fi
     if [ "$(ans YES)" != 1 ]; then
@@ -419,25 +455,26 @@ case "$status" in
     for img in control-plane workspace; do
       src="ghcr.io/k-k1/agent-fleet/$img"; dst="$ecr/af-$img:$VER"
       want="$(crane digest "$src:$VER")" || die "cannot read $src:$VER"
-      if have="$(crane digest "$dst" 2>"$STATE_DIR/crane.err")"; then
+      # ImageNotFoundException is the one answer that means "no such tag".
+      if have="$("${AWS[@]}" ecr describe-images --repository-name "af-$img" --image-ids "imageTag=$VER" --query 'imageDetails[0].imageDigest' --output text 2>&1)"; then
         [ "$have" = "$want" ] || die "ECR af-$img:$VER is $have, but the release is $want; it was pushed some other way. Delete that tag, or push the release under it, and run again"
         say "    · af-$img:$VER is already in ECR ($want)"
       else
-        grep -q -E 'MANIFEST_UNKNOWN|NAME_UNKNOWN|not found' "$STATE_DIR/crane.err" \
-          || die "cannot read $dst: $(cat "$STATE_DIR/crane.err")"
+        case "$have" in *"(ImageNotFoundException) when calling the DescribeImages operation"*) ;; *) die "cannot read ECR af-$img:$VER: $have" ;; esac
         say "    · crane copy $src@$want"
         crane copy "$src@$want" "$dst"
-        [ "$(crane digest "$dst")" = "$want" ] || die "af-$img:$VER in ECR does not match $want after the copy"
+        have="$("${AWS[@]}" ecr describe-images --repository-name "af-$img" --image-ids "imageTag=$VER" --query 'imageDetails[0].imageDigest' --output text)"
+        [ "$have" = "$want" ] || die "af-$img:$VER in ECR is $have after the copy, not $want"
       fi
     done
-    rm -f "$STATE_DIR/crane.err"
-    printf '%s\n' "$VER" > "$UPGRADING"
+    printf '%s %s\n' "$VER" "$stack_id" > "$UPGRADING"
     VERSION="$VER" "$ECS/update.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" </dev/null
-    rm -f "$UPGRADING"
     # The rebuild record has to name the new tag: a teardown empties ECR, and a rebuild from the
-    # old capture would ask for an image that is gone.
-    "$ECS/capture-env.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" --force </dev/null \
-      || say "WARNING: capture-env.sh did not record the upgrade; run it with --force by hand (guide/operate/aws-ecs/lifecycle.md)"
+    # old capture would ask for an image that is gone. The pending mark is set before the upgrade
+    # marker goes, so a failed capture is retried by the next run of the same version.
+    : > "$CAPTURE_PENDING"
+    rm -f "$UPGRADING"
+    capture force
     summary "$fqdn"; exit 0 ;;
   ROLLBACK_COMPLETE)
     die "$STACK failed to create and was rolled back. Read its events, delete it (aws cloudformation delete-stack --stack-name $STACK --region $REGION --profile $PROFILE) and run this script again" ;;
@@ -447,15 +484,6 @@ esac
 # ---- first build: the parameter directory -----------------------------------
 grep -q -- '--params-dir' "$ECS/standup.sh" \
   || die "agent-fleet $VER cannot build a new deployment from this script (its standup.sh has no --params-dir); use a newer AF_VERSION"
-# The ECR repositories have fixed names, so a region holds one deployment. Checked before any
-# secret is written: standup.sh checks it too, but only after the secrets are in SSM. A given
-# parameter directory names its own stacks, so the check is standup.sh's alone there.
-if [ -z "$(ans PARAMS_DIR)" ] && [ -z "$(stack_status "$PREFIX-platform")" ]; then
-  if out="$("${AWS[@]}" ecr describe-repositories --repository-names af-control-plane --query 'repositories[0].repositoryName' --output text 2>&1)"; then
-    die "another deployment uses $REGION (ECR repository af-control-plane exists, stack $PREFIX-platform does not). The repositories have fixed names: build this one in another region"
-  fi
-  case "$out" in *RepositoryNotFoundException*) ;; *) die "cannot read ECR in $REGION: $out" ;; esac
-fi
 FRESH=0
 PDIR="$(ans PARAMS_DIR)"
 if [ -n "$PDIR" ]; then
@@ -541,21 +569,38 @@ else
 fi
 
 pval() { sed -n "s/^$2=//p" "$PDIR/params/$1" | tail -1; }
+# The ECR repositories have fixed names, so a region holds one deployment. Checked before any
+# secret is written (standup.sh checks it too, but after the secrets are in SSM), against the
+# platform stack the parameter directory names.
+platform="$(sed -n 's/^AF_STACK_PLATFORM=//p' "$PDIR/env" 2>/dev/null | tail -1)"; : "${platform:=af-ecs-platform}"
+pst="$(stack_status "$platform")"
+if [ -z "$pst" ] || [ "$pst" = REVIEW_IN_PROGRESS ]; then
+  repos="$("${AWS[@]}" ecr describe-repositories --query 'repositories[].repositoryName' --output text 2>&1)" \
+    || die "cannot read ECR in $REGION: $repos"
+  # The names 20-platform gives its repositories.
+  fixed="$(sed -n 's/^ *RepositoryName: *//p' "$ECS/cfn/20-platform.yaml")"
+  [ -n "$fixed" ] || die "no RepositoryName in $ECS/cfn/20-platform.yaml"
+  for r in $repos; do
+    for f in $fixed; do
+      [ "$r" != "$f" ] || die "another deployment uses $REGION (ECR repository $r exists, stack $platform is not built). The repositories have fixed names: build this one in another region"
+    done
+  done
+fi
 FQDN="$(pval 30-ingress Fqdn)"
 SSM_PREFIX="$(pval 30-ingress SsmPrefix)"; : "${SSM_PREFIX:=/af-cp}"
 
 # ---- the secrets SSM has to hold before the build ---------------------------
 for s in cookie-secret master-key; do
-  t="$(ssm_type "$SSM_PREFIX/$s")"
+  t="$(ssm_type "$SSM_PREFIX/$s")"   # assigned first: a failure inside a [ ] test would be lost
   if [ -n "$t" ]; then
-    [ "$t" = SecureString ] || die "SSM $SSM_PREFIX/$s is a $t, not a SecureString; fix it by hand (guide/operate/aws-ecs/install.md)"
+    ssm_secure "$SSM_PREFIX/$s"
     say "==> SSM $SSM_PREFIX/$s exists; left as it is"
     continue
   fi
   command -v openssl >/dev/null 2>&1 || die "openssl is needed to generate $SSM_PREFIX/$s"
   v="$(openssl rand -hex 32)"
   rc=0; ssm_put "$SSM_PREFIX/$s" "$v" false || rc=$?
-  if [ "$rc" = 3 ]; then say "==> SSM $SSM_PREFIX/$s was written by another run meanwhile; left as it is"; v=""; continue; fi
+  if [ "$rc" = 3 ]; then ssm_secure "$SSM_PREFIX/$s"; say "==> SSM $SSM_PREFIX/$s was written by another run meanwhile; left as it is"; v=""; continue; fi
   if [ "$s" = master-key ]; then
     if [ "$INTERACTIVE" = 1 ] && [ -w "$TTY" ]; then
       # Shown on the terminal only: an unattended run's output is a log someone keeps.
@@ -583,35 +628,35 @@ elif grep -q '^OidcClientId=.' "$PDIR/params/30-ingress"; then
 fi
 if [ -n "$client_secret_name" ]; then
   name="$SSM_PREFIX/$client_secret_name"
+  given="$(ans "$client_secret_key")"
   t="$(ssm_type "$name")"
   if [ -z "$t" ]; then
     need "$client_secret_key" "the IdP client secret (not shown)" "" valid_secret secret
-    rc=0; ssm_put "$name" "$(ans "$client_secret_key")" false || rc=$?
-    if [ "$rc" = 0 ]; then say "==> stored $name"; else say "==> SSM $name was written by another run meanwhile; left as it is"; fi
-  elif [ "$FRESH" = 1 ]; then
-    # Fresh answers name a client; the secret SSM holds may be a previous attempt's, for another
-    # client, and the build would go ahead with a pair that cannot sign in.
     given="$(ans "$client_secret_key")"
-    if [ -n "$given" ]; then
-      stored="$("${AWS[@]}" ssm get-parameter --name "$name" --with-decryption --query Parameter.Value --output text 2>&1)" \
-        || die "cannot read SSM $name: $stored"
-      if [ "$stored" != "$given" ]; then
-        [ "$(ans REPLACE_SECRET)" = 1 ] || die "SSM $name holds a different client secret than AF_INSTALL_$client_secret_key. Set AF_INSTALL_REPLACE_SECRET=1 to replace it"
-        ssm_put "$name" "$given" true; say "==> replaced $name"
-      else
-        say "==> SSM $name already holds this client secret"
-      fi
-      stored=""
-    elif [ "$INTERACTIVE" = 1 ] && ! ask_yes "SSM $name already holds a client secret. Is it the secret of this client?" y; then
+    rc=0; ssm_put "$name" "$given" false || rc=$?
+    if [ "$rc" = 0 ]; then say "==> stored $name"; else say "==> SSM $name was written by another run meanwhile"; fi
+  fi
+  ssm_secure "$name"
+  if [ -n "$given" ]; then
+    # A given secret is always compared, whether the answers are new or continued: the stored
+    # one may be another client's (an earlier attempt, or another run that won the race), and
+    # the build would go ahead with a pair that cannot sign in.
+    stored="$("${AWS[@]}" ssm get-parameter --name "$name" --with-decryption --query Parameter.Value --output text 2>&1)" \
+      || die "cannot read SSM $name: $stored"
+    if [ "$stored" != "$given" ]; then
+      [ "$(ans REPLACE_SECRET)" = 1 ] || die "SSM $name holds a different client secret than the one given. Set AF_INSTALL_REPLACE_SECRET=1 to replace it"
+      ssm_put "$name" "$given" true; say "==> replaced $name"
+    fi
+    stored=""
+  elif [ "$FRESH" = 1 ] && [ "$INTERACTIVE" = 1 ]; then
+    if ! ask_yes "SSM $name already holds a client secret. Is it the secret of this client?" y; then
       ask "$client_secret_key" "the IdP client secret (not shown)" "" valid_secret secret
       ssm_put "$name" "$(ans "$client_secret_key")" true; say "==> replaced $name"
-    else
-      say "==> SSM $name exists; used as it is (it has to be the secret of the client in $PDIR)"
     fi
   else
-    say "==> SSM $name exists; left as it is"
+    say "==> SSM $name exists; used as it is (it has to be the secret of the client in $PDIR)"
   fi
-  set_ans "$client_secret_key" ""
+  given=""; set_ans "$client_secret_key" ""
 fi
 
 # ---- build ------------------------------------------------------------------
@@ -623,8 +668,7 @@ if [ "$(ans YES)" != 1 ]; then
 fi
 # standup.sh asks for the FQDN to be typed when stdin is a terminal; the question above was it.
 "${standup[@]}" --yes </dev/null
-"$ECS/capture-env.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK" </dev/null \
-  || say "WARNING: capture-env.sh did not record the deployment; run it by hand (guide/operate/aws-ecs/lifecycle.md)"
+capture force
 summary "$FQDN"
 exit 0
 }

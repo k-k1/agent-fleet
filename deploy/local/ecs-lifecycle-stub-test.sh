@@ -634,10 +634,10 @@ case "$args" in
     [ "${STUB_IAM_DENIED:-0}" != 1 ] || { echo "An error occurred (AccessDenied) when calling the GetRole operation" >&2; exit 254; }
     if [ -n "${STUB_IAM_ROLE:-}" ] && [[ "$*" == *"-name $STUB_IAM_ROLE "* ]]; then echo "arn:aws:iam::1:role/$STUB_IAM_ROLE"; exit 0; fi
     echo "An error occurred (NoSuchEntity) when calling the GetRole operation: not found" >&2; exit 254 ;;
-  # STUB_ECR_TAKEN=1: another deployment's repositories are in this region.
-  *"ecr describe-repositories --repository-names af-control-plane"*)
-    [ "${STUB_ECR_TAKEN:-0}" = 1 ] && { echo af-control-plane; exit 0; }
-    echo "An error occurred (RepositoryNotFoundException) when calling the DescribeRepositories operation" >&2; exit 254 ;;
+  # STUB_ECR_REPOS: the repositories in this region (another deployment's, for the test).
+  *"ecr describe-repositories"*) echo "${STUB_ECR_REPOS:-}" ;;
+  # STUB_STACK_OWNS: the IAM names a built stack lists among its resources.
+  *"cloudformation list-stack-resources"*) echo "${STUB_STACK_OWNS:-}" ;;
   *"iam get-role"*) echo "ok" ;;
   *"route53 get-hosted-zone"*) echo "ok" ;;
   *"route53 list-resource-record-sets"*) printf '_abc.af.example.test.\t300\tval.acm-validations.aws.\n' ;;
@@ -3168,12 +3168,27 @@ grep -q "cannot read IAM role af-af-ecs-platform-cp-task" "$WORK/out8b1b" || fai
 hasnt "cloudformation deploy"
 # 8b1c: ECR repository names are fixed, so a second deployment in one region stops before 00.
 : > "$LOG"
-if STUB_ECR_TAKEN=1 STUB_PLATFORM_ABSENT=1 "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
+if STUB_ECR_REPOS="unrelated af-workspace" STUB_PLATFORM_ABSENT=1 "$ECS/standup.sh" --profile pn --region ap-northeast-1 --yes \
     --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1c" 2>&1 </dev/null; then
   fail "standup built beside another deployment's ECR repositories"
 fi
-grep -q "ECR repository af-control-plane already exists" "$WORK/out8b1c" || fail "the ECR collision was not named"
+grep -q "ECR repository af-workspace already exists" "$WORK/out8b1c" || fail "the ECR collision was not named"
 hasnt "cloudformation deploy"
+# 8b1f: a role of the name exists and the platform stack of that name is built here: it is this
+# deployment's only when that stack lists it. A stack of the same name that does not (another
+# template, or the role is another region's) is no proof of ownership.
+: > "$LOG"
+if STUB_IAM_ROLE=af-af-ecs-platform-ws-task STUB_STACK_OWNS="af-af-ecs-platform-exec" "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1f" 2>&1 </dev/null; then
+  fail "standup passed a role its built stack does not own"
+fi
+grep -q "IAM role af-af-ecs-platform-ws-task already exists, but stack af-ecs-platform in ap-northeast-1 does not own it" "$WORK/out8b1f" \
+  || { cat "$WORK/out8b1f"; fail "the foreign role was not named"; }
+: > "$LOG"
+STUB_IAM_ROLE=af-af-ecs-platform-ws-task STUB_STACK_OWNS="af-af-ecs-platform-exec	af-af-ecs-platform-ws-task" "$ECS/standup.sh" --profile pn --region ap-northeast-1 \
+    --params-dir "$WORK/first.orig" --image-tag 9.9.9-dev-test > "$WORK/out8b1g" 2>&1 </dev/null || true
+! grep -q "IAM role" "$WORK/out8b1g" || { cat "$WORK/out8b1g"; fail "a role its own stack lists was refused"; }
+grep -q "list-stack-resources --stack-name af-ecs-platform" "$LOG" || fail "ownership was not read from the stack"
 # 8b1d: an ingress stack in REVIEW_IN_PROGRESS (its first change set never ran: the run was cut
 # off) is not a live deployment, so the first build can start again.
 : > "$LOG"

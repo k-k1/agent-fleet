@@ -36,8 +36,8 @@ It downloads the latest release (pin one with `AF_VERSION=<v>`), checks it again
 
 | It does | Detail |
 |---|---|
-| Puts the secrets in SSM | It generates `cookie-secret` and `master-key` and stores the IdP client secret, each only when SSM does not have it. It never overwrites the keys. It shows the generated master key once, on the terminal: keep it in your password vault. An unattended run prints the command that reads it instead |
-| Uses the console session's credentials | It writes a profile named `agent-fleet-cloudshell` that holds only the region. Outside CloudShell, set `AF_PROFILE=<profile>` |
+| Puts the secrets in SSM | It generates `cookie-secret` and `master-key` and stores the IdP client secret, each only when SSM does not have it. It never overwrites the keys. It shows the generated master key once, on the terminal: keep it in your password vault. An unattended run prints the command that reads it instead. An IdP client secret already in SSM is kept. When you give one that differs, the run stops; `AF_INSTALL_REPLACE_SECRET=1` replaces it (an interactive run asks instead) |
+| Uses the console session's credentials | It writes a profile named `agent-fleet-cloudshell` that holds only the region, in a config file of its own under `~/agent-fleet-ecs/aws/`: a profile of yours in `~/.aws` is not read. Outside CloudShell, set `AF_PROFILE=<profile>` |
 | Continues | CloudShell ends idle sessions, but the stacks keep deploying. Run the same command again: it waits for a stack still in progress and continues from the directory it wrote |
 | Upgrades | With the ingress stack already built, a run with a newer `AF_VERSION` copies the images into ECR and runs `update.sh` after you confirm. An upgrade that stopped part way is finished by running the same command again. Otherwise the same version only prints the Console's address again |
 | Records the deployment | It runs `capture-env.sh` after the build, as in [step 4](#build-from-a-parameter-file) |
