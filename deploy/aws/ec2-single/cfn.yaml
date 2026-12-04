@@ -285,13 +285,12 @@ Resources:
               - !Sub "AF_VERSION='${Version}' AF_FQDN='${Fqdn}' AF_SSM_PREFIX='${SsmPrefix}' AF_REGION='${AWS::Region}' AF_INSTALLER_URL='${InstallerUrl}' AF_DIST_URL_BASE='${DistUrlBase}'\n"
               - !Sub "AF_ADMIN='${AdminEmails}' AF_ALLOWED='${AllowedSignIn}' AF_IDP='${IdP}' AF_GOOGLE_CLIENT_ID='${GoogleClientId}' AF_OIDC_ID='${OidcId}' AF_OIDC_ISSUER='${OidcIssuer}' AF_OIDC_CLIENT_ID='${OidcClientId}' AF_OIDC_TRUST='${OidcTrust}'\n"
               - |
-                # The work is done by agent-fleet-boot.service, which this writes: it runs on
-                # every boot, so a first boot that failed half way (an SSM read, a pull) is
-                # finished by a reboot or by the installer's re-run, and a deployment on the
-                # data volume is started again after a reboot or a restore.
+                # User data only writes files and starts agent-fleet-boot.service, which does everything that
+                # can fail (the data volume, apt, the release). The service runs on every boot and is
+                # idempotent, so a first boot that failed half way is finished by a reboot or by the
+                # installer's re-run, and a deployment on the data volume is started again after a reboot or
+                # a restore. User data itself runs once per instance.
                 set -eu
-                export DEBIAN_FRONTEND=noninteractive
-                log() { echo "[agent-fleet] $*"; }
                 mkdir -p /etc/agent-fleet
                 for k in AF_VERSION AF_FQDN AF_SSM_PREFIX AF_REGION AF_INSTALLER_URL AF_DIST_URL_BASE \
                          AF_ADMIN AF_ALLOWED AF_IDP AF_GOOGLE_CLIENT_ID AF_OIDC_ID AF_OIDC_ISSUER AF_OIDC_CLIENT_ID AF_OIDC_TRUST; do
@@ -299,71 +298,89 @@ Resources:
                 done > /etc/agent-fleet/boot.env
                 chmod 600 /etc/agent-fleet/boot.env
 
-                # The data volume: the one disk that is not the root disk (on Nitro it is an
-                # NVMe device whatever the attachment's name). It is attached after the instance
-                # starts, so wait for it. Formatted only when blank: a volume made from a
-                # snapshot keeps its data.
-                root_disk="$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")"
-                data_disk=""
-                for _ in $(seq 1 300); do
-                  data_disk="$(lsblk -dno NAME,TYPE | awk -v r="$root_disk" '$2 == "disk" && $1 != r { print $1; exit }')"
-                  [ -z "$data_disk" ] || break
-                  sleep 2
-                done
-                [ -n "$data_disk" ] || { log "no data volume attached"; exit 1; }
-                blkid "/dev/$data_disk" >/dev/null 2>&1 || mkfs.ext4 -q -L afdata "/dev/$data_disk"
-                mkdir -p /srv/agent-fleet
-                # nofail keeps the OS (and the SSM agent) booting without the volume; Docker and
-                # the deployment wait for it instead (RequiresMountsFor below).
-                grep -q '^LABEL=afdata ' /etc/fstab || echo 'LABEL=afdata /srv/agent-fleet ext4 defaults,nofail 0 2' >> /etc/fstab
-                mountpoint -q /srv/agent-fleet || mount /srv/agent-fleet
+                cat > /usr/local/sbin/agent-fleet-boot <<'BOOT'
+                #!/bin/bash
+                # Prepare the host (data volume, Docker), then start the deployment on the data volume, or
+                # install AF_VERSION when there is none. Every step checks before it acts.
+                # Never traced: the secrets pass through variables, and the journal keeps the output.
+                set -eu
+                export DEBIAN_FRONTEND=noninteractive
+                log() { echo "[agent-fleet] $*"; }
+                retry() { local i; for i in 1 2 3 4 5; do "$@" && return 0; log "failed ($i/5): $*"; sleep 20; done; return 1; }
+                . /etc/agent-fleet/boot.env
 
-                # Docker never starts without the data volume: its restart policy would bring the
-                # containers up on the root disk's empty /srv/agent-fleet.
-                mkdir -p /etc/systemd/system/docker.service.d
-                printf '[Unit]\nRequiresMountsFor=/srv/agent-fleet\n' > /etc/systemd/system/docker.service.d/agent-fleet.conf
-                systemctl daemon-reload
+                # The data volume: the one disk that is not the root disk (on Nitro it is an NVMe device
+                # whatever the attachment's name). It is attached after the instance starts, so wait for it.
+                # Formatted only when blank: a volume made from a snapshot keeps its data.
+                if ! mountpoint -q /srv/agent-fleet; then
+                  root_disk="$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")"
+                  data_disk=""
+                  for _ in $(seq 1 300); do
+                    data_disk="$(lsblk -dno NAME,TYPE | awk -v r="$root_disk" '$2 == "disk" && $1 != r { print $1; exit }')"
+                    [ -z "$data_disk" ] || break
+                    sleep 2
+                  done
+                  [ -n "$data_disk" ] || { log "no data volume attached"; exit 1; }
+                  blkid "/dev/$data_disk" >/dev/null 2>&1 || mkfs.ext4 -q -L afdata "/dev/$data_disk"
+                  mkdir -p /srv/agent-fleet
+                  # nofail keeps the OS (and the SSM agent) booting without the volume; Docker waits for it.
+                  grep -q '^LABEL=afdata ' /etc/fstab || echo 'LABEL=afdata /srv/agent-fleet ext4 defaults,nofail 0 2' >> /etc/fstab
+                  systemctl daemon-reload
+                  mount /srv/agent-fleet
+                fi
+
+                # Docker never starts without the data volume: its restart policy would bring the containers
+                # up on the root disk's empty /srv/agent-fleet.
+                if [ ! -f /etc/systemd/system/docker.service.d/agent-fleet.conf ]; then
+                  mkdir -p /etc/systemd/system/docker.service.d
+                  printf '[Unit]\nRequiresMountsFor=/srv/agent-fleet\n' > /etc/systemd/system/docker.service.d/agent-fleet.conf
+                  systemctl daemon-reload
+                fi
 
                 # Docker (the prerequisite in guide/operate/compose/install.md).
                 if ! command -v docker >/dev/null 2>&1; then
-                  apt-get update
-                  apt-get install -y ca-certificates curl
+                  log "installing Docker"
+                  retry apt-get update
+                  retry apt-get install -y ca-certificates curl
                   install -m 0755 -d /etc/apt/keyrings
-                  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+                  retry curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
                   chmod a+r /etc/apt/keyrings/docker.asc
                   . /etc/os-release
                   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
                     > /etc/apt/sources.list.d/docker.list
-                  apt-get update
-                  apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+                  retry apt-get update
+                  retry apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
                 fi
-                usermod -aG docker ubuntu
-                [ -z "$AF_VERSION" ] || command -v aws >/dev/null 2>&1 || snap install aws-cli --classic
+                id -nG ubuntu | grep -qw docker || usermod -aG docker ubuntu
+                systemctl start docker
 
-                cat > /usr/local/sbin/agent-fleet-boot <<'BOOT'
-                #!/bin/bash
-                # Start the deployment on the data volume, or install AF_VERSION when there is none.
-                # Never traced: the secrets pass through variables, and the journal keeps the output.
-                set -eu
-                log() { echo "[agent-fleet] $*"; }
-                . /etc/agent-fleet/boot.env
-                mountpoint -q /srv/agent-fleet || { log "/srv/agent-fleet is not mounted"; exit 1; }
-                # up <dir>: link it as current and start it there. cd -P: compose names the project
-                # after the directory, and through the link it would be "current", a second project.
+                # up <dir>: link it as current and start it there, with the compose files it was started
+                # with (a bare up -d would drop an overlay; COMPOSE_FILE in .env is read by compose itself).
+                # cd -P: compose names the project after the directory, and through the link it would be
+                # "current", a second project.
                 up() {
+                  local id cf
                   ln -sfn "$1" /srv/agent-fleet/current
                   cd -P /srv/agent-fleet/current
+                  id="$(docker compose ps -a -q cp 2>/dev/null | head -1)"
+                  if [ -n "$id" ]; then
+                    cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$id")"
+                    case "$cf" in *,*) export COMPOSE_FILE="${cf//,/:}"; log "using the compose files $COMPOSE_FILE" ;; esac
+                  fi
                   docker compose up -d </dev/null
                 }
                 if [ -f /srv/agent-fleet/current/.env ]; then
                   log "starting $(readlink /srv/agent-fleet/current)"
                   up "$(readlink /srv/agent-fleet/current)"; exit 0
                 fi
-                if [ -z "$AF_VERSION" ]; then log "no deployment on the data volume; nothing to install"; exit 0; fi
+                # Without AF_VERSION (the manual path, or a restore) nothing is ever installed afresh.
+                if [ -z "$AF_VERSION" ]; then log "no deployment at /srv/agent-fleet/current; nothing to install"; exit 0; fi
                 dir="/srv/agent-fleet/agent-fleet-$AF_VERSION"
-                # An earlier attempt wrote .env and stopped before the start: install-compose.sh keeps
-                # an existing .env and would not start it.
+                # An earlier attempt wrote .env and stopped before the start: install-compose.sh keeps an
+                # existing .env and would not start it.
                 if [ -f "$dir/.env" ]; then log "starting $dir (installed by an earlier boot)"; up "$dir"; exit 0; fi
+                [ -n "$AF_SSM_PREFIX" ] || { log "no SSM prefix to read the secrets from"; exit 1; }
+                command -v aws >/dev/null 2>&1 || retry snap install aws-cli --classic
                 param() {
                   local v
                   for _ in 1 2 3 4 5 6; do
@@ -392,7 +409,8 @@ Resources:
                 AF_INSTALL_MASTER_KEY="$(param master-key)"; export AF_INSTALL_MASTER_KEY
                 AF_INSTALL_COOKIE_SECRET="$(param cookie-secret)"; export AF_INSTALL_COOKIE_SECRET
                 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
-                curl -fsSL --retry 5 -o "$t/install-compose.sh" "$AF_INSTALLER_URL"
+                log "installing $AF_VERSION"
+                retry curl -fsSL -o "$t/install-compose.sh" "$AF_INSTALLER_URL"
                 bash "$t/install-compose.sh" </dev/null
                 # current is made last: its .env is the sign that the install finished.
                 ln -sfn "$dir" /srv/agent-fleet/current
@@ -400,28 +418,26 @@ Resources:
                 BOOT
                 chmod 700 /usr/local/sbin/agent-fleet-boot
 
+                # No Requires=: the service makes the mount and installs Docker itself.
                 cat > /etc/systemd/system/agent-fleet-boot.service <<'UNIT'
                 [Unit]
-                Description=Agent Fleet: start (or first install) the deployment on the data volume
-                RequiresMountsFor=/srv/agent-fleet
-                Requires=docker.service
-                After=docker.service network-online.target
+                Description=Agent Fleet: prepare the host and start (or first install) the deployment on the data volume
+                After=network-online.target docker.service
                 Wants=network-online.target
 
                 [Service]
                 Type=oneshot
                 RemainAfterExit=yes
                 ExecStart=/usr/local/sbin/agent-fleet-boot
-                TimeoutStartSec=45min
+                TimeoutStartSec=60min
 
                 [Install]
                 WantedBy=multi-user.target
                 UNIT
                 systemctl daemon-reload
                 systemctl enable agent-fleet-boot.service
-                touch /var/lib/cloud/agent-fleet-bootstrapped
-                # --no-block: cloud-final is itself a unit of this boot; the installer follows the
-                # service through Run Command.
+                # --no-block: cloud-final is itself a unit of this boot; the installer follows the service
+                # through Run Command.
                 systemctl start --no-block agent-fleet-boot.service
 
   EIP:

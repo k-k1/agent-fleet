@@ -81,12 +81,14 @@ if [ "${STUB_UPD_DRY_RC:-0}" = 3 ]; then
   echo "--- Caddyfile: differs from the $AF_VERSION bundle (diff yours -> $AF_VERSION)"; echo "+host-secret-header"
   echo "STOP: the $AF_VERSION bundle changes docker-compose.yml Caddyfile."
 fi
-case " $* " in *" --dry-run "*) exit "${STUB_UPD_DRY_RC:-0}" ;; esac
+# STUB_CHANGE_AFTER_DRY=1: the host's compose files change after the dry run (an edit, another upgrade).
+case " $* " in *" --dry-run "*) [ "${STUB_CHANGE_AFTER_DRY:-0}" != 1 ] || echo "# edited" >> .env.example
+                                  exit "${STUB_UPD_DRY_RC:-0}" ;; esac
 if [ "${STUB_UPD_DRY_RC:-0}" = 3 ]; then case " $* " in *" --bundle-reviewed "*) ;; *) exit 3 ;; esac; fi
 [ "${STUB_UPD_RC:-0}" = 0 ] || exit "$STUB_UPD_RC"
 sed -i "s/^VERSION=.*/VERSION=$AF_VERSION/" .env
-if [ "${STUB_UPD_PARTIAL:-0}" = 1 ]; then echo down > "$STUB_STATE/cp-health"; echo "ERROR: docker compose up -d failed"; exit 1; fi
-echo "$AF_VERSION" > "$STUB_STATE/cp-tag"; echo ok > "$STUB_STATE/cp-health"
+if [ "${STUB_UPD_PARTIAL:-0}" = 1 ]; then echo down > "$STUB_STATE/cp-health"; echo down > "$STUB_STATE/public-health"; echo "ERROR: docker compose up -d failed"; exit 1; fi
+echo "$AF_VERSION" > "$STUB_STATE/cp-tag"; echo ok > "$STUB_STATE/cp-health"; [ "${STUB_PUBLIC_DOWN:-0}" = 1 ] || echo ok > "$STUB_STATE/public-health"
 EOF
     chmod +x "$1/stage/agent-fleet-$2/update.sh"
   fi
@@ -113,14 +115,16 @@ case "$args" in
   *"sts get-caller-identity"*) echo "cfg=${AWS_CONFIG_FILE:-} creds=${AWS_SHARED_CREDENTIALS_FILE:-}" >> "$STUB_LOG"
     printf '123456789012\tarn:aws:sts::123456789012:assumed-role/x/y\n' ;;
   # ec2-single, stack afs: it exists when $STUB_STATE/ec2 holds its status. The instance's data
-  # volume is $STUB_STATE/srv, its Control Plane's image tag $STUB_STATE/cp-tag and its /healthz
-  # answer $STUB_STATE/cp-health (also the public one: AF_HEALTH_URL points at it).
+  # volume is $STUB_STATE/srv, its Control Plane's image tag $STUB_STATE/cp-tag, its /healthz on
+  # the host $STUB_STATE/cp-health and the public one (AF_HEALTH_URL) $STUB_STATE/public-health:
+  # STUB_PUBLIC_DOWN=1 keeps the public one down (the proxy does not start).
   *"cloudformation describe-stacks --stack-name afs "*)
     [ -s "$STUB_STATE/ec2" ] || { echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id afs does not exist" >&2; exit 254; }
     case "$args" in
       *StackStatus*) cat "$STUB_STATE/ec2" ;;
       *StackId*) echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1" ;;
       *"'Fqdn'"*) echo afs.example.test ;;
+      *"'DataSnapshotId'"*) cat "$STUB_STATE/snap" 2>/dev/null || true ;;
     esac ;;
   *"cloudformation create-stack --stack-name afs "*)
     echo "$args" > "$STUB_STATE/ec2-create"
@@ -128,12 +132,21 @@ case "$args" in
     [ "${STUB_EC2_RACE:-0}" != 1 ] || { echo "An error occurred (AlreadyExistsException) when calling the CreateStack operation: Stack [afs] already exists" >&2; exit 254; }
     echo CREATE_COMPLETE > "$STUB_STATE/ec2"
     v="$(sed -n 's/.*"ParameterKey":"Version","ParameterValue":"\([^"]*\)".*/\1/p' "$p")"; echo "$v" > "$STUB_STATE/boot-version"
+    sed -n 's/.*"ParameterKey":"DataSnapshotId","ParameterValue":"\([^"]*\)".*/\1/p' "$p" > "$STUB_STATE/snap"
     # The first boot: as on the instance, current links to the directory the release went into.
     # STUB_FIRSTBOOT_FAIL=1: it stopped before that (agent-fleet-boot.service failed).
-    if [ "${STUB_FIRSTBOOT_FAIL:-0}" = 1 ]; then echo failed > "$STUB_STATE/boot-state"
+    # A volume from a snapshot holds 9.9.7, serving STUB_SNAP_DOMAIN; STUB_SNAP_NOCURRENT=1: no
+    # current link on it (a manual install), so nothing starts.
+    if [ -s "$STUB_STATE/snap" ]; then
+      if [ "${STUB_SNAP_NOCURRENT:-0}" != 1 ]; then
+        mkdir -p "$STUB_STATE/srv/agent-fleet-9.9.7"; ln -sfn agent-fleet-9.9.7 "$STUB_STATE/srv/current"
+        printf 'VERSION=9.9.7\nPUBLIC_DOMAIN=%s\n' "${STUB_SNAP_DOMAIN:-afs.example.test}" > "$STUB_STATE/srv/current/.env"
+        echo 9.9.7 > "$STUB_STATE/cp-tag"; echo ok > "$STUB_STATE/cp-health"; echo ok > "$STUB_STATE/public-health"
+      fi
+    elif [ "${STUB_FIRSTBOOT_FAIL:-0}" = 1 ]; then echo failed > "$STUB_STATE/boot-state"
     else
       mkdir -p "$STUB_STATE/srv/agent-fleet-$v"; ln -sfn "agent-fleet-$v" "$STUB_STATE/srv/current"
-      echo "VERSION=$v" > "$STUB_STATE/srv/current/.env"; echo "$v" > "$STUB_STATE/cp-tag"; echo ok > "$STUB_STATE/cp-health"
+      echo "VERSION=$v" > "$STUB_STATE/srv/current/.env"; echo "$v" > "$STUB_STATE/cp-tag"; echo ok > "$STUB_STATE/cp-health"; [ "${STUB_PUBLIC_DOWN:-0}" = 1 ] || echo ok > "$STUB_STATE/public-health"
     fi
     echo "arn:aws:cloudformation:ap-northeast-3:123456789012:stack/afs/e1" ;;
   *"cloudformation wait stack-create-complete --stack-name afs"*) ;;
@@ -231,23 +244,30 @@ EOF
 # The instance's docker and systemd, for the ec2-single helper.
 cat > "$W/bin/docker" <<'EOF'
 #!/usr/bin/env bash
-echo "docker $* in=${PWD##*/}" >> "$STUB_LOG"
+echo "docker $* in=${PWD##*/} files=${COMPOSE_FILE:-}" >> "$STUB_LOG"
 case "$*" in
   "compose ps cp --format"*) [ ! -s "$STUB_STATE/cp-tag" ] || echo "reg/control-plane:$(cat "$STUB_STATE/cp-tag")" ;;
+  # STUB_OVERLAY: the compose files (comma separated) the Control Plane was started with.
+  "compose ps -a -q cp") [ -z "${STUB_OVERLAY:-}" ] || echo cid1 ;;
+  "inspect -f"*) echo "$STUB_OVERLAY" ;;
   "compose up -d") [ "${STUB_UP_FAIL:-0}" != 1 ] || exit 1
-                   sed -n 's/^VERSION=//p' .env > "$STUB_STATE/cp-tag"; echo ok > "$STUB_STATE/cp-health" ;;
+                   sed -n 's/^VERSION=//p' .env > "$STUB_STATE/cp-tag"; echo ok > "$STUB_STATE/cp-health"; [ "${STUB_PUBLIC_DOWN:-0}" = 1 ] || echo ok > "$STUB_STATE/public-health" ;;
 esac
 EOF
 cat > "$W/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 echo "systemctl $*" >> "$STUB_LOG"
 case "$1" in
+  # STUB_NO_BOOT_UNIT=1: the user data never wrote agent-fleet-boot.service.
+  cat) [ "${STUB_NO_BOOT_UNIT:-0}" != 1 ] || exit 1 ;;
   is-active) cat "$STUB_STATE/boot-state" 2>/dev/null || echo active ;;
   restart) # agent-fleet-boot.service, run again: it installs what the stack's Version names.
     [ "${STUB_BOOT_FAIL:-0}" != 1 ] || exit 1
     v="$(cat "$STUB_STATE/boot-version")"
+    # Without a Version (a restore) it installs nothing.
+    [ -n "$v" ] || { echo active > "$STUB_STATE/boot-state"; exit 0; }
     mkdir -p "$STUB_STATE/srv/agent-fleet-$v"; ln -sfn "agent-fleet-$v" "$STUB_STATE/srv/current"
-    echo "VERSION=$v" > "$STUB_STATE/srv/current/.env"; echo "$v" > "$STUB_STATE/cp-tag"; echo ok > "$STUB_STATE/cp-health"
+    echo "VERSION=$v" > "$STUB_STATE/srv/current/.env"; echo "$v" > "$STUB_STATE/cp-tag"; echo ok > "$STUB_STATE/cp-health"; [ "${STUB_PUBLIC_DOWN:-0}" = 1 ] || echo ok > "$STUB_STATE/public-health"
     echo active > "$STUB_STATE/boot-state" ;;
 esac
 EOF
@@ -670,16 +690,16 @@ grep -q "stack name prefix .*\]: afy" "$W/out.pty" || fail "the typed prefix was
 
 # ---- ec2-single ----------------------------------------------------------------
 # One stack (afs); the instance's data volume is $S4/srv, and Run Command runs the helper on it
-# in place (see the aws stand-in). The public /healthz is $S4/cp-health.
+# in place (see the aws stand-in). The public /healthz is $S4/public-health.
 S4="$W/aws-state-ec2"
 fresh4() { rm -rf "$S4"; mkdir -p "$S4"; }
 fresh4
 EC2_ANS=(AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_INSTALL_FQDN=afs.example.test
          AF_INSTALL_ADMIN=a@example.test AF_INSTALL_GOOGLE_CLIENT_ID=gid.apps
          AF_INSTALL_GOOGLE_CLIENT_SECRET=ec2-secret AF_EC2_POLL_SEC=0 AF_EC2_HEALTH_TRIES=2
-         AF_HEALTH_URL="file://$S4/cp-health")
+         AF_HEALTH_URL="file://$S4/public-health")
 RERUN=(AF_INSTALL_TARGET=ec2-single AF_INSTALL_STACK_PREFIX=afs AF_EC2_POLL_SEC=0 AF_EC2_HEALTH_TRIES=2
-       AF_HEALTH_URL="file://$S4/cp-health")
+       AF_HEALTH_URL="file://$S4/public-health")
 CMDS="$W/home/agent-fleet-ecs/state/ec2-single.ap-northeast-3.afs.commands"
 run4() { # run4 <name> [VAR=value ...]: as run, against the ec2-single state
   local name="$1"; shift
@@ -712,6 +732,10 @@ expect 1 e13d "is private" "${EC2_ANS[@]}" STUB_ZONE_PRIVATE=1
 hasnt "ssm put-parameter"
 expect 1 e13e "cannot list the Route 53 hosted zones" "${EC2_ANS[@]}" STUB_ZONES_ERROR="An error occurred (AccessDenied)"
 expect 1 e13f "release versions (x.y.z)" "${EC2_ANS[@]}" AF_VERSION=9.9.9-rc.1 AF_ECS_SOURCE="$ROOT/deploy/aws"
+# A URL the host fetches is readable in the stack and the command: no credentials in it.
+expect 2 e13g "carries credentials" "${EC2_ANS[@]}" AF_EC2_UPDATE_URL=https://u:p@example.test/update.sh
+expect 2 e13h "carries credentials" "${EC2_ANS[@]}" "AF_EC2_INSTALLER_URL=https://example.test/i.sh?X-Amz-Signature=1"
+hasnt "ssm put-parameter"
 # A source directory with the ECS files only still serves ECS.
 mkdir -p "$W/ecs-only"; cp -R "$W/rel/stage/agent-fleet-$VER/aws/ecs" "$W/ecs-only/ecs"
 run ecsonly "${ANSWERS[@]}" AF_ECS_SOURCE="$W/ecs-only" || true
@@ -744,6 +768,14 @@ hasnt "ssm send-command"
 # Each command runs from a file of its own, and is recorded when it is sent.
 grep -q 'mktemp /root/af-installer' "$S4/last-cmd.json" || fail "the helper does not run from a file of its own"
 grep -q " i-0abc cmd-1 status" "$CMDS" || fail "the command was not recorded"
+# The Control Plane answers on the host, the public name does not (the proxy is down): not done.
+echo down > "$S4/public-health"
+run4 e15c "${RERUN[@]}" || { cat "$W/out.e15c"; fail "the re-run did not start the proxy again"; }
+grep -q "does not answer ok; starting the stack again" "$W/out.e15c" || fail "a Console down on its public name was taken for done"
+has "docker compose up -d in=agent-fleet-$VER"
+echo down > "$S4/public-health"
+expect 1 e15d "docker compose logs caddy" "${RERUN[@]}" STUB_PUBLIC_DOWN=1
+echo ok > "$S4/public-health"
 
 echo "== 16: an older install upgrades through Run Command: dry run, then update.sh =="
 echo VERSION=9.9.8 > "$S4/srv/current/.env"; echo 9.9.8 > "$S4/cp-tag"
@@ -766,8 +798,14 @@ grep -rq "host-secret-header" "$S4/varlib/logs" || fail "the whole dry-run outpu
 grep -qx "# the host's own" "$S4/srv/current/update.sh" || fail "the dry run replaced the host's update.sh"
 hasnt "update.sh AF_VERSION=$VER args= "
 grep -qx "VERSION=9.9.8" "$S4/srv/current/.env" || fail "VERSION moved without a review"
+[ ! -e "$S4/srv/current/.af-dryrun-update.sh" ] || fail "the dry run left its update.sh on the host"
 expect 1 e17c "was not read whole" "${RERUN[@]}" AF_INSTALL_YES=1 AF_INSTALL_BUNDLE_REVIEWED=1 STUB_UPD_DRY_RC=3 STUB_CMD_TRUNC=1
 hasnt "args=--bundle-reviewed"
+# The host's compose files change between the dry run and the real run: the approval was for
+# the dry run's diff.
+expect 1 e17d "changed since the dry run" "${RERUN[@]}" AF_INSTALL_YES=1 AF_INSTALL_BUNDLE_REVIEWED=1 STUB_UPD_DRY_RC=3 STUB_CHANGE_AFTER_DRY=1
+hasnt "args=--bundle-reviewed"
+grep -qx "VERSION=9.9.8" "$S4/srv/current/.env" || fail "VERSION moved after the plan changed"
 run4 e17b "${RERUN[@]}" AF_INSTALL_YES=1 AF_INSTALL_BUNDLE_REVIEWED=1 STUB_UPD_DRY_RC=3 || { cat "$W/out.e17b"; fail "the reviewed upgrade failed"; }
 has "update.sh AF_VERSION=$VER args=--bundle-reviewed"
 grep -qx "VERSION=$VER" "$S4/srv/current/.env" || fail "the reviewed upgrade did not move VERSION"
@@ -781,9 +819,10 @@ expect 1 e18b "update.sh on i-0abc stopped (exit 7)" "${RERUN[@]}" AF_INSTALL_YE
 expect 1 e18c "update.sh on i-0abc stopped (exit 1)" "${RERUN[@]}" AF_INSTALL_YES=1 STUB_UPD_PARTIAL=1
 grep -qx "VERSION=$VER" "$S4/srv/current/.env" || fail "the partial upgrade stand-in did not move .env"
 # .env says the new version but the Control Plane is down: the re-run starts it, no update.sh.
-run4 e18d "${RERUN[@]}" || { cat "$W/out.e18d"; fail "the re-run did not resume the start"; }
+# It was started with an overlay: the start keeps it.
+run4 e18d "${RERUN[@]}" STUB_OVERLAY=/x/docker-compose.yml,/x/over.yml || { cat "$W/out.e18d"; fail "the re-run did not resume the start"; }
 grep -q "starting it again" "$W/out.e18d" || fail "the re-run took a stopped Control Plane for done"
-has "docker compose up -d in=agent-fleet-$VER"; hasnt "update.sh AF_VERSION"
+has "docker compose up -d in=agent-fleet-$VER files=/x/docker-compose.yml:/x/over.yml"; hasnt "update.sh AF_VERSION"
 grep -q "afs runs $VER" "$W/out.e18d" || fail "the resumed start was not reported"
 
 echo "== 19: a bad bundle, a busy host and a command that does not end =="
@@ -794,7 +833,7 @@ sed -i 's/^[0-9]/x/; s/^[a-f]/0/' "$W/rel/v$VER/SHA256SUMS"
 cmp -s "$W/rel/v$VER/SHA256SUMS" "$W/sums.saved" && fail "the checksum was not changed"
 expect 1 e19 "sha256 mismatch" "${RERUN[@]}" AF_INSTALL_YES=1
 cp "$W/sums.saved" "$W/rel/v$VER/SHA256SUMS"
-hasnt "update.sh AF_VERSION"; hasnt "file://$S4/cp-health"
+hasnt "update.sh AF_VERSION"; hasnt "file://$S4/public-health"
 flock "$S4/lock" sleep 30 & holder=$!
 sleep 0.5
 expect 1 e19b "another command of this script is running on i-0abc" "${RERUN[@]}" AF_INSTALL_YES=1
@@ -809,6 +848,16 @@ expect 1 e20 "already has a DNS record" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_RE
 hasnt "cloudformation create-stack"
 expect 1 e20b "another run created afs meanwhile" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_EC2_RACE=1
 [ ! -s "$S4/ec2" ] || fail "the race stand-in made a stack"
+# A run that would replace the stored client secret and loses the name replaces nothing.
+expect 1 e20c "another run created afs meanwhile" "${EC2_ANS[@]}" AF_INSTALL_YES=1 STUB_EC2_RACE=1 \
+  AF_INSTALL_GOOGLE_CLIENT_SECRET=loser-secret AF_INSTALL_REPLACE_SECRET=1
+grep -q '"Value":"ec2-secret"' "$S4/ssm_agent-fleet_afs_google-client-secret" || fail "the losing run replaced the client secret"
+# The winner replaces it after create-stack made the name its own.
+run4 e20d "${EC2_ANS[@]}" AF_INSTALL_YES=1 AF_INSTALL_GOOGLE_CLIENT_SECRET=winner-secret AF_INSTALL_REPLACE_SECRET=1 \
+  || { cat "$W/out.e20d"; fail "the build that replaces the client secret failed"; }
+grep -q '"Value":"winner-secret"' "$S4/ssm_agent-fleet_afs_google-client-secret" || fail "the client secret was not replaced"
+c="$(grep -n 'cloudformation create-stack' "$LOG" | cut -d: -f1)"; w="$(grep -n 'ssm put-parameter' "$LOG" | tail -1 | cut -d: -f1)"
+[ "$c" -lt "$w" ] || fail "the client secret was replaced before create-stack"
 
 echo "== 21: a first boot that did not finish is finished by the re-run =="
 fresh4
@@ -819,12 +868,35 @@ grep -q "already runs $VER" "$W/out.e21b" || fail "the finished first boot was n
 rm -f "$S4/boot-state" "$S4/srv/current"
 expect 1 e21c "did not finish" "${RERUN[@]}" STUB_BOOT_FAIL=1
 grep -q "cannot read SSM" "$W/out.e21c" || fail "the failed boot's log lines did not come back"
+# The user data stopped before it wrote the service: say so, not "restart failed".
+expect 1 e21d "has no agent-fleet-boot.service" "${RERUN[@]}" STUB_NO_BOOT_UNIT=1
+hasnt "systemctl restart"
 
 echo "== 22: a data volume from a snapshot: its size, no new secrets =="
 fresh4
 run4 e22 "${EC2_ANS[@]}" AF_INSTALL_YES=1 AF_INSTALL_DATA_SNAPSHOT=snap-0abc STUB_SNAP_SIZE=80 || { cat "$W/out.e22"; fail "the snapshot build failed"; }
 grep -qF '{"ParameterKey":"DataSnapshotId","ParameterValue":"snap-0abc"}' "$S4/ec2-params.json" || fail "DataSnapshotId was not passed"
 grep -qF '{"ParameterKey":"DataVolumeSizeGb","ParameterValue":"80"}' "$S4/ec2-params.json" || fail "the volume is smaller than the snapshot"
+# A restore never installs afresh: no Version, no SSM prefix to install from.
+for k in Version SsmPrefix; do
+  grep -qF "{\"ParameterKey\":\"$k\",\"ParameterValue\":\"\"}" "$S4/ec2-params.json" || fail "a restore passed $k: $(cat "$S4/ec2-params.json")"
+done
 hasnt "ssm put-parameter"
+grep -q "runs 9.9.7: run this script again to upgrade" "$W/out.e22" || fail "the restored version was not reported"
+fresh4
+expect 1 e22b "serves old.example.test (PUBLIC_DOMAIN in its .env), not afs.example.test" "${EC2_ANS[@]}" AF_INSTALL_YES=1 \
+  AF_INSTALL_DATA_SNAPSHOT=snap-0abc STUB_SNAP_DOMAIN=old.example.test
+fresh4
+expect 1 e22c "has no deployment at /srv/agent-fleet/current" "${EC2_ANS[@]}" AF_INSTALL_YES=1 \
+  AF_INSTALL_DATA_SNAPSHOT=snap-0abc STUB_SNAP_NOCURRENT=1
+[ ! -e "$S4/srv/current" ] || fail "a restore without a deployment installed one"
+
+echo "== 23: the extracted release is reused for its own source only =="
+fresh4
+cp -R "$W/rel" "$W/rel2"
+run4 e23 "${EC2_ANS[@]}" AF_DIST_URL_BASE="file://$W/rel2" || { cat "$W/out.e23"; fail "the run from another source failed"; }
+grep -q "downloading agent-fleet $VER" "$W/out.e23" || fail "the release of another source was taken from the cache"
+run4 e23b "${EC2_ANS[@]}" AF_DIST_URL_BASE="file://$W/rel2" || { cat "$W/out.e23b"; fail "the second run from that source failed"; }
+grep -q "already in" "$W/out.e23b" || fail "the release was downloaded again from the same source"
 
 echo "OK: install-ecs stub test passed"

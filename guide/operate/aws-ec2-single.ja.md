@@ -45,11 +45,11 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | すること | 中身 |
 |---|---|
 | シークレットを SSM に置く | `/agent-fleet/<stack>/master-key` と `cookie-secret` を、SSM に無いときだけ生成します。IdP のクライアントシークレット（`google-client-secret` か `oidc-client-secret`）も置きます。生成したマスターキーは端末に 1 度だけ表示します。パスワード保管庫に控えてください。インスタンスロールが読めるのはこの接頭辞の下だけです（すべてのパラメータを読める `AmazonSSMManagedInstanceCore` は付けません）。スタックのパラメータにもユーザーデータにも、秘密は入りません |
-| 初回の起動でリリースを入れる | インスタンスは、データボリュームが空なら初期化して `/srv/agent-fleet` にマウントし、`agent-fleet-boot.service` を起動します。このサービスがシークレットを読み、`install-compose.sh` を質問なしで実行します。compose のディレクトリは `/srv/agent-fleet/agent-fleet-<version>`（`/srv/agent-fleet/current` からリンク）、`DATA_DIR` は `/srv/agent-fleet/data` です。ログは `sudo journalctl -u agent-fleet-boot` で読めます。サービスは起動のたびに動き、ボリューム上の配備を起動します。Docker はボリュームがマウントされるまで起動しません |
+| 初回の起動でリリースを入れる | ユーザーデータは `agent-fleet-boot.service` を書いて起動するだけです。このサービスが、データボリュームが空なら初期化して `/srv/agent-fleet` にマウントし、Docker を入れ、シークレットを読み、`install-compose.sh` を質問なしで実行します。compose のディレクトリは `/srv/agent-fleet/agent-fleet-<version>`（`/srv/agent-fleet/current` からリンク）、`DATA_DIR` は `/srv/agent-fleet/data` です。ログは `sudo journalctl -u agent-fleet-boot` で読めます。サービスは起動のたびに動くので、失敗した手順（パッケージの取得や SSM の読み取り）は再起動かインストーラの再実行でやり直されます。ボリューム上の配備は、Control Plane を起動したときの compose ファイルで起動します（自分のオーバーレイを常に使うなら `.env` に `COMPOSE_FILE` を書きます）。Docker はボリュームがマウントされるまで起動しません |
 | 使われている名前を断る | ゾーンにその名前のレコードがもうあるとき、別の実行がその間にスタックを作ったときは止まります（スタックは作るだけで、更新はしません） |
 | データを守る | データボリュームは独立したリソースで、スタックには [`stack-policy.json`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ec2-single/stack-policy.json) を付けます。インスタンスやボリュームを置き換える更新は断られます |
-| アップグレードする | スタックができていれば、新しい `AF_VERSION` での実行はインスタンスに入っている版を読み、確認のあと、そのリリースの `update.sh` を Systems Manager の Run Command でインスタンス上で実行します（SSH は使いません）。まず試し実行、次にアップグレードで、アップグレードは何かを変える前にバックアップを取ります（[アップグレードする](run/upgrade.ja.md)）。リリースが `docker-compose.yml`・`Caddyfile` を変えたり `.env.example` にキーを足したりしているときは、何も変えずに止まり、2 つのリリースの間の差分を表示します。インスタンス自身のファイルとの差分はファイル名だけを示し、出力の全体はインスタンスに残します（`/var/lib/agent-fleet/logs/`、root だけが読めます）。そこでのあなたの編集に秘密が含まれることがあるからです。読んだら `AF_INSTALL_BUNDLE_REVIEWED=1` を付けてもう一度実行します（対話の実行なら尋ねます）。古い版には戻しません。インスタンスで同時に動くコマンドは 1 つだけです。スタック自体は更新しません |
-| 続きをする | 同じ版なら、Control Plane がその版で動いて応えていれば、Console のアドレスを表示し直すだけです。そうでなければ続きをします。終わらなかった初回の起動はやり直し、アップグレードが止めたままの Control Plane は起動します（そのアップグレードが取ったバックアップは残ります）。CloudShell のセッションが切れたら、同じコマンドをもう一度実行します。Run Command の ID は送るときに表示し、`~/agent-fleet-ecs/state/` に残します |
+| アップグレードする | スタックができていれば、新しい `AF_VERSION` での実行はインスタンスに入っている版を読み、確認のあと、そのリリースの `update.sh` を Systems Manager の Run Command でインスタンス上で実行します（SSH は使いません）。まず試し実行、次にアップグレードで、アップグレードは何かを変える前にバックアップを取ります（[アップグレードする](run/upgrade.ja.md)）。リリースが `docker-compose.yml`・`Caddyfile` を変えたり `.env.example` にキーを足したりしているときは、何も変えずに止まり、2 つのリリースの間の差分を表示します。インスタンス自身のファイルとの差分はファイル名だけを示し、出力の全体はインスタンスに残します（`/var/lib/agent-fleet/logs/`、root だけが読めます）。そこでのあなたの編集に秘密が含まれることがあるからです。読んだら `AF_INSTALL_BUNDLE_REVIEWED=1` を付けてもう一度実行します（対話の実行なら尋ねます）。dry run とアップグレードの間に、入っている版・インスタンス上の compose ファイル・リリースが変わったら、何も変えずに止まります。古い版には戻しません。インスタンスで同時に動くコマンドは 1 つだけです。スタック自体は更新しません |
+| 続きをする | 同じ版なら、Control Plane がその版で動き、Console がホスト上と公開の名前の両方で応えていれば、Console のアドレスを表示し直すだけです。そうでなければ続きをします。終わらなかった初回の起動はやり直し、アップグレードが止めたままの Control Plane やプロキシは起動します（そのアップグレードが取ったバックアップは残ります）。CloudShell のセッションが切れたら、同じコマンドをもう一度実行します。Run Command の ID は送るときに表示し、`~/agent-fleet-ecs/state/` に残します |
 
 - リダイレクト URI `https://<fqdn>/oauth2/callback` を IdP に登録します。スクリプトが最後に表示します
 - インスタンスのシェルに SSH の鍵は要りません。`aws ssm start-session --target <instance-id>`（出力の `SessionCommand`）で入れます。`PublicKey` を空にすれば 22 番は閉じたままです
@@ -61,8 +61,9 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 
 1. データボリューム（出力の `DataVolumeId`）のスナップショットを取り、`completed` になるまで待ちます: `aws ec2 create-snapshot --volume-id <id>`
 2. 古いスタックを消すか、別のスタック名と FQDN にします。DNS の名前は空いていなければなりません
-3. `AF_INSTALL_DATA_SNAPSHOT=snap-…` を付けて構築します（手で使うときは `DataSnapshotId` と、スナップショット以上の `DataVolumeSizeGb`。インストーラは自分で合わせます）。シークレットは書きません。配備は自分の `.env` を使い続けます
-4. 初回の起動は `/srv/agent-fleet/current` の配備を、版にかかわらずそのまま起動します。新しい `AF_VERSION` でインストーラを実行し直せばアップグレードします。`current` の無いボリューム（リンクを作らなかった手作業のインストール）は何も起動しません。シェルを開き、`sudo ln -sfn /srv/agent-fleet/agent-fleet-<version> /srv/agent-fleet/current` のあと `sudo systemctl restart agent-fleet-boot` を実行します
+3. `AF_INSTALL_DATA_SNAPSHOT=snap-…` を付けて構築します（手で使うときは `DataSnapshotId` と、スナップショット以上の `DataVolumeSizeGb`、空の `Version`。インストーラは両方を自分で合わせます）。シークレットは書かず、新しくインストールもしません。配備は自分の `.env` を使い続けます
+4. 初回の起動は `/srv/agent-fleet/current` の配備を、版にかかわらずそのまま起動します。新しい `AF_VERSION` でインストーラを実行し直せばアップグレードします。`current` の無いボリューム（リンクを作らなかった手作業のインストール）は何も起動せず、インストーラは止まります。シェルを開き、`sudo ln -sfn /srv/agent-fleet/agent-fleet-<version> /srv/agent-fleet/current` と `sudo systemctl restart agent-fleet-boot` を実行してから、インストーラをもう一度実行します
+5. 別の FQDN で復元すると、復元した `.env` は古い名前のままなので、インストーラはそこで止まります。シェルで `/srv/agent-fleet/current/.env` の `PUBLIC_DOMAIN=<新しい fqdn>` と `PUBLIC_BASE_URL=https://<新しい fqdn>` を書き換え（`sudo`）、`sudo systemctl restart agent-fleet-boot` を実行し、`https://<新しい fqdn>/oauth2/callback` を IdP のクライアントに登録してから、インストーラをもう一度実行します
 
 ## 1. スタックを構築する
 
