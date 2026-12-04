@@ -58,6 +58,7 @@ source_of_truth: "Console のテナント設定 >「連携 › 連携アプリ�
 
 - client_secret は保存時に暗号化され、二度と表示されません。あとで編集するとき、空のままにすれば保存済みの値を使います。変えるときだけ入れてください
 - **登録を削除** すると「OAuth で接続」が消えます。トークンで接続しているメンバーには影響しません
+- メンバーがプロバイダー側で承認したあとに接続が失敗したときは、Control Plane が失敗 1 回につき 1 行をログに出します（`oauth token exchange failed: provider=… tenant=… status=… error=… error_description=…`）。配備管理者に見てもらってください。client_secret やコールバック URL の誤りなど、原因はたいてい `error` に出ます
 - カードに、配備の公開アドレスが設定されていないと出たときは、コールバック URL を作れません。配備管理者に設定を頼んでください（カードに設定名が出ます）
 
 ### Bitbucket の Permissions

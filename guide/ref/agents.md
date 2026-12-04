@@ -136,7 +136,9 @@ After a usage limit stops a turn, claude, codex under Managed, agy in a Terminal
 limit reset** with the time, and resume by themselves once the limit resets. For agy, the resume is booked only when automatic resume is on and the banner gives a reset time, and a later turn
 that completes successfully cancels the booked resume. For claude and codex
 the resume moves earlier when the limit lifts before its stated reset, and a turn you complete
-by hand in the meantime cancels it; stopping the session does not. When a turn
+by hand in the meantime cancels it; stopping the session does not. A claude turn that Claude Code
+winds down by itself at the limit (it ends normally, with no error) is treated the same way: it shows
+**Waiting for limit reset** and books the resume. When a turn
 has ended but work it started is still running, claude, codex under Managed, agy and muse
 show **Ready · running in background**.
 
