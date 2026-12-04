@@ -8,7 +8,7 @@ export const limits = {
   "limits.tab": "利用枠ボード",
   "limits.tenant_tab": "利用枠ボード",
   "limits.intro":
-    "自分の利用上限の状況を、このテナントの誰に・どこまで見せるかを選びます。既定は非公開です。値は観測した時点の使用率で、今はそれ以上かもしれません。",
+    "自分の利用上限の状況を、このテナントの誰に・どこまで見せるかを選びます。デフォルトは非公開です。値は観測した時点の使用率で、今はそれ以上かもしれません。",
   "limits.tenant_off": "このテナントではテナント管理者が利用枠ボードをオフにしています。誰の値も集められず、表示もされません。",
   "limits.publish_title": "公開設定（このテナント）",
   "limits.publish_note":
@@ -80,10 +80,10 @@ export const limits = {
   "limits.tenant_hint":
     "オンでも各メンバーは自分で公開を選ぶまで非公開です。オフにすると値を集めるのをやめ、ボードは空になります。この画面から管理者がメンバーの値を見ることはできません。",
   "limits.tenant_pooling":
-    "Agent Fleet は上限をまとめて使うことはしません。資格情報を移さず、別のメンバーのアカウントで作業を動かさず、残量で作業を振り分けず、残量でメンバーを並べません。メンバーが持つ契約で何が許されるかはテナントの判断です。",
+    "Agent Fleet は上限をまとめて使うことはしません。認証情報を移さず、別のメンバーのアカウントで作業を動かさず、残量で作業を振り分けず、残量でメンバーを並べません。メンバーが持つ契約で何が許されるかはテナントの判断です。",
   "limits.history.title": "サブスクリプションの利用枠",
   "limits.history.intro":
-    "各サブスクリプションの枠が時間とともにどれだけ残っていたかを、プロバイダのアカウントごとの線で示します。見られるのはあなただけで、ボード・共有・エクスポートには含まれず、テナントがボードをオフにすると表示は消えます。",
+    "各サブスクリプションの枠が時間とともにどれだけ残っていたかを、プロバイダのアカウントごとの線で示します。自分の画面にのみ表示され、ボード・共有・エクスポートには含まれず、テナントがボードをオフにすると表示は消えます。",
   "limits.history.kind": "エージェント",
   "limits.history.loading": "利用枠の履歴を読み込み中…",
   "limits.history.failed": "利用枠の履歴を読み込めませんでした。",
@@ -96,7 +96,7 @@ export const limits = {
   "limits.history.rename": "名前を付ける",
   "limits.history.rename_label": "このアカウントの呼び名",
   "limits.history.rename_placeholder": "例: 仕事",
-  "limits.history.nick_reset": "既定の名前に戻す",
+  "limits.history.nick_reset": "デフォルトの名前に戻す",
   "limits.history.nick_failed": "呼び名を保存できませんでした。",
   "limits.history.reset_mark": "枠のリセット（{time}）",
   "limits.history.reset_approx": "枠のリセット・時刻は目安（{time}）",

@@ -47,7 +47,7 @@ func memorySnapshotTools() []toolSpec {
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"limit": map[string]any{"type": "integer", "description": "返す件数（既定 20）"},
+							"limit": map[string]any{"type": "integer", "description": "返す件数（デフォルト 20）"},
 						},
 					},
 				}

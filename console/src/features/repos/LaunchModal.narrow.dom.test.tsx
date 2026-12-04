@@ -187,10 +187,10 @@ describe.each([
         expect(text).toMatch(/Sonnet/);
         expect(text).toBe(lang === "en" ? "Start · Claude Code · Sonnet" : "Claude Code · Sonnet を始める");
         // The short form drops the place words; the tooltip keeps the whole sentence.
-        expect(text).not.toMatch(/worktree|スペース|space/);
+        expect(text).not.toMatch(/worktree|ワークツリー|スペース|space/);
         expect(goButton().title).toContain(agent);
         // The tooltip keeps the words the short label dropped.
-        expect(goButton().title).toMatch(/worktree|スペース|space/);
+        expect(goButton().title).toMatch(/worktree|ワークツリー|スペース|space/);
       });
     });
   });
@@ -199,7 +199,7 @@ describe.each([
     setLocale(lang);
     setWidth(900);
     await renderDialog(["claude"]);
-    expect(goButton().textContent).toMatch(lang === "en" ? /Start in a worktree with/ : /worktree で/);
+    expect(goButton().textContent).toMatch(lang === "en" ? /Start in a worktree with/ : /ワークツリーで/);
   });
 
   it("has no short form where there is no place phrase to replace", async () => {

@@ -453,7 +453,7 @@ describe("admin overview and tenants", () => {
   it("counts the tenants with a cap and with their own restriction on the overview", async () => {
     serveCounts({ tenants: 4, withCap: 2, withOwnRestriction: 1 });
     await mount();
-    expect(counts()!.textContent).toBe("テナント 4 件のうち、2 件に配備の管理者の制限があり、1 件が自分たちでも制限しています。");
+    expect(counts()!.textContent).toBe("テナント 4 件のうち、2 件にデプロイメント管理者の制限があり、1 件が自分たちでも制限しています。");
     expect(within(".model-access-who").querySelector('[data-layer="tenant_cap"]')!.contains(counts())).toBe(true);
   });
 

@@ -150,7 +150,7 @@ describe("member limit editing", () => {
     const input = host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!;
     expect(input.min).toBe("0");
     expect(input.value).toBe("5");
-    expect(host?.textContent).toContain("0 = テナントの既定値（7 件）");
+    expect(host?.textContent).toContain("0 = テナントのデフォルト値（7 件）");
     apiJSON.mockResolvedValue({ memo_run_limit: 0, memo_run_limit_effective: 7 });
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "0");
@@ -177,19 +177,19 @@ describe("member limit editing", () => {
       return apiJSON.mock.calls.filter((c) => c[0] === "api/admin/user-limits").at(-1)![2];
     };
     await mount(bare);
-    expect(host?.textContent).toContain("すべて配備の既定");
+    expect(host?.textContent).toContain("すべてデプロイメントのデフォルト");
     await openEditor();
     await setValue(host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!, "3");
     expect(await save(3, 3)).toMatchObject({ memo_run_limit: 3 });
     expect(host!.querySelector(".ws-size-now .mr-lim[title]")?.textContent).toBe("実行≤3");
-    expect(host?.textContent).not.toContain("すべて配備の既定");
+    expect(host?.textContent).not.toContain("すべてデプロイメントのデフォルト");
     await openEditor();
     const input = host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!;
     expect(input.value).toBe("3");
     await setValue(input, "0");
     expect(await save(0, 7)).toMatchObject({ memo_run_limit: 0 });
     expect(host!.querySelector(".ws-size-now .mr-lim[title]")).toBeNull();
-    expect(host?.textContent).toContain("すべて配備の既定");
+    expect(host?.textContent).toContain("すべてデプロイメントのデフォルト");
   });
 
   it("names the tenant default as of the save, not the one read when the page opened", async () => {
@@ -204,7 +204,7 @@ describe("member limit editing", () => {
     });
     await act(async () => buttonWith("保存")!.click());
     await openEditor();
-    expect(host?.textContent).toContain("0 = テナントの既定値（8 件）");
+    expect(host?.textContent).toContain("0 = テナントのデフォルト値（8 件）");
     expect(host?.textContent).not.toContain("（7 件）");
     // A later save with an override says nothing about the default: the 8 stays known.
     const again = host!.querySelector<HTMLInputElement>("#md-memo-run-limit")!;
@@ -215,7 +215,7 @@ describe("member limit editing", () => {
     });
     await act(async () => buttonWith("保存")!.click());
     await openEditor();
-    expect(host?.textContent).toContain("0 = テナントの既定値（8 件）");
+    expect(host?.textContent).toContain("0 = テナントのデフォルト値（8 件）");
     expect(host?.textContent).not.toContain("（7 件）");
   });
 
@@ -432,7 +432,7 @@ describe("member machine class", () => {
     useSizing(SIZING_EC2);
     await mount();
     await openEditor();
-    expect(buttonWith("テナントの既定")).toBeUndefined();
+    expect(buttonWith("テナントのデフォルト")).toBeUndefined();
   });
 
   it("switches the memory ladder and the instance landed on to the chosen class", async () => {
@@ -514,7 +514,7 @@ describe("member machine class", () => {
     const warned = () => !!document.querySelector(".limit-edit .admin-hint.admin-hint--warn");
     const units = () => Array.from(document.querySelectorAll(".limit-edit .af-unit")).map((e) => (e.textContent || "").trim());
     expect(warned()).toBe(false);
-    await act(async () => buttonWith("テナントの既定")!.click()); // x86_64 → arm64
+    await act(async () => buttonWith("テナントのデフォルト")!.click()); // x86_64 → arm64
     expect(units()).toContain("→ m7g.large（2 vCPU / 8 GiB・専有）");
     expect(warned()).toBe(true);
   });
@@ -523,7 +523,7 @@ describe("member machine class", () => {
     useSizing(SIZING_CLASSES);
     await mount({ ...MEMBER, slot_class: "arm", slot_class_effective: "arm", slot_class_default: "arm" });
     await openEditor();
-    await act(async () => buttonWith("テナントの既定")!.click()); // arm64 → arm64
+    await act(async () => buttonWith("テナントのデフォルト")!.click()); // arm64 → arm64
     expect(!!document.querySelector(".limit-edit .admin-hint.admin-hint--warn")).toBe(false);
   });
 
@@ -565,7 +565,7 @@ describe("saved values survive reopening the editor", () => {
     // Reopen. The member prop is still stale, which is where implementations diverge.
     await openEditor();
     expect(buttonWith("省コスト（Arm）")!.className).toContain("chip--on");
-    expect(buttonWith("テナントの既定")!.className).not.toContain("chip--on");
+    expect(buttonWith("テナントのデフォルト")!.className).not.toContain("chip--on");
     expect(numbers()[0]).toBe("16384");
   });
 
@@ -683,7 +683,7 @@ describe("member detail information architecture", () => {
     // Clean home is offered only where the runtime can reach the home.
     useTenantStore.setState({ whoami: { home_erase: true } });
     await mount();
-    expect(inDangerZone("home を掃除")).toBe(true);
+    expect(inDangerZone("ホームのクリーンアップ")).toBe(true);
     expect(inDangerZone("メンバーを外す")).toBe(true);
   });
 

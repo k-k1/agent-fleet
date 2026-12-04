@@ -619,12 +619,12 @@
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name empty {}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name unknown {"zz_unknown":1}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -668,72 +668,72 @@
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=claude {"kind":"claude"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=codex {"kind":"codex"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=opencode {"kind":"opencode"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=agy {"kind":"agy"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=copilot {"kind":"copilot"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=cursor {"kind":"cursor"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=kiro {"kind":"kiro"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=lcpp {"kind":"lcpp"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=muse {"kind":"muse"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=shell {"kind":"shell"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=ssm {"kind":"ssm"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=Codex {"kind":"Codex"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## branch_name kind=nope {"kind":"nope"}
 [assistant-read assistant-write assistant-read-nobrowser assistant-write-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"branch_name はセッション側の Agent Fleet サーバー専用です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業コピーではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このセッションの作業フォルダ $HOME は ~/repos 直下の作業ディレクトリではありません。repo を指定してください","type":"text"}],"isError":true,"resultType":"complete"}}
 ## create_schedule absent
 [assistant-read assistant-read-nobrowser assistant-session-flags]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはスケジュールの登録を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
@@ -1396,21 +1396,21 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: delete_session","type":"text"}],"isError":true,"resultType":"complete"}}
 ## delete_worktree absent
 [assistant-read assistant-read-nobrowser assistant-session-flags]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントは worktree の削除を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはワークツリーの削除を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"name（worktree 名）が必要です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: delete_worktree","type":"text"}],"isError":true,"resultType":"complete"}}
 ## delete_worktree empty {}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントは worktree の削除を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはワークツリーの削除を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"name（worktree 名）が必要です","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: delete_worktree","type":"text"}],"isError":true,"resultType":"complete"}}
 ## delete_worktree unknown {"zz_unknown":1}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントは worktree の削除を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはワークツリーの削除を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser]
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"unknown argument \"zz_unknown\" for delete_worktree","type":"text"}],"isError":true,"resultType":"complete"}}
 [session session-write session-chromium session-chromium-nobrowser session-peer session-memory session-search session-spawn session-imagegen session-studio session-queue-run session-all session-all-write]
@@ -1427,7 +1427,7 @@
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このサーバーの tools/list に無いツール名です（広告されていないものは呼べません）: delete_worktree","type":"text"}],"isError":true,"resultType":"complete"}}
 ## delete_worktree full {"name":"child01"}
 [assistant-read assistant-read-nobrowser assistant-session-flags]
-  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントは worktree の削除を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
+  <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"このアシスタントはワークツリーの削除を許可されていません","type":"text"}],"isError":true,"resultType":"complete"}}
 [assistant-write assistant-write-nobrowser]
   -> DELETE /repos/child01
   <- {"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{}","type":"text"}],"resultType":"complete"}}

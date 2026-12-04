@@ -348,7 +348,7 @@ func fleetObserveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "list_cleanup_candidates",
-					"description": "溜まったセッション・worktree の掃除候補を点検して返す。各候補は type（session|worktree）・action（archive_session|delete_worktree|空=手動のみ）・safety（safe=マージ済みクリーン等で安全／review=停止中セッションや未マージ worktree で要確認／keep=稼働中や未コミット・未pushで触らない）・reason を持つ。『リポジトリが散らかってきた・不要なものを片付けたい』時にまず呼び、safe/review の候補を利用者に提示してから archive_session / delete_worktree で実行する。keep は掃除せず、必要なら利用者が Console で対応する。",
+					"description": "溜まったセッションとワークツリーのクリーンアップ候補を点検して返す。各候補は type（session|worktree）・action（archive_session|delete_worktree|空=手動のみ）・safety（safe=マージ済みクリーン等で安全／review=停止中セッションや未マージのワークツリー で要確認／keep=稼働中や未コミット・未pushで触らない）・reason を持つ。『リポジトリが散らかってきた・不要なものを片付けたい』時にまず呼び、safe/review の候補を利用者に提示してから archive_session / delete_ワークツリーで実行する。keep はクリーンアップせず、必要なら利用者が Console で対応する。",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				}
 			},
@@ -363,7 +363,7 @@ func fleetObserveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "list_cleanup_archives",
-					"description": "掃除で退避したアーカイブ（削除したセッションやブランチの gz 安全網。スペースは gz に manifest だけが入り、フォルダ本体は隣の <id>.space に移される）の一覧を返す。delete_session / delete_branch は消す前に必ずここへ退避するので、消しすぎた時は restore_cleanup_archive で復元、不要になったら purge_cleanup_archive で完全削除して容量を回収できる。各アーカイブは id・日時・理由・含まれるセッション/ブランチ/スペースを持つ。スペースの項目は利用者自身のファイルを <id>.space に保持しており、gz だけでは保全できず、purge すると一緒に完全に失われる。",
+					"description": "クリーンアップで退避したアーカイブ（削除したセッションやブランチの gz 安全網。スペースは gz に manifest だけが入り、フォルダ本体は隣の <id>.space に移される）の一覧を返す。delete_session / delete_branch は消す前に必ずここへ退避するので、消しすぎた時は restore_cleanup_archive で復元、不要になったら purge_cleanup_archive で完全削除して容量を回収できる。各アーカイブは id・日時・理由・含まれるセッション/ブランチ/スペースを持つ。スペースの項目は利用者自身のファイルを <id>.space に保持しており、gz だけでは保全できず、purge すると一緒に完全に失われる。",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				}
 			},
@@ -478,7 +478,7 @@ func fleetObserveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "list_repos",
-					"description": "利用者のワークスペースにある git 作業コピー（~/repos 配下）の一覧を返す。新規セッションをどのディレクトリ（リポジトリ）で起こすか決める時に、まだセッションが動いていないリポジトリも含めて選ぶために呼ぶ。返る各リポジトリの path を create_session の dir に渡す。",
+					"description": "利用者のワークスペースにある git 作業ディレクトリ（~/repos 配下）の一覧を返す。新規セッションをどのディレクトリ（リポジトリ）で起動するか決める時に、まだセッションが動いていないリポジトリも含めて選ぶために呼ぶ。返る各リポジトリの path を create_session の dir に渡す。",
 					"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 				}
 			},

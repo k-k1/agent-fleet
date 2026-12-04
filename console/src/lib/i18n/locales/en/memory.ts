@@ -431,7 +431,7 @@ export const memory: Record<keyof typeof jaMemory, string> = {
   "mem.as_problem_state_unreadable": "The state file is unreadable. Nothing is imported or written back until you choose to switch Claude Code's own memory back on, which starts the state afresh.",
   "mem.as_problem_state_not_saved": "The state could not be saved, so the import or write-back has not started. The Agent tries again.",
   "mem.as_problem_codex_flag": "codex's memories setting could not be changed. The Agent tries again.",
-  "mem.as_rows": "{n} files need a look",
+  "mem.as_rows": "{n} files need review",
   "mem.as_rows_cut": "…and {n} more.",
   "mem.as_status_conflict": "conflict, left as is",
   "mem.as_status_secret": "skipped (secret)",

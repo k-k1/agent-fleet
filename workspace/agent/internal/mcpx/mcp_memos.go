@@ -435,7 +435,7 @@ func memoRecipeSchemaJA(field string, update bool) map[string]any {
 		"agentKind": "実行するエージェントの種類",
 		"model":     "実行するモデル（エージェントに合う id）",
 		"effort":    "実行する effort レベル",
-		"route":     "実行に使うルート（モデルが要るときだけ）",
+		"route":     "実行に使う経路（モデルが必要な場合だけ）",
 	}[field]
 	desc := "自動実行カテゴリ（queue=true）のメモだけ: " + what + "。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。"
 	if update {

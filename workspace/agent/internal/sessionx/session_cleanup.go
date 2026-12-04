@@ -103,7 +103,7 @@ const (
 )
 
 var cleanupReasonJA = map[string]string{
-	cleanReasonLocked:       "ロック中（削除保護。解除するまで掃除対象外）",
+	cleanReasonLocked:       "ロック中（削除保護。解除するまでクリーンアップ対象外）",
 	cleanReasonArchived:     "アーカイブ済み（自動では消えない。delete_session で回収可・復元可）",
 	cleanReasonStopped:      "停止中（再開可能）。完了していれば archive で一覧から整理（放置でも期限が来ればアーカイブへ移る）",
 	cleanReasonPRsMerged:    "停止中で、このセッションのプルリクエストはすべて終わっている（1 件以上マージ済み、残りはクローズ）。最後に見た状態なので、確認してから archive で整理（復元可）",

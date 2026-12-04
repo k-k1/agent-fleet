@@ -559,7 +559,7 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 			t.Fatalf("= %d %s, want 409 busy", code, raw)
 		}
 		// A child's stored Dir matched, so the copy is known to be a child's: the old wording stays.
-		wantRefusalText(t, raw, "自分が起こした子の作業コピーですが", "tmux のセッション一覧を読めず", "同じ呼び出しを繰り返さないでください")
+		wantRefusalText(t, raw, "自分が起動した子の作業ディレクトリですが", "tmux のセッション一覧を読めず", "同じ呼び出しを繰り返さないでください")
 	})
 	t.Run("a stranger live only by the tmux listing", func(t *testing.T) {
 		env, wt, _, _, _ := childCopyEnv(t)
@@ -584,7 +584,7 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		}
 		// Whose copy this is was never established: no ownership claim, the reason, and no retry.
 		wantRefusalText(t, raw, "セッションの一覧を読めない", "確かめられません", "同じ呼び出しを繰り返さないでください")
-		wantNotRefusalText(t, raw, "自分が起こした子の作業コピーですが")
+		wantNotRefusalText(t, raw, "自分が起動した子の作業ディレクトリですが")
 	})
 	t.Run("a child running in a subfolder is no basis", func(t *testing.T) {
 		env, wt, alive, prompts, _ := childCopyEnv(t)
@@ -616,7 +616,7 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 			t.Fatalf("= %d %s, want 409 busy (unknown is not no)", code, raw)
 		}
 		// A child's stored Dir matched, so the copy is known to be a child's; only the root is unknown.
-		wantRefusalText(t, raw, "自分が起こした子の作業コピーですが", "作業コピーのルートかどうかを確かめられない", "同じ呼び出しを繰り返さないでください")
+		wantRefusalText(t, raw, "自分が起動した子の作業ディレクトリですが", "Git ワークツリーのルートかどうかを確かめられない", "同じ呼び出しを繰り返さないでください")
 	})
 	t.Run("the child's own meta does not read", func(t *testing.T) {
 		env, wt, _, _, _ := childCopyEnv(t)
@@ -631,7 +631,7 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		}
 		// The child's meta is the unreadable one, so whose copy this is is not established.
 		wantRefusalText(t, raw, "読めないセッション情報がある", "同じ呼び出しを繰り返さないでください")
-		wantNotRefusalText(t, raw, "自分が起こした子の作業コピーですが")
+		wantNotRefusalText(t, raw, "自分が起動した子の作業ディレクトリですが")
 	})
 	t.Run("an archived stranger still running", func(t *testing.T) {
 		env, wt, alive, _, _ := childCopyEnv(t)
@@ -653,7 +653,7 @@ func TestSharedChildCopyRefusals(t *testing.T) {
 		}
 		// Whose copy this is was never established: the refusal must not say it is a child's.
 		wantRefusalText(t, raw, "読めないセッション情報がある", "確かめられません", "同じ呼び出しを繰り返さないでください")
-		wantNotRefusalText(t, raw, "自分が起こした子の作業コピーですが")
+		wantNotRefusalText(t, raw, "自分が起動した子の作業ディレクトリですが")
 	})
 	for _, tc := range []struct {
 		name string

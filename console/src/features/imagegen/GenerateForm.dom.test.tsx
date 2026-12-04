@@ -250,8 +250,8 @@ describe("大きさのチップ", () => {
 
   it("既定・縦・正方形・横が出て、未指定なら既定が押されている", async () => {
     await render(SDXL);
-    expect(sizeChips().map((b) => b.textContent?.trim())).toEqual(["モデルの既定", "縦", "正方形", "横"]);
-    expect(pressedChip()).toBe("モデルの既定");
+    expect(sizeChips().map((b) => b.textContent?.trim())).toEqual(["モデルのデフォルト", "縦", "正方形", "横"]);
+    expect(pressedChip()).toBe("モデルのデフォルト");
     expect(alt(), "nothing picked: no dimension list").toBeNull();
   });
 
@@ -266,8 +266,8 @@ describe("大きさのチップ", () => {
     // One square candidate: shown as text, no select.
     expect(alt()).toBeNull();
     expect(host.querySelector(".igen-size")!.textContent).toContain("1024x1024");
-    await clickChip(/既定/);
-    expect(pressedChip()).toBe("モデルの既定");
+    await clickChip(/デフォルト/);
+    expect(pressedChip()).toBe("モデルのデフォルト");
   });
 
   it("一覧に無い寸法（エージェントの値）も形のチップに乗り、値は残る", async () => {
@@ -286,12 +286,12 @@ describe("詳細の要約行", () => {
   it("未入力ならモデルの既定を示し、seed の決め方も出る", async () => {
     await render(PARAMS);
     expect(host.querySelector<HTMLDetailsElement>(".igen-advanced")!.open, "folded by default").toBe(false);
-    expect(summary()).toBe("既定 15 steps · 既定 cfg 5 · sampler 既定 · scheduler 既定 · 毎回ランダム");
+    expect(summary()).toBe("デフォルト 15 steps · デフォルト cfg 5 · sampler デフォルト · scheduler デフォルト · 毎回ランダム");
   });
 
   it("入力した値がそのまま出る", async () => {
     await render(PARAMS, { steps: "30", cfg: "7", sampler: "euler", seedPolicy: "fixed", seed: "42", batchSize: 2 });
-    expect(summary()).toBe("30 steps · cfg 7 · euler · scheduler 既定 · seed 42 · 1 回 2 枚");
+    expect(summary()).toBe("30 steps · cfg 7 · euler · scheduler デフォルト · seed 42 · 1 回 2 枚");
   });
 
   it("族が読まない摘みは要約にも出ない", async () => {
@@ -307,13 +307,13 @@ describe("詳細の要約行", () => {
 
   it("sampler も scheduler も未入力ならモデル既定の両方が出る", async () => {
     await render(SAMPLED);
-    expect(summary()).toContain("既定 dpmpp_2m");
-    expect(summary()).toContain("既定 karras");
+    expect(summary()).toContain("デフォルト dpmpp_2m");
+    expect(summary()).toContain("デフォルト karras");
   });
 
   it("scheduler だけ入力しても既定の sampler は残る", async () => {
     await render(SAMPLED, { scheduler: "simple" });
-    expect(summary()).toContain("既定 dpmpp_2m");
+    expect(summary()).toContain("デフォルト dpmpp_2m");
     expect(summary()).toContain("simple");
     expect(summary()).not.toContain("karras");
   });
@@ -322,7 +322,7 @@ describe("詳細の要約行", () => {
     const NO_SAMPLER: ImagegenModel = { ...SAMPLED, knobs: ["steps", "scheduler"] };
     await render(NO_SAMPLER);
     expect(summary()).not.toContain("dpmpp_2m");
-    expect(summary()).toContain("既定 karras");
+    expect(summary()).toContain("デフォルト karras");
   });
 
   // #1035 × review #9: the one-family knobs follow the same rule — declared by the family: typed
@@ -330,7 +330,7 @@ describe("詳細の要約行", () => {
   it("guidance を読む族は既定の guidance が出て、入力するとその値になる", async () => {
     const FLUX_G: ImagegenModel = { ...FLUX, knobs: ["steps", "guidance", "sampler", "scheduler"], params: { guidance: 3.5 } };
     await render(FLUX_G);
-    expect(summary()).toContain("既定 guidance 3.5");
+    expect(summary()).toContain("デフォルト guidance 3.5");
     await render(FLUX_G, { guidance: "4" });
     expect(summary()).toContain("guidance 4");
     expect(summary()).not.toContain("3.5");
@@ -343,9 +343,9 @@ describe("詳細の要約行", () => {
 
   it("shift と clip skip は宣言した族で出る（既定が無ければ「既定」）", async () => {
     await render({ id: "anima", family: "anima", knobs: ["steps", "shift"], params: { shift: 3 } });
-    expect(summary()).toContain("既定 shift 3");
+    expect(summary()).toContain("デフォルト shift 3");
     await render({ ...SDXL, knobs: [...SDXL.knobs!, "clip_skip"] });
-    expect(summary()).toContain("clip skip 既定");
+    expect(summary()).toContain("clip skip デフォルト");
   });
 
   it("操作が生成以外なら先頭に出る", async () => {

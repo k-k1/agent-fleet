@@ -23,7 +23,7 @@ func legacyCreateRefusal(kind, model string, lcppEnabled bool) (int, string, str
 	}
 	if kind == session.KindLcpp && strings.TrimSpace(model) == "" {
 		return http.StatusBadRequest, "bad_model",
-			"llama.cpp セッションにはモデルの指定が必須です（CLI 自身の既定は存在しません）"
+			"llama.cpp セッションにはモデルの指定が必須です（CLI 自身のデフォルトは存在しません）"
 	}
 	return 0, "", ""
 }

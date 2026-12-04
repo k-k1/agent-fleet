@@ -1057,7 +1057,7 @@ export const admin: Record<keyof typeof jaAdmin, string> = {
   "clean.purge_old": "Delete permanently: older than {days} days",
   "clean.purge_old_hint": "{count} archive(s) older than {days} days ({size})",
   "clean.purge_old_title": "Permanently delete archives older than {days} days?",
-  "clean.purge_old_body": "{count} archive(s) ({size}) can no longer be restored. The trash never empties on its own.",
+  "clean.purge_old_body": "{count} archive(s) ({size}) can no longer be restored. The trash is only emptied manually.",
   "clean.purge_old_space": "Any deleted space in this batch permanently loses its folder and every file in it.",
   "clean.purge_old_done": "Permanently deleted {count} archive(s) ({size}).",
   "clean.purge_old_done_kept": "Permanently deleted {count} archive(s). Kept {kept} (a restore stopped part way, or no readable date).",

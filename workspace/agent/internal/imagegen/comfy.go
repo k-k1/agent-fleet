@@ -1142,7 +1142,7 @@ func (p *comfyProvider) Generate(ctx context.Context, req Request) (Result, erro
 		// the ledger and in generate_image's own result.
 		Provider:    p.ID(),
 		Model:       model,
-		Destination: "the fleet's own GPU engine（この配備が動かす自前のエンジン）",
+		Destination: "the fleet's own GPU engine（このデプロイメントが動かす自前のエンジン）",
 		Warnings:    warnings,
 		CostUSD:     0,
 		Usage:       Usage{Measured: false},

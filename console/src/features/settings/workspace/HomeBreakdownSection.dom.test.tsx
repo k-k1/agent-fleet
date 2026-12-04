@@ -160,7 +160,7 @@ describe("HomeBreakdownSection", () => {
     });
     text = host!.textContent || "";
     expect(text).toContain("もう一度計測");
-    expect(text).toContain("作業コピー: ビルド成果物");
+    expect(text).toContain("作業ディレクトリ: ビルド成果物");
     const polls = answers.calls.filter((c) => c === "GET api/cleanup/home").length;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
@@ -172,9 +172,9 @@ describe("HomeBreakdownSection", () => {
     answers.byPath["api/cleanup/home"] = { running: false, scanned: 0, result };
     const text = await mount();
     // 10 + 2 + 2 GiB from the cleanups that exist.
-    expect(text).toContain("今ある掃除で約 14 GB 空けられます");
+    expect(text).toContain("クリーンアップで約 14 GB の空き容量を確保できます");
     expect(text).toContain("今 10 GB 空けられます。");
-    expect(text).toContain("動いていない作業コピーのビルド成果物");
+    expect(text).toContain("動いていないワークツリーのビルド成果物");
     // A working copy with build output points at the cleanup that can drop it; one that could
     // not be judged does not.
     const drops = buttons().filter((b) => b.textContent === "ビルド成果物を削除…");
@@ -203,7 +203,7 @@ describe("HomeBreakdownSection", () => {
     expect(row?.textContent).toContain("3.0 GB");
     expect(row?.textContent).toContain("「作り直す」では残り");
     // Nothing in it counts toward what can be freed: 10 + 2 + 2 GiB, as without it.
-    expect(text).toContain("今ある掃除で約 14 GB 空けられます");
+    expect(text).toContain("クリーンアップで約 14 GB の空き容量を確保できます");
   });
 
   it("hides itself on an Agent without the endpoint", async () => {

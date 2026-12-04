@@ -31,7 +31,7 @@ source_of_truth: "Console の設定 >「ツールチェーン」"
 | 項目 | 選べるもの |
 |---|---|
 | タイムゾーン (TZ) | シェルとエージェントの時計。既定は `Asia/Tokyo` です |
-| Node.js | メジャーバージョン。「**既定 (image の node)**」はイメージに入っているものです |
+| Node.js | メジャーバージョン。「**デフォルト (image の node)**」はイメージに入っているものです |
 | Go (GOROOT) | 入っている Go のバージョン |
 | Java (JAVA_HOME) | メジャーバージョンごとに Eclipse Temurin と Amazon Corretto（「Temurin 21」「Corretto 21」） |
 

@@ -66,7 +66,7 @@ export function AiModelRow({
   tier: AiModelTier;
   value: string;
   onChange: (v: string) => void;
-  /** An extra choice prepended before "推奨" (docs/log/103 中6 — AiFeatureCard's "既定（上の
+  /** An extra choice prepended before "推奨" (docs/log/103 中6 — AiFeatureCard's "デフォルト（上の
    *  設定に従う）", mapped by the caller's onChange to deleting the per-feature override rather
    *  than storing this sentinel literally). Omitted by every other caller. */
   extraOption?: [string, string];

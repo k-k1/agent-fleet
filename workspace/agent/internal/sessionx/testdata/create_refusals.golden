@@ -151,7 +151,7 @@ body "{\"error\":{\"code\":\"lcpp_disabled\",\"message\":\"llama.cpp は設定�
 == lcpp_no_model
 status 400
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"bad_model\",\"message\":\"llama.cpp セッションにはモデルの指定が必須です（CLI 自身の既定は存在しません）\"}}\n"
+body "{\"error\":{\"code\":\"bad_model\",\"message\":\"llama.cpp セッションにはモデルの指定が必須です（CLI 自身のデフォルトは存在しません）\"}}\n"
 == model_hidden
 status 400
 header Content-Type: application/json
@@ -183,11 +183,11 @@ body "{\"error\":{\"code\":\"bad_dir\",\"message\":\"dir does not exist: $HOME/a
 == spawn_working_copy_busy
 status 409
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME/repos/app では既にセッション busy が動いています。worktree=true（既定）で起こすか、別の作業コピーを指定してください。自分自身の作業コピー、または自分が起こした子の作業コピーを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分の作業コピーは自分が symlink を含まない正規のパスで起動している場合、子の作業コピーはその子が正規のパスで起動し、アーカイブされておらず、自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業コピーは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
+body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME/repos/app では既にセッション busy が動いています。worktree=true（デフォルト）で起動するか、別の作業ディレクトリを指定してください。自分自身の作業ディレクトリ、または自分が起動した子の作業ディレクトリを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分の作業ディレクトリは自分が symlink を含まない正規のパスで起動している場合、子の作業ディレクトリはその子が正規のパスで起動し、アーカイブされておらず、自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業ディレクトリは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
 == spawn_working_copy_busy_home
 status 409
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME では既にセッション athome が動いています。worktree=true（既定）で起こすか、別の作業コピーを指定してください。自分自身の作業コピー、または自分が起こした子の作業コピーを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分の作業コピーは自分が symlink を含まない正規のパスで起動している場合、子の作業コピーはその子が正規のパスで起動し、アーカイブされておらず、自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業コピーは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
+body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME では既にセッション athome が動いています。worktree=true（デフォルト）で起動するか、別の作業ディレクトリを指定してください。自分自身の作業ディレクトリ、または自分が起動した子の作業ディレクトリを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分の作業ディレクトリは自分が symlink を含まない正規のパスで起動している場合、子の作業ディレクトリはその子が正規のパスで起動し、アーカイブされておらず、自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業ディレクトリは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
 == subdir_outside
 status 400
 header Content-Type: application/json
@@ -281,7 +281,7 @@ body "{\"error\":{\"code\":\"bad_dir\",\"message\":\"dir does not exist: $HOME/a
 == order_working_copy_before_subdir
 status 409
 header Content-Type: application/json
-body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME/repos/app では既にセッション busy が動いています。worktree=true（既定）で起こすか、別の作業コピーを指定してください。自分自身の作業コピー、または自分が起こした子の作業コピーを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分の作業コピーは自分が symlink を含まない正規のパスで起動している場合、子の作業コピーはその子が正規のパスで起動し、アーカイブされておらず、自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業コピーは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
+body "{\"error\":{\"code\":\"spawn_working_copy_busy\",\"message\":\"$HOME/repos/app では既にセッション busy が動いています。worktree=true（デフォルト）で起動するか、別の作業ディレクトリを指定してください。自分自身の作業ディレクトリ、または自分が起動した子の作業ディレクトリを意図して共有するなら worktree=false と allow_shared_working_copy=true を併せて指定します（自分の作業ディレクトリは自分が symlink を含まない正規のパスで起動している場合、子の作業ディレクトリはその子が正規のパスで起動し、アーカイブされておらず、自分とその子たち以外のセッションが動いていない場合に限ります。それ以外のセッションの作業ディレクトリは共有できません）。フラグを付けても同じ拒否になるなら、このコピーは共有できないので、同じ呼び出しを繰り返さないでください\"}}\n"
 == subdir_checked_in_the_worktree
 status 400
 header Content-Type: application/json

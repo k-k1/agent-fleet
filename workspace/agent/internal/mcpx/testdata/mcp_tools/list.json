@@ -552,7 +552,7 @@
             "type": "string"
           },
           "route": {
-            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行に使うルート（モデルが要るときだけ）。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。",
+            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行に使う経路（モデルが必要な場合だけ）。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。",
             "type": "string"
           },
           "runNext": {
@@ -863,15 +863,15 @@
       "name": "branch_name"
     },
     "create_schedule#1": {
-      "description": "定時実行スケジュールを登録する（docs/log/38）。指定時刻に、必要なら停止中のワークスペースを起こして新規セッションを起動し、prompt を最初のタスクとして投入する。report=true を指定した時だけ完了報告がこの会話に届く（既定 false=報告しない。実行履歴と失敗通知は report と無関係に残る）。利用者が報告を求めたら report=true にする。stop_after_run=true にすると、そのセッションは指示をやり切った時点で自動停止する（報告を先に届けてから停止・再開可能）。無人の発火が残したセッションがその後ずっと生きたままメモリを抱えるのを防げるので、定時実行では基本的に付けてよい（既定 false=起動したまま）。ワークスペース自体が止まる時刻は変わらない＝課金が減るとは説明しないこと。利用者の自然言語（「毎朝9時」「平日夕方6時」「6時間おき」等）は、あなたが構造化 spec に翻訳して渡すこと: spec_kind=cron なら spec は5フィールドの cron 式（分 時 日 月 曜日・曜日は0=日曜）、interval なら spec は秒数（最小60）、once なら spec は RFC3339 の絶対時刻。tz は IANA タイムゾーン（例 Asia/Tokyo）で cron/once の評価基準（DST 込み）。登録すると解釈した spec と next_run_local（次回発火の具体日時）が返るので、必ず利用者に読み上げて確認する（例『毎日 09:00 JST に実行、次回は 7/23 09:00 でよいですか?』）。元の自然言語表現は spec_label に入れておくと一覧で人に見せられる。prompt には固定メタ変数 {{date}} {{time}} {{datetime}} {{tz}} {{schedule_id}} {{schedule_label}} {{last_run}} を埋め込め、発火時に置換される（未定義の変数はそのまま残る）。session_mode=reuse を指定すると、毎回新規ではなく同一の長寿命セッションへ prompt を送り会話文脈を継続できる（既定は new）。reuse_target に既存セッション名を渡せばそこへ送り、省略すればスケジュール専用セッションを自動作成し rotation（ローテーション設定）で作り直す。reuse×自動作成では kind/model/repo は最初の作成時のみ使われ、以後は既存セッション側が正。session_mode=assistant を指定すると、セッションではなく【アシスタント会話】に1ターン投入する（アシスタント発火）。reuse_target に会話の slug（a始まり7字・list_schedules の履歴や Console で確認可）を渡せばその会話へ、省略すればこのオペレーター会話（owner_conv）に投入される＝「毎朝オペレーターに◯◯させる」が追加設定なしで成立。repo/agent_kind/model は無視（会話側の設定が正）。実行中の会話への発火は skipped_overlap になる。注意: 停止中WSを無人で起こして agent を回す強力な操作なので、登録前に必ず利用者へ内容（何時・何を・どのリポジトリ、reuse なら継続 or 新規かも）を確認すること。reuse は過去の会話が文脈に残り続ける点も踏まえて確認する。応答に warning フィールドがあれば（このデプロイでスケジューラが無効等）、その内容を必ず利用者に伝えること。応答に approval_pending=true があれば、そのスケジュールはメンバーが Console で承認するまで実行されない。登録できたとは言わず、「承認待ち（Console のスケジュール画面で承認が必要）」と利用者に伝えること。承認待ちの間は run_schedule_now も拒否される。",
+      "description": "定時実行スケジュールを登録する（docs/log/38）。指定時刻に、必要なら停止中のワークスペースを起こして新規セッションを起動し、prompt を最初のタスクとして投入する。report=true を指定した時だけ完了報告がこの会話に届く（デフォルト false=報告しない。実行履歴と失敗通知は report と無関係に残る）。利用者が報告を求めたら report=true にする。stop_after_run=true にすると、そのセッションは指示をやり切った時点で自動停止する（報告を先に届けてから停止・再開可能）。無人の発火が残したセッションがその後ずっと生きたままメモリを抱えるのを防げるので、定時実行では基本的に付けてよい（デフォルト false=起動したまま）。ワークスペース自体が止まる時刻は変わらない＝課金が減るとは説明しないこと。利用者の自然言語（「毎朝9時」「平日夕方6時」「6時間おき」等）は、あなたが構造化 spec に翻訳して渡すこと: spec_kind=cron なら spec は5フィールドの cron 式（分 時 日 月 曜日・曜日は0=日曜）、interval なら spec は秒数（最小60）、once なら spec は RFC3339 の絶対時刻。tz は IANA タイムゾーン（例 Asia/Tokyo）で cron/once の評価基準（DST 込み）。登録すると解釈した spec と next_run_local（次回発火の具体日時）が返るので、必ず利用者に読み上げて確認する（例『毎日 09:00 JST に実行、次回は 7/23 09:00 でよいですか?』）。元の自然言語表現は spec_label に入れておくと一覧で人に見せられる。prompt には固定メタ変数 {{date}} {{time}} {{datetime}} {{tz}} {{schedule_id}} {{schedule_label}} {{last_run}} を埋め込め、発火時に置換される（未定義の変数はそのまま残る）。session_mode=reuse を指定すると、毎回新規ではなく同一の長寿命セッションへ prompt を送り会話文脈を継続できる（デフォルトは new）。reuse_target に既存セッション名を渡せばそこへ送り、省略すればスケジュール専用セッションを自動作成し rotation（ローテーション設定）で作り直す。reuse×自動作成では kind/model/repo は最初の作成時のみ使われ、以後は既存セッション側が正。session_mode=assistant を指定すると、セッションではなく【アシスタント会話】に1ターン投入する（アシスタント発火）。reuse_target に会話の slug（a始まり7字・list_schedules の履歴や Console で確認可）を渡せばその会話へ、省略すればこのオペレーター会話（owner_conv）に投入される＝「毎朝オペレーターに◯◯させる」が追加設定なしで成立。repo/agent_kind/model は無視（会話側の設定が正）。実行中の会話への発火は skipped_overlap になる。注意: 停止中WSを無人で起こして agent を回す強力な操作なので、登録前に必ず利用者へ内容（何時・何を・どのリポジトリ、reuse なら継続 or 新規かも）を確認すること。reuse は過去の会話が文脈に残り続ける点も踏まえて確認する。応答に warning フィールドがあれば（このデプロイでスケジューラが無効等）、その内容を必ず利用者に伝えること。応答に approval_pending=true があれば、そのスケジュールはメンバーが Console で承認するまで実行されない。登録できたとは言わず、「承認待ち（Console のスケジュール画面で承認が必要）」と利用者に伝えること。承認待ちの間は run_schedule_now も拒否される。",
       "inputSchema": {
         "properties": {
           "agent_kind": {
-            "description": "エージェント種別（任意。claude 既定 | codex | opencode | copilot）",
+            "description": "エージェント種別（任意。claude デフォルト | codex | opencode | copilot）",
             "type": "string"
           },
           "deliver_to": {
-            "description": "report=true 時の届け先（任意・複数可）: operator（既定=この会話）| notifications | discord | slack。bridge は利用者が接続済みの場合だけ",
+            "description": "report=true 時の届け先（任意・複数可）: operator（デフォルト=この会話）| notifications | discord | slack。bridge は利用者が接続済みの場合だけ",
             "items": {
               "type": "string"
             },
@@ -881,7 +881,7 @@
             "description": "ゲート（任意）。到来した各 tick で、利用者が保存済みの作業項目クエリ（query_id）を評価し、結果が空でなく、前回発火時から変化した時だけセッションを起動する。何もなければ起動もターン消費もしない。cron / interval の session_mode=new のスケジュールだけに付けられる。prompt では {{gate.refs}}（一致した項目キー・最大20件）が使える。ワークスペース停止中はゲートのために起こさず、その tick は評価・発火・通知のいずれも行われない（変化なしの意味ではない）。run_schedule_now はゲートを通さず発火する。",
             "properties": {
               "fingerprint": {
-                "description": "変化の判定方法（任意）: keys（既定・項目キーの集合）| keys+updated（更新時刻も含める）",
+                "description": "変化の判定方法（任意）: keys（デフォルト・項目キーの集合）| keys+updated（更新時刻も含める）",
                 "type": "string"
               },
               "kind": {
@@ -889,11 +889,11 @@
                 "type": "string"
               },
               "max_fires_per_day": {
-                "description": "1日あたりの発火上限（任意。1..24。省略で CP の既定値）",
+                "description": "1日あたりの発火上限（任意。1..24。省略で CP のデフォルト値）",
                 "type": "integer"
               },
               "min_fire_gap_s": {
-                "description": "発火間隔の下限・秒（任意。60..86400。省略で CP の既定値）",
+                "description": "発火間隔の下限・秒（任意。60..86400。省略で CP のデフォルト値）",
                 "type": "integer"
               },
               "query_id": {
@@ -907,7 +907,7 @@
             "type": "object"
           },
           "missing_target_policy": {
-            "description": "reuse×reuse_target 時のみ。対象セッションが消えていた場合（recreate 既定=作り直す | fail=失敗通知で止める）",
+            "description": "reuse×reuse_target 時のみ。対象セッションが消えていた場合（recreate デフォルト=作り直す | fail=失敗通知で止める）",
             "type": "string"
           },
           "model": {
@@ -915,7 +915,7 @@
             "type": "string"
           },
           "overlap_policy": {
-            "description": "reuse 時のみ。前回実行が走行中に次が来た場合（skip 既定=見送り | queue=キュー投入 | restart=中断して送る）",
+            "description": "reuse 時のみ。前回実行が走行中に次が来た場合（skip デフォルト=見送り | queue=キュー投入 | restart=中断して送る）",
             "type": "string"
           },
           "prompt": {
@@ -927,7 +927,7 @@
             "type": "string"
           },
           "report": {
-            "description": "完了報告をこの会話に届けるか（任意。既定 false=報告しない。assistant モードでは無関係=投入自体が会話に届く）",
+            "description": "完了報告をこの会話に届けるか（任意。デフォルト false=報告しない。assistant モードでは無関係=投入自体が会話に届く）",
             "type": "boolean"
           },
           "reuse_target": {
@@ -939,7 +939,7 @@
             "type": "string"
           },
           "route": {
-            "description": "モデルの経路 id（任意。省略時は種別の既定のまま）。受け付けるのは claude の anthropic-subscription | anthropic-api だけで、他は登録時に理由つきで拒否される。assistant モードでは使えない",
+            "description": "モデルの経路 id（任意。省略時は種別のデフォルトのまま）。受け付けるのは claude の anthropic-subscription | anthropic-api だけで、他は登録時に理由つきで拒否される。assistant モードでは使えない",
             "type": "string"
           },
           "route_connection": {
@@ -947,11 +947,11 @@
             "type": "string"
           },
           "session_mode": {
-            "description": "new（既定・毎回新規セッション）| reuse（同一の長寿命セッションへ毎回送信し文脈を継続）| assistant（アシスタント会話へ1ターン投入）",
+            "description": "new（デフォルト・毎回新規セッション）| reuse（同一の長寿命セッションへ毎回送信し文脈を継続）| assistant（アシスタント会話へ1ターン投入）",
             "type": "string"
           },
           "show_in_sessions": {
-            "description": "この定時実行が起動した、専用ワークツリーを持つ子セッションを、リポジトリツリーとセッション一覧にも出すか（任意。既定 false=スケジュール画面にだけ出す）",
+            "description": "この定時実行が起動した、専用ワークツリーを持つ子セッションを、リポジトリツリーとセッション一覧にも出すか（任意。デフォルト false=スケジュール画面にだけ出す）",
             "type": "boolean"
           },
           "silent": {
@@ -971,7 +971,7 @@
             "type": "string"
           },
           "stop_after_run": {
-            "description": "実行が終わったらそのセッションを停止するか（任意。既定 false=起動したまま。報告は停止前に届く。再開可能。assistant モードでは無関係=セッションを使わない）",
+            "description": "実行が終わったらそのセッションを停止するか（任意。デフォルト false=起動したまま。報告は停止前に届く。再開可能。assistant モードでは無関係=セッションを使わない）",
             "type": "boolean"
           },
           "tz": {
@@ -979,7 +979,7 @@
             "type": "string"
           },
           "wake_policy": {
-            "description": "停止中WSの扱い（任意。wake 既定=起こす | skip=見送り | catch_up）",
+            "description": "停止中WSの扱い（任意。wake デフォルト=起こす | skip=見送り | catch_up）",
             "type": "string"
           }
         },
@@ -993,7 +993,7 @@
       "name": "create_schedule"
     },
     "create_session#1": {
-      "description": "新しいコーディングセッションを起こす。dir（作業ディレクトリ）で指定したリポジトリで claude 等を起動する。worktree=true なら dir のリポジトリから新しい独立 worktree を作って起動する（branch は基点、省略時は現在の HEAD。new_branch は新規ブランチ名、省略時は仮ブランチを自動生成）。initial_prompt を渡すと、起動後に最初のタスクとして自動で送信される（別コールの send_to_session は不要）。用途例：あるセッションの内容を引き継いで別セッションで続ける（先に get_session_output で文脈を読み、要約を initial_prompt に入れる）／壁打ちで固めた作業を新規セッションで開始する。dir は list_my_sessions の dir（走っているセッションと同じ場所）か list_repos の path から選ぶ。新規セッションはリソースを消費するので、起こす前に利用者へ一言確認すること。codex／copilot／cursor／kiro／opencode は既定で managed で開始し（TUI は使わない）、lcpp と muse は常に managed で開始する。model を指定する前には必ず list_models で利用可能な id を確認し、その id を渡す。作成したセッションが入力待ちになる／異常終了すると、この会話に自動で報告が届くのでポーリングは不要。報告が届いたら内容（必要なら get_session_output）を確認して次の行動を決める。",
+      "description": "新しいコーディングセッションを起こす。dir（作業ディレクトリ）で指定したリポジトリで claude 等を起動する。worktree=true なら dir のリポジトリから新しい独立したワークツリーを作って起動する（branch は基点、省略時は現在の HEAD。new_branch は新規ブランチ名、省略時は仮ブランチを自動生成）。initial_prompt を渡すと、起動後に最初のタスクとして自動で送信される（別コールの send_to_session は不要）。用途例：あるセッションの内容を引き継いで別セッションで続ける（先に get_session_output で文脈を読み、要約を initial_prompt に入れる）／壁打ちで固めた作業を新規セッションで開始する。dir は list_my_sessions の dir（走っているセッションと同じ場所）か list_repos の path から選ぶ。新規セッションはリソースを消費するので、起こす前に利用者へ一言確認すること。codex／copilot／cursor／kiro／opencode はデフォルトで managed で開始し（TUI は使わない）、lcpp と muse は常に managed で開始する。model を指定する前には必ず list_models で利用可能な id を確認し、その id を渡す。作成したセッションが入力待ちになる／異常終了すると、この会話に自動で報告が届くのでポーリングは不要。報告が届いたら内容（必要なら get_session_output）を確認して次の行動を決める。",
       "inputSchema": {
         "properties": {
           "branch": {
@@ -1001,7 +1001,7 @@
             "type": "string"
           },
           "dir": {
-            "description": "作業ディレクトリ（リポジトリの作業コピー等）。省略時はホーム。list_my_sessions の dir か list_repos の path を渡す。",
+            "description": "作業ディレクトリ（リポジトリのフォルダなど）。省略時はホーム。list_my_sessions の dir か list_repos の path を渡す。",
             "type": "string"
           },
           "effort": {
@@ -1013,7 +1013,7 @@
             "type": "string"
           },
           "kind": {
-            "description": "エージェント種別（任意）。claude（既定）| agy | codex | copilot | cursor | kiro | lcpp | muse | opencode | shell。agy は Antigravity CLI（接続済みのときのみ起動可）。copilot は GitHub Copilot CLI（GitHub 連携＋Copilot サブスクが前提）。cursor は Cursor CLI（接続済みのときのみ起動可）。kiro は Kiro CLI（接続済みのときのみ起動可・既定は managed ドライバ）。lcpp は自前の llama.cpp ハーネス（ログイン不要・常に managed・Terminal (CLI) 経路は無い）で、model は list_models(kind=\"lcpp\") が返す自前エンジンの目録から選ぶ。muse は Meta の Muse Code（オンデマンド導入＋ログイン済みのときのみ起動可・常に managed・Terminal (CLI) 経路は無い）。shell は生のシェルで initial_prompt/送信文字列がそのままコマンド実行される（エージェントのガードレール無し）ため、起動前に実行内容を利用者へ確認すること。",
+            "description": "エージェント種別（任意）。claude（デフォルト）| agy | codex | copilot | cursor | kiro | lcpp | muse | opencode | shell。agy は Antigravity CLI（接続済みのときのみ起動可）。copilot は GitHub Copilot CLI（GitHub 連携＋Copilot サブスクが前提）。cursor は Cursor CLI（接続済みのときのみ起動可）。kiro は Kiro CLI（接続済みのときのみ起動可・デフォルトは managed ドライバ）。lcpp は自前の llama.cpp ハーネス（ログイン不要・常に managed・Terminal (CLI) 経路は無い）で、model は list_models(kind=\"lcpp\") が返す自前エンジンの目録から選ぶ。muse は Meta の Muse Code（オンデマンド導入＋ログイン済みのときのみ起動可・常に managed・Terminal (CLI) 経路は無い）。shell は生のシェルで initial_prompt/送信文字列がそのままコマンド実行される（エージェントのガードレール無し）ため、起動前に実行内容を利用者へ確認すること。",
             "type": "string"
           },
           "model": {
@@ -1025,15 +1025,15 @@
             "type": "string"
           },
           "route": {
-            "description": "モデルの経路 id（任意。省略時はその種別の既定の解決のまま）。経路を受け付ける種別は claude（anthropic-subscription | anthropic-api | bedrock）と opencode（bedrock）だけで、それ以外の種別や宣言していない経路は理由つきで拒否される。bedrock には route_connection と、その経路専用のモデル（claude は Bedrock のモデル ID、opencode は amazon-bedrock/<id>）が要る。既定の経路へ黙って戻ることはない。",
+            "description": "モデル経路 ID（任意。省略時はその種類のデフォルト経路を使用）。経路を受け付ける種別は claude（anthropic-subscription | anthropic-api | bedrock）と opencode（bedrock）だけで、それ以外の種別や宣言していない経路は理由つきで拒否される。bedrock には route_connection と、その経路専用のモデル（claude は Bedrock のモデル ID、opencode は amazon-bedrock/<id>）が必要です。デフォルトの経路へ黙って戻ることはない。",
             "type": "string"
           },
           "route_connection": {
-            "description": "経路が使う接続の安定した参照（任意・route と一緒に指定）。anthropic-api は空か ANTHROPIC_API_KEY（設定 > 接続 > モデルの認証情報 > Anthropic API キー に保存した自分のキー）だけ。bedrock は <プロファイル id>@<リージョン>（モデルのルートの印を付けた自分の AWS プロファイル。リージョンは空ならプロファイル自身のもの）。",
+            "description": "経路が使う接続の安定した参照（任意・route と一緒に指定）。anthropic-api は空か ANTHROPIC_API_KEY（設定 > 接続 > モデルの認証情報 > Anthropic API キー に保存した自分のキー）だけ。bedrock は <プロファイル id>@<リージョン>（「モデル経路」のチェックを付けた自分の AWS プロファイル。リージョンは空ならプロファイル自身のもの）。",
             "type": "string"
           },
           "subdir": {
-            "description": "作業ディレクトリ内の相対パス（任意）。エージェントをその配下で起動する（例: console／apps/web）。worktree=true のときは新しく作られた worktree 内の相対パスとして解釈される。存在しないパスは拒否される。",
+            "description": "作業ディレクトリ内の相対パス（任意）。エージェントをその配下で起動する（例: console／apps/web）。worktree=true のときは新しく作られたワークツリー内の相対パスとして解釈される。存在しないパスは拒否される。",
             "type": "string"
           },
           "title": {
@@ -1041,7 +1041,7 @@
             "type": "string"
           },
           "worktree": {
-            "description": "dir から新しい独立 worktree を作成して起動する（任意、既定 false）。",
+            "description": "dir から新しい独立したワークツリーを作成して起動する（任意、デフォルト false）。",
             "type": "boolean"
           }
         },
@@ -1177,7 +1177,7 @@
       "name": "defer_queue_item"
     },
     "delete_branch#1": {
-      "description": "マージ済みのローカルブランチを削除する（worktree を消した後に残る temp/* 等の掃除）。マージ済み（親に取り込み済み）のみ削除でき、未マージのブランチは固有コミットを失わないよう拒否される（push/マージするか Console で対応するよう案内）。消す前にブランチ名と SHA を gz アーカイブへ退避するので復元可能。list_cleanup_candidates で action=delete_branch の候補（repo=id, branch）を片付ける時に使う。実行前に対象を明示して利用者へ確認すること。",
+      "description": "マージ済みのローカルブランチを削除する（ワークツリーを消した後に残る temp/* 等のクリーンアップ）。マージ済み（親に取り込み済み）のみ削除でき、未マージのブランチは固有コミットを失わないよう拒否される（push/マージするか Console で対応するよう案内）。消す前にブランチ名と SHA を gz アーカイブへ退避するので復元可能。list_cleanup_candidates で action=delete_branch の候補（repo=id, branch）を片付ける時に使う。実行前に対象を明示して利用者へ確認すること。",
       "inputSchema": {
         "properties": {
           "branch": {
@@ -1246,11 +1246,11 @@
       "name": "delete_session"
     },
     "delete_worktree#1": {
-      "description": "不要になった worktree（作業コピー）を削除する。list_cleanup_candidates で action=delete_worktree の候補（マージ済みクリーン＝safe、未マージだがクリーン＝review）を片付ける時に使う。未コミット/未pushの変更がある worktree は保護のため削除できない（keep 候補。Console で強制削除するよう案内する）。その worktree の停止中の AI セッションはアーカイブ（棚）へ移り、shell/ssm はごみ箱へ入る（どちらも復元できる。会話は消えない）。ローカルの作業コピーだけが消え、履歴・リモート・ブランチは残る。削除した worktree もごみ箱に記録され、restore_cleanup_archive で同じパスに作り直せる。破壊的操作なので、どの worktree を消すかを一言添えて実行前に必ず利用者へ確認すること。",
+      "description": "不要になったワークツリーを削除する。list_cleanup_candidates で action=delete_worktree の候補（マージ済みクリーン＝safe、未マージだがクリーン＝review）を片付ける時に使う。未コミット/未pushの変更があるワークツリーは保護のため削除できない（keep 候補。Console で強制削除するよう案内する）。そのワークツリーの停止中の AI セッションはアーカイブ（棚）へ移り、shell/ssm はごみ箱へ入る（どちらも復元できる。会話は消えない）。ローカルの作業ディレクトリだけが消え、履歴・リモート・ブランチは残る。削除したワークツリーもごみ箱に記録され、restore_cleanup_archive で同じパスに作り直せる。破壊的操作なので、どのワークツリーを消すかを一言添えて実行前に必ず利用者へ確認すること。",
       "inputSchema": {
         "properties": {
           "name": {
-            "description": "削除する worktree の名前（list_cleanup_candidates の worktree 候補の id）",
+            "description": "削除するワークツリーの名前（list_cleanup_candidates のワークツリー候補の id）",
             "type": "string"
           }
         },
@@ -1497,7 +1497,7 @@
       "name": "get_image_studio"
     },
     "get_memo_queue_runs#1": {
-      "description": "指定したキューの実行履歴（新しい順）を返す。各行は run の id・状態・結果・開始したセッション・対象のメモなど。自動実行がちゃんと動いているか／失敗や一時停止していないかを確認する時に呼ぶ（読み取り専用）。再開が要るなら、止まった原因（失敗した run の結果）を伝えて Console の「再開」を案内する。実行を終えたい時は、対象の run とそのセッションを示して Console の実行の行の「終了」を案内する。他の session の hand-back の理由はここには含まれない（Console だけ）。categoryId は list_memo_queues で取得する。",
+      "description": "指定したキューの実行履歴（新しい順）を返す。各行は run の id・状態・結果・開始したセッション・対象のメモなど。自動実行がちゃんと動いているか／失敗や一時停止していないかを確認する時に呼ぶ（読み取り専用）。再開が必要なら、止まった原因（失敗した run の結果）を伝えて Console の「再開」を案内する。実行を終えたい時は、対象の run とそのセッションを示して Console の実行の行の「終了」を案内する。他の session の hand-back の理由はここには含まれない（Console だけ）。categoryId は list_memo_queues で取得する。",
       "inputSchema": {
         "properties": {
           "categoryId": {
@@ -1765,7 +1765,7 @@
       }
     },
     "list_cleanup_archives#1": {
-      "description": "掃除で退避したアーカイブ（削除したセッションやブランチの gz 安全網。スペースは gz に manifest だけが入り、フォルダ本体は隣の <id>.space に移される）の一覧を返す。delete_session / delete_branch は消す前に必ずここへ退避するので、消しすぎた時は restore_cleanup_archive で復元、不要になったら purge_cleanup_archive で完全削除して容量を回収できる。各アーカイブは id・日時・理由・含まれるセッション/ブランチ/スペースを持つ。スペースの項目は利用者自身のファイルを <id>.space に保持しており、gz だけでは保全できず、purge すると一緒に完全に失われる。",
+      "description": "クリーンアップで退避したアーカイブ（削除したセッションやブランチの gz 安全網。スペースは gz に manifest だけが入り、フォルダ本体は隣の <id>.space に移される）の一覧を返す。delete_session / delete_branch は消す前に必ずここへ退避するので、消しすぎた時は restore_cleanup_archive で復元、不要になったら purge_cleanup_archive で完全削除して容量を回収できる。各アーカイブは id・日時・理由・含まれるセッション/ブランチ/スペースを持つ。スペースの項目は利用者自身のファイルを <id>.space に保持しており、gz だけでは保全できず、purge すると一緒に完全に失われる。",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -1773,7 +1773,7 @@
       "name": "list_cleanup_archives"
     },
     "list_cleanup_candidates#1": {
-      "description": "溜まったセッション・worktree の掃除候補を点検して返す。各候補は type（session|worktree）・action（archive_session|delete_worktree|空=手動のみ）・safety（safe=マージ済みクリーン等で安全／review=停止中セッションや未マージ worktree で要確認／keep=稼働中や未コミット・未pushで触らない）・reason を持つ。『リポジトリが散らかってきた・不要なものを片付けたい』時にまず呼び、safe/review の候補を利用者に提示してから archive_session / delete_worktree で実行する。keep は掃除せず、必要なら利用者が Console で対応する。",
+      "description": "溜まったセッションとワークツリーのクリーンアップ候補を点検して返す。各候補は type（session|worktree）・action（archive_session|delete_worktree|空=手動のみ）・safety（safe=マージ済みクリーン等で安全／review=停止中セッションや未マージのワークツリー で要確認／keep=稼働中や未コミット・未pushで触らない）・reason を持つ。『リポジトリが散らかってきた・不要なものを片付けたい』時にまず呼び、safe/review の候補を利用者に提示してから archive_session / delete_ワークツリーで実行する。keep はクリーンアップせず、必要なら利用者が Console で対応する。",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -1793,7 +1793,7 @@
       "inputSchema": {
         "properties": {
           "limit": {
-            "description": "返す件数（既定 20）",
+            "description": "返す件数（デフォルト 20）",
             "type": "integer"
           }
         },
@@ -1818,7 +1818,7 @@
       "name": "list_memos"
     },
     "list_models#1": {
-      "description": "指定エージェントで現在選べるモデル一覧を返す。model 指定で create_session する前には必ず呼び、返った id を使うこと（一覧は利用者が「使わないモデル」で除外したものを除いてある — 記憶や過去の会話にあるモデル名を推測で渡さないこと。除外モデルを渡した create_session は拒否される）。claude は固定の最新ティア別名と、利用者がエージェント設定で登録した完全モデル ID を返す。Claude Code OAuth にはアカウント連動カタログがないため、登録モデルの可否は起動時に判定される。codex／opencode／agy／copilot／cursor／kiro は接続状態を反映したライブカタログ（copilot はプラン反映 — Free は Auto のみで空になる。cursor は effort をモデル id に畳んだアカウント連動カタログ。kiro は Free でも named 指定可・既定は auto。未指定は auto ルーティング）。lcpp はログイン不要で、自前エンジンの目録に載っているモデルをそのまま返す（エンジンが無い配備では空になる）。muse はログイン済みのアカウント連動カタログを返す（既定は「製品改善に使われうる」条項の付かない最新モデル）。利用者が terra のような略称で指定した場合も、一覧から対応する完全な id（例: gpt-5.6-terra）を選ぶ。opencode は同じモデルが 2 つの課金経路で並ぶことがある（opencode-go/… = Go サブスクの範囲内、opencode/… = Zen の従量課金）。同名が両方にある場合は先に並んでいる opencode-go/… を選ぶこと（一覧の並びは利用者の設定で整形済み）。利用者が Zen を明示した場合だけ opencode/… を使う。",
+      "description": "指定エージェントで現在選べるモデル一覧を返す。model 指定で create_session する前には必ず呼び、返った id を使うこと（一覧は利用者が「使わないモデル」で除外したものを除いてある — 記憶や過去の会話にあるモデル名を推測で渡さないこと。除外モデルを渡した create_session は拒否される）。claude は固定の最新ティア別名と、利用者がエージェント設定で登録した完全モデル ID を返す。Claude Code OAuth にはアカウント連動カタログがないため、登録モデルの可否は起動時に判定される。codex／opencode／agy／copilot／cursor／kiro は接続状態を反映したライブカタログ（copilot はプラン反映 — Free は Auto のみで空になる。cursor は effort をモデル id に畳んだアカウント連動カタログ。kiro は Free でも named 指定可・デフォルトは auto。未指定は auto ルーティング）。lcpp はログイン不要で、自前エンジンの目録に載っているモデルをそのまま返す（エンジンが無いデプロイメントでは空になる）。muse はログイン済みのアカウント連動カタログを返す（デフォルトは「製品改善に使われうる」条項の付かない最新モデル）。利用者が terra のような略称で指定した場合も、一覧から対応する完全な id（例: gpt-5.6-terra）を選ぶ。opencode は同じモデルが 2 つの課金経路で並ぶことがある（opencode-go/… = Go サブスクの範囲内、opencode/… = Zen の従量課金）。同名が両方にある場合は先に並んでいる opencode-go/… を選ぶこと（一覧の並びは利用者の設定で整形済み）。利用者が Zen を明示した場合だけ opencode/… を使う。",
       "inputSchema": {
         "properties": {
           "kind": {
@@ -1867,7 +1867,7 @@
       "name": "list_peer_sessions"
     },
     "list_repos#1": {
-      "description": "利用者のワークスペースにある git 作業コピー（~/repos 配下）の一覧を返す。新規セッションをどのディレクトリ（リポジトリ）で起こすか決める時に、まだセッションが動いていないリポジトリも含めて選ぶために呼ぶ。返る各リポジトリの path を create_session の dir に渡す。",
+      "description": "利用者のワークスペースにある git 作業ディレクトリ（~/repos 配下）の一覧を返す。新規セッションをどのディレクトリ（リポジトリ）で起動するか決める時に、まだセッションが動いていないリポジトリも含めて選ぶために呼ぶ。返る各リポジトリの path を create_session の dir に渡す。",
       "inputSchema": {
         "properties": {},
         "type": "object"
@@ -2268,7 +2268,7 @@
       "name": "propose_session_handoff"
     },
     "purge_cleanup_archive#1": {
-      "description": "掃除で退避したアーカイブを完全に削除して容量を回収する（復元不可になる）。もう戻す必要がないと確認できたアーカイブにのみ使う。スペースの項目を含むアーカイブは利用者自身のファイルを保持しており、purge するとそのファイルも永久に失われる。id は list_cleanup_archives で取得する。完全削除なので実行前に利用者へ確認すること。",
+      "description": "クリーンアップで退避したアーカイブを完全に削除して容量を回収する（復元不可になる）。もう戻す必要がないと確認できたアーカイブにのみ使う。スペースの項目を含むアーカイブは利用者自身のファイルを保持しており、purge するとそのファイルも永久に失われる。id は list_cleanup_archives で取得する。完全削除なので実行前に利用者へ確認すること。",
       "inputSchema": {
         "properties": {
           "id": {
@@ -2401,7 +2401,7 @@
       "name": "respond_session_plan"
     },
     "restore_cleanup_archive#1": {
-      "description": "掃除で退避したアーカイブ（gz 安全網）を復元する。delete_session なら会話ログ jsonl とセッション一覧の行が戻り、delete_branch ならブランチが再作成される。消しすぎた・やっぱり要る時に使う。id は list_cleanup_archives で取得する。",
+      "description": "クリーンアップで退避したアーカイブ（gz 安全網）を復元する。delete_session なら会話ログ jsonl とセッション一覧の行が戻り、delete_branch ならブランチが再作成される。消しすぎた・復元が必要になった場合に使う。id は list_cleanup_archives で取得する。",
       "inputSchema": {
         "properties": {
           "id": {
@@ -2823,7 +2823,7 @@
       "name": "skill_restore"
     },
     "stop_session#1": {
-      "description": "指定セッションを停止する（停止中＝再開可能。会話履歴と作業ディレクトリは保持され、resume_session や Console から再開できる）。暴走している・不要になった・リソースを空けたいセッションを畳む時に呼ぶ。実行中の作業は中断され、そのセッションへの未達の自動報告は取り消される。実行前に『どのセッションを止めるか』を一言添えて利用者に確認すること。",
+      "description": "指定セッションを停止する（停止中＝再開可能。会話履歴と作業ディレクトリは保持され、resume_session や Console から再開できる）。暴走している・不要になった・リソースを空けたいセッションを停止する時に呼ぶ。実行中の作業は中断され、そのセッションへの未達の自動報告は取り消される。実行前に『どのセッションを止めるか』を一言添えて利用者に確認すること。",
       "inputSchema": {
         "properties": {
           "name": {
@@ -2865,7 +2865,7 @@
             "type": "string"
           },
           "on": {
-            "description": "true=予約する（既定）、false=予約を解除する",
+            "description": "true=予約する（デフォルト）、false=予約を解除する",
             "type": "boolean"
           }
         },
@@ -2980,7 +2980,7 @@
             "type": "string"
           },
           "route": {
-            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行に使うルート（モデルが要るときだけ）。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。省略で据え置き、\"\" で外す。解放済みのメッセージで変えると解放待ちに戻る。",
+            "description": "自動実行カテゴリ（queue=true）のメモだけ: 実行に使う経路（モデルが必要な場合だけ）。省略するとカテゴリの設定を項目ごとに使う。拒否された値はエラーになり、解放するとこの指定ごと解放したことになる。省略で据え置き、\"\" で外す。解放済みのメッセージで変えると解放待ちに戻る。",
             "type": "string"
           },
           "startAfter": {
@@ -3094,7 +3094,7 @@
             "description": "ゲートの設定（任意）。省略すると既存のゲートはそのまま。kind=none で外す。query_id か fingerprint を変えると前回発火の記録は破棄される。ゲート（任意）。到来した各 tick で、利用者が保存済みの作業項目クエリ（query_id）を評価し、結果が空でなく、前回発火時から変化した時だけセッションを起動する。何もなければ起動もターン消費もしない。cron / interval の session_mode=new のスケジュールだけに付けられる。prompt では {{gate.refs}}（一致した項目キー・最大20件）が使える。ワークスペース停止中はゲートのために起こさず、その tick は評価・発火・通知のいずれも行われない（変化なしの意味ではない）。run_schedule_now はゲートを通さず発火する。",
             "properties": {
               "fingerprint": {
-                "description": "変化の判定方法（任意）: keys（既定・項目キーの集合）| keys+updated（更新時刻も含める）",
+                "description": "変化の判定方法（任意）: keys（デフォルト・項目キーの集合）| keys+updated（更新時刻も含める）",
                 "type": "string"
               },
               "kind": {
@@ -3102,11 +3102,11 @@
                 "type": "string"
               },
               "max_fires_per_day": {
-                "description": "1日あたりの発火上限（任意。1..24。省略で CP の既定値）",
+                "description": "1日あたりの発火上限（任意。1..24。省略で CP のデフォルト値）",
                 "type": "integer"
               },
               "min_fire_gap_s": {
-                "description": "発火間隔の下限・秒（任意。60..86400。省略で CP の既定値）",
+                "description": "発火間隔の下限・秒（任意。60..86400。省略で CP のデフォルト値）",
                 "type": "integer"
               },
               "query_id": {

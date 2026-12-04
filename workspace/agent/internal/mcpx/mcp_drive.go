@@ -183,7 +183,7 @@ func driveTools() []toolSpec {
 					// session" (it moves it to the trash, ADR 0101) and is deliberately not this tool:
 					// deleting is delete_session, which the operator confirms first.
 					"name":        "stop_session",
-					"description": "指定セッションを停止する（停止中＝再開可能。会話履歴と作業ディレクトリは保持され、resume_session や Console から再開できる）。暴走している・不要になった・リソースを空けたいセッションを畳む時に呼ぶ。実行中の作業は中断され、そのセッションへの未達の自動報告は取り消される。実行前に『どのセッションを止めるか』を一言添えて利用者に確認すること。",
+					"description": "指定セッションを停止する（停止中＝再開可能。会話履歴と作業ディレクトリは保持され、resume_session や Console から再開できる）。暴走している・不要になった・リソースを空けたいセッションを停止する時に呼ぶ。実行中の作業は中断され、そのセッションへの未達の自動報告は取り消される。実行前に『どのセッションを止めるか』を一言添えて利用者に確認すること。",
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
@@ -257,7 +257,7 @@ func driveTools() []toolSpec {
 						"type": "object",
 						"properties": map[string]any{
 							"name": map[string]any{"type": "string", "description": "対象セッション名（list_my_sessions の name）"},
-							"on":   map[string]any{"type": "boolean", "description": "true=予約する（既定）、false=予約を解除する"},
+							"on":   map[string]any{"type": "boolean", "description": "true=予約する（デフォルト）、false=予約を解除する"},
 						},
 						"required": []string{"name"},
 					},
@@ -398,12 +398,12 @@ func driveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name": "delete_worktree",
-					"description": "不要になった worktree（作業コピー）を削除する。list_cleanup_candidates で action=delete_worktree の候補（マージ済みクリーン＝safe、未マージだがクリーン＝review）を片付ける時に使う。" +
-						"未コミット/未pushの変更がある worktree は保護のため削除できない（keep 候補。Console で強制削除するよう案内する）。その worktree の停止中の AI セッションはアーカイブ（棚）へ移り、shell/ssm はごみ箱へ入る（どちらも復元できる。会話は消えない）。ローカルの作業コピーだけが消え、履歴・リモート・ブランチは残る。削除した worktree もごみ箱に記録され、restore_cleanup_archive で同じパスに作り直せる。破壊的操作なので、どの worktree を消すかを一言添えて実行前に必ず利用者へ確認すること。",
+					"description": "不要になったワークツリーを削除する。list_cleanup_candidates で action=delete_worktree の候補（マージ済みクリーン＝safe、未マージだがクリーン＝review）を片付ける時に使う。" +
+						"未コミット/未pushの変更があるワークツリーは保護のため削除できない（keep 候補。Console で強制削除するよう案内する）。そのワークツリーの停止中の AI セッションはアーカイブ（棚）へ移り、shell/ssm はごみ箱へ入る（どちらも復元できる。会話は消えない）。ローカルの作業ディレクトリだけが消え、履歴・リモート・ブランチは残る。削除したワークツリーもごみ箱に記録され、restore_cleanup_archive で同じパスに作り直せる。破壊的操作なので、どのワークツリーを消すかを一言添えて実行前に必ず利用者へ確認すること。",
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
-							"name": map[string]any{"type": "string", "description": "削除する worktree の名前（list_cleanup_candidates の worktree 候補の id）"},
+							"name": map[string]any{"type": "string", "description": "削除するワークツリーの名前（list_cleanup_candidates のワークツリー候補の id）"},
 						},
 						"required": []string{"name"},
 					},
@@ -412,7 +412,7 @@ func driveTools() []toolSpec {
 			operatorWrite: true,
 			refuse: func() string {
 				if !writeEnabled() {
-					return "このアシスタントは worktree の削除を許可されていません"
+					return "このアシスタントはワークツリーの削除を許可されていません"
 				}
 				return ""
 			},
@@ -478,7 +478,7 @@ func driveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "delete_branch",
-					"description": "マージ済みのローカルブランチを削除する（worktree を消した後に残る temp/* 等の掃除）。マージ済み（親に取り込み済み）のみ削除でき、未マージのブランチは固有コミットを失わないよう拒否される（push/マージするか Console で対応するよう案内）。消す前にブランチ名と SHA を gz アーカイブへ退避するので復元可能。list_cleanup_candidates で action=delete_branch の候補（repo=id, branch）を片付ける時に使う。実行前に対象を明示して利用者へ確認すること。",
+					"description": "マージ済みのローカルブランチを削除する（ワークツリーを消した後に残る temp/* 等のクリーンアップ）。マージ済み（親に取り込み済み）のみ削除でき、未マージのブランチは固有コミットを失わないよう拒否される（push/マージするか Console で対応するよう案内）。消す前にブランチ名と SHA を gz アーカイブへ退避するので復元可能。list_cleanup_candidates で action=delete_branch の候補（repo=id, branch）を片付ける時に使う。実行前に対象を明示して利用者へ確認すること。",
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
@@ -516,7 +516,7 @@ func driveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "restore_cleanup_archive",
-					"description": "掃除で退避したアーカイブ（gz 安全網）を復元する。delete_session なら会話ログ jsonl とセッション一覧の行が戻り、delete_branch ならブランチが再作成される。消しすぎた・やっぱり要る時に使う。id は list_cleanup_archives で取得する。",
+					"description": "クリーンアップで退避したアーカイブ（gz 安全網）を復元する。delete_session なら会話ログ jsonl とセッション一覧の行が戻り、delete_branch ならブランチが再作成される。消しすぎた・復元が必要になった場合に使う。id は list_cleanup_archives で取得する。",
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
@@ -549,7 +549,7 @@ func driveTools() []toolSpec {
 			operator: func() map[string]any {
 				return map[string]any{
 					"name":        "purge_cleanup_archive",
-					"description": "掃除で退避したアーカイブを完全に削除して容量を回収する（復元不可になる）。もう戻す必要がないと確認できたアーカイブにのみ使う。スペースの項目を含むアーカイブは利用者自身のファイルを保持しており、purge するとそのファイルも永久に失われる。id は list_cleanup_archives で取得する。完全削除なので実行前に利用者へ確認すること。",
+					"description": "クリーンアップで退避したアーカイブを完全に削除して容量を回収する（復元不可になる）。もう戻す必要がないと確認できたアーカイブにのみ使う。スペースの項目を含むアーカイブは利用者自身のファイルを保持しており、purge するとそのファイルも永久に失われる。id は list_cleanup_archives で取得する。完全削除なので実行前に利用者へ確認すること。",
 					"inputSchema": map[string]any{
 						"type": "object",
 						"properties": map[string]any{

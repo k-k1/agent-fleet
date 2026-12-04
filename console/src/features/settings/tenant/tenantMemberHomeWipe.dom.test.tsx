@@ -77,29 +77,29 @@ describe("member detail: Clean home", () => {
   it("is not offered where the runtime cannot reach the home, and says why", async () => {
     whoami = { home_erase: false };
     await mount();
-    expect(inDangerZone("home を掃除")).toBe(false);
-    expect(document.querySelector(".danger-zone")!.textContent).toContain("この配備では home を掃除できません");
+    expect(inDangerZone("ホームのクリーンアップ")).toBe(false);
+    expect(document.querySelector(".danger-zone")!.textContent).toContain("このデプロイメントでは ホームをクリーンアップできません");
   });
 
   it("keeps the dialog open and says so when the CP refuses", async () => {
     whoami = { home_erase: true };
     apiJSON.mockResolvedValue({ error: { code: "home_wipe_unsupported", message: "clean home is not available" } });
     await mount();
-    await act(async () => buttonWith("home を掃除")!.click());
-    await act(async () => buttonWith("掃除する")!.click());
+    await act(async () => buttonWith("ホームのクリーンアップ")!.click());
+    await act(async () => buttonWith("クリーンアップする")!.click());
     expect(apiJSON).toHaveBeenCalledWith("api/admin/clean-home", "POST", { tenant_slug: "acme", user_key: "a-x-com" });
     expect(toast).toHaveBeenCalledWith("clean home is not available");
-    expect(buttonWith("掃除する")).toBeDefined();
+    expect(buttonWith("クリーンアップする")).toBeDefined();
   });
 
   it("closes the dialog once the home was cleaned", async () => {
     whoami = { home_erase: true };
     apiJSON.mockResolvedValue({ cleaned: "a-x-com", tenant: "acme" });
     await mount();
-    await act(async () => buttonWith("home を掃除")!.click());
-    await act(async () => buttonWith("掃除する")!.click());
+    await act(async () => buttonWith("ホームのクリーンアップ")!.click());
+    await act(async () => buttonWith("クリーンアップする")!.click());
     expect(toast).not.toHaveBeenCalled();
-    expect(buttonWith("掃除する")).toBeUndefined();
+    expect(buttonWith("クリーンアップする")).toBeUndefined();
   });
 });
 
@@ -111,10 +111,10 @@ describe("member detail: Clean home in the background", () => {
     whoami = { home_erase: true };
     apiJSON.mockResolvedValue({ cleaned: "a-x-com", tenant: "acme", pending: true });
     await mount();
-    await act(async () => buttonWith("home を掃除")!.click());
-    await act(async () => buttonWith("掃除する")!.click());
+    await act(async () => buttonWith("ホームのクリーンアップ")!.click());
+    await act(async () => buttonWith("クリーンアップする")!.click());
     expect(toast).toHaveBeenCalledWith(expect.stringContaining("監査ログ"));
-    expect(buttonWith("掃除する")).toBeUndefined();
+    expect(buttonWith("クリーンアップする")).toBeUndefined();
   });
 });
 
@@ -129,7 +129,7 @@ describe("member detail: backups", () => {
   it("shows how many copies Clean home leaves, and deletes them on request", async () => {
     whoami = { home_erase: true, home_backups: true };
     await mount();
-    await act(async () => buttonWith("home を掃除")!.click());
+    await act(async () => buttonWith("ホームのクリーンアップ")!.click());
     expect(document.body.textContent).toContain("この home のバックアップ 2 件は残ります");
     await act(async () => buttonWith("キャンセル")!.click());
 
@@ -162,10 +162,10 @@ describe("member detail: no answer from the CP", () => {
     await mount();
     apiJSON.mockRejectedValue(new TypeError("Failed to fetch"));
     const backupReadsBefore = api.mock.calls.filter((c) => c[0] === BACKUPS).length;
-    await act(async () => buttonWith("home を掃除")!.click());
-    await act(async () => buttonWith("掃除する")!.click());
+    await act(async () => buttonWith("ホームのクリーンアップ")!.click());
+    await act(async () => buttonWith("クリーンアップする")!.click());
     expect(toast).toHaveBeenCalledWith("network");
-    expect(buttonWith("掃除する")).toBeDefined();
+    expect(buttonWith("クリーンアップする")).toBeDefined();
     expect(api.mock.calls.filter((c) => c[0] === BACKUPS).length).toBeGreaterThan(backupReadsBefore);
   });
 

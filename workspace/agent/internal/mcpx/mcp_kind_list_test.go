@@ -55,7 +55,7 @@ func kindParamDescription(t *testing.T, tool map[string]any) string {
 
 // kindEnumeration matches the first "a | b | c" (or "a / b / c") run in a description, with
 // an optional default marker after a kind; later runs such as "shell/ssm are refused" are not it.
-var kindEnumeration = regexp.MustCompile(`[a-z]+(?:（既定）| \(default\))?(?:\s*[|/]\s*[a-z]+(?:（既定）| \(default\))?)+`)
+var kindEnumeration = regexp.MustCompile(`[a-z]+(?:（デフォルト）| \(default\))?(?:\s*[|/]\s*[a-z]+(?:（デフォルト）| \(default\))?)+`)
 
 func advertisedKinds(desc string) []string {
 	run := kindEnumeration.FindString(desc)

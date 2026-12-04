@@ -71,8 +71,8 @@ describe("DangerTab", () => {
     whoami = { home_wipe: false };
     await mount();
     expect(buttonWith("作り直す")).toBeUndefined();
-    expect(buttonWith("掃除")).toBeUndefined();
-    expect(document.body.textContent).toContain("この配備ではワークスペースの作り直しとホームの掃除を使えません");
+    expect(buttonWith("クリーンアップ")).toBeUndefined();
+    expect(document.body.textContent).toContain("このデプロイメントではワークスペースの作り直しとホームのクリーンアップを使えません");
   });
 
   it("treats a whoami that has not arrived as not available", async () => {
@@ -83,11 +83,11 @@ describe("DangerTab", () => {
 
   it("keeps the panes when the CP refused before stopping anything", async () => {
     whoami = { home_wipe: true };
-    recreate.mockResolvedValue({ message: "この配備では使えない操作です", untouched: true });
+    recreate.mockResolvedValue({ message: "このデプロイメントでは使えない操作です", untouched: true });
     await mount();
     await recreateAndConfirm();
     expect(recreate).toHaveBeenCalledWith(true);
-    expect(toast).toHaveBeenCalledWith(expect.stringContaining("この配備では使えない操作です"));
+    expect(toast).toHaveBeenCalledWith(expect.stringContaining("このデプロイメントでは使えない操作です"));
     expect(resetToTerminal).not.toHaveBeenCalled();
   });
 
@@ -117,7 +117,7 @@ describe("DangerTab", () => {
     await act(async () => {
       Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find((b) => (b.textContent || "").trim() === "キャンセル")?.click();
     });
-    await act(async () => buttonWith("掃除")!.click());
+    await act(async () => buttonWith("クリーンアップ")!.click());
     expect(document.body.textContent).toContain("~/spaces");
     expect(document.body.textContent).toContain("完全に削除されます");
   });

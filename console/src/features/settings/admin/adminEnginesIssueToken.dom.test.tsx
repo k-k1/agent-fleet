@@ -119,7 +119,7 @@ describe("issuing a borrowing token (ADR 0079 decision 3)", () => {
   it("is not on the screen for a tenant_admin", async () => {
     await mount(tenantAnswer);
     // The panel did render — otherwise the assertion below would pass on an empty document.
-    expect(text()).toContain("この配備は自前の推論エンジンを動かしていません");
+    expect(text()).toContain("このデプロイメントは自前の推論エンジンを動かしていません");
     // 🔴 This credential opens the engines of the whole DEPLOYMENT, so it is not a tenant's to
     // hand out — and the route is super_admin anyway (withSuperAdmin), so a tenant_admin
     // pressing it would only get a 403.
@@ -138,7 +138,7 @@ describe("issuing a borrowing token (ADR 0079 decision 3)", () => {
     // The distinction that has to survive: it SHOWS the membership's existing credential rather
     // than creating one per borrower. An operator who believes the second issues a second token
     // to cut the first off, and there is no second token.
-    expect(text()).toContain("そのメンバーシップ自身のエンジン資格情報です");
+    expect(text()).toContain("そのメンバーシップ自身のエンジン認証情報です");
     expect(text()).toContain("借りる側ごとに違う値を出すことはできません");
     expect(text()).toContain("他に何にも使っていないメンバーシップにだけ発行してください");
     // ...and nothing is on screen yet.
@@ -211,11 +211,11 @@ describe("issuing a borrowing token (ADR 0079 decision 3)", () => {
     expect(text()).toContain("1 本だけ無効にすることはできません");
     // The instruction names the membership, because "delete the membership" with no subject is
     // an instruction somebody carries out on the wrong one.
-    expect(text()).toContain("失効のしかた");
+    expect(text()).toContain("失効方法");
     expect(text()).toContain(`${TENANT}/${USER_KEY} のメンバーシップを削除してください`);
     // ...and the price of the alternative in the same breath, or "delete the membership" reads
     // as one option among several.
-    expect(text()).toContain("この配備の全員がログアウトします");
+    expect(text()).toContain("このデプロイメントの全員がログアウトします");
   });
 
   it("keeps the warning when the CP omits `deterministic`", async () => {
@@ -225,7 +225,7 @@ describe("issuing a borrowing token (ADR 0079 decision 3)", () => {
     const { deterministic: _drop, ...noFlag } = ISSUED;
     await issue(noFlag);
     expect(text()).toContain("1 本だけ無効にすることはできません");
-    expect(text()).toContain("この配備の全員がログアウトします");
+    expect(text()).toContain("このデプロイメントの全員がログアウトします");
   });
 
   it("draws the warning from the structured fields, not from the server's English", async () => {
@@ -289,6 +289,6 @@ describe("issuing a borrowing token (ADR 0079 decision 3)", () => {
     // The likeliest failure of this form by far, and the CP answers both with a 404 whose
     // message is English.
     await issue({ error: { code: "no_tenant", status: 404, message: "unknown tenant" } }, "nope");
-    expect(text()).toContain("そのスラッグのテナントはこの配備にありません");
+    expect(text()).toContain("そのスラッグのテナントはこのデプロイメントにありません");
   });
 });

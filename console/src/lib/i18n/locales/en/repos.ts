@@ -273,13 +273,13 @@ export const repos: Record<keyof typeof jaRepos, string> = {
   "terms.ssm_none": "No SSM profile is set up.",
   "terms.places_none": "No matching repositories or spaces.",
   "terms.new_ssm": "Start an SSM session",
-  "terms.tidy": "Tidy stopped shells and SSM sessions (they are deleted)",
+  "terms.tidy": "Delete stopped shell and SSM sessions",
   "terms.ssm_unknown": "Unknown machine",
   "terms.chip_title": "{n} shell or SSM session(s) here — show them in Terminals",
   "terms.spaces_failed": "Could not read your spaces; the list below may be out of date.",
   "terms.spaces_retry": "Try again",
   "pj.other_sessions": "Other sessions",
-  "pj.tidy_other_sessions": "Tidy other sessions (archive)",
+  "pj.tidy_other_sessions": "Archive other sessions",
   "pj.session_history": "Session history",
 
   // === P5 リポジトリ（RepoPicker/NewRepoModal/CloneForm/DirPicker/Branch* ほか） ===

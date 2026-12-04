@@ -129,7 +129,7 @@ describe("HfTokenPanel", () => {
     await click(button("登録"));
 
     const panel = ui().querySelector(".admin-panel")!;
-    expect(panel.querySelector(".form-err")?.textContent).toContain("配備の秘密");
+    expect(panel.querySelector(".form-err")?.textContent).toContain("デプロイメントの秘密");
     // Still not registered, and the typed value is kept so it can be tried again rather than
     // retyped from wherever it came from.
     expect(ui().textContent).toContain("未登録");

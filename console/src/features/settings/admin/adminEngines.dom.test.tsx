@@ -145,7 +145,7 @@ describe("EnginesAdminView with no engine", () => {
   it("embeds the browse-only catalogue instead of pointing at a deleted screen", async () => {
     api.mockResolvedValue({ super_admin: true, engines: [] });
     await mount();
-    expect(host!.textContent).toContain("この配備は自前の推論エンジンを動かしていません。");
+    expect(host!.textContent).toContain("このデプロイメントは自前の推論エンジンを動かしていません。");
     // EngineBrowse's own search box, proof this is the real screen and not a placeholder.
     expect(host!.textContent).toContain("検索");
   });
@@ -495,8 +495,8 @@ describe("EnginesAdminView", () => {
     });
     await mount();
     // The sentence that keeps "temporarily try a bigger box" from becoming a permanent bill.
-    expect(host!.textContent).toContain("既定と違います");
-    expect(host!.textContent).toContain("既定に戻す");
+    expect(host!.textContent).toContain("デフォルトと違います");
+    expect(host!.textContent).toContain("デフォルトに戻す");
   });
 
   it("says the saved class has not reached the running box, and what replacing costs", async () => {
@@ -609,7 +609,7 @@ describe("EnginesAdminView", () => {
     const opts = Array.from(host!.querySelectorAll(".engines-class option")).map((o) => o.textContent);
     expect(opts).toHaveLength(2);
     expect(opts.join("|")).not.toContain("自動");
-    expect(host!.textContent).toContain("既定と違います");
+    expect(host!.textContent).toContain("デフォルトと違います");
     expect(host!.textContent).not.toContain("固定されています");
     // The purchase form is not invented for a rung that never carried one.
     expect(opts.join("|")).not.toContain("オンデマンド");
@@ -623,7 +623,7 @@ describe("EnginesAdminView", () => {
     await mount();
     expect(host!.querySelector(".engines-offers")).not.toBeNull();
     expect(host!.querySelector(".engines-offer-now")).not.toBeNull();
-    expect(host!.textContent).toContain("自動（既定）");
+    expect(host!.textContent).toContain("自動（デフォルト）");
   });
 
   it("lists the offers in the order they were declared, with the purchase form and declared price", async () => {
@@ -715,7 +715,7 @@ describe("EnginesAdminView", () => {
     await mount();
     const sel = () => host!.querySelector(".engines-class select") as HTMLSelectElement;
     const opts = Array.from(host!.querySelectorAll(".engines-class option"));
-    expect(opts[0].textContent).toBe("自動（既定）");
+    expect(opts[0].textContent).toBe("自動（デフォルト）");
     expect((opts[0] as HTMLOptionElement).value).toBe("");
     expect(opts).toHaveLength(4);
     // Automatic is what the picker sits on while nothing is pinned — `class` then names the CP's
@@ -839,7 +839,7 @@ describe("EnginesAdminView", () => {
     // The ADR 0074 decision 7 badge, re-worded: what a pinned role gives up is the fall-through,
     // not the default rung.
     expect(host!.textContent).toContain("自動ではなく固定されています");
-    expect(host!.textContent).not.toContain("既定と違います");
+    expect(host!.textContent).not.toContain("デフォルトと違います");
     expect((host!.querySelector(".engines-class select") as HTMLSelectElement).value).toBe("l40s");
 
     apiJSON.mockResolvedValue(withOffers({ class_is_default: true }));

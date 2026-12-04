@@ -10,7 +10,7 @@ export const usage: Record<keyof typeof jaUsage, string> = {
   "usage.val.feature.plan.update": "Work-plan update",
   // === 使用量ビュー（docs/log/46 P4・features/usage/UsageView.tsx） ===
   "usage.intro":
-    "Where the tokens went, feature by feature. Interactive sessions and the auxiliary LLM calls the fleet makes on its own (title suggestions, compaction, reply suggestions…) are measured on the same yardstick.",
+    "Token usage by feature. Interactive sessions and the auxiliary LLM calls the fleet makes on its own (title suggestions, compaction, reply suggestions…) are measured on the same yardstick.",
   "usage.ws_required_title": "The workspace is stopped",
   "usage.ws_required_hint": "The usage ledger lives inside the workspace. Start it to load the data.",
   "usage.start_ws": "Start the workspace",

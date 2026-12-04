@@ -123,7 +123,7 @@ describe("CleanupModal cache section", () => {
     const cacheStage = stages.find((s) => s.textContent?.includes("削除済みセッションのキャッシュ"))!;
     expect(cacheStage.textContent).toContain("貼り付け・添付したファイル");
     expect(cacheStage.textContent).toContain("117 件・25 MB");
-    const stage2 = stages.find((s) => s.textContent?.includes("作業コピー・ブランチを削除"))!;
+    const stage2 = stages.find((s) => s.textContent?.includes("ワークツリー・ブランチを削除"))!;
     expect(stage2.textContent).not.toContain("貼り付け");
   });
 
@@ -254,7 +254,7 @@ describe("CleanupModal cache section", () => {
     await render();
     await click(document.querySelectorAll<HTMLButtonElement>(".clean-tab")[1]);
     const row = document.querySelector(".clean-arch-what")?.textContent || "";
-    expect(row).toContain("作業コピー削除（app@wip）");
+    expect(row).toContain("ワークツリー削除（app@wip）");
     expect(row).toContain("未コミットの変更を含む");
     await click(document.querySelector<HTMLButtonElement>(".clean-arch-actions button"));
     // Not the "stopped part way, restore again" text: that would send the person round in a loop.

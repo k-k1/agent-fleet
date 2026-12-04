@@ -307,7 +307,7 @@ export const MIRROR_SEND_MODES: { id: string; labelKey: MsgKey }[] = [
 ];
 
 // Claude model choices, shared by the launch dialog and the default-model setting. Only
-// concrete tiers — the "default" (「既定」) / "" option, which deferred to claude's own
+// concrete tiers — the "default" (「デフォルト」) / "" option, which deferred to claude's own
 // release-varying default, was dropped on purpose so model selection stays deterministic. Each
 // alias still tracks the newest model within its tier. Mirrored in Go as claude.Models()
 // (workspace/agent/internal/agents/claude/models.go, served by /agents/claude/models
