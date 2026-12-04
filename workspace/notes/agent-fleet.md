@@ -210,7 +210,7 @@ work you could simply do.
   - **GitHub issues**: `issue.closed` / `issue.reopened` / `issue.labeled` (or `issue.*`) with `ref`
     `owner/repo#N`, `#N` or the issue URL; the `issue.*` type sends it to `source: github_issues`.
     **Waiting for another issue to be done (`Depends on: #N`): watch `issue.closed` on it** instead of
-    re-checking it on a timer or hunting for its PR. A closed issue fires at once; the notice says the
+    re-checking it on a timer or hunting for its PR. A closed issue fires at the first check (later if its closer cannot be read yet); the notice says the
     reason (`completed` / `not_planned` / `duplicate`) and the PR or commit GitHub records as the
     closer (merged PRs only linked to it are listed apart), so `not_planned` is not mistaken for done.
     `reopened` / `labeled` count only after the `watch` call (an event in the same second counts as

@@ -128,7 +128,8 @@ A session that waits for an issue to be done (a prerequisite another session is 
 | `issue.labeled` | a label is added after the watch was made and is still on the issue at the next check (if the newest one was taken off again, the newest one that stayed counts, among the last ten labels added). A label older than one already told is not told again. The label added and the labels now on the issue are quoted data |
 
 - The issue is checked about every minute with your own GitHub connection, open or closed; an unchanged issue costs no request quota. When it changed and a watch needs it, one more request reads what closed it and when it was reopened or labelled (also on the first check, and again after that request failed); both count in the same limits as pull request watches
-- GitHub gives these events whole seconds, so an event in the same second as the watch was made counts as after it
+- GitHub gives these events whole seconds, so an event in the same second as the watch was made counts as after it. Two closes in the same second with the same reason count as one
+- While a watch waits for `issue.reopened` or `issue.labeled`, a changed issue is read twice, a minute apart, because GitHub's event list can trail the issue by a moment
 - If what closed the issue cannot be read three times in a row, `issue.closed` is told without it rather than held back. A watch on the same issue that waits for `issue.reopened` or `issue.labeled` cannot do without those reads: then the error shows in the watch list instead, and this holds back the close for every watch on that issue, also another session's that waits only for `issue.closed`
 - When GitHub rate-limits these extra reads, every issue watch on the connection waits until GitHub's stated time (two minutes when it names none); this is a wait, not a failed read
 - An issue that is deleted, or that you lose access to, ends the watch with a notice saying so

@@ -51,9 +51,6 @@ const (
 	issueDetailFailLimit = 3
 	// issueClosersMax bounds the linked pull requests named on one close.
 	issueClosersMax = 5
-	// gqlLimitWait is the wait after a GraphQL rate limit that names no time; GitHub asks for at
-	// least a minute after a secondary limit.
-	gqlLimitWait = 2 * time.Minute
 )
 
 var (
@@ -164,7 +161,11 @@ type issueCursor struct {
 	Detail     issueDetail `json:"detail"`
 	// CloseOK says the detail's newest close is the one REST shows, so its closer may be told.
 	// A detail can be current for reopens and labels and still lag on the close.
-	CloseOK     bool `json:"close_ok,omitempty"`
+	CloseOK bool `json:"close_ok,omitempty"`
+	// Confirmed says a second detail read was made for this REST answer. A timeline that lags
+	// within the same second as REST's updated_at cannot be told from a current one, so a watch on
+	// reopens or labels reads once more, a poll later, before the answer counts as final.
+	Confirmed   bool `json:"confirmed,omitempty"`
 	DetailFails int  `json:"detail_fails,omitempty"`
 	// LabelMark is the newest label addition reported. An older one is never reported after it,
 	// so taking a newer label off does not bring back one that was already told.
@@ -174,6 +175,8 @@ type issueCursor struct {
 // issueDetail is what GraphQL adds: the newest close and what it names as the closer, the merged
 // pull requests linked as closing the issue, the newest reopen and the newest label additions.
 type issueDetail struct {
+	// CloseReason is the newest close event's stateReason, to tell two closes in one second apart.
+	CloseReason string `json:"close_reason,omitempty"`
 	// UpdatedAt is the issue's updatedAt in the same GraphQL answer: an answer older than the
 	// REST one may not show the change that REST already does.
 	UpdatedAt string       `json:"updated_at,omitempty"`
@@ -241,7 +244,7 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 	detailOK := cur.DetailETag != "" && cur.DetailETag == cur.Issue.ETag
 	closeOK := detailOK && (cur.CloseOK || !closed)
 	unserved := false
-	if needClosed && !closeOK || needOther && !detailOK {
+	if needClosed && !closeOK || needOther && (!detailOK || !cur.Confirmed) {
 		d, err := a.GH.issueDetail(ctx, repo, n)
 		if err == nil && olderThan(d.UpdatedAt, is.UpdatedAt) {
 			err = errTimelineBehind
@@ -263,11 +266,15 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 			if cur.DetailFails >= issueDetailFailLimit && needOther && !detailOK {
 				return nil, raw, Hint{}, fmt.Errorf("the issue's events could not be read %d times: %w", cur.DetailFails, err)
 			}
+			if cur.DetailFails >= issueDetailFailLimit && detailOK {
+				cur.Confirmed = true // the answer in hand stands; no endless confirmation reads
+			}
 		default:
 			// A newest close other than REST's belongs to another close: the reopens and labels
 			// of this answer stand, its closer does not, and the close is read again.
+			cur.Confirmed = detailOK // a second read for the same REST answer
 			cur.Detail, cur.DetailETag, detailOK = d, cur.Issue.ETag, true
-			cur.CloseOK = !closed || sameInstant(d.ClosedAt, is.ClosedAt)
+			cur.CloseOK = !closed || sameInstant(d.ClosedAt, is.ClosedAt) && sameReason(d.CloseReason, is.StateReason)
 			closeOK = cur.CloseOK
 			if closeOK {
 				cur.DetailFails = 0
@@ -315,7 +322,7 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 		}
 	}
 	if detailOK {
-		if l, ok := newestPresentLabel(cur.Detail.Labeled, is); ok && (cur.LabelMark == nil || !labelBefore(l, *cur.LabelMark)) {
+		if l, ok := newestPresentLabel(cur.Detail.Labeled, is); ok && (cur.LabelMark == nil || !labelBefore(l, *cur.LabelMark, cur.Detail.Labeled)) {
 			if t, ok := eventSecond(l.At); ok {
 				cur.LabelMark = &l
 				names := make([]string, 0, len(is.Labels))
@@ -359,14 +366,31 @@ func eventSecond(s string) (time.Time, bool) {
 	return t.UTC().Truncate(time.Second).Add(time.Second - time.Nanosecond), true
 }
 
-// labelBefore orders label additions by time, then id.
-func labelBefore(a, b issueLabeled) bool {
+// labelBefore reports whether addition a came before b. Their places in the timeline read (adds,
+// oldest first) decide; node ids carry no order. A b that is no longer in the read is older than
+// all of it, so only a's time can put a before b then.
+func labelBefore(a, b issueLabeled, adds []issueLabeled) bool {
+	ia, ib := -1, -1
+	for i, x := range adds {
+		if x.ID == a.ID {
+			ia = i
+		}
+		if x.ID == b.ID {
+			ib = i
+		}
+	}
+	if ia >= 0 && ib >= 0 {
+		return ia < ib
+	}
 	ta, _ := time.Parse(time.RFC3339, a.At)
 	tb, _ := time.Parse(time.RFC3339, b.At)
-	if !ta.Equal(tb) {
-		return ta.Before(tb)
-	}
-	return a.ID < b.ID
+	return ta.Before(tb)
+}
+
+// sameReason compares REST's state_reason with the close event's stateReason (GraphQL's enum, upper
+// case). An empty side says nothing and does not count as a difference.
+func sameReason(gql, rest string) bool {
+	return gql == "" || rest == "" || strings.EqualFold(gql, rest)
 }
 
 // olderThan reports whether RFC 3339 time a is before b; false when either does not parse, so a
@@ -399,7 +423,7 @@ func (c issueCloser) name() string {
 // requests linked as closing the issue. last:N is the newest N, oldest first; ten label additions
 // cover a burst of labels between two reads.
 const issueDetailQuery = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){updatedAt ` +
-	`closed:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{...on ClosedEvent{createdAt closer{__typename ...on PullRequest{number url merged repository{nameWithOwner}} ...on Commit{abbreviatedOid url}}}}}` +
+	`closed:timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{...on ClosedEvent{createdAt stateReason closer{__typename ...on PullRequest{number url merged repository{nameWithOwner}} ...on Commit{abbreviatedOid url}}}}}` +
 	`reopened:timelineItems(last:1,itemTypes:[REOPENED_EVENT]){nodes{...on ReopenedEvent{id createdAt}}}` +
 	`labeled:timelineItems(last:10,itemTypes:[LABELED_EVENT]){nodes{...on LabeledEvent{id createdAt label{id name}}}}` +
 	`closedByPullRequestsReferences(first:5,includeClosedPrs:true){nodes{number url merged repository{nameWithOwner}}}` +
@@ -420,8 +444,9 @@ type issueDetailAnswer struct {
 			UpdatedAt string `json:"updatedAt"`
 			Closed    struct {
 				Nodes []struct {
-					CreatedAt string `json:"createdAt"`
-					Closer    *struct {
+					CreatedAt   string `json:"createdAt"`
+					StateReason string `json:"stateReason"`
+					Closer      *struct {
 						Typename       string `json:"__typename"`
 						AbbreviatedOid string `json:"abbreviatedOid"`
 						gqlPR                 // a commit's url lands in gqlPR.URL as well
@@ -474,7 +499,7 @@ func (g *GitHub) issueDetail(ctx context.Context, repo string, n int) (issueDeta
 	}
 	if len(is.Closed.Nodes) > 0 {
 		e := is.Closed.Nodes[len(is.Closed.Nodes)-1]
-		d.ClosedAt = e.CreatedAt
+		d.ClosedAt, d.CloseReason = e.CreatedAt, e.StateReason
 		if c := e.Closer; c != nil {
 			switch c.Typename {
 			case "PullRequest":
@@ -538,7 +563,7 @@ func (g *GitHub) graphQL(ctx context.Context, query string, vars map[string]any,
 func (g *GitHub) gqlLimited(resp *http.Response) error {
 	until, ok := rateLimitUntil(resp, g.clock())
 	if !ok {
-		until = g.clock().Add(gqlLimitWait)
+		until = g.clock().Add(ghLimitWait)
 	}
 	return &ErrRateLimited{Until: until}
 }
@@ -591,7 +616,8 @@ func (g *GitHub) graphQLOnce(ctx context.Context, query string, vars map[string]
 	var env struct {
 		Data   json.RawMessage `json:"data"`
 		Errors []struct {
-			Type string `json:"type"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
 		} `json:"errors"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&env); err != nil {
@@ -599,8 +625,12 @@ func (g *GitHub) graphQLOnce(ctx context.Context, query string, vars map[string]
 	}
 	if len(env.Errors) > 0 {
 		// GraphQL answers a primary or secondary rate limit with a 200 and an error of this type.
+		// GitHub's text is read only to classify the answer, never passed on.
+		if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+			return g.gqlLimited(resp)
+		}
 		for _, e := range env.Errors {
-			if e.Type == "RATE_LIMITED" {
+			if e.Type == "RATE_LIMITED" || strings.Contains(strings.ToLower(e.Message), "rate limit") {
 				return g.gqlLimited(resp)
 			}
 		}

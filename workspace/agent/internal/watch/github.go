@@ -42,6 +42,10 @@ const (
 	ghSettledAfter = 30 * time.Minute // merged or closed: only a reopen can change it
 )
 
+// ghLimitWait is the wait after a rate-limit answer that names no time; GitHub asks for at least a
+// minute after a secondary limit.
+const ghLimitWait = 2 * time.Minute
+
 // ghBudgetShare is the share of the token's hourly limit this source may spend (ADR 0133 rule
 // 6.2). A 304 is not counted by GitHub and is not counted here.
 const ghBudgetShare = 10
@@ -688,6 +692,12 @@ func (g *GitHub) getHdr(ctx context.Context, path, etag string, v any) (int, str
 	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
 		if until, ok := rateLimitUntil(resp, g.clock()); ok {
 			return 0, "", nil, &ErrRateLimited{Until: until}
+		}
+		// A secondary limit can come without a wait header; a 429 always is a limit, and a 403
+		// is one when its body says so. Taken for a refusal, it would end a watch as gone.
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		if resp.StatusCode == http.StatusTooManyRequests || strings.Contains(strings.ToLower(string(b)), "rate limit") {
+			return 0, "", nil, &ErrRateLimited{Until: g.clock().Add(ghLimitWait)}
 		}
 		return resp.StatusCode, "", resp.Header, nil
 	case resp.StatusCode == http.StatusUnauthorized:

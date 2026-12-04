@@ -308,10 +308,13 @@ func TestIssueReopenedAndLabeledAreToldOnlyAfterTheWatch(t *testing.T) {
 	if len(sink.told) != 0 || f.count(gqlPath) != 1 {
 		t.Fatalf("history was told: %v (graphql %d)", sink.told, f.count(gqlPath))
 	}
-	c.add(2 * time.Minute)
-	e.Tick(context.Background())
-	if f.count(gqlPath) != 1 {
-		t.Fatalf("an unchanged issue was read over GraphQL again: %d", f.count(gqlPath))
+	// One confirmation read for the REST answer, then none while it is unchanged.
+	for i := 0; i < 2; i++ {
+		c.add(2 * time.Minute)
+		e.Tick(context.Background())
+	}
+	if f.count(gqlPath) != 2 {
+		t.Fatalf("GraphQL reads of an unchanged issue: %d, want the first and one confirmation", f.count(gqlPath))
 	}
 
 	// Closed and reopened, then labelled, after the watch (engine clock 2026-11-08 12:00).
@@ -527,7 +530,7 @@ func TestIssueCloseMismatchKeepsTheReopen(t *testing.T) {
 }
 
 // GraphQL's limits without a wait header: a 429, and a 403 whose body says it is a rate limit, wait
-// gqlLimitWait; a plain 403 is a failed read. A limit holds every issue's GraphQL read.
+// ghLimitWait; a plain 403 is a failed read. A limit holds every issue's GraphQL read.
 func TestGitHubGraphQLLimitsWithoutHeadersAndSharedWait(t *testing.T) {
 	var status atomic.Int32
 	var body atomic.Value
@@ -557,7 +560,7 @@ func TestGitHubGraphQLLimitsWithoutHeadersAndSharedWait(t *testing.T) {
 		body.Store(c.body)
 		_, err := newG().issueDetail(context.Background(), "o/r", 3)
 		var rl *ErrRateLimited
-		if errors.As(err, &rl) != c.limited || c.limited && !rl.Until.Equal(now.Add(gqlLimitWait)) {
+		if errors.As(err, &rl) != c.limited || c.limited && !rl.Until.Equal(now.Add(ghLimitWait)) {
 			t.Errorf("%d %s: %v", c.code, c.body, err)
 		}
 	}
@@ -571,8 +574,144 @@ func TestGitHubGraphQLLimitsWithoutHeadersAndSharedWait(t *testing.T) {
 	if _, err := g.issueDetail(context.Background(), "o/r", 4); err == nil || calls.Load() != before {
 		t.Fatalf("another issue read GraphQL during the wait: %v, %d requests", err, calls.Load()-before)
 	}
-	now = now.Add(gqlLimitWait)
+	now = now.Add(ghLimitWait)
 	if _, err := g.issueDetail(context.Background(), "o/r", 4); err != nil || calls.Load() != before+1 {
 		t.Fatalf("after the wait: %v", err)
+	}
+}
+
+// Two labels in one second whose node ids sort against their order: the place in the timeline
+// decides, in both directions.
+func TestIssueLabelsInOneSecondFollowTheTimelineOrder(t *testing.T) {
+	f := newFakeGitHub()
+	a := NewGitHubIssues(newTestGitHub(t, f))
+	subj := issueSubject("o/r", 3)
+	// "LE_...z" is added first, "LE_...a" second; the ids sort the other way.
+	first := [][2]string{{"2026-11-08T12:01:00Z", "z"}}
+	both := [][2]string{{"2026-11-08T12:01:00Z", "z"}, {"2026-11-08T12:01:00Z", "a"}}
+	f.bodies[issuePath3] = issueBody("open", "", "", "z")
+	f.bodies[gqlPath] = gqlFix{labeled: first}.body()
+	evs, cur, _, err := a.Poll(context.Background(), subj, nil, []string{EventIssueLabeled})
+	if err != nil || len(evs) != 1 || evs[0].Data[0].Text != "added: z" {
+		t.Fatalf("first: %+v %v", evs, err)
+	}
+	f.set(issuePath3, issueBody("open", "", "", "z", "a"))
+	f.set(gqlPath, gqlFix{labeled: both}.body())
+	evs, cur, _, err = a.Poll(context.Background(), subj, cur, []string{EventIssueLabeled})
+	if err != nil || len(evs) != 1 || evs[0].Data[0].Text != "added: a" {
+		t.Fatalf("the later label of the same second was dropped: %+v %v", evs, err)
+	}
+	// "a" taken off: "z" came before the told "a" and is not told again.
+	f.set(issuePath3, issueBody("open", "", "", "z"))
+	evs, _, _, err = a.Poll(context.Background(), subj, cur, []string{EventIssueLabeled})
+	if err != nil || len(evs) != 0 {
+		t.Fatalf("an earlier label came back: %+v %v", evs, err)
+	}
+}
+
+// A timeline that lags inside the same second as REST's updated_at looks current; the
+// confirmation read a poll later, across a REST 304, picks up what it lacked.
+func TestIssueConfirmationReadCatchesASameSecondLag(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[issuePath3] = updated(issueBody("open", "", "", "a", "b"), "2026-11-08T12:01:00Z")
+	f.bodies[gqlPath] = gqlFix{updated: "2026-11-08T12:01:00Z", labeled: [][2]string{{"2026-11-08T12:01:00Z", "a"}}}.body()
+	a := NewGitHubIssues(newTestGitHub(t, f))
+	subj := issueSubject("o/r", 3)
+	evs, cur, _, err := a.Poll(context.Background(), subj, nil, []string{EventIssueLabeled})
+	if err != nil || len(evs) != 1 || evs[0].Data[0].Text != "added: a" {
+		t.Fatalf("first: %+v %v", evs, err)
+	}
+	f.set(gqlPath, gqlFix{updated: "2026-11-08T12:01:00Z", labeled: [][2]string{{"2026-11-08T12:01:00Z", "a"}, {"2026-11-08T12:01:00Z", "b"}}}.body())
+	evs, _, _, err = a.Poll(context.Background(), subj, cur, []string{EventIssueLabeled})
+	if err != nil || len(evs) != 1 || evs[0].Data[0].Text != "added: b" || f.n304 != 1 {
+		t.Fatalf("after the confirmation read: %+v %v (304s %d)", evs, err, f.n304)
+	}
+}
+
+// A secondary limit on the REST read of the issue, without a wait header, is a wait: the watch is
+// not ended as gone, and it reads again after the limit.
+func TestIssueRESTSecondaryLimitIsNotGone(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[issuePath3] = issueBody("closed", "completed", "2026-11-08T11:00:00Z")
+	f.bodies[gqlPath] = gqlFix{closedAt: "2026-11-08T11:00:00Z"}.body()
+	f.status[issuePath3] = http.StatusForbidden
+	f.errBody = `{"message":"You have exceeded a secondary rate limit."}`
+	a := NewGitHubIssues(newTestGitHub(t, f))
+	sink := &fakeSink{answer: Ready}
+	e, _, c := newTestEngine(a, sink)
+	a.GH.now = c.now
+	if _, err := e.Subscribe(context.Background(), Request{Owner: "s", Source: IssuesKind, Ref: "o/r#3", Types: []string{EventIssueClosed}}); err == nil {
+		t.Fatal("subscribing during a limit should fail at Resolve")
+	}
+	f.mu.Lock()
+	delete(f.status, issuePath3)
+	f.mu.Unlock()
+	if _, err := e.Subscribe(context.Background(), Request{Owner: "s", Source: IssuesKind, Ref: "o/r#3", Types: []string{EventIssueClosed}}); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.status[issuePath3] = http.StatusForbidden
+	f.mu.Unlock()
+	for i := 0; i < 2*goneConfirm; i++ {
+		c.add(ghLimitWait)
+		e.Tick(context.Background())
+	}
+	if len(sink.told) != 0 || len(e.List("s")) != 1 {
+		t.Fatalf("a rate limit ended the watch: told %v, watches %d", sink.told, len(e.List("s")))
+	}
+	f.mu.Lock()
+	delete(f.status, issuePath3)
+	f.mu.Unlock()
+	c.add(ghLimitWait)
+	e.Tick(context.Background())
+	if len(sink.told) != 1 || sink.told[0] != "s:issue.closed:2026-11-08T11:00:00Z" {
+		t.Fatalf("after the limit: %v", sink.told)
+	}
+}
+
+// GraphQL answers with a 200 and errors that carry no RATE_LIMITED type are still limits when the
+// headers or the message say so.
+func TestGitHubGraphQL200LimitWithoutType(t *testing.T) {
+	for _, c := range []struct {
+		hdr bool
+		msg string
+	}{{true, "API limit"}, {false, "You have exceeded a secondary rate limit"}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if c.hdr {
+				w.Header().Set("X-RateLimit-Remaining", "0")
+				w.Header().Set("X-RateLimit-Reset", "1900000000")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{"message": c.msg}}})
+		}))
+		g := NewGitHub(func() (string, error) { return "t", nil }, nil)
+		g.API = srv.URL
+		_, err := g.issueDetail(context.Background(), "o/r", 3)
+		srv.Close()
+		var rl *ErrRateLimited
+		if !errors.As(err, &rl) {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}
+
+// Two closes in one second: a close event whose reason differs from REST's is another close, so
+// its closer is not told with REST's reason.
+func TestIssueCloseInTheSameSecondWithAnotherReasonLendsNoCloser(t *testing.T) {
+	f := newFakeGitHub()
+	f.bodies[issuePath3] = issueBody("closed", "not_planned", "2026-11-08T12:00:00Z")
+	body := gqlFix{closedAt: "2026-11-08T12:00:00Z", closer: 9}.body()
+	ev := body["data"].(map[string]any)["repository"].(map[string]any)["issue"].(map[string]any)["closed"].(map[string]any)["nodes"].([]any)[0].(map[string]any)
+	ev["stateReason"] = "COMPLETED"
+	f.bodies[gqlPath] = body
+	a := NewGitHubIssues(newTestGitHub(t, f))
+	evs, _, _, err := a.Poll(context.Background(), issueSubject("o/r", 3), nil, []string{EventIssueClosed})
+	if err != nil || len(evs) != 0 {
+		t.Fatalf("a closer of another close was told: %+v %v", evs, err)
+	}
+	ev["stateReason"] = "NOT_PLANNED"
+	f.set(gqlPath, body)
+	evs, _, _, err = a.Poll(context.Background(), issueSubject("o/r", 3), nil, []string{EventIssueClosed})
+	if err != nil || len(evs) != 1 || !strings.Contains(evs[0].Summary, "(not_planned) by PR o/r#9") {
+		t.Fatalf("matching reason: %+v %v", evs, err)
 	}
 }
