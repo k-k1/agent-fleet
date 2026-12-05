@@ -1529,13 +1529,14 @@ const SCENES = [
     height: 1100,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
-      const sel = '[aria-label="掃除を開く（点検・整理）"], [aria-label="Open cleanup (survey & tidy)"]';
+      const sel = '[aria-label="クリーンアップを開く（点検・整理）"], [aria-label="Open cleanup (survey & tidy)"]';
       for (let i = 0; i < 50 && !document.querySelector(sel); i++) await new Promise((r) => setTimeout(r, 200));
       document.querySelector(sel)?.click();
       // The window opens with "surveying…" and grows when the candidates arrive: wait for them.
       for (let i = 0; i < 50 && !document.querySelector(".clean-modal .clean-row"); i++) await new Promise((r) => setTimeout(r, 200));
     })()`,
     settle: 2500,
+    verify: "!!document.querySelector('.clean-modal .clean-row')",
   },
   {
     // "Raise budget & resume" on a session its spend budget stopped (SHOT_SESSIONS_GUIDE).
@@ -3567,7 +3568,7 @@ const SCENES = [
     // Home on a first-run member: the welcome card with the workspace started and no agent yet.
     name: "start-welcome",
     guide: true,
-    stubEnv: { SHOT_START_GUIDE: "firstrun" },
+    stubEnv: { SHOT_START_GUIDE: "firstrun", SHOTS_ROUTE_POLICY: "none" },
     clip: ".home-setup",
     // The card waits for the workspace state and the connection probes; on a busy host that outlasts the boot wait.
     ready: `!!document.querySelector(".home-setup")`,
