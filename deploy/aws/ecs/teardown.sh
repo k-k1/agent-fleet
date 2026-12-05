@@ -299,13 +299,15 @@ if [ "$(env_get AF_NAT_EIP_FATE)" = pending-release ]; then
 fi
 NAT_EIP_ALLOC="" NAT_EIP_ADDR="" NAT_EIP_OWN=0 NAT_EIP_STATE=none
 net_st="$(af_stack_status "$AF_STACK_NETWORK")" || exit 1
-NAT_NET_ID=none
+NAT_NET_ID=none NAT_NET_UNKNOWN=0
 if [ -n "$net_st" ]; then
   NAT_NET_ID="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$AF_STACK_NETWORK" --query 'Stacks[0].StackId' --output text 2>/dev/null)" || NAT_NET_ID=""
   case "$NAT_NET_ID" in None) NAT_NET_ID="" ;; esac
+  # The identity only tells a release chosen earlier from another one's: the address itself comes
+  # from the output, and a failed identity read must not hide it from what is kept.
   if [ -z "$NAT_NET_ID" ]; then
-    NAT_EIP_STATE=unreadable
-    echo "⚠️ could not read the identity of $AF_STACK_NETWORK: the NAT Elastic IP is left alone" >&2
+    NAT_NET_UNKNOWN=1
+    echo "⚠️ could not read the identity of $AF_STACK_NETWORK" >&2
   fi
 fi
 case "$net_st" in
@@ -318,6 +320,11 @@ case "$net_st" in
     elif ! NAT_EIP_ALLOC="$(af_stack_output_strict "$AF_STACK_NETWORK" NatEipAllocationId)"; then
       NAT_EIP_ALLOC=""; NAT_EIP_STATE=unreadable
       echo "⚠️ could not read the NatEipAllocationId output of $AF_STACK_NETWORK: the NAT Elastic IP is left alone" >&2
+      # With nothing in the capture either, the address that is kept could not be recorded for a rebuild.
+      if [ -z "$(captured_param_in 00-network NatEipAllocationId)" ]; then
+        echo "ERROR: the capture names no NAT Elastic IP and the stack's output could not be read, so the address that stays allocated could not be recorded. Nothing was deleted; run this again" >&2
+        exit 1
+      fi
     fi ;;
 esac
 if [ "$NAT_EIP_STATE" != unreadable ] && [ -z "$NAT_EIP_ALLOC" ]; then
@@ -333,6 +340,10 @@ if [ "$NAT_EIP_STATE" != unreadable ] && [ -z "$NAT_EIP_ALLOC" ]; then
     NAT_EIP_ALLOC="$NAT_PENDING_ID"
     [ -n "$NAT_EIP_ALLOC" ] || NAT_EIP_ALLOC="$(captured_param_in 00-network NatEipAllocationId)"
   fi
+fi
+if [ -n "$NAT_PENDING_ID" ] && [ "$NAT_NET_UNKNOWN" = 1 ]; then
+  echo "ERROR: an earlier run chose to release the NAT Elastic IP $NAT_PENDING_ID, and which network stack it was for cannot be checked now. Nothing was deleted; run this again" >&2
+  exit 1
 fi
 # A choice for another network stack (a deployment built over the same address since) is not
 # applied. A stack whose state is not settled is not "another": the run stops until it is, because
@@ -424,14 +435,10 @@ rewrite_file() {  # rewrite_file <file> <generator> [args...]: the generator pri
   if "$@" "$f" > "$t" && chmod 600 "$t" && mv -f "$t" "$f"; then return 0; fi
   rm -f "$t"; return 1
 }
-gen_param() {  # gen_param <key> <value> <file>
-  local rc=0
-  grep -q "^$1=" "$3" || rc=$?
-  case "$rc" in
-    0) awk -v k="$1" -v v="$2" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$3" ;;
-    1) cat "$3" && printf '%s=%s\n' "$1" "$2" ;;
-    *) return 1 ;;
-  esac
+gen_param() {  # gen_param <key> <value> <file>: the key replaced, or added as a line of its own
+  # One pass over the lines: a last line without its newline is ended before the new one follows it,
+  # and awk's status is the status of reading the file.
+  awk -v k="$1" -v v="$2" 'index($0, k "=") == 1 { print k "=" v; seen = 1; next } { print } END { if (!seen) print k "=" v }' "$3"
 }
 gen_env() {  # gen_env <key> <value> [<key> <value>...] <file>: the file without those keys, then the pairs
   local f="${!#}" n=$(( $# - 1 )) i rc=0 args=()

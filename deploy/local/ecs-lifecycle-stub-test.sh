@@ -244,7 +244,9 @@ case "$args" in
   *"Outputs[?OutputKey=='EfsBackupVaultName']"*)
     case "${STUB_VAULT:-}" in fail) exit 1 ;; ok|noplan) echo "t-data-efs-1" ;; *) echo "None" ;; esac ;;
   # The network stack's identity: STUB_NET_ID, as a stack built later has another one.
-  *"describe-stacks --stack-name t-network"*"Stacks[0].StackId"*) echo "${STUB_NET_ID:-arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-network/net-1}" ;;
+  *"describe-stacks --stack-name t-network"*"Stacks[0].StackId"*)
+    [ "${STUB_NET_ID_FAIL:-0}" != 1 ] || { echo "An error occurred (Throttling) when calling the DescribeStacks operation: Rate exceeded" >&2; exit 254; }
+    echo "${STUB_NET_ID:-arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-network/net-1}" ;;
   *"Stacks[0].StackId"*) echo "arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-data/u" ;;
   *"logical-resource-id EfsBackupPlan"*) echo "plan-1" ;;
   *"backup list-backup-selections"*) echo "sel-1" ;;
@@ -1027,6 +1029,23 @@ nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipall
 td_nat out2n12j STUB_NAT_EIP=owned -- --keep-nat-eip || fail "the plan with an explicit keep failed"
 ! grep -q "carried on" "$WORK/out2n12j" || fail "the plan said it carries a release on although keep was asked"
 grep -q "nat eip *: 203.0.113.5 (eipalloc-REAL) is kept" "$WORK/out2n12j" || fail "the plan did not say it keeps"
+# Only the network stack's identity cannot be read: the address it names is still the one kept, and
+# is recorded before anything is deleted. With a release pending, the identity is what is needed.
+nat_reset; td_nat out2n13a STUB_NAT_EIP=owned STUB_NET_ID_FAIL=1 -- --yes || { cat "$WORK/out2n13a"; fail "a failed identity read stopped a plain keep"; }
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the kept address was not recorded: '$(cap_param)'"
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"; rc=0
+td_nat out2n13b STUB_NAT_EIP=owned STUB_NET_ID_FAIL=1 -- --yes || rc=$?
+[ "$rc" = 1 ] || fail "a pending release went on without its stack's identity ($rc)"
+hasnt "delete-stack"; hasnt "release-address"
+# The output cannot be read and the capture names nothing: stop, the kept address could not be recorded.
+nat_reset; rc=0; td_nat out2n13c STUB_NAT_EIP=owned STUB_NAT_OUT=error -- --yes || rc=$?
+[ "$rc" = 1 ] || fail "a keep that could not record its address went on ($rc)"
+hasnt "delete-stack"
+# A parameter file whose last line has no newline: the key is added on a line of its own.
+nat_reset; printf 'VpcCidr=10.20.0.0/16' > "$STATE/params/00-network"
+td_nat out2n13d STUB_NAT_EIP=owned -- --yes || fail "the keep with an unterminated parameter file failed"
+grep -qx 'VpcCidr=10.20.0.0/16' "$STATE/params/00-network" || fail "the last parameter was damaged: $(tr '\n' '|' < "$STATE/params/00-network")"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the kept address was not on a line of its own"
 # A write that fails while the new lines are added is a failure of the rewrite (the ones before it
 # were not the only thing that could go wrong).
 : > "$WORK/empty.env"
