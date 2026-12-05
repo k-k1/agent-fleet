@@ -25,14 +25,14 @@ NAT=${AF_HARNESS_NAT:-0}
 # which is exactly how it was found (a dead `@wip-…` path, months later). Resolve it, and
 # say so instead of failing three stack-creations later.
 if [ -z "${AF_HARNESS_REPO_DIR:-}" ] && [ -f "$(dirname "$0")/../cfn/20-platform.yaml" ]; then
-  AF_HARNESS_REPO_DIR=$(cd "$(dirname "$0")/../../../.." && pwd)   # running in place
+  AF_HARNESS_REPO_DIR=$(CDPATH= cd "$(dirname "$0")/../../../.." >/dev/null && pwd)   # running in place
 fi
 REPO_DIR=${AF_HARNESS_REPO_DIR:-}
 if [ ! -f "$REPO_DIR/deploy/aws/ecs/cfn/20-platform.yaml" ]; then
   echo "set AF_HARNESS_REPO_DIR to the agent-fleet checkout (this script needs cfn/20-platform.yaml and cfn/40-ec2-pool.yaml)" >&2
   exit 2
 fi
-REPO_DIR="$(cd "$REPO_DIR" && pwd)"   # absolute before the cd below, for the env.sh source
+REPO_DIR="$(CDPATH= cd "$REPO_DIR" >/dev/null && pwd)"   # absolute before the cd below, for the env.sh source
 cd ~/af-ec2c
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 

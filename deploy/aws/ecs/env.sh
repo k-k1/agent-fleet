@@ -608,6 +608,8 @@ json.dump(c, open(sys.argv[2], "w"))' "$src/config.json" "$dst/config.json" "$ho
   elif command -v jq >/dev/null 2>&1; then
     jq --arg h "$host" '.credHelpers = (if (.credHelpers|type) == "object" then .credHelpers else {} end) | .credHelpers[$h] = ""' \
       "$src/config.json" > "$dst/config.json" || return 1
+    # jq prints nothing for an empty source; an empty copy would let docker fall back to a default helper.
+    [ -s "$dst/config.json" ] || { echo "ERROR: could not build a private docker config from $src/config.json" >&2; return 1; }
   else
     echo "ERROR: $src/config.json exists and neither python3 nor jq is installed to keep the $host" >&2
     echo "       token out of a shared docker credential store; install one of them." >&2
