@@ -410,6 +410,16 @@ echo "COMPOSE_FILE=docker-compose.yml" >> "$DEP/.env"
 COMPOSE_DISABLE_ENV_FILE=1 STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/docker-compose.macos.yml" AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] && grep -qF "composefile $DEP/docker-compose.yml:$DEP/docker-compose.macos.yml" "$LOG" || fail "COMPOSE_DISABLE_ENV_FILE: rc=$RC"
 
+echo "== case 31e: DISABLE=0/false still reads .env; .env,other.env reads both; an explicit list beats DISABLE =="
+for envs in "COMPOSE_DISABLE_ENV_FILE=0" "COMPOSE_DISABLE_ENV_FILE=false" "COMPOSE_ENV_FILES=.env,other.env" "COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_ENV_FILES=.env"; do
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  echo "COMPOSE_FILE=docker-compose.yml" >> "$DEP/.env"; echo "A=1" > "$DEP/other.env"
+  for kv in $envs; do export "$kv"; done
+  STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+  unset COMPOSE_DISABLE_ENV_FILE COMPOSE_ENV_FILES
+  [ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "$envs: rc=$RC"
+done
+
 echo "== case 32: a running proxy (even one a profile enabled) is stopped and brought back by name; an unlistable project stops the run =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 AF_VERSION=0.54.0 run

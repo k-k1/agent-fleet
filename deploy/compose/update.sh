@@ -184,17 +184,27 @@ ver_gt() { # ver_gt <a> <b> : a is newer than b
 CP_ID="$(docker compose ps -a -q cp 2>/dev/null)" \
   || die "cannot list the Control Plane container (docker compose ps failed): nothing was changed"
 CP_ID="${CP_ID%%$'\n'*}"
-# Compose reads COMPOSE_FILE from the default .env unless COMPOSE_DISABLE_ENV_FILE is set or
-# COMPOSE_ENV_FILES names other files, and accepts the `KEY: value` spelling there as well as `KEY=value`.
+# Compose reads COMPOSE_FILE from the env files it selects: COMPOSE_ENV_FILES (comma separated,
+# the last one wins), else the default .env unless COMPOSE_DISABLE_ENV_FILE is true (a Go
+# ParseBool value). It accepts the `KEY: value` spelling as well as `KEY=value`.
 env_compose_file() {
-  [ -z "${COMPOSE_DISABLE_ENV_FILE:-}" ] || return 0
-  case "${COMPOSE_ENV_FILES:-}" in ""|.env|./.env|"$HERE/.env") ;; *) return 0 ;; esac
-  local v; v="$(envval COMPOSE_FILE)"
-  if [ -z "$v" ]; then
-    v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*:[[:space:]]*//p' .env | tail -n 1)"
-    v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+  local files f v out=""
+  if [ -n "${COMPOSE_ENV_FILES:-}" ]; then
+    IFS=, read -r -a files <<< "$COMPOSE_ENV_FILES"
+  else
+    case "${COMPOSE_DISABLE_ENV_FILE:-}" in 1|t|T|TRUE|true|True) return 0 ;; esac
+    files=(.env)
   fi
-  printf '%s' "$v"
+  for f in "${files[@]}"; do
+    [ -f "$f" ] || continue
+    v="$(envval COMPOSE_FILE "$f")"
+    if [ -z "$v" ]; then
+      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*:[[:space:]]*//p' "$f" | tail -n 1)"
+      v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+    fi
+    [ -z "$v" ] || out="$v"
+  done
+  printf '%s' "$out"
 }
 if [ -z "${COMPOSE_FILE:-}" ] && [ -z "$(env_compose_file)" ] && [ -n "$CP_ID" ]; then
   cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null)" \
