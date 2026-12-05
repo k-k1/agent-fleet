@@ -81,8 +81,8 @@ type BuiltinSpec struct {
 // back it would be judged against cursors and records it was never observed with. The state
 // read back is then where an Agent restart would leave it, and the next sweep observes the
 // subjects afresh. A feature that keeps its own record of what it fed (the PR notices' link
-// states) must not move that record on meanwhile, or the next sweep takes the change it never
-// fed for history.
+// states) must not move that record past a change nobody has told meanwhile, or the next sweep
+// takes it for history.
 func (e *Engine) TakesBuiltins() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
