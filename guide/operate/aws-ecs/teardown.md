@@ -7,27 +7,22 @@ source_of_truth: "`deploy/aws/ecs/teardown.sh` (the script that runs these steps
 
 English | [日本語](teardown.ja.md)
 
-Delete an ECS deployment completely, in an order that does not stall.
-Normally you run `./teardown.sh --profile <p> --region <r>`. This page is exactly the steps the script runs; when one fails, you are back here.
+Remove an ECS deployment with `./teardown.sh --profile <p> --region <r>`. If the script fails, refer to the manual steps below to continue in dependency order.
 
-## How it works
+## Removal options
 
-| What you do | What happens |
-|---|---|
-| Record with `capture-env.sh` first | The parameters a rebuild needs are kept |
-| Run `teardown.sh` | It prints an inventory of what would go, and the plan |
-| Run `teardown.sh --yes` | It runs steps 1–11 below, in order |
-| Add `--purge-retained` / `--purge-secrets` | What retain kept, and `/af-cp/*`, go too |
-| Finally delete the Elastic IPs and S3 buckets yourself | Nothing of the deployment remains |
+Record the deployment parameters with `capture-env.sh` if you may need to rebuild. Run `teardown.sh` to list the affected resources and preview the plan. With `--yes`, the script performs steps 1–11 in order.
 
-## Why the order matters
+Use `--purge-retained` to remove retained data resources and `--purge-secrets` to remove Control Plane secrets (under `/af-cp/*` by default). After the script finishes, release retained Elastic IP addresses and delete retained S3 buckets manually to complete the removal.
 
-Most of what a live deployment owns is **not** in the stacks. The Control Plane creates it at runtime:
+## Deletion order and dependencies
+
+The Control Plane creates resources at runtime outside CloudFormation, including:
 
 - Workspace services, EFS access points, SSM parameters
 - Under `WsRuntime=ecs-ec2`, slot instances, home EBS volumes and golden snapshots
 
-Deleting the stacks first leaves those behind and then **stalls on the dependencies they hold**. The order below was run end to end against two real `ecs-ec2` deployments (one `Persistence=delete`, one `=retain`) and ended with every sweep counter at zero in both accounts.
+Delete these resources before deleting the stacks. Their dependencies can block stack deletion. This order was tested on two `ecs-ec2` deployments, one with `Persistence=delete` and one with `Persistence=retain`. The final inventory found no remaining deployment resources in either account.
 
 ## Steps
 
@@ -44,7 +39,7 @@ aws ecs update-service --cluster $CL --service af-af-ecs-ingress-cp --desired-co
 
 ### 2. Delete the workspace services
 
-`af-ws-*`, one per member that ever started a workspace. `delete-service --force` also removes the service's Cloud Map entry, so do not delete that by hand (you get `ServiceNotFound`).
+`af-ws-*`, one per member that ever started a workspace. `delete-service --force` also removes the service's Cloud Map entry, so do not delete that manually (you get `ServiceNotFound`).
 
 ```bash
 for s in $(aws ecs list-services --cluster $CL --query 'serviceArns[]' --output text | tr '\t' '\n' | grep /af-ws-); do
@@ -83,7 +78,7 @@ After the EC2 instances are gone, the cluster can still list them (3 of 4 did, i
 List them with `describe-access-points --file-system-id <efs>` and delete each.
 
 - **Miss these and `delete-stack af-ecs-data` stalls**
-- The file system id is `af-ecs-data`'s `EfsId` output, not `FileSystemId`. A sweep script keyed on the wrong name silently deletes nothing
+- The file system id is `af-ecs-data`'s `EfsId` output, not `FileSystemId`. A sweep script keyed on the wrong name silently deletes nothing.
 
 ### 6. Delete SSM `/af-ws/*`
 
@@ -127,11 +122,11 @@ done
 > [!WARNING]
 > **Issue them one at a time, and wait.** CloudFormation **cancels** the delete of an exporting stack while an importer still exists (`Cannot delete export … as it is in use by …`). Fire them all together and the last ones silently do nothing, while your wait loop spins on a delete that was already cancelled.
 
-- The order is `teardown.sh`'s: ingress → inference engines (`60-engines`) → read-aloud (`50-tts`) → slot pool (`40-ec2-pool`) → platform → data → network
-- The engines, read-aloud and pool stacks are optional: `af-ecs-engines` exists only where inference engines were added, `af-ecs-tts` only where read-aloud was enabled, `af-ecs-pool` only under `ecs-ec2`. The loop skips only a stack CloudFormation reports as not existing (`does not exist`). Any other `describe-stacks` error (expired credentials, missing permission, network) is printed and stops the loop, so nothing is reported as skipped that was not checked
-- The names above are the default examples. Replace them with your actual stack names (whatever you deployed `60-engines.yaml` / `50-tts.yaml` / `40-ec2-pool.yaml` and the rest as); `teardown.sh` reads them from the deployment
-- Scale the engine service to 0 before deleting `50-tts`: its Cloud Map service cannot be deleted while a task is still registered, and a task on its way down is exactly that
-- Wall clock: about 10 minutes (`delete`) to about 16 minutes (`retain`, RDS snapshotting)
+- The order is `teardown.sh`'s: ingress → inference engines (`60-engines`) → read-aloud (`50-tts`) → slot pool (`40-ec2-pool`) → platform → data → network.
+- The engines, read-aloud and pool stacks are optional: `af-ecs-engines` exists only where inference engines were added, `af-ecs-tts` only where read-aloud was enabled, `af-ecs-pool` only under `ecs-ec2`. The loop skips only a stack CloudFormation reports as not existing (`does not exist`). Any other `describe-stacks` error (expired credentials, missing permission, network) is printed and stops the loop, so nothing is reported as skipped that was not checked.
+- The names above are the default examples. Replace them with your actual stack names (whatever you deployed `60-engines.yaml` / `50-tts.yaml` / `40-ec2-pool.yaml` and the rest as); `teardown.sh` reads them from the deployment.
+- Scale the engine service to 0 before deleting `50-tts`: its Cloud Map service cannot be deleted while a task is still registered, and a task on its way down is exactly that.
+- Wall clock: about 10 minutes (`delete`) to about 16 minutes (`retain`, RDS snapshotting).
 
 ### 9. Delete what a `retain` deployment kept
 
@@ -156,40 +151,40 @@ aws backup delete-backup-vault --backup-vault-name <vault>                      
 
 They cost nothing, but they outlive every stack.
 
-- `list-task-definitions --family-prefix af-ws` once reported 0 while 9 ACTIVE revisions existed. Enumerate without the prefix and count
-- Deregister every ACTIVE revision, then `delete-task-definitions` the INACTIVE ones in batches of 10
-- `--max-items` with `--output text` appends the pagination token (`None`) as a line of its own. Pass that to `delete-task-definitions` and the whole batch fails. Filter with `grep '^arn:'`
+- `list-task-definitions --family-prefix af-ws` once reported 0 while 9 ACTIVE revisions existed. Enumerate without the prefix and count.
+- Deregister every ACTIVE revision, then `delete-task-definitions` the INACTIVE ones in batches of 10.
+- `--max-items` with `--output text` appends the pagination token (`None`) as a line of its own. Pass that to `delete-task-definitions` and the whole batch fails. Filter with `grep '^arn:'`.
 
 ### 11. Delete the ACM validation CNAME
 
 `30-ingress` deletes the certificate and the ALB alias record, but `_<hash>.<fqdn>` stays in the hosted zone forever.
 
-- Harmless, but leave it and the next deployment's certificate validates off a record you never created, so an issuance bug goes unnoticed
-- Delete it with `change-resource-record-sets`. The DELETE needs the **exact** TTL and value; the TTL is 300
+- Harmless, but leave it and the next deployment's certificate validates off a record you never created, so an issuance bug goes unnoticed.
+- Delete it with `change-resource-record-sets`. The DELETE needs the **exact** TTL and value; the TTL is 300.
 
-## What survives a teardown
+## Retained resources
 
-None of the steps above deletes these.
+The following resources are retained by default.
 
-| What survives | Why |
+| Resource | Reason for retention |
 |---|---|
 | The hosted zone | It is not the deployment's |
 | The `/af-cp/*` secrets, if you kept them | To redeploy into the same account. `--purge-secrets` deletes them |
 | **The NAT gateway's Elastic IP** | So a rebuild egresses from the same address ([Pin the outbound IP address](egress-ip.md)) |
-| **The egress gateway's Elastic IP** (`GatewayEip`, when the stack allocated it for `EgressRoute=gateway`) | The same ([Control outbound traffic with a gateway](egress-gateway.md#elastic-ip-retention)) |
-| **The egress record bucket** (`EgressArchiveBucket`, with `EgressArchive=create`) | So what it holds outlives the stacks |
-| The `60-engines` models bucket | The same. Fetching a large model from Hugging Face again takes an unpredictable time |
+| **The egress gateway's Elastic IP** (`GatewayEip`, when the stack allocated it for `EgressRoute=gateway`) | Preserves the gateway’s outbound IP across rebuilds ([Control outbound traffic with a gateway](egress-gateway.md#elastic-ip-retention)) |
+| **The egress record bucket** (`EgressArchiveBucket`, with `EgressArchive=create`) | Retains recorded traffic after stack deletion |
+| The `60-engines` models bucket | Preserves downloaded models after stack deletion. Download times for large models from Hugging Face can vary. |
 
-- All of them are `Retain` on purpose, and `teardown.sh` touches none of them
-- An unattached EIP is billed (about $3.6 a month each) until you release it, and the buckets bill for what they hold
-- Finishing with a deployment for good is one extra deliberate step per address and bucket
+- The retained stack resources use `Retain`. The script leaves them and the hosted zone in place. Control Plane secrets are deleted only with `--purge-secrets`.
+- An unattached EIP is billed (about $3.6 a month each) until you release it, and the buckets bill for what they hold.
+- To remove the deployment permanently, run the applicable command for each retained address and bucket.
 
   ```bash
   aws ec2 release-address --allocation-id eipalloc-...   # each EIP
   aws s3 rb s3://<bucket> --force                        # empty then delete each bucket
   ```
 
-- Sweep to confirm the rest is gone: EC2 instances, volumes, snapshots, AMIs and EIPs; ECS clusters and task definitions; EFS; RDS instances and manual snapshots; ALB; ACM; NAT; ECR; Cloud Map namespaces; `/af` log groups; `af-*` IAM roles and instance profiles; non-default VPCs
+- Verify that no deployment resources remain across these services: EC2 instances, volumes, snapshots, AMIs and EIPs; ECS clusters and task definitions; EFS; RDS instances and manual snapshots; ALB; ACM; NAT; ECR; Cloud Map namespaces; `/af` log groups; `af-*` IAM roles and instance profiles; non-default VPCs.
 
 > [!WARNING]
 > **ECR cannot be preserved.** `af-control-plane` and `af-workspace` are resources of `20-platform` with `EmptyOnDelete: true`: the stack delete takes the repositories **and every image in them**. A redeploy starts from `release-ecr.sh` or `crane copy` again.
