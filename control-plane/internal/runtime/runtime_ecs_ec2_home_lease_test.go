@@ -288,6 +288,7 @@ func TestECSEC2ReleaseStopsWhenItsLeaseIsLost(t *testing.T) {
 	h, a, _, st := twoReplicas(t)
 	homeOnSlot(h)
 	a.leaseTTL = 60 * time.Millisecond
+	a.clockSkew = time.Millisecond // or no start would fit in the lease, and nothing be sent
 	lost := make(chan struct{})
 	var lose sync.Once
 	st.renewals = func(_ context.Context, name, _ string) (bool, error) {
@@ -477,6 +478,7 @@ func TestECSEC2MountSuccessAfterALostLeaseIsNoSuccess(t *testing.T) {
 	h, a, _, st := twoReplicas(t)
 	homeOnSlot(h)
 	a.leaseTTL = 60 * time.Millisecond
+	a.clockSkew = time.Millisecond // or no start would fit in the lease, and nothing be sent
 	lost := make(chan struct{})
 	var lose sync.Once
 	st.renewals = func(context.Context, string, string) (bool, error) {
