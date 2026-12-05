@@ -534,7 +534,8 @@ func (a *GitHubTags) SplitSeed(raw, seed json.RawMessage) (next, own json.RawMes
 
 // Settle implements BaselineSeeder. A name the read listed is in the shared Known now, which
 // protects it as it protects every watch's history; one missing once, or past the page cap, is
-// kept, or the next read that lists it again would tell it to this watch as new.
+// kept, or the next read that lists it again would tell it to this watch as new. As for Known,
+// only two complete reads in a row count: an incomplete one starts the count again.
 func (a *GitHubTags) Settle(own, raw json.RawMessage) json.RawMessage {
 	var o tagOwn
 	var cur tagCursor
@@ -555,9 +556,6 @@ func (a *GitHubTags) Settle(own, raw json.RawMessage) json.RawMessage {
 		case known[n]:
 		case !cur.Complete:
 			next.Known = append(next.Known, n)
-			if before[n] {
-				next.Absent = append(next.Absent, n)
-			}
 		case !before[n]:
 			next.Known = append(next.Known, n)
 			next.Absent = append(next.Absent, n)

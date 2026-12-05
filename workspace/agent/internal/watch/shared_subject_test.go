@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -180,7 +181,8 @@ func TestTagsOwnHistoryEndsAfterTwoCompleteReadsWithoutTheName(t *testing.T) {
 func TestTagsSettleKeepsWhatAnIncompleteReadDidNotList(t *testing.T) {
 	g := &GitHubTags{}
 	own := []byte(`{"known":["x","y"],"absent":["y"]}`)
-	if got := string(g.Settle(own, []byte(`{"known":["v1.0"],"seeded":true}`))); got != `{"known":["x","y"],"absent":["y"]}` {
+	// An incomplete read keeps every name and starts the count of complete misses again.
+	if got := string(g.Settle(own, []byte(`{"known":["v1.0"],"seeded":true}`))); got != `{"known":["x","y"]}` {
 		t.Fatalf("incomplete read: %s", got)
 	}
 	if got := string(g.Settle(own, []byte(`{"known":["v1.0"],"seeded":true,"complete":true}`))); got != `{"known":["x"],"absent":["x"]}` {
@@ -216,4 +218,70 @@ func slicesIndexOwner(subs []Subscription, owner string) int {
 		}
 	}
 	return -1
+}
+
+func TestTagsTwinWatchesWithDifferentBaselinesAreEachTold(t *testing.T) {
+	r := newTagEngineRig(t, "v1.0")
+	r.watch("c") // another owner's watch seeds the shared cursor
+	r.tick()
+	r.list("v1.0", "x")
+	r.watch("s") // x is s's first watch's own history
+	r.list("v1.0")
+	sub, err := r.e.Subscribe(context.Background(), Request{Owner: "s", Source: TagsKind, Ref: "o/r:tags", Types: []string{EventTagCreated}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// x is created again and z after it: both are news to s's second watch, z alone to its first.
+	r.list("v1.0", "x", "z")
+	r.tick()
+	r.tick()
+	var toS []string
+	for i, n := range r.sink.notices {
+		if strings.HasPrefix(r.sink.told[i], "s:") {
+			toS = append(toS, n)
+		}
+	}
+	if len(toS) != 2 || !strings.Contains(strings.Join(toS, "\n"), "Also created: x") {
+		t.Fatalf("s was not told x by the watch that counts it as new: %q", toS)
+	}
+	if slicesIndexOwner(r.e.state.Subs, "s") < 0 || sub.Until != UntilFirst {
+		t.Fatal("setup")
+	}
+}
+
+func TestTagsOwnHistoryCountsOnlyCompleteMissesInARow(t *testing.T) {
+	r := newTagEngineRig(t)
+	// full lists exactly tagsMaxPages full pages, whose end a read cannot see; otherwise the list
+	// is two names shorter, plus extra, and a read is complete.
+	pages := func(full bool, extra ...string) {
+		n := tagsMaxPages*tagsPerPage - 2
+		if full {
+			n += 2
+		}
+		var names []string
+		for i := 0; i < n; i++ {
+			names = append(names, fmt.Sprintf("f%03d", i))
+		}
+		names = append(names, extra...)
+		for p := 1; p <= tagsMaxPages+1; p++ {
+			lo, hi := min((p-1)*tagsPerPage, len(names)), min(p*tagsPerPage, len(names))
+			r.f.bodies[tagsPath("o/r", p)] = tagList(names[lo:hi]...)
+		}
+	}
+	pages(true)
+	r.watch("a")
+	r.tick()
+	pages(false, "x")
+	r.watch("b")
+	pages(false) // complete, x missing
+	r.tick()
+	pages(true) // incomplete, x missing
+	r.tick()
+	pages(false) // complete, x missing: the first of a new count
+	r.tick()
+	pages(false, "x")
+	r.tick()
+	if r.told() != "a:"+EventTagCreated+":x" {
+		t.Fatalf("told = %s", r.told())
+	}
 }
