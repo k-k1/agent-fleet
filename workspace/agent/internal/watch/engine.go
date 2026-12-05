@@ -941,6 +941,11 @@ type candidate struct {
 	owner  string
 	key    string // the offered events' type|version, joined
 	member bool   // delivered to the member: no readiness to ask
+	// settle: a built-in with a member fallback that offers its session nothing and holds what
+	// the session's watch told. Its route is decided at the claim, without asking the owner's
+	// readiness (which can start it): to the member if the owner can take no notice by then,
+	// otherwise what the watch told is taken as told. It takes no turn of the owner's.
+	settle bool
 }
 
 // offer is what s delivers next.
@@ -969,24 +974,27 @@ func (e *Engine) candidatesLocked(now time.Time) []candidate {
 	seen := map[string]bool{}
 	var out []candidate
 	for _, s := range e.state.Subs {
-		if s.Done || len(s.Pending) == 0 {
-			continue
+		if s.Done || len(s.Pending) == 0 || spent(s) {
+			continue // a spent built-in tells nothing more, and takes no turn
 		}
 		if s.Notify == NotifyMember {
-			out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), true})
+			out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), true, false})
+			continue
+		}
+		if s.Builtin != "" && !e.offersOwnerLocked(s, now) &&
+			(s.Fallback != NotifyMember || !e.unreachableLocked(s.Owner)) {
+			// What it holds is the owner's watches' to tell. An owner that can take no notice at
+			// all goes to the member instead: its watches will tell nothing.
+			if s.Fallback == NotifyMember && slices.ContainsFunc(s.Pending, func(ev Event) bool { return e.coverLocked(s.Owner, ev, now) == coverTold }) {
+				out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), false, true})
+			}
 			continue
 		}
 		if seen[s.Owner] {
 			continue
 		}
-		if s.Builtin != "" && !e.offersOwnerLocked(s, now) &&
-			(s.Fallback != NotifyMember || !e.unreachableLocked(s.Owner)) {
-			// What it holds is the owner's watches' to tell, or spent. An owner that can take no
-			// notice at all goes to the member instead: its watches will tell nothing.
-			continue
-		}
 		seen[s.Owner] = true
-		out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), false})
+		out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), false, false})
 	}
 	return out
 }
@@ -1023,7 +1031,7 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 	}
 	ready := map[string]Readiness{}
 	for _, c := range cands {
-		if _, asked := ready[c.owner]; !c.member && !asked {
+		if _, asked := ready[c.owner]; !c.member && !c.settle && !asked {
 			ready[c.owner] = e.sink.Ready(c.owner, now)
 		}
 	}
@@ -1042,7 +1050,19 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 			continue // its feature moved it since the candidates were picked; offered again next tick
 		}
 		member := c.member
-		if !member {
+		if c.settle {
+			if !e.unreachableLocked(c.owner) {
+				for _, ev := range slices.Clone(s.Pending) {
+					if e.coverLocked(s.Owner, ev, now) == coverTold {
+						s.setTold(ev)
+						s.dropPending(ev.Type)
+						changed = true
+					}
+				}
+				continue
+			}
+			member = s.Fallback == NotifyMember
+		} else if !member {
 			switch r := ready[c.owner]; {
 			case r == Ready:
 			case (r == Gone || r == Unreachable) && s.Builtin == "":
@@ -1152,7 +1172,7 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 				for _, f := range c.finish {
 					f()
 				}
-				e.noteUserDeliveryLocked(c.sub.Owner, c.evs, c.settled, now)
+				e.noteUserDeliveryLocked(c.sub.Owner, c.evs, c.settled, c.sub.Told, now)
 			} else if i := e.subIndexLocked(c.sub.ID); i >= 0 && spent(e.state.Subs[i]) {
 				// Its last delivery: a part that waited for a watch is no longer owed.
 				e.state.Subs[i].Pending = nil

@@ -655,3 +655,116 @@ func TestBuiltinUndoGivesNothingBackOfATypeNoLongerAsked(t *testing.T) {
 		t.Fatalf("built-in = %+v", b)
 	}
 }
+
+// A spent built-in of an owner that can take no notice takes no turn from another built-in of
+// that owner that falls back to the member.
+func TestSpentBuiltinDoesNotHoldBackAnotherFallback(t *testing.T) {
+	src := &fakeSource{}
+	sink := &fakeSink{answer: Unreachable, unreachable: map[string]bool{"a": true}}
+	e, _, c := newTestEngine(src, sink)
+	e.SyncBuiltins("review", []BuiltinSpec{{Subject: bSubject, Owner: "a", Types: []string{"pr.review.changes_requested", typeThreads}, Combine: true, Max: 1, Fallback: NotifyMember}})
+	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
+	observe(e, ev(typeChecksFailed, "h1"), threads("1", 2))
+	e.mu.Lock()
+	e.state.Subs[e.subIndexLocked(BuiltinID("review", bSubject))].Sent = 1
+	e.mu.Unlock()
+	c.add(time.Minute)
+	e.Tick(context.Background())
+	if got := strings.Join(sink.member, ","); got != "a:pr.checks.failed:h1" {
+		t.Fatalf("member = %s", got)
+	}
+}
+
+// A failed watch notice whose claim stood in for the built-in's record, while an observation let
+// in the head told before, leaves that head told and not pending.
+func TestBuiltinUndoDropsAToldStateAnObservationLetIn(t *testing.T) {
+	r := newCoverRig(t)
+	r.sink.answer = Ready
+	observe(r.e, ev(typeChecksFailed, "h0"))
+	r.tick()
+	w := r.watch(UntilDeadline, typeChecksFailed)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+	r.sink.injectErr = errors.New("pane gone")
+	r.sink.onInject = func() {
+		r.sink.onInject = nil
+		observe(r.e, ev(typeChecksFailed, "h0")) // the head moved back
+	}
+	r.tick()
+	r.e.Unsubscribe("a", w.ID)
+	r.sink.injectErr = nil
+	r.ticks(2)
+	if got := r.told(); got != "a:pr.checks.failed:h0" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// A watch that told a change request before tells a new one ahead of the built-in, within the
+// window of the built-in's own last notice: that one is not told again once the watch ends, and
+// the next one still is.
+func TestBuiltinNewChangeRequestAWatchToldFirstIsToldOnce(t *testing.T) {
+	r := newCoverRig(t)
+	r.sink.answer = Ready
+	w := r.watch(UntilDeadline, "pr.review.changes_requested")
+	r.src.events = []Event{ev("pr.review.changes_requested", "700")}
+	r.tick()
+	// The tomb of 700 takes R0; the built-in tells the threads, so its last notice is recent.
+	observe(r.e, ev("pr.review.changes_requested", "1"), threads("1", 2))
+	r.tick()
+	r.src.events = []Event{ev("pr.review.changes_requested", "701")}
+	r.tick()
+	observe(r.e, ev("pr.review.changes_requested", "2"), threads("1", 2))
+	r.tick()
+	r.e.Unsubscribe("a", w.ID)
+	r.ticks(2)
+	observe(r.e, ev("pr.review.changes_requested", "3"), threads("1", 2))
+	r.ticks(2)
+	want := "a:pr.review.changes_requested:700,a:pr.review.threads_unresolved:1,a:pr.review.changes_requested:701,a:pr.review.changes_requested:3"
+	if got := r.told(); got != want {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// An owner that becomes unable to take notices between the tick's settling and its claims still
+// has its built-in go to the member, though its watch told the failure.
+func TestBuiltinGoesToTheMemberOfAnOwnerThatTurnsUnreachable(t *testing.T) {
+	r := newCoverRig(t)
+	r.watch(UntilDeadline, typeChecksFailed)
+	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+	r.sink.answer = Ready
+	r.tick()
+	r.c.add(tombWindow)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	// Another owner's notice is asked about between the candidates and the claims.
+	if _, err := r.e.Subscribe(context.Background(), Request{Owner: "b", Source: "fake", Ref: "o/r#2", Types: []string{"pr.checks.completed"}, Until: UntilDeadline}); err != nil {
+		t.Fatal(err)
+	}
+	r.src.eventsFor = map[SubjectID][]Event{"fake:o/r#2": {{Source: "fake", Subject: "fake:o/r#2", Type: "pr.checks.completed", Version: "x:fp", Summary: "s"}}}
+	r.sink.onReady = func() {
+		r.sink.onReady = nil
+		r.sink.answers = map[string]Readiness{"a": Unreachable}
+		r.sink.unreachable = map[string]bool{"a": true}
+	}
+	r.tick()
+	if got := strings.Join(r.sink.member, ","); got != "a:pr.checks.failed:h1" {
+		t.Fatalf("member = %s", got)
+	}
+}
+
+// A built-in with a member fallback is settled by what its owner's watch told at its claim,
+// without asking the owner's readiness, which can start a stopped session.
+func TestBuiltinSettledAtItsClaimAsksNoReadiness(t *testing.T) {
+	r := newCoverRig(t)
+	r.watch(UntilDeadline, typeChecksFailed)
+	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+	r.sink.answer = Ready
+	r.tick()
+	r.c.add(tombWindow)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.sink.answer = Wait
+	asked := r.sink.asked["a"]
+	r.tick()
+	if b := r.builtin("ci"); b.Told[typeChecksFailed] != "h1" || len(b.Pending) != 0 || r.sink.asked["a"] != asked {
+		t.Fatalf("asked %d -> %d, built-in %+v", asked, r.sink.asked["a"], b)
+	}
+}

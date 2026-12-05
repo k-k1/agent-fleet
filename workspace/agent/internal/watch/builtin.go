@@ -537,22 +537,14 @@ func (e *Engine) offersOwnerLocked(b Subscription, now time.Time) bool {
 
 // settleCoveredLocked takes as told, on every tick, what the owners' own watches told of their
 // built-ins' pending events, so such an event neither waits for a turn nor comes again once the
-// watch ends.
+// watch ends. A built-in with a member fallback is left to its claim (candidate.settle): should
+// its owner be unable to take notices by then, it goes to the member, whom no watch told.
 func (e *Engine) settleCoveredLocked(now time.Time) bool {
 	changed := false
-	unreachable := map[string]bool{}
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
-		if s.Builtin == "" || s.Notify == NotifyMember || len(s.Pending) == 0 {
+		if s.Builtin == "" || s.Notify == NotifyMember || s.Fallback == NotifyMember || len(s.Pending) == 0 {
 			continue
-		}
-		u, asked := unreachable[s.Owner]
-		if !asked {
-			u = e.unreachableLocked(s.Owner)
-			unreachable[s.Owner] = u
-		}
-		if u && s.Fallback == NotifyMember {
-			continue // it goes to the member, whom the session's watches told nothing
 		}
 		for _, ev := range slices.Clone(s.Pending) {
 			if e.coverLocked(s.Owner, ev, now) == coverTold {
@@ -617,6 +609,9 @@ func (e *Engine) settleBuiltinsLocked(owner string, evs []Event) (settled map[st
 				defer put()
 				if had {
 					b.Told[typ] = prev
+					// An observation during the delivery let prev in, as the claim's record
+					// stood in for it; it was told before, so it goes again.
+					b.Pending = slices.DeleteFunc(b.Pending, func(q Event) bool { return q.Type == typ && q.Version == prev })
 				} else {
 					delete(b.Told, typ)
 				}
@@ -680,9 +675,9 @@ func (e *Engine) unreachableLocked(owner string) bool {
 // same owner that has the same type pending takes it as told (unless its claim already did:
 // settled); one that has not seen it yet (its cache trails the watch) gets a tomb that stands in
 // for its next notice of that type within tombWindow. A built-in that told the owner within that
-// window keeps no tomb of review feedback: the watch was the late one, and the next condition is
-// news.
-func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, settled map[string]bool, now time.Time) {
+// window keeps no tomb of review feedback from a watch's first notice of the type (prior is the
+// watch's Told before it): the watch was the late one, and the next condition is news.
+func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, settled map[string]bool, prior map[string]string, now time.Time) {
 	for _, ev := range evs {
 		typ := toldAs(ev)
 		if typ == "" {
@@ -711,9 +706,10 @@ func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, settled map[s
 				e.addTombLocked(owner, typ, ev, now)
 				continue
 			}
-			if typ != typeChecksFailed && typ != typeReady && !s.SentAt.IsZero() && now.Sub(s.SentAt) < tombWindow {
-				// A tomb of these types would stand for any next state; one of a head's condition
-				// stands for that head alone, so it is kept even then.
+			if typ != typeChecksFailed && typ != typeReady && prior[ev.Type] == "" && !s.SentAt.IsZero() && now.Sub(s.SentAt) < tombWindow {
+				// A tomb of these types would stand for any next state. It is kept when the watch
+				// told one before (this notice is a later one), or for a head's condition, which
+				// stands for that head alone.
 				continue
 			}
 			e.addTombLocked(owner, typ, ev, now)
