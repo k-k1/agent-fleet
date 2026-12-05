@@ -199,6 +199,16 @@ type CursorSeeder interface {
 	SeedCursor(cursor, seed json.RawMessage) json.RawMessage
 }
 
+// LevelReporter is a Source whose every event reports a condition that holds now: each read
+// reports it again, in the same version, for as long as it holds, and no cursor consumes it. A
+// watch made while such a source's read was in flight is not matched against that read, which
+// began before the watch existed and can report a state that had ended by then; the subject is
+// read again on the next tick for it. Every other source's read is matched against every watch,
+// because an event its cursor consumed would never come again.
+type LevelReporter interface {
+	ReportsLevels() bool
+}
+
 // SubscriptionAuthorizer is a Source whose access rule can change after Resolve judged it (a
 // session that stopped being visible to the watcher). The engine asks once per tick, before any
 // read is matched or delivered, and ends a subscription that is refused with a watch.ended notice;

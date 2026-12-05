@@ -132,11 +132,6 @@ type Engine struct {
 	// built-in has nothing pending then and a deadline watch may cross its deadline, yet the
 	// notice is still going into the owner (Wakers, EndOwner).
 	inflight map[string]int
-	// reading holds, for each subject the running tick is reading, the watches Subscribe added
-	// to it while the read was in flight. Such a read began before they existed: matched against
-	// them it could tell a state that had ended when they were made, and its cursor would replace
-	// the seed they put in. Only Tick sets and clears it, under mu.
-	reading map[SubjectID]map[string]bool
 	// OnRead, when set, is called after every successful read that produced a view, outside the
 	// lock and before delivery. age is how long ago the read began (a monotonic difference, so it
 	// does not depend on this machine's clock agreeing with anyone else's): the Control Plane
@@ -438,9 +433,6 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 		e.dropUnwatchedLocked()
 		return Subscription{}, errors.New("the watch could not be saved")
 	}
-	if late := e.reading[sub.Subject]; late != nil {
-		late[sub.ID] = true
-	}
 	return sub, nil
 }
 
@@ -647,10 +639,6 @@ func (e *Engine) Tick(ctx context.Context) {
 		dirty = true
 	}
 	due := e.dueLocked(now)
-	e.reading = make(map[SubjectID]map[string]bool, len(due))
-	for _, d := range due {
-		e.reading[d.id] = map[string]bool{}
-	}
 	e.mu.Unlock()
 	for _, o := range ended {
 		e.sink.Forget(o)
@@ -668,6 +656,8 @@ func (e *Engine) Tick(ctx context.Context) {
 		// source is the kind that read it and started when the read began.
 		source  string
 		started time.Time
+		// readers are the subscriptions on the subject when the read began.
+		readers map[string]bool
 	}
 	var results []polled
 	batches := map[string][]dueSubject{}
@@ -691,13 +681,16 @@ func (e *Engine) Tick(ctx context.Context) {
 		if !d.freshSince.IsZero() {
 			pctx = WithPokedSince(pctx, d.freshSince)
 		}
+		e.mu.Lock()
+		readers := e.readersLocked(d.id)
+		e.mu.Unlock()
 		started := e.now()
 		evs, cur, hint, err := src.Poll(pctx, d.id, d.cursor, d.want)
 		cancel()
 		if err != nil && ctx.Err() != nil {
 			break // cut off by the tick's deadline, not the provider's fault: no backoff
 		}
-		results = append(results, polled{d.id, evs, cur, hint, err, d.pokedAt, d.source, started})
+		results = append(results, polled{d.id, evs, cur, hint, err, d.pokedAt, d.source, started, readers})
 	}
 	// A batch source reads up to MaxBatch subjects in one call, least recently read first (the
 	// order of due).
@@ -716,6 +709,12 @@ func (e *Engine) Tick(ctx context.Context) {
 			for i, d := range chunk {
 				req[i] = PollItem{Subject: d.id, Cursor: d.cursor, Want: d.want}
 			}
+			readers := make([]map[string]bool, len(chunk))
+			e.mu.Lock()
+			for i, d := range chunk {
+				readers[i] = e.readersLocked(d.id)
+			}
+			e.mu.Unlock()
 			pctx, cancel := context.WithTimeout(ctx, e.pollTimeout)
 			started := e.now()
 			got := bp.PollBatch(pctx, req)
@@ -727,12 +726,12 @@ func (e *Engine) Tick(ctx context.Context) {
 			for _, r := range got {
 				byID[r.Subject] = r // a result for a subject that was not asked is never looked up
 			}
-			for _, d := range chunk {
+			for i, d := range chunk {
 				r, ok := byID[d.id]
 				if !ok {
 					r = PollResult{Subject: d.id, Err: errors.New("the source did not answer for this subject")}
 				}
-				results = append(results, polled{d.id, r.Events, r.Cursor, r.Hint, r.Err, d.pokedAt, kind, started})
+				results = append(results, polled{d.id, r.Events, r.Cursor, r.Hint, r.Err, d.pokedAt, kind, started, readers[i]})
 			}
 		}
 	}
@@ -746,26 +745,13 @@ func (e *Engine) Tick(ctx context.Context) {
 	var seen []observed
 	e.mu.Lock()
 	now = e.now()
-	reading := e.reading
-	e.reading = nil
 	for _, p := range results {
 		ss, ok := e.state.Subjects[p.id]
 		if !ok {
 			continue // unwatched while it was being read
 		}
 		dirty = true
-		ss.LastPoll = now.UTC() // a read was spent either way: a source's MinPollInterval counts it
-		var rl *ErrRateLimited
-		if len(reading[p.id]) > 0 && !(errors.As(p.err, &rl) && rl.Until.After(now)) {
-			// A watch was made while this read was in flight. The read is set aside as if it had
-			// not been made: no cursor, no match, no failure counted, and the subject stays due
-			// (Subscribe zeroed NextPoll), so every watch on it hears the next read instead. Each
-			// outcome is then one a read that began after Subscribe would give. A cursor that
-			// consumes an event (an incident told once, a lifted usage limit) still holds it, and
-			// one read at most is spent per watch made. A rate limit still holds the subject back.
-			e.state.Subjects[p.id] = ss
-			continue
-		}
+		ss.LastPoll = now.UTC()
 		// The poke time is consumed only by a read that served it: a failed read, or one the
 		// source says could not refresh what the poke was about, keeps it for the retry, and a
 		// poke that landed during the read (a different time) is never consumed by it.
@@ -784,6 +770,7 @@ func (e *Engine) Tick(ctx context.Context) {
 			} else {
 				ss.Gone = 0
 			}
+			var rl *ErrRateLimited
 			if errors.As(p.err, &rl) && rl.Until.After(now) {
 				ss.NextPoll = rl.Until
 			} else {
@@ -812,8 +799,18 @@ func (e *Engine) Tick(ctx context.Context) {
 			after = min(after, pokeMinGap)
 		}
 		ss.NextPoll = now.Add(after)
+		var late map[string]bool
+		if src, ok := e.Source(p.source); ok {
+			if lr, ok := src.(LevelReporter); ok && lr.ReportsLevels() {
+				late = e.lateLocked(p.id, p.readers)
+			}
+		}
+		if len(late) > 0 {
+			// The read the late watches asked for (Subscribe zeroed NextPoll) is still owed.
+			ss.NextPoll = time.Time{}
+		}
 		e.state.Subjects[p.id] = ss
-		e.matchLocked(p.id, p.events)
+		e.matchLocked(p.id, p.events, late)
 	}
 	if dirty {
 		e.save()
@@ -1301,13 +1298,41 @@ func (e *Engine) dueLocked(now time.Time) []dueSubject {
 	return out
 }
 
+// readersLocked returns the IDs of the subscriptions a read of id that starts now is for.
+func (e *Engine) readersLocked(id SubjectID) map[string]bool {
+	out := map[string]bool{}
+	for _, s := range e.state.Subs {
+		if s.Subject == id && s.Builtin == "" {
+			out[s.ID] = true
+		}
+	}
+	return out
+}
+
+// lateLocked returns the live subscriptions to id that a read for readers was not made for:
+// they were made while it was in flight.
+func (e *Engine) lateLocked(id SubjectID, readers map[string]bool) map[string]bool {
+	var out map[string]bool
+	for _, s := range e.state.Subs {
+		if s.Subject != id || s.Builtin != "" || s.Done || readers[s.ID] {
+			continue
+		}
+		if out == nil {
+			out = map[string]bool{}
+		}
+		out[s.ID] = true
+	}
+	return out
+}
+
 // matchLocked queues, for every subscription to id, the events it selects and was not told in
 // that version. A newer state of a type replaces an older one still pending, so a session that
-// could not be told for a while hears the latest state per type, not the whole history.
-func (e *Engine) matchLocked(id SubjectID, events []Event) {
+// could not be told for a while hears the latest state per type, not the whole history. The
+// subscriptions in late were made while the read was in flight and wait for the next one.
+func (e *Engine) matchLocked(id SubjectID, events []Event, late map[string]bool) {
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
-		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) {
+		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) || late[s.ID] {
 			continue // an ended notice is the last thing that subscription hears
 		}
 		for _, ev := range events {

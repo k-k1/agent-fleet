@@ -922,3 +922,52 @@ func TestJiraReadEndingInTheNextMinuteCountsThere(t *testing.T) {
 		t.Fatalf("%d requests in the new minute", sent)
 	}
 }
+
+// jiraAfterPoll is the Jira source with a hook that runs once a read has its answer and before
+// the engine takes it: what happens there happens while the read is in flight.
+type jiraAfterPoll struct {
+	*Jira
+	after func()
+}
+
+func (j *jiraAfterPoll) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
+	evs, cur, hint, err := j.Jira.Poll(ctx, subject, raw, want)
+	if do := j.after; do != nil {
+		j.after = nil
+		do()
+	}
+	return evs, cur, hint, err
+}
+
+// The ticket was reopened while a read that still saw it done was in flight: a :done watch made
+// after the reopen is not told "reached done" by that read, nor by the next one.
+func TestJiraLevelFromAReadInFlightIsNotToldToAWatchMadeDuringIt(t *testing.T) {
+	f := newJiraFake()
+	f.set("4", "Done", "done", jiraAt(-30))
+	j := &jiraAfterPoll{Jira: newJira(f)}
+	clk := &clock{t: jiraT0}
+	j.Now = clk.now
+	sink := &fakeSink{answer: Ready}
+	e := New(&memStore{}, sink, j)
+	e.now = clk.now
+	ctx := context.Background()
+	jiraSub(t, e, "a", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
+	e.Tick(ctx)
+	if len(sink.told) != 1 || !strings.HasPrefix(sink.told[0], "a:jira.status.changed:") {
+		t.Fatalf("told = %v", sink.told)
+	}
+	j.after = func() {
+		f.set("1", "To Do", "new", jiraAt(4))
+		jiraSub(t, e, "b", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
+	}
+	clk.add(3 * time.Minute)
+	e.Tick(ctx)
+	if got := e.List("b"); len(got) != 1 {
+		t.Fatalf("b's watch: %+v", got)
+	}
+	clk.add(3 * time.Minute)
+	e.Tick(ctx)
+	if len(sink.told) != 1 || len(f.gets) < 4 {
+		t.Fatalf("told = %v gets = %d, want nothing for b after its own read", sink.told, len(f.gets))
+	}
+}

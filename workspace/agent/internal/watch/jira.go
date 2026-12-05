@@ -125,6 +125,10 @@ func (j *Jira) MaxSubscriptions() int { return jiraMaxSubscriptions }
 // MinPollInterval implements MinIntervaler.
 func (j *Jira) MinPollInterval() time.Duration { return jiraMinPoll }
 
+// ReportsLevels implements LevelReporter: every read reports the status, target and resolution
+// that hold on the ticket now, versioned by the cursor's entry counts, and consumes none of them.
+func (*Jira) ReportsLevels() bool { return true }
+
 func (j *Jira) clock() time.Time {
 	if j.Now != nil {
 		return j.Now()
