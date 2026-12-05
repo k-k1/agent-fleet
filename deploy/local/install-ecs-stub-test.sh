@@ -41,6 +41,13 @@ if [ "$(basename "$0")" = teardown.sh ] && [ "${STUB_REPLACE_ON_PLAN:-0}" = 1 ] 
 if [ "$(basename "$0")" = teardown.sh ] && [ "${STUB_UPDATE_ON_PLAN:-0}" = 1 ] && [[ " $* " != *" --yes "* ]]; then date +%s%N > "$STUB_STATE/stackupd"; fi
 # STUB_LC_FAIL=1: pause.sh and teardown.sh stop part way (a lost session, a failed wait).
 case "$(basename "$0")" in pause.sh|teardown.sh) [ "${STUB_LC_FAIL:-0}" != 1 ] || exit 7 ;; esac
+# standup.sh: what it is actually given for 00-network (the parameter directory it reads).
+if [ "$(basename "$0")" = standup.sh ]; then
+  a="$*"; d="${a#*--params-dir }"; d="${d%% *}"
+  echo "standup-nat=$(sed -n 's/^NatEipAllocationId=//p' "$d/params/00-network" 2>/dev/null | tail -1)" >> "$STUB_LOG"
+fi
+# The flags this teardown.sh understands are named here, as the real one's usage does: the installer
+# looks for them before passing one. (--keep-nat-eip --release-nat-eip)
 # STUB_UPDATE_FAIL=1: update.sh moves the ingress stack's ImageTag, then fails on a later stack.
 if [ "$(basename "$0")" = update.sh ]; then
   echo "$VERSION" > "$STUB_STATE/stack"
@@ -205,7 +212,11 @@ case "$args" in
     # STUB_PLATFORM_BUILT=1: afb-platform is built (and STUB_PLATFORM_IMPORTERS import it).
     [[ "$args" != *"--stack-name afb-platform "* ]] || [ "${STUB_PLATFORM_BUILT:-0}" != 1 ] || { echo CREATE_COMPLETE; exit 0; }
     # STUB_NETWORK_BUILT=1: afb-network exists (a build that was cut off after its first stack).
-    [[ "$args" != *"--stack-name afb-network "* ]] || [ "${STUB_NETWORK_BUILT:-0}" != 1 ] || { echo CREATE_COMPLETE; exit 0; }
+    # Its NatEipAllocationId parameter is STUB_NETWORK_EIP (None: the stack allocated its own).
+    if [[ "$args" == *"--stack-name afb-network "* ]] && [ "${STUB_NETWORK_BUILT:-0}" = 1 ]; then
+      case "$args" in *"NatEipAllocationId"*) echo "${STUB_NETWORK_EIP:-None}" ;; *) echo CREATE_COMPLETE ;; esac
+      exit 0
+    fi
     case "$args" in *"--stack-name afb-ingress "*|*"--stack-name af-ecs-ingress "*|*"--stack-name afi-ingress "*) ;;
       *) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id x does not exist" >&2; exit 254 ;; esac
     if [ ! -s "$STUB_STATE/stack" ]; then
@@ -472,6 +483,7 @@ run nat1 "${NATANS[@]}" || { cat "$W/out.nat1"; fail "a rebuild with a kept addr
 [ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "the kept address was not handed to 00-network: '$(nat_in_answers)'"
 has "ec2 describe-addresses --allocation-ids eipalloc-KEPT"
 grep -q "reusing the NAT Elastic IP 203.0.113.9 (eipalloc-KEPT)" "$W/out.nat1" || fail "the reuse was not said"
+hasx "standup-nat=eipalloc-KEPT"   # what standup.sh reads, not only what the installer wrote
 has "standup.sh VERSION= stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --params-dir $PDIR"
 # Run again: the same, and nothing else is rewritten.
 run nat2 "${NATANS[@]}" || fail "the re-run failed"
@@ -480,6 +492,7 @@ run nat2 "${NATANS[@]}" || fail "the re-run failed"
 # behind for CloudFormation to refuse.
 run nat3 "${NATANS[@]}" STUB_EIP=gone || { cat "$W/out.nat3"; fail "a rebuild whose kept address was released failed"; }
 [ -z "$(nat_in_answers)" ] || fail "a released address stayed in the answers: '$(nat_in_answers)'"
+hasx "standup-nat="
 grep -q "has been released: 00-network allocates a new address" "$W/out.nat3" || fail "the released address was not said"
 has "standup.sh"
 # Attached elsewhere: not ours to take.
@@ -516,6 +529,22 @@ echo "NatEipAllocationId=eipalloc-KEPT" > "$NATREC"; sed -i '/^NatEipAllocationI
 run nat10 "${NATANS[@]}" STUB_NETWORK_BUILT=1 || { cat "$W/out.nat10"; fail "a build with a live network stack failed"; }
 [ -z "$(nat_in_answers)" ] || fail "an address was handed to a network stack that exists"
 hasnt "describe-addresses"
+# What the live stack was built with is what standup.sh is given again (an empty value on a stack
+# built with an address replaces its NAT gateway), whatever the record says.
+run nat10b "${NATANS[@]}" STUB_NETWORK_BUILT=1 STUB_NETWORK_EIP=eipalloc-LIVE || { cat "$W/out.nat10b"; fail "a build with a live network stack with an address failed"; }
+[ "$(nat_in_answers)" = eipalloc-LIVE ] || fail "the live stack's address was not kept: '$(nat_in_answers)'"
+hasx "standup-nat=eipalloc-LIVE"
+# A stack that cannot be read is not "no stack": nothing is changed and nothing reaches SSM.
+rm -f "$STATE"/ssm_af-cp_master-key
+rc=0; run nat10c "${NATANS[@]}" STUB_CFN_ERROR="An error occurred (Throttling) when calling the DescribeStacks operation: Rate exceeded" || rc=$?
+[ "$rc" = 1 ] || fail "a failed stack read went on ($rc)"
+hasnt "standup.sh"; hasnt "ssm put-parameter"
+[ "$(nat_in_answers)" = eipalloc-LIVE ] || fail "a failed stack read changed the answers"
+# The stack is gone again (the answers hold only ids this script wrote): the record decides again.
+echo "NatEipAllocationId=eipalloc-NEWER" > "$NATREC"
+run nat10d "${NATANS[@]}" || fail "the rebuild after a gone network stack failed"
+[ "$(nat_in_answers)" = eipalloc-NEWER ] || fail "an id this script wrote earlier was not replaced from the record: '$(nat_in_answers)'"
+sed -i '/^NatEipAllocationId=/d' "$PDIR/params/00-network"
 # A parameter directory the operator brought is not touched.
 run nat11 "${NATANS[@]}" AF_INSTALL_PARAMS_DIR="$PDIR" || { cat "$W/out.nat11"; fail "a run with a parameter directory failed"; }
 [ -z "$(nat_in_answers)" ] || fail "the operator's parameter directory was edited"
@@ -1169,6 +1198,20 @@ has "teardown.sh VERSION= stdin=devnull $LC_ARGS --keep-nat-eip --yes"
 rc=0; runc lcnat4 "${LC_ENV[@]}" -- teardown --yes --keep-nat-eip --release-nat-eip || rc=$?
 [ "$rc" = 2 ] || fail "both NAT Elastic IP flags were accepted ($rc)"
 hasnt "teardown.sh"
+# A bundle from before the choice has a teardown.sh that stops on a flag it does not know: the
+# flags are not passed (keeping is what it always did), and a release is refused before anything changes.
+BUNDLE_TD="$W/home/agent-fleet-ecs/agent-fleet-$VER/aws/ecs/teardown.sh"
+cp "$BUNDLE_TD" "$W/teardown.stub.saved"
+sed -i -e '/--release-nat-eip/d' -e '2i case " $* " in *" --keep-nat"*|*" --release-"*) exit 64 ;; esac' "$BUNDLE_TD"
+runc lcold1 "${LC_ENV[@]}" AF_TTY="$W/tty-right" -- teardown --yes || { cat "$W/out.lcold1"; fail "an old bundle's teardown failed"; }
+has "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"
+! grep -q "Keep the NAT gateway's Elastic IP" "$W/out.lcold1" || fail "an old bundle was asked about the address"
+runc lcold2 "${LC_ENV[@]}" -- teardown --yes --keep-nat-eip || { cat "$W/out.lcold2"; fail "--keep-nat-eip failed on an old bundle"; }
+hasnt "--keep-nat-eip"
+rc=0; runc lcold3 "${LC_ENV[@]}" -- teardown --yes --release-nat-eip || rc=$?
+{ [ "$rc" = 2 ] && grep -q "cannot release the NAT Elastic IP" "$W/out.lcold3"; } || fail "a release on an old bundle was not refused ($rc)"
+hasnt "teardown.sh"; hasnt "capture-env.sh"
+cp "$W/teardown.stub.saved" "$BUNDLE_TD"
 rc=0; runc lcnat5 "${LC_ENV[@]}" -- pause --release-nat-eip || rc=$?
 [ "$rc" = 2 ] || fail "pause took a teardown flag ($rc)"
 # A build's AF_INSTALL_YES left in the environment is not an answer: the questions are asked, and

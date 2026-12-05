@@ -188,7 +188,7 @@ aws backup delete-backup-vault --backup-vault-name <vault>                      
 | **通信の記録の S3 Bucket**（`EgressArchiveBucket`、`EgressArchive=create` のとき） | 中身をスタックより長く残すため |
 | `60-engines` のモデルの S3 Bucket | 同上。大きなモデルを Hugging Face から取り直すと時間が読めない |
 
-- 保持対象のスタックリソースには `Retain` が設定されています。スクリプトはこれらのリソースとホストゾーンを削除しません。Control Plane のシークレットは `--purge-secrets` を指定した場合のみ削除します。
+- 保持対象のスタックリソースには `Retain` が設定されています。スクリプトはこれらのリソースとホストゾーンを削除しません。例外は NAT ゲートウェイの Elastic IP で、求められたときだけ、`00-network` が割り当てたものに限って解放します。Control Plane のシークレットは `--purge-secrets` を指定した場合のみ削除します。
 - 付いていない EIP は、解放するまで 1 つあたり月 $3.6 ほどかかります。S3 Bucket は中身の分がかかります。
 - デプロイメントを完全にやめるときは、アドレスと S3 Bucket ごとに 1 手順ずつ足します。
 

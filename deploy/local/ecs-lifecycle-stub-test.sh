@@ -104,6 +104,14 @@ cat > "$STUB/aws" <<'FAKE'
 #!/usr/bin/env bash
 [ -n "${STUB_INNER:-}" ] || echo "aws $*" >> "$STUB_LOG"
 args="$*"
+# The network stack is gone once its deletion was waited for (STUB_NETWORK_GONE=1: from the start,
+# a re-run). STUB_NET_RECHECK_FAIL=1: reading it then is throttled, which is not "gone".
+if [[ "$args" == *"cloudformation describe-stacks --stack-name t-network"* ]]; then
+  if [ "${STUB_NETWORK_GONE:-0}" = 1 ] || grep -q "cloudformation wait stack-delete-complete --stack-name t-network" "$STUB_LOG"; then
+    [ "${STUB_NET_RECHECK_FAIL:-0}" != 1 ] || [ "${STUB_NETWORK_GONE:-0}" = 1 ] || { echo "An error occurred (Throttling) when calling the DescribeStacks operation: Rate exceeded" >&2; exit 254; }
+    echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id t-network does not exist" >&2; exit 254
+  fi
+fi
 # A stack's status (af_stack_status) follows the stack's existence as the plain describe-stacks
 # below answers it, and a stack that is not there fails the way the real CLI does: absence is
 # only ever read from that message. STUB_STACK_STATUS=<stack>=<status> sets one stack's status.
@@ -342,6 +350,7 @@ case "$args" in
   # = owned | foreign | gone | denied makes 00-network name eipalloc-REAL; STUB_NAT_OUT=none hides
   # the output (the stack is gone and only the capture names it).
   *"t-network"*"Outputs[?OutputKey=='NatEipAllocationId']"*)
+    if [ "${STUB_NAT_OUT:-}" = error ]; then echo "An error occurred (Throttling) when calling the DescribeStacks operation" >&2; exit 254; fi
     if [ -n "${STUB_NAT_EIP:-}" ] && [ "${STUB_NAT_OUT:-}" != none ]; then echo eipalloc-REAL; else echo ""; fi ;;
   *"t-network"*"Parameters[].join"*) printf 'VpcCidr=10.20.0.0/16\nNatEipAllocationId=\nGatewayEipAllocationId=\nGatewayEipAddress=\n' ;;
   *"t-network"*"Outputs[].join"*)    printf 'NatEipAllocationId=eipalloc-REAL\nVpcId=vpc-1\nGatewayEipAllocationId=eipalloc-GW\nGatewayEipAddress=203.0.113.7\n' ;;
@@ -604,10 +613,17 @@ case "$args" in
       gone) echo "An error occurred (InvalidAllocationID.NotFound) when calling the DescribeAddresses operation: The allocation ID 'eipalloc-REAL' does not exist" >&2; exit 254 ;;
       denied) echo "An error occurred (UnauthorizedOperation) when calling the DescribeAddresses operation: not authorized" >&2; exit 254 ;;
       foreign) printf '203.0.113.5\tNone\tNone\tNone\n' ;;
-      *) printf '203.0.113.5\tNone\tNatEip\tt-network\n' ;;
+      *) assoc=None
+         # STUB_NAT_ATTACHED_AFTER=1: someone attached it elsewhere once the network stack was gone.
+         if [ "${STUB_NAT_ATTACHED_AFTER:-0}" = 1 ] && grep -q "cloudformation wait stack-delete-complete --stack-name t-network" "$STUB_LOG"; then assoc=eipassoc-9; fi
+         printf '203.0.113.5\t%s\tNatEip\tt-network\n' "$assoc" ;;
     esac ;;
   *"ec2 release-address"*)
-    [ "${STUB_NAT_RELEASE:-ok}" != fail ] || { echo "An error occurred (AuthFailure) when calling the ReleaseAddress operation: not allowed" >&2; exit 254; } ;;
+    [ "${STUB_NAT_RELEASE:-ok}" != fail ] || { echo "An error occurred (AuthFailure) when calling the ReleaseAddress operation: not allowed" >&2; exit 254; }
+    # fail-once: refused the first time (STUB_NAT_ONCE names the file that remembers it).
+    if [ "${STUB_NAT_RELEASE:-ok}" = fail-once ] && [ ! -e "$STUB_NAT_ONCE" ]; then
+      : > "$STUB_NAT_ONCE"; echo "An error occurred (AuthFailure) when calling the ReleaseAddress operation: not allowed" >&2; exit 254
+    fi ;;
   *"ec2 describe-addresses --allocation-ids"*)
     case "${STUB_GW_EIP:-free}" in
       gone) echo "An error occurred (InvalidAllocationID.NotFound)" >&2; exit 254 ;;
@@ -894,10 +910,34 @@ hasnt "release-address"
 grep -q "was not allocated by t-network, so it is left alone" "$WORK/out2n3" || fail "a foreign address was not said to be left alone"
 [ "$(cap_param)" = eipalloc-REAL ] || fail "the capture lost the foreign address"
 # A release that fails leaves the address, and the capture keeps naming it: a rebuild reuses it.
-nat_reset; td_nat out2n4 STUB_NAT_EIP=owned STUB_NAT_RELEASE=fail -- --yes --release-nat-eip || fail "a failed release stopped the teardown"
+# The run ends in failure (so a wrapper keeps its resume marker), and the same command without the
+# flag finishes it: the choice was written down before anything was deleted.
+rm -f "$WORK/nat-once"; nat_reset; rc=0
+td_nat out2n4 STUB_NAT_EIP=owned STUB_NAT_RELEASE=fail-once STUB_NAT_ONCE="$WORK/nat-once" -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a release that failed ended in success ($rc)"
 has "ec2 release-address --allocation-id eipalloc-REAL"
 grep -q "not released:" "$WORK/out2n4" || fail "a failed release was not reported"
-{ [ "$(cap_param)" = eipalloc-REAL ] && [ "$(cap_fate)" = kept ]; } || fail "a failed release was recorded as released"
+{ [ "$(cap_param)" = eipalloc-REAL ] && [ "$(cap_fate)" = pending-release ]; } || fail "a failed release was recorded as kept or released: '$(cap_fate)'"
+: > "$LOG"; rc=0
+td_nat out2n4b STUB_NAT_EIP=owned STUB_NAT_RELEASE=fail-once STUB_NAT_ONCE="$WORK/nat-once" STUB_NETWORK_GONE=1 -- --yes || rc=$?
+[ "$rc" = 0 ] || { cat "$WORK/out2n4b"; fail "the same command did not finish the release ($rc)"; }
+grep -q "finishing the release chosen on the earlier run" "$WORK/out2n4b" || fail "the earlier choice was not picked up"
+has "ec2 release-address --allocation-id eipalloc-REAL"; hasnt "delete-stack --stack-name t-network"
+{ [ -z "$(cap_param)" ] && [ "$(cap_fate)" = released ]; } || fail "the finished release was not recorded"
+# Not safe to release: the network stack cannot be read (a throttled read is not "gone"), or the
+# address was attached elsewhere after the stack went. Nothing is released, and the run fails.
+nat_reset; rc=0; td_nat out2n4c STUB_NAT_EIP=owned STUB_NET_RECHECK_FAIL=1 -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a throttled network stack read ended in success ($rc)"
+hasnt "release-address"; [ "$(cap_fate)" = pending-release ] || fail "a throttled read was recorded as done"
+nat_reset; rc=0; td_nat out2n4d STUB_NAT_EIP=owned STUB_NAT_ATTACHED_AFTER=1 -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "an address attached elsewhere ended in success ($rc)"
+hasnt "release-address"; grep -q "is attached to something now (eipassoc-9)" "$WORK/out2n4d" || fail "the attachment was not said"
+# The capture cannot be written: the choice cannot be remembered, so nothing is deleted.
+nat_reset; chmod a-w "$STATE"; rc=0
+td_nat out2n4e STUB_NAT_EIP=owned -- --yes --release-nat-eip || rc=$?
+chmod u+w "$STATE"
+[ "$rc" = 1 ] || fail "an unwritable capture did not stop the teardown ($rc)"
+hasnt "delete-stack"; grep -q "could not record the choice to release" "$WORK/out2n4e" || fail "the unwritable capture was not reported"
 # Already released by hand: said so, and the capture stops naming an address that is gone.
 nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
 td_nat out2n5 STUB_NAT_EIP=gone -- --yes || fail "teardown with a released address failed"
@@ -905,13 +945,22 @@ hasnt "release-address"
 grep -q "eipalloc-REAL is already released" "$WORK/out2n5" || fail "a released address was not said"
 [ -z "$(cap_param)" ] || fail "the capture still names a released address"
 # A lookup that fails is not 'released': the address is left alone and the run goes on.
-nat_reset; td_nat out2n6 STUB_NAT_EIP=denied -- --yes --release-nat-eip || fail "an unreadable address stopped the teardown"
+nat_reset; td_nat out2n6 STUB_NAT_EIP=denied -- --yes || fail "an unreadable address stopped the teardown"
 hasnt "release-address"
 grep -q "could not read the NAT Elastic IP eipalloc-REAL" "$WORK/out2n6" || fail "an unreadable address was not reported"
+# ... unless a release was asked for: that is not done, and the run says so by failing.
+nat_reset; rc=0; td_nat out2n6b STUB_NAT_EIP=denied -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a release that could not even look ended in success ($rc)"
+hasnt "release-address"
+# The stack's own output cannot be read: not "no address", and not a reason to look elsewhere.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n6c STUB_NAT_EIP=owned STUB_NAT_OUT=error -- --yes --release-nat-eip > /dev/null || true
+hasnt "release-address"
+grep -q "could not read the NatEipAllocationId output" "$WORK/out2n6c" || fail "an unreadable output was not reported"
 # A re-run after the network stack is gone reads the address from the capture.
 nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
-td_nat out2n7 STUB_NAT_EIP=owned STUB_NAT_OUT=none -- --yes --release-nat-eip || fail "the re-run failed"
-has "ec2 release-address --allocation-id eipalloc-REAL"
+td_nat out2n7 STUB_NAT_EIP=owned STUB_NETWORK_GONE=1 -- --yes --release-nat-eip || { cat "$WORK/out2n7"; fail "the re-run failed"; }
+has "ec2 release-address --allocation-id eipalloc-REAL"; hasnt "delete-stack --stack-name t-network"
 # --dry-run prints the release and writes nothing.
 nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
 td_nat out2n8 STUB_NAT_EIP=owned -- --yes --release-nat-eip --dry-run || fail "--dry-run failed"
@@ -944,6 +993,10 @@ while time.time() < deadline:
     for key, ans in answers.items():
         if key not in seen and out.rstrip().endswith(key.encode() + b":"):
             seen.add(key); time.sleep(0.2); os.write(fd, ans.encode() + b"\n")
+if time.time() >= deadline:
+    os.kill(pid, 9); os.waitpid(pid, 0)
+    sys.stdout.buffer.write(out + b"\n[pty-td: timed out waiting for the child]\n")
+    sys.exit(124)
 _, status = os.waitpid(pid, 0)
 sys.stdout.buffer.write(out)
 sys.exit(os.waitstatus_to_exitcode(status))

@@ -187,7 +187,7 @@ The following resources are retained by default.
 | **The egress record bucket** (`EgressArchiveBucket`, with `EgressArchive=create`) | Retains recorded traffic after stack deletion |
 | The `60-engines` models bucket | Preserves downloaded models after stack deletion. Download times for large models from Hugging Face can vary. |
 
-- The retained stack resources use `Retain`. The script leaves them and the hosted zone in place. Control Plane secrets are deleted only with `--purge-secrets`.
+- The retained stack resources use `Retain`. The script leaves them and the hosted zone in place; the one exception is the NAT gateway's Elastic IP, which it releases only when asked and only if `00-network` allocated it. Control Plane secrets are deleted only with `--purge-secrets`.
 - An unattached EIP is billed (about $3.6 a month each) until you release it, and the buckets bill for what they hold. The summary names the NAT gateway's address and whether it was kept or released, and so does the capture (`NatEipAllocationId` in `params/00-network`, and `AF_NAT_EIP_FATE` in `env`).
 - To remove the deployment permanently, run the applicable command for each retained address and bucket.
 

@@ -34,7 +34,7 @@ aws ec2 describe-addresses --allocation-ids "$alloc" --query "Addresses[0].Publi
 
 ## Keep the address across a rebuild
 
-`NatEip` carries `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`, so no stack operation, a full `teardown.sh` included, releases it. Pass its allocation id back at the next stand-up.
+`NatEip` carries `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`, so no stack operation releases it, and `teardown.sh` keeps it unless you pass `--release-nat-eip` (and then only when `00-network` allocated it). Pass its allocation id back at the next stand-up.
 
 `capture-env.sh` carries the id.
 

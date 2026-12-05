@@ -267,33 +267,52 @@ done
 # Keeping it is the default because a rebuild reuses it (install-ecs.sh and standup.sh both read
 # NatEipAllocationId from the capture), and a customer allow-lists that address. The live stack's
 # output names it; a re-run after the network stack is gone falls back to the capture.
-NAT_EIP_ALLOC="$(af_stack_output "$AF_STACK_NETWORK" NatEipAllocationId)"
-[ -n "$NAT_EIP_ALLOC" ] || NAT_EIP_ALLOC="$(captured_param_in 00-network NatEipAllocationId)"
-NAT_EIP_ADDR="" NAT_EIP_OWN=0 NAT_EIP_STATE=none
-if [ -n "$NAT_EIP_ALLOC" ]; then
-  # Absence is read from the error code only: a lookup that failed for another reason must not
-  # look like an address that is already gone.
-  if nat_row="$("${AWS[@]}" ec2 describe-addresses --allocation-ids "$NAT_EIP_ALLOC" \
+# nat_eip_describe <allocation id>: reads the address once. Sets NAT_ROW_ADDR, NAT_ROW_ASSOC (None
+# when nothing holds it) and NAT_ROW_OWN (1 only for what 00-network itself allocated: CloudFormation's
+# own tags, so an address handed in as NatEipAllocationId is the operator's, never this script's to
+# free). Returns 0, 1 for "does not exist" (the error code alone says so) or 2 for any other failure,
+# with the reason in NAT_ROW_ERR.
+nat_eip_describe() {
+  local row logical stack
+  NAT_ROW_ADDR="" NAT_ROW_ASSOC="" NAT_ROW_OWN=0 NAT_ROW_ERR=""
+  if row="$("${AWS[@]}" ec2 describe-addresses --allocation-ids "$1" \
       --query "Addresses[0].[PublicIp,AssociationId,Tags[?Key=='aws:cloudformation:logical-id'].Value|[0],Tags[?Key=='aws:cloudformation:stack-name'].Value|[0]]" \
       --output text 2>&1)"; then
-    NAT_EIP_STATE=allocated
-    nat_row="$(printf '%s\n' "$nat_row" | tail -1)"   # a CLI warning on stderr is not the row
-    IFS=$'\t' read -r NAT_EIP_ADDR _ nat_logical nat_stack <<< "$nat_row"
-    # Only what 00-network itself allocated (CloudFormation's own tags) is ever released: an
-    # address handed in as NatEipAllocationId is the operator's, and was never this script's to free.
-    if [ "$nat_logical" = NatEip ] && [ "$nat_stack" = "$AF_STACK_NETWORK" ]; then NAT_EIP_OWN=1; fi
-  else
-    case "$nat_row" in
-      *"(InvalidAllocationID.NotFound)"*) NAT_EIP_STATE=gone ;;
-      *) NAT_EIP_STATE=unreadable
-         echo "⚠️ could not read the NAT Elastic IP $NAT_EIP_ALLOC: $(printf '%s' "$nat_row" | tail -1)" >&2 ;;
-    esac
+    row="$(printf '%s\n' "$row" | tail -1)"   # a CLI warning on stderr is not the row
+    IFS=$'\t' read -r NAT_ROW_ADDR NAT_ROW_ASSOC logical stack <<< "$row"
+    if [ "$logical" = NatEip ] && [ "$stack" = "$AF_STACK_NETWORK" ]; then NAT_ROW_OWN=1; fi
+    return 0
   fi
+  NAT_ROW_ERR="$(printf '%s' "$row" | tail -1)"
+  case "$row" in *"(InvalidAllocationID.NotFound)"*) return 1 ;; esac
+  return 2
+}
+# The live stack's output names the address; once the network stack is gone (a re-run) the capture
+# does. A failed read of the live stack is not "gone": it leaves the address alone.
+NAT_EIP_ALLOC="" NAT_EIP_ADDR="" NAT_EIP_OWN=0 NAT_EIP_STATE=none
+net_st="$(af_stack_status "$AF_STACK_NETWORK")" || exit 1
+if [ -n "$net_st" ]; then
+  if ! NAT_EIP_ALLOC="$(af_stack_output_strict "$AF_STACK_NETWORK" NatEipAllocationId)"; then
+    NAT_EIP_ALLOC=""; NAT_EIP_STATE=unreadable
+    echo "⚠️ could not read the NatEipAllocationId output of $AF_STACK_NETWORK: the NAT Elastic IP is left alone" >&2
+  fi
+fi
+if [ "$NAT_EIP_STATE" != unreadable ] && [ -z "$NAT_EIP_ALLOC" ]; then
+  NAT_EIP_ALLOC="$(captured_param_in 00-network NatEipAllocationId)"
+fi
+if [ -n "$NAT_EIP_ALLOC" ]; then
+  nat_rc=0; nat_eip_describe "$NAT_EIP_ALLOC" || nat_rc=$?
+  case "$nat_rc" in
+    0) NAT_EIP_STATE=allocated; NAT_EIP_ADDR="$NAT_ROW_ADDR"; NAT_EIP_OWN="$NAT_ROW_OWN" ;;
+    1) NAT_EIP_STATE=gone ;;
+    *) NAT_EIP_STATE=unreadable
+       echo "⚠️ could not read the NAT Elastic IP $NAT_EIP_ALLOC: $NAT_ROW_ERR" >&2 ;;
+  esac
 fi
 case "$NAT_EIP_STATE" in
   none)       echo "    nat eip        : none recorded (nothing to keep or release)" ;;
   gone)       echo "    nat eip        : $NAT_EIP_ALLOC is already released; a rebuild allocates a new address" ;;
-  unreadable) echo "    nat eip        : $NAT_EIP_ALLOC could not be read; it is left alone" ;;
+  unreadable) echo "    nat eip        : ${NAT_EIP_ALLOC:-(unknown)} could not be read; it is left alone" ;;
   allocated)
     if [ "$NAT_EIP_OWN" != 1 ]; then
       echo "    nat eip        : $NAT_EIP_ADDR ($NAT_EIP_ALLOC) was not allocated by $AF_STACK_NETWORK, so it is left alone"
@@ -340,8 +359,39 @@ if ! af_confirm "delete this whole deployment (cannot be undone; the contents of
   exit 0
 fi
 
+# The capture's files are replaced whole, from a file beside them: a write cut off part way must
+# not leave a rebuild's parameters truncated. A failed write is an error the run ends with, not a
+# success: what the capture says is what a rebuild believes.
+CAPTURE_WRITE_FAILED=0
+atomic_replace() {  # atomic_replace <file>: stdin becomes the file
+  local t
+  t="$(mktemp "$1.XXXXXX")" || return 1
+  if cat > "$t" && chmod 600 "$t" && mv -f "$t" "$1"; then return 0; fi
+  rm -f "$t"; return 1
+}
+set_capture_param() {  # set_capture_param <slug> <key> <value>
+  local f; f="$(af_params_file "$1")"
+  [ -e "$f" ] || return 0
+  if [ "$AF_DRY" = 1 ]; then echo "DRY: set $2=$3 in $f"; return 0; fi
+  if { if grep -q "^$2=" "$f"; then awk -v k="$2" -v v="$3" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$f"
+       else cat "$f"; printf '%s=%s\n' "$2" "$3"; fi; } | atomic_replace "$f"; then return 0; fi
+  echo "ERROR: could not write $2 to $f" >&2; CAPTURE_WRITE_FAILED=1; return 1
+}
+set_capture_env() {  # set_capture_env <key> <value> — a line of the capture's env file
+  local f="$AF_ENV_DIR/env"
+  [ -e "$f" ] || return 0
+  if [ "$AF_DRY" = 1 ]; then echo "DRY: set $1=$2 in $f"; return 0; fi
+  if { grep -v "^$1=" "$f" || true; printf '%s=%s\n' "$1" "$2"; } | atomic_replace "$f"; then return 0; fi
+  echo "ERROR: could not write $1 to $f" >&2; CAPTURE_WRITE_FAILED=1; return 1
+}
 # Asked only where someone can answer: --yes with no terminal (an agent, CI) is the statement of
 # intent, and keeping is the answer that loses nothing a rebuild wants back.
+# A release that was chosen and did not finish is remembered in the capture (pending-release), so
+# the same command run again carries it out without asking: the answer is not lost to a cut-off.
+if [ "$NAT_EIP_CHOICE" = ask ] && [ "$(sed -n 's/^AF_NAT_EIP_FATE=//p' "$AF_ENV_DIR/env" 2>/dev/null | tail -1)" = pending-release ]; then
+  NAT_EIP_CHOICE=release
+  echo "    nat eip: finishing the release chosen on the earlier run (pending-release in the capture)"
+fi
 if [ "$NAT_EIP_CHOICE" = ask ]; then
   NAT_EIP_CHOICE=keep
   if [ "$NAT_EIP_STATE" = allocated ] && [ "$NAT_EIP_OWN" = 1 ] && [ -t 0 ]; then
@@ -349,6 +399,15 @@ if [ "$NAT_EIP_CHOICE" = ask ]; then
     nat_answer=""
     read -r nat_answer || true
     case "$nat_answer" in n|N|no|NO|No) NAT_EIP_CHOICE=release ;; esac
+  fi
+fi
+
+# The release chosen is written down before anything is deleted: a run cut off from here on (a
+# CloudShell session ending, a failed wait) must not lose the answer.
+if [ "$NAT_EIP_CHOICE" = release ] && [ "$NAT_EIP_STATE" = allocated ] && [ "$NAT_EIP_OWN" = 1 ] && [ "$AF_DRY" != 1 ]; then
+  if ! { set_capture_env AF_NAT_EIP_ALLOCATION "$NAT_EIP_ALLOC" && set_capture_env AF_NAT_EIP_ADDRESS "$NAT_EIP_ADDR" \
+         && set_capture_env AF_NAT_EIP_FATE pending-release; }; then
+    echo "ERROR: could not record the choice to release the NAT Elastic IP in $AF_ENV_DIR; nothing was deleted" >&2; exit 1
   fi
 fi
 
@@ -599,49 +658,71 @@ done
 # allocation id (capture-env.sh already copied it from the stack's output; set here as well for a
 # capture that predates that); released, the id is blanked so a rebuild does not ask for an
 # address that no longer exists.
-set_capture_param() {  # set_capture_param <slug> <key> <value>
-  local f; f="$(af_params_file "$1")"
-  [ -w "$f" ] || return 0
-  if [ "$AF_DRY" = 1 ]; then echo "DRY: set $2=$3 in $f"; return 0; fi
-  if grep -q "^$2=" "$f"; then awk -v k="$2" -v v="$3" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$f" > "$f.new" && cat "$f.new" > "$f" && rm -f "$f.new"
-  else printf '%s=%s\n' "$2" "$3" >> "$f"; fi
+# The facts first, the parameter last: a run cut off between them still knows which address it was
+# about, and a re-run repairs the rest.
+record_nat_eip() {  # record_nat_eip <fate>
+  set_capture_env AF_NAT_EIP_ALLOCATION "$NAT_EIP_ALLOC" || true
+  set_capture_env AF_NAT_EIP_ADDRESS "$NAT_EIP_ADDR" || true
+  set_capture_env AF_NAT_EIP_FATE "$1" || true
 }
-set_capture_env() {  # set_capture_env <key> <value> — a line of the capture's env file
-  local f="$AF_ENV_DIR/env"
-  [ -w "$f" ] || return 0
-  if [ "$AF_DRY" = 1 ]; then echo "DRY: set $1=$2 in $f"; return 0; fi
-  { grep -v "^$1=" "$f" || true; printf '%s=%s\n' "$1" "$2"; } > "$f.new" && cat "$f.new" > "$f" && rm -f "$f.new"
+# nat_eip_release: releases the address once it is certain to be ours to release. The network stack
+# must be read as absent (a throttled read taken for "gone" would free the address of a live NAT
+# gateway), and the address is read again: still allocated, still unattached (one that was attached
+# elsewhere after the stack went must not be taken, and AWS would detach it), still allocated by
+# 00-network. Sets NAT_EIP_FATE to released, or leaves it and says why.
+nat_eip_release() {
+  local now rc=0
+  if [ "$AF_DRY" = 1 ]; then echo "DRY: ec2 release-address --allocation-id $NAT_EIP_ALLOC"; NAT_EIP_FATE=released; return 0; fi
+  if ! now="$(af_stack_status "$AF_STACK_NETWORK")"; then
+    echo "    ⚠️ not released: the network stack could not be read" >&2; return 1
+  fi
+  if [ -n "$now" ]; then echo "    ⚠️ not released: $AF_STACK_NETWORK is still $now" >&2; return 1; fi
+  nat_eip_describe "$NAT_EIP_ALLOC" || rc=$?
+  case "$rc" in
+    1) NAT_EIP_FATE=released; return 0 ;;
+    2) echo "    ⚠️ not released: $NAT_ROW_ERR" >&2; return 1 ;;
+  esac
+  if [ "$NAT_ROW_OWN" != 1 ]; then echo "    ⚠️ not released: $NAT_EIP_ALLOC is no longer an address $AF_STACK_NETWORK allocated" >&2; return 1; fi
+  if [ -n "$NAT_ROW_ASSOC" ] && [ "$NAT_ROW_ASSOC" != None ]; then
+    echo "    ⚠️ not released: $NAT_EIP_ALLOC is attached to something now ($NAT_ROW_ASSOC)" >&2; return 1
+  fi
+  if nat_err="$("${AWS[@]}" ec2 release-address --allocation-id "$NAT_EIP_ALLOC" 2>&1)"; then NAT_EIP_FATE=released; return 0; fi
+  # A lost answer is not a failure: ask again what is true.
+  rc=0; nat_eip_describe "$NAT_EIP_ALLOC" || rc=$?
+  if [ "$rc" = 1 ]; then NAT_EIP_FATE=released; return 0; fi
+  echo "    ⚠️ not released: $(printf '%s' "$nat_err" | tail -1) — it is still allocated and billed" >&2
+  return 1
 }
-NAT_EIP_FATE=""
-if [ "$NAT_EIP_STATE" = allocated ]; then
-  NAT_EIP_FATE=kept
-  if [ "$NAT_EIP_OWN" = 1 ] && [ "$NAT_EIP_CHOICE" = release ]; then
-    echo "==> 8b. releasing the NAT Elastic IP $NAT_EIP_ADDR ($NAT_EIP_ALLOC)"
-    if [ "$AF_DRY" = 1 ]; then
-      echo "DRY: ec2 release-address --allocation-id $NAT_EIP_ALLOC"
-      NAT_EIP_FATE=released
-    elif nat_err="$("${AWS[@]}" ec2 release-address --allocation-id "$NAT_EIP_ALLOC" 2>&1)"; then
-      NAT_EIP_FATE=released
+NAT_EIP_FATE="" NAT_EIP_INCOMPLETE=0
+case "$NAT_EIP_STATE" in
+  allocated)
+    NAT_EIP_FATE=kept
+    if [ "$NAT_EIP_OWN" = 1 ] && [ "$NAT_EIP_CHOICE" = release ]; then
+      echo "==> 8b. releasing the NAT Elastic IP $NAT_EIP_ADDR ($NAT_EIP_ALLOC)"
+      if nat_eip_release; then
+        record_nat_eip released
+        set_capture_param 00-network NatEipAllocationId "" || true
+      else
+        # Not done: the capture keeps naming it and says a release is pending, and the run ends in
+        # failure so the wrapper keeps its resume marker and the same command finishes it.
+        NAT_EIP_FATE=pending-release; NAT_EIP_INCOMPLETE=1
+        record_nat_eip pending-release
+        set_capture_param 00-network NatEipAllocationId "$NAT_EIP_ALLOC" || true
+      fi
     else
-      case "$nat_err" in
-        *"(InvalidAllocationID.NotFound)"*) NAT_EIP_FATE=released ;;
-        *) echo "    ⚠️ not released: $(printf '%s' "$nat_err" | tail -1) — it is still allocated and billed; the capture keeps naming it" >&2 ;;
-      esac
-    fi
-  fi
-  if [ "$NAT_EIP_FATE" = released ]; then
-    set_capture_param 00-network NatEipAllocationId ""
-  else
-    set_capture_param 00-network NatEipAllocationId "$NAT_EIP_ALLOC"
-  fi
-  set_capture_env AF_NAT_EIP_FATE "$NAT_EIP_FATE"
-  set_capture_env AF_NAT_EIP_ALLOCATION "$NAT_EIP_ALLOC"
-  set_capture_env AF_NAT_EIP_ADDRESS "$NAT_EIP_ADDR"
-elif [ "$NAT_EIP_STATE" = gone ]; then
-  # The capture names an address that no longer exists; a rebuild from it would be refused.
-  set_capture_param 00-network NatEipAllocationId ""
-  set_capture_env AF_NAT_EIP_FATE released
-fi
+      record_nat_eip kept
+      set_capture_param 00-network NatEipAllocationId "$NAT_EIP_ALLOC" || true
+    fi ;;
+  gone)
+    # The capture names an address that no longer exists; a rebuild from it would be refused.
+    NAT_EIP_FATE=gone
+    set_capture_env AF_NAT_EIP_ALLOCATION "$NAT_EIP_ALLOC" || true
+    set_capture_env AF_NAT_EIP_FATE released || true
+    set_capture_param 00-network NatEipAllocationId "" || true ;;
+  unreadable)
+    # Asked to release and unable to look: not "kept", and not finished.
+    if [ "$NAT_EIP_CHOICE" = release ]; then NAT_EIP_FATE=pending-release; NAT_EIP_INCOMPLETE=1; fi ;;
+esac
 
 # --- 9b) what retain kept ----------------------------------------------------
 if [ "$AF_PERSISTENCE" = retain ]; then
@@ -838,9 +919,19 @@ cat <<EOF
     kept: hosted zone $HOSTED_ZONE / $SSM_PREFIX/* $([ "$PURGE_SECRETS" = 1 ] && echo '(deleted)')
 EOF
 case "$NAT_EIP_FATE" in
+  gone)     echo "    nat eip: $NAT_EIP_ALLOC was already released; a rebuild takes a new address" ;;
+  pending-release) echo "    nat eip: ${NAT_EIP_ADDR:+$NAT_EIP_ADDR }(${NAT_EIP_ALLOC:-unknown}) is NOT released yet (see above); run this command again to finish it" ;;
   kept)     echo "    nat eip: $NAT_EIP_ADDR ($NAT_EIP_ALLOC) is KEPT and billed while unattached (about \$3.6 a month); a rebuild from the capture reuses it. To free it: aws ec2 release-address --allocation-id $NAT_EIP_ALLOC (then a rebuild takes a new address)" ;;
   released) echo "    nat eip: $NAT_EIP_ADDR ($NAT_EIP_ALLOC) was RELEASED; a rebuild takes a new address (the outbound IP changes)" ;;
 esac
+
+# The release was chosen and is not done, or the capture could not be written: a success here
+# would let the wrapper drop its resume marker and leave the address billed.
+if [ "$NAT_EIP_INCOMPLETE" = 1 ] || [ "$CAPTURE_WRITE_FAILED" = 1 ]; then
+  echo "" >&2
+  echo "ERROR: the NAT Elastic IP release or the capture update did not finish (see above). Everything else ran; run the same command again to finish it." >&2
+  exit 1
+fi
 
 # Everything above ran, but on a residue read while the CP may still have been working.
 if [ "$CP_UNCONFIRMED" = 1 ]; then

@@ -900,6 +900,14 @@ if [ -n "$SUBCMD" ]; then
   for f in pause.sh teardown.sh capture-env.sh; do
     [ -x "$ECS/$f" ] || die "agent-fleet $VER has no $f; use a newer AF_VERSION"
   done
+  # A bundle from before the NAT Elastic IP choice has no such flags: its teardown.sh stops on an
+  # unknown argument. Keeping is what it always did, so the flags are simply not passed; releasing
+  # cannot be done by it, and that is said before anything is changed.
+  NAT_FLAGS=1
+  if [ "$SUBCMD" = teardown ] && ! grep -q -e '--release-nat-eip' "$ECS/teardown.sh"; then
+    NAT_FLAGS=0
+    [ "$LC_NAT_EIP" != release ] || die_usage "agent-fleet $VER's teardown.sh cannot release the NAT Elastic IP; use a newer AF_VERSION. Nothing was changed"
+  fi
   # crane, fetched by an earlier build, tells capture-env.sh and teardown.sh whether the images
   # can still be had from GHCR; without it the answer is always "unknown".
   [ ! -x "$HOME_DIR/bin/crane" ] || command -v crane >/dev/null 2>&1 || { PATH="$HOME_DIR/bin:$PATH"; export PATH; }
@@ -972,8 +980,10 @@ if [ -n "$SUBCMD" ]; then
       cmd=("$ECS/teardown.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK")
       [ "$LC_PURGE_RETAINED" = 0 ] || cmd+=(--purge-retained)
       [ "$LC_PURGE_SECRETS" = 0 ] || cmd+=(--purge-secrets)
-      [ "$LC_NAT_EIP" != keep ] || cmd+=(--keep-nat-eip)
-      [ "$LC_NAT_EIP" != release ] || cmd+=(--release-nat-eip) ;;
+      if [ "$NAT_FLAGS" = 1 ]; then
+        [ "$LC_NAT_EIP" != keep ] || cmd+=(--keep-nat-eip)
+        [ "$LC_NAT_EIP" != release ] || cmd+=(--release-nat-eip)
+      fi ;;
   esac
 
   if [ "$LC_YES" = 1 ] && [ "$SUBCMD" = teardown ]; then
@@ -990,7 +1000,7 @@ if [ -n "$SUBCMD" ]; then
       [ "$typed" = "$fqdn" ] || die "'$typed' is not $fqdn; nothing was deleted"
       # The plan above names the address. teardown.sh runs with no stdin here, so it cannot ask
       # this itself; keeping is what loses nothing a rebuild wants back, and the answer for no terminal.
-      if [ "$LC_NAT_EIP" = ask ]; then
+      if [ "$LC_NAT_EIP" = ask ] && [ "$NAT_FLAGS" = 1 ]; then
         printf 'Keep the NAT gateway'"'"'s Elastic IP (the egress address), so a rebuild uses it again? [Y/n]: ' >&2
         nat_answer=""
         if [ "$INTERACTIVE" = 1 ]; then IFS= read -r -u 3 nat_answer || die "no answer on the terminal"
@@ -1582,49 +1592,58 @@ SSM_PREFIX="$(pval 30-ingress SsmPrefix)"; : "${SSM_PREFIX:=/af-cp}"
 # Retain: it outlives the stack. The answers directory this script continues from has it empty, and
 # the rebuild record (capture-env.sh's, completed by teardown.sh) is where the kept one is named,
 # so without this every rebuild took one more address, left the kept one unattached and billed,
-# and changed the egress IP customers allow-list. Passed only for a network stack that does not
-# exist yet: changing it on a live one replaces the NAT gateway.
-# A value the operator put in the answers is theirs and stays; one this function put there (the
-# marker file holds it) is recomputed, so a record that stops naming the address, or an address
-# that has since been released, does not leave a stale id behind.
+# and changed the egress IP customers allow-list.
+# What 00-network is given is decided afresh on every run, from the one source that is true then:
+#   - no network stack yet: the record's address, if it is still allocated and unattached;
+#   - a network stack: what that stack was built with. standup.sh deploys 00-network again, and an
+#     empty value on a stack built with an address would replace its NAT gateway.
+# A value the operator put in the answers is theirs and stays; one this function put there is
+# recognised by the marker file, which lists every id it ever wrote (appended before the answers are
+# changed, so a run cut off in between leaves nothing that looks like the operator's).
 reuse_nat_eip() {
-  local net rec eip cur mark row ip assoc
+  local net net_st rec eip="" cur mark row ip="" assoc
   [ -z "$(ans PARAMS_DIR)" ] || return 0     # a directory the operator brought decides for itself
   net=""
   [ ! -r "$PDIR/env" ] || net="$(sed -n 's/^AF_STACK_NETWORK=//p' "$PDIR/env" | tail -1)"
   net="${net%\"}"; net="${net#\"}"; net="${net%\'}"; net="${net#\'}"
   : "${net:=af-ecs-network}"
-  case "$(stack_status "$net")" in ""|REVIEW_IN_PROGRESS|DELETE_COMPLETE) ;; *) return 0 ;; esac
+  # Its own statement: stack_status dies on a read that fails, and inside case "$(...)" that exit
+  # status would be dropped and read as "no such stack".
+  net_st="$(stack_status "$net")"
   mark="$PDIR/.nat-eip-from-record"
   cur="$(pval 00-network NatEipAllocationId)"
-  if [ -n "$cur" ] && [ "$cur" != "$(cat "$mark" 2>/dev/null || true)" ]; then return 0; fi
-  rec="$(record_root)/$(record_key)"
-  eip=""
-  [ ! -r "$rec/params/00-network" ] || eip="$(sed -n 's/^NatEipAllocationId=//p' "$rec/params/00-network" | tail -1)"
-  if [ -n "$eip" ]; then
-    if ! row="$("${AWS[@]}" ec2 describe-addresses --allocation-ids "$eip" --query 'Addresses[0].[PublicIp,AssociationId]' --output text 2>&1)"; then
-      case "$row" in
-        *"(InvalidAllocationID.NotFound)"*) say "==> the NAT Elastic IP $eip in the rebuild record has been released: 00-network allocates a new address" ;;
-        *) die "cannot read the NAT Elastic IP $eip named in $rec/params/00-network: $row. A rebuild must not pick another address unnoticed: fix the access (ec2:DescribeAddresses), or delete the NatEipAllocationId line there to build with a new one" ;;
-      esac
-      eip=""
-    else
-      IFS=$'\t' read -r ip assoc <<< "$(printf '%s\n' "$row" | tail -1)"
-      if [ "$assoc" != None ] && [ -n "$assoc" ]; then
-        say "==> the NAT Elastic IP $ip ($eip) in the rebuild record is in use ($assoc): 00-network allocates a new address"
-        eip=""
-      fi
-    fi
-  else
-    say "==> no rebuild record names a NAT Elastic IP: 00-network allocates a new address"
-  fi
-  if [ -n "$eip" ]; then
+  if [ -n "$cur" ] && ! grep -qxF -- "$cur" "$mark" 2>/dev/null; then return 0; fi
+  case "$net_st" in
+    ""|REVIEW_IN_PROGRESS|DELETE_COMPLETE)
+      rec="$(record_root)/$(record_key)"
+      [ ! -r "$rec/params/00-network" ] || eip="$(sed -n 's/^NatEipAllocationId=//p' "$rec/params/00-network" | tail -1)"
+      if [ -n "$eip" ]; then
+        if ! row="$("${AWS[@]}" ec2 describe-addresses --allocation-ids "$eip" --query 'Addresses[0].[PublicIp,AssociationId]' --output text 2>&1)"; then
+          case "$row" in
+            *"(InvalidAllocationID.NotFound)"*) say "==> the NAT Elastic IP $eip in the rebuild record has been released: 00-network allocates a new address" ;;
+            *) die "cannot read the NAT Elastic IP $eip named in $rec/params/00-network: $row. A rebuild must not pick another address unnoticed: fix the access (ec2:DescribeAddresses), or delete the NatEipAllocationId line there to build with a new one" ;;
+          esac
+          eip=""
+        else
+          IFS=$'\t' read -r ip assoc <<< "$(printf '%s\n' "$row" | tail -1)"
+          if [ "$assoc" != None ] && [ -n "$assoc" ]; then
+            say "==> the NAT Elastic IP $ip ($eip) in the rebuild record is in use ($assoc): 00-network allocates a new address"
+            eip=""
+          else
+            say "==> reusing the NAT Elastic IP $ip ($eip) the last teardown kept: the egress address stays the same"
+          fi
+        fi
+      else
+        say "==> no rebuild record names a NAT Elastic IP: 00-network allocates a new address"
+      fi ;;
+    *)
+      eip="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$net" --query "Stacks[0].Parameters[?ParameterKey=='NatEipAllocationId'].ParameterValue" --output text 2>&1)" \
+        || die "cannot read NatEipAllocationId of stack $net: $eip"
+      case "$eip" in None) eip="" ;; esac ;;
+  esac
+  if [ "$eip" != "$cur" ]; then
+    [ -z "$eip" ] || printf '%s\n' "$eip" >> "$mark"
     set_kv "$PDIR/params/00-network" NatEipAllocationId "$eip"
-    printf '%s\n' "$eip" > "$mark"
-    say "==> reusing the NAT Elastic IP $ip ($eip) the last teardown kept: the egress address stays the same"
-  elif [ -n "$cur" ]; then
-    set_kv "$PDIR/params/00-network" NatEipAllocationId ""
-    rm -f "$mark"
   fi
 }
 reuse_nat_eip
