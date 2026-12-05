@@ -10,7 +10,7 @@ source_of_truth: "Control Plane が起動時に読む環境変数。llama-server
 自分のネットワークで動作する llama.cpp（llama-server）を、`compose` / `native` / `docker` のデプロイメントのチャットのエンジン（`llm`）として使えます。
 画像生成の ComfyUI と同じ構成で、セッションは Control Plane を経由して利用します。
 
-## 全体像
+## 概要
 
 | ユーザーの操作 | 動作 |
 |---|---|

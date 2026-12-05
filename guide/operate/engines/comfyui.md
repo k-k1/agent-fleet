@@ -167,7 +167,7 @@ To find the file names, press "**Look at this engine's files**" on the external 
 The checkpoint, LoRA, and VAE file names that ComfyUI currently has appear, and "**Add a row with this name**" registers one. The query is sent once, when the button is pressed.
 ComfyUI does not report the family, so choose it manually.
 
-### Notes
+### Model registration notes
 
 - **Put the files directly in the kind folders.** A file in a subfolder (`checkpoints/sdxl/x.safetensors`) arrives as `x.safetensors` and fails with `Value not in list`.
 - A row that is missing a file it needs is marked. Only the declaration is checked, not whether the file is on disk.
