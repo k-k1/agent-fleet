@@ -13,8 +13,8 @@ If the deployment administrator allows it, you can also take engine models in.
 
 | Action | Result |
 |---|---|
-| Under **Engine access**, choose who may use each role. | The role disappears from the launch menu and the catalog of members who lose it. |
-| If allowed, take models in under **Inference engine models**. | The model enters the deployment's catalog. Making it selectable for members is the deployment administrator's job. |
+| Under "**Engine access**", choose who may use each role. | The role disappears from the launch menu and the catalog of members who lose it. |
+| If allowed, take models in under "**Inference engine models**". | The model enters the deployment's catalog. Making it selectable for members is the deployment administrator's job. |
 
 Whether someone may use an engine is decided in two layers.
 
@@ -27,17 +27,17 @@ GPU instances are billed by the hour, so this setting affects cost. Both layers 
 
 ## Choose the members who may use them
 
-Open **Tenant settings → Operations › Engine access**.
+Open "**Tenant settings → Operations › Engine access**".
 
 ![Who may use the inference engines: for Chat (llm) and Image generation (image), a choice of Every member or Granted members only, with a table of ticks per member below](../../assets/admin-res-engine-access-en-light.webp)
 
-1. For each role (**Chat (llm)**, **Image generation (image)**), choose **Every member** or **Granted members only**.
-2. For a role set to **Granted members only**, only the members ticked in the table may use it.
+1. For each role ("**Chat (llm)**", "**Image generation (image)**"), choose "**Every member**" or "**Granted members only**".
+2. For a role set to "**Granted members only**", only the members ticked in the table may use it.
 
 - **Tenant admins are not granted automatically.** If you use it yourself, tick your own row too.
 - Changes reach running workspaces at once. The role disappears from the launch menu and the catalog of members who lose it, and their running sessions are refused from the next request.
-- Going back to **Every member** keeps the ticks. Restricting again brings back the same people.
-- Tick first and then switch to **Granted members only**, and nobody loses access in between.
+- Going back to "**Every member**" keeps the ticks. Restricting again brings back the same people.
+- Tick first and then switch to "**Granted members only**", and nobody loses access in between.
 
 The same ticks are on the member detail too, with whether that member may use the role right now. Either place changes the same setting.
 Switching between every member and granted members only is done on this screen only.
@@ -50,11 +50,11 @@ To use it, contact the deployment administrator.
 ## Take models in
 
 Taking a model into the deployment's catalog is normally the deployment administrator's job. When they have allowed your tenant to take models in,
-**Operations › Inference engine models** appears in Tenant settings, and you can do it too. Without that item, the permission has not been given.
+"**Operations › Inference engine models**" appears in Tenant settings, and you can do it too. Without that item, the permission has not been given.
 
-1. Open **Operations › Inference engine models**.
+1. Open "**Operations › Inference engine models**".
 2. Search for a model on Hugging Face, Civitai or by URL.
-3. Read the plan on the card and press **Take it in**.
+3. Read the plan on the card and press "**Take it in**".
 
 Search and the plan card work as on the deployment administrator's screen. Details are in [Read the plan and take it in](../../operate/engines/models.md#read-the-plan-and-take-it-in).
 

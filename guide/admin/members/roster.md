@@ -16,8 +16,8 @@ Workspace metrics are collected about every five minutes and displayed in the ro
 
 ## Open the roster
 
-Open **Tenant settings → Operations → Members**. There is one card per member; press a card to go to the member detail.
-To go back from the detail, use **Back** or the breadcrumb at the top (Members › the person).
+Open "**Tenant settings → Operations → Members**". There is one card per member; press a card to go to the member detail.
+To go back from the detail, use "**Back**" or the breadcrumb at the top (Members › the person).
 
 ![The member roster. Counts "2 of 3 running" and "1 need attention", a filter, a sort and a search box sit above one card per member. Each card shows the email address and user key, the role, the workspace state, the session count and a disk gauge](../../assets/admin-roster-en-light.webp)
 
@@ -43,12 +43,12 @@ The following controls appear above the cards:
 | Last active | Shown on a stopped card. |
 | Memory and CPU | Shown only while a running card is on screen. |
 
-- **Stopped automatically** is a workspace the Control Plane stopped.
+- "**Stopped automatically**" is a workspace the Control Plane stopped.
 - A removed member whose workspace is still up stays Running or Starting, because stopping it is the next step after removing them ([Remove a member](remove.md)).
 
 ## Attention conditions
 
-A card that needs attention has a warning edge on the left and a **Needs attention** badge. Hover the badge for the reasons.
+A card that needs attention has a warning edge on the left and a "**Needs attention**" badge. Hover the badge for the reasons.
 
 | Reason | Meaning |
 |---|---|
@@ -107,7 +107,7 @@ Opening the roster does not query workspaces. Apart from memory and CPU, the fig
 
 The member detail gathers that member's workspace resources, running sessions and operations.
 
-- The **Size and limits** card names each CLI that failed to install at the last start, with the reason.
+- The "**Size and limits**" card names each CLI that failed to install at the last start, with the reason.
 - Where the home is the member's own volume, the same card also warns when the home is running low. It uses the same thresholds as the roster badge and appears only for running workspaces.
 - On local and native deployments the disk tile shows the last measurement with its age ("as of 3 minutes ago") and measures again about once a minute. On a very large home it shows "measuring…" until the first measurement finishes.
 

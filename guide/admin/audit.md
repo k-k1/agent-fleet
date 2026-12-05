@@ -11,8 +11,8 @@ Review the time, actor, target, and action for changes in your tenant, including
 
 ## Open the audit log
 
-1. Open **Tenant settings** from the account menu at the top right.
-2. Under **Operations** on the left, choose **Audit**.
+1. Open "**Tenant settings**" from the account menu at the top right.
+2. Under "**Operations**" on the left, choose "**Audit**".
 
 ![Audit in Tenant settings. A search box, the refresh button and a count at the top; below them, records in four columns: time, action, actor and target](../assets/admin-audit-en-light.webp)
 

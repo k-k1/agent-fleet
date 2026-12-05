@@ -13,19 +13,19 @@ Allow members to register their MCP servers as sources for the `watch` tool. Ses
 
 | Setting | Behavior |
 |---|---|
-| **Block** (default) | Prevents members from enabling watch sources and pauses existing sources. |
-| **Allow** | Lets members enable watch sources for individual servers. |
+| "**Block**" (default) | Prevents members from enabling watch sources and pauses existing sources. |
+| "**Allow**" | Lets members enable watch sources for individual servers. |
 
 The workspace watch engine periodically calls the servers members select. The default policy blocks member-selected code from running through the engine until the tenant allows it.
 
 ## Configure watch sources
 
-1. Open **Operations** → "**Watch sources**" in Tenant settings.
-2. Select **Allow** or **Block**. The setting is saved immediately.
+1. Open "**Operations**" → "**Watch sources**" in Tenant settings.
+2. Select "**Allow**" or "**Block**". The setting is saved immediately.
 
 !["MCP servers as watch sources". Below the explanation, the Allow / Block switch, followed by a line on the current state](../assets/admin-watch-sources-en-light.webp)
 
-Each member must opt in by turning on "**Watch source**" under **Advanced** → "**Used by**" for each server in **⚙ Settings → Connections → "MCP servers (used by sessions)"**.
+Each member must opt in by turning on "**Watch source**" under "**Advanced**" → "**Used by**" for each server in **⚙ Settings → Connections → "MCP servers (used by sessions)"**.
 
 Each change is recorded in the audit log as `tenant.watch_sources`, with `enabled=true` or `enabled=false` ([Read the audit log](audit.md)).
 Only tenant administrators and the deployment administrator can switch it.
@@ -41,7 +41,7 @@ Only tenant administrators and the deployment administrator can switch it.
 ## Behavior when watch sources are blocked
 
 - Each workspace receives the setting through the same five-minute fetch as distributed MCP servers.
-- Existing sources pause within five minutes and remain registered. They resume when the tenant returns to **Allow**.
+- Existing sources pause within five minutes and remain registered. They resume when the tenant returns to "**Allow**".
 - If the policy cannot be read, the workspace uses its last known setting. Without a cached setting, it runs no watch sources.
 
 ## Related

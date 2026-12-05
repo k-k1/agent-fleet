@@ -8,7 +8,7 @@ source_of_truth: "the Console's tenant settings, Operations › Members, the mem
 English | [日本語](remove.ja.md)
 
 When someone leaves or moves, a tenant administrator can complete every step.
-First, use **Remove member** to stop their access. Their card stays in the roster so you can continue deleting their home directory and backups.
+First, use "**Remove member**" to stop their access. Their card stays in the roster so you can continue deleting their home directory and backups.
 Once the remaining steps are complete, you can permanently delete the member from the roster.
 
 ## Overview
@@ -19,14 +19,14 @@ Destroying the workspace also deletes the home directory and connections. Perman
 
 ## The steps
 
-Go through **Operations** in the member detail in this order. The buttons for steps 3 and 4 sit in the "Cannot be undone" box.
+Go through "**Operations**" in the member detail in this order. The buttons for steps 3 and 4 sit in the "Cannot be undone" box.
 
 ![The member detail's "Operations": the "Force-stop the workspace", "Rotate git token", "Clean home" and "Remove member" buttons](../../assets/admin-member-ops-en-light.webp)
 
-1. Press **Remove member**. They lose access from the next request, and the roster shows them as removed.
-2. If the card still says Running or Starting, press **Force-stop the workspace**.
-3. Press **Clean home**. **This cannot be undone**.
-4. If **Delete backups** is offered, press it. **This cannot be undone**.
+1. Press "**Remove member**". They lose access from the next request, and the roster shows them as removed.
+2. If the card still says Running or Starting, press "**Force-stop the workspace**".
+3. Press "**Clean home**". "**This cannot be undone**".
+4. If "**Delete backups**" is offered, press it. "**This cannot be undone**".
 
 Removing a member also stops a running workspace. Step 2 is there for when it did not stop.
 
@@ -46,7 +46,7 @@ Everything in the home is erased except logins and connections.
 | Connections, git credentials, SSH keys, Claude and Codex logins | `~/repos` (uncommitted changes too), caches, everything else in the home |
 
 - Logins and connections go only when the workspace is destroyed.
-- Some deployments do not offer **Clean home**. There, the home is erased by **Destroy workspace**, offered once the member is removed. Anything it could not delete is listed.
+- Some deployments do not offer "**Clean home**". There, the home is erased by "**Destroy workspace**", offered once the member is removed. Anything it could not delete is listed.
 
 ### 4. Delete the backups
 
@@ -68,10 +68,10 @@ Everything in the home is erased except logins and connections.
 
 A removed member stays on the roster marked "removed", so that administrators can complete steps 2 to 4 later.
 
-1. In the removed member's **Operations**, press **Destroy workspace**. The home and whatever was created for this person's workspace are deleted. **This cannot be undone**.
-2. Once it is destroyed, **Delete this member** appears in the same place; press it.
+1. In the removed member's "**Operations**", press "**Destroy workspace**". The home and whatever was created for this person's workspace are deleted. "**This cannot be undone**".
+2. Once it is destroyed, "**Delete this member**" appears in the same place; press it.
 
-**Delete this member** does not appear while the workspace is still there, because the home and its cloud resources would be left with nothing pointing at them.
+"**Delete this member**" does not appear while the workspace is still there, because the home and its cloud resources would be left with nothing pointing at them.
 
 | Deleted | Kept |
 |---|---|
@@ -84,7 +84,7 @@ A removed member stays on the roster marked "removed", so that administrators ca
 
 ### The card still says Running after removing
 
-The workspace has not fully stopped. Press **Force-stop the workspace** in the member detail.
+The workspace has not fully stopped. Press "**Force-stop the workspace**" in the member detail.
 
 ### An old Git token may be exposed
 

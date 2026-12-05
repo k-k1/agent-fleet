@@ -9,14 +9,14 @@ English | [日本語](mcp-distribute.ja.md)
 
 Register an MCP server once in Tenant settings to make it available across sessions and the assistant for every member of the tenant. You can distribute a shared credential, require each member to enter their own value, or use per-member OAuth sign-in.
 
-When you add a server under **Operations → MCP distribution**, it appears in each member's MCP server list within five minutes with the **Tenant** label. Depending on how credentials are configured, members can use it immediately, see **Enter values**, or see **Sign in**. Disabling or deleting a distribution removes it from members at the next fetch. Changes take effect in sessions started after the fetch; already running sessions keep their current configuration.
+When you add a server under "**Operations → MCP distribution**", it appears in each member's MCP server list within five minutes with the "**Tenant**" label. Depending on how credentials are configured, members can use it immediately, see "**Enter values**", or see "**Sign in**". Disabling or deleting a distribution removes it from members at the next fetch. Changes take effect in sessions started after the fetch; already running sessions keep their current configuration.
 
 ## Prerequisites
 
 - **Only remote (Streamable HTTP) servers can be distributed.** `stdio` servers start local commands inside the workspace, so distributing them would allow arbitrary command execution in every member's container. Members who need `stdio` servers register them in their own settings.
 - **Verify the server in your own workspace first.** Add it personally and confirm the connection test passes before distributing it ([Add an MCP server to your sessions](../user/integrations/mcp-servers.md)).
 - **Ensure outbound traffic is allowed.** On deployments that restrict outbound traffic, the destination host must be on the allowlist ([The destination host is not allowed](#the-destination-host-is-not-allowed)).
-- **Stay within the 500-server tenant limit.** A **Distribute** or **Google Workspace preset** action that would exceed 500 distributed servers is rejected until existing entries are deleted.
+- **Stay within the 500-server tenant limit.** A "**Distribute**" or "**Google Workspace preset**" action that would exceed 500 distributed servers is rejected until existing entries are deleted.
 
 ## Distribute a server
 
@@ -28,7 +28,7 @@ When you add a server under **Operations → MCP distribution**, it appears in e
 
 ![The "Distribute an MCP server" form: display name, ID and URL, the credentials checkbox, the authentication choice and the closed Advanced section](../assets/admin-mcp-form-en-light.webp)
 
-Distributed servers appear under each member's **⚙ Settings → Connections → "MCP servers (used by sessions)"**, labeled **Tenant**. Members can test the connection and disable a distributed server in their own workspace, but cannot edit or delete it.
+Distributed servers appear under each member's **⚙ Settings → Connections → "MCP servers (used by sessions)"**, labeled "**Tenant**". Members can test the connection and disable a distributed server in their own workspace, but cannot edit or delete it.
 
 ## Decide how credentials are handled
 
@@ -130,18 +130,18 @@ The following changes invalidate members' existing sign-ins and require re-authe
    - The preset displays the redirect URI automatically when `PUBLIC_BASE_URL` is configured. Without it, the preset shows a warning and saving is disabled; ask the deployment administrator to set `PUBLIC_BASE_URL`.
 
 3. **Select services and scopes in the preset:**
-   Open Tenant settings → **Operations** → **MCP distribution** → **Google Workspace preset**. Enter the client ID and secret, select the services, and review the requested scopes.
-   - **Read-only** is selected by default. **Standard** adds selected write scopes for Gmail drafts, Drive files, Docs, Sheets, Slides, Calendar events, and Chat messages. Google restricts available tools on the endpoints used by the preset.
+   Open Tenant settings → "**Operations**" → "**MCP distribution**" → "**Google Workspace preset**". Enter the client ID and secret, select the services, and review the requested scopes.
+   - "**Read-only**" is selected by default. "**Standard**" adds selected write scopes for Gmail drafts, Drive files, Docs, Sheets, Slides, Calendar events, and Chat messages. Google restricts available tools on the endpoints used by the preset.
 
 4. **Test the connection:**
-   Press **Test connection** on a selected service to verify connectivity from your current workspace. When Google publishes both a public tool list and OAuth metadata, the test reports both **Connected** and **OAuth metadata found**.
+   Press "**Test connection**" on a selected service to verify connectivity from your current workspace. When Google publishes both a public tool list and OAuth metadata, the test reports both "**Connected**" and "**OAuth metadata found**".
 
 5. **Distribute the preset:**
-   Press **Distribute** to create one OAuth distribution per selected service.
+   Press "**Distribute**" to create one OAuth distribution per selected service.
    - Members use one shared Google sign-in for the group when Google accepts the combined request, and you can edit each server entry individually afterward.
-   - The preset sets **Sign-in group name** to `Google Workspace`. Pressing **Distribute** again with the same services populates the group name on older distributions without changing other settings.
-   - The preset enables **Tool confirmations** on each new definition because Google can request confirmation even on `/mcp/v1self` (for example, before reading external user content).
-   - Members using Claude Code or OpenCode answer on a Console confirmation card; other agents return an error stating why ([Answer an MCP confirmation card](../user/integrations/mcp-servers.md#answer-an-mcp-confirmation-card)). Re-running **Distribute** does not enable confirmations on older definitions—open each definition and select **Show confirmation cards in the Console** manually.
+   - The preset sets "**Sign-in group name**" to `Google Workspace`. Pressing "**Distribute**" again with the same services populates the group name on older distributions without changing other settings.
+   - The preset enables "**Tool confirmations**" on each new definition because Google can request confirmation even on `/mcp/v1self` (for example, before reading external user content).
+   - Members using Claude Code or OpenCode answer on a Console confirmation card; other agents return an error stating why ([Answer an MCP confirmation card](../user/integrations/mcp-servers.md#answer-an-mcp-confirmation-card)). Re-running "**Distribute**" does not enable confirmations on older definitions—open each definition and select "**Show confirmation cards in the Console**" manually.
 
 The preset uses `/mcp/v1self` where available; People API and Google Classroom use `/mcp/v1` with read-only scopes in both bundles. People API, Google Classroom, and Universal Search require Google's Developer Preview access ([Supported products and endpoints](https://developers.google.com/workspace/guides/configure-mcp-servers#supported-products)).
 
@@ -166,7 +166,7 @@ When retiring a distributed token, **save the new token in the distribution firs
 
 ## Stop outside apps from connecting with OAuth
 
-External applications such as `claude.ai` can connect to this tenant through MCP OAuth. To block external OAuth connections, configure the **MCP OAuth** section under Tenant settings → **Sign-in** → **"Allowed networks"** (shown only when the deployment enables MCP OAuth; allowed by default):
+External applications such as `claude.ai` can connect to this tenant through MCP OAuth. To block external OAuth connections, configure the "**MCP OAuth**" section under Tenant settings → "**Sign-in**" → **"Allowed networks"** (shown only when the deployment enables MCP OAuth; allowed by default):
 
 1. Clear **"Allow apps to connect through MCP OAuth"** and press **"Save"**.
 2. Confirm by pressing **"Save"** in the confirmation dialog.
@@ -177,19 +177,19 @@ When disabled:
 - The tenant is removed from the consent screen choices, and authorization code exchanges and token refreshes are rejected.
 - Other tenants and personal access tokens (PATs) are unaffected.
 
-Re-enabling this setting does not restore revoked connections; members must reconnect from their external applications. To revoke a single connection, a member removes it under **Connected apps** in **⚙ Settings → Outside access → "MCP tokens & apps"**.
+Re-enabling this setting does not restore revoked connections; members must reconnect from their external applications. To revoke a single connection, a member removes it under "**Connected apps**" in **⚙ Settings → Outside access → "MCP tokens & apps"**.
 
 ## Read the MCP call counts
 
-Open Tenant settings → **Operations** → **"MCP call counts"** to view tool calls sent by each member's workspace to distributed servers, grouped by day and server. The Control Plane collects counts from running workspaces roughly every five minutes, plus before stopping and after starting, and retains records for 400 days.
+Open Tenant settings → "**Operations**" → **"MCP call counts"** to view tool calls sent by each member's workspace to distributed servers, grouped by day and server. The Control Plane collects counts from running workspaces roughly every five minutes, plus before stopping and after starting, and retains records for 400 days.
 
 | Field | Description |
 |---|---|
-| **Sent** | Tool calls sent by the workspace, including **assumed** calls (calls sent without a confirmed response). |
-| **Refused by limit** | Calls blocked by the daily call limit ([Limit each member's daily calls](#limit-each-members-daily-calls)). |
-| **Closure** | **Open**: the day's total may still change. **Closed**: the day has ended with no pending calls. |
-| **Coverage** | **Partial**: the recorded count may be lower than actual calls sent (for example, after an unclean workspace stop). |
-| **Not collected** | No data was received by the Control Plane for that day (does not mean zero calls). |
+| "**Sent**" | Tool calls sent by the workspace, including **assumed** calls (calls sent without a confirmed response). |
+| "**Refused by limit**" | Calls blocked by the daily call limit ([Limit each member's daily calls](#limit-each-members-daily-calls)). |
+| "**Closure**" | "**Open**": the day's total may still change. "**Closed**": the day has ended with no pending calls. |
+| "**Coverage**" | "**Partial**": the recorded count may be lower than actual calls sent (for example, after an unclean workspace stop). |
+| "**Not collected**" | No data was received by the Control Plane for that day (does not mean zero calls). |
 
 - This view reports call counts, not monetary cost. For Google servers, it links to Google's cost estimator and project billing usage. Counts never match billing figures exactly because Agent Fleet counts sent tool calls while Google bills successful requests (and one tool call can trigger multiple requests).
 - Members with no collected data during the period are omitted. Self-registered servers are never counted here.
@@ -210,9 +210,9 @@ If the form or server entry shows "This destination (…) is not on the outbound
 
 To ask the deployment administrator to allow a destination host, provide:
 
-- **Host**: Hostname or domain suffix to allow (`api.example.com` or `.example.com`).
+- "**Host**": Hostname or domain suffix to allow (`api.example.com` or `.example.com`).
 - **Purpose**: Which MCP server requires access and for what workflow.
-- **Duration**: Permanent or time-bounded.
+- "**Duration**": Permanent or time-bounded.
 
 For the deployment administrator procedure, see [Control outbound traffic](../operate/secure/egress.md#approve-members-requests).
 
