@@ -181,7 +181,7 @@ Set environment variables before starting the Control Plane. This section lists 
 | Variable | Behavior |
 |---|---|
 | `AF_RUNTIME` | Sets the [deployment target](deploy-targets.md). Unknown values are rejected at startup. |
-| `AUTH` | Selects the sign-in method. Use `oauth` for Control Plane sign-in, `proxy` for an upstream gateway, or `dev` for single-user access without sign-in. The Control Plane requires an explicit value. The native runtime uses `dev`. Docker and cloud runtimes also require `AF_ALLOW_INSECURE_DEV_AUTH=1` for `dev` and reject it when `PUBLIC_BASE_URL` uses HTTPS. |
+| `AUTH` | Selects the sign-in method. Use `oauth` for Control Plane sign-in, `proxy` for an upstream gateway, or `dev` for single-user access without sign-in. There is no default. Without a value, the Control Plane refuses to start. The native runtime uses `dev`. Docker and cloud runtimes also require `AF_ALLOW_INSECURE_DEV_AUTH=1` for `dev` and reject it when `PUBLIC_BASE_URL` uses HTTPS. |
 | `DATA_DIR` | Sets the directory that stores all persistent state. Back up this directory. |
 | `AF_MASTER_KEY` | Provides the root key for encryption at rest. Losing this key makes stored credentials unrecoverable. |
 | `AF_KEY_CUSTODIAN` | Selects how encryption keys at rest are managed. The default `local` mode derives the key from `AF_MASTER_KEY`. The `kms` mode uses AWS KMS and requires `AF_KMS_KEY_ID`. Unknown or incomplete settings are rejected at startup. See [Put the keys at rest on AWS KMS](../operate/keys/kms.md). |

@@ -35,4 +35,4 @@ Look up supported features, settings, and limits. Capability tables are organize
 Other guide pages link to these reference tables. If another page gives different information about a product capability, use the value in the reference table.
 
 - For limits that have not been measured, see the relevant screen. See [Limits and defaults](limits.md) for details.
-- A dash in the Details column of the [feature catalog](features.md) indicates that the feature currently lacks a procedure page. The feature is available to the roles listed in its row.
+- A dash in the Details column of the [feature catalog](features.md) indicates that the feature currently lacks a procedure page. See the corresponding row for the feature’s availability and required role.
