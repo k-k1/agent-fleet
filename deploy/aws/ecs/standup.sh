@@ -656,7 +656,7 @@ ACCOUNT="$("${AWS[@]}" sts get-caller-identity --query Account --output text)"
 ECR_HOST="$ACCOUNT.dkr.ecr.$AF_REGION.amazonaws.com"
 echo "==> images $TAG -> $ECR_HOST"
 if [ "$AF_DRY" != 1 ]; then
-  "${AWS[@]}" ecr get-login-password | crane auth login "$ECR_HOST" -u AWS --password-stdin
+  af_ecr_login "$ECR_HOST"
 fi
 for pair in "control-plane=af-control-plane" "workspace=af-workspace"; do
   src="$FROM/${pair%%=*}:$TAG"; dst="$ECR_HOST/${pair#*=}:$TAG"
