@@ -23,8 +23,10 @@ import (
 //     sweep, repeats nothing;
 //   - Pending is the conditions that hold at the latest observation and were not told: a CI
 //     failure superseded by a push is no longer owed;
-//   - a session's own watch on the same subject and type tells it first, and the built-in then
-//     stays quiet (coveredLocked, noteUserDeliveryLocked), so a session is not told twice.
+//   - a session's own watch on the same subject and type tells it first once a read has been
+//     matched against it, and the built-in then stays quiet (coveredLocked,
+//     noteUserDeliveryLocked); before that read the built-in tells and the watch takes it as
+//     told (noteBuiltinDeliveryLocked), so a session is not told twice.
 
 // Delivery routes of a built-in subscription.
 const (
@@ -426,6 +428,18 @@ func (t Tomb) standsFor(ev Event) bool {
 	return true
 }
 
+// tellsAsWatch reports whether a built-in's notice (t) told what a watch's ev tells: the reverse of
+// standsFor, as a watch's version for a head starts with the built-in's.
+func (t Tomb) tellsAsWatch(ev Event) bool {
+	switch toldAs(ev) {
+	case typeChecksFailed, typeReady:
+		return ev.Version == t.Version || strings.HasPrefix(ev.Version, t.Version+":")
+	case typeThreads:
+		return ev.Count <= t.Count
+	}
+	return true
+}
+
 const (
 	typeChecksFailing   = "pr.checks.failing"
 	typeChecksFailed    = "pr.checks.failed"
@@ -460,19 +474,49 @@ func toldAs(ev Event) string {
 }
 
 // coveredLocked reports whether owner has a live watch of its own that tells typ on subject:
-// that watch tells it, so the built-in does not.
+// that watch tells it, so the built-in does not. A watch no read has been matched against yet
+// covers nothing: the condition may end before its first read, and then neither would tell it.
 func (e *Engine) coveredLocked(owner string, subject SubjectID, typ string, now time.Time) bool {
 	for _, s := range e.state.Subs {
-		if s.Builtin != "" || s.Done || s.Owner != owner || s.Subject != subject || !now.Before(s.Expires) {
-			continue
-		}
-		for _, t := range coverTypes(typ) {
-			if selects(s.Types, t) {
-				return true
-			}
+		if s.Read && tellsType(s, owner, subject, typ, now) {
+			return true
 		}
 	}
 	return false
+}
+
+// tellsType reports whether s is a live session watch of owner on subject that tells typ.
+func tellsType(s Subscription, owner string, subject SubjectID, typ string, now time.Time) bool {
+	if s.Builtin != "" || s.Done || s.Owner != owner || s.Subject != subject || !now.Before(s.Expires) {
+		return false
+	}
+	for _, t := range coverTypes(typ) {
+		if selects(s.Types, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// noteBuiltinDeliveryLocked runs after a built-in told its owner evs. A watch of that owner that
+// would tell the same type and has not been read yet keeps what was told (Heard), so its first
+// read does not tell it again.
+func (e *Engine) noteBuiltinDeliveryLocked(owner string, subject SubjectID, evs []Event, now time.Time) {
+	for i := range e.state.Subs {
+		s := &e.state.Subs[i]
+		if s.Read {
+			continue
+		}
+		for _, ev := range evs {
+			if !tellsType(*s, owner, subject, ev.Type, now) {
+				continue
+			}
+			if s.Heard == nil {
+				s.Heard = map[string]Tomb{}
+			}
+			s.Heard[ev.Type] = Tomb{At: now.UTC(), Version: ev.Version, Count: ev.Count}
+		}
+	}
 }
 
 // noteUserDeliveryLocked runs after a session's own watch told its owner evs. A built-in to the

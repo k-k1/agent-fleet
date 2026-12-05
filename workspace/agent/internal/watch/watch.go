@@ -199,6 +199,19 @@ type CursorSeeder interface {
 	SeedCursor(cursor, seed json.RawMessage) json.RawMessage
 }
 
+// BaselineSeeder is a CursorSeeder whose seed is the state that is history for the watch being
+// made, on a subject other watches may already read. Taking all of it into the shared cursor
+// would hide from those watches what changed since their last read, so SplitSeed takes in only
+// what is history for every watch on the subject (all of it when the cursor was never seeded)
+// and returns the rest, which the engine keeps on the new subscription (Own). Rebase is asked
+// for each event matched against a subscription that holds an Own: it returns ev as that watch
+// sees it, with cursor the read's answer, or ok false when nothing in ev is news to it.
+type BaselineSeeder interface {
+	CursorSeeder
+	SplitSeed(cursor, seed json.RawMessage) (next, own json.RawMessage)
+	Rebase(ev Event, cursor, own json.RawMessage) (Event, bool)
+}
+
 // StaleJudge is a Source that can show that a read which began before a watch was made reports,
 // for that watch, a condition that had already ended when it was made. Stale is asked about a
 // watch made while the read was in flight, with the read's answer (cursor) and the Seed of the
@@ -320,6 +333,15 @@ type Subscription struct {
 	// disk before the injection, so a crash in between loses that notice instead of repeating
 	// it; a load drops it.
 	Done bool `json:"done,omitempty"`
+	// Read marks a session's watch that a successful read of its subject was matched against.
+	// Until then it has seen nothing of the subject, so it stands in for no built-in notice
+	// (coveredLocked). Heard is what a built-in told the owner meanwhile, per built-in type, so
+	// the watch's first read does not tell it again; that read clears it.
+	Read  bool            `json:"read,omitempty"`
+	Heard map[string]Tomb `json:"heard,omitempty"`
+	// Own is what this watch alone counts as history on a subject it shares with watches made
+	// earlier (BaselineSeeder); the first read made for it clears it.
+	Own json.RawMessage `json:"own,omitempty"`
 
 	// Built-in subscriptions only (builtin.go); a session's watch leaves them empty.
 	// Builtin is the purpose that keeps the subscription.

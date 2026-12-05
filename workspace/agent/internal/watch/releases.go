@@ -395,6 +395,8 @@ type tagCursor struct {
 	// tag created again must be news even when its name was the last one told.
 	Gen    map[string]int `json:"gen,omitempty"`
 	Seeded bool           `json:"seeded,omitempty"`
+	// Fresh are the names this read reported as created, for Rebase.
+	Fresh []string `json:"fresh,omitempty"`
 }
 
 type tagSeed struct {
@@ -472,8 +474,7 @@ func (a *GitHubTags) Resolve(ctx context.Context, ref, defaultRepo string) (Reso
 	return Resolved{Subject: subj, URL: SafeURL("https://github.com/" + r.repo + "/tags"), Seed: seed}, nil
 }
 
-// SeedCursor records the tags that existed when a watch was made. A subject another watch of the
-// same second already reads keeps what it knows and adds these.
+// SeedCursor records the tags that existed when a watch was made, in a cursor no watch has seeded.
 func (*GitHubTags) SeedCursor(raw, seed json.RawMessage) json.RawMessage {
 	var cur tagCursor
 	if len(raw) > 0 {
@@ -487,6 +488,86 @@ func (*GitHubTags) SeedCursor(raw, seed json.RawMessage) json.RawMessage {
 	cur.Seeded = true
 	out, _ := json.Marshal(cur)
 	return out
+}
+
+// SplitSeed implements BaselineSeeder. A watch of the same second may already read the subject,
+// and a tag created since its last read is news to it even when the new watch's Resolve listed it:
+// such names stay out of the shared Known and become the new watch's own history.
+func (a *GitHubTags) SplitSeed(raw, seed json.RawMessage) (next, own json.RawMessage) {
+	var cur tagCursor
+	if len(raw) > 0 {
+		_ = json.Unmarshal(raw, &cur)
+	}
+	if !cur.Seeded {
+		return a.SeedCursor(raw, seed), nil
+	}
+	var s tagSeed
+	if json.Unmarshal(seed, &s) != nil {
+		return raw, nil
+	}
+	known := make(map[string]bool, len(cur.Known))
+	for _, n := range cur.Known {
+		known[n] = true
+	}
+	var mine []string
+	for _, n := range s.Known {
+		if !known[n] {
+			mine = append(mine, n)
+		}
+	}
+	if len(mine) == 0 {
+		return raw, nil
+	}
+	own, _ = json.Marshal(tagSeed{Known: sortedNames(mine)})
+	return raw, own
+}
+
+// Rebase implements BaselineSeeder: the tags of the read that were not in own, or ok false when
+// there are none.
+func (a *GitHubTags) Rebase(ev Event, raw, own json.RawMessage) (Event, bool) {
+	var o tagSeed
+	var cur tagCursor
+	if ev.Type != EventTagCreated || json.Unmarshal(own, &o) != nil || json.Unmarshal(raw, &cur) != nil {
+		return ev, true
+	}
+	m := tagSubjRE.FindStringSubmatch(string(ev.Subject))
+	if m == nil {
+		return ev, true
+	}
+	hist := make(map[string]bool, len(o.Known))
+	for _, n := range o.Known {
+		hist[n] = true
+	}
+	var fresh []string
+	for _, n := range cur.Fresh {
+		if !hist[n] {
+			fresh = append(fresh, n)
+		}
+	}
+	switch {
+	case len(fresh) == len(cur.Fresh):
+		return ev, true
+	case len(fresh) == 0:
+		return Event{}, false
+	}
+	return tagEvent(m[1], ev.Subject, fresh, cur.Gen, ev.At), true
+}
+
+// tagEvent tells the created tags fresh (sorted) of repo.
+func tagEvent(repo string, subject SubjectID, fresh []string, gen map[string]int, at time.Time) Event {
+	newest := fresh[len(fresh)-1] // names carry no date; the greatest is the best guess at the latest
+	version := newest
+	if g := gen[newest]; g > 0 {
+		version = fmt.Sprintf("%s#%d", newest, g+1)
+	}
+	var data []DataItem
+	for _, n := range fresh[:len(fresh)-1] {
+		data = append(data, DataItem{Text: "Also created: " + n})
+	}
+	return Event{
+		Source: TagsKind, Subject: subject, Type: EventTagCreated, Version: version,
+		Summary: fmt.Sprintf("New tag created in %s: %s.", repo, newest), Data: data, At: at,
+	}
 }
 
 // sortedNames returns the names sorted and without duplicates.
@@ -566,24 +647,13 @@ func (a *GitHubTags) Poll(ctx context.Context, subject SubjectID, raw json.RawMe
 		return nil, raw, Hint{}, &ErrGone{goneTagState}
 	}
 	cur.Known = sortedNames(all)
+	sort.Strings(fresh)
+	cur.Fresh = fresh
 	out, _ := json.Marshal(cur)
 
 	var evs []Event
 	if len(fresh) > 0 {
-		sort.Strings(fresh)
-		newest := fresh[len(fresh)-1] // names carry no date; the greatest is the best guess at the latest
-		version := newest
-		if g := cur.Gen[newest]; g > 0 {
-			version = fmt.Sprintf("%s#%d", newest, g+1)
-		}
-		var data []DataItem
-		for _, n := range fresh[:len(fresh)-1] {
-			data = append(data, DataItem{Text: "Also created: " + n})
-		}
-		evs = []Event{{
-			Source: TagsKind, Subject: subject, Type: EventTagCreated, Version: version,
-			Summary: fmt.Sprintf("New tag created in %s: %s.", repo, newest), Data: data, At: a.GH.clock().UTC(),
-		}}
+		evs = []Event{tagEvent(repo, subject, fresh, cur.Gen, a.GH.clock().UTC())}
 	}
 	return evs, out, Hint{After: releasesIdleAfter}, nil
 }
