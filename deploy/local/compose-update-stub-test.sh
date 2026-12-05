@@ -124,7 +124,7 @@ B
 run() { # run [args…] -> rc in $RC, output in $WORK/out.txt
   : > "$LOG"; : > "$LOG.envcf"
   RC=0
-  ( cd "$DEP" && PATH="$STUB:$PATH" STUB_LOG="$LOG" STUB_STATE="$STATE" AF_DIST_URL_BASE="file://$LAYOUT" \
+  ( cd "$DEP" && PATH="${RUN_PATH:-$STUB:$PATH}" STUB_LOG="$LOG" STUB_STATE="$STATE" AF_DIST_URL_BASE="$([ -n "${RUN_PATH:-}" ] || echo "file://$LAYOUT")" \
       AF_UPDATE_HEALTH_TIMEOUT=3 bash ./update.sh "$@" ) > "$WORK/out.txt" 2>&1 || RC=$?
 }
 called() { grep -qE "$1" "$LOG"; }
@@ -622,5 +622,35 @@ sed -i "s#^DATA_DIR=.*#DATA_DIR=$WORK/linkdata/#" "$DEP/.env"
 AF_VERSION=0.54.0 run
 [ "$RC" = 1 ] && grep -q "is a symlink" "$WORK/out.txt" || fail "symlinked DATA_DIR: rc=$RC"
 ! called 'compose (pull|stop|up)|^backup.sh' || fail "symlinked DATA_DIR: touched something"
+
+echo "== case wget: with only wget, the FIRST tag_name of a long API answer is the latest tag (#5828) =="
+# `sed | head -1` under pipefail made the writer die of SIGPIPE (141) once the answer outgrew the
+# pipe buffer. The first match is v0.54.0; the later ones are older, so taking any other is visible.
+NOCURL="$WORK/nocurl"; mkdir -p "$NOCURL"
+IFS=: read -r -a pdirs <<<"$PATH"
+for d in "${pdirs[@]}"; do
+  for f in "$d"/*; do
+    [ -x "$f" ] && [ ! -d "$f" ] || continue
+    b="${f##*/}"; case "$b" in curl|wget|docker|sed) continue ;; esac
+    [ -e "$NOCURL/$b" ] || ln -s "$f" "$NOCURL/$b"
+  done
+done
+cp "$STUB/docker" "$STUB/sed" "$NOCURL/"
+cat > "$NOCURL/wget" <<'W'
+#!/usr/bin/env bash
+case "$*" in
+  *api.github.com/repos/*/releases/latest*)
+    echo "wget latest" >> "$STUB_LOG"
+    echo '{"tag_name": "v0.54.0",'
+    i=0; while [ "$i" -lt 20000 ]; do echo "\"tag_name\": \"v0.1.$i\", \"padding\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\""; i=$((i+1)); done ;;
+  *) exit 1 ;;
+esac
+W
+chmod +x "$NOCURL/wget"
+new_deploy 0.54.0
+AF_VERSION= RUN_PATH="$NOCURL" run
+unset RUN_PATH
+called '^wget latest$' || fail "wget latest tag: the latest-release lookup never ran (AF_VERSION set?)"
+[ "$RC" = 0 ] && grep -q "already on 0.54.0" "$WORK/out.txt" || fail "wget latest tag: rc=$RC"
 
 echo "OK"

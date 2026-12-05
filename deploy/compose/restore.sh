@@ -68,7 +68,9 @@ fi
 DATA_DIR="${DATA_DIR:?DATA_DIR must be set (deploy/compose/.env)}"
 
 # Verify the archive's top-level directory name (basename of DATA_DIR).
-TOP="$(tar -tzf "$ARCHIVE" | head -1 | cut -d/ -f1)"
+# sed reads the whole listing: `head -1` closes the pipe early and tar then dies of SIGPIPE
+# (141) under pipefail once the listing outgrows the pipe buffer (#5828).
+TOP="$(tar -tzf "$ARCHIVE" | sed -n '1{s,/.*,,;p;}')"
 WANT="$(basename "$DATA_DIR")"
 if [ "$TOP" != "$WANT" ]; then
   echo "ERROR: archive top-level dir '$TOP' != DATA_DIR basename '$WANT'." >&2
