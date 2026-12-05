@@ -137,7 +137,7 @@ This check is a heuristic net rather than a complete scanner; it misses unfamili
 - If the category was renamed (for example, in another tab), the card notifies you and blocks approval; close and reopen "**Auto-run settings**".
 - After approval, the dialog closes. Reopen it to verify the saved settings.
 
-If the file as a whole or the category entry has syntax or validation errors, the card displays "**The file cannot be applied. Your current settings stay in force.**" with a list of errors and line numbers. Errors in other categories do not block comparison for yours. While the file as a whole or your entry has an error, nothing is compared until it is fixed on the default branch. When the file cannot be read at all, the card shows the read errors in the troubleshooting table below.
+If the file as a whole or the category entry has syntax or validation errors, the card displays **The file cannot be applied. Your current settings stay in force.** with a list of errors and line numbers. Errors in other categories do not block comparison for yours. While the file as a whole or your entry has an error, nothing is compared until it is fixed on the default branch. When the file cannot be read at all, the card shows the read errors in the troubleshooting table below.
 
 ## See that the file changed
 

@@ -121,7 +121,7 @@ Add a link to an issue, ticket, or pull request—optionally with a note—from 
 
 The category's agent, model, and effort act as **defaults** that individual memos can override.
 
-- **Configuration**: Set agent, model, and effort in the "**Runs with**" row of the memo edit view (**Category setting** or blank inherits the category). Sessions (`add_memo` / `update_memo`) and the Console API also accept `agentKind`, `model`, `effort`, and `route` (pass empty strings to clear; Console has no `route` field, though badges display set routes).
+- **Configuration**: Set agent, model, and effort in the "**Runs with**" row of the memo edit view ("**Category setting**" or blank inherits the category). Sessions (`add_memo` / `update_memo`) and the Console API also accept `agentKind`, `model`, `effort`, and `route` (pass empty strings to clear; Console has no `route` field, though badges display set routes).
 - **Resolution**: Blank fields inherit from the category, except selecting a different agent drops the category's model, effort, and route. The spend limit always comes from the category.
 - **Validation**: The agent must exist and allow unattended runs, model/effort must be well-formed, and `route` must be valid for that agent; invalid values fail with an error rather than being silently dropped. Model/effort compatibility is not checked at save time—unsupported values can cause run failures or be ignored. Per-memo overrides are unavailable outside auto-run categories and are cleared if moved out.
 - **Session isolation**: Runs take oldest eligible memos first; the first eligible memo fixes the run's recipe. Memos with differing effective recipes wait for separate runs, while matching ones batch up to "**Memos per session**". Tidies never merge memos with different recipes, and splits preserve the source recipe.
@@ -134,7 +134,7 @@ The category's agent, model, and effort act as **defaults** that individual memo
 A memo can wait for other memos in the same auto-run category, running only after each prerequisite finishes cleanly and all pull requests it opened are merged.
 
 1. Open the memo's edit view.
-2. Under **Waits for (other memos of this category, earlier or later)**, search and select prerequisite memos, then click **"Save"** (click **×** on a chip to remove it).
+2. Under "**Waits for (other memos of this category, earlier or later)**", search and select prerequisite memos, then click **"Save"** (click **×** on a chip to remove it).
 
 - **Search and cycles**: Filters by key, work-item title, and text (top 8 newest matches; focus the empty field to list them, and use ↑/↓, Enter, and Esc). Displays key/title (or first line when unlinked/unknown), state, date, `Follow-up N`, distinguishing prefix when needed, and hover full text. Any unreplaced memo in the category (earlier or later) can be chosen except cycles. Unavailable chips (deleted, moved, tidied) stay until removed.
 - **Session API**: Sessions specify `after` in `add_memo` / `update_memo` by memo ID or work-item key (`owner/repo#12` resolves to the newest unreplaced memo for that item). Changing `after` on an approved memo returns it to **Waits for approval**.
@@ -258,7 +258,7 @@ Already-pending memos stay **Waits for approval**; moved memos run under the des
 1. Select **"Run now"** from the category **⋯** menu (**"Category actions"**) in **"Memo queue"** or the **...** menu (**"Category actions"**) in **"Auto-run"**.
 2. `Started the run.` appears and the session launches on the next check (~1 minute; longer if starting a stopped workspace).
 
-- Takes up to "**Memos per session**" oldest waiting memos ("**Run next**" memos first; see [Put a memo first](#put-a-memo-first)).
+- Takes up to "**Memos per session**" oldest waiting memos (**Run next** memos first; see [Put a memo first](#put-a-memo-first)).
 - Enabled when at least one unblocked memo is waiting and slots are free; otherwise disabled with a tooltip reason. Control Plane still validates instruction presence, session limits, and tenant allowance on click.
 - Works when "**Run by itself**" is off, paused, outside the time window, or at "**Runs per day**", and wakes stopped workspaces.
 
@@ -268,7 +268,7 @@ Open a waiting or held memo's **⋯** menu, **"Menu"** (or right-click) in an au
 
 ### Put a memo first
 
-Open a waiting or held memo's **⋯** menu, **"Menu"** (or right-click) and choose **"Run next"** to add a "**Run next**" badge and prioritize it (oldest first among badged memos, followed by other memos oldest first) when a slot frees ("**Clear run next**" reverts it; dragging memos does not change run order).
+Open a waiting or held memo's **⋯** menu, **"Menu"** (or right-click) and choose "**Run next**" to add a **Run next** badge and prioritize it (oldest first among badged memos, followed by other memos oldest first) when a slot frees ("**Clear run next**" reverts it; dragging memos does not change run order).
 
 - Only affects queue order; approval, prerequisites, start time, time windows, daily caps, concurrency limits, and recipe isolation still apply (a badged memo with its own agent/model/effort fixes that run's recipe, and handed-back memos keep their mark active again). Blocked badged memos do not hold slots; for immediate execution, use [Run one memo now](#run-one-memo-now).
 - Sessions can pass `runNext: true` on `add_memo` (and Console API create), though existing duplicate/same-item memos are returned unchanged and `update_memo`/non-auto-run categories cannot set it.
@@ -276,7 +276,7 @@ Open a waiting or held memo's **⋯** menu, **"Menu"** (or right-click) and choo
 
 ### See the runs
 
-The **Auto-run** view in the left pane (icon after "**Memo queue**") lists all auto-run category runs (one row per run) with **open runs / your limit** in the header, unaffected by filters or working sets. Each run consumes one slot until the queue closes it, including runs waiting for an answer or review; child sessions it started, such as reviewers, share that same slot. The activity-bar icon shows open count plus an amber dot for waiting input and a red dot for unseen failures.
+The "**Auto-run**" view in the left pane (icon after "**Memo queue**") lists all auto-run category runs (one row per run) with **open runs / your limit** in the header, unaffected by filters or working sets. Each run consumes one slot until the queue closes it, including runs waiting for an answer or review; child sessions it started, such as reviewers, share that same slot. The activity-bar icon shows open count plus an amber dot for waiting input and a red dot for unseen failures.
 
 - **Filtering and working sets**: Filter case-insensitively by category, work item (title, key, `#N`, `PROJ-12`), or session/child name, slug, branch, or worktree (**Esc**/× clears, **Enter** jumps to first row; expands **Ended N** while filtering; shows `No runs match the filter.` when none match). Follows your selected [working set](../fleet/working-sets.md) (repoless and uncategorized runs always show).
 - **Grouping and rows**: Runs stay under their originating category (or **Other runs** if deleted/unrecorded), whose **...** menu offers "**Run now**", "**Run history**", and "**Show in Memo queue**", split into **Running / waiting N** and folded **Ended N**. Rows show state, work item, PR status, elapsed time, and nested child sessions; right-click or press Menu for session actions. Manually resumed/taken-over runs show a **resumed** tag under **Running / waiting**.
