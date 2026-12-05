@@ -23,7 +23,7 @@ Press **"＋ Start"** on the workspace action bar to open the **Start** screen. 
 | Start in a repository | Search and select a cloned repository to proceed to **Start working** (team repositories appear first). |
 | Other | Launch an agent in home, open a shell or SSM session, clone a new repository, or start in a new folder. |
 
-The **What would you like done?** input acts as one shared draft across sections, keeping your text and attached files as you switch sections. Picking a repository carries them into **Start working**; under **Other**, only **Launch an agent in home** uses the draft (kept until you close Start).
+The **"What would you like done?"** input acts as one shared draft across sections, keeping your text and attached files as you switch sections. Picking a repository carries them into **Start working**; under **"Other"**, only **"Launch an agent in home"** uses the draft (kept until you close Start).
 
 | Item under Other | Action |
 |---|---|

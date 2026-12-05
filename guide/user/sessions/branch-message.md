@@ -19,8 +19,8 @@ You can create a new session from one of your own past messages, carrying over t
 
 | Option | Carried history | Use case |
 |---|---|---|
-| **Redo this message** (default) | Everything before the selected message; the message itself is placed in the new session's input box as a **draft** (not sent) | Rewording and resending an instruction |
-| **Continue after it** | The selected message and the agent's reply to it | Taking a different direction from a point that went well |
+| **"Redo this message"** (default) | Everything before the selected message; the message itself is placed in the new session's input box as a **draft** (not sent) | Rewording and resending an instruction |
+| **"Continue after it"** | The selected message and the agent's reply to it | Taking a different direction from a point that went well |
 
 With **"Redo this message"**, you can either edit the draft before sending or send it as-is in one action.
 

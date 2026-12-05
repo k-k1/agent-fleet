@@ -13,8 +13,8 @@ A **space** is a dedicated folder under `~/spaces` for work that has no reposito
 
 1. Press **"＋ Start"** on the workspace action bar and open **"Start in a space"** (expanded by default on first visit).
 2. Describe the task under **"What would you like done?"** (this text is sent as the first prompt). Paste, drag and drop, or attach files with **＋**.
-3. Under **Place**, **"New space"** is selected. Enter an optional display name (if omitted, the folder name is shown).
-4. **Details** remains collapsed with a summary of the selected agent, model, and options. Expand it only to change the agent, model route, model, execution method, reasoning effort, start mode, or tool permissions (no branch field exists because a space is not a repository).
+3. Under **"Place"**, **"New space"** is selected. Enter an optional display name (if omitted, the folder name is shown).
+4. **"Details"** remains collapsed with a summary of the selected agent, model, and options. Expand it only to change the agent, model route, model, execution method, reasoning effort, start mode, or tool permissions (no branch field exists because a space is not a repository).
 5. Press the launch button (or press `Ctrl+Enter` inside the box, or `Enter` depending on your send-key preference). If files are attached, select an agent that supports attachments or remove the files first.
 
 The session opens in the chat view. The launch button includes `· ‹model›` only when a model name is displayed:
@@ -28,7 +28,7 @@ Behavior after launch depends on the agent:
 
 | Agent | Behavior in a space |
 |---|---|
-| Kinds supporting Managed | Starts Managed regardless of your usual default; switchable under **Details**. |
+| Kinds supporting Managed | Starts Managed regardless of your usual default; switchable under **"Details"**. |
 | Claude | Runs in Terminal (CLI) only; the pane opens in chat view with one-click switching to the terminal. |
 
 ## Start in a space you used before
@@ -94,11 +94,11 @@ Files attached to a space session are copied into the space's `attachments` fold
 
 ### "This workspace's Agent is too old to start in a space"
 
-The workspace is running an outdated Agent that would launch the session in home instead. Stop and start the workspace to pick up the latest image ([Pick up a new image](../workspace/recreate.md#start-from-the-latest-image)). Until then, launch in a repository or use **Other → Launch an agent in home**.
+The workspace is running an outdated Agent that would launch the session in home instead. Stop and start the workspace to pick up the latest image ([Pick up a new image](../workspace/recreate.md#start-from-the-latest-image)). Until then, launch in a repository or use **"Other" → "Launch an agent in home"**.
 
 ### "This space no longer exists"
 
-The selected space was deleted after the list was fetched. Launch is halted so nothing runs elsewhere, while your text and attachments remain in the form. Pick another place or **New space**.
+The selected space was deleted after the list was fetched. Launch is halted so nothing runs elsewhere, while your text and attachments remain in the form. Pick another place or **"New space"**.
 
 ### "Could not check whether this workspace can start in a space"
 
