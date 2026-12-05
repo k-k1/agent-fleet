@@ -178,11 +178,13 @@ ver_gt() { # ver_gt <a> <b> : a is newer than b
 # --- what is running now ----------------------------------------------------------------
 # A deployment started with `-f docker-compose.yml -f docker-compose.macos.yml` must be
 # recreated with the same files, or the CP comes back with Linux's network settings. Compose
-# records them on the container; reuse them unless the operator set COMPOSE_FILE themselves.
+# records them on the container; reuse them unless the operator set COMPOSE_FILE themselves,
+# in the shell or in .env. Compose ranks an exported COMPOSE_FILE above .env's, so exporting the
+# label's older list here would override the operator's current setting.
 CP_ID="$(docker compose ps -a -q cp 2>/dev/null)" \
   || die "cannot list the Control Plane container (docker compose ps failed): nothing was changed"
 CP_ID="${CP_ID%%$'\n'*}"
-if [ -z "${COMPOSE_FILE:-}" ] && [ -n "$CP_ID" ]; then
+if [ -z "${COMPOSE_FILE:-}" ] && [ -z "$(envval COMPOSE_FILE)" ] && [ -n "$CP_ID" ]; then
   cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null)" \
     || die "cannot read which compose files the Control Plane container was started with (docker inspect failed). Recreating it blind could drop an overlay: try again, or set COMPOSE_FILE=<the files, colon separated> yourself"
   case "$cf" in
