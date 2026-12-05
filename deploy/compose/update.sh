@@ -188,6 +188,18 @@ CP_ID="${CP_ID%%$'\n'*}"
 # the last one wins), else the default .env unless COMPOSE_DISABLE_ENV_FILE is true (a Go
 # ParseBool value). It accepts `KEY: value` and blanks around `=` as well as `KEY=value`
 # (update.sh refuses those only in the default .env).
+# Prints a compose env file without the continuation lines of a quoted multi-line value:
+# compose reads those as part of that value, so a `COMPOSE_FILE: x` line in one is not a
+# setting. The opener line (`KEY=` or `KEY:` form, with a quote that does not close) stays.
+env_without_multiline() {
+  awk -v sq="'" '
+    inq != "" { t = $0; if (inq == "\"") gsub(/\\./, "", t); if (index(t, inq) > 0) inq = ""; next }
+    { print
+      if (match($0, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_.-]*[ \t]*[=:]/)) {
+        v = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", v); c = substr(v, 1, 1); t = substr(v, 2)
+        if (c == "\"") gsub(/\\./, "", t)
+        if ((c == "\"" || c == sq) && index(t, c) == 0) inq = c } }' "$1"
+}
 env_compose_file() {
   local files f v out=""
   if [ -n "${COMPOSE_ENV_FILES:-}" ]; then
@@ -198,9 +210,9 @@ env_compose_file() {
   fi
   for f in "${files[@]}"; do
     [ -f "$f" ] || continue
-    v="$(envval COMPOSE_FILE "$f")"
+    v="$(envval COMPOSE_FILE <(env_without_multiline "$f"))"
     if [ -z "$v" ]; then
-      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:][[:space:]]*//p' "$f" | tail -n 1)"
+      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:][[:space:]]*//p' <(env_without_multiline "$f") | tail -n 1)"
       v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
     fi
     [ -z "$v" ] || out="$v"

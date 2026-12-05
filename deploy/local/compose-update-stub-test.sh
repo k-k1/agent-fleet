@@ -426,6 +426,16 @@ echo "A=1" > "$DEP/first.env"; echo "COMPOSE_FILE = docker-compose.yml" > "$DEP/
 COMPOSE_ENV_FILES=first.env,other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "blanks around = in an explicit env file: rc=$RC"
 
+echo "== case 31g: a COMPOSE_FILE-looking line inside another key's multi-line quoted value is not a setting =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+printf 'A=1\nNOTE="first\nCOMPOSE_FILE: docker-compose.yml\nCOMPOSE_FILE=docker-compose.yml\nend"\n' > "$DEP/other.env"
+COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/docker-compose.macos.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && grep -qF "composefile $DEP/docker-compose.yml:$DEP/docker-compose.macos.yml" "$LOG" || fail "multi-line value hid a fake COMPOSE_FILE: rc=$RC"
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+printf 'NOTE: "first\nCOMPOSE_FILE: docker-compose.yml\nend"\nCOMPOSE_FILE: docker-compose.yml\n' > "$DEP/other.env"
+COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "a real COMPOSE_FILE after a multi-line value was missed: rc=$RC"
+
 echo "== case 32: a running proxy (even one a profile enabled) is stopped and brought back by name; an unlistable project stops the run =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 AF_VERSION=0.54.0 run
