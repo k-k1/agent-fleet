@@ -22,6 +22,9 @@
 #   - With the ingress stack already up, a re-run with a newer AF_VERSION hands over to
 #     update.sh. The same version prints the summary again, or, when that upgrade stopped part
 #     way (update.sh exits non-zero after moving the ingress stack), runs update.sh again.
+#   - A build after a teardown reuses the NAT Elastic IP the teardown kept, when the rebuild record
+#     (capture-env.sh's) names it and it is still allocated and unattached; otherwise 00-network
+#     allocates a new one and the output says so.
 #   - master-key and cookie-secret are generated only when SSM does not have them. An existing
 #     value is never overwritten: a new master-key would make every stored secret unreadable.
 #
@@ -30,7 +33,7 @@
 #
 #   curl -fsSL <this script> | bash -s -- pause [--fast] [--keep-db] [--keep-nat] [--yes]
 #   curl -fsSL <this script> | bash -s -- resume
-#   curl -fsSL <this script> | bash -s -- teardown [--purge-retained] [--purge-secrets] [--yes]
+#   curl -fsSL <this script> | bash -s -- teardown [--purge-retained] [--purge-secrets] [--keep-nat-eip|--release-nat-eip] [--yes]
 #
 # They run the bundle's pause.sh, pause.sh --up and teardown.sh. Without --yes a run prints the
 # plan and stops. The account and region are printed before anything is changed; a teardown with
@@ -291,12 +294,13 @@ need() {
 # No argument is a build or an upgrade, as before. The lifecycle flags are the deploy scripts' own;
 # the destructive ones are never taken from AF_INSTALL_YES, which a build's answers file may hold.
 SUBCMD="" LC_YES=0 LC_FAST=0 LC_KEEP_DB=0 LC_KEEP_NAT=0 LC_PURGE_RETAINED=0 LC_PURGE_SECRETS=0
+LC_NAT_EIP=ask   # teardown: ask (the terminal is asked, no terminal keeps) | keep | release
 lifecycle_usage() {
   cat >&2 <<'EOF'
 usage: install-ecs.sh                     build or upgrade (answers: see the top of this script)
        install-ecs.sh pause [--fast] [--keep-db] [--keep-nat] [--yes]
        install-ecs.sh resume
-       install-ecs.sh teardown [--purge-retained] [--purge-secrets] [--yes]
+       install-ecs.sh teardown [--purge-retained] [--purge-secrets] [--keep-nat-eip|--release-nat-eip] [--yes]
   --yes             do it (without it the plan is printed and nothing is changed)
   --fast            pause: stop the slots and the engines' GPU boxes directly instead of waiting
                     for the Control Plane to put them to sleep (saves up to 35 minutes)
@@ -304,6 +308,10 @@ usage: install-ecs.sh                     build or upgrade (answers: see the top
   --keep-nat        pause: leave the NAT gateway in place
   --purge-retained  teardown: also delete what Persistence=retain kept (final snapshot, EFS, backups)
   --purge-secrets   teardown: also delete the SSM secrets under the deployment's prefix
+  --keep-nat-eip    teardown: keep the NAT gateway's Elastic IP, so a rebuild egresses from the same
+                    address (the default; a terminal is asked, and no terminal keeps it)
+  --release-nat-eip teardown: release it, so nothing is left unattached and billed (a rebuild takes
+                    a new address)
 EOF
 }
 if [ $# -gt 0 ]; then
@@ -321,6 +329,8 @@ if [ $# -gt 0 ]; then
       pause:--keep-nat) LC_KEEP_NAT=1 ;;
       teardown:--purge-retained) LC_PURGE_RETAINED=1 ;;
       teardown:--purge-secrets) LC_PURGE_SECRETS=1 ;;
+      teardown:--keep-nat-eip)    [ "$LC_NAT_EIP" != release ] || die_usage "--keep-nat-eip and --release-nat-eip exclude each other"; LC_NAT_EIP=keep ;;
+      teardown:--release-nat-eip) [ "$LC_NAT_EIP" != keep ] || die_usage "--keep-nat-eip and --release-nat-eip exclude each other"; LC_NAT_EIP=release ;;
       *) lifecycle_usage; die_usage "$SUBCMD does not take '$1'" ;;
     esac
     shift
@@ -590,7 +600,7 @@ capture() {
     else
       CLEANUP+=("$tmp")
       # The old record goes in first: capture-env.sh carries its AF_DEV_DEPLOY mark over (--force).
-      { mkdir -p "$tmp/$key" && { [ ! -r "$real/env" ] || cp "$real/env" "$tmp/$key/env"; }; } 2>/dev/null \
+      { mkdir -p "$tmp/$key" && { [ ! -e "$real/env" ] || cp "$real/env" "$tmp/$key/env"; }; } 2>/dev/null \
         || why="cannot stage the record under $root"
     fi
   fi
@@ -600,6 +610,14 @@ capture() {
     why="capture-env.sh failed"
   else
     why="$(capture_incomplete "$tmp/$key")" || why="the stack could not be read to check the record"
+  fi
+  # capture-env.sh writes env afresh. A release of the NAT Elastic IP that was chosen and did not
+  # finish lives only there (teardown.sh's pending-release): dropping it would turn the next run's
+  # "carry on" into a question whose default is to keep.
+  # Only a teardown's capture does: a build's record is of a new deployment, whose teardown has
+  # chosen nothing yet.
+  if [ -z "$why" ] && [ "${2:-}" = keep-pending ] && [ -r "$real/env" ] && grep -qx 'AF_NAT_EIP_FATE=pending-release' "$real/env"; then
+    grep '^AF_NAT_EIP_' "$real/env" >> "$tmp/$key/env" || why="cannot carry the pending NAT Elastic IP release into the record"
   fi
   if [ -z "$why" ]; then
     { mkdir -p "${real%/*}" && rm -rf "$real.old" && { [ ! -e "$real" ] || mv "$real" "$real.old"; } && mv "$tmp/$key" "$real" && rm -rf "$real.old" "$CAPTURE_PENDING"; } 2>/dev/null \
@@ -890,6 +908,14 @@ if [ -n "$SUBCMD" ]; then
   for f in pause.sh teardown.sh capture-env.sh; do
     [ -x "$ECS/$f" ] || die "agent-fleet $VER has no $f; use a newer AF_VERSION"
   done
+  # A bundle from before the NAT Elastic IP choice has no such flags: its teardown.sh stops on an
+  # unknown argument. Keeping is what it always did, so the flags are simply not passed; releasing
+  # cannot be done by it, and that is said before anything is changed.
+  NAT_FLAGS=1
+  if [ "$SUBCMD" = teardown ] && ! grep -q -e '--release-nat-eip' "$ECS/teardown.sh"; then
+    NAT_FLAGS=0
+    [ "$LC_NAT_EIP" != release ] || die_usage "agent-fleet $VER's teardown.sh cannot release the NAT Elastic IP; use a newer AF_VERSION. Nothing was changed"
+  fi
   # crane, fetched by an earlier build, tells capture-env.sh and teardown.sh whether the images
   # can still be had from GHCR; without it the answer is always "unknown".
   [ ! -x "$HOME_DIR/bin/crane" ] || command -v crane >/dev/null 2>&1 || { PATH="$HOME_DIR/bin:$PATH"; export PATH; }
@@ -944,7 +970,7 @@ if [ -n "$SUBCMD" ]; then
   # A half-deleted deployment cannot be read again: its earlier record is what there is.
   case "$SUBCMD:$kind" in
     pause:live) capture missing ;;
-    teardown:live) capture force ;;
+    teardown:live) capture force keep-pending ;;
     teardown:partial|teardown:gone)
       [ -r "$rec/params/30-ingress" ] || die "$STACK is ${st:-gone} and there is no record of it under $rec to carry on from" ;;
   esac
@@ -961,7 +987,11 @@ if [ -n "$SUBCMD" ]; then
     teardown)
       cmd=("$ECS/teardown.sh" --profile "$PROFILE" --region "$REGION" --stack "$STACK")
       [ "$LC_PURGE_RETAINED" = 0 ] || cmd+=(--purge-retained)
-      [ "$LC_PURGE_SECRETS" = 0 ] || cmd+=(--purge-secrets) ;;
+      [ "$LC_PURGE_SECRETS" = 0 ] || cmd+=(--purge-secrets)
+      if [ "$NAT_FLAGS" = 1 ]; then
+        [ "$LC_NAT_EIP" != keep ] || cmd+=(--keep-nat-eip)
+        [ "$LC_NAT_EIP" != release ] || cmd+=(--release-nat-eip)
+      fi ;;
   esac
 
   if [ "$LC_YES" = 1 ] && [ "$SUBCMD" = teardown ]; then
@@ -969,13 +999,33 @@ if [ -n "$SUBCMD" ]; then
       # The inventory and the plan come first: the warnings in them (an image only ECR still
       # holds) are what the FQDN is typed against. The stack is read before and after: a run of
       # teardown.sh reads its settings afresh, and what it deletes must be what was shown.
-      "${cmd[@]}" </dev/null || { say "==> the plan could not be shown (exit $?); nothing was deleted"; exit 1; }
+      plan_rc=0
+      plan_out="$("${cmd[@]}" </dev/null)" || plan_rc=$?
+      printf '%s\n' "$plan_out"
+      [ "$plan_rc" = 0 ] || { say "==> the plan could not be shown (exit $plan_rc); nothing was deleted"; exit 1; }
       say ""
       say "This deletes $fqdn ($STACK) in account $ACCOUNT, $REGION, and the contents of every home. It cannot be undone."
       printf 'Type the FQDN to go on: ' >&2
       if [ "$INTERACTIVE" = 1 ]; then IFS= read -r -u 3 typed || die "no answer on the terminal"
       else IFS= read -r typed < "$TTY" || die "no answer on the terminal"; fi
       [ "$typed" = "$fqdn" ] || die "'$typed' is not $fqdn; nothing was deleted"
+      # The plan above names the address. teardown.sh runs with no stdin here, so it cannot ask
+      # this itself; keeping is what loses nothing a rebuild wants back, and the answer for no terminal.
+      # A release chosen on an earlier run that did not finish is carried on by teardown.sh itself
+      # (pending-release in the record): asking again could overwrite it with "keep".
+      # teardown.sh says so in its plan, having checked that the choice is for this very deployment
+      # (a release chosen for an earlier one built over the same address is not carried on).
+      nat_pending=0
+      case "$plan_out" in *"the release chosen on the earlier run is carried on"*) nat_pending=1 ;; esac
+      if [ "$LC_NAT_EIP" = ask ] && [ "$nat_pending" = 1 ]; then
+        say "(the release of the NAT Elastic IP chosen on the earlier run is carried on)"
+      elif [ "$LC_NAT_EIP" = ask ] && [ "$NAT_FLAGS" = 1 ]; then
+        printf 'Keep the NAT gateway'"'"'s Elastic IP (the egress address), so a rebuild uses it again? [Y/n]: ' >&2
+        nat_answer=""
+        if [ "$INTERACTIVE" = 1 ]; then IFS= read -r -u 3 nat_answer || die "no answer on the terminal"
+        else IFS= read -r nat_answer < "$TTY" || die "no answer on the terminal"; fi
+        case "$nat_answer" in n|N|no|NO|No) cmd+=(--release-nat-eip) ;; *) cmd+=(--keep-nat-eip) ;; esac
+      fi
     else
       say "(no terminal to ask on: --yes is taken as the confirmation)"
     fi
@@ -1434,6 +1484,15 @@ esac
 # ---- first build: the parameter directory -----------------------------------
 grep -q -- '--params-dir' "$ECS/standup.sh" \
   || die "agent-fleet $VER cannot build a new deployment from this script (its standup.sh has no --params-dir); use a newer AF_VERSION"
+# set_kv <file> <key> <value>: replace the key's line, or add it.
+set_kv() {
+  if grep -q "^$2=" "$1"; then
+    awk -v k="$2" -v v="$3" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$1" > "$1.new" && mv "$1.new" "$1"
+  else
+    printf '%s=%s\n' "$2" "$3" >> "$1"
+  fi
+}
+del_kv() { awk -v k="$2" 'index($0, k "=") != 1' "$1" > "$1.new" && mv "$1.new" "$1"; }
 FRESH=0
 PDIR="$(ans PARAMS_DIR)"
 if [ -n "$PDIR" ]; then
@@ -1467,15 +1526,6 @@ else
     rm -f "$PDIR.tmp/README.md"
     printf 'AF_STACK_NETWORK=%s-network\nAF_STACK_DATA=%s-data\nAF_STACK_PLATFORM=%s-platform\n' \
       "$PREFIX" "$PREFIX" "$PREFIX" > "$PDIR.tmp/env"
-    # set_kv <file> <key> <value>: replace the key's line, or add it.
-    set_kv() {
-      if grep -q "^$2=" "$1"; then
-        awk -v k="$2" -v v="$3" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$1" > "$1.new" && mv "$1.new" "$1"
-      else
-        printf '%s=%s\n' "$2" "$3" >> "$1"
-      fi
-    }
-    del_kv() { awk -v k="$2" 'index($0, k "=") != 1' "$1" > "$1.new" && mv "$1.new" "$1"; }
     p30="$PDIR.tmp/params/30-ingress"
     set_kv "$p30" Fqdn "$fqdn"
     set_kv "$p30" HostedZoneId "$(ans ZONE)"
@@ -1555,6 +1605,81 @@ else
 fi
 FQDN="$(pval 30-ingress Fqdn)"
 SSM_PREFIX="$(pval 30-ingress SsmPrefix)"; : "${SSM_PREFIX:=/af-cp}"
+
+# ---- the NAT Elastic IP a teardown kept ---------------------------------------
+# 00-network allocates a NAT Elastic IP when NatEipAllocationId is empty, and that address is
+# Retain: it outlives the stack. The answers directory this script continues from has it empty, and
+# the rebuild record (capture-env.sh's, completed by teardown.sh) is where the kept one is named,
+# so without this every rebuild took one more address, left the kept one unattached and billed,
+# and changed the egress IP customers allow-list.
+# What 00-network is given is decided afresh on every run, from the one source that is true then:
+#   - no network stack yet: the record's address, if it is still allocated and unattached;
+#   - a network stack: what that stack was built with. standup.sh deploys 00-network again, and an
+#     empty value on a stack built with an address would replace its NAT gateway.
+# A value the operator put in the answers is theirs and stays; one this function put there is
+# recognised by the marker file, which holds the value in the answers and, while a change is under
+# way, the one it is changing to (written before the answers are, so a run cut off in between leaves
+# nothing that looks like the operator's). An id this function wrote long ago is not remembered: an
+# operator who puts it back by hand is the operator.
+reuse_nat_eip() {
+  local net net_st rec eip="" cur mark row ip="" assoc
+  [ -z "$(ans PARAMS_DIR)" ] || return 0     # a directory the operator brought decides for itself
+  net=""
+  [ ! -r "$PDIR/env" ] || net="$(sed -n 's/^AF_STACK_NETWORK=//p' "$PDIR/env" | tail -1)"
+  net="${net%\"}"; net="${net#\"}"; net="${net%\'}"; net="${net#\'}"
+  : "${net:=af-ecs-network}"
+  # Its own statement: stack_status dies on a read that fails, and inside case "$(...)" that exit
+  # status would be dropped and read as "no such stack".
+  net_st="$(stack_status "$net")"
+  mark="$PDIR/.nat-eip-from-record"
+  cur="$(pval 00-network NatEipAllocationId)"
+  if [ -n "$cur" ] && ! grep -qxF -- "$cur" "$mark" 2>/dev/null; then return 0; fi
+  case "$net_st" in
+    ""|REVIEW_IN_PROGRESS|DELETE_COMPLETE)
+      rec="$(record_root)/$(record_key)"
+      [ ! -r "$rec/params/00-network" ] || eip="$(sed -n 's/^NatEipAllocationId=//p' "$rec/params/00-network" | tail -1)"
+      if [ -n "$eip" ]; then
+        if ! row="$("${AWS[@]}" ec2 describe-addresses --allocation-ids "$eip" --query 'Addresses[0].[PublicIp,AssociationId]' --output text 2>&1)"; then
+          case "$row" in
+            *"(InvalidAllocationID.NotFound)"*) say "==> the NAT Elastic IP $eip in the rebuild record has been released: 00-network allocates a new address" ;;
+            *) die "cannot read the NAT Elastic IP $eip named in $rec/params/00-network: $row. A rebuild must not pick another address unnoticed: fix the access (ec2:DescribeAddresses), or delete the NatEipAllocationId line there to build with a new one" ;;
+          esac
+          eip=""
+        else
+          IFS=$'\t' read -r ip assoc <<< "$(printf '%s\n' "$row" | tail -1)"
+          if [ "$assoc" != None ] && [ -n "$assoc" ]; then
+            say "==> the NAT Elastic IP $ip ($eip) in the rebuild record is in use ($assoc): 00-network allocates a new address"
+            eip=""
+          else
+            say "==> reusing the NAT Elastic IP $ip ($eip) the last teardown kept: the egress address stays the same"
+          fi
+        fi
+      else
+        say "==> no rebuild record names a NAT Elastic IP: 00-network allocates a new address"
+      fi ;;
+    *)
+      eip="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$net" --query "Stacks[0].Parameters[?ParameterKey=='NatEipAllocationId'].ParameterValue" --output text 2>&1)" \
+        || die "cannot read NatEipAllocationId of stack $net: $eip"
+      case "$eip" in None) eip="" ;; esac ;;
+  esac
+  # The marker is replaced whole and only when it was written in full: a marker cut short would make
+  # an id this function wrote look like the operator's, and a stale one would be handed to CloudFormation.
+  mark_write() {
+    local v
+    : > "$mark.new" || return 1
+    for v in "$@"; do
+      [ -z "$v" ] || printf '%s\n' "$v" >> "$mark.new" || return 1
+    done
+    mv -f "$mark.new" "$mark"
+  }
+  if [ "$eip" != "$cur" ]; then
+    mark_write "$cur" "$eip" || die "cannot write $mark; nothing was changed"
+    set_kv "$PDIR/params/00-network" NatEipAllocationId "$eip"
+  fi
+  # Settled: the marker names what the answers hold now, and only that.
+  if [ -n "$eip" ]; then mark_write "$eip" || die "cannot write $mark"; else rm -f "$mark"; fi
+}
+reuse_nat_eip
 
 # ---- the secrets SSM has to hold before the build ---------------------------
 put_keys

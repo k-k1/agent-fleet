@@ -15,7 +15,7 @@ Record the deployment parameters with `capture-env.sh` if you may need to rebuil
 
 From AWS CloudShell, `curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash -s -- teardown` shows the plan, and `... | bash -s -- teardown --yes` deletes, running the script from the release bundle with the FQDN confirmation and the capture handled for you ([Pause, resume and tear down from AWS CloudShell](lifecycle.md#pause-resume-and-tear-down-from-aws-cloudshell)).
 
-Use `--purge-retained` to remove retained data resources and `--purge-secrets` to remove Control Plane secrets (under `/af-cp/*` by default). After the script finishes, release retained Elastic IP addresses and delete retained S3 buckets manually to complete the removal.
+Use `--purge-retained` to remove retained data resources and `--purge-secrets` to remove Control Plane secrets (under `/af-cp/*` by default). The NAT gateway's Elastic IP is kept unless you release it: with a terminal, `--yes` asks whether to keep it (answer `n` to release it), and `--keep-nat-eip` or `--release-nat-eip` decide without asking. With no terminal, `--yes` keeps it. After the script finishes, release the other retained Elastic IP addresses and delete retained S3 buckets manually to complete the removal.
 
 ## Deletion order and dependencies
 
@@ -182,13 +182,13 @@ The following resources are retained by default.
 |---|---|
 | The hosted zone | It is not the deployment's |
 | The `/af-cp/*` secrets, if you kept them | To redeploy into the same account. `--purge-secrets` deletes them |
-| **The NAT gateway's Elastic IP** | So a rebuild egresses from the same address ([Pin the outbound IP address](egress-ip.md)) |
+| **The NAT gateway's Elastic IP** | So a rebuild egresses from the same address, provided you kept it at the teardown and the capture is still there ([Pin the outbound IP address](egress-ip.md)). `--release-nat-eip` (or `n` at the question) releases it after the network stack, so nothing is left unattached and billed, and a rebuild then takes a new address. Only an address `00-network` allocated itself is ever released. |
 | **The egress gateway's Elastic IP** (`GatewayEip`, when the stack allocated it for `EgressRoute=gateway`) | Preserves the gateway’s outbound IP across rebuilds ([Control outbound traffic with a gateway](egress-gateway.md#elastic-ip-retention)) |
 | **The egress record bucket** (`EgressArchiveBucket`, with `EgressArchive=create`) | Retains recorded traffic after stack deletion |
 | The `60-engines` models bucket | Preserves downloaded models after stack deletion. Download times for large models from Hugging Face can vary. |
 
-- The retained stack resources use `Retain`. The script leaves them and the hosted zone in place. Control Plane secrets are deleted only with `--purge-secrets`.
-- An unattached EIP is billed (about $3.6 a month each) until you release it, and the buckets bill for what they hold.
+- The retained stack resources use `Retain`. The script leaves them and the hosted zone in place; the one exception is the NAT gateway's Elastic IP, which it releases only when asked and only if `00-network` allocated it. Control Plane secrets are deleted only with `--purge-secrets`.
+- An unattached EIP is billed (about $3.6 a month each) until you release it, and the buckets bill for what they hold. The summary names the NAT gateway's address and whether it was kept or released, and so does the capture (`NatEipAllocationId` in `params/00-network`, and `AF_NAT_EIP_FATE` in `env`).
 - To remove the deployment permanently, run the applicable command for each retained address and bucket.
 
   ```bash

@@ -34,13 +34,15 @@ aws ec2 describe-addresses --allocation-ids "$alloc" --query "Addresses[0].Publi
 
 ## 作り直してもアドレスを保つ
 
-`NatEip` には `DeletionPolicy: Retain` と `UpdateReplacePolicy: Retain` が付いています。`teardown.sh` で全部を消しても、スタックの操作でアドレスが解放されることはありません。次の構築では、その割り当て ID を渡します。
+`NatEip` には `DeletionPolicy: Retain` と `UpdateReplacePolicy: Retain` が付いています。スタックの操作でアドレスが解放されることはなく、`teardown.sh` も `--release-nat-eip` を付けるか、質問に `n` と答えない限り残します（解放を選んでも、解放するのは `00-network` が割り当てたアドレスだけ）。次の構築では、その割り当て ID を渡します。
 
 この ID は `capture-env.sh` が引き継ぎます。
 
 - スタックが自分で EIP を作ったとき、`NatEipAllocationId` は空のパラメータで、本当の ID はスタックの出力にしかありません。
 - `capture-env.sh` は、**取得した値が空のパラメータと同じ名前の出力があれば、その値を使います**。
 - そのため ID はほかのパラメータと同じように取得した状態に入り、次の構築で渡されます。
+- `install-ecs.sh` も、アドレスがまだ割り当てられていて何にも付いていなければ渡します（[CloudShell で記録から再構築する](lifecycle.ja.md#cloudshell-で記録から再構築する)）。
+- 撤去はアドレスを残すのがデフォルトで、そのことを取得した状態に記録します。意図して解放するときは `teardown.sh --release-nat-eip` を使います。取得した状態はそのアドレスを指さなくなり、再構築では新しいアドレスになります。
 
 ### 古い取得結果から構築する前に確かめる
 

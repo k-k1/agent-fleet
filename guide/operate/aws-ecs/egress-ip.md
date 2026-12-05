@@ -34,13 +34,15 @@ aws ec2 describe-addresses --allocation-ids "$alloc" --query "Addresses[0].Publi
 
 ## Keep the address across a rebuild
 
-`NatEip` carries `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`, so no stack operation, a full `teardown.sh` included, releases it. Pass its allocation id back at the next stand-up.
+`NatEip` carries `DeletionPolicy: Retain` and `UpdateReplacePolicy: Retain`, so no stack operation releases it, and `teardown.sh` keeps it unless you pass `--release-nat-eip` or answer `n` to its question (and then only when `00-network` allocated it). Pass its allocation id back at the next stand-up.
 
 `capture-env.sh` carries the id.
 
 - When the stack created the EIP itself, `NatEipAllocationId` is an empty parameter, and the real id exists only as a stack output.
 - `capture-env.sh` applies one rule: **an output whose key matches a parameter captured empty supplies the value**.
 - So the id lands in the capture like any other parameter, and the next stand-up hands it back.
+- `install-ecs.sh` hands it back too, when the address is still allocated and unattached ([Rebuild from the record in CloudShell](lifecycle.md#rebuild-from-the-record-in-cloudshell)).
+- A teardown keeps the address by default and records that in the capture. Release it on purpose with `teardown.sh --release-nat-eip`; the capture then stops naming it, and a rebuild takes a new address.
 
 ### Check an old capture before standing up from it
 

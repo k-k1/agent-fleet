@@ -59,11 +59,11 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 |---|---|---|
 | `pause` | `pause.sh` | `--yes`, `--fast`, `--keep-db`, `--keep-nat`, as the script's own. |
 | `resume` | `pause.sh --up` | None: it resumes straight away, as `--up` does. |
-| `teardown` | `teardown.sh` | `--yes`; `--purge-retained` and `--purge-secrets` stay separate, explicit options. |
+| `teardown` | `teardown.sh` | `--yes`; `--purge-retained` and `--purge-secrets` stay separate, explicit options. `--keep-nat-eip` and `--release-nat-eip` decide what happens to the NAT gateway's Elastic IP. |
 
 - The installer prints the account ID and Region (`==> account <id>, region <r>`) and the deployment it will act on before anything changes. Check them: in CloudShell they are those of the console session, unless you name a profile with `AF_PROFILE`.
 - `pause` and `teardown` change nothing without `--yes`, as above. `AF_INSTALL_YES=1`, the build's answer, is not read.
-- A teardown with `--yes` shows the plan, then asks you to type the FQDN when there is a terminal, which CloudShell has. Without a terminal, `--yes` alone confirms. It waits for a deletion still going on AWS, and stops while a deploy is. If the stack changes while the plan is on the screen, it deletes nothing.
+- A teardown with `--yes` shows the plan, then asks you to type the FQDN when there is a terminal, which CloudShell has. Without a terminal, `--yes` alone confirms. It then asks whether to keep the NAT gateway's Elastic IP (an empty answer keeps it, so a rebuild egresses from the same address); `--keep-nat-eip` or `--release-nat-eip` answers it in advance, and without a terminal the address is kept. It waits for a deletion still going on AWS, and stops while a deploy is. If the stack changes while the plan is on the screen, it deletes nothing.
 - The stack name prefix and the Region default to `af-ecs` and the CloudShell session's Region (you are asked when no `AF_INSTALL_*` answer names them); set `AF_INSTALL_STACK_PREFIX` and `AF_INSTALL_REGION` for another deployment. ECS deployments only: `ec2-single` has no pause or teardown script.
 - When the [capture](#run-capture-envsh-first) is missing, as it is once CloudShell reclaims the home directory, the installer makes it again from the live stacks. A teardown refreshes it first and deletes nothing if it cannot; a pause that cannot record only warns.
 - A pause waits up to about 35 minutes for the slots and engines to fall asleep, and CloudShell can end the session meanwhile. Run the same command again: both scripts read what AWS holds now and carry on. `pause --yes --fast` skips the wait by stopping the slots and ending the GPU instances directly, which suits a session that may not last.
@@ -157,7 +157,7 @@ The race with `--up` is bounded, not excluded, because RDS has no compare-and-st
 
 ### Rebuild from the record in CloudShell
 
-Running the installer again without a subcommand is a new build: it asks its questions, or continues the answers saved under `~/agent-fleet-ecs/`, and does not read the capture. To rebuild from the capture a teardown kept, run the bundle's `standup.sh` with the installer's own settings, in the same Region and for the same stack as the teardown:
+Running the installer again without a subcommand is a new build: it asks its questions, or continues the answers saved under `~/agent-fleet-ecs/`. It reads one thing from the capture, and only for the answers it saved itself (not a directory brought with `AF_INSTALL_PARAMS_DIR`): the NAT gateway's Elastic IP. When the capture names a `NatEipAllocationId` that is still allocated and not attached to anything, the installer hands it to `00-network`, so the rebuild egresses from the same address and no second one is allocated; it says so in its output. With no capture, or with an address that was released or is in use, it builds with a new address and says that instead. To rebuild from the capture a teardown kept, run the bundle's `standup.sh` with the installer's own settings, in the same Region and for the same stack as the teardown:
 
 ```bash
 export AWS_CONFIG_FILE=~/agent-fleet-ecs/aws/config AWS_SHARED_CREDENTIALS_FILE=~/agent-fleet-ecs/aws/credentials
