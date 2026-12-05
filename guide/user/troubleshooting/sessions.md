@@ -93,7 +93,7 @@ A session that is working, or that has a question, plan or approval waiting for 
 - A stopped Managed Cursor session cannot be moved, because its conversation is gone
 - shell and ssm sessions have no conversation to move
 
-Which sessions can be moved is in [Hand off to another session or agent](../sessions/handoff.md#which-sessions-can-be-moved).
+Which sessions can be moved is in [Hand off to another session or agent](../sessions/handoff.md#eligible-sessions).
 
 ## Cleanup will not remove something
 
@@ -105,7 +105,7 @@ Cleanup leaves alone the candidates rated **"Keep"**. The row says why.
 | Uncommitted or unpushed | Commit or push, and it becomes "Safe" or "Review" |
 | Delete-locked | Clear the lock from the session's ⋯ menu |
 
-How to remove it anyway, and how to bring back what you removed, is in [Clear away finished sessions](../sessions/cleanup.md#when-it-goes-wrong).
+How to remove it anyway, and how to bring back what you removed, is in [Clear away finished sessions](../sessions/cleanup.md#troubleshooting).
 
 ## You shared it, but the recipient sees nothing or only old conversations
 

@@ -1,5 +1,5 @@
 ---
-audience: "anyone following running sessions"
+audience: "Anyone tracking running sessions and pending responses"
 source_of_truth: "The session rows in the Sessions view of the Console's left pane, and its notifications"
 ---
 
@@ -7,89 +7,77 @@ source_of_truth: "The session rows in the Sessions view of the Console's left pa
 
 English | [日本語](status.ja.md)
 
-The session rows in the Sessions view of the left pane and the notifications tell you which sessions are working and which are waiting for your reply.
-
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Look at the state mark on each row, and open the ones that need a reply | Works on, and stops at a question, a permission request or a plan to wait for you |
-| Get notified of changes while you are not looking | Tells the Console when it reaches a stopping point or asks a question |
+The session rows in the left pane's Sessions view and Console notifications show which sessions are actively running and which are waiting for your reply.
 
 ## Read the row marks
 
-The colored icon at the start of a row is the agent's type; the mark at the end is the current state. Hover over the mark
-to see the state's name. States that need you show text as well as the mark.
+The colored icon at the start of each row identifies the agent kind, and the trailing mark shows the current state (hover over a mark to view its label). States requiring user action also display text beside the mark.
 
 ![Session rows under the repositories in the Sessions view: one with the text "Question", and rows with the stopped, working, ready and running marks](../../assets/sessions-status-en-light.webp)
 
-| What you see | Meaning | What you do |
+| Display | Meaning | Action |
 |---|---|---|
-| Working… (a spinning mark) | The agent is working | Wait |
-| Ready (a check mark) | It reached a stopping point and waits for the next instruction | Send the next instruction |
-| Question | It waits for an answer to a question | Open it and answer |
-| Plan ready | It waits for its plan to be approved or rejected | Open it, read the plan, approve or reject it |
-| Awaiting permission | It waits for permission to run a command or make an edit | Open it and allow or deny |
-| Running | A shell or SSM session is up | Nothing |
-| Stopped | The process is stopped; it can be resumed later | Resume it if you need it |
+| Working… (spinner) | The agent is running a turn. | Wait for completion. |
+| Ready (check mark) | The agent reached a stopping point and awaits input. | Send the next instruction. |
+| Question | Waiting for an answer to a question. | Open the session and answer. |
+| Plan ready | Waiting for plan approval or rejection. | Open the session, review the plan, and approve or reject. |
+| Awaiting permission | Waiting for permission to edit files or run a command. | Open the session and allow or deny. |
+| Running | A shell or SSM session is active. | None. |
+| Stopped | Process is stopped and can be resumed later. | Resume when needed. |
 
-The other states (usage limits, spend limits, background work, handoffs, abnormal exits and more) and the other marks a row
-can carry are in [Icons, badges and menus](../../ref/console-ui.md#session-states).
+For additional states (usage limits, spend limits, background work, handoffs, abnormal exits) and other row badges, see [Icons, badges and menus](../../ref/console-ui.md#session-states).
 
-- Running sessions are refreshed every 4 seconds
-- A Managed session opens straight on its conversation. A Terminal (CLI) session shows a **Chat** / **Terminal** switch at the top, and "Chat" shows the conversation tidied up turn by turn
-- Opening a stopped session shows "**Viewing history (resume to type)**", and it is read-only
+- Running sessions refresh every 4 seconds.
+- Opening a Managed session displays its conversation directly; Terminal (CLI) sessions provide a **Chat** / **Terminal** toggle at the top so you can read formatted turns in Chat view.
+- Opening a stopped session displays **"Viewing history (resume to type)"** in read-only mode.
 
 ## Get notifications
 
-When a state changes while you are not looking, a browser notification appears with the session's name in it. It does not
-appear while you have that screen open.
+When a session's state changes while you are viewing another screen, a browser notification appears containing the session name (suppressed while that session is already open in front of you).
 
-| Notification | When |
+| Notification | Trigger |
 |---|---|
-| A reply is ready | The work reached a stopping point and the session is ready for input |
+| A reply is ready | Work reached a stopping point and the session awaits input |
 | A question is waiting | The agent asked a question |
 
-- shell and SSM sessions do not notify
-- Which notifications to show, read aloud or mark with a red dot is chosen per kind in [Settings › Notifications](../settings/notifications.md)
+- `shell` and `SSM` sessions do not send these notifications.
+- Configure per-kind browser notifications, voice readout, and red dots in [Settings › Notifications](../settings/notifications.md).
 
 ### The red dot
 
-A session with a notification you have not read gets a red dot on the corner of its type icon, and its name turns bold in the left pane.
+A session with unread notifications displays a red dot on the corner of its agent icon and bold text in the left pane.
 
-- It clears when that session is shown in any pane
-- **Mark all as read** in the notification center clears it too. Just opening the bell does not
+- Showing the session in any pane clears the indicator.
+- Pressing **Mark all as read** in the notification center also clears it (simply opening the bell menu does not).
 
 ### Terminal notifications
 
-When a program in a session asks the terminal for a notification (the OSC 9 / 99 / 777 escape sequences), it arrives in the
-notification center as a "**Terminal notification**", and a browser notification appears.
+When a program inside a session emits a terminal notification escape sequence (OSC 9 / 99 / 777), it appears in the notification center as a **"Terminal notification"** and triggers a browser notification.
 
 ```sh
 printf '\e]9;Build finished\a'
 ```
 
-- Use it in a shell session to hear when a long build ends
-- The browser notification does not appear while the session is in the active pane, or when the browser has not been allowed to show notifications
-- claude, codex and opencode report the same moments their own way, so their terminal notifications are not used. The exception is claude's notification tool (`PushNotification`, off by default in claude): what claude sends with it arrives as a terminal notification
+- Useful in shell sessions for signalling when a long build completes.
+- Browser notifications are suppressed while the session is in the active pane or if browser notification permissions are denied.
+- `claude`, `codex`, and `opencode` report turn completion natively and do not use terminal notifications, except for `claude`'s `PushNotification` tool (disabled by default in claude), whose alerts arrive as terminal notifications.
 
-## When it goes wrong
+## Troubleshooting
 
 ### "Live updates paused — click to resume" is showing
 
-When no session is working and the Console window has seen no mouse, key or touch input for 10 minutes, live updates stop.
-In the meantime state changes are not shown and no notifications appear. They stop even while a session waits for a question.
+If no session is active and the Console receives no mouse, keyboard, or touch input for 10 minutes, live updates pause. While paused, state changes and notifications stop arriving (even if a session waits on a question).
 
-Press the note, use the page, or bring the window back into focus, and everything is read again and updates resume.
+Click the banner, interact with the page, or refocus the browser window to reload state and resume live updates.
 
 ### No notifications arrive
 
-- Check that the browser allows notifications from the Console
-- Check that the kind is not turned off in [Settings › Notifications](../settings/notifications.md)
-- If "Live updates paused" is showing, press it to resume
+- Verify that your browser allows notifications from the Console.
+- Check that the notification type is enabled in [Settings › Notifications](../settings/notifications.md).
+- If **"Live updates paused"** is displayed, click it to resume updates.
 
 ## Related
 
-- [Icons, badges and menus](../../ref/console-ui.md): every state and mark
-- [Reply to a session](reply.md): answering questions, permission requests and plans
+- [Icons, badges and menus](../../ref/console-ui.md): complete list of states and marks
+- [Reply to a session](reply.md): answering questions, permissions, and plans
 - [Start a session](start.md)
