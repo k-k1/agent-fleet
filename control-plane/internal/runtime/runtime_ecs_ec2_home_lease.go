@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"net"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -420,6 +421,17 @@ func ssmCommandEnded(s ssmtypes.CommandInvocationStatus) bool {
 func ssmSendRefused(err error) bool {
 	var apiErr smithy.APIError
 	return errors.As(err, &apiErr) && apiErr.ErrorFault() == smithy.FaultClient
+}
+
+// ssmSendNotMade reports whether a failed SendCommand never reached SSM: the connection
+// could not be opened, or the endpoint's name not resolved.
+func ssmSendNotMade(err error) bool {
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && opErr.Op == "dial"
 }
 
 func lockMap(which string) *sync.Map {

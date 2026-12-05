@@ -335,8 +335,8 @@ func (e *ecsEC2Runtime) remountHome(ctx context.Context, p ec2Placement, cmds ho
 	// Sends run on the claim lock's context (it ends with either lock) but on the mount
 	// lock's guard, with the claim lock's checked too.
 	sctx := withAlsoHeld(context.WithValue(cctx, homeLockKey{}, mg), cg)
-	run := func(cmd string) error {
-		err := mg.outcome(e.runOnSlot(sctx, p.instanceID, cmd))
+	run := func(cmd string, limits slotCommandLimits) error {
+		err := mg.outcome(e.runOnSlotWithin(sctx, p.instanceID, cmd, limits))
 		if lost := cg.check(); lost != nil {
 			if err == nil {
 				return lost
@@ -352,7 +352,7 @@ func (e *ecsEC2Runtime) remountHome(ctx context.Context, p ec2Placement, cmds ho
 	if err := e.remountStillWanted(cctx, p, want); err != nil {
 		return false, err
 	}
-	if err := run(cmds.check); err != nil {
+	if err := run(cmds.check, homeCommandLimits); err != nil {
 		switch {
 		case strings.Contains(err.Error(), homeMountedMarker):
 			return false, errHomeAlreadyMounted
@@ -364,15 +364,15 @@ func (e *ecsEC2Runtime) remountHome(ctx context.Context, p ec2Placement, cmds ho
 		return e.recordRemount(sctx, p, want, fmt.Errorf("check the home's mount: %w", err))
 	}
 	if cmds.efs != "" {
-		if err := run(cmds.efs); err != nil {
+		if err := run(cmds.efs, efsMountLimits); err != nil {
 			return e.recordRemount(sctx, p, want, fmt.Errorf("mount the EFS access points: %w", err))
 		}
 	}
-	if err := run(cmds.home); err != nil {
+	if err := run(cmds.home, homeCommandLimits); err != nil {
 		return e.recordRemount(sctx, p, want, fmt.Errorf("mount the home: %w", err))
 	}
 	// Success is this volume found mounted, not af-mount's word for it.
-	err = run(cmds.check)
+	err = run(cmds.check, homeCommandLimits)
 	switch {
 	case err != nil && strings.Contains(err.Error(), homeMountedMarker):
 		err = nil

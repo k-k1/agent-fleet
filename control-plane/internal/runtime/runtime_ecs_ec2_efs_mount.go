@@ -35,10 +35,18 @@ const efsMountTimeoutSec = 90
 // image does not carry it.
 const efsHelperInstallTimeoutSec = 120
 
+// efsTimeoutKillAfterSec is how long each `timeout` above waits after its SIGTERM before it
+// sends SIGKILL. Without it a child that ignores TERM outlives its limit, and no limit of the
+// script as a whole holds: `timeout` runs it in a process group the agent's kill misses.
+const efsTimeoutKillAfterSec = 10
+
 // efsMountLimits bounds the mount script under the home's lock: the helper's install and
 // one mount per access point, each under its own `timeout`, with room to spare. Those
-// children are what tail covers.
-var efsMountLimits = slotCommandLimits{exec: 10 * time.Minute, tail: efsHelperInstallTimeoutSec * time.Second}
+// children are what tail covers: the longest of them, and its kill-after.
+var efsMountLimits = slotCommandLimits{
+	exec: 10 * time.Minute,
+	tail: (max(efsHelperInstallTimeoutSec, efsMountTimeoutSec) + efsTimeoutKillAfterSec) * time.Second,
+}
 
 // efsUmountBudget bounds the best-effort unmount on a release or a quarantine.
 const efsUmountBudget = 45 * time.Second
@@ -86,12 +94,12 @@ func efsMountCommand(fsID string, apIDs []string, dir, mountinfo string) (string
 	fmt.Fprintf(&b, "set -eu\nFS=%s MOUNTINFO='%s'\n", fsID, mountinfo)
 	// The install is bounded like the mounts: this runs under the home's mount lock, and a
 	// slot without a route to the package repository would otherwise hold it.
-	fmt.Fprintf(&b, "{ command -v mount.efs || [ -x /sbin/mount.efs ]; } >/dev/null 2>&1 || timeout %d dnf install -y -q amazon-efs-utils\n", efsHelperInstallTimeoutSec)
+	fmt.Fprintf(&b, "{ command -v mount.efs || [ -x /sbin/mount.efs ]; } >/dev/null 2>&1 || timeout -k %d %d dnf install -y -q amazon-efs-utils\n", efsTimeoutKillAfterSec, efsHelperInstallTimeoutSec)
 	b.WriteString(`mnt() {
   mkdir -p "$2"
   if awk -v m="$2" '$5 == m { found = 1 } END { exit !found }' "$MOUNTINFO"; then return 0; fi
 `)
-	fmt.Fprintf(&b, `  timeout %d mount -t efs -o tls,accesspoint="$1",nosuid,nodev "$FS:/" "$2" && return 0`+"\n", efsMountTimeoutSec)
+	fmt.Fprintf(&b, `  timeout -k %d %d mount -t efs -o tls,accesspoint="$1",nosuid,nodev "$FS:/" "$2" && return 0`+"\n", efsTimeoutKillAfterSec, efsMountTimeoutSec)
 	b.WriteString(`  echo "mounting access point $1 at $2 failed; the file system's security group must admit the slot security group on 2049 (40-ec2-pool, SlotEfsIngress)" >&2
   exit 1
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -301,27 +302,176 @@ func TestECSEC2SendCommandHasNoSDKRetry(t *testing.T) {
 }
 
 // The EFS mount runs under its own limits: the helper's install and two mounts, each under
-// a `timeout` whose child the agent's kill does not reach.
+// a `timeout` whose child the agent's kill does not reach, so each `timeout` must kill too,
+// and the tail cover the longest of them with its kill-after.
 func TestECSEC2EFSMountCarriesItsOwnLimits(t *testing.T) {
-	if got, want := (&ecsEC2Runtime{}).slotCommandRunBound(efsMountLimits),
-		10*time.Minute+efsHelperInstallTimeoutSec*time.Second+slotCommandKillMargin; got != want {
-		t.Errorf("run bound = %s, want %s", got, want)
+	script, err := efsMountCommand("fs-1", []string{"fsap-1", "fsap-2"}, ec2EFSMountBase+"/M-1", slotMountInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeouts := regexp.MustCompile(`timeout (-k (\d+) )?(\d+) `).FindAllStringSubmatch(script, -1)
+	if len(timeouts) != 2 {
+		t.Fatalf("the script runs %d timeouts, want the install's and the mount's:\n%s", len(timeouts), script)
+	}
+	var budget time.Duration
+	for _, m := range timeouts {
+		if m[1] == "" {
+			t.Errorf("%q sends no SIGKILL: a child that ignores TERM outlives every bound", m[0])
+		}
+		limit, _ := strconv.Atoi(m[3])
+		kill, _ := strconv.Atoi(m[2])
+		budget = max(budget, time.Duration(limit+kill)*time.Second)
+	}
+	if efsMountLimits.tail < budget {
+		t.Errorf("tail %s is short of the longest timeout and its kill-after, %s", efsMountLimits.tail, budget)
 	}
 	if efsMountLimits.exec < (efsHelperInstallTimeoutSec+2*efsMountTimeoutSec)*time.Second+time.Minute {
 		t.Errorf("exec %s leaves the script's own timeouts no room", efsMountLimits.exec)
 	}
+	if got, want := (&ecsEC2Runtime{}).slotCommandRunBound(efsMountLimits),
+		efsMountLimits.exec+efsMountLimits.tail+slotCommandKillMargin; got != want {
+		t.Errorf("run bound = %s, want %s", got, want)
+	}
+
 	h := newEC2Harness(t)
 	homeOnSlot(h)
 	t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice") })
 	h.rt.base.cfg.efsFileSystem = "fs-1"
 	h.rt.base.membershipID = "M-1"
-	err := h.rt.mountMemberEFS(context.Background(), ec2Placement{volumeID: "vol-1", instanceID: "i-hot"},
+	err = h.rt.mountMemberEFS(context.Background(), ec2Placement{volumeID: "vol-1", instanceID: "i-hot"},
 		ec2Prep{claudeAP: "fsap-1", keepAP: "fsap-2"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := h.ssmc.sent[0].Parameters["executionTimeout"]; len(got) != 1 || got[0] != "600" {
 		t.Errorf("executionTimeout = %q, want 600", got)
+	}
+}
+
+// The re-mount after a reboot sends the same EFS script under the same limits, and its home
+// commands under the home's.
+func TestRemountSendsEachScriptUnderItsLimits(t *testing.T) {
+	h, f, _ := remountHarness(t)
+	_ = f.sweep(context.Background())
+	h.ssmc.mu.Lock()
+	defer h.ssmc.mu.Unlock()
+	efs := 0
+	for _, in := range h.ssmc.sent {
+		lines := in.Parameters["commands"]
+		want := "300"
+		if strings.Contains(lines[len(lines)-1], "mount -t efs") {
+			want = "600"
+			efs++
+		}
+		if got := in.Parameters["executionTimeout"]; len(got) != 1 || got[0] != want {
+			t.Errorf("%q: executionTimeout = %q, want %s", slotCommandLabel(lines[len(lines)-1]), got, want)
+		}
+	}
+	if efs != 1 {
+		t.Fatalf("EFS mounts sent = %d, want 1", efs)
+	}
+}
+
+// lostOnce answers the first SendCommand of a command containing hold the way a lost answer
+// looks (a server fault) after the fake has taken it, or, with dial set, the way a
+// connection that was never opened does (and takes nothing).
+type lostOnce struct {
+	*fakeSSMCmd
+	hold string
+	dial bool
+	done atomic.Bool
+}
+
+func (s *lostOnce) SendCommand(ctx context.Context, in *ssm.SendCommandInput, opts ...func(*ssm.Options)) (*ssm.SendCommandOutput, error) {
+	lines := in.Parameters["commands"]
+	if !strings.Contains(lines[len(lines)-1], s.hold) || s.done.Swap(true) {
+		return s.fakeSSMCmd.SendCommand(ctx, in, opts...)
+	}
+	if s.dial {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	}
+	if _, err := s.fakeSSMCmd.SendCommand(ctx, in, opts...); err != nil {
+		return nil, err
+	}
+	return nil, &smithy.GenericAPIError{Code: "InternalServerError", Fault: smithy.FaultServer}
+}
+
+// Under a lock, a send that may have run unseen — its answer lost, or SSM's delivery timed
+// out — is not followed by another until it can no longer run: neither the same command
+// again nor whatever the caller does next under the lock. A connection that never opened
+// sent nothing and is retried at once.
+func TestECSEC2MaybeRunSendIsWaitedOutUnderALock(t *testing.T) {
+	deliveryTimedOut := func(id string) *ssm.GetCommandInvocationOutput {
+		if strings.HasSuffix(id, "#1") {
+			return &ssm.GetCommandInvocationOutput{Status: ssmtypes.CommandInvocationStatusTimedOut,
+				StatusDetails: aws.String("Delivery Timed Out")}
+		}
+		return nil
+	}
+	for name, tc := range map[string]struct {
+		lost       bool
+		dial       bool
+		invocation func(string) *ssm.GetCommandInvocationOutput
+		waitsOut   bool
+	}{
+		"answer lost":        {lost: true, waitsOut: true},
+		"delivery timed out": {invocation: deliveryTimedOut, waitsOut: true},
+		"never connected":    {lost: true, dial: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newEC2Harness(t)
+			t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice") })
+			num := &numberedSSM{fakeSSMCmd: h.ssmc}
+			h.rt.ssmc = num
+			if tc.lost {
+				h.rt.ssmc = &lostOnce{fakeSSMCmd: h.ssmc, hold: "af-umount", dial: tc.dial}
+			}
+			h.ssmc.invocation = tc.invocation
+			var waited time.Duration
+			h.rt.sleep = func(_ context.Context, d time.Duration) error { waited = max(waited, d); return nil }
+			lctx, unlock, err := h.rt.lockHome(context.Background(), homeLockMount)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unlock()
+			t0 := time.Now()
+			if err := h.rt.runOnSlot(lctx, "i-hot", "af-umount /af-home/M-1"); err != nil {
+				t.Fatalf("runOnSlot = %v, want the later send's success", err)
+			}
+			_, unknownUntil := homeGuardOf(lctx).open()
+			if tc.dial {
+				if waited > 3*time.Second || !unknownUntil.IsZero() {
+					t.Errorf("waited %s, unknown until %v: a send that never connected was taken as possibly run", waited, unknownUntil)
+				}
+				return
+			}
+			start := sentStart(t, h.ssmc.sent[0])
+			until := start.Add(h.rt.slotCommandRunBound(homeCommandLimits) + slotClockSkew)
+			if t0.Add(waited).Before(until.Add(-time.Second)) {
+				t.Errorf("sent again after %s; the first could run until %s past", waited, until.Sub(t0))
+			}
+		})
+	}
+}
+
+// A context that has already ended sends nothing, and leaves nothing for the lock to wait for.
+func TestECSEC2EndedContextSendsNothing(t *testing.T) {
+	h := newEC2Harness(t)
+	t.Cleanup(func() { homeMountLocks.Delete("af-ws-acme-alice") })
+	lctx, unlock, err := h.rt.lockHome(context.Background(), homeLockMount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithCancel(lctx)
+	cancel()
+	err = h.rt.runOnSlot(ctx, "i-hot", "af-umount /af-home/M-1")
+	if !errors.Is(err, errSlotCommandNotSent) {
+		t.Errorf("runOnSlot = %v, want errSlotCommandNotSent", err)
+	}
+	cmds, unknownUntil := homeGuardOf(lctx).open()
+	if n := len(h.ssmc.sent); n != 0 || len(cmds) != 0 || !unknownUntil.IsZero() {
+		t.Errorf("sends %d, recorded %v, unknown until %v; want nothing", n, cmds, unknownUntil)
 	}
 }
 

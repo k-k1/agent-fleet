@@ -316,8 +316,11 @@ func (e *ecsEC2Runtime) runOnSlot(ctx context.Context, instanceID, command strin
 // than a failure.
 //
 // Every send is bounded (slotCommandBounds): it starts within slotCommandDeliveryBound or
-// not at all. One the guard refused is sent again; so is one SSM gave up delivering, once
-// its start has passed, so a slot whose agent is away is waited for as long as ctx lasts.
+// not at all. One the guard refused is sent again at once. One that may have run without
+// being seen (SSM gave up delivering it, or the send's answer was lost) is sent again only
+// once it can no longer run (resendAfter), so two copies never run together and nothing
+// the caller does next can be overtaken by it. A slot whose agent is away is thus waited
+// for as long as ctx lasts.
 //
 // Under a home lock (homeGuardOf) each send is preceded by the lock's check, its start is
 // held within the lease, it runs for at most limits.exec, and it is recorded on the lock
@@ -349,9 +352,13 @@ func (e *ecsEC2Runtime) runOnSlotWithin(ctx context.Context, instanceID, command
 			if err := also.check(); err != nil {
 				return notSent(fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err))
 			}
+			if err := ctx.Err(); err != nil {
+				return notSent(fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err))
+			}
 			var ok bool
 			b, ok = slotCommandBoundsAt(e.now(), e.slotClockSkew(), e.slotCommandRunBound(limits), g, also)
 			var err error
+			wait := 3 * time.Second
 			if ok {
 				// A map per send: the input is not to be changed once handed over.
 				params := map[string][]string{"commands": {slotCommandGuard(b.start), command}}
@@ -371,9 +378,10 @@ func (e *ecsEC2Runtime) runOnSlotWithin(ctx context.Context, instanceID, command
 					g.sent(cmdID, instanceID, b.until)
 					break
 				}
-				if err == nil || !ssmSendRefused(err) {
+				if err == nil || !(ssmSendRefused(err) || ssmSendNotMade(err)) {
 					g.sendUnknown(b.until)
 					maybeSent = true
+					wait = e.resendAfter(g, b)
 				}
 			} else {
 				err = errors.New("the home's lease is about to run out; waiting for its renewal")
@@ -386,7 +394,7 @@ func (e *ecsEC2Runtime) runOnSlotWithin(ctx context.Context, instanceID, command
 				log.Printf("ecs-ec2: slot %s is not answering SSM yet (attempt %d, %q): %v",
 					instanceID, attempt, slotCommandLabel(command), err)
 			}
-			if err := e.sleep(ctx, 3*time.Second); err != nil {
+			if err := e.sleep(ctx, wait); err != nil {
 				return notSent(fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err))
 			}
 		}
@@ -397,11 +405,9 @@ func (e *ecsEC2Runtime) runOnSlotWithin(ctx context.Context, instanceID, command
 		switch {
 		case slotCommandRefusedLate(inv):
 		case slotCommandDeliveryTimedOut(inv):
-			// It stays recorded until its bounds pass (waitSlotCommand did not end it), and
-			// the next send waits until its start is past by the slot's clock too, so the
-			// two cannot both start.
+			// It stays recorded until its bounds pass (waitSlotCommand did not end it).
 			maybeSent = true
-			wait := max(3*time.Second, b.start.Add(e.slotClockSkew()).Sub(e.now()))
+			wait := e.resendAfter(g, b)
 			if attempt%5 == 1 {
 				log.Printf("ecs-ec2: %q was not delivered to %s within its bound (attempt %d); sending it again in %s",
 					slotCommandLabel(command), instanceID, attempt, wait.Round(time.Second))
@@ -424,6 +430,19 @@ func (e *ecsEC2Runtime) runOnSlotWithin(ctx context.Context, instanceID, command
 			return notSent(fmt.Errorf("ssm send %q to %s: %w", slotCommandLabel(command), instanceID, err))
 		}
 	}
+}
+
+// resendAfter is how long to wait before sending again after a send b that may have run
+// unseen. Under a lock, until it can no longer run (b.until): SSM's word that it was not
+// delivered is no proof, and a copy still running could undo what the next send, or the
+// caller's next step under the same lock, does. Outside a lock, where every command is one
+// that may run twice in a row (a wipe, a grow, an EFS unmount), until it can no longer start.
+func (e *ecsEC2Runtime) resendAfter(g *homeLockGuard, b slotCommandBounds) time.Duration {
+	at := b.until
+	if g == nil {
+		at = b.start.Add(e.slotClockSkew())
+	}
+	return max(3*time.Second, at.Sub(e.now()))
 }
 
 // waitSlotCommand polls one sent command until SSM reports it final, and returns its last
