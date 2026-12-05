@@ -195,9 +195,10 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		dirOf[s.Name] = s.Dir
 	}
 	var notices []prNoticeHold
-	// While the watch state cannot be read the engine takes no notice input, so a held link keeps
-	// the state the engine last saw: recorded now, the change would be history to the poll after
-	// the read passes, and never told (watch.Engine.TakesBuiltins).
+	// While the watch state cannot be read the engine takes no notice input
+	// (watch.Engine.TakesBuiltins), and a merge or close recorded on the link now would be history
+	// to the poll after the read passes. Such a change is told here instead, as
+	// recordWatchedLinkStates tells one, and recorded only once it is in the outbox.
 	takes := prNoticesEngine().TakesBuiltins()
 	for i := range sessions {
 		s := &sessions[i]
@@ -215,13 +216,18 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		state := prLinkState(s.PR)
 		facts := prLinkFacts(s.PR)
 		cur, held := heldLink(s.Links, provider, key)
-		if held && !takes {
-			continue
-		}
 		// An answer older than the read the link holds says nothing new and must not prompt a
 		// notice or a write (session.PRReadStale).
 		if held && session.PRReadStale(cur.Facts, facts) {
 			continue
+		}
+		if held && !takes && cur.State != state {
+			// Under the once key the engine's notice uses, so the two never both tell it.
+			if kind, extra := prNotice(provider, s.PR, role, cur, now); kind == prMergedNotice || kind == prClosedNotice {
+				if !sendPRNotice(s, kind, provider, key, extra, s.PR) {
+					continue // facts included: they are one read with the state, tried again next poll
+				}
+			}
 		}
 		// Told only about a PR the row still holds: a PR removed by hand is no longer the
 		// session's, and a PR seen for the first time is linked on this poll and told from the next.
