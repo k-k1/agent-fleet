@@ -12,6 +12,7 @@ package sessionx
 import (
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/gitx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/httpx"
 	"github.com/k-k1/agent-fleet/workspace/agent/internal/session"
+	"github.com/k-k1/agent-fleet/workspace/agent/internal/watch"
 )
 
 type linkReq struct {
@@ -195,6 +197,14 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		dirOf[s.Name] = s.Dir
 	}
 	var notices []prNoticeHold
+	// While the watch state cannot be read the engine takes no notice input
+	// (watch.Engine.TakesBuiltins), and a merge or close recorded on the link now would be history
+	// to the poll after the read passes (tellClosesNow).
+	takes := prNoticesEngine().TakesBuiltins()
+	var toldNow map[watch.SubjectID]bool
+	if !takes {
+		toldNow = tellClosesNow(sessions, dirOf, now)
+	}
 	for i := range sessions {
 		s := &sessions[i]
 		if s.PR == nil || s.PR.Number <= 0 {
@@ -215,6 +225,12 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		// notice or a write (session.PRReadStale).
 		if held && session.PRReadStale(cur.Facts, facts) {
 			continue
+		}
+		if held && !takes && cur.State != state {
+			if kind, _ := prNotice(provider, s.PR, role, cur, now); (kind == prMergedNotice || kind == prClosedNotice) &&
+				!toldNow[prSubject(provider, key)] {
+				continue // facts included: they are one read with the state, tried again next poll
+			}
 		}
 		// Told only about a PR the row still holds: a PR removed by hand is no longer the
 		// session's, and a PR seen for the first time is linked on this poll and told from the next.
@@ -246,6 +262,50 @@ func recordBranchPRs(sessions []session.Session, now time.Time) {
 		}
 	}
 	syncPRNotices(notices, now)
+}
+
+// tellClosesNow tells, while the watch engine takes no notice input, each GitHub merge or close
+// this poll would record on a working link, to the holder the engine would name (prHoldBefore),
+// as recordWatchedLinkStates tells one. It reports, per PR, whether the notice is in the outbox:
+// only then may the poll record the change, which might otherwise never be told (the link
+// unlinked or its session deleted before the read passes). The once key is the one the engine's
+// notice uses, so the two never both tell it. GitHub's close time is stable; Bitbucket's is its
+// last update, which moves, and the engine would key the same close anew on its first sight
+// after the read passes, so a Bitbucket close is left unrecorded for the engine to tell then.
+func tellClosesNow(sessions []session.Session, dirOf map[string]string, now time.Time) map[watch.SubjectID]bool {
+	type cand struct {
+		hold prNoticeHold
+		row  *session.Session
+	}
+	var cands []cand
+	for i := range sessions {
+		s := &sessions[i]
+		if s.PR == nil || s.PR.Number <= 0 || (s.OriginSession != "" && dirOf[s.OriginSession] == s.Dir) {
+			continue
+		}
+		provider, key, ok := prLinkKey(s.PR)
+		if !ok || provider != "github" {
+			continue
+		}
+		cur, held := heldLink(s.Links, provider, key)
+		if !held || session.PRReadStale(cur.Facts, prLinkFacts(s.PR)) || cur.State == prLinkState(s.PR) {
+			continue
+		}
+		if kind, _ := prNotice(provider, s.PR, session.LinkWorking, cur, now); kind == prMergedNotice || kind == prClosedNotice {
+			cands = append(cands, cand{prNoticeHold{name: s.Name, provider: provider, key: key, link: cur, pr: s.PR}, s})
+		}
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return prHoldBefore(cands[i].hold, cands[j].hold) })
+	told := map[watch.SubjectID]bool{}
+	for _, c := range cands {
+		subject := prSubject(c.hold.provider, c.hold.key)
+		if _, done := told[subject]; done {
+			continue
+		}
+		kind, extra := prNotice(c.hold.provider, c.hold.pr, session.LinkWorking, c.hold.link, now)
+		told[subject] = sendPRNotice(c.row, kind, c.hold.provider, c.hold.key, extra, c.hold.pr)
+	}
+	return told
 }
 
 // prLinkKey is the provider and inbox key of a PR, read from its URL: the PR row carries no repo

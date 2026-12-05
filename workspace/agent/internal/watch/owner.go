@@ -3,6 +3,7 @@ package watch
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -22,10 +23,16 @@ type StateUnreadable interface {
 
 // StateLoader is a Store that tells found, absent and unreadable apart from one read, so a read
 // that fails and a second look that succeeds cannot be taken for "nothing is stored". The engine
-// prefers it to Load and StateUnreadable.
+// prefers it to Load and StateUnreadable. An error that wraps ErrStateDamaged says the state was
+// read and holds nothing usable; any other error may pass and leave a good state behind.
 type StateLoader interface {
 	LoadState() (st State, found bool, err error)
 }
+
+// ErrStateDamaged marks a LoadState error for a stored state that was read whole and is no state
+// (an empty file, one that does not decode). Reading it again gives the same answer, so the engine
+// may save over it; it never saves over a state it failed to read for any other reason.
+var ErrStateDamaged = errors.New("the stored watch state is damaged")
 
 // wakesOwner reports whether s can still start owner's session or put input into it. A
 // built-in delivered to the member puts nothing into the session. One whose deliveries are
