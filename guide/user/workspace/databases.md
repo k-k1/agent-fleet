@@ -10,20 +10,12 @@ English | [日本語](databases.ja.md)
 PostgreSQL and MySQL run inside your workspace. You need neither Docker nor an outside service, so tests that use a
 database run right there.
 
-## How it works
+## Overview
 
-| What you do | What the agent does |
-|---|---|
-| Ask for the tests | Gets a connection URL with `af-db`, hands it to the tests and runs them |
-| Look at, start or create databases on the **Databases** tab | Starts the server if needed and creates the working copy's database |
-| Stop them before a memory-heavy build | Stops them with `af-db down` when asked |
-
-[`af-db`](../../ref/cli/af-db.md) is the command that runs the workspace's databases. Agents already know how to use it, so asking "make the
-database tests pass too" is enough.
+Use [`af-db`](../../ref/cli/af-db.md) to start a server as needed, create a database for the working copy, and get a connection URL. Agents can pass the URL to database-backed tests, or stop the server with `af-db down` before a memory-intensive build. The Console's **Databases** tab also supports inspecting, starting, and creating databases.
 
 > [!NOTE]
-> **Cursor is the one agent that does not know this command.** When you ask Cursor, add something like
-> "set up PostgreSQL with `af-db`".
+> Agents receive instructions for `af-db` except in Cursor. For Cursor, give an explicit instruction such as “Set up PostgreSQL with `af-db`.”
 
 ## Run tests against PostgreSQL
 
@@ -36,10 +28,10 @@ go test -count=1 ./...
 MY_DB_URL="$(af-db url)" go test -count=1 ./...
 ```
 
-- The first run downloads, initialises and starts the server, so it can take a few minutes
-- **Each working copy gets one** database. Two sessions on the same working copy share it
-- The default URL connects over a unix socket. For a driver that needs TCP, such as JDBC, use `af-db url --tcp`
-- The ports are 5432 for PostgreSQL and 3306 for MySQL, the frameworks' own defaults, so connection strings need no change
+- The first run downloads, initialises and starts the server, so it can take a few minutes.
+- **Each working copy gets one** database. Two sessions on the same working copy share it.
+- The default URL connects over a unix socket. For a driver that needs TCP, such as JDBC, use `af-db url --tcp`.
+- The ports are 5432 for PostgreSQL and 3306 for MySQL, the frameworks' own defaults, so connection strings need no change.
 
 Stop the server when you are done.
 
@@ -59,10 +51,10 @@ af-db up mysql
 eval "$(af-db env mysql)"
 ```
 
-- Only the shell that ran `eval "$(af-db env mysql)"` gets `AF_DB_URL_MYSQL` and `DATABASE_URL`
-- For the `go-sql-driver/mysql` form, use `af-db url mysql --format=go-dsn`
-- It keeps about 226 MB of memory resident (PostgreSQL about 47 MB)
-- The first install downloads about 63 MB on x86_64 and about 909 MB on arm64 (about 147 MB once installed on arm64)
+- Only the shell that ran `eval "$(af-db env mysql)"` gets `AF_DB_URL_MYSQL` and `DATABASE_URL`.
+- For the `go-sql-driver/mysql` form, use `af-db url mysql --format=go-dsn`.
+- It keeps about 226 MB of memory resident (PostgreSQL about 47 MB).
+- The first install downloads about 63 MB on x86_64 and about 909 MB on arm64 (about 147 MB once installed on arm64).
 
 ## Manage them from the Console
 
@@ -71,28 +63,28 @@ is running.
 
 ![The Databases tab. PostgreSQL 17 is running with two databases, the working copy's af_webshop_3f9a1c and scratch, each with its connection URL and Copy, Connect, Delete and Reset buttons; MySQL 8.4 is not installed and offers "Install and start"](../../assets/ws-databases-en-light.webp)
 
-| Action | What it does |
+| Action | Behavior |
 |---|---|
-| Install and start / Start | Starts the engine, installing it first if needed |
-| Stop ▾ | Pick **Stop** or **Stop and remove data** |
-| Start with the workspace | Starts that engine every time the workspace starts. Off by default |
-| Socket / TCP | Switches the form of the URL you copy |
-| Copy | Copies that row's database URL |
-| Connect | Opens a shell session connected to that database with `psql` / `mysql` |
-| Create | Creates a database with a name you choose (`af-db create --db=<name>`) |
-| Delete | Deletes one database with everything in it. Connections still open are cut |
-| Reset | Empties one database (drops and recreates it) |
+| Install and start / Start | Starts the engine, installing it first if needed. |
+| Stop ▾ | Pick **Stop** or **Stop and remove data**. |
+| Start with the workspace | Starts that engine every time the workspace starts. Off by default. |
+| Socket / TCP | Switches the form of the URL you copy. |
+| Copy | Copies that row's database URL. |
+| Connect | Opens a shell session connected to that database with `psql` / `mysql`. |
+| Create | Creates a database with a name you choose (`af-db create --db=<name>`). |
+| Delete | Deletes one database with everything in it. Connections still open are cut. |
+| Reset | Empties one database (drops and recreates it). |
 
-- When the working copy's one database is not enough (a throwaway schema, a second one for the same project, one shared between sessions), use **Create**
-- A name takes lower-case letters, digits and `_`, must not start with a digit, and is at most 63 characters
-- **Start with the workspace** appears only for an engine that has been started at least once. A database uses memory even when idle, so it is off by default
+- When the working copy's one database is not enough (a throwaway schema, a second one for the same project, one shared between sessions), use **Create**.
+- A name takes lower-case letters, digits and `_`, must not start with a digit, and is at most 63 characters.
+- **Start with the workspace** appears only for an engine that has been started at least once. A database uses memory even when idle, so it is off by default.
 
-## When data stays and when it goes
+## Data retention
 
 The data lives in your home (`~/.local/state/af-db`) and survives a stop and start of the workspace. It survives a
 recreate too.
 
-| Action | What goes |
+| Action | Data deleted |
 |---|---|
 | **Stop and remove data** (`af-db down --purge`) | **Every database on that engine**, including other working copies' and the ones created by name |
 | **Delete** (`af-db drop --db=<name>`) | That one database |
@@ -101,13 +93,13 @@ recreate too.
 
 To start one database over, use that row's **Reset**, not **Stop and remove data**.
 
-### Trade durability for speed
+### Durability and performance
 
 | Option | Behaviour |
 |---|---|
-| (none) | Commits are not flushed to disk one by one. A workspace crash can lose the last few transactions; an ordinary stop loses none |
-| `af-db up --durable` | Every commit is flushed to disk (`fsync`) |
-| `af-db up --ephemeral` | The data goes on the working disk. Faster, but **gone when the workspace stops**. On a deployment without a working disk it stays in your home |
+| (none) | Commits are not flushed to disk one by one. A workspace crash can lose the last few transactions. A normal stop preserves them. |
+| `af-db up --durable` | Every commit is flushed to disk (`fsync`). |
+| `af-db up --ephemeral` | The data goes on the working disk. Faster, but **gone when the workspace stops**. On a deployment without a working disk it stays in your home. |
 
 ## Commands
 
@@ -119,7 +111,7 @@ default).
 `psql` and `mysql` are on `PATH` and connect with no arguments. A session opened after the engine started has `PGHOST`
 and friends set, so `psql` opens that working copy's database, and MySQL opens with `mysql <name>`.
 
-## When it goes wrong
+## Troubleshooting
 
 ### A build is killed for lack of memory
 
