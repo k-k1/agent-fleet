@@ -3,63 +3,48 @@ audience: "a tenant administrator who wants the tenant used only from the compan
 source_of_truth: "the Console's tenant settings, Sign-in › Allowed networks"
 ---
 
-# Limit the networks people sign in from
+# Restrict tenant access by network
 
 English | [日本語](networks.ja.md)
 
-You can narrow the places your tenant can be used from to known address ranges, such as the company network.
-From outside the list, sign-in still works but the tenant's contents will not open.
+Restrict tenant access to known IP address ranges, such as a company network. The sign-in page remains reachable from outside the list. Users can sign in from those addresses, but tenant content remains inaccessible.
 
-## How it works
+## Configure allowed networks
 
-| What you do | What Agent Fleet does |
-|---|---|
-| Write the allowed networks and save | Matches every request's source address, as the deployment sees it, against the list |
-| Check that your own address is in the list | Refuses requests from outside the list, after checking the session |
+By default, users can access the tenant from any address that can reach the deployment.
 
-- By default the tenant can be used from anywhere the deployment can be reached from
-- What is narrowed is the use of the tenant, not reaching the site. The sign-in page opens from anywhere and sign-in goes through
-
-## Narrow it
-
-1. Open **Tenant settings → Sign-in → Allowed networks**
-2. Check **Your address, as this deployment sees it**
-3. Under **Allowed networks**, write CIDR ranges or single addresses separated by commas. IPv4 and IPv6 both work
-4. Make sure the range you are connecting from is in the list, then press **Save**
+1. Open **Tenant settings → Sign-in → Allowed networks**.
+2. Check **Your address, as this deployment sees it**.
+3. Under **Allowed networks**, enter comma-separated CIDR ranges or individual IPv4 or IPv6 addresses.
+4. Confirm that the list includes the range you are connecting from and press **Save**.
 
 ![The "Source networks" screen: two ranges in "Allowed networks", then "Your address, as this deployment sees it" and notes on what the restriction covers](../../assets/admin-networks-en-light.webp)
 
 > [!WARNING]
-> Lock yourself out and you cannot fix it from this screen. Before saving, make sure the address shown on the screen is in the list.
-> Deployment administrators are exempt from this rule, so a deployment administrator can put a wrong entry right.
+> Verify that the displayed address is in the list before saving. If access is blocked, tenant administrators also lose access to this screen. A deployment administrator can correct the entry because this restriction does not apply to that role.
 
-- Save with the field empty and the restriction is gone
-- The value matched is the "Your address, as this deployment sees it" on the screen, not the address your browser believes it has
+- To remove the restriction, clear **Allowed networks** and save. The Control Plane checks the source address detected by the deployment.
 
-## What it covers and what it does not
+## Scope and enforcement
 
-| Covered | Not covered |
-|---|---|
-| Opening the tenant's contents | MCP and the built-in Git |
+- MCP and built-in Git requests originate in a member's workspace and are outside the restriction. To revoke access to them, [remove the member](../members/remove.md).
+- Each tenant applies its own rules to users who belong to multiple tenants.
+- For each request, the Control Plane validates the session and checks the detected source address against the list before granting access to tenant content. To block traffic before it reaches the Control Plane, ask a deployment administrator to configure the load balancer.
+- **MCP OAuth** on the same screen controls [OAuth connections from external apps](../mcp-distribute.md#stop-outside-apps-from-connecting-with-oauth).
 
-- MCP and the built-in Git are called from inside the member's own workspace, so they say nothing about where the person is. To stop them, remove the member ([Remove a member](../members/remove.md))
-- It applies to this tenant only. Someone who also belongs to another tenant reaches that one under its own rules
-- This is an access restriction, not network defence: the request reaches the Control Plane and is refused after the session is checked. To stop requests before they arrive, have the deployment administrator narrow it at the load balancer
-- **MCP OAuth** on the same screen is about outside apps connecting ([Distribute an MCP server to everyone](../mcp-distribute.md#stop-outside-apps-from-connecting-with-oauth))
+## Troubleshooting
 
-## When it goes wrong
-
-### Your address reads "cannot be determined"
+### The source address cannot be determined
 
 The Control Plane cannot tell where requests come from, so no rule can be applied.
-Do not guess at a range; ask the deployment administrator to check the setting for how many proxies sit in front of the Control Plane (the message names it).
+Ask the deployment administrator to verify the trusted proxy count before entering a range. The message identifies the setting.
 
-### It says a proxy is not declared, and you cannot save
+### Saving is blocked because a proxy is undeclared
 
-A proxy sits in front of the Control Plane but the deployment has not declared it. Every request then looks like it comes from the proxy, and a rule meant to narrow would let everyone in, so saving is blocked.
+When a proxy in front of the Control Plane is undeclared, every request appears to come from that proxy. Saving is blocked because allowing the proxy address would give every user access.
 Contact the deployment administrator.
 
 ## Related
 
-- [Choose how people sign in](signin-methods.md)
-- [What a tenant administrator does](../overview.md)
+- [Configure sign-in methods](signin-methods.md)
+- [Tenant administration overview](../overview.md)
