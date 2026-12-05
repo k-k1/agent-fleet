@@ -220,19 +220,3 @@ func TestBitbucketWatchesAreCappedPerWorkspace(t *testing.T) {
 		t.Fatalf("an eleventh Bitbucket watch: %v", err)
 	}
 }
-
-func TestBitbucketStatusesThatCouldNotBeReadAreUnread(t *testing.T) {
-	pr := bbOpen()
-	pr.ChecksCount = branchpr.ChecksCount{Total: 1, Complete: true}
-	b := bbSource(&pr)
-	if _, _, hint, _ := b.Poll(context.Background(), "bitbucket:w/r#4", nil, nil); len(hint.Unread) != 0 {
-		t.Fatalf("a whole read says unread %v", hint.Unread)
-	}
-	for _, n := range []branchpr.ChecksCount{{ReadFailed: true}, {Failed: 0, Pending: 1}} {
-		pr.ChecksCount = n // unreadable, then a page of statuses left unread
-		_, _, hint, _ := b.Poll(context.Background(), "bitbucket:w/r#4", nil, nil)
-		if !strings.Contains(strings.Join(hint.Unread, ","), typeChecksFailed) {
-			t.Fatalf("%+v: unread = %v", n, hint.Unread)
-		}
-	}
-}

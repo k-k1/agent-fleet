@@ -533,10 +533,9 @@ func (e *Engine) extendExistingLocked(i int, expires time.Time) (Subscription, e
 }
 
 // answerOf is s as a watch answer carries it: without the baseline bookkeeping (Own), which
-// lists tag names the session never asked about, or what its reads saw and its built-ins told
-// (Seen, Heard).
+// lists tag names the session never asked about.
 func answerOf(s Subscription) Subscription {
-	s.Own, s.Seen, s.Heard = nil, nil, nil
+	s.Own = nil
 	return s
 }
 
@@ -699,9 +698,6 @@ func (e *Engine) Tick(ctx context.Context) {
 		// source is the kind that read it and started when the read began.
 		source  string
 		started time.Time
-		// want is the types the read was asked for, subs the watches it was made for.
-		want []string
-		subs map[string]bool
 	}
 	var results []polled
 	batches := map[string][]dueSubject{}
@@ -732,7 +728,7 @@ func (e *Engine) Tick(ctx context.Context) {
 		if err != nil && ctx.Err() != nil {
 			break // cut off by the tick's deadline, not the provider's fault: no backoff
 		}
-		results = append(results, polled{d.id, evs, cur, hint, err, d.pokedAt, d.source, started, d.want, d.subs})
+		results = append(results, polled{d.id, evs, cur, hint, err, d.pokedAt, d.source, started})
 	}
 	// A batch source reads up to MaxBatch subjects in one call, least recently read first (the
 	// order of due).
@@ -772,7 +768,7 @@ func (e *Engine) Tick(ctx context.Context) {
 				if !ok {
 					r = PollResult{Subject: d.id, Err: errors.New("the source did not answer for this subject")}
 				}
-				results = append(results, polled{d.id, r.Events, r.Cursor, r.Hint, r.Err, d.pokedAt, kind, started, d.want, d.subs})
+				results = append(results, polled{d.id, r.Events, r.Cursor, r.Hint, r.Err, d.pokedAt, kind, started})
 			}
 		}
 	}
@@ -862,7 +858,6 @@ func (e *Engine) Tick(ctx context.Context) {
 			}
 		}
 		e.matchLocked(p.id, p.events, stale, rebase, settle, late)
-		e.noteSightsLocked(p.id, p.events, p.want, p.subs, p.hint, p.started)
 	}
 	if e.settleCoveredLocked(now) {
 		dirty = true
@@ -944,10 +939,6 @@ type candidate struct {
 	owner  string
 	key    string // the offered events' type|version, joined
 	member bool   // delivered to the member: no readiness to ask
-	// fallback is a built-in that has nothing for its owner's session now (its owner's watches
-	// may still tell it) but goes to the member if that session cannot take a notice at all. It
-	// takes no turn of the owner's.
-	fallback bool
 }
 
 // offer is what s delivers next.
@@ -980,21 +971,20 @@ func (e *Engine) candidatesLocked(now time.Time) []candidate {
 			continue
 		}
 		if s.Notify == NotifyMember {
-			out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), true, false})
-			continue
-		}
-		if s.Builtin != "" && !e.offersOwnerLocked(s, now) {
-			// The owner's own watch may still tell all of it; its next read decides.
-			if s.Fallback == NotifyMember && !spent(s) {
-				out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), false, true})
-			}
+			out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), true})
 			continue
 		}
 		if seen[s.Owner] {
 			continue
 		}
+		if s.Builtin != "" && !e.offersOwnerLocked(s, now) {
+			// What it holds is the owner's watches' to tell, or spent. An owner that can take no
+			// notice at all loses those watches (archived ones end each tick, a retire ends them),
+			// and then this built-in offers again and falls back to the member.
+			continue
+		}
 		seen[s.Owner] = true
-		out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), false, false})
+		out = append(out, candidate{s.ID, s.Owner, eventsKey(s.offer()), false})
 	}
 	return out
 }
@@ -1011,11 +1001,10 @@ type claimed struct {
 	// twins are the owner's other watches on the same subject that held the same events and
 	// were advanced by this one notice, without a notice of their own.
 	twins []claimed
-	// capped are a built-in's pending events dropped because this delivery spent its Max.
-	capped []Event
-	// undo reverts, newest first, what the claim recorded on other subscriptions and tombs (a
-	// built-in settled by a watch's notice, a watch told of a built-in's).
-	undo []func()
+	// settled are the built-in types (keyed "id|type") this watch notice's claim took as told,
+	// and undo reverts them, newest first, should the delivery fail (settleBuiltinsLocked).
+	settled map[string]bool
+	undo    []func()
 }
 
 // deliver asks each candidate's owner whether it can take a notice (without the lock), claims
@@ -1048,9 +1037,6 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 			continue // its feature moved it since the candidates were picked; offered again next tick
 		}
 		member := c.member
-		if c.fallback && !(ready[c.owner] == Unreachable && s.Fallback == NotifyMember) {
-			continue // the session can take notices: its watches decide, as above
-		}
 		if !member {
 			switch r := ready[c.owner]; {
 			case r == Ready:
@@ -1071,13 +1057,10 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 		if len(s.Pending) == 0 || eventsKey(s.offer()) != c.key {
 			continue // replaced by a newer state; the next tick offers that one
 		}
-		if s.Builtin != "" && spent(*s) {
-			continue
-		}
 		evs := append([]Event(nil), s.offer()...)
 		if s.Builtin != "" && !member {
 			// What the session's own watch told is recorded as told, so it does not come again
-			// once that watch ends. What that watch may still tell waits for its next read.
+			// once that watch ends; what that watch may still tell stays pending for it.
 			var left []Event
 			for _, ev := range evs {
 				switch e.coverLocked(s.Owner, ev, now) {
@@ -1086,7 +1069,6 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 					s.dropPending(ev.Type)
 					changed = true
 				case coverWait:
-					// Stays pending, not offered: the watch's next read decides.
 				default:
 					left = append(left, ev)
 				}
@@ -1094,10 +1076,6 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 			if evs = left; len(evs) == 0 {
 				continue
 			}
-		}
-		var undo []func()
-		if s.Builtin != "" && !member {
-			undo = e.noteBuiltinDeliveryLocked(s.Owner, evs, now)
 		}
 		before := cloneSub(*s)
 		for _, ev := range evs {
@@ -1117,27 +1095,19 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 			}
 		}
 		end := false
-		var capped []Event
 		if s.Builtin != "" {
 			s.Sent++
 			if !member {
 				s.SentAt = now.UTC()
 			}
-			if spent(*s) {
-				// The last delivery: what else is pending (a part left waiting) is no longer owed.
-				capped, s.Pending = s.Pending, nil
-			}
 		} else if s.Until == UntilFirst {
 			s.Done, end = true, true
 		}
-		cl := claimed{sub: before, evs: evs, extra: extra, wasEnd: end, member: member, capped: capped}
+		cl := claimed{sub: before, evs: evs, extra: extra, wasEnd: end, member: member}
 		if s.Builtin == "" && !member {
 			cl.twins = e.collapseTwinsLocked(i, evs)
-			// A built-in that holds the same thing is settled with the claim, in the same save: a
-			// crash after the delivery must not leave it owed.
-			undo = append(undo, e.noteUserDeliveryLocked(s.Owner, evs, now)...)
+			cl.settled, cl.undo = e.settleBuiltinsLocked(s.Owner, evs)
 		}
-		cl.undo = undo
 		claims = append(claims, cl)
 		changed = true
 	}
@@ -1168,6 +1138,12 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 		if err != nil {
 			e.releaseLocked(c)
 		} else {
+			if c.sub.Builtin == "" {
+				e.noteUserDeliveryLocked(c.sub.Owner, c.evs, c.settled, now)
+			} else if i := e.subIndexLocked(c.sub.ID); i >= 0 && spent(e.state.Subs[i]) {
+				// Its last delivery: a part that waited for a watch is no longer owed.
+				e.state.Subs[i].Pending = nil
+			}
 			for _, d := range append([]claimed{c}, c.twins...) {
 				if d.wasEnd {
 					if i := e.subIndexLocked(d.sub.ID); i >= 0 {
@@ -1273,18 +1249,6 @@ func cloneSub(s Subscription) Subscription {
 			c.Told[k] = v
 		}
 	}
-	if s.Seen != nil {
-		c.Seen = make(map[string]Sight, len(s.Seen))
-		for k, v := range s.Seen {
-			c.Seen[k] = v
-		}
-	}
-	if s.Heard != nil {
-		c.Heard = make(map[string]Heard, len(s.Heard))
-		for k, v := range s.Heard {
-			c.Heard[k] = v
-		}
-	}
 	return c
 }
 
@@ -1325,11 +1289,6 @@ func (e *Engine) releaseLocked(c claimed) {
 			s.Pending = slices.Insert(s.Pending, 0, ev)
 		}
 	}
-	for _, ev := range c.capped {
-		if !slices.ContainsFunc(s.Pending, func(p Event) bool { return p.Type == ev.Type }) {
-			s.Pending = append(s.Pending, ev)
-		}
-	}
 	if s.Builtin != "" {
 		s.Sent = max(s.Sent-1, 0)
 		s.SentAt = c.sub.SentAt
@@ -1367,9 +1326,6 @@ type dueSubject struct {
 	source string
 	cursor json.RawMessage
 	want   []string
-	// subs are the watches the read is made for: those on the subject when it came due. A watch
-	// made later was not asked for, however soon after that the read began.
-	subs map[string]bool
 	// pokedAt is SubjectState.PokedAt at the time the subject came due.
 	pokedAt time.Time
 	// freshSince is the bound a source's cache must beat: the poke time, or after a "gone"
@@ -1383,15 +1339,10 @@ type dueSubject struct {
 func (e *Engine) dueLocked(now time.Time) []dueSubject {
 	srcOf := map[SubjectID]string{}
 	want := map[SubjectID][]string{}
-	subs := map[SubjectID]map[string]bool{}
 	for _, s := range e.state.Subs {
 		if !s.Done && s.Builtin == "" && !endedPending(s) {
 			srcOf[s.Subject] = s.Source
 			want[s.Subject] = append(want[s.Subject], s.Types...)
-			if subs[s.Subject] == nil {
-				subs[s.Subject] = map[string]bool{}
-			}
-			subs[s.Subject][s.ID] = true
 		}
 	}
 	var out []dueSubject
@@ -1416,7 +1367,7 @@ func (e *Engine) dueLocked(now time.Time) []dueSubject {
 		if ss.Gone > 0 && ss.LastPoll.After(fresh) {
 			fresh = ss.LastPoll
 		}
-		out = append(out, dueSubject{id, src, ss.Cursor, want[id], subs[id], ss.PokedAt, fresh})
+		out = append(out, dueSubject{id, src, ss.Cursor, want[id], ss.PokedAt, fresh})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		a, b := e.state.Subjects[out[i].id].LastPoll, e.state.Subjects[out[j].id].LastPoll
@@ -1442,13 +1393,11 @@ func (e *Engine) dueLocked(now time.Time) []dueSubject {
 func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscription, Event) bool,
 	rebase func(Event, json.RawMessage) (Event, bool), settle func(json.RawMessage) json.RawMessage,
 	late map[string]json.RawMessage) {
-	var ended []string
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
 		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) {
 			continue // an ended notice is the last thing that subscription hears
 		}
-		heard := false
 		for _, ev := range events {
 			if !selects(s.Types, ev.Type) || !TokenOK(ev.Type) {
 				continue
@@ -1468,11 +1417,6 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 			if v, ok := s.Told[ev.Type]; ok && v == ev.Version {
 				continue
 			}
-			if h, ok := s.Heard[toldAs(ev)]; ok && h.tells(ev) {
-				s.setTold(ev) // a built-in told the owner this very result
-				heard = true
-				continue
-			}
 			replaced := false
 			for j := range s.Pending {
 				if s.Pending[j].Type == ev.Type {
@@ -1487,16 +1431,6 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 		if _, made := late[s.ID]; !made && settle != nil && len(s.Own) > 0 {
 			s.Own = settle(s.Own)
 		}
-		if heard {
-			delete(s.Heard, typeChecksFailed)
-			if s.Until == UntilFirst && len(s.Pending) == 0 {
-				ended = append(ended, s.ID) // told by the built-in's notice, as a twin is by a watch's
-			}
-		}
-	}
-	if len(ended) > 0 {
-		e.state.Subs = slices.DeleteFunc(e.state.Subs, func(s Subscription) bool { return slices.Contains(ended, s.ID) })
-		e.dropUnwatchedLocked()
 	}
 }
 

@@ -214,7 +214,7 @@ func TestBuiltinIsQuietWhileALiveWatchCoversIt(t *testing.T) {
 	observe(e, ev("pr.checks.failed", "h1"))
 	c.add(time.Minute)
 	e.Tick(context.Background())
-	// "b" has no watch of its own and is told; "a"'s built-in waits for its watch's next read.
+	// "b" has no watch of its own and is told; "a"'s built-in waits for its watch to tell it.
 	if strings.Join(sink.told, ",") != "b:pr.checks.failed:h1" {
 		t.Fatalf("told = %v", sink.told)
 	}
@@ -227,7 +227,7 @@ func TestBuiltinIsQuietWhileALiveWatchCoversIt(t *testing.T) {
 		c.add(time.Minute)
 		e.Tick(context.Background())
 	}
-	// That read showed the same failure, and "a" hears it from its watch alone.
+	// The watch tells the failure, and "a" hears it from its watch alone.
 	if strings.Join(sink.told, ",") != "b:pr.checks.failed:h1,a:pr.checks.failed:h1:fp" {
 		t.Fatalf("told = %v", sink.told)
 	}

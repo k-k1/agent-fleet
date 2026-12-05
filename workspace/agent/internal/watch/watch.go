@@ -63,15 +63,6 @@ type Hint struct {
 	// nothing to show. It is built from the reads the poll already made; a source never makes a
 	// request for it.
 	View *SubjectView
-	// Unread are the event types this read could not observe although it succeeded for the rest
-	// (the review threads call failed, the checks were left partly unread or unverified): the
-	// absence of such an event is then no observation, so no watch counts the read as having seen
-	// that type (Subscription.Seen).
-	Unread []string
-	// ReadAt is, per event type, when the answer behind it was read, for a type the source took
-	// from an answer older than the poll (a shared cache). A watch counts such a type as seen from
-	// that time, not from the poll's.
-	ReadAt map[string]time.Time
 }
 
 // Subject states and merge states a SubjectView carries.
@@ -349,15 +340,6 @@ type Subscription struct {
 	// earlier (BaselineSeeder). Reads made for the watch settle it until the shared cursor
 	// holds all of it.
 	Own json.RawMessage `json:"own,omitempty"`
-	// Seen is, per type a built-in may tell (keyed as the built-in names it), what the latest
-	// read made for this watch showed: only a read that began after the watch was made, asked for
-	// the type and observed it counts. A built-in's notice is left to this watch only on that
-	// evidence (coverLocked), never because the watch merely selects the type.
-	Seen map[string]Sight `json:"seen,omitempty"`
-	// Heard is, per built-in type, a CI result a built-in told the owner after this watch had
-	// read past it (a newer head), so the same result shown again (the head moved back) is taken
-	// as told instead of told twice. Only the same head with the same failed checks matches.
-	Heard map[string]Heard `json:"heard,omitempty"`
 
 	// Built-in subscriptions only (builtin.go); a session's watch leaves them empty.
 	// Builtin is the purpose that keeps the subscription.
@@ -381,21 +363,6 @@ type Subscription struct {
 	// Existing is set only on the answer to a repeated watch call: the subscription returned is
 	// the one the session already held. It is never stored.
 	Existing bool `json:"existing,omitempty"`
-}
-
-// Sight is what one read made for a watch showed of one type: when the provider's answer was
-// read, and the version of the event of that type it matched ("" when the condition did not
-// hold).
-type Sight struct {
-	At      time.Time `json:"at"`
-	Version string    `json:"version,omitempty"`
-}
-
-// Heard is a built-in's CI failure notice as a watch remembers it: the head and the failed checks
-// it named.
-type Heard struct {
-	Version string     `json:"version"`
-	Data    []DataItem `json:"data,omitempty"`
 }
 
 // tokenRE is the header token set of ADR 0133 §5: nothing in it can close a notice header or
