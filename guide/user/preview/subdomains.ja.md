@@ -71,15 +71,15 @@ https://k7f2q9x1w3ub5nzt0abc-8080.pv.example.com/   → 8080 番（Spring Boot �
 - **プロキシの転送先は `http://127.0.0.1:8080` のままにする。** ここをプレビューの URL に書き換えると、API がすべて 401
   （`preview requires sign-in`）になります。開発サーバーからのリクエストには、ブラウザが持つプレビュー用の認証 Cookie が含まれないためです。
 - 3000 の画面から 8080 を直接呼ぶ構成にするなら、「**ポート間の呼び出しを許可する**」をオンにします。オンにすると、URL を知っている第三者のページからも、あなたのブラウザを通して呼べるようになります。
-- **Spring Boot** は `server.forward-headers-strategy=framework` を設定してください。
-- **Next.js** は `allowedDevOrigins` の設定が要ります。ないと、`/_next/*` への別のオリジンからのアクセスが止められ、レイアウトの枠だけが出て
+- **Spring Boot**は `server.forward-headers-strategy=framework` を設定してください。
+- **Next.js**は `allowedDevOrigins` の設定が要ります。ないと、`/_next/*` への別のオリジンからのアクセスが止められ、レイアウトの枠だけが出て
   データが出ません。開発サーバーのログに `⚠ Blocked cross-origin request to Next.js dev resource` と出ていたらこれです。URL は起動のたびに変わるので、ワイルドカードで書きます。
 
   ```ts
   // next.config.ts
   allowedDevOrigins: ["127.0.0.1", "*.pv.example.com"],  // the domain is AF_PREVIEW_DOMAIN
   ```
-- **Vite** の HMR は、`hmr` も `allowedHosts` も設定せずに動きます。ただし、ロードバランサーは一定時間（ある環境では 60 秒）通信のない WebSocket を切ります。
+- **Vite**の HMR は、`hmr` も `allowedHosts` も設定せずに動きます。ただし、ロードバランサーは一定時間（ある環境では 60 秒）通信のない WebSocket を切ります。
   Vite は 30 秒ごとに ping を送るのでふつうは切れませんが、`server.ws.timeout` をそれより長くすると、切れたときにページ全体を読み込み直して状態が消えます。
 - コンテナの中には `AF_PREVIEW_URL_3000`・`AF_PREVIEW_URL_8080`・`AF_PREVIEW_DOMAIN` が入っています。`NEXTAUTH_URL` のように自分の公開 URL を環境変数から読むアプリには、これを渡してください。
 

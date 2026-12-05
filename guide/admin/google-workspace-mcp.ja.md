@@ -108,7 +108,7 @@ Google 側でアクセスを取り消した場合も、Console から切断し�
 | 2027-02-01 | 技術的な強制が始まります。REST API を直接呼ぶエージェントは、選んだティアにかかわらず Standard ティアのクォータに制限されます。Google の開発者向け資料は、追加規約がこの日に発効すると述べています | [クォータと利用ティア](https://developers.google.com/workspace/guides/quota-usage-tiers)、[リリースノート](https://developers.google.com/workspace/release-notes)、[Workspace Updates](https://workspaceupdates.googleblog.com/2026/11/mcp-servers-cli-standardized-usage-tiers-now-available.html) |
 | 2027-04-01 | Scaled ティアに加入したプロジェクトで課金が始まります（請求先アカウントのひもづけが必要で、単位は個別のサーバーではなくプロジェクト全体）。Gmail・カレンダー・ドライブの MCP には 1 日の無料枠がありません。対象の REST API は、1 日の無料枠を超えた分が課金されます | [クォータと利用ティア](https://developers.google.com/workspace/guides/quota-usage-tiers) |
 
-請求は、プロジェクトにひもづく Cloud Billing アカウントに載ります。Workspace Updates の投稿には、外部の AI ツールの管理とエージェントの監査ログが、Google 管理コンソールの **Security → API Controls** にあるという説明もあります。
+請求は、プロジェクトにひもづく Cloud Billing アカウントに載ります。Workspace Updates の投稿には、外部の AI ツールの管理とエージェントの監査ログが、Google 管理コンソールの **Security → API Controls**にあるという説明もあります。
 
 ## Claude Code の保持のしかた
 

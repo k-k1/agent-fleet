@@ -108,7 +108,7 @@ cd agent-fleet-native-<v>-linux-<arch>
 | プロバイダー | 入れるもの | 用意のしかた |
 |---|---|---|
 | GitHub（デバイスフロー） | `client_id` だけ | GitHub → Settings → Developer settings → OAuth Apps で、**Enable Device Flow をオン**にした OAuth App を作ります。`client_id` はシークレットではありません。デバイスフローはコールバックの URL が要らないので、`localhost` でもそのまま動きます |
-| Bitbucket（認可コード） | Key と Secret | **Callback URL** が `<PUBLIC_BASE_URL>/api/oauth/bitbucket/callback` と完全に一致する OAuth consumer を作ります。`PUBLIC_BASE_URL` は Console を開く URL（`http://localhost:8099` など）にします。貼り付ける URL は画面に出ます |
+| Bitbucket（認可コード） | Key と Secret | **Callback URL**が `<PUBLIC_BASE_URL>/api/oauth/bitbucket/callback` と完全に一致する OAuth consumer を作ります。`PUBLIC_BASE_URL` は Console を開く URL（`http://localhost:8099` など）にします。貼り付ける URL は画面に出ます |
 
 1 人で使うネイティブの配備では、コールバックの要らない GitHub のデバイスフローがいちばん簡単です。
 

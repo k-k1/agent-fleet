@@ -106,7 +106,7 @@ aws iam create-service-linked-role --aws-service-name spot.amazonaws.com || true
 
 | 設定 | 設定する人 | 補足 |
 |---|---|---|
-| Cost Explorer が有効になっている | 管理（支払い）アカウントで 1 回、Billing and Cost Management のコンソールで Cost Explorer を開き、**Launch Cost Explorer** を選ぶ。AWS はこの手順を管理アカウントのルートユーザーの操作として説明しています | API では有効にできません。管理アカウントで有効にすると、メンバーアカウントでも有効になります |
+| Cost Explorer が有効になっている | 管理（支払い）アカウントで 1 回、Billing and Cost Management のコンソールで Cost Explorer を開き、**Launch Cost Explorer**を選ぶ。AWS はこの手順を管理アカウントのルートユーザーの操作として説明しています | API では有効にできません。管理アカウントで有効にすると、メンバーアカウントでも有効になります |
 | メンバーアカウントが Cost Explorer を使える | 管理アカウントの Cost Management の設定（「Linked account access」） | 配備がメンバーアカウントにあるときだけ。すべてのメンバーアカウントに効くか、どれにも効かないかのどちらかで、AWS Billing Conductor の請求グループに入っているメンバーアカウントには効きません。メンバーアカウントから見えるのは、そのアカウントの費用だけです |
 | サービスコントロールポリシーや権限の境界が `ce:` のアクションを締め出していない | 組織の管理者、またはロールに境界を付けた人 | 拒否や、`ce:` を含まない許可リストは、`CpTaskRole` のポリシーより優先されます。サービスコントロールポリシーが効くのはメンバーアカウントだけです |
 

@@ -38,7 +38,7 @@ PagerDuty・Grafana・CloudWatch・AWS を接続しておくと、「SRE アシ�
 
 ### Grafana
 
-- **Grafana の URL** と、**サービスアカウントトークン**を入れます。トークンは Viewer の権限のものをおすすめします。
+- **Grafana の URL**と、**サービスアカウントトークン**を入れます。トークンは Viewer の権限のものをおすすめします。
 - セルフホストの Grafana、Grafana Cloud、Amazon Managed Grafana のどれでも使えます。
 
 **Amazon Managed Grafana のとき**

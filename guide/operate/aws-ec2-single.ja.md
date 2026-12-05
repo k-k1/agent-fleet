@@ -116,7 +116,7 @@ Route 53 の A レコードが効くのは、ドメインがそのホストゾ�
 ドメインをほかの DNS で管理しているときは、次のどちらかにします。
 
 - その DNS に A レコードを足します。
-- DNS を使わず、Elastic IP の **sslip.io** を使います。`Fqdn`・`PUBLIC_DOMAIN` を `<ダッシュ区切りの IP>.sslip.io`（例: `203-0-113-7.sslip.io`）にすると、設定なしでその IP に解決され、本物の Let's Encrypt の証明書も取れます。
+- DNS を使わず、Elastic IP の **sslip.io**を使います。`Fqdn`・`PUBLIC_DOMAIN` を `<ダッシュ区切りの IP>.sslip.io`（例: `203-0-113-7.sslip.io`）にすると、設定なしでその IP に解決され、本物の Let's Encrypt の証明書も取れます。
 
 ## 2. バンドルをインスタンスに送る
 

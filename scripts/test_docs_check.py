@@ -1368,6 +1368,149 @@ class PoliteTests(unittest.TestCase):
                 self.assertEqual(self.plain(body), [])
 
 
+class JapaneseGuideStyleTests(unittest.TestCase):
+    def findings(self, body, rule, name="guide/user/style-example.ja.md"):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / name
+            path.parent.mkdir(parents=True)
+            path.write_text(body, encoding="utf-8")
+            findings = check.Findings()
+            with patch.object(check, "ROOT", tmp), patch.object(check, "GUIDE", str(Path(tmp) / "guide")), \
+                    patch.object(check, "RELEASE_NOTES", str(Path(tmp) / "notes")):
+                rule([str(path)], findings)
+            return findings
+
+    def test_periodless_polite_items_are_errors(self):
+        for item in (
+            "- 設定を保存します",
+            "1. アクセスは\n   不要です（設定を確認）",
+            "  2) **接続できます**",
+            "- [確認します](example.ja.md)",
+            "- 前の文です。最後に確認してください",
+        ):
+            with self.subTest(item=item):
+                f = self.findings(f"## 操作\n\n{item}\n", check.check_polite)
+                self.assertEqual(len(f.errors), 1, f)
+                self.assertIn(":3: polite list item lacks a final 。", f.errors[0])
+
+    def test_periodless_short_forms_pass(self):
+        body = (
+            "- 設定を保存します。\n"
+            "- 必要な設定\n"
+            "- [ ] 設定を保存します\n"
+            "- [X] 接続できます\n"
+            "- [設定](example.ja.md)：変更できます\n"
+            "- `save`：設定を保存します\n"
+            "- 「設定を保存します」\n"
+            "- **設定を保存します。**（保存時の説明）\n"
+            "## 設定を保存します\n"
+            "~~~markdown\n- 設定を保存します\n~~~\n"
+            "> ```markdown\n> - 設定を保存します\n> ```\n"
+        )
+        self.assertEqual(self.findings(body, check.check_polite).errors, [])
+
+    def test_unnecessary_spaces_after_bold_are_errors(self):
+        body = (
+            "**保存** を選びます。\n"
+            "**取得** します。\n"
+            "**PDF** を選びます。\n"
+            "| 設定 | **リーダー** に切り替えます。 |\n"
+        )
+        f = self.findings(body, check.check_emphasis)
+        self.assertEqual(len(f.errors), 4, f)
+        for number, error in enumerate(f.errors, 1):
+            self.assertIn(f":{number}: unnecessary space after bold", error)
+
+    def test_emphasis_spacing_preserves_required_spaces_and_literals(self):
+        body = (
+            "**保存**を選びます。\n"
+            "**保存。** という表示です。\n"
+            "**PDF** ファイルを選びます。\n"
+            "「**保存** を選択」と表示します。\n"
+            "本文で `**保存** を` と書きます。\n"
+            "~~~markdown\n**保存** を選びます。\n~~~\n"
+            "<!-- **保存** を選びます。 -->\n"
+        )
+        self.assertEqual(self.findings(body, check.check_emphasis).errors, [])
+
+    def test_mixed_table_styles_warn_at_the_table(self):
+        for plain in ("処理は自動である", "設定を保存する", "ログを読む"):
+            with self.subTest(plain=plain):
+                body = f"## 選択肢\n\n設定 | 動作\n--- | ---\nA | {plain}\nB | ユーザーが選びます。\n"
+                f = self.findings(body, check.check_tables)
+                self.assertEqual(f.errors, [])
+                self.assertEqual(len(f.warns), 1, f)
+                self.assertIn(":3: mixed plain and polite table styles", f.warns[0])
+
+    def test_table_styles_are_scoped_to_prose_in_one_table(self):
+        body = (
+            "| 設定 | 説明 |\n|---|---|\n| A | 設定を保存する |\n\n"
+            "| 設定 | 説明 |\n|---|---|\n| B | 設定を保存します。 |\n"
+            "| C | 設定画面 |\n| D | 「設定を保存する」 |\n| E | `停止する` |\n\n"
+            "~~~\n| 設定 | 説明 |\n|---|---|\n| F | 開始する |\n| G | 開始します。 |\n~~~\n"
+        )
+        f = self.findings(body, check.check_tables)
+        self.assertEqual(f, check.Findings())
+        glossary = "| UI | 注記 |\n|---|---|\n| 保存 | 設定を保存する。開きます。 |\n"
+        f = self.findings(glossary, check.check_tables, "guide/ref/glossary.ja.md")
+        self.assertEqual(f, check.Findings())
+
+    def test_second_wave_wording_warns_even_in_strict_mode(self):
+        def strict_vocab(files, findings):
+            check.check_vocab(files, findings, strict=True)
+
+        for word in (
+            "配備", "既定", "要る", "要らない", "要りません", "断る", "断られる", "断ります",
+            "訊く", "見かた", "分けかた", "付けかた", "しかた", "大もと", "天井",
+            "ひとりでに", "面倒を見ます", "あなた", "制約を引き受ける",
+        ):
+            with self.subTest(word=word):
+                f = self.findings(f"\nここに{word}が出ます。\n", strict_vocab)
+                self.assertEqual(f.errors, [])
+                self.assertEqual(len(f.warns), 1, f)
+                self.assertIn(f":2: deprecated wording ({word[:1]}", f.warns[0])
+        f = self.findings("## 消した項目は戻せる？\n", strict_vocab)
+        self.assertEqual(f.errors, [])
+        self.assertEqual(len(f.warns), 1, f)
+        self.assertIn(":1: casual question heading", f.warns[0])
+
+    def test_second_wave_wording_ignores_literals_and_glossary_notes(self):
+        def vocab(files, findings):
+            check.check_vocab(files, findings, strict=False)
+
+        body = (
+            "---\naudience: \"あなた\"\n---\n\n"
+            "## 「あなたの配備は既定ですか？」という表示\n"
+            "「既定」は UI の旧ラベルです。\n"
+            "[デフォルト](guide.ja.md#既定)を選びます。\n"
+            "コマンドは `配備`、表示は『「あなた」』です。\n"
+            "~~~markdown\n## あなたの配備は既定ですか？\n~~~\n"
+            "<!-- あなたの配備 -->\n"
+            "突然切断された場合は窓口に連絡します。\n"
+            "IAM ロールを引き受けるには、認証情報が必要です。\n"
+        )
+        self.assertEqual(self.findings(body, vocab), check.Findings())
+        note = "| 画面 | 備考 |\n|---|---|\n| デフォルト | 旧版は既定と呼びます。 |\n"
+        self.assertEqual(self.findings(note, vocab, "guide/ref/glossary.ja.md"), check.Findings())
+
+    def test_monolithic_list_item_warns_across_wrapped_lines(self):
+        body = f"- {'あ' * 125}\n  {'い' * 126}\n"
+        f = self.findings(body, check.check_size)
+        self.assertEqual(f.errors, [])
+        self.assertEqual(len(f.warns), 1, f)
+        self.assertIn(":1: 251-character list item exceeds the 250-character budget", f.warns[0])
+
+    def test_list_budget_ignores_other_blocks_and_markdown_destinations(self):
+        body = (
+            f"- {'あ' * 250}\n"
+            f"- [短いリンク]({'a' * 260}.ja.md)\n"
+            f"- 「{'い' * 260}」\n\n"
+            f"段落 {'う' * 260}\n\n"
+            f"```md\n- {'え' * 260}\n```\n"
+        )
+        self.assertEqual(self.findings(body, check.check_size), check.Findings())
+
+
 class McpCatalogueTests(unittest.TestCase):
     """check_mcp: the generated MCP tool catalogue against the goldens and tools.tsv."""
 

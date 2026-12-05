@@ -38,7 +38,7 @@ claude.ai・ChatGPT・Claude Code・Codex を、トークンを発行せずに�
 > **claude.ai では `/mcp/memory` を使ってください。** claude.ai は、そこで追加したコネクターをこのワークスペースのセッションにも渡すので、
 > `/mcp` につなぐとセッションにあなたの全権限が渡ります（[メモリ専用のコネクター](../memory/external.ja.md#claudeai-には-mcpmemory-を使う)）。
 
-Claude Code でつなぐときは、サーバーを自分のユーザー用に登録してから、Claude Code の中で `/mcp` → `agent-fleet` → **Authenticate** を選びます。
+Claude Code でつなぐときは、サーバーを自分のユーザー用に登録してから、Claude Code の中で `/mcp` → `agent-fleet` → **Authenticate**を選びます。
 
 ```sh
 claude mcp add --transport http --scope user agent-fleet https://<Console のアドレス>/mcp

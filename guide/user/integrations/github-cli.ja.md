@@ -26,7 +26,7 @@ CI の様子を見られます。セッションの中で `gh auth login` をす
 **⚙設定 →「Git ホスティング」** で GitHub（github.com）を接続します。git の clone・push と同じ接続です。
 手順は [Git のサービスを接続する](../code/connect-git.ja.md#github-を接続する) にあります。
 
-- GitHub Enterprise は、設定画面からは接続できません。[自分で設定します](#自分の設定で使う)
+- GitHub Enterprise は、設定画面からは接続できません。[自分で設定します](#自分の設定で使う)。
 
 ## エージェントに頼む
 

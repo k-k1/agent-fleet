@@ -55,7 +55,7 @@ https://<PUBLIC_DOMAIN>/oauth2/callback
 |---|---|---|
 | アプリの登録 | あなたが IdP 側で作る | テナントが自社の IdP に作る |
 | リダイレクト URI | `https://<PUBLIC_DOMAIN>/oauth2/callback` | 同じ 1 本 |
-| どの方法があるか | `AF_OIDC_PROVIDERS`（Google と GitHub は専用のキー） | **サインイン方式** の 1 行が 1 つの方法 |
+| どの方法があるか | `AF_OIDC_PROVIDERS`（Google と GitHub は専用のキー） | **サインイン方式**の 1 行が 1 つの方法 |
 | client_id・client_secret | `.env` | 入力欄。`AF_MASTER_KEY` で暗号化して保存し、画面には出さない |
 | issuer | `AF_OIDC_<ID>_ISSUER` | **issuer（発行者 URL）** |
 | メールアドレスを信頼する理由 | `AF_OIDC_<ID>_TRUST`（既定値なし） | **email の信頼方法** |

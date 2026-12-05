@@ -34,7 +34,7 @@ Discord と Slack は、両方同時に接続できます。接続はワーク�
 接続すると、テスト通知が届きます。届いていれば設定は完了です。
 
 - チャンネルではなく自分あての DM に送りたいときは、「**上級者向け: DM に送る（ユーザー ID 手入力）**」を押して、自分の Discord ユーザー ID を入れます。
-- 返信で操作したいときは、Developer Portal で Bot の **MESSAGE CONTENT INTENT** を有効にしておきます。
+- 返信で操作したいときは、Developer Portal で Bot の **MESSAGE CONTENT INTENT**を有効にしておきます。
 
 ## Slack を接続する
 

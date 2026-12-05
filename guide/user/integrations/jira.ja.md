@@ -26,7 +26,7 @@ OAuth のトークンは呼び出しのたびに確かめられ、期限が近�
 **⚙設定 →「課題管理」** で Jira を接続します。手順は [課題管理サービスを接続する](issue-tracker.ja.md#jira-を接続する) にあります。
 
 - 接続は OAuth でも API トークンでもかまいません。API トークンは classic のもの（「Create API token」）にしてください。スコープ付きのトークンは拒否されます。
-- Jira Cloud（`….atlassian.net`）だけです。Jira Data Center は[自分で設定します](#jira-data-center-を使う)
+- Jira Cloud（`….atlassian.net`）だけです。Jira Data Center は[自分で設定します](#jira-data-center-を使う)。
 
 ## エージェントに頼む
 
@@ -52,7 +52,7 @@ OAuth のトークンは呼び出しのたびに確かめられ、期限が近�
 
 - **書き込みはあなたの名前で残ります。** できることは、あなたの Jira アカウントに許されている範囲までです。
 - **コメントや説明文は Markdown で書けます。** 日本語の隣の `code` や **太字**、リスト、表も、書いたとおりに Jira に表示されます。
-- **コメントの ID** は `jira issue view PROJ-1 --raw` の `.fields.comment.comments[].id` でわかります。
+- **コメントの ID**は `jira issue view PROJ-1 --raw` の `.fields.comment.comments[].id` でわかります。
 - **直したり消したりするコメントは決まっています。** エージェントには、そのセッションで自分が書いたコメントか、あなたが指定したコメントだけを
   編集・削除するよう伝えてあります。
 - **添付はファイルとして付きます。** 画像は課題に添付されるだけで、コメントや説明文の中には入りません。

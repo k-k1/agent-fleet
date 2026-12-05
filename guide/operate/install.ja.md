@@ -80,7 +80,7 @@ head -c 32 /dev/urandom | base64
 
 IdP ごとの作り方・入れる値・確かめ方は [サインインの方法を設定する](signin/overview.ja.md) にあります。そちらを終えてから、手順 4 に進んでください。
 
-IdP の **承認済みのリダイレクト URI** には、次の 1 つだけを登録します。有効にする IdP がいくつあっても同じです。
+IdP の **承認済みのリダイレクト URI**には、次の 1 つだけを登録します。有効にする IdP がいくつあっても同じです。
 
 ```
 https://<PUBLIC_DOMAIN>/oauth2/callback
