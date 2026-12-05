@@ -379,3 +379,45 @@ func TestTagsTwinWithTheSameNoticeIsToldOnceEvenWhenItsTagsAreLeftOut(t *testing
 		t.Fatal("the until first twin did not end with the notice that told it")
 	}
 }
+
+func TestTagsTwinKeepsTheStartOfALongNameOnlyItsNoticeShows(t *testing.T) {
+	r := newTagEngineRig(t, "v1.0")
+	r.watch("s")
+	r.tick()
+	// Eleven tags news to the first watch alone, then a 100-character x (sorting before z) and z
+	// after the second is made. The first notice leaves x out; the twin's shows its start.
+	names := []string{"v1.0"}
+	for i := 0; i < 11; i++ {
+		names = append(names, fmt.Sprintf("a%02d", i))
+	}
+	r.list(names...)
+	if _, err := r.e.Subscribe(context.Background(), Request{Owner: "s", Source: TagsKind, Ref: "o/r:tags", Types: []string{EventTagCreated}}); err != nil {
+		t.Fatal(err)
+	}
+	long := "b" + strings.Repeat("x", tagNameMax-1)
+	r.list(append(names, long, "z")...)
+	r.tick()
+	r.tick()
+	if len(r.sink.notices) != 2 || !strings.Contains(r.sink.notices[1], long[:noticeTextMax-len(tagAlsoPrefix)]) {
+		t.Fatalf("the start of the long tag never reached s: %q", r.sink.notices)
+	}
+}
+
+func TestTagsCoverComparesHowMuchOfANameIsShown(t *testing.T) {
+	at := time.Date(2026, 11, 10, 3, 0, 0, 0, time.UTC)
+	long := strings.Repeat("t", tagNameMax)
+	// Both notices cut the long name the same way: the twin loses nothing.
+	same := tagEvent("o/r", "s", []string{long, "z"}, nil, at)
+	if !tagsCover(same, tagEvent("o/r", "s", []string{long, "z"}, nil, at)) {
+		t.Fatal("an identical cut notice did not cover its twin")
+	}
+	// The twin names it whole in its summary, the sent notice only cuts it in a data line.
+	if tagsCover(same, tagEvent("o/r", "s", []string{long}, nil, at)) {
+		t.Fatal("a notice that shows less of a name covered a twin that shows more")
+	}
+	// A long repository cuts the summary: the newest name is shown only in part.
+	cut := Event{Type: EventTagCreated, Version: "v1", Summary: strings.Repeat("r", noticeSummaryMax-1) + "v1.", At: at}
+	if got := shownTags(cut)["v1"]; got != 1 {
+		t.Fatalf("shown part of a name cut in the summary = %d", got)
+	}
+}

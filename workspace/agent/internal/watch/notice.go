@@ -71,10 +71,6 @@ func dataShown(data []DataItem) int {
 	return len(data)
 }
 
-// shownWhole reports whether a notice renders s, a summary or data text cut to max runes,
-// without cutting it.
-func shownWhole(s string, max int) bool { return CleanText(s, max) == s }
-
 func token(s string) string {
 	if TokenOK(s) {
 		return s

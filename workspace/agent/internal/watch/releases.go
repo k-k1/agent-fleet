@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // The GitHub releases and tags sources of ADR 0133 §9 ("a release tag published"). Each is its
@@ -601,34 +602,36 @@ func (a *GitHubTags) Rebase(ev Event, raw, own json.RawMessage) (Event, bool) {
 
 const tagAlsoPrefix = "Also created: "
 
-// tagsCover reports whether the notice of tag event ev shows, whole, every tag that p's own
-// notice would show: a twin consumed by ev's notice must lose nothing its own would have said.
-// Both must come from one read (the same At, which Rebase keeps): a tag of another read with the
-// same name may be a deleted and recreated one.
+// tagsCover reports whether the notice of tag event ev shows every tag that p's own notice
+// would show, and at least as much of it: a twin consumed by ev's notice must lose nothing its
+// own would have said, not even the start of a name its notice cuts. Both must come from one
+// read (the same At, which Rebase keeps): a tag of another read with the same name may be a
+// deleted and recreated one.
 func tagsCover(ev, p Event) bool {
 	if !ev.At.Equal(p.At) {
 		return false
 	}
 	shown := shownTags(ev)
-	for _, n := range shownTags(p) {
-		if !slices.Contains(shown, n) {
+	for n, v := range shownTags(p) {
+		if shown[n] < v {
 			return false
 		}
 	}
 	return true
 }
 
-// shownTags are the tags the notice of e shows whole: the newest in the summary, and the
-// "Also created" items within the notice's limits. One that is left out ("… n more") or cut
-// is not told by it.
-func shownTags(e Event) []string {
-	var out []string
-	if shownWhole(e.Summary, noticeSummaryMax) {
-		out = append(out, strings.SplitN(e.Version, "#", 2)[0]) // tag names hold no '#'
+// shownTags maps each tag the notice of e shows to how many of its leading characters the
+// notice shows: all of them, or fewer where the summary or a data line is cut (tag names are
+// ASCII, relTagNameRE). A tag the notice leaves out ("… n more") is not in it.
+func shownTags(e Event) map[string]int {
+	out := map[string]int{}
+	newest := strings.SplitN(e.Version, "#", 2)[0] // tag names hold no '#'
+	if i := strings.LastIndex(e.Summary, newest); i >= 0 {
+		out[newest] = min(len(newest), max(noticeSummaryMax-utf8.RuneCountInString(e.Summary[:i]), 0))
 	}
 	for _, d := range e.Data[:dataShown(e.Data)] {
-		if n, ok := strings.CutPrefix(d.Text, tagAlsoPrefix); ok && shownWhole(d.Text, noticeTextMax) {
-			out = append(out, n)
+		if n, ok := strings.CutPrefix(d.Text, tagAlsoPrefix); ok {
+			out[n] = max(out[n], min(len(n), noticeTextMax-len(tagAlsoPrefix)))
 		}
 	}
 	return out
