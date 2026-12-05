@@ -59,7 +59,7 @@ If a feature ships and does not appear here, it is not done
 | Start from an empty folder | member | Repositories → new folder | [Clone a repository](../user/code/clone.md#start-from-nothing) |
 | Commit graph, diff, stage and commit | member | Commit graph | [Commit in the commit graph](../user/code/commit.md) |
 | Worktrees | member | under each repository | [Launch a session from a repository](../user/code/launch-from-repo.md) |
-| Use `gh` and `bkt` in a session, already signed in | member | any session | [Use the GitHub CLI](../user/integrations/github-cli.md), [Use the Bitbucket CLI](../user/integrations/bitbucket-cli.md); the list of signed-in CLIs is in [Commands](cli/README.md#clis-that-are-already-signed-in) |
+| Use `gh` and `bkt` in a session, already signed in | member | any session | [Use the GitHub CLI](../user/integrations/github-cli.md), [Use the Bitbucket CLI](../user/integrations/bitbucket-cli.md); the list of signed-in CLIs is in [Commands](cli/README.md#cli-authentication) |
 | Use `jira` in a session, already signed in | member | any session | [Use Jira](../user/integrations/jira.md) |
 | Use `confluence` in a session, already signed in (the Jira connection) | member | any session | [Use Confluence](../user/integrations/confluence.md) |
 | Edit and delete Jira comments (`jira issue comment edit` / `delete`) | member | any session | [Use Jira](../user/integrations/jira.md#ask-an-agent) |

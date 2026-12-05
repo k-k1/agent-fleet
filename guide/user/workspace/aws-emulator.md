@@ -81,7 +81,7 @@ What happens when you forget the profile depends on the workspace.
 | A workspace in the usual setup (no AWS identity handed in) | Stops with "Unable to locate credentials". |
 | A workspace whose administrator gave the workspace role back, or a workspace that runs directly on a machine, without a container, with the machine's own credentials | Runs against real AWS as that identity. |
 
-Always specify the emulator profile. See [af-aws-exec](../../ref/cli/af-aws-exec.md#why-a-command-needs-a-profile) for details.
+Always specify the emulator profile. See [af-aws-exec](../../ref/cli/af-aws-exec.md#credential-isolation) for details.
 
 ## Share one server between several sessions
 

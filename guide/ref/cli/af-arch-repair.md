@@ -7,13 +7,11 @@ source_of_truth: "workspace/af-arch-repair.sh, installed as /usr/local/bin/af-ar
 
 English | [日本語](af-arch-repair.ja.md)
 
-Reinstalls, at the same versions, what you installed into your home yourself, after the workspace moved to a machine
-of another CPU architecture (`amd64` ↔ `arm64`). The workspace runs it on its own during that start; you run it by
-hand only to retry or to see what is still broken. A reinstall that fails is retried at the next few starts. Leftovers
-it finds but must not fix, and reinstalls it stopped retrying, it names in a Console notification. It finds what it looks for, not everything: see [Limits](#limits).
+`af-arch-repair` reinstalls packages installed by the user in the home directory at the same versions after a workspace moves between `amd64` and `arm64`. The workspace runs it automatically during startup. Run it manually to retry a reinstall or check for remaining items.
 
-The tools Agent Fleet itself installs (the agent CLIs, the selected JDK and Node.js, Chromium) are reinstalled by the
-workspace's start, not by af-arch-repair.
+The workspace retries failed reinstalls on subsequent starts. The Console reports items that require manual recovery and failures that have exhausted automatic retries. See [Detection limits](#detection-limits) for the scope of the check.
+
+Workspace startup reinstalls Agent Fleet’s own tools, including agent CLIs, the selected JDK and Node.js, and Chromium.
 
 ## Synopsis
 
@@ -36,37 +34,37 @@ af-arch-repair --due
 retry, or for the start that gives up on it and raises the notification (see [Retries](#retries)), and 1 otherwise. The
 workspace's start uses it.
 
-## What it reinstalls
+## Reinstalled packages
 
-| What | Which ones | How |
+| Package type | Eligibility | Reinstall command |
 |---|---|---|
-| `pip install --user` packages | Those whose file list names a native extension built for the other architecture. Pure-Python ones are left alone | `pip install --user --force-reinstall --no-deps <name>==<version>`, one package at a time. `--no-deps` keeps their dependencies as they are |
-| `uv tool` tools | Those whose environment holds a native extension (`*-linux-gnu.so`) built for the other architecture | `uv tool install --force --reinstall <tool>==<version>`. When the tool's version cannot be read, without `==<version>`, so it gets the latest |
-| `npm install -g` packages in `~/.local` | The ones listed when the workspace removed `~/.local/lib/node_modules` at the start of the change | `npm install -g --prefix ~/.local <name>@<version>`, one package at a time |
+| `pip install --user` packages | Those whose file list names a native extension built for the other architecture. Pure-Python ones are left alone. | `pip install --user --force-reinstall --no-deps <name>==<version>`, one package at a time. `--no-deps` keeps their dependencies as they are. |
+| `uv tool` tools | Those whose environment holds a native extension (`*-linux-gnu.so`) built for the other architecture. | `uv tool install --force --reinstall <tool>==<version>`. When the tool's version cannot be read, without `==<version>`, so it gets the latest. |
+| `npm install -g` packages in `~/.local` | The ones listed when the workspace removed `~/.local/lib/node_modules` at the start of the change. | `npm install -g --prefix ~/.local <name>@<version>`, one package at a time. |
 
 The workspace writes the npm list at a start that changes architecture, adding what it is about to remove to any
 entries still pending from an earlier change. The list then stays until each of its packages is reinstalled (see
 [Retries](#retries)). Run by hand, af-arch-repair reinstalls npm packages only while that list exists.
 
-## What it only reports
+## Manual recovery
 
-It does not touch these, and names them instead:
+The command reports the following items for manual recovery.
 
-| What | Why it is left alone | How you fix it |
+| Reported item | Reason | Recovery |
 |---|---|---|
-| Build output under `~/repos`: `node_modules`, `target`, `.venv` holding binaries for the other architecture | Uncommitted work lives there | `npm ci`, `cargo clean && cargo build`, or recreate the `.venv` |
-| Programs you put into `~/.local/bin` yourself, built for the other architecture | Where they came from is unknown | Download or build them again |
+| Build output under `~/repos`: `node_modules`, `target`, `.venv` holding binaries for the other architecture | Possible uncommitted work | `npm ci`, `cargo clean && cargo build`, or recreate the `.venv` |
+| Programs you put into `~/.local/bin` yourself, built for the other architecture | Unknown installation source | Download again or rebuild |
 
 af-arch-repair checks the binaries themselves, not whether a directory exists: a pure-JavaScript `node_modules` is not
 reported, and a fixed one is no longer reported the next time it runs.
 
-## Limits
+## Detection limits
 
-What it does not find, it neither fixes nor reports. In particular:
+Automatic recovery and reporting cover the following locations and file types.
 
 - A pip package is found only through native extension files whose names carry the architecture, and only when its
   name and version can be read. Others are not reinstalled.
-- Under `~/repos` it looks only at `node_modules`, `target` and `.venv` directly inside each working copy, not in
+- Under `~/repos` it looks only at `node_modules`, `target` and `.venv` directly inside each Git worktree, not in
   subprojects deeper down. It judges each by the first `.node` file (`node_modules`) or `.so` file (`target`, `.venv`)
   it finds, so a directory with a mix can go unreported, and programs built there are not checked.
 - In `~/.local/bin` it looks only at programs placed there directly.
@@ -76,7 +74,7 @@ you would on a new machine.
 
 ## Output
 
-Its own lines start with `[arch-repair]`; the output of `pip`, `uv` and `npm` appears between them as those tools print it:
+Lines from `af-arch-repair` start with `[arch-repair]`. Output from `pip`, `uv` and `npm` is passed through unchanged.
 
 ```
 [arch-repair] pip: 2 件を同じ版で入れ直します: greenlet==3.0.3 PyYAML==6.0.1
@@ -95,7 +93,7 @@ still to be reinstalled and whether a later start will try again:
 [arch-repair] 入れ直せなかったものが残っています: pip:greenlet==3.0.3（次の起動で自動でもう一度試します。自動で試すのはあと 3 回です）
 ```
 
-During the workspace's start this output goes to the start log, which you cannot see. What you see is the notification
+During startup, the output goes to the startup log and is unavailable to users. The Console displays the notification
 **Some things could not be restored automatically**, listing the leftover `~/repos` directories, `~/.local/bin`
 programs, and the reinstalls no start will retry any more (such as `pip:greenlet==3.0.3` or `npm:cowsay@1.6.0`), or, when
 the check after the change never finished, the command to run. It is
@@ -103,31 +101,35 @@ raised from the file af-arch-repair writes, `~/.local/share/agent-fleet/arch-res
 current leftovers and is removed when there are none. A notification already shown for the same leftovers is not
 shown again.
 
-A failed reinstall reaches the notification only once its automatic retries are used up: a failure the next start
-fixes is never shown. While retries remain, a tool you installed yourself can stay broken for a few starts; run
-`af-arch-repair <was> <now>` in a terminal to retry at once and read its `WARN:` lines.
+Reinstall failures appear in the notification only after the automatic retries are exhausted. A failed tool may remain unavailable across several starts while retries are pending. Run `af-arch-repair <was> <now>` in a terminal to retry immediately and inspect the `WARN:` lines.
 
 ## Retries
 
-A failed reinstall leaves its list in `~/.local/share/agent-fleet` (`arch-repair-npm`, `arch-repair-pip`,
-`arch-repair-uv`), and the next start runs af-arch-repair again while a list remains, also when the architecture did
-not change at that start.
+A failed reinstall leaves a list in `~/.local/share/agent-fleet` (`arch-repair-npm`, `arch-repair-pip`, or `arch-repair-uv`). While a list remains, the workspace retries on the next start even if the architecture is unchanged.
 
-| What | Behaviour |
-|---|---|
-| What stays in a list | Exactly the packages whose install has not exited successfully yet. Each package is installed on its own and leaves the list only when its own install succeeds, so one that keeps failing does not hold back the others. A run that is stopped half-way keeps every package it had not finished |
-| What a retry reinstalls | Only the kinds that failed (pip, uv, npm). Every package in a list is installed again, whatever is on disk: a failed install can leave files that look installed. pip and uv are also checked again, so a package that broke since is added. The version is the one installed now when the package is present, the highest one when an interrupted upgrade left two side by side, so a package you have upgraded since keeps your version and only gets its native parts rebuilt. The listed version is used only when the package is gone |
-| How often | At most 3 retry starts after the one that changed architecture. A package that cannot be installed would otherwise slow down every start. A retry counts when it starts, so a start that is stopped during the reinstall counts too. A start that changed architecture and was stopped before af-arch-repair finished is redone in full at the next start, and those reruns count against the same 3 |
-| After the 3rd retry | The next start installs nothing: it names the leftovers in the notification, then records that it gave up, and no start runs af-arch-repair for them again. When the pass after the architecture change never finished, the lists may be incomplete, so the notification also gives the command to run, `af-arch-repair <was> <now>`. The lists stay: run the command in the `WARN:` line, or `af-arch-repair <was> <now>` |
-| Run by hand | Retries everything that is broken, whatever the count. When it succeeds, the lists and the notification's leftovers are removed |
-| Python major version changed at that start | A pending pip failure is dropped, not retried: the same version may not exist for the new Python |
+### Packages and versions
+
+- Each package is reinstalled separately and removed from the list only after its command succeeds. An interrupted run retains every unfinished package.
+- An automatic retry reinstalls only the package types that failed (pip, uv or npm). It retries every listed package regardless of which files are present, because failed installs can leave files behind. It also rescans pip and uv for additional broken packages.
+- It uses the currently installed version, or the higher one if an interrupted upgrade left two. This preserves later upgrades and rebuilds their native components. It uses the recorded version only if the package is absent.
+- If the Python major version changes during startup, pending pip failures are removed without a retry because the same package versions may be unavailable for the new version of Python.
+
+### Automatic retry limit
+
+The workspace retries on at most three starts after the architecture change. This limits the startup delay caused by packages that cannot be installed. A retry counts as soon as it begins, including if interrupted. An architecture-change start interrupted before the repair completes is repeated in full on the next start and counts toward the same limit.
+
+On the first start after the third retry, the workspace reports the remaining items and records that automatic retries have ended. No package is installed on that start or on later starts for those entries. If the original architecture-change check did not finish, the lists can be incomplete and the notification includes `af-arch-repair <was> <now>`.
+
+### Manual retries
+
+The lists remain after automatic retries end. Run the command printed in the `WARN:` line or run `af-arch-repair <was> <now>`. Manual runs retry all broken packages regardless of the retry count. A successful run clears the lists and the remaining items from the notification.
 
 ## Environment
 
 | Variable | Effect |
 |---|---|
-| `AF_REPAIR_PY=0` | Skips the pip reinstall. The workspace sets it when the Python major version changed in the same start, because the same package version may not exist for the new Python |
-| `AF_ARCH_REPAIR_AUTO` | Set by the workspace's start: `change` resets the retry count; `retry` counts one retry and reinstalls only what failed before; `rerun` redoes a change start that was stopped and counts one retry. Past the cap, `retry` and `rerun` install nothing and only report. Do not set it yourself |
+| `AF_REPAIR_PY=0` | Skips the pip reinstall. The workspace sets it when the Python major version changed in the same start, because the same package version may not exist for the new Python. |
+| `AF_ARCH_REPAIR_AUTO` | Set by the workspace's start: `change` resets the retry count; `retry` counts one retry and reinstalls only what failed before; `rerun` redoes a change start that was stopped and counts one retry. Past the cap, `retry` and `rerun` install nothing and only report. Do not set it yourself. |
 
 ## Exit status
 

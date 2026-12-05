@@ -93,4 +93,4 @@ The connection is not yet known to have pull request write permission. Add the p
 - [Use the GitHub CLI](github-cli.md): the equivalent workflow for GitHub
 - [Connect a Git service](../code/connect-git.md): connecting Bitbucket, cloning, and pushing
 - [Connect an issue tracker](issue-tracker.md): list pull requests in the Issue tracker view
-- [Commands](../../ref/cli/README.md#clis-that-are-already-signed-in): all CLIs that use a saved connection
+- [Commands](../../ref/cli/README.md#cli-authentication): all CLIs that use a saved connection

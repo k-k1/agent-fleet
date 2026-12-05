@@ -7,9 +7,7 @@ source_of_truth: "af-clean --help, from the workspace-agent in the workspace"
 
 English | [日本語](af-clean.ja.md)
 
-Frees the home disk from a terminal, with the same list the Console's low-disk cleanup shows (**Clean regenerable items…**
-on the "home disk is nearly full" notice). It asks the workspace's Agent what can go and removes only that. It works
-inside a running workspace only. The Console side is in [See your machine and its usage](../../user/workspace/machine.md#free-up-the-home-disk).
+`af-clean` frees space on the home disk from a terminal in a running workspace. It uses the same list of items as **Clean regenerable items…** in the Console’s low-disk notice. See [See your machine and its usage](../../user/workspace/machine.md#free-up-the-home-disk).
 
 ## Synopsis
 
@@ -19,32 +17,35 @@ af-clean --apply [--json]
 af-clean --help
 ```
 
-| Option | What it does |
+| Option | Behavior |
 |---|---|
-| (none), `--dry-run` | Lists what would be removed. Nothing is deleted |
-| `--apply` | Builds a fresh list, then removes those items |
-| `--json` | Prints one JSON document instead of text |
+| (none), `--dry-run` | Lists the items eligible for deletion. |
+| `--apply` | Refreshes the list and removes the items. |
+| `--json` | Prints one JSON document in place of text output. |
 
 `--apply` and `--dry-run` cannot be combined.
 
-## What it offers
+## Cleanup candidates
 
-| Kind | What goes | Offered when |
+| Kind | Removable items | Eligibility |
 |---|---|---|
-| `worktree` | `node_modules`, `.next`, `target` and `.gradle` of a working copy (the working copy stays) | Nobody touched it for 30 days, it has no uncommitted or untracked change, and no session or process uses it |
-| `cache` | A package-manager cache (go-build, npm, uv, pip, Maven, Gradle versions no project pins) | It holds something, no build or install uses it, and the Agent offers it |
+| `worktree` | `node_modules`, `.next`, `target` and `.gradle` within a Git worktree | The worktree has been untouched for 30 days, has no uncommitted or untracked changes, and is unused by sessions and processes. |
+| `cache` | Package manager caches for go-build, npm, uv, pip, Maven and Gradle versions that no project pins | The cache is nonempty, is unused by builds and installs, and is listed by the Agent. |
 
-No other kind of item is ever removed from here. The trash, session archives, leftover files, `~/.af-work` and the whole-home
-breakdown are shown in the Console only, each behind its own confirmation.
+The command removes only these items and preserves the worktree itself. The Console provides separate views and confirmations for the trash, session archives, leftover files, `~/.af-work` and the home disk breakdown.
 
-Removal **is not reversible and does not go to the trash**. The next build or install that needs a removed item is slower, once.
+> [!WARNING]
+> Deletion bypasses the trash and is permanent. The next build or install that needs a removed item takes longer because it regenerates the item.
 
-## How `--apply` stays inside the list
+## Deletion behavior
 
-- It deletes the items of its own fresh list, one request each, and asks nothing the Console does not. It does not reuse an earlier `--dry-run`: the list is read again on every run, so it can differ from what a previous dry run showed.
-- Right before it cleans a working copy it reads that working copy's list again. If the folders differ from what was listed, the item is skipped (`skipped`, "changed since it was listed") and nothing in it is deleted. Run `af-clean` again to see the new list.
-- The Agent's delete names only the working copy. A folder such as `.next` that appears **after** that last check and before the delete is removed with it, as in the Console.
-- What the Agent still refuses (a live session, a cache in use) is `skipped`, not a failure. A re-check that cannot be done (the Agent is gone, an HTTP error) is `failed`, and nothing is deleted for that item.
+1. The command requests the current list from the workspace Agent on every run. The result can differ from an earlier dry run.
+2. With `--apply`, the command requests deletion for each item in its current list, using the same Agent operations as the Console.
+3. Before deleting a worktree’s output, the command refreshes that worktree’s list. If the folders changed, it returns `skipped` with “changed since it was listed” and deletes nothing for that item. Run `af-clean` again to see the current list.
+
+The Agent receives only the worktree name in the deletion request. As in the Console, a folder such as `.next` created after the final check and before deletion is included.
+
+The command reports `skipped` when the Agent refuses deletion, for example because a session is active or a cache is in use. If the command cannot complete the recheck because the Agent is unreachable or returns an HTTP error, it reports `failed` and deletes nothing for that item.
 
 ## Output
 
@@ -66,8 +67,8 @@ A size with `+` is a lower bound (the measurement stopped at its budget). With `
 
 | Status | Meaning |
 |---|---|
-| 0 | Done (skipped items do not count as failures) |
-| 1 | An item failed, or the Agent could not be asked or answered nothing usable |
-| 2 | Usage error. The usage is printed too |
+| 0 | Success, including skipped items |
+| 1 | Item failure, Agent connection failure or unusable Agent response |
+| 2 | Usage error with command syntax |
 
 Errors go to standard error as `af-clean: <message>`. `cannot reach the Agent on this workspace` means the command was not run inside a running workspace.

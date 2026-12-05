@@ -93,4 +93,4 @@ Bitbucket Cloud を接続しておくと、エージェントが `bkt`（[Bitbuc
 - [GitHub の CLI を使う](github-cli.ja.md)：GitHub での同様の操作
 - [Git のサービスを接続する](../code/connect-git.ja.md)：Bitbucket の接続、clone、push
 - [課題管理サービスを接続する](issue-tracker.ja.md)：プルリクエストを「課題管理」ビューに表示する
-- [コマンド](../../ref/cli/README.ja.md#サインイン済みの-cli)：接続を使用する CLI の一覧
+- [コマンド](../../ref/cli/README.ja.md#cli-の認証)：接続を使用する CLI の一覧

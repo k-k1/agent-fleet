@@ -7,8 +7,7 @@ source_of_truth: "af-watch-hook --help, from the workspace-agent in the workspac
 
 English | [日本語](af-watch-hook.ja.md)
 
-Adds a webhook to a private GitHub or Bitbucket Cloud repository so that watches on its pull requests are poked at
-once instead of waiting for the next poll. The background is in [Webhooks](../../user/fleet/pr-feedback.md#webhooks).
+`af-watch-hook` registers a webhook on a private GitHub or Bitbucket Cloud repository to notify pull request watches immediately. See [Webhooks](../../user/fleet/pr-feedback.md#webhooks).
 
 ## Synopsis
 
@@ -21,33 +20,34 @@ af-watch-hook --help
 
 ## Commands
 
-| Command | What it does |
+| Command | Behavior |
 |---|---|
-| `add` | Creates a hook at the Control Plane, then installs it at the repository with your own connection. A refused install deletes the Control Plane hook again |
-| `list` | Prints your hooks: id, source, repository, creation time |
-| `rm` | Deletes the webhook at the repository, then the hook at the Control Plane |
+| `add` | Creates a hook at the Control Plane, then installs it at the repository using the member’s connection. If the repository refuses the installation, the command deletes the Control Plane hook. |
+| `list` | Lists the member’s hooks with their ID, source, repository and creation time. |
+| `rm` | Deletes the webhook at the repository, then retires the Control Plane hook. |
 
-## What `add` installs
+## Webhook configuration
 
-| | GitHub | Bitbucket Cloud |
+| Setting | GitHub | Bitbucket Cloud |
 |---|---|---|
 | Content | JSON | JSON |
-| Signature | `X-Hub-Signature-256` (HMAC-SHA256 with the hook secret) | `X-Hub-Signature` (the same) |
+| Signature | `X-Hub-Signature-256` (HMAC-SHA256 with the hook secret) | `X-Hub-Signature` (HMAC-SHA256 with the hook secret) |
 | Events | `pull_request`, `pull_request_review`, `pull_request_review_comment`, `pull_request_review_thread`, `issue_comment`, `check_run`, `check_suite`, `workflow_run` | `pullrequest:*` (created, updated, approved, fulfilled, rejected, comments, change requests) |
-| Credential | the GitHub connection | the Bitbucket connection (OAuth or API token) |
+| Connection | GitHub connection | Bitbucket connection (OAuth or API token) |
 
-## Behaviour
+## Behavior
 
-- **The secret is never shown.** The Control Plane returns it once; it goes to the repository's webhook settings and nowhere else
-- **Admin rights are required** on the repository; on Bitbucket the token needs `read:webhook:bitbucket` and `write:webhook:bitbucket` for `add`, and `delete:webhook:bitbucket` for `rm`. When the token lacks them, `add` exits 1 with what to grant, and no hook is left at the Control Plane
-- **Idempotent.** `add` for a repository that already has a hook changes nothing and prints the existing id
-- **`rm` always retires the Control Plane hook**, even when the repository step fails (no token, no admin rights). It then prints a warning with the URL of the webhook to delete by hand; that webhook no longer verifies, so it is harmless until you do
-- At most 20 hooks per member
+- The Control Plane returns the secret once. The command passes it only to the repository’s webhook settings and never displays it.
+- Repository administrator permissions are required. On Bitbucket Cloud, the token needs `read:webhook:bitbucket` and `write:webhook:bitbucket` for `add`, and `delete:webhook:bitbucket` for `rm`.
+- If the token lacks the required scopes, `add` exits with status 1, lists the required scopes and leaves no Control Plane hook.
+- Running `add` again for the same repository prints the existing hook ID without changing the hook.
+- `rm` always retires the Control Plane hook, including when deletion at the repository fails because of a missing token or insufficient permissions. In that case, the warning provides the URL for manual deletion. The remaining webhook can no longer pass verification.
+- Each member can register up to 20 hooks.
 
-## Exit codes
+## Exit status
 
 | Code | Meaning |
 |---|---|
-| 0 | Done (including "already exists") |
-| 1 | Failed; the message says why |
+| 0 | Success, including an existing registration |
+| 1 | Failure with an explanatory message |
 | 2 | Usage error |
