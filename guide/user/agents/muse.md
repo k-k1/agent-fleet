@@ -63,7 +63,7 @@ Treat it like a shell session with unrestricted access to workspace operations.
 - **It runs as Managed only.** It cannot start in Terminal (CLI).
 - The **`/`** button beside the input box lists the running session's own skills; pick one and it runs ([Call a skill or a command](../sessions/skills.md)).
 - When a turn stops on a usage limit, it resumes by itself once the limit lifts.
-- For features internal to Muse Code that Agent Fleet cannot observe, including schedules and messages between sessions, see the [Agents reference](../../ref/agents.md#muse-what-agent-fleet-does-not-see).
+- For features internal to Muse Code that Agent Fleet cannot observe, including schedules and messages between sessions, see the [Agents reference](../../ref/agents.md#muse-code-capabilities).
 
 ## Troubleshooting
 

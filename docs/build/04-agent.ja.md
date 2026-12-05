@@ -440,7 +440,7 @@ managed driver は `managedDrivers`（`internal/sessionx/session_turn.go`）に�
 codex・opencode を実例に使う。
 どの kind がどの driver に対応するか、利用者が各 kind にどうログインするかは
 [ref/agents](../../guide/ref/agents.ja.md)（ログインは
-[ログインの仕方](../../guide/ref/agents.ja.md#ログインの仕方)の節）。ログインのフローは
+[サインイン方法](../../guide/ref/agents.ja.md#サインイン方法)の節）。ログインのフローは
 [08](08-integrations.ja.md)。
 
 - **tmux での起動と id の持ち方**（Terminal の経路を持つ kind）: kind の `BuildLaunch` が

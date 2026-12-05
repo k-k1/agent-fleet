@@ -1,162 +1,165 @@
 ---
-audience: "anyone looking up what a mark or a menu item on the screen means"
-source_of_truth: "the session and repository rows of the Console's left pane, the bars at the top of the screen, and each pane's right-click menus"
+audience: "members looking up Console icons, badges, and menus"
+source_of_truth: "the Console left pane, top bar, and pane context menus"
 ---
 
 # Icons, badges and menus
 
 English | [日本語](console-ui.ja.md)
 
-Look up the state marks, badges and right-click menu items the Console shows, by what they mean.
-How to use each one is on the page its row links to. Menu items vary with the target's type, its state, your permissions, and whether the workspace is running.
+This reference describes Console status icons, badges, and context menus. Available items depend on the target type, target state, permissions, and workspace state. Follow the links for instructions.
 
 ## Session states
 
-The mark at the end of a session row in the left pane. Hover over it to see the state's name.
-The basics of reading it are in [Read a session's state](../user/sessions/status.md).
+Each session in the left pane has a status icon at the end of its entry. Hover over the icon to display the status name. See [session status](../user/sessions/status.md) for details.
 
-### While it runs
-
-| Shown | Meaning |
-|---|---|
-| Working… | The agent is working |
-| Compacting… | The agent is compacting the conversation |
-| Ready | It has reached a stopping point and waits for the next instruction |
-| Ready · running in background | It accepts input, but background work is still running |
-| Ready · subagent running | It accepts input, but a subagent is running |
-| Ready · background command running | It accepts input, but a background command is running |
-| Ready · handoff to launch | Nobody has launched the last handoff the session proposed. The row shows the short "Handoff" |
-| Input not delivered · resend or check the terminal | Your last input never reached the agent's CLI, so the session went back to waiting without starting a turn. The row shows the short "Not delivered". Send the input again, or open the terminal to see what the CLI is showing. The chip goes away on a resend or the next turn. Seen on GitHub Copilot, Cursor and Antigravity sessions. Background work takes precedence; it takes precedence over a pending handoff and the watch count |
-| Ready · 3 watches | It accepts input and waits for a watch notice. The number is the size of the watch list in the chat view, timers included. The agent's own PR-feedback subscriptions and notices being delivered are not counted. It also shows on session list rows and Home cards. Background work or a pending handoff takes precedence. An older Agent that does not report the count shows plain "Ready" ([Manage watches](../user/fleet/pr-feedback.md#manage-watches)) |
-| Question | It waits for an answer to a question |
-| Plan ready | It waits for you to approve or reject a plan |
-| Awaiting permission | It waits for permission to run a command or make an edit |
-| Waiting for limit reset · 19:50 | A usage limit stopped the turn. The time is the scheduled auto-resume; with none scheduled, no time is shown |
-| Limit reached — action needed | It is stopped on the usage-limit menu and goes nowhere until someone acts in the terminal |
-| Spend limit — needs a raise | A spend or balance limit was reached. Waiting does not clear it: raise the limit or add credits |
-| Login expired — sign in again | The agent's login expired, and sending starts nothing ([Fix an agent's login or a missing model](../user/troubleshooting/agents.md#login-expired-sign-in-again-and-sending-starts-nothing)) |
-| Running | A shell or SSM session, which reports no state, is running |
-
-- On a claude session with a background command running, the background commands are listed one per line above the conversation's input box.
-  One that has waited about 30 minutes with almost no CPU shows "**may be stuck**"
-- "**Stop**" ends that command and everything it started. The agent is told it ended and may start a new turn to react to it
-- A handoff proposal is launched or discarded from the handoff card in the conversation ([Hand off to another session or agent](../user/sessions/handoff.md))
-
-### While it is stopped
+### Running sessions
 
 | Shown | Meaning |
 |---|---|
-| Stopped | The process is stopped. It can be resumed later |
-| Stopped · question | It stopped with a question unanswered ([Answer the cards a stopped session left](../user/sessions/reply.md#answer-the-cards-a-stopped-session-left)) |
-| Stopped · approval | It stopped with a plan not yet approved |
-| Stopped · permission | It stopped with permission not yet given |
-| Stopped · auto-resume 19:50 | It is stopped, but an auto-resume from a usage limit is booked for that time. The row shows only the time |
-| Stopped · handoff to launch | It is stopped, and the last handoff it proposed has not been launched |
-| Folder missing — can't resume | The working folder is gone, so the same conversation cannot be resumed ([Stop and resume a session](../user/sessions/stop-resume.md#folder-missing-cant-resume-and-the-row-will-not-open)) |
-| Ended (out of memory) | The process was killed for lack of memory |
-| Force-killed | The process ended on SIGKILL |
-| Crashed | The process ended on a signal or a non-zero exit status |
+| Working… | The agent is working. |
+| Compacting… | The agent is compacting the conversation. |
+| Ready | The agent is waiting for the next instruction. |
+| Ready · running in background | It accepts input, but background work is still running. |
+| Ready · subagent running | It accepts input, but a subagent is running. |
+| Ready · background command running | It accepts input, but a background command is running. |
+| Ready · handoff to launch | The latest handoff proposal has not been launched. The session list shows **Handoff**. |
+| Input not delivered · resend or check the terminal | The last input did not reach the CLI. The session returned to waiting without starting a turn. |
+| Ready · 3 watches | The session accepts input while waiting for watch notices. |
+| Question | It waits for an answer to a question. |
+| Plan ready | The agent is waiting for plan approval or rejection. |
+| Awaiting permission | It waits for permission to run a command or make an edit. |
+| Waiting for limit reset · 19:50 | A usage limit stopped the turn. The time appears when automatic resume is scheduled. |
+| Limit reached — action needed | The session is paused in the usage-limit menu. Continue in the terminal. |
+| Spend limit — needs a raise | The session reached a spend or balance limit and stays paused until you raise the limit or add credits. |
+| Login expired — sign in again | The agent's sign-in expired. Sending a message cannot start a turn ([Fix an agent's login or a missing model](../user/troubleshooting/agents.md#login-expired-sign-in-again-and-sending-starts-nothing)). |
+| Running | A shell or SSM session, which reports no state, is running. |
 
-- Hover over the row to see the details of why it ended
+#### Status details
 
-## Marks on a session row
+**Not delivered** is the short label in the session list for GitHub Copilot, Cursor, and Antigravity sessions. Resend the input or open the terminal to check the CLI output. The label clears on resend or at the start of the next turn. Background work takes precedence over **Not delivered**, which takes precedence over a pending handoff and the watch count.
 
-| Mark | Meaning |
-|---|---|
-| Coloured icon at the start of the row | The agent's kind (`claude`, `codex`, `shell`, `ssm` and so on) |
-| Red dot on the icon's corner, and a bold name | A notification you have not read. Showing the session in any pane, or "**Mark all as read**" in the notification center, clears it ([Read a session's state](../user/sessions/status.md#the-red-dot)) |
-| Outline around the row | It waits for your answer. It does not clear until you answer |
-| Coloured line on the row's left edge | A parent session and the child sessions it started |
-| Warning and a branch name | The working copy switched to a branch other than the one it started on ([Stop and resume a session](../user/sessions/stop-resume.md#the-row-shows-a-warning-icon-and-a-branch-name)) |
-| Speaker | This session's reply is being read aloud |
-| Wand | Bound to an image studio. Opening it goes to the studio ([Finish an image in the studio](../user/images/studio.md)) |
-| Inbox | Started from an inbox request. Hover to see who sent it ([Ask a teammate through the inbox](../user/team/inbox.md)) |
-| Lock | Locked against deletion. Delete and automatic cleanup skip it ([Clear away finished sessions](../user/sessions/cleanup.md#lock-something-against-deletion)) |
-| Pause mark | Within a "Keep awake" window. Hover to see the time left ([Stop when done, or keep a session awake](../user/sessions/auto-stop.md)) |
-| Stop mark | Booked to stop when the running turn ends ([Stop when done, or keep a session awake](../user/sessions/auto-stop.md)) |
-| Pulse | Stopped because its estimated spend reached its budget ([Stop a session that spends too much with a budget](../user/sessions/budget.md#when-it-stops)) |
-| Broadcast | The conversation is shared with other members ([Share a conversation](../user/team/share.md)) |
-| Coloured number | The number of a pane showing the session. Press it to go to that pane |
+The watch count comes from the chat watch list and includes timers. It excludes the agent's own PR feedback subscriptions and notices in delivery. It also appears in the session list and on Home cards. Background work and pending handoffs take precedence. An older Agent that does not report a count displays **Ready**. See [managing watches](../user/fleet/pr-feedback.md#manage-watches).
 
-### The links line
+- In Claude sessions with background commands, the commands appear individually above the input field. A command that spends about 30 minutes using almost no CPU displays **may be stuck**.
+- **Stop** ends the command and its child processes. The agent receives a notification and may start a new turn in response.
+- Launch or discard a handoff proposal from its card in the conversation. See [handing off to another session or agent](../user/sessions/handoff.md).
 
-A second line can appear under the row.
+### Stopped sessions
 
 | Shown | Meaning |
 |---|---|
-| Pull request | The pull request of the branch the session works on. The icon shows open, draft, merged or closed, and an open one also shows its CI result. Press it to open it on GitHub or Bitbucket |
-| Linked items | Tickets linked to the session. Press one to open its details ([Start from an issue or a ticket](../user/sessions/from-issues.md#how-sessions-and-tickets-are-linked)) |
-| Merged | Every pull request of the session is finished (at least one merged) and the session is not working. Press it to archive the session after a confirmation |
-| A port such as `:5173` | A port the session's processes listen on. Press it to open it in a preview ([See a web app you started](../user/preview/browser-pane.md)) |
-| Moved to … · Move to … unfinished | A session moved to another agent ([Hand off to another session or agent](../user/sessions/handoff.md#move-to-another-agent)) |
+| Stopped | The process is stopped. It can be resumed later. |
+| Stopped · question | It stopped with a question unanswered ([Answer the cards a stopped session left](../user/sessions/reply.md#answer-the-cards-a-stopped-session-left)). |
+| Stopped · approval | It stopped with a plan not yet approved. |
+| Stopped · permission | It stopped with permission not yet given. |
+| Stopped · auto-resume 19:50 | An automatic resume after the usage limit is scheduled for the displayed time. The session list shows only the time. |
+| Stopped · handoff to launch | The latest handoff proposal was still pending when the session stopped. |
+| Folder missing — can't resume | The working folder is gone, so the same conversation cannot be resumed ([Stop and resume a session](../user/sessions/stop-resume.md#folder-missing-cant-resume-and-the-row-will-not-open)). |
+| Ended (out of memory) | The process was killed for lack of memory. |
+| Force-killed | The process ended on SIGKILL. |
+| Crashed | The process ended on a signal or a non-zero exit status. |
 
-- The pull request appears only when origin is github.com or bitbucket.org and that service is connected under ⚙Settings → "Connections". It does not appear on the default branch
-- Marks for requested changes or a conflict can follow the pull request
-- It is re-read every few minutes, so a merge takes a moment to show
+- Hover over the session entry to see the reason it ended.
+
+## Session icons
+
+| Icon | Meaning |
+|---|---|
+| Colored icon at the start of the entry | The agent's kind (`claude`, `codex`, `shell`, `ssm` and so on). |
+| Red dot on the icon's corner, and a bold name | An unread notification remains. Display the session in any pane or select **Mark all as read** in the notification center to clear it ([Read a session's state](../user/sessions/status.md#the-red-dot)). |
+| Outline around the session entry | The session is waiting for a response. The outline remains until you respond. |
+| Colored line on the left edge of the entry | A parent session and the child sessions it started. |
+| Warning and a branch name | The working copy switched to a branch other than the one it started on ([Stop and resume a session](../user/sessions/stop-resume.md#the-row-shows-a-warning-icon-and-a-branch-name)). |
+| Speaker | This session's reply is being read aloud. |
+| Wand | The session is attached to an image studio. Select it to open the studio ([Finish an image in the studio](../user/images/studio.md)). |
+| Inbox | The session started from an inbox request. Hover to see the sender ([Ask a teammate through the inbox](../user/team/inbox.md)). |
+| Lock | A deletion lock protects the session from manual deletion and automatic cleanup ([Clear away finished sessions](../user/sessions/cleanup.md#lock-something-against-deletion)). |
+| Pause mark | **Keep awake** is active. Hover to see the remaining time ([Stop when done, or keep a session awake](../user/sessions/auto-stop.md)). |
+| Stop mark | The session is scheduled to stop when the current turn ends ([Stop when done, or keep a session awake](../user/sessions/auto-stop.md)). |
+| Pulse | The session stopped when its estimated spend reached its budget ([Stop a session that spends too much with a budget](../user/sessions/budget.md#when-it-stops)). |
+| Broadcast | The conversation is shared with other members ([Share a conversation](../user/team/share.md)). |
+| Colored number | The number identifies a pane displaying the session. Select it to open that pane. |
+
+### Session links
+
+Related links can appear below the session name.
+
+| Shown | Meaning |
+|---|---|
+| Pull request | The pull request of the branch the session works on. The icon shows open, draft, merged or closed, and an open one also shows its CI result. Select it to open the pull request on GitHub or Bitbucket. |
+| Linked items | Tickets linked to the session. Select a ticket to open its details ([Start from an issue or a ticket](../user/sessions/from-issues.md#how-sessions-and-tickets-are-linked)). |
+| Merged | Every pull request of the session is finished (at least one merged) and the session is not working. Select it to archive the session after confirmation. |
+| A port such as `:5173` | A port the session's processes listen on. Select it to open a preview ([See a web app you started](../user/preview/browser-pane.md)). |
+| Moved to … · Move to … unfinished | A session moved to another agent ([Hand off to another session or agent](../user/sessions/handoff.md#move-to-another-agent)). |
+
+- The pull request appears only when origin is github.com or bitbucket.org and that service is connected under ⚙Settings → "Connections". It does not appear on the default branch.
+- Marks for requested changes or a conflict can follow the pull request.
+- It is re-read every few minutes, so a merge takes a moment to show.
 
 In the Console details for an open Bitbucket pull request, **Blocking merge checks** can appear even when the branches have no conflicts. The list can show missing approvals or successful builds, unresolved tasks, a source branch that is too far behind, a merge permission failure, or a custom check. If a permission check fails, check access to the destination branch and whether the source repository still exists. When the details give only a general block or say the check results are unavailable, use **Open in Bitbucket** to investigate.
 
-## Badges on a repository row
+## Repository badges
 
-What they mean and how to read them is in [Launch a session from a repository](../user/code/launch-from-repo.md#entry-badges).
+See [Launch a session from a repository](../user/code/launch-from-repo.md#entry-badges).
 
 | Badge | Meaning |
 |---|---|
-| Uncommitted | There are uncommitted changes |
-| = parent | The worktree is on the same commit as its parent |
-| parent +N · FF ok | The parent is N commits ahead and can be fast-forwarded in |
-| unmerged N | N commits only the worktree has are not in the parent |
-| diverged N↕M · no FF | Both the worktree and the parent have commits of their own |
-| n/a | The relation to the parent cannot be worked out |
+| Uncommitted | Uncommitted changes |
+| = parent | Same commit as the parent |
+| parent +N · FF ok | Parent ahead by N commits and eligible for fast-forward |
+| unmerged N | N commits unique to the worktree |
+| diverged N↕M · no FF | Unique commits in both the worktree and the parent |
+| n/a | Relationship to the parent unknown |
 | ↑N | N commits ahead of origin |
-| ↓N FF ok | origin is N commits ahead, and a fast-forward is possible |
-| ↑N ↓M needs merge | It has diverged from origin |
+| ↓N FF ok | origin ahead by N commits and eligible for fast-forward |
+| ↑N ↓M needs merge | Divergence from origin |
 | `●N` | The number of running sessions |
-| A bare number | The number of stopped sessions |
+| Number without an icon | The number of stopped sessions |
 | Lock · broadcast | Locked against deletion · shared |
 
-- On a folded row the counts include the sessions of the worktrees under it
-- A folded row shows the working copy's newest session on a second line
+- A collapsed repository includes sessions in its worktrees in the counts.
+- A collapsed repository displays the newest session for that working directory below its name.
 
-## Engine pills
+## Inference engine status
 
-When the deployment runs or borrows an inference engine, the bar at the top of the screen shows one pill per role ("**Chat**", "**Images**"). Press it to open the detail lines.
+When the deployment runs or borrows inference engines, the top bar shows status by role (**Chat** and **Images**). Select a status to open its details.
 
 | State | Meaning |
 |---|---|
-| In use | It is serving someone's request right now |
-| Ready | The model is loaded and answers at once |
-| Running | The instance is up, but the model is still loading |
-| Starting | The instance is starting |
-| Stopping | The instance is being stopped |
-| Stopped | It is stopped. The first request starts it, which can take a few minutes |
-| Available | An engine managed outside or borrowed, ready to use |
+| In use | The engine is processing a request. |
+| Ready | The model is loaded and can respond. |
+| Running | The instance is running and the model is loading. |
+| Starting | The instance is starting. |
+| Stopping | The instance is being stopped. |
+| Stopped | The engine is stopped. The first request starts it, which can take a few minutes. |
+| Available | An external or borrowed engine is available. |
 
-The pill and its detail lines can also show:
+The status and its details can also show the following information.
 
 | Shown | Meaning |
 |---|---|
-| ×N | N engines serve the same role |
+| ×N | Number of engines serving the same role |
 | in 12 min | Time left until the automatic stop |
-| N queued | The number of requests waiting their turn |
-| External · Borrowed | This deployment can neither start nor stop it |
-| Model: … | The model loaded now. No line means nothing is loaded |
-| Last used 2 min ago | When it was last used, while nobody is using it |
-| Stops at 11-11 19:50 · in 12 min | A booked automatic stop. No line means none is booked |
+| N queued | Number of pending requests |
+| External · Borrowed | Engine that this deployment cannot start or stop |
+| Model: … | Currently loaded model (omitted if no model is loaded) |
+| Last used 2 min ago | Time of last use, while the engine is idle |
+| Stops at 11-11 19:50 · in 12 min | Scheduled automatic stop (omitted if no stop is scheduled) |
 
-- When you set your own llama.cpp endpoint under ⚙Settings → "Model credentials", the "Chat" pill shows that endpoint's state ("**Connected**", "**Not reachable**", "**Checking**") instead ([Use lcpp](../user/agents/lcpp.md))
-- The image generation pane's header words the engine's state differently from the pill ([Generate images](../user/images/generate.md))
+- When you set your own llama.cpp endpoint under ⚙Settings → "Model credentials", the **Chat** status shows that endpoint's state ("**Connected**", "**Not reachable**", "**Checking**") instead ([Use lcpp](../user/agents/lcpp.md)).
+- The image generation pane uses different status labels from the top bar ([Generate images](../user/images/generate.md)).
 
 ## Other badges
 
 | Shown | Where | Meaning |
 |---|---|---|
 | AWS and Google Cloud marks | Workspace action bar | The login state of your profiles ([AWS profiles reference](aws-profiles.md#aws-badge), [Use Google Cloud](../user/integrations/gcloud.md#the-google-cloud-badge-in-the-ws-bar)) |
-| Restart needed | Beside the power button | The workspace still runs the version from before an update. Press it for "**Restart now**" ([Stop the workspace at the end of the day](../user/start/end-of-day.md#a-new-version-is-available-and-restart-needed)) |
+| Restart needed | Beside the power button | The workspace still runs the version from before an update. Select it to display **Restart now** ([Stop the workspace at the end of the day](../user/start/end-of-day.md#a-new-version-is-available-and-restart-needed)) |
 | Moves to a new slot | Beside the power button | An administrator marked this workspace's machine for replacement. The next start is a little slower; files and logins carry over |
 | Not responding | Beside the power button | The Agent has not answered for several minutes ([Fix a workspace that will not start or has stopped](../user/troubleshooting/workspace.md#not-responding-appears-beside-the-power-button)) |
 | Number on the inbox button | Top of the screen | New inbox items plus handoffs waiting for you to accept them ([Ask a teammate through the inbox](../user/team/inbox.md)) |
-| Open for 14+ days | Inbox | A request nobody has finished |
+| Open for 14+ days | Inbox | An unfinished request |
 | A handoff is waiting | Shared session | A handoff addressed to you is waiting |
 | N pending approval(s) | Shared session | Suggestions from the people you shared with wait for approval ([Share a conversation](../user/team/share.md)) |
 | Untracked · Added · Modified · Renamed · Deleted | File changes | The kind of Git change |
@@ -174,14 +177,14 @@ The pill and its detail lines can also show:
 | Accepted without approval | Memo row in an auto-run category | The memo is waiting to run without your approval, because the category accepts notes from sessions you started ([Run memos automatically](../user/chat/memo-auto-run.md#skip-the-approval-for-your-own-sessions)) |
 | Replaced | Memo row in an auto-run category | A tidy replaced the memo. It is read-only and stays 7 days ([Run memos automatically](../user/chat/memo-auto-run.md#tidy-the-memos-before-a-run)) |
 | Tidied from N memos … · Moved from “…” by a tidy · Accepted without approval (tidy) | Memo row in an auto-run category, and the approval card | A tidy made the memo from other memos, moved it from another category, or put it in "Waiting to run" ([Run memos automatically](../user/chat/memo-auto-run.md#tidy-the-memos-before-a-run)) |
-| Tidy before a run | Run history of a category | What each tidy did, how it ended, and "Undo" ([Run memos automatically](../user/chat/memo-auto-run.md#tidy-the-memos-before-a-run)) |
+| Tidy before a run | Run history of a category | Actions and outcome for each tidy, with **Undo** ([Run memos automatically](../user/chat/memo-auto-run.md#tidy-the-memos-before-a-run)) |
 | Starting · Running · Done · Stopped · Needs a look · Not sent · Overdue | Run history of a category | The state of a run, and whether it is overdue ([Run memos automatically](../user/chat/memo-auto-run.md#read-the-run-history)) |
 | You took over this session | Row in a category's run history | You acted on the session after the run was seen to have ended, so it was not stopped and keeps running ([Run memos automatically](../user/chat/memo-auto-run.md#when-a-run-ends-its-session-is-stopped)) |
-| Safe · Review · Keep | Cleanup screen | Whether it is safe to clear away ([Clear away finished sessions](../user/sessions/cleanup.md#tidy-up-in-bulk-cleanup)) |
+| Safe · Review · Keep | Cleanup screen | Cleanup eligibility ([Clear away finished sessions](../user/sessions/cleanup.md#tidy-up-in-bulk-cleanup)) |
 
-### Where a prompt came from
+### Prompt sources
 
-The marks the chat view puts on a prompt you did not type.
+Chat displays a source label on prompts delivered outside direct member input.
 
 | Shown | Source |
 |---|---|
@@ -193,28 +196,28 @@ The marks the chat view puts on a prompt you did not type.
 | From Slack · From Discord | Input that arrived as a chat reply |
 | Via MCP: … | Input an outside assistant or client sent over an MCP connection. It never stands in for your approval |
 | Started by … · Started by another session | The first prompt of a session another session started ([Start child sessions from a session](../user/fleet/child-sessions.md)) |
-| Stalled-tree notice | A prompt Agent Fleet sends a parent once all its children have gone quiet |
-| Watch notice | An automated notice from the agent: a PR or other event the session watches has changed ([PR watches from sessions](../user/fleet/pr-feedback.md#pr-watches-from-sessions), [Start child sessions from a session](../user/fleet/child-sessions.md)) |
-| PR feedback | An automated notice from the agent: new review feedback arrived on a pull request ([Tell a session about its pull request's review](../user/fleet/pr-feedback.md)) |
+| Stalled-tree notice | An automatic notice to the parent session when all child sessions are waiting |
+| Watch notice | Automatic notice of a change to a watched PR or another watched event ([PR watches from sessions](../user/fleet/pr-feedback.md#pr-watches-from-sessions), [Start child sessions from a session](../user/fleet/child-sessions.md)) |
+| PR feedback | Automatic notice of new review feedback on a pull request ([Tell a session about its pull request's review](../user/fleet/pr-feedback.md)) |
 | Notice | Any other automated notice from the agent |
 
 ## Right-click menus
 
-Besides right-click, the menu key or Shift+F10 opens them while the item has focus. When a menu does not appear, see
+Right-click an item to open its menu. With the item focused, you can also press the menu key or Shift+F10. If the menu is missing, see
 [Fix the terminal, keys and phone layout](../user/troubleshooting/terminal-phone.md#a-menu-does-not-appear).
 
 ### Sessions
 
-The row's `⋯`, right-click, the session's tab and a card in the sessions overview all open the same menu. Its items are split by rules into six groups.
+The session's **⋯**, right-click, the session tab, and cards in the sessions overview all open the same menu. Separators divide the items into six groups.
 
 | Group | Items |
 |---|---|
 | Run | Resume · Re-login and resume (SSM) · Stop (resumable later) · Switch to terminal execution / Switch to managed execution · Open the remote session |
-| View & names | Generated images (N) · Menu of repository {name} · Copy the ID ({name}) · Rename · Rename the branch (worktree sessions) |
-| Hand over & keep | Hand off to another agent… · Move to another agent… · Hand off to a member… · Share… · Export as Markdown (three ways) |
+| Display and names | Generated images (N) · Menu of repository {name} · Copy the ID ({name}) · Rename · Rename the branch (worktree sessions) |
+| Handoff and export | Hand off to another agent… · Move to another agent… · Hand off to a member… · Share… · Export as Markdown (three ways) |
 | Working sets | Assign to working sets (sessions that belong to no repository) |
-| Behaviour | Lock against deletion / Unlock (allow deletion) · Keep awake (4h) / Stop keeping awake · Stop when this turn ends / Don't stop after this turn · Spend budget… ("Raise budget & resume…" once the budget stopped it) |
-| Clean up | Archive (remove from the list) · Delete (shell and SSM) · Recreate working copy (worktree)… · Recreate (current conversation goes to the archive) |
+| Behavior | Lock against deletion / Unlock (allow deletion) · Keep awake (4h) / Stop keeping awake · Stop when this turn ends / Don't stop after this turn · Spend budget… ("Raise budget & resume…" once the budget stopped it) |
+| Cleanup | Archive (remove from the list) · Delete (shell and SSM) · Recreate working copy (worktree)… · Recreate (current conversation goes to the archive) |
 
 ![The right-click menu of a session row](../assets/sessions-menu-en-light.webp)
 
@@ -229,19 +232,30 @@ The row's `⋯`, right-click, the session's tab and a card in the sessions overv
 | Recreate working copy (worktree)… | On a stopped session whose worktree was deleted ([Stop and resume a session](../user/sessions/stop-resume.md#folder-missing-cant-resume-and-the-row-will-not-open)) |
 | Archive · Recreate | [Clear away finished sessions](../user/sessions/cleanup.md) |
 
-- A session whose working folder is gone offers no resume, handoff or recreate
+- A session with a missing working folder cannot be resumed, handed off, or recreated.
 
 ### Repositories and worktrees
 
-The items and how to use them are in [Launch a session from a repository](../user/code/launch-from-repo.md#right-click-menu).
+See [Launch a session from a repository](../user/code/launch-from-repo.md#right-click-menu).
 
-- A Git working copy: Open commit graph · Open the folder · Commit changes · Switch branch · Copy the branch name · Copy the directory name · Fast-Forward · Initialize Git Flow · Project settings… · Skills… · Share… · Launch Shell · Start an image studio · Working sets · Stop the sessions below · Archive all stopped sessions · Archived sessions of this working copy · Lock against deletion · Delete the working copy
-- A Subversion working copy: instead of the Git items, "Show log", "Local changes", "Update (svn)", "Clean up lock (svn)" and "Re-authenticate (svn)" ([Use a Subversion repository](../user/code/svn.md))
-- Clicking the row folds and unfolds it; Ctrl/⌘+click or a middle click opens the commit graph in a new pane
+The Git menu can include the following items. The groups follow the menu's separators.
+
+| Menu group | Items |
+|---|---|
+| Repository | Open commit graph, Open the folder, Commit changes, Switch branch, Copy the branch name, Copy the directory name, Fast-Forward, Initialize Git Flow, Project settings…, Skills…, Share… |
+| Shell | Launch Shell |
+| Image studio | Start an image studio |
+| Working sets (menu heading) | One toggle per working set |
+| Session management | Stop the sessions below, Archive all stopped sessions, Archived sessions of this working copy |
+| Deletion | Lock against deletion / Unlock (allow deletion), Delete the working copy |
+
+Subversion working copies have a provider-specific set of items in place of the Git operations. It includes **Show log**, **Local changes**, **Update (svn)**, **Clean up lock (svn)**, and **Re-authenticate (svn)**. See [using a Subversion repository](../user/code/svn.md).
+
+Select a repository entry to expand or collapse it. Ctrl/⌘+click or middle-click opens its commit graph in a new pane.
 
 ### Files and folders
 
-How to use them is in [See and download files](../user/files/browse.md#right-click-menu).
+See [See and download files](../user/files/browse.md#right-click-menu).
 
 | Item | Shown for |
 |---|---|
@@ -254,20 +268,20 @@ How to use them is in [See and download files](../user/files/browse.md#right-cli
 | Open in reader · Download · Translate with assistant · Summarize with assistant | A file |
 | Download as zip | A folder |
 
-- A folder row also opens the menu on a long press on a touch screen
+- On a touch screen, press and hold a folder to open its menu.
 
 ### Links in replies and documents
 
-The menu of a file or folder link in an agent's reply, the assistant's chat, the document viewer or a Markdown preview ([View documents and diagrams](../user/files/view.md#links-in-documents)). A long press opens it too.
+This menu applies to file and folder links in agent replies, assistant chats, the document viewer, and Markdown previews ([View documents and diagrams](../user/files/view.md#links-in-documents)). A long press opens it too.
 
 | Item | Shown for |
 |---|---|
 | Open in pane · Open in new pane | A file |
 | Show in Files | A path inside home |
-| The items of the files and folders menu that change nothing | A path inside home |
+| Read-only file and folder menu items | A path inside home |
 | Copy the path · Download (file) · Open shell here (folder) | A path outside home (`/…`) |
 
-- The target is checked again when the menu opens, so a file that is gone gets no menu and is reported as gone
+- The Console checks the target when the menu opens. A missing file displays a notice and has no menu.
 
 ### Image gallery cards
 
@@ -278,7 +292,7 @@ How to use them is in [Use the image gallery](../user/images/gallery.md#act-on-a
 | Image | Send to a session / assistant… · Copy the path · Copy the file name · Open {name}, the session that generated this · Rename the file · Delete the file |
 | Folder | Open in another pane · Download the folder as zip · Copy the path · Copy the folder name · Open {name}, the session that generated this · Rename the folder · Delete the folder |
 
-- "Open {name}, the session that generated this" appears only while that session still exists
+- "Open {name}, the session that generated this" appears only while that session still exists.
 
 ### Assistants
 
@@ -287,11 +301,11 @@ How to use them is in [Use the image gallery](../user/images/gallery.md#act-on-a
 | An assistant in the "+" list | New chat · Open in a new pane · Edit and Delete (assistants you made only) |
 | A chat row | Copy ID ({id}) · Rename · Working sets · Lock against deletion / Unlock (allow deletion) · Delete this chat |
 
-- A built-in assistant can be neither edited nor deleted
+- Built-in assistants are read-only and cannot be deleted.
 
 ### Commit graph
 
-The items when you right-click a commit ([Commit in the commit graph](../user/code/commit.md)).
+Right-click a commit to open the following menu ([Commit in the commit graph](../user/code/commit.md)).
 
 | Item | Shown when |
 |---|---|
@@ -303,25 +317,25 @@ The items when you right-click a commit ([Commit in the commit graph](../user/co
 | Switch to remote branch: {name} | A remote branch points at the commit |
 | New branch from this commit… | Always |
 
-- While a submodule is shown, only "Show details" remains
+- For a submodule, the available item is **Show details**.
 
 ## Pane buttons
 
-A pane's header carries these buttons ([Split the screen into panes](../user/start/panes.md)).
+Pane headers provide these controls ([Split the screen into panes](../user/start/panes.md)).
 
-| Button | What it does |
+| Button | Behavior |
 |---|---|
-| Pane number at the left end | Drag it to swap with another pane |
-| Open in a new tab | Moves the pane to another browser tab. Not shown on a pane that cannot move |
-| Wrap lines · Disable line wrap | File and diff panes only |
-| Close | Closes the pane. A middle click or Ctrl+click closes it without asking |
+| Pane number at the left end | Drag it to swap with another pane. |
+| Open in a new tab | Moves the pane to another browser tab. Not shown on a pane that cannot move. |
+| Wrap lines · Disable line wrap | File and diff panes only. |
+| Close | Closes the pane. A middle click or Ctrl+click closes it without asking. |
 
-- In the tabbed layout, right-clicking a session's tab, or the tab of an image studio bound to a session, opens the same menu as the left-pane row. Other tabs, and any tab while the workspace is stopped, get the browser's own menu
-- A card in the sessions overview opens the same menu from right-click, the card's `⋯` or the menu key ([Card actions](../user/fleet/overview.md#card-actions))
+- In the tabbed layout, right-clicking a session's tab, or the tab of an image studio bound to a session, opens the same menu as the left-pane row. Other tabs, and any tab while the workspace is stopped, get the browser's own menu.
+- A card in the sessions overview opens the same menu from right-click, the card's `⋯` or the menu key ([Card actions](../user/fleet/overview.md#card-actions)).
 
-## Field help (the ⓘ mark)
+## Field help
 
-In forms and dialogs, a static explanation of a field sits behind an **ⓘ** next to its label: hover over it, or focus it with the keyboard, to read it. Text written under a field is kept for the state of the moment, such as a warning or a notice that the value is locked.
+In forms and dialogs, hover over the **ⓘ** next to a field label or focus it with the keyboard to read the field description. Text below a field describes its current state, such as a warning or a locked value.
 
 ## Related
 

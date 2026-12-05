@@ -547,7 +547,7 @@ and each declares its process model in `Capabilities.ProcessModel`
 time. Each one is a contract in the code; claude, codex and opencode are the worked
 examples below. Which kind supports which driver, and
 how a user signs in to each, are [ref/agents](../../guide/ref/agents.md) (sign-in is
-its [How to sign in](../../guide/ref/agents.md#how-to-sign-in) section); the sign-in
+its [Sign-in methods](../../guide/ref/agents.md#sign-in-methods) section); the sign-in
 flows are [08](08-integrations.md).
 
 - **Launching in tmux, and holding the id** (kinds with a Terminal route): the kind's

@@ -23,7 +23,7 @@ The Console screen is divided into five areas: the top bar, the workspace action
 
 ## Field help (ⓘ)
 
-Forms place field descriptions behind an **ⓘ** icon next to the label. Hover over or focus the icon to read the explanation. Text displayed directly below a field reports current state, such as warnings ([Icons, badges and menus](../../ref/console-ui.md#field-help-the-mark)).
+Forms place field descriptions behind an **ⓘ** icon next to the label. Hover over or focus the icon to read the explanation. Text displayed directly below a field reports current state, such as warnings ([Icons, badges and menus](../../ref/console-ui.md#field-help)).
 
 ## Top bar
 

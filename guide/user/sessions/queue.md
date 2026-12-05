@@ -78,7 +78,7 @@ Stopping works in two stages:
 - Double-clicking Stop counts as two stops.
 - **"Stop and discard the queue"** is available whenever the session is running or has queued messages (including while a question or approval card is open), highlighted with a count whenever queued items are visible in chat.
 
-Some agent kinds fold mid-turn messages directly into the running turn instead of queuing them, making a stop unnecessary. See the [Agents reference](../../ref/agents.md#stopping-a-turn-and-messages-sent-while-one-runs).
+Some agent kinds fold mid-turn messages directly into the running turn instead of queuing them, making a stop unnecessary. See the [Agents reference](../../ref/agents.md#turn-interruption-and-message-queues).
 
 ### Take one message out of the queue without stopping
 
@@ -104,7 +104,7 @@ Terminal sessions follow the CLI's native behavior.
 - Because the queue lives inside the CLI, **"Stop and discard the queue"** and discard recovery notices are not available.
 - On claude, stopping before a reply starts returns the interrupted prompt to the chat input box (if the input box already holds text, that text stays and a hint explains `↑` recalls the prompt). If the prompt cannot be extracted, the next send is refused until cleared in the terminal.
 
-For per-CLI interrupt keys and mid-turn prompt behavior, see the [Agents reference](../../ref/agents.md#stopping-a-turn-and-messages-sent-while-one-runs).
+For per-CLI interrupt keys and mid-turn prompt behavior, see the [Agents reference](../../ref/agents.md#turn-interruption-and-message-queues).
 
 ### Actions that count as a stop
 
@@ -129,4 +129,4 @@ On Managed sessions, the first Stop interrupts only the running turn. Press **"S
 ## Related
 
 - [Reply to a session](reply.md): using the input box and action cards
-- [Agents reference](../../ref/agents.md#stopping-a-turn-and-messages-sent-while-one-runs): per-kind stopping and mid-turn message handling
+- [Agents reference](../../ref/agents.md#turn-interruption-and-message-queues): per-kind stopping and mid-turn message handling

@@ -55,7 +55,7 @@ The Workspace writes the conversation to a **handover file**, launches the chose
 - Must be idle, stopped, or paused at a usage or spend limit.
 - A stopped Managed cursor session cannot be moved because its conversation lives only in the running agent process and does not persist after stopping.
 - Cannot be moved while a turn is running or while a question, plan, or permission card awaits your response; wait for or stop the turn and answer first.
-- Supported source and target kinds are listed in the [Agents reference](../../ref/agents.md#moving-a-session-to-another-agent). The same agent kind is excluded as a target because it shares the same account quota.
+- Supported source and target kinds are listed in the [Agents reference](../../ref/agents.md#session-moves-between-agents). The same agent kind is excluded as a target because it shares the same account quota.
 
 ### Dialog checks
 

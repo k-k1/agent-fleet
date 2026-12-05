@@ -54,4 +54,4 @@ The switch is **Let sessions use Agent Fleet memory** under ⚙ Settings > Agent
 - [Restore memory from a snapshot](snapshots.md): the history of the agent's own memory
 - [Import and export memory](import-export.md): bring Claude Code's or muse's memory in
 - [Use memory from an external agent](external.md): use it from outside Agent Fleet
-- [Agents — what each kind can do](../../ref/agents.md#each-agents-own-memory): what each kind supports
+- [Agents — what each kind can do](../../ref/agents.md#agent-specific-memory): what each kind supports

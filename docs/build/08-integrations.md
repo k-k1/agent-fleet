@@ -549,7 +549,7 @@ endpoints are `POST /api/connections/claude/{start,complete}` and
 ## 8.6 The other agent CLIs
 
 Which kinds can sign in, and how a member does it from the Console, is
-[ref/agents](../../guide/ref/agents.md#how-to-sign-in); this section is only the
+[ref/agents](../../guide/ref/agents.md#sign-in-methods); this section is only the
 contract underneath. **No kind needs a CP callback.** A kind's credential reaches it in
 one of three ways:
 
