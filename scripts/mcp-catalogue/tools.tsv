@@ -1,7 +1,7 @@
 tool	group	en	ja
 af_report	finish	Report complete execution of an instruction with an `[agent-fleet]` note. Report once per instruction.	`[agent-fleet]` 付きの指示をすべて完了したことを、指示ごとに一度だけ報告します。
 af_stop_after_turn	finish	Schedule the current session to stop at the end of its turn, or cancel that scheduled stop.	現在のターンが終了した時点でこのセッションを停止するよう予約します。予約は取り消せます。
-propose_session_handoff	finish	Propose an initial prompt for a follow-up session. The user can start a session with the proposed prompt.	作業を引き継ぐセッションの初回プロンプトをユーザーに提案します。提案されたプロンプトでユーザーがセッションを起動できます。
+propose_session_handoff	finish	Propose an initial prompt for a follow-up session. The tool only prepares the proposal, and the user starts the session.	作業を引き継ぐセッションの初回プロンプトをユーザーに提案します。このツールの処理はプロンプトの提案までです。セッションはユーザーが起動します。
 list_my_sessions	view	List workspace sessions with their kind, state and working directory.	ワークスペースのセッションについて、種類、状態、作業ディレクトリを一覧表示します。
 get_session_status	view	Return the session state (working, idle, awaiting an answer or awaiting plan approval) and any pending question.	セッションの状態（作業中、待機中、質問中、プラン承認待ち）と保留中の質問を返します。
 get_session_output	view	Read recent output. In a session or assistant chat, resume from the previous read. On outside connections, pass the returned cursor as `since` to resume, or omit it for the latest output. Sessions can read only their own children.	最近の出力を読み取ります。セッションとアシスタントでは前回の位置から再開します。外部からは `since` に返されたカーソルを指定すると再開し、省略すると最新の末尾を返します。セッションからの読み取りは自分が起動した子セッションに限ります。
@@ -11,13 +11,13 @@ search_sessions	view	Search workspace session conversations by full text, includ
 create_session	drive	Start a session and provide its initial task.	セッションを起動して、最初の作業を渡します。
 list_child_sessions	drive	List child sessions started by the current session, their states, and the remaining slots.	現在のセッションが起動した子セッションとその状態、および残りのスロット数を表示します。
 rename_child_session	drive	Change the title of a child session started by the current session.	現在のセッションが起動した子セッションのタイトルを変更します。
-list_repos	drive	List Git checkouts under `~/repos`.	`~/repos` 内の Git リポジトリとワークツリーを一覧表示します。
+list_repos	drive	List Git checkouts (clones and worktrees) under `~/repos`.	`~/repos` 内の Git チェックアウト（クローンとワークツリー）を一覧表示します。
 list_models	drive	List the models currently available to each agent type.	エージェントの種類ごとに、現在選択できるモデルを一覧表示します。
 send_to_session	drive	Send a prompt for a session to execute. If the session is stopped, resume it first.	セッションにプロンプトを送信して実行します。停止中のセッションは先に再開します。
 answer_session_question	drive	Answer a pending session question by selecting an option.	選択肢を指定して、セッションの保留中の質問に回答します。
 respond_session_plan	drive	Approve or reject a pending plan in a Claude session.	Claude セッションの承認待ちのプランを承認または却下します。
 stop_session	drive	Stop a session. The session can resume with its conversation and working directory preserved. Sessions can stop only their own children.	セッションを停止します。会話と作業ディレクトリを保持したまま再開できます。セッションから停止できるのは自分が起動した子セッションだけです。
-stop_session_after_turn	drive	Schedule a session to stop after its current turn completes. Sessions can schedule a stop only for their own children.	現在のターンの完了時にセッションを停止するよう予約します。セッションから停止を予約できるのは自分が起動した子セッションだけです。
+stop_session_after_turn	drive	Schedule a stop for the end of the session’s current turn. The current turn continues to completion. Sessions can schedule a stop only for their own children.	現在のターンの完了時にセッションを停止するよう予約します。実行中のターンは完了まで継続します。セッションから停止を予約できるのは自分が起動した子セッションだけです。
 resume_session	drive	Resume a stopped session and keep its conversation. Sessions can resume only their own children.	会話を保持したまま停止中のセッションを再開します。セッションから再開できるのは自分が起動した子セッションだけです。
 list_peer_sessions	peer	List the other sessions in the same workspace.	同じワークスペースのほかのセッションを一覧します。
 send_to_peer_session	peer	Send a short message to another session. If the recipient is stopped, resume it before delivery.	ほかのセッションに短いメッセージを送信します。送信先が停止中の場合は先に再開します。
@@ -27,7 +27,7 @@ add_memo	memo	Add a memo to the member’s queue. Auto-run categories require ap
 update_memo	memo	Update only the supplied memo fields. Omit `reference` to retain it, or pass `{}` to remove it. Editing an approved auto-run memo returns it to pending approval.	指定したフィールドだけを更新します。`reference` は省略すると保持され、`{}` を指定すると削除されます。承認済みの自動実行メモを編集すると承認待ちに戻ります。
 defer_queue_item	memo	Return the auto-run memo that launched this session to the queue for a later run. The deferral applies at run completion. It is cancelled if the session continues working or has an open or merged pull request.	セッションを起動した自動実行メモをキューに戻し、後で再実行します。差し戻しは実行の終了時に適用します。セッションが作業を続けた場合や、オープン中またはマージ済みのプルリクエストがある場合は取り消します。
 delete_memo	memo	Delete a memo by ID. Auto-run categories reject deletion through this tool.	メモを ID で削除します。自動実行カテゴリでは、このツールによる削除は拒否されます。
-list_memo_queues	memo	Read auto-run categories and their settings. Change these settings in the Console.	自動実行カテゴリとその設定を取得します。設定の変更は Console でのみ行えます。
+list_memo_queues	memo	Read auto-run categories and their settings. These settings can be changed only in the Console.	自動実行カテゴリとその設定を取得します。設定の変更は Console でのみ行えます。
 get_memo_queue_runs	memo	Read an auto-run category's run history.	自動実行カテゴリの実行履歴を読みます。
 flush_memos	memo	Send selected memos to a session in one message. Auto-run categories reject this operation.	選択したメモを 1 通のメッセージにまとめてセッションに送信します。自動実行カテゴリではこの操作は拒否されます。
 list_schedules	schedule	List the schedules.	定時実行のスケジュールを一覧します。
@@ -40,23 +40,23 @@ resume_schedule	schedule	Resume a paused schedule.	一時停止したスケジ�
 run_schedule_now	schedule	Run a schedule immediately to verify its behavior.	動作確認のためにスケジュールを即時実行します。
 list_cleanup_candidates	cleanup	Inspect sessions and worktrees and list eligible cleanup items.	セッションとワークツリーを点検し、クリーンアップの対象を一覧表示します。
 list_cleanup_archives	cleanup	List archives retained during cleanup.	クリーンアップで作成したアーカイブを一覧表示します。
-archive_session	cleanup	Archive a finished session to remove it from the session list. The session remains restorable.	終了したセッションを一覧からアーカイブします。アーカイブしたセッションは復元できます。
+archive_session	cleanup	Archive a finished session to remove it from the session list. The session remains restorable.	終了したセッションをアーカイブして一覧から非表示にします。アーカイブしたセッションは復元できます。
 delete_worktree	cleanup	Delete an unused worktree. Uncommitted or unpushed changes block deletion.	不要なワークツリーを削除します。未コミットまたは未 push の変更がある場合は削除が拒否されます。
 delete_session	cleanup	Save a restorable archive, then delete the session to reclaim disk space.	復元可能なアーカイブを作成した後、セッションを完全に削除して空き容量を確保します。
 delete_branch	cleanup	Delete a merged local branch.	マージ済みのローカルブランチを削除します。
-restore_cleanup_archive	cleanup	Restore a session or branch from a clean-up archive.	退避したアーカイブからセッションやブランチを復元します。
+restore_cleanup_archive	cleanup	Restore a session or branch from a cleanup archive.	クリーンアップで作成したアーカイブからセッションやブランチを復元します。
 purge_cleanup_archive	cleanup	Permanently delete a cleanup archive. This deletion is irreversible.	クリーンアップで作成したアーカイブを完全に削除します。削除後は復元できません。
 memory_index	memory	List memories shared by all agent types, omitting their bodies.	すべてのエージェントで共有するメモリについて、本文を省略して一覧表示します。
 memory_search	memory	Search shared memories by full text.	共有メモリを全文検索します。
 memory_read	memory	Read one memory with its body.	共有メモリを 1 件、本文付きで読みます。
 memory_save	memory	Create or update a shared memory and publish it immediately. Content containing secrets is rejected.	共有メモリを作成または更新し、即時に公開します。シークレットを含む内容は拒否されます。
-memory_patch	memory	Update part of a memory without resending the full body.	メモリの全文を再送せず、一部を更新します。
+memory_patch	memory	Update part of a memory without resending the full body.	共有メモリの全文を再送せず、一部を更新します。
 memory_feedback	memory	Report a relied-on memory as incorrect or outdated.	参照したメモリの誤りや情報の古さを報告します。
 memory_forget	memory	Remove a memory from the published set and retain its history.	共有メモリを公開対象から外し、履歴を保持します。
 memory_projects	memory	List memory projects with their ID, repository and memory count.	メモリのプロジェクトについて、ID、リポジトリ、件数を一覧表示します。
 list_memory_snapshots	snapshot	List the snapshots of the agents' own memory, newest first.	エージェント自身のメモリの変更履歴（スナップショット）を新しい順に返します。
 get_memory_snapshot	snapshot	Show the agents' own memory as of a snapshot, with the difference.	指定した時点のエージェント自身のメモリの中身と差分を返します。
-restore_memory_snapshot	snapshot	Restore an agent’s own memory to the selected point in time. A scope is required.	エージェント自身のメモリを指定時点に復元します。復元範囲の指定が必要です。
+restore_memory_snapshot	snapshot	Restore the agents’ own memory to the selected point in time. A scope is required.	エージェント自身のメモリを指定時点に復元します。復元範囲の指定が必要です。
 list_chromium_targets	browser	List the pages on a loopback Chromium debugging port.	ループバックの Chromium デバッグポートにあるページを一覧します。
 get_chromium_attachment	browser	Return the state, control mode and outcome of a Chromium attachment.	Chromium 接続の状態、操作モード、結果を返します。
 attach_chromium	browser	Attach to an existing page and display it to the user. The initial mode is "View only". Switch control modes to enable input.	既存のページに接続してユーザーに表示します。接続直後のモードは「閲覧のみ」です。入力には操作モードの切り替えが必要です。

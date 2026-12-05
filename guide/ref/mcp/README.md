@@ -36,7 +36,7 @@ The Required parameters column lists the arguments each call must include. The t
 |---|---|---|---|---|---|
 | `af_report` | Report complete execution of an instruction with an `[agent-fleet]` note. Report once per instruction. | ✓ | — | — | — |
 | `af_stop_after_turn` | Schedule the current session to stop at the end of its turn, or cancel that scheduled stop. | ✓ | — | — | — |
-| `propose_session_handoff` | Propose an initial prompt for a follow-up session. The user can start a session with the proposed prompt. | ✓ | — | — | `title`, `prompt` |
+| `propose_session_handoff` | Propose an initial prompt for a follow-up session. The tool only prepares the proposal, and the user starts the session. | ✓ | — | — | `title`, `prompt` |
 
 ## Session inspection
 
@@ -56,13 +56,13 @@ The Required parameters column lists the arguments each call must include. The t
 | `create_session` | Start a session and provide its initial task. | ✓ "Starting sessions from sessions" | ✓ AF write | ✓ `write` | — |
 | `list_child_sessions` | List child sessions started by the current session, their states, and the remaining slots. | ✓ "Starting sessions from sessions" | — | — | — |
 | `rename_child_session` | Change the title of a child session started by the current session. | ✓ "Starting sessions from sessions" | — | — | `name`, `title` |
-| `list_repos` | List Git checkouts under `~/repos`. | ✓ "Starting sessions from sessions" | ✓ AF read | ✓ `read` | — |
+| `list_repos` | List Git checkouts (clones and worktrees) under `~/repos`. | ✓ "Starting sessions from sessions" | ✓ AF read | ✓ `read` | — |
 | `list_models` | List the models currently available to each agent type. | ✓ "Starting sessions from sessions" | ✓ AF write | ✓ `read` | `kind` |
 | `send_to_session` | Send a prompt for a session to execute. If the session is stopped, resume it first. | — | ✓ AF write | ✓ `write` | `name`, `prompt` |
 | `answer_session_question` | Answer a pending session question by selecting an option. | — | ✓ AF write | — | `name`, `choices` |
 | `respond_session_plan` | Approve or reject a pending plan in a Claude session. | — | ✓ AF write | — | `name`, `decision` |
 | `stop_session` | Stop a session. The session can resume with its conversation and working directory preserved. Sessions can stop only their own children. | ✓ "Starting sessions from sessions" | ✓ AF write | ✓ `write` | `name` |
-| `stop_session_after_turn` | Schedule a session to stop after its current turn completes. Sessions can schedule a stop only for their own children. | ✓ "Starting sessions from sessions" | ✓ AF write | ✓ `write` | `name` |
+| `stop_session_after_turn` | Schedule a stop for the end of the session’s current turn. The current turn continues to completion. Sessions can schedule a stop only for their own children. | ✓ "Starting sessions from sessions" | ✓ AF write | ✓ `write` | `name` |
 | `resume_session` | Resume a stopped session and keep its conversation. Sessions can resume only their own children. | ✓ "Starting sessions from sessions" | ✓ AF write | ✓ `write` | `name` |
 
 ## Messages between sessions
@@ -82,7 +82,7 @@ The Required parameters column lists the arguments each call must include. The t
 | `update_memo` | Update only the supplied memo fields. Omit `reference` to retain it, or pass `{}` to remove it. Editing an approved auto-run memo returns it to pending approval. | ✓ | ✓ AF write | ✓ `write` | `id` |
 | `defer_queue_item` | Return the auto-run memo that launched this session to the queue for a later run. The deferral applies at run completion. It is cancelled if the session continues working or has an open or merged pull request. | ✓ only a session an auto-run started | — | — | — |
 | `delete_memo` | Delete a memo by ID. Auto-run categories reject deletion through this tool. | — | ✓ AF write | ✓ `write` | `id` |
-| `list_memo_queues` | Read auto-run categories and their settings. Change these settings in the Console. | — | ✓ AF read | — | — |
+| `list_memo_queues` | Read auto-run categories and their settings. These settings can be changed only in the Console. | — | ✓ AF read | — | — |
 | `get_memo_queue_runs` | Read an auto-run category's run history. | — | ✓ AF read | — | `categoryId` |
 | `flush_memos` | Send selected memos to a session in one message. Auto-run categories reject this operation. | — | ✓ AF write | ✓ `write` | `sessionName`, `ids` |
 
@@ -109,7 +109,7 @@ The Required parameters column lists the arguments each call must include. The t
 | `delete_worktree` | Delete an unused worktree. Uncommitted or unpushed changes block deletion. | — | ✓ AF write | ✓ `write` | `name` |
 | `delete_session` | Save a restorable archive, then delete the session to reclaim disk space. | — | ✓ AF write | ✓ `write` | `name` |
 | `delete_branch` | Delete a merged local branch. | — | ✓ AF write | ✓ `write` | `repo`, `branch` |
-| `restore_cleanup_archive` | Restore a session or branch from a clean-up archive. | — | ✓ AF write | ✓ `write` | `id` |
+| `restore_cleanup_archive` | Restore a session or branch from a cleanup archive. | — | ✓ AF write | ✓ `write` | `id` |
 | `purge_cleanup_archive` | Permanently delete a cleanup archive. This deletion is irreversible. | — | ✓ AF write | ✓ `write` | `id` |
 
 ## Agent Fleet memory
@@ -131,7 +131,7 @@ The Required parameters column lists the arguments each call must include. The t
 |---|---|---|---|---|---|
 | `list_memory_snapshots` | List the snapshots of the agents' own memory, newest first. | — | ✓ AF read | — | — |
 | `get_memory_snapshot` | Show the agents' own memory as of a snapshot, with the difference. | — | ✓ AF read | — | — |
-| `restore_memory_snapshot` | Restore an agent’s own memory to the selected point in time. A scope is required. | — | ✓ AF write | — | — |
+| `restore_memory_snapshot` | Restore the agents’ own memory to the selected point in time. A scope is required. | — | ✓ AF write | — | — |
 
 ## Browser (Chromium)
 
