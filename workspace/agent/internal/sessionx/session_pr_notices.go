@@ -53,6 +53,21 @@ type prNoticeHold struct {
 	pr            *branchpr.PR
 }
 
+// prHoldBefore orders holds by PR, then the strongest and newest holder first: the one a PR's
+// notice names.
+func prHoldBefore(a, b prNoticeHold) bool {
+	if sa, sb := prSubject(a.provider, a.key), prSubject(b.provider, b.key); sa != sb {
+		return sa < sb
+	}
+	if ra, rb := session.LinkRoleRank(a.link.Role), session.LinkRoleRank(b.link.Role); ra != rb {
+		return ra > rb
+	}
+	if a.link.At != b.link.At {
+		return a.link.At > b.link.At
+	}
+	return a.name < b.name
+}
+
 // prSubject is the watch subject of a PR link, as a session's own watch names it.
 func prSubject(provider, key string) watch.SubjectID {
 	return watch.SubjectID(provider + ":" + strings.ToLower(key))
@@ -68,19 +83,7 @@ func prSubject(provider, key string) watch.SubjectID {
 // states were. A link recorded open or draft is therefore not baselined, so a merge that
 // happened while the Agent was down is still told.
 func syncPRNotices(holds []prNoticeHold, now time.Time) {
-	sort.SliceStable(holds, func(i, j int) bool {
-		a, b := holds[i], holds[j]
-		if sa, sb := prSubject(a.provider, a.key), prSubject(b.provider, b.key); sa != sb {
-			return sa < sb
-		}
-		if ra, rb := session.LinkRoleRank(a.link.Role), session.LinkRoleRank(b.link.Role); ra != rb {
-			return ra > rb
-		}
-		if a.link.At != b.link.At {
-			return a.link.At > b.link.At
-		}
-		return a.name < b.name
-	})
+	sort.SliceStable(holds, func(i, j int) bool { return prHoldBefore(holds[i], holds[j]) })
 	var specs []watch.BuiltinSpec
 	var fed []prNoticeHold
 	for _, h := range holds {

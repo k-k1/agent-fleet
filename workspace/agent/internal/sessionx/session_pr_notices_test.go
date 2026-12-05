@@ -710,3 +710,46 @@ func TestPRFactsAreRecordedWhileTheWatchStateCannotBeRead(t *testing.T) {
 		t.Fatalf("facts = %+v, want the passing checks recorded", m.Links[0].Facts)
 	}
 }
+
+// Told while the watch state cannot be read, a merge names the holder the engine would: the
+// strongest link, whatever the order of the rows.
+func TestAMergeToldWhileTheWatchStateCannotBeReadNamesTheStrongestHolder(t *testing.T) {
+	f, store, restart, _ := brokenWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "weak", Dir: "/wt/weak", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "working", State: "open", At: "2026-11-02T00:00:00Z"}}})
+	session.WriteMeta(session.Meta{Name: "strong", Dir: "/wt/strong", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "github", Key: "o/r#7", Role: "created", State: "open", At: "2026-11-01T00:00:00Z"}}})
+	merged := &branchpr.PR{Number: 7, State: "merged", URL: "https://github.com/o/r/pull/7", ClosedAt: "2026-11-03T00:00:00Z"}
+	store.broken = true
+	restart()
+	f.poll(prRowsOf(merged, "weak", "strong"))
+	if len(*f.sent) != 1 || (*f.sent)[0].ev.SessionName != "strong" {
+		t.Fatalf("sent %+v, want one notice naming strong", *f.sent)
+	}
+}
+
+// A Bitbucket close keys on the PR's last update, which moves: told now, it would be told again
+// under the key the engine takes on its first sight after the read passes. It is left to the
+// engine, once.
+func TestABitbucketMergeSeenWhileTheWatchStateCannotBeReadIsToldOnceAfter(t *testing.T) {
+	f, store, restart, reread := brokenWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Dir: "/wt", Kind: session.KindClaude,
+		Links: []session.WorkItemLink{{Provider: "bitbucket", Key: "w/r#7", Role: "working", State: "open"}}})
+	url := "https://bitbucket.org/w/r/pull-requests/7"
+	f.poll(prRowsOf(&branchpr.PR{Number: 7, State: "open", URL: url, Checks: "pending", Mergeable: "MERGEABLE", Head: "h1"}, "a"))
+
+	store.broken = true
+	restart()
+	f.poll(prRowsOf(&branchpr.PR{Number: 7, State: "merged", URL: url, ClosedAt: "2026-11-01T00:00:00Z"}, "a"))
+	if m, _ := session.ReadMeta("a"); len(*f.sent) != 0 || m.Links[0].State != "open" {
+		t.Fatalf("while unreadable: sent %+v, link state %q, want nothing sent and open kept", *f.sent, m.Links[0].State)
+	}
+	store.broken = false
+	reread()
+	later := &branchpr.PR{Number: 7, State: "merged", URL: url, ClosedAt: "2026-11-01T01:00:00Z"} // a comment moved it
+	f.poll(prRowsOf(later, "a"))
+	f.poll(prRowsOf(later, "a"))
+	if len(*f.sent) != 1 || (*f.sent)[0].ev.Kind != prMergedNotice {
+		t.Fatalf("sent %+v, want the merge told once", *f.sent)
+	}
+}
