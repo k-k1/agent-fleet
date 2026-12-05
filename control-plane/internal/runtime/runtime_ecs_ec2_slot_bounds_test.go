@@ -302,24 +302,28 @@ func TestECSEC2SendCommandHasNoSDKRetry(t *testing.T) {
 }
 
 // The EFS mount runs under its own limits: the helper's install and two mounts, each under
-// a `timeout` whose child the agent's kill does not reach, so each `timeout` must kill too,
-// and the tail cover the longest of them with its kill-after.
+// a `timeout` whose process group the agent's kill does not reach. So each `timeout` must
+// end its group itself: the mounts by SIGKILL to the group at their limit, the install with
+// a kill-after; and the tail covers the longest of them.
 func TestECSEC2EFSMountCarriesItsOwnLimits(t *testing.T) {
 	script, err := efsMountCommand("fs-1", []string{"fsap-1", "fsap-2"}, ec2EFSMountBase+"/M-1", slotMountInfo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	timeouts := regexp.MustCompile(`timeout (-k (\d+) )?(\d+) `).FindAllStringSubmatch(script, -1)
+	timeouts := regexp.MustCompile(`timeout (-k (\d+) |-s KILL )?(\d+) (\S+)`).FindAllStringSubmatch(script, -1)
 	if len(timeouts) != 2 {
 		t.Fatalf("the script runs %d timeouts, want the install's and the mount's:\n%s", len(timeouts), script)
 	}
 	var budget time.Duration
 	for _, m := range timeouts {
-		if m[1] == "" {
-			t.Errorf("%q sends no SIGKILL: a child that ignores TERM outlives every bound", m[0])
-		}
 		limit, _ := strconv.Atoi(m[3])
 		kill, _ := strconv.Atoi(m[2])
+		switch {
+		case m[4] == "mount" && m[1] != "-s KILL ":
+			t.Errorf("%q: a mount's group must be killed at its limit, not sent TERM first", m[0])
+		case m[4] != "mount" && m[1] == "":
+			t.Errorf("%q sends no SIGKILL: a child that ignores TERM outlives every bound", m[0])
+		}
 		budget = max(budget, time.Duration(limit+kill)*time.Second)
 	}
 	if efsMountLimits.tail < budget {
@@ -345,6 +349,35 @@ func TestECSEC2EFSMountCarriesItsOwnLimits(t *testing.T) {
 	}
 	if got := h.ssmc.sent[0].Parameters["executionTimeout"]; len(got) != 1 || got[0] != "600" {
 		t.Errorf("executionTimeout = %q, want 600", got)
+	}
+}
+
+// The mount's `timeout` form ends the whole tree at its limit: a mount that exits on TERM
+// leaves no child below it that ignored TERM to complete the mount later.
+func TestEFSMountTimeoutLeavesNoChildBehind(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	if _, err := exec.LookPath("timeout"); err != nil {
+		t.Skip("no timeout")
+	}
+	script, err := efsMountCommand("fs-1", []string{"fsap-1"}, ec2EFSMountBase+"/M-1", slotMountInfo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`timeout (-s KILL |-k \d+ )?\d+ mount `).FindStringSubmatch(script)
+	if m == nil {
+		t.Fatalf("no mount timeout in:\n%s", script)
+	}
+	landed := filepath.Join(t.TempDir(), "landed")
+	// mount exits on TERM; the mount.nfs4 it started ignores TERM and lands 2s on.
+	tree := `sh -c 'trap "" TERM; sleep 2; touch ` + landed + `' & wait`
+	cmd := exec.Command(sh, "-c", "timeout "+m[1]+"1 sh -c '"+strings.ReplaceAll(tree, "'", `'\''`)+"'")
+	_ = cmd.Run()
+	time.Sleep(2500 * time.Millisecond)
+	if _, err := os.Stat(landed); err == nil {
+		t.Fatalf("a child of the mount outlived `timeout %s1` and landed", m[1])
 	}
 }
 
@@ -427,28 +460,38 @@ func TestECSEC2MaybeRunSendIsWaitedOutUnderALock(t *testing.T) {
 				h.rt.ssmc = &lostOnce{fakeSSMCmd: h.ssmc, hold: "af-umount", dial: tc.dial}
 			}
 			h.ssmc.invocation = tc.invocation
-			var waited time.Duration
-			h.rt.sleep = func(_ context.Context, d time.Duration) error { waited = max(waited, d); return nil }
+			// The clock moves only by the waits, and each send is stamped by it, so what is
+			// checked is when the next send went out.
+			t0 := time.Now()
+			var elapsed atomic.Int64
+			h.rt.now = func() time.Time { return t0.Add(time.Duration(elapsed.Load())) }
+			h.rt.sleep = func(_ context.Context, d time.Duration) error { elapsed.Add(int64(d)); return nil }
+			var sentAt []time.Time
+			h.ssmc.onSend = func(string) { sentAt = append(sentAt, h.rt.now()) }
 			lctx, unlock, err := h.rt.lockHome(context.Background(), homeLockMount)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer unlock()
-			t0 := time.Now()
 			if err := h.rt.runOnSlot(lctx, "i-hot", "af-umount /af-home/M-1"); err != nil {
 				t.Fatalf("runOnSlot = %v, want the later send's success", err)
 			}
 			_, unknownUntil := homeGuardOf(lctx).open()
+			last := sentAt[len(sentAt)-1]
 			if tc.dial {
-				if waited > 3*time.Second || !unknownUntil.IsZero() {
-					t.Errorf("waited %s, unknown until %v: a send that never connected was taken as possibly run", waited, unknownUntil)
+				if last.Sub(t0) > 3*time.Second || !unknownUntil.IsZero() {
+					t.Errorf("sent %s on, unknown until %v: a send that never connected was taken as possibly run",
+						last.Sub(t0), unknownUntil)
 				}
 				return
 			}
+			if len(sentAt) != 2 {
+				t.Fatalf("sends = %d, want 2", len(sentAt))
+			}
 			start := sentStart(t, h.ssmc.sent[0])
 			until := start.Add(h.rt.slotCommandRunBound(homeCommandLimits) + slotClockSkew)
-			if t0.Add(waited).Before(until.Add(-time.Second)) {
-				t.Errorf("sent again after %s; the first could run until %s past", waited, until.Sub(t0))
+			if last.Before(until.Add(-time.Second)) {
+				t.Errorf("sent again %s on; the first could run until %s on", last.Sub(t0), until.Sub(t0))
 			}
 		})
 	}

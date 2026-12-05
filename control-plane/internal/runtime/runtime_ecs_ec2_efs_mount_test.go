@@ -17,7 +17,7 @@ func efsShims(t *testing.T, w *slotScriptWorld, helperInstalled bool) {
 	t.Helper()
 	shims := map[string]string{
 		"mkdir":   `exit 0`,
-		"timeout": `[ "$1" = -k ] && shift 2; shift; exec "$@"`,
+		"timeout": `case $1 in -k|-s) shift 2 ;; esac; shift; exec "$@"`,
 		"dnf":     `exit 0`,
 		"mount": `[ -e "$FAKE/mount-fails" ] && exit 32
 for a in "$@"; do mp=$a; done

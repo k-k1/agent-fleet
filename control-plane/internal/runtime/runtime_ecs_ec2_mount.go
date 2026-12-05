@@ -318,14 +318,14 @@ func (e *ecsEC2Runtime) runOnSlot(ctx context.Context, instanceID, command strin
 // Every send is bounded (slotCommandBounds): it starts within slotCommandDeliveryBound or
 // not at all. One the guard refused is sent again at once. One that may have run without
 // being seen (SSM gave up delivering it, or the send's answer was lost) is sent again only
-// once it can no longer run (resendAfter), so two copies never run together and nothing
-// the caller does next can be overtaken by it. A slot whose agent is away is thus waited
-// for as long as ctx lasts.
+// after resendAfter, so a slot whose agent is away is waited for as long as ctx lasts.
 //
 // Under a home lock (homeGuardOf) each send is preceded by the lock's check, its start is
 // held within the lease, it runs for at most limits.exec, and it is recorded on the lock
 // until it is seen ending or its bounds pass, so the lock is not let go while it may still
-// run. A timed-out command is not seen ending: the agent may not have stopped it yet. A
+// run. There, a send that may have run unseen is waited out before the next, so two copies
+// never run together and nothing the caller does next under the lock is overtaken by it;
+// outside a lock only its start is, and a copy may still be running when the next starts. A timed-out command is not seen ending: the agent may not have stopped it yet. A
 // second lock the caller holds (withAlsoHeld) is checked, and bounds the start, too.
 //
 // An error that leaves no command possibly run on the slot (every send was refused or
