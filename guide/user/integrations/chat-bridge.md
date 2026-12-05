@@ -7,19 +7,9 @@ source_of_truth: "the Console's Settings > \"Chat\" and the chat bridge that run
 
 English | [日本語](chat-bridge.ja.md)
 
-Connect your own Discord or Slack bot, and a notification reaches the chat when a session is waiting for input or has
-a question. You can answer the session right there, by replying or with a button.
+Connect your personal Discord or Slack bot to receive notifications in chat when a session waits for input or asks a question. You can respond directly from chat using thread replies or action buttons.
 
-## How it works
-
-| What you do | What happens |
-|---|---|
-| Create a bot and paste its token | The bot posts notifications to the channel (or DM) you chose |
-| Reply in a notification's thread | Your reply becomes input to that session |
-| Press a question or permission button | The session goes on, as if you had answered in the Console |
-
-Discord and Slack can both be connected at once. The connection runs inside the workspace, so the workspace has to be
-running while you set it up.
+Discord and Slack can be connected at the same time. Because the chat bridge runs inside your workspace, the workspace must be running during setup.
 
 ## Connect Discord
 
@@ -27,150 +17,133 @@ Open **⚙ Settings → "Chat"**.
 
 ![The "Chat" tab of Settings. The connected Discord card has its "Notification settings" open, with switches for thread per session, the user to mention, reply to steer, each kind of notification and full-text mode. Below it is the Slack card, not yet connected](../../assets/chat-settings-en-light.webp)
 
-1. In the [Discord Developer Portal](https://discord.com/developers/applications), go to New Application → Bot → Reset Token and copy the bot's token
-2. Paste the token into the Discord card and press "**Verify token**"
-3. Press "**Invite to your server**" and add the bot to your server. The card waits for the bot to join and moves on by itself
-4. Pick the channel for notifications and press "**Connect**"
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), go to New Application → Bot → Reset Token and copy the bot token.
+2. Paste the token into the Discord card and select "**Verify token**".
+3. Select "**Invite to your server**" and add the bot to your server. The card advances automatically once the bot joins.
+4. Pick the target channel and select "**Connect**".
 
-A test notification arrives when you connect. If you got it, you are set.
+A test notification is sent once connected; receiving it confirms setup is complete.
 
-- To send to a DM to yourself instead of a channel, press "**Advanced: send as DM (enter your user ID)**" and enter your Discord user ID
-- To answer by replying, turn on the bot's **MESSAGE CONTENT INTENT** in the Developer Portal
+- To receive DMs instead of channel messages, select "**Advanced: send as DM (enter your user ID)**" and enter your Discord user ID.
+- To answer by replying, enable **MESSAGE CONTENT INTENT** for the bot in the Developer Portal.
 
 ## Connect Slack
 
-1. Create a [Slack app](https://api.slack.com/apps) From scratch, and enable Socket Mode
-2. Add the bot scopes, subscribe to the message events, then install the app to your workspace
-3. To answer by replying, also create an app-level token with `connections:write`
-4. Invite the bot to the channel for notifications with `/invite`
-5. Paste the bot token (`xoxb-…`) and, if you need it, the app-level token (`xapp-…`) into the Slack card, then press "**Verify token**"
-6. Pick the channel and press "**Connect**"
+1. Create a [Slack app](https://api.slack.com/apps) from scratch and enable Socket Mode.
+2. Add the required bot scopes, subscribe to message events, and install the app to your workspace.
+3. To answer by replying, also create an app-level token with the `connections:write` scope.
+4. Invite the bot to the notification channel with `/invite`.
+5. Paste the bot token (`xoxb-…`) and, if needed, the app-level token (`xapp-…`) into the Slack card, then select "**Verify token**".
+6. Pick the channel and select "**Connect**".
 
-The bot scopes are:
+The required bot scopes are:
 
 ```text
 chat:write, channels:read, channels:history, groups:history, im:history,
 reactions:write, users:read, users:read.email
 ```
 
-- Your Slack member ID is filled in from your email address. Only this person is mentioned, and only their replies and button presses are accepted
-- Notifications alone need just the bot token. Answering by reply needs the app-level token and the member ID
+- Your Slack member ID is populated automatically from your email address. Only this user is mentioned, and only their replies and button clicks are accepted.
+- Notifications alone require only the bot token. Two-way replies require both the app-level token and your member ID.
 
 ## Choose which notifications arrive
 
-Open "**Notification settings**" on a connected card to see the detailed settings. A change is saved as soon as you make it.
+Open "**Notification settings**" on a connected card to adjust detailed options. Changes save immediately.
 
-| Setting | Default | What it does |
+| Setting | Default | Behavior |
 |---|---|---|
-| "**Thread per session**" | On | Starts a thread per session and groups its notifications there |
-| "**User ID to @mention**" | The server's owner | Leave it empty for no mention (Discord only) |
-| "**Reply to steer (two-way)**" | Off | Turns on [Answer from chat](#answer-from-chat) |
-| "**Mirror your input to the thread**" | On | Posts what you send from the Console into the session's thread too |
-| "**Full-text mode (post the answer body to chat)**" | Off | Posts the answer's text itself |
+| "**Thread per session**" | On | Creates one thread per session and groups its notifications there. |
+| "**User ID to @mention**" | Server owner | Leave blank to disable mentions (Discord only). |
+| "**Reply to steer (two-way)**" | Off | Enables [Answer from chat](#answer-from-chat). |
+| "**Mirror your input to the thread**" | On | Posts prompts sent from the Console into the session's thread as well. |
+| "**Full-text mode (post the answer body to chat)**" | Off | Posts the full response text to chat. |
 
-Each kind of notification can be turned on or off on its own. All are on by default.
+Each notification type can be toggled individually; all are on by default.
 
-| Notification | When it arrives |
+| Notification | Trigger |
 |---|---|
-| Answer ready (awaiting input) | The session finished answering and waits for your next input |
-| Questions & plan approvals | The agent asks a question, or waits for a plan to be approved |
-| Permission requests | The session waits for permission to run a tool |
-| Abnormal exits | The session exited abnormally |
-| Session reports | The agent reported its work as done |
+| Answer ready (awaiting input) | The session finished responding and awaits your next input. |
+| Questions & plan approvals | The agent asked a question or awaits plan approval. |
+| Permission requests | The session awaits permission to execute a tool. |
+| Abnormal exits | The session exited abnormally. |
+| Session reports | The agent reported its work as complete. |
 
-- The thread, mention, reply and mirror settings apply only when sending to a channel. A DM has no threads
-- With a thread per session, a session report is not posted to the thread, since the "awaiting input" notification is already there
-- Questions, plans, permissions and abnormal exits always mention you. The rest mention you only when the thread has been quiet for 10 minutes or more
-- Full-text mode masks anything that looks like a secret and splits a long text into several posts. It is meant for a
-  setup where the Console cannot be opened from outside, so turn it on only when the chat server and the workspace are your own
+- Thread, mention, reply, and input-mirror settings apply only to channel posts. DMs do not support threads.
+- With "**Thread per session**" enabled, session reports are omitted from the thread because the "awaiting input" notification already appears there.
+- Questions, plans, permissions, and abnormal exits always mention you. Other notifications mention you only after the thread has been idle for 10 minutes or more.
+- Full-text mode automatically masks strings resembling secrets and splits long replies across multiple posts. Enable it only when you own both the chat server and workspace, as it is intended for setups where the Console cannot be accessed externally.
 
 ## Answer from chat
 
-With "**Reply to steer (two-way)**" on, a reply in a session's thread becomes that session's input as it is. A reply
-that was taken gets a 👀 reaction.
+With "**Reply to steer (two-way)**" enabled, any reply in a session's thread is sent directly as input to that session. Accepted replies receive a 👀 reaction.
 
-Questions, plans and permissions can also be answered with buttons.
+Questions, plans, and permissions can also be answered using buttons:
 
-| What arrived | Buttons | Sessions that take them |
+| Notification type | Buttons | Supported sessions |
 |---|---|---|
 | Question | One button per option | Claude in Terminal (CLI), and Managed sessions |
 | Plan approval | Approve / Reject | Claude in Terminal (CLI) |
 | Permission request | Allow / Deny | Claude in Terminal (CLI) |
 
-- A multi-select question, or one with 26 options or more, gets no buttons. Answer it in the Console
-- Shell and SSM sessions cannot be answered from chat. The thread gets a refusal and nothing is typed into the terminal
-- Only replies and button presses from the person who connected are accepted
+- Multi-select questions and questions with 26 or more options do not display buttons; answer them in the Console.
+- Shell and SSM sessions cannot be answered from chat. Replies receive a refusal in the thread and nothing is sent to the terminal.
+- Only replies and button presses from the member who connected the bridge are accepted.
 
 ## Start a session and move a thread
 
-With "**Reply to steer (two-way)**" on, two commands work inside a session's thread. Write them as a plain message that
-starts with `!`. A message that starts with `!start` or `!attach` is always taken as the command; to send such text
-literally, put anything in front of it (for example a backtick).
+With "**Reply to steer (two-way)**" enabled, two commands work inside a session thread as plain messages starting with `!`. Messages beginning with `!start` or `!attach` are always parsed as commands; prefix them with another character (such as a backtick) to send them as literal text.
 
-| Command | What it does |
+| Command | Behavior |
 |---|---|
-| `!start <first instruction>` | Starts a new session with the same agent, model, execution method and working copy as the thread's session, and gives it the instruction. It gets a thread of its own when its first notification arrives |
-| `!attach <session>` | Binds **this thread** to another existing session. Replies here now go to that session |
+| `!start <first instruction>` | Starts a new session with the same agent kind, model, execution method, and working directory as the thread's session, passing the instruction. A dedicated thread opens on its first notification. |
+| `!attach <session>` | Rebinds **this thread** to another existing session. Subsequent replies in the thread go to that session. |
 
-- `!attach` moves the thread: the session it was bound to loses it and opens a new thread with its next notification,
-  and the target's previous thread no longer takes replies. A thread is bound to one session at a time
-- A reply or notification already in flight when you press send can still land on the previous session. Anything you
-  write after the confirmation goes to the new one
-- `!start` answers with a 👀 at once and posts the result when the session is up. If the same message is delivered twice
-  within a few seconds you get "already starting" rather than a second session. Across an Agent restart a redelivered
-  message can still start twice
-- The thread that `!attach` took away from the target is told it was replaced and no longer takes replies
-- The same rules as a reply apply: only the person who connected can use them, and only inside a session's thread.
-  Shell and SSM sessions can be neither started from nor attached
-- `!start` never takes a repository, agent or host from the message. To start something else, use the Console or the
-  Fleet Operator thread
+- `!attach` moves the thread: the previous session loses its thread and opens a new one on its next notification, while the target's prior thread posts a notice that it was replaced and stops accepting replies. A thread binds to one session at a time.
+- Replies or notifications already in flight when sending `!attach` may still reach the previous session. Messages posted after the confirmation go to the new session.
+- `!start` reacts with 👀 immediately and posts the result once the session starts. Duplicate deliveries within a few seconds return "already starting" instead of creating a second session, though redelivery across an Agent restart can start a duplicate.
+- The same sender rules apply: only the member who connected the bridge can use commands, and only inside a session thread. Shell and SSM sessions cannot be used as `!start` sources or `!attach` targets.
+- `!start` never accepts a repository, agent kind, or host in the message. Use the Console or the Fleet Operator thread to start a different configuration.
 
 ## Talk to the Fleet Operator
 
-With "**Reply to steer (two-way)**" on, a standing thread "🛰 Fleet Operator" is created too. Writing there, you talk
-with the same [Fleet Operator](../fleet/operator.md) as in the Console: ask it how things are going, or to
-launch and steer sessions.
+With "**Reply to steer (two-way)**" enabled, a standing thread named "🛰 Fleet Operator" is created. Posting there lets you converse with the same [Fleet Operator](../fleet/operator.md) as in the Console to check status, start sessions, or issue instructions.
 
-An operation asked for from chat, such as a delete, stops at an "Approve / Reject" button before it runs.
+Destructive operations requested from chat, such as deletions, pause at an "Approve / Reject" button before executing:
 
-| The reply after you press | What it means |
+| Reply after pressing | Meaning |
 |---|---|
-| "✓ Approved (running it)" | The operation runs |
-| "This approval has expired or was already handled" | Nothing happens. The window of about 4 minutes ran out, or it was already pressed once |
-| "⚠ Received, but it could not be confirmed (not running it). …" | Nothing happens. Ask again |
+| "✓ Approved (running it)" | The operation runs. |
+| "This approval has expired or was already handled" | Nothing runs; the ~4-minute window expired or the button was already pressed. |
+| "⚠ Received, but it could not be confirmed (not running it). …" | Nothing runs; ask again. |
 
-"Expired or was already handled" also answers a second press on something you already approved. The first press may
-have run the operation, so check the result before you ask again.
+"This approval has expired or was already handled" also appears if you press an already approved button a second time. Check whether the first press already ran the operation before asking again.
 
 ## Stop only the notifications
 
-To stop sending without disconnecting, turn Discord or Slack off under "Service notifications" in **⚙ Settings →
-"Notifications"**. To end the connection itself, press "**Disconnect**" on the card.
+To pause outgoing messages without disconnecting, turn off Discord or Slack under "Service notifications" in **⚙ Settings → "Notifications"**. To remove the connection itself, select "**Disconnect**" on the card.
 
-## When it goes wrong
+## Troubleshooting
 
 ### The test notification does not arrive
 
-"Connection saved, but the test send failed: …" means the bot could not post to that channel. Check that the bot has
-joined the server or channel and is allowed to post there.
+"Connection saved, but the test send failed: …" indicates the bot could not post to the chosen channel. Verify that the bot has joined the server and channel and has permission to post there.
 
 ### "Discord rejected the token" or "Slack rejected the token"
 
-The token is wrong, or it was regenerated and is now stale. Get the token again in the Developer Portal or the Slack
-app and paste it.
+The token is invalid or was regenerated. Issue a new token in the Developer Portal or Slack app settings and paste it again.
 
 ### Replies do not reach the session
 
-- Check that "**Reply to steer (two-way)**" is on
-- Discord needs MESSAGE CONTENT INTENT; Slack needs the app-level token
-- Reply in the session's thread. A message posted straight to the channel does not reach it
-- When the session is stopped, the answer is "⚠️ The session isn't running — start it, then reply"
+- Verify that "**Reply to steer (two-way)**" is turned on.
+- Discord requires **MESSAGE CONTENT INTENT**; Slack requires an app-level token.
+- Post replies inside the session's thread rather than directly in the channel.
+- If the session is stopped, the bot replies "⚠️ The session isn't running — start it, then reply".
 
 ### "Receiving replies needs an app-level token (xapp-)."
 
-Taking replies on Slack needs the app-level token. Disconnect the card and paste both tokens again.
+Receiving replies on Slack requires an app-level token. Disconnect the card and paste both tokens again.
 
 ## Related
 
 - [Hand work to the Fleet Operator](../fleet/operator.md)
-- [Settings](../settings/notifications.md): Console and browser notifications
+- [Get notified](../settings/notifications.md): Console and browser notifications

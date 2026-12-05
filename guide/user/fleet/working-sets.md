@@ -7,53 +7,43 @@ source_of_truth: "The Console's working-set bar at the top of the Sessions, Assi
 
 English | [日本語](working-sets.ja.md)
 
-Group repositories, conversations, sessions and schedules by piece of work, and the left pane shows only the one you are on.
-Nothing is moved or copied. Only what you see changes.
-
-## How it works
-
-| What you do | What appears on screen |
-|---|---|
-| Create a working set | You switch to the new set. It is still empty |
-| Assign rows to it from their menus | Worktrees, sessions and schedules join with the repository or conversation they belong to |
-| Switch with the bar at the top of the left pane | The left pane and the sessions overview show only that set |
+Group repositories, conversations, sessions, and schedules by project to filter the left pane and the sessions overview. Grouping changes only what is displayed.
 
 ## Create a working set
 
-1. Press the bar at the top of the left pane (it reads **All** at first). It is on the Sessions, Assistants, Schedules and Files views
-2. Choose **Manage groups…**
-3. Type a name in "New group name" and press **Create**
+1. Open the working-set bar at the top of the **Sessions**, **Assistants**, **Schedules**, or **Files** view. Initially, the bar displays **All**.
+2. Select **Manage groups…**.
+3. Enter a name in **New group name** and select **Create**.
 
-You switch to the new set at once, so you can go straight on to assigning rows.
-Renaming and **Delete group** are on the same screen. Deleting a group does not touch what is in it (repositories, conversations, sessions).
+The new set is empty and becomes active immediately. Use the same screen to rename a set or select **Delete group**. Deleting a set preserves its repositories, conversations, and sessions.
 
-![The bar at the top of the left pane, opened: All, Checkout rework, Infra upkeep and Manage groups…](../../assets/fleet-wset-en-light.webp)
+![The working-set bar with All, Checkout rework, Infra upkeep, and Manage groups…](../../assets/fleet-wset-en-light.webp)
 
-## Assign rows
+## Assign items to a working set
 
-Right-click a row or open its ⋯ menu, and choose a set under "Working sets". Choose it again to take the row out.
+Right-click the item or open its ⋯ menu and select a group under **Working sets**. Select the same group again to remove the item.
 
-| Rows you can assign | What joins with it |
+| Item | Items included automatically |
 |---|---|
-| A base repository | Its worktrees, the sessions running in them and the schedules that run in that repository |
-| A conversation | The schedules registered from that conversation |
-| A session outside any repository (shell and so on) | Nothing |
-| A schedule | Nothing |
+| Base repository | Its Git worktrees, the sessions running in them, and schedules that run in that repository |
+| Conversation | Schedules registered from that conversation |
+| Session outside a repository, such as a shell | None |
+| Schedule | None |
 
-- What joined with another row shows as checked, and cannot be taken out from its own row. It leaves when you take out the repository or conversation it came with
-- A repository you clone, or a conversation you start, while a set is selected joins that set
+- Automatically included items appear checked. To remove them, remove the repository or conversation that included them.
+- Repositories cloned and conversations started while a set is active are added to that set.
 
-## Switch
+## Switch working sets
 
-- Choose a set on the bar at the top of the left pane. **All** removes the narrowing
-- From the keyboard, the leader keys `w w` or Alt+G cycle through the sets
-- The bar stays visible as you scroll. When a session seems to be missing, check which set you are looking at first
+- Select a set from the bar at the top of the left pane. Select **All** to clear the filter.
+- Use the leader keys `w w` or Alt+G to cycle through the sets.
+- The bar remains visible when scrolling. Check the selected set if a session is missing.
 
-## Good to know
+## Visibility and persistence
 
-- The sets are yours alone and appear on your other devices too. Other members do not see them
-- Which set you are looking at is remembered per browser, so a PC and a tablet can each show a different piece of work
-- The sessions overview narrows to the same set as the left pane ([View sessions as cards](overview.md))
+- Working sets are private to the member who created them and are available across that member's devices.
+- Each browser remembers its selected set, so different devices can show different projects.
+- The [sessions overview](overview.md) uses the same filter as the left pane.
 
 ## Related
 

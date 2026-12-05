@@ -7,30 +7,20 @@ source_of_truth: "the jira command in a session (Agent Fleet's wrapper) and the 
 
 English | [日本語](jira.ja.md)
 
-Connect Jira, and agents can read, create, comment on and move issues with the `jira` command. No agent has to log in
-inside a session.
+Connect Jira so agents can read, create, comment on, and transition issues with the `jira` command. No agent needs to log in inside a session.
 
-## How it works
+`jira` runs with the permissions of your connected Jira account. Agents already know how to use it, so no command instructions are needed. An OAuth token is checked on every call and renewed before expiration, so you never have to restart a session for token renewal.
 
-| What you do | What the agent does |
-|---|---|
-| Connect Jira | Reads, creates and updates issues with `jira` |
-| Ask for what you need | Writes to Jira as your Jira account |
-| Reconnect when the connection breaks | Says so and stops when the connection cannot be used |
+## Prerequisites
 
-`jira` runs with the permissions of the Jira account you connected. Agents already know how to use it, so there is no
-command to teach them. An OAuth token is checked on every call and renewed before it expires, so you never restart a session for it.
+Connect Jira in **⚙ Settings → "Issue tracker"**. See [Connect an issue tracker](issue-tracker.md#connect-jira) for the steps.
 
-## Before you start
-
-Connect Jira in **⚙ Settings → "Issue tracker"**. The steps are in [Connect an issue tracker](issue-tracker.md#connect-jira).
-
-- Either OAuth or an API token will do. An API token must be a classic one ("Create API token"); a scoped token is rejected
-- Only Jira Cloud (`….atlassian.net`). Jira Data Center is [set up yourself](#use-jira-data-center)
+- Both OAuth and API tokens are supported. API tokens must be classic tokens ("Create API token"); scoped tokens are rejected.
+- Only Jira Cloud (`….atlassian.net`) can be connected from Settings. For Jira Data Center, see [Use Jira Data Center](#use-jira-data-center).
 
 ## Ask an agent
 
-Just ask the way you normally would.
+Ask in a prompt as usual.
 
 > Read PROJ-123 and comment with a proposed fix
 
@@ -38,42 +28,38 @@ Just ask the way you normally would.
 
 > Move PROJ-123 to "In Progress" and assign it to me
 
-Agents can do things like these.
+Agents can run operations such as the following:
 
 | Task | Example |
 |---|---|
 | Read and find issues | `jira issue view PROJ-1`, `jira issue list -p PROJ` |
 | Create an issue | `jira issue create -p PROJ` (parent: `-P PROJ-100`) |
-| Comment | `jira issue comment add PROJ-1 "…"` |
+| Add a comment | `jira issue comment add PROJ-1 "…"` |
 | Edit or delete a comment | `jira issue comment edit PROJ-1 10001 -b "…"`, `jira issue comment delete PROJ-1 10001` |
-| Attach a file, list, download or delete attachments | `jira issue attachment add PROJ-1 shot.png`, `jira issue attachment list PROJ-1`, `jira issue attachment download PROJ-1 10010`, `jira issue attachment delete PROJ-1 10010` |
-| Move an issue | `jira issue move PROJ-1 "In Progress"` |
+| Attach, list, download, or delete attachments | `jira issue attachment add PROJ-1 shot.png`, `jira issue attachment list PROJ-1`, `jira issue attachment download PROJ-1 10010`, `jira issue attachment delete PROJ-1 10010` |
+| Transition an issue | `jira issue move PROJ-1 "In Progress"` |
 | Assign an issue | `jira issue assign PROJ-1 <user>` |
 
-- **What is written carries your name.** It can do only what your Jira account is allowed to do
-- **Comments and descriptions can be Markdown.** `code` and **bold** next to Japanese text, lists and tables show in Jira as written
-- **Find a comment's ID** with `jira issue view PROJ-1 --raw` (`.fields.comment.comments[].id`)
-- **Only certain comments get edited or deleted.** Agents are told to edit or delete only a comment they posted in that
-  session, or one you named
-- **Attachments are files only.** An image is attached to the issue, not placed inside a comment or the description.
-  Agents are told to delete only an attachment they added in that session, or one you named
-- **Check the parent of an issue that was created with one.** Agent Fleet adjusts the call so that the parent is sent where it can. If `jira` prints a warning that it could not
-  do that (for example when you pass `-c`), check the parent of the new issue
+- **Actions are recorded under your account.** Agents can perform only what your Jira account permits.
+- **Comments and descriptions support Markdown.** `code` and **bold** adjacent to Japanese text, lists, and tables render in Jira as written.
+- **Find a comment ID** with `jira issue view PROJ-1 --raw` (`.fields.comment.comments[].id`).
+- **Editing and deleting comments is scoped.** Agents are instructed to edit or delete only comments they posted in the current session or ones you explicitly specify.
+- **Attachments are uploaded as files.** Images are attached to the issue rather than embedded inline in comments or descriptions. Agents are instructed to delete only attachments they added in the current session or ones you explicitly specify.
+- **Verify the parent on issues created with one.** Agent Fleet adjusts the call so the parent field is sent whenever possible. If `jira` prints a warning that it could not do so (for example, when `-c` is passed), check the parent on the created issue.
 
 ## Use boards, sprints and epics
 
-To work with boards, sprints and epics, set up the project and board once. Ask an agent and it runs this for you.
+To work with boards, sprints, and epics, configure the project and board once. Ask an agent and it runs this command for you:
 
 ```sh
 jira init --project PROJ --board "PROJ board"
 ```
 
-- `jira board list -p PROJ` shows the exact board name
-- Add `--force` to redo the setup
-- Without the setup, issues still work if each command names `-p PROJ`
+- Run `jira board list -p PROJ` to look up the exact board name.
+- Pass `--force` to overwrite an existing configuration.
+- Without this setup, issue commands still work as long as each command passes `-p PROJ`.
 
-A second board gets a configuration file of its own. The connection is used only with configuration files in
-`~/.config/agent-fleet/jira/`.
+A second board requires its own configuration file. The saved connection applies only to configuration files stored under `~/.config/agent-fleet/jira/`.
 
 ```sh
 jira init -c ~/.config/agent-fleet/jira/other-board.yml --project PROJ --board "Other board"
@@ -81,33 +67,29 @@ jira -c ~/.config/agent-fleet/jira/other-board.yml sprint list
 ```
 
 > [!NOTE]
-> With an OAuth connection, the tenant's Atlassian app needs the Jira Software scopes. Without them, the Jira card in
-> Settings › "Issue tracker" says "**Boards, sprints and epics: not available.**", and those commands and `jira init` fail. Have the tenant administrator add
-> them, then reconnect Jira.
+> With an OAuth connection, the tenant's Atlassian app requires the Jira Software scopes. Without them, the Jira card in Settings → "Issue tracker" shows "**Boards, sprints and epics: not available.**", and those commands and `jira init` fail. Ask a tenant administrator to add the scopes, then reconnect Jira.
 
 ## Have agents use the Atlassian MCP tool
 
-Agents normally use `jira` and turn to an MCP tool only for what `jira` cannot do. To have them prefer the MCP tool,
-write it in **⚙ Settings → "Agent instructions"**.
+Agents normally use `jira` and fall back to an MCP tool only for operations `jira` cannot perform. To make them prefer the MCP tool, add the instruction in **⚙ Settings → "Agent instructions"**:
 
 > For Jira, use the Atlassian MCP tool instead of the `jira` CLI.
 
-Agents that have the connector follow it; the others keep using `jira`. An MCP connector has to be set up for each
-agent, and when its login expires the session has to be restarted.
+Agents that have the connector follow this instruction; others continue using `jira`. An MCP connector must be configured per agent, and when its login expires the session must be restarted.
 
 ## Use it yourself
 
-It works the same way from a terminal.
+It works the same way from a terminal:
 
 ```sh
 jira issue list -p PROJ
 jira issue view PROJ-1 --comments 5
 ```
 
-- `jira init` never asks for a token
-- A run with `--debug` does not use the connection (the debug output would show the credentials)
+- `jira init` never prompts for a token.
+- Running with `--debug` does not use the saved connection so debug output cannot expose credentials.
 
-## When it goes wrong
+## Troubleshooting
 
 ### "the Jira connection is unusable"
 
@@ -115,38 +97,32 @@ The connection has expired or been revoked. Reconnect Jira in **⚙ Settings →
 
 ### Creating an issue exited with status 3
 
-The issue exists; only its description was not set. **Do not create it again.** Set the description with
-`jira issue edit PROJ-1 --no-input -b "…"`.
-When `issue edit -b` exits with status 3 it means the same, and the other changes were applied.
+The issue exists; only its description failed to save. **Do not create the issue again.** Set the description with `jira issue edit PROJ-1 --no-input -b "…"`. The same applies when `issue edit -b` exits with status 3: all other field changes were applied.
 
 ### A write exited with status 124
 
-Jira did not answer, and the command was stopped. In a run without a terminal (an agent's, for example) a write is
-stopped after about two minutes. The issue or comment may exist, so check Jira before running it again.
+Jira did not respond in time and the command was stopped. In non-interactive runs (such as an agent session), writes time out after about 2 minutes. Check Jira to see whether the issue or comment was created before running it again.
 
-- For `issue create`, the issues you created with the same summary in the last 15 minutes are listed as "possible matches"
-- Reading commands are re-run up to twice after a connection drop. Writes are never re-run
+- For `issue create`, issues created with the same summary in the last 15 minutes are printed under "possible matches".
+- Read commands are automatically retried up to twice after a connection drop; write commands are never retried.
 
 ### "this config has no issue types"
 
-`jira issue create` needs the project's issue types, and `jira` could not get them. Run `jira init` as the hint printed with it says.
+`jira` could not fetch the project's issue types needed by `jira issue create`. Run `jira init` as instructed in the printed hint.
 
 ### Assigning someone asks for a project
 
-Looking up an assignee needs a project. Pass `-p PROJ`, or run `jira init --project PROJ --board "PROJ board"`.
-`jira issue assign PROJ-1 <user>` takes the project from the issue key.
+Looking up an assignee requires a project. Pass `-p PROJ`, or run `jira init --project PROJ --board "PROJ board"`. `jira issue assign PROJ-1 <user>` infers the project from the issue key.
 
 ### Boards, sprints or epics fail with an authorization error
 
-The OAuth connection lacks the Jira Software scopes. Ask the tenant administrator, as in [the note above](#use-boards-sprints-and-epics).
-In this state, the links `jira` prints point at `api.atlassian.com` rather than your site.
+The OAuth connection lacks Jira Software scopes. Ask your tenant administrator to add them as noted in [the note above](#use-boards-sprints-and-epics). In this state, links printed by `jira` point to `api.atlassian.com` instead of your site.
 
 ### Use Jira Data Center
 
-It cannot be connected in Settings. Set it up yourself with `jira init` and your own `--server`, a configuration file of
-your own, or `JIRA_API_TOKEN`. `jira` then runs as you configured it, without the saved connection.
+It cannot be connected from Settings. Configure it yourself using `jira init` with your own `--server`, your own config file, or `JIRA_API_TOKEN`. `jira` then uses your configuration instead of the saved connection.
 
 ## Related
 
-- [Connect an issue tracker](issue-tracker.md): the Jira connection and the Issue tracker view's list
+- [Connect an issue tracker](issue-tracker.md): the Jira connection and the Issue tracker view list
 - [Use Confluence](confluence.md): Confluence pages over the same connection
