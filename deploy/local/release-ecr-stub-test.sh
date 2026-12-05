@@ -43,6 +43,8 @@ cat > "$STUB/docker" <<'FAKE'
 #!/usr/bin/env bash
 echo "docker $*" >> "$STUB_LOG"
 if [ "$1" = login ]; then cat >/dev/null; fi
+# Where the login / push would write its token: a private dir, never the real ~/.docker.
+case "$1" in login|push) echo "${DOCKER_CONFIG:-$HOME/.docker}" >> "$STUB_LOG.dockercfg" ;; esac
 FAKE
 # fake crane: the engine tools image never passes through the local docker (it is baked to GHCR
 # by engine-tools-image.yml), so it travels registry-to-registry. `manifest` is how "is it in
@@ -107,6 +109,11 @@ expect_order "docker image inspect agent-fleet/control-plane:1.2.3" "docker tag 
 expect_order "docker login" "docker push $H/af-control-plane:1.2.3"
 expect_order "docker tag agent-fleet/control-plane:1.2.3" "docker push $H/af-control-plane:1.2.3"
 grep -q "ImageTag=1.2.3" "$WORK/out1.txt" || fail "next-step hint missing"
+# docker login/push ran under one private DOCKER_CONFIG that is gone after exit (#5940)
+[ "$(sort -u "$LOG.dockercfg" | wc -l)" = 1 ] || fail "login/push did not share one DOCKER_CONFIG"
+cfg="$(head -1 "$LOG.dockercfg")"
+[ "$cfg" != "$HOME/.docker" ] || fail "docker login used the real ~/.docker"
+[ ! -e "$cfg" ] || fail "private DOCKER_CONFIG left behind: $cfg"
 echo "ok"
 
 echo "== case 2: --account + --images-tar (air-gap B; no sts) =="
@@ -238,6 +245,33 @@ grep -q caller-trap-ran "$LL8" || fail "the caller's EXIT trap was replaced"
 [ "$(sort -u <(sed -n 's/^dir=//p' "$LL8") | wc -l)" = 1 ] || fail "the second login made a new directory"
 d8="$(sed -n 's/^dir=//p' "$LL8" | head -1)"
 [ ! -e "$d8" ] || fail "the private login directory was left behind under a caller's EXIT trap"
+echo "ok"
+
+echo "== case 9: the private copy keeps GHCR auth and contexts, takes ECR off any shared store, and fails loudly =="
+SRC9="$WORK/src9"; mkdir -p "$SRC9/contexts/meta"
+echo '{"auths":{"ghcr.io":{"auth":"sentinel-ghcr"}},"credsStore":"shared","currentContext":"c1"}' > "$SRC9/config.json"
+out9="$(DOCKER_CONFIG="$SRC9" bash -c '
+  set -euo pipefail
+  . "$1/deploy/aws/ecs/env.sh"
+  af_docker_config_private host.example
+  jq -r ".auths[\"ghcr.io\"].auth, .credHelpers[\"host.example\"], .credsStore, .currentContext" "$DOCKER_CONFIG/config.json"
+  [ -d "$DOCKER_CONFIG/contexts/meta" ] && echo ctx-ok
+' _ "$ROOT")" || fail "case 9: private copy failed"
+[ "$out9" = "$(printf 'sentinel-ghcr\n\nshared\nc1\nctx-ok')" ] || fail "case 9: unexpected copy: $out9"
+# null credHelpers and a relative DOCKER_CONFIG (the contexts link must not dangle)
+echo '{"auths":{"ghcr.io":{"auth":"sentinel-ghcr"}},"credHelpers":null}' > "$SRC9/config.json"
+out9b="$(cd "$WORK" && CDPATH=. DOCKER_CONFIG=src9 bash -c '
+  set -euo pipefail
+  . "$1/deploy/aws/ecs/env.sh"
+  af_docker_config_private host.example
+  jq -r ".credHelpers[\"host.example\"] // \"unset\"" "$DOCKER_CONFIG/config.json"
+  [ -d "$DOCKER_CONFIG/contexts/meta" ] && echo ctx-ok
+' _ "$ROOT")" || fail "case 9: null credHelpers / relative config failed"
+[ "$out9b" = "$(printf '\nctx-ok')" ] || fail "case 9: unexpected: $out9b"
+echo '{bad json' > "$SRC9/config.json"
+if DOCKER_CONFIG="$SRC9" bash -c '. "$1/deploy/aws/ecs/env.sh"; af_docker_config_private host.example || exit 7' _ "$ROOT" >/dev/null 2>&1; then
+  fail "case 9: a failed copy must not go on to log in"
+fi
 echo "ok"
 
 echo "== release-ecr stub test OK =="
