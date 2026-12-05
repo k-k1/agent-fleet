@@ -1193,7 +1193,10 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
   // still loading, or came back empty — must not launch with an empty model (docs/log/109).
   const modelPending = hasModel && requiresConcreteModel(kind) && !model;
   const canLaunch = !!kinds.length && !!access.kinds && !routeMissing && (!existingMode || !!existingBranch) && !modelPending && !budgetInvalid && !seedLoading && !bedrockBlocked && !routeModelBlocked && !prefsLoading && !choiceSettling && !launchBlocked && !filesStuck && !spaceGone;
-  useEffect(() => {
+  // Updated in the commit that changes the gate, not after it: a composer's send key pressed
+  // between that commit and a passive effect would otherwise run the previous render's closure,
+  // whose gate was still open.
+  useLayoutEffect(() => {
     if (submitRef) submitRef.current = () => canLaunch && submit();
   });
 

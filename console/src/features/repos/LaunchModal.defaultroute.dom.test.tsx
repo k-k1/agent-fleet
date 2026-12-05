@@ -6,6 +6,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mock } from "vitest";
 import { act } from "react";
+import type { MutableRefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 
 const apiMock = vi.fn(async (url: string) => {
@@ -46,10 +47,12 @@ const access = (kinds: LiveKindAccess[] | null): LaunchAccess => ({
 });
 
 const launchBtn = () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("Start in a worktree"));
-const tree = (a: LaunchAccess) => (
+// submitRef is a form prop the Start hub's space form sets; LaunchModal passes every prop on to its
+// form, so the test hands it over the same way.
+const tree = (a: LaunchAccess, submitRef?: MutableRefObject<(() => void) | null>) => (
   <ToastProvider>
     <ConfirmProvider>
-      <LaunchModal repo="app" branch="main" kinds={["claude"]} access={a} onClose={() => {}} onLaunch={onLaunch} />
+      <LaunchModal repo="app" branch="main" kinds={["claude"]} access={a} {...({ submitRef } as object)} onClose={() => {}} onLaunch={onLaunch} />
     </ConfirmProvider>
   </ToastProvider>
 );
@@ -106,9 +109,48 @@ describe("default route seeding", () => {
       env.IS_REACT_ACT_ENVIRONMENT = prev;
     }
 
-    // Either the default route or no launch; never a launch on none.
+    // The first commit where the button was enabled launched on the default route, once: the wait
+    // ended, and nothing launched on no route.
     expect(clicks).toBe(1);
     for (const [o] of onLaunch.mock.calls) expect(o.route).toBe("anthropic-api");
     expect(onLaunch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a composer's send key from running the previous render's open gate", async () => {
+    // Only the subscription is usable at first, so the API-key default is set aside and the
+    // dialog may launch on no route; the key then becomes usable and the default is pending.
+    const submitRef: MutableRefObject<(() => void) | null> = { current: null };
+    const kind = (usable: string[]) => access([{ kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: usable }]);
+    await act(async () => root!.render(tree(kind(["anthropic-subscription"]), submitRef)));
+    await turns(3);
+    expect(launchBtn()!.disabled).toBe(false);
+
+    const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const prev = env.IS_REACT_ACT_ENVIRONMENT;
+    env.IS_REACT_ACT_ENVIRONMENT = false;
+    let pressed = 0;
+    const watch = new MutationObserver(() => {
+      // The commit that closes the gate: press the send key before any passive effect runs.
+      if (launchBtn()?.disabled && pressed === 0) {
+        pressed++;
+        submitRef.current?.();
+      }
+    });
+    watch.observe(document.body, { subtree: true, attributes: true, childList: true });
+    try {
+      root!.render(tree(kind(["anthropic-api", "anthropic-subscription"]), submitRef));
+      await turns(10);
+    } finally {
+      watch.disconnect();
+      env.IS_REACT_ACT_ENVIRONMENT = prev;
+    }
+
+    expect(pressed).toBe(1);
+    expect(onLaunch).not.toHaveBeenCalled();
+    // Once the default is applied the same key launches on it.
+    await act(async () => submitRef.current?.());
+    await turns(3);
+    expect(onLaunch).toHaveBeenCalledTimes(1);
+    expect(onLaunch.mock.calls[0][0].route).toBe("anthropic-api");
   });
 });
