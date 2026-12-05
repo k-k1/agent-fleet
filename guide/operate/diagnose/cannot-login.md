@@ -65,7 +65,7 @@ Pin the issuer to your directory (`https://login.microsoftonline.com/<tenant-gui
 - **The organisation has not approved the OAuth App**: an organisation that restricts third-party OAuth Apps hides membership until it approves. `docker compose logs cp | grep "returned 403"` shows it.
 - **The address is outside the domains**: GitHub returns the account’s verified primary email address. A personal address can fall outside `AF_GITHUB_ALLOWED_DOMAINS`. Have users verify their work address and set it as primary, or use another sign-in method.
 
-More in [Sign in with GitHub](../signin/github.md#when-it-goes-wrong).
+More in [Sign in with GitHub](../signin/github.md#troubleshooting).
 
 ## GitHub sign-in required again after restart
 

@@ -65,7 +65,7 @@ issuer を自社のディレクトリに固定する（`https://login.microsofto
 - **組織が OAuth App を承認していない**：サードパーティの OAuth App を制限している組織は、承認するまでメンバーかどうかを見せません。`docker compose logs cp | grep "returned 403"` に出ます。
 - **アドレスがドメインの外**：GitHub が渡すのは、アカウントの主アドレスで確認済みのものです。個人用のアドレスだと `AF_GITHUB_ALLOWED_DOMAINS` の外になります。会社のアドレスを GitHub で確認して主アドレスにしてもらうか、別のボタンでサインインしてもらいます。
 
-詳しくは [GitHub でサインインする](../signin/github.ja.md#うまくいかないとき) にあります。
+詳しくは [GitHub でサインインする](../signin/github.ja.md#トラブルシューティング) にあります。
 
 ## 再起動後に GitHub ユーザーだけ再サインインを求められる
 
