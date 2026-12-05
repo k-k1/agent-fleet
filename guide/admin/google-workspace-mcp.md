@@ -12,7 +12,7 @@ Review the requirements for distributing the Google Workspace preset, configurin
 The steps to distribute it, including the hosts to allow, are in [Distribute an MCP server to everyone](mcp-distribute.md#distribute-google-workspace).
 
 > [!IMPORTANT]
-> This page summarizes Agent Fleet's provisional interpretation of Google's terms. The summary is informational. Consult the current
+> This page summarizes Agent Fleet's provisional interpretation of Google's terms. Consult qualified counsel for legal advice and read the current
 > [Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools/) before applying a clause.
 
 ## Scope and responsibilities
@@ -41,7 +41,7 @@ Google's [restricted scope verification](https://developers.google.com/identity/
 
 | OAuth app type | Verification and access |
 |---|---|
-| **Internal**: the organisation owns the project, the user type is Internal, and only people in it use the app | The app is exempt from verification. It may still require approval from an organization administrator. |
+| **Internal**: the organization owns the project, the user type is Internal, and only people in it use the app | The app is exempt from verification. It may still require approval from an organization administrator. |
 | **Testing** (External, for development and testing) | Verification is unnecessary. Only listed test users (up to 100) can connect. They see a tester warning, and [authorization expires seven days after consent](https://support.google.com/cloud/answer/15549945). |
 | **Published for external users** and requesting restricted scopes | Google requires verification. Apps that can access data through a third-party server also require a security assessment at least every 12 months. |
 
@@ -54,14 +54,14 @@ The table summarizes the Addendum and how its requirements apply to the preset.
 | Clause | Requirement | Application in Agent Fleet |
 |---|---|---|
 | 1 | A tool that is, or is driven by, an AI agent, AI harness or AI model must use a Google MCP. You may not disguise a tool to avoid this. | The preset registers Google's MCP servers. Do not point agents at the REST APIs, or at a community MCP server built on them. Google's Workspace CLI is a separate matter in Google's own guidance; the Addendum's text names it only as a kind of access point. |
-| 2(a) | Do not store user data in a way the GWS API Policies prohibit, and do not process it for anything beyond active, user-authorised tasks. | Transcripts hold what agents read for the tasks members asked for. They can hold user data, so [delete them when they are no longer needed](#delete-transcripts-after-a-disconnect). |
-| 2(b), 2(c) | Keep "Google Technical Information" at most 30 days, and process it only for active, user-authorised tasks. | The Addendum defines it by where it comes from: information about the Workspace services obtained or derived from access to, or interaction with, Google's access points (it lists vector embeddings, memory indexes, user profiles, organizational graphs and findings) or from failure patterns established from calls to them. User data is excluded. [What to keep out of memory](#keep-workspace-content-out-of-agent-memory). |
+| 2(a) | Do not store user data in a way the GWS API Policies prohibit, and do not process it for anything beyond active, user-authorized tasks. | Transcripts hold what agents read for the tasks members asked for. They can hold user data, so [delete them when they are no longer needed](#delete-transcripts-after-a-disconnect). |
+| 2(b), 2(c) | Keep "Google Technical Information" at most 30 days, and process it only for active, user-authorized tasks. | The Addendum defines it by where it comes from: information about the Workspace services obtained or derived from access to, or interaction with, Google's access points (it lists vector embeddings, memory indexes, user profiles, organizational graphs and findings) or from failure patterns established from calls to them. User data is excluded. [What to keep out of memory](#keep-workspace-content-out-of-agent-memory). |
 | 2(d) | Do not keep user data obtained through the tool, or any Google Technical Information, after you disconnect it or revoke its access. | Both kinds count; it does not ask you to delete the original Workspace data or unrelated history. [What a disconnect leaves behind](#delete-transcripts-after-a-disconnect). |
-| 2(e) | No scraping or systematic probing of the access points, Google's MCPs, or their skills, documentation or outputs, beyond what a user-authorised task needs. | Agent Fleet makes no automated sweeps of the servers; a connection test runs when a person presses it. Do not tell agents to sweep a mailbox or a drive. |
+| 2(e) | No scraping or systematic probing of the access points, Google's MCPs, or their skills, documentation or outputs, beyond what a user-authorized task needs. | Agent Fleet makes no automated sweeps of the servers; a connection test runs when a person presses it. Do not tell agents to sweep a mailbox or a drive. |
 | 2(f) | No model training, fine-tuning, building evaluation datasets or distillation on user data or Google Technical Information. | [Restrict server access to verified agent plans](#restrict-server-access-to-verified-agent-plans). |
-| 2(g) | No using that data to develop a product or service similar to a Google Workspace service. | Agent Fleet does not use the data to develop similar services and cannot verify members' use. Members are responsible for how they use the data. |
+| 2(g) | No using that data to develop a product or service similar to a Google Workspace service. | This requirement concerns how people in the tenant use the data. Agent Fleet has no mechanism to verify that use. |
 | 3 | If Google reasonably believes the tool did something in 2(a)–(g), it may restrict or remove the tool's access, or suspend or end yours. | Google determines whether to impose these restrictions. |
-| 4 | You acknowledge the risks of a third-party tool, including one run through a third-party AI Harness (training on user data, unauthorised access, compromised credentials), and that Google has no responsibility or liability for them. | Consider these risks before distributing the preset. |
+| 4 | You acknowledge the risks of a third-party tool, including one run through a third-party AI Harness (training on user data, unauthorized access, compromised credentials), and that Google has no responsibility or liability for them. | Consider these risks before distributing the preset. |
 
 ## Data handling procedures
 

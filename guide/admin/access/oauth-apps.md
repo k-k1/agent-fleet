@@ -53,7 +53,8 @@ On the GitHub card under **Tenant settings → Integrations → Integration OAut
 
 - Agent Fleet encrypts the client secret on save and does not display the stored value. When editing, leave the field empty to retain the secret or enter a new value to replace it.
 - **Remove registration** takes "Connect with OAuth" away. Members connected with a token are unaffected.
-#### Troubleshoot OAuth app registration
+
+### Troubleshoot OAuth app registration
 
 If the card reports that the deployment's public address is unset, no callback URL is available. Ask the deployment administrator to configure the setting named on the card.
 
@@ -113,7 +114,7 @@ The Jira CLI requires the Jira Software scopes for boards, sprints, and epics. G
 | View issue details | `read:issue-details:jira` |
 | View JQL | `read:jql:jira` |
 
-- Use the scope codes to identify the required scopes. **View board configuration** (`read:board-scope.admin:jira-software`) is optional for this setup.
+- Use the scope codes to identify the required scopes. **View board configuration** (`read:board-scope.admin:jira-software`) has a similar name to the first row but grants a different permission and is unnecessary here.
 - Enabling the checkbox before granting the scopes prevents every member from connecting. Atlassian rejects authorization requests for ungranted scopes and its error page provides no return link to Agent Fleet.
 - A member whose Jira card says "Boards, sprints and epics: not available" is connected without these scopes.
 

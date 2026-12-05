@@ -13,7 +13,7 @@ Review each member's workspace running time and attributable cloud costs by date
 
 Open **Operations** → "**Running time**" in Tenant settings.
 
-Running time measures how long workspaces run. It is estimated from samples collected about every five minutes. Members pay agent fees, such as Claude subscription costs, through their own plans. The running time figures exclude those fees.
+Running time measures how long workspaces run. It is estimated from samples collected about every five minutes. Members pay agent fees, such as Claude fees, through their own plans. The running time figures exclude those fees.
 
 1. Under **Period**, pick "**This month**", "**Last month**" or "**Last 30 days**". For any other period, enter dates in "**From**" and "**To**" and press "**Apply**".
 2. "**Total running**" and the number of "**Members**" appear at the top, and each member's running time as a bar below.
@@ -29,11 +29,11 @@ The monthly views show the last six months regardless of the selected period.
 
 - **Running hours by month** shows each monthly total and change **vs previous month**. The current month is labeled "so far".
 - **Running hours by member and month** lists six months per member. Under **Sort by**, select **Total**, **Latest month**, **Change vs previous month**, or **Name**.
-- If there are more than 50 members, the Console displays only the top 50 and shows "Showing the top 50 of N members.".
+- If there are more than 50 members, the Console displays only the top 50 and shows "Showing the top 50 of N members."
 
-## Review resource usage by member, day, and instance
+## Review resource usage by member, day, and box
 
-Below the hourly grid, **Resource use by member, day and box** lists usage by member, UTC day, and instance for the selected tenant and period.
+Below the hourly grid, **Resource use by member, day and box** lists usage by member, UTC day, and box for the selected tenant and period.
 
 | Metric | Values |
 |---|---|

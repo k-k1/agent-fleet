@@ -41,10 +41,10 @@ Tenant administrators manage settings within their tenant, including the full me
 | Distributing MCP servers, MCP OAuth connections, and allowing members' memory to be used from outside | Tenant administrator |
 | Branch naming rules and the default agent for new members | Tenant administrator |
 | Registering a sign-in method, allowed networks, integration OAuth apps | Tenant administrator (sign-in methods require approval) |
-| Creating tenants, tenant-wide limits and idle auto-stop, granting admin rights | deployment administrator |
-| Changing the sign-in rules, approving a sign-in method, whether your tenant may use the self-hosted engines | deployment administrator |
-| Egress control, the speech engine, the shared dictionary, MCP sign-in hosts, the development OIDC IdP | deployment administrator |
-| Backups, upgrades, host incident response | deployment administrator |
+| Creating tenants, tenant-wide limits and idle auto-stop, granting admin rights | Deployment administrator |
+| Changing the sign-in rules, approving a sign-in method, whether your tenant may use the self-hosted engines | Deployment administrator |
+| Egress control, the speech engine, the shared dictionary, MCP sign-in hosts, the development OIDC IdP | Deployment administrator |
+| Backups, upgrades, host incident response | Deployment administrator |
 
 What each role may do is listed in [Roles and what they may do](../ref/roles.md).
 For tasks that require deployment administrator permissions, see the [operator's guide](../operate/README.md).

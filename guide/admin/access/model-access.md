@@ -163,6 +163,7 @@ Under **Overview → Who decides what**, review **Operator setting (fixed)**, **
 **Restrictions for all tenants** has the same editor as a tenant's, with the same **Common choices**. It applies to every tenant.
 
 The 🔒 icon marks options blocked by the operator policy. Before saving, the editor identifies any disallowed options the proposed policy would enable and blocks the save. **Match the operator setting** narrows the editor fields without saving. For example, a policy that blocks only Cursor logins also inherits the operator's destination restrictions.
+
 #### Self-hosted server patterns
 
 Add one pattern per entry under **Self-hosted servers that may be approved**. Use an exact host, a wildcard such as `*.example.com`, or a private IP range such as `10.20.0.0/16` or `fd12:3456::/32`.
