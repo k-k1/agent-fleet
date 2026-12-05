@@ -448,8 +448,7 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 		late[sub.ID] = res.Seed
 	}
 	e.readingMu.Unlock()
-	sub.Own = nil // bookkeeping, like the cursor: not part of the answer
-	return sub, nil
+	return answerOf(sub), nil
 }
 
 // startReading records that a read of the subjects is about to be sent, for a source that judges
@@ -528,9 +527,16 @@ func (e *Engine) extendExistingLocked(i int, expires time.Time) (Subscription, e
 			return Subscription{}, errors.New("the watch could not be saved")
 		}
 	}
-	out := cloneSub(*s)
+	out := answerOf(cloneSub(*s))
 	out.Existing = true
 	return out, nil
+}
+
+// answerOf is s as a watch answer carries it: without the baseline bookkeeping (Own), which
+// lists tag names the session never asked about.
+func answerOf(s Subscription) Subscription {
+	s.Own = nil
+	return s
 }
 
 // SourceLimiter is a source that bounds its own live subscriptions per workspace, because its
@@ -650,7 +656,8 @@ func (e *Engine) List(owner string) []Listed {
 			// An ended watch reports nothing of the subject, which another watcher may still read.
 			l.LastPoll, l.NextPoll, l.LastErr, l.View = time.Time{}, time.Time{}, "", nil
 		}
-		l.Told, l.Pending, l.Heard, l.Own = nil, nil, nil, nil
+		l.Subscription = answerOf(s)
+		l.Told, l.Pending = nil, nil
 		out = append(out, l)
 	}
 	return out
@@ -837,6 +844,7 @@ func (e *Engine) Tick(ctx context.Context) {
 		late := reading[p.id]
 		var stale func(Subscription, Event) bool
 		var rebase func(Event, json.RawMessage) (Event, bool)
+		var settle func(json.RawMessage) json.RawMessage
 		if src, ok := e.Source(p.source); ok {
 			if j, ok := src.(StaleJudge); ok && len(late) > 0 {
 				stale = func(s Subscription, ev Event) bool {
@@ -846,9 +854,10 @@ func (e *Engine) Tick(ctx context.Context) {
 			}
 			if bs, ok := src.(BaselineSeeder); ok {
 				rebase = func(ev Event, own json.RawMessage) (Event, bool) { return bs.Rebase(ev, p.cursor, own) }
+				settle = func(own json.RawMessage) json.RawMessage { return bs.Settle(own, p.cursor) }
 			}
 		}
-		e.matchLocked(p.id, p.events, stale, rebase, late)
+		e.matchLocked(p.id, p.events, stale, rebase, settle, late)
 	}
 	if dirty {
 		e.save()
@@ -1115,8 +1124,6 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 		} else {
 			if c.sub.Builtin == "" {
 				e.noteUserDeliveryLocked(c.sub.Owner, c.evs, now)
-			} else if !c.member {
-				e.noteBuiltinDeliveryLocked(c.sub.Owner, c.sub.Subject, c.evs, now)
 			}
 			for _, d := range append([]claimed{c}, c.twins...) {
 				if d.wasEnd {
@@ -1206,12 +1213,6 @@ func cloneSub(s Subscription) Subscription {
 		c.Told = make(map[string]string, len(s.Told))
 		for k, v := range s.Told {
 			c.Told[k] = v
-		}
-	}
-	if s.Heard != nil {
-		c.Heard = make(map[string]Tomb, len(s.Heard))
-		for k, v := range s.Heard {
-			c.Heard[k] = v
 		}
 	}
 	return c
@@ -1349,10 +1350,12 @@ func (e *Engine) dueLocked(now time.Time) []dueSubject {
 // could not be told for a while hears the latest state per type, not the whole history. stale,
 // when set, keeps from a watch made during the read an event its source shows had ended for it
 // (StaleJudge). rebase, when set, narrows an event to what is news to a watch that holds its
-// own history (BaselineSeeder). late holds the watches made while the read was in flight: the
-// read was not made for them, so they keep their Own and stay unread.
+// own history (BaselineSeeder), and settle then narrows that history after a read made for the
+// watch. late holds the watches made while the read was in flight: the read was not made for
+// them, so their Own stays as it is.
 func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscription, Event) bool,
-	rebase func(Event, json.RawMessage) (Event, bool), late map[string]json.RawMessage) {
+	rebase func(Event, json.RawMessage) (Event, bool), settle func(json.RawMessage) json.RawMessage,
+	late map[string]json.RawMessage) {
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
 		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) {
@@ -1377,10 +1380,6 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 			if v, ok := s.Told[ev.Type]; ok && v == ev.Version {
 				continue
 			}
-			if h, ok := s.Heard[toldAs(ev)]; ok && h.tellsAsWatch(ev) {
-				s.setTold(ev) // a built-in told the owner this before the watch's first read
-				continue
-			}
 			replaced := false
 			for j := range s.Pending {
 				if s.Pending[j].Type == ev.Type {
@@ -1392,8 +1391,8 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 				s.Pending = append(s.Pending, ev)
 			}
 		}
-		if _, made := late[s.ID]; !made {
-			s.Read, s.Heard, s.Own = true, nil, nil
+		if _, made := late[s.ID]; !made && settle != nil && len(s.Own) > 0 {
+			s.Own = settle(s.Own)
 		}
 	}
 }

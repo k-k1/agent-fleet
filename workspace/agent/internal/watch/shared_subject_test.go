@@ -3,7 +3,6 @@ package watch
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -110,7 +109,10 @@ func TestTagsWatchMadeDuringAReadKeepsItsOwnHistoryForItsOwnRead(t *testing.T) {
 	if r.told() != "a:"+EventTagCreated+":x" {
 		t.Fatalf("read in flight: told = %s", r.told())
 	}
-	// The next read is the first made for b: y is news to a, history to b.
+	// The first read made for b misses y once (a page shift); the read in flight never counted.
+	r.list("v1.0", "x")
+	r.tick()
+	// y is listed again: news to a, history to b.
 	r.list("v1.0", "x", "y")
 	r.tick()
 	if r.told() != "a:"+EventTagCreated+":x,a:"+EventTagCreated+":y" {
@@ -137,55 +139,81 @@ func TestTagsSplitSeedSeedsAFreshCursorWhole(t *testing.T) {
 	}
 }
 
-func TestBuiltinTellsWhatANewWatchHasNotReadAndTheWatchDoesNotRepeatIt(t *testing.T) {
-	for _, moved := range []bool{false, true} {
-		src := &fakeSource{err: errors.New("unreachable"), hint: Hint{After: time.Minute}}
-		sink := &fakeSink{answer: Ready}
-		e, _, c := newTestEngine(src, sink)
-		e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
-		observe(e, ev("pr.checks.failed", "h1"))
-		// The session makes its own watch while the built-in holds h1; the watch's read fails, so
-		// it has seen nothing when the built-in's notice is due.
-		watchFor(t, e, "a", "o/r#1", "pr.checks.failed")
-		e.Tick(context.Background())
-		if strings.Join(sink.told, ",") != "a:pr.checks.failed:h1" {
-			t.Fatalf("moved=%v: built-in held back for a watch that never read: %v", moved, sink.told)
-		}
-		// The watch's first read: h1 still failing (the built-in told it), or the head moved on.
-		src.err = nil
-		src.events = []Event{ev("pr.checks.failed", "h1:fp")}
-		want := "a:pr.checks.failed:h1"
-		if moved {
-			src.events = []Event{ev("pr.checks.failed", "h2:fp")}
-			want += ",a:pr.checks.failed:h2:fp"
-		}
-		for i := 0; i < 3; i++ {
-			c.add(10 * time.Minute)
-			e.Tick(context.Background())
-		}
-		if strings.Join(sink.told, ",") != want {
-			t.Fatalf("moved=%v: told = %v, want %s", moved, sink.told, want)
+func TestTagsOwnHistoryOutlivesAReadThatMissedIt(t *testing.T) {
+	r := newTagEngineRig(t, "v1.0")
+	r.watch("a")
+	r.tick()
+	r.list("v1.0", "x")
+	r.watch("b")
+	// b's first read misses x once (a page shift): x is in no Known yet, so b keeps it as its own.
+	r.list("v1.0")
+	r.tick()
+	r.list("v1.0", "x")
+	r.tick()
+	if r.told() != "a:"+EventTagCreated+":x" {
+		t.Fatalf("told = %s", r.told())
+	}
+	for _, s := range r.e.state.Subs {
+		if len(s.Own) != 0 {
+			t.Fatalf("own history kept after the shared Known took it: %s", s.Own)
 		}
 	}
 }
 
-func TestBuiltinIsCoveredOnceTheNewWatchWasRead(t *testing.T) {
-	src := &fakeSource{err: errors.New("unreachable"), hint: Hint{After: time.Minute}}
-	sink := &fakeSink{answer: Wait}
-	e, _, c := newTestEngine(src, sink)
-	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
-	observe(e, ev("pr.checks.failed", "h1"))
-	watchFor(t, e, "a", "o/r#1", "pr.checks.failed")
-	e.Tick(context.Background()) // the owner is busy and the watch's read fails
-	src.err = nil
-	src.events = []Event{ev("pr.checks.failed", "h1:fp")}
-	sink.answer = Ready
-	// The watch has read h1 now: it tells it, and the built-in stays quiet.
-	for i := 0; i < 3; i++ {
-		c.add(10 * time.Minute)
-		e.Tick(context.Background())
+func TestTagsOwnHistoryEndsAfterTwoCompleteReadsWithoutTheName(t *testing.T) {
+	r := newTagEngineRig(t, "v1.0")
+	r.watch("a")
+	r.tick()
+	r.list("v1.0", "x")
+	r.watch("b")
+	r.list("v1.0") // x deleted before any read listed it
+	r.tick()
+	r.tick()
+	r.list("v1.0", "x") // and created again: news to both
+	r.tick()
+	r.tick()
+	if r.told() != "a:"+EventTagCreated+":x,b:"+EventTagCreated+":x" {
+		t.Fatalf("told = %s", r.told())
 	}
-	if strings.Join(sink.told, ",") != "a:pr.checks.failed:h1:fp" {
-		t.Fatalf("told = %v", sink.told)
+}
+
+func TestTagsSettleKeepsWhatAnIncompleteReadDidNotList(t *testing.T) {
+	g := &GitHubTags{}
+	own := []byte(`{"known":["x","y"],"absent":["y"]}`)
+	if got := string(g.Settle(own, []byte(`{"known":["v1.0"],"seeded":true}`))); got != `{"known":["x","y"],"absent":["y"]}` {
+		t.Fatalf("incomplete read: %s", got)
 	}
+	if got := string(g.Settle(own, []byte(`{"known":["v1.0"],"seeded":true,"complete":true}`))); got != `{"known":["x"],"absent":["x"]}` {
+		t.Fatalf("complete read: %s", got)
+	}
+	if got := g.Settle(own, []byte(`{"known":["x","y"],"seeded":true,"complete":true}`)); got != nil {
+		t.Fatalf("listed names stayed own: %s", got)
+	}
+}
+
+func TestTagsWatchAnswerAndListCarryNoOwnHistory(t *testing.T) {
+	r := newTagEngineRig(t, "v1.0")
+	r.watch("a")
+	r.tick()
+	r.list("v1.0", "x")
+	for _, b := range []Subscription{r.watch("b"), r.watch("b")} {
+		if j, _ := json.Marshal(b); strings.Contains(string(j), `"own"`) {
+			t.Fatalf("answer carries own history: %s", j)
+		}
+	}
+	if j, _ := json.Marshal(r.e.List("b")); strings.Contains(string(j), `"own"`) {
+		t.Fatalf("list carries own history: %s", j)
+	}
+	if i := slicesIndexOwner(r.e.state.Subs, "b"); i < 0 || len(r.e.state.Subs[i].Own) == 0 {
+		t.Fatal("the engine lost b's own history")
+	}
+}
+
+func slicesIndexOwner(subs []Subscription, owner string) int {
+	for i, s := range subs {
+		if s.Owner == owner {
+			return i
+		}
+	}
+	return -1
 }

@@ -205,11 +205,14 @@ type CursorSeeder interface {
 // what is history for every watch on the subject (all of it when the cursor was never seeded)
 // and returns the rest, which the engine keeps on the new subscription (Own). Rebase is asked
 // for each event matched against a subscription that holds an Own: it returns ev as that watch
-// sees it, with cursor the read's answer, or ok false when nothing in ev is news to it.
+// sees it, with cursor the read's answer, or ok false when nothing in ev is news to it. Settle
+// runs after each read made for that watch (not one that was in flight when it was made) and
+// returns what of own the shared cursor does not yet keep as history, nil once it all does.
 type BaselineSeeder interface {
 	CursorSeeder
 	SplitSeed(cursor, seed json.RawMessage) (next, own json.RawMessage)
 	Rebase(ev Event, cursor, own json.RawMessage) (Event, bool)
+	Settle(own, cursor json.RawMessage) json.RawMessage
 }
 
 // StaleJudge is a Source that can show that a read which began before a watch was made reports,
@@ -333,14 +336,9 @@ type Subscription struct {
 	// disk before the injection, so a crash in between loses that notice instead of repeating
 	// it; a load drops it.
 	Done bool `json:"done,omitempty"`
-	// Read marks a session's watch that a successful read of its subject was matched against.
-	// Until then it has seen nothing of the subject, so it stands in for no built-in notice
-	// (coveredLocked). Heard is what a built-in told the owner meanwhile, per built-in type, so
-	// the watch's first read does not tell it again; that read clears it.
-	Read  bool            `json:"read,omitempty"`
-	Heard map[string]Tomb `json:"heard,omitempty"`
 	// Own is what this watch alone counts as history on a subject it shares with watches made
-	// earlier (BaselineSeeder); the first read made for it clears it.
+	// earlier (BaselineSeeder). Reads made for the watch settle it until the shared cursor
+	// holds all of it.
 	Own json.RawMessage `json:"own,omitempty"`
 
 	// Built-in subscriptions only (builtin.go); a session's watch leaves them empty.

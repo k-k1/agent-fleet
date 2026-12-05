@@ -395,8 +395,18 @@ type tagCursor struct {
 	// tag created again must be news even when its name was the last one told.
 	Gen    map[string]int `json:"gen,omitempty"`
 	Seeded bool           `json:"seeded,omitempty"`
-	// Fresh are the names this read reported as created, for Rebase.
-	Fresh []string `json:"fresh,omitempty"`
+	// Fresh are the names this read reported as created, for Rebase; Complete says the read
+	// reached the end of the list, for Settle.
+	Fresh    []string `json:"fresh,omitempty"`
+	Complete bool     `json:"complete,omitempty"`
+}
+
+// tagOwn is a watch's own history (BaselineSeeder): names its Resolve listed that the shared
+// cursor did not know. A name leaves it once the shared Known holds it, or, like Known itself,
+// after it was missing from two complete reads made for the watch (Absent holds the first).
+type tagOwn struct {
+	Known  []string `json:"known"`
+	Absent []string `json:"absent,omitempty"`
 }
 
 type tagSeed struct {
@@ -522,10 +532,48 @@ func (a *GitHubTags) SplitSeed(raw, seed json.RawMessage) (next, own json.RawMes
 	return raw, own
 }
 
+// Settle implements BaselineSeeder. A name the read listed is in the shared Known now, which
+// protects it as it protects every watch's history; one missing once, or past the page cap, is
+// kept, or the next read that lists it again would tell it to this watch as new.
+func (a *GitHubTags) Settle(own, raw json.RawMessage) json.RawMessage {
+	var o tagOwn
+	var cur tagCursor
+	if json.Unmarshal(own, &o) != nil || json.Unmarshal(raw, &cur) != nil {
+		return own
+	}
+	known := make(map[string]bool, len(cur.Known))
+	for _, n := range cur.Known {
+		known[n] = true
+	}
+	before := make(map[string]bool, len(o.Absent))
+	for _, n := range o.Absent {
+		before[n] = true
+	}
+	var next tagOwn
+	for _, n := range o.Known {
+		switch {
+		case known[n]:
+		case !cur.Complete:
+			next.Known = append(next.Known, n)
+			if before[n] {
+				next.Absent = append(next.Absent, n)
+			}
+		case !before[n]:
+			next.Known = append(next.Known, n)
+			next.Absent = append(next.Absent, n)
+		}
+	}
+	if len(next.Known) == 0 {
+		return nil
+	}
+	out, _ := json.Marshal(next)
+	return out
+}
+
 // Rebase implements BaselineSeeder: the tags of the read that were not in own, or ok false when
 // there are none.
 func (a *GitHubTags) Rebase(ev Event, raw, own json.RawMessage) (Event, bool) {
-	var o tagSeed
+	var o tagOwn
 	var cur tagCursor
 	if ev.Type != EventTagCreated || json.Unmarshal(own, &o) != nil || json.Unmarshal(raw, &cur) != nil {
 		return ev, true
@@ -648,7 +696,7 @@ func (a *GitHubTags) Poll(ctx context.Context, subject SubjectID, raw json.RawMe
 	}
 	cur.Known = sortedNames(all)
 	sort.Strings(fresh)
-	cur.Fresh = fresh
+	cur.Fresh, cur.Complete = fresh, complete
 	out, _ := json.Marshal(cur)
 
 	var evs []Event
