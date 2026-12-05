@@ -17,8 +17,8 @@ Open "**Admin**" from the account menu and pick "**Appearance**" under "**Deploy
 
 | Field | Effect |
 |---|---|
-| **Colour** | The colour of the favicon, the PWA (home screen) icon and the Android task switcher. Choose from `teal` (the shipped default), `blue`, `violet`, `magenta`, `red`, `orange`, `green` and `slate`. |
-| **Label** | A short name put in front of the app name as `[staging] Agent Fleet`, up to 16 characters. It shows in the browser tab, the installed PWA's name, the sign-in screen and the Console's top bar (as a chip in the same colour). |
+| **Colour** | The color of the favicon, the PWA (home screen) icon and the Android task switcher. Choose from `teal` (the shipped default), `blue`, `violet`, `magenta`, `red`, `orange`, `green` and `slate`. |
+| **Label** | A short name put in front of the app name as `[staging] Agent Fleet`, up to 16 characters. It shows in the browser tab, the installed PWA's name, the sign-in screen and the Console's top bar (as a chip in the same color). |
 
 - The label appears before the app name so it remains visible when tab bars or phone launchers truncate the end, as in `[staging] Agent Fle…`.
 - Saved settings apply from the next request without restarting the Control Plane. The open tab updates immediately.
@@ -40,13 +40,13 @@ AF_BRAND_LABEL=staging
 | ECS | The stack parameters `BrandColor` / `BrandLabel` |
 | The native runtime, `run-dev.sh` | Environment variables |
 
-Restart the Control Plane to apply them. The Control Plane recolours the bundled images as it serves them, so there is no per-environment image to build.
+Restart the Control Plane to apply them. The Control Plane recolors the bundled images as it serves them, so there is no per-environment image to build.
 If the color name is unsupported, the Control Plane logs it and starts with `teal`.
 
 ## Troubleshooting
 
-A PWA that is already installed keeps the colour, icon and name it was installed with.
-On Android these are baked into the app, so the browser tab shows the new colour while the app's status bar keeps the old one.
+A PWA that is already installed keeps the color, icon and name it was installed with.
+On Android these are baked into the app, so the browser tab shows the new color while the app's status bar keeps the old one.
 
 Chrome updates the PWA in the background. This can take several days. Reinstall the PWA to apply the change immediately.
 

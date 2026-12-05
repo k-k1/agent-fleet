@@ -58,6 +58,7 @@ When a release changes the bundle, `update.sh` stops before taking the backup. I
 Files that already match the new release or that did not change in that release do not interrupt the upgrade. If the installed release’s bundle is unavailable, the script cannot distinguish local edits from release changes. It lists every difference and identifies new `.env.example` keys by comparing with the `.env.example` in the script’s directory.
 
 ### Runtime constraints
+
 - It never stops a workspace. They stay on the old image until their members restart them ([Move workspaces onto the new image](#move-workspaces-onto-the-new-image)).
 - If the stack was started with `-f docker-compose.yml -f docker-compose.macos.yml`, it recreates it with the same files (unless you set `COMPOSE_FILE` yourself), and stops before changing anything when one of those files is gone. It runs on the bash 3.2 a Mac ships, `backup.sh` included.
 - The proxy is quiesced and brought back with the Control Plane, also when you started it with `--profile caddy`.
@@ -88,7 +89,7 @@ docker compose up -d
 - Images come from GHCR (`ghcr.io/k-k1/agent-fleet/*`), resolved from `REGISTRY` and `VERSION`. No registry login is needed.
 - **The workspace image is not a compose service.** `docker compose pull` does not fetch it, so `docker pull` it separately or rebuild it. `WS_IMAGE` is a separate variable, not derived from `VERSION`; point it at the matching tag.
 - `docker compose up -d` does not touch running workspaces, and a Docker restart keeps the environment they were created with. After upgrading (and after changing `AF_WS_WORKLOAD_AWS`), stop and start each workspace ([Move workspaces onto the new image](#move-workspaces-onto-the-new-image)).
-- On a cloud VM, check the protection of the host's cloud identity afterwards ([Other operational controls](../secure/controls.md#restrict-access-to-host-cloud-credentials)).
+- On a cloud VM, check the protection of the host's cloud identity afterwards ([Configure deployment security controls](../secure/controls.md#restrict-access-to-host-cloud-credentials)).
 - The native package is in [Update the native package](../native/update.md).
 
 ## Upgrade ECS
@@ -143,4 +144,4 @@ What a deployment administrator should know about automatic refresh:
 ## Related
 
 - [Back up and restore](backup-restore.md)
-- [Install into a closed network](air-gapped.md): preparing images on a host that cannot reach a registry
+- [Install on a restricted network](air-gapped.md): preparing images on a host that cannot reach a registry

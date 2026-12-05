@@ -153,13 +153,11 @@ COMPOSE_PROFILES=egress
 - A program that ignores the proxy variables and connects to the outside directly fails, and the attempt is not recorded. The host's own listeners at the gateway address (below) and an explicit use of the proxy are not affected.
 - The proxy accepts `CONNECT` for non-HTTP traffic as well. It evaluates the host name regardless of the port.
 - In `enforce`, all ports on an allowed host are reachable through the proxy. For example, use `ProxyCommand nc -X connect -x af-egress:3128 %h %p` for Git over SSH to the built-in destination `github.com`.
-- In `log-only`, the proxy allows all hosts and ports. Direct database connections and queries to external DNS servers fail because they do not use the proxy.
+- In `log-only`, the proxy allows all hosts and ports.
+- In both modes, direct database connections and queries to external DNS servers fail because they do not use the proxy.
 - In Docker Compose, host entries apply to all ports. In the AWS egress gateway, a host entry applies to HTTP(S) only. Other ports require a [TCP port entry](#allow-a-non-http-destination-aws-egress-gateway-only).
 - In Docker Engine 20.10.24, the embedded resolver forwards queries for external DNS names. Internal containers also have a default route, so direct external connections time out instead of failing immediately. The network restrictions still apply.
 - Neither behavior was observed in Docker Engine 28.5.2.
-
-> [!WARNING]
-> Do not rely on these network restrictions to prevent data leakage through DNS queries.
 - The proxy refuses destinations on the workspace networks, so it never connects one workspace to another.
 - The workspace still reaches whatever the host itself listens on at the network's gateway address.
 
@@ -199,7 +197,7 @@ How to prepare the store depends on the target.
 
 ## Related
 
-- [Operate MCP and external-connection sign-in](mcp.md): how MCP server registration meets the allowlist
+- [Configure MCP connections and OAuth](mcp.md): how MCP server registration meets the allowlist
 - [Distribute an MCP server to everyone](../../admin/mcp-distribute.md): the tenant administrator's side
 - [Choose where to deploy](../choose.md#choose-the-egress-route-on-aws): the egress route on AWS
 - [Control outbound traffic with a gateway](../aws-ecs/egress-gateway.md): configuring the egress gateway

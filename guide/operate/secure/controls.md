@@ -19,7 +19,7 @@ The Control Plane applies the following protections.
 - `/api/` bodies must be `application/json` (`multipart/form-data` for uploads).
 - It returns `X-Frame-Options: DENY` and `frame-ancestors 'self'`, and the Console's shell carries `script-src 'self'` (same-origin scripts only, no inline).
 
-Set `AF_PREVIEW_DOMAIN` to a separate registrable domain to prevent preview pages from sending the Console cookie. For example, use `af.example.com` for the Console and `*.af-preview.example.net` for previews.
+For stronger protection, set `AF_PREVIEW_DOMAIN` to a separate registrable domain. The browser never sends the Console cookie to previews on that domain. For example, use `af.example.com` for the Console and `*.af-preview.example.net` for previews.
 
 - The cookie is named `af_session` and has no `__Host-` prefix yet, so a `__Host-` name cannot be chosen today.
 - Behind `AUTH=proxy`, the gateway must pass `Host` through unchanged, or `PUBLIC_BASE_URL` must name the public host: that is what `Origin` is compared with, the same condition as for WebSocket connections.
@@ -34,7 +34,7 @@ Set `AF_PREVIEW_DOMAIN` to a separate registrable domain to prevent preview page
 | Tenant invitation | Someone added to a tenant in the Admin screen can sign in without being on `AF_OAUTH_ALLOWED_*`. On an invitation-run deployment the roster lives in one place, the memberships. |
 
 Users who sign in without a tenant membership see the "ask your administrator" screen.
-Setting it up is in [Install Agent Fleet](../install.md#6-sign-in-as-the-first-administrator); removing people is in [Revoke access](offboarding.md).
+Setting it up is in [Install Agent Fleet](../install.md#6-sign-in-as-the-first-administrator); removing people is in [Revoke access and transfer the super_admin role](offboarding.md).
 
 ## Configure email trust for each IdP
 
@@ -79,7 +79,7 @@ Claude Code's own cross-session messaging (`/list-agents`, `SendMessage`) also b
 
 - The Control Plane does not hold or interpret credentials in plain text, and never logs them.
 - A common credential helper decrypts them on each use, so git and provider credentials never become plain-text files.
-- The exception is MCP server secrets: they are written in plain text (0600) inside the home, to the agent CLIs' settings files ([Operate MCP and external-connection sign-in](mcp.md#members-mcp-servers)).
+- The exception is MCP server secrets: they are written in plain text (0600) inside the home, to the agent CLIs' settings files ([Configure MCP connections and OAuth](mcp.md#members-mcp-servers)).
 
 ## Hand over the in-workspace browser
 
@@ -138,13 +138,13 @@ Members run AWS commands as themselves with `af-aws-exec` ([af-aws-exec](../../r
 | Item | What to do |
 |---|---|
 | `docker.sock` | The Control Plane drives the host daemon through the mounted Docker socket, so within this deployment it is equivalent to host root. A compromise of the Control Plane or the host breaks isolation for **this** deployment only (companies are separate deployments). Restrict who can operate the host. To narrow the Docker API surface, put a filtering proxy in front of the socket. |
-| `AF_MASTER_KEY` | Keep it in a separate vault with its own backup, never in the data directory ([Handle the deployment keys](deployment-keys.md)). |
+| `AF_MASTER_KEY` | Keep it in a separate vault with its own backup, never in the data directory ([Manage deployment keys](deployment-keys.md)). |
 
 The full threat model and how to report a vulnerability are in [Understand the threat model and residual risks](threat-model.md) and `SECURITY.md`.
 
 ## Related
 
 - [Understand the threat model and residual risks](threat-model.md)
-- [Revoke access and hand over super_admin](offboarding.md)
+- [Revoke access and transfer the super_admin role](offboarding.md)
 - [Set up how people sign in](../signin/overview.md)
-- [Expose it to the internet](../run/public-internet.md)
+- [Expose the Control Plane to the internet](../run/public-internet.md)

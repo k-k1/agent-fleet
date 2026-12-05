@@ -228,5 +228,5 @@ mcp-call endpoint="/mcp" http_method="POST" status=400 latency_ms=2 principal="g
 - [Control outbound traffic](egress.md)
 - [Distribute an MCP server to everyone](../../admin/mcp-distribute.md)
 - [Add an MCP server to your sessions](../../user/integrations/mcp-servers.md)
-- [Revoke access and hand over super_admin](offboarding.md): how PATs and OAuth connections end
+- [Revoke access and transfer the super_admin role](offboarding.md): how PATs and OAuth connections end
 - [Turn on optional features with stack parameters](../aws-ecs/options.md#serve-remote-mcp)

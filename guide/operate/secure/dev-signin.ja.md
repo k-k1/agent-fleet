@@ -53,5 +53,5 @@ source_of_truth: "Control Plane の `AUTH` の検査と開発用 OIDC IdP（`con
 ## 関連
 
 - [サインインの方法を設定する](../signin/overview.ja.md)：本番のサインイン
-- [そのほかの運用上の制御](controls.ja.md)：プレビュー用ドメインを別のドメインに置く
+- [デプロイメントのセキュリティを構成する](controls.ja.md)：プレビュー用ドメインを別のドメインに置く
 - [インストールする](../install.ja.md)

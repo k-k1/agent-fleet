@@ -26,7 +26,7 @@ That is everything needed to restore on another host.
 > - The archive includes unencrypted Claude login data. Restrict access to the storage location and encrypt the archive.
 > - The archive also holds the client secrets of the sign-in methods tenants registered, sealed with this key. A key kept next to the data defeats the encryption.
 > - Lose `AF_MASTER_KEY` and every past archive becomes undecryptable.
-> - Leave `AF_MASTER_KEY` empty and members' credentials are stored unencrypted in their homes, and go into the archive as they are. That is for `AUTH=dev` only ([Handle the deployment keys](../secure/deployment-keys.md#add-a-key-to-an-existing-deployment)).
+> - Leave `AF_MASTER_KEY` empty and members' credentials are stored unencrypted in their homes, and go into the archive as they are. That is for `AUTH=dev` only ([Manage deployment keys](../secure/deployment-keys.md#add-a-key-to-an-existing-deployment)).
 
 ## Take a backup
 
@@ -103,4 +103,4 @@ Review the following requirements and behavior before restoring.
 ## Related
 
 - [Upgrade](upgrade.md): always take a backup before an upgrade
-- [Handle the deployment keys](../secure/deployment-keys.md): what losing `AF_MASTER_KEY` means
+- [Manage deployment keys](../secure/deployment-keys.md): what losing `AF_MASTER_KEY` means

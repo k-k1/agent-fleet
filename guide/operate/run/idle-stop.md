@@ -43,7 +43,7 @@ A stopped workspace comes back when a member presses "**Start**". Two more thing
 
 | Setting | Startup conditions |
 |---|---|
-| `AF_AUTOSTART` (on by default) | Starts a workspace when a member creates, forks, or resumes a session, answers a pending question, or discovers SSM nodes. |
+| `AF_AUTOSTART` (on by default) | Starts a workspace only when a member creates, forks, or resumes a session, answers a pending question, or discovers SSM nodes. |
 | Tenant setting **Start at sign-in** (disabled by default, see [configuration](../../admin/resources/start-at-signin.md)) | Once, in a visible tab, after a real interaction or right after arriving by sign-in or a typed address. A reload does not count. |
 
 - Opening a terminal, browsing or reloading the Console does not start it; the answer is only that it is stopped.

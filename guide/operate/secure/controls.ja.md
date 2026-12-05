@@ -79,7 +79,7 @@ Claude Code 自身のセッション間のメッセージ（`/list-agents`・`Se
 
 - Control Plane は認証情報の平文を持たず、解釈もせず、ログにも出しません。
 - 共通の credential helper がそのつど復号して渡すので、git とプロバイダーの認証情報は平文のファイルになりません。
-- 例外は MCP サーバーのシークレットです。エージェントの CLI の設定ファイルに、ホームディレクトリの中で平文（0600）で書かれます（[MCP と外部接続のサインインを運用する](mcp.ja.md#メンバーの-mcp-サーバー)）。
+- 例外は MCP サーバーのシークレットです。エージェントの CLI の設定ファイルに、ホームディレクトリの中で平文（0600）で書かれます（[MCP 接続と OAuth を構成する](mcp.ja.md#メンバーの-mcp-サーバー)）。
 
 ## ワークスペース内のブラウザを引き渡す
 
@@ -138,13 +138,13 @@ Control Plane に `AF_WS_WORKLOAD_AWS=1` を設定すると、ECS のタスク�
 | 項目 | 保護方法 |
 |---|---|
 | `docker.sock` | Control Plane はマウントした Docker のソケットでホストのデーモンを動かすので、このデプロイメントの中ではホストの root と同じです。Control Plane やホストが破られると、**このデプロイメントの**隔離が崩れます（会社ごとにデプロイメントを分けているので、ほかの会社には及びません）。ホストを操作できる人を絞ります。Docker の API の範囲を狭めるなら、フィルタリングするプロキシをソケットの前に置きます。 |
-| `AF_MASTER_KEY` | データとは別のシークレットストアに置き、別にバックアップします。データディレクトリには置きません（[デプロイメントのキーを扱う](deployment-keys.ja.md)）。 |
+| `AF_MASTER_KEY` | データとは別のシークレットストアに置き、別にバックアップします。データディレクトリには置きません（[デプロイメントのキーを管理する](deployment-keys.ja.md)）。 |
 
 脅威モデルの全体と脆弱性の報告方法は [脅威モデルと残るリスクを知る](threat-model.ja.md) と `SECURITY.md` にあります。
 
 ## 関連
 
 - [脅威モデルと残るリスクを知る](threat-model.ja.md)
-- [アクセスを取り消す・super_admin を引き継ぐ](offboarding.ja.md)
+- [アクセスを取り消して super_admin を引き継ぐ](offboarding.ja.md)
 - [サインインの方法を設定する](../signin/overview.ja.md)
-- [インターネットに公開する](../run/public-internet.ja.md)
+- [Control Plane をインターネットに公開する](../run/public-internet.ja.md)

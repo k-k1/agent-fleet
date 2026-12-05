@@ -24,7 +24,7 @@ Use the HTTP status code in the access log to identify the result. For example, 
 
 ## Restrict traffic sources
 
-For an internal-only deployment, restrict accepted sources. On AWS, set `AlbIngressCidr` in `00-network` to the organization’s IP address range. Requests from other sources do not reach the ALB. This setting incurs no additional charge.
+Restricting accepted sources is the most effective measure for an internal-only deployment. On AWS, set `AlbIngressCidr` in `00-network` to the organization’s IP address range. Requests from other sources do not reach the ALB. This setting incurs no additional charge.
 
 Analyze and block requests by source IP address outside the Control Plane. The Control Plane does not block individual source IP addresses before authentication.
 

@@ -32,7 +32,7 @@ So **a compromise of the Control Plane or the infrastructure under it breaks iso
 ### Per-organization deployments
 
 Separate deployments per organization to contain the impact of a compromise.
-On AWS it holds only when each deployment has its own AWS account.
+On AWS, this isolation holds only when each deployment has its own AWS account.
 
 ### Scope of tool approvals
 
@@ -52,7 +52,7 @@ Tool approvals reduce the risk of unintended actions. The workspace boundary iso
 | Backups | Limit who can reach the store, and always use encryption at rest. |
 
 - Generating and keeping `AF_MASTER_KEY` is in [Install Agent Fleet](../install.md#2-generate-the-secrets); that a restore needs the same key is in [Back up and restore](../run/backup-restore.md#restore).
-- A deployment without a key, what the keys must be and what changing them costs are in [Handle the deployment keys](deployment-keys.md).
+- A deployment without a key, what the keys must be and what changing them costs are in [Manage deployment keys](deployment-keys.md).
 
 ### Master key protection
 
@@ -63,12 +63,12 @@ On AWS the key can be held by KMS ([Put the keys at rest on AWS KMS](../keys/kms
 
 Report vulnerabilities through the private reporting channel. Public issues can expose other deployments to attack before a fix is available.
 
-- Where to report and what to include: "Reporting a vulnerability" in `SECURITY.md`.
-- Which versions receive fixes: "Supported versions" in the same file.
+- See "Reporting a vulnerability" in `SECURITY.md` for the reporting channel and the information to include.
+- See "Supported versions" in the same file for the versions that receive fixes.
 
 ## Related
 
-- [Handle the deployment keys](deployment-keys.md): what the keys must be, a deployment without a key, values stored before the key
+- [Manage deployment keys](deployment-keys.md): what the keys must be, a deployment without a key, values stored before the key
 - [Control outbound traffic](egress.md): narrow what can leave a workspace
-- [Revoke access and hand over super_admin](offboarding.md)
+- [Revoke access and transfer the super_admin role](offboarding.md)
 - [Self-hosting at a glance](../overview.md): what the operator is responsible for

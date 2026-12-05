@@ -228,5 +228,5 @@ mcp-call endpoint="/mcp" http_method="POST" status=400 latency_ms=2 principal="g
 - [外向きの通信を制御する](egress.ja.md)
 - [MCP サーバーを全員に配る](../../admin/mcp-distribute.ja.md)
 - [セッションに MCP サーバーを追加する](../../user/integrations/mcp-servers.ja.md)
-- [アクセスを取り消す・super_admin を引き継ぐ](offboarding.ja.md)：PAT と OAuth の接続がどう切れるか
+- [アクセスを取り消して super_admin を引き継ぐ](offboarding.ja.md)：PAT と OAuth の接続がどう切れるか
 - [パラメータで任意の機能をオンにする](../aws-ecs/options.ja.md#リモートの-mcp-を公開する)

@@ -53,5 +53,5 @@ The member's side is in [Try Google sign-in on a preview](../../user/preview/dev
 ## Related
 
 - [Set up how people sign in](../signin/overview.md): production sign-in
-- [Other operational controls](controls.md): put the preview domain on a separate domain
+- [Configure deployment security controls](controls.md): put the preview domain on a separate domain
 - [Install Agent Fleet](../install.md)

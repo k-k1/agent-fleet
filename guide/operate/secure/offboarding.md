@@ -80,12 +80,12 @@ When you need to invalidate everybody's sessions right now (a leaked cookie, a l
 
 Every cookie signed with the old key fails verification: **everybody is signed out and signs in again**. The change takes effect within seconds.
 
-Anyone still on the allowlist or holding a membership can sign in again. To revoke access, also follow [Remove a member](#remove-a-member).
+**Access revocation requires a separate step.** Anyone still on the allowlist or holding a membership can sign in again. To revoke access, also follow [Remove a member](#remove-a-member).
 
 ## Hand over super_admin
 
 `SUPER_ADMIN_EMAILS` (the host's environment) is the one place that decides who administers this deployment. It is read **once, at start**, so a change needs a Control Plane restart.
-Grant the super_admin role through the host environment. Granting deployment-wide administration requires access to the host files.
+Only administrators with access to the host files can grant the `super_admin` role, through the host environment. The Console has no control for granting this role.
 
 1. Rewrite `SUPER_ADMIN_EMAILS` (add the successor, remove the predecessor) and restart the Control Plane.
 2. The Control Plane **removes the role in the database from anyone not listed** and logs `super_admin revoked (not in SUPER_ADMIN_EMAILS): …`.
@@ -102,5 +102,5 @@ Step 2 exists because syncing at sign-in would never reach a leaver who no longe
 
 - [Remove a member](../../admin/members/remove.md): the tenant administrator's steps
 - [Cannot sign in to Agent Fleet](../diagnose/cannot-login.md): when someone you removed can still get in
-- [Other operational controls](controls.md#keep-the-sign-in-allowlist): the allowlist rules
-- [Handle the deployment keys](deployment-keys.md): what `AF_COOKIE_SECRET` must be
+- [Configure deployment security controls](controls.md#keep-the-sign-in-allowlist): the allowlist rules
+- [Manage deployment keys](deployment-keys.md): what `AF_COOKIE_SECRET` must be

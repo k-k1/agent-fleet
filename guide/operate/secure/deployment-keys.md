@@ -17,10 +17,10 @@ Each is only as strong as the value you chose.
 
 | | `AF_MASTER_KEY` | `AF_COOKIE_SECRET` |
 |---|---|---|
-| Protects | The root of every sealed value (client secrets, MCP headers, handoffs, inbox), the key of each member's credential store, the tokens workspaces use to call the Control Plane back | The signatures of the session, sign-in state and preview cookies |
-| Must be | **32 random bytes or more** (hex or base64; 43 characters or more as a raw string). No passphrases | The same |
+| Protects | Serves as the root key for sealed values (client secrets, MCP headers, handoffs, and inbox contents). It also provides the keys for member credential stores and the tokens workspaces use to call the Control Plane. | Signs session, sign-in state, and preview cookies. |
+| Must be | Use **at least 32 random bytes** in hex or base64, or a raw string of at least 43 characters. Passphrases are unsupported. | Use at least 32 random bytes in hex or base64, or a raw string of at least 43 characters. Passphrases are unsupported. |
 | Generate with | `head -c 32 /dev/urandom \| base64` | `head -c 32 /dev/urandom \| base64` |
-| Effect of changing the key | **Do not change it on a running deployment.** Everything sealed under the old value stops opening, and no command re-keys it | Everybody signs in once more ([End everybody's sessions now](offboarding.md#invalidate-all-sessions)) |
+| Effect of changing the key | **Do not change it on a running deployment.** Changing it makes previously sealed values unreadable. There is no command to re-key them. | Everybody signs in once more ([Invalidate all sessions](offboarding.md#invalidate-all-sessions)). |
 
 Generating and keeping them is in [Install Agent Fleet](../install.md#2-generate-the-secrets).
 
