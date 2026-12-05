@@ -1,145 +1,130 @@
 ---
-audience: "anyone talking to a running agent"
-source_of_truth: "the Console's chat view of a session (the mirror)"
+audience: "Anyone interacting with a running agent in the chat view"
+source_of_truth: "The Console's chat view of a session (the mirror)"
 ---
 
 # Reply to a session
 
 English | [日本語](reply.ja.md)
 
-In a session's chat view you read what the agent says, answer its questions and approval requests, and send the next
-instruction. It works on a phone too, for following progress and firing back a short reply.
-
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Read the conversation in the chat view | Replies turn by turn, shown as Markdown |
-| Answer a question, plan or permission card | Takes the answer and carries on |
-| Send a prompt from the input box | Takes it as if you had typed it into the terminal |
+From a session's chat view (mirror), you can read agent responses, answer questions and approval requests, and send follow-up prompts. It also works on mobile devices for tracking progress and sending quick replies.
 
 ## Read the chat view
 
-Every session kind that has a conversation can be driven from the chat view.
+Every session kind that supports conversations can be driven from the chat view, where agent replies are rendered turn by turn as Markdown (see the "Live chat mirror" row in the [Agents reference](../../ref/agents.md)).
 
-| Execution method | How you get the chat view |
+| Execution method | How to open chat view |
 |---|---|
-| Terminal (CLI) | Switch with **Chat ⇄ Terminal** at the top of the pane |
-| Managed | The chat view is all there is, from the start |
+| Terminal (CLI) | Switch using **Chat ⇄ Terminal** at the top of the pane. |
+| Managed | Always uses the chat view directly. |
 
-- **Work-in-progress** and **thinking** blocks fold and unfold from their heading
-- When a long block is open, **"Collapse"** also appears at its bottom, so you can fold it where you finished reading
-- The kinds are in the "Live chat mirror" row of the [Agents reference](../../ref/agents.md)
+- Click the heading of a **Work-in-progress** or **thinking** block to expand or collapse it.
+- When a long block is expanded, **"Collapse"** also appears at its bottom so you can fold it without scrolling back up.
 
 ## Answer a card
 
-When the agent is waiting on your judgement, a card appears.
-Which cards and choices you get depends on the agent and the state.
+When the agent pauses waiting for input, an action card appears in the chat. Available cards and actions vary by agent and state:
 
-| Card | What you can do |
+| Card | Available actions |
 |---|---|
-| Question pending | Pick a choice or type an answer, then send it with **"Submit answer"** |
-| Plan awaiting approval | Choose **"Approve and run"** or **"Reject (keep going)"** |
-| Awaiting permission | **"Allow"** or **"Deny"** the edit or command. A choice that stops asking for the rest of the session, such as **"Always allow"**, may be offered too |
+| Question pending | Select an option or type a custom response, then press **"Submit answer"**. |
+| Plan awaiting approval | Choose **"Approve and run"** or **"Reject (keep going)"**. |
+| Awaiting permission | **"Allow"** or **"Deny"** the edit or command. Some agents also offer a session-wide option such as **"Always allow"**. |
 
 ![A pending question card. Under the header "Surface" and the question "Where should the zero-total error appear?" are three choices with descriptions, a free-text box, "Cancel — back to chat" and "Submit answer"](../../assets/conv-question-en-light.webp)
 
-- **Picking a choice does not send it.** You can change your mind, and compare the previews some choices come with, before anything goes out
-- **What you picked and typed is kept.** Look at another tab or the terminal and come back: the card is as you left it. It is cleared once the answer is sent or the question is cancelled
-- A question card may offer **"Translate"**; see [Read an answer in your own language](translate.md)
-- Comments on a plan and reviews are in [Comment on a plan, have it reviewed](plans.md)
+- **Selecting a choice does not submit it.** You can compare option previews and change your selection before submitting.
+- **Selections and draft text are preserved.** Switching to another tab or terminal view keeps the card state until you submit or cancel.
+- Question cards may display **"Translate"** ([Read an answer in your own language](translate.md)).
+- For plan comments and external reviews, see [Comment on a plan, have it reviewed](plans.md).
 
 ## Send a prompt
 
-A prompt sent from the input box below works like typing into the terminal. You can paste images too.
+Submitting from the bottom input box sends instructions just as if typed into the terminal. Pasting images is also supported.
 
-- The **mode toggle** switches between Plan and Build
-- While a turn runs, **Stop** (Esc) halts it
-- Right after sending, the message shows as sent; it appears in the conversation once the agent starts on it
-- You can also hold what you send while a turn runs; see [Hold what you send, stop a turn](queue.md)
+- Use the **mode toggle** to switch between Plan and Build modes.
+- While a turn runs, press **"Stop"** (`Esc`) to interrupt it.
+- Sent prompts appear immediately as sent and enter the conversation stream once the agent begins processing them.
+- To queue follow-ups while a turn is running, see [Hold what you send, stop a turn](queue.md).
 
-A stopped session is read-only history. To reply, resume it with **"Resume and continue"**.
+A stopped session is read-only history; press **"Resume and continue"** to reply.
 
 ## Answer the cards a stopped session left
 
-When a session stops while a question, a plan or a permission request is waiting for you, the card stays in its chat.
-That holds whether you stopped it, it was folded away after waiting, or the workspace stopped. The notification center tells you too.
+If a session stops while a question, plan, or permission card is pending (whether stopped manually, collapsed after waiting, or stopped with the workspace), the card stays in the chat and raises a notification.
 
-| Heading | What you can do |
+| Heading | Available actions |
 |---|---|
-| **Question left unanswered at stop** | Pick and type as on a live card, then press **"Answer and resume"** |
-| **Plan awaiting approval at stop** | After an optional "Notes or changes" box, choose **"Approve and run"** or **"Do not approve"**. **"Review in another session"** is offered too |
-| **Permission requested at stop** | The only choice is **"Resume and continue"** |
+| **Question left unanswered at stop** | Pick or type an answer as on a live card, then press **"Answer and resume"**. |
+| **Plan awaiting approval at stop** | Optionally enter text in "Notes or changes", then choose **"Approve and run"** or **"Do not approve"**. **"Review in another session"** is also available. |
+| **Permission requested at stop** | Only **"Resume and continue"** is offered. |
 
-- **Answering resumes the session.** The original dialog did not survive the stop, so your answer arrives as an ordinary message
-- **"Approve and run" asks first.** The session resumes and runs the plan straight away, and that cannot be undone
-- **"Do not approve"** resumes the session and asks it to revise the plan. Notes you wrote are what it gets
-- The tool call a **permission** card asked about is gone. The agent is told what it had asked and tries again if it still needs to
-- **"Discard"** removes the card without resuming the session
-- A card nobody answers is dropped after 14 days
-- If you started the session again without answering, the card stays and says the question, plan or permission request was left open when the session stopped. The session is already running, so what you choose is delivered and nothing is started: the buttons read **"Submit answer"** (question), **"Continue"** (permission) and **"Approve and run"** (plan), none of them with "resume"
+- **Answering resumes the session.** Because the original interactive prompt closed on stop, your response is delivered as a regular message.
+- **"Approve and run" asks for confirmation first** because the session resumes and executes the plan immediately without undo.
+- **"Do not approve"** resumes the session and asks it to revise the plan, including any notes you entered.
+- The original tool call behind a **permission** card is no longer pending; the agent is informed of what it asked and retries if still needed.
+- **"Discard"** removes the card without resuming the session. Unanswered cards expire after 14 days.
+
+If you resume the session separately without answering, the card remains and states that the item was left open at stop. Because the session is already running, responding delivers only the input without restarting, and button labels change to **"Submit answer"** (question), **"Continue"** (permission), and **"Approve and run"** (plan).
 
 ## Reuse something you sent earlier
 
-With the input box empty, **↑↓** walk back through what you sent in this conversation. On a phone, use the **∧∨** buttons beside the box.
+With the input box empty, press **↑↓** to cycle through prompts you sent in this conversation (on mobile, use the **∧∨** buttons beside the input box).
 
-To find something far back, press **Ctrl+R**. The same incremental history search bash has opens above the input box and
-offers your past prompts containing what you type, newest first.
+To search further back, press **Ctrl+R** to open bash-style incremental history search above the input box, listing matching past prompts newest first.
 
-| Key | What it does |
+| Key | Behavior |
 |---|---|
-| **Ctrl+R** / **Ctrl+S** (**↑↓** do the same) | Further back / forward. The "3/12" on the right is where you are in the matches |
-| **Enter** (or **Tab**) | Only puts it in the input box; nothing is sent, so you can edit it first |
-| **Esc** (or **Ctrl+G**) | Cancels and gives you back what you were typing before the search |
+| **Ctrl+R** / **Ctrl+S** (or **↑↓**) | Move backward or forward through matches; `"3/12"` on the right shows your position. |
+| **Enter** (or **Tab**) | Insert the match into the input box without sending, so you can edit it first. |
+| **Esc** (or **Ctrl+G**) | Cancel search and restore what you were typing before. |
 
-- When nothing matches any more it says "No match", and the last match stays in the input box
-- Phones have no Ctrl key: open it from the magnifier button to the left of the input box
-- Only what you sent in this conversation is searched (`/commands` included). Other sessions' inputs are not
+- When no further match exists, "No match" appears and the last matched prompt stays in the input box.
+- On phones without a `Ctrl` key, open history search from the magnifier button to the left of the input box.
+- Search covers only your own inputs in the current conversation (including `/commands`), not other sessions.
 
 ## Use reply suggestions
 
-Above the input box, chips offer short replies you use often (OK, go ahead, commit …) and suggestions that follow the latest reply.
+Chips above the input box offer common short replies (`OK`, `go ahead`, `commit`, etc.) and context-aware follow-ups.
 
-- Clicking one puts it in the input box. **Hold Ctrl, ⌘ or Alt while clicking** to send it at once
-- The suggestions learn from the short messages you send
-- Right-click (long-press on touch) offers **"Always show (pin)"** and **"Stop suggesting this"**. Sending the same text yourself brings it back
+- Click a chip to insert it into the input box, or **hold `Ctrl`, `⌘`, or `Alt` while clicking** to send immediately.
+- Suggestions learn from short messages you send.
+- Right-click (or long-press on touch screens) for **"Always show (pin)"** or **"Stop suggesting this"** (sending the same text manually later re-enables it).
 
-It works from the keyboard alone. With the input box empty, **Tab** moves to the chips, **←→** picks one, **Enter** puts it in the
-input box and **Ctrl (⌘)+Enter** sends it. **Esc** returns to the input box. If you set Enter to send, Enter and Ctrl+Enter swap roles.
+Keyboard navigation is supported: when the input box is empty, press **Tab** to focus chips, **←→** to select, **Enter** to insert, **Ctrl (⌘)+Enter** to send, and **Esc** to return to the input box (if Enter-to-send is enabled, `Enter` and `Ctrl+Enter` swap roles).
 
-The **✨ button** ("Suggest replies with AI (from the recent conversation)") has an AI add a few suggestions from the recent conversation.
+Pressing the **✨ button** ("Suggest replies with AI (from the recent conversation)") asks an AI to generate extra suggestions based on recent messages.
 
-- Nothing is sent until you choose one
-- Tokens are spent only when you press it
-- When the conversation is still short or no AI is available, it says so
+- Nothing is sent until you select a chip.
+- Tokens are consumed only when you press the button.
+- If the conversation is too short or no AI is available, a message says so.
 
-Switch the chips in **⚙ Settings → "Keyboard"**, and the ✨ button with "Reply suggestions (session)" in **⚙ Settings → "AI assistance"**.
+Toggle chips in **⚙ Settings → "Keyboard"** and the **✨** button via **"Reply suggestions (session)"** in **⚙ Settings → "AI assistance"**.
 
 ## Highlight a line in the conversation
 
-Select text in the conversation and **"Highlight"** appears. Pick a colour (yellow, green, blue or pink) and the passage stays marked.
-It helps when a conversation is long and the part that matters is several screens up.
+Selecting text in the conversation reveals **"Highlight"**, letting you mark passages in yellow, green, blue, or pink so key details remain easy to locate in long conversations.
 
-- **The marks belong to the conversation.** Anyone the session is shared with sees the same passage marked in the same place
-- The **"Highlights"** strip under the conversation header lists them, with the number of people who added them
-- **"Remove highlight"** removes only your own marks
-- Colours carry no fixed meaning. Agree one with your team
-- On a phone or tablet the colours appear in a bar at the bottom of the screen, because the browser's own Copy / Share menu covers the space just above the selection
+- **Highlights persist with the conversation.** Anyone the session is shared with sees the same highlighted passages.
+- The **"Highlights"** strip below the conversation header lists all highlights and how many users added them.
+- **"Remove highlight"** deletes only your own highlights.
+- Colors have no built-in meaning; coordinate conventions with your team.
+- On phones and tablets, the color bar appears at the bottom of the screen so the browser's Copy / Share popover does not cover it.
 
-## When it goes wrong
+## Troubleshooting
 
-### You cannot send from the input box
+### Cannot send from the input box
 
-The session is stopped. Resume it with **"Resume and continue"**.
+The session is stopped. Press **"Resume and continue"** to resume it first.
 
-### You picked a choice on a question card, but the agent does not move
+### Agent does not proceed after selecting a question option
 
-Picking does not send. Press **"Submit answer"**.
+Selecting a choice does not submit it; press **"Submit answer"**.
 
 ## Related
 
-- [Hold what you send, stop a turn](queue.md): follow-ups during a turn, and what Stop does
-- [Comment on a plan, have it reviewed](plans.md): comments on a plan, and a review by another agent
-- [Call a skill or a command](skills.md): pick a skill from the input box
-- [Branch from a past message](branch-message.md): start again from part-way through
-- [Agents reference](../../ref/agents.md): what each kind supports
+- [Hold what you send, stop a turn](queue.md): queuing follow-ups and stopping a turn
+- [Comment on a plan, have it reviewed](plans.md): plan comments and external reviews
+- [Call a skill or a command](skills.md): inserting skills from the input box
+- [Branch from a past message](branch-message.md): restarting from an earlier message
+- [Agents reference](../../ref/agents.md): per-kind capabilities

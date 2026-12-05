@@ -89,5 +89,5 @@ Restart the session so the agent reads the current instructions. For lcpp, chang
 
 - [Bring your Claude Code setup](bring-claude-setup.md): skills, hooks and subagents
 - [Set how memory is used](../memory/settings.md): configuration for memory shared across agents
-- [Call a skill or a command](../sessions/skills.md#skills-agent-fleet-puts-in): the `af-` skills that carry the policy's procedures
+- [Call a skill or a command](../sessions/skills.md#skills-agent-fleet-installs): the `af-` skills that carry the policy's procedures
 - [Choose an agent](choose.md)
