@@ -213,7 +213,7 @@ aws cloudformation wait stack-delete-complete --stack-name agent-fleet-test
 Elastic IP・セキュリティグループ・インスタンス・インスタンスロール・Route 53 のレコード・キーペアが、スタックと一緒に消えます。
 
 - `Persistence=retain`（既定）なら、データボリュームは外れた状態で残り、費用もかかり続けます。`Name` タグ `agent-fleet-<stack>-data` で探し、データが要るならスナップショットを取ってから消します: `aws ec2 delete-volume --volume-id <id>`
-- インストーラのシークレットはスタックの外にあります。そのスタックをもう作らないなら消します（`ssm:GetParametersByPath` と `ssm:DeleteParameters` が要ります。1 回で消せるのは 10 個までです）: `aws ssm get-parameters-by-path --path /agent-fleet/<stack> --query 'Parameters[].Name' --output text | tr '\t' '\n' | xargs -n 10 aws ssm delete-parameters --names`。ボリュームから復元した配備は、シークレットを自分の `.env` に持っています。それでもマスターキーは保管庫に控えておきます
+- インストーラのシークレットはスタックの外にあります。そのスタックをもう作らないなら消します（`ssm:GetParametersByPath` と `ssm:DeleteParameters` が要ります。1 回で消せるのは 10 個までです）: `aws ssm get-parameters-by-path --path /agent-fleet/<stack> --query 'Parameters[].Name' --output text | tr '\t' '\n' | xargs -n 10 aws ssm delete-parameters --names`。ボリュームから復元した配備は、シークレットを自分の `.env` に持っています。それでもマスターキーは保管庫に控えておきます。
 試験に使った **サインインの IdP のクライアント**（Google Cloud Console の OAuth クライアントや、Entra・Okta などのアプリの登録）も消します。そのシークレットは試験のあいだ使われていました。
 
 ### キーペアが消えずに `DELETE_FAILED` になるとき
