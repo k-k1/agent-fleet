@@ -32,8 +32,9 @@ Control Plane を停止してから `af reset` を実行します。Control Plan
 # 1. systemd のユーザー unit を設定したなら、先に止めて消す
 systemctl --user disable --now agent-fleet 2>/dev/null
 systemctl --user disable --now agent-fleet-update.timer 2>/dev/null   # 自動更新のタイマー
-rm -f ~/.config/systemd/user/agent-fleet.service \
+rm -rf ~/.config/systemd/user/agent-fleet.service \
       ~/.config/systemd/user/agent-fleet-update.service \
+      ~/.config/systemd/user/agent-fleet-update.service.d \
       ~/.config/systemd/user/agent-fleet-update.timer
 # 設定していなければ、`af start` を Ctrl-C で止めるだけ
 

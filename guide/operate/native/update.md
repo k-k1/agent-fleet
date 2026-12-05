@@ -53,8 +53,23 @@ Restart the main service from the Console or a shell to apply the staged version
 
 ## Pin a version
 
-Write `Environment=AF_VERSION=<v>` in **both** the `agent-fleet` and the `agent-fleet-update` units.
+Set `AF_VERSION=<v>` in **both** the `agent-fleet` and the `agent-fleet-update` units, as a systemd drop-in so the setting survives rerunning `install.sh`:
+
+```bash
+systemctl --user edit agent-fleet-update.service   # add the two lines below, then save
+```
+
+```ini
+[Service]
+Environment=AF_VERSION=<v>
+```
+
+Do the same for `agent-fleet.service`. Check the result with `systemctl --user show agent-fleet-update.service -p Environment`.
+
 `af update` uses the pinned version as its target and skips the update when that version is already installed. See [Configure the systemd service](service.md) for the unit format.
+
+> [!WARNING]
+> Do not edit `agent-fleet-update.service` itself. The installer rewrites that file on every run and discards the change; the drop-in under `~/.config/systemd/user/agent-fleet-update.service.d/` is never touched.
 
 ## Replace it from a tar
 

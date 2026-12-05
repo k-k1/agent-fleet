@@ -79,8 +79,9 @@ af start
 - **自動更新:** インストーラは日次の systemd user timer を有効化し、`af update` で最新版を *stage*（sha256 検証）します。走行中のサービスは再起動しません。適用は都合の良いときに `systemctl --user restart agent-fleet` か Console の「再起動して適用」で行い、実行中セッションを不意に切りません。無効化は `AF_NO_AUTOUPDATE=1 bash install.sh`。
 - 版を指定するには、パイプの右側で `AF_VERSION=x.y.z` を `bash` の前に置きます。
   `x.y.z` は先頭の `v` を除いたリリースの版番号に置き換えてください。更新も固定するには、
-  ユーザーユニット `agent-fleet.service` と `agent-fleet-update.service` の両方に
-  `Environment=AF_VERSION=x.y.z` を設定します。
+  ユーザーユニット `agent-fleet.service` と `agent-fleet-update.service` の両方に、
+  drop-in（`systemctl --user edit <ユニット>`）で `Environment=AF_VERSION=x.y.z` を設定します。
+  ユニット本体の編集はインストーラーの再実行で失われます。
 - 詳細（ホスト要件・air-gap 導入・常駐化・VOICEVOX / ずんだもんによる読み上げ
   （任意）・制約）は tar 同梱の `README.md` を参照してください。
 

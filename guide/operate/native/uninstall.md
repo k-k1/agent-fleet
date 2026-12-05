@@ -32,8 +32,9 @@ Stop the Control Plane before running `af reset`. The command exits with an erro
 # 1. If you set up the systemd user unit, stop and remove it first
 systemctl --user disable --now agent-fleet 2>/dev/null
 systemctl --user disable --now agent-fleet-update.timer 2>/dev/null   # auto-update timer
-rm -f ~/.config/systemd/user/agent-fleet.service \
+rm -rf ~/.config/systemd/user/agent-fleet.service \
       ~/.config/systemd/user/agent-fleet-update.service \
+      ~/.config/systemd/user/agent-fleet-update.service.d \
       ~/.config/systemd/user/agent-fleet-update.timer
 # otherwise just stop `af start` with Ctrl-C
 
