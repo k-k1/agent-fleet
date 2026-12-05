@@ -27,8 +27,8 @@ Billing depends on the connection method.
 
 | Button | Billing | Procedure |
 |---|---|---|
-| Sign in with your Meta account | Within your plan | Open the displayed link in a browser, verify the code and approve. There is no code to paste back. |
-| Use an API key | Per use | Save a Meta API key (one that starts with `LLM`). |
+| "**Sign in with your Meta account**" | Within your plan | Open the displayed link in a browser, verify the code and approve. There is no code to paste back. |
+| "**Use an API key**" | Per use | Save a Meta API key (one that starts with `LLM`). |
 
 - Saving an API key removes the stored account sign-in and moves you to per-use billing. If you signed in with an account, "**Disconnect**" first.
 - The card shows whether the current connection is within your plan or billed per use.
