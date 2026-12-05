@@ -611,6 +611,12 @@ capture() {
   else
     why="$(capture_incomplete "$tmp/$key")" || why="the stack could not be read to check the record"
   fi
+  # capture-env.sh writes env afresh. A release of the NAT Elastic IP that was chosen and did not
+  # finish lives only there (teardown.sh's pending-release): dropping it would turn the next run's
+  # "carry on" into a question whose default is to keep.
+  if [ -z "$why" ] && [ -r "$real/env" ] && grep -qx 'AF_NAT_EIP_FATE=pending-release' "$real/env"; then
+    grep '^AF_NAT_EIP_' "$real/env" >> "$tmp/$key/env" || why="cannot carry the pending NAT Elastic IP release into the record"
+  fi
   if [ -z "$why" ]; then
     { mkdir -p "${real%/*}" && rm -rf "$real.old" && { [ ! -e "$real" ] || mv "$real" "$real.old"; } && mv "$tmp/$key" "$real" && rm -rf "$real.old" "$CAPTURE_PENDING"; } 2>/dev/null \
       || why="cannot publish the record in $real"
@@ -1000,7 +1006,13 @@ if [ -n "$SUBCMD" ]; then
       [ "$typed" = "$fqdn" ] || die "'$typed' is not $fqdn; nothing was deleted"
       # The plan above names the address. teardown.sh runs with no stdin here, so it cannot ask
       # this itself; keeping is what loses nothing a rebuild wants back, and the answer for no terminal.
-      if [ "$LC_NAT_EIP" = ask ] && [ "$NAT_FLAGS" = 1 ]; then
+      # A release chosen on an earlier run that did not finish is carried on by teardown.sh itself
+      # (pending-release in the record): asking again could overwrite it with "keep".
+      nat_pending=""
+      [ ! -r "$rec/env" ] || nat_pending="$(sed -n 's/^AF_NAT_EIP_FATE=//p' "$rec/env" | tail -1)"
+      if [ "$LC_NAT_EIP" = ask ] && [ "$nat_pending" = pending-release ]; then
+        say "(the release of the NAT Elastic IP chosen on the earlier run is carried on)"
+      elif [ "$LC_NAT_EIP" = ask ] && [ "$NAT_FLAGS" = 1 ]; then
         printf 'Keep the NAT gateway'"'"'s Elastic IP (the egress address), so a rebuild uses it again? [Y/n]: ' >&2
         nat_answer=""
         if [ "$INTERACTIVE" = 1 ]; then IFS= read -r -u 3 nat_answer || die "no answer on the terminal"
@@ -1598,8 +1610,10 @@ SSM_PREFIX="$(pval 30-ingress SsmPrefix)"; : "${SSM_PREFIX:=/af-cp}"
 #   - a network stack: what that stack was built with. standup.sh deploys 00-network again, and an
 #     empty value on a stack built with an address would replace its NAT gateway.
 # A value the operator put in the answers is theirs and stays; one this function put there is
-# recognised by the marker file, which lists every id it ever wrote (appended before the answers are
-# changed, so a run cut off in between leaves nothing that looks like the operator's).
+# recognised by the marker file, which holds the value in the answers and, while a change is under
+# way, the one it is changing to (written before the answers are, so a run cut off in between leaves
+# nothing that looks like the operator's). An id this function wrote long ago is not remembered: an
+# operator who puts it back by hand is the operator.
 reuse_nat_eip() {
   local net net_st rec eip="" cur mark row ip="" assoc
   [ -z "$(ans PARAMS_DIR)" ] || return 0     # a directory the operator brought decides for itself
@@ -1642,9 +1656,12 @@ reuse_nat_eip() {
       case "$eip" in None) eip="" ;; esac ;;
   esac
   if [ "$eip" != "$cur" ]; then
-    [ -z "$eip" ] || printf '%s\n' "$eip" >> "$mark"
+    printf '%s\n%s\n' "$cur" "$eip" | grep -v '^$' > "$mark.new" || true
+    mv "$mark.new" "$mark"
     set_kv "$PDIR/params/00-network" NatEipAllocationId "$eip"
   fi
+  # Settled: the marker names what the answers hold now, and only that.
+  if [ -n "$eip" ]; then printf '%s\n' "$eip" > "$mark.new" && mv "$mark.new" "$mark"; else rm -f "$mark"; fi
 }
 reuse_nat_eip
 

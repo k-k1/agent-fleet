@@ -34,7 +34,7 @@ aws ec2 describe-addresses --allocation-ids "$alloc" --query "Addresses[0].Publi
 
 ## 作り直してもアドレスを保つ
 
-`NatEip` には `DeletionPolicy: Retain` と `UpdateReplacePolicy: Retain` が付いています。スタックの操作でアドレスが解放されることはなく、`teardown.sh` も `--release-nat-eip` を付けない限り残します（付けても、解放するのは `00-network` が割り当てたアドレスだけ）。次の構築では、その割り当て ID を渡します。
+`NatEip` には `DeletionPolicy: Retain` と `UpdateReplacePolicy: Retain` が付いています。スタックの操作でアドレスが解放されることはなく、`teardown.sh` も `--release-nat-eip` を付けるか、質問に `n` と答えない限り残します（解放を選んでも、解放するのは `00-network` が割り当てたアドレスだけ）。次の構築では、その割り当て ID を渡します。
 
 この ID は `capture-env.sh` が引き継ぎます。
 

@@ -921,7 +921,7 @@ grep -q "not released:" "$WORK/out2n4" || fail "a failed release was not reporte
 : > "$LOG"; rc=0
 td_nat out2n4b STUB_NAT_EIP=owned STUB_NAT_RELEASE=fail-once STUB_NAT_ONCE="$WORK/nat-once" STUB_NETWORK_GONE=1 -- --yes || rc=$?
 [ "$rc" = 0 ] || { cat "$WORK/out2n4b"; fail "the same command did not finish the release ($rc)"; }
-grep -q "finishing the release chosen on the earlier run" "$WORK/out2n4b" || fail "the earlier choice was not picked up"
+grep -q "finishing the release of eipalloc-REAL chosen on the earlier run" "$WORK/out2n4b" || fail "the earlier choice was not picked up"
 has "ec2 release-address --allocation-id eipalloc-REAL"; hasnt "delete-stack --stack-name t-network"
 { [ -z "$(cap_param)" ] && [ "$(cap_fate)" = released ]; } || fail "the finished release was not recorded"
 # Not safe to release: the network stack cannot be read (a throttled read is not "gone"), or the
@@ -957,6 +957,40 @@ nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
 td_nat out2n6c STUB_NAT_EIP=owned STUB_NAT_OUT=error -- --yes --release-nat-eip > /dev/null || true
 hasnt "release-address"
 grep -q "could not read the NatEipAllocationId output" "$WORK/out2n6c" || fail "an unreadable output was not reported"
+# A network stack that exists and names no address (a change of it is under way) is not "gone": the
+# capture's older address is not acted on, and a release that was asked for stops before anything is deleted.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"; rc=0
+td_nat out2n6d STUB_NAT_EIP=owned STUB_NAT_OUT=none -- --yes --release-nat-eip || rc=$?
+[ "$rc" = 1 ] || fail "a release against an unsettled network stack went on ($rc)"
+hasnt "delete-stack"; hasnt "release-address"
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n6e STUB_NAT_EIP=owned STUB_NAT_OUT=none -- --yes || fail "keeping with an unsettled network stack failed"
+hasnt "release-address"
+# A pending release belongs to the address it was chosen for. With the capture's parameter empty,
+# a re-run after the network stack is gone finishes it from the env's own record ...
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_ADDRESS=203.0.113.5\n' >> "$STATE/env"
+td_nat out2n11 STUB_NAT_EIP=owned STUB_NETWORK_GONE=1 -- --yes || { cat "$WORK/out2n11"; fail "a pending release was not finished from the env"; }
+has "ec2 release-address --allocation-id eipalloc-REAL"
+[ "$(cap_fate)" = released ] || fail "the finished release was not recorded: '$(cap_fate)'"
+# ... but not for another address: what the stack names now is not what was agreed to be released.
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-OLD\n' >> "$STATE/env"
+td_nat out2n12 STUB_NAT_EIP=owned -- --yes || fail "a stale pending release stopped the teardown"
+hasnt "release-address"
+grep -q "chose to release eipalloc-OLD, which is not the address this deployment has now" "$WORK/out2n12" || fail "a stale choice was not said to be dropped"
+# A capture that cannot be read is not rewritten from what could be read of it.
+nat_reset; chmod a-r "$STATE/env"; rc=0
+td_nat out2n13 STUB_NAT_EIP=owned -- --yes --release-nat-eip || rc=$?
+chmod u+r "$STATE/env"
+[ "$rc" != 0 ] || fail "an unreadable capture did not stop the teardown"
+hasnt "delete-stack"
+cmp -s "$STATE/env" "$WORK/env.keep" || fail "an unreadable capture was rewritten"
+# A parameter file that cannot be read is not replaced by the one line written to it: the release
+# is done, the run says the record is not, and what was there stays.
+nat_reset; chmod a-r "$STATE/params/00-network"; rc=0
+td_nat out2n14 STUB_NAT_EIP=owned -- --yes --release-nat-eip || rc=$?
+chmod u+r "$STATE/params/00-network"
+{ [ "$rc" = 1 ] && grep -q "could not write NatEipAllocationId" "$WORK/out2n14"; } || { cat "$WORK/out2n14"; fail "a failed rewrite of the parameters ended in success ($rc)"; }
+cmp -s "$STATE/params/00-network" "$WORK/00-network.keep" || fail "an unreadable parameter file was replaced"
 # A re-run after the network stack is gone reads the address from the capture.
 nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
 td_nat out2n7 STUB_NAT_EIP=owned STUB_NETWORK_GONE=1 -- --yes --release-nat-eip || { cat "$WORK/out2n7"; fail "the re-run failed"; }
