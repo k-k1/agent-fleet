@@ -160,8 +160,8 @@ The development IdP is disabled on the deployment or the environment has no prev
 
 The redirect URL was rejected. Check the following based on your situation:
 
-- **Immediately after clicking "Discard and mint a new one" while running**: `AF_PREVIEW_URL_<port>` inside the container keeps the previous value until the next start. Use the current URL shown under **⚙ Settings** → "**Preview subdomains**" (or in "**Preview**"), or restart the workspace before re-reading the environment variables.
-- **Otherwise**: Confirm you are not using a stale URL from before a restart (when "**Keep the URL stable**" is off) or an unlisted port, and re-derive the app URL from `AF_PREVIEW_URL_<port>`.
+- Immediately after clicking "**Discard and mint a new one**" while running: `AF_PREVIEW_URL_<port>` inside the container keeps the previous value until the next start. Use the current URL shown under **⚙ Settings** → "**Preview subdomains**" (or in "**Preview**"), or restart the workspace before re-reading the environment variables.
+- Otherwise: Confirm you are not using a stale URL from before a restart (when "**Keep the URL stable**" is off) or an unlisted port, and re-derive the app URL from `AF_PREVIEW_URL_<port>`.
 
 ## Related
 
