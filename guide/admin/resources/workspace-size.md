@@ -59,8 +59,8 @@ On a deployment with a working disk, the workspace puts regenerable output there
 
 | What | When |
 |---|---|
-| The Go build cache, the Go module cache and uv's cache | At every start, when the working disk is 30 GiB or more and can be written. |
-| `target` (Rust, Maven) and `build` (Gradle) next to the project file of a working copy | When the working copy is cloned or created, at any disk size. |
+| The Go build cache, the Go module cache and uv's cache | The workspace moves these caches at every start if the working disk is writable and has at least 30 GiB. |
+| `target` (Rust, Maven) and `build` (Gradle) next to the project file of a working copy | The workspace moves these directories when it clones a repository or creates a Git worktree. The working disk size does not matter. |
 
 Either move is skipped when it cannot be done safely, for example a `target` or `build` that git tracks or that is
 already a symlink. `node_modules` and npm's cache stay in the home;
