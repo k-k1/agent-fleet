@@ -7,48 +7,43 @@ source_of_truth: "the Console itself (when it disagrees with this page, the Cons
 
 English | [日本語](overview.ja.md)
 
-Agent Fleet runs coding agents such as Claude Code and Codex from the Console in your browser.
-This page shows what you can do with it and which page to read first.
+Agent Fleet runs coding agents such as Claude Code and Codex from the Console in your browser. This page outlines the basic workflow, core capabilities, and where to start.
 
-## How it works
+## Basic workflow
 
-| What you do | What the agent does |
+1. Sign in to the Console and start your workspace.
+2. Connect an agent, select a repository, and start a session. The agent reads and writes code and runs commands inside your dedicated workspace.
+3. Respond to question, permission, and plan cards when the agent pauses for a decision.
+4. Review the results and instruct the agent to commit, push, or open a pull request.
+
+Every member has a dedicated workspace. Repositories, uncommitted changes, and sessions live inside it, and sessions continue running even after you close the browser.
+
+## Capabilities
+
+| Area | Guide |
 |---|---|
-| Sign in to the Console and start your workspace | — |
-| Connect the agent you use, pick a repository and launch a session | Reads code, writes code and runs commands inside your own workspace |
-| Answer question, permission and plan cards | Stops where a decision is needed and waits for you |
-| Check the result and ask for a commit or a push | Commits and opens a pull request as asked |
+| Run sessions, reply to agents, and stop work | [Sessions](../README.md#sessions) |
+| Clone repositories, review changes, and commit | [Code](../README.md#code) |
+| Choose and connect coding agents | [Agents](../README.md#agents) |
+| Connect AWS, Google Cloud, Jira, and MCP servers | [Integrations](../README.md#integrations) |
+| Generate and compare images side by side | [Images](../README.md#images) |
+| Configure or recreate the workspace environment | [Workspace](../README.md#workspace) |
+| Ask questions, translate, or summarize without a repository | [Ask an assistant](../chat/assistant.md) |
 
-Every member has a workspace of their own. Repositories, uncommitted work and sessions live in it, and
-sessions keep running after you close the browser.
+## Next steps
 
-## What you can do
-
-| What you want to do | Read |
+| Role or goal | Starting page |
 |---|---|
-| Hand work to an agent, reply to it, stop it | [Sessions](../README.md#sessions) |
-| Clone a repository, check the changes and commit | [Code](../README.md#code) |
-| Choose and connect the agents you use | [Agents](../README.md#agents) |
-| Let agents use AWS, Google Cloud, Jira, MCP servers and more | [Integrations](../README.md#integrations) |
-| Make images and compare them side by side | [Images](../README.md#images) |
-| Set up the workspace environment, or recreate it | [Workspace](../README.md#workspace) |
-| Ask questions, translate or summarize without a repository | [Ask an assistant](../chat/assistant.md) |
+| Opening the Console for the first time | [Start your first session](quickstart.md) |
+| Learning the core terminology | [Terms and the big picture](concepts.md) |
+| Using chat and file views without a terminal | [Start here if you don't use the terminal](without-terminal.md) |
+| Managing tenant members and limits | [Administering a tenant](../../admin/README.md) |
+| Installing and operating a deployment | [Operating a deployment](../../operate/README.md) |
 
-## Where to start
-
-| You | Read first |
-|---|---|
-| are opening the Console for the first time | [Start your first session](quickstart.md) |
-| want the words first | [Terms and the big picture](concepts.md) |
-| want to use only chat and reading, without a terminal | [Start here if you don't use the terminal](without-terminal.md) |
-| manage the team's members and limits | [Administering a tenant](../../admin/README.md) |
-| build and run the deployment | [Operating a deployment](../../operate/README.md) |
-
-The tables of what can be done and who can do it are in the [reference](../../ref/README.md), and what each release changed is
-in the [release history](../../../deploy/release/notes/SUMMARY.md).
+For capability matrices and role permissions, see the [Reference](../../ref/README.md). For changes in each release, see the [release history](../../../deploy/release/notes/SUMMARY.md).
 
 > [!TIP]
-> **User guide** in the account menu at the top right of the Console opens this guide on the docs site in a new browser tab.
+> Selecting **"User guide"** in the account menu at the top right of the Console opens this guide on the documentation site in a new browser tab.
 
 ## Related
 

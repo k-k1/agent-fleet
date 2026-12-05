@@ -7,25 +7,18 @@ source_of_truth: "the Console itself — if a screen disagrees with this guide, 
 
 English | [日本語](README.ja.md)
 
-If you are new, start with [What you can do with Agent Fleet](user/start/overview.md).
-Otherwise, start wherever you fit.
+If you are new to Agent Fleet, start with [What you can do with Agent Fleet](user/start/overview.md). Otherwise, select the guide for your role.
 
-| You are | Read | It answers |
+| Role | Guide | Covers |
 |---|---|---|
-| Someone running agents from the Console | [Find what you want to do](user/README.md) | How do I do this? |
-| Someone managing a team's members and limits | [Administering a tenant](admin/README.md) | How do I run this for my team? |
-| Someone installing and keeping a deployment alive | [Operating a deployment](operate/README.md) | How do I stand it up and keep it running? |
+| Running agents from the Console | [Find what you want to do](user/README.md) | Running sessions, managing code, and configuring integrations |
+| Managing a team's members and limits | [Administering a tenant](admin/README.md) | Managing members, limits, and tenant-wide settings |
+| Installing and maintaining a deployment | [Operating a deployment](operate/README.md) | Installing, configuring, and operating a deployment |
 
-**The [Reference](ref/README.md)** is the shelf everyone consults: what exists and who
-may use it, per agent, per repository kind, per deployment target and per role. See the
-[Glossary](ref/glossary.md) for what a word means.
+The [**Reference**](ref/README.md) documents feature support and permissions by agent, repository type, deployment target, and role. See the [Glossary](ref/glossary.md) for terminology definitions.
 
-**The [release history](../deploy/release/notes/SUMMARY.md)** lists what changed in each
-release: which release a feature arrived in and which one fixed a problem, one line per
-item, newest release first, with each release's full notes one click away.
+The [**release history**](../deploy/release/notes/SUMMARY.md) lists changes by release (when features were added and issues were fixed), newest first, with links to each release's full notes.
 
-If you would rather never open a terminal, [Start here if you don't use the terminal](user/start/without-terminal.md) is the
-short way round.
+To use Agent Fleet through chat and file views without opening a terminal, see [Start here if you don't use the terminal](user/start/without-terminal.md).
 
-In the Console, **"User guide"** in the account menu opens this guide on the docs site in a new
-browser tab.
+In the Console, selecting **"User guide"** in the account menu opens this guide on the documentation site in a new browser tab.

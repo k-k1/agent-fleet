@@ -1,5 +1,5 @@
 ---
-audience: "Tenant administrators who want to hand a shared MCP server to every member"
+audience: "Tenant administrators who want to distribute a shared MCP server to every member"
 source_of_truth: "The Console's Tenant settings → \"Operations\" → \"MCP distribution\" and \"Sign-in\" → \"Allowed networks\""
 ---
 
@@ -7,198 +7,217 @@ source_of_truth: "The Console's Tenant settings → \"Operations\" → \"MCP dis
 
 English | [日本語](mcp-distribute.ja.md)
 
-Register an MCP server the team uses once, and every member of the tenant can use it from their sessions and the assistant.
-Choose whether everyone shares one token, each member enters their own value, or each member signs in.
+Register an MCP server once in Tenant settings to make it available across sessions and the assistant for every member of the tenant. You can distribute a shared credential, require each member to enter their own value, or use per-member OAuth sign-in.
 
-## How it works
+When you add a server under **Operations → MCP distribution**, it appears in each member's MCP server list within five minutes with the **Tenant** label. Depending on how credentials are configured, members can use it immediately, see **Enter values**, or see **Sign in**. Disabling or deleting a distribution removes it from members at the next fetch. Changes take effect in sessions started after the fetch; already running sessions keep their current configuration.
 
-| What you do | What happens on the members' side |
-|---|---|
-| Add a server under "MCP distribution" in Tenant settings | Within five minutes it appears in each member's MCP server list, labelled "Tenant" |
-| Choose how credentials are handled | With the value distributed it just works; per-member values show "Enter values", OAuth shows "Sign in" |
-| Disable or delete it | From the next fetch, it is no longer handed to members |
+## Prerequisites
 
-It takes effect in sessions started after the fetch. Sessions already running do not change.
-
-## Before you start
-
-- **Only remote (Streamable HTTP) servers can be distributed.** stdio, which starts a command inside the workspace, cannot: distributing it would let an administrator run any command in everyone's container. Members who need stdio register it in their own settings
-- **Try it in your own workspace first.** Register it for yourself and get a passing connection test before you distribute it ([Add an MCP server to your sessions](../user/integrations/mcp-servers.md))
-- **On a deployment that restricts outbound traffic, the destination host has to be allowed.** See [below](#the-destination-host-is-not-allowed)
-- **A tenant distributes at most 500 servers.** A "**Distribute**" or a **Google Workspace preset** that would go past it is refused: first delete enough servers to make room for the ones you add
+- **Only remote (Streamable HTTP) servers can be distributed.** `stdio` servers start local commands inside the workspace, so distributing them would allow arbitrary command execution in every member's container. Members who need `stdio` servers register them in their own settings.
+- **Verify the server in your own workspace first.** Add it personally and confirm the connection test passes before distributing it ([Add an MCP server to your sessions](../user/integrations/mcp-servers.md)).
+- **Ensure outbound traffic is allowed.** On deployments that restrict outbound traffic, the destination host must be on the allowlist ([The destination host is not allowed](#the-destination-host-is-not-allowed)).
+- **Stay within the 500-server tenant limit.** A **Distribute** or **Google Workspace preset** action that would exceed 500 distributed servers is rejected until existing entries are deleted.
 
 ## Distribute a server
 
-1. Open **Operations** → "**MCP distribution**" in Tenant settings and press "**Distribute an MCP server**"
-2. Enter the "**Display name**" and the URL. The "**ID**" is filled in from the display name until you edit it
-3. Choose "**Credentials**" and "**Authentication**" ([next section](#decide-how-credentials-are-handled))
-4. If needed, change "**Used by**", "**Agents**" and "**Enabled**" under "**Advanced**". The closed heading shows the current values
-5. Press "**Distribute**"
+1. In Tenant settings, open **Operations → "MCP distribution"** and press **"Distribute an MCP server"**.
+2. Enter the **"Display name"** and URL. **"ID"** is derived automatically from the display name until edited.
+3. Choose **"Credentials"** and **"Authentication"** ([Decide how credentials are handled](#decide-how-credentials-are-handled)).
+4. Optionally adjust **"Used by"**, **"Agents"**, and **"Enabled"** under **"Advanced"** (the collapsed header summarizes the current values).
+5. Press **"Distribute"**.
 
 ![The "Distribute an MCP server" form: display name, ID and URL, the credentials checkbox, the authentication choice and the closed Advanced section](../assets/admin-mcp-form-en-light.webp)
 
-Distributed servers appear in members' **⚙ Settings → Connections → "MCP servers (used by sessions)"**, labelled "Tenant".
-Members can only run the connection test and disable it in their own workspace; they cannot edit or delete it.
+Distributed servers appear under each member's **⚙ Settings → Connections → "MCP servers (used by sessions)"**, labeled **Tenant**. Members can test the connection and disable a distributed server in their own workspace, but cannot edit or delete it.
 
 ## Decide how credentials are handled
 
-This is the most important decision in a distribution.
+Choose the credential mode based on security and audit requirements:
 
-| Choice | What is distributed | Suited to |
+| Option | Distributed content | Recommended use |
 |---|---|---|
-| "**Each member enters the credential**" off | The header values too. Stored encrypted, and handed over only when the server starts | A shared read-only token everyone reads with the same rights |
-| "**Each member enters the credential**" on | The destination and the header names only. Each member enters the value in their own workspace | Per-person tokens, or anything you want to tell people apart by in an audit |
-| "**OAuth**" under "**Authentication**" | The destination only. Each member signs in with their own account | Hosted servers that accept only an OAuth sign-in |
+| **"Each member enters the credential"** off | Header values (stored encrypted, passed only when the server starts) | Shared read-only tokens where all members use identical permissions |
+| **"Each member enters the credential"** on | Endpoint and header names only (members enter values in their own workspace) | Per-person tokens, or credentials requiring per-user audit attribution |
+| **"OAuth"** under **"Authentication"** | Endpoint only (each member signs in with their own account) | Hosted servers that require OAuth sign-in |
 
-**A distributed value can be read in plain text inside every member's container.** For a powerful token, or one you want to tell people apart by, have each member enter it.
+> [!WARNING]
+> **Any distributed credential value can be read in plaintext inside every member's container.** For privileged tokens or credentials that must distinguish individual users, enable **"Each member enters the credential"** or use OAuth.
 
-- "**Authentication**" is one of "**None**", "**Bearer token**", "**Custom headers**" and "**OAuth**"
-- With per-member values and "Bearer token", only the `Authorization` header name is distributed and members get a field for the token alone. Until a member enters it, the server is not used
-- With the value distributed, the saved token is shown as `Bearer ***`
-- Changing the URL to another host clears the saved header values. Enter values for the new host again
+- **"Authentication"** supports **"None"**, **"Bearer token"**, **"Custom headers"**, and **"OAuth"**.
+- With **"Each member enters the credential"** enabled and **"Bearer token"** selected, only the `Authorization` header name is distributed and members see a token-only field. The server stays inactive for a member until they enter a value.
+- When values are distributed directly, saved tokens display as `Bearer ***`.
+- Changing the URL to a different host clears saved header values; re-enter values for the new host.
 
 ### Distribute an OAuth server
 
-OAuth distributes no credential at all, so "Credentials" does not appear and no header can be added.
-Each member's row shows "**Sign in**", and the grant stays in that member's workspace only. The server reaches only the sessions of members who signed in.
+OAuth distributes no credentials, so **"Credentials"** is hidden and custom headers cannot be added. Each member's entry displays **"Sign in"**, and the resulting grant remains inside that member's workspace. Only sessions of members who signed in receive the server.
 
-If you registered a client for Agent Fleet at the server's authorization server, enter it below. Members' sign-ins use it instead of each registering a client.
+If you registered a client for Agent Fleet on the server's authorization server, configure the client fields below so members reuse it instead of registering separate clients:
 
-| Field | What to enter |
+| Field | Value |
 |---|---|
-| "**Client ID registered by the tenant**" | The registered client's ID. Empty means each member's sign-in registers its own client |
-| "**Authorization server (issuer)**" | The issuer of the authorization server the client is registered at. An https URL |
-| "**Client secret**" | Only for a confidential client. Leave it empty for a public client |
+| **"Client ID registered by the tenant"** | Registered client ID. If left empty, each member's sign-in registers its own client |
+| **"Authorization server (issuer)"** | Issuer `https://` URL of the authorization server where the client is registered |
+| **"Client secret"** | Required only for a confidential client; leave empty for a public client |
 
-- The secret is stored encrypted and is never sent to a workspace. The Control Plane makes the token requests, so check with the deployment administrator that the Control Plane can reach that authorization server
-- Changing the issuer or the client ID asks for the secret again
+- The client secret is stored encrypted and never sent to workspaces. Because the Control Plane performs token requests, confirm with the deployment administrator that the Control Plane can reach the authorization server.
+- Changing the issuer or client ID clears the stored secret and prompts for it again.
 
-"**Scopes**" is optional: the scopes each member's sign-in requests, separated by spaces or new lines. Left empty, the sign-in requests the scopes the server's refusal names, and when there is no such refusal, every scope its protected resource metadata lists (`scopes_supported`). A server whose tool list anyone can read refuses nothing, so the sign-in then requests that whole list, which can include full control of the account. Enter the narrowest scopes the members need.
+#### Configure OAuth scopes, group names, and confirmations
 
-- Each scope is one word without quotes, backslashes or commas. Joined with single spaces, and with ` offline_access` added unless you listed it, they must fit in 1024 bytes
-- Members already signed in keep the scopes they granted until they sign in again. A scope you add shows "**More permission needed**" on their row, and the server keeps working with what was granted. Signing in again requests this list together with what was granted and what the server asked for
-
-"**Sign-in group name**" is optional. When several distributions share one sign-in (below), members see a card for the group; a name here, such as "Google Workspace", becomes its heading above the list of servers. The name is shown only when every enabled distribution of the group carries the same one, so set the same name on each. It only names the group: which servers share a sign-in depends on the client, never on this text. It is at most 64 characters.
-
-Under **Tool confirmations**, select **Show confirmation cards in the Console** if the server uses
-MCP confirmation forms with a fixed list of choices for every field. This setting is off by default.
-A form that asks for typed text ends the call with an error. With the option on, a tool call in an older MCP
-revision (for example from Codex) ends with an error if any stream event up to and including the tool
-result exceeds 4 MiB. See [Answer an MCP confirmation card](../user/integrations/mcp-servers.md#answer-an-mcp-confirmation-card).
+- **"Scopes"** (optional): Space- or newline-separated scopes requested during each member's sign-in.
+  - If left empty, sign-in requests the scopes named in the server's refusal, or all `scopes_supported` from its protected resource metadata if there is no refusal. Servers with a public tool list issue no refusal, causing sign-in to request every supported scope (which may include full account access). Specify the narrowest scopes members need.
+  - Each scope must be a single token without quotes, backslashes, or commas. Joined with single spaces—and appending ` offline_access` unless already listed—the total length must not exceed 1,024 bytes.
+  - Already signed-in members retain their granted scopes until they sign in again. Adding scopes displays **"More permission needed"** on their entry while the server continues working with previously granted scopes. Re-signing in requests the configured list combined with existing grants and server-requested scopes.
+- **"Sign-in group name"** (optional, max 64 characters): Heading shown above the card when multiple distributions share one sign-in ([One sign-in for several servers](#one-sign-in-for-several-servers)), such as `Google Workspace`.
+  - The heading appears only when every enabled distribution in the group has the exact same name; it is purely a display label and does not control which servers share a sign-in.
+- **"Tool confirmations"**: Select **"Show confirmation cards in the Console"** (off by default) if the server uses MCP confirmation forms with fixed choices for every field.
+  - Forms requiring free-text input fail with an error.
+  - When enabled, tool calls on older MCP protocol revisions (such as from Codex) fail if any stream event up to and including the tool result exceeds 4 MiB. See [Answer an MCP confirmation card](../user/integrations/mcp-servers.md#answer-an-mcp-confirmation-card).
 
 #### Limit each member's daily calls
 
-"**Daily call limit per member**" is optional and only on OAuth servers. It caps how many tool calls each member's agents may make on this server in one day. Agent Fleet counts a call when it sends it to the server, whatever the server answers, so a call the server declines or fails counts too. A call refused at the limit is not sent and does not count. Leave it empty for no limit.
+**"Daily call limit per member"** (optional, OAuth servers only) caps how many tool calls each member's agents can send to the server per day. Calls are counted when sent to the server regardless of whether the server accepts or rejects them; calls blocked by the limit are not sent and not counted. Leave empty for no limit.
 
-- The day ends at midnight in `America/Los_Angeles`, the time zone Google's daily quota is assumed to reset in
-- Past the limit, the agent gets an error result that names the server, the limit and when the count resets, and the call is not sent. Listing tools and other requests that are not tool calls still pass
-- A limit set during the day counts the calls already sent that day. It takes effect once each workspace has fetched it, normally within five minutes; a workspace that cannot reach Agent Fleet keeps the limit it had
-- When a member's count for the day may be incomplete (their workspace stopped without shutting down cleanly, or a request the count could not read was sent earlier that day), the server refuses that member's tool calls until the next day, with an error saying why
-- When writing the count fails, the call is not sent and the agent gets an error. The write is tried again at the next call, and once it succeeds the member's calls go on that day: one failed write does not refuse the rest of the day. On a file system that cannot sync a directory, calls to a limited server are refused
-- On a limited server, a request the count cannot read (a batch, a compressed body) is refused
-- It counts calls through this distribution only. A member who registers the same server themselves is not counted against it, and it does not stop a member who sets out to get around it: it stops a runaway agent
+- **Reset boundary**: Midnight in `America/Los_Angeles` (matching Google's daily quota reset timezone).
+- **Behavior past the limit**: Tool calls are blocked and the agent receives an error naming the server, limit, and reset time. Non-tool requests (such as listing tools) continue to pass.
+- **Mid-day changes**: Setting a limit during the day includes calls already sent that day. Workspaces apply the change at their next fetch (typically within five minutes); workspaces unable to reach Agent Fleet keep their previous limit.
+- **Incomplete counts**: If a member's daily count may be incomplete (for example, due to an unclean workspace stop or an unreadable request earlier that day), tool calls are refused until the next day with an error explaining why.
+- **Write failures**: If recording the count fails, the call is not sent and returns an error. The write retries on the next call and resumes normal counting on success. Filesystems that cannot sync directories refuse calls to limited servers.
+- **Unsupported request shapes**: On a limited server, requests whose count cannot be read (such as batches or compressed bodies) are refused.
+- **Scope of counting**: Only calls routed through this distribution are counted. Self-registered servers are excluded; this limit prevents runaway agent loops rather than deliberate circumvention.
 
 #### One sign-in for several servers
 
-Distributions that carry the same client ID at the same authorization server, both public or both confidential, share one sign-in per member. Signing in to any of them requests the URL and scopes of every one the member has switched on, and connects all of them. Each row names the others it shares with, and "**Disconnect**" on any of them ends the sign-in for all.
+Distributions sharing the same client ID at the same authorization server (both public or both confidential) share a single sign-in per member. Signing in to any one requests the URLs and scopes of all enabled distributions in the group and connects them together. Each entry lists its shared peers, and pressing **"Disconnect"** on any entry disconnects all of them.
 
-- Adding a distribution with that client, or moving one to another URL, shows "**More permission needed**" on that row; it reaches no session until the member signs in again. The other rows keep working
-- Give every distribution of the group its "**Scopes**". A row without them gets what the others ask for (plus its own server's request when the member signs in from that row), and asks for more permission when its server refuses
-- Only https URLs share the sign-in. An http distribution signs in on its own
-- The URLs and scopes all go into one authorization request. When there are more than 32 servers, their URLs together exceed 4 KiB, or their joined scopes exceed the 1024-byte limit above, each server signs in on its own instead. So does every server of the group when its authorization server refuses one sign-in for several servers: the first sign-in that finds this fails once, and when only the renewal is refused, each server keeps working until its token expires and then asks to be signed in on its own
+- Adding a distribution with that client or changing its URL displays **"More permission needed"** on that entry; it does not reach sessions until the member signs in again, while other entries keep working.
+- Set **"Scopes"** on every distribution in the group. An entry without scopes receives what the other entries request (plus its own server's requested scopes when signing in from that entry) and prompts for more permission on server refusal.
+- Only `https://` URLs share a sign-in; `http://` distributions sign in individually.
+- All URLs and scopes are packed into one authorization request.
+  - Each server falls back to signing in individually when there are more than 32 servers, combined URLs exceed 4 KiB, or joined scopes exceed 1,024 bytes.
+  - Each server also falls back to individual sign-in if the authorization server rejects multi-server sign-in (the first attempt fails once; if only token renewal is rejected, each server works until token expiry and then prompts for individual sign-in).
 
-These changes cut every member's sign-in, and members sign in again.
+The following changes invalidate members' existing sign-ins and require re-authentication:
 
-- Changing the URL, leaving OAuth, deleting the distribution (at the next fetch). For a distribution that shares a sign-in, only this row is cut, as above; deleting the last one ends the sign-in
-- Changing or removing the client. A shared sign-in ends when no distribution keeps that client. With a confidential client, earlier tokens can no longer be revoked and stay valid at the old authorization server until they expire
-- Switching a distribution that carried values to OAuth deletes the stored header values
+- Changing the URL, switching away from OAuth, or deleting the distribution (takes effect at the next fetch; for shared sign-ins, only that entry is disconnected until the last one is removed).
+- Changing or removing the client configuration (shared sign-in ends when no distribution retains that client; for confidential clients, prior tokens cannot be revoked and remain valid at the old authorization server until expiry).
+- Switching a server with distributed header values to OAuth deletes the stored header values.
 
 ### Distribute Google Workspace
 
-1. In your Google Cloud project, enable the MCP service **and** the product API for each product you plan to distribute. The preset shows both next to each service: the MCP service is the host (for example `docsmcp.googleapis.com`), and the product API appears as "Also enable …" (Gmail `gmail.googleapis.com`, Drive `drive.googleapis.com`, Docs `docs.googleapis.com`, Sheets `sheets.googleapis.com`, Slides `slides.googleapis.com`, Calendar `calendar-json.googleapis.com`, Chat `chat.googleapis.com`, Classroom `classroom.googleapis.com`). Tasks, People and Universal Search need no separate product API. A service whose API is off still signs in and lists its tools, but Google refuses its calls: in a live run Slides failed until `slides.googleapis.com` was on, while Docs, Sheets, Chat and Tasks worked with the MCP service alone. Once members have signed in, they see a refusal of this kind on the server's row ("… is not enabled in the Cloud project", or "The sign-in lacks …") and in the connection test, whether Google reports it as an HTTP 403 or inside an error result. Only reasons Agent Fleet can name are shown, in its own words; a refusal it cannot name is passed on as the server sent it. Configure the consent screen and add the scopes shown in Agent Fleet's preset under Google Auth Platform → **Data Access**. [Google Workspace MCP setup](https://developers.google.com/workspace/guides/configure-mcp-servers)
-2. Under Google Auth Platform → **Clients**, create a **Web application** OAuth client and select **Use this client for an AI-powered agent**. Add `{PUBLIC_BASE_URL}/oauth2/mcp/callback` under **Authorized redirect URIs**, replacing `{PUBLIC_BASE_URL}` with your Agent Fleet deployment's public URL. The preset displays the redirect URI when the deployment has configured its public URL. Without it the preset shows a warning and cannot distribute; ask the deployment's operator to set `PUBLIC_BASE_URL`.
-3. Open Tenant settings → **Operations** → **MCP distribution** → **Google Workspace preset**. Enter the client ID and secret, choose the services, and review the requested scopes. **Read-only** is the default. **Standard** adds selected write scopes for Gmail drafts, Drive files, Docs, Sheets, Slides, Calendar events, and Chat messages. Google limits available tools on the endpoints used by the preset.
-4. Use **Test connection** on a selected service to check it from your current workspace. If Google publishes both a public tool list and OAuth metadata, the test shows **Connected** and **OAuth metadata found** together.
-5. Press **Distribute**. The preset creates one ordinary OAuth definition per selected service. Members use one Google sign-in for the group when Google accepts the shared request. You can open each server's row later to edit it individually. The preset names the group "Google Workspace". Pressing **Distribute** again with the same services over distributions made before the name existed fills the name in and changes nothing else. The preset turns **Tool confirmations** on for each definition, because Google asks for confirmation even on `/mcp/v1self` (for example, before reading content from an external user); members using Claude Code or OpenCode answer it on a card in the Console, and in other agents such a call ends with an error that says so ([Answer an MCP confirmation card](../user/integrations/mcp-servers.md#answer-an-mcp-confirmation-card)). Pressing **Distribute** again does not turn it on for distributions made before it did: open each one and select **Show confirmation cards in the Console**.
+1. **Enable Google Cloud APIs and configure consent:**
+   In your Google Cloud project, enable both the MCP service host and the corresponding product API ("Also enable …" in the preset) for each service you distribute:
 
-The preset uses `/mcp/v1self` for services that offer it. People API and Google Classroom use `/mcp/v1` with read-only scopes in both bundles. People API, Google Classroom, and Universal Search require Google's Developer Preview access. [Supported products and endpoints](https://developers.google.com/workspace/guides/configure-mcp-servers#supported-products)
+   | Service | MCP service host | Product API |
+   |---|---|---|
+   | Gmail | `gmailmcp.googleapis.com` | `gmail.googleapis.com` |
+   | Drive | `drivemcp.googleapis.com` | `drive.googleapis.com` |
+   | Docs | `docsmcp.googleapis.com` | `docs.googleapis.com` |
+   | Sheets | `sheetsmcp.googleapis.com` | `sheets.googleapis.com` |
+   | Slides | `slidesmcp.googleapis.com` | `slides.googleapis.com` |
+   | Calendar | `calendarmcp.googleapis.com` | `calendar-json.googleapis.com` |
+   | Chat | `chatmcp.googleapis.com` | `chat.googleapis.com` |
+   | Classroom | `classroommcp.googleapis.com` | `classroom.googleapis.com` |
+   | Tasks, People, Universal Search | Shown in preset | None required |
 
-If outbound traffic is restricted, allow the exact service hostnames shown in the form and `accounts.google.com` for OAuth discovery. The Control Plane uses `oauth2.googleapis.com` for token requests. For example, Gmail uses `gmailmcp.googleapis.com` and People uses `people.googleapis.com`.
+   - A service whose product API is disabled can still sign in and list tools, but Google rejects tool calls (for example, Slides fails until `slides.googleapis.com` is enabled, whereas Docs, Sheets, Chat, and Tasks work with the MCP service alone).
+   - Once members sign in, such refusals appear on the server entry (`"… is not enabled in the Cloud project"` or `"The sign-in lacks …"`) and in the connection test whether Google returns HTTP 403 or an error payload. Recognized reasons use Agent Fleet wording; unrecognized refusals pass through verbatim.
+   - Configure the OAuth consent screen and add the scopes shown in Agent Fleet's preset under Google Auth Platform → **Data Access** ([Google Workspace MCP setup](https://developers.google.com/workspace/guides/configure-mcp-servers)).
 
-The terms Google attaches to this access, and how to publish the app, are in [Check Google's terms before you distribute Google Workspace](google-workspace-mcp.md).
+2. **Create an OAuth client:**
+   Under Google Auth Platform → **Clients**, create a **Web application** OAuth client and select **Use this client for an AI-powered agent**. Add `{PUBLIC_BASE_URL}/oauth2/mcp/callback` under **Authorized redirect URIs**, replacing `{PUBLIC_BASE_URL}` with your deployment's public URL.
+   - The preset displays the redirect URI automatically when `PUBLIC_BASE_URL` is configured. Without it, the preset shows a warning and saving is disabled; ask the deployment administrator to set `PUBLIC_BASE_URL`.
+
+3. **Select services and scopes in the preset:**
+   Open Tenant settings → **Operations** → **MCP distribution** → **Google Workspace preset**. Enter the client ID and secret, select the services, and review the requested scopes.
+   - **Read-only** is selected by default. **Standard** adds write scopes for Gmail drafts, Drive files, Docs, Sheets, Slides, Calendar events, and Chat messages. Google restricts available tools on the endpoints used by the preset.
+
+4. **Test the connection:**
+   Press **Test connection** on a selected service to verify connectivity from your current workspace. When Google publishes both a public tool list and OAuth metadata, the test reports both **Connected** and **OAuth metadata found**.
+
+5. **Distribute the preset:**
+   Press **Distribute** to create one OAuth distribution per selected service.
+   - Members use one shared Google sign-in for the group when Google accepts the combined request, and you can edit each server entry individually afterward.
+   - The preset sets **Sign-in group name** to `Google Workspace`. Pressing **Distribute** again with the same services populates the group name on older distributions without changing other settings.
+   - The preset enables **Tool confirmations** on each new definition because Google can request confirmation even on `/mcp/v1self` (for example, before reading external user content).
+   - Members using Claude Code or OpenCode answer on a Console confirmation card; other agents return an error stating why ([Answer an MCP confirmation card](../user/integrations/mcp-servers.md#answer-an-mcp-confirmation-card)). Re-running **Distribute** does not enable confirmations on older definitions—open each definition and select **Show confirmation cards in the Console** manually.
+
+The preset uses `/mcp/v1self` where available; People API and Google Classroom use `/mcp/v1` with read-only scopes in both bundles. People API, Google Classroom, and Universal Search require Google's Developer Preview access ([Supported products and endpoints](https://developers.google.com/workspace/guides/configure-mcp-servers#supported-products)).
+
+If outbound traffic is restricted, allow the exact service hostnames shown in the form plus `accounts.google.com` for OAuth discovery. The Control Plane also uses `oauth2.googleapis.com` for token requests. (For example, Gmail uses `gmailmcp.googleapis.com` and People uses `people.googleapis.com`.)
+
+For Google's terms of use and app publishing instructions, see [Check Google's terms before you distribute Google Workspace](google-workspace-mcp.md).
 
 ## When changes arrive
 
-| What you do | On the members' side |
+| Action | Effect on members |
 |---|---|
-| Add or change | Each workspace fetches every five minutes; sessions started after that use it |
-| Turn "**Enabled**" off | The definition stays, but it is distributed to no one |
-| Delete | It disappears from each workspace at the next fetch |
+| Add or update | Workspaces fetch changes every five minutes; sessions started afterward use the new configuration |
+| Turn **"Enabled"** off | Keeps the definition in Tenant settings, but stops distributing it to members |
+| Delete | Removes the server from each workspace at the next fetch |
 
-- If a member has a personal registration with the **same name**, the distribution wins and the member's screen says so. Pick names that are unlikely to collide
-- Members can press "**Fetch tenant set**" to take it in without waiting five minutes
+- If a member has a personal registration with the **same name**, the tenant distribution takes precedence and the member's UI indicates this. Choose names unlikely to collide.
+- Members can press **"Fetch tenant set"** to pull updates immediately without waiting five minutes.
 
 ## Rotate a token
 
-When you retire a distributed token, **replace the distributed value with the new token first**, then disable the old one.
-In the other order, every member's tools fail until the next fetch.
+When retiring a distributed token, **save the new token in the distribution first**, then revoke or disable the old token. Reversing the order breaks member tools until the next workspace fetch.
 
 ## Stop outside apps from connecting with OAuth
 
-Outside apps such as claude.ai can connect to this tenant through MCP OAuth. Stop that in the **MCP OAuth** box under **Sign-in** → "**Allowed networks**" in Tenant settings.
-The box appears only when the deployment offers MCP OAuth. It is allowed by default.
+External applications such as `claude.ai` can connect to this tenant through MCP OAuth. To block external OAuth connections, configure the **MCP OAuth** section under Tenant settings → **Sign-in** → **"Allowed networks"** (shown only when the deployment enables MCP OAuth; allowed by default):
 
-1. Clear "**Allow apps to connect through MCP OAuth**" and press "**Save**"
-2. Press "**Save**" in the confirmation dialog
+1. Clear **"Allow apps to connect through MCP OAuth"** and press **"Save"**.
+2. Confirm by pressing **"Save"** in the confirmation dialog.
 
-Once it is off:
+When disabled:
 
-- Every OAuth connection of this tenant is revoked at once, and the audit log records it
-- The tenant leaves the choices on the consent screen, and code exchange and token refresh are refused
-- Other tenants and personal access tokens (PATs) are not affected
+- All existing OAuth connections for this tenant are revoked immediately and recorded in the audit log.
+- The tenant is removed from the consent screen choices, and authorization code exchanges and token refreshes are rejected.
+- Other tenants and personal access tokens (PATs) are unaffected.
 
-Allowing it again does not restore the revoked connections. Members reconnect from their apps.
-To revoke one connection only, the member revokes it under "Connected apps" in **⚙ Settings → Outside access → "MCP tokens & apps"**.
+Re-enabling this setting does not restore revoked connections; members must reconnect from their external applications. To revoke a single connection, a member removes it under **Connected apps** in **⚙ Settings → Outside access → "MCP tokens & apps"**.
 
 ## Read the MCP call counts
 
-Open **Operations** → "**MCP call counts**" in Tenant settings to see how many tool calls each member's workspace sent to the servers you distribute, by day and server. The Control Plane collects them from each member's workspace about every five minutes, and once before and after a stop and start. It keeps them for 400 days.
+Open Tenant settings → **Operations** → **"MCP call counts"** to view tool calls sent by each member's workspace to distributed servers, grouped by day and server. The Control Plane collects counts from running workspaces roughly every five minutes, plus before stopping and after starting, and retains records for 400 days.
 
-| On screen | What it means |
+| Field | Description |
 |---|---|
-| **Sent** | Tool calls the workspace sent, including **assumed** ones: calls it sent without a confirmed answer count as sent |
-| **Refused by limit** | Calls the daily limit refused ([Limit each member's daily calls](#limit-each-members-daily-calls)) |
-| **Closure** | **Open**: the day can still change. **Closed**: the day is over and nothing is pending |
-| **Coverage** | **Partial**: the count may be lower than what was sent, for example after the workspace stopped without a clean end |
-| **Not collected** | The Control Plane never received that day. It is not zero calls |
+| **Sent** | Tool calls sent by the workspace, including **assumed** calls (calls sent without a confirmed response) |
+| **Refused by limit** | Calls blocked by the daily call limit ([Limit each member's daily calls](#limit-each-members-daily-calls)) |
+| **Closure** | **Open**: the day's total may still change. **Closed**: the day has ended with no pending calls |
+| **Coverage** | **Partial**: the recorded count may be lower than actual calls sent (for example, after an unclean workspace stop) |
+| **Not collected** | No data was received by the Control Plane for that day (does not mean zero calls) |
 
-- It shows counts, never money. For Google's servers the panel links Google's cost estimator and project billing usage instead. Agent Fleet counts the tool calls it sent, and Google bills successful requests, and one tool call can be several requests, so the two never match exactly.
-- A member with nothing collected in the period is not listed. Servers members registered themselves are never counted here.
-- Under a member's name, "has not taken the current settings of … yet" names the enabled servers whose daily limit was set, changed or removed after the settings that member's workspace last reported taking: the change is not in force there yet. It goes by the settings the workspace's current run reported: once the next collection after a restart has stored the new run's report, what an earlier run reported no longer counts, so a workspace rolled back to an Agent that reports no settings is listed again until that Agent takes them. A stopped workspace takes them when it starts, and a workspace whose Agent is older than the limit (it has never reported taking any) stays listed while the server has a limit, until the Agent is updated.
-- Each member sees their own counts under **Settings** → **Workspace** → "**MCP call counts**" ([See your MCP call counts](../user/integrations/mcp-servers.md#see-your-mcp-call-counts)).
+- This view reports call counts, not monetary cost. For Google servers, it links to Google's cost estimator and project billing usage. Counts never match billing figures exactly because Agent Fleet counts sent tool calls while Google bills successful requests (and one tool call can trigger multiple requests).
+- Members with no collected data during the period are omitted. Self-registered servers are never counted here.
+- **Pending settings notice (`"has not taken the current settings of … yet"`)**: Lists enabled servers whose daily limit was added, changed, or removed after the settings last reported by that member's current workspace run.
+  - Reports from earlier runs are superseded once the first collection after a restart stores the new run's report; rolling a workspace back to an older Agent that does not report settings causes it to appear listed again until that Agent takes the settings.
+  - Stopped workspaces apply pending settings on start. Workspaces running an Agent older than daily-limit support remain listed while any server has a limit until the Agent is updated.
+- Members can check their own counts under **⚙ Settings → Workspace → "MCP call counts"** ([See your MCP call counts](../user/integrations/mcp-servers.md#see-your-mcp-call-counts)).
 
-## When it goes wrong
+## Troubleshooting
 
 ### The destination host is not allowed
 
-Where workspaces may connect is the deployment administrator's decision. That screen is not in Tenant settings.
-A distributed server and a member's own registration both fail when the destination host is not allowed.
+Allowed outbound destinations are controlled by the deployment administrator, outside Tenant settings. Both distributed servers and personal registrations fail if the destination host is not on the outbound allowlist.
 
-When the form or the list says "This destination (…) is not on the outbound allowlist, so the workspace cannot reach it.", press "**Request access**", write the reason and press "**Send request**".
-Until the deployment administrator approves it, it shows as awaiting an administrator's approval.
+If the form or server entry shows `"This destination (…) is not on the outbound allowlist, so the workspace cannot reach it."`, press **"Request access"**, enter the reason, and press **"Send request"**. The entry stays marked as awaiting administrator approval until approved.
 
 ### Asking the deployment administrator
 
-What a tenant administrator cannot finish goes to the deployment administrator. Include these three, and they can act on it as is.
+To ask the deployment administrator to allow a destination host, provide:
 
-- **What**: the host name to allow (`api.example.com` or `.example.com`)
-- **Why**: which MCP server, for what work
-- **Until when**: for good, or for a period
+- **Host**: Hostname or domain suffix to allow (`api.example.com` or `.example.com`).
+- **Purpose**: Which MCP server requires access and for what workflow.
+- **Duration**: Permanent or time-bounded.
 
-The deployment administrator's side is in [Control outbound traffic](../operate/secure/egress.md#approve-members-requests).
+For the deployment administrator procedure, see [Control outbound traffic](../operate/secure/egress.md#approve-members-requests).
 
 ## Related
 
-- [Add an MCP server to your sessions](../user/integrations/mcp-servers.md#what-you-can-change-by-origin): what members see
-- [Allow memory use from outside](memory-outside.md): whether outside agents may use memory
-- [Allow MCP servers as watch sources](watch-sources.md): whether members' MCP servers may feed watches
+- [Add an MCP server to your sessions](../user/integrations/mcp-servers.md#what-you-can-change-by-origin): member view of distributed servers
+- [Allow memory use from outside](memory-outside.md): tenant control over external memory access
+- [Allow MCP servers as watch sources](watch-sources.md): tenant control over MCP watch sources

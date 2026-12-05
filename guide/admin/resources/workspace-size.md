@@ -146,4 +146,4 @@ Open **Tenant settings → Limits & idle**; the **Boost** card is under the defa
 - [See your machine and its usage](../../user/workspace/machine.md) (the member's screen)
 - [Set session limits](session-limits.md)
 - [See how resources are used](overview.md)
-- [Limits and defaults](../../ref/limits.md#set-by-the-deployment)
+- [Limits and defaults](../../ref/limits.md#deployment-defaults-and-limits)

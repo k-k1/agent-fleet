@@ -147,4 +147,4 @@ Intel と Arm のように CPU の系統が変わる種類を選ぶと、フォ�
 - [マシンと使用状況を見る](../../user/workspace/machine.ja.md)（メンバーの画面）
 - [セッション数の上限を決める](session-limits.ja.md)
 - [リソースの使われかたを見る](overview.ja.md)
-- [上限と既定値](../../ref/limits.ja.md#配備が決めるもの)
+- [上限と既定値](../../ref/limits.ja.md#デプロイメントで設定する上限)
