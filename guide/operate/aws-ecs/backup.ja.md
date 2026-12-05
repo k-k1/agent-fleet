@@ -154,24 +154,24 @@ M=<membership>; TS=<ts>                  # 復元先は /aws-backup-restore_<ts>
 DIRS="claude-config home-keep"           # ecs: DIRS="claude-config home"
 ```
 
-`runops <スクリプト> <ラベル>` は、スクリプトファイルをタスクの中で root として実行し、タスクが止まるまで待ちます。ラベルは 1 回の試行の名前（`swap-1`、`rollback-1` など）で、リクエストのクライアントトークンのもとになります。応答がはっきりしなかったあとに同じコマンドをもう一度実行すると、2 つ目のタスクは起動せず、その試行がすでに起動したタスクが返ります。新しい試行には新しいラベルを付けます。タスクはプライベートサブネット（`00-network` の出力 `PrivateSubnets`）で、Home タスクのセキュリティグループ（`10-data` の出力 `HomeOpsSgId`）を付けて動きます。`EfsWorkspaceIngress=deny` にしたあとは、ワークスペースのセキュリティグループからはファイルシステムに届きません。クラスターは `20-platform` の出力 `ClusterName` です。スクリプトの出力は、ロググループ `/af/<ingress スタック>/ws` のストリーム `home-ops/ops/<タスク ID>` に出ます。
+`runops <スクリプト> <ラベル>` は、スクリプトファイルをタスクの中で root として実行し、タスクが止まるまで待ちます。ラベルは 1 回の試行の名前（`swap-1`、`rollback-1` など）で、リクエストのクライアントトークンのもとになります。応答がはっきりしなかったあとに同じコマンドをもう一度実行すると、2 つ目のタスクは起動せず、その試行がすでに起動したタスクが返ります。新しい試行には新しいラベルを付けます。ラベルはタスクの `startedBy` にもなります。ECS がトークンを覚えているのは、最初のリクエストから 24 時間か、そのタスクが止まってから 1 時間の、早いほうまでです。そのため、ラベルごとに最初に実行した時刻を控えておきます。タスクはプライベートサブネット（`00-network` の出力 `PrivateSubnets`）で、Home タスクのセキュリティグループ（`10-data` の出力 `HomeOpsSgId`）を付けて動きます。`EfsWorkspaceIngress=deny` にしたあとは、ワークスペースのセキュリティグループからはファイルシステムに届きません。クラスターは `20-platform` の出力 `ClusterName` です。スクリプトの出力は、ロググループ `/af/<ingress スタック>/ws` のストリーム `home-ops/ops/<タスク ID>` に出ます。
 
 ```bash
 runops() {
-  [ -n "$2" ] || { echo "usage: runops <script> <label>"; return 2; }
+  case "$2" in ""|*[!A-Za-z0-9_-]*) echo "usage: runops <script> <label>"; return 2 ;; esac
   [ -r "$1" ] && s=$(cat "$1") && [ -n "$s" ] || { echo "cannot read $1: no task started"; return 2; }
   case "$M" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) echo "bad M: no task started"; return 2 ;; esac
   case "$TS" in ''|*[!A-Za-z0-9-]*) echo "bad TS: no task started"; return 2 ;; esac
   case "$DIRS" in "claude-config home-keep"|"claude-config home") ;; *) echo "bad DIRS: no task started"; return 2 ;; esac
   tok=$(printf '%s\n' "$TD" "$M" "$TS" "$2" | sha256sum | cut -c1-64)
   T=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition "$TD" \
-    --client-token "$tok" \
+    --client-token "$tok" --started-by "$2" \
     --network-configuration 'awsvpcConfiguration={subnets=[<subnet-a>,<subnet-b>],securityGroups=[<home-ops sg>],assignPublicIp=DISABLED}' \
     --overrides "$(jq -n --arg s "$s" --arg m "$M" --arg ts "$TS" --arg d "$DIRS" \
       '{containerOverrides: [{name: "ops", command: [$s], environment: [
          {name: "M", value: $m}, {name: "TS", value: $ts}, {name: "DIRS", value: $d}]}]}')" \
     --query 'tasks[0].taskArn' --output text) && [ -n "$T" ] && [ "$T" != None ] \
-    || { echo "not known whether a task started: run the same runops command again"; return 5; }
+    || { echo "not known whether a task started ($2, first tried $(date -u +%FT%TZ))"; return 5; }
   echo "task ${T##*/}, log stream home-ops/ops/${T##*/}"
   opswait
 }
@@ -197,7 +197,7 @@ opswait() {
 | 2 | 何も実行されていない。`runops` が `run-task` の前に断ったか、コンテナが起動しなかった | メッセージか、タスクの `stoppedReason` を読みます |
 | 3 | まだわからない。waiter が 10 分で待つのをやめたか、タスクの結果を読めなかった | ほかの値が返るまで `opswait` を実行します |
 | 4 | `swap.sh` が、何も変えないうちに断った | 手順 2 を見ます |
-| 5 | `run-task` がタスクを起動したかどうかわからない（応答が失われた） | 同じ `runops` コマンドを、同じラベルでもう一度実行します |
+| 5 | `run-task` がタスクを起動したかどうかわからない（応答が失われた） | トークンの期限内なら、同じ `runops` コマンドを同じラベルでもう一度実行します。期限を過ぎたか、はっきりしないときは実行し直しません。`aws ecs list-tasks --cluster <cluster> --started-by <label>` でタスクを探し（止まったタスクが一覧に出るのはしばらくのあいだだけです）、`T` に入れて `opswait` を実行します。見つからなければ、何よりも先にディレクトリを調べます |
 
 `swap.sh` は、何かを変える前に、ディレクトリごとにその隣に記録 `<membership>.restore-state` を書きます。メンバーにそのディレクトリがあったなら `had`、なかったなら `none` です。`rollback.sh` はこの記録を読みます。そのため、入れ替えがどこまで進んでいても、すべてのディレクトリを元の状態に戻せます。退避した元のディレクトリは戻し、入れ替えで作ったディレクトリは消します。
 

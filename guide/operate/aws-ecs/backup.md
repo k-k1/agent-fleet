@@ -154,24 +154,24 @@ M=<membership>; TS=<ts>                  # the restore lands in /aws-backup-rest
 DIRS="claude-config home-keep"           # ecs: DIRS="claude-config home"
 ```
 
-`runops <script> <label>` runs a script file in the task as root and waits until the task has stopped. The label names one attempt (`swap-1`, `rollback-1`, …) and makes the request's client token: running the same command again after an unclear answer returns the task that attempt already started instead of starting a second one, and a new attempt takes a new label. The task runs in the private subnets (the `PrivateSubnets` output of `00-network`) with the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`). The cluster is the `ClusterName` output of `20-platform`. The script's output goes to the log group `/af/<ingress stack>/ws`, stream `home-ops/ops/<task id>`.
+`runops <script> <label>` runs a script file in the task as root and waits until the task has stopped. The label names one attempt (`swap-1`, `rollback-1`, …) and makes the request's client token: running the same command again after an unclear answer returns the task that attempt already started instead of starting a second one, and a new attempt takes a new label. The label is also the task's `startedBy`. ECS keeps the token only until 24 hours after the first request or 1 hour after that task stopped, whichever comes first, so note when you first ran each label. The task runs in the private subnets (the `PrivateSubnets` output of `00-network`) with the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`). The cluster is the `ClusterName` output of `20-platform`. The script's output goes to the log group `/af/<ingress stack>/ws`, stream `home-ops/ops/<task id>`.
 
 ```bash
 runops() {
-  [ -n "$2" ] || { echo "usage: runops <script> <label>"; return 2; }
+  case "$2" in ""|*[!A-Za-z0-9_-]*) echo "usage: runops <script> <label>"; return 2 ;; esac
   [ -r "$1" ] && s=$(cat "$1") && [ -n "$s" ] || { echo "cannot read $1: no task started"; return 2; }
   case "$M" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) echo "bad M: no task started"; return 2 ;; esac
   case "$TS" in ''|*[!A-Za-z0-9-]*) echo "bad TS: no task started"; return 2 ;; esac
   case "$DIRS" in "claude-config home-keep"|"claude-config home") ;; *) echo "bad DIRS: no task started"; return 2 ;; esac
   tok=$(printf '%s\n' "$TD" "$M" "$TS" "$2" | sha256sum | cut -c1-64)
   T=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition "$TD" \
-    --client-token "$tok" \
+    --client-token "$tok" --started-by "$2" \
     --network-configuration 'awsvpcConfiguration={subnets=[<subnet-a>,<subnet-b>],securityGroups=[<home-ops sg>],assignPublicIp=DISABLED}' \
     --overrides "$(jq -n --arg s "$s" --arg m "$M" --arg ts "$TS" --arg d "$DIRS" \
       '{containerOverrides: [{name: "ops", command: [$s], environment: [
          {name: "M", value: $m}, {name: "TS", value: $ts}, {name: "DIRS", value: $d}]}]}')" \
     --query 'tasks[0].taskArn' --output text) && [ -n "$T" ] && [ "$T" != None ] \
-    || { echo "not known whether a task started: run the same runops command again"; return 5; }
+    || { echo "not known whether a task started ($2, first tried $(date -u +%FT%TZ))"; return 5; }
   echo "task ${T##*/}, log stream home-ops/ops/${T##*/}"
   opswait
 }
@@ -197,7 +197,7 @@ opswait() {
 | 2 | Nothing ran: `runops` refused before `run-task`, or the container never started | Read the message, or the task's `stoppedReason` |
 | 3 | Not known yet: the waiter gave up after 10 minutes, or the task's result could not be read | `opswait`, until it returns another code |
 | 4 | `swap.sh` refused before changing anything | Step 2 |
-| 5 | Not known whether `run-task` started a task (its answer was lost) | The same `runops` command, with the same label |
+| 5 | Not known whether `run-task` started a task (its answer was lost) | Within the token's window, the same `runops` command with the same label. Past it, or when you are not sure, do not run it again: look for the task with `aws ecs list-tasks --cluster <cluster> --started-by <label>` (a stopped one is listed only for a while), set `T` to it and run `opswait`. If it is not listed, inspect the directories before anything else |
 
 For each directory, `swap.sh` writes a record beside it, `<membership>.restore-state`, before it changes anything: `had` when the member had the directory, `none` when they did not. `rollback.sh` reads it, so it returns every directory to how it was from any point that swap reached: it puts a moved-aside original back, and removes a directory the swap created.
 
