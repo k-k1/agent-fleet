@@ -70,7 +70,7 @@ cd agent-fleet-native-<v>-linux-<arch>
 
 ## 2. 起動して開く
 
-- 初回の `af start` は、`rootfs.json` に書かれた rootfs を URL と sha256 で取得します。**2 回目からはオフラインで起動できます**（展開した rootfs を使い回します）
+- 初回の `af start` は、`rootfs.json` に書かれた rootfs を URL と sha256 で取得します。**2 回目からはオフラインで起動できます**（展開した rootfs を使い回します）。
 - `af start` はフォアグラウンドで動きます。止めるときは Ctrl-C です。サービスとして動かすときは [systemd でサービスとして動かす](service.ja.md) を参照してください。
 - ブラウザで `http://localhost:8099` を開きます。WSL2 なら、Windows の側のブラウザからそのまま開けます。
 - `af status` で、Control Plane とワークスペースが動いているかを確かめられます。

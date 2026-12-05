@@ -31,7 +31,7 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 - `CFN_BUCKET` は、`20-platform` の出力 `CfnTemplatesBucket` です。
 - 上の S3 Bucket は `20-platform` が作ります。`30-ingress` はいつも `20-platform` のあとにデプロイするので、S3 Bucket はすでにあります。
 - S3 Bucket に置いたテンプレートは、7 日で消えます。
-- デプロイする人には、この S3 Bucket への `s3:PutObject` と `s3:GetObject` が要ります（[デプロイに必要な IAM 権限](iam.ja.md)）
+- デプロイする人には、この S3 Bucket への `s3:PutObject` と `s3:GetObject` が要ります（[デプロイに必要な IAM 権限](iam.ja.md)）。
 
 ほかのテンプレートは上限を超えないサイズに保っているので、S3 を経由せずに渡せます。
 

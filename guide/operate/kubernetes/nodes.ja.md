@@ -29,7 +29,7 @@ drain は停止ではありません。ワークスペースの Pod を消して
    ```bash
    kubectl cordon <node>
    ```
-2. **CP からワークスペースを止めます。** 起動中のものも対象です。まず一覧を出します
+2. **CP からワークスペースを止めます。** 起動中のものも対象です。まず一覧を出します。
    ```bash
    kubectl -n "$PREFIX-ws" get pods -l agent-fleet.io/workspace --field-selector spec.nodeName=<node> \
      -o custom-columns=POD:.metadata.name,WORKSPACE:.metadata.labels.agent-fleet\\.io/workspace
@@ -62,7 +62,7 @@ gcloud container clusters update "$PREFIX-gke" --location "$LOCATION" --project 
 
 自分の管理外の自動アップグレード、ノードの自動修復、プリエンプションは、ノードの Pod を消します。
 
-- 動いていたワークスペースは切れ、ほかのノードで自動的に戻ります（「起動中」を経て「実行中」へ。CP の操作はいりません）
+- 動いていたワークスペースは切れ、ほかのノードで自動的に戻ります（「起動中」を経て「実行中」へ。CP の操作はいりません）。
 - メンバーからはセッションが終わったように見え、メンバーはつなぎ直します。
 - ワークスペースが「起動中」のままにならない限り、何もしなくてかまいません。そうなったら、その Pod のイベントを見ます。
 
@@ -74,13 +74,13 @@ CP は、応答しなくなったノードの Pod を置き換えません。「
 - 停止・作り直し・ホームディレクトリの掃除はエラーを返します。
 - 回復は運用担当者の仕事です。**最初に、古いプロセスがもう動けないという証拠を取ります**。
 
-1. ノードに対応する VM を探し、**Kubernetes ではなく Google Cloud で**、止まっているかなくなっていることを確かめます
+1. ノードに対応する VM を探し、**Kubernetes ではなく Google Cloud で**、止まっているかなくなっていることを確かめます。
    ```bash
    gcloud compute instances describe <node> --zone <zone> --project "$PROJECT" --format='value(status)'
    # TERMINATED か "not found" なら確か。RUNNING か応答なしなら確かではない
    ```
    VM が動いているのに届かない（ネットワークの分断）、または状態を読めないときは、**何もしないでください**。エージェントがまだホームディレクトリに書いているかもしれません。
-2. そのあとで、Node オブジェクトを消す（`kubectl delete node <node>`）か、ボリュームがデタッチされるようにサービス対象外（out-of-service）の taint を付けます
+2. そのあとで、Node オブジェクトを消す（`kubectl delete node <node>`）か、ボリュームがデタッチされるようにサービス対象外（out-of-service）の taint を付けます。
    ```bash
    kubectl taint nodes <node> node.kubernetes.io/out-of-service=nodeshutdown:NoExecute
    ```
@@ -91,7 +91,7 @@ CP は、応答しなくなったノードの Pod を置き換えません。「
 
 ノードプールで自動修復がオンなら（既定です。GKE Standard ではオフにできます）、VM には触らず、自動修復に任せます。
 
-- GKE は、ノードが約 10 分 NotReady を報告すると修復を始めます。ノードを drain し（drain を最大 1 時間待ちます）、同じ名前で VM を作り直します（[ノードの自動修復](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/node-auto-repair)の「Repair criteria」と「Node repair process」）
+- GKE は、ノードが約 10 分 NotReady を報告すると修復を始めます。ノードを drain し（drain を最大 1 時間待ちます）、同じ名前で VM を作り直します（[ノードの自動修復](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/node-auto-repair)の「Repair criteria」と「Node repair process」）。
 - Pod は古いノードと一緒に消え、ワークスペースの停止が完了し、メンバーが次に起動すれば普通に動きます。
 - 急ぐときは、ノードの VM を自分で止めるか消します。止まった VM は古いエージェントを動かせません。マネージドインスタンスグループのメンバーに `instances.stop` を実行すると、グループの修復が VM を作り直します（[インスタンスグループの修復](https://docs.cloud.google.com/compute/docs/instance-groups/about-repair)の「Automatically repair a failed VM」）。そのあと GKE が古い Node オブジェクトとその Pod を消します。
 
@@ -126,7 +126,7 @@ GKE 1.35 でそれぞれ 1 回ずつ見たことで、保証ではありませ�
 
 ワークスペースのノードのブートディスクが大きい（`workspace_boot_disk_gb`）のは、イメージ、コンテナのログ、各 Pod の `/tmp` とエフェメラルストレージを持つからです。
 
-- コンテナのログには上限があります（50 MiB、3 ファイル）
+- コンテナのログには上限があります（50 MiB、3 ファイル）。
 - kubelet は、空きが 15% を切ると Pod の退避（eviction）を始めます。
 - Pod のエフェメラルストレージの上限は定期的に確かめられるだけで、書き込みのたびに強制されるわけではありません。書き込みの速い Pod は、退避される前にディスクを埋めることがあります。それに気づくための仕組みが [ディスクのアラート](alerts.ja.md#設定するアラート) です。
 

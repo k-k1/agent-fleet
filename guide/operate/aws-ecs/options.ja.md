@@ -41,9 +41,9 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
   --capabilities CAPABILITY_NAMED_IAM --parameter-overrides McpEnabled=on McpOAuth=on
 ```
 
-- `CFN_BUCKET` は `20-platform` の出力 `CfnTemplatesBucket` です（[ECS に構築する](install.ja.md#3-30-ingress-をデプロイする)）
+- `CFN_BUCKET` は `20-platform` の出力 `CfnTemplatesBucket` です（[ECS に構築する](install.ja.md#3-30-ingress-をデプロイする)）。
 - `--parameter-overrides` には、変えたいパラメータだけを書きます。
-- 値を空に戻すときは、`--parameter-overrides Key=` では空になりません。`clear-params.sh` を使います（[パラメータを空に戻す](upgrade.ja.md#パラメータを空に戻す)）
+- 値を空に戻すときは、`--parameter-overrides Key=` では空になりません。`clear-params.sh` を使います（[パラメータを空に戻す](upgrade.ja.md#パラメータを空に戻す)）。
 
 ## プレビュー用のサブドメインを使う
 
@@ -84,7 +84,7 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 
 - 使うゾーンは、`PreviewDomain` を**含む**必要があります。含まないと ACM の DNS 検証が終わらず、スタックは失敗せずに止まったままになります。
 - Console の FQDN の子（`*.af.example.com`）ではなく、**兄弟**（`af.example.com` の隣の `pv.example.com`）にしてください。プレビューのアプリはメンバー自身のコードで、子に置くと、そのアプリが `.af.example.com` の cookie を書けてしまいます。
-- 兄弟でも、登録可能ドメインが同じなら、`.example.com` の cookie は書けます。完全に分けるには、別の登録ドメインを使います（[そのほかの運用上の制御](../secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く)）
+- 兄弟でも、登録可能ドメインが同じなら、`.example.com` の cookie は書けます。完全に分けるには、別の登録ドメインを使います（[そのほかの運用上の制御](../secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く)）。
 
 どのポートを見せるか、URL を起動をまたいで同じにするか、サインインなしで見せるか（既定はオフで、起動のたびにオフに戻ります）は、メンバーが決めます。
 

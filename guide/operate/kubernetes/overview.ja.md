@@ -36,7 +36,7 @@ Control Plane（CP）はクラスター内の Deployment として動きます�
 
 ワークスペースの Pod では Chromium のサンドボックスが起動できません（Pod Security が `restricted` のため）。サンドボックスなしで動かすこともしません。
 
-- CP は、この構成で起動するすべてのワークスペースにそのことを伝えます（`AF_BROWSER_UNAVAILABLE`）
+- CP は、この構成で起動するすべてのワークスペースにそのことを伝えます（`AF_BROWSER_UNAVAILABLE`）。
 - Console はブラウザペインを理由つきでグレーアウトします。Agent のブラウザ機能と af のブラウザツールは `browser_unavailable` を返します。
 - `workspace-agent browser-smoke` は、Chromium の EOF ではなくこの説明で失敗します。
 - 軽量プレビューは使えます。
@@ -136,7 +136,7 @@ gcloud beta quotas preferences describe <prefix>-ssd-total-gb --project <project
 - **ワークスペースの Namespace に、ここにあるものより広い NetworkPolicy を足さないでください。** ポリシーは足し算です。「すべての Pod」により多くを許可するポリシーが 1 つでもあると、隔離が失われます。配備が必要とする内部の宛先（LAN の推論エンジン、社内の git ホストなど）には、宛先ごとにポリシーを 1 つ作ります。そのポリシーはワークスペースの Pod を選択し、宛先のアドレスとポートを指定します。
 - **CP の Role や ClusterRole を広げないでください。** Namespace や NetworkPolicy への権限も与えません。乗っ取られた CP は、そのロールが及ぶ範囲すべてに手が届きます。
 - **メインのポート（8099）を `af-cp-internal` に足さないでください。** 内部の Service はワークスペースから CP への戻り経路で、ワークスペース専用のリスナーにしか届いてはいけません。
-- **ワークスペースの Namespace の Pod Security のレベルを下げないでください。** `restricted` より多くの権限が要るワークスペースの機能は、この形態では提供しません（Chromium のサンドボックスの `SYS_ADMIN` がその 1 つです）
+- **ワークスペースの Namespace の Pod Security のレベルを下げないでください。** `restricted` より多くの権限が要るワークスペースの機能は、この形態では提供しません（Chromium のサンドボックスの `SYS_ADMIN` がその 1 つです）。
 - **ワークスペースの Pod を強制削除しないでください**（`--force --grace-period=0`）。プロセスが止まったことを確かめないまま名前を解放するので、2 つのエージェントが 1 つのホームディレクトリを共有しかねません。応答しなくなったノードの扱いは [ノードを入れ替える・止まったノードに対処する](nodes.ja.md#応答しなくなったノード) にあります。
 
 ## このグループのページ

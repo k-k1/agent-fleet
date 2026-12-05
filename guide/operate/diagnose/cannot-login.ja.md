@@ -44,7 +44,7 @@ IdP の設定のしかたは [サインインの方法を設定する](../signin
 IdP（Google Cloud Console、Entra のアプリ登録など）に登録したリダイレクト URI が、`<PUBLIC_BASE_URL>/oauth2/callback` と完全に一致していません。
 
 - `PUBLIC_BASE_URL` を変えたら、IdP の側もすべて直します。
-- IdP をいくつ有効にしても、この URI は 1 つです（[リダイレクト URI を登録する](../signin/overview.ja.md#リダイレクト-uri-を登録する)）
+- IdP をいくつ有効にしても、この URI は 1 つです（[リダイレクト URI を登録する](../signin/overview.ja.md#リダイレクト-uri-を登録する)）。
 
 ## 設定したはずのボタンが出ない
 
@@ -113,7 +113,7 @@ issuer を自社のディレクトリに固定する（`https://login.microsofto
 IdP の側でアカウントを止めても、**すでに持っているセッションは切れません**。署名付きの Cookie は最長 `AF_SESSION_TTL`（既定 7 日）有効で、1 人ずつ失効させる手段はありません。
 
 - 名簿から外す（**管理 → テナント一覧 → そのテナント → メンバー → メンバーを外す**）か、許可リストから消します。どちらも次のリクエストから効きます。
-- 全員のセッションを一度に切るなら `AF_COOKIE_SECRET` を入れ替えます（[アクセスを取り消す・super_admin を引き継ぐ](../secure/offboarding.ja.md#全員のセッションを今すぐ切る)）
+- 全員のセッションを一度に切るなら `AF_COOKIE_SECRET` を入れ替えます（[アクセスを取り消す・super_admin を引き継ぐ](../secure/offboarding.ja.md#全員のセッションを今すぐ切る)）。
 
 ## Cookie が保存されず、サインイン画面に戻される
 

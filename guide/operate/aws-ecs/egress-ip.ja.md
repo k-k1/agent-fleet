@@ -25,7 +25,7 @@ ECS の配備が外へ出るときの送信元 IP アドレスを調べ、作り
 - ワークスペースの git・モデルの API・パッケージの取得も、Control Plane 自身の通信も、すべてこのアドレスを通ります。
 - スロットと Control Plane のタスクは、パブリック IPv4 のないプライベートサブネットにあります。スロットの起動テンプレートも、パブリック IPv4 を付けません。
 - VPC エンドポイントは、プライベートのルートテーブルの S3 ゲートウェイエンドポイントだけです。これは自分のアドレスを持たずに AWS の S3 に届きます。
-- `EgressRoute=gateway` では、ワークスペースはゲートウェイのアドレスから出ます。両方を登録してもらいます（[外向きの通信をゲートウェイで制御する](egress-gateway.ja.md#アドレスを-2-つ登録する)）
+- `EgressRoute=gateway` では、ワークスペースはゲートウェイのアドレスから出ます。両方を登録してもらいます（[外向きの通信をゲートウェイで制御する](egress-gateway.ja.md#アドレスを-2-つ登録する)）。
 
 ```bash
 alloc=$(aws cloudformation describe-stacks --stack-name af-ecs-network \

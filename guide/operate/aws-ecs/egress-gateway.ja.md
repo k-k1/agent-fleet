@@ -46,7 +46,7 @@ Control Plane・スロットのインスタンス・推論エンジン・ホー�
 - インスタンスは起動時に、スタックが持つネットワークインターフェース `GatewayEni` を付けます。ワークスペースのルートテーブルはこれを指し、その Elastic IP（`GatewayEip`）がワークスペースの送信元アドレス、プライベートアドレスが明示プロキシ（`EgressProxyAddr`、`:3128`）になります。
 - 置き換わったインスタンスも同じインターフェースを付けるので、ルート・プロキシのアドレス・送信元アドレスは動きません。
 - Squid が、ワークスペースのサブネットからのポート 80 をインターセプトし、明示プロキシも受けます。インターセプトした 443 は `af-cp egress-relay` が受け、ワークスペースが接続しようとしたアドレスへの CONNECT として Squid に渡します。ほかの TCP は `af-cp egress-relay --mode tcp` が受けます。
-- 何も転送しません（`ip_forward=0`）
+- 何も転送しません（`ip_forward=0`）。
 - `af-cp egress-agent`（Control Plane のイメージからコピーしたバイナリ）が、ユーザー `squid` として動きます。Control Plane の方針から Squid の許可とモードのファイルを書き、ログを `/internal/egress` に送ります。認証には、スタックが Secrets Manager に作る `AF_EGRESS_TOKEN` を使います。
 - Control Plane は `AF_EGRESS_PROXY_ADDR` と `AF_EGRESS_TOKEN` を受け取ります（`30-ingress` の `EgressProxyAddr` / `EgressTokenSecretArn`）。Fargate と `ecs-ec2` のワークスペースのタスク定義にプロキシの変数が入り、`NO_PROXY` にはタスクロールの認証情報のエンドポイント（`169.254.170.2`）、インスタンスメタデータ（`169.254.169.254`）、Control Plane の内部ホストが入ります。
 - トークンはワークスペースには届きません。エージェントの認証情報です。
@@ -63,7 +63,7 @@ SSH の git やデータベースへの接続です。`GatewaySg` はワーク�
 - エントリは管理の「**通信**」で足すか、メンバーの申請を管理者が承認します。例: `tcp:git.example.com:22`、`tcp:db.example.com:1433`
 - クライアントを別のポートへ向けるサービスには、範囲 `tcp:db.example.com:11000-11999` を使えます。最大 2048 ポートで、ホストは完全一致か IPv4 アドレスです。53・80・443・853・3128 は指定できません。
 - エージェントは 30 秒ごとにホストを名前解決します。中継は、過去 15 分以内に解決したアドレスへの、エントリのポート宛ての接続を通します。
-- どの接続も、アドレスとポートで記録され、ほかと同じようにワークスペースに結び付けられます（ポートも宛先の一部です）
+- どの接続も、アドレスとポートで記録され、ほかと同じようにワークスペースに結び付けられます（ポートも宛先の一部です）。
 - VPC・リンクローカル（メタデータサービス）・ループバック・このホスト・ポート 53 / 853 は、どちらのモードでも拒否します。
 - UDP と ICMP は、セキュリティグループで落とし、記録しません。
 - **切り替えの前に、宛先側のファイアウォールで、ゲートウェイの Elastic IP（ワークスペースの送信元アドレス）をそのポートで通してもらいます。** クライアントを別のポート範囲へ向けるマネージドデータベースでは、その範囲もファイアウォールで通してもらい、エントリにも含めます。
@@ -113,14 +113,14 @@ SSH の git やデータベースへの接続です。`GatewaySg` はワーク�
      GatewayEipAllocationId=eipalloc-... GatewayEipAddress=<its public address>
    ```
 
-2. Control Plane にトークンを、ゲートウェイに設定を渡します
+2. Control Plane にトークンを、ゲートウェイに設定を渡します。
 
    ```bash
    VERSION=<v> ./update.sh --profile <p> --region <r>    # 20-platform（トークンの読み取り）と 30-ingress
    ```
 
    ここまで、動いているワークスペースには影響しません。手順 4 が終わるまで、ワークスペースを起動・再起動しないでください。タスク定義にプロキシが入るのに、ゲートウェイはまだすべてを拒否するためです。`GatewayRouteEnabled` が `false` のあいだ、`update.sh` は最後に `NEXT:` の行を出します。
-3. ゲートウェイが最初の方針を適用するまで待ちます。インスタンスで `journalctl -u af-egress-agent` に `policy applied` が出ます（インスタンスへは [ゲートウェイが動いているか確かめる](#ゲートウェイが動いているか確かめる) のとおり SSM で入ります。`/var/log/af-egress-gateway.log` はインストールの手順の記録です）
+3. ゲートウェイが最初の方針を適用するまで待ちます。インスタンスで `journalctl -u af-egress-agent` に `policy applied` が出ます（インスタンスへは [ゲートウェイが動いているか確かめる](#ゲートウェイが動いているか確かめる) のとおり SSM で入ります。`/var/log/af-egress-gateway.log` はインストールの手順の記録です）。
 4. ワークスペースをゲートウェイに移します。
 
    ```bash
@@ -177,8 +177,8 @@ aws ec2 allocate-address --domain vpc --tag-specifications 'ResourceType=elastic
 
 ### 作り直しても残る
 
-- スタックが自分で割り当てたアドレスは保持されます（`DeletionPolicy: Retain`）
-- 出力の `GatewayEipAllocationId` と `GatewayEipAddress` には、誰が割り当てたかにかかわらずアドレスが入ります。`capture-env.sh` は、取得した値が空だった 2 つのパラメータをこの出力で埋めます（`NatEipAllocationId` と同じ規則）
+- スタックが自分で割り当てたアドレスは保持されます（`DeletionPolicy: Retain`）。
+- 出力の `GatewayEipAllocationId` と `GatewayEipAddress` には、誰が割り当てたかにかかわらずアドレスが入ります。`capture-env.sh` は、取得した値が空だった 2 つのパラメータをこの出力で埋めます（`NatEipAllocationId` と同じ規則）。
 - `EgressRoute=gateway` のとき、`standup.sh` は構築する前に、割り当てがまだあること、アドレスが取得したものと同じこと、この配備のゲートウェイのインターフェース以外が持っていないことを確かめます。
 
 ### 保持されたアドレスを渡し直す
@@ -209,7 +209,7 @@ aws ec2 describe-addresses --output text --query \
 
 逆の 2 コマンドでは戻せません。メンテナンスの時間を取ります。動いているワークスペースは、再起動するまで `HTTP(S)_PROXY` がゲートウェイを指したままで、ゲートウェイがなくなるとプロキシを使うクライアントがすべてタイムアウトします。先にプロキシを外します。
 
-1. `30-ingress` のプロキシを空にします。ほかのパラメータは前の値のままです
+1. `30-ingress` のプロキシを空にします。ほかのパラメータは前の値のままです。
 
    ```bash
    ./clear-params.sh --profile <p> --region <r> --stack <ingress stack> EgressProxyAddr EgressTokenSecretArn
@@ -218,7 +218,7 @@ aws ec2 describe-addresses --output text --query \
    変更セットを作って表示します。`TaskDef`（Control Plane のタスク定義）と、新しいリビジョンに従う `Service` の `Modify`、2 つのキーが空になることだけを確かめ、表示された `--execute` のコマンドを実行します（`--yes` で確認を省けます）。
    - `update.sh` は使いません。ゲートウェイがあるあいだは、その出力を渡し直してしまいます。
    - `deploy --parameter-overrides EgressProxyAddr= EgressTokenSecretArn=` も使いません。これでは空になりませんでした。
-2. 動いているワークスペースをすべて止めて起動し直します（`pause.sh --status` で一覧が出ます）。タスク定義に変数が残っていないことを確かめます。そのあいだも、通信はゲートウェイがインターセプトしています
+2. 動いているワークスペースをすべて止めて起動し直します（`pause.sh --status` で一覧が出ます）。タスク定義に変数が残っていないことを確かめます。そのあいだも、通信はゲートウェイがインターセプトしています。
 
    ```bash
    aws ecs describe-task-definition --task-definition <family> --query "taskDefinition.containerDefinitions[0].environment[?name=='HTTPS_PROXY']"
@@ -283,7 +283,7 @@ Squid・エージェント・中継・この構成（一時停止と再開も含
 - **生のイベントは 30 日で消えます。** Control Plane は、`AF_EGRESS_EVENT_RETENTION_DAYS`（既定は 30。`0` なら消さない）より古い生の通信のイベントと、それをワークスペースに結び付けるためのアドレスの期間の記録を消します。ホストごとの日ごとの件数は残ります。ECS のテンプレートにはこのパラメータがないので、配備は既定のままです。長く残すときは、上の S3 への書き出しを使います。
 - **enforce は、アドレスではなく TLS の名前（SNI）で判断します。** ワークスペースは、許可された SNI を付ければ、ポート 443 のどの公開アドレスにも送れます（明示プロキシでもインターセプトでも）。ほかのポート・ループバック・リンクローカル・VPC にはこの方法で届かず、許可リストにない名前はどのアドレスに送っても拒否されます。名前とアドレスを結び付けるには復号が要り、ゲートウェイは復号しません。
 - **インターセプトした 443 は `af-cp egress-relay` を通ります。** Squid 自身のインターセプト用の HTTPS ポートは SNI を名前解決し直し、ワークスペースのアドレスがその答えにないと接続を拒否します（409、`cache.log` に「Host header forgery」）。DNS の答えが入れ替わる名前（S3・ECR・STS）は、この確認でほとんど失敗していました。
-- 中継は Control Plane のイメージに入っていて、エージェントと一緒に起動します。最初のインストールまで、新しいゲートウェイはインターセプトした 443 を拒否します（方針を取るまでは、どのみちすべて拒否します）
+- 中継は Control Plane のイメージに入っていて、エージェントと一緒に起動します。最初のインストールまで、新しいゲートウェイはインターセプトした 443 を拒否します（方針を取るまでは、どのみちすべて拒否します）。
 - 新しい Control Plane のイメージは中継を再起動し、そのとき開いている、インターセプトした TLS 接続を切ります。
 - 中継が持つ接続は最大 4,096 です。Squid が自分の側を閉じて 10 秒たった接続と、書き込みが 2 分止まった接続を閉じます。
 
@@ -311,7 +311,7 @@ Squid・エージェント・中継・この構成（一時停止と再開も含
    - `sudo getfattr -n user.af-egress.gen /var/log/squid/af-egress.log` に世代、`sudo cat /var/lib/af-egress-agent/state.json` に送り終えたオフセット
    - 管理の「通信」にそのホストの件数、`GET /api/admin/egress/events` に 2 つのイベントが、ワークスペースに結び付いて出る
 5. ログのローテーション: `sudo squid -k rotate` のあと 1 回リクエストし、エージェントが `af-egress.log.0` を読み終えて新しいファイルに進んだこと（イベントの重複も抜けもないこと）を確かめます。
-6. メタデータ: ワークスペースから次を実行し、拒否されることを確かめます。通ってしまうと、ワークスペースがゲートウェイのロールの認証情報を読めます
+6. メタデータ: ワークスペースから次を実行し、拒否されることを確かめます。通ってしまうと、ワークスペースがゲートウェイのロールの認証情報を読めます。
 
    ```bash
    curl -s -x <EgressProxyAddr> -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' http://169.254.169.254/latest/api/token

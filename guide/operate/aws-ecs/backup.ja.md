@@ -45,7 +45,7 @@ ECS の配備で、EFS に置いたメンバーのデータを毎日バックア
 
 - `teardown.sh` は `--purge-retained` なしではボールトを残します。スタックを `retain` から `delete` に切り替えても残ります。
 - 名前にスタックの ID が入るので、あとで同じスタック名で構築しても衝突しません。`teardown.sh` は、`Persistence` の値に関係なく、すべての `<data stack>-efs-*` のボールトを計画と点検の対象に挙げます。
-- 1 つだけ衝突する場合があります。**同じ**スタックを `retain` → `delete` → `retain` と切り替えたとき（スタックの ID が変わらない）です。残っているボールトを先に消します（[撤去する](teardown.ja.md#9-retain-の配備で残ったものを消す)）
+- 1 つだけ衝突する場合があります。**同じ**スタックを `retain` → `delete` → `retain` と切り替えたとき（スタックの ID が変わらない）です。残っているボールトを先に消します（[撤去する](teardown.ja.md#9-retain-の配備で残ったものを消す)）。
 
 ## 動いている配備でバックアップを有効にする
 
@@ -69,7 +69,7 @@ aws backup list-backup-plans --query "BackupPlansList[].BackupPlanName" \
 >
 > - ボールトがまだない（`no-vault`）: `EfsBackup*` の 4 つのリソースの *Add*
 > - プランがすべてのファイルシステムを選んでいない（`no-plan`）: `EfsBackupSelection` の *Modify*（置き換えになることもあります。復旧ポイントはボールトに残ります）
-> - どちらの場合も、Control Plane のファイルシステムより古いデータスタックでは `CpData*` の 5 つのリソースの *Add* も出ます。そのアップグレードの前に、読めるリポジトリを外へ写してください（[Control Plane のデータルート](upgrade.ja.md#control-plane-のデータルート)）
+> - どちらの場合も、Control Plane のファイルシステムより古いデータスタックでは `CpData*` の 5 つのリソースの *Add* も出ます。そのアップグレードの前に、読めるリポジトリを外へ写してください（[Control Plane のデータルート](upgrade.ja.md#control-plane-のデータルート)）。
 >
 > スタックを更新すると、動いているファイルシステムのスループットモードが `EfsThroughputMode` の値に変わります（`10-data.yaml` の警告を参照）。`FileSystem` に `Replacement` があれば、新しい空のファイルシステムに置き換わります。
 
@@ -151,7 +151,7 @@ aws backup describe-restore-job --restore-job-id <id>    # COMPLETED になる�
 2. **コピーに届くようにする。** `CpDataFileSystem` に、ルートディレクトリ `/aws-backup-restore_<ts>/cp-data`、POSIX ユーザー `0:0` の一時的なアクセスポイントを作ります。あわせて、そのファイルシステムへの `elasticfilesystem:ClientMount` と `ClientRootAccess`、それに自分で決めた S3 の場所への `s3:PutObject` を許す一時的なタスクロールを作ります。
 3. **使い捨ての Fargate タスクで書き出す。** そのロールを使い、Control Plane のセキュリティグループ（`CpSgId`）とプライベートサブネットで、`tar` と AWS CLI のあるイメージを動かします。EFS ボリュームは 1 つで、転送中の暗号化と IAM 認可をオンにし、一時的なアクセスポイントを `/restore` にマウントします。リポジトリごとに `tar -C /restore/git/<slug> -czf - <repo>.git` をその S3 の場所へ書き出します。
 4. **それぞれの tar を、そのテナントの管理者のワークスペースに入れ**、ホームの下の専用のディレクトリに展開します（下の `rescue` と `putback` は今のディレクトリの `<repo>.git` と `<repo>.refs` を使うので、復元したコピーと `rescue` のコピーを同じディレクトリに置かないでください）。そこでは git が内部 git に認証できるよう設定済みです。
-5. **Control Plane を通して戻す。** そのリポジトリがまだ一覧にあって応答するなら、先に [ECS でのアップグレード](upgrade.ja.md#v045x-以前から上げる) の `rescue`（手順 3）で写しておきます。復元すると、今の中身は置き換わるからです。次に Console で削除し、同じ名前で作り直して、復元したコピーを push します。Console で作ったリポジトリは `main` から始まります。元の既定ブランチが別だったなら、メンバーに伝えてください
+5. **Control Plane を通して戻す。** そのリポジトリがまだ一覧にあって応答するなら、先に [ECS でのアップグレード](upgrade.ja.md#v045x-以前から上げる) の `rescue`（手順 3）で写しておきます。復元すると、今の中身は置き換わるからです。次に Console で削除し、同じ名前で作り直して、復元したコピーを push します。Console で作ったリポジトリは `main` から始まります。元の既定ブランチが別だったなら、メンバーに伝えてください。
 
    ```bash
    cd <tar を展開したディレクトリ>

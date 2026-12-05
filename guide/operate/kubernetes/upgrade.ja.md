@@ -24,7 +24,7 @@ Kubernetes の配備で、データベースと CP のディスクのバック�
 
 ## 上げる
 
-1. CP を止め、**Pod が消えるまで待ちます**（スケールは非同期です）
+1. CP を止め、**Pod が消えるまで待ちます**（スケールは非同期です）。
    ```bash
    kubectl -n "$PREFIX-cp" scale deployment/af-cp --replicas=0
    kubectl -n "$PREFIX-cp" wait --for=delete pod -l app.kubernetes.io/name=af-cp --timeout=300s
@@ -57,7 +57,7 @@ Kubernetes の配備で、データベースと CP のディスクのバック�
    gcloud sql backups list --instance "$PREFIX-pg" --project "$PROJECT"
    gcloud sql backups restore <backup-id> --restore-instance "$PREFIX-pg" --project "$PROJECT"
    ```
-3. ディスクを戻すのは、スナップショットのあとに内部の git プロバイダーを使ったときだけです。今のディスクは残したまま、スナップショットから新しいディスクを作り、それから claim をそちらに向けます。新しいディスクを作れなかった場合は、まだ何も変わっていません。使う手順は [スナップショットからディスクとボリュームを作る](backup.ja.md#スナップショットからディスクとボリュームを作る) にあります。内部の git プロバイダーを使っていなければ、この手順は飛ばします。claim `af-cp-data` は今のディスクにバインドされたままです。それで何が変わるかは手順 4 と 5 にあります
+3. ディスクを戻すのは、スナップショットのあとに内部の git プロバイダーを使ったときだけです。今のディスクは残したまま、スナップショットから新しいディスクを作り、それから claim をそちらに向けます。新しいディスクを作れなかった場合は、まだ何も変わっていません。使う手順は [スナップショットからディスクとボリュームを作る](backup.ja.md#スナップショットからディスクとボリュームを作る) にあります。内部の git プロバイダーを使っていなければ、この手順は飛ばします。claim `af-cp-data` は今のディスクにバインドされたままです。それで何が変わるかは手順 4 と 5 にあります。
    ```bash
    OLD_PV="$PV" OLD_DISK="$DISK"                      # 「CP のディスクを探す」から
    NAME="$PREFIX-cp-data-restore-$(date +%Y%m%d%H%M)" CLAIM=af-cp-data SNAP="$PREFIX-cp-data-before-<version>"
@@ -66,7 +66,7 @@ Kubernetes の配備で、データベースと CP のディスクのバック�
    kubectl -n "$PREFIX-cp" delete pvc af-cp-data
    # ……「スナップショットからディスクとボリュームを作る」のボリュームの部分……
    ```
-   手順 4 の前にやめるときは、新しいボリュームを消し、古いボリュームにバインドされた claim を作り直します（`kubectl patch pv "$OLD_PV" -p '{"spec":{"claimRef":null}}'` のあと、`volumeName: $OLD_PV` の claim `af-cp-data`）
+   手順 4 の前にやめるときは、新しいボリュームを消し、古いボリュームにバインドされた claim を作り直します（`kubectl patch pv "$OLD_PV" -p '{"spec":{"claimRef":null}}'` のあと、`volumeName: $OLD_PV` の claim `af-cp-data`）。
 4. オーバーレイに前のタグを設定し、`kubectl apply -k` します。手順 3 を実行したなら、claim が作り直されて戻したボリュームにバインドされます。飛ばしたなら claim を消していないので、元のボリュームのままです。これを確かめ、あわせて CP がディスクのゾーンで動いていることも確かめます。
    ```bash
    kubectl -n "$PREFIX-cp" get pvc af-cp-data          # Bound。VOLUME は手順 3 を実行したなら $NAME、飛ばしたなら元のボリューム

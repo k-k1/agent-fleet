@@ -55,7 +55,7 @@ docker compose up -d
 
 既定のワークスペースのイメージは軽量版で、エージェントの CLI を含まず、コンテナの起動時に、イメージの `versions.json` で固定されたバージョンを入れます。外に出られないホストでは、これが失敗します。
 
-1. CLI を組み込んだイメージをビルドします（`BAKE_AGENT_CLIS=1`）
+1. CLI を組み込んだイメージをビルドします（`BAKE_AGENT_CLIS=1`）。
 2. `WS_ENV` で `CLAUDE_INSTALL=0` を渡し、起動時に Claude を取りに行かないようにします。
 
 ## 図のアイコンを入れておく
@@ -65,7 +65,7 @@ docker compose up -d
 
 避けるには、持ち込んだディレクトリからキャッシュを埋めておきます。
 
-1. 外に出られるマシンで、drawio のリポジトリを 1 回クローンします（`v31.1.8`）
+1. 外に出られるマシンで、drawio のリポジトリを 1 回クローンします（`v31.1.8`）。
 2. `drawio/src/main/webapp/stencils` を持ち込みます。
 3. Control Plane のホストで `control-plane drawio-preseed --from <ディレクトリ>` を実行します。
 

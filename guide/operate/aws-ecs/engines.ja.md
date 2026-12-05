@@ -48,7 +48,7 @@ Fargate には GPU がないので、エンジンは EC2 のインスタンス�
    ```
 
 2. **クラスターの容量プロバイダーの関連付けを持てるのは、1 つのスタックだけです。** API はリストを足すのではなく置き換えます。計測用のハーネス（`harness/engprobe.yaml`）をデプロイしているなら、先に `deploy/aws/ecs/harness/probe-managed-instances.sh down` で撤去します。エンジンはそのリストに入っていませんが、配備のほかの部分のために `FARGATE` と `FARGATE_SPOT` を持つのは `60-engines` です。
-3. **サービスにリンクされたロール `AWSServiceRoleForEC2Fleet` を用意します。** `standup.sh` が作ります。手で作るときは次のとおりです（2 回目以降の「has been taken」は無視します）
+3. **サービスにリンクされたロール `AWSServiceRoleForEC2Fleet` を用意します。** `standup.sh` が作ります。手で作るときは次のとおりです（2 回目以降の「has been taken」は無視します）。
 
    ```bash
    aws iam create-service-linked-role --aws-service-name ec2fleet.amazonaws.com || true
@@ -189,7 +189,7 @@ aws ecs run-task --cluster <cluster> --launch-type FARGATE \
 **ゲートのあるリポジトリ**（Hugging Face の API で `gated: auto`。FLUX.1-dev、SD3.5 など）は、運用担当者が Hugging Face でライセンスに同意し、そのアカウントのトークンを管理画面に登録しておく必要があります（[推論エンジンにモデルを取り込む](../engines/models.ja.md#トークンを登録する)）。
 
 - Control Plane はトークンを自分のデータベースに暗号化して保管し、このスタックが必ず作るシークレットに書きます。CloudFormation の操作は要りません。
-- トークンを読むのは**取り込みのタスクだけ**で、エンジンのインスタンスには届きません。Control Plane も、書いた値を読み返せません（`PutSecretValue` だけで `GetSecretValue` がありません）
+- トークンを読むのは**取り込みのタスクだけ**で、エンジンのインスタンスには届きません。Control Plane も、書いた値を読み返せません（`PutSecretValue` だけで `GetSecretValue` がありません）。
 
 ## メンバーから見えるもの
 
@@ -200,7 +200,7 @@ aws ecs run-task --cluster <cluster> --launch-type FARGATE \
 
 `llama-server` はルーターとして動き、有効にしたモデルがそれぞれ自分のコンテキストウィンドウで選択肢に並びます。管理者が考えることが 2 つあります。
 
-- 有効にした GGUF はすべてインスタンスに同期されるので、合計のサイズの分だけコールドスタートが延びます（画面がモデルごとに見積もります）
+- 有効にした GGUF はすべてインスタンスに同期されるので、合計のサイズの分だけコールドスタートが延びます（画面がモデルごとに見積もります）。
 - `LlmModelsMax`（既定は **1**）が、同時に持つモデルの数を決めます。上限に達しているときに別のモデルを頼むと、いまの答えが終わるのを待ってから、モデルを読み込み直します。画面に、VRAM にあるモデルと入れ替えの回数が出ます。
 
 ## 知っておくこと
@@ -211,7 +211,7 @@ aws ecs run-task --cluster <cluster> --launch-type FARGATE \
 - **コールドスタートは秒ではなく分です。** S3 から、イメージが ECR にある状態で、待ち受けまで 527 秒でした。イメージの取得 178 秒と S3 からの取得 179 秒が並んで進み、そのあと 18.5 GB を VRAM に読み込むのに 267 秒です。Control Plane がそのあいだリクエストを保つので、利用者には最初の答えが遅いだけで、エラーにはなりません。
 - **`image` の役のアイドルの時間は `llm` の半分（900 秒）です。** 画像は、まわりに会話のない 1 回のリクエストだからです。
 - **ComfyUI は `/health` ではなく `/system_stats` で確かめます。** 認証なしですぐ答えるので、チェックポイントが読み込まれたかではなく、生きているかの確認です。`comfy` はリクエストごとにワークフローを組み、その中で名前を挙げたチェックポイントを使うので、読み込み済みのチェックポイントというものがありません。
-- **コントローラーが自動で行った操作は、すべて監査ログに残ります**（`engine.llm.auto` / `engine.image.auto`、実行者 `engine-<role>-controller`）
+- **コントローラーが自動で行った操作は、すべて監査ログに残ります**（`engine.llm.auto` / `engine.image.auto`、実行者 `engine-<role>-controller`）。
 
 ## 自動の起動と停止を調整する
 

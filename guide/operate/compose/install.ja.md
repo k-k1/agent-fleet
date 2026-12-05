@@ -86,11 +86,11 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | ほかの人を招待で入れるか、自動で入れるか（既定は `invite`） | `AF_PROVISION` |
 | データのディレクトリ（既定は `.env.example` の値） | `DATA_DIR` |
 
-- `AF_MASTER_KEY` は、生成したときに **1 度だけ**表示されます。パスワードマネージャーに控えるまでヘルパーは待ちます。`DATA_DIR` にもバックアップにも入りません（[配備のキーを扱う](../secure/deployment-keys.ja.md)）
+- `AF_MASTER_KEY` は、生成したときに **1 度だけ**表示されます。パスワードマネージャーに控えるまでヘルパーは待ちます。`DATA_DIR` にもバックアップにも入りません（[配備のキーを扱う](../secure/deployment-keys.ja.md)）。
 - **すでにある `.env` は上書きしません。** 設定済みのディレクトリで再実行しても、`.env` は何も変わりません。
 - サインインの提供元としての GitHub と、ほかのキーはたずねません。`none` を選ぶか、あとから `.env` を編集します。各変数の意味は `.env.example` に書いてあります。
 - IdP に登録するのは `https://<PUBLIC_DOMAIN>/oauth2/callback` です（[手順 3](#3-サインインの-idp-を書く)）。提供元をたずねるときにヘルパーが表示します。
-- Mac ではヘルパーは取得だけを行います。Mac の構成には固有の値があるためです（[Apple Silicon の Mac で動かす](macos.ja.md)）
+- Mac ではヘルパーは取得だけを行います。Mac の構成には固有の値があるためです（[Apple Silicon の Mac で動かす](macos.ja.md)）。
 
 ### ターミナルなしで実行する
 
@@ -146,7 +146,7 @@ docker compose up -d
 docker compose logs -f cp
 ```
 
-- `AF_MASTER_KEY` は、作ったその場でパスワードマネージャーに控えます。`DATA_DIR` にもバックアップにも入りません（[配備のキーを扱う](../secure/deployment-keys.ja.md)）
+- `AF_MASTER_KEY` は、作ったその場でパスワードマネージャーに控えます。`DATA_DIR` にもバックアップにも入りません（[配備のキーを扱う](../secure/deployment-keys.ja.md)）。
 - `DOCKER_GID` を間違えると、docker のソケットで permission denied になります。
 - 各変数の意味は `.env.example` 自体に書いてあります。何を選ぶかは [インストールする](../install.ja.md) の手順 1〜4 です。
 

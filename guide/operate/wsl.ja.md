@@ -72,8 +72,8 @@ deploy/local/run-dev.sh wsl        # 前の wsl-quickstart.sh はこれを呼ぶ
 
 スクリプトがすることは次のとおりです。
 
-1. 事前チェックをします（docker に接続できるか、cgroup v2、go、npm）
-2. 共有の JDK を `~/.local/share/agent-fleet/shared/jvm` に 1 回だけ展開し、bind mount で渡します（`WS_JDK=0` で省けます）
+1. 事前チェックをします（docker に接続できるか、cgroup v2、go、npm）。
+2. 共有の JDK を `~/.local/share/agent-fleet/shared/jvm` に 1 回だけ展開し、bind mount で渡します（`WS_JDK=0` で省けます）。
 3. ワークスペースのイメージをビルドします。
 4. Console（Vite）と Control Plane（Go）をビルドします。
 5. `AUTH=dev`・`AF_RUNTIME=local` で Control Plane を起動します。
@@ -121,9 +121,9 @@ GitHub のクローンとプッシュを OAuth のデバイスフローで使う
 workspace-agent install-jdk 21     # 最新の GA の Temurin を ~/.local/share/agent-fleet/jvm に入れる
 ```
 
-- Console の **設定 → ツールチェーン**で Java のバージョンを選ぶと、足りないバージョンを次のコンテナの起動で入れ、各セッションに `JAVA_HOME` を渡します（[ツールチェーンを選ぶ](../user/workspace/toolchains.ja.md)）
+- Console の **設定 → ツールチェーン**で Java のバージョンを選ぶと、足りないバージョンを次のコンテナの起動で入れ、各セッションに `JAVA_HOME` を渡します（[ツールチェーンを選ぶ](../user/workspace/toolchains.ja.md)）。
 - `WS_JDK=0` で起動すると、共有の JDK を用意せず、この入れ方だけに頼ります。
-- エージェントの CLI と rtk を最新版に追従させる設定も同じタブにあります（[エージェントの CLI を最新にする](../user/workspace/toolchains.ja.md#エージェントの-cli-を最新にする)）
+- エージェントの CLI と rtk を最新版に追従させる設定も同じタブにあります（[エージェントの CLI を最新にする](../user/workspace/toolchains.ja.md#エージェントの-cli-を最新にする)）。
 
 ## 止める・消す・ビルドし直す
 

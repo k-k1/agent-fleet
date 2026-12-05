@@ -59,7 +59,7 @@ Google Cloud のふるまいで destroy が止まらないように、3 つの�
 `ABANDON` は、全体の destroy に限らず、Terraform がそのリソースを消すときにはいつも API の呼び出しを省きます。
 
 - インスタンスを残したままデータベースやユーザーを設定から消す、それだけを destroy する、または名前を変える（置き換えになる）と、古いデータベースとそのデータ、古い IAM データベースユーザーが、Terraform の管理から外れて Cloud SQL に残ります。
-- 意図して消すときは、オーナーと依存関係を解消し、`deletion_policy = "DELETE"` にして先に適用するか、手で片付けます（また管理するなら `terraform import`）
+- 意図して消すときは、オーナーと依存関係を解消し、`deletion_policy = "DELETE"` にして先に適用するか、手で片付けます（また管理するなら `terraform import`）。
 
 これらの設定より前に作った配備は、`$TF destroy` の前に上の `$TF apply` で設定をステートに記録します。それでもピアリングのせいで VPC の削除が拒まれたら、手で消して destroy し直します。
 

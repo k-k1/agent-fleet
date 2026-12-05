@@ -47,7 +47,7 @@ cp -r deploy/kubernetes/overlays/generic "$OVERLAY"
 
 3. **何かが起動する前に、CP への受信を絞ります。** base には CP の Namespace の受信ポリシーがないため、ポート 8099 に届く通信は、どのユーザーにでもなりすませます。`components/gke/cp-networkpolicy.yaml` をオーバーレイにコピーして書き換えます。
    - 8099 の規則の Google の `ipBlock` 2 つを、自分の ingress の送信元（コントローラーの Pod の Namespace とラベル、またはアドレス）に置き換えます。
-   - 8098 の規則の `af-placeholder-ws` を、自分の `wsNamespace` にします（このラベルはオーバーレイが書き換えません。ポリシー自体の Namespace は書き換えます）
+   - 8098 の規則の `af-placeholder-ws` を、自分の `wsNamespace` にします（このラベルはオーバーレイが書き換えません。ポリシー自体の Namespace は書き換えます）。
    ```bash
    cp deploy/kubernetes/components/gke/cp-networkpolicy.yaml "$OVERLAY/cp-networkpolicy.yaml"
    # 上のとおりに書き換え、kustomization.yaml の resources: に `- cp-networkpolicy.yaml` を足してから:

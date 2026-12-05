@@ -30,7 +30,7 @@ Linux の rootful Docker で動く Docker Compose の配備が対象です。
 
 ## 設定する
 
-1. docker0 のゲートウェイのアドレスを調べます（ふつうは `172.17.0.1`）
+1. docker0 のゲートウェイのアドレスを調べます（ふつうは `172.17.0.1`）。
 2. `.env` に 2 つの変数を書きます。
 3. `docker compose up -d` で Control Plane を起動し直します。Control Plane は 2 つとも `.env` から読みます。
 4. 各ワークスペースを Console で停止して起動します。設定がワークスペースに届くのは、次の起動からです。

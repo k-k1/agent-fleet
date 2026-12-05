@@ -30,7 +30,7 @@ Agent Fleet の隔離の境界がどこにあり、どこにないかを知り�
 | Control Plane とそれが動く基盤 | 高い | ほかのメンバーのデータ、基盤そのもの、シークレット、外への持ち出し |
 
 - この境界があるのは、複数の人で使う配備先（`docker`・`ecs`・`ecs-ec2`）です。
-- `native` にはこの境界がありません。使うのは 1 人で、その人が運用者です（`SECURITY.md` の "`docker` and `native`"）
+- `native` にはこの境界がありません。使うのは 1 人で、その人が運用者です（`SECURITY.md` の "`docker` and `native`"）。
 
 ### Control Plane は配備のすべてのワークスペースに届く
 

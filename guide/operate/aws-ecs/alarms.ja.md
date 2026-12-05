@@ -31,14 +31,14 @@ Control Plane は、Postgres に拒否されるとシークレットを読み直
 
 ## 設定する
 
-1. `30-ingress` に `CpAlarmEmail` を設定してデプロイします（[パラメータを変える](options.ja.md#パラメータを変える)）
+1. `30-ingress` に `CpAlarmEmail` を設定してデプロイします（[パラメータを変える](options.ja.md#パラメータを変える)）。
 
    ```bash
    --parameter-overrides CpAlarmEmail=oncall@example.com ...
    ```
 
 2. 届いた SNS の確認メールで、購読を承認します。**承認していない購読は、アラームがないのと同じです**。
-3. `20-platform` をデプロイし直します（下を参照）
+3. `20-platform` をデプロイし直します（下を参照）。
 
 `CpAlarmEmail` の既定は空です。その場合、メトリクスはあっても誰にも通知されません。
 

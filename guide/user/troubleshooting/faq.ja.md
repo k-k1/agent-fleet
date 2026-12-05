@@ -105,7 +105,7 @@ source_of_truth: "Console そのものと、各ページの説明"
 
 ホストはほかの人と共有で、メモリにも上限があります。
 
-- Node のビルドは、必要なコマンドだけヒープを上げます（例: `NODE_OPTIONS=--max-old-space-size=2048`）
+- Node のビルドは、必要なコマンドだけヒープを上げます（例: `NODE_OPTIONS=--max-old-space-size=2048`）。
 - テストランナーの並列数を抑えます。
 - watcher や開発サーバーを動かしたままにしません。
 - Gradle は、使い終わったら `./gradlew --stop` を実行します。

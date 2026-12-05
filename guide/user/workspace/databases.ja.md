@@ -61,8 +61,8 @@ eval "$(af-db env mysql)"
 
 - `eval "$(af-db env mysql)"` を実行したシェルにだけ、`AF_DB_URL_MYSQL` と `DATABASE_URL` が入ります。
 - `go-sql-driver/mysql` の形が要るときは `af-db url mysql --format=go-dsn` を使います。
-- 常駐するメモリは約 226 MB です（PostgreSQL は約 47 MB）
-- はじめて入れるときのダウンロードは、x86_64 で約 63 MB、arm64 で約 909 MB です（入ったあとは arm64 で約 147 MB）
+- 常駐するメモリは約 226 MB です（PostgreSQL は約 47 MB）。
+- はじめて入れるときのダウンロードは、x86_64 で約 63 MB、arm64 で約 909 MB です（入ったあとは arm64 で約 147 MB）。
 
 ## Console から管理する
 

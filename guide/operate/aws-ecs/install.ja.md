@@ -58,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | `params/30-ingress` | Console の名前とゾーン、サインインを許す人、IdP。`<fill-in: …>` はここにあります |
 | `optional/40-ec2-pool`・`50-tts`・`60-engines` | 使う層のファイルを `params/` に写します。ファイルがあることが依頼になります。プールを使うときは、`params/30-ingress` に `WsRuntime=ecs-ec2` も書きます |
 
-1. [サービスにリンクされたロール](#はじめる前にアカウントごとに-1-回)を作り、[シークレットを SSM に入れ](#1-control-plane-のシークレットを-ssm-に入れる)ます（事前確認がそれらの有無を調べます）。`crane` も入れておきます。IdP にはリダイレクト URI を登録します（[手順 2](#2-idp-にリダイレクト-uri-を登録する)）
+1. [サービスにリンクされたロール](#はじめる前にアカウントごとに-1-回)を作り、[シークレットを SSM に入れ](#1-control-plane-のシークレットを-ssm-に入れる)ます（事前確認がそれらの有無を調べます）。`crane` も入れておきます。IdP にはリダイレクト URI を登録します（[手順 2](#2-idp-にリダイレクト-uri-を登録する)）。
 2. リポジトリのルートで、ディレクトリをリポジトリの外へ写して埋めます。あなたのゾーンやアドレスが入るので、写しはリポジトリの外に置きます。
 
    ```bash
@@ -66,7 +66,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
    $EDITOR ~/af-first-build/params/30-ingress
    ```
 
-3. 計画を読んでから構築します（これもリポジトリのルートで実行します）
+3. 計画を読んでから構築します（これもリポジトリのルートで実行します）。
 
    ```bash
    deploy/aws/ecs/standup.sh --profile <p> --region <r> --params-dir ~/af-first-build --image-tag <v>
@@ -226,7 +226,7 @@ aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
   --name /af-cp/github-client-secret --value "<GITHUB_OAUTH_CLIENT_SECRET>"
 ```
 
-- GitHub でのサインインには、`30-ingress` の `GithubAllowedOrgs`（ボタンを出す）と `GithubClientId` も使い、`GithubAllowedDomains` も入れることを勧めます（[`cfn/PARAMETERS.md` の `GithubAllowedOrgs`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)）。上のシークレットは既定の `GithubLoginSecret=off` のときのものです。サインイン専用のアプリを分けるなら、代わりに `github-login-client-secret` を使います（[GitHub sign-in extras](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#github-sign-in-extras)）
+- GitHub でのサインインには、`30-ingress` の `GithubAllowedOrgs`（ボタンを出す）と `GithubClientId` も使い、`GithubAllowedDomains` も入れることを勧めます（[`cfn/PARAMETERS.md` の `GithubAllowedOrgs`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)）。上のシークレットは既定の `GithubLoginSecret=off` のときのものです。サインイン専用のアプリを分けるなら、代わりに `github-login-client-secret` を使います（[GitHub sign-in extras](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#github-sign-in-extras)）。
 - IdP のシークレットは、使う IdP の分だけ入れます。値は自分のターミナルで入力し、共有の画面には出さないでください。
 - `master-key` を `aws/ssm` ではなく自前の KMS キーで暗号化するときは、その `put-parameter` に `--key-id <キーの ARN>` を足します。そのうえで、**先に** `20-platform` の `MasterKeyKmsKeyArn` を同じ ARN にしておきます。Control Plane のタスクが起動する前に、実行ロールに `kms:Decrypt` の権限が要るからです。詳しくは [保存時のキーを AWS KMS にする](../keys/kms.ja.md#afmasterkey-のパラメータを自前のキーで暗号化する) にあります。
 
@@ -278,7 +278,7 @@ ACM の DNS 検証と Route 53 のエイリアスは自動で設定されます�
 
 1. `https://<your-fqdn>/readyz` が 200 を返すことを確かめます。`/healthz` はデータベースが落ちていても 200 を返すので、確かめるのは `/readyz` です。
 2. Console を開き、`SuperAdminEmails` の人でサインインします。
-3. 費用をメンバーごとに分けるなら、ここでワークスペースを 1 つ起動します（[費用をメンバーごとに分ける](#費用をメンバーごとに分ける任意)）
+3. 費用をメンバーごとに分けるなら、ここでワークスペースを 1 つ起動します（[費用をメンバーごとに分ける](#費用をメンバーごとに分ける任意)）。
 
 ## 費用をメンバーごとに分ける（任意）
 
@@ -286,11 +286,11 @@ ACM の DNS 検証と Route 53 のエイリアスは自動で設定されます�
 
 **スタックをデプロイしただけでは何も起きません。** テンプレートが付けるのは `CpTaskRole` の `ce:GetCostAndUsage` の権限だけです。タグを書くのは動いている Control Plane で、コスト配分タグを有効にする CloudFormation のリソースはありません。順番は次のとおりです。
 
-1. 構築する前に、Cost Explorer が使えることを確かめておきます（[Cost Explorer を使えるようにする](#cost-explorer-を使えるようにする任意)）
-2. スタックをデプロイし、Control Plane を起動します（このページの上の手順）
+1. 構築する前に、Cost Explorer が使えることを確かめておきます（[Cost Explorer を使えるようにする](#cost-explorer-を使えるようにする任意)）。
+2. スタックをデプロイし、Control Plane を起動します（このページの上の手順）。
 3. **ワークスペースを 1 つ起動します。** Control Plane がリソースにタグを書きます。誰も使っていなくても、構築した日に起動してください。
-4. AWS がタグのキーを見つけるのを待ちます（最大 24 時間）
-5. コスト配分タグを有効にします。**ふだんは Control Plane が自動で行います**（下を参照）
+4. AWS がタグのキーを見つけるのを待ちます（最大 24 時間）。
+5. コスト配分タグを有効にします。**ふだんは Control Plane が自動で行います**（下を参照）。
 
 | 要点 | 中身 |
 |---|---|

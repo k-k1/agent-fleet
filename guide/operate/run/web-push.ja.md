@@ -38,7 +38,7 @@ Web Push は、セッションが質問したとき・承認を求めたとき�
    | `AF_WEB_PUSH_ENDPOINT_HOSTS` | 任意。受け付けるプッシュサービスのホストを足す。カンマ区切りで、先頭のドットはサブドメイン全部（`.push.example.com`） |
    | `AF_NOTIFICATION_DRAIN_INTERVAL` | 任意。既定は `15s`。動いているワークスペースの通知を Control Plane が集める間隔。Console を開いていなくても、質問がスマートフォンに届くようにする。Web Push がオンのときだけ動く |
 
-3. ログに `web push enabled` が出ているか確かめ、メンバーとして設定 →「通知」を開き、端末のプッシュをオンにします（[通知を受け取る](../../user/settings/notifications.ja.md#スマートフォンにプッシュ通知を受け取る)）
+3. ログに `web push enabled` が出ているか確かめ、メンバーとして設定 →「通知」を開き、端末のプッシュをオンにします（[通知を受け取る](../../user/settings/notifications.ja.md#スマートフォンにプッシュ通知を受け取る)）。
 
 `AF_WEB_PUSH=true` なのに鍵や連絡先がない・形が違うときは、Control Plane はログに警告を出し、Web Push をオフにして動き続けます。止まりはしません。
 
@@ -46,7 +46,7 @@ Web Push は、セッションが質問したとき・承認を求めたとき�
 
 AWS の ECS 配備（`ecs`・`ecs-ec2`）では、Control Plane の環境は `30-ingress` スタックなので、Web Push はそのパラメータで設定します。タスク定義に手で足した変数は、新しいタスク定義を登録する更新（新しいイメージタグなど）で元に戻ります。
 
-1. 手順 1 と同じ方法で鍵を作り、Web Push をオンにする**前に** SSM に SecureString として入れます。存在しないパラメータを指すスイッチはタスクを起動できなくし、`standup.sh` も鍵がなければ止まります
+1. 手順 1 と同じ方法で鍵を作り、Web Push をオンにする**前に** SSM に SecureString として入れます。存在しないパラメータを指すスイッチはタスクを起動できなくし、`standup.sh` も鍵がなければ止まります。
 
    ```bash
    aws ssm put-parameter --profile <profile> --region <region> --type SecureString \
@@ -56,7 +56,7 @@ AWS の ECS 配備（`ecs`・`ecs-ec2`）では、Control Plane の環境は `30
 
    `<SsmPrefix>` は `30-ingress` のパラメータで、既定は `/af-cp` です。実行ロールはすでに読めます。既定のままにしてください。`/af-cp/` と `/af-ws/` の外にすると、実行ロールの `ssm-read` ポリシーを広げる必要があります。値は自分の端末で生成し、控えをシークレットの保管場所に残してください。鍵をなくす・替えると、メンバーの購読はすべて無効になります。
 
-2. スイッチと連絡先を付けて `30-ingress` をデプロイします
+2. スイッチと連絡先を付けて `30-ingress` をデプロイします。
 
    ```bash
    cd deploy/aws/ecs

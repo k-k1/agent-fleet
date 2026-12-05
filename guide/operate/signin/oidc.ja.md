@@ -22,7 +22,7 @@ Okta・Keycloak・Auth0・Cognito・GitLab など、OIDC に対応した IdP で
 
 IdP の管理画面で、**機密クライアント**（client secret を持つ Web アプリ）を登録します。
 
-- リダイレクト URI は `https://<PUBLIC_DOMAIN>/oauth2/callback` です（[リダイレクト URI を登録する](overview.ja.md#リダイレクト-uri-を登録する)）
+- リダイレクト URI は `https://<PUBLIC_DOMAIN>/oauth2/callback` です（[リダイレクト URI を登録する](overview.ja.md#リダイレクト-uri-を登録する)）。
 - client ID と client secret を控えます。
 
 issuer は、IdP ごとに次の形をしています。管理画面で探すときの目安にしてください。
@@ -51,8 +51,8 @@ AF_OIDC_OKTA_TRUST=email_verified
   - 出さないが、issuer が 1 つのディレクトリに固定されているなら `issuer`
   - 迷ったら `email_verified` から始めます。合っていなくても、拒否されて理由がログに残るだけで、通ってはいけない人が通ることはありません。
 - issuer は `https` にします。`http` は、ローカルの Keycloak や Dex で開発するときのために `localhost`・`127.0.0.1`・`::1` にだけ許され、そのとき Control Plane は警告を出します。
-- id を並べれば、ボタンも増えます（`AF_OIDC_PROVIDERS=entra,okta` など）
-- id の決まり、ふだんは要らない設定（スコープ・PKCE・IdP ごとの許可リスト）、別のアプリ登録をまたいで同じ人と見なす設定は、Entra と同じです（[Microsoft Entra ID でサインインする](entra.ja.md)）
+- id を並べれば、ボタンも増えます（`AF_OIDC_PROVIDERS=entra,okta` など）。
+- id の決まり、ふだんは要らない設定（スコープ・PKCE・IdP ごとの許可リスト）、別のアプリ登録をまたいで同じ人と見なす設定は、Entra と同じです（[Microsoft Entra ID でサインインする](entra.ja.md)）。
 
 書いたら Control Plane を起動し直し、[動いたことを確かめる](overview.ja.md#動いたことを確かめる) の手順で確認します。
 

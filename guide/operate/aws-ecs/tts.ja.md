@@ -61,7 +61,7 @@ TaskMemory=4096
 
 ### 動いている配備に手で足す
 
-1. `20-platform` をデプロイします（リポジトリを作ります）
+1. `20-platform` をデプロイします（リポジトリを作ります）。
 2. `crane copy` でイメージを ECR にコピーします。
 3. `50-tts` をデプロイします。
 4. `ecs update-service --desired-count 0` で 0 台にします。
@@ -90,7 +90,7 @@ Control Plane 側に要るのは、`30-ingress` の 2 つのパラメータだ�
 管理画面のスイッチは、`off`・`on`・`ondemand` の 3 つのモードのどれかを保存します。管理下のエンジンで値が未設定なら `ondemand` です。
 
 - `ondemand` では、読み上げの需要がたまると Control Plane がエンジンを起動し、だれも聞いていなければ止めます。
-- **自動の起動と停止は、すべて監査ログに残ります**（`tts.engine.auto`、実行者 `tts-controller`）
+- **自動の起動と停止は、すべて監査ログに残ります**（`tts.engine.auto`、実行者 `tts-controller`）。
 - 既定のままなら設定は要りません。どれも Control Plane の環境変数で変えられ、このテンプレートはどれも設定しません。
 
 | 環境変数 | 既定 | 中身 |

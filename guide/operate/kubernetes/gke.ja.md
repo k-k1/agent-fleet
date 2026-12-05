@@ -55,7 +55,7 @@ OVERLAY="deploy/kubernetes/overlays/$PREFIX"   # 自分のオーバーレイ。�
      --project "$PROJECT"
    ```
 3. リージョンの SSD の割り当てを、配備が使いうる量と比べます。足りなければここで引き上げます（[ディスクの割り当て（GKE）](overview.ja.md#ディスクの割り当てgke)）。新しいプロジェクトの 500 GB では、既定値のままだと 2 台めのワークスペースノードを追加できません。
-4. ドメインの Cloud DNS マネージドゾーンが、プロジェクトにすでにあることを確かめます（P13）
+4. ドメインの Cloud DNS マネージドゾーンが、プロジェクトにすでにあることを確かめます（P13）。
 5. ステート用バケットがなければ、バージョニングをオンにして作ります。
    ```bash
    gcloud storage buckets create gs://<state-bucket> --project "$PROJECT" --location "$REGION" \
@@ -287,7 +287,7 @@ kubectl -n "$PREFIX-cp" create secret generic af-cp-secrets \
 ```
 
 - Secret ができるまで、CP の Pod は `CreateContainerConfigError` で待ち、できると自分で起動します。
-- `AF_MASTER_KEY` は `head -c 32 /dev/urandom | base64` で作ります（compose と同じです）。Kubernetes の Secret や手元のファイルだけでなく、このクラスターより長く残る場所（Secret Manager やシークレットストア）に保管します（P14）
+- `AF_MASTER_KEY` は `head -c 32 /dev/urandom | base64` で作ります（compose と同じです）。Kubernetes の Secret や手元のファイルだけでなく、このクラスターより長く残る場所（Secret Manager やシークレットストア）に保管します（P14）。
 - CP を作り直すとき（新しいクラスター、`af-cp-secrets` の削除）にまた要ります。違うキーでは、古いキーで暗号化したものを読めません。
 - ほかのサインインのシークレット（`AF_OIDC_<ID>_CLIENT_SECRET`、`GITHUB_OAUTH_CLIENT_SECRET`）も同じ Secret に入れます。
 - 1 つを入れ替えるときは、`kubectl create secret … --dry-run=client -o yaml | kubectl apply -f -` のあと `kubectl -n "$PREFIX-cp" rollout restart deployment/af-cp` を実行します。
@@ -303,7 +303,7 @@ Gateway `af-cp`（`components/gke/gateway.yaml`）が、GKE に**グローバル
 | アイドル（誰も入力しないターミナル、静かなセッション） | バックエンドサービスの `timeoutSec` のあと。既定は 30 秒で、同じファイルの `GCPBackendPolicy` `af-cp` が 3600 にしている |
 | 使用中 | `timeoutSec` にかかわらず 24 時間のあと。設定では無効にできないので、Console が再接続する |
 
-- `timeoutSec` を変えるには、そのファイルで値を変え、オーバーレイを `kubectl apply -k` します。GKE は数分でバックエンドサービスを更新します（`gcloud compute backend-services list --project "$PROJECT"` に値が出ます）
+- `timeoutSec` を変えるには、そのファイルで値を変え、オーバーレイを `kubectl apply -k` します。GKE は数分でバックエンドサービスを更新します（`gcloud compute backend-services list --project "$PROJECT"` に値が出ます）。
 - Console は同じソケットで、5 秒ごとの往復の ping と 15 秒ごとのハートビートを送ります。誰も入力していないターミナルが、`timeoutSec` の 3600 秒を過ぎてから 67 分以上つながったままだった例があります。ping によって、接続がアイドルと見なされなかったためです。
 - 隠れたタブ、凍結したページ、スリープしたマシンではブラウザがタイマーを遅らせたり止めたりすることがあり、そのときどうなるかは確かめていません。
 - 24 時間の切断は、実際に 24 時間待っては確かめていません。強制的な切断（CP の再起動）は確かめています。ターミナルペインに `[disconnected]` と出て、クリックするとページを再読み込みせずに数秒で再接続し、シェルとその tmux セッションはそのまま残ります。ロードバランサーによる切断もブラウザには同じ不正な切断として届くので、同じように戻ります。

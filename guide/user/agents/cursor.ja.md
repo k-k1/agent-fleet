@@ -37,10 +37,10 @@ Cursor のアカウントでログインすると、Cursor CLI（cursor）をセ
 - プランの残りは、Cursor のダッシュボードで確かめてください。ワークスペース操作バーの使用量チップはありません。
 - **「エージェントへの指示」は届きません。** Cursor は User Rules を Cursor のアカウント側に持ち、ワークスペースに置き場がないためです。
 - **アシスタントとして使うときは読み取り専用です**。
-- **ターミナル（CLI）のセッションでは、ターンごとのトークン数が記録されます。** ⚙設定 →「エージェント使用量」に「一部のみ」として出ます（[料金と使用量を確かめる](usage.ja.md#何にトークンを使ったかを見る)）
+- **ターミナル（CLI）のセッションでは、ターンごとのトークン数が記録されます。** ⚙設定 →「エージェント使用量」に「一部のみ」として出ます（[料金と使用量を確かめる](usage.ja.md#何にトークンを使ったかを見る)）。
 - 記録のために、Agent Fleet は `~/.cursor/hooks.json` に `stop` のエントリを足します。同じファイルのほかのエントリはそのまま残ります。
 - 停止したマネージドのセッションは、会話の履歴を表示できません。読める履歴を残したいときは、ターミナル（CLI）で起動します。
-- **AWS や Google Cloud のコマンドを頼むときは、ツールの名前を書き添えます。** Cursor だけは、`af-aws-exec` と `af-gcloud-exec` の使い方を最初から知りません（[AWS SSO を使う](../integrations/aws-sso.ja.md)、[Google Cloud を使う](../integrations/gcloud.ja.md)）
+- **AWS や Google Cloud のコマンドを頼むときは、ツールの名前を書き添えます。** Cursor だけは、`af-aws-exec` と `af-gcloud-exec` の使い方を最初から知りません（[AWS SSO を使う](../integrations/aws-sso.ja.md)、[Google Cloud を使う](../integrations/gcloud.ja.md)）。
 
 ## 困ったとき
 

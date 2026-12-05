@@ -84,8 +84,8 @@ Mac のブラウザで `http://127.0.0.1:8099` を開きます。
 
 macOS には bubblewrap も Linux のユーザー名前空間もなく、ワークスペースの rootfs は Linux です。そのため macOS 用のパッケージはなく、`install.sh` は Mac では実行を断ります。
 
-1. Linux の VM を用意します（Lima、OrbStack のマシン（`orb create ubuntu`）など）
-2. VM の中で `linux-arm64` のパッケージを入れ、`af start` します（[ネイティブパッケージを入れる](../native/install.ja.md)）
+1. Linux の VM を用意します（Lima、OrbStack のマシン（`orb create ubuntu`）など）。
+2. VM の中で `linux-arm64` のパッケージを入れ、`af start` します（[ネイティブパッケージを入れる](../native/install.ja.md)）。
 3. Mac のブラウザから、VM のポートフォワードで `http://localhost:8099` を開きます。
 
 - Lima の Ubuntu LTS のテンプレートと、OrbStack のマシンで、インストール・起動・ワークスペースの起動・停止→起動を確かめてあります。OrbStack のマシンのポートは、Mac の `localhost` にも届きます。

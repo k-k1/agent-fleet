@@ -78,9 +78,9 @@ source_of_truth: "ワークスペースの Claude Code の設定フォルダ（$
 ## フックを書くときの注意
 
 - **Agent Fleet のフックは編集しないでください。** `settings.json` には、Console にセッションの状態を伝えるためのエントリが入っています。
-  コマンドが `session-status` か `session-push-notification` を実行するエントリです。なくなると、そのセッションの状態が Console に出なくなります（Agent が起動時に足し直します）
+  コマンドが `session-status` か `session-push-notification` を実行するエントリです。なくなると、そのセッションの状態が Console に出なくなります（Agent が起動時に足し直します）。
 - `/model` の切り替えで claude が「Switch model?」と止まらないようにする `PreModelSwitch` のエントリも Agent Fleet のものです。切り替えたあとの次のメッセージでは、履歴全体がキャッシュの効かない料金で読み直されます。
-- RTK のエントリ（`rtk hook claude`）は、編集ではなく Claude Code のカードの RTK で切り替えます（[料金と使用量を確かめる](usage.ja.md#rtk-でトークンを節約する)）
+- RTK のエントリ（`rtk hook claude`）は、編集ではなく Claude Code のカードの RTK で切り替えます（[料金と使用量を確かめる](usage.ja.md#rtk-でトークンを節約する)）。
 - **自分のフックとほかのキーは残ります。** 同じマッチャー（`Bash` など）に置いた自分のフックも、RTK を切り替えても消えません。
 - **コマンドに `session-status` という語を入れないでください。** Agent Fleet のエントリと取り違えられます。
 - **ワークスペースで動くように書きます。** 頼れるのは、イメージにあるもの（bash・jq・node・python）と、`~/.local` に自分で入れたものだけです。
