@@ -1,5 +1,5 @@
 ---
-audience: "People who want a teammate to carry on one of their sessions"
+audience: "anyone who wants another member of the same tenant to continue a session"
 source_of_truth: "The Console's session ⋯ menu \"Hand off to a member…\" and the recipient's screens"
 ---
 
@@ -7,140 +7,117 @@ source_of_truth: "The Console's session ⋯ menu \"Hand off to a member…\" and
 
 English | [日本語](hand-over.ja.md)
 
-You can ask a member of the same tenant to carry on a session. When they launch from the handoff, a new session starts in their workspace.
-For a repository handoff, they can continue from the branch you pushed.
-
-## How it works
-
-| What you do | What your teammate and the agent do |
-|---|---|
-| Share the session with them, then send a handoff text with "**Hand off to a member…**" | The handoff reaches their inbox, their notifications and the shared conversation |
-| If there are commits not pushed yet, choose "**Push, then send**" | When they launch from the launch dialog, the new session receives the handoff text as its first instruction |
-| Check the outcome on the card's status line | If they never answer, the offer expires after 7 days |
+Hand off a session to another member of the same tenant so they can continue the work in their own workspace. For repository-based sessions, the recipient launches directly from the branch you pushed.
 
 > [!NOTE]
-> The session's ⋯ menu has three similar items.
+> The session **⋯** menu contains three distinct options:
 >
-> | Item | What happens |
+> | Option | Behavior |
 > |---|---|
-> | **Share…** | Shows the conversation to someone, read-only. No new session starts ([Share a conversation](share.md)) |
-> | **Hand off to another agent…** | Starts a new session with the context in **your own** workspace ([Hand off to another session or agent](../sessions/handoff.md)) |
-> | **Hand off to a member…** | This page. The new session starts in **their** workspace |
+> | **Share…** | Grants read-only access to the conversation without starting a new session ([Share a conversation](share.md)). |
+> | **Hand off to another agent…** | Starts a new session with context in **your own** workspace ([Hand off to another session or agent](../sessions/handoff.md)). |
+> | **Hand off to a member…** | This workflow: starts a new session in **the recipient's** workspace. |
 
-## Before you send
+## Prerequisites
 
-- **The session is shared with them.** You can only send to members this session is already shared with. A "View only"
-  share is enough. If it is shared with nobody, the dialog shows "**Share this session**" first
-- **Your workspace is running.** The item appears only on a session with a conversation whose working folder still exists
-- **You are on a branch.** A detached HEAD cannot be handed off: check out a branch first
+- **Session shared with recipient**: You can hand off only to members who already have share access to the session ("View only" is sufficient). If the session is not shared with anyone yet, the dialog offers **Share this session**.
+- **Running workspace and existing directory**: The menu item appears only for non-terminal sessions with a conversation whose working folder still exists.
+- **Branch checked out**: Detached `HEAD` cannot be handed off; check out a branch first.
 
 ## Send a handoff
 
-1. Open the "**Hand off to a member**" dialog from either place
-   - "**Hand off to a member…**" in the session's ⋯ menu (the menu is pictured in [Stop and resume a session](../sessions/stop-resume.md)). The handoff text starts empty and you write it
-   - "**Hand off to a member**" on a handoff proposal card in the conversation. The card's proposal is filled in. A card comes from "**Hand off to another agent…**", or from the agent when it proposes one itself
-2. Pick the person in "**Hand off to**", and fill in "**Name for the new session**" and "**Handoff text**"
-3. Press "**Send handoff**"
+1. Open the **Hand off to a member** dialog from either entry point:
+   - **Hand off to a member…** in the session's **⋯** menu (pictured in [Stop and resume a session](../sessions/stop-resume.md)). The handoff text starts empty.
+   - **Hand off to a member** on a handoff proposal card in the conversation, which pre-fills the card's proposal (generated via **Hand off to another agent…** or proposed by the agent).
+2. Select the recipient under **Hand off to**, and enter **Name for the new session** and **Handoff text**.
+3. Click **Send handoff**.
 
 ![The "Hand off to a member" dialog: hanako@example.com in Hand off to, a note that there are unpushed commits with "Push, then send" ticked, then the name for the new session and the handoff text](../../assets/team-handover-en-light.webp)
 
-What reaches them is the name, the handoff text, and the repository, branch and commit read from your working copy.
-Files on your disk do not travel.
+The recipient receives the session name, handoff text, and the repository, branch, and commit metadata from your working directory. Local files on your disk are not transferred.
 
-- A session can have one offer waiting at a time
-- Editing the card after sending does not change what they received
+- Each session can have at most one pending handoff offer at a time.
+- Editing a proposal card after sending does not update the already-sent offer.
 
-### When there are commits not pushed yet
+### Unpushed commits and uncommitted changes
 
-They cannot see your disk, so an offer with unpushed commits, or on a branch that was never pushed, is not sent as it is.
-The dialog says why.
+Because the recipient cannot access your local disk, offers with unpushed commits or an unpushed branch cannot be sent directly. The dialog prompts you based on the Git state:
 
-| State | How to send |
+| Git state | How to send |
 |---|---|
-| Commits not pushed yet, or a branch never pushed | Tick "**Push, then send**" and send. Only the commits shown are pushed, to the branch of the same name on `origin`, then the state is checked again before sending. No force push, tags or submodules |
-| Uncommitted changes | Uncommitted changes are not pushed. You can send only after ticking "**Send anyway; I understand uncommitted changes are not handed over**" |
-| Detached HEAD | Cannot be sent. Check out a branch and try again |
+| Unpushed commits or unpushed branch | Tick **Push, then send**. Only the listed commits are pushed to the matching branch name on `origin`, and the state is rechecked before sending (no force push, tags, or submodules). |
+| Uncommitted changes | Uncommitted edits are never pushed. You can send only after ticking **Send anyway; I understand uncommitted changes are not handed over**. |
+| Detached HEAD | Cannot be sent. Check out a branch and retry. |
 
-If git refuses the push, nothing is sent and git's message appears in the dialog.
+If `git push` fails, nothing is sent and Git's error output is shown in the dialog.
 
-### A session that runs in a space
+### Sessions running in a space
 
-A [space](../sessions/spaces.md) is a folder of its own, not a repository, so its files and the session's attachments stay
-in your home and never reach the recipient. They get the handoff text and nothing else.
+A [space](../sessions/spaces.md) is a standalone directory rather than a Git repository, so files in the space and session attachments stay in your home directory. Only the handoff text is delivered.
 
-- The dialog says so and asks you to tick "**Send anyway; I understand the space's files are not handed over**" before
-  "**Send handoff**" is enabled. The tick is for that warning alone: if the dialog's state changes to another warning
-  while it is open, it starts unticked again. Put what the recipient needs into the handoff text
-- A space that is also a git working copy is still checked like a repository: unpushed commits block the send, and
-  "**Push, then send**" is offered. The recipient gets a space handoff. Put any repository or branch details
-  they need in the handoff text
+- The dialog warns you and disables **Send handoff** until you tick **Send anyway; I understand the space's files are not handed over**.
+- That confirmation applies only to the current warning; if the dialog state changes to another warning while open, the checkbox resets. Include all necessary context in the handoff text.
+- A space that also holds a Git repository goes through standard repository checks: unpushed commits block sending until **Push, then send** is checked. The recipient still receives it as a space handoff, so document any repository or branch details in the handoff text.
 
-### "Hand off to a member…" is not in the menu
+## Track offer status
 
-The workspace is stopped, or the session's working folder is gone. Start the workspace and open the menu again.
-Shell and SSM terminal sessions cannot be handed off.
+The sender's card shows the current handoff status:
 
-### The person is not in "Hand off to"
-
-The session is not shared with them yet. Share it from "**Share this session**".
-
-## After you send
-
-The sender's card shows where the offer stands.
-
-| Shown | Meaning |
+| Status text | Meaning |
 |---|---|
-| "Handed off to … — waiting" | Waiting for their answer |
-| "… is starting a session from this handoff" | They pressed launch. Meanwhile it cannot be withdrawn and does not expire |
-| "… took this over" | A session started in their workspace |
-| "… declined" | They declined |
-| "Handoff withdrawn" | You withdrew it |
-| "Handoff expired" | No answer for 7 days. The sender is notified |
+| "Handed off to … — waiting" | Waiting for the recipient's response. |
+| "… is starting a session from this handoff" | The recipient initiated launch; withdrawal and expiration are paused. |
+| "… took this over" | A session successfully started in the recipient's workspace. |
+| "… declined" | The recipient declined the offer. |
+| "Handoff withdrawn" | You withdrew the offer. |
+| "Handoff expired" | No response after 7 days; the sender receives a notification. |
 
 ### Withdraw or resend
 
-There is no button just for withdrawing. While the offer waits, press "**Start new session**" on the card: after a confirmation
-("**Withdraw and start**") the offer is withdrawn and the launch dialog opens. This keeps the same work from starting on both sides.
+There is no separate withdraw button. While an offer is waiting, click **Start new session** on the card; after confirming (**Withdraw and start**), the pending offer is withdrawn and your launch dialog opens, preventing duplicate work. To revise and resend the handoff text, withdraw using this flow and send a new offer.
 
-To change the text, withdraw this way and send again.
+## Accept a received handoff
 
-## Take over a handoff you received
+The recipient sees incoming handoffs in three places:
 
-A handoff shows up for the recipient in three places.
-
-- At the top of the inbox's "**Received**" tab ("**Handoffs from members**"). It counts on the inbox badge until you take it or decline it ([inbox](inbox.md))
+- At the top of **Received** in the inbox (**Handoffs from members**), counted in the inbox badge until accepted or declined ([Ask a teammate through the inbox](inbox.md))
 - Notifications
-- A banner above the shared conversation ("**Review and take it over**")
+- A banner above the shared conversation (**Review and take it over**)
 
-To take it:
+To accept the handoff:
 
-1. For a repository handoff, select a "**Working copy**" and press "**Take it over**". If your workspace has no working copy yet, clone the source repository first.
-   For a space handoff, read the handoff text and the note about the files staying with the sender, then press "**Take it over**"
-2. The usual launch dialog opens with everything filled in. Check it and launch. For a handoff from a space it is the
-   new-space dialog, and the session starts in a new space under `~/spaces`. It first asks your workspace whether it can
-   start in a space; if the workspace is stopped or does not answer, nothing starts and you are told to start it and
-   take the handoff again
+1. For a repository handoff, select a **Working copy** and click **Take it over** (clone the repository first if it is not yet in your workspace). For a space handoff, review the handoff text and the notice that files stay with the sender, then click **Take it over**.
+2. Review the pre-populated launch dialog and start the session.
+   - Space handoffs open the new-space launch dialog and create a fresh space under `~/spaces`.
+   - Before opening, the Console checks whether your workspace can launch in a space; if the workspace is stopped or unresponsive, nothing launches and you are prompted to start it and retry.
 
-The session runs in the recipient's workspace and its cost is theirs. To refuse, press "**Decline**".
+The new session runs in the recipient's workspace under their account. Click **Decline** to refuse an offer.
 
-### Taking it says no session was started
+## Troubleshooting
 
-The offer is claimed when the recipient presses launch, not when the dialog opens.
-If the sender withdrew it first, or it is already launching from another screen, nothing starts and the reason is shown.
-Opening the notification of an offer that can no longer be taken only says so.
+### "Hand off to a member…" is not in the menu
 
-### You pressed launch and cannot tell whether a session started
+Either your workspace is stopped or the session's working directory no longer exists. Start the workspace and reopen the menu. Shell and SSM terminal sessions cannot be handed off.
 
-Once the launch is committed, the offer stays held for the recipient even without an answer.
+### The recipient does not appear under "Hand off to"
 
-1. Press launch again. It checks whether the session started
-2. If it is still unknown 10 minutes after the launch was committed, "**Not in my workspace — give it back**" appears. It returns the offer to the sender
+The session has not been shared with that member yet. Use **Share this session** first.
 
-Giving it back does not cancel the earlier launch. If that session appears later, the same work runs twice, so tell the sender.
-A launch that stopped before being committed releases its hold after 10 minutes.
+### Accepting says no session was started
+
+The offer is claimed only when the recipient clicks launch, not when opening the dialog. If the sender already withdrew it or another tab is already launching it, nothing starts and the reason is displayed. Opening a notification for a stale offer shows the same message.
+
+### Unclear whether a session started after pressing launch
+
+Once launch is committed, the offer remains reserved for the recipient even if the response times out.
+
+1. Click launch again to check whether the session actually started.
+2. If status remains unknown 10 minutes after commit, **Not in my workspace — give it back** appears so you can return the offer to the sender.
+
+Returning the offer does not cancel the earlier launch attempt. If the session appears later, the same task would run twice, so inform the sender. Launches aborted before commit release their lock automatically after 10 minutes.
 
 ## Related
 
-- [Share a conversation](share.md): share the session with them before handing it over
-- [Ask a teammate through the inbox](inbox.md): where received handoffs are listed
-- [Hand off to another session or agent](../sessions/handoff.md): continue in your own workspace
+- [Share a conversation](share.md): share the session before handing it off
+- [Ask a teammate through the inbox](inbox.md): view received handoffs in the inbox
+- [Hand off to another session or agent](../sessions/handoff.md): continue work in your own workspace

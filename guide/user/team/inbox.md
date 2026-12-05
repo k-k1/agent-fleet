@@ -1,5 +1,5 @@
 ---
-audience: "People who send requests or messages to members of the same tenant"
+audience: "anyone who sends work requests or messages to members of the same tenant"
 source_of_truth: "The Console's \"Inbox\" in the bar at the top of the screen"
 ---
 
@@ -7,149 +7,134 @@ source_of_truth: "The Console's \"Inbox\" in the bar at the top of the screen"
 
 English | [日本語](inbox.ja.md)
 
-The inbox lets you send work requests and messages to members of the same tenant. Whoever takes a request can start a
-session from it in their own workspace.
+Use the inbox to send work requests and messages to members of the same tenant. Any recipient who takes a request can launch a session from it directly in their own workspace.
 
-## How it works
+Agents can neither read nor send inbox items; nothing reaches an agent until you import a recipe or launch a session. The inbox sits next to the bell icon in the top bar and uses its own badge separate from the notification center.
 
-| What you do | What your teammate and the agent do |
-|---|---|
-| Write a request or a message under "**New**" in the inbox and send it | It reaches the recipients' inboxes with a badge and a toast |
-| "**Take it**" on a request you received | The first person to take it becomes the assignee, and the other recipients see who that is |
-| "**Start a session**" from a request, or "**Take into my memos**" for a recipe | The session runs in your workspace, under your account |
-| — | Agents can neither read nor send inbox items. Nothing reaches an agent until you take it in |
+## Send a request or message
 
-The inbox sits next to the bell in the bar at the top of the screen. It has its own badge and is not part of the notification centre.
-
-## Send a request or a message
-
-1. Open the inbox and choose "**New**"
-2. Under "**Kind**", choose "**Request**" or "**Message**"
-3. Search for people under "**To**", pick them, and write the "**Message**"
-4. Press "**Send**"
+1. Open the inbox and select **New**.
+2. Choose **Request** or **Message** under **Kind**.
+3. Search for recipients under **To** and write the **Message**.
+4. Click **Send**.
 
 ![The inbox's New tab: Request chosen as the kind, suggested recipients, the message, and "Attach a recipe" ticked with the prompt, agent, model, effort and repository fields, then an optional "Attach a session" field below the recipe, left empty in the example](../../assets/team-inbox-compose-en-light.webp)
 
-- Either every recipient gets it or none does. If one of them does not accept items from you, nothing is sent and their name is shown
-- To have an agent write the request, have it draft a memo, then paste that into the message
+- Delivery is atomic: either every recipient receives the item or none does. If any recipient does not accept items from you, sending fails and names those recipients.
+- To have an agent draft a request, let it write a memo and paste that text into the message body.
 
 ### Attach a recipe
 
-Tick "**Attach a recipe**" to send how to start the session along with it.
+Tick **Attach a recipe** to bundle session launch parameters with your item:
 
-| Field | What goes in |
+| Field | Value |
 |---|---|
-| Prompt | The first instruction for the session |
-| Agent, model and effort (optional) | The agent, model and effort you recommend |
-| Repository (optional) | `owner/repo` on github.com or bitbucket.org. A pasted URL keeps no credentials or query |
+| Prompt | Initial instruction passed to the session. |
+| Agent, model, and effort (optional) | Recommended agent kind, model, and effort level. |
+| Repository (optional) | `owner/repo` on `github.com` or `bitbucket.org` (credentials and query strings are stripped from pasted URLs). |
 
-The recipient sees the repository apart from the prompt. Nothing is fetched or cloned on their side.
+Recipients see the repository metadata separately from the prompt; nothing is fetched or cloned automatically.
 
 ### Attach a session
 
-"**Attach a session (optional)**" lets you pick one of your sessions, or one shared with you.
+Use **Attach a session (optional)** to attach one of your own sessions or a session shared with you.
 
-- When you attach your own session, you can share it read-only with every recipient. The whole conversation is shared, including what is added later
-- The share and the message both happen, or neither does
-- A recipient who cannot see an attached session gets only a placeholder that says nothing about it. If you unshare it later, the card turns into that placeholder too
-- Withdrawing a request does not remove the share
+- When attaching your own session, you can share it read-only with all recipients. The entire conversation is shared, including subsequent updates.
+- Sharing and sending occur atomically; neither succeeds without the other.
+- Recipients without permission to view an attached session see an opaque placeholder. Unsharing later converts the card into the same placeholder.
+- Withdrawing a request does not revoke the session share.
 
-## Read what you received
+## Read received items
 
-The "**Received**" tab lists items in this order.
+The **Received** tab groups incoming items in the following order:
 
-| Heading | What is listed |
+| Section | Contents |
 |---|---|
-| Requests waiting for someone | Requests nobody has taken yet |
-| Handoffs from members | Offers sent through [Hand a session to a member](hand-over.md). They stay until you take them over or decline |
-| Requests you have taken | Requests you are the assignee of |
-| Everything else | Messages, and requests that are over |
+| Requests waiting for someone | Unclaimed requests. |
+| Handoffs from members | Offers sent via [Hand a session to a member](hand-over.md) until accepted or declined. |
+| Requests you have taken | Requests assigned to you. |
+| Everything else | Messages and completed or closed requests. |
 
 ![The inbox's Received tab: a request waiting for someone, a request you have taken (its session, the PR URL and final branch fields, Hand back and Mark done), and a message under everything else](../../assets/team-inbox-en-light.webp)
 
-## Take a request
+## Take and manage a request
 
-Each recipient of a request chooses "**Take it**" or "**Decline**". One person takes it: the first to press becomes the assignee.
+Each recipient of a request can choose **Take it** or **Decline**. A request has a single assignee—the first recipient to click **Take it**.
 
-The assignee can do the following.
+The assignee can perform the following actions:
 
-| Action | What it does |
+| Action | Behavior |
 |---|---|
-| Hand back | Returns the request to "Waiting for someone" |
-| Start a session | Pick a working copy and start the session in your own workspace. You can check it before it launches |
-| Record a PR | Fill in "**PR URL**" and "**Final branch**" and press "**Record**" |
-| Mark done | Closes the request |
+| Hand back | Returns the request to **Waiting for someone**. |
+| Start a session | Select a working copy and launch the session in your own workspace after reviewing the parameters. |
+| Record a PR | Enter **PR URL** and **Final branch**, then click **Record**. |
+| Mark done | Closes the request. |
 
-- A session started from a request carries the inbox mark in the left pane ("Started from an inbox request (sender: …)")
-- If the connection drops mid-launch and you cannot tell whether a session was created, do not start another.
-  Check your session list, and to retry, hand the request back and take it again
+- Sessions launched from a request display an inbox indicator in the left pane ("Started from an inbox request (sender: …)").
+- If the connection drops mid-launch and you cannot confirm whether a session was created, do not launch another immediately. Check your session list first; to retry, hand the request back and take it again.
 
 ### Request states
 
 | State | Meaning |
 |---|---|
-| Waiting for someone | Nobody has taken it yet |
-| Taken | Someone is the assignee |
-| Done | The assignee marked it done |
-| Declined by everyone | Every recipient declined, or nobody in the tenant can take it any more |
-| Withdrawn | The sender withdrew it. Work already started does not stop |
+| Waiting for someone | No assignee yet. |
+| Taken | Claimed by an assignee. |
+| Done | Marked done by the assignee. |
+| Declined by everyone | All recipients declined, or no eligible member remains in the tenant. |
+| Withdrawn | Withdrawn by the sender (already-started work does not stop). |
 
-The sender can press "**Withdraw**" while a request is "Waiting for someone" or "Taken".
-A request still open after 14 days is marked "**Open for 14+ days**".
+The sender can click **Withdraw** while a request is **Waiting for someone** or **Taken**. Requests still open after 14 days display an **Open for 14+ days** badge.
 
-## Take a recipe into your memos
+## Import a recipe into memos
 
-On an item with a recipe, "**Take into my memos**" copies the recipe into your memo queue as a memo of your own.
+On any item with a recipe, click **Take into my memos** to copy the recipe into your personal memo queue.
 
-- Only the person who took a request can take in its recipe. A message's recipe can be taken in by any recipient
-- Pressing it again keeps the same memo
-- A memo taken in this way is always sent on its own, never merged with other memos ([Collect memos and hand them over](../chat/memos.md))
+- Only the assignee can import a request's recipe; any recipient can import a message's recipe.
+- Clicking the button again keeps the same memo without creating duplicates.
+- Imported memos are always delivered standalone and are never merged with other memos ([Collect memos and hand them over](../chat/memos.md)).
 
-## Choose what you receive
+## Configure receiving preferences
 
-The "**Receiving**" tab decides the following.
+Configure preferences in the **Receiving** tab:
 
-| Setting | What it does |
+| Setting | Behavior |
 |---|---|
-| Accept from | "**Everyone in the tenant**" or "**Chosen members only**" |
-| Do not disturb | Mutes the badge and toasts only. Items still arrive, and nothing counts as declined |
-| Blocked | The people you blocked with "**Block this sender**". "**Unblock**" lets them through again |
+| Accept from | Choose **Everyone in the tenant** or **Chosen members only**. |
+| Do not disturb | Suppresses the badge and toast notifications only; items still arrive and are not marked declined. |
+| Blocked | Lists users blocked via **Block this sender**; click **Unblock** to allow them again. |
 
-Handoffs from members are outside these settings. They come only from members you share sessions with, and they count on the
-inbox badge even with Do not disturb on.
+Handoffs from members bypass these receiving preferences: they can be sent only by members with whom you share a session, and they still increment the inbox badge when **Do not disturb** is enabled.
 
 ## Limits and retention
 
-| Rule | Value |
+| Rule | Limit / duration |
 |---|---|
 | Recipients per item | Up to 20 |
-| Message | Up to 16 KiB (a recipe's prompt too) |
-| Items one person can send | Up to 30 an hour |
-| Open items from one sender to one person | Up to 10 |
-| Sessions attached to one item | Up to 5 |
-| A message is deleted | 90 days after it was sent |
-| A request is deleted | 90 days after it ended |
+| Message body | Up to 16 KiB (applies to recipe prompts as well) |
+| Items sent per user | Up to 30 per hour |
+| Open items from one sender to one recipient | Up to 10 |
+| Sessions attached per item | Up to 5 |
+| Message retention | Deleted 90 days after sending |
+| Request retention | Deleted 90 days after closing |
 
-Messages are stored encrypted when the deployment has a tenant key. Operators can decrypt them. Without a key, "**Receiving**" says so.
-Administrators get an audit record of who sent which kind to whom, each later step (take, decline, hand back, done, withdraw,
-PR recorded, taken in, launched), and blocks and unblocks. The message text is not recorded.
+Message bodies are stored encrypted when the deployment configures a tenant key, though operators can decrypt them (if no key is configured, **Receiving** notes this). Administrators receive audit logs of sender, recipients, kind, lifecycle transitions (take, decline, hand back, done, withdraw, PR recorded, imported, launched), and block/unblock events; message text itself is not logged.
 
-## When it goes wrong
+## Troubleshooting
 
-### "Some recipients do not accept items from you" and nothing is sent
+### "Some recipients do not accept items from you"
 
-A recipient accepts only chosen members, or has blocked you. Remove the named people from the recipients and send again.
+One or more recipients restrict senders to chosen members only or have blocked you. Remove the named users from **To** and resend.
 
-### "Some recipients already have too many pending items from you" and nothing is sent
+### "Some recipients already have too many pending items from you"
 
-That person already has 10 open items from you. Wait for them to clear, or withdraw some first.
+The named recipient already has 10 open items from you. Wait for them to clear or withdraw older requests before sending more.
 
 ### "You have no working copy" when starting a session
 
-The request's repository is not in your workspace yet. Clone it first ([Clone a repository](../code/clone.md)).
+The request's repository has not been cloned into your workspace yet. [Clone a repository](../code/clone.md) first, then start the session.
 
 ## Related
 
-- [Hand a session to a member](hand-over.md): ask someone to carry on a session in progress
-- [Share a conversation](share.md): manage the share of an attached session
-- [Collect memos and hand them over](../chat/memos.md): send a recipe you took in
+- [Hand a session to a member](hand-over.md): hand off an active session to a teammate
+- [Share a conversation](share.md): manage sharing on attached sessions
+- [Collect memos and hand them over](../chat/memos.md): send imported recipes to a session

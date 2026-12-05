@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to try an app with Google sign-in on a preview URL or on their own machine"
+audience: "anyone who wants to test Google sign-in on preview URLs or from a local machine"
 source_of_truth: "the \"Development OIDC IdP\" block of the Console's ⚙ Settings \"Preview subdomains\", and the Control Plane's development IdP"
 ---
 
@@ -7,50 +7,39 @@ source_of_truth: "the \"Development OIDC IdP\" block of the Console's ⚙ Settin
 
 English | [日本語](dev-signin.ja.md)
 
-Google accepts only redirect URIs registered on its OAuth client, and a preview URL changes at every start. So during
-development only, the Control Plane signs you in in Google's place. Your app changes its settings (issuer, client id,
-client secret) and nothing else: no code changes, nothing to register in the Google Cloud console.
+Google OAuth clients accept only pre-registered redirect URIs, whereas preview URLs change on every workspace start. During development, the Control Plane provides a development OIDC IdP that stands in for Google sign-in. Update your app's `issuer`, `client id`, and `client secret` settings without changing application code or registering URLs in the Google Cloud console.
 
-## How it works
+The workspace automatically injects the following environment variables on each start:
 
-| What you do | What the agent does |
+| Environment variable | Value |
 |---|---|
-| Point the app's settings at the development issuer | Writes the settings from "App configuration examples" in ⚙ Settings |
-| Open the app on a preview URL and sign in | ― |
-| Create test personas to try different permissions | ― |
+| `AF_DEV_IDP_ISSUER` | Issuer URL |
+| `AF_DEV_IDP_WELL_KNOWN` | Discovery URL |
+| `AF_DEV_IDP_CLIENT_ID` | Client ID dedicated to your workspace |
+| `AF_DEV_IDP_CLIENT_SECRET` | Client secret |
 
-The workspace receives these values at every start.
+## Check availability
 
-| Environment variable | Content |
-|---|---|
-| `AF_DEV_IDP_ISSUER` | The issuer |
-| `AF_DEV_IDP_WELL_KNOWN` | The discovery URL |
-| `AF_DEV_IDP_CLIENT_ID` | A client id for your workspace alone |
-| `AF_DEV_IDP_CLIENT_SECRET` | The client secret |
-
-## Check that you can use it
-
-If ⚙ Settings, "**Preview subdomains**" shows "**Development OIDC IdP (stands in for Google sign-in)**", you can.
-There is no per-workspace switch.
+If **⚙ Settings → Preview subdomains** shows **Development OIDC IdP (stands in for Google sign-in)**, the feature is available. There is no per-workspace toggle.
 
 ![Development OIDC IdP (stands in for Google sign-in): Issuer, Discovery URL and Client ID with a Copy button each, and "Issue a new secret…" on the Client secret row](../../assets/preview-devidp-en-light.webp)
 
-- It is there on a deployment that issues preview subdomains, unless the administrator turned "**Serve the development OIDC IdP**" off. It is on by default
-- The client secret is not shown on screen. Read `AF_DEV_IDP_CLIENT_SECRET` inside the container
-- The client id and secret stay the same across restarts
+- Available on deployments that issue preview subdomains unless an administrator disabled **Serve the development OIDC IdP** (enabled by default).
+- The client secret is never shown in the UI; read `AF_DEV_IDP_CLIENT_SECRET` inside the container.
+- Both `client id` and `client secret` persist across workspace restarts.
 
 ## Configure the app
 
-"**App configuration examples**" writes out the settings for Spring Boot, Auth.js, Go, Better Auth and environment variables alone.
+**App configuration examples** generates snippets for Spring Boot, Auth.js, Go, Better Auth, and raw environment variables.
 
-| Choice | What it decides |
+| Option | Behavior |
 |---|---|
-| Form | For Spring Boot "dev profile (recommended)", "One file with defaults" or "Environment only"; for Auth.js "Auth.js v5" or "next-auth v4"; and so on |
-| Port | Picked from the list of exposed ports |
-| Include preview settings | Whether to add the settings for the preview URL |
-| Values | Refer to environment variables, or fill in the values. The client secret is always a reference to its variable |
+| Form | Choose the template style (for example, Spring Boot **dev profile (recommended)**, **One file with defaults**, or **Environment only**; Auth.js **Auth.js v5** or **next-auth v4**). |
+| Port | Select from the list of exposed ports. |
+| Include preview settings | Include configuration needed for preview URLs. |
+| Values | Reference environment variables or embed static values (`client secret` always references its variable). |
 
-The idea is "use the development issuer only when the variables are there". Two examples:
+Configure your app to use the development issuer only when the environment variables are present.
 
 **Auth.js (NextAuth) v5**
 
@@ -74,10 +63,9 @@ export const { handlers, auth } = NextAuth({
 })
 ```
 
-With v4 it is `GoogleProvider({ wellKnown: process.env.AF_DEV_IDP_WELL_KNOWN, clientId, clientSecret })`. Giving the same
-values to a generic OIDC provider works too.
+For v4, use `GoogleProvider({ wellKnown: process.env.AF_DEV_IDP_WELL_KNOWN, clientId, clientSecret })`. Any generic OIDC provider accepts the same values.
 
-**Spring Boot**: keep the registration name `google` and swap the provider side.
+**Spring Boot** (keep the `google` registration name and override only the provider):
 
 ```yaml
 # application-devidp.yml  (activate with SPRING_PROFILES_ACTIVE=devidp, in the workspace only)
@@ -98,82 +86,81 @@ spring:
           issuer-uri: ${AF_DEV_IDP_ISSUER}   # only for a backend that verifies the ID token itself
 ```
 
-With `server.forward-headers-strategy=framework` set, Spring builds the callback URL from the preview's host.
+Setting `server.forward-headers-strategy=framework` ensures Spring constructs callback URLs using the preview hostname.
 
 > [!WARNING]
-> **Never let a production configuration trust this issuer.** Anyone who can sign in to the Console would get through.
-> Keep the settings in a profile or in variables that exist only inside the workspace. Every token also carries `af_dev: true`, so a backend can refuse it.
+> **Never trust this issuer in production.** Any user able to sign in to the Console would pass authentication.
+> Keep these settings in a dedicated profile or in environment variables present only inside the workspace. Every issued token includes `af_dev: true`, so backends can also reject it explicitly.
 
 ## Sign in
 
-Press sign-in in the app and you are signed in as whoever is signed in to the Console. There is no password prompt.
+Triggering sign-in in your app authenticates you as your currently signed-in Console user without a password prompt.
 
-| Your Console sign-in | What the app receives |
+| Console sign-in method | Claims passed to the app |
 |---|---|
-| Signed in with Google | Your real Google `sub` and email address, so the user the app already has matches as it is |
-| Anything else | Your Console email address and a stable `sub` of the form `af-…` |
+| Signed in with Google | Your real Google `sub` and email address, matching existing app users. |
+| Any other method | Your Console email address and a stable `sub` of the form `af-…`. |
 
-A colleague who opens a preview you shared ([Use preview subdomains](subdomains.md#show-it-to-others)) signs in as that colleague.
+Colleagues opening a shared preview ([Use preview subdomains](subdomains.md#share-a-preview)) sign in as themselves.
 
-The browser can only be sent back to one of these. Anything else, including a URL from before a restart, ends on an
-error page instead of a redirect.
+Only the following redirect destinations are accepted after sign-in. Any other URL—including stale URLs from before a restart—renders an error page instead of redirecting:
 
-- A port of your current preview URL that is in the list of exposed ports
-- A port you opened for yourself without adding it to the list (while that stays open, and only when you are the one signing in)
-- `http://localhost:<port>` or `http://127.0.0.1:<port>` (this works in the browser pane too)
+- Ports of your current preview URL included in the exposed ports list
+- Ports temporarily opened for yourself without being listed (while open, and only when you sign in)
+- `http://localhost:<port>` and `http://127.0.0.1:<port>` (also usable inside the browser pane)
 
-Set the app's own URL (`AUTH_URL` and the like) from `AF_PREVIEW_URL_<port>`, so that the callback it sends is exactly that.
+Set the app's public URL (such as `AUTH_URL`) from `AF_PREVIEW_URL_<port>` so the callback URL matches.
 
-## Try it with test personas
+## Test with personas
 
-To try different permissions such as admin and viewer, add identities under "**Test personas**".
+To test role-based access such as `admin` or `viewer`, add virtual identities under **Test personas**.
 
-1. Enter a "**Handle**" and, if you like, a "**Display name**", and press "**Add**"
-2. When you sign in to the app, a confirmation page appears; pick yourself or a persona
+1. Enter a **Handle** and an optional **Display name**, then click **Add**.
+2. When signing in to the app, a selection prompt appears where you can choose yourself or any persona.
 
-- A persona's address is `<handle>@example.test` and its `sub` starts with `persona:`, so it can never be a real member
-- Up to 20 per workspace. A handle is 1 to 32 characters of lower-case letters, digits, `.`, `_` and `-`, starting with a lower-case letter or a digit
-- The confirmation page can be answered once, within 5 minutes. Cancel returns an `access_denied` error to the app
-- A `prompt=none` sign-in goes through silently as you. A workspace without personas never shows the confirmation page
+- Persona email addresses use `<handle>@example.test` and `sub` starts with `persona:`, preventing collisions with real members.
+- Up to 20 personas can be created per workspace. Handles must be 1–32 characters of lowercase letters, digits, `.`, `_`, and `-`, starting with a lowercase letter or digit.
+- The selection prompt is valid once within 5 minutes. Canceling returns an `access_denied` error to the app.
+- Requests with `prompt=none` pass through silently as your real account. Workspaces with no personas never show the selection prompt.
 
-## Use it from an app on your own machine
+## Use from a local machine
 
-An app on your own machine at `http://localhost:<port>` can sign in with the same IdP. It works even while the workspace is stopped.
+Apps running on `http://localhost:<port>` on your local machine can authenticate against the same IdP, even while the workspace is stopped.
 
-1. Read the three values in a workspace terminal: `printenv AF_DEV_IDP_ISSUER AF_DEV_IDP_CLIENT_ID AF_DEV_IDP_CLIENT_SECRET`. The secret exists only inside the container, so start the workspace to read it
-2. Set the three as environment variables on your machine
-3. Set the app's callback to `http://localhost:<port>/<callback path>`. `127.0.0.1` works too, on any port
-4. Stay signed in to the Console in that machine's browser. No other login is needed
+1. Read the three values in a workspace terminal: `printenv AF_DEV_IDP_ISSUER AF_DEV_IDP_CLIENT_ID AF_DEV_IDP_CLIENT_SECRET` (start the workspace briefly if needed, as the secret exists only inside the container).
+2. Set those three environment variables on your local machine.
+3. Configure the app callback URL to `http://localhost:<port>/<callback path>` (`127.0.0.1` and any port are accepted).
+4. Stay signed in to the Console in the browser on that machine; no other login is required.
 
-- Treat the secret like a password. Keep it out of git, chat and screenshots
-- While the workspace is stopped, only redirects to `localhost` and `127.0.0.1` are accepted. Preview URLs work only while it is running
-- To use the same settings on your machine and in the workspace, pick the form that refers to environment variables under "App configuration examples". For Spring Boot the `devidp` profile (`SPRING_PROFILES_ACTIVE=devidp`) is recommended, so the production configuration never names the development issuer
+- Treat the client secret like a password and keep it out of Git, chat, and screenshots.
+- While the workspace is stopped, only redirects to `localhost` and `127.0.0.1` are accepted. Preview URL redirects work only while the workspace is running.
+- To share the same configuration between your local machine and workspace, choose the environment-variable snippet under **App configuration examples**. For Spring Boot, isolate settings in the `devidp` profile (`SPRING_PROFILES_ACTIVE=devidp`) so production never references the development issuer.
 
-## Replace the secret
+## Rotate the secret
 
-"**Issue a new secret…**" replaces both the client id and the secret.
+Click **Issue a new secret…** to regenerate both the client ID and client secret.
 
-- The old pair stops working at once, along with every copy you set on your machine
-- The new pair reaches the container at its next start, so stop and start the workspace. Replace both on your machine as well
+- The previous pair stops working immediately, including copies configured on your local machine.
+- The new pair takes effect in the container on the next start; stop and start the workspace, and update both variables on your local machine.
 
-## Good to know
+## Behavior and limits
 
-- Only sign-in is replaced. You get no Google API access token (Calendar, Drive and so on) and no `picture`
-- Tokens live 10 minutes; a sign-in code lives 60 seconds
-- A sign-in request cannot carry a `prompt` other than `none`, `max_age`, or a `response_mode` other than `query`; the app gets an `invalid_request` error. Remove the `prompt: "consent"` that some Google examples carry
-- The signing key changes every 30 days, and the old key stays in the JWKS for 24 hours. Do not pin the key; let the library take it from the discovery URL
+- Only authentication is replaced. No Google API access tokens (Calendar, Drive, etc.) are issued, and no `picture` claim is included.
+- Tokens expire after 10 minutes; authorization codes expire after 60 seconds.
+- Sign-in requests with a `prompt` other than `none`, `max_age`, or a `response_mode` other than `query` fail with `invalid_request`. Remove `prompt: "consent"` if copied from Google examples.
+- Signing keys rotate every 30 days, and previous keys remain in the JWKS for 24 hours. Avoid pinning keys; let your OIDC library fetch them from the discovery URL.
 
-## When it goes wrong
+## Troubleshooting
 
-### The "Development OIDC IdP" block is missing, or the issuer answers 404
+### The "Development OIDC IdP" block is missing or the issuer returns 404
 
-The IdP is off on the deployment, or the environment has no preview domain. Ask your administrator.
+The development IdP is disabled on the deployment or the environment has no preview domain configured. Contact your administrator.
 
-### An error page after signing in
+### An error page appears after signing in
 
-The URL to return to was not accepted. Check that you are not on a URL from before a restart or on a port outside the list, and set the app's URL from `AF_PREVIEW_URL_<port>` again.
+The redirect URL was rejected. Confirm you are not using a stale URL from before a restart or an unlisted port, and re-derive the app URL from `AF_PREVIEW_URL_<port>`.
 
 ## Related
 
-- [Use preview subdomains](subdomains.md): preview URLs and the exposed ports
-- [See a web app you started](browser-pane.md): open it in the browser pane
+- [Use preview subdomains](subdomains.md): preview URLs and exposed ports
+- [See a web app you started](browser-pane.md): open apps in the browser pane

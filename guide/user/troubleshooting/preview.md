@@ -58,7 +58,7 @@ See [See a web app you started](../preview/browser-pane.md#choose-how-to-open-it
 | The full page reloads instead of hot-updating | An idle WebSocket connection was closed partway through. |
 | HMR fails to connect | The dev server may embed its local port into the client bundle. Configure `server.hmr.clientPort: 443` or equivalent. |
 
-Both the lightweight preview and preview subdomains proxy WebSocket and SSE connections. See [Use preview subdomains](../preview/subdomains.md#what-the-app-has-to-get-right) for configuration details.
+Both the lightweight preview and preview subdomains proxy WebSocket and SSE connections. See [Use preview subdomains](../preview/subdomains.md#application-configuration) for configuration details.
 
 To skip app configuration or isolate the cause, use **"Open in pane"**. Because the browser pane connects directly to `127.0.0.1` inside the workspace, HMR, WebSocket, and SSE behave identically to standard localhost.
 

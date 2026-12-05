@@ -146,13 +146,13 @@ member/08-terminal.md#changing-the-font-and-size	user/files/terminal.md#change-t
 member/14-preview-browser.md#viewing-a-web-app-you-started--browser-pane-and-lightweight-preview	user/preview/browser-pane.md
 member/14-preview-browser.md#how-to-use-it	user/preview/browser-pane.md#open-it
 member/14-preview-browser.md#preview-subdomains-only-where-they-are-issued	user/preview/subdomains.md
-member/14-preview-browser.md#what-the-app-has-to-get-right	user/preview/subdomains.md#what-the-app-has-to-get-right
-member/14-preview-browser.md#showing-it-to-someone-else-three-steps	user/preview/subdomains.md#show-it-to-others
+member/14-preview-browser.md#what-the-app-has-to-get-right	user/preview/subdomains.md#application-configuration
+member/14-preview-browser.md#showing-it-to-someone-else-three-steps	user/preview/subdomains.md#share-a-preview
 member/14-preview-browser.md#examples-by-setup	user/preview/browser-pane.md#examples-by-setup
 member/14-preview-browser.md#status-display-and-recovery	user/preview/browser-pane.md#the-pane-shows-a-state-instead-of-the-page
-member/14-preview-browser.md#limits-and-transience-good-to-know	user/preview/browser-pane.md#good-to-know
+member/14-preview-browser.md#limits-and-transience-good-to-know	user/preview/browser-pane.md#notes
 member/14-preview-browser.md#signing-in-with-google-on-a-preview-url-development-oidc-idp	user/preview/dev-signin.md
-member/14-preview-browser.md#using-it-from-an-app-on-your-own-machine	user/preview/dev-signin.md#use-it-from-an-app-on-your-own-machine
+member/14-preview-browser.md#using-it-from-an-app-on-your-own-machine	user/preview/dev-signin.md#use-from-a-local-machine
 member/14-preview-browser.md#operating-a-browser-the-agent-opened	user/preview/agent-browser.md
 member/20-settings.md#preview-subdomains	user/preview/subdomains.md
 member/11-many-sessions.md#seeing-every-running-session-at-once-the-sessions-overview	user/fleet/overview.md
@@ -203,7 +203,7 @@ member/lite.md#4-using-chat-questions-translation-text-cleanup	user/chat/assista
 member/lite.md#how-is-chat-different-from-a-session	user/chat/assistant.md#choose-between-a-chat-and-a-session
 member/lite.md#6-the-memo-queue-collect-ideas-and-hand-them-over	user/chat/memos.md
 member/lite.md#who-receives-my-memos	user/chat/memos.md#send-them-together
-member/12-collaboration.md#sharing-and-handing-over	user/team/hand-over.md#how-it-works
+member/12-collaboration.md#sharing-and-handing-over	user/team/hand-over.md
 member/12-collaboration.md#handing-a-session-to-another-member	user/team/hand-over.md
 member/12-collaboration.md#asking-a-teammate-the-inbox	user/team/inbox.md
 member/12-collaboration.md#showing-teammates-where-you-stand-on-usage-limits	user/team/usage-limits.md

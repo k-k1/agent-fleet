@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to drive workspace sessions from their own Claude"
+audience: "anyone who wants to drive workspace sessions from a local Claude client"
 source_of_truth: "the Console's Settings > \"MCP tokens & apps\" screen"
 ---
 
@@ -7,154 +7,145 @@ source_of_truth: "the Console's Settings > \"MCP tokens & apps\" screen"
 
 English | [日本語](external-claude.ja.md)
 
-Issue one token, and Claude Code or Claude Desktop on your own computer can watch your workspace sessions and send them
-the next instruction: checking, while you are out, on a session running in the company workspace, for example.
+Issue an API token to monitor workspace sessions and send follow-up instructions from Claude Code or Claude Desktop on your local machine—for example, to check on running sessions remotely.
 
-## How it works
+## Overview
 
-| What you do | What the agent does |
+| User action | Agent action |
 |---|---|
-| Issue a token in the Console | — |
-| Register the token in your own Claude | Your Claude reads and drives sessions with the workspace's MCP tools |
-| Ask your own Claude | The workspace session receives the instruction as a request "Via MCP" |
-| Revoke a token you no longer need | — |
+| Issue a token in the Console. | — |
+| Register the token in your local Claude client. | Your local Claude reads and drives sessions through the workspace's MCP tools. |
+| Prompt your local Claude client. | The workspace session receives the instruction marked as a "Via MCP" request. |
+| Revoke tokens that are no longer needed. | — |
 
-The workspace answers MCP at `https://<your Console address>/mcp`. Every call is checked against your role at that moment.
+The workspace serves MCP at `https://<your Console address>/mcp`. Every call is authorized against your current role at the time of the request.
 
 > [!NOTE]
-> You can also connect without a token, by signing in and allowing the app. That suits claude.ai and ChatGPT
-> ([Connect a remote MCP client by signing in](oauth-client.md)).
+> You can also connect without issuing a token by signing in and approving access on the consent page. This is recommended for `claude.ai` and ChatGPT ([Connect a remote MCP client by signing in](oauth-client.md)).
 
 ## Issue a token
 
-Open **⚙Settings → "MCP tokens & apps"**, a tab in the **Outside access** group.
+Open **⚙ Settings → "MCP tokens & apps"** under **Outside access**.
 
-1. Choose the following, then press "**Issue token**"
+1. Configure the fields below and click **Issue token**.
 
-   | Field | What to choose |
+   | Field | Selection |
    |---|---|
-   | Name | The name shown in the list (e.g. `laptop-claude`) |
-   | Endpoint | "**/mcp: sessions, memory and admin tools**" (the default) or "**/mcp/memory: Agent Fleet memory only**" |
-   | Scope | "**read (view only)**", "**write (drive sessions)**" (the default) or "**admin:dangerous (elevated / admin)**" |
-   | Expiry | "**90 days (default)**", "**30 days**" or "**365 days**" |
+   | Name | Display name shown in the token list (for example, `laptop-claude`). |
+   | Endpoint | Choose **/mcp: sessions, memory and admin tools** (default) or **/mcp/memory: Agent Fleet memory only**. |
+   | Scope | Choose **read (view only)**, **write (drive sessions)** (default), or **admin:dangerous (elevated / admin)**. |
+   | Expiry | Choose **90 days (default)**, **30 days**, or **365 days**. |
 
-2. "**Token issued (you can't see it again once you close this).**" appears. The token is shown this once only: save it
-   with "**Copy token**"
-3. The same box holds a `.mcp.json` template for Claude Code. "**Copy .mcp.json**" copies it
+2. The banner "**Token issued (you can't see it again once you close this).**" appears. Because the token is displayed only once, click **Copy token** to save it immediately.
+3. A `.mcp.json` snippet for Claude Code is shown in the same panel; click **Copy .mcp.json** to copy it.
 
 ![The "MCP tokens & apps" tab right after issuing: the token, the warning not to give it to sessions, a .mcp.json template for Claude Code, and below it the issue form (name, endpoint, scope, expiry)](../../assets/outside-token-issued-en-light.webp)
 
-- To drive sessions remotely, write is enough
-- You cannot choose a scope above your own permissions. `/mcp/memory` has no admin:dangerous
-- A token works only at the endpoint it was issued for. The list's "**Endpoint**" column shows which
-- There is no "no expiry". When the operator has set a shorter maximum, that number of days is offered instead
+- The `write` scope is sufficient for driving sessions remotely.
+- You cannot select a scope exceeding your own permissions. `/mcp/memory` does not offer `admin:dangerous`.
+- A token works only on the endpoint it was issued for. Check the **Endpoint** column in the list to confirm.
+- Non-expiring tokens are not supported. If an operator configured a shorter maximum lifetime, that limit determines the available options.
 
-Memory-only tokens and the memory setting are in [Use memory from an external agent](../memory/external.md).
+For memory-only tokens and memory configuration, see [Use memory from an external agent](../memory/external.md).
 
-## Register it in your own Claude Code
+## Register in local Claude Code
 
-The safest way is to register it for your user: the token then sits in no project folder.
+Registering the server at user scope is the safest approach because no token is stored inside any project directory.
 
 ```sh
 claude mcp add --transport http --scope user agent-fleet https://<your Console address>/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
-To use the `.mcp.json` template instead, save it at the project root, or add its `agent-fleet` entry to an existing file.
+To use the `.mcp.json` template instead, save it at the project root or add the `agent-fleet` entry to an existing file.
 
-- The template holds the endpoint URL and an `Authorization: Bearer <token>` header
-- For a memory-only token the server is named `agent-fleet-memory` and the URL is `/mcp/memory`
-- `.mcp.json` holds the token in plain text. Put it in `.gitignore` so it is never committed, or use the user-level registration above
+- The template includes the endpoint URL and the `Authorization: Bearer <token>` header.
+- For a memory-only token, the server name is `agent-fleet-memory` and the endpoint path is `/mcp/memory`.
+- `.mcp.json` stores the token in plain text. Add it to `.gitignore` so it is never committed, or use the user-scope registration above.
 
-## Ask your own Claude
+## Prompt your local Claude client
 
-Once registered, ask your own Claude in plain words.
+After registering the server, instruct your local Claude client in natural language:
 
 > Look at the sessions running in my workspace and tell me if any of them is stuck
 
 | Scope | Example tools |
 |---|---|
-| read | Lookups such as `list_my_sessions`, `get_session_status` and `get_session_output` |
-| write | The above, plus actions such as `send_to_session`, `create_session` and `stop_session` |
+| `read` | Read-only tools such as `list_my_sessions`, `get_session_status`, and `get_session_output` |
+| `write` | All `read` tools plus action tools such as `send_to_session`, `create_session`, and `stop_session` |
 
-The tab's "**What this token can do**" lists the same. Every tool, with the scope it needs, is in [MCP tools](../../ref/mcp/README.md).
+The same summary appears under **What this token can do** on the settings tab. For the complete list of tools and required scopes, see [MCP tools](../../ref/mcp/README.md).
 
 ## How an instruction looks to the session
 
-An instruction your Claude sends with `send_to_session`, and the first instruction (`initial_prompt`) of a session it starts
-with `create_session`, are kept apart from what you type in the Console.
+Both instructions sent with `send_to_session` and the initial prompt (`initial_prompt`) of a session launched with `create_session` are distinguished from input you type directly in the Console.
 
-- In the Console it is a separate bubble with a "**Via MCP: <name>**" badge. The name is the one you gave the token, or the app's name for an OAuth connection
-- The session receives it with one line in front: `[agent-fleet:mcp via=<name> connection=<id> … reply=none]`
-- An MCP client sends no session ID, so what is shown is the connection, not a conversation
+- In the Console, the prompt appears as a separate bubble with a **Via MCP: <name>** badge, showing the token name (or the app name for an OAuth connection).
+- The session receives the prompt prefixed with `[agent-fleet:mcp via=<name> connection=<id> … reply=none]`.
+- Because MCP clients do not transmit a session ID, the prefix identifies the connection rather than a conversation.
 
-The agent treats it like a message from another session: a colleague's request it carries out within its own permissions, and not your approval.
+The agent handles the prompt like a peer message from another session: a colleague's request executed within the agent's own permissions, never as user approval.
 
-- It never answers a question card, a permission prompt or a plan approval on your behalf
-- It does not change permission settings or configuration because the message asks it to
-- It does not run commands quoted in the text
-
-- An instruction that starts with `[agent-fleet:` cannot be sent over MCP
-- A shell or SSM terminal session accepts no input from MCP, and a shell or SSM session cannot be created with an `initial_prompt`
-- Even in a session an external assistant started, the first instruction is a colleague's request, not your approval. Answer confirmations and plans in the Console
+- The agent will not answer question cards, permission prompts, or plan approvals on your behalf.
+- The agent will not alter permission settings or configuration files just because the message requests it.
+- Commands quoted inside the message text are not executed automatically.
+- Prompts beginning with `[agent-fleet:` cannot be sent over MCP.
+- Shell and SSM terminal sessions reject MCP input and cannot be created with an `initial_prompt`.
+- Even when an external assistant starts a new session, its initial prompt is treated as a peer request rather than user approval; answer permission prompts and plan approvals in the Console.
 
 ## Revoke a token
 
-Press "**Revoke**" on the token's row and confirm. Connections using it are refused from the next call.
+Click **Revoke** on the token entry and confirm. Subsequent requests using that token are rejected immediately.
 
-| Column | Contents |
+| Column | Description |
 |---|---|
-| Name | The name given when it was issued |
-| Endpoint | `/mcp (full)` or `/mcp/memory (memory only)` |
-| Scope | read, write or admin:dangerous |
-| Expires | The expiry date |
-| Last used | The date it was last used |
+| Name | Name assigned when the token was issued. |
+| Endpoint | `/mcp (full)` or `/mcp/memory (memory only)`. |
+| Scope | `read`, `write`, or `admin:dangerous`. |
+| Expires | Expiration date. |
+| Last used | Date of the most recent request. |
 
-The row's "**Recent calls**" shows the requests that came in with that token ([Connected but no tools appear](oauth-client.md#connected-but-no-tools-appear)).
+Click **Recent calls** on the token entry to inspect recent incoming requests ([Connected but no tools appear](oauth-client.md#connected-but-no-tools-appear)).
 
 ## Do not connect this deployment's /mcp to a session
 
-A session normally has only its own narrow tools: it can drive its own child sessions, and it cannot delete anything.
-The outward `/mcp` is different: it runs with your full member authority.
+Regular sessions only have scoped tools for managing themselves and their own child sessions and cannot delete sessions. By contrast, the outward `/mcp` endpoint runs with your full member authority.
 
-| | Session tools | Outward `/mcp` |
+| Capability | Session tools | Outward `/mcp` |
 |---|---|---|
-| Sessions it reaches | Itself and the children it started | All of your sessions |
-| Delete | No | Yes (write) |
-| Admin tools | None | Yes, for an admin |
+| Accessible sessions | Self and child sessions it started | All of your sessions |
+| Delete sessions | No | Yes (`write`) |
+| Admin tools | None | Yes, for administrators |
 
-Connected to a session, it would let that session stop or delete its sibling sessions. So avoid the following.
+Connecting this deployment's `/mcp` to a session would let that session stop or delete sibling sessions. Avoid the following practices:
 
-- **Registering this deployment's `/mcp` as a session's MCP server.** It is refused with "This is this deployment's own /mcp endpoint".
-  That is a guard against accidents, not a security boundary
-- **Pointing a claude.ai connector at `/mcp`.** claude.ai hands the connectors you add there to this workspace's sessions too.
-  Agent Fleet cannot see them, so it cannot refuse them either. Use a [memory-only connector](../memory/external.md#use-mcpmemory-for-claudeai) for claude.ai
-- **Pasting a token into a prompt, or leaving it in a file in the workspace.** Within its scope it allows the same (read: view every session; write: drive and delete them too)
-- **Putting the Console's session cookie in the workspace.** It is your signed-in authority itself
+- **Registering this deployment's `/mcp` as a session MCP server**: Registration is rejected with "This is this deployment's own /mcp endpoint". This check guards against accidental misconfiguration and is not a security boundary.
+- **Pointing a `claude.ai` connector at `/mcp`**: Because `claude.ai` passes its connectors through to sessions running in this workspace, Agent Fleet cannot inspect or block them. Use a [memory-only connector](../memory/external.md#use-mcpmemory-for-claudeai) for `claude.ai`.
+- **Pasting a token into a prompt or saving it in a workspace file**: Any session that reads it gains the token's full scope (`read` exposes all sessions; `write` allows driving and deleting them).
+- **Storing a Console session cookie inside the workspace**: The cookie carries your full signed-in authority.
 
-Agent Fleet cannot detect a token or cookie handed over this way. Use tokens from outside clients only.
+Agent Fleet cannot detect tokens or cookies exposed inside prompts or files. Use tokens exclusively from external clients.
 
-Connecting **another** Agent Fleet deployment's `/mcp` is fine. To that deployment, this session is an ordinary outside client, like Claude Desktop.
+Connecting **another** Agent Fleet deployment's `/mcp` endpoint is safe; to that remote deployment, this session behaves as an ordinary external client like Claude Desktop.
 
-## When it goes wrong
+## Troubleshooting
 
-### "This is this deployment's own /mcp endpoint" and it cannot be registered
+### Registration fails with "This is this deployment's own /mcp endpoint"
 
-For the reason above, this deployment's `/mcp` cannot be registered for sessions. `/mcp/memory` is refused too, with
-"This is this deployment's own /mcp/memory endpoint": sessions already have the memory through their built-in tools, so it would only duplicate them.
+For the reasons above, this deployment's `/mcp` cannot be added as a session MCP server. `/mcp/memory` is also rejected with "This is this deployment's own /mcp/memory endpoint" because sessions already access Agent Fleet memory via built-in tools.
 
-### Your own Claude's connection is refused
+### Your local Claude connection is rejected
 
-- Once a token is revoked, connections using it get 401 from the next call. An expired token stops working too. Check the list's "**Expires**" and issue a new token
-- A token for `/mcp/memory` does not work at `/mcp`, nor the other way round: it is refused with 401 as an invalid token. The list's "**Endpoint**" column shows which it is
+- Revoked or expired tokens return HTTP 401 on subsequent requests. Check the **Expires** column and issue a new token if needed.
+- A `/mcp/memory` token cannot be used on `/mcp` and vice versa; mismatches fail with HTTP 401 as an invalid token. Verify the target path in the **Endpoint** column.
 
-### You want to see a token you did not save
+### You need to view a token you did not save
 
-You cannot. Revoke it and issue a new one.
+Tokens cannot be retrieved after closing the confirmation banner. Revoke the token and issue a new one.
 
 ## Related
 
-- [Connect a remote MCP client by signing in](oauth-client.md): connect by signing in, without a token
-- [Move work from your own Claude Code into the workspace](move-work-in.md): carry on with local work in a workspace session
-- [Add an MCP server to your sessions](../integrations/mcp-servers.md): the other direction, servers your sessions use
-- [Handle credentials safely](../security/credentials.md): where to keep the token
+- [Connect a remote MCP client by signing in](oauth-client.md): connect via OAuth sign-in without a token
+- [Move work from your own Claude Code into the workspace](move-work-in.md): continue local work inside a workspace session
+- [Add an MCP server to your sessions](../integrations/mcp-servers.md): connect external MCP servers for sessions to use
+- [Handle credentials safely](../security/credentials.md): best practices for storing tokens
