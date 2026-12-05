@@ -614,7 +614,9 @@ capture() {
   # capture-env.sh writes env afresh. A release of the NAT Elastic IP that was chosen and did not
   # finish lives only there (teardown.sh's pending-release): dropping it would turn the next run's
   # "carry on" into a question whose default is to keep.
-  if [ -z "$why" ] && [ -r "$real/env" ] && grep -qx 'AF_NAT_EIP_FATE=pending-release' "$real/env"; then
+  # Only a teardown's capture does: a build's record is of a new deployment, whose teardown has
+  # chosen nothing yet.
+  if [ -z "$why" ] && [ "${2:-}" = keep-pending ] && [ -r "$real/env" ] && grep -qx 'AF_NAT_EIP_FATE=pending-release' "$real/env"; then
     grep '^AF_NAT_EIP_' "$real/env" >> "$tmp/$key/env" || why="cannot carry the pending NAT Elastic IP release into the record"
   fi
   if [ -z "$why" ]; then
@@ -968,7 +970,7 @@ if [ -n "$SUBCMD" ]; then
   # A half-deleted deployment cannot be read again: its earlier record is what there is.
   case "$SUBCMD:$kind" in
     pause:live) capture missing ;;
-    teardown:live) capture force ;;
+    teardown:live) capture force keep-pending ;;
     teardown:partial|teardown:gone)
       [ -r "$rec/params/30-ingress" ] || die "$STACK is ${st:-gone} and there is no record of it under $rec to carry on from" ;;
   esac

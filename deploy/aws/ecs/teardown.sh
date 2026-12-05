@@ -327,9 +327,11 @@ if [ "$NAT_EIP_STATE" != unreadable ] && [ -z "$NAT_EIP_ALLOC" ]; then
     NAT_EIP_STATE=unreadable
     echo "⚠️ $AF_STACK_NETWORK ($net_st) names no NatEipAllocationId: the NAT Elastic IP is left alone" >&2
   else
-    # Only with the stack gone may the run go on from what the capture and the earlier run hold.
-    NAT_EIP_ALLOC="$(captured_param_in 00-network NatEipAllocationId)"
-    [ -n "$NAT_EIP_ALLOC" ] || NAT_EIP_ALLOC="$NAT_PENDING_ID"
+    # Only with the stack gone may the run go on from what the earlier run wrote down. The address
+    # it chose to release comes first: the parameter can hold an older one (a capture that was not
+    # refreshed), and the choice must not lose to it.
+    NAT_EIP_ALLOC="$NAT_PENDING_ID"
+    [ -n "$NAT_EIP_ALLOC" ] || NAT_EIP_ALLOC="$(captured_param_in 00-network NatEipAllocationId)"
   fi
 fi
 # A choice for another network stack (a deployment built over the same address since) is not
@@ -365,7 +367,7 @@ case "$NAT_EIP_STATE" in
   allocated)
     if [ "$NAT_EIP_OWN" != 1 ]; then
       echo "    nat eip        : $NAT_EIP_ADDR ($NAT_EIP_ALLOC) was not allocated by $AF_STACK_NETWORK, so it is left alone"
-    elif [ -n "$NAT_PENDING_ID" ]; then
+    elif [ -n "$NAT_PENDING_ID" ] && [ "$NAT_EIP_CHOICE" = release ]; then
       # install-ecs.sh looks for this sentence in the plan: it asks nothing more when it is there.
       echo "    nat eip        : $NAT_EIP_ADDR ($NAT_EIP_ALLOC) is released after the network stack: the release chosen on the earlier run is carried on"
     elif [ "$NAT_EIP_CHOICE" = release ]; then
@@ -467,6 +469,11 @@ if [ "$NAT_EIP_CHOICE" = ask ]; then
   fi
 fi
 
+# What will really be released: only an address this deployment allocated and that could be read.
+# (--release-nat-eip on anything else keeps it, and is stored as kept.)
+NAT_WILL_RELEASE=0
+if [ "$NAT_EIP_CHOICE" = release ] && [ "$NAT_EIP_STATE" = allocated ] && [ "$NAT_EIP_OWN" = 1 ]; then NAT_WILL_RELEASE=1; fi
+
 # A release that was asked for needs the address to be known: not read, not settled, is not "none".
 if [ "$NAT_EIP_CHOICE" = release ] && [ "$NAT_EIP_STATE" = unreadable ]; then
   echo "ERROR: --release-nat-eip (or the answer n) cannot be carried out: the NAT Elastic IP could not be determined (see above). Nothing was deleted" >&2
@@ -475,7 +482,7 @@ fi
 
 # The release chosen is written down before anything is deleted: a run cut off from here on (a
 # CloudShell session ending, a failed wait) must not lose the answer.
-if [ "$NAT_EIP_CHOICE" = release ] && [ "$NAT_EIP_STATE" = allocated ] && [ "$NAT_EIP_OWN" = 1 ] && [ "$AF_DRY" != 1 ]; then
+if [ "$NAT_WILL_RELEASE" = 1 ] && [ "$AF_DRY" != 1 ]; then
   if ! set_capture_env AF_NAT_EIP_ALLOCATION "$NAT_EIP_ALLOC" AF_NAT_EIP_ADDRESS "$NAT_EIP_ADDR" AF_NAT_EIP_NETWORK_ID "$NAT_NET_ID" AF_NAT_EIP_FATE pending-release; then
     echo "ERROR: could not record the choice to release the NAT Elastic IP in $AF_ENV_DIR; nothing was deleted" >&2; exit 1
   fi
@@ -483,9 +490,14 @@ fi
 
 # What is kept is named by the parameter a rebuild reads, and that is settled now, while nothing is
 # deleted: a write that fails after the network stack is gone could not be repaired by a re-run.
-if [ "$NAT_EIP_CHOICE" != release ] && [ "$NAT_EIP_STATE" = allocated ] && [ "$AF_DRY" != 1 ] \
-   && [ "$(captured_param_in 00-network NatEipAllocationId)" != "$NAT_EIP_ALLOC" ]; then
-  if ! set_capture_param 00-network NatEipAllocationId "$NAT_EIP_ALLOC"; then
+# The id counts when the stack named it, even if the address itself could not be looked at.
+if [ "$NAT_WILL_RELEASE" != 1 ] && [ "$AF_DRY" != 1 ] && [ -n "$NAT_EIP_ALLOC" ] \
+   && { [ "$NAT_EIP_STATE" = allocated ] || [ "$NAT_EIP_STATE" = unreadable ]; }; then
+  if [ ! -e "$(af_params_file 00-network)" ]; then
+    echo "ERROR: no $(af_params_file 00-network) in the capture, so the kept NAT Elastic IP $NAT_EIP_ALLOC cannot be recorded — run capture-env.sh first. Nothing was deleted" >&2; exit 1
+  fi
+  if [ "$(captured_param_in 00-network NatEipAllocationId)" != "$NAT_EIP_ALLOC" ] \
+     && ! set_capture_param 00-network NatEipAllocationId "$NAT_EIP_ALLOC"; then
     echo "ERROR: could not record the kept NAT Elastic IP $NAT_EIP_ALLOC in the capture; nothing was deleted" >&2; exit 1
   fi
 fi

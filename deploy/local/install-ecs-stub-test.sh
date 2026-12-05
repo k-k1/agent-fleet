@@ -495,9 +495,12 @@ grep -q "reusing the NAT Elastic IP 203.0.113.9 (eipalloc-KEPT)" "$W/out.nat1" |
 hasx "standup-nat=eipalloc-KEPT"   # what standup.sh reads, not only what the installer wrote
 has "standup.sh VERSION= stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --params-dir $PDIR"
 # The building call (--yes) is given the same value as the plan.
+# A build's record is of a new deployment: a release chosen for an earlier teardown is not carried into it.
+printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-KEPT\n' >> "$REC/env"
 run nat1y "${NATANS[@]}" AF_INSTALL_YES=1 || { cat "$W/out.nat1y"; fail "the build with a kept address failed"; }
 has "--image-tag $VER --yes"
 [ "$(grep -c '^standup-nat=eipalloc-KEPT$' "$LOG")" = 2 ] || fail "the plan and the building call did not both get the kept address"
+! grep -q '^AF_NAT_EIP_' "$REC/env" || fail "a build's record inherited a pending release"
 rm -f "$STATE/stack"; echo "NatEipAllocationId=eipalloc-KEPT" > "$NATREC"   # the build recorded itself over it
 # Run again: the same, and nothing else is rewritten.
 run nat2 "${NATANS[@]}" || fail "the re-run failed"

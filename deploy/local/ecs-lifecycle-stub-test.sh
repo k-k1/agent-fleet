@@ -1004,6 +1004,29 @@ td_nat out2n12e STUB_NAT_EIP=owned -- --yes || rc=$?
 chmod u+r "$STATE/params/00-network"
 { [ "$rc" = 1 ] && grep -q "could not record the kept NAT Elastic IP" "$WORK/out2n12e"; } || fail "a failed write of the kept address went on ($rc)"
 hasnt "delete-stack"
+# The choice made for the address the network stack named wins over an older one the parameter
+# still holds, when the run is taken up again after that stack is gone.
+nat_reset; echo "NatEipAllocationId=eipalloc-OLD" >> "$STATE/params/00-network"
+printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
+td_nat out2n12f STUB_NAT_EIP=owned STUB_NETWORK_GONE=1 -- --yes || { cat "$WORK/out2n12f"; fail "the resume with an older parameter failed"; }
+has "ec2 release-address --allocation-id eipalloc-REAL"; hasnt "release-address --allocation-id eipalloc-OLD"
+# A capture without params/00-network cannot name what is kept: stop before deleting.
+nat_reset; rm -f "$STATE/params/00-network"; rc=0
+td_nat out2n12g STUB_NAT_EIP=owned -- --yes || rc=$?
+[ "$rc" = 1 ] || fail "a capture without params/00-network went on ($rc)"
+hasnt "delete-stack"
+# The address could not be looked at, but the stack named it: it is the one that is kept, and it
+# is in the capture before anything goes. Likewise for an address that is not 00-network's own
+# with --release-nat-eip, which is kept all the same.
+nat_reset; td_nat out2n12h STUB_NAT_EIP=denied -- --yes || fail "keeping an address that could not be looked at failed"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the kept address was not recorded: '$(cap_param)'"
+nat_reset; td_nat out2n12i STUB_NAT_EIP=foreign -- --yes --release-nat-eip || fail "a foreign address with --release-nat-eip failed"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "a foreign address released by flag was not recorded as kept"
+# An explicit keep is what the plan says, even with a release pending.
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
+td_nat out2n12j STUB_NAT_EIP=owned -- --keep-nat-eip || fail "the plan with an explicit keep failed"
+! grep -q "carried on" "$WORK/out2n12j" || fail "the plan said it carries a release on although keep was asked"
+grep -q "nat eip *: 203.0.113.5 (eipalloc-REAL) is kept" "$WORK/out2n12j" || fail "the plan did not say it keeps"
 # A write that fails while the new lines are added is a failure of the rewrite (the ones before it
 # were not the only thing that could go wrong).
 : > "$WORK/empty.env"
