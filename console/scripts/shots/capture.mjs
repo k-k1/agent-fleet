@@ -3568,7 +3568,7 @@ const SCENES = [
     // Home on a first-run member: the welcome card with the workspace started and no agent yet.
     name: "start-welcome",
     guide: true,
-    stubEnv: { SHOT_START_GUIDE: "firstrun" },
+    stubEnv: { SHOT_START_GUIDE: "firstrun", SHOTS_ROUTE_POLICY: "none" },
     clip: ".home-setup",
     // The card waits for the workspace state and the connection probes; on a busy host that outlasts the boot wait.
     ready: `!!document.querySelector(".home-setup")`,
