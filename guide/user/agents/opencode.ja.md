@@ -108,7 +108,7 @@ RTK はコマンドを毎回書き換えます（[料金と使用量を確かめ
 
 - **ToDo リストは、自分の opencode の設定で `experimental.todo` を有効にしたときだけ出ます。** 出なくても、接続が切れたわけではありません。
 - opencode 1 で作った会話は、opencode 2 が初めて起動したときに、同じセッション ID のまま取り込まれます。続きから再開できます。
-- Amazon Bedrock で動かすルートは [エージェントのリファレンス](../../ref/agents.ja.md#opencode-amazon-bedrock-ルート) にあります。
+- Amazon Bedrock で動かすルートは [エージェントのリファレンス](../../ref/agents.ja.md#opencode-の-amazon-bedrock-経路) にあります。
 
 ## トラブルシューティング
 

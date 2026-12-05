@@ -35,9 +35,9 @@ source_of_truth: "Console の設定 >「AWS プロファイル/SSM」、claude �
 - **「使用前に確認」を付けたプロファイル**は、セッションの開始時に確認を求め、以後もモデル呼び出しのたびに
   確認し直します。許可するまで、呼び出しは理由とともにすぐ失敗します。
 - **使いかた**: claude のセッションの起動ダイアログで、**モデルのルート**の **Amazon Bedrock**を選びます
-  （[claude の経路](agents.ja.md#claude-api-キー経路) を参照）。印の付いたプロファイルが 1 つ以上あるときだけ選べます。
+  （[claude の経路](agents.ja.md#claude-のモデル経路) を参照）。印の付いたプロファイルが 1 つ以上あるときだけ選べます。
 - **opencode**: ターミナル（CLI）でもマネージドでも、同じように選べます。モデルは **amazon-bedrock/…** から選びます
-  （[opencode の Amazon Bedrock ルート](agents.ja.md#opencode-amazon-bedrock-ルート)）。
+  （[opencode の Amazon Bedrock 経路](agents.ja.md#opencode-の-amazon-bedrock-経路)）。
 
 ## 最初の Bedrock 呼び出しの前に
 

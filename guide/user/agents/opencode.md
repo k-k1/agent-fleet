@@ -108,7 +108,7 @@ RTK rewrites commands every time ([Check prices and usage](usage.md#save-tokens-
 
 - **The to-do list appears only when you enable `experimental.todo` in your own opencode configuration.** Its absence does not mean the connection dropped.
 - Conversations made with opencode 1 are taken in, under the same session ID, the first time opencode 2 starts. You can resume them where they left off.
-- The route that runs it on Amazon Bedrock is in the [Agents reference](../../ref/agents.md#opencode-the-amazon-bedrock-route).
+- The route that runs it on Amazon Bedrock is in the [Agents reference](../../ref/agents.md#opencode-amazon-bedrock-route).
 
 ## Troubleshooting
 

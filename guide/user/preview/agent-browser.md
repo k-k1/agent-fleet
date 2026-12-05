@@ -39,7 +39,7 @@ This feature is distinct from the browser pane in [See a web app you started](br
 
 ## Deployments without browser support
 
-Deployments that run workspaces on Kubernetes (preview) or ECS Fargate do not support browser features, so agents cannot hand off browser pages. See [Browser pane — the usage contract](../../ref/browser-pane.md#where-there-is-no-browser-pane) for details.
+Deployments that run workspaces on Kubernetes (preview) or ECS Fargate do not support browser features, so agents cannot hand off browser pages. See [Browser pane deployment support](../../ref/browser-pane.md#deployment-support) for details.
 
 ## Related
 

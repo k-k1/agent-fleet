@@ -31,7 +31,7 @@ When a custom endpoint is configured, the following behavior applies.
 
 - The launch dialog lists the models available on the configured server.
 - lcpp sessions connect directly to the configured server, bypassing the Control Plane. Engine limits set by the tenant administrator do not apply.
-- The "**Chat**" pill at the top of the screen reports that server too: its state (**Connected** / **Not reachable** / **Checking**) and the model it found ([Icons, badges and menus](../../ref/console-ui.md#engine-pills)).
+- The "**Chat**" pill at the top of the screen reports that server too: its state (**Connected** / **Not reachable** / **Checking**) and the model it found ([Icons, badges and menus](../../ref/console-ui.md#inference-engine-status)).
 
 Clear the field to go back to the deployment's engine.
 
@@ -41,7 +41,7 @@ Clear the field to go back to the deployment's engine.
 
 ## Before your first session
 
-Before your first session, read [lcpp: what hardware measurement found](../../ref/agents.md#lcpp-what-hardware-measurement-found). In short:
+Before your first session, read [lcpp hardware measurements](../../ref/agents.md#lcpp-hardware-measurements). In short:
 
 - If the engine instance is stopped, the first turn takes several minutes.
 - Use the recommended minimum context window.

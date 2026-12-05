@@ -45,7 +45,7 @@ In **⚙ Settings → Sessions**, turn on **Messages between sessions**. The scr
 |---|---|
 | Managed, mid-turn | The message arrives as the next turn after the current turn ends. Stopping the current turn preserves the message. |
 | Managed, and the session or workspace stopped, or the Agent restarted | The message stays on disk and arrives as the first turn at the next launch, with its queue timestamp. |
-| Terminal (CLI) | The message enters the CLI's input queue. Retention depends on the CLI ([agents reference](../../ref/agents.md#stopping-a-turn-and-messages-sent-while-one-runs)). |
+| Terminal (CLI) | The message enters the CLI's input queue. Retention depends on the CLI ([agents reference](../../ref/agents.md#turn-interruption-and-message-queues)). |
 
 Archiving or deleting the session, or switching it to Terminal (CLI), drops messages not yet delivered.
 

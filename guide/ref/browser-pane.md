@@ -1,106 +1,67 @@
 ---
-audience: "everyone, and specifically an agent deciding how to show a running web app to a person"
-source_of_truth: "this file for terminology and what the pane can and cannot do; user/preview/browser-pane for states and recovery; limits.md for the numbers; the Console for what a button is called"
+audience: "members and agents who need to show a web app running in a workspace"
+source_of_truth: "this page for preview behavior; user/preview/browser-pane for states and recovery; limits.md for numerical limits; the Console for UI labels"
 ---
 
-# Browser pane — the usage contract
+# Browser pane
 
 English | [日本語](browser-pane.ja.md)
 
-Two different things can show a web app running inside a workspace, and picking the
-wrong one wastes a round trip. This is the contract for both.
+The Console provides two ways to open a web app running in a workspace.
 
-## The two routes
+## Preview options
 
-| Term | Contract |
+| Option | Behavior |
 |---|---|
-| **Browser pane** (the button says "open in pane") | Chromium inside the workspace opens `http://127.0.0.1:{port}{path}` directly and relays rendering and input to a Console pane. Use it for HMR, WebSocket, SSE, cookies, redirects, absolute asset paths, and anything the person needs to operate. |
-| **Lightweight preview** | A low-cost HTTP proxy opened in a new tab. Only for looking at JSON, a health endpoint or a simple static page once. No HMR, no WebSocket, no SSE; apps that depend on the root path, absolute assets, redirects or cookie paths are not guaranteed to work. |
-| **Page** | The temporary Chromium Page and its own browser context that the pane owns. How many may exist per workspace is in [limits](limits.md#product-limits); they share no cookies or storage. |
+| **Browser pane** (**Open in pane**) | Chromium in the workspace opens `http://127.0.0.1:{port}{path}` directly and relays rendering and input to the Console pane. Use it for interactive apps and apps that require HMR, WebSocket, SSE, cookies, redirects, or absolute asset paths. |
+| **Lightweight preview** | A low-cost HTTP proxy opens in a new tab. Use it to inspect a single HTTP response, such as JSON, a health endpoint, or a simple static page. HMR, WebSocket, and SSE are unavailable. Apps that depend on the root path, absolute asset paths, redirects, or cookie paths may fail. |
 
-**When in doubt, use the browser pane.** The lightweight preview is the cheap
-exception for "I just need to see one HTTP response".
+Use the browser pane for general app previews.
 
-How to open either one (the port and path fields, which button is the default where) is a member
-procedure: [See a web app you started](../user/preview/browser-pane.md#open-it). The port `7700` cannot be
-opened, because the Agent itself uses it.
+Each pane uses a temporary Chromium Page with its own browser context. Pages have isolated cookies and storage. See [product limits](limits.md#product-limits) for the number of concurrent Pages per workspace.
 
-## Which route, by example
+Port `7700` is reserved for the Agent and cannot be opened in a preview. See [opening a preview](../user/preview/browser-pane.md#open-it) for the port and path fields and the default button.
 
-The setup-by-setup table (Node / Vite, Spring Boot, API only, frontend + API) is in
-[See a web app you started — examples by setup](../user/preview/browser-pane.md#examples-by-setup). The rule behind
-it: anything that needs HMR, WebSocket, SSE, cookies, redirects or absolute asset paths goes to the
-browser pane; a single look at one HTTP response goes to the lightweight preview.
+## Examples by setup
+
+See [examples by setup](../user/preview/browser-pane.md#examples-by-setup) for Node / Vite, Spring Boot, API-only, and frontend plus API configurations.
 
 ## States and recovery
 
-The three states the pane can show (`target-unreachable`, `disconnected`, `crashed`), what each
-means and what to do are in
-[See a web app you started — when it goes wrong](../user/preview/browser-pane.md#the-pane-shows-a-state-instead-of-the-page).
-The contract behind them: every recovery action (Reconnect, a Console reload, a workspace
-stop/start) creates a *new* Page at the current port and path, so cookies, storage and half-typed
-input are not restored.
+The pane can report `target-unreachable`, `disconnected`, or `crashed`. See [troubleshooting browser pane states](../user/preview/browser-pane.md#the-pane-shows-a-state-instead-of-the-page) for the meaning of each state and how to recover.
+
+Reconnecting, reloading the Console, or stopping and restarting the workspace creates a new Page at the current port and path. Each new Page starts with empty cookies, storage, and form input.
 
 ## Lifecycle and resource limits
 
-- A visible browser connection keeps the workspace warm.
-- When the pane is hidden or the Console's browser tab goes to the background,
-  rendering stops. The Page is held for a grace period (see [limits](limits.md#product-limits)) and then released. On return you
-  get the same Page if it was held, or a new one built from the saved port and path.
-- Removing the pane's identity from the layout releases the Page. Where the identity
-  survives (closing the last pane back to an empty view), the grace period applies
-  instead, and the Page still counts against the limit during that grace period.
-- A workspace stop discards the temporary Page but keeps the port and path in the
-  layout; after start, a visible pane rebuilds itself from the same target.
-- Ceilings (Chromium processes, concurrent Pages, viewport, frame rate) are in
-  [limits](limits.md#product-limits). It is not built for video or high-frame-rate checking.
+- A visible browser connection keeps the workspace running.
+- Rendering pauses when the pane is hidden or the Console tab goes to the background. Chromium retains the Page for a [grace period](limits.md#product-limits) and then releases it. If you return before the grace period ends, the pane reuses the Page. After release, the pane creates a Page from the saved port and path.
+- Removing the pane from the layout releases the Page. If the layout retains the pane, for example when closing the last pane returns it to an empty view, the grace period applies and the retained Page counts against the limit.
+- Stopping the workspace discards the Page and preserves the port and path in the layout. After startup, visible panes recreate their Pages from those saved targets.
+- The [product limits](limits.md#product-limits) cover Chromium processes, concurrent Pages, viewport size, and frame rate. Use another method to verify video or content that requires a high frame rate.
 
-## Scope and known limits
+## Supported navigation and input
 
-- **This is not a general browser.** Top-level navigation is restricted to loopback
-  HTTP(S) and redirects to the outside are stopped.
-- The Console drawer keeps a bounded number of console messages and uncaught errors
-  ([limits](limits.md#product-limits)) for the connected Page, surfacing `error` and `warn` first. It is not a persistent log and
-  not a substitute for DevTools: there is no DOM, Network, Sources or Storage.
-- Upload and download, clipboard, drag and drop, audio, video, WebRTC, permission
-  prompts and multiple tabs are all out of scope.
-- **On a smartphone the entry point moves into `⋯`.** At phone widths the workspace
-  action bar has no Preview button; `⋯` at its right end opens a popover that holds the
-  same port / path fields and "Open in pane". From there it is the same as on a
-  desktop: the toolbar, tapping the canvas, Japanese input, the Console drawer.
+- Top-level navigation is restricted to loopback HTTP(S). The pane blocks redirects to external addresses.
+- The Console drawer shows recent console messages and uncaught errors for the connected Page within the [message limit](limits.md#product-limits). It prioritizes `error` and `warn` messages. The drawer is temporary and provides no DevTools views for DOM, Network, Sources, or Storage.
+- Uploads, downloads, clipboard access, drag and drop, audio, video, WebRTC, permission prompts, and multiple tabs are unavailable.
+- At phone widths, the workspace action bar hides the **Preview** button. Use **⋯** at the right end to open the popover with the port and path fields and **Open in pane**. The toolbar, canvas taps, Japanese input, and Console drawer work as on desktop.
 
-## Where there is no browser pane
+## Deployment support
 
-A deployment that runs workspaces on the `kubernetes` runtime (a preview, see
-[deployment targets](deploy-targets.md)) or on `ecs` (Fargate) offers **no browser features at
-all**: no browser pane, no Chromium attachments for agents, no headless Chromium. A workspace pod
-on `kubernetes` runs under the Pod Security `restricted` level, which sets NoNewPrivs (the setuid
-`chrome-sandbox` cannot elevate) and the runtime's default seccomp profile (no user namespaces).
-A Fargate task cannot be given `SYS_ADMIN`, so the same default seccomp profile refuses the
-namespaces the setuid helper would create. Either way Chromium's sandbox cannot start; running
-Chromium without its sandbox is ruled out. `ecs-ec2`,
-`docker` and `native` are not affected.
+Browser features are unavailable on the `kubernetes` workspace runtime (preview) and on `ecs` (Fargate). This includes the browser pane, Chromium attachments for agents, and headless Chromium. The `ecs-ec2`, `docker`, and `native` runtimes support these features. See [deployment targets](deploy-targets.md).
 
-What you see instead:
+Chromium requires a sandbox. On Kubernetes, the Pod Security `restricted` level prevents the setuid `chrome-sandbox` helper from elevating privileges through NoNewPrivs. The default seccomp profile also blocks user namespaces. Fargate tasks cannot add `SYS_ADMIN`, and their default seccomp profile blocks the namespaces the setuid helper would create. Agent Fleet requires Chromium to run with its sandbox enabled.
 
-- In **Preview**, "open in pane" is greyed out; its tooltip and the hint under it name the reason.
-  The **lightweight preview** works as everywhere else.
-- A port in a session row opens in the lightweight preview (a new tab), not in a pane.
-- A browser pane restored from a saved layout shows the reason in place of the page, with a
-  button that opens the same port and path in the lightweight preview. A Chromium attachment
-  pane restored the same way shows the reason only, since it has no local port to open.
-- Agents are not offered the browser tools at all; one that calls them by name anyway gets
-  `browser_unavailable` with the same explanation.
+When the workspace runtime lacks browser support, all members of the deployment see the following behavior, including while the workspace is stopped.
 
-The decision comes from the deployment's runtime, so it is the same for every member of it and
-shows even while the workspace is stopped.
+- **Open in pane** is disabled in **Preview**. The tooltip and the hint below the control explain why. Lightweight preview remains available.
+- A port in the session list opens in a new tab through lightweight preview.
+- A browser pane restored from a saved layout shows the reason and offers to open the same port and path in lightweight preview. A restored Chromium attachment pane shows only the reason, since it has no local port to open.
+- Browser tools are absent from the agent's tool list. A call by name returns `browser_unavailable` with the same explanation.
 
 ## For agents working inside a workspace
 
-You have no tool that opens, drives or sees this pane; it belongs to the person. Tell
-them the exact port and path and point them at Preview → open in pane. Never claim a
-UI "looks right" on the basis of a pane you cannot see; if you need to verify
-something yourself, drive your own headless Chromium and say that is what you did.
-Where `AF_BROWSER_UNAVAILABLE` is set in your environment there is neither a pane nor a headless
-Chromium ([above](#where-there-is-no-browser-pane)): verify with tests and HTTP checks, offer the
-person the lightweight preview, and say plainly that nothing was checked visually.
+The member operates the Console pane. Agents have no tool to open, control, or view it. Provide the exact port and path and direct the member to **Preview** → **Open in pane**.
+
+For visual verification, operate a separate headless Chromium instance and identify how the UI was checked. If `AF_BROWSER_UNAVAILABLE` is set, the workspace has neither a browser pane nor headless Chromium. Verify with tests and HTTP checks, direct the member to lightweight preview, and state that visual verification was unavailable. See [deployment support](#deployment-support).

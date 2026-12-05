@@ -148,7 +148,7 @@ On `kubernetes`, the workspace pod's Pod Security `restricted` level leaves Chro
 neither its setuid helper nor user namespaces. On `ecs` (Fargate), a task cannot be given
 `SYS_ADMIN`, so the default seccomp profile refuses the namespaces and the setuid helper has no
 capability to use. Running Chromium unsandboxed was decided against. `ecs-ec2` does offer the browser: its task adds `SYS_ADMIN`, as `docker` does. The Console greys the entry points out and says why; the lightweight preview
-still works ([browser-pane.md](browser-pane.md#where-there-is-no-browser-pane)).
+still works ([browser-pane.md](browser-pane.md#deployment-support)).
 
 ¹³ A member's Recreate and Clean home mark the home and return; the next start removes the files
 before the workspace runs, as on `ecs-ec2`. An administrator's Clean home removes them at once,

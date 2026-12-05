@@ -86,7 +86,7 @@ class WorkspaceImageTests(unittest.TestCase):
         self.assertIn("| `150.0.1` | [BSD-3-Clause](https://example.org/c/150_0/L) |", en)
         self.assertIn("[Vendor terms](https://example.org/java/terms)", en)
         ja = (self.root / img.PAGES["ja"]).read_text()
-        self.assertIn("イメージの既定は `22`", ja)
+        self.assertIn("イメージのデフォルトは `22`", ja)
         self.assertIn("[提供元の規約](https://example.org/java/terms)", ja)
 
     def test_stale_page(self):
