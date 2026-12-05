@@ -12,7 +12,7 @@ can be installed on the spot.
 
 ## Settings behavior
 
-Version and time zone selections apply to sessions and shells started after you change them. **Install** and **Update to …** download the selected versions into the home volume. Sessions started after installation can use those versions. Uninstall unused versions to reclaim space in the home volume.
+Version and time zone selections apply to sessions and shells started after you change them. Agents use the versions selected when their sessions started. **Install** and **Update to …** download the selected versions into the home volume. Sessions started after installation can use those versions. Uninstall unused versions to reclaim space in the home volume.
 
 Turn off **Start at sign-in** to keep a stopped workspace from starting when you open the Console. Turn on **Automatic image refresh** to restart on the new image once the updated workspace image is available and the workspace is idle.
 
@@ -138,7 +138,7 @@ The workspace restarts automatically when all these conditions hold:
 A session waiting on your answer or a terminal left open without typing does not by itself delay the restart.
 
 - When idle auto-stop is due first, the workspace is stopped instead. The next start takes the new image anyway.
-- As with stopping and starting, your home directory is kept and you can resume sessions afterwards. On deployments with a working disk, the contents of `/scratch` are deleted ([What stays and what goes](recreate.md#data-retention)).
+- As with stopping and starting, your home directory is kept and you can resume sessions afterwards. On deployments with a working disk, the contents of `/scratch` are deleted ([Data retention](recreate.md#data-retention)).
 - You get one notification, "**Your workspace was updated automatically**".
 - Each new image is tried automatically only once. If the start fails, the workspace stays stopped and you get
   "**Automatic update failed; your workspace is stopped**". Start the workspace manually to use the new image.

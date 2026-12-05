@@ -27,7 +27,7 @@ source_of_truth: "Console の設定 >「危険な操作」と、ワークスペ�
 | `~/repos`（作業ディレクトリと未コミットの変更） | 残る | **消える** | **消える** |
 | `~/spaces`（[スペース](../sessions/spaces.ja.md)。リポジトリなしでエージェントが作業する場所） | 残る | 残る | **消える** |
 | ホームディレクトリのそのほか（`~/.local`、キャッシュ、設定ファイル、`~/.af-work`、`af-db` のデータ） | 残る | 残る | **消える** |
-| ログインと接続（`~/.config`、`~/.ssh`、`~/.gitconfig`、`~/.git-credentials`、`~/.claude`、`~/.claude.json`、`~/.codex`） | 残る | 残る | 残る |
+| サインイン情報と接続（`~/.config`、`~/.ssh`、`~/.gitconfig`、`~/.git-credentials`、`~/.claude`、`~/.claude.json`、`~/.codex`） | 残る | 残る | 残る |
 | Claude の設定と状態（`$CLAUDE_CONFIG_DIR`。保存したメモリも含む） | 残る | 残る | 残る |
 | ホームディレクトリの外（`/usr`・`/opt`・`/tmp` など） | イメージに戻る | イメージに戻る | イメージに戻る |
 | `/scratch`（作業ディスクがあるデプロイメントだけ。[af-scratch](../../ref/cli/af-scratch.ja.md)） | **消える** | **消える** | **消える** |

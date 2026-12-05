@@ -15,7 +15,7 @@ database run right there.
 Use [`af-db`](../../ref/cli/af-db.md) to start a server as needed, create a database for the working copy, and get a connection URL. Agents can pass the URL to database-backed tests, or stop the server with `af-db down` before a memory-intensive build. The Console's **Databases** tab also supports inspecting, starting, and creating databases.
 
 > [!NOTE]
-> Agents receive instructions for `af-db` except in Cursor. For Cursor, give an explicit instruction such as “Set up PostgreSQL with `af-db`.”
+> Agents receive instructions for `af-db` except in Cursor. For Cursor, give an explicit instruction such as "Set up PostgreSQL with `af-db`."
 
 ## Run tests against PostgreSQL
 

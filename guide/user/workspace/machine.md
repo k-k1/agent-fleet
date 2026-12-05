@@ -190,7 +190,7 @@ Under the Leftover files rows, **Old folders in ~/.af-work** deletes the folders
 
 Run `af-clean` in the workspace terminal to list the same items as **Clean regenerable items…** in the low-disk notice. The list includes build artifacts in inactive worktrees and unused tool caches.
 
-Pass `--apply` to rescan and remove the items found. Leftover files, `~/.af-work`, trash, and archives are excluded. See [af-clean](../../ref/cli/af-clean.md) for options and example output.
+The command deletes nothing until you pass `--apply`. With that option it rescans and deletes only the items on the new list. Leftover files, `~/.af-work`, trash, and archives are excluded. See [af-clean](../../ref/cli/af-clean.md) for options and example output.
 
 ## Troubleshooting
 

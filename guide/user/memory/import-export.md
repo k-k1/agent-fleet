@@ -53,12 +53,12 @@ Brings the memory the workspace's Claude Code kept for a project into Agent Flee
 
 | Preview status | On import |
 |---|---|
-| New | Added. |
-| Newer in Claude (will overwrite) | Overwrites the Agent Fleet copy, even one you edited since the import, so both times are shown. |
-| Unchanged | Nothing happens. |
-| Forgotten (skipped) | A memory you forgot, or whose import you reverted, is never brought back. |
-| Possible secrets (skipped) | Shows the masked findings. Fix the Claude file and generate a new preview. Secret findings cannot be overridden. |
-| Cannot import | Shows the reason. |
+| "New" | Added. |
+| "Newer in Claude (will overwrite)" | Overwrites the Agent Fleet copy, even one you edited since the import, so both times are shown. |
+| "Unchanged" | Nothing happens. |
+| "Forgotten (skipped)" | A memory you forgot, or whose import you reverted, is never brought back. |
+| "Possible secrets (skipped)" | Shows the masked findings. Fix the Claude file and generate a new preview. Secret findings cannot be overridden. |
+| "Cannot import" | Shows the reason. |
 
 - **Importing needs the Agent Fleet memory switch on.** The preview works while it is off.
 - Nothing is cut. A regular text file whose name, description (up to 2,000 characters) and body (up to 200 KiB) are within the limits is imported.
@@ -89,13 +89,13 @@ muse has three stores, and each is listed.
 
 | Preview status | On import |
 |---|---|
-| New | Added. |
-| Newer in muse (will overwrite) | Updates the Agent Fleet copy only while it is still what this import wrote. |
-| Agent Fleet has its own version (skipped) | A memory saved, edited, pinned or reverted in Agent Fleet since the import, or one of the same name that did not come from muse, is left alone. |
-| Unchanged | Nothing happens. |
-| Forgotten (skipped) | A memory you forgot is never brought back. |
-| Possible secrets (skipped) | Skipped and listed. |
-| Cannot import | A name that cannot be used, two files that map to one name, and so on. |
+| "New" | Added. |
+| "Newer in muse (will overwrite)" | Updates the Agent Fleet copy only while it is still what this import wrote. |
+| "Agent Fleet has its own version (skipped)" | A memory saved, edited, pinned or reverted in Agent Fleet since the import, or one of the same name that did not come from muse, is left alone. |
+| "Unchanged" | Nothing happens. |
+| "Forgotten (skipped)" | A memory you forgot is never brought back. |
+| "Possible secrets (skipped)" | Skipped and listed. |
+| "Cannot import" | A name that cannot be used, two files that map to one name, and so on. |
 
 Files that are not `.md` and symlinks are not notes. The `MEMORY.md` at the top of a muse store is its index, but muse also saves short facts in it: the lines that are not index links (`- [Title](file.md) …`), headings and blank lines aside, are imported as one note named `muse-memory-md` per store, and a `MEMORY.md` that holds only index links yields nothing. Agent Fleet does not write back into muse.
 
@@ -110,12 +110,12 @@ Importing the bundle as snapshots never writes it, so import it with this card.
 
 | Preview status | On import |
 |---|---|
-| new | Added. |
-| already here | Nothing happens. |
-| different here, kept | A memory of that name here is never replaced. |
-| forgotten here, not brought back | Also when only the history remembers it. |
-| possible secret, skipped | The entire file is scanned. Secret findings cannot be overridden. |
-| cannot be imported | Shows the reason. |
+| "new" | Added. |
+| "already here" | Nothing happens. |
+| "different here, kept" | A memory of that name here is never replaced. |
+| "forgotten here, not brought back" | Also when only the history remembers it. |
+| "possible secret, skipped" | The entire file is scanned. Secret findings cannot be overridden. |
+| "cannot be imported" | Shows the reason. |
 
 - Each project in the bundle is matched to a project here. When the path differs, it is matched when exactly one project here has the same repository address.
   A project with no match, or two, is not imported. User-wide memories are always offered.
@@ -136,13 +136,13 @@ or after switching Claude Code's own memory back on.
 
 | Preview status | On write-back |
 |---|---|
-| New in Claude | Creates the file. |
-| Newer in Agent Fleet (will update) | Updates a file written back earlier. |
-| Forgotten in Agent Fleet (will remove) | Removes a file written back earlier. |
-| Conflict (kept unless ticked) | A file Agent Fleet did not write, or that changed in Claude since. Only the ticked ones are replaced. |
-| Possible secrets (skipped) | Not written. |
-| Unchanged | Nothing happens. |
-| Only in Claude (kept) | Never deleted. |
+| "New in Claude" | Creates the file. |
+| "Newer in Agent Fleet (will update)" | Updates a file written back earlier. |
+| "Forgotten in Agent Fleet (will remove)" | Removes a file written back earlier. |
+| "Conflict (kept unless ticked)" | A file Agent Fleet did not write, or that changed in Claude since. Only the ticked ones are replaced. |
+| "Possible secrets (skipped)" | Not written. |
+| "Unchanged" | Nothing happens. |
+| "Only in Claude (kept)" | Never deleted. |
 
 - **Claude's memory is snapshotted before anything is written** (trigger pre-write-back). Restore it from the history in [Memory snapshots](snapshots.md#restore-a-snapshot).
 - `MEMORY.md` is regenerated within Claude's load limit (200 lines, 24 KiB) and replaces the old one.
@@ -165,9 +165,9 @@ and shows the preview. Nothing moves until you confirm.
 
 | Preview status | On move |
 |---|---|
-| Moves | Moved. |
-| Already there (only the old copy is removed) | The text is the same, so only the old copy is removed. |
-| Name taken in the target | Never overwritten. Choose "Leave them where they are" or "Move them under a new name". |
+| "Moves" | Moved. |
+| "Already there (only the old copy is removed)" | The text is the same, so only the old copy is removed. |
+| "Name taken in the target" | Never overwritten. Choose "Leave them where they are" or "Move them under a new name". |
 
 - The new name is `<name>-moved`, then `<name>-moved-2`, `<name>-moved-3` and so on.
 - A memory that changed since the preview, or a file that looks like it contains a secret, stays in the old project.

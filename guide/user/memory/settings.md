@@ -60,7 +60,7 @@ Claude Code keeps a memory of its own (`MEMORY.md` and the like). Flipping the s
 | Agent | While on | When switched back off |
 |---|---|---|
 | Codex | Switches codex's own `features.memories` off. Nothing is imported or written back. | Puts back the earlier value (never turns it on by itself). |
-| Muse Code | Starts Muse Code with its own memory switched off. This wins over the setting in your own environment. Turning the switch on also imports Muse's existing notes, as below. | Muse keeps its default. Nothing is written back into Muse's stores. |
+| Muse Code | Starts Muse Code with its own memory switched off. This wins over the setting in your own environment. Turning the switch on also imports Muse's existing notes, as below. | Disabling Agent Fleet memory leaves the Muse setting unchanged. Nothing is written back into Muse's stores. |
 
 For both, only sessions **started** after the flip are affected. A running session keeps what it started with.
 

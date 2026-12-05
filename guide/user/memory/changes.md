@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to check what agents wrote into memory, or undo a unintended change"
+audience: "anyone who wants to check what agents wrote into memory, or undo an unintended change"
 source_of_truth: "the Changes tab of the Console's Memory view"
 ---
 
@@ -7,8 +7,8 @@ source_of_truth: "the Changes tab of the Console's Memory view"
 
 English | [日本語](changes.ja.md)
 
-What an agent writes into memory is shared with every agent at once, without your approval.
-The Changes tab shows which memory who changed and when, and lets you revert a unintended change.
+Use the **Changes** tab to review what changed, who changed it, and when. You can also revert an unintended change.
+Agent saves are shared immediately with every agent without approval.
 
 ## Change history
 

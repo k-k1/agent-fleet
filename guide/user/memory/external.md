@@ -12,7 +12,7 @@ You can also bring the memory your own Claude Code kept into Agent Fleet memory.
 
 ## Connection workflow
 
-Enable external memory access, then connect the client to `/mcp` or `/mcp/memory` to make the memory tools available. Ask the client to search or save memories in the project that matches the current repository.
+Enable external memory access, then connect the client to `/mcp` or `/mcp/memory` to make the memory tools available. Ask the client to search or save memories. The project is selected based on the repository the client is working in.
 
 Memories saved from an external client are available to all session types and can be reverted in the **Changes** view.
 
@@ -131,7 +131,7 @@ Copy the memory you keep for this project into Agent Fleet memory. Change nothin
 - Your own memory files are not changed. What your own Claude Code learns later stays there, so run the skill again when you need it. A memory with the same text is skipped.
 - Instruction files (`CLAUDE.md`) are not memory. Put what they say in **⚙ Settings → Agent instructions**, or keep the repository's own file in the repository.
 
-## Logging and data access
+## Logging and external data transfer
 
 | Item | Behavior |
 |---|---|

@@ -84,12 +84,12 @@ A memory you promoted into the repository's documents (see below) is superseded 
 
 | Shown | Meaning |
 |---|---|
-| the file moved to … in …. | A git rename on the default branch moved the file |
-| the file is gone. | The file is not on the default branch, and no rename explains it |
-| the heading is gone. | The file is there, the heading is not |
-| the merge was reverted by …. | A commit on the default branch reverts the merge (a revert of that revert brings it back) |
-| its merge commit is not on the default branch. | The history was rewritten, or the commit was never fetched |
-| names another repository than this project's. | The target cannot be checked from this project |
+| "the file moved to … in …" | A git rename on the default branch moved the file |
+| "the file is gone" | The file is not on the default branch, and no rename explains it |
+| "the heading is gone" | The file is there, the heading is not |
+| "the merge was reverted by …" | A commit on the default branch reverts the merge (a revert of that revert brings it back) |
+| "its merge commit is not on the default branch" | The history was rewritten, or the commit was never fetched |
+| "names another repository than this project's" | The target cannot be checked from this project |
 
 Repair each one yourself; nothing changes until you choose:
 

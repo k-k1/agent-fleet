@@ -27,7 +27,7 @@ The switch is **Let sessions use Agent Fleet memory** under ⚙ Settings > Agent
 
 ## Effect on the agent's own memory
 
-| Kind | Switched off while on? | Imported when switched on? | Written back when switched off? | Kept in snapshots? |
+| Agent | Memory setting while enabled | Import on enablement | Write-back on disablement | Snapshots |
 |---|---|---|---|---|
 | claude | Yes (new sessions and the assistant chat). | Yes, by itself. | Yes. It stays off until that has finished. | Yes. |
 | codex | Yes (`features.memories`). Switching off puts back the earlier value. | No. | No. | Yes (once Codex's memories folder exists). |
@@ -48,7 +48,7 @@ The switch is **Let sessions use Agent Fleet memory** under ⚙ Settings > Agent
 
 ## Related
 
-- [Write down how you work, once](../agents/instructions.md): instruction files and Agent instructions
+- [Configure agent instructions](../agents/instructions.md): instruction files and Agent instructions
 - [Set how memory is used](settings.md): the switch, and carrying Claude Code's memory across
 - [Read and correct agent memory](overview.md): read and correct Agent Fleet memory
 - [Restore memory from a snapshot](snapshots.md): the history of the agent's own memory

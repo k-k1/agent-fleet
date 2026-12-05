@@ -16,7 +16,7 @@ With tidy-up on, a model drafts small fixes to memory while the workspace is idl
 |---|---|
 | Turn on Memory tidy-up (suggestions). | Collects reports that a memory is stale or wrong, and lint findings, per memory. |
 | Wait for the automatic run or select **Run now**. | A model drafts small fixes while the workspace is idle and lists them in **Suggestions**. |
-| Read If you approve in the Suggestions tab, then approve or reject. | Writes only the approved suggestions into memory, as changes authored `consolidator`. |
+| Read **If you approve** in the Suggestions tab, then approve or reject. | Writes only the approved suggestions into memory, as changes authored `consolidator`. |
 
 The material is agents' `memory_feedback` reports and lint findings ([Find stale memories](lint.md)).
 
@@ -40,7 +40,7 @@ Under the switch, **Tidy-up status** shows the following.
 ## Run schedule
 
 - Automatic tidy-up runs after 15 minutes with no session turns, at most once every 3 hours.
-- A topic is due after one report that a memory is stale or incorrect, three new observations, or one observation that has waited 24 hours.
+- Each automatic run processes only topics that are due. A topic becomes due after one report that a memory is stale or incorrect, three new observations, or one observation that has waited 24 hours.
 - Each run has a token budget of about 60,000 by default. Topics that exceed the budget carry over to the next run.
 - If a turn starts during a run, the model call in flight finishes and the rest waits.
 
