@@ -379,6 +379,9 @@ func (s *Subscription) setTold(ev Event) {
 		s.Told = map[string]string{}
 	}
 	s.Told[ev.Type] = ev.Version
+	if ev.Type == typeChecksCompleted {
+		s.RunSeen = ev.Version
+	}
 }
 
 // sameSub compares what matchBuiltinLocked may change, ignoring each event's At, which moves on
@@ -507,8 +510,9 @@ const (
 // subject. For a head's condition (failed checks, ready) a watch that selects the type covers ev
 // only once it told it: its Told of ev's own type is of the same head. A run it told under
 // pr.checks.completed counts only once its failure was injected (noteFailureToldLocked): a
-// successful run is no evidence of a later failure on the head. A watch that has
-// not told it only makes the built-in wait, and its notice settles the built-in once it was
+// successful run is no evidence of a later failure on the head; a run of the head that a watch
+// saved by an earlier agent told, whose result no read has shown yet, keeps the cover by type
+// (runUnseen). A watch that has not told it only makes the built-in wait, and its notice settles the built-in once it was
 // injected (noteUserDeliveryLocked): the head can move before the watch reads it, and a built-in that took
 // it as told at once then lost it for good. Any other type keeps the cover by type alone
 // (coverType): its versions cannot be compared (review IDs and head pairs against the built-in's
@@ -529,6 +533,9 @@ func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
 			}
 			if v, ok := s.Told[ev.Type]; ok && headTold(v, ev) {
 				return coverTold
+			}
+			if t == typeChecksCompleted && runUnseen(s, ev) {
+				return coverType
 			}
 			out = coverWait
 		}
@@ -565,19 +572,32 @@ func (e *Engine) offersOwnerLocked(b Subscription, now time.Time) bool {
 	return slices.ContainsFunc(b.offer(), func(ev Event) bool { return e.coverLocked(b.Owner, ev, now) != coverWait })
 }
 
-// recallFailureTold gives watch s, which told run ev under pr.checks.completed before
-// noteFailureToldLocked kept a record of the failure it told (a watch saved by an earlier agent),
-// that record once a read shows the run it told failed: the version it told is the run's, so a
-// failed read of the same version is the run it told. Without it a built-in that sees the failure
-// later waits on that watch and tells it again once the watch ends. The record is read only while
-// the watch lives, at the built-in's own claim, so one taken from a notice still in flight is no
-// more than a cover by type.
-func recallFailureTold(s *Subscription, ev Event) {
-	if ev.Type != typeChecksCompleted || !ev.Failed || ev.Version == "" || s.Told[typeChecksCompleted] != ev.Version ||
-		s.Told[typeChecksFailed] == ev.Version || selects(s.Types, typeChecksFailed) {
+// runUnseen reports a watch s, saved by an earlier agent, that told a run of failure ev's head
+// under pr.checks.completed whose result no read since has shown (RunSeen). That run may be the
+// failure: until a read settles it (recallRun), the built-in keeps the cover by type, as before
+// the watch kept a record of the failures it told. Waiting instead tells the failure again once
+// the watch ends with its reads still failing.
+func runUnseen(s Subscription, ev Event) bool {
+	v := s.Told[typeChecksCompleted]
+	return v != "" && s.RunSeen != v && headTold(v, ev) && !selects(s.Types, typeChecksFailed)
+}
+
+// recallRun settles, from a read of run ev, the result of the run that watch s told under
+// pr.checks.completed when s was saved by an earlier agent (runUnseen): the version it told is the
+// run's, so a read of the same version shows that run's result. A failed run is recorded as a told
+// pr.checks.failed of that head, as noteFailureToldLocked records one this agent told; a
+// successful one is no evidence and drops the cover by type. A record this agent claimed was seen
+// at its claim and is left to noteFailureToldLocked: its notice may still be in flight, or lost to
+// a crash before the injection.
+func recallRun(s *Subscription, ev Event) {
+	if ev.Type != typeChecksCompleted || ev.Version == "" || s.Told[typeChecksCompleted] != ev.Version ||
+		s.RunSeen == ev.Version || selects(s.Types, typeChecksFailed) {
 		return
 	}
-	s.Told[typeChecksFailed] = ev.Version
+	s.RunSeen = ev.Version
+	if ev.Failed {
+		s.Told[typeChecksFailed] = ev.Version
+	}
 }
 
 // noteFailureToldLocked records, once a session's watch id told evs, a failed run it told under

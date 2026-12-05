@@ -857,31 +857,104 @@ func TestBuiltinIsNotCoveredByASuccessTheWatchToldWhileItsOwnerIsReady(t *testin
 
 // A watch saved by an earlier agent, which told a run under pr.checks.completed and kept no record
 // of its failure, covers the built-in's failure of that head once a read shows the run it told
-// failed; a run it told that succeeded covers nothing.
+// failed; a run it told that succeeded covers nothing. While no read has shown the run's result
+// (the watch's reads fail), the built-in keeps the cover by type: unwatched before a read
+// succeeds, it does not tell a failure the watch may have told.
 func TestBuiltinIsCoveredByAFailedRunASavedWatchTold(t *testing.T) {
-	for _, failed := range []bool{true, false} {
+	for _, c := range []struct {
+		name         string
+		failed, read bool
+		want         string
+	}{
+		{"failed run, read", true, true, ""},
+		{"successful run, read", false, true, "a:pr.checks.failed:h1"},
+		{"failed run, read fails", true, false, ""},
+	} {
 		r := newCoverRig(t)
 		r.sink.answer = Ready
 		w := r.watch(UntilDeadline, typeChecksCompleted)
 		run := ev(typeChecksCompleted, "h1:ok")
-		if failed {
+		if c.failed {
 			run = ev(typeChecksCompleted, "h1:fp")
 			run.Failed = true
 		}
 		i := r.e.subIndexLocked(w.ID)
 		r.e.state.Subs[i].Told = map[string]string{typeChecksCompleted: run.Version} // told before the upgrade
 		r.src.events = []Event{run}
+		if !c.read {
+			r.src.err = errors.New("provider down")
+		}
 		r.tick()
 		observe(r.e, ev(typeChecksFailed, "h1"))
 		r.ticks(2)
 		r.e.Unsubscribe("a", w.ID)
 		r.ticks(2)
-		want := ""
-		if !failed {
-			want = "a:pr.checks.failed:h1"
+		if got := r.told(); got != c.want {
+			t.Fatalf("%s: told = %s", c.name, got)
 		}
-		if got := r.told(); got != want {
-			t.Fatalf("failed %v: told = %s", failed, got)
-		}
+	}
+}
+
+// A run this agent claimed under pr.checks.completed is seen at its claim: after a crash before
+// that notice's injection, a read of the same run does not take the failure as told, and the
+// built-in tells it once the watch ends.
+func TestBuiltinOwesACompletedFailureLostToACrashBeforeTheWatchsInjection(t *testing.T) {
+	r := newCoverRig(t)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.c.add(time.Minute)
+	w := r.watch(UntilDeadline, typeChecksCompleted)
+	run := ev(typeChecksCompleted, "h1:fp")
+	run.Failed = true
+	r.src.events = []Event{run}
+	r.sink.answer = Ready
+	st := r.e.store.(*memStore)
+	var snap State
+	r.sink.onInject = func() {
+		r.sink.onInject = nil
+		b, _ := json.Marshal(st.st) // what a restart finds: the claim, saved before the injection
+		_ = json.Unmarshal(b, &snap)
+	}
+	r.tick()
+	sink := &fakeSink{answer: Ready} // the built-in's claim is where a cover is taken as told
+	again, _, c := newTestEngine(&fakeSource{events: []Event{run}}, sink)
+	c.t = r.c.now()
+	again.store.(*memStore).st, again.store.(*memStore).saved = snap, 1
+	for range 3 {
+		c.add(time.Minute)
+		again.Tick(context.Background())
+	}
+	if len(sink.told) != 0 {
+		t.Fatalf("told while the watch lives: %v", sink.told)
+	}
+	again.Unsubscribe("a", w.ID)
+	for range 2 {
+		c.add(time.Minute)
+		again.Tick(context.Background())
+	}
+	if got := strings.Join(sink.told, ","); got != "a:pr.checks.failed:h1" {
+		t.Fatalf("told after the restart: %s", got)
+	}
+}
+
+// A watch notice of a failed run that could not be delivered gives the run the watch told before
+// it back its seen result: a success it told is no evidence while the watch retries, and the
+// built-in tells the failure once the watch ends.
+func TestBuiltinFailedCompletedNoticeKeepsTheSeenRunBeforeIt(t *testing.T) {
+	r := newCoverRig(t)
+	w := r.watch(UntilDeadline, typeChecksCompleted)
+	r.src.events = []Event{ev(typeChecksCompleted, "h1:ok")}
+	r.sink.answer = Ready
+	r.tick()
+	run := ev(typeChecksCompleted, "h1:fp")
+	run.Failed = true
+	r.src.events = []Event{run}
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.sink.injectErr = errors.New("pane gone")
+	r.ticks(3)
+	r.e.Unsubscribe("a", w.ID)
+	r.sink.injectErr = nil
+	r.tick()
+	if got := r.told(); got != "a:pr.checks.completed:h1:ok,a:pr.checks.failed:h1" {
+		t.Fatalf("told = %s", got)
 	}
 }

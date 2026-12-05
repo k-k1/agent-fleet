@@ -1317,6 +1317,9 @@ func (e *Engine) releaseLocked(c claimed) {
 		} else {
 			delete(s.Told, ev.Type)
 		}
+		if ev.Type == typeChecksCompleted {
+			s.RunSeen = c.sub.RunSeen
+		}
 		// First in line again, unless a newer state of the type is pending by now. A built-in's
 		// next observation replaces it if it no longer holds.
 		if !slices.ContainsFunc(s.Pending, func(p Event) bool { return p.Type == ev.Type }) {
@@ -1439,7 +1442,7 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 			if !ev.Occurred.IsZero() && !ev.Occurred.After(s.Created) {
 				continue // it happened before this subscription was made: history for it
 			}
-			recallFailureTold(s, ev)
+			recallRun(s, ev)
 			if stale != nil && stale(*s, ev) {
 				continue
 			}

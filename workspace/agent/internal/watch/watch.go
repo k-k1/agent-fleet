@@ -329,6 +329,11 @@ type Subscription struct {
 	// Told is the version last delivered per event type. Sources report only what holds now,
 	// so the last version per type is all de-duplication needs, and it cannot grow.
 	Told map[string]string `json:"told,omitempty"`
+	// RunSeen is the pr.checks.completed version in Told whose result this agent saw: its claim
+	// of the watch's notice, or a read of that version. A watch saved by an earlier agent has
+	// none, and a built-in keeps the cover by type for a failure of that run's head until a read
+	// shows whether the run it told failed (coverLocked).
+	RunSeen string `json:"run_seen,omitempty"`
 	// Pending are matched events not yet delivered, at most one per type (the newest state
 	// replaces an older one that was never delivered, ADR 0133 §5).
 	Pending []Event `json:"pending,omitempty"`
