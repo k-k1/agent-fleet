@@ -18,7 +18,7 @@ The checks:
   index      every file on a living shelf is linked from that shelf's README (per language)
   lang       bilingual closure (en links to .md, ja to .ja.md) and the counterpart exists
   header     every file on a living shelf has front matter (audience / source_of_truth)
-  vocab      reader-facing vocabulary, with second-wave Japanese wording warnings
+  vocab      reader-facing vocabulary and neutral Japanese headings
   polite     Japanese guide prose uses です・ます, and polite list items end in 。
   frozen     no link from a living shelf into docs/log/ (the frozen archive)
   ref        ref/ tables agree with the source of truth in code, and the ✓ marks match the
@@ -31,10 +31,10 @@ The checks:
              and the shipped copy only in its one fallback line
   site       every https://agent-fleet.org/docs/ URL in the policy, the topic notes, the
              assistant knowledge and Go strings maps to a guide page and heading
-  tables     tables render as one block; mixed Japanese sentence styles warn
+  tables     tables render as one block and use a consistent Japanese sentence style
   emphasis   GitHub renders ** as bold; Japanese particles and verbs follow it without stray spaces
   labels     a quoted bold label in user/ and admin/ exists in the Console's catalogue
-  size       guide chapters and Japanese list items stay within size budgets (warning only)
+  size       Japanese list items have a size limit; long guide chapters warn
   history    task pages (user/, ref/cli/ and the ref pages written for them) carry no ADR numbers, journal
              paths, issue numbers or dates, and their titles no preamble or trailing parenthesis
 
@@ -712,7 +712,7 @@ def check_vocab(files: list[str], f: Findings, strict: bool) -> None:
     for path in files:
         src = rel(path)
         if tree(src) == "guide" and is_ja(src) and src != "guide/ref/glossary.ja.md":
-            warn_japanese_wording(src, read(path), f)
+            check_japanese_wording(src, read(path), f)
         sh = shelf(src)
         if sh not in GUIDE_SHELVES:
             continue
@@ -824,7 +824,7 @@ SECOND_WAVE_WORDING = tuple((re.compile(pattern), prefer) for pattern, prefer in
 ))
 
 
-def warn_japanese_wording(src: str, body: str, f: Findings) -> None:
+def check_japanese_wording(src: str, body: str, f: Findings) -> None:
     body = CODE_SPAN_RE.sub(lambda m: "\n" * m.group().count("\n") + " ", style_source(body))
     body = "".join(unquote_style(block, "Q", STYLE_LITERAL_RE)
                    for block in re.split(r"(\n[ \t]*\n)", body))
@@ -833,11 +833,11 @@ def warn_japanese_wording(src: str, body: str, f: Findings) -> None:
         prose = STYLE_LINK_RE.sub(r"\1", prose)
         prose = STYLE_HTML_RE.sub(" ", prose).replace("*", "")
         if re.match(r"^ {0,3}#{1,6}[ \t]+", prose) and prose.rstrip(" #\t").endswith(("？", "?")):
-            f.warn(f"{src}:{line}: casual question heading; use a neutral heading (CONVENTIONS §11)")
+            f.error(f"{src}:{line}: casual question heading; use a neutral heading (CONVENTIONS §11)")
         for pattern, prefer in SECOND_WAVE_WORDING:
             hit = pattern.search(prose)
             if hit:
-                f.warn(f"{src}:{line}: deprecated wording ({hit.group()}); prefer {prefer} (CONVENTIONS §11)")
+                f.error(f"{src}:{line}: deprecated wording ({hit.group()}); prefer {prefer} (CONVENTIONS §11)")
 
 
 def style_blocks(body: str) -> list[tuple[int, str, bool]]:
@@ -2169,7 +2169,7 @@ _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{3,}")
 _TABLE_CELL_SEP = re.compile(r"(?<!\\)\|")
 _TABLE_DASHES = re.compile(r":?-+:?")
 # A single kana can end a noun (e.g. 影響の広がり or 値は一つ). Require a recognizable
-# predicate ending before warning on a punctuation-free cell.
+# predicate ending before classifying a punctuation-free cell as plain style.
 _TABLE_PLAIN_END = re.compile(
     r"(?:である|する|できる|ない|かった|した|[一-鿿][ぁ-ゖ]*[うくすぬむぶぐる]"
     r"|[一-鿿](?<![一二三四五六七八九十幾])[ぁ-ゖ]*つ)$"
@@ -2187,7 +2187,7 @@ def table_cells(line: str) -> list[str]:
     return [cell.strip() for cell in cells]
 
 
-def warn_mixed_table_styles(src: str, body: str, f: Findings) -> None:
+def check_mixed_table_styles(src: str, body: str, f: Findings) -> None:
     header = []
     start = 0
     plain = polite = 0
@@ -2207,8 +2207,8 @@ def warn_mixed_table_styles(src: str, body: str, f: Findings) -> None:
                             plain = plain or line
         elif start:
             if plain and polite:
-                f.warn(f"{src}:{start}: mixed plain and polite table styles "
-                       f"(plain at line {plain}, polite at line {polite}) (CONVENTIONS §11)")
+                f.error(f"{src}:{start}: mixed plain and polite table styles "
+                        f"(plain at line {plain}, polite at line {polite}) (CONVENTIONS §11)")
             start = 0
         header = cells
 
@@ -2228,7 +2228,7 @@ def check_tables(files: list[str], f: Findings) -> None:
         lines = body.splitlines()
         src = rel(path)
         if tree(src) == "guide" and is_ja(src) and src != "guide/ref/glossary.ja.md":
-            warn_mixed_table_styles(src, body, f)
+            check_mixed_table_styles(src, body, f)
         fence = False
         for i, line in enumerate(lines):
             if line.lstrip().startswith("```"):
@@ -2856,8 +2856,8 @@ def check_size(files: list[str], f: Findings) -> None:
         if is_ja(src):
             for line, text, item in style_blocks(read(path)):
                 if item and (length := len(style_text(text))) > BULLET_CHAR_BUDGET:
-                    f.warn(f"{src}:{line}: {length}-character list item exceeds the "
-                           f"{BULLET_CHAR_BUDGET}-character budget (CONVENTIONS §11)")
+                    f.error(f"{src}:{line}: {length}-character list item exceeds the "
+                            f"{BULLET_CHAR_BUDGET}-character budget (CONVENTIONS §11)")
         if shelf(src) not in LIVING or is_shelf_readme(src):
             continue
         n = read(path).count("\n")
@@ -2878,7 +2878,7 @@ def read(path: str) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
-        "--strict", action="store_true", help="promote warnings to errors"
+        "--strict", action="store_true", help="enforce legacy vocabulary rules on every applicable guide page"
     )
     ap.add_argument(
         "--only",

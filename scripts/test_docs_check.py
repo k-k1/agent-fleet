@@ -1455,14 +1455,14 @@ class JapaneseGuideStyleTests(unittest.TestCase):
         )
         self.assertEqual(self.findings(body, check.check_emphasis).errors, [])
 
-    def test_mixed_table_styles_warn_at_the_table(self):
+    def test_mixed_table_styles_error_at_the_table(self):
         for plain in ("処理は自動である", "設定を保存する", "ログを読む"):
             with self.subTest(plain=plain):
                 body = f"## 選択肢\n\n設定 | 動作\n--- | ---\nA | {plain}\nB | ユーザーが選びます。\n"
                 f = self.findings(body, check.check_tables)
-                self.assertEqual(f.errors, [])
-                self.assertEqual(len(f.warns), 1, f)
-                self.assertIn(":3: mixed plain and polite table styles", f.warns[0])
+                self.assertEqual(f.warns, [])
+                self.assertEqual(len(f.errors), 1, f)
+                self.assertIn(":3: mixed plain and polite table styles", f.errors[0])
 
     def test_table_styles_are_scoped_to_prose_in_one_table(self):
         body = (
@@ -1477,24 +1477,36 @@ class JapaneseGuideStyleTests(unittest.TestCase):
         f = self.findings(glossary, check.check_tables, "guide/ref/glossary.ja.md")
         self.assertEqual(f, check.Findings())
 
-    def test_second_wave_wording_warns_even_in_strict_mode(self):
-        def strict_vocab(files, findings):
-            check.check_vocab(files, findings, strict=True)
+    def test_second_wave_wording_errors_in_both_modes(self):
+        words = (
+            "配備", "既定", "掃除", "畳む", "サインイン方式", "資格情報の扱い", "モデルのルート",
+            "要る", "要らない", "要りません", "断る", "断られる", "断ります", "訊く", "たずねる",
+            "制約を引き受ける", "持ち物", "持ち主", "命令を取り下げる", "ひとりでに", "面倒を見ます",
+            "大もと", "天井", "窓", "代償", "見かた", "分けかた", "付けかた", "しかた",
+            "ふだん", "たいてい", "わざと", "いっしょに", "セッションの行", "既に", "無い", "あなた",
+        )
+        for strict in (False, True):
+            for word in words:
+                with self.subTest(strict=strict, word=word):
+                    f = self.findings(
+                        f"\nここに{word}が出ます。\n",
+                        lambda files, findings: check.check_vocab(files, findings, strict),
+                    )
+                    self.assertEqual(f.warns, [])
+                    self.assertEqual(len(f.errors), 1, f)
+                    self.assertIn(f":2: deprecated wording ({word[:1]}", f.errors[0])
 
-        for word in (
-            "配備", "既定", "要る", "要らない", "要りません", "断る", "断られる", "断ります",
-            "訊く", "見かた", "分けかた", "付けかた", "しかた", "大もと", "天井",
-            "ひとりでに", "面倒を見ます", "あなた", "制約を引き受ける",
-        ):
-            with self.subTest(word=word):
-                f = self.findings(f"\nここに{word}が出ます。\n", strict_vocab)
-                self.assertEqual(f.errors, [])
-                self.assertEqual(len(f.warns), 1, f)
-                self.assertIn(f":2: deprecated wording ({word[:1]}", f.warns[0])
-        f = self.findings("## 消した項目は戻せる？\n", strict_vocab)
-        self.assertEqual(f.errors, [])
-        self.assertEqual(len(f.warns), 1, f)
-        self.assertIn(":1: casual question heading", f.warns[0])
+    def test_casual_question_headings_error_in_both_modes(self):
+        for strict in (False, True):
+            for ending in ("？", "? ##"):
+                with self.subTest(strict=strict, ending=ending):
+                    f = self.findings(
+                        f"## 消した項目は戻せる{ending}\n",
+                        lambda files, findings: check.check_vocab(files, findings, strict),
+                    )
+                    self.assertEqual(f.warns, [])
+                    self.assertEqual(len(f.errors), 1, f)
+                    self.assertIn(":1: casual question heading", f.errors[0])
 
     def test_second_wave_wording_ignores_literals_and_glossary_notes(self):
         def vocab(files, findings):
@@ -1515,15 +1527,16 @@ class JapaneseGuideStyleTests(unittest.TestCase):
         note = "| 画面 | 備考 |\n|---|---|\n| デフォルト | 旧版は既定と呼びます。 |\n"
         self.assertEqual(self.findings(note, vocab, "guide/ref/glossary.ja.md"), check.Findings())
         f = self.findings("「開始\n\nここは既定です。\n\n終了」\n", vocab)
-        self.assertEqual(len(f.warns), 1, f)
-        self.assertIn(":3: deprecated wording (既定)", f.warns[0])
+        self.assertEqual(f.warns, [])
+        self.assertEqual(len(f.errors), 1, f)
+        self.assertIn(":3: deprecated wording (既定)", f.errors[0])
 
-    def test_monolithic_list_item_warns_across_wrapped_lines(self):
+    def test_monolithic_list_item_errors_across_wrapped_lines(self):
         body = f"- {'あ' * 125}\n  {'い' * 126}\n"
         f = self.findings(body, check.check_size)
-        self.assertEqual(f.errors, [])
-        self.assertEqual(len(f.warns), 1, f)
-        self.assertIn(":1: 251-character list item exceeds the 250-character budget", f.warns[0])
+        self.assertEqual(f.warns, [])
+        self.assertEqual(len(f.errors), 1, f)
+        self.assertIn(":1: 251-character list item exceeds the 250-character budget", f.errors[0])
 
     def test_list_budget_ignores_other_blocks_and_markdown_destinations(self):
         body = (
