@@ -313,7 +313,8 @@ if [ -z "$NEW" ]; then
     tag="${loc##*/}"
   else
     tag="$(wget -qO- "https://api.github.com/repos/$REPO/releases/latest" \
-      | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
+      | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')"
+    tag="${tag%%$'\n'*}"   # first match; no `head -1`, which SIGPIPEs the writer under pipefail (#5828)
   fi
   case "$tag" in
     v[0-9]*) NEW="${tag#v}" ;;

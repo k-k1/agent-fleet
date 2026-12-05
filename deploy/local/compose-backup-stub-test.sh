@@ -244,8 +244,7 @@ ENV_EXTRA="OUT_DIR=$WORK/elsewhere" ARGS="--no-stop" run sedfails $'cp\negress' 
 [ "$(archives)" = 0 ] || fail "8h: an archive was written"
 
 # 9. restore.sh reads .env the same way: restore into an empty DATA_DIR with the hostile file
-# next to it. The archive holds one entry, because restore.sh's `tar -t | head -1` under
-# pipefail dies of SIGPIPE on a longer listing (#5828, unrelated to .env).
+# next to it.
 R="$WORK/restore"; mkdir -p "$R/deploy" "$R/src/data" "$R/parent/data"
 "$REAL_TAR" -czf "$R/one.tar.gz" -C "$R/src" data
 cp "$ROOT/deploy/compose/restore.sh" "$R/deploy/restore.sh"
@@ -256,6 +255,18 @@ RC=0; OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$R/calls.log" STUB_DOCKER_LOG=
 [ "$RC" = 0 ] || fail "9: restore rc=$RC: $OUT"
 grep -qF "restoring $R/one.tar.gz -> $R/parent/data" <<<"$OUT" || fail "9: wrong DATA_DIR: $OUT"
 [ ! -e "$R/deploy/PWNED" ] && [ ! -e "$R/deploy/PWNED2" ] || fail "9: .env was executed by restore.sh"
+
+# 9c. a multi-entry archive restores too (#5828): the listing is far larger than the pipe buffer,
+# so a reader that stops after the first line makes tar die of SIGPIPE under pipefail.
+R3="$WORK/restore3"; mkdir -p "$R3/deploy" "$R3/src/data" "$R3/parent/data"
+for i in $(seq 1 3000); do : > "$R3/src/data/entry-with-a-fairly-long-name-to-fill-the-listing-$i"; done
+"$REAL_TAR" -czf "$R3/many.tar.gz" -C "$R3/src" data
+cp "$ROOT/deploy/compose/restore.sh" "$R3/deploy/restore.sh"
+echo "DATA_DIR=$R3/parent/data" > "$R3/deploy/.env"; printf 'cp running\n' > "$R3/state"
+RC=0; OUT="$(env PATH="$WORK/bin:$PATH" STUB_LOG="$R3/calls.log" STUB_DOCKER_LOG="$R3/docker.log" STUB_STATE="$R3/state" \
+       STUB_SERVICES=$'cp\negress' "$R3/deploy/restore.sh" "$R3/many.tar.gz" 2>&1)" || RC=$?
+[ "$RC" = 0 ] || fail "9c: restore rc=$RC on a multi-entry archive: $OUT"
+[ -e "$R3/parent/data/entry-with-a-fairly-long-name-to-fill-the-listing-3000" ] || fail "9c: archive not extracted"
 
 # 9b. an empty DATA_DIR= in .env beats the environment's and is refused, nothing is extracted.
 R2="$WORK/restore2"; mkdir -p "$R2/deploy" "$R2/parent/data"
