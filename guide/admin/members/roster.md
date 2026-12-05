@@ -10,12 +10,9 @@ English | [日本語](roster.ja.md)
 The roster shows at a glance whether members' workspaces are running, whether disks and sessions have room, and who needs a hand.
 What needs you also arrives as a notification, without opening the roster.
 
-## How it works
+## Operation summary
 
-| What you do | What Agent Fleet does |
-|---|---|
-| Open the roster and look at the cards that need attention | Collects each workspace's figures about every five minutes and shows them on the roster |
-| Open a member's detail from their card and act | Notifies administrators when a home runs low, an install fails or a workspace stops answering |
+Workspace metrics are collected about every five minutes and displayed in the roster. Administrators receive notifications about low disk space, installation failures, and unresponsive workspaces. Open a member card to take action.
 
 ## Open the roster
 
@@ -33,7 +30,7 @@ Above the cards:
 | Sort | Needs attention first (the default), Name, Disk usage, Last active |
 | Search | "Search e-mail or user key". It matches the email address and the user key only |
 
-## Read a card
+## Card fields
 
 | Item | What it shows |
 |---|---|
@@ -46,8 +43,8 @@ Above the cards:
 | Last active | Shown on a stopped card |
 | Memory and CPU | Shown only while a running card is on screen |
 
-- **Stopped automatically** is a workspace the Control Plane stopped
-- A removed member whose workspace is still up stays Running or Starting, because stopping it is the next step after removing them ([Remove a member](remove.md))
+- **Stopped automatically** is a workspace the Control Plane stopped.
+- A removed member whose workspace is still up stays Running or Starting, because stopping it is the next step after removing them ([Remove a member](remove.md)).
 
 ## Act on cards that need attention
 
@@ -61,8 +58,8 @@ A card that needs you has a warning edge on the left and a **Needs attention** m
 | The home disk is full or almost out of space | 95 % or more used, or less than 2 GiB free |
 | A CLI failed to install at the last start | A full home is the usual cause. The reason per CLI is in the member detail |
 
-- In the default order, cards whose home is almost full come first, then cards with any other reason, then everyone else; each group by name
-- When only a CLI's upgrade was skipped for lack of space, the old version keeps working and no mark appears. The member detail notes it
+- In the default order, cards whose home is almost full come first, then cards with any other reason, then everyone else; each group by name.
+- When only a CLI's upgrade was skipped for lack of space, the old version keeps working and no mark appears. The member detail notes it.
 
 ## Hear about it by notification
 
@@ -74,15 +71,15 @@ These three arrive as Console notifications (the bell) without opening the roste
 | "{name}'s workspace failed to install a tool" | The last start observed failed to install a CLI |
 | "{name}'s workspace is not responding" | A running workspace's Agent has not answered for several minutes |
 
-- Clicking one opens that member's detail
-- Only administrators of the member's own tenant receive them; no email is sent
-- Each one arrives once per change of state. After it recovers, or the home is cleaned, the next time it happens notifies again
-- The home notice clears only once more than 3 GiB is free and usage is under 85 %
-- On a deployment whose homes sit on a shared host or filesystem, no home notice is sent, because the figure is not the member's
-- A stopped or unreachable workspace sends none
-- A workspace that does not respond is force-stopped from the member detail ([Force-stopping a workspace](../resources/idle-stop.md#force-stop-a-workspace))
+- Clicking one opens that member's detail.
+- Only administrators of the member's own tenant receive them; no email is sent.
+- Each one arrives once per change of state. After it recovers, or the home is cleaned, the next time it happens notifies again.
+- The home notice clears only once more than 3 GiB is free and usage is under 85 %.
+- On a deployment whose homes sit on a shared host or filesystem, no home notice is sent, because the figure is not the member's.
+- A stopped or unreachable workspace sends none.
+- A workspace that does not respond is force-stopped from the member detail ([Force-stopping a workspace](../resources/idle-stop.md#force-stop-a-workspace)).
 
-## How fresh the figures are
+## Data freshness
 
 Opening the roster asks no workspace anything. Apart from memory and CPU, the figures are what the Control Plane recorded, so they can lag what the member sees.
 
@@ -103,16 +100,16 @@ Opening the roster asks no workspace anything. Apart from memory and CPU, the fi
 
 **Memory and CPU** show "Live usage: reading…" until the first reading arrives.
 
-- CPU reads "CPU 25% of 4 vCPU limit" where the platform enforces a CPU limit, otherwise like "CPU 200% (100% = 1 core)"
-- At most three are read at a time. Cards off screen, hidden by the filter or stopped are not read, nor is anything while the browser tab is in the background
+- CPU reads "CPU 25% of 4 vCPU limit" where the platform enforces a CPU limit, otherwise like "CPU 200% (100% = 1 core)".
+- At most three are read at a time. Cards off screen, hidden by the filter or stopped are not read, nor is anything while the browser tab is in the background.
 
-## Look at the member detail
+## Member details
 
 The member detail gathers that member's workspace resources, running sessions and operations.
 
-- The **Size and limits** card names each CLI that failed to install at the last start, with the reason
-- Where the home is the member's own volume, the same card also warns when the home is running low. The rule is the roster mark's, and it appears for a running workspace only
-- On local and native deployments the disk tile shows the last measurement with its age ("as of 3 minutes ago") and measures again about once a minute. On a very large home it shows "measuring…" until the first measurement finishes
+- The **Size and limits** card names each CLI that failed to install at the last start, with the reason.
+- Where the home is the member's own volume, the same card also warns when the home is running low. The rule is the roster mark's, and it appears for a running workspace only.
+- On local and native deployments the disk tile shows the last measurement with its age ("as of 3 minutes ago") and measures again about once a minute. On a very large home it shows "measuring…" until the first measurement finishes.
 
 Resources, session limits and force-stopping start at [See how resources are used](../resources/overview.md).
 

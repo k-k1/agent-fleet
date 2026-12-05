@@ -8,27 +8,25 @@ source_of_truth: "the Console's tenant settings, Operations › Members, the mem
 English | [日本語](git-token.ja.md)
 
 When the token a member uses for the tenant's internal Git may have leaked, you can replace it with a new one.
-The old token stops working at once, whoever holds it.
+The old token is invalidated immediately for all holders.
 
-## How it works
+## Operation summary
 
-| What you do | What Agent Fleet does |
-|---|---|
-| Press **Rotate git token** in the member detail | Issues a new token and invalidates the old one at once |
-| If it says the workspace did not take it, have the workspace restarted | Hands the new token straight to a running workspace |
+Rotation immediately invalidates the old token and delivers the new token to a running workspace. If delivery fails, ask the member to restart the workspace.
 
 Members fetch from and push to the internal Git (the "Internal repos" tab) with a token their workspace holds.
-Use this when the token may have got out of the workspace: pasted into a log, copied to another machine.
+Use this when the token may have been exposed outside the workspace: pasted into a log, copied to another machine.
 
-## Replace it
 
-1. Open that member's card under **Tenant settings → Operations → Members**
-2. Press **Rotate git token** under **Operations** (the screen is shown in [Remove a member](remove.md#the-steps))
-3. Press **Rotate** in the confirmation
+## Rotate the token
+
+1. Open that member's card under **Tenant settings → Operations → Members**.
+2. Press **Rotate git token** under **Operations** (the screen is shown in [Remove a member](remove.md#the-steps)).
+3. Press **Rotate** in the confirmation.
 
 Nothing but the token changes. The rotation is recorded in the audit log.
 
-## Read the result
+## Rotation results
 
 | Message | What next |
 |---|---|
