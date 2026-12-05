@@ -192,16 +192,20 @@ CP_ID="${CP_ID%%$'\n'*}"
 # compose reads those as part of that value, so a `COMPOSE_FILE: x` line in one is not a
 # setting. The opener line (`KEY=` or `KEY:` form, with a quote that does not close) stays.
 env_without_multiline() {
+  # Read through stdin: a file name containing `=` would be taken by awk as an assignment.
+  # Both quote kinds honour a backslash escape (compose-go), and the key may be any
+  # `name[0]`-style text up to the first `=` or `:`; a leading UTF-8 BOM is dropped.
   awk -v sq="'" '
-    inq != "" { t = $0; if (inq == "\"") gsub(/\\./, "", t); if (index(t, inq) > 0) inq = ""; next }
+    FNR == 1 { sub(/^\357\273\277/, "") }
+    inq != "" { t = $0; gsub(/\\./, "", t); if (index(t, inq) > 0) inq = ""; next }
     { print
-      if (match($0, /^[ \t]*(export[ \t]+)?[A-Za-z_][A-Za-z0-9_.-]*[ \t]*[=:]/)) {
+      if (match($0, /^[ \t]*(export[ \t]+)?[^ \t#=:][^=:]*[=:]/)) {
         v = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", v); c = substr(v, 1, 1); t = substr(v, 2)
-        if (c == "\"") gsub(/\\./, "", t)
-        if ((c == "\"" || c == sq) && index(t, c) == 0) inq = c } }' "$1"
+        gsub(/\\./, "", t)
+        if ((c == "\"" || c == sq) && index(t, c) == 0) inq = c } }' < "$1"
 }
 env_compose_file() {
-  local files f v out=""
+  local files f v filtered out=""
   if [ -n "${COMPOSE_ENV_FILES:-}" ]; then
     IFS=, read -r -a files <<< "$COMPOSE_ENV_FILES"
   else
@@ -210,9 +214,11 @@ env_compose_file() {
   fi
   for f in "${files[@]}"; do
     [ -f "$f" ] || continue
-    v="$(envval COMPOSE_FILE <(env_without_multiline "$f"))"
+    # Capture first: a failure inside a process substitution would not stop the script.
+    filtered="$(env_without_multiline "$f")" || die "cannot read $f to look for COMPOSE_FILE: nothing was changed"
+    v="$(envval COMPOSE_FILE <(printf '%s\n' "$filtered"))"
     if [ -z "$v" ]; then
-      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:][[:space:]]*//p' <(env_without_multiline "$f") | tail -n 1)"
+      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:][[:space:]]*//p' <(printf '%s\n' "$filtered") | tail -n 1)"
       v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
     fi
     [ -z "$v" ] || out="$v"
