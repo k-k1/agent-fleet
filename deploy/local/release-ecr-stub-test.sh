@@ -59,7 +59,8 @@ case "$1" in
     d="${DOCKER_CONFIG:-$HOME/.docker}"; mkdir -p "$d"
     if [ -f "$d/config.json" ] && grep -q sentinel-ghcr "$d/config.json"; then echo seen-sentinel >> "${STUB_LOGIN_LOG:-/dev/null}"; fi
     echo '{"auths":{"ecr":{}}}' > "$d/config.json"
-    echo "dir=$d" >> "${STUB_LOGIN_LOG:-/dev/null}" ;;
+    echo "dir=$d" >> "${STUB_LOGIN_LOG:-/dev/null}"
+    echo "login-args=$*" >> "${STUB_LOGIN_LOG:-/dev/null}" ;;
 esac
 FAKE
 chmod +x "$STUB/aws" "$STUB/docker" "$STUB/crane"
@@ -233,6 +234,7 @@ HOME="$HOME7" STUB_LOGIN_LOG="$LL8" bash -c '
 ' _ "$ROOT" > "$WORK/out8.txt" 2>&1 || { cat "$WORK/out8.txt"; fail "the sourced login failed"; }
 grep -q caller-trap-ran "$LL8" || fail "the caller's EXIT trap was replaced"
 [ "$(grep -c '^dir=' "$LL8")" = 2 ] || fail "expected two logins"
+[ "$(grep -c 'login-args=auth login host.example -u AWS' "$LL8")" = 2 ] || fail "a login went to the wrong host (positional parameters clobbered)"
 [ "$(sort -u <(sed -n 's/^dir=//p' "$LL8") | wc -l)" = 1 ] || fail "the second login made a new directory"
 d8="$(sed -n 's/^dir=//p' "$LL8" | head -1)"
 [ ! -e "$d8" ] || fail "the private login directory was left behind under a caller's EXIT trap"
