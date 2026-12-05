@@ -238,7 +238,7 @@ The order on the way down:
 1. Workspaces stop. The gateway stops before the Control Plane, after both of these conditions are met.
    - No Workspace task is left in the cluster, whatever its service's desired count (`AF_WS_TASK_WAIT_SEC`, default 600 seconds).
    - With Squid stopped so every tunnel is logged, the Control Plane has accepted the whole log: each log file's size is under the offset the agent committed in `state.json` (`AF_GATEWAY_DRAIN_SEC`, default 300 seconds).
-2. Scaling in deletes the instance disk. If either check fails, `pause.sh` exits and leaves the gateway and Control Plane running.
+2. Scaling in deletes the instance disk. If either check fails, `pause.sh` exits with an error and leaves the gateway and Control Plane running.
 
 `--up` starts the gateway in the same deploy as the NAT gateway and waits for it twice.
 

@@ -18,7 +18,7 @@ ECS デプロイメントの送信元 IP アドレスを確認し、再構築時
 
 デフォルトの `EgressRoute=nat-gateway` では、デプロイメントは**ちょうど 1 つのアドレス**から外へ出ます。`00-network` の NAT ゲートウェイに付いた Elastic IP です。
 
-- ワークスペースの git・モデルの API・パッケージの取得も、Control Plane 自身の通信も、すべてこのアドレスを通ります。
+- ワークスペースの Git 通信、モデル API の呼び出し、パッケージ取得、および Control Plane 自身の通信は、すべてこのアドレスを通ります。
 - スロットと Control Plane のタスクは、パブリック IPv4 のないプライベートサブネットにあります。スロットの起動テンプレートも、パブリック IPv4 を付けません。
 - VPC エンドポイントは、プライベートのルートテーブルの S3 ゲートウェイエンドポイントだけです。これはパブリック IP アドレスを使用せずに Amazon S3 へ接続できます。
 - `EgressRoute=gateway` では、ワークスペースはゲートウェイのアドレスから出ます。両方を登録してもらいます（[外向きの通信をゲートウェイで制御する](egress-gateway.ja.md#アドレスを-2-つ登録する)）。
@@ -106,5 +106,5 @@ aws cloudformation deploy --stack-name af-ecs-network --template-file cfn/00-net
 ## 関連
 
 - [外向きの通信をゲートウェイで制御する](egress-gateway.ja.md)
-- [スクリプトで構築、一時停止・撤去する](lifecycle.ja.md)：`capture-env.sh` と `standup.sh`
+- [スクリプトで構築、一時停止、撤去する](lifecycle.ja.md)：`capture-env.sh` と `standup.sh`
 - [撤去する](teardown.ja.md)：撤去しても残るもの

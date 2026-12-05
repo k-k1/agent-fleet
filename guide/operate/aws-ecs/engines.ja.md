@@ -16,7 +16,7 @@ G ファミリーの vCPU クォータを引き上げ、取得済みの設定に
 
 管理画面の「**推論エンジン**」でモデルを取り込んで有効にします。モデルが S3 Bucket に格納され、メンバーが選択できるようになります。最初のリクエストで Control Plane が GPU インスタンスを調達してエンジンを起動し、所定のアイドル時間が経過するとインスタンスを終了します。
 
-モードの選び方、モデルの取り込み・状態の見方は、管理画面の側のページにあります。
+モードの選択、モデルの取り込み、状態の確認については、管理画面の各ガイドを参照してください。
 
 - [自前の GPU で推論エンジンを動かす](../engines/gpu.ja.md)
 - [推論エンジンにモデルを取り込む](../engines/models.ja.md)
@@ -27,7 +27,7 @@ G ファミリーの vCPU クォータを引き上げ、取得済みの設定に
 | 役割 | エンジン | メンバー向け機能 | コールドスタート |
 |---|---|---|---|
 | `llm` | llama.cpp（`llama-server`） | opencode の起動の選択肢に `llamacpp/<model>` | 約 527〜586 秒 |
-| `image` | ComfyUI（`comfy`） | `generate_image` ツールのプロバイダー `comfy`。生成、編集・インペイント | インスタンスに応じて（8〜88 秒） |
+| `image` | ComfyUI（`comfy`） | `generate_image` ツールのプロバイダー `comfy`。生成、編集、インペイント | インスタンスに応じて（8〜88 秒） |
 
 - それぞれ単独で選べます。`<Role>Enabled=true` がなければ、その役のサービスは作られません。
 - **2 つの役がインスタンスを共有することはありません。** CUDA は VRAM が足りないと遅くなるのではなく落ちます。30B のモデル（20.9 GB）と SDXL（7.4 GB）は、1 枚の L4 に両方は載りません。
@@ -180,7 +180,7 @@ aws ecs run-task --cluster <cluster> --launch-type FARGATE \
      {"name":"upload","environment":[{"name":"KEY","value":"image/checkpoints/<file>.safetensors"}]}]}'
 ```
 
-- 分かれたモデル（FLUX.2 klein、Z-Image など、`--diffusion-model`・テキストエンコーダー・VAE の組）も使えます。それぞれ `image/diffusion_models/`・`image/text_encoders/`・`image/vae/` に置きます。
+- 分かれたモデル（FLUX.2 klein、Z-Image など、`--diffusion-model`、テキストエンコーダー、VAE の組）も使えます。それぞれ `image/diffusion_models/`、`image/text_encoders/`、`image/vae/` に置きます。
 - **上書きするのは、上の例のとおり `environment` だけです。** コンテナに `EntryPoint` はなく、`Command` はスクリプトそのもの（`/opt/af/ingest-fetch.sh`、`/opt/af/ingest-upload.sh`）です。`command` を上書きするときは、シェルの文字列 1 つではなく argv の配列（`["/opt/af/ingest-upload.sh"]`）で渡します。
 - **取得の時間は読めません。sha256 も必ず渡します。** 同じ NAT を通しても、Hugging Face からは 4〜236 MB/s と幅があり、ファイルにも経路にも関係なく変わりました。S3 からはどの試行でも 104〜147 MB/s でした。モデルを S3 に置くのはこのためです。途中で切れた 17 GB の GGUF も読み込めてしまい、でたらめに答えます。
 

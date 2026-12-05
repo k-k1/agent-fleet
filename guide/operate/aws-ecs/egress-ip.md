@@ -1,5 +1,5 @@
 ---
-audience: "a deployment administrator who has the source IP address of an AWS ECS deployment allow-listed by a customer firewall or a SaaS"
+audience: "a deployment administrator who has the source IP address of an AWS ECS deployment allowlisted by a customer firewall or a SaaS"
 source_of_truth: "`deploy/aws/ecs/cfn/00-network.yaml` (`NatEip`) and `deploy/aws/ecs/capture-env.sh`"
 ---
 
@@ -47,7 +47,7 @@ aws ec2 describe-addresses --allocation-ids "$alloc" --query "Addresses[0].Publi
 A capture taken before that rule has no `NatEipAllocationId` line, and standing up from it takes a second EIP.
 
 - The empty parameter selects creating an EIP again, and the retained address is orphaned.
-- The source address changes, invalidating existing allowlist entries.
+- The source address changes without notice, invalidating existing allowlist entries.
 - Each orphaned EIP costs about $3.6 a month.
 
 Look at the capture before you stand up:
@@ -58,7 +58,7 @@ grep '^NatEipAllocationId=' ~/.config/agent-fleet/deploy/<p>.<r>/params/00-netwo
 
 If the line is missing or empty, what to do depends on the deployment.
 
-| Deployment type | Action |
+| Deployment state | Action |
 |---|---|
 | Still up | Capture again (`capture-env.sh --force`), or read the output and write the line by hand. |
 | Already torn down | The retained address is still in the account. Find it by tag instead of letting the next stand-up allocate a new one. |
@@ -101,7 +101,7 @@ aws cloudformation deploy --stack-name af-ecs-network --template-file cfn/00-net
 
 - If that AZ is lost, **every** workspace loses egress, including those in the second AZ.
 - A NAT gateway per AZ fixes that, and makes the deployment egress from **two** addresses.
-- Decide before the allow-list is published. An unattached EIP costs about $3.6 a month, so allocating the second address up front and registering both is the cheap way to keep that option open.
+- Decide before the allowlist is published. An unattached EIP costs about $3.6 a month, so allocating the second address up front and registering both is the cheap way to keep that option open.
 
 ## Related
 

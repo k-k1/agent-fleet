@@ -10,7 +10,7 @@ English | [日本語](overview.ja.md)
 This page describes the CloudFormation stacks in an AWS ECS deployment (`ecs` or `ecs-ec2`) and their deployment order.
 Each workspace is one ECS service, and stopping it sets its `desiredCount` to 0 (scale to zero). The Control Plane reaches it over Service Connect.
 
-For a simpler self-hosted AWS deployment, consider compose on a single EC2 instance. See [Choose where to deploy](../choose.md) for the comparison.
+For a simpler self-hosted AWS deployment, choose compose on a single EC2 instance. See [Choose where to deploy](../choose.md) for the comparison.
 
 ## Resource lifecycle
 

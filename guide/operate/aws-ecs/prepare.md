@@ -35,7 +35,7 @@ Allow time for the following requests. Choose the domain (D-01) first because it
 | Allowing the outbound IP address (when the other side has an allowlist) | The administrator of the corporate firewall or the SaaS | One or two addresses, depending on the route (D-13). Allocate them beforehand and you can ask before the build ([Pin the outbound IP address](egress-ip.md)) | Before the build, or the day you build |
 | Where alarms go | The operations team | The email address that receives them | `30-ingress`'s `CpAlarmEmail` |
 
-## Settings that require a rebuild
+## Settings and decisions to finalize before deployment
 
 | Setting | Impact of changes |
 |---|---|

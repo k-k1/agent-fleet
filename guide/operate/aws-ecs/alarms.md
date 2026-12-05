@@ -8,7 +8,7 @@ source_of_truth: "`CpDbUnavailableFilter` / `CpDbUnavailableAlarm` and `CpAlarmE
 English | [日本語](alarms.ja.md)
 
 Get an email when the Control Plane can no longer reach its database.
-Configure the alarm immediately after deployment.
+**Configure the alarm immediately after deployment.**
 
 ## Alarm behavior
 
@@ -32,7 +32,7 @@ The Control Plane retrieves the secret again if Postgres rejects the password. T
    --parameter-overrides CpAlarmEmail=oncall@example.com ...
    ```
 
-2. Confirm the subscription in the SNS confirmation mail. SNS sends email only after subscription confirmation.
+2. Confirm the subscription in the SNS confirmation email. **Email notifications remain disabled until confirmation.**
 3. Redeploy `20-platform` (below).
 
 `CpAlarmEmail` defaults to empty: the metric exists and nobody is told.

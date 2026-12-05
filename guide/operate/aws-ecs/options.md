@@ -236,12 +236,12 @@ Details are in [`cfn/PARAMETERS.md`, "Control Plane timers, GitHub sign-in extra
 | Parameter | Details |
 |---|---|
 | `WafRateLimitPer5Min` | Requests per 5 minutes from one IP before WAF blocks it. `0` (the default) creates no web ACL. It counts every request including Console polling, so set the limit well above the combined traffic of users behind one NAT. |
-| `WafIpReputation` | AWS's managed IP reputation list. It matches on the source, not on the body. Available when `WafRateLimitPer5Min` is above 0. |
+| `WafIpReputation` | AWS's managed IP reputation list. It matches on the source, not on the body. Available only when `WafRateLimitPer5Min` is above 0. |
 
 - With the limit at 100, a 150-request burst got `403` within about 45 seconds. Raising the limit releases the IP on the next evaluation.
 - Within minutes of being switched on, the IP reputation list blocked the scanners probing `/.env` and the like.
 
-### Signature rule set support
+### Excluded signature rules
 
 The Core rule set, SQLi, XSS and LFI rule sets are deliberately not offered.
 

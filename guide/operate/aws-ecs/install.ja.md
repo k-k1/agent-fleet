@@ -59,7 +59,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 
 | ファイル | 中身 |
 |---|---|
-| `env` | ネットワーク・データ・プラットフォームのスタック名。すべてデフォルト値です。ingress のスタックは `--stack` で名前を付けます |
+| `env` | ネットワーク、データ、プラットフォームのスタック名。すべてデフォルト値です。ingress のスタックは `--stack` で名前を付けます |
 | `params/00-network`・`10-data`・`20-platform` | よく変えるパラメータだけです。残りはテンプレートのデフォルト値になります |
 | `params/30-ingress` | Console の名前とゾーン、サインインを許す人、IdP。`<fill-in: …>` はここにあります |
 | `optional/40-ec2-pool`・`50-tts`・`60-engines` | 使う層のファイルを `params/` に写します。ファイルがあることが依頼になります。プールを使うときは、`params/30-ingress` に `WsRuntime=ecs-ec2` も書きます |
@@ -83,7 +83,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 
 - `--image-tag` は必須です。初めての構築には記録したタグがありません。イメージを公開しているリリースのバージョンと同じ値です。
 - このツールはディレクトリを読むだけで、何も書き込みません。あとで `--params-dir` なしに実行した `standup.sh` は、`capture-env.sh` が保存したものを読みます。
-- ネットワーク・データ・プラットフォームのスタック名を変えるときは、`env` だけを変えます。`standup.sh` が、それらを取り込むスタックへ名前を渡します。ingress のスタックは `--stack` で名前を付けます。同じアカウントの 2 つ目のデプロイメントは、別のリージョンに置き（ECR のリポジトリの名前が決まっているため）、別のスタック名を付けます（IAM ロールの名前にはスタック名が入り、リージョンは入らないため）。ほかのデプロイメントがどちらかを持っていれば、`standup.sh` は止まります。
+- ネットワーク、データ、プラットフォームのスタック名を変えるときは、`env` だけを変えます。`standup.sh` が、それらを取り込むスタックへ名前を渡します。ingress のスタックは `--stack` で名前を付けます。同じアカウントの 2 つ目のデプロイメントは、別のリージョンに置き（ECR のリポジトリの名前が決まっているため）、別のスタック名を付けます（IAM ロールの名前にはスタック名が入り、リージョンは入らないため）。ほかのデプロイメントがどちらかを持っていれば、`standup.sh` は止まります。
 - `Persistence` は `params/10-data` のパラメータです。最初の構築の前にそこで決めます。
 - 書かなかったパラメータは、テンプレートのデフォルト値になります。パラメータはすべて [`cfn/PARAMETERS.md`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md) と各機能のページにあります。
 
@@ -196,21 +196,21 @@ docker push <acct>.dkr.ecr.<region>.amazonaws.com/af-workspace:<tag>
 
 ## 任意のスタックをデプロイする
 
-イメージを push したあと、`30-ingress` の前に、使うものだけを `40-ec2-pool`（`ecs-ec2`）・`50-tts`（読み上げ）・`60-engines`（自前の推論）の順にデプロイします。
+イメージを push したあと、`30-ingress` の前に、使うものだけを `40-ec2-pool`（`ecs-ec2`）、`50-tts`（読み上げ）、`60-engines`（自前の推論）の順にデプロイします。
 
-- `50-tts` と `60-engines` のサービスは、エンジンのイメージ（`af-voicevox`、`af-engine-tools`・`af-llamacpp`・`af-comfyui`）が ECR にないと起動できず、スタックが `CREATE_IN_PROGRESS` のまま進みません。スタックより**先に** ECR に入れます。
+- `50-tts` と `60-engines` のサービスは、エンジンのイメージ（`af-voicevox`、`af-engine-tools`、`af-llamacpp`、`af-comfyui`）が ECR にないと起動できず、スタックが `CREATE_IN_PROGRESS` のまま進みません。スタックより**先に** ECR に入れます。
 - 初めての `60-engines` では、`af-engine-tools` を `60-engines` の `EngineToolsImageTag` のタグで GHCR からコピーします。
 
   ```bash
   crane copy ghcr.io/k-k1/agent-fleet/engine-tools:<EngineToolsImageTag> <acct>.dkr.ecr.<region>.amazonaws.com/af-engine-tools:<EngineToolsImageTag>
   ```
 
-- `standup.sh` はこの順番でイメージをコピーしてからデプロイしますが、取っておいたパラメータがあるときの再構築専用です。初めて構築するときは手でコピーします。読み上げの `af-voicevox` は [日本語の読み上げを足す](tts.ja.md#有効にする) の「有効にする」、推論エンジンの `af-llamacpp`・`af-comfyui` は [推論エンジンを追加する](engines.ja.md#エンジンスタックをデプロイする) の「有効にする」の手順 3 にあります。
-- 各スタックのパラメータとイメージは、[EC2 スロットプールを使い始める](slot-pool.ja.md)・[日本語の読み上げを足す](tts.ja.md)・[推論エンジンを追加する](engines.ja.md) にあります。
+- `standup.sh` はこの順番でイメージをコピーしてからデプロイしますが、取っておいたパラメータがあるときの再構築専用です。初めて構築するときは手でコピーします。読み上げの `af-voicevox` は [日本語の読み上げを足す](tts.ja.md#有効にする) の「有効にする」、推論エンジンの `af-llamacpp`・`af-comfyui` は [推論エンジンの前提条件](engines.ja.md#前提条件)の手順 4 にあります。
+- 各スタックのパラメータとイメージは、[EC2 スロットプールを使い始める](slot-pool.ja.md)、[日本語の読み上げを足す](tts.ja.md)、[推論エンジンを追加する](engines.ja.md) にあります。
 
 ## Control Plane を起動する（`30-ingress`）
 
-サインインは Control Plane 自身が行います（`AuthMode=oauth`）。Google、OIDC の IdP 1 つ（Entra ID、Okta、Keycloak、Auth0、Cognito・GitLab）、GitHub を、単独でも並べても使えます。ALB は TLS を終端するだけです。
+サインインは Control Plane 自身が行います（`AuthMode=oauth`）。Google、OIDC の IdP 1 つ（Entra ID、Okta、Keycloak、Auth0、Cognito、GitLab）、GitHub を、単独でも並べても使えます。ALB は TLS を終端するだけです。
 Control Plane の状態は RDS の Postgres に、ワークスペースのホームは EFS に置きます。どちらも `10-data` のエクスポートを参照して設定されるので、先に `10-data` をデプロイしておく必要があります。
 
 ### 1. Control Plane のシークレットを SSM に入れる
@@ -234,7 +234,7 @@ aws ssm put-parameter --profile af-sandbox --region $RG --type SecureString \
 
 - GitHub でのサインインには、`30-ingress` の `GithubAllowedOrgs`（ボタンを出す）と `GithubClientId` も使い、`GithubAllowedDomains` も入れることを勧めます（[`cfn/PARAMETERS.md` の `GithubAllowedOrgs`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)）。上のシークレットはデフォルトの `GithubLoginSecret=off` のときのものです。サインイン専用のアプリを分けるなら、代わりに `github-login-client-secret` を使います（[GitHub sign-in extras](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#github-sign-in-extras)）。
 - IdP のシークレットは、使う IdP の分だけ入れます。値は自分のターミナルで入力し、共有の画面には出さないでください。
-- `master-key` を `aws/ssm` ではなく自前の KMS キーで暗号化するときは、その `put-parameter` に `--key-id <キーの ARN>` を足します。そのうえで、**先に** `20-platform` の `MasterKeyKmsKeyArn` を同じ ARN にしておきます。Control Plane のタスクが起動する前に、実行ロールに `kms:Decrypt` の権限が必要からです。詳しくは [保存時のキーを AWS KMS にする](../keys/kms.ja.md#afmasterkey-のパラメータを自前のキーで暗号化する) にあります。
+- `master-key` を `aws/ssm` ではなく自前の KMS キーで暗号化するときは、その `put-parameter` に `--key-id <キーの ARN>` を足します。そのうえで、**先に** `20-platform` の `MasterKeyKmsKeyArn` を同じ ARN にしておきます。Control Plane のタスクが起動する前に、実行ロールに `kms:Decrypt` の権限が必要だからです。詳しくは [保存時のキーを AWS KMS にする](../keys/kms.ja.md#afmasterkey-のパラメータを自前のキーで暗号化する) にあります。
 
 連携（クローンやプルリクエスト）に使う GitHub と Bitbucket の OAuth アプリは、デプロイメントの設定ではありません。CloudFormation のパラメータも SSM の項目もなく、テナント管理者が Console で登録します（[連携に使う OAuth アプリを選ぶ](../../admin/access/oauth-apps.ja.md)）。
 
@@ -304,7 +304,7 @@ ACM の DNS 検証と Route 53 のエイリアスは自動で設定されます�
 | キーごとにアカウントで 1 回 | 有効にするのはタグのキーだけで、値の区別はありません。テナントやメンバーが増えても、追加の作業は不要です。 |
 | 支払いアカウントだけ | AWS Organizations では、管理（支払い）アカウントだけが有効にできます。 |
 | キーの検出 | AWS がまだ実際のリソースで見ていないキーは `ValidationException: Tag keys not found` で拒否されます。 |
-| `af-workspace` の除外 | このキーは有効にしないでください。値がメンバーのメールアドレスから作られるので、有効にすると請求データ（CUR・Cost Explorer・請求書の CSV）にそのアドレスが載ります。Control Plane が費用の突き合わせに使うのは、ランダムな ID の `af-membership` です。 |
+| `af-workspace` の除外 | このキーは有効にしないでください。値がメンバーのメールアドレスから作られるので、有効にすると請求データ（CUR、Cost Explorer、請求書の CSV）にそのアドレスが載ります。Control Plane が費用の突き合わせに使うのは、ランダムな ID の `af-membership` です。 |
 
 Control Plane は、AWS が各キーを見つけるまで、ポーリングのたびにタグの有効化をやり直します。`af-workspace` は飛ばし、人がオフにしたタグには触りません。
 

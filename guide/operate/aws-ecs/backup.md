@@ -201,8 +201,8 @@ For each directory, `swap.sh` writes a record beside it, `<membership>.restore-s
 1. Stop that member's workspace and ask them not to start it, so nothing writes to the directory while it is replaced.
 2. Swap the directories. The script validates every directory before making changes and copies all directories before moving any live data. It preserves the backed-up ownership, which uses the access point's UID and GID.
 
-   - **Exit status 1**. Roll back using step 3, address the cause, and retry with a new label.
-   - **Exit status 4**. The script made no changes. The restored copy is missing, or an earlier restore left a state file or a `.before-restore` directory. The member may have written to the directories since that restore, so avoid rolling back immediately.
+   - For **exit status 1**, roll back using step 3, address the cause, and retry with a new label.
+   - For **exit status 4**, the script made no changes. The restored copy is missing, or an earlier restore left a state file or a `.before-restore` directory. The state file belongs to the earlier restore, and the member may have written to the directories since then. Wait until you inspect the directories before rolling back.
 
    After exit status 4, inspect the directories. Either roll back the earlier restore using step 3, or use `discard.sh` to remove the earlier restore's leftover files and keep the current directories. Then retry the swap with a new label.
 

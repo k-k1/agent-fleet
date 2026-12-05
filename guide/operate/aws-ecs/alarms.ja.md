@@ -8,7 +8,7 @@ source_of_truth: "`deploy/aws/ecs/cfn/30-ingress.yaml` の `CpDbUnavailableFilte
 [English](alarms.md) | 日本語
 
 Control Plane がデータベースにつながらなくなったとき、メールで通知が届くようにします。
-デプロイ直後に設定してください。
+デプロイ直後に必ず設定してください。
 
 ## アラームの動作
 
@@ -32,7 +32,7 @@ Control Plane は、Postgres に拒否されるとシークレットを読み直
    --parameter-overrides CpAlarmEmail=oncall@example.com ...
    ```
 
-2. 届いた SNS の確認メールで、購読を承認します。SNS は購読の承認後にメールを送信します。
+2. 届いた SNS の確認メールで、購読を承認します。**購読の承認が済むまで、メール通知は無効です**。
 3. `20-platform` をデプロイし直します（下を参照）。
 
 `CpAlarmEmail` のデフォルトは空です。その場合、メトリクスはあっても誰にも通知されません。

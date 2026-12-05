@@ -1,6 +1,6 @@
 ---
 audience: "AWS の ECS（`ecs` / `ecs-ec2`）のデプロイメントをデプロイする人や CI に、最小の IAM 権限を与えるアカウント管理者"
-source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` が作るリソースと、`release-ecr.sh`・`standup.sh`・`update.sh`・`pause.sh`・`teardown.sh` が呼ぶ API"
+source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` が作るリソースと、`release-ecr.sh`、`standup.sh`、`update.sh`、`pause.sh`、`teardown.sh` が呼ぶ API"
 ---
 
 # デプロイに必要な IAM 権限
@@ -18,8 +18,8 @@ source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` が作るリソースと、`releas
 
 | サービス | 用途 | アクション（要約） |
 |---|---|---|
-| cloudformation | スタックの作成、更新・削除 | スタックと変更セットの Create/Update/Delete/Describe |
-| ec2 | `00-network`（VPC、サブネット、NAT、SG・S3 のゲートウェイエンドポイント。`EgressRoute=gateway` では egress ゲートウェイ） | VPC、サブネット、IGW、NAT、EIP・ルートテーブルとルート・セキュリティグループ・VPC エンドポイント（ポリシー付きの S3 のゲートウェイエンドポイント: `ec2:CreateVpcEndpoint`/`ModifyVpcEndpoint`/`DeleteVpcEndpoints`）の Create/Delete/Describe。ゲートウェイには、ネットワークインターフェース、`AssociateAddress`/`DisassociateAddress`（その Elastic IP。渡した IP には `DescribeAddresses`）、起動テンプレート（`CreateLaunchTemplate`/`CreateLaunchTemplateVersion`/`DeleteLaunchTemplate`）、`RunInstances`/`CreateTags`（起動テンプレートから Auto Scaling グループを作るときに確かめられる） |
+| cloudformation | スタックの作成、更新、削除 | スタックと変更セットの Create/Update/Delete/Describe |
+| ec2 | `00-network`（VPC、サブネット、NAT、セキュリティグループ、S3 ゲートウェイエンドポイント。`EgressRoute=gateway` では egress ゲートウェイ） | VPC、サブネット、IGW、NAT、EIP、ルートテーブルとルート、セキュリティグループ、VPC エンドポイント（ポリシー付きの S3 のゲートウェイエンドポイント: `ec2:CreateVpcEndpoint`/`ModifyVpcEndpoint`/`DeleteVpcEndpoints`）の Create/Delete/Describe。ゲートウェイには、ネットワークインターフェース、`AssociateAddress`/`DisassociateAddress`（その Elastic IP。渡した IP には `DescribeAddresses`）、起動テンプレート（`CreateLaunchTemplate`/`CreateLaunchTemplateVersion`/`DeleteLaunchTemplate`）、`RunInstances`/`CreateTags`（起動テンプレートから Auto Scaling グループを作るときに確かめられる） |
 | autoscaling | `00-network` の egress ゲートウェイ（`EgressRoute=gateway`。`pause.sh` はスタックを通してスケールする） | AutoScalingGroups の Create/Update/Delete/Describe。アカウントで 1 回、`autoscaling.amazonaws.com` の `iam:CreateServiceLinkedRole` |
 | secretsmanager | `00-network` の egress ゲートウェイのエージェントのトークン（`EgressRoute=gateway`） | CreateSecret/DeleteSecret/DescribeSecret、GetRandomPassword（値はスタックが作る） |
 | s3 | `10-data` の egress のイベントのアーカイブの S3 Bucket（`EgressArchive=create`、デフォルトはオフ） | CreateBucket/DeleteBucket、Put/GetBucketPolicy、PutBucketEncryption、PutLifecycleConfiguration、PutBucketPublicAccessBlock、PutBucketTagging。`20-platform` の `CfnTemplatesBucket` には `s3:PutObject` / `s3:GetObject`（`--s3-bucket` を付けてデプロイするとき、CLI がテンプレートをアップロードする。`30-ingress` はいつも付ける） |
@@ -34,7 +34,7 @@ source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` が作るリソースと、`releas
 | acm | `30-ingress` の証明書 | RequestCertificate/DeleteCertificate/DescribeCertificate |
 | route53 | DNS 検証とエイリアス | ChangeResourceRecordSets/GetHostedZone/ListResourceRecordSets（そのゾーンに対して） |
 | logs | ロググループ | CreateLogGroup/DeleteLogGroup/PutRetentionPolicy/Describe* |
-| iam | `20-platform` の名前付きロール、`10-data` の EFS のバックアップのロール、`00-network` の egress ゲートウェイのロールとインスタンスプロファイル、`30`・`40`・`60` が Control Plane のタスクロールに付ける管理ポリシー | CreateRole/DeleteRole/Get/PassRole、Put/Delete/Attach/DetachRolePolicy、CreatePolicy/DeletePolicy/GetPolicy、PolicyVersion の Create/Delete/List、InstanceProfile の Create/Delete と Add/RemoveRoleFromInstanceProfile（→ `CAPABILITY_NAMED_IAM`。`10-data` と `00-network` は `CAPABILITY_IAM`） |
+| iam | `20-platform` の名前付きロール、`10-data` の EFS のバックアップのロール、`00-network` の egress ゲートウェイのロールとインスタンスプロファイル、`30`、`40`、`60` が Control Plane のタスクロールに付ける管理ポリシー | CreateRole/DeleteRole/Get/PassRole、Put/Delete/Attach/DetachRolePolicy、CreatePolicy/DeletePolicy/GetPolicy、PolicyVersion の Create/Delete/List、InstanceProfile の Create/Delete と Add/RemoveRoleFromInstanceProfile（→ `CAPABILITY_NAMED_IAM`。`10-data` と `00-network` は `CAPABILITY_IAM`） |
 | ssm | Control Plane のシークレット（スタックの外で作る）、egress ゲートウェイの準備完了とドレインの確認（`pause.sh`・`standup.sh`、`EgressRoute=gateway` のときだけ） | `/af-cp/*` の下の PutParameter/DeleteParameter。`arn:aws:ssm:<region>::document/AWS-RunShellScript` と、`af-egress-gateway=<network stack>` のタグが付いたインスタンス（`ssm:resourceTag/af-egress-gateway`）への `SendCommand`、`GetCommandInvocation` |
 | sts | `release-ecr.sh` がアカウント ID を調べるため | GetCallerIdentity |
 

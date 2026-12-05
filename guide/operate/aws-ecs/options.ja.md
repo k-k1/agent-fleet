@@ -26,7 +26,7 @@ ECS デプロイメントの任意機能をスタックパラメータで有効�
 
 ## スタックパラメータを更新する
 
-`update.sh` が上書きするのは、`ImageTag` と、ほかのスタックから読む値（`EfsBackup`・`WorkspaceSubnets`・`EgressProxyAddr`・`EgressTokenSecretArn`・`EgressArchiveBucket`）だけです。
+`update.sh` が上書きするのは、`ImageTag` と、ほかのスタックから読む値（`EfsBackup`、`WorkspaceSubnets`、`EgressProxyAddr`、`EgressTokenSecretArn`、`EgressArchiveBucket`）だけです。
 
 - ほかのパラメータは前の値のままです。
 - スタックにまだないパラメータは、テンプレートのデフォルト値になります。新しいパラメータを足したリリースに上げても、何もオンになりません。
@@ -51,7 +51,7 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 ```
 
 - 起動のたびにランダムなラベルができ、許可したポート（デフォルトは `3000, 8080`）が `https://{slug}-{port}.pv.example.com/` で届きます。
-- **ルートで届く**ので、React・Next.js・Spring Boot の組み合わせのように、サブパスの `/preview/{port}` では動かないアプリも見せられます。
+- **ルートで届く**ので、React、Next.js、Spring Boot の組み合わせのように、サブパスの `/preview/{port}` では動かないアプリも見せられます。
 - 空（デフォルト）なら何も作らず、プレビューはサブパスだけです。
 
 | リソース | 構成 |
@@ -112,7 +112,7 @@ Control Plane が暗号化して保存するシークレットを、`AF_MASTER_K
 
 ### Control Plane のデータベースに対して `af-cp` を実行する
 
-`af-cp rewrap-keys`（KMS に切り替える前の値を暗号化し直す）と `af-cp home-dek-status`（ホームごとのキーを数える、一覧する・消す）は、Control Plane と同じ環境で動かします。同じ `AF_MASTER_KEY`・`AF_KMS_KEY_ID`・データベースの設定・タスクロールが必要です。
+`af-cp rewrap-keys`（KMS に切り替える前の値を暗号化し直す）と `af-cp home-dek-status`（ホームごとのキーをカウント、一覧表示、削除を行う）は、Control Plane と同じ環境で動かします。同じ `AF_MASTER_KEY`、`AF_KMS_KEY_ID`、データベース設定、タスクロールが必要です。
 
 ECS では、Control Plane のタスク定義を使い、コマンドだけを差し替えた単発のタスクとして、Control Plane のサブネットとセキュリティグループで動かします。まず `--dry-run` で実行します。
 
@@ -220,7 +220,7 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 | `WebPush` | `<SsmPrefix>/web-push-vapid-key` |
 
 - `SsmPrefix` のデフォルトは `/af-cp` で、実行ロールはすでにこの下を読めます。`/af-cp/` と `/af-ws/` の外に変えたときは、実行ロールの `ssm-read` ポリシーをそのプレフィックスに広げます。
-- LAN のエンジンには、VPC からの経路（VPN、ピアリング・Transit Gateway）が必要です。スタックは作りません。
+- LAN のエンジンには、VPC からの経路（VPN、ピアリング、Transit Gateway）が必要です。スタックは作りません。
 - `WS_ENV` はあえて公開していません。タスク定義に平文でシークレットが入るのを避けるためです。
 
 詳細は [`cfn/PARAMETERS.md` の「Control Plane timers, GitHub sign-in extras and LAN / borrowed engines」](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#control-plane-timers-github-sign-in-extras-and-lan--borrowed-engines) にあります。
@@ -241,9 +241,9 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 - 上限を 100 にして 150 回のリクエストを送ると、約 45 秒で `403` になりました。上限を上げると、次の評価でその IP のブロックが解除されます。
 - IP の評価リストは、オンにして数分で、`/.env` などを探るスキャナーを止めました。
 
-### シグネチャルールのサポート
+### 対象外のシグネチャルール
 
-Core rule set、SQLi、XSS・LFI のルールは、あえて用意していません。
+Core rule set、SQLi、XSS、LFI のルールは、あえて用意していません。
 
 - この製品では、チャットのメッセージ、ファイルの書き込み、ターミナルの入力など、ふつうのリクエストの本文にソースコードやシェルのコマンドが入ります。`'; DROP TABLE`・`../../etc/passwd`・`<script>` は正しい通信です。
 - これらのルールは、実際の作業をランダムに 403 で拒否します。誰かが WAF を疑うより先に、製品の不具合に見えてしまいます。

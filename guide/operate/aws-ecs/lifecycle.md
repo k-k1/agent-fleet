@@ -49,7 +49,7 @@ It writes the parameters each stack was deployed with to `~/.config/agent-fleet/
 - **Secrets are neither captured nor restored.** The SSM SecureStrings are not CloudFormation parameters; `standup.sh` only checks that they exist. A teardown keeps `/af-cp/*` by default, so the same account can be built into again.
 - A parameter captured **empty** takes its value from the stack output of the same name, if there is one. An empty parameter often means "the stack made this itself", and the id of what it made then exists only as an output (`NatEipAllocationId`, for example: [Pin the outbound IP address](egress-ip.md)).
 
-### Image and registry requirements
+### Image availability after capture
 
 A capture records parameters; whether the image it names still exists is another matter. Three things together leave a capture intact that points at a workspace image which exists nowhere:
 
@@ -63,7 +63,7 @@ So the freshness is kept where it would rot:
 
 - `dev-deploy.sh` writes the new tag into the capture as its last step.
 - `capture-env.sh` records `AF_IMAGE_RECOVERABLE=yes|no|unknown` (is this tag still pullable from GHCR?). `unknown` means `crane` was not installed; it is not rounded down to "gone".
-- `teardown.sh` says the recorded state **before** the confirmation: the last moment a `crane copy` out of ECR still works.
+- `teardown.sh` displays whether the captured tag is recoverable, unavailable, or unknown **before** asking for confirmation. At that point, you can still use `crane copy` to save the images from ECR.
 - `standup.sh`'s preflight names it too, but by then there is nothing left to copy back.
 
 Which deployment is the development one is not in this repository. `dev-deploy.sh` only touches a deployment whose local capture says `AF_DEV_DEPLOY=1`.

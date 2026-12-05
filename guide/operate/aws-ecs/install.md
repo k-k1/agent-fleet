@@ -24,8 +24,6 @@ Run the commands from `deploy/aws/ecs/` in the repository. `standup.sh` follows 
 
 For a first deployment, use [AWS CloudShell](#build-from-aws-cloudshell) to enter the parameters interactively, [supply a parameter directory](#build-from-a-parameter-file) to `standup.sh`, or deploy each stack manually using the sections below.
 
-For a first deployment, use [AWS CloudShell](#build-from-aws-cloudshell) to enter the parameters interactively, [supply a parameter directory](#build-from-a-parameter-file) to `standup.sh`, or deploy each stack manually using the sections below.
-
 ## Build from AWS CloudShell
 
 Open CloudShell in the account and region to build in, and run:
@@ -112,7 +110,7 @@ For a deployment that declares a `spot` offer, run the third line too.
 
 If you will split spend per member, the Control Plane reads it through the Cost Explorer API (`ce:GetCostAndUsage`) as `CpTaskRole`. The templates grant that permission. Whether the call succeeds also depends on these, which the templates cannot set:
 
-| Requirement | Configuration | Notes |
+| Requirement | Who configures it | Notes |
 |---|---|---|
 | Cost Explorer is enabled | The management (payer) account, once: in the Billing and Cost Management console, open Cost Explorer and choose **Launch Cost Explorer**. AWS documents this step for the management account's root user | The API cannot enable it. Enabling it in the management account enables it for the member accounts too |
 | Member accounts may use Cost Explorer | The management account, in the Cost Management preferences ("Linked account access") | Only when the deployment runs in a member account. It applies to all member accounts or none, and not to a member account in an AWS Billing Conductor billing group. A member account sees only its own spend |
@@ -207,7 +205,7 @@ After the images are pushed and before `30-ingress`, deploy only what you use, i
   crane copy ghcr.io/k-k1/agent-fleet/engine-tools:<EngineToolsImageTag> <acct>.dkr.ecr.<region>.amazonaws.com/af-engine-tools:<EngineToolsImageTag>
   ```
 
-- `standup.sh` copies the images in this order before deploying, but only when rebuilding from saved parameters. For a first build, copy them by hand: `af-voicevox` for speech is under "Turn it on" in [Add Japanese read-aloud](tts.md#turn-it-on), and `af-llamacpp` / `af-comfyui` for the inference engines are step 3 of ["Turn it on" in Add inference engines](engines.md#deploy-the-engine-stack).
+- `standup.sh` copies the images in this order before deploying, but only when rebuilding from saved parameters. For a first build, copy them by hand: `af-voicevox` for speech is under "Turn it on" in [Add Japanese read-aloud](tts.md#turn-it-on), and `af-llamacpp` / `af-comfyui` for the inference engines are step 4 under [Inference engine prerequisites](engines.md#prerequisites).
 - Each stack's parameters and images are in [Start using the EC2 slot pool](slot-pool.md), [Add Japanese read-aloud](tts.md) and [Add inference engines](engines.md).
 
 ## Start the Control Plane (`30-ingress`)

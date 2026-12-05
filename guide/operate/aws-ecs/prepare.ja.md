@@ -1,5 +1,5 @@
 ---
-audience: "AWS の ECS（`ecs` / `ecs-ec2`）に新しくデプロイメントを立てるデプロイメント管理者と、その人から準備を頼まれる人（AWS、DNS・IdP の担当者）"
+audience: "AWS の ECS（`ecs` / `ecs-ec2`）に新しくデプロイメントを立てるデプロイメント管理者と、その人から準備を頼まれる人（AWS、DNS、IdP の担当者）"
 search_keywords: "事前準備, チェックリスト, チェックシート, 必要なもの, 前提条件, 記入例, パラメータシート"
 source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` のパラメータとデフォルト値、`deploy/aws/ecs/cfn/PARAMETERS.md`（食い違ったら、このページの誤り）"
 ---
@@ -35,13 +35,13 @@ ECS デプロイメントの構築前に必要な依頼事項と設定を確認�
 | 外向き IP アドレスの許可（相手に許可リストがあるとき） | 社内のファイアウォールや SaaS の管理者 | 経路（D-13）によって 1 つか 2 つのアドレス。前もって割り当てておけば、構築の前に登録を頼める（[外向きの IP アドレスを固定する](egress-ip.ja.md)） | 構築の前、または構築した日 |
 | アラームの送り先 | 運用チーム | 受け取るメールアドレス | `30-ingress` の `CpAlarmEmail` |
 
-## 変更時に再構築が必要な設定
+## デプロイ前に確定する設定
 
 | 何を | 変えるとどうなるか |
 |---|---|
 | AWS アカウントとリージョン | 別のデプロイメントになる。データを移すことになる |
 | スタック名 | ほかのスタックが名前で参照している（`NetworkStackName` など）。`30-ingress` は 29 文字まで（ALB の名前 `af-<スタック名>` の上限による）。`Persistence=retain` では、データのスタック名は 37 文字まで（EFS のバックアップボールトの名前の上限による）。`10-data` で `EgressArchive=create` にするなら、さらにバケット名 `af-<スタック名>-egress-archive-<アカウント ID>-<リージョン>` が 63 文字に収まる長さまで（`ap-northeast-1` なら 17 文字）。バケット名に使うため、大文字も使えない |
-| VPC の範囲 | デフォルトは `VpcCidr` の `10.20.0.0/16`。サブネットは 6 つで、公開・非公開の 4 つは `00-network.yaml` の `Mappings` の `Subnets` に、ワークスペース用の 2 つは `WorkspaceSubnet0Cidr`・`WorkspaceSubnet1Cidr` にあり、どれも `10.20.x` で固定されている。社内の範囲や、VPN・ピアリングでつなぐ先と重なるなら、最初の構築の前に `VpcCidr`・テンプレートの 4 つ・パラメータの 2 つをそろえて変える（6 つが重ならずに VPC の中に収まること）。構築したあと、VPC と公開・非公開のサブネットは、ほかのスタックが読み込んでいるため、ふつうのスタックの更新では変えられない。ワークスペース用の 2 つは変えられ、新しいサブネットは `update.sh` が `30-ingress` に渡す |
+| VPC の範囲 | デフォルトは `VpcCidr` の `10.20.0.0/16`。サブネットは 6 つで、公開・非公開の 4 つは `00-network.yaml` の `Mappings` の `Subnets` に、ワークスペース用の 2 つは `WorkspaceSubnet0Cidr`・`WorkspaceSubnet1Cidr` にあり、どれも `10.20.x` で固定されている。社内の範囲や、VPN・ピアリングでつなぐ先と重なるなら、最初の構築の前に `VpcCidr`、テンプレートの 4 つのサブネット、パラメータで指定する 2 つのサブネットをそろえて変える（6 つが重ならずに VPC の中に収まること）。構築したあと、VPC と公開・非公開のサブネットは、ほかのスタックが読み込んでいるため、ふつうのスタックの更新では変えられない。ワークスペース用の 2 つは変えられ、新しいサブネットは `update.sh` が `30-ingress` に渡す |
 | `10-data` の `DbName`・`DbUsername` | `30-ingress` がデフォルトの `agentfleet`・`afadmin` で接続する。変えない |
 | `AF_MASTER_KEY`（D-09） | 失うと、このキーで暗号化して保存した認証情報が読めなくなる。復元するときも同じキーが必要 |
 | 費用の按分を始める日 | タグが付いていなかった期間の費用は、メンバーに割り当てられない。按分するなら、構築した日に始める（[費用をメンバーごとに分ける](install.ja.md#メンバー別のコスト配分を有効にする)） |
@@ -51,7 +51,7 @@ ECS デプロイメントの構築前に必要な依頼事項と設定を確認�
 ### デプロイ形態と容量
 
 - [ ] **Fargate か EC2 スロットプールか**（`30-ingress` の `WsRuntime`。[デプロイ先を選ぶ](../choose.ja.md#fargate-の起動は-nat-で課金される)）。値は 1 つで戻せるが、ホームの置き場所が違い（Fargate は EFS、`ecs-ec2` は EBS）、中身はどちらの向きにも移らない（[プールを構築する](slot-pool.ja.md#プールを構築する)）
-- [ ] Fargate なら、ワークスペースのデフォルトのサイズ（`WsTaskCpu`・`WsTaskMemory`・`WsDiskGiB`。[ワークスペースのサイズを決める](workspace-size.ja.md)）
+- [ ] Fargate なら、ワークスペースのデフォルトのサイズ（`WsTaskCpu`、`WsTaskMemory`、`WsDiskGiB`。[ワークスペースのサイズを決める](workspace-size.ja.md)）
 - [ ] `ecs-ec2` なら、`40-ec2-pool` の出力 `SlotLaunchTemplateId` を `30-ingress` の `Ec2SlotLaunchTemplate` に渡す（空だと Control Plane が起動しない）。スロットの種類と上限の数（`Ec2SlotTypes`・`Ec2MaxSlots`）、ホームの大きさ（`Ec2HomeGiB`）も決める（[EC2 スロットプールを使い始める](slot-pool.ja.md)）
 - [ ] `ecs-ec2` なら、ホームの EBS が AZ を出られないことを知っておく（[複数の AZ で使う前に](slot-pool.ja.md#複数の-az-で使う前に)）
 - [ ] 読み上げ（`50-tts`）や自前の推論エンジン（`60-engines`）を使うか（[日本語の読み上げを足す](tts.ja.md)、[推論エンジンを追加する](engines.ja.md)）
@@ -65,9 +65,11 @@ ECS デプロイメントの構築前に必要な依頼事項と設定を確認�
 ### サインイン
 
 - [ ] D-04 IdP を設定
-  - Google は `GoogleClientId` を設定します。
-  - OIDC は `OidcProviderId`、`OidcIssuer`、`OidcClientId`、`OidcTrust` を設定します。
-  - GitHub は `GithubAllowedOrgs`、`GithubClientId`、`GithubAllowedDomains` を設定します。シークレットは SSM の `<SsmPrefix>/github-client-secret` に保存します。詳細は [`cfn/PARAMETERS.md` の `GithubAllowedOrgs`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)を参照してください。
+  - Google の `GoogleClientId`
+  - OIDC の `OidcProviderId`、`OidcIssuer`、`OidcClientId`、`OidcTrust`
+  - GitHub の `GithubAllowedOrgs`、`GithubClientId`、`GithubAllowedDomains`（[`cfn/PARAMETERS.md` の `GithubAllowedOrgs`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ecs/cfn/PARAMETERS.md#githuballowedorgs)を参照）
+
+  GitHub のシークレットは SSM の `<SsmPrefix>/github-client-secret` に保存します。
 
   ECS では Google、OIDC の IdP 1 つ、GitHub を併用できます。サインインは Control Plane が処理します（`AuthMode=oauth`）。
 - [ ] D-05 サインインを許すアドレスとドメイン（`AllowedEmails`・`AllowedDomains`）
