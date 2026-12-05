@@ -7,7 +7,7 @@ source_of_truth: "the Console's tenant settings, Operations › Branch naming ru
 
 English | [日本語](branch-rules.ja.md)
 
-Set the default branch name and starting branch proposed by the launch dialog when a member starts work from an issue.
+Set the team's default branch name and starting branch proposed by the launch dialog when a member starts work from an issue.
 The rules are suggestions; names that do not match them are still accepted.
 
 ## Which rule is used
@@ -51,10 +51,10 @@ Each rule has these fields. All except `match` may be left out.
 
 | Field | Meaning |
 |---|---|
-| `match` | Which repositories: `host/owner/repo` from `origin`, where each `*` is one segment and a bare `*` is every repository. A more specific `match` wins |
-| `name` | The name template (for example `{prefix}{key}` or `{prefix}{ref}-{slug}`) |
-| `base` | Where branches start: `head` (the current branch), `default` (`origin/HEAD`) or a branch name such as `develop` |
-| `types.<kind>` | Per-kind `prefix`, `base` and `from` (the issue types and labels that pick this kind) |
+| `match` | Target repositories as `host/owner/repo` from `origin`. Each `*` matches one segment and a bare `*` matches every repository. A more specific `match` takes precedence. |
+| `name` | The name template (for example `{prefix}{key}` or `{prefix}{ref}-{slug}`). |
+| `base` | The starting branch: `head` (the current branch), `default` (`origin/HEAD`) or a branch name such as `develop`. |
+| `types.<kind>` | Per-kind `prefix`, `base` and `from` (the issue types and labels that select this kind). |
 
 The kinds are `feature`, `bugfix`, `hotfix`, `release`, `support`, `docs`, `chore` and `refactor`.
 

@@ -10,13 +10,13 @@ English | [日本語](memo-auto-run.ja.md)
 Decide, for the whole tenant, whether members may give their memo categories auto-run settings, so that the memos waiting in them are run as sessions.
 It is blocked to begin with. Turn it on only after the deployment has been updated, as described below.
 
-## Settings and behavior
+## Overview
 
-| Setting | Behavior |
+| Administrator action | Member-side behavior |
 |---|---|
-| "Block" (initial state) | Members cannot make new auto-run settings. The screen says an administrator has to allow it. |
-| "Allow" | Members can give their own memo categories auto-run settings ([Run memos automatically](../../user/chat/memo-auto-run.md)). |
-| Returning to "Block" | Nothing new can be set up, and nothing starts. The settings that exist are kept and can still be read and removed. |
+| Keep "Block" (initial state) | Members cannot make new auto-run settings. The screen says an administrator has to allow it. |
+| Select "Allow" | Members can give their own memo categories auto-run settings ([Run memos automatically](../../user/chat/memo-auto-run.md)). |
+| Return to "Block" | Nothing new can be set up, and nothing starts. The settings that exist are kept and can still be read and removed. |
 
 ## Before you turn it on
 
@@ -43,8 +43,8 @@ Only tenant administrators and the deployment administrator can switch it.
 
 ## What happens while it is blocked
 
-- A member cannot make new auto-run settings, and cannot change existing ones. The screen says "This organization does not allow changing auto-run settings. You can still remove them.".
-- Nothing starts: no run by itself, and "Run now" is refused with "This organization has not allowed auto-run settings yet. Ask an organization administrator.".
+- A member cannot make new auto-run settings, and cannot change existing ones. The screen says "This organization does not allow changing auto-run settings. You can still remove them."
+- Nothing starts: no run by itself, and "Run now" is refused with "This organization has not allowed auto-run settings yet. Ask an organization administrator."
 - A run that was already started is not stopped by the switch.
 - The existing settings and memos are kept. Switching back to "Allow" brings them back into use.
 

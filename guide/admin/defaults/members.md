@@ -7,10 +7,9 @@ source_of_truth: "the Console's tenant settings, Operations › Member defaults"
 
 English | [日本語](members.ja.md)
 
-Set a default agent to recommend on a new member's first screen. Connecting another agent also completes the step.
+Set a default agent to recommend on a new member's first screen. It does not restrict other agents. Connecting another agent also completes the step.
 
 A new member's first screen is Home, with a welcome card at the top. The card's second step is **Connect an agent**.
-Agent Fleet supports several agents.
 When a default is selected, the step reads, for example, "Your team's default is Claude (any other agent works too)".
 
 ## Choose the default agent
@@ -29,11 +28,11 @@ When a default is selected, the step reads, for example, "Your team's default is
 
 Under the agent, the same screen has three more groups. Press **Save** once after changing any of them.
 
-| Group | What members get |
+| Group | Member-side behavior |
 |---|---|
-| **Launch defaults** (model, execution method, permission prompts, budget) | The start-work dialog opens with these values filled in, on the agent chosen above |
-| **Team repositories** (one `owner/name` per line, up to 20) | **Start** lists these repositories first, marked "Team". One a member has not cloned yet is offered as a clone shortcut when exactly one of GitHub and Bitbucket is connected for that member |
-| **Operations settings** (Grafana URL, AWS SSO start URL, AWS account ID, AWS role name) | Stored for the operations views to read. Nothing in the Console uses them yet |
+| **Launch defaults** (model, execution method, permission prompts, budget) | The start-work dialog opens with these values filled in, on the agent chosen above. |
+| **Team repositories** (one `owner/name` per line, up to 20) | **Start** lists these repositories first, marked "Team". One a member has not cloned yet is offered as a clone shortcut when exactly one of GitHub and Bitbucket is connected for that member. |
+| **Operations settings** (Grafana URL, AWS SSO start URL, AWS account ID, AWS role name) | Stored for the operations views to read. Nothing in the Console uses them yet. |
 
 - Launch defaults only fill in the dialog. They never change a member's Settings or the agent's own settings, and a member's own choices win: their saved default, the last choice in that repository, and the values they set under Settings › Agents.
 - Operations settings are links and identifiers only. A URL must be `https` with no user name, query or fragment, so a token cannot be saved there. Secrets stay with each member.

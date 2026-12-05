@@ -7,7 +7,7 @@ source_of_truth: "Console のテナント設定 >「運用 › ブランチ命�
 
 [English](branch-rules.md) | 日本語
 
-メンバーが課題から作業を始める際に、起動ダイアログが提案するブランチ名と分岐元のデフォルトを設定できます。
+メンバーが課題から作業を始める際に、起動ダイアログが提案するブランチ名と分岐元をチームのデフォルトとして設定できます。
 規則は提案に使用され、規則に合わない名前も使用できます。
 
 ## どの規則が使われるか
@@ -51,9 +51,9 @@ source_of_truth: "Console のテナント設定 >「運用 › ブランチ命�
 
 | 項目 | 意味 |
 |---|---|
-| `match` | 対象のリポジトリ。`origin` の `host/owner/repo` で、`*` はパスの 1 区切り分、`*` だけなら全リポジトリ。より具体的な `match` が優先されます。 |
+| `match` | 対象リポジトリを `origin` の `host/owner/repo` で指定します。`*` はパスの 1 区切り分に一致し、`*` だけの場合は全リポジトリに一致します。より具体的な `match` が優先されます。 |
 | `name` | 名前のテンプレートです（例: `{prefix}{key}`、`{prefix}{ref}-{slug}`）。 |
-| `base` | 分岐元。`head`（現在のブランチ）、`default`（`origin/HEAD`）、または `develop` のようなブランチ名を指定します。 |
+| `base` | 分岐元には `head`（現在のブランチ）、`default`（`origin/HEAD`）、または `develop` のようなブランチ名を指定します。 |
 | `types.<種類>` | 種類ごとの `prefix`、`base`、`from`（その種類にする課題の種別とラベル）を指定します。 |
 
 種類は `feature`、`bugfix`、`hotfix`、`release`、`support`、`docs`、`chore`、`refactor` です。
