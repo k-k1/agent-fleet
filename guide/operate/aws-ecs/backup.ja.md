@@ -131,7 +131,7 @@ aws backup start-restore-job --recovery-point-arn <rp-arn> \
 aws backup describe-restore-job --restore-job-id <id>    # COMPLETED になるまで待つ
 ```
 
-復元したコピーはどのアクセスポイントの範囲にも入らないので、どのワークスペースからも見えません。元の場所に戻すにはファイルシステムのルートをマウントする必要がありますが、ファイルシステムポリシーがそれを許すのは 1 つのロールだけです。Home タスクのロール（`10-data` の出力 `HomeOpsEfsRoleArn`）で、IAM 認可と TLS を使うときに限ります。ほかのロールのタスクはマウントに失敗します。
+復元したコピーはどのアクセスポイントの範囲にも入らないので、どのワークスペースからも見えません。元の場所に戻すにはファイルシステムのルートをマウントする必要があります。テンプレートがそのために用意しているロールは 1 つで、Home タスクのロール（`10-data` の出力 `HomeOpsEfsRoleArn`）です。ファイルシステムポリシーは、このロールが IAM 認可と TLS を使ってルートをマウントするのを許します。EFS クライアントの権限を自分では持たないタスクロールでは、マウントに失敗します。
 
 そこで、Home タスクのタスク定義 `af-<ingress スタック>-home-ops` をもとにした使い捨ての Fargate タスクで戻します。この定義には、そのロールとボリューム（ルート `/` を `/mnt/efs` に、転送中の暗号化と IAM 認可をオン）がすでにあります。ただしタスク定義は別に作る必要があります。イメージのエントリポイントは Control Plane で、`--overrides` はコマンドを置き換えられてもエントリポイントは置き換えられないからです。イメージの `sh` は dash なので、スクリプトは POSIX の `sh` で書きます（`<(…)` や配列は使えません）。
 
@@ -147,42 +147,74 @@ aws ecs register-task-definition --cli-input-json file://restore-td.json \
   --query 'taskDefinition.taskDefinitionArn' --output text
 ```
 
-`runops` は、スクリプトファイルをこのタスクの中で root として実行します。サブネットはプライベートサブネット（`00-network` の出力 `PrivateSubnets`）、セキュリティグループは Home タスクのもの（`10-data` の出力 `HomeOpsSgId`）です。`EfsWorkspaceIngress=deny` にしたあとは、ワークスペースのセキュリティグループからはファイルシステムに届きません。クラスターは `20-platform` の出力 `ClusterName` です。タスクの出力は、ロググループ `/af/<ingress スタック>/ws` のストリーム `home-ops/ops/<タスク ID>` に出ます。
+`runops` は、スクリプトファイルをこのタスクの中で root として実行し、タスクが止まるまで待ちます。スクリプトの終了コードが 0 でなければ失敗を返します。タスクはプライベートサブネット（`00-network` の出力 `PrivateSubnets`）で、Home タスクのセキュリティグループ（`10-data` の出力 `HomeOpsSgId`）を付けて動きます。`EfsWorkspaceIngress=deny` にしたあとは、ワークスペースのセキュリティグループからはファイルシステムに届きません。クラスターは `20-platform` の出力 `ClusterName` です。スクリプトの出力は、ロググループ `/af/<ingress スタック>/ws` のストリーム `home-ops/ops/<タスク ID>` に出ます。
 
 ```bash
 runops() {
-  aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition af-restore-oneoff \
+  t=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition af-restore-oneoff \
     --network-configuration 'awsvpcConfiguration={subnets=[<subnet-a>,<subnet-b>],securityGroups=[<home-ops sg>],assignPublicIp=DISABLED}' \
     --overrides "$(jq -n --rawfile s "$1" '{containerOverrides: [{name: "ops", command: [$s]}]}')" \
-    --query 'tasks[0].taskArn' --output text
+    --query 'tasks[0].taskArn' --output text) || return
+  echo "task ${t##*/}, log stream home-ops/ops/${t##*/}"
+  aws ecs wait tasks-stopped --cluster <cluster> --tasks "$t" || return   # 10 分で待つのをやめる。そのときはもう一度 wait する
+  rc=$(aws ecs describe-tasks --cluster <cluster> --tasks "$t" --query 'tasks[0].containers[0].exitCode' --output text)
+  echo "exit $rc"; [ "$rc" = 0 ]
 }
 ```
 
+下のスクリプトでは、メンバーのディレクトリを `DIRS` で一度だけ指定します。`ecs-ec2` では `claude-config home-keep`、`ecs` では `claude-config home` です。
+
 1. そのメンバーのワークスペースを止め、起動しないよう頼みます。置き換えるあいだに、だれもディレクトリに書かないようにします
-2. ディレクトリを入れ替えます。所有者はバックアップしたときのまま、つまりアクセスポイントの uid/gid で戻ります。`ecs` では、ループの対象を `claude-config home` にします
+2. ディレクトリを入れ替えます。スクリプトは、何かを変える前にすべてのディレクトリを確かめ、動いているディレクトリを動かす前にすべてをコピーします。コピーまでで失敗したなら、動いているディレクトリは元のままです。ログを読み、原因を直して、もう一度実行します。メンバーの手元から消えていたディレクトリは、そのまま復元されます。所有者はバックアップしたときのまま、つまりアクセスポイントの uid/gid で戻ります
 
    ```bash
    cat > swap.sh <<'EOF'
    set -eu
    M=<membership>; R=/mnt/efs/aws-backup-restore_<ts>
+   DIRS="claude-config home-keep"
    cd /mnt/efs
-   for d in claude-config home-keep; do
-     mv "$d/$M" "$d/$M.before-restore"
-     cp -a "$R/$d/$M" "$d/"
+   for d in $DIRS; do
+     [ -d "$R/$d/$M" ] || { echo "no restored copy at $R/$d/$M"; exit 1; }
+     [ ! -e "$d/$M.before-restore" ] || { echo "$d/$M.before-restore exists: roll back or clean up the earlier run first"; exit 1; }
    done
-   ls -lnd claude-config/"$M"* home-keep/"$M"*
+   for d in $DIRS; do rm -rf "$d/$M.restoring"; cp -a "$R/$d/$M" "$d/$M.restoring"; done
+   for d in $DIRS; do
+     if [ -e "$d/$M" ]; then mv "$d/$M" "$d/$M.before-restore"; fi
+     mv "$d/$M.restoring" "$d/$M"
+   done
+   for d in $DIRS; do ls -lnd "$d/$M"*; done
    EOF
    runops swap.sh
    ```
 
-3. ワークスペースを起動し、メンバーに確かめてもらいます。おかしければ、同じやりかたで `<membership>.before-restore` から戻します
-4. 片付けます。退避したディレクトリと復元したコピーには、消すまで EFS の料金がかかります
+   コピーのあと（移動の途中）で失敗したときは、何よりも先に手順 3 の `rollback.sh` を実行します
+3. ワークスペースを起動し、メンバーに確かめてもらいます。おかしければ、ワークスペースをもう一度止めて停止したと表示されるまで待ち、退避したディレクトリを戻します。起動するのは `runops` が 0 を返してからです
+
+   ```bash
+   cat > rollback.sh <<'EOF'
+   set -eu
+   M=<membership>; DIRS="claude-config home-keep"
+   cd /mnt/efs
+   for d in $DIRS; do
+     rm -rf "$d/$M.restoring"
+     [ -e "$d/$M.before-restore" ] || continue
+     rm -rf "$d/$M"
+     mv "$d/$M.before-restore" "$d/$M"
+   done
+   for d in $DIRS; do ls -lnd "$d/$M"*; done
+   EOF
+   runops rollback.sh
+   ```
+
+4. メンバーが確かめたら片付けます。退避したディレクトリと復元したコピーには、消すまで EFS の料金がかかります
 
    ```bash
    cat > clean.sh <<'EOF'
    set -eu
-   M=<membership>; cd /mnt/efs
-   rm -rf claude-config/"$M".before-restore home-keep/"$M".before-restore aws-backup-restore_<ts>
+   M=<membership>; DIRS="claude-config home-keep"
+   cd /mnt/efs
+   for d in $DIRS; do rm -rf "$d/$M.before-restore" "$d/$M.restoring"; done
+   rm -rf aws-backup-restore_<ts>
    EOF
    runops clean.sh
    aws ecs deregister-task-definition --task-definition af-restore-oneoff:<revision>
