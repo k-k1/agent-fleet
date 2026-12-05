@@ -638,21 +638,40 @@ func TestBuiltinGoesToTheMemberOfAnOwnerThatTurnsUnreachable(t *testing.T) {
 	}
 }
 
-// A built-in with a member fallback is settled by what its owner's watch told at its claim,
-// without asking the owner's readiness, which can start a stopped session.
-func TestBuiltinSettledAtItsClaimAsksNoReadiness(t *testing.T) {
+// A deadline watch's claim of a failure the built-in also holds, saved before a crash that kept it
+// from being injected, does not settle the built-in while its owner is not ready: once the watch
+// is gone, the built-in tells it.
+func TestBuiltinFailureSurvivesACrashBeforeADeadlineWatchsInjection(t *testing.T) {
 	r := newCoverRig(t)
-	r.watch(UntilDeadline, typeChecksFailed)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.c.add(time.Minute)
+	w := r.watch(UntilDeadline, typeChecksFailed)
 	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
 	r.sink.answer = Ready
+	st := r.e.store.(*memStore)
+	var snap State
+	r.sink.onInject = func() {
+		r.sink.onInject = nil
+		b, _ := json.Marshal(st.st) // what a restart finds: the claim, saved before the injection
+		_ = json.Unmarshal(b, &snap)
+	}
 	r.tick()
-	r.c.add(tombWindow)
-	observe(r.e, ev(typeChecksFailed, "h1"))
-	r.sink.answer = Wait
-	asked := r.sink.asked["a"]
-	r.tick()
-	if b := r.builtin("ci"); b.Told[typeChecksFailed] != "h1" || len(b.Pending) != 0 || r.sink.asked["a"] != asked {
-		t.Fatalf("asked %d -> %d, built-in %+v", asked, r.sink.asked["a"], b)
+	sink := &fakeSink{answer: Wait} // a restarted session is not ready at once
+	again, _, c := newTestEngine(&fakeSource{err: errors.New("provider down")}, sink)
+	c.t = r.c.now()
+	again.store.(*memStore).st, again.store.(*memStore).saved = snap, 1
+	for range 3 {
+		c.add(time.Minute)
+		again.Tick(context.Background())
+	}
+	again.Unsubscribe("a", w.ID)
+	sink.answer = Ready
+	for range 2 {
+		c.add(time.Minute)
+		again.Tick(context.Background())
+	}
+	if got := strings.Join(sink.told, ","); got != "a:pr.checks.failed:h1" {
+		t.Fatalf("told after the restart: %s", got)
 	}
 }
 
@@ -793,6 +812,45 @@ func TestBuiltinHeadToldBeforeIsNotToldAgainAfterAWatchsNotice(t *testing.T) {
 	r.e.Unsubscribe("a", w.ID)
 	r.ticks(2)
 	if got := r.told(); got != "a:pr.checks.failed:h0,a:pr.checks.failed:h1:fp" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// A failure a watch told under pr.checks.completed covers the built-in's failure of that head,
+// though the built-in sees it only after the tomb lapsed: it is not told again once the watch ends.
+func TestBuiltinIsCoveredByAFailedRunTheWatchTold(t *testing.T) {
+	r := newCoverRig(t)
+	w := r.watch(UntilDeadline, typeChecksCompleted)
+	done := ev(typeChecksCompleted, "h1:fp")
+	done.Failed = true
+	r.src.events = []Event{done}
+	r.sink.answer = Ready
+	r.tick()
+	r.c.add(tombWindow)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.ticks(2)
+	r.e.Unsubscribe("a", w.ID)
+	r.ticks(2)
+	if got := r.told(); got != "a:pr.checks.completed:h1:fp" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// A successful run a watch told is no evidence for a failure on that head the built-in holds,
+// also while the owner is ready: the built-in waits for the watch, and tells the failure once the
+// watch ends without reading it.
+func TestBuiltinIsNotCoveredByASuccessTheWatchToldWhileItsOwnerIsReady(t *testing.T) {
+	r := newCoverRig(t)
+	w := r.watch(UntilDeadline, typeChecksCompleted)
+	r.src.events = []Event{ev(typeChecksCompleted, "h1:ok")}
+	r.sink.answer = Ready
+	r.tick()
+	r.src.err = errors.New("provider down") // the re-run's failure is not read
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.ticks(2)
+	r.e.Unsubscribe("a", w.ID)
+	r.ticks(2)
+	if got := r.told(); got != "a:pr.checks.completed:h1:ok,a:pr.checks.failed:h1" {
 		t.Fatalf("told = %s", got)
 	}
 }

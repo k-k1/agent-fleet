@@ -24,7 +24,7 @@ import (
 //   - Pending is the conditions that hold at the latest observation and were not told: a CI
 //     failure superseded by a push is no longer owed;
 //   - a session's own watch on the same subject and type tells it first, and the built-in then
-//     stays quiet (coverLocked, settleCoveredLocked, noteUserDeliveryLocked), so a session is
+//     stays quiet (coverLocked, noteUserDeliveryLocked), so a session is
 //     not told twice. Of a head's condition the built-in takes as told only what that watch told;
 //     while the watch may still tell it, the built-in waits, and it tells what is still owed once
 //     the watch is gone. Review feedback is covered by type while the watch lives.
@@ -505,8 +505,9 @@ const (
 
 // coverLocked decides, for a built-in's pending ev to owner, from owner's live watches on its
 // subject. For a head's condition (failed checks, ready) a watch that selects the type covers ev
-// only once it told it: its Told of ev's own type is of the same head. A Told of
-// pr.checks.completed is no evidence (it does not say whether that run failed). A watch that has
+// only once it told it: its Told of ev's own type is of the same head. A run it told under
+// pr.checks.completed counts only once its failure was injected (noteFailureToldLocked): a
+// successful run is no evidence of a later failure on the head. A watch that has
 // not told it only makes the built-in wait, and its notice settles the built-in once it was
 // injected (noteUserDeliveryLocked): the head can move before the watch reads it, and a built-in that took
 // it as told at once then lost it for good. Any other type keeps the cover by type alone
@@ -526,7 +527,7 @@ func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
 			if !headKeyed(ev.Type) {
 				return coverType
 			}
-			if v, ok := s.Told[t]; ok && t == ev.Type && headTold(v, ev) {
+			if v, ok := s.Told[ev.Type]; ok && headTold(v, ev) {
 				return coverTold
 			}
 			out = coverWait
@@ -552,39 +553,39 @@ func headTold(v string, ev Event) bool {
 func spent(s Subscription) bool { return s.Builtin != "" && s.Max > 0 && s.Sent >= s.Max }
 
 // offersOwnerLocked reports whether built-in b has something for its owner's session now: an
-// offered event no watch of the owner told or may still tell. Otherwise b takes no turn of the
-// owner's, and the owner's other notices go first. An event covered by type alone is offered:
-// its claim is where it is taken as told (coverType).
+// offered event no watch of the owner may still tell. Otherwise b takes no turn of the owner's,
+// and the owner's other notices go first. A covered event is offered: the built-in's own claim,
+// once its owner is ready, is where it is taken as told (coverTold, coverType). Taking it as told
+// sooner, without asking the owner, loses it when the watch's record was claimed and never
+// injected (a crash between the two), where the claim would tell it once that watch is gone.
 func (e *Engine) offersOwnerLocked(b Subscription, now time.Time) bool {
 	if spent(b) {
 		return false
 	}
-	return slices.ContainsFunc(b.offer(), func(ev Event) bool {
-		c := e.coverLocked(b.Owner, ev, now)
-		return c == coverNone || c == coverType
-	})
+	return slices.ContainsFunc(b.offer(), func(ev Event) bool { return e.coverLocked(b.Owner, ev, now) != coverWait })
 }
 
-// settleCoveredLocked takes as told, on every tick, what the owners' own watches told of their
-// built-ins' pending events, so such an event neither waits for a turn nor comes again once the
-// watch ends. A built-in with a member fallback is left to its claim (candidate.settle): should
-// its owner be unable to take notices by then, it goes to the member, whom no watch told.
-func (e *Engine) settleCoveredLocked(now time.Time) bool {
-	changed := false
-	for i := range e.state.Subs {
-		s := &e.state.Subs[i]
-		if s.Builtin == "" || s.Notify == NotifyMember || s.Fallback == NotifyMember || len(s.Pending) == 0 {
-			continue
-		}
-		for _, ev := range slices.Clone(s.Pending) {
-			if e.coverLocked(s.Owner, ev, now) == coverTold {
-				s.setTold(ev)
-				s.dropPending(ev.Type)
-				changed = true
+// noteFailureToldLocked records, once a session's watch id told evs, a failed run it told under
+// pr.checks.completed as a told pr.checks.failed of that head, unless the watch keeps its own
+// record of that type: its notice told the failure a built-in holds (coverLocked), while a
+// successful run it told is no evidence of a later failure.
+func (e *Engine) noteFailureToldLocked(id string, evs []Event) {
+	i := e.subIndexLocked(id)
+	if i < 0 {
+		return
+	}
+	s := &e.state.Subs[i]
+	if selects(s.Types, typeChecksFailed) {
+		return
+	}
+	for _, ev := range evs {
+		if ev.Type == typeChecksCompleted && ev.Failed {
+			if s.Told == nil {
+				s.Told = map[string]string{}
 			}
+			s.Told[typeChecksFailed] = ev.Version
 		}
 	}
-	return changed
 }
 
 // unreachableLocked reports an owner that can take no notice at all, asked without side
