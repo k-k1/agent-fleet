@@ -570,9 +570,11 @@ func (e *Engine) extendExistingLocked(i int, expires time.Time) (Subscription, e
 }
 
 // answerOf is s as a watch answer carries it: without the baseline bookkeeping (Own), which
-// lists tag names the session never asked about.
+// lists tag names the session never asked about, nor the run whose result the agent saw
+// (RunSeen), which is bookkeeping for built-ins.
 func answerOf(s Subscription) Subscription {
 	s.Own = nil
+	s.RunSeen = ""
 	return s
 }
 

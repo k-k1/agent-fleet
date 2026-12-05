@@ -857,42 +857,70 @@ func TestBuiltinIsNotCoveredByASuccessTheWatchToldWhileItsOwnerIsReady(t *testin
 
 // A watch saved by an earlier agent, which told a run under pr.checks.completed and kept no record
 // of its failure, covers the built-in's failure of that head once a read shows the run it told
-// failed; a run it told that succeeded covers nothing. While no read has shown the run's result
-// (the watch's reads fail), the built-in keeps the cover by type: unwatched before a read
-// succeeds, it does not tell a failure the watch may have told.
+// failed; a run it told that succeeded covers nothing.
 func TestBuiltinIsCoveredByAFailedRunASavedWatchTold(t *testing.T) {
-	for _, c := range []struct {
-		name         string
-		failed, read bool
-		want         string
-	}{
-		{"failed run, read", true, true, ""},
-		{"successful run, read", false, true, "a:pr.checks.failed:h1"},
-		{"failed run, read fails", true, false, ""},
-	} {
+	for _, failed := range []bool{true, false} {
 		r := newCoverRig(t)
 		r.sink.answer = Ready
 		w := r.watch(UntilDeadline, typeChecksCompleted)
 		run := ev(typeChecksCompleted, "h1:ok")
-		if c.failed {
+		if failed {
 			run = ev(typeChecksCompleted, "h1:fp")
 			run.Failed = true
 		}
-		i := r.e.subIndexLocked(w.ID)
-		r.e.state.Subs[i].Told = map[string]string{typeChecksCompleted: run.Version} // told before the upgrade
+		r.savedTold(w.ID, run.Version)
 		r.src.events = []Event{run}
-		if !c.read {
-			r.src.err = errors.New("provider down")
-		}
 		r.tick()
 		observe(r.e, ev(typeChecksFailed, "h1"))
 		r.ticks(2)
 		r.e.Unsubscribe("a", w.ID)
 		r.ticks(2)
-		if got := r.told(); got != c.want {
-			t.Fatalf("%s: told = %s", c.name, got)
+		want := ""
+		if !failed {
+			want = "a:pr.checks.failed:h1"
+		}
+		if got := r.told(); got != want {
+			t.Fatalf("failed %v: told = %s", failed, got)
 		}
 	}
+}
+
+// #5983: while no read has shown the result of the run such a watch told, the built-in keeps the
+// cover by type. The watch's first read after the upgrade fails, the built-in's claim takes the
+// failure as told in the same tick, and the watch is unwatched before the read is retried: the
+// failure the watch may have told is not told again.
+func TestBuiltinKeepsTheCoverByTypeUntilASavedRunIsRead(t *testing.T) {
+	r := newCoverRig(t)
+	w := r.watch(UntilDeadline, typeChecksCompleted)
+	run := ev(typeChecksCompleted, "h1:fp")
+	run.Failed = true
+	r.savedTold(w.ID, run.Version)
+	r.src.events = []Event{run}
+	r.src.err = errors.New("provider down")
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.sink.answer = Ready
+	polls := r.src.polls
+	r.tick()
+	if n := r.src.polls - polls; n != 1 {
+		t.Fatalf("reads in the tick = %d, want the first one only", n)
+	}
+	if b := r.builtin("ci"); len(b.Pending) != 0 || b.Told[typeChecksFailed] != "h1" {
+		t.Fatalf("built-in after its claim: pending %v, told %v", b.Pending, b.Told)
+	}
+	r.e.Unsubscribe("a", w.ID)
+	r.src.err = nil
+	r.ticks(3)
+	if got := r.told(); got != "" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// savedTold makes watch id look saved by an agent before RunSeen: it told the run of version v
+// under pr.checks.completed, and nothing says whether that run failed.
+func (r *coverRig) savedTold(id, v string) {
+	i := r.e.subIndexLocked(id)
+	r.e.state.Subs[i].Told = map[string]string{typeChecksCompleted: v}
+	r.e.state.Subs[i].RunSeen = ""
 }
 
 // A run this agent claimed under pr.checks.completed is seen at its claim: after a crash before
@@ -956,5 +984,25 @@ func TestBuiltinFailedCompletedNoticeKeepsTheSeenRunBeforeIt(t *testing.T) {
 	r.tick()
 	if got := r.told(); got != "a:pr.checks.completed:h1:ok,a:pr.checks.failed:h1" {
 		t.Fatalf("told = %s", got)
+	}
+}
+
+// RunSeen is bookkeeping for built-ins: neither list_watches nor the answer to a repeated watch
+// call carries it.
+func TestWatchAnswersDoNotCarryTheSeenRun(t *testing.T) {
+	r := newCoverRig(t)
+	r.watch(UntilDeadline, typeChecksCompleted)
+	r.src.events = []Event{ev(typeChecksCompleted, "h1:ok")}
+	r.sink.answer = Ready
+	r.tick()
+	if got := r.told(); got != "a:pr.checks.completed:h1:ok" {
+		t.Fatalf("told = %s", got)
+	}
+	l := r.e.List("a")
+	if len(l) != 1 || l[0].RunSeen != "" {
+		t.Fatalf("listed = %+v", l)
+	}
+	if again := r.watch(UntilDeadline, typeChecksCompleted); !again.Existing || again.RunSeen != "" {
+		t.Fatalf("repeated watch = %+v", again)
 	}
 }
