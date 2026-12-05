@@ -33,9 +33,9 @@ Forms place field descriptions behind an **ⓘ** icon next to the label. Hover o
 | Inbox | Views requests and messages from other members. |
 | Notifications (bell) | Views notifications such as finished turns and questions. |
 | Appearance | Changes language, main area layout, theme, and colors. |
-| Account menu (address at top right) | Switches **Tenant** and opens **User guide**, **Getting-started guide**, **Settings**, and **Sign out**. |
+| Account menu (address at top right) | Switches **"Tenant"** and opens **"User guide"**, **"Getting-started guide"**, **"Settings"**, and **"Sign out"**. |
 
-References to "⚙ Settings" in this guide refer to the screen opened from **Settings** in the account menu. Selecting **User guide** opens this guide on the documentation site in a new browser tab.
+References to "⚙ Settings" in this guide refer to the screen opened from **"Settings"** in the account menu. Selecting **"User guide"** opens this guide on the documentation site in a new browser tab.
 
 ## Workspace action bar
 
@@ -88,7 +88,7 @@ The remaining icons open a pane in the main area without changing the left pane:
 Right-click the activity bar (long-press on a phone, or press the context-menu key on an icon) to open a list of views with checkmarks next to visible icons. Select a view to toggle its icon on or off. The selection is saved with your display settings and applies across browsers.
 
 - The currently open view and the last remaining icon cannot be hidden. Views unavailable on the current deployment (such as Schedules when no scheduler exists) appear greyed out with the reason.
-- **Reset to the default icons** restores all default icons.
+- **"Reset to the default icons"** restores all default icons.
 - Vertical swipes on a phone and Up/Down keys on a keyboard move only through visible icons.
 - Hidden views remain reachable: any action that reveals an entry in a hidden view opens the view and temporarily shows its icon while open.
 - When a hidden view has items waiting for action (sessions paused for input, or handoffs, memos, or suggestions waiting for a decision), a small amber dot appears below the icon column. Click it to open the list showing what is waiting in each view. Activity-only marks ("new" and "unread") are not shown for hidden views.
@@ -98,7 +98,7 @@ Right-click the activity bar (long-press on a phone, or press the context-menu k
 The left pane displays the view selected on the activity bar.
 
 - The **Sessions**, **Terminals**, **Assistants**, **Schedules**, and **Files** views begin with the working-set bar ("All"). Select a named group to filter items, or "All" to show everything. Activity bar badges count only items in the selected working set.
-- In the Sessions view, click the **Other sessions** heading to collapse or expand it. The Shared sessions view displays a message when nothing is shared.
+- In the Sessions view, click the **"Other sessions"** heading to collapse or expand it. The Shared sessions view displays a message when nothing is shared.
 
 While the workspace is stopped, **Session history** replaces **Other sessions** in the Sessions view and displays all sessions in a single list. You can browse the list, though acting on a session requires starting the workspace.
 

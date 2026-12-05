@@ -18,14 +18,14 @@ You can stop the workspace when you finish work. Stopping interrupts any running
 ## Stop the workspace
 
 1. Press the power button on the workspace action bar.
-2. Press **Stop** in the confirmation dialog.
+2. Press **"Stop"** in the confirmation dialog.
 
 When stopped, the following data is preserved:
 
 | Preserved data | On next start |
 |---|---|
 | Cloned repositories and uncommitted changes | Ready to use. |
-| Session list and history | Open a stopped session and press **Resume and continue** ([Stop and resume a session](../sessions/stop-resume.md)). |
+| Session list and history | Open a stopped session and press **"Resume and continue"** ([Stop and resume a session](../sessions/stop-resume.md)). |
 | Logins to agents and Git services | Ready to use. |
 
 - While the workspace is stopped, **Session history** in the left pane still lists all sessions. Start the workspace to act on them.
@@ -39,12 +39,12 @@ When stopped, the following data is preserved:
 
 When the Console updates, an **A new version is available** notification appears.
 
-- **Update** on the notification only reloads the browser; running sessions do not stop.
+- **"Update"** on the notification only reloads the browser; running sessions do not stop.
 - When the update also includes workspace changes, a **Restart needed** badge appears on the workspace action bar.
 
 ![The Restart needed badge on the workspace action bar, pressed. It explains that the workspace runs on the backend from before the update, with Restart now and Later buttons](../../assets/start-restart-en-light.webp)
 
-Press **Restart needed** and choose **Restart now** to stop and restart the workspace.
+Press **"Restart needed"** and choose **"Restart now"** to stop and restart the workspace.
 
 - As with manual stop and start, running sessions stop and can be resumed afterward. Your home directory is preserved, and on deployments with a working disk, `/scratch` is cleared.
 - You do not need to restart immediately. Stopping at the end of the day and starting the next day applies the update as well, and the badge disappears once the workspace starts on the new version.

@@ -47,15 +47,15 @@ Adding the Console to your home screen lets you launch it like an app and receiv
 1. Open the Console in your phone's browser and sign in.
 2. **iPhone / iPad**: In Safari, press the Share button and choose **Add to Home Screen**, then reopen the Console from the new icon. Push notifications work on iOS 16.4 or later only when opened from that icon.
 3. **Android**: In Chrome, open the menu and choose **Install app** (or **Add to Home screen**).
-4. In the Console, open **⚙ Settings → Notifications** and turn on **Push notifications on this device**. Allow notifications when prompted.
+4. In the Console, open **⚙ Settings → Notifications** and turn on **"Push notifications on this device"**. Allow notifications when prompted.
 
 For detailed settings, supported notification types, and removing a device, see [Get notified](../settings/notifications.md#get-push-notifications-on-your-phone). This option is hidden on deployments where Web Push is not enabled by the administrator.
 
 ## Action bar and notifications
 
-- On narrow screens, **Split down** and **Close all** move from the workspace action bar into its **⋯** menu.
+- On narrow screens, **"Split down"** and **"Close all"** move from the workspace action bar into its **"⋯"** menu.
 - **Home**, **Sessions overview**, and **Images** appear on the activity bar that slides out with the left pane.
-- Notifications appear directly below the top bar without covering the input box. Tap outside to dismiss them; notifications with action buttons such as **Update** close only with **×**.
+- Notifications appear directly below the top bar without covering the input box. Tap outside to dismiss them; notifications with action buttons such as **"Update"** close only with **×**.
 - **At a glance** on Home starts collapsed by default.
 
 ## Related
