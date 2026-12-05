@@ -118,7 +118,7 @@ Perform all three steps manually to make the credential store unreadable while r
 2. Stop the workspace.
 3. Remove those runtime copies yourself.
 
-Use the three steps above to retain the home without relying on the outcome of Destroy. Destroy removes the runtime copies and attempts to delete the home directory. On an `ecs` stack without the home task, it removes the access points and leaves the home's EFS directories.
+To block access to the credential store while retaining the home directory, complete the three steps above. Destroy removes the runtime copies and attempts to delete the home directory. On an `ecs` stack without the home task, it removes the access points and leaves the home's EFS directories.
 
 ### What stays readable
 
