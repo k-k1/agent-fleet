@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to check an agent's changes and commit them themselves"
+audience: "users who want to review agent changes and commit them manually"
 source_of_truth: "the Console's commit graph and Changes pane"
 ---
 
@@ -7,82 +7,73 @@ source_of_truth: "the Console's commit graph and Changes pane"
 
 English | [日本語](commit.ja.md)
 
-Read the history and diffs in the commit graph, then stage files and commit in the Changes pane.
-Use it to check an agent's changes and commit them without opening a terminal.
-
-## How it works
-
-| What you do | What happens |
-|---|---|
-| Open the commit graph | The branches and history appear. Click a commit for its diff |
-| Stage files in "Changes", write a message and commit | The commit lands in the working copy |
-| Press fetch or Fast-Forward | The remote is fetched, or the branch catches up with its upstream |
+Inspect commit history and diffs in the commit graph, and stage and commit files from the **Changes** pane without opening a terminal.
 
 ## Open the commit graph
 
-Right-click a repository's row and choose "**Open commit graph**".
+Right-click a repository entry and select **Open commit graph**.
 
-- Ctrl+click (⌘+click on a Mac) or middle-click the row to open it in a new pane
-- A plain click on the row expands or collapses the sessions and worktrees under it
+- Ctrl+click (⌘+click on macOS) or middle-click the entry to open it in a new pane.
+- A regular click expands or collapses the sessions and worktrees beneath it.
 
-The header shows the current branch and these buttons. When space is tight they fold into **⋯**.
+The top bar shows the current branch and the following controls (collapsed under **⋯** when narrow):
 
-| Button | What it does |
+| Button | Action |
 |---|---|
-| Changes | Opens the "Changes" pane for committing, in a separate pane |
-| fetch | Fetches the remote (`git fetch --prune`) |
-| Fast-Forward | Fast-forwards the current branch to its upstream (`pull --ff-only`) |
-| Refresh | Refreshes the view |
+| Changes | Opens the **Changes** pane for staging and committing in a separate pane. |
+| fetch | Fetches remote updates (`git fetch --prune`). |
+| Fast-Forward | Fast-forwards the current branch to its upstream (`pull --ff-only`). |
+| Refresh | Refreshes the graph view. |
 
-- Click the branch name to open "**Switch branch**". It filters, and lists the newest commits first
-- With a `.gitmodules`, the header's target selector lists the submodules. Pick a fetched one to see that submodule's commit graph. Unfetched ones are marked "(not fetched)" and cannot be picked
+- Click the branch name to open **Switch branch**, which supports filtering and lists branches by most recent commit.
+- If `.gitmodules` exists, the top bar selector lists submodules. Select a fetched submodule to inspect its commit graph; unfetched submodules appear as `(not fetched)` and cannot be selected.
 
 ## Stage and commit changes
 
-1. Press "**Changes**". The "{repository name} — Changes" pane lists the changed files
-2. Use each row's buttons to "**Stage**" and "**Unstage**"
-3. Write in "**Commit message**" below. To include every tracked file, tick "**Stage all tracked (-a)**"
-4. Press "**Commit**"
+1. Click **Changes** to open the `{repository name} — Changes` pane listing modified files.
+2. Hover over each file and click **Stage** or **Unstage**.
+3. Enter a message under **Commit message**. Select **Stage all tracked (-a)** to include all tracked modified files.
+4. Click **Commit**.
 
 ![The "webshop — Changes" pane: two staged files (M) and three unstaged ones, the commit message "Add checkout input validation", "Stage all tracked (-a)", the "Commit" button, and the commit author below](../../assets/code-changes-en-light.webp)
 
-- The "Stage" and "Unstage" buttons appear when you hover over a row
-- Tracked files also offer "**Discard changes**". The changes go after a confirmation and cannot be brought back
-- With an empty message you see "A commit message is required"
+- The **Stage** and **Unstage** buttons appear on hover.
+- Tracked files also offer **Discard changes**, which prompts for confirmation and permanently removes uncommitted changes.
+- Attempting to commit with an empty message displays `A commit message is required`.
 
 ### Change the commit author
 
-The Changes pane shows the current commit author. Click it for "**Change committer (override for this repo)**" and set a name and email for this repository only.
+The **Changes** pane displays the active commit author. Click it to open **Change committer (override for this repo)** and set a name and email specific to that repository.
 
-- The author is decided in the order "Repo override" → "Provider default" → "Global default"
-- "**Clear**" goes back to the provider default
-- The provider and global defaults are in **⚙ Settings → "Git hosting"** ([Connect a Git service](connect-git.md#choose-the-commit-author))
+- Author identity resolves in this order: repository override → provider default → global default.
+- Click **Clear** to revert to the provider default.
+- Provider and global defaults are configured under **⚙ Settings → Git hosting** ([Connect a Git service](connect-git.md#choose-the-commit-author)).
 
 ## Read the history and diffs
 
-Click a row of the commit graph to see that commit's changed files and diff.
+Click a commit in the graph to view its modified files and diffs.
 
-- Diffs fold per file. Change how they look with "**Expand all**", "**Collapse all**" and "**Wrap**"
-- Right-click a commit for this menu
+- Diffs collapse per file. Use **Expand all**, **Collapse all**, and **Wrap** to adjust display.
+- Right-click a commit for the following actions:
 
-| Item | What it does |
+| Item | Action |
 |---|---|
-| Show details | Opens that commit's diff |
-| Start work on {branch}… | Starts work in a working copy of its own for that branch |
-| Switch branch: {branch} | Switches the current working copy to that branch |
-| Switch to remote branch: {branch} | Switches to the remote branch |
-| Check out (detached HEAD) | Checks out that commit |
-| New branch from this commit… | Creates a branch from that commit and switches to it |
+| Show details | Opens the diff for that commit. |
+| Start work on {branch}… | Starts work in a dedicated worktree for that branch. |
+| Switch branch: {branch} | Switches the current working directory to that branch. |
+| Switch to remote branch: {branch} | Switches to the remote branch. |
+| Check out (detached HEAD) | Checks out that commit in detached HEAD state. |
+| New branch from this commit… | Creates and switches to a new branch at that commit. |
 
-- A branch used by another working copy shows "{branch} is in use by {folder}; open it", which opens that working copy
+- Branches checked out in another working directory display `{branch} is in use by {folder}; open it`, which switches to that working directory.
 
-## When it goes wrong
+## Troubleshooting
 
 ### "Check out commit" fails
 
-It can fail when there are uncommitted changes. Commit them, or clear them away, first.
+Checkout can fail when uncommitted changes are present. Commit or discard those changes first.
 
 ## Related
 
-- [Launch a session from a repository](launch-from-repo.md): the rest of the right-click menu, and the row's badges
-- [Connect a Git service](connect-git.md): pushing and the commit author
+- [Launch a session from a repository](launch-from-repo.md): additional right-click menu items and entry badges
+- [Connect a Git service](connect-git.md): pushing and commit author defaults

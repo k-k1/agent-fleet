@@ -1,42 +1,42 @@
 ---
-audience: "People who want a memo category's auto-run settings kept in its repository, reviewed like code, instead of only in the Console"
-source_of_truth: "The \"Repository settings file\" part of a category's \"Auto-run settings\" in the Console's Memo queue view, and .agent-fleet/autorun.yaml on the repository's default branch"
+audience: "users who want to store and review memo auto-run settings in a repository like code"
+source_of_truth: "the \"Repository settings file\" section of a category's \"Auto-run settings\" in the Memo queue view, and .agent-fleet/autorun.yaml on the repository's default branch"
 ---
 
 # Keep auto-run settings in the repository
 
 English | [日本語](memo-auto-run-repo-file.ja.md)
 
-A repository can carry the [auto-run](memo-auto-run.md) settings of its memo categories in one file, `.agent-fleet/autorun.yaml`.
-The file is reviewed and versioned like the rest of the code, and nothing in it is applied until you have seen the difference from your own settings and approved it in the Console.
+Store a memo category's [auto-run](memo-auto-run.md) settings in `.agent-fleet/autorun.yaml` inside the repository. The file goes through your regular code review and version history, and nothing takes effect until you review the diff against your current settings and approve it in the Console.
 
-## How it works
+## Overview
 
-| What you do | What Agent Fleet does |
+| User action | Agent Fleet action |
 |---|---|
-| Commit `.agent-fleet/autorun.yaml` to the repository's default branch, with an entry per category name | Nothing yet: the file is only read when you ask, or when the deployment re-reads it |
-| Open the category's "**Auto-run settings**" and press "**Check the file**" | Your workspace reads the file from the repository's default branch on the remote, and the Console lists every setting where the file differs from yours, every difference ticked |
-| Untick what you do not want, and approve the rest | Saves the file's values for the ticked settings to your category, and records which commit you approved |
+| Commit `.agent-fleet/autorun.yaml` to the repository's default branch with entries keyed by category name. | Takes no action yet. The file is read only when you check it or when deployment-level periodic re-reading is enabled. |
+| Open the category's **Auto-run settings** and click **Check the file**. | Your workspace reads the file from the remote default branch and lists every differing setting, with all rows checked by default. |
+| Uncheck any setting you do not want to apply and approve the rest. | Saves the file's values for checked settings to your category and records the approved commit. |
 
-- The settings are yours. Each member who has a category with that name in that repository approves for themself, and an approval changes nobody else's settings
-- The file is read from the default branch on the remote, never from your working copy or a working branch, so an edit there is not picked up by itself. That is a guard rail, not a guarantee: a session in your workspace uses the same git sign-in as you. What applies is only what you approve, after the card has shown you every difference and the file's path, branch and commit. The card does not show which remote the file came from: if you doubt it, check the repository's `origin` in your workspace
-- Some settings are never read from the file (below). Turning auto-run on is one of them
+- Settings remain per member. Each member with a matching category name in that repository approves changes for themselves; one member's approval never modifies another's settings.
+- The file is read only from the remote default branch, never from a local working directory or working branch, so local edits are not picked up automatically.
+- This is a guardrail rather than complete isolation: workspace sessions share your Git credentials. Only changes whose file path, branch, commit, and full diff you review and approve on the card take effect. Because the card does not display the remote name, verify the repository's `origin` in your workspace if unsure.
+- Certain settings are never read from the file ([What the file cannot set](#what-the-file-cannot-set)), including enabling auto-run itself.
 
-## Before you start
+## Prerequisites
 
-- The category must belong to a repository. "**Repository settings file**" does not show for a category without one
-- Your workspace must be running when you check the file and when you approve: the file is read there each time
-- The deployment can switch the feature off. Then "Repository settings file" does not show ([deployment variables](../../ref/settings.md#deployment-variables))
-- To approve, a tenant administrator must have allowed memo auto-run ([Allow memo auto-run](../../admin/defaults/memo-auto-run.md)). Until then you can check the file and see the difference, but not approve it
+- The category must belong to a repository. Categories without a repository do not display **Repository settings file**.
+- Your workspace must be running during both checking and approval, as the file is read there each time.
+- If the deployment disables this feature, **Repository settings file** is hidden ([deployment variables](../../ref/settings.md#deployment-variables)).
+- To approve changes, a tenant administrator must have enabled memo auto-run ([Allow memo auto-run](../../admin/defaults/memo-auto-run.md)). Until then, you can inspect diffs but cannot approve them.
 
 ## Write the file
 
-The quickest start is a category you have already saved. In its "**Auto-run settings**", press "**Export as YAML**", then "**Copy**" or "**Download**". The export holds that one category only:
+To start from an existing category, click **Export as YAML** inside **Auto-run settings**, then **Copy** or **Download**. The export contains only that single category.
 
-- When the repository has no file yet, commit it as `.agent-fleet/autorun.yaml` through the repository's usual review
-- When the file exists, copy only that category's entry under `categories` into it. Committing the export over the file would delete every other category's entry
+- If the repository has no settings file yet, commit the export as `.agent-fleet/autorun.yaml` through your standard review flow.
+- If the file already exists, copy only that category's entry under `categories`. Overwriting the entire file with a single-category export deletes other categories' entries.
 
-A file looks like this:
+Example file:
 
 ```yaml
 version: 1
@@ -56,118 +56,118 @@ categories:
     instruction_file: docs/runbooks/issue-rounds.md
 ```
 
-- `version: 1` is required. A file of another version is refused, not guessed at
-- Each key under `categories` is a category name, exactly as the Memo queue shows it. Renaming the category in the Console makes it match another entry, or none
-- A key the file leaves out is not compared: your value stays. The one exception is a window's length and time zone, cleared when the file switches you to a threshold ([When it runs](#when-it-runs))
-- An unknown key is an error, never silently ignored, so a typo cannot pass for a setting that applies
-- The file may be at most 64 KiB
+- `version: 1` is required. Other versions are rejected as errors rather than guessed.
+- Each key under `categories` must match the category name shown in the Memo queue. Renaming a category in the Console causes it to match another entry or none.
+- Keys omitted from the file are not compared and keep your existing values. One exception: switching from a time window to a threshold clears `open_minutes` and `tz` automatically ([When it runs](#when-it-runs)).
+- Unknown keys produce an error instead of being ignored silently, preventing typos from going unnoticed.
+- Maximum file size is 64 KiB.
 
 ### Keys
 
-| Key | Setting in "Auto-run settings" |
+| Key | Setting in Auto-run settings |
 |---|---|
-| `agent_kind`, `model`, `effort` | Agent, Model, Effort |
-| `route` | The route the agent's sessions run on. The dialog has no field for it: it comes from the file. It must be one the agent takes |
-| `spend_cap_usd` | Spend limit (USD). `0` is no limit |
-| `max_active` | Sessions at the same time |
-| `batch` | Memos per session |
-| `open_cron`, `open_minutes`, `tz` | When it runs: in a time window (start as cron, length in minutes, time zone) |
-| `open_after` | When it runs: once notes are waiting (how many) |
-| `max_fires_per_day` | Runs per day |
-| `max_task_hours` | Overdue after (hours) |
-| `worktree` | Run each time in a new worktree. The file may only set `true` |
-| `tidy` | Tidy the waiting memos before a run. The file may only set `false` |
-| `continuation_max` | Follow-ups a run may add without approval |
-| `instruction` | Instruction, written in the file |
-| `instruction_file` | Instruction, read from another file of the repository (below) |
+| `agent_kind`, `model`, `effort` | Agent, Model, and Effort. |
+| `route` | Model route used by the agent session. Has no Console field and can be set only via the file; must be valid for the selected agent. |
+| `spend_cap_usd` | Spend limit (USD); `0` means unlimited. |
+| `max_active` | Sessions at the same time. |
+| `batch` | Memos per session. |
+| `open_cron`, `open_minutes`, `tz` | **When it runs** time window settings: start cron expression, length in minutes, and time zone. |
+| `open_after` | **When it runs** threshold: number of waiting memos before starting. |
+| `max_fires_per_day` | Runs per day. |
+| `max_task_hours` | Overdue after (hours). |
+| `worktree` | Run each time in a new worktree. Only `true` can be specified in the file. |
+| `tidy` | Tidy waiting memos before a run. Only `false` can be specified in the file. |
+| `continuation_max` | Follow-ups a run may add without approval. |
+| `instruction` | Standing instruction written inline in the file. |
+| `instruction_file` | Path to another file in the repository containing the instruction ([Keep the instruction in its own file](#keep-the-instruction-in-its-own-file)). |
 
-Values must be within the same ranges as in the Console ([the fields](memo-auto-run.md#the-fields)), and the result must be a combination the Console would save. A value or combination the Console would refuse is shown as an error on its line.
-Strings are quoted when YAML would read them as something else (`model: "1.5"`).
+Values must fall within the same ranges as in the Console ([the fields](memo-auto-run.md#the-fields)) and form a valid combination that the Console would accept. Invalid values or combinations appear as line errors. Quote strings that YAML might otherwise parse as another type (for example, `model: "1.5"`).
 
 ### When it runs
 
-A time window and a threshold cannot both be set, and the file is laid over each member's own settings, which may use the other one. So write the one you do not use as off:
+A time window and a waiting-memo threshold cannot both be active. Because the file overlays each member's existing configuration, explicitly turn off the unused trigger:
 
-- A threshold: `open_after` with `open_cron: ""` (as in the example). Without `open_cron: ""`, a member who has a time window gets an error, because the window would stay
-- A time window: `open_cron`, `open_minutes` and `tz` with `open_after: 0`
+- Threshold mode: set `open_after` together with `open_cron: ""` (as shown in the example). Omitting `open_cron: ""` causes an error for members who previously used a time window.
+- Time window mode: set `open_cron`, `open_minutes`, and `tz` together with `open_after: 0`.
 
-Switching from a window to a threshold also clears the window's length and time zone, which the file does not need to mention. Without a window, `open_minutes` other than `0` or `tz` other than `""` is an error.
-The file cannot take a category that has a window or a threshold to neither, which would start a run whenever a memo is ready and there is room: that is a Console-only change (next sections). A category that already has neither can stay so.
+Switching from a window to a threshold clears `open_minutes` and `tz` automatically. Setting non-zero `open_minutes` or non-empty `tz` without a window produces an error.
+
+The file cannot clear both a window and a threshold on a category that currently has one (which would start a run whenever a memo is ready and a slot is free); that change is Console-only. Categories that already have neither can stay that way.
 
 ### Keep the instruction in its own file
 
-`instruction_file` names a file of the repository whose content becomes the instruction, so a long runbook can be reviewed as an ordinary Markdown file. Spaces and blank lines at its start and end are removed, as in the instruction field.
+`instruction_file` points to a single file in the repository whose content becomes the instruction, allowing long runbooks to be reviewed as plain Markdown. Leading and trailing whitespace and blank lines are trimmed, matching the Console input field.
 
-- The path is relative to the repository's root, with `/` between folders, and is written in its plain form: no `..`, no leading `./`, no trailing `/`
-- It is read from the same commit as `autorun.yaml`, never from another branch
-- It must be a regular file (not a link, a folder or a submodule) of UTF-8 text with no NUL character, at most 16 KiB, the same limit as the instruction field
-- Set `instruction` or `instruction_file`, not both
+- Specify a plain path relative to the repository root using `/` separators (no `..`, leading `./`, or trailing `/`).
+- Read from the same commit as `autorun.yaml`, never from another branch.
+- Must be a regular UTF-8 text file (not a symlink, directory, or submodule) with no NUL bytes and at most 16 KiB (matching the instruction field limit).
+- Specify either `instruction` or `instruction_file`, never both.
 
 ### What the file cannot set
 
-These stay in the Console, whatever the file says. A file that sets them gets a warning under "**Never applied from the file:**", and the rest of the entry still works.
+These settings remain Console-only regardless of file contents. Setting them produces a warning under **Never applied from the file:** while the rest of the category entry still applies.
 
-| In the file | Why it is Console-only |
+| In the file | Reason it is Console-only |
 |---|---|
-| `enabled` | Turning auto-run on, or off |
-| `accept_own_sessions` | "Accept notes from sessions I started without approval" removes an approval |
-| `tidy_destinations` | Which queues a tidy may move memos to, ready to run |
-| `worktree: false` | Running in your working copy instead of a worktree |
-| `tidy: true` | Turning the tidy run on |
-| Values that leave a category with neither a time window nor a threshold, when it has one now | The category would then start a run whenever a memo is ready and there is room |
+| `enabled` | Turns auto-run on or off. |
+| `accept_own_sessions` | **Accept notes from sessions I started without approval** bypasses approval. |
+| `tidy_destinations` | Lists destination queues a tidy may move memos into while keeping them ready to run. |
+| `worktree: false` | Runs in the base working directory instead of a worktree. |
+| `tidy: true` | Enables automatic memo tidying before runs. |
+| Clearing both window and threshold on a category that currently has one | Would allow the category to start a run whenever a memo is ready and a slot is free. |
 
 ### Never put a secret in the file
 
-The file holds names, never secrets. A value in a known credential shape (an AWS access key, a GitHub or GitLab token, a Slack, Anthropic, OpenAI or Google API key, a private key block, a JSON web token, a password in a URL, a quoted value after `password:` or `api_key:` and the like) is refused, and so is an instruction file that holds one.
-That check is a net, not a scanner. It misses other shapes, and it does not read the value of a Console-only key at all. A file that passes can still hold a secret, and once committed it stays in the repository's history. Read the export and the file before you commit them.
+Store only names and configuration values in the file, never secrets. Known credential patterns (AWS access keys, GitHub or GitLab tokens, Slack/Anthropic/OpenAI/Google API keys, private key blocks, JWTs, passwords in URLs, or quoted values after `password:`, `api_key:`, and similar keys) are rejected in both `autorun.yaml` and `instruction_file`.
+
+This check is a heuristic net rather than a complete scanner; it misses unfamiliar formats and skips Console-only keys. Files that pass validation may still contain secrets and persist in Git history once committed. Review both exports and files before committing.
 
 ## Approve the difference
 
-1. In the "**Memo queue**" view, open the category's "**Auto-run settings**"
-2. Under "**Repository settings file**", press "**Check the file**". It shows the branch and commit it read, and the commit you approved last
-3. Under "**Repository settings differ**", each row shows your value, the file's value and the line it is on. **Every row starts ticked**
-4. Untick each row you do not want, then press "**Approve N selected**". N counts settings, not rows: "When it runs" can count as several
+1. In the **Memo queue** view, open the category's **Auto-run settings**.
+2. Under **Repository settings file**, click **Check the file**. The card shows the branch and commit read, along with your previously approved commit.
+3. Under **Repository settings differ**, each row shows your current value, the file's value, and the line number. **All rows start checked**.
+4. Uncheck any rows you do not want to apply, then click **Approve N selected** (`N` counts settings rather than rows; **When it runs** can count as multiple settings).
 
-- A row marked "**Increase**" raises a limit: a higher spend limit or none at all, more sessions at the same time, more follow-ups, more runs per day. Untick it unless you mean it
-- "**When it runs**" is one row: the window and the threshold settings are approved together, or not at all
-- Approving one setting without another is refused when the result is a combination the Console would not save. An agent with a route only another agent takes, for example: tick the agent and the route together
-- The approval reads the file again and applies exactly what you were shown. If the default branch got a new commit (even one that does not touch the file), or your settings or the category's name changed, the approval is refused and the card reads the file again. **The new difference starts with every row ticked again**: untick what you do not want before you approve
-- Save or cancel your own edits in the dialog before approving
-- If the category was renamed (in another tab, for example), the card says so and the approval waits: close the dialog and open the category's "Auto-run settings" again
-- After the approval the dialog closes. Open it again to see the saved settings
+- Rows marked **Increase** raise a limit (higher or unlimited spend cap, more concurrent sessions, more follow-ups, or more runs per day). Uncheck them unless intended.
+- **When it runs** appears as a single row; window and threshold settings are approved or skipped together.
+- Approving a subset that produces an invalid combination in the Console (such as an agent paired with a route exclusive to another agent) is rejected. Check related rows together.
+- Approval re-reads the file and applies the exact diff displayed. If a new commit lands on the default branch (even touching other files), or your settings or category name change after checking, approval is rejected and the card reloads. **The refreshed diff starts with every row checked again**; uncheck unwanted items before approving.
+- Save or cancel any unsaved manual edits in the dialog before approving.
+- If the category was renamed (for example, in another tab), the card notifies you and blocks approval; close and reopen **Auto-run settings**.
+- After approval, the dialog closes. Reopen it to verify the saved settings.
 
-When the file as a whole, or this category's entry, has an error, the card says "**The file cannot be applied. Your current settings stay in force.**" and lists each error, with its line when there is one. An error in another category's entry does not stop yours from being compared. Nothing is compared until it is fixed on the default branch.
-When the file cannot be read at all, the card shows a reading error in place of the difference (next table).
+If the file as a whole or the category entry has syntax or validation errors, the card displays **The file cannot be applied. Your current settings stay in force.** with a list of errors and line numbers. Errors in other categories do not block comparison for yours, though unreadable files show the read errors in the troubleshooting table below.
 
 ## See that the file changed
 
-A category whose auto-run settings are saved keeps the result of its last read that got an answer. When that read found a difference, or an error in the file, the category's header in the Memo queue shows a mark, and "Auto-run settings" says when it was read and at which commit. A category without saved settings keeps nothing.
+A category with saved auto-run settings retains the result of its most recent completed file read. When that read detected a diff or an error, the category header in the Memo queue displays an indicator, and **Auto-run settings** shows when and at which commit it was read. Categories without saved settings retain no read state.
 
-That record is made when you press "Check the file", and, on deployments that turn it on, by a periodic re-read of the categories with "Run by itself" on whose workspace is running. The re-read never starts a workspace and never applies anything.
+This state updates when you click **Check the file** and, if enabled by the deployment, during periodic re-reads of running workspaces for categories with **Run by itself** enabled. Periodic re-reads never start a stopped workspace and never apply changes automatically.
 
-The mark is about that last read, not about the file now:
+The indicator reflects the **last completed read**, not necessarily the live remote file:
 
-- No mark when the last read found no difference, or found no file or no entry for the category
-- No mark once you renamed the category or changed its settings since the last read: that record no longer applies
-- A read that failed (the remote could not be reached, the file is too large or not UTF-8 text) changes nothing: the earlier record, mark or no mark, stays
-- A commit to the file is not seen until the next read: by you, or by the re-read where the deployment has one
+- No indicator appears if the last read found no diff, no file, or no entry for the category.
+- Renaming the category or changing its settings clears the indicator because the previous comparison no longer applies.
+- Failed reads (unreachable remote, oversized file, or non-UTF-8 content) preserve the previous record as-is.
+- New commits to the file are not detected until the next manual check or periodic re-read.
 
-Press "Check the file" ("Check again" after the first time) to know for sure.
+Click **Check the file** (**Check again** after the first check) to read the current commit.
 
-## When it goes wrong
+## Troubleshooting
 
-| What you see | What to do |
+| Message | Resolution |
 |---|---|
-| "The owner's workspace must be running." | Start your workspace and check again |
-| "The default branch has no .agent-fleet/autorun.yaml." | The file is not on the remote's default branch yet. Merge it there; a working branch is never read |
-| "The file has no entry for “…”." | The file has no key with the category's exact name |
-| "The settings file could not be read from the repository's default branch. Your current settings stay as they are." in the card | A reading error. For example: the remote cannot be reached, the file is larger than 64 KiB or not UTF-8 text, your workspace has no clone of the repository, or the workspace's Agent is too old to read `instruction_file`: when the workspace shows "[Restart needed](../troubleshooting/workspace.md#restart-needed-appears-beside-the-power-button)", restart it; otherwise ask the deployment's administrator whether the workspace update is deployed. Fix it and check again |
-| An error on `instruction_file` | The commit has no such file, or it is not a regular UTF-8 text file, is larger than 16 KiB, holds a NUL, looks like it holds a credential, or the path is not in its plain form |
-| "a queue opens in a window or after a number of messages, not both" | With the file laid over your settings, both are on: the file sets one while your settings use the other, or the file sets both. Write the one you do not use as off ([When it runs](#when-it-runs)) |
-| "The repository settings file or your settings changed since you looked at the difference. Check again before approving." | The default branch or your settings moved after the check. The card reads the file again: check the ticks and approve what it shows now. If the category was renamed, open its "Auto-run settings" again first |
+| `The owner's workspace must be running.` | Start your workspace and check again. |
+| `The default branch has no .agent-fleet/autorun.yaml.` | Merge the file onto the remote default branch; working branches are never read. |
+| `The file has no entry for "…".` | Ensure `categories` contains a key matching the exact category name. |
+| `The settings file could not be read from the repository's default branch. Your current settings stay as they are.` | A read failure (unreachable remote, file over 64 KiB or not UTF-8, missing clone in workspace, or an Agent too old for `instruction_file`). If the workspace shows [Restart needed](../troubleshooting/workspace.md#restart-needed-appears-beside-the-power-button), restart it; otherwise ask your deployment administrator whether workspace updates are deployed, then check again. |
+| Error on `instruction_file` | Verify the file exists in that commit, is a regular UTF-8 text file within 16 KiB with no NUL bytes, holds no credential-like strings, and uses a valid relative path. |
+| `a queue opens in a window or after a number of messages, not both` | Overlaying the file onto your settings left both triggers active. Explicitly disable the unused trigger in the file ([When it runs](#when-it-runs)). |
+| `The repository settings file or your settings changed since you looked at the difference. Check again before approving.` | The default branch or your settings changed after checking. Review the reloaded diff and re-approve; if the category was renamed, reopen **Auto-run settings** first. |
 
 ## Related
 
-- [Run memos automatically](memo-auto-run.md): every auto-run setting and what it does
-- [Run work unattended with memo auto-run](../fleet/memo-auto-run-practices.md): keeping the procedure in the repository and the instruction short
-- [Settings reference](../../ref/settings.md#deployment-variables): the deployment variables that switch the file and the periodic re-read
+- [Run memos automatically](memo-auto-run.md): auto-run fields and execution behavior
+- [Run work unattended with memo auto-run](../fleet/memo-auto-run-practices.md): keeping procedures in the repository and instructions concise
+- [Settings reference](../../ref/settings.md#deployment-variables): deployment variables controlling the file and periodic re-reads

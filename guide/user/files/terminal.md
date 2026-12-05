@@ -1,5 +1,5 @@
 ---
-audience: "anyone who drives sessions or shells from the browser terminal"
+audience: "users who operate sessions or shells from the browser terminal"
 source_of_truth: "the Console's terminal and the \"Terminal\" group of the ⚙ Settings \"Display\" tab"
 ---
 
@@ -7,77 +7,62 @@ source_of_truth: "the Console's terminal and the \"Terminal\" group of the ⚙ S
 
 English | [日本語](terminal.ja.md)
 
-Sessions run as Terminal (CLI) and shell and SSM sessions are driven from a terminal in the browser. This page covers
-copy and paste, reading how far the terminal is from you, and changing the font and size.
+Sessions running with the Terminal (CLI) execution method, along with shell and SSM sessions, are operated through the browser terminal. This page explains copy and paste shortcuts, reading round-trip latency, and changing the terminal font and size.
 
-## How it works
-
-| What you do | What happens |
-|---|---|
-| Open a session | A terminal appears in the main area |
-| Select text and press Ctrl+C; paste with Ctrl+V | The terminal talks to the clipboard. Ctrl+C with nothing selected stops the program |
-| Paste text that contains a newline | It asks before anything runs |
-| Change the font or size under ⚙ Settings, "Display" | The terminal looks the same in every browser you sign in from |
-
-A Codex or OpenCode session started as Managed has no terminal; only the conversation view opens ([Start a session](../sessions/start.md#choose-the-execution-method)).
-When you open a stopped session, press "**Resume**" to resume it.
+Managed Codex and OpenCode sessions do not have a terminal and provide only the chat view ([Start a session](../sessions/start.md#choose-the-execution-method)). When you open a stopped session, click **Resume** to restart it.
 
 ## Copy and paste
 
-With the terminal focused, **Ctrl+C copies** when text is selected and **Ctrl+V pastes**.
-Ctrl+C with nothing selected is still the interrupt that stops the program.
+When the terminal has focus, **Ctrl+C copies** selected text and **Ctrl+V pastes**. Pressing Ctrl+C with no text selected sends the standard interrupt signal to stop the running program.
 
-| To | Do |
+| Action | Shortcut / method |
 |---|---|
-| Copy | Drag with the mouse to select; it is copied when you let go. From the keyboard, Ctrl+Shift+C (⌘+Shift+C on macOS, or ⌘C with a selection) or Ctrl+Insert |
-| Paste | Right-click or middle-click. From the keyboard, Ctrl+Shift+V (⌘+Shift+V or ⌘V on macOS) or Shift+Insert |
-| Stop the program | Ctrl+C with nothing selected |
+| Copy | Drag with the mouse to select; releasing the mouse button copies the selection. From the keyboard, use Ctrl+Shift+C (⌘+Shift+C on macOS, or ⌘C with a selection) or Ctrl+Insert. |
+| Paste | Right-click or middle-click. From the keyboard, use Ctrl+Shift+V (⌘+Shift+V or ⌘V on macOS) or Shift+Insert. |
+| Stop the program | Press Ctrl+C with nothing selected. |
 
-- Copying from the keyboard flashes "**Copied**". If the browser refuses the clipboard, it tells you too
-- Copying with Ctrl+C clears the selection, so a second Ctrl+C right after is an interrupt
-- A URL printed in the terminal (a login link, say) opens in a new tab on click, even when it wraps
+- Copying from the keyboard briefly displays **Copied**. If the browser blocks clipboard access, a notice is displayed.
+- Copying with Ctrl+C clears the selection, so pressing Ctrl+C a second time sends an interrupt.
+- URLs printed in the terminal (such as login links) can be clicked to open in a new tab, even across wrapped lines.
 
-### The check before a paste
+### Paste confirmation
 
-Pasting text with newlines into a waiting prompt such as a shell runs it line by line. So when the text has a newline,
-or is longer than 1,000 characters, "**Paste into the terminal?**" asks first.
+Pasting multi-line text into an interactive prompt such as a shell executes each line immediately. When pasted text contains newlines or exceeds 1,000 characters, **Paste into the terminal?** prompts for confirmation first.
 
-- It shows how many characters and lines will go in, and warns that text with newlines may run as it is
-- "**Paste**" pastes it; cancel pastes nothing
-- A short single line pastes without asking, and so does a paste into a program that takes pastes safely (the agents' CLIs, vim, most shells' input lines)
+- The dialog shows the character and line counts and warns that multi-line input may execute immediately.
+- Click **Paste** to proceed, or cancel to discard the paste.
+- Short single-line pastes and pastes into programs that handle bracketed paste safely (agent CLIs, vim, and most shell input lines) proceed without prompting.
 
-### When a program writes to the clipboard
+### Programmatic clipboard writes
 
-When a program in the terminal (tmux's copy mode, say) tries to write to the clipboard, "**Allow the terminal to copy?**"
-asks first. Press "**Allow**" or "**Allow for 1 minute**" only right after you yourself copied something.
+When a program inside the terminal (such as tmux copy mode) attempts to write to the clipboard, **Allow the terminal to copy?** asks for confirmation. Click **Allow** or **Allow for 1 minute** only immediately after performing a copy action yourself.
 
 ## See how far away the terminal is
 
-A small round-trip time in milliseconds shows above the terminal pane. It is the time a keystroke takes to reach the
-workspace and come back, measured on the same path as your typing, so it is exactly the delay before a character shows.
+A small round-trip time (RTT) in milliseconds appears above the terminal pane. It measures the round-trip time for a keystroke to reach the workspace and return on the same path, reflecting actual typing-to-display latency.
 
-- The figure is the median of the recent measurements. Hover it for the median, the maximum and how many samples
-- Under 120 ms feels like a local terminal; over 300 ms the typing visibly lags. The colour tells you which side you are on
-- Inside the workspace the delay is under 1 ms, so this figure is the path's slowness. If it is small and the agent still feels slow, what you are waiting for is not the network but the agent thinking
+- The displayed number is the median of recent measurements. Hover over it to see the median, maximum, and sample count.
+- Under 120 ms feels comparable to a local terminal; over 300 ms causes noticeable typing lag. The indicator color reflects the latency range.
+- Overhead inside the workspace is under 1 ms, so this metric isolates network path latency. If RTT is low while the agent appears slow, the wait is due to agent processing rather than network delay.
 
 ## Change the font and size
 
-Change them under ⚙ Settings, "**Display**" tab, "**Terminal**".
+Configure these settings under **⚙ Settings → Display → Terminal**.
 
 ![The Terminal group of the ⚙ Settings Display tab: the font choice, a 13px font size, and the on/off switches for "Ctrl+C / Ctrl+V copy and paste" and "Copy without asking after a mouse drag"](../../assets/files-terminal-en-light.webp)
 
-| Item | What it sets |
+| Setting | Description |
 |---|---|
-| Font | The terminal's font |
-| Font size | Anywhere from 9 to 28 px. The default is 13 px |
-| Ctrl+C / Ctrl+V copy and paste | On by default. Turned off, both keys go straight to the program. Ctrl+Shift+C and Ctrl+Shift+V always work |
-| Copy without asking after a mouse drag | Off by default. Turned on, a program's write to the clipboard right after you finish a drag in the terminal is copied without asking |
+| Font | Sets the terminal typeface. |
+| Font size | Accepts values from 9 to 28 px. Default is 13 px. |
+| Ctrl+C / Ctrl+V copy and paste | Enabled by default. When disabled, both keys pass straight through to the running program. Ctrl+Shift+C and Ctrl+Shift+V always work. |
+| Copy without asking after a mouse drag | Disabled by default. When enabled, clipboard writes from a program immediately following a mouse drag are accepted without confirmation. |
 
-- These settings are stored on the server. On another PC or another browser you get the same font and size
-- The terminal's background stays dark even with the light theme
+- These settings are stored on the server and apply across browsers and devices when you sign in.
+- The terminal background remains dark even when the light Console theme is selected.
 
 ## Related
 
-- [Start a session](../sessions/start.md): sessions with a terminal and without
+- [Start a session](../sessions/start.md): sessions with and without a terminal
 - [See and download files](browse.md#open-a-shell-from-a-folder): open a shell from a folder
-- [Log in to EC2 with SSM](../integrations/aws-ssm.md): open a terminal on EC2
+- [Log in to EC2 with SSM](../integrations/aws-ssm.md): open an EC2 terminal

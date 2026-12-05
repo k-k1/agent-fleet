@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to clone and push private repositories"
+audience: "users who want to clone and push private repositories"
 source_of_truth: "the Console's Settings > \"Git hosting\""
 ---
 
@@ -7,123 +7,119 @@ source_of_truth: "the Console's Settings > \"Git hosting\""
 
 English | [日本語](connect-git.ja.md)
 
-Connect GitHub or Bitbucket and you can clone private repositories, and `git push` stops asking for a token.
-Agents push through the same connection.
+Connect GitHub or Bitbucket to clone private repositories and run `git push` without token prompts. Agents use the same connection when pushing changes.
 
-## How it works
+## Overview
 
-| What you do | What the agent does |
+| User action | Agent action |
 |---|---|
-| Connect GitHub or Bitbucket | Runs `git clone`, `git fetch` and `git push` without asking for a token |
-| Choose the name and email for commits | Commits with that name and email |
+| Connect GitHub or Bitbucket. | Runs `git clone`, `git fetch`, and `git push` without prompting for a token. |
+| Set the commit name and email. | Creates commits using the configured name and email. |
 
-- The same connection signs in `gh` in your sessions (and `bkt`, for Bitbucket Cloud). See [Use the GitHub CLI](../integrations/github-cli.md) and [Use the Bitbucket CLI](../integrations/bitbucket-cli.md)
-- Connecting GitHub also connects GitHub Copilot
+- The same connection authenticates `gh` (and `bkt` for Bitbucket Cloud) inside sessions. See [Use the GitHub CLI](../integrations/github-cli.md) and [Use the Bitbucket CLI](../integrations/bitbucket-cli.md).
+- Connecting GitHub also configures your connection for GitHub Copilot.
 
-## Before you start
+## Prerequisites
 
-You connect in **⚙ Settings → "Git hosting"**. The connection is made inside the workspace, so start the workspace first.
-While it is stopped the tab says "External Git connections run inside the workspace".
+Connections are configured under **⚙ Settings → Git hosting**. Because authentication runs inside the workspace, start the workspace first. While stopped, the tab displays `External Git connections run inside the workspace`.
 
-!["Git hosting". GitHub is not connected and offers "Connect via OAuth" and "Connect with an access token"; Bitbucket is connected and has its commit identity fields. Subversion and the default commit identity follow](../../assets/code-git-hosting-en-light.webp)
+![Git hosting. GitHub is not connected and offers Connect via OAuth and Connect with an access token; Bitbucket is connected and has its commit identity fields. Subversion and the default commit identity follow](../../assets/code-git-hosting-en-light.webp)
 
 ## Connect GitHub
 
-1. On the GitHub card, press "**Connect via OAuth**"
-2. Use "**Copy the code**", then "**Open the link and paste**" to paste it into GitHub
-3. Approve on GitHub. The card turns "**Connected**" and shows your account and email
+1. On the GitHub card, click **Connect via OAuth**.
+2. Click **Copy the code**, then click **Open the link and paste** to authorize in GitHub.
+3. Once approved on GitHub, the card displays **Connected** along with your account name and email.
 
-Without OAuth, choose "**Connect with an access token**" and paste a Personal Access Token.
+To authenticate without OAuth, select **Connect with an access token** and paste a Personal Access Token.
 
-| Token type | Permission to give it |
+| Token type | Required permissions |
 |---|---|
-| Classic | `repo`, or `public_repo` for public repositories only |
-| Fine-grained | `Contents: Read and write` under Repository permissions; Read-only to clone only |
+| Classic | `repo` (or `public_repo` for public repositories only). |
+| Fine-grained | `Contents: Read and write` under Repository permissions (`Read-only` for cloning only). |
 
-- A token connection is not a lesser connection than OAuth
+- Token connections provide the same functionality as OAuth connections.
 
-### A tenant that connects through a GitHub App
+### Tenants using a GitHub App
 
-When your tenant uses a GitHub App, the card says "This tenant connects through a GitHub App, …".
-A GitHub App reaches only the repositories it is installed on.
+If your tenant connects via a GitHub App, the card displays `This tenant connects through a GitHub App, …`. A GitHub App can access only the repositories where it is installed.
 
-- Use "**Install the app / choose repositories**" to install it on your account or organization and choose the repositories
-- Before or after connecting, either works. Use the same link to add repositories later
+- Click **Install the app / choose repositories** to install it on your account or organization and select repositories.
+- You can install and select repositories before or after connecting. Use the same link to grant access to additional repositories later.
 
 ## Connect Bitbucket
 
-1. On the Bitbucket card, press "**Connect via OAuth**"
-2. Atlassian's approval page opens in another tab; approve it
-3. The card turns "**Connected**"
+1. On the Bitbucket card, click **Connect via OAuth**.
+2. Approve access on the Atlassian authorization page that opens in a new tab.
+3. The card updates to **Connected**.
 
-Without OAuth, choose "**Connect with an app token**" and enter your Atlassian email address and an API token.
+To authenticate without OAuth, select **Connect with an app token** and enter your Atlassian email address and API token.
 
-- Create the token as an "API token with scopes" and select Bitbucket as the app. A token without scopes is rejected
-- Give it these scopes
+- Create the token as an **API token with scopes** and choose Bitbucket as the app. Tokens without scopes are rejected.
+- Grant the following scopes:
 
-| For | Scopes |
+| Purpose | Required scopes |
 |---|---|
 | Listing and cloning | `read:account`, `read:workspace:bitbucket`, `read:repository:bitbucket` |
-| Pushing | `write:repository:bitbucket` as well |
-| `bkt pr create`, `bkt pipeline` in sessions, and the issue tracker | `read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:pipeline:bitbucket`; add `write:pipeline:bitbucket` to start and stop pipelines |
+| Pushing | `write:repository:bitbucket` in addition to the above |
+| `bkt pr create`, `bkt pipeline`, and issue tracking in sessions | `read:pullrequest:bitbucket`, `write:pullrequest:bitbucket`, `read:pipeline:bitbucket` (also add `write:pipeline:bitbucket` to start or stop pipelines) |
 
-- `af-watch-hook` (webhook watches) also needs `read:webhook:bitbucket` and `write:webhook:bitbucket` to add a hook and `delete:webhook:bitbucket` to remove it; without the delete scope `rm` leaves the hook at Bitbucket
-- An OAuth connection finishes only in the Console of the member who started it. If the browser is signed in as someone else, or the Console session has expired, nothing is saved
+- For `af-watch-hook` (webhook watches), also grant `read:webhook:bitbucket` and `write:webhook:bitbucket` to register hooks, and `delete:webhook:bitbucket` to delete them. Without the delete scope, `rm` leaves the webhook registered on Bitbucket.
+- OAuth completion succeeds only in the Console session of the member who started it. If the browser is signed in as another user or the Console session has expired, credentials are not saved.
 
 ## Choose the commit author
 
-A connected card has a "**Commit identity (this provider's default)**" field. Left blank, it uses the connected account's name and email.
+Each connected service card includes a **Commit identity (this provider's default)** field. When left blank, commits use the connected account's name and email.
 
-| Where you set it | What it covers |
+| Setting location | Scope |
 |---|---|
-| "**Change committer (override for this repo)**" in the commit pane | That repository only |
-| The card's "Commit identity (this provider's default)" | Every repository on that GitHub or Bitbucket |
-| "**Default commit identity (all Git)**" | Repositories tied to no service (no remote, for example) |
+| **Change committer (override for this repo)** in the Changes pane | Applies only to that repository. |
+| **Commit identity (this provider's default)** on the service card | Applies to all repositories on that GitHub or Bitbucket provider. |
+| **Default commit identity (all Git)** | Applies to repositories not tied to any provider (such as repositories with no remote). |
 
-- A higher row wins
-- It applies to commits made in a terminal and by agents too
+- Entries higher in the table take precedence.
+- These settings apply to commits created both from a terminal and by agents.
 
 ## Push
 
-While you are connected, `git push` just works, from a terminal and from an agent.
+Once connected, `git push` works without prompts from both terminals and agent sessions.
 
-- Bitbucket's OAuth token is renewed automatically, even after it expires
-- Uncommitted changes and unpushed branches exist only inside the workspace. Push work you want to keep often
+- Bitbucket OAuth tokens refresh automatically even after expiration.
+- Uncommitted changes and unpushed branches exist only inside the workspace. Push changes frequently to keep them backed up remotely.
 
-## When it goes wrong
+## Troubleshooting
 
 ### "Connect via OAuth" is not offered
 
-Your tenant has no OAuth app registered for that service. The card says "Connecting with OAuth isn't offered because this tenant has no OAuth app registered. …".
+Your tenant does not have an OAuth app registered for that service. The card displays `Connecting with OAuth isn't offered because this tenant has no OAuth app registered. …`.
 
-- Ask a tenant administrator to register one under "**Tenant settings › Integrations › Integration OAuth apps**"
-- Until then, connect with a token
+- Ask a tenant administrator to register one under **Tenant settings › Integrations › Integration OAuth apps**.
+- In the meantime, connect using an access token or app token.
 
 ### "GitHub could not renew this connection: …"
 
-The authorization has expired or was revoked. Press "**Disconnect**" and connect again.
+Authorization has expired or been revoked. Click **Disconnect** and connect again.
 
 ### Connected through a GitHub App, but the repository does not appear
 
-The app is not installed on that repository. The same goes for "Connected, but the GitHub App is not installed on any account you can see, …".
-Install it from "**Install the app / choose repositories**" and choose the repository.
+The GitHub App is not installed on that repository. The same applies if you see `Connected, but the GitHub App is not installed on any account you can see, …`. Click **Install the app / choose repositories** to install it and select the repository.
 
 ### "… this workspace's Agent is too old to renew them. …"
 
-GitHub App tokens expire in about eight hours, and the workspace's Agent is too old to renew them. Restart the workspace, then connect GitHub again.
+GitHub App tokens expire after roughly eight hours, and the workspace's Agent version is too old to renew them automatically. Restart the workspace and reconnect GitHub.
 
 ### Bitbucket rejects the token
 
-| Message | Fix |
+| Error message | Resolution |
 |---|---|
-| "Bitbucket rejected the token. …" | Create an API token with scopes again, and use your Atlassian email address as the username |
-| "The token is missing the read:repository:bitbucket scope. …" | Create it again with that scope |
-| "Connected, but pushing needs the write:repository:bitbucket scope, …" | Cloning works. To push, create it again with that scope |
+| `Bitbucket rejected the token. …` | Recreate a scoped API token and enter your Atlassian email address as the username. |
+| `The token is missing the read:repository:bitbucket scope. …` | Recreate the token with that scope included. |
+| `Connected, but pushing needs the write:repository:bitbucket scope, …` | Cloning works. To enable pushing, recreate the token with that scope included. |
 
 ## Related
 
 - [Clone a repository](clone.md)
-- [Use the built-in Git](internal-git.md): keep repositories inside the tenant, with no external service
-- [Use a Subversion repository](svn.md): saved Subversion credentials live on the same tab
+- [Use the built-in Git](internal-git.md): host repositories inside the tenant without an external service
+- [Use a Subversion repository](svn.md): saved Subversion credentials appear on the same Settings tab
 - [Use the GitHub CLI](../integrations/github-cli.md)
 - [Use the Bitbucket CLI](../integrations/bitbucket-cli.md)

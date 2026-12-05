@@ -1,5 +1,5 @@
 ---
-audience: "anyone bringing a repository into the workspace to start work"
+audience: "users cloning a repository into the workspace to start working"
 source_of_truth: "\"Add\" in Repositories in the Sessions view of the Console's left pane"
 ---
 
@@ -7,96 +7,86 @@ source_of_truth: "\"Add\" in Repositories in the Sessions view of the Console's 
 
 English | [日本語](clone.ja.md)
 
-Pick a repository from GitHub, Bitbucket or the built-in Git and clone it into the workspace.
-A cloned repository is listed under **Repositories** in the Sessions view, and you launch sessions from there.
-
-## How it works
-
-| What you do | What happens |
-|---|---|
-| Pick a repository and branch with "Add" | It is cloned under `~/repos` and gets a row in the left pane |
-| Optionally give a new branch name | A new branch is created from the base branch and checked out |
-| To start from nothing, pick "New folder" | An empty folder is created and `git init`ed |
+Clone repositories from GitHub, Bitbucket, or the built-in Git into your workspace. Cloned repositories appear under **Repositories** in the Sessions view, where you can launch sessions from them.
 
 Submodules and Git LFS content are fetched automatically on clone.
 
-## Before you start
+## Prerequisites
 
-- Start the workspace. "Add" cannot be pressed while it is stopped
-- For private repositories, first [connect a Git service](connect-git.md)
+- Start the workspace. **Add** is disabled while the workspace is stopped.
+- For private repositories, [connect a Git service](connect-git.md) first.
 
 ## Clone from a connection
 
-1. Press "**Add**" in **Repositories** in the Sessions view. "**Add a repository**" opens
-2. Pick "**Git**" under "**Kind**" and "**Pick from connections**" under "**Source**"
-3. On the "**Bitbucket**", "**GitHub**" or "**Internal**" tab, pick the repository and branch
-4. Press "**Clone**"
+1. Click **Add** under **Repositories** in the Sessions view to open **Add a repository**.
+2. Set **Kind** to **Git** and **Source** to **Pick from connections**.
+3. Select a repository and branch from the **Bitbucket**, **GitHub**, or **Internal** tab.
+4. Click **Clone**.
 
 !["Add a repository". Kind is Git and Source is "Pick from connections". On the Bitbucket tab acme/payments-api and main are picked; the GitHub and Internal tabs cannot be pressed. "New branch (optional)" and "Folder name" below](../../assets/code-clone-en-light.webp)
 
-- Private repositories are marked with 🔒
-- The tab of a service you have not connected cannot be pressed and says "Not connected (Settings → Git)"
-- "**Internal**" lists the repositories of your tenant's [built-in Git](internal-git.md)
+- Private repositories display a 🔒 icon.
+- Tabs for unconnected services are disabled and show `Not connected (Settings → Git)`.
+- The **Internal** tab lists repositories hosted in your tenant's [built-in Git](internal-git.md).
 
 ## Clone from a URL
 
-For a repository you are not connected to, pick "**Enter URL**" under "**Source**".
+To clone a repository without a configured connection, set **Source** to **Enter URL**.
 
-| Field | What to enter |
+| Field | Value |
 |---|---|
-| Clone URL | `https://…` or `git@…` |
-| Branch (optional) | Leave empty for the default branch |
+| Clone URL | Repository URL in `https://…` or `git@…` format. |
+| Branch (optional) | Leave empty to use the default branch. |
 
 ## Start on a new branch
 
-Enter a name in "**New branch (optional)**" and a new branch is created from the branch you picked and checked out. Leave it empty to stay on the base branch.
+Enter a branch name in **New branch (optional)** to create and check out a new branch based on the selected branch. Leave it empty to stay on the base branch.
 
-- "**Folder name**" changes the working copy's folder name
-- If a working copy of that name already exists, a different folder name is filled in
-- The name must start with a letter or a digit and must not clash with another working copy
+- Use **Folder name** to customize the directory name for the clone.
+- If a working directory with the same name already exists, a non-conflicting folder name is filled in automatically.
+- Folder names must start with an alphanumeric character and must not conflict with another working directory.
 
 ## Start from nothing
 
-When you are making something that does not exist anywhere yet, there is nothing to clone. Pick "**New folder**" under "**Kind**", enter a name and press "**Create**".
+To initialize a brand-new project with no remote source, set **Kind** to **New folder**, enter a name, and click **Create**.
 
-- An empty folder is created under `~/repos` and `git init`ed
-- It becomes a row in the left pane like any other repository
-- Add a remote later with `git remote add` in a terminal. Creating a home for it in the [built-in Git](internal-git.md) is one way
+- Creates an empty directory under `~/repos` and initializes it with `git init`.
+- Adds the directory to **Repositories** in the left pane like any other repository.
+- You can attach a remote later from a terminal using `git remote add`, or create a remote in the [built-in Git](internal-git.md).
 
-"**Start**" → "**Start in a new folder…**" creates one too, and goes straight on to "Start working" once it exists.
+You can also create one from **Start → Start in a new folder…**, which proceeds directly to the **Start working** screen after creation.
 
 ## Submodules and Git LFS
 
-| Kind | What happens |
+| Feature | Behavior |
 |---|---|
-| Submodules | Fetched after a clone and after a working copy (worktree) is created. Submodules registered over SSH are fetched over HTTPS instead |
-| Git LFS | The content is fetched on clone and checkout |
+| Submodules | Fetched after cloning and after creating a worktree. Submodules registered over SSH are fetched over HTTPS instead. |
+| Git LFS | Fetched during clone and checkout. |
 
-- If a submodule fails to fetch, the parent clone still succeeds
-- Each working copy clones its submodules again, so a large submodule may not finish before the launch. You can start work anyway; the fetch carries on in the background
+- Even if fetching a submodule fails, the parent repository clone still succeeds.
+- Because each worktree clones its submodules separately, large submodules may not finish before the session starts. You can begin working immediately while fetching continues in the background.
 
-## When it goes wrong
+## Troubleshooting
 
 ### "Started work with submodules not checked out"
 
-The fetch did not finish in time for the launch. When it does, "**Submodules are now checked out**" follows.
+The submodule fetch did not finish before the session started. When it completes, a **Submodules are now checked out** notification appears.
 
-- Clicking the notification opens that working copy's commit graph, which shows each submodule's fetch state
-- A submodule whose fetch was cut off is repaired on the next launch
-- In a hurry, enter the working copy in a terminal and run `git submodule update --init --recursive`
+- Click the notification to open that working directory's commit graph and inspect submodule fetch status.
+- Interrupted submodule fetches are repaired automatically on the next session launch.
+- To fetch immediately, navigate to the working directory in a terminal and run `git submodule update --init --recursive`.
 
 ### A file shows "LFS pointer"
 
-The LFS content has not been fetched in that working copy yet. Enter the repository in a terminal and run `git lfs pull`.
+Git LFS content has not been fetched in that working directory yet. Navigate to the repository in a terminal and run `git lfs pull`.
 
 ### A new folder offers no worktree
 
-A new working copy (worktree) cannot be made before the first commit. The launch runs directly in the folder, and the launch screen says so.
-After one commit it behaves like any other repository.
+A new worktree cannot be created before the repository has an initial commit. Sessions launch directly in the folder, as noted on the launch screen. After the first commit, it supports worktrees like any other repository.
 
 ## Related
 
 - [Connect a Git service](connect-git.md)
 - [Launch a session from a repository](launch-from-repo.md)
-- [Use a Subversion repository](svn.md): pick "Subversion" under "Kind"
+- [Use a Subversion repository](svn.md): choose `Subversion` under **Kind**
 - [Use the built-in Git](internal-git.md)

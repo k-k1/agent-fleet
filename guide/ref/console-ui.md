@@ -98,7 +98,7 @@ In the Console details for an open Bitbucket pull request, **Blocking merge chec
 
 ## Badges on a repository row
 
-What they mean and how to read them is in [Launch a session from a repository](../user/code/launch-from-repo.md#read-the-rows-badges).
+What they mean and how to read them is in [Launch a session from a repository](../user/code/launch-from-repo.md#entry-badges).
 
 | Badge | Meaning |
 |---|---|
@@ -233,7 +233,7 @@ The row's `⋯`, right-click, the session's tab and a card in the sessions overv
 
 ### Repositories and worktrees
 
-The items and how to use them are in [Launch a session from a repository](../user/code/launch-from-repo.md#what-you-can-do-with-right-click).
+The items and how to use them are in [Launch a session from a repository](../user/code/launch-from-repo.md#right-click-menu).
 
 - A Git working copy: Open commit graph · Open the folder · Commit changes · Switch branch · Copy the branch name · Copy the directory name · Fast-Forward · Initialize Git Flow · Project settings… · Skills… · Share… · Launch Shell · Start an image studio · Working sets · Stop the sessions below · Archive all stopped sessions · Archived sessions of this working copy · Lock against deletion · Delete the working copy
 - A Subversion working copy: instead of the Git items, "Show log", "Local changes", "Update (svn)", "Clean up lock (svn)" and "Re-authenticate (svn)" ([Use a Subversion repository](../user/code/svn.md))
@@ -241,7 +241,7 @@ The items and how to use them are in [Launch a session from a repository](../use
 
 ### Files and folders
 
-How to use them is in [See and download files](../user/files/browse.md#what-the-right-click-menu-does).
+How to use them is in [See and download files](../user/files/browse.md#right-click-menu).
 
 | Item | Shown for |
 |---|---|
