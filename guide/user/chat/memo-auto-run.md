@@ -15,17 +15,17 @@ Configure **auto-run** on a memo category to execute queued memos automatically 
 |---|---|
 | Configure auto-run on a category (leaving **Run by itself** off during setup) with an instruction, agent, concurrency limit, and schedule. | Takes no action while **Run by itself** is off. |
 | Write memos, and review and approve any memos added by sessions. | Picks up your memos and approved memos as waiting to run in order. |
-| Click **Run now** or wait for automatic triggers. | Launches a session and executes the queued memos under your instruction. |
+| Click **"Run now"** or wait for automatic triggers. | Launches a session and executes the queued memos under your instruction. |
 | Monitor run history and answer sessions waiting for input. | Stops the session when the run finishes; resume it manually if you want to continue. |
 
 Auto-run differs from [schedules](../fleet/schedules.md): schedules run a fixed prompt at set times, whereas auto-run processes accumulated memos under a standing instruction.
 
 ## Set it up
 
-1. In the **Memo queue** view, open the category's **⋯** menu (or right-click its header) and select **Auto-run settings**.
-2. Enter the **Instruction** and configure the remaining fields.
-3. Click **Save**.
-4. To enable automatic triggering, turn on **Run by itself** and save again.
+1. In the **"Memo queue"** view, open the category's **"⋯"** menu (or right-click its header) and select **"Auto-run settings"**.
+2. Enter the **"Instruction"** and configure the remaining fields.
+3. Click **"Save"**.
+4. To enable automatic triggering, turn on **"Run by itself"** and save again.
 
 ![The "Auto-run settings" screen: Instruction, Agent, Model, Effort, Spend limit, Sessions at the same time, Memos per session, "Run each time in a new worktree", "Accept notes from sessions I started without approval", "Follow-ups a run may add without approval", "Tidy the waiting memos before a run", When it runs with its start, length and time zone fields, Runs per day, Overdue after, and Run by itself](../../assets/chatpages-autorun-settings-en-light.webp)
 
@@ -56,7 +56,7 @@ Auto-run differs from [schedules](../fleet/schedules.md): schedules run a fixed 
 | Overdue after (hours) | Marks a run **Overdue** if still open after this duration (`1`–`72`, default `12`). |
 | Run by itself | Turn off to keep settings saved without automatic triggering. |
 
-Choose one trigger under **When it runs**:
+Choose one trigger under **"When it runs"**:
 
 | Option | Behavior |
 |---|---|
@@ -69,7 +69,7 @@ Choose one trigger under **When it runs**:
 
 ### Remove the settings
 
-Click **Remove settings** to revert the category to a standard memo category. Existing memos are preserved.
+Click **"Remove settings"** to revert the category to a standard memo category. Existing memos are preserved.
 
 ## Use it
 
@@ -95,8 +95,8 @@ Click **Remove settings** to revert the category to a standard memo category. Ex
 Add a link to an issue, ticket, or pull request—optionally with a note—from its detail view. In active auto-run categories, the launched session receives that work item.
 
 1. Click an item in the left-pane work-item list to open its detail view.
-2. Click **Add to auto-run** at the bottom.
-3. Choose **Repository** and **Category**, optionally enter **Your note (optional)**, and click **Add**.
+2. Click **"Add to auto-run"** at the bottom.
+3. Choose **"Repository"** and **"Category"**, optionally enter **"Your note (optional)"**, and click **"Add"**.
 
 - **Repository** defaults to the repo used when launching from that item (parent repository for worktrees), or empty if unknown.
 - Auto-run categories appear first (**Auto-run** / **Auto-run off**), followed by ordinary categories (where links save as regular memos).
@@ -108,7 +108,7 @@ Add a link to an issue, ticket, or pull request—optionally with a note—from 
 #### On the list and on the card
 
 - Linked memos show the item key as a link and its title (when available in the list) above your note; link-only memos are valid.
-- Click **Remove the link** in the memo edit view and save to detach the link (text edits preserve it).
+- Click **"Remove the link"** in the memo edit view and save to detach the link (text edits preserve it).
 - Links on session-added memos appear on the approval card alongside the text so **a link is never approved out of sight**.
 
 #### What the session receives
@@ -134,7 +134,7 @@ The category's agent, model, and effort act as **defaults** that individual memo
 A memo can wait for other memos in the same auto-run category, running only after each prerequisite finishes cleanly and all pull requests it opened are merged.
 
 1. Open the memo's edit view.
-2. Under **Waits for (other memos of this category, earlier or later)**, search and select prerequisite memos, then click **Save** (click **×** on a chip to remove it).
+2. Under **Waits for (other memos of this category, earlier or later)**, search and select prerequisite memos, then click **"Save"** (click **×** on a chip to remove it).
 
 - **Search and cycles**: Filters by key, work-item title, and text (top 8 newest matches; focus the empty field to list them, and use ↑/↓, Enter, and Esc). Displays key/title (or first line when unlinked/unknown), state, date, `Follow-up N`, distinguishing prefix when needed, and hover full text. Any unreplaced memo in the category (earlier or later) can be chosen except cycles. Unavailable chips (deleted, moved, tidied) stay until removed.
 - **Session API**: Sessions specify `after` in `add_memo` / `update_memo` by memo ID or work-item key (`owner/repo#12` resolves to the newest unreplaced memo for that item). Changing `after` on an approved memo returns it to **Waits for approval**.
@@ -165,7 +165,7 @@ If a prerequisite can no longer succeed, waiting memos revert to **Waits for app
 
 - Check the prerequisite memo, then approve the waiting memo again (it waits once more) or change what it waits for. A prerequisite still in **Waits for approval** or **Waiting to run** simply keeps the dependent memo waiting.
 - Memos returned under an older version due to first-turn failure can be re-approved with the same prerequisite to trigger PR checking.
-- If you manually verify completion when auto-run cannot confirm it, click **Confirm completion** beside that prerequisite on the waiting memo row. It applies to a memo delivered by a finished queue run, satisfies that prerequisite for every memo waiting for it while keeping links and original run history, and applies only to that run (re-approve any memos already in **Waits for approval**; re-running the prerequisite requires new completion evidence).
+- If you manually verify completion when auto-run cannot confirm it, click **"Confirm completion"** beside that prerequisite on the waiting memo row. It applies to a memo delivered by a finished queue run, satisfies that prerequisite for every memo waiting for it while keeping links and original run history, and applies only to that run (re-approve any memos already in **Waits for approval**; re-running the prerequisite requires new completion evidence).
 - Memos waiting or waited on are untouched by tidies, retained past 7 days until no memo depends on them, and trigger a one-time notice if waiting longer than **Overdue after (hours)** while **Waiting to run**.
 
 ### Run a memo no earlier than a given time
@@ -182,7 +182,7 @@ Pending memos appear in approval cards grouped by adding session or `/mcp` conne
 ![The approval card under a category: below the heading "Added by session cart-ui", the memo texts, and an "Approve (2)" button at the bottom right](../../assets/chatpages-autorun-card-en-light.webp)
 
 1. Review the displayed memos on the card.
-2. Click **Approve (N)** to move them to **Waiting to run**.
+2. Click **"Approve (N)"** to move them to **Waiting to run**.
 
 When **Memo queue** is closed, an amber count on its activity-bar icon tracks pending memos (including **Changed** ones), remaining visible until approved or deleted (excludes **Waiting to run** memos and ignores working sets).
 
@@ -243,7 +243,7 @@ Already-pending memos stay **Waits for approval**; moved memos run under the des
 
 - Tidied memos show origin notices (`Tidied from N memos you added`, `Moved from “…” by a tidy`); replaced memos link to **Open the run history**.
 - Run history includes **Tidy before a run** showing status (`Tidying…`, `Tidied`, `No change`, `Not applied` [memos changed mid-tidy or output broke rules], `Skipped` [workspace/model unreachable or needs restart], `Failed` [call error or timeout], `Undone`), automatic/manual trigger, operation summary, and usage out of 10 automatic tidies per 24 hours. Failed, skipped, or unapplied tidies leave memos unchanged.
-- Click **Undo** on a tidy in run history to atomically restore originals, delete generated memos, and revert moves (restoring **Waiting to run** only if approval matches). Refused with count and reason if any result was taken into a run, sent manually, edited, deleted, used by a later tidy (undo the newer tidy first), or would duplicate a work item (edit or delete one first).
+- Click **"Undo"** on a tidy in run history to atomically restore originals, delete generated memos, and revert moves (restoring **Waiting to run** only if approval matches). Refused with count and reason if any result was taken into a run, sent manually, edited, deleted, used by a later tidy (undo the newer tidy first), or would duplicate a work item (edit or delete one first).
 
 **Limits and trust**
 
@@ -255,7 +255,7 @@ Already-pending memos stay **Waits for approval**; moved memos run under the des
 
 ### Run now
 
-1. Select **Run now** from the category **⋯** menu in **Memo queue** or **...** menu in **Auto-run**.
+1. Select **"Run now"** from the category **"⋯"** menu in **"Memo queue"** or **...** menu in **"Auto-run"**.
 2. `Started the run.` appears and the session launches on the next check (~1 minute; longer if starting a stopped workspace).
 
 - Takes up to **Memos per session** oldest waiting memos (**Run next** memos first; see [Put a memo first](#put-a-memo-first)).
@@ -264,11 +264,11 @@ Already-pending memos stay **Waits for approval**; moved memos run under the des
 
 ### Run one memo now
 
-Open a waiting or held memo's **⋯** (or right-click) menu in an auto-run category and click **Run now** to launch a session with that single memo regardless of **Memos per session**. Works with **Run by itself** off; disabled with a reason if held for approval, waiting on prerequisites/time, or out of slots. Control Plane decides on click, and a memo that cannot run is refused rather than replaced by another memo.
+Open a waiting or held memo's **"⋯"** (or right-click) menu in an auto-run category and click **"Run now"** to launch a session with that single memo regardless of **Memos per session**. Works with **Run by itself** off; disabled with a reason if held for approval, waiting on prerequisites/time, or out of slots. Control Plane decides on click, and a memo that cannot run is refused rather than replaced by another memo.
 
 ### Put a memo first
 
-Open a waiting or held memo's **⋯** (or right-click) menu and choose **Run next** to add a **Run next** badge and prioritize it (oldest first among badged memos, followed by other memos oldest first) when a slot frees (**Clear run next** reverts it; dragging memos does not change run order).
+Open a waiting or held memo's **"⋯"** (or right-click) menu and choose **"Run next"** to add a **"Run next"** badge and prioritize it (oldest first among badged memos, followed by other memos oldest first) when a slot frees (**Clear run next** reverts it; dragging memos does not change run order).
 
 - Only affects queue order; approval, prerequisites, start time, time windows, daily caps, concurrency limits, and recipe isolation still apply (a badged memo with its own agent/model/effort fixes that run's recipe, and handed-back memos keep their mark active again). Blocked badged memos do not hold slots; for immediate execution, use [Run one memo now](#run-one-memo-now).
 - Sessions can pass `runNext: true` on `add_memo` (and Console API create), though existing duplicate/same-item memos are returned unchanged and `update_memo`/non-auto-run categories cannot set it.
@@ -406,7 +406,7 @@ If the last two runs both fail on their first turn (failed, stopped, or ended wi
 
 ![A paused category: the "Paused" badge on its header, with the pause notice and the "Resume" button below](../../assets/chatpages-autorun-paused-en-light.webp)
 
-- A **Paused** badge and notice appear (**Run now** still works). Fix the cause and click **Resume** to reset the failure counter.
+- A **Paused** badge and notice appear (**Run now** still works). Fix the cause and click **"Resume"** to reset the failure counter.
 
 ## Ask the operator
 
@@ -415,7 +415,7 @@ The [Fleet Operator](../fleet/operator.md) has **read-only** visibility into aut
 | Allowed | Not allowed |
 |---|---|
 | List auto-run categories with settings and read run history. | Modify settings or instructions, toggle **Run by itself**, or remove auto-run. |
-| Explain which Console button to click and why (listing pause/limit/window blockers; counts waiting memos from the memo list). | Click **Run now**, **Resume**, **End**, **Return to queue**, or approve memos. |
+| Explain which Console button to click and why (listing pause/limit/window blockers; counts waiting memos from the memo list). | Click **"Run now"**, **"Resume"**, **"End"**, **"Return to queue"**, or approve memos. |
 
 Because the operator reads session-authored memos and shares workspace reach, write actions stay restricted to you in the Console (the operator prints full suggested settings for you to save, and hand-back reasons appear only in the Console).
 
@@ -426,7 +426,7 @@ Configured together on the **Auto-run** row under **⚙ Settings → Notificatio
 | Notification | Trigger | Action |
 |---|---|---|
 | `A run is overdue` | A run exceeds **Overdue after (hours)**. | Inspect history; answer waiting sessions or archive if unneeded (stopping does not end `waiting for you` runs). |
-| `Auto-run paused` | Two consecutive runs failed on their first turn. | Fix the underlying cause and click **Resume**. |
+| `Auto-run paused` | Two consecutive runs failed on their first turn. | Fix the underlying cause and click **"Resume"**. |
 | `Auto-run is waiting for you` | Every open run slot is held by a session awaiting user input. | Answer pending questions or permissions to allow new runs to start. |
 | `A run could not be confirmed` | Session launch could not be verified. | Check run history to see if the session exists (not retried automatically). |
 | `An auto-run memo has waited long` | A memo waited on prerequisites past **Overdue after (hours)**. | Check the prerequisite memos ([Make a memo wait for another](#make-a-memo-wait-for-another)). |
@@ -468,7 +468,7 @@ Pause, workspace restart, and tidy notices appear alongside status lines:
 
 | Notice | Meaning and resolution |
 |---|---|
-| `Auto-run is paused: the first turns of the last two runs failed…` | Fix the failure cause and click **Resume** ([Pause and resume](#pause-and-resume)). |
+| `Auto-run is paused: the first turns of the last two runs failed…` | Fix the failure cause and click **"Resume"** ([Pause and resume](#pause-and-resume)). |
 | `This workspace has to be restarted to update it before runs can start by themselves. “Run now” still works.` | Restart the workspace to apply updates (shown only while **Run by itself** is on). |
 | `Memos that point at a work item cannot run yet: the workspace has to be restarted to update it first…` | Restart the workspace; unlinked memos continue running normally. |
 | `The memos are being tidied. They run when that is done.` | Tidy in progress (capped at 10 minutes; [Tidy the memos before a run](#tidy-the-memos-before-a-run)). |
@@ -481,7 +481,7 @@ Pause, workspace restart, and tidy notices appear alongside status lines:
 | Situation | Resolution |
 |---|---|
 | Only **Waits for approval** memos exist | Approve them on the card before they enter **Waiting to run**. |
-| Next memo cannot be sent as-is | Exceeds 64 KB, 20 images, or has an invalid attachment path; click **Run now** to see `A memo in this category cannot be sent to a session as it is (too long, too many attachments, or an unusable attachment path). Edit the memo and try again.` and edit the memo. |
+| Next memo cannot be sent as-is | Exceeds 64 KB, 20 images, or has an invalid attachment path; click **"Run now"** to see `A memo in this category cannot be sent to a session as it is (too long, too many attachments, or an unusable attachment path). Edit the memo and try again.` and edit the memo. |
 | At your global session limit | Stop or clear unused sessions so new auto-run sessions can start. |
 
 ### A run stays open
