@@ -13,7 +13,7 @@ In the Sessions view of the left pane, sessions appear under **Repositories** be
 
 ## Pick a place in Start
 
-Press **＋ Start** on the workspace action bar to open the **Start** screen. Three sections are available, with one expanded at a time (reopening the section you used last, or **Start in a space** on your first visit).
+Press **"＋ Start"** on the workspace action bar to open the **Start** screen. Three sections are available, with one expanded at a time (reopening the section you used last, or **"Start in a space"** on your first visit).
 
 ![The Start screen with "Start in a space" open: the "What would you like done?" box, the agent, route and model strip under the box, the "New space" place with an optional name, the folded Details and a "Start in a new space with Claude Code · Sonnet" button. "Start in a repository" and "Other" are folded below](../../assets/sessions-start-en-light.webp)
 
@@ -33,12 +33,12 @@ The **What would you like done?** input acts as one shared draft across sections
 | Clone a new repository… | Clones from a connection or URL and proceeds straight to Start working. |
 | Start in a new folder… | Creates a new folder under `~/repos`, runs `git init`, and launches there when no remote exists yet. |
 
-- Pressing **Launch** on a repository row in the Sessions view opens the same Start working dialog.
-- **Back to Start** at the bottom left of Start working (or browser Back) returns one step.
+- Pressing **"Launch"** on a repository row in the Sessions view opens the same Start working dialog.
+- **"Back to Start"** at the bottom left of Start working (or browser Back) returns one step.
 - To start a repository-free assistant chat, use the **Assistants** view ([Ask an assistant](../chat/assistant.md)).
 
 > [!TIP]
-> You can press **Start** even while the workspace is stopped. Press **Start** in **Start the workspace and begin** to open the Start screen automatically once the workspace finishes starting.
+> You can press **"Start"** even while the workspace is stopped. Press **"Start"** in **Start the workspace and begin** to open the Start screen automatically once the workspace finishes starting.
 
 ## Launch from Start working
 
@@ -48,9 +48,9 @@ The dialog configures the prompt, execution environment, location, and details f
 
 1. Optionally enter an instruction in **First prompt (optional)**. It is sent once automatically as soon as the session is ready (if blank, the session opens without sending a prompt).
 2. Confirm the agent, model route, and model in the **run-with strip** beneath the prompt ([Run with](#run-with)).
-3. **Location** displays where the session will run (a new worktree by default); press **Change** only to modify it.
-4. While collapsed, **Details** summarizes settings such as reasoning effort, start mode, and permissions including defaults (e.g., `"effort default · Normal start · Approvals skipped"`). Press **Change** to customize them ([Details](#details)).
-5. Press the launch button (for example, **Start in a worktree with Claude Code · Opus**, or **Start with Claude Code · Opus** when starting directly in the working copy).
+3. **Location** displays where the session will run (a new worktree by default); press **"Change"** only to modify it.
+4. While collapsed, **Details** summarizes settings such as reasoning effort, start mode, and permissions including defaults (e.g., `"effort default · Normal start · Approvals skipped"`). Press **"Change"** to customize them ([Details](#details)).
+5. Press the launch button (for example, **"Start in a worktree with Claude Code · Opus"**, or **"Start with Claude Code · Opus"** when starting directly in the working copy).
 
 Your last used agent in that repository and its last used model are preselected, so most launches only require typing a prompt. **Details** stays open across launches once opened; it opens automatically only if a field inside it blocks launch (such as an invalid budget), whereas agent, route, or model issues are reported in the strip.
 
@@ -59,10 +59,10 @@ If no agent can be listed, the dialog explains why in one line: **No model route
 Inside the First prompt box, you can also:
 
 - Paste, drag and drop, or attach files via **＋**.
-- Insert saved text or previous prompts via **Templates**.
-- Park your draft and attachments in the memo queue via **Save to memo** (restore later with **Start with this**).
+- Insert saved text or previous prompts via **"Templates"**.
+- Park your draft and attachments in the memo queue via **"Save to memo"** (restore later with **"Start with this"**).
 
-If an attachment fails to upload after creating the session, the initial message is held rather than sent without its files. Click **Review draft** in the notification to edit text or replace files and press **Send to session**. Held drafts persist in this browser across reloads (or fall back to saving a text copy as a memo).
+If an attachment fails to upload after creating the session, the initial message is held rather than sent without its files. Click **"Review draft"** in the notification to edit text or replace files and press **"Send to session"**. Held drafts persist in this browser across reloads (or fall back to saving a text copy as a memo).
 
 ### Run with
 
@@ -74,7 +74,7 @@ The strip below the first prompt configures the agent, route, and model across t
   - Your default route from **⚙ Settings → Agents** is preselected when usable; routes showing `"no credential yet"` become selectable after adding a key or login under **⚙ Settings → Model credentials**.
   - Only organization-permitted routes appear ([Amazon Bedrock route](../../ref/bedrock-route.md)).
 - **Model row**:
-  - **Fixed-list agents** (such as Claude Code): Displays aliases (`Fable`, `Opus`, `Sonnet`, `Haiku`; `Fable` is hidden by default until enabled in Settings), a divider, up to 3 recent registered models, and **+N** for the rest. Common `claude-` prefixes are omitted from labels (full IDs appear in tooltips), and selections from **+N** are added to the row.
+  - **Fixed-list agents** (such as Claude Code): Displays one single-select row where exactly one button is active at a time—aliases (`Fable`, `Opus`, `Sonnet`, `Haiku`; `Fable` is hidden by default until enabled in Settings), a divider, up to 3 recent registered models, and **+N** for the rest. Common `claude-` prefixes are omitted from labels (full IDs appear in tooltips), and selections from **+N** are added to the row.
   - **Live-catalog agents** (such as Codex and OpenCode): Displays a searchable model picker without recent models.
   - **Bedrock model-ID routes**: Replaces the row with a Bedrock model input field.
 
@@ -137,7 +137,7 @@ For kinds supporting both Managed and Terminal (CLI), pick **Execution method** 
 
 ### Switch later
 
-When the agent is idle, switch modes via **Switch to managed execution** or **Switch to terminal execution** in the session's ⋯ menu without losing conversation history.
+When the agent is idle, switch modes via **"Switch to managed execution"** or **"Switch to terminal execution"** in the session's ⋯ menu without losing conversation history.
 
 > [!NOTE]
 > A `codex` session can switch to Terminal (CLI) only while stopped. For roughly one minute after stopping, both switching and resuming in Terminal (CLI) are refused; wait briefly and retry.
@@ -148,10 +148,10 @@ Both actions live in the session's ⋯ menu (or right-click menu):
 
 | Menu item | Action |
 |---|---|
-| Rename | Updates the display name in the list (saving empty reverts to the automatic name). |
-| Rename the branch | Available only for worktree sessions; renames that worktree's branch without moving the folder or session. |
+| **"Rename"** | Updates the display name in the list (saving empty reverts to the automatic name). |
+| **"Rename the branch"** | Available only for worktree sessions; renames that worktree's branch without moving the folder or session. |
 
-- Both offer **Ask AI to suggest** (generating a name from the conversation) and **Use this** (preserving issue keys/numbers on issue-linked sessions).
+- Both offer **"Ask AI to suggest"** (generating a name from the conversation) and **"Use this"** (preserving issue keys/numbers on issue-linked sessions).
 - Branch prefixes can be swapped via buttons from repository naming rules (`feature/`, `fix/`, `hotfix/`, etc. by default); non-conforming names show a warning only.
 - Useful for replacing temporary `temp/…` branch names with descriptive names later.
 
@@ -161,9 +161,9 @@ Both actions live in the session's ⋯ menu (or right-click menu):
 
 If a tenant administrator configured launch defaults (agent, model, execution method, permissions, and budget), the dialog opens prefilled with those values. **Start** lists team repositories first with a `"Team"` badge; uncloned team repositories can also be picked to clone and start directly (offered only when exactly one of GitHub or Bitbucket is connected; with both or neither connected, use **Clone a new repository…**).
 
-- **Personal choices take precedence.** Your last choice in that repository and values in **⚙ Settings → Agents** override team defaults (Settings values matching Agent Fleet's built-in defaults count as unset; save them explicitly with **Use as my default** to override team defaults).
-- In **Details**, **Use as my default** saves the current agent, model (per agent), execution method, permissions, and budget as personal defaults (blank model or budget fields fall back to team values).
-  - Server-disallowed values (unlisted agents, budgets over `$10000`) disable the button with an explanation. **Clear my default** restores team defaults without changing Settings.
+- **Personal choices take precedence.** Your last choice in that repository and values in **⚙ Settings → Agents** override team defaults (Settings values matching Agent Fleet's built-in defaults count as unset; save them explicitly with **"Use as my default"** to override team defaults).
+- In **Details**, **"Use as my default"** saves the current agent, model (per agent), execution method, permissions, and budget as personal defaults (blank model or budget fields fall back to team values).
+  - Server-disallowed values (unlisted agents, budgets over `$10000`) disable the button with an explanation. **"Clear my default"** restores team defaults without changing Settings.
 - Cached defaults remain saved in your browser from the last Agent Fleet response and continue applying while the workspace is stopped or unreachable.
 
 ## Troubleshooting

@@ -27,10 +27,10 @@ To populate the list, save a query first ([Connect an issue tracker](../integrat
 |---|---|
 | Count beside the heading | Number of open/unfinished items; the line underneath shows the last fetch timestamp. |
 | Dot and bold title | Indicates updates or new comments since you last viewed the item; `"N updated"` appears below the heading. |
-| CI and conflict marks | For open GitHub and Bitbucket pull requests, shows CI state (failed, running, passed) and base conflicts as of the last read (list refresh, opening PR detail, or a watch read). Bitbucket fetches at most the 10 most recently updated PRs per refresh, so some rows may show no mark until a later refresh. Unread rows never display a passing mark, and an incomplete CI read never overwrites a known result (except that a confirmed failure is always shown). |
+| CI and conflict marks | For open GitHub and Bitbucket pull requests, shows CI state (failed, running, passed) and base conflicts as of the last read (list refresh, opening PR detail, or a watch read). Bitbucket fetches at most the 10 most recently updated PRs per refresh, so some rows may show no mark until a later refresh. Independent of whether you have opened the item, PRs whose CI has not been read never display a passing mark (nothing is drawn), an incomplete CI read never overwrites a known result, and any confirmed failure is always shown. |
 | State marks | Jira rows show both the work-type icon and a separate workflow-state mark. GitHub issues show **In progress** or **In review** when set, otherwise open or closed. Done items have dimmed titles. |
 | Comment count | Displayed on GitHub and Bitbucket rows. |
-| 🔗 | Opens the item in the original tracker. |
+| 🔗 | Opens the item in the original tracker in a new tab. |
 | Round badge | Indicates another session is already working on this item; click it to open that session and avoid duplicate work. |
 
 - Rows display only fields that vary across the query; if every item shares the same assignee or repository, that field is omitted.
@@ -43,16 +43,16 @@ To populate the list, save a query first ([Connect an issue tracker](../integrat
 When more than 10 rows are listed, a **Find in this list** box appears to filter visible items by key, title, assignee, label, or repository.
 
 - Clear the filter with `×` or `Escape`.
-- When no rows match or a query only fetched a subset of results, click **Search the tracker for "…"** to query the tracker directly (available only while the workspace is running).
+- When no rows match or a query only fetched a subset of results, click **"Search the tracker for …"** to query the tracker directly (available only while the workspace is running).
 
 ### When it refreshes
 
-While the workspace is running, the list refreshes automatically roughly every 5 minutes, or immediately via **Refresh** (`⟳`) on the heading.
+While the workspace is running, the list refreshes automatically roughly every 5 minutes, or immediately via **"Refresh"** (`⟳`) on the heading.
 While stopped, the Console shows the last fetched list with a note under the heading and never starts the workspace just to refresh the list.
 
 ## Start a session from a row
 
-Click a row to open its detail view, showing state, type, source, assignee, source repository, labels, last updated time, and **Open the original page**.
+Click a row to open its detail view, showing state, type, source, assignee, source repository, labels, last updated time, and **"Open the original page"**.
 
 ![The detail of GitHub issue demo/webshop#312. Below its state, assignee and labels are "Sessions already on this" and "Comment the work back", and under "Start this ticket" the Repository and "Where to work" choices with a Start button](../../assets/sessions-issue-en-light.webp)
 
@@ -61,11 +61,11 @@ Click a row to open its detail view, showing state, type, source, assignee, sour
 
    | Choice | Behavior |
    |---|---|
-   | Create a new working copy (worktree) | Creates a dedicated worktree for this ticket. |
-   | Work in (repository) directly | Works in the original working copy on its current branch. |
-   | Existing working copy: (branch) | Works in the selected worktree on its current branch without creating a new branch. |
+   | **"Create a new working copy (worktree)"** | Creates a dedicated worktree for this ticket. |
+   | **"Work in ‹repository› directly"** | Works in the original working copy on its current branch. |
+   | **"Existing working copy: ‹branch›"** | Works in the selected worktree on its current branch without creating a new branch. |
 
-3. Press **Start** to open the launch dialog prefilled with agent, model, and initial prompt.
+3. Press **"Start"** to open the launch dialog prefilled with agent, model, and initial prompt.
 4. Review the branch name and initial prompt, then launch.
 
 ### What the first prompt contains
@@ -86,7 +86,7 @@ Starting from an issue fills the launch dialog with a generated branch name and 
 
 - By default, the prefix comes from the issue's type or labels, followed by its number and title (`feature/45-empty-list`, `fix/PROJ-123`).
 - In repositories with git-flow or Bitbucket branch rules, those prefixes and base branches are applied, and the dialog displays which rule chose the base.
-- If `origin` has `develop` without git-flow configured, the dialog suggests **Initialize Git Flow…** ([Initialize Git Flow](../code/git-flow.md)).
+- If `origin` has `develop` without git-flow configured, the dialog suggests **"Initialize Git Flow…"** ([Initialize Git Flow](../code/git-flow.md)).
 - Names outside the rules show a warning only and remain usable.
 - Customize the template via "Branch name template" under Saved queries ([Choose the branch name](../integrations/issue-tracker.md#choose-the-branch-name)). Repository rules and your personal template take precedence over any team default set by a tenant administrator.
 
@@ -94,14 +94,14 @@ Agents follow the same rules via the `branch_name` af tool, so branch-creating s
 
 ### Add it to auto-run instead
 
-To send the item to a memo category instead of starting a session immediately, press **Add to auto-run** at the bottom of the detail view. A link to the item is saved with an optional note (without copying the body), and when auto-run is enabled for that category, the launched session receives the item as its work item ([Run memos automatically](../chat/memo-auto-run.md#add-a-work-item)).
+To send the item to a memo category instead of starting a session immediately, press **"Add to auto-run"** at the bottom of the detail view. A link to the item is saved with an optional note (without copying the body), and when auto-run is enabled for that category, the launched session receives the item as its work item ([Run memos automatically](../chat/memo-auto-run.md#add-a-work-item)).
 
 ## Report the work back
 
 Once work has started, **Comment the work back** appears in the detail view.
 
 - The draft prefills only the branch name and changed files; no summary is generated, so describe your work before posting.
-- Press **Post** to publish the comment directly to the ticket.
+- Press **"Post"** to publish the comment directly to the ticket.
 - On Bitbucket pull requests, this section appears only when the connection is confirmed to have the `pullrequest:write` scope ([Bitbucket scopes](../integrations/bitbucket-cli.md#scopes)).
 
 ## How sessions and tickets are linked
@@ -119,13 +119,13 @@ In addition to the originating ticket, sessions are linked to tickets and pull r
 
 - Linked items appear on the session row (click to open detail) and persist even if the session switches branches.
 - An item's detail lists linked sessions with their link role (`started for`, `created`, `working on`, `reviewing`, `watching`).
-- Archived sessions can be inspected and restored from **Sessions already on this** (if their working folder is missing, the conversation is read-only and cannot resume). Deleted sessions are marked "Deleted".
+- Archived sessions can be inspected and restored from **Sessions already on this**: clicking one opens a restore confirmation dialog, and approving it restores the session to the list and opens it (if its working folder is missing, the conversation is read-only and cannot resume). Deleted sessions are marked "Deleted".
 - Pull requests merged or closed as of the last read appear dimmed at the end of the row.
 - While the workspace is stopped, links are shown as of the last time it ran.
 
 ### Unlink
 
-In an item's detail view, press **Remove** beside a session to unlink it without affecting the session or its work.
+In an item's detail view, press **"Remove"** beside a session to unlink it without affecting the session or its work.
 
 - The item a session was started from cannot be unlinked.
 - A pull request unlinked this way will not be re-linked automatically from the session's branch.
@@ -137,29 +137,29 @@ Opening a GitHub or Bitbucket pull request's detail fetches fresh status on dema
 ![The detail of GitHub pull request demo/webshop#315. Under "This is the pull request as it is right now" are the author, the branches (develop ← fix/order-history-sort), no conflicts, the diff, reviews and passing CI, then the folded "Review this pull request" and the Merge and Open in GitHub buttons](../../assets/sessions-pr-en-light.webp)
 
 - The top line states whether you are viewing a fresh fetch or cached data; when the workspace is stopped, cached data is shown without fetching.
-- If a fetch fails, press **Try again**.
+- If a fetch fails, press **"Try again"**.
 - Data fetched in the detail view also updates CI/conflict marks in the issue list and the PR chip on session rows.
-- While CI is running, an open detail view auto-refreshes for roughly 3.5 minutes, after which the CI row offers **Check again**.
-- Read code diffs and review comments on the provider using **Open in GitHub** or **Open in Bitbucket**.
+- While CI is running, an open detail view auto-refreshes for roughly 3.5 minutes, after which the CI row offers **"Check again"**.
+- Read code diffs and review comments on the provider using **"Open in GitHub"** or **"Open in Bitbucket"**.
 
 ### Merge
 
-GitHub and Bitbucket pull requests that the connection has permission to merge display a **Merge** button.
+GitHub and Bitbucket pull requests that the connection has permission to merge display a **"Merge"** button.
 
-1. Press **Merge** to open a confirmation dialog showing the PR, `base ← head`, and available merge methods.
+1. Press **"Merge"** to open a confirmation dialog showing the PR, `base ← head`, and available merge methods.
 2. Select a merge method allowed by the repository. GitHub preselects the first available among merge commit, squash, and rebase; Bitbucket preselects the destination branch's default strategy (or the first allowed strategy if the default is disallowed).
-3. On Bitbucket, **Close source branch** appears pre-ticked according to the pull request setting.
-4. Press **Merge** in the confirmation dialog to merge immediately on GitHub or Bitbucket.
+3. On Bitbucket, **"Close source branch"** also appears. The Console remembers and prioritizes the choice you confirmed last on the same device, falling back to the pull request's setting only when no saved choice exists; check its state before confirming.
+4. Press **"Merge"** in the confirmation dialog to merge immediately on GitHub or Bitbucket.
 
 - On GitHub, only the commit shown in the detail view is merged; if the branch advanced since then, the merge aborts and refreshes the detail.
 - On Bitbucket, the head is re-checked right before merging and aborted if it moved (a push immediately after that check cannot be intercepted).
 - With a Bitbucket merge queue or large merge, Bitbucket may still be processing after the confirmation closes; reopen the detail later to verify completion.
-- GitHub branches are not deleted after merging; Bitbucket source branches close only when **Close source branch** is ticked.
+- GitHub branches are not deleted after merging; Bitbucket source branches close only when **"Close source branch"** is ticked.
 - Agents can also merge a Bitbucket pull request on request using `bkt pr merge` within your connection's write scope and account permissions ([Use the Bitbucket CLI](../integrations/bitbucket-cli.md#scopes)). Unlike the UI checkbox, `bkt pr merge` closes the source branch by default; ask for `--close-source=false` to keep it.
 
 ### Start a review
 
-**Review this pull request** is collapsed by default. Expand it and press **Start review** to launch a review session.
+**Review this pull request** is collapsed by default. Expand it and press **"Start review"** to launch a review session.
 
 - The new worktree checks out the pull request's head branch instead of cutting a new branch.
 - The initial prompt requests a code review rather than an implementation plan.
@@ -215,7 +215,7 @@ The reason is displayed beside the button.
 
 ### The issue body is not visible
 
-Issue bodies are intentionally omitted from both the list and detail view; the agent inside the session fetches and reads them. To read the body yourself, press **Open the original page**.
+Issue bodies are intentionally omitted from both the list and detail view; the agent inside the session fetches and reads them. To read the body yourself, press **"Open the original page"**.
 
 ## Related
 

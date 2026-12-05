@@ -12,14 +12,14 @@ Giving each session its own Git worktree (an isolated working copy) allows multi
 
 ## Choose the location
 
-The **Location** row in **Start working** summarizes where the session will start; press **Change** to expand options.
+The **Location** row in **Start working** summarizes where the session will start; press **"Change"** to expand options.
 
 ![Location opened: the "New worktree" / "Directly in this copy" switch, the working folder with Browse, the "New branch" / "Existing branch" switch, and the Base branch and Branch name (optional) fields](../../assets/sessions-location-en-light.webp)
 
 | Choice | Behavior |
 |---|---|
-| **New worktree** (default) | Creates a dedicated worktree for this session; isolated from branch switches in other sessions. |
-| **Directly in this copy** | Starts in the currently selected working copy on its current branch. |
+| **"New worktree"** (default) | Creates a dedicated worktree for this session; isolated from branch switches in other sessions. |
+| **"Directly in this copy"** | Starts in the currently selected working copy on its current branch. |
 
 ## Choose the branch
 
@@ -27,13 +27,13 @@ With **New worktree** selected, choose under **Branch** whether to cut a new bra
 
 | Choice | Inputs | Behavior |
 |---|---|---|
-| **New branch** | Base branch, optional branch name | Cuts a new branch from the base (if left empty, starts with a temporary `temp/…` name). |
-| **Existing branch** | Branch to use | Checks out the selected branch in a new worktree and pulls remote updates if reachable before starting. |
+| **"New branch"** | Base branch, optional branch name | Cuts a new branch from the base (if left empty, starts with a temporary `temp/…` name). |
+| **"Existing branch"** | Branch to use | Checks out the selected branch in a new worktree and pulls remote updates if reachable before starting. |
 
 Once an existing branch is checked out, the session can start even if the remote is unreachable or local and remote branches have diverged.
 
 - The worktree's folder name is derived automatically from the branch name.
-- Sessions started with a temporary name (`temp/…`) can be renamed later via **Rename the branch** in the session's ⋯ menu ([Start a session](start.md#rename-a-session-or-its-branch)).
+- Sessions started with a temporary name (`temp/…`) can be renamed later via **"Rename the branch"** in the session's ⋯ menu ([Start a session](start.md#rename-a-session-or-its-branch)).
 - If the repository has branch naming rules (such as git-flow), the branch name and base branch prefill accordingly; non-conforming names show a warning only and remain usable.
 
 ### The base follows origin's tip
@@ -57,7 +57,7 @@ In these cases, **New worktree** is unavailable and the session launches directl
 
 For monorepo tasks touching only a subdirectory such as `console/` or `apps/web`, restrict the agent's starting directory via **Working folder** under Location.
 
-- Type a relative path directly or select one with **Browse** (leave empty for the repository root).
+- Type a relative path directly or select one with **"Browse"** (leave empty for the repository root).
 - When combined with **New worktree**, the same relative path is resolved **inside the new worktree**.
 - If that folder does not exist on the target branch, launch is refused and nothing is created.
 - The last starting folder used for that repository is remembered and prefilled on future launches.
@@ -72,7 +72,7 @@ Choose a different branch name.
 
 ### "A remote branch named … exists"
 
-That branch name was used previously. Pick a different name or press **Work on that existing branch** to start on the existing branch.
+That branch name was used previously. Pick a different name or press **"Work on that existing branch"** to start on the existing branch.
 
 ### "Branch … is in use by working copy …"
 

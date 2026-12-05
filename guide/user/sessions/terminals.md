@@ -9,8 +9,8 @@ English | [日本語](terminals.ja.md)
 
 The **Terminals** view lists all shells and SSM sessions in one place. Because the left pane's **Sessions** view lists only agent sessions, shells never clutter your conversation list.
 
-- Press **Terminals** on the activity bar to view shells grouped by launch location and SSM sessions grouped by target machine.
-- Press **+** at the top of the view to open **Start a terminal**, where you can launch a shell in home, a repository base clone, or a space, or start an SSM session on a registered machine (worktrees do not appear here; use **Open shell here** on their row instead).
+- Press **"Terminals"** on the activity bar to view shells grouped by launch location and SSM sessions grouped by target machine.
+- Press **"+"** at the top of the view to open **"Start a terminal"**, where you can launch a shell in home, a repository base clone, or a space, or start an SSM session on a registered machine (worktrees do not appear here; use **"Open shell here"** on their row instead).
 - Press the SSM icon at the top of the view to open the Start screen directly on the SSM host list.
 
 Opening a shell opens it in the main area without switching away from your current left-pane view.
@@ -43,7 +43,7 @@ Values identical across every card (such as all shells running `bash`) are omitt
 
 ## Duplicate a terminal
 
-Right-click a card or press **⋯**, then select **Duplicate**.
+Right-click a card or press **⋯**, then select **"Duplicate"**.
 
 - Shells reopen in the same location: if the current folder lies within that location, the duplicate starts in that folder; otherwise at the top of that location (stopped shells can also be duplicated).
 - SSM sessions reconnect to the same registered host using the same profile and run-as document. If no unique registered host matches (deleted from Settings or multiple matches), **Duplicate** is disabled with an explanation.
@@ -57,7 +57,7 @@ Multiple logins to the same machine using different profiles or run-as documents
 
 ## Jump to shells from the Sessions view
 
-Repository and space rows in the Sessions view display a small terminal icon with a count whenever shells are open there. Click it to switch to **Terminals**, scroll the matching group into view, and briefly highlight it (**Open shell here** also remains in the file tree's context menu).
+Repository and space rows in the Sessions view display a small terminal icon with a count whenever shells are open there. Click it to switch to **Terminals**, scroll the matching group into view, and briefly highlight it (**"Open shell here"** also remains in the file tree's context menu).
 
 ## Tidy up
 

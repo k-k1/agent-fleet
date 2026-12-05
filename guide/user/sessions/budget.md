@@ -10,7 +10,7 @@ English | [日本語](budget.ja.md)
 Assigning a US dollar budget to a session stops it automatically when its estimated spend reaches that limit. A stopped session keeps its conversation, so you can raise the budget and resume from where it stopped.
 
 - **Normal stop**: When estimated spend reaches the budget, the session stops once the current turn ends.
-- **Mid-turn halt**: If a single turn reaches **twice** the budget, the session halts immediately mid-turn and sends the notification "Halted mid-turn: far past its budget".
+- **Mid-turn halt**: If the session's cumulative estimated spend is detected reaching **twice** the budget while a turn is running, the session halts immediately mid-turn and sends the notification "Halted mid-turn: far past its budget".
 
 Both stops are resumable and preserve the conversation.
 
@@ -18,7 +18,7 @@ Both stops are resumable and preserve the conversation.
 
 | Where | How |
 |---|---|
-| At launch | Enter an amount in **"Budget (USD)"** under **"More"** in the start dialog. |
+| At launch | Enter an amount in **"Budget (USD)"** under **"Details"** in the start dialog. |
 | After launch | Choose **"Spend budget…"** in the session's ⋯ menu, or click the spend indicator in the chat. |
 | For all new sessions (default) | Set **"Budget for new sessions"** under **⚙ Settings → "Sessions"**. |
 
@@ -39,13 +39,14 @@ The chat's context row displays the cumulative spend against the budget, such as
 When a session stops at its budget, its row displays the **"paused: budget"** mark and the notification center shows **"Stopped by its budget"**.
 
 1. Click **"Raise budget & resume…"** in the row's ⋯ menu or on the notification.
-2. Check the spend so far and enter a higher budget.
+2. Check the spend so far and enter a higher budget (or enter `0` / leave blank to remove the budget).
 3. Press **"Raise & resume"**.
 
 ![The "Raise budget & resume" dialog: it says the session stopped because its estimated spend reached its budget of $5.00, shows the spend so far as ≈$5.18, and has a field for the new budget](../../assets/sessions-budget-en-light.webp)
 
-- Only a budget higher than the current spend is accepted.
-- Resuming without raising the budget allows one more turn before the session stops again.
+- When setting a positive budget, only an amount strictly greater than the spend so far is accepted.
+- To remove the budget and resume, enter `0` or leave the field blank and press **"Raise & resume"**. If the spend so far cannot be loaded, only removing the budget (`0` or blank) can resume.
+- Resuming the session separately without raising or removing the budget allows one more turn before the session stops again.
 
 ## Cost estimation and exclusions
 

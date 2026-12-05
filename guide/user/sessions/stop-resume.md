@@ -29,7 +29,7 @@ See [Clear away finished sessions](cleanup.md) for full details on archiving and
 1. Choose **"Stop (resumable later)"** in the session row's ⋯ menu.
 2. Press **"Stop"** in the **"Stop session"** confirmation dialog.
 
-Stopping a session interrupts any turn in progress. To interrupt a turn while keeping the session open, use **Stop** in the chat input box ([Hold what you send, stop a turn](queue.md)); to stop automatically after the current turn finishes, see [Stop when it is done](auto-stop.md#stop-when-it-is-done).
+Stopping a session interrupts any turn in progress. To interrupt a turn while keeping the session open, use **"Stop"** in the chat input box ([Hold what you send, stop a turn](queue.md)); to stop automatically after the current turn finishes, see [Stop when it is done](auto-stop.md#stop-when-it-is-done).
 
 > [!NOTE]
 > **Terminal (CLI) `codex` and `opencode` sessions** execute turns in a background server outside the terminal. Stopping interrupts the turn in that server and discards queued follow-ups. Because interruption times out after a few seconds, a slow server may still finish the in-flight turn after the terminal closes.
@@ -62,7 +62,7 @@ Each row indicates how it will stop:
 
 - `Ctrl+click` (or middle-click) opens the session in a new pane while keeping your current view.
 - Resuming continues with the session's saved execution method (`Managed` or `Terminal (CLI)`).
-- If you changed the model, effort, or plan mode inside the terminal, resuming restores **the last settings recorded in the conversation** rather than the original launch settings (except outside `claude`, `codex`, and `kiro`, a model switch with no subsequent message sent is not recorded and resumes on the launch model).
+- If you changed the model, effort, or plan mode inside the terminal, resuming restores **the last settings recorded in the conversation** rather than the original launch settings. For agents other than `claude`, `codex`, and `kiro`, a model switch without sending a message afterwards is not recorded, so the session resumes on its launch model.
 - The session list remains viewable while the workspace is stopped; you cannot start or operate on sessions, but you can inspect status from any device including a phone.
 
 ## Leave a session stopped

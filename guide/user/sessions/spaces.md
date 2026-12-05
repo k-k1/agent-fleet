@@ -11,11 +11,11 @@ A **space** is a dedicated folder under `~/spaces` for work that has no reposito
 
 ## Start in a new space
 
-1. Press **＋ Start** on the workspace action bar and open **Start in a space** (expanded by default on first visit).
-2. Describe the task under **What would you like done?**. Paste, drag and drop, or attach files with **＋**.
-3. Under **Place**, **New space** is selected. Enter an optional display name (if omitted, the folder name is shown).
+1. Press **"＋ Start"** on the workspace action bar and open **"Start in a space"** (expanded by default on first visit).
+2. Describe the task under **"What would you like done?"** (this text is sent as the first prompt). Paste, drag and drop, or attach files with **＋**.
+3. Under **Place**, **"New space"** is selected. Enter an optional display name (if omitted, the folder name is shown).
 4. **Details** remains collapsed with a summary of the selected agent, model, and options. Expand it only to change the agent, model route, model, execution method, reasoning effort, start mode, or tool permissions (no branch field exists because a space is not a repository).
-5. Press **Start in a new space** (or `Ctrl+Enter` inside the box, or `Enter` depending on your send-key preference). If files are attached, select an agent that supports attachments or remove the files first.
+5. Press the launch button (labeled **"Start in a new space with ‹agent› · ‹model›"**, or **Start · ‹agent› · ‹model›** on narrow screens; you can also press `Ctrl+Enter` inside the box, or `Enter` depending on your send-key preference). If files are attached, select an agent that supports attachments or remove the files first.
 
 The session opens in the chat view.
 
@@ -30,13 +30,13 @@ To continue multi-day work in an existing space, open **Place** and select a pre
 
 - **Recent** lists the five spaces where you most recently started a session (spaces without sessions are ordered by creation time).
 - **All spaces** lists older spaces.
-- Selecting an existing space hides the name field (names are set at creation) and changes the button to **Start in this space**. The agent starts in that folder with access to files left by previous sessions.
+- Selecting an existing space hides the name field (names are set at creation) and changes the button to **"Start in this space with ‹agent› · ‹model›"** (or **Start · ‹agent› · ‹model›** on narrow screens). The agent starts in that folder with access to files left by previous sessions.
 
 ### Concurrent-session protection
 
 A space with an active AI session is marked **Running**. Because spaces have no branches to isolate concurrent edits, the following checks apply:
 
-- **Console launch**: Displays the running session's name and asks you to confirm **Start in a new space** (default) or **Start here anyway**.
+- **Console launch**: Displays the running session's name and asks you to confirm **"Start in a new space"** (default) or **"Start here anyway"**.
 - **API launch**: Regular AI session launches specifying `space.folder` enforce the same rule and are refused by the Agent unless `space.allow_busy` is set.
 - **Child sessions**: Child sessions launched by another session follow child-session sharing rules (`space.allow_busy` does not override them).
 - **Shells**: Open shells in a space do not count as busy, and starting a new shell never prompts.
@@ -44,7 +44,7 @@ A space with an active AI session is marked **Running**. Because spaces have no 
 
 ## Rename a space
 
-In the **Spaces** section of the Sessions view, hover over a space row, click the pencil icon, enter the new name, and click **Save** (on touch screens, the pencil icon stays visible). Saving an empty name reverts to the folder name.
+In the **Spaces** section of the Sessions view, hover over a space row, click the pencil icon, enter the new name, and click **"Save"** (on touch screens, the pencil icon stays visible). Saving an empty name reverts to the folder name.
 
 - Renaming updates only the Console display name; the folder path, files, and sessions remain unchanged.
 - A space appears in the Sessions view only while it contains at least one session or shell; deleting the last one hides the row while keeping the space and files on disk.
@@ -52,13 +52,13 @@ In the **Spaces** section of the Sessions view, hover over a space row, click th
 
 ## Delete a space
 
-In the **Spaces** section of the Sessions view, hover over a space row and click the trash icon (for spaces with no row, use the trash icon beside the space under **Place** on the Start screen). The confirmation dialog lists everything that will move: the folder and all files move to the trash, while sessions move just like [deleting a working copy](cleanup.md#delete-one-jobs-working-copies) (stopped AI sessions to the archive, shells and SSM sessions to the trash).
+In the **Spaces** section of the Sessions view, hover over a space row and click the trash icon (on a touch screen, the trash icon is always visible; for spaces with no row, use the trash icon beside the space under **Place** on the Start screen). The confirmation dialog lists everything that will move: the folder and all files move to the trash, while sessions move just like [deleting a working copy](cleanup.md#delete-one-jobs-working-copies) (stopped AI sessions to the archive, shells and SSM sessions to the trash).
 
 - **Running or deletion-locked sessions block deletion.** The dialog lists blocking sessions and disables the delete button until you stop or unlock them.
-- **Files are not permanently deleted immediately.** The folder moves to the trash with contents and modification times intact. Choose **Clean up → "Trash (restore)" → "Restore"** to restore the folder under its original name in `~/spaces` and unarchive its sessions.
+- **Files are not permanently deleted immediately.** The folder moves to the trash with contents and modification times intact. Choose **Clean up → "Trash (restore)" → "Restore"** to restore the folder under its original name in `~/spaces` and unarchive its AI sessions so they resume where they left off.
 - Shell and SSM sessions appear as separate entries in the trash and restore individually. Shell scrollback moves to the trash and restores only when terminal history retention is enabled on the workspace and within the retention period.
 - Restore is refused if an entry already exists at that folder name under `~/spaces`; move or delete the conflicting entry first.
-- **"Delete permanently"** on the trash entry removes the folder and all files for good (displayed size is the folder size; `"or more"` indicates the measurement cap was reached; shell scrollback stays archived until the entry is deleted). The trash never empties automatically.
+- **"Delete permanently"** on the trash entry removes the folder and all files for good (displayed size is the folder size; `"or more"` indicates the measurement cap was reached so the shown size is a lower bound; shell scrollback stays archived until the entry is deleted). The trash never empties automatically and continues using disk space until then.
 - Trash and `~/spaces` must reside on the same filesystem (always true inside a workspace); otherwise nothing is deleted and the dialog explains why.
 
 Deleting an individual session never deletes its space. A nested child space (created by a [child session](../fleet/child-sessions.md#when-the-parent-runs-in-a-space)) is also independent and survives deleting its parent space; delete it from its own row.
@@ -95,7 +95,7 @@ The selected space was deleted after the list was fetched. Launch is halted so n
 
 ### "Could not check whether this workspace can start in a space"
 
-The workspace did not respond, typically because it is still starting up. Wait briefly and press **Check again**.
+The workspace did not respond, typically because it is still starting up. Wait briefly and press **"Check again"**.
 
 ## Related
 

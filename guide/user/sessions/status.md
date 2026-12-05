@@ -28,7 +28,7 @@ The colored icon at the start of each row identifies the agent kind, and the tra
 For additional states (usage limits, spend limits, background work, handoffs, abnormal exits) and other row badges, see [Icons, badges and menus](../../ref/console-ui.md#session-states).
 
 - Running sessions refresh every 4 seconds.
-- Opening a Managed session displays its conversation directly; Terminal (CLI) sessions provide a **Chat** / **Terminal** toggle at the top so you can read formatted turns in Chat view.
+- Opening a Managed session displays its conversation directly; Terminal (CLI) sessions provide a **"Chat"** / **"Terminal"** toggle at the top so you can read formatted turns in Chat view.
 - Opening a stopped session displays **"Viewing history (resume to type)"** in read-only mode.
 
 ## Get notifications
@@ -37,8 +37,8 @@ When a session's state changes while you are viewing another screen, a browser n
 
 | Notification | Trigger |
 |---|---|
-| A reply is ready | Work reached a stopping point and the session awaits input |
-| A question is waiting | The agent asked a question |
+| A reply is ready | Work reached a stopping point and the session awaits input. |
+| A question is waiting | The agent asked a question. |
 
 - `shell` and `SSM` sessions do not send these notifications.
 - Configure per-kind browser notifications, voice readout, and red dots in [Settings › Notifications](../settings/notifications.md).
@@ -48,7 +48,7 @@ When a session's state changes while you are viewing another screen, a browser n
 A session with unread notifications displays a red dot on the corner of its agent icon and bold text in the left pane.
 
 - Showing the session in any pane clears the indicator.
-- Pressing **Mark all as read** in the notification center also clears it (simply opening the bell menu does not).
+- Pressing **"Mark all as read"** in the notification center also clears it (simply opening the bell menu does not).
 
 ### Terminal notifications
 
@@ -66,7 +66,7 @@ printf '\e]9;Build finished\a'
 
 ### "Live updates paused — click to resume" is showing
 
-If no session is active and the Console receives no mouse, keyboard, or touch input for 10 minutes, live updates pause. While paused, state changes and notifications stop arriving (even if a session waits on a question).
+If no session has an active turn or background task running and the Console receives no mouse, keyboard, or touch input for 10 minutes, live updates pause (idle sessions awaiting input or open shells do not prevent pausing). While paused, state changes and notifications stop arriving, even if a session waits on a question.
 
 Click the banner, interact with the page, or refocus the browser window to reload state and resume live updates.
 

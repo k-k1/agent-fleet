@@ -13,9 +13,9 @@ Select specific passages of an agent's plan, attach inline comments, and send th
 
 | User action | Agent action |
 |---|---|
-| Select text in the plan, write comments, and send them | Revises and resubmits the plan taking the comments into account |
-| Press **"Review in another session"** and choose a reviewing agent | Reads the plan and sends its verdict and findings to the planning session |
-| Send the revision back to the same reviewer (manually or automatically) | Planner revises the plan and the reviewer checks it again |
+| Select text in the plan, write comments, and send them. | Revises and resubmits the plan taking the comments into account. |
+| Press **"Review in another session"** and choose a reviewing agent. | Reads the plan and sends its verdict and findings to the planning session. |
+| Send the revision back to the same reviewer (manually or automatically). | Planner revises the plan and the reviewer checks it again. |
 
 A plan awaiting approval displays as a card in the chat view:
 
@@ -57,7 +57,7 @@ On a claude plan card, **Review automatically, up to N rounds** sits beside **"R
 When enabled, the revised plan is sent back to the same reviewer automatically whenever both conditions hold:
 
 - The planning session revised the plan.
-- The reviewer's previous reply ended with the verdict `changes-requested`.
+- The reviewer's previous reply reported `changes-requested` in its **Verdict** section.
 
 | Item | Behavior |
 |---|---|
@@ -66,7 +66,7 @@ When enabled, the revised plan is sent back to the same reviewer automatically w
 | Parsed section | Reads only the **Verdict** section of the reviewer's reply, ignoring findings text. |
 | Active status | Card displays `auto-review 2/3`. |
 | Stopped status | Card displays `auto-review stopped at 2/3: ‹reason›`. |
-| Counter reset | Resets when you switch to a different reviewer for that plan, or toggle auto-review off and back on. |
+| When the count resets to 0 | When you switch to a different reviewer for that plan, or toggle auto-review off and back on. |
 
 Auto-review stops under any of the following conditions:
 

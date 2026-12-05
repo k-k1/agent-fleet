@@ -27,7 +27,7 @@ Once armed, the session displays the **"Stops when the running turn ends (resuma
 
 ### How Agent notices behave
 
-- An Agent notice (a watch event, a stalled-tree nudge, or a background-work nudge) does not clear the stop reservation, and no notice is delivered to a session armed to stop.
+- An Agent notice (a watch event, a notice when a parent session and all its children are idle, or a notice when background work finishes) does not clear the stop reservation, and no notice is delivered to a session armed to stop.
 - A watch keeps its notice while the watch remains active and delivers it after the reservation is cleared or the session has stopped (the watch starts a stopped session).
 - A nudge may be skipped.
 

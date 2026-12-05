@@ -51,13 +51,13 @@ Throwaway shell / SSM sessions are not archived; choose **"Delete"** in their �
 
 ## Archive stopped sessions of several worktrees at once
 
-In the **Active** view, right-click a repository heading (or press the Menu key / Shift+F10, or long-press on touch screens) and choose **"Archive stopped sessions in worktrees…"**. A session's own ⋯ menu also offers **"Archive stopped sessions in this worktree…"**, which opens the same dialog with only that worktree listed and selected.
+In the **Active** view, right-click a repository heading (or press the Menu key / Shift+F10, or long-press on touch screens) and choose **"Archive stopped sessions in worktrees…"**. A session's **⋯** menu offers **"Archive stopped sessions in this worktree…"**, which opens the same dialog listing and pre-selecting only that worktree.
 
 This option appears only when the workspace is connected, the worktree is visible in the current working set, and the linked worktree has at least one archivable stopped session (base checkout sessions never show it).
 
 - The dialog lists linked worktrees that contain sessions by folder and branch, showing how many sessions can be archived and how many are excluded. Tick the desired worktrees and expand **"Sessions"** to inspect which sessions are included.
 - Only stopped sessions are eligible (never base checkout sessions). Worktrees with mixed states still contribute their eligible stopped sessions.
-  - Excluded sessions (with reasons shown) include running or locked sessions, sessions awaiting a reply or handoff, sessions being moved or retired, terminal logins, and sessions whose stop cannot be confirmed (Managed sessions and OpenCode terminals; archive these individually via **"Archive (remove from the list)"** in their ⋯ menu).
+  - Excluded sessions (with reasons shown) include running or locked sessions, sessions awaiting a reply or handoff, sessions being moved or already moved/retired, terminal logins, and sessions whose stop cannot be confirmed (Managed sessions and OpenCode terminals; archive these individually via **"Archive (remove from the list)"** in their ⋯ menu).
 - Sessions collapsed under a parent or stopped long ago are included, filtered by the active working set.
 - Just before archiving, the Agent re-checks each session and skips any that resumed after the dialog opened, leaving them running.
 - Progress is shown while archiving, followed by counts of archived, skipped, and failed sessions. Failed sessions and their tabs remain in place.
@@ -154,7 +154,7 @@ Locked items are skipped by cleanup and by automatic archiving of stopped sessio
 
 ### A "Keep" row cannot be cleared
 
-The row has a running session or uncommitted/unpushed changes. Stop the session or push changes, then survey again. To force deletion anyway, right-click the working copy row, choose **"Delete the working copy"**, and tick that row.
+The row has a running session, uncommitted or unpushed changes, or a deletion lock. Stop the session, commit and push changes, or unlock the item depending on the reason, then survey again. To force deletion anyway, right-click the working copy row, choose **"Delete the working copy"**, and tick that row.
 
 ### A locked session blocks worktree deletion
 

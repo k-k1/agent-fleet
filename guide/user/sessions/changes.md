@@ -16,8 +16,8 @@ View the list of files a session actually touched and jump directly to any file.
 | **"Changed files"** strip under the conversation header | Click the heading to expand or collapse. State is remembered per session. |
 | **Ctrl+P** (**⌘P** on macOS), then **Tab** to **"Changed files"** | Search the same list of changed files interactively. |
 
-- When expanded, a sort toggle beside the heading switches between **Most recent** and **By path**.
-- The adjacent **Open source control** button opens source control for the working copy.
+- When expanded, a sort toggle beside the heading switches between **"Most recent"** and **"By path"**.
+- The adjacent **"Open source control"** button opens source control for the working copy.
 
 ## Status badges
 
