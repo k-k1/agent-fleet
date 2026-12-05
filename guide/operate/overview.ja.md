@@ -37,9 +37,9 @@ Control Plane はユーザーを認証し、プロビジョニング方式に従
 ## デプロイメントの分離
 
 - 各社が自社の基盤に、独立したデプロイメントを構築します。
-- 会社どうしの隔離は、**デプロイメントが別であること**で保証します。侵害時の影響をそのデプロイメント内に限定します。
+- 会社間はデプロイメントを分けて分離します。プロセス内部の境界には依存せず、侵害の影響をそのデプロイメント内に限定します。
 - AWS では、デプロイメントごとに AWS アカウントを分けている場合に限ります（[脅威モデルと残るリスクを知る](secure/threat-model.ja.md)）。
-- ワークスペースの中の境界は、エージェントが **任意のコードを実行する** 前提で作っています。他のユーザーのデータ、Control Plane、ホスト、シークレットを保護し、データの持ち出しを防止します。
+- ワークスペースの中の境界は、エージェントが **任意のコードを実行する** 前提で作っています。他のユーザーのデータ、Control Plane、ホスト、シークレットを保護し、データの持ち出しにも対策しています。
 
 ### セキュリティリスク
 
@@ -75,13 +75,13 @@ Control Plane はユーザーを認証し、プロビジョニング方式に従
 
 ### Docker ホストの要件
 
-Control Plane コンテナはホストの Docker を使用します。Compose の設定を変更する場合も、以下の 3 つの条件を維持してください。
+Control Plane コンテナはホストの Docker を使用します。Compose の設定を変更する場合も、以下の 3 つの条件を維持してください。要件を満たさない場合、Compose は稼働していてもワークスペース操作が失敗することがあります。
 
 - ホストネットワーク
 - `DATA_DIR` の絶対パスが、ホストとコンテナで同じであること
 - docker グループの GID
 
-症状から読む説明は [症状から原因を探す](diagnose/checklist.ja.md#docker-ホストの要件) にあります。
+構成エラーごとの症状は[Docker ホストの要件](diagnose/checklist.ja.md#docker-ホストの要件)を参照してください。
 
 ## 運用チェックリスト
 
@@ -104,12 +104,12 @@ Control Plane コンテナはホストの Docker を使用します。Compose �
 |---|---|
 | compose（デフォルト） | [Docker Compose で構築する](compose/install.ja.md) |
 | native | [ネイティブパッケージを入れる](native/install.ja.md) |
-| 個人の WSL2 | [WSL で個人用に動かす](wsl.ja.md) |
+| 個人の WSL2 | [WSL2 で Agent Fleet を実行する](wsl.ja.md) |
 | ecs / ecs-ec2 | [deploy/aws/ecs/README.md](../../deploy/aws/ecs/README.md) |
 | ec2-single | [EC2 1 台に構築する](aws-ec2-single.ja.md) |
 | kubernetes（プレビュー） | [deploy/kubernetes/README.md](../../deploy/kubernetes/README.md) |
 
-コマンドの動作の詳細は、デプロイスクリプトを参照してください。
+コマンドの動作はデプロイスクリプトで定義します。ガイドの記述と異なる場合は、スクリプトを優先してください。
 
 ## 無人実行と責任範囲
 

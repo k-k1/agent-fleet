@@ -1,6 +1,6 @@
 ---
 audience: "someone who wants the native Agent Fleet to keep running after the terminal closes"
-source_of_truth: "`deploy/native/af` and the distribution repo's `install.sh`"
+source_of_truth: "`deploy/native/af` and the distribution repo's `install.sh` (authoritative if the guide differs)"
 ---
 
 # Run Agent Fleet as a systemd service

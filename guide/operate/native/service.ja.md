@@ -1,6 +1,6 @@
 ---
 audience: "ネイティブパッケージの Agent Fleet を、ターミナルを閉じても動き続けるようにしたい人"
-source_of_truth: "`deploy/native/af` と配布リポジトリの `install.sh`"
+source_of_truth: "`deploy/native/af` と配布リポジトリの `install.sh`（記述と実装が異なる場合は実装が正）"
 ---
 
 # systemd で Agent Fleet をサービスとして実行する

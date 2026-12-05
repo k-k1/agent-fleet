@@ -115,7 +115,7 @@ source_of_truth: "コマンドは `deploy/` 配下の runbook、各手順が何�
 
 ## そのほかの構成
 
-- [WSL で個人用に動かす](wsl.ja.md)：WSL2 内の Docker で、サインインなしのシングルユーザー構成を試します。
+- [WSL2 で Agent Fleet を実行する](wsl.ja.md)：WSL2 内の Docker で、サインインなしのシングルユーザー構成を試します。
 - [EC2 1 台に構築する](aws-ec2-single.ja.md)：CloudFormation で EC2 を 1 台構築し、リリースバンドルを使用して Docker Compose で実行します。
 
 ## Kubernetes

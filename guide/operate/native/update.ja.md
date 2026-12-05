@@ -1,6 +1,6 @@
 ---
 audience: "ネイティブパッケージで動く Agent Fleet を新しいバージョンに上げる人"
-source_of_truth: "`deploy/native/af` の `update` と配布リポジトリの `install.sh` の更新タイマー"
+source_of_truth: "`deploy/native/af` の `update` と配布リポジトリの `install.sh` の更新タイマー（記述と実装が異なる場合は実装が正）"
 ---
 
 # ネイティブパッケージを更新する
@@ -28,6 +28,7 @@ af update           # 最新版（または AF_VERSION の版）を取得・検�
 - タイマーを有効にするには、`systemctl` と systemd のユーザーバスへの接続が必要です。設定に成功すると、インストーラーは `auto-update: daily 'af update' timer enabled` と表示します。
 - メッセージが表示されない場合は、`af update` を手動で実行します。たとえば、WSL で systemd が無効な場合が該当します。[systemd のトラブルシューティング](service.ja.md#トラブルシューティング)を参照してください。
 - インストール時に `AF_NO_AUTOUPDATE=1` を設定すると、タイマーの設定を省略できます。
+
 タイマーを無効にするか、次回の実行時刻を確認するには、以下のコマンドを使用します。
 
 ```bash
@@ -84,5 +85,5 @@ cd agent-fleet-native-<v'>-linux-<arch> && ./af start
 ## 関連
 
 - [ネイティブパッケージを入れる](install.ja.md)
-- [systemd でサービスとして動かす](service.ja.md)
+- [systemd で Agent Fleet をサービスとして実行する](service.ja.md)
 - [ツールチェーンを選ぶ](../../user/workspace/toolchains.ja.md#agent-fleet-を更新する)

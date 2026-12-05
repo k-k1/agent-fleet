@@ -1,6 +1,6 @@
 ---
 audience: "someone running Agent Fleet without Docker on a single-user Linux host (WSL2 included)"
-source_of_truth: "`deploy/native/af` and the distribution repo's `install.sh`"
+source_of_truth: "`deploy/native/af` and the distribution repo's `install.sh` (authoritative if the guide differs)"
 ---
 
 # Install the native package
@@ -19,7 +19,7 @@ For multiple users, container isolation, or CPU and memory limits, use a Docker-
 |---|---|
 | A Linux kernel (unprivileged user namespaces) | The stock WSL2 kernel has AppArmor disabled, so it should work as is. Ubuntu 23.10 and later may need the setting below. |
 | bash, coreutils, tar | Standard userland only. zstd is bundled as `bin/zstd`, so the host does not need it. |
-| curl or wget | Used only for the first rootfs download (see also [Carry it in by hand](update.md#update-an-offline-host)) |
+| curl or wget | Used only for the first rootfs download (see also [Update an offline host](update.md#update-an-offline-host)) |
 | (For `agy`) a CPU that exposes RDRAND | `agy`'s (the Antigravity CLI's) FIPS build aborts without RDRAND. Where the kernel has withdrawn the instruction, the Agent masks it out of OpenSSL's detection and runs agy anyway, its randomness coming from the kernel. `AF_AGY_RDRAND_MASK=0` refuses that, and the Console hides `agy`. |
 
 On a kernel with user namespaces disabled entirely, the native package cannot run: use the Docker target (`agent-fleet-<v>.tar.gz`).
@@ -63,7 +63,7 @@ cd agent-fleet-native-<v>-linux-<arch>
 ## 2. Start Agent Fleet and open the Console
 
 - The first `af start` downloads the rootfs pinned in `rootfs.json` (URL and sha256). **Later starts work offline** (the extracted rootfs is reused).
-- `af start` runs in the foreground; stop it with Ctrl-C. To run it as a service, see [Run it as a systemd service](service.md).
+- `af start` runs in the foreground; stop it with Ctrl-C. To run it as a service, see [Run Agent Fleet as a systemd service](service.md).
 - Open `http://localhost:8099` in a browser. On WSL2 a browser on the Windows side opens it directly.
 - `af status` shows whether the Control Plane and the workspaces are running.
 
@@ -161,6 +161,6 @@ Each of them is an environment variable on `af start`, or an `Environment=` line
 ## Related
 
 - [Update the native package](update.md)
-- [Run it as a systemd service](service.md)
+- [Run Agent Fleet as a systemd service](service.md)
 - [Reset or uninstall](uninstall.md)
-- [Run it for yourself on WSL](../wsl.md)
+- [Run Agent Fleet on WSL2](../wsl.md)

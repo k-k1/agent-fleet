@@ -1,6 +1,6 @@
 ---
 audience: "someone standing a deployment up for the first time, and the deployment administrator who decides how tenants are split and how people sign in to them"
-source_of_truth: "`deploy/compose/.env.example` and the Console's Admin screen"
+source_of_truth: "`deploy/compose/.env.example` and the Console's Admin screen (authoritative if the guide differs)"
 ---
 
 # Choose the tenant and provisioning model
@@ -31,7 +31,7 @@ Set `AF_PROVISION` to control admission for users who are absent from tenant ros
 | | `invite` (the default in a new `.env`) | `auto` |
 |---|---|---|
 | User absent from tenant rosters | Refused until an administrator adds them in **Admin** | Admitted as a member of the default tenant, if they pass the allowlist |
-| Admission rules | The roster controls admission. Invited users can sign in even when absent from `AF_OAUTH_ALLOWED_*`. | `AF_OAUTH_ALLOWED_*` controls automatic admission. |
+| Admission rules | The roster controls admission. Invited users can sign in even when absent from `AF_OAUTH_ALLOWED_*`. | `AF_OAUTH_ALLOWED_*` controls automatic admission. The allowlist is the access restriction that prevents uninvited users from reaching a workspace. |
 | Suited to | Deciding who gets in one person at a time | A small team, allowed by domain |
 
 - **You can start with `invite` from the first boot.** A `SUPER_ADMIN_EMAILS` account reaches **Admin** without being a member of any tenant.

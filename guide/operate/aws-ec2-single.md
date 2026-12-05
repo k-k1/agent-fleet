@@ -1,6 +1,6 @@
 ---
 audience: "someone standing up the Docker Compose deployment on a single AWS EC2 instance"
-source_of_truth: "`deploy/aws/ec2-single/cfn.yaml`, `deploy/release/dist-repo/install-ecs.sh` and `deploy/compose/release.sh`"
+source_of_truth: "`deploy/aws/ec2-single/cfn.yaml`, `deploy/release/dist-repo/install-ecs.sh` and `deploy/compose/release.sh` (authoritative if the guide differs)"
 ---
 
 # Deploy on a single EC2 instance
@@ -34,7 +34,7 @@ Open CloudShell in the account and region to build in, and run the ECS installer
 curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-ecs.sh | bash
 ```
 
-The installer downloads the latest release or the release pinned by `AF_VERSION=<v>` and verifies it against the release’s `SHA256SUMS`. Both the installer and `update.sh` accept release versions in `x.y.z` form.
+The installer downloads the latest release or the release pinned by `AF_VERSION=<v>` and verifies it against the release’s `SHA256SUMS`. Both the installer and `update.sh` accept only `x.y.z` release versions.
 
 | Input | Value |
 |---|---|
@@ -65,7 +65,7 @@ The service runs on every boot. If a package download or SSM read fails, reboot 
 
 ### Name conflicts and stack policy
 
-The installer stops if a DNS record already exists in the zone or another run creates the stack first. It creates stacks and leaves existing stacks in place. The data volume is a separate resource, and [`stack-policy.json`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ec2-single/stack-policy.json) blocks updates that would replace the instance or data volume.
+The installer stops if a DNS record with the requested name already exists in the hosted zone or another run creates the stack first. It creates stacks and leaves existing stacks in place. The data volume is a separate resource, and [`stack-policy.json`](https://github.com/k-k1/agent-fleet/blob/main/deploy/aws/ec2-single/stack-policy.json) blocks updates that would replace the instance or data volume.
 
 ### Upgrade with the installer
 
@@ -191,7 +191,7 @@ docker compose up -d
 docker compose logs -f caddy cp
 ```
 
-- What each `.env` value means, and how to generate the secrets, is the same as in [Deploy with Docker Compose](compose/install.md#manual-installation)
+- Use the same `.env` variables and secret generation steps as in [Deploy with Docker Compose](compose/install.md#manual-installation).
 - Ports 80 and 443 are open, so Caddy obtains a real Let's Encrypt certificate for `<Fqdn>`.
 - Register `https://<Fqdn>/oauth2/callback` in the IdP's client. That one URI serves every IdP you enable.
 - Open `https://<Fqdn>` and sign in.

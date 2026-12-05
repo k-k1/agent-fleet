@@ -17,10 +17,10 @@ The Control Plane authenticates users, applies allowlist and roster rules accord
 
 ## Capabilities
 
-- Your team uses CLI coding agents from a browser
+- Teams can use CLI coding agents from a browser.
 - Each member has an isolated environment (a dedicated container), clones repositories, and runs agent and shell sessions.
 - Chat is available for workflows that do not require a terminal.
-- Administrators add members, set limits, see usage and audit logs, and observe outbound destinations, all from the browser
+- Administrators add members, set limits, see usage and audit logs, and monitor outbound destinations from the browser.
 - Splitting departments into **tenants** isolates their workspaces completely. The default is one tenant.
 
 ## Prerequisites
@@ -36,7 +36,7 @@ The other targets (AWS, Kubernetes, a machine without Docker) are chosen in [Cho
 
 ## Deployment isolation
 
-- Each company builds an independent deployment on its own infrastructure
+- Each company runs an independent deployment on its own infrastructure.
 - Isolation between companies comes from **separate deployments**, not from boundaries inside a process. A compromise stays inside that one deployment.
 - On AWS, that holds only when each deployment has its own AWS account ([Understand the threat model and residual risks](secure/threat-model.md)).
 - The boundaries inside a workspace assume the agent **executes arbitrary code**. They protect other users' data, the Control Plane and the host, and the secrets, and guard against exfiltration.
@@ -65,7 +65,7 @@ On one host, `docker compose` manages just two services.
 
 - `docker compose down`, or restarting the Control Plane, does not stop workspaces. Members are not disconnected.
 - Pausing the Control Plane for a backup does not affect running workspaces.
-- Use the separate force-stop operation to stop workspaces ([Use idle stop and force-stop](run/idle-stop.md#force-stop-a-workspace)).
+- Use the separate force-stop operation to stop all workspaces ([Use idle stop and force-stop](run/idle-stop.md#force-stop-a-workspace)).
 
 ### Data storage
 
@@ -75,13 +75,13 @@ On one host, `docker compose` manages just two services.
 
 ### Docker host requirements
 
-The Control Plane container uses Docker on the host. Preserve these three requirements when editing the Compose configuration.
+The Control Plane container uses Docker on the host. Preserve these three requirements when editing the Compose configuration. Violating them can leave Compose running while workspace operations fail.
 
 - Host networking
 - The same absolute `DATA_DIR` path on the host and in the container
 - The docker group GID
 
-[Find the cause from the symptom](diagnose/checklist.md#docker-host-requirements) reads them from the symptom side.
+See [Docker host requirements](diagnose/checklist.md#docker-host-requirements) for the symptoms of each configuration error.
 
 ## Operator checklist
 
@@ -104,12 +104,12 @@ Inside a workspace that index is staged under `operate/runbooks/`, so it can be 
 |---|---|
 | compose (the default) | [Deploy with Docker Compose](compose/install.md) |
 | native | [Install the native package](native/install.md) |
-| a personal WSL2 machine | [Run it for yourself on WSL](wsl.md) |
+| a personal WSL2 machine | [Run Agent Fleet on WSL2](wsl.md) |
 | ecs / ecs-ec2 | [deploy/aws/ecs/README.md](../../deploy/aws/ecs/README.md) |
 | ec2-single | [Deploy on a single EC2 instance](aws-ec2-single.md) |
 | kubernetes (preview) | [deploy/kubernetes/README.md](../../deploy/kubernetes/README.md) |
 
-The deployment scripts are the reference for exact command behavior.
+The deployment scripts define command behavior and take precedence if the guide differs.
 
 ## Unattended execution and liability
 

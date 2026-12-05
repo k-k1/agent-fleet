@@ -1,6 +1,6 @@
 ---
 audience: "someone wiping the data of the native Agent Fleet, or removing it"
-source_of_truth: "`af reset` in `deploy/native/af`"
+source_of_truth: "`af reset` in `deploy/native/af` (authoritative if the guide differs)"
 ---
 
 # Reset or uninstall
@@ -68,4 +68,4 @@ If `WS_DATA` specifies a different path, use that path.
 ## Related
 
 - [Install the native package](install.md)
-- [Run it as a systemd service](service.md)
+- [Run Agent Fleet as a systemd service](service.md)

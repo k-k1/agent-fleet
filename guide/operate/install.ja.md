@@ -1,6 +1,6 @@
 ---
 audience: "デプロイメントをはじめて構築する人"
-source_of_truth: "各変数の意味は deploy/compose/.env.example"
+source_of_truth: "各変数の意味は deploy/compose/.env.example（記述と実装が異なる場合は実装が正）"
 ---
 
 # インストールする
@@ -9,7 +9,7 @@ source_of_truth: "各変数の意味は deploy/compose/.env.example"
 
 Docker Compose のデプロイメントを設定して起動し、最初の管理者としてサインインしてメンバーを追加します。事前準備は[Docker Compose のデプロイを準備する](compose/prepare.ja.md)、コマンドは[Docker Compose で構築する](compose/install.ja.md)を参照してください。
 
-作業ディレクトリは `deploy/compose/` です。以下の変数は Compose の `.env` で設定します。他の形態については、[デプロイ先を選ぶ](choose.ja.md)、[ECS へのデプロイの準備](aws-ecs/prepare.ja.md)、[Kubernetes へのデプロイの準備](kubernetes/prepare.ja.md)、[デプロイメントの決定事項](../ref/deploy-decisions.ja.md)を参照してください。
+作業ディレクトリは `deploy/compose/` です。以下の変数は Compose の `.env` で設定します。他の形態については、[デプロイ先を選ぶ](choose.ja.md)、[ECS デプロイの準備手順](aws-ecs/prepare.ja.md)、[Kubernetes デプロイの準備手順](kubernetes/prepare.ja.md)、[デプロイメントの決定事項](../ref/deploy-decisions.ja.md)を参照してください。
 
 Control Plane は `AF_MASTER_KEY` で保存する認証情報を暗号化します。サインインページには有効な方法が表示されます。起動時に Caddy が TLS 証明書を取得し、メンバーがサインインすると Control Plane がワークスペースを準備します。
 
@@ -41,7 +41,7 @@ Control Plane は `AF_MASTER_KEY` で保存する認証情報を暗号化しま�
 | `AF_MASTER_KEY`・`AF_COOKIE_SECRET` | 手順 2 |
 | `DOCKER_GID` | ホストの docker グループの GID。求め方は [Docker Compose で構築する](compose/install.ja.md#手動インストール) にあります |
 
-`DOCKER_GID` を間違えると、起動したあとに docker のソケットで permission denied になります（[症状から原因を探す](diagnose/checklist.ja.md#docker-ホストの要件)）。
+`DOCKER_GID` を間違えると、起動したあとに docker のソケットで permission denied になります（[デプロイメントの問題を診断する](diagnose/checklist.ja.md#docker-ホストの要件)）。
 
 ## 2. シークレットを作る
 
@@ -187,7 +187,7 @@ IdP ごとに、`.env` で埋めるキーが違います。
 | サインインで「redirect URI mismatch」 | IdP に登録した URI が `<PUBLIC_BASE_URL>/oauth2/callback` と完全に一致しているか（手順 3） |
 | サインインがいつも拒否される | 許可リストがすべて空ではないか（設定は手順 1、理由は手順 6 の警告） |
 | 起動後、docker のソケットで permission denied | `DOCKER_GID`（手順 1） |
-| `/healthz` が `ok` を返さない、Control Plane が上がらない | [症状から原因を探す](diagnose/checklist.ja.md#症状) の「CP が起動しない」 |
+| `/healthz` が `ok` を返さない、Control Plane が上がらない | [デプロイメントの問題を診断する](diagnose/checklist.ja.md#症状) の「CP が起動しない」 |
 
 ## 関連
 

@@ -1,6 +1,6 @@
 ---
 audience: "Windows の WSL2 で、Agent Fleet を 1 人で試す人"
-source_of_truth: "`deploy/local/run-dev.sh`"
+source_of_truth: "`deploy/local/run-dev.sh`（記述と実装が異なる場合は実装が正）"
 ---
 
 # WSL2 で Agent Fleet を実行する
@@ -29,7 +29,7 @@ Windows の WSL2 で Agent Fleet をシングルユーザー構成で実行し�
 WSL2 のディストリビューションの中に入れます。Docker は、**WSL2 の中に直接入れた Docker Engine**をおすすめします。
 Docker Desktop の連携でも動きますが、この構成はホストの Docker と同じ名前空間とパスを前提にしているので、直接入れるほうが合います。
 
-| 設定値 | 補足 |
+| 前提条件 | 補足 |
 |---|---|
 | Docker Engine（dockerd） | 下のコマンドで入れます |
 | cgroup v2 | `--memory` の上限とリソースの表示がこれに依存します。最近の WSL2 はデフォルトで v2 です |

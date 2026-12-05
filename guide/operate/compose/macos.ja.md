@@ -1,6 +1,6 @@
 ---
 audience: "Apple Silicon の Mac で Agent Fleet を 1 人で動かす人"
-source_of_truth: "`deploy/compose/docker-compose.macos.yml` と `deploy/macos/acceptance.sh` の確認項目"
+source_of_truth: "`deploy/compose/docker-compose.macos.yml` と `deploy/macos/acceptance.sh` の確認項目（記述と実装が異なる場合は実装が正）"
 ---
 
 # Apple Silicon Mac で実行する
@@ -97,5 +97,5 @@ macOS には bubblewrap も Linux のユーザー名前空間もなく、ワー�
 ## 関連
 
 - [Docker Compose で構築する](install.ja.md)
-- [ワークスペースから CP に届かないとき](workspace-listener.ja.md)
+- [ワークスペースから Control Plane への接続を復旧する](workspace-listener.ja.md)
 - [ネイティブパッケージを入れる](../native/install.ja.md)

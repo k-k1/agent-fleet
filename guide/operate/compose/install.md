@@ -1,6 +1,6 @@
 ---
 audience: "someone standing up a deployment with Docker Compose (IT / SRE with a shell on the host)"
-source_of_truth: "`docker-compose.yml`, `.env.example` and the scripts in `deploy/compose/`"
+source_of_truth: "`docker-compose.yml`, `.env.example` and the scripts in `deploy/compose/` (authoritative if the guide differs)"
 ---
 
 # Deploy with Docker Compose
@@ -63,7 +63,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 |---|---|
 | Fetch | Downloads the latest bundle (or the one named in `AF_VERSION`), checks it against the release's `SHA256SUMS`, and extracts it into `./agent-fleet-<version>/`. |
 | Pull | Pulls the `cp` and `caddy` images. It pulls the workspace image separately because `docker compose pull` does not include it. |
-| Ask | Asks the questions below on the terminal, then writes `.env` from `.env.example` (mode 600, comments kept) |
+| Input | Prompts for values in the terminal, then creates `.env` from `.env.example` with mode 600 and keeps the comments. |
 | Prepare | Generates `AF_MASTER_KEY` and `AF_COOKIE_SECRET`, fills `DOCKER_GID` from the host, and creates `DATA_DIR` owned by 1000:1000. It asks for `sudo` only for that directory. |
 | Start | Offers `docker compose up -d` and waits for `/healthz` to answer `ok`. |
 
@@ -90,7 +90,7 @@ To run the helper from another script, such as the EC2 installer, set `AF_INSTAL
 
 - Supplying any answer disables prompts. Missing or invalid values cause exit status 2 before any network access or download.
 - Supply values containing spaces, quotes, `$`, or backslashes directly in `.env`. The answer parser rejects these characters.
-- Include every administrator in the sign-in allowlist. If supplying `AF_MASTER_KEY` or `AF_COOKIE_SECRET`, use at least 32 bytes (43 Base64 characters or 64 hexadecimal digits).
+- Validation requires the sign-in allowlist to cover every administrator. Supplied `AF_MASTER_KEY` and `AF_COOKIE_SECRET` values must be at least 32 bytes (43 Base64 characters or 64 hexadecimal digits).
 - If the destination for a pinned `AF_VERSION` already contains `.env`, the helper skips the answers. On macOS or with `AF_SKIP_CONFIG=1`, it does not read the answer file.
 
 | Variable | Fills | Notes |
@@ -200,16 +200,16 @@ GitHub's and Bitbucket's "Connect via OAuth" for cloning repositories is not in 
 |---|---|
 | The Control Plane does not start | `docker compose logs cp`. Does `curl -s http://127.0.0.1:8099/healthz` print `ok`? |
 | "permission denied" on the docker socket | Does `DOCKER_GID` match `getent group docker`? |
-| Every sign-in is refused | Every allowlist is empty and nobody has been invited yet ([Cannot sign in to Agent Fleet](../diagnose/cannot-login.md)). |
-| Workspaces cannot reach the public URL | [When workspaces cannot reach the CP](workspace-listener.md) |
+| Every sign-in is refused | Every allowlist is empty and nobody has been invited yet ([Troubleshoot sign-in](../diagnose/cannot-login.md)). |
+| Workspaces cannot reach the public URL | [Restore workspace access to the Control Plane](workspace-listener.md) |
 
-Other symptoms are in [Find the cause from the symptom](../diagnose/checklist.md).
+Other symptoms are in [Diagnose deployment problems](../diagnose/checklist.md).
 
 ## Related
 
 - [Prepare a Docker Compose deployment](prepare.md)
 - [Install Agent Fleet](../install.md)
 - [Run on an Apple Silicon Mac](macos.md)
-- [When workspaces cannot reach the CP](workspace-listener.md)
+- [Restore workspace access to the Control Plane](workspace-listener.md)
 - [Back up and restore](../run/backup-restore.md), [Upgrade](../run/upgrade.md).
 - [Deploy on a single EC2 instance](../aws-ec2-single.md)

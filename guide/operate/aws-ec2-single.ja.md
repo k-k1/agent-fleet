@@ -1,6 +1,6 @@
 ---
 audience: "AWS の EC2 1 台に、Docker Compose のデプロイメントを構築する人"
-source_of_truth: "`deploy/aws/ec2-single/cfn.yaml`・`deploy/release/dist-repo/install-ecs.sh`・`deploy/compose/release.sh`"
+source_of_truth: "`deploy/aws/ec2-single/cfn.yaml`・`deploy/release/dist-repo/install-ecs.sh`・`deploy/compose/release.sh`（記述と実装が異なる場合は実装が正）"
 ---
 
 # EC2 1 台に構築する

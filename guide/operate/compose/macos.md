@@ -1,6 +1,6 @@
 ---
 audience: "someone running Agent Fleet for one person on an Apple Silicon Mac"
-source_of_truth: "`deploy/compose/docker-compose.macos.yml` and the checks in `deploy/macos/acceptance.sh`"
+source_of_truth: "`deploy/compose/docker-compose.macos.yml` and the checks in `deploy/macos/acceptance.sh` (authoritative if the guide differs)"
 ---
 
 # Run on an Apple Silicon Mac
@@ -97,5 +97,5 @@ macOS has neither bubblewrap nor Linux user namespaces, and the workspace rootfs
 ## Related
 
 - [Deploy with Docker Compose](install.md)
-- [When workspaces cannot reach the CP](workspace-listener.md)
+- [Restore workspace access to the Control Plane](workspace-listener.md)
 - [Install the native package](../native/install.md)

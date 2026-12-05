@@ -72,7 +72,7 @@ AF_CP_INTERNAL_URL=http://host.docker.internal:8098
 | Docker Desktop | `host-gateway` が、Control Plane が待ち受けるエンジンではなく、デスクトップのマシンを指します |
 | rootless Docker | 対象外です。docker0 は RootlessKit の名前空間にあり、Docker Engine 29.5 以降の `network_mode: host` は本当のホストの名前空間なので、そこにはそのアドレスがなく、Control Plane は bind に失敗します |
 
-macOS 用オーバーレイ（`docker-compose.macos.yml`）では、デフォルトでリスナーが有効です（[macOS（Apple Silicon）で動かす](macos.ja.md)）。
+macOS 用オーバーレイ（`docker-compose.macos.yml`）では、デフォルトでリスナーが有効です（[Apple Silicon Mac で実行する](macos.ja.md)）。
 
 ## トラブルシューティング
 
@@ -85,5 +85,5 @@ macOS 用オーバーレイ（`docker-compose.macos.yml`）では、デフォル
 ## 関連
 
 - [Docker Compose で構築する](install.ja.md)
-- [症状から原因を探す](../diagnose/checklist.ja.md)
+- [デプロイメントの問題を診断する](../diagnose/checklist.ja.md)
 - [外向きの通信を制御する](../secure/egress.ja.md)

@@ -1,6 +1,6 @@
 ---
 audience: "Docker を使わずに、1 人用の Linux（WSL2 を含む）で Agent Fleet を動かす人"
-source_of_truth: "`deploy/native/af` と配布リポジトリの `install.sh`"
+source_of_truth: "`deploy/native/af` と配布リポジトリの `install.sh`（記述と実装が異なる場合は実装が正）"
 ---
 
 # ネイティブパッケージを入れる
@@ -19,11 +19,11 @@ WSL2 を含むシングルユーザーの Linux ホストに、Docker を使わ�
 |---|---|
 | Linux のカーネル（特権のないユーザー名前空間） | WSL2 の標準カーネルは AppArmor が無効なので、そのまま動くはずです。Ubuntu 23.10 以降は以下の設定が必要になる場合があります |
 | bash・coreutils・tar | 標準のものだけです。zstd は `bin/zstd` として同梱しているので、ホストには不要です |
-| curl か wget | 初回の rootfs の取得にだけ使います（[手で持ち込む](update.ja.md#オフラインのホストを更新する) も参照） |
+| curl か wget | 初回の rootfs の取得にだけ使います（[オフラインのホストを更新する](update.ja.md#オフラインのホストを更新する) も参照） |
 | （`agy` を使うなら）RDRAND を出す CPU | `agy`（Antigravity CLI）の FIPS のビルドは、RDRAND がないと止まります。カーネルが RDRAND を公開していないときは、Agent が OpenSSL の CPU 検出から RDRAND を外して動かし、乱数はカーネルから取ります。`AF_AGY_RDRAND_MASK=0` にするとこの回避を行わず、Console は `agy` を隠します |
 
 ユーザー名前空間がまったく無効なカーネルでは、ネイティブパッケージは動きません。Docker の形態（`agent-fleet-<v>.tar.gz`）を使います。
-macOS には、ネイティブパッケージはありません。Apple Silicon の Mac では Linux の VM の中で動かします（[macOS（Apple Silicon）で動かす](../compose/macos.ja.md#linux-の-vm-でネイティブパッケージを動かす)）。
+macOS には、ネイティブパッケージはありません。Apple Silicon の Mac では Linux の VM の中で動かします（[Apple Silicon Mac で実行する](../compose/macos.ja.md#linux-の-vm-でネイティブパッケージを動かす)）。
 
 ### Ubuntu 23.10 以降で AppArmor が止めるとき
 
@@ -63,7 +63,7 @@ cd agent-fleet-native-<v>-linux-<arch>
 ## 2. Agent Fleet を起動して Console を開く
 
 - 初回の `af start` は、`rootfs.json` に書かれた rootfs を URL と sha256 で取得します。**2 回目からはオフラインで起動できます**（展開した rootfs を使い回します）。
-- `af start` はフォアグラウンドで動きます。止めるときは Ctrl-C です。サービスとして動かすときは [systemd でサービスとして動かす](service.ja.md) を参照してください。
+- `af start` はフォアグラウンドで動きます。止めるときは Ctrl-C です。サービスとして動かすときは [systemd で Agent Fleet をサービスとして実行する](service.ja.md) を参照してください。
 - ブラウザで `http://localhost:8099` を開きます。WSL2 なら、Windows の側のブラウザからそのまま開けます。
 - `af status` で、Control Plane とワークスペースが動いているかを確かめられます。
 
@@ -161,6 +161,6 @@ WS_ENV=GOFLAGS=-trimpath deploy/local/run-dev.sh native    # rootfs なし
 ## 関連
 
 - [ネイティブパッケージを更新する](update.ja.md)
-- [systemd でサービスとして動かす](service.ja.md)
+- [systemd で Agent Fleet をサービスとして実行する](service.ja.md)
 - [リセット・アンインストールする](uninstall.ja.md)
-- [WSL で個人用に動かす](../wsl.ja.md)
+- [WSL2 で Agent Fleet を実行する](../wsl.ja.md)

@@ -92,15 +92,15 @@ Docker Compose のデプロイに必要なホスト、DNS、ファイアウォ�
 
 ec2-single のスタックは、インスタンス、データボリューム、Elastic IP、Route 53 の A レコード、インスタンスロールを作ります。その上で同じ Docker Compose を動かします（[EC2 1 台に構築する](../aws-ec2-single.ja.md)）。CloudShell のインストーラは compose の質問を自分で尋ね、シークレットを生成して SSM に置きます。手で使うときは `.env` を自分で書きます。上の compose の項目に加えて、次を準備します。
 
-| もの | 準備すること |
+| 前提条件 | 詳細 |
 |---|---|
-| 権限 | AWS CLI と、EC2・Route 53・IAM（インスタンスロール）・CloudFormation をデプロイし、AMI を示す SSM パラメータを読める IAM の権限。インストーラーは SSM パラメータを書き込み、Run Command を送信します。インポート済みのキーペアを削除するには、SSM の権限も必要です（[キーペアが消えずに `DELETE_FAILED` になるとき](../aws-ec2-single.ja.md#インポートしたキーペアの-deletefailed-を解消する)） |
+| 権限 | AWS CLI と、EC2、Route 53、IAM インスタンスロール、CloudFormation をデプロイし、AMI を示す SSM パラメータを読み取る IAM 権限が必要です。インストーラーは SSM パラメータを書き込み、Run Command を送信します。インポート済みのキーペアを削除するには、SSM の権限も必要です（[キーペアが消えずに `DELETE_FAILED` になるとき](../aws-ec2-single.ja.md#インポートしたキーペアの-deletefailed-を解消する)）。 |
 | デフォルトの VPC | テンプレートは VPC を指定しないため、インスタンスはリージョンのデフォルト VPC に配置されます。 |
 | SSH の鍵（`PublicKey`）、任意 | ローカルで鍵を生成し、公開鍵のみをスタックに指定します。鍵を指定しない場合は Session Manager を使用します。 |
-| ゾーン（`HostedZoneName`） | `Fqdn` を含む既存の Route 53 のパブリックホストゾーン。`example.com.` のように末尾にドットを付けます。スタックはこのゾーンに A レコードを書き込みます。公開 DNS が別のゾーンに委任されている場合は、そのゾーンにも A レコードを追加します（[DNS の注意](../aws-ec2-single.ja.md#dns-の委任)） |
-| ビルドするマシン（手で使うときだけ） | Docker が入った x86_64（amd64）のマシン。インスタンスは amd64 なので、Apple Silicon Mac でビルドしたイメージは実行できません。 |
-| SSH できる人（`SSHLocation`） | 自分の `<IP>/32`。デフォルトは `0.0.0.0/0` |
-| 大きさ（`InstanceType`・`VolumeSizeGb`・`DataVolumeSizeGb`） | デフォルトは `t3.large`、30 GB のルートボリューム、50 GB のデータボリューム。`t3.medium` では `WS_MEMORY` を下げます（例: `2g`。[メモリの小さいインスタンス](../aws-ec2-single.ja.md#メモリ容量が小さいインスタンス)）。`DATA_DIR` はデータボリュームに配置されます。 |
+| ゾーン（`HostedZoneName`） | `Fqdn` を含む既存の Route 53 パブリックホストゾーンを指定します。`example.com.` のように末尾にドットを付けます。スタックはこのゾーンに A レコードを書き込みます。公開 DNS が別のゾーンに委任されている場合は、そのゾーンにも A レコードを追加します（[DNS の委任](../aws-ec2-single.ja.md#dns-の委任)）。 |
+| ビルドするマシン（手で使うときだけ） | Docker をインストールした x86_64（amd64）マシンを使用します。インスタンスは amd64 なので、Apple Silicon Mac でビルドしたイメージは実行できません。 |
+| SSH できる人（`SSHLocation`） | 接続元 IP を `<IP>/32` の形式で指定します。デフォルトは `0.0.0.0/0` です。 |
+| 大きさ（`InstanceType`・`VolumeSizeGb`・`DataVolumeSizeGb`） | デフォルトでは `t3.large`、30 GB のルートボリューム、50 GB のデータボリュームを使用します。`t3.medium` では `WS_MEMORY` を下げます（例: `2g`。[メモリ容量が小さいインスタンス](../aws-ec2-single.ja.md#メモリ容量が小さいインスタンス)）。`DATA_DIR` はデータボリュームに配置されます。 |
 | `Persistence` | `retain`（デフォルト）はインスタンスやスタックを削除してもデータボリュームを保持します。`delete` はデータボリュームを同時に削除します。 |
 
 ec2-single では、次もあとから変えられません。

@@ -25,26 +25,26 @@ source_of_truth: "コマンドは `deploy/` 配下の runbook とスクリプト
 
 ## 症状
 
-| 症状 | 確かめること |
+| 症状 | 確認方法 |
 |---|---|
-| Control Plane の起動エラー | `docker compose logs cp`。`/healthz` が `ok` を返すか |
-| 全部 500 なのにヘルスチェックは `ok` | `/readyz` が `503` なら DB です。パスワードがローテーションされるマネージド DB では、ローテーション前から動いている Control Plane が古いパスワードを持ったままのことがあります。ログを `DB_UNAVAILABLE` と `DB_SECRET_REFRESH_FAILED` で探し、Control Plane のタスクを作り直してパスワードを読み直させます |
-| docker.sock で permission denied | `DOCKER_GID` がホストの docker グループの GID と同じか（[制約 C](#docker-ホストの要件)） |
-| ワークスペースは起動するのにホームディレクトリが空 | `DATA_DIR` が Control Plane の内と外で同じ絶対パスか。リストアのときも同じパスか（[制約 B](#docker-ホストの要件)） |
-| 起動済みワークスペースへの接続エラー | Control Plane と Caddy の両方が `network_mode: host` か（[制約 A](#docker-ホストの要件)） |
+| Control Plane の起動エラー | `docker compose logs cp` を実行し、`/healthz` が `ok` を返すか確認します。 |
+| 全部 500 なのにヘルスチェックは `ok` | `/readyz` が `503` なら DB です。パスワードがローテーションされるマネージド DB では、ローテーション前から動いている Control Plane が古いパスワードを持ったままのことがあります。ログを `DB_UNAVAILABLE` と `DB_SECRET_REFRESH_FAILED` で探し、Control Plane のタスクを再作成してパスワードを読み直します。 |
+| docker.sock で permission denied | `DOCKER_GID` がホストの Docker グループ ID と一致するか確認します（[制約 C](#docker-ホストの要件)）。 |
+| ワークスペースは起動するのにホームディレクトリが空 | `DATA_DIR` が Control Plane コンテナの内外と復元後で同じ絶対パスか確認します（[制約 B](#docker-ホストの要件)）。 |
+| 起動済みワークスペースへの接続エラー | Control Plane と Caddy の両方に `network_mode: host` が設定されていることを確認します（[制約 A](#docker-ホストの要件)）。 |
 | ワークスペースからのみ Control Plane の URL に接続不可 | [ワークスペースから公開 URL に届かない場合の対処](#ワークスペースから公開-url-に届かない)を参照してください。 |
 | TLS 証明書の発行失敗 | [TLS 証明書の発行失敗時の対処](#tls-の証明書が発行されない)を参照してください。 |
 | サインインの拒否、ボタンの非表示、削除済みユーザーのアクセス | [サインインの問題を診断する](cannot-login.ja.md)を参照してください。 |
-| 起動エラー `AF_WORKSPACE_DEK=random needs AF_KEY_CUSTODIAN=kms` | ホームごとのキーには KMS のキー管理が必要です。`AF_KEY_CUSTODIAN=kms`（と `AF_KMS_KEY_ID`）を設定するか、`AF_WORKSPACE_DEK` を外します（[ホームごとにキーを分ける](../keys/home-keys.ja.md)） |
-| ワークスペース起動エラー `open the home's credential-store key` | KMS に届かないか、キーが無効か、拒否されています。master キーにフォールバックする経路はありません。KMS へのアクセスを直してから起動し直します（[ホームごとにキーを分ける](../keys/home-keys.ja.md)） |
-| 復元後の認証情報の書き込み拒否とログの `unreadable` | ストアがホームディレクトリのキーに移る前の状態から復元されています。Control Plane と同じ環境で `af-cp home-dek-status --remigrate <membership-id>` を実行し、ワークスペースを起動し直します（[ホームごとにキーを分ける](../keys/home-keys.ja.md#移す前の写しを戻したとき)） |
-| ワークスペースログの `[entrypoint] WARN: npm boot-install failed (retrying next start)` | CLI のインストールに失敗しました（ホームディレクトリが満杯・ネットワーク・チェックサム）。次の起動でやり直します。名簿のカードには「直近の起動で CLI のインストールに失敗しました」と出ます（[メンバーの状況を見る](../../admin/members/roster.ja.md#要対応のカードに手を打つ)） |
+| 起動エラー `AF_WORKSPACE_DEK=random needs AF_KEY_CUSTODIAN=kms` | ホームごとのキーには KMS のキー管理が必要です。`AF_KEY_CUSTODIAN=kms`（と `AF_KMS_KEY_ID`）を設定するか、`AF_WORKSPACE_DEK` を外します（[ホームごとにキーを分ける](../keys/home-keys.ja.md)）。 |
+| ワークスペース起動エラー `open the home's credential-store key` | KMS に届かないか、キーが無効か、拒否されています。master キーにフォールバックする経路はありません。KMS へのアクセスを直してから起動し直します（[ホームごとにキーを分ける](../keys/home-keys.ja.md)）。 |
+| 復元後の認証情報の書き込み拒否とログの `unreadable` | ストアがホームディレクトリのキーに移る前の状態から復元されています。Control Plane と同じ環境で `af-cp home-dek-status --remigrate <membership-id>` を実行し、ワークスペースを起動し直します（[ホームごとにキーを分ける](../keys/home-keys.ja.md#移す前の写しを戻したとき)）。 |
+| ワークスペースログの `[entrypoint] WARN: npm boot-install failed (retrying next start)` | CLI のインストールに失敗しました（ホームディレクトリが満杯・ネットワーク・チェックサム）。次の起動でやり直します。名簿のカードには「直近の起動で CLI のインストールに失敗しました」と出ます（[メンバーの状況を見る](../../admin/members/roster.ja.md#要対応のカードに手を打つ)）。 |
 
 ## Docker ホストの要件
 
 Control Plane はコンテナですが、ホストの Docker を外から動かします。この方式には、破っても**エラーにならずに静かにおかしくなる**制約が 3 つあります。
 compose の定義はこれらをすでに満たしているので、compose を自分で変えたときや、症状から見当を付けたいときに読みます。
-Mac では A の扱いが変わります（[macOS（Apple Silicon）で動かす](../compose/macos.ja.md#オーバーレイの動作)）。
+Mac では A の扱いが変わります（[Apple Silicon Mac で実行する](../compose/macos.ja.md#オーバーレイの動作)）。
 
 | 制約 | 守ること | 破ったときの症状 |
 |---|---|---|
@@ -61,7 +61,7 @@ Control Plane 経由の git が一斉に失敗します。
 
 公開 URL を受け付けるもの（トンネルやリバースプロキシ）が、Docker のブリッジからの接続を受け付けなくなっています（特定のインターフェースに bind し直したなど）。
 ワークスペース専用のリスナーを設定し（`AF_CP_INTERNAL_LISTEN` を docker0 のアドレスに、`AF_CP_INTERNAL_URL=http://host.docker.internal:<port>`）、
-各ワークスペースを止めて起動し直します。手順は [ワークスペースから CP に届かないとき](../compose/workspace-listener.ja.md) にあります。
+各ワークスペースを止めて起動し直します。手順は [ワークスペースから Control Plane への接続を復旧する](../compose/workspace-listener.ja.md) にあります。
 
 ## TLS の証明書が発行されない
 
@@ -137,6 +137,6 @@ SAML しかない IdP と LDAP は Control Plane では扱いません。oauth2-
 
 ## 関連
 
-- [Agent Fleet にサインインできない](cannot-login.ja.md)
+- [サインインの問題を診断する](cannot-login.ja.md)
 - [デプロイメントを運用する](../README.ja.md)
 - [ロール — 誰が何をできるか](../../ref/roles.ja.md)

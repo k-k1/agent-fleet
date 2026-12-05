@@ -1,6 +1,6 @@
 ---
 audience: "someone moving an Agent Fleet that runs from the native package to a new version"
-source_of_truth: "`af update` in `deploy/native/af` and the update timer in the distribution repo's `install.sh`"
+source_of_truth: "`af update` in `deploy/native/af` and the update timer in the distribution repo's `install.sh` (authoritative if the guide differs)"
 ---
 
 # Update the native package
@@ -28,6 +28,7 @@ The installer enables a **user timer** (`agent-fleet-update.timer`) that runs `a
 - The timer requires `systemctl` and access to the systemd user bus. On successful setup, the installer prints `auto-update: daily 'af update' timer enabled`.
 - If the installer omits the message, run `af update` manually. For example, this applies when systemd is disabled in WSL. See [systemd troubleshooting](service.md#troubleshooting).
 - Set `AF_NO_AUTOUPDATE=1` at install time to skip timer setup.
+
 To disable the timer or check its next run, use the following commands.
 
 ```bash
@@ -84,5 +85,5 @@ Transfer the update files to the offline host.
 ## Related
 
 - [Install the native package](install.md)
-- [Run it as a systemd service](service.md)
+- [Run Agent Fleet as a systemd service](service.md)
 - [Choose your toolchains](../../user/workspace/toolchains.md#update-agent-fleet)

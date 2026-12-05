@@ -1,6 +1,6 @@
 ---
 audience: "someone standing a deployment up for the first time"
-source_of_truth: "deploy/compose/.env.example for what each variable means"
+source_of_truth: "deploy/compose/.env.example for what each variable means (authoritative if the guide differs)"
 ---
 
 # Install Agent Fleet
@@ -15,11 +15,11 @@ The Control Plane uses `AF_MASTER_KEY` to encrypt stored credentials. The sign-i
 
 ## Prerequisites
 
-| What you need | Notes |
+| Requirement | Notes |
 |---|---|
 | A Linux host running Docker Engine and `docker compose` | One host is enough. |
 | A public domain, and DNS A / AAAA records pointing at this host | For TLS. If it is internal only, decide [whether to use `tls internal`](install-decisions.md#tls-certificate-options) first. |
-| A client at the sign-in IdP | Created in step 3: a Google OAuth 2.0 web client, or an OIDC app at Entra ID, Okta, Keycloak, Auth0, Cognito or GitLab |
+| A client at the sign-in IdP | In step 3, create a Google OAuth 2.0 web client or an OIDC app with Entra ID, Okta, Keycloak, Auth0, Cognito, or GitLab. |
 | Agent seats | Each member brings their own later, so you do not need them now. |
 
 ## 1. Prepare the configuration file
@@ -27,7 +27,7 @@ The Control Plane uses `AF_MASTER_KEY` to encrypt stored credentials. The sign-i
 Copy `deploy/compose/.env.example` to `.env` and edit it.
 
 - `.env` is not tracked by git, and all the configuration goes there.
-- What each variable means and how to produce it is written in `.env.example` itself
+- `.env.example` describes each variable and how to set it.
 
 Configure the following values first.
 
@@ -41,7 +41,7 @@ Configure the following values first.
 | `AF_MASTER_KEY`, `AF_COOKIE_SECRET` | Step 2 |
 | `DOCKER_GID` | The host's docker group GID. How to find it is in [Deploy with Docker Compose](compose/install.md#manual-installation). |
 
-An incorrect `DOCKER_GID` causes a permission error on the Docker socket after startup ([Find the cause from the symptom](diagnose/checklist.md#docker-host-requirements)).
+An incorrect `DOCKER_GID` causes a permission error on the Docker socket after startup ([Diagnose deployment problems](diagnose/checklist.md#docker-host-requirements)).
 
 ## 2. Generate the secrets
 
@@ -132,7 +132,7 @@ The commands are in [Deploy with Docker Compose](compose/install.md).
 
 Open `https://<PUBLIC_DOMAIN>` in a browser and sign in with an account listed in `SUPER_ADMIN_EMAILS`.
 
-- That address becomes the deployment administrator (`super_admin`) on its first sign-in
+- That address becomes the deployment administrator (`super_admin`) on its first sign-in.
 - A deployment administrator sees the shield icon **Admin** in the Console, from which the whole deployment is managed.
 - A `SUPER_ADMIN_EMAILS` account reaches **Admin** without being a member of any tenant, so starting with `AF_PROVISION=invite` is no problem.
 
@@ -187,7 +187,7 @@ Only a tenant that is **already empty** can be deleted. Clear it in this order:
 | "redirect URI mismatch" at sign-in | Whether the URI registered at the IdP matches `<PUBLIC_BASE_URL>/oauth2/callback` exactly (step 3) |
 | Sign-in is always refused | Whether the allowlists are all empty (set in step 1; why, in the warning in step 6) |
 | Permission denied on the docker socket after start-up | `DOCKER_GID` (step 1) |
-| `/healthz` does not answer `ok`, or the Control Plane does not come up | "CP does not start" in [Find the cause from the symptom](diagnose/checklist.md#symptoms). |
+| `/healthz` does not answer `ok`, or the Control Plane does not come up | "CP does not start" in [Diagnose deployment problems](diagnose/checklist.md#symptoms). |
 
 ## Related
 

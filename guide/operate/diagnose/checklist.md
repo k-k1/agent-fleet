@@ -34,7 +34,7 @@ An issue affecting all members usually indicates a deployment problem. For an is
 | A started workspace cannot be reached | Check that the Control Plane and Caddy both use `network_mode: host` ([constraint A](#docker-host-requirements)). |
 | Workspaces cannot reach the Control Plane URL that the host can | See [Workspaces cannot reach the public URL](#workspaces-cannot-reach-the-public-url) below. |
 | The TLS certificate is not issued | See [The TLS certificate is not issued](#the-tls-certificate-is-not-issued) below. |
-| Cannot sign in, a button is missing, a removed person still gets in | [Cannot sign in to Agent Fleet](cannot-login.md) |
+| Cannot sign in, a button is missing, a removed person still gets in | [Troubleshoot sign-in](cannot-login.md) |
 | Exits at startup with `AF_WORKSPACE_DEK=random needs AF_KEY_CUSTODIAN=kms` | A key per home needs the KMS custodian. Set `AF_KEY_CUSTODIAN=kms` (and `AF_KMS_KEY_ID`), or unset `AF_WORKSPACE_DEK` ([Give each home its own key](../keys/home-keys.md)). |
 | A workspace start fails with `open the home's credential-store key` | KMS is unreachable, the key is disabled, or access to the key is denied. There is no fallback to the master key. Fix access to KMS, then start it again ([Give each home its own key](../keys/home-keys.md)). |
 | After a restore, a workspace refuses to write credentials and the log says its credential store is `unreadable` | The home was restored from before the store moved to the home's key. Run `af-cp home-dek-status --remigrate <membership-id>` where the Control Plane runs, then restart the workspace ([Give each home its own key](../keys/home-keys.md#restoring-a-copy-from-before-the-move)). |
@@ -42,7 +42,7 @@ An issue affecting all members usually indicates a deployment problem. For an is
 
 ## Docker host requirements
 
-The Control Plane container uses Docker on the host. The supplied Compose definition meets the three requirements below. Changes that violate these requirements may fail without an explicit error.
+The Control Plane container uses Docker on the host. The supplied Compose definition meets the three requirements below. When these requirements are violated, Compose can start without reporting the problem. Check the workspace symptoms below.
 The macOS overlay handles host networking differently ([Run on an Apple Silicon Mac](../compose/macos.md#overlay-behavior)).
 
 | Constraint | What to keep | Symptom when broken |
@@ -60,7 +60,7 @@ and git through the Control Plane all fail at once.
 
 The tunnel or reverse proxy serving the public URL may have stopped accepting connections from Docker bridges, for example after binding to a single interface.
 Set up the workspace-only listener (`AF_CP_INTERNAL_LISTEN` on the docker0 address, `AF_CP_INTERNAL_URL=http://host.docker.internal:<port>`)
-and stop and start each workspace. The steps are in [When workspaces cannot reach the CP](../compose/workspace-listener.md).
+and stop and start each workspace. The steps are in [Restore workspace access to the Control Plane](../compose/workspace-listener.md).
 
 ## The TLS certificate is not issued
 
@@ -136,6 +136,6 @@ SAML-only IdPs and LDAP require an authentication gateway. Put a gateway in fron
 
 ## Related
 
-- [Cannot sign in to Agent Fleet](cannot-login.md)
+- [Troubleshoot sign-in](cannot-login.md)
 - [Operating a deployment](../README.md)
 - [Roles — who may do what](../../ref/roles.md)

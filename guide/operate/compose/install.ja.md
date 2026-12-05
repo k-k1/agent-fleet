@@ -1,6 +1,6 @@
 ---
 audience: "Docker Compose でデプロイメントを構築する人（ホストのターミナルを扱う情シス / SRE）"
-source_of_truth: "`deploy/compose/` の `docker-compose.yml`・`.env.example`・スクリプト"
+source_of_truth: "`deploy/compose/` の `docker-compose.yml`・`.env.example`・スクリプト（記述と実装が異なる場合は実装が正）"
 ---
 
 # Docker Compose で構築する
@@ -23,7 +23,7 @@ Linux ホスト 1 台に Agent Fleet を Docker Compose でデプロイし、最
 | `backup.sh`・`restore.sh` | バックアップと復元（[バックアップして復元する](../run/backup-restore.ja.md)） |
 | `load-images.sh` | レジストリに接続できないホスト向けに、ローカルの tar からイメージを読み込みます（[閉じたネットワークに入れる](../run/air-gapped.ja.md)） |
 | `release.sh` | メンテナー向けのリリースバンドル作成スクリプト |
-| `docker-compose.macos.yml` | Mac で動かすためのオーバーレイ（[macOS（Apple Silicon）で動かす](macos.ja.md)） |
+| `docker-compose.macos.yml` | Mac で動かすためのオーバーレイ（[Apple Silicon Mac で実行する](macos.ja.md)） |
 
 リリースのイメージは GHCR に公開されています。
 
@@ -35,7 +35,7 @@ Linux ホスト 1 台に Agent Fleet を Docker Compose でデプロイし、最
 
 | 用意するもの | 補足 |
 |---|---|
-| Docker（Engine と `docker compose`）が動く Linux ホスト | Apple Silicon の Mac なら 1 人で使えます（[macOS（Apple Silicon）で動かす](macos.ja.md)） |
+| Docker（Engine と `docker compose`）が動く Linux ホスト | Apple Silicon の Mac なら 1 人で使えます（[Apple Silicon Mac で実行する](macos.ja.md)） |
 | 公開ドメインと、このホストを指す DNS の A / AAAA レコード | TLS に使います。社内だけなら `Caddyfile` の `tls internal` を使います |
 | サインイン用の IdP のクライアント | Google の OAuth 2.0 ウェブクライアント、または Entra ID・Okta・Keycloak・Auth0・Cognito・GitLab の OIDC アプリ。登録するリダイレクト URI は、いくつ使っても 1 つです |
 | エージェントのシート | 各メンバーが最初の起動のあとに Console から自分のシートでログインします。個人の Pro / Max より、会社の Team / Enterprise のシートをおすすめします |
@@ -90,7 +90,7 @@ EC2 インストーラーなど別のスクリプトから実行する場合は�
 
 - 回答を 1 つでも設定すると、入力を求めずに実行します。必須の値がないか不正な場合は、ネットワークアクセスやダウンロードの前に終了コード 2 で終了します。
 - 空白、引用符、`$`、バックスラッシュを含む値は回答として指定できません。そのような値は `.env` に直接記述します。
-- 管理者全員をサインイン許可リストに含めます。`AF_MASTER_KEY` または `AF_COOKIE_SECRET` を指定する場合は、32 バイト以上（Base64 で 43 文字以上、16 進数で 64 桁以上）にします。
+- 入力値の検証では、管理者全員がサインイン許可リストに含まれている必要があります。`AF_MASTER_KEY` と `AF_COOKIE_SECRET` を指定する場合は、どちらも 32 バイト以上（Base64 で 43 文字以上、16 進数で 64 桁以上）が必要です。
 - 固定した `AF_VERSION` の展開先に `.env` がある場合は、回答を使用しません。macOS または `AF_SKIP_CONFIG=1` の場合は、回答ファイルを読み込みません。
 
 | 変数 | 入るキー | 備考 |
@@ -200,16 +200,16 @@ https://<PUBLIC_DOMAIN>/oauth2/callback
 |---|---|
 | Control Plane が起動しない | `docker compose logs cp`。`curl -s http://127.0.0.1:8099/healthz` が `ok` を返すか |
 | docker のソケットで permission denied | `DOCKER_GID` が `getent group docker` と同じか |
-| サインインがいつも拒否される | 許可リストがすべて空で、まだ誰も招待していない（[Agent Fleet にサインインできない](../diagnose/cannot-login.ja.md)） |
-| ワークスペースから公開 URL に届かない | [ワークスペースから CP に届かないとき](workspace-listener.ja.md) |
+| サインインがいつも拒否される | 許可リストがすべて空で、まだ誰も招待していない（[サインインの問題を診断する](../diagnose/cannot-login.ja.md)） |
+| ワークスペースから公開 URL に届かない | [ワークスペースから Control Plane への接続を復旧する](workspace-listener.ja.md) |
 
-ほかの症状は [症状から原因を探す](../diagnose/checklist.ja.md) にあります。
+ほかの症状は [デプロイメントの問題を診断する](../diagnose/checklist.ja.md) にあります。
 
 ## 関連
 
-- [Docker Compose でのデプロイメントを準備する](prepare.ja.md)
+- [Docker Compose のデプロイを準備する](prepare.ja.md)
 - [インストールする](../install.ja.md)
-- [macOS（Apple Silicon）で動かす](macos.ja.md)
-- [ワークスペースから CP に届かないとき](workspace-listener.ja.md)
+- [Apple Silicon Mac で実行する](macos.ja.md)
+- [ワークスペースから Control Plane への接続を復旧する](workspace-listener.ja.md)
 - [バックアップして復元する](../run/backup-restore.ja.md)・[アップグレードする](../run/upgrade.ja.md)
 - [EC2 1 台に構築する](../aws-ec2-single.ja.md)

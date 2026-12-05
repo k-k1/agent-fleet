@@ -1,7 +1,7 @@
 ---
 audience: "deployment administrators standing up a new deployment with Docker Compose (one Linux host, or one EC2 instance from the ec2-single stack), and the people they ask to prepare parts of it (host, network, DNS and IdP administrators)"
 search_keywords: "preparation, checklist, prerequisites, requirements, worksheet, .env"
-source_of_truth: "`deploy/compose/.env.example`, `deploy/compose/Caddyfile` and `deploy/aws/ec2-single/cfn.yaml`"
+source_of_truth: "`deploy/compose/.env.example`, `deploy/compose/Caddyfile` and `deploy/aws/ec2-single/cfn.yaml` (authoritative if the guide differs)"
 ---
 
 # Prepare a Docker Compose deployment
@@ -97,10 +97,10 @@ The ec2-single stack creates the instance, a data volume, an Elastic IP, a Route
 | Permissions | The AWS CLI and IAM rights to deploy EC2, Route 53, IAM (the instance role) and CloudFormation, and to read the SSM parameter that names the AMI. The installer also writes SSM parameters and sends Run Command. Deleting an imported key pair also needs SSM rights ([When the key pair does not delete](../aws-ec2-single.md#resolve-deletefailed-for-an-imported-key-pair)). |
 | A default VPC | The template names no VPC, so the instance goes into the region's default VPC |
 | An SSH key (`PublicKey`), optional | Generated on your machine; only the public key goes into the stack. Without one, reach the instance with Session Manager. |
-| The zone (`HostedZoneName`) | An existing Route 53 public hosted zone that contains `Fqdn`, with the trailing dot (`example.com.`). The stack always writes the A record there. If public DNS for the domain is delegated elsewhere, add the record people actually look up there as well ([The DNS caveat](../aws-ec2-single.md#dns-delegation)). |
+| The zone (`HostedZoneName`) | An existing Route 53 public hosted zone that contains `Fqdn`, with the trailing dot (`example.com.`). The stack always writes the A record there. If public DNS for the domain is delegated elsewhere, add the record people actually look up there as well ([DNS delegation](../aws-ec2-single.md#dns-delegation)). |
 | A build machine (by hand only) | x86_64 (amd64) with Docker. The instance is amd64, and images built on an Apple Silicon Mac do not run on it. |
 | Who may SSH in (`SSHLocation`) | Your `<IP>/32`. The default is `0.0.0.0/0`. |
-| The size (`InstanceType`, `VolumeSizeGb`, `DataVolumeSizeGb`) | `t3.large`, a 30 GB root volume and a 50 GB data volume by default. On `t3.medium` lower `WS_MEMORY` (for example `2g`; [A small instance](../aws-ec2-single.md#low-memory-instances)). `DATA_DIR` lives on the data volume. |
+| The size (`InstanceType`, `VolumeSizeGb`, `DataVolumeSizeGb`) | `t3.large`, a 30 GB root volume and a 50 GB data volume by default. On `t3.medium` lower `WS_MEMORY` (for example `2g`; [Low-memory instances](../aws-ec2-single.md#low-memory-instances)). `DATA_DIR` lives on the data volume. |
 | `Persistence` | `retain` (the default) keeps the data volume when the instance or the stack goes; `delete` deletes it with them |
 
 Plan for these constraints when updating or deleting an ec2-single stack.

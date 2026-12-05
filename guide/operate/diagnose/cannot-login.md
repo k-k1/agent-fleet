@@ -92,11 +92,11 @@ A method a tenant registered claimed an address that has signed in before. This 
 
 This message appears when a user tries to sign in through a tenant-registered method while holding an active membership in another tenant. A user bound to a tenant-specific sign-in method can belong to that tenant only.
 
-1. The administrator of the current tenant selects **Remove member** in its roster. Removed memberships do not count.
+1. The administrator of the tenant that holds the user’s active membership selects **Remove member** in that tenant’s roster. Removed memberships do not count.
 2. The user signs in again.
 
 If the other tenant does not respond, a deployment administrator removes that membership. `af-cp identity-email-check` tells you which tenant holds them
-([Find the cause from the symptom](checklist.md#check-email-identity-mappings)).
+([Diagnose deployment problems](checklist.md#check-email-identity-mappings)).
 Inviting somebody who signs in through another tenant's method is refused with `identity_bound_to_other_tenant`.
 
 ## Removed member still has access
@@ -117,5 +117,5 @@ Disabling the account at the IdP **does not end a session they already have**. T
 
 - [Set up how people sign in](../signin/overview.md)
 - [Approve a tenant's own sign-in](../signin/tenant-idp.md)
-- [Find the cause from the symptom](checklist.md)
+- [Diagnose deployment problems](checklist.md)
 - [Choose how people sign in](../../admin/access/signin-methods.md) (what a tenant administrator does).

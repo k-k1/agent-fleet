@@ -1,6 +1,6 @@
 ---
 audience: "someone trying Agent Fleet alone on Windows WSL2"
-source_of_truth: "`deploy/local/run-dev.sh`"
+source_of_truth: "`deploy/local/run-dev.sh` (authoritative if the guide differs)"
 ---
 
 # Run Agent Fleet on WSL2

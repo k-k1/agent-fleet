@@ -34,7 +34,7 @@ Use this guide to deploy, maintain, secure, and troubleshoot a self-hosted Agent
 
 ## Sign-in
 
-- [Set up how people sign in](signin/overview.md): Review self-hosting capabilities, requirements, and operator responsibilities before adoption.
+- [Set up how people sign in](signin/overview.md): Review the shared IdP prerequisites, register the redirect URI, configure sign-in, and verify that it works.
 - [Sign in with Google](signin/google.md): Create a client in Google Cloud Console and put it in `.env`.
 - [Sign in with Microsoft Entra ID](signin/entra.md): Register an app in Entra and pin the issuer to your directory.
 - [Sign in with GitHub](signin/github.md): Let in only members of your GitHub organisations.
@@ -64,7 +64,7 @@ Use this guide to deploy, maintain, secure, and troubleshoot a self-hosted Agent
 
 ## ECS
 
-- [Understand the ECS layout](aws-ecs/overview.md): Review self-hosting capabilities, requirements, and operator responsibilities before adoption.
+- [Understand the ECS layout](aws-ecs/overview.md): Review what each stack creates and the order in which to deploy the stacks.
 - [Prepare an ECS deployment](aws-ecs/prepare.md): Check what to ask others for, what cannot change later and what to decide, before you build.
 - [Build on ECS](aws-ecs/install.md): Prepare the account, deploy the stacks, push the images and get to the first sign-in.
 - [Turn on optional features with stack parameters](aws-ecs/options.md): Turn on preview subdomains, KMS, remote MCP, provided routes, timers and outside engines, and WAF.
@@ -115,12 +115,12 @@ Use this guide to deploy, maintain, secure, and troubleshoot a self-hosted Agent
 
 ## Other setups
 
-- [Run it for yourself on WSL](wsl.md): Try it alone, with no sign-in, on Docker inside WSL2.
+- [Run Agent Fleet on WSL2](wsl.md): Try it alone, with no sign-in, on Docker inside WSL2.
 - [Deploy on a single EC2 instance](aws-ec2-single.md): Stand up one EC2 instance with CloudFormation and run the Docker Compose deployment from the release bundle.
 
 ## Kubernetes
 
-- [The Kubernetes deployment at a glance](kubernetes/overview.md): Review self-hosting capabilities, requirements, and operator responsibilities before adoption.
+- [The Kubernetes deployment at a glance](kubernetes/overview.md): Review resource placement, cluster prerequisites, and GKE disk allocation.
 - [Prepare a Kubernetes deployment](kubernetes/prepare.md): Check what to ask others for, what cannot change later and what to decide, before you build.
 - [Build on GKE](kubernetes/gke.md): Stand it up with Terraform and the manifests, from the project to checking the load balancer.
 - [Build on another cluster](kubernetes/other-clusters.md): Stand it up on a cluster other than GKE from the generic overlay.

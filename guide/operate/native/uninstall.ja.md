@@ -1,6 +1,6 @@
 ---
 audience: "ネイティブパッケージの Agent Fleet のデータを消す人、または取り除く人"
-source_of_truth: "`deploy/native/af` の `reset`"
+source_of_truth: "`deploy/native/af` の `reset`（記述と実装が異なる場合は実装が正）"
 ---
 
 # リセット・アンインストールする
@@ -68,4 +68,4 @@ chmod -R u+w ~/.local/share/agent-fleet && rm -rf ~/.local/share/agent-fleet
 ## 関連
 
 - [ネイティブパッケージを入れる](install.ja.md)
-- [systemd でサービスとして動かす](service.ja.md)
+- [systemd で Agent Fleet をサービスとして実行する](service.ja.md)

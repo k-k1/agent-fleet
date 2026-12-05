@@ -85,5 +85,5 @@ The macOS overlay (`docker-compose.macos.yml`) enables the listener by default (
 ## Related
 
 - [Deploy with Docker Compose](install.md)
-- [Find the cause from the symptom](../diagnose/checklist.md)
+- [Diagnose deployment problems](../diagnose/checklist.md)
 - [Control outbound traffic](../secure/egress.md)
