@@ -509,7 +509,7 @@ operate/12-keys.md#encrypting-the-af_master_key-parameter-with-your-own-key	oper
 operate/12-keys.md#re-sealing-values-stored-before-the-switch	operate/keys/kms.md#re-seal-values-stored-before-the-switch
 operate/12-keys.md#a-key-of-its-own-for-each-home	operate/keys/home-keys.md
 operate/12-keys.md#before-you-turn-it-on-on-ecs	operate/keys/home-keys.md#check-before-you-turn-it-on
-operate/12-keys.md#how-the-homes-key-behaves	operate/keys/home-keys.md#from-the-homes-key-to-a-confirmed-home
+operate/12-keys.md#how-the-homes-key-behaves	operate/keys/home-keys.md#migrate-and-confirm-the-home-key
 operate/12-keys.md#disabling-the-kms-key-restoring-a-copy-turning-it-off	operate/keys/home-keys.md#disabling-the-kms-key
 operate/12-keys.md#rotating-the-bridge-tokens	operate/keys/bridge-tokens.md
 operate/04-secure.md#threat-model-summary	operate/secure/threat-model.md#where-the-boundary-is
