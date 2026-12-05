@@ -13,15 +13,15 @@ Register an organization IdP, such as Entra ID, Okta, or Keycloak, or a GitHub o
 
 | Screen | Tenant administrator permissions |
 |---|---|
-| **Sign-in → Sign-in methods** | Registration, editing, suspension, and deletion. Deployment administrator approval required for registration. |
-| **Sign-in → Sign-in rules** | Read-only access. Deployment administrator access required for changes. |
+| "**Sign-in → Sign-in methods**" | Registration, editing, suspension, and deletion. Deployment administrator approval required for registration. |
+| "**Sign-in → Sign-in rules**" | Read-only access. Deployment administrator access required for changes. |
 
 ## Register a sign-in method
 
-1. Open **Tenant settings → Sign-in → Sign-in methods**.
-2. Press **Add a sign-in method**.
-3. Under **Kind of sign-in**, choose "Our own IdP (Entra ID / Okta / Keycloak …)" or "A GitHub organization", and fill in the fields.
-4. Press **Save**. The method shows "Waiting for approval".
+1. Open "**Tenant settings → Sign-in → Sign-in methods**".
+2. Press "**Add a sign-in method**".
+3. Under "**Kind of sign-in**", choose "Our own IdP (Entra ID / Okta / Keycloak …)" or "A GitHub organization", and fill in the fields.
+4. Press "**Save**". The method shows "Waiting for approval".
 5. Ask a deployment administrator to approve it.
 
 ![The "Sign-in methods this tenant can use" panel: a deployment-wide method and a method registered for this tenant, each with its "Accept" and "Show button" marks and its state, and "Add a sign-in method" below](../../assets/admin-signin-methods-en-light.webp)
@@ -29,7 +29,7 @@ Register an organization IdP, such as Entra ID, Okta, or Keycloak, or a GitHub o
 Until it is approved, no button appears on the sign-in page and nobody can sign in with it.
 
 - Entries at the top labeled "Deployment-wide" (such as Google) are sign-in methods set up for the whole deployment. A tenant administrator cannot edit them.
-- **Add a sign-in method** supports an organization IdP or a GitHub organization.
+- "**Add a sign-in method**" supports an organization IdP or a GitHub organization.
 - To change whether this tenant accepts a deployment-wide method or shows its button, ask the deployment administrator.
 
 ### Fields for your own IdP
@@ -73,12 +73,12 @@ Approval covers the configured issuer or organization and its trust settings. Af
 |---|---|
 | Waiting for approval | The method requires deployment administrator approval before it accepts sign-ins. |
 | Active | The method is approved and accepts sign-ins. |
-| Suspended | The method is suspended. Select **Request approval** to submit it again. |
+| Suspended | The method is suspended. Select "**Request approval**" to submit it again. |
 | Approved, but the settings are incomplete | The method is approved and requires additional configuration before it can accept sign-ins. |
 
-The **Accept** and **Show button** indicators are read-only for tenant administrators.
+The "**Accept**" and "**Show button**" indicators are read-only for tenant administrators.
 
-- Disabling **Show button** hides the method from the sign-in page. With **Accept** enabled, existing users can still use that method.
+- Disabling "**Show button**" hides the method from the sign-in page. With "**Accept**" enabled, existing users can still use that method.
 - The sign-in page must show at least one sign-in button.
 
 ## Tenant sign-in URL
@@ -87,14 +87,14 @@ Once at least one method is approved, the screen shows "Sign-in URL for this ten
 
 ## Suspend or delete a method
 
-- **Suspend** stops sign-in with that method. Suspend an IdP immediately if you suspect a credential leak.
+- "**Suspend**" stops sign-in with that method. Suspend an IdP immediately if you suspect a credential leak.
 - If active members have used only this method, the Console displays their count and asks for confirmation. Suspending the method blocks their access.
-- Before suspending, have those people link another sign-in method to their account (**Settings → Personal → Account**). Once it is suspended they cannot add one themselves.
-- **Delete** stops everyone who used that method from signing in. Their workspaces, homes and stored credentials are kept.
+- Before suspending, have those people link another sign-in method to their account ("**Settings → Personal → Account**"). Once it is suspended they cannot add one themselves.
+- "**Delete**" stops everyone who used that method from signing in. Their workspaces, homes and stored credentials are kept.
 
 ## Sign-in rules
 
-**Sign-in → Sign-in rules** shows the active rules. Use it to identify which rule blocked an invitation. Rules also prevent nonmatching addresses from joining automatically.
+"**Sign-in → Sign-in rules**" shows the active rules. Use it to identify which rule blocked an invitation. Rules also prevent nonmatching addresses from joining automatically.
 
 | Rule | Meaning |
 |---|---|
@@ -109,11 +109,11 @@ Once at least one method is approved, the screen shows "Sign-in URL for this ten
 ### A member cannot switch tenants
 
 The same email address at different IdPs is treated as a different sign-in. A member can switch to this tenant only if it accepts their sign-in method.
-Ask the deployment administrator to enable **Accept** and leave **Show button** off for that method. The roster still determines which members can enter.
+Ask the deployment administrator to enable "**Accept**" and leave "**Show button**" off for that method. The roster still determines which members can enter.
 
 ### A member has accounts with both providers
 
-Members can link the second method under **Settings → Personal → Account** without administrator action.
+Members can link the second method under "**Settings → Personal → Account**" without administrator action.
 
 ## Related
 

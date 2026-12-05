@@ -33,7 +33,7 @@ Workspaces need the updated Agent as well. A workspace picks it up when it is re
 
 ## Switch it
 
-1. Open **Operations** → "**Memo auto-run**" in Tenant settings.
+1. Open "**Operations**" → "**Memo auto-run**" in Tenant settings.
 2. Press "**Allow**" or "**Block**". It is saved when you press it.
 
 ![The "Memo auto-run" screen: under the explanation, the "Allow" and "Block" switch with the initial "Block" selected, and the note for the blocked state below it](../../assets/admin-autorun-switch-en-light.webp)

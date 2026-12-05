@@ -13,19 +13,19 @@ Control whether members can access their Agent Fleet memory from external agents
 
 | Setting | Behavior |
 |---|---|
-| **Allow** (default) | Lets members choose read-only or read-write access in their settings. |
-| **Block** | Hides memory tools from all member tokens and connected apps, regardless of member settings. |
+| "**Allow**" (default) | Lets members choose read-only or read-write access in their settings. |
+| "**Block**" | Hides memory tools from all member tokens and connected apps, regardless of member settings. |
 
-External memory access is off by default for each member. Returning the tenant setting to **Allow** restores each member's saved choice.
+External memory access is off by default for each member. Returning the tenant setting to "**Allow**" restores each member's saved choice.
 
 ## Data handling
 
-External access sends memory text outside the workspace to the client's model. Credential scanning blocks credentials, but memory text can still contain customer names or internal information. Select **Block** to prevent external access to that text.
+External access sends memory text outside the workspace to the client's model. Credential scanning blocks credentials, but memory text can still contain customer names or internal information. Select "**Block**" to prevent external access to that text.
 
 ## Configure external memory access
 
-1. Open **Operations** → "**External memory access**" in Tenant settings.
-2. Select **Allow** or **Block**. The setting is saved immediately.
+1. Open "**Operations**" → "**External memory access**" in Tenant settings.
+2. Select "**Allow**" or "**Block**". The setting is saved immediately.
 
 !["Memory from outside Agent Fleet". Below the explanation, the Allow / Block switch, followed by a line on the current state](../assets/admin-ext-memory-en-light.webp)
 
@@ -46,7 +46,7 @@ External memory access requires all three settings below.
 
 | Prerequisite | Role |
 |---|---|
-| Tenant policy set to **Allow** | Tenant administrator |
+| Tenant policy set to "**Allow**" | Tenant administrator |
 | Read-only or read-write in the member's **⚙ Settings → Agent memory → Settings** | The member |
 | The scope (`read`, `write`) of the token or connected app | The member |
 

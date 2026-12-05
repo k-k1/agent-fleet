@@ -41,11 +41,11 @@ Google's [restricted scope verification](https://developers.google.com/identity/
 
 | OAuth app type | Verification and access |
 |---|---|
-| **Internal**: the organization owns the project, the user type is Internal, and only people in it use the app | The app is exempt from verification. It may still require approval from an organization administrator. |
-| **Testing** (External, for development and testing) | Verification is unnecessary. Only listed test users (up to 100) can connect. They see a tester warning, and [authorization expires seven days after consent](https://support.google.com/cloud/answer/15549945). |
+| "**Internal**": the organization owns the project, the user type is Internal, and only people in it use the app | The app is exempt from verification. It may still require approval from an organization administrator. |
+| "**Testing**" (External, for development and testing) | Verification is unnecessary. Only listed test users (up to 100) can connect. They see a tester warning, and [authorization expires seven days after consent](https://support.google.com/cloud/answer/15549945). |
 | **Published for external users** and requesting restricted scopes | Google requires verification. Apps that can access data through a third-party server also require a security assessment at least every 12 months. |
 
-Tenants whose members all belong to the same Workspace organization can usually select **Internal**. Check Google's current verification requirements before selecting a publication mode.
+Tenants whose members all belong to the same Workspace organization can usually select "**Internal**". Check Google's current verification requirements before selecting a publication mode.
 
 ## Addendum requirements
 
@@ -74,7 +74,7 @@ Agent memory (**⚙ Settings → Agent memory**) and each agent's own memory per
 
 Agent Fleet does not filter memory. Members can add guidance under [**⚙ Settings → Agent instructions**](../user/agents/instructions.md) and can disable it. [Cursor does not support these instructions](../ref/agents.md).
 
-After saving the instructions, check for **In effect** on each agent the member uses. See the agent instructions page for when edits reach running sessions.
+After saving the instructions, check for "**In effect**" on each agent the member uses. See the agent instructions page for when edits reach running sessions.
 
 > Do not save Google Workspace content to memory, including email, documents, spreadsheets, chats, events, attachments, or summaries, indexes, profiles, and findings derived from them.
 

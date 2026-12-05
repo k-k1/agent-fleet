@@ -7,18 +7,18 @@ source_of_truth: "the Console's tenant settings, Integrations › Integration OA
 
 English | [日本語](oauth-apps.ja.md)
 
-Configure the OAuth app behind **Connect with OAuth** for GitHub, Bitbucket, and Jira. Members can connect through OAuth without creating an access token themselves.
+Configure the OAuth app behind "**Connect with OAuth**" for GitHub, Bitbucket, and Jira. Members can connect through OAuth without creating an access token themselves.
 
 ## Configuration scope
 
 - Select an app for GitHub. Create and register separate apps for Bitbucket and Jira.
-- Saving applies the setting immediately without approval. Agent Fleet shows **Connect with OAuth** and stores the resulting token in the member's workspace after authorization.
+- Saving applies the setting immediately without approval. Agent Fleet shows "**Connect with OAuth**" and stores the resulting token in the member's workspace after authorization.
 - Members can also connect by pasting a token if no app is registered.
 - The setting applies per provider and tenant. The app's scopes and each member's provider permissions determine what the connection can do.
 
 ## Choose the app for GitHub
 
-On the GitHub card under **Tenant settings → Integrations → Integration OAuth apps**, choose **Which GitHub app members connect through**.
+On the GitHub card under "**Tenant settings → Integrations → Integration OAuth apps**", choose "**Which GitHub app members connect through**".
 
 ![The GitHub card: under "Which GitHub app members connect through", four choices: Built-in OAuth App, Built-in GitHub App, Your own app and None](../../assets/admin-oauth-github-en-light.webp)
 
@@ -27,20 +27,20 @@ On the GitHub card under **Tenant settings → Integrations → Integration OAut
 | Built-in OAuth App | Members authorize once. The token can read and write every repository the member can access with the `repo` and `workflow` scopes. | This is the default for the first tenant in a deployment and suits individuals and small teams. |
 | Built-in GitHub App | Members install the app on their account or organization, select repositories, and authorize it. | Use this for repository-specific permissions. Only an organization owner can install the app on an organization. |
 | Your own app | Members connect through the registered OAuth App or GitHub App. | Use this for an organization-managed app. |
-| None | Members paste an access token. **Connect with OAuth** is unavailable. | |
+| None | Members paste an access token. "**Connect with OAuth**" is unavailable. | |
 
 - The built-in apps require no registration. The GitHub device flow uses no client secret. The token is stored only in the member's workspace and is inaccessible to other members.
 - The card indicates when a deployment administrator has disabled the built-in apps.
-- **Reset to default** clears the saved selection.
+- "**Reset to default**" clears the saved selection.
 
 ### Use your own app
 
 1. Register the app in your GitHub organization and select **Enable Device Flow**. Saving requires device flow.
-2. Choose **Your own app** and paste the client_id.
-3. For a GitHub App, enter the app's page (`https://github.com/apps/<app name>`) as **Install page (GitHub App only)**. Leave it empty for an OAuth App.
-4. Press **Save**.
+2. Choose "**Your own app**" and paste the client_id.
+3. For a GitHub App, enter the app's page (`https://github.com/apps/<app name>`) as "**Install page (GitHub App only)**". Leave it empty for an OAuth App.
+4. Press "**Save**".
 
-- On save, Agent Fleet queries GitHub and displays the app type under **Detected**. If GitHub is unavailable, Agent Fleet infers the type from the client ID and confirms it at the first member connection.
+- On save, Agent Fleet queries GitHub and displays the app type under "**Detected**". If GitHub is unavailable, Agent Fleet infers the type from the client ID and confirms it at the first member connection.
 - A GitHub App can access only the repositories where it is installed. Members are directed to the installation page and receive a warning after connecting if the app has no installations.
 - A GitHub App may keep **Expire user authorization tokens** on. Agent Fleet renews the tokens without a client secret. A member whose authorization was revoked, or whose refresh token expired after about six months unused, is asked to connect again.
 
@@ -49,10 +49,10 @@ On the GitHub card under **Tenant settings → Integrations → Integration OAut
 1. Create an OAuth app in your organization on the provider's site. The card links to the registration page under **Where to register the app:**.
 2. Set the **callback URL** shown on the card in that app. Use the exact URL shown. A mismatch returns a provider error during authorization.
 3. Paste the client_id and client_secret into the card. Bitbucket calls them Key and Secret.
-4. Press **Save**.
+4. Press "**Save**".
 
 - Agent Fleet encrypts the client secret on save and does not display the stored value. When editing, leave the field empty to retain the secret or enter a new value to replace it.
-- **Remove registration** takes "Connect with OAuth" away. Members connected with a token are unaffected.
+- "**Remove registration**" takes "Connect with OAuth" away. Members connected with a token are unaffected.
 
 ### Troubleshoot OAuth app registration
 
@@ -100,7 +100,7 @@ Jira uses an Atlassian 3LO app, registered separately from the Bitbucket consume
 The Jira CLI requires the Jira Software scopes for boards, sprints, and epics. Grant the scopes in Atlassian before enabling them in Agent Fleet.
 
 1. In the Developer Console, open the app's **Permissions → Jira API → Configure → Granular scopes → Edit Scopes** and select the eight below. Keep the classic scopes as they are.
-2. Then tick "The app also grants the Jira Software scopes (boards, sprints, epics)" on the Jira card and press **Save**.
+2. Then tick "The app also grants the Jira Software scopes (boards, sprints, epics)" on the Jira card and press "**Save**".
 3. Have members who are already connected reconnect Jira.
 
 | Shown as | Code |
@@ -123,7 +123,7 @@ The Jira CLI requires the Jira Software scopes for boards, sprints, and epics. G
 `confluence` in members' sessions uses the same Atlassian authorization as Jira. The order is the same as for Jira Software.
 
 1. In the Developer Console, open the app's **Permissions → Confluence API → Configure → Edit Scopes** and select the fifteen below.
-2. Then tick "The app also grants the Confluence scopes (for the confluence CLI)" on the Jira card and press **Save**.
+2. Then tick "The app also grants the Confluence scopes (for the confluence CLI)" on the Jira card and press "**Save**".
 3. Have members who are already connected reconnect Jira.
 
 | Kind | Scopes |

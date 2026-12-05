@@ -7,7 +7,7 @@ source_of_truth: "the Console's tenant settings (if a screen disagrees with this
 
 English | [日本語](overview.ja.md)
 
-Use **Tenant settings** in the Console to manage members, resources, sign-in methods, and defaults. This page explains how to open Tenant settings, which permissions each administrator role has, and which controls to check when getting started.
+Use "**Tenant settings**" in the Console to manage members, resources, sign-in methods, and defaults. This page explains how to open Tenant settings, which permissions each administrator role has, and which controls to check when getting started.
 
 ## Tenant settings scope
 
@@ -15,15 +15,15 @@ Agent Fleet grants tenant access based on the member roster and provisions a wor
 
 Configured sign-in methods and allowed networks restrict access to the tenant. Agent Fleet applies team defaults, such as branch naming and the default agent, to each member's workspace and Console.
 
-Tenant administrators can view members and sessions in their own tenant only. Use **Settings** for personal work and **Tenant settings** for team administration.
+Tenant administrators can view members and sessions in their own tenant only. Use "**Settings**" for personal work and "**Tenant settings**" for team administration.
 
 ## Open tenant settings
 
-Select **Tenant settings** from the account menu in the upper-right corner. The account menu button shows the signed-in email address.
+Select "**Tenant settings**" from the account menu in the upper-right corner. The account menu button shows the signed-in email address.
 
-- **Tenant settings** appears only for tenant administrators.
-- **Settings** in the same menu opens personal settings.
-- **Admin** appears only for deployment administrators.
+- "**Tenant settings**" appears only for tenant administrators.
+- "**Settings**" in the same menu opens personal settings.
+- "**Admin**" appears only for deployment administrators.
 
 The sidebar groups settings into Tenant, Sign-in, Integrations and Operations.
 
@@ -51,12 +51,12 @@ For tasks that require deployment administrator permissions, see the [operator's
 
 ## Initial checks
 
-1. Confirm that **Tenant settings** appears in the account menu. If it is unavailable, ask a deployment administrator for access.
-2. Under **Operations → Members**, review the [member roster](members/roster.md).
-3. Under **Tenant → Limits & idle**, review the active limits. Tenant-wide limits are read-only for tenant administrators.
-4. Review **Audit** and **Running time** under **Operations** to establish a baseline for later comparisons.
+1. Confirm that "**Tenant settings**" appears in the account menu. If it is unavailable, ask a deployment administrator for access.
+2. Under "**Operations → Members**", review the [member roster](members/roster.md).
+3. Under "**Tenant → Limits & idle**", review the active limits. Tenant-wide limits are read-only for tenant administrators.
+4. Review "**Audit**" and "**Running time**" under "**Operations**" to establish a baseline for later comparisons.
 
-For routine monitoring, check **Sessions** each morning and export **Running time** at the end of each month.
+For routine monitoring, check "**Sessions**" each morning and export "**Running time**" at the end of each month.
 
 ## Related
 

@@ -13,24 +13,24 @@ Restrict tenant access to known IP address ranges, such as a company network. Th
 
 By default, users can access the tenant from any address that can reach the deployment.
 
-1. Open **Tenant settings → Sign-in → Allowed networks**.
-2. Check **Your address, as this deployment sees it**.
-3. Under **Allowed networks**, enter comma-separated CIDR ranges or individual IPv4 or IPv6 addresses.
-4. Confirm that the list includes the range you are connecting from and press **Save**.
+1. Open "**Tenant settings → Sign-in → Allowed networks**".
+2. Check "**Your address, as this deployment sees it**".
+3. Under "**Allowed networks**", enter comma-separated CIDR ranges or individual IPv4 or IPv6 addresses.
+4. Confirm that the list includes the range you are connecting from and press "**Save**".
 
 ![The "Source networks" screen: two ranges in "Allowed networks", then "Your address, as this deployment sees it" and notes on what the restriction covers](../../assets/admin-networks-en-light.webp)
 
 > [!WARNING]
 > Verify that the displayed address is in the list before saving. If access is blocked, tenant administrators also lose access to this screen. A deployment administrator can correct the entry because this restriction does not apply to that role.
 
-- To remove the restriction, clear **Allowed networks** and save. The Control Plane checks the source address detected by the deployment.
+- To remove the restriction, clear "**Allowed networks**" and save. The Control Plane checks the source address detected by the deployment.
 
 ## Scope and enforcement
 
 - MCP and built-in Git requests originate in a member's workspace and are outside the restriction. To revoke access to them, [remove the member](../members/remove.md).
 - Each tenant applies its own rules to users who belong to multiple tenants.
 - For each request, the Control Plane validates the session and checks the detected source address against the list before granting access to tenant content. To block traffic before it reaches the Control Plane, ask a deployment administrator to configure the load balancer.
-- **MCP OAuth** on the same screen controls [OAuth connections from external apps](../mcp-distribute.md#stop-outside-apps-from-connecting-with-oauth).
+- "**MCP OAuth**" on the same screen controls [OAuth connections from external apps](../mcp-distribute.md#stop-outside-apps-from-connecting-with-oauth).
 
 ## Troubleshooting
 

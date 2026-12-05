@@ -19,9 +19,9 @@ Rotation immediately invalidates the old token and delivers the new token to a r
 
 ## Rotate the token
 
-1. Open that member's card under **Tenant settings → Operations → Members**.
-2. Press **Rotate git token** under **Operations** (the screen is shown in [Remove a member](remove.md#the-steps)).
-3. Press **Rotate** in the confirmation.
+1. Open that member's card under "**Tenant settings → Operations → Members**".
+2. Press "**Rotate git token**" under "**Operations**" (the screen is shown in [Remove a member](remove.md#the-steps)).
+3. Press "**Rotate**" in the confirmation.
 
 Nothing but the token changes. The rotation is recorded in the audit log.
 

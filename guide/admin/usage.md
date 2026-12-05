@@ -11,11 +11,11 @@ Review each member's workspace running time and attributable cloud costs by date
 
 ## Read running time
 
-Open **Operations** → "**Running time**" in Tenant settings.
+Open "**Operations**" → "**Running time**" in Tenant settings.
 
 Running time measures how long workspaces run. It is estimated from samples collected about every five minutes. Members pay agent fees, such as Claude fees, through their own plans. The running time figures exclude those fees.
 
-1. Under **Period**, pick "**This month**", "**Last month**" or "**Last 30 days**". For any other period, enter dates in "**From**" and "**To**" and press "**Apply**".
+1. Under "**Period**", pick "**This month**", "**Last month**" or "**Last 30 days**". For any other period, enter dates in "**From**" and "**To**" and press "**Apply**".
 2. "**Total running**" and the number of "**Members**" appear at the top, and each member's running time as a bar below.
 3. Press "CSV" to download the data for the period shown.
 
@@ -27,13 +27,13 @@ The monthly views show the last six months regardless of the selected period.
 
 !["Running hours by month". Six months of bars, each month's total and its change against the previous month; the current month is marked "so far"](../assets/admin-usage-monthly-en-light.webp)
 
-- **Running hours by month** shows each monthly total and change **vs previous month**. The current month is labeled "so far".
-- **Running hours by member and month** lists six months per member. Under **Sort by**, select **Total**, **Latest month**, **Change vs previous month**, or **Name**.
+- "**Running hours by month**" shows each monthly total and change "**vs previous month**". The current month is labeled "so far".
+- "**Running hours by member and month**" lists six months per member. Under "**Sort by**", select "**Total**", "**Latest month**", "**Change vs previous month**", or "**Name**".
 - If there are more than 50 members, the Console displays only the top 50 and shows "Showing the top 50 of N members."
 
 ## Review resource usage by member, day, and box
 
-Below the hourly grid, **Resource use by member, day and box** lists usage by member, UTC day, and box for the selected tenant and period.
+Below the hourly grid, "**Resource use by member, day and box**" lists usage by member, UTC day, and box for the selected tenant and period.
 
 | Metric | Values |
 |---|---|
@@ -43,13 +43,13 @@ Below the hourly grid, **Resource use by member, day and box** lists usage by me
 | Memory pressure (PSI) | Peak and minutes above the warning threshold |
 | Refault rate | Rate of memory page refaults |
 
-- **not measured** indicates that no samples were collected. A measured zero is displayed as 0.
+- "**not measured**" indicates that no samples were collected. A measured zero is displayed as 0.
 - This history is available only for `ecs-ec2` workspaces and is retained for 90 days.
 - The list scrolls within the panel. Each member's details also show their own entries.
 
 ## Read cloud cost
 
-Open **Operations** → "**Cloud cost**" in Tenant settings. This view is available only on AWS deployments. Cost allocation tags assign eligible AWS charges to members.
+Open "**Operations**" → "**Cloud cost**" in Tenant settings. This view is available only on AWS deployments. Cost allocation tags assign eligible AWS charges to members.
 
 The period selector and monthly views ("**Cloud cost by month**", "**Cloud cost by member and month**") work the same way as the running time views.
 Member details show the same figures for one member, including daily trends and a cost breakdown.

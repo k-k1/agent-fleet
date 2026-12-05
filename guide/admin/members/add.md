@@ -16,15 +16,15 @@ Registering an email address generates a user key and adds the member to the ros
 
 ## Add a member to the roster
 
-1. Open **Tenant settings → Operations → Members** and go to **Add member** at the bottom of the roster.
+1. Open "**Tenant settings → Operations → Members**" and go to "**Add member**" at the bottom of the roster.
 2. Enter the email address the person signs in with in the "email" field.
-3. Press **Add**.
+3. Press "**Add**".
 
 ![The "Add member" form under the roster: the "email" and "or user_key" fields and the "Add" button](../../assets/admin-add-member-en-light.webp)
 
 - You can add plain members (`member`) only. Adding administrators is the deployment administrator's job ([Roles and what they may do](../../ref/roles.md#adding-administrators)).
 - Point the person you added at [Find what you want to do](../../user/README.md).
-- When the sign-in rules set **Invite domains**, only addresses in those domains can be added. The refusal names the domains allowed.
+- When the sign-in rules set "**Invite domains**", only addresses in those domains can be added. The refusal names the domains allowed.
 
 ## Email addresses and user keys
 
@@ -47,7 +47,7 @@ How a new person gets into this tenant is decided by the deployment's settings a
 
 - Anyone already on the roster joins according to that roster, regardless of the join policy.
 - Under invite-only, someone not added still signs in and sees a "You haven't been invited yet" page. It shows the address they signed in with; when they ask to be added, use that address. It is not necessarily their display name or the address they usually give out.
-- The active policy is shown under **Tenant settings → Sign-in → Sign-in rules**. It is read-only for you.
+- The active policy is shown under "**Tenant settings → Sign-in → Sign-in rules**". It is read-only for you.
 - Which addresses may sign in at all is also the deployment administrator's decision. Someone outside that range cannot sign in even when you add them.
 
 ## Troubleshooting

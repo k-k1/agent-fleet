@@ -14,15 +14,15 @@ This page also describes where to look first when a member reports slowness or a
 | Action | Result |
 |---|---|
 | Open a member's detail. | That member's workspace state and the memory, CPU and disk meters appear. |
-| Open **Operations › Sessions**. | It lists the sessions running in the tenant right now, across members. |
+| Open "**Operations › Sessions**". | It lists the sessions running in the tenant right now, across members. |
 | Revisit a limit or stop a workspace. | A new limit applies to whatever starts next. A stopped workspace can be started again by the member. |
 
-All of it is in **Tenant settings** (the account menu at the top right).
+All of it is in "**Tenant settings**" (the account menu at the top right).
 
 ## See a member's resources
 
-Pick a member under **Tenant settings → Members** to open the member detail. It shows **Running** or **Stopped** at the top,
-and three meters under **Workspace resources**.
+Pick a member under "**Tenant settings → Members**" to open the member detail. It shows "**Running**" or "**Stopped**" at the top,
+and three meters under "**Workspace resources**".
 
 ![The member detail's Workspace resources: memory, CPU and disk meters, with the Size and limits card below](../../assets/admin-res-member-en-light.webp)
 
@@ -38,12 +38,12 @@ and three meters under **Workspace resources**.
 
 ### When Agent Fleet stopped it itself
 
-Agent Fleet sometimes stops a workspace on its own. The roster card then shows the **Stopped automatically** badge and a chip with the reason.
+Agent Fleet sometimes stops a workspace on its own. The roster card then shows the "**Stopped automatically**" badge and a chip with the reason.
 
 | Chip | What happened |
 |---|---|
-| **Workspace start stopped automatically** | The start did not finish within the deployment's time limit ([Limits and defaults](../../ref/limits.md#deployment-defaults-and-limits)) |
-| **Workspace stopped automatically (not responding)** | The Agent stayed silent past the time the deployment set. This happens only where the deployment has turned this stop on |
+| "**Workspace start stopped automatically**" | The start did not finish within the deployment's time limit ([Limits and defaults](../../ref/limits.md#deployment-defaults-and-limits)) |
+| "**Workspace stopped automatically (not responding)**" | The Agent stayed silent past the time the deployment set. This happens only where the deployment has turned this stop on |
 
 - Hover over the chip to see the reason. The member detail shows the same heading with the limit, the last stage the start reached and when it was stopped.
 - On AWS the reason often names why no machine could take the workspace. That is usually what needs fixing.
@@ -53,11 +53,11 @@ How to read the roster is in [Check on your members](../members/roster.md#open-t
 
 ## See the sessions running now
 
-For the whole tenant, open **Tenant settings → Operations › Sessions**.
+For the whole tenant, open "**Tenant settings → Operations › Sessions**".
 
 - It lists **only the sessions running now** in the tenant, across members.
 - Filter by "User / label / repository". The number running is at the top right.
-- Stopped sessions are in the member detail under **Sessions**, with each session's kind, what it works on, its state and when it started.
+- Stopped sessions are in the member detail under "**Sessions**", with each session's kind, what it works on, its state and when it started.
 
 Both are read-only: there is no button to stop one session. To stop the whole workspace, use
 [Force-stop a workspace](idle-stop.md#force-stop-a-workspace).

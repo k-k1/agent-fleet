@@ -30,9 +30,9 @@ The tenant's rules are the team's default; whatever a repository or a member dec
 
 ## Write the rules
 
-1. Open **Tenant settings → Operations → Branch naming rules**.
+1. Open "**Tenant settings → Operations → Branch naming rules**".
 2. Write the rules in "Rules (a JSON list)".
-3. Press **Save**.
+3. Press "**Save**".
 
 ![The "Branch naming rules" screen: under the explanation, the "Rules (a JSON list)" box holding two rules, then the field notes and the "Save" button](../../assets/admin-branch-rules-en-light.webp)
 
