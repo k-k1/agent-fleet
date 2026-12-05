@@ -60,7 +60,7 @@ Diagnosis common to every deployment type is in [Find the cause from the symptom
 
 ### Start answers `starting` at once
 
-This response is expected. `POST /api/workspace/start` returns the current state, normally `starting`, as soon as ECS sets the service to `desiredCount 1`.
+This response is expected. `POST /api/workspace/start` returns the current state, normally `starting`, once the ECS service reaches `desiredCount 1`. The request does not wait for workspace startup to complete.
 
 - Poll `GET /api/workspace` for the transition to `running`. The Console polls every 4 seconds and walks the start to `running` without a reload.
 - The Control Plane waits for the Agent in the background and logs one line, `ecs start: service <name> Agent healthy <n>s after Start`. That wait is 300 seconds by default, longer than any request may take.
