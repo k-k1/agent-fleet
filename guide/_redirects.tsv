@@ -481,7 +481,7 @@ operate/09-borrowed-engine.md#what-the-first-request-waits-for	operate/engines/b
 operate/09-borrowed-engine.md#what-the-panel-will-and-will-not-show-you	operate/engines/borrow.md#what-the-panel-shows-and-does-not-show
 operate/09-borrowed-engine.md#who-pays-and-what-is-recorded	operate/engines/borrow.md#where-usage-is-recorded
 operate/09-borrowed-engine.md#if-you-are-the-one-being-borrowed-from	operate/engines/borrow.md#see-who-used-it-on-the-lending-side
-operate/09-borrowed-engine.md#when-it-does-not-work	operate/engines/borrow.md#when-it-goes-wrong
+operate/09-borrowed-engine.md#when-it-does-not-work	operate/engines/borrow.md#troubleshooting
 operate/10-llm-lan.md#two-paths-the-shortcut-and-the-table	operate/engines/llama-cpp.md#tell-the-control-plane-where-it-is
 operate/10-llm-lan.md#why-not-af_llm_api_key	operate/engines/llama-cpp.md#tell-the-control-plane-where-it-is
 operate/10-llm-lan.md#running-llama-server-on-the-lan-box	operate/engines/llama-cpp.md#start-llama-server

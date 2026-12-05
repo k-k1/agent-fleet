@@ -190,7 +190,7 @@ Agent Fleet の機能、必要なロール、Console 上の場所を確認でき
 | 推論エンジンの GPU クラス | デプロイメント管理者（super_admin）| 管理 → 推論エンジン | [自前の GPU で推論エンジンを動かす](../operate/engines/gpu.ja.md#gpu-のインスタンスクラスを選ぶ) |
 | モデルの取り込み — 検索・計画カード・ワンクリックでの取り込み | デプロイメント管理者（super_admin）、許可されたテナント管理者 | 管理 → 推論エンジン → モデルカタログ | [推論エンジンにモデルを取り込む](../operate/engines/models.ja.md#計画を読んで取り込む) |
 | S3 Bucket のオブジェクト一覧 | デプロイメント管理者（super_admin）| 管理 → 推論エンジン → モデルカタログ → バケット | [推論エンジンにモデルを取り込む](../operate/engines/models.ja.md#s3-bucket-を見る) |
-| カタログのモデル名・作例・ファミリー分類 | デプロイメント管理者（super_admin）、または許可されたテナント管理者 | 管理 → 推論エンジン → モデルカタログ → 登録済み | [推論エンジンにモデルを取り込む](../operate/engines/models.ja.md#登録済みの行を整える) |
+| カタログのモデル名・作例・ファミリー分類 | デプロイメント管理者（super_admin）、または許可されたテナント管理者 | 管理 → 推論エンジン → モデルカタログ → 登録済み | [推論エンジンにモデルを取り込む](../operate/engines/models.ja.md#登録済みの項目を整える) |
 | 配布元の量子化一覧と、GPU クラスに収まるかの判定 | デプロイメント管理者（super_admin）、または許可されたテナント管理者 | 管理 → 推論エンジン → モデルカタログ → 登録済み | [推論エンジンにモデルを取り込む](../operate/engines/models.ja.md#別のサイズやバージョンに替える) |
 | Hugging Face / Civitai のトークン（ログインが必要なモデル取り込み）| デプロイメント管理者（super_admin）| 管理 → API トークン | [推論エンジンにモデルを取り込む](../operate/engines/models.ja.md#トークンを登録する) |
 | Civitai Red 検索（Civitai の NSFW 向け別ドメイン）| デプロイメント管理者（super_admin）、デプロイメントで有効な場合 | 管理 → API トークン | [推論エンジンにモデルを取り込む](../operate/engines/models.ja.md#トークンを登録する) |
