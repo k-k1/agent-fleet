@@ -1,5 +1,5 @@
 ---
-audience: "someone using Agent Fleet without touching the terminal"
+audience: "users operating Agent Fleet without a terminal"
 source_of_truth: "the Console itself (when it disagrees with this page, the Console is right)"
 ---
 
@@ -7,40 +7,39 @@ source_of_truth: "the Console itself (when it disagrees with this page, the Cons
 
 English | [日本語](without-terminal.ja.md)
 
-This page is for using Agent Fleet with buttons and input boxes only, without typing commands.
-Asking the AI questions, translating, reading documents and following development all work without opening a terminal.
+Use Agent Fleet through buttons and input fields in the Console without running terminal commands. Asking questions, translating text, reading documents, and tracking development progress all work without opening a terminal.
 
-## How it works
+## Available views
 
-| What you do | Where |
+| Task | View |
 |---|---|
-| Ask the AI a question, have it translate or tidy up text | The **Assistants** view |
-| Jot down requests and hand them to development | The **Memo queue** view |
-| Read documents and slides | The **Files** view |
-| See how far development has got | The **Sessions** view |
-| Read a conversation another member shared with you | The **Shared sessions** view |
+| Ask AI questions, translate, or draft and edit text | **Assistants** view |
+| Record requests and pass them to development | **Memo queue** view |
+| Read documents and slides | **Files** view |
+| Monitor development progress | **Sessions** view |
+| Read conversations shared by other members | **Shared sessions** view |
 
 ## Read these first
 
-| Order | Page | What it covers |
+| Order | Page | Covers |
 |---|---|---|
-| 1 | [Start your first session](quickstart.md) | Sign in, start the workspace and connect an agent. Under "Where do you want to start?", choose **Start chatting** |
-| 2 | [Find your way around the screen](console-tour.md) | What sits where on the screen |
-| 3 | [Ask an assistant](../chat/assistant.md#start-a-chat) | How to ask for answers, translations and summaries, and how a chat differs from a session |
-| 4 | [Use translation and purpose-built assistants](../chat/purpose-assistants.md) | Translate files and use assistants made for one job |
-| 5 | [View documents and diagrams](../files/view.md) | Read documents in the browser |
-| 6 | [Hand a file to a session](../files/send.md) | Have a file translated or summarised |
-| 7 | [Collect memos and hand them over](../chat/memos.md) | Collect requests and hand them over together |
-| 8 | [Read a session's state](../sessions/status.md) | Read development progress from the row marks |
-| 9 | [Read a conversation shared with you](../team/share.md#read-a-conversation-shared-with-you) | Open a conversation another member shared and check your access |
-| 10 | [Use it on a phone](phone.md) | Check progress while you are out |
+| 1 | [Start your first session](quickstart.md) | Signing in, starting the workspace, and connecting an agent (select **Start chatting** under "Where do you want to start?") |
+| 2 | [Find your way around the screen](console-tour.md) | Names and layout of each Console area |
+| 3 | [Ask an assistant](../chat/assistant.md#start-a-chat) | Requesting answers, translations, and summaries, and how chats differ from sessions |
+| 4 | [Use translation and purpose-built assistants](../chat/purpose-assistants.md) | Translating files and using task-specific assistants |
+| 5 | [View documents and diagrams](../files/view.md) | Viewing documents and diagrams in the browser |
+| 6 | [Hand a file to a session](../files/send.md) | Sending selected files or ranges for translation or summarization |
+| 7 | [Collect memos and hand them over](../chat/memos.md) | Collecting requests in the memo queue and sending them together |
+| 8 | [Read a session's state](../sessions/status.md) | Tracking development progress from status badges |
+| 9 | [Read a conversation shared with you](../team/share.md#read-a-conversation-shared-with-you) | Opening shared conversations and checking permissions |
+| 10 | [Use it on a phone](phone.md) | Checking progress and replying from a mobile browser |
 
-- The "Develop in a repository" steps (connecting a Git service, launching sessions) can be skipped if you do not use them
-- You can stop the workspace when you are done. Press **Start** next time to bring it back ([Stop the workspace at the end of the day](end-of-day.md))
+- You can skip the "Develop in a repository" steps (connecting a Git service and launching repository sessions) if you do not need them.
+- You can stop the workspace when finished and press **Start** next time to resume ([Stop the workspace at the end of the day](end-of-day.md)).
 
-## When it goes wrong
+## Troubleshooting
 
-The first things to try, and the frequent questions, are in [Read the frequently asked questions](../troubleshooting/faq.md).
+Initial checks and common answers are in [Read the frequently asked questions](../troubleshooting/faq.md).
 
 ## Related
 

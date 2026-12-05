@@ -1,64 +1,63 @@
 ---
 audience: "someone about to start using Agent Fleet"
-source_of_truth: "the Console's strings for the screen words, the glossary for their meaning"
+source_of_truth: "the Console's strings for screen terms, the glossary for definitions"
 ---
 
 # Terms and the big picture
 
 English | [日本語](concepts.ja.md)
 
-How the words in this guide and on the screen relate to each other. After reading it you know how tenants, workspaces,
-sessions and agents nest inside one another.
+This page defines the core terms used in the Console and this guide, and explains how tenants, workspaces, sessions, and agents relate.
 
-## How it works
+## Hierarchy
 
-| What you do | What the agent does |
-|---|---|
-| Sign in to a tenant and start your own workspace | — |
-| Put repositories in the workspace and launch sessions | Reads and writes that repository's working copy inside the session |
-| Sign in to agents and outside services through connections | Uses the models and outside services with the connected accounts |
-
-Nested, it looks like this.
+Agent Fleet components nest inside one another as follows:
 
 ```
 Deployment (one installation of Agent Fleet)
-└─ Tenant (a team or a department)
-   └─ Your workspace (your own working environment)
-      ├─ Repositories (working copies, worktrees)
-      │  └─ Sessions (one piece of work handed to an agent)
-      ├─ Other sessions (ones running in home or a shell)
-      └─ Assistant chats (questions that need no repository)
+└─ Tenant (a team or department)
+   └─ Workspace (a member's dedicated environment)
+      ├─ Repositories (working directories, Git worktrees)
+      │  └─ Sessions (one unit of work delegated to an agent)
+      ├─ Other sessions (running in home or a shell)
+      └─ Assistant chats (conversations without a repository)
 ```
 
-## Terms
+The basic workflow works as follows:
 
-| Word on screen | Meaning |
+1. Sign in to a tenant and start your dedicated workspace.
+2. Place repositories in the workspace and launch sessions. Inside a session, the agent reads and writes that repository's working directory or worktree.
+3. Log in to agents and external services through connections. The agent uses those connected accounts to access models and external services.
+
+## Core terms
+
+| Screen term | Meaning |
 |---|---|
-| Tenant | One team or department. Members of different tenants cannot see each other |
-| Workspace | Your own working environment. Repositories, uncommitted work and sessions live in it. What is inside stays when you stop it |
-| Workspace action bar | The strip with workspace start and stop, Start, pane splitting and more |
-| Activity bar | The column of icons at the left edge. It chooses what the left pane shows and opens Home and other panes |
-| Session | One piece of work handed to an agent: its conversation, its working place and its running state |
-| Agent | The coding AI that runs in a session (Claude Code, Codex, OpenCode and others) |
-| Execution method | How a session runs: Managed, operated from a chat, or Terminal (CLI), where you operate the agent's own screen in a terminal |
-| Working copy | The repository folder inside the workspace that is actually edited |
-| Worktree | Another working copy of the same repository. One per session keeps parallel work from colliding |
-| Assistant | A purpose-built chat that uses no repository. It is not a session |
-| Memo queue | A place to jot down instructions and send them to a session together later |
-| Connection | A credential registered in the Console (agents, Git services, issue trackers and so on) |
-| Pane | One section of the main area. You can lay out several |
+| Tenant | One team or department. Members of different tenants cannot see each other. |
+| Workspace | A member's dedicated working environment. Repositories, uncommitted changes, and sessions live inside it and persist when stopped. |
+| Workspace action bar | The bar containing workspace start/stop, Start, pane splitting, and related controls. |
+| Activity bar | The vertical column of icons along the left edge. It selects the view in the left pane and opens Home and other panes. |
+| Session | One unit of work delegated to an agent, bundling its conversation, working directory, and execution state. |
+| Agent | The coding AI running in a session (such as Claude Code, Codex, or OpenCode). |
+| Execution method | How a session runs: Managed (operated from the chat view) or Terminal (CLI) (operating the agent's interactive screen in a terminal). |
+| Working directory | The repository folder inside the workspace that is actually edited (Subversion checkouts are referred to as working copies). |
+| Worktree | An independent working directory checked out from the same Git repository. Assigning one per session keeps parallel work from colliding. |
+| Assistant | A purpose-built chat that uses no repository. It is distinct from a session. |
+| Memo queue | A place to record instructions and send them to a session together later. |
+| Connection | Credentials registered in the Console (for agents, Git services, issue trackers, and similar). |
+| Pane | One subdivision of the main area. Multiple panes can be arranged side by side. |
 
-## Signing in and logging in
+## Signing in vs. logging in
 
-This guide keeps two words apart.
+This guide distinguishes two terms by authentication target:
 
-| Word | Used for |
+| Term | Target |
 |---|---|
-| Sign in | Getting into Agent Fleet (the Console) |
-| Log in | Getting into an agent or an outside service (claude, GitHub, AWS and so on) |
+| Sign in | Authenticating to Agent Fleet (the Console) |
+| Log in | Authenticating to an agent or external service (Claude, GitHub, AWS, etc.) |
 
 ## Related
 
-- [Glossary](../../ref/glossary.md): screen words and the words in the code
+- [Glossary](../../ref/glossary.md): mapping between screen terms and implementation terms
 - [Find your way around the screen](console-tour.md)
 - [Start a session](../sessions/start.md)

@@ -1,38 +1,38 @@
 ---
-audience: "Console からエージェントを動かす人"
-source_of_truth: "Console そのもの（画面と食い違ったら画面が正）"
+audience: "Console からエージェントを実行するユーザー"
+source_of_truth: "Console の画面（記述と画面が異なる場合は画面が正）"
 ---
 
 # やりたいことから探す
 
 [English](README.md) | 日本語
 
-1 ページに 1 つの「やりたいこと」をまとめています。
+機能や操作ごとに 1 ページでまとめています。
 
 ## はじめに
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
-| [Agent Fleet でできること](start/overview.ja.md) | 何ができて、どのページから読めばいいかを知る |
-| [最初のセッションを始める](start/quickstart.ja.md) | サインインしてから、最初の返事を受け取るまでを進める |
-| [用語と全体像](start/concepts.ja.md) | テナント・ワークスペース・セッション・エージェントの関係を知る |
-| [画面の見かた](start/console-tour.ja.md) | 上部バー・ワークスペース操作バー・アクティビティバー・左ペイン・メイン領域のどこに何があるかを知る |
-| [キーボードとコマンドパレットで操作する](start/shortcuts.ja.md) | ショートカットとコマンドパレットで、マウスを使わずに動かす |
-| [画面を分けて並べる](start/panes.ja.md) | セッションやファイルをペインに並べ、配置を選ぶ |
-| [スマートフォンで使う](start/phone.ja.md) | スマートフォンから進み具合を見て、返事をする |
-| [一日の終わりにワークスペースを止める](start/end-of-day.ja.md) | 作業を残したままワークスペースを止め、「要再起動」に対応する |
-| [ターミナルを使わない人のための入口](start/without-terminal.ja.md) | チャット・閲覧・進み具合の確認だけで使う |
+| [Agent Fleet でできること](start/overview.ja.md) | 主な機能と最初に読むページの案内 |
+| [最初のセッションを始める](start/quickstart.ja.md) | サインインから最初の応答を受け取るまでの手順 |
+| [用語と全体像](start/concepts.ja.md) | テナント、ワークスペース、セッション、エージェントの階層関係 |
+| [Console の画面構成](start/console-tour.ja.md) | 上部バー、ワークスペース操作バー、アクティビティバー、左ペイン、メイン領域の配置 |
+| [キーボードとコマンドパレットで操作する](start/shortcuts.ja.md) | ショートカットとコマンドパレットを使ったキーボード操作 |
+| [画面を分けて並べる](start/panes.ja.md) | ペイン分割によるセッションやファイルの並列表示と配置の選択 |
+| [スマートフォンで使う](start/phone.ja.md) | モバイルブラウザでの進捗確認と応答手順 |
+| [一日の終わりにワークスペースを止める](start/end-of-day.ja.md) | 作業を保持したワークスペース停止と「要再起動」への対応 |
+| [ターミナルを使わない人のための入口](start/without-terminal.ja.md) | チャット、閲覧、進捗確認のみで行う基本操作 |
 
 ## セッション
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
-| [セッションを始める](sessions/start.ja.md) | 「はじめる」から、エージェント・モデル・最初のプロンプトを決めてセッションを起動する |
-| [スペースで作業を始める](sessions/spaces.ja.md) | リポジトリのない作業に `~/spaces` の専用フォルダを用意し、「はじめる」から始める |
-| [worktree で並行して作業する](sessions/worktrees.ja.md) | セッションごとに専用の作業コピーを作り、同じリポジトリで並行して作業する |
-| [Issue やチケットから始める](sessions/from-issues.ja.md) | 課題管理の一覧にある課題やプルリクエストから、セッションを始める |
-| [セッションの状態を確認する](sessions/status.ja.md) | 行の印と通知で、どのセッションが返事を待っているかを知る |
-| [セッションに返事をする](sessions/reply.ja.md) | 会話を読み、質問・プラン・許可のカードに答え、続きの指示を送る |
+| [セッションを始める](sessions/start.ja.md) | 「はじめる」からエージェント、モデル、最初のプロンプトを指定してセッションを起動する |
+| [スペースで作業を始める](sessions/spaces.ja.md) | リポジトリのない作業用に `~/spaces` の専用フォルダを用意し、「はじめる」から開始する |
+| [worktree で並行して作業する](sessions/worktrees.ja.md) | セッションごとに専用のワークツリーを作成し、同じリポジトリで並行作業する |
+| [Issue やチケットから始める](sessions/from-issues.ja.md) | 課題管理一覧の課題やプルリクエストからセッションを開始する |
+| [セッションの状態を確認する](sessions/status.ja.md) | バッジや通知から応答待ちのセッションを確認する |
+| [セッションに返事をする](sessions/reply.ja.md) | 会話を確認し、質問、プラン、許可のカードに応答して次の指示を送る |
 | [送る内容を保留する・ターンを止める](sessions/queue.ja.md) | ターン中の指示を溜めて順に送り、キューがあるときにターンを止める |
 | [プランにコメントする・レビューさせる](sessions/plans.ja.md) | プランの箇所にコメントを付けて返し、別のエージェントにレビューさせる |
 | [スキルやコマンドを呼び出す](sessions/skills.ja.md) | セッションで呼べるスキルやコマンドを、一覧から選んで入力欄に入れる |
@@ -42,25 +42,25 @@ source_of_truth: "Console そのもの（画面と食い違ったら画面が正
 | [回答を自分の言語で読む](sessions/translate.ja.md) | 別の言語で書かれた回答を、セッションに新しい指示を送らずに翻訳して読む |
 | [セッションを止める・再開する](sessions/stop-resume.ja.md) | セッションをいったん止めて、あとで止めたところから続ける |
 | [終わったら止める・動かしたままにする](sessions/auto-stop.ja.md) | 作業が終わったら止まるようにする。長い作業を自動停止させない |
-| [終わったセッションを片付ける](sessions/cleanup.ja.md) | セッションをアーカイブし、要らない作業コピーやブランチを消す。消したものはごみ箱から戻す |
+| [終わったセッションを片付ける](sessions/cleanup.ja.md) | セッションをアーカイブし、不要なワークツリーやブランチを削除する（削除した項目はごみ箱から復元可能） |
 | [使いすぎたセッションを予算で止める](sessions/budget.ja.md) | 推定の費用が予算に達したら、セッションを止める |
 | [別のセッションやエージェントに引き継ぐ](sessions/handoff.ja.md) | 会話を新しいセッションや別の種類のエージェントで続ける |
 
 ## コード
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [Git のサービスを接続する](code/connect-git.ja.md) | GitHub や Bitbucket を接続して、private リポジトリをクローン・push する |
 | [リポジトリをクローンする](code/clone.ja.md) | リポジトリをワークスペースに持ってくる。何もないところから始める |
 | [内蔵の Git を使う](code/internal-git.ja.md) | 外部のサービスを使わずに、テナントの中にリポジトリを置く |
-| [リポジトリからセッションを起動する](code/launch-from-repo.ja.md) | リポジトリの行からセッションを起動し、行のバッジで状態を読む |
+| [リポジトリからセッションを起動する](code/launch-from-repo.ja.md) | 対象リポジトリからセッションを起動し、バッジで状態を確認する |
 | [Git Flow を初期化する](code/git-flow.ja.md) | 課題から作るブランチを、git-flow の流儀にそろえる |
 | [コミットグラフでコミットする](code/commit.ja.md) | 履歴と差分を見て、ターミナルを開かずにコミットする |
 | [Subversion のリポジトリを使う](code/svn.ja.md) | Subversion のリポジトリをチェックアウトして、セッションで作業する |
 
 ## ファイルとターミナル
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [ファイルを見る・ダウンロードする](files/browse.ja.md) | ワークスペースのファイルをたどって開き、ファイルやフォルダをダウンロードする |
 | [ドキュメントや図を表示する](files/view.ja.md) | Markdown・スライド・`.drawio` の図・PDF・Office の文書を Console で読む |
@@ -70,7 +70,7 @@ source_of_truth: "Console そのもの（画面と食い違ったら画面が正
 
 ## プレビュー
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [起動した Web アプリを見る](preview/browser-pane.ja.md) | ワークスペースで起動した Web アプリを、ブラウザペインや軽量プレビューで開く |
 | [プレビュー用のサブドメインを使う](preview/subdomains.ja.md) | アプリをルート直下の URL で開き、同僚やテナントの外の人に見せる |
@@ -79,9 +79,9 @@ source_of_truth: "Console そのもの（画面と食い違ったら画面が正
 
 ## エージェント
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
-| [エージェントを選ぶ](agents/choose.ja.md) | 契約に合うエージェントを選んで接続し、既定モデルや使わないモデルを決める |
+| [エージェントを選ぶ](agents/choose.ja.md) | 契約に合うエージェントを選んで接続し、デフォルトモデルや使わないモデルを決める |
 | [Claude を接続する](agents/claude.ja.md) | Claude Code をセッションで動かす。リモートコントロールを使う |
 | [Codex を接続する](agents/codex.ja.md) | ChatGPT のサブスクか API キーで Codex を動かす |
 | [OpenCode を接続する](agents/opencode.ja.md) | いくつものプロバイダーのモデルを、OpenCode で切り替えて使う |
@@ -90,14 +90,14 @@ source_of_truth: "Console そのもの（画面と食い違ったら画面が正
 | [Kiro を接続する](agents/kiro.ja.md) | Kiro を導入し、Builder ID などで動かす |
 | [Antigravity を接続する](agents/agy.ja.md) | Google アカウントで Antigravity CLI を動かす |
 | [Muse Code を接続する](agents/muse.ja.md) | Muse Code を導入し、Meta のアカウントか API キーで動かす |
-| [lcpp を使う](agents/lcpp.ja.md) | 配備の llama.cpp エンジンや自分の llama-server でセッションを動かす |
+| [lcpp を使う](agents/lcpp.ja.md) | デプロイメントの llama.cpp エンジンや自分の llama-server でセッションを動かす |
 | [料金と使用量を確かめる](agents/usage.ja.md) | モデルの定価、利用枠の残り、トークンを何に使ったかを見る。RTK で節約する |
-| [作業のしかたを一度だけ書いておく](agents/instructions.ja.md) | 毎回の頼みごとを、すべてのエージェントに伝わるように書いておく |
+| [作業方法を一度だけ書いておく](agents/instructions.ja.md) | 毎回の頼みごとを、すべてのエージェントに伝わるように書いておく |
 | [手元の Claude Code の設定を持ち込む](agents/bring-claude-setup.ja.md) | 自分のスキル・サブエージェント・フックをワークスペースでも使う |
 
 ## フリート
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [セッションをカードで見る](fleet/overview.ja.md) | 動いているセッションをカードで並べ、返事を待っているものを見つける |
 | [セッションのつながりを時系列で見る](fleet/graph.ja.md) | どのセッションがどれを起動し、何が行き来したかを時間軸の図で見る |
@@ -113,11 +113,11 @@ source_of_truth: "Console そのもの（画面と食い違ったら画面が正
 
 ## 連携
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
-| [AWS SSO を使う](integrations/aws-sso.ja.md) | エージェントに、あなたの権限で AWS のコマンドを実行してもらう |
+| [AWS SSO を使う](integrations/aws-sso.ja.md) | ユーザーの権限でエージェントに AWS のコマンドを実行させる |
 | [SSM で EC2 にログインする](integrations/aws-ssm.ja.md) | EC2 に、ブラウザのターミナルからログインする |
-| [Google Cloud を使う](integrations/gcloud.ja.md) | エージェントに、あなたの権限で Google Cloud のコマンドを実行してもらう |
+| [Google Cloud を使う](integrations/gcloud.ja.md) | ユーザーの権限でエージェントに Google Cloud のコマンドを実行させる |
 | [セッションに MCP サーバーを追加する](integrations/mcp-servers.ja.md) | 社内のツールや外部のサービスを、MCP サーバーとしてエージェントに使わせる |
 | [課題管理サービスを接続する](integrations/issue-tracker.ja.md) | Jira の課題や GitHub の Issue を「課題管理」ビューに並べ、そこからセッションを始める |
 | [Jira を使う](integrations/jira.ja.md) | エージェントに、Jira の課題を読んだり起票したりしてもらう |
@@ -129,16 +129,16 @@ source_of_truth: "Console そのもの（画面と食い違ったら画面が正
 
 ## 画像
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [画像ギャラリーを使う](images/gallery.ja.md) | フォルダの画像をカードで並べて見比べる |
-| [画像を生成する](images/generate.ja.md) | エージェントを使わずに、配備のエンジンで絵をまとめて作る |
+| [画像を生成する](images/generate.ja.md) | エージェントを使わずに、デプロイメントのエンジンで画像をまとめて生成する |
 | [スタジオで画像を仕上げる](images/studio.ja.md) | エージェントと話しながら、画像生成の下書きを直す |
 | [セッションに画像を作らせる](images/from-session.ja.md) | 会話の中で、エージェントに画像を作ってもらう |
 
 ## ワークスペース
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [ワークスペースを作り直す](workspace/recreate.ja.md) | 壊れた環境を、最新のイメージで作り直す |
 | [マシンと使用状況を見る](workspace/machine.ja.md) | マシンのサイズと、メモリ・ディスクの使い方を確かめ、ディスクの空きを作る |
@@ -150,7 +150,7 @@ source_of_truth: "Console そのもの（画面と食い違ったら画面が正
 
 ## チーム
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [セッションをメンバーに渡す](team/hand-over.ja.md) | 共有しているメンバーに、セッションの続きを引き継いでもらう |
 | [受信箱でチームメイトに頼む](team/inbox.ja.md) | メンバーにメッセージや依頼を送り、引き受けた人がセッションを始める |
@@ -159,17 +159,17 @@ source_of_truth: "Console そのもの（画面と食い違ったら画面が正
 
 ## チャット
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [アシスタントに質問する](chat/assistant.ja.md) | リポジトリなしで質問する。長い会話を圧縮し、作業計画を残す |
 | [翻訳や専用のアシスタントを使う](chat/purpose-assistants.ja.md) | ファイルを翻訳・要約する。自分用のアシスタントを作り、[設定 › AI 補助](chat/purpose-assistants.ja.md#ai-補助を設定する) で機能を選ぶ |
 | [メモをためて渡す](chat/memos.ja.md) | 思いついた指示をためて整理し、まとめてセッションに送る |
-| [メモを自動で実行する](chat/memo-auto-run.ja.md) | カテゴリのメモを、あなたの指示でセッションとして実行させる。「今すぐ実行」でも自動でも |
+| [メモを自動で実行する](chat/memo-auto-run.ja.md) | カテゴリのメモを、指定した指示でセッションとして実行する（「今すぐ実行」または自動実行） |
 | [自動実行の設定をリポジトリに置く](chat/memo-auto-run-repo-file.ja.md) | カテゴリの自動実行の設定を `.agent-fleet/autorun.yaml` に置き、違いを Console で承認する |
 
 ## メモリ
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [どのメモリを使うか決める](memory/which-memory.ja.md) | 指示のファイル・エージェント自身のメモリ・Agent Fleet のメモリの違いを知り、どれを使うか決める |
 | [エージェントのメモリを見る・直す](memory/overview.ja.md) | エージェントが覚えたことを読み、書き直し、ピン留めし、忘れさせる |
@@ -183,7 +183,7 @@ source_of_truth: "Console そのもの（画面と食い違ったら画面が正
 
 ## 外からつなぐ
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [外部の Claude からワークスペースを動かす](outside/external-claude.ja.md) | 手元の Claude Code や Claude Desktop から、トークンでセッションを動かす |
 | [リモートの MCP クライアントをサインインでつなぐ](outside/oauth-client.ja.md) | claude.ai・ChatGPT・Claude Code・Codex を、トークンなしでつなぐ |
@@ -191,7 +191,7 @@ source_of_truth: "Console そのもの（画面と食い違ったら画面が正
 
 ## 設定
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [表示とアカウントを変える](settings/display.ja.md) | 言語・タイムゾーン・テーマ・フォントを変え、サインイン方法を追加する |
 | [通知を受け取る](settings/notifications.ja.md) | 通知の種類ごとに、未読ドット・OS の通知・読み上げを選ぶ |
@@ -199,13 +199,13 @@ source_of_truth: "Console そのもの（画面と食い違ったら画面が正
 
 ## セキュリティ
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [認証情報を安全に扱う](security/credentials.ja.md) | トークンやキーをどこに置き、どこに書かないかを知る |
 
-## 困ったとき
+## トラブルシューティング
 
-| ページ | できること |
+| ページ | 主な内容 |
 |---|---|
 | [ワークスペースが起動しない・止まった](troubleshooting/workspace.ja.md) | 電源ボタンの横のバッジや、起動・ディスクのメッセージから直し方を探す |
 | [セッションが再開できない・見当たらない](troubleshooting/sessions.ja.md) | 消えた・再開できない・途中で止まったセッション、共有や定時実行の不調を直す |
