@@ -1,109 +1,98 @@
 ---
-audience: "People who want an assistant for translating files or for a fixed purpose"
-source_of_truth: "The Console's file context menu, the Create assistant screen and the Settings > AI assistance screen"
+audience: "users who want assistants for file translation or purpose-built workflows"
+source_of_truth: "the Console's file context menu, the Create assistant screen, and the Settings > AI assistance screen"
 ---
 
 # Use translation and purpose-built assistants
 
 English | [日本語](purpose-assistants.ja.md)
 
-A right-click on a file is enough to have an assistant translate or summarize it. For a recurring purpose, make an
-assistant of your own with its role and tone written down. Use [Settings › AI assistance](#set-up-ai-assistance)
-to configure workspace-wide features such as title and reply suggestions.
-
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Right-click a file and pick "Translate with assistant" or "Summarize with assistant" | Reads the file and returns only the translation or the key points |
-| Make an assistant of your own | Answers in the role and tone its persona describes, using only the tools you allowed |
-| Choose features in the AI assistance settings | Suggests titles and replies or translates answers, depending on which features you enable |
+Right-click any file to have an assistant translate or summarize it, or create custom assistants with a defined role and tone for recurring tasks. Configure workspace-wide helpers such as title and reply suggestions under [Settings › AI assistance](#set-up-ai-assistance).
 
 ## Translate or summarize a file
 
-1. Right-click the file in the **Files** view of the left pane
-2. Pick "**Translate with assistant**" or "**Summarize with assistant**"
-3. A new chat opens with the request and the file's path in the input box. Check it and send
+1. Right-click the file in the **Files** view of the left pane.
+2. Select **Translate with assistant** or **Summarize with assistant**.
+3. A new chat opens with the request and file path prefilled in the input box. Review and send.
 
-| You pick | You get back |
+| Option | Output |
 |---|---|
-| Translate with assistant | The translation only. Whether it goes into Japanese or English is decided from the original, and the Markdown formatting is kept |
-| Summarize with assistant | The key points in bullets, in the language of the original |
+| Translate with assistant | Returns only the translation. Direction (Japanese ↔ English) is inferred from the source text, preserving Markdown formatting. |
+| Summarize with assistant | Returns bulleted key points in the same language as the source file. |
 
-- Translation ignores the **Reply language** in ⚙ Settings → "**Assistant**": the direction always follows the original
-- To save the translation to another file, or to translate a large file in parts, ask a session ([Start a session](../sessions/start.md))
-- Reading a session's answers in your own language is a separate feature ([Read an answer in your own language](../sessions/translate.md))
+- Translation ignores **Reply language** under **⚙ Settings → Assistant**; direction always follows the source text.
+- To write translations to a new file or process large files in sections, use a session instead ([Start a session](../sessions/start.md)).
+- Translating session replies into your display language is handled separately ([Read an answer in your own language](../sessions/translate.md)).
 
 ## Make your own assistant
 
-1. Press **+** in the **Assistants** view and pick "**Create assistant**" at the bottom of the list
-2. Fill in the fields below and press "**Create**"
-3. From then on, start a chat with it from the same **+** list. The pencil button edits it and the trash button deletes it. Deleting it keeps the conversations you had
+1. Click **+** in the **Assistants** view and select **Create assistant** at the bottom of the list.
+2. Fill in the fields below and click **Create**.
+3. Select the new assistant from the **+** list to start a chat. Use the pencil button to edit or the trash button to delete (existing conversations are preserved after deletion).
 
 ![The "Create assistant" dialog with Name, Description (greeting shown at start), Icon, Agent, Model (optional), Read-aloud voice, Persona (system prompt), Tool permissions, MCP servers (optional) and Knowledge directories](../../assets/chatpages-create-en-light.webp)
 
-| Field | What goes in |
+| Field | Value |
 |---|---|
-| Name | The name shown in the list |
-| Description (greeting shown at start) | The self-introduction shown before the conversation starts. Sum up in a line what it can do |
-| Icon | The icon shown in the list |
-| Agent | The CLI that answers |
-| Model (optional) | Left empty, it uses the model chosen for that agent under **Assistant models** in ⚙ Settings → "Assistant" |
-| Read-aloud voice (optional) | The voice used when this assistant's answers are read aloud |
-| Persona (system prompt) | The role, the tone and the rules to keep. Left empty, it acts as a general-purpose assistant |
-| Tool permissions | Pick from the table below |
-| MCP servers (optional) | Servers connected to this assistant's chat. The list holds the built-in integrations and what you registered in [Add an MCP server to your sessions](../integrations/mcp-servers.md) |
-| Knowledge directories (optional, one per line) | Directories holding documents for it to read, as absolute paths inside the container |
+| Name | Display name shown in the assistant list. |
+| Description (greeting shown at start) | Self-introduction shown before the conversation starts. Summarize in one line what it can do. |
+| Icon | Icon shown in the assistant list. |
+| Agent | CLI used to generate responses. |
+| Model (optional) | When empty, uses the model configured for that agent under **Assistant models** in **⚙ Settings → Assistant**. |
+| Read-aloud voice (optional) | Voice used when reading this assistant's responses aloud. |
+| Persona (system prompt) | Role, tone, and rules to follow. Leave empty for a general-purpose assistant. |
+| Tool permissions | Access scope selected from the table below. |
+| MCP servers (optional) | MCP servers attached to this assistant's chats, including built-in integrations and servers registered via [Add an MCP server to your sessions](../integrations/mcp-servers.md). |
+| Knowledge directories (optional, one per line) | Absolute container paths to directories containing reference documents. |
 
-For a translator, for example, put "Send me text and I'll translate between Japanese and English." in the description and "You are a technical-document translator. Return only the translated text." in the persona.
+For example, a translation assistant can use `"Send me text and I'll translate between Japanese and English."` as the description and `"You are a technical-document translator. Return only the translated text."` as the persona.
 
 ### Choose the tool permissions
 
-| Tool permissions | What it can do |
+| Tool permissions | Capabilities |
 |---|---|
-| None | Answers inside the chat without external tools. Enough for translation and summaries |
-| AF read | Reads your workspace's session list, states and output. It cannot write |
-| AF write | On top of reading, sends prompts to sessions. It works on your behalf, so choose it only for a purpose you trust |
+| None | Replies inside chat without external tools. Sufficient for translation and summarization. |
+| AF read | Reads your workspace's session list, states, and outputs (read-only). |
+| AF write | In addition to reading, sends prompts to sessions. Grant only to trusted workflows. |
 
-The built-in Fleet Operator is an example of "AF write" ([the Fleet Operator](../fleet/operator.md)).
+The built-in Fleet Operator uses **AF write** ([the Fleet Operator](../fleet/operator.md)).
 
 ## Set up AI assistance
 
-Use ⚙ Settings → "**AI assistance**" to configure assistance across session chats, the assistant, the File pane and other parts of the workspace.
-The agents and models you choose here handle tasks like suggesting titles and translating answers. Choose the agent and model for assistant conversations under "**Assistant**" in Settings.
+Configure workspace-wide assistance features across session chats, assistants, and the file viewer under **⚙ Settings → AI assistance**. Agents and models selected here run helper tasks such as title generation and translation; conversational assistants use the settings under **⚙ Settings → Assistant**.
 
-| Setting | What it decides |
+| Setting | Description |
 |---|---|
-| Agent priority | The order of CLIs used for assistance. Unconnected and rate-limited CLIs are skipped, and a generation that hits a limit is retried once on the next CLI |
-| Model for short labels | The model for titles, branch names and reply suggestions |
-| Model for prose | The model for file-edit suggestions and work-plan updates. Its default is one step above the short-label one |
+| Agent priority | Order of CLIs for assistance generation. Unconnected or rate-limited CLIs are skipped, and a request hitting a limit retries once on the next CLI. |
+| Model for short labels | Model used for titles, branch names, and reply suggestions. |
+| Model for prose | Model used for editor edit suggestions and work-plan updates (defaults one tier higher than short labels). |
 
-- Assistance runs all the time, so you can put a cheap, fast CLI on top here, independently of the assistant
-- "**Recommended (currently: …)**" shows what it actually resolves to now. For codex and agy, the recommended short-label model is the one with the lowest published price among the models that CLI lists
-- muse uses the newest model that is not a contributor version. When the list cannot be read, it generates nothing
+- Because assistance runs frequently, you can prioritize fast, inexpensive CLIs separately from your interactive assistant settings.
+- **Recommended (currently: …)** shows the resolved model. For `codex` and `agy`, the recommended short-label model is the lowest-priced listed model.
+- `muse` uses its newest non-contributor model; if the model list cannot be read, assistance generation is skipped.
 
 ### Turn each feature on or off
 
-"**Features that use AI assistance**" has a card per feature. A feature turned off shows no button at all.
+**Features that use AI assistance** displays one card per feature. Disabled features hide their buttons from the UI.
 
-| Feature | Where it is used |
+| Feature | Where used |
 |---|---|
-| Session title suggestion | The title idea shown on a session after a few exchanges, and "**Ask AI to suggest**" in "Rename" |
-| Chat title suggestion | "**Ask AI to suggest**" in an assistant's "Edit title". A chat gets no automatic suggestion |
-| Branch name suggestion | Creating a worktree or renaming a branch |
-| Reply suggestions (session) | The ✨ button in the mirror's input box. It uses tokens only when pressed |
-| Reply suggestions (chat) | The ✨ button in the assistant's input box. Set separately from the session one |
-| Edit suggestions (editor) | Suggests replacement text in the File pane from the selection and your instruction |
-| Work-plan update | The "**Refresh**" button of an assistant's work plan |
-| Answer translation (mirror) | The "**Translate**" button on an answer in a language other than your display language ([Read an answer in your own language](../sessions/translate.md)) |
+| Session title suggestion | Automatic title suggestions after a few turns, and **Ask AI to suggest** under **Rename**. |
+| Chat title suggestion | **Ask AI to suggest** under **Edit title** in assistant chats (no automatic suggestion). |
+| Branch name suggestion | Creating worktrees or renaming branches. |
+| Reply suggestions (session) | The ✨ button in the session mirror input box (consumes tokens only when clicked). |
+| Reply suggestions (chat) | The ✨ button in the assistant input box (configured independently of sessions). |
+| Edit suggestions (editor) | Suggests replacement diffs in the file editor from a selection and prompt. |
+| Work-plan update | The **Refresh** button in an assistant's work plan. |
+| Answer translation (mirror) | The **Translate** button on session replies written in a language other than your display language ([Read an answer in your own language](../sessions/translate.md)). |
 
-- Each card can pick an agent for that feature alone. The default is "**Auto (priority order)**". Fix one agent and you can pick its model too
-- "**Currently uses: …**" on the card is the agent and model the feature actually uses
-- "Answer translation (mirror)" has "**Translate automatically**": answers that arrive while you have the session open are translated as soon as the turn completes. It is off by default, and it is the only translation setting that uses tokens without a press
-- Reply suggestions learned from your input history are a separate feature that uses no AI ([Use reply suggestions](../sessions/reply.md#use-reply-suggestions))
+- Each card can override the agent (default: **Auto (priority order)**). Selecting a specific agent also unlocks model selection for that feature.
+- **Currently uses: …** shows the active agent and model for that card.
+- **Answer translation (mirror)** includes **Translate automatically**, which translates incoming replies in open sessions as soon as a turn completes. Off by default, it is the only translation option that consumes tokens automatically.
+- History-based reply suggestions are a separate non-AI feature ([Use reply suggestions](../sessions/reply.md#use-reply-suggestions)).
 
 ## Related
 
-- [Ask an assistant](assistant.md): starting a chat, compaction, the work plan
-- [Read an answer in your own language](../sessions/translate.md): translate a session's answers to read them
-- [Add an MCP server to your sessions](../integrations/mcp-servers.md): register a server to connect to an assistant
+- [Ask an assistant](assistant.md): starting chats, compaction, and work plans
+- [Read an answer in your own language](../sessions/translate.md): translating session replies
+- [Add an MCP server to your sessions](../integrations/mcp-servers.md): registering MCP servers for assistants

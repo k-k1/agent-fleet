@@ -20,7 +20,7 @@ Diagnose and resolve failures when cloning a repository, authenticating to a pri
 Under **⚙ Settings → Git hosting**, confirm that the service shows **"Connected"**.
 
 - If it is not connected, connect using OAuth or a token. Once connected, cloning and pushing work without entering a token manually.
-- If it is connected and still fails, read the message on the service card. Fixes for **"GitHub could not renew this connection: …"** or rejected Bitbucket tokens are in [Connect a Git service](../code/connect-git.md#when-it-goes-wrong).
+- If it is connected and still fails, read the message on the service card. Fixes for **"GitHub could not renew this connection: …"** or rejected Bitbucket tokens are in [Connect a Git service](../code/connect-git.md#troubleshooting).
 
 ## A session says the submodules are missing or broken
 
@@ -29,7 +29,7 @@ Large submodules may still be downloading when the session starts. Fetching cont
 - A partially fetched submodule is automatically repaired the next time a session starts in that working directory.
 - To repair it immediately, open a terminal in that working directory and run `git submodule update --init --recursive`.
 
-See [Clone a repository](../code/clone.md#when-it-goes-wrong) for details.
+See [Clone a repository](../code/clone.md#troubleshooting) for details.
 
 ## Related
 

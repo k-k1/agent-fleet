@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to keep a session's conversation as a file, or hand it to someone"
+audience: "Anyone who wants to save or share a session's conversation as a file"
 source_of_truth: "\"Export as Markdown\" in the Console's session ⋯ menu"
 ---
 
@@ -7,54 +7,45 @@ source_of_truth: "\"Export as Markdown\" in the Console's session ⋯ menu"
 
 English | [日本語](export.ja.md)
 
-Download a session's whole conversation as a Markdown file.
-You choose from three how much of the tool calls goes in.
+Download a session's entire conversation as a Markdown file with your choice of how much tool-call detail to include. Strings resembling tokens or passwords are automatically masked, though you should review the file before sharing it because masking uses pattern matching.
 
-## How it works
+## Export a conversation
 
-| What you do | What happens |
-|---|---|
-| Choose an export in the session's **⋯** menu | The workspace puts the whole conversation into Markdown, and the file downloads |
-| Read it before you hand it on | Strings that look like tokens or passwords are already masked in it |
-
-## Export
-
-The **⋯** menu of any session that has a conversation offers three items under **"Export as Markdown"**.
+From the **⋯** menu of any session that has a conversation, select one of the three options under **"Export as Markdown"**. The workspace converts the conversation to Markdown and downloads the file.
 
 ![The "Export as Markdown" part of a session's ⋯ menu: "Conversation only (no tools)", "Tool names only" and "Including tool output"](../../assets/conv-export-en-light.webp)
 
-| Item | What goes in |
+| Option | Included content |
 |---|---|
-| **Conversation only (no tools)** | What you and the agent said, asked and planned. No tool calls |
-| **Tool names only** | The above, plus each tool call reduced to one line |
-| **Including tool output** | The above, plus command output and edit diffs |
+| **Conversation only (no tools)** | Messages, questions, and plans from the user and agent, without tool calls. |
+| **Tool names only** | Everything above, plus each tool call condensed to one line. |
+| **Including tool output** | Everything above, plus command output and edit diffs. |
 
-- The **whole conversation** goes in, not just the part the chat view has loaded
-- Thinking and a subagent's own exchanges are left out
-- The workspace has to be running. The session itself may be stopped
+- The **entire conversation** is exported, not only the portion currently loaded in the chat view.
+- Thinking blocks and subagent internal exchanges are excluded.
+- The workspace must be running, though the session itself may be stopped.
 
-## The file
+## Output file specification
 
-| Item | Contents |
+| Item | Specification |
 |---|---|
-| File name | `<session>.md`, or `session.md` when the name itself looks like a secret |
-| Top | The session, the agent, the working folder, the branch and the export time |
-| End | A question the agent is still waiting on |
-| Times | The **Time zone** in **⚙ Settings → "Display"** (by default your browser's zone), the same as in the chat view |
-| Language of the labels | The Console's display language, not the browser's |
+| File name | `<session>.md`, or `session.md` if the session name looks like a secret |
+| Header metadata | Session name, agent, working folder, branch, and export timestamp |
+| Footer | Any unanswered question the agent is still waiting on |
+| Timestamps | **Time zone** from **⚙ Settings → "Display"** (browser time zone by default, matching the chat view) |
+| Label language | Console display language, not browser language |
 
-## Hand it on safely
+## Secret masking
 
-Strings that look like tokens or passwords are masked as `[secret redacted]`.
-The masking is a pattern match, though, and can miss something. **Read the file before you share it.**
+Strings matching token or password patterns are replaced with `[secret redacted]`. Because pattern matching can miss sensitive values, **inspect the exported file before sharing it**.
 
-## When it goes wrong
+## Troubleshooting
 
-### The export failed
+### Export failed
 
-The message says why (the error, or the HTTP status). If the workspace is stopped, start it and try again.
+The notification reports the error message or HTTP status. If the workspace is stopped, start it and retry the export.
 
 ## Related
 
-- [See what a session changed](changes.md): the files it touched, as a list
-- [Read an answer in your own language](translate.md): read an answer translated
+- [See what a session changed](changes.md): list modified files
+- [Read an answer in your own language](translate.md): translate individual agent replies

@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to check what agents wrote into memory, or undo a bad change"
+audience: "anyone who wants to check what agents wrote into memory, or undo an unintended change"
 source_of_truth: "the Changes tab of the Console's Memory view"
 ---
 
@@ -7,17 +7,12 @@ source_of_truth: "the Changes tab of the Console's Memory view"
 
 English | [日本語](changes.ja.md)
 
-What an agent writes into memory is shared with every agent at once, without your approval.
-The Changes tab shows which memory who changed and when, and lets you revert a bad change.
+Use the **Changes** tab to review what changed, who changed it, and when. You can also revert an unintended change.
+Agent saves are shared immediately with every agent without approval.
 
-## How it works
+## Change history
 
-| What you do | What the agent does |
-|---|---|
-| Read the list of changes and their diffs in the Changes tab | Every time it saves a memory, one change is recorded |
-| Revert a bad change, or make agents forget the memory | Uses the reverted text, or no longer sees the memory, from its next read |
-
-Reverting and forgetting never erase history: they are recorded as new changes, so the undo can be undone too.
+Each memory save creates one history entry. Reverting a change or forgetting a memory also creates an entry that can be reverted. Agents use the resulting text or omit the forgotten memory from their next read.
 
 ## Read the list of changes
 
@@ -25,24 +20,24 @@ Open the **Changes** tab of the [Memory view](overview.md#open-the-memory-view).
 
 ![The Changes tab of the Memory view. On the left the list of changes (operation, memory name, scope, author); on the right the selected change's diff with Revert this change and Forget this memory](../../assets/memory-changes-en-light.webp)
 
-| What a row shows | Meaning |
+| Field | Description |
 |---|---|
-| Operation | **created**, **updated**, **forgotten**, **reverted**, **imported**, **pin changed**, **replaced** or **retired**. Changes written by lint show as `lint` (`lint-rename` for a renamed path) |
-| Memory and scope | The memory's name, and its project or **User-wide (shared with every project)**. When one change moved several memories, "+ names" follows |
-| Author | The agent kind and session. Your own actions show as **You (Console)** |
+| Operation | **created**, **updated**, **forgotten**, **reverted**, **imported**, **pin changed**, **replaced** or **retired**. Changes written by lint show as `lint` (`lint-rename` for a renamed path). |
+| Memory and scope | The memory's name, and its project or **User-wide (shared with every project)**. When one change affects multiple memories, "+ names" follows. |
+| Author | The agent kind and session. Your own actions show as **You (Console)**. |
 
-- Pick a row to see its diff on the right. A diff that holds what looks like a secret is not shown
-- **Load older changes** adds 100 more each time, back to the first change
-- From a terminal, `af-memory changes --limit N` lists up to 300
+- Pick a row to see its diff on the right. A diff that holds what looks like a secret is not shown.
+- **Load older changes** adds 100 more each time, back to the first change.
+- From a terminal, `af-memory changes --limit N` lists up to 300.
 
 ## Revert a change
 
-1. Pick the change you want to undo
-2. Press **Revert this change**. It brings the memory back to how it was before that change
-3. In **Revert this change?**, press **Revert this change**
+1. Pick the change you want to undo.
+2. Press **Revert this change**. It brings the memory back to how it was before that change.
+3. In **Revert this change?**, press **Revert this change**.
 
-- Only a memory's **newest** change can be reverted. When it has later changes, "**This memory has later changes. Only the newest change can be reverted.**" appears
-- If the text you bring back looks like a secret, **Possible secrets found** appears with the values masked. Press **I checked, continue** only once you are sure it is not a real secret
+- Only a memory's **newest** change can be reverted. When it has later changes, "**This memory has later changes. Only the newest change can be reverted.**" appears.
+- If the text you bring back looks like a secret, **Possible secrets found** appears with the values masked. Press **I checked, continue** only once you are sure it is not a real secret.
 
 ## Make agents forget a memory
 
@@ -53,13 +48,13 @@ You can undo it from [the Memory view's Forgotten chip](overview.md#forget-a-mem
 
 Earlier versions had a review that had finished sessions suggest memories. It is gone, but the changes it published (author `review`) remain in the list.
 
-1. Pick a change whose author is `review` and press **Undo this review's changes**
-2. Every memory that review published is put back, as new changes
+1. Pick a change whose author is `review` and press **Undo this review's changes**.
+2. Every memory that review published is put back, as new changes.
 
-- A memory someone edited after the review is left as it is and named in the result
-- Running it again retries only what is left
+- A memory someone edited after the review is left as it is and named in the result.
+- Running it again retries only what is left.
 
-## When it goes wrong
+## Troubleshooting
 
 ### "The history holds no text to bring back for this change" appears
 

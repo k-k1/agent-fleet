@@ -8,17 +8,13 @@ source_of_truth: "MiniStack のドキュメントと、af-aws-exec --help"
 [English](aws-emulator.md) | 日本語
 
 オープンソースの AWS API エミュレーター [MiniStack](https://github.com/ministackorg/ministack) をワークスペースの中で動かすと、
-本物のアカウントに触らずに、コード・テンプレート・スクリプトを試せます。
+AWS アカウントに接続せずに、コード、テンプレート、スクリプトをテストできます。
 
-## 全体像
+## 前提条件
 
-| あなたがやること | エージェントがやること |
-|---|---|
-| MiniStack を入れて起動する | 専用のプロファイルを付けて、エミュレーターにコマンドを送る |
-| 専用のプロファイルを `~/.aws/config` に書く | 試行錯誤をエミュレーターの中で済ませる |
-| 仕上げに本物の AWS で確かめる | `af-aws-exec` で本物のアカウントに対して実行する |
+ワークスペースに MiniStack をインストールします。ワークスペースイメージには含まれていません。PyPI からのインストールには Docker が不要で、MiniStack は数秒で起動します。
 
-MiniStack は PyPI から入れれば Docker が要らず、数秒で起動します。イメージには入っていないので、自分で入れてください。
+エミュレーターに送信するコマンドには、`~/.aws/config` で専用プロファイルを作成します。実際の AWS アカウントで最終確認する場合は `af-aws-exec` を使用します。
 
 ## MiniStack を入れて起動する
 
@@ -27,7 +23,7 @@ python3 -m venv ~/.local/ministack && ~/.local/ministack/bin/pip install minista
 GATEWAY_PORT=14566 ~/.local/ministack/bin/ministack
 ```
 
-- ポートはほかのセッションと共有です。空いている番号を選んでください。既定の 4566 は使われていることがあります。
+- ポートはほかのセッションと共有です。空いている番号を選んでください。デフォルトの 4566 は使われていることがあります。
 - 使い終わったら、サーバーを止めてください。
 
 ## 専用のプロファイルを作る
@@ -46,10 +42,10 @@ aws_secret_access_key = test
 
 | 確かめる場所 | 同じ名前があると |
 |---|---|
-| `aws configure list-profiles` / `~/.aws/credentials` | `~/.aws/credentials` のキーが優先され、本物の認証情報がエミュレーターに送られます |
-| `af-aws-exec --list`（設定画面のプロファイル） | 設定画面の同じ名前のプロファイルが、書き出されなくなります |
+| `aws configure list-profiles` / `~/.aws/credentials` | `~/.aws/credentials` のキーが優先され、本物の認証情報がエミュレーターに送られます。 |
+| `af-aws-exec --list`（設定画面のプロファイル） | 設定画面の同じ名前のプロファイルが、書き出されなくなります。 |
 
-## 使う
+## エミュレーターに対してコマンドを実行する
 
 コマンドには、毎回プロファイルを付けます。
 
@@ -58,7 +54,7 @@ aws --profile ministack s3 mb s3://demo-bucket
 aws --profile ministack s3 ls
 ```
 
-MiniStack は `af-aws-exec` を通しては使いません。`af-aws-exec` は、エンドポイントの設定をわざと外します。
+MiniStack は `af-aws-exec` を通しては使いません。`af-aws-exec` は、エンドポイントの設定を意図的に外します。
 
 ### プロファイルのエンドポイントを読まないツール
 
@@ -73,7 +69,7 @@ MiniStack は `af-aws-exec` を通しては使いません。`af-aws-exec` は�
 シェルに `AWS_ENDPOINT_URL*` や `AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true` が `export` されていると、プロファイルの
 エンドポイントより優先されます。これも確かめてください。
 
-## 本物の AWS に向かわないようにする
+## エミュレーター用のコマンドを AWS から分離する
 
 > [!WARNING]
 > **ダミーのキーをシェルに `export` しないでください**（`AWS_ACCESS_KEY_ID=test` など）。すべてのコマンドがそのキーを持つので、
@@ -83,8 +79,8 @@ MiniStack は `af-aws-exec` を通しては使いません。`af-aws-exec` は�
 
 | ワークスペース | プロファイルを付け忘れたコマンド |
 |---|---|
-| ふつうの構成のワークスペース（AWS の ID を渡さない） | 「Unable to locate credentials」で止まります |
-| 管理者がワークスペース自身のロールを戻しているワークスペース、コンテナを使わずにマシン上で直接動き、マシン自身の認証情報を持つワークスペース | その ID で、本物の AWS に対して動きます |
+| ふつうの構成のワークスペース（AWS の ID を渡さない） | 「Unable to locate credentials」で止まります。 |
+| 管理者がワークスペース自身のロールを戻しているワークスペース、コンテナを使わずにマシン上で直接動き、マシン自身の認証情報を持つワークスペース | その ID で、本物の AWS に対して動きます。 |
 
 2 行目のどちらの場合も、プロファイルを決して省かないでください。詳しくは
 [af-aws-exec](../../ref/cli/af-aws-exec.ja.md#プロファイルの指定が要る理由) にあります。
@@ -97,16 +93,16 @@ MiniStack は `af-aws-exec` を通しては使いません。`af-aws-exec` は�
 リージョンで分かれるかどうかはサービスによります（たとえば S3 Bucket はどのリージョンからも見えます）。
 2 つのセッションを分けるのに、リージョンを頼らないでください。
 
-## できないこと
+## 制約
 
 - **RDS・ElastiCache・ECS は動きません。** これらは本物の Docker コンテナを起動しますが、ワークスペースには Docker がありません。
-- それでも RDS は `available` と答え、`localhost:5432` のようなエンドポイントを返します。そこにあなたのデータベースはなく、
-  ワークスペースの別の PostgreSQL が待ち受けていることがあります。データベースが要るときは [`af-db`](../../ref/cli/af-db.ja.md) を使ってください
+- それでも RDS は `available` と答え、`localhost:5432` のようなエンドポイントを返します。そこにエミュレートされたデータベースはなく、
+  ワークスペースの別の PostgreSQL が待ち受けていることがあります。データベースが必要な場合は [`af-db`](../../ref/cli/af-db.ja.md) を使ってください
   （[データベースを使うテストを動かす](databases.ja.md)）。
 - **エミュレーターです。** ここで動いたテンプレートや IAM ポリシーが、AWS では失敗することがあります。
   試行錯誤に使い、頼る前に本物の AWS で `af-aws-exec` を使って確かめてください。
 
-## 状態を残す
+## エミュレーターの状態を保持する
 
 状態はメモリ上にあり、サーバーを止めると消えます。
 
@@ -115,7 +111,7 @@ MiniStack は `af-aws-exec` を通しては使いません。`af-aws-exec` は�
 | `PERSIST_STATE=1` | サービスの状態（S3 のオブジェクトの中身は残りません） |
 | `S3_PERSIST=1` | S3 のオブジェクトの中身 |
 
-どちらも、既定の置き場は `/tmp` の下です。`/tmp` はワークスペースを起動し直すと消えるので、`STATE_DIR` と `S3_DATA_DIR` を
+どちらも、デフォルトの置き場は `/tmp` の下です。`/tmp` はワークスペースを起動し直すと消えるので、`STATE_DIR` と `S3_DATA_DIR` を
 ホームディレクトリの下のディレクトリにしてください。
 
 ## 関連

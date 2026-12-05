@@ -1,57 +1,49 @@
 ---
-audience: "People who want a finished session to stop, or a long job not to be stopped"
-source_of_truth: "The Console's session-row ⋯ menu (\"Stop when this turn ends\", \"Keep awake\")"
+audience: "People who want a finished session to stop, or a long job protected from idle auto-stop"
+source_of_truth: "The Console's session ⋯ menu (\"Stop when this turn ends\", \"Keep awake\")"
 ---
 
 # Stop when done, or keep a session awake
 
 English | [日本語](auto-stop.ja.md)
 
-You can have a session stop as soon as its work is finished, or, the other way round, keep a long job from being stopped while it runs.
-
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Ask it to "stop when this is done" | Arms a stop, and stops once the current turn ends |
-| Choose "Stop when this turn ends" in the ⋯ menu | The same stop is armed, and it stops once the current turn ends |
-| Choose "Keep awake (4h)" in the ⋯ menu | For 4 hours, neither this session nor the workspace is stopped for being idle |
-
-Either way, the stop is **the resumable stop**. The conversation stays, and you can resume it later from where it stopped.
+You can schedule a session to stop as soon as its current turn ends, or protect a running job from idle auto-stop. Stopping uses the **resumable stop**, which keeps the conversation so you can resume later from where it stopped.
 
 ## Stop when it is done
 
-Use it when you leave a long job running overnight and want the session stopped once it has finished. There are two ways to ask, and both set the same thing.
+Use this when you leave a long task running and want the session stopped once it finishes. Both methods below set the same stop reservation:
 
-- **Ask the session**: send "stop when this is done". The session arms the stop itself
-- **Set it yourself**: choose **"Stop when this turn ends"** in the ⋯ menu
+- **Ask the session**: Send "stop when this is done". The session arms the stop itself.
+- **Set it from the menu**: Choose **"Stop when this turn ends"** in the session's ⋯ menu.
 
 ![The session row's ⋯ menu, with "Keep awake (4h)" and "Stop when this turn ends" near the bottom](../../assets/sessions-menu-en-light.webp)
 
-Once armed, the row carries the badge **"Stops when the running turn ends (resumable)"**. You get one notification when it stops.
+Once armed, the session displays the **"Stops when the running turn ends (resumable)"** badge, and sends one notification when it stops.
 
-- The stop happens **after the running turn ends**. It will not stop while a question is waiting for you or while work is still going
-- **Sending a new instruction releases it.** "Stop when you are done" was said about the work in front of it at the time
-- An Agent notice (a watch firing, a stalled-tree or background-work nudge) does not release it: no notice is typed into a session armed to stop. A watch keeps its notice while the watch lasts, and delivers it once the stop is taken back or the session has stopped (the watch then starts it again). A nudge may be skipped
-- To take it back, choose **"Don't stop after this turn"** in the ⋯ menu. This also takes back a stop the session armed
-- Only a running session can be armed
+- The stop takes effect **after the running turn ends**. The session will not stop while waiting on a question or while work continues.
+- **Sending a new instruction clears the stop**, because the reservation applies to the task running when it was set.
+- To cancel the reservation, choose **"Don't stop after this turn"** in the ⋯ menu. This also cancels a stop armed by the session itself.
+- Only a running session can be armed.
+
+### How Agent notices behave
+
+- An Agent notice (a watch event, a notice when a parent session and all its children are idle, or a notice when background work finishes) does not clear the stop reservation, and no notice is delivered to a session armed to stop.
+- A watch keeps its notice while the watch remains active and delivers it after the reservation is cleared or the session has stopped (the watch starts a stopped session).
+- Notices about an idle parent session and its idle children, as well as background-work completion notices, may be skipped.
 
 > [!NOTE]
-> This is tidying, not cost control. A session that has finished is not what keeps the workspace awake,
-> so stopping it does not change when the workspace stops. You get the memory it held back right away, and a list where "finished" reads as "stopped".
-> Idle auto-stop does the same later, but it skips a session you have open, so stopping one while you watch is something only this can do.
+> This feature is for tidying up, not cost control. An idle session that has finished its turn does not keep the workspace awake, so stopping it does not change when the workspace stops. You free its memory right away and make finished sessions clearly appear as stopped in the list. Idle auto-stop performs the same stop later, but it skips sessions you have open, so only this option stops a session while you are viewing it.
 
 ## Keep a session awake
 
-An idle workspace stops on its own. Use this when something must not be stopped, such as a long build, or ssm work you leave running
-with the terminal closed.
+An idle workspace stops automatically. Use this option when work must not be interrupted, such as a long build or SSM work left running with the terminal closed.
 
-1. Choose **"Keep awake (4h)"** in the session row's ⋯ menu
-2. The row shows **"Exempt from idle-stop (… left)"** with the time remaining
+1. Choose **"Keep awake (4h)"** in the session's ⋯ menu.
+2. The session displays **"Exempt from idle-stop (… left)"** with the remaining time.
 
-- Meanwhile, neither the session nor the workspace is stopped for being idle
-- It lapses on its own after 4 hours. To end it sooner, choose **"Stop keeping awake"**
-- The time limit is deliberate: an exemption set once and forgotten is how a workspace ends up running for a month
+- While active, neither this session nor its workspace is stopped for idleness.
+- The exemption expires automatically after 4 hours. To end it early, choose **"Stop keeping awake"**.
+- The 4-hour limit is intentional so a forgotten exemption does not leave a workspace running for a month.
 
 ## Related
 

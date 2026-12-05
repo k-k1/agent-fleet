@@ -53,7 +53,7 @@ Available permission scopes:
 | `write` | All `read` permissions plus actions such as sending prompts to sessions, saving memory, and forgetting memory. |
 
 - `read` is selected by default. `write` is available only when requested by the app, and you may grant fewer permissions than requested.
-- Memory is accessible only when you have [allowed outside use of memory](../memory/external.md#before-you-start) and your tenant administrator has not blocked it.
+- Memory is accessible only when you have [allowed outside use of memory](../memory/external.md#prerequisites) and your tenant administrator has not blocked it.
 - `admin:dangerous` cannot be granted via OAuth; issue an API token if you need it.
 
 After approval, the client receives a 1-hour access token and refreshes it automatically to maintain the connection without further prompts.

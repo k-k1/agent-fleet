@@ -33,7 +33,7 @@ source_of_truth: "Control Plane の `/mcp` と MCP OAuth（`control-plane/mcp*.g
 
 - 入り口は `/mcp`（Bearer 認証）です。配備の側では、`AF_MCP_ENABLED` と、ingress が `/mcp` を通すかどうかで決まります。
 - スコープ（read・write・admin:dangerous）と有効期限はメンバーが選び、失効もメンバー自身が行います。
-- メンバーは同じ入り口から、自分のエージェントに自分の Agent Fleet のメモリを使わせることもできます。メンバーごとの設定で、既定はオフです（[外部のエージェントからメモリを使う](../../user/memory/external.ja.md#始める前に)）。
+- メンバーは同じ入り口から、自分のエージェントに自分の Agent Fleet のメモリを使わせることもできます。メンバーごとの設定で、既定はオフです（[外部のエージェントからメモリを使う](../../user/memory/external.ja.md#前提条件)）。
 - テナント管理者はテナント全体でメモリの利用を止められます（[外部からのメモリの利用を許可する](../../admin/memory-outside.ja.md)）。`AF_MCP_ENABLED` は入り口全体を止めます。
 
 ## リモートの MCP クライアントを OAuth でサインインさせる

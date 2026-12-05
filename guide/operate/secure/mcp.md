@@ -33,7 +33,7 @@ Members issue a token under Settings > Outside access > MCP tokens & apps and dr
 
 - The entry point is `/mcp` (Bearer authentication). On the deployment side, `AF_MCP_ENABLED` and whether the ingress passes `/mcp` decide it
 - Members choose the scope (read, write, admin:dangerous) and the expiry, and revoke tokens themselves
-- Through the same entry point a member can let their own agents use their Agent Fleet memory. It is a per-member setting, off by default ([Use memory from an external agent](../../user/memory/external.md#before-you-start))
+- Through the same entry point a member can let their own agents use their Agent Fleet memory. It is a per-member setting, off by default ([Use memory from an external agent](../../user/memory/external.md#prerequisites))
 - A tenant administrator can block memory use for the whole tenant ([Allow memory use from outside](../../admin/memory-outside.md)); `AF_MCP_ENABLED` stops the whole entry point
 
 ## Sign remote MCP clients in with OAuth

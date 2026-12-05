@@ -1,110 +1,100 @@
 ---
-audience: "anyone who wants an agent to work in a Subversion repository"
-source_of_truth: "Subversion in the Console's \"Add a repository\", and the svn row's menu"
+audience: "users who want agents to work in a Subversion repository"
+source_of_truth: "Subversion in the Console's \"Add a repository\", and the svn entry's menu"
 ---
 
 # Use a Subversion repository
 
 English | [日本語](svn.ja.md)
 
-Besides Git, you can check out a Subversion (SVN) repository and work in it from a session.
-Save the credentials and `svn update` and `svn commit` in a session stop asking for a password.
+In addition to Git, you can check out Subversion (SVN) repositories and work in them from agent sessions. Once credentials are saved, `svn update` and `svn commit` inside a session run without password prompts.
 
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Pick Subversion in "Add" and check out | — |
-| Save the credentials | Runs `svn update` and `svn commit -m "…"` without `--username` |
-| Update, read the log and see local changes from the row's menu | — |
-
-- SVN has no worktrees. A session launched from an svn row runs directly in that working copy
-- Branch switching and the "Changes" pane are Git-only. Commit with `svn commit` inside a session
+- SVN does not support worktrees. Sessions launched from an svn entry run directly in that working copy.
+- Branch switching and the **Changes** pane are Git-only. Commit changes by running `svn commit` inside a session.
 
 ## Check out
 
-1. Press "**Add**" in **Repositories** in the Sessions view
-2. Pick "**Subversion**" under "**Kind**"
-3. Fill in the fields and press "**Check out**"
+1. Click **Add** under **Repositories** in the Sessions view.
+2. Set **Kind** to **Subversion**.
+3. Fill in the fields and click **Check out**.
 
 !["Add a repository" on the Subversion kind: Repository URL, path trunk, username taro, password, the "Save credentials" and "Trust self-signed certificate" checkboxes, folder name design, and the "Check out" button](../../assets/code-svn-en-light.webp)
 
-| Field | What to enter |
+| Field | Value |
 |---|---|
-| Repository URL | The repository's URL |
-| Path (optional) | The subtree to check out (`trunk` or `branches/x`). Empty for the whole URL |
-| Username (optional), Password (optional) | The basic-auth account |
-| Save credentials | Appears once a username is entered. Tick it to store them encrypted and reuse them on later updates |
-| Trust self-signed certificate | Turns off certificate checks for that server |
-| Folder name | The working copy's folder name |
+| Repository URL | Enter the URL of the repository. |
+| Path (optional) | Specify the subtree to check out (such as `trunk` or `branches/x`). Leave empty for the full URL. |
+| Username (optional), Password (optional) | Enter credentials for HTTP Basic authentication. |
+| Save credentials | Appears once a username is entered. Check to store credentials encrypted and reuse them for future updates. |
+| Trust self-signed certificate | Disables TLS certificate verification for that server. |
+| Folder name | Specify the directory name for the working copy. |
 
-- To work in parallel, check out another path. It gets its own folder, isolated the same way as separate Git clones
-- The password appears neither in the process list nor in a plaintext cache
+- To work on multiple tasks in parallel, check out another path into a separate folder. Each checkout is isolated like separate Git clones.
+- Passwords never appear in process arguments or plaintext caches.
 
 ## Enter credentials later
 
-If you did not save them, you do not have to check out again.
+If you did not save credentials during checkout, you do not need to check out again.
 
-- Choose "**Re-authenticate (svn)**" from the svn row's menu, enter the username and password, and press "**Authenticate and save**"
-- What you enter is tried against the server before it is saved
-- An update that fails on authentication opens this dialog by itself
+- Select **Re-authenticate (svn)** from the svn entry's right-click menu, enter your username and password, and click **Authenticate and save**.
+- Entered credentials are verified against the server before saving.
+- If an update fails due to authentication, this dialog opens automatically.
 
-Saved credentials are listed on the Subversion card of **⚙ Settings → "Git hosting"**.
+Saved credentials are listed on the Subversion card under **⚙ Settings → Git hosting**.
 
-- You can add one there, and "**Disconnect**" one
-- Register the URL of a repository or of a whole server. The longest matching URL is used, so an entry for a repository wins over one for the whole server
+- Add new entries or click **Disconnect** from that card.
+- URLs can be registered at either the repository level or the server level. Longest-prefix matching applies, so repository-specific credentials take precedence over server-wide entries.
 
 ## Use a server with a self-signed certificate
 
-When the certificate cannot be trusted, as with an in-house server, tick "**Trust self-signed certificate**" when you check out.
+For internal servers whose certificates cannot be verified by default CAs, select **Trust self-signed certificate** during checkout.
 
-- It turns off certificate checks for that server, allowing a self-signed certificate, an unknown CA and a host name mismatch
-- It is a per-server setting and stays on for later updates
-- It suits development servers
+- Disables certificate checks for that server, allowing self-signed certificates, unknown CAs, and hostname mismatches.
+- Saved per server and persisted across subsequent updates.
+- Intended for development servers.
 
-## Update and read the log
+## Update and view logs
 
-An svn row shows the current revision (`r1234`). The row's menu has these items.
+Each svn entry displays its current revision (such as `r1234`). The right-click menu provides the following actions:
 
-| Item | What it does |
+| Item | Action |
 |---|---|
-| Update (svn) | Updates to the latest revision |
-| Clean up lock (svn) | Removes a working-copy lock left by an interruption |
-| Re-authenticate (svn) | Enters the credentials again |
-| Show log | Lists revisions, newest first |
-| Local changes | Lists `svn status`. Click an entry for that file's diff |
+| Update (svn) | Updates the working copy to the latest revision. |
+| Clean up lock (svn) | Removes a working-copy lock left by an interrupted operation. |
+| Re-authenticate (svn) | Updates stored credentials. |
+| Show log | Lists revisions in reverse chronological order. |
+| Local changes | Displays `svn status`. Click a file to view its diff. |
 
-- The log filters by path, and "**Load more**" adds older revisions. A revision newer than the working copy is marked "**not updated yet**"
-- Pick a revision to see its changed paths and diff
-- Right-click a folder or file under the working copy in the Files tree and choose "**Show log**" for the log filtered to that path
-- The log is read from the server only when you open it and when you press "Load more"
-- Both views are read-only
+- Logs can be filtered by path, and **Load more** fetches older revisions. Revisions newer than the working copy are marked **not updated yet**.
+- Select a revision to view its changed paths and diffs.
+- Right-clicking a folder or file inside the working copy in **Files** and choosing **Show log** opens the log filtered to that path.
+- Logs are fetched from the server only when opened or when **Load more** is clicked.
+- Both the log view and local changes view are read-only.
 
 ## Use svn in a session
 
-Saved credentials also apply to `svn` inside a session. `svn update` and `svn commit -m "…"` need no `--username`.
+Saved credentials apply automatically to `svn` commands inside sessions. `svn update` and `svn commit -m "…"` do not require `--username`.
 
-You are asked for a password in two cases only.
+Password prompts occur only in two cases:
 
-- `svn commit` without `-m`. svn opens an editor, so it uses the terminal
-- A command you gave `--username` or `--password` yourself. What you gave wins
+- Running `svn commit` without `-m` (`svn` opens an editor, so the prompt appears in the terminal).
+- Explicitly passing `--username` or `--password` on the command line (explicit flags override saved credentials).
 
-## When it goes wrong
+## Troubleshooting
 
-### An update fails with an error asking for "svn cleanup"
+### Update fails with an error asking for "svn cleanup"
 
-The working copy is locked. Checkout and update try one recovery by themselves.
-If the lock stays, use "**Clean up lock (svn)**" from the row's menu.
+The working copy is locked. Checkout and update attempt one automatic cleanup; if the lock persists, select **Clean up lock (svn)** from the entry's menu.
 
 ### "The server rejected these credentials. …"
 
-The username or password is wrong. Check them and enter them again.
+The username or password is incorrect. Verify and re-enter your credentials.
 
-### Opening the log asks you to re-authenticate
+### Opening the log prompts for re-authentication
 
-The server wants a password. Enter it and the log loads.
+The server requires authentication. Enter your credentials to load the log.
 
 ## Related
 
 - [Clone a repository](clone.md)
-- [Connect a Git service](connect-git.md): GitHub and Bitbucket on the same tab
+- [Connect a Git service](connect-git.md): GitHub and Bitbucket settings on the same tab
