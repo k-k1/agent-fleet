@@ -40,6 +40,7 @@ cat > "$STUB/docker" <<'FAKE'
 # State: $STUB_STATE/tag is the version the control plane "runs" (empty = not running);
 # `compose up` sets it from VERSION in its environment, like compose would.
 echo "docker VERSION=${VERSION:-} $*" >> "$STUB_LOG"
+case "$1 $2" in "compose ps"|"compose up") echo "envcf $1 $2 ${ENV_CF:-}" >> "$STUB_LOG.envcf" ;; esac
 case "$1 $2" in
   "compose version") echo "Docker Compose version v2.0.0" ;;
   "compose pull") [ -z "${STUB_PULL_FAIL:-}" ] || exit 1
@@ -121,7 +122,7 @@ B
 }
 
 run() { # run [args…] -> rc in $RC, output in $WORK/out.txt
-  : > "$LOG"
+  : > "$LOG"; : > "$LOG.envcf"
   RC=0
   ( cd "$DEP" && PATH="$STUB:$PATH" STUB_LOG="$LOG" STUB_STATE="$STATE" AF_DIST_URL_BASE="file://$LAYOUT" \
       AF_UPDATE_HEALTH_TIMEOUT=3 bash ./update.sh "$@" ) > "$WORK/out.txt" 2>&1 || RC=$?
@@ -460,9 +461,18 @@ echo "COMPOSE_FILE=docker-compose.yml" > "$DEP/env=prod"
 COMPOSE_ENV_FILES='env=prod' STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "31h: a file named env=prod was not read: rc=$RC"
 
-echo "== case 31i: an NBSP-led comment is skipped and the real setting after it wins =="
+echo "== case 31h2: a caller-exported ENV_CF reaches every compose call unchanged =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
-for lead in '\xc2\xa0' '\v' '\r' '\xc2\x85'; do
+echo "COMPOSE_FILE=docker-compose.yml" > "$DEP/other.env"
+ENV_CF=caller_value COMPOSE_ENV_FILES=other.env AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] || fail "31h2: rc=$RC"
+E="$LOG.envcf"
+grep -q '^envcf compose ps caller_value$' "$E" && grep -q '^envcf compose up caller_value$' "$E" \
+  && ! grep -v 'caller_value$' "$E" | grep -q . || fail "31h2: ENV_CF changed between compose ps and up"
+
+echo "== case 31i: a blank-led comment is skipped and the real setting after it wins =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+for lead in '\xc2\xa0' '\v' '\r' '\xc2\x85' '\xe2\x80\x83'; do
   new_deploy 0.53.0; make_release 0.54.0 >/dev/null
   printf "$lead# NOTE=\"example\nCOMPOSE_FILE=docker-compose.yml\n" > "$DEP/other.env"
   COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
