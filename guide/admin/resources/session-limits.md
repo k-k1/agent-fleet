@@ -88,5 +88,5 @@ Whether those subscriptions allow sharing this is the tenant's call. The member'
 
 - [See how resources are used](overview.md)
 - [Set the workspace size](workspace-size.md)
-- [Limits and defaults](../../ref/limits.md#set-per-tenant)
+- [Limits and defaults](../../ref/limits.md#tenant-level-limits)
 - [Roles — who may do what](../../ref/roles.md)

@@ -42,7 +42,7 @@ Agent Fleet sometimes stops a workspace on its own. The roster card then shows t
 
 | Chip | What happened |
 |---|---|
-| **Workspace start stopped automatically** | The start did not finish within the deployment's time limit ([Limits and defaults](../../ref/limits.md#set-by-the-deployment)) |
+| **Workspace start stopped automatically** | The start did not finish within the deployment's time limit ([Limits and defaults](../../ref/limits.md#deployment-defaults-and-limits)) |
 | **Workspace stopped automatically (not responding)** | The Agent stayed silent past the time the deployment set. This happens only where the deployment has turned this stop on |
 
 - Hover over the chip for the reason. The member detail shows the same heading with the limit, the last stage the start reached and when it was stopped

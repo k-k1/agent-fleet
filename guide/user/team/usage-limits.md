@@ -58,7 +58,7 @@ and does not rank members by what they have left. Whether a contract allows shar
 
 Someone who publishes nothing to you cannot be told apart from someone whose values have not arrived yet: both read "**Unknown**".
 
-Which agents are collected, and what, is in the tab's "**What is collected**" and in [Limits and defaults](../../ref/limits.md#the-limit-board-what-it-collects-and-how-it-reads).
+Which agents are collected, and what, is in the tab's "**What is collected**" and in [Limits and defaults](../../ref/limits.md#limit-board-collection-and-behavior).
 Any agent not in that table reads "Unknown".
 
 ## See how your own limits moved over time
@@ -94,6 +94,6 @@ The tenant administrator has switched the limit board off. Ask them if you want 
 
 ## Related
 
-- [Limits and defaults](../../ref/limits.md#the-limit-board-what-it-collects-and-how-it-reads): what is collected, and the rules for the values
+- [Limits and defaults](../../ref/limits.md#limit-board-collection-and-behavior): what is collected, and the rules for the values
 - [Check prices and usage](../agents/usage.md): see how much of your own limits is left
 - [Ask a teammate through the inbox](inbox.md): ask a member with room to spare

@@ -88,5 +88,5 @@ Agent Fleet はメンバーがどの契約を持っているかを尋ねず、�
 
 - [リソースの使われかたを見る](overview.ja.md)
 - [ワークスペースのサイズを決める](workspace-size.ja.md)
-- [上限と既定値](../../ref/limits.ja.md#テナントが決めるもの)
+- [上限と既定値](../../ref/limits.ja.md#テナントで設定する上限)
 - [ロール — 誰が何をできるか](../../ref/roles.ja.md)

@@ -16,7 +16,7 @@ wrong one wastes a round trip. This is the contract for both.
 |---|---|
 | **Browser pane** (the button says "open in pane") | Chromium inside the workspace opens `http://127.0.0.1:{port}{path}` directly and relays rendering and input to a Console pane. Use it for HMR, WebSocket, SSE, cookies, redirects, absolute asset paths, and anything the person needs to operate. |
 | **Lightweight preview** | A low-cost HTTP proxy opened in a new tab. Only for looking at JSON, a health endpoint or a simple static page once. No HMR, no WebSocket, no SSE; apps that depend on the root path, absolute assets, redirects or cookie paths are not guaranteed to work. |
-| **Page** | The temporary Chromium Page and its own browser context that the pane owns. How many may exist per workspace is in [limits](limits.md#fixed-in-the-product); they share no cookies or storage. |
+| **Page** | The temporary Chromium Page and its own browser context that the pane owns. How many may exist per workspace is in [limits](limits.md#product-limits); they share no cookies or storage. |
 
 **When in doubt, use the browser pane.** The lightweight preview is the cheap
 exception for "I just need to see one HTTP response".
@@ -45,7 +45,7 @@ input are not restored.
 
 - A visible browser connection keeps the workspace warm.
 - When the pane is hidden or the Console's browser tab goes to the background,
-  rendering stops. The Page is held for a grace period (see [limits](limits.md#fixed-in-the-product)) and then released. On return you
+  rendering stops. The Page is held for a grace period (see [limits](limits.md#product-limits)) and then released. On return you
   get the same Page if it was held, or a new one built from the saved port and path.
 - Removing the pane's identity from the layout releases the Page. Where the identity
   survives (closing the last pane back to an empty view), the grace period applies
@@ -53,14 +53,14 @@ input are not restored.
 - A workspace stop discards the temporary Page but keeps the port and path in the
   layout; after start, a visible pane rebuilds itself from the same target.
 - Ceilings (Chromium processes, concurrent Pages, viewport, frame rate) are in
-  [limits](limits.md#fixed-in-the-product). It is not built for video or high-frame-rate checking.
+  [limits](limits.md#product-limits). It is not built for video or high-frame-rate checking.
 
 ## Scope and known limits
 
 - **This is not a general browser.** Top-level navigation is restricted to loopback
   HTTP(S) and redirects to the outside are stopped.
 - The Console drawer keeps a bounded number of console messages and uncaught errors
-  ([limits](limits.md#fixed-in-the-product)) for the connected Page, surfacing `error` and `warn` first. It is not a persistent log and
+  ([limits](limits.md#product-limits)) for the connected Page, surfacing `error` and `warn` first. It is not a persistent log and
   not a substitute for DevTools: there is no DOM, Network, Sources or Storage.
 - Upload and download, clipboard, drag and drop, audio, video, WebRTC, permission
   prompts and multiple tabs are all out of scope.

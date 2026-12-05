@@ -31,7 +31,7 @@ The deployment administrator sets idle auto-stop per tenant. The values do not a
 | **Workspace stop after** | A workspace nobody is connected to and with no running session. The whole container stops | 2 hours |
 
 - Times are written like `30m` (minutes), `2h` (hours), `90s` (seconds). Empty follows the deployment default; `0` never stops (the hold is unbounded)
-- Each deployment can change its defaults. The exact values are in [Limits and defaults](../../ref/limits.md#set-by-the-deployment)
+- Each deployment can change its defaults. The exact values are in [Limits and defaults](../../ref/limits.md#deployment-defaults-and-limits)
 - A session awaiting a decision does not hold off **Workspace stop after**
 - A stopped session moves to the archive after 7 days. It is not deleted, and its working copy stays. Members can change the period in their own settings
 

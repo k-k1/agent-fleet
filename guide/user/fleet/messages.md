@@ -26,7 +26,7 @@ It helps in moments like these:
 
 ## Turn it on
 
-In **⚙ Settings → Sessions**, turn on **Messages between sessions**. The screen is shown in [Start child sessions from a session](child-sessions.md#turn-it-on).
+In **⚙ Settings → Sessions**, turn on **Messages between sessions**. The screen is shown in [Start child sessions from a session](child-sessions.md#enable-child-sessions).
 
 - It is off by default
 - Once on, it applies **from the next session started**. Running sessions keep the old behaviour until they restart
