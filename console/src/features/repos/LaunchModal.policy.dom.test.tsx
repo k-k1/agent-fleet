@@ -165,7 +165,7 @@ describe("route step", () => {
     setDefault("claude", { route: "anthropic-api" });
     const k: LiveKindAccess = { kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api", "anthropic-subscription"] };
     await render(["claude", "codex"], access([k, { kind: "codex" }]));
-    expect(routeSelect()!.value).toBe("anthropic-api");
+    await waitFor(routeIs("anthropic-api"), "the default route to be selected");
     const claudeBtn = [...document.querySelectorAll<HTMLButtonElement>("button.seg-btn")].find((b) => b.classList.contains("seg-btn--active"))!;
     await click(claudeBtn);
     expect(routeSelect()!.value).toBe("anthropic-api");
@@ -212,8 +212,8 @@ describe("route step", () => {
     ssmProfiles = [{ id: "p-other", label: "Other", region: "eu-west-1", modelRoute: true }];
     setDefault("claude", { route: "bedrock", connection: "p-marked@eu-west-1" });
     await render(["claude"], access([{ kind: "claude", routes: ["anthropic-subscription", "bedrock"], usableRoutes: ["bedrock"] }]));
+    await waitFor(() => !!document.body.textContent?.includes("Your default route cannot be used now"), "the unusable-default warning");
     expect(routeSelect()!.value).toBe("");
-    expect(document.body.textContent).toContain("Your default route cannot be used now");
   });
 
   it("never swaps a default that cannot be used for another route", async () => {
@@ -302,6 +302,7 @@ describe("the strip explains the route", () => {
   it("accents a route other than the default, because the billed account changes", async () => {
     setDefault("claude", { route: "anthropic-api" });
     await render(["claude"], access([{ kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api", "anthropic-subscription"] }]));
+    await waitFor(() => !!routeChip()?.className.includes("run-chip--accent"), "the route chip to show the API default");
     expect(routeChip()!.className).toContain("run-chip--accent");
     expect(routeChip()!.textContent).toContain("Anthropic API");
   });
@@ -318,6 +319,7 @@ describe("the strip explains the route", () => {
   it("does not warn about an expired Claude login when the launch runs on an API key", async () => {
     setDefault("claude", { route: "anthropic-api" });
     await render(["claude"], access([{ kind: "claude", routes: ["anthropic-api", "anthropic-subscription"], usableRoutes: ["anthropic-api", "anthropic-subscription"] }]), { claudeExpired: true });
+    await waitFor(routeIs("anthropic-api"), "the default route to be selected");
     expect(document.body.textContent).not.toContain("Claude login has expired");
   });
 });
