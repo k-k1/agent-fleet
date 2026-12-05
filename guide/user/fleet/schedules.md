@@ -49,7 +49,7 @@ Open the schedule's ⋯ menu or right-click its entry for these actions:
 | Run now | Runs it once without waiting for the time |
 | Delete | Removes the schedule |
 
-For a new-session schedule, the Console reads the run history when the menu opens. The action is disabled if the latest run started no session, the session is archived, or the Console cannot open it. The tooltip gives the reason.
+When there is no target to open, the action is disabled and its tooltip gives the reason. For a new-session schedule, the Console reads the run history when the menu opens. It disables the action if the latest run started no session, the session is archived, or the Console cannot open it.
 
 ### Reuse targets
 
@@ -93,7 +93,7 @@ A schedule created from a session, which includes the Fleet Operator's, does not
 2. Press it. The details open: check the prompt and the time.
 3. Press **Approve** in the details. The next run is worked out from that moment.
 
-After approval, changes by a session to the prompt, label, time, target, delivery, policies, or query gate require approval again. Pausing, resuming, and updates that leave the settings unchanged preserve approval. Editing in the Console preserves the current approval state. The operator reports when its new schedule awaits approval.
+After approval, changes by a session to the prompt, label, time, target, delivery, policies, or query gate require approval again. Pausing, resuming, and updates that leave the settings unchanged preserve approval. Editing in the Console preserves the current approval state. For a schedule already awaiting approval, use the steps above to approve it. The operator reports when its new schedule awaits approval.
 
 ## Edit a schedule
 

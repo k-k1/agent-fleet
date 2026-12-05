@@ -27,7 +27,7 @@ The basics of reading it are in [Read a session's state](../user/sessions/status
 | Ready · background command running | It accepts input, but a background command is running |
 | Ready · handoff to launch | Nobody has launched the last handoff the session proposed. The row shows the short "Handoff" |
 | Input not delivered · resend or check the terminal | Your last input never reached the agent's CLI, so the session went back to waiting without starting a turn. The row shows the short "Not delivered". Send the input again, or open the terminal to see what the CLI is showing. The chip goes away on a resend or the next turn. Seen on GitHub Copilot, Cursor and Antigravity sessions. Background work takes precedence; it takes precedence over a pending handoff and the watch count |
-| Ready · 3 watches | It accepts input and waits for a watch notice. The number is the size of the watch list in the chat view, timers included. The agent's own PR-feedback subscriptions and notices being delivered are not counted. It also shows on session list rows and Home cards. Background work or a pending handoff takes precedence. An older Agent that does not report the count shows plain "Ready" ([Seeing and ending a session's watches](../user/fleet/pr-feedback.md#manage-watches)) |
+| Ready · 3 watches | It accepts input and waits for a watch notice. The number is the size of the watch list in the chat view, timers included. The agent's own PR-feedback subscriptions and notices being delivered are not counted. It also shows on session list rows and Home cards. Background work or a pending handoff takes precedence. An older Agent that does not report the count shows plain "Ready" ([Manage watches](../user/fleet/pr-feedback.md#manage-watches)) |
 | Question | It waits for an answer to a question |
 | Plan ready | It waits for you to approve or reject a plan |
 | Awaiting permission | It waits for permission to run a command or make an edit |
@@ -164,7 +164,7 @@ The pill and its detail lines can also show:
 | Awaiting approval · Approved · Rejected · Decided | Plan card | The decision on a plan |
 | Question left unanswered at stop · Plan awaiting approval at stop · Permission requested at stop | Card in the conversation | What was on screen when the session stopped. Answering resumes a stopped session and delivers it; on a session already running again it only delivers it ([Reply to a session](../user/sessions/reply.md#answer-the-cards-a-stopped-session-left)) |
 | Paused | Schedule row | A paused schedule ([Run at a set time](../user/fleet/schedules.md)) |
-| Awaiting approval | Schedule row | A session registered or changed it; it does not run until you approve it with "Review & approve" ([Run at a set time](../user/fleet/schedules.md#approve-operator-created-schedules)) |
+| Awaiting approval | Schedule row | A session registered or changed it; it does not run until you approve it with "Review & approve" ([Approve operator-created schedules](../user/fleet/schedules.md#approve-operator-created-schedules)) |
 | Auto-run · Auto-run off | Memo queue, category header | The category has auto-run settings. "Auto-run off" means "Run by itself" is off ([Run memos automatically](../user/chat/memo-auto-run.md)) |
 | Paused | Memo queue, category header | Auto-run stopped starting runs by itself after two failed runs. "Resume" lifts it ([Run memos automatically](../user/chat/memo-auto-run.md#pause-and-resume)) |
 | "It is outside the time set for auto-run. …", "Waiting for more memos: …" and the other lines that say why nothing starts | Memo queue, under the category header and at the top of the run history | Why memos waiting to run do not start by themselves, and what to do ([Run memos automatically](../user/chat/memo-auto-run.md#nothing-starts-by-itself)) |
@@ -194,7 +194,7 @@ The marks the chat view puts on a prompt you did not type.
 | Via MCP: … | Input an outside assistant or client sent over an MCP connection. It never stands in for your approval |
 | Started by … · Started by another session | The first prompt of a session another session started ([Start child sessions from a session](../user/fleet/child-sessions.md)) |
 | Stalled-tree notice | A prompt Agent Fleet sends a parent once all its children have gone quiet |
-| Watch notice | An automated notice from the agent: a PR or other event the session watches has changed ([A session watches a pull request itself](../user/fleet/pr-feedback.md#pr-watches-from-sessions), [Start child sessions from a session](../user/fleet/child-sessions.md)) |
+| Watch notice | An automated notice from the agent: a PR or other event the session watches has changed ([PR watches from sessions](../user/fleet/pr-feedback.md#pr-watches-from-sessions), [Start child sessions from a session](../user/fleet/child-sessions.md)) |
 | PR feedback | An automated notice from the agent: new review feedback arrived on a pull request ([Tell a session about its pull request's review](../user/fleet/pr-feedback.md)) |
 | Notice | Any other automated notice from the agent |
 
@@ -317,7 +317,7 @@ A pane's header carries these buttons ([Split the screen into panes](../user/sta
 | Close | Closes the pane. A middle click or Ctrl+click closes it without asking |
 
 - In the tabbed layout, right-clicking a session's tab, or the tab of an image studio bound to a session, opens the same menu as the left-pane row. Other tabs, and any tab while the workspace is stopped, get the browser's own menu
-- A card in the sessions overview opens the same menu from right-click, the card's `⋯` or the menu key ([View sessions as cards](../user/fleet/overview.md#card-actions))
+- A card in the sessions overview opens the same menu from right-click, the card's `⋯` or the menu key ([Card actions](../user/fleet/overview.md#card-actions))
 
 ## Field help (the ⓘ mark)
 

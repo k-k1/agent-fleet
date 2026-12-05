@@ -23,7 +23,7 @@ Use these five workflow examples to draft prompts for the Fleet Operator. See [D
 
 Use one session to investigate the problem, then separate sessions to implement independent fixes.
 
-1. **Research**: Start one session and ask it to produce independent changes, for example "find the cause and write a **fix plan split into pieces that can proceed independently**". For a large plan, have it written to a file and committed (the operator reads mostly the end of a session's output).
+1. **Research**: Start one session and ask it to investigate and write a plan with independent pieces of work, for example "find the cause and write a **fix plan split into pieces that can proceed independently**". For a large plan, have it written to a file and committed (the operator reads mostly the end of a session's output).
 2. **Hand over**: ask the operator.
 
    > Read session ◯◯'s findings and run each piece of work in its own session

@@ -156,7 +156,7 @@ A run that opened **no pull request** counts as done only when its recorded firs
 - Anything else, including `Partial:`, `Held:`, `Deferred:`, `Too large:` or `Stopped at part`, an answer that could not be read, or a day without one: they go back to "Waits for approval", and the row shows the first line it read, for example "ended without a pull request and without Done: — held (its last answer: “Partial: #12 part 1, next part queued”)"
 - A line inside a quote, a list or a code block does not count. A run that opened pull requests is judged by its pull requests, whatever its answer says
 
-Write your standing instruction so that a run that finished ends with an answer starting with `Done:` ([Write the standing instruction for nobody watching](../fleet/memo-auto-run-practices.md#write-standing-instructions)). The run history shows how each run's last answer read ([Read the run history](#read-the-run-history)).
+Write your standing instruction so that a run that finished ends with an answer starting with `Done:` ([Write standing instructions](../fleet/memo-auto-run-practices.md#write-standing-instructions)). The run history shows how each run's last answer read ([Read the run history](#read-the-run-history)).
 
 - A run with at least one pull request counts as done once every pull request is verified merged, even if its first turn failed or was never recorded. The run history keeps the original first-turn result
 - While the workspace is stopped and every memo waiting to run waits only for pull requests or for a run's last answer, auto-run starts the workspace to check them at most once an hour (at most 24 times a day). Those starts are not runs, so they do not count towards "Runs per day"

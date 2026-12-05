@@ -58,7 +58,7 @@ Instead of polling a pull request, an agent can ask to be told when it changes. 
 
 Events it can watch include checks finishing, a merge conflict, the pull request becoming ready to merge, being merged or closed, a reviewer asking for changes, and new unresolved review threads. If the pull request itself is deleted (or its repository is, or you lose access to it), the watch ends with a notice saying so instead of waiting until it expires; a passing GitHub error or rate limit never ends a watch.
 
-#### CI check results
+### CI check results
 
 | Event | Notification timing |
 |---|---|
@@ -67,7 +67,7 @@ Events it can watch include checks finishing, a merge conflict, the pull request
 
 The wildcard `pr.checks.*` includes the early failure, so an existing wildcard watch can receive one extra notice per head. With the default `until: first`, it ends on the early failure. For the final result only, use `pr.checks.completed` and `pr.checks.failed` explicitly. Use `until: deadline` for both the early notice and the final result. Automatic PR feedback reports failures after all checks finish.
 
-#### Delivery and deduplication
+### Delivery and deduplication
 
 - **GitHub and Bitbucket.** The pull request is read with your own connection, so an agent can watch only what your connection can read.
 - **When it is told** is the same as PR feedback. A condition that already holds when the agent asks is told at once.
@@ -87,18 +87,18 @@ A workflow run that is not tied to a pull request (a nightly or release workflow
 | a run URL (`https://github.com/o/r/actions/runs/123`, optionally with `/attempts/2`) or `o/r:run/123` | that run completes. A run that has already completed is told at once. While the watch is still live (the agent asked to keep it until its deadline), a re-run of the run is told again as a new attempt; a watch that names an attempt reports only that attempt, and the default watch ends at its first notice |
 | `o/r:cli-pin-bump.yml`, or with a branch `o/r:cli-pin-bump.yml@main` | The next eligible run of the workflow completes. |
 
+- The workflow is read with your own GitHub connection. A repository or run your connection cannot read is refused when the agent asks, and a run that is deleted (or a repository you lose access to) later ends the watch with a notice saying so, instead of waiting for it forever.
+- A workflow that starts many runs between two checks (up to 100) is read in full, so a run that finished behind newer ones still counts; beyond that the oldest of the burst waits for the next check.
+- What counts as "after" is decided from GitHub's own run numbers and timestamps, not this workspace's clock.
+- The notice says the run number, the attempt and the result. The workflow's name and the names and links of failed jobs are quoted data, as for check names.
+- Reads are conditional (an unchanged run costs no request quota), quick while the run is queued or running, and count in the same limits as pull request watches. A run that has finished is read every minute for its first 10 minutes, so a re-run started right away is noticed within about a minute; after that it is read every 30 minutes.
+
 #### Workflow run selection
 
 - A workflow watch matches runs started after its creation or about 10 minutes before it. The start of this window rounds down to the minute, so it can extend almost one minute further back. This includes a chained run that starts shortly before the preceding run's notification arrives.
 - A run completed within the window is reported at the first check. If several have finished, the newest is reported. One watch reports each completion once. A new watch within the window can report the same run again.
 - All branches and events match by default. To filter by branch, use `o/r:file.yml@branch`. Workflow URLs do not accept branch filters.
 - Use the run's reference to watch a just-started run or a rerun of a run that predates the watch. To track a pull request opened by a workflow, watch that PR.
-
-- The workflow is read with your own GitHub connection. A repository or run your connection cannot read is refused when the agent asks, and a run that is deleted (or a repository you lose access to) later ends the watch with a notice saying so, instead of waiting for it forever.
-- A workflow that starts many runs between two checks (up to 100) is read in full, so a run that finished behind newer ones still counts; beyond that the oldest of the burst waits for the next check.
-- What counts as "after" is decided from GitHub's own run numbers and timestamps, not this workspace's clock.
-- The notice says the run number, the attempt and the result. The workflow's name and the names and links of failed jobs are quoted data, as for check names.
-- Reads are conditional (an unchanged run costs no request quota), quick while the run is queued or running, and count in the same limits as pull request watches. A run that has finished is read every minute for its first 10 minutes, so a re-run started right away is noticed within about a minute; after that it is read every 30 minutes.
 
 #### Bitbucket Pipelines
 
@@ -185,16 +185,17 @@ When GitHub or an Atlassian cloud service has an outage, an agent can wait for t
 - All watches read `summary.json`. Watches for `status.incident.resolved` also read `incidents.json`. A session adding a watch to an already monitored page may wait up to 3 minutes for its first notice.
 - **Whole page.** Counts every component that is not a group; an open incident that names no component still blocks `status.recovered` for the whole page, but not for named components. Naming a group is refused, name a component inside it.
 
+- **Quoted data.** The notice says how many watched components are not operational; component names, incident titles and incident statuses arrive as quoted data.
+- A degraded watch tells again when the set or state of the broken components changes; a recovery after a new outage is told again.
+- A component that disappears from the page ends the watch with a notice.
+- **Egress allowlist.** Where outbound access is restricted, allow HTTPS to the hosts of the services you watch: `www.githubstatus.com` (GitHub), `bitbucket.status.atlassian.com`, `jira-software.status.atlassian.com`, `confluence.status.atlassian.com`.
+
 #### Resolved incidents
 
 - Each check inspects the provider's 50 most recent incidents. It reports the newest incident for a watched component that was resolved since the previous check.
 - If several incidents resolve between checks, only the latest is reported. An incident listed late or assigned a revised timestamp is skipped if a newer incident was already reported.
 - Incidents resolved before the watch was created do not produce notifications. The comparison uses the workspace clock, so clock skew can shift the boundary.
 - While the session is busy, the newest pending notice of a given type replaces an older undelivered notice.
-- **Quoted data.** The notice says how many watched components are not operational; component names, incident titles and incident statuses arrive as quoted data.
-- A degraded watch tells again when the set or state of the broken components changes; a recovery after a new outage is told again.
-- A component that disappears from the page ends the watch with a notice.
-- **Egress allowlist.** Where outbound access is restricted, allow HTTPS to the hosts of the services you watch: `www.githubstatus.com` (GitHub), `bitbucket.status.atlassian.com`, `jira-software.status.atlassian.com`, `confluence.status.atlassian.com`.
 
 ### Notifications to a parent session
 
@@ -208,7 +209,7 @@ A child started by another session can have the notices go to its parent (`notif
 An agent can also set a timer (`watch` with `source: time`): "tell me in 20 minutes" or "at 15:00 JST". Times are kept in UTC; the agent gives either a full time with an offset (`2026-11-09T15:00:00+09:00`) or a wait (`in 20m`, `3d`), at most 30 days ahead.
 
 - **While the workspace is running** the timer fires from the workspace, and the session is told using the same delivery mechanism as a pull request watch.
-- **Workspace startup.** With `wake` enabled, the Control Plane starts a stopped workspace when the timer is due and delivers the notice without sending a prompt. Normal workspace stop behavior still applies. The Control Plane rejects the timer if its scheduler is unavailable.
+- **Workspace startup.** With `wake`, the Control Plane starts a stopped workspace when the timer is due. The workspace delivers the notice without a prompt. Normal workspace stop behavior still applies. The timer requires the Control Plane scheduler (the scheduled-execution feature). The Control Plane rejects it if the scheduler is unavailable.
 - **Without `wake`**, a timer that falls due while the workspace is stopped is told at the next start, marked late. It is dropped if its watch has expired by then (a timer lives until a day after it is due).
 - The booking made for `wake` does not appear under Scheduled execution and cannot be edited there. It is removed when the timer fires, when the agent ends the watch, or when the session holding it ends.
 - `list_watches` shows each timer's due time and whether it has a wake.
@@ -226,18 +227,24 @@ An agent can wait for another session of the workspace instead of setting a time
 - **Idle means what the session list shows.** A session waiting on a question, a plan or a permission is not idle.
 - **The turn that ended before the watch does not count.** A session that is idle when the watch is made is told on its next turn end, so a parent can message a child and watch it in either order without being told about the turn before the message. A child that will never run another turn is not told; read its state with `list_child_sessions`.
 
-#### Delivery reliability for Terminal agents
+- **A report and the notice are separate.** `fleet.session.idle` fires whether or not the child also sent its report back, because the case it exists for is a child that ended its turn without one. A parent that already has the report ends the watch with `unwatch`.
+- A deleted session ends the watch with a notice. The notice names the session and its state only; nothing the session wrote is in it.
+
+#### Turn-end detection for Agy, Copilot, Cursor, and Kiro
 
 - Agy, Copilot, and Cursor count a turn end only when the agent's record shows a new message followed by an end. This filters out idle state left over from before the message.
 - Kiro lacks that record. For Kiro and sessions with unreadable or replaced records, the workspace ignores idle state within 10 seconds of turn start. Stale idle lasting longer can trigger an early notice or miss the actual end. A notification can arrive a polling interval late. Verify session state before acting.
 - If a message never appears in the agent's record, the session returns to idle after 45 seconds for Agy or 30 seconds for Copilot and Cursor. `list_child_sessions` marks the session `inputNotDelivered`. It does not emit `fleet.session.idle` because a turn did not end. Resend the message.
 - If a message appears in the record after a delay, the system treats it as a normal turn and notifies when it ends.
-- **A report and the notice are separate.** `fleet.session.idle` fires whether or not the child also sent its report back, because the case it exists for is a child that ended its turn without one. A parent that already has the report ends the watch with `unwatch`.
-- A deleted session ends the watch with a notice. The notice names the session and its state only; nothing the session wrote is in it.
 
 ### Manage watches
 
-A session waiting on a watch looks idle, so the session's chat view lists its live watches in a panel just above the message box, next to the one for background commands. Each row shows what it watches (a pull request, a timer, a CI run, or an extension's own source) with the events in words ("CI finished", "merged"). A timer shows the time left. A warning mark with the error means the source is not answering right now; the watch stays and is read again. A row links out only when its address is on github.com or bitbucket.org; everything else is plain text. A watch on another session (`fleet`) shows its session name as a link, followed by its display name and, when available, its Git branch. Click the name to open the session. Ctrl-click (⌘-click) or middle-click opens it in a new pane. If the session is unavailable, the row shows its session name as plain text.
+The chat view displays active watches above the message box, next to the background commands panel. A session can still show as idle while waiting for a watch.
+
+- Each entry shows the source (a pull request, timer, CI run, or an extension's source) and the events it is waiting for, such as **CI finished** or **Merged**. Timers also show the time remaining.
+- A warning indicator with an error means the source did not respond. The watch stays active and retries.
+- External links open only for github.com or bitbucket.org addresses. Other addresses appear as plain text.
+- A session watch (`fleet`) shows a link with the session name, followed by the display name and Git branch when available. Click to open the session, or Ctrl-click (⌘-click) or middle-click to open it in another pane. For an unavailable session, only its name appears as plain text.
 
 #### Pull request status chips
 
@@ -299,10 +306,11 @@ af-watch-hook rm <id>
 
 | Provider | Required access |
 |---|---|
-| GitHub | A classic token with `repo` or `admin:repo_hook`, or a fine-grained token with Webhooks: Read and write. |
+| GitHub | Repository admin rights and either a classic token with `repo` or `admin:repo_hook`, or a fine-grained token with Webhooks: Read and write. |
 | Bitbucket | Repository admin rights and an API token with `read:webhook:bitbucket` and `write:webhook:bitbucket`, or OAuth with the Webhooks permission. API tokens also need `delete:webhook:bitbucket` for `rm`. Without it, the hook remains in Bitbucket. |
 
 If the required permissions are missing, `add` reports the problem without creating a hook. Ask a repository administrator or continue polling. Bitbucket hooks carry pull request events only, so `pr.checks.*` watches continue to poll.
+
 - **The deployment must have a public URL**, or a provider could not reach the hook.
 - **Running `add` again** for a repository that has a hook changes nothing. To start over, `rm` it and `add` it again.
 - **Your own GitHub App**: a webhook secret pasted into an App's settings must be shown to you once, which `af-watch-hook` does not do (it never prints the secret). Until it can, use `af-watch-hook add`, which needs no App.

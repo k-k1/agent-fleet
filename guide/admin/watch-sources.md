@@ -50,5 +50,5 @@ Only tenant administrators and the deployment administrator can switch it.
 ## Related
 
 - [Add an MCP server to your sessions](../user/integrations/mcp-servers.md#use-a-server-as-a-watch-source): the member's setting
-- [Tell a session about its pull request's review](../user/fleet/pr-feedback.md#pr-watches-from-sessions): how the `watch` tool is used
+- [PR watches from sessions](../user/fleet/pr-feedback.md#pr-watches-from-sessions): how the `watch` tool is used
 - [Distribute an MCP server to everyone](mcp-distribute.md)

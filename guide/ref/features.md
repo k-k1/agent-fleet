@@ -34,7 +34,7 @@ If a feature ships and does not appear here, it is not done
 | Resume a stopped session | member | left pane → the session | [Stop and resume a session](../user/sessions/stop-resume.md) |
 | Home — what waits for you, where you left off, at a glance, and the first-run setup | member | the empty main area, activity bar → Home, or leader `g h` | [Find your way around the screen](../user/start/console-tour.md#home) |
 | Sessions overview — every running session as a card | member | activity bar → Sessions overview, or leader `g s` | [View sessions as cards](../user/fleet/overview.md) |
-| Active view — running sessions as cards in the left pane, by repository and space, child sessions folded | member | activity bar → Active | [View sessions as cards](../user/fleet/overview.md#active-view-in-the-left-pane) |
+| Active view — running sessions as cards in the left pane, by repository and space, child sessions folded | member | activity bar → Active | [Active view in the left pane](../user/fleet/overview.md#active-view-in-the-left-pane) |
 | Fleet graph — one lane per session, time left to right | member | sessions overview → Graph, or leader `g f` | [See how sessions relate over time](../user/fleet/graph.md) |
 | Stop every session under a working copy | member | repository / worktree right-click → Stop the sessions below | [Stop and resume a session](../user/sessions/stop-resume.md#stop-every-session-in-one-working-copy) |
 | Hand a conversation to a new session | member | session ⋯ menu | [Hand off to another session or agent](../user/sessions/handoff.md#choose-a-way) |
@@ -101,7 +101,7 @@ If a feature ships and does not appear here, it is not done
 | Red dot on a session with an unread notification | member | left pane, tabs | [Read a session's state](../user/sessions/status.md#the-red-dot) |
 | Work-item links on a session row — its branch's pull request and the tickets it is linked to | member | left pane, session row | [Start from an issue or a ticket](../user/sessions/from-issues.md#how-sessions-and-tickets-are-linked); [repos.md](repos.md) for which providers |
 | Pull request notifications — ready to merge, merged, closed | member | Settings → Notifications | [20 Settings](../user/settings/notifications.md) |
-| A session watching a pull request — told when checks finish, conflicts, merges | member | (agent tool `watch`) | [Tell a session about its pull request's review](../user/fleet/pr-feedback.md#pr-watches-from-sessions) |
+| A session watching a pull request — told when checks finish, conflicts, merges | member | (agent tool `watch`) | [PR watches from sessions](../user/fleet/pr-feedback.md#pr-watches-from-sessions) |
 | Not responding badge — the workspace is up but its Agent does not answer | member | beside the workspace power button | [Fix a workspace that will not start or has stopped](../user/troubleshooting/workspace.md#not-responding-appears-beside-the-power-button) |
 | Engine pills — is the chat / image engine up | member | top bar | [Use lcpp](../user/agents/lcpp.md) |
 | Assistant chat | member | Assistants | [Ask an assistant](../user/chat/assistant.md) |

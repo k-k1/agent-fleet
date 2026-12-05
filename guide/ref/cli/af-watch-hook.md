@@ -8,7 +8,7 @@ source_of_truth: "af-watch-hook --help, from the workspace-agent in the workspac
 English | [日本語](af-watch-hook.ja.md)
 
 Adds a webhook to a private GitHub or Bitbucket Cloud repository so that watches on its pull requests are poked at
-once instead of waiting for the next poll. The background is in [Faster notices with webhooks](../../user/fleet/pr-feedback.md#webhooks).
+once instead of waiting for the next poll. The background is in [Webhooks](../../user/fleet/pr-feedback.md#webhooks).
 
 ## Synopsis
 

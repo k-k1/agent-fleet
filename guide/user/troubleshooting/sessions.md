@@ -145,7 +145,7 @@ Claude Code's native cross-session messaging is disabled in Agent Fleet because 
 
 Use Agent Fleet's built-in messaging instead: enable **"Messages between sessions"** in **⚙ Settings → Sessions** (off by default). This works across different agent kinds and reaches stopped sessions as well.
 
-If it still fails after enabling, check whether the session was already running before the toggle changed. Because the setting applies starting with the next launched session, restart running sessions to apply it. See [Let sessions message each other](../fleet/messages.md#claude-code-cross-session-messaging) for a full comparison.
+If it still fails after enabling, check whether the session was already running before the toggle changed. Because the setting applies starting with the next launched session, restart running sessions to apply it. See [Claude Code cross-session messaging](../fleet/messages.md#claude-code-cross-session-messaging) for a full comparison.
 
 ## Related
 

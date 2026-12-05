@@ -27,7 +27,7 @@ Use [memo auto-run](../chat/memo-auto-run.md) to process queued work without sup
 | Splitting one task you are watching into parts | [Child sessions](child-sessions.md) |
 | Steering several sessions through chat, with you deciding along the way | The [Fleet Operator](operator.md) |
 
-Auto-run works best for clearly defined items that can finish in one run without user input. Items that require a decision wait for the user.
+Auto-run works best for clearly defined items that can finish in one run without user input. If most items need a decision, the user still has to handle those decisions during the run or through its follow-up.
 
 ## Configure an auto-run queue
 
@@ -41,7 +41,7 @@ The following are starting points. See the [settings reference](../chat/memo-aut
 
 | Field | Suggested value |
 |---|---|
-| Spend limit (USD) | Set a [budget](../sessions/budget.md). A value of 0 leaves the run without a spending cap. |
+| Spend limit (USD) | Set a numeric [budget](../sessions/budget.md). A value of 0 leaves the run without a spending safeguard if it goes off track. |
 | Memos per session | Set 1 for one run and one pull request to review per work item. With 2 or more, one run processes several memos. |
 | Sessions at the same time | Start at 1 or 2. The limit is 6 open runs per category and 4 across all auto-run categories. |
 | Runs per day | Set this slightly above the expected count to limit excessive execution. |
@@ -106,12 +106,12 @@ Depends on: <item, or "none">
 
 Split work that exceeds one run into independently releasable parts. Identify the part in the memo and process one part per run.
 
-- Keep the main branch releasable after each merge. Make new behavior unreachable or keep it behind a setting that preserves the current default. Rework the split if a merge would expose a partially integrated UI.
+- Keep the main branch releasable after each merge. Make new behavior unreachable or keep it behind a setting that preserves the current default. Rework the split if a part cannot be released on its own, for example if merging it would expose a partially integrated UI.
 - Record the remaining work in an issue checklist before the run ends. The queue does not rerun a started memo automatically. If a run [hands the memo back](../chat/memo-auto-run.md#a-run-hands-its-memo-back) because the work cannot proceed, it runs again later as a new run.
 
 ### Follow-up memos and approval
 
-Write a limit such as `Part 2 of at most 5` in the memo. Instruct each run to queue the next part with the same work item and reference only after its pull request merges. At the limit, the run reports the result and adds no memo. Interrupted runs and runs with open pull requests also add no follow-up.
+Write a limit such as `Part 2 of at most 5` in the memo. Instruct each run to queue the next part with the same work item and reference only after its pull request merges. At the limit, the run reports the result and adds no memo. Tell the agent to leave the queue unchanged when it stops early or its PR is still open. This avoids leaving a memo waiting on a PR that may never merge.
 
 The Control Plane enforces the category's **Follow-ups a run may add without approval** setting. The count in the memo guides the agent. The first approval covers follow-ups for the same work item. With the default of 4 follow-ups, a five-part task needs one approval. To cover all parts with the first approval, set the limit to at least the number of parts minus one. A memo beyond the limit waits on the approval card, and approving it starts a new chain. See [follow-ups of an approved memo](../chat/memo-auto-run.md#follow-ups-of-an-approved-memo).
 

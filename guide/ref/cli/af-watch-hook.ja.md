@@ -8,7 +8,7 @@ source_of_truth: "af-watch-hook --help（ワークスペースの workspace-agen
 [English](af-watch-hook.md) | 日本語
 
 プライベートな GitHub / Bitbucket Cloud のリポジトリに Webhook を足し、そのプルリクエストのウォッチに、次のポーリングを待たず合図が届くようにします。
-背景は [Webhook で早く知る](../../user/fleet/pr-feedback.ja.md#webhook-通知) にあります。
+背景は [Webhook 通知](../../user/fleet/pr-feedback.ja.md#webhook-通知) にあります。
 
 ## 書式
 

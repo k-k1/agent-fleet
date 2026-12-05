@@ -87,7 +87,7 @@ If several local clones share the remote, both controls first ask which folder t
 
 ### Session cards
 
-The view includes running sessions and sessions that stopped within the last 24 hours. A stopped session remains visible regardless of stop time if it has an unanswered question, plan approval, permission request, or handoff. Child sessions of visible sessions are included even if stopped. They appear below the parent when they share a heading, or under their own repository or space.
+The view includes running sessions and sessions that stopped within the last 24 hours. A stopped session remains visible regardless of stop time if it has an unanswered question, plan approval, permission request, or untaken handoff. Child sessions of visible sessions are included even if stopped. They appear below the parent when they share a heading, or under their own repository or space.
 
 - A parent card starts with children in the same group collapsed. **+N** counts hidden sessions. The question-mark count shows how many of those are running and awaiting a response. Use the left arrow to expand or collapse children. The browser remembers expanded parents.
 - Click to open the session in the current pane. Ctrl (⌘)-click or middle-click to open it in another pane. When the screen is split, select a pane number to focus the pane showing the session.

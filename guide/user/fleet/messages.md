@@ -17,6 +17,8 @@ Enable session messaging to exchange short text messages between sessions in the
 | Request a message or let the agent decide when to send one. | Sends one short message to the target session when needed. |
 | Use the badge to identify an incoming message. | Uses the sender identity to distinguish the message from a user instruction. |
 
+Common uses include the following.
+
 - Notify an agent in a separate Git worktree of a breaking change, such as a rebase on `develop` that affects `api.ts`.
 - Communicate a decision, such as selecting OAuth before proceeding with implementation.
 - Return the result of a long-running task to the waiting session.

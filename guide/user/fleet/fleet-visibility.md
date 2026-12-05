@@ -23,13 +23,13 @@ These capabilities are available by default. They require no setup.
 
 A session can add one memo to the queue without interrupting its work. Example findings include a bug outside the current task or an outdated runbook.
 
-- A session can correct its own memo if the information is inaccurate or incomplete.
+- If a session finds an error or omission in its own memo, it updates the existing memo.
 - Sessions cannot delete memos.
 - The user decides when to [send queued memos](../chat/memos.md) and which session receives them.
 
 ## Permissions and limits
 
-Sessions can detect when another session is waiting on a question or plan approval. The agent can notify the user. The prompt text is visible only to the user, who can respond.
+Sessions can detect when another session is waiting on a question or plan approval. The agent's role is to notify the user. Access to the prompt text and the ability to respond stay with the user.
 
 Use the [Fleet Operator](operator.md) or the Console to send instructions, respond to questions, approve plans, manage session lifecycles, or send queued memos. The following settings enable limited coordination from a session:
 
