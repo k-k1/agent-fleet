@@ -107,7 +107,7 @@ The issuer is `/common/`, `/organizations/` or `/consumers/` and `AF_OIDC_<ID>_A
 
 ### Entra shows a code starting with AADSTS
 
-There are two common causes, both on the Entra side. Changing `.env` does not fix them.
+It is almost always one of two causes, both on the Entra side. Changing `.env` does not fix them.
 
 - The client secret is invalid: the **Secret ID** was pasted instead of the **Value**, or the secret has expired.
 - The redirect URI does not match: the platform type is wrong, or the URI differs by one character.

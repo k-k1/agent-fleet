@@ -119,7 +119,7 @@ as that target's runbook describes (they open from [Operating a deployment](../R
    ```
 
    - An instruction to hide every button is ignored, so this page is never empty.
-   - An unknown slug is not an error; it shows the plain sign-in page. This is intentional.
+   - An unknown slug is not an error; it shows the plain sign-in page. This is intentional; do not investigate it.
 
 6. **For GitHub only**, run `docker compose logs cp | grep "returned 403"` before drawing conclusions about a rejection ([Sign in with GitHub](github.md#the-organisation-has-to-approve-the-app)).
 
