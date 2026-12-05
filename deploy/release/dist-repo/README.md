@@ -57,6 +57,8 @@ the instance at first boot. Single-EC2 installation and upgrades are supported
 from [v0.54.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.54.0).
 To upgrade, rerun the installer with a newer `AF_VERSION`. Systems Manager
 Run Command runs the release's `update.sh` on the instance without SSH.
+When the installer stops an unattended upgrade for bundle changes, review the
+reported differences before rerunning with `AF_INSTALL_BUNDLE_REVIEWED=1`.
 See [Deploy on a single EC2 instance](https://github.com/k-k1/agent-fleet/blob/main/guide/operate/aws-ec2-single.md) for the steps.
 
 ### Installing on AWS ECS (team, your AWS account)
@@ -88,9 +90,10 @@ af start
   `systemctl --user restart agent-fleet` or the Console's "restart to apply"
   button, so live agent sessions are never dropped. Opt out with
   `AF_NO_AUTOUPDATE=1 bash install.sh`.
-- To pin a version, set `AF_VERSION` to the release version when running
-  `bash install.sh`. Setting the same value in the unit's `Environment=` also pins
-  automatic updates.
+- To install a specific release, put `AF_VERSION=x.y.z` before `bash` on the
+  right side of the pipe. Replace `x.y.z` with the release number, omitting the
+  leading `v`. To pin updates too, set `Environment=AF_VERSION=x.y.z` in both the
+  `agent-fleet.service` and `agent-fleet-update.service` user units.
 - For details (host requirements, air-gap installs, running as a service,
   optional text-to-speech with VOICEVOX / Zundamon, limitations) see the
   `README.md` bundled inside the tar.

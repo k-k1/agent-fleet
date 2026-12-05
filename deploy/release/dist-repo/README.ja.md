@@ -1,6 +1,6 @@
 # agent-fleet-dist
 
-[English](README.md) | 日本語 · [agent-fleet.org](https://agent-fleet.org)
+[English](README.md) | 日本語 · [agent-fleet.org](https://agent-fleet.org/ja/)
 
 [Agent Fleet](https://github.com/k-k1/agent-fleet) の公式配布リポジトリです。
 バイナリ、バンドル、`SHA256SUMS` は [Releases](https://github.com/k-k1/agent-fleet-dist/releases) から取得できます。
@@ -53,6 +53,8 @@ Systems Manager Parameter Store に保存されます。生成されたマスタ
 EC2 1 台への導入と更新は [v0.54.0](https://github.com/k-k1/agent-fleet-dist/releases/tag/v0.54.0) から対応しています。
 更新するには、新しい `AF_VERSION` でインストーラを再実行します。Systems Manager の Run Command が
 インスタンス上でリリースの `update.sh` を実行します。SSH は不要です。
+バンドルの変更で無人更新が停止した場合は、表示された差分を確認してから
+`AF_INSTALL_BUNDLE_REVIEWED=1` を付けて再実行します。
 詳しい手順は [EC2 1 台に構築する](https://github.com/k-k1/agent-fleet/blob/main/guide/operate/aws-ec2-single.ja.md) を参照してください。
 
 ### AWS ECS への導入（チーム・自分の AWS アカウント）
@@ -75,8 +77,10 @@ af start
   `~/.local/opt/agent-fleet/<版>/` へ展開し、`~/.local/bin/af` に symlink します。
 - 更新も同じコマンドです（データは `~/.local/share/agent-fleet` にあり、触りません）。`af update` でその場更新も可能です。
 - **自動更新:** インストーラは日次の systemd user timer を有効化し、`af update` で最新版を *stage*（sha256 検証）します。走行中のサービスは再起動しません。適用は都合の良いときに `systemctl --user restart agent-fleet` か Console の「再起動して適用」で行い、実行中セッションを不意に切りません。無効化は `AF_NO_AUTOUPDATE=1 bash install.sh`。
-- 版を固定するには、`AF_VERSION` にリリースの版番号を設定してから `bash install.sh` を実行します。
-  unit の `Environment=` にも同じ値を指定すると、自動更新の対象もその版に固定できます。
+- 版を指定するには、パイプの右側で `AF_VERSION=x.y.z` を `bash` の前に置きます。
+  `x.y.z` は先頭の `v` を除いたリリースの版番号に置き換えてください。更新も固定するには、
+  ユーザーユニット `agent-fleet.service` と `agent-fleet-update.service` の両方に
+  `Environment=AF_VERSION=x.y.z` を設定します。
 - 詳細（ホスト要件・air-gap 導入・常駐化・VOICEVOX / ずんだもんによる読み上げ
   （任意）・制約）は tar 同梱の `README.md` を参照してください。
 
