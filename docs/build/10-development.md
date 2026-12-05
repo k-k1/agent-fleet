@@ -554,7 +554,7 @@ cordons: the test fails if its UID, node or restart count changes.
 - `TestKubernetesLivePlannedUpgrade` cordons `AF_K8S_LIVE_CORDON_NODES` (comma-separated) for the
   test and checks that a Start lands elsewhere; it does not drain.
 - `TestKubernetesLiveNodeUnreachable` cuts off the node its workspace lands on and follows "A node
-  that stopped answering" ([guide](../../guide/operate/kubernetes/nodes.md#a-node-that-stopped-answering)). Cordon every other workspace node with `AF_K8S_LIVE_CORDON_NODES`, so
+  that stopped answering" ([guide](../../guide/operate/kubernetes/nodes.md#recover-from-an-unresponsive-node)). Cordon every other workspace node with `AF_K8S_LIVE_CORDON_NODES`, so
   that the autoscaler adds a node for it. The test refuses a node created before it began, and it
   cordons that node itself before checking its pods. Every pod on it must be the harness's own, a
   DaemonSet's, a static pod, or one named in `AF_K8S_LIVE_NODE_ALLOW_PODS` (`<namespace>/<name

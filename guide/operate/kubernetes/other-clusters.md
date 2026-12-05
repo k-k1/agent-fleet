@@ -1,30 +1,23 @@
 ---
-audience: "whoever stands up Agent Fleet on a Kubernetes cluster other than GKE (an SRE with admin rights on the cluster)"
-source_of_truth: "the manifests under `deploy/kubernetes/` (they win where this page disagrees)"
+audience: "SREs deploying Agent Fleet on a Kubernetes cluster other than GKE with cluster administrator access"
+source_of_truth: "Manifests in `deploy/kubernetes/`"
 ---
 
-# Build on another cluster
+# Deploy on a Kubernetes cluster outside GKE
 
 English | [日本語](other-clusters.ja.md)
 
-Stand Agent Fleet up on a cluster other than GKE from the generic overlay, `deploy/kubernetes/overlays/generic`.
-That overlay is the base with nothing provider-specific. Everything Terraform does on GKE is yours to provide.
-What to decide beforehand is in [Prepare a Kubernetes deployment](prepare.md#on-another-cluster).
+Deploy Agent Fleet on a Kubernetes cluster other than GKE with the generic overlay `deploy/kubernetes/overlays/generic`. This overlay contains only the base manifests.
 
-## How it works
+## Prerequisites
 
-| What you do | What happens |
-|---|---|
-| Meet preconditions P1–P14 yourself and check that the ranges meet P15 | The cluster can isolate workspaces. Nothing else checks them |
-| Copy, edit and apply `overlays/generic`, then create the Secret with `AF_DATABASE_URL` | The namespaces, the CP, RBAC and NetworkPolicies are created, and the CP starts |
-| Put your own ingress in front of the Service `af-cp` | The Console is reachable from outside |
-| Add an ingress policy in the CP namespace before the first apply, and a backup for `af-cp-data` | The same protection as the GKE setup, from the CP's first start |
+- Review [Preparation for other clusters](prepare.md#preparation-for-other-clusters) and provision the resources that Terraform provides on GKE.
+- Meet [cluster prerequisites](overview.md#prerequisites) P1–P14 and verify that the address ranges meet P15. Agent Fleet does not verify these conditions automatically.
+- Add the Control Plane (CP) ingress NetworkPolicy before the first apply and arrange backups of `af-cp-data`. This provides the same protections as the GKE configuration from the first CP startup.
 
-The list of preconditions is in [The Kubernetes deployment at a glance](overview.md#preconditions).
+## Deployment procedure
 
-## Steps
-
-Set the shell variables and copy the overlay. If it lives outside this clone, fix its paths as in [Keep it outside the clone](gke.md#keep-it-outside-the-clone).
+Set the shell variables and copy the overlay. If you store it outside the repository, follow the [overlay path configuration](gke.md#store-the-overlay-outside-the-repository).
 
 ```bash
 OVERLAY=<your overlay>     # where your copy of overlays/generic lives
@@ -33,21 +26,21 @@ WS_NS=<wsNamespace>        # deployment.yaml's wsNamespace
 cp -r deploy/kubernetes/overlays/generic "$OVERLAY"
 ```
 
-1. Set the copy's `deployment.yaml` from your cluster
-   - the namespaces `cpNamespace` and `wsNamespace` (with your own prefix)
-   - a StorageClass that meets P3
-   - `workspaceImage`, and the CP's tag under `images:` in `kustomization.yaml`
-   - check too that the pod, service, node and control-plane ranges meet P15
-2. Edit `cp.env`: `PUBLIC_BASE_URL`, `PUBLIC_DOMAIN`, the sign-in settings and `SUPER_ADMIN_EMAILS`, and where needed:
+1. Configure the copied `deployment.yaml`.
+   - Set `cpNamespace` and `wsNamespace` with a prefix unique to the deployment.
+   - Select a StorageClass that meets P3.
+   - Set `workspaceImage` and the CP tag under `images:` in `kustomization.yaml`.
+   - Verify that the pod, service, node, and control-plane address ranges meet P15.
+2. Set `PUBLIC_BASE_URL`, `PUBLIC_DOMAIN`, the sign-in settings, and `SUPER_ADMIN_EMAILS` in `cp.env`. Configure these options as needed.
 
-| When | Setting |
-|---|---|
-| Workspaces must run on particular nodes | `AF_K8S_NODE_SELECTOR` in `cp.env` |
-| The images need a pull secret | `AF_K8S_IMAGE_PULL_SECRET` in `cp.env`; the secret itself is created in step 5 |
+   | Condition | Setting |
+   |---|---|
+   | Workspaces must run on specific nodes | Set `AF_K8S_NODE_SELECTOR` in `cp.env`. |
+   | Images require a pull secret | Set `AF_K8S_IMAGE_PULL_SECRET` in `cp.env`. Create the Secret in step 5. |
 
-3. **Restrict the CP's ingress before anything starts.** The base has no ingress policy for the CP namespace, and anything that reaches port 8099 can name any user. Copy `components/gke/cp-networkpolicy.yaml` into the overlay and edit it:
-   - replace the two Google `ipBlock` entries of the 8099 rule with the source of your ingress (its controller pods' namespace and labels, or its addresses)
-   - in the 8098 rule, replace `af-placeholder-ws` with your `wsNamespace` (the overlay does not rewrite that label; it does rewrite the policy's own namespace)
+3. **Restrict incoming traffic before starting the CP.** The base manifests have no ingress policy for the CP namespace. A connection that reaches port 8099 can impersonate any user. Copy `components/gke/cp-networkpolicy.yaml` into the overlay and configure the following.
+   - Replace the two Google `ipBlock` entries for port 8099 with the namespace and labels of the ingress controller pods, or their source addresses.
+   - Replace `af-placeholder-ws` in the port 8098 rule with `wsNamespace`. The overlay rewrites the policy's namespace but leaves this label as provided.
    ```bash
    cp deploy/kubernetes/components/gke/cp-networkpolicy.yaml "$OVERLAY/cp-networkpolicy.yaml"
    # edit it as above, add `- cp-networkpolicy.yaml` under resources: in kustomization.yaml, then:
@@ -58,7 +51,11 @@ cp -r deploy/kubernetes/overlays/generic "$OVERLAY"
    kubectl config current-context                # the cluster you mean
    kubectl apply -k "$OVERLAY"
    ```
-5. Create the CP's Secret in the CP namespace, with the store's DSN as `AF_DATABASE_URL` besides the keys, and wait for the rollout. Put each sign-in secret you use in the same Secret (`GOOGLE_OAUTH_CLIENT_SECRET`, `AF_OIDC_<ID>_CLIENT_SECRET`, `GITHUB_OAUTH_CLIENT_SECRET`); what the keys must be is in [Handle the deployment keys](../secure/deployment-keys.md). If the images need a pull secret, create it now in `$WS_NS` under the name you gave `AF_K8S_IMAGE_PULL_SECRET`
+5. Create the Secret in the CP namespace and wait for the rollout. Include the keys specified in [Handle the deployment keys](../secure/deployment-keys.md) and set `AF_DATABASE_URL` to the store's DSN.
+
+   Add the secrets required by the sign-in methods you use to the same Secret (`GOOGLE_OAUTH_CLIENT_SECRET`, `AF_OIDC_<ID>_CLIENT_SECRET`, or `GITHUB_OAUTH_CLIENT_SECRET`).
+
+   If the images require a pull secret, create it in `$WS_NS` with the name configured in `AF_K8S_IMAGE_PULL_SECRET`.
    ```bash
    kubectl -n "$CP_NS" create secret generic af-cp-secrets \
      --from-literal=AF_MASTER_KEY="$(cat master-key)" \
@@ -67,15 +64,15 @@ cp -r deploy/kubernetes/overlays/generic "$OVERLAY"
      --from-literal=GOOGLE_OAUTH_CLIENT_SECRET="$(cat google-client-secret)"
    kubectl -n "$CP_NS" rollout status deployment/af-cp
    ```
-6. Put your cluster's ingress in front of the Service `af-cp` (port 8099), as the source the policy of step 3 admits
-   - with WebSockets and a long idle timeout
-   - set `AF_TRUSTED_PROXY_HOPS` to the number of proxies that append to `X-Forwarded-For`, counting a proxy only if the CP cannot be reached except through it (why: [Build on GKE](gke.md#7-know-the-load-balancer)), and apply the overlay again
-7. Give the claim `af-cp-data` a backup. What it looks like on GKE is in [Back up and restore](backup.md#what-has-to-survive)
-8. Meet P1–P14 yourself. Nothing else checks them
+6. Configure ingress in front of the `af-cp` Service (port 8099). Use the source allowed by the policy in step 3.
+   - Enable WebSockets and set a long idle timeout.
+   - For `AF_TRUSTED_PROXY_HOPS`, count the proxies that append to `X-Forwarded-For` and that every connection to the CP must traverse. See [GKE load balancer configuration](gke.md#7-review-load-balancer-connection-limits) for the reason. Reapply the overlay after changing this setting.
+7. Configure backups for claim `af-cp-data`. See the [GKE backup scope](backup.md#backup-scope) for an example.
+8. Verify that the cluster meets all prerequisites P1–P14. Agent Fleet does not verify these conditions automatically.
 
-The rules for changing the manifests are in [The Kubernetes deployment at a glance](overview.md#rules-for-changing-the-manifests).
+Before modifying manifests, review the [manifest change restrictions](overview.md#manifest-change-restrictions).
 
 ## Related
 
 - [Build on GKE](gke.md): its step 8 checks apply here too
-- [Replace nodes and recover from a stopped node](nodes.md)
+- [Replace nodes and recover workspaces](nodes.md)

@@ -115,7 +115,7 @@ This table is what separates one member's workspace from another's, and from the
 **On `kubernetes` the column holds only on a cluster that meets the preconditions**
 (a NetworkPolicy-enforcing CNI, Secrets encryption, a private or authorised-network control
 plane, the kubelet's read-only port off), which the CP cannot see
-([guide/operate/kubernetes/overview.md](../../guide/operate/kubernetes/overview.md#preconditions), [decisions/0106](../decisions/0106-kubernetes-runtime.md) decision 7).
+([guide/operate/kubernetes/overview.md](../../guide/operate/kubernetes/overview.md#prerequisites), [decisions/0106](../decisions/0106-kubernetes-runtime.md) decision 7).
 A compromised CP there reaches the workspace namespace — every workspace's Secret, and pods it
 can create but not make privileged — and, through its read-only cluster role, nothing else.
 

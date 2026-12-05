@@ -1,32 +1,28 @@
 ---
-audience: "GKE の配備を撤去する人（Google Cloud のプロジェクトとクラスターの管理権限を持つ SRE）"
-source_of_truth: "`deploy/gcp/gke/` の Terraform と `deploy/kubernetes/` のマニフェスト（食い違ったらそちらが正）"
+audience: "GKE デプロイメントを撤去する SRE（Google Cloud プロジェクトとクラスターの管理権限が必要）"
+source_of_truth: "`deploy/gcp/gke/` の Terraform と `deploy/kubernetes/` のマニフェスト"
 ---
 
-# 撤去する
+# GKE デプロイメントを撤去する
 
 [English](teardown.md) | 日本語
 
-GKE の配備を、データベース・クラスター・ネットワークまで消します。最後に、手で消す必要があるものも片付けます。
-コマンドは [GKE に構築する](gke.ja.md#シェル変数) のシェル変数と、`kubectl` がこのクラスターを指していることを前提にしています。
+GKE のデプロイメント、データベース、クラスター、ネットワークを削除し、残存リソースをクリーンアップします。
 
-## 全体像
+## 前提条件
 
-| あなたがやること | 起きること |
-|---|---|
-| Console で全メンバーのワークスペースを破棄する | ディスクが claim と一緒に消える |
-| 必要ならバックアップを取る | オーバーレイを消すと `af-cp-data` のディスクも消えるので、その前に残したいものを残しておける |
-| オーバーレイを `kubectl delete -k` する | Namespace、CP、そのディスクが消える |
-| 削除保護を外して `terraform destroy` する | Cloud SQL、クラスター、ネットワークなどが消える |
-| スナップショットと予定を手で消す | 費用が残らない |
+[GKE に構築する](gke.ja.md#シェル変数)のシェル変数を設定し、`kubectl` のコンテキストが対象クラスターを指していることを確認してください。
 
-Cloud SQL、クラスター、KMS キーには、意図的に削除保護をかけています。
+> [!WARNING]
+> 撤去するとワークスペースと Control Plane（CP）のディスクが削除されます。保持するデータは事前にバックアップしてください。Cloud SQL、クラスター、KMS キーには削除保護が設定されています。
 
-## 撤去の手順
+## 撤去手順
 
-1. Console で、すべてのメンバーのワークスペースを先に破棄します。ディスクが claim と一緒に消えます。
-2. あとで要るかもしれないものがあれば、[CP をアップグレードする](upgrade.ja.md#上げる) の手順 2 のバックアップを取ります。オーバーレイを消すと claim `af-cp-data` が消え、`reclaimPolicy: Delete` なのでそのディスクも消えます。
-3. 先に CP のディスクの名前を控えます（[CP のディスクを探す](backup.ja.md#cp-のディスクを探す)）。StorageClass が作ったディスクには `af-cp-data` ではなくボリュームの名前が付くので、控えた名前でしか見つけられません。それからオーバーレイを消し、配備のボリュームとディスクが残っていないことを確かめます。終わっていない復元の `Retain` のボリュームがあると、そのディスク（名前は `$PREFIX-cp-data-…`）が残ります。残っていたら消します。
+1. Console で、すべてのメンバーに対して「**ワークスペースを破棄**」を実行します。ディスクも claim とともに削除されます。
+2. 保持するデータがある場合は、[CP のアップグレード手順 2](upgrade.ja.md#アップグレードする)に従ってバックアップします。オーバーレイを削除すると claim `af-cp-data` が削除されます。回収ポリシーは `Delete` のため、対応するディスクも削除されます。
+3. [CP のディスクを探す](backup.ja.md#cp-のディスクを探す)に従ってディスク名を記録します。StorageClass が作成したディスクは、claim `af-cp-data` ではなくボリュームの名前で識別します。
+
+   オーバーレイを削除して、Namespace、CP、ディスクを撤去します。残存ボリュームやディスクがないことを確認します。途中で中断した復元の `Retain` ボリュームは、`$PREFIX-cp-data-…` というディスクを保持します。残っていれば削除してください。
    ```bash
    # 先に「CP のディスクを探す」のブロックで PV・HANDLE・ZONE・DISK を読む
    kubectl delete -k "$OVERLAY"
@@ -47,45 +43,50 @@ $TF apply
 $TF destroy
 ```
 
-## destroy がつまずかないための設定
+## Terraform の削除設定
 
-Google Cloud のふるまいで destroy が止まらないように、3 つのリソースに設定があります。
+Terraform は次の削除ポリシーを使用します。
 
 | リソース | 設定 | 理由 |
 |---|---|---|
-| `google_sql_database.agentfleet`、`google_sql_user.cp` | `deletion_policy = "ABANDON"` | CP のデータベースユーザーは、自分が最初の起動で作るデータベースのオーナーになるので、Terraform はどちらも消せない。どちらも Cloud SQL のインスタンスと一緒に消え、何も残らない |
-| `google_service_networking_connection.private_service_access` | `deletion_policy = "REMOVE_PEERING"` | Service Networking は、インスタンスが消えたあとも長いあいだ接続を使用中と報告する。この設定はネットワークから VPC ピアリングを外すので、VPC の削除が止まらない（`ABANDON` だとピアリングが残って止まる） |
+| `google_sql_database.agentfleet`、`google_sql_user.cp` | `deletion_policy = "ABANDON"` | CP のデータベースユーザーは初回起動時に作成したデータベースを所有します。Terraform はこれらを直接削除できないため、削除処理を省略します。Cloud SQL インスタンスの削除時に両方とも削除されます。 |
+| `google_service_networking_connection.private_service_access` | `deletion_policy = "REMOVE_PEERING"` | Service Networking はインスタンスの削除後も、長時間にわたって接続を使用中と報告します。この設定では VPC ピアリングを解除して VPC を削除できます。`ABANDON` ではピアリングが残り、VPC を削除できません。 |
 
 `ABANDON` は、全体の destroy に限らず、Terraform がそのリソースを消すときにはいつも API の呼び出しを省きます。
 
 - インスタンスを残したままデータベースやユーザーを設定から消す、それだけを destroy する、または名前を変える（置き換えになる）と、古いデータベースとそのデータ、古い IAM データベースユーザーが、Terraform の管理から外れて Cloud SQL に残ります。
 - 意図して消すときは、オーナーと依存関係を解消し、`deletion_policy = "DELETE"` にして先に適用するか、手で片付けます（また管理するなら `terraform import`）。
 
-これらの設定より前に作った配備は、`$TF destroy` の前に上の `$TF apply` で設定をステートに記録します。それでもピアリングのせいで VPC の削除が拒まれたら、手で消して destroy し直します。
+これらの設定より前に作ったデプロイメントは、`$TF destroy` の前に上の `$TF apply` で設定をステートに記録します。それでもピアリングのせいで VPC の削除が拒まれたら、手で消して destroy し直します。
 
 ```bash
 gcloud compute networks peerings delete servicenetworking-googleapis-com --network "$PREFIX-vpc" --project "$PROJECT"
 ```
 
-## 実際の撤去で見たこと
+## 削除時に確認された動作
 
-ゾーンクラスター 1 つ、小さな構成での撤去で見たことです。
+小規模構成のゾーンクラスターで確認した結果です。
 
-- 上の削除の設定があると、destroy はデータベースとユーザーを飛ばし（0 秒）、Cloud SQL のインスタンスを約 2.5 分で消し、サービスネットワーキングの接続、アドレス範囲、サブネット、VPC を、長く待たされることも、手でピアリングを削除することもなく消しました。
-- 最初の `$TF destroy` が、`google_certificate_manager_certificate_map` で 1 回失敗することがあります（ターゲット HTTPS プロキシに "already being used by"）。Gateway のコントローラーが、クラスターが消えたあと非同期にそのプロキシを消すためです。1 分ほどおいて `$TF destroy` をもう一度実行します。タイミングによるもので、3 回の撤去のうち 1 回で起き、残りは 1 回の destroy で終わりました。
-- `terraform init` も、プロバイダーのダウンロード中に "connection reset by peer" で 1 回失敗することがあります。もう一度実行します。
-- ワークスペースの Namespace を先に消していると、`kubectl delete -k` がその Namespace のネットワークポリシーについて `NotFound` で終了コード 1 を返します。何も残らないので問題ありません。
-- KMS のキーリングとキーの名前は、destroy のあと使い直せません。キーのバージョンは破棄がスケジュールされる（30 日後。`kms.tf` は `destroy_scheduled_duration` を設定しないので、Cloud KMS の既定値です）だけで、キーリングは削除できないためです。同じ `name_prefix` でスタックを作り直すと、`kms.tf` で "already exists" になります。別の接頭辞を使うか、キーリングとキーを新しいステートに import します。
+| 項目 | 観測結果と対処 |
+|---|---|
+| Cloud SQL とネットワーク | 上記の削除ポリシーを適用すると、データベースとユーザーの削除処理は省略されました（0 秒）。Cloud SQL インスタンスは約 2.5 分で削除されました。Service Networking 接続、アドレス範囲、サブネット、VPC は、長時間の待機や手動のピアリング削除なしで削除されました。 |
+| 証明書マップ | Gateway コントローラーはクラスター削除後にターゲット HTTPS プロキシを非同期で削除します。最初の `$TF destroy` が `google_certificate_manager_certificate_map` で "already being used by" を返した場合は、約 1 分待って再試行します。3 回の検証のうち 1 回で再試行が必要でした。 |
+| プロバイダーのダウンロード | `terraform init` が "connection reset by peer" で失敗した場合は再実行します。 |
+| 削除済みの Namespace | ワークスペースの Namespace を先に削除していると、`kubectl delete -k` がその NetworkPolicy について `NotFound` を返し、終了コード 1 で終了します。対象リソースは残りません。 |
 
-## 手で消すもの
+Cloud KMS はキーリングを削除できません。キーのバージョンはデフォルトで 30 日後の破棄がスケジュールされます。`kms.tf` は `destroy_scheduled_duration` を設定しません。
+
+そのため、撤去後に同じ `name_prefix` で再構築すると、`kms.tf` は "already exists" を返します。別の接頭辞を使用するか、キーリングとキーを新しい Terraform ステートにインポートします。
+
+## 手動で削除するリソース
 
 - KMS キーは Google Cloud が消さず、バージョンの破棄がスケジュールされるだけです。
-- CP のディスクのスナップショットとスナップショットの予定は、destroy のあとも残ります。いらなくなったら `gcloud compute snapshots delete` と `gcloud compute resource-policies delete` で消します。
+- CP のディスクのスナップショットとスナップショットスケジュールは、destroy のあとも残ります。不要になったら `gcloud compute snapshots delete` と `gcloud compute resource-policies delete` で消します。
 
-手で消すものはこれだけです。データベースとユーザーはインスタンスと一緒に消え、Private Service Access の予約アドレス範囲は Terraform のリソースなので destroy が消します。
+データベースとユーザーは Cloud SQL インスタンスとともに削除されます。Private Service Access の予約アドレス範囲は `terraform destroy` で削除されます。
 
 ## 関連
 
-- [一時停止する・費用を見る](pause.ja.md)：データを残したまま費用を下げる
+- [GKE デプロイメントを一時停止する](pause.ja.md)：データを残したまま費用を下げる
 - [バックアップ・復元する](backup.ja.md)
 - [アイドル停止と強制停止を使う](../run/idle-stop.ja.md)

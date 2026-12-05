@@ -1,43 +1,35 @@
 ---
-audience: "Kubernetes（GKE）の配備を見張る人（Google Cloud の監視を設定できる SRE）"
-source_of_truth: "`deploy/kubernetes/` のマニフェストと CP の監査ログ（食い違ったらそちらが正）"
+audience: "Google Cloud の監視を設定する GKE デプロイメントの運用担当者"
+source_of_truth: "`deploy/kubernetes/` のマニフェストと CP の監査ログ"
 ---
 
 # アラートを設定する
 
 [English](alerts.md) | 日本語
 
-GKE の配備で、CP が応答しない、ワークスペースが起動できない、ノードのディスクが足りないといった問題に、メンバーより先に気づけるようにします。
-ログは Cloud Logging に送られます。アラートは Cloud Monitoring に設定します。
+GKE デプロイメントで Control Plane（CP）の応答停止、ワークスペースの起動失敗、ノードのディスク不足を検知します。ログは Cloud Logging に送信されます。通知を受け取るには Cloud Monitoring でアラートを設定します。
 
-## 全体像
+## アラートの設定
 
-| あなたがやること | 起きること |
+| アラート | 設定方法 |
 |---|---|
-| Cloud Monitoring に下の表のアラートを作る | 問題が起きると通知が届く |
-| メンバーを外したあと、監査ログを SQL で見る | 破棄で消しきれなかったものがわかる。これだけは Cloud Logging にない |
+| CP またはデータベースの準備未完了 | `https://<fqdn>/readyz` の稼働時間チェックを設定します。 |
+| 証明書の有効期限の接近 | 同じ稼働時間チェックで SSL 証明書の検証と有効期限のアラートを有効にします。 |
+| ワークスペースが `Pending` のまま | ワークスペースの Namespace の `FailedScheduling` イベントからログベースの指標を作成し、10 分継続したら通知します。起動ダイアログにも同じ理由が表示されます。 |
+| クォータによる起動失敗 | ワークスペースの Namespace で、メッセージに `exceeded quota` を含むイベントからログベースの指標を作成します。 |
+| ワークスペースノードのディスク不足 | ワークスペース用プールのノード状態 `DiskPressure` を監視するか、`kubernetes.io/node/ephemeral_storage/allocatable_bytes` と使用量を比較します。 |
 
-## 設定するアラート
+## ワークスペース破棄後の監査ログ
 
-| アラート | 方法 |
-|---|---|
-| CP の準備ができていない（データベースも含む） | `https://<fqdn>/readyz` の稼働時間チェック |
-| 証明書の期限が近い | 同じ稼働時間チェックで、SSL 証明書の検証と有効期限のアラートをオンにする |
-| ワークスペースが `Pending` のまま | ワークスペースの Namespace で起きる `FailedScheduling` イベントからログベースの指標を作り、10 分続いたら通知する。起動のダイアログにも同じ理由が出る |
-| クォータが起動を拒んだ | ワークスペースの Namespace で、メッセージに `exceeded quota` を含むイベントから作るログベースの指標 |
-| ワークスペースのノードのディスクが足りない | ワークスペース用プールのノードについて、ノード状態 `DiskPressure`、または `kubernetes.io/node/ephemeral_storage/allocatable_bytes` と使用量の比較 |
-
-## 破棄が残したものを見る
-
-破棄は、削除を確認できなかったものを監査ログに書きます。監査ログはデータベースにあり、Cloud Logging にはありません。メンバーを外したあとに、次のクエリで確かめます。
+ワークスペースの破棄処理で削除を確認できなかったリソースは、データベース内の監査ログに記録されます。この監査ログは Cloud Logging に含まれません。メンバーを削除した後に、次のクエリで確認します。
 
 ```sql
 SELECT at, target, detail FROM audit_log WHERE action = 'workspace.destroy' AND detail LIKE '%NOT deleted:%'
 ```
 
-見つかったものの片付けかたは [ノードを入れ替える・止まったノードに対処する](nodes.ja.md#破棄が残したものを片付ける) にあります。
+削除を確認できなかったリソースについては、[残存リソースをクリーンアップする](nodes.ja.md#残存リソースをクリーンアップする)を参照してください。
 
 ## 関連
 
-- [ノードを入れ替える・止まったノードに対処する](nodes.ja.md)：ノードのディスクが足りなくなる理由
-- [Kubernetes 構成の全体像](overview.ja.md#ディスクの割り当てgke)：GKE のディスクの割り当て
+- [ノードを交換してワークスペースを復旧する](nodes.ja.md)：ノードのディスクが足りなくなる理由
+- [Kubernetes デプロイメントの概要](overview.ja.md#ディスククォータgke)：GKE のディスクの割り当て

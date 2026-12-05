@@ -1,41 +1,38 @@
 ---
-audience: "whoever moves the Control Plane of a Kubernetes deployment to a new version (an SRE with admin rights on the cluster and the cloud)"
-source_of_truth: "the manifests under `deploy/kubernetes/` and the CP's home-layout code (they win where this page disagrees)"
+audience: "SREs upgrading the Kubernetes Control Plane with cluster and cloud administrator access"
+source_of_truth: "Manifests in `deploy/kubernetes/` and the CP home layout implementation"
 ---
 
 # Upgrade the CP
 
 English | [日本語](upgrade.ja.md)
 
-On a Kubernetes deployment, back up the database and the CP's disk, then move the CP to a new version. How to go back, with both backups and the previous image, is here too.
-The commands assume the shell variables of [Build on GKE](gke.md#shell-variables) and that `kubectl` points at this cluster.
+Upgrade the Control Plane (CP) on Kubernetes. To roll back, use the previous image and restore both the database and disk backups.
 
-## How it works
+## Prerequisites
 
-| What you do | What happens |
-|---|---|
-| Stop the CP and wait for its pod to be gone | Nothing writes to the database any more |
-| Back up the database and snapshot the CP's disk | You have a way back |
-| Set the new tag in the overlay and apply | The CP migrates its database at start. **It cannot be downgraded** |
-| Leave the workspaces to the members | A running workspace keeps the image it started with; the next start takes the new one |
+- Set the [GKE shell variables](gke.md#shell-variables) and verify that `kubectl` points to the target cluster.
+- Review [Upgrade](../run/upgrade.md) for general guidance on release notes and backups.
 
-- The Deployment's strategy is `Recreate`, so two CPs never run against one database
-- The general cautions (release notes, backups) are in [Upgrade](../run/upgrade.md)
+The Deployment uses the `Recreate` strategy so that two CPs never run against the same database. Wait for the CP pod to stop writing and terminate before taking the backups.
+
+> [!WARNING]
+> The CP migrates its database on startup. Rolling back requires restoring the pre-upgrade backups.
 
 ## Upgrade
 
-1. Stop the CP and **wait until its pod is gone** (scaling is asynchronous)
+1. Stop the CP and **wait until its pod is gone** (scaling is asynchronous).
    ```bash
    kubectl -n "$PREFIX-cp" scale deployment/af-cp --replicas=0
    kubectl -n "$PREFIX-cp" wait --for=delete pod -l app.kubernetes.io/name=af-cp --timeout=300s
    ```
-2. Back up both halves, and wait for each. Read `DISK` and `ZONE` with [Find the CP's disk](backup.md#find-the-cps-disk)
+2. Back up both halves, and wait for each. Read `DISK` and `ZONE` with [Find the CP's disk](backup.md#find-the-cps-disk).
    ```bash
    gcloud sql backups create --instance "$PREFIX-pg" --project "$PROJECT" --description "before <version>"
    gcloud compute snapshots create "$PREFIX-cp-data-before-<version>" --project "$PROJECT" \
      --source-disk "$DISK" --source-disk-zone "$ZONE"
    ```
-3. Set the new tag under `images:` in your overlay and apply; `kubectl apply` sets replicas back to 1
+3. Set the new tag under `images:` in your overlay and apply; `kubectl apply` sets replicas back to 1.
    ```bash
    kubectl apply -k "$OVERLAY"
    kubectl -n "$PREFIX-cp" rollout status deployment/af-cp
@@ -43,21 +40,23 @@ The commands assume the shell variables of [Build on GKE](gke.md#shell-variables
 
 The workspace image follows `workspaceImage` in `deployment.yaml`.
 
-- A running workspace keeps the image it started with
-- The next start pins the tag's current digest
-- The Console marks the workspaces still on an older one as stale
+- A running workspace keeps the image it started with.
+- The next start pins the tag's current digest.
+- The Console marks the workspaces still on an older one as stale.
 
-## Go back
+## Roll back from backups
 
-Going back means **restoring both backups of step 2 of the upgrade and the previous image together**. The previous image on the migrated database is not a rollback.
+Restore the previous image together with the backups from upgrade step 2. Running the previous image against the migrated database does not roll back the database.
 
-1. Stop the CP and wait for its pod to be gone, as in step 1 of the upgrade. Do not start the restore before: a CP still running writes into the database being replaced
-2. The database:
+1. Stop the CP and wait for the pod to terminate, as in upgrade step 1. Starting the restore before the pod is gone allows the CP to write to the database during replacement.
+2. Restore the database.
    ```bash
    gcloud sql backups list --instance "$PREFIX-pg" --project "$PROJECT"
    gcloud sql backups restore <backup-id> --restore-instance "$PREFIX-pg" --project "$PROJECT"
    ```
-3. The disk, only if the internal git provider was used since the snapshot: keep the current disk, make a new one from the snapshot, and only then point the claim at it. If the new disk cannot be made, nothing has changed yet. The building blocks are in [Make a disk and a volume from a snapshot](backup.md#make-a-disk-and-a-volume-from-a-snapshot). Otherwise skip this step: the claim `af-cp-data` stays as it is, bound to its current disk, and steps 4 and 5 say what that changes
+3. Restore the CP disk if the internal Git provider was used after the snapshot. Otherwise, continue to step 4. The `af-cp-data` claim stays bound to the current disk.
+
+   Keep the current disk while following [Create a disk and volume from a snapshot](backup.md#create-a-disk-and-volume-from-a-snapshot). Rebind the claim only after the disk is created. If disk creation fails, the existing disk and claim are unchanged.
    ```bash
    OLD_PV="$PV" OLD_DISK="$DISK"                      # from "Find the CP's disk"
    NAME="$PREFIX-cp-data-restore-$(date +%Y%m%d%H%M)" CLAIM=af-cp-data SNAP="$PREFIX-cp-data-before-<version>"
@@ -67,13 +66,19 @@ Going back means **restoring both backups of step 2 of the upgrade and the previ
    # ... the volume part of "Make a disk and a volume from a snapshot" ...
    ```
    To back out before step 4: delete the new volume, then recreate the claim bound to the old one (`kubectl patch pv "$OLD_PV" -p '{"spec":{"claimRef":null}}'`, then a claim `af-cp-data` with `volumeName: $OLD_PV`)
-4. Set the previous tag in the overlay and `kubectl apply -k` it. If step 3 ran, the claim is recreated and binds to the restored volume; if you skipped it, the claim was never deleted and keeps its volume. Check that, and that the CP runs in the disk's zone
+4. Set the previous tag in the overlay and apply it with `kubectl apply -k`. If you ran step 3, the recreated claim binds to the restored volume. If you skipped step 3, the claim remains bound to the original volume.
+
+   Check the claim's binding and confirm that the CP runs in the same zone as the disk.
    ```bash
    kubectl -n "$PREFIX-cp" get pvc af-cp-data          # Bound; VOLUME = $NAME if step 3 ran, else the volume it had
    kubectl -n "$PREFIX-cp" rollout status deployment/af-cp
    kubectl -n "$PREFIX-cp" get pods -o wide -l app.kubernetes.io/name=af-cp   # a node in $ZONE
    ```
-5. **Only if step 3 ran.** If you skipped it there is nothing to do: the disk and its snapshot schedule are the ones you had. Otherwise, once the restored deployment is confirmed (sign in, clone a repository), put the disks back in order: remove the old one, give the restored volume the StorageClass's `Delete` again (so Destroy and teardown remove it as they remove any other), and move the snapshot schedule to the new disk
+5. **Only if you ran step 3**, verify the restored deployment by signing in and cloning a repository, then complete the disk cleanup.
+   - Delete the old disk.
+   - Restore the StorageClass reclaim policy (`Delete`) on the restored volume so that destruction and teardown remove it normally.
+   - Move the snapshot schedule to the new disk.
+
    ```bash
    echo "old: $OLD_PV $OLD_DISK  new: $NAME"          # all three set by step 3 in this shell; if not, stop
    kubectl delete pv "$OLD_PV"
@@ -84,22 +89,25 @@ Going back means **restoring both backups of step 2 of the upgrade and the previ
      --resource-policies "$PREFIX-cp-data"
    ```
 
+   If you skipped step 3, keep the original disk and its snapshot schedule.
+
 ## Roll back past the home layout
 
-In this version a workspace's home is the directory `.af-home` of its home claim. The first start under this layout moves an earlier home there and records that on the state claim.
+In the current layout, each workspace home directory is `.af-home` inside the home claim. The first start under this layout moves any previous home into that directory and records the migration on the state claim.
 
-**An earlier CP does not know this, and rolling back past it is not safe for workspaces that have started since.**
+> [!WARNING]
+> Earlier CP versions do not support the `.af-home` layout. Restore migrated home directories before operating those workspaces with the earlier CP.
 
-| What you do under the earlier CP | What happens |
+| Action under the earlier CP | Impact |
 |---|---|
-| Start a workspace | Its pod mounts the claim's root as the home: the member finds an almost empty home with their files hidden in `.af-home` |
-| "Clean home", or the administrator's "Clean home" | Removes `.af-home` whole — the migrated home, logins included |
-| "Recreate" | Removes only the root's `repos`, leaving the migrated `~/repos` in place and hidden |
+| Start a workspace | The pod mounts the claim root as its home directory. The member sees an almost empty home, with files still in `.af-home`. |
+| **Clean home** (member or administrator) | This removes `.af-home`, including the migrated home directory and login state. |
+| **Recreate** | This removes `repos` from the claim root only. The migrated `~/repos` remains hidden in `.af-home`. |
 
-So, when the CP has to go back past that version:
+1. Stop all workspaces. Until the home directories are restored, do not start, recreate, or clean them from the earlier CP.
+2. Restore one workspace at a time. Snapshot its home disk and, with the workspace stopped, run a pod from the workspace image.
 
-1. Stop every workspace first, and start, Recreate or clean none of them under the earlier CP until its home is moved back
-2. Move them back one at a time. Snapshot its home disk, then, with the workspace stopped, run a pod from the workspace image with the workspace pod's security context (as `dev`), the home claim mounted at `/v` and the state claim at `/s`, and in it run this as a script (`sh -s`)
+   Use the same security context as the workspace pod (as `dev`) and mount the home claim at `/v` and the state claim at `/s`. Run the following script in the pod with `sh -s`.
    ```bash
    V=/v R=/s/wipe/layout
    set -eu
@@ -140,17 +148,17 @@ So, when the CP has to go back past that version:
    rmdir .af-home
    rm -f -- "$R"
    ```
-   - It checks everything before it marks or moves anything, and moves nothing onto an existing name
-   - If it stops halfway, the record says `reverting`: fix what it printed and run it again, and it carries on
-   - Until it has finished, start the workspace under neither CP: this version refuses a `reverting` record, an earlier one would mount the half-moved root
-   - A read-only directory it stopped on in the middle of its move may be left writable
-   - Once the record is gone, the next start under this version migrates the home again
-3. If a workspace has run under the earlier CP anyway, this version refuses to start it again: `kubectl logs <pod> -c home-layout` says the claim's root holds entries besides the home
-   - The root then holds what the earlier CP's session wrote, and `.af-home` the migrated home
-   - With the workspace stopped and its disk snapshotted, decide in the same kind of pod which copy of each entry to keep, and leave the root holding only `.af-home` and `lost+found` — or move the home back as in step 2
+   - It checks everything before it marks or moves anything, and moves nothing onto an existing name.
+   - If it stops halfway, the record says `reverting`: fix what it printed and run it again, and it carries on.
+   - Until it has finished, start the workspace under neither CP: this version refuses a `reverting` record, an earlier one would mount the half-moved root.
+   - A read-only directory it stopped on in the middle of its move may be left writable.
+   - Once the record is gone, the next start under this version migrates the home again.
+3. If a workspace has run under the earlier CP anyway, this version refuses to start it again: `kubectl logs <pod> -c home-layout` says the claim's root holds entries besides the home.
+   - The root then holds what the earlier CP's session wrote, and `.af-home` the migrated home.
+   - With the workspace stopped and its disk snapshotted, decide in the same kind of pod which copy of each entry to keep, and leave the root holding only `.af-home` and `lost+found` — or move the home back as in step 2.
 
 ## Related
 
 - [Upgrade](../run/upgrade.md)
 - [Back up and restore](backup.md)
-- [The Kubernetes deployment at a glance](overview.md)
+- [Kubernetes deployment overview](overview.md)
