@@ -199,6 +199,22 @@ type CursorSeeder interface {
 	SeedCursor(cursor, seed json.RawMessage) json.RawMessage
 }
 
+// BaselineSeeder is a CursorSeeder whose seed is the state that is history for the watch being
+// made, on a subject other watches may already read. Taking all of it into the shared cursor
+// would hide from those watches what changed since their last read, so SplitSeed takes in only
+// what is history for every watch on the subject (all of it when the cursor was never seeded)
+// and returns the rest, which the engine keeps on the new subscription (Own). Rebase is asked
+// for each event matched against a subscription that holds an Own: it returns ev as that watch
+// sees it, with cursor the read's answer, or ok false when nothing in ev is news to it. Settle
+// runs after each read made for that watch (not one that was in flight when it was made) and
+// returns what of own the shared cursor does not yet keep as history, nil once it all does.
+type BaselineSeeder interface {
+	CursorSeeder
+	SplitSeed(cursor, seed json.RawMessage) (next, own json.RawMessage)
+	Rebase(ev Event, cursor, own json.RawMessage) (Event, bool)
+	Settle(own, cursor json.RawMessage) json.RawMessage
+}
+
 // StaleJudge is a Source that can show that a read which began before a watch was made reports,
 // for that watch, a condition that had already ended when it was made. Stale is asked about a
 // watch made while the read was in flight, with the read's answer (cursor) and the Seed of the
@@ -320,6 +336,10 @@ type Subscription struct {
 	// disk before the injection, so a crash in between loses that notice instead of repeating
 	// it; a load drops it.
 	Done bool `json:"done,omitempty"`
+	// Own is what this watch alone counts as history on a subject it shares with watches made
+	// earlier (BaselineSeeder). Reads made for the watch settle it until the shared cursor
+	// holds all of it.
+	Own json.RawMessage `json:"own,omitempty"`
 
 	// Built-in subscriptions only (builtin.go); a session's watch leaves them empty.
 	// Builtin is the purpose that keeps the subscription.

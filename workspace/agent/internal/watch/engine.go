@@ -425,14 +425,18 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 	if err := e.requesterLimitLocked(r.maker()); err != nil {
 		return Subscription{}, err
 	}
-	e.state.Subs = append(e.state.Subs, sub)
 	// Read the subject on the next tick, so even a subject another watch already reads
 	// answers this one without waiting for its schedule.
 	ss := e.state.Subjects[sub.Subject]
 	ss.NextPoll = time.Time{}
-	if cs, ok := src.(CursorSeeder); ok && len(res.Seed) > 0 {
-		ss.Cursor = cs.SeedCursor(ss.Cursor, res.Seed)
+	if len(res.Seed) > 0 {
+		if bs, ok := src.(BaselineSeeder); ok {
+			ss.Cursor, sub.Own = bs.SplitSeed(ss.Cursor, res.Seed)
+		} else if cs, ok := src.(CursorSeeder); ok {
+			ss.Cursor = cs.SeedCursor(ss.Cursor, res.Seed)
+		}
 	}
+	e.state.Subs = append(e.state.Subs, sub)
 	e.state.Subjects[sub.Subject] = ss
 	if !e.save() {
 		e.state.Subs = e.state.Subs[:len(e.state.Subs)-1]
@@ -444,13 +448,16 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 		late[sub.ID] = res.Seed
 	}
 	e.readingMu.Unlock()
-	return sub, nil
+	return answerOf(sub), nil
 }
 
 // startReading records that a read of the subjects is about to be sent, for a source that judges
-// late watches (StaleJudge).
+// late watches (StaleJudge) or keeps a watch's own history until a read made for it
+// (BaselineSeeder).
 func (e *Engine) startReading(src Source, ids ...SubjectID) {
-	if _, ok := src.(StaleJudge); !ok {
+	_, judge := src.(StaleJudge)
+	_, base := src.(BaselineSeeder)
+	if !judge && !base {
 		return
 	}
 	e.readingMu.Lock()
@@ -520,9 +527,16 @@ func (e *Engine) extendExistingLocked(i int, expires time.Time) (Subscription, e
 			return Subscription{}, errors.New("the watch could not be saved")
 		}
 	}
-	out := cloneSub(*s)
+	out := answerOf(cloneSub(*s))
 	out.Existing = true
 	return out, nil
+}
+
+// answerOf is s as a watch answer carries it: without the baseline bookkeeping (Own), which
+// lists tag names the session never asked about.
+func answerOf(s Subscription) Subscription {
+	s.Own = nil
+	return s
 }
 
 // SourceLimiter is a source that bounds its own live subscriptions per workspace, because its
@@ -642,6 +656,7 @@ func (e *Engine) List(owner string) []Listed {
 			// An ended watch reports nothing of the subject, which another watcher may still read.
 			l.LastPoll, l.NextPoll, l.LastErr, l.View = time.Time{}, time.Time{}, "", nil
 		}
+		l.Subscription = answerOf(s)
 		l.Told, l.Pending = nil, nil
 		out = append(out, l)
 	}
@@ -826,18 +841,23 @@ func (e *Engine) Tick(ctx context.Context) {
 		}
 		ss.NextPoll = now.Add(after)
 		e.state.Subjects[p.id] = ss
+		late := reading[p.id]
 		var stale func(Subscription, Event) bool
-		if late := reading[p.id]; len(late) > 0 {
-			if src, ok := e.Source(p.source); ok {
-				if j, ok := src.(StaleJudge); ok {
-					stale = func(s Subscription, ev Event) bool {
-						seed, made := late[s.ID]
-						return made && len(seed) > 0 && j.Stale(ev, p.cursor, seed)
-					}
+		var rebase func(Event, json.RawMessage) (Event, bool)
+		var settle func(json.RawMessage) json.RawMessage
+		if src, ok := e.Source(p.source); ok {
+			if j, ok := src.(StaleJudge); ok && len(late) > 0 {
+				stale = func(s Subscription, ev Event) bool {
+					seed, made := late[s.ID]
+					return made && len(seed) > 0 && j.Stale(ev, p.cursor, seed)
 				}
 			}
+			if bs, ok := src.(BaselineSeeder); ok {
+				rebase = func(ev Event, own json.RawMessage) (Event, bool) { return bs.Rebase(ev, p.cursor, own) }
+				settle = func(own json.RawMessage) json.RawMessage { return bs.Settle(own, p.cursor) }
+			}
 		}
-		e.matchLocked(p.id, p.events, stale)
+		e.matchLocked(p.id, p.events, stale, rebase, settle, late)
 	}
 	if dirty {
 		e.save()
@@ -1135,6 +1155,21 @@ func sameResult(a, b Event) bool {
 	return a.Type == b.Type || ciPair[a.Type] == b.Type
 }
 
+// toldBy reports whether a twin watch's pending p is told by the notice of ev, so the twin is
+// consumed without a notice of its own. Two watches with different baselines (BaselineSeeder)
+// can hold events of one read that tell different sets of tags, under the same newest tag or
+// not: the twin is told only when ev's set holds all of p's. Every other pair is sameResult, and
+// of one type it must also read the same.
+func toldBy(p, ev Event) bool {
+	if p.Type == EventTagCreated && ev.Type == EventTagCreated {
+		return p.Subject == ev.Subject && tagsCover(ev, p)
+	}
+	if !sameResult(p, ev) {
+		return false
+	}
+	return p.Type != ev.Type || p.Summary == ev.Summary && slices.Equal(p.Data, ev.Data)
+}
+
 var ciPair = map[string]string{
 	"pr.checks.completed": "pr.checks.failed", "pr.checks.failed": "pr.checks.completed",
 	EventRunCompleted: EventRunFailed, EventRunFailed: EventRunCompleted,
@@ -1158,7 +1193,7 @@ func (e *Engine) collapseTwinsLocked(i int, evs []Event) []claimed {
 		var same []Event
 		for _, ev := range evs {
 			for _, p := range t.Pending {
-				if sameResult(p, ev) && !slices.ContainsFunc(same, func(x Event) bool { return x.Type == p.Type }) {
+				if toldBy(p, ev) && !slices.ContainsFunc(same, func(x Event) bool { return x.Type == p.Type }) {
 					same = append(same, p)
 				}
 			}
@@ -1329,8 +1364,13 @@ func (e *Engine) dueLocked(now time.Time) []dueSubject {
 // that version. A newer state of a type replaces an older one still pending, so a session that
 // could not be told for a while hears the latest state per type, not the whole history. stale,
 // when set, keeps from a watch made during the read an event its source shows had ended for it
-// (StaleJudge).
-func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscription, Event) bool) {
+// (StaleJudge). rebase, when set, narrows an event to what is news to a watch that holds its
+// own history (BaselineSeeder), and settle then narrows that history after a read made for the
+// watch. late holds the watches made while the read was in flight: the read was not made for
+// them, so their Own stays as it is.
+func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscription, Event) bool,
+	rebase func(Event, json.RawMessage) (Event, bool), settle func(json.RawMessage) json.RawMessage,
+	late map[string]json.RawMessage) {
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
 		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) {
@@ -1346,6 +1386,12 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 			if stale != nil && stale(*s, ev) {
 				continue
 			}
+			if rebase != nil && len(s.Own) > 0 {
+				var news bool
+				if ev, news = rebase(ev, s.Own); !news {
+					continue
+				}
+			}
 			if v, ok := s.Told[ev.Type]; ok && v == ev.Version {
 				continue
 			}
@@ -1359,6 +1405,9 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscripti
 			if !replaced {
 				s.Pending = append(s.Pending, ev)
 			}
+		}
+		if _, made := late[s.ID]; !made && settle != nil && len(s.Own) > 0 {
+			s.Own = settle(s.Own)
 		}
 	}
 }
