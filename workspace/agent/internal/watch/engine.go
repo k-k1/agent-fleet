@@ -980,7 +980,7 @@ func (e *Engine) candidatesLocked(now time.Time) []candidate {
 			continue
 		}
 		if s.Builtin != "" && !e.offersOwnerLocked(s, now) &&
-			(spent(s) || s.Fallback != NotifyMember || !e.unreachableLocked(s.Owner)) {
+			(s.Fallback != NotifyMember || !e.unreachableLocked(s.Owner)) {
 			// What it holds is the owner's watches' to tell, or spent. An owner that can take no
 			// notice at all goes to the member instead: its watches will tell nothing.
 			continue
@@ -1061,6 +1061,11 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 		}
 		if len(s.Pending) == 0 || eventsKey(s.offer()) != c.key {
 			continue // replaced by a newer state; the next tick offers that one
+		}
+		if spent(*s) {
+			// A spent built-in tells nothing more, whichever route it takes: its spec may also
+			// have changed its route or Max since the candidates were picked.
+			continue
 		}
 		evs := append([]Event(nil), s.offer()...)
 		if s.Builtin != "" && !member {

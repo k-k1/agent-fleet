@@ -326,10 +326,10 @@ func (e *Engine) matchBuiltinLocked(s *Subscription, events []Event, now time.Ti
 	before := cloneSub(*s)
 	if cs := e.sights[s.ID]; cs != nil {
 		cs.seen++
-		cs.last = map[string]string{}
+		cs.last = map[string]Event{}
 		for _, ev := range events {
 			if ev.Subject == s.Subject && selects(s.Types, ev.Type) {
-				cs.last[ev.Type] = ev.Version
+				cs.last[ev.Type] = ev
 			}
 		}
 	}
@@ -487,11 +487,13 @@ const (
 
 // coverLocked decides, for a built-in's pending ev to owner, from owner's live watches on its
 // subject. A watch that selects the type covers ev only once it told it: its Told of ev's own
-// type is of the same head for a head's condition (failed checks, ready), of the type for the
-// rest, whose versions the two cannot compare. A watch's Told of pr.checks.completed is no
-// evidence: it does not say whether that run failed. A watch that has not told it yet only makes
-// the built-in wait: the condition can end before the watch reads it (a new head), and a built-in
-// that took it as told at once then lost it for good.
+// type is of the same head, for a head's condition (failed checks, ready). Nothing else is
+// evidence: a Told of pr.checks.completed does not say whether that run failed, and review
+// feedback's versions (review IDs, thread episodes against the built-in's episode counts) cannot
+// be compared, so an earlier change request would stand for a new one. A watch that has not told
+// it only makes the built-in wait, and its notice settles the built-in in its claim
+// (settleBuiltinsLocked): the condition can end before the watch reads it (a new head), and a
+// built-in that took it as told at once then lost it for good.
 func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
 	out := coverNone
 	for _, s := range e.state.Subs {
@@ -502,7 +504,7 @@ func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
 			if !selects(s.Types, t) {
 				continue
 			}
-			if v, ok := s.Told[t]; ok && t == ev.Type && toldStandsFor(v, ev) {
+			if v, ok := s.Told[t]; ok && t == ev.Type && headTold(v, ev) {
 				return coverTold
 			}
 			out = coverWait
@@ -511,13 +513,13 @@ func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
 	return out
 }
 
-// toldStandsFor reports whether a watch's told version v of a type that tells ev's is ev.
-func toldStandsFor(v string, ev Event) bool {
+// headTold reports whether a watch's told version v of ev's type is ev, a head's condition.
+func headTold(v string, ev Event) bool {
 	switch ev.Type {
 	case typeChecksFailed, typeReady:
 		return v == ev.Version || strings.HasPrefix(v, ev.Version+":")
 	}
-	return true
+	return false
 }
 
 // spent reports a built-in whose deliveries reached its Max: nothing it holds goes out.
@@ -538,10 +540,19 @@ func (e *Engine) offersOwnerLocked(b Subscription, now time.Time) bool {
 // watch ends.
 func (e *Engine) settleCoveredLocked(now time.Time) bool {
 	changed := false
+	unreachable := map[string]bool{}
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
 		if s.Builtin == "" || s.Notify == NotifyMember || len(s.Pending) == 0 {
 			continue
+		}
+		u, asked := unreachable[s.Owner]
+		if !asked {
+			u = e.unreachableLocked(s.Owner)
+			unreachable[s.Owner] = u
+		}
+		if u && s.Fallback == NotifyMember {
+			continue // it goes to the member, whom the session's watches told nothing
 		}
 		for _, ev := range slices.Clone(s.Pending) {
 			if e.coverLocked(s.Owner, ev, now) == coverTold {
@@ -609,12 +620,20 @@ func (e *Engine) settleBuiltinsLocked(owner string, evs []Event) (settled map[st
 				} else {
 					delete(b.Told, typ)
 				}
-				// Owed again, unless an observation since the claim no longer showed it (it
-				// skipped it only because of the claim's record when it did).
-				if e.subIndexLocked(id) >= 0 && !slices.ContainsFunc(b.Pending, func(q Event) bool { return q.Type == typ }) &&
-					(cs.seen == seen || cs.last[typ] == p.Version) {
-					b.Pending = slices.Insert(b.Pending, 0, p)
+				// Owed again, as the latest observation since the claim showed it (which skipped it
+				// only because of the claim's record), unless that observation no longer did.
+				if e.subIndexLocked(id) < 0 || !selects(b.Types, typ) || slices.ContainsFunc(b.Pending, func(q Event) bool { return q.Type == typ }) {
+					return
 				}
+				if cs.seen != seen {
+					q, ok := cs.last[typ]
+					if !ok || q.Version != p.Version {
+						return
+					}
+					q.At = p.At
+					p = q
+				}
+				b.Pending = slices.Insert(b.Pending, 0, p)
 			})
 			finish = append(finish, func() { e.unwatchSightsLocked(id) })
 		}
@@ -626,7 +645,7 @@ func (e *Engine) settleBuiltinsLocked(owner string, evs []Event) (settled map[st
 // being delivered, so that notice's undo can tell whether the condition still held.
 type sights struct {
 	refs, seen int
-	last       map[string]string // version by type, of the latest such observation
+	last       map[string]Event // by type, the latest such observation's events
 }
 
 func (e *Engine) watchSightsLocked(id string) *sights {

@@ -306,8 +306,9 @@ func TestBuiltinThatWaitsDoesNotHoldBackTheOwnersOtherNotices(t *testing.T) {
 	}
 }
 
-// A Combine built-in whose parts are all told or waiting takes no turn: the owner's other notice
-// goes out in the same tick, and what the watch told is settled.
+// A Combine built-in whose parts all wait for a watch takes no turn: the owner's other notice goes
+// out in the same tick. A change request the watch told before is no evidence for the built-in's,
+// a later episode, which waits.
 func TestBuiltinWithNothingForTheSessionTakesNoTurn(t *testing.T) {
 	r := newCoverRig(t)
 	r.src.events = []Event{ev("pr.review.changes_requested", "777")}
@@ -325,7 +326,7 @@ func TestBuiltinWithNothingForTheSessionTakesNoTurn(t *testing.T) {
 	if got := r.told(); got != "a:pr.review.changes_requested:777,a:pr.checks.completed:x:fp" {
 		t.Fatalf("told = %s", got)
 	}
-	if b := r.builtin("review"); b.Told["pr.review.changes_requested"] != "1" || len(b.Pending) != 1 {
+	if b := r.builtin("review"); len(b.Told) != 0 || len(b.Pending) != 2 {
 		t.Fatalf("built-in = %+v", b)
 	}
 }
@@ -363,8 +364,7 @@ func TestBuiltinWaitingPartDoesNotGoPastMax(t *testing.T) {
 	}
 }
 
-// A change request the watch told covers the built-in's, whose episode count and the watch's
-// review ID cannot be compared.
+// A change request the watch tells while the built-in holds one settles it in the watch's claim.
 func TestBuiltinChangeRequestIsCoveredOnceTheWatchToldOne(t *testing.T) {
 	r := newCoverRig(t)
 	observe(r.e, ev("pr.review.changes_requested", "1"))
@@ -545,5 +545,113 @@ func TestSpentBuiltinWithAPartLeftDoesNotHoldItsOwner(t *testing.T) {
 	r.e.mu.Unlock()
 	if w, _, ok := r.e.Wakers("a"); !ok || w != 0 {
 		t.Fatalf("wakers = %d %v", w, ok)
+	}
+}
+
+// A failed watch notice gives back the threads the built-in's latest observation showed, not
+// the count the claim settled: resolving threads keeps the episode's version.
+func TestBuiltinUndoGivesBackTheLatestObservedState(t *testing.T) {
+	r := newCoverRig(t)
+	observe(r.e, threads("1", 3))
+	r.c.add(time.Minute)
+	r.watch(UntilDeadline, typeThreads)
+	r.src.events = []Event{threads("t9", 3)}
+	r.sink.answer = Ready
+	r.sink.injectErr = errors.New("pane gone")
+	r.sink.onInject = func() {
+		r.sink.onInject = nil
+		observe(r.e, threads("1", 1))
+	}
+	r.tick()
+	if b := r.builtin("review"); len(b.Pending) != 1 || b.Pending[0].Count != 1 || len(b.Told) != 0 {
+		t.Fatalf("built-in = %+v", b)
+	}
+}
+
+// A change request a watch told earlier does not settle a new one the built-in holds: with the
+// watch gone before it read the new one, the built-in tells it.
+func TestBuiltinNewChangeRequestIsNotSettledByAnOlderOne(t *testing.T) {
+	r := newCoverRig(t)
+	w := r.watch(UntilDeadline, "pr.review.changes_requested")
+	r.src.events = []Event{ev("pr.review.changes_requested", "777")}
+	r.sink.answer = Ready
+	r.tick()
+	r.c.add(tombWindow)
+	r.sink.answer = Wait
+	r.src.err = errors.New("provider down")
+	observe(r.e, ev("pr.review.changes_requested", "2"))
+	r.ticks(2)
+	r.e.Unsubscribe("a", w.ID)
+	r.sink.answer = Ready
+	r.ticks(2)
+	if got := r.told(); got != "a:pr.review.changes_requested:777,a:pr.review.changes_requested:2" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// An owner that can take no notice has its built-in go to the member even when its live watch
+// told the same failure: the member was told nothing.
+func TestBuiltinGoesToTheMemberOfAnUnreachableOwnerWhatsItsWatchTold(t *testing.T) {
+	r := newCoverRig(t)
+	r.watch(UntilDeadline, typeChecksFailed)
+	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+	r.sink.answer = Ready
+	r.tick()
+	r.c.add(tombWindow)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.sink.answer = Unreachable
+	r.sink.unreachable = map[string]bool{"a": true}
+	r.tick()
+	if got := strings.Join(r.sink.member, ","); got != "a:pr.checks.failed:h1" {
+		t.Fatalf("member = %s", got)
+	}
+}
+
+// A spent built-in that still holds a part tells nothing more, also once its route changes to
+// the member, or its Max drops while its owner is asked.
+func TestSpentBuiltinTellsNothingWhicheverRoute(t *testing.T) {
+	for _, member := range []bool{true, false} {
+		r := newCoverRig(t)
+		spec := BuiltinSpec{Subject: bSubject, Owner: "a", Types: []string{"pr.review.changes_requested", typeThreads}, Combine: true, Max: 2}
+		r.e.SyncBuiltins("review", []BuiltinSpec{spec})
+		observe(r.e, threads("1", 2))
+		r.e.mu.Lock()
+		r.e.state.Subs[r.e.subIndexLocked(BuiltinID("review", bSubject))].Sent = 1
+		r.e.mu.Unlock()
+		spec.Max = 1
+		if member {
+			spec.Notify = NotifyMember
+			r.e.SyncBuiltins("review", []BuiltinSpec{spec})
+		} else {
+			r.sink.onReady = func() {
+				r.sink.onReady = nil
+				r.e.SyncBuiltins("review", []BuiltinSpec{spec})
+			}
+		}
+		r.sink.answer = Ready
+		r.ticks(2)
+		if r.told() != "" || len(r.sink.member) != 0 {
+			t.Fatalf("member %v: told %s, member %v", member, r.told(), r.sink.member)
+		}
+	}
+}
+
+// The undo of a failed watch notice gives nothing back under a type its built-in no longer asks
+// for.
+func TestBuiltinUndoGivesNothingBackOfATypeNoLongerAsked(t *testing.T) {
+	r := newCoverRig(t)
+	observe(r.e, threads("1", 3))
+	r.c.add(time.Minute)
+	r.watch(UntilDeadline, typeThreads)
+	r.src.events = []Event{threads("t9", 3)}
+	r.sink.answer = Ready
+	r.sink.injectErr = errors.New("pane gone")
+	r.sink.onInject = func() {
+		r.sink.onInject = nil
+		r.e.SyncBuiltins("review", []BuiltinSpec{{Subject: bSubject, Owner: "a", Types: []string{"pr.review.changes_requested"}, Combine: true}})
+	}
+	r.tick()
+	if b := r.builtin("review"); len(b.Pending) != 0 {
+		t.Fatalf("built-in = %+v", b)
 	}
 }
