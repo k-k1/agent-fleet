@@ -29,9 +29,9 @@ The switch is **Let sessions use Agent Fleet memory** under ⚙ Settings > Agent
 
 | Agent | Memory setting while enabled | Import on enablement | Write-back on disablement | Snapshots |
 |---|---|---|---|---|
-| claude | Yes (new sessions and the assistant chat). | Yes, by itself. | Yes. It stays off until that has finished. | Yes. |
-| codex | Yes (`features.memories`). Switching off puts back the earlier value. | No. | No. | Yes (once Codex's memories folder exists). |
-| muse | Yes (sessions started from then on). | Not by itself. **Import from muse** brings it in by hand. | No. | No. |
+| claude | Agent Fleet disables it in new sessions and in the assistant chat. | Yes, by itself. | Yes. It stays off until that has finished. | Yes. |
+| codex | Agent Fleet disables `features.memories`. Disabling Agent Fleet memory restores the previous value. | No. | No. | Yes (once Codex's memories folder exists). |
+| muse | Agent Fleet disables it in newly launched sessions. | Not by itself. **Import from muse** brings it in by hand. | No. | No. |
 | agy, copilot, cursor, opencode, kiro, lcpp | Agent Fleet does not switch it off. | No. | No. | Agent Fleet keeps no history of it. |
 
 - For every kind, a flip reaches sessions started after it.
