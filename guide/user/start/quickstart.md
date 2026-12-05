@@ -21,26 +21,26 @@ If multiple sign-in buttons appear, use the one specified by your administrator.
 
 ## 2. Complete the welcome card steps
 
-After signing in, Home displays the **"Welcome to Agent Fleet"** card. Completed items are checked off automatically.
+After signing in, Home displays the **Welcome to Agent Fleet** card. Completed items are checked off automatically.
 
 ![The "Welcome to Agent Fleet" card. "Start workspace" is checked, and the next item, "Connect an agent", has a Connect button. Below, under "Where do you want to start?", are two tiles: "Ask AI a question or for a translation" and "Develop in a repository"](../../assets/start-welcome-en-light.webp)
 
-1. Press **"Start"** on **"Start workspace"**. After "Starting…", the item is checked off.
-2. Press **"Connect"** on **"Connect an agent"** and log in to the agent you want to use ([Choose an agent](../agents/choose.md)).
+1. Press **"Start"** on **Start workspace**. After "Starting…", the item is checked off.
+2. Press **"Connect"** on **Connect an agent** and log in to the agent you want to use ([Choose an agent](../agents/choose.md)).
 
 - Other operations, including connecting an agent, remain unavailable until the workspace is running.
 - If your administrator configured a team default agent, this step displays it (for example, "Your team's default is Claude"). Connecting any other agent also completes the step.
 
 ## 3. Choose how to start
 
-Select one of the two options under **"Where do you want to start?"** Both options remain available later.
+Select one of the two options under **Where do you want to start?** Both options remain available later.
 
 | Option | Next step |
 |---|---|
 | Ask AI a question or for a translation | **"Start chatting"** opens an assistant chat. Neither Git nor a terminal is required. |
 | Develop in a repository | **"Go to dev setup"** opens the two setup steps below. |
 
-The **"Develop in a repository"** path includes the following steps:
+The **Develop in a repository** path includes the following steps:
 
 | Step | Action |
 |---|---|
@@ -69,7 +69,7 @@ Each onboarding step corresponds to a permanent location in the Console:
 |---|---|
 | Start workspace | Power button on the workspace action bar |
 | Connect an agent | ⚙ Settings → Model credentials |
-| Start chatting | **"+"** in the **"Assistants"** view (on the activity bar) |
+| Start chatting | the **+** icon (**"New chat"**) in the **"Assistants"** view (on the activity bar) |
 | Connect a git provider | ⚙ Settings → Git hosting |
 | Clone a repository and start a session | **"Start"** on the workspace action bar |
 

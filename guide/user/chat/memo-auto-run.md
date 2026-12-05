@@ -22,7 +22,7 @@ Auto-run differs from [schedules](../fleet/schedules.md): schedules run a fixed 
 
 ## Set it up
 
-1. In the **"Memo queue"** view, open the category's **"⋯"** menu (or right-click its header) and select **"Auto-run settings"**.
+1. In the **"Memo queue"** view, open the category's **⋯** menu, **"Category actions"** (or right-click its header) and select **"Auto-run settings"**.
 2. Enter the **"Instruction"** and configure the remaining fields.
 3. Click **"Save"**.
 4. To enable automatic triggering, turn on **"Run by itself"** and save again.
@@ -56,7 +56,7 @@ Auto-run differs from [schedules](../fleet/schedules.md): schedules run a fixed 
 | Overdue after (hours) | Marks a run **Overdue** if still open after this duration (`1`–`72`, default `12`). |
 | Run by itself | Turn off to keep settings saved without automatic triggering. |
 
-Choose one trigger under **"When it runs"**:
+Choose one trigger under **When it runs**:
 
 | Option | Behavior |
 |---|---|
@@ -255,7 +255,7 @@ Already-pending memos stay **Waits for approval**; moved memos run under the des
 
 ### Run now
 
-1. Select **"Run now"** from the category **"⋯"** menu in **"Memo queue"** or **...** menu in **"Auto-run"**.
+1. Select **"Run now"** from the category **⋯** menu (**"Category actions"**) in **"Memo queue"** or the **...** menu (**"Category actions"**) in **"Auto-run"**.
 2. `Started the run.` appears and the session launches on the next check (~1 minute; longer if starting a stopped workspace).
 
 - Takes up to **Memos per session** oldest waiting memos (**Run next** memos first; see [Put a memo first](#put-a-memo-first)).
@@ -264,11 +264,11 @@ Already-pending memos stay **Waits for approval**; moved memos run under the des
 
 ### Run one memo now
 
-Open a waiting or held memo's **"⋯"** (or right-click) menu in an auto-run category and click **"Run now"** to launch a session with that single memo regardless of **Memos per session**. Works with **Run by itself** off; disabled with a reason if held for approval, waiting on prerequisites/time, or out of slots. Control Plane decides on click, and a memo that cannot run is refused rather than replaced by another memo.
+Open a waiting or held memo's **⋯** menu, **"Menu"** (or right-click) in an auto-run category and click **"Run now"** to launch a session with that single memo regardless of **Memos per session**. Works with **Run by itself** off; disabled with a reason if held for approval, waiting on prerequisites/time, or out of slots. Control Plane decides on click, and a memo that cannot run is refused rather than replaced by another memo.
 
 ### Put a memo first
 
-Open a waiting or held memo's **"⋯"** (or right-click) menu and choose **"Run next"** to add a **"Run next"** badge and prioritize it (oldest first among badged memos, followed by other memos oldest first) when a slot frees (**Clear run next** reverts it; dragging memos does not change run order).
+Open a waiting or held memo's **⋯** menu, **"Menu"** (or right-click) and choose **"Run next"** to add a **Run next** badge and prioritize it (oldest first among badged memos, followed by other memos oldest first) when a slot frees (**Clear run next** reverts it; dragging memos does not change run order).
 
 - Only affects queue order; approval, prerequisites, start time, time windows, daily caps, concurrency limits, and recipe isolation still apply (a badged memo with its own agent/model/effort fixes that run's recipe, and handed-back memos keep their mark active again). Blocked badged memos do not hold slots; for immediate execution, use [Run one memo now](#run-one-memo-now).
 - Sessions can pass `runNext: true` on `add_memo` (and Console API create), though existing duplicate/same-item memos are returned unchanged and `update_memo`/non-auto-run categories cannot set it.
