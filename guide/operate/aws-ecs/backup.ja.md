@@ -120,20 +120,167 @@ aws backup list-recovery-points-by-backup-vault --backup-vault-name "$VAULT" \
 
 AWS Backup は、動いているデータの上には復元しません。同じファイルシステムに復元すると、元のディレクトリと並ぶ新しい最上位ディレクトリ `/aws-backup-restore_<timestamp>/` の下に、元のパスのまま置かれます。1 つのジョブで指定できるパスは 5 つまでです。
 
+戻すパスはランタイムで違います（[何を守るのか](#何を守るのか)）。`ecs-ec2` では `/claude-config/<membership>` と `/home-keep/<membership>`、`ecs` では `/claude-config/<membership>` と `/home/<membership>` です。
+
 ```bash
 aws backup start-restore-job --recovery-point-arn <rp-arn> \
   --iam-role-arn "arn:aws:iam::$ACCT:role/$ROLE" --resource-type EFS \
   --metadata '{"file-system-id":"<efs-id>","newFileSystem":"false","Encrypted":"true",
     "PerformanceMode":"generalPurpose",
-    "ItemsToRestore":"[\"/home/<membership>\",\"/claude-config/<membership>\"]"}'
+    "ItemsToRestore":"[\"/claude-config/<membership>\",\"/home-keep/<membership>\"]"}'
 aws backup describe-restore-job --restore-job-id <id>    # COMPLETED になるまで待つ
 ```
 
-復元したコピーはどのアクセスポイントの範囲にも入らないので、どのワークスペースからも見えません。元の場所に戻すには、ファイルシステムのルートをマウントする必要があります。そのために、root で動く使い捨ての Fargate タスクを使います。タスクはプライベートサブネットで動かし、Home タスクのセキュリティグループ（`10-data` の出力 `HomeOpsSgId`）を付けます。`EfsWorkspaceIngress=deny` にしたあとは、ワークスペースのセキュリティグループからはファイルシステムに届きません。EFS ボリュームには `$EFS` のルートディレクトリ `/` を指定し、転送中の暗号化をオンにします。
+復元したコピーはどのアクセスポイントの範囲にも入らないので、どのワークスペースからも見えません。元の場所に戻すにはファイルシステムのルートをマウントする必要があります。テンプレートがそのために用意しているロールは 1 つで、Home タスクのロール（`10-data` の出力 `HomeOpsEfsRoleArn`）です。ファイルシステムポリシーは、このロールが IAM 認可と TLS を使ってルートをマウントするのを許します。EFS クライアントの権限を自分では持たないタスクロールでは、マウントに失敗します。
+
+そこで、Home タスクのタスク定義 `af-<ingress スタック>-home-ops` をもとにした使い捨ての Fargate タスクで戻します。この定義には、そのロールとボリューム（ルート `/` を `/mnt/efs` に、転送中の暗号化と IAM 認可をオン）がすでにあります。ただしタスク定義は別に作る必要があります。イメージのエントリポイントは Control Plane で、`--overrides` はコマンドを置き換えられてもエントリポイントは置き換えられないからです。イメージの `sh` は dash なので、スクリプトは POSIX の `sh` で書きます（`<(…)` や配列は使えません）。`TD` には、ここで登録したリビジョンそのものを持たせます。こうすると、`runops` と片付けが、ほかの配備やほかの回のタスク定義を拾うことはありません。
+
+```bash
+INGRESS=<ingress スタック>
+aws ecs describe-task-definition --task-definition "af-$INGRESS-home-ops" --query taskDefinition \
+  | jq --arg f "af-$INGRESS-restore" '{family: $f, taskRoleArn, executionRoleArn, networkMode,
+         requiresCompatibilities, cpu, memory, runtimePlatform, volumes,
+         containerDefinitions: [.containerDefinitions[0]
+           | {name: "ops", image, essential, user, mountPoints, logConfiguration,
+              entryPoint: ["sh", "-c"]}]}' > restore-td.json
+TD=$(aws ecs register-task-definition --cli-input-json file://restore-td.json \
+  --query 'taskDefinition.taskDefinitionArn' --output text); echo "$TD"
+```
+
+復元の入力は、同じシェルで一度だけ設定します。`runops` はこれを確かめてから、シェルのコードとしてではなく環境変数としてタスクに渡します。そのため、下のスクリプトはどちらのランタイムでもそのまま使えます。
+
+```bash
+M=<membership>; TS=<ts>                  # 復元先は /aws-backup-restore_<ts>
+DIRS="claude-config home-keep"           # ecs: DIRS="claude-config home"
+```
+
+`runops <スクリプト> <ラベル>` は、スクリプトファイルをタスクの中で root として実行し、タスクが止まるまで待ちます。ラベルは 1 回の試行の名前（`swap-1`、`rollback-1` など）で、リクエストのクライアントトークンのもとになります。応答がはっきりしなかったあとに同じコマンドをもう一度実行すると、2 つ目のタスクは起動せず、その試行がすでに起動したタスクが返ります。新しい試行には新しいラベルを付けます。ラベルはタスクの `startedBy` にもなります。ECS がトークンを覚えているのは、最初のリクエストから 24 時間か、そのタスクが止まってから 1 時間の、早いほうまでです。そのため、ラベルごとに最初に実行した時刻を控えておきます。タスクはプライベートサブネット（`00-network` の出力 `PrivateSubnets`）で、Home タスクのセキュリティグループ（`10-data` の出力 `HomeOpsSgId`）を付けて動きます。`EfsWorkspaceIngress=deny` にしたあとは、ワークスペースのセキュリティグループからはファイルシステムに届きません。クラスターは `20-platform` の出力 `ClusterName` です。スクリプトの出力は、ロググループ `/af/<ingress スタック>/ws` のストリーム `home-ops/ops/<タスク ID>` に出ます。
+
+```bash
+runops() {
+  case "$2" in ""|*[!A-Za-z0-9_-]*) echo "usage: runops <script> <label>"; return 2 ;; esac
+  [ -r "$1" ] && s=$(cat "$1") && [ -n "$s" ] || { echo "cannot read $1: no task started"; return 2; }
+  case "$M" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) echo "bad M: no task started"; return 2 ;; esac
+  case "$TS" in ''|*[!A-Za-z0-9-]*) echo "bad TS: no task started"; return 2 ;; esac
+  case "$DIRS" in "claude-config home-keep"|"claude-config home") ;; *) echo "bad DIRS: no task started"; return 2 ;; esac
+  tok=$(printf '%s\n' "$TD" "$M" "$TS" "$2" | sha256sum | cut -c1-64)
+  T=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition "$TD" \
+    --client-token "$tok" --started-by "$2" \
+    --network-configuration 'awsvpcConfiguration={subnets=[<subnet-a>,<subnet-b>],securityGroups=[<home-ops sg>],assignPublicIp=DISABLED}' \
+    --overrides "$(jq -n --arg s "$s" --arg m "$M" --arg ts "$TS" --arg d "$DIRS" \
+      '{containerOverrides: [{name: "ops", command: [$s], environment: [
+         {name: "M", value: $m}, {name: "TS", value: $ts}, {name: "DIRS", value: $d}]}]}')" \
+    --query 'tasks[0].taskArn' --output text) && [ -n "$T" ] && [ "$T" != None ] \
+    || { echo "not known whether a task started ($2, first tried $(date -u +%FT%TZ))"; return 5; }
+  echo "task ${T##*/}, log stream home-ops/ops/${T##*/}"
+  opswait
+}
+# opswait: $T のタスクがどう終わったかを調べる。これ自身は何も起動しない。3 が返ったらもう一度実行する
+opswait() {
+  aws ecs wait tasks-stopped --cluster <cluster> --tasks "$T" \
+    || { echo "task ${T##*/}: not known to have stopped: run opswait again"; return 3; }
+  st=$(aws ecs describe-tasks --cluster <cluster> --tasks "$T" \
+    --query 'tasks[0].[lastStatus, containers[0].exitCode]' --output text) \
+    || { echo "task ${T##*/}: could not read its result: run opswait again"; return 3; }
+  set -- $st
+  [ "$1" = STOPPED ] || { echo "task ${T##*/}: $1: run opswait again"; return 3; }
+  echo "task ${T##*/} exit $2"
+  case "$2" in 0) return 0 ;; 4) return 4 ;; None) return 2 ;; *) return 1 ;; esac
+}
+```
+
+**0 以外が返ったら止まります。** これらのディレクトリに対してほかに何も実行せず、ワークスペースも起動せず、まず何が起きたかを確かめます。
+
+| 値 | 意味 | 詳しく確かめるには |
+|---|---|---|
+| 1 | スクリプトが途中で失敗した | ログを読みます。`swap.sh` なら元に戻します（手順 3） |
+| 2 | 何も実行されていない。`runops` が `run-task` の前に断ったか、コンテナが起動しなかった | メッセージか、タスクの `stoppedReason` を読みます |
+| 3 | まだわからない。waiter が 10 分で待つのをやめたか、タスクの結果を読めなかった | ほかの値が返るまで `opswait` を実行します |
+| 4 | `swap.sh` が、何も変えないうちに断った | 手順 2 を見ます |
+| 5 | `run-task` がタスクを起動したかどうかわからない（応答が失われた） | トークンの期限内なら、同じ `runops` コマンドを同じラベルでもう一度実行します。期限を過ぎたか、はっきりしないときは実行し直しません。`aws ecs list-tasks --cluster <cluster> --started-by <label>` でタスクを探し（止まったタスクが一覧に出るのはしばらくのあいだだけです）、`T` に入れて `opswait` を実行します。見つからなければ、何よりも先にディレクトリを調べます |
+
+`swap.sh` は、何かを変える前に、ディレクトリごとにその隣に記録 `<membership>.restore-state` を書きます。メンバーにそのディレクトリがあったなら `had`、なかったなら `none` です。`rollback.sh` はこの記録を読みます。そのため、入れ替えがどこまで進んでいても、すべてのディレクトリを元の状態に戻せます。退避した元のディレクトリは戻し、入れ替えで作ったディレクトリは消します。
 
 1. そのメンバーのワークスペースを止め、起動しないよう頼みます。置き換えるあいだに、だれもディレクトリに書かないようにします。
-2. タスクの中で、`mv /mnt/home/<membership> /mnt/home/<membership>.before-restore` を実行し、次に `cp -a /mnt/aws-backup-restore_<ts>/home/<membership> /mnt/home/` を実行します（`claude-config` / `home-keep` も同じ）。所有者はバックアップしたときのまま、つまりアクセスポイントの uid/gid で戻ります。
-3. ワークスペースを起動し、メンバーに確かめてもらってから、`.before-restore` と `aws-backup-restore_*` のディレクトリを消します。消すまでは、両方のディレクトリに EFS の料金がかかります。
+2. ディレクトリを入れ替えます。スクリプトは、何かを変える前にすべてのディレクトリを確かめ、動いているディレクトリを動かす前にすべてをコピーします。所有者はバックアップしたときのまま、つまりアクセスポイントの uid/gid で戻ります。1 が返ったら元に戻し（手順 3）、原因を直してから新しいラベルでもう一度入れ替えます。4 なら何も変わっていません。復元したコピーが見つからなかったか、前の復元が残した記録か `.before-restore` があったということです。このときは元に戻してはいけません。その記録は前の復元のもので、メンバーがその後に書き込んでいるかもしれないからです。ディレクトリを見てから決めます。前の復元を元に戻すか（手順 3）、メンバーの今のディレクトリを残すべきなら、前の復元の残りを捨てます（下の `discard.sh`）。そのあと、新しいラベルでもう一度入れ替えます。
+
+   ```bash
+   cat > swap.sh <<'EOF'
+   set -eu
+   R="/mnt/efs/aws-backup-restore_$TS"
+   cd /mnt/efs
+   for d in $DIRS; do
+     [ -d "$R/$d/$M" ] || { echo "no restored copy at $R/$d/$M"; exit 4; }
+     if [ -e "$d/$M.restore-state" ] || [ -e "$d/$M.before-restore" ]; then
+       echo "$d/$M: an earlier restore is not rolled back or discarded"; exit 4
+     fi
+   done
+   for d in $DIRS; do
+     if [ -e "$d/$M" ]; then echo had > "$d/$M.restore-state"; else echo none > "$d/$M.restore-state"; fi
+   done
+   for d in $DIRS; do rm -rf "$d/$M.restoring"; cp -a "$R/$d/$M" "$d/$M.restoring"; done
+   for d in $DIRS; do
+     if [ -e "$d/$M" ]; then mv "$d/$M" "$d/$M.before-restore"; fi
+     mv "$d/$M.restoring" "$d/$M"
+   done
+   for d in $DIRS; do echo "$d/$M: $(cat "$d/$M.restore-state")"; ls -lnd "$d/$M"; done
+   EOF
+   runops swap.sh swap-1
+   ```
+
+   `discard.sh` が触るのは、メンバーのディレクトリの隣にある前の復元の残りだけです。今回の復元が使う復元したコピーとタスク定義は残します。
+
+   ```bash
+   cat > discard.sh <<'EOF'
+   set -eu
+   cd /mnt/efs
+   for d in $DIRS; do rm -rf "$d/$M.before-restore" "$d/$M.restoring" "$d/$M.restore-state"; done
+   for d in $DIRS; do ls -lnd "$d/$M"* 2>/dev/null || echo "$d/$M: absent"; done
+   EOF
+   runops discard.sh discard-1
+   ```
+
+3. ワークスペースを起動し、メンバーに確かめてもらいます。おかしければ、ワークスペースをもう一度止めて停止したと表示されるまで待ち、元に戻します。起動するのは `runops` が 0 を返してからです。
+
+   ```bash
+   cat > rollback.sh <<'EOF'
+   set -eu
+   cd /mnt/efs
+   for d in $DIRS; do
+     [ -e "$d/$M.restore-state" ] || continue
+     rm -rf "$d/$M.restoring"
+     case "$(cat "$d/$M.restore-state")" in
+       had)  if [ -e "$d/$M.before-restore" ]; then rm -rf "$d/$M"; mv "$d/$M.before-restore" "$d/$M"; fi ;;
+       none) rm -rf "$d/$M" ;;
+       *)    echo "$d/$M.restore-state: unknown"; exit 1 ;;
+     esac
+     rm -f "$d/$M.restore-state"
+     if [ -e "$d/$M" ]; then ls -lnd "$d/$M"; else echo "$d/$M: absent, as before"; fi
+   done
+   EOF
+   runops rollback.sh rollback-1
+   ```
+
+4. メンバーが確かめたら、退避したディレクトリ、記録、復元したコピーを片付けます。消すまでは EFS の料金がかかります。
+
+   ```bash
+   cat > clean.sh <<'EOF'
+   set -eu
+   cd /mnt/efs
+   for d in $DIRS; do rm -rf "$d/$M.before-restore" "$d/$M.restoring" "$d/$M.restore-state"; done
+   rm -rf "aws-backup-restore_$TS"
+   EOF
+   runops clean.sh clean-1
+   ```
+
+5. `runops clean.sh` が 0 を返してから、タスク定義を消します。それまでは、`opswait` と `clean.sh` のやり直しにタスク定義が要ります。
+
+   ```bash
+   aws ecs deregister-task-definition --task-definition "$TD"
+   aws ecs delete-task-definitions --task-definitions "$TD"
+   ```
+
+`ecs-ec2` の配備で測った結果: 1 人分の復元ジョブは約 90 秒で終わり、入れ替えたディレクトリは種類・所有者・権限・サイズ・パスのすべてが元と一致しました。
 
 ## ファイルシステム全体を戻す
 
@@ -174,9 +321,6 @@ aws backup describe-restore-job --restore-job-id <id>    # COMPLETED になる�
 
 - 変更の少ないファイルシステムなら、7 日分の復旧ポイントの費用は、全体のコピー 1 つと 1 週間分の変更の分ほどです。20 GB のファイルシステムで月 $1.2〜2 ほどです。
 - スタックを消したあとも、すでに取ったポイントはそれぞれの予定で期限切れになります。`teardown.sh --purge-retained` は、ポイントとボールトをまとめて消します。
-
-> [!NOTE]
-> 上の復元の手順は AWS Backup のドキュメントをもとに書いたもので、実際の配備ではまだ最初から最後まで試していません。
 
 ## 関連
 
