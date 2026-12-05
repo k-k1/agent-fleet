@@ -338,6 +338,11 @@ case "$args" in
   # happens".
   # The egress gateway's address (#2728) has the same shape: created by the stack, so empty as
   # parameters and real in the outputs.
+  # teardown.sh: the NAT gateway's Elastic IP (the network stack's output). Opt-in: STUB_NAT_EIP
+  # = owned | foreign | gone | denied makes 00-network name eipalloc-REAL; STUB_NAT_OUT=none hides
+  # the output (the stack is gone and only the capture names it).
+  *"t-network"*"Outputs[?OutputKey=='NatEipAllocationId']"*)
+    if [ -n "${STUB_NAT_EIP:-}" ] && [ "${STUB_NAT_OUT:-}" != none ]; then echo eipalloc-REAL; else echo ""; fi ;;
   *"t-network"*"Parameters[].join"*) printf 'VpcCidr=10.20.0.0/16\nNatEipAllocationId=\nGatewayEipAllocationId=\nGatewayEipAddress=\n' ;;
   *"t-network"*"Outputs[].join"*)    printf 'NatEipAllocationId=eipalloc-REAL\nVpcId=vpc-1\nGatewayEipAllocationId=eipalloc-GW\nGatewayEipAddress=203.0.113.7\n' ;;
   *"Parameters[].join"*)             printf 'Fqdn=af.example.test\n' ;;
@@ -592,6 +597,17 @@ case "$args" in
     printf '%s\t%s\n' "${STUB_TASK_FAILED:-0}" "$rows" ;;
   # The workspace egress address handed back to standup.sh (#2728): its address and the
   # interface holding it. STUB_GW_EIP: free (default), elsewhere (another interface), gone.
+  # teardown.sh asks for the tags too: the address, its association, and the logical ID and stack
+  # CloudFormation stamped on it ("None" where a tag is missing, as --output text prints it).
+  *"ec2 describe-addresses"*"aws:cloudformation:logical-id"*)
+    case "${STUB_NAT_EIP:-owned}" in
+      gone) echo "An error occurred (InvalidAllocationID.NotFound) when calling the DescribeAddresses operation: The allocation ID 'eipalloc-REAL' does not exist" >&2; exit 254 ;;
+      denied) echo "An error occurred (UnauthorizedOperation) when calling the DescribeAddresses operation: not authorized" >&2; exit 254 ;;
+      foreign) printf '203.0.113.5\tNone\tNone\tNone\n' ;;
+      *) printf '203.0.113.5\tNone\tNatEip\tt-network\n' ;;
+    esac ;;
+  *"ec2 release-address"*)
+    [ "${STUB_NAT_RELEASE:-ok}" != fail ] || { echo "An error occurred (AuthFailure) when calling the ReleaseAddress operation: not allowed" >&2; exit 254; } ;;
   *"ec2 describe-addresses --allocation-ids"*)
     case "${STUB_GW_EIP:-free}" in
       gone) echo "An error occurred (InvalidAllocationID.NotFound)" >&2; exit 254 ;;
@@ -841,6 +857,110 @@ hasnt "ssm delete-parameter --name /af-cp"
 # 7. ACM's validation CNAME is sent back with the TTL and value matching exactly
 has '"TTL":300'
 has "val.acm-validations.aws."
+
+echo "== case 2-nat: the NAT gateway's Elastic IP is kept or released as chosen, and the capture says which =="
+# NatEip is Retain, so the stack delete never frees the address. Teardown names it, keeps it by
+# default (a rebuild reuses it), releases it after the network stack on request, and records the
+# outcome in the capture, because the capture is what a rebuild reads.
+cp -a "$STATE/params/00-network" "$WORK/00-network.keep"; cp -a "$STATE/env" "$WORK/env.keep"
+nat_reset() { cp -a "$WORK/00-network.keep" "$STATE/params/00-network"; cp -a "$WORK/env.keep" "$STATE/env"; : > "$LOG"; }
+td_nat() { # td_nat <out> [VAR=value ...] -- <extra teardown args>
+  local out="$1"; shift; local envs=()
+  while [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
+  env "${envs[@]}" "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress "$@" > "$WORK/$out" 2>&1 </dev/null
+}
+cap_param() { sed -n 's/^NatEipAllocationId=//p' "$STATE/params/00-network" | tail -1; }
+cap_fate() { sed -n 's/^AF_NAT_EIP_FATE=//p' "$STATE/env" | tail -1; }
+# A plan names the address and what will happen, and writes nothing.
+nat_reset; td_nat out2n0 STUB_NAT_EIP=owned -- || fail "the plan failed"
+grep -q "nat eip *: 203.0.113.5 (eipalloc-REAL) is kept" "$WORK/out2n0" || fail "the plan did not name the kept address"
+hasnt "release-address"; [ -z "$(cap_param)" ] || fail "a plan wrote the capture"
+# No terminal, --yes: kept (the answer that loses nothing a rebuild wants back).
+nat_reset; td_nat out2n1 STUB_NAT_EIP=owned -- --yes || { cat "$WORK/out2n1"; fail "teardown failed"; }
+hasnt "release-address"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the capture does not name the kept address: '$(cap_param)'"
+[ "$(cap_fate)" = kept ] || fail "the capture does not say the address was kept: '$(cap_fate)'"
+grep -q "AF_NAT_EIP_ADDRESS=203.0.113.5" "$STATE/env" || fail "the capture does not name the address itself"
+grep -q "nat eip: 203.0.113.5 (eipalloc-REAL) is KEPT" "$WORK/out2n1" || fail "the summary did not name the kept address"
+# --release-nat-eip: after the network stack, and the capture stops naming it.
+nat_reset; td_nat out2n2 STUB_NAT_EIP=owned -- --yes --release-nat-eip || { cat "$WORK/out2n2"; fail "teardown --release-nat-eip failed"; }
+order "cloudformation wait stack-delete-complete --stack-name t-network" "ec2 release-address --allocation-id eipalloc-REAL"
+[ -z "$(cap_param)" ] || fail "a released address is still named by the capture: '$(cap_param)'"
+[ "$(cap_fate)" = released ] || fail "the capture does not say the address was released"
+grep -q "nat eip: 203.0.113.5 (eipalloc-REAL) was RELEASED" "$WORK/out2n2" || fail "the summary did not say it was released"
+# An address 00-network did not allocate (handed in as NatEipAllocationId) is never released.
+nat_reset; td_nat out2n3 STUB_NAT_EIP=foreign -- --yes --release-nat-eip || fail "teardown with a foreign address failed"
+hasnt "release-address"
+grep -q "was not allocated by t-network, so it is left alone" "$WORK/out2n3" || fail "a foreign address was not said to be left alone"
+[ "$(cap_param)" = eipalloc-REAL ] || fail "the capture lost the foreign address"
+# A release that fails leaves the address, and the capture keeps naming it: a rebuild reuses it.
+nat_reset; td_nat out2n4 STUB_NAT_EIP=owned STUB_NAT_RELEASE=fail -- --yes --release-nat-eip || fail "a failed release stopped the teardown"
+has "ec2 release-address --allocation-id eipalloc-REAL"
+grep -q "not released:" "$WORK/out2n4" || fail "a failed release was not reported"
+{ [ "$(cap_param)" = eipalloc-REAL ] && [ "$(cap_fate)" = kept ]; } || fail "a failed release was recorded as released"
+# Already released by hand: said so, and the capture stops naming an address that is gone.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n5 STUB_NAT_EIP=gone -- --yes || fail "teardown with a released address failed"
+hasnt "release-address"
+grep -q "eipalloc-REAL is already released" "$WORK/out2n5" || fail "a released address was not said"
+[ -z "$(cap_param)" ] || fail "the capture still names a released address"
+# A lookup that fails is not 'released': the address is left alone and the run goes on.
+nat_reset; td_nat out2n6 STUB_NAT_EIP=denied -- --yes --release-nat-eip || fail "an unreadable address stopped the teardown"
+hasnt "release-address"
+grep -q "could not read the NAT Elastic IP eipalloc-REAL" "$WORK/out2n6" || fail "an unreadable address was not reported"
+# A re-run after the network stack is gone reads the address from the capture.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n7 STUB_NAT_EIP=owned STUB_NAT_OUT=none -- --yes --release-nat-eip || fail "the re-run failed"
+has "ec2 release-address --allocation-id eipalloc-REAL"
+# --dry-run prints the release and writes nothing.
+nat_reset; echo "NatEipAllocationId=eipalloc-REAL" >> "$STATE/params/00-network"
+td_nat out2n8 STUB_NAT_EIP=owned -- --yes --release-nat-eip --dry-run || fail "--dry-run failed"
+grep -q "DRY: ec2 release-address --allocation-id eipalloc-REAL" "$WORK/out2n8" || fail "--dry-run did not show the release"
+hasnt "ec2 release-address --allocation-id eipalloc-REAL"
+[ -z "$(cap_fate)" ] || fail "--dry-run wrote the capture"
+# Both flags at once are refused before anything is read.
+nat_reset; rc=0; td_nat out2n9 STUB_NAT_EIP=owned -- --yes --keep-nat-eip --release-nat-eip || rc=$?
+[ "$rc" = 2 ] || fail "both flags were accepted ($rc)"
+hasnt "delete-stack"
+# With a terminal and --yes the run asks after the FQDN: "n" releases, an empty answer keeps.
+cat > "$WORK/pty-td.py" <<'PYEOF'
+import os, pty, select, sys, time
+answers = dict(a.split("=", 1) for a in sys.argv[1].split(",")); cmd = sys.argv[2:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+out = b""; seen = set(); deadline = time.time() + 60
+while time.time() < deadline:
+    r, _, _ = select.select([fd], [], [], 0.5)
+    if not r:
+        continue
+    try:
+        chunk = os.read(fd, 4096)
+    except OSError:
+        break
+    if not chunk:
+        break
+    out += chunk
+    for key, ans in answers.items():
+        if key not in seen and out.rstrip().endswith(key.encode() + b":"):
+            seen.add(key); time.sleep(0.2); os.write(fd, ans.encode() + b"\n")
+_, status = os.waitpid(pid, 0)
+sys.stdout.buffer.write(out)
+sys.exit(os.waitstatus_to_exitcode(status))
+PYEOF
+for ans in n ""; do
+  nat_reset
+  STUB_NAT_EIP=owned python3 -I "$WORK/pty-td.py" "(af.example.test)=af.example.test,[Y/n]=$ans" \
+    "$ECS/teardown.sh" --profile p --region ap-northeast-1 --stack t-ingress --yes > "$WORK/out2n10" 2>&1 \
+    || { cat "$WORK/out2n10"; fail "the run on a terminal failed (answer '$ans')"; }
+  grep -q "keep the NAT Elastic IP 203.0.113.5" "$WORK/out2n10" || fail "the terminal was not asked about the address"
+  if [ "$ans" = n ]; then
+    has "ec2 release-address --allocation-id eipalloc-REAL"; [ "$(cap_fate)" = released ] || fail "n did not release"
+  else
+    hasnt "release-address"; [ "$(cap_fate)" = kept ] || fail "an empty answer did not keep"
+  fi
+done
+nat_reset
 
 echo "== case 2-cpwait: teardown counts the residue only once the CP's task is STOPPED =="
 # runningCount reads 0 as soon as the task starts stopping, and the stopping CP still raised a

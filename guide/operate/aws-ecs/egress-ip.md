@@ -41,6 +41,8 @@ aws ec2 describe-addresses --allocation-ids "$alloc" --query "Addresses[0].Publi
 - When the stack created the EIP itself, `NatEipAllocationId` is an empty parameter, and the real id exists only as a stack output.
 - `capture-env.sh` applies one rule: **an output whose key matches a parameter captured empty supplies the value**.
 - So the id lands in the capture like any other parameter, and the next stand-up hands it back.
+- `install-ecs.sh` hands it back too, when the address is still allocated and unattached ([Rebuild from the record in CloudShell](lifecycle.md#rebuild-from-the-record-in-cloudshell)).
+- A teardown keeps the address by default and records that in the capture. Release it on purpose with `teardown.sh --release-nat-eip`; the capture then stops naming it, and a rebuild takes a new address.
 
 ### Check an old capture before standing up from it
 

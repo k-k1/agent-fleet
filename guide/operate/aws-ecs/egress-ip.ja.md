@@ -41,6 +41,8 @@ aws ec2 describe-addresses --allocation-ids "$alloc" --query "Addresses[0].Publi
 - スタックが自分で EIP を作ったとき、`NatEipAllocationId` は空のパラメータで、本当の ID はスタックの出力にしかありません。
 - `capture-env.sh` は、**取得した値が空のパラメータと同じ名前の出力があれば、その値を使います**。
 - そのため ID はほかのパラメータと同じように取得した状態に入り、次の構築で渡されます。
+- `install-ecs.sh` も、アドレスがまだ割り当てられていて何にも付いていなければ渡します（[CloudShell で記録から再構築する](lifecycle.ja.md#cloudshell-で記録から再構築する)）。
+- 撤去はアドレスを残すのがデフォルトで、そのことを取得した状態に記録します。意図して解放するときは `teardown.sh --release-nat-eip` を使います。取得した状態はそのアドレスを指さなくなり、再構築では新しいアドレスになります。
 
 ### 古い取得結果から構築する前に確かめる
 

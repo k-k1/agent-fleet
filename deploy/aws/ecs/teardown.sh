@@ -45,8 +45,9 @@
 # ## What this never touches
 #
 # The hosted zone itself; `<SsmPrefix>/*` (deleted only with `--purge-secrets`); the RDS final
-# snapshot, EFS and EFS backup vault that retain kept (only with `--purge-retained`); and
-# anything that does not match this deployment's tags or names — under Control Tower the
+# snapshot, EFS and EFS backup vault that retain kept (only with `--purge-retained`); the NAT
+# gateway's Elastic IP (kept unless `--release-nat-eip`, or "n" at the question a terminal gets,
+# and only when this deployment's 00-network allocated it); and anything that does not match this deployment's tags or names — under Control Tower the
 # account also holds `StackSet-*`, `<org>-baseline-*` and Account Factory VPCs.
 set -euo pipefail
 
@@ -56,7 +57,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat >&2 <<'EOF'
-usage: teardown.sh --profile <p> --region <r> [--yes] [--purge-retained] [--purge-secrets] [--dry-run]
+usage: teardown.sh --profile <p> --region <r> [--yes] [--purge-retained] [--purge-secrets] [--keep-nat-eip|--release-nat-eip] [--dry-run]
   --profile         aws cli profile (this is how a deployment is addressed)
   --region          region of the deployment
   --stack           ingress stack name (default af-ecs-ingress)
@@ -69,11 +70,17 @@ usage: teardown.sh --profile <p> --region <r> [--yes] [--purge-retained] [--purg
                     points). Ignored when persistence=delete
   --purge-secrets   also delete <SsmPrefix>/*, /af-cp/* by default (cookie-secret, master-key, IdP client secret, and any optional one such as the Web Push key).
                     Keep them to redeploy into the same account
+  --keep-nat-eip    keep the NAT gateway's Elastic IP, so a rebuild egresses from the same address
+                    (the default; with a terminal and --yes the run asks, and "n" releases it)
+  --release-nat-eip release it once the network stack is gone, so nothing is left unattached and
+                    billed. A rebuild then takes a new address. Only an address 00-network
+                    allocated itself is ever released
   --dry-run         print every write instead of making it
 EOF
 }
 
 PROFILE=""; REGION=""; STACK="af-ecs-ingress"; AF_YES=0; AF_DRY=0; PURGE_RETAINED=0; PURGE_SECRETS=0
+NAT_EIP_CHOICE=ask   # ask | keep | release
 while [ $# -gt 0 ]; do
   case "$1" in
     --profile)        PROFILE="${2:?--profile needs a value}"; shift ;;
@@ -82,6 +89,8 @@ while [ $# -gt 0 ]; do
     --yes)            AF_YES=1 ;;
     --purge-retained) PURGE_RETAINED=1 ;;
     --purge-secrets)  PURGE_SECRETS=1 ;;
+    --keep-nat-eip)    [ "$NAT_EIP_CHOICE" != release ] || { echo "--keep-nat-eip and --release-nat-eip exclude each other" >&2; exit 2; }; NAT_EIP_CHOICE=keep ;;
+    --release-nat-eip) [ "$NAT_EIP_CHOICE" != keep ] || { echo "--keep-nat-eip and --release-nat-eip exclude each other" >&2; exit 2; }; NAT_EIP_CHOICE=release ;;
     --dry-run)        AF_DRY=1 ;;
     -h|--help)        usage; exit 0 ;;
     *) echo "unknown arg: $1" >&2; usage; exit 2 ;;
@@ -98,14 +107,15 @@ CP_SERVICE="af-$AF_STACK_INGRESS-cp"
 # the hosted zone (it happened). They break nothing, but the next deployment's certificate
 # then validates "too fast", which means the issuing path was never exercised. Fall back
 # to the captured parameters when the stack is no longer live.
-captured_param() {  # captured_param <key> — a parameter of the captured 30-ingress
+captured_param_in() {  # captured_param_in <slug> <key> — a parameter of a captured stack
   local f line
-  f="$(af_params_file 30-ingress)"
+  f="$(af_params_file "$1")"
   [ -r "$f" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in "$1"=*) echo "${line#*=}"; return ;; esac
+    case "$line" in "$2"=*) echo "${line#*=}"; return ;; esac
   done < "$f"
 }
+captured_param() { captured_param_in 30-ingress "$1"; }
 SSM_PREFIX="$(af_stack_param "$AF_STACK_INGRESS" SsmPrefix)"
 [ -n "$SSM_PREFIX" ] || SSM_PREFIX="$(captured_param SsmPrefix)"
 # Neither the live stack nor the capture named it. The /af-cp default is a guess, and step 6
@@ -251,6 +261,48 @@ for v in $VAULTS; do
   elif [ "$PURGE_RETAINED" = 1 ]; then fate="deleted (--purge-retained)"; else fate="kept"; fi
   echo "    efs backups    : vault $v ($(count "$(list_recovery_points "$v")") recovery points) is $fate"
 done
+
+# The NAT gateway's Elastic IP is the deployment's one egress address, and NatEip is Retain, so
+# the stack delete never frees it: it stays allocated, unattached and billed, until released.
+# Keeping it is the default because a rebuild reuses it (install-ecs.sh and standup.sh both read
+# NatEipAllocationId from the capture), and a customer allow-lists that address. The live stack's
+# output names it; a re-run after the network stack is gone falls back to the capture.
+NAT_EIP_ALLOC="$(af_stack_output "$AF_STACK_NETWORK" NatEipAllocationId)"
+[ -n "$NAT_EIP_ALLOC" ] || NAT_EIP_ALLOC="$(captured_param_in 00-network NatEipAllocationId)"
+NAT_EIP_ADDR="" NAT_EIP_OWN=0 NAT_EIP_STATE=none
+if [ -n "$NAT_EIP_ALLOC" ]; then
+  # Absence is read from the error code only: a lookup that failed for another reason must not
+  # look like an address that is already gone.
+  if nat_row="$("${AWS[@]}" ec2 describe-addresses --allocation-ids "$NAT_EIP_ALLOC" \
+      --query "Addresses[0].[PublicIp,AssociationId,Tags[?Key=='aws:cloudformation:logical-id'].Value|[0],Tags[?Key=='aws:cloudformation:stack-name'].Value|[0]]" \
+      --output text 2>&1)"; then
+    NAT_EIP_STATE=allocated
+    nat_row="$(printf '%s\n' "$nat_row" | tail -1)"   # a CLI warning on stderr is not the row
+    IFS=$'\t' read -r NAT_EIP_ADDR _ nat_logical nat_stack <<< "$nat_row"
+    # Only what 00-network itself allocated (CloudFormation's own tags) is ever released: an
+    # address handed in as NatEipAllocationId is the operator's, and was never this script's to free.
+    if [ "$nat_logical" = NatEip ] && [ "$nat_stack" = "$AF_STACK_NETWORK" ]; then NAT_EIP_OWN=1; fi
+  else
+    case "$nat_row" in
+      *"(InvalidAllocationID.NotFound)"*) NAT_EIP_STATE=gone ;;
+      *) NAT_EIP_STATE=unreadable
+         echo "⚠️ could not read the NAT Elastic IP $NAT_EIP_ALLOC: $(printf '%s' "$nat_row" | tail -1)" >&2 ;;
+    esac
+  fi
+fi
+case "$NAT_EIP_STATE" in
+  none)       echo "    nat eip        : none recorded (nothing to keep or release)" ;;
+  gone)       echo "    nat eip        : $NAT_EIP_ALLOC is already released; a rebuild allocates a new address" ;;
+  unreadable) echo "    nat eip        : $NAT_EIP_ALLOC could not be read; it is left alone" ;;
+  allocated)
+    if [ "$NAT_EIP_OWN" != 1 ]; then
+      echo "    nat eip        : $NAT_EIP_ADDR ($NAT_EIP_ALLOC) was not allocated by $AF_STACK_NETWORK, so it is left alone"
+    elif [ "$NAT_EIP_CHOICE" = release ]; then
+      echo "    nat eip        : $NAT_EIP_ADDR ($NAT_EIP_ALLOC) is released after the network stack (NO — --release-nat-eip); a rebuild takes a new address"
+    else
+      echo "    nat eip        : $NAT_EIP_ADDR ($NAT_EIP_ALLOC) is kept, so a rebuild egresses from the same address (--release-nat-eip frees it)"
+    fi ;;
+esac
 echo ""
 echo "⚠️ ECR (af-control-plane / af-workspace) is a 20-platform resource with EmptyOnDelete: true."
 echo "   Deleting the stack deletes the images with it. A rebuild starts over from crane copy."
@@ -286,6 +338,18 @@ if ! af_confirm "delete this whole deployment (cannot be undone; the contents of
   echo ""
   echo "(nothing was done. Add --yes to execute)"
   exit 0
+fi
+
+# Asked only where someone can answer: --yes with no terminal (an agent, CI) is the statement of
+# intent, and keeping is the answer that loses nothing a rebuild wants back.
+if [ "$NAT_EIP_CHOICE" = ask ]; then
+  NAT_EIP_CHOICE=keep
+  if [ "$NAT_EIP_STATE" = allocated ] && [ "$NAT_EIP_OWN" = 1 ] && [ -t 0 ]; then
+    printf '    keep the NAT Elastic IP %s, so a rebuild egresses from the same address? [Y/n]: ' "$NAT_EIP_ADDR"
+    nat_answer=""
+    read -r nat_answer || true
+    case "$nat_answer" in n|N|no|NO|No) NAT_EIP_CHOICE=release ;; esac
+  fi
 fi
 
 # Deleting without a captured set of parameters loses what a rebuild is made of.
@@ -529,6 +593,56 @@ for st in "$AF_STACK_INGRESS" "$AF_STACK_ENGINES" "$AF_STACK_TTS" "$AF_STACK_POO
   fi
 done
 
+# --- 8b) the NAT gateway's Elastic IP ----------------------------------------
+# After the network stack: until the NAT gateway is gone the address is still attached to it.
+# The capture records what happened, because it is what a rebuild reads: kept, it names the
+# allocation id (capture-env.sh already copied it from the stack's output; set here as well for a
+# capture that predates that); released, the id is blanked so a rebuild does not ask for an
+# address that no longer exists.
+set_capture_param() {  # set_capture_param <slug> <key> <value>
+  local f; f="$(af_params_file "$1")"
+  [ -w "$f" ] || return 0
+  if [ "$AF_DRY" = 1 ]; then echo "DRY: set $2=$3 in $f"; return 0; fi
+  if grep -q "^$2=" "$f"; then awk -v k="$2" -v v="$3" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$f" > "$f.new" && cat "$f.new" > "$f" && rm -f "$f.new"
+  else printf '%s=%s\n' "$2" "$3" >> "$f"; fi
+}
+set_capture_env() {  # set_capture_env <key> <value> — a line of the capture's env file
+  local f="$AF_ENV_DIR/env"
+  [ -w "$f" ] || return 0
+  if [ "$AF_DRY" = 1 ]; then echo "DRY: set $1=$2 in $f"; return 0; fi
+  { grep -v "^$1=" "$f" || true; printf '%s=%s\n' "$1" "$2"; } > "$f.new" && cat "$f.new" > "$f" && rm -f "$f.new"
+}
+NAT_EIP_FATE=""
+if [ "$NAT_EIP_STATE" = allocated ]; then
+  NAT_EIP_FATE=kept
+  if [ "$NAT_EIP_OWN" = 1 ] && [ "$NAT_EIP_CHOICE" = release ]; then
+    echo "==> 8b. releasing the NAT Elastic IP $NAT_EIP_ADDR ($NAT_EIP_ALLOC)"
+    if [ "$AF_DRY" = 1 ]; then
+      echo "DRY: ec2 release-address --allocation-id $NAT_EIP_ALLOC"
+      NAT_EIP_FATE=released
+    elif nat_err="$("${AWS[@]}" ec2 release-address --allocation-id "$NAT_EIP_ALLOC" 2>&1)"; then
+      NAT_EIP_FATE=released
+    else
+      case "$nat_err" in
+        *"(InvalidAllocationID.NotFound)"*) NAT_EIP_FATE=released ;;
+        *) echo "    ⚠️ not released: $(printf '%s' "$nat_err" | tail -1) — it is still allocated and billed; the capture keeps naming it" >&2 ;;
+      esac
+    fi
+  fi
+  if [ "$NAT_EIP_FATE" = released ]; then
+    set_capture_param 00-network NatEipAllocationId ""
+  else
+    set_capture_param 00-network NatEipAllocationId "$NAT_EIP_ALLOC"
+  fi
+  set_capture_env AF_NAT_EIP_FATE "$NAT_EIP_FATE"
+  set_capture_env AF_NAT_EIP_ALLOCATION "$NAT_EIP_ALLOC"
+  set_capture_env AF_NAT_EIP_ADDRESS "$NAT_EIP_ADDR"
+elif [ "$NAT_EIP_STATE" = gone ]; then
+  # The capture names an address that no longer exists; a rebuild from it would be refused.
+  set_capture_param 00-network NatEipAllocationId ""
+  set_capture_env AF_NAT_EIP_FATE released
+fi
+
 # --- 9b) what retain kept ----------------------------------------------------
 if [ "$AF_PERSISTENCE" = retain ]; then
   if [ "$PURGE_RETAINED" = 1 ]; then
@@ -723,6 +837,10 @@ cat <<EOF
     ⚠️ ECR is empty (it went with the stack), so standup will crane copy from GHCR again.
     kept: hosted zone $HOSTED_ZONE / $SSM_PREFIX/* $([ "$PURGE_SECRETS" = 1 ] && echo '(deleted)')
 EOF
+case "$NAT_EIP_FATE" in
+  kept)     echo "    nat eip: $NAT_EIP_ADDR ($NAT_EIP_ALLOC) is KEPT and billed while unattached (about \$3.6 a month); a rebuild from the capture reuses it. To free it: aws ec2 release-address --allocation-id $NAT_EIP_ALLOC (then a rebuild takes a new address)" ;;
+  released) echo "    nat eip: $NAT_EIP_ADDR ($NAT_EIP_ALLOC) was RELEASED; a rebuild takes a new address (the outbound IP changes)" ;;
+esac
 
 # Everything above ran, but on a residue read while the CP may still have been working.
 if [ "$CP_UNCONFIRMED" = 1 ]; then

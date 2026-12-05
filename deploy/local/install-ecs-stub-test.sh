@@ -171,6 +171,15 @@ case "$args" in
   # STUB_RECORD: the first record at or after the FQDN, as name<TAB>type.
   *"route53 list-resource-record-sets"*) printf '%s\n' "${STUB_RECORD:-zz.example.test.	A}" ;;
   *"ec2 describe-snapshots"*) echo "${STUB_SNAP_SIZE:-8}" ;;
+  # STUB_EIP: the address a rebuild record names: free (default), used (associated), gone (released),
+  # denied (the lookup is refused).
+  *"ec2 describe-addresses --allocation-ids"*)
+    case "${STUB_EIP:-free}" in
+      gone) echo "An error occurred (InvalidAllocationID.NotFound) when calling the DescribeAddresses operation: The allocation ID 'x' does not exist" >&2; exit 254 ;;
+      denied) echo "An error occurred (UnauthorizedOperation) when calling the DescribeAddresses operation: You are not authorized to perform this operation." >&2; exit 254 ;;
+      used) printf '203.0.113.9\teipassoc-1\n' ;;
+      *) printf '203.0.113.9\tNone\n' ;;
+    esac ;;
   *"ssm describe-instance-information"*) echo "${STUB_PING:-Online}" ;;
   # Run Command runs the helper here, its host paths moved under $STUB_STATE.
   *"ssm send-command"*)
@@ -195,6 +204,8 @@ case "$args" in
     [[ "$args" != *"--stack-name afb-platform "* ]] || [ -z "${STUB_PLATFORM_ERROR:-}" ] || { echo "$STUB_PLATFORM_ERROR" >&2; exit 254; }
     # STUB_PLATFORM_BUILT=1: afb-platform is built (and STUB_PLATFORM_IMPORTERS import it).
     [[ "$args" != *"--stack-name afb-platform "* ]] || [ "${STUB_PLATFORM_BUILT:-0}" != 1 ] || { echo CREATE_COMPLETE; exit 0; }
+    # STUB_NETWORK_BUILT=1: afb-network exists (a build that was cut off after its first stack).
+    [[ "$args" != *"--stack-name afb-network "* ]] || [ "${STUB_NETWORK_BUILT:-0}" != 1 ] || { echo CREATE_COMPLETE; exit 0; }
     case "$args" in *"--stack-name afb-ingress "*|*"--stack-name af-ecs-ingress "*|*"--stack-name afi-ingress "*) ;;
       *) echo "An error occurred (ValidationError) when calling the DescribeStacks operation: Stack with id x does not exist" >&2; exit 254 ;; esac
     if [ ! -s "$STUB_STATE/stack" ]; then
@@ -447,6 +458,69 @@ rm -rf "$PDIR"
 rc=0; run ssmdenied "${ANSWERS[@]}" STUB_SSM_ERROR="An error occurred (AccessDeniedException) when calling the GetParameter operation" || rc=$?
 { [ "$rc" = 1 ] && grep -q "cannot read SSM /af-cp/cookie-secret" "$W/out.ssmdenied"; } || fail "a refused SSM read was taken for an absent parameter"
 hasnt "ssm put-parameter"
+
+echo "== 3g: a rebuild takes the NAT Elastic IP the teardown kept =="
+# The answers directory is what a rebuild continues from, and it names no address: 00-network would
+# allocate one more. The rebuild record (capture-env.sh's, completed by teardown.sh) names the kept one.
+# 3b left another client secret in SSM; this block is about the address, so the given one replaces it.
+NATANS=("${ANSWERS[@]}" AF_INSTALL_REPLACE_SECRET=1)
+NATREC="$REC/params/00-network"; mkdir -p "$REC/params"
+cp "$NATREC" "$W/00-network.saved" 2>/dev/null || : > "$W/00-network.saved"
+nat_in_answers() { sed -n 's/^NatEipAllocationId=//p' "$PDIR/params/00-network" | tail -1; }
+rm -rf "$PDIR"; echo "NatEipAllocationId=eipalloc-KEPT" > "$NATREC"
+run nat1 "${NATANS[@]}" || { cat "$W/out.nat1"; fail "a rebuild with a kept address failed"; }
+[ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "the kept address was not handed to 00-network: '$(nat_in_answers)'"
+has "ec2 describe-addresses --allocation-ids eipalloc-KEPT"
+grep -q "reusing the NAT Elastic IP 203.0.113.9 (eipalloc-KEPT)" "$W/out.nat1" || fail "the reuse was not said"
+has "standup.sh VERSION= stdin=redirected --profile agent-fleet-cloudshell --region ap-northeast-3 --stack afb-ingress --params-dir $PDIR"
+# Run again: the same, and nothing else is rewritten.
+run nat2 "${NATANS[@]}" || fail "the re-run failed"
+[ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "the re-run lost the kept address"
+# Released since (by hand, or by another teardown): a new address, said so, and no stale id left
+# behind for CloudFormation to refuse.
+run nat3 "${NATANS[@]}" STUB_EIP=gone || { cat "$W/out.nat3"; fail "a rebuild whose kept address was released failed"; }
+[ -z "$(nat_in_answers)" ] || fail "a released address stayed in the answers: '$(nat_in_answers)'"
+grep -q "has been released: 00-network allocates a new address" "$W/out.nat3" || fail "the released address was not said"
+has "standup.sh"
+# Attached elsewhere: not ours to take.
+run nat4 "${NATANS[@]}" || fail "the re-apply failed"
+[ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "the address came back from the record was not applied"
+run nat5 "${NATANS[@]}" STUB_EIP=used || { cat "$W/out.nat5"; fail "a rebuild whose kept address is in use failed"; }
+[ -z "$(nat_in_answers)" ] || fail "an address in use was handed to 00-network"
+grep -q "is in use (eipassoc-1): 00-network allocates a new address" "$W/out.nat5" || fail "the address in use was not said"
+# A lookup that is refused is not 'released': the run stops before anything is written to SSM.
+run nat4 "${NATANS[@]}" || fail "the re-apply failed"
+rm -f "$STATE"/ssm_af-cp_master-key
+rc=0; run nat6 "${NATANS[@]}" STUB_EIP=denied || rc=$?
+{ [ "$rc" = 1 ] && grep -q "cannot read the NAT Elastic IP eipalloc-KEPT" "$W/out.nat6"; } || { cat "$W/out.nat6"; fail "a refused lookup was taken for a released address ($rc)"; }
+hasnt "standup.sh"; hasnt "ssm put-parameter"
+[ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "a refused lookup changed the answers"
+# A record that names none (released at the teardown, or never kept): a new address, said so.
+echo "NatEipAllocationId=" > "$NATREC"
+run nat7 "${NATANS[@]}" || fail "a record without an address failed"
+[ -z "$(nat_in_answers)" ] || fail "an empty record left an address in the answers"
+grep -q "no rebuild record names a NAT Elastic IP" "$W/out.nat7" || fail "the absence was not said"
+hasnt "describe-addresses"
+rm -f "$NATREC"
+run nat8 "${NATANS[@]}" || fail "a rebuild without a record failed"
+grep -q "no rebuild record names a NAT Elastic IP" "$W/out.nat8" || fail "the missing record was not said"
+# An address the operator wrote into the answers is theirs: not looked up, not replaced.
+echo "NatEipAllocationId=eipalloc-MINE" > "$NATREC"
+sed -i 's/^NatEipAllocationId=.*/NatEipAllocationId=eipalloc-MINE/' "$PDIR/params/00-network"
+grep -q '^NatEipAllocationId=eipalloc-MINE' "$PDIR/params/00-network" || printf 'NatEipAllocationId=eipalloc-MINE\n' >> "$PDIR/params/00-network"
+run nat9 "${NATANS[@]}" || fail "answers with an address of their own failed"
+[ "$(nat_in_answers)" = eipalloc-MINE ] || fail "the operator's address was replaced"
+hasnt "describe-addresses"
+# A network stack that exists: changing the address on it would replace the NAT gateway.
+echo "NatEipAllocationId=eipalloc-KEPT" > "$NATREC"; sed -i '/^NatEipAllocationId=/d' "$PDIR/params/00-network"
+run nat10 "${NATANS[@]}" STUB_NETWORK_BUILT=1 || { cat "$W/out.nat10"; fail "a build with a live network stack failed"; }
+[ -z "$(nat_in_answers)" ] || fail "an address was handed to a network stack that exists"
+hasnt "describe-addresses"
+# A parameter directory the operator brought is not touched.
+run nat11 "${NATANS[@]}" AF_INSTALL_PARAMS_DIR="$PDIR" || { cat "$W/out.nat11"; fail "a run with a parameter directory failed"; }
+[ -z "$(nat_in_answers)" ] || fail "the operator's parameter directory was edited"
+hasnt "describe-addresses"
+cp "$W/00-network.saved" "$NATREC"
 
 echo "== 4: a pool, and an OIDC provider =="
 run pool AF_INSTALL_STACK_PREFIX=afp AF_INSTALL_FQDN=af2.other.test AF_INSTALL_ADMIN=a@example.test \
@@ -1075,14 +1149,28 @@ has "teardown.sh VERSION= stdin=devnull $LC_ARGS"   # the plan is shown before t
 grep -q "Type the FQDN" "$W/out.lctty1" || fail "the FQDN was not asked for"
 [ ! -e "$MARK" ] || fail "a refused teardown left its mark"
 runc lctty2 "${LC_ENV[@]}" AF_TTY="$W/tty-right" -- teardown --yes || { cat "$W/out.lctty2"; fail "the right FQDN did not go on"; }
-has "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"
+# The NAT Elastic IP question follows the FQDN. AF_TTY is a plain file here, which every read opens
+# from its start: the answer is the FQDN again, which is not an "n", so it keeps (the default).
+grep -q "Keep the NAT gateway's Elastic IP" "$W/out.lctty2" || fail "the NAT Elastic IP was not asked about"
+has "teardown.sh VERSION= stdin=devnull $LC_ARGS --keep-nat-eip --yes"
 # A pause is not irreversible: no question.
 runc lctty3 "${LC_ENV[@]}" AF_TTY="$W/tty-wrong" -- pause --yes || fail "pause asked for the FQDN"
 has "pause.sh VERSION= stdin=devnull $LC_ARGS --yes"
 # The terminal alone (no answers) asks the usual region and prefix questions first.
-printf '\nafb\naf.example.test\n' > "$W/tty-asked"
+printf '\nafb\naf.example.test\n\n' > "$W/tty-asked"
 runc lctty4 AF_TTY="$W/tty-asked" -- teardown --yes || { cat "$W/out.lctty4"; fail "teardown on a terminal without answers failed"; }
-has "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"
+has "teardown.sh VERSION= stdin=devnull $LC_ARGS --keep-nat-eip --yes"
+# The NAT Elastic IP: "n" releases it, the flags decide without asking, and both at once are refused.
+runc lcnat2 "${LC_ENV[@]}" AF_TTY="$W/tty-right" -- teardown --yes --release-nat-eip || { cat "$W/out.lcnat2"; fail "teardown --release-nat-eip failed"; }
+has "teardown.sh VERSION= stdin=devnull $LC_ARGS --release-nat-eip --yes"
+! grep -q "Keep the NAT gateway's Elastic IP" "$W/out.lcnat2" || fail "a flag was asked about again"
+runc lcnat3 "${LC_ENV[@]}" -- teardown --yes --keep-nat-eip || fail "teardown --keep-nat-eip failed"
+has "teardown.sh VERSION= stdin=devnull $LC_ARGS --keep-nat-eip --yes"
+rc=0; runc lcnat4 "${LC_ENV[@]}" -- teardown --yes --keep-nat-eip --release-nat-eip || rc=$?
+[ "$rc" = 2 ] || fail "both NAT Elastic IP flags were accepted ($rc)"
+hasnt "teardown.sh"
+rc=0; runc lcnat5 "${LC_ENV[@]}" -- pause --release-nat-eip || rc=$?
+[ "$rc" = 2 ] || fail "pause took a teardown flag ($rc)"
 # A build's AF_INSTALL_YES left in the environment is not an answer: the questions are asked, and
 # a pause is not aimed at the default stack unasked. On a real terminal, through curl | bash.
 cat > "$W/pty-lc.sh" <<'SH'
@@ -1104,15 +1192,21 @@ python3 -I "$W/pty.py" "wrong.example.test" \
 [ "$rc" = 1 ] || { cat "$W/out.lcpty2"; fail "a wrong FQDN on a terminal did not stop the teardown ($rc)"; }
 hasnt "--yes"
 : > "$LOG"
-python3 -I "$W/pty.py" "af.example.test" \
+python3 -I "$W/pty.py" "af.example.test|" \
   env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty3" 2>&1 \
   || { cat "$W/out.lcpty3"; fail "the right FQDN on a terminal did not go on"; }
 hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS"          # the plan, with its own stdin
-hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"    # the deletion, with its own
+hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --keep-nat-eip --yes"    # the deletion, with its own
+# An "n" at the NAT Elastic IP question releases it (a real terminal gives each read its own line).
+: > "$LOG"
+python3 -I "$W/pty.py" "af.example.test|n" \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcnat1" 2>&1 \
+  || { cat "$W/out.lcnat1"; fail "teardown with an answer of n failed"; }
+hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --release-nat-eip --yes"
 # The stack is replaced (or updated) while the plan is on the screen: what was confirmed is not
 # what would be deleted.
 rm -f "$STATE/stackid"; : > "$LOG"; rc=0
-python3 -I "$W/pty.py" "af.example.test" \
+python3 -I "$W/pty.py" "af.example.test|" \
   env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty STUB_REPLACE_ON_PLAN=1 "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty4" 2>&1 || rc=$?
 { [ "$rc" = 1 ] && grep -q "changed while you were asked" "$W/out.lcpty4"; } || { cat "$W/out.lcpty4"; fail "a stack that changed after the plan was deleted anyway ($rc)"; }
 hasnt "--yes"
@@ -1120,7 +1214,7 @@ hasnt "--yes"
 rm -f "$STATE/stackid"
 # The same stack, updated while the plan is shown (the ID is the same: the update time is not).
 : > "$LOG"; rc=0
-python3 -I "$W/pty.py" "af.example.test" \
+python3 -I "$W/pty.py" "af.example.test|" \
   env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty STUB_UPDATE_ON_PLAN=1 "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty4b" 2>&1 || rc=$?
 { [ "$rc" = 1 ] && grep -q "changed while you were asked" "$W/out.lcpty4b"; } || { cat "$W/out.lcpty4b"; fail "a stack updated after the plan was deleted anyway ($rc)"; }
 hasnt "--yes"
@@ -1128,7 +1222,7 @@ rm -f "$STATE/stackupd"
 # A teardown carried on after the ingress stack is gone: it comes back (built again under the
 # same name) while the plan is shown. The stack was absent when the plan was made; it is not now.
 printf 'GONE\nCREATE_COMPLETE\n' > "$STATE/status-seq"; printf 'af.example.test\n' > "$MARK"; : > "$LOG"; rc=0
-python3 -I "$W/pty.py" "af.example.test" \
+python3 -I "$W/pty.py" "af.example.test|" \
   env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcpty4c" 2>&1 || rc=$?
 { [ "$rc" = 1 ] && grep -q "exists again" "$W/out.lcpty4c"; } || { cat "$W/out.lcpty4c"; fail "a stack built again during the plan was deleted ($rc)"; }
 hasnt "--yes"
