@@ -288,8 +288,9 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 			// A newest close other than REST's belongs to another close: the reopens and labels
 			// of this answer stand, its closer does not, and the close is read again.
 			// A second read for the same REST answer confirms it only once it is due: a read made
-			// early for the closer may still lag on reopens and labels.
-			cur.Confirmed = detailOK && confirmDue
+			// early for the closer may still lag on reopens and labels. A confirmation holds until
+			// REST's answer changes, so a closer re-read after it does not ask for another.
+			cur.Confirmed = detailOK && (cur.Confirmed || confirmDue)
 			if !detailOK {
 				cur.DetailAt = a.GH.clock()
 			}
@@ -365,8 +366,12 @@ func (a *GitHubIssues) Poll(ctx context.Context, subject SubjectID, raw json.Raw
 // lacks reports whether answer d misses an event that the earlier answer held had (a reopen only
 // when d has none later) and that d's window (the last two reopens, the last issueLabeledWindow label additions) should still show: the
 // window is not full, or the event is newer than the window's oldest. An event as old as the
-// window's oldest may have been pushed out by events of the same second, and is taken as such.
+// window's oldest may have been pushed out by events of the same second, and is taken as such,
+// unless d ends on an event held had before its newest (rewound).
 func lacks(d, held issueDetail) bool {
+	if rewound(d, held) {
+		return true
+	}
 	if held.ReopenID != "" && d.ReopenID != held.ReopenID && d.ReopenPrev != held.ReopenID &&
 		!olderThan(held.ReopenedAt, d.ReopenedAt) && (d.ReopenPrev == "" || olderThan(d.ReopenPrevAt, held.ReopenedAt)) {
 		return true
@@ -377,6 +382,27 @@ func lacks(d, held issueDetail) bool {
 			found = found || x.ID == h.ID
 		}
 		if !found && (len(d.Labeled) < issueLabeledWindow || olderThan(d.Labeled[0].At, h.At)) {
+			return true
+		}
+	}
+	return false
+}
+
+// rewound reports whether d's newest reopen or label addition is one that held had before its
+// newest. A current answer ends on held's newest or on a later event, so d is an older read even
+// when every time in both is the same second, which the times alone cannot tell from a burst.
+// An event the label filter drops (a deleted label) can leave d ending early too; lacks already
+// refuses that answer, because its window is then not full.
+func rewound(d, held issueDetail) bool {
+	if held.ReopenPrev != "" && d.ReopenID == held.ReopenPrev {
+		return true
+	}
+	if len(d.Labeled) == 0 || len(held.Labeled) < 2 {
+		return false
+	}
+	newest := d.Labeled[len(d.Labeled)-1].ID
+	for _, h := range held.Labeled[:len(held.Labeled)-1] {
+		if h.ID == newest {
 			return true
 		}
 	}
@@ -409,8 +435,8 @@ func eventSecond(s string) (time.Time, bool) {
 
 // labelBefore reports whether addition a came before b. Their places in the timeline read (adds,
 // oldest first) decide; node ids carry no order. A b that is not in the read was pushed out of the
-// window, since an answer that lacks it otherwise is refused (lacks), so every addition read is
-// after it.
+// window, since an answer that lacks it otherwise, or ends before it, is refused (lacks), so every
+// addition read is after it.
 func labelBefore(a, b issueLabeled, adds []issueLabeled) bool {
 	ia, ib := -1, -1
 	for i, x := range adds {
