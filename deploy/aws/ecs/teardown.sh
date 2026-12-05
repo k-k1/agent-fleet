@@ -291,17 +291,31 @@ nat_eip_describe() {
 # both leave the address alone.
 env_get() { sed -n "s/^$1=//p" "$AF_ENV_DIR/env" 2>/dev/null | tail -1 || true; }
 # A release chosen on an earlier run that did not finish (pending-release) is about one address.
-NAT_PENDING_ID=""
-if [ "$(env_get AF_NAT_EIP_FATE)" = pending-release ]; then NAT_PENDING_ID="$(env_get AF_NAT_EIP_ALLOCATION)"; fi
+# It is bound to the address and to the network stack it was chosen for (its StackId, or "none" when
+# the stack was already gone): the same address under a stack built later is another teardown's.
+NAT_PENDING_ID="" NAT_PENDING_NET=""
+if [ "$(env_get AF_NAT_EIP_FATE)" = pending-release ]; then
+  NAT_PENDING_ID="$(env_get AF_NAT_EIP_ALLOCATION)"; NAT_PENDING_NET="$(env_get AF_NAT_EIP_NETWORK_ID)"
+fi
 NAT_EIP_ALLOC="" NAT_EIP_ADDR="" NAT_EIP_OWN=0 NAT_EIP_STATE=none
 net_st="$(af_stack_status "$AF_STACK_NETWORK")" || exit 1
+NAT_NET_ID=none
+if [ -n "$net_st" ]; then
+  NAT_NET_ID="$("${AWS[@]}" cloudformation describe-stacks --stack-name "$AF_STACK_NETWORK" --query 'Stacks[0].StackId' --output text 2>/dev/null)" || NAT_NET_ID=""
+  case "$NAT_NET_ID" in None) NAT_NET_ID="" ;; esac
+  if [ -z "$NAT_NET_ID" ]; then
+    NAT_EIP_STATE=unreadable
+    echo "⚠️ could not read the identity of $AF_STACK_NETWORK: the NAT Elastic IP is left alone" >&2
+  fi
+fi
 case "$net_st" in
   "") ;;
   *_IN_PROGRESS)
     NAT_EIP_STATE=unreadable
     echo "⚠️ $AF_STACK_NETWORK is $net_st: which NAT Elastic IP it ends up with is not settled, so it is left alone" >&2 ;;
   *)
-    if ! NAT_EIP_ALLOC="$(af_stack_output_strict "$AF_STACK_NETWORK" NatEipAllocationId)"; then
+    if [ "$NAT_EIP_STATE" = unreadable ]; then :
+    elif ! NAT_EIP_ALLOC="$(af_stack_output_strict "$AF_STACK_NETWORK" NatEipAllocationId)"; then
       NAT_EIP_ALLOC=""; NAT_EIP_STATE=unreadable
       echo "⚠️ could not read the NatEipAllocationId output of $AF_STACK_NETWORK: the NAT Elastic IP is left alone" >&2
     fi ;;
@@ -318,8 +332,11 @@ if [ "$NAT_EIP_STATE" != unreadable ] && [ -z "$NAT_EIP_ALLOC" ]; then
     [ -n "$NAT_EIP_ALLOC" ] || NAT_EIP_ALLOC="$NAT_PENDING_ID"
   fi
 fi
-if [ -n "$NAT_PENDING_ID" ] && [ "$NAT_PENDING_ID" != "$NAT_EIP_ALLOC" ]; then
-  echo "⚠️ an earlier run chose to release $NAT_PENDING_ID, which is not the address this deployment has now (${NAT_EIP_ALLOC:-none}): that choice is not applied" >&2
+# A choice for another network stack (a deployment built over the same address since) is not
+# applied. A stack whose state is not settled is not "another": the run stops until it is, because
+# going on would decide "keep" for an address that was chosen to be released.
+if [ -n "$NAT_PENDING_ID" ] && [ -n "$net_st" ] && [ -n "$NAT_NET_ID" ] && [ "$NAT_PENDING_NET" != "$NAT_NET_ID" ]; then
+  echo "⚠️ an earlier run chose to release $NAT_PENDING_ID for another network stack ($NAT_PENDING_NET; this one is $NAT_NET_ID): that choice is not applied" >&2
   NAT_PENDING_ID=""
 fi
 if [ -n "$NAT_EIP_ALLOC" ]; then
@@ -331,6 +348,16 @@ if [ -n "$NAT_EIP_ALLOC" ]; then
        echo "⚠️ could not read the NAT Elastic IP $NAT_EIP_ALLOC: $NAT_ROW_ERR" >&2 ;;
   esac
 fi
+if [ -n "$NAT_PENDING_ID" ] && [ "$NAT_EIP_STATE" = unreadable ]; then
+  echo "ERROR: an earlier run chose to release the NAT Elastic IP $NAT_PENDING_ID, and what $AF_STACK_NETWORK holds is not settled or could not be read (see above). Nothing was deleted; run this again once it is" >&2
+  exit 1
+fi
+if [ -n "$NAT_PENDING_ID" ] && [ "$NAT_PENDING_ID" != "$NAT_EIP_ALLOC" ]; then
+  echo "⚠️ an earlier run chose to release $NAT_PENDING_ID, which is not the address this deployment has now (${NAT_EIP_ALLOC:-none}): that choice is not applied" >&2
+  NAT_PENDING_ID=""
+fi
+# The choice an earlier run made stands, in the plan as well as in the run that carries it out.
+if [ "$NAT_EIP_CHOICE" = ask ] && [ -n "$NAT_PENDING_ID" ]; then NAT_EIP_CHOICE=release; fi
 case "$NAT_EIP_STATE" in
   none)       echo "    nat eip        : none recorded (nothing to keep or release)" ;;
   gone)       echo "    nat eip        : $NAT_EIP_ALLOC is already released; a rebuild allocates a new address" ;;
@@ -338,6 +365,9 @@ case "$NAT_EIP_STATE" in
   allocated)
     if [ "$NAT_EIP_OWN" != 1 ]; then
       echo "    nat eip        : $NAT_EIP_ADDR ($NAT_EIP_ALLOC) was not allocated by $AF_STACK_NETWORK, so it is left alone"
+    elif [ -n "$NAT_PENDING_ID" ]; then
+      # install-ecs.sh looks for this sentence in the plan: it asks nothing more when it is there.
+      echo "    nat eip        : $NAT_EIP_ADDR ($NAT_EIP_ALLOC) is released after the network stack: the release chosen on the earlier run is carried on"
     elif [ "$NAT_EIP_CHOICE" = release ]; then
       echo "    nat eip        : $NAT_EIP_ADDR ($NAT_EIP_ALLOC) is released after the network stack (NO — --release-nat-eip); a rebuild takes a new address"
     else
@@ -401,15 +431,13 @@ gen_param() {  # gen_param <key> <value> <file>
     *) return 1 ;;
   esac
 }
-gen_env() {  # gen_env <file> is last; the arguments before it are key value pairs
-  local f="${!#}" rc=0 n=$(( $# - 1 )) i keys=()
-  for ((i = 1; i <= n; i += 2)); do keys+=("${!i}"); done
-  while IFS= read -r line || [ -n "$line" ]; do
-    for k in "${keys[@]}"; do case "$line" in "$k="*) continue 2 ;; esac; done
-    printf '%s\n' "$line"
-  done < "$f" || rc=1
-  for ((i = 1; i <= n; i += 2)); do printf '%s=%s\n' "${!i}" "${@:i+1:1}"; done
-  return "$rc"
+gen_env() {  # gen_env <key> <value> [<key> <value>...] <file>: the file without those keys, then the pairs
+  local f="${!#}" n=$(( $# - 1 )) i rc=0 args=()
+  for ((i = 1; i <= n; i += 2)); do args+=(-e "^${!i}="); done
+  # grep -v: 0 = lines kept, 1 = none left (an empty result is a result), 2 = the file could not be read.
+  grep -v "${args[@]}" "$f" || rc=$?
+  [ "$rc" -le 1 ] || return 1
+  for ((i = 1; i <= n; i += 2)); do printf '%s=%s\n' "${!i}" "${@:i+1:1}" || return 1; done
 }
 set_capture_param() {  # set_capture_param <slug> <key> <value>
   local f; f="$(af_params_file "$1")"
@@ -429,10 +457,6 @@ set_capture_env() {  # set_capture_env <key> <value> [<key> <value>...] — line
 # intent, and keeping is the answer that loses nothing a rebuild wants back.
 # A release that was chosen and did not finish is remembered in the capture (pending-release), so
 # the same command run again carries it out without asking: the answer is not lost to a cut-off.
-if [ "$NAT_EIP_CHOICE" = ask ] && [ -n "$NAT_PENDING_ID" ]; then
-  NAT_EIP_CHOICE=release
-  echo "    nat eip: finishing the release of $NAT_PENDING_ID chosen on the earlier run (pending-release in the capture)"
-fi
 if [ "$NAT_EIP_CHOICE" = ask ]; then
   NAT_EIP_CHOICE=keep
   if [ "$NAT_EIP_STATE" = allocated ] && [ "$NAT_EIP_OWN" = 1 ] && [ -t 0 ]; then
@@ -452,8 +476,17 @@ fi
 # The release chosen is written down before anything is deleted: a run cut off from here on (a
 # CloudShell session ending, a failed wait) must not lose the answer.
 if [ "$NAT_EIP_CHOICE" = release ] && [ "$NAT_EIP_STATE" = allocated ] && [ "$NAT_EIP_OWN" = 1 ] && [ "$AF_DRY" != 1 ]; then
-  if ! set_capture_env AF_NAT_EIP_ALLOCATION "$NAT_EIP_ALLOC" AF_NAT_EIP_ADDRESS "$NAT_EIP_ADDR" AF_NAT_EIP_FATE pending-release; then
+  if ! set_capture_env AF_NAT_EIP_ALLOCATION "$NAT_EIP_ALLOC" AF_NAT_EIP_ADDRESS "$NAT_EIP_ADDR" AF_NAT_EIP_NETWORK_ID "$NAT_NET_ID" AF_NAT_EIP_FATE pending-release; then
     echo "ERROR: could not record the choice to release the NAT Elastic IP in $AF_ENV_DIR; nothing was deleted" >&2; exit 1
+  fi
+fi
+
+# What is kept is named by the parameter a rebuild reads, and that is settled now, while nothing is
+# deleted: a write that fails after the network stack is gone could not be repaired by a re-run.
+if [ "$NAT_EIP_CHOICE" != release ] && [ "$NAT_EIP_STATE" = allocated ] && [ "$AF_DRY" != 1 ] \
+   && [ "$(captured_param_in 00-network NatEipAllocationId)" != "$NAT_EIP_ALLOC" ]; then
+  if ! set_capture_param 00-network NatEipAllocationId "$NAT_EIP_ALLOC"; then
+    echo "ERROR: could not record the kept NAT Elastic IP $NAT_EIP_ALLOC in the capture; nothing was deleted" >&2; exit 1
   fi
 fi
 

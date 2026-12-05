@@ -243,6 +243,8 @@ case "$args" in
   # plan selects another file system, fail = every one of these reads errors.
   *"Outputs[?OutputKey=='EfsBackupVaultName']"*)
     case "${STUB_VAULT:-}" in fail) exit 1 ;; ok|noplan) echo "t-data-efs-1" ;; *) echo "None" ;; esac ;;
+  # The network stack's identity: STUB_NET_ID, as a stack built later has another one.
+  *"describe-stacks --stack-name t-network"*"Stacks[0].StackId"*) echo "${STUB_NET_ID:-arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-network/net-1}" ;;
   *"Stacks[0].StackId"*) echo "arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-data/u" ;;
   *"logical-resource-id EfsBackupPlan"*) echo "plan-1" ;;
   *"backup list-backup-selections"*) echo "sel-1" ;;
@@ -921,7 +923,7 @@ grep -q "not released:" "$WORK/out2n4" || fail "a failed release was not reporte
 : > "$LOG"; rc=0
 td_nat out2n4b STUB_NAT_EIP=owned STUB_NAT_RELEASE=fail-once STUB_NAT_ONCE="$WORK/nat-once" STUB_NETWORK_GONE=1 -- --yes || rc=$?
 [ "$rc" = 0 ] || { cat "$WORK/out2n4b"; fail "the same command did not finish the release ($rc)"; }
-grep -q "finishing the release of eipalloc-REAL chosen on the earlier run" "$WORK/out2n4b" || fail "the earlier choice was not picked up"
+grep -q "the release chosen on the earlier run is carried on" "$WORK/out2n4b" || fail "the earlier choice was not picked up"
 has "ec2 release-address --allocation-id eipalloc-REAL"; hasnt "delete-stack --stack-name t-network"
 { [ -z "$(cap_param)" ] && [ "$(cap_fate)" = released ]; } || fail "the finished release was not recorded"
 # Not safe to release: the network stack cannot be read (a throttled read is not "gone"), or the
@@ -973,10 +975,41 @@ td_nat out2n11 STUB_NAT_EIP=owned STUB_NETWORK_GONE=1 -- --yes || { cat "$WORK/o
 has "ec2 release-address --allocation-id eipalloc-REAL"
 [ "$(cap_fate)" = released ] || fail "the finished release was not recorded: '$(cap_fate)'"
 # ... but not for another address: what the stack names now is not what was agreed to be released.
-nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-OLD\n' >> "$STATE/env"
+NETNOW="arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-network/net-1"
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-OLD\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
 td_nat out2n12 STUB_NAT_EIP=owned -- --yes || fail "a stale pending release stopped the teardown"
 hasnt "release-address"
 grep -q "chose to release eipalloc-OLD, which is not the address this deployment has now" "$WORK/out2n12" || fail "a stale choice was not said to be dropped"
+# ... nor for the same address under another network stack: a deployment built over a kept address
+# is not torn down by what an earlier teardown of it chose, and the question is asked as usual.
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=arn:aws:cloudformation:ap-northeast-1:111122223333:stack/t-network/old\n' >> "$STATE/env"
+td_nat out2n12b STUB_NAT_EIP=owned -- --yes || fail "a pending release of an earlier deployment stopped the teardown"
+hasnt "release-address"
+grep -q "for another network stack" "$WORK/out2n12b" || fail "a choice for another stack was not said to be dropped"
+grep -q "nat eip *: 203.0.113.5 (eipalloc-REAL) is kept" "$WORK/out2n12b" || fail "the plan did not keep an address chosen for another stack"
+[ "$(cap_fate)" = kept ] || fail "the address of another generation was not kept: '$(cap_fate)'"
+# The plan of the real one, for the same deployment, says that it carries the release on.
+nat_reset; printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-REAL\nAF_NAT_EIP_NETWORK_ID=%s\n' "$NETNOW" >> "$STATE/env"
+td_nat out2n12c STUB_NAT_EIP=owned -- || fail "the plan of a pending release failed"
+grep -q "the release chosen on the earlier run is carried on" "$WORK/out2n12c" || fail "the plan did not say the release is carried on"
+# The network stack is going away and its output cannot be read yet: that is not "another" and not
+# "keep" either. Nothing is deleted and the run says to come back.
+td_nat out2n12d STUB_NAT_EIP=owned STUB_STACK_STATUS=t-network=DELETE_IN_PROGRESS -- --yes && fail "a pending release against a stack being deleted went on"
+hasnt "delete-stack"; hasnt "release-address"
+grep -q "what t-network holds is not settled" "$WORK/out2n12d" || fail "the wait was not said"
+# Keeping: the id is in the capture before anything is deleted, so a write that fails stops the run
+# early instead of leaving a record a re-run cannot repair.
+nat_reset; chmod a-r "$STATE/params/00-network"; rc=0
+td_nat out2n12e STUB_NAT_EIP=owned -- --yes || rc=$?
+chmod u+r "$STATE/params/00-network"
+{ [ "$rc" = 1 ] && grep -q "could not record the kept NAT Elastic IP" "$WORK/out2n12e"; } || fail "a failed write of the kept address went on ($rc)"
+hasnt "delete-stack"
+# A write that fails while the new lines are added is a failure of the rewrite (the ones before it
+# were not the only thing that could go wrong).
+: > "$WORK/empty.env"
+gen_src="$(sed -n '/^gen_env() {/,/^}/p' "$ECS/teardown.sh")"; rc=0
+( eval "$gen_src"; gen_env K v "$WORK/empty.env" > /dev/full ) 2>/dev/null || rc=$?
+[ "$rc" != 0 ] || fail "gen_env reported success for a line it could not write"
 # A capture that cannot be read is not rewritten from what could be read of it.
 nat_reset; chmod a-r "$STATE/env"; rc=0
 td_nat out2n13 STUB_NAT_EIP=owned -- --yes --release-nat-eip || rc=$?

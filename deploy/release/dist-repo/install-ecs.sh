@@ -600,7 +600,7 @@ capture() {
     else
       CLEANUP+=("$tmp")
       # The old record goes in first: capture-env.sh carries its AF_DEV_DEPLOY mark over (--force).
-      { mkdir -p "$tmp/$key" && { [ ! -r "$real/env" ] || cp "$real/env" "$tmp/$key/env"; }; } 2>/dev/null \
+      { mkdir -p "$tmp/$key" && { [ ! -e "$real/env" ] || cp "$real/env" "$tmp/$key/env"; }; } 2>/dev/null \
         || why="cannot stage the record under $root"
     fi
   fi
@@ -997,7 +997,10 @@ if [ -n "$SUBCMD" ]; then
       # The inventory and the plan come first: the warnings in them (an image only ECR still
       # holds) are what the FQDN is typed against. The stack is read before and after: a run of
       # teardown.sh reads its settings afresh, and what it deletes must be what was shown.
-      "${cmd[@]}" </dev/null || { say "==> the plan could not be shown (exit $?); nothing was deleted"; exit 1; }
+      plan_rc=0
+      plan_out="$("${cmd[@]}" </dev/null)" || plan_rc=$?
+      printf '%s\n' "$plan_out"
+      [ "$plan_rc" = 0 ] || { say "==> the plan could not be shown (exit $plan_rc); nothing was deleted"; exit 1; }
       say ""
       say "This deletes $fqdn ($STACK) in account $ACCOUNT, $REGION, and the contents of every home. It cannot be undone."
       printf 'Type the FQDN to go on: ' >&2
@@ -1008,9 +1011,11 @@ if [ -n "$SUBCMD" ]; then
       # this itself; keeping is what loses nothing a rebuild wants back, and the answer for no terminal.
       # A release chosen on an earlier run that did not finish is carried on by teardown.sh itself
       # (pending-release in the record): asking again could overwrite it with "keep".
-      nat_pending=""
-      [ ! -r "$rec/env" ] || nat_pending="$(sed -n 's/^AF_NAT_EIP_FATE=//p' "$rec/env" | tail -1)"
-      if [ "$LC_NAT_EIP" = ask ] && [ "$nat_pending" = pending-release ]; then
+      # teardown.sh says so in its plan, having checked that the choice is for this very deployment
+      # (a release chosen for an earlier one built over the same address is not carried on).
+      nat_pending=0
+      case "$plan_out" in *"the release chosen on the earlier run is carried on"*) nat_pending=1 ;; esac
+      if [ "$LC_NAT_EIP" = ask ] && [ "$nat_pending" = 1 ]; then
         say "(the release of the NAT Elastic IP chosen on the earlier run is carried on)"
       elif [ "$LC_NAT_EIP" = ask ] && [ "$NAT_FLAGS" = 1 ]; then
         printf 'Keep the NAT gateway'"'"'s Elastic IP (the egress address), so a rebuild uses it again? [Y/n]: ' >&2
@@ -1655,13 +1660,22 @@ reuse_nat_eip() {
         || die "cannot read NatEipAllocationId of stack $net: $eip"
       case "$eip" in None) eip="" ;; esac ;;
   esac
+  # The marker is replaced whole and only when it was written in full: a marker cut short would make
+  # an id this function wrote look like the operator's, and a stale one would be handed to CloudFormation.
+  mark_write() {
+    local v
+    : > "$mark.new" || return 1
+    for v in "$@"; do
+      [ -z "$v" ] || printf '%s\n' "$v" >> "$mark.new" || return 1
+    done
+    mv -f "$mark.new" "$mark"
+  }
   if [ "$eip" != "$cur" ]; then
-    printf '%s\n%s\n' "$cur" "$eip" | grep -v '^$' > "$mark.new" || true
-    mv "$mark.new" "$mark"
+    mark_write "$cur" "$eip" || die "cannot write $mark; nothing was changed"
     set_kv "$PDIR/params/00-network" NatEipAllocationId "$eip"
   fi
   # Settled: the marker names what the answers hold now, and only that.
-  if [ -n "$eip" ]; then printf '%s\n' "$eip" > "$mark.new" && mv "$mark.new" "$mark"; else rm -f "$mark"; fi
+  if [ -n "$eip" ]; then mark_write "$eip" || die "cannot write $mark"; else rm -f "$mark"; fi
 }
 reuse_nat_eip
 

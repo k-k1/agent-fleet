@@ -43,6 +43,11 @@ if [ "$(basename "$0")" = teardown.sh ] && [ "${STUB_UPDATE_ON_PLAN:-0}" = 1 ] &
 case "$(basename "$0")" in pause.sh|teardown.sh) [ "${STUB_LC_FAIL:-0}" != 1 ] || exit 7 ;; esac
 # STUB_LC_FAIL_YES=1: the same, only for the run that deletes (the plan before it is fine).
 case "$(basename "$0")" in pause.sh|teardown.sh) [[ " $* " != *" --yes "* ]] || [ "${STUB_LC_FAIL_YES:-0}" != 1 ] || exit 7 ;; esac
+# STUB_PLAN_PENDING=1: the plan says what the real one says when the record holds a release that
+# was chosen for this very deployment and did not finish.
+if [ "$(basename "$0")" = teardown.sh ] && [ "${STUB_PLAN_PENDING:-0}" = 1 ] && [[ " $* " != *" --yes "* ]]; then
+  echo "    nat eip        : 203.0.113.9 (eipalloc-KEPT) is released after the network stack: the release chosen on the earlier run is carried on"
+fi
 # standup.sh: what it is actually given for 00-network (the parameter directory it reads).
 if [ "$(basename "$0")" = standup.sh ]; then
   a="$*"; d="${a#*--params-dir }"; d="${d%% *}"
@@ -564,6 +569,17 @@ sed -i 's/^NatEipAllocationId=.*/NatEipAllocationId=eipalloc-KEPT/' "$PDIR/param
 echo "NatEipAllocationId=" > "$NATREC"
 run nat12c "${NATANS[@]}" || fail "answers with an address restored by hand failed"
 [ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "an address the operator put back by hand was overwritten"
+sed -i '/^NatEipAllocationId=/d' "$PDIR/params/00-network"; rm -f "$PDIR/.nat-eip-from-record"
+# A marker that cannot be written stops the run before SSM and leaves the answers as they were.
+echo "NatEipAllocationId=eipalloc-KEPT" > "$NATREC"; sed -i '/^NatEipAllocationId=/d' "$PDIR/params/00-network"
+run nat12d "${NATANS[@]}" || fail "the apply before the marker test failed"
+echo "NatEipAllocationId=eipalloc-OTHER" > "$NATREC"
+mkdir "$PDIR/.nat-eip-from-record.new"; rc=0
+run nat12e "${NATANS[@]}" || rc=$?
+rmdir "$PDIR/.nat-eip-from-record.new"
+{ [ "$rc" != 0 ] && grep -q "cannot write" "$W/out.nat12e"; } || fail "a marker that could not be written went on ($rc)"
+hasnt "standup.sh"
+[ "$(nat_in_answers)" = eipalloc-KEPT ] || fail "the answers changed although the marker could not be written"
 sed -i '/^NatEipAllocationId=/d' "$PDIR/params/00-network"; rm -f "$PDIR/.nat-eip-from-record"
 # A parameter directory the operator brought is not touched.
 run nat11 "${NATANS[@]}" AF_INSTALL_PARAMS_DIR="$PDIR" || { cat "$W/out.nat11"; fail "a run with a parameter directory failed"; }
@@ -1281,13 +1297,22 @@ python3 -I "$W/pty.py" "af.example.test|n" \
 printf 'AF_NAT_EIP_FATE=pending-release\nAF_NAT_EIP_ALLOCATION=eipalloc-KEPT\n' >> "$rec_td/env"
 : > "$LOG"
 python3 -I "$W/pty.py" "af.example.test" \
-  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcnat7" 2>&1 \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty STUB_PLAN_PENDING=1 "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcnat7" 2>&1 \
   || { cat "$W/out.lcnat7"; fail "the same command did not finish the teardown"; }
 ! grep -q "Keep the NAT gateway's Elastic IP" "$W/out.lcnat7" || fail "a pending release was asked about again"
 grep -q "release of the NAT Elastic IP chosen on the earlier run is carried on" "$W/out.lcnat7" || fail "the pending release was not said"
 hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --yes"
 hasnt "--keep-nat-eip"
 [ ! -e "$MARK" ] || fail "a finished teardown left its mark"
+# The capture that came before it did not drop the choice (capture-env.sh writes env afresh).
+grep -qx 'AF_NAT_EIP_FATE=pending-release' "$rec_td/env" || fail "the record lost the pending release"
+# A record that says pending while the plan does not (it is for another deployment) is asked as usual.
+: > "$LOG"
+python3 -I "$W/pty.py" "af.example.test|" \
+  env -i "${run_env[@]}" STUB_STATE="$STATE" AF_TTY=/dev/tty "${LC_ENV[@]}" bash "$W/pty-lc.sh" "$INSTALL" teardown --yes > "$W/out.lcnat8" 2>&1 \
+  || { cat "$W/out.lcnat8"; fail "the teardown with a stale pending release failed"; }
+grep -q "Keep the NAT gateway's Elastic IP" "$W/out.lcnat8" || fail "a stale pending release suppressed the question"
+hasx "teardown.sh VERSION= stdin=devnull $LC_ARGS --keep-nat-eip --yes"
 sed -i '/^AF_NAT_EIP_/d' "$rec_td/env"
 # The stack is replaced (or updated) while the plan is on the screen: what was confirmed is not
 # what would be deleted.
