@@ -133,8 +133,8 @@ func (j *Jira) MinPollInterval() time.Duration { return jiraMinPoll }
 // read at a time), and its `updated` is before the Resolve answer's. Neither is proof alone. A
 // Resolve sent later can still get a lagging answer, older than the read; and `updated` is Jira's
 // clock, which can step back. A target or a resolution that did not hold in that Resolve answer
-// had then ended before the watch was made. A status move is left to Occurred, and an unknown or
-// reversed order, or an unknown field, proves nothing.
+// had then ended before the watch was made. A status move is left to Occurred, and an unknown,
+// equal or reversed order, or an unknown field, proves nothing.
 func (*Jira) Stale(ev Event, raw, seed json.RawMessage) bool {
 	var cur jiraCursor
 	var s jiraSeed
