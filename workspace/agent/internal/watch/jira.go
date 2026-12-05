@@ -125,10 +125,38 @@ func (j *Jira) MaxSubscriptions() int { return jiraMaxSubscriptions }
 // MinPollInterval implements MinIntervaler.
 func (j *Jira) MinPollInterval() time.Duration { return jiraMinPoll }
 
-// ReportsLevels implements LevelReporter: every read reports the status, target and resolution
-// that hold on the ticket now, versioned by the cursor's entry counts, and consumes none of them.
-// A target and a resolution carry their entry time as Since; the status move carries Occurred.
-func (*Jira) ReportsLevels() bool { return true }
+// Stale implements StaleJudge. Jira answers one read at a time and stamps every answer with the
+// ticket's `updated`, so a read whose answer is older than the watch's own Resolve answer was
+// observed before it. A target or a resolution that did not hold in that Resolve answer had then
+// ended before the watch was made. A status move is left to Occurred, and an answer whose time
+// or field cannot be read proves nothing.
+func (*Jira) Stale(ev Event, raw, seed json.RawMessage) bool {
+	var cur jiraCursor
+	var s jiraSeed
+	if json.Unmarshal(raw, &cur) != nil || cur.Last == nil || json.Unmarshal(seed, &s) != nil || s.Ticket.StatusID == "" {
+		return false
+	}
+	if !jiraBefore(cur.Last.Updated, s.Ticket.Updated) {
+		return false
+	}
+	t := s.Ticket
+	switch ev.Type {
+	case EventJiraResolved:
+		return !t.ResolutionUnread && !t.Resolved
+	case EventJiraStatusChanged:
+		m := jiraSubjRE.FindStringSubmatch(string(ev.Subject))
+		if m == nil {
+			return false
+		}
+		switch m[3] {
+		case "category":
+			return t.Category != "" && t.Category != m[4]
+		case "status":
+			return t.StatusID != m[4]
+		}
+	}
+	return false
+}
 
 func (j *Jira) clock() time.Time {
 	if j.Now != nil {
@@ -660,14 +688,12 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 			}
 		case "category":
 			if jiraCategories[target] && t.Category == target {
-				ev = &Event{Version: "e" + strconv.Itoa(cur.CategoryEntries), Since: jiraTimeOrZero(t.CategoryChanged),
+				ev = &Event{Version: "e" + strconv.Itoa(cur.CategoryEntries),
 					Summary: fmt.Sprintf("%s reached the %s status category.", ref, target)}
 			}
 		case "status":
 			if t.StatusID == target {
-				// StatusSince is the `updated` of the first answer in this status: never before the
-				// move, so a late watch is never kept from a move made after it.
-				ev = &Event{Version: "e" + strconv.Itoa(cur.StatusEntries), Since: jiraTimeOrZero(cur.StatusSince),
+				ev = &Event{Version: "e" + strconv.Itoa(cur.StatusEntries),
 					Summary: fmt.Sprintf("%s reached the watched status (%s category).", ref, category)}
 			}
 		}
@@ -678,8 +704,7 @@ func (j *Jira) Poll(ctx context.Context, subject SubjectID, raw json.RawMessage,
 	}
 	if wants(EventJiraResolved) && t.Resolved {
 		events = append(events, Event{Source: JiraKind, Subject: subject, Type: EventJiraResolved, Version: "e" + strconv.Itoa(cur.ResolveEntries),
-			Summary: ref + " was resolved.", Data: []DataItem{{Text: "resolution: " + t.Resolution}, statusData}, At: at,
-			Since: jiraTimeOrZero(t.ResolutionDate)})
+			Summary: ref + " was resolved.", Data: []DataItem{{Text: "resolution: " + t.Resolution}, statusData}, At: at})
 	}
 	out, _ := json.Marshal(cur)
 	return events, out, Hint{After: jiraPollAfter}, nil
@@ -693,12 +718,6 @@ func jiraTime(s string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
-}
-
-// jiraTimeOrZero is jiraTime's instant, or zero when s does not parse.
-func jiraTimeOrZero(s string) time.Time {
-	t, _ := jiraTime(s)
-	return t.UTC()
 }
 
 // jiraSame reports whether a and b are the same instant; a string compare when either does not parse.

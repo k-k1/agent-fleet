@@ -39,9 +39,6 @@ type Event struct {
 	// shared by watches made at different times. A subscription created at or after it treats the
 	// event as history and is not told. Zero means the event is about the present.
 	Occurred time.Time `json:"occurred,omitempty"`
-	// Since is, for a LevelReporter's event, when the condition began to hold; zero when the
-	// source cannot tell. Only a watch made while the read was in flight looks at it.
-	Since time.Time `json:"since,omitempty"`
 	// Count is the number of unresolved review threads on a pr.review.threads_unresolved, so a
 	// watch that told two threads stands in for a built-in's two and not for its three.
 	Count int `json:"count,omitempty"`
@@ -202,15 +199,16 @@ type CursorSeeder interface {
 	SeedCursor(cursor, seed json.RawMessage) json.RawMessage
 }
 
-// LevelReporter is a Source whose every event reports a condition that holds now: each read
-// reports it again, in the same version, for as long as it holds, and no cursor consumes it. A
-// read began before a watch made while it was in flight, and can report a state that had ended
-// by the time the watch was made: that read tells such a watch only an event that began after
-// the watch was made (Since, else Occurred), and its next scheduled read tells it the rest. Every
-// other source's read is matched against every watch, because an event its cursor consumed would
-// never come again.
-type LevelReporter interface {
-	ReportsLevels() bool
+// StaleJudge is a Source that can show that a read which began before a watch was made reports,
+// for that watch, a condition that had already ended when it was made. Stale is asked about a
+// watch made while the read was in flight, with the read's answer (cursor) and the Seed of the
+// watch's own Resolve; true keeps ev from that watch, whose next read tells it what holds then.
+// It answers true only when it can show both that the read observed the subject before that
+// Resolve did and that the condition did not hold in what the Resolve saw. Without that proof the
+// event is matched as for any watch, since a condition the read alone saw may have begun after
+// the watch was made.
+type StaleJudge interface {
+	Stale(ev Event, cursor, seed json.RawMessage) bool
 }
 
 // SubscriptionAuthorizer is a Source whose access rule can change after Resolve judged it (a

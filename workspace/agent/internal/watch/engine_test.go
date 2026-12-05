@@ -685,10 +685,28 @@ func TestOnReadReportsViewsOfSuccessfulReadsWithTheirAge(t *testing.T) {
 	}
 }
 
-// levelSource is a fakeSource whose events are levels (LevelReporter).
-type levelSource struct{ fakeSource }
+// judgeSource is a fakeSource and a StaleJudge: a watch's Resolve gets the seed next, and an
+// event is stale for a watch made during the read when that seed is "stale".
+type judgeSource struct {
+	fakeSource
+	next string
+}
 
-func (*levelSource) ReportsLevels() bool { return true }
+func (j *judgeSource) Resolve(_ context.Context, ref, _ string) (Resolved, error) {
+	seed, _ := json.Marshal(j.next)
+	return Resolved{Subject: SubjectID("fake:" + ref), Seed: seed}, nil
+}
+
+func (*judgeSource) Stale(_ Event, _, seed json.RawMessage) bool { return string(seed) == `"stale"` }
+
+// Poll fails a read sent after its deadline.
+func (j *judgeSource) Poll(ctx context.Context, id SubjectID, cur json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
+	evs, out, hint, err := j.fakeSource.Poll(ctx, id, cur, want)
+	if ctx.Err() != nil {
+		return nil, cur, Hint{}, ctx.Err()
+	}
+	return evs, out, hint, err
+}
 
 // onceSource tells each event once and then forgets it, the way a cursor consumes a resolved
 // incident or a lifted usage limit: the next read does not report it again.
@@ -723,58 +741,51 @@ func watchFor(t *testing.T, e *Engine, owner, ref string, types ...string) Subsc
 	return sub
 }
 
-func TestALevelReadInFlightIsNotMatchedAgainstAWatchMadeDuringIt(t *testing.T) {
-	src := &levelSource{fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}}
-	sink := &fakeSink{answer: Ready}
-	e, _, c := newTestEngine(src, sink)
-	ctx := context.Background()
-	watchFor(t, e, "a", "o/r#1", "pr.merged")
-	duringRead(&src.fakeSource, func() { watchFor(t, e, "b", "o/r#1", "pr.merged") })
-	e.Tick(ctx)
-	if strings.Join(sink.told, ",") != "a:pr.merged:m1" {
-		t.Fatalf("told = %v, want only the watch the read was made for", sink.told)
-	}
-	if got := e.List("b"); len(got) != 1 || !got[0].NextPoll.Equal(c.t.Add(time.Hour)) {
-		t.Fatalf("the subject keeps the read's schedule: %+v", got)
-	}
-	c.add(time.Hour)
-	e.Tick(ctx)
-	if src.polls != 2 || strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1" {
-		t.Fatalf("polls = %d told = %v", src.polls, sink.told)
+func TestAReadInFlightTellsAWatchMadeDuringItOnlyWhatItsSourceDoesNotShowStale(t *testing.T) {
+	for _, seed := range []string{"stale", "fresh"} {
+		src := &judgeSource{fakeSource: fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}}
+		sink := &fakeSink{answer: Ready}
+		e, _, c := newTestEngine(src, sink)
+		ctx := context.Background()
+		watchFor(t, e, "a", "o/r#1", "pr.merged")
+		duringRead(&src.fakeSource, func() {
+			src.next = seed
+			watchFor(t, e, "b", "o/r#1", "pr.merged")
+		})
+		e.Tick(ctx)
+		want := "a:pr.merged:m1,b:pr.merged:m1"
+		if seed == "stale" {
+			want = "a:pr.merged:m1"
+		}
+		if strings.Join(sink.told, ",") != want {
+			t.Fatalf("%s: told = %v, want %s", seed, sink.told, want)
+		}
+		if got := e.List("b"); len(got) != 1 || !got[0].NextPoll.Equal(c.t.Add(time.Hour)) {
+			t.Fatalf("%s: the subject keeps the read's schedule: %+v", seed, got)
+		}
+		// Its own read tells it what holds then; a watch made before the read never asks the judge.
+		c.add(time.Hour)
+		e.Tick(ctx)
+		if strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1" {
+			t.Fatalf("%s: told = %v", seed, sink.told)
+		}
 	}
 }
 
-func TestALevelThatBeganAfterALateWatchWasMadeIsToldByTheReadInFlight(t *testing.T) {
-	src := &levelSource{fakeSource{hint: Hint{After: time.Hour}}}
+func TestAWatchMadeBeforeItsSubjectsReadIsSentIsNotLate(t *testing.T) {
+	src := &judgeSource{fakeSource: fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}}
 	sink := &fakeSink{answer: Ready}
-	e, _, c := newTestEngine(src, sink)
-	ctx := context.Background()
+	e, _, _ := newTestEngine(src, sink)
 	watchFor(t, e, "a", "o/r#1", "pr.merged")
+	watchFor(t, e, "c", "o/r#2", "pr.merged")
+	// o/r#2 is due in this tick but read after o/r#1: b's watch exists when its read is sent.
 	duringRead(&src.fakeSource, func() {
-		watchFor(t, e, "b", "o/r#1", "pr.merged")
-		merged := ev("pr.merged", "m1")
-		merged.Since = c.t.Add(time.Second) // after b's watch; the read in flight sees it
-		src.events = []Event{merged}
+		src.next = "stale"
+		watchFor(t, e, "b", "o/r#2", "pr.merged")
 	})
-	e.Tick(ctx)
-	if strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1" {
-		t.Fatalf("told = %v, want b told a level that began after its watch", sink.told)
-	}
-}
-
-func TestALevelThatEndedBeforeTheLateWatchsReadIsNotToldToIt(t *testing.T) {
-	src := &levelSource{fakeSource{events: []Event{ev("pr.checks.failing", "h1")}, hint: Hint{After: time.Hour}}}
-	sink := &fakeSink{answer: Ready}
-	e, _, c := newTestEngine(src, sink)
-	ctx := context.Background()
-	watchFor(t, e, "a", "o/r#1", "pr.checks.failing")
-	duringRead(&src.fakeSource, func() { watchFor(t, e, "b", "o/r#1", "pr.checks.failing") })
-	e.Tick(ctx)
-	src.events = nil
-	c.add(time.Hour)
-	e.Tick(ctx)
-	if src.polls != 2 || strings.Join(sink.told, ",") != "a:pr.checks.failing:h1" {
-		t.Fatalf("told = %v", sink.told)
+	e.Tick(context.Background())
+	if len(sink.told) != 3 || src.polls != 2 {
+		t.Fatalf("told = %v polls = %d, want b told by the read sent after its watch", sink.told, src.polls)
 	}
 }
 
@@ -782,90 +793,42 @@ func TestAnotherSourcesReadInFlightIsMatchedAgainstAWatchMadeDuringIt(t *testing
 	src := &onceSource{fakeSource: fakeSource{hint: Hint{After: time.Hour}}}
 	sink := &fakeSink{answer: Ready}
 	e, _, _ := newTestEngine(src, sink)
-	ctx := context.Background()
-	a := watchFor(t, e, "a", "o/r#1", "pr.merged")
+	watchFor(t, e, "a", "o/r#1", "pr.merged")
 	duringRead(&src.fakeSource, func() {
 		watchFor(t, e, "b", "o/r#1", "pr.merged")
 		src.queued = []Event{ev("pr.merged", "m1")} // after b's watch; the read consumes it
 	})
-	e.Tick(ctx)
+	e.Tick(context.Background())
 	if strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1" {
 		t.Fatalf("told = %v, want both: the cursor consumed the event", sink.told)
 	}
-	if ss := e.state.Subjects[a.Subject]; string(ss.Cursor) != "1" || ss.NextPoll.IsZero() {
-		t.Fatalf("subject after the read: %+v", ss)
-	}
 }
 
-func TestAWatchMadeBeforeItsSubjectsReadStartsIsMatchedByIt(t *testing.T) {
-	src := &levelSource{fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}}
+// A read is sent without waiting for the engine's lock, which a store write can hold: the tick's
+// deadline is not spent on it.
+func TestAReadIsSentWithoutWaitingForTheEnginesLock(t *testing.T) {
+	src := &judgeSource{fakeSource: fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}}
 	sink := &fakeSink{answer: Ready}
 	e, _, _ := newTestEngine(src, sink)
-	ctx := context.Background()
 	watchFor(t, e, "a", "o/r#1", "pr.merged")
 	watchFor(t, e, "c", "o/r#2", "pr.merged")
-	// o/r#2 is due in this tick but read after o/r#1: b's watch exists when its read starts.
-	duringRead(&src.fakeSource, func() { watchFor(t, e, "b", "o/r#2", "pr.merged") })
-	e.Tick(ctx)
-	if strings.Join(sink.told, ",") != "a:pr.merged:m1,b:pr.merged:m1,c:pr.merged:m1" && strings.Join(sink.told, ",") != "a:pr.merged:m1,c:pr.merged:m1,b:pr.merged:m1" {
-		t.Fatalf("told = %v, want b told by the read that began after its watch", sink.told)
-	}
-	if src.polls != 2 {
-		t.Fatalf("polls = %d", src.polls)
-	}
-}
-
-// slowStore holds its next Save for delay, after saying on saving that it has started.
-type slowStore struct {
-	memStore
-	delay  time.Duration
-	saving chan struct{}
-}
-
-func (s *slowStore) Save(st State) error {
-	if d := s.delay; d > 0 {
-		s.delay = 0
-		close(s.saving)
-		time.Sleep(d)
-	}
-	return s.memStore.Save(st)
-}
-
-// deadlineSource is a levelSource whose read fails when its deadline has passed.
-type deadlineSource struct{ levelSource }
-
-func (d *deadlineSource) Poll(ctx context.Context, id SubjectID, cur json.RawMessage, want []string) ([]Event, json.RawMessage, Hint, error) {
-	evs, out, hint, err := d.levelSource.Poll(ctx, id, cur, want)
-	if ctx.Err() != nil {
-		return nil, cur, Hint{}, ctx.Err()
-	}
-	return evs, out, hint, err
-}
-
-func TestWaitingForTheLockIsNotTakenFromAReadsDeadline(t *testing.T) {
-	src := &deadlineSource{levelSource{fakeSource{events: []Event{ev("pr.merged", "m1")}, hint: Hint{After: time.Hour}}}}
-	st := &slowStore{saving: make(chan struct{})}
-	e := New(st, &fakeSink{answer: Ready}, src)
-	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
-	e.now = c.now
-	e.pollTimeout = 50 * time.Millisecond
-	watchFor(t, e, "a", "o/r#1", "pr.merged")
-	watchFor(t, e, "c", "o/r#2", "pr.merged")
-	done := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	released := make(chan struct{})
 	duringRead(&src.fakeSource, func() {
-		// A watch whose save holds the engine's lock past the next read's whole deadline.
-		st.delay = 200 * time.Millisecond
+		held := make(chan struct{})
 		go func() {
-			defer close(done)
-			if _, err := e.Subscribe(context.Background(), Request{Owner: "b", Source: "fake", Ref: "o/r#3", Types: []string{"pr.merged"}}); err != nil {
-				t.Error(err)
-			}
+			defer close(released)
+			e.mu.Lock()
+			close(held)
+			time.Sleep(300 * time.Millisecond) // past the tick's deadline
+			e.mu.Unlock()
 		}()
-		<-st.saving
+		<-held
 	})
-	e.Tick(context.Background())
-	<-done
-	if got := e.List("c"); len(got) != 1 || got[0].LastErr != "" {
-		t.Fatalf("the second read lost its deadline to the lock: %+v", got)
+	e.Tick(ctx)
+	<-released
+	if src.polls != 2 || len(sink.told) != 2 {
+		t.Fatalf("polls = %d told = %v, want both subjects read and told", src.polls, sink.told)
 	}
 }

@@ -132,6 +132,12 @@ type Engine struct {
 	// built-in has nothing pending then and a deadline watch may cross its deadline, yet the
 	// notice is still going into the owner (Wakers, EndOwner).
 	inflight map[string]int
+	// reading holds, for each subject of a StaleJudge whose read has been sent and not yet taken
+	// in, the Seed of each watch Subscribe made on it meanwhile, by subscription ID. readingMu
+	// guards it and is never held while waiting for mu, so a read does not wait for mu, which is
+	// held across the store's writes. Lock order: mu, then readingMu.
+	readingMu sync.Mutex
+	reading   map[SubjectID]map[string]json.RawMessage
 	// OnRead, when set, is called after every successful read that produced a view, outside the
 	// lock and before delivery. age is how long ago the read began (a monotonic difference, so it
 	// does not depend on this machine's clock agreeing with anyone else's): the Control Plane
@@ -433,7 +439,28 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 		e.dropUnwatchedLocked()
 		return Subscription{}, errors.New("the watch could not be saved")
 	}
+	e.readingMu.Lock()
+	if late := e.reading[sub.Subject]; late != nil {
+		late[sub.ID] = res.Seed
+	}
+	e.readingMu.Unlock()
 	return sub, nil
+}
+
+// startReading records that a read of the subjects is about to be sent, for a source that judges
+// late watches (StaleJudge).
+func (e *Engine) startReading(src Source, ids ...SubjectID) {
+	if _, ok := src.(StaleJudge); !ok {
+		return
+	}
+	e.readingMu.Lock()
+	defer e.readingMu.Unlock()
+	if e.reading == nil {
+		e.reading = map[SubjectID]map[string]json.RawMessage{}
+	}
+	for _, id := range ids {
+		e.reading[id] = map[string]json.RawMessage{}
+	}
 }
 
 // sameWatch reports whether a and b are one watch asked for twice: the same owner on the same
@@ -656,8 +683,6 @@ func (e *Engine) Tick(ctx context.Context) {
 		// source is the kind that read it and started when the read began.
 		source  string
 		started time.Time
-		// readers are the subscriptions on the subject when the read began.
-		readers map[string]bool
 	}
 	var results []polled
 	batches := map[string][]dueSubject{}
@@ -677,27 +702,18 @@ func (e *Engine) Tick(ctx context.Context) {
 			batches[d.source] = append(batches[d.source], d)
 			continue
 		}
-		var readers map[string]bool
-		if reportsLevels(src) {
-			// Taken before the read's own deadline starts: waiting for the lock is not reading.
-			e.mu.Lock()
-			readers = e.readersLocked(d.id)
-			e.mu.Unlock()
-			if ctx.Err() != nil {
-				break
-			}
-		}
 		pctx, cancel := context.WithTimeout(ctx, e.pollTimeout)
 		if !d.freshSince.IsZero() {
 			pctx = WithPokedSince(pctx, d.freshSince)
 		}
+		e.startReading(src, d.id)
 		started := e.now()
 		evs, cur, hint, err := src.Poll(pctx, d.id, d.cursor, d.want)
 		cancel()
 		if err != nil && ctx.Err() != nil {
 			break // cut off by the tick's deadline, not the provider's fault: no backoff
 		}
-		results = append(results, polled{d.id, evs, cur, hint, err, d.pokedAt, d.source, started, readers})
+		results = append(results, polled{d.id, evs, cur, hint, err, d.pokedAt, d.source, started})
 	}
 	// A batch source reads up to MaxBatch subjects in one call, least recently read first (the
 	// order of due).
@@ -716,15 +732,12 @@ func (e *Engine) Tick(ctx context.Context) {
 			for i, d := range chunk {
 				req[i] = PollItem{Subject: d.id, Cursor: d.cursor, Want: d.want}
 			}
-			readers := make([]map[string]bool, len(chunk))
-			if reportsLevels(src) {
-				e.mu.Lock()
-				for i, d := range chunk {
-					readers[i] = e.readersLocked(d.id)
-				}
-				e.mu.Unlock()
-			}
 			pctx, cancel := context.WithTimeout(ctx, e.pollTimeout)
+			ids := make([]SubjectID, len(chunk))
+			for i, d := range chunk {
+				ids[i] = d.id
+			}
+			e.startReading(src, ids...)
 			started := e.now()
 			got := bp.PollBatch(pctx, req)
 			cancel()
@@ -735,12 +748,12 @@ func (e *Engine) Tick(ctx context.Context) {
 			for _, r := range got {
 				byID[r.Subject] = r // a result for a subject that was not asked is never looked up
 			}
-			for i, d := range chunk {
+			for _, d := range chunk {
 				r, ok := byID[d.id]
 				if !ok {
 					r = PollResult{Subject: d.id, Err: errors.New("the source did not answer for this subject")}
 				}
-				results = append(results, polled{d.id, r.Events, r.Cursor, r.Hint, r.Err, d.pokedAt, kind, started, readers[i]})
+				results = append(results, polled{d.id, r.Events, r.Cursor, r.Hint, r.Err, d.pokedAt, kind, started})
 			}
 		}
 	}
@@ -753,6 +766,10 @@ func (e *Engine) Tick(ctx context.Context) {
 	}
 	var seen []observed
 	e.mu.Lock()
+	e.readingMu.Lock()
+	reading := e.reading
+	e.reading = nil
+	e.readingMu.Unlock()
 	now = e.now()
 	for _, p := range results {
 		ss, ok := e.state.Subjects[p.id]
@@ -808,12 +825,19 @@ func (e *Engine) Tick(ctx context.Context) {
 			after = min(after, pokeMinGap)
 		}
 		ss.NextPoll = now.Add(after)
-		var late map[string]bool
-		if src, ok := e.Source(p.source); ok && reportsLevels(src) {
-			late = e.lateLocked(p.id, p.readers)
-		}
 		e.state.Subjects[p.id] = ss
-		e.matchLocked(p.id, p.events, late)
+		var stale func(Subscription, Event) bool
+		if late := reading[p.id]; len(late) > 0 {
+			if src, ok := e.Source(p.source); ok {
+				if j, ok := src.(StaleJudge); ok {
+					stale = func(s Subscription, ev Event) bool {
+						seed, made := late[s.ID]
+						return made && len(seed) > 0 && j.Stale(ev, p.cursor, seed)
+					}
+				}
+			}
+		}
+		e.matchLocked(p.id, p.events, stale)
 	}
 	if dirty {
 		e.save()
@@ -1301,45 +1325,12 @@ func (e *Engine) dueLocked(now time.Time) []dueSubject {
 	return out
 }
 
-// reportsLevels says whether src is a LevelReporter that reports levels.
-func reportsLevels(src Source) bool {
-	lr, ok := src.(LevelReporter)
-	return ok && lr.ReportsLevels()
-}
-
-// readersLocked returns the IDs of the subscriptions a read of id that starts now is for.
-func (e *Engine) readersLocked(id SubjectID) map[string]bool {
-	out := map[string]bool{}
-	for _, s := range e.state.Subs {
-		if s.Subject == id && s.Builtin == "" {
-			out[s.ID] = true
-		}
-	}
-	return out
-}
-
-// lateLocked returns the live subscriptions to id that a read for readers was not made for:
-// they were made while it was in flight.
-func (e *Engine) lateLocked(id SubjectID, readers map[string]bool) map[string]bool {
-	var out map[string]bool
-	for _, s := range e.state.Subs {
-		if s.Subject != id || s.Builtin != "" || s.Done || readers[s.ID] {
-			continue
-		}
-		if out == nil {
-			out = map[string]bool{}
-		}
-		out[s.ID] = true
-	}
-	return out
-}
-
 // matchLocked queues, for every subscription to id, the events it selects and was not told in
 // that version. A newer state of a type replaces an older one still pending, so a session that
-// could not be told for a while hears the latest state per type, not the whole history. The
-// subscriptions in late were made while the read was in flight: of a level, they are told only
-// what began after they were made (LevelReporter).
-func (e *Engine) matchLocked(id SubjectID, events []Event, late map[string]bool) {
+// could not be told for a while hears the latest state per type, not the whole history. stale,
+// when set, keeps from a watch made during the read an event its source shows had ended for it
+// (StaleJudge).
+func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscription, Event) bool) {
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
 		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) {
@@ -1349,17 +1340,11 @@ func (e *Engine) matchLocked(id SubjectID, events []Event, late map[string]bool)
 			if !selects(s.Types, ev.Type) || !TokenOK(ev.Type) {
 				continue
 			}
-			if late[s.ID] {
-				began := ev.Since
-				if began.IsZero() {
-					began = ev.Occurred
-				}
-				if !began.After(s.Created) {
-					continue // it may have ended before this subscription was made
-				}
-			}
 			if !ev.Occurred.IsZero() && !ev.Occurred.After(s.Created) {
 				continue // it happened before this subscription was made: history for it
+			}
+			if stale != nil && stale(*s, ev) {
+				continue
 			}
 			if v, ok := s.Told[ev.Type]; ok && v == ev.Version {
 				continue

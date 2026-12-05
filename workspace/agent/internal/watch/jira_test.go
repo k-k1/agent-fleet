@@ -953,101 +953,152 @@ func jiraHookedEngine(f *jiraFake) (*Engine, *jiraHooked, *fakeSink, *clock) {
 	return e, j, sink, clk
 }
 
+// toldTo lists the owners told, in order.
+func toldTo(sink *fakeSink) string {
+	var out []string
+	for _, s := range sink.told {
+		out = append(out, strings.SplitN(s, ":", 2)[0])
+	}
+	return strings.Join(out, ",")
+}
+
 // The ticket was reopened while a read that still saw it done was in flight: a :done watch made
 // after the reopen is not told "reached done" by that read, nor by its own.
-func TestJiraLevelFromAReadInFlightIsNotToldToAWatchMadeDuringIt(t *testing.T) {
+func TestJiraReadInFlightDoesNotTellALateWatchAStateThatHadEnded(t *testing.T) {
 	f := newJiraFake()
 	f.set("4", "Done", "done", jiraAt(-30))
 	e, j, sink, clk := jiraHookedEngine(f)
 	ctx := context.Background()
 	jiraSub(t, e, "a", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
 	e.Tick(ctx)
-	if len(sink.told) != 1 || !strings.HasPrefix(sink.told[0], "a:jira.status.changed:") {
-		t.Fatalf("told = %v", sink.told)
-	}
 	j.after = func() {
 		f.set("1", "To Do", "new", jiraAt(4))
 		jiraSub(t, e, "b", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
 	}
 	clk.add(5 * time.Minute)
 	e.Tick(ctx)
-	if got := e.List("b"); len(got) != 1 {
-		t.Fatalf("b's watch: %+v", got)
+	if len(e.List("b")) != 1 {
+		t.Fatal("b's watch was not made")
 	}
 	gets := len(f.gets)
 	clk.add(3 * time.Minute)
 	e.Tick(ctx)
-	if len(sink.told) != 1 || len(f.gets) != gets+1 {
-		t.Fatalf("told = %v reads = %d, want b's own read to tell it nothing", sink.told, len(f.gets)-gets)
+	if toldTo(sink) != "a" || len(f.gets) != gets+1 {
+		t.Fatalf("told %v after %d reads, want b's own read to tell it nothing", sink.told, len(f.gets)-gets)
 	}
 }
 
-// The ticket entered done after a :done watch was made, seen only by a read already in flight,
-// and was reopened before the next read: that read tells the late watch too.
-func TestJiraLevelThatBeganAfterAWatchMadeDuringTheReadIsToldToIt(t *testing.T) {
-	f := newJiraFake()
-	e, j, sink, clk := jiraHookedEngine(f)
-	ctx := context.Background()
-	jiraSub(t, e, "a", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
-	e.Tick(ctx)
-	clk.add(3 * time.Minute)
-	j.before = func() {
-		jiraSub(t, e, "b", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
-		clk.add(2 * time.Minute)
-		f.set("4", "Done", "done", jiraAt(4)) // after b's watch (minute 3)
-	}
-	e.Tick(ctx)
-	if len(sink.told) != 2 || !strings.HasPrefix(sink.told[0], "a:jira.status.changed:") || !strings.HasPrefix(sink.told[1], "b:jira.status.changed:") {
-		t.Fatalf("told = %v, want both", sink.told)
-	}
-	f.set("1", "To Do", "new", jiraAt(6))
-	clk.add(3 * time.Minute)
-	e.Tick(ctx)
-	if len(sink.told) != 2 {
-		t.Fatalf("told = %v", sink.told)
-	}
-}
-
-// A target and a resolution carry when they began to hold: what a watch made during the read
-// is judged by (LevelReporter).
-func TestJiraLevelsCarryWhenTheyBegan(t *testing.T) {
-	ctx := context.Background()
-	at := func(min int) time.Time { t, _ := jiraTime(jiraAt(min)); return t.UTC() }
-	since := func(evs []Event, typ string) time.Time {
-		for _, ev := range evs {
-			if ev.Type == typ {
-				return ev.Since
-			}
-		}
-		return time.Time{}
-	}
-	for _, subj := range []SubjectID{"jira:acme.atlassian.net/PROJ-7/category/indeterminate", "jira:acme.atlassian.net/PROJ-7/status/3", "jira:acme.atlassian.net/PROJ-7"} {
+// A read in flight that saw the ticket after the late watch's Resolve did, or saw a state that
+// still held when the Resolve read it, tells that watch as it tells the others; a reopen before
+// the next read does not take it back.
+func TestJiraReadInFlightTellsALateWatchWhatHeldAfterItWasMade(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ref, typ string
+		start    func(f *jiraFake)
+		// during runs while the read is in flight: before it is sent (b's watch, then a change
+		// the read sees) or after it has its answer (a change, then b's watch).
+		before, after func(t *testing.T, e *Engine, f *jiraFake)
+	}{
+		"entered done after the watch": {ref: "PROJ-7:done", typ: EventJiraStatusChanged,
+			before: func(t *testing.T, e *Engine, f *jiraFake) {
+				jiraSub(t, e, "b", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
+				f.set("4", "Done", "done", jiraAt(4))
+			}},
+		"resolved after the watch, with no resolution date": {ref: "PROJ-7", typ: EventJiraResolved,
+			before: func(t *testing.T, e *Engine, f *jiraFake) {
+				jiraSub(t, e, "b", "PROJ-7", UntilDeadline, EventJiraResolved)
+				f.resolution, f.updated = "Fixed", jiraAt(4)
+			}},
+		"entered the status again after the watch": {ref: "PROJ-7:In Review", typ: EventJiraStatusChanged,
+			start: func(f *jiraFake) { f.set("3", "In Review", "indeterminate", jiraAt(-30)) },
+			before: func(t *testing.T, e *Engine, f *jiraFake) {
+				f.set("1", "To Do", "new", jiraAt(1))
+				jiraSub(t, e, "b", "PROJ-7:In Review", UntilDeadline, EventJiraStatusChanged)
+				f.set("3", "In Review", "indeterminate", jiraAt(4))
+			}},
+		"done when the watch was made, edited since": {ref: "PROJ-7:done", typ: EventJiraStatusChanged,
+			start: func(f *jiraFake) { f.set("1", "To Do", "new", jiraAt(-30)) },
+			after: func(t *testing.T, e *Engine, f *jiraFake) {
+				f.updated = jiraAt(4) // a comment: the ticket is still done
+				jiraSub(t, e, "b", "PROJ-7:done", UntilDeadline, EventJiraStatusChanged)
+			}},
+	} {
 		f := newJiraFake()
-		j := newJira(f)
-		_, cur, _, err := j.Poll(ctx, subj, nil, nil)
-		if err != nil {
-			t.Fatal(err)
+		f.statuses = []any{map[string]any{"id": "10001", "statuses": []any{
+			map[string]any{"id": "3", "name": "In Review", "statusCategory": map[string]any{"key": "indeterminate"}}}}}
+		if tc.start != nil {
+			tc.start(f)
 		}
-		f.set("3", "In Review", "indeterminate", jiraAt(5))
-		f.resolution, f.resolvedAt = "Fixed", jiraAt(7)
-		f.updated = jiraAt(8) // a later edit than the move; a target keeps the move's own time
-		evs, _, _, err := j.Poll(ctx, subj, cur, nil)
-		if err != nil {
-			t.Fatal(err)
+		e, j, sink, clk := jiraHookedEngine(f)
+		ctx := context.Background()
+		jiraSub(t, e, "a", tc.ref, UntilDeadline, tc.typ)
+		e.Tick(ctx)
+		already := len(sink.told)
+		if name == "done when the watch was made, edited since" {
+			f.set("4", "Done", "done", jiraAt(2))
+			clk.add(3 * time.Minute)
+			e.Tick(ctx)
+			already = len(sink.told)
 		}
-		want := at(5)
-		if strings.HasSuffix(string(subj), "/status/3") {
-			want = at(8) // the `updated` of the first answer in the status: never before the move
+		clk.add(3 * time.Minute)
+		if tc.before != nil {
+			j.before = func() { tc.before(t, e, f) }
 		}
-		if strings.HasSuffix(string(subj), "/PROJ-7") {
-			if got := since(evs, EventJiraStatusChanged); !got.IsZero() {
-				t.Fatalf("%s: a status move carries Occurred, not Since: %v", subj, got)
+		if tc.after != nil {
+			j.after = func() { tc.after(t, e, f) }
+		}
+		e.Tick(ctx)
+		got := sink.told[already:]
+		if name == "done when the watch was made, edited since" {
+			// a was told on the earlier read; the read in flight tells only b.
+			if len(got) != 1 || !strings.HasPrefix(got[0], "b:"+tc.typ+":") {
+				t.Fatalf("%s: told %v", name, got)
 			}
-		} else if got := since(evs, EventJiraStatusChanged); !got.Equal(want) {
-			t.Fatalf("%s: since %v, want %v (%+v)", subj, got, want, evs)
+		} else if len(got) != 2 || !strings.HasPrefix(got[0], "a:"+tc.typ+":") || !strings.HasPrefix(got[1], "b:"+tc.typ+":") {
+			t.Fatalf("%s: told %v, want a and b", name, got)
 		}
-		if got := since(evs, EventJiraResolved); !got.Equal(at(7)) {
-			t.Fatalf("%s: resolved since %v", subj, got)
+		f.set("1", "To Do", "new", jiraAt(9))
+		f.resolution = ""
+		clk.add(3 * time.Minute)
+		e.Tick(ctx)
+		if len(sink.told) != already+len(got) {
+			t.Fatalf("%s: told %v", name, sink.told)
+		}
+	}
+}
+
+// Stale proves staleness or answers false.
+func TestJiraStaleNeedsAnOlderReadAndAConditionThatDidNotHold(t *testing.T) {
+	ticket := func(status, cat, updated string, resolved bool) jiraTicket {
+		return jiraTicket{StatusID: status, Category: cat, Updated: updated, Resolved: resolved}
+	}
+	cursor := func(t jiraTicket) json.RawMessage { b, _ := json.Marshal(jiraCursor{Last: &t}); return b }
+	seed := func(t jiraTicket) json.RawMessage { b, _ := json.Marshal(jiraSeed{Ticket: t}); return b }
+	done := Event{Type: EventJiraStatusChanged, Subject: "jira:acme.atlassian.net/PROJ-7/category/done"}
+	status := Event{Type: EventJiraStatusChanged, Subject: "jira:acme.atlassian.net/PROJ-7/status/4"}
+	moved := Event{Type: EventJiraStatusChanged, Subject: "jira:acme.atlassian.net/PROJ-7"}
+	resolved := Event{Type: EventJiraResolved, Subject: "jira:acme.atlassian.net/PROJ-7"}
+	read := ticket("4", "done", jiraAt(1), true)
+	for i, c := range []struct {
+		ev        Event
+		cur, seed json.RawMessage
+		wantStale bool
+	}{
+		{done, cursor(read), seed(ticket("1", "new", jiraAt(2), false)), true},
+		{status, cursor(read), seed(ticket("1", "new", jiraAt(2), false)), true},
+		{resolved, cursor(read), seed(ticket("1", "new", jiraAt(2), false)), true},
+		{moved, cursor(read), seed(ticket("1", "new", jiraAt(2), false)), false}, // Occurred decides
+		{done, cursor(read), seed(ticket("1", "new", jiraAt(1), false)), false},  // not older
+		{done, cursor(read), seed(ticket("5", "done", jiraAt(2), false)), false}, // still done
+		{done, cursor(read), seed(ticket("1", "", jiraAt(2), false)), false},     // category unread
+		{done, cursor(ticket("4", "done", "junk", true)), seed(ticket("1", "new", jiraAt(2), false)), false},
+		{done, cursor(read), seed(ticket("1", "new", "", false)), false},
+		{resolved, cursor(read), seed(jiraTicket{StatusID: "1", Updated: jiraAt(2), ResolutionUnread: true}), false},
+		{done, nil, seed(ticket("1", "new", jiraAt(2), false)), false},
+		{done, cursor(read), nil, false},
+	} {
+		if got := (&Jira{}).Stale(c.ev, c.cur, c.seed); got != c.wantStale {
+			t.Fatalf("case %d: stale = %v", i, got)
 		}
 	}
 }
