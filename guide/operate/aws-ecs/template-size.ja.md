@@ -1,5 +1,5 @@
 ---
-audience: "AWS の ECS（`ecs` / `ecs-ec2`）のスタックを手でデプロイする配備管理者"
+audience: "AWS の ECS（`ecs` / `ecs-ec2`）のスタックを手でデプロイするデプロイメント管理者"
 source_of_truth: "`deploy/aws/ecs/env.sh` の `af_cfn_deploy`、`cfn/20-platform.yaml` の `CfnTemplatesBucket`"
 ---
 
@@ -9,7 +9,7 @@ source_of_truth: "`deploy/aws/ecs/env.sh` の `af_cfn_deploy`、`cfn/20-platform
 
 CloudFormation は 51,200 バイトまでのテンプレート本文を直接受け付けます。このページでは、それより大きいテンプレートを S3 経由でデプロイする方法と、サイズに関するエラーの対処方法を説明します。
 
-`30-ingress.yaml` は上限に近く、超える可能性があるため、S3 経由でデプロイします。ほかのテンプレートは上限以内に保っているため、直接渡せます。
+`30-ingress.yaml` はこの上限を超えています。常に S3 経由でデプロイします。ほかのテンプレートは上限以内に保っているため、直接渡せます。
 
 ## 手動でデプロイする
 
@@ -36,7 +36,7 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 
 どのテンプレートが大きいかを名前で覚えるのではなく、毎回測ります。そのため、今後ほかのテンプレートが大きくなっても同じように動きます。
 
-## テンプレートの説明
+## テンプレートの説明を短く保つ
 
 上限はテンプレートの本文全体にかかります。パラメータの `Description:` も YAML のコメントも、同じように数に入ります。
 
