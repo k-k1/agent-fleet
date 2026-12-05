@@ -1,40 +1,38 @@
 ---
-audience: "whoever protects the data of a Kubernetes (GKE) deployment (an SRE with admin rights on the cluster and the cloud)"
-source_of_truth: "the manifests under `deploy/kubernetes/` and the Terraform under `deploy/gcp/gke/` (they win where this page disagrees)"
+audience: "SREs who manage Kubernetes (GKE) backups and have cluster and cloud administrator access"
+source_of_truth: "Manifests in `deploy/kubernetes/` and Terraform in `deploy/gcp/gke/`"
 ---
 
 # Back up and restore
 
 English | [日本語](backup.ja.md)
 
-On a GKE deployment, know what you cannot afford to lose, give the CP's disk a snapshot schedule, and rehearse restoring the database and the disk without touching the live ones.
-The commands assume the shell variables of [Build on GKE](gke.md#shell-variables) and that `kubectl` points at this cluster.
+Configure scheduled snapshots for the Control Plane (CP) disk on GKE. Rehearse database and disk restores without modifying the live resources.
 
-## How it works
+## Prerequisites
 
-| What you do | What happens |
+Set the [GKE shell variables](gke.md#shell-variables) and verify that the `kubectl` context points to the target cluster.
+
+## Backup scope
+
+Protect the database and CP disk together.
+
+| Resource | Backup contents |
 |---|---|
-| Nothing | Terraform turns on the database's automated backups and point-in-time recovery (`sql_backup_retention_days`, 7 days by default) |
-| Give the CP's disk a snapshot schedule after the first start | A snapshot is taken daily and expires after 14 days, while the disk exists |
-| Clone the database, check what is in it, delete the clone | You know the database can be restored, and how long it takes |
-| Make a disk from a snapshot, read it from a pod, delete it | You know the disk can be restored, and how long it takes |
+| Database (Cloud SQL) | All rows |
+| CP disk (claim `af-cp-data` at `WS_DATA`, `/var/lib/af-cp`) | Bare repositories and LFS objects for the internal Git provider, and the Git token key |
 
-## What has to survive
+The repository list in the database is insufficient to recover missing repositories and LFS objects. Changing the Git token key invalidates all previously issued Git tokens.
 
-Two things hold the deployment's state, and they belong together:
+Terraform enables Cloud SQL automated backups and point-in-time recovery. The default `sql_backup_retention_days` is 7 days. Keep `AF_MASTER_KEY` in a separate secret store (P14).
 
-| What | What is in it |
-|---|---|
-| The database (Cloud SQL) | Every row |
-| The CP's own disk (the claim `af-cp-data` at `WS_DATA`, `/var/lib/af-cp`) | The internal git provider's bare repositories and LFS objects, and the git token key. The database's list of repositories is worth nothing without them, and a new key invalidates every git token handed out |
-
-- `AF_MASTER_KEY` is the third, and lives in your vault (P14)
-- The homes are not backed up in this version: a disk lost is a home lost
-- A backup taken **with the CP stopped** is consistent across the two; a scheduled one is not. The disk's snapshot and the database's backup run at different moments, so a repository pushed in between can be in one and not the other
+> [!WARNING]
+> Stop the CP before taking a consistent backup of both the database and the disk. Scheduled backups run at different times, so a repository pushed between them may appear in only one backup.
+> This version does not back up workspace home directories. Losing the disk means losing the home directory.
 
 ### Find the CP's disk
 
-Find it **again after a restore**, which replaces it.
+Repeat this lookup after a restore because the restore replaces the disk.
 
 ```bash
 PV="$(kubectl -n "$PREFIX-cp" get pvc af-cp-data -o jsonpath='{.spec.volumeName}')"
@@ -44,7 +42,7 @@ ZONE="$(echo "$HANDLE" | cut -d/ -f4)"; DISK="${HANDLE##*/}"
 
 ## Schedule snapshots
 
-Once after the first start, and again whenever a restore replaced the disk (the schedule belongs to the disk, not to the claim):
+Configure the schedule after the first CP startup and after each restore that replaces the disk. The schedule is attached to the disk, not the claim.
 
 ```bash
 gcloud compute resource-policies create snapshot-schedule "$PREFIX-cp-data" --project "$PROJECT" \
@@ -53,26 +51,26 @@ gcloud compute disks add-resource-policies "$DISK" --zone "$ZONE" --project "$PR
   --resource-policies "$PREFIX-cp-data"
 ```
 
-Scheduled snapshots expire after 14 days while their disk exists. When the disk is deleted (replaced by a restore, or removed in a teardown) they are kept, since `--on-source-disk-delete` defaults to `keep-auto-snapshots`, and stay until you delete them; that is what lets you go back after the disk is gone. The on-demand ones taken below or for an upgrade stay until you delete them too (`gcloud compute snapshots delete <name> --project "$PROJECT"`).
+Daily snapshots expire after 14 days while the source disk exists. After a restore or teardown deletes the source disk, the default `--on-source-disk-delete` setting, `keep-auto-snapshots`, retains the snapshots for recovery until you delete them manually.
 
-## Make a disk and a volume from a snapshot
+On-demand snapshots taken during rehearsals or upgrades also persist until you delete them. Use `gcloud compute snapshots delete <name> --project "$PROJECT"` when you no longer need them.
 
-Both the disk rehearsal and going back in [Upgrade the CP](upgrade.md#go-back) turn a snapshot into a disk and hand it to Kubernetes as a pre-created volume.
+## Create a disk and volume from a snapshot
 
-- Such a volume carries no zone of its own, unlike the ones the StorageClass provisions, so the PersistentVolume must name it
-- Without `nodeAffinity` the pod can be scheduled into another zone of the system pool, where the disk cannot attach, and it never starts
+The disk restore rehearsal and [upgrade rollback](upgrade.md#roll-back-from-backups) create a disk from a snapshot and register it with Kubernetes as a pre-provisioned PersistentVolume.
 
-Set the variables, with `ZONE` from [Find the CP's disk](#find-the-cps-disk):
+- Unlike a volume provisioned dynamically by the StorageClass, this PersistentVolume needs an explicit zone.
+- Without `nodeAffinity`, Kubernetes can schedule the pod on a system node in another zone. The disk cannot attach there, so the pod cannot start.
 
-| Variable | What |
+Use the `ZONE` from [Find the CP's disk](#find-the-cps-disk).
+
+| Variable | Value |
 |---|---|
-| `NAME` | The new disk and volume, **unique per restore**: a fixed name collides with the disk a previous restore put into service |
-| `CLAIM` | The claim it is for |
-| `SNAP` | The snapshot |
+| `NAME` | Enter a unique name for the new disk and volume for each restore to avoid colliding with a disk from a previous restore. |
+| `CLAIM` | Enter the name of the claim that will use the volume. |
+| `SNAP` | Enter the snapshot name. |
 
-It comes in two parts, so a procedure can make the disk before it changes anything else.
-
-The disk:
+Create the disk with the first command before modifying existing resources.
 
 ```bash
 gcloud compute disks create "$NAME" --zone "$ZONE" --project "$PROJECT" \
@@ -80,7 +78,7 @@ gcloud compute disks create "$NAME" --zone "$ZONE" --project "$PROJECT" \
 SIZE="$(gcloud compute disks describe "$NAME" --zone "$ZONE" --project "$PROJECT" --format='value(sizeGb)')"
 ```
 
-The volume, for the claim `$CLAIM`:
+Then create the PersistentVolume for claim `$CLAIM`.
 
 ```bash
 kubectl apply -f - <<YAML
@@ -108,7 +106,7 @@ YAML
 
 ## Rehearse a database restore
 
-Once after standing up, and after any change to the database's settings, without touching the live instance:
+Rehearse after deployment and after changing database settings. This procedure leaves the live instance in place.
 
 ```bash
 gcloud sql instances clone "$PREFIX-pg" "$PREFIX-pg-rehearsal" --project "$PROJECT" \
@@ -123,22 +121,22 @@ gcloud sql instances patch "$PREFIX-pg-rehearsal" --project "$PROJECT" --no-dele
 gcloud sql instances delete "$PREFIX-pg-rehearsal" --project "$PROJECT"
 ```
 
-- Connect to the clone the same way as the psql pod in [Build on GKE](gke.md#4-grant-the-database-once)
-- The clone inherits deletion protection from the live instance, so the delete alone fails with "The instance is protected"
-- Turn it off on **the clone only** (`$PREFIX-pg-rehearsal`), never on `$PREFIX-pg`: Terraform set it there so that nothing removes the live database by mistake
+- Connect to the clone using the same psql pod procedure as in [Configure GKE database permissions](gke.md#4-grant-database-permissions-one-time).
+- The clone inherits deletion protection from the live instance. The delete command fails with "The instance is protected" until protection is disabled.
+- Disable deletion protection **only on the clone (`$PREFIX-pg-rehearsal`)**. Keep the protection Terraform configured on the live `$PREFIX-pg` instance to prevent accidental deletion.
 
 ## Rehearse a disk restore
 
-Restore a snapshot beside the live disk, **read it**, and remove it. Creating a disk proves nothing about what is on it.
+Restore the snapshot to a separate disk. Read and verify the data before deleting the disk. Successful disk creation alone does not verify its contents.
 
-Before taking the snapshot:
+Prepare test data before taking the snapshot.
 
-1. Push a sentinel commit to a test repository through the internal git provider and note its commit id
-2. If you use LFS, track one file with LFS in that commit and note its oid and size (`git lfs ls-files -l` shows the oid, `wc -c` the size)
+1. Push a verification commit to a test repository through the internal Git provider and record the commit ID.
+2. If you use LFS, track one file with LFS in that commit and record its OID and size. Use `git lfs ls-files -l` for the OID and `wc -c` for the size.
 
-Checking every LFS object present is not enough on its own: a snapshot with no LFS objects at all passes it.
+Checking only the LFS objects that are present would also accept a snapshot that contains no LFS objects.
 
-Then, with the live claim untouched:
+Run the following without modifying the live claim.
 
 ```bash
 NAME="$PREFIX-cp-data-rehearsal-$(date +%Y%m%d%H%M)" CLAIM=af-cp-data-rehearsal SNAP=<snapshot>
@@ -212,17 +210,25 @@ kubectl -n "$PREFIX-cp" logs af-cp-data-rehearsal       # "fsck ok" per repo, "s
 kubectl -n "$PREFIX-cp" get pod af-cp-data-rehearsal -o wide   # its node is in $ZONE
 ```
 
-The check passes only when all of these hold:
+### Pass criteria
 
-- the claim bound
-- the pod ran in the disk's zone as uid 1000 and ended `Succeeded`
-- every repository passed `fsck`
-- the sentinel commit is the one you noted
-- with LFS, the sentinel's object is at its path with the size and hash you noted, besides every other object matching its name
+Verify all of the following.
 
-The first time, prove the check can fail: delete the pod and apply it again with one character of `SENT_COMMIT` changed, then with one character of `LFS_OID` changed (the object is then missing), then with a wrong `LFS_SIZE`. Each run must end `Failed` with its `FAIL:` line.
+- The claim binds.
+- The pod runs in the disk's zone as UID 1000 and finishes in `Succeeded`.
+- Every repository passes `fsck`.
+- The verification commit matches the recorded ID.
+- If you use LFS, the verification object exists at the expected path and matches the recorded size and hash. Verify that every other object's hash matches its filename.
 
-Then remove all of it. The volume is `Retain`, so the disk stays until deleted:
+On the first rehearsal, verify that the check detects failures. Try each of the following changes separately, deleting the pod before reapplying it each time. Each run must print a `FAIL:` line and end in `Failed`.
+
+- Change one character in `SENT_COMMIT`.
+- Change one character in `LFS_OID` so that the object is missing.
+- Set `LFS_SIZE` to a different value.
+
+### Cleanup
+
+Delete all rehearsal resources. The volume uses the `Retain` reclaim policy, so the disk remains until explicitly deleted.
 
 ```bash
 kubectl -n "$PREFIX-cp" delete pod af-cp-data-rehearsal
@@ -231,11 +237,11 @@ kubectl delete pv "$NAME"
 gcloud compute disks delete "$NAME" --zone "$ZONE" --project "$PROJECT"
 ```
 
-## Record how long a restore takes
+## Record restore times
 
-Record the dates and how long each restore took; that is your recovery time.
+Record the date and duration of each rehearsal to estimate recovery time.
 
-One example, on near-empty data. It is only a guide, and real data makes each of these longer:
+The following measurements are from an environment with almost no data. Each operation takes longer with production data.
 
 | Step | Time taken |
 |---|---|
@@ -248,4 +254,4 @@ One example, on near-empty data. It is only a guide, and real data makes each of
 
 - [Upgrade the CP](upgrade.md): the backups before an upgrade, and going back
 - [Back up and restore](../run/backup-restore.md): the other targets
-- [Tear down](teardown.md): the snapshots left after a teardown
+- [Tear down a GKE deployment](teardown.md): the snapshots left after a teardown

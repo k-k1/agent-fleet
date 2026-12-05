@@ -264,7 +264,7 @@ declare.
   NetworkPolicy-enforcing CNI, application-layer encryption of Secrets, a private or
   authorised-network control-plane endpoint, the kubelet's read-only port off, and the
   rest of the list in
-  [guide/operate/kubernetes/overview.md](guide/operate/kubernetes/overview.md#preconditions). The CP cannot
+  [guide/operate/kubernetes/overview.md](guide/operate/kubernetes/overview.md#prerequisites). The CP cannot
   check any of them: a cluster that misses one runs, and is not isolated.
 
 - **Pod creation in the workspace namespace is access to every member.** Each
