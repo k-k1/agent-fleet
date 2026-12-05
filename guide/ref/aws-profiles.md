@@ -1,5 +1,5 @@
 ---
-audience: "anyone checking exactly how AWS profiles behave"
+audience: "users checking AWS profile configuration and behavior"
 source_of_truth: "the AWS profiles/SSM tab of the Console's Settings, and af-aws-exec in the workspace"
 ---
 
@@ -7,222 +7,188 @@ source_of_truth: "the AWS profiles/SSM tab of the Console's Settings, and af-aws
 
 English | [日本語](aws-profiles.ja.md)
 
-The detailed rules for the AWS profiles registered under "AWS profiles/SSM" in Settings. How to use them is in
-[Use AWS SSO](../user/integrations/aws-sso.md).
+This reference describes the profiles in **Settings** → **AWS profiles/SSM**, including login states, import and export, shared sign-ins, and role assumption. For setup and usage, see [Use AWS SSO](../user/integrations/aws-sso.md).
 
 ## Login and states
 
-Each profile row has **Log in**, which signs you in to IAM Identity Center for that profile without leaving the
-Console. It opens a login window; the sign-in code is created only when you press **Log in** there, and only that
-window shows it. The login serves SSM sessions and `af-aws-exec` for that profile. The button is off for a profile
-without both an account and a role, and for one whose name another label also maps to ([af-aws-exec](cli/af-aws-exec.md)).
-Beside the label, a badge shows the login state: **Signed in**, **Renews on use** (the access token has expired;
-while the portal session is open, the next use renews it) or **Not signed in**. It shows no time left: the
-workspace knows only the access token's expiry (about an hour), not when the portal session ends.
+Select **Log in** next to a profile to open the IAM Identity Center login window in the Console. Select **Log in** in that window to generate the sign-in code. The code appears only in that window. The login is available to the profile's SSM sessions and `af-aws-exec` commands.
 
-**Before a login ends: only for a login that cannot renew.** A normal login from Settings renews itself on use
-until the portal session ends, and that end is recorded nowhere the workspace can read, so such a login is **not
-warned about in advance**: when the portal ends it, the next command asks for a login ([Use AWS SSO](../user/integrations/aws-sso.md#ask-an-agent)). Only when the cached
-login has nothing to renew it with (no refresh token, or its sign-in client registration has expired) is its end
-known; then the Console warns once per profile, about 10–15 minutes before: a toast "Your AWS login ends at …" (and
-a notification), counting down the time left, with **Log in** opening the same login window. The warning goes once you log in again; closing the
-toast hides it for that end in that tab. A profile that is not in the managed block (see `af-aws-exec --list`) is
-never warned about.
+The button is disabled if the account or role is missing or if two profile labels resolve to the same AWS profile name. See [af-aws-exec](cli/af-aws-exec.md).
 
-**Logging out of one profile.** A row that is signed in (or renews on use) has **Log out**, both here and in the
-popover of the WS bar's AWS badge. After you confirm, the workspace ends that profile's login with AWS and deletes
-its cached login and role credentials; profiles that do not follow it stay signed in. If chained profiles follow this
-one ([assume role](#assume-role)), the confirmation names them first: they are signed out with it. Credentials a running command already
-received stay valid until they expire (AWS cannot recall them), so stop that command if it matters. An expired
-access token (a **Renews on use** row) is renewed first so that the logout reaches AWS; if AWS answers that the
-login has already ended, the logout is a normal one. If AWS cannot be reached, the renewal fails for any other
-reason, AWS refuses the logout itself, or the login has nothing to renew it with, the workspace is signed out all the
-same and the Console says so; the login may then stay valid at AWS until it ends. Do not use `aws sso logout` for this: it signs out every profile at once, whatever `--profile` says.
+| State | Meaning |
+|---|---|
+| **Signed in** | The profile has a current login. |
+| **Renews on use** | The access token has expired. The next use renews it if the portal session is still active. |
+| **Not signed in** | The profile has no usable or renewable login. |
+
+### Expiry notifications
+
+The workspace knows when the access token expires (typically after about an hour). It cannot determine the portal session's end time. For a renewable login, the state badge shows no countdown. If the portal session ends, the next command requests a login. See [Ask an agent](../user/integrations/aws-sso.md#ask-an-agent).
+
+When the cached login lacks a refresh token or its sign-in client registration has expired, the Console can use the known expiry. It sends one notification per profile approximately 10–15 minutes before expiry, with a countdown toast titled "Your AWS login ends at {time}". **Log in** opens the same login window.
+
+Signing in again clears the warning. Dismissing the toast hides that expiry in the current tab. Expiry notifications apply only to profiles in the managed block. Use `af-aws-exec --list` to check whether a profile is in that block.
+
+### Logout
+
+Use **Log out** in Settings or in the [AWS badge](#aws-badge) for a profile that is signed in or renews on use. The confirmation lists dependent [assume-role profiles](#assume-role) that will also be signed out. Unrelated profiles stay signed in.
+
+After confirmation, the workspace ends the AWS login and removes the cached login and role credentials. Credentials already issued to a running command stay valid until expiry because AWS cannot revoke them. Stop the command if it must stop using those credentials immediately.
+
+If the access token expired, the workspace tries to renew it before sending the logout request. AWS reporting that the login already ended is treated as a successful logout. The workspace still clears its local login if AWS is unreachable, renewal fails for another reason, AWS rejects logout, or the login cannot renew. The Console reports that result. In these cases, the AWS-side login may remain valid until expiry.
+
+> [!WARNING]
+> `aws sso logout` logs out all profiles regardless of `--profile`. Use the Console action to log out an individual profile.
 
 ## Import rules
 
-Moving from your own machine? **Import from ~/.aws/config** (under the profile list) reads that file and
-creates the profiles for you instead of retyping them. Choose the file or paste its contents; it is read **in
-your browser only**. What is sent is the settings of the profiles you tick, through the same save as the form.
-It works while the workspace is stopped.
+**Import from ~/.aws/config** below the profile list accepts a file or pasted text, even while the workspace is stopped. The browser reads the contents locally and sends only the selected profile settings through the same save operation as the profile form.
 
-The preview lists every profile in the file with what will happen to it:
+### Preview and validation
 
-- **Create (SSO)**: a profile with a portal, SSO region, account and role (`sso_session` style or the older inline
-  `sso_*` keys).
-- **Create (assume a role)**: `role_arn` + `source_profile` whose source is one of those, in the file or already in
-  Settings (only when its portal, SSO region, account and role are the same). When the source is not in the file,
-  pick the Settings profile to use; the row then says it is your choice, not something that was checked.
-- **Already registered**: the same profile is in Settings; nothing is changed.
-- **Not importable**, with the reason: access keys, `credential_process`, `mfa_serial`, `credential_source`,
-  `web_identity_token_file`, `login_session`, more than one way to sign in (including keys inherited from
-  `[DEFAULT]`), a role assumed from another role, an SSO profile without both account and role, a key its `sso-session` gives
-  differently (the AWS CLI refuses that too), a value Settings
-  cannot hold, or a name that is taken or turns into the same AWS profile name as another.
+The preview lists every profile in the file.
 
-You can untick a row, change its display name (needed for `[default]`: `default` cannot be a Settings name) and
-fix a role's session length (900–3600 seconds). Renaming a source keeps the roles that use it attached.
+| Status | Meaning |
+|---|---|
+| **Create (SSO)** | The profile has a portal, SSO region, account, and role. Both the `sso_session` format and the older inline `sso_*` format are supported. |
+| **Create (assume a role)** | The profile uses `role_arn` and `source_profile` with an eligible SSO source. The source can be in the file or in Settings with the same portal, SSO region, account, and role. |
+| **Already registered** | Settings contains the same profile. The import leaves it unchanged. |
+| **Not importable** | The preview shows the reason the profile cannot be imported. |
 
-- **Secrets are never imported.** If the text holds access keys, the import says so: do not paste that text
-  anywhere else. Ask for `~/.aws/config` only, never `~/.aws/credentials`.
-- A file the AWS CLI cannot read (a section or key given twice, a key before any section) is refused with its line
-  number.
-- **Sign-ins follow your machine's.** Each SSO profile row has a **Sign-in** name, proposed so that profiles
-  sharing one login on your machine share one here (see [shared sign-ins](#shared-sign-ins)): a profile that uses
-  `[sso-session <name>]` gets the sign-in `<name>`; an older profile with `sso_start_url` inline gets one sign-in per
-  portal (start URL and SSO region), named after the first part of the portal's host (`d-1234567890` for
-  `https://d-1234567890.awsapps.com/start`). Type another name to change it for every row that shared the same login on your machine, or clear it
-  to give the profile a login of its own. A name that is not 1–61 letters, digits and `.` `_` `@` `-`, one an
-  existing sign-in of yours holds for another start URL or SSO region, and one that another profile of yours with a
-  login of its own already logs in under, are each shown on the row with the reason; fix the name or untick the row.
-  The preview counts the logins needed: one per new sign-in, plus one per profile with a login of its own. When your
-  sign-ins cannot be read, the preview says so and every profile is imported with a login of its own.
-- A profile without a region uses its SSO region (a role: its source's); on your machine an environment variable
-  may have set it. The preview shows which region each row gets.
-- Importing again with the same choices creates nothing new. If a run stops halfway, read the file again: what was
-  created shows as already registered and the rest can be imported.
+If the source profile is absent from the file, select the source in Settings. The preview identifies it as a manual choice whose match with the local profile was not verified.
+
+The importer rejects profiles with the following conditions.
+
+- Access keys, `credential_process`, `mfa_serial`, `credential_source`, `web_identity_token_file`, or `login_session`
+- Multiple authentication methods, including keys inherited from `[DEFAULT]`
+- Role assumption from another assume-role profile
+- An SSO profile lacking an account or role
+- A value that conflicts with its `sso-session` (also rejected by the AWS CLI), or a value Settings cannot represent
+- A name already in use or a display name that resolves to the same AWS profile name as another profile
+
+A duplicate section, duplicate key, or key before the first section causes a file-level error with the line number. If the text contains access keys or other secrets, the preview warns and skips those profiles. Import only `~/.aws/config`. Keep `~/.aws/credentials` and any text flagged as secret out of the import and other paste targets.
+
+### Profile and sign-in options
+
+- Clear a profile's selection to skip it. Edit the display name as needed, including for `[default]`, since Settings reserves `default`. Renaming a source preserves its association with the roles that use it.
+- Set the role's session duration to 900–3600 seconds.
+- If a region is absent, the import uses the SSO region, or the source profile's SSO region for an assumed role. An environment variable may have set the region on the source machine. The preview shows the resulting region for each profile.
+
+The preview proposes a **Sign-in** for each SSO profile to preserve the login grouping of the original file. An entry using `[sso-session <name>]` gets the sign-in `<name>`. Legacy entries with inline `sso_start_url` are grouped by start URL and SSO region. Their sign-in name uses the first component of the portal hostname, such as `d-1234567890` from `https://d-1234567890.awsapps.com/start`.
+
+Changing a proposed name updates the profiles that shared that login locally. Clear the value to give a profile its own sign-in. Names must contain 1–61 letters, digits, or the characters `.`, `_`, `@`, and `-`. The preview explains invalid names and conflicts with a sign-in using another start URL or SSO region, or with a profile that has its own login. Correct the name or clear the profile's selection.
+
+The preview counts one login per new shared sign-in and one per profile with its own sign-in. If the existing sign-ins cannot be read, it reports the error and imports each profile with its own sign-in.
+
+Running the import again with the same choices creates no duplicates. After an interrupted import, reopen the file. The preview identifies profiles already registered and allows the remainder to be imported.
 
 ## Export rules
 
-**Export as ~/.aws/config** (next to the import) builds the text of an AWS config file from your Settings profiles
-and downloads it as `agent-fleet-aws-profiles.aws-config-fragment.txt`. It is built in your browser and nothing is
-sent. **It is a fragment to merge into your own `~/.aws/config` by hand, not a replacement for it**: it holds only what
-Agent Fleet can express (SSO profiles, each with its own `sso-session`, and the roles assumed from them), so replacing
-your file with it would drop your access keys, MFA and `credential_process` profiles and your own `[default]`. That is
-also why the file is not called `config`.
+**Export as ~/.aws/config** generates `agent-fleet-aws-profiles.aws-config-fragment.txt` in the browser without sending data. Merge the fragment into the existing `~/.aws/config` manually. The fragment includes SSO profiles and roles assumed from them. Replacing `~/.aws/config` with it would discard settings outside this scope, such as access-key, MFA, and `credential_process` profiles and the existing `[default]` section.
 
-The dialog lists every profile that was **left out**, with the reason:
+The export dialog lists exclusions and their reasons.
 
-- the name `default` (reserved);
-- two profiles whose display names become the same AWS profile name (`prod app` / `prod-app`): both are left out until
-  one is renamed, as in the workspace's own `~/.aws/config`;
-- an SSO profile without both an account and a role;
-- a value the AWS config cannot hold (every value is checked against the same rules the workspace uses before it is
-  written, so a stored value cannot add a setting or a section of its own);
-- profiles whose `sso-session` would also serve another sign-in, another profile or another portal (a sign-in and a
-  profile of the same name, or members whose portals differ): all of them, until the names or portals agree;
-- a role whose source profile is itself left out, missing, or not an SSO profile.
+| Exclusion | Condition |
+|---|---|
+| Reserved name | The profile is named `default`. |
+| Normalized name collision | Both profiles are excluded when their display names, such as `prod app` and `prod-app`, resolve to the same profile name. This follows workspace `~/.aws/config` behavior. Rename one profile to resolve the conflict. |
+| Incomplete SSO configuration | The profile lacks an account or role. |
+| Invalid configuration value | A stored value fails workspace config validation. The same validation prevents a value from inserting another setting or section. |
+| Conflicting `sso-session` | The session name would also serve another sign-in, profile, or portal, including a sign-in and profile with the same name or members on different portals. All affected profiles are excluded until the names or portals are resolved. |
+| Missing or unsupported role source | The source is excluded, missing, or not an SSO profile. |
 
-Each SSO profile is written with its own `sso-session` (`af-<name>`), so each needs its own login on your machine too.
-The members of a [shared sign-in](#shared-sign-ins) share one `[sso-session af-<sign-in>]`, so one login there serves them all.
+A profile with its own sign-in is exported with a dedicated `sso-session` named `af-<name>` and requires a separate login locally. Members of a [shared sign-in](#shared-sign-ins) share `[sso-session af-<sign-in>]` and use one login.
 
 ## Shared sign-ins
 
-Several profiles often reach different accounts or roles through **one** IAM Identity Center portal, the way your
-laptop shares one `[sso-session]` between them. Put them in one **shared sign-in** and the workspace logs in to that
-portal **once** for all of them, instead of once per profile.
+Profiles that use the same IAM Identity Center portal can share one workspace login, including profiles for different accounts or roles. This is equivalent to using a common `[sso-session]` locally.
 
-**Creating and joining.** In a profile's form, **Sign-in** chooses:
+### Configuration
 
-| Choice | What it does |
+Select an option in the profile form under **Sign-in**.
+
+| Sign-in option | Behavior |
 |---|---|
-| Its own sign-in (the default) | Today's behaviour: the profile has a login of its own, with its own start URL and SSO region. |
-| One of your sign-ins | The profile joins it. The start URL and SSO region are the sign-in's and are not entered again. |
-| New shared sign-in… | Creates a sign-in with the name you type and the start URL and SSO region you enter, and puts the profile in it. |
+| **Its own sign-in** (default) | The profile has a separate login with its own start URL and SSO region. |
+| Existing sign-in | The profile uses the selected sign-in's start URL and SSO region. Those fields are inherited. |
+| **New shared sign-in…** | Settings creates the sign-in with the specified name, start URL, and SSO region, and adds the profile to it. |
 
-A sign-in name is 1–61 letters, digits and `.` `_` `@` `-`; the workspace calls its login `af-<name>`. Saving can be
-refused with a reason in words:
+Names accept 1–61 letters, digits, or the characters `.`, `_`, `@`, and `-`. The workspace uses `af-<name>` for the login. If saving fails, follow the message for the applicable condition.
 
-- **another start URL or SSO region**: the sign-in you chose uses another portal. A profile in a sign-in always uses
-  the sign-in's portal; change the portal on the sign-in's header if it really moved;
-- **the name is taken**: another profile of yours with a login of its own has that name. Choose another sign-in
-  name, or rename that profile;
-- **a sign-in of that name already exists**: pick it from the list to join it.
+| Condition | Resolution |
+|---|---|
+| The selected sign-in uses a different start URL or SSO region. | Members use the sign-in's portal. If the portal has changed, update it from the sign-in header. |
+| A profile with its own login uses the name. | Choose another sign-in name or rename the profile. |
+| A sign-in with the name already exists. | Select it from the list to join it. |
 
-**The list.** The profiles of a sign-in are listed under one header that names the sign-in and its portal and
-carries the login state, **Log in** and **Log out** once. A member row keeps its account, role and region and has no
-login button of its own. Profiles with a sign-in of their own keep their own rows.
+The profile list groups members under a header with the sign-in name, portal, login state, and one set of **Log in** and **Log out** actions. Each member shows its account, role, and region. Member profiles use the login button in the shared header. Profiles with dedicated sign-ins remain separate and have their own login buttons.
 
-**Logging out** of a sign-in (on its header, or on a member in the WS bar's AWS badge) signs **every** member out,
-and every assume-role profile that follows one of them; the confirmation lists them first.
+### Grouping existing profiles
 
-**Renaming a sign-in or changing its portal.** **Edit** on the header changes both. Either one signs every member
-out: a rename moves the login to a new name, and a token from the old portal is never used for the new one. The
-confirmation says so and names the members; afterwards they show **Log in again**.
+Select SSO profiles with dedicated sign-ins using the checkboxes in the profile list, then select **Share one sign-in**. The selected profiles must have matching start URLs and SSO regions. The button is disabled with an explanation if they differ.
 
-**Grouping profiles you already have.** Tick the profiles with a login of their own (the box at the start of each
-row; **SSO profiles only**), then press **Share one sign-in** under the list. They must have the same start URL and
-SSO region; otherwise the button stays off and says why. The dialog proposes the name of a member that is signed in
-now, so the group keeps that login (below); you can type another name. It checks the name before saving: a name that
-is not valid, one of an existing sign-in on another portal, or one of a profile you did not tick that keeps its own
-login is refused in words. Each profile is saved with the same save as the form, the first one creating the
-sign-in. **If a save fails part way, the dialog stays open** and lists every profile as moved or not, with the
-reason; the ones that failed keep the sign-in they had, and **Retry** moves only them. Nothing is left half done
-without showing it.
+The dialog proposes the name of a profile that is signed in to retain that login. You can enter a different name. Validation rejects invalid names, names of existing sign-ins on other portals, and names used by unselected profiles with dedicated sign-ins.
 
-**Keeping a login when you group.** When the sign-in takes the name of a profile that is signed in now, that
-profile's login becomes the sign-in's and nobody has to log in again. With any other name the sign-in starts
-signed out and needs one login. Leaving a sign-in (choose **Its own sign-in**) gives the profile a login of its own
-again, so it needs a login too.
+Settings uses the same save operation as the profile form for each profile. The first save creates the shared sign-in. If a save fails, the dialog remains open and reports the outcome for each profile, with the reason for any failure. Failed profiles keep their previous sign-in. The retry action moves only the profiles that did not move.
 
-Limits:
+Using a currently signed-in profile's name transfers its login to the shared sign-in. A new name starts signed out and requires one login. A profile that leaves by selecting **Its own sign-in** also requires a separate login.
 
-- Nothing is grouped behind your back. Apart from the import's proposal, which you see and can change in the
-  preview, two profiles with the same portal and no sign-in, or in two sign-ins, still log in separately.
-- An SSM host's **Log in again** on a member drops the shared login, so every member is signed out.
-- If your own `~/.aws/config` defines `[sso-session af-<sign-in>]`, every member of that sign-in is held back
-  (`af-aws-exec --list` says why), as with a profile name of your own.
-- A cached login is tied to the sign-in (or profile) and portal it was made for. One made for another owner or
-  portal is never used: the workspace moves it aside, deletes the role credentials taken through it, and asks
-  for a new login.
-- Logging out of a sign-in also removes a member's own login from before it joined, but only when it is certain
-  that login was that member's and nothing else uses its name.
-- The import from `~/.aws/config` puts profiles in a sign-in as proposed above; a profile it creates joins the
-  sign-in of that name if you have one on the same portal.
+### Logout and profile changes
+
+- **Log out** in the sign-in header or on a member in the AWS badge signs out all members and dependent assume-role profiles. The confirmation lists the affected profiles.
+- **Edit** in the header lets you rename the sign-in or change the portal. Either change signs out all members. Renaming changes the login name. Changing the portal invalidates use of its old tokens. The confirmation explains the change and lists members, which then show **Log in again**.
+- **Force re-login** on a member's SSM host discards the shared login and signs out all members.
+- Logout also removes a member's pre-join dedicated login when its ownership is known and nothing else uses the name.
+
+### Workspace configuration and import
+
+Profiles on the same portal log in separately when they have dedicated sign-ins or belong to different shared sign-ins. Group membership is explicit. The import proposes groups and lets you edit them before saving. A profile joins an existing sign-in when its name and portal match the proposal.
+
+A local `[sso-session af-<sign-in>]` in `~/.aws/config` prevents the members from being written to the managed block, as with local profile-name conflicts. Check `af-aws-exec --list` for the reason. A cached login is specific to its owner (sign-in or profile) and portal. When either differs, the workspace moves the cached login aside, removes its role credentials, and requests a new login.
 
 ## Assume role
 
-When an account is reached by a role that trusts your IAM Identity Center sign-in, you do not need long-lived keys
-in `~/.aws/credentials`. Add a profile of the type **"Assume a role from another profile"** in
-Settings > AWS profiles/SSM:
+When the target role trusts an IAM Identity Center role, configure **Assume a role from another profile** under **Settings** → **AWS profiles/SSM**. Long-lived keys in `~/.aws/credentials` are unnecessary. The target role's trust policy must allow the source account's IAM Identity Center role (`AWSReservedSSO_<permission set>_*`).
 
-| Field | Meaning |
+| Field | Value |
 |---|---|
-| Source profile (`sourceProfileId`) | The SSO profile whose sign-in assumes the role. Required. It must be an SSO profile, never another assume-role profile. |
-| Role ARN (`roleArn`) | `arn:aws:iam::<account>:role/<name>`. Required. The profile's account is taken from it. |
-| External ID (`externalId`), Session name (`sessionName`), Duration (`durationSeconds`, 900-3600: AWS limits a chained role to one hour) | Optional assume-role parameters. |
-| Default region (`region`) | Optional. Falls back to the source profile's region. |
+| **Source profile** (`sourceProfileId`) | Required. Select an SSO profile. A chained role cannot be the source. |
+| **Role ARN** (`roleArn`) | Required. Specify `arn:aws:iam::<account>:role/<name>`. The ARN determines the account. |
+| **External ID** (`externalId`), **Session name** (`sessionName`), **Duration (seconds)** (`durationSeconds`) | Optional AssumeRole parameters. Duration is 900–3600 seconds because AWS limits role chaining to one hour. |
+| **Default region** (`region`) | Optional. If omitted, the source profile's region is used. |
 
-Nothing secret is stored or exported. The profile is written into the managed block of `~/.aws/config` as
-`role_arn` + `source_profile = <the source's profile name>`, so `aws --profile <name>`, SDKs and `af-aws-exec` use it
-like any other Settings profile, and an SSM host can point at it too.
+The managed block of `~/.aws/config` contains `role_arn` and `source_profile = <source profile name>` without storing or exporting secrets. `aws --profile <name>`, SDKs, `af-aws-exec`, and SSM hosts can select the profile.
 
-- The target role's trust policy must allow your Identity Center role (`AWSReservedSSO_<permission set>_*`) in the
-  source account.
-- It has no sign-in of its own. **Log in** on its row signs in to the source profile, and its state follows the source's.
-  Its row's **Log out** ends the source's login (a chain has none of its own), so it signs the source out and every chain
-  following it; the confirmation names the source and those chains first, and nothing is logged out unless you confirm. In the popover of the WS bar's AWS badge it reads
-  **"Follows <source>'s login"**, or **Source unavailable** when the source is missing or not exported. The badge
-  counts logins, so its count of signed-in profiles (such as "1/3") leaves chained profiles out.
-  `af-aws-exec --profile <name> -- <command>` needs no `--account` (the role's account is checked against what AWS
-  reports); when the source's login is missing the Console is asked for it, under the source's name.
-- It is exported only while its source is exported. If you define the source's name in your own `~/.aws` files, or a
-  `[DEFAULT]` line breaks it, the chained profile is held back too (`af-aws-exec --list` says why), so the chain never
-  starts from keys of your own.
-- A source profile cannot be deleted, or turned into an assume-role profile, while another profile uses it.
-- Settings export carries the chained profile with its source's label. Import adds it only when a profile with
-  exactly that label and the same sign-in (start URL, SSO region, account and role) exists or is in the same file;
-  otherwise it is skipped.
+### Login and account checks
+
+The profile shares the source's sign-in and login state. **Log in** signs in to the source. **Log out** asks for confirmation and lists the source and all dependent profiles that will be signed out. The AWS badge shows "Follows {source}'s login" or **Source unavailable** if the source is missing or absent from the managed config. Its login count excludes chained profiles.
+
+`af-aws-exec --profile <name> -- <command>` checks the account AWS reports against the account in the role ARN. The `--account` option is optional. If a login is needed, the Console receives the request under the source profile's name.
+
+### Source profile requirements
+
+- The managed config includes the chained profile only when it includes the source. A conflicting source name in local `~/.aws` files or a conflicting `[DEFAULT]` entry suppresses the chain so it cannot start from local keys. Check `af-aws-exec --list` for the reason.
+- A source profile in use cannot be deleted or converted to an assume-role profile.
+- Settings export records the source by label. Import adds the chain only if the source exists in Settings or in the same file with the exact label and matching start URL, SSO region, account, and role. Otherwise the chain is skipped.
 
 ## AWS badge
 
-While the workspace is running and you have at least one AWS profile in Settings, the WS bar shows a badge with
-the AWS mark. It names the profile when exactly one is logged in, and otherwise counts them ("1/3", one of three
-logged in; a **Renews on use** login counts as logged in). A profile that assumes a role from another has no login
-of its own, so the count leaves it out. The badge is **green** when something is logged in, **plain** when nothing
-is, and **amber** while any login ends soon (the warning in [login and states](#login-and-states)); its
-tooltip then reads "AWS profiles: a login ends soon". Press it for the list: each profile with its state
-(**Signed in**, **Renews on use**, **Not signed in**), its name, account and role, **Ends {time}** on a row whose
-end is known (amber when it ends soon), **Log in** on a row that is not signed in or ends soon, and **Log out** on
-a signed-in row ([login and states](#login-and-states)). A chained profile's row reads **"Follows {source}'s login"**, or **Source
-unavailable** when the source is missing or not exported; its **Log in** signs in to the source, and its **Log out**
-ends the source's login (after a confirmation naming it). An SSO profile with an account ID, a role and an https://
-access portal start URL also has **Open console** on its row, which opens
-the AWS Management Console for that account and role in a new tab through the access portal's shortcut
-(`<start URL>/#/console?account_id=…&role_name=…`). It uses this browser's access portal sign-in, not the
-workspace's login, so it is there whatever the row's state (the portal asks you to sign in when the browser has no
-portal session). A profile that assumes a role, one with no account ID or role, and one whose start URL is an IAM Identity
-Center issuer URL (`https://identitycenter.amazonaws.com/ssoins-…`) have none. The link's tooltip names the portal's host. There is no default profile: every logged-in profile can be used at the same time, and each command
-picks one with `af-aws-exec --profile <name>`. **AWS profile settings** at the bottom opens the Settings tab.
-The list is refreshed when the workspace comes up, when you open it, after a login or logout, and when a known
-login end passes.
+The workspace action bar shows the AWS badge while the workspace is running and at least one AWS profile is registered. With exactly one signed-in profile, it shows the profile name. Otherwise it shows a count, such as **1/3**. **Renews on use** counts as signed in. Assume-role profiles are excluded from the count.
+
+| Appearance | Meaning |
+|---|---|
+| Green | At least one profile is signed in. |
+| Plain | No profile is signed in. |
+| Amber | A login is about to expire under the [expiry notification rules](#expiry-notifications). The tooltip reads "AWS profiles: a login ends soon". |
+
+### Profile list
+
+Select the badge to view each profile's name, account, role, and [login state](#login-and-states). A known expiry displays **Ends {time}**, in amber when expiry is near. Use **Log in** when signed out or near expiry, and **Log out** when signed in. For a chained profile, those actions use the source login as described in [Assume role](#assume-role).
+
+The list refreshes at workspace startup, when opened, after login or logout, and at a known expiry. **AWS profile settings** opens the settings tab. All signed-in profiles can be used concurrently. Select one per command with `af-aws-exec --profile <name>`. There is no default profile.
+
+### AWS Management Console access
+
+**Open console** appears for SSO profiles with an account ID, role, and HTTPS access portal start URL. The link opens the AWS Management Console for the account and role in a new tab using the portal shortcut (`<start URL>/#/console?account_id=…&role_name=…`). The tooltip shows the portal hostname.
+
+The shortcut uses the browser's portal session and is available regardless of workspace login state. If needed, the portal prompts for sign-in. Profiles that assume a role, lack an account ID or role, or use an IAM Identity Center issuer URL (`https://identitycenter.amazonaws.com/ssoins-…`) do not offer the shortcut.

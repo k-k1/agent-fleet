@@ -1,173 +1,121 @@
 ---
-audience: "everyone; decisive for operate/"
+audience: "operators comparing deployment targets"
 source_of_truth: "this table; the rows are checked against the runtime profiles the Control Plane accepts"
 ---
 
-# Deployment targets — what exists where
+# Deployment targets
 
 English | [日本語](deploy-targets.ja.md)
 
-One core runs on every target; only the edge adapter changes. What differs is
-therefore small and specific, and worth stating precisely, because "it works on my
-deployment" is the most expensive kind of documentation error here.
+Compare the workspace runtimes, storage, and supported capabilities by deployment target. All targets use the same Agent Fleet core with a target-specific runtime adapter.
 
-| Target | A workspace is | Home lives on | Choose it when |
+## Runtime profiles
+
+| Profile | Workspace runtime | Home storage | When to use |
 |---|---|---|---|
-| docker | a container on the host's Docker daemon | a bind-mounted directory on the host | the on-prem default: one host, a team sharing it |
-| native | sandboxed host processes, no Docker at all | a directory on the host | Docker cannot be installed (a plain WSL2 machine). **Single user only**: without container isolation it refuses to run in a shared mode |
-| ecs | a task on AWS ECS / Fargate | EFS | AWS, without managing instances |
-| ecs-ec2 | a task on an EC2 slot taken from a pool | a per-user EBS volume | AWS, when start latency and disk performance matter enough to manage instances, or when frequent starts make Fargate's NAT image pulls costly (see [Choose where to deploy](../operate/choose.md#fargate-starts-are-billed-by-the-nat)) |
-| kubernetes | a pod of its own StatefulSet on a Kubernetes cluster | a per-user persistent volume (block storage), plus a second one for logins and Claude's state | **Preview.** You already run Kubernetes, or want Agent Fleet on Google Cloud with workspaces that scale to zero. GKE Standard is the first cluster it is verified on |
+| `docker` | Container on the host's Docker daemon | Bind-mounted host directory | This is the default for an on-premises team sharing one host. |
+| `native` | Sandboxed host processes without Docker | Host directory | Use it for a single-user environment where Docker is unavailable, such as a plain WSL2 installation. This runtime rejects shared mode because it lacks container isolation. |
+| `ecs` | AWS ECS task on Fargate | EFS | Use it for AWS deployments that require no instance management. |
+| `ecs-ec2` | ECS task on a pooled EC2 slot | Per-user EBS volume | Use it on AWS when lower startup latency or higher disk performance justifies managing instances, or frequent starts make Fargate's NAT image pulls costly. See [Fargate starts are billed by the NAT](../operate/choose.md#fargate-starts-are-billed-by-the-nat). |
+| `kubernetes` | Pod in a dedicated StatefulSet per workspace | Per-user persistent block volume and a separate volume for logins and Claude state | The preview supports existing Kubernetes operators and Google Cloud deployments with workspaces that scale to zero. GKE Standard is the first cluster type verified. |
 
-> **Preview.** The `kubernetes` runtime is a preview: it has been accepted on a GKE Standard
-> cluster but is not yet supported for production. Known limits: there are no browser features
-> on this runtime (no browser pane, no headless Chromium), a home lives in one zone and is not
-> backed up, and on GKE the region's SSD disk quota has to hold the deployment before you start
-> ([Disk quota (GKE)](../operate/kubernetes/overview.md#disk-quota-gke)). The load balancer closes an
-> active WebSocket after 24 hours whatever its timeout says
-> ([7. Know the load balancer](../operate/kubernetes/gke.md#7-review-load-balancer-connection-limits)). After a cut the
-> terminal pane shows `[disconnected]` and reattaches when you click it or come back to the tab;
-> the shell and its tmux session keep running. That was measured with a forced cut, not by
-> waiting out a day. What it costs on GKE, measured: [Pause and see the bill](../operate/kubernetes/pause.md#default-profile-costs).
-> For a trial or one team, `deploy/gcp/gke` has a small zonal profile (one zone, no database
-> standby) at about half the default floor if the billing account's GKE free credit is still unspent
-> (about two thirds if another cluster already uses it). That is an estimate from the measured prices,
-> not a bill; the figures and their assumptions are in [What the small profile costs](../operate/kubernetes/pause.md#small-profile-costs).
+The runtime also accepts `local` for `docker`, `wsl` for `native`, `aws` for `ecs`, and `k8s` for `kubernetes`. An unrecognized profile causes startup to fail. The runtime has no fallback profile.
 
-**On a Mac (Apple Silicon).** `docker` runs with Docker Desktop, OrbStack or colima through
-`deploy/compose/docker-compose.macos.yml`, and `native` runs inside a Linux VM (Lima or an
-OrbStack machine) with the `linux-arm64` package; neither runs on macOS itself. Single user
-only, reached on `127.0.0.1`. The steps:
-[Run on an Apple Silicon Mac](../operate/compose/macos.md).
+Select `ecs-ec2` explicitly to use the six-resource EC2 pool workspace in place of the two-resource Fargate workspace. Restore `ecs` to return to Fargate. This rollback requires only a profile change.
 
-`docker` also answers to `local`, `ecs` to `aws`, `native` to `wsl`, and `kubernetes` to `k8s`. Anything else
-is rejected at boot rather than quietly defaulting. `ecs` and `ecs-ec2` are separate
-profiles on purpose, not a flag: the EC2 pool trades a proven two-resource workspace
-for a six-resource one, so a deployment opts in and can fall back by changing this one
-value instead of reverting code.
+### Kubernetes preview on GKE
+
+> [!NOTE]
+> The `kubernetes` runtime has been verified on GKE Standard and is in preview. Production use is unsupported.
+
+- Browser features, including the browser pane and headless Chromium, are unavailable.
+- Each home volume is zonal and excluded from backups. Before starting a GKE deployment, confirm the region has enough [SSD disk quota](../operate/kubernetes/overview.md#disk-quota-gke).
+- The GKE load balancer closes active WebSockets after 24 hours regardless of the configured timeout. The terminal pane shows `[disconnected]` and reconnects when clicked or when the browser tab is revisited. The shell and its tmux session keep running, as verified with a forced disconnect. See [Load balancer connection limits](../operate/kubernetes/gke.md#7-review-load-balancer-connection-limits).
+
+For trials or single teams, `deploy/gcp/gke` provides a small configuration with one zone and no database standby. Its estimated minimum cost is about half the default configuration's if GKE free credit is available on the billing account, or about two-thirds if another cluster uses that credit. The estimates use measured prices. See [Default configuration costs](../operate/kubernetes/pause.md#default-profile-costs) and [Small configuration costs](../operate/kubernetes/pause.md#small-profile-costs).
+
+### Apple Silicon
+
+For `docker`, use Docker Desktop, OrbStack, or Colima with `deploy/compose/docker-compose.macos.yml`. For `native`, use the `linux-arm64` package inside a Linux VM such as Lima or an OrbStack machine. Both runtimes require a Linux environment and support single-user access on `127.0.0.1`. See [Run on an Apple Silicon Mac](../operate/compose/macos.md).
 
 ## Capability differences
 
 | Capability | docker | native | ecs | ecs-ec2 | kubernetes (preview) |
 |---|:--:|:--:|:--:|:--:|:--:|
-| Several users, mutually invisible | ✓ | — | ✓ | ✓ | ✓ |
+| Isolation between users | ✓ | — | ✓ | ✓ | ✓ |
 | Per-user CPU / memory limits | ✓ | — | ✓ | ✓ | ✓ |
 | Per-user disk sizing | — | — | ✓ | ✓ | ✓¹¹ |
 | Idle auto-stop | ✓ | ✓ | ✓ | ✓ | ✓ |
-| Stop / start preserving home | ✓ | ✓ | ✓ | ✓ | ✓ |
-| The user guide inside the container | ✓¹ | ✓¹ | ✓² | ✓² | ✓² |
+| Stop and restart with home preserved | ✓ | ✓ | ✓ | ✓ | ✓ |
+| User guide in the workspace | ✓¹ | ✓¹ | ✓² | ✓² | ✓² |
 | Browser pane | ✓ | ✓³ | —¹² | ✓ | —¹² |
 | Cost attribution per member | — | — | ✓ | ✓ | — |
-| An image engine the deployment provides | ✓⁴ | ✓⁴ | — | ✓⁵ | ✓⁴ |
-| A chat engine the deployment provides | ✓⁶ | ✓⁶ | — | ✓⁶ | ✓⁶ |
-| A member's Recreate and Clean home (Danger zone) | ✓ | ✓ | ✓⁷ | ✓¹⁰ | ✓¹³ |
+| Deployment-provided image engine | ✓⁴ | ✓⁴ | — | ✓⁵ | ✓⁴ |
+| Deployment-provided chat engine | ✓⁶ | ✓⁶ | — | ✓⁶ | ✓⁶ |
+| Member Recreate and Clean home (Danger zone) | ✓ | ✓ | ✓⁷ | ✓¹⁰ | ✓¹³ |
 | Clean home by an administrator (offboarding) | ✓ | ✓ | ✓⁷ | ✓⁸ | ✓¹³ |
-| Deleting the backup copies of a member's home | — | — | — | ✓⁹ | — |
-| Secrets the Control Plane seals, protected by a cloud key service (AWS KMS) | — | — | ✓¹⁴ | ✓¹⁴ | — |
+| Member home backup deletion | — | — | — | ✓⁹ | — |
+| AWS KMS protection for Control Plane secrets | — | — | ✓¹⁴ | ✓¹⁴ | — |
 
-¹ Staged on the host and bind-mounted at start.
+### Guide delivery and browser support
 
-² There is no host path to mount into a task, so the container fetches the identical
-tree from the Control Plane over an internal endpoint instead. One tree, two delivery
-mechanisms.
+¹ The guide is staged on the host and bind-mounted at startup.
 
-³ The lean image used by `native` does not bake Chromium; it is downloaded on demand
-the first time.
+² The container fetches the same guide tree from an internal Control Plane endpoint because the runtime cannot mount a host path into the task.
 
-⁴ A ComfyUI **already running on your own network**, pointed at with one environment
-variable, or several engine rows side by side: a LAN ComfyUI, a borrowed engine, an
-OpenAI-compatible server ([Generate images on your own ComfyUI](../operate/engines/comfyui.md)).
+³ The lightweight `native` image omits Chromium. The runtime downloads it on demand at first use.
 
-⁵ The fleet's own GPU, bought when something asks for it. There is no equivalent on
-Fargate. On every target a session can also generate images on **the member's own CLI
-plan** (Codex / Antigravity); this row is about an engine the deployment provides.
+¹² Kubernetes and Fargate disable the browser pane, Chromium attachments, and headless Chromium. Kubernetes Pod Security `restricted` prevents Chromium's sandbox from using the setuid helper or user namespaces. Fargate does not allow the `SYS_ADMIN` capability, so its default seccomp profile blocks user namespaces and its setuid helper lacks the required capability.
 
-⁶ On `ecs-ec2`, the fleet's own GPU. On `docker`, `native` and `kubernetes`, a llama.cpp
-**already running on your own network**, pointed at with one environment variable
-([Chat on a llama.cpp on your LAN](../operate/engines/llama-cpp.md)).
+The deployment requires sandboxed Chromium. Both `docker` and `ecs-ec2` provide `SYS_ADMIN` and support the browser. The Console disables unsupported entry points and explains why. [Lightweight previews](browser-pane.md#deployment-support) remain available.
 
-⁷ The Control Plane cannot mount the member's EFS home itself, so it starts a short task the
-stack declares (`HomeOpsTaskDef` in `30-ingress`) that mounts the file system and removes the
-files. A Fargate task takes a few minutes to start, so these finish after the button has been
-answered. A member's Recreate and Clean home show the starting dialog ("removing what Recreate /
-Clean home deletes") until the workspace is up again; if the removal fails the workspace stays
-stopped and the reason is shown, to the member and on their row in the administrator's member
-list, until the next start (a Control Plane restart after the failure does not lose it). An
-administrator's Clean home and **Destroy workspace** answer straight away, and their outcome is
-written to the audit log when the task has finished. Destroy now removes the member's EFS
-directories as well, instead of listing them as left over. A stack from before this task (no
-`AF_ECS_HOME_TASK`) does not offer these buttons, as before. On `ecs-ec2` the home itself is on
-EBS, but the Claude state and the kept logins and connections are on EFS: **Destroy workspace**
-removes those with the same task, so there too it answers straight away and writes its outcome
-to the audit log.
-While a task runs, a start and any second operation on that home are refused, even across a
-Control Plane restart. Each operation is recorded in the Control Plane's database before its
-task starts, so a restart in the middle loses nothing: within a minute or two of coming back, a
-Control Plane picks the operation up, waits for the task (or asks ECS to start it again under the
-same request token if the answer to starting it was lost, which returns the task already started
-rather than a second one) and then finishes it: the member's workspace is started (not if the
-member has been removed in the meantime), the reason for a failure is shown, the audit outcome is
-written, and a Destroy removes the workspace row. A start in between is refused as above. The
-task's own log (the workspace log group, stream prefix `home-ops`) says how it ended.
-The home is released only when the Control Plane sees its task stopped. If ECS no longer reports
-the task, or the answer to starting it was lost, the Control Plane asks ECS again under the same
-token; within 23 hours of the first request that returns the task already started (or runs the
-removal again once it is gone, which is safe: it removes only what the operation removes, on a home
-nothing could start in between). Two cases need an operator, and the Control Plane log names them:
-a refusal left by a Control Plane from before this version, which has no record behind it, and a
-task not seen stopped more than 23 hours after it was requested (ECS no longer guarantees that
-asking again returns the same task rather than starting a second one). An operator who has checked
-in ECS that no task started by `af-home/<membership>` is running deletes the SSM parameter
-`/af-ws/<workspace>/home-task`; in the second case the Control Plane then finishes the operation by
-itself.
+### Deployment-provided engines
 
-⁸ Deletes the member's home volume and its hibernation copies; the next start builds a
-fresh home, as for a new member. On this target the logins, connections and Claude state
-are kept on EFS, outside the volume, so they survive as they do everywhere else. A file
-among them that a tool replaced since the workspace last started is on the volume until
-the next start, and goes with it.
+⁴ Configure a running ComfyUI instance on your network with one environment variable, or register LAN ComfyUI instances, borrowed engines, and OpenAI-compatible servers as engine entries. See [Generate images on your own ComfyUI](../operate/engines/comfyui.md).
 
-⁹ Only `ecs-ec2` keeps backup copies of a home, and only when the operator has turned
-backups on. Clean home leaves them: deleting them is a separate action in the member's
-detail. Discarding the workspace deletes them as well.
+⁵ `ecs-ec2` provisions GPU capacity for the deployment on demand. Fargate has no equivalent. Members can use their own CLI plans (Codex or Antigravity) to generate images from sessions on every target.
 
-¹⁰ The request marks the home and returns; the start it triggers removes the files after
-the home is mounted and before the workspace runs, so the starting dialog shows the removal
-as a step of the start, and a large home makes that start longer. This works whether the
-member's machine was asleep, the home was detached, or it had been put away as a
-hibernation copy. If the removal fails, the workspace stays stopped and the next start
-tries again; it never starts with what was to be removed. While a start is still in
-progress both are refused without stopping anything; press again once it has started.
-Clean home keeps the logins and connections by name, including one a tool replaced since
-the last start. After Clean home the first start reinstalls the agent CLIs, as on `docker`.
+⁶ `ecs-ec2` uses the deployment's own GPU capacity for chat. On `docker`, `native`, and `kubernetes`, configure a running llama.cpp instance on your network with one environment variable. See [Chat on a llama.cpp on your LAN](../operate/engines/llama-cpp.md).
 
-¹¹ The size of the home volume. It can grow, never shrink.
+### Workspace recreation and home cleanup
 
-¹² No browser features at all: no browser pane, no Chromium attachments, no headless Chromium.
-On `kubernetes`, the workspace pod's Pod Security `restricted` level leaves Chromium's sandbox
-neither its setuid helper nor user namespaces. On `ecs` (Fargate), a task cannot be given
-`SYS_ADMIN`, so the default seccomp profile refuses the namespaces and the setuid helper has no
-capability to use. Running Chromium unsandboxed was decided against. `ecs-ec2` does offer the browser: its task adds `SYS_ADMIN`, as `docker` does. The Console greys the entry points out and says why; the lightweight preview
-still works ([browser-pane.md](browser-pane.md#deployment-support)).
+#### ECS home operations (⁷)
 
-¹³ A member's Recreate and Clean home mark the home and return; the next start removes the files
-before the workspace runs, as on `ecs-ec2`. An administrator's Clean home removes them at once,
-with the workspace stopped. Both keep the logins, connections and Claude's state, which live on a
-second volume of their own. The home volume itself is kept.
+The Control Plane cannot mount the member's EFS home directly. It starts the task configured by `HomeOpsTaskDef` in `30-ingress` to mount the file system and delete files. Fargate task startup takes a few minutes, so deletion finishes after the Console operation responds. Stacks without `AF_ECS_HOME_TASK` omit the operation buttons.
 
-¹⁴ Off by default; the operator turns it on in the stack ([Put the keys at rest on AWS KMS](../operate/keys/kms.md)).
-The secrets the Control Plane itself seals after the switch (MCP connection headers, sign-in
-client secrets, engine tokens, session handoffs and shares) are then sealed with keys from AWS
-KMS, so disabling the KMS key makes them unreadable. The key to a member's stored credentials is
-wrapped by KMS only for a workspace whose key is first stored after the switch, and it is still
-derived from `AF_MASTER_KEY` so that existing stores keep opening: for those, the master key
-remains enough. `AF_MASTER_KEY` stays required on
-every target.
+- Member **Recreate** or **Clean home** displays "Removing what Recreate / Clean home deletes from your home…" until the workspace is running again. If deletion fails, the workspace stays stopped. The member and the administrator's member list show the reason until the next start, including after a Control Plane restart.
+- Administrator **Clean home** or **Destroy workspace** responds immediately and records the result in the audit log after the task completes. **Destroy workspace** deletes the EFS directories. On `ecs-ec2`, the same task deletes the EFS-backed Claude state, logins, and connections, even though the home itself is on EBS.
 
-## Where the procedure lives
+The Control Plane records the operation in its database before starting the task. It rejects workspace starts and additional operations on that home while the task runs, including across Control Plane restarts. Within one or two minutes after restart, it resumes monitoring the task and completes the operation. It starts the member's workspace unless the member was deleted, displays any failure reason, records the audit result, and removes the workspace entry for a destroy operation. Task output is in the workspace log group under the `home-ops` stream prefix.
 
-The commands are on the per-target pages under [operate/](../operate/README.md); the README in
-each `deploy/` directory is an index of those pages:
+The Control Plane releases the home only after observing the task stopped. If ECS stops reporting the task or the start response is lost, the Control Plane retries with the same request token. Within 23 hours of the first request, ECS returns the existing task if it is still running. If it has finished, the removal can run again safely because it operates only on the original files and the home has remained unavailable for startup.
+
+An operator intervenes when the Control Plane log reports a legacy refusal without a database record, or when the task has not been observed stopped after 23 hours and ECS no longer guarantees request deduplication. In either case, verify in ECS that no task started by `af-home/<membership>` is running, then delete the SSM parameter `/af-ws/<workspace>/home-task`. In the 23-hour case, the Control Plane then finishes the operation automatically.
+
+#### ECS on EC2 (⁸–¹⁰)
+
+- ⁸ Administrator **Clean home** deletes the home volume and its hibernation copies. The next start builds a fresh home. Logins, connections, and Claude state are stored separately on EFS and normally survive. If a tool replaced one of those files after the last start, the file stays on the home volume until the next start and is deleted with the volume.
+- ⁹ Only `ecs-ec2` supports home backups, and the operator must enable them. **Clean home** retains backups. Delete them separately from the member details, or use **Destroy workspace** to delete them with the workspace.
+- ¹⁰ Member **Recreate** or **Clean home** marks the home, responds, and initiates a start. The startup dialog shows the deletion step, which runs after mounting the home and before the workspace starts. Larger homes take longer. The operation also works with sleeping workspaces, detached homes, and hibernation copies.
+
+For member operations, a deletion failure leaves the workspace stopped so the next start can retry. Both actions are rejected without interrupting a start that is already in progress. Retry after startup completes. **Clean home** retains login and connection files by name, including files replaced by a tool since the last start. The first start afterwards reinstalls the agent CLIs, as on `docker`.
+
+#### Kubernetes (¹¹, ¹³)
+
+- ¹¹ Per-user disk sizing applies to the home volume, which supports expansion only.
+- ¹³ Member **Recreate** and **Clean home** mark the home for deletion of files during the next start, as on `ecs-ec2`. Administrator **Clean home** deletes files immediately while the workspace is stopped. Both retain the home volume and the logins, connections, and Claude state on the separate state volume.
+
+### AWS KMS encryption (¹⁴)
+
+The operator enables this option in the stack. It is off by default. See [Put the keys at rest on AWS KMS](../operate/keys/kms.md).
+
+When enabled, AWS KMS protects secrets that the Control Plane encrypts after the switch, including MCP connection headers, sign-in client secrets, engine tokens, session handoffs, and shares. Disabling the KMS key makes those secrets unreadable.
+
+KMS wraps a member credential key only on a workspace where the key is first stored after the switch. The key remains derived from `AF_MASTER_KEY` for compatibility with existing stores, which can still be opened with the master key. Every target requires `AF_MASTER_KEY`.
+
+## Installation guides
+
+See the target-specific procedures in [Operate Agent Fleet](../operate/README.md). Each directory under `deploy/` includes a README with links to the relevant procedures.
 
 | Target | Procedure |
 |---|---|
@@ -177,12 +125,8 @@ each `deploy/` directory is an index of those pages:
 | a single EC2 VM running compose | [Deploy on a single EC2 instance](../operate/aws-ec2-single.md) |
 | kubernetes (preview; GKE, and other clusters) | [deploy/kubernetes/README.md](../../deploy/kubernetes/README.md) |
 
-`ec2-single` is not a separate runtime profile. It is `docker` on a VM, and it exists
-because "AWS" and "manage instances yourself" are independent choices.
+`ec2-single` uses the `docker` profile on a self-managed EC2 instance. Use it to deploy on AWS while managing the VM directly.
 
-## What is the same everywhere
+## Shared components
 
-The workspace image and the agent inside it are the same artefact on every target;
-that is the whole point of the split. Isolation strength, storage performance and how
-egress is controlled are where the targets genuinely differ, and those are properties
-of the substrate rather than of Agent Fleet.
+All targets share the workspace image and the agent it contains. Isolation strength, storage performance, and available egress controls depend on the underlying platform.

@@ -9,7 +9,7 @@ English | [日本語](install-decisions.ja.md)
 
 Choose TLS, member provisioning, tenant separation, and the sign-in methods each tenant accepts. These settings can be changed after installation.
 
-The examples use the Docker Compose `.env` variable names. See [Deployment decisions](../ref/deploy-decisions.md#where-each-target-sets-it) for the settings on other targets. On each request, Agent Fleet checks whether the current tenant accepts the sign-in method. A tenant-registered IdP becomes available after approval.
+The examples use the Docker Compose `.env` variable names. See [Deployment decisions](../ref/deploy-decisions.md#settings-by-deployment-target) for the settings on other targets. On each request, Agent Fleet checks whether the current tenant accepts the sign-in method. A tenant-registered IdP becomes available after approval.
 
 ## TLS certificate options
 

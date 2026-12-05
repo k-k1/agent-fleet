@@ -1,74 +1,72 @@
 ---
-audience: "配備を新しく立てる人（運用担当・配備管理者）と、その人から頼まれて準備する人"
+audience: "新しいデプロイメントを準備する運用担当者、デプロイメント管理者、作業協力者"
 search_keywords: "準備, 事前準備, チェックリスト, チェックシート, 必要なもの, 前提条件"
-source_of_truth: "設定先の名前は `deploy/compose/.env.example`、`deploy/aws/ecs/cfn/*.yaml`、`deploy/gcp/gke/variables.tf` と `deploy/kubernetes/overlays/gke/cp.env`（食い違ったら、このページの誤り）"
+source_of_truth: "設定先の名前は `deploy/compose/.env.example`、`deploy/aws/ecs/cfn/*.yaml`、`deploy/gcp/gke/variables.tf` と `deploy/kubernetes/overlays/gke/cp.env`"
 ---
 
-# 配備で決めること — どの形態でも共通の一覧
+# デプロイメントの決定事項
 
 [English](deploy-decisions.md) | 日本語
 
-配備を立てる前に決めることを、どの形態にも共通の番号（D-01 など）で並べた表です。
-形態ごとの準備のページ（[Docker Compose での配備を準備する](../operate/compose/prepare.ja.md)、[ECS への配備を準備する](../operate/aws-ecs/prepare.ja.md)、[Kubernetes への配備を準備する](../operate/kubernetes/prepare.ja.md)）は、この番号で項目を指します。
-選び方の理由は各行の「詳しく」のページにあり、この表には書きません。
+新しいデプロイメントの構成を決めるためのチェックリストです。[Docker Compose](../operate/compose/prepare.ja.md)、[ECS](../operate/aws-ecs/prepare.ja.md)、[Kubernetes](../operate/kubernetes/prepare.ja.md) の準備ガイドも共通の項目番号（D-01〜D-14）を使用します。選定の詳細は表の「参照先」で確認できます。
 
-## あとから変えられるか
+## 変更時の影響
 
-| 印 | 意味 |
+| 記号 | 意味 |
 |---|---|
-| ○ | あとから変えられる（IdP など、相手側の作業が要ることはある） |
-| △ | 変えられるが、ほかの人への連絡や作り直しが付いてくる |
-| × | 変えられない。変えるなら配備を作り直す。失うと取り戻せないものもここ |
+| ○ | 変更できます。IdP など、連携先での作業が必要な場合があります。 |
+| △ | 変更できます。メンバーへの通知やコンポーネントの再構築などの追加作業が必要です。 |
+| × | 変更にはデプロイメントの再構築が必要です。失うと復元できない値も含みます。 |
 
-## 決めること
+## デプロイメントのチェックリスト
 
-| 番号 | 決めること | 選択肢と既定 | あとから | 詳しく |
+| 番号 | 決定項目 | 選択肢とデフォルト | 変更時の影響 | 参照先 |
 |---|---|---|:--:|---|
-| D-01 | Console のドメインと、その DNS をどこで管理するか | 名前 1 つ。公開 DNS で引ける名前（閉域の compose で `tls internal` なら社内の DNS でよい） | △ | [インストールする](../operate/install.ja.md)、[サインインの方法を設定する](../operate/signin/overview.ja.md#リダイレクト-uri-を登録する) |
-| D-02 | 証明書をどう取るか | 公開 CA から自動（既定）。compose では自己署名（`tls internal`、公開 DNS は要らない）や前段のプロキシで終端も選べる | ○ | [`tls internal` を使うか](../operate/install-decisions.ja.md#tls-証明書の選択肢) |
-| D-03 | サインインを誰がするか | Control Plane 自身（`oauth`、推奨）。compose では前段の認証ゲートウェイ（`proxy`）も選べる | ○ | [インストールする](../operate/install.ja.md) |
-| D-04 | どの IdP を使うか、そのクライアントを誰が作るか | Google、OIDC（Entra ID・Okta・Keycloak・Auth0・Cognito・GitLab）、GitHub。いくつでも | ○ | [サインインの方法を設定する](../operate/signin/overview.ja.md) |
-| D-05 | サインインを許すメールアドレスとドメイン | 新しい配備で、最初の配備管理者が使うサインインの方法で、その人が通ること。メールの許可リストが全部空で誰も招待されていなければ、Google と OIDC では最初の配備管理者も入れない（GitHub は許可した組織で決まる） | ○ | [インストールする](../operate/install.ja.md) |
-| D-06 | 最初の配備管理者 | メールアドレス | ○ | [インストールする](../operate/install.ja.md) |
-| D-07 | 名簿にもテナントの自動参加ドメインにもない人を入れるか | `invite`（入れない）、`auto`（許可リストを通れば既定のテナントに入る） | ○ | [`AF_PROVISION` を `invite` にするか `auto` にするか](../operate/install-decisions.ja.md#プロビジョニングモード) |
-| D-08 | テナントを分けるか | 1 つ（既定）、複数 | ○ | [テナントを 1 つにするか、分けるか](../operate/install-decisions.ja.md#テナントの分離) |
-| D-09 | `AF_MASTER_KEY` を生成し、控えをどこに保管するか | データとは別の保管庫（パスワード保管庫・シークレットマネージャー）。保管庫は移せるが、キーの値は変えられず、失うと戻らない | × | [配備のキーを扱う](../operate/secure/deployment-keys.ja.md) |
-| D-10 | データをどこに置き、配備を消したときに残すか | 形態ごとに違う（下の表） | 形態による | 下の表の各欄 |
-| D-11 | バックアップをどう取るか | 形態ごとに違う（下の表） | ○ | 下の表の各欄 |
-| D-12 | プレビュー用サブドメインを使うか、どのドメインに置くか | 使わない（既定）、Console とは別の登録ドメイン（推奨）、Console の兄弟 | △ | [プレビュー用ドメインを別のドメインに置く](../operate/secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く) |
-| D-13 | 外向きの通信をどのアドレスから出すか、記録・制限するか | 形態ごとに違う（下の表） | △ | [外向きの通信を制御する](../operate/secure/egress.ja.md) |
-| D-14 | イメージをどこから取り、どの版にするか | 公開レジストリ、自前のレジストリ。新しい版へは上げられるが、前の版に戻すには上げる前のバックアップから復元する | △ | [アップグレードする](../operate/run/upgrade.ja.md) |
+| D-01 | Console ドメイン、DNS 管理先 | 公開 DNS で名前解決できる名前を 1 つ指定します。閉域の Compose で `tls internal` を利用する場合は内部 DNS で名前解決できます。 | △ | 「[インストールする](../operate/install.ja.md)」、「[リダイレクト URI を登録する](../operate/signin/overview.ja.md#リダイレクト-uri-を登録する)」 |
+| D-02 | TLS 証明書の取得方法 | デフォルトでは公開 CA から自動取得します。Compose では自己署名（`tls internal`、公開 DNS は不要）と前段プロキシでの TLS 終端も選択できます。 | ○ | [TLS 証明書の選択肢](../operate/install-decisions.ja.md#tls-証明書の選択肢) |
+| D-03 | 認証を処理するコンポーネント | Control Plane（`oauth`）を推奨します。Compose では前段の認証ゲートウェイ（`proxy`）も選択できます。 | ○ | 「[インストールする](../operate/install.ja.md)」 |
+| D-04 | IdP、クライアント登録の担当者 | Google、OIDC（Entra ID、Okta、Keycloak、Auth0、Cognito、GitLab）、GitHub から任意の数を選択できます。 | ○ | 「[サインインの方法を設定する](../operate/signin/overview.ja.md)」 |
+| D-05 | サインインを許可するメールアドレスとドメイン | 最初のデプロイメント管理者が、選んだ方法でサインインできるよう設定します。メールの許可リストがすべて空で招待がない場合、Google と OIDC では最初の管理者もサインインできません。GitHub は許可する組織で判定します。 | ○ | 「[インストールする](../operate/install.ja.md)」 |
+| D-06 | 最初のデプロイメント管理者 | メールアドレスを指定します。 | ○ | 「[インストールする](../operate/install.ja.md)」 |
+| D-07 | メンバー一覧にもテナントの自動参加ドメインにも該当しないユーザーのアクセス | `invite` はアクセスを拒否します。`auto` は許可リストを通過したユーザーをデフォルトテナントに追加します。 | ○ | [プロビジョニングモード](../operate/install-decisions.ja.md#プロビジョニングモード) |
+| D-08 | テナント数 | 1 つ（デフォルト）または複数のテナントを利用できます。 | ○ | [テナントの分離](../operate/install-decisions.ja.md#テナントの分離) |
+| D-09 | `AF_MASTER_KEY` の生成、バックアップ先 | キーを生成し、控えをデータとは別のパスワード保管庫やシークレットマネージャーに格納します。保管先は変更できます。キーの値は固定で、紛失しても復元できません。 | × | 「[デプロイメントのキーを管理する](../operate/secure/deployment-keys.ja.md)」 |
+| D-10 | データの配置、デプロイメント削除後の保持 | 選択肢はデプロイ形態によって異なります。 | 形態別 | [デプロイ形態ごとの設定先](#デプロイ形態ごとの設定先) |
+| D-11 | バックアップ方法 | 選択肢はデプロイ形態によって異なります。 | ○ | [デプロイ形態ごとの設定先](#デプロイ形態ごとの設定先) |
+| D-12 | プレビュー用サブドメインの使用、配置先 | デフォルトでは無効です。Console とは別の登録可能ドメイン（推奨）か、Console と同階層のドメインを指定します。 | △ | 「[プレビュー用ドメインを別のドメインに置く](../operate/secure/controls.ja.md#プレビュー用ドメインを別のドメインに置く)」 |
+| D-13 | 外向き通信の送信元 IP アドレス、記録、制限 | 選択肢はデプロイ形態によって異なります。 | △ | 「[外向きの通信を制御する](../operate/secure/egress.ja.md)」 |
+| D-14 | イメージのレジストリ、バージョン | 公開レジストリまたは独自のレジストリを使用します。新しいバージョンへはアップグレードします。以前のバージョンへの復旧には、アップグレード前のバックアップを使用します。 | △ | 「[アップグレードする](../operate/run/upgrade.ja.md)」 |
 
-- D-01 が決まると、IdP に登録するリダイレクト URI（`https://<ドメイン>/oauth2/callback`）が決まります。IdP の担当者に頼むのは、そのあとです。
-- D-01 は設定を変えるだけでは済みません。IdP のリダイレクト URI、証明書と DNS、メンバーに配った URL（テナント専用の `/login/<slug>` を含む）を作り直すことになります。
-- D-09 のキーを失うと、そのキーで暗号化して保存した認証情報が二度と読めなくなります。バックアップから戻すときも同じキーが要ります。
+### ドメインとキーの要件
 
-## 形態ごとの設定先
+- D-01 を確定したあと、IdP の管理者に `https://<ドメイン>/oauth2/callback` の登録を依頼します。ドメイン変更時はリダイレクト URI、証明書、DNS、メンバーに通知した URL（テナント別の `/login/<slug>` を含む）を更新します。
+- D-09 のキーはバックアップからの復元にも使用します。キーを紛失すると、そのキーで暗号化した認証情報は復元できません。
 
-compose の列は、`.env` に書く変数です。EC2 1 台（ec2-single）も同じ `.env` を使い、D-01 はスタックの `Fqdn` にも入れます。
-Kubernetes の列は GKE のもので、Terraform の変数と、オーバーレイの `cp.env` があります。
+## デプロイ形態ごとの設定先
 
-| 番号 | compose | ECS | Kubernetes（GKE） |
+Docker Compose と `ec2-single` では同じ `.env` 変数を使用します。`ec2-single` では、D-01 に対応するスタックの `Fqdn` も設定します。Kubernetes の設定は GKE 向けです。Terraform 変数とオーバーレイの `cp.env` を使用します。
+
+| 番号 | Docker Compose | ECS | Kubernetes（GKE） |
 |---|---|---|---|
-| D-01 | `PUBLIC_DOMAIN`、`PUBLIC_BASE_URL`。DNS の A / AAAA はどこで管理してもよい。ec2-single のスタックは `Fqdn` と `HostedZoneName` | `30-ingress` の `Fqdn`、`HostedZoneId`（同じアカウントの Route 53） | Terraform の `fqdn`、`dns_zone`（同じプロジェクトの Cloud DNS）。`cp.env` の `PUBLIC_DOMAIN`、`PUBLIC_BASE_URL` |
-| D-02 | `Caddyfile`。既定の手順では 80 と 443 を外から届くようにする | ACM が DNS 検証で発行する（決めることはない） | Certificate Manager が発行する（決めることはない） |
-| D-03 | `AUTH` | `AuthMode`（`oauth` だけ） | `cp.env` の `AUTH` |
-| D-04 | `GOOGLE_OAUTH_*`、`AF_OIDC_*`、`AF_GITHUB_*`、`GITHUB_OAUTH_*` | `GoogleClientId`、`Oidc*`（OIDC の IdP は 1 つまで）、`Github*`。クライアントシークレットは SSM（`/af-cp/…`） | `cp.env` に ID、Secret `af-cp-secrets` にクライアントシークレット |
-| D-05 | `AF_OAUTH_ALLOWED_EMAILS`、`AF_OAUTH_ALLOWED_DOMAINS`、`AF_OAUTH_ALLOWED_EMAILS_FILE` | `AllowedEmails`、`AllowedDomains` | `cp.env` の `AF_OAUTH_ALLOWED_*` |
-| D-06 | `SUPER_ADMIN_EMAILS` | `SuperAdminEmails` | `cp.env` の `SUPER_ADMIN_EMAILS` |
-| D-07 | `AF_PROVISION` | `AfProvision`（既定 `invite`） | `cp.env` に `AF_PROVISION` を足す（同梱の `cp.env` にはなく、書かないと `auto`） |
-| D-08 | Console の **管理** | Console の **管理** | Console の **管理** |
-| D-09 | `.env` の `AF_MASTER_KEY`。控えを保管庫に | SSM の `/af-cp/master-key`。控えを保管庫に | Secret `af-cp-secrets`。控えを保管庫に |
-| D-10 | `DATA_DIR`（絶対パスを変えるには移す手順が要る。[あとから変更しにくい設定](../operate/choose.ja.md#あとから変更しにくい設定)） | `10-data` の `Persistence`（[データ保持](../operate/aws-ecs/cost.ja.md#データ保持)） | Terraform が作る Cloud SQL と、Control Plane のディスク（`af-cp-data`）。メンバーごとのボリュームは、Terraform が作る StorageClass に従ってクラスターが作る（`reclaimPolicy: Delete`） |
-| D-11 | `backup.sh` を定期的に動かす（[バックアップして復元する](../operate/run/backup-restore.ja.md)） | `Persistence=retain` で EFS と RDS のバックアップ（[EFS をバックアップ・復元する](../operate/aws-ecs/backup.ja.md)） | Terraform の `sql_backup_retention_days`。Control Plane のディスク（`af-cp-data`）には別にスナップショットの予定を入れる。ホームはバックアップされない（[バックアップ・復元する](../operate/kubernetes/backup.ja.md#バックアップ対象)） |
-| D-12 | `AF_PREVIEW_DOMAIN`。ワイルドカードの DNS と証明書は自分で用意する | `PreviewDomain`、`PreviewHostedZoneId` | Terraform の `preview_domain`（`dns_zone` の中に置く）、`cp.env` の `AF_PREVIEW_DOMAIN` |
-| D-13 | ホストのアドレス。記録と制限は [Docker Compose でワークスペースを柵で囲う](../operate/secure/egress.ja.md#docker-compose-の通信を制限する) | `00-network` の `EgressRoute`、`NatEipAllocationId`、ゲートウェイなら `GatewayEipAllocationId` と `GatewayEipAddress` | Terraform が作る Cloud NAT の固定アドレス。記録はできるが、制限は強制できない（[縛れる範囲](../operate/secure/egress.ja.md#デプロイ形態ごとの制御範囲)） |
-| D-14 | `REGISTRY`・`VERSION`、ワークスペースは `WS_IMAGE` | `ImageTag`（Control Plane とワークスペースで同じ版）。ECR に push する | Control Plane は `kustomization.yaml` の `images:`、ワークスペースは Terraform の `workspace_image`。自前のレジストリなら `artifact_registry_repository` |
+| D-01 | `PUBLIC_DOMAIN` と `PUBLIC_BASE_URL` を設定します。A、AAAA レコードは任意の DNS で管理できます。ec2-single スタックには `Fqdn` と `HostedZoneName` を設定します。 | `30-ingress` の `Fqdn` と `HostedZoneId` を設定します（同じアカウントの Route 53）。 | Terraform の `fqdn` と `dns_zone`（同じプロジェクトの Cloud DNS）、`cp.env` の `PUBLIC_DOMAIN` と `PUBLIC_BASE_URL` を設定します。 |
+| D-02 | `Caddyfile` を設定します。標準手順ではポート 80 と 443 を外部からアクセス可能にします。 | ACM が DNS 検証で発行します。発行元の選択は不要です。 | Certificate Manager が発行します。発行元の選択は不要です。 |
+| D-03 | `AUTH` を設定します。 | `AuthMode` は `oauth` のみ対応しています。 | `cp.env` の `AUTH` を設定します。 |
+| D-04 | 必要に応じて `GOOGLE_OAUTH_*`、`AF_OIDC_*`、`AF_GITHUB_*`、`GITHUB_OAUTH_*` を設定します。 | 必要に応じて `GoogleClientId`、`Oidc*`（OIDC の IdP は 1 つまで）、`Github*` を設定します。クライアントシークレットは SSM（`/af-cp/…`）に格納します。 | ID は `cp.env`、クライアントシークレットは Secret `af-cp-secrets` に設定します。 |
+| D-05 | 必要に応じて `AF_OAUTH_ALLOWED_EMAILS`、`AF_OAUTH_ALLOWED_DOMAINS`、`AF_OAUTH_ALLOWED_EMAILS_FILE` を設定します。 | 必要に応じて `AllowedEmails` と `AllowedDomains` を設定します。 | `cp.env` の `AF_OAUTH_ALLOWED_*` を設定します。 |
+| D-06 | `SUPER_ADMIN_EMAILS` を設定します。 | `SuperAdminEmails` を設定します。 | `cp.env` の `SUPER_ADMIN_EMAILS` を設定します。 |
+| D-07 | `AF_PROVISION` を設定します。 | `AfProvision` を設定します（デフォルトは `invite`）。 | `cp.env` に `AF_PROVISION` を追加します。同梱のファイルには含まれず、そのままの場合は `auto` が適用されます。 |
+| D-08 | Console の **管理**を使用します。 | Console の **管理**を使用します。 | Console の **管理**を使用します。 |
+| D-09 | `.env` の `AF_MASTER_KEY` を設定し、控えを保管庫に格納します。 | SSM の `/af-cp/master-key` を設定し、控えを保管庫に格納します。 | Secret `af-cp-secrets` にキーを設定し、控えを保管庫に格納します。 |
+| D-10 | `DATA_DIR` を設定します。絶対パスの変更には[移行手順](../operate/choose.ja.md#あとから変更しにくい設定)が必要です。 | `10-data` の `Persistence` を設定します。[データ保持](../operate/aws-ecs/cost.ja.md#データ保持)を参照してください。 | データは Terraform が作成する Cloud SQL と Control Plane のディスク（`af-cp-data`）に保存されます。クラスターは Terraform で管理する StorageClass（`reclaimPolicy: Delete`）からメンバーごとのボリュームを作成します。 |
+| D-11 | `backup.sh` の定期実行を設定します。[バックアップして復元する](../operate/run/backup-restore.ja.md)を参照してください。 | `Persistence=retain` で EFS と RDS をバックアップします。[EFS をバックアップ・復元する](../operate/aws-ecs/backup.ja.md)を参照してください。 | Terraform の `sql_backup_retention_days` と、`af-cp-data` のスナップショットスケジュールを別々に設定します。メンバーのホームは[バックアップ対象](../operate/kubernetes/backup.ja.md#バックアップ対象)外です。 |
+| D-12 | `AF_PREVIEW_DOMAIN` を設定し、ワイルドカード DNS レコードと証明書を用意します。 | `PreviewDomain` と `PreviewHostedZoneId` を設定します。 | Terraform の `preview_domain`（`dns_zone` 内）と、`cp.env` の `AF_PREVIEW_DOMAIN` を設定します。 |
+| D-13 | 外向き通信にはホストの IP アドレスを使用します。記録と制限は[Docker Compose の通信を制限する](../operate/secure/egress.ja.md#docker-compose-の通信を制限する)を参照してください。 | `00-network` の `EgressRoute` と `NatEipAllocationId` を設定します。ゲートウェイには `GatewayEipAllocationId` と `GatewayEipAddress` を設定します。 | Terraform が作成する Cloud NAT の固定 IP アドレスを使用します。通信の記録は可能ですが、制限の強制には対応していません。[デプロイ形態ごとの制御範囲](../operate/secure/egress.ja.md#デプロイ形態ごとの制御範囲)を参照してください。 |
+| D-14 | `REGISTRY` と `VERSION`、ワークスペース用の `WS_IMAGE` を設定します。 | Control Plane とワークスペースで共通の `ImageTag` を設定し、イメージを ECR にプッシュします。 | Control Plane は `kustomization.yaml` の `images:`、ワークスペースは Terraform の `workspace_image` を設定します。独自のレジストリには `artifact_registry_repository` を使用します。 |
 
-ネイティブパッケージと WSL・Mac での個人用の利用は、1 人で `127.0.0.1` を使うため、この表の多くが当てはまりません。
+ネイティブパッケージと WSL または Mac の個人利用では、1 人が `127.0.0.1` で利用するため、この表の設定の多くは不要です。
 
 ## 関連
 
-- [設定 — どこで設定するか](settings.ja.md): 変数そのものの意味
-- [配備形態](deploy-targets.ja.md): 形態ごとにできること
+- [設定リファレンス](settings.ja.md)
+- [デプロイ形態](deploy-targets.ja.md)
 - [デプロイ先を選ぶ](../operate/choose.ja.md)
