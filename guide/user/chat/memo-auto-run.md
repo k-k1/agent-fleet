@@ -146,7 +146,7 @@ Auto-run verifies prerequisite completion under these rules (the prerequisite ru
 - **Runs without pull requests**: Counts as done only when the recorded first turn satisfies the [first-turn rule](#pause-and-resume) and the **first line of the session's last answer starts with `Done:`** (case-insensitive, ignoring bold/code formatting; lines inside quotes, lists, or code blocks are excluded), read while the workspace runs for up to 1 day. While unread, the row shows `ended without a pull request: waiting for a Done: answer` and keeps waiting.
 - **Other outcomes**: Answers starting with `Partial:`, `Held:`, `Deferred:`, `Too large:`, `Stopped at part`, unreadable answers, or 1-day timeouts send waiting memos back to **Waits for approval** showing the first line read.
 - **Stopped workspaces**: When waiting memos only await PRs or last answers, auto-run wakes a stopped workspace at most once per hour (up to 24 times/day, excluded from **Runs per day**). After 1 day with no PR changes, wake-ups stop with one notice, while the memo keeps waiting and checks continue whenever the workspace runs. Older workspaces unable to report PRs require a restart to update.
-- **Standing instruction**: Instruct runs to conclude non-PR work with `Done:` ([Write the standing instruction for nobody watching](../fleet/memo-auto-run-practices.md#write-the-standing-instruction-for-nobody-watching)). Check parsed last answers in [Read the run history](#read-the-run-history).
+- **Standing instruction**: Instruct runs to conclude non-PR work with `Done:` ([Write standing instructions](../fleet/memo-auto-run-practices.md#write-standing-instructions)). Check parsed last answers in [Read the run history](#read-the-run-history).
 
 If a prerequisite can no longer succeed, waiting memos revert to **Waits for approval** with one of these reasons:
 
@@ -187,7 +187,7 @@ Pending memos appear in approval cards grouped by adding session or `/mcp` conne
 When **Memo queue** is closed, an amber count on its activity-bar icon tracks pending memos (including **Changed** ones), remaining visible until approved or deleted (excludes **Waiting to run** memos and ignores working sets).
 
 - **Approval covers only what is displayed**: text, referenced file paths, work-item links, and attachment metadata (contents of referenced files or images are not pinned).
-- If a session edits a memo while the card is open, it gets a **Changed** tag and the button becomes **I have read the change**; clicking it shows `"Approving runs the text shown now"` before **Approve** is enabled.
+- If a session edits a memo while the card is open, it gets a **Changed** tag and the button becomes **I have read the change**; clicking it shows "Approving runs the text shown now" before **Approve** is enabled.
 - If content changes again as you click approve, approval aborts atomically and reloads the latest text.
 
 ### Follow-ups of an approved memo
@@ -505,8 +505,8 @@ Check **Not finished** in run history:
 
 - [Collect memos and hand them over](memos.md): creating and manually sending memos
 - [Keep auto-run settings in the repository](memo-auto-run-repo-file.md): managing settings in `.agent-fleet/autorun.yaml`
-- [Run work unattended with memo auto-run](../fleet/memo-auto-run-practices.md): standing-instruction and memo best practices
-- [Run at a set time](../fleet/schedules.md): time-based recurring schedules
+- [Run tasks with memo auto-run](../fleet/memo-auto-run-practices.md): standing-instruction and memo best practices
+- [Schedule tasks](../fleet/schedules.md): time-based recurring schedules
 - [Start child sessions from a session](../fleet/child-sessions.md)
 - [Stop a session that spends too much with a budget](../sessions/budget.md)
 - [Get notified](../settings/notifications.md)

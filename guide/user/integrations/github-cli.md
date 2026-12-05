@@ -7,30 +7,19 @@ source_of_truth: "the gh command in a session (Agent Fleet's wrapper) and the Co
 
 English | [日本語](github-cli.ja.md)
 
-Connect GitHub, and agents can create, read and comment on pull requests and check CI with `gh`
-([GitHub CLI](https://cli.github.com/)). Nobody runs `gh auth login` inside a session.
+Connect GitHub so agents can create, read, and comment on pull requests and check CI with `gh` ([GitHub CLI](https://cli.github.com/)). You do not need to run `gh auth login` inside a session.
 
-## How it works
+`gh` reads your saved connection on every call and renews expiring tokens on use, just like git. If a permission is missing, the agent reports it and stops. Agents already know how to use `gh`, so no command instructions are required.
 
-| What you do | What the agent does |
-|---|---|
-| Connect GitHub | Uses `gh` without logging in |
-| Ask for what you need | Creates and comments on pull requests as your account |
-| Fix the connection when it lacks a permission | Says so and stops when a permission is missing |
+## Prerequisites
 
-`gh` reads your saved connection on every call. A token that expires is renewed on use, the same way git does it.
-Agents already know how to use it, so there is no command to teach them.
+Connect GitHub (github.com) in **⚙ Settings → "Git hosting"**. It shares the same connection git uses to clone and push; see [Connect a Git service](../code/connect-git.md#connect-github).
 
-## Before you start
-
-Connect GitHub (github.com) in **⚙ Settings → "Git hosting"**. It is the same connection git uses to clone and push;
-the steps are in [Connect a Git service](../code/connect-git.md#connect-github).
-
-- GitHub Enterprise cannot be connected from Settings. You [set it up yourself](#use-your-own-setup)
+- GitHub Enterprise cannot be connected from Settings; configure it manually under [Use your own setup](#use-your-own-setup).
 
 ## Ask an agent
 
-Just ask the way you normally would.
+Ask in a prompt as usual.
 
 > Open a pull request for this change, with the description in English
 
@@ -38,9 +27,9 @@ Just ask the way you normally would.
 
 > Find out why CI on main is failing
 
-Agents can do things like these:
+Agents can run operations such as the following:
 
-| What | Example |
+| Task | Example |
 |---|---|
 | Create a pull request | `gh pr create` |
 | List and read pull requests | `gh pr list`, `gh pr view 123` |
@@ -48,52 +37,50 @@ Agents can do things like these:
 | Check CI | `gh run list`, `gh pr checks 123` |
 | Call any other API | `gh api …` |
 
-- **What they write is recorded under your name.** They can do only what your account and the connection allow
+- **Actions are recorded under your account.** Agents can perform only what your account and connection permit.
 
 ## Fix a pull request's description
 
-When the tenant connects through the built-in GitHub OAuth App, the token's scopes are only `repo` and `workflow`. With
-that token `gh pr edit` can fail, even on your own personal repository:
+When the tenant connects through the built-in GitHub OAuth App, the token only has the `repo` and `workflow` scopes. With that token, `gh pr edit` can fail even on your personal repository:
 
 ```text
 GraphQL: … The 'login' field requires one of the following scopes: ['read:org']
 ```
 
-Agents are told to edit over the REST API in that case. Do the same when you edit it yourself:
+Agents are instructed to fall back to the REST API in this case. Use the same commands when editing manually:
 
 ```sh
 gh api -X PATCH repos/<owner>/<repo>/pulls/<N> -F body=@<file>
 gh api -X PATCH repos/<owner>/<repo>/pulls/<N> -f title="New title"
 ```
 
-- The link in the error (the token settings page) does not apply to this token
-- An access token you pasted yourself with `read:org` does not hit this error
-- `gh pr edit` can also fail for other reasons, such as a team reviewer you cannot see
+- The token settings link shown in the error does not apply to this OAuth token.
+- An access token you pasted manually with the `read:org` scope does not hit this error.
+- `gh pr edit` can also fail for other reasons, such as a team reviewer that is not visible to the token.
 
 ## Use your own setup
 
-When you have set something up yourself, `gh` uses that instead.
+When you configure tokens or logins yourself, `gh` uses them instead.
 
-| When you have | What happens |
+| Condition | Behavior |
 |---|---|
-| Set `GH_TOKEN` or `GITHUB_TOKEN` | `gh` uses that token, not the connection |
-| Run `gh auth login` for a GitHub Enterprise host | The account you logged in with is used for that host |
+| `GH_TOKEN` or `GITHUB_TOKEN` is set | `gh` uses that token rather than the Agent Fleet connection. |
+| `gh auth login` was run for a GitHub Enterprise host | `gh` uses the logged-in account for that host. |
 
-- A `gh auth login` to github.com does not win: while GitHub is connected, `gh` uses the connection's token
+- A `gh auth login` for github.com does not take precedence: while GitHub is connected in Settings, `gh` uses the connection's token.
 
-## When it goes wrong
+## Troubleshooting
 
 ### `gh` says you are not logged in
 
-There is no connection, or it can no longer be used. Check that the GitHub card in ⚙ Settings → "Git hosting" says
-"Connected".
+No connection exists, or the connection is no longer valid. Check that the GitHub card in **⚙ Settings → "Git hosting"** reads "**Connected**".
 
-- When the card says "GitHub could not renew this connection: …", disconnect and connect again
-- While `GH_TOKEN` or `GITHUB_TOKEN` is set, the connection is not used
+- If the card shows "GitHub could not renew this connection: …", disconnect and connect again.
+- While `GH_TOKEN` or `GITHUB_TOKEN` is set, the Agent Fleet connection is bypassed.
 
 ## Related
 
-- [Use the Bitbucket CLI](bitbucket-cli.md): the same for Bitbucket Cloud
-- [Connect a Git service](../code/connect-git.md): connecting GitHub, cloning and pushing
+- [Use the Bitbucket CLI](bitbucket-cli.md): the equivalent workflow for Bitbucket Cloud
+- [Connect a Git service](../code/connect-git.md): connecting GitHub, cloning, and pushing
 - [Connect an issue tracker](issue-tracker.md): list pull requests and issues in the Issue tracker view
-- [Commands](../../ref/cli/README.md#clis-that-are-already-signed-in): the CLIs that use a connection
+- [Commands](../../ref/cli/README.md#clis-that-are-already-signed-in): all CLIs that use a saved connection

@@ -7,126 +7,105 @@ source_of_truth: "the AWS profiles/SSM tab of the Console's Settings, and the SS
 
 English | [日本語](aws-ssm.ja.md)
 
-With AWS SSM Session Manager you can log in to an EC2 host from a terminal in your browser. No SSH keys and no open
-ports are needed.
+Use AWS SSM Session Manager to log in to an EC2 host from a terminal in your browser without SSH keys or open ports.
 
-## How it works
+An SSM session is a user-only terminal. Agents do not drive SSM sessions, and other sessions cannot send messages to them.
 
-| What you do | What happens |
-|---|---|
-| Register a host | It is listed under Start as a place to log in to |
-| Pick the host and connect | The host's terminal opens as a session |
-| Approve the login | You are asked to check a code only when you are not logged in |
+## Prerequisites
 
-An SSM session is a terminal for you. Agents do not drive SSM sessions, and other sessions cannot send them messages.
+A host connects using the login of an AWS profile. Register at least one profile first in [Use AWS SSO](aws-sso.md); Start displays no SSM entry until a profile exists.
 
-## Before you start
-
-A host connects with the login of an AWS profile. Register a profile first, in [Use AWS SSO](aws-sso.md). Until
-there is at least one profile, Start has no SSM entry.
-
-The login is the same one `af-aws-exec` uses. Once you have logged in with a profile for either, the other works too.
+The login is shared with `af-aws-exec`. Once you sign in with a profile for either, the other works without signing in again.
 
 ## Register a host
 
-Under **SSM hosts (per instance)**, lower down in **⚙ Settings → "AWS profiles/SSM"**, press "**Add host**".
+Under **SSM hosts (per instance)** at the bottom of **⚙ Settings → "AWS profiles/SSM"**, select "**Add host**".
 
 ![The "SSM hosts (per instance)" section of Settings. Three hosts, web-01, batch-01 and prod-web-01, each with its instance, region, document, profile and terminal color, and Edit and Delete buttons](../../assets/ssm-hosts-en-light.webp)
 
-| Field | What to enter |
+| Field | Value |
 |---|---|
-| Profile to use | The profile to log in with when you connect to this host |
-| Alias | The name of the host, as Start lists it |
-| Instance ID | The EC2 instance ID (`i-…`) |
-| Region | Optional. When empty, the profile's default region |
-| run-as document | Optional. Only when the session has to open with a particular Session Manager document |
+| Profile to use | The profile used to log in when connecting to this host. |
+| Alias | The name of the host listed under Start. |
+| Instance ID | The EC2 instance ID (`i-…`). |
+| Region | Optional. When blank, uses the profile's default region. |
+| run-as document | Optional. Specify only when the session must open with a particular Session Manager document. |
 
-You can give a registered host a **Terminal color**. Make the production hosts red and you can tell their terminals
-apart at a glance. The color goes on the sessions you open from then on.
+You can assign a **Terminal color** to a registered host—for example, red for production hosts—so terminals are easy to distinguish at a glance. The color applies to sessions opened afterward.
 
 ### Find a host on AWS and register it
 
 If you do not know the instance ID, look it up on the SSM screen of Start.
 
-1. Press "**Search AWS**". With two or more profiles, first pick one under **Online instances on AWS**
-2. The instances that are online now are listed. Filter them by name, instance ID, host name or IP
-3. Press "**Register**" on the one you want
+1. Select "**Search AWS**". If you have two or more profiles, pick one first under **Online instances on AWS**.
+2. Currently online instances appear. Filter by name, instance ID, host name, or IP.
+3. Select "**Register**" on the instance you want to add.
 
-The registered host connects with the profile you searched with. The instance's Name tag, if it has one, becomes the
-alias, and the region is the profile's default. To change them, edit the host in Settings.
+The registered host connects with the profile used for the search. The instance's Name tag, if present, becomes the alias, and the region defaults to the profile's default region. Edit the host in Settings to change either value.
 
-### Import from your own ~/.ssh/config
+### Import from ~/.ssh/config
 
-Hosts you reach over SSM through your ssh settings can be registered with "**Import from ~/.ssh/config**". Pick the
-file or paste its contents, and the preview lists the hosts it can import and the ones it cannot, with the reason.
+Hosts reached over SSM through your SSH config can be registered using "**Import from ~/.ssh/config**". Pick a file or paste its contents; the preview lists importable hosts alongside those that cannot be imported and why.
 
 > [!WARNING]
-> **The way you connect changes.** Your ssh settings open SSH through an SSM tunnel; a host registered here opens a
-> Session Manager shell directly. SSH settings such as the user, key, port and forwarding are not carried over.
+> **The connection method changes.** SSH config opens SSH through an SSM tunnel, whereas a host registered here opens a Session Manager shell directly. SSH settings such as user, key, port, and forwarding are not carried over.
 
-The file is read inside your browser, and `ProxyCommand` is never run. The forms that can be imported are in
-[SSM reference](../../ref/aws-ssm.md#ssh-config-import).
+The file is read locally in the browser and `ProxyCommand` is never executed. See [SSM reference](../../ref/aws-ssm.md#ssh-config-import) for supported syntax.
 
 ## Connect
 
-1. Press "**Start**" in the WS bar and choose "**SSM — log in to another host**"
-2. Press a host's card, and it connects at once
+1. Select "**Start**" in the workspace action bar and choose "**SSM — log in to another host**".
+2. Select a host card to connect immediately.
 
 ![The SSM screen of Start. The registered hosts as cards, then the "Force re-login" checkbox, and search results for online instances on AWS with Register buttons](../../assets/ssm-start-en-light.webp)
 
-With nine hosts or more, only the six you use most are cards; pick any other from the list and press "**Connect**".
-The search box filters by alias or instance ID.
+With nine or more hosts, only the six most used appear as cards; select any other host from the list and choose "**Connect**". The search box filters by alias or instance ID.
 
-Connecting opens the "**SSM login**" screen. If you are logged in, it switches to the terminal by itself. A code
-appears only when you need to log in.
+Connecting opens the "**SSM login**" screen. If you are already logged in, it switches directly to the terminal. A verification code appears only when login is required:
 
-1. Check the code and press "**Sign in and approve**"
-2. On the page that opens, check that the code is the same, and approve
+1. Verify the code and select "**Sign in and approve**".
+2. On the page that opens, confirm the code matches and approve.
 
-Once you approve, the host's terminal opens. Right before it connects, one line shows the profile and the host it uses.
+Once approved, the host's terminal opens. Right before connecting, one line displays the profile and target host being used.
 
 > [!WARNING]
-> Approve only the code of a login you started yourself. Never approve a code you do not recognise.
+> Approve only codes for logins you initiated yourself. Never approve an unrecognized code.
 
 ## Edit and delete
 
-To change a host or a profile, use "**Edit**" on its row. Deleting and registering again makes a different one.
+To change a host or profile, use "**Edit**" on that entry. Deleting and re-registering creates a distinct host entry.
 
-- An edited host applies to the sessions you open from then on. Sessions already open keep their host
-- A profile that a host uses cannot be deleted. Edit the host to pick another profile first, or delete the host
+- Editing a host affects sessions opened afterward; already open sessions keep their existing target.
+- A profile referenced by a host cannot be deleted. Edit the host to pick another profile or delete the host first.
 
-A stopped SSM session reopens with "**Resume**" in the list, or with "**Re-login and resume**" to log in again first.
+A stopped SSM session reopens with "**Resume**" in the list, or "**Re-login and resume**" to sign in again first.
 
-When you are done with an SSM session, "**Delete**" in the list moves it to the trash
-([Clear away finished sessions](../sessions/cleanup.md#archive-and-restore)).
+When finished with an SSM session, "**Delete**" in the list moves it to the trash ([Clear away finished sessions](../sessions/cleanup.md#archive-and-restore)).
 
-## When it goes wrong
+## Troubleshooting
 
 ### Start has no SSM entry
 
-You have no AWS profile yet. Register one in [Use AWS SSO](aws-sso.md).
+No AWS profile is registered yet. Register one in [Use AWS SSO](aws-sso.md).
 
 ### "Search AWS" fails with a permission error
 
-The profile's role lacks `ssm:DescribeInstanceInformation`. Ask your AWS administrator. Instances without a name mean
-the role lacks `ec2:DescribeInstances` (the search itself still works).
+The profile's role lacks `ssm:DescribeInstanceInformation`. Ask your AWS administrator to grant it. Missing instance names indicate the role lacks `ec2:DescribeInstances` (search itself still works).
 
 ### "Search AWS" fails with another error
 
-The profile's login may have expired. Connect to a registered host once to log in, then search again.
+The profile's login may have expired. Connect once to a registered host to log in, then search again.
 
-### You want to log in again
+### Re-login is needed
 
-When you cannot connect although the login has not expired, or you want to log in again under another role, check
-"**Force re-login**" and connect. It discards the profile's login and logs in again. For a stopped session, use
-"**Re-login and resume**".
+If you cannot connect even though the login has not expired, or want to switch roles, check "**Force re-login**" before connecting. This discards the profile's stored login and signs in again. For a stopped session, use "**Re-login and resume**".
 
-### A host's row says "Deleted profile"
+### A host entry says "Deleted profile"
 
-The profile the host used is gone. Edit the host and pick a profile again.
+The profile the host referenced no longer exists. Edit the host and select a valid profile.
 
 ## Related
 
 - [Use AWS SSO](aws-sso.md): registering profiles and logging in
-- [SSM reference](../../ref/aws-ssm.md): how the region is chosen, and the import rules
+- [SSM reference](../../ref/aws-ssm.md): region selection and import rules
 - [af-aws-exec](../../ref/cli/af-aws-exec.md): running AWS commands with the same profiles
