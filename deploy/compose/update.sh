@@ -199,8 +199,10 @@ env_without_multiline() {
     FNR == 1 { sub(/^\357\273\277/, "") }
     inq != "" { t = $0; gsub(/\\./, "", t); if (index(t, inq) > 0) inq = ""; next }
     { print
-      if (match($0, /^[ \t]*(export[ \t]+)?[^ \t#=:][^=:]*[=:]/)) {
-        v = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", v); c = substr(v, 1, 1); t = substr(v, 2)
+      # compose-go also counts NBSP and form feed as blanks: match on a copy where they are spaces.
+      m = $0; gsub(/\302\240|\f/, " ", m)
+      if (match(m, /^[ \t]*(export[ \t]+)?[^ \t#=:][^=:]*[=:]/)) {
+        v = substr(m, RLENGTH + 1); sub(/^[ \t]+/, "", v); c = substr(v, 1, 1); t = substr(v, 2)
         gsub(/\\./, "", t)
         if ((c == "\"" || c == sq) && index(t, c) == 0) inq = c } }' < "$1"
 }
@@ -225,7 +227,10 @@ env_compose_file() {
   done
   printf '%s' "$out"
 }
-if [ -z "${COMPOSE_FILE:-}" ] && [ -z "$(env_compose_file)" ] && [ -n "$CP_ID" ]; then
+ENV_CF=""
+# A failed read must stop the run: inside $(...) a die would only end the subshell.
+[ -n "${COMPOSE_FILE:-}" ] || ENV_CF="$(env_compose_file)" || exit 1
+if [ -z "${COMPOSE_FILE:-}" ] && [ -z "$ENV_CF" ] && [ -n "$CP_ID" ]; then
   cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null)" \
     || die "cannot read which compose files the Control Plane container was started with (docker inspect failed). Recreating it blind could drop an overlay: try again, or set COMPOSE_FILE=<the files, colon separated> yourself"
   case "$cf" in

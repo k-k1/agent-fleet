@@ -438,6 +438,7 @@ COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone
 
 echo "== case 31h: escaped quotes, bracketed keys, a BOM, and a file name holding = =="
 for body in "NOTE='it\\\\'s open\nCOMPOSE_FILE: docker-compose.yml\nend'" 'NOTE="a\\"b\nCOMPOSE_FILE: docker-compose.yml\nend"' \
+            'NOTE:\xc2\xa0"first\nCOMPOSE_FILE: docker-compose.yml\nend"' \
             'NOTE[0]="first\nCOMPOSE_FILE: docker-compose.yml\nend"' '\xef\xbb\xbfNOTE="first\nCOMPOSE_FILE: docker-compose.yml\nend"'; do
   new_deploy 0.53.0; make_release 0.54.0 >/dev/null
   printf "$body\n" > "$DEP/other.env"
@@ -448,6 +449,18 @@ new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 echo "COMPOSE_FILE=docker-compose.yml" > "$DEP/env=prod"
 COMPOSE_ENV_FILES='env=prod' STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
 [ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "31h: a file named env=prod was not read: rc=$RC"
+
+echo "== case 31i: an NBSP-led comment is skipped and the real setting after it wins =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+printf '\xc2\xa0# NOTE="example\nCOMPOSE_FILE=docker-compose.yml\n' > "$DEP/other.env"
+COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "NBSP comment hid a real setting: rc=$RC"
+
+echo "== case 31j: an unreadable env file stops the run before the label, pull, stop or up =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "A=1" > "$DEP/dir.env"; chmod 000 "$DEP/dir.env"
+COMPOSE_ENV_FILES=dir.env AF_VERSION=0.54.0 run
+[ "$RC" != 0 ] && ! called 'config_files|compose (pull|stop|up)' || fail "unreadable env file: rc=$RC"
 
 echo "== case 32: a running proxy (even one a profile enabled) is stopped and brought back by name; an unlistable project stops the run =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
