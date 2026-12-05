@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -553,5 +555,32 @@ func TestWatchRoutesAReleasesReferenceToItsSource(t *testing.T) {
 	}
 	if code, w := do(`{"ref":"o/r#1","types":["pr.merged"]}`); code != 200 || w.Source != "github" {
 		t.Fatalf("pr ref: %d %+v", code, w)
+	}
+}
+
+// The disk store tells the engine a damaged state, which it may save over, from one it could not
+// read, which it must not.
+func TestWatchDiskStoreTellsDamageFromAFailedRead(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	path := watchStateStore.Path(watchStateKey)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{"empty": {}, "cut": []byte(`{"subs":[`)} {
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, found, err := (watchDiskStore{}).LoadState(); found || !errors.Is(err, watch.ErrStateDamaged) {
+			t.Fatalf("%s: found=%v err=%v, want ErrStateDamaged", name, found, err)
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil { // a read that fails
+		t.Fatal(err)
+	}
+	if _, found, err := (watchDiskStore{}).LoadState(); found || err == nil || errors.Is(err, watch.ErrStateDamaged) {
+		t.Fatalf("a failed read: found=%v err=%v, want an error that is not ErrStateDamaged", found, err)
 	}
 }

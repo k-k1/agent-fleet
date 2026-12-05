@@ -3,6 +3,7 @@ package sessionx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -48,9 +49,14 @@ func (watchDiskStore) Load() (watch.State, bool) { return watchStateStore.Read(w
 func (watchDiskStore) Save(s watch.State) error  { return watchStateStore.Write(watchStateKey, s) }
 
 // LoadState reads the state once: found, absent (never written), or an error for one that is
-// there and cannot be read (watch.StateLoader).
+// there and cannot be read (watch.StateLoader). An empty or undecodable file is
+// watch.ErrStateDamaged, which lets the engine save over it; a failed read is not.
 func (watchDiskStore) LoadState() (watch.State, bool, error) {
-	return watchStateStore.Load(watchStateKey)
+	st, found, err := watchStateStore.Load(watchStateKey)
+	if errors.Is(err, fstore.ErrDamaged) {
+		err = fmt.Errorf("%w: %w", watch.ErrStateDamaged, err)
+	}
+	return st, found, err
 }
 
 // Unreadable is true for a state that is there and cannot be read: an empty or cut-off file, one

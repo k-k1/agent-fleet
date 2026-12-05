@@ -125,9 +125,13 @@ type Engine struct {
 	Barred func(owner string) bool
 	// loadFailed: the stored state exists and could not be read, so the empty state in use is
 	// a fallback and not a fact (Wakers). retryLoadLocked reads again while it is set
-	// (loadTriedAt: when the last read was).
-	loadFailed  bool
-	loadTriedAt time.Time
+	// (loadTriedAt: when the last read was). loadDamaged: the last read found the state damaged
+	// rather than failing, so save may replace it; otherwise save refuses while loadFailed is set
+	// (saveRefusedLogged: that refusal has been logged since the read failed).
+	loadFailed        bool
+	loadDamaged       bool
+	saveRefusedLogged bool
+	loadTriedAt       time.Time
 	// inflight counts, per subscription ID, the claimed notices being delivered: a capped
 	// built-in has nothing pending then and a deadline watch may cross its deadline, yet the
 	// notice is still going into the owner (Wakers, EndOwner).
@@ -174,16 +178,21 @@ type stateRead int
 const (
 	stateFound stateRead = iota
 	stateAbsent
+	// stateFailed: the read failed. It may pass, and the stored state behind it be good.
 	stateFailed
+	// stateDamaged: the state was read and is no state (ErrStateDamaged).
+	stateDamaged
 )
 
-// readState reads the store once. A StateLoader answers found, absent or failed from that one
-// read; otherwise a failed Load is told apart by a second look (Unreadable), which can see a file
-// the first one could not and call it absent.
+// readState reads the store once. A StateLoader answers found, absent, failed or damaged from that
+// one read; otherwise a failed Load is told apart by a second look (Unreadable), which can see a
+// file the first one could not and call it absent, and cannot say damaged, so it answers failed.
 func (e *Engine) readState() (State, stateRead) {
 	if l, ok := e.store.(StateLoader); ok {
 		st, found, err := l.LoadState()
 		switch {
+		case errors.Is(err, ErrStateDamaged):
+			return State{}, stateDamaged
 		case err != nil:
 			return State{}, stateFailed
 		case !found:
@@ -209,9 +218,9 @@ func (e *Engine) load() {
 	switch got {
 	case stateFound:
 		e.state = st
-	case stateFailed:
+	case stateFailed, stateDamaged:
 		log.Printf("watch: the stored state could not be read; reading it again every %s", loadRetryEvery)
-		e.loadFailed = true
+		e.loadFailed, e.loadDamaged = true, got == stateDamaged
 	}
 	e.normalizeLocked()
 }
@@ -230,16 +239,17 @@ func (e *Engine) retryLoadLocked() {
 	e.loadTriedAt = e.now()
 	st, got := e.readState()
 	switch got {
-	case stateFailed:
+	case stateFailed, stateDamaged:
+		e.loadDamaged = got == stateDamaged
 		return // still the fallback already in use
 	case stateAbsent:
 		// Gone since: nothing is stored, so the state in use is all there is.
 		log.Printf("watch: the stored state is gone; keeping the state in use")
-		e.loadFailed = false
+		e.loadFailed, e.saveRefusedLogged = false, false
 		return
 	}
 	log.Printf("watch: the stored state can be read again")
-	e.state, e.loadFailed = st, false
+	e.state, e.loadFailed, e.saveRefusedLogged = st, false, false
 	e.normalizeLocked()
 }
 
@@ -269,7 +279,20 @@ func (e *Engine) normalizeLocked() {
 	}
 }
 
+// save writes the state, and reports whether it is on disk. While the stored state could not be
+// read it refuses, unless that read found the state damaged: the state in use is then the
+// fallback plus what changed since, and writing it would replace every watch and timer the
+// stored state holds when the read failed only for a passing I/O error. A refusal is a failed
+// save to every caller, as a full disk is: what changed stays in memory, and the next read that
+// succeeds replaces it with the stored state.
 func (e *Engine) save() bool {
+	if e.loadFailed && !e.loadDamaged {
+		if !e.saveRefusedLogged {
+			log.Printf("watch: not saving over a stored state that could not be read")
+			e.saveRefusedLogged = true
+		}
+		return false
+	}
 	if err := e.store.Save(e.state); err != nil {
 		log.Printf("watch: could not save state: %v", err)
 		return false

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -115,12 +116,12 @@ func TestWakersUnknownWhenTheStateCannotBeRead(t *testing.T) {
 	}
 }
 
-// flakyStore is a stored state that cannot be read for a while (an I/O error), then can, or is
-// gone. It answers from one read (StateLoader) and counts the reads.
+// flakyStore is a stored state that cannot be read for a while (an I/O error) or is damaged, then
+// can be read, or is gone. It answers from one read (StateLoader) and counts the reads.
 type flakyStore struct {
 	memStore
-	broken, gone bool
-	reads        int
+	broken, damaged, gone bool
+	reads                 int
 }
 
 func (f *flakyStore) LoadState() (State, bool, error) {
@@ -128,6 +129,8 @@ func (f *flakyStore) LoadState() (State, bool, error) {
 	switch {
 	case f.broken:
 		return State{}, false, errors.New("input/output error")
+	case f.damaged:
+		return State{}, false, fmt.Errorf("%w: undecodable", ErrStateDamaged)
 	case f.gone:
 		return State{}, false, nil
 	}
@@ -195,6 +198,75 @@ func TestWakersKnownWhenTheUnreadableStateIsGone(t *testing.T) {
 	e.Tick(context.Background())
 	if w, _, ok := e.Wakers("a"); !ok || w != 0 {
 		t.Fatalf("a state gone since: watches=%d ok=%v, want none and ok", w, ok)
+	}
+}
+
+// storedOwners lists the owners of the subscriptions st holds on disk.
+func storedOwners(st *flakyStore) []string {
+	var out []string
+	for _, s := range st.st.Subs {
+		out = append(out, s.Owner)
+	}
+	return out
+}
+
+func TestNothingIsSavedOverAStateThatCouldNotBeRead(t *testing.T) {
+	e, st, c := flakyEngine(t)
+	ctx := context.Background()
+	saved := st.saved
+	if _, err := e.Subscribe(ctx, Request{Owner: "b", Source: "fake", Ref: "o/r#2", Types: []string{"pr.merged"}}); err == nil {
+		t.Fatal("a watch was made over a stored state that could not be read")
+	}
+	e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("b")})
+	e.Tick(ctx)
+	c.add(time.Minute) // past loadRetryEvery: the retry fails again
+	e.Tick(ctx)
+	if st.saved != saved || st.reads != 2 {
+		t.Fatalf("saved %d times over the unreadable state (reads=%d)", st.saved-saved, st.reads)
+	}
+	if got := storedOwners(st); len(got) != 1 || got[0] != "a" {
+		t.Fatalf("stored subscriptions = %v, want a's watch alone", got)
+	}
+
+	st.broken = false
+	c.add(loadRetryEvery)
+	e.Tick(ctx)
+	if w, _, ok := e.Wakers("a"); !ok || w != 1 {
+		t.Fatalf("after the read passed: watches=%d ok=%v, want the stored watch", w, ok)
+	}
+	subscribe(t, e, "b", "o/r#2", "pr.merged")
+	if got := storedOwners(st); len(got) != 2 {
+		t.Fatalf("stored subscriptions = %v, want a's and b's", got)
+	}
+}
+
+func TestADamagedStateIsSavedOver(t *testing.T) {
+	e, st, c := flakyEngine(t)
+	st.broken, st.damaged = false, true
+	ctx := context.Background()
+	subscribe(t, e, "b", "o/r#2", "pr.merged")
+	if got := storedOwners(st); len(got) != 1 || got[0] != "b" {
+		t.Fatalf("stored subscriptions = %v, want b's watch in place of the damaged state", got)
+	}
+	st.damaged = false
+	c.add(loadRetryEvery)
+	e.Tick(ctx)
+	if w, _, ok := e.Wakers("b"); !ok || w != 1 {
+		t.Fatalf("after the state was saved over: watches=%d ok=%v", w, ok)
+	}
+}
+
+func TestAReadThatFailsAfterDamageRefusesSavesAgain(t *testing.T) {
+	e, st, c := flakyEngine(t)
+	st.broken, st.damaged = false, true
+	ctx := context.Background()
+	e.Wakers("a") // the first read: damaged
+	st.broken = true
+	c.add(loadRetryEvery)
+	e.Tick(ctx) // the retry: an I/O error, so the file may be good again
+	saved := st.saved
+	if _, err := e.Subscribe(ctx, Request{Owner: "b", Source: "fake", Ref: "o/r#2", Types: []string{"pr.merged"}}); err == nil || st.saved != saved {
+		t.Fatalf("saved over a state whose last read failed: err=%v saves=%d", err, st.saved-saved)
 	}
 }
 
