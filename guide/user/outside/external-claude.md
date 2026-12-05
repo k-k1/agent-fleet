@@ -25,7 +25,7 @@ The workspace serves MCP at `https://<your Console address>/mcp`. Every call is 
 
 ## Issue a token
 
-Open **⚙ Settings → "MCP tokens & apps"** under **Outside access**.
+Open **⚙ Settings** → "**MCP tokens & apps**" under **Outside access**.
 
 1. Configure the fields below and click "**Issue token**".
 

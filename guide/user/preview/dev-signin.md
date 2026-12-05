@@ -20,7 +20,7 @@ The workspace automatically injects the following environment variables on each 
 
 ## Check availability
 
-If **⚙ Settings → "Preview subdomains"** shows "**Development OIDC IdP (stands in for Google sign-in)**", the feature is available. There is no per-workspace toggle.
+If **⚙ Settings** → "**Preview subdomains**" shows "**Development OIDC IdP (stands in for Google sign-in)**", the feature is available. There is no per-workspace toggle.
 
 ![Development OIDC IdP (stands in for Google sign-in): Issuer, Discovery URL and Client ID with a Copy button each, and "Issue a new secret…" on the Client secret row](../../assets/preview-devidp-en-light.webp)
 
@@ -158,7 +158,10 @@ The development IdP is disabled on the deployment or the environment has no prev
 
 ### An error page appears after signing in
 
-The redirect URL was rejected. Confirm you are not using a stale URL from before a restart (when "**Keep the URL stable**" is off) or an unlisted port, and re-derive the app URL from `AF_PREVIEW_URL_<port>`. Note that immediately after clicking "**Discard and mint a new one**" while the workspace is running, `AF_PREVIEW_URL_<port>` inside the container keeps the previous value until the next start—use the current URL shown under **⚙ Settings → "Preview subdomains"** or restart the workspace before re-reading the environment variables.
+The redirect URL was rejected. Check the following based on your situation:
+
+- **Immediately after clicking "Discard and mint a new one" while running**: `AF_PREVIEW_URL_<port>` inside the container keeps the previous value until the next start. Use the current URL shown under **⚙ Settings** → "**Preview subdomains**" (or in "**Preview**"), or restart the workspace before re-reading the environment variables.
+- **Otherwise**: Confirm you are not using a stale URL from before a restart (when "**Keep the URL stable**" is off) or an unlisted port, and re-derive the app URL from `AF_PREVIEW_URL_<port>`.
 
 ## Related
 

@@ -25,7 +25,7 @@ Enable image generation in Settings to let a session generate images from prompt
 
 ## Enable image generation
 
-Open **⚙ Settings → "Image generation"** and turn on "**Image generation**". It is off by default.
+Open **⚙ Settings** → "**Image generation**" and turn on "**Image generation**". It is off by default.
 
 ![The Settings "Image generation" page. "Image generation" is on, and under it "Image provider order" lists 1 comfy (ComfyUI), 2 Antigravity, 3 Codex, each with up and down arrows](../../assets/images-settings-en-light.webp)
 

@@ -26,7 +26,7 @@ https://k7f2q9x1w3ub5nzt0abc-8080.pv.example.com/   → port 8080 (Spring Boot, 
 
 ## Configuration
 
-Configure preview settings under **⚙ Settings → "Preview subdomains"**. This tab appears only on deployments that issue preview subdomains.
+Configure preview settings under **⚙ Settings** → "**Preview subdomains**". This tab appears only on deployments that issue preview subdomains.
 
 ![⚙ Settings, Preview subdomains: two current URLs, exposed ports "3000, 8080", the on/off switches for Keep the URL stable, Show it to your tenant, Open without signing in and Allow calls between ports, and "Discard and mint a new one"](../../assets/preview-settings-en-light.webp)
 

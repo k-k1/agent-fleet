@@ -71,7 +71,7 @@ Actions performed over an OAuth connection are recorded in the audit log as MCP 
 
 ## Check and revoke connected apps
 
-In **⚙ Settings → "MCP tokens & apps"**, "**Connected apps**" appears below the token list when the deployment supports MCP OAuth.
+In **⚙ Settings** → "**MCP tokens & apps**", "**Connected apps**" appears below the token list when the deployment supports MCP OAuth.
 
 ![The "Connected apps" section: a read connection from claude.ai to /mcp/memory and a write connection to /mcp from this computer itself (127.0.0.1), with the second one's "Recent calls" open on tools/call, tools/list and other requests](../../assets/outside-apps-en-light.webp)
 
