@@ -178,11 +178,36 @@ ver_gt() { # ver_gt <a> <b> : a is newer than b
 # --- what is running now ----------------------------------------------------------------
 # A deployment started with `-f docker-compose.yml -f docker-compose.macos.yml` must be
 # recreated with the same files, or the CP comes back with Linux's network settings. Compose
-# records them on the container; reuse them unless the operator set COMPOSE_FILE themselves.
+# records them on the container; reuse them unless the operator set COMPOSE_FILE themselves,
+# in the shell or in .env. Compose ranks an exported COMPOSE_FILE above .env's, so exporting the
+# label's older list here would override the operator's current setting.
 CP_ID="$(docker compose ps -a -q cp 2>/dev/null)" \
   || die "cannot list the Control Plane container (docker compose ps failed): nothing was changed"
 CP_ID="${CP_ID%%$'\n'*}"
-if [ -z "${COMPOSE_FILE:-}" ] && [ -n "$CP_ID" ]; then
+# Compose reads COMPOSE_FILE from the env files it selects: COMPOSE_ENV_FILES (comma separated,
+# the last one wins), else the default .env unless COMPOSE_DISABLE_ENV_FILE is true (a Go
+# ParseBool value). It accepts `KEY: value` and blanks around `=` as well as `KEY=value`
+# (update.sh refuses those only in the default .env).
+env_compose_file() {
+  local files f v out=""
+  if [ -n "${COMPOSE_ENV_FILES:-}" ]; then
+    IFS=, read -r -a files <<< "$COMPOSE_ENV_FILES"
+  else
+    case "${COMPOSE_DISABLE_ENV_FILE:-}" in 1|t|T|TRUE|true|True) return 0 ;; esac
+    files=(.env)
+  fi
+  for f in "${files[@]}"; do
+    [ -f "$f" ] || continue
+    v="$(envval COMPOSE_FILE "$f")"
+    if [ -z "$v" ]; then
+      v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*[=:][[:space:]]*//p' "$f" | tail -n 1)"
+      v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+    fi
+    [ -z "$v" ] || out="$v"
+  done
+  printf '%s' "$out"
+}
+if [ -z "${COMPOSE_FILE:-}" ] && [ -z "$(env_compose_file)" ] && [ -n "$CP_ID" ]; then
   cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null)" \
     || die "cannot read which compose files the Control Plane container was started with (docker inspect failed). Recreating it blind could drop an overlay: try again, or set COMPOSE_FILE=<the files, colon separated> yourself"
   case "$cf" in

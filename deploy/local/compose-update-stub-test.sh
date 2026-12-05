@@ -380,6 +380,52 @@ STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
 [ "$RC" = 1 ] && grep -q "gone.yml" "$WORK/out.txt" || fail "lost overlay: rc=$RC"
 ! called 'compose (pull|stop|up)|^backup.sh' || fail "lost overlay: touched something"
 
+echo "== case 31b: COMPOSE_FILE in .env (either spelling) beats the container's label =="
+for line in "COMPOSE_FILE=docker-compose.yml:extra.yml" "COMPOSE_FILE: docker-compose.yml:extra.yml" "COMPOSE_FILE : docker-compose.yml:extra.yml"; do
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  echo "$line" >> "$DEP/.env"; echo "services: {}" > "$DEP/extra.yml"
+  STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+  [ "$RC" = 0 ] || fail ".env COMPOSE_FILE ($line): rc=$RC"
+  ! grep -q "config_files" "$LOG" || fail ".env COMPOSE_FILE ($line): the label was read"
+  grep -q "gone.yml" "$LOG" && fail ".env COMPOSE_FILE ($line): the label's list was used"
+  grep -qE "^composefile $" "$LOG" || fail ".env COMPOSE_FILE ($line): up ran with an exported COMPOSE_FILE"
+  env_has "$line" || fail ".env COMPOSE_FILE ($line): the line was lost"
+done
+
+echo "== case 31c: with COMPOSE_ENV_FILES set, .env's COMPOSE_FILE is not what compose reads: the label is still used =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "COMPOSE_FILE=docker-compose.yml" >> "$DEP/.env"
+echo "A=1" > "$DEP/other.env"
+COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/docker-compose.macos.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] || fail "COMPOSE_ENV_FILES: rc=$RC"
+grep -qF "composefile $DEP/docker-compose.yml:$DEP/docker-compose.macos.yml" "$LOG" || fail "COMPOSE_ENV_FILES: the label's overlay was dropped"
+
+echo "== case 31d: COMPOSE_ENV_FILES=.env still reads .env; COMPOSE_DISABLE_ENV_FILE does not =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "COMPOSE_FILE=docker-compose.yml" >> "$DEP/.env"
+COMPOSE_ENV_FILES=.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "COMPOSE_ENV_FILES=.env: rc=$RC"
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "COMPOSE_FILE=docker-compose.yml" >> "$DEP/.env"
+COMPOSE_DISABLE_ENV_FILE=1 STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/docker-compose.macos.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && grep -qF "composefile $DEP/docker-compose.yml:$DEP/docker-compose.macos.yml" "$LOG" || fail "COMPOSE_DISABLE_ENV_FILE: rc=$RC"
+
+echo "== case 31e: DISABLE=0/false still reads .env; .env,other.env reads both; an explicit list beats DISABLE =="
+for envs in "COMPOSE_DISABLE_ENV_FILE=0" "COMPOSE_DISABLE_ENV_FILE=false" "COMPOSE_ENV_FILES=.env,other.env" "COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_ENV_FILES=.env"; do
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  echo "COMPOSE_FILE=docker-compose.yml" >> "$DEP/.env"; echo "A=1" > "$DEP/other.env"
+  for kv in $envs; do export "$kv"; done
+  STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+  unset COMPOSE_DISABLE_ENV_FILE COMPOSE_ENV_FILES
+  [ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "$envs: rc=$RC"
+done
+
+echo "== case 31f: a later explicit env file may set COMPOSE_FILE with blanks around = =="
+new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+echo "A=1" > "$DEP/first.env"; echo "COMPOSE_FILE = docker-compose.yml" > "$DEP/other.env"
+COMPOSE_ENV_FILES=first.env,other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] && ! grep -q "config_files" "$LOG" || fail "blanks around = in an explicit env file: rc=$RC"
+
 echo "== case 32: a running proxy (even one a profile enabled) is stopped and brought back by name; an unlistable project stops the run =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 AF_VERSION=0.54.0 run
