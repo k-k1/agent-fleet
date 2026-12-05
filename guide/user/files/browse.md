@@ -77,7 +77,7 @@ non-ASCII names come through unchanged.
 | Folders the file list never shows | They hold credentials and agent state ([below](#some-folders-are-not-shown)) |
 | Symbolic links, hard-linked files and special files | The toast gives their number |
 
-- **A folder that is too large is refused.** There are limits on files, folders, depth, size and the time spent reading; past one, a message names the limit and the download does not start. The numbers are in [Limits and defaults](../../ref/limits.md#fixed-in-the-product)
+- **A folder that is too large is refused.** There are limits on files, folders, depth, size and the time spent reading; past one, a message names the limit and the download does not start. The numbers are in [Limits and defaults](../../ref/limits.md#product-limits)
 - **One at a time.** A workspace builds one zip at a time. Pressing again while one is being built says it is busy
 - **The home folder itself** (the top of the tree) cannot be downloaded
 
@@ -120,4 +120,4 @@ the message names it. Rename the file or pick a folder without it.
 - [View documents and diagrams](view.md): read a file you opened
 - [Edit a file](edit.md): fix an open file in place
 - [Use the image gallery](../images/gallery.md): see a folder's images side by side
-- [Limits and defaults](../../ref/limits.md#fixed-in-the-product): the limits on zip downloads
+- [Limits and defaults](../../ref/limits.md#product-limits): the limits on zip downloads

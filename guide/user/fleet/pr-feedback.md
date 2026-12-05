@@ -20,7 +20,7 @@ The session no longer sits idle until you notice.
 
 ## Turn it on
 
-In **⚙ Settings → Sessions**, turn on **Tell sessions about their PR's feedback**. The screen is shown in [Start child sessions from a session](child-sessions.md#turn-it-on).
+In **⚙ Settings → Sessions**, turn on **Tell sessions about their PR's feedback**. The screen is shown in [Start child sessions from a session](child-sessions.md#enable-child-sessions).
 
 It spends turns and starts stopped sessions without your asking, so it is off by default.
 

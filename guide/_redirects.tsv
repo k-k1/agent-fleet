@@ -274,8 +274,8 @@ member/lite.md#8-when-youre-stuck-faq	user/troubleshooting/faq.md
 member/lite.md#first-moves-when-something-goes-wrong	user/troubleshooting/faq.md#what-to-try-first
 member/lite.md#faq	user/troubleshooting/faq.md
 member/01-first-day.md#log-in	user/start/quickstart.md#1-sign-in
-member/01-first-day.md#home-and-the-welcome-card--2-steps--picking-a-goal	user/start/quickstart.md#2-finish-the-two-steps-on-the-welcome-card
-member/01-first-day.md#its-fine-to-close-the-card	user/start/quickstart.md#its-fine-to-close-the-card
+member/01-first-day.md#home-and-the-welcome-card--2-steps--picking-a-goal	user/start/quickstart.md#2-complete-the-welcome-card-steps
+member/01-first-day.md#its-fine-to-close-the-card	user/start/quickstart.md#dismiss-the-welcome-card
 member/01-first-day.md#clone-your-first-repository	user/code/clone.md
 member/01-first-day.md#at-the-end-of-the-day--is-it-ok-to-stop-the-workspace	user/start/end-of-day.md
 member/01-first-day.md#a-new-version-is-available-and-the-restart-needed-badge	user/start/end-of-day.md#a-new-version-is-available-and-restart-needed
@@ -333,7 +333,7 @@ admin/03-audit-usage.md#running-time-running-time	admin/usage.md#read-running-ti
 admin/03-audit-usage.md#cloud-cost-cloud-cost	admin/usage.md#read-cloud-cost
 admin/03-audit-usage.md#faq	admin/audit.md#faq
 admin/04-mcp-outside.md#distributing-an-mcp-server-to-everyone-in-the-tenant-your-permission	admin/mcp-distribute.md
-admin/04-mcp-outside.md#only-remote-http-can-be-distributed	admin/mcp-distribute.md#before-you-start
+admin/04-mcp-outside.md#only-remote-http-can-be-distributed	admin/mcp-distribute.md#prerequisites
 admin/04-mcp-outside.md#decide-how-credentials-are-handled-this-is-the-important-one	admin/mcp-distribute.md#decide-how-credentials-are-handled
 admin/04-mcp-outside.md#when-it-takes-effect	admin/mcp-distribute.md#when-changes-arrive
 admin/04-mcp-outside.md#practical-notes	admin/mcp-distribute.md#rotate-a-token
@@ -449,9 +449,9 @@ operate/01-choose.md#start-here	operate/choose.md#start-with-compose
 operate/01-choose.md#what-ecs-actually-costs-you	operate/choose.md#choose-on-aws-cost
 operate/01-choose.md#fargate-starts-are-billed-by-the-nat	operate/choose.md#fargate-starts-are-billed-by-the-nat
 operate/01-choose.md#choosing-the-egress-route-on-aws	operate/choose.md#choose-the-egress-route-on-aws
-operate/01-choose.md#when-kubernetes-and-when-not	operate/choose.md#when-kubernetes-and-when-not
+operate/01-choose.md#when-kubernetes-and-when-not	operate/choose.md#when-to-choose-kubernetes
 operate/01-choose.md#where-the-procedure-is	operate/overview.md#where-the-commands-are
-operate/01-choose.md#what-you-cannot-change-later-without-pain	operate/choose.md#what-is-painful-to-change-later
+operate/01-choose.md#what-you-cannot-change-later-without-pain	operate/choose.md#settings-with-migration-cost
 operate/02-install.md#0-check-the-prerequisites	operate/install.md#before-you-start
 operate/02-install.md#1-prepare-the-configuration-file	operate/install.md#1-prepare-the-configuration-file
 operate/02-install.md#2-generate-the-secrets-put-afmasterkey-in-a-vault-at-this-point	operate/install.md#2-generate-the-secrets

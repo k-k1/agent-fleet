@@ -88,7 +88,7 @@ button at the bottom left of the pane.
 
 ## Good to know
 
-- There are limits on how many panes can be open, the view size and the frame rate ([Limits and defaults](../../ref/limits.md#fixed-in-the-product)). It is not meant for video or fast-moving screens
+- There are limits on how many panes can be open, the view size and the frame rate ([Limits and defaults](../../ref/limits.md#product-limits)). It is not meant for video or fast-moving screens
 - Switching the pane to another view or putting it in the background stops drawing, and the page is kept for a while. Come back soon and it is as you left it; later, it reopens from the same port and path
 - Stopping and starting the workspace, reloading the Console, or "**Reconnect**" reopens it from the same port and path automatically, but cookies and half-typed input do not come back
 - It is not a browser for outside URLs; it opens the workspace's ports only. Nor is it a replacement for developer tools

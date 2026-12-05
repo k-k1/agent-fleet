@@ -20,7 +20,7 @@ The deployment decides how long things wait and how they stop.
 | Force-stop a workspace from the admin screens | That workspace stops for certain |
 | Pause the deployment with `pause.sh` | What is billed by the hour stops, and the data stays |
 
-The default times are in [Limits and defaults](../../ref/limits.md#set-by-the-deployment). What tenant administrators see is in [Stop workspaces left idle](../../admin/resources/idle-stop.md).
+The default times are in [Limits and defaults](../../ref/limits.md#deployment-defaults-and-limits). What tenant administrators see is in [Stop workspaces left idle](../../admin/resources/idle-stop.md).
 
 ## Set the idle auto-stop times
 
@@ -66,7 +66,7 @@ A stopped workspace comes back when a member presses "**Start**". Two more thing
 | What | How long it keeps the workspace up |
 |---|---|
 | Background work (a dev server or a `run_in_background` task started by an idle session) | Up to the background hold limit. Past it, it no longer keeps the workspace up |
-| A Terminal session shown as "working" | Only while it shows signs of life. With no change for the "no sign of life" limit ([Fixed in the product](../../ref/limits.md#fixed-in-the-product)) it stops counting |
+| A Terminal session shown as "working" | Only while it shows signs of life. With no change for the "no sign of life" limit ([Product limits](../../ref/limits.md#product-limits)) it stops counting |
 | The "Keep awake" pin | No limit. Use it for genuinely long jobs |
 
 The "no sign of life" limit caps time without change, not total working time. What counts as a sign of life depends on the agent.
