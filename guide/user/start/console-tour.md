@@ -53,7 +53,7 @@ The upper group of icons selects which view appears in the left pane. Hover over
 | Icon | Left pane contents |
 |---|---|
 | Sessions | Lists cloned repositories with their sessions, followed by **Other sessions** (agents running in home). Shells and SSM sessions appear under **Terminals**, and memo auto-run executions appear under **Auto-run**. |
-| Active | Lists running sessions and sessions needing attention as cards grouped by repository or space. Child sessions collapse under their parent, all headings collapse, and the **Auto-run** and **Schedules** groups at the bottom list active unattended runs ([In the left pane: the Active view](../fleet/overview.md#in-the-left-pane-the-active-view)). |
+| Active | Lists running sessions and sessions needing attention as cards grouped by repository or space. Child sessions collapse under their parent, all headings collapse, and the **Auto-run** and **Schedules** groups at the bottom list active unattended runs ([In the left pane: the Active view](../fleet/overview.md#active-view-in-the-left-pane)). |
 | Shared sessions | Lists conversations shared by other members and handoffs waiting for a decision (count shown on the icon). |
 | Terminals | Lists all shells under their opening location (home, repository, or space) and all SSM sessions under their target host. Use the header to start a shell or SSM session and tidy stopped entries ([Find your shells and SSM sessions](../sessions/terminals.md)). |
 | Assistants | Lists chats that do not use a repository, along with **+**. |

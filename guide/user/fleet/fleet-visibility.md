@@ -3,51 +3,41 @@ audience: "anyone who wants a session to act with the other sessions in mind"
 source_of_truth: "The af tools every session gets (session state, context usage, the memo queue)"
 ---
 
-# Let a session see the fleet
+# Inspect fleet state from a session
 
 English | [日本語](fleet-visibility.ja.md)
 
-Every session can see the workspace it is part of: whether other sessions are running, and how full its own context is, without asking you.
-It can also leave you a note about something it noticed.
+Every session can inspect other sessions' states, its own context usage, and the memo queue. An agent can report a blocked session to the user or record findings outside the current task as memos.
 
-## How it works
+## Available information
 
-| What you do | What the agent does |
+These capabilities are available by default. They require no setup.
+
+| Information | Purpose |
 |---|---|
-| (nothing to set) | Checks other sessions' state and its own context usage |
-| Read the notes that pile up, and decide when and where to send them | Leaves a note about something it noticed outside what it was asked to do |
-| Answer a session stopped on a question or an approval | Tells you when it finds a session stopped like that |
+| Other sessions' states | Check whether a session is working, idle, or stopped. |
+| Current session's context usage | Decide whether to [hand off to a new session](../sessions/handoff.md#hand-off) before reaching the context limit. |
+| Memo queue | Check which memos are queued. |
 
-[Let sessions message each other](messages.md) is for telling; this is for seeing.
+## Record findings as memos
 
-## What a session can see
+A session can add one memo to the queue without interrupting its work. Example findings include a bug outside the current task or an outdated runbook.
 
-Every session has this from the start; there is no setting to turn on.
+- A session can correct its own memo if the information is inaccurate or incomplete.
+- Sessions cannot delete memos.
+- The user decides when to [send queued memos](../chat/memos.md) and which session receives them.
 
-| What it sees | What it is for |
-|---|---|
-| Other sessions' state | Checking whether the session it handed work to is working, idle or stopped |
-| Its own context usage | Deciding to hand the rest over to a new session before the context runs out ([Hand off to another session or agent](../sessions/handoff.md#hand-off)) |
-| The memo queue | Seeing what is waiting there |
+## Permissions and limits
 
-## Have it leave notes
+Sessions can detect when another session is waiting on a question or plan approval. The agent can notify the user. The prompt text is visible only to the user, who can respond.
 
-A session can add one memo to the memo queue: "there is another bug next to the function I fixed", "this runbook is out of date". It **leaves the report without stopping its work**.
+Use the [Fleet Operator](operator.md) or the Console to send instructions, respond to questions, approve plans, manage session lifecycles, or send queued memos. The following settings enable limited coordination from a session:
 
-- When it finds a memo it left was wrong or incomplete, it corrects that memo rather than adding a second one
-- It cannot delete memos
-- When and to which session the memos go is still your decision ([Collect memos and hand them over](../chat/memos.md))
-
-## What it cannot see or do
-
-- **It sees that another session is stopped on a question or a plan approval, but not the text.** Reading it would give a session material to answer, on your behalf, a question meant for you. A session that finds one stopped tells you, and goes no further
-- **It cannot drive other sessions.** Sending instructions, answering questions, approving plans, starting, stopping or deleting sessions and sending memos to sessions belong to the [Fleet Operator](operator.md) and the Console
-- The exceptions are what you turn on in Settings
-  - "Messages between sessions": send short messages and read other sessions' output ([Let sessions message each other](messages.md))
-  - "Starting sessions from sessions": start children and look after them ([Start child sessions from a session](child-sessions.md))
+- **Messages between sessions** enables agents to [send short messages and read recent output](messages.md).
+- **Starting sessions from sessions** enables agents to [start and manage child sessions](child-sessions.md).
 
 ## Related
 
-- [Let sessions message each other](messages.md)
-- [Hand work to the Fleet Operator](operator.md)
+- [Send messages between sessions](messages.md)
+- [Delegate work to the Fleet Operator](operator.md)
 - [Collect memos and hand them over](../chat/memos.md)
