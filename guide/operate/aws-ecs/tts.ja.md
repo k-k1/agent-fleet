@@ -66,7 +66,7 @@ TaskMemory=4096
 5. `30-ingress` を 2 つのパラメータ付きでデプロイし直します。この手順で Control Plane のタスクが置き換わります。
 
 > [!WARNING]
-> **`50-tts` を作る前に、イメージを ECR に入れておきます。** CloudFormation は ECS のサービスが安定するのを待つので、空のリポジトリに向けて作ったサービスは `CannotPullContainerError` を繰り返し、スタックは `CREATE_IN_PROGRESS` ののまま進行しません。あとからどの手順を踏んでも復旧できません。リポジトリが `20-platform` にあるのはこのためです。
+> **`50-tts` を作る前に、イメージを ECR に入れておきます。** CloudFormation は ECS のサービスが安定するのを待つので、空のリポジトリに向けて作ったサービスは `CannotPullContainerError` を繰り返し、スタックは `CREATE_IN_PROGRESS` のまま進行しません。あとからどの手順を踏んでも復旧できません。リポジトリが `20-platform` にあるのはこのためです。
 > そのため、スタックを作るときは必ず 1 回コールドスタートが発生します。CloudFormation は最初のタスクが動くのを待ち、そのあとでサービスを 0 台に戻します。
 
 Control Plane 側に必要なのは、`30-ingress` の 2 つのパラメータだけです。`AF_TTS_ECS_CLUSTER` と `AF_TTS_ECS_REGION` は既存の `AF_ECS_*` から決まり、`CpTaskRole` は必要な `ecs:DescribeServices` / `ecs:UpdateService` をすでに持っています。パラメータの詳細は `deploy/aws/ecs/cfn/PARAMETERS.md` の「Speech (the VOICEVOX engine)」にあります。
@@ -75,7 +75,7 @@ Control Plane 側に必要なのは、`30-ingress` の 2 つのパラメータ�
 
 ### 実行環境と Spot
 
-**テンプレートで配置先を明示します。** 通常は `LaunchType: FARGATE`、`UseSpot=on` では代わりに `CapacityProviderStrategy` を明示します（2 つは同時に書けません）。どちらも書かないと API のデフォルトは EC2 になり、2 vCPU のエンジンがワークスペースのスロットのプールに載ります。スイーパーの「ECS のタスクがないインスタンスは空き」という前提が崩れ、だれかのワークスペースが使うはずのスロットを占有します。
+**テンプレートでは配置先の明示を維持してください。** 通常は `LaunchType: FARGATE`、`UseSpot=on` では代わりに `CapacityProviderStrategy` を明示します（2 つは同時に書けません）。どちらも書かないと API のデフォルトは EC2 になり、2 vCPU のエンジンがワークスペースのスロットのプールに載ります。スイーパーの「ECS のタスクがないインスタンスは空き」という前提が崩れ、だれかのワークスペースが使うはずのスロットを占有します。
 
 **`UseSpot=on` はデフォルトではありません。** Fargate Spot は約 70 % 安く、中断されても Polly に切り替わるだけです。エンジンは状態を持たず、消えたタスクは失敗ではなく置き換え（`tts.engine.replaced`）として扱います。デフォルトでオフなのは、アイドル停止ですでに費用が小さいことと、容量不足が「エンジンがいつまでも起動しない」という形で現れるためです。
 

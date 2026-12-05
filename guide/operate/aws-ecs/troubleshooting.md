@@ -60,7 +60,7 @@ Diagnosis common to every deployment type is in [Find the cause from the symptom
 
 ### Start answers `starting` at once
 
-`POST /api/workspace/start` does not wait for the start: it returns the live state, normally `starting`, as soon as the ECS service sits at `desiredCount 1`.
+This response is expected. `POST /api/workspace/start` returns the current state, normally `starting`, as soon as ECS sets the service to `desiredCount 1`.
 
 - Poll `GET /api/workspace` for the transition to `running`. The Console polls every 4 seconds and walks the start to `running` without a reload.
 - The Control Plane waits for the Agent in the background and logs one line, `ecs start: service <name> Agent healthy <n>s after Start`. That wait is 300 seconds by default, longer than any request may take.
@@ -74,20 +74,20 @@ Diagnosis common to every deployment type is in [Find the cause from the symptom
 
 Fargate keeps no image cache between tasks, so every start pulls the whole image.
 
-| Case | Time taken (measured in a sandbox). |
+| Case | Time taken (measured in a sandbox) |
 |---|---|
-| First start on a fresh home | About 126 seconds. |
-| Stop → start on a home that has been used | 128–218 seconds. |
+| First start on a fresh home | About 126 seconds |
+| Stop → start on a home that has been used | 128–218 seconds |
 
 In a separate measurement, a stop → start on a used home (about 101 seconds) broke down as follows. The image pull is about 35% of it.
 
-| Stage | Time. |
+| Stage | Time |
 |---|---|
-| ECS creates the task | 4–8 seconds. |
-| Provisioning (ENI attach) | 16 seconds. |
-| Image pull | 35 seconds. |
-| EFS mount and container create | About 25 seconds. |
-| Entrypoint | 21 seconds. |
+| ECS creates the task | 4–8 seconds |
+| Provisioning (ENI attach) | 16 seconds |
+| Image pull | 35 seconds |
+| EFS mount and container create | About 25 seconds |
+| Entrypoint | 21 seconds |
 
 - On a fresh home the entrypoint installs the CLIs once (about 60 seconds for all of them). That is network time, not an image pull, and it does not recur: `~/.local` stays on EFS.
 - Starting again right after a stop (within a minute or two) overlaps with the previous task's teardown, and ECS takes 40–143 seconds just to create the task. Normal operation does not do that. When you compare times, state the gap between the stop and the start.

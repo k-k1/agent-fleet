@@ -46,7 +46,7 @@ v0.26.0 より前に構築した `Persistence=retain` のデプロイメント�
 
 ## `update.sh` によるアップグレード
 
-通常はこのスクリプトを使います。手で上げる手順を 1 つにまとめたもので、compose の `docker compose pull && docker compose up -d` にあたります。
+通常はこのスクリプトを使います。手動アップグレードの手順を 1 つのコマンドで実行し、compose の `docker compose pull && docker compose up -d` にあたります。
 
 ```bash
 VERSION=<v> ./update.sh --profile <p> --region <r>          # push 済みのタグをデプロイする
@@ -158,7 +158,7 @@ ECR リポジトリを所有する `20-platform` を先にデプロイします�
 ## パラメータを空に戻す
 
 `aws cloudformation deploy --parameter-overrides Key=` では、動いているスタックの値が空になりませんでした（「No changes」）。CLI は空の値を送っていて、原因はわかっていません。
-`update.sh` と `standup.sh` は、空にする必要のある値を自分で空にし、読み戻して確認します。手で空にするときは `clear-params.sh` を使います。
+`update.sh` と `standup.sh` は、空にする必要のある値を自分で空にし、読み戻して確認します。手動で空にするには `clear-params.sh` を使います。
 
 ```bash
 ./clear-params.sh --profile <p> --region <r> --stack <stack> <Key>...
@@ -214,7 +214,7 @@ Control Plane は、内部 git のリポジトリとその LFS オブジェク�
 
    テナントごとに、管理者がそのテナント内の自分のワークスペースで実行します。ワークスペースの Git は内部 Git 用の認証設定を使用します。外部のマシンでは認証エラーになります。
 
-   再起動後も残るホームディレクトリの配下で作業します。Console の設定にある「内部リポジトリ」から clone URL を取得します。
+   再起動後も残るホームディレクトリの配下で作業します。Console の「**設定**」→「**内部リポジトリ**」から clone URL を取得します。
 
    エラーが発生すると関数は停止します。Control Plane が「not found」を返したリポジトリだけを消失として扱います。再実行の前に、対象の `<name>.git` を削除します。
 
@@ -360,7 +360,7 @@ v0.34.x の `00-network` には、ポリシーのない S3 のゲートウェイ
 |---|---|
 | 手順 5 の前 | プライベートサブネットの S3 は、すでに NAT を通っています。 |
 | 手順 5 のあと | `S3EndpointEnabled=false` にすると、`S3Endpoint` の *Remove* だけになります。 |
-| `00-network` を v0.34.x のテンプレートへのロールバック | 6 つのリソースが消え、`S3Endpoint` はポリシーなしに戻ります。先にワークスペース用のサブネットで動くワークスペースをすべて止めます。そのあと `update.sh` が `30-ingress` の `WorkspaceSubnets` を消します（ID がなくなるため）。 |
+| `00-network` の v0.34.x テンプレートへのロールバック | 6 つのリソースが消え、`S3Endpoint` はポリシーなしに戻ります。先にワークスペース用のサブネットで動くワークスペースをすべて止めます。そのあと `update.sh` が `30-ingress` の `WorkspaceSubnets` を消します（ID がなくなるため）。 |
 
 v0.34.x に戻すと、v0.34.x が知らないパラメータ（`GatewayEipAllocationId` と `GatewayEipAddress` など）も消えます。次に `EgressRoute=gateway` に切り替えるときは、両方をもう一度渡してください。
 
@@ -370,4 +370,4 @@ v0.34.x に戻すと、v0.34.x が知らないパラメータ（`GatewayEipAlloc
 - [ECS に構築する](install.ja.md)
 - [テンプレートのサイズの上限に気をつける](template-size.ja.md)
 - [スロットを入れ替える・止める](slot-maintenance.ja.md)
-- [ECS で困ったとき](troubleshooting.ja.md)
+- [ECS のトラブルシューティング](troubleshooting.ja.md)

@@ -61,7 +61,7 @@ TaskMemory=4096
 
 1. Deploy `20-platform` (it creates the repository).
 2. `crane copy` the image into ECR.
-3. Deploy `50-tts`
+3. Deploy `50-tts`.
 4. Scale it to 0 with `ecs update-service --desired-count 0`.
 5. Re-deploy `30-ingress` with the two parameters. This step replaces the Control Plane task.
 
@@ -75,9 +75,9 @@ The Control Plane side needs only `30-ingress`'s two parameters. `AF_TTS_ECS_CLU
 
 ### Launch type and Spot
 
-The template explicitly selects `LaunchType: FARGATE` for standard capacity or `CapacityProviderStrategy` when `UseSpot=on`. These properties are mutually exclusive. If neither is set, the ECS API defaults to EC2 and places the 2 vCPU engine in the workspace slot pool. This uses a workspace slot and violates the sweeper assumption that an instance with no ECS tasks is idle.
+Keep an explicit placement setting in the template. It selects `LaunchType: FARGATE` for standard capacity or `CapacityProviderStrategy` when `UseSpot=on`. These properties are mutually exclusive. If neither is set, the ECS API defaults to EC2 and places the 2 vCPU engine in the workspace slot pool. This uses a workspace slot and violates the sweeper assumption that an instance with no ECS tasks is idle.
 
-Fargate Spot is about 70% cheaper. An interruption falls back to Polly. The engine is stateless and the controller records a lost task as a replacement (`tts.engine.replaced`). Spot is off by default because idle stop already limits costs and insufficient Spot capacity can delay startup indefinitely.
+Fargate Spot is about 70% cheaper. An interruption falls back to Polly. The engine is stateless and the controller records a lost task as a replacement (`tts.engine.replaced`) rather than a failed start. Spot is off by default because idle stop already limits costs and insufficient Spot capacity can delay startup indefinitely.
 
 Switching `UseSpot` changes the placement, which CloudFormation applies by **replacing the service**. A new service starts at desired 1, so expect a cold start, and scale it back to 0.
 

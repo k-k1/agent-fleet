@@ -300,7 +300,7 @@ It takes two steps, and the second one is yours to time.
 
    Review the change set (it modifies the file system's security group and nothing else), then execute it.
 
-| If | Then |
+| Symptom or action | Resolution |
 |---|---|
 | A Start fails with "mounting access point ... failed" in the Control Plane's log | The slots cannot reach the mount targets. `40-ec2-pool` was not updated, or it names another data stack (`DataStackName`). Nothing is quarantined; start again after fixing it |
 | You go back to a release from before this one | Set `EfsWorkspaceIngress=allow` first. The old release mounts EFS from the task |
