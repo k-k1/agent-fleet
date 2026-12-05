@@ -184,13 +184,14 @@ ver_gt() { # ver_gt <a> <b> : a is newer than b
 CP_ID="$(docker compose ps -a -q cp 2>/dev/null)" \
   || die "cannot list the Control Plane container (docker compose ps failed): nothing was changed"
 CP_ID="${CP_ID%%$'\n'*}"
-# Compose reads COMPOSE_FILE from the default .env only when COMPOSE_ENV_FILES does not name
-# other env files, and accepts the `KEY: value` spelling there as well as `KEY=value`.
+# Compose reads COMPOSE_FILE from the default .env unless COMPOSE_DISABLE_ENV_FILE is set or
+# COMPOSE_ENV_FILES names other files, and accepts the `KEY: value` spelling there as well as `KEY=value`.
 env_compose_file() {
-  [ -z "${COMPOSE_ENV_FILES:-}" ] || return 0
+  [ -z "${COMPOSE_DISABLE_ENV_FILE:-}" ] || return 0
+  case "${COMPOSE_ENV_FILES:-}" in ""|.env|./.env|"$HERE/.env") ;; *) return 0 ;; esac
   local v; v="$(envval COMPOSE_FILE)"
   if [ -z "$v" ]; then
-    v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE:[[:space:]]*//p' .env | tail -n 1)"
+    v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE[[:space:]]*:[[:space:]]*//p' .env | tail -n 1)"
     v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
   fi
   printf '%s' "$v"
