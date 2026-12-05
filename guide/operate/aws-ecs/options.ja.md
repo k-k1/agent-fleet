@@ -21,7 +21,7 @@ ECS デプロイメントの任意機能をスタックパラメータで有効�
 | `WorkspaceDekRandom` | `30-ingress` | ホームごとに別のキーを持たせる（KMS のときだけ） |
 | `McpEnabled` / `McpOAuth` | `30-ingress` | `/mcp` を公開し、外のクライアントを OAuth でサインインさせる |
 | `ProvidedRoutes` | `30-ingress` | デプロイメントが費用を持つ Bedrock を、予算の中でメンバーに使わせる（受け入れの確認用） |
-| タイマー・GitHub サインイン・外部のエンジン | `30-ingress` | Control Plane の時間の設定、GitHub でのサインインの追加の設定、LAN や別のデプロイメントのエンジン |
+| タイマー、GitHub サインイン、外部のエンジン | `30-ingress` | Control Plane の時間の設定、GitHub でのサインインの追加の設定、LAN や別のデプロイメントのエンジン |
 | `WafRateLimitPer5Min` / `WafIpReputation` | `30-ingress` | ALB の前に AWS WAF を置く |
 
 ## スタックパラメータを更新する
@@ -188,7 +188,7 @@ aws cloudformation deploy --stack-name <ingress スタック> --template-file cf
 
 **手順 2 が失敗したら、更新を保留します。** 先に `update.sh` を実行してはいけません。定時実行やキューのものを含め、ワークスペースがオプトアウトなしで起動し、そこから送られた利用状況テレメトリは、再起動しても取り消せません。エラーを読み、リリースがデフォルト値のないパラメーターを追加していたら、同じ `--parameter-overrides` にそれを加えて再実行します。値が `1` になるまでは、ワークスペースを起動させないでください（スケジュールとキューを止め、停止中のワークスペースは停止したままにします）。この通信を許容できるデプロイメントは、先に更新してから `ImageTag=<VERSION>` で同じデプロイを適用し、その間に起動したワークスペースをすべて停止して開始する方法も取れます。
 
-## タイマー・GitHub サインイン・外部のエンジンを設定する
+## タイマー、GitHub サインイン、外部のエンジンを設定する
 
 ```bash
 aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-ingress.yaml --s3-bucket "$CFN_BUCKET" --s3-prefix cfn \
@@ -200,11 +200,11 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 
 | 種類 | パラメータ |
 |---|---|
-| タイマー | `SessionIdleTimeout`・`InteractionIdleTimeout`・`WsIdleTimeout`・`PresenceIdleTimeout`・`BackgroundHoldMax`・`WorkspaceStartDeadline`・`UsageSampleInterval`・`AgentSilentStopAfter` |
-| GitHub でのサインイン | `GithubLoginClientId`・`GithubLabelJa`・`GithubLabelEn`・`GithubMembershipTtl`・`GithubMembershipGrace` |
+| タイマー | `SessionIdleTimeout`、`InteractionIdleTimeout`、`WsIdleTimeout`、`PresenceIdleTimeout`、`BackgroundHoldMax`、`WorkspaceStartDeadline`、`UsageSampleInterval`、`AgentSilentStopAfter` |
+| GitHub でのサインイン | `GithubLoginClientId`、`GithubLabelJa`、`GithubLabelEn`、`GithubMembershipTtl`、`GithubMembershipGrace` |
 | Claude のテレメトリ関連の変数 | `ClaudeKeepTelemetryGates`（`1` で claude の `DISABLE_TELEMETRY` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` を設定したままにする。[Claude のテレメトリ関連の変数を設定したままにする](../secure/controls.ja.md#claude-のテレメトリ関連の変数を設定したままにする)） |
-| 外部のエンジン | `LlmUrl`・`ComfyUrl`・`RemoteEngineUrl`・`RemoteEngineKeys` |
-| Web Push | `WebPush`・`WebPushSubject`・`WebPushEndpointHosts`・`NotificationDrainInterval`（[Web Push をオンにする](../run/web-push.ja.md#ecs-で使う)） |
+| 外部のエンジン | `LlmUrl`、`ComfyUrl`、`RemoteEngineUrl`、`RemoteEngineKeys` |
+| Web Push | `WebPush`、`WebPushSubject`、`WebPushEndpointHosts`、`NotificationDrainInterval`（[Web Push をオンにする](../run/web-push.ja.md#ecs-で使う)） |
 
 タイマーの意味とデフォルト値は [アイドル停止と強制停止を使う](../run/idle-stop.ja.md) と [上限とデフォルト値](../../ref/limits.ja.md) にあります。
 
@@ -245,7 +245,7 @@ aws cloudformation deploy --stack-name <ingress stack> --template-file cfn/30-in
 
 Core rule set、SQLi、XSS、LFI のルールは、あえて用意していません。
 
-- この製品では、チャットのメッセージ、ファイルの書き込み、ターミナルの入力など、ふつうのリクエストの本文にソースコードやシェルのコマンドが入ります。`'; DROP TABLE`・`../../etc/passwd`・`<script>` は正しい通信です。
+- この製品では、チャットのメッセージ、ファイルの書き込み、ターミナルの入力など、ふつうのリクエストの本文にソースコードやシェルのコマンドが入ります。`'; DROP TABLE`、`../../etc/passwd`、`<script>` は正しい通信です。
 - これらのルールは、実際の作業をランダムに 403 で拒否します。誰かが WAF を疑うより先に、製品の不具合に見えてしまいます。
 - WAF はデフォルトで本文の先頭 8 KB しか見ないので、シグネチャのルールは見た目ほどの効果がありません。
 

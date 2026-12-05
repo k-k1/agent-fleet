@@ -1,6 +1,6 @@
 ---
 audience: "AWS の ECS デプロイメントを、スクリプトで記録、一時停止、撤去、再構築するデプロイメント管理者"
-source_of_truth: "`deploy/aws/ecs/capture-env.sh`・`pause.sh`・`teardown.sh`・`standup.sh` とその `--help`"
+source_of_truth: "`deploy/aws/ecs/capture-env.sh`、`pause.sh`、`teardown.sh`、`standup.sh` とその `--help`"
 ---
 
 # スクリプトで構築、一時停止、撤去する

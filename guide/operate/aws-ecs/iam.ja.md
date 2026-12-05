@@ -30,7 +30,7 @@ source_of_truth: "`deploy/aws/ecs/cfn/*.yaml` が作るリソースと、`releas
 | backup | `10-data` の EFS のバックアップボールトとバックアッププラン（`Persistence=retain`）、バックアップと復元、撤去 | CreateBackupVault/DescribeBackupVault/DeleteBackupVault/ListBackupVaults、BackupPlan の Create/Get/Update/Delete、BackupSelection の Create/Get/Delete、ListBackupPlans。デフォルトの `aws/backup` キーへの `backup-storage:MountCapsule` と `kms:CreateGrant`/`DescribeKey`。StartBackupJob/StartRestoreJob/DescribeRestoreJob、ListRecoveryPointsByBackupVault/DeleteRecoveryPoint、`10-data` のバックアップのロールへの `iam:PassRole` |
 | kms | `10-data` の Control Plane のキー（`CustodianKmsKey=create` のときだけ） | CreateKey、PutKeyPolicy、EnableKeyRotation、DescribeKey、TagResource、CreateAlias/DeleteAlias、ScheduleKeyDeletion（`Persistence=delete` でスタックを消すとき） |
 | rds | `10-data` のインスタンス | CreateDBInstance/DeleteDBInstance/CreateDBSubnetGroup/Describe*（ManageMasterUserPassword には、RDS が管理するシークレットへの `secretsmanager:*` と `kms:DescribeKey` も必要） |
-| elasticloadbalancing | `30-ingress` の ALB・ターゲットグループ・リスナー | ロードバランサー・ターゲットグループ・リスナーの Create/Delete/Describe/Modify |
+| elasticloadbalancing | `30-ingress` の ALB、ターゲットグループ、リスナー | ロードバランサー、ターゲットグループ、リスナーの Create/Delete/Describe/Modify |
 | acm | `30-ingress` の証明書 | RequestCertificate/DeleteCertificate/DescribeCertificate |
 | route53 | DNS 検証とエイリアス | ChangeResourceRecordSets/GetHostedZone/ListResourceRecordSets（そのゾーンに対して） |
 | logs | ロググループ | CreateLogGroup/DeleteLogGroup/PutRetentionPolicy/Describe* |

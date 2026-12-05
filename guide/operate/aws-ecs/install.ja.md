@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | デプロイメント設定の記録 | 構築のあとで、[手順 4](#パラメータファイルから構築する) と同じように `capture-env.sh` を実行します。 |
 
 - IdP にリダイレクト URI `https://<fqdn>/oauth2/callback` を登録します（[手順 2](#2-idp-にリダイレクト-uri-を登録する)）。最後にスクリプトが表示します。
-- ECR リポジトリ名が固定されているため、同じ AWS アカウントとリージョンには 1 つのデプロイメントを構築できます。
+- ECR リポジトリ名が固定されているため、各 AWS アカウントで構築できるデプロイメントは、リージョンごとに 1 つです。
   - 同じアカウントで 2 つ目を構築する場合は、別のリージョンとスタック名プレフィックスを指定します。デフォルトのプレフィックスは `af-ecs` で、スタック名は `<prefix>-network` から `<prefix>-ingress` です。IAM ロール名にはスタック名が入り、リージョンは入りません。
   - リポジトリまたは同名の IAM ロールを別のデプロイメントが所有している場合、`standup.sh` はリソースを作成する前に終了します。
 - 質問なしで構築するときは、答えをすべて `AF_INSTALL_*` の変数か、`AF_INSTALL_ANSWERS` で指定したファイルで渡し、`AF_INSTALL_YES=1` を付けます。変数の一覧は[スクリプトの冒頭](https://github.com/k-k1/agent-fleet/blob/main/deploy/release/dist-repo/install-ecs.sh)にあります。
@@ -60,9 +60,9 @@ curl -fsSL https://raw.githubusercontent.com/k-k1/agent-fleet-dist/main/install-
 | ファイル | 中身 |
 |---|---|
 | `env` | ネットワーク、データ、プラットフォームのスタック名。すべてデフォルト値です。ingress のスタックは `--stack` で名前を付けます |
-| `params/00-network`・`10-data`・`20-platform` | よく変えるパラメータだけです。残りはテンプレートのデフォルト値になります |
+| `params/00-network`、`10-data`、`20-platform` | よく変えるパラメータだけです。残りはテンプレートのデフォルト値になります |
 | `params/30-ingress` | Console の名前とゾーン、サインインを許す人、IdP。`<fill-in: …>` はここにあります |
-| `optional/40-ec2-pool`・`50-tts`・`60-engines` | 使う層のファイルを `params/` に写します。ファイルがあることが依頼になります。プールを使うときは、`params/30-ingress` に `WsRuntime=ecs-ec2` も書きます |
+| `optional/40-ec2-pool`、`50-tts`、`60-engines` | 使う層のファイルを `params/` に写します。ファイルがあることが依頼になります。プールを使うときは、`params/30-ingress` に `WsRuntime=ecs-ec2` も書きます |
 
 1. [サービスリンクロール](#アカウントの前提条件)を作り、[シークレットを SSM に入れ](#1-control-plane-のシークレットを-ssm-に入れる)ます（事前確認がそれらの有無を調べます）。`crane` も入れておきます。IdP にはリダイレクト URI を登録します（[手順 2](#2-idp-にリダイレクト-uri-を登録する)）。
 2. リポジトリのルートで、ディレクトリをリポジトリの外へ写して埋めます。ゾーンやアドレスが含まれるため、写しはリポジトリの外に置きます。
@@ -129,7 +129,7 @@ Billing のコンソールの「IAM ユーザーとロールによる請求情�
 | `00-network` | `CAPABILITY_IAM` | egress ゲートウェイのインスタンスロールを宣言している |
 | `10-data` | `CAPABILITY_AUTO_EXPAND CAPABILITY_IAM` | `Transform: AWS::LanguageExtensions` を宣言している。`Persistence=retain` では、AWS Backup が EFS のバックアップに使う、名前のない IAM ロールも作る |
 | `20-platform` | `CAPABILITY_NAMED_IAM` | 名前付きの IAM ロールを作る |
-| `40-ec2-pool`・`60-engines`・`30-ingress` | `CAPABILITY_NAMED_IAM` | Control Plane のタスクロールに、名前付きの管理ポリシーを付ける |
+| `40-ec2-pool`、`60-engines`、`30-ingress` | `CAPABILITY_NAMED_IAM` | Control Plane のタスクロールに、名前付きの管理ポリシーを付ける |
 
 足りないと、変更セットは `InsufficientCapabilitiesException … Requires capabilities : [CAPABILITY_IAM]` などで拒否されます。
 

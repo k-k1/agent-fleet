@@ -98,7 +98,7 @@ ImageEnabled=true
 
 | パラメータ | 中身 |
 |---|---|
-| `<Role>Enabled` | その役があるかどうか。サービス・DNS 名・エンジン表の行がすべてこれで決まる。何を読み込むかは、ここでは決めない |
+| `<Role>Enabled` | その役があるかどうか。サービス、DNS 名、エンジン表の行がすべてこれで決まる。何を読み込むかは、ここでは決めない |
 | `LlmInstanceClasses` | インスタンスの形。GPU の段のはしごで、最初の段がデフォルト。`buy` の列を足した形でも書ける。インスタンスの形を宣言できるのはここだけで、どちらも宣言しないデプロイメントはエンジンを起動できない |
 | `LlmStorageGiB` | ルートボリューム（デフォルトは 120 GiB）。S3 から取るモデルとイメージがすべて収まるサイズにする |
 
@@ -126,7 +126,7 @@ ImageEnabled=true
 |---|---|
 | `llm/<name>.gguf`、`llm/loras/` | llama.cpp のモデルと LoRA |
 | `image/checkpoints/` | 1 ファイルのチェックポイント（SDXL など） |
-| `image/loras/`・`image/vae/`・`image/text_encoders/`・`image/diffusion_models/` | 分かれたモデルの部品 |
+| `image/loras/`、`image/vae/`、`image/text_encoders/`、`image/diffusion_models/` | 分かれたモデルの部品 |
 
 インスタンスは S3 Bucket をそのままミラーします。`image/checkpoints/x.safetensors` は `/models/image/checkpoints/x.safetensors` になります。キーがそのままパスなので、別の名前を対応させて管理する必要はありません。
 
