@@ -8,10 +8,10 @@ source_of_truth: "the Console's tenant settings, Operations › Members, the mem
 English | [日本語](remove.ja.md)
 
 When someone leaves or moves, a tenant administrator can complete every step.
-First, use **Remove member** to stop their access. Their card stays in the roster so you can delete their home directory and backups.
+First, use **Remove member** to stop their access. Their card stays in the roster so you can continue deleting their home directory and backups.
 Once the remaining steps are complete, you can permanently delete the member from the roster.
 
-## Operation summary
+## Overview
 
 Removing a member denies access from the next request, closes existing connections, and stops the workspace. Home cleanup preserves logins and connections; backups require separate deletion.
 
@@ -32,7 +32,7 @@ Removing a member also stops a running workspace. Step 2 is there for when it di
 
 ### 1. Remove the member
 
-- A signed sign-in cookie cannot be revoked person by person, so this is what actually stops access.
+- Signed sign-in cookies cannot be revoked individually. Removing membership denies subsequent access.
 - The workspace, home and stored credentials are kept. If it was a mistake, add the same email address again ([Add a member](add.md#you-want-a-removed-member-back)).
 - Their schedules pause, and resume when they are added back.
 - Tick "Also destroy their workspace and home (irreversible)" in the confirmation and the workspace and home are destroyed together with the removal.
@@ -43,7 +43,7 @@ Everything in the home is erased except logins and connections.
 
 | Kept | Erased |
 |---|---|
-| Connections, git credentials, SSH keys, Claude and Codex logins | `~/repos` (uncommitted changes too), caches, everything else in the home |
+| Connections, git credentials, SSH keys, Claude and Codex logins | `~/repos` (uncommitted changes too), caches, everything else in the home. |
 
 - Logins and connections go only when the workspace is destroyed.
 - Some deployments do not offer **Clean home**. There, the home is erased by **Destroy workspace**, offered once the member is removed. Anything it could not delete is listed.
@@ -58,15 +58,15 @@ Everything in the home is erased except logins and connections.
 
 | Deployment | Behaviour |
 |---|---|
-| Fargate (`ecs`) | Clean home and destroy run as a task that takes a few minutes |
-| EC2 slot pool (`ecs-ec2`) | Destroy runs the same task to erase what is left on EFS |
+| Fargate (`ecs`) | Clean home and destroy run as a task that takes a few minutes. |
+| EC2 slot pool (`ecs-ec2`) | Destroy runs the same task to erase what is left on EFS. |
 
-- The button answers at once, and the outcome is written to the audit log when it finishes.
-- If the Control Plane restarts meanwhile, the outcome is not written. How to tell how it ended is in [Deployment targets](../../ref/deploy-targets.md).
+- The operation returns immediately, and the outcome is written to the audit log when it finishes.
+- If the Control Plane restarts meanwhile, the outcome is not written. For instructions to verify the outcome, see [Deployment targets](../../ref/deploy-targets.md).
 
 ## Delete the member from the roster
 
-A removed member stays on the roster marked "removed", so that steps 2 to 4 remain within reach later.
+A removed member stays on the roster badgeed "removed", so that administrators can complete steps 2 to 4 later.
 
 1. In the removed member's **Operations**, press **Destroy workspace**. The home and whatever was created for this person's workspace are deleted. **This cannot be undone**.
 2. Once it is destroyed, **Delete this member** appears in the same place; press it.
@@ -75,7 +75,7 @@ A removed member stays on the roster marked "removed", so that steps 2 to 4 rema
 
 | Deleted | Kept |
 |---|---|
-| Quotas, access tokens, SSM settings, schedules, memos, notifications, session shares | Audit log, cloud cost, running time |
+| Quotas, access tokens, SSM settings, schedules, memos, notifications, session shares | Audit log, cloud cost, running time. |
 
 - There is no undo. Inviting the same person again starts a brand new member.
 - The audit log and cost stay so that offboarding cannot erase its own record and past months' cost does not change afterwards.
@@ -86,7 +86,7 @@ A removed member stays on the roster marked "removed", so that steps 2 to 4 rema
 
 The workspace has not fully stopped. Press **Force-stop the workspace** in the member detail.
 
-### An old git token may be out there
+### An old Git token may be exposed
 
 A removed member's token can be replaced too. Do it before inviting them back ([Replace a member's Git token](git-token.md)).
 
