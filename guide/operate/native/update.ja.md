@@ -61,18 +61,18 @@ systemctl --user edit agent-fleet-update.service   # 下の 2 行を追加して
 
 ```ini
 [Service]
-Environment=AF_VERSION=<v>
+Environment=AF_VERSION=x.y.z
 ```
 
-`systemctl --user show agent-fleet-update.service -p Environment` で反映を確認できます。drop-in は `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agent-fleet-update.service.d/` に保存されます。
+版は先頭の `v` を付けずに書きます（`v0.43.0` ではなく `0.43.0`）。固定するのは今使っている版にしてください。古い版に固定すると、タイマーが `af` のリンクをその版へ戻し、非対応のダウングレードになります。`systemctl --user show agent-fleet-update.service -p Environment` で反映を確認できます。drop-in は `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agent-fleet-update.service.d/` に保存されます。
 
-`af update` は固定バージョンを取得対象とし、インストール済みの場合は更新を省略します。
+`af update` は固定バージョンを取得対象とし、`af` のリンクがすでにその版を指している場合は更新を省略します。
 
 > [!WARNING]
 > `agent-fleet-update.service` 本体は編集しないでください。インストーラーは自動更新を設定するたびにこのファイルを書き直し、変更が失われます。drop-in のディレクトリは書き換えられません。
 
 > [!NOTE]
-> 固定の対象は日次タイマーだけです。`agent-fleet.service` は `af` のシンボリックリンクの指す版を起動し、`install.sh` を再実行すると最新版に移ります。同じ版を保つには、インストーラーの再実行時とシェルから `af update` を実行するときにも `AF_VERSION=<v>` を付けてください。
+> 固定の対象は日次タイマーだけです。`agent-fleet.service` は `af` のシンボリックリンクの指す版を起動し、`AF_VERSION` を付けずに `install.sh` を再実行すると、リンクが最新版を指します。同じ版を保つには、インストーラーの再実行時とシェルから `af update` を実行するときにも `AF_VERSION=x.y.z` を付けてください。
 
 ## tar で入れ替える
 
