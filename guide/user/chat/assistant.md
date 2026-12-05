@@ -1,150 +1,135 @@
 ---
-audience: "People who want to ask an AI a question without a repository"
-source_of_truth: "The Console's Assistants view of the left pane, and the Settings > Assistant screen"
+audience: "users who want to ask an AI questions without using a repository"
+source_of_truth: "the Console's Assistants view in the left pane, and the Settings > Assistant screen"
 ---
 
 # Ask an assistant
 
 English | [日本語](assistant.ja.md)
 
-The **Assistants** view of the left pane lets you talk to an AI without a repository. It suits quick questions,
-translating or summarizing text, and checking how Agent Fleet works.
-
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Pick an assistant and start a chat | Answers in that assistant's role, within the tools it is allowed |
-| Send a question or a text | Answers in the conversation. It does not change files |
-| Compact a long conversation | Summarizes the conversation so far and carries on with only the summary and the work plan |
-| Write a work plan | Receives the plan word for word, after a compaction and in a new chat alike |
+Use the **Assistants** view in the left pane to chat with an AI without attaching a repository. Assistant chats are suited for quick questions, translating or summarizing text, and checking how Agent Fleet works.
 
 ## Choose between a chat and a session
 
 | Use | Good for |
 |---|---|
-| A chat (assistant) | Quick questions, translation, summaries, polishing a text. Anything where an answer on the spot is enough |
-| A session | Work that reads and writes files, code changes, processing large files in bulk |
+| Chat (assistant) | Quick questions, translations, summaries, and text editing that finish in a single conversation. |
+| Session | Reading and writing files, modifying code, and batch processing large files. |
 
-A chat has no working folder and creates no files. When the work produces a file, such as saving a translation to a
-new file, ask a session instead ([Start a session](../sessions/start.md)).
+An assistant chat has no working directory and does not create or edit files. For tasks that produce files, such as saving a translation to a new file, start a session instead ([Start a session](../sessions/start.md)).
 
 ## Start a chat
 
-1. Press **+** ("**New chat**") in the header of the **Assistants** view
-2. Pick the assistant you want to talk to. Nothing is saved until you send the first message
+1. Click **+** (**New chat**) in the header of the **Assistants** view.
+2. Select an assistant. The conversation is not saved until you send the first message.
 
 ![The "New chat" list opened from "+" in the Assistants view: Agent Fleet Assistant, Fleet Operator and SRE Assistant marked "Built-in", the member's own Release-notes translator, and "Create assistant" at the bottom](../../assets/chatpages-picker-en-light.webp)
 
-Three assistants come ready to use (marked "**Built-in**" in the list).
+Three built-in assistants are available out of the box (marked **Built-in** in the list):
 
-| Assistant | What it does |
+| Assistant | Role |
 |---|---|
-| Agent Fleet Assistant | Explains how to use Agent Fleet. It answers while checking the current state of your workspace, such as which sessions are running |
-| Fleet Operator | Directs your sessions from the chat: starting, instructing and stopping them, and checking and sending the memo queue ([the Fleet Operator](../fleet/operator.md)) |
-| SRE Assistant | A partner for incident response and monitoring. With PagerDuty, Grafana, CloudWatch and the like connected, it reads the real state while it helps (read-only) |
+| Agent Fleet Assistant | Explains how to use Agent Fleet and checks live workspace state, such as running sessions, when answering. |
+| Fleet Operator | Manages sessions from chat—launching, instructing, and stopping sessions, as well as reading and sending the memo queue ([the Fleet Operator](../fleet/operator.md)). |
+| SRE Assistant | Assists with incident response and monitoring. When PagerDuty, Grafana, CloudWatch, or similar integrations are connected, it reads live operational state (read-only). |
 
-Make your own, for translation or anything else, with "**Create assistant**" in the same list ([Use translation and purpose-built assistants](purpose-assistants.md)).
+To create custom assistants for translation or other recurring tasks, select **Create assistant** at the bottom of the same list ([Use translation and purpose-built assistants](purpose-assistants.md)).
 
 ## Send a question
 
-- Type in the box and send with **Ctrl+Enter** (⌘+Enter on a Mac) by default. To send with Enter alone, change the **Send key** under ⚙ Settings → "**Keyboard**"
-- Paste an image into the box to send it along, for example a screenshot you have a question about
-- While the assistant answers, "**Thinking…**" shows
-- Each answer shows the model that wrote it (for example `sonnet 5`). Earlier answers keep theirs when the model or agent changes later. When the CLI does not report its model (Cursor's Auto, say), the field stays empty
+- Enter your message and press **Ctrl+Enter** (⌘+Enter on macOS) by default. To send with Enter alone, change **Send key** under **⚙ Settings → Keyboard**.
+- Paste images directly into the input field to send screenshots alongside your question.
+- While the assistant generates a response, **Thinking…** is displayed.
+- Each response displays the model that generated it (for example, `sonnet 5`). Earlier responses retain their model label if you switch models or agents later. When a CLI does not report a model name (such as Cursor Auto), the label remains blank.
 
 ## Switch the agent mid-conversation
 
-Press the agent chip in the chat's header (for example `Claude ▾`) and pick the CLI to switch to.
+Click the agent chip in the chat header (such as `Claude ▾`) and choose another CLI.
 
-- The conversation so far is kept. It goes to the new agent all at once with **your next message**, so that one turn uses more tokens
-- The model becomes the one chosen on that CLI's row under **Assistant models** in ⚙ Settings → "**Assistant**"
-- Switch back and the original agent picks up after its own last answer, receiving only what was said while it was away
-- A CLI that is not connected cannot be picked. You cannot switch while an answer is being generated either; stop it first
+- Previous messages are preserved. The full history is sent to the new agent on **your next message**, which increases token usage for that turn.
+- The model switches to the one configured for that CLI under **Assistant models** in **⚙ Settings → Assistant**.
+- Switching back resumes the original agent from its last response, passing only the messages exchanged while it was inactive.
+- Unconnected CLIs cannot be selected. You also cannot switch while a response is generating; stop generation first.
 
 ## Compact a long conversation
 
-After the first answer, a **Context** bar (used / limit, %) appears under the header. Past **80%** the bar turns to a
-warning color and a notice is posted once in the conversation.
+After the first response, a **Context** bar (`used / limit, %`) appears under the header. Beyond **80%** usage, the bar turns a warning color and a one-time notice appears in the chat.
 
 ![An assistant chat. The header holds the Claude chip and the "Work plan" button; below it the open work plan (constraints, givens, next steps) and the context bar in its warning color at 83% with a "Compact" button](../../assets/chatpages-chat-en-light.webp)
 
-| What you do | What happens |
+| Method | Behavior |
 |---|---|
-| Press **Compact** at the right end of the bar | The conversation so far is summarized and only the summary goes to a new session, so you continue in the same chat. The history on screen stays. Writing the summary costs one turn's worth of tokens |
-| Open a new chat | You write the points that matter and hand them over yourself. At a natural break, this is the surest way |
+| Click **Compact** at the right end of the bar | Summarizes the conversation and carries only the summary into a new underlying session within the same chat. On-screen history remains visible. Summarization consumes one turn's worth of tokens. |
+| Start a new chat | Copy only the essential points manually into a new chat. At a natural topic boundary, this is the cleanest option. |
 
-As a safety net for a conversation left to grow:
+Automatic safeguards prevent context overflow if you continue without compacting manually:
 
-- When the next exchange starts with usage past **90%**, the conversation is compacted automatically before the answer
-- When usage passes the **Auto-compact threshold** (150k tokens by default), it is compacted automatically even below 90%
-- When the limit is exceeded before a compaction, the conversation is compacted automatically and the answer is retried. If even that cannot recover it, a notice appears: continue with "**Compact**" or a new chat
+- Sending a message past **90%** usage triggers automatic compaction before generating the reply.
+- Exceeding the **Auto-compact threshold** (150k tokens by default) also triggers automatic compaction even below 90%.
+- If a request hits the context limit before compaction, the chat compacts automatically and retries the reply. If recovery still fails, a notice prompts you to use **Compact** or start a new chat.
 
 ## Put what must not be forgotten in the work plan
 
-Press **Work plan** in the header to open the plan. What you write here is never summarized: it carries over word for word after a compaction and into a new chat.
+Click **Work plan** in the header to open the work plan panel. Content written here is never summarized and carries over verbatim across compactions and into new chats.
 
-- Write the **constraints** (what holds from now on), the **givens** (decisions the next step depends on) and the **next steps** (order and dependencies)
-- "**Edit**" lets you write it directly. "**Refresh**" rebuilds the plan from the recent conversation; press it right after the direction changes
-- A compaction updates the plan to match the recent conversation automatically
-- "**Clear**" empties it. The conversation history and the summary stay
-- It is not a list of finished work. It helps most when it holds only what would make the next step go wrong if it were missing
+- Record **constraints** (rules that continue to hold), **givens** (decisions the next step depends on), and **next steps** (ordering and dependencies).
+- Click **Edit** to modify the plan directly, or **Refresh** to regenerate it from recent messages—useful right after a change in direction.
+- Compaction automatically updates the work plan to reflect recent conversation.
+- Click **Clear** to empty the plan; conversation history and summaries remain intact.
+- Keep it focused on what would cause the next step to go wrong if omitted rather than listing completed work.
 
 ## Choose the reply language and the models
 
-⚙ Settings → "**Assistant**" decides how the conversations you start from now on behave.
+Configure defaults for new chats under **⚙ Settings → Assistant**:
 
-| Setting | What it decides |
+| Setting | Description |
 |---|---|
-| Reply language | "**Match input**" answers in the language of the text you sent. Japanese or English makes it answer in that language whatever the text is in. It does not apply to "Translate with assistant" on a file |
-| Agent priority | A new conversation starts on the first connected CLI from the top. The conversation stays on that CLI |
-| Assistant models | The model the built-in assistants use in a new conversation, per CLI. "**Recommended (currently: …)**" shows what it actually resolves to now |
-| Auto-compact chat context | The automatic compaction past 90%. It can be turned off |
-| Auto-compact threshold (tokens) | Compacts automatically past this many tokens. The default is 150k. Smaller saves tokens and compacts more often |
-| Appearance | The theme and background color of the assistant surface, saved in this browser only |
+| Reply language | **Match input** replies in the language of your prompt. Choosing Japanese or English forces replies in that language regardless of input. Does not affect **Translate with assistant** on files. |
+| Agent priority | New chats start on the first connected CLI from the top and stay on that CLI. |
+| Assistant models | Selects the model built-in assistants use per CLI for new chats. **Recommended (currently: …)** shows the resolved model. |
+| Auto-compact chat context | Enables or disables automatic compaction above 90% usage. |
+| Auto-compact threshold (tokens) | Compacts automatically once token usage exceeds this value (default: 150k). Lower values save tokens but compact more frequently. |
+| Appearance | Theme and background color for the assistant view, stored in this browser only. |
 
-With "Recommended", each agent defaults to a fast, inexpensive model suited to conversation:
+When set to **Recommended**, each agent defaults to a fast, low-cost conversational model:
 
 | Agent | Default model |
 |---|---|
-| claude | Sonnet 5. An administrator can change the deployment-wide default |
-| codex | The newest Luna in the list |
-| opencode | `opencode-go/glm-5.2` when the list has it, otherwise `opencode/nemotron-3-ultra-free` |
-| agy | Gemini 3.5 Flash |
-| cursor | Cursor's own default (Auto) |
-| muse | The newest model that is not a contributor version |
+| claude | Uses Sonnet 5. Administrators can override the deployment-wide default. |
+| codex | Uses the newest Luna in the model list. |
+| opencode | Uses `opencode-go/glm-5.2` if available, otherwise `opencode/nemotron-3-ultra-free`. |
+| agy | Uses Gemini 3.5 Flash. |
+| cursor | Uses Cursor's own default (`Auto`). |
+| muse | Uses the newest non-contributor model. |
 
-- A model you chose not to use is never picked. When nothing fits, the CLI's own default runs
-- Changing the setting later does not change the model of a conversation already started
-- Which kinds of agent can be an assistant is on the "Usable as the assistant chat" row of [Agents — what each kind can do](../../ref/agents.md). A cursor assistant runs read-only
-- Model prices and context lengths are in [Check prices and usage](../agents/usage.md#model-list-prices)
+- Hidden models are never selected. If no matching model is available, the CLI's own default is used.
+- Changing these settings does not affect already-started conversations.
+- To check which agent kinds support assistant chat, see the `Usable as the assistant chat` row in [Agents — what each kind can do](../../ref/agents.md). A cursor assistant runs read-only.
+- Model pricing and context limits are listed in [Check prices and usage](../agents/usage.md#model-list-prices).
 
-The rest of the tab (auto-responding to session reports, auto-pilot, auto-resuming interrupted turns, the session output fetch limit)
-decides how the Fleet Operator behaves ([Adjust the automatic replies](../fleet/operator.md#adjust-the-automatic-replies)).
+The remaining settings on this tab (auto-responding to session reports, auto-pilot, auto-resuming interrupted turns, and the session output fetch limit) control Fleet Operator behavior ([Adjust the automatic replies](../fleet/operator.md#adjust-the-automatic-replies)).
 
-## When it goes wrong
+## Troubleshooting
 
 ### "Your Claude login has expired"
 
-The chat runs on claude and the workspace's Claude login has expired. Log in again with "**Re-authenticate**" on the notice,
-then send the same message again with "**Retry**" ([An agent stopped with "your login has expired"](../troubleshooting/agents.md#the-agent-stopped-saying-its-login-has-expired)).
+The chat runs on `claude` and the workspace's Claude login has expired. Click **Re-authenticate** in the notice to log in again, then click **Retry** to resend the message ([An agent stopped with "your login has expired"](../troubleshooting/agents.md#the-agent-stopped-saying-its-login-has-expired)).
 
 ### A different agent answered
 
-When the conversation's CLI is held back by a usage limit or a rate limit and the turn fails before showing anything,
-the next available CLI in **Agent priority** answers that turn once, and a notice is posted in the conversation.
+If the conversation's CLI fails before streaming any output due to a usage or rate limit, the next available CLI in **Agent priority** answers that turn once and a notice appears in the conversation.
 
-- The conversation's agent does not change. Once the limit lifts, the original CLI answers from the next turn
-- When the limit is about to lift, there is no switch and the turn ends in an error
-- A turn that has started showing an answer is not retried
+- The conversation's assigned agent does not change; once the limit lifts, subsequent turns return to the original CLI.
+- When a limit is close to resetting, no fallback occurs and the turn ends with an error.
+- Turns that have already begun streaming output are not retried on another CLI.
 
-### The CLI to switch to cannot be picked
+### The target CLI cannot be selected
 
-That CLI is not connected yet. Log in under ⚙ Settings → "**Model credentials**" and it becomes available ([Choose an agent](../agents/choose.md)).
+That CLI is not connected yet. Log in under **⚙ Settings → Model credentials** to make it available ([Choose an agent](../agents/choose.md)).
 
 ## Related
 
-- [Use translation and purpose-built assistants](purpose-assistants.md): translate or summarize a file, and make your own assistant
-- [Collect memos and hand them over](memos.md): collect instructions as they occur to you and hand them to a session or an assistant later
-- [Hand work to the Fleet Operator](../fleet/operator.md): direct sessions with the Fleet Operator
-- [Agents — what each kind can do](../../ref/agents.md): which agents can be an assistant
+- [Use translation and purpose-built assistants](purpose-assistants.md): translate or summarize files and create custom assistants
+- [Collect memos and hand them over](memos.md): collect instructions and send them to sessions or assistants later
+- [Hand work to the Fleet Operator](../fleet/operator.md): orchestrate sessions with the Fleet Operator
+- [Agents — what each kind can do](../../ref/agents.md): agent kinds usable as assistants

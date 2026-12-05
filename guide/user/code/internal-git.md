@@ -1,5 +1,5 @@
 ---
-audience: "anyone who wants to share repositories with the team without an external Git service"
+audience: "users who want to share Git repositories internally without an external Git service"
 source_of_truth: "the Console's Settings > \"Internal repos\""
 ---
 
@@ -7,72 +7,62 @@ source_of_truth: "the Console's Settings > \"Internal repos\""
 
 English | [日本語](internal-git.ja.md)
 
-Create Git repositories inside your tenant, without GitHub or Bitbucket. No external account is needed, and members of
-the tenant clone and push them between themselves. It suits prototypes, and code that must not leave the building.
+Host Git repositories inside your tenant without using GitHub or Bitbucket. No external account is required, and tenant members can clone and push between themselves. This works well for prototypes and internal-only code.
 
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Enter a name and create a repository | — |
-| Copy the clone URL and clone it | Runs `git push` and `git fetch` on it without asking for a token |
-| Delete it when you no longer need it | — |
-
-- Authentication happens by itself, so there is no connect step
-- The Control Plane handles the settings tab directly, so it works while the workspace is stopped
+Authentication is handled automatically without a separate connection step, and agents run `git push` and `git fetch` without prompting for a token. Because the Control Plane serves this tab directly, you can manage internal repositories even while your workspace is stopped.
 
 ## Create a repository
 
-1. Open **⚙ Settings → "Internal repos"**
-2. Enter a name in "**Repository name (e.g. my-repo)**" and press "**Create**"
+1. Open **⚙ Settings → Internal repos**.
+2. Enter a name in **Repository name (e.g. my-repo)** and click **Create**.
 
 ![The Internal Git card on "Internal repos". Under the name field and "Create" are prototype-ui and shared-scripts; prototype-ui has "Browse", "Rename" and "Delete", shared-scripts only "Browse"](../../assets/code-internal-repos-en-light.webp)
 
-- A name starts with a letter or a digit, uses letters, digits, `.`, `_` and `-`, and is up to 64 characters
-- Each row shows the name and the clone URL
+- Names must start with an alphanumeric character, use only letters, digits, `.`, `_`, and `-`, and be at most 64 characters long.
+- Each entry displays the repository name and its clone URL.
 
-## Clone it
+## Clone a repository
 
-Click a row's clone URL to copy it. There are two ways to clone.
+Click an entry's clone URL to copy it, then clone using either method:
 
-- In "**Add**" of **Repositories** in the Sessions view, pick it from the "**Internal**" tab of "**Pick from connections**"
-- Paste the copied URL into "**Enter URL**"
+- Under **Repositories → Add** in the Sessions view, choose **Pick from connections** and select it on the **Internal** tab.
+- Paste the copied URL into **Enter URL**.
 
-Either way, the steps are those of [Clone a repository](clone.md).
+In both cases, follow the steps in [Clone a repository](clone.md).
 
-## Look inside
+## Browse files
 
-"**Browse**" shows each branch's files without cloning.
+Click **Browse** to inspect files across branches without cloning.
 
-- Files that are too large, binary files and Git LFS files are not shown. Clone to see them
+- Oversized files, binary files, and Git LFS files are not displayed under **Browse**; clone the repository to view them.
 
 ## Rename or delete
 
-"**Rename**" on a row renames it, and "**Delete**" removes it.
+Use **Rename** on an entry to change its name, or **Delete** to remove it.
 
-- Only the person who created it, or a tenant administrator, can do either. Other people's rows do not show these buttons
-- Deleting cannot be undone
-- Renaming changes the clone URL. Existing working copies keep the old URL; fix them with `git remote set-url origin <new URL>`
+- Only the creator or a tenant administrator can rename or delete a repository. Other members do not see these buttons.
+- Deletion cannot be undone.
+- Renaming updates the clone URL. Existing local working directories keep the old URL; update them with `git remote set-url origin <new URL>`.
 
-## When it goes wrong
+## Troubleshooting
 
 ### A push is refused
 
-Every push goes through Git's object check (`receive.fsckObjects`).
+Every push undergoes Git object validation (`receive.fsckObjects`).
 
-| What it finds | Result |
+| Defect detected | Outcome |
 |---|---|
-| Cosmetic defects common in imported history (a bad timezone or date, a missing space before the email, an odd file mode, and similar) | Only a warning; the push goes through |
-| Dangerous names and paths (a `.gitmodules` name containing `../`, a path that looks like an option, a tree entry named like `.git`) | Refused |
-| Any other defect Git finds | Refused, even for mirrored history |
+| Cosmetic issues common in imported history (malformed timezones or dates, missing space before email addresses, irregular file modes, etc.) | Produces a warning only; the push succeeds. |
+| Unsafe names or paths (`.gitmodules` names containing `../`, paths resembling command flags, tree entries named like `.git`) | Rejected. |
+| Any other defect reported by Git | Rejected, even for mirrored history. |
 
-If a push is refused, pass the message id Git prints (such as `hasDotgit`) to your administrator.
+If a push is rejected, share the Git message ID (such as `hasDotgit`) with your administrator.
 
-### The clone dialog says "Internal repositories are unavailable (disabled in this environment)."
+### Clone dialog displays "Internal repositories are unavailable (disabled in this environment)."
 
-The built-in Git is not available on this deployment. Check with your administrator.
+Built-in Git is disabled on this deployment. Check with your administrator.
 
 ## Related
 
 - [Clone a repository](clone.md)
-- [Connect a Git service](connect-git.md): for GitHub or Bitbucket
+- [Connect a Git service](connect-git.md): using GitHub or Bitbucket

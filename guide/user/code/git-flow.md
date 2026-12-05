@@ -1,83 +1,72 @@
 ---
-audience: "anyone starting work from issues in a repository that runs git-flow"
-source_of_truth: "\"Initialize Git Flow\" in a repository row's right-click menu"
+audience: "users working from issues in a repository that uses git-flow"
+source_of_truth: "\"Initialize Git Flow\" in a repository entry's right-click menu"
 ---
 
 # Initialize Git Flow
 
 English | [日本語](git-flow.ja.md)
 
-Write the git-flow settings into a clone, and new branches for issues start from the development branch with git-flow's prefixes.
-The Console writes the same settings `git flow init` would.
+Write git-flow configuration into a clone so that branches created from issues start from the development branch with git-flow prefixes. The Console writes the same configuration as `git flow init`.
 
-## How it works
-
-| What you do | What the agent does |
-|---|---|
-| Check the branches and prefixes in "Initialize Git Flow" and save | — |
-| Start work from an issue | Works on a branch cut from the development branch, with a prefix such as `feature/` |
-
-git-flow keeps its settings in `.git/config`, which a clone does not copy. So even for a repository that runs git-flow,
-the clone Agent Fleet made usually has no settings at all.
+Because git-flow stores its settings in `.git/config`, they are not copied during `git clone`. Even for repositories using git-flow, a fresh Agent Fleet clone normally has no git-flow settings.
 
 ## Initialize
 
-1. In **Repositories** in the Sessions view, right-click the repository's row
-2. Choose "**Initialize Git Flow**"
-3. Check the fields and press "**Initialize**"
+1. In **Repositories** in the Sessions view, right-click the repository entry.
+2. Select **Initialize Git Flow**.
+3. Review the fields and click **Initialize**.
 
 !["Initialize Git Flow — platform-infra". Production branch main and development branch develop, with the "Only on origin. …" note under it, the feature, release and hotfix prefixes, and empty bugfix and version tag prefixes](../../assets/code-gitflow-en-light.webp)
 
-| Field | What to enter |
+| Field | Value |
 |---|---|
-| Production branch, Development branch | `main` and `develop`, for example |
-| Feature prefix, Release prefix, Hotfix prefix | `feature/`, for example |
-| Version tag prefix | Optional |
-| Bugfix prefix | Optional. Left empty, the current setting stays as it is |
+| Production branch, Development branch | Branch names such as `main` and `develop`. |
+| Feature prefix, Release prefix, Hotfix prefix | Branch prefixes such as `feature/`. |
+| Version tag prefix | Optional tag prefix. |
+| Bugfix prefix | Optional. Leave empty to keep any existing setting unchanged. |
 
-- The fields start from the settings already there, the repository's Bitbucket branching model (when it declares one), and which of `develop`, `main` and `master` exist
-- It writes `gitflow.branch.*` and `gitflow.prefix.*`. `support/` is added only when it is not set
-- Nothing is committed and nothing is checked out
-- The item is offered on the base working copy's row only, not on a worktree's
+- Default field values are derived from existing config, the repository's Bitbucket branching model (if defined), and whether `develop`, `main`, or `master` exists.
+- The dialog writes `gitflow.branch.*` and `gitflow.prefix.*`. `support/` is added only when unset.
+- Nothing is committed or checked out.
+- This menu item appears only on the base working directory entry, not on worktree entries.
 
-## Before you write
+## Notes
 
-- Every worktree and session of the repository reads these settings at once
-- Settings that exist and would change are listed before you save, and the button reads "**Overwrite**"
-- A committed `.agent-fleet/branches` or `.gitflow` takes precedence over these settings where they overlap. The dialog says so too
-- If the clone has git-flow-next's own settings (`gitflow.version`), those take precedence
+- All worktrees and sessions for the repository read these settings simultaneously.
+- Existing settings that will change are listed before saving, and the button label changes to **Overwrite**.
+- Committed `.agent-fleet/branches` or `.gitflow` files take precedence over `.git/config` where fields overlap, as noted in the dialog.
+- If the clone contains git-flow-next configuration (`gitflow.version`), that configuration takes precedence.
 
 ### When a branch exists only on origin
 
-The `git flow` command and Fork want the production and development branches locally. So saving creates a local
-branch tracking the one on `origin` (the same as `git branch --track develop origin/develop`).
+The `git flow` CLI and Fork require local production and development branches. Saving creates local branches tracking `origin` (equivalent to `git branch --track develop origin/develop`).
 
-- The field shows an "Only on origin. …" note, and the message after saving names the branches it created
-- Nothing is checked out
-- A local branch that already exists is never moved, even when it differs from `origin`'s
+- An `Only on origin. …` note appears beneath the field, and the confirmation message lists the created branches.
+- Neither branch is checked out.
+- Existing local branches are never moved, even if they differ from `origin`.
 
-## Offered when you start from an issue
+## Prompted when starting from an issue
 
-When you start work from an issue in a repository whose `origin` has `develop` and that has no git-flow settings, the launch screen offers "**Initialize Git Flow…**".
-It never initializes on its own.
+When starting work from an issue in a repository whose `origin` has `develop` and no git-flow settings, the launch dialog recommends **Initialize Git Flow…**. It never initializes automatically.
 
-## When it goes wrong
+## Troubleshooting
 
 ### "… exists neither locally nor on origin. …"
 
-The production or development branch exists nowhere. Push or fetch it first.
+The production or development branch is missing locally and on the remote. Push or fetch the branch first.
 
 ### "The settings changed while this dialog was open. …"
 
-Someone else, or a session, changed the settings. The dialog has reloaded them; check and save again.
+Another user or session updated the configuration. The dialog has reloaded the current values; verify them and save again.
 
 ### "… was created but could not be set to track origin …"
 
-Saving again will not fix it. Run the `git branch --set-upstream-to=…` command the dialog shows in the repository.
+Saving again will not resolve this. Run the `git branch --set-upstream-to=…` command shown in the dialog inside the repository.
 
 ### "Writing stopped part-way …"
 
-Save again and everything is written again.
+Save again to rewrite all settings cleanly.
 
 ## Related
 
