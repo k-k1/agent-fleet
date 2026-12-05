@@ -136,6 +136,8 @@ Under `Persistence=retain` the data stack's delete leaves three things behind. D
 # after af-ecs-data is deleted:
 aws rds delete-db-snapshot --db-snapshot-identifier af-ecs-data-snapshot-db-<suffix>  # DeletionPolicy: Snapshot leaves one
 aws efs delete-file-system --file-system-id <efs>                                     # DeletionPolicy: Retain keeps it
+# file systems kept by an earlier teardown of the same data stack name are not in its outputs; find them by tag:
+aws efs describe-file-systems --query "FileSystems[?Tags[?Key=='aws:cloudformation:stack-name'&&Value=='af-ecs-data']].FileSystemId"
 # each EFS backup vault (DeletionPolicy: Retain) cannot be deleted until its recovery points are:
 aws backup list-backup-vaults --query "BackupVaultList[?starts_with(BackupVaultName,'af-ecs-data-efs-')].BackupVaultName"
 for rp in $(aws backup list-recovery-points-by-backup-vault --backup-vault-name <vault> \
@@ -145,7 +147,7 @@ done
 aws backup delete-backup-vault --backup-vault-name <vault>                            # once the points are gone
 ```
 
-`teardown.sh` removes the deletion protection before step 8, but deletes the final snapshot, the EFS and the backup vault only with `--purge-retained`. Without it, the vault's recovery points expire on their own after `EfsBackupRetentionDays`.
+`teardown.sh` removes the deletion protection before step 8, but deletes the final snapshot, the EFS and the backup vault only with `--purge-retained`. The EFS it deletes is every file system tagged with this data stack's name, including those an earlier teardown of the same name kept, and the sweep counts them the same way. Without it, the vault's recovery points expire on their own after `EfsBackupRetentionDays`.
 
 ### 10. Delete the task definitions
 

@@ -33,8 +33,10 @@
 #     only the wait loop keeps spinning
 #  9. `Persistence=retain` needs deletion protection removed or step 8 fails. The final
 #     snapshot, the EFS and its AWS Backup vault are kept — that is what retain means, so
-#     they go only when `--purge-retained` is given. The vault's recovery points still
-#     expire on their own (EfsBackupRetentionDays), since the lifecycle is on each point
+#     they go only when `--purge-retained` is given. That covers every file system of this
+#     data stack name (found by its stack-name tag), also those an earlier teardown kept.
+#     The vault's recovery points still expire on their own (EfsBackupRetentionDays), since
+#     the lifecycle is on each point
 # 10. Task definitions (they cost nothing but outlive the stacks)
 # 11. The ACM validation CNAMEs, which stay in the zone otherwise — and then the next
 #     deployment's certificate validates "too fast", which means the issuing path was
@@ -62,7 +64,8 @@ usage: teardown.sh --profile <p> --region <r> [--yes] [--purge-retained] [--purg
                     stacks are gone, and they are what a rebuild needs
   --yes             actually delete (without it: inventory + plan only)
   --purge-retained  also delete what Persistence=retain deliberately kept (RDS final
-                    snapshot, EFS filesystem, the EFS backup vault and its recovery
+                    snapshot, EFS filesystems — including those an earlier teardown of
+                    the same data stack kept —, the EFS backup vault and its recovery
                     points). Ignored when persistence=delete
   --purge-secrets   also delete <SsmPrefix>/*, /af-cp/* by default (cookie-secret, master-key, IdP client secret, and any optional one such as the Web Push key).
                     Keep them to redeploy into the same account
@@ -117,7 +120,6 @@ EFS_ID="$(af_stack_output "$AF_STACK_DATA" EfsId)"
 # a data stack older than it has none. Holds no runtime access points, so only 9b and the
 # residue count see it.
 CP_EFS_ID="$(af_stack_output "$AF_STACK_DATA" CpDataEfsId)"
-RETAINED_EFS="$EFS_ID${EFS_ID:+${CP_EFS_ID:+ }}$CP_EFS_ID"
 # 10-data names its EFS backup vault `<data stack>-efs-<stack id suffix>`, so every vault an
 # earlier build of the same stack name left behind is found by prefix, the stack does not
 # have to exist, and a deployment that is on `delete` now still shows the vault of its
@@ -170,6 +172,17 @@ list_vaults() {
     --query "BackupVaultList[?starts_with(BackupVaultName,'$VAULT_PREFIX')].BackupVaultName" \
     --output text 2>/dev/null | txt || true
 }
+# Every file system a data stack of this name made, found by what CloudFormation stamped on it
+# (the stack-name tag, or the Name 10-data gives it) rather than by the live stack's outputs.
+# Under retain each build-and-teardown cycle leaves its file systems behind, and the stack
+# that made them is gone, so its outputs name only the newest ones: a sweep keyed on those
+# reported 0 while 4 of 6 were still billing (measured). Exact tag/Name equality, never a
+# prefix, so `af-ecs-data` does not take `af-ecs-data2`'s file systems.
+list_efs() {
+  "${AWS[@]}" efs describe-file-systems \
+    --query "FileSystems[?Name=='af-$AF_STACK_DATA-efs'||Name=='af-$AF_STACK_DATA-cp-data'||Tags[?Key=='aws:cloudformation:stack-name'&&Value=='$AF_STACK_DATA']].FileSystemId" \
+    --output text 2>/dev/null | txt || true
+}
 list_recovery_points() {  # list_recovery_points <vault>
   "${AWS[@]}" backup list-recovery-points-by-backup-vault --backup-vault-name "$1" \
     --query 'RecoveryPoints[].RecoveryPointArn' --output text 2>/dev/null | txt || true
@@ -180,10 +193,22 @@ VAULTS="$(list_vaults)"
 count() {
   if [ -z "${1// /}" ]; then echo 0; else printf '%s\n' "$1" | wc -l | tr -d ' '; fi
 }
+# What retain keeps: the live stack's two file systems plus every one an earlier cycle of the
+# same data stack name left (list_efs), one space-separated line, each ID once.
+RETAINED_EFS="$({ printf '%s\n' "$EFS_ID" "$CP_EFS_ID"; list_efs; } | txt | sort -u | tr '\n' ' ')"
+RETAINED_EFS="${RETAINED_EFS% }"
+# The ones no live stack owns. Persistence=delete removes the live stack's own with the stack,
+# so only these outlive it there.
+EARLIER_EFS=""
+for fs in $RETAINED_EFS; do
+  [ "$fs" = "$EFS_ID" ] || [ "$fs" = "$CP_EFS_ID" ] || EARLIER_EFS="$EARLIER_EFS${EARLIER_EFS:+ }$fs"
+done
 echo "    runtime residue: workspaces=$(count "$WS_SVCS") pool-instances=$(count "$SLOTS") (engine boxes=$(count "$ENGINE_BOXES")) volumes=$(count "$HOMES") snapshots=$(count "$SNAPS") efs-access-points=$(count "$APS")"
 echo "    keeping        : hosted zone $HOSTED_ZONE / $SSM_PREFIX/* $([ "$PURGE_SECRETS" = 1 ] && echo '(NO — --purge-secrets)')"
 if [ "$AF_PERSISTENCE" = retain ]; then
   echo "    retain         : RDS final snapshot + EFS $RETAINED_EFS are kept $([ "$PURGE_RETAINED" = 1 ] && echo '(NO — --purge-retained)')"
+elif [ -n "$EARLIER_EFS" ]; then
+  echo "    efs kept       : $EARLIER_EFS (left by an earlier retain period of $AF_STACK_DATA) — persistence=delete, so --purge-retained does not apply; delete by hand (guide/operate/aws-ecs/teardown.md, step 9)"
 fi
 for v in $VAULTS; do
   if [ "$AF_PERSISTENCE" != retain ]; then
@@ -599,12 +624,14 @@ left "task definitions" "$("${AWS[@]}" ecs list-task-definitions --status ACTIVE
 left "log groups /af" "$("${AWS[@]}" logs describe-log-groups --log-group-name-prefix /af \
   --query 'logGroups[].logGroupName' --output text 2>/dev/null | txt || true)"
 # EFS and RDS are the only resources that can outlive the stacks (Persistence=retain), so
-# go as far as counting them. Kept on purpose by retain they are not residue, so say which
+# go as far as counting them — every cycle's, not just the live stack's. Kept on purpose by retain they are not residue, so say which
 # of the two it is.
-efs_left="$(for fs in $RETAINED_EFS; do
+# The planned IDs are looked up one by one (a file system without the tags is still found), and
+# the tag/Name listing is read again for ones that appeared or that the plan never saw.
+efs_left="$({ for fs in $RETAINED_EFS; do
   "${AWS[@]}" efs describe-file-systems --file-system-id "$fs" \
     --query 'FileSystems[].FileSystemId' --output text 2>/dev/null | txt || true
-done)"
+done; list_efs; } | sort -u)"
 rds_left="$("${AWS[@]}" rds describe-db-instances \
   --query "DBInstances[?starts_with(DBInstanceIdentifier,'$AF_STACK_DATA')].DBInstanceIdentifier" \
   --output text 2>/dev/null | txt || true)"

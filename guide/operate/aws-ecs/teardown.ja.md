@@ -137,6 +137,8 @@ done
 # af-ecs-data が消えたあとで:
 aws rds delete-db-snapshot --db-snapshot-identifier af-ecs-data-snapshot-db-<suffix>  # DeletionPolicy: Snapshot で 1 つ残る
 aws efs delete-file-system --file-system-id <efs>                                     # DeletionPolicy: Retain で残る
+# 同じデータスタック名の前回までの片付けで残った EFS は出力に出ないので、タグで探す:
+aws efs describe-file-systems --query "FileSystems[?Tags[?Key=='aws:cloudformation:stack-name'&&Value=='af-ecs-data']].FileSystemId"
 # EFS のバックアップボールト（DeletionPolicy: Retain）は、中の復旧ポイントを消すまで消せない:
 aws backup list-backup-vaults --query "BackupVaultList[?starts_with(BackupVaultName,'af-ecs-data-efs-')].BackupVaultName"
 for rp in $(aws backup list-recovery-points-by-backup-vault --backup-vault-name <vault> \
@@ -146,7 +148,7 @@ done
 aws backup delete-backup-vault --backup-vault-name <vault>                            # 復旧ポイントが消えてから
 ```
 
-`teardown.sh` は手順 8 の前に削除保護を外しますが、最後のスナップショット・EFS・バックアップのボールトは、`--purge-retained` を付けたときだけ消します。付けなければ、ボールトの復旧ポイントは `EfsBackupRetentionDays` のとおりに自然に期限切れになります。
+`teardown.sh` は手順 8 の前に削除保護を外しますが、最後のスナップショット・EFS・バックアップのボールトは、`--purge-retained` を付けたときだけ消します。消す EFS は、このデータスタック名のタグが付いたものすべてで、同じ名前で前に片付けたときに残ったものも含みます。最後の確認の集計も同じ範囲で数えます。付けなければ、ボールトの復旧ポイントは `EfsBackupRetentionDays` のとおりに自然に期限切れになります。
 
 ### 10. タスク定義を消す
 
