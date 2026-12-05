@@ -767,9 +767,21 @@ function LaunchForm({ repo, branch, path, kinds: offeredKinds, access, initialKi
     allowedRoutes.includes("bedrock") &&
     !dirty.current.has("route") &&
     (modelRouteProfiles === null || (!savedUnusable && route !== "bedrock"));
+  // The same wait for any other saved default: the effect that seeds it has not applied yet, so a
+  // render committed in between (the catalogue just arrived) shows an enabled button with an empty
+  // route, and a submit landing there would send no route at all. Held on the same facts the seed
+  // reads (route allowed and usable, not edited by hand), so it ends when the seed runs and never
+  // waits on a default the seed will not apply.
+  const defaultRoutePending =
+    !!savedRoute &&
+    savedRoute.route !== "bedrock" &&
+    !dirty.current.has("route") &&
+    !savedUnusable &&
+    allowedRoutes.includes(savedRoute.route) &&
+    route !== savedRoute.route;
   const modelUnoffered = fixedTier && !onBedrock && !!model && !!modelOptions && !modelOptions.some(([v]) => v === model);
   // Nothing may launch on a choice that is still waiting to be verified.
-  const choiceSettling = (modelUnoffered && !prefsReread) || bedrockDefaultPending;
+  const choiceSettling = (modelUnoffered && !prefsReread) || bedrockDefaultPending || defaultRoutePending;
   useEffect(() => {
     if (!modelUnoffered || !modelOptions || !prefsReread || bedrockDefaultPending) return;
     // The usual chain, each step checked against what is offered now: this repository's own entry
