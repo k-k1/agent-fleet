@@ -32,7 +32,7 @@ These limits are fixed in the product and do not vary by deployment.
 | Pending question, plan, or permission on a stopped session | 14 days | The pending card is discarded ([Reply to a session](../user/sessions/reply.md#answer-the-cards-a-stopped-session-left)). |
 | Agent memory: single memory | 200 KiB body, 2,000-character description | Refused ([Read and correct agent memory](../user/memory/overview.md)). |
 | Agent memory: session index | 24 KiB default for described entries (`memory_index` `budget`: 4–64 KiB), descriptions truncated at 150 characters; names-only tail up to 8 KiB | Entries beyond the names budget are summarized only as a count (`"and N more"`). |
-| Agent memory: Changes / Forgotten lists | Console: newest 100 Changes (300 history), 300 Forgotten per page; `af-memory changes`: 30 default (max 300) | **Load older changes** and **Load older forgotten memories** page back to the beginning, so all entries remain reachable in the Console (`af-memory changes` does not paginate). |
+| Agent memory: Changes / Forgotten lists | Console: newest 100 Changes (300 history), 300 Forgotten per page; `af-memory changes`: 30 by default (`--limit` up to 300) | **Load older changes** and **Load older forgotten memories** page back to the beginning, so all entries remain reachable in the Console (`af-memory changes` does not paginate). |
 | Jumping to an older turn from a search hit | 8,000 transcript positions back, up to 4 requests | Target turn is not reached; a notice states it is too far back, and scrolling up loads it manually. |
 
 > [!NOTE]

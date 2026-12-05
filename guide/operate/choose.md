@@ -98,7 +98,7 @@ If workspaces start frequently, choose **`ecs-ec2`**:
 
 **Requirements and overhead:**
 
-- Learning Terraform and Kustomize, if you do not use them yet.
+- Requires learning Terraform and Kustomize if you do not use them yet.
 - Carries baseline infrastructure costs similar to ECS (a node pool, managed database, and load balancer).
 - Requires verifying every cluster isolation precondition listed in the Kubernetes runbook.
 
