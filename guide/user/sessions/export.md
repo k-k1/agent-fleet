@@ -17,9 +17,9 @@ From the **⋯** menu of any session that has a conversation, select one of the 
 
 | Option | Included content |
 |---|---|
-| **Conversation only (no tools)** | Messages, questions, and plans from the user and agent, without tool calls. |
-| **Tool names only** | Everything above, plus each tool call condensed to one line. |
-| **Including tool output** | Everything above, plus command output and edit diffs. |
+| **"Conversation only (no tools)"** | Messages, questions, and plans from the user and agent, without tool calls. |
+| **"Tool names only"** | Everything above, plus each tool call condensed to one line. |
+| **"Including tool output"** | Everything above, plus command output and edit diffs. |
 
 - The **entire conversation** is exported, not only the portion currently loaded in the chat view.
 - Thinking blocks and subagent internal exchanges are excluded.
@@ -32,7 +32,7 @@ From the **⋯** menu of any session that has a conversation, select one of the 
 | File name | `<session>.md`, or `session.md` if the session name looks like a secret |
 | Header metadata | Session name, agent, working folder, branch, and export timestamp |
 | Footer | Any unanswered question the agent is still waiting on |
-| Timestamps | **Time zone** from **⚙ Settings → "Display"** (browser time zone by default, matching the chat view) |
+| Timestamps | **"Time zone"** from **⚙ Settings → "Display"** (browser time zone by default, matching the chat view) |
 | Label language | Console display language, not browser language |
 
 ## Secret masking
