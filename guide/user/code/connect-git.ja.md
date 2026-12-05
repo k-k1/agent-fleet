@@ -25,7 +25,7 @@ GitHub か Bitbucket を接続しておくと、private リポジトリをクロ
 **⚙設定 →「Git ホスティング」** で接続します。接続はワークスペースの中で行うので、ワークスペースを起動しておいてください。
 停止中は「外部 Git 接続はワークスペース内で実行されます」と出ます。
 
-![「Git ホスティング」。GitHub は未接続で「OAuth で接続」と「アクセストークンで接続」が並び、Bitbucket は接続済みでコミット identity の欄がある。その下に Subversion と既定のコミット identity](../../assets/code-git-hosting-ja-light.webp)
+![「Git ホスティング」。GitHub は未接続で「OAuth で接続」と「アクセストークンで接続」が並び、Bitbucket は接続済みでコミット identity の欄がある。その下に Subversion とデフォルトのコミット identity](../../assets/code-git-hosting-ja-light.webp)
 
 ## GitHub を接続する
 

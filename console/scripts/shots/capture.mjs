@@ -1529,7 +1529,7 @@ const SCENES = [
     height: 1100,
     layout: { cols: [col("c0", [mirrorOf("sk4rq2f")])], colRatios: [1], activeId: "p0" },
     action: `(async () => {
-      const sel = '[aria-label="掃除を開く（点検・整理）"], [aria-label="Open cleanup (survey & tidy)"]';
+      const sel = '[aria-label="クリーンアップを開く（点検・整理）"], [aria-label="Open cleanup (survey & tidy)"]';
       for (let i = 0; i < 50 && !document.querySelector(sel); i++) await new Promise((r) => setTimeout(r, 200));
       document.querySelector(sel)?.click();
       // The window opens with "surveying…" and grows when the candidates arrive: wait for them.
