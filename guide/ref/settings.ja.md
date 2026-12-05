@@ -144,7 +144,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 | ウォッチのソース | メンバーが自分の MCP サーバーをウォッチのソースにできるか。ブロック（デフォルト）時の設定の拒否とテナント内の全ソースの停止（[MCP サーバーをウォッチのソースに許可する](../admin/watch-sources.ja.md)） |
 | メモの自動実行 | メンバーがメモのカテゴリに自動実行の設定を作れるか。ブロック（デフォルト）時は新しい設定の作成を拒否し、既存設定の読み取りと削除を許可。オンにするには、全 Control Plane と Console をこのタブに対応するバージョンに更新。自動実行の開始には、更新済みの Agent とワークスペースの再起動が必要（[メモの自動実行を許可する](../admin/defaults/memo-auto-run.ja.md)） |
 | 外部からのメモリ利用 | メンバーが `/mcp`（またはメモリ専用の `/mcp/memory`）経由で Agent Fleet の外のエージェントから自分のメモリを使えるか。許可（デフォルト）ならメンバーが各自で有効にでき、ブロックするとテナント全体からメモリのツールを引き上げる（[外部からのメモリの利用を許可する](../admin/memory-outside.ja.md)） |
-| メンバーのデフォルト | 初回の案内カードの「エージェントを接続」に表示するエージェント（Claude、Codex、opencode、Cursor、Copilot、Kiro、Muse、指定しない）。Console の読み込みごとに取得する案内用の設定で、別のエージェントを接続しても手順は完了（[メンバーのデフォルト値を決める](../admin/defaults/members.ja.md)） |
+| メンバーのデフォルト | 初回のようこそカードの「エージェントを接続」に表示するエージェント（Claude、Codex、opencode、Cursor、Copilot、Kiro、Muse、指定しない）。Console の読み込みごとに取得する案内用の設定で、別のエージェントを接続しても手順は完了（[メンバーのデフォルト値を決める](../admin/defaults/members.ja.md)） |
 | 監査 | 誰が・いつ・何を変えたか |
 | 稼働時間 | メンバーごとのワークスペース稼働時間（書き出し可）＋テナント全体の時間別ヒートマップ |
 | クラウド費用 | テナントのクラウド費用をメンバーごとに。AWS で動くデプロイメントだけ（[稼働時間とクラウド費用を見る](../admin/usage.ja.md#クラウド費用を見る)）|
@@ -152,7 +152,7 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 
 ## 管理モーダル
 
-デプロイメント管理者は盾アイコンの「**管理**」から開けます。[ロール](roles.ja.md)を参照してください。左側のナビゲーションは「**テナント**」「**デプロイメント全体**」「**横断で見る**」に分かれます。
+盾アイコンの「**管理**」はデプロイメント管理者にのみ表示されます。[ロール](roles.ja.md)を参照してください。左側のナビゲーションは「**テナント**」「**デプロイメント全体**」「**横断で見る**」に分かれます。
 
 - 「**スロット**」は `ecs-ec2` で使用できます。
 - 「**推論エンジン**」と「**API トークン**」は、Control Plane がエンジンパネルを提供するデプロイメントで使用できます。
@@ -180,27 +180,27 @@ source_of_truth: "個人/テナント設定は Console、デプロイメント�
 
 | 変数 | 設定内容 |
 |---|---|
-| `AF_RUNTIME` | デプロイ形態（[deploy-targets.md](deploy-targets.ja.md)）。不明な値は起動時に拒否します。 |
+| `AF_RUNTIME` | [デプロイ形態](deploy-targets.ja.md)を設定します。不明な値は起動時に拒否されます。 |
 | `AUTH` | サインインの方式。`oauth`（CP 内蔵）/ `proxy`（前段のゲートウェイ）/ `dev`（サインインなし・単独）。デフォルト値はありません。未設定の場合、Control Plane は起動を拒否します。ネイティブランタイムでは `dev` を使用します。Docker やクラウドで `dev` を使用するには `AF_ALLOW_INSECURE_DEV_AUTH=1` が必要です。`PUBLIC_BASE_URL` が HTTPS の場合、`dev` は拒否されます。 |
 | `DATA_DIR` | すべての永続状態を保存するディレクトリです。バックアップしてください。 |
 | `AF_MASTER_KEY` | 保存時の暗号化に使用するルートキーです。キーを失うと保存済みの認証情報は復元できません。 |
 | `AF_KEY_CUSTODIAN` | 保存時の暗号鍵の管理方法です。`local`（デフォルト）は `AF_MASTER_KEY` から鍵を導出します。`kms` は AWS KMS を使用し、`AF_KMS_KEY_ID` が必要です。未知の値や設定不足は起動時に拒否されます。[保存時のキーを AWS KMS にする](../operate/keys/kms.ja.md)を参照してください。 |
-| `AF_WORKSPACE_DEK` | ホーム単位のデータ暗号鍵（[ホームごとの暗号鍵](#ホームごとの暗号鍵)） |
-| `SUPER_ADMIN_EMAILS` | デプロイメント管理者のメールアドレス |
-| `PUBLIC_BASE_URL` | 利用者が到達する URL。OAuth のコールバックもこの URL から組み立てます。 |
-| `WS_MEMORY` | ワークスペースのデフォルトメモリ上限 |
+| `AF_WORKSPACE_DEK` | ホーム単位のデータ暗号鍵を設定します。[ホームごとの暗号鍵](#ホームごとの暗号鍵)を参照してください。 |
+| `SUPER_ADMIN_EMAILS` | デプロイメント管理者のメールアドレスを指定します。 |
+| `PUBLIC_BASE_URL` | デプロイメントの公開 URL を設定します。OAuth のコールバック URL はこの値から組み立てられます。 |
+| `WS_MEMORY` | ワークスペースのデフォルトメモリ上限を設定します。 |
 | `AF_PREVIEW_DOMAIN` | プレビュー用サブドメイン（`<ワークスペース>-<ポート>.<ドメイン>`）の親ドメイン。ワイルドカード DNS 名と証明書が必要です。未設定時に利用できるのは、Console のプレビューパスのみです。`AF_COOKIE_SECRET` と `PUBLIC_BASE_URL` も設定します。いずれかが未設定の場合、サインインを検証できないか Console への戻り先がなくなるため、Control Plane が起動時に警告します。 |
 | `AF_DEV_IDP` | `0` にすると、開発用ログインを無効に固定し、デプロイメント管理者のスイッチより優先されます。開発用ログインは Console のオリジンで提供される OIDC プロバイダーです。メンバーのアプリはプレビュー用サブドメイン上で Google の代わりに使用できます。未設定の場合は、デフォルトでオンになっている管理者のスイッチに従います。`AF_PREVIEW_DOMAIN` と `PUBLIC_BASE_URL` の設定時にのみ提供されます。 |
-| `AF_MCP_ENABLED` | `true` で `/mcp` エンドポイントとメモリ専用の `/mcp/memory`（Personal Access Token）を提供します。それ以外の値（`1` を含む）ではオフです。テナント単位のメモリのスイッチ（[外部からのメモリの利用を許可する](../admin/memory-outside.ja.md)）はテナント内にのみ適用されます。 |
+| `AF_MCP_ENABLED` | `true` で `/mcp` エンドポイントとメモリ専用の `/mcp/memory`（Personal Access Token）を提供します。それ以外の値（`1` を含む）ではオフです。テナント単位のメモリのスイッチ（[外部からのメモリの利用を許可する](../admin/memory-outside.ja.md)）は別の設定です。対象テナントにのみ適用されます。 |
 | `AF_MCP_OAUTH` | `1` で、Control Plane が `/mcp` の OAuth 認可サーバーにもなり、ホスト型のクライアントはメンバーのサインインで接続できます。`AF_MCP_ENABLED=true` と `https` の `PUBLIC_BASE_URL` が必要です。前提のいずれかが欠けると OAuth パスは HTTP 404 を返します。各テナントは自分の分をオフにもできます（[MCP サーバーを全員に配る](../admin/mcp-distribute.ja.md#外部のアプリからの-oauth-接続を止める)）。詳細は [MCP のサインインを運用する](../operate/secure/mcp.ja.md#リモートの-mcp-クライアントを-oauth-でサインインさせる)を参照してください。 |
 | `AF_GITHUB_WEBHOOK_SECRET` | このデプロイメントの GitHub App の Webhook シークレット。設定すると、Control Plane は App の配信を `/webhooks/github` で受け付けます（App の Webhook URL は `<PUBLIC_BASE_URL>/webhooks/github`）。受けた配信は、実行中のワークスペースに「公開リポジトリのプルリクエストを早めに確認して」と通知する目的に限り使います。未設定ならこのエンドポイントは存在せず、ウォッチはポーリングだけで動作します。プライベートリポジトリの配信はこの経路では無視します。配信内容はワークスペースに転送しません。 |
 | `AF_WEB_PUSH`・`AF_WEB_PUSH_VAPID_PRIVATE_KEY`・`AF_WEB_PUSH_SUBJECT`・`AF_WEB_PUSH_ENDPOINT_HOSTS`・`AF_NOTIFICATION_DRAIN_INTERVAL` | メンバーのスマートフォンやコンピュータへの Web Push。`true` のときだけオンになり、そのときは VAPID の秘密鍵と `mailto:` か `https:` の連絡先が必須です。どちらかが欠けているか形式が違うと、Control Plane は警告をログに出して Web Push なしで動きます。デフォルトはオフです（[Web Push をオンにする](../operate/run/web-push.ja.md)）。 |
 | `AF_MCP_OAUTH_TRUSTED_HOSTS` | MCP OAuth が信頼するクライアントのホスト、または `https://host/path` の URL プレフィックス（カンマ区切り。ホスト名だけなら全パス）。デフォルトは `https://claude.ai/api/mcp/auth_callback`・`claude.com`・`chatgpt.com`、`none` でループバックのクライアントだけ。管理モーダルの **MCP ログイン許可ホスト**で保存した一覧がこの変数に優先します（[MCP のサインインを運用する](../operate/secure/mcp.ja.md#信頼するクライアントのホストを決める)）|
-| `AF_DATA_DURABLE_REQUIRED` | Control Plane のデータ領域の永続性チェック（[内部 Git の永続ストレージ](#内部-git-の永続ストレージ)） |
+| `AF_DATA_DURABLE_REQUIRED` | Control Plane のデータ領域の永続性チェックを制御します。[内部 Git の永続ストレージ](#内部-git-の永続ストレージ)を参照してください。 |
 | `AF_EFS_BACKUP` | 手動設定は不要です。`ecs` / `ecs-ec2` で `update.sh` と `standup.sh` が ingress スタックの `EfsBackup` パラメータ（`present`・`off`・`missing`）から設定します。`missing` なら管理画面に「日次の EFS バックアップがない」バナーが表示されます（[アップグレードする](../operate/run/upgrade.ja.md#efs-バックアップがないという通知)）。 |
 | `AF_SESSION_IDLE_TIMEOUT`・`AF_WS_IDLE_TIMEOUT`・`AF_BACKGROUND_HOLD_MAX`・`AF_WORKSPACE_START_DEADLINE` | アイドル状態のセッションとワークスペースを停止するまでの時間です。[上限とデフォルト値](limits.ja.md#デプロイメントで設定する上限)と[アイドル停止と強制停止を使う](../operate/run/idle-stop.ja.md#アイドル自動停止の時間を決める)を参照してください。 |
 | `AF_MEMO_QUEUE_REPO_SETTINGS` | メンバーが、メモのカテゴリの自動実行の設定をリポジトリの `.agent-fleet/autorun.yaml` と比べ、違いを承認し、自分の設定を YAML で書き出せるか（[自動実行の設定をリポジトリに置く](../user/chat/memo-auto-run-repo-file.ja.md)）。デフォルトではオンです。`0`、`false`、`no`、`off` で無効化できます。無効時は Console にカードが表示されず、API は HTTP 404 を返します。承認済みの設定は保持されます。それ以外の値ではデフォルトを使用します。 |
-| `AF_MEMO_QUEUE_REPO_RECHECK` | リポジトリにある自動実行の設定ファイルの再確認間隔（[自動実行の設定ファイルの再確認](#自動実行の設定ファイルの再確認)） |
+| `AF_MEMO_QUEUE_REPO_RECHECK` | リポジトリにある自動実行の設定ファイルの再確認間隔を指定します。[自動実行の設定ファイルの再確認](#自動実行の設定ファイルの再確認)を参照してください。 |
 
 ### ホームごとの暗号鍵
 
