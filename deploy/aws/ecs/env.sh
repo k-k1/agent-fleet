@@ -591,11 +591,11 @@ af_docker_config_private() {
   export DOCKER_CONFIG="$AF_DOCKER_CONFIG_TMP"
 }
 # af_docker_config_copy <src-dir> <dst-dir> <host> — see af_docker_config_private. The ECR override
-# needs python3 or jq; with neither, the config is copied as it is (the ECR token may then reach a
-# shared credential store, which is what a plain login did before) and a warning says so.
+# needs python3 or jq when a config.json exists; with neither it fails before any login rather than
+# let the ECR token reach a shared credential store.
 af_docker_config_copy() {
   local src dst="$2" host="$3"
-  src="$(cd "$1" 2>/dev/null && pwd)" || src="$1"   # absolute: a relative link target would dangle
+  src="$(CDPATH= cd "$1" >/dev/null 2>&1 && pwd)" || src="$1"   # absolute: a relative link target would dangle
   if [ -d "$src/contexts" ]; then ln -s "$src/contexts" "$dst/contexts" || return 1; fi
   if [ ! -f "$src/config.json" ]; then
     printf '{"credHelpers":{"%s":""}}\n' "$host" > "$dst/config.json" || return 1
@@ -609,8 +609,9 @@ json.dump(c, open(sys.argv[2], "w"))' "$src/config.json" "$dst/config.json" "$ho
     jq --arg h "$host" '.credHelpers = (if (.credHelpers|type) == "object" then .credHelpers else {} end) | .credHelpers[$h] = ""' \
       "$src/config.json" > "$dst/config.json" || return 1
   else
-    echo "WARN: neither python3 nor jq: $host login may reach a shared docker credential store" >&2
-    cp "$src/config.json" "$dst/config.json" || return 1
+    echo "ERROR: $src/config.json exists and neither python3 nor jq is installed to keep the $host" >&2
+    echo "       token out of a shared docker credential store; install one of them." >&2
+    return 1
   fi
 }
 af_docker_config_cleanup() { [ -z "${AF_DOCKER_CONFIG_TMP:-}" ] || rm -rf "$AF_DOCKER_CONFIG_TMP"; }

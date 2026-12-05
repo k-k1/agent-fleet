@@ -32,6 +32,7 @@ if [ ! -f "$REPO_DIR/deploy/aws/ecs/cfn/20-platform.yaml" ]; then
   echo "set AF_HARNESS_REPO_DIR to the agent-fleet checkout (this script needs cfn/20-platform.yaml and cfn/40-ec2-pool.yaml)" >&2
   exit 2
 fi
+REPO_DIR="$(cd "$REPO_DIR" && pwd)"   # absolute before the cd below, for the env.sh source
 cd ~/af-ec2c
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 
@@ -116,7 +117,7 @@ ECR="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com/$N-ws"
 (
   set -e
   # shellcheck source=deploy/aws/ecs/env.sh
-  . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
+  . "$REPO_DIR/deploy/aws/ecs/env.sh"
   ECR_HOST="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
   af_docker_config_private "$ECR_HOST" || exit 1
   aws ecr get-login-password | crane auth login "$ECR_HOST" -u AWS --password-stdin

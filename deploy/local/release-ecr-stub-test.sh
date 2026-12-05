@@ -260,14 +260,14 @@ out9="$(DOCKER_CONFIG="$SRC9" bash -c '
 [ "$out9" = "$(printf 'sentinel-ghcr\n\nshared\nc1\nctx-ok')" ] || fail "case 9: unexpected copy: $out9"
 # null credHelpers and a relative DOCKER_CONFIG (the contexts link must not dangle)
 echo '{"auths":{"ghcr.io":{"auth":"sentinel-ghcr"}},"credHelpers":null}' > "$SRC9/config.json"
-out9b="$(cd "$WORK" && DOCKER_CONFIG=src9 bash -c '
+out9b="$(cd "$WORK" && CDPATH=. DOCKER_CONFIG=src9 bash -c '
   set -euo pipefail
   . "$1/deploy/aws/ecs/env.sh"
   af_docker_config_private host.example
   jq -r ".credHelpers[\"host.example\"] // \"unset\"" "$DOCKER_CONFIG/config.json"
   [ -d "$DOCKER_CONFIG/contexts/meta" ] && echo ctx-ok
 ' _ "$ROOT")" || fail "case 9: null credHelpers / relative config failed"
-[ "$out9b" = "$(printf 'unset\nctx-ok')" ] || [ "$out9b" = "$(printf '\nctx-ok')" ] || fail "case 9: unexpected: $out9b"
+[ "$out9b" = "$(printf '\nctx-ok')" ] || fail "case 9: unexpected: $out9b"
 echo '{bad json' > "$SRC9/config.json"
 if DOCKER_CONFIG="$SRC9" bash -c '. "$1/deploy/aws/ecs/env.sh"; af_docker_config_private host.example || exit 7' _ "$ROOT" >/dev/null 2>&1; then
   fail "case 9: a failed copy must not go on to log in"
