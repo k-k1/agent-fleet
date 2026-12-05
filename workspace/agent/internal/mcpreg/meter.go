@@ -580,22 +580,33 @@ func (m *meterStore) readDay(date string) (*meterDay, error) {
 	}
 	var d meterDay
 	if err := json.Unmarshal(b, &d); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", errMeterCorrupt, err)
 	}
 	if err := d.validate(date); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", errMeterCorrupt, err)
 	}
 	return &d, nil
 }
 
-// unusableLocked handles a record that exists and cannot be used: it is moved aside, and its date
-// starts again as partial. When it cannot even be moved, the date is unread: what this run meters
+// errMeterCorrupt marks a record that was read and cannot be used. Any other readDay error
+// (EIO, EACCES) says nothing about the record, so it is never moved aside for one.
+var errMeterCorrupt = errors.New("record is corrupt")
+
+// unusableLocked handles a record that exists and cannot be used: when it is corrupt it is moved
+// aside, and its date starts again as partial. When it could only not be read (a transient error),
+// or cannot be moved, the original stays in place and the date is unread: what this run meters
 // on it waits in memory until the original can be read and the two are added up.
 func (m *meterStore) unusableLocked(date string, why error) *meterDay {
 	d := &meterDay{Date: date}
 	d.markAll()
 	m.days[date] = d
 	delete(m.entered, date)
+	if !errors.Is(why, errMeterCorrupt) {
+		log.Printf("mcp meter: the record for %s cannot be read now (%v); its counts wait until it can be read", date, why)
+		m.unread[date] = true
+		m.dirty[date] = true
+		return d
+	}
 	aside := m.path(date) + ".bad-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	if err := os.Rename(m.path(date), aside); err != nil {
 		log.Printf("mcp meter: the record for %s is unusable (%v) and could not be moved aside (%v); its counts wait until it can be read", date, why, err)
@@ -946,6 +957,8 @@ func (m *meterStore) reconcileLocked(d *meterDay) bool {
 		orig.absorb(d)
 		*d = *orig
 	case errors.Is(err, os.ErrNotExist):
+	case !errors.Is(err, errMeterCorrupt):
+		return false // unreadable for now: the original stays where it is
 	default:
 		aside := m.path(d.Date) + ".bad-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 		if os.Rename(m.path(d.Date), aside) != nil {
