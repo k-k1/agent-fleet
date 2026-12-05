@@ -287,8 +287,9 @@ func TestTagsOwnHistoryCountsOnlyCompleteMissesInARow(t *testing.T) {
 }
 
 func TestTagsTwinToldByAWiderNoticeOfTheSameReadIsNotToldAgain(t *testing.T) {
-	// own is created between the session's two watches, after the second; its name sorts after
-	// or before the later one, so the wider notice names either as its newest.
+	// own is created after the session's first watch and before its second, so it is news to
+	// the first alone; w5 is created after both. own sorts after or before w5, so the wider
+	// notice names either as its newest.
 	for _, own := range []string{"w9", "w0"} {
 		r := newTagEngineRig(t, "v1.0")
 		r.watch("s")
@@ -321,5 +322,37 @@ func TestTagsCoverNeedsOneReadAndEveryTag(t *testing.T) {
 	}
 	if !tagsCover(tagEvent("o/r", "s", []string{"a"}, map[string]int{"a": 1}, at), narrow) {
 		t.Fatal("a generation suffix hid the name")
+	}
+}
+
+func TestTagsTwinIsNotToldByANoticeThatLeavesItsTagsOut(t *testing.T) {
+	r := newTagEngineRig(t, "v1.0")
+	r.watch("s")
+	r.tick()
+	// Eleven tags news to the first watch alone, then x and z after the second is made: the
+	// first watch's notice shows ten "Also created" items and leaves x out.
+	names := []string{"v1.0"}
+	for i := 0; i < 11; i++ {
+		names = append(names, fmt.Sprintf("a%02d", i))
+	}
+	r.list(names...)
+	if _, err := r.e.Subscribe(context.Background(), Request{Owner: "s", Source: TagsKind, Ref: "o/r:tags", Types: []string{EventTagCreated}}); err != nil {
+		t.Fatal(err)
+	}
+	r.list(append(names, "x", "z")...)
+	r.tick()
+	r.tick()
+	all := strings.Join(r.sink.notices, "\n")
+	if len(r.sink.notices) != 2 || !strings.Contains(r.sink.notices[0], "more") || !strings.Contains(all, `"Also created: x"`) {
+		t.Fatalf("x was never shown to s: %q", r.sink.notices)
+	}
+}
+
+func TestTagsCoverCountsOnlyWhatTheNoticeShowsWhole(t *testing.T) {
+	at := time.Date(2026, 11, 10, 3, 0, 0, 0, time.UTC)
+	long := strings.Repeat("t", tagNameMax)
+	wide := tagEvent("o/r", "s", []string{long, "z"}, nil, at)
+	if tagsCover(wide, tagEvent("o/r", "s", []string{long}, nil, at)) {
+		t.Fatal("a name the notice cuts was taken as told")
 	}
 }
