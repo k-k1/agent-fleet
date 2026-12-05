@@ -1155,7 +1155,7 @@ case "$status" in
     # The token goes to a private DOCKER_CONFIG that cleanup removes: `crane auth login` would
     # otherwise leave it in ~/.docker/config.json, valid for 12 hours. The user's own file is
     # copied in so a GHCR login of theirs still works.
-    dcfg="$(mktemp -d)"; CLEANUP+=("$dcfg")
+    dcfg="$(mktemp -d)"; CLEANUP+=("$dcfg"); chmod 700 "$dcfg"
     [ ! -f "${DOCKER_CONFIG:-$HOME/.docker}/config.json" ] || cp "${DOCKER_CONFIG:-$HOME/.docker}/config.json" "$dcfg/config.json"
     export DOCKER_CONFIG="$dcfg"
     "${AWS[@]}" ecr get-login-password | crane auth login "$ecr" -u AWS --password-stdin

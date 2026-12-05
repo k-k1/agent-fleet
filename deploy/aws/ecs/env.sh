@@ -523,13 +523,17 @@ af_engine_tools_copy() {
 # config.json is copied in first so a GHCR login of theirs still reaches the copy.
 af_ecr_login() {
   if [ -z "${AF_DOCKER_CONFIG_TMP:-}" ]; then
+    local prev cmd=af_docker_config_cleanup
     AF_DOCKER_CONFIG_TMP="$(mktemp -d)" || return 1
+    # Armed before anything is written to it. A trap the script already owns is kept and runs
+    # after the cleanup, so the directory is removed whoever set the EXIT trap first.
+    prev="$(trap -p EXIT)"
+    if [ -n "$prev" ]; then eval "set -- $prev"; cmd="af_docker_config_cleanup; $3"; fi
+    trap "$cmd" EXIT
     chmod 700 "$AF_DOCKER_CONFIG_TMP"
     local src="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
     [ ! -f "$src" ] || cp "$src" "$AF_DOCKER_CONFIG_TMP/config.json"
     export DOCKER_CONFIG="$AF_DOCKER_CONFIG_TMP"
-    # A script that already owns an EXIT trap calls af_docker_config_cleanup from it.
-    [ -n "$(trap -p EXIT)" ] || trap af_docker_config_cleanup EXIT
   fi
   "${AWS[@]}" ecr get-login-password | crane auth login "$1" -u AWS --password-stdin
 }

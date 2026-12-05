@@ -52,7 +52,14 @@ cat > "$STUB/crane" <<'FAKE'
 echo "crane $*" >> "$STUB_LOG"
 case "$1" in
   manifest) [ "${STUB_ET_IN_GHCR:-1}" = 1 ] || exit 1; echo '{"manifests":[]}' ;;
-  auth) cat >/dev/null ;;
+  auth)
+    cat >/dev/null
+    # Like the real one, the token goes to $DOCKER_CONFIG (default ~/.docker). Kept out of the
+    # call log, whose exact content cases 1-4 assert.
+    d="${DOCKER_CONFIG:-$HOME/.docker}"; mkdir -p "$d"
+    if [ -f "$d/config.json" ] && grep -q sentinel-ghcr "$d/config.json"; then echo seen-sentinel >> "${STUB_LOGIN_LOG:-/dev/null}"; fi
+    echo '{"auths":{"ecr":{}}}' > "$d/config.json"
+    echo "dir=$d" >> "${STUB_LOGIN_LOG:-/dev/null}" ;;
 esac
 FAKE
 chmod +x "$STUB/aws" "$STUB/docker" "$STUB/crane"
@@ -197,6 +204,38 @@ VERSION=1.2.3 STUB_ENGINES=1 STUB_ET_IN_ECR=1 "$SCRIPT" --profile p1 --region ap
 if grep -q "crane copy" "$LOG"; then fail "re-copied an image that is already in ECR"; fi
 if grep -q "crane manifest" "$LOG"; then fail "asked GHCR about an image that is already in ECR"; fi
 grep -q "already in ECR" "$WORK/out6.txt" || fail "it did not say why it copied nothing"
+echo "ok"
+
+echo "== case 7: the ECR login lives in a private DOCKER_CONFIG that is gone after the run =="
+# The user's ~/.docker/config.json must neither gain the ECR token nor be lost to the copy: a
+# GHCR login of theirs has to reach the private directory.
+HOME7="$WORK/home7"; mkdir -p "$HOME7/.docker"
+echo '{"auths":{"ghcr.io":{"auth":"sentinel-ghcr"}}}' > "$HOME7/.docker/config.json"
+cp "$HOME7/.docker/config.json" "$WORK/home7.before"
+LL7="$WORK/login7.log"; : > "$LL7"
+HOME="$HOME7" STUB_LOGIN_LOG="$LL7" VERSION=1.2.3 STUB_ENGINES=1 "$SCRIPT" --profile p1 \
+  --region ap-northeast-1 --stack t-ingress > "$WORK/out7.txt"
+cmp -s "$HOME7/.docker/config.json" "$WORK/home7.before" || fail "the user's ~/.docker/config.json was changed"
+d7="$(sed -n 's/^dir=//p' "$LL7" | head -1)"
+[ -n "$d7" ] || fail "crane never logged in"
+[ "$d7" != "$HOME7/.docker" ] && [ ! -e "$d7" ] || fail "the private login directory $d7 was not removed"
+grep -q seen-sentinel "$LL7" || fail "the user's config.json was not copied into the private directory"
+echo "ok"
+
+echo "== case 8: an EXIT trap the caller already owns still runs, and the directory is removed too =="
+LL8="$WORK/login8.log"; : > "$LL8"
+HOME="$HOME7" STUB_LOGIN_LOG="$LL8" bash -c '
+  trap "echo caller-trap-ran >> \"$STUB_LOGIN_LOG\"" EXIT
+  AWS=(aws); AF_DRY=0
+  . "$1/deploy/aws/ecs/env.sh"
+  af_ecr_login host.example
+  af_ecr_login host.example   # a second call reuses the directory
+' _ "$ROOT" > "$WORK/out8.txt" 2>&1 || { cat "$WORK/out8.txt"; fail "the sourced login failed"; }
+grep -q caller-trap-ran "$LL8" || fail "the caller's EXIT trap was replaced"
+[ "$(grep -c '^dir=' "$LL8")" = 2 ] || fail "expected two logins"
+[ "$(sort -u <(sed -n 's/^dir=//p' "$LL8") | wc -l)" = 1 ] || fail "the second login made a new directory"
+d8="$(sed -n 's/^dir=//p' "$LL8" | head -1)"
+[ ! -e "$d8" ] || fail "the private login directory was left behind under a caller's EXIT trap"
 echo "ok"
 
 echo "== release-ecr stub test OK =="
