@@ -136,8 +136,6 @@ type Engine struct {
 	// built-in has nothing pending then and a deadline watch may cross its deadline, yet the
 	// notice is still going into the owner (Wakers, EndOwner).
 	inflight map[string]int
-	// sights follows the observations of built-ins settled by watch notices in flight (builtin.go).
-	sights map[string]*sights
 	// reading holds, for each subject of a StaleJudge whose read has been sent and not yet taken
 	// in, the Seed of each watch Subscribe made on it meanwhile, by subscription ID. readingMu
 	// guards it and is never held while waiting for mu, so a read does not wait for mu, which is
@@ -1048,13 +1046,6 @@ type claimed struct {
 	// twins are the owner's other watches on the same subject that held the same events and
 	// were advanced by this one notice, without a notice of their own.
 	twins []claimed
-	// settled are the built-in types (keyed "id|type") this watch notice's claim took as told,
-	// and undo reverts them, newest first, should the delivery fail (settleBuiltinsLocked).
-	settled map[string]bool
-	undo    []func()
-	// finish ends what the claim followed (sights) once its delivery succeeded; undo ends it
-	// should it fail.
-	finish []func()
 }
 
 // deliver asks each candidate's owner whether it can take a notice (without the lock), claims
@@ -1173,7 +1164,6 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 		cl := claimed{sub: before, evs: evs, extra: extra, wasEnd: end, member: member}
 		if s.Builtin == "" && !member {
 			cl.twins = e.collapseTwinsLocked(i, evs)
-			cl.settled, cl.undo, cl.finish = e.settleBuiltinsLocked(s.Owner, evs)
 		}
 		claims = append(claims, cl)
 		changed = true
@@ -1206,10 +1196,7 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 			e.releaseLocked(c)
 		} else {
 			if c.sub.Builtin == "" {
-				for _, f := range c.finish {
-					f()
-				}
-				e.noteUserDeliveryLocked(c.sub.Owner, c.evs, c.settled, now)
+				e.noteUserDeliveryLocked(c.sub.Owner, c.evs, now)
 			} else if i := e.subIndexLocked(c.sub.ID); i >= 0 && spent(e.state.Subs[i]) {
 				// Its last delivery: a part that waited for a watch is no longer owed.
 				e.state.Subs[i].Pending = nil
@@ -1327,9 +1314,6 @@ func cloneSub(s Subscription) Subscription {
 // state or retired it while the delivery ran, and none of that may be lost. A type whose Told
 // moved meanwhile (an observation took a watch's tomb for a newer state) keeps the newer record.
 func (e *Engine) releaseLocked(c claimed) {
-	for i := len(c.undo) - 1; i >= 0; i-- {
-		c.undo[i]()
-	}
 	for _, t := range c.twins {
 		e.releaseLocked(t)
 	}

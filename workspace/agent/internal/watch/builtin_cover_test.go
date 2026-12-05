@@ -116,9 +116,6 @@ func TestBuiltinWaitsForAWatchThatHasNotToldIt(t *testing.T) {
 	if l := r.e.List("a"); len(l) != 0 {
 		t.Fatalf("the until-first watch still runs: %+v", l)
 	}
-	if len(r.e.sights) != 0 {
-		t.Fatalf("sights left: %v", r.e.sights)
-	}
 }
 
 // The case of #5924 this part closes: the head moves before the watch's first read, so the watch
@@ -177,9 +174,9 @@ func TestBuiltinWaitsWhileAWatchStillHoldsTheFailure(t *testing.T) {
 	}
 }
 
-// A watch's notice settles the built-in in the same save as its claim: an Agent that stops right
-// after the injection, before anything else is saved, does not tell the built-in's copy.
-func TestBuiltinSettledByAWatchsNoticeSurvivesACrashAfterTheInjection(t *testing.T) {
+// A watch's notice of a failure the built-in also holds is claimed alone: a crash after the claim
+// and before the injection, which loses the watch's notice, leaves the built-in owing it.
+func TestBuiltinFailureSurvivesACrashBeforeAWatchsInjection(t *testing.T) {
 	r := newCoverRig(t)
 	observe(r.e, ev(typeChecksFailed, "h1"))
 	r.c.add(time.Minute)
@@ -190,29 +187,26 @@ func TestBuiltinSettledByAWatchsNoticeSurvivesACrashAfterTheInjection(t *testing
 	var snap State
 	r.sink.onInject = func() {
 		r.sink.onInject = nil
-		b, _ := json.Marshal(st.st)
+		b, _ := json.Marshal(st.st) // what a restart finds: the claim, saved before the injection
 		_ = json.Unmarshal(b, &snap)
 	}
 	r.tick()
-	if r.told() != "a:pr.checks.failed:h1:fp" {
-		t.Fatalf("told = %s", r.told())
-	}
 	sink := &fakeSink{answer: Ready}
-	again, _, c := newTestEngine(r.src, sink)
+	again, _, c := newTestEngine(&fakeSource{err: errors.New("provider down")}, sink)
 	c.t = r.c.now()
 	again.store.(*memStore).st, again.store.(*memStore).saved = snap, 1
 	for range 3 {
 		c.add(time.Minute)
 		again.Tick(context.Background())
 	}
-	if len(sink.told) != 0 {
-		t.Fatalf("told again after the restart: %v", sink.told)
+	if got := strings.Join(sink.told, ","); got != "a:pr.checks.failed:h1" {
+		t.Fatalf("told after the restart: %s", got)
 	}
 }
 
-// A watch's notice that could not be delivered gives the built-in back what its claim settled:
-// with the watch gone, the built-in tells it.
-func TestBuiltinSettledByAFailedWatchNoticeIsOwedAgain(t *testing.T) {
+// A watch's notice that could not be delivered leaves the built-in owing it: with the watch gone,
+// the built-in tells it.
+func TestBuiltinOwesWhatAFailedWatchNoticeDidNotTell(t *testing.T) {
 	r := newCoverRig(t)
 	observe(r.e, ev(typeChecksFailed, "h1"))
 	r.c.add(time.Minute)
@@ -226,47 +220,6 @@ func TestBuiltinSettledByAFailedWatchNoticeIsOwedAgain(t *testing.T) {
 	r.tick()
 	if got := r.told(); got != "a:pr.checks.failed:h1" {
 		t.Fatalf("told = %s", got)
-	}
-}
-
-// The undo of a failed watch notice reaches a built-in retired during the injection, and keeps a
-// newer state an observation recorded meanwhile.
-func TestBuiltinUndoReachesARetiredBuiltinAndKeepsANewerState(t *testing.T) {
-	for _, retire := range []bool{true, false} {
-		r := newCoverRig(t)
-		observe(r.e, ev(typeChecksFailed, "h1"))
-		r.c.add(time.Minute)
-		w := r.watch(UntilDeadline, typeChecksFailed)
-		r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
-		r.sink.answer = Ready
-		r.sink.injectErr = errors.New("pane gone")
-		r.sink.onInject = func() {
-			r.sink.onInject = nil
-			if retire {
-				r.e.SyncBuiltins("ci", nil)
-			} else {
-				observe(r.e, ev(typeChecksFailed, "h2"))
-			}
-		}
-		r.tick()
-		b := r.builtin("ci")
-		if b.Told[typeChecksFailed] != "" {
-			t.Fatalf("retire %v: the failed notice left the built-in told: %+v", retire, b)
-		}
-		if !retire && (len(b.Pending) != 1 || b.Pending[0].Version != "h2") {
-			t.Fatalf("the newer state was lost: %+v", b)
-		}
-		if retire {
-			// Made again with the watch gone: h1 is still owed.
-			r.e.Unsubscribe("a", w.ID)
-			r.sink.injectErr = nil
-			r.e.SyncBuiltins("ci", []BuiltinSpec{ciSpec("a")})
-			observe(r.e, ev(typeChecksFailed, "h1"))
-			r.tick()
-			if got := r.told(); got != "a:pr.checks.failed:h1" {
-				t.Fatalf("told = %s", got)
-			}
-		}
 	}
 }
 
@@ -382,8 +335,9 @@ func TestBuiltinWaitingPartDoesNotGoPastMax(t *testing.T) {
 	}
 }
 
-// A change request the watch tells while the built-in holds one settles it in the watch's claim.
-func TestBuiltinChangeRequestIsCoveredOnceTheWatchToldOne(t *testing.T) {
+// A change request the built-in holds while a watch selects the type is taken as told at the
+// built-in's own claim, by type: the watch tells its own.
+func TestBuiltinChangeRequestIsCoveredByAWatchOfTheType(t *testing.T) {
 	r := newCoverRig(t)
 	observe(r.e, ev("pr.review.changes_requested", "1"))
 	r.c.add(time.Minute)
@@ -399,29 +353,9 @@ func TestBuiltinChangeRequestIsCoveredOnceTheWatchToldOne(t *testing.T) {
 	}
 }
 
-// The undo of a failed watch notice leaves alone a built-in whose record moved on meanwhile.
-func TestBuiltinUndoKeepsARecordThatMovedOn(t *testing.T) {
-	r := newCoverRig(t)
-	observe(r.e, ev(typeChecksFailed, "h1"))
-	r.c.add(time.Minute)
-	r.watch(UntilDeadline, typeChecksFailed)
-	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
-	r.sink.answer = Ready
-	r.sink.injectErr = errors.New("pane gone")
-	r.sink.onInject = func() {
-		r.sink.onInject = nil
-		r.e.mu.Lock()
-		r.e.state.Subs[r.e.subIndexLocked(BuiltinID("ci", bSubject))].Told[typeChecksFailed] = "h3"
-		r.e.mu.Unlock()
-	}
-	r.tick()
-	if b := r.builtin("ci"); b.Told[typeChecksFailed] != "h3" || len(b.Pending) != 0 {
-		t.Fatalf("built-in = %+v", b)
-	}
-}
-
-// A watch's notice that settled the built-in's change request in its claim leaves no tomb: the
-// next change request, which that until-first watch no longer tells, is the built-in's to tell.
+// A watch's notice injected before the built-in's own claim takes the change request the built-in
+// holds as told, and leaves no tomb: the next change request, which that until-first watch no
+// longer tells, is the built-in's to tell.
 func TestBuiltinSettledByAWatchLeavesNoTombForTheNextState(t *testing.T) {
 	r := newCoverRig(t)
 	r.watch(UntilFirst, "pr.review.changes_requested")
@@ -430,6 +364,7 @@ func TestBuiltinSettledByAWatchLeavesNoTombForTheNextState(t *testing.T) {
 	r.src.events = []Event{ev("pr.review.changes_requested", "777")}
 	r.sink.answer = Ready
 	r.ticks(2)
+	observe(r.e) // R0 withdrawn
 	observe(r.e, ev("pr.review.changes_requested", "2"))
 	r.ticks(2)
 	if got := r.told(); got != "a:pr.review.changes_requested:777,a:pr.review.changes_requested:2" {
@@ -479,9 +414,9 @@ func TestBuiltinTakesACompletedFailureFromATombAfterItsOwnNotice(t *testing.T) {
 	}
 }
 
-// The undo of a failed watch notice gives the built-in back a failure only if no observation
-// since the claim showed it gone.
-func TestBuiltinUndoDoesNotReviveAFailureAnObservationEnded(t *testing.T) {
+// A watch's notice that could not be delivered leaves the built-in with what its own observations
+// showed meanwhile: a failure an observation since showed gone is not told.
+func TestBuiltinFailedWatchNoticeLeavesWhatTheBuiltinObserved(t *testing.T) {
 	for _, still := range []bool{false, true} {
 		r := newCoverRig(t)
 		observe(r.e, ev(typeChecksFailed, "h1"))
@@ -508,9 +443,6 @@ func TestBuiltinUndoDoesNotReviveAFailureAnObservationEnded(t *testing.T) {
 		}
 		if got := r.told(); got != want {
 			t.Fatalf("still %v: told = %s", still, got)
-		}
-		if len(r.e.sights) != 0 {
-			t.Fatalf("sights left: %v", r.e.sights)
 		}
 	}
 }
@@ -564,28 +496,6 @@ func TestSpentBuiltinWithAPartLeftDoesNotHoldItsOwner(t *testing.T) {
 	r.e.mu.Unlock()
 	if w, _, ok := r.e.Wakers("a"); !ok || w != 0 {
 		t.Fatalf("wakers = %d %v", w, ok)
-	}
-}
-
-// A failed watch notice gives back the failure as the built-in's latest observation showed it,
-// not as the claim settled it: the failed checks can change within one head.
-func TestBuiltinUndoGivesBackTheLatestObservedState(t *testing.T) {
-	r := newCoverRig(t)
-	observe(r.e, ev(typeChecksFailed, "h1"))
-	r.c.add(time.Minute)
-	r.watch(UntilDeadline, typeChecksFailed)
-	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
-	r.sink.answer = Ready
-	r.sink.injectErr = errors.New("pane gone")
-	r.sink.onInject = func() {
-		r.sink.onInject = nil
-		later := ev(typeChecksFailed, "h1")
-		later.Summary = "two checks failed"
-		observe(r.e, later)
-	}
-	r.tick()
-	if b := r.builtin("ci"); len(b.Pending) != 1 || b.Pending[0].Summary != "two checks failed" || len(b.Told) != 0 {
-		t.Fatalf("built-in = %+v", b)
 	}
 }
 
@@ -657,28 +567,6 @@ func TestSpentBuiltinTellsNothingWhicheverRoute(t *testing.T) {
 	}
 }
 
-// The undo of a failed watch notice gives nothing back under a type its built-in no longer asks
-// for.
-func TestBuiltinUndoGivesNothingBackOfATypeNoLongerAsked(t *testing.T) {
-	r := newCoverRig(t)
-	observe(r.e, ev(typeChecksFailed, "h1"))
-	r.c.add(time.Minute)
-	r.watch(UntilDeadline, typeChecksFailed)
-	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
-	r.sink.answer = Ready
-	r.sink.injectErr = errors.New("pane gone")
-	r.sink.onInject = func() {
-		r.sink.onInject = nil
-		sp := ciSpec("a")
-		sp.Types = []string{typeReady}
-		r.e.SyncBuiltins("ci", []BuiltinSpec{sp})
-	}
-	r.tick()
-	if b := r.builtin("ci"); len(b.Pending) != 0 {
-		t.Fatalf("built-in = %+v", b)
-	}
-}
-
 // A spent built-in of an owner that can take no notice takes no turn from another built-in of
 // that owner that falls back to the member.
 func TestSpentBuiltinDoesNotHoldBackAnotherFallback(t *testing.T) {
@@ -695,30 +583,6 @@ func TestSpentBuiltinDoesNotHoldBackAnotherFallback(t *testing.T) {
 	e.Tick(context.Background())
 	if got := strings.Join(sink.member, ","); got != "a:pr.checks.failed:h1" {
 		t.Fatalf("member = %s", got)
-	}
-}
-
-// A failed watch notice whose claim stood in for the built-in's record, while an observation let
-// in the head told before, leaves that head told and not pending.
-func TestBuiltinUndoDropsAToldStateAnObservationLetIn(t *testing.T) {
-	r := newCoverRig(t)
-	r.sink.answer = Ready
-	observe(r.e, ev(typeChecksFailed, "h0"))
-	r.tick()
-	w := r.watch(UntilDeadline, typeChecksFailed)
-	observe(r.e, ev(typeChecksFailed, "h1"))
-	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
-	r.sink.injectErr = errors.New("pane gone")
-	r.sink.onInject = func() {
-		r.sink.onInject = nil
-		observe(r.e, ev(typeChecksFailed, "h0")) // the head moved back
-	}
-	r.tick()
-	r.e.Unsubscribe("a", w.ID)
-	r.sink.injectErr = nil
-	r.ticks(2)
-	if got := r.told(); got != "a:pr.checks.failed:h0" {
-		t.Fatalf("told = %s", got)
 	}
 }
 
@@ -907,6 +771,28 @@ func TestBuiltinThreadsThatRiseDuringAWatchsInjectionAreToldOnce(t *testing.T) {
 	r.e.Unsubscribe("a", w.ID)
 	r.ticks(2)
 	if got := r.told(); got != "a:"+typeThreads+":t9" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// A head that moves back to one the built-in told while a watch's notice of the new head is
+// injected is not told again: the built-in's record is not touched until the injection succeeded.
+func TestBuiltinHeadToldBeforeIsNotToldAgainAfterAWatchsNotice(t *testing.T) {
+	r := newCoverRig(t)
+	r.sink.answer = Ready
+	observe(r.e, ev(typeChecksFailed, "h0"))
+	r.tick()
+	w := r.watch(UntilFirst, typeChecksFailed)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+	r.sink.onInject = func() {
+		r.sink.onInject = nil
+		observe(r.e, ev(typeChecksFailed, "h0")) // the head moved back
+	}
+	r.tick()
+	r.e.Unsubscribe("a", w.ID)
+	r.ticks(2)
+	if got := r.told(); got != "a:pr.checks.failed:h0,a:pr.checks.failed:h1:fp" {
 		t.Fatalf("told = %s", got)
 	}
 }
