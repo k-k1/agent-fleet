@@ -7,72 +7,61 @@ source_of_truth: "the Console's Settings > \"Ops & monitoring\" and the MCP serv
 
 English | [日本語](ops-monitoring.ja.md)
 
-Connect PagerDuty, Grafana, CloudWatch and AWS, and the "SRE Assistant" helps you sort out what is happening and form
-hypotheses about the cause while it looks at real incidents, metrics and logs. AWS is available to the agents in your
-coding sessions as well.
+Connect PagerDuty, Grafana, CloudWatch, and AWS so the "SRE Assistant" can inspect live incidents, metrics, and logs to help triage impact and form root-cause hypotheses. AWS is also available to agents in coding sessions.
 
-## How it works
+The assistant operates read-only: it never acknowledges or resolves incidents or modifies AWS resources, providing recovery steps only.
 
-| What you do | What the agent does |
-|---|---|
-| Connect the tools | Starts each tool as an MCP server and uses it read-only |
-| Ask the SRE Assistant in a chat | Checks incidents and metrics, then sums up the impact, likely causes and next steps |
-| Do the recovery yourself | Gives the steps only; never acks, resolves or changes resources |
-
-| Tool | What you enter | Where it can be used |
+| Tool | Required input | Where it can be used |
 |---|---|---|
-| PagerDuty | An API key | The assistant |
-| Grafana | A URL and a service account token | The assistant |
-| Amazon CloudWatch | Just pick an AWS profile | The assistant |
-| Agent Toolkit for AWS | Just pick an AWS profile | The assistant and agent sessions |
+| PagerDuty | API key | Assistant |
+| Grafana | URL and service account token | Assistant |
+| Amazon CloudWatch | AWS profile selection only | Assistant |
+| Agent Toolkit for AWS | AWS profile selection only | Assistant and agent sessions |
 
 ## Connect the tools
 
-Open **⚙ Settings → "Ops & monitoring"**, fill in the card of the tool you use and press "**Connect**". The workspace
-has to be running while you set it up.
+Open **⚙ Settings → "Ops & monitoring"**, complete the card for each tool you use, and select "**Connect**". The workspace must be running during setup.
 
 ![The "Ops & monitoring" tab of Settings. PagerDuty, Grafana and CloudWatch are connected; the Agent Toolkit for AWS card, not yet connected, has pickers for the profile, the region and the MCP endpoint, and a "Write tools" switch](../../assets/ops-settings-en-light.webp)
 
 ### PagerDuty
 
-- Paste an **API key**. A read-only key is recommended: in PagerDuty, choose "Read-only" under Integrations > API Access Keys
-- Turn on "**EU region**" only if you log in to PagerDuty at app.eu.pagerduty.com
+- Paste an **API key**. A read-only key is recommended (created under Integrations > API Access Keys with "Read-only" selected in PagerDuty).
+- Enable "**EU region**" only if you log in to PagerDuty at `app.eu.pagerduty.com`.
 
 ### Grafana
 
-- Enter the **Grafana URL** and a **service account token**. A token with the Viewer role is recommended
-- Self-hosted Grafana, Grafana Cloud and Amazon Managed Grafana all work
+- Enter the **Grafana URL** and a **service account token**. A token with the Viewer role is recommended.
+- Self-hosted Grafana, Grafana Cloud, and Amazon Managed Grafana are all supported.
 
 **For Amazon Managed Grafana**
 
-- Enter the workspace endpoint as the URL (`g-xxxx.grafana-workspace.<region>.amazonaws.com`)
-- Create the token in Grafana's administration screen (Administration → Service accounts; it needs administrator rights).
-  With IAM permissions you can also create it with `aws grafana create-workspace-service-account-token`, run through `af-aws-exec` with a profile
-- No IAM or SigV4 setup is needed
-- The token lasts at most 30 days. When it expires, create a new one and paste it into the card again
+- Enter the workspace endpoint as the URL (`g-xxxx.grafana-workspace.<region>.amazonaws.com`).
+- Create the token in Grafana's administration UI (Administration → Service accounts; requires admin privileges). With IAM permissions, you can also run `aws grafana create-workspace-service-account-token` through `af-aws-exec` with a profile.
+- No IAM or SigV4 setup is required.
+- Tokens expire after at most 30 days. When expired, issue a new token and paste it into the card again.
 
 ### CloudWatch
 
-- Pick a profile you registered in **⚙ Settings → "AWS profiles/SSM"** from the drop-down. There is no secret to enter
-- The region is optional. Left empty, the profile's region is used
-- If you manage `~/.aws` yourself, choose "**Manual entry (a profile in your own ~/.aws)**" and enter the profile name
+- Pick a profile registered in **⚙ Settings → "AWS profiles/SSM"** from the drop-down. No secret input is required.
+- Region is optional; when blank, the profile's default region is used.
+- If you manage `~/.aws` manually, select "**Manual entry (a profile in your own ~/.aws)**" and enter the profile name.
 
 ### AWS
 
-This connects to the MCP server AWS provides (Agent Toolkit for AWS), for AWS documentation search, skill retrieval,
-AWS API lookups and more. You pick the profile and region the same way as for CloudWatch, plus two more settings.
+Connects to AWS's official MCP server (Agent Toolkit for AWS) for AWS documentation search, skill retrieval, and AWS API lookups. Profile and region selection match CloudWatch, plus two additional settings:
 
-| Setting | What it is |
+| Setting | Behavior |
 |---|---|
-| MCP endpoint | The region the MCP server itself runs in (`us-east-1` or `eu-central-1`). The region your resources are in goes in the "Region" field |
-| "**Write tools**" | Off (read-only) by default. Turning it on enables AWS API calls (`call_aws`) and script execution (`run_script`), which **can create, change and delete real AWS resources** |
+| MCP endpoint | Selects the region where the MCP server itself runs (`us-east-1` or `eu-central-1`). Enter the region containing your resources in the "Region" field. |
+| "**Write tools**" | Off (read-only) by default. Enabling it allows AWS API calls (`call_aws`) and script execution (`run_script`), which **can create, modify, and delete real AWS resources**. |
 
-- AWS alone is connected to agent sessions as well as the assistant (except shell and SSM sessions)
-- To change a setting after connecting, "**Disconnect**" and connect again. "Write tools" goes back to off
+- Only AWS connects to agent sessions in addition to the assistant (excluding shell and SSM sessions).
+- To change settings after connecting, "**Disconnect**" and reconnect. "**Write tools**" resets to off.
 
 ## Ask the SRE Assistant
 
-Start a conversation from "**New chat**" in the assistants and pick "SRE Assistant".
+Start a chat from "**New chat**" under Assistants and select "SRE Assistant".
 
 > List the PagerDuty incidents that are open now and summarise how they unfolded
 
@@ -80,61 +69,58 @@ Start a conversation from "**New chat**" in the assistants and pick "SRE Assista
 
 > Analyse the ERRORs in this log group in CloudWatch
 
-- The assistant keeps facts apart from guesses and answers in the order impact → likely causes → next actions. It can
-  also draft status updates and postmortems
-- It does no writes (acking or resolving an incident, changing a schedule, changing AWS resources). For recovery it gives the steps only
-- The SRE Assistant is a built-in assistant, so it cannot be edited
+- The assistant separates facts from hypotheses and responds in the order of impact → likely causes → next actions. It can also draft external updates and postmortems.
+- It performs no writes (no incident ack/resolve, schedule changes, or AWS resource edits), offering only recovery steps.
+- Because the SRE Assistant is a built-in assistant, it cannot be edited.
 
 ## When a change takes effect
 
-| Where it is used | Takes effect |
+| Target | Takes effect |
 |---|---|
-| The assistant | From your next chat message |
-| Sessions (AWS) | From the next session you launch. Sessions already running do not change |
+| Assistant | From your next chat message. |
+| Sessions (AWS) | From the next session launched; running sessions are unaffected. |
 
-Neither needs a workspace restart.
+Neither requires restarting the workspace.
 
 ## Use other monitoring tools
 
-A tool without a card (Zabbix and the like) is added as an [MCP server](mcp-servers.md).
+Tools without a dedicated card (such as Zabbix) can be registered as [MCP servers](mcp-servers.md).
 
-1. In **⚙ Settings → "MCP servers (used by sessions)"**, add the tool's MCP server. Follow the tool's own instructions on which server to use
-2. Under "**Advanced**", in Used by, choose "**Assistant**" to use it in chat, or "**Sessions**" to use it in agent sessions
-3. To use it in an assistant, pick it under "**MCP servers (optional)**" in the edit form of an assistant you created
+1. In **⚙ Settings → "MCP servers (used by sessions)"**, add the tool's MCP server following the tool's documentation.
+2. Under "**Advanced**" → Used by, choose "**Assistant**" for chat use or "**Sessions**" for agent sessions.
+3. For assistant use, select the server under "**MCP servers (optional)**" in the edit form of an assistant you created.
 
-- It cannot be added to a built-in assistant (SRE Assistant, Fleet Operator, Agent Fleet Assistant). Create your own assistant
-- To use Grafana, PagerDuty or CloudWatch in a Terminal (CLI) session, register their MCP servers the same way
-- A server added by hand with `claude mcp add` does not appear among an assistant's choices. Add it from the registration screen
+- Tools cannot be added to built-in assistants (SRE Assistant, Fleet Operator, Agent Fleet Assistant); create a custom assistant instead.
+- To use Grafana, PagerDuty, or CloudWatch inside a Terminal (CLI) session, register their MCP servers the same way.
+- Servers added manually with `claude mcp add` do not appear in assistant options; register them in Settings.
 
 ## Use it more safely
 
-- **Alert text and logs are input that outsiders can shape.** Keep these connections read-only
-- When you try writes, keep a separate assistant or session for it and ask explicitly
-- A read-only key for PagerDuty and a Viewer token for Grafana are recommended. Agent Fleet also starts Grafana with its
-  write and admin tools disabled, and PagerDuty with its write tools disabled
-- To just read CloudWatch Logs without a connection, have an agent run `aws logs tail` and the like through
-  [af-aws-exec](../../ref/cli/af-aws-exec.md) with a profile. The profile needs only permission to read logs
+- **Alert payloads and logs can contain untrusted external input.** Keep connections read-only during normal triage.
+- When testing write operations, use a dedicated assistant or session and ask explicitly.
+- Read-only keys for PagerDuty and Viewer tokens for Grafana are recommended. Agent Fleet also launches Grafana with write and admin tools disabled, and PagerDuty with write tools disabled.
+- To simply read CloudWatch Logs without configuring a connection, have an agent run `aws logs tail` through [af-aws-exec](../../ref/cli/af-aws-exec.md) with a profile that has log read permissions only.
 
-## When it goes wrong
+## Troubleshooting
 
 ### CloudWatch or AWS tools fail with an SSO error
 
-The chosen profile's SSO login has not happened yet or has expired. Connecting still works, but the tools fail when used.
+The selected profile's SSO login has not completed or has expired. Saving the connection still succeeds, but tool calls fail.
 
-- Press "**Log in**" on that profile in **⚙ Settings → "AWS profiles/SSM"** ([Use AWS SSO](aws-sso.md#log-in))
-- Or open an SSM session of that profile once
+- Select "**Log in**" on that profile in **⚙ Settings → "AWS profiles/SSM"** ([Use AWS SSO](aws-sso.md#log-in)).
+- Alternatively, open an SSM session for that profile once to log in.
 
 ### Amazon Managed Grafana suddenly stops working
 
-The token's lifetime (at most 30 days) is over. Create a new token, disconnect the Grafana card and paste it again.
+The token's lifetime (at most 30 days) has expired. Issue a new token, disconnect the Grafana card, and paste the new token.
 
 ### The assistant does not use the tools
 
-- Check that the card says "Connected"
-- For an assistant you created, check that the server is chosen under "**MCP servers (optional)**" in its edit form
+- Confirm that the tool card reads "**Connected**".
+- For a custom assistant, confirm that the server is selected under "**MCP servers (optional)**" in its edit form.
 
 ## Related
 
-- [Add an MCP server to your sessions](mcp-servers.md): connect a tool that has no card
-- [Use AWS SSO](aws-sso.md): the profiles and the login CloudWatch and AWS use
-- [Connect Discord and Slack](chat-bridge.md): get session notifications in chat
+- [Add an MCP server to your sessions](mcp-servers.md): connect tools without built-in cards
+- [Use AWS SSO](aws-sso.md): profiles and logins used by CloudWatch and AWS
+- [Connect Discord and Slack](chat-bridge.md): receive session notifications in chat
