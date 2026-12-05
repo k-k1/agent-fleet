@@ -25,13 +25,13 @@ source_of_truth: "設定先の名前は `deploy/compose/.env.example`、`deploy/
 | 番号 | 決めること | 選択肢と既定 | あとから | 詳しく |
 |---|---|---|:--:|---|
 | D-01 | Console のドメインと、その DNS をどこで管理するか | 名前 1 つ。公開 DNS で引ける名前（閉域の compose で `tls internal` なら社内の DNS でよい） | △ | [インストールする](../operate/install.ja.md)、[サインインの方法を設定する](../operate/signin/overview.ja.md#リダイレクト-uri-を登録する) |
-| D-02 | 証明書をどう取るか | 公開 CA から自動（既定）。compose では自己署名（`tls internal`、公開 DNS は要らない）や前段のプロキシで終端も選べる | ○ | [`tls internal` を使うか](../operate/install-decisions.ja.md#tls-internal-を使うか) |
+| D-02 | 証明書をどう取るか | 公開 CA から自動（既定）。compose では自己署名（`tls internal`、公開 DNS は要らない）や前段のプロキシで終端も選べる | ○ | [`tls internal` を使うか](../operate/install-decisions.ja.md#tls-証明書の選択肢) |
 | D-03 | サインインを誰がするか | Control Plane 自身（`oauth`、推奨）。compose では前段の認証ゲートウェイ（`proxy`）も選べる | ○ | [インストールする](../operate/install.ja.md) |
 | D-04 | どの IdP を使うか、そのクライアントを誰が作るか | Google、OIDC（Entra ID・Okta・Keycloak・Auth0・Cognito・GitLab）、GitHub。いくつでも | ○ | [サインインの方法を設定する](../operate/signin/overview.ja.md) |
 | D-05 | サインインを許すメールアドレスとドメイン | 新しい配備で、最初の配備管理者が使うサインインの方法で、その人が通ること。メールの許可リストが全部空で誰も招待されていなければ、Google と OIDC では最初の配備管理者も入れない（GitHub は許可した組織で決まる） | ○ | [インストールする](../operate/install.ja.md) |
 | D-06 | 最初の配備管理者 | メールアドレス | ○ | [インストールする](../operate/install.ja.md) |
-| D-07 | 名簿にもテナントの自動参加ドメインにもない人を入れるか | `invite`（入れない）、`auto`（許可リストを通れば既定のテナントに入る） | ○ | [`AF_PROVISION` を `invite` にするか `auto` にするか](../operate/install-decisions.ja.md#afprovision-を-invite-にするか-auto-にするか) |
-| D-08 | テナントを分けるか | 1 つ（既定）、複数 | ○ | [テナントを 1 つにするか、分けるか](../operate/install-decisions.ja.md#テナントを-1-つにするか分けるか) |
+| D-07 | 名簿にもテナントの自動参加ドメインにもない人を入れるか | `invite`（入れない）、`auto`（許可リストを通れば既定のテナントに入る） | ○ | [`AF_PROVISION` を `invite` にするか `auto` にするか](../operate/install-decisions.ja.md#プロビジョニングモード) |
+| D-08 | テナントを分けるか | 1 つ（既定）、複数 | ○ | [テナントを 1 つにするか、分けるか](../operate/install-decisions.ja.md#テナントの分離) |
 | D-09 | `AF_MASTER_KEY` を生成し、控えをどこに保管するか | データとは別の保管庫（パスワード保管庫・シークレットマネージャー）。保管庫は移せるが、キーの値は変えられず、失うと戻らない | × | [配備のキーを扱う](../operate/secure/deployment-keys.ja.md) |
 | D-10 | データをどこに置き、配備を消したときに残すか | 形態ごとに違う（下の表） | 形態による | 下の表の各欄 |
 | D-11 | バックアップをどう取るか | 形態ごとに違う（下の表） | ○ | 下の表の各欄 |

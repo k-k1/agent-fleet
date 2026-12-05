@@ -78,7 +78,7 @@ To use `enable_private_endpoint` on the initial deployment, provision the VPC an
 - [ ] D-04 The IdPs. The client IDs go in `cp.env`; the client secrets go in the Secret `af-cp-secrets`
 - [ ] D-05 The addresses and domains allowed to sign in (`AF_OAUTH_ALLOWED_*` in `cp.env`). On a new deployment, the first deployment administrator must pass with the method they will use; for GitHub, `AF_GITHUB_ALLOWED_ORGS` is what turns it on ([Set up how people sign in](../signin/overview.md))
 - [ ] D-06 The first deployment administrator (`SUPER_ADMIN_EMAILS` in `cp.env`)
-- [ ] D-07 Whether people on no roster and in no tenant's auto-join domain get in. The shipped `cp.env` has no `AF_PROVISION`, and without it the default is `auto`: to turn such people away, add `AF_PROVISION=invite` ([`AF_PROVISION`: `invite` or `auto`](../install-decisions.md#afprovision-invite-or-auto))
+- [ ] D-07 Whether people on no roster and in no tenant's auto-join domain get in. The shipped `cp.env` has no `AF_PROVISION`, and without it the default is `auto`: to turn such people away, add `AF_PROVISION=invite` ([`AF_PROVISION`: `invite` or `auto`](../install-decisions.md#provisioning-modes))
 - [ ] D-08 Whether to split tenants (after the build, in the Console's **Admin**)
 
 ### Data and keys
