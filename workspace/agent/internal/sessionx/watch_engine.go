@@ -199,6 +199,13 @@ func (s *watchSink) OwnerExists(owner string) bool {
 	return ok && !m.Archived
 }
 
+// Unreachable reports, without starting anything, an owner Ready would answer Gone or
+// Unreachable for: its built-ins fall back to the member even while its watches wait.
+func (s *watchSink) Unreachable(name string) bool {
+	m, ok := session.ReadMeta(name)
+	return !ok || m.Archived || !peerTargetAllowed(NormalizeKind(m.Kind)) || isRetired(m)
+}
+
 func (s *watchSink) Ready(name string, now time.Time) watch.Readiness {
 	s.mu.Lock()
 	r, start := s.readyLocked(name, now)

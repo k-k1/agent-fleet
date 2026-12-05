@@ -132,6 +132,8 @@ type Engine struct {
 	// built-in has nothing pending then and a deadline watch may cross its deadline, yet the
 	// notice is still going into the owner (Wakers, EndOwner).
 	inflight map[string]int
+	// sights follows the observations of built-ins settled by watch notices in flight (builtin.go).
+	sights map[string]*sights
 	// reading holds, for each subject of a StaleJudge whose read has been sent and not yet taken
 	// in, the Seed of each watch Subscribe made on it meanwhile, by subscription ID. readingMu
 	// guards it and is never held while waiting for mu, so a read does not wait for mu, which is
@@ -977,10 +979,10 @@ func (e *Engine) candidatesLocked(now time.Time) []candidate {
 		if seen[s.Owner] {
 			continue
 		}
-		if s.Builtin != "" && !e.offersOwnerLocked(s, now) {
+		if s.Builtin != "" && !e.offersOwnerLocked(s, now) &&
+			(spent(s) || s.Fallback != NotifyMember || !e.unreachableLocked(s.Owner)) {
 			// What it holds is the owner's watches' to tell, or spent. An owner that can take no
-			// notice at all loses those watches (archived ones end each tick, a retire ends them),
-			// and then this built-in offers again and falls back to the member.
+			// notice at all goes to the member instead: its watches will tell nothing.
 			continue
 		}
 		seen[s.Owner] = true
@@ -1005,6 +1007,9 @@ type claimed struct {
 	// and undo reverts them, newest first, should the delivery fail (settleBuiltinsLocked).
 	settled map[string]bool
 	undo    []func()
+	// finish ends what the claim followed (sights) once its delivery succeeded; undo ends it
+	// should it fail.
+	finish []func()
 }
 
 // deliver asks each candidate's owner whether it can take a notice (without the lock), claims
@@ -1106,7 +1111,7 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 		cl := claimed{sub: before, evs: evs, extra: extra, wasEnd: end, member: member}
 		if s.Builtin == "" && !member {
 			cl.twins = e.collapseTwinsLocked(i, evs)
-			cl.settled, cl.undo = e.settleBuiltinsLocked(s.Owner, evs)
+			cl.settled, cl.undo, cl.finish = e.settleBuiltinsLocked(s.Owner, evs)
 		}
 		claims = append(claims, cl)
 		changed = true
@@ -1139,6 +1144,9 @@ func (e *Engine) deliver(cands []candidate, now time.Time) {
 			e.releaseLocked(c)
 		} else {
 			if c.sub.Builtin == "" {
+				for _, f := range c.finish {
+					f()
+				}
 				e.noteUserDeliveryLocked(c.sub.Owner, c.evs, c.settled, now)
 			} else if i := e.subIndexLocked(c.sub.ID); i >= 0 && spent(e.state.Subs[i]) {
 				// Its last delivery: a part that waited for a watch is no longer owed.

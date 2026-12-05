@@ -95,9 +95,12 @@ type fakeSink struct {
 	// answers overrides answer per owner.
 	answers map[string]Readiness
 	onReady func()
+	// unreachable is what Unreachable answers, per owner.
+	unreachable map[string]bool
 }
 
 func (f *fakeSink) OwnerExists(o string) bool { return !f.gone[o] }
+func (f *fakeSink) Unreachable(o string) bool { return f.unreachable[o] }
 func (f *fakeSink) Ready(owner string, _ time.Time) Readiness {
 	if f.asked == nil {
 		f.asked = map[string]int{}

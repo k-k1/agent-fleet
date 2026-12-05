@@ -29,8 +29,9 @@ type StateLoader interface {
 
 // wakesOwner reports whether s can still start owner's session or put input into it. A
 // built-in delivered to the member puts nothing into the session. One whose deliveries are
-// spent and that holds nothing pending cannot fire again; everything else counts, a claimed
-// notice (Done) and an ended notice waiting for delivery included.
+// spent cannot fire again, whatever it still holds (a part left by a stop right after its last
+// delivery); everything else counts, a claimed notice (Done) and an ended notice waiting for
+// delivery included.
 func (e *Engine) wakesOwner(s Subscription, now time.Time) bool {
 	if s.Notify == NotifyMember {
 		return false
@@ -39,7 +40,7 @@ func (e *Engine) wakesOwner(s Subscription, now time.Time) bool {
 		return true
 	}
 	if s.Builtin != "" {
-		return !(s.Max > 0 && s.Sent >= s.Max && len(s.Pending) == 0)
+		return !spent(s)
 	}
 	return now.Before(s.Expires)
 }

@@ -98,6 +98,9 @@ func TestBuiltinWaitsForAWatchThatHasNotToldIt(t *testing.T) {
 	if l := r.e.List("a"); len(l) != 0 {
 		t.Fatalf("the until-first watch still runs: %+v", l)
 	}
+	if len(r.e.sights) != 0 {
+		t.Fatalf("sights left: %v", r.e.sights)
+	}
 }
 
 // The case of #5924 this part closes: the head moves before the watch's first read, so the watch
@@ -413,5 +416,134 @@ func TestBuiltinSettledByAWatchLeavesNoTombForTheNextState(t *testing.T) {
 	r.ticks(2)
 	if got := r.told(); got != "a:pr.review.changes_requested:777,a:pr.review.changes_requested:2" {
 		t.Fatalf("told = %s", got)
+	}
+}
+
+// A watch's notice of a successful run on a head is no evidence that it told a later failure on
+// that head: the built-in waits, and tells the failure once the watch ends without telling it.
+func TestBuiltinIsNotCoveredByASuccessTheWatchTold(t *testing.T) {
+	r := newCoverRig(t)
+	w := r.watch(UntilDeadline, "pr.checks.completed")
+	r.src.events = []Event{ev("pr.checks.completed", "h1:ok")}
+	r.sink.answer = Ready
+	r.tick()
+	r.sink.answer = Wait
+	failed := ev("pr.checks.completed", "h1:fp")
+	failed.Failed = true
+	r.src.events = []Event{failed} // a re-run fails; the owner is busy
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.ticks(2)
+	r.e.Unsubscribe("a", w.ID)
+	r.sink.answer = Ready
+	r.ticks(2)
+	if got := r.told(); got != "a:pr.checks.completed:h1:ok,a:pr.checks.failed:h1" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// A watch that told a failure only as pr.checks.completed, before its built-in saw it, leaves a
+// tomb for that head even when the built-in told another head just before.
+func TestBuiltinTakesACompletedFailureFromATombAfterItsOwnNotice(t *testing.T) {
+	r := newCoverRig(t)
+	r.sink.answer = Ready
+	observe(r.e, ev(typeChecksFailed, "h0"))
+	r.tick()
+	w := r.watch(UntilDeadline, "pr.checks.completed")
+	failed := ev("pr.checks.completed", "h1:fp")
+	failed.Failed = true
+	r.src.events = []Event{failed}
+	r.tick()
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.e.Unsubscribe("a", w.ID)
+	r.ticks(2)
+	if got := r.told(); got != "a:pr.checks.failed:h0,a:pr.checks.completed:h1:fp" {
+		t.Fatalf("told = %s", got)
+	}
+}
+
+// The undo of a failed watch notice gives the built-in back a failure only if no observation
+// since the claim showed it gone.
+func TestBuiltinUndoDoesNotReviveAFailureAnObservationEnded(t *testing.T) {
+	for _, still := range []bool{false, true} {
+		r := newCoverRig(t)
+		observe(r.e, ev(typeChecksFailed, "h1"))
+		r.c.add(time.Minute)
+		w := r.watch(UntilDeadline, typeChecksFailed)
+		r.src.events = []Event{ev(typeChecksFailed, "h1:fp")}
+		r.sink.answer = Ready
+		r.sink.injectErr = errors.New("pane gone")
+		r.sink.onInject = func() {
+			r.sink.onInject = nil
+			if still {
+				observe(r.e, ev(typeChecksFailed, "h1"))
+			} else {
+				observe(r.e) // h2 pushed, its checks run
+			}
+		}
+		r.tick()
+		r.e.Unsubscribe("a", w.ID)
+		r.sink.injectErr = nil
+		r.ticks(2)
+		want := ""
+		if still {
+			want = "a:pr.checks.failed:h1"
+		}
+		if got := r.told(); got != want {
+			t.Fatalf("still %v: told = %s", still, got)
+		}
+		if len(r.e.sights) != 0 {
+			t.Fatalf("sights left: %v", r.e.sights)
+		}
+	}
+}
+
+// An owner that can take no notice at all, whose watch holds nothing, does not keep its
+// built-in from falling back to the member.
+func TestBuiltinThatWaitsFallsBackForAnUnreachableOwner(t *testing.T) {
+	r := newCoverRig(t)
+	observe(r.e, ev(typeChecksFailed, "h1"))
+	r.c.add(time.Minute)
+	r.watch(UntilDeadline, typeChecksFailed)
+	r.src.err = errors.New("provider down")
+	r.sink.answer = Unreachable
+	r.sink.unreachable = map[string]bool{"a": true}
+	r.tick()
+	if got := strings.Join(r.sink.member, ","); got != "a:pr.checks.failed:h1" {
+		t.Fatalf("member = %s, told %s", got, r.told())
+	}
+}
+
+// A last delivery that fails keeps the part that waited, even when an observation during the
+// delivery saw both parts again.
+func TestBuiltinFailedLastDeliveryKeepsWhatAnObservationSawMeanwhile(t *testing.T) {
+	r := newCoverRig(t)
+	r.e.SyncBuiltins("review", []BuiltinSpec{{Subject: bSubject, Owner: "a", Types: []string{"pr.review.changes_requested", typeThreads}, Combine: true, Max: 1}})
+	observe(r.e, ev("pr.review.changes_requested", "1"), threads("1", 2))
+	r.c.add(time.Minute)
+	r.watch(UntilDeadline, typeThreads)
+	r.src.err = errors.New("provider down")
+	r.sink.answer = Ready
+	r.sink.injectErr = errors.New("pane gone")
+	r.sink.onInject = func() {
+		r.sink.onInject = nil
+		observe(r.e, ev("pr.review.changes_requested", "1"), threads("1", 2))
+	}
+	r.tick()
+	if b := r.builtin("review"); len(b.Pending) != 2 || b.Sent != 0 {
+		t.Fatalf("built-in = %+v", b)
+	}
+}
+
+// A spent built-in that still holds a part (a stop right after its last delivery) does not count
+// as something its session waits for.
+func TestSpentBuiltinWithAPartLeftDoesNotHoldItsOwner(t *testing.T) {
+	r := newCoverRig(t)
+	r.e.SyncBuiltins("review", []BuiltinSpec{{Subject: bSubject, Owner: "a", Types: []string{"pr.review.changes_requested", typeThreads}, Combine: true, Max: 1}})
+	observe(r.e, threads("1", 2))
+	r.e.mu.Lock()
+	r.e.state.Subs[r.e.subIndexLocked(BuiltinID("review", bSubject))].Sent = 1
+	r.e.mu.Unlock()
+	if w, _, ok := r.e.Wakers("a"); !ok || w != 0 {
+		t.Fatalf("wakers = %d %v", w, ok)
 	}
 }

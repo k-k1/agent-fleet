@@ -324,6 +324,15 @@ func (e *Engine) ObserveBuiltin(subject SubjectID, observe func(cursor json.RawM
 // and reports a change.
 func (e *Engine) matchBuiltinLocked(s *Subscription, events []Event, now time.Time) bool {
 	before := cloneSub(*s)
+	if cs := e.sights[s.ID]; cs != nil {
+		cs.seen++
+		cs.last = map[string]string{}
+		for _, ev := range events {
+			if ev.Subject == s.Subject && selects(s.Types, ev.Type) {
+				cs.last[ev.Type] = ev.Version
+			}
+		}
+	}
 	var pending []Event
 	for _, ev := range events {
 		if ev.Subject != s.Subject || !selects(s.Types, ev.Type) || !TokenOK(ev.Type) {
@@ -336,7 +345,8 @@ func (e *Engine) matchBuiltinLocked(s *Subscription, events []Event, now time.Ti
 		if v, ok := s.Told[ev.Type]; ok && v == ev.Version {
 			continue
 		}
-		if s.Max > 0 && s.Sent >= s.Max {
+		if s.Max > 0 && s.Sent-e.inflight[s.ID] >= s.Max {
+			// Spent. A delivery still in flight may yet fail, so what it may give back stays.
 			continue
 		}
 		if s.Notify == "" && e.takeTombLocked(s.Owner, ev, now) {
@@ -476,11 +486,12 @@ const (
 )
 
 // coverLocked decides, for a built-in's pending ev to owner, from owner's live watches on its
-// subject. A watch that selects the type covers ev only once it told it: its Told is of the same
-// head for a head's condition (failed checks, ready), of the type for the rest, whose versions
-// the two cannot compare. A watch that has not told it yet only makes the built-in wait: the
-// condition can end before the watch reads it (a new head), and a built-in that took it as told
-// at once then lost it for good.
+// subject. A watch that selects the type covers ev only once it told it: its Told of ev's own
+// type is of the same head for a head's condition (failed checks, ready), of the type for the
+// rest, whose versions the two cannot compare. A watch's Told of pr.checks.completed is no
+// evidence: it does not say whether that run failed. A watch that has not told it yet only makes
+// the built-in wait: the condition can end before the watch reads it (a new head), and a built-in
+// that took it as told at once then lost it for good.
 func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
 	out := coverNone
 	for _, s := range e.state.Subs {
@@ -491,7 +502,7 @@ func (e *Engine) coverLocked(owner string, ev Event, now time.Time) cover {
 			if !selects(s.Types, t) {
 				continue
 			}
-			if v, ok := s.Told[t]; ok && toldStandsFor(v, ev) {
+			if v, ok := s.Told[t]; ok && t == ev.Type && toldStandsFor(v, ev) {
 				return coverTold
 			}
 			out = coverWait
@@ -560,7 +571,7 @@ func (e *Engine) builtinLocked(id string) (s *Subscription, put func()) {
 // built-in to the same owner that holds the same thing pending takes it as told. It returns the
 // settled built-in types (keyed "id|type") and how to undo them should the delivery fail; the
 // undo keeps whatever an observation or a sweep recorded meanwhile.
-func (e *Engine) settleBuiltinsLocked(owner string, evs []Event) (settled map[string]bool, undo []func()) {
+func (e *Engine) settleBuiltinsLocked(owner string, evs []Event) (settled map[string]bool, undo, finish []func()) {
 	for _, ev := range evs {
 		typ := toldAs(ev)
 		if typ == "" {
@@ -584,7 +595,10 @@ func (e *Engine) settleBuiltinsLocked(owner string, evs []Event) (settled map[st
 				settled = map[string]bool{}
 			}
 			settled[id+"|"+typ] = true
+			cs := e.watchSightsLocked(id)
+			seen := cs.seen
 			undo = append(undo, func() {
+				defer e.unwatchSightsLocked(id)
 				b, put := e.builtinLocked(id)
 				if b == nil || b.Told[typ] != p.Version {
 					return // ended, or moved on meanwhile: the newer record stays
@@ -595,21 +609,60 @@ func (e *Engine) settleBuiltinsLocked(owner string, evs []Event) (settled map[st
 				} else {
 					delete(b.Told, typ)
 				}
-				if e.subIndexLocked(id) >= 0 && !slices.ContainsFunc(b.Pending, func(q Event) bool { return q.Type == typ }) {
-					// Owed again; the next observation replaces it if it no longer holds.
+				// Owed again, unless an observation since the claim no longer showed it (it
+				// skipped it only because of the claim's record when it did).
+				if e.subIndexLocked(id) >= 0 && !slices.ContainsFunc(b.Pending, func(q Event) bool { return q.Type == typ }) &&
+					(cs.seen == seen || cs.last[typ] == p.Version) {
 					b.Pending = slices.Insert(b.Pending, 0, p)
 				}
 			})
+			finish = append(finish, func() { e.unwatchSightsLocked(id) })
 		}
 	}
-	return settled, undo
+	return settled, undo, finish
+}
+
+// sights records the observations of a built-in made while a watch notice that settled it is
+// being delivered, so that notice's undo can tell whether the condition still held.
+type sights struct {
+	refs, seen int
+	last       map[string]string // version by type, of the latest such observation
+}
+
+func (e *Engine) watchSightsLocked(id string) *sights {
+	if e.sights == nil {
+		e.sights = map[string]*sights{}
+	}
+	cs := e.sights[id]
+	if cs == nil {
+		cs = &sights{}
+		e.sights[id] = cs
+	}
+	cs.refs++
+	return cs
+}
+
+func (e *Engine) unwatchSightsLocked(id string) {
+	if cs := e.sights[id]; cs != nil {
+		if cs.refs--; cs.refs <= 0 {
+			delete(e.sights, id)
+		}
+	}
+}
+
+// unreachableLocked reports an owner that can take no notice at all, asked without side
+// effects: its built-ins fall back to the member even while its watches select their types.
+func (e *Engine) unreachableLocked(owner string) bool {
+	r, ok := e.sink.(interface{ Unreachable(owner string) bool })
+	return ok && r.Unreachable(owner)
 }
 
 // noteUserDeliveryLocked runs after a session's own watch told its owner evs. A built-in to the
 // same owner that has the same type pending takes it as told (unless its claim already did:
 // settled); one that has not seen it yet (its cache trails the watch) gets a tomb that stands in
 // for its next notice of that type within tombWindow. A built-in that told the owner within that
-// window keeps no tomb: the watch was the late one, and the next condition is news.
+// window keeps no tomb of review feedback: the watch was the late one, and the next condition is
+// news.
 func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, settled map[string]bool, now time.Time) {
 	for _, ev := range evs {
 		typ := toldAs(ev)
@@ -639,7 +692,9 @@ func (e *Engine) noteUserDeliveryLocked(owner string, evs []Event, settled map[s
 				e.addTombLocked(owner, typ, ev, now)
 				continue
 			}
-			if !s.SentAt.IsZero() && now.Sub(s.SentAt) < tombWindow {
+			if typ != typeChecksFailed && typ != typeReady && !s.SentAt.IsZero() && now.Sub(s.SentAt) < tombWindow {
+				// A tomb of these types would stand for any next state; one of a head's condition
+				// stands for that head alone, so it is kept even then.
 				continue
 			}
 			e.addTombLocked(owner, typ, ev, now)

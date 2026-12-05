@@ -555,3 +555,17 @@ func TestWatchRoutesAReleasesReferenceToItsSource(t *testing.T) {
 		t.Fatalf("pr ref: %d %+v", code, w)
 	}
 }
+
+// Unreachable agrees with Ready on who can take no notice, and starts nobody.
+func TestWatchSinkUnreachableStartsNobody(t *testing.T) {
+	f := newWatchFixture(t)
+	session.WriteMeta(session.Meta{Name: "a", Kind: session.KindClaude, Dir: t.TempDir()})
+	session.WriteMeta(session.Meta{Name: "old", Kind: session.KindClaude, Dir: t.TempDir(), Archived: true})
+	s := newWatchSink()
+	if s.Unreachable("a") || !s.Unreachable("old") || !s.Unreachable("missing") {
+		t.Fatalf("a %v, old %v, missing %v", s.Unreachable("a"), s.Unreachable("old"), s.Unreachable("missing"))
+	}
+	if len(f.started) != 0 {
+		t.Fatalf("started %v", f.started)
+	}
+}
