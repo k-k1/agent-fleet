@@ -86,7 +86,7 @@ Both of the following conditions must be met on the `opencode` card under **⚙ 
 | **"Zen (metered)"** | An `opencode.ai` account login or API key is required. |
 | **"None (my own keys)"** | Your own provider API key or a deployment-provided engine is required. |
 
-See [Connect OpenCode](../agents/opencode.md#choose-the-billing) for details.
+See [Connect OpenCode](../agents/opencode.md#configure-opencodeai-billing) for details.
 
 ## Models to exclude and billing
 

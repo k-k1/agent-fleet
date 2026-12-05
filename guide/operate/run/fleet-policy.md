@@ -53,7 +53,7 @@ Split it in two layers to keep the body short.
 ## How it fits with members' instructions
 
 What a member adds for themselves is not this layer. They write it in their own ⚙ Settings → "Agent instructions".
-When it conflicts with the fleet policy, the fleet policy wins ([Write down how you work, once](../../user/agents/instructions.md#how-it-fits-with-other-instructions)).
+When it conflicts with the fleet policy, the fleet policy wins ([Write down how you work, once](../../user/agents/instructions.md#instruction-precedence)).
 
 ## Related
 

@@ -52,7 +52,7 @@ Press Ctrl+S (⌘+S on a Mac) or "**Save**". The state at the top goes from "**U
 - A proposal is never applied on its own
 - If the text changes after the proposal is generated, it can no longer be applied. Generate again
 - The button only shows when "**Edit suggestions (editor)**" is on under ⚙ Settings, "**AI assistance**"
-- The tokens it uses are recorded under ⚙ Settings, "**Agent usage**", as "Edit suggestions (editor)" ([Check prices and usage](../agents/usage.md#see-what-your-tokens-went-on))
+- The tokens it uses are recorded under ⚙ Settings, "**Agent usage**", as "Edit suggestions (editor)" ([Check prices and usage](../agents/usage.md#token-usage-breakdown))
 
 ## When it goes wrong
 

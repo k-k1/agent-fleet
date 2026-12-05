@@ -117,7 +117,7 @@ With "Recommended", each agent defaults to a fast, inexpensive model suited to c
 - A model you chose not to use is never picked. When nothing fits, the CLI's own default runs
 - Changing the setting later does not change the model of a conversation already started
 - Which kinds of agent can be an assistant is on the "Usable as the assistant chat" row of [Agents — what each kind can do](../../ref/agents.md). A cursor assistant runs read-only
-- Model prices and context lengths are in [Check prices and usage](../agents/usage.md#see-model-list-prices)
+- Model prices and context lengths are in [Check prices and usage](../agents/usage.md#model-list-prices)
 
 The rest of the tab (auto-responding to session reports, auto-pilot, auto-resuming interrupted turns, the session output fetch limit)
 decides how the Fleet Operator behaves ([Adjust the automatic replies](../fleet/operator.md#adjust-the-automatic-replies)).
