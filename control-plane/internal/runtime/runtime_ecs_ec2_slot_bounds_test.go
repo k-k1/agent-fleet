@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -370,12 +371,24 @@ func TestEFSMountTimeoutLeavesNoChildBehind(t *testing.T) {
 	if m == nil {
 		t.Fatalf("no mount timeout in:\n%s", script)
 	}
-	landed := filepath.Join(t.TempDir(), "landed")
-	// mount exits on TERM; the mount.nfs4 it started ignores TERM and lands 2s on.
-	tree := `sh -c 'trap "" TERM; sleep 2; touch ` + landed + `' & wait`
-	cmd := exec.Command(sh, "-c", "timeout "+m[1]+"1 sh -c '"+strings.ReplaceAll(tree, "'", `'\''`)+"'")
-	_ = cmd.Run()
+	dir := t.TempDir()
+	started, landed := filepath.Join(dir, "started"), filepath.Join(dir, "landed")
+	// mount exits on TERM; the mount.nfs4 it started ignores TERM, marks that it runs, and
+	// lands 2s on. The paths go in as arguments.
+	tree := `sh -c 'trap "" TERM; touch "$1"; sleep 2; touch "$2"' mount.nfs4 "$1" "$2" & wait`
+	args := append(strings.Fields(m[1]), "1", sh, "-c", tree, "mount", started, landed)
+	err = exec.Command("timeout", args...).Run()
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		t.Fatalf("timeout %s1 = %v, want it ended by its limit", m[1], err)
+	}
+	if ws, ok := ee.Sys().(syscall.WaitStatus); !ok || !ws.Signaled() || ws.Signal() != syscall.SIGKILL {
+		t.Errorf("timeout %s1 ended with %v, want SIGKILL to its group, itself included", m[1], ee)
+	}
 	time.Sleep(2500 * time.Millisecond)
+	if _, err := os.Stat(started); err != nil {
+		t.Fatalf("the child never ran, so its absence proves nothing: %v", err)
+	}
 	if _, err := os.Stat(landed); err == nil {
 		t.Fatalf("a child of the mount outlived `timeout %s1` and landed", m[1])
 	}
