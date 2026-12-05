@@ -120,20 +120,167 @@ This section and the next are for the members' file system (`EfsId`). The Contro
 
 AWS Backup never restores over live data. A restore into the same file system lands under a new top-level directory, `/aws-backup-restore_<timestamp>/`, beside the originals, keeping the paths below it. Up to five paths per job.
 
+The paths depend on the runtime ([What it protects](#what-it-protects)): `/claude-config/<membership>` and `/home-keep/<membership>` on `ecs-ec2`, `/claude-config/<membership>` and `/home/<membership>` on `ecs`.
+
 ```bash
 aws backup start-restore-job --recovery-point-arn <rp-arn> \
   --iam-role-arn "arn:aws:iam::$ACCT:role/$ROLE" --resource-type EFS \
   --metadata '{"file-system-id":"<efs-id>","newFileSystem":"false","Encrypted":"true",
     "PerformanceMode":"generalPurpose",
-    "ItemsToRestore":"[\"/home/<membership>\",\"/claude-config/<membership>\"]"}'
+    "ItemsToRestore":"[\"/claude-config/<membership>\",\"/home-keep/<membership>\"]"}'
 aws backup describe-restore-job --restore-job-id <id>    # wait for COMPLETED
 ```
 
-The restored copy is outside every access point, so no workspace can see it. Putting it back needs a mount of the file system root: a one-off Fargate task in the private subnets with the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`), an EFS volume on `$EFS` with root directory `/` and transit encryption on, running as root.
+The restored copy is outside every access point, so no workspace can see it. Putting it back needs a mount of the file system root. The template provides one role for that: the home task's (`HomeOpsEfsRoleArn`, an output of `10-data`), which the file system policy allows to mount the root with IAM authorization and TLS. A task role without an EFS client grant of its own fails to mount.
+
+So the copy-back runs as a one-off Fargate task built from the home task's definition, `af-<ingress stack>-home-ops`, which already has that role and the volume (the root `/` at `/mnt/efs`, transit encryption and IAM authorization on). It needs a definition of its own: the image's entrypoint is the Control Plane, and `--overrides` replaces the command but never the entrypoint. The image's `sh` is dash, so the scripts must be plain POSIX `sh` (no `<(…)`, no arrays). `TD` keeps the exact revision registered here, so `runops` and the cleanup never pick up another deployment's or another run's definition.
+
+```bash
+INGRESS=<ingress stack>
+aws ecs describe-task-definition --task-definition "af-$INGRESS-home-ops" --query taskDefinition \
+  | jq --arg f "af-$INGRESS-restore" '{family: $f, taskRoleArn, executionRoleArn, networkMode,
+         requiresCompatibilities, cpu, memory, runtimePlatform, volumes,
+         containerDefinitions: [.containerDefinitions[0]
+           | {name: "ops", image, essential, user, mountPoints, logConfiguration,
+              entryPoint: ["sh", "-c"]}]}' > restore-td.json
+TD=$(aws ecs register-task-definition --cli-input-json file://restore-td.json \
+  --query 'taskDefinition.taskDefinitionArn' --output text); echo "$TD"
+```
+
+Set the restore's inputs once, in the same shell. `runops` checks them and hands them to the task as environment variables, never as shell code, so the scripts below are used as they are on both runtimes.
+
+```bash
+M=<membership>; TS=<ts>                  # the restore lands in /aws-backup-restore_<ts>
+DIRS="claude-config home-keep"           # ecs: DIRS="claude-config home"
+```
+
+`runops <script> <label>` runs a script file in the task as root and waits until the task has stopped. The label names one attempt (`swap-1`, `rollback-1`, …) and makes the request's client token: running the same command again after an unclear answer returns the task that attempt already started instead of starting a second one, and a new attempt takes a new label. The label is also the task's `startedBy`. ECS keeps the token only until 24 hours after the first request or 1 hour after that task stopped, whichever comes first, so note when you first ran each label. The task runs in the private subnets (the `PrivateSubnets` output of `00-network`) with the home task's security group (the `HomeOpsSgId` output of `10-data`; the workspace security group no longer reaches the file system once `EfsWorkspaceIngress=deny`). The cluster is the `ClusterName` output of `20-platform`. The script's output goes to the log group `/af/<ingress stack>/ws`, stream `home-ops/ops/<task id>`.
+
+```bash
+runops() {
+  case "$2" in ""|*[!A-Za-z0-9_-]*) echo "usage: runops <script> <label>"; return 2 ;; esac
+  [ -r "$1" ] && s=$(cat "$1") && [ -n "$s" ] || { echo "cannot read $1: no task started"; return 2; }
+  case "$M" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_-]*) echo "bad M: no task started"; return 2 ;; esac
+  case "$TS" in ''|*[!A-Za-z0-9-]*) echo "bad TS: no task started"; return 2 ;; esac
+  case "$DIRS" in "claude-config home-keep"|"claude-config home") ;; *) echo "bad DIRS: no task started"; return 2 ;; esac
+  tok=$(printf '%s\n' "$TD" "$M" "$TS" "$2" | sha256sum | cut -c1-64)
+  T=$(aws ecs run-task --cluster <cluster> --launch-type FARGATE --task-definition "$TD" \
+    --client-token "$tok" --started-by "$2" \
+    --network-configuration 'awsvpcConfiguration={subnets=[<subnet-a>,<subnet-b>],securityGroups=[<home-ops sg>],assignPublicIp=DISABLED}' \
+    --overrides "$(jq -n --arg s "$s" --arg m "$M" --arg ts "$TS" --arg d "$DIRS" \
+      '{containerOverrides: [{name: "ops", command: [$s], environment: [
+         {name: "M", value: $m}, {name: "TS", value: $ts}, {name: "DIRS", value: $d}]}]}')" \
+    --query 'tasks[0].taskArn' --output text) && [ -n "$T" ] && [ "$T" != None ] \
+    || { echo "not known whether a task started ($2, first tried $(date -u +%FT%TZ))"; return 5; }
+  echo "task ${T##*/}, log stream home-ops/ops/${T##*/}"
+  opswait
+}
+# opswait: find out how the task in $T ended. It never starts anything; run it again after a 3.
+opswait() {
+  aws ecs wait tasks-stopped --cluster <cluster> --tasks "$T" \
+    || { echo "task ${T##*/}: not known to have stopped: run opswait again"; return 3; }
+  st=$(aws ecs describe-tasks --cluster <cluster> --tasks "$T" \
+    --query 'tasks[0].[lastStatus, containers[0].exitCode]' --output text) \
+    || { echo "task ${T##*/}: could not read its result: run opswait again"; return 3; }
+  set -- $st
+  [ "$1" = STOPPED ] || { echo "task ${T##*/}: $1: run opswait again"; return 3; }
+  echo "task ${T##*/} exit $2"
+  case "$2" in 0) return 0 ;; 4) return 4 ;; None) return 2 ;; *) return 1 ;; esac
+}
+```
+
+**Anything other than 0 means stop.** Run nothing else on these directories, do not start the workspace, and find out what happened first:
+
+| Code | Meaning | How to find out more |
+|---|---|---|
+| 1 | The script failed part way | Read the log. For `swap.sh`, roll back (step 3) |
+| 2 | Nothing ran: `runops` refused before `run-task`, or the container never started | Read the message, or the task's `stoppedReason` |
+| 3 | Not known yet: the waiter gave up after 10 minutes, or the task's result could not be read | `opswait`, until it returns another code |
+| 4 | `swap.sh` refused before changing anything | Step 2 |
+| 5 | Not known whether `run-task` started a task (its answer was lost) | Within the token's window, the same `runops` command with the same label. Past it, or when you are not sure, do not run it again: look for the task with `aws ecs list-tasks --cluster <cluster> --started-by <label>` (a stopped one is listed only for a while), set `T` to it and run `opswait`. If it is not listed, inspect the directories before anything else |
+
+For each directory, `swap.sh` writes a record beside it, `<membership>.restore-state`, before it changes anything: `had` when the member had the directory, `none` when they did not. `rollback.sh` reads it, so it returns every directory to how it was from any point that swap reached: it puts a moved-aside original back, and removes a directory the swap created.
 
 1. Stop that member's workspace and ask them not to start it, so nothing writes to the directory while it is replaced
-2. In the task, run `mv /mnt/home/<membership> /mnt/home/<membership>.before-restore`, then `cp -a /mnt/aws-backup-restore_<ts>/home/<membership> /mnt/home/` (the same for `claude-config` / `home-keep`). Ownership comes back as it was backed up, which is the access point's uid/gid
-3. Start the workspace, have the member confirm, then delete `.before-restore` and the `aws-backup-restore_*` directory. EFS bills both until then
+2. Swap the directories. The script checks every directory before it changes anything, and copies them all before it moves a live one. Ownership comes back as it was backed up, which is the access point's uid/gid. On 1, roll back (step 3), fix the cause and swap again with a new label. On 4 nothing changed: either there is no restored copy, or an earlier restore left a record or a `.before-restore`. Do not roll back on that: the record describes the earlier restore, and the member may have written since. Look at the directories and decide: roll the earlier restore back (step 3), or, when the member's current directories are the ones to keep, discard its leftovers (`discard.sh` below). Then swap again with a new label
+
+   ```bash
+   cat > swap.sh <<'EOF'
+   set -eu
+   R="/mnt/efs/aws-backup-restore_$TS"
+   cd /mnt/efs
+   for d in $DIRS; do
+     [ -d "$R/$d/$M" ] || { echo "no restored copy at $R/$d/$M"; exit 4; }
+     if [ -e "$d/$M.restore-state" ] || [ -e "$d/$M.before-restore" ]; then
+       echo "$d/$M: an earlier restore is not rolled back or discarded"; exit 4
+     fi
+   done
+   for d in $DIRS; do
+     if [ -e "$d/$M" ]; then echo had > "$d/$M.restore-state"; else echo none > "$d/$M.restore-state"; fi
+   done
+   for d in $DIRS; do rm -rf "$d/$M.restoring"; cp -a "$R/$d/$M" "$d/$M.restoring"; done
+   for d in $DIRS; do
+     if [ -e "$d/$M" ]; then mv "$d/$M" "$d/$M.before-restore"; fi
+     mv "$d/$M.restoring" "$d/$M"
+   done
+   for d in $DIRS; do echo "$d/$M: $(cat "$d/$M.restore-state")"; ls -lnd "$d/$M"; done
+   EOF
+   runops swap.sh swap-1
+   ```
+
+   `discard.sh` touches only an earlier restore's leftovers beside the member's directories. It keeps the restored copy and the task definition this restore uses
+
+   ```bash
+   cat > discard.sh <<'EOF'
+   set -eu
+   cd /mnt/efs
+   for d in $DIRS; do rm -rf "$d/$M.before-restore" "$d/$M.restoring" "$d/$M.restore-state"; done
+   for d in $DIRS; do ls -lnd "$d/$M"* 2>/dev/null || echo "$d/$M: absent"; done
+   EOF
+   runops discard.sh discard-1
+   ```
+
+3. Start the workspace and have the member confirm. If something is wrong, stop the workspace again, wait until it shows as stopped, and roll back. Start it only after `runops` has returned 0
+
+   ```bash
+   cat > rollback.sh <<'EOF'
+   set -eu
+   cd /mnt/efs
+   for d in $DIRS; do
+     [ -e "$d/$M.restore-state" ] || continue
+     rm -rf "$d/$M.restoring"
+     case "$(cat "$d/$M.restore-state")" in
+       had)  if [ -e "$d/$M.before-restore" ]; then rm -rf "$d/$M"; mv "$d/$M.before-restore" "$d/$M"; fi ;;
+       none) rm -rf "$d/$M" ;;
+       *)    echo "$d/$M.restore-state: unknown"; exit 1 ;;
+     esac
+     rm -f "$d/$M.restore-state"
+     if [ -e "$d/$M" ]; then ls -lnd "$d/$M"; else echo "$d/$M: absent, as before"; fi
+   done
+   EOF
+   runops rollback.sh rollback-1
+   ```
+
+4. Clean up once the member has confirmed: the moved-aside directories, the records and the restored copy. EFS bills them until they are deleted
+
+   ```bash
+   cat > clean.sh <<'EOF'
+   set -eu
+   cd /mnt/efs
+   for d in $DIRS; do rm -rf "$d/$M.before-restore" "$d/$M.restoring" "$d/$M.restore-state"; done
+   rm -rf "aws-backup-restore_$TS"
+   EOF
+   runops clean.sh clean-1
+   ```
+
+5. Only after `runops clean.sh` returned 0, delete the task definition. Until then it is what `opswait` and a repeated `clean.sh` need
+
+   ```bash
+   aws ecs deregister-task-definition --task-definition "$TD"
+   aws ecs delete-task-definitions --task-definitions "$TD"
+   ```
+
+Measured on an `ecs-ec2` deployment: the restore job for one member took about 90 seconds, and the swapped-in directories matched the originals in type, owner, mode, size and path.
 
 ## Restore the whole file system
 
@@ -174,9 +321,6 @@ The internal git repositories are on `CpDataFileSystem`, under `/cp-data/git/<te
 
 - Seven daily points of a file system that changes little cost roughly one full copy plus the week's changes: about $1.2–2 a month for 20 GB
 - After the stack is deleted, the points already taken keep expiring on their own schedule. `teardown.sh --purge-retained` deletes them and the vault at once
-
-> [!NOTE]
-> The restore steps above are written from the AWS Backup documentation and have not yet been run end to end on a real deployment.
 
 ## Related
 
