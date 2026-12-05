@@ -599,6 +599,33 @@ func (a *GitHubTags) Rebase(ev Event, raw, own json.RawMessage) (Event, bool) {
 	return tagEvent(m[1], ev.Subject, fresh, cur.Gen, ev.At), true
 }
 
+const tagAlsoPrefix = "Also created: "
+
+// tagsCover reports whether the tag event ev tells every tag that p tells. Both must come from
+// one read (the same At, which Rebase keeps): a tag of another read with the same name may be a
+// deleted and recreated one.
+func tagsCover(ev, p Event) bool {
+	if !ev.At.Equal(p.At) {
+		return false
+	}
+	names := func(e Event) []string {
+		out := []string{strings.SplitN(e.Version, "#", 2)[0]} // tag names hold no '#'
+		for _, d := range e.Data {
+			if n, ok := strings.CutPrefix(d.Text, tagAlsoPrefix); ok {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	have := names(ev)
+	for _, n := range names(p) {
+		if !slices.Contains(have, n) {
+			return false
+		}
+	}
+	return true
+}
+
 // tagEvent tells the created tags fresh (sorted) of repo.
 func tagEvent(repo string, subject SubjectID, fresh []string, gen map[string]int, at time.Time) Event {
 	newest := fresh[len(fresh)-1] // names carry no date; the greatest is the best guess at the latest
@@ -608,7 +635,7 @@ func tagEvent(repo string, subject SubjectID, fresh []string, gen map[string]int
 	}
 	var data []DataItem
 	for _, n := range fresh[:len(fresh)-1] {
-		data = append(data, DataItem{Text: "Also created: " + n})
+		data = append(data, DataItem{Text: tagAlsoPrefix + n})
 	}
 	return Event{
 		Source: TagsKind, Subject: subject, Type: EventTagCreated, Version: version,

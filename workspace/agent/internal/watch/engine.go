@@ -1155,14 +1155,19 @@ func sameResult(a, b Event) bool {
 	return a.Type == b.Type || ciPair[a.Type] == b.Type
 }
 
-// sameNotice is sameResult for a twin watch, which is consumed without a notice of its own. Two
-// watches with different baselines (BaselineSeeder) can hold one type and version that tell
-// different things: the same newest tag, with other tags created only for one of them.
-func sameNotice(a, b Event) bool {
-	if !sameResult(a, b) {
+// toldBy reports whether a twin watch's pending p is told by the notice of ev, so the twin is
+// consumed without a notice of its own. Two watches with different baselines (BaselineSeeder)
+// can hold events of one read that tell different sets of tags, under the same newest tag or
+// not: the twin is told only when ev's set holds all of p's. Every other pair is sameResult, and
+// of one type it must also read the same.
+func toldBy(p, ev Event) bool {
+	if p.Type == EventTagCreated && ev.Type == EventTagCreated {
+		return p.Subject == ev.Subject && tagsCover(ev, p)
+	}
+	if !sameResult(p, ev) {
 		return false
 	}
-	return a.Type != b.Type || a.Summary == b.Summary && slices.Equal(a.Data, b.Data)
+	return p.Type != ev.Type || p.Summary == ev.Summary && slices.Equal(p.Data, ev.Data)
 }
 
 var ciPair = map[string]string{
@@ -1188,7 +1193,7 @@ func (e *Engine) collapseTwinsLocked(i int, evs []Event) []claimed {
 		var same []Event
 		for _, ev := range evs {
 			for _, p := range t.Pending {
-				if sameNotice(p, ev) && !slices.ContainsFunc(same, func(x Event) bool { return x.Type == p.Type }) {
+				if toldBy(p, ev) && !slices.ContainsFunc(same, func(x Event) bool { return x.Type == p.Type }) {
 					same = append(same, p)
 				}
 			}

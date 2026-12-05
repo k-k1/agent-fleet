@@ -285,3 +285,41 @@ func TestTagsOwnHistoryCountsOnlyCompleteMissesInARow(t *testing.T) {
 		t.Fatalf("told = %s", r.told())
 	}
 }
+
+func TestTagsTwinToldByAWiderNoticeOfTheSameReadIsNotToldAgain(t *testing.T) {
+	// own is created between the session's two watches, after the second; its name sorts after
+	// or before the later one, so the wider notice names either as its newest.
+	for _, own := range []string{"w9", "w0"} {
+		r := newTagEngineRig(t, "v1.0")
+		r.watch("s")
+		r.tick()
+		r.list("v1.0", own)
+		if _, err := r.e.Subscribe(context.Background(), Request{Owner: "s", Source: TagsKind, Ref: "o/r:tags", Types: []string{EventTagCreated}}); err != nil {
+			t.Fatal(err)
+		}
+		r.list("v1.0", own, "w5")
+		r.tick()
+		r.tick()
+		if len(r.sink.notices) != 1 || !strings.Contains(r.sink.notices[0], own) || !strings.Contains(r.sink.notices[0], "w5") {
+			t.Fatalf("own=%s: notices = %q", own, r.sink.notices)
+		}
+		if len(r.e.List("s")) != 1 {
+			t.Fatalf("own=%s: the until first twin did not end with the notice that told it", own)
+		}
+	}
+}
+
+func TestTagsCoverNeedsOneReadAndEveryTag(t *testing.T) {
+	at := time.Date(2026, 11, 10, 3, 0, 0, 0, time.UTC)
+	wide := tagEvent("o/r", "s", []string{"a", "b"}, nil, at)
+	narrow := tagEvent("o/r", "s", []string{"a"}, nil, at)
+	if !tagsCover(wide, narrow) || tagsCover(narrow, wide) {
+		t.Fatal("containment")
+	}
+	if tagsCover(wide, tagEvent("o/r", "s", []string{"a"}, nil, at.Add(time.Second))) {
+		t.Fatal("a tag of another read, perhaps recreated, was taken as told")
+	}
+	if !tagsCover(tagEvent("o/r", "s", []string{"a"}, map[string]int{"a": 1}, at), narrow) {
+		t.Fatal("a generation suffix hid the name")
+	}
+}
