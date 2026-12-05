@@ -1,6 +1,7 @@
 package fstore
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,8 +155,18 @@ func TestLoadTellsMissingFromUnreadable(t *testing.T) {
 		if err := os.WriteFile(js.Path("k"), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, found, err := js.Load("k"); found || err == nil {
-			t.Errorf("%s: found=%v err=%v, want an error", name, found, err)
+		if _, found, err := js.Load("k"); found || !errors.Is(err, ErrDamaged) {
+			t.Errorf("%s: found=%v err=%v, want ErrDamaged", name, found, err)
 		}
+	}
+	// A file that cannot be read is not damage: the read may pass, and the file be good.
+	if err := os.Remove(js.Path("k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(js.Path("k"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := js.Load("k"); found || err == nil || errors.Is(err, ErrDamaged) {
+		t.Errorf("unreadable: found=%v err=%v, want an error that is not ErrDamaged", found, err)
 	}
 }
