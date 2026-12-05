@@ -184,7 +184,18 @@ ver_gt() { # ver_gt <a> <b> : a is newer than b
 CP_ID="$(docker compose ps -a -q cp 2>/dev/null)" \
   || die "cannot list the Control Plane container (docker compose ps failed): nothing was changed"
 CP_ID="${CP_ID%%$'\n'*}"
-if [ -z "${COMPOSE_FILE:-}" ] && [ -z "$(envval COMPOSE_FILE)" ] && [ -n "$CP_ID" ]; then
+# Compose reads COMPOSE_FILE from the default .env only when COMPOSE_ENV_FILES does not name
+# other env files, and accepts the `KEY: value` spelling there as well as `KEY=value`.
+env_compose_file() {
+  [ -z "${COMPOSE_ENV_FILES:-}" ] || return 0
+  local v; v="$(envval COMPOSE_FILE)"
+  if [ -z "$v" ]; then
+    v="$(sed -n -E 's/^[[:space:]]*(export[[:space:]]+)?COMPOSE_FILE:[[:space:]]*//p' .env | tail -n 1)"
+    v="${v%%[[:space:]]#*}"; v="${v%"${v##*[![:space:]]}"}"; v="${v#\"}"; v="${v%\"}"; v="${v#\'}"; v="${v%\'}"
+  fi
+  printf '%s' "$v"
+}
+if [ -z "${COMPOSE_FILE:-}" ] && [ -z "$(env_compose_file)" ] && [ -n "$CP_ID" ]; then
   cf="$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.config_files" }}' "$CP_ID" 2>/dev/null)" \
     || die "cannot read which compose files the Control Plane container was started with (docker inspect failed). Recreating it blind could drop an overlay: try again, or set COMPOSE_FILE=<the files, colon separated> yourself"
   case "$cf" in

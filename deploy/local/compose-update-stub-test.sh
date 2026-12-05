@@ -380,13 +380,24 @@ STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
 [ "$RC" = 1 ] && grep -q "gone.yml" "$WORK/out.txt" || fail "lost overlay: rc=$RC"
 ! called 'compose (pull|stop|up)|^backup.sh' || fail "lost overlay: touched something"
 
-echo "== case 31b: COMPOSE_FILE in .env beats the container's label =="
+echo "== case 31b: COMPOSE_FILE in .env (either spelling) beats the container's label =="
+for line in "COMPOSE_FILE=docker-compose.yml:extra.yml" "COMPOSE_FILE: docker-compose.yml:extra.yml"; do
+  new_deploy 0.53.0; make_release 0.54.0 >/dev/null
+  echo "$line" >> "$DEP/.env"
+  STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
+  [ "$RC" = 0 ] || fail ".env COMPOSE_FILE ($line): rc=$RC"
+  ! grep -q "config_files" "$LOG" || fail ".env COMPOSE_FILE ($line): the label was read"
+  grep -q "gone.yml" "$LOG" && fail ".env COMPOSE_FILE ($line): the label's list was used"
+  grep -qE "^composefile $" "$LOG" || fail ".env COMPOSE_FILE ($line): up ran with an exported COMPOSE_FILE"
+  grep -q "^COMPOSE_FILE" "$DEP/.env" || fail ".env COMPOSE_FILE ($line): the line was lost"
+done
+
+echo "== case 31c: with COMPOSE_ENV_FILES set, .env's COMPOSE_FILE is not what compose reads: the label is still used =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
 echo "COMPOSE_FILE=docker-compose.yml" >> "$DEP/.env"
-STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/gone.yml" AF_VERSION=0.54.0 run
-[ "$RC" = 0 ] || fail ".env COMPOSE_FILE: rc=$RC"
-grep -qF "gone.yml" "$LOG" && fail ".env COMPOSE_FILE: the label's list was used"
-grep -qE "^composefile $" "$LOG" || fail ".env COMPOSE_FILE: up ran with an exported COMPOSE_FILE"
+COMPOSE_ENV_FILES=other.env STUB_CONFIG_FILES="$DEP/docker-compose.yml,$DEP/docker-compose.macos.yml" AF_VERSION=0.54.0 run
+[ "$RC" = 0 ] || fail "COMPOSE_ENV_FILES: rc=$RC"
+grep -qF "composefile $DEP/docker-compose.yml:$DEP/docker-compose.macos.yml" "$LOG" || fail "COMPOSE_ENV_FILES: the label's overlay was dropped"
 
 echo "== case 32: a running proxy (even one a profile enabled) is stopped and brought back by name; an unlistable project stops the run =="
 new_deploy 0.53.0; make_release 0.54.0 >/dev/null
