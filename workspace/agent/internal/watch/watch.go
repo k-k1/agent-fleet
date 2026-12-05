@@ -199,6 +199,18 @@ type CursorSeeder interface {
 	SeedCursor(cursor, seed json.RawMessage) json.RawMessage
 }
 
+// StaleJudge is a Source that can show that a read which began before a watch was made reports,
+// for that watch, a condition that had already ended when it was made. Stale is asked about a
+// watch made while the read was in flight, with the read's answer (cursor) and the Seed of the
+// watch's own Resolve; true keeps ev from that watch, whose next read tells it what holds then.
+// It answers true only when it can show both that the read observed the subject before that
+// Resolve did and that the condition did not hold in what the Resolve saw. Without that proof the
+// event is matched as for any watch, since a condition the read alone saw may have begun after
+// the watch was made.
+type StaleJudge interface {
+	Stale(ev Event, cursor, seed json.RawMessage) bool
+}
+
 // SubscriptionAuthorizer is a Source whose access rule can change after Resolve judged it (a
 // session that stopped being visible to the watcher). The engine asks once per tick, before any
 // read is matched or delivered, and ends a subscription that is refused with a watch.ended notice;

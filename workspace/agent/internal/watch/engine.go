@@ -132,6 +132,12 @@ type Engine struct {
 	// built-in has nothing pending then and a deadline watch may cross its deadline, yet the
 	// notice is still going into the owner (Wakers, EndOwner).
 	inflight map[string]int
+	// reading holds, for each subject of a StaleJudge whose read has been sent and not yet taken
+	// in, the Seed of each watch Subscribe made on it meanwhile, by subscription ID. readingMu
+	// guards it and is never held while waiting for mu, so a read does not wait for mu, which is
+	// held across the store's writes. Lock order: mu, then readingMu.
+	readingMu sync.Mutex
+	reading   map[SubjectID]map[string]json.RawMessage
 	// OnRead, when set, is called after every successful read that produced a view, outside the
 	// lock and before delivery. age is how long ago the read began (a monotonic difference, so it
 	// does not depend on this machine's clock agreeing with anyone else's): the Control Plane
@@ -433,7 +439,28 @@ func (e *Engine) Subscribe(ctx context.Context, r Request) (Subscription, error)
 		e.dropUnwatchedLocked()
 		return Subscription{}, errors.New("the watch could not be saved")
 	}
+	e.readingMu.Lock()
+	if late := e.reading[sub.Subject]; late != nil {
+		late[sub.ID] = res.Seed
+	}
+	e.readingMu.Unlock()
 	return sub, nil
+}
+
+// startReading records that a read of the subjects is about to be sent, for a source that judges
+// late watches (StaleJudge).
+func (e *Engine) startReading(src Source, ids ...SubjectID) {
+	if _, ok := src.(StaleJudge); !ok {
+		return
+	}
+	e.readingMu.Lock()
+	defer e.readingMu.Unlock()
+	if e.reading == nil {
+		e.reading = map[SubjectID]map[string]json.RawMessage{}
+	}
+	for _, id := range ids {
+		e.reading[id] = map[string]json.RawMessage{}
+	}
 }
 
 // sameWatch reports whether a and b are one watch asked for twice: the same owner on the same
@@ -679,6 +706,7 @@ func (e *Engine) Tick(ctx context.Context) {
 		if !d.freshSince.IsZero() {
 			pctx = WithPokedSince(pctx, d.freshSince)
 		}
+		e.startReading(src, d.id)
 		started := e.now()
 		evs, cur, hint, err := src.Poll(pctx, d.id, d.cursor, d.want)
 		cancel()
@@ -705,6 +733,11 @@ func (e *Engine) Tick(ctx context.Context) {
 				req[i] = PollItem{Subject: d.id, Cursor: d.cursor, Want: d.want}
 			}
 			pctx, cancel := context.WithTimeout(ctx, e.pollTimeout)
+			ids := make([]SubjectID, len(chunk))
+			for i, d := range chunk {
+				ids[i] = d.id
+			}
+			e.startReading(src, ids...)
 			started := e.now()
 			got := bp.PollBatch(pctx, req)
 			cancel()
@@ -733,6 +766,10 @@ func (e *Engine) Tick(ctx context.Context) {
 	}
 	var seen []observed
 	e.mu.Lock()
+	e.readingMu.Lock()
+	reading := e.reading
+	e.reading = nil
+	e.readingMu.Unlock()
 	now = e.now()
 	for _, p := range results {
 		ss, ok := e.state.Subjects[p.id]
@@ -789,7 +826,18 @@ func (e *Engine) Tick(ctx context.Context) {
 		}
 		ss.NextPoll = now.Add(after)
 		e.state.Subjects[p.id] = ss
-		e.matchLocked(p.id, p.events)
+		var stale func(Subscription, Event) bool
+		if late := reading[p.id]; len(late) > 0 {
+			if src, ok := e.Source(p.source); ok {
+				if j, ok := src.(StaleJudge); ok {
+					stale = func(s Subscription, ev Event) bool {
+						seed, made := late[s.ID]
+						return made && len(seed) > 0 && j.Stale(ev, p.cursor, seed)
+					}
+				}
+			}
+		}
+		e.matchLocked(p.id, p.events, stale)
 	}
 	if dirty {
 		e.save()
@@ -1279,8 +1327,10 @@ func (e *Engine) dueLocked(now time.Time) []dueSubject {
 
 // matchLocked queues, for every subscription to id, the events it selects and was not told in
 // that version. A newer state of a type replaces an older one still pending, so a session that
-// could not be told for a while hears the latest state per type, not the whole history.
-func (e *Engine) matchLocked(id SubjectID, events []Event) {
+// could not be told for a while hears the latest state per type, not the whole history. stale,
+// when set, keeps from a watch made during the read an event its source shows had ended for it
+// (StaleJudge).
+func (e *Engine) matchLocked(id SubjectID, events []Event, stale func(Subscription, Event) bool) {
 	for i := range e.state.Subs {
 		s := &e.state.Subs[i]
 		if s.Subject != id || s.Done || s.Builtin != "" || endedPending(*s) {
@@ -1292,6 +1342,9 @@ func (e *Engine) matchLocked(id SubjectID, events []Event) {
 			}
 			if !ev.Occurred.IsZero() && !ev.Occurred.After(s.Created) {
 				continue // it happened before this subscription was made: history for it
+			}
+			if stale != nil && stale(*s, ev) {
+				continue
 			}
 			if v, ok := s.Told[ev.Type]; ok && v == ev.Version {
 				continue
