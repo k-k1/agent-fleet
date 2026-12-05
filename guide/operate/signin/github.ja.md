@@ -23,9 +23,9 @@ GitHub にはユーザーのサインインに使う OIDC がないので、専�
 
 ## GitHub で OAuth App を作る
 
-1. **OAuth App** を作ります（GitHub App ではありません）。**Settings → Developer settings → OAuth Apps → New OAuth App** です。個人ではなく組織の所有にしたいなら、組織の側で作ります。
-2. **Authorization callback URL** に `https://<PUBLIC_DOMAIN>/oauth2/callback` を入れます（[リダイレクト URI を登録する](overview.ja.md#リダイレクト-uri-を登録する)）。**Homepage URL** は Console の URL でかまいません。
-3. **client secret** を作って控えます（一度しか表示されません）。
+1. **OAuth App**を作ります（GitHub App ではありません）。**Settings → Developer settings → OAuth Apps → New OAuth App**です。個人ではなく組織の所有にしたいなら、組織の側で作ります。
+2. **Authorization callback URL**に `https://<PUBLIC_DOMAIN>/oauth2/callback` を入れます（[リダイレクト URI を登録する](overview.ja.md#リダイレクト-uri-を登録する)）。**Homepage URL**は Console の URL でかまいません。
+3. **client secret**を作って控えます（一度しか表示されません）。
 4. 組織がサードパーティの OAuth App を制限しているなら、**組織のオーナーがこの OAuth App を承認します**（組織の設定の、サードパーティ アプリケーションのアクセス ポリシーの欄です）。承認されるまでは、設定がすべて正しくても全員が拒否されます。
 
 Console の GitHub の **接続**が使う OAuth App（`GITHUB_OAUTH_CLIENT_ID`）を、そのまま使ってもかまいません。コールバック URL を足すだけです。

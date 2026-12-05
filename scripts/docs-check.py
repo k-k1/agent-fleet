@@ -18,8 +18,8 @@ The checks:
   index      every file on a living shelf is linked from that shelf's README (per language)
   lang       bilingual closure (en links to .md, ja to .ja.md) and the counterpart exists
   header     every file on a living shelf has front matter (audience / source_of_truth)
-  vocab      no implementation vocabulary (AF_* / kind= / /api/) on reader-facing shelves
-  polite     the Japanese guide's prose sentences end in です・ます (CONVENTIONS §11)
+  vocab      reader-facing vocabulary, with second-wave Japanese wording warnings
+  polite     Japanese guide prose uses です・ます, and polite list items end in 。
   frozen     no link from a living shelf into docs/log/ (the frozen archive)
   ref        ref/ tables agree with the source of truth in code, and the ✓ marks match the
              translation
@@ -31,9 +31,10 @@ The checks:
              and the shipped copy only in its one fallback line
   site       every https://agent-fleet.org/docs/ URL in the policy, the topic notes, the
              assistant knowledge and Go strings maps to a guide page and heading
-  emphasis   every ** in guide/, docs/ and the release notes renders as bold on GitHub
+  tables     tables render as one block; mixed Japanese sentence styles warn
+  emphasis   GitHub renders ** as bold; Japanese particles and verbs follow it without stray spaces
   labels     a quoted bold label in user/ and admin/ exists in the Console's catalogue
-  size       a guide chapter stays within CHAPTER_LINE_BUDGET lines (warning only)
+  size       guide chapters and Japanese list items stay within size budgets (warning only)
   history    task pages (user/, ref/cli/ and the ref pages written for them) carry no ADR numbers, journal
              paths, issue numbers or dates, and their titles no preamble or trailing parenthesis
 
@@ -710,6 +711,8 @@ def check_header(files: list[str], f: Findings, strict: bool) -> None:
 def check_vocab(files: list[str], f: Findings, strict: bool) -> None:
     for path in files:
         src = rel(path)
+        if tree(src) == "guide" and is_ja(src) and src != "guide/ref/glossary.ja.md":
+            warn_japanese_wording(src, read(path), f)
         sh = shelf(src)
         if sh not in GUIDE_SHELVES:
             continue
@@ -765,10 +768,76 @@ STYLE_LINK_RE = re.compile(r"\[([^\]]*)\]\([^)]*\)")
 STYLE_HTML_RE = re.compile(r"<[^>]+>")
 # Innermost quotation; applied until nothing changes, so nested quotes go too.
 STYLE_QUOTE_RE = re.compile(r"「[^「」]*」|『[^『』]*』")
+STYLE_LITERAL_RE = re.compile(STYLE_QUOTE_RE.pattern + r'|“[^“”]*”|"[^"\n]*"')
+STYLE_QUOTE_PREFIX_RE = re.compile(r"^(?: {0,3}>[ \t]?)+", re.M)
 STYLE_TRAIL_PAREN_RE = re.compile(r"(?:（[^（）]*）|\([^()]*\))$")
 # Sentences that stay in the short form on purpose, keyed by guide-relative path and a
 # fragment of the sentence's end. Each one says why.
 POLITE_EXEMPT: dict[tuple[str, str], str] = {}
+STYLE_BOLD_LEAD_RE = re.compile(r"^\*\*[^*]+\*\*(?:（[^（）]*）|\([^()]*\))?")
+STYLE_CONTROL_RE = re.compile(r"^\[[ xX]\]|^(?:\[[^\]]*\]\([^)]*\)|X)\s*[：:]")
+
+
+def style_source(body: str) -> str:
+    """Prose outside front matter, comments and fences, with physical lines preserved."""
+    body = FM_RE.sub(lambda m: "\n" * m.group().count("\n"), body, count=1)
+    body = re.sub(r"<!--.*?-->", lambda m: "\n" * m.group().count("\n"), body, flags=re.S)
+    body = strip_fenced_blocks(body, quoted=True)
+    return STYLE_QUOTE_PREFIX_RE.sub("", body)
+
+
+def unquote_style(text: str, replacement: str, quotes: re.Pattern[str] = STYLE_QUOTE_RE) -> str:
+    while True:
+        cleaned = quotes.sub(lambda m: replacement + "\n" * m.group().count("\n"), text)
+        if cleaned == text:
+            return cleaned
+        text = cleaned
+
+
+# Match unambiguous forms. Context-dependent words such as 行 and 枠 also name legitimate
+# table rows and quota/slot concepts, so the rule uses specific UI phrases where possible.
+SECOND_WAVE_WORDING = tuple((re.compile(pattern), prefer) for pattern, prefer in (
+    (r"配備", "デプロイメント / デプロイ"),
+    (r"既定", "デフォルト"),
+    (r"掃除", "クリーンアップ"),
+    (r"畳[むまみめん]", "折りたたむ"),
+    (r"サインイン方式", "サインイン方法"),
+    (r"資格情報の扱い", "認証情報の扱い"),
+    (r"モデルのルート", "モデル経路"),
+    (r"要(?:る|ら|り|っ)", "必要 / 不要"),
+    (r"断(?:る|ら|り|っ|れ)", "拒否する / 利用できない"),
+    (r"訊|たずね", "問い合わせる / 確認する"),
+    (r"(?:制約|リスク|コスト|負担|手間)を引き受け", "許容する / 前提とする"),
+    (r"持ち物|持ち主", "所有者 / オーナー"),
+    (r"命令を取り下げ", "命令を無効化する"),
+    (r"ひとりでに", "自動で"),
+    (r"面倒を見", "管理する / 監視する"),
+    (r"大もと", "ルート / 親"),
+    (r"天井", "上限"),
+    (r"(?<!同)窓(?!口|辺)", "ウィンドウ"),
+    (r"代償", "影響 / トレードオフ"),
+    (r"見かた|分けかた|付けかた|しかた", "確認方法 / 構成方法 / 命名規則 / 手順"),
+    (r"ふだん|たいてい|わざと|いっしょに", "通常 / 多くの場合 / 意図的に / 同時に"),
+    (r"(?:リポジトリ|セッション|プロファイル)(?:の)?行(?![為動先きう])", "項目 / エントリ"),
+    (r"既に|無い", "すでに / ない"),
+    (r"あなた", "omit the subject or name the role"),
+))
+
+
+def warn_japanese_wording(src: str, body: str, f: Findings) -> None:
+    body = CODE_SPAN_RE.sub(lambda m: "\n" * m.group().count("\n") + " ", style_source(body))
+    body = "".join(unquote_style(block, "Q", STYLE_LITERAL_RE)
+                   for block in re.split(r"(\n[ \t]*\n)", body))
+    for line, raw in enumerate(body.splitlines(), 1):
+        prose = STYLE_IMAGE_RE.sub(" ", raw)
+        prose = STYLE_LINK_RE.sub(r"\1", prose)
+        prose = STYLE_HTML_RE.sub(" ", prose).replace("*", "")
+        if re.match(r"^ {0,3}#{1,6}[ \t]+", prose) and prose.rstrip(" #\t").endswith(("？", "?")):
+            f.warn(f"{src}:{line}: casual question heading; use a neutral heading (CONVENTIONS §11)")
+        for pattern, prefer in SECOND_WAVE_WORDING:
+            hit = pattern.search(prose)
+            if hit:
+                f.warn(f"{src}:{line}: deprecated wording ({hit.group()}); prefer {prefer} (CONVENTIONS §11)")
 
 
 def style_blocks(body: str) -> list[tuple[int, str, bool]]:
@@ -778,9 +847,7 @@ def style_blocks(body: str) -> list[tuple[int, str, bool]]:
     are prose and kept. Line breaks inside a block are joined without a space, the way a
     Japanese paragraph renders.
     """
-    lines = strip_fenced_blocks(body).split("\n")
-    m = FM_RE.match(body)
-    skip = m.group(0).count("\n") if m else 0
+    lines = style_source(body).split("\n")
     out: list[tuple[int, str, bool]] = []
     cur: list[str] = []
     start, item = 0, False
@@ -790,10 +857,7 @@ def style_blocks(body: str) -> list[tuple[int, str, bool]]:
             out.append((start, "".join(cur), item))
         cur.clear()
 
-    for i, raw in enumerate(lines):
-        if i < skip:
-            continue
-        line = re.sub(r"^\s*>\s?", "", raw)
+    for i, line in enumerate(lines):
         s = line.strip()
         if not s or s.startswith(("|", "#", "<", "[!")) or re.fullmatch(r"[-*_ ]{3,}", s):
             flush()
@@ -813,38 +877,38 @@ def style_blocks(body: str) -> list[tuple[int, str, bool]]:
     return out
 
 
-def plain_sentences(text: str, item: bool) -> list[str]:
-    """The 。-terminated sentences of one block whose ending is not polite."""
-    # A checklist item records a state ("…を設定した"), not prose.
-    if item and re.match(r"\[[ xX]\]", text):
-        return []
-    t = INLINE_RE.sub("X", text)
+def style_text(text: str, item: bool = False, *, lead_in: bool = False) -> str:
+    t = CODE_SPAN_RE.sub("X", text)
     t = STYLE_HTML_RE.sub("", t)
-    if item:
-        # A link list or a command list describes the target after "：" in the short form.
-        t = re.sub(r"^\s*(?:\[[^\]]*\]\([^)]*\)|X)\s*[：:].*$", "", t)
+    # Checklists record state; link and command lists describe their target in short form.
+    if item and STYLE_CONTROL_RE.match(t):
+        return ""
     # A bold lead-in ("**秘密は表示しない。** 本文") is the label of what follows, not prose.
-    # An aside right after it ("**…あります**（SDXL 系に多い）。") belongs to the label.
-    t = re.sub(r"^\*\*[^*]+\*\*(?:（[^（）]*）|\([^()]*\))?", "", t.lstrip())
+    if lead_in:
+        t = STYLE_BOLD_LEAD_RE.sub("", t.lstrip(), count=1)
     t = STYLE_IMAGE_RE.sub("", t)
     t = STYLE_LINK_RE.sub(r"\1", t)
+    return unquote_style(t, "Q").replace("*", "").strip()
+
+
+def sentence_ending(text: str) -> str:
+    s = text.strip()
     prev = None
-    while prev != t:
-        prev, t = t, STYLE_QUOTE_RE.sub("Q", t)
-    t = t.replace("**", "").replace("*", "")
+    while prev != s:
+        prev = s
+        m = STYLE_TRAIL_PAREN_RE.search(s)
+        # A sentence wholly in parentheses is checked by its inside.
+        s = (s[:m.start()].rstrip() or m.group(0)[1:-1].strip()) if m else s
+        if s.count("（") < s.count("）") or s.count("(") < s.count(")"):
+            s = s.rstrip("）) ")
+    return s
+
+
+def plain_sentences(text: str, item: bool) -> list[str]:
+    """The 。-terminated sentences of one block whose ending is not polite."""
     out = []
-    for piece in t.split("。")[:-1]:
-        s = piece.strip()
-        # A trailing aside ("…です（設定 > 接続）") is not the ending; a sentence that sits
-        # inside parentheses ("（…返す）") ends just before the closing one.
-        prev = None
-        while prev != s:
-            prev = s
-            m = STYLE_TRAIL_PAREN_RE.search(s)
-            # A sentence wholly in parentheses ("（処理を終了する）。") is checked by its inside.
-            s = (s[: m.start()].rstrip() or m.group(0)[1:-1].strip()) if m else s
-            if s.count("（") < s.count("）") or s.count("(") < s.count(")"):
-                s = s.rstrip("）) ")
+    for piece in style_text(text, item, lead_in=True).split("。")[:-1]:
+        s = sentence_ending(piece)
         if not s or not re.search(r"[぀-ヿ一-鿿]", s):
             continue
         if not POLITE_END_RE.search(s) and PLAIN_END_RE.search(s) and not NOUN_I_RE.search(s):
@@ -852,11 +916,20 @@ def plain_sentences(text: str, item: bool) -> list[str]:
     return out
 
 
+def periodless_polite_ending(text: str) -> str:
+    prose = style_text(text, item=True)
+    if prose.endswith("。"):
+        return ""
+    # Parenthetical punctuation does not terminate the enclosing sentence.
+    ending = sentence_ending(prose).rsplit("。", 1)[-1].strip()
+    return ending if POLITE_END_RE.search(ending) else ""
+
+
 def check_polite(files: list[str], f: Findings) -> None:
     """Does every sentence of the Japanese guide end in the polite style?
 
-    Short forms are allowed where §11 allows them: table cells, headings, list items that
-    are not full sentences (nothing ends with 。), checklist items, the description after
+    Polite list items also need a final 。. Short forms are allowed in table cells,
+    headings, fragments, checklist items, the description after
     "：" in a link list, and quoted text (「…」 and code).
     """
     used: set[tuple[str, str]] = set()
@@ -866,12 +939,18 @@ def check_polite(files: list[str], f: Findings) -> None:
             continue
         g = os.path.relpath(path, GUIDE).replace(os.sep, "/")
         for line, text, item in style_blocks(read(path)):
-            for s in plain_sentences(text, item):
+            violations = [(s, False) for s in plain_sentences(text, item)]
+            if item and (ending := periodless_polite_ending(text)):
+                violations.append((ending, True))
+            for s, missing_period in violations:
                 key = next((k for k in POLITE_EXEMPT if k[0] == g and s.endswith(k[1])), None)
                 if key:
                     used.add(key)
                     continue
-                f.error(f"{src}:{line}: a sentence in the plain style (…{s[-30:]}。); write です・ます (CONVENTIONS §11)")
+                if missing_period:
+                    f.error(f"{src}:{line}: polite list item lacks a final 。 (…{s[-30:]}) (CONVENTIONS §11)")
+                else:
+                    f.error(f"{src}:{line}: a sentence in the plain style (…{s[-30:]}。); write です・ます (CONVENTIONS §11)")
     for key in POLITE_EXEMPT:
         if key not in used:
             f.error(f"POLITE_EXEMPT: {key} matches no sentence any more; remove it")
@@ -1994,25 +2073,36 @@ INLINE_RE = re.compile(r"`[^`\n]*`")
 FENCE_OPEN_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
 
-def strip_fenced_blocks(body: str) -> str:
+def strip_fenced_blocks(body: str, *, quoted: bool = False) -> str:
     """Blank out CommonMark fenced code blocks line by line (``` or ~~~, closed by a
     run of the same character at least as long; an unclosed fence runs to the end)."""
     out: list[str] = []
     fence = ""
+    fence_depth = 0
     for line in body.splitlines(keepends=True):
         text = line.rstrip("\r\n")
+        prefix = STYLE_QUOTE_PREFIX_RE.match(text) if quoted else None
+        depth = prefix.group().count(">") if prefix else 0
+        content = text[prefix.end():] if prefix else text
+        # A fenced block inside a quote ends with its container. Quotes inside the
+        # fence are literal code, so only its own depth can close the fence.
+        if depth < fence_depth:
+            fence, fence_depth = "", 0
         if not fence:
-            m = FENCE_OPEN_RE.fullmatch(text)
+            m = FENCE_OPEN_RE.fullmatch(content)
             # A backtick fence's info string cannot contain a backtick; such a line is
             # an inline code span, not a fence.
             if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
                 fence = m.group(1)
+                fence_depth = depth
                 out.append("\n")
             else:
                 out.append(line)
             continue
-        if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{%d,}[ \t]*" % len(fence), text):
-            fence = ""
+        if depth == fence_depth and re.fullmatch(
+            r" {0,3}" + re.escape(fence[0]) + "{%d,}[ \t]*" % len(fence), content
+        ):
+            fence, fence_depth = "", 0
         out.append("\n")
     return "".join(out)
 
@@ -2076,6 +2166,51 @@ def _md_punct(c: str) -> bool:
 
 
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{3,}")
+_TABLE_CELL_SEP = re.compile(r"(?<!\\)\|")
+_TABLE_DASHES = re.compile(r":?-+:?")
+# A single kana can end a noun (e.g. 影響の広がり or 値は一つ). Require a recognizable
+# predicate ending before warning on a punctuation-free cell.
+_TABLE_PLAIN_END = re.compile(
+    r"(?:である|する|できる|ない|かった|した|[一-鿿][ぁ-ゖ]*[うくすぬむぶぐる]"
+    r"|[一-鿿](?<![一二三四五六七八九十幾])[ぁ-ゖ]*つ)$"
+)
+
+
+def table_cells(line: str) -> list[str]:
+    cells = _TABLE_CELL_SEP.split(line.strip())
+    if len(cells) < 2:
+        return []
+    if not cells[0]:
+        cells = cells[1:]
+    if not cells[-1]:
+        cells = cells[:-1]
+    return [cell.strip() for cell in cells]
+
+
+def warn_mixed_table_styles(src: str, body: str, f: Findings) -> None:
+    header = []
+    start = 0
+    plain = polite = 0
+    for line, raw in enumerate(style_source(body).splitlines() + [""], 1):
+        cells = table_cells(raw)
+        if cells and header and len(header) == len(cells) and all(_TABLE_DASHES.fullmatch(c) for c in cells):
+            start = line - 1
+            plain = polite = 0
+        elif start and cells:
+            for cell in cells:
+                for part in re.split(r"<br\s*/?>", cell, flags=re.I):
+                    for sentence in style_text(part).split("。"):
+                        ending = sentence_ending(sentence)
+                        if POLITE_END_RE.search(ending):
+                            polite = polite or line
+                        elif _TABLE_PLAIN_END.search(ending):
+                            plain = plain or line
+        elif start:
+            if plain and polite:
+                f.warn(f"{src}:{start}: mixed plain and polite table styles "
+                       f"(plain at line {plain}, polite at line {polite}) (CONVENTIONS §11)")
+            start = 0
+        header = cells
 
 
 def check_tables(files: list[str], f: Findings) -> None:
@@ -2089,7 +2224,11 @@ def check_tables(files: list[str], f: Findings) -> None:
     runbooks = [os.path.join(ROOT, p) for p in CLOSURE_EXEMPT if os.path.isfile(os.path.join(ROOT, p))]
     for path in sorted(set(files + runbooks)):
         with open(path, encoding="utf-8") as fh:
-            lines = fh.read().splitlines()
+            body = fh.read()
+        lines = body.splitlines()
+        src = rel(path)
+        if tree(src) == "guide" and is_ja(src) and src != "guide/ref/glossary.ja.md":
+            warn_mixed_table_styles(src, body, f)
         fence = False
         for i, line in enumerate(lines):
             if line.lstrip().startswith("```"):
@@ -2394,6 +2533,15 @@ def check_console_guide(f: Findings) -> None:
                         )
 
 
+# Kana attached to the preceding bold text. A separate Latin word, number or
+# Japanese label still needs its normal spacing.
+BOLD_TRAILING_SPACE_RE = re.compile(
+    r"[ \t]+(?!(?:もし|のちほど|とにかく))"
+    r"(?:を|が|の|に|で|へ|と|は|も|や|から|まで|より|なら|だけ|"
+    r"する|し(?:ます|た|て|ない)|され|でき|ください|です)"
+)
+
+
 def check_emphasis(files: list[str], f: Findings) -> None:
     """Does every `**` render as bold on GitHub, rather than as raw asterisks?
 
@@ -2431,15 +2579,22 @@ def check_emphasis(files: list[str], f: Findings) -> None:
             if n.endswith(".md")
         ]
     for path in files + notes:
-        body = FENCE_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), read(path))
+        src = rel(path)
+        ja_guide = tree(src) == "guide" and is_ja(src)
+        body = read(path)
+        if ja_guide:
+            body = style_source(body)
+        else:
+            body = FENCE_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), body)
         # A code span is masked but keeps its backticks: the delimiter next to it sees a
         # backtick, which is punctuation. Spans may wrap onto the next line.
         body = CODE_SPAN_RE.sub(
-            lambda m: m.group(1) + "x" * len(m.group(2)) + m.group(1), body
+            lambda m: m.group(1) + re.sub(r"[^\n]", "x", m.group(2)) + m.group(1), body
         )
         body = re.sub(r"\\[*_`\\]", "xx", body)  # an escaped character is text
         for start, block_end in md_blocks(body):
             block = body[start:block_end]
+            quotes = list(STYLE_LITERAL_RE.finditer(block)) if ja_guide else []
             openers: list[int] = []
             for m in STRONG_RE.finditer(block):
                 i = m.start()
@@ -2454,6 +2609,12 @@ def check_emphasis(files: list[str], f: Findings) -> None:
                 )
                 if right and openers:
                     openers.pop()
+                    if (ja_guide and (before.isalnum() or before == "ー")
+                            and BOLD_TRAILING_SPACE_RE.match(block, j)
+                            and not any(q.start() < i < q.end() for q in quotes)):
+                        line = body.count("\n", 0, start + i) + 1
+                        f.error(f"{src}:{line}: unnecessary space after bold before Japanese "
+                                "text (CONVENTIONS §11)")
                 elif left:
                     openers.append(i)
                 else:
@@ -2684,12 +2845,20 @@ def check_labels(files: list[str], f: Findings) -> None:
 # promoted by --strict: two settings/troubleshooting chapters are knowingly over, and
 # splitting a chapter is an editorial decision no gate should force.
 CHAPTER_LINE_BUDGET = 600
+BULLET_CHAR_BUDGET = 250
 
 
 def check_size(files: list[str], f: Findings) -> None:
     for path in files:
         src = rel(path)
-        if tree(src) != "guide" or shelf(src) not in LIVING or is_shelf_readme(src):
+        if tree(src) != "guide":
+            continue
+        if is_ja(src):
+            for line, text, item in style_blocks(read(path)):
+                if item and (length := len(style_text(text))) > BULLET_CHAR_BUDGET:
+                    f.warn(f"{src}:{line}: {length}-character list item exceeds the "
+                           f"{BULLET_CHAR_BUDGET}-character budget (CONVENTIONS §11)")
+        if shelf(src) not in LIVING or is_shelf_readme(src):
             continue
         n = read(path).count("\n")
         if n > CHAPTER_LINE_BUDGET:

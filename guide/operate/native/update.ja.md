@@ -52,7 +52,7 @@ systemctl --user list-timers agent-fleet-update.timer     # 次に動く時刻
 
 | 場所 | 操作 |
 |---|---|
-| Console | 新しいバージョンが用意されると、**設定 → ツールチェーン** の「**Agent Fleet の更新**」に「**再起動して適用**」が出ます。再起動する前に、動いているセッションの数を示して確認を求めます |
+| Console | 新しいバージョンが用意されると、**設定 → ツールチェーン**の「**Agent Fleet の更新**」に「**再起動して適用**」が出ます。再起動する前に、動いているセッションの数を示して確認を求めます |
 | シェル | `systemctl --user restart agent-fleet`。フォアグラウンドで動かしているなら Ctrl-C して `af start` |
 
 ![「Agent Fleet の更新」。実行中のバージョンは v0.43.0、適用待ちに v0.44.0 と「再起動で適用」のバッジがあり、「更新を適用」の行に「再起動して適用」のボタンがある](../../assets/native-update-ja-light.webp)

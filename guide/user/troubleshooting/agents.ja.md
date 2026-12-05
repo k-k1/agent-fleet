@@ -81,7 +81,7 @@ codex・opencode・copilot・cursor・kiro・agy・lcpp・muse は、ダイア�
 ## GitHub Copilot のセッションが毎ターン「Model … is not available」で終わる
 
 起動時に選んだモデルが、Copilot のプランに含まれていません。GitHub の接続は正常です。copilot はその接続でサインインしていて、使えるモデルはプランで決まります。
-Copilot Free プランで使えるのは Auto（copilot では **Copilot Fusion** と表示）だけです。copilot の `/model` 一覧には他のモデルも並びますが、どれを選んでもこの表示で終わります。
+Copilot Free プランで使えるのは Auto（copilot では **Copilot Fusion**と表示）だけです。copilot の `/model` 一覧には他のモデルも並びますが、どれを選んでもこの表示で終わります。
 モデルを **「既定」** にして起動し直してください。モデルを指定して使うには、GitHub アカウントに有料の Copilot プランが要ります。
 起動そのものがこのメッセージで失敗したときは、エラーに同じ案内（プランにそのモデルが含まれていない可能性があること、モデルを「既定」にして起動し直すこと）が付きます。
 

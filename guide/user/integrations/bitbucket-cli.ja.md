@@ -26,7 +26,7 @@ Bitbucket Cloud を接続しておくと、エージェントが `bkt`（[Bitbuc
 **⚙設定 →「Git ホスティング」** で Bitbucket Cloud（bitbucket.org）を接続します。git の clone・push と同じ接続です。
 手順は [Git のサービスを接続する](../code/connect-git.ja.md#bitbucket-を接続する) にあります。
 
-- Bitbucket Data Center は、設定画面からは接続できません。[自分で設定します](#自分の設定で使う)
+- Bitbucket Data Center は、設定画面からは接続できません。[自分で設定します](#自分の設定で使う)。
 - 「**アプリトークンで接続**」でつなぐときは、`bkt` で使う分のスコープもトークンに付けておきます（[スコープ](#スコープ)）。
 
 ## エージェントに頼む

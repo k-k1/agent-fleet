@@ -25,7 +25,7 @@ CP はノードに対する権限を持っておらず、どの手順でもそ�
 
 drain は停止ではありません。ワークスペースの Pod を消しても `replicas: 1` のままなので、StatefulSet はすぐ別のノードで Pod を作り直します。メンバーのセッションは切れ、ワークスペースは自動的に戻り、その分の容量は課金され続けます。そのため、次の順で進めます。
 
-1. ノードを **cordon** して、新しい Pod が置かれないようにします。
+1. ノードを **cordon**して、新しい Pod が置かれないようにします。
    ```bash
    kubectl cordon <node>
    ```
@@ -35,11 +35,11 @@ drain は停止ではありません。ワークスペースの Pod を消して
      -o custom-columns=POD:.metadata.name,WORKSPACE:.metadata.labels.agent-fleet\\.io/workspace
    ```
    メンバーごとの詳細で「**ワークスペースを強制停止**」を使います（[ワークスペースを強制停止する](../../admin/resources/idle-stop.ja.md#ワークスペースを強制停止する)）。一覧が空になるまで待ちます。CP の停止操作は、Pod が消えてから完了します。
-3. **drain** します。
+3. **drain**します。
    ```bash
    kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
    ```
-4. ノードをアップグレードするか置き換え、戻ってきたら **uncordon** します。
+4. ノードをアップグレードするか置き換え、戻ってきたら **uncordon**します。
    ```bash
    kubectl uncordon <node>
    ```

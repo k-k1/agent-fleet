@@ -23,7 +23,7 @@ source_of_truth: "Console のテナント設定 >「連携 › 連携アプリ�
 
 ## GitHub で使うアプリを選ぶ
 
-**テナント設定 → 連携 → 連携アプリの OAuth** の GitHub のカードで、**メンバーが接続に使う GitHub のアプリ**を選びます。
+**テナント設定 → 連携 → 連携アプリの OAuth**の GitHub のカードで、**メンバーが接続に使う GitHub のアプリ**を選びます。
 
 ![GitHub のカード。「メンバーが接続に使う GitHub のアプリ」に、組み込みの OAuth App・組み込みの GitHub App・自前のアプリ・使わないの 4 つの選択肢が並ぶ](../../assets/admin-oauth-github-ja-light.webp)
 
@@ -40,19 +40,19 @@ source_of_truth: "Console のテナント設定 >「連携 › 連携アプリ�
 
 ### 自前のアプリを使う
 
-1. GitHub の組織にアプリを登録し、**Enable Device Flow** にチェックを入れます。入れないと保存で断られます。
+1. GitHub の組織にアプリを登録し、**Enable Device Flow**にチェックを入れます。入れないと保存で断られます。
 2. **自前のアプリ**を選び、client_id を貼ります。
 3. GitHub App のときは、**インストールページ（GitHub App のみ）** にアプリのページ（`https://github.com/apps/<アプリ名>`）を入れます。OAuth App なら空のままにします。
 4. **保存**を押します。
 
 - OAuth App か GitHub App かは、保存時に GitHub に問い合わせて見分け、「判別結果」に出します。GitHub に届かないときは client_id の形から推定し、最初のメンバーの接続で確定します。
 - GitHub App は、インストールされたリポジトリにしか届きません。メンバーはインストールページに案内され、どこにもインストールされていなければ接続後に注意が出ます。
-- GitHub App では **Expire user authorization tokens** をオンのままにできます。Agent Fleet がクライアントシークレットなしでトークンを更新します。認可が取り消されたり、refresh token が約 6 か月使われずに切れたりしたメンバーには、接続し直すよう案内が出ます。
+- GitHub App では **Expire user authorization tokens**をオンのままにできます。Agent Fleet がクライアントシークレットなしでトークンを更新します。認可が取り消されたり、refresh token が約 6 か月使われずに切れたりしたメンバーには、接続し直すよう案内が出ます。
 
 ## Bitbucket と Jira のアプリを登録する
 
 1. プロバイダーの側で、自分の組織に OAuth アプリを作ります。作る場所はカードの「アプリの登録先:」に出ます。
-2. カードに出ている **コールバック URL** を、そのアプリに設定します。完全に一致していないと、承認のときにプロバイダーの分かりにくいエラーで戻ってきます。
+2. カードに出ている **コールバック URL**を、そのアプリに設定します。完全に一致していないと、承認のときにプロバイダーの分かりにくいエラーで戻ってきます。
 3. client_id と client_secret をカードに貼ります。Bitbucket では Key と Secret と呼ばれています。
 4. **保存**を押します。
 
@@ -94,7 +94,7 @@ Jira は Atlassian の 3LO アプリで、Bitbucket のコンシューマとは�
 
 メンバーのセッションの `jira` でボード・スプリント・エピックを扱うには、Jira Software のスコープが要ります。**順番が大事です。**
 
-1. Developer Console で、アプリの **Permissions → Jira API → Configure → Granular scopes → Edit Scopes** を開き、下の 8 つを選びます。クラシックスコープはそのまま残します。
+1. Developer Console で、アプリの **Permissions → Jira API → Configure → Granular scopes → Edit Scopes**を開き、下の 8 つを選びます。クラシックスコープはそのまま残します。
 2. そのあとで、Jira のカードの「このアプリに Jira Software のスコープ（ボード・スプリント・エピック）も許可済み」にチェックを入れて **保存**を押します。
 3. 接続済みのメンバーに、Jira を接続し直してもらいます。
 
@@ -117,7 +117,7 @@ Jira は Atlassian の 3LO アプリで、Bitbucket のコンシューマとは�
 
 メンバーのセッションの `confluence` は、Jira と同じ Atlassian の認可を使います。順番は Jira Software と同じです。
 
-1. Developer Console で、アプリの **Permissions → Confluence API → Configure → Edit Scopes** を開き、下の 15 個を選びます。
+1. Developer Console で、アプリの **Permissions → Confluence API → Configure → Edit Scopes**を開き、下の 15 個を選びます。
 2. そのあとで、Jira のカードの「このアプリに Confluence のスコープ（confluence CLI 用）も許可済み」にチェックを入れて **保存**を押します。
 3. 接続済みのメンバーに、Jira を接続し直してもらいます。
 
